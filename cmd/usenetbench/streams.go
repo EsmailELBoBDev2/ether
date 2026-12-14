@@ -80,15 +80,32 @@ func streamFiles(m manifest) []streamFile {
 	return []streamFile{{File: m.File, NZB: m.NZB, Size: m.Size, SHA256: m.SHA256}}
 }
 
-func runStreams(ctx context.Context, m manifest, expected [][sha256.Size]byte, fetcher *usenet.Fetcher, logger *slog.Logger, cfg streamsConfig) (*streamsReport, error) {
+type verifiedStreamFixture struct {
+	file     streamFile
+	expected [sha256.Size]byte
+	nzb      []byte
+}
+
+func verifyStreamFixtures(m manifest, mainDigest [sha256.Size]byte, count int) ([]verifiedStreamFixture, error) {
 	files := streamFiles(m)
-	if cfg.Streams > len(files) {
-		return nil, fmt.Errorf("-streams %d needs a fixture served with -files >= %d (it has %d)", cfg.Streams, cfg.Streams, len(files))
+	if count > len(files) {
+		return nil, fmt.Errorf("-streams %d needs a fixture served with -files >= %d (it has %d)", count, count, len(files))
 	}
-	nzbs := make([][]byte, cfg.Streams)
-	identities := make(map[[sha256.Size]byte]int, cfg.Streams)
-	for i := range nzbs {
-		raw, err := os.ReadFile(files[i].NZB)
+	fixtures := make([]verifiedStreamFixture, count)
+	identities := make(map[[sha256.Size]byte]int, count)
+	for i, file := range files {
+		digest := mainDigest
+		if len(m.Streams) > 0 {
+			var ok bool
+			digest, ok = parseFixtureDigest(file.SHA256)
+			if !ok || file.NZB == "" || file.Size <= 0 {
+				return nil, errors.New("invalid fixture stream entry")
+			}
+		}
+		if i >= count {
+			continue
+		}
+		raw, err := os.ReadFile(file.NZB)
 		if err != nil {
 			return nil, err
 		}
@@ -100,7 +117,15 @@ func runStreams(ctx context.Context, m manifest, expected [][sha256.Size]byte, f
 			return nil, fmt.Errorf("streams %d and %d use the same NZB articles", prior+1, i+1)
 		}
 		identities[identity] = i
-		nzbs[i] = raw
+		fixtures[i] = verifiedStreamFixture{file: file, expected: digest, nzb: raw}
+	}
+	return fixtures, nil
+}
+
+func runStreams(ctx context.Context, m manifest, mainDigest [sha256.Size]byte, fetcher *usenet.Fetcher, logger *slog.Logger, cfg streamsConfig) (*streamsReport, error) {
+	fixtures, err := verifyStreamFixtures(m, mainDigest, cfg.Streams)
+	if err != nil {
+		return nil, err
 	}
 	var segCache core.SegmentCache
 	if cfg.Options.PlaybackReadAhead > 0 {
@@ -125,11 +150,11 @@ func runStreams(ctx context.Context, m manifest, expected [][sha256.Size]byte, f
 	reports := make([]streamReport, cfg.Streams)
 	var wg sync.WaitGroup
 	start := time.Now()
-	for i := range cfg.Streams {
+	for i, fixture := range fixtures {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reports[i] = readStream(ctx, engine, i, files[i], expected[i], nzbs[i], cfg)
+			reports[i] = readStream(ctx, engine, i, fixture, cfg)
 		}()
 	}
 	wg.Wait()
@@ -141,14 +166,15 @@ func runStreams(ctx context.Context, m manifest, expected [][sha256.Size]byte, f
 	return summarizeStreams(reports, wall, cfg, &stats), nil
 }
 
-func readStream(ctx context.Context, engine *stream.Engine, index int, f streamFile, expected [sha256.Size]byte, nzb []byte, cfg streamsConfig) (r streamReport) {
+func readStream(ctx context.Context, engine *stream.Engine, index int, fixture verifiedStreamFixture, cfg streamsConfig) (r streamReport) {
+	f := fixture.file
 	r = streamReport{Index: index, File: f.File}
 	start := time.Now()
 	defer func() {
 		r.Seconds = time.Since(start).Seconds()
 		r.MBPerSecond = float64(r.Bytes) / 1e6 / max(r.Seconds, 1e-9)
 	}()
-	source, err := engine.Open(ctx, fmt.Sprintf("benchmark-stream-%02d", index), nzb)
+	source, err := engine.Open(ctx, fmt.Sprintf("benchmark-stream-%02d", index), fixture.nzb)
 	if err != nil {
 		r.Error = err.Error()
 		return r
@@ -246,7 +272,7 @@ func readStream(ctx context.Context, engine *stream.Engine, index int, f streamF
 			return r
 		}
 	}
-	r.Verified = bytes.Equal(hash.Sum(nil), expected[:])
+	r.Verified = bytes.Equal(hash.Sum(nil), fixture.expected[:])
 	if !r.Verified {
 		r.Error = "checksum mismatch"
 	}

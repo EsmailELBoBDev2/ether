@@ -311,9 +311,14 @@ func download(ctx context.Context, args []string, out, errout io.Writer) error {
 	if err = json.Unmarshal(raw, &m); err != nil {
 		return err
 	}
-	digests, err := validateManifest(m)
+	expected, err := validateManifest(m)
 	if err != nil {
 		return err
+	}
+	if *streams == 0 {
+		if _, err := verifyStreamFixtures(m, expected, 0); err != nil {
+			return err
+		}
 	}
 	for i := range m.Providers {
 		m.Providers[i].Connections = *connections
@@ -341,7 +346,7 @@ func download(ctx context.Context, args []string, out, errout io.Writer) error {
 		}
 		ctx, cancel := context.WithTimeout(ctx, *timeout)
 		defer cancel()
-		rep, runErr := runStreams(ctx, m, digests.streams, fetcher, logger, cfg)
+		rep, runErr := runStreams(ctx, m, expected, fetcher, logger, cfg)
 		if runErr != nil {
 			return runErr
 		}
@@ -486,7 +491,7 @@ func download(ctx context.Context, args []string, out, errout io.Writer) error {
 	report.HashSeconds = time.Since(hashStart).Seconds()
 	actual := hash.Sum(nil)
 	report.SHA256 = hex.EncodeToString(actual)
-	report.Verified = bytes.Equal(actual, digests.main[:])
+	report.Verified = bytes.Equal(actual, expected[:])
 	report.MiBPerSecond = float64(m.Size) / (1 << 20) / report.FullSeconds
 	report.Providers = fetcher.Stats()
 	if report.Verified {
@@ -534,11 +539,6 @@ func downloadDestination(path string) (string, error) {
 	return path, nil
 }
 
-type fixtureDigests struct {
-	main    [sha256.Size]byte
-	streams [][sha256.Size]byte
-}
-
 func parseFixtureDigest(encoded string) ([sha256.Size]byte, bool) {
 	var digest [sha256.Size]byte
 	if len(encoded) != hex.EncodedLen(len(digest)) {
@@ -548,37 +548,23 @@ func parseFixtureDigest(encoded string) ([sha256.Size]byte, bool) {
 	return digest, err == nil
 }
 
-func validateManifest(m manifest) (fixtureDigests, error) {
-	var digests fixtureDigests
+func validateManifest(m manifest) ([sha256.Size]byte, error) {
 	if m.Version != 1 || m.Size <= 0 || m.Size > 1<<30 || len(m.Providers) == 0 || len(m.Segments) == 0 {
-		return digests, errors.New("invalid fixture manifest")
+		return [sha256.Size]byte{}, errors.New("invalid fixture manifest")
 	}
-	mainDigest, ok := parseFixtureDigest(m.SHA256)
+	digest, ok := parseFixtureDigest(m.SHA256)
 	if !ok {
-		return digests, errors.New("invalid fixture SHA256")
-	}
-	digests.main = mainDigest
-	if len(m.Streams) == 0 {
-		digests.streams = [][sha256.Size]byte{mainDigest}
-	} else {
-		digests.streams = make([][sha256.Size]byte, len(m.Streams))
-		for i, f := range m.Streams {
-			digest, ok := parseFixtureDigest(f.SHA256)
-			if !ok || f.NZB == "" || f.Size <= 0 {
-				return digests, errors.New("invalid fixture stream entry")
-			}
-			digests.streams[i] = digest
-		}
+		return digest, errors.New("invalid fixture SHA256")
 	}
 	var offset int64
 	for _, part := range m.Segments {
 		if part.ID == "" || part.Offset != offset || part.Size <= 0 || part.Size > 32<<20 || part.Size > m.Size-offset {
-			return digests, errors.New("invalid/noncontiguous fixture segment")
+			return digest, errors.New("invalid/noncontiguous fixture segment")
 		}
 		offset += part.Size
 	}
 	if offset != m.Size {
-		return digests, errors.New("fixture segments do not cover expected file")
+		return digest, errors.New("fixture segments do not cover expected file")
 	}
-	return digests, nil
+	return digest, nil
 }

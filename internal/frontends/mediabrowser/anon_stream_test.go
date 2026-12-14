@@ -287,7 +287,9 @@ func TestAnonymousQueuePrefetchDefersOpen(t *testing.T) {
 	device := frontend.Device{ID: "tv"}
 	broker := newAnonBroker(state, device)
 	opened := 0
+	var viewerPlays []bool
 	broker.PlanFunc = func(_ context.Context, req frontend.PlanRequest) (frontend.PlayPlan, error) {
+		viewerPlays = append(viewerPlays, req.Intent.ViewerPlay)
 		return frontend.PlayPlan{ID: "plan-" + ids.RatingKeyGUID(req.Item), Decision: frontend.Decision{Kind: "directplay"}, DirectPlay: true, Estimated: req.Intent.Estimate}, nil
 	}
 	broker.OpenFunc = func(_ context.Context, req frontend.OpenRequest) (frontend.Session, error) {
@@ -301,11 +303,24 @@ func TestAnonymousQueuePrefetchDefersOpen(t *testing.T) {
 		return state.live[0], nil
 	}
 	inst := mountAnonTest(t, "jellyfin", broker)
-	openSession(t, inst, "jellyfin", 5, "192.0.2.1")
+	postPlaybackInfo := func(item frontend.RatingKey) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/jellyfin/Items/"+ids.RatingKeyGUID(item)+"/PlaybackInfo", strings.NewReader(`{}`))
+		r.Header.Set("Authorization", `MediaBrowser Client="Findroid", DeviceId="tv", Token="grant"`)
+		r.Header.Set("X-Test-IP", "192.0.2.1")
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("PlaybackInfo for %d = %d: %s", item, w.Code, w.Body.String())
+		}
+	}
+	postPlaybackInfo(5)
 	if w := anonymousStream(inst, "jellyfin", 5, "192.0.2.1", ""); w.Code != http.StatusPartialContent {
 		t.Fatalf("playing stream = %d", w.Code)
 	}
-	openSession(t, inst, "jellyfin", 6, "192.0.2.1") // the queued next episode
+	postPlaybackInfo(6)
+	if len(viewerPlays) != 2 || !viewerPlays[0] || viewerPlays[1] {
+		t.Fatalf("PlaybackInfo ViewerPlay for start and prefetch = %v, want [true false]", viewerPlays)
+	}
 	if opened != 1 || state.live[0].ID != "session-1" {
 		t.Fatalf("queue prefetch opened a session: opens=%d live=%v", opened, state.live)
 	}

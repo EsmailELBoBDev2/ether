@@ -545,9 +545,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// A posted DeviceProfile is this device's real declaration; detail pages
 	// warm with it later (frontend.DetailWarmer).
 	if playback && channel == "" {
-		// An omitted IsPlayback can also be a queue prefetch. The deferred
-		// queue requests above have already had playback cleared.
-		intent.ViewerPlay = explicitPlayback
+		// Findroid omits IsPlayback for both Play and prefetch. A queued
+		// request has playback cleared by deferQueuedPlayback above.
+		intent.ViewerPlay = true
 		intent.RetrySessionID = canonicalPlaySessionID(body.PlaySessionId)
 	}
 	intent.DeclaredCaps = channel == "" && (len(body.DeviceProfile.DirectPlayProfiles) > 0 || len(body.DeviceProfile.TranscodingProfiles) > 0)

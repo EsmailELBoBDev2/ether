@@ -909,9 +909,9 @@ func (s *Server) Close() error {
 		s.wg.Wait()
 		s.drainShelves()
 		s.clearOwnDecisionArms()
-		if queues, ok := s.queues.(interface{ Close(context.Context) error }); ok {
+		if s.queues != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := queues.Close(ctx); err != nil {
+			if err := s.queues.Close(ctx); err != nil {
 				s.log.Warn("Plex play queues still pending at shutdown", "err", err)
 			}
 			cancel()

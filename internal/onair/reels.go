@@ -434,9 +434,7 @@ func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err
 	c.Status = "converting"
 	c.Progress = 0
 	c.Error = ""
-	if err = s.updateLocalConversion(ctx, reel, c); err != nil {
-		return err
-	}
+	s.updateLocalConversion(ctx, reel, c)
 	if s.o.Probe == nil || s.o.FFmpeg == nil {
 		return fmt.Errorf("media conversion unavailable")
 	}

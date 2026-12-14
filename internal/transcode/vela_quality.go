@@ -97,8 +97,8 @@ func AdaptiveAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps
 	return base, true
 }
 
-// VelaAdaptiveBaseAudio keeps permitted lossless audio on the top rendition
-// when its video has room for it. A low base uses the same budget as a low rung.
+// VelaAdaptiveBaseAudio keeps permitted lossless audio on a top video copy
+// that has room for it. A low base uses the same budget as a low rung.
 func VelaAdaptiveBaseAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxKbps int, preserveLossless bool) (core.Decision, bool) {
 	v, a := info.Video(), pickAudio(info, base.AudioStream)
 	if v == nil || a == nil {
@@ -113,7 +113,8 @@ func VelaAdaptiveBaseAudio(info core.MediaInfo, base core.Decision, caps core.Cl
 			budget = min(budget, qualityPeakVideoKbps(maxKbps, decisionAudioKbps(info, base)))
 		}
 	}
-	if preserveLossless && base.AudioCopy && losslessAudio(a) && height > 720 && budget >= 3000 {
+	// An encoded base can be stepped down again during encoder admission.
+	if preserveLossless && base.VideoCopy && base.AudioCopy && losslessAudio(a) && height > 720 && budget >= 3000 {
 		return base, true
 	}
 	var output core.Decision

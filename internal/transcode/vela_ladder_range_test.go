@@ -15,15 +15,23 @@ func TestVelaAdaptiveFloorAudioAndBandwidth(t *testing.T) {
 		{Index: 2, Type: "audio", Codec: "flac", Channels: 6, SampleRate: 48000, BitrateKbps: 1500},
 	}}
 	caps := core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"flac", "aac"}}
-	copy := core.Decision{Kind: core.DecisionRemux, VideoCopy: true, VideoCodec: "h264", AudioCopy: true,
+	copyDecision := core.Decision{Kind: core.DecisionRemux, VideoCopy: true, VideoCodec: "h264", AudioCopy: true,
 		AudioCodec: "flac", AudioStream: 2, SubtitleStream: -1, Container: ContainerFMP4}
-	base, ok := VelaAdaptiveBaseAudio(info, copy, caps, 0, false)
+	base, ok := VelaAdaptiveBaseAudio(info, copyDecision, caps, 0, false)
 	if !ok || base.AudioCopy || base.AudioCodec != "aac" || base.AudioStream != 2 {
 		t.Fatalf("default top must convert the selected lossless track: %+v", base)
 	}
-	base, ok = VelaAdaptiveBaseAudio(info, copy, caps, 0, true)
+	base, ok = VelaAdaptiveBaseAudio(info, copyDecision, caps, 0, true)
 	if !ok || !base.AudioCopy || base.AudioCodec != "flac" {
 		t.Fatalf("compatible top may preserve lossless audio: %+v", base)
+	}
+	lowSource := info
+	lowSource.Streams = slices.Clone(info.Streams)
+	lowSource.Streams[0].Width, lowSource.Streams[0].Height = 1280, 720
+	lowBase, ok := VelaAdaptiveBaseAudio(lowSource, copyDecision, caps, 0, true)
+	if !ok || lowBase.AudioCopy || lowBase.AudioCodec != "aac" || lowBase.AudioChannels != 2 ||
+		lowBase.AudioBitrateKbps != 160 {
+		t.Fatalf("low base must encode audio with the rung budget: %+v", lowBase)
 	}
 
 	variants, _ := AdaptiveQualityVariants(info, base, caps, 0, 0, 0, QualitySupport{})

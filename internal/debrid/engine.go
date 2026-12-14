@@ -2259,13 +2259,15 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 							continue
 						}
 					}
-					if _, err := f.block(ctx, i, fetchPrefetch, idx+n-i, ctx, nil); err != nil {
+					data, err := f.block(ctx, i, fetchPrefetch, idx+n-i, ctx, nil)
+					if err != nil {
 						select {
 						case errc <- err:
 						default:
 						}
 						return
 					}
+					core.AddPrefetchBytes(ctx, len(data))
 				}
 			}(idx, n)
 			idx += n

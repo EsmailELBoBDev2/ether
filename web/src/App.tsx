@@ -496,6 +496,7 @@ const BUILTIN_PAGES: Record<
   viewers: {
     element: <ViewersList />,
     extra: [
+      { suffix: "/groups", element: <ViewersList tab="groups" /> },
       { suffix: "/access", element: <ViewersList tab="access" /> },
       { suffix: "/watchlists", element: <ViewersList tab="watchlists" /> },
       { suffix: "/personal-touches", element: <Navigate to="/playback/extras" replace /> },

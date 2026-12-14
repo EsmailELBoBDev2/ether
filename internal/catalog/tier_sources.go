@@ -248,6 +248,9 @@ var tierUntouchedTables = []string{
 	"frontend_compact_ids", "frontend_compact_id_counters", "silo_source_offer_ids", "frontend_client_families", "frontend_clients_seen",
 	// Encrypted idempotency responses and installed Vela skins hold no title references.
 	"vela_replays", "vela_skins",
+	// Profile preferences, credentials and group membership name viewers only.
+	"vela_profile_groups", "vela_profile_group_members", "vela_profile_pins",
+	"vela_profile_sessions", "vela_profile_switch_replays", "vela_profile_pin_attempts",
 	// Accounts, identity, sessions and devices.
 	"auth_", "identity_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
 	// Download quota ledger: counts a viewer's downloads per day; a removed

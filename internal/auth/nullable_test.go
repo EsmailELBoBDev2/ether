@@ -32,7 +32,10 @@ func TestNullablePlexIDMigrationPreservesCredentials(t *testing.T) {
 	if _, err := db.Exec(`ALTER TABLE auth_users RENAME COLUMN allowed_libraries TO allowed_sections`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE component='auth' AND version=10`); err != nil {
+	if _, err := db.Exec(`ALTER TABLE auth_users DROP COLUMN plex_home_pin`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE component='auth' AND version IN (10,11)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`DELETE FROM schema_migrations WHERE component='auth' AND version=6`); err != nil {

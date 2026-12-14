@@ -1461,6 +1461,22 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	authenticated := err == nil
 	fromUsers := false
 	if authenticated && r.o.Users != nil {
+		for _, f := range friends {
+			if f.Home && !f.Owned {
+				if members, homeErr := r.client.HomeUsers(ctx, cfg.Plex.Token); homeErr == nil {
+					protected := make(map[int64]bool, len(members))
+					for _, member := range members {
+						protected[member.ID] = member.Protected
+					}
+					for idx := range friends {
+						if pin, found := protected[friends[idx].PlexID]; found {
+							friends[idx].HomePINProtected = &pin
+						}
+					}
+				}
+				break
+			}
+		}
 		fromUsers = true
 		err = r.o.Users.SyncFriends(ctx, friends)
 	}

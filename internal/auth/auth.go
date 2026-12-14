@@ -100,6 +100,7 @@ CREATE UNIQUE INDEX auth_users_one_owner ON auth_users(is_owner) WHERE is_owner=
 	store.Register("auth", 9, `ALTER TABLE auth_users RENAME COLUMN allowed_sections TO allowed_libraries;`)
 	// v0.3.19: MediaBrowser IsHidden policy persists on the viewer row.
 	store.Register("auth", 10, `ALTER TABLE auth_users ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;`)
+	store.Register("auth", 11, `ALTER TABLE auth_users ADD COLUMN plex_home_pin INTEGER;`)
 
 }
 
@@ -1404,6 +1405,9 @@ func (s *Service) setOwnerTx(ctx context.Context, a plextv.Account, serverToken 
 		return err
 	}
 	defer tx.Rollback()
+	if err := store.LockViewerMembership(ctx, tx); err != nil {
+		return err
+	}
 	// A Plex claim attaches to the existing local owner, retaining its viewer
 	// ID and all state. The claim is a plex.tv sign-in, so the claimer
 	// controls this Plex account: a non-owner viewer row already holding it
@@ -1604,9 +1608,14 @@ func (s *Service) SyncFriends(ctx context.Context, friends []plextv.Friend) erro
 			continue
 		default:
 			secs, _ := json.Marshal(sectionIDs(f.Sections, f.AllLibs))
+			var homePIN *int
+			if f.HomePINProtected != nil {
+				required := store.BoolInt(*f.HomePINProtected)
+				homePIN = &required
+			}
 			if err := tx.QueryRowContext(ctx, `
-INSERT INTO auth_users (plex_id, uuid, username, title, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?)
+INSERT INTO auth_users (plex_id, uuid, username, title, email, thumb, is_home, restricted, active, plex_shared, origin, plex_sections, created_at, updated_at, plex_home_pin)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'friend', ?, ?, ?, ?)
 ON CONFLICT(plex_id) DO UPDATE SET
 	uuid=CASE WHEN excluded.uuid<>'' THEN excluded.uuid ELSE auth_users.uuid END,
 	username=CASE WHEN excluded.username<>'' THEN excluded.username ELSE auth_users.username END,
@@ -1617,11 +1626,12 @@ ON CONFLICT(plex_id) DO UPDATE SET
 	plex_shared=CASE WHEN auth_users.is_owner=1 THEN 1 ELSE excluded.active END,
  active=CASE WHEN auth_users.is_owner=1 THEN 1 WHEN auth_users.owner_enabled=1 THEN excluded.active ELSE 0 END,
 	origin=CASE WHEN auth_users.origin='owner' THEN auth_users.origin ELSE 'friend' END,
-	plex_sections=excluded.plex_sections, updated_at=excluded.updated_at
+	plex_sections=excluded.plex_sections, updated_at=excluded.updated_at,
+	plex_home_pin=excluded.plex_home_pin
 WHERE auth_users.origin<>'dlna_guest'
 RETURNING id`,
 				f.PlexID, f.UUID, f.Username, f.DisplayName(), f.Email, f.Thumb, store.BoolInt(f.Home), store.BoolInt(f.Restricted),
-				store.BoolInt(!f.Pending), store.BoolInt(!f.Pending), string(secs), now, now, f.Title, f.Title).Scan(&uid); err != nil {
+				store.BoolInt(!f.Pending), store.BoolInt(!f.Pending), string(secs), now, now, homePIN, f.Title, f.Title).Scan(&uid); err != nil {
 				return fmt.Errorf("auth: save friend %d: %w", f.PlexID, err)
 			}
 			if !f.Pending {

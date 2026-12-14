@@ -1723,6 +1723,15 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	err := func() error {
 		defer s.mu.Lock()
+		if _, available := i.profileIdentity(); available {
+			grants, ok := i.host.Identity.(frontend.GrantScopes)
+			if !ok {
+				return frontend.ErrUnauthorized
+			}
+			if _, err := grants.GrantScopeCurrent(r.Context(), s.scope, requestDevice(r)); err != nil {
+				return err
+			}
+		}
 		if archive {
 			err := i.playbackKeepAlive(r.Context(), i.access(r, v), r.PathValue("id"), s)
 			if err == nil && save {

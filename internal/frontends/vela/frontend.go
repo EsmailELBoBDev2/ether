@@ -796,7 +796,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Sign-out has no request payload or replay result that needs persistence.
-	if r.Pattern == "POST /vela/v0/titles/{id}/launch" || r.Pattern == "POST /vela/v0/auth/revoke" || r.Pattern == "DELETE /vela/v0/disc-sessions/{id}" {
+	if r.Pattern == "POST /vela/v0/profiles/switch" || r.Pattern == "POST /vela/v0/titles/{id}/launch" || r.Pattern == "POST /vela/v0/auth/revoke" || r.Pattern == "DELETE /vela/v0/disc-sessions/{id}" {
 		i.mux.ServeHTTP(w, r)
 		return
 	}
@@ -1176,6 +1176,8 @@ func (i *instance) routes() {
 	for _, p := range []string{"sign-in", "plex", "plex/profile", plexProfileChallengeRoute, plexProfileEnrollRoute, "refresh", "web-code", "web-code/redeem", "device", "device/poll", "device/approve", "quick-connect", "quick-connect/poll", "quick-connect/approve"} {
 		i.route("POST", "/auth/"+p, i.auth)
 	}
+	i.route("GET", "/profiles", i.profiles)
+	i.route("POST", "/profiles/switch", i.switchProfile)
 	i.route("GET", "/bootstrap", i.bootstrap)
 	i.route("GET", "/calendar", i.calendar)
 	i.route("GET", "/rows", i.rows)
@@ -1437,7 +1439,12 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 		live = i.liveTVAvailable(r.Context(), v)
 	}
 	c := i.capabilitiesForLive(live)
-	if !plexHomeSwitchAllowed {
+	canSignIn := true
+	if v != nil {
+		access, _ := authhdr.Bearer(r.Header.Get("Authorization"))
+		canSignIn = i.profileCredentialCanSignIn(r, access)
+	}
+	if !plexHomeSwitchAllowed || !canSignIn {
 		delete(c, "plexHomeProfiles")
 		delete(c, plexProfileEnrollFeature)
 	}
@@ -1453,7 +1460,10 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 	if v != nil {
 		c["searchKinds"], _ = i.searchKinds(r, v)
 		if features, ok := c["features"].(object); ok {
-			features["quickConnectApproval"] = object{"available": i.quickConnectApprovalAvailable(v)}
+			if _, available := i.profileIdentity(); available {
+				features["profileSwitching"] = object{"available": true}
+			}
+			features["quickConnectApproval"] = object{"available": canSignIn && i.quickConnectApprovalAvailable(v)}
 			adaptive := i.proactiveFallbackAvailableFor(v)
 			features["proactiveFallback"] = object{"available": adaptive}
 			features["adaptiveHLS"] = object{"available": adaptive, "serverHandoff": adaptive}
@@ -1525,6 +1535,9 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	ctx, cancel := i.watchProfileScope(r.Context(), scope, frontend.Device{ID: deviceID})
+	defer cancel()
+	r = r.WithContext(ctx)
 	if strings.HasPrefix(tail, "archive/") {
 		i.serveCatchUpMedia(w, r, viewer, s, strings.TrimPrefix(tail, "archive/"))
 		return

@@ -590,7 +590,9 @@ func (i *instance) downloadFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", source.ETag)
 	w.Header().Set("Content-Type", source.MIME)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ticket.filename}))
-	r = r.WithContext(frontend.WithDownloadRange(r.Context()))
+	ctx, cancel := i.watchProfileScope(r.Context(), ticket.access.scope, ticket.access.device)
+	defer cancel()
+	r = r.WithContext(frontend.WithDownloadRange(ctx))
 	rangefile.ServeChecked(w, r, ticket.filename, "", source.Size, time.Time{}, source.ReaderAt, source.ReadFailed)
 }
 

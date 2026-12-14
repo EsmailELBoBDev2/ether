@@ -188,6 +188,9 @@ func (p *SignInProviders) apply(ctx context.Context, provider config.SignInProvi
 		return 0, 0, err
 	}
 	defer tx.Rollback()
+	if err := lockProfiles(ctx, tx); err != nil {
+		return 0, 0, err
+	}
 	// Serialize account creation, membership and policy changes across nodes.
 	if err = store.LockKey(ctx, store.DialectOf(db), tx, "sign-in:"+key+":"+account.ExternalID); err != nil {
 		return 0, 0, err

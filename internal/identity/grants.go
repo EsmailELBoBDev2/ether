@@ -63,6 +63,8 @@ type Grants struct {
 	ttl            time.Duration
 	now            func() time.Time
 	gen            atomic.Uint64
+	profileWatchMu sync.Mutex
+	profileWatch   map[string]*profileRevocationWatch
 	touchMu        sync.Mutex
 	touchPending   map[grantTouchKey]grantTouch
 	touchGen       uint64

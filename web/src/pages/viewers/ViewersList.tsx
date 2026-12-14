@@ -22,6 +22,7 @@ import { useAsync } from "../../lib/hooks";
 import type { EtherUser } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { isActiveViewer, isPlexSource, LifecycleBadges, lifecycleOf } from "./lifecycle";
+import { ViewerGroups } from "./ViewerGroups";
 import { AddViewerDrawer } from "./ManageViewers";
 import { ImportPlexViewersDrawer } from "./ImportPlexViewersDrawer";
 import { SignInProviders, useSignInProviders } from "./sections/SignInProviders";
@@ -37,6 +38,7 @@ const TABS = localized(
   () =>
     [
       { key: "people", label: t("People") },
+      { key: "groups", label: t("Groups") },
       { key: "access", label: t("Access") },
       { key: "watchlists", label: t("Watchlists") },
       { key: "security", label: t("Security") },
@@ -45,6 +47,7 @@ const TABS = localized(
 );
 
 type ViewersTab = (typeof TABS)[number]["key"];
+const tabHref = (key: string) => (key === "people" ? "/viewers" : `/viewers/${key}`);
 
 export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
   const app = useAppOptional();
@@ -57,7 +60,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
   const hasAccess = !admins && Boolean(access?.plugins.length || access?.providers?.length);
   const tabs = TABS.filter((item) => {
     if (item.key === "access") return hasAccess;
-    if (item.key === "security") return !admins;
+    if (item.key === "groups" || item.key === "security") return !admins;
     if (item.key === "admins") {
       return !admins || admins.role.fullAccess || admins.role.permissions.includes("admins.manage");
     }
@@ -80,7 +83,17 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
       setSyncing(false);
     }
   };
-  if (tab === "access" && !hasAccess && !signInProviders.loading && !signInProviders.error) {
+  if (tab === "groups") {
+    return admins ? (
+      <Navigate to="/viewers" replace />
+    ) : (
+      <ViewerGroups tabs={tabs} tabHref={tabHref} />
+    );
+  }
+  if (
+    tab === "access" &&
+    (admins || (!hasAccess && !signInProviders.loading && !signInProviders.error))
+  ) {
     return <Navigate to="/viewers" replace />;
   }
   return (
@@ -89,7 +102,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
       base="/viewers"
       tabs={tabs}
       active={tab === "access" && !hasAccess ? "people" : tab}
-      tabHref={(key) => (key === "people" ? "/viewers" : `/viewers/${key}`)}
+      tabHref={tabHref}
     >
       {tab === "people" && (
         <>
@@ -132,7 +145,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
           />
         </>
       )}
-      {tab === "access" && !admins && <SignInProviders settings={signInProviders} />}
+      {tab === "access" && <SignInProviders settings={signInProviders} />}
       {tab === "watchlists" && <WatchlistAlerts />}
       {tab === "security" && <SignInLockouts />}
       {tab === "admins" && <Admins />}

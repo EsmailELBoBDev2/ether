@@ -160,6 +160,9 @@ func (l *Local) LinkDirectoryAccount(ctx context.Context, viewer int64, plugin, 
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockProfiles(ctx, tx); err != nil {
+		return err
+	}
 	key := providerPrefix + plugin
 	if err := store.LockKey(ctx, store.DialectOf(l.db), tx, "sign-in:"+key+":"+externalID); err != nil {
 		return err
@@ -212,6 +215,9 @@ func (l *Local) UnlinkDirectoryAccount(ctx context.Context, viewer int64) error 
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockProfiles(ctx, tx); err != nil {
+		return err
+	}
 	if err := lockRefreshViewer(ctx, tx, viewer); err != nil {
 		return err
 	}

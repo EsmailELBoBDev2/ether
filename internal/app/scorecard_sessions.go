@@ -211,6 +211,13 @@ func (s scorecardSessionWrapper) ReportProgress(ctx context.Context, a frontend.
 	}
 	return core.ErrNotAvailable
 }
+func (s scorecardSessionWrapper) RetireProfilePlayback(ctx context.Context, access frontend.SessionAccess, id string) error {
+	if retire, ok := s.embeddedScorecardSessions.(frontend.ProfilePlaybackRetirer); ok {
+		return retire.RetireProfilePlayback(ctx, access, id)
+	}
+	return core.ErrNotAvailable
+}
+
 func (s scorecardSessionWrapper) StopPlayback(ctx context.Context, playID string) bool {
 	if rt := s.runtime(); rt != nil {
 		return rt.StopPlayback(ctx, playID)

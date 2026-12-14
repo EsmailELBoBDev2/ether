@@ -238,10 +238,17 @@ func (h *Handler) handleViewer(w http.ResponseWriter, r *http.Request) {
 	for _, a := range recent {
 		rv = append(rv, recentViewing{Title: homeCard(a.Title), At: a.At.UTC(), Completed: a.Completed, Progress: a.Progress})
 	}
+	var pinSet *bool
+	if h.profileConsoleOwner(r) && h.deps.IdentityGrants != nil && u.Origin != "dlna_guest" {
+		if set, err := h.deps.IdentityGrants.ProfilePINSet(r.Context(), u.ID); err == nil {
+			pinSet = &set
+		}
+	}
 	writeJSON(w, http.StatusOK, struct {
 		viewer
-		Recent []recentViewing `json:"recent"`
-	}{toViewer(*u, stats[u.ID]), rv})
+		Recent             []recentViewing `json:"recent"`
+		ProfilePINRequired *bool           `json:"profilePinRequired,omitempty"`
+	}{toViewer(*u, stats[u.ID]), rv, pinSet})
 }
 
 type viewerRecommendationLanguages interface {

@@ -199,6 +199,8 @@ var tierUntouchedTables = []string{
 	"transcode_decode_caps", // Device capabilities hold no title references.
 	// Per-viewer Home generations hold no title references.
 	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
+	// Per-viewer counters track changes to watchlist_items, which holds the title keys.
+	"watchlist_revisions",
 	"loudness_",        // Measured loudness, rebuilt on the next play-through.
 	"personalize_meta", // One-time migration markers, no titles.
 	// Revision and sequencing rows scoped to a viewer, or aggregated globally.
@@ -270,6 +272,7 @@ var tierUntouchedTables = []string{
 	// Accounts, identity, sessions and devices.
 	"auth_", "identity_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
 	"safety_parents", "safety_parent_groups", "safety_watch_days", "safety_watch_sittings",
+	"safety_limit_notices", // Delivery records keyed by session and notice.
 	// Download quota ledger: counts a viewer's downloads per day; a removed
 	// title only frees a quota entry and is never a reason to keep it.
 	"safety_download_usage", "safety_prepared_download_reservations", "safety_download_bookings",

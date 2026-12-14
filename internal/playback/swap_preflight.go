@@ -42,13 +42,13 @@ func (m *Manager) probedNeedsVideoTranscode(info core.MediaInfo, caps core.Clien
 		caps.NoVideoTranscode = true
 	}
 	opts := core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}
-	if caps.OriginalSourceVideoCandidate(info.Container, video.Codec) {
-		original := caps.OriginalPlayback
-		fallback, _ := m.deps.Transcoder.(interface{ AudioFallbackAvailable() bool })
-		if (original.Supports(info, -1) || (fallback != nil && fallback.AudioFallbackAvailable() && original.SupportsAudio("aac") && original.SupportsVideo(info))) &&
-			len(transcode.OriginalPlaybackBudgetRejection(info, caps, core.DecideOptions{MaxHeight: caps.MaxHeight}, m.config().Transcode.RemoteMaxBitrateKbps)) == 0 {
-			return core.Decision{Kind: core.DecisionDirectPlay, Container: info.Container, VideoCodec: video.Codec, VideoCopy: true, Reason: "original_runtime"}, false
-		}
+	// Source preparation checks video copy. The broker checks the selected
+	// tracks and available audio fallback when it chooses a playback path.
+	originalOpts := opts
+	originalOpts.MaxHeight = caps.MaxHeight
+	if caps.OriginalSourceVideoCandidate(info.Container, video.Codec) && caps.OriginalPlayback.SupportsVideo(info) &&
+		len(transcode.OriginalPlaybackBudgetRejection(info, caps, originalOpts, m.config().Transcode.RemoteMaxBitrateKbps)) == 0 {
+		return core.Decision{Kind: core.DecisionDirectPlay, Container: info.Container, VideoCodec: video.Codec, VideoCopy: true, Reason: "original_runtime"}, false
 	}
 	var dec core.Decision
 	if m.deps.Transcoder != nil {

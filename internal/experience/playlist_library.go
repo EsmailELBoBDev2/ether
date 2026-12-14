@@ -180,12 +180,14 @@ func (s *Service) playlistContents(ctx context.Context, v *core.User, playlist *
 func visiblePlaylistEntries(playlist *core.Playlist, visibleMap map[core.RatingKey]core.Title) []frontend.PlaylistEntry {
 	entryIDs := playlistEntryIDs(playlist)
 	entries := make([]frontend.PlaylistEntry, 0, len(playlist.Items))
+	occurrences := make(map[core.RatingKey]int)
 	for idx, itemKey := range playlist.Items {
 		title, ok := visibleMap[itemKey]
 		if !ok {
 			continue
 		}
-		entry := frontend.PlaylistEntry{EntryID: entryIDs[idx], Title: title}
+		entry := frontend.PlaylistEntry{EntryID: entryIDs[idx], Title: title, Occurrence: occurrences[itemKey]}
+		occurrences[itemKey]++
 		if idx < len(playlist.ItemIDs) {
 			entry.StorageID = playlist.ItemIDs[idx]
 		}

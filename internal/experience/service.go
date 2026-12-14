@@ -2101,7 +2101,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		check.FilterByProviderIDs = false
 		check.ProviderIDs = nil
 		filtered := make([]core.Title, 0, len(items))
-		entryIDs := make(map[core.RatingKey][]int64)
+		entryIndexes := make(map[core.RatingKey][]int)
 		for idx, title := range items {
 			if q.FilterByProviderIDs && !providerKeySet[title.Key] && !titleMatchesProviderIDs(title, q.ProviderIDs) {
 				continue
@@ -2113,7 +2113,7 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			if ok {
 				filtered = append(filtered, title)
 				if entries != nil {
-					entryIDs[title.Key] = append(entryIDs[title.Key], entries[idx].StorageID)
+					entryIndexes[title.Key] = append(entryIndexes[title.Key], idx)
 				}
 			}
 		}
@@ -2127,15 +2127,18 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 		}
 		page := core.Page{Items: items[start:end], Total: total}
 		if entries != nil {
+			page.PlaylistOccurrences = make([]int, 0, end-start)
 			page.PlaylistItemIDs = make([]int64, 0, end-start)
 			// Sorting is stable, and all occurrences of a title share the
 			// same sort and filter values. Consume them before paging.
 			for index, title := range items[:end] {
-				ids := entryIDs[title.Key]
+				indexes := entryIndexes[title.Key]
 				if index >= start {
-					page.PlaylistItemIDs = append(page.PlaylistItemIDs, ids[0])
+					entry := entries[indexes[0]]
+					page.PlaylistOccurrences = append(page.PlaylistOccurrences, entry.Occurrence)
+					page.PlaylistItemIDs = append(page.PlaylistItemIDs, entry.StorageID)
 				}
-				entryIDs[title.Key] = ids[1:]
+				entryIndexes[title.Key] = indexes[1:]
 			}
 		}
 		return page, nil

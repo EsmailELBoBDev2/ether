@@ -371,6 +371,8 @@ type Page struct {
 	PlaylistItemIDs []int64
 	// PlaylistDurationSec is the sum of stored runtimes before paging a smart playlist.
 	PlaylistDurationSec int64
+	// PlaylistOccurrences parallels Items for pages over a stored playlist.
+	PlaylistOccurrences []int
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool

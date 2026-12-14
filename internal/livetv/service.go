@@ -1055,6 +1055,19 @@ func blocksOverlap(a, b Block) bool {
 }
 
 func validateChannel(c *Channel) error {
+	if len(c.PINLockedTitles) > 100 {
+		return fmt.Errorf("choose at most 100 titles to lock")
+	}
+	c.PINLockedTitles = slices.Clone(c.PINLockedTitles)
+	for i, title := range c.PINLockedTitles {
+		title = strings.TrimSpace(title)
+		if title == "" || len(title) > 512 {
+			return fmt.Errorf("invalid title to lock")
+		}
+		c.PINLockedTitles[i] = title
+	}
+	slices.Sort(c.PINLockedTitles)
+	c.PINLockedTitles = slices.Compact(c.PINLockedTitles)
 	apps, err := normalizeHiddenApps(c.HiddenApps)
 	if err != nil {
 		return err
@@ -1490,7 +1503,7 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 }
 
 func (s *Service) allowedWithLookup(ctx context.Context, u *core.User, c Channel, p *Programme, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
-	if u == nil || !c.Enabled || c.MergedInto != "" {
+	if u == nil || !c.Enabled || c.MergedInto != "" || !channelPINAllows(ctx, c, p) {
 		return false
 	}
 	if app := core.LiveApp(ctx); app != "" && slices.Contains(c.HiddenApps, app) {
@@ -1593,6 +1606,11 @@ func (s *Service) AllowedChannelCached(ctx context.Context, u *core.User, id str
 	if len(programmes) > 0 {
 		current = &programmes[0]
 	}
+	// The explicit Vela play request presents its PIN when the plan opens.
+	// Ordinary lookups and legacy players continue to hide locked media.
+	if core.RequestedLivePIN(ctx).Device != "" {
+		ctx = context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
+	}
 	if !s.allowedWithLookup(ctx, u, c, current, cached, true) {
 		return core.ErrNotFound
 	}
@@ -1657,8 +1675,12 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 	var positions []int
 	audience := make([]bool, len(cs))
 	for i, c := range cs {
-		audience[i] = s.audienceAllowed(ctx, u, c)
-		if audience[i] && (rated || c.Kind == "virtual" || logos != nil) {
+		channelCtx := ctx
+		if ctx.Value(pinChannelListKey{}) == true && c.PINLocked {
+			channelCtx = context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
+		}
+		audience[i] = s.audienceAllowed(channelCtx, u, c)
+		if audience[i] && (rated || c.Kind == "virtual" || logos != nil || len(c.PINLockedTitles) > 0) {
 			guided = append(guided, c)
 			positions = append(positions, i)
 		}
@@ -1697,6 +1719,15 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			programme = &p
 		}
 		lookup := policy.lookup(c)
+		if ctx.Value(pinChannelListKey{}) == true && (c.PINLocked || lockedProgramme(c, programme) != "") {
+			// Vela can offer a PIN prompt using just the channel ID. Its guide
+			// and artwork still use the normal programme visibility checks.
+			listCtx := context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
+			if s.allowedProgrammeWithLookup(listCtx, u, c, programme, lookup) {
+				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, PINLocked: true})
+			}
+			continue
+		}
 		if logos != nil {
 			logos[c.ID] = s.allowedProgrammeWithLookup(ctx, u, c, programme, lookup)
 			if !rated && c.Kind != "virtual" {
@@ -2138,6 +2169,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 	}
 	return Channel{
 		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, sweepKey: c.sweepKey,
+		PINLocked: c.PINLocked, PINLockedTitles: c.PINLockedTitles,
 		Private: c.Private, Enabled: c.Enabled, Favorite: c.Favorite, HiddenApps: hidden, ShownApps: c.ShownApps,
 		Rating: c.Rating, Logo: c.Logo, SourceID: c.SourceID,
 		GuideID: c.GuideID, GuideSourceID: c.GuideSourceID, Group: c.Group,

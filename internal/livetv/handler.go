@@ -632,6 +632,13 @@ func ownerResult(w http.ResponseWriter, v any, err error, languages ...string) {
 			}
 		}
 		errBody := map[string]any{"code": "livetv", "message": err.Error()}
+		if code := core.LivePINCode(err); code != "" {
+			status, errBody["code"] = http.StatusForbidden, code
+		}
+		var limited *frontend.IdentityRateLimitError
+		if errors.As(err, &limited) {
+			status, errBody["code"] = http.StatusTooManyRequests, "profile_pin_rate_limit"
+		}
 		if errors.Is(err, errStreamDestination) {
 			detail := frontend.DiagnoseLiveTV("tune", err, languages...)
 			errBody["code"], errBody["message"] = detail.Code, detail.Message

@@ -157,6 +157,8 @@ func (i *instance) access(r *http.Request, v *frontend.Viewer) frontend.SessionA
 }
 
 type playbackRequest struct {
+	PIN                         string `json:"pin,omitempty"`
+	CreatePIN                   bool   `json:"createPin,omitempty"`
 	TitleID, ChannelID, ExtraID string
 	catchUpTarget
 	Kind            string
@@ -188,6 +190,9 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 	if body(r, &b) != nil || b.Client.Device.ID != requestDevice(r).ID {
 		problem(w, 400, "request", "invalid_target")
 		return
+	}
+	if b.ChannelID != "" && !b.catchUpTarget.specified() {
+		r = r.WithContext(frontend.WithLivePIN(r.Context(), frontend.LivePIN{PIN: b.PIN, Create: b.CreatePIN, Device: requestDevice(r).ID}))
 	}
 	i.rememberNegotiatedClient(r, b.Client)
 	if b.Context != nil && b.TitleID != "" {
@@ -373,6 +378,11 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 			return
 		}
 		if b.ChannelID != "" {
+			var limited *frontend.IdentityRateLimitError
+			if frontend.LivePINCode(e) != "" || errors.As(e, &limited) {
+				i.failFor(w, v, e, r)
+				return
+			}
 			if errors.Is(e, frontend.ErrTooManyTranscodes) || errors.Is(e, frontend.ErrTranscodeCapacity) || errors.Is(e, frontend.ErrStreamLimit) || errors.Is(e, frontend.ErrSessionBusy) {
 				i.failFor(w, v, e, r)
 				return

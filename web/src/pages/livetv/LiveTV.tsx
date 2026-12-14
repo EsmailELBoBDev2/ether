@@ -47,6 +47,7 @@ import {
 } from "./ChannelStudio";
 import { GuideMatchPanel } from "./GuideData";
 import { type ChannelPatch, patchChannel } from "./ChannelBulkBar";
+import { ChannelPINLock } from "./ChannelPINLock";
 import { ChannelDrawerBody } from "./ChannelDrawerBody";
 import { ChannelsWorkspace, type ChannelFilter, type ChannelSort } from "./ChannelsWorkspace";
 import type { ReorderPlan } from "./reorder";
@@ -174,6 +175,7 @@ export default function LiveTV() {
   const [inspectOpen, setInspectOpen] = useState(false);
   const [previewChannel, setPreviewChannel] = useState<Channel | null>(null);
   const [describing, setDescribing] = useState(false);
+  const [pinLock, setPINLock] = useState(false);
   const [draft, setDraft] = useState<StudioDraft | null>(null);
   const [baseline, setBaseline] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1259,6 +1261,11 @@ export default function LiveTV() {
         footer={
           editing ? (
             <div className="flex w-full flex-wrap items-center gap-2">
+              {draft && (
+                <Button variant="outline" size="sm" onClick={() => setPINLock(true)}>
+                  {t("PIN lock")}
+                </Button>
+              )}
               {dirty ? <Badge variant="warning">{t("Unsaved changes")}</Badge> : null}
               <div className="ml-auto flex gap-2">
                 <Button
@@ -1341,6 +1348,16 @@ export default function LiveTV() {
           )}
         </ChannelDrawerBody>
       </Drawer>
+      {pinLock && editing && draft && (
+        <ChannelPINLock
+          channel={draft.channel}
+          onClose={() => setPINLock(false)}
+          onChange={(lock) => {
+            setDraft({ ...draft, channel: { ...draft.channel, ...lock } });
+            setPINLock(false);
+          }}
+        />
+      )}
       <ProgrammeInspector
         open={inspectOpen}
         inspected={

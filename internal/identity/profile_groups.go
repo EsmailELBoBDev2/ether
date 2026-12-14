@@ -273,3 +273,76 @@ func (g *Grants) ProfilePINSet(ctx context.Context, viewer int64) (bool, error) 
 	err := g.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM vela_profile_pins WHERE viewer_id=?)`, viewer).Scan(&set)
 	return set, err
 }
+
+// CheckLivePIN uses the profile switcher's PIN and attempt budget. A setup
+// request can create a missing PIN, but cannot replace one another request set.
+func (g *Grants) CheckLivePIN(ctx context.Context, viewer int64, request core.LivePIN) error {
+	var hash string
+	err := g.db.QueryRowContext(ctx, `SELECT password_hash FROM vela_profile_pins WHERE viewer_id=?`, viewer).Scan(&hash)
+	create := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !create {
+		return err
+	}
+	if create && !request.Create {
+		return core.ErrLivePINSetup
+	}
+	if request.PIN == "" {
+		return core.ErrLivePINRequired
+	}
+	select {
+	case loginKDFSlots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-loginKDFSlots }()
+	tx, err := g.beginProfiles(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := countProfileAttempts(ctx, tx, viewer, request.Device, g.now().UnixMilli()); err != nil {
+		return err
+	}
+	if !validProfilePIN(request.PIN) {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		return core.ErrLivePINIncorrect
+	}
+
+	if create {
+		hash, err = hashPasswordWith(argonCurrent, request.PIN)
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `INSERT INTO vela_profile_pins(viewer_id,password_hash,revision)
+			SELECT id,?,1 FROM auth_users WHERE id=? AND active=1 AND origin<>'dlna_guest'
+			ON CONFLICT(viewer_id) DO NOTHING`, hash, viewer)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return core.ErrLivePINRequired
+		}
+	} else {
+		var current string
+		err := tx.QueryRowContext(ctx, `SELECT password_hash FROM vela_profile_pins WHERE viewer_id=?`, viewer).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			return core.ErrLivePINSetup
+		}
+		if err != nil {
+			return err
+		}
+		if current != hash || !verifyPassword(current, request.PIN) {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			return core.ErrLivePINIncorrect
+		}
+	}
+	return tx.Commit()
+}

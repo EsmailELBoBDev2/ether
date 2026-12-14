@@ -142,6 +142,8 @@ type ChannelArchive struct {
 }
 
 type Channel struct {
+	PINLocked            bool         `json:"pinLocked,omitempty"`
+	PINLockedTitles      []string     `json:"pinLockedTitles,omitempty"`
 	Pins                 []PinnedSlot `json:"pins,omitempty"`
 	programmingFill      bool
 	programmingNotBefore time.Time
@@ -440,6 +442,7 @@ type Policy struct {
 	channelSet map[string]struct{} // Channels as a set for long lists; see indexChannels
 }
 type Options struct {
+	CheckProfilePIN func(context.Context, int64, core.LivePIN) error
 	OperatorPolicy  operatorpolicy.Policy
 	ActivityChanged func(bool) // worker lifetime transition after channels appear or disappear
 	NewTimer        func(time.Duration) *time.Timer

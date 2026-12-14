@@ -1,0 +1,73 @@
+package pluginitems
+
+import (
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func TestSQLiteUnchangedItemSkipsFacetAndCollectionWrites(t *testing.T) {
+	ctx := t.Context()
+	s, db := openTestService(t, Options{})
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite trigger test")
+	}
+	const pluginID, libraryID, collectionID = "test.unchanged-facets", 86, 7
+	decl := sampleBookDecl()
+	if _, err := s.UpsertKind(ctx, pluginID, libraryID, decl, false); err != nil {
+		t.Fatal(err)
+	}
+	item := core.KindItem{ID: "a", Level: "series", Title: "Book", Year: 2024, Rating: 5.25, Released: 1704067200}
+	if _, err := s.UpsertItems(ctx, pluginID, decl.Key, []core.KindItem{item}); err != nil {
+		t.Fatal(err)
+	}
+	ref := core.NewItemRef(pluginID, decl.Key, item.ID)
+	playlist := core.NewItemRef(pluginID, decl.Key, "playlist")
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	if err := s.ReplaceCollectionItemsTx(ctx, tx, collectionID, []core.ItemRef{ref}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO plugin_item_members(item_ref,position,member_ref) VALUES(?,0,?)", playlist, ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncPlaylistOrderTx(ctx, tx, playlist, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	var before, after int64
+	if err := tx.QueryRowContext(ctx, "SELECT total_changes()").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE plugin_items SET year=year,rating=rating,released=released,sort_title=sort_title
+WHERE item_ref=?`, ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT total_changes()").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if delta := after - before; delta != 1 {
+		t.Fatalf("unchanged update affected %d rows, want only the source item", delta)
+	}
+
+	if _, err := tx.ExecContext(ctx, "UPDATE plugin_items SET year=2025 WHERE item_ref=?", ref); err != nil {
+		t.Fatal(err)
+	}
+	var collectionYear, playlistYear, facetCount int
+	if err := tx.QueryRowContext(ctx, `
+SELECT (SELECT year FROM plugin_collection_items WHERE collection_id=? AND item_ref=?),
+       (SELECT year FROM plugin_playlist_order WHERE playlist_ref=? AND position=0),
+       (SELECT cnt FROM plugin_facet_number_count
+        WHERE library_id=? AND level='series' AND kind='year' AND field='' AND bucket=2025)`,
+		collectionID, ref, playlist, libraryID).Scan(&collectionYear, &playlistYear, &facetCount); err != nil {
+		t.Fatal(err)
+	}
+	if collectionYear != 2025 || playlistYear != 2025 || facetCount != 1 {
+		t.Fatalf("changed year did not propagate: collection=%d playlist=%d facet count=%d", collectionYear, playlistYear, facetCount)
+	}
+}

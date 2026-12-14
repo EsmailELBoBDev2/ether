@@ -34,8 +34,8 @@ func (s *Service) SetProfileDetails(ctx context.Context, id int64, name *string,
 	}
 	result, err := s.db.ExecContext(ctx, `UPDATE auth_users SET profile_name=COALESCE(?,profile_name),
 		profile_photo_tag=COALESCE(?,profile_photo_tag),
-		profile_photo=CASE WHEN ? THEN ? ELSE profile_photo END, updated_at=?
-		WHERE id=?`, nameValue, tag, photo != nil, data, s.o.Now().Unix(), id)
+		profile_photo=CASE WHEN ?=1 THEN ? ELSE profile_photo END, updated_at=?
+		WHERE id=?`, nameValue, tag, store.BoolInt(photo != nil), data, s.o.Now().Unix(), id)
 	if err != nil {
 		return err
 	}

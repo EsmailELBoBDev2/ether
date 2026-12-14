@@ -118,7 +118,7 @@ func (s *Service) peakStreams(ctx context.Context, out *Summary, user int64) err
 	}
 	openEnd := min(s.opts.Now().Unix(), until)
 	viewer := ""
-	args := []any{since, until, since, since, since, openEnd > since, since, until, openEnd}
+	args := []any{since, until, since, since, since, store.BoolInt(openEnd > since), since, until, openEnd}
 	if user != 0 {
 		viewer = ` AND user_id=?`
 		args = append(args, user)
@@ -130,7 +130,7 @@ func (s *Service) peakStreams(ctx context.Context, out *Summary, user int64) err
 		UNION ALL
 		SELECT * FROM stats_plays WHERE ended<>0 AND ended>? AND started<?
 		UNION ALL
-		SELECT * FROM stats_plays WHERE ended=0 AND started<? AND ?
+		SELECT * FROM stats_plays WHERE ended=0 AND started<? AND ?=1
 	), bounds AS (
 		SELECT CAST(? AS BIGINT) AS window_start, CAST(? AS BIGINT) AS window_end, CAST(? AS BIGINT) AS open_end
 	), period AS (

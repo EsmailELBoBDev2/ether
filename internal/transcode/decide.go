@@ -262,6 +262,37 @@ func audioTarget(caps core.ClientCaps, src *core.StreamInfo) string {
 	return "aac"
 }
 
+func losslessAudio(a *core.StreamInfo) bool {
+	if a == nil {
+		return false
+	}
+	switch a.Codec {
+	case "flac", "truehd", "mlp", "dtshd", "dts-hd", "dtshd_ma", "dca-ma", "alac", "wavpack", "ape", "tta", "als", "wmalossless":
+		return true
+	case "dts", "dca":
+		return strings.HasPrefix(strings.ToLower(a.Profile), "dts-hd ma")
+	}
+	return a.Codec == "pcm" || strings.HasPrefix(a.Codec, "pcm_")
+}
+
+// lossyAudioTarget uses the streaming decoder list, including its channel limits.
+func lossyAudioTarget(caps core.ClientCaps, src *core.StreamInfo) string {
+	if len(caps.AudioCodecs) == 0 {
+		return "aac"
+	}
+	var codecs []string
+	for _, codec := range []string{"eac3", "ac3", "aac", "opus", "mp3"} {
+		if caps.SupportsAudio(codec) {
+			codecs = append(codecs, codec)
+		}
+	}
+	if len(codecs) == 0 {
+		return ""
+	}
+	caps.AudioCodecs = codecs
+	return audioTarget(caps, src)
+}
+
 // audioOnlyTarget picks the target codec for an audio-only transcode. When the
 // client explicitly requested a codec-specific progressive container (such as
 // mp3, ogg, opus, or flac) and accepts its codec, honor that container's codec
@@ -575,12 +606,14 @@ func encodeAudioPlan(codec string, a *core.StreamInfo, caps core.ClientCaps, cha
 }
 
 // planAudio is shared by remux and transcode.
-func planAudio(a *core.StreamInfo, caps core.ClientCaps, audioIssues []string, bitrateCap int, matroskaOut, segmented bool) audioPlan {
+func planAudio(a *core.StreamInfo, caps core.ClientCaps, audioIssues []string, bitrateCap int, matroskaOut, segmented bool, lossyTarget string) audioPlan {
 	if a == nil {
 		return audioPlan{copy: true}
 	}
 	var plan audioPlan
-	if len(audioIssues) == 0 && (hlsAudioOK(a.Codec) || matroskaOut && matroskaAudioOK(a.Codec, segmented)) {
+	if lossyTarget != "" {
+		plan = encodeAudioPlan(lossyTarget, a, caps, 0)
+	} else if len(audioIssues) == 0 && (hlsAudioOK(a.Codec) || matroskaOut && matroskaAudioOK(a.Codec, segmented)) {
 		plan = audioPlan{copy: true, codec: a.Codec, kbps: copiedAudioKbps(a)}
 	} else {
 		plan = encodeAudioPlan(audioTarget(caps, a), a, caps, 0)
@@ -1053,9 +1086,14 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// Run the same audio planner against the mux selected by each
 	// candidate: copying the source video and encoding it can select
 	// different containers.
-	planOutputAudio := func(videoCodec string) audioPlan {
+	planOutputAudio := func(videoCodec string, encodeVideo bool) audioPlan {
 		matroskaOut := a != nil && outputContainer(caps, opts, videoCodec, a.Codec) == ContainerMatroska
-		plan := planAudio(a, caps, audioIssues, bitrateCap, matroskaOut, opts.Protocol != core.ProtocolHTTP && !caps.Download)
+		var lossyTarget string
+		if !caps.Download && !opts.PreserveLosslessAudio && losslessAudio(a) &&
+			(encodeVideo || opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) {
+			lossyTarget = lossyAudioTarget(caps, a)
+		}
+		plan := planAudio(a, caps, audioIssues, bitrateCap, matroskaOut, opts.Protocol != core.ProtocolHTTP && !caps.Download, lossyTarget)
 		return segmentedAudioPlan(a, caps, opts, info.Container, videoCodec, plan)
 	}
 	videoCopyable := v == nil || (!caps.EffectiveAlwaysEncodeVideo() && len(videoIssues) == 0 && hlsVideoOK(v.Codec))
@@ -1063,7 +1101,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if v != nil {
 		copyVideo = v.Codec
 	}
-	remuxAudio := planOutputAudio(copyVideo)
+	remuxAudio := planOutputAudio(copyVideo, false)
 	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
 	burn = sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, copyContainer, false)) == SubtitleBurn
 	remux := d
@@ -1188,7 +1226,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// A per-decoder bound limits only the output codec it names.
 	heightCap = minPositive(heightCap, caps.VideoMaxHeights[codec])
 
-	audio := planOutputAudio(codec)
+	audio := planOutputAudio(codec, true)
 	if a != nil && bitrateCap > 0 && audio.kbps > bitrateCap-minRungVideoKbps && audio.copy {
 		audio = encodeAudioPlan(audioTarget(caps, a), a, caps, 0)
 		audio = segmentedAudioPlan(a, caps, opts, info.Container, codec, audio)

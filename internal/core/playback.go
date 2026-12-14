@@ -286,8 +286,10 @@ type DecideOptions struct {
 	// PreserveVideoForAudioFilters skips optional audio processing if it
 	// would turn a playable video copy into a video encode.
 	PreserveVideoForAudioFilters bool
-	ForceAudioEncode             bool // a copied track failed the negotiated output profile
-	BurnSubtitles                bool
+	// PreserveLosslessAudio skips optional audio encoding when conversion is off.
+	PreserveLosslessAudio bool
+	ForceAudioEncode      bool // a copied track failed the negotiated output profile
+	BurnSubtitles         bool
 	// BurnTextSubtitles lets BurnSubtitles burn a text track too. Set for
 	// a client that draws no soft text track in this playback (Plex Web
 	// asking to burn an ASS track). Additive.

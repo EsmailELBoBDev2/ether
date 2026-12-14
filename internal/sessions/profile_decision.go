@@ -1031,6 +1031,9 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 	// this actual stream set. A second language becomes the only audio.
 	output.Streams = nil
 	audio := profileStream(info, "audio", d.AudioStream)
+	if audio != nil && d.AudioCopy {
+		d.AudioCodec = audio.Codec
+	}
 	if video := info.Video(); video != nil {
 		output.Streams = append(output.Streams, *video)
 	}
@@ -1249,6 +1252,9 @@ func directFileDecision(info core.MediaInfo, opts core.DecideOptions) core.Decis
 }
 
 func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
+	if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding {
+		req.Intent.Options.PreserveLosslessAudio = true
+	}
 	if req.Caps.StartupAVC && ps != nil && ps.Info.Video() != nil {
 		b.forceStartupAVC(&req)
 		return b.decideStartupAVC(ps, req)

@@ -942,18 +942,23 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	hlsOpts := opts
 	hlsOpts.Protocol = core.ProtocolHLS
 	hlsOpts.DirectPlay = false
+	if allowTranscoding != nil && !*allowTranscoding {
+		hlsOpts.PreserveLosslessAudio = true
+	}
 	forceEncode := caps.EffectiveAlwaysEncodeVideo()
 	if forceEncode {
 		hlsOpts.DirectStream = false
 	}
-	// Rebuild decisions made for another container and decisions that would
-	// lose the selected bitmap subtitle in the HLS mux.
+	// Rebuild decisions made for another container, decisions that would lose
+	// the selected bitmap subtitle, and copies the HLS profile cannot play.
+	profile := caps.Profiles
 	if dec.Kind == core.DecisionDirectPlay || opts.Protocol == core.ProtocolHTTP || opts.Protocol == core.ProtocolDASH ||
-		forceEncode && !dec.EncodesVideo(ps.Info) || !selectedBitmapDelivered(ps.Info, caps, hlsOpts, dec) {
-		if caps.Protocol == "vela" {
+		forceEncode && !dec.EncodesVideo(ps.Info) || !selectedBitmapDelivered(ps.Info, caps, hlsOpts, dec) ||
+		dec.AudioCopy && profile != nil && profile.Transcoding != nil && !profileDeliveryAllowed(profile, dec, ps.Info, core.ProtocolHLS) {
+		if caps.Protocol == "vela" || profile != nil && profile.Transcoding != nil {
 			// The original-file player can declare codecs that its HLS
 			// player lacks. Rebuild against the actual HLS profile.
-			output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: "vela", Caps: caps,
+			output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: caps.Protocol, Caps: caps,
 				Intent: frontend.PlayIntent{Options: hlsOpts, AllowTranscoding: allowTranscoding}})
 			if err != nil {
 				return output, false

@@ -290,6 +290,7 @@ func (e *Engine) Join(ctx context.Context, actor frontend.PartyActor, req fronte
 	if existing := memberOf(r, actor); existing != nil {
 		r.activity = e.now()
 		existing.connected = e.subs[actorKey(actor)] != nil || existing.connected
+		e.resumeIfReadyLocked(r)
 		view := e.viewLocked(r, existing)
 		e.mu.Unlock()
 		return view, nil
@@ -323,6 +324,7 @@ func (e *Engine) Join(ctx context.Context, actor frontend.PartyActor, req fronte
 	r.updated = e.now()
 	r.activity = r.updated
 	e.announceLocked(r, m, true)
+	e.resumeIfReadyLocked(r)
 	return e.viewLocked(r, m), nil
 }
 
@@ -524,17 +526,17 @@ func (e *Engine) Transport(ctx context.Context, actor frontend.PartyActor, roomI
 }
 
 func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg frontend.PartyReport) error {
-	if msg.Kind == "buffering" && msg.Position < 0 {
-		return frontend.ErrPartyForbidden
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	r, m := e.roomOfLocked(actor)
 	if r == nil || m == nil {
 		return frontend.ErrPartyNotFound
 	}
-	if (msg.Kind == "ready" || msg.Kind == "buffering") && !r.matchesOccurrence(msg.Playlist) {
+	if (msg.Kind == "ready" || msg.Kind == "buffering" || msg.Kind == "state") && !r.matchesOccurrence(msg.Playlist) {
 		return nil
+	}
+	if msg.Kind == "buffering" && msg.Position < 0 {
+		return frontend.ErrPartyForbidden
 	}
 	r.activity = e.now()
 	if msg.Kind != "ping" {
@@ -551,7 +553,7 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 				if errors.Is(err, core.ErrStreamLimit) {
 					m.blocked = true
 					e.emit(m, frontend.PartyEvent{Type: "error", ErrorCode: "stream_limit", ErrorMessage: "This profile is already using its available streams."})
-					e.snapshotsLocked(r)
+					e.readinessChangedLocked(r)
 					return frontend.ErrPartyForbidden
 				}
 				return err
@@ -559,27 +561,21 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 		}
 		m.session = msg.SessionID
 		m.blocked = false
-		e.snapshotsLocked(r)
+		e.readinessChangedLocked(r)
 	case "buffering":
 		m.buffering = true
 		m.ready = false
-		if r.play == "playing" {
-			r.play = "waiting"
-			e.issueLocked(r, "pause", msg.Position)
+		if r.play == "playing" && m.waitsForReady() {
+			e.issueLocked(r, "buffer", msg.Position)
 			e.stateLocked(r, "Buffer")
 		} else {
-			e.snapshotsLocked(r)
+			e.readinessChangedLocked(r)
 		}
 	case "ready":
 		m.buffering = false
 		m.ready = true
 		m.session = cmp.Or(msg.SessionID, m.session)
-		if r.play == "waiting" && r.allReady() {
-			r.phase = "playing"
-			e.issueLocked(r, "play", r.anchor)
-		} else {
-			e.snapshotsLocked(r)
-		}
+		e.readinessChangedLocked(r)
 	case "state":
 		if msg.SessionID != "" {
 			m.session = msg.SessionID
@@ -596,20 +592,18 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 				e.issueLocked(r, "seek", msg.Position)
 			}
 		}
+		e.resumeIfReadyLocked(r)
 	case "lobby":
 		if msg.Lobby != nil {
 			m.lobby = *msg.Lobby
 		}
-		e.snapshotsLocked(r)
+		e.readinessChangedLocked(r)
 	case "ignore":
 		if msg.Ignore != nil {
 			m.ignore = *msg.Ignore
 			r.generation++
-			e.snapshotsLocked(r)
-			if r.play == "waiting" && r.allReady() {
-				e.issueLocked(r, "play", r.anchor)
-			}
 		}
+		e.readinessChangedLocked(r)
 	default:
 		return frontend.ErrPartyForbidden
 	}
@@ -706,6 +700,7 @@ func (e *Engine) OpenSocket(_ context.Context, roomID, raw string) (frontend.Par
 	m.connected = true
 	r.activity = e.now()
 	e.catchupLocked(r, m)
+	e.resumeIfReadyLocked(r)
 	subID := e.subs[tk.key].id
 	key := tk.key
 	return frontend.PartySocket{Actor: frontend.PartyActor{Viewer: m.viewer, Device: m.device, Protocol: m.protocol, Capabilities: m.caps}, Events: ch, Close: func() { e.unbind(key, subID) }}, nil
@@ -724,6 +719,7 @@ func (e *Engine) Subscribe(actor frontend.PartyActor) (<-chan frontend.PartyEven
 	if r, m := e.roomOfLocked(actor); r != nil && m != nil {
 		m.connected = true
 		e.catchupLocked(r, m)
+		e.resumeIfReadyLocked(r)
 	}
 	subID := e.subs[key].id
 	return ch, func() { e.unbind(key, subID) }
@@ -753,7 +749,7 @@ func (e *Engine) unbind(key string, id int64) {
 				m.connected = false
 				r.activity = e.now()
 				m.ready = false
-				e.snapshotsLocked(r)
+				e.readinessChangedLocked(r)
 			}
 		}
 	}
@@ -921,9 +917,16 @@ func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
 	now := e.now()
 	exec := now.Add(e.lead())
 	switch action {
-	case "pause":
-		if r.play == "playing" {
+	case "pause", "buffer":
+		switch {
+		case action == "buffer":
+			action = "pause"
+			r.play = "waiting"
+		case r.play == "playing":
 			pos = r.positionAt(exec)
+			r.play = "paused"
+		case r.play == "waiting":
+			pos = r.anchor
 			r.play = "paused"
 		}
 		r.anchor = pos
@@ -992,7 +995,7 @@ func (r *room) positionAt(now time.Time) time.Duration {
 func (r *room) allReady() bool {
 	saw := false
 	for _, m := range r.members {
-		if !m.connected || m.ignore || m.blocked {
+		if !m.waitsForReady() {
 			continue
 		}
 		saw = true
@@ -1001,6 +1004,24 @@ func (r *room) allReady() bool {
 		}
 	}
 	return saw
+}
+
+func (m *member) waitsForReady() bool {
+	return m.connected && !m.ignore && !m.blocked
+}
+
+func (e *Engine) resumeIfReadyLocked(r *room) bool {
+	if r.play != "waiting" || !r.allReady() {
+		return false
+	}
+	e.issueLocked(r, "play", r.anchor)
+	return true
+}
+
+func (e *Engine) readinessChangedLocked(r *room) {
+	if !e.resumeIfReadyLocked(r) {
+		e.snapshotsLocked(r)
+	}
 }
 
 func (r *room) canQueue(m *member) bool {
@@ -1278,6 +1299,7 @@ func (e *Engine) removeLocked(r *room, m *member, reason string) {
 			e.emit(o, frontend.PartyEvent{Type: "snapshot", View: e.viewLocked(r, o)})
 		}
 	}
+	e.resumeIfReadyLocked(r)
 }
 
 func (e *Engine) announceLocked(r *room, m *member, joined bool) {

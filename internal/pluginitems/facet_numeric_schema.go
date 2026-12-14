@@ -36,9 +36,7 @@ func facetKeyFloat(key int64) float64 {
 // upgrade from a release never builds the old rank and prefix tables.
 const numericFacetMigrationVersion = 61
 
-const numericFacetScopeColumns = "library_id,level,kind,field"
-
-func numericFacetSchema(pg bool) string {
+func numericFacetSchema(pg bool) (tables, indexes string) {
 	collation, position := "BINARY", "instr"
 	memberStorage, countStorage := " WITHOUT ROWID", " WITHOUT ROWID"
 	if pg {
@@ -47,17 +45,13 @@ func numericFacetSchema(pg bool) string {
 	}
 	// One exact membership per item and bucket. The primary key doubles
 	// as the maintenance index. Both read indexes preserve artwork order.
-	return fmt.Sprintf(`
+	tables = fmt.Sprintf(`
 CREATE TABLE plugin_facet_number_member (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
 	field TEXT NOT NULL, bucket BIGINT NOT NULL, item_ref TEXT COLLATE %[1]s NOT NULL,
 	released BIGINT NOT NULL, added_at BIGINT NOT NULL, year BIGINT NOT NULL, search_label TEXT NOT NULL,
 	PRIMARY KEY (item_ref, field, kind, bucket)
 )%[3]s;
-CREATE INDEX plugin_facet_number_newest ON plugin_facet_number_member
-	(library_id, level, kind, field, bucket, released DESC, added_at DESC, year DESC, item_ref);
-CREATE INDEX plugin_facet_number_probe ON plugin_facet_number_member
-	(library_id, level, kind, field, released DESC, added_at DESC, year DESC, item_ref, bucket);
 CREATE TABLE plugin_facet_number_count (
 	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
 	field TEXT NOT NULL, bucket BIGINT NOT NULL, cnt BIGINT NOT NULL, search_label TEXT NOT NULL,
@@ -72,13 +66,20 @@ CREATE TABLE plugin_facet_number_count (
 	) STORED,
 	PRIMARY KEY (library_id, level, kind, field, bucket)
 )%[4]s;
+`, collation, position, memberStorage, countStorage)
+	indexes = `
+CREATE INDEX plugin_facet_number_newest ON plugin_facet_number_member
+	(library_id, level, kind, field, bucket, released DESC, added_at DESC, year DESC, item_ref) WHERE kind<>'release-second';
+CREATE INDEX plugin_facet_number_probe ON plugin_facet_number_member
+	(library_id, level, kind, field, released DESC, added_at DESC, year DESC, item_ref, bucket) WHERE kind<>'release-second';
 CREATE INDEX plugin_facet_number_by_count ON plugin_facet_number_count
 	(library_id, level, kind, field, cnt DESC, bucket);
 CREATE INDEX plugin_facet_number_word_a ON plugin_facet_number_count
 	(library_id, level, kind, field, search_a, bucket, cnt) WHERE search_a<>'';
 CREATE INDEX plugin_facet_number_word_b ON plugin_facet_number_count
 	(library_id, level, kind, field, search_b, bucket, cnt) WHERE search_b<>'';
-`, collation, position, memberStorage, countStorage)
+`
+	return tables, indexes
 }
 
 const numericFacetMemberInsert = `INSERT INTO plugin_facet_number_member
@@ -135,21 +136,18 @@ func numericFieldSource(pg bool, where string) string {
 SELECT DISTINCT library_id,level,kind,field,bucket,item_ref,released,added_at,year,search_label FROM facets`
 }
 
-func numericItemSource(pg bool, where, changed string) string {
+func numericItemSource(pg bool, where string) string {
 	var arms []string
-	add := func(kind, key, label, present, change string) {
+	add := func(kind, key, label, present string) {
 		predicate := where + " AND " + present
-		if changed != "" {
-			predicate += " AND (" + changed + " OR " + change + ")"
-		}
 		arms = append(arms, "SELECT library_id,level,'"+kind+"','',"+key+
 			",item_ref,released,added_at,year,"+label+" FROM plugin_items WHERE "+predicate)
 	}
-	add("year", "year", "''", "year>0", "OLD.year<>NEW.year")
-	add("decade", "(year/10)*10", "''", "year BETWEEN 1000 AND 9999", "OLD.year<>NEW.year")
-	add("rating", "ether_facet_float_key(rating)", "CAST(rating AS TEXT)", "rating>0", "OLD.rating<>NEW.rating")
-	add("released", facetDateYear(pg, "released"), "''", validFacetDate("released"), "OLD.released<>NEW.released")
-	add("release-second", "released", "''", "released<>0", "OLD.released<>NEW.released")
+	add("year", "year", "''", "year>0")
+	add("decade", "(year/10)*10", "''", "year BETWEEN 1000 AND 9999")
+	add("rating", "ether_facet_float_key(rating)", "CAST(rating AS TEXT)", "rating>0")
+	add("released", facetDateYear(pg, "released"), "''", validFacetDate("released"))
+	add("release-second", "released", "''", "released<>0")
 	return strings.Join(arms, "\nUNION ALL\n")
 }
 
@@ -163,7 +161,7 @@ func numericCountScopes(row string) string {
 }
 
 func numericFacetBackfill(pg bool) string {
-	return numericFacetMemberInsert + numericItemSource(pg, "TRUE", "") + ";\n" +
+	return numericFacetMemberInsert + numericItemSource(pg, "TRUE") + ";\n" +
 		numericFacetMemberInsert + numericFieldSource(pg, "TRUE") + ";\n" + numericFacetCountInsert + `
 	WITH scopes(library_id,level,kind,field,bucket,search_label) AS (
 		SELECT library_id,level,kind,field,bucket,search_label FROM plugin_facet_number_member
@@ -173,29 +171,52 @@ func numericFacetBackfill(pg bool) string {
 	)
 	SELECT library_id,level,kind,field,bucket,COUNT(*),MIN(search_label)
 	FROM scopes GROUP BY library_id,level,kind,field,bucket;
-`
+` + numericFacetBlockBackfill()
 }
 
 func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
-	_, err := tx.ExecContext(ctx, numericFacetBackfill(store.RestoreDialect(ctx) == store.Postgres))
+	dialect := store.RestoreDialect(ctx)
+	pg := dialect == store.Postgres
+	// Restore resumes triggers before calling hooks. The set-based backfill
+	// already builds every derived row, so suspend just its insert triggers.
+	ddl := dropNumericTrigger(pg, "plugin_facet_number_member_add", "plugin_facet_number_member") +
+		dropNumericTrigger(pg, "plugin_facet_number_count_number_blocks_add", "plugin_facet_number_count")
+	_, err := tx.ExecContext(ctx, ddl+numericFacetBackfill(pg)+numericFacetMemberTriggers(dialect)+numericFacetBlockTriggers(dialect))
 	return err
 }
 
 func numericFacetDelta(row string, delta int) string {
-	const match = "library_id=%[1]s.library_id AND field=%[1]s.field AND bucket=%[1]s.bucket AND " +
-		"((kind=%[1]s.kind AND level=%[1]s.level) OR " +
-		" (kind='all-'||%[1]s.kind AND level='' AND %[1]s.kind IN ('year','rating','release-second')))"
 	if delta < 0 {
-		return fmt.Sprintf(`
-UPDATE plugin_facet_number_count SET cnt=cnt-1 WHERE %[1]s;
-DELETE FROM plugin_facet_number_count WHERE %[1]s AND cnt=0;
-`, fmt.Sprintf(match, row))
+		const match = "library_id=%[1]s.library_id AND level=%[2]s AND kind=%[3]s AND field=%[1]s.field AND bucket=%[1]s.bucket"
+		remove := func(level, kind, extra string) string {
+			key := fmt.Sprintf(match, row, level, kind) + extra
+			return "UPDATE plugin_facet_number_count SET cnt=cnt-1 WHERE " + key + ";" +
+				"DELETE FROM plugin_facet_number_count WHERE " + key + " AND cnt=0;"
+		}
+		return remove(row+".level", row+".kind", "") +
+			remove("''", "'all-'||"+row+".kind", " AND "+row+".kind IN ('year','rating','release-second')")
 	}
 	return numericFacetCountInsert + `
 WITH scopes(library_id,level,kind,field,bucket,search_label) AS (` + numericCountScopes(row) + `)
-SELECT library_id,level,kind,field,bucket,1,search_label FROM scopes WHERE TRUE ORDER BY level,kind
+SELECT library_id,level,kind,field,bucket,1,search_label FROM scopes WHERE TRUE
 ON CONFLICT(library_id,level,kind,field,bucket) DO UPDATE SET cnt=plugin_facet_number_count.cnt+1;
 `
+}
+
+func numericFacetMemberTriggers(dialect store.Dialect) string {
+	// PostgreSQL needs a stable block boundary between seeking and applying
+	// a delta. Hold the library lock before changing any counts. The SQLite
+	// writer transaction already serializes boundary changes.
+	lock := func(row string) string {
+		if dialect == store.Postgres {
+			return "IF " + row + ".kind IN ('int','float','rating','year') THEN " +
+				"PERFORM pg_advisory_xact_lock(hashtextextended('ether:plugin-numeric-facets:'||" + row + ".library_id::text,0)); END IF;"
+		}
+		return ""
+	}
+	const member = "plugin_facet_number_member"
+	return collectionDerivedTrigger(dialect, member, "INSERT", "add", "", lock("NEW")+numericFacetDelta("NEW", 1)) +
+		collectionDerivedTrigger(dialect, member, "DELETE", "subtract", "", lock("OLD")+numericFacetDelta("OLD", -1))
 }
 
 func numericFacetTriggers(pg bool) string {
@@ -214,47 +235,64 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 			fmt.Fprintf(&ddl, "CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s END;\n", name, op, table, when, body)
 		}
 	}
-	add("plugin_facet_number_add", "plugin_facet_number_member", "INSERT", "", numericFacetDelta("NEW", 1))
-	add("plugin_facet_number_subtract", "plugin_facet_number_member", "DELETE", "", numericFacetDelta("OLD", -1))
-
 	const item = "plugin_items"
 	const fields = "plugin_item_fields"
 	const remove = "DELETE FROM plugin_facet_number_member WHERE item_ref=OLD.item_ref"
 	const newItem = "item_ref=NEW.item_ref"
 	const newFields = "f.item_ref=NEW.item_ref"
-	add("plugin_facet_number_item_insert", item, "INSERT", "", numericFacetMemberInsert+numericItemSource(pg, newItem, "")+";"+
+	add("plugin_facet_number_item_insert", item, "INSERT", "", numericFacetMemberInsert+numericItemSource(pg, newItem)+";"+
 		numericFacetMemberInsert+numericFieldSource(pg, newFields)+";")
 	add("plugin_facet_number_item_delete", item, "DELETE", "", remove+";")
 
-	// A rating-only edit does not change field membership or artwork order.
-	const moved = "OLD.item_ref<>NEW.item_ref OR OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.added_at<>NEW.added_at"
-	const reordered = moved + " OR OLD.released<>NEW.released OR OLD.year<>NEW.year"
+	// Scope moves replace memberships. Edits within one scope only change
+	// the counters for values that moved to another bucket.
+	const moved = "OLD.item_ref<>NEW.item_ref OR OLD.library_id<>NEW.library_id OR OLD.level<>NEW.level OR OLD.plugin_id<>NEW.plugin_id OR OLD.kind_key<>NEW.kind_key"
+	const moveCols = "item_ref,library_id,level,plugin_id,kind_key"
+	const reordered = "OLD.added_at<>NEW.added_at OR OLD.released<>NEW.released OR OLD.year<>NEW.year"
 	const ratingChanged = "OLD.rating<>NEW.rating"
-	add("plugin_facet_number_item_update", item, "UPDATE OF item_ref,library_id,level,released,added_at,year,rating",
-		reordered+" OR "+ratingChanged,
-		remove+" AND field='' AND (("+reordered+") OR (kind='rating' AND "+ratingChanged+"));"+
-			numericFacetMemberInsert+numericItemSource(pg, newItem, reordered)+";"+
+	add("plugin_facet_number_item_move", item, "UPDATE OF "+moveCols, moved,
+		remove+";"+numericFacetMemberInsert+numericItemSource(pg, newItem)+";"+
+			numericFacetMemberInsert+numericFieldSource(pg, newFields)+";")
+	add("plugin_facet_number_item_rating", item, "UPDATE OF rating", ratingChanged+" AND NOT ("+moved+" OR "+reordered+")",
+		remove+" AND field='' AND kind='rating';"+
+			numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,CAST(rating AS TEXT)"+
+			" FROM plugin_items WHERE "+newItem+" AND rating>0;")
+	add("plugin_facet_number_item_update", item, "UPDATE OF released,added_at,year", "("+reordered+") AND NOT ("+moved+")",
+		remove+` AND field='' AND (
+			(kind='year' AND OLD.year<>NEW.year) OR
+			(kind='decade' AND (OLD.year/10<>NEW.year/10 OR NEW.year NOT BETWEEN 1000 AND 9999)) OR
+			(kind IN ('released','release-second') AND OLD.released<>NEW.released) OR
+			(kind='rating' AND `+ratingChanged+`));`+
+			numericFacetMemberInsert+numericItemSource(pg, newItem)+
+			" ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;"+
 			"UPDATE plugin_facet_number_member SET released=NEW.released,added_at=NEW.added_at,year=NEW.year"+
-			" WHERE item_ref=OLD.item_ref AND field<>'' AND ("+reordered+") AND NOT ("+moved+");"+
-			remove+" AND field<>'' AND ("+moved+");"+
-			numericFacetMemberInsert+numericFieldSource(pg, newFields+" AND ("+moved+")")+";")
+			" WHERE item_ref=NEW.item_ref AND kind<>'release-second' AND"+
+			" (released<>NEW.released OR added_at<>NEW.added_at OR year<>NEW.year);")
 
-	const removeField = remove + " AND field=OLD.field;"
+	const removeField = remove + " AND field=OLD.field"
+	removeNewField := strings.ReplaceAll(removeField, "OLD.", "NEW.")
 	insertField := numericFacetMemberInsert + numericFieldSource(pg, newFields+" AND f.field=NEW.field") + ";"
 	insertOldField := numericFacetMemberInsert + numericFieldSource(pg, "f.item_ref=OLD.item_ref AND f.field=OLD.field") + ";"
-	add("plugin_facet_number_field_insert", fields, "INSERT", "NEW.v_text=''", insertFieldWithReplace(removeField, insertField))
-	add("plugin_facet_number_field_delete", fields, "DELETE", "OLD.v_text=''", removeField+insertOldField)
-	add("plugin_facet_number_field_update", fields, "UPDATE OF item_ref,field,v_text,v_int,v_real",
-		"(OLD.v_text='' OR NEW.v_text='') AND (OLD.item_ref<>NEW.item_ref OR OLD.field<>NEW.field OR OLD.v_text<>NEW.v_text OR OLD.v_int<>NEW.v_int OR OLD.v_real<>NEW.v_real)",
-		removeField+insertOldField+
-			strings.ReplaceAll(removeField[0:len(removeField)-1], "OLD.", "NEW.")+
-			" AND (OLD.item_ref<>NEW.item_ref OR OLD.field<>NEW.field);"+
-			numericFacetMemberInsert+numericFieldSource(pg, newFields+" AND f.field=NEW.field AND (OLD.item_ref<>NEW.item_ref OR OLD.field<>NEW.field)")+";")
+	add("plugin_facet_number_field_insert", fields, "INSERT", "NEW.v_text=''", removeNewField+";"+insertField)
+	add("plugin_facet_number_field_delete", fields, "DELETE", "OLD.v_text=''", removeField+";"+insertOldField)
+	const fieldMoved = "OLD.item_ref<>NEW.item_ref OR OLD.field<>NEW.field"
+	const fieldColumns = "item_ref,field,v_text,v_int,v_real"
+	const numericField = "(OLD.v_text='' OR NEW.v_text='')"
+	add("plugin_facet_number_field_update", fields, "UPDATE OF "+fieldColumns,
+		numericField+" AND NOT ("+fieldMoved+") AND (OLD.v_text<>NEW.v_text OR OLD.v_int<>NEW.v_int OR OLD.v_real<>NEW.v_real)",
+		removeNewField+";"+insertField)
+	add("plugin_facet_number_field_move", fields, "UPDATE OF item_ref,field",
+		numericField+" AND ("+fieldMoved+")",
+		removeField+";"+insertOldField+removeNewField+";"+insertField)
 	return ddl.String()
 }
 
-func insertFieldWithReplace(removeOld, insertNew string) string {
-	return strings.ReplaceAll(removeOld, "OLD.", "NEW.") + insertNew
+func dropNumericTrigger(pg bool, name, table string) string {
+	stmt := "DROP TRIGGER IF EXISTS " + name
+	if pg {
+		stmt += " ON " + table
+	}
+	return stmt + ";\n"
 }
 
 var obsoleteNumericFacetTables = []string{
@@ -268,16 +306,13 @@ func dropStagingNumericFacets(pg bool) string {
 		ddl.WriteString("LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;\n")
 	}
 	for _, name := range []string{"item_insert", "item_delete", "item_update", "field_insert", "field_delete", "field_update"} {
-		fmt.Fprintf(&ddl, "DROP TRIGGER IF EXISTS plugin_facet_number_%s", name)
-		if pg {
-			table := "plugin_item_fields"
-			if strings.HasPrefix(name, "item_") {
-				table = "plugin_items"
-			}
-			fmt.Fprintf(&ddl, " ON %s", table)
+		table := "plugin_item_fields"
+		if strings.HasPrefix(name, "item_") {
+			table = "plugin_items"
 		}
-		ddl.WriteString(";\n")
+		ddl.WriteString(dropNumericTrigger(pg, "plugin_facet_number_"+name, table))
 	}
+
 	ddl.WriteString("DROP VIEW IF EXISTS plugin_facet_number_source;\n")
 	for _, table := range obsoleteNumericFacetTables {
 		fmt.Fprintf(&ddl, "DROP TABLE IF EXISTS %s;\n", table)
@@ -342,16 +377,19 @@ func init() {
 		})
 
 	store.Register("pluginitems", 60, "SELECT 1;")
-	migration := func(pg bool) string {
-		return dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + numericFacetSchema(pg) +
-			numericFacetBackfill(pg) + numericFacetTriggers(pg)
+	migration := func(dialect store.Dialect) string {
+		pg := dialect == store.Postgres
+		tables, indexes := numericFacetSchema(pg)
+		return dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + tables + numericFacetBlocksSchema +
+			numericFacetBackfill(pg) + indexes + numericFacetMemberTriggers(dialect) + numericFacetBlockTriggers(dialect) + numericFacetTriggers(pg)
 	}
-	store.Register("pluginitems", numericFacetMigrationVersion, migration(false))
-	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, migration(true))
+	store.Register("pluginitems", numericFacetMigrationVersion, migration(store.SQLite))
+	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, migration(store.Postgres))
 	for _, table := range obsoleteNumericFacetTables {
 		store.RegisterLocalTable(table)
 	}
+	store.RegisterLocalTable(numericFacetBlockTable)
 	store.RegisterRestore("plugin_facet_numbers", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return refillNumericFacets, nil
-	}, "plugin_facet_number_member", "plugin_facet_number_count")
+	}, "plugin_facet_number_member", "plugin_facet_number_count", numericFacetBlockTable)
 }

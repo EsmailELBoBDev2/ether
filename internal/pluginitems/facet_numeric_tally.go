@@ -126,11 +126,34 @@ func (t facetNumberTally) search(ctx context.Context, db queryer, order string, 
 }
 
 func (t facetNumberTally) page(ctx context.Context, db queryer, order string, terms []string, offset, limit int) ([]facetNumberRow, error) {
-	if len(terms) > 0 && (t.kind == "int" || t.kind == "float") {
+	exactNumeric := t.kind == "int" || t.kind == "float"
+	if len(terms) > 0 && exactNumeric {
 		return t.search(ctx, db, order, terms, offset, limit)
 	}
-	query := "SELECT bucket,cnt FROM plugin_facet_number_count WHERE " + numericTallyScope + " ORDER BY " + order
+	const scoped = "SELECT bucket,cnt FROM plugin_facet_number_count WHERE " + numericTallyScope
+	query := scoped
 	args := t.args()
+	if offset > 0 && exactNumeric {
+		byCount := order == "cnt DESC, bucket ASC"
+		start, frequency, remainder, found, err := t.seekBlock(ctx, db, byCount, offset)
+		if err != nil || !found {
+			return nil, err
+		}
+		if byCount {
+			first, err := t.fetchPage(ctx, db, scoped+" AND cnt=? AND bucket>=? ORDER BY bucket LIMIT ? OFFSET ?",
+				append(t.args(), frequency, start, limit, remainder), nil, 0, limit)
+			if err != nil || len(first) == limit {
+				return first, err
+			}
+			rest, err := t.fetchPage(ctx, db, scoped+" AND cnt<? ORDER BY "+order+" LIMIT ?",
+				append(t.args(), frequency, limit-len(first)), nil, 0, limit-len(first))
+			return append(first, rest...), err
+		}
+		query += " AND bucket>=?"
+		args = append(args, start)
+		offset = remainder
+	}
+	query += " ORDER BY " + order
 	if len(terms) == 0 {
 		query += " LIMIT ? OFFSET ?"
 		args = append(args, limit, offset)
@@ -256,12 +279,31 @@ func (t facetNumberTally) rangeCounts(ctx context.Context, db queryer, buckets [
 	if len(tuples) == 0 {
 		return nil
 	}
-	query := "WITH wanted(idx,lo,hi) AS (VALUES " + strings.Join(tuples, ",") + `)
-SELECT w.idx,COALESCE((
+	// At most two partial blocks need exact key scans. Whole blocks
+	// contribute their stored item counts regardless of their cardinality.
+	query := "WITH wanted(idx,lo,hi) AS (VALUES " + strings.Join(tuples, ",") + `), bounds AS MATERIALIZED (
+	SELECT w.*,
+		(SELECT MIN(b.start_key) FROM plugin_facet_number_block b
+		 WHERE ` + numericTallyScope + ` AND b.frequency=0 AND b.start_key>w.lo AND b.start_key<=w.hi) AS first_whole,
+		(SELECT MAX(b.start_key) FROM plugin_facet_number_block b
+		 WHERE ` + numericTallyScope + ` AND b.frequency=0 AND b.start_key<=w.hi) AS tail
+	FROM wanted w
+)
+SELECT idx,COALESCE((
 	SELECT SUM(c.cnt) FROM plugin_facet_number_count c
-	WHERE ` + numericTallyScope + ` AND c.bucket BETWEEN w.lo AND w.hi
-),0) FROM wanted w`
-	rows, err := db.QueryContext(ctx, query, append(args, t.args()...)...)
+	WHERE ` + numericTallyScope + ` AND c.bucket BETWEEN w.lo AND
+		CASE WHEN w.first_whole IS NULL THEN w.hi ELSE w.first_whole-1 END
+),0) + CASE WHEN w.first_whole IS NULL THEN 0 ELSE COALESCE((
+	SELECT SUM(b.weight) FROM plugin_facet_number_block b
+	WHERE ` + numericTallyScope + ` AND b.frequency=0 AND b.start_key>=w.first_whole AND b.start_key<w.tail
+),0) + COALESCE((
+	SELECT SUM(c.cnt) FROM plugin_facet_number_count c
+	WHERE ` + numericTallyScope + ` AND c.bucket BETWEEN w.tail AND w.hi
+),0) END FROM bounds w`
+	for i := 0; i < 5; i++ {
+		args = append(args, t.args()...)
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -278,7 +320,7 @@ SELECT w.idx,COALESCE((
 
 func (t facetNumberTally) newest(ctx context.Context, db queryer, bucket tallyFacetBucket) (string, error) {
 	var ref string
-	query := "SELECT item_ref FROM plugin_facet_number_member WHERE " + numericTallyScope
+	query := "SELECT item_ref FROM plugin_facet_number_member WHERE kind<>'release-second' AND " + numericTallyScope
 	args := t.args()
 	if bucket.lo == bucket.hi {
 		query += " AND bucket=?"
@@ -424,7 +466,7 @@ func numericViewerBuckets(ctx context.Context, db queryer, dialect store.Dialect
 	}
 	query := `WITH candidates AS MATERIALIZED (
 SELECT item_ref,bucket,released,added_at,year FROM plugin_facet_number_member
-WHERE ` + numericTallyScope + `
+WHERE kind<>'release-second' AND ` + numericTallyScope + `
 ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT ?
 )
 SELECT c.item_ref,c.bucket,CASE WHEN (` + visibility + `) THEN 1 ELSE 0 END

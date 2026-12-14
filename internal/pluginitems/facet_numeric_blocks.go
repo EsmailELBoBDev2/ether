@@ -1,0 +1,123 @@
+package pluginitems
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// A block covers up to 256 distinct keys. Frequency 0 partitions value order
+// and tracks member totals for range counts. Positive frequencies partition
+// the individual count ties, in the order of the count index.
+const numericFacetBlockSize = 128
+
+const numericFacetBlocksSchema = `
+CREATE TABLE plugin_facet_number_block (
+	library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL, field TEXT NOT NULL,
+	frequency BIGINT NOT NULL, start_key BIGINT NOT NULL, n BIGINT NOT NULL, weight BIGINT NOT NULL,
+	PRIMARY KEY (library_id,level,kind,field,frequency,start_key)
+);
+CREATE INDEX plugin_facet_number_block_by_count ON plugin_facet_number_block
+	(library_id,level,kind,field,frequency DESC,start_key) WHERE frequency>0;
+`
+
+const numericFacetBlockTable = "plugin_facet_number_block"
+const numericFacetBlockColumns = "library_id,level,kind,field,frequency,start_key,n,weight"
+const numericFacetBlockInsert = "INSERT INTO " + numericFacetBlockTable + "(" + numericFacetBlockColumns + ") "
+const numericFacetBlockMatch = "library_id=%[1]s.library_id AND level=%[1]s.level AND kind=%[1]s.kind AND field=%[1]s.field"
+
+func numericFacetBlockBackfill() string {
+	return numericFacetBlockInsert + fmt.Sprintf(`
+WITH projected AS (
+	SELECT library_id,level,kind,field,bucket,cnt,CASE WHEN modes.mode=0 THEN 0 ELSE cnt END AS frequency
+	FROM plugin_facet_number_count
+	CROSS JOIN (SELECT 0 AS mode UNION ALL SELECT 1) modes
+	WHERE kind IN ('int','float','rating','year') AND (modes.mode=0 OR kind IN ('int','float'))
+), numbered AS (
+	SELECT projected.*,
+		(ROW_NUMBER() OVER (PARTITION BY library_id,level,kind,field,frequency ORDER BY bucket)-1)/%[1]d AS part
+	FROM projected
+)
+SELECT library_id,level,kind,field,frequency,
+	CASE WHEN part=0 THEN CAST('-9223372036854775808' AS BIGINT) ELSE MIN(bucket) END,
+	COUNT(*),SUM(CASE WHEN frequency=0 THEN cnt ELSE 0 END)
+FROM numbered GROUP BY library_id,level,kind,field,frequency,part;
+`, numericFacetBlockSize)
+}
+
+func numericFacetBlockTriggers(dialect store.Dialect) string {
+	const counts = "plugin_facet_number_count"
+	add := func(row, frequency, weight string) string {
+		match := fmt.Sprintf(numericFacetBlockMatch, row)
+		return numericFacetBlockInsert + fmt.Sprintf(`
+SELECT %[1]s.library_id,%[1]s.level,%[1]s.kind,%[1]s.field,%[2]s,
+	COALESCE((SELECT start_key FROM plugin_facet_number_block
+		WHERE %[3]s AND frequency=%[2]s AND start_key<=%[1]s.bucket ORDER BY start_key DESC LIMIT 1),
+		CAST('-9223372036854775808' AS BIGINT)),1,%[4]s
+WHERE %[1]s.cnt>0 AND (%[2]s=0 OR %[1]s.kind IN ('int','float'))
+ON CONFLICT(library_id,level,kind,field,frequency,start_key) DO UPDATE
+	SET n=plugin_facet_number_block.n+1,weight=plugin_facet_number_block.weight+excluded.weight;
+`, row, frequency, match, weight)
+	}
+	valueBlock := fmt.Sprintf(numericFacetBlockMatch, "NEW") + ` AND frequency=0 AND start_key=(
+	SELECT MAX(start_key) FROM plugin_facet_number_block WHERE ` + fmt.Sprintf(numericFacetBlockMatch, "NEW") +
+		" AND frequency=0 AND start_key<=NEW.bucket)"
+	frequencyBlock := fmt.Sprintf(numericFacetBlockMatch, "OLD") + ` AND frequency=OLD.cnt AND start_key=(
+	SELECT MAX(start_key) FROM plugin_facet_number_block WHERE ` + fmt.Sprintf(numericFacetBlockMatch, "OLD") +
+		" AND frequency=OLD.cnt AND start_key<=OLD.bucket) AND OLD.kind IN ('int','float')"
+	// The count maintenance turns the last member into a zero-count row
+	// before deleting it. Remove its ordinal here, while OLD has its count.
+	const covered = "NEW.kind IN ('int','float','year','rating')"
+	ddl := collectionDerivedTrigger(dialect, counts, "INSERT", "number_blocks_add", covered,
+		add("NEW", "0", "NEW.cnt")+add("NEW", "NEW.cnt", "0"))
+	ddl += collectionDerivedTrigger(dialect, counts, "UPDATE OF cnt", "number_blocks_change", covered+" AND NEW.cnt<>OLD.cnt",
+		"UPDATE plugin_facet_number_block SET n=n-CASE WHEN NEW.cnt=0 THEN 1 ELSE 0 END,weight=weight+NEW.cnt-OLD.cnt WHERE "+valueBlock+";"+
+			"UPDATE plugin_facet_number_block SET n=n-1 WHERE "+frequencyBlock+";"+
+			add("NEW", "NEW.cnt", "0"))
+	ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "UPDATE OF n", "remove_empty", "NEW.n=0",
+		"DELETE FROM plugin_facet_number_block WHERE "+fmt.Sprintf(numericFacetBlockMatch, "NEW")+
+			" AND frequency=NEW.frequency AND start_key=NEW.start_key;")
+	for _, byCount := range []bool{false, true} {
+		match := fmt.Sprintf(numericFacetBlockMatch, "NEW")
+		suffix, condition, onlyCount, weight := "split_values", "NEW.frequency=0", "", "SUM(cnt)"
+		if byCount {
+			suffix, condition, onlyCount, weight = "split_ties", "NEW.frequency>0", " AND cnt=NEW.frequency", "0"
+		}
+		// The chosen block's upper half is exactly the next n-half keys.
+		// Splitting only reads this small slice of the matching count index.
+		split := numericFacetBlockInsert + fmt.Sprintf(`
+SELECT NEW.library_id,NEW.level,NEW.kind,NEW.field,NEW.frequency,MIN(bucket),COUNT(*),%[1]s
+FROM (
+	SELECT bucket,cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s
+	ORDER BY bucket LIMIT (NEW.n-%[4]d) OFFSET %[4]d
+) upper_half;
+UPDATE plugin_facet_number_block SET n=%[4]d,weight=NEW.weight-(
+	SELECT weight FROM plugin_facet_number_block WHERE %[2]s AND frequency=NEW.frequency
+		AND start_key>NEW.start_key ORDER BY start_key LIMIT 1
+) WHERE %[2]s AND frequency=NEW.frequency AND start_key=NEW.start_key;
+`, weight, match, onlyCount, numericFacetBlockSize)
+		ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "UPDATE OF n", suffix,
+			fmt.Sprintf("NEW.n>%d AND %s", 2*numericFacetBlockSize, condition), split)
+	}
+	return ddl
+}
+
+func (t facetNumberTally) seekBlock(ctx context.Context, db queryer, byCount bool, offset int) (start, frequency int64, remaining int, found bool, err error) {
+	mode, order := "frequency=0", "start_key"
+	if byCount {
+		mode, order = "frequency>0", "frequency DESC,start_key"
+	}
+	query := `SELECT start_key,frequency,?-end_ordinal+n FROM (
+	SELECT start_key,frequency,n,SUM(n) OVER (ORDER BY ` + order + `) AS end_ordinal
+	FROM plugin_facet_number_block WHERE ` + numericTallyScope + ` AND ` + mode + `
+) ranked WHERE end_ordinal>? LIMIT 1`
+	args := append([]any{offset}, t.args()...)
+	err = db.QueryRowContext(ctx, query, append(args, offset)...).Scan(&start, &frequency, &remaining)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, 0, false, nil
+	}
+	return start, frequency, remaining, err == nil, err
+}

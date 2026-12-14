@@ -1716,7 +1716,10 @@ export function ChannelsWorkspace({
             ]}
           />
         ) : onOpenSettings ? (
-          <Tooltip content={t("Settings")}>
+          <Tooltip
+            content={t("Settings")}
+            className="top-full right-0 bottom-auto left-auto mt-2 mb-0 translate-x-0"
+          >
             <Button
               variant="outline"
               size="icon"

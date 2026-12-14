@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/logotile"
 	"github.com/go-chi/chi/v5"
 )
@@ -352,7 +353,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 			s.presentOwnerChannels(r.Context(), one)
 			v = one[0]
 		}
-		ownerResult(w, v, e)
+		ownerResult(w, v, e, r.Header.Get("Accept-Language"))
 	}
 	r.Post("/channels", save)
 	r.Put("/channels/{id}", save)
@@ -503,11 +504,11 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 			return
 		}
 		if e := s.expand(r.Context(), &c); e != nil {
-			ownerResult(w, nil, e)
+			ownerResult(w, nil, e, r.Header.Get("Accept-Language"))
 			return
 		}
 		if e := validateChannel(&c); e != nil {
-			ownerResult(w, nil, e)
+			ownerResult(w, nil, e, r.Header.Get("Accept-Language"))
 			return
 		}
 		from, until := s.o.Now(), s.o.Now().Add(6*time.Hour)
@@ -638,6 +639,10 @@ func ownerResult(w http.ResponseWriter, v any, err error, languages ...string) {
 		if errors.Is(err, errStreamDestination) {
 			detail := frontend.DiagnoseLiveTV("tune", err, languages...)
 			errBody["code"], errBody["message"] = detail.Code, detail.Message
+		}
+		if errors.Is(err, errDuplicateSlot) {
+			message := errDuplicateSlot.Error()
+			errBody["message"] = rowtext.Template(message).Render(rowtext.Locale(languages...), message)
 		}
 		var verr *ownerValidationError
 		if errors.As(err, &verr) && len(verr.fields) > 0 {

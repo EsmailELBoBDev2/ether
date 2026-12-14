@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 )
 
 // expandProgramSource runs only while saving or rebuilding background snapshots.
@@ -141,6 +143,8 @@ func (s *Service) expandProgramSource(ctx context.Context, src *ProgramSource, d
 	return items, err
 }
 
+var errDuplicateSlot = errors.New(extend.T("Two programming slots have the same ID.").Source)
+
 // Slot IDs identify both calendar entries and their graphics overrides.
 func slotIDs(c Channel) []*string {
 	ids := make([]*string, 0, len(c.Blocks)+len(c.Pins))
@@ -161,7 +165,7 @@ func validateSlotIDs(c Channel) error {
 			continue
 		}
 		if seen[*id] {
-			return fmt.Errorf("each programme block and pinned slot needs a unique ID")
+			return errDuplicateSlot
 		}
 		seen[*id] = true
 	}

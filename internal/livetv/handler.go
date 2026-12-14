@@ -32,6 +32,9 @@ type channelLogoFetcher interface {
 }
 
 func (s *Service) presentOwnerChannels(ctx context.Context, cs []Channel) {
+	for i := range cs {
+		presentLegacyFilterSelectors(&cs[i])
+	}
 	idx, err := s.cachedOwnerGroupIndex(ctx)
 	if err != nil || idx == nil {
 		return
@@ -285,9 +288,6 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 		v, e := s.Channels(r.Context())
 		if e == nil {
 			s.redactAddonChannels(r.Context(), v)
-			for i := range v {
-				presentLegacyFilterSelectors(&v[i])
-			}
 			s.presentOwnerChannels(s.withRefreshedOwnerGroupIndex(r.Context()), v)
 		}
 		ownerResult(w, v, e)
@@ -306,9 +306,6 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 		})
 		if e == nil {
 			s.redactAddonChannels(r.Context(), v.Channels)
-			for i := range v.Channels {
-				presentLegacyFilterSelectors(&v.Channels[i])
-			}
 			s.presentOwnerChannels(s.withRefreshedOwnerGroupIndex(r.Context()), v.Channels)
 		}
 		ownerResult(w, v, e)
@@ -320,7 +317,6 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 			s.redactAddonChannels(r.Context(), one)
 			s.presentOwnerChannels(s.withRefreshedOwnerGroupIndex(r.Context()), one)
 			v = one[0]
-			presentLegacyFilterSelectors(&v)
 		}
 		ownerResult(w, v, e)
 	})
@@ -355,7 +351,6 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 			s.redactAddonChannels(r.Context(), one)
 			s.presentOwnerChannels(r.Context(), one)
 			v = one[0]
-			presentLegacyFilterSelectors(&v)
 		}
 		ownerResult(w, v, e)
 	}

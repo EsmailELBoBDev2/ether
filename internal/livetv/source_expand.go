@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -141,7 +142,7 @@ func (s *Service) expandProgramSource(ctx context.Context, src *ProgramSource, d
 }
 
 // Slot IDs identify both calendar entries and their graphics overrides.
-func slotIDs(c Channel) ([]*string, error) {
+func slotIDs(c Channel) []*string {
 	ids := make([]*string, 0, len(c.Blocks)+len(c.Pins))
 	for i := range c.Blocks {
 		ids = append(ids, &c.Blocks[i].ID)
@@ -149,39 +150,30 @@ func slotIDs(c Channel) ([]*string, error) {
 	for i := range c.Pins {
 		ids = append(ids, &c.Pins[i].ID)
 	}
-	return ids, validateSlotIDs(c)
+	return ids
 }
 
 func validateSlotIDs(c Channel) error {
-	seen := make(map[string]bool, len(c.Blocks)+len(c.Pins))
-	add := func(id string) bool {
-		if id == "" {
-			return true
+	ids := slotIDs(c)
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if *id == "" {
+			continue
 		}
-		if seen[id] {
-			return false
-		}
-		seen[id] = true
-		return true
-	}
-	for _, b := range c.Blocks {
-		if !add(b.ID) {
+		if seen[*id] {
 			return fmt.Errorf("each programme block and pinned slot needs a unique ID")
 		}
-	}
-	for _, p := range c.Pins {
-		if !add(p.ID) {
-			return fmt.Errorf("each programme block and pinned slot needs a unique ID")
-		}
+		seen[*id] = true
 	}
 	return nil
 }
 
 func prepareProgramming(c *Channel, now time.Time) error {
-	ids, err := slotIDs(*c)
-	if err != nil {
+	if err := validateSlotIDs(*c); err != nil {
 		return err
 	}
+	restoreLegacyFilterSelectors(c)
+	ids := slotIDs(*c)
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		seen[*id] = true
@@ -238,7 +230,7 @@ func prepareProgramming(c *Channel, now time.Time) error {
 // Present legacy filters as selectors to the editor. Keep the block's old
 // playout settings for callers that round-trip the selector unchanged.
 func legacyFilterSelector(b Block) ProgramSource {
-	return ProgramSource{Kind: "filter", Filter: b.Filter, Collection: b.Collection, Watched: b.Watched}
+	return ProgramSource{ID: b.ID + "-legacy-filter", Kind: "filter", Filter: b.Filter, Collection: b.Collection, Watched: b.Watched}
 }
 
 func presentLegacyFilterSelectors(c *Channel) {
@@ -259,12 +251,15 @@ func presentLegacyFilterSelectors(c *Channel) {
 func restoreLegacyFilterSelectors(c *Channel) {
 	for i := range c.Blocks {
 		b := &c.Blocks[i]
-		if b.Filter == nil || len(b.Sources) != 1 {
+		if b.Filter == nil || len(b.Sources) == 0 {
 			continue
 		}
-		if reflect.DeepEqual(b.Sources[0], legacyFilterSelector(*b)) {
+		legacy := legacyFilterSelector(*b)
+		if len(b.Sources) == 1 && reflect.DeepEqual(b.Sources[0], legacy) {
 			b.Sources = nil
-		} else if b.Sources[0].Kind == "filter" {
+			continue
+		}
+		if slices.ContainsFunc(b.Sources, func(src ProgramSource) bool { return src.ID == legacy.ID }) {
 			b.Filter, b.Collection, b.Watched = nil, 0, ""
 		}
 	}

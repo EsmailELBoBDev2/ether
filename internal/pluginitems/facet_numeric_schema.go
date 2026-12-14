@@ -175,8 +175,8 @@ func numericItemBuckets(pg bool) [5]numericItemBucket {
 }
 
 func numericItemSource(pg bool, where string) string {
-	if pg {
-		return numericFacetPostgresItemSource("(SELECT * FROM plugin_items WHERE " + where + ") i")
+	if pg && where == "TRUE" {
+		return numericFacetPostgresItemSource("plugin_items i")
 	}
 	var arms []string
 	for _, facet := range numericItemBuckets(pg) {

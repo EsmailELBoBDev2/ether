@@ -23,10 +23,10 @@ import (
 // ImportLogical therefore suspends the target's own triggers for the
 // restore (ALTER TABLE ... DISABLE TRIGGER is transactional, needs only
 // table ownership, which migrations give the Ether role, and leaves
-// foreign-key checks on) and restores every table verbatim. Two things then
+// foreign-key checks on) and loads the transferred tables. Two things then
 // stand in for what the triggers would have done:
-//   - Components register RestoreHooks for state that must move because a
-//     restore happened (the policy epoch advances once, never per row).
+//   - Components register RestoreHooks to rebuild derived tables from the
+//     loaded rows or update state such as the policy epoch once per restore.
 //   - A trigger that writes a table the dump does not carry (a dump from a
 //     release before that table existed) is replayed over the restored
 //     rows, so derived tables the dump lacks are built as row-by-row writes

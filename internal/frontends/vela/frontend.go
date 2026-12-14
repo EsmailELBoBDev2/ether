@@ -40,12 +40,13 @@ type Frontend struct {
 	NewDiscSessions func(context.Context) frontend.DiscMenuSessions
 	// DiscMenusEnabled is checked dynamically so a settings change does not
 	// require remounting the frontend.
-	DiscMenusEnabled func() bool
-	DiscSources      DiscSourceBackend
-	AssetsDir        string
-	DB               *sql.DB
-	ReplayKey        []byte
-	Skins            *SkinStore
+	DiscMenusEnabled  func() bool
+	DiscSources       DiscSourceBackend
+	AssetsDir         string
+	DB                *sql.DB
+	PreparedDownloads *PreparedDownloads
+	ReplayKey         []byte
+	Skins             *SkinStore
 }
 
 const DefaultPort = 8098
@@ -258,6 +259,10 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 	if f.NewDiscSessions != nil {
 		i.discs = f.NewDiscSessions(ctx)
 	}
+	if err := i.startPrepared(f.PreparedDownloads); err != nil {
+		cancel()
+		return nil, err
+	}
 	i.routes()
 	return i, nil
 }
@@ -327,6 +332,7 @@ type instance struct {
 	readMu          sync.Mutex
 	readTickets     map[string]*readTicket
 	downloads       downloadTickets
+	prepared        *preparedDownloads
 }
 
 func (i *instance) cursorNonce(domain string, plain []byte) ([]byte, error) {
@@ -397,6 +403,12 @@ func (i *instance) Close(context.Context) error {
 	}
 	i.closeReadTickets()
 	i.downloads.close()
+	if i.prepared != nil {
+		i.prepared.mu.Lock()
+		i.prepared.closed = true
+		i.prepared.mu.Unlock()
+		i.prepared.wg.Wait()
+	}
 	return nil
 }
 func hash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -800,6 +812,11 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		i.mux.ServeHTTP(w, r)
 		return
 	}
+	switch r.Pattern {
+	case "DELETE /vela/v0/downloads/{job}":
+		i.mux.ServeHTTP(w, r)
+		return
+	}
 	// Recording mutations can be replayed from storage without dispatching
 	// to their handlers. Check current access before touching those receipts.
 	switch r.Pattern {
@@ -825,7 +842,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_json")
 		return
 	}
-	if r.Pattern == "POST /vela/v0/titles/{id}/download" ||
+	if r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
+		r.Pattern == "POST /vela/v0/downloads/{job}/grant" ||
 		(r.Method == "POST" && (r.URL.Path == "/vela/v0/live/guide/window" || r.URL.Path == "/vela/v0/search")) {
 		// Bulk guide window is a pure read with optional idempotencyKey and
 		// ETag revalidation rather than a persisted mutation. So is a
@@ -1252,6 +1270,11 @@ func (i *instance) routes() {
 	}
 	i.route("POST", "/titles/{id}/watch", i.watch)
 	i.route("POST", "/titles/{id}/download", i.grantDownload)
+	i.route("GET", "/titles/{id}/download/options", i.downloadOptionsRoute)
+	i.route("POST", "/titles/{id}/download/prepare", i.prepareDownload)
+	i.route("GET", "/downloads/{job}", i.statusPrepared)
+	i.route("DELETE", "/downloads/{job}", i.cancelPrepared)
+	i.route("POST", "/downloads/{job}/grant", i.grantPrepared)
 	i.route("GET", "/download/{ticket}", i.downloadFile)
 	i.route("HEAD", "/download/{ticket}", i.downloadFile)
 	i.route("GET", "/download/{ticket}/subtitles/{track}", i.downloadSubtitle)

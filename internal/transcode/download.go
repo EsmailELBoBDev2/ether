@@ -73,8 +73,9 @@ type DownloadRemuxer struct {
 	// startup (see adoptOrphans): a subset of files. Only adopted files
 	// expire by age at runtime (expireStaleAdopted); files this process
 	// remuxed itself are freed only by ReleaseDownload.
-	adopted   map[string]time.Time
-	viewerEnc map[int64]chan struct{}
+	adopted     map[string]time.Time
+	viewerEnc   map[int64]chan struct{}
+	viewerLimit int
 }
 
 var _ core.DownloadRemuxer = (*DownloadRemuxer)(nil)
@@ -103,10 +104,11 @@ func (m *Manager) NewDownloadRemuxer(cfg config.Downloads) (*DownloadRemuxer, er
 	}
 	d := &DownloadRemuxer{
 		m: m, dir: dir, budget: budget,
-		sem:       make(chan struct{}, n),
-		files:     map[string]int64{},
-		adopted:   map[string]time.Time{},
-		viewerEnc: map[int64]chan struct{}{},
+		sem:         make(chan struct{}, n),
+		viewerLimit: max(1, cfg.MaxConcurrentPerUser),
+		files:       map[string]int64{},
+		adopted:     map[string]time.Time{},
+		viewerEnc:   map[int64]chan struct{}{},
 	}
 	d.adoptOrphans()
 	return d, nil
@@ -330,7 +332,7 @@ func (d *DownloadRemuxer) acquireViewerEncode(ctx context.Context, viewerID int6
 	d.mu.Lock()
 	ch, ok := d.viewerEnc[viewerID]
 	if !ok {
-		ch = make(chan struct{}, 1)
+		ch = make(chan struct{}, d.viewerLimit)
 		d.viewerEnc[viewerID] = ch
 	}
 	d.mu.Unlock()

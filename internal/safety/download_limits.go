@@ -152,13 +152,13 @@ func (s *Service) admitDownload(ctx context.Context, tx *sql.Tx, u *core.User, k
 		return core.DownloadLimitDecision{Allowed: true}, nil
 	}
 	if allowance.LimitUnit != "" {
-		var titles, usedBytes int64
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(bytes),0) FROM safety_download_usage WHERE user_id=? AND day>=? AND day<?`, u.ID, from, to).Scan(&titles, &usedBytes); err != nil {
+		titles, usedBytes, quotaCounted, quotaBytes, err := downloadQuotaUsage(ctx, tx, u.ID, from, to, day, key, "")
+		if err != nil {
 			return core.DownloadLimitDecision{}, err
 		}
 		limitBytes := int64(allowance.LimitAmount) << 30
-		if (allowance.LimitUnit == "titles" && !counted && titles >= int64(allowance.LimitAmount)) ||
-			(allowance.LimitUnit == "gb" && (usedBytes >= limitBytes || bytes-existingBytes > limitBytes-usedBytes)) {
+		if (allowance.LimitUnit == "titles" && !quotaCounted && titles >= int64(allowance.LimitAmount)) ||
+			(allowance.LimitUnit == "gb" && bytes > quotaBytes && (usedBytes >= limitBytes || bytes-quotaBytes > limitBytes-usedBytes)) {
 			return core.DownloadLimitDecision{Unit: allowance.LimitUnit, Period: allowance.LimitPeriod, ResetAt: resetAt}, nil
 		}
 	}
@@ -193,12 +193,18 @@ func (s *Service) ReconcileDownloadBytes(ctx context.Context, u *core.User, key 
 	if allowance.LimitUnit == "gb" {
 		_, from, to, resetAt := downloadPeriod(allowance.LimitPeriod, s.nowTime())
 		if rowDay >= from && rowDay < to {
-			var otherBytes int64
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes),0) FROM safety_download_usage WHERE user_id=? AND day>=? AND day<? AND NOT (day=? AND item_key=?)`, u.ID, from, to, rowDay, int64(key)).Scan(&otherBytes); err != nil {
+			_, total, _, previous, err := downloadQuotaUsage(ctx, tx, u.ID, from, to, rowDay, key, "")
+			if err != nil {
+				return core.DownloadLimitDecision{Allowed: true}
+			}
+			var preparedBytes int64
+			err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(bytes),0) FROM safety_prepared_download_reservations WHERE user_id=? AND day=? AND item_key=?`,
+				u.ID, rowDay, int64(key)).Scan(&preparedBytes)
+			if err != nil {
 				return core.DownloadLimitDecision{Allowed: true}
 			}
 			limitBytes := int64(allowance.LimitAmount) << 30
-			if otherBytes+actualBytes > limitBytes {
+			if max(actualBytes, preparedBytes) > limitBytes-(total-previous) {
 				return core.DownloadLimitDecision{
 					Allowed: false,
 					Unit:    "gb",

@@ -3,6 +3,7 @@ package segcache
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -1242,4 +1243,15 @@ func (c *Cache) ReleaseSizes() map[string]int64 {
 	}
 	c.shared.logRows("releaseSizes", rows.Err())
 	return out
+}
+
+// MediaPoolID identifies the volume without exposing its mount verification
+// token. Local volumes are scoped to the owning node by the caller.
+func (c *Cache) MediaPoolID() string {
+	key := "local:" + c.dir
+	if c.shared != nil {
+		key = "shared:" + c.shared.token
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
 }

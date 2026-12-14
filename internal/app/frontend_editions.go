@@ -324,3 +324,18 @@ func (s surfaceEditions) LookupReleaseChoice(key core.RatingKey, id string) (cor
 	rel, item, ok := s.app.resolver.LookupReleaseMeta(id)
 	return rel, ok && key == item
 }
+
+// DownloadVersionFacts uses the local version menu and verified probe cache.
+func (s surfaceEditions) DownloadVersionFacts(ctx context.Context, req core.ResolveRequest) ([]core.ReleaseVariant, error) {
+	var variants []core.ReleaseVariant
+	var err error
+	if req.Title.Key.IsPluginKey() && s.app.pluginsRT != nil && s.app.pluginsRT.kindResolver != nil {
+		variants, err = s.app.pluginsRT.kindResolver.KindVersions(ctx, req.User, req.Title.Key, kindAccept, false)
+	} else {
+		variants, err = s.VersionSlots(ctx, req, core.MaxVariants, false)
+	}
+	if err == nil && s.app.playback != nil {
+		variants = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, variants)
+	}
+	return variants, err
+}

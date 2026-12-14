@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -216,4 +217,11 @@ var (
 
 func (s surfaceViewerPolicy) CanChooseRelease(u *core.User) bool {
 	return s.app != nil && s.app.safety != nil && s.app.safety.CanChooseRelease(u)
+}
+
+func (s surfaceViewerPolicy) ReservePreparedDownload(ctx context.Context, tx *sql.Tx, u *core.User, key core.RatingKey, id string, bytes int64, finish bool) (core.DownloadLimitDecision, error) {
+	if s.app == nil || s.app.safety == nil {
+		return core.DownloadLimitDecision{}, core.ErrNotAvailable
+	}
+	return s.app.safety.ReservePreparedDownload(ctx, tx, u, key, id, bytes, finish)
 }

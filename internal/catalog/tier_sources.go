@@ -55,6 +55,7 @@ var tierTouchSources = []touchSource{
 	{table: "catalog_manual_artwork", column: "key", tierA: true},
 	{table: "catalog_manual_sources", column: "key", tierA: true},
 	{table: "state_watch", column: "rating_key", tierA: true},
+	{table: "vela_download_jobs", column: "title", tierA: true},
 	{table: "state_history", column: "rating_key", tierA: true},
 	{table: "state_history_events", column: "rating_key"},
 	{table: "state_lifetime_events", column: "rating_key"},
@@ -246,8 +247,8 @@ var tierUntouchedTables = []string{
 	"libraries", "libraries_", "plugin_", "plugins_setup", "plugins_schedule_runs",
 	// Id mappings (see above).
 	"frontend_compact_ids", "frontend_compact_id_counters", "silo_source_offer_ids", "frontend_client_families", "frontend_clients_seen",
-	// Encrypted idempotency responses and installed Vela skins hold no title references.
-	"vela_replays", "vela_skins",
+	// Vela replay data, installed skins and the download admission lock hold no title references.
+	"vela_replays", "vela_skins", "vela_download_admission",
 	// Profile preferences, credentials and group membership name viewers only.
 	"vela_profile_groups", "vela_profile_group_members", "vela_profile_pins",
 	"vela_profile_sessions", "vela_profile_switch_replays", "vela_profile_pin_attempts",
@@ -255,7 +256,7 @@ var tierUntouchedTables = []string{
 	"auth_", "identity_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
 	// Download quota ledger: counts a viewer's downloads per day; a removed
 	// title only frees a quota entry and is never a reason to keep it.
-	"safety_download_usage",
+	"safety_download_usage", "safety_prepared_download_reservations",
 	// Offline download grants pin a file for one device's transfer; a removed
 	// title only ends the grant.
 	"safety_offline_download_grants",

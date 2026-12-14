@@ -191,8 +191,13 @@ func (a *App) startPrivate(ctx context.Context) (func(), error) {
 		return nil, errors.New("deployment: cannot bind private listener")
 	}
 	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := p.guard.Request(r); err != nil {
+		peer, err := p.guard.Request(r)
+		if err != nil {
 			http.Error(w, "denied", 403)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/vela/v0/download/pd-") {
+			a.receiveVelaDownload(w, r, peer)
 			return
 		}
 		if p.vaultHandler != nil && strings.HasPrefix(r.URL.Path, "/private/vault/") {

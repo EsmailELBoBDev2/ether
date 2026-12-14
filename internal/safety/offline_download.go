@@ -116,11 +116,11 @@ func (s *Service) rebindOfflineDownload(ctx context.Context, tx *sql.Tx, u *core
 				}
 				day = today
 			} else {
-				var usedBytes int64
-				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes),0) FROM safety_download_usage WHERE user_id=? AND day>=? AND day<?`, u.ID, from, to).Scan(&usedBytes); err != nil {
+				_, usedBytes, _, previous, err := downloadQuotaUsage(ctx, tx, u.ID, from, to, old.Day, key, "")
+				if err != nil {
 					return core.DownloadLimitDecision{}, err
 				}
-				if limitBytes := int64(allowance.LimitAmount) << 30; usedBytes >= limitBytes || bytes-rowBytes > limitBytes-usedBytes {
+				if limitBytes := int64(allowance.LimitAmount) << 30; usedBytes > limitBytes || max(0, bytes-previous) > limitBytes-usedBytes {
 					return core.DownloadLimitDecision{Unit: allowance.LimitUnit, Period: allowance.LimitPeriod, ResetAt: resetAt}, nil
 				}
 			}
@@ -152,8 +152,9 @@ func (s *Service) RemainingDailyDownloads(ctx context.Context, u *core.User) (in
 	if u == nil || s.db == nil || allowance.LimitPeriod != "day" || allowance.LimitUnit != "titles" {
 		return 0, 0, false
 	}
-	day, _, _, _ := downloadPeriod("day", s.nowTime())
+	day, _, to, _ := downloadPeriod("day", s.nowTime())
 	var used int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM safety_download_usage WHERE user_id=? AND day=?`, u.ID, day).Scan(&used)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+downloadUsageWithReservations+`) AS viewer_usage`,
+		u.ID, day, to, u.ID, day, to, "").Scan(&used)
 	return allowance.LimitAmount, max(0, allowance.LimitAmount-used), err == nil
 }

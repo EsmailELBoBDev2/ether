@@ -9,69 +9,101 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// CompleteMatroskaSubtitleTracks supplements a file probe with the track
-// declarations in the selected file. A full native probe can fail on video
-// or audio parameters even when Tracks describes the subtitles exactly.
-func CompleteMatroskaSubtitleTracks(ctx context.Context, src io.ReaderAt, size int64, info *core.MediaInfo) bool {
-	if info == nil || info.Estimated || info.Container != "mkv" || size <= 0 {
+// NeedsMatroskaSubtitleTracks reports when FFprobe did not establish an
+// embedded subtitle list for a Matroska source.
+func NeedsMatroskaSubtitleTracks(info *core.MediaInfo) bool {
+	if info == nil || info.Estimated || info.Container != "mkv" {
 		return false
+	}
+	found := false
+	for _, st := range info.Streams {
+		if st.Type != "subtitle" || st.External {
+			continue
+		}
+		if unknownSubtitleCodec(st.Codec) {
+			return true
+		}
+		found = true
+	}
+	return !found
+}
+
+// ReadMatroskaTracks reads the selected file's track declarations without
+// parsing audio or video decoder configuration. A nil result is unverified.
+func ReadMatroskaTracks(ctx context.Context, src io.ReaderAt, size int64) []core.StreamInfo {
+	if size <= 0 {
+		return nil
 	}
 	s := &nativeSource{ctx: ctx, src: src, size: size, left: DefaultHeaderProbeBudget}
 	head, err := s.read(0, int(min(size, nativeHeadBytes)))
 	if err != nil {
-		return false
+		return nil
 	}
 	s.head = head
 	header, err := s.matroska(true)
 	if err != nil || ctx.Err() != nil {
+		return nil
+	}
+	return header.Streams
+}
+
+// CompleteMatroskaSubtitleTracks uses a matching header to recover missing
+// subtitles or confirm that the source has none. An unavailable or conflicting
+// header leaves the FFprobe facts usable for playback and ineligible for caching.
+func CompleteMatroskaSubtitleTracks(info *core.MediaInfo, header []core.StreamInfo) {
+	info.StreamListIncomplete = !mergeMatroskaSubtitleTracks(info, header) || !probeParametersComplete(info, false)
+}
+
+func unknownSubtitleCodec(codec string) bool { return codec == "" || codec == "unknown" }
+
+func mergeMatroskaSubtitleTracks(info *core.MediaInfo, header []core.StreamInfo) bool {
+	if len(header) == 0 {
 		return false
 	}
 
 	probed := make(map[int]int, len(info.Streams))
 	for i, st := range info.Streams {
-		if st.External || st.Index < 0 || st.Index >= len(header.Streams) {
+		if st.External || st.Index < 0 || st.Index >= len(header) {
 			return false
 		}
 		if _, duplicate := probed[st.Index]; duplicate {
 			return false
 		}
-		h := header.Streams[st.Index]
-		knownCodec := st.Codec != "" && st.Codec != "unknown"
-		if h.Type != st.Type || (h.Codec != "" && knownCodec && core.SubtitleCodecName(h.Codec) != core.SubtitleCodecName(st.Codec)) {
+		h := header[st.Index]
+		if h.Type != st.Type || (h.Codec != "" && !unknownSubtitleCodec(st.Codec) && core.SubtitleCodecName(h.Codec) != core.SubtitleCodecName(st.Codec)) {
 			return false
 		}
 		probed[st.Index] = i
 	}
 
-	streams := slices.Clone(info.Streams)
-	changed, complete := false, true
-	for _, h := range header.Streams {
+	var streams []core.StreamInfo
+	complete := true
+	for _, h := range header {
 		if h.Type == "" {
 			continue // data and metadata occupy an index but aren't published
 		}
 		i, found := probed[h.Index]
 		if h.Type == "subtitle" && h.Codec != "" {
-			switch {
-			case !found:
+			if !found || unknownSubtitleCodec(info.Streams[i].Codec) {
+				if streams == nil {
+					streams = slices.Clone(info.Streams)
+				}
+				if found {
+					streams[i].Codec = h.Codec
+					streams[i].ContainerTrackID = h.ContainerTrackID
+					continue
+				}
 				streams = append(streams, h)
-				changed = true
-			case streams[i].Codec == "" || streams[i].Codec == "unknown":
-				streams[i].Codec = h.Codec
-				streams[i].ContainerTrackID = h.ContainerTrackID
-				changed = true
 			}
-		} else if !found || (h.Type == "subtitle" && (streams[i].Codec == "" || streams[i].Codec == "unknown")) {
+		} else if !found || (h.Type == "subtitle" && unknownSubtitleCodec(info.Streams[i].Codec)) {
 			complete = false
 		}
 	}
-	if !changed {
-		return false
+	if streams != nil {
+		slices.SortFunc(streams, func(a, b core.StreamInfo) int { return cmp.Compare(a.Index, b.Index) })
+		info.Streams = streams
 	}
-	slices.SortFunc(streams, func(a, b core.StreamInfo) int { return cmp.Compare(a.Index, b.Index) })
-	info.Streams = streams
-	info.StreamListIncomplete = !complete
-	info.StreamListIncomplete = !probeCompleteMode(info, false)
-	return true
+	return complete
 }
 
 func matroskaTrackList(data []byte) (*core.MediaInfo, error) {

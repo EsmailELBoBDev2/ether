@@ -1903,15 +1903,6 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		info, prober, perr = m.probeMedia(pctx, g, src, false)
 	}
 	cancel()
-	if prober == "ffprobe" && perr == nil && !core.IsBackgroundFileProbe(ctx) {
-		// Recover TrackEntries on the file already opened for playback,
-		// before sidecars are assigned stream indexes and the plan is built.
-		trackCtx, cancelTracks := context.WithTimeout(ctx, 750*time.Millisecond)
-		if transcode.CompleteMatroskaSubtitleTracks(core.WithReadOrigin(core.WithPlaybackProbe(trackCtx), "playback.probe", "Matroska tracks"), src, src.Size(), info) {
-			m.log.DebugContext(ctx, "supplemented playback probe from Matroska tracks", "session", s.id, "streams", len(info.Streams))
-		}
-		cancelTracks()
-	}
 	probeDuration := time.Since(probeStarted)
 	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
@@ -2284,8 +2275,27 @@ func (m *Manager) probeMedia(ctx context.Context, g *generation, src core.MediaS
 	if background {
 		input += "&background=1"
 	}
+	var trackCtx context.Context
+	var tracks <-chan []core.StreamInfo
+	if m.deps.ReadMatroskaTracks != nil && !core.IsBackgroundFileProbe(ctx) && !core.IsWarmExtras(ctx) {
+		var cancelTracks context.CancelFunc
+		trackCtx, cancelTracks = context.WithCancel(ctx)
+		defer cancelTracks()
+		switch containerFromName(src.Name()) {
+		case "mkv", "webm", "":
+			tracks = m.startMatroskaTrackRead(trackCtx, g, src)
+		}
+	}
 	info, err := m.deps.Transcoder.Probe(ctx, input)
-	return applyAuthoredDuration(info), "ffprobe", err
+	info = applyAuthoredDuration(info)
+	if err == nil && m.deps.ReadMatroskaTracks != nil && transcode.NeedsMatroskaSubtitleTracks(info) {
+		if tracks == nil && trackCtx != nil {
+			// FFprobe may identify a Matroska file with a different extension.
+			tracks = m.startMatroskaTrackRead(trackCtx, g, src)
+		}
+		transcode.CompleteMatroskaSubtitleTracks(info, awaitMatroskaTracks(ctx, tracks))
+	}
+	return info, "ffprobe", err
 }
 
 // startTrailerFill reads Matroska facts kept after the media (tail

@@ -61,6 +61,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		NativeTrailer: func(ctx context.Context, src core.MediaSource, info *core.MediaInfo) bool {
 			return transcode.ProbeTrailer(ctx, src, src.Size(), info)
 		},
+		ReadMatroskaTracks:     transcode.ReadMatroskaTracks,
 		Resolver:               a.resolver,
 		Engine:                 playbackEngine(a),
 		Transcoder:             tc,

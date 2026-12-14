@@ -37,14 +37,17 @@ func TestCompleteMatroskaSubtitleTracksAfterPartialProbe(t *testing.T) {
 		{Index: 3, Type: "subtitle", Codec: "unknown"},
 		{Index: 5, Type: "subtitle", Codec: "subrip", Title: "Existing text"},
 	}}
+	header := ReadMatroskaTracks(ctx, bytes.NewReader(file), int64(len(file)))
 	wrong := core.CloneMediaInfo(info)
 	wrong.Streams[2].Index = 0 // mismatched index is unsafe to supplement
-	if CompleteMatroskaSubtitleTracks(ctx, bytes.NewReader(file), int64(len(file)), &wrong) {
+	CompleteMatroskaSubtitleTracks(&wrong, header)
+	if !wrong.StreamListIncomplete || len(wrong.Streams) != 4 {
 		t.Fatal("merged tracks with contradictory indexes")
 	}
-	if !CompleteMatroskaSubtitleTracks(ctx, bytes.NewReader(file), int64(len(file)), &info) {
-		t.Fatal("did not recover the declared subtitle tracks")
+	if !NeedsMatroskaSubtitleTracks(&info) {
+		t.Fatal("did not identify an unknown subtitle codec")
 	}
+	CompleteMatroskaSubtitleTracks(&info, header)
 	if len(info.Streams) != 6 || info.StreamListIncomplete || info.Streams[1].Codec != "truehd" || info.Streams[5].Title != "Existing text" {
 		t.Fatalf("unexpected completed probe: %+v", info)
 	}
@@ -57,6 +60,18 @@ func TestCompleteMatroskaSubtitleTracksAfterPartialProbe(t *testing.T) {
 	}
 	if st := info.Streams[2]; st.Language != "eng" || !st.Forced {
 		t.Fatalf("PGS track lost its declaration: %+v", st)
+	}
+	if NeedsMatroskaSubtitleTracks(&info) {
+		t.Fatal("known subtitle codecs should skip completion")
+	}
+	info.Streams = info.Streams[:2]
+	CompleteMatroskaSubtitleTracks(&info, nil)
+	if !info.StreamListIncomplete {
+		t.Fatal("an unavailable header cannot confirm an empty subtitle list")
+	}
+	CompleteMatroskaSubtitleTracks(&info, header[:2])
+	if info.StreamListIncomplete {
+		t.Fatal("a matching header can confirm an empty subtitle list")
 	}
 }
 

@@ -288,3 +288,30 @@ func TestOwnedCopyOutputDeadlineWithHealthyInput(t *testing.T) {
 		t.Fatal("healthy transport kept the copy output deadline from publishing slate")
 	}
 }
+
+func TestOwnedCopyHandoffPacesHolds(t *testing.T) {
+	clock := time.Unix(1_000_000, 0)
+	tl := newOwnedTimeline("copy-handoff", slog.New(slog.DiscardHandler), func() time.Time { return clock }, 0,
+		func(slateProfile) *slateClip { return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)} })
+	tl.inputHealth = func() (UpstreamHealth, bool) { return UpstreamHealth{Connected: true, Kind: "hls"}, true }
+	tl.setCopyOutputDeadline(true, true)
+	tl.expectStart(1, 6*time.Second)
+	tl.ingest(&ownedSegment{ext: "ts", dur: 5 * time.Second})
+
+	clock = clock.Add(6*time.Second + 250*time.Millisecond)
+	tl.tickLocked(clock)
+	if len(tl.window) != 2 || !tl.window[1].slate {
+		t.Fatal("copy did not publish a hold at the deadline")
+	}
+	tl.setCopyOutputDeadline(false, true)
+	tl.producerChanging()
+	clock = clock.Add(4 * time.Second)
+	tl.tickLocked(clock)
+	if len(tl.window) != 2 {
+		t.Fatal("handoff published another hold before the playlist deadline")
+	}
+	tl.ingest(&ownedSegment{ext: "ts", dur: 2 * time.Second})
+	if len(tl.window) != 3 || tl.window[2].slate || !tl.window[2].disc {
+		t.Fatal("handoff did not publish the replacement's first media after the hold")
+	}
+}

@@ -483,7 +483,7 @@ const (
 // openingSkewReason checks a producer's opening segment before publication so
 // an unaligned first segment (missing audio/video, non-keyframe start, or
 // large A/V PTS skew from staggered/demuxed inputs) is held off the playlist.
-func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int) string {
+func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int, retainingCopy bool) string {
 	var a avAlignment
 	switch seg.ext {
 	case "ts":
@@ -501,7 +501,9 @@ func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int) string
 	if !a.hasVideo {
 		return "missing video"
 	}
-	if !a.hasAudio {
+	// At an exact splice, a late audio track must not erase the first
+	// video fragments. The picture still needs a decodable opening.
+	if !a.hasAudio && !retainingCopy {
 		limit := maxOpeningSkewDrops
 		if p.s == nil {
 			limit = 1
@@ -516,7 +518,7 @@ func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int) string
 	if !a.videoKeyOpen {
 		return "non-keyframe opening"
 	}
-	if a.skew > openingAVSkewLimit {
+	if !retainingCopy && a.skew > openingAVSkewLimit {
 		return fmt.Sprintf("a/v skew %s", a.skew.Round(time.Millisecond))
 	}
 	return ""
@@ -568,10 +570,8 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	retainingCopy := p.retainingCopy
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
-	// The fallback resumes at an exact copy boundary. A late audio track
-	// must not erase the first video fragments at that boundary.
-	if !opened && !retainingCopy && dropped < maxOpeningSkewDrops {
-		if reason := p.openingSkewReason(seg, dropped); reason != "" {
+	if !opened && dropped < maxOpeningSkewDrops {
+		if reason := p.openingSkewReason(seg, dropped, retainingCopy); reason != "" {
 			p.mu.Lock()
 			p.droppedSkewed++
 			n := p.droppedSkewed
@@ -668,7 +668,7 @@ func (p *relayProducer) run(ctx context.Context) {
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
 	var overlong *overlongRelayCut
-	var renewAfter time.Time
+	var renewAfter, copyRetryAt time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
 		inputSession := p.sess.Load()
 		if now := p.s.clockNow(); p.tl.started() && !now.Before(renewAfter) &&
@@ -755,10 +755,13 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.tl.producerChanging()
 			continue
 		}
-		if allowCopyFallback && err == nil && p.tl.started() {
-			if cut := p.openCopyCut(p.tl.targetDuration()); cut != nil && p.reencodeFromCut(ctx, cut) {
-				p.tl.producerChanging()
-				continue
+		if allowCopyFallback && err == nil && !now.Before(copyRetryAt) && p.tl.started() {
+			if cut := p.openCopyCut(p.tl.targetDuration()); cut != nil {
+				if p.reencodeFromCut(ctx, cut) {
+					p.tl.producerChanging()
+					continue
+				}
+				copyRetryAt = time.Now().Add(time.Second)
 			}
 		}
 		if !warmed && p.tl.started() {

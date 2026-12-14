@@ -21,6 +21,10 @@ const emptySummary = {
   titles: [],
   users: [],
 };
+const emptyHistory = {
+  rows: [],
+  totals: { plays: 0, uniqueViewers: 0, watchedMs: 0, completed: 0 },
+};
 const schedule = {
   enabled: false,
   weekday: 1,
@@ -78,7 +82,7 @@ function backend(
         };
       else if (url.includes("/extend/registry")) v = { version: 1, descriptors: notifyDescriptors };
       else if (url.includes("/stats/summary")) v = summaryOverride;
-      else if (url.includes("/stats/history")) v = [];
+      else if (url.includes("/stats/history")) v = emptyHistory;
       else if (url.endsWith("/stats/plays/other"))
         v = {
           id: "other",
@@ -522,10 +526,12 @@ describe("Activity", () => {
     expect(await screen.findByRole("option", { name: "Sam (owner)" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("option", { name: "Alex" }));
     await waitFor(() =>
-      expect(calls.some((c) => c.url.includes("/stats/summary?days=30&user=12"))).toBe(true),
-    );
-    await waitFor(() =>
-      expect(calls.some((c) => c.url.includes("/stats/history?days=30&user=12"))).toBe(true),
+      expect(
+        calls.some(
+          (c) =>
+            c.url.includes("/stats/history?days=30&user=12") && c.url.includes("&include=totals"),
+        ),
+      ).toBe(true),
     );
   });
 
@@ -806,29 +812,31 @@ describe("Play timeline drawer", () => {
         else if (url.endsWith("/status/sessions")) v = { value: [] };
         else if (url.endsWith("/status/hwaccel"))
           v = { value: { hwaccel: { name: "none", encoders: [] } } };
-        else if (url.includes("/stats/summary")) v = { ...emptySummary, plays: 1 };
         else if (url.includes("/stats/history"))
-          v = [
-            {
-              id: "fail-1",
-              userId: 7,
-              username: "Sam",
-              ratingKey: 2049,
-              title: "Blade Runner 2049",
-              platform: "tvOS",
-              device: "Living Room TV",
-              decision: "",
-              started: startedSec,
-              updated: startedSec + 3,
-              ended: startedSec + 3,
-              bytes: 0,
-              watchedMs: 0,
-              durationMs: 0,
-              completed: false,
-              failovers: 0,
-              error: cause,
-            },
-          ];
+          v = {
+            totals: { plays: 1, uniqueViewers: 1, watchedMs: 0, completed: 0 },
+            rows: [
+              {
+                id: "fail-1",
+                userId: 7,
+                username: "Sam",
+                ratingKey: 2049,
+                title: "Blade Runner 2049",
+                platform: "tvOS",
+                device: "Living Room TV",
+                decision: "",
+                started: startedSec,
+                updated: startedSec + 3,
+                ended: startedSec + 3,
+                bytes: 0,
+                watchedMs: 0,
+                durationMs: 0,
+                completed: false,
+                failovers: 0,
+                error: cause,
+              },
+            ],
+          };
         else if (url.endsWith("/stats/plays/fail-1"))
           v = {
             id: "fail-1",
@@ -1013,7 +1021,7 @@ describe("Play timeline drawer", () => {
         else if (url.endsWith("/status/hwaccel"))
           v = { value: { hwaccel: { name: "none", encoders: [] } } };
         else if (url.includes("/stats/summary")) v = emptySummary;
-        else if (url.includes("/stats/history")) v = [];
+        else if (url.includes("/stats/history")) v = emptyHistory;
         else if (url.endsWith("/stats/plays/legacy-1"))
           v = {
             id: "legacy-1",
@@ -1168,7 +1176,11 @@ describe("Play timeline drawer", () => {
         else if (url.endsWith("/status/hwaccel"))
           v = { value: { hwaccel: { name: "none", encoders: [] } } };
         else if (url.includes("/stats/summary")) v = liveSummary;
-        else if (url.includes("/stats/history")) v = liveHistory;
+        else if (url.includes("/stats/history"))
+          v = {
+            rows: liveHistory,
+            totals: { plays: 1, uniqueViewers: 1, watchedMs: 1_800_000, completed: 0 },
+          };
         else if (url.endsWith("/stats/plays/live-espn-1"))
           v = {
             ...liveHistory[0],
@@ -1283,7 +1295,7 @@ describe("Play timeline drawer", () => {
         else if (url.endsWith("/status/hwaccel"))
           v = { value: { hwaccel: { name: "none", encoders: [] } } };
         else if (url.includes("/stats/summary")) v = pluginSummary;
-        else if (url.includes("/stats/history")) v = [];
+        else if (url.includes("/stats/history")) v = emptyHistory;
         return new Response(JSON.stringify(v), { status: 200 });
       }),
     );

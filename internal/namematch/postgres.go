@@ -10,6 +10,26 @@ import (
 // person-name column. Emit the Unicode classes and case mapping from Go so
 // the database locale cannot change which terms match.
 func PostgresIndexFunction() string {
+	fold := postgresFoldExpression()
+	boundary := "[^" + runeClass(func(r rune) bool { return !isBoundary(r) })[1:] + "+"
+	return `CREATE FUNCTION catalog_person_index_text(text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+ WITH folded AS (SELECT ` + fold + ` AS name), terms AS (
+  SELECT trim(regexp_replace(name COLLATE "C", '` + boundary + `', ' ', 'g')) AS split,
+   trim(regexp_replace(translate(name, '` + strings.ReplaceAll(joiners, "'", "''") + `', '') COLLATE "C", '` + boundary + `', ' ', 'g')) AS compact
+  FROM folded
+ )
+ SELECT replace(split, ' ', '') || ' ' || split || ' ' || compact FROM terms
+$$;`
+}
+
+// PostgresFoldFunction exposes Fold as SQL for substring filters over labels.
+func PostgresFoldFunction() string {
+	return `CREATE FUNCTION namematch_fold(text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$ SELECT ` + postgresFoldExpression() + ` $$;`
+}
+
+func postgresFoldExpression() string {
 	var upper, lower strings.Builder
 	for r := rune(1); r <= unicode.MaxRune; r++ {
 		if folded := unicode.ToLower(r); folded != r {
@@ -23,16 +43,7 @@ func PostgresIndexFunction() string {
 	for _, pair := range substitutions {
 		fold = "replace(" + fold + ", '" + pair.from + "', '" + pair.to + "')"
 	}
-	boundary := "[^" + runeClass(func(r rune) bool { return !isBoundary(r) })[1:] + "+"
-	return `CREATE FUNCTION catalog_person_index_text(text) RETURNS text
-LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
- WITH folded AS (SELECT ` + fold + ` AS name), terms AS (
-  SELECT trim(regexp_replace(name COLLATE "C", '` + boundary + `', ' ', 'g')) AS split,
-   trim(regexp_replace(translate(name, '` + strings.ReplaceAll(joiners, "'", "''") + `', '') COLLATE "C", '` + boundary + `', ' ', 'g')) AS compact
-  FROM folded
- )
- SELECT replace(split, ' ', '') || ' ' || split || ' ' || compact FROM terms
-$$;`
+	return fold
 }
 
 // runeClass emits contiguous ranges in code-point order for PostgreSQL's C

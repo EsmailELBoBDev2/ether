@@ -1,0 +1,64 @@
+import { Input, cn } from "@braedonsaunders/appkit-ui";
+import { Search, X } from "lucide-react";
+import { useRef } from "react";
+import { useSearchParams } from "react-router-dom";
+import { t } from "../../i18n";
+import { useUrlSearchDraft } from "../../lib/useUrlSearchDraft";
+
+export function ActivitySearch({
+  label,
+  placeholder,
+  className,
+}: {
+  label: string;
+  placeholder: string;
+  className?: string;
+}) {
+  const [params, setParams] = useSearchParams();
+  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useUrlSearchDraft(
+    params.get("q") ?? "",
+    (value, options) => {
+      const next = new URLSearchParams(params);
+      if (value) next.set("q", value);
+      else next.delete("q");
+      setParams(next, options);
+    },
+    250,
+  );
+
+  return (
+    <div className={cn("relative", className)}>
+      <Search
+        className="pointer-events-none absolute start-2.5 top-2 text-fg-subtle"
+        size={16}
+        aria-hidden
+      />
+      <Input
+        ref={input}
+        type="search"
+        className="h-8 ps-9 pe-9 [&::-webkit-search-cancel-button]:hidden"
+        aria-label={label}
+        placeholder={placeholder}
+        value={draft}
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          setDraft(value, value === "");
+        }}
+      />
+      {draft && (
+        <button
+          type="button"
+          className="absolute end-0 top-0 grid size-8 place-items-center rounded text-fg-subtle hover:text-fg-muted"
+          aria-label={t("Clear search")}
+          onClick={() => {
+            setDraft("", true);
+            input.current?.focus();
+          }}
+        >
+          <X size={16} aria-hidden />
+        </button>
+      )}
+    </div>
+  );
+}

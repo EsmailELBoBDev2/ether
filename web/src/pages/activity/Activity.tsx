@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
 import { DomainPage, useRouteTab } from "../../components/layout";
 import { localized, t } from "../../i18n";
@@ -8,13 +9,14 @@ import type { UploadBudgetStatus } from "../../lib/types";
 import { uploadBudgetUsage } from "./UploadBudget";
 import { fetchLiveSessions, LIVE_SESSIONS_MS, useLiveSessionsRefresh } from "../../lib/sessions";
 import { clusterActivity } from "./cluster";
+import { ActivitySearch } from "./ActivitySearch";
 import { PlayHistory, ViewingFilters } from "./History";
 import { Experience, ExperiencePeriod } from "./Experience";
 import { NowPlaying, ProtocolFilter, useNowView, ViewSwitch } from "./NowPlaying";
 import { Recommendations, RecommendationPeriod } from "./Recommendations";
 import { Delivery } from "./Delivery";
 import { Viewing } from "./Viewing";
-import { viewingQuery, type Play, type Summary, type ViewingFilter } from "./types";
+import { viewingQuery, type HistoryPage, type Summary, type ViewingFilter } from "./types";
 
 const TABS = localized(
   () =>
@@ -58,7 +60,7 @@ export default function Activity() {
   const [protocol, setProtocol] = useState("");
   const [nowView, setNowView] = useNowView();
   const query = viewingQuery(filter);
-  const viewingTab = tab === "history" || tab === "viewing" || tab === "delivery";
+  const viewingTab = tab === "viewing" || tab === "delivery";
 
   const [truncated, setTruncated] = useState(false);
   const sessions = useAsync(async (signal) => {
@@ -86,20 +88,24 @@ export default function Activity() {
     [query, viewingTab],
   );
   const historyTab = tab === "history";
+  const [params] = useSearchParams();
+  const historySearch = params.get("q")?.trim() ?? "";
+  const historyQuery = historySearch
+    ? `${query}&${new URLSearchParams({ q: historySearch })}`
+    : query;
   const history = useAsync(
     async (signal) => {
       if (!historyTab) return undefined;
-      return (await apiFetch<Play[] | null>(`/stats/history${query}`, { signal })) ?? [];
+      return apiFetch<HistoryPage>(`/stats/history${historyQuery}&include=totals`, { signal });
     },
-    [query, historyTab],
+    [historyTab],
+    historyTab ? historyQuery : undefined,
   );
-  const reloadViewing = () => {
-    void summary.reload();
-    void history.reload();
-  };
-
   useLiveSessionsRefresh(sessions.reload, tab === "now" ? LIVE_SESSIONS_MS : 30_000);
-  useInterval(reloadViewing, viewingTab ? 30_000 : null);
+  useInterval(
+    historyTab ? history.reload : summary.reload,
+    historyTab || viewingTab ? 30_000 : null,
+  );
 
   const live = sessions.data?.length;
   return (
@@ -161,12 +167,25 @@ export default function Activity() {
         <>
           {tab === "history" ? (
             <>
-              <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
+              <div className="-mx-1 flex items-center gap-2 overflow-x-auto px-1 py-1">
+                <ActivitySearch
+                  className="min-w-40 max-w-72 flex-[1_1_12rem]"
+                  label={t("Search play history")}
+                  placeholder={t("Find a title, viewer or device…")}
+                />
+                <ViewingFilters
+                  compact
+                  value={filter}
+                  onChange={setFilter}
+                  viewers={viewers.data ?? []}
+                />
+              </div>
               <PlayHistory
-                history={history.data}
-                summary={summary.data}
+                history={history.data?.rows}
+                query={historySearch}
+                totals={history.data?.totals}
                 error={history.error}
-                onRetry={reloadViewing}
+                onRetry={history.reload}
               />
             </>
           ) : tab === "viewing" ? (
@@ -174,10 +193,10 @@ export default function Activity() {
               summary={summary.data}
               viewers={viewers.data ?? []}
               error={summary.error}
-              onRetry={reloadViewing}
+              onRetry={summary.reload}
             />
           ) : (
-            <Delivery summary={summary.data} error={summary.error} onRetry={reloadViewing} />
+            <Delivery summary={summary.data} error={summary.error} onRetry={summary.reload} />
           )}
         </>
       )}

@@ -83,12 +83,18 @@ func (s *Service) Handler() http.Handler {
 	})
 	m.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
 		since, until, user := s.period(r)
-		p, err := s.History(r.Context(), since, until, user, 500)
+		params := r.URL.Query()
+		withTotals := params.Get("include") == "totals"
+		page, err := s.readHistory(r.Context(), since, until, user, params.Get("q"), withTotals)
 		if err != nil {
 			fail(w, 500, "History unavailable")
 			return
 		}
-		reply(w, 200, p)
+		if withTotals {
+			reply(w, 200, page)
+			return
+		}
+		reply(w, 200, page.Rows)
 	})
 	m.HandleFunc("GET /plays/{id}", func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.PlayByID(r.Context(), r.PathValue("id"))

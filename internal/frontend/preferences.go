@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -28,4 +29,16 @@ type Preferences interface {
 type VersionedPreferences interface {
 	GetVersioned(context.Context, *core.Viewer, string, string) (json.RawMessage, int64, time.Time, error)
 	PutVersioned(context.Context, *core.Viewer, string, string, json.RawMessage) (int64, time.Time, error)
+}
+
+// PreferenceRecords is the versioned storage available inside a preference write.
+type PreferenceRecords interface {
+	VersionedPreferences
+	Delete(context.Context, *Viewer, string, string) error
+}
+
+// PreferenceTransactions serializes writes for an active viewer. Related
+// durable state may be updated through the same transaction.
+type PreferenceTransactions interface {
+	TransactPreferences(context.Context, *Viewer, func(*sql.Tx, PreferenceRecords) error) error
 }

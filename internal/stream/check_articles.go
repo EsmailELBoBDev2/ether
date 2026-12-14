@@ -77,7 +77,7 @@ func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbDat
 		if pf == nil {
 			return core.UsenetCheckResult{}, core.ErrWrongContent
 		}
-		if releasename.IsExecutable(pf.Name()) {
+		if releasename.IsExecutableFile(pf.Name()) {
 			return core.UsenetCheckResult{Reason: core.ReasonNotMediaFile}, nil
 		}
 		files = []*postedFile{pf}

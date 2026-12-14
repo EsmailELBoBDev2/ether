@@ -101,7 +101,7 @@ func (r *KindResolver) PeekUsenetCheck(pluginID string, q core.SourceQuery) (cor
 		return core.SourceCandidate{}, false
 	}
 	cand := r.stripCandidateAuth(usenetCheckCandidate(q))
-	if releasename.IsExecutable(cand.Title) || releasename.IsExecutable(cand.File) {
+	if releasename.IsExecutable(cand.Title) || releasename.IsExecutableFile(cand.File) {
 		return core.SourceCandidate{}, false
 	}
 	releaseKey := candidateNZBKey(cand)
@@ -139,7 +139,7 @@ func (r *KindResolver) completeCachedUsenetCheck(pluginID string, probe bool, ca
 }
 
 func (r *KindResolver) checkUsenetCandidate(ctx context.Context, pluginID string, cand core.SourceCandidate, probe bool, timeoutMS int) (core.UsenetCheckResult, error) {
-	if releasename.IsExecutable(cand.Title) || releasename.IsExecutable(cand.File) {
+	if releasename.IsExecutable(cand.Title) || releasename.IsExecutableFile(cand.File) {
 		return core.UsenetCheckResult{Reason: core.ReasonNotMediaFile}, nil
 	}
 	releaseKey := candidateNZBKey(cand)

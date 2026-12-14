@@ -30,8 +30,8 @@ func (n *NZB) HasExecutablePayload() bool {
 		if size < largest {
 			continue
 		}
-		isExecutable := releasename.IsExecutable(f.Name) ||
-			(f.SubjectName != "" && f.SubjectName != f.Name && releasename.IsExecutable(f.SubjectName))
+		isExecutable := releasename.IsExecutableFile(f.Name) ||
+			(f.SubjectName != "" && f.SubjectName != f.Name && releasename.IsExecutableFile(f.SubjectName))
 		executable = isExecutable || size == largest && executable
 		largest = size
 	}

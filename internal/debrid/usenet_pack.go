@@ -333,7 +333,7 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 		}
 		selected = matches[0]
 	}
-	if releasename.IsExecutable(selected.Name) {
+	if releasename.IsExecutableFile(selected.Name) {
 		return nil, core.ErrNotMediaFile
 	}
 

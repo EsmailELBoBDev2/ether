@@ -13,14 +13,34 @@ var (
 		`(?:[ ._\t-]+` + volumeTag + `|\s*\((?:` + volumeTag + `|\d+/\d+)\)` +
 		`|[ ._\t-]+(?:password(?:[ ._-]*protected|ed)?|pass|pwd)(?:\s*[:=]\s*\S+)?` +
 		`|\s*(?:\{\{[^{}]+\}\}|\((?:password(?:ed)?|pass|pwd)\b[^()]*\)|\[(?:password(?:ed)?|pass|pwd)\b[^\[\]]*\]))*$`)
+	mediaExtension = regexp.MustCompile(`(?i)\.(?:mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|mts|webm|mpg|mpeg|vob|divx|flv|ogm|asf|3gp|iso|rar|zip|7z|flac|mp3|m4a|m4b|aac|ogg|opus|wav|epub|mobi|azw3|cbz|cbr|pdf)$`)
 )
 
 const volumeTag = `(?:par2?|vol(?:ume)?[ ._-]*\d+(?:[+-]\d+)?|part[ ._-]*\d+|\d{3,4})`
 
-// IsExecutable reports whether a name ends in an executable or script
-// extension, optionally followed by password, repair, or volume information.
-// Keep the extension's dot: a word such as "Exe" in a title is not an extension.
+// IsExecutable reports whether an indexer title names an executable. A bare
+// .com, .js, .bat or .jar can belong to the title itself. Require a preceding
+// media extension for those suffixes when there is no explicit filename.
 func IsExecutable(name string) bool {
+	if !strings.Contains(name, ".") {
+		return false
+	}
+	name = strings.TrimRight(TrimFileDecorations(name), " ._-\t")
+	match := executableTail.FindStringSubmatchIndex(name)
+	if match == nil {
+		return false
+	}
+	switch strings.ToLower(name[match[2]:match[3]]) {
+	case "com", "js", "bat", "jar":
+		return mediaExtension.MatchString(name[:match[0]])
+	default:
+		return true
+	}
+}
+
+// IsExecutableFile checks a known filename, including its password, repair,
+// or volume suffixes. File lists and explicit file picks supply that context.
+func IsExecutableFile(name string) bool {
 	return strings.Contains(name, ".") && executableTail.MatchString(strings.TrimRight(TrimFileDecorations(name), " ._-\t"))
 }
 

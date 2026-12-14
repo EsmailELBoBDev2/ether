@@ -47,13 +47,13 @@ func HasExecutableName(rel core.Release) bool {
 	if rel.DisplayName != nil {
 		name = *rel.DisplayName
 	}
-	return releasename.IsExecutable(name) || releasename.IsExecutable(rel.FileName) || releasename.IsExecutable(rel.TorrentName) ||
-		rel.Target != nil && (releasename.IsExecutable(rel.Target.ExactFile) || releasename.IsExecutable(rel.Target.Member))
+	return releasename.IsExecutable(name) || releasename.IsExecutableFile(rel.FileName) || releasename.IsExecutable(rel.TorrentName) ||
+		rel.Target != nil && (releasename.IsExecutableFile(rel.Target.ExactFile) || releasename.IsExecutableFile(rel.Target.Member))
 }
 
 // IsBaitFile also recognizes legacy video double extensions with extra tags.
 func IsBaitFile(s string) bool {
-	return reBaitDoubleExt.MatchString(s) || releasename.IsExecutable(s)
+	return reBaitDoubleExt.MatchString(s) || releasename.IsExecutableFile(s)
 }
 
 // IsVideoRelease reports whether name carries positive video release evidence
@@ -76,7 +76,7 @@ func IsNonVideoRelease(name, fileName string, expectedTitles ...string) bool {
 	if fileName != "" {
 		f = memoized(nameKinds, fileName, nameKindOf)
 	}
-	if n.bait || f.bait {
+	if n.bait || f.bait || releasename.IsExecutableFile(fileName) {
 		return true
 	}
 	if fileName != "" && f.nonVideoExt && !f.video {
@@ -101,7 +101,7 @@ var nameKinds = newMemo[nameKind]()
 
 func nameKindOf(s string) nameKind {
 	return nameKind{
-		bait:        IsBaitFile(s),
+		bait:        reBaitDoubleExt.MatchString(s) || releasename.IsExecutable(s),
 		nonVideoExt: nonVideoFileExts[trailingExt(cleanReleaseExtTarget(s))],
 		video:       hasVideoEvidence(s),
 	}

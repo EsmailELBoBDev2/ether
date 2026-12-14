@@ -198,7 +198,7 @@ func Classify(name string) FileInfo {
 		info.Kind = KindSubtitle
 	case imageExts[ext]:
 		info.Kind = KindImage
-	case otherExts[ext] || releasename.IsExecutable(base):
+	case otherExts[ext] || releasename.IsExecutableFile(base):
 		info.Kind = KindOther
 	default:
 		info.Kind = KindUnknown
@@ -354,7 +354,7 @@ func extractUnquotedName(stripped string) (string, bool) {
 		kind := Classify(cleaned).Kind
 		if executable != "" {
 			media := kind == KindVideo || kind == KindISO || kind.IsArchive() || IsNonVideoFile(cleaned)
-			if media && !releasename.IsExecutable(cleaned) {
+			if media && !releasename.IsExecutableFile(cleaned) {
 				return cleaned, true
 			}
 			continue
@@ -362,7 +362,7 @@ func extractUnquotedName(stripped string) (string, bool) {
 		if kind == KindUnknown {
 			continue
 		}
-		if i > 0 && (kind == KindOther || kind == KindSplit) && releasename.IsExecutable(cleaned) {
+		if i > 0 && (kind == KindOther || kind == KindSplit) && releasename.IsExecutableFile(cleaned) {
 			// A whitespace-separated tail such as "- Visit Site.com" can look
 			// executable. Keep it only if no earlier match is a media filename.
 			executable = cleaned

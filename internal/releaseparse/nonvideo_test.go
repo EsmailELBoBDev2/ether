@@ -16,9 +16,14 @@ func TestIsExecutableRelease(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"Artist.Album.FLAC", "Artist.Com.Track.FLAC", "Band.Exe.Live.FLAC", "Film.2026.1080p.WEB-DL", "Book.EPUB", "Track Has an exe"} {
+	for _, name := range []string{"Artist.Album.FLAC", "Artist.Com.Track.FLAC", "Band.Exe.Live.FLAC", "Film.2026.1080p.WEB-DL", "Book.EPUB", "Track Has an exe", "Startup.com", "Dot.Com.2020", "Movie.Name.JS", "The.Bat", "The.Jar"} {
 		if releasename.IsExecutable(name) {
 			t.Errorf("media name rejected: %q", name)
+		}
+	}
+	for _, filename := range []string{"Startup.com", "Movie.Name.JS", "The.Bat", "The.Jar"} {
+		if !releasename.IsExecutableFile(filename) || !IsNonVideoRelease("", filename) || IsNonVideoRelease(filename, "") {
+			t.Errorf("executable verdict did not respect file context for %q", filename)
 		}
 	}
 }

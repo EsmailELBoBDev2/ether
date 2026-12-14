@@ -3,6 +3,7 @@ import {
   Button,
   Checkbox,
   Spinner,
+  Tooltip,
   confirmDialog,
   toast,
   type ContextMenuEntry,
@@ -16,7 +17,7 @@ import {
   ListChecks,
   Shield,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
@@ -144,6 +145,43 @@ function canDeleteRecording(rec: Recording) {
   return !rec.protect && rec.status !== "recording";
 }
 
+function DeleteRecordingButton({
+  recording,
+  busy,
+  onDelete,
+}: {
+  recording: Recording;
+  busy: boolean;
+  onDelete: () => void;
+}) {
+  const descriptionId = useId();
+  const button = (
+    <Button variant="ghost" disabled={busy || !canDeleteRecording(recording)} onClick={onDelete}>
+      {t("Delete")}
+    </Button>
+  );
+  if (!recording.protect) return button;
+
+  const hint = t("Remove protection to delete");
+  return (
+    <Tooltip
+      content={hint}
+      className="left-auto right-0 w-max max-w-48 translate-x-0 whitespace-normal"
+    >
+      <span
+        tabIndex={0}
+        aria-describedby={descriptionId}
+        className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        {button}
+        <span id={descriptionId} className="sr-only">
+          {hint}
+        </span>
+      </span>
+    </Tooltip>
+  );
+}
+
 export function DVRRecordings({
   channels,
   openSettings,
@@ -262,7 +300,7 @@ function RecordingLists({
     ids: string[],
     action: (id: string) => Promise<unknown>,
     refresh: (updated: Set<string>) => void | Promise<void>,
-    confirmation?: { title: string; message?: string; confirmLabel?: string },
+    confirmation?: { title: string; message?: string; confirmLabel: string; cancelLabel?: string },
   ) {
     if (writing.current || !ids.length) return;
     writing.current = true;
@@ -273,7 +311,8 @@ function RecordingLists({
         !(await confirmDialog({
           title: confirmation.title,
           message: confirmation.message ?? "",
-          confirmLabel: confirmation.confirmLabel ?? t("Confirm"),
+          confirmLabel: confirmation.confirmLabel,
+          cancelLabel: confirmation.cancelLabel,
           tone: "danger",
         }))
       )
@@ -344,6 +383,7 @@ function RecordingLists({
   }
 
   function cancelJobs(items: Job[], stop: boolean) {
+    const single = items.length === 1;
     void mutate(
       items.map((job) => job.id),
       dvr.cancel,
@@ -353,12 +393,20 @@ function RecordingLists({
       },
       {
         title: stop
-          ? items.length === 1
+          ? single
             ? t("Stop this recording?")
             : t("Stop selected recordings?")
-          : items.length === 1
+          : single
             ? t("Cancel this recording?")
             : t("Cancel selected recordings?"),
+        confirmLabel: stop
+          ? single
+            ? t("Stop recording")
+            : t("Stop recordings")
+          : single
+            ? t("Cancel recording")
+            : t("Cancel recordings"),
+        cancelLabel: single ? t("Keep recording") : t("Keep recordings"),
       },
     );
   }
@@ -711,13 +759,11 @@ function RecordingLists({
                   <Shield size={14} aria-hidden />
                   {drawerRecording.protect ? t("Protected") : t("Protect")}
                 </Button>
-                <Button
-                  variant="ghost"
-                  disabled={busy || recordings.loading || !canDeleteRecording(drawerRecording)}
-                  onClick={() => deleteRecordings([drawerRecording])}
-                >
-                  {t("Delete")}
-                </Button>
+                <DeleteRecordingButton
+                  recording={drawerRecording}
+                  busy={busy || recordings.loading}
+                  onDelete={() => deleteRecordings([drawerRecording])}
+                />
               </>
             ) : undefined
           }

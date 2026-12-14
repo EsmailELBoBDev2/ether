@@ -2010,7 +2010,7 @@ it("opens a new recording rule from the recordings toolbar on every DVR subtab",
   const add = toolbar.getByRole("button", { name: "Add rule" });
   expect(toolbar.getByRole("searchbox", { name: "Search recordings" })).toHaveAttribute(
     "placeholder",
-    "Search recordings…",
+    "Search",
   );
   for (const name of ["Upcoming", "Recording rules", "Recorded"]) {
     await user.click(tabs.getByRole("tab", { name }));
@@ -2081,7 +2081,12 @@ it("searches DVR tabs, edits a retention rule and protects a recording on the ne
   expect(
     await within(recordingDrawer).findByRole("button", { name: "Protected", pressed: true }),
   ).toBeVisible();
-  expect(within(recordingDrawer).getByRole("button", { name: "Delete" })).toBeDisabled();
+  const protectedDelete = within(recordingDrawer).getByRole("button", { name: "Delete" });
+  expect(protectedDelete).toBeDisabled();
+  fireEvent.focus(protectedDelete.parentElement!);
+  expect(await within(recordingDrawer).findByRole("tooltip")).toHaveTextContent(
+    "Remove protection to delete",
+  );
   await user.keyboard("{Escape}");
   await waitFor(() => expect(recordingDrawer).not.toBeInTheDocument());
 
@@ -2116,7 +2121,12 @@ it("leaves the active recording selected when cancelling scheduled recordings in
   const scheduled = await upcoming.findByText("The Third Man");
   await user.click(scheduled);
   const drawer = await screen.findByRole("dialog", { name: "The Third Man" });
-  expect(within(drawer).getByRole("button", { name: "Cancel recording" })).toBeVisible();
+  await user.click(within(drawer).getByRole("button", { name: "Cancel recording" }));
+  const singleConfirm = await screen.findByRole("dialog", { name: "Cancel this recording?" });
+  expect(within(singleConfirm).getByRole("button", { name: "Cancel recording" })).toBeVisible();
+  await user.click(within(singleConfirm).getByRole("button", { name: "Keep recording" }));
+  await waitFor(() => expect(singleConfirm).not.toBeInTheDocument());
+  expect(fakeCalls(fake, "DELETE", "/livetv/dvr/jobs/")).toHaveLength(0);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(drawer).not.toBeInTheDocument());
 
@@ -2130,7 +2140,8 @@ it("leaves the active recording selected when cancelling scheduled recordings in
     await screen.findByRole("dialog", { name: "Cancel selected recordings?" }),
   );
   expect(fakeCalls(fake, "DELETE", "/livetv/dvr/jobs/")).toHaveLength(0);
-  await user.click(confirm.getByRole("button", { name: "Confirm" }));
+  expect(confirm.getByRole("button", { name: "Keep recordings" })).toBeVisible();
+  await user.click(confirm.getByRole("button", { name: "Cancel recordings" }));
   await waitFor(() => expect(upcoming.getAllByRole("listitem")).toHaveLength(1));
   expect(upcoming.getByText("Recording")).toBeVisible();
   expect(fakeCalls(fake, "DELETE", "/livetv/dvr/jobs/")).toHaveLength(3);

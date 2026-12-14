@@ -4171,7 +4171,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 				info = g.infoSnapshot()
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := m.resume.putWithProbe(ctx, rec, next, info.Keyframes, info)
+			err := m.storePlayingResume(ctx, rec, next, info)
 			cancel()
 			m.endResumeSave()
 			if err != nil {
@@ -4183,29 +4183,37 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 	}()
 }
 
-// Store the active resume after the WAL writer returns. The live copy is
-// already published. An older retry cannot replace a newer selection.
+type playingResumeWrite struct {
+	rec  resumeRecord
+	nzb  []byte
+	info core.MediaInfo
+}
+
+func mergePlayingResume(old, next playingResumeWrite) playingResumeWrite {
+	oldHash, nextHash := nzbHash(old.nzb), nzbHash(next.nzb)
+	if old.rec.order(oldHash).version > next.rec.order(nextHash).version {
+		return old
+	}
+	if !next.rec.supersedes(nextHash, old.rec.order(oldHash)) {
+		return old
+	}
+	if next.rec.previousHash != "" && next.rec.previousHash == oldHash {
+		next.rec.mergedPredecessors = append(slices.Clone(old.rec.mergedPredecessors), oldHash)
+		next.rec.previousHash = old.rec.previousHash
+	}
+	return next
+}
+
+// The queue owns the selection before attempting the payload reservation.
+// Its lifetime ends at the shutdown drain, independently of the source.
 func (m *Manager) storePlayingResume(ctx context.Context, rec resumeRecord, nzb []byte, info core.MediaInfo) error {
-	if m.playbackWrites == nil {
+	if m.playingResumes == nil {
 		return m.resume.putWithProbe(ctx, rec, nzb, info.Keyframes, info)
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, time.Minute)
-	defer cancel()
-	for {
-		attempt, stop := context.WithTimeout(ctx, 5*time.Second)
-		err := m.resume.putWithProbe(attempt, rec, nzb, info.Keyframes, info)
-		stop()
-		if (!store.IsWriteContention(err) && !transientDatabaseOpen(err)) || errors.Is(err, errResumeCommitUnknown) || ctx.Err() != nil {
-			return err
-		}
-		timer := time.NewTimer(time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
+	if !m.playingResumes.Enqueue(resumeKey{rec.userID, rec.key}, playingResumeWrite{rec: rec, nzb: nzb, info: info}) {
+		return errors.New("playback: resume queue closed")
 	}
+	return nil
 }
 
 // forgetOtherResume drops a user's remembered release for key when another

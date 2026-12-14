@@ -317,7 +317,8 @@ type Manager struct {
 	resume              *resumeStore
 	resumeSaveMu        sync.Mutex
 	resumeSaves         int
-	resumeSaveCond      *sync.Cond
+	resumeSaveIdle      chan struct{}
+	playingResumes      *store.Outbox[resumeKey, playingResumeWrite]
 	reg                 *registry // nil on a standalone server
 	// titleInval broadcasts title invalidations (nil standalone).
 	titleInval           *clusterbus.Invalidator
@@ -602,7 +603,6 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		versionProbes:    map[core.RatingKey]bool{},
 		versionProbeSem:  make(chan struct{}, 1),
 	}
-	m.resumeSaveCond = sync.NewCond(&m.resumeSaveMu)
 	m.articlePrefix.Store(cfg.Usenet.ServeArticlePrefix)
 	chunk := opts.ChunkSize
 	m.bufs.New = func() any { b := make([]byte, chunk); return &b }
@@ -648,8 +648,17 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	if m.resume != nil && m.resume.payload.asyncReservations {
+		m.playingResumes = store.NewOutbox(store.OutboxOptions[resumeKey, playingResumeWrite]{
+			Name: "active playback resume", Logger: m.log, Cap: maxHeldResumes,
+			Timeout: 2 * time.Second, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+			Merge: mergePlayingResume, Retry: transientDatabaseOpen,
+			Apply: func(ctx context.Context, _ resumeKey, w playingResumeWrite) error {
+				return m.resume.putWithProbe(ctx, w.rec, w.nzb, w.info.Keyframes, w.info)
+			},
+		})
 		m.playbackWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
-			Name: "playback metadata", Logger: m.log, Cap: 256, MaxBackoff: 4 * time.Second,
+			Name: "playback metadata", Logger: m.log, Cap: 256,
+			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
 		})
 	}
@@ -735,16 +744,25 @@ func (m *Manager) Close() error {
 		m.reg.close()
 	}
 	m.titleInval.Close()
-	m.waitResumeSaves()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err = errors.Join(err, m.waitResumeProducers(ctx))
+	cancel()
+	if m.playingResumes != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = errors.Join(err, m.playingResumes.Close(ctx))
+		cancel()
+	}
 	if m.resume != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if m.playbackWrites != nil {
-			err = errors.Join(err, m.playbackWrites.Close(ctx))
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if herr := m.resume.close(ctx); herr != nil {
-			m.log.Warn("playback: resume records lost at shutdown", "err", herr)
+			m.log.Warn("playback: resume records outstanding at shutdown", "err", herr)
 			err = errors.Join(err, herr)
 		}
+		cancel()
+	}
+	if m.playbackWrites != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = errors.Join(err, m.playbackWrites.Close(ctx))
 		cancel()
 	}
 	m.sourceAccounting.mu.Lock()
@@ -809,7 +827,7 @@ func (m *Manager) Draining() bool {
 // ResumeOutboxStatus reports resume records held through a database
 // outage; ok is false when records are written synchronously.
 func (m *Manager) ResumeOutboxStatus() (st store.OutboxStatus, ok bool) {
-	m.waitResumeSaves()
+	_ = m.waitResumeProducers(context.Background())
 	if m.resume == nil || m.resume.held == nil {
 		return st, false
 	}
@@ -818,6 +836,9 @@ func (m *Manager) ResumeOutboxStatus() (st store.OutboxStatus, ok bool) {
 
 func (m *Manager) beginResumeSave() {
 	m.resumeSaveMu.Lock()
+	if m.resumeSaves == 0 {
+		m.resumeSaveIdle = make(chan struct{})
+	}
 	m.resumeSaves++
 	m.resumeSaveMu.Unlock()
 }
@@ -825,21 +846,45 @@ func (m *Manager) beginResumeSave() {
 func (m *Manager) endResumeSave() {
 	m.resumeSaveMu.Lock()
 	m.resumeSaves--
-	if m.resumeSaves == 0 && m.resumeSaveCond != nil {
-		m.resumeSaveCond.Broadcast()
+	if m.resumeSaves == 0 {
+		close(m.resumeSaveIdle)
+		m.resumeSaveIdle = nil
 	}
 	m.resumeSaveMu.Unlock()
 }
 
+func (m *Manager) waitResumeProducers(ctx context.Context) error {
+	m.resumeSaveMu.Lock()
+	idle := m.resumeSaveIdle
+	m.resumeSaveMu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// waitResumeSaves includes active selection replay for callers that inspect
+// persisted resume state immediately after playback.
 func (m *Manager) waitResumeSaves() {
-	if m.resumeSaveCond == nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if m.waitResumeProducers(ctx) != nil || m.playingResumes == nil {
 		return
 	}
-	m.resumeSaveMu.Lock()
-	for m.resumeSaves > 0 {
-		m.resumeSaveCond.Wait()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for m.playingResumes.Depth() > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
 	}
-	m.resumeSaveMu.Unlock()
 }
 
 // errDraining is returned for new sessions while the node drains.

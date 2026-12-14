@@ -14,7 +14,7 @@ import (
 // Reuse the ordinary upsert's column/rating precedence contract, but bind many
 // rows per statement and batch facet/credit maintenance instead of upsertOne's
 // per-title side work. The background enrichment path still uses small chunks.
-func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSnapshots bool) error {
+func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem) error {
 	tx, err := c.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -109,11 +109,6 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 		return err
 	}
 	gen := c.writeGen.Add(1)
-	if !warmSnapshots {
-		// A season mirror contains only season and episode rows. The
-		// requesting page hydrates the episodes it actually returns.
-		return nil
-	}
 	titles := make([]core.Title, len(items))
 	for i, item := range items {
 		prepared, _ := prepareTitleUpsert(item.t, item.o, now)

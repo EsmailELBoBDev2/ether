@@ -35,14 +35,6 @@ func init() {
 	const sqliteNow = "CAST(strftime('%s','now') AS INTEGER)"
 	const pgNow = "EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)"
 	const cols = "type,show_key,season,released_ts,adult"
-	// Every episode mutation looks up the parent season and the first/last
-	// aired release. Index both lookups so filling a season does not
-	// repeatedly scan its growing episode set.
-	store.Register(component, 2, `
-CREATE INDEX catalog_season_sort_parent ON catalog_titles(show_key, season) WHERE type='season';
-CREATE INDEX catalog_season_sort_episode_date ON catalog_titles(show_key, season, released_ts) WHERE type='episode' AND release_known=1;
-CREATE INDEX catalog_season_sort_public_episode_date ON catalog_titles(show_key, season, released_ts) WHERE type='episode' AND release_known=1 AND adult=0;
-`)
 	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if store.RestoreSourceVersion(ctx, component) >= 1 {
 			return nil, nil

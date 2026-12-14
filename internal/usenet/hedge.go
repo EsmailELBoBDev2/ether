@@ -337,6 +337,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		defer h.release(id)
 		start := debuggate.Start(hctx, f.log)
 		part, wire, err := target.hedgeBody(hctx, id, groups)
+		target.reportPlaybackTimeout(hctx, err)
 		if err == nil {
 			err = validateArticleSlot(hctx, part)
 		}

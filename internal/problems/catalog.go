@@ -54,6 +54,8 @@ const (
 	TypeProviderThrottled    = "provider.throttled"
 	TypeViewerRelease        = "viewer.release_report"
 	TypeReleasesRejected     = "playback.releases_rejected"
+
+	TypeProviderPlaybackTimeout = "provider.playback_timeout"
 )
 
 // Fix action names, run by POST /api/problems/{id}/actions/{action}.
@@ -386,6 +388,12 @@ var catalog = map[string]spec{
 		headline:    fixed(def("provider.quota.headline", "{name} ran out of its allowance")),
 		summary:     fixed(def("provider.quota.summary", "Your {name} account has used everything its plan allows for now.")),
 		alreadyDone: []template{doneOtherProviders},
+		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
+	},
+	TypeProviderPlaybackTimeout: {severity: Warning, quiet: 5 * time.Minute,
+		headline:    fixed(def("provider.playback_timeout.headline", "{name} took too long to respond")),
+		summary:     fixed(def("provider.playback_timeout.summary", "Ether waited too long for video from {name}. This can pause playback.")),
+		alreadyDone: []template{def("provider.playback_timeout.done.recorded", "Recorded the delay")},
 		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
 	},
 	TypeProviderSaturated: {severity: Warning, quiet: 6 * time.Hour,

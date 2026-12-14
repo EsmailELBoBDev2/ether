@@ -40,6 +40,7 @@ type pool struct {
 	bodyBatches          atomic.Int64
 	bodyPipelined        atomic.Int64
 	speculativeBodyUntil atomic.Int64
+	lastPlaybackTimeout  atomic.Int64
 	key                  string // unique per pool instance (provider id + generation)
 	cfg                  config.UsenetProvider
 	sockets              *socketBudget

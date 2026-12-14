@@ -490,6 +490,14 @@ func speculate(ctx context.Context, e *Engine, rel *release, p *plan, pcs []piec
 	return func() { cancel(); wg.Wait() }
 }
 
+// Keep enough decoded bytes ahead to cover ordinary article retries. The
+// hot buffer and configured read-ahead limit still cap the window in bytes.
+const nearPlaybackSeconds = 5
+
+func (s *source) playbackWindow(rate, partSize int64, slots int) int64 {
+	return max(min(rate, s.e.opts.ReadAheadMax/nearPlaybackSeconds)*nearPlaybackSeconds, 2*int64(slots)*partSize)
+}
+
 func (s *source) windowBudget(n int64) (partSize, windowCap int64) {
 	opts := s.e.opts
 	partSize = s.rel.partSize.Load()
@@ -538,7 +546,7 @@ func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
 			initial = max(initial, 32<<20)
 		}
 		if rate > 0 {
-			initial = max(initial, min(opts.ReadAheadMax, max(2*rate, 2*int64(targetLimit)*partSize)))
+			initial = max(initial, s.playbackWindow(rate, partSize, targetLimit))
 		}
 		c = &cursor{next: end, window: min(initial, windowCap), frontier: end, consumed: n}
 		if len(s.cursors) < maxCursors {
@@ -565,7 +573,7 @@ func (s *source) readAheadPast(off, n, past int64) (*cursor, bool) {
 			if rate > 0 || c.consumed >= playMinConsumed {
 				// A playing reader's window must hold every fetch the
 				// adaptive concurrency allows, twice over.
-				c.window = max(c.window, min(windowCap, 2*int64(targetLimit)*partSize))
+				c.window = max(c.window, min(windowCap, s.playbackWindow(rate, partSize, targetLimit)))
 			}
 		}
 		c.next = max(c.next, end)
@@ -651,7 +659,7 @@ func (s *source) clearBackoffBlocked(off, n int64) {
 // foreground ReadAt.
 func (s *source) growPlayingWindow(off, n int64) {
 	partSize, windowCap := s.windowBudget(n)
-	wantWindow := min(windowCap, 2*int64(s.raQueueLimit())*partSize)
+	wantWindow := min(windowCap, s.playbackWindow(s.playRate.Load(), partSize, s.raQueueLimit()))
 	end := off + n
 	grew := false
 	s.mu.Lock()

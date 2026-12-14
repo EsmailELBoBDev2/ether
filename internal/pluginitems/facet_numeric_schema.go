@@ -93,6 +93,12 @@ const numericFacetMemberShifts = "(shift=0 OR kind IN ('year','rating'))"
 const numericFacetCountInsert = `INSERT INTO plugin_facet_number_count
 	(library_id, level, kind, field, shift, bucket, cnt, search_label)`
 
+const numericFacetRankInsert = `INSERT INTO plugin_facet_number_rank
+	(library_id, level, kind, field, search_key, sort_count, shift, bucket, n)`
+
+const numericFacetSearchInsert = `INSERT INTO plugin_facet_number_search
+	(library_id, level, kind, field, search_key, bucket, cnt)`
+
 func facetSourceView(pg bool) string {
 	floatKey := func(expr string) string { return "ether_facet_float_key(" + expr + ")" }
 	dateYear := func(expr string) string {
@@ -188,8 +194,7 @@ func numericFacetRankDelta(ref, searchKey string, add bool, threshold, filter st
 	if !add {
 		op = "-1"
 	}
-	return fmt.Sprintf(`
-INSERT INTO plugin_facet_number_rank(library_id,level,kind,field,search_key,sort_count,shift,bucket,n)
+	return numericFacetRankInsert + fmt.Sprintf(`
 SELECT %s, %s, rank_mode.sort_count, s.shift,
 	(CASE WHEN rank_mode.sort_count=0 THEN %s.cnt ELSE %s.bucket END) >> s.shift, %s
 FROM plugin_facet_number_shift s CROSS JOIN (
@@ -207,14 +212,13 @@ SET n=plugin_facet_number_rank.n+excluded.n;
 // Each numeric label has at most two searchable words. Store the keys
 // for either word prefix or for two independent prefixes, keeping one
 // posting when both words satisfy the same search.
-func numericSearchInsert(pg bool) string {
+func numericSearchKeyCTEs(pg bool, label string) string {
 	position := "instr"
 	if pg {
 		position = "strpos"
 	}
 	return `
-INSERT INTO plugin_facet_number_search(library_id,level,kind,field,search_key,bucket,cnt)
-WITH label(value) AS (SELECT ltrim(NEW.search_label, '-')),
+WITH label(value) AS (SELECT ltrim(` + label + `, '-')),
 words(a,b) AS (
 	SELECT CASE WHEN ` + position + `(value,'.')=0 THEN value
 		ELSE substr(value,1,` + position + `(value,'.')-1) END,
@@ -235,22 +239,17 @@ keys(search_key) AS (
 	FROM left_prefix l CROSS JOIN right_prefix r
 	WHERE substr(l.token,1,length(r.token))<>r.token AND substr(r.token,1,length(l.token))<>l.token
 )
+`
+}
+
+func numericSearchInsert(pg bool) string {
+	return numericFacetSearchInsert + numericSearchKeyCTEs(pg, "NEW.search_label") + `
 SELECT NEW.library_id,NEW.level,NEW.kind,NEW.field,search_key,NEW.bucket,NEW.cnt FROM keys ORDER BY search_key;
 `
 }
 
-func numericFacetTriggers(pg bool) string {
+func numericFacetSource(pg bool) string {
 	var ddl strings.Builder
-	add := func(name, table, op, condition, body string) {
-		if pg {
-			fmt.Fprintf(&ddl, `CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN %s RETURN NULL; END; $$;
-CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
-`, name, body, name, op, table, condition, name)
-		} else {
-			fmt.Fprintf(&ddl, "CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s END;\n", name, op, table, condition, body)
-		}
-	}
 	if pg {
 		// Normalize minus zero before extracting the IEEE 754 bits.
 		ddl.WriteString(`CREATE FUNCTION ether_facet_float_key(n double precision) RETURNS bigint
@@ -268,6 +267,21 @@ $$;
 `)
 	}
 	ddl.WriteString(facetSourceView(pg))
+	return ddl.String()
+}
+
+func numericFacetTriggers(pg bool) string {
+	var ddl strings.Builder
+	add := func(name, table, op, condition, body string) {
+		if pg {
+			fmt.Fprintf(&ddl, `CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN %s RETURN NULL; END; $$;
+CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
+`, name, body, name, op, table, condition, name)
+		} else {
+			fmt.Fprintf(&ddl, "CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s END;\n", name, op, table, condition, body)
+		}
+	}
 	add("plugin_facet_number_add", "plugin_facet_number_member", "INSERT", "", numericFacetDelta("NEW", 1))
 	add("plugin_facet_number_subtract", "plugin_facet_number_member", "DELETE", "", numericFacetDelta("OLD", -1))
 
@@ -350,9 +364,10 @@ func init() {
 			}
 		})
 
-	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetSchema+numericFacetTriggers(false)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
+	memberBackfill := numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts + ";"
+	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetSchema+numericFacetSource(false)+numericFacetTriggers(false)+memberBackfill)
 	pgSchema := strings.Replace(numericFacetSchema, "item_ref TEXT NOT NULL", `item_ref TEXT COLLATE "C" NOT NULL`, 1)
-	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, pgSchema+numericFacetTriggers(true)+numericFacetMemberInsert+" WHERE "+numericFacetMemberShifts+";")
+	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, pgSchema+numericFacetSource(true)+numericFacetTriggers(true)+memberBackfill)
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")

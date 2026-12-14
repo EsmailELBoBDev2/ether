@@ -50,7 +50,8 @@ export default function Problems() {
         ]
       : []),
   ];
-  const tab = useRouteTab(tabs as { key: ProblemsTab }[], "open");
+  const routeTabs = tabs as { key: ProblemsTab }[];
+  const tab = useRouteTab(routeTabs, routeTabs[0]?.key ?? "open");
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const checksOpen = owner && params.get("checks") === "1";

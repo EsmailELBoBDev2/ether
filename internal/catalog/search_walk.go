@@ -141,26 +141,27 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 		}
 	}
 	fetch := func(s *searchStream) error {
-		q := `SELECT key, popularity FROM catalog_titles WHERE type='` + s.typ + `' AND browsable=?` + adult + ` AND ` + match + gateWhere
+		var q string
 		args := append([]any{s.browsable}, matchArgs...)
 		args = append(args, gateArgs...)
-		if s.started {
-			q += ` AND popularity<=? AND (popularity<? OR key>?)`
-			args = append(args, s.lastPop, s.lastPop, s.lastKey)
-		}
-		q += ` ORDER BY popularity DESC, key ASC LIMIT ?`
 		if rankStream(s.typ) {
 			radult := ""
 			if adult != "" {
 				radult = ` AND r.adult=0`
 			}
 			q = `SELECT r.key, -r.rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles ON catalog_titles.key=r.key WHERE r.type='` + s.typ + `' AND r.browsable=?` + radult + ` AND ` + match + gateWhere
-			args = append([]any{s.browsable, like, like, like}, gateArgs...)
 			if s.started {
 				q += ` AND r.rk>=? AND (r.rk>? OR r.key>?)`
 				args = append(args, -s.lastPop, -s.lastPop, s.lastKey)
 			}
 			q += ` ORDER BY r.rk ASC, r.key ASC LIMIT ?`
+		} else {
+			q = `SELECT key, popularity FROM catalog_titles WHERE type='` + s.typ + `' AND browsable=?` + adult + ` AND ` + match + gateWhere
+			if s.started {
+				q += ` AND popularity<=? AND (popularity<? OR key>?)`
+				args = append(args, s.lastPop, s.lastPop, s.lastKey)
+			}
+			q += ` ORDER BY popularity DESC, key ASC LIMIT ?`
 		}
 		rows, err := c.db.QueryContext(ctx, q, append(args, searchWalkBatch)...)
 		if err != nil {

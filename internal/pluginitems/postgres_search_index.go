@@ -15,21 +15,24 @@ import (
 )
 
 const postgresPeopleIndex = "plugin_item_fields_person_unicode_trgm"
+const postgresUnicodeSearchMigrationVersion = 70
 
 func init() {
 	store.RegisterAfter("pluginitems", "search_unicode")
 	store.RegisterLocalColumn("plugin_items", "title_fold")
-	store.Register("pluginitems", 69, `SELECT 1;`)
-	store.RegisterDialect("pluginitems", 69, store.Postgres, `
-ALTER TABLE plugin_items ADD COLUMN title_fold TEXT COLLATE "C";
-CREATE FUNCTION plugin_item_search_title() RETURNS trigger LANGUAGE plpgsql AS $$
+	store.Register("pluginitems", postgresUnicodeSearchMigrationVersion, `SELECT 1;`)
+	// The search schema may already exist under version 69 on prerelease databases.
+	store.RegisterDialect("pluginitems", postgresUnicodeSearchMigrationVersion, store.Postgres, `
+ALTER TABLE plugin_items ADD COLUMN IF NOT EXISTS title_fold TEXT COLLATE "C";
+CREATE OR REPLACE FUNCTION plugin_item_search_title() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  NEW.title_fold := ether_search_lower(normalize(NEW.title,NFC));
  RETURN NEW;
 END $$;
+DROP TRIGGER IF EXISTS plugin_item_search_title ON plugin_items;
 CREATE TRIGGER plugin_item_search_title BEFORE INSERT OR UPDATE OF title ON plugin_items
  FOR EACH ROW EXECUTE FUNCTION plugin_item_search_title();
-CREATE FUNCTION plugin_search_vector(text,tsvector) RETURNS tsvector
+CREATE OR REPLACE FUNCTION plugin_search_vector(text,tsvector) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  SELECT CASE WHEN $2=''::tsvector THEN native ELSE native || ts_delete($2,tsvector_to_array(native)) END
  FROM (SELECT to_tsvector('simple',normalize($1,NFC)) AS native) v

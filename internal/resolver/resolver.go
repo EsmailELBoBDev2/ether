@@ -1116,7 +1116,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	req = s.withClientDeliveryBudget(req)
 	// Continuations, concrete offers and negotiated decisions are request-specific.
 	selection, _ := core.PlaybackSourceDecision(ctx)
-	if previous, final := core.ValidationPass(ctx); previous != nil || final || core.PlaybackAudioSearch(ctx) != nil || preparedAutoSource(ctx) != nil || core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" || selection.Decide != nil || selection.OriginalCompatible != nil {
+	if previous, final := core.ValidationPass(ctx); previous != nil || final || core.PlaybackAudioSearch(ctx) != nil || preparedAutoSource(ctx) != nil || core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" || selection.Decide != nil || selection.DirectPlayCheck != nil {
 		return s.resolve(context.WithValue(ctx, observationTitleKey{}, req.Title), req, profile, q, dec)
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
@@ -3793,13 +3793,21 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			videoPenalty, audio, native = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted, copyOptions)
 			velaCompatibility := req.Client.Protocol == "vela" && sourceDecision.Compatibility != nil
 			decoderCompatibility := copyFirst && sourceDecision.VideoCompatible != nil
-			originalCompatibility := reason == "" && sourceDecision.OriginalCompatible != nil
-			if originalCompatibility || videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
+			directCheck := reason == "" && sourceDecision.DirectPlayCheck != nil
+			if directCheck || videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
 				facts := probe
 				if !probed && (rel.Info.DolbyVision || rel.Info.HDR10 || rel.Info.VideoCodec != "") {
 					facts = estimateVariantInfo(t, sizedForEpisode(rel), wanted)
 				}
-				if originalCompatibility && sourceDecision.OriginalCompatible(facts, deviceCaps) {
+				var directRejection string
+				var checked bool
+				if directCheck {
+					directRejection, checked = sourceDecision.DirectPlayCheck(facts, deviceCaps)
+				}
+				if checked && directRejection != "" {
+					videoPenalty = max(2, videoPenalty)
+					ct.CompatibilityReason = directRejection
+				} else if checked {
 					videoPenalty, audio, native = 0, audioCopies, true
 				} else if v := facts.Video(); v != nil && videoPenalty == 0 {
 					needsEncode := decoderCompatibility && !sourceDecision.VideoCompatible(facts, deviceCaps)

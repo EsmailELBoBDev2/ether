@@ -422,6 +422,7 @@ type flightKey struct {
 	deferSupersession bool
 	detail            bool
 	noVideoTranscode  bool
+	clientCopyOnly    bool
 	copyMaxHeight     int
 	copyMaxKbps       int
 }
@@ -1306,7 +1307,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// A chapter read can open an existing source but cannot trial-add one.
 	// Play must be able to resolve independently if the read found nothing.
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode}
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx)}
 	if fk.noVideoTranscode {
 		fk.copyMaxHeight, fk.copyMaxKbps = caps.MaxHeight, caps.MaxBitrateKbps
 	}
@@ -1575,6 +1576,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		close(f.done)
 	}()
 	s, err := m.prepare(ctx, fk.id, user, caps, fk.prefer, fk.exact, fk.deferSupersession, f.kind, f, fk.reuseID)
+	if err != nil && core.ClientConversionDisabled(ctx) {
+		err = frontend.ReportClientConversionRefusal(err, m.videoTranscodingOff())
+	}
 	m.mu.Lock()
 	if m.flights[fk] == f {
 		delete(m.flights, fk)

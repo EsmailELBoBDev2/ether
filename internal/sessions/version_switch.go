@@ -61,6 +61,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	}
 	conversionForbidden := s.allowTranscoding != nil && !*s.allowTranscoding
 	if conversionForbidden {
+		ctx = core.WithClientConversionDisabled(ctx)
 		defer func() { switchErr = frontend.WithoutPlaybackConversion(switchErr) }()
 	}
 	caps := s.versionAdmission.caps

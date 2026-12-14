@@ -58,8 +58,10 @@ func (m *Manager) probedNeedsVideoTranscode(info core.MediaInfo, caps core.Clien
 
 func (m *Manager) sourceNeedsVideoTranscode(ctx context.Context, info core.MediaInfo, caps core.ClientCaps) (core.Decision, bool) {
 	selection, _ := core.PlaybackSourceDecision(ctx)
-	if !info.Estimated && selection.OriginalCompatible != nil && selection.OriginalCompatible(info, caps) {
-		return core.Decision{}, false
+	if !info.Estimated && selection.DirectPlayCheck != nil {
+		if reason, checked := selection.DirectPlayCheck(info, caps); checked {
+			return core.Decision{Reason: reason}, reason != ""
+		}
 	}
 	return m.probedNeedsVideoTranscode(info, caps)
 }

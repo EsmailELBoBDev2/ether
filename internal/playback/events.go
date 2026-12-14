@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // Event contains a playback snapshot; subscribers must not retain live Sources.
@@ -87,6 +88,9 @@ func (m *Manager) noteStreamRefusal(ctx context.Context, user *core.User, key co
 func (m *Manager) ReportPlaybackFailure(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, err error) {
 	if m.deps.Events == nil || user == nil || !events.ReportablePlaybackFailure(ctx, caps, err) {
 		return
+	}
+	if core.ClientConversionDisabled(ctx) {
+		err = frontend.ReportClientConversionRefusal(err, m.videoTranscodingOff())
 	}
 	if title == nil && key != 0 {
 		if lookup, ok := m.deps.Catalog.(core.StoredTitleLookup); ok {

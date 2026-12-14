@@ -141,4 +141,6 @@ func TranscodeOutputSize(v *StreamInfo, d Decision) (int, int) {
 
 type SourceDecision = core.SourceDecision
 
+var WithClientConversionDisabled = core.WithClientConversionDisabled
+
 var WithSourceDecision = core.WithSourceDecision

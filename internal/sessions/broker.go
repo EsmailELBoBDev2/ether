@@ -677,6 +677,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	var failureTitle *core.Title
 	conversionForbidden := req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding
 	if conversionForbidden {
+		ctx = core.WithClientConversionDisabled(ctx)
 		defer func() { planErr = frontend.WithoutPlaybackConversion(planErr) }()
 	}
 	if play {

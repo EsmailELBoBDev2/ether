@@ -1055,10 +1055,31 @@ func (p *playRequest) declaredQualityCap() frontend.ClientQualityCap {
 // sourceDecisionContext is also where the declared ceiling joins the context.
 func (p *playRequest) sourceDecisionContext(ctx context.Context) context.Context {
 	ctx = frontend.WithClientQualityCap(ctx, p.declaredQualityCap())
+	selection := frontend.SourceDecision{Options: p.opts}
+	if p.refuseConversion {
+		pr := &Request{ProfileName: p.client.profileName, Platform: p.client.platform, Device: p.client.device}
+		rule := extendDeviceProfile(devicePlaybackRules[resolvedPlayerProfile(pr)], p.client.profileExtra)
+		opts := p.opts
+		audio, subtitle, audioPos, subtitlePos, mde := p.audioStream, p.subStream, p.audioSel, p.subSel, p.mde
+		selection.DirectPlayCheck = func(info frontend.MediaInfo, caps frontend.ClientCaps) (string, bool) {
+			candidateOpts := opts
+			if pos := resolveAudio(audio, audioPos, info); pos >= 0 {
+				candidateOpts.AudioStream = info.Streams[pos].Index
+			}
+			if pos := resolveSubtitle(subtitle, subtitlePos, info); pos >= 0 {
+				candidateOpts.SubtitleStream = info.Streams[pos].Index
+			}
+			reason, checked := rule.sourceDirectPlay(info, caps, candidateOpts)
+			// MDE clients can negotiate a copy stream outside the legacy
+			// direct-play profiles. Keep that option when the file check fails.
+			return reason, checked && (!mde || reason == "")
+		}
+		return frontend.WithSourceDecision(frontend.WithClientConversionDisabled(ctx), selection)
+	}
 	if p.audioSel >= 0 || p.audioStream != nil || p.subSel >= 0 || p.subStream != nil {
 		return ctx
 	}
-	return frontend.WithSourceDecision(ctx, frontend.SourceDecision{Options: p.opts})
+	return frontend.WithSourceDecision(ctx, selection)
 }
 
 // sourceSelectionCaps keeps request quality limits at delivery selection. Device
@@ -1219,6 +1240,9 @@ func (s *Server) reportPlaybackFailure(ctx context.Context, pr *Request, p *play
 	// detail. Preserve richer typed and wrapped failures for History.
 	if errors.Unwrap(err) == frontend.ErrNotAvailable && err.Error() == "Plex broker plan: "+frontend.ErrNotAvailable.Error() {
 		err = frontend.ErrNotAvailable
+	}
+	if p.refuseConversion {
+		ctx = frontend.WithClientConversionDisabled(ctx)
 	}
 	if reporter, ok := s.playback().(frontend.PlaybackFailureReporter); ok {
 		reporter.ReportPlaybackFailure(ctx, pr.User, p.key, title, p.caps, err)
@@ -1646,10 +1670,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		s.log.Warn("playback decision failed before admission", "client", pr.ClientID, "user", pr.User.Username, "reason", playbackMessage(err), "err", err)
 		p, _ := s.parsePlayRequest(r)
-		// start.m3u8/start.mpd follow a failed decision for the same session:
-		// answer them with this error rather than a second full resolve.
-		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
-		s.write(w, r, s.decisionError(requestCtx, pr, t, err, p))
+		s.writeDecisionFailure(w, r, requestCtx, pr, t, err, p)
 		return
 	}
 	ctx = preparedCtx
@@ -1706,11 +1727,7 @@ func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 		if !frontend.PlaybackSourceCoolingDown(err) {
 			s.log.Warn("playback decision failed", "client", pr.ClientID, "key", p.key, "user", pr.User.Username, "reason", playbackMessage(err), "err", err)
 		}
-		// The client follows a failed decision with start.mpd/start.m3u8
-		// for the same session: answer it with this error, not a second
-		// full resolve that fails the same way.
-		s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
-		s.write(w, r, s.decisionError(requestCtx, pr, t, err, p))
+		s.writeDecisionFailure(w, r, requestCtx, pr, t, err, p)
 		return
 	}
 	phase = "response rendering"
@@ -1884,6 +1901,22 @@ func webOSUnavailable(pr *Request, err error) bool {
 func browserUnavailable(pr *Request, err error) bool {
 	var noMatch *frontend.NoProfileReleaseError
 	return browserClient(pr) && errors.As(err, &noMatch)
+}
+
+func (s *Server) writeDecisionFailure(w http.ResponseWriter, r *http.Request, ctx context.Context, pr *Request, t *frontend.Title, err error, p playRequest) {
+	// A start for this session should receive the same failure without
+	// resolving the title again.
+	s.transcodes.fail(p.sessionID, pr.User.ID, pr.ClientID, p.key, err, s.now())
+	if p.refuseConversion {
+		if message := frontend.PlaybackWithoutConversionMessage(err, pr.Language); message != "" {
+			// Keep the legacy profile's HTTP 400 contract. The timeline can
+			// still explain the refusal in the viewer's language.
+			s.setTermination(trackID(pr.User.ID, pr.ClientID, pr.SessionID), message)
+			writeHTTPError(w, http.StatusBadRequest)
+			return
+		}
+	}
+	s.write(w, r, s.decisionError(ctx, pr, t, err, p))
 }
 
 // decisionError is the decision response for a failed resolve: no Media,

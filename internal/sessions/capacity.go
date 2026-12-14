@@ -110,16 +110,16 @@ func (b *Broker) withOriginalSource(ctx context.Context, req frontend.PlanReques
 	if !ok {
 		selection.Options = req.Intent.Options
 	}
-	selection.OriginalCompatible = func(info core.MediaInfo, caps core.ClientCaps) bool {
+	selection.DirectPlayCheck = func(info core.MediaInfo, caps core.ClientCaps) (string, bool) {
 		request := req
 		request.Caps = caps
 		if err := bindSourceTracks(&request.Intent, info); err != nil {
-			return false
+			return "", false
 		}
 		// Release estimates are only hints for ranking. Source preflight
 		// and delivery both require the actual probed tracks.
 		info.Estimated = false
-		return b.allowsOriginalRuntime(info, request, velaImageSubtitleSeparate(info, request))
+		return "", b.allowsOriginalRuntime(info, request, velaImageSubtitleSeparate(info, request))
 	}
 	return core.WithSourceDecision(ctx, selection)
 }

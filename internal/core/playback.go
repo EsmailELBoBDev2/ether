@@ -724,9 +724,10 @@ type SourceDecision struct {
 	// VideoCompatible checks declared decoder restrictions that apply to
 	// both native and remuxed video, using media metadata alone.
 	VideoCompatible func(MediaInfo, ClientCaps) bool
-	// OriginalCompatible checks the separate original-file decoder path.
-	// Resolver estimates may nominate a candidate; preparation checks its probe.
-	OriginalCompatible func(MediaInfo, ClientCaps) bool
+	// DirectPlayCheck evaluates a frontend's original-file path. An unchecked
+	// result leaves normal delivery negotiation in charge. A checked result
+	// either admits the file as-is or gives the reason the app cannot play it.
+	DirectPlayCheck func(MediaInfo, ClientCaps) (reason string, checked bool)
 }
 
 // WithSourceDecision carries the playback request's output permissions
@@ -738,4 +739,16 @@ func WithSourceDecision(ctx context.Context, selection SourceDecision) context.C
 func PlaybackSourceDecision(ctx context.Context) (SourceDecision, bool) {
 	selection, ok := ctx.Value(sourceDecisionKey{}).(SourceDecision)
 	return selection, ok
+}
+
+type clientConversionDisabledKey struct{}
+
+// WithClientConversionDisabled records the request's conversion restriction
+// independently of server and viewer policy, including during preparation.
+func WithClientConversionDisabled(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientConversionDisabledKey{}, true)
+}
+
+func ClientConversionDisabled(ctx context.Context) bool {
+	return ctx.Value(clientConversionDisabledKey{}) == true
 }

@@ -13,6 +13,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Link2,
   MoreHorizontal,
   RotateCcw,
   Sparkles,
@@ -224,7 +225,7 @@ export function ProblemDrawer({
         className={actionLinkClass}
         onClick={closeActions}
       >
-        {problemLine(fix)}
+        <Link2 size={14} className="shrink-0" aria-hidden /> {problemLine(fix)}
       </Link>
     );
 

@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { Workspace } from "../../components/workspace";
@@ -898,8 +899,10 @@ function LiveTVBody() {
   });
 
   const libraryQuery = params.get("q");
+  const channelTools = activeTab === "channels" || activeTab === "guide";
+  const openSettings = () => setSettingsOpen(true);
   const settingsButton = (
-    <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>
+    <Button variant="outline" size="sm" onClick={openSettings}>
       <Settings size={14} aria-hidden /> {t("Settings")}
     </Button>
   );
@@ -949,7 +952,7 @@ function LiveTVBody() {
                 ? styleCopy("Search styles…")
                 : activeTab === "recordings"
                   ? t("Search recordings…")
-                  : t("Find a channel or guide…")
+                  : t("Search")
           }
           aria-label={
             activeTab === "library"
@@ -987,7 +990,20 @@ function LiveTVBody() {
           onAddon={() => openNewSource("addon")}
         />
       )}
-      {activeTab !== "channels" || error ? settingsButton : null}
+      {channelTools ? (
+        activeTab === "guide" || error ? (
+          <ActionMenu
+            variant="outline"
+            className="size-8 shrink-0"
+            scrollable
+            items={[
+              { key: "settings", label: t("Settings"), icon: Settings, onSelect: openSettings },
+            ]}
+          />
+        ) : null
+      ) : (
+        settingsButton
+      )}
     </div>
   );
 
@@ -1161,7 +1177,7 @@ function LiveTVBody() {
               >
                 <DVRRecordings
                   channels={sorted}
-                  openSettings={() => setSettingsOpen(true)}
+                  openSettings={openSettings}
                   toolbarActions={actions}
                   status={recordingsDVR}
                   search={recordingsQuery}
@@ -1211,7 +1227,7 @@ function LiveTVBody() {
                 scope={scope}
                 onScopeChange={setScope}
                 toolbarActions={actions}
-                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenSettings={openSettings}
                 query={search}
                 filter={filter}
                 onFilterChange={setFilter}

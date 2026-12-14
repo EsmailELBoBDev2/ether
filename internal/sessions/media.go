@@ -1069,7 +1069,7 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 		liveBase = "/api/v2/playback/transcode/" + sessionID + "/segment/"
 		if recovery {
 			name, ok := strings.CutPrefix(resource, frontend.SiloLiveRecoveryPrefix)
-			if !ok {
+			if !ok || strings.Contains(name, "/") || !sessionResource(sessionID, name) {
 				http.NotFound(w, r)
 				return
 			}
@@ -1835,7 +1835,7 @@ func (b *Broker) PlayingRelease(ctx context.Context, a frontend.SessionAccess, i
 }
 
 func (b *Broker) StreamDecision(ctx context.Context, a frontend.SessionAccess, id string) (core.Decision, error) {
-	s, viewer, err := b.access(ctx, a, id)
+	s, _, err := b.access(ctx, a, id)
 	if err != nil {
 		return core.Decision{}, err
 	}
@@ -1844,7 +1844,7 @@ func (b *Broker) StreamDecision(ctx context.Context, a frontend.SessionAccess, i
 		if !ok {
 			return core.Decision{}, core.ErrNotAvailable
 		}
-		encoded, err := live.LiveVideoEncoded(ctx, viewer, s.playID)
+		encoded, err := live.LiveVideoEncoded(s.playID)
 		decision := s.decision
 		decision.VideoCopy = !encoded
 		if encoded {

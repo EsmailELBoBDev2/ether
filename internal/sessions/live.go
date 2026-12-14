@@ -87,7 +87,7 @@ type LiveMediaBackend interface {
 }
 
 type liveEncodingBackend interface {
-	LiveVideoEncoded(context.Context, *core.Viewer, string) (bool, error)
+	LiveVideoEncoded(string) (bool, error)
 }
 
 // DirectLiveBackend optionally supports tuning direct-URL live streams (such as

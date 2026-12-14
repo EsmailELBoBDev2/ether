@@ -1337,7 +1337,7 @@ func (i *instance) replanLivePlayback(w http.ResponseWriter, r *http.Request, ac
 }
 
 func siloLiveRecoveryURL(id string) string {
-	return "/api/v2/playback/transcode/" + id + "/" + frontend.SiloLiveRecoveryPlaylist
+	return strings.TrimSuffix(siloMediaURL(id, frontend.StreamHLS), "master.m3u8") + frontend.SiloLiveRecoveryPlaylist
 }
 
 func (i *instance) recoverLivePlayback(w http.ResponseWriter, r *http.Request, access frontend.SessionAccess, id string, b replanRequest, snap playbackPlan) {
@@ -1347,7 +1347,7 @@ func (i *instance) recoverLivePlayback(w http.ResponseWriter, r *http.Request, a
 	video, audio := snap.liveCaps.LiveRecoveryCodecs()
 	route := i.streamDecision(r, access, id, snap.decision)
 	if b.PlanKey != key || (b.FailedPlan != planID && b.FailedPlan != key) ||
-		snap.forcedEncode || snap.liveQualityUnavailable || !route.VideoCopy ||
+		snap.forcedEncode || snap.liveQualityUnavailable || snap.delivery != "server_remux_hls" || !route.VideoCopy ||
 		slices.Contains(b.Attempted, nextID) || video == "" || audio == "" {
 		siloAdaptationUnavailable(w, id)
 		return

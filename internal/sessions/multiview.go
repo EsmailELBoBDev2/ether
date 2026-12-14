@@ -274,12 +274,9 @@ func multiviewTileMaxHeight(deviceMaxHeight, tileCount, declaredTileHeight int) 
 	return hint
 }
 
-// replanLive re-tunes an active live session (such as upgrading a focused
-// multiview tile) with a revised MaxHeight cap while preserving the broker
-// session identity and sibling multiview tiles. The old output continues
-// playing until the replacement is ready, and if the source cannot go higher
-// the existing output and URL are kept unchanged. Caller holds the tile or
-// owner gate.
+// replanLive changes the quality cap or replaces a failed copy route with
+// encoded output while preserving the broker session and sibling tiles. The
+// caller holds the tile or owner gate throughout the handover.
 func (b *Broker) replanLive(ctx context.Context, viewer *core.Viewer, snap *brokerSession, requestedHeight *int, recoverVideo bool) (string, error) {
 	if b.deps.Live == nil || snap == nil || !snap.live || snap.directLive != nil || snap.public.Channel == "" {
 		return "", core.ErrNotAvailable

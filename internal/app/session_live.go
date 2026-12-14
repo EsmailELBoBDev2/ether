@@ -97,8 +97,8 @@ func (l sessionLive) TuneMedia(ctx context.Context, viewer *core.Viewer, id stri
 	info, err := l.service.TuneWithSession(ctx, viewer, id, liveTVClientCaps(caps), clientSession)
 	return info.ID, info.MediaInfo, err
 }
-func (l sessionLive) LiveVideoEncoded(ctx context.Context, viewer *core.Viewer, id string) (bool, error) {
-	return l.service.LiveVideoEncoded(ctx, id, viewer)
+func (l sessionLive) LiveVideoEncoded(id string) (bool, error) {
+	return l.service.LiveVideoEncoded(id)
 }
 
 func (l sessionLive) Stop(ctx context.Context, viewer *core.Viewer, id string) error {

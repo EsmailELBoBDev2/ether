@@ -971,13 +971,18 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 }
 
 // LiveVideoEncoded reports the active live output, including relay escalation.
-func (s *Service) LiveVideoEncoded(ctx context.Context, id string, u *core.User) (bool, error) {
-	ss, err := s.getSession(ctx, id, u)
-	if err != nil {
-		return false, err
+func (s *Service) LiveVideoEncoded(id string) (bool, error) {
+	s.mu.Lock()
+	ss := s.sessions[id]
+	s.mu.Unlock()
+	if ss == nil {
+		return false, core.ErrNotFound
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
+	if ss.closed {
+		return false, core.ErrNotFound
+	}
 	if ss.broadcast != nil {
 		return true, nil
 	}

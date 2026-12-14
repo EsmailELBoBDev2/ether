@@ -406,10 +406,8 @@ func readPkg(pkg []byte) (json.RawMessage, map[string][]byte, error) {
 	if !ok {
 		return nil, nil, fmt.Errorf("plugins: package has no manifest.json")
 	}
-	if d, ok := files["digest"]; ok {
-		if strings.TrimSpace(string(d)) != pkgDigest(files) {
-			return nil, nil, fmt.Errorf("plugins: package digest does not match its contents")
-		}
+	if _, ok := files["digest"]; ok && !pkgdigest.Matches(files) {
+		return nil, nil, fmt.Errorf("plugins: package digest does not match its contents")
 	}
 	return man, files, nil
 }

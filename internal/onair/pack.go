@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,7 +47,7 @@ func redistributable(license string) bool {
 // ExportStylePack uses the plugin package digest and data runtime; no executable
 // files, credentials, viewers or channel bindings leave this server.
 func (s *Service) ExportStylePack(ctx context.Context, id string) ([]byte, []string, error) {
-	l, e := s.Look(ctx, id)
+	l, e := s.storedLook(ctx, id)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -58,31 +60,34 @@ func (s *Service) ExportStylePack(ctx context.Context, id string) ([]byte, []str
 	files := map[string][]byte{}
 	warnings := []string{}
 	assets := []packAsset{}
-	for digest := range refs {
+	excludedFonts := map[string]bool{}
+	for _, digest := range slices.Sorted(maps.Keys(refs)) {
 		var a packAsset
 		a.Digest = digest
-		e = s.db.QueryRowContext(ctx, "SELECT name,kind,license,mime FROM onair_assets WHERE digest=?", digest).Scan(&a.Name, &a.Kind, &a.License, &a.MIME)
+		e = s.db.QueryRowContext(ctx, "SELECT name,kind,license,mime,source,attribution FROM onair_assets WHERE digest=?", digest).
+			Scan(&a.Name, &a.Kind, &a.License, &a.MIME, &a.Source, &a.Attribution)
 		if e != nil {
 			return nil, nil, fmt.Errorf("referenced Library asset %s is unavailable: %w", digest, e)
 		}
 		if a.Kind == "font" && !redistributable(a.License) {
 			warnings = append(warnings, fmt.Sprintf("Font %s excluded: its licence does not permit redistribution. Replaced with bundled Inter in this pack.", a.Name))
-			mapLookAssets(&l, func(value, kind string, _ *StyleScene) string {
-				if kind == "font" && value == digest {
-					return "inter"
-				}
-				return value
-			})
+			excludedFonts[digest] = true
 			continue
 		}
-		// Source and attribution are held by the Library when available.
-		_ = s.db.QueryRowContext(ctx, "SELECT source,attribution FROM onair_assets WHERE digest=?", digest).Scan(&a.Source, &a.Attribution)
 		content, e := s.assetBytes(ctx, digest)
 		if e != nil {
 			return nil, nil, fmt.Errorf("referenced Library asset %s is unavailable: %w", digest, e)
 		}
 		files["assets/"+digest] = content
 		assets = append(assets, a)
+	}
+	if len(excludedFonts) > 0 {
+		mapLookAssets(&l, func(value, kind string, _ *StyleScene) string {
+			if kind == "font" && excludedFonts[value] {
+				return "inter"
+			}
+			return value
+		})
 	}
 	b, e := json.Marshal(l)
 	if e != nil {
@@ -146,7 +151,7 @@ func decodeStylePack(raw []byte) (Look, []packAsset, map[string][]byte, error) {
 		}
 		files[f.Name] = b
 	}
-	if string(files["digest"]) != pkgdigest.Sum(files) {
+	if !pkgdigest.Matches(files) {
 		return Look{}, nil, nil, fmt.Errorf("package digest does not match its contents")
 	}
 	var manifest struct {
@@ -308,14 +313,27 @@ func (s *Service) prepareStylePack(ctx context.Context, packID string, files map
 		return nil, err
 	}
 	staged := make([]preparedPackAsset, 0, len(assets))
+	remapped := map[string]string{}
 	for _, a := range assets {
 		data, mime, err := s.validateAssetUpload(ctx, a.Kind, a.License, bytes.NewReader(decoded["assets/"+a.Digest]))
 		if err != nil {
 			return nil, err
 		}
-		digest := sha256.Sum256(data)
-		a.Digest, a.MIME = hex.EncodeToString(digest[:]), mime
+		sum := sha256.Sum256(data)
+		digest := hex.EncodeToString(sum[:])
+		if digest != a.Digest {
+			remapped[a.Digest] = digest
+		}
+		a.Digest, a.MIME = digest, mime
 		staged = append(staged, preparedPackAsset{a, data})
+	}
+	if len(remapped) > 0 {
+		mapLookAssets(&look, func(value, _ string, _ *StyleScene) string {
+			if digest, ok := remapped[value]; ok {
+				return digest
+			}
+			return value
+		})
 	}
 	// Use the same lock order when different packages share artwork.
 	sort.SliceStable(staged, func(i, j int) bool { return staged[i].meta.Digest < staged[j].meta.Digest })

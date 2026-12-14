@@ -68,6 +68,7 @@ type warmEntry struct {
 	finished      chan struct{} // the warm worker has exited, including optional I/O
 	ready         sync.Once
 	foreground    chan context.Context
+	play          func() // retains explicit Play across the service-owned warm context
 	started       time.Time
 	expires       time.Time
 	cancelMu      sync.Mutex
@@ -113,6 +114,12 @@ type warmEntry struct {
 	promoted   chan struct{}
 	promoteDo  sync.Once
 	promotedAt atomic.Bool
+}
+
+func (e *warmEntry) markPlay(ctx context.Context) {
+	if !e.nextEpisode && e.play != nil && core.ExplicitPlay(ctx) {
+		e.play()
+	}
 }
 
 func (e *warmEntry) markPromoted() {
@@ -534,8 +541,11 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 			default:
 				inFlight = true
 				wasSpeculative = !e.playProbe || e.nextEpisode
-				if wasSpeculative && previous == 0 && m.warm[id] == e {
-					e.markPromoted()
+				if previous == 0 && m.warm[id] == e {
+					e.markPlay(ctx)
+					if wasSpeculative {
+						e.markPromoted()
+					}
 				}
 			}
 		}
@@ -561,8 +571,11 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 				pf = m.activeFlightLocked(id)
 			} else {
 				wasSpeculative = !e.playProbe || e.nextEpisode
-				if wasSpeculative && previous == 0 {
-					e.markPromoted()
+				if previous == 0 {
+					e.markPlay(ctx)
+					if wasSpeculative {
+						e.markPromoted()
+					}
 				}
 			}
 			m.mu.Unlock()
@@ -623,6 +636,9 @@ func (m *Manager) HasActivePrepare(user *core.User, key core.RatingKey, caps cor
 // when its search ends, so outside a queue deadline the wait is the search
 // bound unless this viewer's warm entry already holds the source.
 func (m *Manager) waitActivePrepare(ctx context.Context, pf *flight, searchDeadline, deadline time.Time, id identity, user *core.User, key core.RatingKey, caps core.ClientCaps) error {
+	if previous, _ := core.NextEpisodePreparation(ctx); previous == 0 && pf.play != nil && core.ExplicitPlay(ctx) {
+		pf.play()
+	}
 	m.mu.Lock()
 	e := m.warm[id]
 	sourced := e != nil && (e.sourceReady || e.res != nil)
@@ -962,7 +978,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		fg = make(chan context.Context, 1)
 		promoted = make(chan struct{})
 	}
-	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, playProbe: playProbe, promoted: promoted, started: now, expires: now.Add(preResolveTTL)}
+	warmParent, markPlay := core.WithExplicitPlayLatch(m.ctx)
+	if playProbe && previous == 0 && core.ExplicitPlay(requestCtx) {
+		markPlay()
+	}
+	e := &warmEntry{nextEpisode: previous != 0, offset: opts.StartOffset, profileKey: profileKey(profileObj), profileObj: profileObj, caps: caps, done: make(chan struct{}), finished: make(chan struct{}), opened: make(chan struct{}), sourced: make(chan struct{}), foreground: fg, play: markPlay, playProbe: playProbe, promoted: promoted, started: now, expires: now.Add(preResolveTTL)}
 	wallStarted := time.Now()
 	e.extrasOwner, e.extrasCancel = context.WithCancel(core.WithWarmExtras(core.WithUnattendedSearch(m.ctx)))
 	e.extrasUntil = wallStarted.Add(timeout)
@@ -1004,9 +1024,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			// Explicit play intent (e.g. Plezy's play-time metadata re-ask):
 			// resolve under foreground playback rules so the immediately
 			// following stream request adopts the same source and probe.
-			ctx, cancel = context.WithDeadline(core.WithIndexerPurpose(m.ctx, core.IndexerPurposePlayback), e.extrasUntil)
+			ctx, cancel = context.WithDeadline(core.WithIndexerPurpose(warmParent, core.IndexerPurposePlayback), e.extrasUntil)
 		} else {
-			ctx, cancel = warmPreparationContextWithPromote(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup), max(0, time.Until(e.extrasUntil)), e.foreground, e.promoted)
+			ctx, cancel = warmPreparationContextWithPromote(core.WithIndexerPurpose(warmParent, core.IndexerPurposeWarmup), max(0, time.Until(e.extrasUntil)), e.foreground, e.promoted)
 			if reason == core.PrewarmDetail || reason == core.PrewarmBrowse {
 				ctx = core.WithCachedIndexerSearch(ctx)
 			}
@@ -2049,6 +2069,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			return nil
 		}
 		defer e.releaseOpeningClaim()
+		e.markPlay(ctx)
 		if e.foreground != nil && warmID == id {
 			select {
 			case e.foreground <- ctx:

@@ -37,7 +37,7 @@ func (s *Scanner) checkStorage(root Root, dir *os.File, info os.FileInfo, namesR
 		st.PreviousDevice = rec.Device
 		return ""
 	}
-	if !observed.volatile && legacyVolumeID(st.Device) {
+	if !observed.volatile && legacyVolumeID(st.Device) && rec.FileCount == 0 {
 		return differentDevice
 	}
 	if rec.FileCount != 0 && !s.matchesRootFingerprint(root, dir, info, namesRead) {

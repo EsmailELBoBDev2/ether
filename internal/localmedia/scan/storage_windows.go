@@ -21,21 +21,15 @@ var wnetGetConnection = windows.NewLazySystemDLL("mpr.dll").NewProc("WNetGetConn
 func storageFor(dir *os.File) storage {
 	h := windows.Handle(dir.Fd())
 	resolved := windowsPathOnHandle(h, fileNameOpened)
-	dos := resolved
-	if strings.HasPrefix(strings.ToLower(dos), `\\?\unc\`) {
-		dos = `\\` + dos[len(`\\?\UNC\`):]
-	} else {
-		dos = strings.TrimPrefix(dos, `\\?\`)
+	if resolved == "" {
+		resolved = dir.Name()
 	}
-	drive := filepath.VolumeName(dos)
-	if strings.HasPrefix(drive, `\\`) {
-		return storage{id: storageID("smb", strings.ToLower(drive)), network: true, volatile: true}
-	}
-	if drive == "" {
-		drive = filepath.VolumeName(strings.TrimPrefix(dir.Name(), `\\?\`))
+	drive, share := windowsMountPath(resolved)
+	if share != "" {
+		return storage{id: storageID("smb", share), network: true, volatile: true}
 	}
 	s := storage{}
-	if len(drive) == 2 {
+	if drive != "" {
 		root, _ := windows.UTF16PtrFromString(drive + `\`)
 		s.network = windows.GetDriveType(root) == windows.DRIVE_REMOTE
 		s.volatile = s.network
@@ -45,9 +39,6 @@ func storageFor(dir *os.File) storage {
 			s.id = storageID("smb", share)
 			return s
 		}
-	}
-	if share := filepath.VolumeName(dir.Name()); resolved == "" && strings.HasPrefix(share, `\\`) {
-		return storage{id: storageID("smb", share), network: true, volatile: true}
 	}
 	if guidPath := windowsPathOnHandle(h, volumeNameGUID|fileNameOpened); guidPath != "" {
 		guid, _, ok := strings.Cut(strings.TrimPrefix(guidPath, `\\?\`), `\`)
@@ -60,6 +51,23 @@ func storageFor(dir *os.File) storage {
 		s.id = storageID("serial", strconv.FormatUint(uint64(info.VolumeSerialNumber), 10))
 	}
 	return s
+}
+
+func windowsMountPath(path string) (drive, share string) {
+	if strings.HasPrefix(strings.ToLower(path), `\\?\unc\`) {
+		path = `\\` + path[len(`\\?\UNC\`):]
+	} else {
+		path = strings.TrimPrefix(path, `\\?\`)
+	}
+	volume := filepath.VolumeName(path)
+	switch {
+	case len(volume) == 2 && volume[1] == ':':
+		return volume, ""
+	case strings.HasPrefix(volume, `\\`) && !strings.HasPrefix(volume, `\\.\`):
+		return "", strings.ToLower(volume)
+	default:
+		return "", ""
+	}
 }
 
 func windowsPathOnHandle(h windows.Handle, flags uint32) string {

@@ -89,6 +89,41 @@ func TestApplyRootStatusPreservesDeviceAndDirTimesWhenOffline(t *testing.T) {
 	}
 }
 
+func TestRootDeviceUpgradeChecksPreviousIdentity(t *testing.T) {
+	ctx := context.Background()
+	for _, nodeID := range []string{"", "node-a"} {
+		name := "standalone"
+		if nodeID != "" {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, svc := openSvcDB(t, localmedia.Options{NodeID: nodeID})
+			root, err := svc.CreateRoot(ctx, 7, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := localmedia.RootStatus{
+				RootID: strconv.FormatInt(root.ID, 10), Online: true, Device: "vol:63", Network: true,
+			}
+			if err := svc.ApplyRootStatus(ctx, st); err != nil {
+				t.Fatal(err)
+			}
+			st.PreviousDevice, st.Device = st.Device, "mount:original"
+			if err := svc.ApplyRootStatus(ctx, st); err != nil {
+				t.Fatalf("upgrade verified legacy ID: %v", err)
+			}
+			st.Device = "mount:replacement"
+			if err := svc.ApplyRootStatus(ctx, st); !errors.Is(err, localmedia.ErrRootOffline) {
+				t.Fatalf("stale upgrade must fail, got %v", err)
+			}
+			got, err := svc.GetRoot(ctx, root.ID)
+			if err != nil || got.DeviceID != "mount:original" || !got.Online {
+				t.Fatalf("root after stale upgrade: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestOfflineInterruptBlocksConfirmMissingUntilFreshOnlineScan(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(1_700_000_000, 0).UTC()

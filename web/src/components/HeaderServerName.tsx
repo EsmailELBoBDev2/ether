@@ -58,7 +58,7 @@ export function HeaderServerName({ name }: { name: string }) {
             ref={tooltip}
             role="tooltip"
             dir="auto"
-            className="pointer-events-none fixed z-[60] w-max max-w-[calc(100vw-16px)] truncate rounded-md bg-fg px-2 py-1 text-xs font-medium text-bg shadow-md"
+            className="pointer-events-none fixed z-[60] w-max max-w-[calc(100vw_-_16px)] truncate rounded-md bg-fg px-2 py-1 text-xs font-medium text-bg shadow-md"
           >
             {name}
           </span>,

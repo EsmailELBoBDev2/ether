@@ -87,7 +87,7 @@ describe("AI search action", () => {
 it("keeps newer typed text through a delayed URL commit and restores browser history", () => {
   const writes: { params: URLSearchParams; options?: NavigateOptions }[] = [];
   let commit!: (index: number) => void;
-  let back!: () => void;
+  let go!: (delta: number) => void;
   function Toolbar() {
     const [params, setParams] = useSearchParams();
     const navigate = useNavigate();
@@ -95,7 +95,7 @@ it("keeps newer typed text through a delayed URL commit and restores browser his
       const write = writes[index]!;
       setParams(write.params, write.options);
     };
-    back = () => navigate(-1);
+    go = (delta) => navigate(delta);
     return (
       <CatalogFilterBar
         params={params}
@@ -118,6 +118,14 @@ it("keeps newer typed text through a delayed URL commit and restores browser his
   expect(writes[2]!.params.toString()).toBe("sort=title&q=harbor");
   act(() => commit(2));
   expect(input).toHaveValue("harbor");
-  act(() => back());
+  fireEvent.change(input, { target: { value: "harbors" } });
+  act(() => go(-1));
   expect(input).toHaveValue("previous");
+  act(() => go(1));
+  expect(input).toHaveValue("harbor");
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(input).toHaveValue("");
+  expect(writes[4]!.params.has("q")).toBe(false);
+  act(() => commit(4));
+  expect(input).toHaveValue("");
 });

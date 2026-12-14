@@ -294,7 +294,9 @@ export function CatalogFilterBar({
           value={query}
           onChange={setQuery}
           onClear={() => {
-            setUndo(latestParams.current.toString());
+            const previous = new URLSearchParams(latestParams.current);
+            previous.set("q", query);
+            setUndo(previous.toString());
             setQuery("");
           }}
           onSubmit={

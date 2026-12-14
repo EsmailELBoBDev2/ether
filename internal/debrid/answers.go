@@ -34,7 +34,8 @@ CREATE TABLE debrid_answers (
 );
 CREATE INDEX debrid_answers_expiry ON debrid_answers(expires_at, account, info_hash, file_key);`)
 	store.Register("debrid", 6, `ALTER TABLE debrid_answers ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0;`)
-	store.RegisterLocalTable("debrid_answers")
+	// A live move carries pending provider reconciliation to the new database.
+	store.RegisterBackupExcludedTable("debrid_answers")
 }
 
 const (

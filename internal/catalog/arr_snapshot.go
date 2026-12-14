@@ -40,7 +40,9 @@ CREATE TABLE arr_local_roots (
 `
 	store.Register("arr_sync", 3, schema)
 	store.RegisterDialect("arr_sync", 3, store.Postgres, schema)
-	store.RegisterLocalTable("arr_local_roots")
+	// Manual paths belong to this machine and are still valid when it moves
+	// its live database to PostgreSQL.
+	store.RegisterBackupExcludedTable("arr_local_roots")
 
 	// Keep the old table available to older nodes during a rolling upgrade.
 	// SQLite's old rows belong to this server. In PostgreSQL the writer of
@@ -57,7 +59,7 @@ INSERT INTO arr_node_roots(connection_id,node_id,arr_root,ether_root,manual,upda
  SELECT connection_id,'',arr_root,ether_root,manual,updated_at FROM arr_local_roots;
 `)
 	store.RegisterDialect("arr_sync", 4, store.Postgres, perNode)
-	store.RegisterLocalTable("arr_node_roots")
+	store.RegisterBackupExcludedTable("arr_node_roots")
 }
 
 // The raw snapshot remains the playback source. These projections are rebuilt

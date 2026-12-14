@@ -21,7 +21,8 @@ CREATE TABLE debrid_rd_add_pacing (
   expires_at BIGINT NOT NULL
 );
 CREATE INDEX debrid_rd_add_pacing_expiry ON debrid_rd_add_pacing(expires_at);`)
-	store.RegisterLocalTable("debrid_rd_add_pacing")
+	// Provider cooldowns still apply after a live database move.
+	store.RegisterBackupExcludedTable("debrid_rd_add_pacing")
 }
 
 // Each account has one row with at most a minute of admissions and one

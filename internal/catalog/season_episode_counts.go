@@ -64,6 +64,8 @@ CREATE TRIGGER catalog_update_season_episode_counts
 	AFTER INSERT OR DELETE OR UPDATE OF type,show_key,season,adult,released_ts ON catalog_titles
 	FOR EACH ROW EXECUTE FUNCTION catalog_update_season_episode_counts();
 `)
+	// PostgreSQL rebuilds these totals from the copied catalogue rows.
+	store.RegisterLocalTable("catalog_season_episode_counts")
 	store.RegisterRestore("catalog_season_episode_counts", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if store.RestoreDialect(ctx) != store.Postgres {
 			return nil, nil

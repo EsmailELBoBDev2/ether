@@ -148,7 +148,7 @@ func Init(ctx context.Context, o InitOptions) error {
 		}
 		lite.Close()
 		if err != nil {
-			if verifying {
+			if verifying || errors.Is(err, store.ErrCopyTableMismatch) {
 				return setupStage(errSetupVerify, err)
 			}
 			if errors.Is(err, store.ErrNotEmpty) {

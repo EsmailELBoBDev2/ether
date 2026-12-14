@@ -59,6 +59,9 @@ func (s *Server) enqueueShelves(records map[string]shelfWrite) bool {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return false
+	}
 	added := 0
 	for key := range records {
 		if _, ok := w.pending[key]; !ok && !w.active[key] {

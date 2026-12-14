@@ -126,7 +126,11 @@ func (b *Broker) NewDecisionArms(ctx context.Context, db *sql.DB, now func() tim
 }
 
 func (b *Broker) NewStartGuard() frontend.StartGuard { return &StartGuard{} }
-func (b *Broker) NewPlayQueues() frontend.PlayQueues { return NewPlayQueues() }
+func (b *Broker) NewPlayQueues() frontend.PlayQueues {
+	queues := NewPlayQueues()
+	queues.deferPersistence = b.sessionBarriers != nil
+	return queues
+}
 func (b *Broker) NewDownloadQueueStore() frontend.DownloadQueueStore {
 	return NewDownloadQueueStore()
 }

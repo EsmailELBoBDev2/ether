@@ -1,0 +1,64 @@
+package sessions
+
+import (
+	"context"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/handles/capability"
+)
+
+type lazyWrite struct {
+	surface          *lazyStreams
+	token, reference string
+	viewer           int64
+	request          frontend.PlanRequest
+	raw              string
+	at, expires      time.Time
+}
+
+func persistQueuedLazy(ctx context.Context, _ string, w lazyWrite) error {
+	// Serving still rechecks the bound grant. Publication only records an
+	// already validated capability, with the exact lifetime it was issued.
+	return w.surface.persistLazy(ctx, w.token, w.reference, w.viewer, w.request, w.raw, w.at, w.expires, false, false, true)
+}
+
+func (s *lazyStreams) queuesLazy(stable bool) bool {
+	return !stable && s.broker.lazyWrites != nil &&
+		(s.protocol == "stremio" || s.protocol == "jellyfin" || s.protocol == "emby")
+}
+
+func (s *lazyStreams) queueLazy(ctx context.Context, w lazyWrite) error {
+	b := s.broker
+	hash := lazyHash(w.token)
+	b.lazyWriteMu.Lock()
+	defer b.lazyWriteMu.Unlock()
+	if existing, ok := b.lazyWrites.Pending(hash); ok {
+		if existing.viewer == w.viewer && existing.reference == w.reference && existing.surface.protocol == s.protocol {
+			return nil
+		}
+		return core.ErrUnauthorized
+	}
+	pendingTotal, pendingViewer := b.lazyWrites.CountPending(func(other lazyWrite) bool {
+		return other.viewer == w.viewer
+	})
+	// Expired, unclaimed capabilities can be pruned by the durable transaction.
+	// A retirement claim still charges its slot even after expiry.
+	var total, viewerUse int
+	now := b.deps.Now().UnixMilli()
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN h.viewer_id=? THEN 1 ELSE 0 END),0)
+FROM capability_headers h WHERE h.namespace='lazy-stream' AND
+(h.expires>? OR EXISTS(SELECT 1 FROM capability_claims c WHERE c.namespace=h.namespace AND c.digest=h.digest AND c.purpose=?))`,
+		w.viewer, now, capability.RetirementOwnerClaim).Scan(&total, &viewerUse)
+	if err != nil {
+		return err
+	}
+	if viewerUse+pendingViewer >= maxLazyViewerCapabilities {
+		return &capability.CapacityError{Scope: "viewer", Domain: "lazy-stream"}
+	}
+	if total+pendingTotal >= maxLazyCapabilities || !b.lazyWrites.Enqueue(hash, w) {
+		return &capability.CapacityError{Scope: "server", Domain: "lazy-stream"}
+	}
+	return nil
+}

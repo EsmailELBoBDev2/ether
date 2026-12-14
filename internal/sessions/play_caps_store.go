@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -99,12 +100,19 @@ func (b *Broker) persistPlayCaps(ctx context.Context, key deviceKey, caps core.C
 	if err != nil || len(data) > maxStoredPlayCaps {
 		return
 	}
+	write := func(ctx context.Context) error {
+		_, err := b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_play_caps(viewer_id,protocol,device_id,caps,updated_at) VALUES(?,?,?,?,?)
+			ON CONFLICT(viewer_id,protocol,device_id) DO UPDATE SET caps=excluded.caps,updated_at=excluded.updated_at
+			WHERE sessions_play_caps.updated_at<=excluded.updated_at`, key.viewer, string(key.protocol), key.device, string(data), at.UnixMilli())
+		return err
+	}
+	if b.deliveryWrites != nil {
+		b.deliveryWrites.Enqueue("play-caps/"+strconv.FormatInt(key.viewer, 10)+"/"+string(key.protocol)+"/"+key.device, write)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	_, err = b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_play_caps(viewer_id,protocol,device_id,caps,updated_at) VALUES(?,?,?,?,?)
-		ON CONFLICT(viewer_id,protocol,device_id) DO UPDATE SET caps=excluded.caps,updated_at=excluded.updated_at`,
-		key.viewer, string(key.protocol), key.device, string(data), at.UnixMilli())
-	if err != nil {
+	if err := write(ctx); err != nil {
 		b.playCapsLog().Warn("play caps not stored", "protocol", key.protocol, "err", err)
 	}
 }

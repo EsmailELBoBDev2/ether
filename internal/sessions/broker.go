@@ -360,6 +360,9 @@ type Broker struct {
 	historyDone         chan struct{}
 	historyOpenWG       sync.WaitGroup
 	sessionBarriers     *store.Outbox[string, sessionBarrierWrite]
+	lazyWriteMu         sync.Mutex
+	lazyWrites          *store.Outbox[string, lazyWrite]
+	versionWrites       *store.Outbox[string, versionWrite]
 	deliveryWrites      *store.Outbox[string, func(context.Context) error]
 	deliveryOrder       uint64
 	holdMu              sync.Mutex
@@ -433,13 +436,22 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 		}
 		if wal {
 			b.sessionBarriers = store.NewOutbox(store.OutboxOptions[string, sessionBarrierWrite]{
-				Name: "session admission", Cap: sessionBarrierLimit, MaxBackoff: 4 * time.Second,
+				Name: "session admission", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 				Apply: b.applySessionBarrier,
 			})
 			b.deliveryWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
-				Name: "playback delivery", Cap: sessionBarrierLimit, MaxBackoff: 4 * time.Second,
+				Name: "playback delivery", Cap: sessionBarrierLimit, MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 				Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
 			})
+			b.lazyWrites = store.NewOutbox(store.OutboxOptions[string, lazyWrite]{
+				Name: "lazy playback tickets", Cap: maxLazyCapabilities, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: persistQueuedLazy,
+			})
+			b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
+				Name: "playback version IDs", Cap: 4096, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveVersionID,
+			})
+
 		}
 	}
 	return b, nil
@@ -2924,19 +2936,35 @@ func (b *Broker) Close(ctx context.Context) {
 	for _, id := range planIDs {
 		b.dropPlan(cleanupCtx, id, true)
 	}
-	if firstClose && b.deliveryWrites != nil {
-		if err := b.deliveryWrites.Close(cleanupCtx); err != nil && b.deps.OnEventError != nil {
-			b.deps.OnEventError(err)
+	if firstClose {
+		// Stop and retire source owners first, then give queued admissions a
+		// separate budget before the application closes the database.
+		drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		var drains sync.WaitGroup
+		for _, closeQueue := range []func(context.Context) error{
+			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites),
+		} {
+			if closeQueue != nil {
+				drains.Go(func() {
+					if err := closeQueue(drainCtx); err != nil && b.deps.OnEventError != nil {
+						b.deps.OnEventError(err)
+					}
+				})
+			}
 		}
-	}
-	if firstClose && b.sessionBarriers != nil {
-		if err := b.sessionBarriers.Close(cleanupCtx); err != nil && b.deps.OnEventError != nil {
-			b.deps.OnEventError(err)
-		}
+		drains.Wait()
+		stop()
 	}
 	if firstClose && b.cluster != nil {
 		b.cluster.close()
 	}
+}
+
+func queueClose[K comparable, V any](q *store.Outbox[K, V]) func(context.Context) error {
+	if q == nil {
+		return nil
+	}
+	return q.Close
 }
 
 // admitPlanDecision decides delivery for a resolved source and applies the

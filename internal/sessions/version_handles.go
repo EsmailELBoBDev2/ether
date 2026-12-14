@@ -248,6 +248,20 @@ func (v *versionHandles) versionHandles(ctx context.Context, scope frontend.Vers
 	return out, nil
 }
 
+type versionWrite struct {
+	surface frontend.Protocol
+	item    core.RatingKey
+	release string
+	seen    int64
+}
+
+func (b *Broker) saveVersionID(ctx context.Context, handle string, w versionWrite) error {
+	_, err := b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_version_ids(handle,surface,item_id,release_id,seen_at)
+VALUES(?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET seen_at=excluded.seen_at
+WHERE sessions_version_ids.seen_at<excluded.seen_at`, handle, string(w.surface), int64(w.item), w.release, w.seen)
+	return err
+}
+
 // remember stores the ids a lookup must map back, writing only ids that are
 // new or not seen for versionIDSeen, so a listing is normally one read.
 func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids map[string]string) error {
@@ -280,6 +294,14 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 		}
 	}
 	if len(releases) == 0 {
+		return nil
+	}
+	if v.broker.versionWrites != nil && v.protocol != "silo" {
+		for _, release := range releases {
+			if !v.broker.versionWrites.Enqueue(ids[release], versionWrite{v.protocol, item, release, now.Unix()}) {
+				return core.ErrNotAvailable
+			}
+		}
 		return nil
 	}
 	slices.Sort(releases)
@@ -519,12 +541,22 @@ func (v *versionHandles) lookupStoredRow(ctx context.Context, scope frontend.Ver
 	if _, err := v.broker.viewer(ctx, scope.Viewer); err != nil {
 		return 0, "", false, err
 	}
+	if q := v.broker.versionWrites; q != nil {
+		if pending, ok := q.Pending(handle); ok && pending.surface == v.protocol {
+			return pending.item, pending.release, false, nil
+		}
+	}
 	var item, seen int64
 	var release string
 	err := v.db.QueryRowContext(ctx, `SELECT item_id,release_id,seen_at FROM sessions_version_ids WHERE handle=? AND surface=?`, handle, string(v.protocol)).Scan(&item, &release, &seen)
 	if err == nil && !frontend.QuietIdentity(ctx) && v.broker.deps.Now().Sub(time.Unix(seen, 0)) >= versionIDSeen {
 		// A client resolving a cached id keeps it alive without a listing.
-		_, _ = v.db.ExecContext(ctx, `UPDATE sessions_version_ids SET seen_at=? WHERE handle=? AND seen_at<?`, v.broker.deps.Now().Unix(), handle, v.broker.deps.Now().Add(-versionIDSeen).Unix())
+		now := v.broker.deps.Now()
+		if q := v.broker.versionWrites; q != nil {
+			q.Enqueue(handle, versionWrite{v.protocol, core.RatingKey(item), release, now.Unix()})
+		} else {
+			_, _ = v.db.ExecContext(ctx, `UPDATE sessions_version_ids SET seen_at=? WHERE handle=? AND seen_at<?`, now.Unix(), handle, now.Add(-versionIDSeen).Unix())
+		}
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", true, core.ErrNotFound

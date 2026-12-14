@@ -524,6 +524,19 @@ func (ob *Outbox[K, V]) Pending(key K) (V, bool) {
 	return zero, false
 }
 
+// CountPending counts all entries and those matching a cheap predicate.
+// It is intended for queues populated exclusively with Enqueue.
+func (ob *Outbox[K, V]) CountPending(matches func(V) bool) (total, matching int) {
+	ob.mu.Lock()
+	defer ob.mu.Unlock()
+	for _, el := range ob.entries {
+		if matches(el.Value.(*outboxEntry[K, V]).val) {
+			matching++
+		}
+	}
+	return len(ob.entries), matching
+}
+
 // Depth is the number of queued keys.
 func (ob *Outbox[K, V]) Depth() int {
 	ob.mu.Lock()

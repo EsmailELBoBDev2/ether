@@ -243,7 +243,12 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 		}
 		return "/sessions/lazy/" + ticket + "/file", nil
 	}
-	if err := s.persistLazy(ctx, token, ref, viewer.ID, req, string(data), now, expires, stable, activeReuse, false); err != nil {
+	if s.queuesLazy(stable) {
+		err = s.queueLazy(ctx, lazyWrite{s, token, ref, viewer.ID, req, string(data), now, expires})
+	} else {
+		err = s.persistLazy(ctx, token, ref, viewer.ID, req, string(data), now, expires, stable, activeReuse, false)
+	}
+	if err != nil {
 		return "", err
 	}
 	if stable {
@@ -543,7 +548,15 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	redeem := false
 	ticketed := s.directTickets != nil && !lineup && tail == "file" && strings.HasPrefix(token, lazyDirectPrefix)
-	if ticketed {
+	var queued lazyWrite
+	var pending bool
+	if s.broker.lazyWrites != nil {
+		queued, pending = s.broker.lazyWrites.Pending(hash)
+		pending = pending && queued.surface.protocol == s.protocol && s.broker.deps.Now().Before(queued.expires)
+	}
+	if pending {
+		viewerID, reference, raw, expires = queued.viewer, queued.reference, queued.raw, queued.expires.UnixMilli()
+	} else if ticketed {
 		ticket, openErr := s.openDirectTicket(token)
 		if openErr == nil {
 			viewerID, reference, raw, expires = ticket.Viewer, ticket.Reference, string(ticket.Request), ticket.Expires
@@ -717,7 +730,12 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if err := s.persistLazy(ctx, token, reference, viewerID, req, raw, now, time.UnixMilli(expires), false, false, true); err != nil {
+		if s.queuesLazy(false) {
+			err = s.queueLazy(ctx, lazyWrite{s, token, reference, viewerID, req, raw, now, time.UnixMilli(expires)})
+		} else {
+			err = s.persistLazy(ctx, token, reference, viewerID, req, raw, now, time.UnixMilli(expires), false, false, true)
+		}
+		if err != nil {
 			markViewerCapacity(w, err)
 			http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 			return
@@ -898,7 +916,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	renewBinding := s.renewActiveBinding
-	if format == frontend.StreamHLS {
+	if format == frontend.StreamHLS || s.queuesLazy(false) {
 		renewBinding = s.renewBindingIfDue
 	}
 	renew := func(ctx context.Context) error {
@@ -1238,6 +1256,31 @@ func (s *lazyStreams) renewActiveBinding(ctx context.Context, hash, binding, ref
 	if !until.After(now) {
 		return core.ErrUnauthorized
 	}
+	if s.queuesLazy(false) {
+		if pending, ok := s.broker.lazyWrites.Pending(hash); ok && pending.reference == reference && pending.viewer == viewerID {
+			// The pending admission already carries its full initial lifetime.
+			return nil
+		}
+		var current bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capability_headers WHERE namespace='lazy-stream' AND digest=? AND viewer_id=? AND surface=? AND expires>?)`,
+			hash, viewerID, string(s.protocol), now.UnixMilli()).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return core.ErrUnauthorized
+		}
+		if !s.broker.deliveryWrites.Enqueue("lazy-renew/"+hash, func(ctx context.Context) error {
+			return s.persistActiveBinding(ctx, hash, binding, reference, viewerID, sessionID, now, until)
+		}) {
+			return core.ErrNotAvailable
+		}
+		s.cacheBindingRenewal(binding, sessionID, now, until, false)
+		return nil
+	}
+	return s.persistActiveBinding(ctx, hash, binding, reference, viewerID, sessionID, now, until)
+}
+
+func (s *lazyStreams) persistActiveBinding(ctx context.Context, hash, binding, reference string, viewerID int64, sessionID string, now, until time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1259,14 +1302,23 @@ func (s *lazyStreams) renewActiveBinding(ctx context.Context, hash, binding, ref
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.cacheBindingRenewal(binding, sessionID, now, until, true)
+	return nil
+}
+
+func (s *lazyStreams) cacheBindingRenewal(binding, sessionID string, now, until time.Time, saved bool) {
 	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
 	if entry, ok := s.broker.lazySessions[binding]; ok && entry.id == sessionID {
-		entry.expires = until.UnixMilli()
-		entry.renewAfter = now.Add(min(time.Minute, until.Sub(now)/3))
+		if saved {
+			entry.expires = max(entry.expires, until.UnixMilli())
+		}
+		next := now.Add(min(time.Minute, until.Sub(now)/3))
+		if next.After(entry.renewAfter) {
+			entry.renewAfter = next
+		}
 		s.broker.lazySessions[binding] = entry
 	}
-	s.broker.mu.Unlock()
-	return nil
 }
 
 func (s *lazyStreams) bindingRenewalDue(binding, id string) bool {

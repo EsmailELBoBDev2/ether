@@ -234,7 +234,9 @@ var tierUntouchedTables = []string{
 	// Admins roles name people and permissions, never titles.
 	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.
-	"resolver_viewer_choices", "resolver_bad_release_cleanup",
+	"resolver_viewer_choices",
+	// Release switch jobs are transient. Title block jobs cascade from their block.
+	"resolver_bad_release_cleanup", "resolver_title_block_switches",
 	// Health generations fence verdicts for release and content IDs.
 	"resolver_verification_generation",
 	// Preferred pins upkeep results are keyed by torrent hash, not title,

@@ -377,8 +377,8 @@ type Manager struct {
 	shared   map[string]*sharedHold
 
 	releaseProbeMu      sync.RWMutex
-	releaseProbes       map[string]core.MediaInfo
-	releaseProbeKeys    map[string]string
+	releaseProbes       *lru.Cache[string, core.MediaInfo]
+	releaseProbeKeys    *lru.Cache[string, string]
 	releaseProbesLoaded bool
 
 	versionProbeMu     sync.Mutex
@@ -584,8 +584,8 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		livePins:         map[string]int{},
 		progressPins:     map[string]bool{},
 		pinKick:          make(chan struct{}, 1),
-		releaseProbes:    map[string]core.MediaInfo{},
-		releaseProbeKeys: map[string]string{},
+		releaseProbes:    lru.New(lru.Options[string, core.MediaInfo]{MaxEntries: maxReleaseProbeCache}),
+		releaseProbeKeys: lru.New(lru.Options[string, string]{MaxEntries: maxReleaseProbeCache}),
 		versionProbes:    map[core.RatingKey]*versionProbeState{},
 		versionProbeSem:  make(chan struct{}, 1),
 	}

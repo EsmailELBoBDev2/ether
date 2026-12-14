@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -123,7 +124,11 @@ func (m *Manager) preloadReleaseProbes() {
 		return
 	}
 	defer rows.Close()
-	loaded := make(map[string]core.MediaInfo)
+	type probeEntry struct {
+		key  string
+		info core.MediaInfo
+	}
+	var loaded []probeEntry
 	count := 0
 	for rows.Next() {
 		var key, raw string
@@ -139,7 +144,7 @@ func (m *Manager) preloadReleaseProbes() {
 		}
 		if info, ok := decodePersistedProbe(raw); ok {
 			if facts, ok := persistedProbeFacts(info); ok {
-				loaded[key] = facts
+				loaded = append(loaded, probeEntry{key, facts})
 			}
 		}
 	}
@@ -147,7 +152,10 @@ func (m *Manager) preloadReleaseProbes() {
 		return
 	}
 	m.releaseProbeMu.Lock()
-	m.releaseProbes = loaded
+	m.releaseProbes = lru.New(lru.Options[string, core.MediaInfo]{MaxEntries: maxReleaseProbeCache})
+	for _, entry := range slices.Backward(loaded) {
+		m.releaseProbes.Add(entry.key, entry.info)
+	}
 	m.releaseProbesLoaded = count <= maxReleaseProbeCache
 	m.releaseProbeMu.Unlock()
 }
@@ -190,30 +198,40 @@ func (m *Manager) noteReleaseProbeMemory(rel core.Release, rawPayload []byte, in
 	}
 	m.releaseProbeMu.Lock()
 	if m.releaseProbes == nil {
-		m.releaseProbes = make(map[string]core.MediaInfo)
+		m.releaseProbes = lru.New(lru.Options[string, core.MediaInfo]{MaxEntries: maxReleaseProbeCache})
 	}
 	if m.releaseProbeKeys == nil {
-		m.releaseProbeKeys = make(map[string]string)
+		m.releaseProbeKeys = lru.New(lru.Options[string, string]{MaxEntries: maxReleaseProbeCache})
 	}
 	for _, k := range keys {
-		if prev, exists := m.releaseProbes[k]; exists {
+		if prev, exists := m.releaseProbes.Peek(k); exists {
 			mergeKnownTrailerFacts(&facts, prev)
 		}
 	}
 	for _, k := range keys {
-		if _, exists := m.releaseProbes[k]; !exists && len(m.releaseProbes) >= maxReleaseProbeCache {
-			m.releaseProbesLoaded = false
-			continue
-		}
-		m.releaseProbes[k] = core.CloneMediaInfo(facts)
+		m.cacheReleaseProbeLocked(k, facts)
 	}
-	if rel.ID != "" && len(m.releaseProbeKeys) < maxReleaseProbeCache {
+	if rel.ID != "" {
 		if aliasID := rel.ScopedContentID(rel.ID); aliasID != "" {
-			m.releaseProbeKeys[aliasID] = keys[0]
+			m.releaseProbeKeys.Add(aliasID, keys[0])
 		}
 	}
 	m.releaseProbeMu.Unlock()
 	return facts, keys, true
+}
+
+func (m *Manager) cacheReleaseProbeLocked(key string, facts core.MediaInfo) {
+	if !m.releaseProbes.Contains(key) && m.releaseProbes.Len() == maxReleaseProbeCache {
+		m.releaseProbesLoaded = false
+	}
+	m.releaseProbes.Add(key, core.CloneMediaInfo(facts))
+}
+
+func (m *Manager) recentReleaseProbeLocked(key string) (core.MediaInfo, bool) {
+	if m.releaseProbes == nil {
+		return core.MediaInfo{}, false
+	}
+	return m.releaseProbes.Get(key)
 }
 
 // noteSelectionProbe makes newly observed tracks visible to the picker even
@@ -266,18 +284,18 @@ func (m *Manager) CachedProbeByKeys(keys []string) (core.MediaInfo, bool) {
 	if m == nil || len(keys) == 0 {
 		return core.MediaInfo{}, false
 	}
-	m.releaseProbeMu.RLock()
+	m.releaseProbeMu.Lock()
 	for _, k := range keys {
 		if k == "" {
 			continue
 		}
-		if info, ok := m.releaseProbes[k]; ok {
-			m.releaseProbeMu.RUnlock()
+		if info, ok := m.recentReleaseProbeLocked(k); ok {
+			m.releaseProbeMu.Unlock()
 			return core.CloneMediaInfo(info), true
 		}
 	}
 	complete := m.releaseProbesLoaded
-	m.releaseProbeMu.RUnlock()
+	m.releaseProbeMu.Unlock()
 	if !complete && m.deps.DB != nil {
 		for _, k := range keys {
 			if k == "" {
@@ -327,14 +345,10 @@ func (m *Manager) RecordProbeByKeys(ctx context.Context, keys []string, info cor
 	}
 	m.releaseProbeMu.Lock()
 	if m.releaseProbes == nil {
-		m.releaseProbes = make(map[string]core.MediaInfo)
+		m.releaseProbes = lru.New(lru.Options[string, core.MediaInfo]{MaxEntries: maxReleaseProbeCache})
 	}
 	for _, k := range uniq {
-		if _, exists := m.releaseProbes[k]; !exists && len(m.releaseProbes) >= maxReleaseProbeCache {
-			m.releaseProbesLoaded = false
-			continue
-		}
-		m.releaseProbes[k] = core.CloneMediaInfo(facts)
+		m.cacheReleaseProbeLocked(k, facts)
 	}
 	m.releaseProbeMu.Unlock()
 	if m.deps.DB != nil {
@@ -371,16 +385,12 @@ func (m *Manager) noteItemProbeMemory(key core.RatingKey, info core.MediaInfo) (
 	ck := itemProbeContentKey(key)
 	m.releaseProbeMu.Lock()
 	if m.releaseProbes == nil {
-		m.releaseProbes = make(map[string]core.MediaInfo)
+		m.releaseProbes = lru.New(lru.Options[string, core.MediaInfo]{MaxEntries: maxReleaseProbeCache})
 	}
-	if prev, exists := m.releaseProbes[ck]; exists {
+	if prev, exists := m.releaseProbes.Peek(ck); exists {
 		mergeKnownTrailerFacts(&facts, prev)
-		m.releaseProbes[ck] = core.CloneMediaInfo(facts)
-	} else if len(m.releaseProbes) < maxReleaseProbeCache {
-		m.releaseProbes[ck] = core.CloneMediaInfo(facts)
-	} else {
-		m.releaseProbesLoaded = false
 	}
+	m.cacheReleaseProbeLocked(ck, facts)
 	m.releaseProbeMu.Unlock()
 	return facts, ck, true
 }
@@ -441,16 +451,16 @@ func (m *Manager) CachedItemProbe(key core.RatingKey) (core.MediaInfo, bool) {
 	}
 
 	ck := itemProbeContentKey(key)
-	m.releaseProbeMu.RLock()
-	if info, ok := m.releaseProbes[ck]; ok {
-		m.releaseProbeMu.RUnlock()
+	m.releaseProbeMu.Lock()
+	if info, ok := m.recentReleaseProbeLocked(ck); ok {
+		m.releaseProbeMu.Unlock()
 		if !liveFound || len(info.Chapters) > len(liveInfo.Chapters) {
 			return core.CloneMediaInfo(info), true
 		}
 		return core.CloneMediaInfo(liveInfo), true
 	}
 	complete := m.releaseProbesLoaded
-	m.releaseProbeMu.RUnlock()
+	m.releaseProbeMu.Unlock()
 
 	if !complete && m.deps.DB != nil {
 		var raw string
@@ -494,7 +504,14 @@ func (m *Manager) withPreloadedReleaseProbes(ctx context.Context, pool []core.Re
 		for _, key := range releaseProbeContentKeys(rel, nil, m.deps.ContentIDOf) {
 			if _, ok := probes[key]; !ok {
 				probes[key] = core.MediaInfo{}
-				keys = append(keys, key)
+				m.releaseProbeMu.Lock()
+				info, warm := m.recentReleaseProbeLocked(key)
+				m.releaseProbeMu.Unlock()
+				if warm {
+					probes[key] = info
+				} else {
+					keys = append(keys, key)
+				}
 			}
 		}
 	}
@@ -534,23 +551,23 @@ func (m *Manager) cachedReleaseProbe(ctx context.Context, rel core.Release) (cor
 		return core.MediaInfo{}, false
 	}
 	keys := releaseProbeContentKeys(rel, nil, m.deps.ContentIDOf)
-	m.releaseProbeMu.RLock()
+	m.releaseProbeMu.Lock()
 	for _, k := range keys {
-		if info, ok := m.releaseProbes[k]; ok {
-			m.releaseProbeMu.RUnlock()
+		if info, ok := m.recentReleaseProbeLocked(k); ok {
+			m.releaseProbeMu.Unlock()
 			return core.CloneMediaInfo(info), true
 		}
 	}
-	if rel.ID != "" && !(rel.Info.FullSeason && !rel.HasFileOrEpisodeScope()) {
-		if aliasKey := m.releaseProbeKeys[rel.ScopedContentID(rel.ID)]; aliasKey != "" {
-			if info, ok := m.releaseProbes[aliasKey]; ok {
-				m.releaseProbeMu.RUnlock()
+	if m.releaseProbeKeys != nil && rel.ID != "" && !(rel.Info.FullSeason && !rel.HasFileOrEpisodeScope()) {
+		if aliasKey, ok := m.releaseProbeKeys.Get(rel.ScopedContentID(rel.ID)); ok {
+			if info, ok := m.recentReleaseProbeLocked(aliasKey); ok {
+				m.releaseProbeMu.Unlock()
 				return core.CloneMediaInfo(info), true
 			}
 		}
 	}
 	complete := m.releaseProbesLoaded
-	m.releaseProbeMu.RUnlock()
+	m.releaseProbeMu.Unlock()
 
 	if ts, ok := m.deps.Vault.(vault.TrackStore); ok {
 		if vk, season, episode := vaultTrackTarget(rel, nil, m.deps.ContentIDOf); vk != "" {

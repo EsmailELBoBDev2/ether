@@ -64,6 +64,12 @@ func (s *Service) ReelSnapshot(ctx context.Context, id string) (Reel, error) { r
 // PlayablePath is the file paired with this snapshot's duration.
 func (c ReelClip) PlayablePath() string { return c.playablePath }
 
+// HasReelClip identifies clips whose normalized paths are managed by On Air.
+func (s *Service) HasReelClip(reelID, clipID string) bool {
+	_, ok := s.lookupReelClipMeta(reelID, clipID)
+	return ok
+}
+
 // ReelClipPath is the in-memory readiness check for playout planning.
 func (s *Service) ReelClipPath(_ context.Context, reelID, clipID string) (string, bool) {
 	if path, _, ok := s.PeekCachedReelClip(reelID, clipID); ok {

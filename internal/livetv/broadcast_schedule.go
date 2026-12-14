@@ -18,6 +18,7 @@ type reelClipCache interface {
 type reelMediaCache interface {
 	reelClipCache
 	ReelClipPath(context.Context, string, string) (string, bool)
+	HasReelClip(string, string) bool
 }
 
 type reelSubEntry struct {
@@ -32,7 +33,7 @@ func (s *Service) peekReelClipPath(c Channel, reelID, clipID string) string {
 	if reelID == "" && c.Look != nil {
 		reelID = c.Look.ReelID
 	}
-	if cache, ok := s.o.Graphics.(reelMediaCache); ok && reelID != "" {
+	if cache, ok := s.o.Graphics.(reelMediaCache); ok && reelID != "" && cache.HasReelClip(reelID, clipID) {
 		path, _ := cache.ReelClipPath(context.Background(), reelID, clipID)
 		return path
 	}
@@ -58,7 +59,7 @@ func (s *Service) openReelClipPath(c Channel, reelID, clipID string) string {
 	if reelID == "" && c.Look != nil {
 		reelID = c.Look.ReelID
 	}
-	if cache, ok := s.o.Graphics.(reelMediaCache); ok && reelID != "" {
+	if cache, ok := s.o.Graphics.(reelMediaCache); ok && reelID != "" && cache.HasReelClip(reelID, clipID) {
 		path, _ := cache.CachedReelClip(reelID, clipID)
 		return path
 	}

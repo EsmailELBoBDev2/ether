@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -171,7 +172,16 @@ func (s surfaceTrackPreferences) PrepareTrackEdit(ctx context.Context, v *fronte
 		return nil, err
 	}
 	return func(tx *sql.Tx) (func(), error) {
-		rules, err := s.app.trackprefs.WriteTrackEdit(ctx, tx, v.ID, scope, id, edit, fallback)
+		rules, err := s.app.trackprefs.WriteTrackEdit(ctx, tx, v.ID, scope, id, trackprefs.TrackEdit{
+			Patch: trackprefs.ScopedRules(edit.Patch), PreserveLanguages: edit.PreserveLanguages,
+			PreserveMode: edit.PreserveMode, PreserveQuality: edit.PreserveQuality, ClearField: edit.ClearField,
+		}, fallback)
+		if errors.Is(err, trackprefs.ErrTrackEditConflict) {
+			return nil, frontend.ErrPreferenceWriteConflict
+		}
+		if errors.Is(err, trackprefs.ErrInvalidTrackEdit) {
+			return nil, frontend.ErrInvalidPreferences
+		}
 		if err != nil {
 			return nil, err
 		}

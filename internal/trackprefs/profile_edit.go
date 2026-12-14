@@ -8,14 +8,31 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
+
+var ErrTrackEditConflict = errors.New("concurrent track preference write")
+var ErrInvalidTrackEdit = errors.New("invalid track preference edit")
+
+type TrackEdit struct {
+	Patch             ScopedRules
+	PreserveLanguages bool
+	PreserveMode      bool
+	PreserveQuality   bool
+	ClearField        string
+}
+
+func mergeFirstLanguage(current, incoming []string) []string {
+	if len(incoming) == 1 && len(current) > 0 && current[0] == incoming[0] {
+		return current
+	}
+	return incoming
+}
 
 // WriteTrackEdit runs within the active viewer's preference transaction.
 // The viewer lock serializes Silo edits, and the rules CAS also detects writers
 // that use the shared rules service directly.
-func (s *Service) WriteTrackEdit(ctx context.Context, tx *sql.Tx, user int64, scope, id string, edit frontend.TrackPreferenceEdit, fallback Rules) (Rules, error) {
+func (s *Service) WriteTrackEdit(ctx context.Context, tx *sql.Tx, user int64, scope, id string, edit TrackEdit, fallback Rules) (Rules, error) {
 	if scope != "profile" {
 		return Rules{}, writeScopedEdit(ctx, tx, user, scope, id, edit, fallback)
 	}
@@ -52,7 +69,7 @@ func (s *Service) WriteTrackEdit(ctx context.Context, tx *sql.Tx, user int64, sc
 	}
 	rules.canonicalizeLanguages()
 	if err := rules.Validate(); err != nil {
-		return rules, fmt.Errorf("%w: %v", frontend.ErrInvalidPreferences, err)
+		return rules, fmt.Errorf("%w: %v", ErrInvalidTrackEdit, err)
 	}
 	data, err := json.Marshal(rules)
 	if err != nil {
@@ -69,20 +86,20 @@ func (s *Service) WriteTrackEdit(ctx context.Context, tx *sql.Tx, user int64, sc
 	}
 	n, err := result.RowsAffected()
 	if err == nil && n != 1 {
-		err = frontend.ErrPreferenceWriteConflict
+		err = ErrTrackEditConflict
 	}
 	return rules, err
 }
 
-func mergeTrackEdit(current Rules, edit frontend.TrackPreferenceEdit) frontend.TrackPreferencePatch {
+func mergeTrackEdit(current Rules, edit TrackEdit) ScopedRules {
 	p := edit.Patch
 	if edit.PreserveLanguages {
 		if p.AudioLanguages != nil {
-			langs := frontend.MergeFirstLanguage(canonicalLanguages(current.AudioLanguages), canonicalLanguages(*p.AudioLanguages))
+			langs := mergeFirstLanguage(canonicalLanguages(current.AudioLanguages), canonicalLanguages(*p.AudioLanguages))
 			p.AudioLanguages = &langs
 		}
 		if p.SubtitleLanguages != nil {
-			langs := frontend.MergeFirstLanguage(canonicalLanguages(current.SubtitleLanguages), canonicalLanguages(*p.SubtitleLanguages))
+			langs := mergeFirstLanguage(canonicalLanguages(current.SubtitleLanguages), canonicalLanguages(*p.SubtitleLanguages))
 			p.SubtitleLanguages = &langs
 		}
 	}
@@ -95,10 +112,10 @@ func mergeTrackEdit(current Rules, edit frontend.TrackPreferenceEdit) frontend.T
 	return p
 }
 
-func writeScopedEdit(ctx context.Context, tx *sql.Tx, user int64, scope, id string, edit frontend.TrackPreferenceEdit, current Rules) error {
+func writeScopedEdit(ctx context.Context, tx *sql.Tx, user int64, scope, id string, edit TrackEdit, current Rules) error {
 	if edit.ClearField != "" {
 		if !scopedField(edit.ClearField) {
-			return frontend.ErrInvalidPreferences
+			return ErrInvalidTrackEdit
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM trackprefs_scoped WHERE user_id=? AND scope=? AND scope_id=? AND field=?`, user, scope, id, edit.ClearField)
 		return err
@@ -134,7 +151,7 @@ func writeScopedEdit(ctx context.Context, tx *sql.Tx, user int64, scope, id stri
 		}
 	}
 	p := mergeTrackEdit(current, edit)
-	return putScoped(ctx, tx, user, scope, id, ScopedRules(p))
+	return putScoped(ctx, tx, user, scope, id, p)
 }
 
 // InvalidateTrackEdit publishes the committed change to subsequent readers.

@@ -55,11 +55,3 @@ type TrackPreferenceEdit struct {
 type TransactionalTrackPreferences interface {
 	PrepareTrackEdit(context.Context, *Viewer, string, string, TrackPreferenceEdit) (func(*sql.Tx) (afterCommit func(), err error), error)
 }
-
-// MergeFirstLanguage preserves ordered fallbacks when the first language is echoed.
-func MergeFirstLanguage(current, incoming []string) []string {
-	if len(incoming) == 1 && len(current) > 0 && current[0] == incoming[0] {
-		return current
-	}
-	return incoming
-}

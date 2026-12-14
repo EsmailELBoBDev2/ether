@@ -290,7 +290,7 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 	plan := transcode.VelaQualityVariants
 	switch mode {
 	case adaptiveQuality:
-		caps.Protocol = string(s.public.Protocol)
+		caps.Protocol = core.Protocol(s.public.Protocol)
 		plan = transcode.AdaptiveQualityVariants
 	case adaptiveSDRQuality:
 		plan = transcode.VelaAdaptiveSDRVariants

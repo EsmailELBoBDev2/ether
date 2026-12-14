@@ -96,7 +96,7 @@ func configDefaultsFixtureJSON(body, dataDir string) ([]byte, error) {
 // following structs and pointers to structs. Slices, maps and scalars are
 // leaves. Embedded structs without a json name are flattened, like encoding/json.
 func collectConfigPaths(t reflect.Type, prefix string, out map[string]bool, seen map[reflect.Type]bool) {
-	for t.Kind() == reflect.Ptr {
+	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Kind() != reflect.Struct || seen[t] {
@@ -112,7 +112,7 @@ func collectConfigPaths(t reflect.Type, prefix string, out map[string]bool, seen
 		}
 		name, _, _ := strings.Cut(tag, ",")
 		ft := f.Type
-		for ft.Kind() == reflect.Ptr {
+		for ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
 		}
 		if f.Anonymous && name == "" {

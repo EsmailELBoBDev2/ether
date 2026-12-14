@@ -1428,11 +1428,6 @@ func siloAdaptationUnavailable(w http.ResponseWriter, sessionID string) {
 	})
 }
 
-func (i *instance) ownsSession(ctx context.Context, v *frontend.Viewer, d frontend.Device, id string) bool {
-	_, ok := i.ownedSession(ctx, frontend.SessionAccess{Viewer: v, Device: d, Protocol: "silo"}, id)
-	return ok
-}
-
 func (i *instance) ownedSession(ctx context.Context, access frontend.SessionAccess, id string) (frontend.Session, bool) {
 	if i.host.Sessions == nil || id == "" || access.Viewer == nil || access.Device.ID == "" {
 		return frontend.Session{}, false

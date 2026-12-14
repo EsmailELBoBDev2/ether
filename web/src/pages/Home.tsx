@@ -216,9 +216,9 @@ export default function Home() {
 
   return (
     <Workspace title={t("Overview")} hideHeader>
-      <div className="@container flex min-h-0 flex-1 flex-col">
+      <div className="@container-size flex min-h-0 flex-1 flex-col">
         <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-          <div className="reveal mx-auto flex w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 sm:p-6 @5xl:h-full @5xl:min-h-[41rem] @5xl:max-w-none">
+          <div className="reveal mx-auto flex w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 sm:p-6 @5xl:max-w-none">
             {!boot.setupComplete ? <SetupNotice /> : <GettingStarted sessions={sessions} />}
             {dashboardError && !dashboard ? (
               <div className="shrink-0">
@@ -226,8 +226,10 @@ export default function Home() {
               </div>
             ) : null}
 
-            <div className="grid items-start gap-4 @3xl:grid-cols-2 @5xl:min-h-0 @5xl:flex-1 @5xl:grid-cols-12 @5xl:grid-rows-[minmax(0,1fr)] @5xl:items-stretch">
-              <div className="flex min-h-0 min-w-0 flex-col gap-4 @3xl:col-span-2 @5xl:col-span-5">
+            {/* Size the grid from the scroll viewport minus the page padding.
+                The setup steps above can change when playback starts or stops. */}
+            <div className="grid items-start gap-4 @3xl:grid-cols-2 @5xl:h-[calc(100cqh-3rem)] @5xl:min-h-[38rem] @5xl:grid-cols-12 @5xl:grid-rows-[minmax(0,1fr)_minmax(0,1fr)] @5xl:items-stretch">
+              <div className="flex min-h-0 min-w-0 flex-col gap-4 @3xl:col-span-2 @5xl:col-span-5 @5xl:row-span-2 @5xl:grid @5xl:grid-rows-subgrid">
                 <NowPlayingPanel
                   loading={!live.data && !live.error}
                   error={live.data ? null : live.error}
@@ -236,15 +238,12 @@ export default function Home() {
                   nodeName={(s) => streamNodeName(s, cluster.data)}
                   onSelect={openPlay}
                 />
-                <ActivityPanel
-                  state={activity}
-                  className="@5xl:min-h-72 @5xl:flex-1 @5xl:basis-0"
-                />
+                <ActivityPanel state={activity} />
               </div>
-              <ServerPanel hwaccel={hw?.hwaccel?.name} className="@5xl:col-span-4" />
-              <div className="flex min-h-0 min-w-0 flex-col gap-4 @5xl:col-span-3">
+              <ServerPanel hwaccel={hw?.hwaccel?.name} className="@5xl:col-span-4 @5xl:row-span-2" />
+              <div className="flex min-h-0 min-w-0 flex-col gap-4 @5xl:col-span-3 @5xl:row-span-2 @5xl:grid @5xl:grid-rows-subgrid">
                 <HealthPanel loading={!dashboard} items={health} verdict={verdict} />
-                <RowsPanel state={rows} className="@5xl:min-h-56 @5xl:flex-1 @5xl:basis-0" />
+                <RowsPanel state={rows} />
               </div>
             </div>
           </div>
@@ -266,7 +265,6 @@ function NowPlayingPanel({
   sessions,
   nodeName,
   onSelect,
-  className,
 }: {
   loading: boolean;
   error: unknown;
@@ -275,7 +273,6 @@ function NowPlayingPanel({
   /** The cluster node a stream plays from; undefined on a standalone server. */
   nodeName?: (s: NowPlaying) => string | undefined;
   onSelect: (id: string) => void;
-  className?: string;
 }) {
   const activeSessions = sessions.filter(isPlayingSession);
   const pausedCount = sessions.filter(isPausedSession).length;
@@ -284,10 +281,10 @@ function NowPlayingPanel({
     <DashboardPanel
       title={t("Now playing")}
       icon={<PlayCircle size={16} />}
-      className={className}
-      bodyClassName="@5xl:overflow-y-auto"
+      className="max-h-[min(24rem,65dvh)] @5xl:max-h-none [&>header]:flex-wrap [&>header]:gap-y-1 [&>header]:py-2"
+      bodyClassName="app-scroll overflow-y-auto"
       actions={
-        <span className="flex items-center gap-2">
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {activeSessions.length ? (
             <Badge variant="info">
               {tn(activeSessions.length, "{count} stream", "{count} streams")}
@@ -308,7 +305,11 @@ function NowPlayingPanel({
       ) : error ? (
         <ErrorPanel error={error} onRetry={onRetry} />
       ) : sessions.length === 0 ? (
-        <EmptyState icon={<MonitorPlay />} title={t("Nothing playing")} className="py-6" />
+        <EmptyState
+          icon={<MonitorPlay />}
+          title={t("Nothing playing")}
+          className="min-h-full rounded-none border-0 bg-transparent px-0 py-6"
+        />
       ) : (
         <ul className="space-y-3">
           {sessions.map((s) => (
@@ -574,13 +575,7 @@ function Readout({ label, value, detail }: { label: string; value: ReactNode; de
   );
 }
 
-function ActivityPanel({
-  state,
-  className,
-}: {
-  state: ReturnType<typeof useAsync<ActivityDay[]>>;
-  className?: string;
-}) {
+function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDay[]>> }) {
   const [metric, setMetric] = useState<"plays" | "hours">("plays");
   const [asTable, setAsTable] = useState(false);
   const days = state.data ?? [];
@@ -615,14 +610,14 @@ function ActivityPanel({
     <DashboardPanel
       title={t("Activity · last 30 days")}
       icon={<BarChart3 size={16} />}
-      className={cn(asTable && "overflow-clip", className)}
-      bodyClassName="flex flex-col gap-3"
+      className={asTable ? "overflow-clip" : undefined}
+      bodyClassName="flex flex-col gap-3 @5xl:overflow-y-auto"
       actions={
         <div className="flex items-center gap-1">
           <div
             role="radiogroup"
             aria-label={t("Metric")}
-            className="inline-flex rounded-md border border-border bg-bg-subtle p-0.5"
+            className="inline-flex gap-1 rounded-md border border-border bg-bg-subtle p-0.5"
           >
             {(["plays", "hours"] as const).map((m) => (
               <button
@@ -725,24 +720,17 @@ function ActivityPanel({
   );
 }
 
-/** The most Best rows the fitted layout can show; a stacked page stops at six. */
+/** The fitted layout can scroll through twelve rows; a stacked page stops at six. */
 const ROWS_SHOWN_FITTED = 12;
 
-function RowsPanel({
-  state,
-  className,
-}: {
-  state: ReturnType<typeof useAsync<RowInsight[]>>;
-  className?: string;
-}) {
+function RowsPanel({ state }: { state: ReturnType<typeof useAsync<RowInsight[]>> }) {
   const rows = (state.data ?? []).slice(0, ROWS_SHOWN_FITTED);
   const maxRate = Math.max(0.0001, ...rows.map((r) => (r.lowSample ? 0 : r.playRate)));
   return (
     <DashboardPanel
       title={t("Best rows")}
       icon={<TrendingUp size={16} />}
-      className={className}
-      bodyClassName="flex flex-col"
+      bodyClassName="app-scroll @5xl:overflow-y-auto"
       actions={
         <Link to="/recommendations" className="text-xs font-medium text-primary hover:underline">
           {t("Open Home Screens")}
@@ -756,14 +744,7 @@ function RowsPanel({
       ) : rows.length === 0 ? (
         <EmptyState icon={<Film />} title={t("No row data yet")} className="py-6" />
       ) : (
-        // Fitted to the window, the list shows as many whole rows as there is
-        // room for: a row that would be cut off wraps out of sight instead.
-        <ol
-          className={cn(
-            "flex flex-col gap-y-2.5 @max-5xl:[&>li:nth-child(n+7)]:hidden",
-            "@5xl:min-h-0 @5xl:flex-1 @5xl:flex-wrap @5xl:content-start @5xl:gap-x-8 @5xl:overflow-hidden",
-          )}
-        >
+        <ol className="flex flex-col gap-y-2.5 @max-5xl:[&>li:nth-child(n+7)]:hidden">
           {rows.map((r, i) => {
             const rate = r.lowSample ? null : r.playRate;
             return (

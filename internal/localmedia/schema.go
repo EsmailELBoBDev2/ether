@@ -173,6 +173,8 @@ CREATE TABLE local_node_roots (
     `
 	store.Register("localmedia", 21, rootEpochs)
 	store.RegisterDialect("localmedia", 21, store.Postgres, rootEpochs)
+	store.Register("localmedia", 22, "SELECT 1;")
+	store.RegisterDialect("localmedia", 22, store.Postgres, personalPostgresBatchMigration())
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

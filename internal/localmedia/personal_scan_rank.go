@@ -33,15 +33,7 @@ func personalScanRankMigration() string {
 			active+" AND ("+changed+")", remove+secondaryRankRows(store.SQLite, documents, false))
 }
 
-type personalScanRankKey struct {
-	kind int
-	id   int64
-}
-
-type personalScanRankBatch map[personalScanRankKey][]any
-type personalScanRankContext struct{}
-
-func startPersonalScanRankBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect, props []Proposal) (context.Context, personalScanRankBatch, error) {
+func startPersonalScanRankBatch(ctx context.Context, tx *sql.Tx, dialect store.Dialect, props []Proposal) (context.Context, personalSearchBatch, error) {
 	if dialect != store.SQLite {
 		return ctx, nil, nil
 	}
@@ -58,11 +50,11 @@ func startPersonalScanRankBatch(ctx context.Context, tx *sql.Tx, dialect store.D
 	if err != nil {
 		return ctx, nil, err
 	}
-	batch := make(personalScanRankBatch, personal)
-	return context.WithValue(ctx, personalScanRankContext{}, batch), batch, nil
+	batch := make(personalSearchBatch, personal)
+	return context.WithValue(ctx, personalSearchContext{}, batch), batch, nil
 }
 
-func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
+func (b personalSearchBatch) finishSQLite(ctx context.Context, tx *sql.Tx) error {
 	if b == nil {
 		return nil
 	}
@@ -89,7 +81,7 @@ func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO personal_scan_rank_ids VALUES "+values, keys...); err != nil {
 		return err
 	}
-	if err := b.writeSearch(ctx, tx); err != nil {
+	if err := b.writeSearch(ctx, tx, store.SQLite); err != nil {
 		return err
 	}
 
@@ -121,34 +113,6 @@ func (b personalScanRankBatch) finish(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func (b personalScanRankBatch) writeSearch(ctx context.Context, tx *sql.Tx) error {
-	const columns = "key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,document,sort_asc,sort_desc,fold_desc"
-	const batchSize = 100
-	args := make([]any, 0, min(len(b), batchSize)*12)
-	insert := func() error {
-		if len(args) == 0 {
-			return nil
-		}
-		values := strings.TrimSuffix(strings.Repeat(personalSearchValues+",", len(args)/12), ",")
-		// A folder can be removed again before the proposal batch publishes.
-		_, err := tx.ExecContext(ctx, "WITH docs("+columns+") AS (VALUES "+values+") "+
-			"INSERT INTO local_personal_search("+columns+") SELECT "+columns+` FROM docs d
-			WHERE (d.kind=0 AND EXISTS(SELECT 1 FROM local_personal_folders f WHERE f.id=d.entry_id))
-			OR (d.kind=1 AND EXISTS(SELECT 1 FROM local_personal p WHERE p.file_id=d.entry_id))`+personalSearchConflict, args...)
-		args = args[:0]
-		return err
-	}
-	for _, doc := range b {
-		args = append(args, doc...)
-		if len(args) == batchSize*12 {
-			if err := insert(); err != nil {
-				return err
-			}
-		}
-	}
-	return insert()
-}
-
 func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 	if err := summarizePersonalScanRanks(ctx, tx); err != nil {
 		return err
@@ -178,7 +142,7 @@ func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 	}
-	return expandPersonalScanLeaves(ctx, tx)
+	return expandPersonalScanLeaves(ctx, tx, store.SQLite)
 }
 
 // Partition the sorted additions at existing branch boundaries. A shared
@@ -289,12 +253,21 @@ func personalScanRankDeltas(ctx context.Context, tx *sql.Tx, group rankRebuildGr
 
 // A leaf being split contains at most the preceding leaf span plus this
 // batch's additions. Rebuild only those ranges, never the whole folder.
-func expandPersonalScanLeaves(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `
+func expandPersonalScanLeaves(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	query := `
 		SELECT s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key
 		FROM personal_scan_rank_splits s CROSS JOIN local_personal_rank_rows r
-		WHERE `+personalRankGroup("s", "r")+` AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~'
-		ORDER BY s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key`)
+		WHERE ` + personalRankGroup("s", "r") + ` AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~'
+		ORDER BY s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key`
+	if dialect == store.Postgres {
+		query = `
+			SELECT s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key
+			FROM personal_scan_rank_splits s CROSS JOIN LATERAL (
+				SELECT r.sort_key FROM local_personal_rank_rows r WHERE ` + personalRankGroup("s", "r") + `
+				AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~' AND r.ranked=1 OFFSET 0
+			) r ORDER BY s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key`
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}

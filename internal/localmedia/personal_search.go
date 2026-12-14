@@ -134,12 +134,60 @@ const personalSearchConflict = ` ON CONFLICT(key) DO UPDATE SET library_id=exclu
 	WHERE local_personal_search.library_id<>excluded.library_id OR local_personal_search.folded<>excluded.folded
 	OR local_personal_search.equal_fold<>excluded.equal_fold OR local_personal_search.sort_asc<>excluded.sort_asc`
 
+type personalSearchKey struct {
+	kind int
+	id   int64
+}
+
+type personalSearchDocument struct {
+	library int64
+	title   string
+}
+
+type personalSearchBatch map[personalSearchKey]personalSearchDocument
+type personalSearchContext struct{}
+
+func (b personalSearchBatch) writeSearch(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	const columns = "key,library_id,kind,entry_id,tag,folded,equal_fold,reversed,document,sort_asc,sort_desc,fold_desc"
+	batchSize, valuesRow := 100, personalSearchValues
+	visible := `WHERE (d.kind=0 AND EXISTS(SELECT 1 FROM local_personal_folders f WHERE f.id=d.entry_id))
+		OR (d.kind=1 AND EXISTS(SELECT 1 FROM local_personal p WHERE p.file_id=d.entry_id))`
+	if dialect == store.Postgres {
+		batchSize = 1000
+		valuesRow = "(CAST(? AS BIGINT),CAST(? AS BIGINT),CAST(? AS INTEGER),CAST(? AS BIGINT),?,?,?,?,?,?,?,?)"
+		// Keep existence checks tied to the staged key even on a large library.
+		visible = `WHERE (d.kind=0 AND EXISTS(SELECT 1 FROM local_personal_folders f WHERE f.id=d.entry_id OFFSET 0))
+			OR (d.kind=1 AND EXISTS(SELECT 1 FROM local_personal p WHERE p.file_id=d.entry_id OFFSET 0))`
+	}
+	args := make([]any, 0, min(len(b), batchSize)*12)
+	insert := func() error {
+		if len(args) == 0 {
+			return nil
+		}
+		values := strings.TrimSuffix(strings.Repeat(valuesRow+",", len(args)/12), ",")
+		// A file or folder can be removed again before the batch publishes.
+		_, err := tx.ExecContext(ctx, "WITH docs("+columns+") AS (VALUES "+values+") "+
+			"INSERT INTO local_personal_search("+columns+") SELECT "+columns+" FROM docs d "+visible+personalSearchConflict, args...)
+		args = args[:0]
+		return err
+	}
+	for key, doc := range b {
+		args = append(args, personalSearchArgs(doc.library, key.kind, key.id, doc.title)...)
+		if len(args) == batchSize*12 {
+			if err := insert(); err != nil {
+				return err
+			}
+		}
+	}
+	return insert()
+}
+
 func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind int, id int64, title string) error {
-	args := personalSearchArgs(library, kind, id, title)
-	if batch, ok := ctx.Value(personalScanRankContext{}).(personalScanRankBatch); ok {
-		batch[personalScanRankKey{kind, id}] = args
+	if batch, ok := ctx.Value(personalSearchContext{}).(personalSearchBatch); ok {
+		batch[personalSearchKey{kind, id}] = personalSearchDocument{library, title}
 		return nil
 	}
+	args := personalSearchArgs(library, kind, id, title)
 	_, err := tx.ExecContext(ctx, personalSearchInsert+personalSearchValues+personalSearchConflict, args...)
 	return err
 }

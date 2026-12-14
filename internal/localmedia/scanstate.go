@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // This file is the Service side of the scanner's State contract
@@ -255,6 +256,13 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			aborted = true
 			return nil
 		}
+		var personal personalSearchBatch
+		if store.DialectOf(s.db) == store.Postgres {
+			ctx, personal, err = startPersonalPostgresBatch(ctx, tx)
+			if err != nil {
+				return err
+			}
+		}
 		for _, f := range struck[lo:hi] {
 			// Re-check inside the transaction: a file that reappeared
 			// since the read has missing_since=0 again.
@@ -272,6 +280,11 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 				return err
 			}
 			removed++
+		}
+		if personal != nil {
+			if err := personal.finishPostgres(ctx, tx); err != nil {
+				return err
+			}
 		}
 		return tx.Commit()
 	})

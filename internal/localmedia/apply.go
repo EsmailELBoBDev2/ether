@@ -476,6 +476,13 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 		return false, nil
 	}
 
+	var personal personalSearchBatch
+	if store.DialectOf(s.db) == store.Postgres {
+		ctx, personal, err = startPersonalPostgresBatch(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+	}
 	laterMoveFrom := map[string]int{}
 	for _, ch := range batch {
 		if ch.Op == OpMoved && ch.FromRelPath != "" {
@@ -503,6 +510,11 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 			if err := s.deleteFileTx(ctx, tx, f, root.LibraryID); err != nil {
 				return false, err
 			}
+		}
+	}
+	if personal != nil {
+		if err := personal.finishPostgres(ctx, tx); err != nil {
+			return false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -734,7 +746,13 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 		if err := s.fenceScan(ctx, tx, rootID); err != nil {
 			return err
 		}
-		ctx, ranks, err := startPersonalScanRankBatch(ctx, tx, store.DialectOf(s.db), props[lo:hi])
+		dialect := store.DialectOf(s.db)
+		var personal personalSearchBatch
+		if dialect == store.Postgres {
+			ctx, personal, err = startPersonalPostgresBatch(ctx, tx)
+		} else {
+			ctx, personal, err = startPersonalScanRankBatch(ctx, tx, dialect, props[lo:hi])
+		}
 		if err != nil {
 			return err
 		}
@@ -744,7 +762,12 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 				return err
 			}
 		}
-		if err := ranks.finish(ctx, tx); err != nil {
+		if dialect == store.Postgres {
+			err = personal.finishPostgres(ctx, tx)
+		} else {
+			err = personal.finishSQLite(ctx, tx)
+		}
+		if err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {

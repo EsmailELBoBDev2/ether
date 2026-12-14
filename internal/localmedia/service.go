@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -713,18 +715,27 @@ func (s *Service) UpsertDirs(ctx context.Context, rootID int64, dirs []DirFinger
 		if err := s.fenceScan(ctx, tx, rootID); err != nil {
 			return err
 		}
+		fingerprints := make(map[string]DirFingerprint, hi-lo)
 		for _, d := range dirs[lo:hi] {
 			rel, err := normalizeDirPrefix(d.RelPath)
 			if err != nil {
 				return err
 			}
-			parent := ""
-			if rel != "" {
-				parent = dirOf(rel)
+			fingerprints[rel] = d
+		}
+		paths := slices.Sorted(maps.Keys(fingerprints))
+		const chunkSize = 100
+		for start := 0; start < len(paths); start += chunkSize {
+			chunk := paths[start:min(start+chunkSize, len(paths))]
+			args := make([]any, 0, len(chunk)*5)
+			for _, rel := range chunk {
+				d := fingerprints[rel]
+				args = append(args, rootID, rel, dirOf(rel), timeNano(d.ModTime), d.EntryCount)
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, parent, mtime, entry_count)
-				VALUES(?,?,?,?,?) ON CONFLICT(root_id, relpath) DO UPDATE SET parent=excluded.parent, mtime=excluded.mtime, entry_count=excluded.entry_count`,
-				rootID, rel, parent, timeNano(d.ModTime), d.EntryCount); err != nil {
+			values := strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(chunk)), ",")
+			if _, err := tx.ExecContext(ctx, `INSERT INTO local_dirs(root_id, relpath, parent, mtime, entry_count) VALUES`+values+`
+				ON CONFLICT(root_id, relpath) DO UPDATE SET parent=excluded.parent, mtime=excluded.mtime, entry_count=excluded.entry_count
+				WHERE local_dirs.parent<>excluded.parent OR local_dirs.mtime<>excluded.mtime OR local_dirs.entry_count<>excluded.entry_count`, args...); err != nil {
 				return err
 			}
 		}

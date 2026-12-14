@@ -1197,6 +1197,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
 	}
+	if isNetworkURL(spec.Input) && slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "subtitles=filename=") }) {
+		r.textBurn = true
+		r.burnInput = trackConsumedInput(spec.Input, inputLease)
+	}
 	if finishTone != nil {
 		finishTone(proc)
 	}

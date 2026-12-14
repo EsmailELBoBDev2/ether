@@ -1018,7 +1018,7 @@ func checkHostedRuntime(ctx context.Context, rep *Report, man plugins.Manifest, 
 }
 
 func loadOrCompileEntry(entry string, files map[string][]byte) (string, error) {
-	plan, err := planHostedBuild(entry, files)
+	plan, err := planHostedBuild(entry, files, "")
 	if err != nil {
 		return "", err
 	}

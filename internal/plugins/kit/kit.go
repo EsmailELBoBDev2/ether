@@ -203,7 +203,7 @@ func LoadDir(dir string) (*Package, error) {
 	}
 	pkg := &Package{ManifestRaw: manRaw, Manifest: man, Files: files, Dir: dir}
 	if man.Ether != nil && man.Ether.Runtime.Kind == "hosted" && wasm.IsTypeScript(man.Ether.Runtime.Entry) {
-		plan, err := planHostedBuild(man.Ether.Runtime.Entry, files)
+		plan, err := planHostedBuild(man.Ether.Runtime.Entry, files, dir)
 		if err != nil {
 			return nil, err
 		}
@@ -313,7 +313,7 @@ func Pack(pkg *Package) ([]byte, error) {
 					return nil, fmt.Errorf("kit: pack: ether.runtime.module: missing WASM module %q", decl.Module)
 				}
 			case decl.Entry != "":
-				plan, err := planHostedBuild(decl.Entry, pkg.Files)
+				plan, err := planHostedBuild(decl.Entry, pkg.Files, "")
 				if err != nil {
 					return nil, fmt.Errorf("kit: pack: ether.runtime.entry: %w", err)
 				}
@@ -386,12 +386,14 @@ type hostedBuildPlan struct {
 	output string // The entry the host will load after bundling.
 }
 
-func planHostedBuild(entry string, files map[string][]byte) (hostedBuildPlan, error) {
+func planHostedBuild(entry string, files map[string][]byte, dir string) (hostedBuildPlan, error) {
 	plan := hostedBuildPlan{entry: entry, output: entry}
 	if isUnsafePath(entry) {
 		return plan, fmt.Errorf("unsafe entry %q", entry)
 	}
-	if _, exists := files[entry]; exists {
+	// Let esbuild resolve explicitly named directory entries just as it does
+	// their imports. Only in-memory packages need to find the source in Files.
+	if _, exists := files[entry]; exists || dir != "" {
 		if wasm.IsTypeScript(entry) {
 			plan.source = entry
 		}

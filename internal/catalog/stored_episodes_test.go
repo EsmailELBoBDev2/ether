@@ -376,8 +376,8 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 	t2 := time.Date(2025, 2, 10, 0, 0, 0, 0, time.UTC)
 
 	for _, stmt := range []string{
-		`CREATE TABLE IF NOT EXISTS libraries_catalogue_members (source_id TEXT NOT NULL, key INTEGER NOT NULL, PRIMARY KEY (source_id, key))`,
-		`CREATE TABLE IF NOT EXISTS collections_members (spec_id INTEGER NOT NULL, pos INTEGER NOT NULL, key INTEGER NOT NULL, shared INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (spec_id, pos))`,
+		`CREATE TABLE IF NOT EXISTS libraries_catalogue_members (source_id TEXT NOT NULL, key BIGINT NOT NULL, PRIMARY KEY (source_id, key))`,
+		`CREATE TABLE IF NOT EXISTS collections_members (spec_id INTEGER NOT NULL, pos INTEGER NOT NULL, key BIGINT NOT NULL, shared INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (spec_id, pos))`,
 		`CREATE TABLE IF NOT EXISTS favorites_items (viewer_id INTEGER NOT NULL, kind TEXT NOT NULL, subject_id TEXT NOT NULL, added_at INTEGER NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (viewer_id, kind, subject_id))`,
 	} {
 		if _, err := c.db.ExecContext(ctx, stmt); err != nil {
@@ -553,7 +553,7 @@ func TestBrowseStoredChildrenRespectLibraryScoping(t *testing.T) {
 	loaded := false
 	c.SetCatalogueSourceLoader(func(ctx context.Context, sources []string) error {
 		loaded = true
-		_, err := c.db.ExecContext(ctx, `INSERT OR IGNORE INTO libraries_catalogue_members(source_id,key) VALUES ('custom-src',?)`, int64(core.ShowKey(20)))
+		_, err := c.db.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES ('custom-src',?) ON CONFLICT DO NOTHING`, int64(core.ShowKey(20)))
 		return err
 	})
 	srcEp, err := c.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeEpisode, CatalogueSources: []string{"custom-src"}}, Limit: 10})

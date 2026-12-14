@@ -1,6 +1,6 @@
 import { useAppOptional } from "../../../app-context";
 import { useEffect, useId, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams, type NavigateOptions } from "react-router-dom";
 import { Button, Checkbox, Input, cn, confirmDialog } from "@braedonsaunders/appkit-ui";
 import {
   AudioLines,
@@ -27,6 +27,7 @@ import {
   errorMessage,
 } from "../../../lib/api";
 import { formatBytes } from "../../../lib/format";
+import { useUrlSearchDraft } from "../../../lib/useUrlSearchDraft";
 import { studio, type LibraryAsset, type AssetKind } from "../onair/studio-model";
 import { onair } from "../onair/model";
 import { LinkImport } from "../onair/LinkImport";
@@ -490,13 +491,16 @@ export function LibraryGrid({
   const kind = params.get("kind") ?? "",
     query = params.get("q") ?? "",
     sort = params.get("sort") ?? "newest";
-  const change = (key: string, value: string) =>
+  const change = (key: string, value: string, options?: NavigateOptions) =>
     setParams((p) => {
       const next = new URLSearchParams(p);
       if (value) next.set(key, value);
       else next.delete(key);
       return next;
-    });
+    }, options);
+  const [searchDraft, setSearchDraft] = useUrlSearchDraft(query, (value, options) =>
+    change("q", value, options),
+  );
   const reload = async () => {
     try {
       const library: GridAsset[] = await studio.library();
@@ -721,8 +725,8 @@ export function LibraryGrid({
           <Input
             aria-label={t("Search Library")}
             placeholder={t("Search Library")}
-            value={query}
-            onChange={(e) => change("q", e.target.value)}
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.currentTarget.value)}
             className="min-w-40 flex-1 sm:max-w-sm"
           />
           <span className="flex-1" />

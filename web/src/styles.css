@@ -585,6 +585,28 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
 .ether-shell > div > div > header:has(~ nav) > button:first-child {
   display: none;
 }
+
+.ether-shell header > div:has(> .ether-desktop-header) {
+  min-inline-size: 0;
+  flex-shrink: 1;
+}
+
+.ether-desktop-header > :not(.ether-header-server) {
+  flex-shrink: 0;
+}
+
+.ether-shell header > div:has(.ether-command-search-trigger) {
+  display: flex;
+  min-inline-size: 2.25rem;
+  align-items: center;
+}
+
+@media (min-width: 1200px) {
+  .ether-shell header > div:has(> .ether-inline-command-search) {
+    min-inline-size: 10rem;
+  }
+}
+
 .ether-settle {
   animation: ether-settle-in 0.55s ease both;
 }

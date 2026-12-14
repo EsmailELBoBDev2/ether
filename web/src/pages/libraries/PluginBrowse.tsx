@@ -2,12 +2,13 @@ import { useAppOptional } from "../../app-context";
 import { Button, EmptyState, cn } from "@braedonsaunders/appkit-ui";
 import { ChevronRight, Library as LibraryIcon, Plus, Radio, RefreshCw, Search } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, type NavigateOptions } from "react-router-dom";
 import { ErrorPanel, PosterSkeletons } from "../../components/feedback";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { t, tn } from "../../i18n";
 import { formatNumber } from "../../lib/format";
 import { useAsync, useDebouncedValue, useInterval } from "../../lib/hooks";
+import { useUrlSearchDraft } from "../../lib/useUrlSearchDraft";
 import { artUrl, formatItemDate, librariesApi, type KindItem, type Library } from "./api";
 import { CatalogSearch } from "./browser/CatalogSearch";
 import { CatalogueResults } from "./browser/CatalogueResults";
@@ -42,7 +43,7 @@ export function PluginBrowse({
   library: Library;
   ruleFilter?: Record<string, string>;
   controlledParams?: URLSearchParams;
-  onParams?: (p: URLSearchParams) => void;
+  onParams?: (p: URLSearchParams, options?: NavigateOptions) => void;
   notice?: ReactNode;
 }) {
   const [urlParams, setUrlParams] = useSearchParams();
@@ -105,14 +106,17 @@ export function PluginBrowse({
     [library.id, requestKey, activeLiveTab?.key ?? ""],
   );
 
-  const update = (patch: Record<string, string>) => {
+  const update = (patch: Record<string, string>, options?: NavigateOptions) => {
     const next = new URLSearchParams(params);
     for (const [k, v] of Object.entries(patch)) {
       if (v) next.set(k, v);
       else next.delete(k);
     }
-    setParams(next);
+    setParams(next, options);
   };
+  const [searchDraft, setSearchDraft] = useUrlSearchDraft(query, (q, options) =>
+    update({ q }, options),
+  );
 
   const currentPage = page.data?.requestKey === requestKey ? page.data : null;
   useInterval(() => void page.reload(), currentPage?.catalogueLoading ? 5000 : null);
@@ -248,8 +252,8 @@ export function PluginBrowse({
               {kind?.browse.search ? (
                 <CatalogSearch
                   label={t("Search {name}", { name: library.name })}
-                  value={query}
-                  onChange={(q) => update({ q })}
+                  value={searchDraft}
+                  onChange={setSearchDraft}
                 />
               ) : null}
               {visibleFacets.length ? (

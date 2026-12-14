@@ -73,6 +73,7 @@ import { t, tn } from "./i18n";
 import { I18nProvider, LanguagePicker } from "./i18n/react";
 import { Brand, BrandSplash, EtherMark } from "./components/brand";
 import { CommandSearch } from "./components/CommandSearch";
+import { HeaderServerName } from "./components/HeaderServerName";
 import { ExplainProvider } from "./components/Explain";
 import { WatchButton } from "./components/WatchButton";
 import { AskEther } from "./components/agent/AskEther";
@@ -557,6 +558,7 @@ function Shell() {
   const location = useLocation();
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const wideSearch = useMediaQuery("(min-width: 640px)");
+  const wideDesktopSearch = useMediaQuery("(min-width: 1200px)");
   const firstRunSetupRef = useRef(false);
   const shellRef = useRef<HTMLDivElement>(null);
   useSidebarToggleName(shellRef);
@@ -663,7 +665,7 @@ function Shell() {
         headerMiddle={
           wideSearch ? (
             boot.admins ? null : (
-              <CommandSearch />
+              <CommandSearch compact={isDesktop && !wideDesktopSearch} />
             )
           ) : hideSetupNav ? (
             <span
@@ -686,14 +688,8 @@ function Shell() {
         }
         header={
           isDesktop ? (
-            <>
-              <span
-                className="inline-flex h-9 min-w-0 max-w-[9rem] items-center gap-1.5 rounded-md px-2.5 text-sm text-fg-muted sm:max-w-[14rem]"
-                title={serverName}
-              >
-                <Server size={15} className="shrink-0" aria-hidden />
-                <span className="hidden truncate sm:inline">{serverName}</span>
-              </span>
+            <div className="ether-desktop-header flex min-w-0 items-center gap-1">
+              <HeaderServerName name={serverName} />
               <HealthIndicator />
               {!boot.admins && <UpdateIndicator />}
               {!boot.admins && <WatchButton showSetupLink />}
@@ -714,7 +710,7 @@ function Shell() {
                   <LogOut size={15} /> <span className="hidden sm:inline">{t("Sign out")}</span>
                 </Button>
               ) : null}
-            </>
+            </div>
           ) : (
             <>
               {wideSearch ? (

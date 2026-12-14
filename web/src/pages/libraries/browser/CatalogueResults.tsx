@@ -14,9 +14,9 @@ import {
 import { createPortal } from "react-dom";
 import { Artwork } from "../../../components/Artwork";
 import type { TitleCard } from "../../../lib/contract";
-import { fixed } from "../../../lib/format";
+import { fixed, formatNumber } from "../../../lib/format";
 import { t, tn } from "../../../i18n";
-import { CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
+import { CatalogToolbarAction, CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
 import { SelectionAction } from "./SelectionAction";
 import "./CatalogueResults.css";
 
@@ -243,7 +243,7 @@ export function CatalogueResults({
     "--catalogue-data-cols": [
       "minmax(10rem, 1.8fr)",
       showYear ? "4.5rem" : "",
-      showRating ? "4.5rem" : "",
+      showRating ? "5.5rem" : "",
       showRuntime ? "5.25rem" : "",
       showGenres ? "minmax(8rem, 1.2fr)" : "",
     ]
@@ -352,12 +352,13 @@ export function CatalogueResults({
       side="bottom"
       className="w-max max-w-[min(18rem,calc(100vw-1rem))] p-1"
       trigger={
-        <Button
+        <CatalogToolbarAction
           ref={selectionTrigger}
           type="button"
           variant="outline"
-          size="sm"
-          className={list ? "catalog-select-action gap-1 px-2" : undefined}
+          collapse="select"
+          label={selecting ? selectedLabel : t("Select")}
+          icon={selecting ? formatNumber(selected.size) : <ListChecks size={14} />}
           aria-haspopup={selecting ? "menu" : undefined}
           aria-expanded={selecting ? selectionOpen : undefined}
           onClick={() => (selecting ? setSelectionOpen(!selectionOpen) : setSelectionMode(true))}
@@ -388,7 +389,7 @@ export function CatalogueResults({
             className={selecting ? "text-fg-subtle" : "invisible"}
             aria-hidden
           />
-        </Button>
+        </CatalogToolbarAction>
       }
     >
       <div

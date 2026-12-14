@@ -24,6 +24,7 @@ export function CatalogSearch({
   return (
     <form
       className="catalog-unified-search"
+      data-has-query={value ? "" : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         onSubmit?.();

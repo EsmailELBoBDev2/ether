@@ -2,8 +2,7 @@ import {
   Badge,
   Button,
   EmptyState,
-  ListNavProvider,
-  SearchInput,
+  Input,
   Table,
   TableBody,
   TableCell,
@@ -11,15 +10,16 @@ import {
   TableHeader,
   TableRow,
 } from "@braedonsaunders/appkit-ui";
-import { RefreshCw, ShieldCheck } from "lucide-react";
+import { RefreshCw, Search, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { Drawer } from "../components/Drawer";
 import { ToolbarMultiPicker } from "../components/ToolbarPicker";
 import { ErrorPanel, LoadingRows } from "../components/feedback";
 import { getLocale, t, tn } from "../i18n";
 import { api } from "../lib/api";
 import type { AuditLogEntry, AuditLogPage } from "../lib/types";
+import { useUrlSearchDraft } from "../lib/useUrlSearchDraft";
 
 const PAGE = 50;
 
@@ -67,10 +67,20 @@ function methodVariant(action: string): "destructive" | "warning" | "info" | "se
  * stored, and event payloads have their secret fields masked.
  */
 export default function AuditLog() {
-  const { pathname, search } = useLocation();
-  const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const query = params.get("q")?.trim() ?? "";
+  const [params, setParams] = useSearchParams();
+  const urlQuery = params.get("q") ?? "";
+  const query = urlQuery.trim();
+  const [searchDraft, setSearchDraft] = useUrlSearchDraft(
+    urlQuery,
+    (value, options) => {
+      const next = new URLSearchParams(params);
+      next.delete("page");
+      if (value) next.set("q", value);
+      else next.delete("q");
+      setParams(next, options);
+    },
+    250,
+  );
   const [categories, setCategories] = useState<string[]>([]);
   const category = categories.join(",");
   const key = JSON.stringify([query, category]);
@@ -123,21 +133,31 @@ export default function AuditLog() {
   return (
     <section aria-label={t("Audit log")} className="mx-auto w-full max-w-7xl space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <ListNavProvider
-          value={{
-            pathname,
-            search: search.slice(1),
-            replace: (href) => navigate(href, { replace: true, preventScrollReset: true }),
-            push: (href) => navigate(href, { preventScrollReset: true }),
-          }}
-        >
-          <SearchInput
-            className="relative min-w-40 flex-1 sm:max-w-sm"
-            placeholder={t("Search the audit log…")}
-            searchLabel={t("Search the audit log")}
-            clearLabel={t("Clear search")}
+        <div className="relative min-w-40 flex-1 sm:max-w-sm">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-2 text-fg-subtle"
+            size={16}
+            aria-hidden
           />
-        </ListNavProvider>
+          <Input
+            type="search"
+            className="h-8 pl-9 pr-9 [&::-webkit-search-cancel-button]:hidden"
+            placeholder={t("Search the audit log…")}
+            aria-label={t("Search the audit log")}
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.currentTarget.value)}
+          />
+          {searchDraft && (
+            <button
+              type="button"
+              className="absolute right-2.5 top-2 text-fg-subtle hover:text-fg-muted"
+              aria-label={t("Clear search")}
+              onClick={() => setSearchDraft("")}
+            >
+              <X size={16} aria-hidden />
+            </button>
+          )}
+        </div>
         <div className="ms-auto flex shrink-0 items-center gap-2">
           <ToolbarMultiPicker
             label={t("Category")}

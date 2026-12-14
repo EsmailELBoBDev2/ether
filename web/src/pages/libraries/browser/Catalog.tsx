@@ -21,7 +21,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, type NavigateOptions } from "react-router-dom";
 import { useApp } from "../../../app-context";
 import { Drawer } from "../../../components/Drawer";
 import { TitleSearch } from "../../../components/pickers";
@@ -49,7 +49,7 @@ import {
 import "./catalog.css";
 import { useCatalogAISearch } from "./useCatalogAISearch";
 import { CatalogFilterBar, compileQuery, readQuery } from "./CatalogFilterBar";
-import { CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
+import { CatalogToolbarAction, CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
 
 function AddToCollectionPicker({
   selected,
@@ -236,7 +236,7 @@ export function CatalogBrowser({
   /** Browse one collection's titles, in its own order, instead of the catalogue. */
   collection?: CollectionSpec;
   params: URLSearchParams;
-  setParams: (p: URLSearchParams, options?: { replace?: boolean }) => void;
+  setParams: (p: URLSearchParams, options?: NavigateOptions) => void;
   refreshHealth: () => Promise<void>;
 }) {
   const { dashboard } = useApp();
@@ -478,9 +478,19 @@ export function CatalogBrowser({
   const regularBusy =
     regularResults.loading || query !== debouncedQuery || advancedRaw !== advanced;
   const ai = useCatalogAISearch(cursorIdentity, query, type);
+  const requestedAIQuery = useRef<string | null>(null);
+  const startAISearch = (text: string) => {
+    if (text === query) void ai.start();
+    else requestedAIQuery.current = text;
+  };
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
   useEffect(() => {
+    if (requestedAIQuery.current === query) {
+      requestedAIQuery.current = null;
+      void ai.start();
+      return;
+    }
     if (
       !collection &&
       ai.enabled &&
@@ -553,60 +563,61 @@ export function CatalogBrowser({
   const libraryToolbar = !!libraryScope?.id;
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
   const reverseSortLabel = t("Reverse sort direction");
-  const reverseSecondarySortLabel = `${t("Secondary sort")} · ${reverseSortLabel}`;
+  const reverseSecondarySortLabel = t("Reverse secondary sort");
   const viewTools = (
     <div className="catalog-tools catalog-view-tools">
       {watchlistPicker(libraryToolbar && list)}
-      <CatalogToolbarTooltip label={t("Find on TMDB")} className="catalog-compact-tooltip">
-        <Button
-          size="sm"
-          variant="ghost"
-          className="catalog-compact-action catalog-find-title"
-          aria-label={t("Find on TMDB")}
-          onClick={() => setLookupOpen(true)}
-        >
-          <Search size={14} aria-hidden />
-          <span>{t("Find on TMDB")}</span>
-        </Button>
-      </CatalogToolbarTooltip>
-      <CatalogToolbarTooltip label={t("Reload catalog")}>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="catalog-toolbar-icon"
-          onClick={() => {
-            void results.reload();
-            void refreshHealth();
-          }}
-          disabled={busy}
-          aria-label={t("Reload catalog")}
-        >
-          <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
-        </Button>
-      </CatalogToolbarTooltip>
-      <div className="catalog-view-toggle" role="group" aria-label={t("Catalog layout")}>
-        <CatalogToolbarTooltip label={t("Poster view")}>
+      <CatalogToolbarAction
+        collapse="find"
+        variant="ghost"
+        className="catalog-find-title"
+        label={t("Find on TMDB")}
+        icon={<Search size={14} />}
+        onClick={() => setLookupOpen(true)}
+      >
+        <Search size={14} />
+        {t("Find on TMDB")}
+      </CatalogToolbarAction>
+      <div className="catalog-view-actions">
+        <CatalogToolbarTooltip label={t("Reload catalog")}>
           <Button
-            size="icon"
-            variant={!list ? "secondary" : "ghost"}
-            aria-label={t("Poster view")}
-            aria-pressed={!list}
-            onClick={() => update("view", "")}
+            size="sm"
+            variant="ghost"
+            className="catalog-toolbar-icon"
+            onClick={() => {
+              void results.reload();
+              void refreshHealth();
+            }}
+            disabled={busy}
+            aria-label={t("Reload catalog")}
           >
-            <LayoutGrid size={15} aria-hidden />
+            <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
           </Button>
         </CatalogToolbarTooltip>
-        <CatalogToolbarTooltip label={t("List view")}>
-          <Button
-            size="icon"
-            variant={list ? "secondary" : "ghost"}
-            aria-label={t("List view")}
-            aria-pressed={list}
-            onClick={() => update("view", "list")}
-          >
-            <List size={15} aria-hidden />
-          </Button>
-        </CatalogToolbarTooltip>
+        <div className="catalog-view-toggle" role="group" aria-label={t("Catalog layout")}>
+          <CatalogToolbarTooltip label={t("Poster view")}>
+            <Button
+              size="icon"
+              variant={!list ? "secondary" : "ghost"}
+              aria-label={t("Poster view")}
+              aria-pressed={!list}
+              onClick={() => update("view", "")}
+            >
+              <LayoutGrid size={15} aria-hidden />
+            </Button>
+          </CatalogToolbarTooltip>
+          <CatalogToolbarTooltip label={t("List view")}>
+            <Button
+              size="icon"
+              variant={list ? "secondary" : "ghost"}
+              aria-label={t("List view")}
+              aria-pressed={list}
+              onClick={() => update("view", "list")}
+            >
+              <List size={15} aria-hidden />
+            </Button>
+          </CatalogToolbarTooltip>
+        </div>
       </div>
     </div>
   );
@@ -675,6 +686,7 @@ export function CatalogBrowser({
     >
       <CatalogFilterBar
         unified={libraryToolbar}
+        adaptiveToolbar={embedded && libraryToolbar && list}
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
         actions={
           <>
@@ -698,29 +710,30 @@ export function CatalogBrowser({
                 )
               : headerActions}
             {canAdd ? (
-              <CatalogToolbarTooltip label={t("Add title")} className="catalog-compact-tooltip">
-                <Button
-                  size="sm"
-                  className="catalog-compact-action catalog-list-action"
-                  aria-label={t("Add title")}
-                  onClick={() =>
-                    setCreate({
-                      libraryId: libraryScope?.id,
-                      libraryType: libraryScope?.type === "show" ? "show" : "movie",
-                      type: libraryScope?.type === "show" ? "show" : "movie",
-                    })
-                  }
-                >
-                  <Plus size={15} aria-hidden />
-                  <span>{t("Add title")}</span>
-                </Button>
-              </CatalogToolbarTooltip>
+              <CatalogToolbarAction
+                collapse="add"
+                label={t("Add title")}
+                icon={<Plus size={15} />}
+                onClick={() =>
+                  setCreate({
+                    libraryId: libraryScope?.id,
+                    libraryType: libraryScope?.type === "show" ? "show" : "movie",
+                    type: libraryScope?.type === "show" ? "show" : "movie",
+                  })
+                }
+              >
+                <Plus size={15} />
+                {t("Add title")}
+              </CatalogToolbarAction>
             ) : null}
             {libraryToolbar && !unmatched ? (
               <>
                 {viewTools}
                 {sortTools}
-                <div ref={setSelectionToolbar} className={list ? "ms-auto" : undefined} />
+                <div
+                  ref={setSelectionToolbar}
+                  className={list ? "catalog-toolbar-selection ms-auto" : undefined}
+                />
               </>
             ) : null}
           </>
@@ -730,10 +743,11 @@ export function CatalogBrowser({
         collection={!!collection}
         aiEnabled={!collection && ai.enabled}
         aiBusy={aiResult?.busy}
-        onAISearch={() => void ai.start()}
-        onChange={(next) => {
+        onAISearch={startAISearch}
+        onChange={(next, options) => {
+          if (requestedAIQuery.current !== next.get("q")) requestedAIQuery.current = null;
           latestParams.current = next;
-          setParams(next);
+          setParams(next, options);
         }}
       />
       {canAdd && unmatched ? (

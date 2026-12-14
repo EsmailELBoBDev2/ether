@@ -3981,6 +3981,7 @@
   "m_0a57b9ca4a5180": "Kjør hver",
   "m_0a57da959424bb": "Tilleggslenke",
   "m_0a58e8bbfd0f5c": "En diskgrense på 0 gir ubegrenset plass. Velg Ingen diskbuffer under Tilbake til forhåndsvalg for å slå den av.",
+  "m_0a5945f8244ed2": "Start",
   "m_0a5bcbdd19d2fe": "Bakgrunnsbilde",
   "m_0a5e0e61e1383c": {
     "one": "Alle unntatt {count} seer",
@@ -9587,6 +9588,7 @@
     "other": "Sekunder"
   },
   "m_18d4f38ded7c87": "Varsler",
+  "m_18d4f79fea045f": "Tiden fra du trykker på Spill av til det første bildet vises",
   "m_18d542e86eecf8": "Sett opp kontoen under Oppsett, og test deretter tilkoblingen.",
   "m_18d650e4e87778": "Overtatt av eieren",
   "m_18d7cb789a27d6": "Kritisk",

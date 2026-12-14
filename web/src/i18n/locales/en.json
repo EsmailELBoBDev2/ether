@@ -3983,6 +3983,7 @@
   "m_0a57b9ca4a5180": "Run every",
   "m_0a57da959424bb": "Addon link",
   "m_0a58e8bbfd0f5c": "A disk budget of 0 allows unlimited space. Choose No disk cache under Back to presets to turn it off.",
+  "m_0a5945f8244ed2": "playback start duration\u0004Start",
   "m_0a5bcbdd19d2fe": "Backdrop",
   "m_0a5e0e61e1383c": {
     "one": "Everyone except {count} viewer",
@@ -9597,6 +9598,7 @@
     "other": "Seconds"
   },
   "m_18d4f38ded7c87": "Notifications",
+  "m_18d4f79fea045f": "Time from pressing Play to the first picture",
   "m_18d542e86eecf8": "Configure its account in Setup, then test the connection.",
   "m_18d650e4e87778": "Claimed by owner",
   "m_18d7cb789a27d6": "Critical",

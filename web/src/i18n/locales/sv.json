@@ -3981,6 +3981,7 @@
   "m_0a57b9ca4a5180": "Kör varje",
   "m_0a57da959424bb": "Tilläggslänk",
   "m_0a58e8bbfd0f5c": "En diskgräns på 0 ger obegränsat utrymme. Välj Ingen diskcache under Tillbaka till förval för att stänga av den.",
+  "m_0a5945f8244ed2": "Start",
   "m_0a5bcbdd19d2fe": "Bakgrund",
   "m_0a5e0e61e1383c": {
     "one": "Alla utom {count} tittare",
@@ -9587,6 +9588,7 @@
     "other": "Sekunder"
   },
   "m_18d4f38ded7c87": "Notiser",
+  "m_18d4f79fea045f": "Tiden från att du trycker på Spela upp tills den första bilden visas",
   "m_18d542e86eecf8": "Konfigurera kontot under Konfiguration och testa sedan anslutningen.",
   "m_18d650e4e87778": "Kopplad till ägaren",
   "m_18d7cb789a27d6": "Kritisk",

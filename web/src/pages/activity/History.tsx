@@ -7,12 +7,19 @@ import { LiveChannelArtwork } from "../../components/SessionArtwork";
 import { fixed, formatNumber, formatPercent } from "../../lib/format";
 import { LiveProvider } from "./LiveProvider";
 import { channelLabel } from "../../lib/health";
-import { DASH, failedReason, formatViewingTime } from "./experience-format";
-import { getLocale, t, tn } from "../../i18n";
+import {
+  DASH,
+  failedReason,
+  formatSeconds,
+  formatViewingTime,
+  startTone,
+} from "./experience-format";
+import { getLocale, t, tc, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
+import { ToneValue } from "./ExperienceDrawer";
 import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
 
 /** Period, viewer and year-in-review filters on History's and Stats' tab row. */
@@ -250,6 +257,25 @@ export function PlayHistory({
                     <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
                   ) : null}
                 </>
+              ),
+            },
+            {
+              key: "startMs",
+              header: (
+                <span title={t("Time from pressing Play to the first picture")}>
+                  {tc("playback start duration", "Start")}
+                </span>
+              ),
+              align: "right",
+              sortValue: (p) => p.startMs,
+              cell: (p) => (
+                <span className="whitespace-nowrap">
+                  <ToneValue
+                    value={formatSeconds(p.startMs)}
+                    tone={startTone(p.startMs)}
+                    dot={false}
+                  />
+                </span>
               ),
             },
             {

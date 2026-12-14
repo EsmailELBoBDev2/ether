@@ -4081,6 +4081,7 @@
   "m_0a57b9ca4a5180": "Executar a cada",
   "m_0a57da959424bb": "Link do addon",
   "m_0a58e8bbfd0f5c": "Um limite de disco de 0 permite usar espaço ilimitado. Para desativar, escolha Sem cache em disco em Voltar aos ajustes predefinidos.",
+  "m_0a5945f8244ed2": "Início",
   "m_0a5bcbdd19d2fe": "Plano de fundo",
   "m_0a5e0e61e1383c": {
     "many": "Todos exceto {count} espectadores",
@@ -9828,6 +9829,7 @@
     "other": "Segundos"
   },
   "m_18d4f38ded7c87": "Notificações",
+  "m_18d4f79fea045f": "Tempo entre apertar Reproduzir e aparecer a primeira imagem",
   "m_18d542e86eecf8": "Configure a conta em Configuração e depois teste a conexão.",
   "m_18d650e4e87778": "Reivindicado pelo proprietário",
   "m_18d7cb789a27d6": "Crítico",

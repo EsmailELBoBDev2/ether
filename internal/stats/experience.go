@@ -254,7 +254,12 @@ type ExperienceViewer struct {
 	Cause         ExperienceCause   `json:"cause"`
 }
 
-const experienceColumns = `id,user_id,username,title,channel_id,channel_name,channel_number,platform,device,decision,started,ended,bytes,watched_ms,duration_ms,completed,failovers,error,measured,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,played,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,source_indexer,attempt_ms`
+// Older rows, pre-session attempts, and clients that don't report timelines
+// have no start measurement. A measured zero is valid.
+const experienceMeasured = `(attempt_ms IS NULL AND measured=1 AND played=1)`
+const measuredStartMS = `CASE WHEN ` + experienceMeasured + ` AND pictured=1 AND start_failed=0 AND ttff_ms>=0 THEN ttff_ms END`
+
+const experienceColumns = `id,user_id,username,title,channel_id,channel_name,channel_number,platform,device,decision,started,ended,bytes,watched_ms,duration_ms,completed,failovers,error,` + experienceMeasured + `,pictured,` + measuredStartMS + `,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,source_indexer,attempt_ms`
 
 // realPlay includes delivered media and measured session starts.
 const realPlay = `(attempt_ms IS NULL AND (bytes>0 OR watched_ms>0 OR (measured=1 AND played=1)))`
@@ -271,16 +276,14 @@ func (s *Service) experienceRowsFilter(ctx context.Context, where, filter string
 	out := []ExperiencePlay{}
 	for rows.Next() {
 		var p ExperiencePlay
-		var measured, played, pictured, startFailed, events, uhd, hdr, remote int
-		var ttff, bufferMS, bytes int64
+		var pictured, startFailed, events, uhd, hdr, remote int
+		var bufferMS, bytes int64
 		if err := rows.Scan(&p.ID, &p.UserID, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Ended, &bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Switches, &p.Error,
-			&measured, &pictured, &ttff, &startFailed, &events, &bufferMS, &p.downSwitches, &played, &p.sourceKbps, &uhd, &hdr, &remote, &p.Origin, &p.Release, &p.ReasonKind, &p.ReasonDetail, &p.QualityFallback, &p.SourceIndexer, &p.AttemptMS); err != nil {
+			&p.Measured, &pictured, &p.StartMS, &startFailed, &events, &bufferMS, &p.downSwitches, &p.sourceKbps, &uhd, &hdr, &remote, &p.Origin, &p.Release, &p.ReasonKind, &p.ReasonDetail, &p.QualityFallback, &p.SourceIndexer, &p.AttemptMS); err != nil {
 			return nil, err
 		}
 		p.Error = clampTimelineText(p.Error)
-		// Measured: a play request reached a client that reports timelines;
-		// older rows and file/DLNA surfaces carry no start or buffering.
-		p.Measured, p.uhd, p.hdr, p.Remote = p.AttemptMS == nil && measured == 1 && played == 1, uhd == 1, hdr == 1, remote == 1
+		p.uhd, p.hdr, p.Remote = uhd == 1, hdr == 1, remote == 1
 		if bytes > 0 && p.WatchedMS >= abandonWindow.Milliseconds() {
 			// Delivered bitrate is the viewing's bytes over its watched
 			// time; short plays are left out because read-ahead dominates.
@@ -293,9 +296,6 @@ func (s *Service) experienceRowsFilter(ctx context.Context, where, filter string
 		}
 		if p.Measured {
 			p.BufferEvents, p.BufferMS = &events, &bufferMS
-			if p.pictured && ttff >= 0 {
-				p.StartMS = &ttff
-			}
 			p.Failed = p.Ended > 0 && !p.pictured
 		}
 		out = append(out, p)

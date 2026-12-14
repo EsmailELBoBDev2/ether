@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -133,6 +134,32 @@ func openAPIOperation(rt route.Route, path string) map[string]any {
 			"401": {"description": "Owner sign-in required"},
 			"403": {"description": "Access denied"},
 		},
+	}
+	switch rt.Pattern {
+	case "/api/config":
+		if rt.Method == http.MethodGet {
+			operation["summary"] = "Read saved settings with secrets masked"
+			parameters = append(parameters, map[string]any{
+				"in": "query", "name": "include",
+				"description": "Request extra information. Repeat the parameter to request both options.",
+				"schema": map[string]any{
+					"type":  "array",
+					"items": map[string]any{"type": "string", "enum": []string{"environment", "streamLimit"}},
+				},
+			})
+		} else {
+			operation["summary"] = "Save the configuration document"
+		}
+	case "/api/config/{section}":
+		parameters[0]["schema"] = map[string]any{"type": "string", "enum": slices.Sorted(maps.Keys(configSections))}
+		if rt.Method == http.MethodGet {
+			operation["summary"] = "Read one settings section"
+		} else {
+			operation["summary"] = "Update one settings section"
+			operation["description"] = "Omitted top-level settings keep their values. Arrays are replaced as a whole. Pass the saved mask to retain credentials with the same destination."
+		}
+	case "/api/openapi.json":
+		operation["summary"] = "Download the OpenAPI document"
 	}
 	if len(parameters) > 0 {
 		operation["parameters"] = parameters

@@ -405,10 +405,8 @@ func readPkg(pkg []byte) (json.RawMessage, map[string][]byte, error) {
 	if !ok {
 		return nil, nil, fmt.Errorf("plugins: package has no manifest.json")
 	}
-	if d, ok := files["digest"]; ok {
-		if strings.TrimSpace(string(d)) != pkgDigest(files) {
-			return nil, nil, fmt.Errorf("plugins: package digest does not match its contents")
-		}
+	if _, ok := files["digest"]; ok && !pkgdigest.Matches(files) {
+		return nil, nil, fmt.Errorf("plugins: package digest does not match its contents")
 	}
 	return man, files, nil
 }
@@ -928,22 +926,13 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	var writeStyle func(context.Context, *sql.Tx) error
 	var publishStyle func()
 	if man.RuntimeKind() == "data" {
-		if opts.fileUpdateDigest != "" {
-			if m.deps.StageStyleUpdate == nil {
-				return Record{}, fmt.Errorf("plugins: style import is unavailable")
-			}
-			var err error
-			writeStyle, publishStyle, err = m.deps.StageStyleUpdate(ctx, man.ID, p.files)
-			if err != nil {
-				return Record{}, err
-			}
-		} else {
-			if m.deps.ImportStylePack == nil {
-				return Record{}, fmt.Errorf("plugins: style import is unavailable")
-			}
-			if err := m.deps.ImportStylePack(ctx, man.ID, p.files); err != nil {
-				return Record{}, err
-			}
+		if m.deps.StageStyleUpdate == nil {
+			return Record{}, fmt.Errorf("plugins: style import is unavailable")
+		}
+		var err error
+		writeStyle, publishStyle, err = m.deps.StageStyleUpdate(ctx, man.ID, p.files)
+		if err != nil {
+			return Record{}, err
 		}
 	}
 	r := Record{

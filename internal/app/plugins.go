@@ -172,13 +172,6 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			return busyValue
 		},
 		OnAirContent: a.pluginContent,
-		ImportStylePack: func(ctx context.Context, id string, files map[string][]byte) error {
-			if a.onair == nil {
-				return fmt.Errorf("On Air is unavailable")
-			}
-			_, err := a.onair.ImportStyleFiles(ctx, id, files)
-			return err
-		},
 		StageStyleUpdate: func(ctx context.Context, id string, files map[string][]byte) (func(context.Context, *sql.Tx) error, func(), error) {
 			if a.onair == nil {
 				return nil, nil, fmt.Errorf("On Air is unavailable")

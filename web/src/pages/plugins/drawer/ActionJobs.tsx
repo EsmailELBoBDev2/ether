@@ -65,6 +65,7 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
       <div className="space-y-3">
         {jobs.map((job) => {
           const isRunning = job.state === "running";
+          const isQueued = job.state === "queued";
           const isGuard = job.code === "delete_guard";
           const isCanceled = job.state === "canceled" || job.state === "cancelled";
           const isDone = job.state === "done";
@@ -79,11 +80,13 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                   <span className="font-medium text-fg">
                     {job.label || (path ? t("Action") : job.path)}
                   </span>
-                  {isRunning ? (
+                  {isRunning || isQueued ? (
                     <Badge variant="secondary" className="gap-1">
                       <RefreshCw size={11} className="animate-spin" aria-hidden />
                       {t("Running")}
                     </Badge>
+                  ) : isQueued ? (
+                    <Badge variant="outline">{t("Queued")}</Badge>
                   ) : isGuard ? (
                     <Badge variant="outline" className="gap-1 border-warning/50 text-warning">
                       <AlertTriangle size={11} aria-hidden />

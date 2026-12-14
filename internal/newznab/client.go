@@ -198,7 +198,7 @@ type Client struct {
 	memGrabUsage    quotaUsage
 	memIdentity     map[identityDayKey]int64
 	identityMu      sync.Mutex
-	identityPending map[identityDayKey]int64
+	identityPending map[queuedIdentityKey]int64
 	usagePending    map[requestUsageKey]int64
 	usageJobs       []func()
 	identityDone    chan struct{}

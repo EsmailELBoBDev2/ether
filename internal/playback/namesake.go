@@ -84,10 +84,26 @@ func (m *Manager) recordConsensusRuntime(ctx context.Context, t *core.Title, d t
 	m.probedRuntimes[t.Key] = rounded
 	m.mu.Unlock()
 	if updater, ok := m.deps.Catalog.(RuntimeUpdater); ok {
-		if err := updater.UpdateRuntime(ctx, t.Key, rounded); err != nil {
-			m.log.Debug("update consensus runtime failed", "key", t.Key, "runtime", rounded, "err", err)
+		key := t.Key
+		write := func(ctx context.Context) error { return updater.UpdateRuntime(ctx, key, rounded) }
+		if m.playbackWrites != nil {
+			m.playbackWrites.Enqueue("runtime/"+key.String(), write)
+		} else if err := write(ctx); err != nil {
+			m.log.Debug("update consensus runtime failed", "key", key, "runtime", rounded, "err", err)
 		}
 	}
+}
+
+func (m *Manager) rejectRuntimeRelease(ctx context.Context, s *session, release core.Release) error {
+	key := s.title.Key
+	if m.playbackWrites == nil {
+		return m.RejectRelease(ctx, key, release)
+	}
+	m.rememberOpenFailure(s, release, core.ErrReleaseRejected)
+	m.playbackWrites.Enqueue("rejection/"+key.String()+"/"+release.ID, func(ctx context.Context) error {
+		return m.RejectRelease(ctx, key, release)
+	})
+	return nil
 }
 
 // namesakeRequest reports whether t is one of two namesake catalogue titles.
@@ -494,7 +510,7 @@ func (rt *runtimeTracker) commitPendingRejections(ctx context.Context, m *Manage
 		if consensus && durationsAgree(consensusDur, p.duration) {
 			continue
 		}
-		if err := m.RejectRelease(ctx, s.title.Key, p.release); err != nil {
+		if err := m.rejectRuntimeRelease(ctx, s, p.release); err != nil {
 			m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", p.release.ID, "err", err)
 		}
 		m.rememberOpenFailure(s, p.release, core.ErrReleaseRejected)

@@ -276,7 +276,7 @@ func (p *payloadStore) close() {
 		if park.timer != nil {
 			park.timer.Stop()
 		}
-		_ = p.release(context.Background(), park.owner)
+		p.releaseOrQueue(park.owner)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -647,6 +647,9 @@ func (p *payloadStore) releaseOwned(ctx context.Context, o payloadOwner, forSour
 	}
 	anchor.retiring = true
 	if p.asyncReservations {
+		if job := anchor.reservation; !job.finished() && !job.writing {
+			p.completeReservation(anchor)
+		}
 		if deferWrite || !anchor.reservation.finished() {
 			return errPayloadQueued
 		}

@@ -188,8 +188,9 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ob.o.Timeout)
 	err = ob.o.Apply(actx, key, v)
 	cancel()
-	unavailable := err != nil && IsUnavailable(err) && !closed
-	if unavailable {
+	contention := IsDatabaseWriteContention(err)
+	unavailable := (IsUnavailable(err) || contention) && !closed
+	if unavailable && !contention {
 		ob.avail.Fail(err)
 	} else if err == nil {
 		ob.avail.OK()
@@ -463,7 +464,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context) (result outboxFlush) {
 			return result
 		}
 		if err != nil && (IsUnavailable(err) || IsDatabaseWriteContention(err)) {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !IsDatabaseWriteContention(err) {
 				ob.avail.Fail(err)
 			}
 			ob.mu.Lock()

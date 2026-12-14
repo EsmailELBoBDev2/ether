@@ -552,7 +552,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 		m.recordConsensusRuntime(m.ctx, s.title, med)
 		for _, r := range disagree {
-			if err := m.RejectRelease(m.ctx, s.title.Key, r); err != nil {
+			if err := m.rejectRuntimeRelease(m.ctx, s, r); err != nil {
 				m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)
 			}
 			m.rememberOpenFailure(s, r, core.ErrReleaseRejected)
@@ -1042,7 +1042,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				}
 			}
 			if required != "" || !audioOK || len(audioRejected) != 0 {
-				m.persistReleaseProbe(ctx, res.Release, res.NZB, info)
+				m.saveReleaseProbe(ctx, res.Release, res.NZB, info, true)
 				if m.deps.OnVersionProbed != nil {
 					m.deps.OnVersionProbed(s.ident.key, res.Release)
 				}
@@ -2037,7 +2037,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		}
 		m.dropGeneration(g)
 		if !mi.Estimated && mi.Video() != nil && mi.Video().Stereo3D != "" {
-			m.persistReleaseProbe(ctx, res.Release, res.NZB, mi)
+			m.saveReleaseProbe(ctx, res.Release, res.NZB, mi, true)
 		}
 		return nil, core.ErrStereoRequiresVersion
 	}
@@ -2123,7 +2123,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			case runtimeAcceptLive:
 				m.recordConsensusRuntime(ctx, s.title, consensusDur)
 				for _, r := range disagree {
-					if err := m.RejectRelease(ctx, s.title.Key, r); err != nil {
+					if err := m.rejectRuntimeRelease(ctx, s, r); err != nil {
 						m.log.Debug("persist runtime rejection failed", "key", s.title.Key, "release", r.ID, "err", err)
 					}
 					m.rememberOpenFailure(s, r, core.ErrReleaseRejected)
@@ -2141,7 +2141,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				return nil, fmt.Errorf("probe %s: %w: runtime doesn't match this title", res.Release.Name, errRuntimeMismatchDeferred)
 			default:
 				m.dropGeneration(g)
-				if err := m.RejectRelease(ctx, s.title.Key, res.Release); err != nil {
+				if err := m.rejectRuntimeRelease(ctx, s, res.Release); err != nil {
 					return nil, fmt.Errorf("remember runtime rejection: %w", err)
 				}
 				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
@@ -2151,7 +2151,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			}
 		} else {
 			m.dropGeneration(g)
-			if err := m.RejectRelease(ctx, s.title.Key, res.Release); err != nil {
+			if err := m.rejectRuntimeRelease(ctx, s, res.Release); err != nil {
 				return nil, fmt.Errorf("remember runtime rejection: %w", err)
 			}
 			m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", "runtime doesn't match this title",
@@ -4099,7 +4099,7 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			indexed := g.infoSnapshot()
 			savedInfo := info
 			savedInfo.Keyframes, savedInfo.KeyframesSource = indexed.Keyframes, indexed.KeyframesSource
-			err := m.resume.putWithProbe(ctx, rec, nzb, savedInfo.Keyframes, savedInfo)
+			err := m.storePlayingResume(ctx, rec, nzb, savedInfo)
 			g.resumeWriteMu.Unlock()
 			if err != nil {
 				m.log.Warn("save resume record failed", "key", rec.key, "err", err)
@@ -4156,6 +4156,31 @@ func (m *Manager) saveResume(ctx context.Context, s *session, g *generation) {
 			nzb = next
 		}
 	}()
+}
+
+// Store the active resume after the WAL writer returns. The live copy is
+// already published. An older retry cannot replace a newer selection.
+func (m *Manager) storePlayingResume(ctx context.Context, rec resumeRecord, nzb []byte, info core.MediaInfo) error {
+	if m.playbackWrites == nil {
+		return m.resume.putWithProbe(ctx, rec, nzb, info.Keyframes, info)
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, time.Minute)
+	defer cancel()
+	for {
+		attempt, stop := context.WithTimeout(ctx, 5*time.Second)
+		err := m.resume.putWithProbe(attempt, rec, nzb, info.Keyframes, info)
+		stop()
+		if (!store.IsWriteContention(err) && !transientDatabaseOpen(err)) || errors.Is(err, errResumeCommitUnknown) || ctx.Err() != nil {
+			return err
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // forgetOtherResume drops a user's remembered release for key when another

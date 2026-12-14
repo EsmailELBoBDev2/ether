@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -70,10 +71,18 @@ type sharedCache struct {
 	node  string
 	token string
 	c     *Cache
-	// Serialize pin changes and renewals through the database commit.
+	// WAL pools update transient pins locally and serialize their database
+	// changes in the outbox. Cluster pools serialize them through commit.
 	pinMu   sync.Mutex
 	active  map[string]map[string]bool
 	touches map[sharedTouch]time.Time // pending recency updates, guarded by c.mu
+	writes  *store.Outbox[sharedWriteKey, func(context.Context) error]
+	writeID atomic.Uint64
+}
+
+type sharedWriteKey struct {
+	id, purpose string
+	sequence    uint64
 }
 
 type sharedTouch struct {
@@ -112,6 +121,18 @@ func OpenShared(dir string, budget int64, db *sql.DB, node string, logger *slog.
 	c.dataDir = filepath.Join(dir, "shared-data")
 	if err = os.MkdirAll(c.dataDir, 0755); err != nil {
 		return nil, err
+	}
+	wal, err := store.SQLiteWAL(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if wal {
+		s.writes = store.NewOutbox(store.OutboxOptions[sharedWriteKey, func(context.Context) error]{
+			Name: "shared cache playback", Logger: c.logger, Cap: 4096, MaxBackoff: 4 * time.Second,
+			Apply: func(ctx context.Context, _ sharedWriteKey, write func(context.Context) error) error {
+				return write(ctx)
+			},
+		})
 	}
 	c.initEvictWorker(false)
 	return c, nil
@@ -286,7 +307,13 @@ func (s *sharedCache) get(ctx context.Context, id string, seg int) ([]byte, bool
 	}
 	b, err := readSegment(s.path(file), size)
 	if err != nil {
-		s.reconcileDamage(ctx, id, seg, file, size, err)
+		if s.writes != nil && ctx.Err() == nil && (errors.Is(err, os.ErrNotExist) || errors.Is(err, errCorrupt)) {
+			s.writes.Enqueue(sharedWriteKey{id: file, purpose: "damage"}, func(ctx context.Context) error {
+				return s.removeDamaged(ctx, id, seg, file, size)
+			})
+		} else {
+			s.reconcileDamage(ctx, id, seg, file, size, err)
+		}
 	}
 	if err != nil || ctx.Err() != nil {
 		return s.miss()
@@ -392,6 +419,10 @@ func (s *sharedCache) reconcileDamage(ctx context.Context, id string, seg int, f
 	if ctx.Err() != nil || (!errors.Is(readErr, os.ErrNotExist) && !errors.Is(readErr, errCorrupt)) {
 		return
 	}
+	s.log(s.removeDamaged(ctx, id, seg, file, size))
+}
+
+func (s *sharedCache) removeDamaged(ctx context.Context, id string, seg int, file string, size int64) error {
 	var removed bool
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		// A missing file is only evidence of damage on the expected mount.
@@ -413,10 +444,10 @@ func (s *sharedCache) reconcileDamage(ctx context.Context, id string, seg int, f
 		removed = err == nil
 		return err
 	})
-	s.log(err)
 	if err == nil && removed {
 		s.log(s.unlink(file))
 	}
+	return err
 }
 
 func (s *sharedCache) put(id string, seg int, head, b []byte, lease string) error {
@@ -533,17 +564,50 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 	if id == "" || reason == "" {
 		return errors.New("empty release or pin reason")
 	}
-	owner := ""
-	expiry := "0"
 	if transient(reason) {
 		s.pinMu.Lock()
 		defer s.pinMu.Unlock()
-		owner = s.node
-		expiry = s.nowSQL() + "+180"
+		if s.writes != nil {
+			s.queuePin(id, reason, add)
+			s.setActivePin(id, reason, add)
+			return nil
+		}
 	}
 	ctx, cancel := s.context()
 	defer cancel()
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	err := s.writePin(ctx, id, reason, add)
+	if err == nil && transient(reason) {
+		s.setActivePin(id, reason, add)
+	}
+	return err
+}
+
+func (s *sharedCache) queuePin(id, reason string, add bool) {
+	s.writes.Enqueue(sharedWriteKey{id: id, purpose: reason}, func(ctx context.Context) error {
+		return s.writePin(ctx, id, reason, add)
+	})
+}
+
+func (s *sharedCache) setActivePin(id, reason string, add bool) {
+	if add {
+		if s.active[id] == nil {
+			s.active[id] = map[string]bool{}
+		}
+		s.active[id][reason] = true
+	} else {
+		delete(s.active[id], reason)
+		if len(s.active[id]) == 0 {
+			delete(s.active, id)
+		}
+	}
+}
+
+func (s *sharedCache) writePin(ctx context.Context, id, reason string, add bool) error {
+	owner, expiry := "", "0"
+	if transient(reason) {
+		owner, expiry = s.node, s.nowSQL()+"+180"
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
 		if add {
 			_, err := tx.ExecContext(ctx, sharedPinUpsert(expiry), id, reason, owner)
 			return err
@@ -551,20 +615,6 @@ func (s *sharedCache) pin(id, reason string, add bool) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM segcache_pins WHERE release_id=? AND reason=? AND owner=?`, id, reason, owner)
 		return err
 	})
-	if err == nil && owner != "" {
-		if add {
-			if s.active[id] == nil {
-				s.active[id] = map[string]bool{}
-			}
-			s.active[id][reason] = true
-		} else {
-			delete(s.active[id], reason)
-			if len(s.active[id]) == 0 {
-				delete(s.active, id)
-			}
-		}
-	}
-	return err
 }
 
 func sharedPinUpsert(expiry string) string {
@@ -663,9 +713,19 @@ func (s *sharedCache) recordProvenance(p core.CacheProvenance) {
 	if off {
 		return
 	}
+	if s.writes != nil {
+		s.writes.Enqueue(sharedWriteKey{id: p.ReleaseID, purpose: "provenance", sequence: s.writeID.Add(1)}, func(ctx context.Context) error {
+			return s.writeProvenance(ctx, p, now)
+		})
+		return
+	}
 	ctx, cancel := s.context()
 	defer cancel()
-	err := s.tx(ctx, func(tx *sql.Tx) error {
+	s.log(s.writeProvenance(ctx, p, now))
+}
+
+func (s *sharedCache) writeProvenance(ctx context.Context, p core.CacheProvenance, now time.Time) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
 		var raw string
 		var plays, played int64
 		err := tx.QueryRowContext(ctx, `SELECT COALESCE(provenance,''),plays,played FROM segcache_releases WHERE release_id=?`, p.ReleaseID).Scan(&raw, &plays, &played)
@@ -711,7 +771,6 @@ func (s *sharedCache) recordProvenance(p core.CacheProvenance) {
 		_, err = tx.ExecContext(ctx, `INSERT INTO segcache_releases(release_id,title,size,plays,played,file,provenance,touched) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(release_id) DO UPDATE SET touched=CASE WHEN segcache_releases.segments=0 THEN excluded.touched ELSE segcache_releases.touched END,title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE segcache_releases.title END,size=CASE WHEN excluded.size>0 THEN excluded.size ELSE segcache_releases.size END,plays=segcache_releases.plays+excluded.plays,played=CASE WHEN excluded.played>0 THEN excluded.played ELSE segcache_releases.played END,file=CASE WHEN excluded.file<>'' THEN excluded.file ELSE segcache_releases.file END,provenance=excluded.provenance`, p.ReleaseID, p.Title, p.Size, n, at, p.File, string(body), now.Unix())
 		return err
 	})
-	s.log(err)
 }
 func (s *sharedCache) releases() []ReleaseUsage {
 	ctx, cancel := s.context()
@@ -970,6 +1029,20 @@ func (s *sharedCache) evictTarget(id string, expire, watermarked bool, need int6
 			return nil
 		}
 		now := s.c.now()
+		if s.writes != nil {
+			// A local playback pin protects immediately, even while its row
+			// waits behind this eviction transaction.
+			local := make(map[string]bool, len(prot))
+			for id, active := range prot {
+				local[id] = active
+			}
+			s.pinMu.Lock()
+			for id := range s.active {
+				local[id] = true
+			}
+			s.pinMu.Unlock()
+			prot = local
+		}
 		query, args := s.evictionCandidates(id, prot, p, now, cutoff, expire, within(), blocked)
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -1185,6 +1258,14 @@ func (s *sharedCache) heartbeat() {
 func (s *sharedCache) renewPins(ctx context.Context) error {
 	s.pinMu.Lock()
 	defer s.pinMu.Unlock()
+	if s.writes != nil {
+		for id, reasons := range s.active {
+			for reason := range reasons {
+				s.queuePin(id, reason, true)
+			}
+		}
+		return nil
+	}
 	if len(s.active) == 0 {
 		return nil
 	}

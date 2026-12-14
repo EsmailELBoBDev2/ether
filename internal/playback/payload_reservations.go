@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/handles/capability"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -30,6 +31,7 @@ type payloadReservation struct {
 	lifetime string
 	guard    *os.File
 	done     chan struct{}
+	writing  bool // protected by gate
 }
 
 func (r *payloadReservation) finished() bool {
@@ -45,6 +47,9 @@ func (r *payloadReservation) finished() bool {
 // from another process using this folder. Only unpublished owners and the
 // actual unlink take these locks. Process death releases them automatically.
 func (p *payloadStore) lockPayloadFile(hash string, shared bool) (*os.File, error) {
+	if !validPayloadID(hash) {
+		return nil, core.ErrNotAvailable
+	}
 	f, err := os.OpenFile(filepath.Join(p.dir, ".owners", hash[:3]+".payload"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -78,19 +83,23 @@ func (p *payloadStore) enqueueReservation(anchor *payloadAnchor, lifetime string
 	if err != nil {
 		return err
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closing {
+		guard.Close()
+		return core.ErrNotAvailable
+	}
 	if p.anchorScopes == nil {
 		p.anchorScopes = make(map[payloadScope]int)
 	}
 	p.anchorScopes[scope]++
 	job := &payloadReservation{lifetime: lifetime, guard: guard, done: make(chan struct{})}
 	anchor.reservation = job
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.reservations == nil {
 		p.reservations = make(map[*payloadAnchor]*payloadReservation)
 	}
 	p.reservations[anchor] = job
-	if !p.reservationRunning && !p.closing {
+	if !p.reservationRunning {
 		p.reservationRunning = true
 		go p.runReservations()
 	}
@@ -113,16 +122,22 @@ func (p *payloadStore) runReservations() {
 		p.mu.Unlock()
 
 		_ = p.enter(context.Background())
-		retiring := anchor.retiring
+		if job.finished() {
+			p.leave()
+			continue
+		}
+		job.writing = true
 		p.leave()
-		if retiring || p.writeReservation(anchor, job) == nil {
-			// Either the row now protects the payload, or the last reference
-			// is gone. Retirement can clean up even an uncertain prior commit.
-			job.guard.Close()
-			close(job.done)
-			p.mu.Lock()
-			delete(p.reservations, anchor)
-			p.mu.Unlock()
+
+		err := p.writeReservation(anchor, job)
+		_ = p.enter(context.Background())
+		job.writing = false
+		finished := err == nil || anchor.retiring
+		if finished {
+			p.completeReservation(anchor)
+		}
+		p.leave()
+		if finished {
 			continue
 		}
 		timer := time.NewTimer(time.Second)
@@ -132,6 +147,18 @@ func (p *payloadStore) runReservations() {
 		case <-timer.C:
 		}
 	}
+}
+
+// completeReservation runs under gate, after the row commits or after the
+// last reference ends and all attempts have returned. Retirement can then
+// remove a row even if the last attempt reported an uncertain commit.
+func (p *payloadStore) completeReservation(anchor *payloadAnchor) {
+	job := anchor.reservation
+	job.guard.Close()
+	close(job.done)
+	p.mu.Lock()
+	delete(p.reservations, anchor)
+	p.mu.Unlock()
 }
 
 func (p *payloadStore) writeReservation(anchor *payloadAnchor, job *payloadReservation) error {

@@ -575,7 +575,7 @@ func (c *Cache) PutParts(releaseID string, segment int, head, data []byte) error
 // Pin protects every segment of a release while at least one pin applies.
 // For a local cache, success means the pin is active in memory. The manifest
 // is saved asynchronously, and Close reports the result of the final save.
-// For a shared cache, success means the database committed the pin.
+// Shared SQLite playback pins are active locally before their database write.
 func (c *Cache) Pin(releaseID string, reason string) error {
 	if c.passThrough {
 		return nil
@@ -965,6 +965,11 @@ func (c *Cache) Close() error {
 			c.startEvictWorker()
 			<-c.evictDone
 		})
+	}
+	if c.shared != nil && c.shared.writes != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return c.shared.writes.Close(ctx)
 	}
 	if c.shared == nil {
 		c.evictMu.Lock()
@@ -2088,6 +2093,14 @@ func (c *Cache) clearUnpinned(id string, discard []string, blocked bool) error {
 
 func (c *Cache) releasePinned(id string) (bool, error) {
 	if c.shared != nil {
+		if c.shared.writes != nil {
+			c.shared.pinMu.Lock()
+			active := len(c.shared.active[id]) != 0
+			c.shared.pinMu.Unlock()
+			if active {
+				return true, nil
+			}
+		}
 		ctx, cancel := c.shared.context()
 		defer cancel()
 		var pinned bool

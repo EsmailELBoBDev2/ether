@@ -107,6 +107,11 @@ type identityDayKey struct {
 	identityReqKey
 }
 
+type queuedIdentityKey struct {
+	id string
+	identityDayKey
+}
+
 type identityRequestTypeCtxKey struct{}
 
 func withIdentityRequestType(ctx context.Context, reqType string) context.Context {
@@ -256,10 +261,11 @@ func (c *Client) recordIdentityRequest(ctx context.Context, id config.Identity, 
 		c.budgetMu.Unlock()
 		return
 	}
+	pending := queuedIdentityKey{c.indexerID(), key}
 	if obs != nil {
 		// Explicit connection tests usually persist before returning.
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := writeIdentityUsage(ctx, c.db, c.indexerID(), key, 1)
+		err := writeIdentityUsage(ctx, c.db, pending.id, key, 1)
 		cancel()
 		if err == nil {
 			return
@@ -270,10 +276,10 @@ func (c *Client) recordIdentityRequest(ctx context.Context, id config.Identity, 
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
 	if c.identityPending == nil {
-		c.identityPending = map[identityDayKey]int64{}
+		c.identityPending = make(map[queuedIdentityKey]int64)
 	}
-	if c.identityPending[key] != 0 || len(c.identityPending) < usageQueueLimit {
-		c.identityPending[key]++
+	if c.identityPending[pending] != 0 || len(c.identityPending) < usageQueueLimit {
+		c.identityPending[pending]++
 		c.startUsageWriterLocked()
 	}
 }
@@ -345,6 +351,14 @@ func (c *Client) drainUsage() {
 			if debuggate.Enabled(context.Background(), c.log) {
 				c.log.Debug("newznab: retry usage write", "outcome", logredact.ErrorKind(err))
 			}
+			if err.Error() == "sql: database is closed" {
+				c.identityMu.Lock()
+				c.identityPending, c.usagePending, c.usageJobs = nil, nil, nil
+				close(c.identityDone)
+				c.identityDone = nil
+				c.identityMu.Unlock()
+				return
+			}
 			time.Sleep(time.Second)
 			continue
 		}
@@ -376,7 +390,7 @@ func ackUsage[K comparable](pending, batch map[K]int64) {
 	}
 }
 
-func (c *Client) flushUsage(ctx context.Context, identity map[identityDayKey]int64, usage map[requestUsageKey]int64) error {
+func (c *Client) flushUsage(ctx context.Context, identity map[queuedIdentityKey]int64, usage map[requestUsageKey]int64) error {
 	done, err := store.BackgroundWrite(ctx, c.db)
 	if err != nil {
 		return err
@@ -388,7 +402,7 @@ func (c *Client) flushUsage(ctx context.Context, identity map[identityDayKey]int
 	}
 	defer tx.Rollback()
 	for key, count := range identity {
-		if err := writeIdentityUsage(ctx, tx, c.indexerID(), key, count); err != nil {
+		if err := writeIdentityUsage(ctx, tx, key.id, key.identityDayKey, count); err != nil {
 			return err
 		}
 	}

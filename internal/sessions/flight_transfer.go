@@ -203,7 +203,7 @@ func (b *Broker) persistSessionBarrier(ctx context.Context, h capability.Header,
 	if err = b.evictIdleTransferTickets(ctx, tx, h.ViewerID, h.Surface); err != nil {
 		return nil, err
 	}
-	if err = capability.AdmitHeadersInTx(ctx, b.deps.DB, tx, []capability.Header{h}, capability.Limits{PerScope: transferViewerCap, PerShard: 4096}); err != nil {
+	if err = capability.AdmitHeadersInTx(ctx, b.deps.DB, tx, []capability.Header{h}, capability.Limits{PerScope: transferViewerCap, PerShard: sessionBarrierLimit}); err != nil {
 		return nil, tagCapacityDomain(err, "transfer")
 	}
 	claimed, err := capability.ClaimHeaderInTx(ctx, b.deps.DB, tx, h, capability.RetirementOwnerClaim, now.UnixMilli())
@@ -219,6 +219,9 @@ func (b *Broker) persistSessionBarrier(ctx context.Context, h capability.Header,
 		}
 	}
 	if err = tx.Commit(); err != nil {
+		if replay {
+			return &h, err
+		}
 		return &h, fmt.Errorf("%w: %w", errTransferCommitUnknown, err)
 	}
 	return &h, nil

@@ -395,6 +395,8 @@ type Manager struct {
 	versionProbeSem      chan struct{}
 	versionProbeWG       sync.WaitGroup
 
+	playbackWrites *store.Outbox[string, func(context.Context) error]
+
 	versionPrechecks versionPrecheckRuns // picked-version checks run ahead of Play (version_precheck.go)
 
 	srv     *http.Server
@@ -645,6 +647,12 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		ErrorLog:          slog.NewLogLogger(m.log.Handler(), slog.LevelDebug),
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
+	if m.resume != nil && m.resume.payload.asyncReservations {
+		m.playbackWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
+			Name: "playback metadata", Logger: m.log, Cap: 256, MaxBackoff: 4 * time.Second,
+			Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
+		})
+	}
 
 	m.wg.Add(4)
 	go func() {
@@ -730,6 +738,9 @@ func (m *Manager) Close() error {
 	m.waitResumeSaves()
 	if m.resume != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if m.playbackWrites != nil {
+			err = errors.Join(err, m.playbackWrites.Close(ctx))
+		}
 		if herr := m.resume.close(ctx); herr != nil {
 			m.log.Warn("playback: resume records lost at shutdown", "err", herr)
 			err = errors.Join(err, herr)

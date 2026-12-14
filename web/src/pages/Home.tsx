@@ -228,8 +228,9 @@ export default function Home() {
 
             {/* Size the grid from the scroll viewport minus the page padding.
                 The setup steps above can change when playback starts or stops. */}
-            <div className="grid items-start gap-4 @3xl:grid-cols-2 @5xl:h-[calc(100cqh-3rem)] @5xl:min-h-[38rem] @5xl:grid-cols-12 @5xl:grid-rows-2 @5xl:items-stretch">
+            <div className="grid items-start gap-4 @3xl:grid-cols-2 @3xl:items-stretch @5xl:h-[calc(100cqh-3rem)] @5xl:min-h-[38rem] @5xl:grid-cols-12 @5xl:grid-rows-[minmax(0,max-content)_minmax(18rem,1fr)]">
               <div className="flex min-h-0 min-w-0 flex-col gap-4 @3xl:col-span-2 @5xl:col-span-5 @5xl:row-span-2 @5xl:grid @5xl:grid-rows-subgrid">
+                {/* Health sizes the shared row. Now playing scrolls within it. */}
                 <NowPlayingPanel
                   loading={!live.data && !live.error}
                   error={live.data ? null : live.error}
@@ -284,7 +285,7 @@ function NowPlayingPanel({
     <DashboardPanel
       title={t("Now playing")}
       icon={<PlayCircle size={16} />}
-      className="max-h-[min(24rem,65dvh)] @5xl:max-h-none [&>header]:flex-wrap [&>header]:gap-y-1 [&>header]:py-2"
+      className="max-h-[min(24rem,65dvh)] @5xl:h-full @5xl:max-h-none @5xl:[contain:size] [&>header]:flex-wrap [&>header]:gap-y-1 [&>header]:py-2"
       bodyClassName="app-scroll overflow-y-auto"
       actions={
         <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
@@ -733,6 +734,7 @@ function RowsPanel({ state }: { state: ReturnType<typeof useAsync<RowInsight[]>>
     <DashboardPanel
       title={t("Best rows")}
       icon={<TrendingUp size={16} />}
+      className="@3xl:flex-1"
       bodyClassName="app-scroll @5xl:overflow-y-auto"
       actions={
         <Link to="/recommendations" className="text-xs font-medium text-primary hover:underline">
@@ -761,14 +763,16 @@ function RowsPanel({ state }: { state: ReturnType<typeof useAsync<RowInsight[]>>
                   { impressions: formatNumber(r.impressions7d, 0) },
                 )}
               >
-                <div className="mb-1 flex items-baseline justify-between gap-2 text-sm">
-                  <span className="min-w-0 truncate text-fg">
-                    <span className="mr-1.5 tabular-nums text-fg-subtle">{i + 1}</span>
+                <div className="mb-1 flex items-baseline gap-2 text-sm">
+                  <span className="shrink-0 tabular-nums text-fg-subtle">{i + 1}</span>
+                  <span className="min-w-0 flex-1 text-fg [overflow-wrap:anywhere]">
                     {r.title === "other" ? t("Other") : r.title}
                   </span>
-                  <span className="shrink-0 tabular-nums text-fg-muted">
-                    {rate !== null ? formatPercent(rate, 1) : t("Not enough data yet")}
-                  </span>
+                  {rate !== null ? (
+                    <span className="shrink-0 tabular-nums text-fg-muted">
+                      {formatPercent(rate, 1)}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="h-1.5 rounded-full bg-bg-subtle">
                   <div
@@ -776,9 +780,12 @@ function RowsPanel({ state }: { state: ReturnType<typeof useAsync<RowInsight[]>>
                     style={{ width: `${rate !== null ? (rate / maxRate) * 100 : 0}%` }}
                   />
                 </div>
-                <p className="mt-0.5 text-[11px] text-fg-subtle">
-                  {tn(r.plays7d, "{count} play", "{count} plays")} ·{" "}
-                  {tn(r.impressions7d, "{count} impression", "{count} impressions")}
+                <p className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-fg-subtle">
+                  <span>
+                    {tn(r.plays7d, "{count} play", "{count} plays")} ·{" "}
+                    {tn(r.impressions7d, "{count} impression", "{count} impressions")}
+                  </span>
+                  {rate === null ? <span>{t("Not enough data yet")}</span> : null}
                 </p>
               </li>
             );

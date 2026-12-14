@@ -42,6 +42,10 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	indexerBudget := core.IndexerBudgetDetail(err)
 	p.ReasonCode, p.Reason = "playback_failed", cmp.Or(p.Error, "playback stopped unexpectedly")
 	switch {
+	case errors.Is(err, core.ErrPreparing), errors.Is(err, core.ErrPrepareSlow), errors.Is(err, core.ErrJobsBusy):
+		p.ReasonCode, p.Reason = "preparing", "The source is still getting ready"
+	case errors.Is(err, core.ErrDownloadQueued):
+		p.ReasonCode, p.Reason = "download_queued", "The download is queued"
 	case !core.SourceRetryAt(err).IsZero():
 		p.ReasonCode, p.Reason = "source_cooldown", p.Error
 	case errors.As(err, &pin):
@@ -125,6 +129,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "source_damaged", "part of the release is damaged"
 	case errors.Is(err, core.ErrDebridAuth):
 		p.ReasonCode, p.Reason = "provider_sign_in_failed", "the download provider rejected the server's sign-in"
+	case errors.Is(err, context.Canceled) && (p.Error == "" || p.Error == core.AppStoppedWaiting):
+		p.ReasonCode, p.Reason = "canceled", core.AppStoppedWaiting
 	case errors.Is(err, context.DeadlineExceeded):
 		p.ReasonCode, p.Reason = "timeout", "the source took too long to respond"
 	case errors.Is(err, core.ErrNoSources), errors.Is(err, core.ErrNoTorrentSources):
@@ -191,4 +197,37 @@ func (b *Bus) PublishPlaybackAttemptFailure(ctx context.Context, stage string, u
 	_ = b.PublishTyped(EventPlaybackSessionFailed, p, WithCorrelation(Correlation{
 		ViewerID: user.ID, TitleID: p.TitleKey, DeviceID: caps.ClientID,
 	}))
+}
+
+// AttemptOutcome exposes the same reason already sent to event subscribers.
+func (p PlaybackSessionFailedPayload) AttemptOutcome() core.AttemptOutcome {
+	state := core.AttemptFailed
+	switch p.ReasonCode {
+	case "canceled":
+		state = core.AttemptCanceled
+	case "source_cooldown", "indexer_budget_exhausted", "source_budget_exhausted", "search_paused", "download_service_busy", "preparing", "download_queued":
+		state = core.AttemptDeferred
+	case "content_rating", "content_policy", "bedtime", "access_denied", "release_identity_rejected":
+		state = core.AttemptRejected
+	case "no_release", "no_matching_version":
+		state = core.AttemptEmpty
+	}
+	return core.AttemptOutcome{
+		State: state, Code: p.ReasonCode, Stage: p.Stage,
+		Detail: logredact.Source(cmp.Or(p.Reason, p.Error)), ReleaseDate: p.ReleaseDate,
+		Profile: p.QualityProfile, OtherCopies: p.OtherCopiesTried,
+	}
+}
+
+// ClassifyAttempt uses the playback failure vocabulary for resolver searches
+// and local diagnostics too. It does not affect admission or retry decisions.
+func ClassifyAttempt(stage string, err error, title *core.Title, detail string) core.AttemptOutcome {
+	if err == nil {
+		return core.AttemptOutcome{State: core.AttemptSucceeded, Stage: stage}
+	}
+	p := PlaybackSessionFailedPayload{Stage: stage, Error: logredact.Source(detail)}
+	p.SetPlaybackFailureReason(err, title)
+	outcome := p.AttemptOutcome()
+	outcome.RetryAt = core.SourceRetryAt(err)
+	return outcome
 }

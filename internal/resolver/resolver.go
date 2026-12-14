@@ -157,6 +157,7 @@ type Options struct {
 
 // CandidateTrace explains one candidate's fate in a resolution.
 type CandidateTrace struct {
+	Outcome       core.AttemptOutcome   `json:"outcome,omitzero"`
 	IndexerID     string                `json:"indexerId,omitempty"`
 	PackID        string                `json:"packId,omitempty"`
 	Preferences   *releasepolicy.Result `json:"preferences,omitempty"`
@@ -194,6 +195,7 @@ type CandidateTrace struct {
 
 // Trace is one recorded resolution attempt, for the admin UI.
 type Trace struct {
+	Outcome                   core.AttemptOutcome `json:"outcome,omitzero"`
 	preferredRelease          string
 	Played                    bool             `json:"played,omitempty"`
 	PlaybackDevice            string           `json:"playbackDevice,omitempty"`
@@ -1338,6 +1340,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			s.logger().Debug("resolver: below 4K", "title_key", trace.TitleKey)
 		}
 		s.logResolveEnd(ctx, &trace, resolved, resolveErr)
+		trace.Outcome = resolveAttemptOutcome("resolve", t, trace, resolveErr)
+		recordCandidateOutcomes(&trace)
 		retained := trace
 		if resolved == nil && !core.SourceRetryAt(resolveErr).IsZero() {
 			retained = compactTrace(trace)

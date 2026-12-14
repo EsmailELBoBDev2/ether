@@ -307,7 +307,8 @@ type PlaybackSourceDisplay struct {
 }
 
 type PlaySession struct {
-	Screen ScreenSize `json:"screen,omitzero"`
+	AttemptOutcome AttemptOutcome `json:"attemptOutcome,omitzero"`
+	Screen         ScreenSize     `json:"screen,omitzero"`
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
 

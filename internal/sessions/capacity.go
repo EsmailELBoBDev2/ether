@@ -111,10 +111,10 @@ func (b *Broker) recordPlanLimit(ctx context.Context, viewer *core.Viewer, title
 
 func (b *Broker) recordAdmissionAttempt(ctx context.Context, viewer *core.Viewer, title *core.Title, caps core.ClientCaps, started time.Time, err error) {
 	if recorder, ok := b.deps.Playback.(interface {
-		NoteRefusedAttempt(context.Context, *core.User, *core.Title, core.ClientCaps, time.Time, string)
+		NoteRefusedAttempt(context.Context, *core.User, *core.Title, core.ClientCaps, time.Time, error, string)
 	}); ok {
 		if reason := admissionRefusalReason(err); reason != "" {
-			recorder.NoteRefusedAttempt(ctx, viewer, title, caps, started, reason)
+			recorder.NoteRefusedAttempt(ctx, viewer, title, caps, started, err, reason)
 		}
 	}
 }

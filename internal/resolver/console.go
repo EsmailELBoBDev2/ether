@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
@@ -313,27 +314,47 @@ type ConsoleRelease struct {
 
 // ConsoleSearch is an interactive search answer.
 type ConsoleSearch struct {
-	TitleKey   core.RatingKey   `json:"titleKey,string"`
-	TitleName  string           `json:"titleName"`
-	Profile    string           `json:"profile"`
-	Cached     bool             `json:"cached"`
-	SearchedAt time.Time        `json:"searchedAt"`
-	Duration   time.Duration    `json:"duration"`
-	Winner     string           `json:"winner,omitempty"`  // release Resolve would try first
-	Routing    string           `json:"routing,omitempty"` // source-routing decision, if any
-	Pin        *Pin             `json:"pin,omitempty"`
-	PinNote    string           `json:"pinNote,omitempty"`
-	Releases   []ConsoleRelease `json:"releases"`
+	Outcome    core.AttemptOutcome `json:"outcome,omitzero"`
+	TitleKey   core.RatingKey      `json:"titleKey,string"`
+	TitleName  string              `json:"titleName"`
+	Profile    string              `json:"profile"`
+	Cached     bool                `json:"cached"`
+	SearchedAt time.Time           `json:"searchedAt"`
+	Duration   time.Duration       `json:"duration"`
+	Winner     string              `json:"winner,omitempty"`  // release Resolve would try first
+	Routing    string              `json:"routing,omitempty"` // source-routing decision, if any
+	Pin        *Pin                `json:"pin,omitempty"`
+	PinNote    string              `json:"pinNote,omitempty"`
+	Releases   []ConsoleRelease    `json:"releases"`
 }
 
 // SearchReleases runs the indexer search for a title (reusing candidates
 // unless opts.Fresh or the previous search missed) and returns every result with the score,
 // custom formats and rejection reason Resolve would give it, plus its
 // blocklist, pin and last known health. It never health-checks.
-func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts SearchOptions) (*ConsoleSearch, error) {
+func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts SearchOptions) (answer *ConsoleSearch, searchErr error) {
 	if t == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}
+	start := time.Now()
+	ctx, queries := core.WithSearchLog(ctx)
+	trace := Trace{At: s.now(), TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: opts.Profile}
+	defer func() {
+		trace.TotalDuration = time.Since(start)
+		trace.Queries, trace.QueriesDropped = queries.Queries()
+		if answer != nil {
+			trace.Winner = answer.Winner
+		}
+		if searchErr != nil {
+			trace.Err = logredact.Source(searchErr.Error())
+		}
+		trace.Outcome = resolveAttemptOutcome("search", t, trace, searchErr)
+		recordCandidateOutcomes(&trace)
+		if answer != nil {
+			answer.Outcome = trace.Outcome
+		}
+		s.queueHistory(trace, nil)
+	}()
 	if s.indexer == nil && s.vault == nil {
 		return nil, fmt.Errorf("resolver: no indexer configured")
 	}
@@ -345,7 +366,7 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	req := core.ResolveRequest{Title: t, Client: caps}
 	library, _, _, _ := s.libraryCandidates(ctx, req, sreq, profile, "", nil, true)
 	library = append(library, s.localFilesFor(ctx, sreq)...)
-	start := time.Now()
+	trace.Profile = profile.Name
 	var results []core.Release
 	var cached bool
 	if s.indexer != nil {
@@ -375,7 +396,6 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 		pinID = pin.Release.ID
 		results = withRelease(results, pin.Release)
 	}
-	var trace Trace
 	cands, _, err := s.rankCandidates(ctx, req, sreq, profile, results, &trace, pinID)
 	if err != nil {
 		return nil, err

@@ -102,7 +102,7 @@ function tmdbFromRatingKey(key: string): { tmdbId: number; mediaType: string } |
 }
 
 function TitleCardWidget({ props }: { props: Record<string, unknown> }) {
-  const inline = useMemo(() => toTitleCard(props.item), [props.item]);
+  const inline = toTitleCard(props.item);
   const key =
     props.ratingKey != null
       ? str(props.ratingKey)

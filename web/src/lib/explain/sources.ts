@@ -7,7 +7,7 @@ export const entries: Record<string, Explain> = {
     summary:
       "Only plays torrents your debrid service already holds, so nothing is downloaded and playback never waits.",
     tier: "essential",
-    aliases: ["debrid", "instant", "real-debrid", "alldebrid", "torbox", "no waiting"],
+    aliases: ["debrid", "instant", "real-debrid", "alldebrid", "torbox", "torrin", "no waiting"],
     config: "debrid.cachedOnly",
     what: "Ether plays a torrent only when your debrid service can serve it right now. A torrent that is not cached is left on the account to download and that release is skipped for now. Turned off, pressing Play on a title with no cached release sends its best release to your first debrid service that takes it, and the player says it is downloading.",
     impact:

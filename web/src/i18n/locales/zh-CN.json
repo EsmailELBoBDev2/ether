@@ -6035,6 +6035,7 @@
     "other": "另有 {count} 个被拒绝的版本未保存。"
   },
   "m_0fda9ca6f2c707": "更换指南频道",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent 种子 已缓存",
   "m_0fdbb0cb740e1a": "每周重建一次",
   "m_0fdc020b18f9d4": "录制规则已保存",
   "m_0fdc13bce7974e": "查看已封锁的副本",
@@ -7338,6 +7339,7 @@
   "m_132357d36a8f22": {
     "other": "找到 {count} 部剧集"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent 种子 已缓存",
   "m_132540b41302fb": "新剧",
   "m_132584243e643f": "发布编号自动确定，与显示顺序无关。",
   "m_13260774b3499b": "宽度",
@@ -9294,6 +9296,7 @@
     "other": "{count} 张截图"
   },
   "m_1845fd33959673": "下次更新将添加 {added} 部，移除 {removed} 部",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent 种子 已缓存",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "编辑精选",
   "m_1848e73fb61f63": "索引器类型",
@@ -9794,6 +9797,7 @@
   "m_197eb00efa3846": "精选剧集",
   "m_197f395ae133e3": "最新节目表已加入指南。",
   "m_197f5f56b6f092": "{count} 条规则 · 匹配 {op}",
+  "m_197f9f965cc0d7": "串流Torrin已有的种子。",
   "m_197fa1b5e8b47d": "还没有证据。",
   "m_197fef09772e0d": "链接",
   "m_1982dc436baac0": "站点设置",
@@ -12010,7 +12014,6 @@
   "m_1f69767390b86a": "年份",
   "m_1f6b7fd2e10bc2": "在主屏幕上放置内容行",
   "m_1f6c206c676272": "无主机",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent 种子 已缓存",
   "m_1f6d25e17a481d": "接受高置信度匹配",
   "m_1f6e5b60400f43": "新增 {created} · 更新 {updated} · 移除 {removed}",
   "m_1f6e9a6fca8bf1": "安装链接",

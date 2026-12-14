@@ -6035,6 +6035,7 @@
     "other": "저장되지 않은 거부된 릴리스가 {count}개 더 있어요."
   },
   "m_0fda9ca6f2c707": "가이드 채널 변경",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cached 디브리드 토렌트 캐시됨",
   "m_0fdbb0cb740e1a": "주 1회 다시 생성",
   "m_0fdc020b18f9d4": "녹화 규칙을 저장했습니다",
   "m_0fdc13bce7974e": "차단된 사본 보기",
@@ -7338,6 +7339,7 @@
   "m_132357d36a8f22": {
     "other": "시리즈 {count}개 찾음"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached 디브리드 토렌트 캐시됨",
   "m_132540b41302fb": "새 시리즈",
   "m_132584243e643f": "릴리스 번호는 자동으로 매겨지며 표시 순서와 별개입니다.",
   "m_13260774b3499b": "너비",
@@ -9294,6 +9296,7 @@
     "other": "스크린샷 {count}개"
   },
   "m_1845fd33959673": "다음 업데이트에서 {added}개 추가, {removed}개 제거",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cached 디브리드 토렌트 캐시됨",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "편집부 추천",
   "m_1848e73fb61f63": "인덱서 유형",
@@ -9794,6 +9797,7 @@
   "m_197eb00efa3846": "추천 시리즈",
   "m_197f395ae133e3": "새 편성 정보가 가이드에 반영되었어요.",
   "m_197f5f56b6f092": "규칙 {count}개 · {op} 일치",
+  "m_197f9f965cc0d7": "Torrin에 이미 있는 토렌트를 스트리밍해요.",
   "m_197fa1b5e8b47d": "아직 증거가 없습니다.",
   "m_197fef09772e0d": "링크",
   "m_1982dc436baac0": "사이트 설정",
@@ -12010,7 +12014,6 @@
   "m_1f69767390b86a": "연도",
   "m_1f6b7fd2e10bc2": "홈 화면에 줄 배치",
   "m_1f6c206c676272": "호스트 없음",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached 디브리드 토렌트 캐시됨",
   "m_1f6d25e17a481d": "높은 신뢰도 수락",
   "m_1f6e5b60400f43": "{created}개 추가 · {updated}개 업데이트 · {removed}개 제거",
   "m_1f6e9a6fca8bf1": "설치 링크",

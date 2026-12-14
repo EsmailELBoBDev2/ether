@@ -6325,6 +6325,7 @@
     "other": "{count} autres releases rejetées non conservées."
   },
   "m_0fda9ca6f2c707": "Changer de chaîne du guide",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent en cache",
   "m_0fdbb0cb740e1a": "Reconstruit une fois par semaine",
   "m_0fdc020b18f9d4": "Règle d’enregistrement enregistrée",
   "m_0fdc13bce7974e": "Voir les copies bloquées",
@@ -7701,6 +7702,7 @@
     "one": "{count} série trouvée",
     "other": "{count} séries trouvées"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent en cache",
   "m_132540b41302fb": "Nouvelles séries",
   "m_132584243e643f": "La numérotation des versions est automatique et indépendante de l’ordre d’affichage.",
   "m_13260774b3499b": "Largeur",
@@ -9751,6 +9753,7 @@
     "other": "{count} captures d’écran"
   },
   "m_1845fd33959673": "La prochaine mise à jour ajoute {added} et retire {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent en cache",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Sélection éditoriale",
   "m_1848e73fb61f63": "Type d’indexeur",
@@ -10277,6 +10280,7 @@
   "m_197eb00efa3846": "Séries à la une",
   "m_197f395ae133e3": "Les nouveaux programmes sont dans le guide.",
   "m_197f5f56b6f092": "{count} règles · correspondance {op}",
+  "m_197f9f965cc0d7": "Diffuse les torrents que Torrin possède déjà.",
   "m_197fa1b5e8b47d": "Pas encore de preuve.",
   "m_197fef09772e0d": "Lien",
   "m_1982dc436baac0": "Paramètres du site",
@@ -12579,7 +12583,6 @@
   "m_1f69767390b86a": "Année",
   "m_1f6b7fd2e10bc2": "Placer les rangées sur les écrans d’accueil",
   "m_1f6c206c676272": "Aucun hôte",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent en cache",
   "m_1f6d25e17a481d": "Accepter les correspondances fiables",
   "m_1f6e5b60400f43": "{created} ajoutées · {updated} mises à jour · {removed} retirées",
   "m_1f6e9a6fca8bf1": "Lien d’installation",

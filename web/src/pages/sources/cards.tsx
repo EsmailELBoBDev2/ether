@@ -13,8 +13,7 @@ export { PluginSourceCards } from "./PluginSources";
 
 /**
  * Fallback letters when no vendored mark exists.
- * Real logos are local Simple Icons copies (see assets/brands/PROVENANCE.md).
- * Never hotlink, and never draw a logo that Simple Icons does not publish.
+ * Marks are stored locally (see assets/brands/PROVENANCE.md).
  */
 export function sourceMonogram(name: string): string {
   const letters = name

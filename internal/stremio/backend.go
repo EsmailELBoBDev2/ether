@@ -1183,7 +1183,7 @@ func trackers(sources []string) []string {
 // hintRe matches a debrid service tag with its availability marker:
 // "[RD+]" and "[RD download]", "[TB⚡]" and "[TB⬇️]", "RD ⏳". Torrentio and
 // Comet tag Debrid-Link as DL and Offcloud as OC.
-var hintRe = regexp.MustCompile(`(?i)\b(RD|TB|AD|PM|DL|OC)\s*(\+|⚡|download|⬇|⏳)`)
+var hintRe = regexp.MustCompile(`(?i)\b(RD|TB|AD|PM|DL|OC|TR|TI|TRN|Torrin)\s*(\+|⚡|download|⬇|⏳)`)
 
 var hintKinds = map[string]string{
 	"RD": config.DebridRealDebrid,
@@ -1192,6 +1192,7 @@ var hintKinds = map[string]string{
 	"PM": config.DebridPremiumize,
 	"DL": config.DebridDebridLink,
 	"OC": config.DebridOffcloud,
+	"TR": config.DebridTorrin, "TI": config.DebridTorrin, "TRN": config.DebridTorrin, "TORRIN": config.DebridTorrin,
 }
 
 var uncachedLabel = regexp.MustCompile(`(?i)(⏳|⬇|❌\s*not ready|\b(?:uncached|not cached)\b|\b(?:TR|TRN|Torrin|ND|NzbDAV|TorBox|AllDebrid|RealDebrid|Premiumize)\s+download\b)`)

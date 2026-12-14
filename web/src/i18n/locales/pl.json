@@ -6473,6 +6473,7 @@
     "other": "Kolejnego {count} odrzuconego wydania nie zostało zapisanych."
   },
   "m_0fda9ca6f2c707": "Zmień kanał przewodnika",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cached w pamięci podręcznej",
   "m_0fdbb0cb740e1a": "Odbudowywane raz w tygodniu",
   "m_0fdc020b18f9d4": "Zapisano regułę nagrywania",
   "m_0fdc13bce7974e": "Zobacz zablokowane kopie",
@@ -7886,6 +7887,7 @@
     "one": "Znaleziono {count} serial",
     "other": "Znaleziono {count} serialu"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached w pamięci podręcznej",
   "m_132540b41302fb": "Nowe seriale",
   "m_132584243e643f": "Numeracja wydań jest automatyczna i niezależna od kolejności wyświetlania.",
   "m_13260774b3499b": "Szerokość",
@@ -9983,6 +9985,7 @@
     "other": "{count} zrzutu ekranu"
   },
   "m_1845fd33959673": "Przy następnej aktualizacji dodamy {added} i usuniemy {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cached w pamięci podręcznej",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Wybór redakcji",
   "m_1848e73fb61f63": "Typ indeksatora",
@@ -10530,6 +10533,7 @@
   "m_197eb00efa3846": "Polecane seriale",
   "m_197f395ae133e3": "Nowe wpisy programu są w przewodniku.",
   "m_197f5f56b6f092": "Reguły: {count} · dopasowanie: {op}",
+  "m_197f9f965cc0d7": "Strumieniuje torrenty, które Torrin już ma.",
   "m_197fa1b5e8b47d": "Brak dowodów.",
   "m_197fef09772e0d": "Link",
   "m_1982dc436baac0": "Ustawienia serwisu",
@@ -12875,7 +12879,6 @@
   "m_1f69767390b86a": "Rok",
   "m_1f6b7fd2e10bc2": "Umieść wiersze na ekranach głównych",
   "m_1f6c206c676272": "Brak hosta",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached w pamięci podręcznej",
   "m_1f6d25e17a481d": "Akceptuj wysoką pewność",
   "m_1f6e5b60400f43": "{created} dodano · {updated} zaktualizowano · {removed} usunięto",
   "m_1f6e9a6fca8bf1": "Link instalacyjny",

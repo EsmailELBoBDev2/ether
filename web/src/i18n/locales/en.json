@@ -6186,6 +6186,7 @@
     "other": "{count} more rejected releases not stored."
   },
   "m_0fda9ca6f2c707": "Change guide channel",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cached",
   "m_0fdbb0cb740e1a": "Rebuilt once a week",
   "m_0fdc020b18f9d4": "Recording rule saved",
   "m_0fdc13bce7974e": "View blocked copies",
@@ -7525,6 +7526,7 @@
     "one": "{count} series found",
     "other": "{count} series found"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached",
   "m_132540b41302fb": "New Series",
   "m_132584243e643f": "Release numbering is automatic and separate from display order.",
   "m_13260774b3499b": "Width",
@@ -9531,6 +9533,7 @@
     "other": "{count} screenshots"
   },
   "m_1845fd33959673": "Next rebuild adds {added}, removes {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Editorial",
   "m_1848e73fb61f63": "Indexer type",
@@ -10047,6 +10050,7 @@
   "m_197eb00efa3846": "Featured series",
   "m_197f395ae133e3": "Fresh listings are in the guide.",
   "m_197f5f56b6f092": "{count} rules · match {op}",
+  "m_197f9f965cc0d7": "Stream torrents Torrin already has.",
   "m_197fa1b5e8b47d": "No evidence yet.",
   "m_197fef09772e0d": "Link",
   "m_1982dc436baac0": "Site settings",
@@ -12312,7 +12316,6 @@
   "m_1f69767390b86a": "Year",
   "m_1f6b7fd2e10bc2": "Place rows on Home Screens",
   "m_1f6c206c676272": "No host",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached",
   "m_1f6d25e17a481d": "Accept high confidence",
   "m_1f6e5b60400f43": "{created} added · {updated} updated · {removed} removed",
   "m_1f6e9a6fca8bf1": "Install link",

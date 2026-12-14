@@ -2168,6 +2168,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
           allowed: true,
         },
         {
+          kind: "torrin",
+          defaultBaseUrl: "https://api.torrin.app",
+          label: "Torrin",
+          tokenUrl: "https://torrin.app/app/settings",
+          blurb: "Stream torrents Torrin already has.",
+          capabilities: { bulkCacheCheck: true, torrentList: true },
+          allowed: true,
+        },
+        {
           kind: "alldebrid",
           defaultBaseUrl: "https://api.alldebrid.com",
           label: "AllDebrid",

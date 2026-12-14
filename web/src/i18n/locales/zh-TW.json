@@ -6035,6 +6035,7 @@
     "other": "另有 {count} 個被拒絕的發行版本未儲存。"
   },
   "m_0fda9ca6f2c707": "變更節目表頻道",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud 種子 已快取",
   "m_0fdbb0cb740e1a": "每週重新建立一次",
   "m_0fdc020b18f9d4": "已儲存錄影規則",
   "m_0fdc13bce7974e": "查看已封鎖的副本",
@@ -7338,6 +7339,7 @@
   "m_132357d36a8f22": {
     "other": "找到 {count} 部影集"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge 種子 已快取",
   "m_132540b41302fb": "新影集",
   "m_132584243e643f": "發布編號自動決定，與顯示順序無關。",
   "m_13260774b3499b": "寬度",
@@ -9294,6 +9296,7 @@
     "other": "{count} 張螢幕擷取畫面"
   },
   "m_1845fd33959673": "下次更新將新增 {added} 部，移除 {removed} 部",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud 種子 已快取",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "編輯精選",
   "m_1848e73fb61f63": "索引器類型",
@@ -9794,6 +9797,7 @@
   "m_197eb00efa3846": "精選影集",
   "m_197f395ae133e3": "最新的節目資料已加入節目表。",
   "m_197f5f56b6f092": "{count} 條規則 · 符合 {op}",
+  "m_197f9f965cc0d7": "串流Torrin已有的種子。",
   "m_197fa1b5e8b47d": "還沒有證據。",
   "m_197fef09772e0d": "連結",
   "m_1982dc436baac0": "網站設定",
@@ -12010,7 +12014,6 @@
   "m_1f69767390b86a": "年份",
   "m_1f6b7fd2e10bc2": "在主畫面上放置內容列",
   "m_1f6c206c676272": "無主機",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge 種子 已快取",
   "m_1f6d25e17a481d": "接受高信賴度配對",
   "m_1f6e5b60400f43": "新增 {created} · 更新 {updated} · 移除 {removed}",
   "m_1f6e9a6fca8bf1": "安裝連結",

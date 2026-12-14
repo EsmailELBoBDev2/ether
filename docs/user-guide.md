@@ -251,6 +251,10 @@ provider API key.
 2. Under **Sources › Debrid**, add your debrid account with its API key and use
    **Test** to check it. Lower priority numbers are tried first.
 
+For **Torrin**, copy the key from [Torrin settings](https://torrin.app/app/settings).
+It starts with `tr_`. Choose **Torrin** in the add drawer and paste it into
+**API key**.
+
 The list of services comes from the server, so it always matches the build
 you run. **Debridge** (a debrid aggregator that serves your own underlying
 debrid accounts from one endpoint) also asks for a **Service address**: the

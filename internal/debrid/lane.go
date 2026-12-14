@@ -74,7 +74,7 @@ func kindClass(kind string) lane.Class {
 	switch kind {
 	case config.DebridRealDebrid, config.DebridAllDebrid, config.DebridDebridLink:
 		return lane.AddOnly
-	case config.DebridTorBox, config.DebridOffcloud:
+	case config.DebridTorBox, config.DebridTorrin, config.DebridOffcloud:
 		return lane.CacheChecked
 	case config.DebridPremiumize:
 		return lane.NoItem
@@ -93,7 +93,7 @@ func (e *entry) laneClass() lane.Class { return kindClass(e.config().Kind) }
 // gates. Each provider has its own add path.
 func addClass(path string) lane.Class {
 	switch path {
-	case "/torrents/createtorrent", "/cloud":
+	case "/torrents/createtorrent", torrinJobsPath, torrinUploadPath, "/cloud":
 		return lane.CacheChecked
 	case "/transfer/create":
 		return lane.NoItem

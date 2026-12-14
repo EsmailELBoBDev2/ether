@@ -6473,6 +6473,7 @@
     "other": "Ще {count} відхиленого релізу не збережено."
   },
   "m_0fda9ca6f2c707": "Змінити канал телепрограми",
+  "m_0fdb3b769e9767": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud торент кешований",
   "m_0fdbb0cb740e1a": "Перебудовується раз на тиждень",
   "m_0fdc020b18f9d4": "Правило запису збережено",
   "m_0fdc13bce7974e": "Переглянути заблоковані копії",
@@ -7886,6 +7887,7 @@
     "one": "Знайдено {count} серіал",
     "other": "Знайдено {count} серіалу"
   },
+  "m_13248c350da0cb": "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge торент кешований",
   "m_132540b41302fb": "Нові серіали",
   "m_132584243e643f": "Нумерація релізів визначається автоматично та не залежить від порядку відображення.",
   "m_13260774b3499b": "Ширина",
@@ -9983,6 +9985,7 @@
     "other": "{count} знімка екрана"
   },
   "m_1845fd33959673": "Під час наступного оновлення буде додано {added} і вилучено {removed}",
+  "m_18472cba97347e": "real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud торент кешований",
   "m_1847302132d27f": "Denis Villeneuve",
   "m_1848c1275dc6d4": "Вибір редакції",
   "m_1848e73fb61f63": "Тип індексатора",
@@ -10530,6 +10533,7 @@
   "m_197eb00efa3846": "Добірка серіалів",
   "m_197f395ae133e3": "Свіжа програма передач уже в телепрограмі.",
   "m_197f5f56b6f092": "Правил: {count} · збіг {op}",
+  "m_197f9f965cc0d7": "Відтворює торенти, які вже є в Torrin.",
   "m_197fa1b5e8b47d": "Свідчень ще немає.",
   "m_197fef09772e0d": "Посилання",
   "m_1982dc436baac0": "Налаштування сайту",
@@ -12875,7 +12879,6 @@
   "m_1f69767390b86a": "Рік",
   "m_1f6b7fd2e10bc2": "Розмістити рядки на головних екранах",
   "m_1f6c206c676272": "Хоста немає",
-  "m_1f6cc6b956cb7f": "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge торент кешований",
   "m_1f6d25e17a481d": "Прийняти з високою впевненістю",
   "m_1f6e5b60400f43": "{created} додано · {updated} оновлено · {removed} видалено",
   "m_1f6e9a6fca8bf1": "Посилання для встановлення",

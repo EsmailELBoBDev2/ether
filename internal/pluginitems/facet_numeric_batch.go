@@ -114,27 +114,30 @@ ON CONFLICT(library_id,level,kind,field,frequency,start_key) DO UPDATE
 `
 }
 
-func flushNumericFacetBatch(ctx context.Context, tx *sql.Tx, isPG bool) error {
-	members := []string{
+func flushNumericFacetBatch(ctx context.Context, tx *sql.Tx, isPG bool, libraryID core.LibraryID) error {
+	if isPG {
+		// Apply any unbatched changes already made in this transaction before
+		// taking the count snapshot for the explicitly staged items.
+		if _, err := tx.ExecContext(ctx, "SELECT ether_flush_plugin_numeric_facets()"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "SELECT "+numericFacetLockSQL("CAST(? AS BIGINT)"), libraryID); err != nil {
+			return err
+		}
+	}
+	statements := []string{
+		numericFacetBatchDelta(-1),
 		"DELETE FROM plugin_facet_number_member WHERE item_ref IN (" + numericFacetBatchRefs + ")",
 		numericFacetMemberInsert + numericItemSource(isPG, "item_ref IN ("+numericFacetBatchRefs+")"),
 		numericFacetMemberInsert + numericFieldSource(isPG, "f.item_ref IN ("+numericFacetBatchRefs+")"),
-	}
-	var statements []string
-	if isPG {
-		// Transition triggers capture these member changes along with any
-		// unbatched changes made earlier in the same transaction.
-		statements = append(members, "SELECT ether_flush_plugin_numeric_facets()")
-	} else {
-		statements = append([]string{numericFacetBatchDelta(-1)}, members...)
-		statements = append(statements, numericFacetBatchDelta(1),
-			"DELETE FROM "+numericFacetDeltaTable+" WHERE delta=0",
-			`UPDATE plugin_facet_number_batch_delta AS d SET old_count=COALESCE((
+		numericFacetBatchDelta(1),
+		"DELETE FROM " + numericFacetDeltaTable + " WHERE delta=0",
+		`UPDATE plugin_facet_number_batch_delta AS d SET old_count=COALESCE((
 			SELECT c.cnt FROM plugin_facet_number_count c
 			WHERE (c.library_id,c.level,c.kind,c.field,c.bucket)=(d.library_id,d.level,d.kind,d.field,d.bucket)
-		),0)`)
-		statements = append(statements, numericFacetApplyBatchDeltas(false)...)
+		),0)`,
 	}
+	statements = append(statements, numericFacetApplyBatchDeltas(isPG)...)
 	statements = append(statements, "DELETE FROM "+numericFacetBatchTable)
 	for _, stmt := range statements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {

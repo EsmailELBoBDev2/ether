@@ -94,7 +94,7 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
  ('a','airdate',1704067200),('a','airdate',1704153600),('b','airdate',1704067200),('a','plays',2),('b','plays',2)`)
 	exec("UPDATE plugin_item_fields SET v_int=2 WHERE item_ref='old' AND field='plays'")
 	isPG := store.DialectOf(db) == store.Postgres
-	if err := flushNumericFacetBatch(ctx, tx, isPG); err != nil {
+	if err := flushNumericFacetBatch(ctx, tx, isPG, 99); err != nil {
 		t.Fatal(err)
 	}
 	var reader queryer = tx

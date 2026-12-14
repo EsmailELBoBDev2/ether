@@ -82,13 +82,17 @@ CREATE CONSTRAINT TRIGGER plugin_facet_number_flush_pending AFTER INSERT ON plug
 
 func numericFacetPostgresMemberTriggers() string {
 	const member = "plugin_facet_number_member"
+	// Explicit catalogue batches capture their own net deltas. Keep those
+	// members out of the queue, including writes from a pre-migration worker.
 	trigger := func(op, suffix, rows string, delta int) string {
 		name := member + "_" + suffix
 		return dropNumericTrigger(true, name, member) + fmt.Sprintf(`
 CREATE OR REPLACE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 	INSERT INTO plugin_facet_number_pending(xact,library_id,level,kind,field,bucket,delta,search_label)
-	SELECT pg_current_xact_id(), library_id,level,kind,field,bucket,%[2]d,search_label FROM changed_members;
+	SELECT pg_current_xact_id(), m.library_id,m.level,m.kind,m.field,m.bucket,%[2]d,m.search_label
+	FROM changed_members m
+	WHERE NOT EXISTS (SELECT 1 FROM plugin_facet_number_batch b WHERE b.item_ref=m.item_ref COLLATE "default");
 	IF FOUND THEN
 		INSERT INTO plugin_facet_number_flush VALUES (pg_current_xact_id()) ON CONFLICT DO NOTHING;
 	END IF;

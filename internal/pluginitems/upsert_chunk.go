@@ -807,7 +807,7 @@ INSERT INTO plugin_items(
 	}
 
 	if len(numericRefs) > 1 {
-		if err := flushNumericFacetBatch(ctx, tx, isPG); err != nil {
+		if err := flushNumericFacetBatch(ctx, tx, isPG, kind.LibraryID); err != nil {
 			return 0, err
 		}
 	}

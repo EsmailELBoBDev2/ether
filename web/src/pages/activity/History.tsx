@@ -22,7 +22,7 @@ import { viewerConnectionFallback } from "../../lib/quality-fallback";
 import { ToneValue } from "./ExperienceDrawer";
 import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
 
-/** Period, viewer and year-in-review filters on History's and Stats' tab row. */
+/** Period, viewer and year-in-review filters shared by viewing reports. */
 export function ViewingFilters({
   value,
   onChange,
@@ -59,16 +59,18 @@ export function ViewingFilters({
           </option>
         ))}
       </Select>
-      <Input
-        aria-label={t("Year in review")}
-        className="h-8 w-28 text-sm"
-        type="number"
-        min={2000}
-        max={new Date().getFullYear()}
-        placeholder={t("Year")}
-        value={value.year}
-        onChange={(e) => onChange({ ...value, year: e.target.value })}
-      />
+      <label className="inline-flex items-center gap-2 text-sm text-fg-muted">
+        {t("Year")}
+        <Input
+          aria-label={t("Year in review")}
+          className="h-8 w-24 text-sm"
+          type="number"
+          min={2000}
+          max={new Date().getFullYear()}
+          value={value.year}
+          onChange={(e) => onChange({ ...value, year: e.target.value })}
+        />
+      </label>
     </div>
   );
 }
@@ -149,35 +151,6 @@ export function PlayHistory({
     );
   return (
     <>
-      <KpiRow>
-        <Kpi
-          label={t("Plays")}
-          value={summary ? formatNumber(summary.plays, 0) : DASH}
-          icon={<PlayCircle size={18} />}
-        />
-        <Kpi
-          label={t("Viewers")}
-          value={summary ? formatNumber(summary.uniqueViewers ?? summary.users.length, 0) : DASH}
-          icon={<Users size={18} />}
-          tone="info"
-        />
-        <Kpi
-          label={t("Average session")}
-          value={
-            summary && summary.plays
-              ? t("{minutes} min", { minutes: fixed(summary.watchedMs / summary.plays / 60000, 0) })
-              : DASH
-          }
-          icon={<Clock size={18} />}
-          tone="info"
-        />
-        <Kpi
-          label={t("Completion rate")}
-          value={summary && summary.plays ? formatPercent(summary.completed / summary.plays) : DASH}
-          icon={<CheckCircle2 size={18} />}
-          tone="success"
-        />
-      </KpiRow>
       {!history ? (
         <LoadingRows rows={4} />
       ) : history.length ? (
@@ -306,6 +279,35 @@ export function PlayHistory({
       ) : (
         <EmptyState icon={<HistoryIcon />} title={t("No plays yet")} />
       )}
+      <KpiRow>
+        <Kpi
+          label={t("Plays")}
+          value={summary ? formatNumber(summary.plays, 0) : DASH}
+          icon={<PlayCircle size={18} />}
+        />
+        <Kpi
+          label={t("Viewers")}
+          value={summary ? formatNumber(summary.uniqueViewers ?? summary.users.length, 0) : DASH}
+          icon={<Users size={18} />}
+          tone="info"
+        />
+        <Kpi
+          label={t("Average session")}
+          value={
+            summary && summary.plays
+              ? t("{minutes} min", { minutes: fixed(summary.watchedMs / summary.plays / 60000, 0) })
+              : DASH
+          }
+          icon={<Clock size={18} />}
+          tone="info"
+        />
+        <Kpi
+          label={t("Completion rate")}
+          value={summary && summary.plays ? formatPercent(summary.completed / summary.plays) : DASH}
+          icon={<CheckCircle2 size={18} />}
+          tone="success"
+        />
+      </KpiRow>
       {drawer}
     </>
   );

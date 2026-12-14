@@ -1,7 +1,6 @@
 import {
   Badge,
   Button,
-  EmptyState,
   PagedTable,
   SettingsRow,
   SettingsSection,
@@ -9,13 +8,12 @@ import {
   Textarea,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { Clapperboard, Download, Plus } from "lucide-react";
+import { Download, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Field, Segmented } from "../../components/fields";
 import "../../components/paged-table-toolbar.css";
-import { Section } from "../../components/layout";
 import { useViewers, viewerName } from "../../components/pickers";
 import { t, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
@@ -205,32 +203,30 @@ export function Prerolls({ part }: { part: "settings" | "list" }) {
 
   return (
     <div className="space-y-6">
-      <div hidden={part !== "settings"} className="space-y-6">
-        {items?.length ? (
-          <>
-            <SettingsSection title={t("Pre-rolls")}>
-              <SettingsRow
-                title={t("When several match")}
-                control={
-                  <Segmented<Selection>
-                    ariaLabel={t("When several match")}
-                    size="sm"
-                    value={selection}
-                    onChange={(v) => void choose(v)}
-                    options={[
-                      { value: "priority", label: t("Highest priority plays") },
-                      { value: "shuffle", label: t("Shuffle") },
-                    ]}
-                  />
-                }
-              />
-            </SettingsSection>
-            <PrerollSimulation prerolls={items} />
-          </>
-        ) : null}
-      </div>
+      {part === "settings" && items?.length ? (
+        <div className="space-y-6">
+          <SettingsSection title={t("Pre-rolls")}>
+            <SettingsRow
+              title={t("When several match")}
+              control={
+                <Segmented<Selection>
+                  ariaLabel={t("When several match")}
+                  size="sm"
+                  value={selection}
+                  onChange={(v) => void choose(v)}
+                  options={[
+                    { value: "priority", label: t("Highest priority plays") },
+                    { value: "shuffle", label: t("Shuffle") },
+                  ]}
+                />
+              }
+            />
+          </SettingsSection>
+          <PrerollSimulation prerolls={items} />
+        </div>
+      ) : null}
       {part === "list" ? (
-        <Section title={t("Pre-roll list")}>
+        <section aria-label={t("Pre-roll list")}>
           <div className="paged-table-toolbar grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3">
             <div className="paged-table-actions flex flex-wrap items-center justify-end gap-2">
               {videoEncode ? (
@@ -258,13 +254,7 @@ export function Prerolls({ part }: { part: "settings" | "list" }) {
                 <LoadingRows rows={3} />
               </div>
             ) : items.length === 0 ? (
-              <div className="col-span-full">
-                <EmptyState
-                  icon={<Clapperboard />}
-                  title={t("No pre-rolls yet")}
-                  className="py-10"
-                />
-              </div>
+              <p className="col-span-full py-6 text-sm text-fg-muted">{t("No pre-rolls yet")}</p>
             ) : (
               <div className="paged-table-results">
                 <PagedTable<Preroll>
@@ -274,13 +264,13 @@ export function Prerolls({ part }: { part: "settings" | "list" }) {
                   pageSize={10}
                   onRowClick={(p) => open(p.id)}
                   labels={pagedTableLabels({ searchPlaceholder: t("Search pre-rolls…") })}
-                  empty={<EmptyState title={t("No pre-rolls yet")} className="py-6" />}
+                  empty={t("No pre-rolls yet")}
                   columns={columns}
                 />
               </div>
             )}
           </div>
-        </Section>
+        </section>
       ) : null}
       {drawer.n > 0 ? (
         <PrerollDrawer

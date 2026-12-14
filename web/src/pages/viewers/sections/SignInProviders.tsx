@@ -1,5 +1,5 @@
 import { Button, Select, SettingsSection } from "@braedonsaunders/appkit-ui";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { ErrorPanel } from "../../../components/feedback";
 import { t } from "../../../i18n";
@@ -82,36 +82,47 @@ export function SignInProviders({ settings }: { settings: ReturnType<typeof useS
         </p>
       )}
       <fieldset disabled={locked || saving} className="provider-access">
-        <label>
-          {t("Sign-in provider")}
-          <Select
-            sheetTitle={t("Sign-in provider")}
-            aria-label={t("Sign-in provider")}
-            disabled={locked || saving}
-            value={pluginId}
-            onChange={(event) => setSelection(event.target.value)}
-          >
-            {choices.map(({ id, name }) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </Select>
-        </label>
-        {provider ? (
-          <Button type="button" size="sm" variant="outline" onClick={() => update(undefined)}>
-            {t("Remove")}
-          </Button>
-        ) : pluginId ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => update({ pluginId, createViewers: false, groups: [] })}
-          >
-            {t("Allow sign-in")}
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-end gap-2">
+          <label>
+            {t("Sign-in provider")}
+            <Select
+              sheetTitle={t("Sign-in provider")}
+              aria-label={t("Sign-in provider")}
+              disabled={locked || saving}
+              value={pluginId}
+              onChange={(event) => setSelection(event.target.value)}
+            >
+              {choices.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </Select>
+          </label>
+          {provider && !locked ? (
+            <Button
+              type="button"
+              className="h-10"
+              variant="outline"
+              size="icon"
+              disabled={saving}
+              aria-label={t("Remove")}
+              title={t("Remove")}
+              onClick={() => update(undefined)}
+            >
+              <X size={16} />
+            </Button>
+          ) : !provider && pluginId && !locked ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => update({ pluginId, createViewers: false, groups: [] })}
+            >
+              {t("Allow sign-in")}
+            </Button>
+          ) : null}
+        </div>
         {provider && (
           <>
             <label className="provider-access-check">
@@ -122,7 +133,6 @@ export function SignInProviders({ settings }: { settings: ReturnType<typeof useS
               />
               {t("Create viewers on first sign-in")}
             </label>
-            <p>{t("The first matching group in this list sets access.")}</p>
             <ol className="provider-access-list">
               {groups.map((group, index) => (
                 <li key={index}>

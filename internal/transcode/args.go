@@ -1570,12 +1570,6 @@ func even(n int) int {
 // tonemap_opencl are the alternatives. There is no retag-only fallback:
 // a washed-out picture is not a tone map. ok is false when none of those
 // filters were probed.
-// cpuToneMap converts PQ/HLG to SDR BT.709 in software. zscale (zimg) is
-// the accurate path when this ffmpeg has it. libplacebo, tonemapx and
-// tonemap_opencl are the alternatives. There is no retag-only fallback:
-// a washed-out picture is not a tone map. ok is false when none of those
-// filters were probed.
-
 func cpuToneMap(f features) (string, bool) {
 	if f.hasFilter("zscale") && f.hasFilter("tonemap") {
 		return "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv", true

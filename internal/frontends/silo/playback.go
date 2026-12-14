@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -314,7 +315,6 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	format := frontend.StreamDirect
-	delivery := "original_http"
 	if liveFile || plan.Decision.Kind != "directplay" {
 		format = frontend.StreamHLS
 	}
@@ -616,18 +616,14 @@ type playbackPlan struct {
 	// against within the same session.
 	media                  frontend.MediaInfo
 	hlsRenditions          bool
-	owner                  frontend.SessionAccess
+	viewerID               int64
+	deviceID               string
 	lastUsed               time.Time
-	receipt                replanReceipt
+	receipts               map[string]map[string]any
 	liveQualityUnavailable bool
 	decision, baseDecision frontend.Decision
 	subtitle               int
 	forcedEncode           bool
-}
-
-type replanReceipt struct {
-	id       string
-	document map[string]any
 }
 
 const playbackPlanIdle = 6 * time.Hour
@@ -1098,13 +1094,6 @@ func nonFailureReplan(operation string) bool {
 	return intentReplan(operation) || operation == "seek_reanchor" || operation == "output_change"
 }
 
-type replanRoute struct {
-	delivery string
-	format   frontend.StreamFormat
-	key      string
-	reason   string
-}
-
 func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.deviceViewer(r)
 	if err != nil || v == nil {
@@ -1146,15 +1135,15 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: "silo"}
 	session, owned := i.ownedSession(r.Context(), access, id)
 	snap, cached := i.rememberedPlan(id)
-	if !owned || !cached {
+	if !owned || !cached || snap.viewerID != v.ID || snap.deviceID != access.Device.ID {
 		problem(w, http.StatusNotFound, "urn:ether:problem:playback-session-not-found", "Playback session not found", "No playback session matches this device.")
 		return
 	}
 	if snap.format == frontend.StreamDirect && !snap.live && i.replanRecoveredOriginal(w, r, access, id, b, snap) {
 		return
 	}
-	if !nonFailureReplan(b.Operation) && b.ReplanID == snap.receipt.id {
-		reply(w, http.StatusOK, snap.receipt.document)
+	if document := snap.receipts[b.ReplanID]; !nonFailureReplan(b.Operation) && document != nil {
+		reply(w, http.StatusOK, document)
 		return
 	}
 	if snap.live {
@@ -1175,7 +1164,7 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 	req := frontend.StreamRequest{Format: snap.format, Position: time.Duration(b.Position * float64(time.Second))}
 	// Legacy clients omit operation and may send placeholder IDs when
 	// re-anchoring. A failure report can only advance the route it names.
-	failedCurrent := b.PlanKey == key && b.FailedPlan == planID
+	failedCurrent := b.PlanKey == key && (b.FailedPlan == planID || b.FailedPlan == key)
 	if b.Operation == "failure_recovery" && !failedCurrent {
 		siloAdaptationUnavailable(w, id)
 		return
@@ -1247,7 +1236,11 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 	snap.body, snap.format, snap.delivery, snap.decision, snap.requireAuthored = document, nextFormat, siloDelivery(nextFormat, false, decision), decision, authored
 	snap.forcedEncode = snap.forcedEncode || req.ReencodeVideo
 	if recovering {
-		snap.receipt = replanReceipt{id: b.ReplanID, document: document}
+		snap.receipts = maps.Clone(snap.receipts)
+		if snap.receipts == nil {
+			snap.receipts = make(map[string]map[string]any, 2)
+		}
+		snap.receipts[b.ReplanID] = document
 	}
 	i.rememberPlan(id, snap)
 	reply(w, http.StatusOK, document)
@@ -1580,6 +1573,9 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 	if ordinalOf(snap.media, "audio", audio) < 0 {
 		audio = -1
 	}
+	if ordinalOf(snap.media, "subtitle", subtitle) < 0 {
+		subtitle = -1
+	}
 	for _, pick := range []struct {
 		kind  string
 		track *replanTrack
@@ -1592,18 +1588,22 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 			subtitle = -1
 			continue
 		}
-		found := false
+		index := -1
+		ordinal := 0
 		for _, stream := range snap.media.Streams {
-			if stream.Type == pick.kind && ordinalOf(snap.media, pick.kind, stream.Index) == *pick.track.Index {
-				*pick.index = stream.Index
-				found = true
-				break
+			if stream.Type == pick.kind {
+				if ordinal == *pick.track.Index {
+					index = stream.Index
+					break
+				}
+				ordinal++
 			}
 		}
-		if !found {
-			problem(w, http.StatusUnprocessableEntity, "urn:ether:problem:track-not-found", "Track not found", "The selected track is not in this media.")
+		if index < 0 {
+			problem(w, http.StatusUnprocessableEntity, "urn:ether:problem:track-not-found", "Track not found", "The selected "+pick.kind+" track is not in this media.")
 			return
 		}
+		*pick.index = index
 	}
 	burn := false
 	for _, stream := range snap.media.Streams {
@@ -1619,7 +1619,7 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 		decision.MaxHeight = height
 	}
 	if restart {
-		if height > 0 || burn {
+		if (height > 0 && snap.media.Video() != nil) || burn {
 			decision.VideoCopy = false
 			decision.VideoCodec = "h264"
 		} else if !snap.forcedEncode {
@@ -1656,9 +1656,11 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 		plan.Decision = i.streamDecision(r, access, id, decision)
 		next, nextAuthored := i.projectPlayback(r, access, id, start, plan, format, false, snap.hlsRenditions, snap.replacement, b.Position)
 		if subtitle >= 0 && next["selected_tracks"].(map[string]any)["subtitle"] == nil {
-			// The stream is already committed. Publish its actual route even
-			// if an optional subtitle URL disappeared during preparation.
-			subtitle = -1
+			// Scoped Silo sidecar URLs survive a broker grant change.
+			next["selected_tracks"] = projection["selected_tracks"]
+			next["subtitle"] = projection["subtitle"]
+			next["subtitle_fidelity_policy"] = projection["subtitle_fidelity_policy"]
+			nextAuthored = authored
 		}
 		projection, authored = next, nextAuthored
 	} else {

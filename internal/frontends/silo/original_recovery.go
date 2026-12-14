@@ -37,9 +37,9 @@ func (i *instance) replanRecoveredOriginal(w http.ResponseWriter, r *http.Reques
 	snap.replacement, snap.baseID = state.Revision, state.Revision
 	snap.requireAuthored, snap.body, snap.media = authored, document, state.Media
 	snap.decision, snap.baseDecision, snap.subtitle = state.Decision, state.Decision, plan.SubtitleStream()
-	snap.receipt = replanReceipt{}
+	snap.receipts = nil
 	if !nonFailureReplan(request.Operation) {
-		snap.receipt = replanReceipt{id: request.ReplanID, document: document}
+		snap.receipts = map[string]map[string]any{request.ReplanID: document}
 	}
 	i.rememberPlan(id, snap)
 	reply(w, http.StatusOK, document)

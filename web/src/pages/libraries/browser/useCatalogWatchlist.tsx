@@ -1,9 +1,52 @@
-import { Button, toast } from "@braedonsaunders/appkit-ui";
-import { Bookmark } from "lucide-react";
+import { Button, Popover, toast } from "@braedonsaunders/appkit-ui";
+import { Bookmark, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { t } from "../../../i18n";
 import { api, apiFetch } from "../../../lib/api";
 import { useAsync } from "../../../lib/hooks";
+
+function WatchlistViewerPicker({
+  viewers,
+  targets,
+  onChange,
+}: {
+  viewers: Awaited<ReturnType<typeof api.viewers>>;
+  targets: number[];
+  onChange: (ids: number[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const active = viewers.filter((v) => v.accessStatus !== "inactive");
+  if (!active.length) return null;
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      trigger={
+        <Button size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {t("Watchlist viewers")} <ChevronDown size={14} />
+        </Button>
+      }
+    >
+      <div className="grid max-h-72 min-w-48 gap-2 overflow-y-auto p-3 text-sm">
+        {active.map((v) => (
+          <label key={v.id} className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={targets.includes(v.id)}
+              disabled={!targets.includes(v.id) && targets.length >= 10}
+              onChange={(e) =>
+                onChange(
+                  e.target.checked ? [...targets, v.id] : targets.filter((id) => id !== v.id),
+                )
+              }
+            />
+            {v.title || v.username}
+          </label>
+        ))}
+      </div>
+    </Popover>
+  );
+}
 
 export function useCatalogWatchlist(keys: string[]) {
   const viewers = useAsync(() => api.viewers(), []);
@@ -58,29 +101,7 @@ export function useCatalogWatchlist(keys: string[]) {
     }
   };
   const watchlistPicker = () => (
-    <details className="catalog-watchlist-picker">
-      <summary>{t("Watchlist viewers")}</summary>
-      <div className="catalog-watchlist-menu">
-        {(viewers.data ?? [])
-          .filter((v) => v.accessStatus !== "inactive")
-          .map((v) => (
-            <label key={v.id}>
-              <input
-                type="checkbox"
-                checked={targets.includes(v.id)}
-                disabled={!targets.includes(v.id) && targets.length >= 10}
-                onChange={(e) =>
-                  setChosen(
-                    e.target.checked ? [...targets, v.id] : targets.filter((id) => id !== v.id),
-                  )
-                }
-              />{" "}
-              {v.title || v.username}
-            </label>
-          ))}
-        <p>{t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.")}</p>
-      </div>
-    </details>
+    <WatchlistViewerPicker viewers={viewers.data ?? []} targets={targets} onChange={setChosen} />
   );
   const watchButton = (key: string) => (
     <div className="catalog-watchlist-action">

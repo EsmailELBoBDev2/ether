@@ -604,6 +604,8 @@ export function SourceEditor({
 
   const hasSource = Boolean(source);
   const hasCancel = Boolean(onCancel);
+  const showAddLogin = onTab === "connection" && kind === "playlist" && !pluginBacked && !plex;
+  const loginLimit = (draft.logins?.length ?? 0) >= 15;
   const footerNode = useMemo(
     () => (
       <div className="w-full space-y-2">
@@ -643,6 +645,23 @@ export function SourceEditor({
               <Trash2 size={14} /> {t("Delete source")}
             </Button>
           ) : null}
+          {showAddLogin ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={loginLimit || Boolean(busy)}
+              onClick={() =>
+                setDraft((d) => ({
+                  ...d,
+                  logins: [...(d.logins ?? []), { id: uuid() }],
+                }))
+              }
+            >
+              <Plus size={13} />
+              {t("Add another login")}
+            </Button>
+          ) : null}
           {rulesChanged ? <Badge variant="warning">{t("Unsaved changes")}</Badge> : null}
           <div className="ml-auto flex items-center gap-2">
             {hasCancel ? (
@@ -679,6 +698,8 @@ export function SourceEditor({
       hasCancel,
       hasSource,
       locale,
+      loginLimit,
+      showAddLogin,
       progress,
       progressRate,
       progressUnavailable,
@@ -803,7 +824,7 @@ export function SourceEditor({
         />
       ) : null}
 
-      <div className="flex items-center justify-between gap-4 rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="flex items-center justify-between gap-4 border-b border-border py-3">
         <span className="text-sm font-medium">{t("Enabled")}</span>
         <Switch
           aria-label={t("Enabled")}
@@ -871,10 +892,7 @@ export function SourceEditor({
         </section>
       ) : null}
 
-      <section
-        hidden={onTab !== "connection"}
-        className="space-y-4 rounded-2xl border border-border bg-surface p-5"
-      >
+      <section hidden={onTab !== "connection"} className="space-y-4">
         {!source && !guideOnly && !xtream ? (
           <div className="space-y-4">
             <Segmented
@@ -1245,7 +1263,7 @@ export function SourceEditor({
                   logins: d.logins?.map((l, n) => (n === i ? { ...l, ...patch } : l)),
                 }));
               return (
-                <section key={login.id} className="space-y-3 rounded-xl border border-border p-4">
+                <section key={login.id} className="space-y-3 border-t border-border pt-3">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-medium">
                       {t("Login {number}", { number: i + 2 })}
@@ -1304,20 +1322,6 @@ export function SourceEditor({
                 </section>
               );
             })}
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={(draft.logins?.length ?? 0) >= 15}
-              onClick={() =>
-                setDraft((d) => ({
-                  ...d,
-                  logins: [...(d.logins ?? []), { id: uuid() }],
-                }))
-              }
-            >
-              <Plus size={13} />
-              {t("Add another login")}
-            </Button>
           </div>
         ) : null}
         {!pluginBacked && !plex ? (
@@ -1804,12 +1808,10 @@ function ClientIdentity({
 }) {
   const set = Boolean(auth.userAgent || auth.referer);
   return (
-    <details open={set} className="rounded-xl border border-border bg-bg-subtle/40 px-4 py-3">
+    <details open={set} className="border-y border-border py-3">
       <summary className="cursor-pointer text-sm font-medium text-fg">
-        {t("Player identity")}{" "}
-        <span className="font-normal text-fg-muted">
-          {set ? `· ${t("custom")}` : `· ${t("for providers that only answer known players")}`}
-        </span>
+        {t("Player identity")}
+        {set ? <span className="font-normal text-fg-muted"> · {t("custom")}</span> : null}
       </summary>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <Field label={t("User agent")} htmlFor="src-ua">

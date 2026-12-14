@@ -208,58 +208,74 @@ export function ProblemDrawer({
       documentTitle={headline}
       footer={
         p ? (
-          <div className="flex w-full flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy === "bundle"}
-              onClick={() => void download(p)}
-            >
-              <Download size={14} /> {t("Download for support")}
-            </Button>
-            {canChange ? (
-              <div className="ml-auto flex flex-wrap items-center gap-2">
-                {p.status !== "muted" && p.type !== "recorded" ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={Boolean(busy)}
-                    onClick={() => void mute(p)}
-                  >
-                    <BellOff size={14} /> {t("Mute this kind")}
-                  </Button>
-                ) : null}
-                {p.status === "open" ? (
-                  <Button
-                    size="sm"
-                    disabled={Boolean(busy)}
-                    onClick={() =>
-                      void run(
-                        "resolve",
-                        () => problemsApi.resolve(p.id),
-                        p.type === "viewer.release_report"
-                          ? t("Report dismissed")
-                          : t("Marked as resolved"),
-                      )
-                    }
-                  >
-                    <CheckCircle2 size={14} />{" "}
-                    {p.type === "viewer.release_report" ? t("Dismiss report") : t("Resolve")}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={Boolean(busy)}
-                    onClick={() =>
-                      void run("reopen", () => problemsApi.reopen(p.id), t("Reopened"))
-                    }
-                  >
-                    <RotateCcw size={14} /> {t("Reopen")}
-                  </Button>
-                )}
-              </div>
-            ) : null}
+          <div className="w-full space-y-2">
+            <div className="flex flex-wrap items-center gap-2 empty:hidden">
+              {owner ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy === "ask"}
+                  onClick={() => void ask(p)}
+                >
+                  <Sparkles size={14} /> {t("Ask Ether")}
+                </Button>
+              ) : null}
+              {p.error ? <CopyButton value={p.error} label={t("Copy the error")} /> : null}
+              {p.fixes.map((fix, i) => fixButton(fix, i === 0))}
+            </div>
+            <div className="flex w-full flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy === "bundle"}
+                onClick={() => void download(p)}
+              >
+                <Download size={14} /> {t("Download for support")}
+              </Button>
+              {canChange ? (
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  {p.status !== "muted" && p.type !== "recorded" ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={() => void mute(p)}
+                    >
+                      <BellOff size={14} /> {t("Mute this kind")}
+                    </Button>
+                  ) : null}
+                  {p.status === "open" ? (
+                    <Button
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={() =>
+                        void run(
+                          "resolve",
+                          () => problemsApi.resolve(p.id),
+                          p.type === "viewer.release_report"
+                            ? t("Report dismissed")
+                            : t("Marked as resolved"),
+                        )
+                      }
+                    >
+                      <CheckCircle2 size={14} />{" "}
+                      {p.type === "viewer.release_report" ? t("Dismiss report") : t("Resolve")}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={() =>
+                        void run("reopen", () => problemsApi.reopen(p.id), t("Reopened"))
+                      }
+                    >
+                      <RotateCcw size={14} /> {t("Reopen")}
+                    </Button>
+                  )}
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : undefined
       }
@@ -297,16 +313,6 @@ export function ProblemDrawer({
             <p className="text-pretty text-sm text-fg">
               {problemText(p.summaryKey, p.summaryParams, p.summary)}
             </p>
-            {owner ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy === "ask"}
-                onClick={() => void ask(p)}
-              >
-                <Sparkles size={14} /> {t("Ask Ether")}
-              </Button>
-            ) : null}
           </Block>
 
           {p.error ? (
@@ -317,7 +323,6 @@ export function ProblemDrawer({
               >
                 {p.error}
               </pre>
-              <CopyButton value={p.error} label={t("Copy the error")} />
             </Block>
           ) : null}
 
@@ -333,14 +338,6 @@ export function ProblemDrawer({
                   </li>
                 ))}
               </ul>
-            </Block>
-          ) : null}
-
-          {p.fixes.length ? (
-            <Block title={t("How to fix it")}>
-              <div className="flex flex-wrap gap-2">
-                {p.fixes.map((fix, i) => fixButton(fix, i === 0))}
-              </div>
             </Block>
           ) : null}
 
@@ -368,7 +365,7 @@ function Affected({ problem }: { problem: Problem }) {
     ) : null;
   return (
     <Block title={t("Who was affected")}>
-      <dl className="divide-y divide-border-subtle rounded-lg border border-border px-3.5">
+      <dl className="divide-y divide-border-subtle">
         {row(
           t("Viewers"),
           viewers.map((v) => v.name),
@@ -403,13 +400,13 @@ function Related({
   if (!problems.length) return null;
   return (
     <Block title={t("Related problems")}>
-      <ul className="divide-y divide-border-subtle rounded-lg border border-border">
+      <ul className="divide-y divide-border-subtle">
         {problems.map((r) => (
           <li key={r.id}>
             <button
               type="button"
               onClick={() => onOpen(r.id)}
-              className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="flex w-full items-center gap-3 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <StatusDot level={severityLevel(r.severity)} />
               {r.ref ? (

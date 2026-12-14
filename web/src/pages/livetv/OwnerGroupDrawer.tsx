@@ -61,7 +61,7 @@ export function MatchRuleRows({
   ruleErrors: Record<number, string>;
   onUpdate: (idx: number, patch: Partial<OwnerGroupRule>) => void;
   onRemove: (idx: number) => void;
-  onAdd: () => void;
+  onAdd?: () => void;
   regexPlaceholder?: string;
 }) {
   const fieldOptions: { value: OwnerGroupRuleField; label: string }[] = [
@@ -153,9 +153,11 @@ export function MatchRuleRows({
         </div>
       ) : null}
 
-      <Button type="button" variant="outline" size="sm" onClick={onAdd}>
-        <Plus size={14} /> {t("Add rule")}
-      </Button>
+      {onAdd ? (
+        <Button type="button" variant="outline" size="sm" onClick={onAdd}>
+          <Plus size={14} /> {t("Add rule")}
+        </Button>
+      ) : null}
     </>
   );
 }

@@ -517,6 +517,7 @@ export function CatalogBrowser({
     setParams(next);
   };
   const libraryToolbar = !!libraryScope?.id;
+  const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
   const viewTools = (
     <div className="catalog-tools">
       {watchlistPicker()}
@@ -648,9 +649,9 @@ export function CatalogBrowser({
               <>
                 {viewTools}
                 {sortTools}
+                <div ref={setSelectionToolbar} />
               </>
             ) : null}
-            {headerActions}
           </>
         }
         params={params}
@@ -818,7 +819,8 @@ export function CatalogBrowser({
                   });
               }}
               onInspect={(key) => update("title", key)}
-              renderAction={watchButton}
+              renderAction={libraryToolbar && list ? undefined : watchButton}
+              toolbarTarget={selectionToolbar}
               onVisibleKeys={setVisibleKeys}
               onBulkWatchlist={addBulkWatchlist}
               renderSelectionAction={

@@ -357,7 +357,7 @@ function ClusterOverviewBody() {
         ) : tab === "recovery" ? (
           <ClusterRecovery status={s} />
         ) : (
-          <div className="min-h-0 flex-1 space-y-4 overflow-auto">
+          <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
             {tab === "nodes" ? (
               <>
                 <Nodes
@@ -846,22 +846,19 @@ function Nodes({
     if (!n && params.has("node")) setParams({ tab: "nodes" }, { replace: true });
   };
   return (
-    <Section
-      title={t("Nodes")}
-      actions={
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={onAdd}>
-            <Plus size={14} /> {t("Add node")}
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => setManage(status.self)}>
-            {t("Manage this node")}
-          </Button>
-        </div>
-      }
-    >
-      <div className="max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
+    <section aria-label={t("Nodes")} className="min-w-0 space-y-4">
+      <div className="flex items-center justify-end gap-2">
+        <Button size="sm" onClick={onAdd}>
+          <Plus size={14} /> {t("Add node")}
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setManage(status.self)}>
+          {t("Manage this node")}
+        </Button>
+      </div>
+      <div className="min-w-0 [&_td]:[overflow-wrap:anywhere] max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
         <PagedTable<ClusterNode>
           rows={nodes}
+          onRowClick={setManage}
           rowKey={(n) => n.id}
           pageSize={25}
           searchable={nodes.length > 8}
@@ -880,7 +877,16 @@ function Nodes({
               cell: (n) => (
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="break-words font-medium text-fg">{nodeName(n)}</span>
+                    <Link
+                      to={`?tab=nodes&node=${encodeURIComponent(n.id)}`}
+                      className="min-w-0 break-words font-medium text-fg hover:underline"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setPicked(null);
+                      }}
+                    >
+                      {nodeName(n)}
+                    </Link>
                     {n.leader ? <Badge variant="info">{t("Leader")}</Badge> : null}
                     {n.id === status.self?.id ? (
                       <Badge variant="outline">{t("This node")}</Badge>
@@ -945,15 +951,6 @@ function Nodes({
               ),
             },
             {
-              key: "manage",
-              header: "",
-              cell: (n) => (
-                <Button size="sm" variant="outline" onClick={() => setManage(n)}>
-                  {t("Manage")}
-                </Button>
-              ),
-            },
-            {
               key: "ip",
               header: t("Source address"),
               cell: (n) => (
@@ -981,7 +978,7 @@ function Nodes({
           onChanged={onChanged}
         />
       ) : null}
-    </Section>
+    </section>
   );
 }
 

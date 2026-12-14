@@ -211,10 +211,10 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			r.URL.RawQuery = q.Encode()
 		}
 	}
-	if r.URL.Path == "/photo/:/transcode" && (element == "thumb" || element == "poster") {
+	if element == "thumb" || element == "poster" {
 		switch key.Kind() {
 		case frontend.KindMovie, frontend.KindShow, frontend.KindSeason:
-			r = r.WithContext(context.WithValue(r.Context(), posterPhotoKey{}, true))
+			r = r.WithContext(context.WithValue(r.Context(), posterPhotoKey{}, itemPosterPhoto))
 		}
 	}
 	catalog := &refreshingArtworkCatalog{Catalog: s.catalog(), key: key, element: element}
@@ -441,11 +441,11 @@ func (s *Server) writeRemoteImage(w http.ResponseWriter, r *http.Request, u stri
 	// freshness the URL or stamp would otherwise earn, so the sharper image
 	// shows up on a later request.
 	smallerFallback := false
-	if original := largerPhotoSource(r, u, img.Data); original != "" {
-		if larger, fetchErr := s.svc().images.Get(r.Context(), original, s.now()); fetchErr == nil {
-			img = larger
-		} else {
+	if original, fit := largerPhotoSource(r, u, img.Data, img.ContentType); original != "" {
+		if larger, fetchErr := s.svc().images.Get(r.Context(), original, s.now()); fetchErr != nil {
 			smallerFallback = true
+		} else if fit.improves(larger.Data) {
+			img = larger
 		}
 	}
 	data, ct, err := s.transformPhoto(r, img.Data, img.ContentType)

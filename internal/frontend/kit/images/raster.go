@@ -12,6 +12,7 @@ import (
 	"math"
 
 	"github.com/HugoSmits86/nativewebp"
+	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
 
@@ -54,6 +55,7 @@ type RasterTransform struct {
 	Quality        int
 	Fit            bool
 	Cover, Upscale bool
+	Smooth         bool // use bicubic resampling when the output size changes
 	Format         string
 	Blur           bool
 	Filters        RasterFilters
@@ -90,6 +92,9 @@ func RasterVariant(ctx context.Context, cache VariantCache, data []byte, content
 		key := fmt.Sprintf("raster-transform-v2/%d/%d/%s/%t/%t/%d", w, h, transform.Format, transform.Fit, transform.Blur, transform.Quality)
 		if transform.Cover || transform.Upscale {
 			key = fmt.Sprintf("raster-transform-v3/%d/%d/%s/%t/%d", w, h, transform.Format, transform.Blur, transform.Quality)
+		}
+		if transform.Smooth {
+			key += "/bicubic"
 		}
 		if f := transform.Filters; f.active() {
 			key += fmt.Sprintf("/filters/%d/%d/%08x", f.Blur, f.Opacity, f.Background)
@@ -186,9 +191,15 @@ func transformRaster(data []byte, contentType string, transform RasterTransform)
 		return nil, "", ErrDimensions
 	}
 	if width > 0 && height > 0 && (width != cfg.Width || height != cfg.Height) {
-		src, err = Resize(src, width, height)
-		if err != nil {
-			return nil, "", err
+		if transform.Smooth {
+			dst := image.NewNRGBA(image.Rect(0, 0, width, height))
+			draw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+			src = dst
+		} else {
+			src, err = Resize(src, width, height)
+			if err != nil {
+				return nil, "", err
+			}
 		}
 	}
 	if transform.Blur {

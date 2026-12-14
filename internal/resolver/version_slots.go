@@ -1576,7 +1576,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				p.trace.Candidates[m.trace].Rejected = true
+				p.trace.Candidates[m.trace].Rejected = rejectsCandidate(err)
 				p.trace.Candidates[m.trace].Reason = "nzb fetch: " + err.Error()
 				p.trace.Candidates[m.trace].err = err
 				if permanentGrabFailure(err) {

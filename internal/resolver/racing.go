@@ -361,7 +361,7 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 			ct.HealthChecked = fv.val.healthChecked
 			ct.Healthy = fv.val.healthy && fv.val.err == nil
 			if !ct.Healthy {
-				ct.Rejected = true
+				ct.Rejected = rejectsCandidate(fv.val.err)
 				ct.err = fv.val.err
 				if fv.val.err != nil {
 					ct.Reason = candidateErrorReason(fv.val.err)
@@ -542,7 +542,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				}
 				continue
 			}
-			ct.Rejected = true
+			ct.Rejected = rejectsCandidate(v.err)
 			ct.err = v.err
 			if v.err != nil {
 				ct.Reason = candidateErrorReason(v.err)

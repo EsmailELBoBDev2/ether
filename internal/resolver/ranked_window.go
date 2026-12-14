@@ -664,7 +664,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			if ct.Healthy {
 				return
 			}
-			ct.Rejected = true
+			ct.Rejected = rejectsCandidate(v.err)
 			ct.err = v.err
 			if v.err != nil {
 				ct.Reason = candidateErrorReason(v.err)

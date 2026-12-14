@@ -2415,7 +2415,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			trace.Candidates[m.trace].Rejected = true
+			trace.Candidates[m.trace].Rejected = rejectsCandidate(err)
 			trace.Candidates[m.trace].Reason = "nzb fetch: " + err.Error()
 			trace.Candidates[m.trace].err = err
 			lead = append(lead, m)

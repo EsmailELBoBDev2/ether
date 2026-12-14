@@ -19,9 +19,9 @@ ON CONFLICT (provider_id, info_hash) DO UPDATE SET
   checked_at = excluded.checked_at`
 
 type torrentVerdict struct {
-	providerID, hash string
-	cached           int
-	at               time.Time
+	providerID, hash, torrentID string
+	cached                      int
+	at                          time.Time
 }
 
 func (v torrentVerdict) key() string { return knownKey(v.providerID, v.hash) }
@@ -96,6 +96,7 @@ type verdictWriter struct {
 	pending  map[string]torrentVerdict
 	payloads map[string]*payloadWrite
 	files    []answerFileWrite
+	paces    map[*accountPacer]struct{}
 	running  bool
 	closed   bool
 	wg       sync.WaitGroup
@@ -118,6 +119,19 @@ func (w *verdictWriter) enqueue(s *Service, batch map[string]torrentVerdict) {
 		}
 	}
 	w.startLocked(s, db)
+}
+
+func (w *verdictWriter) enqueuePace(s *Service, p *accountPacer) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	if w.paces == nil {
+		w.paces = make(map[*accountPacer]struct{})
+	}
+	w.paces[p] = struct{}{}
+	w.startLocked(s, p.answers.db)
 }
 
 func (w *verdictWriter) startLocked(s *Service, db *sql.DB) {
@@ -148,7 +162,9 @@ func (w *verdictWriter) run(s *Service, db *sql.DB) {
 			clear(w.files[:cut])
 			w.files = w.files[cut:]
 		}
-		if len(batch) == 0 && len(payloads) == 0 && len(fills) == 0 {
+		paces := w.paces
+		w.paces = nil
+		if len(batch) == 0 && len(payloads) == 0 && len(fills) == 0 && len(paces) == 0 {
 			w.running = false
 			w.mu.Unlock()
 			return
@@ -165,6 +181,13 @@ func (w *verdictWriter) run(s *Service, db *sql.DB) {
 		})
 		s.safelyFlush("payloads", func() { w.flushPayloads(s, db, payloads) })
 		s.safelyFlush("pack files", func() { s.flushAnswerFiles(db, fills) })
+		for p := range paces {
+			s.safelyFlush("add pacing", func() {
+				if err := p.flushPendingAdds(); err != nil {
+					s.log.Debug("debrid: save add pacing", "err", err)
+				}
+			})
+		}
 	}
 }
 
@@ -192,7 +215,7 @@ func (s *Service) writeTorrentVerdicts(ctx context.Context, db *sql.DB, rows []t
 		// an acquisition recorded in the same second.
 		update += `
 WHERE debrid_torrents.checked_at < excluded.checked_at
-   OR (debrid_torrents.checked_at = excluded.checked_at AND debrid_torrents.torrent_id = '')`
+   OR (debrid_torrents.checked_at = excluded.checked_at AND (debrid_torrents.torrent_id = '' OR excluded.torrent_id <> ''))`
 	}
 	for chunk := range store.Chunks(rows, 128) {
 		keys := make([]string, 0, len(chunk))
@@ -206,7 +229,7 @@ WHERE debrid_torrents.checked_at < excluded.checked_at
 			}
 			seen[key] = true
 			keys = append(keys, key)
-			args = append(args, v.providerID, v.hash, "", v.cached, v.at.Unix())
+			args = append(args, v.providerID, v.hash, v.torrentID, v.cached, v.at.Unix())
 		}
 		s.knownMu.Unlock()
 		if len(keys) == 0 {

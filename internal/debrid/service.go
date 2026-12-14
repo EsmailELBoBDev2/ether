@@ -363,7 +363,9 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 	}
 	s := &Service{opts: opts, log: opts.Logger, db: opts.DB, now: opts.Now, known: map[string]knownState{}, payloadMeta: map[string]CachedFileMeta{}}
 	s.opts.ProviderOptions.paces = &accountPaces{onPause: s.publishAccountPause, onAddPause: s.notifyChange, share: s.slotsFor, answers: &answerStore{
-		db: opts.DB, queueFiles: func(fill answerFileWrite) { s.verdictWriter.enqueueAnswerFiles(s, fill) },
+		db:         opts.DB,
+		queueFiles: func(fill answerFileWrite) { s.verdictWriter.enqueueAnswerFiles(s, fill) },
+		queuePace:  func(p *accountPacer) { s.verdictWriter.enqueuePace(s, p) },
 	}}
 	s.direct.guard = opts.DirectGuard
 	s.UpdateConfig(cfg)
@@ -746,6 +748,12 @@ func (s *Service) setKnown(ctx context.Context, providerID, hash, torrentID stri
 	v := s.rememberVerdict(providerID, hash, cached, false, -1)
 	if _, deferred := ctx.Value(verdictWritesKey{}).(*verdictWrites); deferred && torrentID == "" && !cached {
 		s.persistTorrentVerdicts(ctx, []torrentVerdict{v})
+		return
+	}
+	if s.db != nil && store.DialectOf(s.db) == store.SQLite &&
+		(core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback) {
+		v.torrentID = torrentID
+		s.verdictWriter.enqueue(s, map[string]torrentVerdict{v.key(): v})
 		return
 	}
 	if s.db != nil {

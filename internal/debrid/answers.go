@@ -89,6 +89,7 @@ func (a learnedAnswer) refusal() error {
 type answerStore struct {
 	db         *sql.DB
 	queueFiles func(answerFileWrite)
+	queuePace  func(*accountPacer)
 }
 
 func (p *accountPacer) answer(ctx context.Context, key answerKey, now time.Time) learnedAnswer {

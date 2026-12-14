@@ -44,6 +44,7 @@ func (s *Service) Refresh(ctx context.Context) {
 	}
 	for _, k := range shows {
 		if ctx.Err() != nil {
+			s.Invalidate()
 			return
 		}
 		if err := s.o.Catalog.RefreshSchedule(ctx, k); err != nil {
@@ -52,7 +53,7 @@ func (s *Service) Refresh(ctx context.Context) {
 	}
 	s.mu.Lock()
 	s.lastPass = s.o.Now()
-	s.cache = map[string]cached{}
+	s.invalidateLocked()
 	s.mu.Unlock()
 }
 

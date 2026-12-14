@@ -140,6 +140,9 @@ func (i *instance) playlistImport(w http.ResponseWriter, r *http.Request) {
 	if imp.Error != "" {
 		out["error"] = imp.Error
 	}
+	if imp.Retryable {
+		out["retryable"] = true
+	}
 	if imp.Truncated {
 		out["truncated"] = true
 		if imp.SourceTotal > 0 {
@@ -148,6 +151,28 @@ func (i *instance) playlistImport(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	send(w, 200, out)
+}
+
+// retryPlaylistImport serves POST /vela/v0/playlists/import/{id}/retry.
+func (i *instance) retryPlaylistImport(w http.ResponseWriter, r *http.Request) {
+	v, _, err := i.viewer(r)
+	if err != nil {
+		fail(w, err, r)
+		return
+	}
+	settings, _ := i.velaSettings()
+	source, available := i.importSource(settings)
+	retry, ok := source.(frontend.PlaylistImportRetries)
+	if !available || !ok {
+		i.unavailable(w, r)
+		return
+	}
+	id := r.PathValue("id")
+	if err := retry.RetryPlaylistImport(r.Context(), v, id); err != nil {
+		fail(w, err, r)
+		return
+	}
+	send(w, http.StatusAccepted, object{"id": id})
 }
 
 func importSourceWire(t frontend.ImportTrack) object {

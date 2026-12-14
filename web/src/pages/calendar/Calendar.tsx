@@ -142,7 +142,7 @@ export default function Calendar() {
 
   const state = useAsync(
     (signal) => calendarApi.load(from, to, filters, signal),
-    [from, to, filters.viewer, filters.types, filters.movies],
+    [today, from, to, filters.viewer, filters.types, filters.movies],
   );
   const upNext = useAsync(
     (signal) => calendarApi.load(today, addDays(today, 13), filters, signal),

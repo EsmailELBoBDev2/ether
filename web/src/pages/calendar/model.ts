@@ -252,8 +252,7 @@ export function groupByDay(entries: CalendarEntry[]): Map<string, CalendarEntry[
 export function stateOn(e: CalendarEntry, today: string): EntryState {
   if (e.date > today) return "upcoming";
   if (e.date === today) return "today";
-  if (e.state === "upcoming" || e.state === "today")
-    return e.kind === "premiere" ? "unavailable" : "available";
+  if (e.state === "upcoming" || e.state === "today") return "unavailable";
   return e.state;
 }
 

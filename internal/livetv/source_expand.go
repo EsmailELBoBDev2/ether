@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -139,7 +140,140 @@ func (s *Service) expandProgramSource(ctx context.Context, src *ProgramSource, d
 	return items, err
 }
 
+// Slot IDs identify both calendar entries and their graphics overrides.
+func slotIDs(c Channel) ([]*string, error) {
+	ids := make([]*string, 0, len(c.Blocks)+len(c.Pins))
+	for i := range c.Blocks {
+		ids = append(ids, &c.Blocks[i].ID)
+	}
+	for i := range c.Pins {
+		ids = append(ids, &c.Pins[i].ID)
+	}
+	return ids, validateSlotIDs(c)
+}
+
+func validateSlotIDs(c Channel) error {
+	seen := make(map[string]bool, len(c.Blocks)+len(c.Pins))
+	add := func(id string) bool {
+		if id == "" {
+			return true
+		}
+		if seen[id] {
+			return false
+		}
+		seen[id] = true
+		return true
+	}
+	for _, b := range c.Blocks {
+		if !add(b.ID) {
+			return fmt.Errorf("each programme block and pinned slot needs a unique ID")
+		}
+	}
+	for _, p := range c.Pins {
+		if !add(p.ID) {
+			return fmt.Errorf("each programme block and pinned slot needs a unique ID")
+		}
+	}
+	return nil
+}
+
+func prepareProgramming(c *Channel, now time.Time) error {
+	ids, err := slotIDs(*c)
+	if err != nil {
+		return err
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		seen[*id] = true
+	}
+	for _, id := range ids {
+		for *id == "" {
+			candidate := randomID()
+			if !seen[candidate] {
+				*id = candidate
+				seen[candidate] = true
+			}
+		}
+	}
+	today := now.In(zoneOf(c.Timezone)).Format("2006-01-02")
+	var prepare func([]ProgramSource, string, string)
+	prepare = func(sources []ProgramSource, prefix, date string) {
+		for i := range sources {
+			src := &sources[i]
+			if src.ID == "" {
+				src.ID = fmt.Sprintf("%s-source-%d", prefix, i)
+			}
+			if src.Strip || src.Kind == "lineup" {
+				if date != "" {
+					src.StartDate = date
+				} else if src.StartDate == "" {
+					src.StartDate = today
+				}
+			}
+			prepare(src.Sources, src.ID, date)
+		}
+	}
+	prepare(c.Sources, c.ID, "")
+	for i := range c.Blocks {
+		b := &c.Blocks[i]
+		// Older editors could submit the expanded titles as a manual source
+		// when the only change was the order of a legacy filter.
+		if b.Filter != nil && len(b.Sources) == 1 {
+			src := &b.Sources[0]
+			if src.Kind == "items" && src.ID == "" && src.Filter == nil && src.Collection == 0 && src.Order != "" {
+				src.Kind, src.Filter, src.Collection, src.Watched = "filter", b.Filter, b.Collection, b.Watched
+				src.Items = nil
+				b.Filter, b.Collection, b.Watched = nil, 0, ""
+			}
+		}
+		prepare(b.Sources, b.ID, "")
+	}
+	for i := range c.Pins {
+		p := &c.Pins[i]
+		prepare(p.Sources, p.ID, p.Date)
+	}
+	return nil
+}
+
+// Present legacy filters as selectors to the editor. Keep the block's old
+// playout settings for callers that round-trip the selector unchanged.
+func legacyFilterSelector(b Block) ProgramSource {
+	return ProgramSource{Kind: "filter", Filter: b.Filter, Collection: b.Collection, Watched: b.Watched}
+}
+
+func presentLegacyFilterSelectors(c *Channel) {
+	for i, b := range c.Blocks {
+		if b.Filter != nil && len(b.Sources) == 0 {
+			c.Blocks = append([]Block(nil), c.Blocks...)
+			for j := i; j < len(c.Blocks); j++ {
+				block := &c.Blocks[j]
+				if block.Filter != nil && len(block.Sources) == 0 {
+					block.Sources = []ProgramSource{legacyFilterSelector(*block)}
+				}
+			}
+			return
+		}
+	}
+}
+
+func restoreLegacyFilterSelectors(c *Channel) {
+	for i := range c.Blocks {
+		b := &c.Blocks[i]
+		if b.Filter == nil || len(b.Sources) != 1 {
+			continue
+		}
+		if reflect.DeepEqual(b.Sources[0], legacyFilterSelector(*b)) {
+			b.Sources = nil
+		} else if b.Sources[0].Kind == "filter" {
+			b.Filter, b.Collection, b.Watched = nil, 0, ""
+		}
+	}
+}
+
 func validateProgramming(c *Channel, check func([]Item) error) error {
+	if err := validateSlotIDs(*c); err != nil {
+		return err
+	}
 	var sources func([]ProgramSource, int) error
 	sources = func(list []ProgramSource, depth int) error {
 		if depth > 8 || len(list) > 100 {
@@ -262,10 +396,7 @@ func validateProgramming(c *Channel, check func([]Item) error) error {
 			return err
 		}
 		for _, other := range c.Pins[i+1:] {
-			if p.Date != other.Date {
-				continue
-			}
-			if blocksOverlap(Block{Start: p.Start, End: p.End, Days: p.Days}, Block{Start: other.Start, End: other.End, Days: other.Days}) {
+			if pinsOverlap(p, other) {
 				return fmt.Errorf("pinned slots must not overlap")
 			}
 		}

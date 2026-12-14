@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 )
@@ -30,11 +31,32 @@ func baseSegment(c Channel, day time.Time) segment {
 	return segment{items: c.Items, filler: c.Filler, shuffle: c.Shuffle, mode: c.Mode, align: c.Align, fit: c.Fit, repeat: c.RepeatDays, marathon: c.MarathonKey, fallback: c.Fallback, offAir: c.OffAir}
 }
 
+func slotOnDay(date string, days []int, day time.Time) bool {
+	if date != "" {
+		return date == day.Format("2006-01-02")
+	}
+	return len(days) == 0 || slices.Contains(days, int(day.Weekday()))
+}
+
+func slotsOverlap(start, end, otherStart, otherEnd int) bool {
+	return start < otherEnd && otherStart < end
+}
+
+func pinsOverlap(a, b PinnedSlot) bool {
+	if a.Date != b.Date {
+		return false // A special may deliberately preempt a recurring pin.
+	}
+	if a.Date != "" {
+		return slotsOverlap(a.Start, a.End, b.Start, b.End)
+	}
+	return blocksOverlap(Block{Start: a.Start, End: a.End, Days: a.Days}, Block{Start: b.Start, End: b.End, Days: b.Days})
+}
+
 func calendarBlocks(c Channel, day time.Time) []calendarBlock {
 	var choices []calendarBlock
 	for _, dated := range []bool{true, false} {
 		for _, p := range c.Pins {
-			if (p.Date != "") != dated || (dated && p.Date != day.Format("2006-01-02")) || (!dated && !blockOnDay(Block{Days: p.Days}, int(day.Weekday()))) {
+			if (p.Date != "") != dated || !slotOnDay(p.Date, p.Days, day) {
 				continue
 			}
 			label := p.Name + " · pinned slot"
@@ -45,7 +67,7 @@ func calendarBlocks(c Channel, day time.Time) []calendarBlock {
 		}
 	}
 	for _, b := range c.Blocks {
-		if blockOnDay(b, int(day.Weekday())) {
+		if slotOnDay("", b.Days, day) {
 			choices = append(choices, calendarBlock{Block: b})
 		}
 	}

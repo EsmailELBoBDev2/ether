@@ -659,18 +659,6 @@ func atMinute(day time.Time, minute int, loc *time.Location) time.Time {
 	return time.Date(day.Year(), day.Month(), day.Day(), minute/60, minute%60, 0, 0, loc)
 }
 
-func blockOnDay(b Block, weekday int) bool {
-	if len(b.Days) == 0 {
-		return true
-	}
-	for _, d := range b.Days {
-		if d == weekday {
-			return true
-		}
-	}
-	return false
-}
-
 func alignDuration(align string) time.Duration {
 	switch align {
 	case "hour":

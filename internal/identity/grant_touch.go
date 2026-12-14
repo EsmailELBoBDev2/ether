@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Sliding-expiry refresh of a grant Resolve already validated is
@@ -13,7 +15,7 @@ import (
 // valid token can never answer 401 — or wait out the SQLite write gate —
 // because another writer holds the database. A touch whose write fails
 // (still locked) stays queued: it keeps extending its grant in memory
-// until a later Resolve's enqueue retries the write.
+// until the background drainer commits the write.
 type grantTouchKey struct {
 	hash    string
 	surface string
@@ -32,6 +34,22 @@ func (g *Grants) enqueueTouch(key grantTouchKey, touch grantTouch) {
 	if g.touchPending == nil {
 		g.touchPending = map[grantTouchKey]grantTouch{}
 	}
+	if current, ok := g.touchPending[key]; ok && current.now > touch.now {
+		g.touchMu.Unlock()
+		return
+	}
+	const touchCap = 4096
+	if _, exists := g.touchPending[key]; !exists && len(g.touchPending) >= touchCap {
+		var oldest grantTouchKey
+		oldestAt := int64(1<<63 - 1)
+		for k, v := range g.touchPending {
+			if v.now < oldestAt {
+				oldest, oldestAt = k, v.now
+			}
+		}
+		delete(g.touchPending, oldest)
+		slog.Warn("identity: grant activity queue full", "capacity", touchCap)
+	}
 	g.touchPending[key] = touch
 	g.touchGen++
 	g.touchMu.Unlock()
@@ -41,42 +59,42 @@ func (g *Grants) enqueueTouch(key grantTouchKey, touch grantTouch) {
 }
 
 func (g *Grants) drainTouches() {
-	for {
+	parent := context.Background()
+	if g.background != nil {
+		parent = g.background.ctx
+	}
+	delay := 100 * time.Millisecond
+	for parent.Err() == nil {
 		batch, gen := g.snapshotTouches()
 		if len(batch) == 0 {
-			if g.restartDrain(gen, false) {
+			g.touchRunning.Store(false)
+			g.touchMu.Lock()
+			changed := g.touchGen != gen
+			g.touchMu.Unlock()
+			if changed && g.touchRunning.CompareAndSwap(false, true) {
 				continue
 			}
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		failed := g.applyTouches(ctx, batch)
+		ctx, cancel := context.WithTimeout(parent, time.Second)
+		retry := g.applyTouches(ctx, batch)
 		cancel()
-		if failed {
-			// Failed touches stay queued (applyTouches only removes
-			// successes): they keep extending their grants in memory,
-			// and the next enqueue retries the write. Stop here rather
-			// than spinning against a held writer.
-			if g.restartDrain(gen, true) {
-				continue
-			}
-			return
+		if !retry {
+			delay = 100 * time.Millisecond
+			continue
 		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-parent.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		delay = min(2*delay, 500*time.Millisecond)
 	}
-}
-
-// restartDrain ends a drainer run unless work arrived that this run has
-// not seen. With requireNew, only an enqueue newer than gen restarts it
-// (still-queued failures alone must not spin); clearing the running flag
-// before the check means a racing enqueue either restarts us here or
-// starts its own drainer.
-func (g *Grants) restartDrain(gen uint64, requireNew bool) bool {
 	g.touchRunning.Store(false)
-	g.touchMu.Lock()
-	pending := len(g.touchPending)
-	newer := g.touchGen != gen
-	g.touchMu.Unlock()
-	return pending > 0 && (!requireNew || newer) && g.touchRunning.CompareAndSwap(false, true)
+	if pending, _ := g.snapshotTouches(); len(pending) > 0 {
+		slog.Warn("identity: grant touches still pending at shutdown", "count", len(pending))
+	}
 }
 
 // snapshotTouches copies the queued touches. They stay in the queue while
@@ -96,7 +114,6 @@ func (g *Grants) snapshotTouches() (map[grantTouchKey]grantTouch, uint64) {
 // Successful touches leave the queue (unless a newer touch for the same
 // grant replaced them meanwhile); failed ones remain queued.
 func (g *Grants) applyTouches(ctx context.Context, batch map[grantTouchKey]grantTouch) bool {
-	failed := false
 	for key, touch := range batch {
 		// No expires>now guard: Resolve already validated the grant's
 		// effective expiry when it queued this touch, and a chained
@@ -114,10 +131,11 @@ func (g *Grants) applyTouches(ctx context.Context, batch map[grantTouchKey]grant
 			_, err = g.db.ExecContext(ctx, `UPDATE identity_grants SET last_used=?,expires=? WHERE hash=? AND surface=? AND revoked=0 AND expires<? AND EXISTS (SELECT 1 FROM auth_users WHERE id=? AND active=1 AND (origin<>'dlna_guest' OR ?='dlna'))`,
 				touch.now, touch.expires, key.hash, key.surface, touch.expires, touch.viewerID, key.surface)
 		}
+		if store.IsWriteContention(err) || store.IsUnavailable(err) || ctx.Err() != nil && err != nil {
+			return true
+		}
 		if err != nil {
-			slog.Debug("identity: grant last-used refresh deferred", "err", err)
-			failed = true
-			continue
+			slog.Warn("identity: grant touch rejected", "err", err)
 		}
 		g.touchMu.Lock()
 		if current, ok := g.touchPending[key]; ok && current == touch {
@@ -125,7 +143,7 @@ func (g *Grants) applyTouches(ctx context.Context, batch map[grantTouchKey]grant
 		}
 		g.touchMu.Unlock()
 	}
-	return failed
+	return false
 }
 
 // flushTouches applies every queued touch synchronously; tests use it to

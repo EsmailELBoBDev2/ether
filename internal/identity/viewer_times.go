@@ -30,7 +30,7 @@ type ViewerTimes struct {
 	now        func() time.Time
 	mu         sync.Mutex
 	recent     map[int64]int64
-	inFlight   chan struct{}
+	touches    *store.Outbox[int64, int64]
 	background *backgroundWrites
 }
 
@@ -41,7 +41,7 @@ func NewViewerTimes(db *sql.DB, now func() time.Time) (*ViewerTimes, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &ViewerTimes{db: db, now: now, recent: make(map[int64]int64), inFlight: make(chan struct{}, 32), background: backgroundFor(db)}, nil
+	return &ViewerTimes{db: db, now: now, recent: make(map[int64]int64), background: backgroundFor(db)}, nil
 }
 
 func recordLogin(ctx context.Context, db interface {
@@ -90,83 +90,58 @@ func (s *ViewerTimes) RecordSignIn(ctx context.Context, viewerID int64) error {
 	return recordLogin(ctx, s.db, viewerID, s.now().UnixMilli())
 }
 
-// Observe records an authenticated request at most once per viewer per node
-// per interval. Failed writes are not cached; an older node cannot regress data.
-func (s *ViewerTimes) Observe(ctx context.Context, viewerID int64) error {
-	at, previous, err := s.reserveObservation(viewerID)
-	if err != nil || at == 0 {
-		return err
-	}
-	return s.writeObservation(ctx, viewerID, at, previous)
-}
-
-// observeAsync coalesces activity by viewer and caps pending writes. When
-// saturated, the next authenticated request can record a fresh observation.
-func (s *ViewerTimes) observeAsync(viewerID int64) {
-	select {
-	case s.inFlight <- struct{}{}:
-	default:
-		return
-	}
-	at, previous, err := s.reserveObservation(viewerID)
-	if err != nil || at == 0 {
-		<-s.inFlight
-		return
-	}
-	if !s.background.start(func() {
-		defer func() { <-s.inFlight }()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_ = s.writeObservation(ctx, viewerID, at, previous)
-	}) {
-		<-s.inFlight
-	}
-}
-
-func (s *ViewerTimes) reserveObservation(viewerID int64) (at, previous int64, err error) {
+// Observe queues authenticated activity at most once per viewer per node
+// per interval. The write applies the same interval across nodes.
+func (s *ViewerTimes) Observe(_ context.Context, viewerID int64) error {
 	if viewerID <= 0 {
-		return 0, 0, errors.New("identity: invalid viewer")
+		return errors.New("identity: invalid viewer")
 	}
-	at = s.now().UnixMilli()
+	at := s.now().UnixMilli()
 	if at <= 0 {
-		return 0, 0, errors.New("identity: invalid observation time")
+		return errors.New("identity: invalid observation time")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	previous = s.recent[viewerID]
-	if previous > 0 && (at < previous || at-previous < activityInterval.Milliseconds()) {
-		return 0, 0, nil
+	previous := s.recent[viewerID]
+	if previous > 0 && at-previous < activityInterval.Milliseconds() {
+		return nil
 	}
-	if len(s.recent) >= 4096 {
-		s.recent = make(map[int64]int64)
+	if s.touches == nil {
+		if s.background != nil {
+			s.touches = s.background.activityTouches(s.db)
+		} else {
+			s.touches = newIdentityTouches("viewer activity", viewerActivityWriter(s.db))
+		}
 	}
-	s.recent[viewerID] = at
-	return at, previous, nil
+	if s.touches != nil && s.touches.Enqueue(viewerID, at) {
+		if len(s.recent) >= 4096 {
+			clear(s.recent)
+		}
+		s.recent[viewerID] = at
+	}
+	return nil
 }
 
-func (s *ViewerTimes) writeObservation(ctx context.Context, viewerID, at, previous int64) error {
-	result, err := s.db.ExecContext(ctx, `INSERT INTO identity_viewer_times(viewer_id,last_activity) VALUES(?,?)
+func viewerActivityWriter(db *sql.DB) func(context.Context, int64, int64) error {
+	return func(ctx context.Context, viewerID, at int64) error {
+		_, err := db.ExecContext(ctx, `INSERT INTO identity_viewer_times(viewer_id,last_activity)
+ SELECT id,? FROM auth_users WHERE id=?
  ON CONFLICT(viewer_id) DO UPDATE SET last_activity=excluded.last_activity
- WHERE excluded.last_activity>=identity_viewer_times.last_activity+?`, viewerID, at, activityInterval.Milliseconds())
-	stored := at
-	if err == nil {
-		var rows int64
-		rows, err = result.RowsAffected()
-		if err == nil && rows == 0 {
-			err = s.db.QueryRowContext(ctx, `SELECT last_activity FROM identity_viewer_times WHERE viewer_id=?`, viewerID).Scan(&stored)
-		}
+ WHERE excluded.last_activity>=identity_viewer_times.last_activity+?`, at, viewerID, activityInterval.Milliseconds())
+		return err
+	}
+}
+
+// Close drains observations before an independently owned database is closed.
+func (s *ViewerTimes) Close(ctx context.Context) error {
+	if s.background != nil {
+		return nil // The database owner drains the shared activity queue.
 	}
 	s.mu.Lock()
-	if s.recent[viewerID] == at {
-		if err != nil {
-			s.recent[viewerID] = previous
-		} else {
-			s.recent[viewerID] = stored
-		}
-	}
+	q := s.touches
 	s.mu.Unlock()
-	if err != nil {
-		return err
+	if q != nil {
+		return q.Close(ctx)
 	}
 	return nil
 }
@@ -175,6 +150,16 @@ func (s *ViewerTimes) writeObservation(ctx context.Context, viewerID, at, previo
 // state, so a stale node cannot assert owner access. Plex's durable last_seen
 // records real authenticated events and can contribute to the activity time.
 func (s *ViewerTimes) Get(ctx context.Context, actorID, viewerID int64) (frontend.ViewerTimes, error) {
+	s.mu.Lock()
+	q := s.touches
+	s.mu.Unlock()
+	if q == nil && s.background != nil {
+		q = s.background.activityTouches(s.db)
+	}
+	var pending int64
+	if q != nil {
+		pending, _ = q.Pending(viewerID)
+	}
 	var login, activity, sourceSeen int64
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(t.last_login,0),COALESCE(t.last_activity,0),u.last_seen_at
  FROM auth_users u LEFT JOIN identity_viewer_times t ON t.viewer_id=u.id
@@ -184,6 +169,9 @@ func (s *ViewerTimes) Get(ctx context.Context, actorID, viewerID int64) (fronten
 	}
 	if err != nil {
 		return frontend.ViewerTimes{}, err
+	}
+	if pending > 0 && (activity == 0 || pending >= activity+activityInterval.Milliseconds()) {
+		activity = pending
 	}
 	if sourceSeen > 0 && sourceSeen <= (1<<63-1)/1000 && sourceSeen*1000 > activity {
 		activity = sourceSeen * 1000

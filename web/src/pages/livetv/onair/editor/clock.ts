@@ -9,6 +9,11 @@ export function useStageClock(
     [rate, setRate] = useState(opts.rate ?? 1);
   const current = useRef(position);
   useEffect(() => {
+    if (current.current.time <= duration) return;
+    current.current = { time: duration, revision: current.current.revision + 1 };
+    setPosition(current.current);
+  }, [duration]);
+  useEffect(() => {
     if (!playing) return;
     let frame = 0,
       last = performance.now();
@@ -33,7 +38,8 @@ export function useStageClock(
     return () => cancelAnimationFrame(frame);
   }, [duration, playing, loop, rate]);
   return {
-    ...position,
+    time: Math.min(position.time, duration),
+    revision: position.revision,
     playing,
     setPlaying,
     seek: (t: number) => {

@@ -194,7 +194,7 @@ const profileCommonGroup = `EXISTS (
  SELECT 1 FROM vela_profile_group_members a
  JOIN vela_profile_group_members b ON b.group_id=a.group_id
  JOIN vela_profile_group_members c ON c.group_id=a.group_id
- WHERE a.viewer_id=s.anchor_id AND b.viewer_id=s.viewer_id AND c.viewer_id=u.id
+ WHERE a.viewer_id=s.anchor_id AND b.viewer_id=s.active_id AND c.viewer_id=u.id
 )`
 
 // Flip this policy to return the device to its signed-in viewer on refresh.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -153,7 +154,7 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 			Items   []json.RawMessage `json:"items"`
 		}
 		if err := json.Unmarshal(raw, &item); err != nil || (strings.TrimSpace(item.Name) == "" && len(item.Items) == 0) {
-			return QualityImport{}, fmt.Errorf("quality profile: could not read quality entry %d", i+1)
+			return QualityImport{}, qualityEntryError{entry: i + 1}
 		}
 		if !item.Allowed {
 			continue
@@ -169,7 +170,7 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 						Allowed *bool  `json:"allowed"`
 					}
 					if err := json.Unmarshal(child, &obj); err != nil {
-						return QualityImport{}, fmt.Errorf("quality profile: could not read quality entry %d, member %d", i+1, j+1)
+						return QualityImport{}, qualityEntryError{entry: i + 1, member: j + 1}
 					}
 					if obj.Allowed != nil && !*obj.Allowed {
 						continue
@@ -177,7 +178,7 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 					name = obj.Name
 				}
 				if strings.TrimSpace(name) == "" {
-					return QualityImport{}, fmt.Errorf("quality profile: could not read quality entry %d, member %d", i+1, j+1)
+					return QualityImport{}, qualityEntryError{entry: i + 1, member: j + 1}
 				}
 				names = append(names, name)
 			}
@@ -204,8 +205,7 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 		p.AllowHDR, p.AllowDolbyVision = true, true
 	}
 	if len(imp.Skipped) > 0 {
-		imp.Warnings = append(imp.Warnings, fmt.Sprintf("Left out %s: Ether has no equivalent for %s.",
-			strings.Join(imp.Skipped, ", "), plural(len(imp.Skipped), "this quality", "these qualities")))
+		imp.Warnings = append(imp.Warnings, skippedQualitiesWarning(imp.Skipped))
 	}
 	if native.UpgradeAllowed || len(bytes.TrimSpace(native.Cutoff)) > 0 || native.CutoffFormatScore != 0 || native.MinUpgradeFormatScore != 0 {
 		imp.Warnings = append(imp.Warnings, "Upgrade and cutoff settings are left out: Ether picks the best release each time a title plays, so there is nothing to upgrade.")
@@ -228,6 +228,34 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 	}
 	imp.Profile = p
 	return imp, nil
+}
+
+// qualityEntryError identifies the bad entry using the order in the guide.
+type qualityEntryError struct {
+	entry  int
+	member int
+}
+
+func (e qualityEntryError) message() (string, []string) {
+	args := []string{"entry", strconv.Itoa(e.entry)}
+	if e.member == 0 {
+		return extend.T("Could not read quality entry {entry}.").Source, args
+	}
+	return extend.T("Could not read member {member} in quality entry {entry}.").Source,
+		append(args, "member", strconv.Itoa(e.member))
+}
+
+func (e qualityEntryError) Error() string {
+	source, args := e.message()
+	for i := 0; i < len(args); i += 2 {
+		source = strings.ReplaceAll(source, "{"+args[i]+"}", args[i+1])
+	}
+	return source
+}
+
+func skippedQualitiesWarning(skipped []string) string {
+	return fmt.Sprintf("Left out %s: Ether has no equivalent for %s.",
+		strings.Join(skipped, ", "), plural(len(skipped), "this quality", "these qualities"))
 }
 
 // parseImportedQuality maps a Starr quality name ("WEBDL-1080p", Radarr's
@@ -452,7 +480,7 @@ func PlanQualityImport(imp QualityImport, app string, found map[string]core.Cust
 		}
 		plan.Formats = append(plan.Formats, f)
 	}
-	if len(existing)+len(plan.Definitions) > 1000 {
+	if len(existing)+plan.Added() > 1000 {
 		plan.Warnings = append(plan.Warnings, "Ether keeps at most 1,000 custom formats; remove some under a quality profile's custom format definitions before importing this profile.")
 	}
 	slices.SortStableFunc(plan.Formats, func(a, b ImportFormat) int {
@@ -489,6 +517,9 @@ func PlanQualityImport(imp QualityImport, app string, found map[string]core.Cust
 	}
 	if len(imp.FormatIDs) > 0 && len(scores) == 0 {
 		plan.Unusable = "None of this profile's custom formats can be imported."
+	}
+	if core.QualityOrderError(plan.Profile.QualityOrder) != "" {
+		plan.Unusable = extend.T("This profile has a quality order Ether can't use.").Source
 	}
 	if min := plan.Profile.MinCustomFormatScore; min != nil && *min > bestPossible {
 		plan.MinimumWarning = fmt.Sprintf("This profile prefers a custom format score of at least %d, but its importable formats can score at most %d. Ether will use the best available release while keeping hard rules.", *min, bestPossible)

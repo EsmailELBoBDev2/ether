@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // Quality profile import sources.
@@ -168,6 +169,9 @@ func (h *consoleAPI) previewImport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if plan.Unusable != "" {
+		plan.Unusable = localizeImportMessage(r, plan.Unusable, plan.Unusable)
+	}
 	consoleJSON(w, http.StatusOK, plan)
 }
 
@@ -193,7 +197,7 @@ func (h *consoleAPI) applyImport(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrProfileExists):
 			consoleError(w, http.StatusConflict, "exists", fmt.Sprintf("A profile named %q already exists; choose another name.", name))
 		case errors.Is(err, ErrImportUnusable):
-			consoleError(w, http.StatusBadRequest, "unusable", err.Error())
+			consoleError(w, http.StatusBadRequest, "unusable", localizeImportMessage(r, err.Error(), plan.Unusable))
 		case errors.Is(err, ErrImportRejected):
 			consoleError(w, http.StatusBadRequest, "validation", err.Error())
 		default:
@@ -297,6 +301,12 @@ func (h *consoleAPI) plan(w http.ResponseWriter, r *http.Request, in importReque
 	}
 	imp, err := ImportQualityProfile(data)
 	if err != nil {
+		var entry qualityEntryError
+		if errors.As(err, &entry) {
+			source, args := entry.message()
+			consoleError(w, http.StatusBadRequest, "invalid", localizeImportMessage(r, entry.Error(), source, args...))
+			return QualityImportPlan{}, false
+		}
 		msg := strings.TrimPrefix(err.Error(), "quality profile: ")
 		consoleError(w, http.StatusBadRequest, "invalid", strings.ToUpper(msg[:1])+msg[1:]+".")
 		return QualityImportPlan{}, false
@@ -351,6 +361,10 @@ func (h *consoleAPI) plan(w http.ResponseWriter, r *http.Request, in importReque
 		plan.NoSync = true
 	}
 	return plan, true
+}
+
+func localizeImportMessage(r *http.Request, fallback, source string, args ...string) string {
+	return rowtext.Template(source, args...).Render(rowtext.Locale(r.Header.Get("Accept-Language")), fallback)
 }
 
 func decodeImport(w http.ResponseWriter, r *http.Request, in *importRequest) bool {

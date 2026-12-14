@@ -14,6 +14,7 @@ import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { useRegistry } from "../../lib/extend";
 import { humanizeToolName, registrySuggestions, toolLabelsFromDescriptors } from "./agentApi";
+import "./ask-ether-panel.css";
 
 const KNOWN_TOOLS = [
   "server_status",
@@ -186,7 +187,7 @@ export default function AskEtherPanel({
   // The Drawer already renders the 'Ask Ether' title bar and options menu,
   // and AppKit's AgentPanel has no prop to omit its own <header>.
   return (
-    <div ref={panel} className="flex min-h-0 flex-1 flex-col [&>div>header]:hidden">
+    <div ref={panel} className="ask-ether-panel flex min-h-0 flex-1 flex-col [&>div>header]:hidden">
       <AgentPanel
         enabled
         initialMessages={messages}

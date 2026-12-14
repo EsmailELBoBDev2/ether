@@ -35,6 +35,7 @@ import { t, tn } from "../../i18n";
 import { ApiError, apiFetch } from "../../lib/api";
 import { invalidateRegistry, setPluginEnabled } from "../../lib/extend";
 import { relativeTime } from "../../lib/format";
+import { applyPluginUpdate } from "./applyPluginUpdate";
 import { confirmLibraryRebuild } from "./rebuildLibrary";
 import { PluginActivity } from "./drawer/PluginActivity";
 import { usePluginCalls } from "./drawer/calls";
@@ -303,45 +304,18 @@ export function InstalledPluginDrawer({
       );
     });
 
-  const applyUpdate = async () => {
-    if (!detail) return;
-    if (pendingPerms.length) {
-      const ok = await confirmDialog({
-        title: t("Update {name}?", { name: detail.name }),
-        message: t("Version {version} asks for new access: {access}", {
-          version: detail.updateVersion ?? "",
-          access: pendingPerms.map(translatePermissionLine).join(", "),
-        }),
-        confirmLabel: t("Allow and update"),
-      });
-      if (!ok) return;
-    }
-    await run("update", async () => {
-      const update = (rebuildConfirmation?: string) =>
-        apiFetch<PluginSummary>(`/plugins/${encodeURIComponent(detail.id)}/update`, {
-          method: "POST",
-          body: JSON.stringify({
-            acceptAddedPermissions: pendingPerms.length > 0,
-            replaceLibraries: rebuildConfirmation ? true : undefined,
-            rebuildConfirmation,
-          }),
-        });
-      try {
-        await update();
-      } catch (e) {
-        if (e instanceof ApiError && e.code === "permission_increase" && e.fields) {
-          setPendingPerms(e.fields.map((f) => f.message));
-          return;
-        }
-        const confirmation = await confirmLibraryRebuild(e);
-        if (!confirmation) throw e;
-        await update(confirmation);
-      }
+  const applyUpdate = () =>
+    run("update", async () => {
+      if (!detail?.updateVersion) return;
+      const updated = await applyPluginUpdate(
+        { id: detail.id, name: detail.name, version: detail.updateVersion },
+        pendingPerms,
+      );
+      if (!updated) return;
       setPendingPerms([]);
       await reload();
       toast.success(t("Updated {name}", { name: detail.name }));
     });
-  };
 
   const updateFromFile = (file: File) => {
     if (!detail) return;

@@ -213,6 +213,7 @@ export default function Plugins() {
       ) : (
         <CatalogueTab
           onInstalled={(id) => void installed(id)}
+          onUpdated={() => void load(true)}
           onSelectInstalled={(id) => {
             navigate("/plugins/installed");
             setOpen(id);

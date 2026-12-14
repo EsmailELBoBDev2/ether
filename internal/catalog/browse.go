@@ -224,7 +224,27 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		// the cached page keys cannot promise to follow a rebuild, and the
 		// count always comes from the predicates above.
 		order := browseOrder(q)
-		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM catalog_titles t`+c.browseIndexHint(q.Filter)+` WHERE `+where+` ORDER BY `+order+", t.key ASC"+` LIMIT ? OFFSET ?`, append(append([]any{}, args...), limit, offset)...)
+		if q.Sort == core.SortAdded {
+			dir := "ASC"
+			if q.Desc {
+				dir = "DESC"
+			}
+			switch q.Filter.Type {
+			case core.TypeShow:
+				order = "t.show_added_ts " + dir + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
+			case "":
+				order = "CASE WHEN t.type='show' THEN t.show_added_ts ELSE t.released_ts END " + dir + browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
+			}
+		}
+		from, scoped, fromArgs := c.collectionBrowseScope(q.Filter)
+		if len(fromArgs) != 0 {
+			where, args, err = c.browseWhereTier(scoped, false, browseAllTiers, cfg, nowTS)
+			if err != nil {
+				return core.Page{}, err
+			}
+		}
+		pageArgs := append(append(fromArgs, args...), limit, offset)
+		items, err := c.queryPagedTitles(ctx, `SELECT `+prefixedCols("t")+` FROM `+from+` WHERE `+where+` ORDER BY `+order+", t.key ASC"+` LIMIT ? OFFSET ?`, pageArgs...)
 		if err != nil {
 			return core.Page{}, err
 		}
@@ -389,6 +409,20 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	}
 	c.kickBrowseMovieYears(ctx, items)
 	return core.Page{Items: items, Total: total, TotalExact: totalExact}, nil
+}
+
+func (c *Catalog) collectionBrowseScope(f core.Filter) (from string, scope core.Filter, args []any) {
+	if f.CollectionMembers == 0 || f.IncludeKeys != nil || store.DialectOf(c.db) != store.Postgres {
+		return "catalog_titles t" + c.browseIndexHint(f), f, nil
+	}
+	// A small collection sorted by date can lead PostgreSQL to walk the
+	// catalogue in date order. Read its shared keys first, then fetch each
+	// title by key. DISTINCT preserves the original semi-join's membership.
+	from = `(SELECT DISTINCT key FROM collections_members WHERE spec_id=? AND shared=1) cm
+		CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=cm.key LIMIT 1) t`
+	args = []any{f.CollectionMembers}
+	f.CollectionMembers = 0
+	return from, f, args
 }
 
 func prefixedCols(prefix string) string {
@@ -779,7 +813,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 	owned := arrSource != "" || localSource != ""
 	child := f.Type == core.TypeEpisode || f.Type == core.TypeSeason
 	if arrSource != "" {
-		downloaded := c.arrKeysCondition("t.key", c.arrBrowseKeys(f))
+		downloaded := c.keySubqueryCondition("t.key", c.arrBrowseKeys(f))
 		switch {
 		case child:
 			downloaded = c.arrStoredChildCondition("t", f, f.Type)
@@ -955,7 +989,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		sourceMembers := " FROM libraries_catalogue_members lcm WHERE lcm.source_id IN (" + strings.Join(marks, ",") + ")"
 		clause := "t.key IN (SELECT lcm.key" + sourceMembers + ")"
 		if localSource != "" && f.IncludeKeys == nil {
-			clause = c.arrKeysCondition("t.key", "SELECT lcm.key"+sourceMembers)
+			clause = c.keySubqueryCondition("t.key", "SELECT lcm.key"+sourceMembers)
 		}
 		if f.IncludeKeys != nil || arrSource != "" {
 			// Probe the candidate's membership through (source_id, key).
@@ -970,12 +1004,8 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		conds = append(conds, clause)
 	}
 	if f.CollectionMembers != 0 {
-		// A collection library is a semi-join on the collection's
-		// materialised members, never a list of keys in memory. Using IN lets
-		// SQLite and PostgreSQL drive from collections_members instead of
-		// scanning catalog_titles. Only a shared member is shown to everyone;
-		// per-viewer rules are the collection engine's business, not this page's.
-		clause := "t.key IN (SELECT cm.key FROM collections_members cm WHERE cm.spec_id=? AND cm.shared=1)"
+		// Look up the collection's shared keys before reading catalogue rows.
+		clause := c.keySubqueryCondition("t.key", "SELECT cm.key FROM collections_members cm WHERE cm.spec_id=? AND cm.shared=1")
 		if f.IncludeKeys != nil {
 			clause = "EXISTS (SELECT 1 FROM collections_members cm WHERE cm.spec_id=? AND cm.key=t.key AND cm.shared=1)"
 		}

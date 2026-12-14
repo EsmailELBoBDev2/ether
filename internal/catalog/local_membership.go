@@ -102,7 +102,7 @@ func (c *Catalog) localStoredChildCondition(alias string, f core.Filter, kind co
 		return localChildMatched(alias, kind), []any{libID}, true
 	}
 	storageKey := core.CatalogueSourceStorageKey(core.LocalCatalogueSource(core.LibraryID(libID)))
-	return c.arrKeysCondition(alias+".key", c.localChildKeys(kind, false)),
+	return c.keySubqueryCondition(alias+".key", c.localChildKeys(kind, false)),
 		[]any{libID, storageKey, showKeyStart, showKeyEnd}, true
 }
 

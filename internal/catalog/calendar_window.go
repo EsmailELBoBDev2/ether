@@ -65,8 +65,8 @@ func (c *Catalog) CalendarWindowSelected(ctx context.Context, from, until time.T
 	}
 	if c.canProjectAlternateOrders() {
 		scans = append(scans,
-			calendarDateScan{calendarProviderWindow("catalog_order_episodes", "episode_key"), core.TypeEpisode, true},
-			calendarDateScan{calendarProviderWindow("catalog_order_seasons", "season_key"), core.TypeSeason, true})
+			calendarDateScan{c.calendarProviderWindow("catalog_order_episodes", "episode_key"), core.TypeEpisode, true},
+			calendarDateScan{c.calendarProviderWindow("catalog_order_seasons", "season_key"), core.TypeSeason, true})
 	}
 
 	pageSize := min(limit, 500)
@@ -226,13 +226,17 @@ func calendarTitleWindow(kind, filter string) string {
 		` ORDER BY t.released_ts,t.key LIMIT ?`
 }
 
-func calendarProviderWindow(table, key string) string {
+func (c *Catalog) calendarProviderWindow(table, key string) string {
+	lookup := ` CROSS JOIN catalog_titles t WHERE t.key=p.` + key
+	if store.DialectOf(c.db) == store.Postgres {
+		lookup = ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=p.` + key + ` LIMIT 1) t`
+	}
 	return `SELECT ` + prefixedCols("t") + `,p.air_date FROM (
 		SELECT DISTINCT p.air_date,p.` + key + ` FROM ` + table + ` p
 		WHERE p.season>0 AND p.air_date<>'' AND p.air_date<? AND (p.air_date,p.` + key + `)>(?,?)
 		AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.` + key + ` AND t.adult=0 LIMIT 1 OFFSET 0)
 		ORDER BY p.air_date,p.` + key + ` LIMIT ?
-	) p CROSS JOIN catalog_titles t WHERE t.key=p.` + key + `
+	) p` + lookup + `
 	ORDER BY p.air_date,p.` + key
 }
 

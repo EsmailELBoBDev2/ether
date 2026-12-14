@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,17 +77,34 @@ func templateFor(m plugins.Manifest, addonOf string) string {
 	return "plugin"
 }
 
-// sourceFiles keeps an installed package's editable text files, assets
-// such as its icon included, so the draft reinstalls. An
-// installed bundle (dist/) goes back to its source entry when the package
-// carries a source that compiles on its own; otherwise the draft keeps the
-// installed entry so it still compiles, previews and reinstalls. Shipped
-// SDK examples, whose source imports the SDK from outside the package,
-// take the second path.
+// sourceFiles keeps an installed package's editable text files and restores
+// the saved source entry. A legacy bundle stays active unless recompiling a
+// conventional source entry produces the same bundle.
 func sourceFiles(pkg map[string][]byte) map[string]string {
+	var doc map[string]any
+	manifest := pkg["manifest.json"]
+	dec := json.NewDecoder(bytes.NewReader(manifest))
+	dec.UseNumber()
+	if json.Valid(manifest) {
+		_ = dec.Decode(&doc)
+	}
+	ether, _ := doc["ether"].(map[string]any)
+	rt, _ := ether["runtime"].(map[string]any)
+	entry, _ := rt["entry"].(string)
+	source, _ := rt[studioSourceEntry].(string)
+
 	out := map[string]string{}
 	for name, b := range pkg {
-		if strings.HasPrefix(name, "dist/") || strings.HasSuffix(name, ".map") || !utf8.Valid(b) {
+		if !utf8.Valid(b) {
+			continue
+		}
+		if source != "" {
+			if name == source || (name != entry && name != entry+".map") {
+				out[name] = string(b)
+			}
+			continue
+		}
+		if strings.HasSuffix(name, ".map") || strings.HasPrefix(name, "dist/") {
 			continue
 		}
 		switch path.Ext(name) {
@@ -94,30 +112,32 @@ func sourceFiles(pkg map[string][]byte) map[string]string {
 			out[name] = string(b)
 		}
 	}
-	var doc map[string]any
-	if json.Unmarshal([]byte(out["manifest.json"]), &doc) != nil {
-		return out
-	}
-	ether, _ := doc["ether"].(map[string]any)
-	rt, _ := ether["runtime"].(map[string]any)
-	entry, _ := rt["entry"].(string)
 	if entry == "" {
 		return out
+	}
+	if source != "" {
+		delete(rt, studioSourceEntry)
+		rt["entry"] = source
+		out["manifest.json"] = prettyJSON(doc)
+		if js, _, _ := wasm.Compile(out, source); len(js) > 0 {
+			return out
+		}
+		rt["entry"] = entry
+		out["manifest.json"] = prettyJSON(doc)
 	}
 	if _, kept := out[entry]; kept {
 		return out
 	}
-	for _, src := range []string{"src/plugin.ts", "plugin.ts", "src/index.ts", "index.ts"} {
-		if _, ok := out[src]; !ok {
-			continue
-		}
-		if js, _, _ := wasm.Compile(out, src); len(js) > 0 {
-			rt["entry"] = src
-			out["manifest.json"] = prettyJSON(doc)
-			return out
-		}
-	}
 	if b, ok := pkg[entry]; ok && utf8.Valid(b) {
+		if source == "" {
+			for _, src := range []string{"src/plugin.ts", "plugin.ts", "src/index.ts", "index.ts"} {
+				if js, _, _ := wasm.Compile(out, src); len(js) > 0 && bytes.Equal(js, b) {
+					rt["entry"] = src
+					out["manifest.json"] = prettyJSON(doc)
+					return out
+				}
+			}
+		}
 		out[entry] = string(b)
 	}
 	return out

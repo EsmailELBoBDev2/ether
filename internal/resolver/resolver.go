@@ -1116,7 +1116,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	req = s.withClientDeliveryBudget(req)
 	// Continuations, concrete offers and negotiated decisions are request-specific.
 	selection, _ := core.PlaybackSourceDecision(ctx)
-	if previous, final := core.ValidationPass(ctx); previous != nil || final || core.PlaybackAudioSearch(ctx) != nil || preparedAutoSource(ctx) != nil || core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" || selection.Decide != nil {
+	if previous, final := core.ValidationPass(ctx); previous != nil || final || core.PlaybackAudioSearch(ctx) != nil || preparedAutoSource(ctx) != nil || core.PlaybackVersionOffer(ctx, req.Prefer).ID != "" || selection.Decide != nil || selection.DirectPlayCheck != nil {
 		return s.resolve(context.WithValue(ctx, observationTitleKey{}, req.Title), req, profile, q, dec)
 	}
 	videoOff, _ := s.transcodeSettingsFor(req.Client)
@@ -3529,6 +3529,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
 	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
+	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
 		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
@@ -3540,7 +3541,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			deviceCaps.MaxHeight = req.Client.PreferredSourceHeight
 		}
 	}
-	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	var copyOptions *core.DecideOptions
 	if copyFirst {
 		deviceCaps, deviceRemoteCap = req.Client, remoteCap
@@ -3797,12 +3797,27 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				deviceCaps.OriginalSourceVideoCandidate(rel.Info.Container, rel.Info.VideoCodec)
 			velaCompatibility := req.Client.Protocol == "vela" && sourceDecision.Compatibility != nil && !originalPendingProbe
 			decoderCompatibility := copyFirst && sourceDecision.VideoCompatible != nil
-			if videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
+			directCheck := reason == "" && sourceDecision.DirectPlayCheck != nil
+			if directCheck || videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
 				facts := probe
 				if !probed && (rel.Info.DolbyVision || rel.Info.HDR10 || rel.Info.VideoCodec != "") {
 					facts = estimateVariantInfo(t, sizedForEpisode(rel), wanted)
 				}
-				if v := facts.Video(); v != nil {
+				var directRejection string
+				var checked bool
+				if directCheck {
+					directRejection, checked = sourceDecision.DirectPlayCheck(facts, deviceCaps)
+				}
+				if checked && directRejection != "" && !probed && rel.Info.Container == "" {
+					// An estimated container defaults to MKV. Probe the source
+					// before treating that guess as a direct-play rejection.
+					videoPenalty, audio, native = 0, audioUnknown, false
+				} else if checked && directRejection != "" {
+					videoPenalty = max(2, videoPenalty)
+					ct.CompatibilityReason = directRejection
+				} else if checked {
+					videoPenalty, audio, native = 0, audioCopies, true
+				} else if v := facts.Video(); v != nil && videoPenalty == 0 {
 					needsEncode := decoderCompatibility && !sourceDecision.VideoCompatible(facts, deviceCaps)
 					if !needsEncode && velaCompatibility {
 						d := sourceDecision.Compatibility(facts, &core.Resolution{Title: t.Key, Release: rel, HealthVerified: verifiedIDs[rel.ID]}, deviceCaps)

@@ -87,8 +87,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if err != nil {
 		return "", err
 	}
+	if s.allowTranscoding != nil && !*s.allowTranscoding {
+		defer func() { streamErr = frontend.WithoutPlaybackConversion(streamErr) }()
+	}
 	if !req.PrepareOnly && viewer.ID == s.public.ViewerID {
-		request := frontend.PlanRequest{Viewer: viewer, Item: s.public.Item, Channel: s.public.Channel, Protocol: a.Protocol, Device: a.Device, Caps: s.caps}
+		request := frontend.PlanRequest{Viewer: viewer, Item: s.public.Item, Channel: s.public.Channel, Protocol: a.Protocol, Device: a.Device, Caps: s.caps, Intent: frontend.PlayIntent{AllowTranscoding: s.allowTranscoding}}
 		defer func() { b.reportPlaybackFailure(ctx, "delivery", request, nil, streamErr, time.Time{}) }()
 	}
 

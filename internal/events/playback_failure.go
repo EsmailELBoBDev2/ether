@@ -96,6 +96,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "stream_limit", "stream limit reached"
 	case errors.Is(err, core.ErrVersionUnavailable):
 		p.ReasonCode, p.Reason = "version_unavailable", "the selected version is no longer available"
+	case errors.Is(err, core.ErrClientConversionRefused):
+		p.ReasonCode, p.Reason = "client_conversion_refused", "The app asked to play without converting, and no version can play that way."
 	case errors.Is(err, core.ErrVideoTranscodingDisabled):
 		p.ReasonCode, p.Reason = "video_conversion_off", "this device needs video conversion, which is turned off"
 	case errors.As(err, &audio):

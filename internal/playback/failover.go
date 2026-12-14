@@ -122,7 +122,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	}
 	if res != nil && m.videoOff(s.caps) {
 		if cached != nil {
-			if _, needs := m.probedNeedsVideoTranscode(cached.info, s.caps); needs {
+			if _, needs := m.sourceNeedsVideoTranscode(ctx, cached.info, s.caps); needs {
 				return nil, nil, false
 			}
 		} else {
@@ -433,7 +433,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	rt := newRuntimeTracker(func(g *generation, res *core.Resolution) bool {
 		info := g.infoSnapshot()
 		if s.offlineOriginal == nil && m.videoOff(s.caps) {
-			if _, needs := m.probedNeedsVideoTranscode(info, s.caps); needs {
+			if _, needs := m.sourceNeedsVideoTranscode(ctx, info, s.caps); needs {
 				return false
 			}
 		}
@@ -842,7 +842,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 						return nil, err
 					}
 					if errors.Is(lastErr, core.ErrVideoTranscodingDisabled) {
-						return nil, fmt.Errorf("%w: %w", err, core.ErrVideoTranscodingDisabled)
+						return nil, fmt.Errorf("%w: %w", err, lastErr)
 					}
 					if errors.As(lastErr, &reqLang) {
 						return nil, fmt.Errorf("%w: %w", err, reqLang)
@@ -947,7 +947,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			err = frontend.ErrTrackSourceUnavailable
 		}
 		if err == nil && s.offlineOriginal == nil && m.videoOff(s.caps) {
-			if dec, needs := m.probedNeedsVideoTranscode(g.infoSnapshot(), s.caps); needs {
+			if dec, needs := m.sourceNeedsVideoTranscode(ctx, g.infoSnapshot(), s.caps); needs {
 				reason := core.ErrVideoTranscodingDisabled.Error()
 				if dec.Reason != "" {
 					reason += " (" + dec.Reason + ")"
@@ -961,6 +961,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				})
 				m.dropGeneration(g)
 				lastErr = core.ErrVideoTranscodingDisabled
+				if dec.Reason != "" {
+					lastErr = fmt.Errorf("%w (%s)", lastErr, dec.Reason)
+				}
 				if pinned {
 					lastErr = pinnedOpenError(res.Release, lastErr)
 				}

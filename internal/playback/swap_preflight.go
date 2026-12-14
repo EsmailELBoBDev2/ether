@@ -65,12 +65,22 @@ func (m *Manager) probedNeedsVideoTranscode(info core.MediaInfo, caps core.Clien
 	return dec, true
 }
 
-func (m *Manager) sessionNeedsVideoTranscode(s *session, g *generation, caps core.ClientCaps) bool {
+func (m *Manager) sourceNeedsVideoTranscode(ctx context.Context, info core.MediaInfo, caps core.ClientCaps) (core.Decision, bool) {
+	selection, _ := core.PlaybackSourceDecision(ctx)
+	if !info.Estimated && selection.DirectPlayCheck != nil {
+		if reason, checked := selection.DirectPlayCheck(info, caps); checked {
+			return core.Decision{Reason: reason}, reason != ""
+		}
+	}
+	return m.probedNeedsVideoTranscode(info, caps)
+}
+
+func (m *Manager) sessionNeedsVideoTranscode(ctx context.Context, s *session, g *generation, caps core.ClientCaps) bool {
 	if !m.videoOff(caps) || g == nil {
 		return false
 	}
 	info := g.infoSnapshot()
-	if _, needs := m.probedNeedsVideoTranscode(info, caps); needs {
+	if _, needs := m.sourceNeedsVideoTranscode(ctx, info, caps); needs {
 		return true
 	}
 	if info.Estimated || info.BitrateKbps <= 0 {

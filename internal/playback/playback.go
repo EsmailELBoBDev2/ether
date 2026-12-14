@@ -34,6 +34,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/telemetry"
@@ -421,6 +422,10 @@ type flightKey struct {
 	exact             bool
 	deferSupersession bool
 	detail            bool
+	noVideoTranscode  bool
+	clientCopyOnly    bool
+	copyMaxHeight     int
+	copyMaxKbps       int
 }
 
 type warmBudgetKey struct {
@@ -1113,7 +1118,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 		storedTitle != nil && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: storedTitle, Client: caps, User: user})
 	fits := func(s *session, prefer string) bool {
-		if !m.sessionFitsSelection(s, caps, prefer, exact) {
+		if !m.sessionFitsSelection(ctx, s, caps, prefer, exact) {
 			return false
 		}
 		if !recheckLocal || exact || !isAutoVersionSelector(prefer) || s.id == reuseID ||
@@ -1303,7 +1308,10 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// A chapter read can open an existing source but cannot trial-add one.
 	// Play must be able to resolve independently if the read found nothing.
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage}
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx)}
+	if fk.noVideoTranscode {
+		fk.copyMaxHeight, fk.copyMaxKbps = caps.MaxHeight, caps.MaxBitrateKbps
+	}
 	f := m.flights[fk]
 	if f == nil && !deferSupersession {
 		// Join the bounded decision wait (PrepareWithin) already preparing
@@ -1389,7 +1397,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	var prior *flight
 	if play && caps.Protocol == "plex" && caps.ClientID != "" && !detail {
-		prior = m.holdAbandonedPrepareLocked(id, f, caps, prefer, exact)
+		prior = m.holdAbandonedPrepareLocked(ctx, id, f, caps, prefer, exact)
 		if prior != nil {
 			defer m.releaseAbandonedPrepare(prior)
 		}
@@ -1569,6 +1577,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		close(f.done)
 	}()
 	s, err := m.prepare(ctx, fk.id, user, caps, fk.prefer, fk.exact, fk.deferSupersession, f.kind, f, fk.reuseID)
+	if err != nil && core.ClientConversionDisabled(ctx) {
+		err = frontend.ReportClientConversionRefusal(err, m.videoTranscodingOff())
+	}
 	m.mu.Lock()
 	if m.flights[fk] == f {
 		delete(m.flights, fk)

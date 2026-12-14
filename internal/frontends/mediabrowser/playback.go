@@ -171,6 +171,10 @@ func offerJellyfinStatic(source map[string]any, opts frontend.DecideOptions) {
 const msgVideoTranscodingOff = "This title needs a video transcode to play on this device, and video transcoding is turned off."
 
 func streamError(protocol frontend.Protocol, w http.ResponseWriter, err error, languages ...string) {
+	if msg := frontend.PlaybackWithoutConversionMessage(err, languages...); msg != "" {
+		http.Error(w, msg, http.StatusUnprocessableEntity)
+		return
+	}
 	if code, status, msg := frontend.PlaybackSourceProblem(err, languages...); msg != "" {
 		w.Header().Set("X-Ether-Media-Error", code)
 		w.Header().Set("Cache-Control", "no-store")
@@ -492,6 +496,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	if playback {
 		// Background writes (a viewer's saved library list) wait for this.
 		defer i.plays.begin()()
+	}
+	if channel == "" && body.EnableTranscoding == nil && len(route.Query(r.URL.Query(), "EnableTranscoding")) == 0 &&
+		len(body.DeviceProfile.DirectPlayProfiles) > 0 && body.DeviceProfile.TranscodingProfiles != nil && len(body.DeviceProfile.TranscodingProfiles) == 0 {
+		// An explicit direct-play list with no conversion targets is copy-only.
+		// Clients such as Findroid leave both lists empty to omit declarations.
+		delivery.transcoding = false
 	}
 	opts := delivery.options
 	if body.AudioStreamIndex != nil && *body.AudioStreamIndex >= 0 {
@@ -1950,7 +1960,9 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 	body := map[string]any{"MediaSources": []any{}, "PlaySessionId": "", "ErrorCode": code}
 	var bedtime *frontend.ErrBedtime
 	var reqLang *frontend.RequiredAudioLanguageError
-	if _, _, msg := frontend.PlaybackSourceProblem(err, languages...); msg != "" {
+	if msg := frontend.PlaybackWithoutConversionMessage(err, languages...); msg != "" {
+		body["Message"] = msg
+	} else if _, _, msg := frontend.PlaybackSourceProblem(err, languages...); msg != "" {
 		if i.protocol == "jellyfin" {
 			msg = frontend.PlaybackSourceProblemText(err, languages...)
 		}

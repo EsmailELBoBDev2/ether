@@ -420,6 +420,7 @@ var (
 	// ErrVideoTranscodingDisabled means delivery requires re-encoding video
 	// while transcode.videoTranscoding is set to "off".
 	ErrVideoTranscodingDisabled error = videoTranscodingDisabledError{}
+	ErrClientConversionRefused        = errors.New("client requested playback without conversion")
 )
 
 type videoTranscodingDisabledError struct{}

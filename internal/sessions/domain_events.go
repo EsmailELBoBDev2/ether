@@ -86,6 +86,9 @@ func (b *Broker) reportPlaybackFailure(ctx context.Context, stage string, req fr
 	if b.deps.DomainEvents == nil || req.Intent.Estimate || req.Intent.Queued || errors.Is(err, frontend.ErrSessionBusy) || !events.ReportablePlaybackFailure(ctx, req.Caps, err) {
 		return
 	}
+	if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding {
+		err = frontend.ReportClientConversionRefusal(err, b.videoTranscodingOff())
+	}
 	caps := req.Caps
 	caps.Protocol = req.Protocol
 	caps.ClientID = cmp.Or(caps.ClientID, req.Device.ID)

@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"context"
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -8,8 +9,13 @@ import (
 
 // sessionFitsSelection also checks whether a tighter delivery request merits
 // a fresh source selection.
-func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer string, exact bool) bool {
+func (m *Manager) sessionFitsSelection(ctx context.Context, s *session, caps core.ClientCaps, prefer string, exact bool) bool {
 	if s == nil || s.closed || s.exact != exact {
+		return false
+	}
+	// A later request that allows conversion needs its own source selection
+	// and must not inherit the previous session's copy-only recovery rules.
+	if (s.caps.NoVideoTranscode || s.noVideoTranscodeActive()) && !m.videoOff(caps) {
 		return false
 	}
 	if caps.Protocol == "vela" && !exact && isAutoVersionSelector(prefer) {
@@ -48,7 +54,7 @@ func (m *Manager) sessionFitsSelection(s *session, caps core.ClientCaps, prefer 
 			return false
 		}
 	}
-	if m.sessionNeedsVideoTranscode(s, g, caps) {
+	if m.sessionNeedsVideoTranscode(ctx, s, g, caps) {
 		return false
 	}
 	if (exact || !isAutoVersionSelector(prefer)) && g.releaseID() != prefer {

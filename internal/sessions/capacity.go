@@ -105,6 +105,25 @@ func (b *Broker) withSourceDecision(ctx context.Context, req frontend.PlanReques
 	})
 }
 
+func (b *Broker) withOriginalSource(ctx context.Context, req frontend.PlanRequest) context.Context {
+	selection, ok := core.PlaybackSourceDecision(ctx)
+	if !ok {
+		selection.Options = req.Intent.Options
+	}
+	selection.DirectPlayCheck = func(info core.MediaInfo, caps core.ClientCaps) (string, bool) {
+		request := req
+		request.Caps = caps
+		if err := bindSourceTracks(&request.Intent, info); err != nil {
+			return "", false
+		}
+		// Release estimates are only hints for ranking. Source preflight
+		// and delivery both require the actual probed tracks.
+		info.Estimated = false
+		return "", b.allowsOriginalRuntime(info, request, velaImageSubtitleSeparate(info, request))
+	}
+	return core.WithSourceDecision(ctx, selection)
+}
+
 func (b *Broker) recordPlanLimit(ctx context.Context, viewer *core.Viewer, title *core.Title, caps core.ClientCaps, started time.Time) {
 	b.recordAdmissionAttempt(ctx, viewer, title, caps, started, fmt.Errorf("%w: too many playback requests in progress", core.ErrStreamLimit))
 }

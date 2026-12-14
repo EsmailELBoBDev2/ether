@@ -435,7 +435,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				return
 			}
 			if m.videoOff(s.caps) {
-				if dec, needs := m.probedNeedsVideoTranscode(g.infoSnapshot(), s.caps); needs {
+				if dec, needs := m.sourceNeedsVideoTranscode(rctx, g.infoSnapshot(), s.caps); needs {
 					reason := core.ErrVideoTranscodingDisabled.Error()
 					if dec.Reason != "" {
 						reason += " (" + dec.Reason + ")"
@@ -448,7 +448,11 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 						Detail:  reason,
 					})
 					m.dropGeneration(g)
-					results <- initialRaceResult{alt: res.Release, err: core.ErrVideoTranscodingDisabled}
+					err := core.ErrVideoTranscodingDisabled
+					if dec.Reason != "" {
+						err = fmt.Errorf("%w (%s)", err, dec.Reason)
+					}
+					results <- initialRaceResult{alt: res.Release, err: err}
 					return
 				}
 			}

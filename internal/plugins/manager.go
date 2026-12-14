@@ -728,17 +728,17 @@ func (m *Manager) beginRuntimeReplacement(id string) bool {
 	return true
 }
 
-func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool, previous *Manifest) {
+func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool, previous *Manifest) []string {
 	m.mu.Lock()
 	if !committed {
 		delete(m.runtimeReplacing, id)
 		m.mu.Unlock()
-		return
+		return nil
 	}
 	m.store.invalidateSettings()
 	runtimes := m.detachRuntimesLocked(id)
 	m.mu.Unlock()
-	m.stopActionJobs(id, previous)
+	retry := m.stopActionJobs(id, previous)
 	if m.store.publishSettingsChange != nil {
 		m.store.publishSettingsChange(ctx)
 	}
@@ -746,6 +746,7 @@ func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, commi
 	m.mu.Lock()
 	delete(m.runtimeReplacing, id)
 	m.mu.Unlock()
+	return retry
 }
 
 func (m *Manager) closeRuntime(id string) {

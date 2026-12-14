@@ -153,7 +153,11 @@ func (m *Manager) applyInstalledSnapshot(ctx context.Context, refresh installedR
 			_, recovered = m.retryPluginSettingsWithLock(ctx, r.ID, false, true)
 		}
 		if !known || !sameInstalledRecord(old, r) || force || recovered {
-			m.applyInstalledOwner(ctx, r, !known || runtimeRecordFor(old) != runtimeRecordFor(r) || force && refresh.peer)
+			var previousManifest *Manifest
+			if refresh.peer && known && CompareSemVer(r.Version, old.Version) > 0 {
+				previousManifest = &old.Manifest
+			}
+			m.applyInstalledOwner(ctx, r, !known || runtimeRecordFor(old) != runtimeRecordFor(r) || force && refresh.peer, previousManifest)
 		}
 	}
 	m.mu.Lock()
@@ -167,7 +171,7 @@ func (m *Manager) applyInstalledSnapshot(ctx context.Context, refresh installedR
 	return nil
 }
 
-func (m *Manager) applyInstalledOwner(ctx context.Context, r Record, restart bool) {
+func (m *Manager) applyInstalledOwner(ctx context.Context, r Record, restart bool, previous *Manifest) {
 	m.mu.Lock()
 	current := runtimeRecordFor(r)
 	stale := false
@@ -183,7 +187,9 @@ func (m *Manager) applyInstalledOwner(ctx context.Context, r Record, restart boo
 	}
 	m.mu.Unlock()
 	if close {
-		m.finishRuntimeClose(r.ID, runtimes)
+		retry := m.stopActionJobs(r.ID, previous)
+		m.closeDetachedRuntimes(r.ID, runtimes)
+		defer m.requeueScheduledJobs(retry)
 	}
 	m.syncDescriptors(ctx, r)
 }

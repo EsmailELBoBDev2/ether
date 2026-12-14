@@ -1042,10 +1042,12 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	if existing {
 		previous = &cur.Manifest
 	}
-	m.finishRuntimeReplacement(ctx, man.ID, err == nil, previous)
+	retry := m.finishRuntimeReplacement(ctx, man.ID, err == nil, previous)
 	if err != nil {
 		return Record{}, err
 	}
+	// Reconcile the installation before making its interrupted schedules due.
+	defer m.requeueScheduledJobs(retry)
 	unlock()
 	if publishStyle != nil {
 		publishStyle()

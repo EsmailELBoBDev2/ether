@@ -1024,7 +1024,7 @@ func (m *Manager) cancelActionJobs(id string) {
 
 // stopActionJobs cancels this runtime's work. A committed update supplies the
 // previous manifest so only work declared as recurring is made due again.
-func (m *Manager) stopActionJobs(id string, previous *Manifest) {
+func (m *Manager) stopActionJobs(id string, previous *Manifest) []string {
 	updating := previous != nil
 	recurring := map[string]bool{}
 	if updating {
@@ -1037,12 +1037,13 @@ func (m *Manager) stopActionJobs(id string, previous *Manifest) {
 		defer m.jobsMu.Unlock()
 	}
 	var flights []*scheduleFlight
+	var retry []string
 	m.mu.Lock()
 	for k, f := range m.scheduleInFlight {
 		if id == "" || strings.HasPrefix(k, id+"|") {
 			flights = append(flights, f)
 			if updating {
-				m.nextRun[k] = time.Time{}
+				retry = append(retry, k)
 			} else {
 				delete(m.scheduleInFlight, k)
 			}
@@ -1051,16 +1052,13 @@ func (m *Manager) stopActionJobs(id string, previous *Manifest) {
 	for k, j := range m.scheduleJobs {
 		if id == "" || strings.HasPrefix(k, id+"|") {
 			if updating && j.snapshot().State == "running" {
-				m.nextRun[k] = time.Time{}
+				retry = append(retry, k)
 			} else {
 				delete(m.scheduleJobs, k)
 			}
 		}
 	}
 	m.mu.Unlock()
-	for _, f := range flights {
-		f.cancel()
-	}
 	m.jobs.Range(func(k, v any) bool {
 		if id == "" || strings.HasPrefix(k.(string), id+"|") {
 			j := v.(*actionJob)
@@ -1076,16 +1074,27 @@ func (m *Manager) stopActionJobs(id string, previous *Manifest) {
 				}
 				j.mu.Unlock()
 				if retryPath != "" {
-					m.mu.Lock()
-					m.nextRun[id+"|"+retryPath] = time.Time{}
-					m.mu.Unlock()
+					retry = append(retry, id+"|"+retryPath)
 				}
 			}
 			j.cancel()
 		}
 		return true
 	})
+	for _, f := range flights {
+		f.cancel()
+	}
+	return retry
 }
+
+func (m *Manager) requeueScheduledJobs(keys []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, key := range keys {
+		m.nextRun[key] = time.Time{}
+	}
+}
+
 func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	record, err := m.Get(r.Context(), id)

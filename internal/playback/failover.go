@@ -1710,12 +1710,19 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	src, finish, err := m.openSource(openCtx, s.sources, res)
 	confirmWarm := len(cached) > 0 && cached[0] != nil && cached[0].confirmOpening &&
 		cached[0].releaseID == res.Release.ID && cached[0].nzbHash == nzbHash(res.NZB)
-	if err == nil && (deferHealth || res.StagedHealth != nil || confirmWarm) && src.Size() > 0 {
-		if readErr := confirmPlaybackOpening(ctx, src); readErr != nil {
+	requireOpening := deferHealth || res.StagedHealth != nil
+	if err == nil && (requireOpening || confirmWarm) && src.Size() > 0 {
+		readErr := confirmPlaybackOpening(ctx, src)
+		switch {
+		case readErr == nil:
+			m.log.Info("playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
+		case !requireOpening && errors.Is(readErr, core.ErrNotAvailable) && ctx.Err() == nil:
+			// Play already owns an open source and a matching probe. A
+			// pending optional prefetch (or a source without contextual
+			// reads) cannot veto playback of that source.
+		default:
 			finish(src.Close())
 			err = fmt.Errorf("read opening: %w", readErr)
-		} else {
-			m.log.Info("playback opening confirmed before full health check", "session", s.id, "release_ref", logredact.Fingerprint(res.Release.ID))
 		}
 	}
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)

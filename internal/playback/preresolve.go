@@ -1534,9 +1534,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 			if permanentSourceFailure(err) {
 				// Leave a revocation owner for replacement until it settles.
-				e.abandonOpening()
 				m.mu.Lock()
 				e.res, e.probe = nil, nil
+				e.abandonOpening()
 				m.mu.Unlock()
 				cancelFills()
 				defer func() {
@@ -1561,9 +1561,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				}
 				m.log.Warn("prepared opening rejected", "key", key, "release", res.Release.ID, "err", err)
 			} else {
-				// Play will not consume this unproven source; it opens the
-				// remembered or a freshly resolved one. The entry stays for
-				// the detail page's tracks.
+				// Keep the probe and let Play open the source under its own
+				// budget even if the optional prefetch did not finish.
 				m.log.Info("opening prefetch incomplete", "key", key, "release", res.Release.ID, "err", err, "warmupEnded", ctx.Err() != nil)
 			}
 			return
@@ -2096,20 +2095,13 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	}
 	probe := e.probe
 	if !e.openingProven() {
-		select {
-		case <-e.opened:
-			if !e.openingProven() {
-				return nil // the opening failed
-			}
-		default:
-			if probe == nil || e.res == nil {
-				return nil
-			}
-			facts := *probe
-			facts.confirmOpening = true
-			facts.nzbHash = nzbHash(e.res.NZB)
-			probe = &facts
+		if probe == nil || e.res == nil {
+			return nil
 		}
+		facts := *probe
+		facts.confirmOpening = true
+		facts.nzbHash = nzbHash(e.res.NZB)
+		probe = &facts
 	}
 
 	if e.detailOnly {

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+
+	"github.com/braedonsaunders/ether/internal/mpegts"
 	"sort"
 )
 
@@ -53,43 +55,6 @@ func follows(a, b Facts) bool {
 	}
 	return true
 }
-func crc(b []byte) uint32 {
-	c := uint32(0xffffffff)
-	for _, v := range b {
-		c ^= uint32(v) << 24
-		for i := 0; i < 8; i++ {
-			if c&0x80000000 != 0 {
-				c = c<<1 ^ 0x04c11db7
-			} else {
-				c <<= 1
-			}
-		}
-	}
-	return c
-}
-
-// Conservative one-packet PSI support matches the fixed CPU acceptance stream.
-// Multi-packet tables, multi-program streams and unknown elementary streams are
-// retained but produce no verified facts.
-func section(p []byte, id byte) ([]byte, bool) {
-	if len(p) < 1 {
-		return nil, false
-	}
-	n := int(p[0]) + 1
-	if n+3 > len(p) {
-		return nil, false
-	}
-	b := p[n:]
-	size := 3 + int(binary.BigEndian.Uint16(b[1:3])&0xfff)
-	if size < 12 || size > len(b) || b[0] != id || b[1]&0x80 == 0 {
-		return nil, false
-	}
-	b = b[:size]
-	if b[5]&1 == 0 || b[6] != 0 || b[7] != 0 || crc(b) != 0 {
-		return nil, false
-	}
-	return b, true
-}
 
 type tsTrack struct {
 	fact     TrackFacts
@@ -101,78 +66,44 @@ type tsTrack struct {
 }
 
 func parseTS(b []byte) ([]TrackFacts, bool) {
-	if len(b) == 0 || len(b)%188 != 0 {
+	if len(b) == 0 || len(b)%mpegts.PacketSize != 0 {
 		return nil, false
 	}
+	var program uint16
 	pmt := -1
 	tracks := map[uint16]*tsTrack{}
 	cc := map[uint16]byte{}
-	seen := map[uint16]bool{}
 	var patBytes, pmtBytes []byte
-	for off := 0; off < len(b); off += 188 {
-		p := b[off : off+188]
-		if p[0] != 0x47 || p[1]&0x80 != 0 || p[3]&0xc0 != 0 {
+	for off := 0; off < len(b); off += mpegts.PacketSize {
+		p, ok := mpegts.DecodePacket(b[off:off+mpegts.PacketSize], 0xff)
+		if !ok {
 			return nil, false
 		}
-		pid := uint16(p[1]&31)<<8 | uint16(p[2])
-		first := !seen[pid]
-		seen[pid] = true
-		afc := (p[3] >> 4) & 3
-		if afc == 0 {
-			return nil, false
-		}
-		o := 4
-		if afc&2 != 0 {
-			n := int(p[4])
-			if n > 183 || 5+n > 188 {
-				return nil, false
-			}
-			// A restarted child muxer marks its first packet on each PID.
-			// Later resets still invalidate this complete segment.
-			if n > 0 && p[5]&0x80 != 0 && !first {
-				return nil, false
-			}
-			o += 1 + n
-		}
-		if afc&1 == 0 {
-			continue
-		}
-		if o >= 188 {
-			return nil, false
-		}
+		pid := p.PID
 		if pid == 8191 {
 			continue
 		}
-		if prev, ok := cc[pid]; ok && p[3]&15 != (prev+1)&15 {
+		prev, seen := cc[pid]
+		if !p.Continues(prev, seen, true) {
 			return nil, false
 		}
-		cc[pid] = p[3] & 15
-		payload := p[o:]
-		start := p[1]&0x40 != 0
+		cc[pid] = p.CC
+		payload, start := p.Payload, p.Start
+		if len(payload) == 0 {
+			continue
+		}
 		if pid == 0 {
-			if !start {
+			v, ok := mpegts.Section(p, 0, true)
+			selected, pmtPID, patOK := mpegts.PAT(v)
+			if !ok || !patOK || (patBytes != nil && !bytes.Equal(patBytes, v)) {
 				return nil, false
 			}
-			v, ok := section(payload, 0)
-			if !ok || len(v) != 16 {
-				return nil, false
-			}
-			if binary.BigEndian.Uint16(v[8:10]) == 0 {
-				return nil, false
-			}
-			if patBytes != nil && !bytes.Equal(patBytes, v) {
-				return nil, false
-			}
-			patBytes = v
-			pmt = int(binary.BigEndian.Uint16(v[10:12]) & 8191)
+			patBytes, program, pmt = v, selected, int(pmtPID)
 			continue
 		}
 		if int(pid) == pmt {
-			if !start {
-				return nil, false
-			}
-			v, ok := section(payload, 2)
-			if !ok || len(v) < 16 {
+			v, ok := mpegts.Section(p, 2, true)
+			if !ok || !mpegts.PMTMatches(v, program) {
 				return nil, false
 			}
 			if pmtBytes != nil {

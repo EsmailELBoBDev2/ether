@@ -43,7 +43,7 @@ func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope
 	}
 	// A burst of client retries shares an ID. Older events still use their own ID.
 	p.ID = refusalRowPrefix + cmp.Or(ev.Meta.PlaybackAttemptID, ev.ID)
-	if err := s.recordRefusal(ctx, *p, ev.OccurredAt, problem); err != nil {
+	if err := s.recordRefusal(context.WithValue(ctx, queuePlayObservation{}, true), *p, ev.OccurredAt, problem); err != nil {
 		s.opts.Logger.Warn("record failed playback attempt", "err", err)
 	}
 }
@@ -113,7 +113,7 @@ func (s *Service) recordRefusal(ctx context.Context, p core.PlaySession, at time
 }
 
 func (s *Service) recordAttempt(ctx context.Context, r playSnapshot, start time.Time, device, problem string) error {
-	if start.Unix() < s.opts.Now().Add(-attemptRetention).Unix() {
+	if start.Unix() < r.at.Add(-attemptRetention).Unix() {
 		return nil
 	}
 	p := &r.p

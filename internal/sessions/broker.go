@@ -1445,7 +1445,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	id := rand.Text()
 	if req.Intent.SubtitleSet || (req.Intent.Hints != nil && req.Intent.Hints.ManualSubtitle) {
-		if err := b.RecordAuthorizedSubtitleIntent(ctx, v.ID, req.Item, true); err != nil {
+		if err := b.recordStartSubtitleIntent(ctx, v.ID, req.Item); err != nil {
 			return frontend.PlayPlan{}, err
 		}
 	}

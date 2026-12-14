@@ -286,6 +286,7 @@ func New(db *sql.DB, opts Options) *Service {
 func (s *Service) ObservePlayback(ev playback.Event) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	ctx = context.WithValue(ctx, queuePlayObservation{}, true)
 	if ev.Session == nil {
 		return
 	}
@@ -304,6 +305,13 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 	if err != nil {
 		s.opts.Logger.Warn("record playback stats", "err", err)
 	}
+}
+
+type queuePlayObservation struct{}
+
+// QueueRecord captures a playback event without waiting for the database writer.
+func (s *Service) QueueRecord(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
+	return s.Record(context.WithValue(ctx, queuePlayObservation{}, true), p, ended, problem)
 }
 
 // Record observes a playback session and upserts the history row of the
@@ -337,17 +345,22 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 		s.vmu.Unlock()
 		return nil
 	}
-	if s.observations != nil {
-		err := s.queueObservation(func(ctx context.Context) error { return s.record(ctx, r) })
-		if err == nil && v != nil {
-			s.viewings.acknowledge(v, r.version)
-		}
+	if s.observations != nil && ctx.Value(queuePlayObservation{}) != nil {
+		err := s.queueObservation(func(ctx context.Context) error {
+			s.vmu.Lock()
+			turn := s.enqueuePlayWrite(rowID)
+			s.vmu.Unlock()
+			return s.persistViewing(ctx, r, rowID, v, turn)
+		})
 		s.vmu.Unlock()
 		return err
 	}
 	turn := s.enqueuePlayWrite(rowID)
 	s.vmu.Unlock()
+	return s.persistViewing(ctx, r, rowID, v, turn)
+}
 
+func (s *Service) persistViewing(ctx context.Context, r playSnapshot, rowID string, v *viewing, turn *list.Element) error {
 	defer s.finishPlayWrite(rowID, turn)
 	select {
 	case <-turn.Value.(chan struct{}):
@@ -357,11 +370,20 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if v != nil {
+		s.vmu.Lock()
+		superseded := v.persistedVersion >= r.version
+		s.vmu.Unlock()
+		if superseded {
+			return nil
+		}
+	}
 	if err := s.writePlayRecord(ctx, r); err != nil {
 		return err
 	}
 	if v != nil {
 		s.vmu.Lock()
+		v.persistedVersion = r.version
 		s.viewings.acknowledge(v, r.version)
 		s.vmu.Unlock()
 	}
@@ -423,7 +445,7 @@ func (s *Service) queueObservation(write func(context.Context) error) error {
 }
 
 func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
-	if s.observations != nil {
+	if s.observations != nil && ctx.Value(queuePlayObservation{}) != nil {
 		return s.queueObservation(func(ctx context.Context) error { return s.record(ctx, r) })
 	}
 	if s.plays != nil {

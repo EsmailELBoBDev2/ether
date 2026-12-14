@@ -130,16 +130,33 @@ func (b *Broker) RecordAuthorizedSubtitleIntent(ctx context.Context, viewer int6
 	if b == nil || b.deps.DB == nil {
 		return nil
 	}
+	return NewSubtitleIntents(b.deps.DB).Record(ctx, viewer, key, manual)
+}
+
+func (b *Broker) recordStartSubtitleIntent(ctx context.Context, viewer int64, key core.RatingKey) error {
+	if b == nil || b.deps.DB == nil {
+		return nil
+	}
 	if b.deliveryWrites == nil {
-		return NewSubtitleIntents(b.deps.DB).Record(ctx, viewer, key, manual)
+		return b.RecordAuthorizedSubtitleIntent(ctx, viewer, key, true)
 	}
 	if viewer <= 0 || !key.Valid() {
 		return core.ErrNotAvailable
 	}
 	b.subtitleIntentMu.Lock()
 	defer b.subtitleIntentMu.Unlock()
+	var revision int64
+	err := b.deps.DB.QueryRowContext(ctx, `SELECT COALESCE((SELECT revision FROM sessions_subtitle_intent WHERE viewer_id=? AND rating_key=?),0)`, viewer, int64(key)).Scan(&revision)
+	if err != nil {
+		return err
+	}
 	if !b.deliveryWrites.Enqueue(subtitleIntentKey(viewer, key), func(ctx context.Context) error {
-		return NewSubtitleIntents(b.deps.DB).Record(ctx, viewer, key, manual)
+		// A later explicit track choice takes precedence over a pending start.
+		_, err := b.deps.DB.ExecContext(ctx, `INSERT INTO sessions_subtitle_intent(viewer_id,rating_key,revision,manual)
+SELECT ?,?,1,1 WHERE COALESCE((SELECT revision FROM sessions_subtitle_intent WHERE viewer_id=? AND rating_key=?),0)=?
+ON CONFLICT(viewer_id,rating_key) DO UPDATE SET revision=sessions_subtitle_intent.revision+1,manual=1
+WHERE sessions_subtitle_intent.revision=?`, viewer, int64(key), viewer, int64(key), revision, revision)
+		return err
 	}) {
 		return core.ErrNotAvailable
 	}

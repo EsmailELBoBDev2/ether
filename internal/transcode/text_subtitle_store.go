@@ -368,13 +368,6 @@ func (m *Manager) enqueueTextCues(dir string, minute int64, cues []subtitles.Cue
 	m.textCues.enqueue(dir, minute, cues, m.log)
 }
 
-func (m *Manager) readTextCueWindow(dir string, minute int64) []subtitles.Cue {
-	if m == nil {
-		return readTextCues(filepath.Join(dir, fmt.Sprintf("%08d.json", minute)))
-	}
-	return m.textCues.readWindow(dir, minute)
-}
-
 func persistTextCuesFile(dir string, minute int64, cues []subtitles.Cue) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err

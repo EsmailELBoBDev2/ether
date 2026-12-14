@@ -104,16 +104,3 @@ func dvrInside(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel)
 }
-
-// dvrSafeParent checks the actual parent directory as well as the stored path.
-func dvrSafeParent(dir, path string) bool {
-	if !dvrInside(dir, path) {
-		return false
-	}
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return false
-	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-	return err == nil && (parent == root || dvrInside(root, parent))
-}

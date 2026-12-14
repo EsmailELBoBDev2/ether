@@ -93,3 +93,35 @@ export function prioritizeNewRows<T extends { id: string; priority: number }>(
   let priority = current.reduce((highest, row) => Math.max(highest, row.priority), -1);
   return next.map((row) => (ids.has(row.id) ? row : { ...row, priority: ++priority }));
 }
+
+export const providerConnection = (
+  row: NonNullable<EtherConfig["usenet"]["providers"]>[number],
+) => [row.host.trim(), row.port, row.tls, row.username, row.password, row.connections];
+
+export const debridConnection = (
+  row: NonNullable<NonNullable<EtherConfig["debrid"]>["providers"]>[number],
+) => [row.kind, row.apiKey, row.baseUrl];
+
+export const indexerConnection = (row: Indexer) => [
+  row.url.trim(),
+  row.apiKey,
+  row.kind ?? "",
+  row.protocol ?? "",
+  row.timeoutSeconds,
+];
+
+export type DraftTestKind = "provider" | "indexer" | "debrid";
+
+export function draftConnections(config: EtherConfig | null) {
+  return new Map<string, unknown>([
+    ...(config?.usenet.providers ?? []).map(
+      (row) => [`provider:${row.id}`, providerConnection(row)] as const,
+    ),
+    ...(config?.debrid?.providers ?? []).map(
+      (row) => [`debrid:${row.id}`, debridConnection(row)] as const,
+    ),
+    ...(config?.indexers ?? []).map(
+      (row) => [`indexer:${row.id}`, indexerConnection(row)] as const,
+    ),
+  ]);
+}

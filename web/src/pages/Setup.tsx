@@ -13,7 +13,7 @@ import {
   cn,
 } from "@braedonsaunders/appkit-ui";
 import { Check, ExternalLink, KeyRound, Newspaper, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAppOptional } from "../app-context";
 import { RestartButton } from "../components/RestartDrawer";
@@ -58,7 +58,14 @@ import { addonUrlHasDebridKey, isStremio, normalizeAddonUrl } from "./sources/In
 import { LanguageStep } from "./setup/LanguageStep";
 import { StarterBundlesCard } from "./setup/StarterBundlesCard";
 import { SetupReady, connectDevicePath } from "./setup/SetupReady";
-import { prioritizeNewRows, rebaseSetupDraft, setupStepDraft } from "./setup/draft";
+import {
+  draftConnections,
+  indexerConnection,
+  prioritizeNewRows,
+  rebaseSetupDraft,
+  sameValue,
+  setupStepDraft,
+} from "./setup/draft";
 export { connectDevicePath };
 import {
   householdLanguageFor,
@@ -380,8 +387,6 @@ export function canAdvance(
     debrid?: DebridProvider[];
     debridTests?: Record<string, TestState>;
     skipped: Record<string, boolean>;
-    /** The owner chose a torrent addon and will paste the link on the next step. */
-    readyMade?: boolean;
     /** Indexer id to URL already saved on the server. Unchanged rows count as tested. */
     savedIndexers?: Record<string, string>;
   },
@@ -399,7 +404,7 @@ export function canAdvance(
       const debrid = (opts.debrid ?? []).filter((d) => d.enabled && d.kind && d.apiKey.trim());
       const addons = opts.indexers.filter((i) => i.enabled && isStremio(i) && i.url.trim());
       const present = usenet.length + debrid.length + addons.length > 0;
-      if (!present) return Boolean(opts.readyMade);
+      if (!present) return false;
       if (opts.skipped[step]) return true;
       // Addon links are tested on the indexer step, where their fields are.
       return (
@@ -414,8 +419,10 @@ export function canAdvance(
       return enabled.every((i) => {
         const url = i.url.trim();
         if (!url) return false;
-        if (opts.indexerTests[i.id]?.status === "ok") return true;
-        return opts.savedIndexers?.[i.id] === url;
+        return (
+          indexerStatus(i, opts.indexerTests[i.id], opts.savedIndexers?.[i.id] === url).status ===
+          "ok"
+        );
       });
     }
     case "catalog":
@@ -423,6 +430,12 @@ export function canAdvance(
     default:
       return true;
   }
+}
+
+function indexerStatus(row: Indexer, test: TestState | undefined, saved: boolean): TestState {
+  if (!row.enabled) return { status: "idle" };
+  if (test && test.status !== "idle") return test;
+  return { status: saved ? "ok" : "idle" };
 }
 
 function SetupDebridAddress({
@@ -467,6 +480,16 @@ export default function Setup() {
     !app?.boot.locked?.some((path) => path.startsWith("cache."));
   const presets = app?.boot.setupPresets;
   const locked = app?.boot.locked;
+  const [providerTests, setProviderTests] = useState<Record<string, TestState>>({});
+  const [indexerTests, setIndexerTests] = useState<Record<string, TestState>>({});
+  const [debridTests, setDebridTests] = useState<Record<string, TestState>>({});
+  const requests = useRef(new Map<string, symbol>());
+  const beginRequest = useCallback((key: string) => {
+    const id = Symbol();
+    requests.current.set(key, id);
+    return () => requests.current.get(key) === id;
+  }, []);
+
   const [cfg, setConfigState] = useState<EtherConfig | null>(null);
   const draftRef = useRef<EtherConfig | null>(null);
   const savedConfig = useRef<EtherConfig | null>(null);
@@ -474,6 +497,24 @@ export default function Setup() {
   const setCfg = useCallback((update: EtherConfig | ((draft: EtherConfig) => EtherConfig)) => {
     const draft = draftRef.current;
     const next = typeof update === "function" ? draft && update(draft) : update;
+    const before = draftConnections(draft);
+    const after = draftConnections(next);
+    for (const [key, value] of before) {
+      if (sameValue(value, after.get(key))) continue;
+      requests.current.delete(key);
+      const rowID = key.slice(key.indexOf(":") + 1);
+      const clear = key.startsWith("provider:")
+        ? setProviderTests
+        : key.startsWith("indexer:")
+          ? setIndexerTests
+          : setDebridTests;
+      clear((tests) => {
+        if (!(rowID in tests)) return tests;
+        const nextTests = { ...tests };
+        delete nextTests[rowID];
+        return nextTests;
+      });
+    }
     draftRef.current = next;
     setConfigState(next);
   }, []);
@@ -515,6 +556,7 @@ export default function Setup() {
     }
   });
   const setStep = (n: number) => {
+    requests.current.delete("preset");
     const nextStep = Math.max(0, Math.min(n, wizardSteps(true).length - 1));
     sessionStorage.setItem(SETUP_STEP_KEY, String(nextStep));
     setStepState(nextStep);
@@ -524,9 +566,6 @@ export default function Setup() {
       setParams(nextParams, { replace: true });
     }
   };
-  const [providerTests, setProviderTests] = useState<Record<string, TestState>>({});
-  const [indexerTests, setIndexerTests] = useState<Record<string, TestState>>({});
-  const [debridTests, setDebridTests] = useState<Record<string, TestState>>({});
   const [metadataConfigured, setMetadataConfigured] = useState(false);
   const [tmdbEnabled, setTmdbEnabled] = useState<boolean | null>(null);
   const [metadataKeys, setMetadataKeys] = useState<Partial<Record<BuiltinMetadataSource, string>>>(
@@ -562,7 +601,6 @@ export default function Setup() {
   const [localPassword, setLocalPassword] = useState("");
   const [localPasswordAgain, setLocalPasswordAgain] = useState("");
   const [plexLater, setPlexLater] = useState(false);
-  const [readyMade, setReadyMade] = useState(false);
   const [cacheVolume, setCacheVolume] = useState("");
   const [serverSteps, setServerSteps] = useState<Record<string, boolean>>({});
   const [finished, setFinished] = useState(false);
@@ -578,7 +616,6 @@ export default function Setup() {
   const pinRun = useRef(0);
   const claimRun = useRef(0);
   const claiming = useRef(false);
-  const savedIndexerURLs = useRef<Record<string, string> | null>(null);
 
   const load = useCallback(() => {
     Promise.all([
@@ -613,13 +650,6 @@ export default function Setup() {
           });
           languageBaseline.current = choice;
           setLanguageChoice(choice);
-        }
-        if (!savedIndexerURLs.current) {
-          savedIndexerURLs.current = Object.fromEntries(
-            (c.indexers ?? [])
-              .filter((ix) => ix.id && ix.url.trim())
-              .map((ix) => [ix.id, ix.url.trim()]),
-          );
         }
         const catalogStep = status.steps.find((item) => item.id === "catalog");
         setMetadataConfigured(Boolean(catalogStep?.complete));
@@ -657,6 +687,7 @@ export default function Setup() {
     load();
     return () => {
       mounted.current = false;
+      requests.current.clear();
       diskRun.current++;
       pinRun.current++;
       claimRun.current++;
@@ -808,9 +839,11 @@ export default function Setup() {
           : kind === "debrid"
             ? setDebridTests
             : setOptTests;
+    const current = beginRequest(`${kind}:${key}`);
     setMap((m) => ({ ...m, [key]: { status: "running" } }));
     try {
       const r = await fn();
+      if (!current()) return;
       setMap((m) => ({
         ...m,
         [key]: r.ok
@@ -822,6 +855,7 @@ export default function Setup() {
             },
       }));
     } catch (e) {
+      if (!current()) return;
       setMap((m) => ({
         ...m,
         [key]: {
@@ -839,58 +873,46 @@ export default function Setup() {
   const tmdb = metadata.data?.find((source) => source.id === "tmdb");
   const tvdb = metadata.data?.find((source) => source.id === "tvdb");
   const tvdbConfigured = Boolean(tvdb?.configured || cfg?.catalog.tvdbKey?.trim());
-  const advanceOk = useMemo(
-    () =>
-      cfg
-        ? canAdvance(stepId, {
-            accountReady: showLocalOwner
-              ? localDone ||
-                (localUsername.trim() !== "" &&
-                  localPassword.length >= MIN_LOCAL_PASSWORD &&
-                  localPassword === localPasswordAgain)
-              : Boolean(cfg.plex.claimed && cfg.plex.token) && !plexRecovery && !claimFailed,
-            providers: cfg.usenet.providers ?? [],
-            indexers: cfg.indexers ?? [],
-            providerTests,
-            indexerTests,
-            debrid: cfg.debrid?.providers ?? [],
-            debridTests,
-            metadataReady: Object.values(metadataKeys).some((key) => key?.trim())
-              ? SETUP_METADATA_SOURCES.every(
-                  (source) => !metadataKeys[source]?.trim() || optTests[source]?.status === "ok",
-                )
-              : tmdbEnabled === false
-                ? tvdbConfigured
-                : tmdbEnabled === true || metadataConfigured,
-            skipped,
-            readyMade,
-            savedIndexers: savedIndexerURLs.current ?? {},
-          })
-        : false,
-    [
-      cfg,
-      stepId,
-      plexSelected,
-      providerTests,
-      indexerTests,
-      debridTests,
-      optTests,
-      metadataConfigured,
-      metadataKeys,
-      tmdbEnabled,
-      tvdbConfigured,
-      skipped,
-      localDone,
-      localUsername,
-      localPassword,
-      localPasswordAgain,
-      plexLater,
-      plexRecovery,
-      claimFailed,
-      readyMade,
-    ],
+  const effectiveIndexers = (cfg?.indexers ?? []).map((row) =>
+    cfg?.prowlarr?.disabled && row.prowlarrImport ? { ...row, enabled: false } : row,
   );
-
+  const savedRows = new Map((savedConfig.current?.indexers ?? []).map((row) => [row.id, row]));
+  const savedIndexerURLs: Record<string, string> = {};
+  for (const row of effectiveIndexers) {
+    const saved = savedRows.get(row.id);
+    if (
+      row.enabled &&
+      saved?.enabled &&
+      sameValue(indexerConnection(row), indexerConnection(saved))
+    ) {
+      savedIndexerURLs[row.id] = row.url.trim();
+    }
+  }
+  const advanceOk = cfg
+    ? canAdvance(stepId, {
+        accountReady: showLocalOwner
+          ? localDone ||
+            (localUsername.trim() !== "" &&
+              localPassword.length >= MIN_LOCAL_PASSWORD &&
+              localPassword === localPasswordAgain)
+          : Boolean(cfg.plex.claimed && cfg.plex.token) && !plexRecovery && !claimFailed,
+        providers: cfg.usenet.providers ?? [],
+        indexers: effectiveIndexers,
+        providerTests,
+        indexerTests,
+        debrid: cfg.debrid?.providers ?? [],
+        debridTests,
+        metadataReady: Object.values(metadataKeys).some((key) => key?.trim())
+          ? SETUP_METADATA_SOURCES.every(
+              (source) => !metadataKeys[source]?.trim() || optTests[source]?.status === "ok",
+            )
+          : tmdbEnabled === false
+            ? tvdbConfigured
+            : tmdbEnabled === true || metadataConfigured,
+        skipped,
+        savedIndexers: savedIndexerURLs,
+      })
+    : false;
   if (loadError && !cfg)
     return (
       <div className="p-6">
@@ -936,6 +958,9 @@ export default function Setup() {
 
   const providers = cfg.usenet.providers ?? [];
   const indexers = cfg.indexers ?? [];
+  const torrentio = effectiveIndexers.find(
+    (item) => item.enabled && isStremio(item) && normalizedIndexer(item).url === TORRENTIO_URL,
+  );
   const setProviders = (list: UsenetProvider[]) =>
     setCfg((current) => ({
       ...current,
@@ -1006,6 +1031,7 @@ export default function Setup() {
   }
 
   const next = async (opts?: { defer?: boolean; skipMetadata?: boolean }) => {
+    requests.current.delete("preset");
     setSaving(true);
     setError(null);
     try {
@@ -1768,53 +1794,37 @@ export default function Setup() {
           </SourceChoice>
           {(!presets || presets.includes("torrentio")) && (
             <SourceChoice
-              pressed={
-                readyMade ||
-                indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
-              }
+              pressed={Boolean(torrentio)}
               logo={<StremioMark />}
               title="Torrentio"
               line={t("finds releases; needs debrid to play")}
               detail={t(
                 "Lookups go to torrentio.strem.fun. Prefer your own? Use Torznab (Prowlarr, Jackett, Zilean).",
               )}
-              note={
-                readyMade ||
-                indexers.some((item) => isStremio(item) && item.url.trim() === TORRENTIO_URL)
-                  ? t("Added. You'll test it on the next step.")
-                  : undefined
-              }
+              note={torrentio ? t("Added. You'll test it on the next step.") : undefined}
               onClick={async () => {
-                const chosen = indexers.some(
-                  (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
-                );
-                if (readyMade || chosen) {
-                  const removed = indexers.filter(
-                    (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
-                  );
-                  for (const row of removed) presetChanges.current.set(row.id, null);
-                  setIndexers((rows) => rows.filter((item) => !presetChanges.current.has(item.id)));
-                  setIndexerTests((current) => {
-                    const nextTests = { ...current };
-                    for (const row of removed) delete nextTests[row.id];
-                    return nextTests;
-                  });
-                  setReadyMade(false);
+                const current = beginRequest("preset");
+                if (torrentio) {
+                  presetChanges.current.set(torrentio.id, null);
+                  setIndexers((rows) => rows.filter((row) => row.id !== torrentio.id));
                   return;
                 }
-                let preset: Awaited<ReturnType<typeof api.setupPreset>>;
                 try {
-                  preset = await api.setupPreset("torrentio");
+                  const preset = await api.setupPreset("torrentio");
+                  if (!current()) return;
+                  const row = { ...blankIndexer("stremio"), ...preset };
+                  setIndexers((rows) =>
+                    rows.some((item) => item.id === row.id)
+                      ? rows
+                      : [...rows.filter((item) => !(isStremio(item) && !item.url.trim())), row],
+                  );
+                  const added = draftRef.current?.indexers?.find((item) => item.id === row.id);
+                  if (added) presetChanges.current.set(row.id, added);
+                  setEditingIndexers((editing) => ({ ...editing, [row.id]: true }));
+                  void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
                 } catch (error) {
-                  setError(error);
-                  return;
+                  if (current()) setError(error);
                 }
-                const row = { ...blankIndexer("stremio"), ...preset };
-                setIndexers((rows) => [...rows, row]);
-                const added = draftRef.current?.indexers?.find((item) => item.id === row.id);
-                if (added) presetChanges.current.set(row.id, added);
-                setReadyMade(true);
-                void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
               }}
             />
           )}
@@ -1835,9 +1845,10 @@ export default function Setup() {
           {indexers.map((ix, i) => {
             const type = indexerType(ix);
             const addon = type === "stremio";
-            const savedURL = savedIndexerURLs.current?.[ix.id];
-            const alreadyPassed = Boolean(savedURL && savedURL === ix.url.trim());
-            if (alreadyPassed && !editingIndexers[ix.id]) {
+            const saved = Boolean(savedIndexerURLs[ix.id]);
+            const effective = effectiveIndexers[i] ?? ix;
+            const status = indexerStatus(effective, indexerTests[ix.id], saved);
+            if (saved && status.status === "ok" && !editingIndexers[ix.id]) {
               return (
                 <fieldset
                   key={ix.id || i}
@@ -1865,6 +1876,11 @@ export default function Setup() {
               <fieldset key={ix.id || i} className="rounded-xl border border-border bg-surface p-4">
                 <legend className="px-1 text-sm font-medium text-fg">
                   {ix.name || t("Indexer {number}", { number: i + 1 })}
+                  {!effective.enabled && (
+                    <Badge variant="secondary" className="ml-2">
+                      {t("Disabled")}
+                    </Badge>
+                  )}
                 </legend>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label={t("Type")}>
@@ -1956,7 +1972,7 @@ export default function Setup() {
                   </label>
                   <span className="flex items-center gap-2">
                     <TestButton
-                      state={indexerTests[ix.id] ?? { status: "idle" }}
+                      state={status}
                       onTest={() =>
                         void runTest("indexer", ix.id, () => api.testIndexer(normalizedIndexer(ix)))
                       }
@@ -2113,6 +2129,7 @@ export default function Setup() {
                       (source === "tvdb" && builtIn)
                     }
                     onChange={(key) => {
+                      requests.current.delete(`opt:${source}`);
                       setMetadataKeys((current) => ({ ...current, [source]: key }));
                       setOptTests((current) => ({ ...current, [source]: { status: "idle" } }));
                     }}

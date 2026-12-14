@@ -607,6 +607,19 @@ func (ix Indexer) IsTorrent() bool {
 }
 
 // IsStremio reports whether the indexer is a Stremio stream add-on.
+// EffectiveIndexers applies integration availability without altering stored rows.
+func (c Config) EffectiveIndexers() []Indexer {
+	indexers := append([]Indexer(nil), c.Indexers...)
+	if c.Prowlarr.Disabled {
+		for i := range indexers {
+			if indexers[i].ProwlarrImport != nil {
+				indexers[i].Enabled = false
+			}
+		}
+	}
+	return indexers
+}
+
 func (ix Indexer) IsStremio() bool { return ix.Kind == IndexerKindStremio }
 
 // IsZilean reports whether the indexer is a self-hosted Zilean instance.

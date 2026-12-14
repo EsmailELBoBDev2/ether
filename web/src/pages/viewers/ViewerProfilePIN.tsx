@@ -40,8 +40,8 @@ export function ProfilePINFields({
   const inputId = useId();
   return (
     <section>
-      <h2 className="border-b border-border pb-2 font-semibold">{t("Profile PIN")}</h2>
-      <div className="mx-5 divide-y divide-border border-b border-border">
+      <h2 className="font-semibold">{t("Profile PIN")}</h2>
+      <div className="divide-y divide-border">
         <SettingsRow
           stacked
           className="px-0"
@@ -154,7 +154,7 @@ export function ViewerProfilePIN({
         </Button>
       </ProfilePINFields>
       {error && (
-        <p role="alert" className="px-5 text-sm text-danger">
+        <p role="alert" className="text-sm text-danger">
           {error}
         </p>
       )}

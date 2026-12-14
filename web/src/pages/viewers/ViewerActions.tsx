@@ -29,7 +29,6 @@ import {
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
-import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { PasswordInput } from "../../components/fields";
@@ -39,6 +38,7 @@ import { t, tn } from "../../i18n";
 import { api, ApiError, apiFetch, errorMessage } from "../../lib/api";
 import type { Viewer, ViewerDetail } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
+import { PluginActionMenu } from "../../viewspec/slots/Slots";
 import { MIN_LOCAL_PASSWORD } from "../me/SignInMethods";
 import { ViewerContactDrawer } from "./ViewerContact";
 import { KidProfileSwitch } from "./ViewerKidControls";
@@ -70,6 +70,7 @@ type Panel =
 export function ViewerActions({
   viewer,
   onChange,
+  onPluginRefresh,
   onRebuild,
   rebuilding,
   onPreviewHome,
@@ -77,6 +78,7 @@ export function ViewerActions({
 }: {
   viewer: ViewerDetail;
   onChange: () => void;
+  onPluginRefresh: () => void;
   onRebuild: () => void;
   rebuilding: boolean;
   onPreviewHome: () => void;
@@ -327,11 +329,21 @@ export function ViewerActions({
 
   return (
     <>
-      <ActionMenu items={items} variant="outline" size="sm" label={t("Actions")} scrollable>
+      <PluginActionMenu
+        slot="actionMenu.viewer"
+        recordId={String(id)}
+        items={items}
+        onRefresh={onPluginRefresh}
+        variant="outline"
+        size="sm"
+        label={t("Actions")}
+        scrollable
+        separatePluginActions
+      >
         {t("Actions")} <ChevronDown size={14} />
-      </ActionMenu>
+      </PluginActionMenu>
       {panel === "contact" && canSeeContact && (
-        <ViewerContactDrawer viewerId={id} onClose={() => setPanel(null)} />
+        <ViewerContactDrawer viewerId={id} viewerName={name} onClose={() => setPanel(null)} />
       )}
       {panel === "kid" && canMarkKid && (
         <KidProfileSwitch

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -52,6 +53,14 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 	}
 
 	spacing := p.addSpacing
+	if !background {
+		read := laneOf(ctx)
+		if read.Lane == lane.Play && read.Marks&lane.MarkExplicitPlay != 0 {
+			// Try the next copy within this Play's open budget. Still record
+			// the add for the shared minute budget and for background spacing.
+			spacing = 0
+		}
+	}
 	var next time.Time
 	// The caller holds mu for admission bookkeeping. Only the in-memory
 	// fallback needs it while reserving an add; the DB transaction serializes
@@ -91,6 +100,13 @@ func (p *accountPacer) updateRDAdds(ctx context.Context, spacing time.Duration, 
 	if !p.hasRDAddDB() {
 		_, err := update(ctx, nil, &p.rdAdds)
 		return err
+	}
+	// A Play may waive the wait. Keep its admission for callers that still
+	// observe the configured spacing, even when it exceeds a minute.
+	if spacing == 0 {
+		p.mu.Lock()
+		spacing = p.addSpacing
+		p.mu.Unlock()
 	}
 	db := p.answers.db
 	tx, err := db.BeginTx(ctx, nil)

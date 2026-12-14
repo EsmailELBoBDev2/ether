@@ -5,6 +5,7 @@ import { Drawer } from "../../components/Drawer";
 import { Field } from "../../components/fields";
 import { LoadingRows, MutationError } from "../../components/feedback";
 import { t } from "../../i18n";
+import { useLocale } from "../../i18n/react";
 import { errorMessage } from "../../lib/api";
 import { flowsApi } from "../../lib/flowsApi";
 import { StepTrace } from "./RunTrace";
@@ -61,6 +62,7 @@ export function TestRunDrawer({
 }
 
 function TestRunForm({ flowId, graph, limits, catalogue }: TestRunDraft) {
+  const { locale } = useLocale();
   const samples = useMemo(() => {
     type Sample = {
       key: string;
@@ -113,7 +115,7 @@ function TestRunForm({ flowId, graph, limits, catalogue }: TestRunDraft) {
       label:
         counts.get(option.label) === 1 ? option.label : `${option.label} · ${option.nodeLabel}`,
     }));
-  }, [graph, catalogue]);
+  }, [graph, catalogue, locale]);
   const [sampleKey, setSampleKey] = useState("");
   const sample = samples.find((option) => option.key === sampleKey) ?? samples[0];
   const scope = useMemo(() => ({ flowId, graph, limits, sample }), [flowId, graph, limits, sample]);

@@ -16,7 +16,7 @@ import { useAsync } from "../../../lib/hooks";
 import { localToday } from "../../calendar/model";
 import { AddNzbDrawer, type AddNzbTarget } from "./AddNzbDrawer";
 import { CatalogTags } from "./CatalogTags";
-import { TitleSpending } from "./TitleSpending";
+import { loadTitleSpending, TitleSpending } from "./TitleSpending";
 import { TitleAvailability } from "./TitleAvailability";
 import { TitleEpisodeOrder } from "./TitleEpisodeOrder";
 import { EditTitleDetails } from "./EditTitleDetails";
@@ -95,6 +95,12 @@ export function TitleInspector({
     (signal) => (isMovie ? titleScheduleApi.releases(titleKey, signal) : Promise.resolve(null)),
     [titleKey, isMovie],
   );
+  const spending = useAsync(
+    (signal) => (title ? loadTitleSpending(title.key, signal) : Promise.resolve(null)),
+    [],
+    title?.key,
+  );
+  const spendingPage = spending.data?.entries?.length ? spending.data : undefined;
   const [editFooter, setEditFooter] = useState<HTMLDivElement | null>(null);
   const [editing, setEditing] = useState<{ key: string; title: string }>();
   const [addingNzb, setAddingNzb] = useState<{ target?: AddNzbTarget } | null>(null);
@@ -116,14 +122,13 @@ export function TitleInspector({
           { key: "episodes", label: t("Episodes") },
           { key: "calendar", label: t("Calendar") },
           { key: "availability", label: t("Availability") },
-          { key: "spending", label: t("Spending history") },
         ]
       : [
           { key: "overview", label: t("Overview") },
           { key: "releases", label: t("Releases") },
           { key: "availability", label: t("Availability") },
-          { key: "spending", label: t("Spending history") },
         ];
+  if (spendingPage) tabs.push({ key: "spending", label: t("Spending history") });
   const active = tabs.some((x) => x.key === tab) ? tab : "overview";
 
   const openEpisode = (e: Pick<ScheduleEpisode, "season" | "key">) => {
@@ -179,6 +184,7 @@ export function TitleInspector({
                 schedule.reload(),
                 releases.reload(),
                 library.reload(),
+                spending.reload(),
               ]);
               setArtworkRevision((revision) => revision + 1);
               onLibraryChange?.();
@@ -324,9 +330,10 @@ export function TitleInspector({
         <TitleCalendar title={title} schedule={schedule} onOpen={openEpisode} />
       ) : active === "releases" ? (
         <TitleReleases releases={releases} />
-      ) : active === "spending" ? (
+      ) : active === "spending" && spendingPage ? (
         <TitleSpending
           key={title.key}
+          initialPage={spendingPage}
           titleKey={title.key}
           title={title.title}
           footer={spendingFooter}

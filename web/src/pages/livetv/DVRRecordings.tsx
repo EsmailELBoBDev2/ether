@@ -488,7 +488,11 @@ function RecordingLists({
 
   return (
     <div className="mx-auto w-full max-w-[90rem] space-y-4 p-4 sm:p-6">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 [&>div]:mb-0">
+      <div
+        role="group"
+        aria-label={t("Recordings")}
+        className="flex min-w-0 flex-wrap items-center gap-2 [&>div]:mb-0"
+      >
         <SubtabNav
           ariaLabel={t("Recordings")}
           tabs={tabs}

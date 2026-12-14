@@ -173,7 +173,9 @@ describe("Catalog workspace", () => {
     const selectLoaded = await screen.findByRole("button", { name: "Select loaded titles" });
     const toolbar = selectLoaded.parentElement!;
     fireEvent.click(selectLoaded);
-    fireEvent.click(within(toolbar).getByRole("button", { name: "Add to Watchlist" }));
+    fireEvent.click(within(toolbar).getByRole("button", { name: "1 selected" }));
+    const selection = await screen.findByRole("menu", { name: "1 selected" });
+    fireEvent.click(within(selection).getByRole("menuitem", { name: "Add to Watchlist" }));
     await screen.findByRole("button", { name: "Remove from Watchlist" });
     expect(calls(fake, "PUT", `/discovery/users/1/catalog/${title.key}`)).toHaveLength(1);
   });

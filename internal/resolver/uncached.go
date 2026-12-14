@@ -26,7 +26,7 @@ type usenetInventory interface {
 const maxQueueAttempts = 3
 
 // uncachedOutcome settles a resolve with confirmed cache misses, deferred
-// torrent checks, or confirmed broken Usenet releases. Deferred checks
+// torrent checks, title mismatches, or confirmed broken Usenet releases. Deferred checks
 // contribute no cache evidence. If a list lookup was deferred and there
 // are no confirmed misses, ask the player to retry.
 //
@@ -56,7 +56,7 @@ func (s *Service) uncachedOutcome(ctx context.Context, ranked []candidate, resul
 			}
 		case debrid.IsListLookupDeferred(ct.err):
 			lookupDeferred = ct.err
-		case errors.Is(ct.err, core.ErrWrongContent):
+		case errors.Is(ct.err, core.ErrWrongContent) && !errors.Is(ct.err, core.ErrTrackNotInRelease):
 			if wrongContent == nil {
 				wrongContent = ct.err
 			}

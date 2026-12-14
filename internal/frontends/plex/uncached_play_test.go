@@ -371,7 +371,7 @@ func TestEveryCandidateUncachedMatrix(t *testing.T) {
 				// Exercise every endpoint through a completed download without
 				// spending a real account spacing interval between requests.
 				e := newUncachedEnv(t, kind, cachedOnly, false, time.Nanosecond)
-				want := msgPlayFailed
+				want := core.CopyNotReadyMessage
 				webStatus, decisionStatus, startStatus, retryAfter := float64(codeGeneralError), http.StatusOK, http.StatusNotFound, ""
 				if !cachedOnly {
 					want = "Getting playback ready…"
@@ -437,23 +437,17 @@ func TestEveryCandidateUncachedMatrix(t *testing.T) {
 	}
 }
 
-func TestRealDebridPacingPreservesUncachedPlaybackReason(t *testing.T) {
-	for _, cachedOnly := range []bool{true, false} {
-		t.Run(fmt.Sprintf("cachedOnly=%v", cachedOnly), func(t *testing.T) {
-			e := newUncachedEnv(t, config.DebridRealDebrid, cachedOnly, false, 0)
-			wantCode, wantText := float64(codeGeneralError), msgPlayFailed
-			if !cachedOnly {
-				wantCode, wantText = http.StatusServiceUnavailable, "Getting playback ready…"
-			}
-			for _, session := range []string{"first", "retry"} {
-				if code, message := e.decide(t, session); code != wantCode || message != wantText {
-					t.Fatalf("%s: got %v %q, want %v %q", session, code, message, wantCode, wantText)
-				}
-			}
-			if adds, remaining := len(e.remote.added()), e.onAccount(); adds != 1 || remaining != 0 {
-				t.Fatalf("expected one cache probe and no queued download, got %d adds and %d on account", adds, remaining)
-			}
-		})
+func TestRealDebridForegroundPlayTriesNextCachedCopy(t *testing.T) {
+	e := newUncachedEnv(t, config.DebridRealDebrid, true, false, 0)
+	// The 1080p copy ranks first but the service only has the 720p copy.
+	e.ix.torrents = e.ix.torrents[2:]
+	e.remote.finish(e.hashes[3])
+	if code, message := e.decide(t, "cached-fallback"); code == codeGeneralError || code == http.StatusServiceUnavailable {
+		t.Fatalf("expected the cached copy to play, got %v %q", code, message)
+	}
+	adds := e.remote.added()
+	if len(adds) != 2 || adds[0] != e.hashes[2] || adds[1] != e.hashes[3] {
+		t.Fatalf("expected the uncached copy followed by the cached copy, got adds %v", adds)
 	}
 }
 
@@ -486,13 +480,13 @@ func TestUncachedReasonsAreNamed(t *testing.T) {
 		t.Fatalf("refused: %q", text)
 	}
 	e = newUncachedEnv(t, config.DebridTorBox, true, true, 0)
-	if _, text := e.decide(t, "usenet"); text != msgPlayFailed {
+	if _, text := e.decide(t, "usenet"); text != core.CopyNotReadyMessage {
 		t.Fatalf("Usenet found nothing: %q", text)
 	}
 	e = newUncachedEnv(t, config.DebridTorBox, true, true, 0)
 	e.ix.usenet = []core.Release{{ID: "u1", GUID: "u1", Indexer: "offline", Name: "Fjord.Harbor.1999.1080p.WEB-DL.H264-NZB", Size: 6 << 30, PubDate: time.Now().Add(-24 * time.Hour), NZBURL: "x"}}
 	e.ix.nzbErr = fmt.Errorf("nzb: %w", core.ErrArticleMissing)
-	if _, text := e.decide(t, "usenet2"); text != msgPlayFailed {
+	if _, text := e.decide(t, "usenet2"); text != core.CopyNotReadyMessage {
 		t.Fatalf("Usenet releases broken: %q", text)
 	}
 }

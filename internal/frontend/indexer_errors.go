@@ -137,7 +137,8 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	case errors.Is(err, core.ErrWrongContent):
 		message := core.CopyTitleMismatchMessage
 		return "version_unavailable", http.StatusUnprocessableEntity, rowtext.Label(message).Render(rowtext.Locale(languages...), message)
-	case errors.As(err, &uncached) && !errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrPreparing):
+	case errors.As(err, &uncached) && !errors.Is(err, core.ErrDownloadQueued) &&
+		!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrPreparing):
 		message := core.CopyNotReadyMessage
 		return "playback_unavailable", http.StatusNotFound, rowtext.Label(message).Render(rowtext.Locale(languages...), message)
 	case errors.Is(err, core.ErrDebridAddPaced):

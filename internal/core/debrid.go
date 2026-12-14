@@ -153,7 +153,12 @@ var ErrPrivateUncached error = privateUncachedError{}
 
 // ErrDebridAddPaced reports that Ether deferred an add before calling the provider.
 // It carries no information about whether the release is cached or accepted.
-var ErrDebridAddPaced = fmt.Errorf("%s: %w", CopyCheckTimeoutMessage, ErrSourceUnavailable)
+var ErrDebridAddPaced error = debridAddPacedError{}
+
+type debridAddPacedError struct{}
+
+func (debridAddPacedError) Error() string { return CopyCheckTimeoutMessage }
+func (debridAddPacedError) Unwrap() error { return ErrSourceUnavailable }
 
 // ErrDownloadWaiting reports that a known uncached release is waiting to be
 // submitted. A later Play retry can submit it when an add slot opens.

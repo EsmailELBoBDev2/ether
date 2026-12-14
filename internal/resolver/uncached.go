@@ -26,9 +26,9 @@ type usenetInventory interface {
 const maxQueueAttempts = 3
 
 // uncachedOutcome settles a resolve with confirmed cache misses, deferred
-// torrent checks, title mismatches, or confirmed broken Usenet releases. Deferred checks
-// contribute no cache evidence. If a list lookup was deferred and there
-// are no confirmed misses, ask the player to retry.
+// torrent checks, title mismatches, or confirmed broken Usenet releases.
+// Deferred checks contribute no cache evidence. If a list lookup was deferred
+// and there are no confirmed misses, ask the player to retry.
 //
 // With cached-only on (or for a warm-up, which never starts downloads) the
 // answer is a *core.UncachedError. With it off, the best uncached release in

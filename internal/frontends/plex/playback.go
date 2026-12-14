@@ -1641,7 +1641,7 @@ func onDemandSession(ps *frontend.PlaySession) bool {
 // handleDecision is /video/:/transcode/universal/decision.
 func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	requestCtx := r.Context()
-	ctx, cancel := context.WithTimeout(requestCtx, playbackAdmissionTimeout)
+	ctx, cancel := context.WithTimeout(frontend.WithExplicitPlay(requestCtx), playbackAdmissionTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	phase := "request"
@@ -4079,6 +4079,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	pluginMusic := s.isPluginMusicTitle(ctx, key, title)
 	fromStart := rangeFromStart(r)
+	if !download && r.Method == http.MethodGet {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
 	preRelease := releaseID

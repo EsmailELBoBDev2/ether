@@ -1812,6 +1812,11 @@ func (s *Server) withSectionVisibilityScope(ctx context.Context, sec Section, u 
 	return ctx
 }
 
+func localLibraryScope(ctx context.Context) (frontend.Filter, bool) {
+	scope, ok := frontend.LibraryVisibilityScope(ctx)
+	return scope, ok && len(scope.CatalogueSources) == 1 && frontend.IsLocalCatalogueSource(scope.CatalogueSources[0])
+}
+
 func (s *Server) filterSectionMembers(ctx context.Context, sec Section, items []frontend.Title) []frontend.Title {
 	if scoped, ok := s.scopedSectionMembers(ctx, sec, items); ok {
 		return scoped

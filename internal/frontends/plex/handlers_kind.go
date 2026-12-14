@@ -19,6 +19,7 @@ import (
 func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 	q := r.URL.Query()
 	_, allTitle := sectionTypeTitle(sec)
 	mc := s.sectionContainer(sec)
@@ -309,7 +310,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		total = br.limit
 	}
 	mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, t, sub, q, items)
-	if !isPlugin && len(mc.Metadata) < len(items) && offset+len(items) >= total {
+	if _, local := localLibraryScope(ctx); !local && !isPlugin && len(mc.Metadata) < len(items) && offset+len(items) >= total {
 		total = max(offset+len(mc.Metadata), 0)
 	}
 	mc.Size = len(mc.Metadata)

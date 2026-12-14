@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // FileVersionLabel describes a file using only recognized media facts.
@@ -26,7 +27,9 @@ func FileVersionLabel(v core.ReleaseVariant) string {
 			codec = video.Codec
 		}
 		switch {
-		case video.DolbyVision:
+		case video.DolbyVision, video.DolbyVisionProfile > 0,
+			video.ProbedDolbyVisionProfile != nil && *video.ProbedDolbyVisionProfile > 0,
+			video.DolbyVisionConfigurationPresent != nil && *video.DolbyVisionConfigurationPresent:
 			dynamicRange = "DV"
 		case video.HDR10Plus != nil && *video.HDR10Plus:
 			dynamicRange = "HDR10+"
@@ -56,6 +59,15 @@ func FileVersionLabel(v core.ReleaseVariant) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// VersionFileLabel uses the release facts carried by a version projection,
+// with a media-only fallback for older callers that supply just a probe.
+func VersionFileLabel(v frontend.Version) string {
+	if v.Display.FileLabel != "" {
+		return v.Display.FileLabel
+	}
+	return FileVersionLabel(core.ReleaseVariant{Edition: v.Edition, Info: v.Media})
 }
 
 func fileVideoCodec(codec string) string {

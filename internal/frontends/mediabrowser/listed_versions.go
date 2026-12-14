@@ -84,6 +84,7 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	}
 	out := make([]any, 0, len(versions)-1)
 	usedLabels := map[string]bool{versions[0].Label: true}
+	usedFiles := versionDisplayFiles(title, auto)
 	for _, v := range versions {
 		if v.Auto || v.ID == "" {
 			continue
@@ -111,6 +112,7 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		applyLanguageVersionAudioDefault(source, v.Info, v.ID)
 		jellyfinMediaSourceShape(source, title.Title)
 		delete(source, "Chapters")
+		versionDisplayFile(source, title, quality.FileVersionLabel(v), v.Info, usedFiles)
 		i.completeFileSource(r, source, title, "")
 		out = append(out, source)
 	}

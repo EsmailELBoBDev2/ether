@@ -99,7 +99,7 @@ func VerifiedVariantLabel(v core.ReleaseVariant) string {
 
 // VariantDisplay keeps known source facts separate from playback estimates.
 func VariantDisplay(v core.ReleaseVariant, movie bool) frontend.VersionDisplay {
-	out := frontend.VersionDisplay{Label: VariantLabel(v), Size: v.Info.FileSize}
+	out := frontend.VersionDisplay{Label: VariantLabel(v), FileLabel: FileVersionLabel(v), Size: v.Info.FileSize}
 	if out.Size <= 0 && !v.Info.Estimated {
 		out.Size = v.Info.Size
 	}

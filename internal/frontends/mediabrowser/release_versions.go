@@ -273,7 +273,7 @@ func (i *instance) releaseVersionSources(r *http.Request, scope frontend.Version
 			addChapters(auto, info)
 		}
 	}
-	return i.releaseVersionSourcesFor(r, scope, key, title.Language, variants, auto)
+	return i.releaseVersionSourcesWith(r, scope, key, title.Language, variants, auto, nil, title)
 }
 
 // applyVersionMediaFacts fills an Auto source from its version, preferring
@@ -317,14 +317,14 @@ func hasMediaStreams(source map[string]any) bool {
 // releaseVersionSourcesFor is releaseVersionSources with an already-resolved
 // variant list, so PlaybackInfo does not resolve it twice.
 func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, original string, variants []frontend.ReleaseVariant, auto map[string]any) []any {
-	return i.releaseVersionSourcesWith(r, scope, key, original, variants, auto, nil)
+	return i.releaseVersionSourcesWith(r, scope, key, original, variants, auto, nil, frontend.Title{})
 }
 
 // releaseVersionSourcesWith is releaseVersionSourcesFor using what
 // prefetchReleaseMenu already read for the same variants (nil reads it all
 // here). A handle batch that failed ahead of time is issued again here, so
 // the list matches one built without the prefetch.
-func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, original string, variants []frontend.ReleaseVariant, auto map[string]any, prefetch *releaseMenuPrefetch) []any {
+func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, original string, variants []frontend.ReleaseVariant, auto map[string]any, prefetch *releaseMenuPrefetch, title frontend.Title) []any {
 	if len(variants) < 2 {
 		return nil
 	}
@@ -372,6 +372,7 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 		}
 	}
 	offered := 0
+	usedFiles := versionDisplayFiles(title, auto)
 	usedLabels := map[string]bool{autoVersionName: true}
 	for n, v := range variants {
 		if v.Auto {
@@ -390,6 +391,11 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 			continue
 		}
 		source["Name"] = quality.DistinctVersionLabel(source["Name"].(string), usedLabels)
+		fileMedia := v.Info
+		if fileMedia.Container == "" {
+			fileMedia.Container = v.Release.Info.Container
+		}
+		versionDisplayFile(source, title, quality.FileVersionLabel(v), fileMedia, usedFiles)
 		out = append(out, source)
 		offered++
 	}
@@ -638,6 +644,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	// add that same source a second time.
 	autoListed := false
 	usedLabels := map[string]bool{autoVersionName: true}
+	usedFiles := versionDisplayFiles(d.Title, defaultSource)
 	for n, version := range d.Versions {
 		if releaseID != "" && version.ID != releaseID && version.ReleaseID != releaseID {
 			continue
@@ -693,6 +700,9 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		plan := frontend.PlanRequest{Viewer: v, Device: scope.Device, Protocol: i.protocol, Item: key, Version: handle, Caps: scope.Caps, Intent: frontend.PlayIntent{Estimate: true, ExactVersion: true, AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true}}}
 		if path := i.lazySourceURL(r, token, plan); path != "" {
 			source["Path"] = path
+		}
+		if len(sources) > 0 {
+			versionDisplayFile(source, d.Title, quality.VersionFileLabel(version), version.Media, usedFiles)
 		}
 		if i.protocol == "jellyfin" {
 			offerJellyfinStatic(source, frontend.DecideOptions{DirectPlay: true, DirectStream: true})

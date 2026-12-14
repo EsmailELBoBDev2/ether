@@ -241,7 +241,7 @@ func TestEstimatedVersionsShowKnownReleaseFacts(t *testing.T) {
 			t.Errorf("%s: estimated media published as known: %+v", path, unknown)
 		}
 		if known.FileID != "102" || known.Size != 6<<30 || known.Resolution != "1080p" || known.Audio != "eac3" ||
-			known.Label != "1080p · DD+ 5.1 · 6.0 GB" || known.ReleaseName != release.Name || known.FileName != release.Name {
+			known.Label != "1080p · DD+ 5.1 · 6.0 GB" || known.ReleaseName != release.Name || known.FileName != "Untitled - 1080p.mp4" {
 			t.Errorf("%s: missing version facts: %+v", path, known)
 		}
 		for _, absent := range []string{`"video_tracks"`, `"audio_tracks"`, `"playback_variants"`, release.Indexer} {

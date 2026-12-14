@@ -6,6 +6,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 )
 
 // completeFileSource fills in the wire description of a VOD source from the
@@ -59,6 +60,30 @@ func (i *instance) completeFileSource(r *http.Request, source map[string]any, ti
 	source["Path"] = staticSourcePath(r, title.Key, id, audio)
 }
 
+// versionDisplayFile describes a source that has no delivery URL of its own.
+// The default source can still carry an authorized WebDAV path.
+func versionDisplayFile(source map[string]any, title frontend.Title, label string, media frontend.MediaInfo, used map[string]bool) {
+	if path, _ := source["Path"].(string); path != "" {
+		return
+	}
+	if mbDeclaredNonVideo(title) || (title.Type != "movie" && title.Type != "episode") || media.AudioOnly() {
+		return
+	}
+	ext := libpath.MediaExtension(media.Container, false)
+	file := libpath.MediaFile(&title, "", label, ext)
+	source["Path"] = libpath.DistinctMediaFile(file, used)
+	if _, transcoding := source["TranscodingUrl"]; !transcoding {
+		source["Protocol"] = "File"
+		source["IsRemote"] = false
+	}
+}
+
+// versionDisplayFiles reserves the default source's fallback library path.
+func versionDisplayFiles(title frontend.Title, auto map[string]any) map[string]bool {
+	container, _ := auto["Container"].(string)
+	return map[string]bool{jellyfinLibraryPath(title, container): true}
+}
+
 // This is an authenticated server route, with a scoped source id for a
 // version. No upstream path or account credential is included.
 func staticSourcePath(r *http.Request, key frontend.RatingKey, sourceID string, audio bool) string {
@@ -92,7 +117,11 @@ func (i *instance) completeDetailSources(r *http.Request, dto map[string]any, de
 				Streams: detail.Tracks, Estimated: detail.TracksEstimated,
 			}))
 		}
-		i.completeFileSource(r, source, detail.Title, path)
+		sourcePath := path
+		if n > 0 && !mbDeclaredNonVideo(detail.Title) && (detail.Title.Type == "movie" || detail.Title.Type == "episode") {
+			sourcePath = ""
+		}
+		i.completeFileSource(r, source, detail.Title, sourcePath)
 		if n == 0 {
 			dto["MediaStreams"] = source["MediaStreams"]
 			dto["Container"] = source["Container"]

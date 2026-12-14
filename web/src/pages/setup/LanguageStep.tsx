@@ -37,7 +37,7 @@ export function LanguageStep({
   onChange,
 }: {
   choice: HouseholdLanguage;
-  onChange: (next: HouseholdLanguage) => void;
+  onChange: (next: HouseholdLanguage | ((current: HouseholdLanguage) => HouseholdLanguage)) => void;
 }) {
   const { locale, setLocale } = useLocale();
   const labels = searchSelectLabels();
@@ -115,8 +115,11 @@ export function LanguageStep({
     onChange(withConsoleLanguage(choice, localeNext));
     rememberLocale(localeNext);
     void loadLocale(localeNext)
-      .then((active) => {
-        if (active) return setLocale(localeNext);
+      .then(async (active) => {
+        if (!active) return;
+        await setLocale(localeNext);
+        // Refresh the translated copy after loading, keeping any newer field edits.
+        onChange((current) => (current.console === localeNext ? { ...current } : current));
       })
       .catch(() => setLocale(localeNext));
   };

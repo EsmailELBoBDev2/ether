@@ -1391,7 +1391,14 @@ export default function Setup() {
 
       <fieldset disabled={writing} inert={writing} className="min-w-0 space-y-4">
         {stepId === "language" && languageChoice ? (
-          <LanguageStep choice={languageChoice} onChange={setLanguageChoice} />
+          <LanguageStep
+            choice={languageChoice}
+            onChange={(next) =>
+              setLanguageChoice((current) =>
+                typeof next === "function" ? current && next(current) : next,
+              )
+            }
+          />
         ) : null}
         {stepId === "apps" ? (
           <div className="space-y-4">

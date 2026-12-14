@@ -37,9 +37,13 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		catalogValidation(w, r, "group", "Unknown catalog grouping.")
 		return
 	}
-	if q.Get("group") == "work" && q.Get("type") != "movie" && q.Get("type") != "series" && q.Get("type") != "video" {
-		catalogUnsupported(w, "Literary work grouping is unavailable.")
-		return
+	if q.Get("group") == "work" {
+		switch catalogMediaType(q.Get("type")) {
+		case "movie", "series", "video":
+		default:
+			catalogUnsupported(w, "Literary work grouping is unavailable.")
+			return
+		}
 	}
 	limit := 50
 	if q.Has("limit") {
@@ -109,12 +113,6 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		i.sectionBrowse(w, r, offset, limit)
 		return
-	}
-	switch source {
-	case "history":
-		if q.Get("sort") == "" {
-			query.Sort, query.Desc = frontend.SortPlayed, true
-		}
 	}
 	switch source {
 	case "favorites", "watchlist", "history":

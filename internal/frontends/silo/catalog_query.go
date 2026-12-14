@@ -71,6 +71,13 @@ func catalogValidation(w http.ResponseWriter, r *http.Request, field, detail str
 	validationFailure(w, prefix+field, "invalid", detail)
 }
 
+func catalogMediaType(media string) string {
+	if media == "show" {
+		return "series"
+	}
+	return media
+}
+
 func catalogQueryOptions(q url.Values, viewer int64) (frontend.ItemQuery, error) {
 	var query frontend.ItemQuery
 	query.Filter.NameStartsWith = q.Get("name_prefix")
@@ -85,14 +92,14 @@ func catalogQueryOptions(q url.Values, viewer int64) (frontend.ItemQuery, error)
 			*target = v
 		}
 	}
-	switch q.Get("type") {
+	switch catalogMediaType(q.Get("type")) {
 	case "":
 	case "video", "video_with_episodes":
 		query.Types = []frontend.MediaType{frontend.TypeMovie, frontend.TypeShow}
 		query.CatalogueOnly = true
 	case "movie":
 		query.Types = []frontend.MediaType{frontend.TypeMovie}
-	case "series", "show":
+	case "series":
 		query.Types = []frontend.MediaType{frontend.TypeShow}
 	case "episode":
 		query.Types, query.Recursive = []frontend.MediaType{frontend.TypeEpisode}, true
@@ -105,7 +112,9 @@ func catalogQueryOptions(q url.Values, viewer int64) (frontend.ItemQuery, error)
 	desc := strings.HasPrefix(sort, "-")
 	switch strings.TrimPrefix(sort, "-") {
 	case "":
-		if q.Get("q") == "" {
+		if q.Get("source") == "history" {
+			query.Sort, desc = frontend.SortPlayed, true
+		} else if q.Get("q") == "" {
 			query.Sort, desc = frontend.SortAdded, true
 		}
 	case "relevance":

@@ -2705,7 +2705,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
-	direct := fo.strictDirect || s.decision == core.DecisionDirectPlay
+	// Keep the existing candidate order and parallel search for transport
+	// streams. Publication applies the same restart requirement to every file.
+	direct := fo.strictDirect || (s.decision == core.DecisionDirectPlay && !isTransportStream(s.container, s.name))
 	s.mu.Unlock()
 	if closed {
 		return nil, fmt.Errorf("playback: session %s ended: %w", s.id, core.ErrNotFound)

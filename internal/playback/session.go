@@ -325,6 +325,7 @@ type session struct {
 	etag        string
 	modTime     time.Time
 	contentType string
+	container   string
 	name        string
 
 	// stopCtx cancels background recovery when playback ends. Unlike a
@@ -532,6 +533,7 @@ func (s *session) adopt(g *generation) {
 	s.alternates = g.res.Alternates
 	s.virtual = g.timeMapSnapshot()
 	info := g.infoSnapshot()
+	s.container = info.Container
 	s.name = g.src.Name()
 	s.contentType = contentTypeForInfo(info, s.name, sourceMIME(g.src))
 	// Bind ranges to this opening without exposing its loopback token.

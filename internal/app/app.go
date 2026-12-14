@@ -1273,14 +1273,13 @@ func (a *App) runQualitySync(ctx context.Context) {
 	run := func(now time.Time) {
 		sync := a.cfg.Get().Quality.Sync
 		due := resolver.SyncDue(sync, now)
+		if sync.LastError != "" {
+			// Failed runs keep the last success time. Retry on the same
+			// cadence whether or not that success is still within the interval.
+			due = sync.Enabled && (lastAttempt.IsZero() || now.Sub(lastAttempt) >= 15*time.Minute)
+		}
 		if !due {
-			// A run where a profile failed still advances LastRun so the
-			// cadence stays sane; retry those sooner without hammering the
-			// guide every minute.
-			retry := sync.Enabled && sync.LastError != "" && (lastAttempt.IsZero() || now.Sub(lastAttempt) >= 15*time.Minute)
-			if !retry {
-				return
-			}
+			return
 		}
 		lastAttempt = now
 		report, err := a.qualitySync.Sync(ctx)

@@ -161,7 +161,9 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 			// documented once-a-day default.
 			c.Quality.Sync.Interval = config.Duration(24 * time.Hour)
 		}
-		c.Quality.Sync.LastRun = now
+		if !failed {
+			c.Quality.Sync.LastRun = now
+		}
 		if len(report.Warnings) > 0 {
 			c.Quality.Sync.LastError = strings.Join(report.Warnings, " ")
 		} else {
@@ -265,7 +267,7 @@ func (s *QualitySyncer) plan(ctx context.Context, imp core.ProfileImport, cfg co
 				return QualityImportPlan{}, fmt.Errorf("custom database %q is no longer configured", dbID)
 			}
 		}
-		qimp, found, err := client.Import(ctx, app, profileID)
+		qimp, found, err := client.importProfile(ctx, app, profileID, true)
 		if err != nil {
 			return QualityImportPlan{}, err
 		}

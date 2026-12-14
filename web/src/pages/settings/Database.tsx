@@ -236,7 +236,11 @@ export function DatabaseSettings() {
         onClose={() => setOpen(false)}
         title={t("Move to PostgreSQL")}
         size="md"
-        bodyClassName={shownPhase === "progress" ? "overflow-y-auto" : undefined}
+        bodyClassName={
+          shownPhase === "progress"
+            ? "overflow-y-auto [scrollbar-gutter:stable_both-edges]"
+            : undefined
+        }
         footer={
           <div className="flex w-full flex-wrap items-center justify-end gap-2">
             {running && (

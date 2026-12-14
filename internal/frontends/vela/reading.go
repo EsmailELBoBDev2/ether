@@ -199,6 +199,8 @@ func (i *instance) readFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	entry.representation.Serve(w, r, entry.media.ReaderAt, nil)
 }
 

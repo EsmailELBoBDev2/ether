@@ -147,6 +147,7 @@ func (c *bookFileCache) current(key bookFileKey, title frontend.Title) (reading.
 }
 
 func setBookDisposition(w http.ResponseWriter, filename string, attachment bool) {
+	mediasafety.SetHeaders(w)
 	dispType := "inline"
 	if attachment {
 		dispType = "attachment"

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
 )
 
@@ -74,6 +73,5 @@ func (rep Representation) Serve(w http.ResponseWriter, r *http.Request, src io.R
 	}
 	w.Header().Set("Content-Type", rep.MIME)
 	w.Header().Set("Cache-Control", "no-store")
-	mediasafety.SetHeaders(w)
 	rangefile.ServeChecked(w, r, rep.Filename, "", rep.Size, rep.modified, src, onFailure)
 }

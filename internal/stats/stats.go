@@ -142,7 +142,8 @@ type Options struct {
 	// database cannot take through an outage (the latest per play) and
 	// skips periodic provider snapshots while the database is down; their
 	// counters are cumulative, so nothing is lost. Nil writes synchronously.
-	Availability *store.Availability
+	Availability      *store.Availability
+	AsyncObservations bool
 	// MetadataType maps a rating key to a Plex metadata type number for
 	// Dashboard media rows. Zero or nil skips the play.
 	MetadataType func(core.RatingKey) int
@@ -169,16 +170,18 @@ type Service struct {
 	viewings   *viewings
 	playWrites map[string]*list.List
 	// plays holds play records through a database outage (clustered).
-	plays *store.Outbox[string, playSnapshot]
-	dash  *Dashboard
+	plays         *store.Outbox[string, playSnapshot]
+	observations  *store.Outbox[uint64, func(context.Context) error]
+	observationID atomic.Uint64
+	dash          *Dashboard
 
-	timelineMu       sync.Mutex
-	timelineOnce     sync.Once
-	timelineStopOnce sync.Once
-	timelineCh       chan timelineCmd
-	timelineStop     chan struct{}
-	timelineDone     chan struct{}
-	logSink          *SessionLogSink
+	timelineMu      sync.Mutex
+	timelineCh      chan timelineCmd
+	timelineCancel  context.CancelFunc
+	timelineClosed  bool
+	timelineDropped uint64
+	timelineDone    chan struct{}
+	logSink         *SessionLogSink
 }
 
 func (s *Service) liveSession(id string) (*core.PlaySession, bool) {
@@ -256,6 +259,13 @@ func New(db *sql.DB, opts Options) *Service {
 			svc.dash.byID[device.ID] = &device
 		}
 	}
+	if opts.AsyncObservations {
+		svc.observations = store.NewOutbox(store.OutboxOptions[uint64, func(context.Context) error]{
+			Name: "playback and indexer stats", Logger: opts.Logger, Cap: 2048, Timeout: time.Second,
+			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+			Apply: func(ctx context.Context, _ uint64, write func(context.Context) error) error { return write(ctx) },
+		})
+	}
 	if opts.Availability != nil {
 		svc.plays = store.NewOutbox(store.OutboxOptions[string, playSnapshot]{
 			Name: "playback stats", Availability: opts.Availability, Logger: opts.Logger, Merge: newerPlay,
@@ -327,6 +337,14 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 		s.vmu.Unlock()
 		return nil
 	}
+	if s.observations != nil {
+		err := s.queueObservation(func(ctx context.Context) error { return s.record(ctx, r) })
+		if err == nil && v != nil {
+			s.viewings.acknowledge(v, r.version)
+		}
+		s.vmu.Unlock()
+		return err
+	}
 	turn := s.enqueuePlayWrite(rowID)
 	s.vmu.Unlock()
 
@@ -397,7 +415,17 @@ func unreportedInfuseRead(p *core.PlaySession) bool {
 		!p.PlaybackInfoRead && clientreg.InfuseJellyfin(p.Client.Product)
 }
 
+func (s *Service) queueObservation(write func(context.Context) error) error {
+	if !s.observations.Enqueue(s.observationID.Add(1), write) {
+		return errors.New("stats: observation queue closed")
+	}
+	return nil
+}
+
 func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
+	if s.observations != nil {
+		return s.queueObservation(func(ctx context.Context) error { return s.record(ctx, r) })
+	}
 	if s.plays != nil {
 		_, err := s.plays.Write(ctx, r.p.ID, r)
 		return err
@@ -409,8 +437,11 @@ func (s *Service) writePlayRecord(ctx context.Context, r playSnapshot) error {
 // The caller controls the shutdown budget with ctx.
 func (s *Service) Close(ctx context.Context) error {
 	var err error
+	if s.observations != nil {
+		err = s.observations.Close(ctx)
+	}
 	if s.dash.registry != nil {
-		err = s.dash.registry.close(ctx)
+		err = errors.Join(err, s.dash.registry.close(ctx))
 	}
 	if s.plays != nil {
 		err = errors.Join(err, s.plays.Close(ctx))
@@ -540,7 +571,18 @@ func (s *Service) ObserveState(ev state.Event) {
 		return
 	}
 	if !ev.Offline {
-		s.observeOnlineState(ev)
+		capture := func(ctx context.Context) error { return s.observeOnlineState(ctx, ev) }
+		var err error
+		if s.observations != nil {
+			err = s.queueObservation(capture)
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			err = capture(ctx)
+			cancel()
+		}
+		if err != nil {
+			s.opts.Logger.Warn("record timeline stats", "err", err)
+		}
 	}
 	if ev.Kind == state.EventCompleted && s.dash != nil && s.opts.MetadataType != nil {
 		if typ := s.opts.MetadataType(ev.Key); typ > 0 {
@@ -553,13 +595,11 @@ func (s *Service) ObserveState(ev state.Event) {
 	}
 }
 
-func (s *Service) observeOnlineState(ev state.Event) {
+func (s *Service) observeOnlineState(ctx context.Context, ev state.Event) error {
 	isTimeline := ev.Kind == state.EventProgress || ev.Kind == state.EventPlayback
 	if !isTimeline && ev.Kind != state.EventProgress && ev.Kind != state.EventCompleted && ev.Kind != state.EventScrobble {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
 	now := ev.At
 	if now.IsZero() {
 		now = s.opts.Now()
@@ -598,8 +638,9 @@ func (s *Service) observeOnlineState(ev state.Event) {
 		AND (SELECT COUNT(*) FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')=1`,
 		timelineAt, ev.State, position, ev.Duration.Milliseconds(), ev.Duration.Milliseconds(), completed, completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
 	if err != nil {
-		s.opts.Logger.Warn("record timeline stats", "err", err)
-	} else if newlyCompletedID != "" {
+		return err
+	}
+	if newlyCompletedID != "" {
 		s.ObserveTimeline(playback.TimelineEvent{
 			SessionID: newlyCompletedID,
 			At:        now,
@@ -608,6 +649,7 @@ func (s *Service) observeOnlineState(ev state.Event) {
 			Message:   "Playback completed",
 		})
 	}
+	return nil
 }
 
 // Dashboard is the in-memory Plex Dashboard store for this node.

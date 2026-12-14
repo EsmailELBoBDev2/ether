@@ -118,6 +118,7 @@ type Store struct {
 	mu      sync.Mutex
 	queue   chan Entry
 	done    chan struct{}
+	stop    context.CancelFunc
 	closed  bool
 	dropped atomic.Uint64
 }
@@ -144,16 +145,11 @@ const (
 // addBatch permits replay only before a commit attempt and after rollback
 // succeeds. Begin failures are safe to retry because no writes have run.
 func (s *Store) addBatch(ctx context.Context, batch []Entry, now time.Time) (failure batchFailure, err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return batchError(err, false), err
 	}
-	committing := false
-	defer func() {
-		if rollbackErr := tx.Rollback(); committing || rollbackErr != nil {
-			failure = batchStop
-		}
-	}()
+	defer finish()
 	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "audit-log"); err != nil {
 		return batchError(err, false), err
 	}
@@ -180,11 +176,13 @@ func (s *Store) addBatch(ctx context.Context, batch []Entry, now time.Time) (fai
 	if err := trimRetention(ctx, tx, cutoff); err != nil {
 		return batchError(err, false), err
 	}
-	committing = true
 	return batchStop, tx.Commit()
 }
 
 func batchError(err error, inserting bool) batchFailure {
+	if store.IsRetryableWrite(err) || errors.Is(err, sql.ErrTxDone) {
+		return batchRetry
+	}
 	var sqliteErr interface{ Code() int }
 	if errors.As(err, &sqliteErr) {
 		switch sqliteErr.Code() & 0xff {
@@ -211,10 +209,18 @@ func batchError(err error, inserting bool) batchFailure {
 }
 
 func (s *Store) writeBatch(ctx context.Context, batch []Entry, now time.Time) {
-	failure, err := s.addBatch(ctx, batch, now)
-	// Retry transient errors once within the original batch deadline.
-	if failure == batchRetry && ctx.Err() == nil {
-		failure, err = s.addBatch(ctx, batch, now)
+	var failure batchFailure
+	var err error
+	retryErr := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+		failure, err = s.addBatch(attempt, batch, now)
+		if failure == batchRetry {
+			// addBatch reached no commit and returned its connection.
+			return errors.Join(context.DeadlineExceeded, err)
+		}
+		return nil
+	})
+	if retryErr != nil {
+		err = errors.Join(err, retryErr)
 	}
 	if failure == batchSplit && len(batch) > 1 && ctx.Err() == nil {
 		mid := len(batch) / 2
@@ -247,7 +253,15 @@ func (s *Store) Record(e Entry) {
 	select {
 	case s.queue <- e:
 	default:
-		s.dropped.Add(1)
+		select {
+		case <-s.queue:
+			n := s.dropped.Add(1)
+			if n == 1 || n%1024 == 0 {
+				slog.Warn("Audit log queue was full; replaced an older entry", "dropped", n)
+			}
+		default:
+		}
+		s.queue <- e
 	}
 }
 
@@ -255,7 +269,9 @@ func (s *Store) startLocked() {
 	if s.queue == nil {
 		s.queue = make(chan Entry, 2048)
 		s.done = make(chan struct{})
-		go s.writeLoop(s.queue, s.done)
+		ctx, stop := context.WithCancel(context.Background())
+		s.stop = stop
+		go s.writeLoop(ctx, s.queue, s.done)
 	}
 }
 
@@ -275,19 +291,27 @@ func (s *Store) Close() {
 		close(s.queue)
 	}
 	s.closed = true
-	done := s.done
+	done, stop := s.done, s.stop
 	s.mu.Unlock()
 	if done != nil {
-		<-done
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			stop()
+			<-done
+		}
+		stop()
 	}
 }
 
-func (s *Store) writeLoop(queue <-chan Entry, done chan<- struct{}) {
+func (s *Store) writeLoop(ctx context.Context, queue <-chan Entry, done chan<- struct{}) {
 	defer close(done)
 	ticker := time.NewTicker(pruneEvery)
 	defer ticker.Stop()
 	prune := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		if err := s.Prune(ctx); err != nil {
 			slog.Warn("Audit log retention failed", "error", err)
@@ -295,8 +319,9 @@ func (s *Store) writeLoop(queue <-chan Entry, done chan<- struct{}) {
 	}
 	prune()
 	batch := make([]Entry, 0, 64)
-	for {
+	for ctx.Err() == nil {
 		select {
+		case <-ctx.Done():
 		case <-ticker.C:
 			prune()
 		case e, ok := <-queue:
@@ -316,13 +341,11 @@ func (s *Store) writeLoop(queue <-chan Entry, done chan<- struct{}) {
 					break drain
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			s.writeBatch(ctx, batch, s.now())
-			cancel()
-			if n := s.dropped.Swap(0); n > 0 {
-				slog.Warn("Audit log queue was full", "dropped", n)
-			}
 		}
+	}
+	if n := len(queue); n != 0 {
+		slog.Warn("Audit log closed with pending entries", "entries", n)
 	}
 }
 

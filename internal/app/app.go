@@ -233,12 +233,10 @@ type App struct {
 	proxyNamed     bool
 	// seenFamilies records a client family policy once per process. Playback
 	// does not take a write lock to refresh last_seen.
-	seenFamilies  map[string]string
-	familyWrites  sync.WaitGroup
-	familySlots   chan struct{}
+	seenFamilies  map[frontendFamilyKey]string
+	familyWrites  *store.Outbox[frontendFamilyKey, string]
 	familyMu      sync.Mutex
 	familyClosed  bool
-	familyPending map[string]bool
 	db            *sql.DB
 	sqliteMonitor *store.SQLiteMonitor
 	// databaseURL is the cluster database, placed in join tokens
@@ -1410,10 +1408,11 @@ func (a *App) Close() {
 		if a.streamRT != nil {
 			a.streamRT.closeDashboard()
 		}
-		a.familyMu.Lock()
-		a.familyClosed = true
-		a.familyMu.Unlock()
-		a.familyWrites.Wait()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := a.closeFrontendFamilies(ctx); err != nil {
+			a.log.Warn("frontend client family writes still pending at shutdown", "err", err)
+		}
+		cancel()
 		if a.stopPrewarm != nil {
 			a.stopPrewarm()
 		}

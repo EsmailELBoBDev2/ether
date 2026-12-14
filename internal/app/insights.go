@@ -20,7 +20,7 @@ func (a *App) buildInsights() {
 	ownerSession := func(id string) (*core.PlaySession, bool) {
 		return (ownerPlayback{Playback: a.playback, app: a}).Session(id)
 	}
-	a.stats = stats.New(a.db, stats.Options{DeliveredVOD: a.personalize.ObserveDeliveredPlay, NodeID: a.clusterNodeID(), Now: parityClock(), Availability: a.dbAvail, Playback: a.playback, Session: ownerSession, LocalityReason: a.playbackLocalityReason, LiveSessions: func() []*core.PlaySession {
+	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, DeliveredVOD: a.personalize.ObserveDeliveredPlay, NodeID: a.clusterNodeID(), Now: parityClock(), Availability: a.dbAvail, Playback: a.playback, Session: ownerSession, LocalityReason: a.playbackLocalityReason, LiveSessions: func() []*core.PlaySession {
 		if a.livetv == nil {
 			return nil
 		}
@@ -90,7 +90,7 @@ func (a *App) buildInsights() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := a.stats.Close(ctx); err != nil {
-			a.log.Warn("stats: play records lost at shutdown", "err", err)
+			a.log.Warn("stats: writes still pending at shutdown", "err", err)
 		}
 		a.stats.WaitForShutdown()
 	})

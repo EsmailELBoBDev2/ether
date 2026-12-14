@@ -8,6 +8,7 @@
 package auditlog
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -165,6 +166,11 @@ func (s *Store) Record(e Entry) {
 	defer s.mu.Unlock()
 	if s.closed {
 		return
+	}
+	if len(e.Details) > MaxDetailsBytes {
+		e.Details = nil
+	} else {
+		e.Details = bytes.Clone(e.Details)
 	}
 	s.startLocked()
 	select {

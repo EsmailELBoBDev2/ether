@@ -137,9 +137,9 @@ describe("phone and tablet header", () => {
     const trigger = within(header).getByRole("button", { name: "Search Ether" });
     expect(within(header).queryByPlaceholderText("Search or jump to…")).toBeNull();
     fireEvent.focus(within(header).getByText("Ether On Air Lab With a Long Name").parentElement!);
-    await waitFor(() => {
-      expect(within(header).getAllByText("Ether On Air Lab With a Long Name")).toHaveLength(2);
-    });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Ether On Air Lab With a Long Name",
+    );
 
     fireEvent.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Search Ether" });

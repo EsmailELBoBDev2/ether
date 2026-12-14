@@ -12,7 +12,6 @@ import {
   ThemeProvider,
   ThemeToggle,
   Toaster,
-  Tooltip,
   UiLinkProvider,
   type LinkRender,
   type SidebarNavGroup,
@@ -74,6 +73,7 @@ import { t, tn } from "./i18n";
 import { I18nProvider, LanguagePicker } from "./i18n/react";
 import { Brand, BrandSplash, EtherMark } from "./components/brand";
 import { CommandSearch } from "./components/CommandSearch";
+import { HeaderServerName } from "./components/HeaderServerName";
 import { ExplainProvider } from "./components/Explain";
 import { WatchButton } from "./components/WatchButton";
 import { AskEther } from "./components/agent/AskEther";
@@ -689,22 +689,7 @@ function Shell() {
         header={
           isDesktop ? (
             <div className="ether-desktop-header flex min-w-0 items-center gap-1">
-              <div className="ether-header-server min-w-14 max-w-56">
-                <Tooltip
-                  content={serverName}
-                  className="top-full bottom-auto mt-2 mb-0 max-w-72 whitespace-normal [overflow-wrap:anywhere]"
-                >
-                  <span
-                    tabIndex={0}
-                    className="inline-flex h-9 min-w-0 items-center gap-1.5 rounded-md px-2.5 text-sm text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                  >
-                    <Server size={15} className="shrink-0" aria-hidden />
-                    <span className="min-w-0 truncate" dir="auto">
-                      {serverName}
-                    </span>
-                  </span>
-                </Tooltip>
-              </div>
+              <HeaderServerName name={serverName} />
               <HealthIndicator />
               {!boot.admins && <UpdateIndicator />}
               {!boot.admins && <WatchButton showSetupLink />}

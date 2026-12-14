@@ -595,11 +595,6 @@ nav[role="tablist"]::-webkit-scrollbar-thumb:horizontal {
   flex-shrink: 0;
 }
 
-.ether-header-server > span {
-  display: flex;
-  min-inline-size: 0;
-}
-
 .ether-shell header > div:has(.ether-command-search-trigger) {
   display: flex;
   min-inline-size: 2.25rem;

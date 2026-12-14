@@ -1202,11 +1202,11 @@ func (s *Service) RecordDeliveredRows(viewer *core.User, rows []core.NeutralImpr
 }
 
 func pluginPlayRead(piv PluginItemView) (canPlay *bool, canRead *bool) {
-	isBook := piv.Title.MediaClass == core.MediaClassBook || piv.Title.MBItemType == "Book"
+	isBook := reading.IsBookTitle(piv.Title)
 	playable := piv.Playable && !isBook
 	canPlay = &playable
 	if isBook {
-		readable := piv.Playable && piv.Unavailable == nil
+		readable := reading.IsBookLeaf(piv.Title) && piv.Playable && piv.Unavailable == nil
 		canRead = &readable
 	}
 	return canPlay, canRead

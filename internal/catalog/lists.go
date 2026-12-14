@@ -890,7 +890,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 		columns += ", " + storedEnforcementSQL("catalog_titles") + " AS _stored_enforcement"
 	}
 	if store.DialectOf(c.db) == store.Postgres && !bounded && utf8.RuneCountInString(query) >= 3 {
-		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings)
+		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings, c.pgSearchReady.Load())
 	} else {
 		match, matchArgs := c.titleMatch("", query)
 		if bounded {
@@ -931,19 +931,20 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 // matching into a UNION of two bounded top-N legs so PostgreSQL uses its
 // pg_trgm BitmapOr plan on catalog_titles and catalog_alt_titles_title_trgm
 // without scanning catalog_titles or fetching matching heap blocks twice.
-func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gateArgs []any, year, n int, memoRatings bool) (string, []any) {
-	like := "%" + escapeLike(query) + "%"
+func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gateArgs []any, year, n int, memoRatings, folded bool) (string, []any) {
+	primary, alternate, filterArgs := postgresTitlePredicates("", query, folded)
+	alternateStart := len(filterArgs) / 3 * 2
 	legs := []struct {
 		cond string
 		args []any
 	}{
 		{
-			cond: `(title ILIKE ? ESCAPE '\' OR original_title ILIKE ? ESCAPE '\')`,
-			args: []any{like, like},
+			cond: primary,
+			args: filterArgs[:alternateStart],
 		},
 		{
-			cond: `catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE a.title ILIKE ? ESCAPE '\')`,
-			args: []any{like},
+			cond: `catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `)`,
+			args: filterArgs[alternateStart:],
 		},
 	}
 	parts := make([]string, 0, len(legs))

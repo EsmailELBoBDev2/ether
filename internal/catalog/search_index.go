@@ -147,10 +147,10 @@ CREATE INDEX catalog_titles_type_browse_count ON catalog_titles(type, browsable,
 // UNION so the planner uses its pg_trgm GIN indexes instead of falling back to
 // a sequential scan under OR EXISTS; anything else keeps the plain LIKE.
 func (c *Catalog) titleMatch(alias, query string) (string, []any) {
-	return titleMatchForDialect(store.DialectOf(c.db), alias, query)
+	return titleMatchForDialect(store.DialectOf(c.db), alias, query, c.pgSearchReady.Load())
 }
 
-func titleMatchForDialect(d store.Dialect, alias, query string) (string, []any) {
+func titleMatchForDialect(d store.Dialect, alias, query string, postgresFold bool) (string, []any) {
 	if alias == "" {
 		// Qualified, so the alternative-title subquery's key never binds to
 		// its own table.
@@ -161,12 +161,42 @@ func titleMatchForDialect(d store.Dialect, alias, query string) (string, []any) 
 		return alias + `key IN (SELECT rowid FROM catalog_titles_fts WHERE title LIKE ? UNION SELECT rowid FROM catalog_titles_fts WHERE original_title LIKE ?
 			UNION SELECT a.key FROM catalog_alt_titles a WHERE a.rowid IN (SELECT rowid FROM catalog_alt_titles_fts WHERE title LIKE ?))`, []any{like, like, like}
 	}
-	if d == store.Postgres && utf8.RuneCountInString(query) >= 3 {
-		return alias + `key IN (SELECT key FROM catalog_titles WHERE title ILIKE ? ESCAPE '\' OR original_title ILIKE ? ESCAPE '\'
-			UNION SELECT a.key FROM catalog_alt_titles a WHERE a.title ILIKE ? ESCAPE '\')`, []any{like, like, like}
+	if d == store.Postgres {
+		if utf8.RuneCountInString(query) >= 3 {
+			primary, alternate, args := postgresTitlePredicates("", query, postgresFold)
+			return alias + `key IN (SELECT key FROM catalog_titles WHERE ` + primary + `
+				UNION SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `)`, args
+		}
+		return postgresTitleMatchRow(alias, query, postgresFold)
 	}
 	op := store.Like(d)
 	return "(" + alias + "title " + op + ` ? ESCAPE '\' OR ` + alias + "original_title " + op + ` ? ESCAPE '\' OR EXISTS (SELECT 1 FROM catalog_alt_titles a WHERE a.key=` + alias + "key AND a.title " + op + ` ? ESCAPE '\'))`, []any{like, like, like}
+}
+
+func postgresTitlePredicates(alias, query string, folded bool) (primary, alternate string, args []any) {
+	if !folded {
+		like := "%" + escapeLike(query) + "%"
+		return `(` + alias + `title ILIKE ? ESCAPE '\' OR ` + alias + `original_title ILIKE ? ESCAPE '\')`,
+			`a.title ILIKE ? ESCAPE '\'`, []any{like, like, like}
+	}
+	needle := strings.ToLower(query)
+	match := func(col string) string {
+		value := `ether_search_lower(` + col + `)`
+		if len(needle) >= 2 {
+			args = append(args, store.PostgresSearchPattern(needle), needle)
+			return `(ether_search_key(` + value + `) LIKE ? AND strpos(` + value + `,?)>0)`
+		}
+		args = append(args, needle)
+		return `strpos(` + value + `,?)>0`
+	}
+	primary = `(` + match(alias+"title") + ` OR ` + match(alias+"original_title") + `)`
+	alternate = match("a.title")
+	return primary, alternate, args
+}
+
+func postgresTitleMatchRow(alias, query string, folded bool) (string, []any) {
+	primary, alternate, args := postgresTitlePredicates(alias, query, folded)
+	return `(` + primary + ` OR EXISTS (SELECT 1 FROM catalog_alt_titles a WHERE a.key=` + alias + `key AND ` + alternate + `))`, args
 }
 
 // sqliteTrigramMatch reports whether titleMatch uses the SQLite FTS key set.

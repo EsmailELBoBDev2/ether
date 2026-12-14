@@ -8,7 +8,7 @@ import (
 )
 
 func TestTitleMatchPostgresUsesUnionForTrigrams(t *testing.T) {
-	cond, args := titleMatchForDialect(store.Postgres, "", "gilded")
+	cond, args := titleMatchForDialect(store.Postgres, "", "gilded", false)
 	if strings.Contains(cond, "EXISTS") {
 		t.Fatalf("postgres >=3 rune titleMatch fell back to OR EXISTS: %s", cond)
 	}
@@ -19,14 +19,14 @@ func TestTitleMatchPostgresUsesUnionForTrigrams(t *testing.T) {
 		t.Fatalf("got %d args, want 3", len(args))
 	}
 
-	shortCond, shortArgs := titleMatchForDialect(store.Postgres, "t.", "up")
+	shortCond, shortArgs := titleMatchForDialect(store.Postgres, "t.", "up", false)
 	if !strings.Contains(shortCond, "EXISTS") || len(shortArgs) != 3 {
 		t.Fatalf("postgres <3 rune titleMatch should keep EXISTS fallback: %s (%v)", shortCond, shortArgs)
 	}
 }
 
 func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
-	q, args := searchLiteralPostgresQuery("gilded", "'season','episode'", "adult=0 AND ", "popularity", " AND 1=?", []any{1}, 2022, 5, false)
+	q, args := searchLiteralPostgresQuery("gilded", "'season','episode'", "adult=0 AND ", "popularity", " AND 1=?", []any{1}, 2022, 5, false, true)
 	if strings.Count(q, "UNION") != 1 || strings.Contains(q, "EXISTS") {
 		t.Fatalf("unexpected postgres searchLiteral SQL: %s", q)
 	}
@@ -34,12 +34,12 @@ func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
 		t.Fatalf("placeholder count %d != args %d", strings.Count(q, "?"), len(args))
 	}
 
-	qNoGate, argsNoGate := searchLiteralPostgresQuery("gilded", "'season','episode'", "", "popularity", "", nil, 0, 5, false)
+	qNoGate, argsNoGate := searchLiteralPostgresQuery("gilded", "'season','episode'", "", "popularity", "", nil, 0, 5, false, true)
 	if strings.Count(qNoGate, "?") != len(argsNoGate) {
 		t.Fatalf("no-gate placeholder count %d != args %d", strings.Count(qNoGate, "?"), len(argsNoGate))
 	}
 
-	cq, cargs := searchWalkCountQuery(store.Postgres, " AND adult=0", "", "%love%", nil, searchDenseMatches)
+	cq, cargs := searchWalkCountQuery(store.Postgres, " AND adult=0", "", "love", nil, searchDenseMatches, true)
 	if strings.Count(cq, "UNION") != 1 || strings.Contains(cq, "EXISTS") {
 		t.Fatalf("unexpected postgres searchWalkCount SQL: %s", cq)
 	}

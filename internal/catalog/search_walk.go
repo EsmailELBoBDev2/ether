@@ -41,14 +41,19 @@ type searchHit struct {
 	pop float64
 }
 
-func searchWalkCountQuery(d store.Dialect, adult, fts, like string, ftsArgs []any, denseLimit int) (string, []any) {
+func searchWalkCountQuery(d store.Dialect, adult, fts, query string, ftsArgs []any, denseLimit int, folded bool) (string, []any) {
 	if d == store.Postgres {
+		primary, alternate, filterArgs := postgresTitlePredicates("", query, folded)
+		alternateStart := len(filterArgs) / 3 * 2
 		q := `SELECT COUNT(*) FROM (` +
-			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND (title ILIKE ? ESCAPE '\' OR original_title ILIKE ? ESCAPE '\') LIMIT ?)` +
+			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + primary + ` LIMIT ?)` +
 			` UNION ` +
-			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE a.title ILIKE ? ESCAPE '\') LIMIT ?)` +
+			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `) LIMIT ?)` +
 			` LIMIT ?) AS matches`
-		return q, []any{like, like, denseLimit, like, denseLimit, denseLimit}
+		args := append([]any{}, filterArgs[:alternateStart]...)
+		args = append(args, denseLimit)
+		args = append(args, filterArgs[alternateStart:]...)
+		return q, append(args, denseLimit, denseLimit)
 	}
 	args := make([]any, 0, len(ftsArgs)+1)
 	args = append(args, ftsArgs...)
@@ -67,8 +72,14 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 		return nil, false, nil
 	}
 	like := "%" + escapeLike(query) + "%"
-	op := store.Like(store.DialectOf(c.db))
+	d := store.DialectOf(c.db)
+	folded := c.pgSearchReady.Load()
+	op := store.Like(d)
 	match := `(title ` + op + ` ? ESCAPE '\' OR original_title ` + op + ` ? ESCAPE '\' OR EXISTS (SELECT 1 FROM catalog_alt_titles a WHERE a.key=catalog_titles.key AND a.title ` + op + ` ? ESCAPE '\'))`
+	matchArgs := []any{like, like, like}
+	if d == store.Postgres {
+		match, matchArgs = postgresTitleMatchRow("catalog_titles.", query, folded)
+	}
 	adult := ""
 	if unfiltered {
 		adult = ` AND adult=0`
@@ -76,7 +87,7 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 	if utf8.RuneCountInString(query) >= 3 && !strings.ContainsAny(query, `%_\`) {
 		// Count matches through the trigram index, up to the threshold.
 		fts, args := c.titleMatch("", query)
-		countQ, countArgs := searchWalkCountQuery(store.DialectOf(c.db), adult, fts, like, args, searchDenseMatches)
+		countQ, countArgs := searchWalkCountQuery(d, adult, fts, query, args, searchDenseMatches, folded)
 		var count int
 		if err := c.db.QueryRowContext(ctx, countQ, countArgs...).Scan(&count); err != nil {
 			return nil, false, err
@@ -129,7 +140,8 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 	}
 	fetch := func(s *searchStream) error {
 		q := `SELECT key, popularity FROM catalog_titles WHERE type='` + s.typ + `' AND browsable=?` + adult + ` AND ` + match + gateWhere
-		args := append([]any{s.browsable, like, like, like}, gateArgs...)
+		args := append([]any{s.browsable}, matchArgs...)
+		args = append(args, gateArgs...)
 		if s.started {
 			q += ` AND popularity<=? AND (popularity<? OR key>?)`
 			args = append(args, s.lastPop, s.lastPop, s.lastKey)

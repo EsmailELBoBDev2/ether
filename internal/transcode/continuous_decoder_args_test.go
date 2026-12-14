@@ -95,6 +95,9 @@ func TestLiveHardwareDecoderArgs(t *testing.T) {
 					if strings.Count(vf, "hwdownload") != 1 || strings.Contains(vf, tc.deinterlace) != scan.interlaced {
 						t.Errorf("wrong field processing or transfers for interlaced=%t: %s", scan.interlaced, vf)
 					}
+					if tc.route == "cuda" && strings.Contains(vf, ":passthrough=0") {
+						t.Errorf("CUDA scaler must allow matching frames to pass through: %s", vf)
+					}
 					for _, arg := range []string{"-hwaccel " + tc.route + " -hwaccel_output_format " + tc.surface, "-pix_fmt yuv420p -c:v rawvideo -threads:v 1 -fps_mode passthrough", "ashowinfo,aresample=48000:async=1"} {
 						if !strings.Contains(joined, arg) {
 							t.Errorf("expected %q in %s", arg, joined)

@@ -120,7 +120,9 @@ func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route s
 			graph.input = append(graph.input, "-hwaccel_device", gpu)
 		}
 		if feat.hasFilter("scale_cuda") {
-			scaler = "scale_cuda=w=" + w + ":h=" + h + ":format=" + download + ":passthrough=0"
+			// Frames are downloaded before fps can hold them. Let matching
+			// CUDA frames pass through the scaler without a device copy.
+			scaler = "scale_cuda=w=" + w + ":h=" + h + ":format=" + download
 		}
 		deinterlacer = liveFieldFilter(feat, "bwdif_cuda", "yadif_cuda")
 		pad = "pad_cuda"

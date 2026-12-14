@@ -288,7 +288,7 @@ func (s *Service) queueHistory(tr Trace, redact func(context.Context, string) st
 	s.queueBookkeeping(bookkeepingJob{history: work})
 }
 
-func (s *Service) writeHistory(ctx context.Context, work []historyWork) {
+func (s *Service) writeHistory(ctx context.Context, work []historyWork) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var values []string
@@ -322,17 +322,16 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) {
 			historyField(h.Error), store.BoolInt(h.Failover), store.BoolInt(h.Pinned), h.Candidates, packHistoryTrace(raw, tr))
 	}
 	if len(values) == 0 {
-		return
+		return nil
 	}
 	done, err := store.BackgroundWrite(ctx, s.db)
 	if err != nil {
-		return
+		return err
 	}
 	defer done()
 	id, err := s.insertHistory(ctx, strings.Join(values, ","), args)
 	if err != nil {
-		s.log.Debug("resolver history not saved", "err", err)
-		return
+		return err
 	}
 	// Both retention bounds use indexes. Prune once per inserted batch.
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM resolver_history WHERE id IN (
@@ -340,6 +339,7 @@ func (s *Service) writeHistory(ctx context.Context, work []historyWork) {
 		id-int64(s.con.historyMax), s.now().Add(-s.con.historyAge).Unix()); err != nil {
 		s.log.Debug("resolver history not pruned", "err", err)
 	}
+	return nil
 }
 
 func (s *Service) insertHistory(ctx context.Context, values string, args []any) (int64, error) {

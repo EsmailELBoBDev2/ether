@@ -94,9 +94,13 @@ func (s *Service) Close() error {
 	s.bgCancel()
 	s.bgMu.Unlock()
 	s.clearVersionPrechecks()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := s.flushBookkeeping(ctx)
+	cancel()
+	s.bookkeepingCancel()
 	s.bgWG.Wait()
 	s.SetBus(nil)
-	return nil
+	return err
 }
 
 func (s *Service) optimisticCheck(r core.Release, nzb []byte) {

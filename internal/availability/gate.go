@@ -148,29 +148,36 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 	}
 	rows, _ := res.RowsAffected()
 	if rows > 0 {
-		_, _ = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE gate_policy=? AND rating_key=? AND (next_check<>0 OR state<>'found')`, policy, int64(key))
 		s.gateChanged()
 	}
-	return nil
+	_, err = s.db.ExecContext(ctx, `UPDATE availability_title_checks SET next_check=0,state='found',reason='' WHERE gate_policy=? AND rating_key=? AND (next_check<>0 OR state<>'found')`, policy, int64(key))
+	return err
 }
 
 // recordVerifiedRelease marks a remembered release observation verified and
 // opens availability_gate through the single shared rule for movies and episodes.
 func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, revision int64, policy, reason string, consoleVerified int, gatePolicy, scope string) bool {
-	now := s.now()
-	if t.Adult || (!t.IsReleased(now) && t.Type != core.TypeEpisode) {
-		return false
-	}
-	q := queued{id: r.ID, key: t.Key, source: f.ID, generation: f.Generation, revision: revision}
-	applied, err := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, now.Unix(), now.Add(6*time.Hour).Unix(), 0, savedSourceCheck{now.Unix(), "verified", scope})
+	applied, err := s.saveVerifiedRelease(ctx, f, t, r, revision, policy, reason, consoleVerified, gatePolicy, scope)
 	if err != nil {
 		s.log.Debug("availability verified observation could not be saved", "error", err)
 	}
-	if applied {
-		_ = s.openGate(ctx, gatePolicy, t.Key, f.ID, now.Unix())
-		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, consoleVerified)
-	}
 	return applied
+}
+
+func (s *Service) saveVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, revision int64, policy, reason string, consoleVerified int, gatePolicy, scope string) (bool, error) {
+	now := s.now()
+	if t.Adult || (!t.IsReleased(now) && t.Type != core.TypeEpisode) {
+		return false, nil
+	}
+	q := queued{id: r.ID, key: t.Key, source: f.ID, generation: f.Generation, revision: revision}
+	applied, err := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, now.Unix(), now.Add(6*time.Hour).Unix(), 0, savedSourceCheck{now.Unix(), "verified", scope})
+	if err != nil || !applied {
+		return applied, err
+	}
+	if err := s.openGate(ctx, gatePolicy, t.Key, f.ID, now.Unix()); err != nil {
+		return true, err
+	}
+	return true, s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, consoleVerified)
 }
 
 func (s *Service) gateChanged() {

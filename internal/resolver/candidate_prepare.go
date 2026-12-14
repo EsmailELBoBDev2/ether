@@ -298,7 +298,7 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 		if key := vault.KeyOf(r); key != "" && s.vault != nil && r.Protocol != core.ProtocolTorrent {
 			rec, err := s.vault.Get(ctx, key)
 			if err == nil && rec != nil && rec.Kind == vault.KindUsenet && len(rec.XML) > 0 {
-				s.persistBookkeeping(ctx, func(ctx context.Context) { _ = s.vault.Touch(ctx, key, true) })
+				s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.Touch(ctx, key, true) })
 				return rec.XML, nil
 			}
 			if s.indexer == nil {
@@ -345,7 +345,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		key = exactTitleKey
 	}
 
-	var completeObservation func(context.Context, core.Release)
+	var completeObservation func(context.Context, core.Release) error
 	if title != nil && s.beginObservation != nil && vault.KeyOf(rel) == "" {
 		completeObservation = s.beginObservation(ctx, title, rel)
 	}
@@ -484,7 +484,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 			}
 			if v.healthy && v.err == nil && !v.healthCached {
 				if completeObservation != nil {
-					s.persistBookkeeping(ctx, func(ctx context.Context) { completeObservation(ctx, rel) })
+					s.persistWrite(ctx, func(ctx context.Context) error { return completeObservation(ctx, rel) })
 				} else if title != nil && s.observed != nil && vault.KeyOf(rel) == "" {
 					s.persistBookkeeping(ctx, func(ctx context.Context) { s.observed(ctx, title, rel) })
 				}

@@ -2,6 +2,9 @@ package resolver
 
 import (
 	"context"
+	"slices"
+
+	"github.com/braedonsaunders/ether/internal/core"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -9,8 +12,36 @@ import (
 
 type requestBookkeepingKey struct{}
 
+type bookkeepingContext struct {
+	context.Context
+	values context.Context
+}
+
+func (c bookkeepingContext) Value(key any) any { return c.values.Value(key) }
+
+func (s *Service) observeSearchResults(ctx context.Context, title *core.Title, results []core.Release) {
+	if s.persistSearch != nil {
+		releases := slices.Clone(results)
+		// Once an observation commits, a later timeout cannot send it back to
+		// the front of a potentially large indexer answer.
+		s.persistWrite(ctx, func(ctx context.Context) error {
+			for len(releases) != 0 {
+				if err := s.persistSearch(ctx, title, releases[:1]); err != nil {
+					return err
+				}
+				releases = releases[1:]
+			}
+			return nil
+		})
+	}
+	if s.searchObserved != nil {
+		observed := slices.Clone(results)
+		s.persistBookkeeping(ctx, func(ctx context.Context) { s.searchObserved(ctx, title, observed) })
+	}
+}
+
 type bookkeepingJob struct {
-	write   func(context.Context)
+	write   func(context.Context) error
 	history []historyWork
 	choice  bool
 }
@@ -19,29 +50,31 @@ type bookkeepingJob struct {
 // the catalog's SQLite writer. Keep a bounded queue and one lazy worker; idle
 // resolvers have no worker. Memory state is updated before enqueuing persistence.
 func (s *Service) persistBookkeeping(ctx context.Context, write func(context.Context)) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
+		write(ctx)
+		return nil
+	})
+}
+
+func (s *Service) persistWrite(ctx context.Context, write func(context.Context) error) {
 	s.enqueueBookkeeping(ctx, write, false)
 }
 
-// Leave room for the selected release if diagnostic writes are backed up.
-func (s *Service) persistChoice(ctx context.Context, write func(context.Context)) {
+func (s *Service) persistChoice(ctx context.Context, write func(context.Context) error) {
 	s.enqueueBookkeeping(ctx, write, true)
 }
 
-func (s *Service) enqueueBookkeeping(ctx context.Context, write func(context.Context), required bool) {
+func (s *Service) enqueueBookkeeping(ctx context.Context, write func(context.Context) error, choice bool) {
 	if foreground, _ := ctx.Value(requestBookkeepingKey{}).(bool); !foreground || s.db == nil {
-		write(ctx)
+		if err := write(ctx); err != nil {
+			s.log.Debug("resolver bookkeeping write", "err", err)
+		}
 		return
 	}
-	parent := context.WithValue(context.WithoutCancel(ctx), requestBookkeepingKey{}, false)
-	job := func(ctx context.Context) {
-		wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		stop := context.AfterFunc(s.bgCtx, cancel)
-		defer stop()
-		defer cancel()
-		write(wctx)
-	}
-	queued := func(context.Context) { job(store.DetachQueryStats(parent)) }
-	s.queueBookkeeping(bookkeepingJob{write: queued, choice: required})
+	values := store.DetachQueryStats(context.WithValue(context.WithoutCancel(ctx), requestBookkeepingKey{}, false))
+	s.queueBookkeeping(bookkeepingJob{write: func(attempt context.Context) error {
+		return write(bookkeepingContext{Context: attempt, values: values})
+	}, choice: choice})
 }
 
 func (s *Service) queueBookkeeping(job bookkeepingJob) {
@@ -50,17 +83,24 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 		s.bgMu.Unlock()
 		return
 	}
-	const limit = 64
-	if !job.choice && s.bookkeepingSize >= limit-8 {
-		s.bgMu.Unlock()
-		s.log.Debug("resolver bookkeeping queue full")
-		return
-	}
+	const limit = 256
 	units := max(1, len(job.history))
-	if s.bookkeepingSize+units > limit {
-		s.bgMu.Unlock()
-		s.log.Debug("resolver bookkeeping queue full")
-		return
+	for s.bookkeepingSize+units > limit {
+		// Prefer to replace old diagnostics before a selected release.
+		index := 0
+		if !job.choice {
+			for i, pending := range s.bookkeeping {
+				if !pending.choice {
+					index = i
+					break
+				}
+			}
+		}
+		s.bookkeepingSize -= max(1, len(s.bookkeeping[index].history))
+		copy(s.bookkeeping[index:], s.bookkeeping[index+1:])
+		s.bookkeeping[len(s.bookkeeping)-1] = bookkeepingJob{}
+		s.bookkeeping = s.bookkeeping[:len(s.bookkeeping)-1]
+		s.log.Warn("resolver bookkeeping queue full; replaced an older write", "capacity", limit)
 	}
 	s.bookkeepingSize += units
 	if len(job.history) != 0 && len(s.bookkeeping) != 0 {
@@ -85,7 +125,7 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 		defer s.bgWG.Done()
 		for {
 			s.bgMu.Lock()
-			if s.bgClosed || len(s.bookkeeping) == 0 {
+			if s.bookkeepingCtx.Err() != nil || len(s.bookkeeping) == 0 {
 				s.bookkeeping = nil
 				s.bookkeepingSize = 0
 				s.bookkeepingRunning = false
@@ -98,10 +138,12 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 			s.bookkeeping[0] = bookkeepingJob{}
 			s.bookkeeping = s.bookkeeping[1:]
 			s.bgMu.Unlock()
+			write := next.write
 			if len(next.history) != 0 {
-				s.writeHistory(s.bgCtx, next.history)
-			} else {
-				next.write(s.bgCtx)
+				write = func(ctx context.Context) error { return s.writeHistory(ctx, next.history) }
+			}
+			if err := store.RetryWrite(s.bookkeepingCtx, 2*time.Second, write); err != nil {
+				s.log.Warn("resolver bookkeeping write unfinished", "err", err)
 			}
 		}
 	}()

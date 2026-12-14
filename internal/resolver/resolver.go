@@ -108,7 +108,8 @@ type Options struct {
 	SearchObserved       func(context.Context, *core.Title, []core.Release)
 	Discovered           func(context.Context, *core.Title) []core.Release
 	Observed             func(context.Context, *core.Title, core.Release)
-	BeginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release)
+	BeginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
+	PersistSearch        func(context.Context, *core.Title, []core.Release) error
 	Invalidated          func(context.Context, string)
 	PinVisibilityChanged func()
 	// SeriesNamesake reports a same-name show with a different premiere year.
@@ -373,7 +374,8 @@ type Service struct {
 	searchObserved       func(context.Context, *core.Title, []core.Release)
 	discovered           func(context.Context, *core.Title) []core.Release
 	observed             func(context.Context, *core.Title, core.Release)
-	beginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release)
+	beginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
+	persistSearch        func(context.Context, *core.Title, []core.Release) error
 	invalidated          func(context.Context, string)
 	pinVisibilityChanged func()
 	usenetServing        func() bool
@@ -460,6 +462,8 @@ type Service struct {
 	bookkeepingSize          int
 	bookkeepingRunning       bool
 	bookkeepingIdle          chan struct{}
+	bookkeepingCtx           context.Context
+	bookkeepingCancel        context.CancelFunc
 	bgWG                     sync.WaitGroup
 	versionRankings          map[[32]byte]versionRanking
 	detailVariants           map[[32]byte]*detailVariantSnapshot        // bgMu; lazy detail labels
@@ -508,7 +512,7 @@ var _ core.Resolver = (*Service)(nil)
 // (typically *newznab.Manager); health may be nil (health checks are
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
-	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, discovered: opts.Discovered, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
+	s := &Service{vault: opts.Vault, verifier: opts.Verifier, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, episodeIdentity: opts.EpisodeIdentity, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing, probedMedia: opts.ProbedMedia,
 		movieTitleConflict: opts.MovieTitleConflict,
 		indexer:            indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
@@ -526,6 +530,7 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 		pinVisibilityChanged: opts.PinVisibilityChanged,
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
+	s.bookkeepingCtx, s.bookkeepingCancel = context.WithCancel(context.Background())
 	if s.healthTTL == 0 {
 		s.healthTTL = 6 * time.Hour
 	}
@@ -1214,7 +1219,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 				if r.Protocol == core.ProtocolTorrent {
 					payload = resolved.NZB
 				}
-				s.persistChoice(ctx, func(ctx context.Context) { s.recordChoice(ctx, r, choiceFP, payload) })
+				s.persistChoice(ctx, func(ctx context.Context) error { return s.recordChoice(ctx, r, choiceFP, payload) })
 			}
 		}()
 	}

@@ -962,7 +962,7 @@ func (s *Service) Observe(ctx context.Context, t *core.Title, r core.Release) {
 }
 
 // BeginObservation captures the descriptor revision before playback checks it.
-func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Release) func(context.Context, core.Release) {
+func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Release) func(context.Context, core.Release) error {
 	if t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) {
 		return nil
 	}
@@ -978,33 +978,41 @@ func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Re
 	policy := s.policy()
 	gp := s.currentGatePolicy()
 	guard, args, captureErr := s.captureObservation(ctx, f, t.Key, r.ID)
-	return func(ctx context.Context, checked core.Release) {
-		if season := releaseSeasonKey(t); season != 0 {
-			s.RevealSeason(ctx, season)
-		}
+	var revision int64
+	var descriptorSaved bool
+	return func(ctx context.Context, checked core.Release) error {
 		if captureErr != nil || !attributable {
-			return
+			return captureErr
 		}
 		if checked.Info.Title == "" && checked.Name != "" {
 			checked.Info = releaseparse.Parse(checked.Name)
 		}
-		_, reason, err := s.d.Validator.FeedCandidate(ctx, t, checked)
-		if err != nil || reason != "" {
-			return
-		}
-		if r.ID == "" {
-			_ = s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
-			return
-		}
-		// The resolver adds content hashes while fetching. Keep them in the payload
-		// and use the descriptor seen before the check as the material identity.
-		digest := observationDigest(r)[:65] + releasePolicyDigest(checked)
-		revision, err := s.writeObservation(ctx, f, *t, checked, policy, digest, guard, args...)
-		if err != nil {
-			return
+		if !descriptorSaved {
+			if season := releaseSeasonKey(t); season != 0 {
+				s.RevealSeason(ctx, season)
+			}
+			_, reason, err := s.d.Validator.FeedCandidate(ctx, t, checked)
+			if err != nil || reason != "" {
+				return err
+			}
+			if r.ID == "" {
+				return s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
+			}
+			// Keep the descriptor identity from before the health check. Once
+			// the descriptor lands, retry its downstream writes on that revision.
+			digest := observationDigest(r)[:65] + releasePolicyDigest(checked)
+			revision, err = s.writeObservation(ctx, f, *t, checked, policy, digest, guard, args...)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil // A newer descriptor superseded the checked one.
+			}
+			if err != nil {
+				return err
+			}
+			descriptorSaved = true
 		}
 		defer s.clearVisibility()
-		s.recordVerifiedRelease(ctx, f, *t, checked, revision, policy, playbackEvidenceReason, -1, gp, releaseCheckScopes(s.cfg()).forProtocol(cmp.Or(checked.Protocol, f.Protocol)))
+		_, err := s.saveVerifiedRelease(ctx, f, *t, checked, revision, policy, playbackEvidenceReason, -1, gp, releaseCheckScopes(s.cfg()).forProtocol(cmp.Or(checked.Protocol, f.Protocol)))
+		return err
 	}
 }
 

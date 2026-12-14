@@ -10,20 +10,16 @@ import (
 // RecordSearch retains descriptors from an actual search so background checks
 // and local candidate lookups can reuse them. It does not initiate searches,
 // grab media, claim health, or open availability_gate without verification.
-func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
-	s.recordSearch(ctx, t, rs)
-}
-
-func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
+func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Release) error {
 	if t == nil || !s.discoverySnapshot().needsEvidence(*t) || !t.IsReleased(s.now()) {
-		return
+		return nil
 	}
 	feeds := snapshotSources(s.d.Feeds.FeedSources())
 	policy := s.policy()
 	recorded := false
 	for _, r := range rs {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		if r.ID == "" {
 			continue
@@ -36,7 +32,7 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
 		}
 		if err := s.remember(ctx, f, *t, r, policy); err != nil {
-			return
+			return err
 		}
 		recorded = true
 	}
@@ -46,6 +42,7 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		default:
 		}
 	}
+	return nil
 }
 
 func (s *Service) seedCached(ctx context.Context) error {
@@ -84,7 +81,9 @@ func (s *Service) seedCached(ctx context.Context) error {
 	// One local catalogue match pass, no search for the old library or missing items.
 	for i, r := range rs {
 		for _, t := range matches[i] {
-			s.recordSearch(ctx, &t, []core.Release{r})
+			if err := s.RecordSearch(ctx, &t, []core.Release{r}); err != nil {
+				return err
+			}
 		}
 	}
 	return ctx.Err()

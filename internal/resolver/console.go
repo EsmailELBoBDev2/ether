@@ -374,8 +374,8 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	}
 	out := &ConsoleSearch{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
 		Cached: online.cached, IndexerStatus: online.status(), SearchedAt: s.now(), Duration: time.Since(start), Releases: []ConsoleRelease{}}
-	if online.err == nil && s.searchObserved != nil && len(online.results) > 0 {
-		s.searchObserved(ctx, t, online.results)
+	if online.err == nil && len(online.results) > 0 {
+		s.observeSearchResults(ctx, t, online.results)
 	}
 	s.rememberReleases(t, results)
 	var pinned *core.Release
@@ -790,10 +790,10 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 		ep := &eps[i]
 		results := merged[i]
 		s.rememberReleases(ep, results)
-		if s.searchObserved != nil {
+		if s.searchObserved != nil || s.persistSearch != nil {
 			// Derived season entries and kept copies are not episode search observations.
 			lookup := core.SeasonLookupFrom(ctx)
-			s.searchObserved(ctx, ep, slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool {
+			s.observeSearchResults(ctx, ep, slices.DeleteFunc(slices.Clone(results), func(r core.Release) bool {
 				return r.IndexerID == "vault" || lookup.Derived(r.GUID)
 			}))
 		}

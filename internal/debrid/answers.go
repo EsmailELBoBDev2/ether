@@ -223,7 +223,7 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 		return
 	}
 	defer tx.Rollback()
-	if p.persistAnswer(ctx, tx, key, a, files, now) == nil {
+	if p.persistAnswer(ctx, tx, key, a, files) == nil {
 		_ = tx.Commit()
 	}
 }
@@ -245,32 +245,15 @@ func (p *accountPacer) cacheAnswerLocked(key answerKey, a learnedAnswer, now tim
 	p.learned.Add(key, a)
 }
 
-func (p *accountPacer) persistAnswer(ctx context.Context, tx *sql.Tx, key answerKey, a learnedAnswer, files []byte, now time.Time) error {
-	if store.DialectOf(p.answers.db) == store.Postgres {
-		// Two nodes must not both prune an over-cap snapshot that cannot
-		// see the other's insert. Reads remain concurrent.
-		if _, err := tx.ExecContext(ctx, `LOCK TABLE debrid_answers IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-			return err
-		}
-	}
-	var err error
+func (p *accountPacer) persistAnswer(ctx context.Context, tx *sql.Tx, key answerKey, a learnedAnswer, files []byte) error {
 	if a.verdict == "" {
-		_, err = tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE account=? AND info_hash=? AND file_key=?`, p.identity, key.hash, key.file)
-	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO debrid_answers(account,info_hash,file_key,verdict,torrent_id,files,expires_at,retry_after)
+		_, err := tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE account=? AND info_hash=? AND file_key=?`, p.identity, key.hash, key.file)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO debrid_answers(account,info_hash,file_key,verdict,torrent_id,files,expires_at,retry_after)
 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account,info_hash,file_key) DO UPDATE SET
 verdict=excluded.verdict,torrent_id=excluded.torrent_id,files=excluded.files,expires_at=excluded.expires_at,retry_after=excluded.retry_after`,
-			p.identity, key.hash, key.file, a.verdict, a.torrentID, string(files), a.expires.Unix(), a.retryAfter)
-	}
-	if err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE expires_at<=?`, now.Unix()); err != nil {
-		return err
-	}
-	// The LIMIT makes this statement portable across SQLite and PostgreSQL.
-	_, err = tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE (account,info_hash,file_key) IN
-(SELECT account,info_hash,file_key FROM debrid_answers ORDER BY expires_at DESC,account DESC,info_hash DESC,file_key DESC LIMIT ? OFFSET ?)`, answerLimit, answerLimit)
+		p.identity, key.hash, key.file, a.verdict, a.torrentID, string(files), a.expires.Unix(), a.retryAfter)
 	return err
 }
 

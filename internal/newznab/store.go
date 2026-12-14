@@ -700,7 +700,14 @@ func (c *Client) cacheGet(ctx context.Context, key string) ([]core.Release, bool
 		core.NotePrivateHashes(ctx, e.private)
 		return c.bindReleases(e.results), true
 	}
-	raw := c.cacheWriter.ready(key, now)
+	pending, raw := c.cacheWriter.lookup(key, now)
+	if pending != nil && raw == "" {
+		cfg := c.Config()
+		if indexerIDFor(pending.cfg) == indexerIDFor(cfg) && searchIdentity(pending.cfg) == searchIdentity(cfg) {
+			core.NotePrivateHashes(ctx, pending.private)
+			return searchCacheSnapshot(c.bindReleases(pending.results)), true
+		}
+	}
 	if raw == "" {
 		err := c.db.QueryRowContext(ctx, `SELECT results FROM newznab_cache WHERE cache_key=? AND indexer_id=? AND expires_at>=?`,
 			key, c.indexerID(), now.Unix()).Scan(&raw)
@@ -740,6 +747,9 @@ func (c *Client) cachePut(ctx context.Context, key string, results []core.Releas
 			c.memCache = map[string]memCacheEntry{}
 		}
 		c.memCache[key] = memCacheEntry{results: append([]core.Release(nil), results...), private: private, expires: exp}
+		return
+	}
+	if !cacheableSearch(results) {
 		return
 	}
 	c.cacheWriter.put(&searchCacheWrite{client: c, cfg: c.Config(), key: key, results: searchCacheSnapshot(results), private: private, expires: exp})

@@ -71,18 +71,21 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 		return nil, err
 	}
 	return func(sent bool) (bool, error) {
-		settle := func(parent context.Context) (bool, error) {
-			wctx, cancel := context.WithTimeout(parent, 2*time.Second)
+		settle := func(parent context.Context, timeout time.Duration) (bool, error) {
+			wctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
 			return c.settleBudgetLease(wctx, lease, ep.id, day, kind, feed, sent)
 		}
-		if sent && playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite {
-			c.queueUsageJob(func() {
-				_, _ = settle(context.Background())
-			})
-			return true, nil
+		if !playbackAccounting(ctx) || store.DialectOf(c.db) != store.SQLite {
+			return settle(context.WithoutCancel(ctx), 2*time.Second)
 		}
-		return settle(context.WithoutCancel(ctx))
+		// Completed requests must become durable charges before their
+		// provisional leases expire. Usually this is a small fast commit.
+		billed, err := settle(context.WithoutCancel(ctx), 250*time.Millisecond)
+		if store.IsWriteContention(err) {
+			c.queueUsageJob(func() { _, _ = settle(context.Background(), 2*time.Second) })
+		}
+		return billed, err
 	}, nil
 }
 

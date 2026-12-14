@@ -47,8 +47,8 @@ func (c *Client) rememberReportedUsage(ctx context.Context, report quotaObservat
 	}
 
 	if playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite {
-		// This follows the response's lease settlement on the same queue
-		// so the observation sees that request in completed local usage.
+		// Any deferred lease settlement goes first on the same queue
+		// so the observation can include that request in completed usage.
 		c.queueUsageJob(func() { c.persistReportedUsage(context.Background(), report, id, endpoint, day) })
 		return
 	}

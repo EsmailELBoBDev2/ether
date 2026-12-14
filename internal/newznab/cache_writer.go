@@ -114,13 +114,13 @@ func (w *searchCacheWriter) pendingNZB(key string) []byte {
 	return bytes.Clone(body)
 }
 
-func (w *searchCacheWriter) ready(key string, now time.Time) string {
+func (w *searchCacheWriter) lookup(key string, now time.Time) (*searchCacheWrite, string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if job := w.pending[key]; job != nil && now.Before(job.expires) {
-		return job.raw
+		return job, job.raw
 	}
-	return ""
+	return nil, ""
 }
 
 func (w *searchCacheWriter) close() {
@@ -262,6 +262,7 @@ func searchCacheSnapshot(results []core.Release) []core.Release {
 	for i := range results {
 		r := &results[i]
 		r.Fallbacks, r.TorrentFiles = nil, nil
+		r.UseTorrentSource(nil)
 		r.Info.Seasons = slices.Clone(r.Info.Seasons)
 		r.Info.Episodes = slices.Clone(r.Info.Episodes)
 		r.Info.AbsoluteEpisodes = slices.Clone(r.Info.AbsoluteEpisodes)
@@ -274,4 +275,23 @@ func searchCacheSnapshot(results []core.Release) []core.Release {
 		r.DebridUncached = slices.Clone(r.DebridUncached)
 	}
 	return results
+}
+
+func cacheableSearch(results []core.Release) bool {
+	for _, r := range results {
+		if r.Private && r.TorrentSource() != nil {
+			return false
+		}
+		for _, link := range releaseLinks(&r) {
+			if strings.ContainsRune(*link, 0) {
+				return false
+			}
+		}
+		for _, value := range r.StreamHeaders {
+			if strings.ContainsRune(value, 0) {
+				return false
+			}
+		}
+	}
+	return true
 }

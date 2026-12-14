@@ -269,7 +269,7 @@ func (p *accountPacer) noteRDAddDecline(ctx context.Context, now time.Time, hash
 func (p *accountPacer) recordRDDeclineVerdict(ctx context.Context, tx *sql.Tx, key answerKey, now time.Time) error {
 	answer := learnedAnswer{verdict: answerBlockedHash, expires: now.Add(blockedHashTTL)}
 	if tx != nil {
-		return p.persistAnswer(ctx, tx, key, answer, []byte("null"), now)
+		return p.persistAnswer(ctx, tx, key, answer, []byte("null"))
 	}
 	p.cacheAnswerLocked(key, answer, now)
 	return nil

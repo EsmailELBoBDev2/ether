@@ -287,8 +287,8 @@ func (c *Client) queueUsageJob(job func()) {
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
 	if len(c.usageJobs) >= 64 {
-		// Provisional charges already live in the database and expire.
-		// Cache fills and counters can wait for the next observation.
+		// Bound deferred retries, cache fills and usage reporting during
+		// a database outage.
 		return
 	}
 	c.usageJobs = append(c.usageJobs, job)

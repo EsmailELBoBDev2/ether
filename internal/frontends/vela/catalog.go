@@ -1721,6 +1721,10 @@ func (i *instance) interactions(w http.ResponseWriter, r *http.Request) {
 		kind := frontend.RowInteractionKind("")
 		switch x.Kind {
 		case "visible":
+			if x.ReceiptToken == "" {
+				problem(w, http.StatusBadRequest, "request", "receipt_required")
+				return
+			}
 			kind = frontend.RowImpression
 		case "selected":
 			kind = frontend.RowClick

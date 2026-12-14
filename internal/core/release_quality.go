@@ -30,12 +30,17 @@ func QualityPosition(order []QualityItem, info ReleaseInfo, height int) int {
 	if q == "" {
 		return 0
 	}
+	tier := ReleaseQualityName(info, ResolutionTier(0, height))
+	tierPosition := 0
 	for i, item := range order {
 		if slices.Contains(item.Qualities, q) {
 			return len(order) - i
 		}
+		if tierPosition == 0 && tier != q && slices.Contains(item.Qualities, tier) {
+			tierPosition = len(order) - i
+		}
 	}
-	return 0
+	return tierPosition
 }
 
 // CompareFallbackQuality orders playable alternates by configured quality group.
@@ -44,5 +49,5 @@ func CompareFallbackQuality(a, b ReleaseInfo, order []QualityItem) int {
 	if x, y := QualityPosition(order, a, a.Height), QualityPosition(order, b, b.Height); x != y || x != 0 {
 		return y - x
 	}
-	return b.Height - a.Height
+	return b.ResolutionTier() - a.ResolutionTier()
 }

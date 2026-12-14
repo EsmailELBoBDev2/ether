@@ -423,7 +423,7 @@ func (c condition) evaluate(r core.Release, ctx Context) State {
 		return c.originalAudioState(r, ctx)
 	}
 	if c.Operator == "range" {
-		n := float64(r.Info.Height)
+		n := float64(r.Info.ResolutionTier())
 		if c.Field == "size_gib" {
 			n = float64(r.Size) / (1 << 30)
 			if r.Info.FullSeason || r.Target != nil {

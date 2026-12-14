@@ -179,15 +179,15 @@ func presumedUpscales(rels []core.Release, anime bool) map[int]bool {
 	hdRemux, uhdDisc := false, false
 	for _, r := range rels {
 		switch {
-		case r.Info.Height == 1080 && r.Info.Source == core.SourceRemux:
+		case r.Info.ResolutionTier() == 1080 && r.Info.Source == core.SourceRemux:
 			hdRemux = true
-		case r.Info.Height >= 2160 && (r.Info.Source == core.SourceRemux || (r.Info.Source == core.SourceBluRay && uhdLabelled(r.Name))):
+		case r.Info.ResolutionTier() >= 2160 && (r.Info.Source == core.SourceRemux || (r.Info.Source == core.SourceBluRay && uhdLabelled(r.Name))):
 			uhdDisc = true
 		}
 	}
 	out := map[int]bool{}
 	for i, r := range rels {
-		if r.Info.Height < 2160 {
+		if r.Info.ResolutionTier() < 2160 {
 			continue
 		}
 		if upscaleRe.MatchString(r.Name) || (hdRemux && !uhdDisc && (r.Info.Source == core.SourceBluRay || r.Info.Source == core.SourceUnknown || anime)) {

@@ -257,7 +257,7 @@ func parseImportedQuality(name string) (q string, source core.Source, height int
 }
 
 func releaseQuality(info core.ReleaseInfo) string {
-	height := info.Height
+	height := info.ResolutionTier()
 	if height == 0 && info.Source == core.SourceDVD {
 		height = 480 // a DVD rip names no resolution; Starr's DVD quality is 480
 	}
@@ -277,7 +277,7 @@ func qualityGateMatch(gate string, info core.ReleaseInfo) bool {
 	if err != nil {
 		return false
 	}
-	return info.Height == 0 || info.Height == height
+	return info.Height == 0 || info.MatchesResolution(height)
 }
 
 func knownLanguageName(name string) bool {

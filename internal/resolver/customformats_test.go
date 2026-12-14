@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 )
 
 func TestNativeCustomFormatLookaroundsAndGrouping(t *testing.T) {
@@ -37,6 +38,57 @@ func TestNativeCustomFormatLookaroundsAndGrouping(t *testing.T) {
 	}
 	if _, err := ImportCustomFormats([]byte(`{"name":"unknown","specifications":[{"implementation":"ImaginarySpecification"}]}`)); err == nil {
 		t.Fatal("unknown spec silently imported")
+	}
+}
+
+func TestCroppedWidescreenResolutionMatching(t *testing.T) {
+	for _, tt := range []struct {
+		width, height, tier, heightOnly int
+	}{
+		{3840, 1746, 2160, 2000},
+		{3840, 1600, 2160, 2000},
+		{1920, 800, 1080, 1040},
+	} {
+		t.Run(strconv.Itoa(tt.width)+"x"+strconv.Itoa(tt.height), func(t *testing.T) {
+			probe := localmedia.NewProbe(core.MediaInfo{Streams: []core.StreamInfo{
+				{Type: "video", Width: tt.width, Height: tt.height, Codec: "hevc"},
+			}})
+			rel := core.Release{Info: core.ReleaseInfo{Height: 720, Source: core.SourceWEBDL}}
+			probe.ApplyTo(&rel.Info)
+			if rel.Info.Height != tt.tier {
+				t.Fatalf("probed release height = %d, want %d", rel.Info.Height, tt.tier)
+			}
+			if video := probe.Info.Video(); video.Width != tt.width || video.Height != tt.height {
+				t.Fatalf("probed dimensions = %dx%d, want %dx%d", video.Width, video.Height, tt.width, tt.height)
+			}
+
+			resolution := core.FormatSpecification{
+				Implementation: "ResolutionSpecification",
+				Fields:         map[string]json.RawMessage{"value": json.RawMessage(strconv.Itoa(tt.tier))},
+			}
+			otherResolution := resolution
+			otherResolution.Negate = true
+			scorer, err := NewFormatScorer([]core.CustomFormat{
+				{ID: "matching-resolution", Name: "Matching resolution", Specifications: []core.FormatSpecification{resolution}},
+				{ID: "blocked-resolution", Name: "Blocked resolution", Specifications: []core.FormatSpecification{otherResolution}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			scores := map[string]int{"matching-resolution": 100, "blocked-resolution": -999999}
+			quality := "webdl-" + strconv.Itoa(tt.tier)
+			order := []core.QualityItem{{Qualities: []string{quality}}}
+			for _, height := range []int{rel.Info.Height, tt.heightOnly} {
+				rel.Info.Height = height
+				score, _, err := scorer.ScoreForProfile(rel, scores, nil)
+				if err != nil || score != 100 {
+					t.Fatalf("height %d: score = %d, err = %v, want 100", height, score, err)
+				}
+				if !qualityGateMatch(quality, rel.Info) || core.QualityPosition(order, rel.Info, height) != 1 {
+					t.Fatalf("height %d did not match quality %s", height, quality)
+				}
+			}
+		})
 	}
 }
 

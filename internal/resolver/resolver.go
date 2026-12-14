@@ -4854,8 +4854,8 @@ func movieYearMatches(got, want int, verifiedIdentity bool) bool {
 // the client. Other unlabelled releases (legacy HDTV and DVD rips, which may
 // be all an older title has, and obfuscated names) stay exempt.
 func floorHeight(info core.ReleaseInfo) int {
-	if info.Height > 0 {
-		return info.Height
+	if tier := info.ResolutionTier(); tier > 0 {
+		return tier
 	}
 	if info.Source == core.SourceWEBDL || info.Source == core.SourceWEBRip {
 		return 480
@@ -4874,16 +4874,17 @@ func effectiveMinSizeMBPerMin(profileMin float64, info core.ReleaseInfo) float64
 	if profileMin <= 0 {
 		return 0
 	}
+	tier := info.ResolutionTier()
 	switch {
-	case info.Height > 0 && info.Height <= 576:
+	case tier > 0 && tier <= 576:
 		return min(profileMin, 1.2)
 	case info.Source == core.SourceDVD || info.VideoCodec == "xvid" || info.VideoCodec == "mpeg2":
 		return min(profileMin, 1.2)
-	case info.Height == 720:
+	case tier == 720:
 		return min(profileMin, 2.5)
-	case info.Height == 1080 && (info.VideoCodec == "hevc" || info.VideoCodec == "av1"):
+	case tier == 1080 && (info.VideoCodec == "hevc" || info.VideoCodec == "av1"):
 		return min(profileMin, 2.5)
-	case info.Height == 1080:
+	case tier == 1080:
 		return min(profileMin, 5.0)
 	case info.Height == 0:
 		return min(profileMin, 1.5)

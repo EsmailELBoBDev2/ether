@@ -371,7 +371,7 @@ func qualityTier(info core.ReleaseInfo) string {
 	case info.HDR10:
 		kind = "hdr"
 	}
-	return strconv.Itoa(info.Height) + "-" + kind
+	return strconv.Itoa(info.ResolutionTier()) + "-" + kind
 }
 
 func variantKey(info core.ReleaseInfo) string {
@@ -428,7 +428,7 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 	// 4K HDR / Dolby Vision, only when this client can direct-play it.
 	if canOffer4KHDR(caps, profile) {
 		for _, c := range pool {
-			if c.rel.Info.Height >= 2160 && (c.rel.Info.HDR10 || c.rel.Info.DolbyVision) && add(c.rel, "4k", false) {
+			if c.rel.Info.ResolutionTier() >= 2160 && (c.rel.Info.HDR10 || c.rel.Info.DolbyVision) && add(c.rel, "4k", false) {
 				break
 			}
 		}
@@ -563,16 +563,17 @@ func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (c
 	found := false
 	for _, c := range pool {
 		rel := c.rel
-		if used[rel.ID] || rel.Info.Height <= 0 || rel.Info.Height > target || rel.Info.Height < 720 {
+		tier := rel.Info.ResolutionTier()
+		if used[rel.ID] || tier > target || tier < 720 {
 			continue
 		}
 		if rel.Info.HDR10 || rel.Info.DolbyVision {
 			continue
 		}
 		sc := 0.0 // ties keep the pool's rank order
-		if rel.Info.Height == target {
+		if tier == target {
 			sc += 100
-		} else if rel.Info.Height == 720 {
+		} else if tier == 720 {
 			sc += 60
 		}
 		switch rel.Info.VideoCodec {

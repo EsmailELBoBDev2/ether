@@ -333,12 +333,12 @@ func gradedHeight(h int, starved bool) int {
 	if !starved {
 		return h
 	}
-	switch {
-	case h >= 2160:
+	switch core.ResolutionTier(0, h) {
+	case 2160:
 		return 1080
-	case h >= 1080:
+	case 1080:
 		return 720
-	case h >= 720:
+	case 720:
 		return 480
 	}
 	return h

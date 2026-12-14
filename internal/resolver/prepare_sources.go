@@ -377,7 +377,7 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 // delay allows a healthy torrent to finish without another indexer grab.
 func (s *Service) prepareCachedUHDBackup(ctx context.Context, cands []candidate, scope *candidateChecks) {
 	lead := cands[0]
-	if lead.rel.Protocol != core.ProtocolTorrent || lead.rel.Info.Height < 2160 ||
+	if lead.rel.Protocol != core.ProtocolTorrent || lead.rel.Info.ResolutionTier() < 2160 ||
 		lead.verified || lead.rel.OpensOnDemand() || lead.keys.addonOrder > 0 ||
 		!playbackSearch(ctx) || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) ||
 		core.IsBackgroundCheck(ctx) || core.PlaybackAudioSearch(ctx) != nil ||
@@ -387,7 +387,7 @@ func (s *Service) prepareCachedUHDBackup(ctx context.Context, cands []candidate,
 	for i := 1; i < len(cands) && i < maxHealthAttempts-2; i++ {
 		c := &cands[i]
 		if c.rel.Protocol == core.ProtocolUsenet && c.prepared == nil && !c.rel.OpensOnDemand() &&
-			c.keys.addonOrder == 0 && !c.fallback && c.rel.Info.Height == lead.rel.Info.Height &&
+			c.keys.addonOrder == 0 && !c.fallback && c.rel.Info.ResolutionTier() == lead.rel.Info.ResolutionTier() &&
 			c.bandwidth >= lead.bandwidth && c.rel.Info.Edition == lead.rel.Info.Edition &&
 			samePreferenceTier(lead, *c) && releasepolicy.Equivalent(lead.policy, c.policy) && pluginKeysEqual(lead, *c) &&
 			c.langRank == lead.langRank && c.langOK == lead.langOK && sourceClass(c.rel.Info.Source) == sourceClass(lead.rel.Info.Source) {

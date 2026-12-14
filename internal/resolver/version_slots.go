@@ -922,7 +922,7 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 			case "distinct":
 				match = !keys[variantKey(r.Info)]
 			case "tier":
-				match = r.Info.Height == slot.Height && (slot.Source == "" || sourceClass(r.Info.Source) == slot.Source)
+				match = r.Info.ResolutionTier() == core.ResolutionTier(0, slot.Height) && (slot.Source == "" || sourceClass(r.Info.Source) == slot.Source)
 			case "language":
 				match = languageCovered(s.releaseAudioLanguages(r, original), slot.Language)
 			}
@@ -1006,7 +1006,7 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 	case "language":
 		// Failover stays in the chosen language: every height carrying
 		// it is primary, in ranked order, and nothing steps outside it.
-		targetH := slotPick.Info.Height
+		targetH := slotPick.Info.ResolutionTier()
 		return slotMatcher{
 			targetH: targetH,
 			primary: func(c candidate) bool {
@@ -1016,22 +1016,23 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 			stepDown:   func(candidate) bool { return false },
 		}
 	case "tier":
+		tier := core.ResolutionTier(0, slot.Height)
 		return slotMatcher{
-			targetH: slot.Height,
+			targetH: tier,
 			primary: func(c candidate) bool {
-				return c.rel.Info.Height == slot.Height && (slot.Source == "" || sourceClass(c.rel.Info.Source) == slot.Source)
+				return c.rel.Info.ResolutionTier() == tier && (slot.Source == "" || sourceClass(c.rel.Info.Source) == slot.Source)
 			},
 			sameHeight: func(c candidate) bool {
-				return slot.Source != "" && c.rel.Info.Height == slot.Height && sourceClass(c.rel.Info.Source) != slot.Source
+				return slot.Source != "" && c.rel.Info.ResolutionTier() == tier && sourceClass(c.rel.Info.Source) != slot.Source
 			},
 			stepDown: func(c candidate) bool {
-				return c.rel.Info.Height < slot.Height
+				return c.rel.Info.ResolutionTier() < tier
 			},
 		}
 	case "alternative":
-		targetH := slotPick.Info.Height
+		targetH := slotPick.Info.ResolutionTier()
 		if targetH == 0 {
-			targetH = auto.Info.Height
+			targetH = auto.Info.ResolutionTier()
 		}
 		wantKey := ""
 		if slotPick.ID != "" {
@@ -1045,15 +1046,15 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 				return c.rel.ID != auto.ID && wantKey != "" && variantKey(c.rel.Info) == wantKey
 			},
 			sameHeight: func(c candidate) bool {
-				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.Height == targetH && variantKey(c.rel.Info) != wantKey
+				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.ResolutionTier() == targetH && variantKey(c.rel.Info) != wantKey
 			},
 			stepDown: func(c candidate) bool {
-				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.Height < targetH
+				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.ResolutionTier() < targetH
 			},
 		}
 	case "distinct":
 		if slotPick.ID != "" {
-			targetH := slotPick.Info.Height
+			targetH := slotPick.Info.ResolutionTier()
 			wantKey := variantKey(slotPick.Info)
 			return slotMatcher{
 				targetH: targetH,
@@ -1061,30 +1062,30 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 					return variantKey(c.rel.Info) == wantKey
 				},
 				sameHeight: func(c candidate) bool {
-					return targetH > 0 && c.rel.Info.Height == targetH && variantKey(c.rel.Info) != wantKey && c.rel.ID != auto.ID
+					return targetH > 0 && c.rel.Info.ResolutionTier() == targetH && variantKey(c.rel.Info) != wantKey && c.rel.ID != auto.ID
 				},
 				stepDown: func(c candidate) bool {
-					return targetH > 0 && c.rel.Info.Height < targetH
+					return targetH > 0 && c.rel.Info.ResolutionTier() < targetH
 				},
 			}
 		}
 		targetH := 0
 		for i := 0; i < selected && i < len(picks); i++ {
-			if picks[i].Info.Height > 0 && (targetH == 0 || picks[i].Info.Height < targetH) {
-				targetH = picks[i].Info.Height
+			if tier := picks[i].Info.ResolutionTier(); tier > 0 && (targetH == 0 || tier < targetH) {
+				targetH = tier
 			}
 		}
 		if targetH == 0 {
-			targetH = auto.Info.Height
+			targetH = auto.Info.ResolutionTier()
 		}
 		return slotMatcher{
 			targetH: targetH,
 			primary: func(candidate) bool { return false },
 			sameHeight: func(c candidate) bool {
-				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.Height == targetH
+				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.ResolutionTier() == targetH
 			},
 			stepDown: func(c candidate) bool {
-				return c.rel.ID != auto.ID && (targetH == 0 || c.rel.Info.Height < targetH)
+				return c.rel.ID != auto.ID && (targetH == 0 || c.rel.Info.ResolutionTier() < targetH)
 			},
 		}
 	default:
@@ -1147,13 +1148,13 @@ func groupStepDownTiers(cands []candidate) [][]candidate {
 	}
 	ordered := slices.Clone(cands)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		return ordered[i].rel.Info.Height > ordered[j].rel.Info.Height
+		return ordered[i].rel.Info.ResolutionTier() > ordered[j].rel.Info.ResolutionTier()
 	})
 	var tiers [][]candidate
 	for i := 0; i < len(ordered); {
-		h := ordered[i].rel.Info.Height
+		h := ordered[i].rel.Info.ResolutionTier()
 		j := i + 1
-		for j < len(ordered) && ordered[j].rel.Info.Height == h {
+		for j < len(ordered) && ordered[j].rel.Info.ResolutionTier() == h {
 			j++
 		}
 		tiers = append(tiers, ordered[i:j])
@@ -1696,7 +1697,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	// Auto down to the sole fitting 1080p release), Auto itself is at the same
 	// tier — never higher — and serves as the final fallback.
 	if shown.ID == "" && p.slot.Kind == "alternative" && auto.ID != "" &&
-		(matcher.targetH == 0 || auto.Info.Height == matcher.targetH || (!p.req.PreferredOnly && auto.Info.Height < matcher.targetH)) && ctx.Err() == nil {
+		(matcher.targetH == 0 || auto.Info.ResolutionTier() == matcher.targetH || (!p.req.PreferredOnly && auto.Info.ResolutionTier() < matcher.targetH)) && ctx.Err() == nil {
 		for _, c := range pool {
 			if c.rel.ID == auto.ID {
 				if res, err := tryFallback([]candidate{c}); res != nil || ctx.Err() != nil {

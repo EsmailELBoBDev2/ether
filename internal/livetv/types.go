@@ -143,6 +143,7 @@ type ChannelArchive struct {
 
 type Channel struct {
 	Pins                 []PinnedSlot `json:"pins,omitempty"`
+	stripPlan            *stripPlan
 	programmingFill      bool
 	programmingNotBefore time.Time
 	programmingReels     map[string]*ReelSnapshot

@@ -528,7 +528,11 @@ func (s *Service) Coverage(ctx context.Context) ([]GuideCoverage, error) {
 	for _, c := range all {
 		v := GuideCoverage{ChannelID: c.ID}
 		if c.Kind == "virtual" {
-			ps := Schedule(virtual[c.ID], from, until)
+			channel := virtual[c.ID]
+			ps := Schedule(channel, from, until)
+			if len(ps) == 0 && !firstRecurringStripDay(channel, zoneOf(channel.Timezone)).IsZero() {
+				s.noteVirtualGuideDemand(c.ID, false)
+			}
 			v.Programmes = len(ps)
 			if len(ps) > 0 {
 				end := ps[len(ps)-1].End.UTC()

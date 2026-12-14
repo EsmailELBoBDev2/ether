@@ -504,6 +504,11 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 		if !ownerBody(w, r, &c) {
 			return
 		}
+		// An unsaved slot needs the same temporary identity on each retry
+		// so requested history preparation can resume.
+		assignSlotIDs(&c, func(slot, attempt int) string {
+			return fmt.Sprintf("preview-slot-%d-%d", slot, attempt)
+		})
 		if e := s.expand(r.Context(), &c); e != nil {
 			ownerResult(w, nil, e, r.Header.Get("Accept-Language"))
 			return
@@ -538,7 +543,8 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 			ownerResult(w, ps, e)
 			return
 		}
-		ownerResult(w, Schedule(s.graphicsChannel(c), from, until), nil)
+		ps, err := s.scheduleWithStrips(r.Context(), s.graphicsChannel(c), from, until)
+		ownerResult(w, ps, err)
 	})
 	return gzipResponses(r)
 }

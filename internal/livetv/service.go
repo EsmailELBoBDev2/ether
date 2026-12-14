@@ -1281,7 +1281,9 @@ func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) 
 		for _, cid := range invalidated {
 			s.invalidate(cid, "")
 		}
-		if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
+		if !firstRecurringStripDay(c, zoneOf(c.Timezone)).IsZero() {
+			s.RequestGuideRefresh()
+		} else if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
 			return c, err
 		}
 		s.wakeSourceRefresh()
@@ -2110,7 +2112,7 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 				// Trusted callers may preview a recipe before saving it. Public
 				// viewer paths resolve a persisted channel first and can never
 				// reach this owner/draft scheduling path.
-				return Schedule(s.guideChannel(ctx, c), from, until), nil
+				return s.scheduleWithStrips(ctx, s.guideChannel(ctx, c), from, until)
 			}
 		}
 		if _, err := s.withVirtualGuide(ctx, []Channel{c}); err != nil {

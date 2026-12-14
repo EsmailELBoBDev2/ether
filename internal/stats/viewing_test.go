@@ -108,10 +108,10 @@ func TestOnePlayIsOneHistoryRow(t *testing.T) {
 func TestViewingStartUsesPauseFromFirstPicture(t *testing.T) {
 	var start viewingStart
 	at := time.Unix(100, 0)
-	start.observe(&core.PlayExperience{Requested: true, RequestedAt: at})
+	start.observe(&core.PlayExperience{Requested: true, RequestedAt: at}, core.AttemptOutcome{})
 	start.observe(&core.PlayExperience{Requested: true, RequestedAt: at.Add(time.Second),
-		Pictured: true, PicturedAt: at.Add(20*time.Minute + 3*time.Second), StartPaused: 20 * time.Minute})
-	start.observe(&core.PlayExperience{Requested: true, Pictured: true, PicturedAt: at.Add(21 * time.Minute)})
+		Pictured: true, PicturedAt: at.Add(20*time.Minute + 3*time.Second), StartPaused: 20 * time.Minute}, core.AttemptOutcome{})
+	start.observe(&core.PlayExperience{Requested: true, Pictured: true, PicturedAt: at.Add(21 * time.Minute)}, core.AttemptOutcome{})
 	if got := start.experience(viewingPart{}); got.StartTime != 3*time.Second {
 		t.Fatalf("viewing experience = %+v", got)
 	}
@@ -346,7 +346,9 @@ func TestRefusalAndFailedSessionShareHistoryEntry(t *testing.T) {
 			if err := svc.Record(ctx, &play, true, reason); err != nil {
 				t.Fatal(err)
 			}
-			recordRefusal()
+			if !refusalFirst {
+				recordRefusal()
+			}
 			rows, err := svc.History(ctx, now.Add(-time.Minute), now.Add(time.Minute), 7, 10)
 			if err != nil || len(rows) != 1 || !rows[0].FailedStart || rows[0].Title != play.TitleName || rows[0].Error != reason {
 				t.Fatalf("history=%+v, err=%v", rows, err)

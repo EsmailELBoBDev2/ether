@@ -80,7 +80,7 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                   <span className="font-medium text-fg">
                     {job.label || (path ? t("Action") : job.path)}
                   </span>
-                  {isRunning || isQueued ? (
+                  {isRunning ? (
                     <Badge variant="secondary" className="gap-1">
                       <RefreshCw size={11} className="animate-spin" aria-hidden />
                       {t("Running")}
@@ -123,7 +123,7 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                   </p>
                 ) : null}
               </div>
-              {isRunning ? (
+              {isRunning || isQueued ? (
                 <Button
                   size="sm"
                   variant="outline"

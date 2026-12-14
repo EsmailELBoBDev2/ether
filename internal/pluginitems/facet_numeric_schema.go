@@ -156,12 +156,12 @@ func facetSourceView(pg bool) string {
 
 const numericFacetRangeKinds = "('int','float')"
 
-// PostgreSQL builds the same aggregates as the row triggers, one table at a
-// time. Hold the same write locks as CREATE TRIGGER before reading the source
-// tables so writes cannot slip in between backfill and trigger installation.
-func numericFacetPostgresBackfill() string {
-	return `LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;
-` + numericFacetMemberBackfill + `;
+const numericFacetRangeLeaves = "shift=0 AND kind IN " + numericFacetRangeKinds
+
+// Build the same aggregates as the row triggers, one table at a time, before
+// installing those triggers in the migration transaction.
+func numericFacetBackfill(pg bool) string {
+	return numericFacetMemberBackfill + `;
 
 -- Year and rating members already include their shifted buckets. Calendar
 -- and other exact-only members contribute only to their stored bucket.
@@ -178,32 +178,46 @@ SELECT c.library_id, c.level, c.kind, c.field, s.shift, c.bucket >> s.shift AS c
 FROM plugin_facet_number_count c CROSS JOIN plugin_facet_number_shift s
 WHERE c.shift=0 AND c.kind IN ` + numericFacetRangeKinds + ` AND s.shift>0
 GROUP BY c.library_id, c.level, c.kind, c.field, s.shift, count_bucket;
-
-` + numericFacetSearchInsert + `
-SELECT c.library_id, c.level, c.kind, c.field, k.search_key, c.bucket, c.cnt
-FROM plugin_facet_number_count c
-CROSS JOIN LATERAL (` + numericSearchKeyCTEs(true, "c.search_label") + `
-	SELECT search_key FROM keys
-) k
-WHERE c.shift=0 AND c.kind IN ` + numericFacetRangeKinds + `;
+` + numericFacetSearchBackfill(pg) + `
 
 -- The empty search key ranks all exact values. Each other key ranks the
 -- exact values in its search postings, with the same three sort modes.
 ` + numericFacetRankInsert + `
-WITH postings AS (
+WITH rank_modes(mode) AS (VALUES (-1), (0), (1)), postings AS (
 	SELECT library_id, level, kind, field, '' AS search_key, bucket, cnt
-	FROM plugin_facet_number_count WHERE shift=0 AND kind IN ` + numericFacetRangeKinds + `
+	FROM plugin_facet_number_count WHERE ` + numericFacetRangeLeaves + `
 	UNION ALL
 	SELECT library_id, level, kind, field, search_key, bucket, cnt
 	FROM plugin_facet_number_search
 )
-SELECT p.library_id, p.level, p.kind, p.field, p.search_key, rank_mode.sort_count, s.shift,
-	(CASE WHEN rank_mode.sort_count=0 THEN p.cnt ELSE p.bucket END) >> s.shift AS rank_bucket,
+SELECT p.library_id, p.level, p.kind, p.field, p.search_key,
+	CASE WHEN r.mode=1 THEN p.cnt ELSE r.mode END AS sort_count, s.shift,
+	(CASE WHEN r.mode=0 THEN p.cnt ELSE p.bucket END) >> s.shift AS rank_bucket,
 	COUNT(*)
-FROM postings p CROSS JOIN plugin_facet_number_shift s
-CROSS JOIN LATERAL (VALUES (CAST(-1 AS BIGINT)), (0), (p.cnt)) rank_mode(sort_count)
-WHERE s.shift>0 OR rank_mode.sort_count=0
-GROUP BY p.library_id, p.level, p.kind, p.field, p.search_key, rank_mode.sort_count, s.shift, rank_bucket;
+FROM postings p CROSS JOIN plugin_facet_number_shift s CROSS JOIN rank_modes r
+WHERE s.shift>0 OR r.mode=0
+GROUP BY p.library_id, p.level, p.kind, p.field, p.search_key, sort_count, s.shift, rank_bucket;
+`
+}
+
+func numericFacetSearchBackfill(pg bool) string {
+	if pg {
+		return numericFacetSearchInsert + `
+SELECT c.library_id, c.level, c.kind, c.field, k.search_key, c.bucket, c.cnt
+FROM plugin_facet_number_count c
+CROSS JOIN LATERAL (` + numericSearchKeyCTEs(true, "SELECT ltrim(c.search_label, '-')") + `
+	SELECT search_key FROM keys
+) k
+WHERE ` + numericFacetRangeLeaves + `;
+`
+	}
+	// Compute keys once per normalized label and join them back to all
+	// matching values, including positive and negative values of equal magnitude.
+	return numericFacetSearchInsert + numericSearchKeyCTEs(false, `
+	SELECT DISTINCT ltrim(search_label, '-') FROM plugin_facet_number_count WHERE `+numericFacetRangeLeaves) + `
+SELECT c.library_id, c.level, c.kind, c.field, k.search_key, c.bucket, c.cnt
+FROM plugin_facet_number_count c CROSS JOIN keys k
+WHERE ` + numericFacetRangeLeaves + ` AND k.value=ltrim(c.search_label, '-');
 `
 }
 
@@ -265,38 +279,38 @@ SET n=plugin_facet_number_rank.n+excluded.n;
 // Each numeric label has at most two searchable words. Store the keys
 // for either word prefix or for two independent prefixes, keeping one
 // posting when both words satisfy the same search.
-func numericSearchKeyCTEs(pg bool, label string) string {
+func numericSearchKeyCTEs(pg bool, labels string) string {
 	position := "instr"
 	if pg {
 		position = "strpos"
 	}
 	return `
-WITH label(value) AS (SELECT ltrim(` + label + `, '-')),
-words(a,b) AS (
-	SELECT CASE WHEN ` + position + `(value,'.')=0 THEN value
+WITH labels(value) AS (` + labels + `),
+words(value,a,b) AS (
+	SELECT value, CASE WHEN ` + position + `(value,'.')=0 THEN value
 		ELSE substr(value,1,` + position + `(value,'.')-1) END,
 		CASE WHEN ` + position + `(value,'.')=0 THEN ''
 		ELSE substr(value,` + position + `(value,'.')+1) END
-	FROM label
+	FROM labels
 ),
-left_prefix(token) AS (
-	SELECT substr(a,1,width) FROM words CROSS JOIN plugin_facet_number_prefix WHERE width<=length(a)
+left_prefix(value,token) AS (
+	SELECT value, substr(a,1,width) FROM words CROSS JOIN plugin_facet_number_prefix WHERE width<=length(a)
 ),
-right_prefix(token) AS (
-	SELECT substr(b,1,width) FROM words CROSS JOIN plugin_facet_number_prefix WHERE width<=length(b)
+right_prefix(value,token) AS (
+	SELECT value, substr(b,1,width) FROM words CROSS JOIN plugin_facet_number_prefix WHERE width<=length(b)
 ),
-keys(search_key) AS (
-	SELECT token FROM left_prefix
-	UNION SELECT token FROM right_prefix
-	UNION SELECT CASE WHEN l.token<r.token THEN l.token || ':' || r.token ELSE r.token || ':' || l.token END
-	FROM left_prefix l CROSS JOIN right_prefix r
+keys(value,search_key) AS (
+	SELECT value, token FROM left_prefix
+	UNION SELECT value, token FROM right_prefix
+	UNION SELECT l.value, CASE WHEN l.token<r.token THEN l.token || ':' || r.token ELSE r.token || ':' || l.token END
+	FROM left_prefix l JOIN right_prefix r ON r.value=l.value
 	WHERE substr(l.token,1,length(r.token))<>r.token AND substr(r.token,1,length(l.token))<>l.token
 )
 `
 }
 
 func numericSearchInsert(pg bool) string {
-	return numericFacetSearchInsert + numericSearchKeyCTEs(pg, "NEW.search_label") + `
+	return numericFacetSearchInsert + numericSearchKeyCTEs(pg, "SELECT ltrim(NEW.search_label, '-')") + `
 SELECT NEW.library_id,NEW.level,NEW.kind,NEW.field,search_key,NEW.bucket,NEW.cnt FROM keys ORDER BY search_key;
 `
 }
@@ -417,9 +431,12 @@ func init() {
 			}
 		})
 
-	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetSchema+numericFacetSource(false)+numericFacetTriggers(false)+numericFacetMemberBackfill+";")
+	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetSchema+numericFacetSource(false)+numericFacetBackfill(false)+numericFacetTriggers(false))
 	pgSchema := strings.Replace(numericFacetSchema, "item_ref TEXT NOT NULL", `item_ref TEXT COLLATE "C" NOT NULL`, 1)
-	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, pgSchema+numericFacetSource(true)+numericFacetPostgresBackfill()+numericFacetTriggers(true))
+	// Acquire the same write locks as CREATE TRIGGER before reading the source
+	// tables so writes cannot slip in between backfill and trigger installation.
+	const pgLock = "LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;\n"
+	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, pgSchema+numericFacetSource(true)+pgLock+numericFacetBackfill(true)+numericFacetTriggers(true))
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")

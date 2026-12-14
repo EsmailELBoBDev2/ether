@@ -131,14 +131,6 @@ export function installMockBackend(): void {
       : {}),
     envBuiltInAI: params.get("ai") === "builtin",
   });
-  if (watchTogether) {
-    const frontends = (fake.state.config.frontends ??= {});
-    frontends.jellyfin = {
-      ...frontends.jellyfin,
-      enabled: watchTogether !== "off",
-      publishedAddresses: [new URL("/jellyfin", window.location.origin).href],
-    };
-  }
   installLiveHardwareMock(fake, params);
   // `?telemetry=on|locked` previews the saved diagnostics settings.
   const telemetry = params.get("telemetry");
@@ -271,6 +263,7 @@ export function installMockBackend(): void {
       .map((s) => s.trim())
       .filter(Boolean),
   );
+  if (watchTogether === "off") offApps.add("jellyfin");
   fake.state.config.frontends = Object.fromEntries(
     [
       "plex",
@@ -285,6 +278,12 @@ export function installMockBackend(): void {
       "plugin:ether.music:subsonic",
     ].map((id) => [id, { enabled: !offApps.has(id) }]),
   );
+  if (watchTogether) {
+    fake.state.config.frontends.jellyfin = {
+      enabled: !offApps.has("jellyfin"),
+      publishedAddresses: [new URL("/jellyfin", window.location.origin).href],
+    };
+  }
   if (params.get("catalogKey") === "missing") fake.state.config.catalog.tmdbKey = "";
   // Deterministic account workspaces for owner-console visual review.
   if (params.get("integrations") === "all") {

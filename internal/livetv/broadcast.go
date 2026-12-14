@@ -34,16 +34,12 @@ const broadcastStall = 1500 * time.Millisecond
 // quarter of the client's margin at 2 s segments.
 const broadcastStallReport = 250 * time.Millisecond
 
-// A live output at least liveWaitLead ahead of the wall clock waits up to
-// liveWaitMax for a late picture before holding, absorbing the wait from
-// b.lead so entering a hold never triggers catch-up ticks faster than 1.0x.
 const (
-	liveWaitLead = time.Second
-	liveWaitMax  = 40 * time.Millisecond
+	// A due provider tick can wait through an ordinary batch of late packets
+	// before it needs a held picture and replacement audio.
+	liveHoldAfter = 3 * time.Second
 
-	// Refill a small decoded cushion after repeated underruns. Immediately
-	// airing the next single frame can turn a jittery input into a chain of
-	// 40 ms audio cuts, even when the provider tap has media in reserve.
+	// After a hold, let the decoder refill before airing the first frame back.
 	liveRefillBuffer = 200 * time.Millisecond
 	liveRefillMax    = 400 * time.Millisecond
 )
@@ -122,7 +118,7 @@ type broadcastInput struct {
 	overlays                *programmeOverlays
 	started                 time.Time
 	lastFrameAt             time.Time
-	lastLiveHold            time.Time
+	liveGapSince            time.Time
 	liveRefillUntil         time.Time
 	stalledNoted            bool
 	plan                    broadcastPlan
@@ -250,7 +246,8 @@ type broadcastPrepared struct {
 }
 type broadcast struct {
 	startupUntil         time.Time
-	startupTarget, lead  time.Duration
+	startupTarget        time.Duration
+	lead                 time.Duration // media clock minus production clock; a live wait can make it negative
 	bursting, burstReady bool
 	waitingProgramme     bool
 	introShownAt         time.Time
@@ -326,9 +323,8 @@ type broadcast struct {
 	burstNoWait  bool
 	burstPicture time.Time // wall time of the last fresh picture
 	// segment is the published segment duration (the target duration).
-	segment       time.Duration
-	clockWarned   time.Time
-	liveWaitSince time.Time
+	segment     time.Duration
+	clockWarned time.Time
 	// steadyBitrate is a provider output's full-quality bitrate ceiling,
 	// shared by every viewer that joins it.
 	steadyBitrate int
@@ -1043,17 +1039,18 @@ func (b *broadcast) acceptFrame(f *transcode.RawFrame, ok bool) bool {
 	return false
 }
 
-func (b *broadcast) nextLiveFrame(now time.Time, samples int, tempo float64, pull func() (transcode.RawFrame, bool)) (transcode.RawFrame, bool, bool) {
+func (b *broadcast) liveRefillReady() bool {
 	input := b.current
-	if !input.liveRefillUntil.IsZero() {
-		frame := b.format.FrameTime(1)
-		frames := min(cap(input.frames), int((liveRefillBuffer+frame-1)/frame))
-		if now.Before(input.liveRefillUntil) && len(input.frames) < frames && len(input.errs) == 0 {
-			return transcode.RawFrame{}, false, false
-		}
-		input.liveRefillUntil = time.Time{}
+	if b.mode != "hold" || input.liveGapSince.IsZero() || len(input.frames) == 0 || len(input.errs) > 0 {
+		return true
 	}
-	return b.pacer.next(input, samples, tempo, pull)
+	now := time.Now()
+	if input.liveRefillUntil.IsZero() {
+		input.liveRefillUntil = now.Add(liveRefillMax)
+	}
+	frame := b.format.FrameTime(1)
+	frames := min(cap(input.frames), int((liveRefillBuffer+frame-1)/frame))
+	return len(input.frames) >= frames || !now.Before(input.liveRefillUntil)
 }
 
 func (b *broadcast) step(now time.Time) bool {
@@ -1366,9 +1363,11 @@ func (b *broadcast) step(now time.Time) bool {
 	defer frame.ReleaseVideo()
 	mode := "screen"
 	pulledSourceFrame := false
+	liveProgramme := b.burstNoWait && current.programme && current.mediaKey == 0
 	momentBoundary := !current.liveMoment || b.current == nil || !b.current.lastFrameAt.IsZero() ||
 		b.atSegmentBoundary()
-	if b.current != nil && momentBoundary && !momentFallback && (!introActive || b.intro.fill) {
+	if b.current != nil && momentBoundary && !momentFallback && (!introActive || b.intro.fill) &&
+		(!liveProgramme || b.liveRefillReady()) {
 		paceSrc, canPace := b.planner.(reservePaceSource)
 		usePacer := canPace && b.pacer != nil && !b.bursting && !introActive && current.programme && current.mediaKey == 0 && !b.current.lastFrameAt.IsZero()
 		if !usePacer {
@@ -1449,7 +1448,7 @@ func (b *broadcast) step(now time.Time) bool {
 					return transcode.RawFrame{}, false
 				}
 			}
-			if f, pulledNew, got := b.nextLiveFrame(now, samples, tempo, pullOne); got {
+			if f, pulledNew, got := b.pacer.next(b.current, samples, tempo, pullOne); got {
 				b.burstReady = true
 				frame = f
 				pulledSourceFrame = pulledNew
@@ -1464,9 +1463,9 @@ func (b *broadcast) step(now time.Time) bool {
 		// Whenever that clock lags real playout the decoder runs dry while the
 		// reserve sits in the tap: reopen the pace whenever the decoded buffer
 		// runs low, so the decoder never starves while the ring has media.
-		if b.current != nil && !b.current.lastFrameAt.IsZero() && len(b.current.frames) < b.format.FPSNum/max(1, 2*b.format.FPSDen) && now.Sub(b.refillAt) >= 250*time.Millisecond {
+		if b.current != nil && !b.current.lastFrameAt.IsZero() && len(b.current.frames) < b.format.FPSNum/max(1, 2*b.format.FPSDen) && time.Since(b.refillAt) >= 250*time.Millisecond {
 			if source, ok := b.planner.(interface{ refillInput() }); ok {
-				b.refillAt = now
+				b.refillAt = time.Now()
 				source.refillInput()
 			}
 		}
@@ -1547,15 +1546,45 @@ func (b *broadcast) step(now time.Time) bool {
 	if fresh {
 		b.burstPicture = time.Now()
 	}
+	var liveGap time.Duration
+	if liveProgramme && !introActive && b.current != nil && !b.current.lastFrameAt.IsZero() {
+		wall := time.Now()
+		if frame.Video == nil && b.mode == current.id && b.current.liveGapSince.IsZero() {
+			b.current.liveGapSince = wall
+			if b.bursting {
+				b.startupUntil = wall
+			}
+		}
+		if !b.current.liveGapSince.IsZero() {
+			liveGap = wall.Sub(b.current.liveGapSince)
+			if b.mode == current.id {
+				// Move the next production deadline with the wait. Media
+				// ticks and sample counts stay consecutive, even when we
+				// spend all of the published lead.
+				b.lead = min(b.lead, now.Sub(wall))
+				if frame.Video == nil && liveGap < liveHoldAfter {
+					return false
+				}
+			}
+			if fresh {
+				b.current.liveGapSince = time.Time{}
+				b.current.liveRefillUntil = time.Time{}
+			}
+		}
+	}
 	startupWait := broadcastStartup
 	if !b.airedProgramme && current.programme {
 		startupWait = broadcastColdProgrammeWait
 	}
 	startupExpired := b.current != nil && b.current.lastFrameAt.IsZero() && now.Sub(b.current.started) >= startupWait
-	stalled := b.current != nil && !b.current.lastFrameAt.IsZero() && now.Sub(b.current.lastFrameAt) >= broadcastStall
+	stalledFor := liveGap
+	if b.current != nil && !b.current.lastFrameAt.IsZero() {
+		stalledFor = max(stalledFor, now.Sub(b.current.lastFrameAt))
+	}
+	stalled := stalledFor >= broadcastStall
 	// An input whose own transport is reconnecting stays open behind the
 	// held picture or screen: its media resumes on the same timeline without a reopen.
-	if stalled && !startupExpired && b.keepStalled(now.Sub(b.current.lastFrameAt)) {
+	if stalled && !startupExpired && b.keepStalled(stalledFor) {
 		stalled = false
 	}
 	if frame.Video == nil && !introActive && b.current != nil && (startupExpired || stalled) {
@@ -1585,32 +1614,7 @@ func (b *broadcast) step(now time.Time) bool {
 	if b.bursting && now.After(time.Now()) && frame.Video == nil && !introActive && b.current != nil && !coldWaiting && !momentFallback {
 		return false
 	}
-	// A live output well ahead of the wall clock waits briefly for a picture
-	// that is merely late (decode jitter) rather than holding a tick, absorbing
-	// the wait into b.lead so subsequent ticks never fire faster than real time.
-	if fresh || b.current == nil {
-		if !b.liveWaitSince.IsZero() {
-			waited := time.Since(b.liveWaitSince)
-			if absorb := min(waited, max(0, b.lead-liveWaitLead)); absorb > 0 {
-				b.lead -= absorb
-			}
-			b.liveWaitSince = time.Time{}
-		}
-	} else if frame.Video == nil && b.burstNoWait && !b.bursting && !introActive && b.holdSince.IsZero() && !b.current.lastFrameAt.IsZero() && b.lead > liveWaitLead {
-		allow := min(liveWaitMax, b.lead-liveWaitLead)
-		if b.liveWaitSince.IsZero() {
-			b.liveWaitSince = time.Now()
-		}
-		waited := time.Since(b.liveWaitSince)
-		if waited < allow {
-			return false
-		}
-		if absorb := min(waited, max(0, b.lead-liveWaitLead)); absorb > 0 {
-			b.lead -= absorb
-		}
-		b.liveWaitSince = time.Time{}
-	}
-	if frame.Video == nil && !introActive && !b.freshAt.IsZero() && (now.Sub(b.freshAt) < b.holdStalled() || current.programme && current.mediaKey != 0) {
+	if frame.Video == nil && !introActive && !b.freshAt.IsZero() && (max(liveGap, now.Sub(b.freshAt)) < b.holdStalled() || current.programme && current.mediaKey != 0) {
 		frame.SetVideoFrom(b.lastFrame)
 		frame.PolicyTags = b.lastFrame.PolicyTags
 		mode = "hold"
@@ -1820,6 +1824,8 @@ func (b *broadcast) step(now time.Time) bool {
 	if momentFallback && !introActive {
 		mode = "fallback/" + current.id
 	}
+	liveHoldCut := liveProgramme && ((b.mode == current.id && mode == "hold") || (b.mode == "hold" && mode == current.id))
+	longLiveGap := liveGap >= liveHoldAfter || (!b.holdSince.IsZero() && now.Sub(b.holdSince) >= time.Second)
 	isHoldMode := mode == "hold" || mode == "pod-extension" || mode == "cold-hold" || (mode == "screen" && current.programme)
 	if isHoldMode {
 		if b.holdSince.IsZero() {
@@ -1851,14 +1857,6 @@ func (b *broadcast) step(now time.Time) bool {
 	copy(pcm, frame.PCM)
 	frame.PCM = pcm
 	cut := mode != b.mode
-	liveHoldCut := b.burstNoWait && current.programme && current.mediaKey == 0 && b.current != nil &&
-		((b.mode == current.id && mode == "hold") || (b.mode == "hold" && mode == current.id))
-	if liveHoldCut && mode == "hold" {
-		if !b.current.lastLiveHold.IsZero() && now.Sub(b.current.lastLiveHold) < liveRefillMax {
-			b.current.liveRefillUntil = now.Add(liveRefillMax)
-		}
-		b.current.lastLiveHold = now
-	}
 	if cut {
 		element := current.element
 		if mode == "pod-extension" {
@@ -1885,7 +1883,7 @@ func (b *broadcast) step(now time.Time) bool {
 			transition = "crossfade"
 		}
 		b.logger.Debug("broadcast output switched", "element", element, "fallback", momentFallback, "transition", transition, "from", b.mode, "input", mode, "tick", b.tick, "scheduledAt", now, "clockLag", time.Since(now))
-		if b.introFade == nil {
+		if b.introFade == nil && (!liveHoldCut || longLiveGap) {
 			b.fade.start(previousPCM, b.format)
 			if liveHoldCut {
 				// Smooth the edge without stretching one held sample over

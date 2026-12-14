@@ -119,14 +119,14 @@ export function ViewerGroups({
                 return (
                   <span className="flex items-center gap-2">
                     {members.length > 0 && (
-                      <span
-                        className="flex -space-x-1.5"
-                        title={members.map(viewerName).join(", ")}
-                      >
+                      <span className="flex gap-1" title={members.map(viewerName).join(", ")}>
                         {members.slice(0, 4).map((viewer) => (
-                          <span key={viewer.id} className="rounded-full ring-2 ring-surface">
-                            <ConsoleAvatar src={viewer.thumb} name={viewerName(viewer)} size={26} />
-                          </span>
+                          <ConsoleAvatar
+                            key={viewer.id}
+                            src={viewer.thumb}
+                            name={viewerName(viewer)}
+                            size={26}
+                          />
                         ))}
                       </span>
                     )}
@@ -308,7 +308,9 @@ function GroupDrawer({
                       )
                     }
                   />
-                  <ConsoleAvatar src={viewer.thumb} name={viewerName(viewer)} size={28} />
+                  <span aria-hidden="true">
+                    <ConsoleAvatar src={viewer.thumb} name={viewerName(viewer)} size={28} />
+                  </span>
                   <span className="min-w-0 break-words text-sm">{viewerName(viewer)}</span>
                 </label>
               );

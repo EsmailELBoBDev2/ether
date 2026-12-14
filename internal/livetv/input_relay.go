@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -110,8 +112,13 @@ type inputGrant struct {
 	// splitPrograms ends each reader's playlist at the provider's next
 	// discontinuity, so one ffmpeg run never crosses a program change
 	// (an owned relay producer; see hlsMedia.programCut).
-	splitPrograms atomic.Bool
-	copyFallback  atomic.Pointer[relayCopyInput]
+	splitPrograms  atomic.Bool
+	ownedRelay     atomic.Bool
+	renewalBacklog atomic.Bool
+	copyFallback   atomic.Pointer[relayCopyInput]
+	refreshable    bool
+	streamRenewAt  time.Time
+	streamDenied   atomic.Bool
 	// histChannel/histSrc name the source in its history (the session's
 	// original source entry, not the resolved URL); immutable.
 	histChannel string
@@ -137,6 +144,15 @@ type inputGrant struct {
 	upstreamFailures int
 	upstreamPending  int
 	upstreamRetryAt  time.Time
+}
+
+func (g *inputGrant) needsStreamRenewal(now time.Time) bool {
+	return g != nil && g.refreshable &&
+		(g.streamDenied.Load() || !g.streamRenewAt.IsZero() && !now.Before(g.streamRenewAt))
+}
+
+func streamAccessExpired(status int) bool {
+	return status == http.StatusUnauthorized || isExpiredStatus(status)
 }
 
 // relayResource is an exact upstream URL, or a DASH SegmentTemplate whose
@@ -322,7 +338,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 		log:   s.sessionLog(ss).With("input", src.ID),
 		token: base64.RawURLEncoding.EncodeToString(b[:]), origin: relayOrigin(u), headers: headers.Clone(), mediaHeaders: redirectMediaHeaders(src.Headers),
 		ctx: grantCtx, cancel: cancel, releaseSlot: release, inputRef: providerInputRef{source, inputKey}, slots: make(chan struct{}, relayConcurrency), source: source,
-		manifest:  manifest,
+		manifest: manifest, refreshable: src.streamOpenURL != "", streamRenewAt: src.streamRenewAt,
 		resources: map[string]*relayResource{"0": {name: relayName("stream", u.Path), url: src.URL}},
 		byKey:     map[string]string{},
 	}
@@ -810,6 +826,22 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	if h := g.hlsIfAny(); h != nil {
+		if end, ok := h.endedManifest(raw); ok {
+			s.writeRelayManifest(w, g, end.base, end.body, true)
+			return
+		}
+		if g.refreshable && g.ownedRelay.Load() {
+			done, ok := h.trackRenewalRead(raw)
+			if !ok {
+				http.Error(w, "input rendition ended", http.StatusGone)
+				return
+			}
+			if done != nil {
+				defer done()
+			}
+		}
+	}
 	// The input itself is read through its shared provider connection.
 	if root && s.serveTapped(w, r, g, raw) {
 		return
@@ -817,14 +849,6 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 	// A Steady grant's segments may already be in memory.
 	if !root && s.servePrefetched(w, r, g, raw) {
 		return
-	}
-	if g.splitPrograms.Load() {
-		if h := g.hlsIfAny(); h != nil {
-			if ended, ok := h.endedManifest(raw); ok {
-				s.writeRelayManifest(w, g, ended.base, ended.body, true)
-				return
-			}
-		}
 	}
 	// Separate video/audio playlists of a demuxed HLS master align their
 	// starting windows on open before ffmpeg begins demuxing.
@@ -846,6 +870,19 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		segment = h.isSegment(raw)
 	}
 	res, err := s.relayFetchAs(ctx, cancel, g, raw, r, segment)
+	if !segment {
+		// A reload already in flight when a renewal seals this rendition
+		// must still see EOF, even if the old token has just expired.
+		if h := g.hlsIfAny(); h != nil {
+			if end, ok := h.endedManifest(raw); ok {
+				if res != nil {
+					res.Body.Close()
+				}
+				s.writeRelayManifest(w, g, end.base, end.body, true)
+				return
+			}
+		}
+	}
 	if root && g.sweepEvidence != nil {
 		if err != nil {
 			g.sweepEvidence.noteRootStatus(0)
@@ -928,15 +965,40 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(res.StatusCode)
 	rc := http.NewResponseController(w)
 	buf := make([]byte, 32<<10)
+	var fingerprint hash.Hash
+	var rangeLen, rangeOff int64
+	if segment && g.refreshable && g.ownedRelay.Load() {
+		if res.StatusCode == http.StatusOK {
+			fingerprint = sha256.New()
+		} else if span, size, _ := strings.Cut(res.Header.Get("Content-Range"), "/"); res.StatusCode == http.StatusPartialContent {
+			if _, err := fmt.Sscanf(span, "bytes %d-%d", &rangeOff, &rangeLen); err == nil && rangeLen >= rangeOff {
+				rangeLen = rangeLen - rangeOff + 1
+				if total, err := strconv.ParseInt(size, 10, 64); err == nil && r.Header.Get("Range") == "bytes=0-" && rangeLen == total {
+					rangeLen = 0 // FFmpeg requested bytes=0- for a whole segment.
+				}
+				fingerprint = sha256.New()
+			}
+		}
+	}
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
+			if fingerprint != nil {
+				_, _ = fingerprint.Write(buf[:n])
+			}
 			_ = rc.Flush()
 		}
 		if err != nil {
+			if err == io.EOF && fingerprint != nil {
+				var digest [sha256.Size]byte
+				fingerprint.Sum(digest[:0])
+				if h := g.hlsIfAny(); h != nil {
+					h.deliveredForRenewal(raw, digest, rangeLen, rangeOff)
+				}
+			}
 			return
 		}
 	}
@@ -1568,6 +1630,9 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		var timedOut atomic.Bool
 		t := time.AfterFunc(budget(), func() { timedOut.Store(true); cancel() })
 		res, err := client.Do(req)
+		if err == nil && g.refreshable && streamAccessExpired(res.StatusCode) {
+			g.streamDenied.Store(true)
+		}
 		if !segment {
 			g.finishUpstreamAttempt(err != nil || res.StatusCode >= 400)
 		}

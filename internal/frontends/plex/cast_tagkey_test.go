@@ -51,7 +51,7 @@ func TestRoleShapeGoldenWithRealPlexTagKeys(t *testing.T) {
 	movie.Writers = []core.Person{{TMDB: 70939, Name: "Dana Olsen"}}
 	movie.Crew = []core.Person{{TMDB: 17654, Name: "Larry Brezner", Role: "Producer"}}
 
-	if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',11974,'The ''Burbs',1989,1,1000,1000)`, int64(movie.Key)); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',11974,'The ''Burbs',1989,1,1000,1000) ON CONFLICT(key) DO NOTHING`, int64(movie.Key)); err != nil {
 		t.Fatal(err)
 	}
 	if err := storeVerifiedGUID(db, movie.Key, burbsGUID, 11974, movie.Title, movie.Year); err != nil {
@@ -156,7 +156,7 @@ func TestDetailFirstOpenResolvesRealTagKeysAndCachesDurably(t *testing.T) {
 		brezKey   = "5d7768284de0ee001fcc8dc8"
 	)
 	db := store.OpenTest(t)
-	if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',11974,'The ''Burbs',1989,1,1000,1000)`, int64(burbs.Key)); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',11974,'The ''Burbs',1989,1,1000,1000) ON CONFLICT(key) DO NOTHING`, int64(burbs.Key)); err != nil {
 		t.Fatal(err)
 	}
 	if err := storeVerifiedGUID(db, burbs.Key, burbsGUID, 11974, burbs.Title, burbs.Year); err != nil {
@@ -214,7 +214,7 @@ func TestLibraryPersonRoutesWithRealPlexTagKey(t *testing.T) {
 		hanksKey  = "5d77682654f42c001f8c2650"
 	)
 	db := store.OpenTest(t)
-	if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',11974,'The ''Burbs',1989,1,1000,1000)`, int64(burbs.Key)); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',11974,'The ''Burbs',1989,1,1000,1000) ON CONFLICT(key) DO NOTHING`, int64(burbs.Key)); err != nil {
 		t.Fatal(err)
 	}
 	if err := storeVerifiedGUID(db, burbs.Key, burbsGUID, 11974, burbs.Title, burbs.Year); err != nil {
@@ -336,7 +336,7 @@ func TestSectionListingNeverQueriesOrWritesCredits(t *testing.T) {
 		m.IDs = core.IDs{TMDB: 11974 + i}
 		m.Title = "List Movie " + string(rune('A'+i-1))
 		f.catalog.titles[m.Key] = m
-		if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',?,?,1989,1,1000,1000)`, int64(m.Key), m.IDs.TMDB, m.Title); err != nil {
+		if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year,detail,detail_at,fetched_at) VALUES(?,'movie',?,?,1989,1,1000,1000) ON CONFLICT(key) DO NOTHING`, int64(m.Key), m.IDs.TMDB, m.Title); err != nil {
 			t.Fatal(err)
 		}
 	}

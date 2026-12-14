@@ -35,39 +35,42 @@ type providerBroadcastPlanner struct {
 	startupOutage         bool
 	startupFailures       []TuneInputFailure
 
-	ladder         *steadyLadder
-	direct         *directStreamState
-	manifest       *cachedManifest
-	link           *steadyLink // granted input of the current source, reused by same-source reopens
-	primed         *steadyLink // the tune's probed input; the first open reads the bytes it probed
-	attempt        *steadyAttempt
-	stalledAttempt *steadyAttempt
-	standby        *steadyStandby
-	lastOpened     StreamSource
-	pendingStandby bool
-	retryAt        time.Time
-	lastStress     time.Time
-	retry          func() // asks the clock to replace the current input now
-	waiting        bool   // failed() scheduled a later retry than now
-	openGen        uint64
-	linkSeq        atomic.Uint64
+	ladder          *steadyLadder
+	direct          *directStreamState
+	manifest        *cachedManifest
+	link            *steadyLink // granted input of the current source, reused by same-source reopens
+	primed          *steadyLink // the tune's probed input; the first open reads the bytes it probed
+	handoffSource   string
+	handoffPosition sourcePosition
+	attempt         *steadyAttempt
+	stalledAttempt  *steadyAttempt
+	standby         *steadyStandby
+	lastOpened      StreamSource
+	pendingStandby  bool
+	retryAt         time.Time
+	lastStress      time.Time
+	retry           func() // asks the clock to replace the current input now
+	waiting         bool   // failed() scheduled a later retry than now
+	openGen         uint64
+	linkSeq         atomic.Uint64
 }
 
 // steadyLink is one granted provider input: the relay grant (and with it the
 // shared tap) plus the provider-account connection it holds.
 type steadyLink struct {
-	decode        transcode.LiveDecodeState
-	src           StreamSource
-	ss            *session
-	release       func()
-	format        string // probed container: "hls", "mpegts" or empty
-	uses          int
-	directGen     uint64
-	admissionWait time.Duration
-	primedDecoder transcode.Decoder // admission already obtained its first picture
-	refs          atomic.Int32
-	closed        atomic.Bool
-	once          sync.Once
+	decode          transcode.LiveDecodeState
+	src             StreamSource
+	ss              *session
+	release         func()
+	format          string // probed container: "hls", "mpegts" or empty
+	uses            int
+	directGen       uint64
+	admissionWait   time.Duration
+	primedDecoder   transcode.Decoder // admission already obtained its first picture
+	handoffPosition sourcePosition
+	refs            atomic.Int32
+	closed          atomic.Bool
+	once            sync.Once
 }
 
 func newSteadyLink(src StreamSource, ss *session, release func(), format string) *steadyLink {
@@ -568,7 +571,12 @@ func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder,
 				retired = append(retired, primed)
 			}
 		}
-		if link != nil && (link.src.ID != id || (p.direct == nil && link.src.URL != src.URL) || (p.direct != nil && p.direct.needsRefresh(link.directGen)) || link.uses >= steadyMaxLinkUses && !p.s.linkTransportAlive(link)) {
+		positioned := !p.firstAired && p.handoffPosition.valid
+		if positioned && id != p.handoffSource {
+			liveEdge = true
+		}
+		if link != nil && (link.src.ID != id || (p.direct == nil && link.src.URL != src.URL && link.src.streamOpenURL != src.URL) || (p.direct != nil && p.direct.needsRefresh(link.directGen)) ||
+			p.s.healthGrant(link.ss).needsStreamRenewal(now) || link.uses >= steadyMaxLinkUses && !p.s.linkTransportAlive(link)) {
 			p.rememberManifestLocked(link)
 			retired = append(retired, link)
 			if heldDisplaced == nil {
@@ -590,6 +598,11 @@ func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder,
 			var err error
 			resID := "broadcast-" + c.ID + "-" + strconv.FormatUint(p.linkSeq.Add(1), 10)
 			link, err = p.s.linkSteadySourceWithState(ctx, c, src, resID, 0, direct, cached, nil)
+			if err == nil && positioned && id == p.handoffSource {
+				if err = p.s.prepareSteadyHandoffInput(ctx, link, p.handoffPosition); err != nil {
+					link.releaseRef(p.s)
+				}
+			}
 			if errors.Is(err, ErrProviderBusy) || errors.Is(err, ErrProviderPaced) || errors.Is(err, ErrProviderAccountInactive) {
 				busy[id] = true
 				// Reopening the stalled input can share its slot. Defer that
@@ -622,6 +635,9 @@ func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder,
 			p.link = link
 			link.retain()
 			p.mu.Unlock()
+		}
+		if positioned && link.handoffPosition.valid {
+			liveEdge = false
 		}
 		decoder, err := p.startDecoder(ctx, link, liveEdge)
 		if err != nil {
@@ -737,7 +753,7 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	p.mu.Lock()
 	_, aired := p.lastAired[link.src.ID]
 	p.mu.Unlock()
-	reserve := p.s.stabilityReserve(p.channel) > 0
+	reserve := p.s.stabilityReserve(p.channel) > 0 || link.handoffPosition.valid
 	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve, ReserveStart: reserve && !liveEdge, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode})
 }
 

@@ -541,7 +541,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
+        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, stats, admin, artwork/service, auth, backup, collections, debrid, experience, favorites, handles/capability, identity, libraries, localmedia, migrate, notinterested, notify, playbackcontinuity, placement, plexwatch, pluginitems, sessions, trackprefs, viewerpolicy, watchlist]
         include:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.
@@ -576,8 +576,25 @@ jobs:
             run: '^Test[^A-O]'
           # The node-local long-tail index on shared PostgreSQL: a node with no
           # index yet falls back without errors; each node builds its own.
+          # Include the upcoming-movie browse guards for fractional popularity.
           - package: catalog
-            run: Tail|ClusterNode
+            run: 'Tail|ClusterNode|^TestUpcomingMoviesOptIn$'
+          # Exercise owner edits and manual titles without the SQLite-only
+          # planner and writer-admission fixtures.
+          - package: catalog
+            shard: catalog-owner-writes
+            run: '^TestManual(TitleIdentityRestores|TitleLockSurvivesProviderRefresh|ShowEpisodeKeysRestore|EpisodeLockSurvivesProviderRefresh)$'
+          # Plex conformance and request-budget fixtures create fresh schemas.
+          # Keep the full suite within the package timeout by splitting it.
+          - package: frontends/plex
+            shard: plex-a-f
+            run: '^(Test[A-F]|Fuzz|Example)'
+          - package: frontends/plex
+            shard: plex-g-p
+            run: '^Test[G-P]'
+          - package: frontends/plex
+            shard: plex-q-z
+            run: '^Test[^A-P]'
     services:
       postgres:
         # PostgreSQL 14 is Ether's minimum supported server version.
@@ -602,13 +619,13 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Cache pinned ffmpeg
-        if: matrix.package == 'app'
+        if: matrix.package == 'app' || matrix.package == 'frontends/plex'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/ffmpeg/linux-amd64
           key: ffmpeg-linux-amd64-${{ hashFiles('packaging/ffmpeg.lock.json') }}
       - name: Stage pinned ffmpeg/ffprobe
-        if: matrix.package == 'app'
+        if: matrix.package == 'app' || matrix.package == 'frontends/plex'
         run: |
           bash scripts/fetch-ffmpeg.sh linux-amd64
           staged="$GITHUB_WORKSPACE/dist/ffmpeg/linux-amd64"
@@ -699,7 +716,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            web/pnpm-workspace.yaml
       - name: Install
         working-directory: web
         run: pnpm install --frozen-lockfile

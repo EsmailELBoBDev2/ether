@@ -1784,7 +1784,8 @@ func warmAcceptable(e *warmEntry, profile core.QualityProfile, caps core.ClientC
 	if profile.MinHeight > 0 && f.height > 0 && f.height < profile.MinHeight {
 		return false
 	}
-	if (caps.Download || caps.NoVideoTranscode) && !caps.DeferSourceCodecValidation && f.codec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(f.codec) {
+	if (caps.Download || caps.NoVideoTranscode) && !caps.DeferSourceCodecValidation && f.codec != "" && len(caps.VideoCodecs) > 0 &&
+		!caps.SupportsVideo(f.codec) && !caps.OriginalSourceVideoCandidate("", f.codec) {
 		return false
 	}
 	if f.hdr && !(profile.AllowHDR && (!caps.Download || caps.HDR10)) {
@@ -1946,6 +1947,7 @@ func warmSelectionMatches(e *warmEntry, profile core.QualityProfile, caps core.C
 	return e.profileKey == profileKey(profile) &&
 		releaseparse.EffectiveThreeDMode(profile.ThreeDMode, e.caps) == releaseparse.EffectiveThreeDMode(profile.ThreeDMode, caps) &&
 		slices.Equal(e.caps.VideoCodecs, caps.VideoCodecs) &&
+		reflect.DeepEqual(e.caps.OriginalPlayback, caps.OriginalPlayback) &&
 		e.caps.MaxHeight == caps.MaxHeight && e.caps.MaxBitrateKbps == caps.MaxBitrateKbps &&
 		e.caps.ExplicitMaxBitrate == caps.ExplicitMaxBitrate &&
 		e.caps.Screen.ReleaseCeiling() == caps.Screen.ReleaseCeiling() &&

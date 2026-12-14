@@ -303,6 +303,9 @@ func TestLiveSearchRestoreDemand(t *testing.T) {
 	if _, err := source.SaveChannel(ctx, c); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO livetv_guide_channels(source_id,guide_id,name) VALUES ('guide','summer.fr','ÉTÉ TV')`); err != nil {
+		t.Fatal(err)
+	}
 	if err := source.buildSearchIndex(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +321,10 @@ func TestLiveSearchRestoreDemand(t *testing.T) {
 	target := testService(t, Options{})
 	if err := store.ImportLogical(ctx, target.o.DB, bytes.NewReader(dump.Bytes())); err != nil {
 		t.Fatal(err)
+	}
+	guide, err := target.GuideChannels(ctx, "été", "guide", 10)
+	if err != nil || len(guide) != 1 || guide[0].GuideID != "summer.fr" {
+		t.Fatalf("GuideChannels after restore = %+v, %v, want summer.fr", guide, err)
 	}
 	var active, ready int
 	if err := target.o.DB.QueryRowContext(ctx, `SELECT active,ready FROM livetv_search_state WHERE id=1`).Scan(&active, &ready); err != nil {

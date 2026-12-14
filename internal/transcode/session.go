@@ -379,6 +379,8 @@ type run struct {
 	decodeInput         decodeInput
 	hardwareInit        hardwareInitCheck
 	hardwareFailure     string
+	textBurn            bool
+	burnInput           consumedInput
 	decodeFallback      string // guarded by Session.mu
 	releaseID           string
 	previewTap          *previewTap

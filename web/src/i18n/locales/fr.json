@@ -1641,11 +1641,6 @@
   "m_03facff8821157": "Verre · scores et détails",
   "m_03fd1c3c824aaa": "(terminé)",
   "m_03fd3266be460e": "Trop de tentatives de saisie du code de configuration. Réessayez dans une minute.",
-  "m_03fde45b99597a": {
-    "many": "{name} · {count} de requêtes API par jour",
-    "one": "{name} · {count} requête API par jour",
-    "other": "{name} · {count} requêtes API par jour"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Retirer le guide",
   "m_0400469a472c0a": "Affiche uniquement les sous-titres forcés pour les passages en langue étrangère et les inscriptions.",
@@ -1841,11 +1836,6 @@
   "m_046ff11d4cf9c4": "Gérer dans Applications",
   "m_0470673a4a1224": "Places de transcodage",
   "m_0472607d4b422e": "Actions pour {row}",
-  "m_04736065ec00ca": {
-    "many": "{count} de requêtes API par jour",
-    "one": "{count} requête API par jour",
-    "other": "{count} requêtes API par jour"
-  },
   "m_0474439da93757": "Aperçu audio",
   "m_0474b5fa45d5ae": "Supprimer la règle",
   "m_0474e00de25f80": "Sélectionner une série",
@@ -2431,6 +2421,7 @@
   "m_05e8ad55bbdae6": "Importer des chaînes",
   "m_05e940eee692ef": "Aucune capacité de transcodage n'était disponible",
   "m_05e9b92ea444c6": "De bonnes applis pour commencer : Infuse, Swiftfin, Findroid, Streamyfin et Jellyfin pour Android TV.",
+  "m_05e9bac22adb29": "Aucune version ne peut être lue sur cet appareil sans conversion.",
   "m_05ea504160f2a5": "Épinglez un torrent déjà présent sur votre compte debrid lorsque les recherches ne le trouvent plus. Ether vérifie le hash lors de la lecture ou de la vérification de l’épingle.",
   "m_05ea87fc0d10d9": "Pas encore construite",
   "m_05ebdd51a7ab2e": "De Speed à John Wick.",
@@ -5599,6 +5590,7 @@
   "m_0df46e41d4aff6": "Synchronisation",
   "m_0df478c1032dd8": "Aucun titre retiré",
   "m_0df503e1dca764": "HDR activé",
+  "m_0df56f23dd531f": "Connexion réussie. Ether a atteint sa limite quotidienne. Les recherches reprendront à {time} ou lorsque vous augmenterez la limite.",
   "m_0df5c8d4675089": "Listes et étagères",
   "m_0df6f2ca1df188": "Actualités et magazines",
   "m_0df79ee8347c6b": "Importer",
@@ -5606,6 +5598,11 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Charger les messages précédents",
   "m_0dfb63226cb403": "Saisissez l’URL d’un dépôt GitHub.",
+  "m_0dfbce8e1b4eed": {
+    "many": "{count} de requêtes par jour (recherches et téléchargements)",
+    "one": "{count} requête par jour (recherches et téléchargements)",
+    "other": "{count} requêtes par jour (recherches et téléchargements)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · toutes les {interval}",
   "m_0dfd7278d1bf78": "Enregistrer les rediffusions",
   "m_0dfd815b6d1546": "Impossible d’ouvrir le lecteur web. Réessayez.",
@@ -8844,6 +8841,7 @@
   "m_15d913be0d9980": "Nouveautés de la semaine : {genre}",
   "m_15d9fc4b6908a8": "Arrêté d’utiliser ce fournisseur pour que d’autres sources soient essayées d’abord",
   "m_15da6d9c7b8503": "Illustration du titre",
+  "m_15db71b59bf5b7": "Requêtes par jour (recherches et téléchargements)",
   "m_15dd82a81078a0": "Copier depuis",
   "m_15e083b58f2dde": "n° {rank}",
   "m_15e2aed12f12b7": "Épisodes TV",
@@ -9564,6 +9562,7 @@
     "other": "{count} changements de format"
   },
   "m_178e82b68358b3": "étapes",
+  "m_178eb206a180dc": "{used} requêtes utilisées aujourd’hui sur {limit} (recherches et téléchargements)",
   "m_17907beac3a219": "Ajouter un compte debrid",
   "m_1790eb58064265": "Chemin dans {app}",
   "m_1790f3628a5db7": "Appels récents",
@@ -11688,7 +11687,6 @@
   "m_1cec0ac3097258": "Mémoriser les données téléchargées",
   "m_1cec75f23a391a": "Garde les marques de visionnage, les positions de reprise et les notes alignées avec le compte Plex de ce spectateur.",
   "m_1ced11ff881dec": "Nouveau fournisseur debrid",
-  "m_1ced277bc65233": "Requêtes API par jour",
   "m_1ced31a1380b66": "Répéter",
   "m_1cee3449acf1f4": "Logiciel",
   "m_1cefecb40c7755": "Impossible de charger la liste : {error}. Saisissez les valeurs séparées par des virgules.",
@@ -12386,6 +12384,7 @@
   "m_1ea5754669f2e7": "Limite",
   "m_1ea71ef1dc78a8": "Recherche publique",
   "m_1ea962ac6a067a": "Nom du spectateur",
+  "m_1eab4f8ee73009": "L’application a demandé une lecture sans conversion, mais aucune version ne peut être lue ainsi.",
   "m_1eabd71bbc0199": "Ajouter une rangée",
   "m_1ead0733f83f0b": "Enregistré ce que l’appareil et Ether ont fait pendant l’enregistrement",
   "m_1ead16c97ec3e6": "Connectez-vous avec votre nom d’utilisateur et votre mot de passe spectateur Ether (ou Quick Connect ; Infuse utilise un mot de passe d’application créé sur la page de votre compte).",

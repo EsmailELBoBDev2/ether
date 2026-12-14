@@ -569,7 +569,7 @@ const postersByPopularity = `SELECT key, poster FROM catalog_titles WHERE type=?
 // SQLite probe catalog_titles_browse_warm per rank row (8,000 movies: 0.05 ms
 // to 15 ms), and after ANALYZE on poster-sparse tables a plain t.adult=0 lets
 // SQLite scan catalog_titles_artwork_poster per rank row.
-const postersByRank = `SELECT t.key, t.poster FROM catalog_rank r CROSS JOIN catalog_titles t ON t.key=r.key WHERE r.type=? AND r.browsable=1 AND r.adult=0 AND +t.browsable=1 AND +t.adult=0 AND t.poster<>'' ORDER BY r.rk ASC, r.key ASC LIMIT ?`
+const postersByRank = `SELECT t.key, t.poster FROM catalog_rank r CROSS JOIN catalog_titles t WHERE t.key=r.key AND r.type=? AND r.browsable=1 AND r.adult=0 AND +t.browsable=1 AND +t.adult=0 AND t.poster<>'' ORDER BY r.rk ASC, r.key ASC LIMIT ?`
 
 // LibraryPosters returns the first poster paths for a library collage
 // without hydrating title rows. On SQLite, once the rank is built, it reads
@@ -853,7 +853,7 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 		}
 	} else if !membershipOnly {
 		if tier != browseMirrored && cfg.ShowUpcomingMovies && f.RuleVisibility == "" && (f.Type == "" || f.Type == core.TypeMovie) {
-			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((?<=0 AND ?<=0) OR (?>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
+			upcoming := "t.type='movie' AND t.release_known=1 AND t.released_ts>? AND ((CAST(? AS DOUBLE PRECISION)<=0 AND ?<=0) OR (CAST(? AS DOUBLE PRECISION)>0 AND t.popularity>=?) OR (?>0 AND t.vote_count>=?))"
 			if tier == browseUpcomingOutsideMirror {
 				conds = append(conds, "NOT "+c.orPlaybackPin("t", "t.browsable=1"), upcoming)
 			} else {
@@ -2112,17 +2112,11 @@ func (c *Catalog) rankKeysQuery(ctx context.Context, q core.BrowseQuery, where s
 		return `SELECT t.key AS page_key, t.rk AS page_rk FROM catalog_rank t WHERE t.type='` + string(typ) + `' AND ` + where +
 			` ORDER BY t.rk ` + dir + `, t.key ASC LIMIT ? OFFSET ?`, dir, true
 	}
-	// CROSS JOIN keeps the rank as SQLite's outer loop; PostgreSQL's
-	// planner chooses from statistics.
-	join := "CROSS JOIN"
-	if store.DialectOf(c.db) == store.Postgres {
-		join = "JOIN"
-	}
 	driver := " AND r.browsable=1"
 	if upcoming {
 		driver = ""
 	}
-	return `SELECT r.key AS page_key, r.rk AS page_rk FROM catalog_rank r ` + join + ` catalog_titles t ON t.key=r.key WHERE r.type='` + string(typ) + `'` + driver + ` AND r.adult=0 AND ` + where +
+	return `SELECT r.key AS page_key, r.rk AS page_rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles t ON t.key=r.key WHERE r.type='` + string(typ) + `'` + driver + ` AND r.adult=0 AND ` + where +
 		` ORDER BY r.rk ` + dir + `, r.key ASC LIMIT ? OFFSET ?`, dir, true
 }
 

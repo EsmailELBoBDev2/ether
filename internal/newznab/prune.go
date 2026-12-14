@@ -21,17 +21,26 @@ func (m *Manager) Prune(ctx context.Context) (int64, error) {
 		now = m.opts.Now
 	}
 	t := now()
+	if err := reapBudgetLeases(ctx, m.db, t); err != nil {
+		return 0, err
+	}
 	cutoff := t.UTC().AddDate(0, 0, -budgetRetentionDays).Format("2006-01-02")
 	res, err := m.db.ExecContext(ctx, `DELETE FROM newznab_budget WHERE day<?`, cutoff)
 	if err != nil {
 		return 0, err
 	}
 	total, _ := res.RowsAffected()
-	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_usage WHERE day<?`, cutoff)
+	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_quota_usage WHERE day<?`, cutoff)
 	if err != nil {
 		return total, err
 	}
 	n, _ := res.RowsAffected()
+	total += n
+	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_usage WHERE day<?`, cutoff)
+	if err != nil {
+		return total, err
+	}
+	n, _ = res.RowsAffected()
 	total += n
 	res, err = m.db.ExecContext(ctx, `DELETE FROM newznab_identity_usage WHERE day<?`, cutoff)
 	if err != nil {

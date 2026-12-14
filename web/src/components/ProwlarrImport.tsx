@@ -13,7 +13,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useAppOptional } from "../app-context";
 import { t, tn } from "../i18n";
 import { ApiError, apiFetch, errorMessage } from "../lib/api";
-import { DailyLimitField } from "./DailyLimitField";
+import { DailyLimitField, formatDailyLimitLabel } from "./DailyLimitField";
 import { Drawer } from "./Drawer";
 import { environmentLockNote, SchemaField } from "../pages/settings/SchemaForm";
 import { SettingsRow } from "./SettingsRow";
@@ -393,12 +393,7 @@ function ProwlarrResults({ s }: { s: ProwlarrState }) {
                 {i.unlimitedDailyLimit
                   ? t("{name} · Unlimited", { name: i.name })
                   : i.dailyLimit > 0
-                    ? tn(
-                        i.dailyLimit,
-                        "{name} · {count} API request a day",
-                        "{name} · {count} API requests a day",
-                        { name: i.name },
-                      )
+                    ? `${i.name} · ${formatDailyLimitLabel(i.dailyLimit)}`
                     : t("{name} · Automatic limits", { name: i.name })}
               </span>
             </li>

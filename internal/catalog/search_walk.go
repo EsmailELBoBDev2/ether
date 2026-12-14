@@ -136,15 +136,11 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 		}
 		q += ` ORDER BY popularity DESC, key ASC LIMIT ?`
 		if rankStream(s.typ) {
-			join := "CROSS JOIN"
-			if store.DialectOf(c.db) == store.Postgres {
-				join = "JOIN"
-			}
 			radult := ""
 			if adult != "" {
 				radult = ` AND r.adult=0`
 			}
-			q = `SELECT r.key, -r.rk FROM catalog_rank r ` + join + ` catalog_titles ON catalog_titles.key=r.key WHERE r.type='` + s.typ + `' AND r.browsable=?` + radult + ` AND ` + match + gateWhere
+			q = `SELECT r.key, -r.rk FROM catalog_rank r` + c.orderedJoin() + `catalog_titles ON catalog_titles.key=r.key WHERE r.type='` + s.typ + `' AND r.browsable=?` + radult + ` AND ` + match + gateWhere
 			args = append([]any{s.browsable, like, like, like}, gateArgs...)
 			if s.started {
 				q += ` AND r.rk>=? AND (r.rk>? OR r.key>?)`

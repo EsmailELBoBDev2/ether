@@ -57,11 +57,20 @@ func TestLiveSearchMigratesFromBothVersion34Schemas(t *testing.T) {
 			}
 			check(normalized, parent == "staging")
 			check(archiveIndexed, parent == "beta")
+			if _, err := db.Exec(`INSERT INTO livetv_guide_channels(source_id,guide_id,name,names)
+				VALUES ('src', 'ÉTÉ', 'ÉTÉ TV', '["НОВОСТИ"]')`); err != nil {
+				t.Fatal(err)
+			}
 			if err := store.Migrate(ctx, db); err != nil {
 				t.Fatal(err)
 			}
 			check(normalized, true)
 			check(archiveIndexed, true)
+			s := testService(t, Options{DB: db})
+			got, err := s.GuideChannels(ctx, "été новости", "src", 10)
+			if err != nil || len(got) != 1 || got[0].GuideID != "ÉTÉ" {
+				t.Fatalf("GuideChannels after migration = %+v, %v, want ÉTÉ", got, err)
+			}
 		})
 	}
 }

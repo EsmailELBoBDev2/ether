@@ -102,6 +102,10 @@ func (s *Server) expandKeyForQueue(ctx context.Context, pr *Request, k frontend.
 		case frontend.TypeShow, frontend.TypeSeason:
 			titles, err = s.metadataGrandchildrenOf(ctx, pr, t)
 		default:
+			if s.isSpokenAlbum(ctx, t) {
+				titles, err = s.kindChildrenForParent(ctx, pr, t)
+				break
+			}
 			if !s.pluginAwarePlayable(ctx, pr.User, t) {
 				return nil, frontend.ErrNotFound
 			}

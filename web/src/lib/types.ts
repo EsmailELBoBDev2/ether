@@ -179,6 +179,7 @@ export interface IndexerTestResult extends TestResult {
   ruleId?: string;
   requestType?: string;
   route?: string;
+  note?: { dailyCapResetAt: number };
 }
 
 /** Result from POST /test/indexer-identity. */
@@ -1029,6 +1030,7 @@ export interface ProviderSpeedResult {
 export interface TestResult {
   ok: boolean;
   error?: string;
+  message?: string;
   durationMs: number;
 }
 export interface LogFacets {

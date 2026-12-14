@@ -483,12 +483,13 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 		if h.RankedTop10 {
 			h = capHubCards(h, frontend.RankedRowSize)
 			h.Metadata = slices.Clone(h.Metadata)
-			wide := h.Layout == frontend.RowStyleWide || h.Layout == frontend.RowStyleHero || strings.EqualFold(h.Style, "hero")
+			wide := h.Layout == frontend.RowStyleHero && strings.EqualFold(h.Style, "hero") && rankedHeroArt(pr) ||
+				h.Layout == frontend.RowStyleWide && rankedCoverArt(pr)
 			if plainRankedArtwork(pr) {
 				h.Style = "shelf"
 			} else if rankedMetadataOffset(pr, h.Metadata, 0, wide) {
-				h.Meta = rankedDisplayImageMeta(pr, h.Metadata)
-				markRankedShelf(&h, wide && rankedLandscapeCards(pr))
+				h.Meta = rankedDisplayImageMeta(pr, h.Metadata, wide)
+				markRankedShelf(&h, wide)
 			}
 			h.Size = len(h.Metadata)
 			if !h.More {
@@ -609,13 +610,13 @@ func scopedHomeStyle(row model.Hub) model.Hub {
 
 // heroReadyHomeHubs applies Home's default spotlight to rows without an
 // owner-selected layout. Explicit looks have already been painted.
-func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
+func heroReadyHomeHubs(rows []model.Hub) []model.Hub {
 	out := make([]model.Hub, 0, len(rows))
 	lead := true
 	for _, h := range rows {
 		if h.Type == "collection" && len(h.Directory) > 0 && h.Layout != frontend.RowStyleHero {
 			h.Style = "shelf"
-		} else if h.Layout != "" || h.RankedTop10 && (plainRankedArtwork(pr) || !rankedLandscapeCards(pr)) {
+		} else if h.Layout != "" || h.RankedTop10 {
 			lead = false
 		} else if lead || strings.EqualFold(h.Style, "hero") {
 			lead = false
@@ -627,15 +628,6 @@ func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			} else {
 				h.Style = "hero"
-				if h.RankedTop10 {
-					for i := range h.Metadata {
-						m := &h.Metadata[i]
-						if landscape := imageURL(*m, "coverArt"); landscape != "" {
-							paintRankedLandscape(m, landscape)
-						}
-					}
-					markRankedShelf(&h, true)
-				}
 			}
 		}
 		out = append(out, h)

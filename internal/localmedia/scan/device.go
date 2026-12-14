@@ -30,9 +30,8 @@ func (c DeviceClass) Limit() int {
 	}
 }
 
-// deviceID identifies the device holding path, from its FileKey volume.
-// A recorded ID that differs later means the share dropped.
-func deviceID(path string, info os.FileInfo) string {
+// volumeID is the legacy root identity and the fallback for local disks.
+func volumeID(path string, info os.FileInfo) string {
 	k := fileKeyOf(path, info)
 	if k.Volume == 0 {
 		return ""

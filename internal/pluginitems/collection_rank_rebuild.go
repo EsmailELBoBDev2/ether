@@ -216,6 +216,11 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 		}
 	}
 	if admission {
+		if dialect == store.Postgres && id == 0 {
+			if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_rank_rows"); err != nil {
+				return err
+			}
+		}
 		if err := rebuildRankWatchAdmission(ctx, tx, dialect); err != nil {
 			return err
 		}

@@ -1086,10 +1086,12 @@ type StreamEtherExt struct {
 
 // StreamItem is one playable candidate returned by a Stream route handler.
 type StreamItem struct {
-	Name        string          `json:"name,omitempty"`
-	Title       string          `json:"title,omitempty"`
-	Description string          `json:"description,omitempty"`
-	URL         string          `json:"url,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
+	// For Live TV, RFC 3339 expiry of the URL. Ether can reopen the stream before then.
+	ExpiresAt   string          `json:"expiresAt,omitempty"`
 	InfoHash    string          `json:"infoHash,omitempty"`
 	NZBURL      string          `json:"nzbUrl,omitempty"`
 	FileIdx     *int            `json:"fileIdx,omitempty"`

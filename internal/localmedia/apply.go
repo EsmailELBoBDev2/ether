@@ -375,7 +375,8 @@ func (s *Service) deleteFileTx(ctx context.Context, tx *sql.Tx, f File, libraryI
 // different non-zero key, a manual match is kept only if the old row was
 // missing (missing_since set) — the owner replaced the file while it was
 // gone. A different key at a path whose file was present is a new file and
-// its match is cleared. Idempotent: replaying a change is a no-op.
+// its match is cleared. A verified volume renumber preserves the file when
+// its index matches. Idempotent: replaying a change is a no-op.
 func (s *Service) ApplyChanges(ctx context.Context, rootID int64, changes []Change) error {
 	if len(changes) == 0 {
 		return nil
@@ -476,6 +477,13 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 		return false, nil
 	}
 
+	var personal personalSearchBatch
+	if store.DialectOf(s.db) == store.Postgres {
+		ctx, personal, err = startPersonalPostgresBatch(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+	}
 	laterMoveFrom := map[string]int{}
 	for _, ch := range batch {
 		if ch.Op == OpMoved && ch.FromRelPath != "" {
@@ -503,6 +511,11 @@ func (s *Service) applyChangeBatch(ctx context.Context, root Root, batch []Chang
 			if err := s.deleteFileTx(ctx, tx, f, root.LibraryID); err != nil {
 				return false, err
 			}
+		}
+	}
+	if personal != nil {
+		if err := personal.finishPostgres(ctx, tx); err != nil {
+			return false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -574,7 +587,10 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 			// falling back to struck-key matching.
 			if already, aok, err := s.getFileByPathTx(ctx, tx, root.ID, rel); err != nil {
 				return err
-			} else if aok && !scan.FileKey(already.Key).ReplacedBy(scan.FileKey(e.Key)) {
+			} else if aok && !scannedComparisonKey(already.Key, e).ReplacedBy(scan.FileKey(e.Key)) {
+				if e.verifiedRootVolume && scan.FileKey(already.Key).SameIndexOnDifferentVolume(scan.FileKey(e.Key)) {
+					return s.updateScannedFileTx(ctx, tx, already, rel, diskRel, e)
+				}
 				_, err := tx.ExecContext(ctx, `UPDATE local_files SET disk_relpath=?, strikes=0, missing_since=0, updated_at=? WHERE id=?`,
 					diskRel, now, already.ID)
 				return err
@@ -619,6 +635,16 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if err != nil {
 			return err
 		}
+		if ch.volumeOnly {
+			// Another node may have reconciled this path since the walk. A
+			// volume refresh only writes to the file version we observed.
+			volume, index := int64(e.Key.Volume), int64(e.Key.Index) //nolint:gosec // bit-pattern round trip
+			_, err := tx.ExecContext(ctx, `UPDATE local_files SET key_volume=?
+				WHERE root_id=? AND relpath=? AND disk_relpath=? AND size=? AND mtime=? AND kind=?
+				AND key_index=? AND key_volume<>0 AND key_volume<>? AND missing_since=0`,
+				volume, root.ID, rel, diskRel, e.Size, timeNano(e.ModTime), int(e.Kind), index, volume)
+			return err
+		}
 		f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
 		if err != nil {
 			return err
@@ -636,7 +662,7 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if err := s.updateScannedFileTx(ctx, tx, f, rel, diskRel, e); err != nil {
 			return err
 		}
-		replaced := scan.FileKey(f.Key).ReplacedBy(scan.FileKey(e.Key))
+		replaced := scannedComparisonKey(f.Key, e).ReplacedBy(scan.FileKey(e.Key))
 		if replaced {
 			keepManual := f.Manual && !f.MissingSince.IsZero()
 			if !keepManual && f.MatchState != StateUnmatched {
@@ -659,8 +685,19 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 // Reset the derived facts that describe a specific version of a file together.
 const resetFileVersion = `probe=NULL, probe_failed=0, personal_runtime=0, runtime_reviewed=0, video_resolution=0, `
 
+// Compare a recorded key on the verified storage using the current volume.
+// The write still stores the observed key and rechecks size and mtime.
+func scannedComparisonKey(recorded FileKey, observed Entry) scan.FileKey {
+	key := scan.FileKey(recorded)
+	if observed.verifiedRootVolume && key.SameIndexOnDifferentVolume(scan.FileKey(observed.Key)) {
+		key.Volume = observed.Key.Volume
+	}
+	return key
+}
+
 func (s *Service) updateScannedFileTx(ctx context.Context, tx *sql.Tx, f File, rel, diskRel string, e Entry) error {
-	before := scan.FileVersion{Size: f.Size, ModTime: f.ModTime, Key: scan.FileKey(f.Key)}
+	before := f.Version()
+	before.Key = scannedComparisonKey(f.Key, e)
 	after := scan.FileVersion{Size: e.Size, ModTime: e.ModTime, Key: scan.FileKey(e.Key)}
 	q := `UPDATE local_files SET `
 	if before.Changed(after) {
@@ -734,7 +771,13 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 		if err := s.fenceScan(ctx, tx, rootID); err != nil {
 			return err
 		}
-		ctx, ranks, err := startPersonalScanRankBatch(ctx, tx, store.DialectOf(s.db), props[lo:hi])
+		dialect := store.DialectOf(s.db)
+		var personal personalSearchBatch
+		if dialect == store.Postgres {
+			ctx, personal, err = startPersonalPostgresBatch(ctx, tx)
+		} else {
+			ctx, personal, err = startPersonalScanRankBatch(ctx, tx, dialect, props[lo:hi])
+		}
 		if err != nil {
 			return err
 		}
@@ -744,7 +787,12 @@ func (s *Service) ApplyProposals(ctx context.Context, rootID int64, props []Prop
 				return err
 			}
 		}
-		if err := ranks.finish(ctx, tx); err != nil {
+		if dialect == store.Postgres {
+			err = personal.finishPostgres(ctx, tx)
+		} else {
+			err = personal.finishSQLite(ctx, tx)
+		}
+		if err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {

@@ -177,6 +177,11 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 			Cause:         core.ErrVideoTranscodingDisabled,
 		}
 	}
+	if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding && decisionEncodes(dec, media) {
+		return frontend.PlayPlan{}, &frontend.NoCompatiblePathError{
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "conversion", Reasons: []string{outputRejection(dec, media, req.Intent.AllowTranscoding)}}},
+		}
+	}
 	req.Caps = caps
 	req.Intent.Options = opts
 	req.Intent.PreferRemux = preferRemux

@@ -91,6 +91,13 @@ type TitleReading struct {
 	Pages  int    `json:"pages,omitempty"` // page count when known
 }
 
+// TitleAudio holds playback chapter metadata for spoken-audio items. Treat it
+// as read-only once attached to a Title, since Title copies share the pointer.
+type TitleAudio struct {
+	Chapter  *Chapter  // range of a synthetic track within one source file
+	Chapters []Chapter // markers on the whole source file
+}
+
 // TitleFact is one plain label/value metadata pair surfaced on a title's
 // detail page (for example label, publisher, ISBN, release type).
 type TitleFact struct {
@@ -136,9 +143,10 @@ type Title struct {
 	// does not map, which keep the video projection. ParentKey/ParentTitle
 	// name the item's immediate parent in the declared hierarchy (a
 	// track's album, an album's artist) where ShowKey names only the root.
-	MBItemType  string    `json:"-"`
-	ParentKey   RatingKey `json:"-"`
-	ParentTitle string    `json:"-"`
+	MBItemType  string      `json:"-"`
+	ParentKey   RatingKey   `json:"-"`
+	ParentTitle string      `json:"-"`
+	Audio       *TitleAudio `json:"-"`
 	// SelfChild marks the synthetic playable-leaf incarnation of a
 	// single-level playable container item (a flat MusicAlbum kind whose
 	// album is one playable item): the title is the item itself, presented
@@ -420,6 +428,7 @@ var (
 	// ErrVideoTranscodingDisabled means delivery requires re-encoding video
 	// while transcode.videoTranscoding is set to "off".
 	ErrVideoTranscodingDisabled error = videoTranscodingDisabledError{}
+	ErrClientConversionRefused        = errors.New("client requested playback without conversion")
 )
 
 type videoTranscodingDisabledError struct{}
@@ -756,6 +765,8 @@ type ClientCaps struct {
 
 	// PreserveEmptyVideoCodecs prevents registry inference when the adapter owns codec defaults.
 	PreserveEmptyVideoCodecs bool `json:"preserveEmptyVideoCodecs,omitempty"`
+	// OriginalPlayback describes a separate file demuxer and decoder for source selection.
+	OriginalPlayback *OriginalPlaybackCapabilities `json:"originalPlayback,omitempty"`
 	// DeferSourceCodecValidation lets delivery selection handle a source codec mismatch.
 	DeferSourceCodecValidation bool `json:"deferSourceCodecValidation,omitempty"`
 	// AwaitAdmissionIndex briefly joins the generation-owned index before delivery selection.

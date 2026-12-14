@@ -98,6 +98,7 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 	}
 	info := probe
 	estimated := !probed || probe.Estimated
+	original := false
 	if estimated {
 		fit := releaseVideoFit(rel, title, caps, remoteCap)
 		if checkVideo && fit.kind != videoCopy {
@@ -109,6 +110,7 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 		if !checkVideo && (!weighAudio || rel.Info.AudioCodec == "") {
 			return videoPenalty, audioUnknown, false
 		}
+		original = videoPenalty == 0 && caps.OriginalSourceVideoCandidate(rel.Info.Container, rel.Info.VideoCodec)
 		info = estimateVariantInfo(title, sizedForEpisode(rel), wanted)
 		if fit.averageKbps <= 0 {
 			info.BitrateKbps = 0
@@ -124,6 +126,8 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 				info.Streams[i].BitrateKbps = 0
 			}
 		}
+	} else if v := info.Video(); v != nil {
+		original = caps.OriginalSourceVideoCandidate(info.Container, v.Codec) && caps.OriginalPlayback.SupportsVideo(info)
 	}
 	opts := core.DecideOptions{DirectPlay: true, DirectStream: true, AudioStream: -1, SubtitleStream: -1}
 	if caps.Protocol == "stremio" {
@@ -136,13 +140,15 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 		opts.AudioStream, opts.SubtitleStream = -1, -1
 	}
 	var audioKnown bool
+	var selectedAudio *core.StreamInfo
 	if weighAudio {
 		pos := trackprefs.DefaultAudio(info, wanted, titleOriginalLanguage(title))
 		if pos >= 0 && info.Streams[pos].Codec != "" {
-			a := info.Streams[pos]
+			a := &info.Streams[pos]
+			selectedAudio = a
 			opts.AudioStream = a.Index
 			if estimated && rel.Info.Container == "" {
-				if transcode.AudioNeedsConversion(a, caps) {
+				if transcode.AudioNeedsConversion(*a, caps) {
 					audio = audioConverts
 				} else if caps.SupportsAudio(a.Codec) {
 					audio = audioCopies
@@ -154,6 +160,25 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 	}
 	if !checkVideo && !audioKnown {
 		return videoPenalty, audio, false
+	}
+	if original && opts.DirectPlay {
+		originalOpts := opts
+		if caps.MaxHeight > 0 && (opts.MaxHeight == 0 || caps.MaxHeight < opts.MaxHeight) {
+			originalOpts.MaxHeight = caps.MaxHeight
+		}
+		originalInfo := info
+		if estimated {
+			originalInfo.Container = rel.Info.Container
+		}
+		if len(transcode.OriginalPlaybackBudgetRejection(originalInfo, caps, originalOpts, remoteCap)) == 0 {
+			if a := selectedAudio; a != nil {
+				audio = audioConverts
+				if caps.OriginalPlayback.SupportsAudio(a.Codec) {
+					audio = audioCopies
+				}
+			}
+			return 0, audio, caps.OriginalPlayback.Supports(info, opts.AudioStream)
+		}
 	}
 	d := transcode.Decide(info, caps, opts, transcode.Policy{RemoteMaxBitrateKbps: remoteCap})
 	if d.Kind == "" {

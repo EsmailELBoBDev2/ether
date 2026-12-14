@@ -1641,11 +1641,6 @@
   "m_03facff8821157": "Cristal · puntuaciones y detalles",
   "m_03fd1c3c824aaa": "(completado)",
   "m_03fd3266be460e": "Demasiados intentos con el código de configuración. Vuelve a intentarlo en un minuto.",
-  "m_03fde45b99597a": {
-    "many": "{name} · {count} de solicitudes de API al día",
-    "one": "{name} · {count} solicitud de API al día",
-    "other": "{name} · {count} solicitudes de API al día"
-  },
   "m_03fe09a2e754ba": "Perfil {profile}",
   "m_03fe99714e672d": "Quitar guía",
   "m_0400469a472c0a": "Muestra solo subtítulos forzados para fragmentos en otro idioma y carteles.",
@@ -1841,11 +1836,6 @@
   "m_046ff11d4cf9c4": "Gestionar en Aplicaciones",
   "m_0470673a4a1224": "Plazas de transcodificación",
   "m_0472607d4b422e": "Acciones para {row}",
-  "m_04736065ec00ca": {
-    "many": "{count} solicitudes de API al día",
-    "one": "{count} solicitud de API al día",
-    "other": "{count} solicitudes de API al día"
-  },
   "m_0474439da93757": "Vista previa de audio",
   "m_0474b5fa45d5ae": "Quitar regla",
   "m_0474e00de25f80": "Selecciona una serie",
@@ -2431,6 +2421,7 @@
   "m_05e8ad55bbdae6": "Importar canales",
   "m_05e940eee692ef": "No había capacidad de transcodificación libre",
   "m_05e9b92ea444c6": "Buenas apps para empezar: Infuse, Swiftfin, Findroid, Streamyfin y Jellyfin para Android TV.",
+  "m_05e9bac22adb29": "Ninguna versión se puede reproducir en este dispositivo sin convertirla.",
   "m_05ea504160f2a5": "Fija un torrent que ya esté en tu cuenta debrid cuando las búsquedas ya no lo encuentren. Ether comprueba el hash al reproducir o verificar la fijación.",
   "m_05ea87fc0d10d9": "Aún sin generar",
   "m_05ebdd51a7ab2e": "De Speed a John Wick.",
@@ -5599,6 +5590,7 @@
   "m_0df46e41d4aff6": "Sincronizando",
   "m_0df478c1032dd8": "No hay títulos eliminados",
   "m_0df503e1dca764": "HDR activado",
+  "m_0df56f23dd531f": "Conexión establecida. Ether ha agotado su límite diario. Las búsquedas se reanudarán a las {time} o cuando aumentes el límite.",
   "m_0df5c8d4675089": "Listas y estantes",
   "m_0df6f2ca1df188": "Noticias y actualidad",
   "m_0df79ee8347c6b": "Importar",
@@ -5606,6 +5598,11 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Cargar mensajes anteriores",
   "m_0dfb63226cb403": "Introduce la URL de un repositorio de GitHub.",
+  "m_0dfbce8e1b4eed": {
+    "many": "{count} solicitudes al día (búsquedas y descargas)",
+    "one": "{count} solicitud al día (búsquedas y descargas)",
+    "other": "{count} solicitudes al día (búsquedas y descargas)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · cada {interval}",
   "m_0dfd7278d1bf78": "Grabar reposiciones",
   "m_0dfd815b6d1546": "No se pudo abrir el reproductor web. Inténtalo de nuevo.",
@@ -8844,6 +8841,7 @@
   "m_15d913be0d9980": "Novedades de esta semana: {genre}",
   "m_15d9fc4b6908a8": "Dejó de usar este proveedor para que se prueben primero otras fuentes",
   "m_15da6d9c7b8503": "Póster del título",
+  "m_15db71b59bf5b7": "Solicitudes al día (búsquedas y descargas)",
   "m_15dd82a81078a0": "Copiar desde",
   "m_15e083b58f2dde": "n.º {rank}",
   "m_15e2aed12f12b7": "Episodios de TV",
@@ -9564,6 +9562,7 @@
     "other": "{count} cambios de formato"
   },
   "m_178e82b68358b3": "pasos",
+  "m_178eb206a180dc": "Hoy se han usado {used} de {limit} solicitudes (búsquedas y descargas)",
   "m_17907beac3a219": "Añadir una cuenta de debrid",
   "m_1790eb58064265": "Ruta en {app}",
   "m_1790f3628a5db7": "Llamadas recientes",
@@ -11688,7 +11687,6 @@
   "m_1cec0ac3097258": "Recordar los datos descargados",
   "m_1cec75f23a391a": "Mantiene las marcas de visto, las posiciones de reanudación y las valoraciones al día con la propia cuenta de Plex de este espectador.",
   "m_1ced11ff881dec": "Nuevo proveedor debrid",
-  "m_1ced277bc65233": "Solicitudes de API al día",
   "m_1ced31a1380b66": "Repetir",
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "No se pudo cargar la lista: {error}. Escribe los valores separados por comas.",
@@ -12386,6 +12384,7 @@
   "m_1ea5754669f2e7": "Límite",
   "m_1ea71ef1dc78a8": "Consulta pública",
   "m_1ea962ac6a067a": "Nombre del espectador",
+  "m_1eab4f8ee73009": "La aplicación pidió reproducir el contenido sin convertirlo, pero ninguna versión se puede reproducir así.",
   "m_1eabd71bbc0199": "Añadir fila",
   "m_1ead0733f83f0b": "Se guardó lo que hicieron el dispositivo y Ether mientras grababas",
   "m_1ead16c97ec3e6": "Inicia sesión con tu usuario y contraseña de espectador de Ether (o Quick Connect; Infuse usa una contraseña de aplicación creada en la página de tu cuenta).",

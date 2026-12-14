@@ -192,6 +192,8 @@ type Client struct {
 	searchMode      searchCatState
 	budgetMu        sync.Mutex
 	mem             memBudget
+	memAPIUsage     quotaUsage
+	memGrabUsage    quotaUsage
 	memIdentity     map[identityDayKey]int64
 	identityMu      sync.Mutex
 	identityPending map[identityDayKey]int64
@@ -773,7 +775,7 @@ func (c *Client) applyIdentity(req *http.Request, id config.Identity) {
 // send performs req with non-User-Agent headers confined to the matched origin:
 // net/http copies non-sensitive headers onto a redirect, including one that
 // leaves the origin.
-func (c *Client) send(client *http.Client, req *http.Request, id config.Identity) (*http.Response, string, error) {
+func (c *Client) send(client *http.Client, req *http.Request, id config.Identity, kind string) (*http.Response, bool, error) {
 	initialURL := req.URL.String()
 	origin := c.identityOrigin(initialURL, id)
 	redirected := false
@@ -792,8 +794,51 @@ func (c *Client) send(client *http.Client, req *http.Request, id config.Identity
 		}
 		return nil
 	}
-	resp, err := hc.Do(req)
-	return resp, c.classifyRoute(initialURL, redirected), err
+	resp, sent, err := c.budgetedDo(&hc, req, kind)
+	if sent {
+		ctx := req.Context()
+		c.recordIdentityRequest(ctx, id, identityRequestType(ctx), c.classifyRoute(initialURL, redirected))
+	}
+	return resp, sent, err
+}
+
+type searchReservedLogKey struct{}
+
+func (c *Client) budgetedDo(hc *http.Client, req *http.Request, kind string) (*http.Response, bool, error) {
+	ctx := req.Context()
+	if hc.Timeout <= 0 {
+		bounded := *hc
+		bounded.Timeout = defaultBudgetLeaseTimeout
+		hc = &bounded
+	}
+	finish, err := c.reserveRequest(ctx, kind, hc.Timeout)
+	if err != nil {
+		return nil, false, err
+	}
+	if reserved, _ := ctx.Value(searchReservedLogKey{}).(*bool); reserved != nil {
+		*reserved = true
+	}
+	if _, _, caps := capsRequest(ctx); kind == "hit" && !caps {
+		noteSearchAdmitted(ctx)
+	}
+	var wrote atomic.Bool
+	trace := &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				wrote.Store(true)
+			}
+		},
+	}
+	resp, err := hc.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	sent := resp != nil || wrote.Load()
+	if settleErr := finish(sent); settleErr != nil {
+		if err == nil {
+			resp.Body.Close()
+			return nil, sent, settleErr
+		}
+		return nil, sent, errors.Join(settleErr, redactURLError(err))
+	}
+	return resp, sent, err
 }
 
 // dropForeignIdentityHeaders clears non-User-Agent identity headers from a
@@ -853,45 +898,44 @@ func (c *Client) trustedCtx(ctx context.Context, rawURL string) context.Context 
 
 // get performs a GET and returns the body, mapping HTTP failures to
 // typed API errors. Responses are size-limited.
-func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, limit int64, id config.Identity) ([]byte, error) {
+func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, limit int64, id config.Identity, kind string) ([]byte, bool, error) {
 	ctx = c.withQuotaEndpoint(ctx)
 	hctx, releaseHost, err := c.acquireHost(ctx, rawURL)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer releaseHost()
 	req, err := http.NewRequestWithContext(c.trustedCtx(hctx, rawURL), http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, redactURLError(err)
+		return nil, false, redactURLError(err)
 	}
 	c.applyIdentity(req, id)
-	resp, route, err := c.send(client, req, id)
-	defer c.recordIdentityRequest(hctx, id, identityRequestType(hctx), route)
+	resp, sent, err := c.send(client, req, id, kind)
 	if err != nil {
 		// url.Error embeds the request URL, which carries the indexer API
 		// key; callers log and surface this error.
 		var ue *url.Error
 		if errors.As(err, &ue) {
-			return nil, fmt.Errorf("newznab: request to %q failed: %w", c.Name(), ue.Err)
+			return nil, sent, fmt.Errorf("newznab: request to %q failed: %w", c.Name(), ue.Err)
 		}
-		return nil, err
+		return nil, sent, err
 	}
 	defer resp.Body.Close()
 	recordHTTPStatus(hctx, resp.StatusCode)
 	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		return nil, c.throttleResponse(hctx, resp, retryAfter)
+		return nil, sent, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
-		return nil, derr
+		return nil, sent, derr
 	}
 	body, err := io.ReadAll(io.LimitReader(decoded, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, sent, err
 	}
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("newznab: response exceeds %d bytes", limit)
+		return nil, sent, fmt.Errorf("newznab: response exceeds %d bytes", limit)
 	}
 	c.noteResponseLimits(hctx, req, resp, body)
 	// Error documents can arrive with HTTP 200 or with a failure status.
@@ -900,11 +944,11 @@ func (c *Client) get(ctx context.Context, client *http.Client, rawURL string, li
 		_, parseErr := parseFeed(body, c.Name())
 		var api *APIError
 		if resp.StatusCode != http.StatusOK || errors.As(parseErr, &api) {
-			return nil, c.responseRefusal(hctx, resp, retryAfter, parseErr)
+			return nil, sent, c.responseRefusal(hctx, resp, retryAfter, parseErr)
 		}
 	}
 	applyHint()
-	return body, nil
+	return body, sent, nil
 }
 
 // searchIdentity fingerprints every indexer setting that changes what a
@@ -1039,19 +1083,13 @@ func (c *Client) fetchCaps(ctx context.Context) (*Caps, error) {
 	}
 	defer releaseHost()
 	pctx := capsPurpose(hctx)
-	if err := c.reserve(pctx, "hit"); err != nil {
-		return nil, err
-	}
-	body, err := c.get(pctx, c.searchClient(pctx), u, 5<<20, id)
+	body, _, err := c.get(pctx, c.searchClient(pctx), u, 5<<20, id, "hit")
 	if err != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 		alt, aerr := c.apiURLForPath(url.Values{"t": {"caps"}}, id, true)
 		if aerr != nil {
 			return nil, aerr
 		}
-		if err := c.reserve(pctx, "hit"); err != nil {
-			return nil, err
-		}
-		if body, err = c.get(pctx, c.searchClient(pctx), alt, 5<<20, id); err == nil {
+		if body, _, err = c.get(pctx, c.searchClient(pctx), alt, 5<<20, id, "hit"); err == nil {
 			usedNewznab = true
 		}
 	}
@@ -1879,17 +1917,12 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 	admitted := false
 	reserved := false
 	gctx, httpStatus := c.trackHTTPStatus(ctx)
+	if httpStatus != nil {
+		gctx = context.WithValue(gctx, searchReservedLogKey{}, &reserved)
+	}
 	results, err := c.guardSearch(gctx, u, true, c.requestTimeout(), func(ctx context.Context) ([]core.Release, error) {
 		admitted = true
 		started = time.Now()
-		// The hit is reserved once the breaker has admitted the request,
-		// right before it is sent: the budget and the usage breakdown count
-		// HTTP requests the indexer actually receives, as Prowlarr does.
-		if err := c.reserve(ctx, "hit"); err != nil {
-			return nil, err
-		}
-		reserved = true
-		noteSearchAdmitted(ctx)
 		if emit, ok := ctx.Value(searchArrivalKey{}).(func([]core.Release)); ok {
 			wrappedEmit := emit
 			if config.DefaultCategoryForIdentityMedia(media) != 0 {
@@ -1905,26 +1938,20 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 				if aerr != nil {
 					return nil, aerr
 				}
-				if err := c.reserve(ctx, "hit"); err != nil {
-					return nil, err
-				}
 				if rs, serr = c.getSearchStream(ctx, alt, wrappedEmit, id); serr == nil {
 					c.rememberNewznabPath(ctx)
 				}
 			}
 			return rs, serr
 		}
-		body, err := c.get(ctx, c.searchClient(ctx), u, 20<<20, id)
+		body, _, err := c.get(ctx, c.searchClient(ctx), u, 20<<20, id, "hit")
 		if err != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 			// {base}/api answered 404: retry once on {base}/api/newznab.
 			alt, aerr := c.apiURLForPath(params, id, true)
 			if aerr != nil {
 				return nil, aerr
 			}
-			if err := c.reserve(ctx, "hit"); err != nil {
-				return nil, err
-			}
-			if body, err = c.get(ctx, c.searchClient(ctx), alt, 20<<20, id); err == nil {
+			if body, _, err = c.get(ctx, c.searchClient(ctx), alt, 20<<20, id, "hit"); err == nil {
 				c.rememberNewznabPath(ctx)
 			}
 		}
@@ -1946,7 +1973,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 	core.NotePrivate(ctx, results)
 	out := c.feedReleases(results)
 	if admitted && !(err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, ErrIndexerPaused))) {
-		localBudget := !reserved && errors.Is(err, core.ErrBudgetExhausted)
+		localBudget := errors.Is(err, errLocalBudget)
 		now := c.now()
 		var dur, age time.Duration
 		if !localBudget {
@@ -1960,7 +1987,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 			Empty:           err == nil && len(out) == 0,
 			BudgetExhausted: localBudget,
 			SpeculativeHeld: localBudget && errors.Is(err, errSpeculativeShare),
-			RateLimited:     reserved && errors.Is(err, core.ErrBudgetExhausted),
+			RateLimited:     !localBudget && errors.Is(err, core.ErrBudgetExhausted),
 			Results:         len(out),
 			Duration:        dur,
 			AverageAge:      age,
@@ -3120,31 +3147,26 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 		return nil, false, err
 	}
 	defer releaseHost()
-	// Reserved right before the request, so a release with no usable URL
-	// spends nothing.
-	if err := c.reserve(hctx, "grab"); err != nil {
-		return nil, false, err
-	}
 	// Share the guarded transport and redirect policy with searches. The
 	// flight context still caps the combined time spent on any fallback.
 	hc := *c.guarded
 	hc.Timeout = c.nzbTimeout
 	gctx := withIdentityRequestType(hctx, RequestTypeNZBGrab)
-	body, err := c.get(gctx, &hc, rawURL, c.maxNZB, id)
+	body, sent, err := c.get(gctx, &hc, rawURL, c.maxNZB, id, "grab")
 	if err != nil && guidParams != nil && c.canFallbackNewznabPath(err, usedNewznab) {
 		alt, aerr := c.apiURLForPath(guidParams, id, true)
 		if aerr != nil {
-			return nil, true, aerr
+			return nil, sent, aerr
 		}
-		if err := c.reserve(hctx, "grab"); err != nil {
-			return nil, true, err
-		}
-		if body, err = c.get(gctx, &hc, alt, c.maxNZB, id); err == nil {
+		var fallbackSent bool
+		body, fallbackSent, err = c.get(gctx, &hc, alt, c.maxNZB, id, "grab")
+		sent = sent || fallbackSent
+		if err == nil {
 			c.rememberNewznabPath(ctx)
 		}
 	}
 	if err != nil {
-		return nil, true, err
+		return nil, sent, err
 	}
 	nzb, kind, ok, err := unwrapNZB(body, c.maxNZB)
 	if err != nil {
@@ -3532,7 +3554,7 @@ func TestDetailedWithOptions(ctx context.Context, cfg config.Indexer, opts Optio
 	if _, err := c.doSearch(octx, params, id, config.IdentityMediaAny); err != nil {
 		return obs.report(fallback), humanError(name, err)
 	}
-	return obs.report(fallback), nil
+	return c.testReport(ctx, obs.report(fallback)), nil
 }
 
 // TestCaps runs a single t=caps request against cfg using the identity
@@ -3584,7 +3606,19 @@ func testCapsInternal(ctx context.Context, cfg config.Indexer, opts Options) (Te
 	if _, err := c.fetchCaps(octx); err != nil {
 		return obs.report(fallback), id, humanError(name, err)
 	}
-	return obs.report(fallback), id, nil
+	return c.testReport(ctx, obs.report(fallback)), id, nil
+}
+
+func (c *Client) testReport(ctx context.Context, report TestReport) TestReport {
+	cfg := c.Config()
+	if cfg.DailyLimit > 0 && !cfg.UnlimitedDailyLimit {
+		now := c.now()
+		snap, err := c.budgetSnapshot(ctx, c.quotaEndpoint(), now)
+		if err == nil && snap.local.hits+snap.local.grabs >= cfg.DailyLimit {
+			report.Note = &core.IndexerTestNote{DailyCapResetAt: nextBudgetDay(now).Unix()}
+		}
+	}
+	return report
 }
 
 // touchVaultForRead records a vault hit without letting live playback wait 10s

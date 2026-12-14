@@ -1,7 +1,6 @@
 package sessions
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,8 +31,8 @@ func (b *Broker) profileDiagnostic(event ProfileDiagnostic) {
 
 const reasonVideoTranscodingOff = "needs a video transcode, and transcoding is off"
 
-// videoOff is videoTranscodingOff for one request: the server switch, or the
-// owner's switch for this viewer carried on the caps.
+// videoOff combines the server switch with the effective viewer and request
+// restrictions carried on the caps.
 func (b *Broker) videoOff(caps core.ClientCaps) bool {
 	return caps.NoVideoTranscode || b.videoTranscodingOff()
 }
@@ -1032,6 +1031,9 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 	// this actual stream set. A second language becomes the only audio.
 	output.Streams = nil
 	audio := profileStream(info, "audio", d.AudioStream)
+	if audio != nil && d.AudioCopy {
+		d.AudioCodec = audio.Codec
+	}
 	if video := info.Video(); video != nil {
 		output.Streams = append(output.Streams, *video)
 	}
@@ -1207,6 +1209,13 @@ func constrainedH264(d core.Decision, info core.MediaInfo, caps core.ClientCaps,
 	return d, true
 }
 
+func (b *Broker) constrainProfileH264(d core.Decision, info core.MediaInfo, caps core.ClientCaps) (core.Decision, bool) {
+	if d.Kind == core.DecisionDirectPlay || d.VideoCopy || d.VideoCodec != "h264" {
+		return d, true
+	}
+	return constrainedH264(d, info, caps, caps.StartupAVC || b.h264EncoderVerified())
+}
+
 // h264EncoderVerified matches the manager's actual encoder-selection rule.
 // QSV, VAAPI and VideoToolbox remain unknown until their SPS is verified.
 func (b *Broker) h264EncoderVerified() bool {
@@ -1250,11 +1259,30 @@ func directFileDecision(info core.MediaInfo, opts core.DecideOptions) core.Decis
 }
 
 func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
+	if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding {
+		req.Intent.Options.PreserveLosslessAudio = true
+	}
 	if req.Caps.StartupAVC && ps != nil && ps.Info.Video() != nil {
 		b.forceStartupAVC(&req)
 		return b.decideStartupAVC(ps, req)
 	}
 	return b.decideProfileOutput(ps, req)
+}
+
+func (b *Broker) allowsOriginalRuntime(info core.MediaInfo, req frontend.PlanRequest, separateImage bool) bool {
+	original := req.Intent.OriginalPlayback
+	if req.Protocol != "vela" || req.Channel != "" || !req.Intent.Options.DirectPlay || !original.Valid() ||
+		(!separateImage && selectedImageSubtitleNeedsConversion(info, req)) || len(b.originalBudgetRejection(info, req)) != 0 {
+		return false
+	}
+	if !original.Supports(info, req.Intent.Options.AudioStream) &&
+		!(b.AudioFallbackAvailable() && original.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && original.SupportsVideo(info)) {
+		return false
+	}
+	v := info.Video()
+	return v == nil || !v.DolbyVision || v.DolbyVisionProfile != 7 ||
+		!req.Caps.DV81Declared && !slices.Contains(req.Caps.DVProfileVariants, "8.1") ||
+		b.deps.Transcoder == nil || !b.deps.Transcoder.Decide(info, req.Caps, req.Intent.Options).ConvertDolbyVision
 }
 
 func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
@@ -1279,14 +1307,10 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		}
 	}
 	separateImage := velaImageSubtitleSeparate(ps.Info, req)
-	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && (separateImage || !selectedImageSubtitleNeedsConversion(ps.Info, req)) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
-		if v := ps.Info.Video(); v == nil || !v.DolbyVision || v.DolbyVisionProfile != 7 ||
-			!req.Caps.DV81Declared && !slices.Contains(req.Caps.DVProfileVariants, "8.1") ||
-			b.deps.Transcoder == nil || !b.deps.Transcoder.Decide(ps.Info, req.Caps, req.Intent.Options).ConvertDolbyVision {
-			d := directFileDecision(ps.Info, req.Intent.Options)
-			d.Reason = "original_runtime"
-			return d, nil
-		}
+	if !requiresRemux && b.allowsOriginalRuntime(ps.Info, req, separateImage) {
+		d := directFileDecision(ps.Info, req.Intent.Options)
+		d.Reason = "original_runtime"
+		return d, nil
 	}
 
 	rejected := []frontend.RejectedPlaybackPath{{Path: "original", Reasons: b.originalRejection(ps.Info, req)}}
@@ -1421,7 +1445,7 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		b.profileDiagnostic(ProfileNoDelivery)
 		return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: rejected}
 	}
-	if output, ok := constrainedH264(d, ps.Info, req.Caps, req.Caps.StartupAVC || b.h264EncoderVerified()); d.Kind != core.DecisionDirectPlay && ok && allowed(output) && (profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "hls") || profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "dash")) {
+	if output, ok := b.constrainProfileH264(d, ps.Info, req.Caps); d.Kind != core.DecisionDirectPlay && ok && allowed(output) && (profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "hls") || profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "dash")) {
 		return output, nil
 	}
 	if d.Kind != core.DecisionDirectPlay {
@@ -1429,6 +1453,9 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		if videoOff && decisionEncodesVideo(d, ps.Info) {
 			rejectedForVideoOff = true
 			reject("delivery", reasonVideoTranscodingOff)
+			if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding && d.Reason != "" {
+				reject("delivery", d.Reason)
+			}
 		} else {
 			reject("delivery", outputRejection(d, ps.Info, req.Intent.AllowTranscoding))
 			if d.Reason != "" {
@@ -1454,9 +1481,11 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 			caps := req.Caps
 			caps.VideoCodecs = videoCodecs
 			caps.AudioCodecs = audioCodecs
+			if len(audioCodecs) > 0 {
+				caps.TranscodeAudioCodecs = nil
+			}
 			caps.HLSContainers = candidate.Containers
 			caps.TranscodeVideoCodecs = nil
-			caps.TranscodeAudioCodecs = nil
 			// MaxAudioChannels constrains this delivery, not direct-file
 			// decoding. Feed it into the audio planner so supported surround
 			// codecs are downmixed instead of repeatedly proposing copy.
@@ -1536,7 +1565,7 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 						return decision, false, false
 					}
 				}
-				decision, ok := constrainedH264(decision, ps.Info, caps, caps.StartupAVC || b.h264EncoderVerified())
+				decision, ok := b.constrainProfileH264(decision, ps.Info, caps)
 				if ok && profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
 					if req.Intent.Options.DirectPlay {
 						decision.Reason = strings.ReplaceAll(decision.Reason, "direct play not allowed by client", "direct play rejected by declared output profile")
@@ -1682,6 +1711,9 @@ func (b *Broker) decideAudioProfile(ps *core.PlaySession, baseCaps core.ClientCa
 	if ps == nil || b.deps.Transcoder == nil || ps.Info.Video() != nil || !ps.Info.HasPlayableMedia() {
 		return core.Decision{}, false
 	}
+	if allowTranscoding != nil && !*allowTranscoding {
+		baseOpts.PreserveLosslessAudio = true
+	}
 	allowed := func(d core.Decision) bool {
 		if d.Kind == core.DecisionDirectPlay {
 			return false
@@ -1728,7 +1760,9 @@ func (b *Broker) decideAudioProfile(ps *core.PlaySession, baseCaps core.ClientCa
 		tryCodecs := func(audioCodecs []string) (core.Decision, bool) {
 			caps := baseCaps
 			caps.AudioCodecs = audioCodecs
-			caps.TranscodeAudioCodecs = audioCodecs
+			if len(audioCodecs) > 0 {
+				caps.TranscodeAudioCodecs = audioCodecs
+			}
 			caps.HLSContainers = candidate.Containers
 			if candidate.MaxAudioChannels != "" {
 				limit, err := strconv.Atoi(candidate.MaxAudioChannels)
@@ -1816,50 +1850,11 @@ func selectedImageSubtitleNeedsConversion(info core.MediaInfo, req frontend.Plan
 }
 
 func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanRequest) []string {
-	var reasons []string
-	if req.Caps.EffectiveAlwaysEncodeVideo() {
-		reasons = append(reasons, "owner policy requires video encoding")
+	remoteCap := 0
+	if req.Caps.Remote && b != nil && b.deps.RemoteBitrateLimit != nil {
+		remoteCap = b.deps.RemoteBitrateLimit()
 	}
-	if req.Caps.OwnerPlayback.Containers && !req.Caps.SupportsContainer(info.Container) {
-		reasons = append(reasons, "source container excluded by app compatibility override")
-	}
-	if v := info.Video(); v != nil {
-		if req.Caps.OwnerPlayback.Video && !req.Caps.SupportsVideo(v.Codec) {
-			reasons = append(reasons, "video codec excluded by app compatibility override")
-		}
-		if reason := transcode.DirectPlayDolbyVisionRejection(v, req.Caps, req.Intent.Options); reason != "" {
-			reasons = append(reasons, reason)
-		}
-		if req.Intent.Options.MaxHeight > 0 && v.Height > req.Intent.Options.MaxHeight {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, req.Intent.Options.MaxHeight))
-		}
-		if req.Intent.Options.MaxWidth > 0 && v.Width > req.Intent.Options.MaxWidth {
-			reasons = append(reasons, fmt.Sprintf("%dpx width exceeds client %dpx limit", v.Width, req.Intent.Options.MaxWidth))
-		}
-		if h := req.Caps.VideoMaxHeights[v.Codec]; h > 0 && v.Height > h {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds %dp %s decoder limit", v.Height, h, v.Codec))
-		}
-		if req.Caps.MaxHeightSource == "App compatibility override" && req.Caps.MaxHeight > 0 && v.Height > req.Caps.MaxHeight {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds %dp app compatibility limit", v.Height, req.Caps.MaxHeight))
-		} else if height := stricterLimit(req.Caps.QualityRuleMaxHeight, req.Caps.MaxHeight); height > 0 &&
-			(req.Caps.ExplicitMaxHeight || req.Caps.QualityRuleMaxHeight > 0) && v.Height > height &&
-			(req.Intent.Options.MaxHeight <= 0 || height < req.Intent.Options.MaxHeight) {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, height))
-		}
-	}
-	bitrateCap := stricterLimit(req.Intent.Options.MaxBitrateKbps, req.Caps.MaxBitrateKbps)
-	if req.Caps.Remote {
-		if b != nil && b.deps.RemoteBitrateLimit != nil {
-			if limit := b.deps.RemoteBitrateLimit(); limit > 0 && (bitrateCap == 0 || limit < bitrateCap) {
-				bitrateCap = limit
-			}
-		}
-	}
-	sourceKbps := transcode.SourceBitrateKbps(info)
-	if bitrateCap > 0 && sourceKbps > bitrateCap {
-		reasons = append(reasons, req.Caps.BitrateLimitReason(sourceKbps, bitrateCap))
-	}
-	return reasons
+	return transcode.OriginalPlaybackBudgetRejection(info, req.Caps, req.Intent.Options, remoteCap)
 }
 
 // Diagnostics use only resolved source facts and declarations, never source URLs.

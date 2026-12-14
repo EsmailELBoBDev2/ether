@@ -79,8 +79,7 @@ func (c *Client) getSearchStream(ctx context.Context, rawURL string, emit func([
 		return nil, redactURLError(err)
 	}
 	c.applyIdentity(req, id)
-	resp, route, err := c.send(c.searchClient(hctx), req, id)
-	defer c.recordIdentityRequest(hctx, id, identityRequestType(hctx), route)
+	resp, _, err := c.send(c.searchClient(hctx), req, id, "hit")
 	if err != nil {
 		return nil, redactURLError(err)
 	}

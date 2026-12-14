@@ -286,8 +286,10 @@ type DecideOptions struct {
 	// PreserveVideoForAudioFilters skips optional audio processing if it
 	// would turn a playable video copy into a video encode.
 	PreserveVideoForAudioFilters bool
-	ForceAudioEncode             bool // a copied track failed the negotiated output profile
-	BurnSubtitles                bool
+	// PreserveLosslessAudio skips optional audio encoding when conversion is off.
+	PreserveLosslessAudio bool
+	ForceAudioEncode      bool // a copied track failed the negotiated output profile
+	BurnSubtitles         bool
 	// BurnTextSubtitles lets BurnSubtitles burn a text track too. Set for
 	// a client that draws no soft text track in this playback (Plex Web
 	// asking to burn an ASS track). Additive.
@@ -724,6 +726,10 @@ type SourceDecision struct {
 	// VideoCompatible checks declared decoder restrictions that apply to
 	// both native and remuxed video, using media metadata alone.
 	VideoCompatible func(MediaInfo, ClientCaps) bool
+	// DirectPlayCheck evaluates a frontend's original-file path. An unchecked
+	// result leaves normal delivery negotiation in charge. A checked result
+	// either admits the file as-is or gives the reason the app cannot play it.
+	DirectPlayCheck func(MediaInfo, ClientCaps) (reason string, checked bool)
 }
 
 // WithSourceDecision carries the playback request's output permissions
@@ -735,4 +741,16 @@ func WithSourceDecision(ctx context.Context, selection SourceDecision) context.C
 func PlaybackSourceDecision(ctx context.Context) (SourceDecision, bool) {
 	selection, ok := ctx.Value(sourceDecisionKey{}).(SourceDecision)
 	return selection, ok
+}
+
+type clientConversionDisabledKey struct{}
+
+// WithClientConversionDisabled records the request's conversion restriction
+// independently of server and viewer policy, including during preparation.
+func WithClientConversionDisabled(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientConversionDisabledKey{}, true)
+}
+
+func ClientConversionDisabled(ctx context.Context) bool {
+	return ctx.Value(clientConversionDisabledKey{}) == true
 }

@@ -76,6 +76,9 @@ func capsWiden(next, prev core.ClientCaps) bool {
 	if (next.HDR10 && !prev.HDR10) || (next.DolbyVision && !prev.DolbyVision) {
 		return true
 	}
+	if next.OriginalPlayback.Valid() && !reflect.DeepEqual(next.OriginalPlayback, prev.OriginalPlayback) {
+		return true
+	}
 	if len(prev.VideoCodecs) > 0 {
 		if len(next.VideoCodecs) == 0 {
 			return true

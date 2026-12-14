@@ -881,6 +881,9 @@ func applyMigration3Postgres(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_kinds ADD COLUMN fts_version BIGINT NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, pgItemBackfillStats); err != nil {
+		return err
+	}
 	return reindexAllTx(ctx, tx, true)
 }
 
@@ -2631,6 +2634,7 @@ type existingItemMeta struct {
 	addedAt         int64
 	released        int64
 	year            int64
+	rating          float64
 	hash            string
 	recording       string
 	presenceCounted bool
@@ -2649,7 +2653,7 @@ func lookupExistingItems(ctx context.Context, tx queryer, items []preparedItem) 
 			args[i] = string(v.validated.Item.Ref)
 		}
 		rows, err := tx.QueryContext(ctx,
-			`SELECT item_ref, seq, level, parent_ref, added_at, released, year, content_hash, recording, presence_counted = 1 FROM plugin_items WHERE item_ref IN (`+strings.Join(placeholders, ",")+`)`,
+			`SELECT item_ref, seq, level, parent_ref, added_at, released, year, rating, content_hash, recording, presence_counted = 1 FROM plugin_items WHERE item_ref IN (`+strings.Join(placeholders, ",")+`)`,
 			args...)
 		if err != nil {
 			return nil, err
@@ -2657,8 +2661,9 @@ func lookupExistingItems(ctx context.Context, tx queryer, items []preparedItem) 
 		for rows.Next() {
 			var refStr, lv, parentStr, hash, rec string
 			var seq, added, released, yr int64
+			var rating float64
 			var presenceCounted bool
-			if err := rows.Scan(&refStr, &seq, &lv, &parentStr, &added, &released, &yr, &hash, &rec, &presenceCounted); err != nil {
+			if err := rows.Scan(&refStr, &seq, &lv, &parentStr, &added, &released, &yr, &rating, &hash, &rec, &presenceCounted); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -2669,6 +2674,7 @@ func lookupExistingItems(ctx context.Context, tx queryer, items []preparedItem) 
 				addedAt:         added,
 				released:        released,
 				year:            yr,
+				rating:          rating,
 				hash:            hash,
 				recording:       rec,
 				presenceCounted: presenceCounted,

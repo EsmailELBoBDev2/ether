@@ -36,31 +36,11 @@
   color: rgb(var(--ch-fg));
   font-weight: 600;
 }
-/* Tabs: selected = fg, semibold, 3 px underline. */
-.dark [role="tablist"] > [role="tab"][aria-selected="true"] {
-  color: rgb(var(--ch-fg));
-  font-weight: 600;
-}
-.dark [role="tablist"] > [role="tab"][aria-selected="true"] > span[aria-hidden="true"] {
-  height: 3px;
-  bottom: -2px;
-}
-/* Sidebar: selected item = 3 px primary bar + brighter, bolder text; labels 12 px. */
-.dark aside nav a[aria-current="page"] {
-  font-weight: 600;
-  color: rgb(255 255 255);
-}
 .dark aside nav a[aria-current="page"]::before {
   /* The library's bar class ships without `content`, so no bar was drawn at all. */
   content: "";
   width: 3px;
   background-color: rgb(var(--ch-primary));
-}
-.dark aside nav > div > div.uppercase {
-  font-size: 12px;
-  line-height: 16px;
-  letter-spacing: 0.02em;
-  text-transform: none;
 }
 
 @source "./";

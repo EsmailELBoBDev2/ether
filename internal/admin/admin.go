@@ -139,11 +139,12 @@ type ConsoleListenerStatus struct {
 // IndexerTestReport carries credential-free identity and route diagnostics for
 // an indexer or identity test.
 type IndexerTestReport struct {
-	Profile     string `json:"profile,omitempty"`
-	RuleID      string `json:"ruleId,omitempty"`
-	UserAgent   string `json:"userAgent,omitempty"`
-	RequestType string `json:"requestType,omitempty"`
-	Route       string `json:"route,omitempty"`
+	Profile     string                `json:"profile,omitempty"`
+	RuleID      string                `json:"ruleId,omitempty"`
+	UserAgent   string                `json:"userAgent,omitempty"`
+	RequestType string                `json:"requestType,omitempty"`
+	Route       string                `json:"route,omitempty"`
+	Note        *core.IndexerTestNote `json:"note,omitempty"`
 }
 
 type Deps struct {

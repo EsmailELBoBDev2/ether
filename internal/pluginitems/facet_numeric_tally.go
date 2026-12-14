@@ -2,7 +2,7 @@ package pluginitems
 
 import (
 	"context"
-	"fmt"
+	"database/sql"
 	"math"
 	"slices"
 	"strconv"
@@ -66,54 +66,13 @@ type facetNumberRow struct {
 	count int
 }
 
-// seekRank descends a radix index by subtree size and returns the last
-// prefix and the ordinal inside it. Each of the 16 steps reads at most 16
-// adjacent rows. The leaf page then starts with an indexed key predicate.
-func (t facetNumberTally) seekRank(ctx context.Context, db queryer, searchKey string, sortCount int64, offset, minShift int) (prefix int64, remaining int, found bool, err error) {
-	var lo, hi int64 = -8, 7
-	for shift := 60; shift >= minShift; shift -= 4 {
-		order := "ASC"
-		if sortCount == 0 {
-			order = "DESC"
-		}
-		query := "SELECT bucket,n FROM plugin_facet_number_rank WHERE " + numericTallyScope +
-			" AND search_key=? AND sort_count=? AND shift=? AND bucket BETWEEN ? AND ? ORDER BY bucket " + order
-		rows, err := db.QueryContext(ctx, query, append(t.args(), searchKey, sortCount, shift, lo, hi)...)
-		if err != nil {
-			return 0, 0, false, err
-		}
-		found = false
-		for rows.Next() {
-			var n int
-			if err := rows.Scan(&prefix, &n); err != nil {
-				rows.Close()
-				return 0, 0, false, err
-			}
-			if offset < n {
-				found = true
-				break
-			}
-			offset -= n
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil || !found {
-			return 0, 0, false, err
-		}
-		if shift > minShift {
-			lo, hi = prefix*16, prefix*16+15
-		}
-	}
-	return prefix, offset, true, nil
-}
-
 // Numeric labels have one or two digit words. A longer prefix implies any
 // shorter prefix of the same word, so retain only independent prefixes.
-func numericFacetSearchKey(terms []string) (string, bool) {
+func numericFacetSearchPrefixes(terms []string) []string {
 	prefixes := make([]string, 0, len(terms))
 	for _, term := range terms {
 		if strings.Trim(term, "0123456789") != "" {
-			return "", false
+			return nil
 		}
 		implied := false
 		for _, other := range terms {
@@ -127,55 +86,72 @@ func numericFacetSearchKey(terms []string) (string, bool) {
 		}
 	}
 	if len(prefixes) > 2 {
-		return "", false
+		return nil
 	}
 	slices.Sort(prefixes)
-	return strings.Join(prefixes, ":"), true
+	return prefixes
+}
+
+// Select at most two disjoint word ranges. The upper bound follows all
+// ASCII digits under both engines' bytewise collation.
+func numericFacetWordRange(word, prefix string) (string, []any) {
+	return word + "<>'' AND " + word + ">=? AND " + word + "<?", []any{prefix, prefix + ":"}
+}
+
+func (t facetNumberTally) search(ctx context.Context, db queryer, order string, terms []string, offset, limit int) ([]facetNumberRow, error) {
+	prefixes := numericFacetSearchPrefixes(terms)
+	if len(prefixes) == 0 {
+		return nil, nil
+	}
+	const scoped = "SELECT bucket,cnt FROM plugin_facet_number_count WHERE " + numericTallyScope + " AND "
+	first, firstArgs := numericFacetWordRange("search_a", prefixes[0])
+	second, secondArgs := numericFacetWordRange("search_b", prefixes[0])
+	args := append(t.args(), firstArgs...)
+	var query string
+	if len(prefixes) == 1 {
+		query = scoped + first + " UNION ALL " + scoped + second + " AND NOT (" + first + ")"
+		args = append(args, t.args()...)
+		args = append(args, secondArgs...)
+		args = append(args, firstArgs...)
+	} else {
+		otherFirst, otherFirstArgs := numericFacetWordRange("search_a", prefixes[1])
+		otherSecond, otherSecondArgs := numericFacetWordRange("search_b", prefixes[1])
+		query = scoped + first + " AND " + otherSecond + " UNION ALL " + scoped + second + " AND " + otherFirst
+		args = append(args, otherSecondArgs...)
+		args = append(args, t.args()...)
+		args = append(args, secondArgs...)
+		args = append(args, otherFirstArgs...)
+	}
+	return t.fetchPage(ctx, db, query+" ORDER BY "+order+" LIMIT ? OFFSET ?",
+		append(args, limit, offset), nil, 0, limit)
 }
 
 func (t facetNumberTally) page(ctx context.Context, db queryer, order string, terms []string, offset, limit int) ([]facetNumberRow, error) {
-	query := "SELECT bucket,cnt FROM plugin_facet_number_count WHERE " + numericTallyScope +
-		" AND shift=0 AND cnt>0"
-	exactPage := t.kind == "int" || t.kind == "float"
-	searchKey := ""
-	args := t.args()
-	if len(terms) > 0 && exactPage {
-		var ok bool
-		searchKey, ok = numericFacetSearchKey(terms)
-		if !ok {
-			return nil, nil
-		}
-		query = "SELECT bucket,cnt FROM plugin_facet_number_search WHERE " + numericTallyScope + " AND search_key=?"
-		args = append(args, searchKey)
-		terms = nil
+	exactNumeric := t.kind == "int" || t.kind == "float"
+	if len(terms) > 0 && exactNumeric {
+		return t.search(ctx, db, order, terms, offset, limit)
 	}
-
-	if len(terms) == 0 && offset > 0 && exactPage {
-		sortCount := int64(-1)
-		if order == "cnt DESC, bucket ASC" {
-			var ok bool
-			var err error
-			sortCount, offset, ok, err = t.seekRank(ctx, db, searchKey, 0, offset, 0)
-			if err != nil || !ok {
-				return nil, err
-			}
-		}
-		prefix, remainder, ok, err := t.seekRank(ctx, db, searchKey, sortCount, offset, 4)
-		if err != nil || !ok {
+	const scoped = "SELECT bucket,cnt FROM plugin_facet_number_count WHERE " + numericTallyScope
+	query := scoped
+	args := t.args()
+	if offset > 0 && exactNumeric {
+		byCount := order == "cnt DESC, bucket ASC"
+		start, frequency, remainder, found, err := t.seekBlock(ctx, db, byCount, offset)
+		if err != nil || !found {
 			return nil, err
 		}
-		if sortCount > 0 {
-			first, err := t.fetchPage(ctx, db, query+" AND cnt=? AND bucket>=? ORDER BY bucket LIMIT ? OFFSET ?",
-				append(slices.Clone(args), sortCount, prefix*16, limit, remainder), nil, 0, limit)
+		if byCount {
+			first, err := t.fetchPage(ctx, db, scoped+" AND cnt=? AND bucket>=? ORDER BY bucket LIMIT ? OFFSET ?",
+				append(t.args(), frequency, start, limit, remainder), nil, 0, limit)
 			if err != nil || len(first) == limit {
 				return first, err
 			}
-			rest, err := t.fetchPage(ctx, db, query+" AND cnt<? ORDER BY "+order+" LIMIT ?",
-				append(args, sortCount, limit-len(first)), nil, 0, limit-len(first))
+			rest, err := t.fetchPage(ctx, db, scoped+" AND cnt<? ORDER BY "+order+" LIMIT ?",
+				append(t.args(), frequency, limit-len(first)), nil, 0, limit-len(first))
 			return append(first, rest...), err
 		}
 		query += " AND bucket>=?"
-		args = append(args, prefix*16)
+		args = append(args, start)
 		offset = remainder
 	}
 	query += " ORDER BY " + order
@@ -199,9 +175,11 @@ func (t facetNumberTally) fetchPage(ctx context.Context, db queryer, query strin
 		if err := rows.Scan(&row.key, &row.count); err != nil {
 			return nil, err
 		}
-		label := t.label(row.key)
-		if !foldedWordsMatch(label.Label, terms) && !foldedWordsMatch(label.ID, terms) {
-			continue
+		if len(terms) > 0 {
+			label := t.label(row.key)
+			if !foldedWordsMatch(label.Label, terms) && !foldedWordsMatch(label.ID, terms) {
+				continue
+			}
 		}
 		if offset > 0 {
 			offset--
@@ -215,42 +193,8 @@ func (t facetNumberTally) fetchPage(ctx context.Context, db queryer, query strin
 	return result, rows.Err()
 }
 
-type facetNumberBlock struct {
-	shift int
-	key   int64
-}
-
-// facetNumberBlocks splits an inclusive key range into aligned radix-16
-// subranges. A split uses at most 16 levels regardless of library size.
-func facetNumberBlocks(lo, hi int64) []facetNumberBlock {
-	if hi < lo {
-		return nil
-	}
-	const sign = uint64(1) << 63
-	start, end := uint64(lo)^sign, uint64(hi)^sign
-	var blocks []facetNumberBlock
-	for {
-		shift := 0
-		for shift < 60 {
-			next := shift + 4
-			mask := (uint64(1) << next) - 1
-			if start&mask != 0 || start|mask > end {
-				break
-			}
-			shift = next
-		}
-		blocks = append(blocks, facetNumberBlock{shift, int64(start^sign) >> shift})
-		last := start | ((uint64(1) << shift) - 1)
-		if last == end {
-			return blocks
-		}
-		start = last + 1
-	}
-}
-
 type tallyFacetBucket struct {
 	FacetBucket
-	blocks []facetNumberBlock
 	lo, hi int64
 	ref    string
 }
@@ -258,7 +202,7 @@ type tallyFacetBucket struct {
 func (t facetNumberTally) value(row facetNumberRow) tallyFacetBucket {
 	b := t.label(row.key)
 	b.Count = row.count
-	return tallyFacetBucket{FacetBucket: b, blocks: []facetNumberBlock{{key: row.key}}, lo: row.key, hi: row.key}
+	return tallyFacetBucket{FacetBucket: b, lo: row.key, hi: row.key}
 }
 
 func (t facetNumberTally) summary(ctx context.Context, db queryer) ([]tallyFacetBucket, error) {
@@ -321,80 +265,98 @@ func (t facetNumberTally) ranges(minKey, maxKey int64) []tallyFacetBucket {
 			lo, hi = parsed.Lo, parsed.Hi
 		}
 		lo, hi = max(lo, minKey), min(hi, maxKey)
-		buckets[i] = tallyFacetBucket{FacetBucket: r, blocks: facetNumberBlocks(lo, hi), lo: lo, hi: hi}
+		buckets[i] = tallyFacetBucket{FacetBucket: r, lo: lo, hi: hi}
 	}
 	return buckets
 }
 
 func (t facetNumberTally) rangeCounts(ctx context.Context, db queryer, buckets []tallyFacetBucket) error {
-	// Batch point lookups, keeping the bind count below SQLite's limit.
-	const batchSize = 250
 	var tuples []string
 	var args []any
-	flush := func() error {
-		if len(tuples) == 0 {
-			return nil
-		}
-		query := "WITH wanted(idx,shift,bucket) AS (VALUES " + strings.Join(tuples, ",") + `)
-SELECT w.idx,COALESCE(SUM((
-	SELECT c.cnt FROM plugin_facet_number_count c
-	WHERE ` + numericTallyScope + ` AND c.shift=w.shift AND c.bucket=w.bucket
-	LIMIT 1
-)),0) FROM wanted w GROUP BY w.idx`
-		rows, err := db.QueryContext(ctx, query, append(args, t.args()...)...)
-		if err != nil {
+	for idx, b := range buckets {
+		tuples = append(tuples, "(CAST(? AS INTEGER), CAST(? AS BIGINT), CAST(? AS BIGINT))")
+		args = append(args, idx, b.lo, b.hi)
+	}
+	if len(tuples) == 0 {
+		return nil
+	}
+	// At most two partial blocks need exact key scans. Whole blocks
+	// contribute their stored item counts regardless of their cardinality.
+	query := "WITH wanted(idx,lo,hi) AS (VALUES " + strings.Join(tuples, ",") + `), bounds AS MATERIALIZED (
+	SELECT w.*,
+		(SELECT MIN(b.start_key) FROM plugin_facet_number_block b
+		 WHERE ` + numericTallyScope + ` AND b.frequency=0 AND b.start_key>w.lo AND b.start_key<=w.hi) AS first_whole,
+		(SELECT MAX(b.start_key) FROM plugin_facet_number_block b
+		 WHERE ` + numericTallyScope + ` AND b.frequency=0 AND b.start_key<=w.hi) AS tail
+	FROM wanted w
+)
+SELECT idx,COALESCE((
+	SELECT SUM(c.cnt) FROM plugin_facet_number_count c
+	WHERE ` + numericTallyScope + ` AND c.bucket BETWEEN w.lo AND
+		CASE WHEN w.first_whole IS NULL THEN w.hi ELSE w.first_whole-1 END
+),0) + CASE WHEN w.first_whole IS NULL THEN 0 ELSE COALESCE((
+	SELECT SUM(b.weight) FROM plugin_facet_number_block b
+	WHERE ` + numericTallyScope + ` AND b.frequency=0 AND b.start_key>=w.first_whole AND b.start_key<w.tail
+),0) + COALESCE((
+	SELECT SUM(c.cnt) FROM plugin_facet_number_count c
+	WHERE ` + numericTallyScope + ` AND c.bucket BETWEEN w.tail AND w.hi
+),0) END FROM bounds w`
+	for i := 0; i < 5; i++ {
+		args = append(args, t.args()...)
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var idx, count int
+		if err := rows.Scan(&idx, &count); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var idx, count int
-			if err := rows.Scan(&idx, &count); err != nil {
-				return err
-			}
-			buckets[idx].Count += count
-		}
-		tuples, args = tuples[:0], args[:0]
-		return rows.Err()
+		buckets[idx].Count = count
 	}
-	for idx, b := range buckets {
-		for _, block := range b.blocks {
-			tuples = append(tuples, "(CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS BIGINT))")
-			args = append(args, idx, block.shift, block.key)
-			if len(tuples) == batchSize {
-				if err := flush(); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return flush()
+	return rows.Err()
 }
 
-func (t facetNumberTally) newest(ctx context.Context, db queryer, bucket tallyFacetBucket) (string, error) {
-	if len(bucket.blocks) == 0 {
-		return "", nil
-	}
-	if len(bucket.blocks) == 1 {
-		var ref string
-		block := bucket.blocks[0]
-		err := db.QueryRowContext(ctx, `SELECT item_ref FROM plugin_facet_number_member WHERE `+
-			numericTallyScope+` AND shift=? AND bucket=? ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT 1`,
-			append(t.args(), block.shift, block.key)...).Scan(&ref)
-		return ref, err
-	}
-	var arms []string
+func (t facetNumberTally) newestRefs(ctx context.Context, db queryer, buckets []tallyFacetBucket) ([]core.ItemRef, error) {
+	refs := make([]core.ItemRef, len(buckets))
+	var tuples []string
 	var args []any
-	for i, block := range bucket.blocks {
-		arms = append(arms, fmt.Sprintf(`SELECT * FROM (
-SELECT item_ref,released,added_at,year FROM plugin_facet_number_member WHERE %s
-AND shift=? AND bucket=? ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT 1) b%d`, numericTallyScope, i))
-		args = append(args, t.args()...)
-		args = append(args, block.shift, block.key)
+	for i, bucket := range buckets {
+		if bucket.ref != "" {
+			refs[i] = core.ItemRef(bucket.ref)
+			continue
+		}
+		tuples = append(tuples, "(CAST(? AS INTEGER), CAST(? AS BIGINT), CAST(? AS BIGINT))")
+		args = append(args, i, bucket.lo, bucket.hi)
 	}
-	var ref string
-	err := db.QueryRowContext(ctx, "SELECT item_ref FROM ("+strings.Join(arms, " UNION ALL ")+
-		") b ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT 1", args...).Scan(&ref)
-	return ref, err
+	if len(tuples) == 0 {
+		return refs, nil
+	}
+	const scoped = "SELECT item_ref FROM plugin_facet_number_member WHERE kind<>'release-second' AND " + numericTallyScope
+	const newest = " ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT 1"
+	query := "WITH wanted(idx,lo,hi) AS (VALUES " + strings.Join(tuples, ",") + `)
+SELECT w.idx,CASE WHEN w.lo=w.hi THEN (` + scoped + ` AND bucket=w.lo` + newest + `)
+	ELSE (` + scoped + ` AND bucket BETWEEN w.lo AND w.hi` + newest + `) END FROM wanted w`
+	args = append(args, t.args()...)
+	rows, err := db.QueryContext(ctx, query, append(args, t.args()...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var i int
+		var ref sql.NullString
+		if err := rows.Scan(&i, &ref); err != nil {
+			return nil, err
+		}
+		if !ref.Valid {
+			return nil, sql.ErrNoRows
+		}
+		refs[i] = core.ItemRef(ref.String)
+	}
+	return refs, rows.Err()
 }
 
 func (s *Service) numericTallyBuckets(ctx context.Context, tally facetNumberTally, policy *libraryfilter.Filter) ([]FacetBucket, error) {
@@ -483,16 +445,9 @@ func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumber
 
 	more := len(buckets) > limit
 	buckets = buckets[:min(len(buckets), limit)]
-	refs := make([]core.ItemRef, len(buckets))
-	for i, bucket := range buckets {
-		ref := bucket.ref
-		if ref == "" {
-			ref, err = tally.newest(ctx, reader, bucket)
-			if err != nil {
-				return FacetCollectionsPage{}, err
-			}
-		}
-		refs[i] = core.ItemRef(ref)
+	refs, err := tally.newestRefs(ctx, reader, buckets)
+	if err != nil {
+		return FacetCollectionsPage{}, err
 	}
 	items, err := queryItemsByRef(ctx, reader, refs)
 	if err != nil {
@@ -530,7 +485,7 @@ func numericViewerBuckets(ctx context.Context, db queryer, dialect store.Dialect
 	}
 	query := `WITH candidates AS MATERIALIZED (
 SELECT item_ref,bucket,released,added_at,year FROM plugin_facet_number_member
-WHERE ` + numericTallyScope + ` AND shift=0
+WHERE kind<>'release-second' AND ` + numericTallyScope + `
 ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT ?
 )
 SELECT c.item_ref,c.bucket,CASE WHEN (` + visibility + `) THEN 1 ELSE 0 END

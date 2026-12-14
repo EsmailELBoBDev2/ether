@@ -89,6 +89,70 @@ func TestApplyRootStatusPreservesDeviceAndDirTimesWhenOffline(t *testing.T) {
 	}
 }
 
+func TestRootDeviceUpgradeChecksPreviousIdentity(t *testing.T) {
+	ctx := context.Background()
+	for _, nodeID := range []string{"", "node-a"} {
+		name := "standalone"
+		if nodeID != "" {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, svc := openSvcDB(t, localmedia.Options{NodeID: nodeID})
+			root, err := svc.CreateRoot(ctx, 7, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := localmedia.RootStatus{
+				RootID: strconv.FormatInt(root.ID, 10), Online: true, Device: "vol:63", Network: true,
+			}
+			if err := svc.ApplyRootStatus(ctx, st); err != nil {
+				t.Fatal(err)
+			}
+			film := localmedia.Entry{RelPath: "movies/film.mkv", Size: 100, ModTime: time.Unix(10, 0),
+				Kind: localmedia.KindVideo, Key: localmedia.FileKey{Volume: 63, Index: 1}}
+			linked := film
+			linked.RelPath, linked.Key.Volume = "linked/film.mkv", 300
+			if err := svc.ApplyChanges(ctx, root.ID, []localmedia.Change{{Op: localmedia.OpAdded, Entry: film}, {Op: localmedia.OpAdded, Entry: linked}}); err != nil {
+				t.Fatal(err)
+			}
+			file := onlyFile(t, svc, root.ID, "movies")
+			if err := svc.ResolveNeedsLook(ctx, file.ID, localmedia.ManualMatch{
+				Kind: "movie", Candidate: &localmedia.Candidate{TMDB: 999, Kind: "movie"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.SetProbe(ctx, file.ID, json.RawMessage(`{"codec":"h264"}`)); err != nil {
+				t.Fatal(err)
+			}
+			before := onlyFile(t, svc, root.ID, "movies")
+			st.PreviousDevice, st.Device, st.SameStorage = st.Device, "mount:original", true
+			for _, volume := range []uint64{62, 61} {
+				st.FileKeyVolume = volume
+				if err := svc.ApplyRootStatus(ctx, st); err != nil {
+					t.Fatalf("re-stamp verified mount to volume %d: %v", volume, err)
+				}
+				got := onlyFile(t, svc, root.ID, "movies")
+				if got.Key.Volume != volume || got.ID != before.ID || got.Key.Index != before.Key.Index ||
+					!got.Manual || got.TitleKey != core.MovieKey(999) || got.Probe == "" || got.Probe != before.Probe {
+					t.Fatalf("volume %d changed the file's match or probe: %+v", volume, got)
+				}
+				if got := onlyFile(t, svc, root.ID, "linked"); got.Key != linked.Key {
+					t.Fatalf("re-stamp changed a linked volume's key: %+v", got.Key)
+				}
+				st.PreviousDevice = ""
+			}
+			st.Device, st.PreviousDevice = "mount:replacement", "vol:63"
+			if err := svc.ApplyRootStatus(ctx, st); !errors.Is(err, localmedia.ErrRootOffline) {
+				t.Fatalf("stale upgrade must fail, got %v", err)
+			}
+			got, err := svc.GetRoot(ctx, root.ID)
+			if err != nil || got.DeviceID != "mount:original" || !got.Online {
+				t.Fatalf("root after stale upgrade: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestOfflineInterruptBlocksConfirmMissingUntilFreshOnlineScan(t *testing.T) {
 	ctx := context.Background()
 	now := time.Unix(1_700_000_000, 0).UTC()

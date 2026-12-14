@@ -122,7 +122,7 @@ func builtinFormatMatches(rel core.Release, profile core.QualityProfile, caps co
 	if f.yearDiffers {
 		add(core.FormatSeriesYearDiffers)
 	}
-	if info.VideoCodec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(info.VideoCodec) {
+	if sourceCodecNeedsTranscode(info, caps) {
 		add(core.FormatVideoTranscode)
 	}
 	if info.AudioCodec != "" && len(caps.AudioCodecs) > 0 {

@@ -157,6 +157,22 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if q.Get("type") != "video" && len(keys) > 0 {
+		if path, err := uriPath(uri); err == nil {
+			key := keyFromPath(path)
+			if key.IsPluginKey() && (start == 0 || start == key) {
+				if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, key); err == nil && s.isSpokenAlbum(ctx, book) {
+					start = keys[0]
+					if !shuffle && q.Get("resume") != "0" && q.Get("viewOffset") != "0" {
+						if resumed := s.spokenResumeKey(ctx, pr, book, keys); resumed != 0 {
+							start = resumed
+						}
+					}
+				}
+			}
+		}
+	}
+
 	startIdx := 0
 	if start != 0 {
 		startIdx = -1
@@ -430,6 +446,20 @@ func (s *Server) expandQueueURIAt(ctx context.Context, pr *Request, uri string, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if continuous && len(keys) == 1 && keys[0].IsPluginKey() {
+		if track, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, keys[0]); err == nil &&
+			track != nil && spokenAudioClass(track.MediaClass) && track.ParentKey != 0 && track.ParentKey != track.Key {
+			if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, track.ParentKey); err == nil && s.isSpokenAlbum(ctx, book) {
+				if chapters, err := s.expandKey(ctx, pr, book.Key); err == nil {
+					for i, key := range chapters {
+						if key == track.Key {
+							return chapters[i:], nil
+						}
+					}
+				}
+			}
+		}
 	}
 	if !continuous || len(keys) != 1 || keys[0].Kind() != frontend.KindEpisode {
 		return keys, nil
@@ -802,7 +832,14 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	ctx = s.withSeriesRows(ctx, pr.User, titles)
 	byKey := make(map[frontend.RatingKey]*frontend.Title, len(titles))
 	for i := range titles {
-		byKey[titles[i].Key] = &titles[i]
+		t := &titles[i]
+		// A flat single-file album shares its key with the playable child.
+		// Queue rows must describe that child so music clients can open it.
+		if s.isSpokenAlbum(ctx, t) && t.ChildCount <= 1 && isPlayable(t.Type) {
+			t.SelfChild = true
+			t.ParentKey, t.ParentTitle = t.Key, t.Title
+		}
+		byKey[t.Key] = t
 	}
 	state := s.stateFor(ctx, pr, titles)
 

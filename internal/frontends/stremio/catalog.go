@@ -41,6 +41,7 @@ func catalogDescriptors(views []frontend.View) []catalogDescriptor {
 		types[typ] = true
 		libraries = append(libraries, catalogDescriptor{
 			typ: typ, id: libraryCatalogID(view.ID), name: view.Name, libraryID: view.ID, extras: []string{"skip"},
+			// A generated catalogue of this type has one addressable card per title.
 			canonicalCatalogue: view.GeneratedCatalogue && view.Type == collectionMediaType(typ),
 		})
 	}
@@ -345,48 +346,13 @@ func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device 
 	if q.Sort == frontend.SortReleased {
 		compare = func(a, b catalogCard) int { return frontend.CompareTitleRelease(a.title, b.title, true) }
 	}
-	query := q
-	query.NoTotal, query.SuppressExpand = true, true
 	ctx := frontend.WithStoredArtwork(r.Context())
-	collector := paging.NewDistinctPage[string, catalogCard](q.Offset, q.Limit)
-	if collector.Full() {
-		return nil, nil
-	}
-	// The generated catalogue has one addressable card per title: packed keys
-	// identify their TMDB titles and allocated keys use their own Ether IDs.
-	// Its indexed offset is therefore also the distinct offset while the page
-	// stays in this first source. A page crossing libraries needs the prefix's
-	// IDs to suppress duplicates in later sources. Release windows merge by
-	// date across sources, so they still use the distinct window walk below.
-	if firstCanonical && compare == nil && q.Offset >= catalogWindow {
-		indexed := query
-		indexed.IndexedOnly = true
-		page, err := i.host.Experience.LibraryItems(ctx, viewer, device, libraries[0], indexed)
-		if err == nil && (len(page.Items) == q.Limit || len(libraries) == 1) {
-			return i.catalogCards(r, viewer, page.Items)
-		}
-		if err != nil && !errors.Is(err, frontend.ErrNotAvailable) {
-			return nil, err
-		}
-	}
-	read := func(id string, offset, limit int) (paging.Window[catalogCard], error) {
-		query.Offset, query.Limit = offset, limit
-		page, err := i.host.Experience.LibraryItems(ctx, viewer, device, id, query)
-		if err != nil {
-			return paging.Window[catalogCard]{}, err
-		}
-		cards, err := i.catalogCards(r, viewer, page.Items)
-		scanned := len(page.Items)
-		done := scanned < limit || page.TotalExact && offset+scanned >= page.Total
-		return paging.Window[catalogCard]{Items: cards, Scanned: scanned, Done: done}, err
-	}
-	if err := paging.WalkWindows(libraries, catalogWindow, maxCatalogCandidates, read, compare, func(card catalogCard) bool {
-		collector.Add(card.id, card)
-		return !collector.Full()
-	}); err != nil {
-		return nil, err
-	}
-	return collector.Items, nil
+	return frontend.ReadDistinctItemPage(libraries, q, catalogWindow, maxCatalogCandidates, firstCanonical,
+		func(id string, query frontend.ItemQuery) (frontend.Page, error) {
+			return i.host.Experience.LibraryItems(ctx, viewer, device, id, query)
+		},
+		func(titles []frontend.Title) ([]catalogCard, error) { return i.catalogCards(r, viewer, titles) },
+		func(card catalogCard) string { return card.id }, compare)
 }
 
 func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, purpose frontend.RowPurpose, q frontend.ItemQuery) ([]catalogCard, []frontend.NeutralImpression, error) {

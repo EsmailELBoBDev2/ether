@@ -513,13 +513,8 @@ func clientKey(protocol frontend.Protocol, device core.Device) string {
 }
 
 func copyRequest(r frontend.PlanRequest) frontend.PlanRequest {
-	if r.Intent.OriginalPlayback != nil {
-		original := *r.Intent.OriginalPlayback
-		original.DemuxContainers = slices.Clone(original.DemuxContainers)
-		original.VideoDecoders = slices.Clone(original.VideoDecoders)
-		original.AudioDecoders = slices.Clone(original.AudioDecoders)
-		r.Intent.OriginalPlayback = &original
-	}
+	r.Intent.OriginalPlayback = r.Intent.OriginalPlayback.Clone()
+	r.Caps.OriginalPlayback = r.Caps.OriginalPlayback.Clone()
 
 	if r.Intent.AudioOrdinal != nil {
 		ordinal := *r.Intent.AudioOrdinal
@@ -669,12 +664,23 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	if req.Protocol == "silo" && req.Intent.ClientSessionID != "" && !canonicalUUID(req.Intent.ClientSessionID) {
 		return frontend.PlayPlan{}, core.ErrUnauthorized
 	}
+	if req.Protocol == "vela" {
+		req.Caps.OriginalPlayback = nil
+		if req.Item != 0 && req.Intent.Options.DirectPlay && !core.DiscNavigation(ctx) {
+			req.Caps.OriginalPlayback = req.Intent.OriginalPlayback
+		}
+	}
 	if b.policy(req.Protocol).ExternalAdmission {
 		if admit, ok := frontend.PlanAdmissionFrom(ctx); ok {
 			return b.planPlexAdmission(ctx, req, admit)
 		}
 	}
 	var failureTitle *core.Title
+	conversionForbidden := req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding
+	if conversionForbidden {
+		ctx = core.WithClientConversionDisabled(ctx)
+		defer func() { planErr = frontend.WithoutPlaybackConversion(planErr) }()
+	}
 	if play {
 		defer func() {
 			failureReq := req
@@ -741,6 +747,14 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	req.Caps = b.playCaps(v, req.Protocol, req.Device, req.Caps)
 	req.Caps = b.applyRuleLimits(ctx, req.Caps, &req.Intent.Options, v, nil)
+	if req.Item != 0 && conversionForbidden {
+		// Carry the request limit into release ranking, preparation and source
+		// recovery without saving it as a device capability.
+		req.Caps.NoVideoTranscode = true
+		if req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
+			req.Caps.DeferSourceCodecValidation = true
+		}
+	}
 	if b.deps.BitrateLimit != nil {
 		limit := b.deps.BitrateLimit(v)
 		if limit > 0 && (req.Intent.Options.MaxBitrateKbps == 0 || limit < req.Intent.Options.MaxBitrateKbps) {
@@ -1096,6 +1110,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		req.ExpectedSourceETag == "" {
 		ctx = b.withSourceDecision(ctx, req)
 	}
+	if conversionForbidden && req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
+		ctx = b.withOriginalSource(ctx, copyRequest(req))
+	}
 	if (play && req.Intent.ViewerPlay && !req.Intent.Queued) || core.PrerollPreparation(ctx) {
 		ctx = core.WithExplicitPlay(ctx)
 	}
@@ -1181,6 +1198,25 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 				err = fallbackErr
 			}
 		}
+		if conversionForbidden && clientCap.clientKbps > 0 && !discStart &&
+			errors.Is(err, core.ErrVideoTranscodingDisabled) {
+			// Try the existing over-preset copy fallback only after searching
+			// within the preset. Household and network limits still apply.
+			lifted := clientCapLifted(req, clientCap.ownerKbps, clientCap.ownerHeight)
+			liftedCtx := b.withSourceDecision(prepareCtx, lifted)
+			if lifted.Intent.Options.DirectPlay && lifted.Intent.OriginalPlayback.Valid() {
+				liftedCtx = b.withOriginalSource(liftedCtx, copyRequest(lifted))
+			}
+			if rememberedFallback || autoRelease {
+				liftedCtx = core.WithAutomaticVersion(liftedCtx)
+				release, prepareExact, rememberedFallback = "", false, false
+				req.Intent.ExactVersion = false
+			}
+			ps, err = b.prepareSurface(liftedCtx, playback, v, req.Item, lifted.Caps, release, prepareExact)
+			if err == nil && autoRelease && ps != nil && ps.Resolution != nil {
+				req.Version, release = ps.Resolution.Release.ID, ps.Resolution.Release.ID
+			}
+		}
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		slog.Info("playback trace: broker.Plan PrepareSurface",
@@ -1198,7 +1234,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if detail != nil && (errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrSourceChanged)) {
 			return frontend.PlayPlan{}, frontend.ErrSourceGone
 		}
-		if req.Intent.ExactVersion && !autoRelease && !discStart {
+		if req.Intent.ExactVersion && !autoRelease && !discStart && !(conversionForbidden && errors.Is(err, core.ErrVideoTranscodingDisabled)) {
 			err = exactVersionOpenError(err)
 		}
 		return frontend.PlayPlan{}, err
@@ -1444,6 +1480,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	b.mu.Unlock()
 	if !ok {
 		return frontend.Session{}, core.ErrUnauthorized
+	}
+	if p.request.Intent.AllowTranscoding != nil && !*p.request.Intent.AllowTranscoding {
+		defer func() { openErr = frontend.WithoutPlaybackConversion(openErr) }()
 	}
 	var failureTitle *core.Title
 	var failureReason error

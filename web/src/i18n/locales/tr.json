@@ -1602,10 +1602,6 @@
   "m_03facff8821157": "Cam · puanlar ve ayrıntılar",
   "m_03fd1c3c824aaa": "(tamamlandı)",
   "m_03fd3266be460e": "Çok fazla kurulum kodu denemesi yapıldı. Bir dakika sonra tekrar deneyin.",
-  "m_03fde45b99597a": {
-    "one": "{name} · Günde {count} API isteği",
-    "other": "{name} · Günde {count} API isteği"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Rehberi kaldır",
   "m_0400469a472c0a": "Yalnızca yabancı dildeki bölümler ve tabelalar için zorunlu altyazıları gösterir.",
@@ -1799,10 +1795,6 @@
   "m_046ff11d4cf9c4": "Uygulamalarda yönet",
   "m_0470673a4a1224": "Dönüştürme yuvaları",
   "m_0472607d4b422e": "{row} için işlemler",
-  "m_04736065ec00ca": {
-    "one": "günde {count} API isteği",
-    "other": "günde {count} API isteği"
-  },
   "m_0474439da93757": "Ses önizlemesi",
   "m_0474b5fa45d5ae": "Kuralı kaldır",
   "m_0474e00de25f80": "Bir dizi seçin",
@@ -2378,6 +2370,7 @@
   "m_05e8ad55bbdae6": "Kanal içe aktar",
   "m_05e940eee692ef": "Boş kod dönüştürme kapasitesi yoktu",
   "m_05e9b92ea444c6": "Başlamak için iyi uygulamalar: Infuse, Swiftfin, Findroid, Streamyfin ve Android TV için Jellyfin.",
+  "m_05e9bac22adb29": "Bu cihazda hiçbir sürüm dönüştürülmeden oynatılamaz.",
   "m_05ea504160f2a5": "Aramalar artık bulamadığında debrid hesabınızda zaten bulunan bir torrenti sabitleyin. Ether, oynattığınızda veya sabitlemeyi kontrol ettiğinizde hashi denetler.",
   "m_05ea87fc0d10d9": "Henüz oluşturulmadı",
   "m_05ebdd51a7ab2e": "Speed'den John Wick'e.",
@@ -5462,6 +5455,7 @@
   "m_0df46e41d4aff6": "Eşitleniyor",
   "m_0df478c1032dd8": "Kaldırılan içerik yok",
   "m_0df503e1dca764": "HDR açık",
+  "m_0df56f23dd531f": "Bağlandı. Ether günlük sınırına ulaştı. Aramalar {time} itibarıyla veya sınırı yükselttiğinizde devam eder.",
   "m_0df5c8d4675089": "Listeler ve raflar",
   "m_0df6f2ca1df188": "Haber ve Güncel Olaylar",
   "m_0df79ee8347c6b": "İçe aktar",
@@ -5469,6 +5463,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Önceki mesajları yükle",
   "m_0dfb63226cb403": "Bir GitHub deposu URL’si girin.",
+  "m_0dfbce8e1b4eed": {
+    "one": "günde {count} isteği (aramalar ve indirmeler)",
+    "other": "günde {count} isteği (aramalar ve indirmeler)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · her {interval}",
   "m_0dfd7278d1bf78": "Tekrarları kaydet",
   "m_0dfd815b6d1546": "Web oynatıcısı açılamadı. Tekrar deneyin.",
@@ -8631,6 +8629,7 @@
   "m_15d913be0d9980": "Bu hafta yeni: {genre}",
   "m_15d9fc4b6908a8": "Önce diğer kaynaklar denensin diye bu sağlayıcıyı kullanmayı bıraktı",
   "m_15da6d9c7b8503": "Başlık görseli",
+  "m_15db71b59bf5b7": "Günlük isteği (aramalar ve indirmeler)",
   "m_15dd82a81078a0": "Kopyalanacak izleyici",
   "m_15e083b58f2dde": "#{rank}",
   "m_15e2aed12f12b7": "TV bölümleri",
@@ -9329,6 +9328,7 @@
     "other": "{count} biçim değişikliği"
   },
   "m_178e82b68358b3": "adım",
+  "m_178eb206a180dc": "Bugün {limit} isteğin {used} tanesi kullanıldı (aramalar ve indirmeler)",
   "m_17907beac3a219": "Bir debrid hesabı ekle",
   "m_1790eb58064265": "{app} içindeki yol",
   "m_1790f3628a5db7": "Son çağrılar",
@@ -11415,7 +11415,6 @@
   "m_1cec0ac3097258": "İndirilen veriyi hatırla",
   "m_1cec75f23a391a": "İzlendi işaretlerini, devam konumlarını ve puanları bu izleyicinin kendi Plex hesabıyla uyumlu tutar.",
   "m_1ced11ff881dec": "Yeni debrid sağlayıcısı",
-  "m_1ced277bc65233": "Günlük API isteği",
   "m_1ced31a1380b66": "Tekrarla",
   "m_1cee3449acf1f4": "Yazılım",
   "m_1cefecb40c7755": "Liste yüklenemedi: {error}. Değerleri virgülle ayırarak yazın.",
@@ -12099,6 +12098,7 @@
   "m_1ea5754669f2e7": "Sınır",
   "m_1ea71ef1dc78a8": "Herkese açık arama",
   "m_1ea962ac6a067a": "İzleyici adı",
+  "m_1eab4f8ee73009": "Uygulama dönüştürmeden oynatmayı istedi, ancak hiçbir sürüm bu şekilde oynatılamıyor.",
   "m_1eabd71bbc0199": "Satır ekle",
   "m_1ead0733f83f0b": "Kayıt sırasında cihazın ve Ether'in yaptıkları kaydedildi",
   "m_1ead16c97ec3e6": "Ether izleyici kullanıcı adınız ve parolanızla oturum açın (veya Quick Connect ile; Infuse hesap sayfanızdan bir uygulama parolası kullanır).",

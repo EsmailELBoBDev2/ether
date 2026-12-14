@@ -36,9 +36,11 @@ CREATE INDEX livetv_programmes_guide_end ON livetv_programmes(source_id, channel
 const guideChannelsCTE = `WITH gc(source_id, guide_id, name, logo, names) AS (
 	SELECT source_id, guide_id, name, logo, names FROM livetv_guide_channels
 	UNION ALL
-	SELECT DISTINCT p.source_id, p.channel_id, p.channel_id, '', '[]' FROM livetv_programmes p
-	WHERE NOT EXISTS (SELECT 1 FROM livetv_guide_channels x WHERE x.source_id=p.source_id))
+	SELECT DISTINCT p.source_id, p.channel_id, p.channel_id, '', '[]'` + guideProgrammeChannels + `)
 `
+
+const guideProgrammeChannels = ` FROM livetv_programmes p
+	WHERE NOT EXISTS (SELECT 1 FROM livetv_guide_channels x WHERE x.source_id=p.source_id)`
 
 const (
 	defaultRefreshInterval = 6 * time.Hour
@@ -441,18 +443,30 @@ func (s *Service) GuideChannels(ctx context.Context, q, source string, limit int
 	if len(words) > maxGuideSearchWords {
 		words = words[:maxGuideSearchWords]
 	}
+	cte := guideChannelsCTE
+	sortName := `lower(g.name)`
+	exact := store.FoldEqExpr(d, "g.guide_id", q, "?3") + ` OR ` + store.FoldEqExpr(d, "g.name", q, "?3")
+	if d == store.Postgres {
+		cte = postgresGuideSearchCTE
+		sortName = `g.search_name`
+		exact = `g.search_id=?3 OR g.search_name=?3`
+	}
 	match := ""
 	for _, w := range words {
 		args = append(args, w)
 		p := fmt.Sprintf("?%d", len(args))
+		if d == store.Postgres {
+			match += ` AND (` + store.Contains(d, "g.search_name", p) + ` OR ` + store.Contains(d, "g.search_id", p) + ` OR ` + store.Contains(d, "g.search_names", p) + `)`
+			continue
+		}
 		match += ` AND (` + store.FoldContainsExpr(d, "g.name", w, p) + ` OR ` + store.FoldContainsExpr(d, "g.guide_id", w, p) + ` OR ` + store.FoldContainsExpr(d, "g.names", w, p) + `)`
 	}
-	rows, err := s.o.DB.QueryContext(ctx, guideChannelsCTE+`SELECT source_id, guide_id, name, logo, ahead, until_ms FROM (
+	rows, err := s.o.DB.QueryContext(ctx, cte+` SELECT source_id, guide_id, name, logo, ahead, until_ms FROM (
 		SELECT g.source_id, g.guide_id, g.name, g.logo,
 			(SELECT COUNT(*) FROM livetv_programmes p WHERE p.source_id=g.source_id AND p.channel_id=g.guide_id AND p.end_ms>?1) AS ahead,
 			(SELECT MAX(end_ms) FROM livetv_programmes p WHERE p.source_id=g.source_id AND p.channel_id=g.guide_id) AS until_ms,
-			CASE WHEN `+store.FoldEqExpr(d, "g.guide_id", q, "?3")+` OR `+store.FoldEqExpr(d, "g.name", q, "?3")+` THEN 1 ELSE 0 END AS exact,
-			lower(g.name) AS sort_name
+			CASE WHEN `+exact+` THEN 1 ELSE 0 END AS exact,
+			`+sortName+` AS sort_name
 		FROM gc g
 		WHERE (?2='' OR g.source_id=?2)`+match+`) m
 		ORDER BY exact DESC, CASE WHEN ahead>0 THEN 1 ELSE 0 END DESC, sort_name, source_id, guide_id LIMIT ?4`, args...)

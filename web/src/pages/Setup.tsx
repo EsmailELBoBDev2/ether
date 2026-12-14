@@ -849,7 +849,7 @@ export default function Setup() {
   const runTest = async (
     kind: "provider" | "indexer" | "debrid" | "opt",
     key: string,
-    fn: () => Promise<{ ok: boolean; error?: string; durationMs: number }>,
+    fn: () => Promise<{ ok: boolean; error?: string; message?: string; durationMs: number }>,
   ) => {
     const setMap =
       kind === "provider"
@@ -867,7 +867,7 @@ export default function Setup() {
       setMap((m) => ({
         ...m,
         [key]: r.ok
-          ? { status: "ok", durationMs: r.durationMs }
+          ? { status: "ok", durationMs: r.durationMs, message: r.message }
           : {
               status: "fail",
               message:

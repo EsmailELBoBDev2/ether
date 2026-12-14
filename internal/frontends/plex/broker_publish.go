@@ -73,10 +73,15 @@ func (s *Server) plexPlanRequest(pr *Request, p *playRequest) frontend.PlanReque
 	if caps.ClientID == "" {
 		caps.ClientID = pr.ClientID
 	}
+	var allowTranscoding *bool
+	if p.refuseConversion {
+		allowed := false
+		allowTranscoding = &allowed
+	}
 	return frontend.PlanRequest{
 		Viewer: pr.User, Device: device, Protocol: "plex", Item: p.key, Caps: caps,
 		Intent: frontend.PlayIntent{
-			Options: p.opts, PlaybackID: pr.SessionID, ClientSessionID: p.sessionID,
+			Options: p.opts, PlaybackID: pr.SessionID, ClientSessionID: p.sessionID, AllowTranscoding: allowTranscoding,
 			Hints: &frontend.PlayHints{
 				ManualSubtitle: p.manualSubtitle,
 				Collection:     p.collection, MediaIndex: p.mediaIndex, PartReleaseID: p.partReleaseID,

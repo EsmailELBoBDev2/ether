@@ -300,11 +300,19 @@ func subscribeSessionState(watch *state.State, events *sessions.EventBus, onErro
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := events.Publish(ctx, frontend.Event{Type: "UserDataChanged", ViewerID: ev.UserID, Item: ev.Key, OriginProtocol: ev.Origin.Surface, OriginSessionID: ev.Origin.SessionID, OriginClientID: ev.Origin.ClientID}); err != nil && onError != nil {
+		event := frontend.Event{Type: "UserDataChanged", ViewerID: ev.UserID, Item: ev.Key, OriginProtocol: ev.Origin.Surface, OriginSessionID: ev.Origin.SessionID, OriginClientID: ev.Origin.ClientID}
+		switch ev.Kind {
+		case state.EventScrobble, state.EventCompleted:
+			event.Cause = frontend.EventCauseWatched
+		case state.EventUnscrobble:
+			event.Cause = frontend.EventCauseUnwatched
+		}
+		if err := events.Publish(ctx, event); err != nil && onError != nil {
 			onError(err)
 		}
-		if ev.Kind == state.EventScrobble || ev.Kind == state.EventUnscrobble || ev.Kind == state.EventCompleted {
-			if err := events.Publish(ctx, frontend.Event{Type: "WatchStateChanged", ViewerID: ev.UserID, Item: ev.Key, OriginProtocol: ev.Origin.Surface, OriginSessionID: ev.Origin.SessionID, OriginClientID: ev.Origin.ClientID}); err != nil && onError != nil {
+		if event.Cause != 0 {
+			event.Type = "WatchStateChanged"
+			if err := events.Publish(ctx, event); err != nil && onError != nil {
 				onError(err)
 			}
 		}

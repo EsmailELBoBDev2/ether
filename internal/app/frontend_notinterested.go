@@ -51,7 +51,7 @@ func (a *App) notInterestedChanged(ctx context.Context, id int64, key core.Ratin
 		a.personalize.NotInterestedChanged(id)
 	}
 	if a.sessionEvents != nil {
-		event := frontend.Event{Type: "UserDataChanged", ViewerID: id, Item: key}
+		event := frontend.Event{Type: "UserDataChanged", Cause: frontend.EventCauseNotInterested, ViewerID: id, Item: key}
 		if err := a.sessionEvents.Publish(ctx, event); err != nil {
 			a.log.Warn("not interested: publish failed", "err", err)
 		}

@@ -652,7 +652,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		result, err := a.watchlist.Mutate(ctx, u, k, on, watchlist.MembershipWrite)
 		if err == nil && a.sessionEvents != nil {
-			event := frontend.Event{Type: "UserDataChanged", ViewerID: u.ID, Item: k, OriginProtocol: protocol}
+			event := frontend.Event{Type: "UserDataChanged", Cause: frontend.EventCauseWatchlist, ViewerID: u.ID, Item: k, OriginProtocol: protocol}
 			if origin := frontend.WatchOriginFrom(ctx); origin.Surface == protocol {
 				event.OriginClientID = origin.ClientID
 			}

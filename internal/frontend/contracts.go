@@ -1745,8 +1745,23 @@ type Command struct {
 	Message             string
 	ControllerSessionID string
 }
+
+// EventCause identifies the committed mutation behind an invalidation.
+type EventCause uint8
+
+const (
+	EventCauseAvailable EventCause = iota + 1
+	EventCauseUnavailable
+	EventCauseWatched
+	EventCauseUnwatched
+	EventCauseFavorite
+	EventCauseWatchlist
+	EventCauseNotInterested
+)
+
 type Event struct {
 	Type     string
+	Cause    EventCause
 	ViewerID int64
 	// ActorViewerID is set from the authenticated actor for SessionCommand;
 	// zero denotes a system-originated stop without an authenticated actor.

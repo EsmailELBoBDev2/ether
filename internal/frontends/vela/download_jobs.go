@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,13 +26,15 @@ type PreparedDownloads struct {
 	Encoder    *transcode.DownloadRemuxer
 	Playback   core.Playback
 	KindSource func(context.Context, *core.Viewer, core.RatingKey) (*core.KindInput, error)
+	Viewer     func(context.Context, int64) (*core.Viewer, error)
+	Forward    func(http.ResponseWriter, *http.Request, string) bool
+	ReachNode  func(context.Context, string) bool
 	Failure    func(core.RatingKey, int64, string, string, string)
 }
 
 type preparedDownloads struct {
 	PreparedDownloads
 	node, boot string
-	encoder    *transcode.DownloadRemuxer
 	mu         sync.Mutex
 	cancel     map[string]context.CancelFunc
 	wg         sync.WaitGroup
@@ -41,7 +42,7 @@ type preparedDownloads struct {
 }
 
 func (p *preparedDownloads) available() bool {
-	return p.PoolReady != nil && p.PoolReady() && p.encoder.ExplicitAvailable()
+	return p.PoolReady != nil && p.PoolReady() && p.Encoder.ExplicitAvailable()
 }
 
 func (i *instance) startPrepared(deps *PreparedDownloads) error {
@@ -52,7 +53,7 @@ func (i *instance) startPrepared(deps *PreparedDownloads) error {
 	if err != nil {
 		return err
 	}
-	p := &preparedDownloads{PreparedDownloads: *deps, node: deps.Node, boot: boot, encoder: deps.Encoder, cancel: make(map[string]context.CancelFunc)}
+	p := &preparedDownloads{PreparedDownloads: *deps, node: deps.Node, boot: boot, cancel: make(map[string]context.CancelFunc)}
 	i.prepared = p
 	i.maintainPrepared(i.ctx, true)
 	p.wg.Go(func() {
@@ -94,7 +95,10 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	dev := requestDevice(r)
 	requestKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	var req struct{ VersionID, QualityID string }
+	var req struct {
+		VersionID string `json:"versionId"`
+		QualityID string `json:"qualityId"`
+	}
 	if body(r, &req) != nil || dev.ID == "" || requestKey == "" || len(requestKey) > 256 ||
 		len(req.VersionID) > 512 || req.QualityID == "" || len(req.QualityID) > 128 {
 		i.downloadError(w, r, 400, "request", "invalid_request", 0)
@@ -213,8 +217,12 @@ func (i *instance) preparedVisible(ctx context.Context, v *frontend.Viewer, dev 
 		!detail.Title.IsFutureRelease(i.serverNow()) && (detail.CanPlay == nil || *detail.CanPlay)
 }
 
-func (i *instance) preparedViewer(ctx context.Context, access ticketAccess, j preparedJob, caps core.ClientCaps) (*frontend.Viewer, error) {
-	v, err := access.currentViewer(ctx, i.host.Identity)
+func (i *instance) preparedViewer(ctx context.Context, access ticketAccess, j preparedJob, caps core.ClientCaps, worker bool) (*frontend.Viewer, error) {
+	current := func() (*core.Viewer, error) { return access.currentViewer(ctx, i.host.Identity) }
+	if worker && i.prepared.Viewer != nil {
+		current = func() (*core.Viewer, error) { return i.prepared.Viewer(ctx, j.Viewer) }
+	}
+	v, err := current()
 	if err != nil || !i.preparedVisible(ctx, v, access.device, j.Title) || !i.preparedAvailable(v) {
 		return nil, errPreparedPolicy
 	}
@@ -269,7 +277,7 @@ func (i *instance) answerPrepared(w http.ResponseWriter, r *http.Request, j prep
 			class = "policy"
 		}
 		out["error"] = object{"class": class, "code": j.Problem,
-			"message": downloadProblemMessage(j.Problem, requestDevice(r).Language), "retry": object{"allowed": true}}
+			"message": preparedDownloadMessage(j.Problem, requestDevice(r).Language), "retry": object{"allowed": true}}
 	}
 	send(w, status, out)
 }
@@ -312,28 +320,30 @@ func (i *instance) cancelPrepared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if j.State == "expired" || j.State == "ready" && j.Expires <= i.serverNow().UnixMilli() {
+		i.downloadError(w, r, 410, "source", "download_expired", 0)
+		return
+	}
 	if j.State != "cancelled" {
-		_, err := i.db.ExecContext(ctx, `UPDATE vela_download_jobs SET state='cancelled', changed=?
-			WHERE id=? AND state<>'cancelled'`, i.serverNow().UnixMilli(), j.ID)
-		if err != nil {
+		if err := i.cancelPreparedJob(ctx, j.ID); err != nil {
 			i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
 			return
 		}
 	}
+
 	p := i.prepared
 	p.mu.Lock()
 	if cancel := p.cancel[j.ID]; cancel != nil {
 		cancel()
 	}
 	p.mu.Unlock()
-	i.downloads.expirePrepared(j.ID)
 	j.State, j.Progress = "cancelled", nil
 	i.deletePreparedFile(ctx, j)
 	i.answerPrepared(w, r, j, false)
 }
 
 func (i *instance) grantPrepared(w http.ResponseWriter, r *http.Request) {
-	j, access, v, ok := i.preparedRequest(w, r)
+	j, access, _, ok := i.preparedRequest(w, r)
 	if !ok {
 		return
 	}
@@ -351,21 +361,12 @@ func (i *instance) grantPrepared(w http.ResponseWriter, r *http.Request) {
 		i.downloadError(w, r, 409, "source", "download_not_ready", 0)
 		return
 	}
-	if !i.prepared.SharedPool && j.Node != i.prepared.node || !i.prepared.PoolReady() {
+	if !i.preparedCanReach(r.Context(), j) {
 		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
 		return
 	}
-	if _, err := i.preparedViewer(r.Context(), access, j, core.ClientCaps{}); err != nil {
+	if _, err := i.preparedViewer(r.Context(), access, j, core.ClientCaps{}, false); err != nil {
 		i.downloadError(w, r, 403, "policy", "download_not_allowed", 0)
-		return
-	}
-	token, err := mintReadTicketToken()
-	if err != nil {
-		fail(w, err, r)
-		return
-	}
-	if !i.downloads.reserve(v.ID) {
-		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
 		return
 	}
 	now := i.serverNow()
@@ -373,41 +374,42 @@ func (i *instance) grantPrepared(w http.ResponseWriter, r *http.Request) {
 	if end := time.UnixMilli(j.Expires); end.Before(expiry) {
 		expiry = end
 	}
-	delivery, cancel := context.WithCancel(i.ctx)
-	filename := downloadFilename("", j.Name) + ".mp4"
-	entry := &downloadTicket{access: access, expiresAt: expiry, filename: filename, prepared: j.ID, delivery: delivery, stopDelivery: cancel}
-	if !i.downloads.issue(token, entry, expiry.Sub(now)) {
-		cancel()
-		i.downloads.closeSource(v.ID, nil)
-		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
+	token, err := i.sealPreparedTicket(j, access, expiry)
+	if err != nil {
+		fail(w, err, r)
 		return
 	}
+	filename := downloadFilename("", j.Name) + ".mp4"
 	c := i.negotiatedClientFor(r, access.device)
 	audio, subs := offlineDownloadTracks(*j.Media, c.SubtitleFormats)
+	downloadURL := "/vela/v0/download/" + token
+	for _, track := range j.SidecarTracks {
+		// The stored relative URL has no grant scope or credential.
+		if suffix, ok := track["url"].(string); ok {
+			url := downloadURL + suffix
+			track["url"] = url
+			track["delivery"] = object{"kind": "external", "format": "webvtt", "url": url}
+			subs = append(subs, track)
+		}
+	}
 	send(w, http.StatusOK, downloadGrant{TitleID: ids.RatingKeyGUID(j.Title), VersionID: j.Version,
-		URL: "/vela/v0/download/" + token, ExpiresAt: expiry.UTC(), ETag: j.ETag, SourceID: strings.Trim(j.ETag, `"`),
+		URL: downloadURL, ExpiresAt: expiry.UTC(), ETag: j.ETag, SourceID: strings.Trim(j.ETag, `"`),
 		ByteLength: j.Size, MIMEType: "video/mp4", Filename: filename, Container: "mp4",
 		OriginalVideo: originalVideo(*j.Media), AudioTracks: audio, SubtitleTracks: subs, Chapters: chapters(*j.Media), Markers: j.Markers})
 }
 
-func (i *instance) openPrepared(ctx context.Context, ticket *downloadTicket) (*frontend.OfflineDownloadSource, error) {
-	j, err := i.preparedByID(ctx, ticket.prepared, ticket.access.viewerID, ticket.access.device.ID)
-	if err != nil || j.State != "ready" || j.Expires <= i.serverNow().UnixMilli() || j.Media == nil {
-		return nil, core.ErrNotFound
-	}
-	if _, err := i.preparedViewer(ctx, ticket.access, j, core.ClientCaps{}); err != nil {
-		return nil, err
-	}
-	if !i.prepared.SharedPool && j.Node != i.prepared.node || !i.prepared.PoolReady() {
-		return nil, core.ErrNotFound
-	}
-	f, err := i.preparedPool().Open(j.Artifact)
+func (i *instance) cancelPreparedJob(ctx context.Context, id string) error {
+	tx, err := i.lockPrepared(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if f.Size() != j.Size {
-		_ = f.Close()
-		return nil, fmt.Errorf("download size changed")
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE vela_download_jobs SET state='cancelled', changed=?
+		WHERE id=? AND state<>'cancelled'`, i.serverNow().UnixMilli(), id); err != nil {
+		return err
 	}
-	return &frontend.OfflineDownloadSource{ReaderAt: f, Closer: f, Size: j.Size, ETag: j.ETag, MIME: "video/mp4", Media: *j.Media}, nil
+	if _, err := tx.ExecContext(ctx, "DELETE FROM safety_prepared_download_reservations WHERE id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

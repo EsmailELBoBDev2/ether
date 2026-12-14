@@ -1,6 +1,7 @@
 package vela
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -54,7 +55,7 @@ func (i *instance) preparedAvailable(v *frontend.Viewer) bool {
 }
 
 func (i *instance) downloadError(w http.ResponseWriter, r *http.Request, status int, class, code string, after int) {
-	downloadProblem(w, status, class, code, downloadProblemMessage(code, requestDevice(r).Language), after)
+	downloadProblem(w, status, class, code, preparedDownloadMessage(code, requestDevice(r).Language), after)
 }
 
 func (i *instance) downloadOptionsRoute(w http.ResponseWriter, r *http.Request) {
@@ -128,9 +129,25 @@ func (i *instance) projectDownloadOptions(w http.ResponseWriter, r *http.Request
 			return out, false
 		}
 	}
+	if p, ok := i.host.ViewerPolicy.(frontend.PlaybackConfirmationPolicy); ok {
+		if _, err := p.ConfirmPlayback(ctx, v, out.caps.Remote, i.serverNow()); err != nil {
+			i.downloadError(w, r, 403, "policy", "download_not_allowed", 0)
+			return out, false
+		}
+	}
+	policy, err := i.viewerPolicyWire(r, v, dev, nil)
+	if err != nil {
+		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
+		return out, false
+	}
+	req := frontend.ResolveRequest{Title: &out.title, User: v, Client: out.caps}
 	var variants []frontend.ReleaseVariant
-	if editions, ok := i.host.Editions.(frontend.VersionSlots); ok {
-		variants, _ = editions.VersionSlots(ctx, frontend.ResolveRequest{Title: &out.title, User: v, Client: out.caps}, frontend.MaxVariants, false)
+	if facts, ok := i.host.Editions.(interface {
+		DownloadVersionFacts(context.Context, frontend.ResolveRequest) ([]frontend.ReleaseVariant, error)
+	}); ok {
+		variants, _ = facts.DownloadVersionFacts(ctx, req)
+	} else if editions, ok := i.host.Editions.(frontend.VersionSlots); ok {
+		variants, _ = editions.VersionSlots(ctx, req, frontend.MaxVariants, false)
 	}
 	var selected *frontend.ReleaseVariant
 	for index := range variants {
@@ -154,7 +171,7 @@ func (i *instance) projectDownloadOptions(w http.ResponseWriter, r *http.Request
 	out.release = selected.Release.ID
 	info := selected.Info
 	video := info.Video()
-	if video == nil || info.Estimated || out.release == "" || frontend.IsAutoVersionSelector(out.release) {
+	if video == nil || info.Estimated || out.VersionID == "" || out.release == "" || frontend.IsAutoVersionSelector(out.release) {
 		return out, true
 	}
 	bitrate := info.BitrateKbps
@@ -166,11 +183,11 @@ func (i *instance) projectDownloadOptions(w http.ResponseWriter, r *http.Request
 		out.Options = append(out.Options, downloadOption{ID: "original", Mode: "original", Estimate: info.Size})
 	}
 	if i.preparedAvailable(v) {
-		for _, q := range i.prepared.encoder.ExplicitVariants(info, out.caps, out.offline) {
+		for _, q := range i.prepared.Encoder.ExplicitVariants(info, out.caps, out.offline) {
 			// Sign the recipe and the effective policy rather than storing
 			// offers in process memory. App and server restarts can reread it.
 			mac := hmac.New(sha256.New, i.nonceKey)
-			_, _ = mac.Write([]byte(hashJSON([]any{v.ID, v.UpdatedAt, dev.ID, k, out.VersionID, out.release, q.Rung, cfg, allowance, out.caps, out.offline})))
+			_, _ = mac.Write([]byte(hashJSON([]any{v.ID, policy["policyRevision"], dev.ID, k, out.VersionID, out.release, q.Rung, cfg, allowance, out.caps, out.offline})))
 			option := downloadOption{
 				ID: hex.EncodeToString(mac.Sum(nil)), Mode: "convert", Width: q.Rung.Width,
 				Height: q.Rung.Height, VideoBitrate: q.Rung.VideoBitrate, VideoCodec: q.Rung.Codec,

@@ -1,6 +1,7 @@
 package blobcache
 
 import (
+	"context"
 	"errors"
 	"os"
 )
@@ -48,4 +49,36 @@ func (c *Cache) Writable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return !c.closed && !c.options.Disabled
+}
+
+// RemoveAlias retires a published key without removing bytes still referenced
+// by another key. A final alias is kept while readers hold the file so the
+// caller can retry after the lease closes.
+func (n *Namespace) RemoveAlias(ctx context.Context, key string) (bool, error) {
+	unlock, err := n.cache.guard(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	n.mu.Lock()
+	entry := n.blobs[n.keys[key]]
+	switch {
+	case entry == nil:
+		n.mu.Unlock()
+		return true, nil
+	case len(entry.aliases) > 1:
+		delete(entry.aliases, key)
+		delete(n.keys, key)
+		n.dirty = true
+	default:
+		_, err = n.removeFileLocked(entry.Hash)
+	}
+	n.mu.Unlock()
+	if errors.Is(err, ErrFileInUse) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, n.saveIndex()
 }

@@ -72,17 +72,15 @@ type downloadTickets struct {
 }
 
 type downloadTicket struct {
-	access       ticketAccess
-	source       *frontend.OfflineDownloadSource
-	filename     string
-	sidecars     map[string]string
-	prepared     string
-	delivery     context.Context
-	stopDelivery context.CancelFunc
-	expiresAt    time.Time
-	timer        *time.Timer
-	readers      int
-	expired      bool
+	access   ticketAccess
+	source   *frontend.OfflineDownloadSource
+	filename string
+	sidecars map[string]string
+
+	expiresAt time.Time
+	timer     *time.Timer
+	readers   int
+	expired   bool
 }
 
 func (i *instance) downloadPolicy(v *frontend.Viewer) (frontend.OfflineDownloadQuota, bool) {
@@ -587,26 +585,16 @@ func (i *instance) downloadAccessible(ctx context.Context, access ticketAccess) 
 }
 
 func (i *instance) downloadFile(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.PathValue("ticket"), preparedTicketPrefix) {
+		i.servePrepared(w, r)
+		return
+	}
 	ticket := i.acquireDownload(w, r)
 	if ticket == nil {
 		return
 	}
 	defer i.downloads.release(ticket)
 	source := ticket.source
-	if ticket.prepared != "" {
-		ctx, cancel := context.WithCancel(r.Context())
-		stop := context.AfterFunc(ticket.delivery, cancel)
-		defer stop()
-		defer cancel()
-		r = r.WithContext(ctx)
-		opened, err := i.openPrepared(ctx, ticket)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		source = opened
-		defer source.Close()
-	}
 	mediasafety.SetHeaders(w)
 	w.Header().Set("ETag", source.ETag)
 	w.Header().Set("Content-Type", source.MIME)
@@ -671,9 +659,6 @@ func (d *downloadTickets) expire(token string) {
 	closeNow := false
 	if entry != nil {
 		entry.timer.Stop()
-		if entry.stopDelivery != nil {
-			entry.stopDelivery()
-		}
 		entry.expired = true
 		closeNow = entry.readers == 0
 	}
@@ -707,18 +692,4 @@ func (d *downloadTickets) closeSource(viewerID int64, source *frontend.OfflineDo
 		delete(d.byViewer, viewerID)
 	}
 	d.mu.Unlock()
-}
-
-func (d *downloadTickets) expirePrepared(job string) {
-	d.mu.Lock()
-	var tokens []string
-	for token, ticket := range d.entries {
-		if ticket.prepared == job {
-			tokens = append(tokens, token)
-		}
-	}
-	d.mu.Unlock()
-	for _, token := range tokens {
-		d.expire(token)
-	}
 }

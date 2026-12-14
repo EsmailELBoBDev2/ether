@@ -528,5 +528,26 @@ var downloadMessages = map[string][20]string{
 
 // PreparedDownloadMessage is the owner activity detail in the server language.
 func PreparedDownloadMessage(code string) string {
-	return downloadProblemMessage(code, "en")
+	return preparedDownloadMessage(code, "en")
+}
+
+func preparedDownloadMessage(code, languages string) string {
+	_, locale := language.MatchStrings(downloadLocaleMatcher, languages)
+	if locale == 0 {
+		switch code {
+		case "invalid_request":
+			return "Check the information and try again."
+		case "download_not_allowed":
+			return "Downloads are turned off for your profile."
+		case "not_found":
+			return "This is no longer available."
+		case "capabilities_unknown":
+			return "Open Vela again to check what this device can play."
+		case "download_limit":
+			return "You’ve reached your download limit."
+		case "resource_capacity":
+			return "The server is busy. Try again shortly."
+		}
+	}
+	return downloadMessages[code][locale]
 }

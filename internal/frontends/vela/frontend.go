@@ -813,7 +813,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Pattern {
-	case "POST /vela/v0/titles/{id}/download/prepare", "DELETE /vela/v0/downloads/{job}", "POST /vela/v0/downloads/{job}/grant":
+	case "DELETE /vela/v0/downloads/{job}":
 		i.mux.ServeHTTP(w, r)
 		return
 	}
@@ -842,7 +842,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_json")
 		return
 	}
-	if r.Pattern == "POST /vela/v0/titles/{id}/download" ||
+	if r.Pattern == "POST /vela/v0/titles/{id}/download" || r.Pattern == "POST /vela/v0/titles/{id}/download/prepare" ||
+		r.Pattern == "POST /vela/v0/downloads/{job}/grant" ||
 		(r.Method == "POST" && (r.URL.Path == "/vela/v0/live/guide/window" || r.URL.Path == "/vela/v0/search")) {
 		// Bulk guide window is a pure read with optional idempotencyKey and
 		// ETag revalidation rather than a persisted mutation. So is a

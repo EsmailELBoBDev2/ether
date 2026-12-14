@@ -153,7 +153,7 @@ func (i *instance) runPrepared(parent context.Context, j preparedJob, options do
 
 func (i *instance) convertPrepared(ctx context.Context, j *preparedJob, options downloadOptions, access ticketAccess) error {
 	for {
-		v, err := i.preparedViewer(ctx, access, *j, options.caps)
+		v, err := i.preparedViewer(ctx, access, *j, options.caps, true)
 		if err != nil {
 			return err
 		}
@@ -201,7 +201,7 @@ func (i *instance) encodePrepared(ctx context.Context, j *preparedJob, options d
 	return lease.WithExactSource(ctx, viewer, j.Title, options.caps, j.ID, j.Release, kind,
 		func(source *core.PlaySession, url, revision string) error {
 			var match *core.QualityVariant
-			variants := p.encoder.ExplicitVariants(source.Info, options.caps, options.offline)
+			variants := p.Encoder.ExplicitVariants(source.Info, options.caps, options.offline)
 			for index := range variants {
 				recipe := &variants[index]
 				if recipe.Rung == j.Recipe.Rung && recipe.Decision.AudioCodec == j.Recipe.Decision.AudioCodec {
@@ -213,11 +213,12 @@ func (i *instance) encodePrepared(ctx context.Context, j *preparedJob, options d
 				return core.ErrSourceChanged
 			}
 			j.Fingerprint = revision
-			return i.stagePrepared(ctx, j, options, access, source.Info, url, *match)
+			return i.stagePrepared(ctx, j, options, access, source, url, *match)
 		})
 }
 
-func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options downloadOptions, access ticketAccess, info core.MediaInfo, input string, recipe core.QualityVariant) error {
+func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options downloadOptions, access ticketAccess, source *core.PlaySession, input string, recipe core.QualityVariant) error {
+	info := source.Info
 	ns := i.preparedPool()
 	part, err := ns.OpenPartial(ctx, j.ID)
 	if err != nil {
@@ -244,7 +245,7 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 		}
 		*j = next
 		var previous time.Time
-		out, err = i.prepared.encoder.ExplicitDownload(ctx, core.DownloadRemuxRequest{InputURL: input, Info: info,
+		out, err = i.prepared.Encoder.ExplicitDownload(ctx, core.DownloadRemuxRequest{InputURL: input, Info: info,
 			ViewerID: j.Viewer, Caps: options.caps}, recipe, path, maxBytes, func(fraction float64) {
 			now := i.serverNow()
 			if now.Sub(previous) >= time.Second {
@@ -270,7 +271,7 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 	if !options.offline.Supports(*out, -1) {
 		return core.ErrSourceChanged
 	}
-	v, err := i.preparedViewer(ctx, access, *j, options.caps)
+	v, err := i.preparedViewer(ctx, access, *j, options.caps, true)
 	if err != nil {
 		return err
 	}
@@ -281,9 +282,16 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 	published := false
 	defer func() {
 		if !published {
-			_, _ = ns.Delete(artifact.Ref)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_, _ = ns.RemoveAlias(cleanup, j.ID)
 		}
 	}()
+	f, err := ns.Open(artifact.Ref)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	digest, err := artifact.Ref.Hash()
 	if err != nil {
 		return err
@@ -296,6 +304,13 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 	next.State, next.Artifact, next.Size, next.Media = "ready", artifact.Ref, artifact.Size, out
 	next.Expires = i.serverNow().Add(expiry).UnixMilli()
 	next.ETag = `"sha256-` + digest + `"`
+	// Sidecar lookup uses the acquired release's identity and the new MP4's
+	// embedded tracks, so the grant never reports a discarded source track.
+	subtitleSource := &frontend.OfflineDownloadSource{Release: j.Release, Size: info.Size, Media: *out}
+	if source.Resolution != nil {
+		subtitleSource.ReleaseName = source.Resolution.Release.Name
+	}
+	next.SidecarTracks, next.Sidecars = i.downloadSidecars(ctx, v, &options.title, subtitleSource, "")
 	next.Markers = i.skipMarkers(ctx, j.Title, *out, options.declared.Features.RecapPreviewMarkers)
 	published, err = i.finishPrepared(ctx, next, j.State, v)
 	if err == nil && !published {
@@ -361,18 +376,10 @@ func (i *instance) deletePreparedFile(ctx context.Context, j preparedJob) {
 	if !i.prepared.SharedPool && j.Node != i.prepared.node || !i.prepared.PoolReady() {
 		return
 	}
-	ns := i.preparedPool()
-	ref := j.Artifact
-	if ref == "" {
-		ref, _ = ns.LookupKey(j.ID)
-	}
-	if ref != "" {
-		deleted, err := ns.Delete(ref)
-		if (deleted || errors.Is(err, blobcache.ErrNotFound)) && j.Artifact != "" {
-			prior := j.State
-			j.Artifact = ""
-			_, _ = i.writePrepared(ctx, i.db, j, prior)
-		}
+	removed, err := i.preparedPool().RemoveAlias(ctx, j.ID)
+	if removed && err == nil && j.Artifact != "" {
+		j.Artifact = ""
+		_, _ = i.writePrepared(ctx, i.db, j, j.State)
 	}
 }
 

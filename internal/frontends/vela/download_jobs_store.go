@@ -54,8 +54,10 @@ type preparedPayload struct {
 	Artifact                            blobcache.Ref `json:",omitempty"`
 	Size                                int64         `json:",omitempty"`
 	ETag, Problem                       string
-	Media                               *core.MediaInfo `json:",omitempty"`
-	Markers                             []object        `json:",omitempty"`
+	Sidecars                            map[string]string `json:",omitempty"`
+	SidecarTracks                       []object          `json:",omitempty"`
+	Media                               *core.MediaInfo   `json:",omitempty"`
+	Markers                             []object          `json:",omitempty"`
 }
 
 const preparedColumns = "id, viewer_id, device, request_key, digest, title, node, boot, state, created, changed, expires, payload"
@@ -109,9 +111,10 @@ func (i *instance) writePrepared(ctx context.Context, db interface {
 		return false, err
 	}
 	res, err := db.ExecContext(ctx, `UPDATE vela_download_jobs
-		SET state=?, changed=?, expires=?, payload=?
-		WHERE id=? AND state=? AND node=? AND boot=?`,
-		j.State, i.serverNow().UnixMilli(), j.Expires, string(payload), j.ID, prior, j.Node, j.Boot)
+		SET state=?, changed=CASE WHEN state=? THEN changed ELSE ? END, expires=?, payload=?
+		WHERE id=? AND state=? AND node=? AND boot=?
+		AND (state NOT IN ('queued','preparing','encoding','finalizing') OR lease_until>?)`,
+		j.State, j.State, i.serverNow().UnixMilli(), j.Expires, string(payload), j.ID, prior, j.Node, j.Boot, i.serverNow().UnixMilli())
 	if err != nil {
 		return false, err
 	}

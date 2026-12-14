@@ -175,7 +175,7 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 			" WHERE type='show' AND key=?", season.ShowKey); err != nil {
 			return err
 		}
-		if err := refreshLocalSeasonEpisodeCounts(ctx, tx, season.ShowKey); err != nil {
+		if err := c.refreshLocalSeasonEpisodeCounts(ctx, tx, season.ShowKey); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+sqliteBulkSeasonGuard+" WHERE id=1"); err != nil {
@@ -306,11 +306,12 @@ func localSeasonStoredKeys(ctx context.Context, tx *sql.Tx, membership string, a
 	return stored, true, rows.Err()
 }
 
-func refreshLocalSeasonEpisodeCounts(ctx context.Context, tx *sql.Tx, show core.RatingKey) error {
+func (c *Catalog) refreshLocalSeasonEpisodeCounts(ctx context.Context, tx *sql.Tx, show core.RatingKey) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_show_episode_ratings WHERE show_key=?", show); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, insertEpisodeRatingsHistogram("catalog_titles e INDEXED BY catalog_titles_show", " AND e.show_key=?"), show); err != nil {
+	from := "catalog_titles e" + c.indexedBy("catalog_titles_show")
+	if _, err := tx.ExecContext(ctx, insertEpisodeRatingsHistogram(from, " AND e.show_key=?"), show); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO catalog_show_episodes(show_key,known)

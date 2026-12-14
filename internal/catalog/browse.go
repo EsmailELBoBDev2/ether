@@ -298,7 +298,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if keysetHint == "" {
 			keysetHint = c.ratingKeyPageHint()
 		}
-		query = ratingKeyPageSQL("t", "catalog_titles t"+keysetHint, pageWhere, q.Desc)
+		query = c.ratingKeyPageSQL("t", "catalog_titles t"+keysetHint, pageWhere, q.Desc)
 	} else if !computedAdded && (ownedLibrarySource(q.Filter) || (q.Filter.LocalOnly && q.NoTotal && q.Filter.Type != "")) {
 		hint := keysetHint
 		if store.DialectOf(c.db) != store.Postgres && !consolePositiveEvidence(q.Filter) && !consoleHasSparseCandidates(q.Filter) {

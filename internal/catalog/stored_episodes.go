@@ -1033,7 +1033,7 @@ func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, 
 		args = append(args, after)
 		offset = 0
 	}
-	return c.queryPagedTitles(ctx, ratingKeyPageSQL(alias, from, where, desc), append(args, limit, offset)...)
+	return c.queryPagedTitles(ctx, c.ratingKeyPageSQL(alias, from, where, desc), append(args, limit, offset)...)
 }
 
 // storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)

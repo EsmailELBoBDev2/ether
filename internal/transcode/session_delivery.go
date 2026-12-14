@@ -47,7 +47,10 @@ func (s *Session) mediaPublicationWaitLocked() time.Duration {
 		return s.m.opts.segmentTimeout
 	}
 	target := s.segDur
-	if s.plan != nil {
+	switch {
+	case s.plan != nil && s.total > 0:
+		target = s.vodTargetDurationLocked()
+	case s.plan != nil:
 		target = s.plan.TargetDuration()
 	}
 	return max(10*time.Second, 3*target)
@@ -343,14 +346,20 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		// Only the oldest outstanding fetch may move the encoder. A request
 		// for a segment the encoder has already raced to is a buffer fill,
 		// not a seek, and must not abandon the segment the client is on.
-		if r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment) {
-			if !s.mayMoveEncoderLocked(t, n, tracked) {
+		restart := r.Method == http.MethodGet && !s.measuredArchive && !stale && !handoffFetch && !waitTail && s.needsRestartLocked(seekSegment)
+		if restart && !s.mayMoveEncoderLocked(t, n, tracked) {
+			if s.isDASH() || len(s.rungs) < 2 {
 				s.throttleLocked()
 				s.mu.Unlock()
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, "segment is ahead of the playhead", http.StatusServiceUnavailable)
 				return
 			}
+			// Let the earlier fetch finish before this request selects its rung.
+			s.wantTrack = previousTrack
+			restart = false
+		}
+		if restart {
 			// The cap covers the empty position and what follows it, never
 			// a segment before it: a seek back there still has media.
 			if s.emptyRuns >= emptyRestartCap && seekSegment >= s.emptyAt && (s.lastReal < 0 || seekSegment > s.lastReal) && !s.segmentPublishedLocked(t, seekSegment) {
@@ -660,6 +669,7 @@ func (s *Session) beginFetchLocked(t, n int) {
 // endFetchLocked drops a finished or abandoned GET and lets a waiting seek
 // take the playhead.
 func (s *Session) endFetchLocked(t, n int) {
+	ladderWaiterReady := !s.isDASH() && len(s.rungs) > 1 && s.inflight[n] == 1 && n == s.oldestFetchLocked()
 	if tracks := s.inflightTracks[n]; tracks != nil {
 		if tracks[t] > 1 {
 			tracks[t]--
@@ -682,7 +692,7 @@ func (s *Session) endFetchLocked(t, n int) {
 			s.fetchHead, s.hasFetchHead = oldest, true
 		}
 	}
-	if s.encoderPlayheadLocked() != prev && s.changed != nil {
+	if s.changed != nil && (s.encoderPlayheadLocked() != prev || ladderWaiterReady) {
 		s.broadcastLocked()
 	}
 }
@@ -1266,7 +1276,7 @@ func (s *Session) serveFilesLocked(w http.ResponseWriter, r *http.Request, files
 	allVersioned := true
 	for _, f := range opened[:len(files)] {
 		st, err := f.Stat()
-		if err == nil {
+		if err == nil && st.Size() > 0 {
 			rev := revisionOfOutput(f, st)
 			allVersioned = allVersioned && rev != (outputRevision{})
 			_, _ = revisions.Write(rev[:])
@@ -1279,7 +1289,7 @@ func (s *Session) serveFilesLocked(w http.ResponseWriter, r *http.Request, files
 				mod = st.ModTime()
 			}
 		}
-		if err != nil {
+		if err != nil || st.Size() == 0 {
 			http.Error(w, "segment unavailable", http.StatusServiceUnavailable)
 			return true
 		}

@@ -62,7 +62,7 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		body = s.archivePlaylistLocked()
 	} else if growing && s.archiveInput && s.plan != nil {
 		listed := s.listedLocked(0)
-		body = planPlaylist(s.plan, s.container, s.segName, s.playlistBoundaryLocked(0), true, listed == s.total, listed, false)
+		body = planPlaylist(s.plan, s.plan.TargetDuration(), s.container, s.segName, s.playlistBoundaryLocked(0), true, listed == s.total, listed, false)
 	} else {
 		body = s.renderPlaylistLocked(0)
 	}
@@ -129,14 +129,25 @@ func (s *Session) renderPlaylistLocked(t int) []byte {
 	if s.total > 0 {
 		if t == 0 {
 			if s.playlist == nil {
-				s.playlist = planPlaylist(s.plan, s.container, s.segName, boundary, false, true, 0, independent)
+				s.playlist = planPlaylist(s.plan, s.vodTargetDurationLocked(), s.container, s.segName, boundary, false, true, 0, independent)
 			}
 			return s.playlist
 		}
-		return planPlaylist(s.plan, s.container, s.segName, boundary, false, true, 0, independent)
+		return planPlaylist(s.plan, s.vodTargetDurationLocked(), s.container, s.segName, boundary, false, true, 0, independent)
 	}
 	// Unknown duration: list the contiguous completed prefix.
-	return planPlaylist(s.plan, s.container, s.segName, boundary, true, s.endSeg >= 0, s.listedLocked(t), independent)
+	return planPlaylist(s.plan, s.plan.TargetDuration(), s.container, s.segName, boundary, true, s.endSeg >= 0, s.listedLocked(t), independent)
+}
+
+func (s *Session) vodTargetDurationLocked() time.Duration {
+	target := s.plan.TargetDuration()
+	if s.adaptiveHLS && len(s.rungs) > 1 && s.container == ContainerFMP4 {
+		// AVPlayer can cancel a request with no data after one target duration.
+		// Allow time for a cold encoder even for init and byte-range requests,
+		// where HTTP must wait for the published file before sending a body.
+		target = max(target, 10*time.Second)
+	}
+	return target
 }
 
 func (s *Session) playlistBoundaryLocked(t int) playlistBoundary {

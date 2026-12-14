@@ -2086,6 +2086,10 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		if speculative {
 			// A primary query that already missed for speculative work.
 			if cached, ok := c.cacheGet(ctx, key+primaryMissKey); ok {
+				if cacheOnly {
+					// The earlier probe covered only the primary query.
+					core.NoteSearchIncomplete(ctx)
+				}
 				if debuggate.Enabled(ctx, c.logger()) {
 					c.logger().Debug("newznab search cache hit", append([]any{"purpose", usagePurpose(ctx), "primary_miss", true, "results", len(cached)}, safeRequestLogAttrs(req)...)...)
 				}

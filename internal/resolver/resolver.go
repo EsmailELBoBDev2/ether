@@ -1141,6 +1141,10 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	} else if core.SpeculativeIndexerWork(ctx) {
 		// A detail lookup has a different allowance from a Play.
 		key += "/detail"
+	} else if core.IsPlaybackProbe(ctx) {
+		// A play-time metadata probe can race the delivery request.
+		// Keep its in-flight resolve independent of the delivery.
+		key += "/play-probe"
 	}
 	playback := playbackSearch(ctx)
 	if !core.CachedIndexerSearch(ctx) && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {

@@ -199,6 +199,7 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		ForcedOverrideApplied bool                `json:"foa,omitempty"`
 		MobileAuto            bool                `json:"ma,omitempty"`
 		VideoOff              bool                `json:"vo,omitempty"`
+		PlaybackProbe         bool                `json:"probe,omitempty"`
 		ClientDeliveryBudget  int                 `json:"cdb,omitempty"`
 		PreferVideoCodec      string              `json:"pvc,omitempty"`
 		RecoveryMaxHeight     int                 `json:"rmh,omitempty"`
@@ -225,6 +226,7 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		ForcedOverrideApplied: req.Client.ForcedOverrideApplied,
 		MobileAuto:            mobileAuto(req.Client),
 		VideoOff:              videoOff,
+		PlaybackProbe:         core.IsPlaybackProbe(ctx),
 		ClientDeliveryBudget:  req.ClientDeliveryBudgetKbps,
 		PreferVideoCodec:      req.PreferVideoCodec,
 		RecoveryMaxHeight:     req.RecoveryMaxHeight,

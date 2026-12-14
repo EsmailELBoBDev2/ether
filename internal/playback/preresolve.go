@@ -1194,6 +1194,10 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			info.Size = size
 			return info
 		}
+		resolveCtx := ctx
+		if playProbe {
+			resolveCtx = core.WithPlaybackProbe(ctx)
+		}
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if ctx.Err() != nil || e.openingAborted() {
 				return
@@ -1201,7 +1205,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if res == nil {
 				fromResume = false
 				if len(tried) == 0 {
-					res, err = m.deps.Resolver.Resolve(ctx, core.ResolveRequest{Title: title, Client: caps, User: &u})
+					res, err = m.deps.Resolver.Resolve(resolveCtx, core.ResolveRequest{Title: title, Client: caps, User: &u})
 					if (err != nil || res == nil) && reason == core.PrewarmDetail && caps.BroadcastBitrateKbps == 0 {
 						// A detail page for a title the viewer played keeps that
 						// file's stored tracks while no search can answer. The
@@ -1211,7 +1215,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 						}
 					}
 				} else if playProbe {
-					res, err = m.nextResolutionTracking(ctx, session, &tried, audioRejected, alternates, searchAllAlternates)
+					res, err = m.nextResolutionTracking(resolveCtx, session, &tried, audioRejected, alternates, searchAllAlternates)
 				} else {
 					res, err = m.nextWarmResolution(ctx, session, &tried, audioRejected, alternates)
 				}

@@ -526,6 +526,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	opts.QualityPinned = body.ExplicitMaxBitrate
 	intent := frontend.PlayIntent{Estimate: !playback, Options: opts, Position: delivery.position, AllowTranscoding: &delivery.transcoding, AudioSet: audioSet, SubtitleSet: subtitleSet}
 	product := strings.TrimSpace(dev.Client)
 	intent.PlaybackInfoPlay = playback && explicitPlayback && channel == "" && i.protocol == "jellyfin" &&

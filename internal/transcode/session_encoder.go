@@ -772,9 +772,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.hardwareReservation = s.continuation
 			// DASH and Matroska clients retain a static representation/header
 			// after publication. Route recovery can keep that format.
-			smaller := !s.isDASH() && s.container != ContainerMatroska
+			pinned := s.qualityPinned || !s.adaptiveHLS && s.wantTrack != 0
+			smaller := !pinned && !s.isDASH() && s.container != ContainerMatroska
 			var err error
-			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, smaller, prepare)
+			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, smaller, pinned, prepare)
 			if err != nil {
 				if errors.Is(err, errNoContinuation) {
 					s.releaseContinuationLocked()

@@ -350,6 +350,7 @@ func (s *Server) parseExtraPlayRequest(r *http.Request, key frontend.RatingKey) 
 	caps := s.clientCaps(pr)
 	applyDecisionQuery(&caps, q)
 	p := playRequest{key: key, caps: caps, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", listAllTracks: androidFamilyClient(pr)}
+	p.autoAdjustQuality, _ = strconv.ParseBool(q.Get("autoAdjustQuality"))
 	if p.protocol == "" {
 		p.protocol = "hls"
 	}
@@ -357,6 +358,7 @@ func (s *Server) parseExtraPlayRequest(r *http.Request, key frontend.RatingKey) 
 		DirectPlay: q.Get("directPlay") != "0", DirectStream: q.Get("directStream") != "0",
 		MaxBitrateKbps: caps.MaxBitrateKbps, MaxHeight: parseResolutionHeight(q.Get("videoResolution")),
 		AudioStream: -1, SubtitleStream: -1,
+		QualityPinned: plexQualityPinned(q, p.autoAdjustQuality),
 	}
 	if vb, err := strconv.Atoi(q.Get("videoBitrate")); err == nil && vb > 0 && (p.opts.MaxBitrateKbps == 0 || vb < p.opts.MaxBitrateKbps) {
 		p.opts.MaxBitrateKbps = vb
@@ -729,7 +731,8 @@ func (s *Server) extraStart(w http.ResponseWriter, r *http.Request, pr *Request,
 		},
 		InputHeaders: sess.resolved.Headers, NoVideoTranscode: sess.caps.NoVideoTranscode,
 		Info: sess.info, Decision: dec, StartOffset: p.offset, Protocol: proto,
-		PMSDASH: dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
+		QualityPinned: p.opts.QualityPinned,
+		PMSDASH:       dash && !strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web"),
 	})
 	if err != nil {
 		s.log.Warn("start extra session", "session", p.sessionID, "key", e.Key, "err", err)

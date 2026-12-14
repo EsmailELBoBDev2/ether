@@ -33,7 +33,7 @@ func (m *Manager) managesContinuation(hw *hardwareState, spec runSpec) bool {
 // requested quality is the ceiling. Ordinary CPU-only configurations keep
 // their existing encode path. The VA-API speed cache measures tone mapping
 // paired with hardware encode, so it cannot qualify a software video encoder.
-func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, spec runSpec, busy map[continuationAttempt]bool, session string, smaller bool, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec, error) {
+func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, spec runSpec, busy map[continuationAttempt]bool, session string, smaller, pinned bool, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec, error) {
 	guard := m.runner.(hardwareRunner)
 	_, height := decisionOutputSize(spec.Info.Video(), spec.Decision)
 	if spec.Target != nil {
@@ -62,8 +62,11 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		for {
 			hw, picked := m.pickRunHardware(root, spec, skip, session, prepare, &contended)
 			if !picked.usesHW() {
-				if i == 0 && !contended {
+				if i == 0 && (!contended || pinned) {
 					picked.hardwareReservation = nil
+					if contended {
+						picked.hardwareSkipReason = "Keeping the selected quality because the graphics processor is busy."
+					}
 					return hw, picked, ctx.Err()
 				}
 				break

@@ -169,6 +169,7 @@ type sessionInput struct {
 	softwareDecode      bool // decoder failed; retain hardware encoder
 	forceCPU            bool
 	gpuFailover         hardwareFailover
+	qualityPinned       bool
 	managedContinuation bool
 	continuation        *hardwareReservation
 	capacityDecisions   map[int]core.Decision

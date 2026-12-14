@@ -871,6 +871,10 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			p.caps.MaxHeightSource = prior.caps.MaxHeightSource
 		}
 	}
+	p.opts.QualityPinned = plexQualityPinned(q, p.autoAdjustQuality)
+	if hasEntry && !q.Has("autoAdjustQuality") && !q.Has("videoResolution") && !q.Has("maxVideoBitrate") && !q.Has("videoBitrate") {
+		p.opts.QualityPinned = entry.requested.opts.QualityPinned
+	}
 	p.subtitles = strings.ToLower(q.Get("subtitles"))
 	if p.subtitles == "burn" {
 		p.opts.BurnSubtitles = true
@@ -2739,6 +2743,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		ResumeHint:          resumeHint,
 		StartupSegments:     rokuVODStartupSegments(startPR),
 		IndexedCopyOpening:  indexedCopyOpening,
+		QualityPinned:       p.opts.QualityPinned,
 		SegmentDuration:     segmentDuration,
 		Continuous:          segmentDuration > 0 || rokuCopyNeedsContinuousHLS(startPR, dec),
 	})
@@ -2757,6 +2762,18 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	unlockEncoder()
 	unlockOwner()
 	writeMasterPlaylist(w, r, body)
+}
+
+func plexQualityPinned(q url.Values, auto bool) bool {
+	if auto {
+		return false
+	}
+	if _, err := strconv.ParseBool(q.Get("autoAdjustQuality")); err == nil {
+		return true
+	}
+	maxBitrate, _ := strconv.Atoi(q.Get("maxVideoBitrate"))
+	videoBitrate, _ := strconv.Atoi(q.Get("videoBitrate"))
+	return parseResolutionHeight(q.Get("videoResolution")) > 0 || maxBitrate > 0 || videoBitrate > 0
 }
 
 func isRokuClient(platform, product string) bool {

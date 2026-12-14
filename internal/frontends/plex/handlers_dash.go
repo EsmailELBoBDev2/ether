@@ -198,6 +198,7 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		FirstSegmentAt:      firstSegmentAt,
 		Protocol:            frontend.ProtocolDASH,
 		PMSDASH:             !plexWeb,
+		QualityPinned:       p.opts.QualityPinned,
 		DASHOriginalQuality: plexWeb && entry.opts.MaxBitrateKbps == 0 && entry.caps.MaxBitrateKbps == 0 &&
 			entry.opts.MaxHeight == 0 && entry.opts.MaxWidth == 0 && !p.autoAdjustQuality,
 	})

@@ -1422,7 +1422,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	managedContinuation := !req.LiveInput && d.EncodesVideo(req.Info) && m.managesContinuation(hw, continuationSpec)
 	var continuation *hardwareReservation
 	if managedContinuation {
-		selected, picked, err := m.reserveContinuation(ctx, hw, continuationSpec, nil, id, true, func(spec *runSpec, _ *hardwareState) {
+		selected, picked, err := m.reserveContinuation(ctx, hw, continuationSpec, nil, id, !req.QualityPinned, req.QualityPinned, func(spec *runSpec, _ *hardwareState) {
 			m.guardDecode(spec, req.ReleaseID)
 		})
 		if err != nil {
@@ -1913,6 +1913,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		s.softSubtitleInputIndex = *softSubtitleStream
 	}
 	s.mu.Lock()
+	s.qualityPinned = req.QualityPinned
 	s.managedContinuation = managedContinuation
 	s.continuation = continuation
 	if !life.attach(s) {

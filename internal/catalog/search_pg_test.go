@@ -83,7 +83,7 @@ func TestPostgresUnicodeTitlePeopleAndFranchiseSearch(t *testing.T) {
 			t.Fatalf("title match %q = %d, %v, want %d", query, got, err, want)
 		}
 	}
-	people, _, err := c.libraryFacetPeopleSearch(ctx, "cast", namematch.Parse("рлов"), false, 0, 10, "t.type='movie'", nil)
+	people, _, err := c.libraryFacetPeopleSearch(ctx, "cast", "рлов", namematch.Parse("рлов"), false, 0, 10, "t.type='movie'", nil)
 	if err != nil || len(people) != 1 || people[0].Name != "АННА ОРЛОВА" {
 		t.Fatalf("people infix = %+v, %v", people, err)
 	}
@@ -107,7 +107,7 @@ func TestPostgresShortPeoplePrefixAndPaging(t *testing.T) {
 		`INSERT INTO catalog_credits(key,person_tmdb,name,kind) VALUES
 		 (1,10,'A Vekler','cast'), (1,11,'B Vek Kravitz','cast'), (2,11,'B Vek Kravitz','cast'),
 		 (1,12,'C Cavek','cast'), (3,13,'0 Vek Hidden','cast'), (1,14,'0 Vek Director','director'),
-		 (1,15,'D Evék','cast'), (1,16,'E Calv Ekland','cast')`,
+		 (1,15,'D Evék','cast'), (1,16,'E Calv Ekland','cast'), (1,17,'F Mazöe','cast')`,
 	} {
 		if _, err := c.db.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
@@ -126,9 +126,12 @@ func TestPostgresShortPeoplePrefixAndPaging(t *testing.T) {
 		{"vek", false, 2, 12, 1, true},
 		{"vek", false, 3, 15, 1, false},
 		{"vek", true, 0, 11, 2, true},
+		{"vek", true, 1, 10, 1, true},
 		{"vek ravitz", false, 0, 11, 2, false},
+		{"Zoë", false, 0, 17, 1, false},
+		{"Zoë", true, 0, 17, 1, false},
 	} {
-		people, more, err := c.libraryFacetPeopleSearch(ctx, "cast", namematch.Parse(tt.query), tt.byCount,
+		people, more, err := c.libraryFacetPeopleSearch(ctx, "cast", tt.query, namematch.Parse(tt.query), tt.byCount,
 			tt.offset, 1, "t.type=?", []any{"movie"})
 		if err != nil || len(people) != 1 || people[0].PersonTMDB != tt.person || people[0].ItemCount != tt.itemCount || more != tt.more {
 			t.Fatalf("%q count order %v offset %d = %+v, more=%v, err=%v", tt.query, tt.byCount, tt.offset, people, more, err)

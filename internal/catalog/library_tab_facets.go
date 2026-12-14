@@ -608,7 +608,7 @@ func (c *Catalog) LibraryFacetPeople(ctx context.Context, q core.CatalogFacetPeo
 	more := false
 
 	if len(terms.Split) > 0 {
-		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, terms, orderByCount, offset, limit, where, args)
+		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, rawQuery, terms, orderByCount, offset, limit, where, args)
 		if err != nil {
 			return core.CatalogFacetPeoplePage{}, err
 		}
@@ -655,6 +655,7 @@ func (c *Catalog) libraryHasAtMostTitles(ctx context.Context, where string, args
 func (c *Catalog) libraryFacetPeopleSearch(
 	ctx context.Context,
 	kind string,
+	rawQuery string,
 	terms namematch.Terms,
 	orderByCount bool,
 	offset, limit int,
@@ -670,9 +671,10 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		var conds []string
 		folded := c.pgSearchReady.Load()
 		hasInfix := !folded
-		shortASCIITokens = true
+		asciiQuery := store.IsASCII(rawQuery)
+		shortASCIITokens = asciiQuery
 		for _, tok := range terms.Split {
-			short := postgresShortPersonToken(tok)
+			short := asciiQuery && postgresShortPersonToken(tok)
 			runes := utf8.RuneCountInString(tok)
 			shortASCIITokens = shortASCIITokens && short
 			hasInfix = hasInfix || runes >= 3
@@ -681,10 +683,11 @@ func (c *Catalog) libraryFacetPeopleSearch(
 				// A token contained in a folded name also occurs in its stored
 				// split terms. Recheck candidates to exclude matches across joined
 				// words, using the cheaper fold when the whole name is ASCII.
-				conds = append(conds, `(CASE WHEN strpos(p.search_terms,?)=0 THEN FALSE
+				conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND
+					CASE WHEN strpos(p.search_terms,?)=0 THEN FALSE
 					WHEN octet_length(p.name)=length(p.name) THEN strpos(lower(p.name COLLATE "C"),?)>0
 					ELSE strpos(namematch_fold(p.name),?)>0 END)`)
-				nameArgs = append(nameArgs, tok, tok, tok)
+				nameArgs = append(nameArgs, store.PostgresSearchPattern(tok), tok, tok, tok)
 			case folded && runes >= 3:
 				conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND strpos(namematch_fold(p.name),?)>0)`)
 				nameArgs = append(nameArgs, store.PostgresSearchPattern(tok), tok)
@@ -745,7 +748,28 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		return nil, false, err
 	}
 	defer cleanup()
-	if shortASCIITokens && !orderByCount {
+	if shortASCIITokens && orderByCount {
+		// Fix the matching people before visiting their credits. The correlated
+		// aggregate walks the credit index for each person, and the final page
+		// uses exact visible title counts across the entire matching set.
+		sqlStr := `WITH matching_people AS MATERIALIZED (
+			SELECT p.person_tmdb, p.name FROM catalog_person_names p
+			WHERE ` + nameCond + ` AND p.name <> ''
+		)
+		SELECT p.person_tmdb, p.name, counts.cnt
+		FROM matching_people p CROSS JOIN LATERAL (
+			SELECT COUNT(DISTINCT cr.key) AS cnt FROM catalog_credits cr
+			JOIN catalog_titles t ON t.key = cr.key
+			WHERE cr.person_tmdb = p.person_tmdb AND cr.kind = ? AND (` + where + `)
+			HAVING COUNT(DISTINCT cr.key) > 0
+		) counts
+		ORDER BY ` + orderClause + ` LIMIT ? OFFSET ?`
+		qArgs := append(append([]any{}, nameArgs...), kind)
+		qArgs = append(qArgs, whereArgs...)
+		qArgs = append(qArgs, limit+1, offset)
+		return scanFacetPeoplePage(ctx, reader, sqlStr, qArgs, limit)
+	}
+	if shortASCIITokens {
 		// Apply visibility before paging. Count distinct credits only for the
 		// selected people, even when the prefix matches much of the catalogue.
 		const credits = ` FROM catalog_credits cr JOIN catalog_titles t ON t.key = cr.key

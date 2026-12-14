@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -46,8 +47,11 @@ type VariantIDs struct {
 	byID   map[int64]variantEntry
 	byPair map[VariantRef]int64
 	// pending holds ids whose last_seen write is queued for the flusher.
-	pending map[int64]VariantRef
-	now     func() time.Time
+	pending        map[int64]VariantRef
+	pendingFresh   map[VariantRef]int64
+	deferAdmission bool
+	flushMu        sync.Mutex
+	now            func() time.Time
 }
 
 func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
@@ -57,10 +61,27 @@ func NewVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
 	return &VariantIDs{db: db, byID: map[int64]variantEntry{}, byPair: map[VariantRef]int64{}, pending: map[int64]VariantRef{}, now: now}
 }
 
+// Standalone SQLite has a single server owner. It can reserve a stable
+// mapping locally after checking durable and pending collisions.
+func newPlaybackVariantIDs(db *sql.DB, now func() time.Time) *VariantIDs {
+	r := NewVariantIDs(db, now)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r.deferAdmission, _ = store.SQLiteWAL(ctx, db)
+	if r.deferAdmission {
+		r.pendingFresh = make(map[VariantRef]int64)
+	}
+	return r
+}
+
 // Persisted mappings are fetched by indexed key on demand. Browsing one
 // page must never load the registry for the entire library.
 func (r *VariantIDs) loadIDLocked(id int64) {
 	if _, ok := r.byID[id]; ok || r.db == nil {
+		return
+	}
+	if ref, ok := r.pending[id]; ok {
+		r.cacheLocked(id, variantEntry{ref: ref, seen: r.now().Unix()})
 		return
 	}
 	var rk, seen int64
@@ -140,6 +161,8 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 		if id, ok := r.byPair[ref]; ok {
 			out[ref] = id
 			r.touchLocked(id)
+		} else if id, ok := r.pendingFresh[ref]; ok {
+			out[ref] = id
 		} else {
 			missing[ref] = VariantHash(ref.Key, ref.ReleaseID)
 		}
@@ -174,6 +197,31 @@ func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[Variant
 		}
 		batch = pending
 		if len(batch) == 0 {
+			continue
+		}
+		if r.deferAdmission {
+			for _, ref := range batch {
+				if len(r.pending) >= maxVariantTouches {
+					return nil, core.ErrPreparing
+				}
+				id := missing[ref]
+				for {
+					var occupied int
+					err := r.db.QueryRowContext(ctx, `SELECT 1 FROM variants_ids WHERE media_id=?`, id).Scan(&occupied)
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return nil, err
+					}
+					if _, pending := r.pending[id]; !pending && errors.Is(err, sql.ErrNoRows) {
+						break
+					}
+					id = nextVariantID(id)
+				}
+				r.pending[id] = ref
+				r.pendingFresh[ref] = id
+				r.cacheLocked(id, variantEntry{ref: ref, seen: seen})
+				out[ref] = id
+				delete(missing, ref)
+			}
 			continue
 		}
 		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?),", len(batch)), ",")

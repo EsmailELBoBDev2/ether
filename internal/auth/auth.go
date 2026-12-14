@@ -1166,7 +1166,7 @@ func (s *Service) validateOnce(ctx context.Context, token, h string) (validation
 			at := s.o.Now().Unix()
 			profile := *acct
 			s.profileWrites.Enqueue(localID, func(ctx context.Context) error {
-				_, err := s.upsertValidatedAt(ctx, &profile, owner, at)
+				_, err := s.upsertValidatedAt(ctx, &profile, owner, at, currentID)
 				return err
 			})
 		} else {
@@ -1349,10 +1349,10 @@ func (s *Service) FlushSeen(ctx context.Context) error {
 }
 
 func (s *Service) upsertValidated(ctx context.Context, a *plextv.Account, owner int64) (int64, error) {
-	return s.upsertValidatedAt(ctx, a, owner, s.o.Now().Unix())
+	return s.upsertValidatedAt(ctx, a, owner, s.o.Now().Unix(), 0)
 }
 
-func (s *Service) upsertValidatedAt(ctx context.Context, a *plextv.Account, owner, now int64) (int64, error) {
+func (s *Service) upsertValidatedAt(ctx context.Context, a *plextv.Account, owner, now, existingID int64) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -1368,9 +1368,10 @@ func (s *Service) upsertValidatedAt(ctx context.Context, a *plextv.Account, owne
 INSERT INTO auth_users (plex_id, uuid, username, title, plex_title_derived, email, thumb, is_home, restricted, active, origin, created_at, updated_at)
 SELECT CAST(? AS BIGINT), ?, ?, ?, CAST(? AS INTEGER), ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), 1, ?, CAST(? AS BIGINT), CAST(? AS BIGINT)
 WHERE EXISTS (SELECT 1 FROM auth_users WHERE is_owner=1 AND plex_id=?)
+AND (CAST(? AS BIGINT)=0 OR EXISTS (SELECT 1 FROM auth_users WHERE id=? AND plex_id=? AND active=1 AND updated_at<=?))
 ON CONFLICT(plex_id) DO UPDATE SET `+mergePlexProfileSQL+`updated_at=excluded.updated_at
 RETURNING title`,
-		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner).Scan(&display)
+		a.ID, p.uuid, p.username, p.title, p.titleDerived, p.email, p.thumb, store.BoolInt(a.Home), store.BoolInt(a.Restricted), originValidated, now, now, owner, existingID, existingID, a.ID, now).Scan(&display)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, core.ErrUnauthorized
 	}

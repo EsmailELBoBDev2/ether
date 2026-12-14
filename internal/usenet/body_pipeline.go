@@ -21,7 +21,7 @@ type bodyKey struct {
 type bodyFlight struct {
 	key          bodyKey
 	ctx          context.Context
-	cancel       context.CancelCauseFunc
+	cancel       context.CancelFunc
 	done         chan struct{}
 	waiters      int
 	shared       bool
@@ -155,7 +155,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		if until := burstUntil(ctx); time.Now().Before(until) {
 			base = context.WithValue(base, burstKey{}, until)
 		}
-		fctx, cancel := context.WithCancelCause(bodyFlightTraceContext(base, ctx))
+		fctx, cancel := context.WithCancel(bodyFlightTraceContext(base, ctx))
 		f = &bodyFlight{key: key, ctx: fctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
 		f.yieldable = prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx)
 		if progress != nil {
@@ -261,7 +261,7 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 		// A BODY already sent for an article delivered by another fetch is
 		// read and discarded rather than cut, which would break the socket.
 		if f.waiters == 0 && !(f.started && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded)) {
-			f.cancel(context.Cause(ctx))
+			f.cancel()
 		}
 		p.bodyMu.Unlock()
 		return nil, maxEncodedBody(p.o.MaxArticleSize), ctx.Err()
@@ -344,7 +344,7 @@ func (p *pool) completeBody(f *bodyFlight, part *yenc.Part, err error) {
 		p.signalRaisedLocked()
 	}
 	f.part, f.err = part, err
-	f.cancel(nil)
+	f.cancel()
 	close(f.done)
 	p.bodyMu.Unlock()
 	p.bodyAdmission.Release(f.key.prio)
@@ -553,8 +553,8 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 	var replay []*bodyFlight
 	var timedOutTail bool
 	lastReplayed := false
-	beforeWire := c.wireBytes()
 	wire := newBodyWire(c)
+	beforeWire := wire.mark
 	var spans []*bodySpan
 	if telemetry.Enabled() {
 		spans = make([]*bodySpan, len(batch))
@@ -730,7 +730,7 @@ func (p *pool) hasBodyWork() bool {
 func (p *pool) cancelBodies() {
 	p.bodyMu.Lock()
 	for _, f := range p.bodyFlights {
-		f.cancel(nil)
+		f.cancel()
 	}
 	p.bodyMu.Unlock()
 }
@@ -781,7 +781,7 @@ func (p *pool) requeueBodies(replay []*bodyFlight, prio core.Priority) {
 	for _, f := range replay {
 		f.started = false
 		if f.waiters == 0 || f.ctx.Err() != nil {
-			f.cancel(nil)
+			f.cancel()
 			abandoned = append(abandoned, f)
 			continue
 		}

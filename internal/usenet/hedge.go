@@ -204,7 +204,7 @@ func (r *hedgeRace) wasted(n int64) {
 	}
 }
 
-var errHedgeWon = errors.New("usenet: hedge delivered the article")
+var errBodyRaceSettled = errors.New("usenet: another attempt delivered the article")
 
 type hedgeResult struct {
 	part *yenc.Part
@@ -254,10 +254,10 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 	overtaken := lf.overtaken
 	isOvertaken := false
 	var hedged chan hedgeResult
-	var hcancel context.CancelFunc
+	var hcancel context.CancelCauseFunc
 	defer func() {
 		if hcancel != nil {
-			hcancel()
+			hcancel(context.Cause(ctx))
 		}
 	}()
 	consider := func() {
@@ -282,6 +282,9 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 		select {
 		case r := <-primary:
 			if r.err == nil {
+				if hcancel != nil {
+					hcancel(errBodyRaceSettled)
+				}
 				ok = true
 				return r.part, nil
 			}
@@ -291,7 +294,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 			primary, primaryErr, timerC = nil, r.err, nil
 		case r := <-hedged:
 			if r.err == nil {
-				pcancelCause(errHedgeWon)
+				pcancelCause(errBodyRaceSettled)
 				ok = true
 				return r.part, nil
 			}
@@ -316,7 +319,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 
 // startHedge sends the one duplicate a stalled live fetch may have. It
 // returns nil when the bounds or spare capacity do not allow one now.
-func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace) (chan hedgeResult, context.CancelFunc) {
+func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, primary *pool, race *hedgeRace) (chan hedgeResult, context.CancelCauseFunc) {
 	h := f.live
 	if !h.admit(id, f.hedgeLimit()) {
 		return nil, nil
@@ -329,10 +332,9 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 	}
 	race.setTarget(target)
 	target.hedges.Add(1)
-	hctx, hcancelCause := context.WithCancelCause(ctx)
-	hcancel := func() { hcancelCause(context.Cause(ctx)) }
+	hctx, hcancel := context.WithCancelCause(ctx)
 	// A provider reload or shutdown abandons the hedge rather than waiting.
-	stop := context.AfterFunc(target.ctx, hcancel)
+	stop := context.AfterFunc(target.ctx, func() { hcancel(context.Cause(target.ctx)) })
 	out := make(chan hedgeResult, 1)
 	go func() {
 		defer target.bodyWG.Done()
@@ -472,6 +474,7 @@ func (p *pool) hedgeBody(ctx context.Context, id string, groups []string) (*yenc
 		p.limit.activeHedges--
 		p.mu.Unlock()
 	}()
+	span := beginBodySpan(ctx, p, core.PriorityLive, true)
 	c, err := p.takeIdle()
 	if err != nil || c != nil {
 		p.mu.Lock()
@@ -482,6 +485,7 @@ func (p *pool) hedgeBody(ctx context.Context, id string, groups []string) (*yenc
 	}
 	if err != nil {
 		p.sem.Release(core.PriorityLive)
+		span.end(ctx, nil, nil, 0, err)
 		return nil, 0, err
 	}
 	reused := c.uses > 0 || !c.idleSince.IsZero()
@@ -496,7 +500,11 @@ func (p *pool) hedgeBody(ctx context.Context, id string, groups []string) (*yenc
 	}
 	var part *yenc.Part
 	if err == nil {
+		wire := newBodyWire(c)
 		part, err = p.decodeHedge(ctx, c, id)
+		span.end(ctx, &wire, part, 0, err)
+	} else {
+		span.end(ctx, nil, nil, 0, err)
 	}
 	bodyStarted := c.bodyStarted
 	wire := c.wireBytes() - before

@@ -46,13 +46,13 @@ type bodySpan struct {
 	start    time.Time
 }
 
-func startBodyTrace(ctx context.Context, p *pool, prio core.Priority, name string) (context.Context, trace.Span) {
+func startBodyTrace(ctx context.Context, prio core.Priority, name, provider string) (context.Context, trace.Span) {
 	class := telemetry.Interactive
 	if prio == core.PriorityPrefetch || core.IsBackgroundCheck(ctx) {
 		class = telemetry.Background
 	}
 	return telemetry.Start(ctx, class, name,
-		attribute.String("usenet.provider", telemetryProvider(p)),
+		attribute.String("usenet.provider", provider),
 		attribute.Int("usenet.prio", int(prio)),
 	)
 }
@@ -61,15 +61,16 @@ func beginBodySpan(ctx context.Context, p *pool, prio core.Priority, hedged bool
 	if !telemetry.Enabled() {
 		return nil
 	}
-	_, span := startBodyTrace(ctx, p, prio, "usenet.body")
+	provider := telemetryProvider(p)
+	_, span := startBodyTrace(ctx, prio, "usenet.body", provider)
 	span.SetAttributes(attribute.Bool("usenet.hedged", hedged))
-	return &bodySpan{span: span, provider: telemetryProvider(p), prio: prio, start: time.Now()}
+	return &bodySpan{span: span, provider: provider, prio: prio, start: time.Now()}
 }
 
 func bodyTraceOutcome(ctx context.Context, err error) string {
 	switch {
-	case errors.Is(err, errHedgeWon), errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), errHedgeWon):
-		return "hedge-won"
+	case errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), errBodyRaceSettled):
+		return "canceled-by-hedge"
 	case errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded):
 		return "superseded"
 	case errors.Is(err, context.Canceled):
@@ -82,7 +83,7 @@ func bodyTraceOutcome(ctx context.Context, err error) string {
 func finishBodyTrace(span trace.Span, outcome string) {
 	span.SetAttributes(attribute.String("usenet.outcome", outcome))
 	switch outcome {
-	case "ok", "canceled", "hedge-won", "superseded":
+	case "ok", "canceled", "canceled-by-hedge", "superseded":
 	default:
 		span.SetStatus(codes.Error, outcome)
 	}
@@ -92,7 +93,10 @@ func finishBodyTrace(span trace.Span, outcome string) {
 // end settles the measured portion of the attempt, including partial reads.
 // The returned delta can also be used as input to a separate budget charge.
 func (b *bodySpan) end(ctx context.Context, w *bodyWire, part *yenc.Part, poolWait time.Duration, err error) int64 {
-	wire := w.take()
+	var wire int64
+	if w != nil {
+		wire = w.take()
+	}
 	if b == nil {
 		return wire
 	}

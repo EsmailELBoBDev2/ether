@@ -629,7 +629,7 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		bctx := ctx
 		var waitSpan trace.Span
 		if telemetry.Enabled() {
-			bctx, waitSpan = startBodyTrace(ctx, p, prio, "usenet.body.wait")
+			bctx, waitSpan = startBodyTrace(ctx, prio, "usenet.body.wait", telemetryProvider(p))
 		}
 		if debug || waitSpan != nil {
 			poolWait = new(time.Duration)
@@ -668,7 +668,16 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 // spend the probe's allowance or be interrupted by its byte limit.
 func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio core.Priority) (*yenc.Part, error) {
 	var part *yenc.Part
-	err := p.withConn(ctx, prio, func(c *Conn) error {
+	var waitStart time.Time
+	if telemetry.Enabled() {
+		waitStart = time.Now()
+	}
+	err := p.withConn(ctx, prio, func(c *Conn) (err error) {
+		var poolWait time.Duration
+		if !waitStart.IsZero() {
+			poolWait = time.Since(waitStart)
+			defer func() { waitStart = time.Now() }()
+		}
 		const chunk = 256 << 10
 		settle, err := core.ReserveBackground(ctx, "bytes", "usenet", chunk)
 		if err != nil {
@@ -704,6 +713,9 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 				return err
 			}
 		}
+		wire := newBodyWire(c)
+		span := beginBodySpan(ctx, p, prio, false)
+		defer func() { span.end(ctx, &wire, part, poolWait, err) }()
 		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
 		if spendErr != nil {
 			_ = c.Close()
@@ -1876,7 +1888,7 @@ func (f *Fetcher) CheckBodyPart(ctx context.Context, messageID string, groups []
 		var bodyStarted bool
 		var used int64
 		defer func() { settle(used) }()
-		err = p.withConn(ctx, prio, func(c *Conn) error {
+		err = p.withConn(ctx, prio, func(c *Conn) (err error) {
 			before := c.wireBytes()
 			defer func() { used += c.wireBytes() - before }()
 			if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
@@ -1884,6 +1896,9 @@ func (f *Fetcher) CheckBodyPart(ctx context.Context, messageID string, groups []
 					return err
 				}
 			}
+			wire := newBodyWire(c)
+			span := beginBodySpan(ctx, p, prio, false)
+			defer func() { span.end(ctx, &wire, nil, 0, err) }()
 			reader, err := c.Body(ctx, id)
 			bodyStarted = c.bodyStarted
 			if err == nil {

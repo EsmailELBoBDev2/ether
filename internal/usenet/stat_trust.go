@@ -282,7 +282,7 @@ func (p *pool) verifyBodyHeader(ctx context.Context, id string, groups []string,
 	var bodyStarted bool
 	var used int64
 	defer func() { settle(used) }()
-	err = p.withConn(ctx, prio, func(c *Conn) error {
+	err = p.withConn(ctx, prio, func(c *Conn) (err error) {
 		before := c.wireBytes()
 		defer func() { used += c.wireBytes() - before }()
 		if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
@@ -290,6 +290,9 @@ func (p *pool) verifyBodyHeader(ctx context.Context, id string, groups []string,
 				return err
 			}
 		}
+		wire := newBodyWire(c)
+		span := beginBodySpan(ctx, p, prio, false)
+		defer func() { span.end(ctx, &wire, nil, 0, err) }()
 		reader, err := c.Body(ctx, id)
 		bodyStarted = c.bodyStarted
 		if err == nil {
@@ -328,7 +331,7 @@ func (p *pool) verifyFullBody(ctx context.Context, id string, groups []string, p
 		used        int64
 	)
 	defer func() { settle(used) }()
-	err = p.withConn(ctx, prio, func(c *Conn) error {
+	err = p.withConn(ctx, prio, func(c *Conn) (err error) {
 		before := c.wireBytes()
 		defer func() { used += c.wireBytes() - before }()
 		start := time.Now()
@@ -337,7 +340,10 @@ func (p *pool) verifyFullBody(ctx context.Context, id string, groups []string, p
 				return err
 			}
 		}
-		_, err := c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
+		wire := newBodyWire(c)
+		span := beginBodySpan(ctx, p, prio, false)
+		part, err := c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
+		span.end(ctx, &wire, part, 0, err)
 		bodyStarted = c.bodyStarted
 		if err != nil && bodyStarted {
 			// An abandoned body's unread remainder is unknown: keep the reservation.

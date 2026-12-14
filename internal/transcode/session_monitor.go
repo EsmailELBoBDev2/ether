@@ -378,6 +378,23 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 			s.failRunOutputLocked(r, fmt.Errorf("transcode: segment %d is empty", n))
 			break
 		}
+		if r.spec.Decision.VideoCopy && r.spec.Decision.ConvertDolbyVision {
+			var convertErr error
+			if !s.withPollDiskLocked(r, func() {
+				convertErr = s.convertDVSegment(r, path)
+				if convertErr == nil {
+					if st, err := os.Stat(path); err == nil {
+						size = st.Size()
+					}
+				}
+			}) {
+				return
+			}
+			if convertErr != nil {
+				s.failRunOutputLocked(r, convertErr)
+				break
+			}
+		}
 		if s.liveInput && s.total == 0 && !s.isDASH() {
 			d := time.Duration(0)
 			if i < len(p.entries) {
@@ -1506,7 +1523,7 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 	}
 	d := s.decision
 	d.Kind, d.VideoCopy, d.VideoCodec = core.DecisionTranscode, false, v.Codec
-	d.StripDolbyVision = false
+	d.StripDolbyVision, d.ConvertDolbyVision = false, false
 	if d.BitrateKbps <= 0 {
 		d.BitrateKbps = bitrateCeiling(v.Height, v.Codec)
 	}

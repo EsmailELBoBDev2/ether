@@ -28,6 +28,8 @@ type Policy struct {
 	// HEVCHardware is true when HEVC encoding is hardware accelerated, which
 	// makes HEVC a good target for 4K transcodes.
 	HEVCHardware bool
+	// DolbyVisionConversion is set when dovi_tool is available.
+	DolbyVisionConversion bool
 }
 
 // Dynamic range of a video stream.
@@ -867,9 +869,13 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// resolution through a copy-only mux.
 	hdr10BaseWhy := hdr10BaseReason(v, caps, opts)
 	hdr10Base := hdr10BaseWhy != ""
+	convertDV := pol.DolbyVisionConversion && !opts.DisableDolbyVisionConversion && canConvertDV81(v, caps, opts)
 
-	// 1. Direct play.
-	if opts.DirectPlay && !(a != nil && opts.ForceAudioEncode) && !hdr10Base && containerOK && len(videoIssues) == 0 && len(audioIssues) == 0 && len(otherIssues) == 0 {
+	// 1. Direct play. Hold a compatible base-layer original in reserve
+	// while trying an 8.1 remux. A segmented decoder or transport limit
+	// can rule out the remux after the original has passed its own checks.
+	directOK := opts.DirectPlay && !(a != nil && opts.ForceAudioEncode) && !hdr10Base && containerOK && len(videoIssues) == 0 && len(audioIssues) == 0 && len(otherIssues) == 0
+	direct := func() core.Decision {
 		d.Kind = core.DecisionDirectPlay
 		d.VideoCopy, d.AudioCopy = !info.AudioOnly(), true
 		d.Container = info.Container
@@ -892,6 +898,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		}
 		return d
 	}
+	if directOK && !convertDV {
+		return direct()
+	}
 
 	// File decoding support is not necessarily the segmented player's output
 	// contract. Apply an explicit output target only after direct play was
@@ -899,9 +908,15 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if len(caps.TranscodeVideoCodecs) > 0 {
 		caps.VideoCodecs = caps.TranscodeVideoCodecs
 	}
-	if len(caps.TranscodeVideoCodecs) > 0 || (opts.DirectPlay && v != nil && v.DolbyVisionProfile == 7 && velaAndroidTVDeclaresDV7(caps)) {
-		videoIssues, _, _ = collectIssues(v, a, sub, issueContext{
-			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
+	if convertDV || len(caps.TranscodeVideoCodecs) > 0 || (opts.DirectPlay && v != nil && v.DolbyVisionProfile == 7 && velaAndroidTVDeclaresDV7(caps)) {
+		video, videoCaps := v, caps
+		if convertDV {
+			output := OutputDV81(v)
+			video = &output
+			videoCaps.DVProfiles = []int{8}
+		}
+		videoIssues, _, _ = collectIssues(video, a, sub, issueContext{
+			caps: videoCaps, heightCap: heightCap, bitrateCap: bitrateCap, sourceKbps: sourceKbps, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 		if widthIssue != "" {
 			videoIssues = append(videoIssues, widthIssue)
@@ -1022,7 +1037,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 
 	var why []string
-	if hdr10Base {
+	if hdr10Base && !convertDV {
 		why = append(why, hdr10BaseWhy)
 	}
 	if !opts.DirectPlay {
@@ -1062,7 +1077,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		// layer (above). Once Ether copies the stream anyway, deliver a real
 		// base-only stream: keeping the configuration and RPUs makes some
 		// players pick a Dolby Vision decoder for an HDR10 fallback (#328).
-		d.StripDolbyVision = hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7)))
+		d.Container = copyContainer
+		d.ConvertDolbyVision = convertDV && d.Container == ContainerFMP4
+		d.StripDolbyVision = !d.ConvertDolbyVision && (hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7))))
 		if d.StripDolbyVision && !hdr10Base {
 			why = append([]string{fmt.Sprintf("client lacks Dolby Vision profile %d: delivering its HDR10 base layer", v.DolbyVisionProfile)}, why...)
 		}
@@ -1071,10 +1088,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			d.VideoCodec = v.Codec
 			d.MaxHeight = v.Height
 		}
-		d.Container = outputContainer(caps, opts, d.VideoCodec, remuxAudio.codec)
 		d.BitrateKbps = remuxKbps
 		parts := []string{fmt.Sprintf("remux to HLS (%s)", d.Container)}
-		if v != nil && v.DolbyVision && !supportsDVStream(caps, v, false) {
+		if !d.ConvertDolbyVision && v != nil && v.DolbyVision && !supportsDVStream(caps, v, false) {
 			if base, ok := dvBaseLayer(v); ok {
 				parts = append(parts, "using compatible "+base+" base layer")
 			}
@@ -1092,6 +1108,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		}
 		d.Reason = strings.Join(parts, "; ")
 		return d
+	}
+	if directOK {
+		return direct()
 	}
 	if !opts.DirectStream {
 		why = append(why, "direct stream not allowed by client")

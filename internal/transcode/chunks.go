@@ -1513,6 +1513,12 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			s.log.Warn("assemble HLS segment", "run", r.seq, "segment", o.n, "err", err)
 			continue
 		}
+		if r.spec.Decision.VideoCopy && r.spec.Decision.ConvertDolbyVision {
+			if err := s.convertDVSegment(r, file); err != nil {
+				s.failChunkRun(r, cr, file, err)
+				return
+			}
+		}
 		if cr.tsBoundary != nil {
 			s.mu.Lock()
 			track := r.track

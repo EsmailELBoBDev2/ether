@@ -1440,6 +1440,8 @@ type Decision struct {
 	// StripDolbyVision copies the compatible HDR10 base layer while
 	// removing Dolby Vision RPU/configuration data; it never re-encodes.
 	StripDolbyVision bool `json:"stripDolbyVision,omitempty"`
+	// ConvertDolbyVision rewrites a copied profile 7 stream as profile 8.1.
+	ConvertDolbyVision bool `json:"convertDolbyVision,omitempty"`
 }
 
 // EncodesVideo reports whether this decision re-encodes a video stream.

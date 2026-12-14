@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 type hardwareState struct {
 	ffmpeg                  string
 	ffprobe                 string
+	doviTool                string
 	version                 string
 	hw                      core.HWAccel
 	reason                  string
@@ -439,6 +441,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	if len(inventory) == 0 {
 		inventory = []core.HWAccel{hw}
 	}
+	doviTool, _ := f.find("dovi_tool", "", filepath.Dir(ffmpeg))
 	var states []*hardwareState
 	for _, device := range inventory {
 		var previous *hardwareState
@@ -450,7 +453,9 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 				}
 			}
 		}
-		states = append(states, m.makeHardwareState(ctx, detector, ffprobe, version, feat, device, previous, initial, forceDecode))
+		state := m.makeHardwareState(ctx, detector, ffprobe, version, feat, device, previous, initial, forceDecode)
+		state.doviTool = doviTool
+		states = append(states, state)
 		if ctx.Err() != nil {
 			for _, state := range states {
 				state.close()

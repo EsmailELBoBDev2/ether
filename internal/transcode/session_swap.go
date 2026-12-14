@@ -419,7 +419,7 @@ func (s *Session) discardSuffixLocked(boundary int, reason string) {
 func sourceLimitedDecision(d core.Decision, info core.MediaInfo, picture *videoContract) core.Decision {
 	d.Kind, d.VideoCopy, d.VideoCodec = core.DecisionTranscode, false, picture.codec
 	d.MaxHeight = picture.height
-	d.StripDolbyVision, d.ToneMap = false, picture.tonemaps(info.Video())
+	d.StripDolbyVision, d.ConvertDolbyVision, d.ToneMap = false, false, picture.tonemaps(info.Video())
 	d.Enhancement = core.VideoEnhancement{}
 	return d
 }
@@ -833,6 +833,7 @@ func adaptDecision(old core.Decision, oldInfo, newInfo core.MediaInfo, container
 			d.ToneMap = encodedRange(newV) != rangeSDR && !keptHDR
 		}
 		d.StripDolbyVision = d.VideoCopy && oldRange == rangeHDR10 && newV.DolbyVision && rangeOfDVBase(newV) == rangeHDR10
+		d.ConvertDolbyVision = old.ConvertDolbyVision && d.VideoCopy && dv7Input(newV)
 	}
 	var audioNote string
 	d, audioNote = preserveAudio(d, oldA, newA)

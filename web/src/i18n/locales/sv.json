@@ -324,6 +324,7 @@
   "m_00e25c606908e1": "Det gick inte att läsa filen",
   "m_00e2d0443289c1": "Ange en fillista",
   "m_00e34724c58736": "källa {rate}",
+  "m_00e59696fbcd8a": "{used} av {limit} förfrågningar använda i dag",
   "m_00e5dc2a38841e": "Kvalitetsregler",
   "m_00e5f461938c27": "Ether såg en begäran om en spellista men kunde inte koppla den till någon skickad video eller något skickat ljud.",
   "m_00e671231e3913": "Installera ändå nu",

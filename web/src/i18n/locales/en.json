@@ -324,6 +324,7 @@
   "m_00e25c606908e1": "Could not read the file",
   "m_00e2d0443289c1": "Enter a file list",
   "m_00e34724c58736": "source {rate}",
+  "m_00e59696fbcd8a": "{used} of {limit} requests used today",
   "m_00e5dc2a38841e": "Quality rules",
   "m_00e5f461938c27": "Ether saw a playlist request but could not match it to any video or audio sent.",
   "m_00e671231e3913": "Install now anyway",

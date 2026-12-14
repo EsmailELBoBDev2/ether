@@ -1012,6 +1012,7 @@ export function IndexerList({
                         ? { ...draft, url: normalizeAddonUrl(draft.url), protocol: "torrent" }
                         : draft,
                     );
+                    void requestUsage.reload();
                     return { ...res, detail: formatIndexerTestDiagnostic(res) };
                   })
                 }
@@ -1250,6 +1251,9 @@ export function IndexerList({
                 <DailyLimitField
                   dailyLimit={draft.dailyLimit}
                   unlimitedDailyLimit={draft.unlimitedDailyLimit}
+                  usedToday={
+                    draftUsage ? draftUsage.today.hits + draftUsage.today.grabs : undefined
+                  }
                   prowlarrImport={draft.prowlarrImport}
                   error={errors.dailyLimit}
                   disabled={fileLocked}

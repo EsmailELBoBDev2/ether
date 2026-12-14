@@ -334,6 +334,7 @@
   "m_00e25c606908e1": "Nie udało się odczytać pliku",
   "m_00e2d0443289c1": "Wprowadź listę plików",
   "m_00e34724c58736": "źródło {rate}",
+  "m_00e59696fbcd8a": "Dziś wykorzystano {used} z {limit} zapytań",
   "m_00e5dc2a38841e": "Reguły jakości",
   "m_00e5f461938c27": "Ether wykrył żądanie listy odtwarzania, ale nie mógł powiązać go z żadnym wysłanym obrazem ani dźwiękiem.",
   "m_00e671231e3913": "Zainstaluj mimo to teraz",

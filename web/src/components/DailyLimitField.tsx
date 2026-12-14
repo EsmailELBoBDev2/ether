@@ -41,6 +41,7 @@ export function DailyLimitField({
   dailyLimit,
   unlimitedDailyLimit,
   prowlarrImport,
+  usedToday,
   error,
   disabled,
   lockNote,
@@ -49,6 +50,7 @@ export function DailyLimitField({
   dailyLimit: number;
   unlimitedDailyLimit?: boolean;
   prowlarrImport?: ProwlarrImportProvenance;
+  usedToday?: number;
   error?: string;
   disabled?: boolean;
   lockNote?: string;
@@ -93,6 +95,14 @@ export function DailyLimitField({
               )}
             </span>
             {provenance ? <span className="block text-fg-subtle">{provenance}</span> : null}
+            {mode === "custom" && usedToday !== undefined ? (
+              <span className="block tabular-nums text-fg-subtle">
+                {t("{used} of {limit} requests used today", {
+                  used: formatNumber(usedToday),
+                  limit: formatNumber(dailyLimit),
+                })}
+              </span>
+            ) : null}
           </span>
         )
       }

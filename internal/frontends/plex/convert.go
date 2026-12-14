@@ -40,7 +40,8 @@ type renderOpts struct {
 	// canonical Plex GUID in the same response.
 	searchIdentity bool
 	// state holds the user's watch status for the rendered keys.
-	state map[frontend.RatingKey]frontend.WatchStatus
+	state        map[frontend.RatingKey]frontend.WatchStatus
+	spokenCounts map[frontend.RatingKey]spokenLeafCounts
 	// skipLeafCounts skips applyListLeafCounts when the caller calls applyLeafCounts itself.
 	skipLeafCounts bool
 	// session renders /status/sessions: the Media is the one the session
@@ -296,6 +297,9 @@ func seasonTitle(t *frontend.Title) string {
 // metadata renders one title.
 func (s *Server) metadata(ctx context.Context, pr *Request, t *frontend.Title, o renderOpts) model.Metadata {
 	var m model.Metadata
+	if spokenAudioClass(t.MediaClass) {
+		o.spokenCounts = s.spokenAlbumCounts(ctx, pr, []frontend.Title{*t})
+	}
 	s.metadataInto(ctx, pr, t, o, &m)
 	return m
 }
@@ -641,7 +645,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	// every item, in listings and hubs as well as detail pages.
 	m.Image = s.imageTags(t, show, thumbStamp, artStamp)
 	if spokenAudioClass(t.MediaClass) && (m.Type == plexBaseAlbum || m.Type == plexBaseTrack) {
-		s.stampSpokenAudio(ctx, t, m)
+		s.stampSpokenAudio(ctx, t, m, o.spokenCounts)
 	}
 	if _, isTrack := t.MusicTrack(); (isTrack || spokenAudioClass(t.MediaClass) && m.Type == plexBaseTrack) && m.Thumb != "" {
 		m.Image = append([]model.Image{{Alt: t.Title, Type: "coverPoster", URL: m.Thumb}}, m.Image...)
@@ -2120,6 +2124,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 			o.state = s.stateFor(ctx, pr, ts)
 		}
 	}
+	o.spokenCounts = s.spokenAlbumCounts(ctx, pr, ts)
 	if !batched {
 		s.preloadUltraBlur(ctx, ts)
 		ctx = s.preloadPageStreams(ctx, pr, ts, o)
@@ -2412,11 +2417,8 @@ func (s *Server) stateFor(ctx context.Context, pr *Request, ts []frontend.Title)
 			}
 		}
 	}
-	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
-		return s.state().GetMany(ctx, pr.User.ID, keys)
-	})
-	if err != nil {
-		s.log.Warn("load watch state", "err", err)
+	st := s.watchStates(ctx, pr, keys)
+	if st == nil {
 		return nil
 	}
 	copy := make(map[frontend.RatingKey]frontend.WatchStatus, len(st))
@@ -2424,19 +2426,23 @@ func (s *Server) stateFor(ctx context.Context, pr *Request, ts []frontend.Title)
 		copy[key] = value
 	}
 	for key, track := range spoken {
-		book := st[track.book]
-		if book.LastViewedAt.IsZero() || !st[key].LastViewedAt.Before(book.LastViewedAt) {
-			continue
-		}
-		status := st[key]
-		status.Key, status.LastViewedAt = key, book.LastViewedAt
-		status.ViewOffset, status.ViewCount = track.span.trackOffset(book.ViewOffset), book.ViewCount
-		if book.ViewCount == 0 && book.ViewOffset >= track.span.end {
-			status.ViewCount = 1
-		}
-		copy[key] = status
+		copy[key] = track.watchStatus(key, st[key], st[track.book])
 	}
 	return copy
+}
+
+func (s *Server) watchStates(ctx context.Context, pr *Request, keys []frontend.RatingKey) map[frontend.RatingKey]frontend.WatchStatus {
+	if s.state() == nil || pr.User == nil {
+		return nil
+	}
+	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
+		return s.state().GetMany(ctx, pr.User.ID, keys)
+	})
+	if err != nil {
+		s.log.Warn("load watch state", "err", err)
+		return nil
+	}
+	return st
 }
 
 // applyLeafCounts fills viewedLeafCount for shows and seasons by loading

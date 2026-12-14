@@ -7,8 +7,78 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
+
+type spokenLeafCounts struct {
+	total, viewed int
+}
+
+// spokenAlbumCounts uses the same children and track watch status as Plex's
+// track listing. Only the requested albums' stored children are read.
+func (s *Server) spokenAlbumCounts(ctx context.Context, pr *Request, titles []frontend.Title) map[frontend.RatingKey]spokenLeafCounts {
+	if pr == nil || pr.User == nil {
+		return nil
+	}
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
+	var byKey map[frontend.RatingKey]spokenLeafCounts
+	var books []spokenBookTracks
+	var tracks []frontend.Title
+	var keys []frontend.RatingKey
+	for i := range titles {
+		t := &titles[i]
+		if !s.isSpokenAlbum(ctx, t) {
+			continue
+		}
+		if _, seen := byKey[t.Key]; seen {
+			continue
+		}
+		book, err := s.spokenBookTracks(ctx, pr, t.Key, t)
+		if err != nil {
+			continue
+		}
+		if byKey == nil {
+			byKey = make(map[frontend.RatingKey]spokenLeafCounts)
+		}
+		byKey[t.Key] = spokenLeafCounts{}
+		books = append(books, book)
+		keys = append(keys, t.Key)
+		for _, track := range book.tracks {
+			keys = append(keys, track.Key)
+			tracks = append(tracks, track)
+		}
+	}
+	if len(books) == 0 {
+		return nil
+	}
+	states := s.watchStates(ctx, pr, keys)
+	visible := make(map[frontend.RatingKey]bool, len(tracks))
+	for _, track := range s.openableTitles(ctx, pr.User, tracks, false) {
+		visible[track.Key] = true
+	}
+	for _, book := range books {
+		var counts spokenLeafCounts
+		for i := range book.tracks {
+			t := &book.tracks[i]
+			if !visible[t.Key] {
+				continue
+			}
+			counts.total++
+			status := states[t.Key]
+			if track, ok := book.trackProgress(t); ok {
+				status = track.watchStatus(t.Key, status, states[track.book])
+			}
+			if status.ViewCount > 0 {
+				counts.viewed++
+			}
+		}
+		byKey[book.book.Key] = counts
+	}
+	return byKey
+}
 
 func spokenAudioClass(class frontend.MediaClass) bool {
 	return class == frontend.MediaClassAudiobook || class == frontend.MediaClassPodcast
@@ -156,7 +226,7 @@ func setSpokenArtistParent(m *model.Metadata, name string, key frontend.RatingKe
 	m.ParentKey, m.ParentGUID = metadataKey(key, frontend.TypeMovie), localAgentGUID(key)
 }
 
-func (s *Server) stampSpokenAudio(ctx context.Context, t *frontend.Title, m *model.Metadata) {
+func (s *Server) stampSpokenAudio(ctx context.Context, t *frontend.Title, m *model.Metadata, counts map[frontend.RatingKey]spokenLeafCounts) {
 	var name string
 	var artist frontend.RatingKey
 	if sec, ok := s.sectionForLibraryCtx(ctx, t.LibraryID); ok && sec.AuthorFacet != "" {
@@ -167,7 +237,10 @@ func (s *Server) stampSpokenAudio(ctx context.Context, t *frontend.Title, m *mod
 	}
 	if m.Type == plexBaseAlbum {
 		m.Key = metadataKey(t.Key, frontend.TypeSeason)
-		if t.ChildCount > 0 {
+		if leaves, ok := counts[t.Key]; ok {
+			m.ChildCount, m.LeafCount = model.Ptr(leaves.total), model.Ptr(leaves.total)
+			m.ViewedLeafCount = model.Ptr(leaves.viewed)
+		} else if t.ChildCount > 0 {
 			m.ChildCount = model.Ptr(t.ChildCount)
 			m.LeafCount = model.Ptr(max(t.LeafCount, t.ChildCount))
 		}

@@ -639,6 +639,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 		if err := resetIdentities(ctx, tx); err != nil {
 			return err
 		}
+		rctx = context.WithValue(rctx, restoreTriggersKey{}, suspended)
 	}
 	if err := finish(rctx, tx); err != nil {
 		return err

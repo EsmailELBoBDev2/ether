@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -11,6 +12,7 @@ func init() {
 	store.RegisterAfter("vela_profiles", "auth", "identity_refresh", "identity_grants")
 	store.Register("vela_profiles", 1, profileTables+profileSQLiteTriggers)
 	store.RegisterDialect("vela_profiles", 1, store.Postgres, store.TranslateDDL(profileTables)+profilePostgresTriggers)
+	store.Register("vela_profiles", 2, `ALTER TABLE vela_profile_groups ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;`)
 	store.RegisterViewerPurge("auth_profiles", []string{"vela_profile_sessions", "vela_profile_group_members", "vela_profile_pins"}, purgeViewerProfiles)
 	store.RegisterViewerMerge("auth_profiles", []string{"vela_profile_sessions", "vela_profile_group_members", "vela_profile_pins"}, func(ctx context.Context, tx *sql.Tx, from, _ int64) error {
 		return purgeViewerProfiles(ctx, tx, from)
@@ -130,8 +132,10 @@ func purgeViewerProfiles(ctx context.Context, tx *sql.Tx, viewer int64) error {
 			return err
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE vela_profile_groups SET revision=revision+1,updated_at=? WHERE id IN (SELECT group_id FROM vela_profile_group_members WHERE viewer_id=?)`, time.Now().UnixMilli(), viewer); err != nil {
+		return err
+	}
 	for _, query := range []string{
-		`UPDATE vela_profile_groups SET revision=revision+1 WHERE id IN (SELECT group_id FROM vela_profile_group_members WHERE viewer_id=?)`,
 		`DELETE FROM vela_profile_group_members WHERE viewer_id=?`,
 		`DELETE FROM vela_profile_pins WHERE viewer_id=?`,
 	} {

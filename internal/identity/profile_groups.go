@@ -22,12 +22,13 @@ type ProfileGroup struct {
 	Name      string  `json:"name"`
 	ViewerIDs []int64 `json:"viewerIds"`
 	Revision  int64   `json:"revision"`
+	UpdatedAt int64   `json:"updatedAt,omitempty"`
 }
 
 const profileRequiresPIN = `(u.is_owner=1 OR (u.is_home=1 AND u.plex_id IS NOT NULL AND COALESCE(u.plex_home_pin,1)=1))`
 
 func (g *Grants) ProfileGroups(ctx context.Context) ([]ProfileGroup, error) {
-	rows, err := g.db.QueryContext(ctx, `SELECT g.id,g.name,g.revision,m.viewer_id FROM vela_profile_groups g LEFT JOIN vela_profile_group_members m ON m.group_id=g.id ORDER BY LOWER(g.name),g.id,m.viewer_id`)
+	rows, err := g.db.QueryContext(ctx, `SELECT g.id,g.name,g.revision,g.updated_at,m.viewer_id FROM vela_profile_groups g LEFT JOIN vela_profile_group_members m ON m.group_id=g.id ORDER BY LOWER(g.name),g.id,m.viewer_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +37,7 @@ func (g *Grants) ProfileGroups(ctx context.Context) ([]ProfileGroup, error) {
 	for rows.Next() {
 		group := ProfileGroup{ViewerIDs: []int64{}}
 		var member sql.NullInt64
-		if err := rows.Scan(&group.ID, &group.Name, &group.Revision, &member); err != nil {
+		if err := rows.Scan(&group.ID, &group.Name, &group.Revision, &group.UpdatedAt, &member); err != nil {
 			return nil, err
 		}
 		if len(groups) == 0 || groups[len(groups)-1].ID != group.ID {
@@ -62,15 +63,16 @@ func (g *Grants) SaveProfileGroup(ctx context.Context, group ProfileGroup) (Prof
 		return ProfileGroup{}, err
 	}
 	defer tx.Rollback()
+	group.UpdatedAt = g.now().UnixMilli()
 	if group.ID == "" {
 		group.ID, err = randomCredential("pg_")
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `INSERT INTO vela_profile_groups(id,name,revision) VALUES(?,?,1)`, group.ID, group.Name)
+			_, err = tx.ExecContext(ctx, `INSERT INTO vela_profile_groups(id,name,revision,updated_at) VALUES(?,?,1,?)`, group.ID, group.Name, group.UpdatedAt)
 		}
 		group.Revision = 1
 	} else {
-		err = tx.QueryRowContext(ctx, `UPDATE vela_profile_groups SET name=?,revision=revision+1 WHERE id=? AND revision=? RETURNING revision`,
-			group.Name, group.ID, group.Revision).Scan(&group.Revision)
+		err = tx.QueryRowContext(ctx, `UPDATE vela_profile_groups SET name=?,revision=revision+1,updated_at=? WHERE id=? AND revision=? RETURNING revision`,
+			group.Name, group.UpdatedAt, group.ID, group.Revision).Scan(&group.Revision)
 		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrProfileRevision
 		}

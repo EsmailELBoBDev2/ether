@@ -467,8 +467,8 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 	// allowSync on library containers follows the viewer's download
 	// permission; containers that don't carry the attribute keep not
 	// carrying it.
+	q := r.URL.Query()
 	if mc, ok := v.(*model.MediaContainer); ok {
-		q := r.URL.Query()
 		if q.Get(episodeCountShelfParam) == "1" && isEpisodeCountShelfLink(r.URL.Path, q.Get("etherHub")) {
 			copy := *mc
 			copy.Metadata = withoutRowEpisodeCounts(mc.Metadata)
@@ -482,11 +482,6 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 			mc.Metadata = items
 			h := model.Hub{Type: items[0].Type, Metadata: items, Meta: mc.Meta}
 			mc.Meta = wideDisplayImageMeta(pr, h)
-		}
-		if !strings.HasSuffix(r.URL.Path, "/decision") && !metadataOptionOn(r.URL.Query().Get("includeChapters")) {
-			for i := range mc.Metadata {
-				omitChapterRows(&mc.Metadata[i])
-			}
 		}
 		if r.URL.Path == "/hubs" || strings.HasPrefix(r.URL.Path, "/hubs/") {
 			switch {
@@ -529,52 +524,34 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 			}
 		}
 	}
+	playlist := strings.HasPrefix(r.URL.Path, "/playlists")
+	queueOrPlaylist := playlist || strings.HasPrefix(r.URL.Path, "/playQueues")
+	excluded := excludedElements(q)
+	var fields, elements map[string]bool
+	if queueOrPlaylist {
+		// Queues and playlists accept the full set of serializer names.
+		fields, elements = queryNames(q, "excludeFields"), excluded
+	}
 	if mc, ok := v.(*model.MediaContainer); ok {
 		if r.URL.Path == "/hubs" {
-			s.applyHubDetailOptions(r.Context(), mc, r.URL.Query())
+			s.applyHubDetailOptions(r.Context(), mc, q)
 		}
-		applyInlineOnDeckExclusions(mc, excludedElements(r.URL.Query()))
-	}
-	v = localizeDecisionResponse(r, v)
-
-	if strings.HasPrefix(r.URL.Path, "/playlists") || strings.HasPrefix(r.URL.Path, "/playQueues") {
-		if mc, ok := v.(*model.MediaContainer); ok && strings.HasPrefix(r.URL.Path, "/playlists") && r.Method != http.MethodGet && r.Method != http.MethodHead && pr.HasPage {
+		if playlist && r.Method != http.MethodGet && r.Method != http.MethodHead && pr.HasPage {
 			total := len(mc.Metadata)
 			lo, hi := pr.window(total)
 			mc.Metadata = mc.Metadata[lo:hi]
 			mc.Size = len(mc.Metadata)
 			mc.SetPage(lo, total)
 		}
-		names := func(key string) map[string]bool {
-			out := map[string]bool{}
-			for _, raw := range r.URL.Query()[key] {
-				for _, name := range strings.Split(raw, ",") {
-					out[name] = true
-				}
-			}
-			return out
+		if !queueOrPlaylist {
+			fields, elements = responseExclusions(r, q, excluded)
 		}
-		elements := names("excludeElements")
-		if mc, ok := v.(*model.MediaContainer); ok && elements["Part"] && !elements["Media"] {
-			// PMS replaces excluded Parts with Media@partCount; Plex's TV
-			// apps exclude Part from their play queues. Containers here are
-			// built per request, so setting the count does not leak.
-			for i := range mc.Metadata {
-				for j := range mc.Metadata[i].Media {
-					m := &mc.Metadata[i].Media[j]
-					m.PartCount = model.Ptr(len(m.Part))
-				}
-			}
-		}
-		return marshalResponse(v, pr, names("excludeFields"), elements)
+		omitChapters := !strings.HasSuffix(r.URL.Path, "/decision") && !metadataOptionOn(q.Get("includeChapters"))
+		// Queue builders already handle Media exclusion on their own rows.
+		// For both route families the writer supplies counts for excluded Parts.
+		projectResponseRows(mc, omitChapters, !queueOrPlaylist && elements["Media"], elements["Part"] && !elements["Media"], excluded)
 	}
-	if mc, ok := v.(*model.MediaContainer); ok {
-		if fields, elements := responseExclusions(r); len(fields) > 0 || len(elements) > 0 {
-			substituteExcludedCounts(mc, elements)
-			return marshalResponse(v, pr, fields, elements)
-		}
-	}
-	return marshalResponse(v, pr, nil, nil)
+	return marshalResponse(localizeDecisionResponse(r, v), pr, fields, elements)
 }
 
 // writeBody writes an encoded body, gzip-compressed when the client accepts

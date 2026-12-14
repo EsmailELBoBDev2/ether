@@ -90,7 +90,7 @@ func TestServeVelaBrandCacheHeadersAndRevalidation(t *testing.T) {
 		{urlPath: "/vela/vela-icon-maskable-512.png", wantCC: veladist.CacheControlRevalidate},
 		{urlPath: "/vela/favicon-32.png", wantCC: veladist.CacheControlRevalidate},
 		{urlPath: "/vela/skins/catalog.json", wantCC: veladist.CacheControlRevalidate},
-		{urlPath: "/vela/install", wantCC: veladist.CacheControlRevalidate, wantCT: "text/html"},
+		{urlPath: "/vela/install/", wantCC: veladist.CacheControlRevalidate, wantCT: "text/html"},
 		{urlPath: "/vela/install/index.html", wantCC: veladist.CacheControlRevalidate, wantCT: "text/html"},
 		{urlPath: "/vela/index-a1b2c3d4e5f60718293a4b5c6d7e8f90.html", wantCC: veladist.CacheControlRevalidate, wantCT: "text/html"},
 		{urlPath: "/vela/app-a1b2c3d4e5f60718293a4b5c6d7e8f90.webmanifest", wantCC: veladist.CacheControlRevalidate, wantCT: "application/manifest+json"},

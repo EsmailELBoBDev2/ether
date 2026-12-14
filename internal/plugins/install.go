@@ -1038,11 +1038,11 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		}
 		return nil
 	})
-	var previous *Manifest
+	var replacement *Record
 	if existing {
-		previous = &cur.Manifest
+		replacement = &r
 	}
-	retry := m.finishRuntimeReplacement(ctx, man.ID, err == nil, previous)
+	retry := m.finishRuntimeReplacement(ctx, man.ID, err == nil, replacement)
 	if err != nil {
 		return Record{}, err
 	}

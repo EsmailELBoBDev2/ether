@@ -398,6 +398,15 @@ export function CatalogueTab({
     );
   }
 
+  const selectedVersion =
+    selected?.installed &&
+    selected.updateAvailable &&
+    selected.installedVersion &&
+    selected.latestVersion
+      ? `${selected.installedVersion} → ${selected.latestVersion}`
+      : selected?.latestVersion
+        ? `v${selected.latestVersion}`
+        : undefined;
   const isSelectedInstalled = Boolean(selected?.installed);
   const selectedIcon = selected?.icon || preview?.icon;
   const homepage = selected?.homepage?.startsWith("https://") ? safeHref(selected.homepage) : null;
@@ -538,11 +547,7 @@ export function CatalogueTab({
         onClose={() => setSelected(null)}
         title={selected?.name ?? t("Plugin")}
         description={
-          selected
-            ? selected.latestVersion
-              ? `${selected.id} (v${selected.latestVersion})`
-              : selected.id
-            : undefined
+          selectedVersion && selected ? `${selected.id} (${selectedVersion})` : selected?.id
         }
         size="lg"
         footer={

@@ -71,6 +71,11 @@
   }
 }
 
+/* Match the dimmed backdrop of AppKit's other modal dialogs. */
+[role="dialog"][aria-labelledby="appkit-confirm-title"] > .bg-overlay[aria-hidden="true"] {
+  background-color: rgb(var(--ch-overlay) / 0.5);
+}
+
 /* Styled checkboxes across dark and light surfaces (AppKit Checkbox and
  * selection controls in Browse, New library, Home › Rows, Live TV). */
 input[type="checkbox"] {

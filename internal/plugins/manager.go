@@ -728,7 +728,7 @@ func (m *Manager) beginRuntimeReplacement(id string) bool {
 	return true
 }
 
-func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool, previous *Manifest) []string {
+func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, committed bool, replacement *Record) []string {
 	m.mu.Lock()
 	if !committed {
 		delete(m.runtimeReplacing, id)
@@ -738,7 +738,7 @@ func (m *Manager) finishRuntimeReplacement(ctx context.Context, id string, commi
 	m.store.invalidateSettings()
 	runtimes := m.detachRuntimesLocked(id)
 	m.mu.Unlock()
-	retry := m.stopActionJobs(id, previous)
+	retry := m.stopActionJobs(id, replacement)
 	if m.store.publishSettingsChange != nil {
 		m.store.publishSettingsChange(ctx)
 	}

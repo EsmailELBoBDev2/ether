@@ -17,6 +17,7 @@ export interface ActionJob {
   kind?: string;
   state: string;
   code?: string;
+  resumesAfterUpdate?: boolean;
   progress?: string;
   outcome?: string;
   error?: string;
@@ -64,9 +65,9 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
       ) : null}
       <div className="space-y-3">
         {jobs.map((job) => {
-          const isRunning = job.state === "running";
-          const isQueued = job.state === "queued";
           const stoppedForUpdate = job.code === "stopped_for_plugin_update";
+          const isRunning = !stoppedForUpdate && job.state === "running";
+          const isQueued = !stoppedForUpdate && job.state === "queued";
           const isGuard = job.code === "delete_guard";
           const isCanceled = job.state === "canceled" || job.state === "cancelled";
           const isDone = job.state === "done";
@@ -83,10 +84,12 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                       job.path
                         .replace(/^\/ether\/(job\/)?/, "")
                         .replace(/[-_/]+/g, " ")
-                        .replace(/\b\p{L}/gu, (letter) => letter.toUpperCase()) ||
+                        .replace(/^\p{L}/u, (letter) => letter.toUpperCase()) ||
                       t("Action")}
                   </span>
-                  {isRunning ? (
+                  {stoppedForUpdate ? (
+                    <Badge variant="outline">{t("Stopped")}</Badge>
+                  ) : isRunning ? (
                     <Badge variant="secondary" className="gap-1">
                       <RefreshCw size={11} className="animate-spin" aria-hidden />
                       {t("Running")}
@@ -116,7 +119,11 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                 ) : null}
                 {job.outcome ? <p className="text-xs text-fg-muted">{job.outcome}</p> : null}
                 {stoppedForUpdate ? (
-                  <p className="text-xs text-fg-muted">{t("Stopped for plugin update")}</p>
+                  <p className="text-xs text-fg-muted">
+                    {job.resumesAfterUpdate
+                      ? t("Stopped for plugin update · resumes after the update")
+                      : t("Stopped for plugin update")}
+                  </p>
                 ) : job.failure ? (
                   <>
                     <p className="text-xs text-danger">{pluginFailureSentence(job.failure)}</p>

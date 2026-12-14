@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -18,8 +20,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/textclip"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 )
 
 const (
@@ -41,21 +41,22 @@ const pluginUpdateJobCode = "stopped_for_plugin_update"
 // ActionJobStatus is a bounded, in-memory snapshot. Checkpoints belong in plugin
 // KV when they must survive a server restart; tokens are only passed between calls.
 type ActionJobStatus struct {
-	Path         string        `json:"path"`
-	Label        string        `json:"label,omitempty"`
-	Kind         string        `json:"kind,omitempty"`
-	Code         string        `json:"code,omitempty"`
-	State        string        `json:"state"` // queued, running, done, canceled, error
-	Progress     string        `json:"progress,omitempty"`
-	Outcome      string        `json:"outcome,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Failure      *RouteFailure `json:"failure,omitempty"`
-	Attempts     int           `json:"attempts"`
-	Started      time.Time     `json:"started"`
-	Finished     time.Time     `json:"finished,omitzero"`
-	TotalLimitMS int64         `json:"totalLimitMs"`
-	AttemptLimit int           `json:"attemptLimit"`
-	scheduleCall string
+	Path               string        `json:"path"`
+	Label              string        `json:"label,omitempty"`
+	Kind               string        `json:"kind,omitempty"`
+	Code               string        `json:"code,omitempty"`
+	State              string        `json:"state"` // queued, running, done, canceled, error
+	Progress           string        `json:"progress,omitempty"`
+	Outcome            string        `json:"outcome,omitempty"`
+	Error              string        `json:"error,omitempty"`
+	Failure            *RouteFailure `json:"failure,omitempty"`
+	Attempts           int           `json:"attempts"`
+	Started            time.Time     `json:"started"`
+	Finished           time.Time     `json:"finished,omitzero"`
+	TotalLimitMS       int64         `json:"totalLimitMs"`
+	AttemptLimit       int           `json:"attemptLimit"`
+	ResumesAfterUpdate bool          `json:"resumesAfterUpdate,omitempty"`
+	scheduleCall       string
 }
 
 type actionJob struct {
@@ -1023,14 +1024,16 @@ func (m *Manager) cancelActionJobs(id string) {
 }
 
 // stopActionJobs cancels this runtime's work. A committed update supplies the
-// previous manifest so only work declared as recurring is made due again.
-func (m *Manager) stopActionJobs(id string, previous *Manifest) []string {
-	updating := previous != nil
+// replacement record so only schedules still available after the update are retried.
+func (m *Manager) stopActionJobs(id string, replacement *Record) []string {
+	updating := replacement != nil
 	recurring := map[string]bool{}
 	if updating {
-		if previous.Ether != nil {
-			for _, entry := range previous.Ether.Schedule {
-				recurring[entry.Call] = true
+		if replacement.Enabled && replacement.Manifest.Ether != nil && m.mayRunJobs(*replacement) {
+			for _, entry := range replacement.Manifest.Ether.Schedule {
+				if entry.Call != "/ether/feeds" {
+					recurring[entry.Call] = true
+				}
 			}
 		}
 		m.jobsMu.Lock()
@@ -1038,12 +1041,15 @@ func (m *Manager) stopActionJobs(id string, previous *Manifest) []string {
 	}
 	var flights []*scheduleFlight
 	var retry []string
+	restarts := map[*actionJob]bool{}
 	m.mu.Lock()
 	for k, f := range m.scheduleInFlight {
 		if id == "" || strings.HasPrefix(k, id+"|") {
 			flights = append(flights, f)
 			if updating {
-				retry = append(retry, k)
+				if recurring[strings.TrimPrefix(k, id+"|")] {
+					retry = append(retry, k)
+				}
 			} else {
 				delete(m.scheduleInFlight, k)
 			}
@@ -1051,10 +1057,11 @@ func (m *Manager) stopActionJobs(id string, previous *Manifest) []string {
 	}
 	for k, j := range m.scheduleJobs {
 		if id == "" || strings.HasPrefix(k, id+"|") {
-			if updating && j.snapshot().State == "running" {
-				retry = append(retry, k)
-			} else {
+			if !updating || j.snapshot().State != "running" {
 				delete(m.scheduleJobs, k)
+			} else if recurring[strings.TrimPrefix(k, id+"|")] {
+				retry = append(retry, k)
+				restarts[j] = true
 			}
 		}
 	}
@@ -1071,6 +1078,7 @@ func (m *Manager) stopActionJobs(id string, previous *Manifest) []string {
 					if recurring[j.status.Path] {
 						retryPath = j.status.Path
 					}
+					j.status.ResumesAfterUpdate = restarts[j] || retryPath != ""
 				}
 				j.mu.Unlock()
 				if retryPath != "" {
@@ -1129,7 +1137,9 @@ func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 				fallback := strings.Join(strings.FieldsFunc(route, func(r rune) bool {
 					return r == '-' || r == '_' || r == '/'
 				}), " ")
-				fallback = cases.Title(language.Und, cases.NoLower).String(fallback)
+				if initial, size := utf8.DecodeRuneInString(fallback); size > 0 {
+					fallback = string(unicode.ToUpper(initial)) + fallback[size:]
+				}
 				if strings.HasPrefix(name, "$t:") {
 					s.Label = ResolveTextValue(name, fallback, resolveLabel())
 				} else {

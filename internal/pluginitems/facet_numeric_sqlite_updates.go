@@ -11,7 +11,7 @@ func sqliteNumericItemUpdates() []struct{ column, body string } {
 	}
 	selectValue := func(kind, value, present string) string {
 		return "SELECT NEW.library_id,NEW.level,'" + kind + "',''," + value +
-			",NEW.item_ref,NEW.released,NEW.added_at,NEW.year,'' WHERE " + present
+			",NEW.item_ref,NEW.released,NEW.added_at,NEW.year," + numericEnvelopeSearchLabel + " WHERE " + present
 	}
 	oldReleaseYear := "CASE WHEN " + validFacetDate("OLD.released") + " THEN " + facetDateYear(false, "OLD.released") + " END"
 	newReleaseYear := "CASE WHEN " + validFacetDate("NEW.released") + " THEN " + facetDateYear(false, "NEW.released") + " END"

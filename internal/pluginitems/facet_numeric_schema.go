@@ -157,18 +157,22 @@ SELECT library_id,level,kind,field,bucket,item_ref,released,added_at,year,search
 ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING`
 }
 
+// Only custom numeric fields search the stored label. Envelope ratings
+// format their numeric keys on read, so the database need not spell them.
+const numericEnvelopeSearchLabel = "''"
+
 func numericItemSource(pg bool, where string) string {
 	var arms []string
-	add := func(kind, key, label, present string) {
+	add := func(kind, key, present string) {
 		predicate := where + " AND " + present
 		arms = append(arms, "SELECT library_id,level,'"+kind+"','',"+key+
-			",item_ref,released,added_at,year,"+label+" FROM plugin_items WHERE "+predicate)
+			",item_ref,released,added_at,year,"+numericEnvelopeSearchLabel+" FROM plugin_items WHERE "+predicate)
 	}
-	add("year", "year", "''", "year>0")
-	add("decade", "(year/10)*10", "''", "year BETWEEN 1000 AND 9999")
-	add("rating", "ether_facet_float_key(rating)", "CAST(rating AS TEXT)", "rating>0")
-	add("released", facetDateYear(pg, "released"), "''", validFacetDate("released"))
-	add("release-second", "released", "''", "released<>0")
+	add("year", "year", "year>0")
+	add("decade", "(year/10)*10", "year BETWEEN 1000 AND 9999")
+	add("rating", "ether_facet_float_key(rating)", "rating>0")
+	add("released", facetDateYear(pg, "released"), validFacetDate("released"))
+	add("release-second", "released", "released<>0")
 	return strings.Join(arms, "\nUNION ALL\n")
 }
 
@@ -358,7 +362,7 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 	} else {
 		add("plugin_facet_number_item_rating", item, "UPDATE OF rating", ratingChanged+" AND NOT ("+moved+" OR "+reordered+")",
 			remove+" AND field='' AND kind='rating';"+
-				numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,CAST(rating AS TEXT)"+
+				numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,"+numericEnvelopeSearchLabel+
 				" FROM plugin_items WHERE "+newItem+" AND rating>0;")
 		add("plugin_facet_number_item_update", item, "UPDATE OF "+orderCols, "("+reordered+") AND NOT ("+moved+")",
 			remove+` AND field='' AND (
@@ -528,6 +532,18 @@ func init() {
 		_, err := tx.ExecContext(ctx, "SELECT set_config('jit', ?, true)", jit)
 		return err
 	})
+	// Older staging builds stored engine-formatted labels for ratings.
+	// Normalize those rows and refresh the source triggers on both engines.
+	const labelVersion = 65
+	const clearEnvelopeLabels = `
+UPDATE plugin_facet_number_member SET search_label='' WHERE kind='rating' AND search_label<>'';
+UPDATE plugin_facet_number_count SET search_label='' WHERE kind IN ('rating','all-rating') AND search_label<>'';
+`
+	store.Register("pluginitems", labelVersion, numericFacetTriggers(false, true, true)+clearEnvelopeLabels)
+	store.RegisterDialect("pluginitems", labelVersion, store.Postgres,
+		"LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;\n"+
+			numericFacetTriggers(true, true)+clearEnvelopeLabels)
+
 	for _, table := range obsoleteNumericFacetTables {
 		store.RegisterLocalTable(table)
 	}

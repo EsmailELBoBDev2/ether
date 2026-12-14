@@ -135,6 +135,17 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
 	blocks(1, 1, 0)
 	blocks(2, 1, 0)
 	blocks(3, 0, 0)
+	var storedEnvelopeLabels int
+	if err := tx.QueryRowContext(ctx, `
+SELECT (SELECT COUNT(*) FROM plugin_facet_number_member WHERE library_id=99 AND kind='rating' AND search_label<>'') +
+       (SELECT COUNT(*) FROM plugin_facet_number_count WHERE library_id=99 AND kind IN ('rating','all-rating') AND search_label<>'')`).
+		Scan(&storedEnvelopeLabels); err != nil {
+		t.Fatal(err)
+	}
+	if storedEnvelopeLabels != 0 {
+		t.Fatalf("batch inserts and later rating edits stored %d envelope labels", storedEnvelopeLabels)
+	}
+
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}

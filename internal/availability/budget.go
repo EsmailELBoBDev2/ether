@@ -104,7 +104,7 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 						return err
 					}
 				}
-				return s.pace(ctx, f.ID)
+				return s.paceOrRefund(ctx, f.ID)
 			}
 			limit := int64(budgets.IndexerAllowance(f.DailyLimit))
 			var headRoom int64
@@ -126,7 +126,7 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 			if err := s.spendTotal(ctx, &pending, kind, budgets, sources, n); err != nil {
 				return err
 			}
-			return s.pace(ctx, f.ID)
+			return s.paceOrRefund(ctx, f.ID)
 		}
 		return s.spendTotal(ctx, receipt, kind, budgets, sources, n)
 	})
@@ -341,6 +341,18 @@ func (s *Service) pace(ctx context.Context, id string) error {
 			}
 		}
 		s.paceMu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// paceOrRefund is pace for an admitted request: if the wait is cancelled
+// the request is never sent, so what its reservation charged goes back.
+func (s *Service) paceOrRefund(ctx context.Context, id string) error {
+	if err := s.pace(ctx, id); err != nil {
+		for _, undo := range core.BackgroundReceiptFrom(ctx).TakeUnused() {
+			undo()
+		}
 		return err
 	}
 	return nil

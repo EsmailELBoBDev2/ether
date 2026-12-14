@@ -1038,7 +1038,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 		}
 		if e.nextEpisode {
-			ctx = core.WithCachedIndexerSearch(ctx)
+			ctx = core.WithUnattendedSearch(ctx)
 			probeCtx := ctx
 			isSuccessor := sync.OnceValue(func() bool {
 				if !playProbe {
@@ -1442,6 +1442,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		generation, res := chosenGen, chosenRes
 		defer m.dropGeneration(generation)
 		defer func() {
+			e.abandonOpening()
 			// A Play that joined this open keeps the source alive until
 			// its own generation has taken a reference through openShared.
 			e.cancelMu.Lock()

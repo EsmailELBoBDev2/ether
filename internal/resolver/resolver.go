@@ -1302,7 +1302,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	trace := Trace{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
 		preferredRelease: req.Prefer, At: s.now(), Failover: hasExclude,
-		ClientID: req.Client.ClientID, Speculative: core.SpeculativeIndexerWork(ctx) || core.UnattendedIndexerSearch(ctx)}
+		ClientID: req.Client.ClientID, Speculative: warming || core.SpeculativeIndexerWork(ctx) || core.UnattendedIndexerSearch(ctx)}
 	if req.User != nil {
 		trace.UserID = req.User.ID
 	}
@@ -2853,6 +2853,10 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 			s.finishSearch(rctx, req, results, gather)
 		}
 		return results, "cache"
+	}
+	if core.CachedIndexerSearch(ctx) {
+		core.NoteSearchIncomplete(ctx)
+		return nil, ""
 	}
 	if ctx.Err() != nil {
 		core.NoteSearchIncomplete(ctx)

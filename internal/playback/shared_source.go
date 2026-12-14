@@ -136,6 +136,16 @@ func (m *Manager) openShared(ctx context.Context, res *core.Resolution) (core.Me
 
 		src, err := m.openResolution(ctx, res)
 		m.sharedMu.Lock()
+		if ctx.Err() != nil {
+			// A superseded warm opener may return after Play has started
+			// its own open. Its caller still owns cleanup of that source.
+			if m.shared[key] == h {
+				delete(m.shared, key)
+			}
+			close(h.wait)
+			m.sharedMu.Unlock()
+			return src, ctx.Err()
+		}
 		h.src, h.err, h.ready, h.opener = src, err, true, nil
 		if err != nil || src == nil {
 			if m.shared[key] == h {

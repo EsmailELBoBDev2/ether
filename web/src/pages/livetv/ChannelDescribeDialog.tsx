@@ -13,7 +13,7 @@ import { useConversationPages } from "../../components/agent/conversationPages";
 import { approvalRequestLabels } from "../../components/agent/approvalLabels";
 import { DescribeSurface, fillComposer } from "../collections/DescribeSurface";
 import { readAgentStream } from "../plugins/LiveStage";
-import { t } from "../../i18n";
+import { getLocale, t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { apiStream, errorMessage } from "../../lib/api";
 import { ScenePoster, styleBindings } from "./onair/Stage";
@@ -226,6 +226,7 @@ export function ChannelDescribeDialog({
     try {
       const res = await apiStream("/agent/turn", {
         method: "POST",
+        headers: { "Accept-Language": getLocale() },
         signal: ctl.signal,
         body: JSON.stringify({
           threadId: thread.current,

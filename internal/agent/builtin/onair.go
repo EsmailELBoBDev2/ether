@@ -47,7 +47,9 @@ func channelSummary(ctx context.Context, d Deps, id string) (map[string]any, err
 	}
 	titles := []string{}
 	genres := map[string]int{}
-	for _, it := range c.Items[:min(32, len(c.Items))] {
+	sample := sampleChannelProgramming(c, 32)
+	for _, example := range sample {
+		it := example.item
 		if len(titles) < 8 {
 			titles = append(titles, it.Title)
 		}
@@ -55,7 +57,7 @@ func channelSummary(ctx context.Context, d Deps, id string) (map[string]any, err
 			genres[g]++
 		}
 	}
-	return map[string]any{"id": c.ID, "name": c.Name, "kind": c.Kind, "genres": genres, "titles": titles, "look": c.Look}, nil
+	return map[string]any{"id": c.ID, "name": c.Name, "kind": c.Kind, "genres": genres, "titles": titles, "examples": sample[:min(8, len(sample))], "look": c.Look}, nil
 }
 func onairTools(d Deps) []tools.Tool {
 	draft := tool(tools.Tool{Name: "look_draft", Title: "Draft a style", ReadOnly: true, OpenWorld: true, Description: "Build a complete 9-role style in visible stages. First submit look with a brand kit, all 9 roles in roles, and scenes: [], then submit the cumulative look adding 1–3 designed scenes per call until all 9 roles (ident, upnext, tonight, break, back, offair, welcome, lowerthird, bug) are covered and missingRoles is empty. Never claim the style is done while missingRoles is non-empty. Omit prompt to validate a supplied look directly; obvious schema errors are repaired and remaining errors are returned. Use prompt only for a complete generated revision. Returns complete validated owned scenes, controls, motion and sound without saving. Include the current look as look to preserve unsaved edits, or lookId for a saved base. The owner saves with Save style. document.poster is a numeric timestamp in seconds (for example 4), never an image or string. Layer motion behaviours use the field behave (not behaviours or behaviors). " + onair.StyleDraftGuide, InputSchema: schema(map[string]any{"prompt": pString("Optional generated revision request. Omit when submitting look directly; do not send null.", 2000), "channelId": pString("Optional local channel id to match programming", 128), "lookId": pString("Optional saved base look id", 128), "sceneId": pString("Optional scene id to revise; preserves all other scenes", 128), "look": map[string]any{"type": "object", "additionalProperties": true, "description": "Complete cumulative style object. Required when prompt is omitted. First call: brand kit, roles for all 9 roles, and scenes: []; subsequent calls: preserve existing scenes and add 1–3 complete scenes until missingRoles is empty. Never send null."}}), Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {

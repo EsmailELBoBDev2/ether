@@ -787,13 +787,16 @@ func (s *Service) Channel(ctx context.Context, id string) (Channel, error) {
 	}
 	return c, err
 }
-func itemFromTitle(t core.Title) Item {
+func itemFromTitle(t core.Title) Item { return ItemFromTitle(t) }
+
+// ItemFromTitle keeps programme metadata consistent with the catalogue.
+func ItemFromTitle(t core.Title) Item {
 	var released int64
 	if !t.Released.IsZero() {
 		released = t.Released.UnixMilli()
 	}
 	enf := contentrating.EffectiveEnforcement(t.EnforcementRating, t.ContentRating, t.Adult, t.Keywords)
-	return Item{Key: t.Key, Title: t.Title, DurationMS: t.Runtime.Milliseconds(), Summary: t.Summary, Rating: t.ContentRating, EnforcementRating: enf, Thumb: t.PosterPath, Art: t.BackdropPath, ShowKey: t.ShowKey, Season: t.Season, Episode: t.Episode, ReleasedMS: released}
+	return Item{Key: t.Key, Title: t.Title, DurationMS: t.Runtime.Milliseconds(), Summary: t.Summary, Rating: t.ContentRating, EnforcementRating: enf, Thumb: t.PosterPath, Art: t.BackdropPath, Genres: append([]string(nil), t.Genres...), MediaType: string(t.Type), Year: t.Year, ShowKey: t.ShowKey, Season: t.Season, Episode: t.Episode, ReleasedMS: released}
 }
 func (s *Service) expand(ctx context.Context, c *Channel) error {
 	var prepare func([]ProgramSource, string)
@@ -960,24 +963,43 @@ func (s *Service) expandQuery(ctx context.Context, collection core.RatingKey, fi
 	}
 	items := []Item{}
 	for _, t := range page.Items {
-		ts := []core.Title{t}
-		if t.Type == core.TypeShow {
+		switch {
+		case t.Type == core.TypeShow:
 			if s.o.Catalog == nil {
 				return nil, fmt.Errorf("catalogue unavailable")
 			}
-			ts, err = s.o.Catalog.Grandchildren(ctx, t.Key)
+			episodes, err := ShowProgrammes(ctx, s.o.Catalog, t.Key, 10000-len(items))
 			if err != nil {
 				return nil, err
 			}
+			items = append(items, episodes...)
+		case !t.Adult && t.Runtime > 0 && (t.Type == core.TypeMovie || t.Type == core.TypeEpisode):
+			items = append(items, itemFromTitle(t))
 		}
-		for _, t := range ts {
-			if !t.Adult && t.Runtime > 0 && (t.Type == core.TypeMovie || t.Type == core.TypeEpisode) {
-				items = append(items, itemFromTitle(t))
-			}
-			if len(items) >= 10000 {
-				return nil, fmt.Errorf("channel exceeds 10000 programmes")
-			}
+		if len(items) >= 10000 {
+			return nil, fmt.Errorf("channel exceeds 10000 programmes")
 		}
+	}
+	return items, nil
+}
+
+// ShowProgrammes expands a selected series into playable episodes in catalogue order.
+func ShowProgrammes(ctx context.Context, catalog interface {
+	Grandchildren(context.Context, core.RatingKey) ([]core.Title, error)
+}, key core.RatingKey, limit int) ([]Item, error) {
+	titles, err := catalog.Grandchildren(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	var items []Item
+	for _, title := range titles {
+		if title.Adult || title.Runtime < time.Second || title.Type != core.TypeEpisode {
+			continue
+		}
+		if len(items) >= limit {
+			return nil, fmt.Errorf("channel exceeds 10000 programmes")
+		}
+		items = append(items, itemFromTitle(title))
 	}
 	return items, nil
 }

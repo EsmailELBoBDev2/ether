@@ -54,7 +54,7 @@ func startPersonalScanRankBatch(ctx context.Context, tx *sql.Tx, dialect store.D
 	return context.WithValue(ctx, personalSearchContext{}, batch), batch, nil
 }
 
-func (b personalSearchBatch) finish(ctx context.Context, tx *sql.Tx) error {
+func (b personalSearchBatch) finishSQLite(ctx context.Context, tx *sql.Tx) error {
 	if b == nil {
 		return nil
 	}
@@ -142,7 +142,7 @@ func appendPersonalScanRanks(ctx context.Context, tx *sql.Tx) error {
 			}
 		}
 	}
-	return expandPersonalScanLeaves(ctx, tx)
+	return expandPersonalScanLeaves(ctx, tx, store.SQLite)
 }
 
 // Partition the sorted additions at existing branch boundaries. A shared
@@ -253,12 +253,21 @@ func personalScanRankDeltas(ctx context.Context, tx *sql.Tx, group rankRebuildGr
 
 // A leaf being split contains at most the preceding leaf span plus this
 // batch's additions. Rebuild only those ranges, never the whole folder.
-func expandPersonalScanLeaves(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `
+func expandPersonalScanLeaves(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	query := `
 		SELECT s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key
 		FROM personal_scan_rank_splits s CROSS JOIN local_personal_rank_rows r
-		WHERE `+personalRankGroup("s", "r")+` AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~'
-		ORDER BY s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key`)
+		WHERE ` + personalRankGroup("s", "r") + ` AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~'
+		ORDER BY s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key`
+	if dialect == store.Postgres {
+		query = `
+			SELECT s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key
+			FROM personal_scan_rank_splits s CROSS JOIN LATERAL (
+				SELECT r.sort_key FROM local_personal_rank_rows r WHERE ` + personalRankGroup("s", "r") + `
+				AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~' AND r.ranked=1 OFFSET 0
+			) r ORDER BY s.library_id,s.scope,s.kind,s.coverage,s.ordering,s.prefix,r.sort_key`
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}

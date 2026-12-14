@@ -52,7 +52,7 @@ func TestStatsFirstBodyByteIgnoresPipelinedReplies(t *testing.T) {
 	batch := make([]*bodyFlight, len(ids))
 	for i, id := range ids {
 		ctx, cancel := context.WithCancelCause(context.Background())
-		t.Cleanup(cancel)
+		t.Cleanup(func() { cancel(nil) })
 		if err := p.bodyAdmission.Acquire(ctx, core.PriorityReadahead); err != nil {
 			t.Fatal(err)
 		}

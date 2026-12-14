@@ -24,7 +24,8 @@ const (
 	ActionJobTotal               = 12 * time.Hour
 	ActionJobAttempts            = 1000000
 	ActionJobConcurrency         = 2
-	interactiveExpandConcurrency = 4
+	interactiveExpandConcurrency = 2
+	maxQueuedViewerExpansions    = 64
 	ResolverJobConcurrency       = 4
 	actionJobMinDelay            = 100 * time.Millisecond
 	viewJobStepLimit             = time.Minute
@@ -40,7 +41,7 @@ type ActionJobStatus struct {
 	Label        string        `json:"label,omitempty"`
 	Kind         string        `json:"kind,omitempty"`
 	Code         string        `json:"code,omitempty"`
-	State        string        `json:"state"` // running, done, canceled, error
+	State        string        `json:"state"` // queued, running, done, canceled, error
 	Progress     string        `json:"progress,omitempty"`
 	Outcome      string        `json:"outcome,omitempty"`
 	Error        string        `json:"error,omitempty"`
@@ -184,7 +185,7 @@ func (m *Manager) pruneJobHistory(pluginID, key, path string) {
 			return true
 		}
 		count++
-		if s.State == "running" {
+		if s.State == "running" || s.State == "queued" {
 			return true
 		}
 		current := candidate{key: ks, started: s.Started}
@@ -354,7 +355,8 @@ func (m *Manager) IsExpandJobRunning(pluginID, dedupKey string) bool {
 	}
 	key := pluginID + "|expand|" + dedupKey
 	if v, ok := m.jobs.Load(key); ok {
-		return v.(*actionJob).snapshot().State == "running"
+		state := v.(*actionJob).snapshot().State
+		return state == "running" || state == "queued"
 	}
 	return false
 }
@@ -386,7 +388,7 @@ func (m *Manager) JoinExpandJob(pluginID, dedupKey string, interactive bool) boo
 func (m *Manager) joinExpandJob(key string, interactive bool) bool {
 	if old, ok := m.jobs.Load(key); ok {
 		job := old.(*actionJob)
-		if job.snapshot().State == "running" {
+		if state := job.snapshot().State; state == "running" || state == "queued" {
 			if interactive {
 				job.interactive.Store(true)
 			}
@@ -396,9 +398,59 @@ func (m *Manager) joinExpandJob(key string, interactive bool) bool {
 	return false
 }
 
+type queuedViewerExpansion struct {
+	job      *actionJob
+	admitted chan struct{}
+	ctx      context.Context
+}
+
+// dispatchViewerExpansions admits waiting opens in arrival order under jobsMu.
+func (m *Manager) dispatchViewerExpansions(pluginID string) {
+	queue := m.viewerExpansions[pluginID]
+	if len(queue) == 0 {
+		return
+	}
+	active := 0
+	prefix := pluginID + "|expand|"
+	m.jobs.Range(func(k, v any) bool {
+		job := v.(*actionJob)
+		if strings.HasPrefix(k.(string), prefix) && job.viewerExpansion && job.snapshot().State == "running" {
+			active++
+		}
+		return true
+	})
+	remaining := queue[:0]
+	for _, entry := range queue {
+		if entry.ctx.Err() != nil {
+			continue
+		}
+		if active >= interactiveExpandConcurrency {
+			remaining = append(remaining, entry)
+			continue
+		}
+		entry.job.mu.Lock()
+		if entry.job.status.State != "queued" || entry.ctx.Err() != nil {
+			entry.job.mu.Unlock()
+			continue
+		}
+		entry.job.status.State = "running"
+		entry.job.status.Started = time.Now().UTC()
+		entry.job.mu.Unlock()
+		close(entry.admitted)
+		active++
+	}
+	clear(queue[len(remaining):])
+	if len(remaining) == 0 {
+		delete(m.viewerExpansions, pluginID)
+	} else {
+		m.viewerExpansions[pluginID] = remaining
+	}
+}
+
 func (m *Manager) signalExpandCapacity(pluginID string) {
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
+	m.dispatchViewerExpansions(pluginID)
 	if changed := m.expandCapacity[pluginID]; changed != nil {
 		delete(m.expandCapacity, pluginID)
 		close(changed)
@@ -421,7 +473,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	}
 	resolverPrefix := pluginID + "|resolver|"
 	hostPrefix := pluginID + "|host|"
-	var activeAction, activeViewer int
+	var activeAction int
 	var viewerDemand bool
 	m.jobs.Range(func(k, v any) bool {
 		ks := k.(string)
@@ -435,14 +487,12 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 		if strings.HasPrefix(ks, expandPrefix) && job.interactive.Load() {
 			viewerDemand = true
 		}
-		if job.viewerExpansion {
-			activeViewer++
-		} else {
+		if !job.viewerExpansion {
 			activeAction++
 		}
 		return true
 	})
-	if interactive && activeViewer >= interactiveExpandConcurrency {
+	if interactive && len(m.viewerExpansions[pluginID]) >= maxQueuedViewerExpansions {
 		return false, ErrJobsBusy
 	}
 	if !interactive && (viewerDemand || activeAction >= ActionJobConcurrency) {
@@ -469,7 +519,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	if !admitted {
 		return false, context.Canceled
 	}
-	ctx, cancel := context.WithTimeout(parent, ceilings.deadline)
+	waiting, cancel := context.WithCancel(parent)
 	j := &actionJob{
 		viewerExpansion: interactive,
 		cancel:          cancel,
@@ -483,12 +533,37 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 		},
 	}
 	j.interactive.Store(interactive)
+	var admittedViewer chan struct{}
+	if interactive {
+		j.status.State = "queued"
+		admittedViewer = make(chan struct{})
+		if m.viewerExpansions == nil {
+			m.viewerExpansions = make(map[string][]queuedViewerExpansion)
+		}
+		m.viewerExpansions[pluginID] = append(m.viewerExpansions[pluginID], queuedViewerExpansion{j, admittedViewer, waiting})
+	}
 	m.jobs.Store(key, j)
+	m.dispatchViewerExpansions(pluginID)
 	go func() {
 		defer done()
 		defer m.signalExpandCapacity(pluginID)
 		defer cancel()
 		defer close(j.done)
+		if afterFinish != nil {
+			defer afterFinish()
+		}
+		if admittedViewer != nil {
+			select {
+			case <-admittedViewer:
+			case <-waiting.Done():
+			}
+			if waiting.Err() != nil {
+				j.finish("canceled", "")
+				return
+			}
+		}
+		ctx, stop := context.WithTimeout(waiting, ceilings.deadline)
+		defer stop()
 		err := fn(ctx, &ExpandJobRunner{m: m, pluginID: pluginID, job: j})
 		if err != nil {
 			state := "error"
@@ -514,9 +589,6 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			}
 		} else {
 			j.finish("done", "")
-		}
-		if afterFinish != nil {
-			afterFinish()
 		}
 	}()
 	return true, nil

@@ -94,7 +94,6 @@ type liveSearchMemo struct {
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
 	background      *lifecycle.Group
-	expansionQueue  deferredExpansions
 	scheduleNow     func() time.Time
 	hostKindsMu     sync.RWMutex
 	hostKinds       map[string]*HostKind
@@ -2213,7 +2212,7 @@ func (c *KindCatalog) Search(ctx context.Context, lib core.Library, query string
 		// A search that names an artist (or any container the kind expands on
 		// open) gets that container's whole discography, not only what the
 		// search itself happened to store: the same expansion its page runs.
-		combined, namedKey, discography = c.expandNamedContainer(ctx, rec, lib, query, combined)
+		combined, namedKey, discography = c.storedNamedDiscography(ctx, rec, lib, query, combined)
 	}
 	return c.projectSearchHits(ctx, rec, lib, query, q, combined, namedKey, discography)
 }

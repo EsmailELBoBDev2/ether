@@ -199,16 +199,18 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 		firstPage := make(chan struct{})
 		var firstOnce sync.Once
 		signal := func() { firstOnce.Do(func() { close(firstPage) }) }
+		ws := &expandWaitState{firstPage: firstPage, startedAt: time.Now()}
 		target := t
 		started, startErr := c.mgr.StartExpandJobPriority(rec.PluginID, routePath, dedupKey, true, func(jobCtx context.Context, run *plugins.ExpandJobRunner) error {
-			defer func() {
-				expandReady.Delete(dedupKey)
-				signal()
-			}()
+			defer signal()
 			<-ready
 			c.markExpansionRunning(jobCtx, rec, lib.ID, target.facet, target.valueKey)
 			return c.runFacetExpansion(jobCtx, run, rec, lib.ID, routePath, target, signal)
-		}, nil)
+		}, func() {
+			<-ready
+			expandReady.CompareAndDelete(dedupKey, ws)
+			signal()
+		})
 		if startErr == nil && !started {
 			close(ready)
 			expandLaunchMu.Unlock()
@@ -223,7 +225,6 @@ func (c *KindCatalog) MaybeExpand(ctx context.Context, lib core.Library, q front
 			c.log.Debug("facet expansion deferred", "plugin", rec.PluginID, "kind", rec.KindKey, "facet", t.facet, "err", startErr)
 			continue
 		}
-		ws := &expandWaitState{firstPage: firstPage, startedAt: time.Now()}
 		expandReady.Store(dedupKey, ws)
 		waits = append(waits, ws)
 		close(ready)
@@ -418,7 +419,7 @@ func (c *KindCatalog) runFacetExpansion(jobCtx context.Context, run *plugins.Exp
 		}
 
 		next := page.EffectiveCursor()
-		if next == "" || len(page.Items) == 0 || seenCursor[next] || totalAccepted >= MaxKindExpandItems {
+		if next == "" || seenCursor[next] || totalAccepted >= MaxKindExpandItems {
 			break
 		}
 		seenCursor[next] = true
@@ -451,12 +452,6 @@ func containerExpandDedupKey(pluginID, kindKey string, itemRef core.ItemRef) str
 // self-refresh), and timedOut is true when page 1 did not finish within the
 // bounded wait.
 func (c *KindCatalog) maybeExpandContainer(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, container core.KindItem) (bool, bool) {
-	return c.expandContainer(ctx, rec, lib, container, true)
-}
-
-// expandContainer starts (or joins) a container's expansion. A viewer's open
-// uses the viewer pool. A speculative search expansion can be deferred.
-func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, container core.KindItem, interactive bool) (bool, bool) {
 	if c == nil || c.items == nil || c.mgr == nil || core.NoContainerExpand(ctx) {
 		return false, false
 	}
@@ -475,9 +470,6 @@ func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindR
 	routePath := "/ether/v1/kinds/" + rec.KindKey + "/expand"
 	dedupKey := containerExpandDedupKey(rec.PluginID, rec.KindKey, container.Ref)
 
-	if !interactive && c.deferIfBlocked(dedupKey, rec, lib, container) {
-		return false, false
-	}
 	now := c.items.Now()
 	exp, hasExp, expErr := c.items.GetFacetExpansion(ctx, rec.PluginID, rec.KindKey, containerExpandFacet, container.ID)
 	if expErr == nil && hasExp {
@@ -492,15 +484,10 @@ func (c *KindCatalog) expandContainer(ctx context.Context, rec pluginitems.KindR
 		}
 	}
 
-	started, pending, err := c.startContainerFill(ctx, rec, dedupKey, routePath, interactive, func(jobCtx context.Context, run *plugins.ExpandJobRunner, signal func()) error {
+	started, pending, _ := c.startContainerFill(ctx, rec, dedupKey, routePath, true, func(jobCtx context.Context, run *plugins.ExpandJobRunner, signal func()) error {
 		c.markExpansionRunning(jobCtx, rec, lib.ID, containerExpandFacet, container.ID)
 		return c.runContainerExpansion(jobCtx, run, rec, lib.ID, routePath, container, signal)
 	})
-	var busy *plugins.ExpandJobBusyError
-	if !interactive && errors.As(err, &busy) {
-		c.log.Debug("container expansion deferred", "plugin", rec.PluginID, "kind", rec.KindKey, "container", container.ID, "level", container.Level, "err", err)
-		c.deferExpansion(dedupKey, rec, lib, container, busy.Retry)
-	}
 	return started, pending
 }
 
@@ -525,7 +512,11 @@ func (c *KindCatalog) startContainerFill(ctx context.Context, rec pluginitems.Ki
 		defer signal()
 		<-ready
 		return fill(jobCtx, run, signal)
-	}, func() { expandReady.CompareAndDelete(dedupKey, ws) })
+	}, func() {
+		<-ready
+		expandReady.CompareAndDelete(dedupKey, ws)
+		signal()
+	})
 	if started {
 		expandReady.Store(dedupKey, ws)
 	}

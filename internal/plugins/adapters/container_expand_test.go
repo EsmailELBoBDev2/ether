@@ -296,7 +296,7 @@ func (h *containerExpandHarness) mustItem(t *testing.T, extID string) core.KindI
 	return it
 }
 
-func TestExactArtistSearchKeepsStoredDiscographyWhileExpansionRuns(t *testing.T) {
+func TestExactArtistSearchKeepsStoredDiscographyWithoutExpanding(t *testing.T) {
 	h := newContainerExpandHarness(t, "community.example.search.local", 24, nil)
 	ctx := t.Context()
 	rec, err := h.items.GetKind(ctx, h.plugin, "music")
@@ -329,15 +329,12 @@ func TestExactArtistSearchKeepsStoredDiscographyWhileExpansionRuns(t *testing.T)
 	if err != nil || searchErr != nil || len(titles) != 2 || titles[1].Title != "Stored Album" {
 		t.Fatalf("local artist search = %+v, %v, context %v", titles, err, searchErr)
 	}
-	// The expansion is detached from the request. Give its worker time to
-	// reach the plugin even when the local search used most of its budget.
-	background, cancelBackground := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelBackground()
 	select {
 	case <-started:
-	case <-background.Done():
-		t.Fatal("artist expansion did not start in the background")
+		t.Fatal("search started an expansion for an unopened artist")
+	case <-time.After(100 * time.Millisecond):
 	}
+
 }
 
 func TestContainerExpandOnOpen(t *testing.T) {
@@ -1531,7 +1528,7 @@ func TestPlexAudioPlayQueueExpandsNeverOpenedArtist(t *testing.T) {
 func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	h := newContainerExpandHarness(t, "community.example.deferred", 24, nil)
 	ctx := context.Background()
-	// Named searches schedule background fills only on live-search kinds.
+	// Keep live search enabled while explicit opens exercise viewer admission.
 	rec, err := h.items.GetKind(ctx, h.plugin, "music")
 	if err != nil {
 		t.Fatal(err)
@@ -1604,10 +1601,22 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 		t.Fatal("fill did not return Pending while the plugin was still working")
 	}
 
-	searchCtx := core.WithLocalResponse(ctx)
-	items, err := h.kc.Search(searchCtx, h.lib, queued.Title, frontend.ItemQuery{}, 20)
-	if err != nil || !slices.ContainsFunc(items, func(item core.Title) bool { return item.Key == queued.Key }) {
-		t.Fatalf("search did not find the queued artist: %v, %v", items, err)
+	releaseSecondViewer := make(chan struct{})
+	defer close(releaseSecondViewer)
+	if started, err := h.mgr.StartExpandJobPriority(h.plugin, "/test", "viewer-two", true,
+		func(ctx context.Context, _ *plugins.ExpandJobRunner) error {
+			select {
+			case <-releaseSecondViewer:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}, nil); err != nil || !started {
+		t.Fatalf("fill second viewer slot: %v, %v", started, err)
+	}
+	pending, err := h.kc.FillChildren(ctx, h.lib, queued.ID)
+	if err != nil || !pending {
+		t.Fatalf("queued fill returned pending=%v, err=%v", pending, err)
 	}
 	select {
 	case <-queuedStarted:

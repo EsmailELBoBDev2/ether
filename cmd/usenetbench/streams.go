@@ -157,40 +157,67 @@ func readStream(ctx context.Context, engine *stream.Engine, index int, f streamF
 	buf := make([]byte, cfg.ReadSize)
 	var playStart time.Time // playhead origin; moves later on each rebuffer
 	bufferBytes := pace * cfg.Buffer.Seconds()
+	readSize := int64(len(buf))
+	if pace > 0 && bufferBytes >= 1 {
+		// Refill at most half the window at once so filling the buffer
+		// leaves time for the next read before the playhead reaches it.
+		readSize = int64(min(float64(readSize), max(1, math.Floor(bufferBytes/2))))
+	}
 	for off := int64(0); off < size; {
+		if err := ctx.Err(); err != nil {
+			r.Error = err.Error()
+			return r
+		}
+		chunk := min(readSize, size-off)
+		dueOffset := off
+		if pace > 0 && bufferBytes < 1 {
+			// With no room to buffer a byte, deliver each read when its
+			// entire chunk is due. Start the clock with the first read.
+			dueOffset += chunk
+			if playStart.IsZero() {
+				playStart = start
+			}
+		}
 		if pace > 0 && !playStart.IsZero() {
-			playhead := time.Since(playStart).Seconds() * pace
-			if ahead := float64(off) - playhead; ahead > bufferBytes {
-				wait := time.Duration((ahead - bufferBytes) / pace * float64(time.Second))
+			ready := max(0, float64(off+chunk)-bufferBytes)
+			if bufferBytes < 1 {
+				ready = float64(dueOffset)
+			}
+			waitSeconds := ready/pace - time.Since(playStart).Seconds()
+			if waitSeconds > 0 {
+				wait := time.Duration(min(waitSeconds*float64(time.Second), float64(1<<62)))
+				timer := time.NewTimer(wait)
 				select {
 				case <-ctx.Done():
+					timer.Stop()
 					r.Error = ctx.Err().Error()
 					return r
-				case <-time.After(wait):
+				case <-timer.C:
 				}
 			}
 		}
 		readStart := time.Now()
-		n, readErr := source.ReadAt(buf[:min(int64(len(buf)), size-off)], off)
+		n, readErr := source.ReadAt(buf[:chunk], off)
 		done := time.Now()
 		took := done.Sub(readStart)
 		r.MaxReadSeconds = max(r.MaxReadSeconds, took.Seconds())
+		if pace == 0 && took > cfg.Buffer {
+			r.Stalls++
+			r.StallSeconds += (took - cfg.Buffer).Seconds()
+		}
 		if n > 0 {
 			hash.Write(buf[:n])
-			if playStart.IsZero() {
+			if off == 0 {
 				r.TTFBSeconds = done.Sub(start).Seconds()
 				playStart = done
 			} else if pace > 0 {
-				// The player needed byte off at due; it waited until done.
-				due := playStart.Add(time.Duration(float64(off) / pace * float64(time.Second)))
+				// The read completed after the player needed it.
+				due := playStart.Add(time.Duration(float64(dueOffset) / pace * float64(time.Second)))
 				if late := done.Sub(due); late > 0 {
 					r.Stalls++
 					r.StallSeconds += late.Seconds()
 					playStart = playStart.Add(late)
 				}
-			} else if took > cfg.Buffer {
-				r.Stalls++
-				r.StallSeconds += (took - cfg.Buffer).Seconds()
 			}
 			off += int64(n)
 			r.Bytes = off

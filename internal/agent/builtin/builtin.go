@@ -242,6 +242,7 @@ type ApprovalInfo struct {
 	Note        string
 	CreatedAt   time.Time
 	DecidedAt   *time.Time
+	Outcome     tools.ApprovalOutcome
 }
 
 // ErrApprovalNotFound reports an unknown approval id.

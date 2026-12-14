@@ -448,8 +448,23 @@ func mergePageVariant(cur, draft core.RowPage, viewer int64) (core.RowPage, erro
 
 // ResetPage deletes a saved page; the seeded default applies again.
 func (e *Engine) ResetPage(ctx context.Context, key core.PageKey) error {
+	return e.resetPage(ctx, key, nil)
+}
+
+// ResetPageAt only clears the revision the owner reviewed.
+func (e *Engine) ResetPageAt(ctx context.Context, key core.PageKey, revision int64) error {
+	return e.resetPage(ctx, key, &revision)
+}
+
+func (e *Engine) resetPage(ctx context.Context, key core.PageKey, revision *int64) error {
 	e.saveMu.Lock()
 	defer e.saveMu.Unlock()
+	if revision != nil {
+		page, _ := e.Page(ctx, key)
+		if page.Revision != *revision {
+			return ErrPageConflict
+		}
+	}
 	if err := e.store.deletePage(ctx, key); err != nil {
 		return err
 	}

@@ -78,6 +78,8 @@ func homeScreenTools(d Deps) []tools.Tool {
 		pageResetTool(d),
 		viewerCatalogRulesSetTool(d),
 		viewerTasteSetTool(d),
+		viewerLanguagesSetTool(d),
+		curationUndoTool(d),
 	}
 }
 
@@ -150,6 +152,11 @@ func viewerProfileTool(d Deps) tools.Tool {
 			}
 			if taste, err := d.Viewers.Taste(ctx, user); err == nil && taste != nil {
 				data["taste"] = compactTaste(taste)
+			}
+			if svc, ok := d.Viewers.(viewerLanguageService); ok {
+				if langs, err := svc.PreferredLanguages(ctx, viewerID); err == nil {
+					data["preferredLanguages"] = langs
+				}
 			}
 			if rules, err := d.Viewers.CatalogRules(ctx, viewerID); err == nil {
 				data["catalogRules"] = rules
@@ -555,6 +562,7 @@ func pageApplyTool(d Deps) tools.Tool {
 			return propose("Update Home screen", desc, details, built.proposalInput, func(ctx context.Context) (_ tools.Result, applyErr error) {
 				createdIDs := make(map[string]string, len(newSpecs))
 				createdOut := make([]map[string]any, 0, len(newSpecs))
+				createdSpecs := make([]core.CollectionSpec, 0, len(newSpecs))
 				var create func(context.Context, core.CollectionSpec) (*core.CollectionSpec, error)
 				if d.Collections != nil {
 					create = d.Collections.CreateSpec
@@ -580,6 +588,7 @@ func pageApplyTool(d Deps) tools.Tool {
 						return tools.Result{}, err
 					}
 					createdIDs[nc.tempID] = created.ID
+					createdSpecs = append(createdSpecs, *created)
 					createdOut = append(createdOut, map[string]any{"id": created.ID, "name": created.Name})
 				}
 				pageToSave := cloneRowPage(finalDraft)
@@ -617,10 +626,11 @@ func pageApplyTool(d Deps) tools.Tool {
 				if len(createdOut) > 0 {
 					data["createdCollections"] = createdOut
 				}
-				return tools.Result{
+				return reversibleResult(tools.Result{
 					Data:  data,
 					Links: []tools.Link{{Label: "Open Home Screens", Route: "/recommendations"}},
-				}, nil
+				}, curationUndo{Kind: "page", Page: key, ViewerID: viewerID, Collections: createdSpecs},
+					pageState(doc.Saved, doc.Page), pageState(true, saved)), nil
 			}), nil
 		},
 	})
@@ -631,8 +641,9 @@ func pageResetTool(d Deps) tools.Tool {
 		Name: "page_reset", Title: "Reset Home screen", Destructive: true,
 		Description: "Propose resetting a page: when viewerId>0, removes that viewer's custom variant and viewer-only rows so they see the shared layout again; when viewerId=0, resets the entire page back to Ether's default layout.",
 		InputSchema: schema(map[string]any{
-			"page":     pString(`Page key ("home" or "library:<id>/<tab>"). Defaults to "home".`, 80),
-			"viewerId": pInt("Optional viewer ID (0 = reset whole page to defaults; >0 = reset only this viewer's changes)", 0, 1<<50),
+			"page":             pString(`Page key ("home" or "library:<id>/<tab>"). Defaults to "home".`, 80),
+			"expectedRevision": pInt("Revision of the page being reset", 0, 1<<50),
+			"viewerId":         pInt("Optional viewer ID (0 = reset whole page to defaults; >0 = reset only this viewer's changes)", 0, 1<<50),
 		}),
 		Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
 			if d.Pages == nil {
@@ -650,6 +661,12 @@ func pageResetTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, mapPageErr(err)
 			}
+			if rev, present, err := optInt64Arg(in, "expectedRevision", 0); err != nil {
+				return tools.Result{}, err
+			} else if present && rev != doc.Page.Revision {
+				return tools.Result{}, tools.Userf("This page changed. Open the current page before trying again.")
+			}
+			inputCopy := map[string]any{"page": string(key), "viewerId": viewerID, "expectedRevision": doc.Page.Revision}
 			if viewerID > 0 {
 				if d.Viewers == nil {
 					return tools.Result{}, tools.Userf(viewersUnavailable)
@@ -674,33 +691,34 @@ func pageResetTool(d Deps) tools.Tool {
 					{Label: "Viewer", Value: targetName},
 					{Label: "Effect", Value: "Removes viewer-only rows and overrides; viewer reverts to shared layout"},
 				}
-				inputCopy := map[string]any{"page": string(key), "viewerId": viewerID}
+
 				return propose("Reset viewer Home screen", fmt.Sprintf("Reset %s customizations for %s", pageDisplayName(key), targetName), details, inputCopy,
 					func(ctx context.Context) (tools.Result, error) {
 						saved, err := d.Pages.SavePageVariant(ctx, draft, viewerID)
 						if err != nil {
 							return tools.Result{}, mapPageErr(err)
 						}
-						return tools.Result{
+						return reversibleResult(tools.Result{
 							Data:  map[string]any{"reset": true, "page": saved.Key, "viewerId": viewerID, "revision": saved.Revision},
 							Links: []tools.Link{{Label: "Open Home Screens", Route: "/recommendations"}},
-						}, nil
+						}, curationUndo{Kind: "page", Page: key, ViewerID: viewerID},
+							pageState(doc.Saved, doc.Page), pageState(true, saved)), nil
 					}), nil
 			}
 			details := []tools.ProposalDetail{
 				{Label: "Page", Value: string(key)},
 				{Label: "Effect", Value: "Deletes saved layout and restores Ether default rows"},
 			}
-			inputCopy := map[string]any{"page": string(key), "viewerId": 0}
+
 			return propose("Reset Home screen", fmt.Sprintf("Reset %s to Ether defaults", pageDisplayName(key)), details, inputCopy,
 				func(ctx context.Context) (tools.Result, error) {
-					if err := d.Pages.ResetPage(ctx, key); err != nil {
+					if err := resetPageAt(ctx, d.Pages, key, doc.Page.Revision); err != nil {
 						return tools.Result{}, mapPageErr(err)
 					}
-					return tools.Result{
+					return reversibleResult(tools.Result{
 						Data:  map[string]any{"reset": true, "page": key},
 						Links: []tools.Link{{Label: "Open Home Screens", Route: "/recommendations"}},
-					}, nil
+					}, curationUndo{Kind: "page", Page: key}, pageState(doc.Saved, doc.Page), pageState(false, core.RowPage{})), nil
 				}), nil
 		},
 	})
@@ -714,6 +732,7 @@ func viewerCatalogRulesSetTool(d Deps) tools.Tool {
 			"viewerId":          pInt("Target viewer ID (cannot be the owner)", 1, 1<<50),
 			"mode":              pEnum("Rule mode", "inherit", "custom", "exempt"),
 			"visibilityDefault": pEnum("Default visibility when mode='custom'", "show", "hide"),
+			"expectedSettings":  pString(expectedSettingsDescription, 64),
 			"exclusions": map[string]any{
 				"type": "array", "maxItems": 50,
 				"description": "Ordered visibility rules (first match wins) when mode='custom'",
@@ -793,16 +812,27 @@ func viewerCatalogRulesSetTool(d Deps) tools.Tool {
 				details = append(details, tools.ProposalDetail{Label: "Default visibility", Value: defDesc})
 				details = append(details, tools.ProposalDetail{Label: "Rules", Value: fmt.Sprintf("%d rule group(s)", len(rules.Exclusions))})
 			}
-			saved := rules
-			return propose("Update viewer catalog rules", fmt.Sprintf("Set catalog visibility rules (%s) for %s", rules.Mode, targetName), details, in,
+			before, err := d.Viewers.CatalogRules(ctx, viewerID)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			replay, match, err := withSettingMatch(in, before)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			return propose("Update catalogue visibility", fmt.Sprintf("Change what %s can see in the catalogue", targetName), details, replay,
 				func(ctx context.Context) (tools.Result, error) {
-					if err := d.Viewers.SetCatalogRules(ctx, viewerID, saved); err != nil {
+					if err := d.Viewers.SetCatalogRules(tools.WithSettingMatch(ctx, match), viewerID, rules); err != nil {
 						return tools.Result{}, err
 					}
-					return tools.Result{
-						Data:  map[string]any{"updated": true, "viewerId": viewerID, "mode": saved.Mode},
+					saved, err := d.Viewers.CatalogRules(context.WithoutCancel(ctx), viewerID)
+					if err != nil {
+						return tools.Result{}, err
+					}
+					return reversibleResult(tools.Result{
+						Data:  map[string]any{"updated": true, "viewerId": viewerID, "mode": saved.Mode, "visibilityDefault": saved.VisibilityDefault, "ruleCount": len(saved.Exclusions), "exceptionCount": len(saved.Exemptions)},
 						Links: []tools.Link{{Label: "Open Viewers", Route: "/viewers"}},
-					}, nil
+					}, curationUndo{Kind: "catalogue", ViewerID: viewerID}, before, saved), nil
 				}), nil
 		},
 	})
@@ -813,8 +843,9 @@ func viewerTasteSetTool(d Deps) tools.Tool {
 		Name: "viewer_taste_set", Title: "Set viewer taste overrides",
 		Description: "Propose boosting or suppressing genres, people (TMDB IDs), or keywords in a viewer's learned taste profile (weight -1.0 to 1.0) and refreshing their personalized recommendations.",
 		InputSchema: schema(map[string]any{
-			"viewerId": pInt("Viewer ID from viewers_list", 1, 1<<50),
-			"merge":    pBool("Merge into existing overrides by (kind, value) (default true); false replaces all overrides"),
+			"viewerId":         pInt("Viewer ID from viewers_list", 1, 1<<50),
+			"merge":            pBool("Merge into existing overrides by (kind, value) (default true); false replaces all overrides"),
+			"expectedSettings": pString(expectedSettingsDescription, 64),
 			"overrides": map[string]any{
 				"type": "array", "maxItems": 50,
 				"items": map[string]any{
@@ -848,17 +879,17 @@ func viewerTasteSetTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
+			before, err := currentTasteOverrides(ctx, d.Viewers, user)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			replay, match, err := withSettingMatch(in, before)
+			if err != nil {
+				return tools.Result{}, err
+			}
 			finalOverrides := incoming
 			if mergeExisting {
-				taste, err := d.Viewers.Taste(ctx, user)
-				if err != nil {
-					return tools.Result{}, err
-				}
-				var existing []core.TasteOverride
-				if taste != nil {
-					existing = taste.Overrides
-				}
-				finalOverrides = mergeTasteOverrides(existing, incoming)
+				finalOverrides = mergeTasteOverrides(before, incoming)
 			}
 			targetName := firstNonEmpty(sum.Title, sum.Username, fmt.Sprintf("Viewer %d", viewerID))
 			summaries := make([]string, 0, len(incoming))
@@ -871,21 +902,21 @@ func viewerTasteSetTool(d Deps) tools.Tool {
 			}
 			savedUser := *user
 			savedOverrides := slices.Clone(finalOverrides)
-			return propose("Update viewer taste", fmt.Sprintf("Update taste overrides for %s", targetName), details, in,
+			return propose("Update viewer taste", fmt.Sprintf("Adjust recommendations for %s", targetName), details, replay,
 				func(ctx context.Context) (tools.Result, error) {
-					profile, err := d.Viewers.SetTasteOverrides(ctx, &savedUser, savedOverrides)
+					profile, err := d.Viewers.SetTasteOverrides(tools.WithSettingMatch(ctx, match), &savedUser, savedOverrides)
 					if err != nil {
 						return tools.Result{}, err
 					}
 					refreshErr := d.Viewers.RefreshViewer(ctx, &savedUser)
-					count := len(savedOverrides)
+					saved := savedOverrides
 					if profile != nil {
-						count = len(profile.Overrides)
+						saved = profile.Overrides
 					}
-					return tools.Result{
-						Data:  map[string]any{"updated": true, "viewerId": viewerID, "overrideCount": count, "overrides": savedOverrides, "refreshed": refreshErr == nil},
+					return reversibleResult(tools.Result{
+						Data:  map[string]any{"updated": true, "viewerId": viewerID, "overrideCount": len(saved), "changedPreferences": incoming, "refreshed": refreshErr == nil},
 						Links: []tools.Link{{Label: "Open Viewers", Route: "/viewers"}},
-					}, nil
+					}, curationUndo{Kind: "taste", ViewerID: viewerID}, before, saved), nil
 				}), nil
 		},
 	})
@@ -1838,6 +1869,9 @@ func compactTaste(t *core.TasteProfile) map[string]any {
 }
 
 func mapPageErr(err error) error {
+	if err == nil {
+		return nil
+	}
 	if errors.Is(err, core.ErrNotFound) {
 		return tools.Userf("page or viewer not found")
 	}

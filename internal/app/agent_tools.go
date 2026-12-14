@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -254,6 +255,10 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Reset Home screen")
 	case "viewer_catalog_rules_set":
 		return extend.T("Set viewer catalog visibility rules")
+	case "viewer_languages_set":
+		return extend.T("Change preferred languages")
+	case "curation_undo":
+		return extend.T("Undo a Home screen or viewer change")
 	case "viewer_taste_set":
 		return extend.T("Set viewer taste overrides")
 	default:
@@ -777,11 +782,11 @@ func (ar *appApprovalReader) Approval(ctx context.Context, id string) (builtin.A
 		return builtin.ApprovalInfo{}, builtin.ErrApprovalNotFound
 	}
 	var info builtin.ApprovalInfo
-	var decisionNote, failureReason, threadID string
+	var decisionNote, failureReason, threadID, outcome string
 	var createdMs, decidedMs int64
 	err := ar.a.db.QueryRowContext(ctx,
-		`SELECT id, tool_name, category, description, status, decision_note, failure_reason, created_at, decided_at, thread_id FROM agent_approvals WHERE id=?`, id).
-		Scan(&info.ID, &info.Tool, &info.Category, &info.Description, &info.Status, &decisionNote, &failureReason, &createdMs, &decidedMs, &threadID)
+		`SELECT id, tool_name, category, description, status, decision_note, failure_reason, created_at, decided_at, thread_id, outcome FROM agent_approvals WHERE id=?`, id).
+		Scan(&info.ID, &info.Tool, &info.Category, &info.Description, &info.Status, &decisionNote, &failureReason, &createdMs, &decidedMs, &threadID, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return builtin.ApprovalInfo{}, builtin.ErrApprovalNotFound
 	}
@@ -798,6 +803,9 @@ func (ar *appApprovalReader) Approval(ctx context.Context, id string) (builtin.A
 			info.Status = "pending_secret"
 			decisionNote = "The owner must submit the add-on URL in the console before the source is added."
 		}
+	}
+	if err := json.Unmarshal([]byte(outcome), &info.Outcome); err != nil {
+		return builtin.ApprovalInfo{}, err
 	}
 	info.Note = firstNonEmptyStr(decisionNote, failureReason)
 	if createdMs > 0 {
@@ -1367,7 +1375,7 @@ func (vs *appViewerService) SetTasteOverrides(ctx context.Context, user *core.Us
 		return nil, core.ErrNotAvailable
 	}
 	var profile core.TasteProfile
-	err := vs.a.curationRequest(ctx, "PUT", viewerCurationPath(user.ID, "taste/overrides"), "", map[string]any{"overrides": overrides}, &profile)
+	err := vs.a.curationRequest(ctx, "PUT", viewerCurationPath(user.ID, "taste/overrides"), tools.SettingMatch(ctx), map[string]any{"overrides": overrides}, &profile)
 	return &profile, err
 }
 
@@ -1389,7 +1397,7 @@ func (vs *appViewerService) SetCatalogRules(ctx context.Context, viewerID int64,
 	if vs.a.catalog == nil {
 		return core.ErrNotAvailable
 	}
-	return vs.a.curationRequest(ctx, "PUT", viewerCurationPath(viewerID, "catalog-rules"), "", rules, nil)
+	return vs.a.curationRequest(ctx, "PUT", viewerCurationPath(viewerID, "catalog-rules"), tools.SettingMatch(ctx), rules, nil)
 }
 
 type appPageService struct {

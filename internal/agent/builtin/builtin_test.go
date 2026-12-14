@@ -513,8 +513,8 @@ func callTool(t *testing.T, cat *tools.Catalogue, ctx context.Context, p tools.P
 func TestBuiltinCatalogueAndSchemaInvariants(t *testing.T) {
 	_, d := buildDeps()
 	all := builtin.All(d)
-	if len(all) != 61 {
-		t.Fatalf("expected 61 built-in tools, got %d", len(all))
+	if len(all) != 63 {
+		t.Fatalf("expected 63 built-in tools, got %d", len(all))
 	}
 
 	wantRead := []string{

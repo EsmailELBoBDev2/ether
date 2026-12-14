@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/agent/tools"
@@ -91,4 +92,29 @@ func (ps *appPageService) CreatePageCollection(ctx context.Context, spec core.Co
 
 func (ps *appPageService) DeletePageCollection(ctx context.Context, id string) error {
 	return ps.a.curationRequest(ctx, http.MethodDelete, "/api/collections/"+url.PathEscape(id), "", nil, nil)
+}
+
+func (ps *appPageService) ResetPageAt(ctx context.Context, key core.PageKey, revision int64) error {
+	return ps.a.curationRequest(ctx, http.MethodDelete, pageCurationPath(key), strconv.FormatInt(revision, 10), nil, nil)
+}
+
+func (ps *appPageService) RemoveUnusedPageCollection(ctx context.Context, created core.CollectionSpec) bool {
+	return created.UpdatedAt != nil && ps.a.curationRequest(ctx, http.MethodDelete,
+		"/api/collections/"+url.PathEscape(created.ID)+"?unused=1", created.UpdatedAt.UTC().Format(time.RFC3339Nano), nil, nil) == nil
+}
+
+func (vs *appViewerService) PreferredLanguages(ctx context.Context, id int64) ([]string, error) {
+	if vs.a.personalize == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return vs.a.personalize.PreferredLanguages(ctx, id)
+}
+
+func (vs *appViewerService) SetPreferredLanguages(ctx context.Context, id int64, languages []string) ([]string, error) {
+	var out struct {
+		Languages []string `json:"languages"`
+	}
+	err := vs.a.curationRequest(ctx, http.MethodPut, viewerCurationPath(id, "recommendation-languages"),
+		tools.SettingMatch(ctx), map[string]any{"languages": languages}, &out)
+	return out.Languages, err
 }

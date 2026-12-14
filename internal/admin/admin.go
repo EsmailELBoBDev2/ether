@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admins"
@@ -453,6 +454,7 @@ type Handler struct {
 	imports        providerImports
 	rebuilds       collectionRebuilds
 	pagePreviews   pagePreviewCache
+	viewerCuration [64]sync.Mutex
 }
 
 // NewHandler builds the admin handler. It panics when Deps.Config is nil.

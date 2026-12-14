@@ -410,12 +410,35 @@ func (h *Handler) handleResetEtherCollection(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) handleDeleteCollection(w http.ResponseWriter, r *http.Request) {
-	if err := h.deps.Collections.DeleteSpec(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if r.URL.Query().Get("unused") == "1" {
+		spec, err := h.deps.Collections.GetSpec(r.Context(), id)
+		if err != nil {
+			h.writeServiceError(w, err)
+			return
+		}
+		match := r.Header.Get("If-Match")
+		if match == "" || spec.UpdatedAt == nil || match != spec.UpdatedAt.UTC().Format(time.RFC3339Nano) ||
+			h.deps.Personalization == nil || hasExplicitPageUse(h.deps.Personalization.CollectionUsage(r.Context(), id, nil)) {
+			writeError(w, http.StatusConflict, "conflict", "This collection changed or is used on a page.")
+			return
+		}
+	}
+	if err := h.deps.Collections.DeleteSpec(r.Context(), id); err != nil {
 		h.writeServiceError(w, err)
 		return
 	}
 	h.invalidateOwnerRows()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func hasExplicitPageUse(uses []core.PageUsage) bool {
+	for _, use := range uses {
+		if !use.PickedByEther {
+			return true
+		}
+	}
+	return false
 }
 
 const maxBulkCollections = 500

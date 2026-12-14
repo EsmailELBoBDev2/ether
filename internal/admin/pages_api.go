@@ -264,6 +264,7 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request) {
 		writePageError(w, err)
 		return
 	}
+	setAuditNote(r, string(key), map[string]any{"viewerId": r.URL.Query().Get("variant")})
 	h.writePageDocument(w, r, e, key)
 }
 
@@ -276,10 +277,25 @@ func (h *Handler) handleResetPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := e.ResetPage(r.Context(), key); err != nil {
+	var err error
+	if match := r.Header.Get("If-Match"); match != "" {
+		rev, parseErr := strconv.ParseInt(match, 10, 64)
+		scoped, supported := e.(interface {
+			ResetPageAt(context.Context, core.PageKey, int64) error
+		})
+		if parseErr != nil || rev < 0 || !supported {
+			writeError(w, http.StatusPreconditionFailed, "precondition_failed", "The page revision could not be checked.")
+			return
+		}
+		err = scoped.ResetPageAt(r.Context(), key, rev)
+	} else {
+		err = e.ResetPage(r.Context(), key)
+	}
+	if err != nil {
 		writePageError(w, err)
 		return
 	}
+	setAuditNote(r, string(key), nil)
 	h.writePageDocument(w, r, e, key)
 }
 

@@ -8,7 +8,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 // titleCheck retains the last outcome from databases with older title checks.

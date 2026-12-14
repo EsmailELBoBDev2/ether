@@ -58,9 +58,9 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, true, nil
 	}
 	bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit, NoTotal: q.NoTotal, CheapTotal: q.CheapTotal}
-	// Stremio catalogue cards use title-row fields and artwork. Keep the
-	// facts used by visibility checks without loading credits or trailers.
-	bq.ListDisplayFacts = s.d.Protocol == "stremio" && filter.Query == ""
+	// Stremio catalogue cards without extra filters use title fields and
+	// artwork. Hydrate only what the active visibility policies need.
+	bq.ListPolicyFacts = s.d.Protocol == "stremio" && plainItemFilter(q.Filter)
 	if q.Sort.IsLastViewed() {
 		bq.Sort = core.SortTitle
 		bq.SortLastViewed = true

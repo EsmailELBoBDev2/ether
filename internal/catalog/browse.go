@@ -81,8 +81,12 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	minBucket := c.minuteBucket()
 	ckey := c.browseCountKey(q.Filter)
 	bkey := fmt.Sprintf("after:%d|", q.AfterKey) + fmt.Sprintf("%s|%s|%v|%v|%d|%d|%v|%v", ckey, q.Sort, q.Desc, q.SecondarySorts, offset, limit, q.NoTotal, q.CheapTotal)
-	if q.ListDisplayFacts {
-		ctx = context.WithValue(ctx, listDisplayFactsKey{}, true)
+	if q.ListPolicyFacts {
+		facts := c.policyFacts(c.visibilityFor(ctx)) | c.viewerPolicyFacts(ctx) | core.FactHomeRelease
+		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factSet(facts))
+		bkey += fmt.Sprintf("|list-policy:%d", facts)
+	} else if q.ListDisplayFacts {
+		ctx = context.WithValue(ctx, listDisplayFactsKey{}, factsVisibility)
 		bkey += "|list-display"
 	}
 	cacheable := !filterHasViewerState(q.Filter) && q.Filter.CollectionMembers == 0 && !c.hasLiveCollectionLabels(q.Filter)

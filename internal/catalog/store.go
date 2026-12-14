@@ -1909,7 +1909,7 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		needAt = append(needAt, i)
 	}
 	rank := rankProjectionFrom(ctx)
-	listDisplay, _ := ctx.Value(listDisplayFactsKey{}).(bool)
+	displayFacts, listDisplay := ctx.Value(listDisplayFactsKey{}).(factSet)
 	partial := map[core.RatingKey]bool{}
 	if len(needAt) > 0 && rank != nil {
 		// A ranking window's titles: the projection, then in full each one
@@ -1939,7 +1939,7 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		}
 		facts := factsFull
 		if listDisplay {
-			facts = factsVisibility
+			facts = displayFacts
 		}
 		if err := c.hydrateTitleFacts(ctx, need, facts); err != nil {
 			return nil, err

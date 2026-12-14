@@ -60,10 +60,18 @@ type PageService interface {
 	ResetPage(ctx context.Context, key core.PageKey) error
 }
 
+// CreatedPageCollection identifies a collection created for a Home screen and
+// the settings it had at creation time.
+type CreatedPageCollection struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Revision string `json:"revision"`
+}
+
 // pageCollectionWriter uses the same collection operations as the console.
 type pageCollectionWriter interface {
-	CreatePageCollection(context.Context, core.CollectionSpec) (*core.CollectionSpec, error)
-	DeletePageCollection(context.Context, string) error
+	CreatePageCollection(context.Context, core.CollectionSpec) (CreatedPageCollection, error)
+	RemoveUnusedPageCollection(context.Context, CreatedPageCollection) error
 }
 
 func homeScreenTools(d Deps) []tools.Tool {
@@ -132,6 +140,8 @@ func viewerProfileTool(d Deps) tools.Tool {
 		Description: "Inspect one viewer's profile, content-rating ceiling, allowed libraries, learned taste profile (top genres, keywords, people, decades, languages, overrides), and per-viewer catalog visibility rules.",
 		InputSchema: schema(map[string]any{
 			"viewerId": pInt("Viewer ID from viewers_list", 1, 1<<50),
+			"offset":   pInt("Start after this number of global catalogue rules", 0, 1<<30),
+			"limit":    pInt("Maximum global catalogue rules (default 20)", 1, 40),
 		}, "viewerId"),
 		Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
 			if d.Viewers == nil {
@@ -142,6 +152,10 @@ func viewerProfileTool(d Deps) tools.Tool {
 				return tools.Result{}, err
 			}
 			user, sum, err := lookupViewer(ctx, d.Viewers, viewerID)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			offset, limit, err := curationWindow(in)
 			if err != nil {
 				return tools.Result{}, err
 			}
@@ -160,6 +174,18 @@ func viewerProfileTool(d Deps) tools.Tool {
 			}
 			if rules, err := d.Viewers.CatalogRules(ctx, viewerID); err == nil {
 				data["catalogRules"] = rules
+			}
+			if svc, ok := d.Viewers.(interface {
+				GlobalViewerCatalogRules() ([]core.LibraryExclusion, []string, string)
+			}); ok {
+				rules, ids, defaultMode := svc.GlobalViewerCatalogRules()
+				items := make([]map[string]any, 0, limit)
+				for i, rule := range curationSlice(rules, offset, limit) {
+					items = append(items, map[string]any{"id": ids[i+offset], "rule": rule})
+				}
+				data["globalCatalogueRules"] = items
+				data["globalCatalogueRuleCount"] = len(rules)
+				data["globalCatalogueDefault"] = defaultMode
 			}
 			return tools.Result{Data: data, Links: []tools.Link{{Label: "Open Viewers", Route: "/viewers"}}}, nil
 		},
@@ -417,9 +443,6 @@ func pagePreviewTool(d Deps) tools.Tool {
 				if err != nil {
 					return tools.Result{}, err
 				}
-				if err := built.finalDraft.ValidateStructure(); err != nil {
-					return tools.Result{}, tools.Userf("invalid page draft: %v", err)
-				}
 				draftPage = &built.previewable
 				for _, nc := range built.newCollections {
 					titles := make([]any, 0, len(nc.previewTitles))
@@ -542,15 +565,6 @@ func pageApplyTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			if validator, ok := d.Pages.(interface {
-				NormalizePage(context.Context, core.RowPage) (core.RowPage, error)
-			}); ok {
-				if _, err := validator.NormalizePage(ctx, built.finalDraft); err != nil {
-					return tools.Result{}, mapPageErr(err)
-				}
-			} else if err := built.finalDraft.ValidateStructure(); err != nil {
-				return tools.Result{}, tools.Userf("invalid page update: %v", err)
-			}
 			// Verify assembly via PreviewPage before proposing so invalid source
 			// kinds or parameters are rejected before an approval card appears.
 			preview, err := d.Pages.PreviewPage(ctx, viewer, key, core.PagePreviewRequest{
@@ -607,10 +621,13 @@ func pageApplyTool(d Deps) tools.Tool {
 			return propose("Update Home screen", desc, details, built.proposalInput, func(ctx context.Context) (_ tools.Result, applyErr error) {
 				createdIDs := make(map[string]string, len(newSpecs))
 				createdOut := make([]map[string]any, 0, len(newSpecs))
-				createdSpecs := make([]core.CollectionSpec, 0, len(newSpecs))
-				var create func(context.Context, core.CollectionSpec) (*core.CollectionSpec, error)
-				if d.Collections != nil {
-					create = d.Collections.CreateSpec
+				createdSpecs := make([]CreatedPageCollection, 0, len(newSpecs))
+				create := func(ctx context.Context, spec core.CollectionSpec) (CreatedPageCollection, error) {
+					created, err := d.Collections.CreateSpec(ctx, spec)
+					if err != nil {
+						return CreatedPageCollection{}, err
+					}
+					return CreatedPageCollection{ID: created.ID, Name: created.Name}, nil
 				}
 				if writer, ok := d.Pages.(pageCollectionWriter); ok {
 					create = writer.CreatePageCollection
@@ -620,9 +637,9 @@ func pageApplyTool(d Deps) tools.Tool {
 						}
 						cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 						defer cancel()
-						for _, id := range createdIDs {
-							if err := writer.DeletePageCollection(cleanupCtx, id); err != nil {
-								applyErr = tools.Userf("%s Collection %s could not be removed. Open Collections to review it.", tools.SafeMessage(applyErr), id)
+						for _, created := range createdSpecs {
+							if err := writer.RemoveUnusedPageCollection(cleanupCtx, created); err != nil {
+								applyErr = tools.Userf("%s Collection %s was kept. Open Collections to review it.", tools.SafeMessage(applyErr), created.ID)
 							}
 						}
 					}()
@@ -633,7 +650,7 @@ func pageApplyTool(d Deps) tools.Tool {
 						return tools.Result{}, err
 					}
 					createdIDs[nc.tempID] = created.ID
-					createdSpecs = append(createdSpecs, *created)
+					createdSpecs = append(createdSpecs, created)
 					createdOut = append(createdOut, map[string]any{"id": created.ID, "name": created.Name})
 				}
 				pageToSave := cloneRowPage(finalDraft)
@@ -841,10 +858,15 @@ func viewerCatalogRulesSetTool(d Deps) tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			if rules.Mode == "custom" {
-				if _, err := libraryfilter.CompilePolicy(rules.Exclusions, rules.VisibilityDefault); err != nil {
-					return tools.Result{}, tools.Userf("invalid catalog visibility rules: %v", err)
-				}
+			if validator, ok := d.Viewers.(interface {
+				ValidateViewerRules(catalog.ViewerRules) error
+			}); ok {
+				err = validator.ValidateViewerRules(rules)
+			} else if rules.Mode == "custom" {
+				_, err = libraryfilter.CompilePolicy(rules.Exclusions, rules.VisibilityDefault)
+			}
+			if err != nil {
+				return tools.Result{}, tools.Userf("Check the catalogue visibility rules: %v", err)
 			}
 
 			targetName := firstNonEmpty(sum.Title, sum.Username, fmt.Sprintf("Viewer %d", viewerID))
@@ -858,7 +880,14 @@ func viewerCatalogRulesSetTool(d Deps) tools.Tool {
 					defDesc = "hide (allowlist only)"
 				}
 				details = append(details, tools.ProposalDetail{Label: "Default visibility", Value: defDesc})
-				details = append(details, tools.ProposalDetail{Label: "Rules", Value: fmt.Sprintf("%d rule group(s)", len(rules.Exclusions))})
+				labels := make([]string, 0, len(rules.Exclusions))
+				for _, rule := range rules.Exclusions {
+					labels = append(labels, strings.TrimSpace(rule.Action+" "+rule.Name))
+				}
+				details = append(details, tools.ProposalDetail{
+					Label: "Rules",
+					Value: truncate(fmt.Sprintf("%d rules · %s", len(labels), strings.Join(labels, ", ")), 300),
+				})
 			}
 			before, err := d.Viewers.CatalogRules(ctx, viewerID)
 			if err != nil {
@@ -1162,6 +1191,16 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 		// Omitted viewer data retains the stored choices.
 		if draft.Variants != nil {
 			p.Variants = draft.Variants
+		} else if viewerID == 0 {
+			kept := make(map[string]bool, len(p.Rows))
+			for _, row := range p.Rows {
+				kept[row.ID] = true
+			}
+			for i := range p.Variants {
+				p.Variants[i].Rows = slices.DeleteFunc(p.Variants[i].Rows, func(o core.RowOverride) bool {
+					return o.Row != "" && !kept[o.Row]
+				})
+			}
 		}
 		if draft.ExcludedPicks != nil {
 			p.ExcludedPicks = draft.ExcludedPicks
@@ -1178,20 +1217,9 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 		return nil, err
 	}
 	var replayLayout map[string]any
-	if _, hasLayout := in["layout"]; hasLayout && forApply {
-		var err error
-		replayLayout, err = toJSONMap(map[string]any{
-			"rows": append([]core.Row{}, p.Rows...), "variants": append([]core.PageVariant{}, p.Variants...), "excludedPicks": append([]core.PagePickExclusion{}, p.ExcludedPicks...),
-			"listOrder": p.ListOrder, "onlyFixed": p.OnlyFixed, "skipHome": p.SkipHome, "tuning": p.Tuning,
-		})
-		if err != nil {
-			return nil, err
-		}
-		for k, v := range replayLayout {
-			if v == nil {
-				delete(replayLayout, k)
-			}
-		}
+	if layout, ok := in["layout"].(map[string]any); ok && forApply {
+		replayLayout = cloneMap(layout)
+		replayLayout["rows"] = append([]core.Row{}, p.Rows...)
 	}
 	tempIDs := make(map[string]bool, len(prepared))
 	for _, nc := range prepared {
@@ -1419,10 +1447,23 @@ func buildPageDraft(ctx context.Context, d Deps, doc core.PageDocument, key core
 	}
 
 	previewable := cloneRowPage(p)
+	if validator, ok := d.Pages.(interface {
+		PreparePageDraft(context.Context, core.RowPage, int64) (core.RowPage, error)
+	}); ok {
+		previewable, err = validator.PreparePageDraft(ctx, previewable, viewerID)
+		if err != nil {
+			return nil, mapPageErr(err)
+		}
+	} else if err := previewable.ValidateStructure(); err != nil {
+		return nil, tools.Userf("Invalid page draft: %v", err)
+	}
 	if len(out.rowCollectionRefs) > 0 {
-		previewable.Rows = slices.DeleteFunc(slices.Clone(previewable.Rows), func(r core.Row) bool {
+		previewable.Rows = slices.DeleteFunc(previewable.Rows, func(r core.Row) bool {
 			return out.rowCollectionRefs[r.ID] != ""
 		})
+		for id := range out.rowCollectionRefs {
+			removeOverride(&previewable, 0, id)
+		}
 	}
 	out.finalDraft = p
 	out.previewable = previewable

@@ -13,12 +13,12 @@ import (
 )
 
 type curationUndo struct {
-	Kind        string                `json:"kind"`
-	Page        core.PageKey          `json:"page,omitempty"`
-	ViewerID    int64                 `json:"viewerId,omitempty"`
-	Before      json.RawMessage       `json:"before"`
-	After       string                `json:"after"`
-	Collections []core.CollectionSpec `json:"collections,omitempty"`
+	Kind        string                  `json:"kind"`
+	Page        core.PageKey            `json:"page,omitempty"`
+	ViewerID    int64                   `json:"viewerId,omitempty"`
+	Before      json.RawMessage         `json:"before"`
+	After       string                  `json:"after"`
+	Collections []CreatedPageCollection `json:"collections,omitempty"`
 }
 
 type pageUndoState struct {
@@ -101,12 +101,10 @@ func curationUndoTool(d Deps) tools.Tool {
 					if undo.ViewerID > 0 {
 						data["viewerId"] = undo.ViewerID
 					}
-					if cleanup, ok := d.Pages.(interface {
-						RemoveUnusedPageCollection(context.Context, core.CollectionSpec) bool
-					}); ok {
+					if cleanup, ok := d.Pages.(pageCollectionWriter); ok && len(undo.Collections) > 0 {
 						deleted, kept := []string{}, []string{}
 						for _, c := range undo.Collections {
-							if cleanup.RemoveUnusedPageCollection(ctx, c) {
+							if cleanup.RemoveUnusedPageCollection(ctx, c) == nil {
 								deleted = append(deleted, c.ID)
 							} else {
 								kept = append(kept, c.ID)

@@ -9,10 +9,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/agent/builtin"
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -44,11 +45,17 @@ func (a *App) curationRequest(ctx context.Context, method, path, match string, b
 	if w.Code >= 400 {
 		var failure struct {
 			Error struct {
-				Message string `json:"message"`
+				Message string             `json:"message"`
+				Fields  []admin.FieldError `json:"fields"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(w.Body.Bytes(), &failure) == nil && failure.Error.Message != "" && w.Code < 500 {
-			return tools.Userf("%s", failure.Error.Message)
+		if w.Code < 500 && json.Unmarshal(w.Body.Bytes(), &failure) == nil {
+			if len(failure.Error.Fields) > 0 {
+				return tools.Userf("%s", failure.Error.Fields[0].Message)
+			}
+			if failure.Error.Message != "" {
+				return tools.Userf("%s", failure.Error.Message)
+			}
 		}
 		return fmt.Errorf("console request failed with status %d", w.Code)
 	}
@@ -84,23 +91,19 @@ func (ps *appPageService) ResetPage(ctx context.Context, key core.PageKey) error
 	return ps.a.curationRequest(ctx, http.MethodDelete, pageCurationPath(key), "", nil, nil)
 }
 
-func (ps *appPageService) CreatePageCollection(ctx context.Context, spec core.CollectionSpec) (*core.CollectionSpec, error) {
+func (ps *appPageService) CreatePageCollection(ctx context.Context, spec core.CollectionSpec) (builtin.CreatedPageCollection, error) {
 	var saved core.CollectionSpec
 	err := ps.a.curationRequest(ctx, http.MethodPost, "/api/collections", "", spec, &saved)
-	return &saved, err
-}
-
-func (ps *appPageService) DeletePageCollection(ctx context.Context, id string) error {
-	return ps.a.curationRequest(ctx, http.MethodDelete, "/api/collections/"+url.PathEscape(id), "", nil, nil)
+	return builtin.CreatedPageCollection{ID: saved.ID, Name: saved.Name, Revision: admin.CollectionRevision(saved)}, err
 }
 
 func (ps *appPageService) ResetPageAt(ctx context.Context, key core.PageKey, revision int64) error {
 	return ps.a.curationRequest(ctx, http.MethodDelete, pageCurationPath(key), strconv.FormatInt(revision, 10), nil, nil)
 }
 
-func (ps *appPageService) RemoveUnusedPageCollection(ctx context.Context, created core.CollectionSpec) bool {
-	return created.UpdatedAt != nil && ps.a.curationRequest(ctx, http.MethodDelete,
-		"/api/collections/"+url.PathEscape(created.ID)+"?unused=1", created.UpdatedAt.UTC().Format(time.RFC3339Nano), nil, nil) == nil
+func (ps *appPageService) RemoveUnusedPageCollection(ctx context.Context, created builtin.CreatedPageCollection) error {
+	return ps.a.curationRequest(ctx, http.MethodDelete,
+		"/api/collections/"+url.PathEscape(created.ID)+"?unused=1", created.Revision, nil, nil)
 }
 
 func (vs *appViewerService) PreferredLanguages(ctx context.Context, id int64) ([]string, error) {
@@ -119,6 +122,20 @@ func (vs *appViewerService) SetPreferredLanguages(ctx context.Context, id int64,
 	return out.Languages, err
 }
 
-func (ps *appPageService) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPage, error) {
-	return ps.a.personalize.NormalizePage(ctx, p)
+func (ps *appPageService) PreparePageDraft(ctx context.Context, p core.RowPage, viewer int64) (core.RowPage, error) {
+	return ps.a.personalize.PreparePageDraft(ctx, p, viewer)
+}
+
+func (vs *appViewerService) ValidateViewerRules(rules catalog.ViewerRules) error {
+	if vs.a.catalog == nil {
+		return core.ErrNotAvailable
+	}
+	return vs.a.catalog.ValidateViewerRules(rules)
+}
+
+func (vs *appViewerService) GlobalViewerCatalogRules() ([]core.LibraryExclusion, []string, string) {
+	if vs.a.catalog == nil {
+		return nil, nil, ""
+	}
+	return admin.GlobalViewerCatalogRules(vs.a.catalog)
 }

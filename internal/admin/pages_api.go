@@ -172,6 +172,10 @@ func (h *Handler) handleListPages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) writePageDocument(w http.ResponseWriter, r *http.Request, e RecommendationPages, key core.PageKey) {
+	h.writePageDocumentAt(w, r, e, key, nil)
+}
+
+func (h *Handler) writePageDocumentAt(w http.ResponseWriter, r *http.Request, e RecommendationPages, key core.PageKey, saved *core.RowPage) {
 	doc, err := e.PageDocument(r.Context(), key)
 	if err != nil {
 		writePageError(w, err)
@@ -180,6 +184,9 @@ func (h *Handler) writePageDocument(w http.ResponseWriter, r *http.Request, e Re
 	if _, _, ok := key.Library(); ok && doc.Library == nil {
 		writeError(w, http.StatusNotFound, "not_found", "no such library")
 		return
+	}
+	if saved != nil {
+		doc.Page, doc.Saved = *saved, true
 	}
 	h.nameViewerChanges(r.Context(), doc.ViewersWithChanges)
 	w.Header().Set("ETag", strconv.FormatInt(doc.Page.Revision, 10))
@@ -244,6 +251,7 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Key, p.Revision = key, rev
+	var saved core.RowPage
 	if r.URL.Query().Has("variant") {
 		viewer, parseErr := strconv.ParseInt(r.URL.Query().Get("variant"), 10, 64)
 		if parseErr != nil || viewer < 0 {
@@ -253,19 +261,19 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request) {
 		if scoped, ok := e.(interface {
 			SavePageVariant(context.Context, core.RowPage, int64) (core.RowPage, error)
 		}); ok {
-			_, err = scoped.SavePageVariant(r.Context(), p, viewer)
+			saved, err = scoped.SavePageVariant(r.Context(), p, viewer)
 		} else {
 			err = core.ErrNotAvailable
 		}
 	} else {
-		_, err = e.SavePage(r.Context(), p)
+		saved, err = e.SavePage(r.Context(), p)
 	}
 	if err != nil {
 		writePageError(w, err)
 		return
 	}
 	setAuditNote(r, string(key), map[string]any{"viewerId": r.URL.Query().Get("variant")})
-	h.writePageDocument(w, r, e, key)
+	h.writePageDocumentAt(w, r, e, key, &saved)
 }
 
 func (h *Handler) handleResetPage(w http.ResponseWriter, r *http.Request) {

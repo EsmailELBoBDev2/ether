@@ -531,6 +531,24 @@ func (e *Engine) OfferOnce(ctx context.Context, key core.PageKey, offerID string
 	return err == nil, err
 }
 
+// PreparePageDraft validates the same viewer scope the console will save,
+// without saving rows or binding collections.
+func (e *Engine) PreparePageDraft(ctx context.Context, p core.RowPage, viewer int64) (core.RowPage, error) {
+	current, saved := e.Page(ctx, p.Key)
+	if viewer > 0 {
+		if !saved {
+			current = e.editableDefaultPage(ctx, current)
+		}
+		var err error
+		p, err = mergePageVariant(current, p, viewer)
+		if err != nil {
+			return p, err
+		}
+	}
+	hideNewSharedRows(current, &p)
+	return e.NormalizePage(ctx, p)
+}
+
 // NormalizePage validates a page against the row sources and assigns ids.
 func (e *Engine) NormalizePage(ctx context.Context, p core.RowPage) (core.RowPage, error) {
 	p = clonePage(p)

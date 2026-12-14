@@ -552,23 +552,51 @@ func (s *Service) SetCollectionPageCleanup(run func(context.Context, func() erro
 }
 
 func (s *Service) deleteRow(ctx context.Context, id int64) error {
-	if s.withCollectionPageCleanup != nil {
-		return s.withCollectionPageCleanup(ctx, func() error { return s.deleteRowTx(ctx, id, true) })
+	return s.deleteRowMatching(ctx, id, nil, nil)
+}
+
+func (s *Service) deleteRowMatching(ctx context.Context, id int64, expected *specRow, check func() error) error {
+	remove := func() error {
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		if expected == nil {
+			return s.deleteRowTx(ctx, id, s.withCollectionPageCleanup != nil)
+		}
+		return s.deleteMatchingRowTx(ctx, id, s.withCollectionPageCleanup != nil, expected)
 	}
-	return s.deleteRowTx(ctx, id, false)
+	if s.withCollectionPageCleanup != nil {
+		return s.withCollectionPageCleanup(ctx, remove)
+	}
+	return remove()
 }
 
 func (s *Service) deleteRowTx(ctx context.Context, id int64, prunePages bool) error {
+	return s.deleteMatchingRowTx(ctx, id, prunePages, nil)
+}
+
+func (s *Service) deleteMatchingRowTx(ctx context.Context, id int64, prunePages bool, expected *specRow) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `DELETE FROM collections_specs WHERE id=? AND builtin=0`, id)
+	query := `DELETE FROM collections_specs WHERE id=? AND builtin=0`
+	args := []any{id}
+	if expected != nil {
+		query += ` AND spec_json=? AND updated_at=?`
+		args = append(args, expected.rawSpec, expected.updatedAt.Unix())
+	}
+	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		if expected != nil {
+			return conflictError{errors.New("the collection changed")}
+		}
 		return core.ErrNotFound
 	}
 	if err := s.clearStoredMembersTx(ctx, tx, id); err != nil {

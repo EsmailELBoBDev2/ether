@@ -464,16 +464,7 @@ func (h *Handler) handleViewerCatalogRules(w http.ResponseWriter, r *http.Reques
 		}
 		setAuditNote(r, strconv.FormatInt(u.ID, 10), map[string]any{"mode": p.Mode})
 	}
-	pol := service.LibraryPolicies()
-	movieRules := core.WithoutLibraryScopedRules(pol.MovieRules)
-	showRules := core.WithoutLibraryScopedRules(pol.ShowRules)
-	combined := make([]core.LibraryExclusion, 0, len(movieRules)+len(showRules))
-	combined = append(combined, movieRules...)
-	combined = append(combined, showRules...)
-	ids := make([]string, len(combined))
-	for i, rule := range combined {
-		ids[i] = catalog.RuleIdentity(rule)
-	}
+	combined, ids, globalDefault := GlobalViewerCatalogRules(service)
 	vr := service.ViewerRules(u.ID)
 	if len(vr.Exemptions) > 0 {
 		skip := map[string]bool{}
@@ -496,11 +487,27 @@ func (h *Handler) handleViewerCatalogRules(w http.ResponseWriter, r *http.Reques
 		}
 		vr.Exemptions = norm
 	}
+	writeJSON(w, 200, map[string]any{"policy": vr, "globalRules": combined, "globalDefault": globalDefault, "globalIDs": ids})
+}
+
+// GlobalViewerCatalogRules lists the catalogue rules that viewers may be
+// exempted from, in the same order and with the same IDs as the console.
+func GlobalViewerCatalogRules(service ViewerCatalogRules) ([]core.LibraryExclusion, []string, string) {
+	pol := service.LibraryPolicies()
+	movieRules := core.WithoutLibraryScopedRules(pol.MovieRules)
+	showRules := core.WithoutLibraryScopedRules(pol.ShowRules)
+	combined := make([]core.LibraryExclusion, 0, len(movieRules)+len(showRules))
+	combined = append(combined, movieRules...)
+	combined = append(combined, showRules...)
+	ids := make([]string, len(combined))
+	for i, rule := range combined {
+		ids[i] = catalog.RuleIdentity(rule)
+	}
 	globalDefault := "show"
 	if pol.MovieDefault == "hide" && pol.ShowDefault == "hide" {
 		globalDefault = "hide"
 	}
-	writeJSON(w, 200, map[string]any{"policy": vr, "globalRules": combined, "globalDefault": globalDefault, "globalIDs": ids})
+	return combined, ids, globalDefault
 }
 
 // matchViewerSettings checks an optional fingerprint while competing console

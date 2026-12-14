@@ -370,7 +370,8 @@ func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.D
 	return reserveBudget(c, ctx, kind, timeout)
 }
 
-var errBudgetLeaseHeld = fmt.Errorf("%w: another request is holding the last budget slot", core.ErrIndexerHostBusy)
+// Give lease contention its own identity while preserving the host-busy error.
+var errBudgetLeaseHeld = fmt.Errorf("%w", core.ErrIndexerHostBusy)
 
 // reserveBudget is the shared ceiling gate for backend and guarded HTTP
 // requests. It claims a slot atomically across nodes. Guarded HTTP returns

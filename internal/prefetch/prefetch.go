@@ -57,7 +57,7 @@ type Deps struct {
 	Cache core.CacheProvenanceRecorder
 	// PostPlay ranks the personalized hook queue (optional; #30). With
 	// it set, the end of a movie or season/series finale pre-buffers the
-	// #1 pick instead of relying on next-episode prefetch.
+	// first playable pick alongside next-episode prefetch.
 	PostPlay core.PostPlayer
 	// Prewarmer warms the pick through the playback manager when it
 	// implements core.Prewarmer; nil falls back to resolve + Engine.Prefetch.
@@ -92,7 +92,7 @@ type Options struct {
 	RetryAfter time.Duration
 	// JobTimeout bounds one job (default 10m).
 	JobTimeout time.Duration
-	// PostPlayBytes is how much of the #1 post-play pick to pre-buffer
+	// PostPlayBytes is how much of the selected post-play pick to pre-buffer
 	// (default 40 MiB, inside the 32–48 MiB the countdown needs).
 	PostPlayBytes int64
 	// Now is the clock (tests).
@@ -636,12 +636,10 @@ func (p *Prefetcher) warmPass(ctx context.Context) error {
 			p.log.Warn("in-progress lookup failed", "user", u.ID, "err", err)
 			continue
 		}
-		// State returns most recent first. Old accounts cost no source IO.
-		if len(list) == 0 || p.now().Sub(maxTime(list[0].LastViewedAt, list[0].UpdatedAt)) > 7*24*time.Hour {
-			continue
-		}
+		// State sorts by last viewing. An older viewing can have a recent update.
+		cutoff := p.now().Add(-7 * 24 * time.Hour)
 		for _, st := range list {
-			if st.ViewOffset <= 0 || p.now().Sub(maxTime(st.LastViewedAt, st.UpdatedAt)) > 7*24*time.Hour {
+			if st.ViewOffset <= 0 || maxTime(st.LastViewedAt, st.UpdatedAt).Before(cutoff) {
 				continue
 			}
 			if k := st.Key.Kind(); k != core.KindMovie && k != core.KindEpisode {

@@ -33,13 +33,13 @@ func (b *byteBudget) reserve(ctx context.Context, ceiling, listed, minimum int64
 		}
 		b.mu.Lock()
 		left := min(ceiling, b.limit) - b.used
-		// The NZB provides an approximate encoded size. Use it for
-		// admission when known and leave room for modest underestimates.
-		if left <= 0 || left < listed || left < minimum {
+		if left <= 0 || left < minimum {
 			b.mu.Unlock()
 			return 0, errByteBudget
 		}
 		want := min(left, int64(yenc.DefaultMaxSize))
+		// The listed size estimates an encoded article. Use it to size
+		// the reservation without assuming that many decoded bytes.
 		if listed > 0 {
 			want = min(want, max(listed, minimum*2, 64<<10))
 		}

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   isValidElement,
+  type ReactNode,
   type ReactElement,
   createElement,
 } from "react";
@@ -16,7 +17,7 @@ import { Button, buttonVariants } from "@braedonsaunders/appkit-ui";
 import { DomainPage } from "../../components/layout";
 import { t } from "../../i18n";
 import { usePageTitle } from "../../lib/document-title";
-import OwnerApiReference from "./OwnerApiReference";
+import OwnerApiReference, { DownloadOpenAPIFile, useOwnerApiSpec } from "./OwnerApiReference";
 import reference from "./developer-reference.json";
 import guides from "./reference-guides.json";
 import "./reference.css";
@@ -95,18 +96,21 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
     </>
   );
 }
-function Copy({ value }: { value: string }) {
+function CodeBlock({ children, value }: { children: ReactNode; value: string }) {
   const [state, setState] = useState<"idle" | "done" | "error">("idle");
   return (
-    <Button
-      size="sm"
-      variant="outline"
-      onClick={() => {
-        void copyText(value).then((ok) => setState(ok ? "done" : "error"));
-      }}
-    >
-      {state === "done" ? t("Copied") : state === "error" ? t("Copy failed") : t("Copy")}
-    </Button>
+    <div className="reference-code">
+      <pre>{children}</pre>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          void copyText(value).then((ok) => setState(ok ? "done" : "error"));
+        }}
+      >
+        {state === "done" ? t("Copied") : state === "error" ? t("Copy failed") : t("Copy")}
+      </Button>
+    </div>
   );
 }
 function AssistantCopy() {
@@ -147,10 +151,10 @@ function Markdown({ text, anchorPrefix }: { text: string; anchorPrefix: string }
       `h${level}`,
       (({ node, children }) =>
         createElement(
-          `h${level}`,
+          `h${Math.min(level + 1, 6)}`,
           {
             id: `${anchorPrefix}:heading:${node?.position?.start.line}`,
-            className: "scroll-mt-20",
+            className: "scroll-mt-4",
           },
           children,
         )) as Components["h1"],
@@ -179,12 +183,7 @@ function Markdown({ text, anchorPrefix }: { text: string; anchorPrefix: string }
           const value = isValidElement(children)
             ? String((children as ReactElement<{ children?: unknown }>).props.children ?? "")
             : String(children);
-          return (
-            <div>
-              <pre>{children}</pre>
-              <Copy value={value} />
-            </div>
-          );
+          return <CodeBlock value={value}>{children}</CodeBlock>;
         },
       }}
     >
@@ -196,6 +195,7 @@ export default function DeveloperReference() {
   const location = useLocation();
   const { topic = "getting-started" } = useParams();
   const ownerAPI = topic === "owner-api";
+  const spec = useOwnerApiSpec(ownerAPI);
   const [params, setParams] = useSearchParams();
   const [query, setQuery] = useState(() => params.get("q") ?? "");
   useEffect(() => {
@@ -210,6 +210,7 @@ export default function DeveloperReference() {
     return () => window.clearTimeout(timer);
   }, [query, location.pathname, params, setParams]);
   const input = useRef<HTMLInputElement>(null);
+  const topics = useRef<HTMLElement>(null);
   const article = useRef<HTMLElement>(null);
   const guide = guides.find((g) => g.id === topic);
   usePageTitle([
@@ -277,6 +278,10 @@ export default function DeveloperReference() {
     return () => window.removeEventListener("keydown", key, true);
   }, [setParams]);
   useEffect(() => {
+    topics.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
+    if (article.current) article.current.scrollTop = 0;
+  }, [topic]);
+  useEffect(() => {
     if (!location.hash) return;
     let id: string;
     try {
@@ -295,6 +300,8 @@ export default function DeveloperReference() {
     <DomainPage
       title={t("Developer reference")}
       base="/plugins"
+      fit
+      className="gap-4"
       actions={
         <>
           <AssistantCopy />
@@ -307,30 +314,27 @@ export default function DeveloperReference() {
         </>
       }
     >
-      <div className="space-y-2">
-        <label className="block text-sm font-medium" htmlFor="reference-search">
-          {t("Search API reference")}
-        </label>
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <input
           ref={input}
-          id="reference-search"
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={t("Search")}
-          className="w-full rounded-lg border border-border bg-surface px-4 py-3 text-sm"
+          aria-label={t("Search API reference")}
+          aria-keyshortcuts="Meta+K Control+K /"
+          placeholder={t("Search API reference")}
+          className="h-9 w-full min-w-0 max-w-md rounded-md border border-border bg-surface px-3 text-sm"
         />
-        <p className="text-xs text-fg-muted">
-          {t("Keyboard shortcut")}: <kbd>⌘ / Ctrl K</kbd>
-        </p>
+        {ownerAPI ? <DownloadOpenAPIFile spec={spec.data} /> : null}
       </div>
-      <div className="grid items-start gap-6 lg:grid-cols-[15rem_minmax(0,1fr)]">
+      <div className="grid flex-1 gap-6 lg:min-h-0 lg:grid-cols-[15rem_minmax(0,1fr)]">
         <nav
+          ref={topics}
           aria-label={t("Topics")}
-          className="max-h-[65vh] overflow-auto rounded-xl border border-border p-3 lg:sticky lg:top-4"
+          className="max-h-[40dvh] space-y-4 overflow-y-auto scroll-py-2 pb-2 pr-2 lg:max-h-none"
         >
           {[...new Set(guides.map((g) => g.group))].map((group) => (
-            <div key={group} className="mb-5">
+            <div key={group}>
               <p className="mb-2 px-3 text-xs font-semibold text-fg-muted">{group}</p>
               {guides
                 .filter((g) => g.group === group)
@@ -338,8 +342,8 @@ export default function DeveloperReference() {
                   <Link
                     key={g.id}
                     to={`/plugins/reference/${g.id}`}
-                    aria-current={!terms.length && topic === g.id ? "page" : undefined}
-                    className={`block rounded-lg px-3 py-2 text-sm hover:bg-surface ${!terms.length && topic === g.id ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
+                    aria-current={topic === g.id ? "page" : undefined}
+                    className={`block rounded-md px-3 py-1.5 text-sm hover:bg-surface ${topic === g.id ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
                   >
                     {g.title}
                   </Link>
@@ -348,7 +352,7 @@ export default function DeveloperReference() {
                 <Link
                   to="/plugins/reference/owner-api"
                   aria-current={ownerAPI ? "page" : undefined}
-                  className={`block rounded-lg px-3 py-2 text-sm hover:bg-surface ${ownerAPI ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
+                  className={`block rounded-md px-3 py-1.5 text-sm hover:bg-surface ${ownerAPI ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
                 >
                   {t("Owner API docs")}
                 </Link>
@@ -358,14 +362,14 @@ export default function DeveloperReference() {
         </nav>
         <article
           ref={article}
-          className="dev-reference min-w-0 space-y-6"
+          className="dev-reference min-w-0 space-y-6 pb-4 lg:overflow-y-auto lg:pr-2"
           lang={ownerAPI ? undefined : "en"}
         >
           {ownerAPI ? (
-            <OwnerApiReference query={query} />
+            <OwnerApiReference query={query} spec={spec} />
           ) : terms.length ? (
             <>
-              <h2 className="text-xl font-semibold">
+              <h2>
                 {t("Search results")} <span className="text-fg-muted">({results.length})</span>
               </h2>
               {results.length === 0 ? <p>{t("No results")}</p> : null}
@@ -388,30 +392,29 @@ export default function DeveloperReference() {
             </>
           ) : guide ? (
             <>
-              <h1 id={`guide:${guide.id}`} className="scroll-mt-20 text-2xl font-semibold">
+              <h2 id={`guide:${guide.id}`} className="scroll-mt-4">
                 {guide.title}
-              </h1>
+              </h2>
               <Markdown text={guide.body} anchorPrefix={`guide:${guide.id}`} />
               {sections.map((s) =>
                 s.path.endsWith(".md") && guide.id !== "all-contract" ? (
-                  <section key={s.path} id={s.path} className="scroll-mt-20">
-                    <h2 className="break-all text-base font-semibold">{s.path}</h2>
+                  <section key={s.path} id={s.path} className="scroll-mt-4">
+                    <h3 className="break-all">{s.path}</h3>
                     <Markdown text={s.code} anchorPrefix={s.path} />
                   </section>
                 ) : (
                   <details
                     key={s.path}
                     id={s.path}
-                    className="scroll-mt-20 rounded-xl border border-border p-4"
+                    className="scroll-mt-4 rounded-xl border border-border p-4"
                   >
                     <summary className="cursor-pointer break-all font-mono text-xs">
                       {s.path}
                     </summary>
                     <div className="mt-3">
-                      <Copy value={s.code} />
-                      <pre className="mt-3">
+                      <CodeBlock value={s.code}>
                         <code>{s.code}</code>
-                      </pre>
+                      </CodeBlock>
                     </div>
                   </details>
                 ),
@@ -419,7 +422,7 @@ export default function DeveloperReference() {
             </>
           ) : (
             <>
-              <h1>{t("No results")}</h1>
+              <h2>{t("No results")}</h2>
               <Link to="/plugins/reference/getting-started">{t("Reference")}</Link>
             </>
           )}

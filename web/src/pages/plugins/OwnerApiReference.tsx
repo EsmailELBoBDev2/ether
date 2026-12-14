@@ -1,7 +1,7 @@
 import { Button } from "@braedonsaunders/appkit-ui";
 import { t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, type AsyncState } from "../../lib/hooks";
 
 interface Operation {
   parameters?: { name: string; in: string; schema: { const?: string } }[];
@@ -11,6 +11,14 @@ interface Operation {
 interface OpenAPI {
   openapi: string;
   paths: Record<string, Record<string, Operation>>;
+}
+
+export function useOwnerApiSpec(enabled: boolean) {
+  return useAsync<OpenAPI | undefined>(
+    (signal) =>
+      enabled ? apiFetch<OpenAPI>("/openapi.json", { signal }) : Promise.resolve(undefined),
+    [enabled],
+  );
 }
 
 function downloadSpec(spec: OpenAPI) {
@@ -23,8 +31,27 @@ function downloadSpec(spec: OpenAPI) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function OwnerApiReference({ query }: { query: string }) {
-  const spec = useAsync((signal) => apiFetch<OpenAPI>("/openapi.json", { signal }), []);
+export function DownloadOpenAPIFile({ spec }: { spec: OpenAPI | undefined }) {
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className="shrink-0"
+      disabled={!spec}
+      onClick={() => spec && downloadSpec(spec)}
+    >
+      {t("Download OpenAPI file")}
+    </Button>
+  );
+}
+
+export default function OwnerApiReference({
+  query,
+  spec,
+}: {
+  query: string;
+  spec: AsyncState<OpenAPI | undefined>;
+}) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const entries = Object.entries(spec.data?.paths ?? {}).flatMap(([path, methods]) =>
     Object.entries(methods)
@@ -33,17 +60,6 @@ export default function OwnerApiReference({ query }: { query: string }) {
   );
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">{t("Owner API docs")}</h1>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!spec.data}
-          onClick={() => spec.data && downloadSpec(spec.data)}
-        >
-          {t("Download OpenAPI file")}
-        </Button>
-      </div>
       {spec.loading ? <p role="status">{t("Loading…")}</p> : null}
       {spec.error ? (
         <div role="alert" className="flex items-center gap-3">

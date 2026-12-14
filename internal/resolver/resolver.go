@@ -1077,6 +1077,11 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if req.Prefer == core.MoreVersionsSelector && (core.LocalResponse(ctx) || !playbackSearch(ctx)) {
 		return nil, core.ErrForegroundOnly
 	}
+	if playbackSearch(ctx) {
+		// A title's live search may share another Play's requests. Work
+		// admitted under an unattended or detail allowance can't lead it.
+		ctx = core.WithOwnSourceRequests(ctx)
+	}
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
 		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, &autoCacheStates{})
@@ -1127,10 +1132,13 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if core.AutomaticVersion(ctx) {
 		key += "/automatic-version"
 	}
-	if core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
+	if core.SpeculativeIndexerWork(ctx) || core.CachedIndexerSearch(ctx) {
 		key += "/background"
 	}
 	playback := playbackSearch(ctx)
+	if playback {
+		key += "/play"
+	}
 	if playback && core.IsAutoVersionSelector(req.Prefer) && s.MayHaveLocalFile(ctx, req) {
 		key += "/local-file-admission"
 	}
@@ -1269,7 +1277,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	trace := Trace{TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: profile.Name,
 		ProfileSource: profSource, ProfileRuleID: profRuleID, LimitRuleIDs: limitRuleIDs,
 		preferredRelease: req.Prefer, At: s.now(), Failover: hasExclude,
-		ClientID: req.Client.ClientID, Speculative: core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx)}
+		ClientID: req.Client.ClientID, Speculative: core.SpeculativeIndexerWork(ctx) || core.UnattendedIndexerSearch(ctx)}
 	if req.User != nil {
 		trace.UserID = req.User.ID
 	}
@@ -1364,7 +1372,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			}
 		}
 		s.addTrace(retained)
-		if !trace.Speculative && !core.UnattendedIndexerSearch(ctx) {
+		if !trace.Speculative {
 			s.queueHistory(retained, nil)
 		}
 		s.emitResolveOutcome(req, profile, trace, resolved, resolveErr)
@@ -1655,7 +1663,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
 			}
-			s.refillSearchCache(t, false, true)
+			s.refillSearchCache(t, true, true)
 			return res, nil
 		}
 	}
@@ -1921,7 +1929,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		cachedIncomplete = false
 	}
 	if cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
-		s.refillSearchCache(t, false, true)
+		s.refillSearchCache(t, true, true)
 	}
 	// Allow a failed early slate to follow the search past the startup
 	// target, with one shared wait budget under the caller's play deadline.
@@ -3038,6 +3046,34 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	if usableCache(entry, cacheHit) && len(entry.results) > 0 {
 		return fromCache(entry), true, nil
 	}
+	if core.IndexerSearchCacheOnly(ctx, fresh) {
+		if usableCache(entry, cacheHit) {
+			return fromCache(entry), true, nil
+		}
+		if s.indexer == nil {
+			return nil, true, nil
+		}
+		// Search the per-source caches without registering a live search or
+		// joining one. A cache miss cannot establish source absence.
+		searchCtx, coverage := core.WithSearchCoverage(ctx)
+		results, err := s.indexer.Search(searchCtx, req)
+		results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
+		incomplete, gapUntil := s.searchCoverage(coverage, results)
+		if len(results) == 0 && err == nil {
+			err = core.ErrForegroundOnly
+		}
+		if incomplete || err != nil {
+			core.NoteSearchIncomplete(ctx)
+			gather.MarkIncomplete()
+		}
+		if refillOwnsLive && len(results) > 0 && err == nil {
+			s.storeSearchCacheEntry(searchCacheEntry{
+				req: req, results: results, private: private.Hashes(),
+				incomplete: incomplete, gapUntil: gapUntil,
+			}, nil)
+		}
+		return results, true, err
+	}
 	if early != nil &&
 		!early.disabled && !early.refreshingProfile && !fresh && playbackSearch(ctx) && core.IsAutoVersionSelector(early.req.Prefer) &&
 		(len(early.req.Exclude) > 0 || len(early.req.ExcludeReleases) > 0) {
@@ -3059,7 +3095,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	var mark refillMark
 	// A detail search starts before playback preparation. Join it rather
 	// than spending a second set of indexer requests for the same title.
-	if !fresh && !refillOwnsLive {
+	if !fresh && !refillOwnsLive && !playbackSearch(ctx) {
 		s.bgMu.Lock()
 		refill := s.refills[key]
 		mark = s.refillRetryAfter[key]

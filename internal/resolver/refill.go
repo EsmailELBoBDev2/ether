@@ -71,13 +71,10 @@ type refillMark struct {
 	emptyFor   *core.SearchRequest
 }
 
-// RefillSearchCache recovers candidates for an open detail page. It never
-// waits for capacity or performs resolution, descriptor fetching, health
-// checks or provider work.
-//
-// An open detail page can retry a miss using the bounded detail allowance.
+// RefillSearchCache recovers already-discovered candidates for an open
+// detail page. It never waits for capacity or sends an indexer query.
 func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
-	return s.refillSearchCache(title, false, false)
+	return s.refillSearchCache(title, true, false)
 }
 
 // RefillWarmupSearchCache recovers picker candidates for a warm-up reusing
@@ -138,9 +135,10 @@ func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay boo
 	}
 	done := make(chan struct{})
 	cooloff := s.cooloffFor(title)
-	// Publish the live search synchronously before returning so a concurrent
-	// play-intent version prober never misses a refill started by a resumed Auto.
-	ls := s.beginLiveSearch(req)
+	var ls *liveSearch
+	if !unattended {
+		ls = s.beginLiveSearch(req)
+	}
 	freshSearch := &atomic.Bool{}
 	s.refills[key] = searchRefill{done: done, live: ls, fresh: freshSearch}
 	// Use the service lifetime, not the metadata request or source warm-up.
@@ -195,7 +193,9 @@ func (s *Service) refillSearchCache(title *core.Title, unattended, readyPlay boo
 		sreq.UsenetOnly = req.UsenetOnly
 		sreq = s.explicitNumberedRequest(lookupCtx, sreq)
 		cancelLookup()
-		ls.retarget(sreq)
+		if ls != nil {
+			ls.retarget(sreq)
+		}
 		// Recheck the cache: a foreground search may have filled it since
 		// admission. No admin-console discovery/observation side effects.
 		ctx, coverage := core.WithSearchCoverage(ctx)

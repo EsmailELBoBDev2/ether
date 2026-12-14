@@ -78,7 +78,7 @@ func SpeculativeIndexerWork(ctx context.Context) bool {
 // allowance. A warm-up taken over by Play uses the foreground path.
 func UnattendedIndexerSearch(ctx context.Context) bool {
 	return IsUnattendedSearch(ctx) || IsBackgroundCheck(ctx) || IsBackgroundAnalysis(ctx) ||
-		PrerollPreparation(ctx) || IndexerPurpose(ctx) == IndexerPurposeAvailability
+		(PrerollPreparation(ctx) && !ExplicitPlay(ctx)) || IndexerPurpose(ctx) == IndexerPurposeAvailability
 }
 
 // CacheHintSearchPurpose reports whether a completed search for ctx's

@@ -183,7 +183,7 @@ func (g *Grants) SetProfilePIN(ctx context.Context, viewer int64, pin *string) e
 	ON CONFLICT(viewer_id) DO UPDATE SET password_hash=excluded.password_hash,revision=vela_profile_pins.revision+1`, viewer, hash); err != nil {
 		return err
 	}
-	scopes, err := revokeProfileFamilies(ctx, tx, false, `s.active_id=? AND s.anchor_id<>s.active_id`, viewer)
+	scopes, err := revokeProfileFamilies(ctx, tx, false, `s.viewer_id=? AND s.anchor_id<>s.viewer_id`, viewer)
 	if err != nil {
 		return err
 	}
@@ -194,16 +194,16 @@ const profileCommonGroup = `EXISTS (
  SELECT 1 FROM vela_profile_group_members a
  JOIN vela_profile_group_members b ON b.group_id=a.group_id
  JOIN vela_profile_group_members c ON c.group_id=a.group_id
- WHERE a.viewer_id=s.anchor_id AND b.viewer_id=s.active_id AND c.viewer_id=u.id
+ WHERE a.viewer_id=s.anchor_id AND b.viewer_id=s.viewer_id AND c.viewer_id=u.id
 )`
 
 // Flip this policy to return the device to its signed-in viewer on refresh.
 const returnToAnchorOnGroupRemoval = false
 
 func revokeUnsharedProfiles(ctx context.Context, tx *sql.Tx) ([]string, error) {
-	return revokeProfileFamilies(ctx, tx, returnToAnchorOnGroupRemoval, `s.anchor_id<>s.active_id AND NOT EXISTS (
+	return revokeProfileFamilies(ctx, tx, returnToAnchorOnGroupRemoval, `s.anchor_id<>s.viewer_id AND NOT EXISTS (
 	SELECT 1 FROM vela_profile_group_members a JOIN vela_profile_group_members b ON b.group_id=a.group_id
-	WHERE a.viewer_id=s.anchor_id AND b.viewer_id=s.active_id)`)
+	WHERE a.viewer_id=s.anchor_id AND b.viewer_id=s.viewer_id)`)
 }
 
 func revokeProfileFamilies(ctx context.Context, tx *sql.Tx, returnToAnchor bool, predicate string, args ...any) ([]string, error) {

@@ -37,7 +37,7 @@ CREATE TABLE vela_profile_pins (
 CREATE TABLE vela_profile_sessions (
  id TEXT PRIMARY KEY,
  anchor_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
- active_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+ viewer_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
  family_id TEXT NOT NULL UNIQUE REFERENCES identity_refresh_families(id) ON DELETE CASCADE,
  device_id TEXT NOT NULL,
  generation INTEGER NOT NULL,
@@ -45,7 +45,7 @@ CREATE TABLE vela_profile_sessions (
  return_pending INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX vela_profile_sessions_anchor ON vela_profile_sessions(anchor_id);
-CREATE INDEX vela_profile_sessions_active ON vela_profile_sessions(active_id);
+CREATE INDEX vela_profile_sessions_active ON vela_profile_sessions(viewer_id);
 CREATE TABLE vela_profile_switch_replays (
  prior_hash TEXT NOT NULL,
  device_id TEXT NOT NULL,
@@ -75,10 +75,10 @@ WHEN (OLD.active=1 AND NEW.active=0) OR (
  AND NOT EXISTS(SELECT 1 FROM vela_profile_pins WHERE viewer_id=NEW.id)
 ) BEGIN
  UPDATE identity_refresh_families SET revoked=1 WHERE id IN
- (SELECT family_id FROM vela_profile_sessions WHERE (NEW.active=0 AND anchor_id=NEW.id) OR (active_id=NEW.id AND (NEW.active=0 OR anchor_id<>active_id)));
+ (SELECT family_id FROM vela_profile_sessions WHERE (NEW.active=0 AND anchor_id=NEW.id) OR (viewer_id=NEW.id AND (NEW.active=0 OR anchor_id<>viewer_id)));
  UPDATE identity_grants SET revoked=1 WHERE hash IN
  (SELECT f.access_hash FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id
-  WHERE (NEW.active=0 AND s.anchor_id=NEW.id) OR (s.active_id=NEW.id AND (NEW.active=0 OR s.anchor_id<>s.active_id)));
+  WHERE (NEW.active=0 AND s.anchor_id=NEW.id) OR (s.viewer_id=NEW.id AND (NEW.active=0 OR s.anchor_id<>s.viewer_id)));
 END;
 `
 
@@ -100,10 +100,10 @@ BEGIN
   RETURN NEW;
  END IF;
  UPDATE identity_refresh_families SET revoked=1 WHERE id IN
- (SELECT family_id FROM vela_profile_sessions WHERE (NEW.active=0 AND anchor_id=NEW.id) OR (active_id=NEW.id AND (NEW.active=0 OR anchor_id<>active_id)));
+ (SELECT family_id FROM vela_profile_sessions WHERE (NEW.active=0 AND anchor_id=NEW.id) OR (viewer_id=NEW.id AND (NEW.active=0 OR anchor_id<>viewer_id)));
  UPDATE identity_grants SET revoked=1 WHERE hash IN
  (SELECT f.access_hash FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id
-  WHERE (NEW.active=0 AND s.anchor_id=NEW.id) OR (s.active_id=NEW.id AND (NEW.active=0 OR s.anchor_id<>s.active_id)));
+  WHERE (NEW.active=0 AND s.anchor_id=NEW.id) OR (s.viewer_id=NEW.id AND (NEW.active=0 OR s.anchor_id<>s.viewer_id)));
  RETURN NEW;
 END;
 $$;
@@ -122,9 +122,9 @@ func purgeViewerProfiles(ctx context.Context, tx *sql.Tx, viewer int64) error {
 		return err
 	}
 	for _, query := range []string{
-		`UPDATE identity_refresh_families SET revoked=1 WHERE id IN (SELECT family_id FROM vela_profile_sessions WHERE anchor_id=? OR active_id=?)`,
-		`UPDATE identity_grants SET revoked=1 WHERE hash IN (SELECT f.access_hash FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id WHERE s.anchor_id=? OR s.active_id=?)`,
-		`DELETE FROM vela_profile_sessions WHERE anchor_id=? OR active_id=?`,
+		`UPDATE identity_refresh_families SET revoked=1 WHERE id IN (SELECT family_id FROM vela_profile_sessions WHERE anchor_id=? OR viewer_id=?)`,
+		`UPDATE identity_grants SET revoked=1 WHERE hash IN (SELECT f.access_hash FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id WHERE s.anchor_id=? OR s.viewer_id=?)`,
+		`DELETE FROM vela_profile_sessions WHERE anchor_id=? OR viewer_id=?`,
 	} {
 		if _, err := tx.ExecContext(ctx, query, viewer, viewer); err != nil {
 			return err

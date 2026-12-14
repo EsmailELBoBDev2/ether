@@ -330,10 +330,10 @@ func (g *Grants) replaceProfileFamily(ctx context.Context, tx *sql.Tx, c profile
 		if err != nil {
 			return result, err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO vela_profile_sessions(id,anchor_id,active_id,family_id,device_id,generation,absolute_expiry)
+		_, err = tx.ExecContext(ctx, `INSERT INTO vela_profile_sessions(id,anchor_id,viewer_id,family_id,device_id,generation,absolute_expiry)
 		VALUES(?,?,?,?,?,1,?)`, result.session, c.anchor, target, family, d.ID, c.deadline)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE vela_profile_sessions SET active_id=?,family_id=?,generation=generation+1,return_pending=0 WHERE id=?`, target, family, result.session)
+		_, err = tx.ExecContext(ctx, `UPDATE vela_profile_sessions SET viewer_id=?,family_id=?,generation=generation+1,return_pending=0 WHERE id=?`, target, family, result.session)
 	}
 	return result, err
 }
@@ -371,7 +371,7 @@ func (g *Grants) returnProfileOnRefresh(ctx context.Context, tx *sql.Tx, refresh
 	var c profileCandidate
 	var access string
 	now := g.now().UnixMilli()
-	err := tx.QueryRowContext(ctx, `SELECT s.id,s.anchor_id,s.active_id,s.generation,s.absolute_expiry,f.id,f.access_hash
+	err := tx.QueryRowContext(ctx, `SELECT s.id,s.anchor_id,s.viewer_id,s.generation,s.absolute_expiry,f.id,f.access_hash
 	FROM vela_profile_sessions s JOIN identity_refresh_families f ON f.id=s.family_id JOIN auth_users a ON a.id=s.anchor_id
 	WHERE s.return_pending=1 AND s.device_id=? AND a.active=1 AND a.origin<>'dlna_guest'
 	AND f.current_hash=? AND f.revoked=0 AND f.absolute_expiry>? AND f.idle_expiry>?`, d.ID, refresh, now, now).
@@ -402,7 +402,7 @@ func (g *Grants) ProfileCredentialCanSignIn(ctx context.Context, access string, 
 	var derived bool
 	err := g.db.QueryRowContext(ctx, `SELECT EXISTS (
 	 SELECT 1 FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id
-	 WHERE f.access_hash=g.hash AND s.anchor_id<>s.active_id
+	 WHERE f.access_hash=g.hash AND s.anchor_id<>s.viewer_id
 	) FROM identity_grants g JOIN auth_users u ON u.id=g.viewer_id
 	WHERE g.hash=? AND g.surface='vela' AND g.device_id=? AND g.revoked=0 AND u.active=1`, h, d.ID).Scan(&derived)
 	if errors.Is(err, sql.ErrNoRows) {

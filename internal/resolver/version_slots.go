@@ -179,9 +179,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 						return versions, err
 					}
 				}
-				versions = slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
-					return !v.Auto && core.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID == v.ID
-				})
+				versions = withoutUnfilledVersionSlots(versions)
 			}
 		}
 		// Establish the configured selectors even when discovery has published
@@ -208,6 +206,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 	}
 	versions, _, err = s.evalVersionSlots(ctx, req, limit, labels, true)
 	return versions, err
+}
+
+func withoutUnfilledVersionSlots(versions []core.ReleaseVariant) []core.ReleaseVariant {
+	return slices.DeleteFunc(versions, func(v core.ReleaseVariant) bool {
+		return !v.Auto && core.IsExplicitVersionSlotSelector(v.ID) && v.Release.ID == v.ID
+	})
 }
 
 // presentResumeAuto binds the default action to the source playback will
@@ -401,6 +405,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	}
 	var results []core.Release
 	searchWarm := false
+	completeEmpty := false
 	partialLive := false
 	var menuKey [32]byte
 	var keyErr error
@@ -425,6 +430,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 			searchWarm = !entry.incomplete
 			if searchWarm {
 				searchExpires = entry.expires
+				completeEmpty = len(entry.results) == 0
 			}
 			if entry.incomplete {
 				partialLive = true
@@ -443,6 +449,11 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
 	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && !partialLive {
 		versions = s.cacheDetailVariantsAt(menuKey, req, versions, searchExpires)
+		if completeEmpty {
+			// The retained menu may supply a concrete Auto or other releases.
+			// Placeholders still need to reflect this completed search.
+			versions = withoutUnfilledVersionSlots(versions)
+		}
 	}
 	return versions, partialLive, err
 }

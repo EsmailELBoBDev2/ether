@@ -319,14 +319,26 @@ func TestRankedClientDisplayImageInvariant(t *testing.T) {
 		for _, path := range []string{hub.Key, hub.HubKey} {
 			// Replay a wide hint on each client's own authorized shelf links.
 			rec := f.get(t, wideShelfURL(path), "Accept", "application/json", "X-Plex-Product", tc.product, "X-Plex-Platform", tc.platform)
-			var wire struct{ MediaContainer model.MediaContainer }
-			if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || len(wire.MediaContainer.Metadata) != 2 {
+			// Decode artwork fields only. Plex also sends a Rating array in metadata.
+			var wire struct {
+				MediaContainer struct {
+					Metadata []struct {
+						Art   string        `json:"art"`
+						Thumb string        `json:"thumb"`
+						Image []model.Image `json:"Image"`
+					} `json:"Metadata"`
+				} `json:"MediaContainer"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || rec.Code != http.StatusOK || len(wire.MediaContainer.Metadata) != 2 {
 				t.Fatalf("%s %s: status=%d decode=%v items=%d", tc.product, path, rec.Code, err, len(wire.MediaContainer.Metadata))
 			}
 			item := wire.MediaContainer.Metadata[0]
 			if strings.Contains(item.Art, "rankshape=wide") != (tc.product == atv.Product) ||
 				!strings.Contains(item.Thumb, "ranked=1") || strings.Contains(item.Thumb, "rankshape=") {
 				t.Fatalf("%s %s: unexpected artwork fields: art=%q thumb=%q", tc.product, path, item.Art, item.Thumb)
+			}
+			if poster := imageURL(model.Metadata{Image: item.Image}, "coverPoster"); poster != item.Thumb {
+				t.Fatalf("%s %s: coverPoster=%q, want %q", tc.product, path, poster, item.Thumb)
 			}
 		}
 	}

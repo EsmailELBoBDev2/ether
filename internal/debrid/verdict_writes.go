@@ -93,6 +93,7 @@ type verdictWriter struct {
 	mu       sync.Mutex
 	pending  map[string]torrentVerdict
 	payloads map[string]*payloadWrite
+	files    []answerFileWrite
 	running  bool
 	closed   bool
 	wg       sync.WaitGroup
@@ -137,7 +138,14 @@ func (w *verdictWriter) run(s *Service) {
 				break
 			}
 		}
-		if len(batch) == 0 && len(payloads) == 0 {
+		var fills []answerFileWrite
+		cut := min(8, len(w.files))
+		if cut > 0 {
+			fills = append(fills, w.files[:cut]...)
+			clear(w.files[:cut])
+			w.files = w.files[cut:]
+		}
+		if len(batch) == 0 && len(payloads) == 0 && len(fills) == 0 {
 			w.running = false
 			w.mu.Unlock()
 			return
@@ -151,6 +159,7 @@ func (w *verdictWriter) run(s *Service) {
 		s.writeTorrentVerdicts(ctx, rows, true)
 		cancel()
 		w.flushPayloads(s, payloads)
+		s.flushAnswerFiles(fills)
 	}
 }
 

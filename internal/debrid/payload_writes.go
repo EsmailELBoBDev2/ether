@@ -10,6 +10,41 @@ import (
 
 const maxStoredPayloadBytes = 32 << 10
 
+type answerFileWrite struct {
+	account, expected, files string
+	key                      answerKey
+}
+
+func (w *verdictWriter) enqueueAnswerFiles(s *Service, fill answerFileWrite) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || len(w.files) >= 32 {
+		return
+	}
+	w.files = append(w.files, fill)
+	w.startLocked(s)
+}
+
+func (s *Service) flushAnswerFiles(fills []answerFileWrite) {
+	if len(fills) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done, err := store.BackgroundWrite(ctx, s.db)
+	if err != nil {
+		return
+	}
+	defer done()
+	for _, fill := range fills {
+		if _, err := s.db.ExecContext(ctx, `UPDATE debrid_answers SET files=?
+			WHERE account=? AND info_hash=? AND file_key=? AND files=?`,
+			fill.files, fill.account, fill.key.hash, fill.key.file, fill.expected); err != nil {
+			s.log.Debug("debrid: save pack files", "err", err)
+		}
+	}
+}
+
 type payloadWrite struct {
 	raw                 string
 	at                  int64

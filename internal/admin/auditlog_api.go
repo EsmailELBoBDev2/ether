@@ -12,8 +12,9 @@ import (
 type auditlogKey struct{}
 
 type auditNote struct {
-	target  string
-	details json.RawMessage
+	operation auditlog.ConsoleOperation
+	target    string
+	details   json.RawMessage
 }
 
 func setAuditNote(r *http.Request, target string, details any) {
@@ -29,12 +30,14 @@ func setAuditNote(r *http.Request, target string, details any) {
 	}
 }
 
-func auditlogMethod(method string) bool {
-	switch method {
-	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		return true
+// withAuditOperation declares the handler's intent at route registration.
+func withAuditOperation(operation auditlog.ConsoleOperation, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if note, _ := r.Context().Value(auditlogKey{}).(*auditNote); note != nil {
+			note.operation = operation
+		}
+		next(w, r)
 	}
-	return false
 }
 
 // recordConsoleChange stores one owner change in the audit log. Bodies are
@@ -44,12 +47,17 @@ func (h *Handler) recordConsoleChange(r *http.Request, status int, note *auditNo
 		status = http.StatusOK
 	}
 	access, _ := RequestAccess(r.Context())
+	var operation auditlog.ConsoleOperation
+	if note != nil {
+		operation = note.operation
+	}
 	entry, ok := auditlog.ConsoleEntry(auditlog.ConsoleRequest{
-		Method:  r.Method,
-		Pattern: r.Pattern,
-		Path:    r.URL.Path,
-		Status:  status,
-		ActorID: access.OwnerID,
+		Method:    r.Method,
+		Pattern:   r.Pattern,
+		Path:      r.URL.Path,
+		Status:    status,
+		ActorID:   access.OwnerID,
+		Operation: operation,
 	})
 	if !ok {
 		return

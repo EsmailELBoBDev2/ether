@@ -10,6 +10,22 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+func TestLiveSlowHardwareDecoderLatchesCPUForItsGrant(t *testing.T) {
+	state := &LiveDecodeState{}
+	d := &liveHardwareDecoder{manager: &Manager{}, request: DecoderRequest{LiveDecode: state}}
+	d.current.Store(&continuousDecoder{})
+	if d.RetrySlowLiveVideo() || state.FallbackReason() != "" {
+		t.Fatal("a CPU decoder requested another CPU decoder")
+	}
+	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{})})
+	if !d.RetrySlowLiveVideo() || state.FallbackReason() == "" {
+		t.Fatal("a slow hardware decoder did not select CPU for the grant")
+	}
+	if d.RetrySlowLiveVideo() {
+		t.Fatal("the same grant requested a second CPU replacement")
+	}
+}
+
 func TestLiveDecoderInputArgsSetsHLSFormatBeforeLiveStartIndex(t *testing.T) {
 	u, err := url.Parse("http://127.0.0.1:8080/relay/stream")
 	if err != nil {

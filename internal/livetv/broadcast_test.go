@@ -637,31 +637,37 @@ func TestSteadyBroadcastHoldsAfterSustainedStarvation(t *testing.T) {
 	})
 }
 
-func TestSteadySlowVideoRequiresSustainedReserveGrowth(t *testing.T) {
-	start := time.Now()
+func TestSteadySlowVideoRequiresSustainedDecodeDeficit(t *testing.T) {
+	start := time.Unix(1000, 0)
 	for _, tc := range []struct {
-		name      string
-		growth    time.Duration
-		pace      time.Duration
-		readerLag time.Duration
-		slow      bool
+		name     string
+		decode   int
+		upstream int
+		reserve  time.Duration
+		refill   bool
+		slow     bool
 	}{
-		{name: "steady reserve", growth: time.Second / 4, pace: -time.Second},
-		{name: "pacing ahead", growth: 5 * time.Second, pace: 4 * time.Second},
-		{name: "provider burst", growth: 5 * time.Second, pace: -time.Second},
-		{name: "decoder falling behind", growth: 5 * time.Second, pace: -time.Second, readerLag: 5 * time.Second, slow: true},
+		{name: "ordinary reserve pacing", decode: 96, upstream: 100, reserve: time.Second},
+		{name: "provider is slow", decode: 90, upstream: 90},
+		{name: "decoder queue refills", decode: 90, upstream: 100, refill: true},
+		{name: "decoder falls behind live edge", decode: 90, upstream: 100, slow: true},
+		{name: "decoder falls behind with reserve", decode: 90, upstream: 90, reserve: time.Second, slow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := &providerBroadcastDecoder{}
-			h := UpstreamHealth{Kind: "ts", LiveSocket: true, ReserveDepth: 5 * time.Second, PaceAhead: tc.pace}
-			d.sampleReserveGrowth(start, h)
-			h.ReserveDepth += tc.growth
-			h.PaceAhead -= tc.readerLag
-			d.sampleReserveGrowth(start.Add(2*time.Second), h)
-			if d.slowVideo.Load() {
-				t.Fatal("a single provider burst should not retry the decoder")
+			h := UpstreamHealth{Kind: "ts", LiveSocket: true, ReserveDepth: tc.reserve, PaceAhead: 2 * time.Second}
+			d := &providerBroadcastDecoder{frame: time.Second / 100, inputHealth: func() UpstreamHealth { return h }}
+			for elapsed := time.Duration(0); elapsed <= slowDecodeWindow; elapsed += time.Second {
+				d.decodedPairs.Store(int64(elapsed/time.Second) * int64(tc.decode))
+				h.EdgePTS = int64(elapsed/time.Second) * int64(tc.upstream) * tsClockHz / 100
+				var decodedAhead time.Duration
+				if tc.refill && elapsed == slowDecodeWindow/2 {
+					decodedAhead = 250 * time.Millisecond
+				}
+				d.observeDecodeRate(start.Add(elapsed), decodedAhead)
+				if elapsed < slowDecodeWindow && d.slowVideo.Load() {
+					t.Fatal("requested CPU recovery before the measurement window elapsed")
+				}
 			}
-			d.sampleReserveGrowth(start.Add(8*time.Second), h)
 			if got := d.slowVideo.Load(); got != tc.slow {
 				t.Fatalf("slow decoder signal = %v, want %v", got, tc.slow)
 			}

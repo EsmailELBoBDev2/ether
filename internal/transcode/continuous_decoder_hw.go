@@ -33,10 +33,14 @@ func (s *LiveDecodeState) FallbackReason() string {
 	return ""
 }
 
-func (m *Manager) liveDecodeFallback(r DecoderRequest, reason string) {
-	if r.LiveDecode.fallback.CompareAndSwap(nil, &reason) && m.log != nil {
+func (m *Manager) liveDecodeFallback(r DecoderRequest, reason string) bool {
+	if !r.LiveDecode.fallback.CompareAndSwap(nil, &reason) {
+		return false
+	}
+	if m.log != nil {
 		m.log.Warn("Live TV switched video input to the CPU", "session", r.SessionID, "hardware", m.hardware().hw.Name, "reason", reason)
 	}
+	return true
 }
 
 type liveDecodeGraph struct {
@@ -381,19 +385,15 @@ func (d *liveHardwareDecoder) Diagnostics() string {
 	return d.current.Load().Diagnostics()
 }
 
-// RetrySlowLiveVideo excludes this decoder's hardware route from the next
-// open on the grant. The caller keeps this decoder until a replacement airs.
+// RetrySlowLiveVideo selects CPU decoding for future opens on this grant.
+// Only the first request starts a replacement. The current decoder stays
+// active until the caller has a picture from the replacement.
 func (d *liveHardwareDecoder) RetrySlowLiveVideo() bool {
-	dec := d.current.Load()
-	if dec.hardwareFault == nil {
-		return false
-	}
 	state := d.request.LiveDecode
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if state.failover.failed[routeFor(dec.videoRoute)] {
+	if d.current.Load().hardwareFault == nil {
 		return false
 	}
-	state.failover.reject(dec.videoRoute, "Live video decoding could not keep up")
-	return true
+	return d.manager.liveDecodeFallback(d.request, "Live video decoding could not keep up")
 }

@@ -80,6 +80,10 @@ type starving interface {
 	StarvingErrors() (time.Duration, bool)
 }
 
+type slowLiveVideoRetrier interface {
+	RetrySlowLiveVideo() bool
+}
+
 // pull is the next picture of the current decoder, splicing a live-edge
 // candidate in when the current one starves.
 func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame, error) {
@@ -101,7 +105,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			}
 		}
 		if !failed && d.cand == nil && d.slowVideo.Swap(false) {
-			if source, ok := d.cur.dec.(interface{ RetrySlowLiveVideo() bool }); ok && source.RetrySlowLiveVideo() {
+			if source, ok := d.cur.dec.(slowLiveVideoRetrier); ok && source.RetrySlowLiveVideo() {
 				d.lastCandidate = time.Now()
 				if dec, err := d.reopen(); err == nil {
 					d.cand = startPump(d.life, dec)
@@ -165,7 +169,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 		case d.cand != nil && d.cand.held != nil && (d.cand.forSlowVideo || failed || starved >= switchAfter):
 			reason := "stream change"
 			if d.cand.forSlowVideo && !failed {
-				reason = "decoder fell behind live"
+				reason = "decoder could not keep up with live video"
 			} else if d.noteChange(d.cur) {
 				return transcode.RawFrame{}, errSteadyChangeStorm
 			}

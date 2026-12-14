@@ -140,32 +140,66 @@ func (p *providerBroadcastPlanner) refillInput() {
 	p.mu.Unlock()
 	if a != nil && a.link != nil {
 		p.s.refillSteadyInput(a.link.ss)
-		if a.decoder != nil {
-			h, _ := p.s.inputHealth(a.link.ss)
-			a.decoder.sampleReserveGrowth(time.Now(), h)
-		}
 	}
 }
 
-// sampleReserveGrowth is called only with a thin decoded queue. A healthy
-// input that gains media in the ring while its reader is behind the release
-// clock points to the decoder, even when it delivers enough pictures to avoid
-// the picture-stall watchdog.
-func (d *providerBroadcastDecoder) sampleReserveGrowth(now time.Time, h UpstreamHealth) {
-	const window = 8 * time.Second
-	if h.Kind != "ts" || !h.LiveSocket || h.Stalled || h.Failed || h.PaceAhead >= 0 || h.ReserveDepth < 3*time.Second {
-		d.reserveSampleAt = time.Time{}
+const slowDecodeWindow = 6 * time.Second
+
+// observeDecodeRate runs on the output clock. Measure complete A/V pairs
+// while the decoded queue is thin enough that playout is not backpressuring
+// the decoder. Confirm the provider had media to decode before requesting CPU
+// recovery. The reader's pace clock can re-anchor independently of decoding.
+func (d *providerBroadcastDecoder) observeDecodeRate(now time.Time, decodedAhead time.Duration) {
+	if d.inputHealth == nil || d.decodeSlowReported {
 		return
 	}
-	elapsed := now.Sub(d.reserveSampleAt)
-	if !d.reserveSampleAt.IsZero() && elapsed < window {
+	if decodedAhead > 120*time.Millisecond {
+		d.decodeWindowAt = time.Time{}
 		return
 	}
-	if !d.reserveSampleAt.IsZero() && elapsed <= 2*window &&
-		h.ReserveDepth-d.reserveSample >= elapsed/3 && d.paceAheadSample-h.PaceAhead >= elapsed/3 {
-		d.slowVideo.Store(true)
+	if now.Sub(d.decodeSampleAt) < 250*time.Millisecond {
+		return
 	}
-	d.reserveSampleAt, d.reserveSample, d.paceAheadSample = now, h.ReserveDepth, h.PaceAhead
+	if now.Sub(d.decodeSampleAt) > time.Second {
+		d.decodeWindowAt = time.Time{}
+	}
+	d.decodeSampleAt = now
+	h := d.inputHealth()
+	if h.Stalled || h.Failed || !(h.Kind == "ts" && h.LiveSocket || h.Kind == "hls" && h.Connected) {
+		d.decodeWindowAt = time.Time{}
+		return
+	}
+	pairs := d.decodedPairs.Load()
+	sameInput := !d.decodeWindowAt.IsZero() && h.Reconnects == d.decodeWindowHealth.Reconnects &&
+		h.FormatGeneration == d.decodeWindowHealth.FormatGeneration
+	if sameInput {
+		elapsed := now.Sub(d.decodeWindowAt)
+		if elapsed < slowDecodeWindow {
+			return
+		}
+		decoded := time.Duration(pairs-d.decodeWindowPairs) * d.frame
+		// Allow ordinary scheduling jitter and the reserve pacer's 0.965x
+		// rate. A decoder sustaining 0.9x falls below this threshold.
+		if decoded > 0 && decoded < elapsed*94/100 && enoughDecodeInput(d.decodeWindowHealth, h, elapsed) {
+			d.decodeSlowReported = true
+			d.slowVideo.Store(true)
+		}
+	}
+	d.decodeWindowAt, d.decodeWindowPairs, d.decodeWindowHealth = now, pairs, h
+}
+
+func enoughDecodeInput(start, end UpstreamHealth, elapsed time.Duration) bool {
+	if min(start.ReserveDepth, end.ReserveDepth) >= 500*time.Millisecond {
+		return true
+	}
+	if end.Kind == "ts" && start.EdgePTS >= 0 && end.EdgePTS >= 0 {
+		// A decoder can read ahead into its own buffers. The tap's media
+		// clock still measures incoming supply when the reader reserve is low.
+		ticks := (end.EdgePTS - start.EdgePTS + tsWrap) % tsWrap
+		advanced := time.Duration(ticks) * time.Second / tsClockHz
+		return advanced >= elapsed*96/100 && advanced <= elapsed*3/2
+	}
+	return false
 }
 
 // growLead reports that the frame clock may tick a little early to raise a

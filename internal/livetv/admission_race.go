@@ -270,6 +270,11 @@ func (d *admissionDecoder) StarvingErrors() (time.Duration, bool) {
 	return 0, false
 }
 
+func (d *admissionDecoder) RetrySlowLiveVideo() bool {
+	source, ok := d.Decoder.(slowLiveVideoRetrier)
+	return ok && source.RetrySlowLiveVideo()
+}
+
 func (d *admissionDecoder) Diagnostics() string {
 	if source, ok := d.Decoder.(interface{ Diagnostics() string }); ok {
 		return source.Diagnostics()

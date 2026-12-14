@@ -63,7 +63,6 @@ export { connectDevicePath };
 import {
   householdLanguageFor,
   projectHouseholdRules,
-  sameHouseholdLanguage,
   type HouseholdLanguage,
 } from "./setup/language";
 import { normalizeRules, type StreamRules } from "./viewers/shared";
@@ -588,7 +587,7 @@ export default function Setup() {
       apiFetch<
         { descriptor: { id: string; name: string }; status?: { webPlayerReady?: boolean } }[]
       >("/frontends").catch(() => null),
-      apiFetch<Partial<StreamRules>>("/stream-preferences/0").catch(() => ({})),
+      apiFetch<Partial<StreamRules>>("/stream-preferences/0").catch(() => null),
     ])
       .then(([c, status, list, rules]) => {
         const catalog = appCatalog(list).filter(
@@ -602,7 +601,7 @@ export default function Setup() {
           ),
         );
         const normalized = normalizeRules(rules);
-        setHouseholdRules(normalized);
+        setHouseholdRules(rules === null ? null : normalized);
         if (!languageBaseline.current) {
           const choice = householdLanguageFor({
             setupComplete: c.setupComplete,
@@ -1047,38 +1046,39 @@ export default function Setup() {
       }
       if (stepId === "language" && languageChoice) {
         const baseline = languageBaseline.current;
-        const edited = !baseline || !sameHouseholdLanguage(languageChoice, baseline);
-        const audioEdited =
-          !baseline ||
-          baseline.audio !== languageChoice.audio ||
-          baseline.subtitle !== languageChoice.subtitle;
-        if (
-          !cfg.setupComplete ||
-          edited ||
-          languageChoice.metadata !== cfg.catalog.language ||
-          languageChoice.region !== cfg.catalog.region
-        ) {
-          draft = {
-            ...draft,
-            catalog: {
-              ...draft.catalog,
-              language: languageChoice.metadata,
-              region: languageChoice.region,
-            },
-          };
+        const audioEdited = baseline?.audio !== languageChoice.audio;
+        const subtitleEdited = baseline?.subtitle !== languageChoice.subtitle;
+        let rules = householdRules;
+        if (!rules && (audioEdited || subtitleEdited)) {
+          rules = normalizeRules(await apiFetch<Partial<StreamRules>>("/stream-preferences/0"));
+          setHouseholdRules(rules);
         }
-        if (!cfg.setupComplete || audioEdited) {
-          const saved = normalizeRules(
-            await apiFetch<Partial<StreamRules>>("/stream-preferences/0", {
-              method: "PUT",
-              body: JSON.stringify(
-                projectHouseholdRules(householdRules ?? normalizeRules(null), languageChoice),
-              ),
-            }),
-          );
-          setHouseholdRules(saved);
+        draft = {
+          ...draft,
+          catalog: {
+            ...draft.catalog,
+            language: languageChoice.metadata,
+            region: languageChoice.region,
+          },
+        };
+        if (rules) {
+          const audio =
+            audioEdited ||
+            (!base.setupComplete && !rules.preferOriginal && !rules.audioLanguages.length);
+          const subtitle =
+            subtitleEdited || (!base.setupComplete && !rules.subtitleLanguages.length);
+          if (audio || subtitle) {
+            const saved = normalizeRules(
+              await apiFetch<Partial<StreamRules>>("/stream-preferences/0", {
+                method: "PUT",
+                body: JSON.stringify(
+                  projectHouseholdRules(rules, languageChoice, { audio, subtitle }),
+                ),
+              }),
+            );
+            setHouseholdRules(saved);
+          }
         }
-        languageBaseline.current = languageChoice;
         rememberLocale(languageChoice.console);
         await loadLocale(languageChoice.console);
       }
@@ -1103,6 +1103,7 @@ export default function Setup() {
             );
       const saved = await api.putConfig(payload);
       acceptConfig(saved, snapshot);
+      if (stepId === "language") languageBaseline.current = languageChoice;
       if (stepId === "sources" || stepId === "indexers") presetChanges.current.clear();
       if (stepId === "sources" || stepId === "indexers") recordDeferred(stepId, false);
       if (step < steps.length - 1) setStep(step + 1);

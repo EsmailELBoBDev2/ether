@@ -1735,6 +1735,7 @@
     "one": "{count} nedlasting i dag · ingen daglig grense",
     "other": "{count} nedlastinger i dag · ingen daglig grense"
   },
+  "m_046fc817423675": "Pausepunkt",
   "m_046ff11d4cf9c4": "Administrer i Apper",
   "m_0470673a4a1224": "Transkodingsplasser",
   "m_0472607d4b422e": "Handlinger for {row}",

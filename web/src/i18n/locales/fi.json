@@ -1735,6 +1735,7 @@
     "one": "{count} lataus tänään · ei päivärajaa",
     "other": "{count} latausta tänään · ei päivärajaa"
   },
+  "m_046fc817423675": "Taukokohta",
   "m_046ff11d4cf9c4": "Hallitse Sovelluksissa",
   "m_0470673a4a1224": "Transkoodauspaikat",
   "m_0472607d4b422e": "Rivin {row} toiminnot",

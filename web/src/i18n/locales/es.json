@@ -1777,6 +1777,7 @@
     "one": "{count} descarga hoy · sin límite diario",
     "other": "{count} descargas hoy · sin límite diario"
   },
+  "m_046fc817423675": "Punto de pausa",
   "m_046ff11d4cf9c4": "Gestionar en Aplicaciones",
   "m_0470673a4a1224": "Plazas de transcodificación",
   "m_0472607d4b422e": "Acciones para {row}",

@@ -897,7 +897,7 @@ func (s *Service) ProgrammesSnapshot(ctx context.Context, u *core.User, id strin
 			return nil, errVirtualGuidePreparing
 		}
 		if view == SnapshotTimeline {
-			ps = entry.playback.slice(c.ID, from, until)
+			ps = entry.playback.timelineSlice(c, from, until)
 		} else {
 			ps = s.virtualProgrammes(c, from, until, string(view))
 		}

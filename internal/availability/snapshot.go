@@ -22,6 +22,7 @@ type discoverySnapshot struct {
 	gatePolicy         string
 	sources            sourceSnapshot
 	usenet, torrent    bool
+	movieFeed, tvFeed  bool
 }
 
 func (s *Service) discoverySnapshot() discoverySnapshot {
@@ -31,6 +32,7 @@ func (s *Service) discoverySnapshot() discoverySnapshot {
 		feeds = slices.Clone(s.d.Feeds.FeedSources())
 		for i := range feeds {
 			feeds[i].Categories = slices.Clone(feeds[i].Categories)
+			feeds[i].MediaTypes = slices.Clone(feeds[i].MediaTypes)
 		}
 	}
 	a := c.Availability
@@ -38,6 +40,7 @@ func (s *Service) discoverySnapshot() discoverySnapshot {
 	policy := s.policyForConfig(c)
 	usenet := settingsUsable(c, "")
 	torrent := settingsUsable(c, core.ProtocolTorrent)
+	movieFeed, tvFeed := feedCoverage(feeds)
 	return discoverySnapshot{
 		showUpcomingMovies: c.Catalog.ShowUpcomingMovies,
 		now:                s.now(),
@@ -49,7 +52,43 @@ func (s *Service) discoverySnapshot() discoverySnapshot {
 		sources:            snapshotSources(feeds),
 		usenet:             usenet,
 		torrent:            torrent,
+		movieFeed:          movieFeed,
+		tvFeed:             tvFeed,
 	}
+}
+
+// Base the fallback on capability. An existing feed can be paused or
+// temporarily unable to verify releases while its evidence gate stays active.
+func feedCoverage(feeds []core.ReleaseFeed) (movies, tv bool) {
+	for _, f := range feeds {
+		if !f.Supported {
+			continue
+		}
+		switch {
+		case len(f.MediaTypes) > 0:
+			movies = movies || slices.Contains(f.MediaTypes, core.TypeMovie)
+			tv = tv || slices.Contains(f.MediaTypes, core.TypeEpisode)
+		case len(f.Categories) == 0:
+			return true, true
+		default:
+			for _, category := range f.Categories {
+				movies = movies || category/1000 == 2
+				tv = tv || category/1000 == 5
+			}
+		}
+	}
+	return movies, tv
+}
+
+func (input discoverySnapshot) usesReleaseDate(kind core.MediaType) bool {
+	switch kind {
+	case core.TypeMovie:
+		return input.availability.ModeFor(hiddenMovies) == config.ModePlayable &&
+			!input.availability.DisableMovieEvidenceGate && !input.movieFeed
+	case core.TypeShow, core.TypeEpisode:
+		return input.availability.ModeFor(hiddenShows) == config.ModePlayable && !input.tvFeed
+	}
+	return false
 }
 
 func (input discoverySnapshot) usable(protocol string) bool {

@@ -53,7 +53,7 @@ import { ReleaseHealthBadge } from "../../releases/ReleaseHealthBadge";
 import { PinStatusBadge } from "../../releases/Pinned";
 import { PinModeField, pinModeLabel } from "../../releases/pinMode";
 import { RecordDrawer } from "../../sources/form";
-import { useReleaseEvidence } from "./TitleInspector";
+import { evidenceLine, useReleaseEvidence } from "./TitleInspector";
 import { airLabel, episodeState } from "./TitleEpisodes";
 import { shortCode, type ScheduleEpisode, type ShowSchedule } from "./titleSchedule";
 
@@ -98,7 +98,10 @@ export function TitleAvailability({
       ? `${title.title} ${shortCode(picked)}`
       : title.title
     : title.title;
-  const evidence = useReleaseEvidence(title.key, title.type);
+  const evidence = useReleaseEvidence(
+    isShow ? searchKey : title.key,
+    isShow ? "episode" : title.type,
+  );
   const movieUnreleased =
     title.type === "movie" && !arrDownloaded && !revision && !title.isReleased;
 
@@ -136,11 +139,12 @@ export function TitleAvailability({
           )}
         </div>
       ) : null}
+      {isShow && evidence.data?.code === "release_date" ? (
+        <Notice icon={<Clock size={16} />}>{evidenceLine("release_date")}</Notice>
+      ) : null}
       {movieUnreleased && !searchEarly ? (
         <Notice icon={<Clock size={16} />}>
-          {t(
-            "This movie is not out yet, so there is nothing to play. Ether starts looking once it is released.",
-          )}
+          {t("This movie hasn’t been released yet.")}
           <Button size="sm" variant="outline" onClick={() => setSearchEarly(true)}>
             {t("Search releases")}
           </Button>
@@ -180,6 +184,8 @@ function Notice({
 
 function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
   if (!code || code === "unknown" || code === "outside") return null;
+  if (code === "release_date")
+    return <Notice icon={<Clock size={16} />}>{evidenceLine(code)}</Notice>;
   if (code === "playable" || code === "digital")
     return (
       <Notice tone="good" icon={<CircleCheck size={16} />}>
@@ -205,13 +211,7 @@ function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
         {t("Hidden from viewers: releases exist, but none meets your quality profile yet.")}
       </Notice>
     );
-  return (
-    <Notice icon={<CircleDashed size={16} />}>
-      {t(
-        "Hidden from viewers until Ether finds a playable release. It keeps checking in the background.",
-      )}
-    </Notice>
-  );
+  return <Notice icon={<CircleDashed size={16} />}>{evidenceLine(code)}</Notice>;
 }
 
 const releaseSort = {

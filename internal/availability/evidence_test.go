@@ -185,7 +185,7 @@ func TestPlayableDiscoveryFindsLaterReleaseThroughFeed(t *testing.T) {
 		t.Fatal("a cam release or an unfinished feed unlocked the movie")
 	}
 	ex, err := x.s.Explain(t.Context(), title.Key)
-	if err != nil || ex.Code != "searching" {
+	if err != nil || ex.Code != "waiting" {
 		t.Fatalf("explain %+v %v", ex, err)
 	}
 	x.now = x.now.Add(7 * time.Hour)
@@ -226,7 +226,7 @@ func TestDigitalDateIsWeakEvidenceOnlyWhenEnabled(t *testing.T) {
 		t.Fatal("theatrical-only movie was shown from a date")
 	}
 	ex, err := x.s.Explain(t.Context(), title.Key)
-	if err != nil || ex.Code != "searching" {
+	if err != nil || ex.Code != "waiting" {
 		t.Fatalf("explain %+v %v", ex, err)
 	}
 }

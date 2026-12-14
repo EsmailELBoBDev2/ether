@@ -383,7 +383,7 @@ func TestPlayableGateRequiresVerifiedEvidenceAcrossMoviesAndEpisodes(t *testing.
 	x.s.RecordSearch(ctx, &movTor, probeResults["Crimson Tideway"])
 
 	for _, item := range []core.Title{epTor, movTor, epAddon, movAddon} {
-		assertGate("unplayable releases stay gated", item, false, "searching")
+		assertGate("unplayable releases stay gated", item, false, "waiting")
 	}
 
 	// 2. When a TorBox-cached torrent appears (even behind an unresolved StreamOnDemand
@@ -436,7 +436,7 @@ func TestPlayableGateRequiresVerifiedEvidenceAcrossMoviesAndEpisodes(t *testing.
 	if err := x.s.Cycle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	assertGate("unhealthy Usenet release stays gated", epUsenet, false, "searching")
+	assertGate("unhealthy Usenet release stays gated", epUsenet, false, "waiting")
 
 	x.v.failure = nil
 	x.now = x.now.Add(80 * time.Minute)

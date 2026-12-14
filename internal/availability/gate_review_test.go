@@ -176,8 +176,8 @@ func TestViewerSearchRetainsUncachedTorrentForLaterVerification(t *testing.T) {
 	if cacheCalls != 1 {
 		t.Fatalf("cacheCalls=%d on first cycle, want 1 (no redundant verifyPass re-check)", cacheCalls)
 	}
-	if ex, err := x.s.Explain(ctx, mov.Key); err != nil || ex.Code != "searching" {
-		t.Fatalf("Explain=%+v err=%v, want code \"searching\" (not \"quality\")", ex, err)
+	if ex, err := x.s.Explain(ctx, mov.Key); err != nil || ex.Code != "release_date" {
+		t.Fatalf("Explain=%+v err=%v, want display by release date", ex, err)
 	}
 
 	// 61 minutes later, TorBox caches the torrent. verifyPass re-checks the remembered

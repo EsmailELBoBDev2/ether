@@ -80,6 +80,8 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		case visible[t.Key] && src != "":
 			row.Code = "playable"
 			row.Source = src
+		case visible[t.Key] && input.usesReleaseDate(t.Type):
+			row.Code = "release_date"
 		case visible[t.Key]:
 			row.Code = "playable"
 			row.Source = "date"
@@ -88,7 +90,7 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		case theatrical[t.Key]:
 			row.Code = "theatrical"
 		default:
-			row.Code = "searching"
+			row.Code = "waiting"
 		}
 		out = append(out, row)
 	}

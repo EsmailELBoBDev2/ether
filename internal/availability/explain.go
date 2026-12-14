@@ -9,7 +9,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// TitleEvidence is why a movie is shown or hidden. Codes are for the owner
+// TitleEvidence is why a title is shown or hidden. Codes are for the owner
 // console; they are not sentences.
 type TitleEvidence struct {
 	Code      string `json:"code"`
@@ -25,6 +25,9 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	}
 	ctx = WithDiscoveryMemo(ctx)
 	input := s.snapshotFor(ctx)
+	if input.usesReleaseDate(t.Type) && t.IsReleased(input.now) && input.evidenceEligible(*t) {
+		return TitleEvidence{Code: "release_date"}, nil
+	}
 	if !input.needsEvidence(*t) {
 		return TitleEvidence{Code: "outside"}, nil
 	}
@@ -53,7 +56,7 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 		out.Code = "theatrical"
 		return out, nil
 	}
-	out.Code = "searching"
+	out.Code = "waiting"
 	return out, nil
 }
 

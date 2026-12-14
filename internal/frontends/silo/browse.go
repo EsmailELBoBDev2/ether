@@ -1070,6 +1070,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			items := make([]any, 0, len(versions))
 			groups := make([]any, 0, len(versions))
 			usedFiles := make(map[string]bool, len(versions))
+			usedLabels := make(map[string]bool, len(versions))
 			for n, version := range versions {
 				id := offers[n].ID
 				fileMarkers[id] = version.Markers
@@ -1284,7 +1285,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 					item["file_name"] = path.Base(libpath.DistinctMediaFile(file, usedFiles))
 				}
 				if version.Display.Label != "" {
-					item["quality_label"] = version.Display.Label
+					item["quality_label"] = quality.DistinctVersionLabel(version.Display.Label, usedLabels)
 				}
 				if version.Display.ReleaseName != "" {
 					item["release_name"] = version.Display.ReleaseName

@@ -231,7 +231,7 @@ func TestReleaseMenuPrefetchBuildsSameSources(t *testing.T) {
 			prefetch = i.prefetchReleaseMenu(req, scope, key, "ja", variants)
 		}
 		auto := i.defaultMediaSource(req, viewer, "tok", key)
-		got := i.releaseVersionSourcesWith(req, scope, key, "ja", variants, auto, prefetch, frontend.Title{})
+		got := i.releaseVersionSourcesWith(req, scope, key, frontend.Title{Language: "ja"}, variants, auto, prefetch)
 		body, err := json.Marshal(got)
 		if err != nil {
 			t.Fatal(err)

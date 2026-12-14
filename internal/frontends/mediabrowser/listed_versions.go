@@ -84,6 +84,10 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	}
 	out := make([]any, 0, len(versions)-1)
 	usedLabels := map[string]bool{versions[0].Label: true}
+	primary := versions[0]
+	if primary.Auto {
+		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.Info)
+	}
 	usedFiles := versionDisplayFiles(title, auto)
 	for _, v := range versions {
 		if v.Auto || v.ID == "" {
@@ -103,6 +107,11 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		}
 		source := i.versionMediaSourceDTO(handle, v)
 		label := quality.VariantLabel(v)
+		if label == "" {
+			label = mediaSourceName(v)
+		} else {
+			label = versionPickerCodec(v, label)
+		}
 		if v.ID == frontend.MoreVersionsSelector {
 			label = quality.MoreVersionsLabel(scope.Device.Language)
 		}
@@ -116,11 +125,8 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 		i.completeFileSource(r, source, title, "")
 		out = append(out, source)
 	}
-	if primary := versions[0]; primary.Auto {
-		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.Info)
-		if len(out) > 0 && primary.Label != "" {
-			auto["Name"] = primary.Label
-		}
+	if len(out) > 0 && primary.Auto && primary.Label != "" {
+		auto["Name"] = primary.Label
 	}
 	if len(out) == 0 {
 		return nil

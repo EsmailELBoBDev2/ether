@@ -11,7 +11,7 @@ import (
 // FileVersionLabel describes a file using only recognized media facts.
 func FileVersionLabel(v core.ReleaseVariant) string {
 	info := v.Release.Info
-	height, codec := info.Height, info.VideoCodec
+	height := info.Height
 	var dynamicRange string
 	switch {
 	case info.DolbyVision:
@@ -22,9 +22,6 @@ func FileVersionLabel(v core.ReleaseVariant) string {
 	if video := v.Info.Video(); video != nil && !v.Info.Estimated {
 		if tier := core.ResolutionTier(video.Width, video.Height); tier != 0 {
 			height = tier
-		}
-		if video.Codec != "" {
-			codec = video.Codec
 		}
 		switch {
 		case video.DolbyVision, video.DolbyVisionProfile > 0,
@@ -53,7 +50,7 @@ func FileVersionLabel(v core.ReleaseVariant) string {
 	if height > 0 {
 		parts = append(parts, strconv.Itoa(height)+"p")
 	}
-	for _, part := range []string{source, fileVideoCodec(codec), dynamicRange, edition} {
+	for _, part := range []string{source, FileVideoCodecLabel(v), dynamicRange, edition} {
 		if part != "" {
 			parts = append(parts, part)
 		}
@@ -70,7 +67,12 @@ func VersionFileLabel(v frontend.Version) string {
 	return FileVersionLabel(core.ReleaseVariant{Edition: v.Edition, Info: v.Media})
 }
 
-func fileVideoCodec(codec string) string {
+// FileVideoCodecLabel names a recognized codec from the probe or release.
+func FileVideoCodecLabel(v core.ReleaseVariant) string {
+	codec := v.Release.Info.VideoCodec
+	if video := v.Info.Video(); video != nil && !v.Info.Estimated && video.Codec != "" {
+		codec = video.Codec
+	}
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "hevc", "h265", "h.265", "x265", "hev1", "hvc1":
 		return "HEVC"

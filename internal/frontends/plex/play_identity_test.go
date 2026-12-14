@@ -41,6 +41,7 @@ type wireStream struct {
 }
 
 type wirePart struct {
+	File   string       `json:"file"`
 	ID     flexID       `json:"id"`
 	Key    string       `json:"key"`
 	Stream []wireStream `json:"Stream"`

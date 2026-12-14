@@ -2006,6 +2006,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 				md.Media = md.Media[:first]
 			}
 		}
+		reserveDecisionFile(md.Media, &chosen)
 		replaced := false
 		for i := range md.Media {
 			md.Media[i].Selected = nil

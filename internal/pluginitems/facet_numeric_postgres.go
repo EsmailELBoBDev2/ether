@@ -12,12 +12,21 @@ const numericFacetPostgresBatchVersion = 68
 const numericFacetPendingTable = "plugin_facet_number_pending"
 const numericFacetFlushTable = "plugin_facet_number_flush"
 
+// Version 67 skipped release-second members when an edit left the timestamp
+// alone. Align their metadata with the current items when replacing the triggers.
+const numericFacetPostgresRepairReleaseMembers = `
+UPDATE plugin_facet_number_member m SET added_at=i.added_at,year=i.year
+FROM plugin_items i
+WHERE m.kind='release-second' AND m.item_ref=i.item_ref
+	AND (m.added_at,m.year) IS DISTINCT FROM (i.added_at,i.year);
+`
+
 func init() {
 	store.Register("pluginitems", numericFacetPostgresBatchVersion, "SELECT 1;")
 	store.RegisterDialect("pluginitems", numericFacetPostgresBatchVersion, store.Postgres,
 		"LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;\n"+
 			numericFacetPostgresBatchSchema()+numericFacetPostgresMemberTriggers()+numericFacetPostgresFieldInsert()+
-			numericFacetPostgresItemInsert()+numericFacetItemOrderTrigger(true, true, true))
+			numericFacetPostgresItemInsert()+numericFacetPostgresItemUpdate()+numericFacetPostgresRepairReleaseMembers)
 	store.RegisterLocalTable(numericFacetPendingTable)
 	store.RegisterLocalTable(numericFacetFlushTable)
 }
@@ -125,12 +134,13 @@ func numericFacetPostgresItemSource(from string) string {
 // index for those rows and use the transition row for scope and metadata.
 func numericFacetPostgresItemFields(ctes, items string) string {
 	from := items + ` i
-	CROSS JOIN LATERAL (
-		SELECT item_ref,field,v_int,v_real FROM plugin_item_fields WHERE item_ref=i.item_ref AND v_text='' OFFSET 0
-	) f
 	JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
 	CROSS JOIN LATERAL jsonb_array_elements(CAST(k.decl AS jsonb)->'fields') d(value)
-	WHERE d.value->>'key'=f.field`
+	CROSS JOIN LATERAL (
+		SELECT item_ref,field,v_int,v_real FROM plugin_item_fields
+		WHERE item_ref=i.item_ref AND field=d.value->>'key' AND v_text='' OFFSET 0
+	) f
+	WHERE d.value->>'type' IN ('int','float','date','duration')`
 	return numericFacetMemberInsert + numericFieldProjection(true, ctes, from, "d.value->>'type'") + ";\n"
 }
 
@@ -153,6 +163,57 @@ BEGIN
 	RETURN NULL;
 END; $$;
 CREATE TRIGGER ` + name + ` AFTER INSERT ON plugin_items REFERENCING NEW TABLE AS inserted_items
+	FOR EACH STATEMENT EXECUTE FUNCTION ` + name + `();
+`
+}
+
+// Match transitions by membership identity. A changed item_ref leaves one
+// old-only key to remove and one new-only key to project. Within a scope,
+// remove obsolete buckets and refresh ordering metadata on surviving members.
+func numericFacetPostgresItemUpdate() string {
+	const name = "plugin_facet_number_item_update"
+	const table = "plugin_items"
+	ctes := `paired AS (
+		SELECT n.item_ref,n.library_id,n.level,n.plugin_id,n.kind_key,n.released,n.added_at,n.year,n.rating,
+			COALESCE(n.item_ref,o.item_ref) AS member_ref,
+			o.released AS old_released,o.added_at AS old_added_at,o.year AS old_year,o.rating AS old_rating,
+			(n.library_id,n.level,n.plugin_id,n.kind_key) IS DISTINCT FROM
+			(o.library_id,o.level,o.plugin_id,o.kind_key) AS moved
+		FROM previous_items o FULL JOIN updated_items n ON o.item_ref=n.item_ref
+	), affected AS (
+		SELECT p.* FROM paired p
+		WHERE (p.moved OR (p.released,p.added_at,p.year,p.rating) IS DISTINCT FROM
+			(p.old_released,p.old_added_at,p.old_year,p.old_rating))
+		AND ` + numericFacetPostgresOutsideBatch("p.member_ref") + `
+	)`
+	with := "WITH " + ctes + "\n"
+	return dropNumericTrigger(true, "plugin_facet_number_item_move", table) +
+		dropNumericTrigger(true, "plugin_facet_number_item_rating", table) + dropNumericTrigger(true, name, table) + `
+DROP FUNCTION IF EXISTS plugin_facet_number_item_move();
+DROP FUNCTION IF EXISTS plugin_facet_number_item_rating();
+CREATE OR REPLACE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF NOT EXISTS (` + with + `SELECT 1 FROM affected) THEN RETURN NULL; END IF;
+	` + with + `DELETE FROM plugin_facet_number_member m USING affected a
+	WHERE m.item_ref=a.member_ref AND (a.moved OR (m.field='' AND (
+		(m.kind='year' AND a.old_year<>a.year) OR
+		(m.kind='decade' AND (a.old_year/10<>a.year/10 OR a.year NOT BETWEEN 1000 AND 9999)) OR
+		(m.kind IN ('released','release-second') AND a.old_released<>a.released) OR
+		(m.kind='rating' AND a.old_rating<>a.rating)
+	)));
+	` + numericFacetMemberInsert + with + numericFacetPostgresItemSource("(SELECT * FROM affected WHERE item_ref IS NOT NULL) i") + `
+	ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;
+	` + numericFacetPostgresItemFields(ctes+`, moved_items AS (
+		SELECT * FROM affected WHERE moved AND item_ref IS NOT NULL
+	), `, "moved_items") + with + `UPDATE plugin_facet_number_member m
+	SET released=a.released,added_at=a.added_at,year=a.year
+	FROM affected a
+	WHERE NOT a.moved AND m.item_ref=a.item_ref AND
+		(m.released,m.added_at,m.year) IS DISTINCT FROM (a.released,a.added_at,a.year);
+	RETURN NULL;
+END; $$;
+CREATE TRIGGER ` + name + ` AFTER UPDATE ON plugin_items
+	REFERENCING OLD TABLE AS previous_items NEW TABLE AS updated_items
 	FOR EACH STATEMENT EXECUTE FUNCTION ` + name + `();
 `
 }

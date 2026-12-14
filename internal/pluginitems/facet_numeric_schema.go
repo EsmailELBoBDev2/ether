@@ -351,16 +351,10 @@ const numericFacetMoveColumns = "item_ref,library_id,level,plugin_id,kind_key"
 const numericFacetOrderColumns = "added_at,released,year"
 const numericFacetRemoveItemMembers = "DELETE FROM plugin_facet_number_member WHERE item_ref=OLD.item_ref"
 
-func numericFacetItemOrderTrigger(pg, batch, includeReleaseSecond bool) string {
+func numericFacetItemOrderTrigger(pg, batch bool) string {
 	moved := triggerColumnsChanged(pg, numericFacetMoveColumns)
 	reordered := triggerColumnsChanged(pg, numericFacetOrderColumns)
 	ratingChanged := triggerColumnsChanged(pg, "rating")
-	memberScope := " AND kind<>'release-second'"
-	if includeReleaseSecond {
-		// The release-second bucket can stay the same when the item's year
-		// or added time changes. Refresh its stored item metadata in place.
-		memberScope = ""
-	}
 	return numericFacetSourceTrigger(pg, batch, "plugin_facet_number_item_update", "plugin_items",
 		"UPDATE OF "+numericFacetOrderColumns, "("+reordered+") AND NOT ("+moved+")",
 		numericFacetRemoveItemMembers+` AND field='' AND (
@@ -371,7 +365,7 @@ func numericFacetItemOrderTrigger(pg, batch, includeReleaseSecond bool) string {
 			numericFacetMemberInsert+numericItemSource(pg, "item_ref=NEW.item_ref")+
 			" ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;"+
 			"UPDATE plugin_facet_number_member SET released=NEW.released,added_at=NEW.added_at,year=NEW.year"+
-			" WHERE item_ref=NEW.item_ref"+memberScope+" AND"+
+			" WHERE item_ref=NEW.item_ref AND kind<>'release-second' AND"+
 			" (released<>NEW.released OR added_at<>NEW.added_at OR year<>NEW.year);")
 }
 
@@ -408,7 +402,7 @@ func numericFacetTriggers(pg, batch bool, split ...bool) string {
 			numericFacetRemoveItemMembers+" AND field='' AND kind='rating';"+
 				numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,"+numericEnvelopeSearchLabel+
 				" FROM plugin_items WHERE "+newItem+" AND rating>0;")
-		ddl.WriteString(numericFacetItemOrderTrigger(pg, batch, false))
+		ddl.WriteString(numericFacetItemOrderTrigger(pg, batch))
 	}
 
 	const removeField = numericFacetRemoveItemMembers + " AND field=OLD.field"

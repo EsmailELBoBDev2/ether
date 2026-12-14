@@ -54,10 +54,13 @@ type Deps struct {
 	// exact. NativeTrailer later fills facts kept at the file tail.
 	NativeProbe   func(context.Context, core.MediaSource) (*core.MediaInfo, error)
 	NativeTrailer func(context.Context, core.MediaSource, *core.MediaInfo) bool
-	Resolver      core.Resolver
-	Engine        core.Engine
-	Transcoder    core.Transcoder
-	Catalog       core.Catalog
+	// ReadMatroskaTracks supplies the independent track inventory when the
+	// playback transcoder's fallback probe has missing subtitle facts.
+	ReadMatroskaTracks func(context.Context, io.ReaderAt, int64) []core.StreamInfo
+	Resolver           core.Resolver
+	Engine             core.Engine
+	Transcoder         core.Transcoder
+	Catalog            core.Catalog
 	// Cache, when set, receives pins for live and in-progress releases.
 	Cache core.SegmentCache
 	// State, when set, tells which titles are in progress (cache protection).

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,6 +59,48 @@ func TestIncompleteNativeProbeFallsBackToFFprobe(t *testing.T) {
 	}
 	if ps.Info.Estimated || ps.Info.Video() == nil {
 		t.Fatalf("fallback info = %+v", ps.Info)
+	}
+}
+
+type trackReadProbeFixture struct {
+	core.Transcoder
+	src           core.MediaSource
+	headerStarted <-chan struct{}
+}
+
+func (p trackReadProbeFixture) Probe(ctx context.Context, _ string) (*core.MediaInfo, error) {
+	select {
+	case <-p.headerStarted:
+		return nativeInfo(p.src), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestPlaybackMatroskaTrackTimeoutKeepsProbeUncacheable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	src := &fakeSource{rel: mkv("rel", 10000, time.Minute)}
+	headerStarted := make(chan struct{})
+	m := &Manager{deps: Deps{
+		Transcoder: trackReadProbeFixture{src: src, headerStarted: headerStarted},
+		ReadMatroskaTracks: func(ctx context.Context, _ io.ReaderAt, _ int64) []core.StreamInfo {
+			close(headerStarted)
+			<-ctx.Done()
+			return nil
+		},
+	}}
+	g := &generation{sess: &session{id: "play"}}
+	info, prober, err := m.probeMedia(ctx, g, src, false)
+	m.wg.Wait()
+	if err != nil || prober != "ffprobe" || ctx.Err() != nil || info == nil || info.Video() == nil {
+		t.Fatalf("fallback probe did not finish before the header read's deadline: prober=%s info=%+v err=%v", prober, info, err)
+	}
+	if !info.StreamListIncomplete {
+		t.Fatal("timed-out header must leave track inventory incomplete")
+	}
+	if _, ok := persistedProbeFacts(*info); ok {
+		t.Fatal("timed-out header must not persist a subtitle-less probe")
 	}
 }
 

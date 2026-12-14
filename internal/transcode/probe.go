@@ -155,7 +155,11 @@ func probeErrorTail(log string) string {
 }
 
 func probeCompleteMode(m *core.MediaInfo, live bool) bool {
-	if m.StreamListIncomplete || (m.Duration <= 0 && !live) {
+	return !m.StreamListIncomplete && probeParametersComplete(m, live)
+}
+
+func probeParametersComplete(m *core.MediaInfo, live bool) bool {
+	if m.Duration <= 0 && !live {
 		return false
 	}
 	hasAV := false

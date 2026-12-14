@@ -265,7 +265,7 @@ func ProbeSource(ctx context.Context, src io.ReaderAt, size int64) (*core.MediaI
 	s.head = head
 	switch {
 	case len(head) >= 4 && binary.BigEndian.Uint32(head) == mkvEBML:
-		m, err := s.matroska()
+		m, err := s.matroska(false)
 		if err != nil {
 			return nil, err
 		}
@@ -357,7 +357,7 @@ func ProbeHeader(ctx context.Context, src io.ReaderAt, size int64, budget int) (
 	s.head = head
 	switch {
 	case len(head) >= 4 && binary.BigEndian.Uint32(head) == mkvEBML:
-		return s.matroska()
+		return s.matroska(false)
 	case isISOBMFF(head):
 		return s.mp4()
 	}
@@ -400,7 +400,7 @@ type mkvTrack struct {
 	encrypted   bool
 }
 
-func (s *nativeSource) matroska() (*core.MediaInfo, error) {
+func (s *nativeSource) matroska(tracksOnly bool) (*core.MediaInfo, error) {
 	id, hs, end, err := s.header(0, s.size)
 	if err != nil || id != mkvEBML || end > int64(len(s.head)) {
 		return nil, incomplete("bad EBML header")
@@ -455,6 +455,9 @@ func (s *nativeSource) matroska() (*core.MediaInfo, error) {
 		}
 		switch id {
 		case mkvSeekHead, mkvInfo, mkvTracks, mkvChapters:
+			if tracksOnly && (id == mkvInfo || id == mkvChapters) {
+				break
+			}
 			b, err := load(start, stop)
 			if err != nil {
 				return nil, err
@@ -474,10 +477,13 @@ func (s *nativeSource) matroska() (*core.MediaInfo, error) {
 			return nil, incomplete("element loop")
 		}
 		off = stop
+		if tracksOnly && tracks != nil {
+			break
+		}
 		if stop > int64(len(s.head)) {
 			_, infoAt := targets[mkvInfo]
 			_, tracksAt := targets[mkvTracks]
-			if (info != nil || infoAt) && (tracks != nil || tracksAt) {
+			if (tracksOnly || info != nil || infoAt) && (tracks != nil || tracksAt) {
 				break // the SeekHead says where the rest is; don't walk
 			}
 		}
@@ -486,7 +492,7 @@ func (s *nativeSource) matroska() (*core.MediaInfo, error) {
 		id  uint64
 		dst *[]byte
 	}{{mkvInfo, &info}, {mkvTracks, &tracks}} {
-		if *want.dst != nil {
+		if *want.dst != nil || (tracksOnly && want.id == mkvInfo) {
 			continue
 		}
 		off, ok := targets[want.id]
@@ -500,6 +506,9 @@ func (s *nativeSource) matroska() (*core.MediaInfo, error) {
 		if *want.dst, err = load(start, stop); err != nil {
 			return nil, err
 		}
+	}
+	if tracksOnly {
+		return matroskaTrackList(tracks)
 	}
 	m := &core.MediaInfo{Container: "mkv", Size: s.size}
 	scale := uint64(1000000)
@@ -1202,27 +1211,37 @@ func mkvTracksOf(b []byte) ([]mkvTrack, error) {
 	return out, nil
 }
 
-// stream maps a track to the StreamInfo ffprobe would report. accepted
-// mirrors ffmpeg's matroska demuxer: tracks it skips take no stream index.
-// A zero Type with accepted true is a data stream that keeps its index.
-func (t mkvTrack) stream(index int) (core.StreamInfo, bool, error) {
-	const (
-		video, audio, subtitle, metadata = 1, 2, 0x11, 0x21
-	)
-	if t.kind != video && t.kind != audio && t.kind != subtitle && t.kind != metadata {
-		return core.StreamInfo{}, false, nil
-	}
+const (
+	mkvTrackKindVideo, mkvTrackKindAudio, mkvTrackKindSubtitle, mkvTrackKindMetadata = 1, 2, 0x11, 0x21
+)
+
+// demuxed mirrors which tracks take a stream index in FFmpeg's demuxer.
+func (t mkvTrack) demuxed() bool {
 	if t.codecID == "" {
-		return core.StreamInfo{}, false, nil
+		return false
 	}
 	lead := t.codecID[0]
-	if (t.kind == video && lead != 'V') || (t.kind == audio && lead != 'A') || ((t.kind == subtitle || t.kind == metadata) && lead != 'D' && lead != 'S') {
+	switch t.kind {
+	case mkvTrackKindVideo:
+		return lead == 'V'
+	case mkvTrackKindAudio:
+		return lead == 'A'
+	case mkvTrackKindSubtitle, mkvTrackKindMetadata:
+		return lead == 'D' || lead == 'S'
+	}
+	return false
+}
+
+// stream maps a track to the StreamInfo ffprobe would report. A zero Type
+// with accepted true is a data stream that keeps its index.
+func (t mkvTrack) stream(index int) (core.StreamInfo, bool, error) {
+	if !t.demuxed() {
 		return core.StreamInfo{}, false, nil
 	}
 	if t.encrypted || t.privScoped {
 		return core.StreamInfo{}, false, incomplete("encrypted or compressed codec private")
 	}
-	if t.kind == metadata {
+	if t.kind == mkvTrackKindMetadata {
 		return core.StreamInfo{}, true, nil
 	}
 	si := core.StreamInfo{Index: index, Title: t.name, Default: t.flagDefault, Forced: t.forced}
@@ -1242,10 +1261,10 @@ func (t mkvTrack) stream(index int) (core.StreamInfo, bool, error) {
 	}
 	var err error
 	switch t.kind {
-	case video:
+	case mkvTrackKindVideo:
 		si.Type = "video"
 		err = t.video(&si)
-	case audio:
+	case mkvTrackKindAudio:
 		si.Type = "audio"
 		if !t.hasLanguage && bcpLanguage == "" {
 			si.ImplicitLanguage, si.Language = si.Language, ""

@@ -1349,12 +1349,7 @@ func (s *Service) fetchAllBrowsePagesStream(ctx context.Context, caller Caller, 
 			return nil, maxRetry, errors.New("The plugin has more library pages than Ether can check in one scan.")
 		}
 		for i := range page.Items {
-			if page.Items[i].Level == "" {
-				page.Items[i].Level = level
-			}
-			if page.Items[i].ParentID == "" && parentID != "" {
-				page.Items[i].ParentID = parentID
-			}
+			plugins.NormalizeKindBrowseItem(req, &page.Items[i])
 		}
 		if onPage != nil && len(page.Items) > 0 {
 			if err := onPage(page.Items); err != nil {
@@ -1398,10 +1393,10 @@ func (s *Service) callSyncRoute(ctx context.Context, caller Caller, pluginID, ki
 	check := func(raw json.RawMessage) error {
 		checked = true
 		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || len(raw) > MaxBrowseBodyBytes || raw[0] != '{' {
+		if len(raw) > MaxBrowseBodyBytes {
 			return plugins.ErrMalformedResponse
 		}
-		return json.Unmarshal(raw, page)
+		return plugins.DecodeKindResponse(raw, page)
 	}
 	resp, err := caller.Call(plugins.WithBackgroundCall(ctx), pluginID, plugins.Request{
 		PluginID:      pluginID,
@@ -1421,8 +1416,7 @@ func (s *Service) callSyncRoute(ctx context.Context, caller Caller, pluginID, ki
 	}
 	// An optional changes feed can declare itself unavailable. A 404 with a
 	// reason is a failed feed, so its diagnostic must reach the owner.
-	if route == "changes" && (resp.Status == http.StatusNotImplemented ||
-		resp.Status == http.StatusNotFound && len(bytes.TrimSpace(resp.Body)) == 0) {
+	if route == "changes" && plugins.KindChangesDeclined(resp) {
 		return true, 0, nil
 	}
 	failure := resp.Failure

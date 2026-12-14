@@ -112,12 +112,13 @@ export function LanguageStep({
 
   const pickConsole = (next: string) => {
     const localeNext = next as Locale;
-    void (async () => {
-      rememberLocale(localeNext);
-      await loadLocale(localeNext);
-      await setLocale(localeNext);
-      onChange(withConsoleLanguage(choice, localeNext));
-    })();
+    onChange(withConsoleLanguage(choice, localeNext));
+    rememberLocale(localeNext);
+    void loadLocale(localeNext)
+      .then((active) => {
+        if (active) return setLocale(localeNext);
+      })
+      .catch(() => setLocale(localeNext));
   };
 
   return (

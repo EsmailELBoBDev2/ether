@@ -606,7 +606,6 @@ func (ix Indexer) IsTorrent() bool {
 	return ix.Protocol == "torrent" || ix.IsStremio() || ix.IsZilean() || ix.IsAddon()
 }
 
-// IsStremio reports whether the indexer is a Stremio stream add-on.
 // EffectiveIndexers applies integration availability without altering stored rows.
 func (c Config) EffectiveIndexers() []Indexer {
 	indexers := append([]Indexer(nil), c.Indexers...)
@@ -620,6 +619,7 @@ func (c Config) EffectiveIndexers() []Indexer {
 	return indexers
 }
 
+// IsStremio reports whether the indexer is a Stremio stream add-on.
 func (ix Indexer) IsStremio() bool { return ix.Kind == IndexerKindStremio }
 
 // IsZilean reports whether the indexer is a self-hosted Zilean instance.

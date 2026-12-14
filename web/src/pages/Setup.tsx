@@ -84,6 +84,21 @@ export const SETUP_STEP_KEY = "ether.setup.step";
 const OPTIONAL_STEPS = ["sources", "indexers"] as const;
 type OptionalStep = (typeof OPTIONAL_STEPS)[number];
 const DEFERRED_KEY = "ether.setup.deferred";
+const SKIPPED_KEY = "ether.setup.skipped";
+
+function checkpoint(key: string, value?: string) {
+  try {
+    if (value === undefined) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {
+    // The wizard can continue with its in-memory progress.
+  }
+}
+
+function clearCheckpoints() {
+  for (const key of [SETUP_STEP_KEY, SKIPPED_KEY, DEFERRED_KEY]) checkpoint(key);
+}
+
 function deferredSteps(): OptionalStep[] {
   try {
     const values: unknown = JSON.parse(sessionStorage.getItem(DEFERRED_KEY) ?? "[]");
@@ -147,8 +162,12 @@ export function wizardSteps(
 }
 
 function storedStep(): number {
-  const n = Number(sessionStorage.getItem(SETUP_STEP_KEY));
-  return Number.isInteger(n) && n >= 0 && n < wizardSteps(true).length ? n : 0;
+  try {
+    const n = Number(sessionStorage.getItem(SETUP_STEP_KEY));
+    return Number.isInteger(n) && n >= 0 && n < wizardSteps(true).length ? n : 0;
+  } catch {
+    return 0;
+  }
 }
 
 export function appCatalog(
@@ -534,7 +553,7 @@ export default function Setup() {
   const recordDeferred = (id: OptionalStep, defer: boolean) => {
     const next = deferred.filter((s) => s !== id);
     if (defer) next.push(id);
-    sessionStorage.setItem(DEFERRED_KEY, JSON.stringify(next));
+    checkpoint(DEFERRED_KEY, JSON.stringify(next));
     setDeferred(next);
   };
   const [apps, setApps] = useState<SetupApp[]>(() =>
@@ -543,13 +562,15 @@ export default function Setup() {
   const [frontends, setFrontends] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [writing, setWriting] = useState(false);
   const [providerImport, setProviderImport] = useState(false);
   const pendingImport = useRef<Promise<void> | null>(null);
   const importNeedsRefresh = useRef(false);
   const [cacheRestartRequired, setCacheRestartRequired] = useState(false);
   const [skipped, setSkipped] = useState<Record<string, boolean>>(() => {
     try {
-      const raw = sessionStorage.getItem("ether.setup.skipped");
+      const raw = sessionStorage.getItem(SKIPPED_KEY);
       return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
     } catch {
       return {};
@@ -558,7 +579,7 @@ export default function Setup() {
   const setStep = (n: number) => {
     requests.current.delete("preset");
     const nextStep = Math.max(0, Math.min(n, wizardSteps(true).length - 1));
-    sessionStorage.setItem(SETUP_STEP_KEY, String(nextStep));
+    checkpoint(SETUP_STEP_KEY, String(nextStep));
     setStepState(nextStep);
     if (params.has("resume")) {
       const nextParams = new URLSearchParams(params);
@@ -612,12 +633,10 @@ export default function Setup() {
   const [disk, setDisk] = useState<DiskInfo | null>(null);
   const pollRef = useRef<number | null>(null);
   const mounted = useRef(false);
-  const diskRun = useRef(0);
-  const pinRun = useRef(0);
-  const claimRun = useRef(0);
   const claiming = useRef(false);
 
   const load = useCallback(() => {
+    const current = beginRequest("load");
     Promise.all([
       api.getConfig(),
       api.setupStatus(),
@@ -627,6 +646,7 @@ export default function Setup() {
       apiFetch<Partial<StreamRules>>("/stream-preferences/0").catch(() => null),
     ])
       .then(([c, status, list, rules]) => {
+        if (!current()) return;
         const catalog = appCatalog(list).filter(
           (item) => capabilities?.[`frontend:${item.id}`] !== false,
         );
@@ -680,35 +700,37 @@ export default function Setup() {
         setPinDone(Boolean(c.plex.token));
         setLoadError(null);
       })
-      .catch(setLoadError);
-  }, [acceptConfig, setCfg]);
+      .catch((error) => {
+        if (current()) setLoadError(error);
+      });
+  }, [acceptConfig, beginRequest, setCfg]);
   useEffect(() => {
     mounted.current = true;
     load();
     return () => {
       mounted.current = false;
       requests.current.clear();
-      diskRun.current++;
-      pinRun.current++;
-      claimRun.current++;
       claiming.current = false;
       if (pollRef.current) window.clearInterval(pollRef.current);
       pollRef.current = null;
     };
   }, [load]);
 
-  const refreshDisk = useCallback((path: string) => {
-    const run = ++diskRun.current;
-    setDisk(null);
-    api
-      .disk(path)
-      .then((info) => {
-        if (run === diskRun.current) setDisk(info);
-      })
-      .catch(() => {
-        if (run === diskRun.current) setDisk(null);
-      });
-  }, []);
+  const refreshDisk = useCallback(
+    (path: string) => {
+      const current = beginRequest("disk");
+      setDisk(null);
+      api
+        .disk(path)
+        .then((info) => {
+          if (current()) setDisk(info);
+        })
+        .catch(() => {
+          if (current()) setDisk(null);
+        });
+    },
+    [beginRequest],
+  );
   const plexSelected = Boolean(frontends.plex);
   const showLocalOwner = !plexSelected || plexLater;
   const steps = wizardSteps(plexSelected && !plexLater).filter(
@@ -719,7 +741,7 @@ export default function Setup() {
     !cfg || cacheRestartRequired || finished || finishReview ? null : steps[step]?.title;
   usePageTitle([t("Setup"), activeStepTitle]);
   useEffect(() => {
-    sessionStorage.setItem("ether.setup.skipped", JSON.stringify(skipped));
+    checkpoint(SKIPPED_KEY, JSON.stringify(skipped));
   }, [skipped]);
   useEffect(() => {
     if (stepId !== "cache" || !cfg || !disk) return;
@@ -733,22 +755,21 @@ export default function Setup() {
   useEffect(() => {
     if (stepId === "cache" && cfg) refreshDisk(cfg.cache.dir);
     return () => {
-      diskRun.current++;
+      requests.current.delete("disk");
     };
   }, [stepId, cfg?.cache.dir]);
 
   const claimServer = async (code?: string) => {
     if (!mounted.current || claiming.current) return;
     claiming.current = true;
-    const run = ++claimRun.current;
-    const current = () => mounted.current && run === claimRun.current;
+    const current = beginRequest("claim");
     setSaving(true);
     setError(null);
     try {
       try {
         await api.claim(code);
-        setClaimCode("");
         if (!current()) return;
+        setClaimCode("");
         setClaimMsg(t("Server claimed to your Plex account."));
         setClaimFailed(false);
       } catch (e) {
@@ -785,8 +806,7 @@ export default function Setup() {
     setPlexRecovery(true);
     setClaimFailed(false);
     setClaimMsg("");
-    const run = ++pinRun.current;
-    const current = () => mounted.current && run === pinRun.current;
+    const current = beginRequest("pin");
     if (pollRef.current) window.clearInterval(pollRef.current);
     pollRef.current = null;
     setSaving(true);
@@ -999,39 +1019,54 @@ export default function Setup() {
   const newIndexerType: IndexerType = hasDebrid && !hasUsenet ? "stremio" : "newznab";
   const alreadySetUp = Boolean(app?.boot.setupComplete || cfg.setupComplete);
   const exitSetup = () => {
-    sessionStorage.removeItem(SETUP_STEP_KEY);
-    sessionStorage.removeItem("ether.setup.skipped");
-    sessionStorage.removeItem(DEFERRED_KEY);
+    clearCheckpoints();
     navigate("/server");
   };
 
   function refreshImport(ids: string[] = []) {
     importNeedsRefresh.current = true;
     const previous = pendingImport.current;
+    const current = beginRequest("import");
     const request = (async () => {
       await previous?.catch(() => {});
       const saved = await api.getConfig();
-      if (!mounted.current) return;
+      if (!current()) return;
       acceptConfig(saved);
       const imported = new Set(ids);
-      const passed = (rows: { id: string }[]) =>
+      const draftValues = draftConnections(draftRef.current);
+      const savedValues = draftConnections(saved);
+      const passed = (kind: string, rows: { id: string }[]) =>
         Object.fromEntries(
           rows
-            .filter(({ id }) => imported.has(id))
+            .filter(({ id }) => {
+              const key = `${kind}:${id}`;
+              return imported.has(id) && sameValue(draftValues.get(key), savedValues.get(key));
+            })
             .map(({ id }) => [id, { status: "ok" as const }]),
         );
-      setProviderTests((tests) => ({ ...tests, ...passed(saved.usenet.providers ?? []) }));
-      setDebridTests((tests) => ({ ...tests, ...passed(saved.debrid?.providers ?? []) }));
+      setProviderTests((tests) => ({
+        ...tests,
+        ...passed("provider", saved.usenet.providers ?? []),
+      }));
+      setDebridTests((tests) => ({ ...tests, ...passed("debrid", saved.debrid?.providers ?? []) }));
     })();
     pendingImport.current = request;
-    void request.then(() => {
-      if (pendingImport.current === request) importNeedsRefresh.current = false;
-    }, setError);
+    void request.then(
+      () => {
+        if (current()) importNeedsRefresh.current = false;
+      },
+      (error) => {
+        if (current()) setError(error);
+      },
+    );
     return request;
   }
 
   const next = async (opts?: { defer?: boolean; skipMetadata?: boolean }) => {
+    if (writing || saving || importing || providerImport) return;
+    const current = beginRequest("save");
     requests.current.delete("preset");
+    setWriting(true);
     setSaving(true);
     setError(null);
     try {
@@ -1042,6 +1077,7 @@ export default function Setup() {
       }
       if (stepId === "account" && showLocalOwner && !localDone) {
         const { token } = await api.localSetup(localUsername.trim(), localPassword);
+        if (!current()) return;
         setToken(token);
         setLocalPassword("");
         setLocalPasswordAgain("");
@@ -1051,7 +1087,9 @@ export default function Setup() {
         setServerSteps(Object.fromEntries(status.steps.map((item) => [item.id, item.complete])));
       }
       await pendingImport.current?.catch(() => {});
+      if (!current()) return;
       if (importNeedsRefresh.current) await refreshImport();
+      if (!current()) return;
       const base = savedConfig.current!;
       const changes = new Map(presetChanges.current);
       const snapshot = setupStepDraft(stepId, base, draftRef.current!, changes);
@@ -1127,7 +1165,9 @@ export default function Setup() {
                 ]),
               ),
             );
+      if (!current()) return;
       const saved = await api.putConfig(payload);
+      if (!current()) return;
       acceptConfig(saved, snapshot);
       if (stepId === "language") languageBaseline.current = languageChoice;
       if (stepId === "sources" || stepId === "indexers") presetChanges.current.clear();
@@ -1136,21 +1176,25 @@ export default function Setup() {
       else if (opts?.skipMetadata) setFinishReview(true);
       else await finish();
     } catch (e) {
-      setError(e);
+      if (current()) setError(e);
     } finally {
-      setSaving(false);
+      if (current()) {
+        setSaving(false);
+        setWriting(false);
+      }
     }
   };
 
   const finish = async () => {
+    const current = beginRequest("finish");
     const status = await api.setupComplete(deferred);
+    if (!current()) return;
     const catalog = status.steps.find((item) => item.id === "catalog");
     if (catalog) setMetadataConfigured(Boolean(catalog.complete));
     setServerSteps(Object.fromEntries(status.steps.map((item) => [item.id, item.complete])));
-    sessionStorage.removeItem(SETUP_STEP_KEY);
-    sessionStorage.removeItem("ether.setup.skipped");
-    sessionStorage.removeItem(DEFERRED_KEY);
+    clearCheckpoints();
     await app?.reloadBoot();
+    if (!current()) return;
     if (status.cacheRestartRequired) setCacheRestartRequired(true);
     else setFinished(true);
   };
@@ -1241,7 +1285,7 @@ export default function Setup() {
                 <li key={i} className="min-w-0 flex-1">
                   <button
                     type="button"
-                    disabled={i > step}
+                    disabled={i > step || saving || importing || providerImport}
                     onClick={() => setStep(i)}
                     aria-current={i === step ? "step" : undefined}
                     title={label}
@@ -1290,7 +1334,7 @@ export default function Setup() {
             <Button
               className="px-4 py-2"
               variant="ghost"
-              disabled={step === 0 || saving}
+              disabled={step === 0 || saving || importing || providerImport}
               onClick={() => setStep(step - 1)}
             >
               {t("Back")}
@@ -1298,6 +1342,7 @@ export default function Setup() {
             {stepId === "sources" || stepId === "indexers" ? (
               <label className="flex items-center gap-2 text-xs text-fg-muted">
                 <Checkbox
+                  disabled={saving || importing || providerImport}
                   checked={Boolean(skipped[stepId])}
                   onChange={(e) => setSkipped({ ...skipped, [stepId]: e.currentTarget.checked })}
                 />
@@ -1308,7 +1353,7 @@ export default function Setup() {
             {stepId === "sources" || stepId === "indexers" ? (
               <Button
                 variant="ghost"
-                disabled={saving || (!localDone && !plexSigned)}
+                disabled={saving || importing || providerImport || (!localDone && !plexSigned)}
                 onClick={() => void next({ defer: true })}
               >
                 {t("Skip this step")}
@@ -1324,7 +1369,7 @@ export default function Setup() {
             ) : null}
             <Button
               className="px-4 py-2 shrink-0"
-              disabled={!advanceOk || saving}
+              disabled={!advanceOk || saving || importing || providerImport}
               onClick={() => void next()}
             >
               {saving
@@ -1344,511 +1389,537 @@ export default function Setup() {
       </h2>
       <MutationError error={error} />
 
-      {stepId === "language" && languageChoice ? (
-        <LanguageStep choice={languageChoice} onChange={setLanguageChoice} />
-      ) : null}
-      {stepId === "apps" ? (
-        <div className="space-y-4">
-          <p className="text-sm text-fg-muted">
-            {t(
-              "Choose the apps your household uses. You can skip Sources or Indexers during setup and configure them later.",
-            )}
-          </p>
-          <p className="text-sm text-fg-muted">
-            {t(
-              "People at home use the address on each app. People away from home use Plex, or a private network tool (Tailscale).",
-            )}
-          </p>
-          <div className="grid gap-4 md:grid-cols-2">
-            {apps.map((item) => (
-              <IntegrationAppCard
-                key={item.id}
-                identity={{ id: item.id, name: item.name }}
-                description={item.description}
-                logo={setupAppLogo(item.id)}
-                enabled={Boolean(frontends[item.id])}
-                disabled={saving || locked?.includes(`frontends.${item.id}.enabled`)}
-                busy={saving}
-                onToggle={(enabled) => setFrontends({ ...frontends, [item.id]: enabled })}
-              />
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {stepId === "account" && showLocalOwner ? (
-        <div className="space-y-4">
-          {plexSelected && plexLater ? (
+      <fieldset disabled={writing} inert={writing} className="min-w-0 space-y-4">
+        {stepId === "language" && languageChoice ? (
+          <LanguageStep choice={languageChoice} onChange={setLanguageChoice} />
+        ) : null}
+        {stepId === "apps" ? (
+          <div className="space-y-4">
             <p className="text-sm text-fg-muted">
               {t(
-                "Plex comes later. This login is only for Ether. You will connect Plex from Apps.",
+                "Choose the apps your household uses. You can skip Sources or Indexers during setup and configure them later.",
               )}
             </p>
-          ) : null}
-          {localDone ? (
-            <p className="flex flex-wrap items-center gap-2 text-sm text-fg">
-              <Check size={14} className="text-primary" />
-              {ownerName ? t("Owner: {name}", { name: ownerName }) : t("Owner account")}
-              <Link
-                className="font-medium underline"
-                to={ownerId ? `/viewers/${ownerId}` : "/viewers"}
-              >
-                {t("Change")}
-              </Link>
+            <p className="text-sm text-fg-muted">
+              {t(
+                "People at home use the address on each app. People away from home use Plex, or a private network tool (Tailscale).",
+              )}
             </p>
-          ) : (
-            <>
-              <Field label={t("Username")} htmlFor="setup-owner-username">
-                <Input
-                  id="setup-owner-username"
-                  autoComplete="username"
-                  value={localUsername}
-                  onChange={(e) => setLocalUsername(e.currentTarget.value)}
+            <div className="grid gap-4 md:grid-cols-2">
+              {apps.map((item) => (
+                <IntegrationAppCard
+                  key={item.id}
+                  identity={{ id: item.id, name: item.name }}
+                  description={item.description}
+                  logo={setupAppLogo(item.id)}
+                  enabled={Boolean(frontends[item.id])}
+                  disabled={saving || locked?.includes(`frontends.${item.id}.enabled`)}
+                  busy={saving}
+                  onToggle={(enabled) => setFrontends({ ...frontends, [item.id]: enabled })}
                 />
-              </Field>
-              <Field
-                label={t("Password")}
-                htmlFor="setup-owner-password"
-                hint={t("Use at least 12 characters.")}
-                error={
-                  localPassword !== "" && !passwordLongEnough
-                    ? t("Password must be at least 12 characters.")
-                    : undefined
-                }
-              >
-                <PasswordInput
-                  id="setup-owner-password"
-                  autoComplete="new-password"
-                  minLength={MIN_LOCAL_PASSWORD}
-                  value={localPassword}
-                  onChange={(e) => setLocalPassword(e.currentTarget.value)}
-                />
-              </Field>
-              <Field label={t("Password again")} htmlFor="setup-owner-password-again">
-                <PasswordInput
-                  id="setup-owner-password-again"
-                  autoComplete="new-password"
-                  minLength={MIN_LOCAL_PASSWORD}
-                  value={localPasswordAgain}
-                  onChange={(e) => setLocalPasswordAgain(e.currentTarget.value)}
-                />
-              </Field>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {stepId === "account" && showLocalOwner ? (
+          <div className="space-y-4">
+            {plexSelected && plexLater ? (
               <p className="text-sm text-fg-muted">
-                {tn(
-                  3 -
-                    [
-                      localUsername.trim(),
-                      passwordLongEnough ? "ok" : "",
-                      passwordsMatch ? "ok" : "",
-                    ].filter(Boolean).length,
-                  "{n} required field left",
-                  "{n} required fields left",
-                  {
-                    n:
-                      3 -
+                {t(
+                  "Plex comes later. This login is only for Ether. You will connect Plex from Apps.",
+                )}
+              </p>
+            ) : null}
+            {localDone ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-fg">
+                <Check size={14} className="text-primary" />
+                {ownerName ? t("Owner: {name}", { name: ownerName }) : t("Owner account")}
+                <Link
+                  className="font-medium underline"
+                  to={ownerId ? `/viewers/${ownerId}` : "/viewers"}
+                >
+                  {t("Change")}
+                </Link>
+              </p>
+            ) : (
+              <>
+                <Field label={t("Username")} htmlFor="setup-owner-username">
+                  <Input
+                    id="setup-owner-username"
+                    autoComplete="username"
+                    value={localUsername}
+                    onChange={(e) => setLocalUsername(e.currentTarget.value)}
+                  />
+                </Field>
+                <Field
+                  label={t("Password")}
+                  htmlFor="setup-owner-password"
+                  hint={t("Use at least 12 characters.")}
+                  error={
+                    localPassword !== "" && !passwordLongEnough
+                      ? t("Password must be at least 12 characters.")
+                      : undefined
+                  }
+                >
+                  <PasswordInput
+                    id="setup-owner-password"
+                    autoComplete="new-password"
+                    minLength={MIN_LOCAL_PASSWORD}
+                    value={localPassword}
+                    onChange={(e) => setLocalPassword(e.currentTarget.value)}
+                  />
+                </Field>
+                <Field label={t("Password again")} htmlFor="setup-owner-password-again">
+                  <PasswordInput
+                    id="setup-owner-password-again"
+                    autoComplete="new-password"
+                    minLength={MIN_LOCAL_PASSWORD}
+                    value={localPasswordAgain}
+                    onChange={(e) => setLocalPasswordAgain(e.currentTarget.value)}
+                  />
+                </Field>
+                <p className="text-sm text-fg-muted">
+                  {tn(
+                    3 -
                       [
                         localUsername.trim(),
                         passwordLongEnough ? "ok" : "",
                         passwordsMatch ? "ok" : "",
                       ].filter(Boolean).length,
-                  },
-                )}
-              </p>
-            </>
-          )}
-        </div>
-      ) : null}
-      {stepId === "account" && plexSelected && !plexLater ? (
-        <div className="space-y-4">
-          <p className="text-sm text-fg-muted">
-            {t("Sign in to plex.tv so Plex apps can find Ether.")}
-          </p>
-          <p className="text-sm text-fg-muted">
-            {t(
-              "This is a separate server. It does not change an existing Plex Media Server or the people who share it.",
-            )}
-          </p>
-          {plexSigned && !plexRecovery && !claimFailed ? (
-            <Alert variant="success">
-              <AlertDescription>
-                {cfg.plex.ownerUsername
-                  ? t("Signed in as {user}.", { user: cfg.plex.ownerUsername })
-                  : t("Signed in.")}{" "}
-                {claimMsg}
-                {cfg.plex.claimedFromEnvironment ? (
-                  <p>{environmentLockNote("ETHER_PLEX_CLAIM")}</p>
-                ) : null}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          {pin ? (
-            <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
-              <p className="text-sm text-fg">
-                {t(
-                  "A plex.tv window opened. Sign in there and allow Ether; this page continues on its own.",
-                )}
-              </p>
-              <div className="flex flex-wrap items-center gap-3 text-sm text-fg-muted">
-                <Button
-                  className="px-4 py-2"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => window.open(pin.authUrl, "_blank", "noopener,noreferrer")}
-                >
-                  {t("Open plex.tv sign-in")} <ExternalLink size={13} />
-                </Button>
-                <span className="inline-flex items-center gap-2">
-                  {t("Waiting for approval")} <Spinner size={13} label={t("Waiting")} />
-                </span>
-              </div>
-              {/* Short PINs can also be typed at plex.tv/link; strong ones cannot. */}
-              {pin.code.length <= 8 ? (
-                <p className="text-sm text-fg-muted">
-                  {tx("Or enter {code} at plex.tv/link.", {
-                    code: <span className="font-mono font-semibold text-fg">{pin.code}</span>,
-                  })}
+                    "{n} required field left",
+                    "{n} required fields left",
+                    {
+                      n:
+                        3 -
+                        [
+                          localUsername.trim(),
+                          passwordLongEnough ? "ok" : "",
+                          passwordsMatch ? "ok" : "",
+                        ].filter(Boolean).length,
+                    },
+                  )}
                 </p>
-              ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
+        {stepId === "account" && plexSelected && !plexLater ? (
+          <div className="space-y-4">
+            <p className="text-sm text-fg-muted">
+              {t("Sign in to plex.tv so Plex apps can find Ether.")}
+            </p>
+            <p className="text-sm text-fg-muted">
+              {t(
+                "This is a separate server. It does not change an existing Plex Media Server or the people who share it.",
+              )}
+            </p>
+            {plexSigned && !plexRecovery && !claimFailed ? (
+              <Alert variant="success">
+                <AlertDescription>
+                  {cfg.plex.ownerUsername
+                    ? t("Signed in as {user}.", { user: cfg.plex.ownerUsername })
+                    : t("Signed in.")}{" "}
+                  {claimMsg}
+                  {cfg.plex.claimedFromEnvironment ? (
+                    <p>{environmentLockNote("ETHER_PLEX_CLAIM")}</p>
+                  ) : null}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {pin ? (
+              <div className="space-y-3 rounded-xl border border-border bg-surface p-4">
+                <p className="text-sm text-fg">
+                  {t(
+                    "A plex.tv window opened. Sign in there and allow Ether; this page continues on its own.",
+                  )}
+                </p>
+                <div className="flex flex-wrap items-center gap-3 text-sm text-fg-muted">
+                  <Button
+                    className="px-4 py-2"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => window.open(pin.authUrl, "_blank", "noopener,noreferrer")}
+                  >
+                    {t("Open plex.tv sign-in")} <ExternalLink size={13} />
+                  </Button>
+                  <span className="inline-flex items-center gap-2">
+                    {t("Waiting for approval")} <Spinner size={13} label={t("Waiting")} />
+                  </span>
+                </div>
+                {/* Short PINs can also be typed at plex.tv/link; strong ones cannot. */}
+                {pin.code.length <= 8 ? (
+                  <p className="text-sm text-fg-muted">
+                    {tx("Or enter {code} at plex.tv/link.", {
+                      code: <span className="font-mono font-semibold text-fg">{pin.code}</span>,
+                    })}
+                  </p>
+                ) : null}
+              </div>
+            ) : (
+              <Button className="px-4 py-2" disabled={saving} onClick={() => void startPin()}>
+                {plexSigned ? t("Reconnect") : t("Sign in to plex.tv")}
+              </Button>
+            )}
+            {!plexSigned && !pin ? (
+              <>
+                <SchemaField
+                  def={{ key: "claimCode", label: t("Plex claim code"), kind: "secret" }}
+                  path="plex.claimCode"
+                  value={codeLocked ? "••••••••" : claimCode}
+                  onChange={(value) => setClaimCode(String(value))}
+                />
+                {!codeLocked ? (
+                  <Button
+                    className="px-4 py-2"
+                    variant="outline"
+                    disabled={saving || !claimCode.trim()}
+                    onClick={() => void claimServer(claimCode)}
+                  >
+                    {t("Claim with code")}
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            {claimMsg && (!cfg.plex.claimed || claimFailed) ? (
+              <p className="text-sm text-fg-muted">{claimMsg}</p>
+            ) : null}
+            {plexSigned && (!cfg.plex.claimed || claimFailed) && !pin ? (
+              <Button
+                className="px-4 py-2"
+                variant="outline"
+                disabled={saving}
+                onClick={() => void claimServer()}
+              >
+                {t("Claim server")}
+              </Button>
+            ) : null}
+            <div className="flex flex-wrap gap-3">
+              <Button
+                className="px-4 py-2"
+                variant="outline"
+                disabled={saving}
+                onClick={() => setPlexLater(true)}
+              >
+                {t("Connect Plex later")}
+              </Button>
             </div>
-          ) : (
-            <Button className="px-4 py-2" disabled={saving} onClick={() => void startPin()}>
-              {plexSigned ? t("Reconnect") : t("Sign in to plex.tv")}
-            </Button>
-          )}
-          {!plexSigned && !pin ? (
-            <>
-              <SchemaField
-                def={{ key: "claimCode", label: t("Plex claim code"), kind: "secret" }}
-                path="plex.claimCode"
-                value={codeLocked ? "••••••••" : claimCode}
-                onChange={(value) => setClaimCode(String(value))}
-              />
-              {!codeLocked ? (
+          </div>
+        ) : null}
+
+        {stepId === "sources" ? (
+          <div className="space-y-3">
+            {getToken() ? (
+              <Button variant="outline" disabled={saving} onClick={() => setProviderImport(true)}>
+                {t("Import")}
+              </Button>
+            ) : null}
+            <ProviderImportDrawer
+              open={providerImport}
+              onClose={() => setProviderImport(false)}
+              onImported={refreshImport}
+            />
+            {debridSupported ? (
+              <SourceChoice
+                pressed={debrid.length > 0}
+                logo={<KeyRound size={18} />}
+                title={t("Debrid service")}
+                line={t("Real-Debrid, TorBox, AllDebrid… (fast, paid)")}
+                onClick={() => {
+                  if (debrid.length === 0) {
+                    setDebrid([blankDebrid()]);
+                    return;
+                  }
+                  if (debrid.every((row) => row.apiKey.trim() === "")) setDebrid([]);
+                }}
+              >
+                {debrid.map((d, i) => (
+                  <fieldset
+                    key={d.id || i}
+                    className="rounded-xl border border-border bg-surface p-4"
+                  >
+                    <legend className="px-1 text-sm font-medium text-fg">
+                      {kindLabel(debridKindList, d.kind)}
+                    </legend>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label={t("Service")}>
+                        <SearchSelect
+                          ariaLabel={t("Debrid service")}
+                          placeholder={t("Select…")}
+                          searchPlaceholder={t("Search…")}
+                          noMatchesLabel={t("No matches")}
+                          selectLabel={t("Select")}
+                          closeLabel={t("Close")}
+                          value={d.kind}
+                          options={kindOptions(debridKindList, d.kind)}
+                          onChange={(v) =>
+                            patchDebrid(i, {
+                              kind: v as DebridProvider["kind"],
+                              baseUrl: undefined,
+                            })
+                          }
+                        />
+                      </Field>
+                      {kindInfo(debridKindList, d.kind)?.needsBaseUrl ? (
+                        <SetupDebridAddress
+                          value={d.baseUrl}
+                          address={app?.boot.debridDefaultUrls?.[d.kind]}
+                          onChange={(baseUrl) => patchDebrid(i, { baseUrl })}
+                        />
+                      ) : null}
+                      {d.kind ? (
+                        <Field label={t("API token")}>
+                          <SecretInput
+                            ariaLabel={t("API token")}
+                            value={d.apiKey}
+                            onChange={(v) => patchDebrid(i, { apiKey: v })}
+                          />
+                          {kindInfo(debridKindList, d.kind)?.tokenUrl ? (
+                            <a
+                              className="text-sm text-primary underline"
+                              href={kindInfo(debridKindList, d.kind)?.tokenUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              {t("Find your {service} API token", {
+                                service: kindLabel(debridKindList, d.kind),
+                              })}
+                            </a>
+                          ) : null}
+                        </Field>
+                      ) : null}
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 text-sm text-fg">
+                        <Switch
+                          checked={d.enabled}
+                          onChange={(e) => patchDebrid(i, { enabled: e.currentTarget.checked })}
+                        />{" "}
+                        {t("Enabled")}
+                      </label>
+                      <span className="flex items-center gap-2">
+                        <TestButton
+                          state={debridTests[d.id] ?? { status: "idle" }}
+                          onTest={() => void runTest("debrid", d.id, () => api.testDebrid(d))}
+                        />
+                        <Button
+                          className="px-4 py-2"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setDebrid(debrid.filter((_, j) => j !== i))}
+                        >
+                          <Trash2 size={14} /> {t("Remove")}
+                        </Button>
+                      </span>
+                    </div>
+                  </fieldset>
+                ))}
                 <Button
                   className="px-4 py-2"
                   variant="outline"
-                  disabled={saving || !claimCode.trim()}
-                  onClick={() => void claimServer(claimCode)}
+                  onClick={() => setDebrid([...debrid, blankDebrid()])}
                 >
-                  {t("Claim with code")}
+                  <Plus size={15} /> {t("Add debrid account")}
                 </Button>
-              ) : null}
-            </>
-          ) : null}
-          {claimMsg && (!cfg.plex.claimed || claimFailed) ? (
-            <p className="text-sm text-fg-muted">{claimMsg}</p>
-          ) : null}
-          {plexSigned && (!cfg.plex.claimed || claimFailed) && !pin ? (
-            <Button
-              className="px-4 py-2"
-              variant="outline"
-              disabled={saving}
-              onClick={() => void claimServer()}
-            >
-              {t("Claim server")}
-            </Button>
-          ) : null}
-          <div className="flex flex-wrap gap-3">
-            <Button
-              className="px-4 py-2"
-              variant="outline"
-              disabled={saving}
-              onClick={() => setPlexLater(true)}
-            >
-              {t("Connect Plex later")}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {stepId === "sources" ? (
-        <div className="space-y-3">
-          {getToken() ? (
-            <Button variant="outline" disabled={saving} onClick={() => setProviderImport(true)}>
-              {t("Import")}
-            </Button>
-          ) : null}
-          <ProviderImportDrawer
-            open={providerImport}
-            onClose={() => setProviderImport(false)}
-            onImported={refreshImport}
-          />
-          {debridSupported ? (
+              </SourceChoice>
+            ) : null}
             <SourceChoice
-              pressed={debrid.length > 0}
-              logo={<KeyRound size={18} />}
-              title={t("Debrid service")}
-              line={t("Real-Debrid, TorBox, AllDebrid… (fast, paid)")}
+              pressed={providers.length > 0}
+              logo={<Newspaper size={18} />}
+              title={t("Usenet provider")}
+              line={t("NZB login from a provider you pay")}
               onClick={() => {
-                if (debrid.length === 0) {
-                  setDebrid([blankDebrid()]);
+                if (providers.length === 0) {
+                  setProviders([blankProvider()]);
                   return;
                 }
-                if (debrid.every((row) => row.apiKey.trim() === "")) setDebrid([]);
+                if (
+                  providers.every(
+                    (row) => !row.host.trim() && !row.username.trim() && !row.name.trim(),
+                  )
+                ) {
+                  setProviders([]);
+                }
               }}
             >
-              {debrid.map((d, i) => (
+              <h3 className="text-sm font-semibold text-fg">{t("Usenet providers")}</h3>
+              {providers.map((p, i) => (
                 <fieldset
-                  key={d.id || i}
+                  key={p.id || i}
                   className="rounded-xl border border-border bg-surface p-4"
                 >
                   <legend className="px-1 text-sm font-medium text-fg">
-                    {kindLabel(debridKindList, d.kind)}
+                    {p.name || t("Provider {number}", { number: i + 1 })}
                   </legend>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label={t("Service")}>
-                      <SearchSelect
-                        ariaLabel={t("Debrid service")}
-                        placeholder={t("Select…")}
-                        searchPlaceholder={t("Search…")}
-                        noMatchesLabel={t("No matches")}
-                        selectLabel={t("Select")}
-                        closeLabel={t("Close")}
-                        value={d.kind}
-                        options={kindOptions(debridKindList, d.kind)}
-                        onChange={(v) =>
-                          patchDebrid(i, { kind: v as DebridProvider["kind"], baseUrl: undefined })
-                        }
+                    <Field label={t("Name")}>
+                      <Input
+                        value={p.name}
+                        onChange={(e) => patchProvider(i, { name: e.currentTarget.value })}
                       />
                     </Field>
-                    {kindInfo(debridKindList, d.kind)?.needsBaseUrl ? (
-                      <SetupDebridAddress
-                        value={d.baseUrl}
-                        address={app?.boot.debridDefaultUrls?.[d.kind]}
-                        onChange={(baseUrl) => patchDebrid(i, { baseUrl })}
+                    <Field label={t("Host")}>
+                      <Input
+                        value={p.host}
+                        placeholder="news.example.com"
+                        onChange={(e) => patchProvider(i, { host: e.currentTarget.value })}
                       />
-                    ) : null}
-                    {d.kind ? (
-                      <Field label={t("API token")}>
-                        <SecretInput
-                          ariaLabel={t("API token")}
-                          value={d.apiKey}
-                          onChange={(v) => patchDebrid(i, { apiKey: v })}
-                        />
-                        {kindInfo(debridKindList, d.kind)?.tokenUrl ? (
-                          <a
-                            className="text-sm text-primary underline"
-                            href={kindInfo(debridKindList, d.kind)?.tokenUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {t("Find your {service} API token", {
-                              service: kindLabel(debridKindList, d.kind),
-                            })}
-                          </a>
-                        ) : null}
-                      </Field>
-                    ) : null}
+                    </Field>
+                    <Field label={t("Port")}>
+                      <NumberInput
+                        aria-label={t("Port")}
+                        value={p.port}
+                        min={1}
+                        max={65535}
+                        onChange={(n) => patchProvider(i, { port: n })}
+                      />
+                    </Field>
+                    <Field label={t("Connections")}>
+                      <NumberInput
+                        aria-label={t("Connections")}
+                        value={p.connections}
+                        min={0}
+                        max={500}
+                        onChange={(n) => patchProvider(i, { connections: n })}
+                      />
+                    </Field>
+                    <Field label={t("Username")}>
+                      <Input
+                        value={p.username}
+                        autoComplete="username"
+                        onChange={(e) => patchProvider(i, { username: e.currentTarget.value })}
+                      />
+                    </Field>
+                    <Field label={t("Password")}>
+                      <SecretInput
+                        ariaLabel={t("Password")}
+                        value={p.password}
+                        onChange={(v) => patchProvider(i, { password: v })}
+                      />
+                    </Field>
                   </div>
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex items-center gap-2 text-sm text-fg">
+                  <div className="mt-3 flex flex-wrap gap-5 text-sm text-fg">
+                    <label className="flex items-center gap-2">
                       <Switch
-                        checked={d.enabled}
-                        onChange={(e) => patchDebrid(i, { enabled: e.currentTarget.checked })}
+                        checked={p.tls}
+                        onChange={(e) => patchProvider(i, { tls: e.currentTarget.checked })}
+                      />{" "}
+                      SSL / TLS
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <Switch
+                        checked={p.backfill}
+                        onChange={(e) => patchProvider(i, { backfill: e.currentTarget.checked })}
+                      />{" "}
+                      {t("Backfill only")}
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <Switch
+                        checked={p.enabled}
+                        onChange={(e) => patchProvider(i, { enabled: e.currentTarget.checked })}
                       />{" "}
                       {t("Enabled")}
                     </label>
-                    <span className="flex items-center gap-2">
-                      <TestButton
-                        state={debridTests[d.id] ?? { status: "idle" }}
-                        onTest={() => void runTest("debrid", d.id, () => api.testDebrid(d))}
-                      />
-                      <Button
-                        className="px-4 py-2"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setDebrid(debrid.filter((_, j) => j !== i))}
-                      >
-                        <Trash2 size={14} /> {t("Remove")}
-                      </Button>
-                    </span>
+                  </div>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <TestButton
+                      state={providerTests[p.id] ?? { status: "idle" }}
+                      onTest={() => void runTest("provider", p.id, () => api.testUsenet(p))}
+                    />
+                    <Button
+                      className="px-4 py-2"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setProviders(providers.filter((_, j) => j !== i))}
+                    >
+                      <Trash2 size={14} /> {t("Remove")}
+                    </Button>
                   </div>
                 </fieldset>
               ))}
               <Button
                 className="px-4 py-2"
                 variant="outline"
-                onClick={() => setDebrid([...debrid, blankDebrid()])}
+                onClick={() => setProviders([...providers, blankProvider()])}
               >
-                <Plus size={15} /> {t("Add debrid account")}
+                <Plus size={15} /> {t("Add provider")}
               </Button>
             </SourceChoice>
-          ) : null}
-          <SourceChoice
-            pressed={providers.length > 0}
-            logo={<Newspaper size={18} />}
-            title={t("Usenet provider")}
-            line={t("NZB login from a provider you pay")}
-            onClick={() => {
-              if (providers.length === 0) {
-                setProviders([blankProvider()]);
-                return;
-              }
-              if (
-                providers.every(
-                  (row) => !row.host.trim() && !row.username.trim() && !row.name.trim(),
-                )
-              ) {
-                setProviders([]);
-              }
-            }}
-          >
-            <h3 className="text-sm font-semibold text-fg">{t("Usenet providers")}</h3>
-            {providers.map((p, i) => (
-              <fieldset key={p.id || i} className="rounded-xl border border-border bg-surface p-4">
-                <legend className="px-1 text-sm font-medium text-fg">
-                  {p.name || t("Provider {number}", { number: i + 1 })}
-                </legend>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label={t("Name")}>
-                    <Input
-                      value={p.name}
-                      onChange={(e) => patchProvider(i, { name: e.currentTarget.value })}
-                    />
-                  </Field>
-                  <Field label={t("Host")}>
-                    <Input
-                      value={p.host}
-                      placeholder="news.example.com"
-                      onChange={(e) => patchProvider(i, { host: e.currentTarget.value })}
-                    />
-                  </Field>
-                  <Field label={t("Port")}>
-                    <NumberInput
-                      aria-label={t("Port")}
-                      value={p.port}
-                      min={1}
-                      max={65535}
-                      onChange={(n) => patchProvider(i, { port: n })}
-                    />
-                  </Field>
-                  <Field label={t("Connections")}>
-                    <NumberInput
-                      aria-label={t("Connections")}
-                      value={p.connections}
-                      min={0}
-                      max={500}
-                      onChange={(n) => patchProvider(i, { connections: n })}
-                    />
-                  </Field>
-                  <Field label={t("Username")}>
-                    <Input
-                      value={p.username}
-                      autoComplete="username"
-                      onChange={(e) => patchProvider(i, { username: e.currentTarget.value })}
-                    />
-                  </Field>
-                  <Field label={t("Password")}>
-                    <SecretInput
-                      ariaLabel={t("Password")}
-                      value={p.password}
-                      onChange={(v) => patchProvider(i, { password: v })}
-                    />
-                  </Field>
-                </div>
-                <div className="mt-3 flex flex-wrap gap-5 text-sm text-fg">
-                  <label className="flex items-center gap-2">
-                    <Switch
-                      checked={p.tls}
-                      onChange={(e) => patchProvider(i, { tls: e.currentTarget.checked })}
-                    />{" "}
-                    SSL / TLS
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <Switch
-                      checked={p.backfill}
-                      onChange={(e) => patchProvider(i, { backfill: e.currentTarget.checked })}
-                    />{" "}
-                    {t("Backfill only")}
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <Switch
-                      checked={p.enabled}
-                      onChange={(e) => patchProvider(i, { enabled: e.currentTarget.checked })}
-                    />{" "}
-                    {t("Enabled")}
-                  </label>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <TestButton
-                    state={providerTests[p.id] ?? { status: "idle" }}
-                    onTest={() => void runTest("provider", p.id, () => api.testUsenet(p))}
-                  />
-                  <Button
-                    className="px-4 py-2"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setProviders(providers.filter((_, j) => j !== i))}
-                  >
-                    <Trash2 size={14} /> {t("Remove")}
-                  </Button>
-                </div>
-              </fieldset>
-            ))}
-            <Button
-              className="px-4 py-2"
-              variant="outline"
-              onClick={() => setProviders([...providers, blankProvider()])}
-            >
-              <Plus size={15} /> {t("Add provider")}
-            </Button>
-          </SourceChoice>
-          {(!presets || presets.includes("torrentio")) && (
-            <SourceChoice
-              pressed={Boolean(torrentio)}
-              logo={<StremioMark />}
-              title="Torrentio"
-              line={t("finds releases; needs debrid to play")}
-              detail={t(
-                "Lookups go to torrentio.strem.fun. Prefer your own? Use Torznab (Prowlarr, Jackett, Zilean).",
-              )}
-              note={torrentio ? t("Added. You'll test it on the next step.") : undefined}
-              onClick={async () => {
-                const current = beginRequest("preset");
-                if (torrentio) {
-                  presetChanges.current.set(torrentio.id, null);
-                  setIndexers((rows) => rows.filter((row) => row.id !== torrentio.id));
-                  return;
-                }
-                try {
-                  const preset = await api.setupPreset("torrentio");
-                  if (!current()) return;
-                  const row = { ...blankIndexer("stremio"), ...preset };
-                  setIndexers((rows) =>
-                    rows.some((item) => item.id === row.id)
-                      ? rows
-                      : [...rows.filter((item) => !(isStremio(item) && !item.url.trim())), row],
-                  );
-                  const added = draftRef.current?.indexers?.find((item) => item.id === row.id);
-                  if (added) presetChanges.current.set(row.id, added);
-                  setEditingIndexers((editing) => ({ ...editing, [row.id]: true }));
-                  void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
-                } catch (error) {
-                  if (current()) setError(error);
-                }
-              }}
-            />
-          )}
-        </div>
-      ) : null}
+            {(!presets || presets.includes("torrentio")) && (
+              <SourceChoice
+                pressed={Boolean(torrentio)}
+                logo={<StremioMark />}
+                title="Torrentio"
+                line={t("finds releases; needs debrid to play")}
+                detail={t(
+                  "Lookups go to torrentio.strem.fun. Prefer your own? Use Torznab (Prowlarr, Jackett, Zilean).",
+                )}
+                note={torrentio ? t("Added. You'll test it on the next step.") : undefined}
+                onClick={async () => {
+                  const current = beginRequest("preset");
+                  if (torrentio) {
+                    presetChanges.current.set(torrentio.id, null);
+                    setIndexers((rows) => rows.filter((row) => row.id !== torrentio.id));
+                    return;
+                  }
+                  try {
+                    const preset = await api.setupPreset("torrentio");
+                    if (!current()) return;
+                    const row = { ...blankIndexer("stremio"), ...preset };
+                    setIndexers((rows) => [...rows, row]);
+                    const added = draftRef.current?.indexers?.find((item) => item.id === row.id);
+                    if (added) presetChanges.current.set(row.id, added);
+                    setEditingIndexers((editing) => ({ ...editing, [row.id]: true }));
+                    void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
+                  } catch (error) {
+                    if (current()) setError(error);
+                  }
+                }}
+              />
+            )}
+          </div>
+        ) : null}
 
-      {stepId === "indexers" ? (
-        <div className="space-y-4">
-          <p className="text-sm text-fg-muted">
-            {hasDebrid
-              ? t(
-                  "Add at least one torrent source for your debrid account: a Stremio stream addon's install link, or a Torznab URL from Prowlarr, Jackett or Zilean.",
-                )
-              : t("Add at least one indexer.")}{" "}
-            {hasUsenet && hasDebrid ? `${t("Add a Newznab indexer for Usenet too.")} ` : ""}
-            {t("Ether handles service limits automatically.")}
-          </p>
-          {indexers.map((ix, i) => {
-            const type = indexerType(ix);
-            const addon = type === "stremio";
-            const saved = Boolean(savedIndexerURLs[ix.id]);
-            const effective = effectiveIndexers[i] ?? ix;
-            const status = indexerStatus(effective, indexerTests[ix.id], saved);
-            if (saved && status.status === "ok" && !editingIndexers[ix.id]) {
+        {stepId === "indexers" ? (
+          <div className="space-y-4">
+            <p className="text-sm text-fg-muted">
+              {hasDebrid
+                ? t(
+                    "Add at least one torrent source for your debrid account: a Stremio stream addon's install link, or a Torznab URL from Prowlarr, Jackett or Zilean.",
+                  )
+                : t("Add at least one indexer.")}{" "}
+              {hasUsenet && hasDebrid ? `${t("Add a Newznab indexer for Usenet too.")} ` : ""}
+              {t("Ether handles service limits automatically.")}
+            </p>
+            {indexers.map((ix, i) => {
+              const type = indexerType(ix);
+              const addon = type === "stremio";
+              const saved = Boolean(savedIndexerURLs[ix.id]);
+              const effective = effectiveIndexers[i] ?? ix;
+              const status = indexerStatus(effective, indexerTests[ix.id], saved);
+              if (saved && status.status === "ok" && !editingIndexers[ix.id]) {
+                return (
+                  <fieldset
+                    key={ix.id || i}
+                    className="rounded-xl border border-border bg-surface p-4"
+                  >
+                    <legend className="px-1 text-sm font-medium text-fg">
+                      {ix.name || t("Indexer {number}", { number: i + 1 })}
+                    </legend>
+                    <p className="flex flex-wrap items-center gap-2 text-sm text-fg">
+                      <Check size={14} className="text-primary" />
+                      {t("Done")}
+                      <Button
+                        className="px-4 py-2"
+                        variant="link"
+                        size="sm"
+                        onClick={() => setEditingIndexers((open) => ({ ...open, [ix.id]: true }))}
+                      >
+                        {t("Change")}
+                      </Button>
+                    </p>
+                  </fieldset>
+                );
+              }
               return (
                 <fieldset
                   key={ix.id || i}
@@ -1856,85 +1927,51 @@ export default function Setup() {
                 >
                   <legend className="px-1 text-sm font-medium text-fg">
                     {ix.name || t("Indexer {number}", { number: i + 1 })}
+                    {!effective.enabled && (
+                      <Badge variant="secondary" className="ml-2">
+                        {t("Disabled")}
+                      </Badge>
+                    )}
                   </legend>
-                  <p className="flex flex-wrap items-center gap-2 text-sm text-fg">
-                    <Check size={14} className="text-primary" />
-                    {t("Done")}
-                    <Button
-                      className="px-4 py-2"
-                      variant="link"
-                      size="sm"
-                      onClick={() => setEditingIndexers((open) => ({ ...open, [ix.id]: true }))}
-                    >
-                      {t("Change")}
-                    </Button>
-                  </p>
-                </fieldset>
-              );
-            }
-            return (
-              <fieldset key={ix.id || i} className="rounded-xl border border-border bg-surface p-4">
-                <legend className="px-1 text-sm font-medium text-fg">
-                  {ix.name || t("Indexer {number}", { number: i + 1 })}
-                  {!effective.enabled && (
-                    <Badge variant="secondary" className="ml-2">
-                      {t("Disabled")}
-                    </Badge>
-                  )}
-                </legend>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <Field label={t("Type")}>
-                    <SearchSelect
-                      aria-label={t("Indexer type")}
-                      placeholder={t("Select…")}
-                      searchPlaceholder={t("Search…")}
-                      noMatchesLabel={t("No matches")}
-                      selectLabel={t("Select")}
-                      closeLabel={t("Close")}
-                      value={type}
-                      options={INDEXER_TYPES}
-                      onChange={(v) => {
-                        setIndexers(
-                          indexers.map((x, j) =>
-                            j === i ? withIndexerType(x, v as IndexerType) : x,
-                          ),
-                        );
-                      }}
-                    />
-                  </Field>
-                  <p className="text-sm text-fg-muted sm:col-span-2">
-                    {INDEXER_TYPES.find((item) => item.value === type)?.hint}
-                  </p>
-                  <Field label={t("Name")}>
-                    <Input
-                      value={ix.name}
-                      onChange={(e) => patchIndexer(i, { name: e.currentTarget.value })}
-                    />
-                  </Field>
-                  {addon ? (
-                    <Field
-                      label={t("Addon link")}
-                      hint={t(
-                        "The addon's install link (https:// or stremio://). It must expose torrent results, not only direct or proxied playback links. Ether checks your debrid accounts itself, so the link needs no debrid key.",
-                      )}
-                    >
-                      <Input
-                        value={ix.url}
-                        placeholder="https://addon.example/manifest.json"
-                        onChange={(e) => patchIndexer(i, { url: e.currentTarget.value })}
-                        onBlur={() => {
-                          if (ix.name.trim()) return;
-                          const name = indexerNameFromUrl(ix.url);
-                          if (name) patchIndexer(i, { name });
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label={t("Type")}>
+                      <SearchSelect
+                        aria-label={t("Indexer type")}
+                        placeholder={t("Select…")}
+                        searchPlaceholder={t("Search…")}
+                        noMatchesLabel={t("No matches")}
+                        selectLabel={t("Select")}
+                        closeLabel={t("Close")}
+                        value={type}
+                        options={INDEXER_TYPES}
+                        onChange={(v) => {
+                          setIndexers(
+                            indexers.map((x, j) =>
+                              j === i ? withIndexerType(x, v as IndexerType) : x,
+                            ),
+                          );
                         }}
                       />
                     </Field>
-                  ) : (
-                    <>
-                      <Field label={t("Base URL")} hint={t("/api is added automatically.")}>
+                    <p className="text-sm text-fg-muted sm:col-span-2">
+                      {INDEXER_TYPES.find((item) => item.value === type)?.hint}
+                    </p>
+                    <Field label={t("Name")}>
+                      <Input
+                        value={ix.name}
+                        onChange={(e) => patchIndexer(i, { name: e.currentTarget.value })}
+                      />
+                    </Field>
+                    {addon ? (
+                      <Field
+                        label={t("Addon link")}
+                        hint={t(
+                          "The addon's install link (https:// or stremio://). It must expose torrent results, not only direct or proxied playback links. Ether checks your debrid accounts itself, so the link needs no debrid key.",
+                        )}
+                      >
                         <Input
                           value={ix.url}
-                          placeholder="https://indexer.example.com"
+                          placeholder="https://addon.example/manifest.json"
                           onChange={(e) => patchIndexer(i, { url: e.currentTarget.value })}
                           onBlur={() => {
                             if (ix.name.trim()) return;
@@ -1943,223 +1980,236 @@ export default function Setup() {
                           }}
                         />
                       </Field>
-                      <Field label={t("API key")}>
-                        <SecretInput
-                          ariaLabel={t("API key")}
-                          value={ix.apiKey}
-                          onChange={(v) => patchIndexer(i, { apiKey: v })}
-                        />
-                      </Field>
-                    </>
-                  )}
-                </div>
-                {addon && addonUrlHasDebridKey(ix.url) ? (
-                  <Alert variant="warning" role="status" className="mt-3">
-                    <AlertDescription>
-                      {t(
-                        "This link includes a debrid API key. Ether checks your debrid accounts itself, so the addon doesn't need it; a key only adds cached hints.",
-                      )}
-                    </AlertDescription>
-                  </Alert>
-                ) : null}
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <label className="flex items-center gap-2 text-sm text-fg">
-                    <Switch
-                      checked={ix.enabled}
-                      onChange={(e) => patchIndexer(i, { enabled: e.currentTarget.checked })}
-                    />{" "}
-                    {t("Enabled")}
-                  </label>
-                  <span className="flex items-center gap-2">
-                    <TestButton
-                      state={status}
-                      onTest={() =>
-                        void runTest("indexer", ix.id, () => api.testIndexer(normalizedIndexer(ix)))
-                      }
-                    />
-                    <Button
-                      className="px-4 py-2"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setIndexers(indexers.filter((_, j) => j !== i))}
-                    >
-                      <Trash2 size={14} /> {t("Remove")}
-                    </Button>
-                  </span>
-                </div>
-              </fieldset>
-            );
-          })}
-          <Button
-            className="px-4 py-2"
-            variant="outline"
-            onClick={() => setIndexers([...indexers, blankIndexer(newIndexerType)])}
-          >
-            <Plus size={15} /> {t("Add indexer")}
-          </Button>
-          <details>
-            <summary className="cursor-pointer text-sm font-medium text-fg">
-              {t("Import from Prowlarr")}
-            </summary>
-            <div className="mt-4">
-              <ProwlarrImport
-                onImported={() => {
-                  void refreshImport();
-                }}
-              />
-            </div>
-          </details>
-        </div>
-      ) : null}
+                    ) : (
+                      <>
+                        <Field label={t("Base URL")} hint={t("/api is added automatically.")}>
+                          <Input
+                            value={ix.url}
+                            placeholder="https://indexer.example.com"
+                            onChange={(e) => patchIndexer(i, { url: e.currentTarget.value })}
+                            onBlur={() => {
+                              if (ix.name.trim()) return;
+                              const name = indexerNameFromUrl(ix.url);
+                              if (name) patchIndexer(i, { name });
+                            }}
+                          />
+                        </Field>
+                        <Field label={t("API key")}>
+                          <SecretInput
+                            ariaLabel={t("API key")}
+                            value={ix.apiKey}
+                            onChange={(v) => patchIndexer(i, { apiKey: v })}
+                          />
+                        </Field>
+                      </>
+                    )}
+                  </div>
+                  {addon && addonUrlHasDebridKey(ix.url) ? (
+                    <Alert variant="warning" role="status" className="mt-3">
+                      <AlertDescription>
+                        {t(
+                          "This link includes a debrid API key. Ether checks your debrid accounts itself, so the addon doesn't need it; a key only adds cached hints.",
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-sm text-fg">
+                      <Switch
+                        checked={ix.enabled}
+                        onChange={(e) => patchIndexer(i, { enabled: e.currentTarget.checked })}
+                      />{" "}
+                      {t("Enabled")}
+                    </label>
+                    <span className="flex items-center gap-2">
+                      <TestButton
+                        state={status}
+                        onTest={() =>
+                          void runTest("indexer", ix.id, () =>
+                            api.testIndexer(normalizedIndexer(ix)),
+                          )
+                        }
+                      />
+                      <Button
+                        className="px-4 py-2"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setIndexers(indexers.filter((_, j) => j !== i))}
+                      >
+                        <Trash2 size={14} /> {t("Remove")}
+                      </Button>
+                    </span>
+                  </div>
+                </fieldset>
+              );
+            })}
+            <Button
+              className="px-4 py-2"
+              variant="outline"
+              onClick={() => setIndexers([...indexers, blankIndexer(newIndexerType)])}
+            >
+              <Plus size={15} /> {t("Add indexer")}
+            </Button>
+            <details>
+              <summary className="cursor-pointer text-sm font-medium text-fg">
+                {t("Import from Prowlarr")}
+              </summary>
+              <div className="mt-4">
+                <ProwlarrImport onImporting={setImporting} onImported={() => refreshImport()} />
+              </div>
+            </details>
+          </div>
+        ) : null}
 
-      {stepId === "cache" ? (
-        <div className="space-y-5 rounded-xl border border-border bg-surface p-4">
-          <Field
-            label={t("Cache folder")}
-            hint={t(
-              "Posters and artwork stay in the configuration folder. Using your /cache folder.",
-            )}
-          >
-            <div className="flex gap-2">
-              <Input
-                value={cfg.cache.dir}
-                onChange={(e) =>
-                  setCfg({ ...cfg, cache: { ...cfg.cache, dir: e.currentTarget.value } })
-                }
-              />
-              <Button
-                className="px-4 py-2"
-                variant="outline"
-                onClick={() => refreshDisk(cfg.cache.dir)}
-              >
-                {t("Check space")}
-              </Button>
-              {cacheVolume && cfg.cache.dir !== cacheVolume ? (
+        {stepId === "cache" ? (
+          <div className="space-y-5 rounded-xl border border-border bg-surface p-4">
+            <Field
+              label={t("Cache folder")}
+              hint={t(
+                "Posters and artwork stay in the configuration folder. Using your /cache folder.",
+              )}
+            >
+              <div className="flex gap-2">
+                <Input
+                  value={cfg.cache.dir}
+                  onChange={(e) =>
+                    setCfg({ ...cfg, cache: { ...cfg.cache, dir: e.currentTarget.value } })
+                  }
+                />
                 <Button
                   className="px-4 py-2"
                   variant="outline"
-                  onClick={() => {
-                    setCfg({ ...cfg, cache: { ...cfg.cache, dir: cacheVolume } });
-                    refreshDisk(cacheVolume);
-                  }}
+                  onClick={() => refreshDisk(cfg.cache.dir)}
                 >
-                  {t("Use {path}", { path: cacheVolume })}
+                  {t("Check space")}
                 </Button>
-              ) : null}
+                {cacheVolume && cfg.cache.dir !== cacheVolume ? (
+                  <Button
+                    className="px-4 py-2"
+                    variant="outline"
+                    onClick={() => {
+                      setCfg({ ...cfg, cache: { ...cfg.cache, dir: cacheVolume } });
+                      refreshDisk(cacheVolume);
+                    }}
+                  >
+                    {t("Use {path}", { path: cacheVolume })}
+                  </Button>
+                ) : null}
+              </div>
+            </Field>
+            {disk && cfg.cache.budgetBytes > disk.freeBytes ? (
+              <Alert variant="warning">
+                <AlertDescription>
+                  {t("This budget is larger than the free space on this disk.")}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {disk ? (
+              <p className="text-sm text-fg-muted">
+                {t("{free} free of {total} on this disk.", {
+                  free: formatBytes(disk.freeBytes),
+                  total: formatBytes(disk.totalBytes),
+                })}{" "}
+                {cachePresetKey(cfg.cache) === "everyday"
+                  ? t("Everyday (32 GiB) is plenty to start; you have {free} free.", {
+                      free: formatBytes(disk.freeBytes),
+                    })
+                  : t("Suggested because only {free} is free on this disk.", {
+                      free: formatBytes(disk.freeBytes),
+                    })}
+              </p>
+            ) : null}
+            <CachePresetCards
+              selected={cachePresetKey(cfg.cache)}
+              onSelect={(preset) => setCfg({ ...cfg, cache: { ...cfg.cache, ...preset.values } })}
+            />
+          </div>
+        ) : null}
+
+        {stepId === "catalog" ? (
+          <div className="space-y-6">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {SETUP_METADATA_SOURCES.map((source) => {
+                const provider = builtinMetadataSources[source];
+                const status = source === "tmdb" ? tmdb : tvdb;
+                const fromEnvironment = status?.keySource === "environment";
+                const builtIn = status?.keySource === "built-in";
+                const value = metadataKeys[source] ?? cfg.catalog[provider.key];
+                return (
+                  <section
+                    key={source}
+                    className="space-y-3 rounded-xl border border-border bg-surface p-4"
+                  >
+                    <div>
+                      <h3 className="text-sm font-semibold text-fg">{provider.name}</h3>
+                      <p className="text-sm text-fg-muted">{provider.description()}</p>
+                      {builtIn ? <Badge variant="secondary">{t("Built in")}</Badge> : null}
+                    </div>
+                    {source === "tmdb" && tmdb?.keySource === "built-in" ? (
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <span>{t("Use built-in TMDB")}</span>
+                        <Switch
+                          aria-label={t("Use built-in TMDB")}
+                          checked={tmdbEnabled ?? tmdb.enabled}
+                          disabled={saving}
+                          onChange={(event) => setTmdbEnabled(event.currentTarget.checked)}
+                        />
+                      </div>
+                    ) : null}
+                    {fromEnvironment ? (
+                      <p className="text-sm text-fg-muted">
+                        {t(
+                          "Set by the {name} environment variable, which takes precedence over a key saved here.",
+                          { name: provider.environment },
+                        )}
+                      </p>
+                    ) : null}
+                    <MetadataKeyFields
+                      source={source}
+                      value={value}
+                      test={optTests[source] ?? { status: "idle" }}
+                      disabled={saving || metadata.loading}
+                      readOnly={fromEnvironment}
+                      allowEmptyTest={
+                        fromEnvironment ||
+                        (source === "tmdb" &&
+                          tmdb?.keySource === "built-in" &&
+                          (tmdbEnabled ?? tmdb.enabled)) ||
+                        (source === "tvdb" && builtIn)
+                      }
+                      onChange={(key) => {
+                        requests.current.delete(`opt:${source}`);
+                        setMetadataKeys((current) => ({ ...current, [source]: key }));
+                        setOptTests((current) => ({ ...current, [source]: { status: "idle" } }));
+                      }}
+                      onTest={() =>
+                        void runTest("opt", source, () =>
+                          provider.test(fromEnvironment ? "" : value.trim()),
+                        )
+                      }
+                    />
+                  </section>
+                );
+              })}
             </div>
-          </Field>
-          {disk && cfg.cache.budgetBytes > disk.freeBytes ? (
-            <Alert variant="warning">
+            <StarterBundlesCard />
+            <Alert variant="info">
               <AlertDescription>
-                {t("This budget is larger than the free space on this disk.")}
+                {t(
+                  "Finishing setup locks this admin page to your owner account. You can reopen setup later from General.",
+                )}
               </AlertDescription>
             </Alert>
-          ) : null}
-          {disk ? (
-            <p className="text-sm text-fg-muted">
-              {t("{free} free of {total} on this disk.", {
-                free: formatBytes(disk.freeBytes),
-                total: formatBytes(disk.totalBytes),
-              })}{" "}
-              {cachePresetKey(cfg.cache) === "everyday"
-                ? t("Everyday (32 GiB) is plenty to start; you have {free} free.", {
-                    free: formatBytes(disk.freeBytes),
-                  })
-                : t("Suggested because only {free} is free on this disk.", {
-                    free: formatBytes(disk.freeBytes),
-                  })}
-            </p>
-          ) : null}
-          <CachePresetCards
-            selected={cachePresetKey(cfg.cache)}
-            onSelect={(preset) => setCfg({ ...cfg, cache: { ...cfg.cache, ...preset.values } })}
-          />
-        </div>
-      ) : null}
-
-      {stepId === "catalog" ? (
-        <div className="space-y-6">
-          <div className="grid gap-3 sm:grid-cols-2">
-            {SETUP_METADATA_SOURCES.map((source) => {
-              const provider = builtinMetadataSources[source];
-              const status = source === "tmdb" ? tmdb : tvdb;
-              const fromEnvironment = status?.keySource === "environment";
-              const builtIn = status?.keySource === "built-in";
-              const value = metadataKeys[source] ?? cfg.catalog[provider.key];
-              return (
-                <section
-                  key={source}
-                  className="space-y-3 rounded-xl border border-border bg-surface p-4"
-                >
-                  <div>
-                    <h3 className="text-sm font-semibold text-fg">{provider.name}</h3>
-                    <p className="text-sm text-fg-muted">{provider.description()}</p>
-                    {builtIn ? <Badge variant="secondary">{t("Built in")}</Badge> : null}
-                  </div>
-                  {source === "tmdb" && tmdb?.keySource === "built-in" ? (
-                    <div className="flex items-center justify-between gap-2 text-sm">
-                      <span>{t("Use built-in TMDB")}</span>
-                      <Switch
-                        aria-label={t("Use built-in TMDB")}
-                        checked={tmdbEnabled ?? tmdb.enabled}
-                        disabled={saving}
-                        onChange={(event) => setTmdbEnabled(event.currentTarget.checked)}
-                      />
-                    </div>
-                  ) : null}
-                  {fromEnvironment ? (
-                    <p className="text-sm text-fg-muted">
-                      {t(
-                        "Set by the {name} environment variable, which takes precedence over a key saved here.",
-                        { name: provider.environment },
-                      )}
-                    </p>
-                  ) : null}
-                  <MetadataKeyFields
-                    source={source}
-                    value={value}
-                    test={optTests[source] ?? { status: "idle" }}
-                    disabled={saving || metadata.loading}
-                    readOnly={fromEnvironment}
-                    allowEmptyTest={
-                      fromEnvironment ||
-                      (source === "tmdb" &&
-                        tmdb?.keySource === "built-in" &&
-                        (tmdbEnabled ?? tmdb.enabled)) ||
-                      (source === "tvdb" && builtIn)
-                    }
-                    onChange={(key) => {
-                      requests.current.delete(`opt:${source}`);
-                      setMetadataKeys((current) => ({ ...current, [source]: key }));
-                      setOptTests((current) => ({ ...current, [source]: { status: "idle" } }));
-                    }}
-                    onTest={() =>
-                      void runTest("opt", source, () =>
-                        provider.test(fromEnvironment ? "" : value.trim()),
-                      )
-                    }
-                  />
-                </section>
-              );
-            })}
           </div>
-          <StarterBundlesCard />
-          <Alert variant="info">
-            <AlertDescription>
-              {t(
-                "Finishing setup locks this admin page to your owner account. You can reopen setup later from General.",
-              )}
-            </AlertDescription>
-          </Alert>
-        </div>
-      ) : null}
-      {stepId === "language" ? (
-        <p className="pt-2 text-center text-xs text-fg-muted">
-          <Button className="px-4 py-2" variant="link" onClick={() => navigate("/cluster")}>
-            {t("Join a cluster instead")}
-          </Button>
-        </p>
-      ) : null}
+        ) : null}
+        {stepId === "language" ? (
+          <p className="pt-2 text-center text-xs text-fg-muted">
+            <Button className="px-4 py-2" variant="link" onClick={() => navigate("/cluster")}>
+              {t("Join a cluster instead")}
+            </Button>
+          </p>
+        ) : null}
+      </fieldset>
     </WizardLayout>
   );
 }

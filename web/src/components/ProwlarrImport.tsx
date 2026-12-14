@@ -60,9 +60,11 @@ type Saved = {
 function useProwlarrImport({
   active = true,
   onImported,
+  onImporting,
 }: {
   active?: boolean;
-  onImported?: () => void;
+  onImported?: () => void | Promise<void>;
+  onImporting?: (busy: boolean) => void;
 }) {
   const [disabled, setDisabled] = useState(false);
   const [url, setURL] = useState("");
@@ -152,6 +154,7 @@ function useProwlarrImport({
 
   async function run(commit: boolean) {
     setBusy(true);
+    if (commit) onImporting?.(true);
     try {
       const r = await apiFetch<Result>("/playback/prowlarr", {
         method: "POST",
@@ -163,7 +166,7 @@ function useProwlarrImport({
       if (r.status === "unreachable") return;
       if (commit) {
         toast.success(t("Prowlarr indexers imported"));
-        onImported?.();
+        await onImported?.();
       }
     } catch (e) {
       setStatus("unreachable");
@@ -171,6 +174,7 @@ function useProwlarrImport({
       toast.error(errorMessage(e));
     } finally {
       setBusy(false);
+      if (commit) onImporting?.(false);
     }
   }
 
@@ -399,8 +403,14 @@ function ProwlarrResults({ s }: { s: ProwlarrState }) {
 }
 
 /** Preview and import the Usenet and torrent indexers a Prowlarr instance already manages. */
-export function ProwlarrImport({ onImported }: { onImported?: () => void }) {
-  const s = useProwlarrImport({ onImported });
+export function ProwlarrImport({
+  onImported,
+  onImporting,
+}: {
+  onImported?: () => void | Promise<void>;
+  onImporting?: (busy: boolean) => void;
+}) {
+  const s = useProwlarrImport({ onImported, onImporting });
   return (
     <div className="space-y-4">
       <ProwlarrFields s={s} />

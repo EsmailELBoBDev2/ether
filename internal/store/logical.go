@@ -573,8 +573,15 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, move *logicalCo
 			return err
 		}
 		move.emit(tables, 0, true)
-		if len(restored) != len(targetTables) {
-			return fmt.Errorf("%w (copied %d of %d tables)", ErrCopyTableMismatch, len(restored), len(targetTables))
+		verifiedTables, err := listLogicalTables(ctx, tx, d, true)
+		if err != nil {
+			return err
+		}
+		if err := verifyCopyTables(move.tables, verifiedTables); err != nil {
+			return err
+		}
+		if len(restored) != len(verifiedTables) {
+			return fmt.Errorf("%w (copied %d of %d tables)", ErrCopyTableMismatch, len(restored), len(verifiedTables))
 		}
 		for table, expected := range counts {
 			var actual int64

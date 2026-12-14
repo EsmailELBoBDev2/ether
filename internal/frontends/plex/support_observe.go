@@ -47,26 +47,24 @@ func (s *Server) observeRequest(r *http.Request, sr *requestlog.Recorder, elapse
 		if sr.Sampling {
 			ev.Response = summarizePlexResponse(sr.Sample, sr.Truncated, sr.Header().Get("Content-Encoding"))
 		}
-	} else if frontend.DiagnosticPlaybackRequestPath(r.URL.Path) {
-		result := ev
-		result.Kind = frontend.DiagnosticKindRequest
-		result.Duration = elapsed
-		result.Cancelled = r.Context().Err() != nil
-		result.DBQueries, result.DBTime = s.exp().RequestDatabaseObservation(r.Context())
-		if pr.User == nil {
-			result.DeviceKey = ""
+	} else {
+		if frontend.DiagnosticPlaybackRequestPath(r.URL.Path) {
+			result := ev
+			result.Kind = frontend.DiagnosticKindRequest
+			result.Duration = elapsed
+			result.Cancelled = r.Context().Err() != nil
+			result.DBQueries, result.DBTime = s.exp().RequestDatabaseObservation(r.Context())
+			if pr.User == nil {
+				result.DeviceKey = ""
+			}
+			s.svc().support.ObservePlayback(result)
+			// Keep idle classification events coalescible across segments.
+			ev.AttemptKey = ""
 		}
-		s.svc().support.ObservePlayback(result)
-		// Keep idle classification events coalescible across segment requests.
-		ev.AttemptKey = ""
-	} else if status >= 400 && kind == frontend.DiagnosticKindDevice && pr.User != nil {
-		// ClassifyRequest maps most paths to a bare device sighting, which
-		// the recorder never ring-buffers. A rejection on such a path (a
-		// download, subscription or provider route, say) must still enter
-		// the ring as a request, so a capture started for that failure
-		// contains the 4xx in its pre-roll. While recording, the branch
-		// above already re-kinds every event to a request.
-		ev.Kind = frontend.DiagnosticKindRequest
+		if status >= 400 && kind == frontend.DiagnosticKindDevice && pr.User != nil {
+			// Preserve rejections that the classifier maps to a sighting.
+			ev.Kind = frontend.DiagnosticKindRequest
+		}
 	}
 	s.svc().support.Observe(ev)
 }

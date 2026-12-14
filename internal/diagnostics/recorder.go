@@ -922,6 +922,11 @@ func (c *capture) evidenceCopy(from, end time.Time) []Event {
 		if e.Kind == KindRequest && e.Status < 400 && e.Time.Before(c.started) {
 			return
 		}
+		if e.beforeRecording {
+			e.Username = ""
+			e.Peer = ""
+			e.Response = nil
+		}
 		until := e.Until
 		if until.IsZero() {
 			until = e.Time

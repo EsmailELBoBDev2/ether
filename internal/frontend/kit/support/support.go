@@ -107,7 +107,8 @@ func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Re
 		if playbackRoute != "" {
 			attempt = rand.Text()
 		}
-		if recording || protocol == "emby" || protocol == "jellyfin" {
+		mediaBrowser := protocol == "emby" || protocol == "jellyfin"
+		if recording || mediaBrowser {
 			// Media Browser has already authenticated its principal in the
 			// outer middleware. Its callback only checks the viewer scope.
 			viewer, d = authenticate(r)
@@ -117,7 +118,7 @@ func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Re
 				Time: start, Kind: diagnostics.KindRequestStarted, Protocol: protocol, Method: r.Method, Route: playbackRoute,
 				AttemptKey: attempt,
 			}
-			if playbackRoute == "/sessions/lazy/*" {
+			if playbackRoute == "/sessions/lazy/*" || (mediaBrowser && viewer == nil) {
 				rec.ObservePlayback(b.receipt)
 				b.receipt = diagnostics.Event{}
 			}

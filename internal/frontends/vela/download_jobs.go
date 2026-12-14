@@ -3,6 +3,7 @@ package vela
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -58,6 +59,7 @@ func (i *instance) startPrepared(deps *PreparedDownloads) error {
 	i.prepared = p
 	i.maintainPrepared(i.ctx, true)
 	i.sweepPrepared(i.ctx)
+	i.reconcilePreparedFiles(i.ctx)
 	p.wg.Go(func() {
 		timer := time.NewTicker(20 * time.Second)
 		defer timer.Stop()
@@ -120,7 +122,8 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requestKey = hash(requestKey)
-	digest := hashJSON([]any{title, req})
+	raw, _ := ctx.Value(bodyKey{}).(json.RawMessage)
+	digest := hashJSON([]any{title, raw})
 	replay := func(j preparedJob) {
 		if j.Digest != digest {
 			i.downloadError(w, r, 409, "request", "idempotency_conflict", 0)
@@ -130,7 +133,7 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 			i.downloadError(w, r, 404, "not-found", "not_found", 0)
 			return
 		}
-		i.answerPrepared(w, r, j, true)
+		i.answerPrepared(w, r, i.checkPreparedFile(ctx, j), true)
 	}
 	if j, err := i.preparedByKey(ctx, requestKey, v.ID, dev.ID); err == nil {
 		replay(j)

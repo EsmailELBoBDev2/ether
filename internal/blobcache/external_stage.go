@@ -99,3 +99,20 @@ func (c *Cache) ProbeWritable() bool {
 	closeErr := f.Close()
 	return os.Remove(f.Name()) == nil && closeErr == nil
 }
+
+// AliasKeys snapshots the published aliases in this namespace. A private
+// namespace can use these to reconcile files against its durable owners.
+func (n *Namespace) AliasKeys(ctx context.Context) ([]string, error) {
+	unlock, err := n.cache.guard(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	keys := make([]string, 0, len(n.keys))
+	for key := range n.keys {
+		keys = append(keys, key)
+	}
+	return keys, nil
+}

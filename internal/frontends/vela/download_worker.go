@@ -399,3 +399,24 @@ func (i *instance) sweepPrepared(ctx context.Context) {
 		i.deletePreparedFile(ctx, j)
 	}
 }
+
+// A crash can leave a published cache alias without a job, for example
+// after the owning viewer was deleted. New jobs always exist before their
+// alias appears, so a missing owner is safe to retire under the pool lease.
+func (i *instance) reconcilePreparedFiles(ctx context.Context) {
+	if !i.prepared.PoolReady() {
+		return
+	}
+	ns := i.preparedPool()
+	keys, err := ns.AliasKeys(ctx)
+	if err != nil {
+		return
+	}
+	for _, key := range keys {
+		var id string
+		err := i.db.QueryRowContext(ctx, "SELECT id FROM vela_download_jobs WHERE id=?", key).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, _ = ns.RemoveAlias(ctx, key)
+		}
+	}
+}

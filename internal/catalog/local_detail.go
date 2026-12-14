@@ -80,7 +80,7 @@ func (c *Catalog) localDetail(ctx context.Context, key core.RatingKey) (*core.Ti
 				}
 				items = append(items, upsertItem{t: seasonToTitle(title, summary), o: upsertOpts{airDates: true}})
 			}
-			return nil, c.writeLocalPage(bg, items)
+			return nil, c.writeLocalPage(bg, items, true)
 		})
 		cancel()
 	}
@@ -217,5 +217,5 @@ func (c *Catalog) writeSeasonPage(ctx context.Context, key core.RatingKey) error
 	for _, row := range episodes {
 		items = append(items, upsertItem{t: row, o: upsertOpts{airDates: true}})
 	}
-	return c.writeLocalPage(ctx, items)
+	return c.writeLocalPage(ctx, items, false)
 }

@@ -73,6 +73,14 @@ func SpeculativeIndexerWork(ctx context.Context) bool {
 	return false
 }
 
+// UnattendedIndexerSearch identifies work that can reuse known releases, but
+// cannot spend an indexer request. An explicit detail search keeps its own
+// allowance. A warm-up taken over by Play uses the foreground path.
+func UnattendedIndexerSearch(ctx context.Context) bool {
+	return IsUnattendedSearch(ctx) || IsBackgroundCheck(ctx) || IsBackgroundAnalysis(ctx) ||
+		PrerollPreparation(ctx) || IndexerPurpose(ctx) == IndexerPurposeAvailability
+}
+
 // CacheHintSearchPurpose reports whether a completed search for ctx's
 // purpose asks the search-time cache-hint plugins: playback, detail,
 // console and rescue searches do; warm-up and availability searches only
@@ -80,6 +88,9 @@ func SpeculativeIndexerWork(ctx context.Context) bool {
 // plugin first (charged); feed polls, caps, tests and untagged callers
 // never do.
 func CacheHintSearchPurpose(ctx context.Context) (ask, charged bool) {
+	if UnattendedIndexerSearch(ctx) {
+		return false, false
+	}
 	switch IndexerPurpose(ctx) {
 	case IndexerPurposePlayback, IndexerPurposeDetail, IndexerPurposeConsole, IndexerPurposeRescue:
 		return true, false
@@ -98,14 +109,15 @@ func WithCachedIndexerSearch(ctx context.Context) context.Context {
 }
 
 func CachedIndexerSearch(ctx context.Context) bool {
-	return IndexerPurpose(ctx) == IndexerPurposeDetail ||
-		(ctx.Value(cachedIndexerSearchKey{}) != nil && IsUnattendedSearch(ctx))
+	return ctx.Value(cachedIndexerSearchKey{}) != nil ||
+		IndexerPurpose(ctx) == IndexerPurposeDetail || UnattendedIndexerSearch(ctx)
 }
 
 // IndexerSearchCacheOnly reports whether the request is restricted to cached
 // answers across the fleet. A fresh viewer detail search may use its live share.
 func IndexerSearchCacheOnly(ctx context.Context, fresh bool) bool {
-	detailRefresh := fresh && IndexerPurpose(ctx) == IndexerPurposeDetail && !IsUnattendedSearch(ctx)
+	detailRefresh := fresh && IndexerPurpose(ctx) == IndexerPurposeDetail &&
+		ctx.Value(cachedIndexerSearchKey{}) == nil && !UnattendedIndexerSearch(ctx)
 	return !detailRefresh && CachedIndexerSearch(ctx)
 }
 

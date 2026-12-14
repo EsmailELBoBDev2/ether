@@ -285,7 +285,7 @@ func (m *Manager) SearchRescue(ctx context.Context, req core.SearchRequest) ([]c
 // Speculative work never fans out into one: under the rescue label it would
 // escape the speculative share, so it sends nothing.
 func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
-	if !shadowed(ctx, lane.SiteRescueManager, lane.Rescue, !core.SpeculativeIndexerWork(ctx)) {
+	if !shadowed(ctx, lane.SiteRescueManager, lane.Rescue, !core.SpeculativeIndexerWork(ctx) && !core.CachedIndexerSearch(ctx)) {
 		return nil, nil
 	}
 	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeRescue)

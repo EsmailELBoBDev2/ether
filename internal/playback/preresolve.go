@@ -1007,9 +1007,6 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			ctx, cancel = context.WithDeadline(core.WithIndexerPurpose(m.ctx, core.IndexerPurposePlayback), e.extrasUntil)
 		} else {
 			ctx, cancel = warmPreparationContextWithPromote(core.WithIndexerPurpose(m.ctx, core.IndexerPurposeWarmup), max(0, time.Until(e.extrasUntil)), e.foreground, e.promoted)
-			if reason == core.PrewarmDetail || reason == core.PrewarmBrowse {
-				ctx = core.WithCachedIndexerSearch(ctx)
-			}
 			if reason == core.PrewarmNextEpisode && cfg.PrefetchNextEpisode {
 				ctx = core.WithSpeculativeGrabs(ctx)
 			}

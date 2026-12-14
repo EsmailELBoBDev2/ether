@@ -52,6 +52,7 @@ type Service struct {
 	searchDone                                chan struct{}
 
 	pluginStreamClient *http.Client
+	pluginStreamOpen   singleflight.Group
 	// recorder runs scheduled recordings; nil when the app supplies no settings.
 	recorder *dvrRuntime
 

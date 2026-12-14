@@ -1895,6 +1895,8 @@ export interface StreamItem {
   title?: string;
   description?: string;
   url?: string;
+  /** For Live TV, RFC 3339 time when the URL expires. Ether can reopen the stream before then. */
+  expiresAt?: string;
   infoHash?: string;
   nzbUrl?: string;
   fileIdx?: number;

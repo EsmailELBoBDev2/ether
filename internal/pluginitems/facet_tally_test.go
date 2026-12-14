@@ -93,7 +93,8 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
 	exec(`INSERT INTO plugin_item_fields(item_ref,field,v_int) VALUES
  ('a','airdate',1704067200),('a','airdate',1704153600),('b','airdate',1704067200),('a','plays',2),('b','plays',2)`)
 	exec("UPDATE plugin_item_fields SET v_int=2 WHERE item_ref='old' AND field='plays'")
-	if err := flushNumericFacetBatch(ctx, tx, store.DialectOf(db) == store.Postgres); err != nil {
+	isPG := store.DialectOf(db) == store.Postgres
+	if err := flushNumericFacetBatch(ctx, tx, isPG); err != nil {
 		t.Fatal(err)
 	}
 	var reader queryer = tx
@@ -130,10 +131,12 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
 	exec("DELETE FROM plugin_item_fields WHERE item_ref='a' AND field='airdate' AND v_int=1704067200")
 	// PostgreSQL folds unbatched edits together at commit. The explicit
 	// catalogue batch above also supports reading its aggregates before commit.
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
+	if isPG {
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		reader = db
 	}
-	reader = db
 	count("clip", "rating", "", facetFloatKey(8.5), 2)
 	count("", "all-rating", "", facetFloatKey(9), 1)
 	count("clip", "date", "airdate", 2024, 2)
@@ -151,6 +154,11 @@ SELECT (SELECT COUNT(*) FROM plugin_facet_number_member WHERE library_id=99 AND 
 	}
 	if storedEnvelopeLabels != 0 {
 		t.Fatalf("batch inserts and later rating edits stored %d envelope labels", storedEnvelopeLabels)
+	}
+	if !isPG {
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -133,7 +133,7 @@ func flushNumericFacetBatch(ctx context.Context, tx *sql.Tx, isPG bool) error {
 			SELECT c.cnt FROM plugin_facet_number_count c
 			WHERE (c.library_id,c.level,c.kind,c.field,c.bucket)=(d.library_id,d.level,d.kind,d.field,d.bucket)
 		),0)`)
-		statements = append(statements, numericFacetApplyBatchDeltas()...)
+		statements = append(statements, numericFacetApplyBatchDeltas(false)...)
 	}
 	statements = append(statements, "DELETE FROM "+numericFacetBatchTable)
 	for _, stmt := range statements {
@@ -146,13 +146,26 @@ func flushNumericFacetBatch(ctx context.Context, tx *sql.Tx, isPG bool) error {
 
 // Apply each net bucket change once. The block splits see the final exact
 // counts for all buckets in the batch.
-func numericFacetApplyBatchDeltas() []string {
+func numericFacetApplyBatchDeltas(pg bool) []string {
+	removeEmpty := "DELETE FROM plugin_facet_number_count WHERE cnt=0 AND (" + numericFacetKey + ") IN (SELECT " + numericFacetKey + " FROM " + numericFacetDeltaTable + ")"
+	if pg {
+		// Probe only the keys that became empty. A scan of all exact counts
+		// for cnt=0 would scale with the catalogue on a single-item edit.
+		removeEmpty = `DELETE FROM plugin_facet_number_count WHERE ctid=ANY(ARRAY(
+			SELECT target.ctid FROM plugin_facet_number_batch_delta d
+			CROSS JOIN LATERAL (
+				SELECT c.ctid FROM plugin_facet_number_count c
+				WHERE (c.library_id,c.level,c.kind,c.field,c.bucket)=(d.library_id,d.level,d.kind,d.field,d.bucket)
+				AND c.cnt=0 OFFSET 0
+			) target WHERE d.old_count+d.delta=0
+		))`
+	}
 	return []string{
 		numericFacetCountInsert + `
 SELECT library_id,level,kind,field,bucket,old_count+delta,search_label FROM plugin_facet_number_batch_delta WHERE TRUE
 ON CONFLICT(library_id,level,kind,field,bucket) DO UPDATE SET cnt=excluded.cnt`,
 		numericFacetBatchBlocks(),
-		"DELETE FROM plugin_facet_number_count WHERE cnt=0 AND (" + numericFacetKey + ") IN (SELECT " + numericFacetKey + " FROM " + numericFacetDeltaTable + ")",
+		removeEmpty,
 		"DELETE FROM " + numericFacetDeltaTable,
 	}
 }

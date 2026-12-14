@@ -15,7 +15,8 @@ const numericFacetFlushTable = "plugin_facet_number_flush"
 func init() {
 	store.Register("pluginitems", numericFacetPostgresBatchVersion, "SELECT 1;")
 	store.RegisterDialect("pluginitems", numericFacetPostgresBatchVersion, store.Postgres,
-		numericFacetPostgresBatchSchema()+numericFacetPostgresMemberTriggers())
+		"LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;\n"+
+			numericFacetPostgresBatchSchema()+numericFacetPostgresMemberTriggers()+numericFacetPostgresFieldInsert())
 	store.RegisterLocalTable(numericFacetPendingTable)
 	store.RegisterLocalTable(numericFacetFlushTable)
 }
@@ -65,7 +66,7 @@ BEGIN
 		WHERE (c.library_id,c.level,c.kind,c.field,c.bucket)=(net.library_id,net.level,net.kind,net.field,net.bucket)
 	),0),search_label FROM net;
 
-	` + strings.Join(numericFacetApplyBatchDeltas(), ";\n\t") + `;
+	` + strings.Join(numericFacetApplyBatchDeltas(true), ";\n\t") + `;
 END; $$;
 
 CREATE FUNCTION plugin_facet_number_flush_pending() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -98,4 +99,42 @@ CREATE TRIGGER %[1]s AFTER %[3]s ON %[4]s REFERENCING %[5]s TABLE AS changed_mem
 `, name, delta, op, member, rows)
 	}
 	return trigger("INSERT", "add", "NEW", 1) + trigger("DELETE", "subtract", "OLD", -1)
+}
+
+// An INSERT can add multiple values for the same item and field. Reproject
+// each affected pair once using the current numeric rows, including values
+// that were already present. The partial index also serves single-item
+// projections, where the field-first indexes can require a broad scan.
+func numericFacetPostgresFieldInsert() string {
+	const name = "plugin_facet_number_field_insert"
+	const affected = `affected AS MATERIALIZED (
+		SELECT DISTINCT f.item_ref,f.field FROM changed_fields f WHERE f.v_text=''
+		AND NOT EXISTS (SELECT 1 FROM plugin_facet_number_batch b WHERE b.item_ref=f.item_ref COLLATE "default")
+	)`
+	const from = `affected a
+		CROSS JOIN LATERAL (
+			SELECT item_ref,field,v_int,v_real FROM plugin_item_fields
+			WHERE item_ref=a.item_ref AND field=a.field AND v_text='' OFFSET 0
+		) f
+		CROSS JOIN LATERAL (
+			SELECT library_id,level,plugin_id,kind_key,released,added_at,year FROM plugin_items
+			WHERE item_ref=a.item_ref OFFSET 0
+		) i
+		JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
+		CROSS JOIN LATERAL jsonb_array_elements(CAST(k.decl AS jsonb)->'fields') d(value)
+		WHERE d.value->>'key'=f.field`
+	return `
+CREATE INDEX plugin_item_fields_numeric_member ON plugin_item_fields(item_ref,field) WHERE v_text='';
+` + dropNumericTrigger(true, name, "plugin_item_fields") + `
+CREATE OR REPLACE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM changed_fields WHERE v_text='') THEN RETURN NULL; END IF;
+	WITH ` + affected + `
+	DELETE FROM plugin_facet_number_member m USING affected a WHERE m.item_ref=a.item_ref AND m.field=a.field;
+	` + numericFacetMemberInsert + numericFieldProjection(true, affected+", ", from, "d.value->>'type'") + `;
+	RETURN NULL;
+END; $$;
+CREATE TRIGGER ` + name + ` AFTER INSERT ON plugin_item_fields REFERENCING NEW TABLE AS changed_fields
+	FOR EACH STATEMENT EXECUTE FUNCTION ` + name + `();
+`
 }

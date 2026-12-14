@@ -132,6 +132,10 @@ func numericFieldSource(pg bool, where string, kinds ...string) string {
 	if len(kinds) > 0 {
 		from += " AND " + kind + " IN ('" + strings.Join(kinds, "','") + "')"
 	}
+	return numericFieldProjection(pg, decls, from, kind)
+}
+
+func numericFieldProjection(pg bool, decls, from, kind string) string {
 	year := "CASE WHEN " + validFacetDate("f.v_int") + " THEN " + facetDateYear(pg, "f.v_int") + " END"
 	return "WITH " + decls + `fields AS (
 	SELECT i.library_id,i.level,` + kind + ` AS kind,f.field,

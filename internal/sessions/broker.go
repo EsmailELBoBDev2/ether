@@ -283,6 +283,8 @@ type brokerSession struct {
 	deliveryToken      int64
 	deliveryGeneration int64
 	deliverySession    string
+	deliveryRelease    string
+	deliveryOrder      uint64
 }
 
 type retiredSession struct {
@@ -358,6 +360,8 @@ type Broker struct {
 	historyDone         chan struct{}
 	historyOpenWG       sync.WaitGroup
 	sessionBarriers     *store.Outbox[string, sessionBarrierWrite]
+	deliveryWrites      *store.Outbox[string, func(context.Context) error]
+	deliveryOrder       uint64
 	holdMu              sync.Mutex
 	holds               map[string]*capabilityHold
 	discMenuStills      map[discMenuStillKey]discMenuStill
@@ -431,6 +435,10 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 			b.sessionBarriers = store.NewOutbox(store.OutboxOptions[string, sessionBarrierWrite]{
 				Name: "session admission", Cap: sessionBarrierLimit, MaxBackoff: 4 * time.Second,
 				Apply: b.applySessionBarrier,
+			})
+			b.deliveryWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
+				Name: "playback delivery", Cap: sessionBarrierLimit, MaxBackoff: 4 * time.Second,
+				Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
 			})
 		}
 	}
@@ -2915,6 +2923,11 @@ func (b *Broker) Close(ctx context.Context) {
 	}
 	for _, id := range planIDs {
 		b.dropPlan(cleanupCtx, id, true)
+	}
+	if firstClose && b.deliveryWrites != nil {
+		if err := b.deliveryWrites.Close(cleanupCtx); err != nil && b.deps.OnEventError != nil {
+			b.deps.OnEventError(err)
+		}
 	}
 	if firstClose && b.sessionBarriers != nil {
 		if err := b.sessionBarriers.Close(cleanupCtx); err != nil && b.deps.OnEventError != nil {

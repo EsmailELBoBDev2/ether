@@ -754,6 +754,9 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					continue
 				}
 			}
+			if transientDatabaseOpen(err) {
+				return nil, preparingOpen(err)
+			}
 			if capFallbackAttempted && err != nil {
 				break
 			}
@@ -767,7 +770,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				m.notePreferenceStale(ctx, s, res.Release.ID, "picked version was unavailable; resolver selected Auto")
 			}
 			if err != nil {
-				if errors.Is(err, core.ErrPreparing) || transientDatabaseOpen(err) {
+				if errors.Is(err, core.ErrPreparing) {
 					return nil, preparingOpen(err)
 				}
 				if errors.Is(err, core.ErrMoreCandidates) && ctx.Err() == nil && morePasses < maxMoreCandidatePasses {
@@ -1660,7 +1663,29 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 }
 
 func transientDatabaseOpen(err error) bool {
-	return store.IsDatabaseWriteContention(err) || errors.Is(err, errPayloadFileBusy)
+	if store.IsDatabaseWriteContention(err) || errors.Is(err, errPayloadFileBusy) {
+		return true
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return transientDatabaseOpen(wrapped.Unwrap())
+	case interface{ Unwrap() []error }:
+		// These markers add context to the same failure. A separate cause
+		// (for example an unreadable file) must still be handled normally.
+		found := false
+		for _, cause := range wrapped.Unwrap() {
+			if cause == core.ErrPreparing || cause == errPayloadCommitUnknown {
+				continue
+			}
+			if !transientDatabaseOpen(cause) {
+				return false
+			}
+			found = true
+		}
+		return found
+	default:
+		return false
+	}
 }
 
 func preparingOpen(err error) error {

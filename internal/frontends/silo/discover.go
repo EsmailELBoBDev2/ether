@@ -73,10 +73,13 @@ func readyShelfTitles(rows []frontend.Row) ([]frontend.Title, bool) {
 	depth := 0
 	exact := true
 	for _, row := range rows {
-		row = sectionTitleRow(row)
-		shelves = append(shelves, row.Items)
-		depth = max(depth, len(row.Items))
-		exact = exact && !row.ScanTruncated && (!row.More || row.RankedTop10)
+		titles := rowTitles(row)
+		if row.RankedTop10 {
+			titles = titles[:min(10, len(titles))]
+		}
+		shelves = append(shelves, titles)
+		depth = max(depth, len(titles))
+		exact = exact && catalogRowExact(row, len(titles))
 	}
 	seen := make(map[frontend.RatingKey]bool)
 	var titles []frontend.Title

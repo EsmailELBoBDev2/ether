@@ -14,6 +14,10 @@ func unsupportedRowFilters(q url.Values, query frontend.ItemQuery) bool {
 		q.Has("genre") || q.Has("content_rating") || q.Get("sort") != "" || q.Get("order") != "" || q.Get("group") != ""
 }
 
+func catalogRowExact(row frontend.Row, count int) bool {
+	return !row.ScanTruncated && (!row.More || row.RankedTop10 && count >= 10)
+}
+
 func rowHasTitleFilters(query frontend.ItemQuery) bool {
 	return len(query.Types) != 0 || len(query.UnservedTypes) != 0 || query.Filter.YearFrom != 0 || query.Filter.YearTo != 0
 }

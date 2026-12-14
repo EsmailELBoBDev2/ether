@@ -719,11 +719,14 @@ func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *fron
 		}
 		section = projected[0]
 		row := section.row
-		exact := !partial && !row.ScanTruncated && (!row.More || row.RankedTop10)
 		if section.collection || row.Purpose == frontend.RowLive {
-			return nil, exact, nil
+			return nil, !partial && catalogRowExact(row, section.count), nil
 		}
-		return sectionTitleRow(row).Items, exact, nil
+		titles := rowTitles(row)
+		if row.RankedTop10 {
+			titles = titles[:min(10, len(titles))]
+		}
+		return titles, !partial && catalogRowExact(row, len(titles)), nil
 	}, query)
 	if err != nil {
 		sectionReadError(w, err)

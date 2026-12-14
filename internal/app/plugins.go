@@ -890,14 +890,15 @@ func (a *App) pluginHandlers(m map[string]http.Handler) {
 		}
 		m["plugins"] = h
 		if a.pluginsRT.subtitleProbe != nil {
-			tests := a.pluginsRT.subtitleProbe.Handler()
-			m["plugin-tests"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				access, ok := admin.RequestAccess(r.Context())
-				if !ok || !access.Owner {
-					http.Error(w, "owner authentication required", http.StatusUnauthorized)
-					return
-				}
-				tests.ServeHTTP(w, r)
+			m["plugin-tests"] = route.Wrap(a.pluginsRT.subtitleProbe.Handler(), func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					access, ok := admin.RequestAccess(r.Context())
+					if !ok || !access.Owner {
+						http.Error(w, "owner authentication required", http.StatusUnauthorized)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
 			})
 		}
 	}

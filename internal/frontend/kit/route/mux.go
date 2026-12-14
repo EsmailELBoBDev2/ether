@@ -43,6 +43,9 @@ func OpaqueChi(h http.Handler) http.Handler {
 
 // Registered returns the inventory of a handler that exposes its registrations.
 func Registered(h http.Handler) ([]Route, bool) {
+	if h, ok := h.(wrapped); ok {
+		return Registered(h.inner)
+	}
 	if source, ok := h.(interface{ Routes() []Route }); ok {
 		return source.Routes(), true
 	}

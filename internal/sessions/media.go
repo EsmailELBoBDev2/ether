@@ -1040,10 +1040,12 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 	live := b.sessions[sessionID]
 	grant := ""
 	tuned := false
+	recovery := false
 	replacementRevision := ""
 	if live != nil {
 		grant = live.grant
 		tuned = live.live
+		recovery = live.caps.LiveRecoveryEncode
 		if live.originalReplaced && resource == "file" && a.Viewer != nil && a.Viewer.ID == live.public.ViewerID && a.Protocol == live.public.Protocol && a.Device.ID != "" && a.Device.ID == live.public.Device.ID {
 			replacementRevision = live.sourceETag
 		}
@@ -1065,6 +1067,18 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 	// media grant and every URI satisfies PlaybackMediaAuthorization.Scope.
 	if tuned && a.Protocol == "silo" {
 		liveBase = "/api/v2/playback/transcode/" + sessionID + "/segment/"
+		if recovery {
+			name, ok := strings.CutPrefix(resource, frontend.SiloLiveRecoveryPrefix)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			resource = "segment/" + name
+			liveBase = "/api/v2/playback/transcode/" + sessionID + "/" + frontend.SiloLiveRecoveryPrefix
+		} else if strings.HasPrefix(resource, frontend.SiloLiveRecoveryPrefix) {
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case resource == "master.m3u8":
 			resourcePath = "live/index.m3u8"

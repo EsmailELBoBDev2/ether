@@ -1452,6 +1452,12 @@ const (
 
 // StreamRequest describes output, not an upstream URL or credential. The
 // broker owns the input, decision and stream grant.
+const (
+	// SiloLiveRecoveryPrefix reserves a scoped HLS namespace for the replacement timeline.
+	SiloLiveRecoveryPrefix   = "segment/silo-recovery-"
+	SiloLiveRecoveryPlaylist = SiloLiveRecoveryPrefix + "index.m3u8"
+)
+
 type StreamRequest struct {
 	// StartedDecision receives the actual output on successful conversion.
 	// Playback DTOs use it when the stream differs from the advisory plan.

@@ -772,13 +772,11 @@ type Play struct {
 }
 
 func (s *Service) History(ctx context.Context, since, until time.Time, user int64, limit int) ([]Play, error) {
-	return s.history(ctx, since, until, user, limit, "")
+	where, args := historyPredicate(store.DialectOf(s.db), since, until, user, "")
+	return historyRows(ctx, s.db, where, args, limit)
 }
 
-func (s *Service) history(ctx context.Context, since, until time.Time, user int64, limit int, query string) ([]Play, error) {
-	if limit <= 0 || limit > 500 {
-		limit = 100
-	}
+func historyPredicate(d store.Dialect, since, until time.Time, user int64, query string) (string, []any) {
 	// Keep delivered plays and confirmed failed starts, including attempts
 	// that ended before any media arrived. List refusals as attempts.
 	where := `((attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyFailedStart + ` OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
@@ -789,10 +787,21 @@ func (s *Service) history(ctx context.Context, since, until time.Time, user int6
 	}
 	if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
 		const searchText = `(channel_number || ' ' || channel_name || ' ' || title || ' ' || username || ' ' || live_source_name || ' ' || live_login_label || ' ' || device || ' ' || platform || ' ' || decision)`
-		where += ` AND ` + store.FoldContainsExpr(store.DialectOf(s.db), searchText, needle, "?")
+		where += ` AND ` + store.FoldContainsExpr(d, searchText, needle, "?")
 		args = append(args, needle)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
+	return where, args
+}
+
+type historyReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func historyRows(ctx context.Context, db historyReader, where string, args []any, limit int) ([]Play, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
 		`+historyFailedStart+`,`+measuredStartMS+`,`+deliveryKind+`,
 		release_id,release_name,screen_width,screen_height,quality_fallback,attempt_outcome FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -811,6 +820,40 @@ func (s *Service) history(ctx context.Context, since, until time.Time, user int6
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+type historyTotals struct {
+	Plays         int64 `json:"plays"`
+	UniqueViewers int64 `json:"uniqueViewers"`
+	WatchedMS     int64 `json:"watchedMs"`
+	Completed     int64 `json:"completed"`
+}
+
+type historyPage struct {
+	Rows   []Play        `json:"rows"`
+	Totals historyTotals `json:"totals"`
+}
+
+func (s *Service) historyWithTotals(ctx context.Context, d store.Dialect, where string, args []any, limit int) (historyPage, error) {
+	var page historyPage
+	// Both reads must see the same plays, including writes from live playback.
+	opts := &sql.TxOptions{ReadOnly: true}
+	if d == store.Postgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		return page, err
+	}
+	defer tx.Rollback()
+	page.Rows, err = historyRows(ctx, tx, where, args, limit)
+	if err != nil {
+		return page, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(DISTINCT user_id),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),
+		CAST(COALESCE(SUM(completed),0) AS BIGINT) FROM stats_plays WHERE `+where, args...).Scan(
+		&page.Totals.Plays, &page.Totals.UniqueViewers, &page.Totals.WatchedMS, &page.Totals.Completed)
+	return page, err
 }
 
 type Bucket struct {

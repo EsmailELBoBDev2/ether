@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,8 +17,8 @@ func TestHistorySearchBeforeLimit(t *testing.T) {
 	started := now.AddDate(0, 0, -8).Unix()
 	svc := New(db, Options{Now: func() time.Time { return now }})
 	if _, err := db.Exec(`INSERT INTO stats_plays
-		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,watched_ms)
-		VALUES ('older',7,1,'Sam Rivera','Éclair at 100%','iOS','Kitchen iPad','directplay',?,?,1000)`, started, started); err != nil {
+		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,watched_ms,completed)
+		VALUES ('older',7,1,'Sam Rivera','Éclair at 100%','iOS','Kitchen iPad','directplay',?,?,1000,1)`, started, started); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`WITH RECURSIVE recent(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM recent WHERE n<500)
@@ -54,6 +55,31 @@ func TestHistorySearchBeforeLimit(t *testing.T) {
 			}
 			if tc.rows == 1 && rows[0].ID != "older" {
 				t.Fatalf("play = %q, want older", rows[0].ID)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		query string
+		rows  int
+		want  historyTotals
+	}{
+		{"", 500, historyTotals{Plays: 501, UniqueViewers: 2, WatchedMS: 501000, Completed: 1}},
+		{"&q=rivera&user=7", 1, historyTotals{Plays: 1, UniqueViewers: 1, WatchedMS: 1000, Completed: 1}},
+		{"&q=rivera&user=8", 0, historyTotals{}},
+		{"&q=rivera&days=7", 0, historyTotals{}},
+	} {
+		t.Run("totals/"+strings.TrimPrefix(tc.query, "&"), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/history?include=totals"+tc.query, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", w.Code, w.Body)
+			}
+			var page historyPage
+			if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Rows) != tc.rows || page.Totals != tc.want {
+				t.Fatalf("got %d rows and %+v, want %d rows and %+v", len(page.Rows), page.Totals, tc.rows, tc.want)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/usenet"
 )
 
@@ -83,7 +84,19 @@ func (s *Service) Handler() http.Handler {
 	})
 	m.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
 		since, until, user := s.period(r)
-		p, err := s.history(r.Context(), since, until, user, 500, r.URL.Query().Get("q"))
+		params := r.URL.Query()
+		d := store.DialectOf(s.db)
+		where, args := historyPredicate(d, since, until, user, params.Get("q"))
+		if params.Get("include") == "totals" {
+			page, err := s.historyWithTotals(r.Context(), d, where, args, 500)
+			if err != nil {
+				fail(w, 500, "History unavailable")
+				return
+			}
+			reply(w, 200, page)
+			return
+		}
+		p, err := historyRows(r.Context(), s.db, where, args, 500)
 		if err != nil {
 			fail(w, 500, "History unavailable")
 			return

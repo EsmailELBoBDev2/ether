@@ -1126,6 +1126,7 @@ func (s *Service) buildVirtualSnapshot(ctx context.Context, c Channel, now time.
 	}
 	entry := *shared
 	entry.channel = c
+	entry.channel.stripPlan = shared.channel.stripPlan
 	entry.playbackChannel = refreshSnapshotMetadata(shared.playbackChannel, c)
 	return &entry, nil
 }

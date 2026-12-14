@@ -890,9 +890,9 @@ func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []
 	switch {
 	case dialogue && channels >= 6:
 		f = append(f, "pan=stereo|FL=0.7*FL+0.7*FC|FR=0.7*FR+0.7*FC")
-	case dialogue && channels == 2 && request.Dialogue != nil:
-		// Raise the center mix relative to sounds panned left or right.
-		f = append(f, "pan=stereo|FL=0.85*FL+0.15*FR|FR=0.85*FR+0.15*FL")
+	case dialogue && channels > 0 && request.Dialogue != nil:
+		// A separate center channel is unavailable for the surround mix.
+		f = append(f, "speechnorm=l=1")
 	}
 	if r.NightMode {
 		f = append(f, "acompressor=threshold=0.125:ratio=4:attack=20:release=250:makeup=2")

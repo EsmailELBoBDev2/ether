@@ -60,6 +60,9 @@ func (m *Manager) SourcePlaybackProgress(ctx context.Context, id, revision strin
 		pausedRelease = s.cur.releaseID()
 	}
 	s.mu.Unlock()
+	if prevState == "playing" && state == "playing" && position > prevPos {
+		m.queueVideoLoudness(s, prevPos, position)
+	}
 	m.observeProgressDomainEvents(s, prevState, prevPausedAt, prevPos, prevProgressAt, state, position, now)
 	m.noteTimelineStall(s, now)
 	if firstPos {

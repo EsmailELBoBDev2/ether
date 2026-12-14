@@ -14,8 +14,11 @@ analysis gate. Published PMS stream XML also shows `loudness` in LUFS,
 `peak` in dBTP, `lra`, and `threshold`. PMS includes an analysis version
 and gain offset of its own. A third-party playback trace shows each toggle
 turning audio copy into audio transcode while the video remains a copy.
+A published Plex transcoder report also identifies its speech and loudness
+filters.
 [Audio track enhancements](https://support.plex.tv/articles/audio-track-enhancements-for-video/)
 · [PMS stream XML](https://forums.plex.tv/t/audio-track-loudness-analysis-slow-loudnorm-vs-ebur128/944015)
+· [Plex transcoder report](https://forums.plex.tv/t/plex-transcoder-crashes-when-dialog-boost-is-enabled-for-eac3-audio/944959)
 · [PMS playback traces](https://github.com/current/nuvio-native/blob/main/docs/pms-api.md#6a-plex-pass-audio-dsp--boostdialog--normalizeloudness-issue-266-measured-against-pms-143410903-with-plex-pass)
 
 Ether applies explicit toggles to the same filter chain as the owner audio

@@ -1,5 +1,5 @@
 import { AgentPanel, type AgentMessage } from "@braedonsaunders/appkit-ai/react";
-import { Badge, Button, Dialog, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Dialog, cn, toast } from "@braedonsaunders/appkit-ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, LayoutTemplate, Library, Sparkles } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -21,6 +21,7 @@ import { StudioActions } from "./StudioActions";
 import { CodeStudio, ReferenceButton } from "./CodeStudio";
 import { CodeHome } from "./CodeHome";
 import { DraftsMenu } from "./DraftsMenu";
+import { StudioClose, StudioNotice } from "./StudioDismiss";
 import { Composer } from "./Composer";
 import { LiveStageView, NativePreview, momentsForTool, readAgentStream } from "./LiveStage";
 import type { Moment } from "./Stage";
@@ -50,6 +51,7 @@ export default function Studio() {
   /** Code-first: start a draft straight from a starter template, no agent. */
   const startFromTemplate = async (template: string, name: string) => {
     setCreating(true);
+    setStageErrorHidden(false);
     try {
       const r = await apiFetch<{ project: StudioProject }>("/plugins/studio/projects", {
         method: "POST",
@@ -69,11 +71,13 @@ export default function Studio() {
   const [moments, setMoments] = useState<Moment[]>([]);
   const [narration, setNarration] = useState("");
   const [stageError, setStageError] = useState("");
+  const [stageErrorHidden, setStageErrorHidden] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const queued = useRef<string[]>([]);
   const builtProject = useRef<string | undefined>(undefined);
   const [working, setWorking] = useState(false);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [queueNoticeHidden, setQueueNoticeHidden] = useState(false);
 
   useEffect(() => () => abort.current?.abort(), []);
 
@@ -84,10 +88,12 @@ export default function Studio() {
     if (abort.current) {
       queued.current.push(ask);
       setQueuedCount(queued.current.length);
+      setQueueNoticeHidden(false);
       return;
     }
     setWorking(true);
     setStageError("");
+    setStageErrorHidden(false);
     setNarration("");
     setMoments([{ kind: "intent", text: ask, tool: "studio" }]);
     setPhase("stage");
@@ -173,10 +179,26 @@ export default function Studio() {
     }
   };
 
-  const openDraft = (id: string, nextMode: StudioMode = mode) => {
+  const returnHome = () => {
+    builtProject.current = undefined;
+    sessionStorage.removeItem("ether-studio-thread");
+    setMoments([]);
+    setStageError("");
+    setStageErrorHidden(false);
+    setParams(
+      (previous) => {
+        const q = new URLSearchParams(previous);
+        q.delete("project");
+        return q;
+      },
+      { replace: true },
+    );
+    setPhase("home");
+  };
+  const openDraft = (id: string) => {
     builtProject.current = id;
     sessionStorage.removeItem("ether-studio-thread");
-    setMode(nextMode, id);
+    setMode(mode, id);
     setPhase("editor");
   };
   if (phase === "editor")
@@ -193,15 +215,7 @@ export default function Studio() {
           q.set("project", id);
           setParams(q, { replace: true });
         }}
-        onNew={() => {
-          builtProject.current = undefined;
-          sessionStorage.removeItem("ether-studio-thread");
-          setMoments([]);
-          const q = new URLSearchParams(params);
-          q.delete("project");
-          setParams(q, { replace: true });
-          setPhase("home");
-        }}
+        onNew={returnHome}
       />
     );
   if (mode === "code" && phase === "home")
@@ -213,19 +227,40 @@ export default function Studio() {
       />
     );
   return (
-    <Workspace leading={<BackToPlugins />} title={t("Studio")}>
+    <Workspace
+      leading={<BackToPlugins />}
+      title={t("Studio")}
+      actions={
+        phase === "stage" ? (
+          <>
+            {stageError ? (
+              <Button size="sm" variant="outline" onClick={() => setPhase("editor")}>
+                {t("Open draft")}
+              </Button>
+            ) : null}
+            <StudioClose
+              label={t("Close build")}
+              onClick={() => {
+                abort.current?.abort();
+                returnHome();
+              }}
+            />
+          </>
+        ) : undefined
+      }
+    >
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
           {phase === "stage" ? (
             <>
               <LiveStageView moments={moments} narration={narration} />
-              {stageError ? (
-                <p role="alert" className="mx-auto max-w-4xl px-6 text-sm text-danger">
+              {stageError && !stageErrorHidden ? (
+                <StudioNotice
+                  className="mx-auto max-w-4xl px-6"
+                  onDismiss={() => setStageErrorHidden(true)}
+                >
                   {stageError}
-                  <Button size="sm" variant="outline" onClick={() => setPhase("editor")}>
-                    {t("Open draft")}
-                  </Button>
-                </p>
+                </StudioNotice>
               ) : null}
             </>
           ) : (
@@ -240,16 +275,19 @@ export default function Studio() {
               }
             />
           )}
-          {phase === "home" && stageError ? (
-            <p role="alert" className="mx-auto max-w-3xl px-4 text-sm text-danger">
+          {phase === "home" && stageError && !stageErrorHidden ? (
+            <StudioNotice
+              className="mx-auto max-w-3xl px-4"
+              onDismiss={() => setStageErrorHidden(true)}
+            >
               {stageError}
-            </p>
+            </StudioNotice>
           ) : null}
         </div>
-        {queuedCount > 0 ? (
-          <p role="status" className="px-4 py-2 text-sm text-fg-muted">
+        {queuedCount > 0 && !queueNoticeHidden ? (
+          <StudioNotice status className="px-4 py-1.5" onDismiss={() => setQueueNoticeHidden(true)}>
             {t("Your follow-up will run after this step finishes.")}
-          </p>
+          </StudioNotice>
         ) : null}
         {mode === "code" && phase === "home" ? null : (
           <Composer
@@ -395,7 +433,19 @@ function LiveWorkspace({
   const [project, setProject] = useState<StudioProject | null>(null);
   const [drafts, setDrafts] = useState<StudioProjectSummary[]>([]);
   const [discarding, setDiscarding] = useState(false);
-  const discarded = useRef(new Set<string>());
+  const [actionBusy, setActionBusy] = useState(false);
+  const [hideConversation, setHideConversation] = useState(false);
+  const [hidePreview, setHidePreview] = useState(false);
+  const [dismissedDiagnostics, setDismissedDiagnostics] = useState(-1);
+  const active = useRef(true);
+  const revision = useRef(0);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      revision.current++;
+    };
+  }, []);
   usePageTitle(project?.name ? [t("Plugins"), t("Studio"), project.name] : null);
   const [file, setFile] = useState("src/plugin.ts");
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -413,11 +463,11 @@ function LiveWorkspace({
   dirtyRef.current = dirty;
   const onProjectRef = useRef(onProject);
   onProjectRef.current = onProject;
-  const loadProject = useCallback(async (id: string) => {
+  const loadProject = useCallback(async (id: string, version: number) => {
     const r = await apiFetch<{ project: StudioProject }>(
       `/plugins/studio/projects/${encodeURIComponent(id)}`,
     );
-    if (discarded.current.has(r.project.id)) return;
+    if (version !== revision.current) return;
     setProject(r.project);
     chosen.current = id;
     onProjectRef.current(id);
@@ -429,17 +479,21 @@ function LiveWorkspace({
   }, []);
   const refresh = useCallback(
     async (opts?: { polling?: boolean }) => {
+      if (!active.current) return false;
+      const version = revision.current;
       let stillRunning = false;
       if (thread.current) {
         const r = await fetchAgentMessages(thread.current);
+        if (version !== revision.current) return false;
         setMessages(r.messages);
         stillRunning = Boolean(r.running);
       }
       setRunning(stillRunning);
       const r = await apiFetch<{ projects: StudioProjectSummary[] }>("/plugins/studio/projects");
+      if (version !== revision.current) return stillRunning;
       // Follow the draft the agent just created or changed; otherwise keep the
       // owner's pick. First load opens the most recently edited draft.
-      const listed = r.projects.filter((draft) => !discarded.current.has(draft.id));
+      const listed = r.projects;
       setDrafts(listed);
       const latest = [...listed].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       const prevStamps = stamps.current;
@@ -450,7 +504,7 @@ function LiveWorkspace({
       const id = chosen.current || follow || latest[0]?.id;
       const unchangedWhilePolling =
         opts?.polling && stillRunning && !first && !changed && id === chosen.current;
-      if (id && !unchangedWhilePolling) await loadProject(id);
+      if (id && !unchangedWhilePolling) await loadProject(id, version);
       return stillRunning;
     },
     [loadProject],
@@ -491,6 +545,7 @@ function LiveWorkspace({
         },
       }),
     });
+    if (!active.current) return response;
     const id = response.headers.get("X-Ether-Thread-Id");
     if (id) {
       thread.current = id;
@@ -526,7 +581,8 @@ function LiveWorkspace({
   const [installBusy, setInstallBusy] = useState(false);
   const [installError, setInstallError] = useState("");
   const openInstall = async () => {
-    if (!project || discarding) return;
+    if (!project || discarding || installBusy) return;
+    setInstallBusy(true);
     setInstallError("");
     setGrantViewers([]);
     setGrantFolders([]);
@@ -539,6 +595,8 @@ function LiveWorkspace({
       setInstalling(r.preview);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setInstallBusy(false);
     }
   };
   const install = async (asCopy = false) => {
@@ -572,7 +630,7 @@ function LiveWorkspace({
     }
   };
   const save = async () => {
-    if (!project || saving || discarding) return;
+    if (!project || saving || discarding || actionBusy) return;
     setSaving(true);
     setError("");
     try {
@@ -592,7 +650,7 @@ function LiveWorkspace({
   };
   const saveLiveSearch = async (enabled: boolean) => {
     const manifest = project?.files["manifest.json"];
-    if (!project || !manifest || saving || discarding) return false;
+    if (!project || !manifest || saving || discarding || actionBusy) return false;
     setSaving(true);
     setError("");
     try {
@@ -646,7 +704,7 @@ function LiveWorkspace({
             <DraftsMenu
               drafts={drafts}
               current={project?.id ?? initialProject}
-              disabled={saving || running || !!installing}
+              disabled={saving || running || installBusy || actionBusy || !!installing}
               onOpen={(id) => {
                 if (id === (project?.id ?? initialProject)) return true;
                 if (dirty && !window.confirm(t("Discard unsaved changes?"))) return false;
@@ -654,10 +712,11 @@ function LiveWorkspace({
                 return true;
               }}
               onDiscarded={(ids) => {
-                for (const id of ids) discarded.current.add(id);
-                setDrafts((list) => list.filter((draft) => !discarded.current.has(draft.id)));
+                if (!active.current) return;
+                revision.current++;
+                setDrafts((list) => list.filter((draft) => !ids.includes(draft.id)));
                 const current = project?.id ?? initialProject;
-                if (current && discarded.current.has(current)) onNew();
+                if (current && ids.includes(current)) onNew();
               }}
               onDiscarding={setDiscarding}
             />
@@ -667,19 +726,41 @@ function LiveWorkspace({
             <StudioActions
               project={project}
               dirty={dirty}
+              disabled={saving || discarding || installBusy || actionBusy}
+              onBusyChange={setActionBusy}
               onInstall={() => void openInstall()}
               onGone={onNew}
             />
           ) : null}
+          {mode === "ai" && hideConversation ? (
+            <Button size="sm" variant="outline" onClick={() => setHideConversation(false)}>
+              {t("Studio conversation")}
+            </Button>
+          ) : null}
+          {mode === "ai" && hidePreview ? (
+            <Button size="sm" variant="outline" onClick={() => setHidePreview(false)}>
+              {t("Preview")}
+            </Button>
+          ) : null}
+          <StudioClose
+            label={t("Close draft")}
+            disabled={saving || discarding || installBusy || actionBusy}
+            onClick={() => {
+              if (!dirty || window.confirm(t("Discard unsaved changes?"))) onNew();
+            }}
+          />
         </>
       }
     >
       {mode === "code" ? (
         <>
           {error ? (
-            <p role="alert" className="border-b border-border px-4 py-2 text-sm text-danger">
+            <StudioNotice
+              className="border-b border-border px-4 py-1.5"
+              onDismiss={() => setError("")}
+            >
               {error}
-            </p>
+            </StudioNotice>
           ) : null}
           <CodeStudio
             project={project}
@@ -716,14 +797,27 @@ function LiveWorkspace({
           />
         </>
       ) : (
-        <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(320px,0.85fr)_minmax(0,1.15fr)]">
+        <div
+          className={cn(
+            "grid min-h-0 flex-1 grid-cols-1",
+            !hideConversation &&
+              !hidePreview &&
+              "lg:grid-cols-[minmax(320px,0.85fr)_minmax(0,1.15fr)]",
+          )}
+        >
           <section
-            className="order-2 flex min-h-[500px] flex-col border-t border-border lg:order-1 lg:border-r lg:border-t-0"
+            className={cn(
+              "order-2 flex min-h-[500px] flex-col border-t border-border lg:order-1 lg:border-r lg:border-t-0",
+              hideConversation && "hidden",
+            )}
             aria-label={t("Studio conversation")}
           >
             <div className="flex items-center gap-2 border-b border-border p-3">
               <Badge>{t("Live model")}</Badge>
               <span className="text-xs text-fg-muted">{model || t("Model unavailable")}</span>
+              <div className="ml-auto">
+                <StudioClose onClick={() => setHideConversation(true)} />
+              </div>
             </div>
             <AgentPanel
               enabled={enabled}
@@ -749,13 +843,19 @@ function LiveWorkspace({
             />
           </section>
           <section
-            className="order-1 min-h-[420px] overflow-auto p-5 lg:order-2"
+            className={cn(
+              "order-1 min-h-[420px] overflow-auto p-5 lg:order-2",
+              hidePreview && "hidden",
+            )}
             aria-label={t("Draft workspace")}
           >
+            <div className="float-right ml-2">
+              <StudioClose onClick={() => setHidePreview(true)} />
+            </div>
             {error ? (
-              <p role="alert" className="mb-4 text-danger">
+              <StudioNotice className="mb-4" onDismiss={() => setError("")}>
                 {error}
-              </p>
+              </StudioNotice>
             ) : null}
             {project ? (
               <>
@@ -764,11 +864,15 @@ function LiveWorkspace({
                   {dirty ? t("Unsaved draft") : t("Saved on server")} ·{" "}
                   {formatDateTime(project.updatedAt)}
                 </p>
-                {(project.diagnostics || []).map((d, i) => (
-                  <p key={i} className="mb-2 text-sm text-danger">
-                    {d.file}:{d.line} {d.text}
-                  </p>
-                ))}
+                {project.diagnostics?.length && dismissedDiagnostics !== epoch ? (
+                  <StudioNotice className="mb-2" onDismiss={() => setDismissedDiagnostics(epoch)}>
+                    {project.diagnostics.map((d, i) => (
+                      <p key={i}>
+                        {d.file}:{d.line} {d.text}
+                      </p>
+                    ))}
+                  </StudioNotice>
+                ) : null}
                 <div key={`${project.id}:${epoch}`} className="space-y-4">
                   <NativePreview
                     projectId={project.id}
@@ -863,9 +967,7 @@ function LiveWorkspace({
               ownDraft
             />
             {installError ? (
-              <p role="alert" className="text-sm text-danger">
-                {installError}
-              </p>
+              <StudioNotice onDismiss={() => setInstallError("")}>{installError}</StudioNotice>
             ) : null}
           </div>
         </Dialog>

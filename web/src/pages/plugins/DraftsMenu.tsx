@@ -28,10 +28,10 @@ export function DraftsMenu({
   const menuId = useId();
   const ordered = [...drafts].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 
-  const close = () => {
+  const close = (restoreFocus = true) => {
     setOpen(false);
     setConfirm(null);
-    trigger.current?.focus();
+    if (restoreFocus) trigger.current?.focus();
   };
 
   const discard = async (targets: StudioProjectSummary[]) => {
@@ -68,7 +68,7 @@ export function DraftsMenu({
       open={open}
       onOpenChange={(next) => {
         if (next) setOpen(true);
-        else close();
+        else close(false);
       }}
       align="end"
       className="w-72 p-1 max-sm:left-2! max-sm:right-2! max-sm:w-auto"
@@ -137,7 +137,10 @@ export function DraftsMenu({
                 size="sm"
                 variant="ghost"
                 disabled={busy}
-                onClick={() => setConfirm(null)}
+                onClick={() => {
+                  setConfirm(null);
+                  trigger.current?.focus();
+                }}
               >
                 {t("Cancel")}
               </Button>

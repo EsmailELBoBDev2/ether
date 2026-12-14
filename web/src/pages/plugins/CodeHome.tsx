@@ -18,6 +18,7 @@ import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { Reference } from "./CodeStudio";
 import { DraftsMenu } from "./DraftsMenu";
+import { StudioClose, StudioNotice } from "./StudioDismiss";
 import { PaneResizer, useStudioPanes } from "./code/panes";
 import type { StudioProject, StudioProjectSummary } from "./studio-types";
 
@@ -297,6 +298,11 @@ export function CodeHome({
             <span className="ml-auto text-xs text-fg-muted">
               {t("Starter code. Saving makes it your draft.")}
             </span>
+            {panes.toolsHidden ? (
+              <Button size="sm" variant="outline" onClick={() => panes.setToolsHidden(false)}>
+                {t("Tools")}
+              </Button>
+            ) : null}
             <Button size="sm" disabled={busy || discarding || !tpl} onClick={() => void save()}>
               <Play size={13} /> {busy ? t("Creating…") : t("Save and run")}
             </Button>
@@ -322,15 +328,21 @@ export function CodeHome({
             <span>⌘S {t("saves, compiles and refreshes the preview")}</span>
           </div>
           {error ? (
-            <p role="alert" className="border-t border-border px-3 py-2 text-xs text-danger">
+            <StudioNotice
+              className="border-t border-border px-3 py-1.5"
+              onDismiss={() => setError("")}
+            >
               {error}
-            </p>
+            </StudioNotice>
           ) : null}
         </section>
 
         <section
           aria-label={t("Tools")}
-          className="relative flex min-h-0 flex-col border-t border-border lg:border-l lg:border-t-0"
+          className={cn(
+            "relative flex min-h-0 flex-col border-t border-border lg:border-l lg:border-t-0",
+            panes.toolsHidden && "hidden",
+          )}
         >
           <PaneResizer
             side="left"
@@ -345,10 +357,11 @@ export function CodeHome({
               <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                 <meta.icon size={18} aria-hidden />
               </span>
-              <div>
+              <div className="min-w-0 flex-1">
                 <h2 className="text-sm font-semibold text-fg">{meta.title()}</h2>
                 <p className="text-sm text-fg-muted">{meta.about()}</p>
               </div>
+              <StudioClose onClick={() => panes.setToolsHidden(true)} />
             </div>
             <Reference template={starter} />
           </div>

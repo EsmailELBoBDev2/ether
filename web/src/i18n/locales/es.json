@@ -1816,6 +1816,7 @@
   "m_0481751dccfb83": "Las descargas se cifran con ella y al restaurar una se vuelve a pedir. Al menos {min} caracteres; Ether no la guarda.",
   "m_0481f4d1bb15e8": "Inician sesión como {username}.",
   "m_04825abc94b7d2": "{start}–{end} de {total}",
+  "m_0483e49a2dffde": "No se pudo cargar la documentación de la API.",
   "m_0483f3042f3cf9": {
     "many": "Permite {count} conexiones",
     "one": "Permite {count} conexión",
@@ -5079,6 +5080,7 @@
   "m_0d051488117e57": "Favorito",
   "m_0d06af9d4c7f60": "Grupo",
   "m_0d0731b2d552df": "Trazado de pluma",
+  "m_0d07f80fc9ae63": "Documentación de la API del propietario",
   "m_0d08c9ea5f4337": "Aún no hay nada en el calendario",
   "m_0d09090ac23615": "Máximo en un día",
   "m_0d090a1681c08c": "Ether compara este texto con el nombre.",
@@ -7949,6 +7951,7 @@
   "m_141a29a7187586": "Usar el inicio de sesión de esta fuente",
   "m_141c2f7f41bb91": "Se alcanzó el límite de conexiones de la cuenta.",
   "m_141c93412ec4e1": "Comedias",
+  "m_141d7606aabe3f": "Descargar archivo OpenAPI",
   "m_141e0cb0231135": "Ningún Flow coincide",
   "m_14230455b91d66": "p. ej., Infantil ·",
   "m_14235bc084cc2d": "Token de unión",

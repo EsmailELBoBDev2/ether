@@ -1772,6 +1772,7 @@
   "m_0481751dccfb83": "Downloads are encrypted with it and restoring one asks for it again. At least {min} characters; Ether does not keep it.",
   "m_0481f4d1bb15e8": "They sign in as {username}.",
   "m_04825abc94b7d2": "{start}–{end} of {total}",
+  "m_0483e49a2dffde": "Could not load the API docs.",
   "m_0483f3042f3cf9": {
     "one": "Allows {count} connection",
     "other": "Allows {count} connections"
@@ -4968,6 +4969,7 @@
   "m_0d051488117e57": "Favourite",
   "m_0d06af9d4c7f60": "Group",
   "m_0d0731b2d552df": "Pen path",
+  "m_0d07f80fc9ae63": "Owner API docs",
   "m_0d08c9ea5f4337": "Nothing on the calendar yet",
   "m_0d09090ac23615": "Peak in one day",
   "m_0d090a1681c08c": "Ether matches this text against the name.",
@@ -7764,6 +7766,7 @@
   "m_141a29a7187586": "Use this source's login",
   "m_141c2f7f41bb91": "Account connection limit reached.",
   "m_141c93412ec4e1": "Comedy Movies",
+  "m_141d7606aabe3f": "Download OpenAPI file",
   "m_141e0cb0231135": "No flows match",
   "m_14230455b91d66": "e.g. Kids ·",
   "m_14235bc084cc2d": "Join token",

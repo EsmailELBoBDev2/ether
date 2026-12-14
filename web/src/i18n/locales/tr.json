@@ -1772,6 +1772,7 @@
   "m_0481751dccfb83": "İndirmeler bununla şifrelenir ve geri yükleme sırasında yeniden istenir. En az {min} karakter; Ether bunu saklamaz.",
   "m_0481f4d1bb15e8": "{username} olarak giriş yaparlar.",
   "m_04825abc94b7d2": "{total} içinden {start}–{end}",
+  "m_0483e49a2dffde": "API belgeleri yüklenemedi.",
   "m_0483f3042f3cf9": {
     "one": "{count} bağlantıya izin verir",
     "other": "{count} bağlantıya izin verir"
@@ -4955,6 +4956,7 @@
   "m_0d051488117e57": "Favori",
   "m_0d06af9d4c7f60": "Grup",
   "m_0d0731b2d552df": "Kalem yolu",
+  "m_0d07f80fc9ae63": "Sahip için API belgeleri",
   "m_0d08c9ea5f4337": "Takvimde henüz bir şey yok",
   "m_0d09090ac23615": "Bir gündeki zirve",
   "m_0d090a1681c08c": "Ether bu metni adla karşılaştırır.",
@@ -7748,6 +7750,7 @@
   "m_141a29a7187586": "Bu kaynağın girişini kullan",
   "m_141c2f7f41bb91": "Hesap bağlantı sınırına ulaşıldı.",
   "m_141c93412ec4e1": "Komedi filmleri",
+  "m_141d7606aabe3f": "OpenAPI dosyasını indir",
   "m_141e0cb0231135": "Eşleşen Flow yok",
   "m_14230455b91d66": "örn. Çocuklar ·",
   "m_14235bc084cc2d": "Katılım belirteci",

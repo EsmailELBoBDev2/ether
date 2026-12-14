@@ -1816,6 +1816,7 @@
   "m_0481751dccfb83": "I download sono cifrati con questa password e il ripristino la richiede di nuovo. Almeno {min} caratteri; Ether non la conserva.",
   "m_0481f4d1bb15e8": "Accedono come {username}.",
   "m_04825abc94b7d2": "{start}–{end} di {total}",
+  "m_0483e49a2dffde": "Impossibile caricare la documentazione dell’API.",
   "m_0483f3042f3cf9": {
     "many": "Consente {count} connessioni",
     "one": "Consente {count} connessione",
@@ -5079,6 +5080,7 @@
   "m_0d051488117e57": "Preferito",
   "m_0d06af9d4c7f60": "Gruppo",
   "m_0d0731b2d552df": "Tracciato a penna",
+  "m_0d07f80fc9ae63": "Documentazione API per il proprietario",
   "m_0d08c9ea5f4337": "Ancora niente in calendario",
   "m_0d09090ac23615": "Picco in un giorno",
   "m_0d090a1681c08c": "Ether confronta questo testo con il nome.",
@@ -7949,6 +7951,7 @@
   "m_141a29a7187586": "Usa l'accesso di questa fonte",
   "m_141c2f7f41bb91": "Limite di connessioni dell'account raggiunto.",
   "m_141c93412ec4e1": "Commedie",
+  "m_141d7606aabe3f": "Scarica il file OpenAPI",
   "m_141e0cb0231135": "Nessun flow corrisponde",
   "m_14230455b91d66": "es. Bambini ·",
   "m_14235bc084cc2d": "Token di adesione",

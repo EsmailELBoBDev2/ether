@@ -1772,6 +1772,7 @@
   "m_0481751dccfb83": "Downloads worden ermee versleuteld en bij het herstellen wordt er opnieuw om gevraagd. Minstens {min} tekens; Ether bewaart het niet.",
   "m_0481f4d1bb15e8": "Ze melden zich aan als {username}.",
   "m_04825abc94b7d2": "{start}–{end} van {total}",
+  "m_0483e49a2dffde": "De API-documentatie kon niet worden geladen.",
   "m_0483f3042f3cf9": {
     "one": "Staat {count} verbinding toe",
     "other": "Staat {count} verbindingen toe"
@@ -4961,6 +4962,7 @@
   "m_0d051488117e57": "Favoriet",
   "m_0d06af9d4c7f60": "Groep",
   "m_0d0731b2d552df": "Penpad",
+  "m_0d07f80fc9ae63": "API-documentatie voor de eigenaar",
   "m_0d08c9ea5f4337": "Nog niets op de kalender",
   "m_0d09090ac23615": "Piek op één dag",
   "m_0d090a1681c08c": "Ether vergelijkt deze tekst met de naam.",
@@ -7757,6 +7759,7 @@
   "m_141a29a7187586": "De login van deze bron gebruiken",
   "m_141c2f7f41bb91": "Verbindingslimiet van account bereikt.",
   "m_141c93412ec4e1": "Komedies",
+  "m_141d7606aabe3f": "OpenAPI-bestand downloaden",
   "m_141e0cb0231135": "Geen passende Flows",
   "m_14230455b91d66": "bijv. Kinderen ·",
   "m_14235bc084cc2d": "Join-token",

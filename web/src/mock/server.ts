@@ -4518,6 +4518,34 @@ export function createFakeServer(opts: FakeOptions = {}) {
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+
+    if (method === "GET" && p === "/openapi.json") {
+      const paths = {
+        config: ["get", "put"],
+        "config/{section}": ["get", "patch", "put"],
+        dashboard: ["get"],
+        frontends: ["get"],
+        "openapi.json": ["get"],
+        "plugins/": ["get"],
+        "plugins/studio/projects": ["get", "post"],
+        "setup/status": ["get"],
+      };
+      return json({
+        openapi: "3.1.0",
+        info: { title: "Ether Owner API", version: "mock" },
+        paths: Object.fromEntries(
+          Object.entries(paths).map(([path, methods]) => [
+            `/ether/api/${path}`,
+            Object.fromEntries(
+              methods.map((method) => [
+                method,
+                { responses: { "2XX": { description: "Success" } } },
+              ]),
+            ),
+          ]),
+        ),
+      });
+    }
     if (method === "POST" && p === "/image/remote") {
       return new Response(
         '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="96"><rect width="64" height="96" fill="#52525b"/></svg>',

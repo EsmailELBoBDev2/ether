@@ -1772,6 +1772,7 @@
   "m_0481751dccfb83": "Nedladdningar krypteras med det, och vid återställning efterfrågas det igen. Minst {min} tecken; Ether sparar det inte.",
   "m_0481f4d1bb15e8": "De loggar in som {username}.",
   "m_04825abc94b7d2": "{start}–{end} av {total}",
+  "m_0483e49a2dffde": "Det gick inte att läsa in API-dokumentationen.",
   "m_0483f3042f3cf9": {
     "one": "Tillåter {count} anslutning",
     "other": "Tillåter {count} anslutningar"
@@ -4961,6 +4962,7 @@
   "m_0d051488117e57": "Favorit",
   "m_0d06af9d4c7f60": "Grupp",
   "m_0d0731b2d552df": "Pennbana",
+  "m_0d07f80fc9ae63": "API-dokumentation för ägaren",
   "m_0d08c9ea5f4337": "Inget i kalendern än",
   "m_0d09090ac23615": "Toppen under en dag",
   "m_0d090a1681c08c": "Ether jämför den här texten med namnet.",
@@ -7757,6 +7759,7 @@
   "m_141a29a7187586": "Använd den här källans inloggning",
   "m_141c2f7f41bb91": "Kontots anslutningsgräns har nåtts.",
   "m_141c93412ec4e1": "Komedier",
+  "m_141d7606aabe3f": "Ladda ner OpenAPI-filen",
   "m_141e0cb0231135": "Inga Flows matchar",
   "m_14230455b91d66": "t.ex. Barn ·",
   "m_14235bc084cc2d": "Anslutningstoken",

@@ -1772,6 +1772,7 @@
   "m_0481751dccfb83": "Nedlastinger krypteres med det, og gjenoppretting ber om det på nytt. Minst {min} tegn; Ether lagrer det ikke.",
   "m_0481f4d1bb15e8": "De logger inn som {username}.",
   "m_04825abc94b7d2": "{start}–{end} av {total}",
+  "m_0483e49a2dffde": "Kunne ikke laste inn API-dokumentasjonen.",
   "m_0483f3042f3cf9": {
     "one": "Tillater {count} tilkobling",
     "other": "Tillater {count} tilkoblinger"
@@ -4961,6 +4962,7 @@
   "m_0d051488117e57": "Favoritt",
   "m_0d06af9d4c7f60": "Gruppe",
   "m_0d0731b2d552df": "Pennebane",
+  "m_0d07f80fc9ae63": "API-dokumentasjon for eieren",
   "m_0d08c9ea5f4337": "Ingenting i kalenderen ennå",
   "m_0d09090ac23615": "Topp på én dag",
   "m_0d090a1681c08c": "Ether sammenligner denne teksten med navnet.",
@@ -7757,6 +7759,7 @@
   "m_141a29a7187586": "Bruk påloggingen til denne kilden",
   "m_141c2f7f41bb91": "Kontoens tilkoblingsgrense er nådd.",
   "m_141c93412ec4e1": "Komedier",
+  "m_141d7606aabe3f": "Last ned OpenAPI-filen",
   "m_141e0cb0231135": "Ingen flows samsvarer",
   "m_14230455b91d66": "f.eks. Barn ·",
   "m_14235bc084cc2d": "Bli-med-token",

@@ -16,6 +16,7 @@ import { Button, buttonVariants } from "@braedonsaunders/appkit-ui";
 import { DomainPage } from "../../components/layout";
 import { t } from "../../i18n";
 import { usePageTitle } from "../../lib/document-title";
+import OwnerApiReference from "./OwnerApiReference";
 import reference from "./developer-reference.json";
 import guides from "./reference-guides.json";
 import "./reference.css";
@@ -194,6 +195,7 @@ function Markdown({ text, anchorPrefix }: { text: string; anchorPrefix: string }
 export default function DeveloperReference() {
   const location = useLocation();
   const { topic = "getting-started" } = useParams();
+  const ownerAPI = topic === "owner-api";
   const [params, setParams] = useSearchParams();
   const [query, setQuery] = useState(() => params.get("q") ?? "");
   useEffect(() => {
@@ -210,7 +212,11 @@ export default function DeveloperReference() {
   const input = useRef<HTMLInputElement>(null);
   const article = useRef<HTMLElement>(null);
   const guide = guides.find((g) => g.id === topic);
-  usePageTitle([t("Plugins"), t("Developer reference"), guide?.title]);
+  usePageTitle([
+    t("Plugins"),
+    t("Developer reference"),
+    ownerAPI ? t("Owner API docs") : guide?.title,
+  ]);
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const results = useMemo(
     () =>
@@ -338,11 +344,26 @@ export default function DeveloperReference() {
                     {g.title}
                   </Link>
                 ))}
+              {group === "SDKs & examples" ? (
+                <Link
+                  to="/plugins/reference/owner-api"
+                  aria-current={ownerAPI ? "page" : undefined}
+                  className={`block rounded-lg px-3 py-2 text-sm hover:bg-surface ${ownerAPI ? "bg-surface font-semibold text-accent" : "text-fg-muted"}`}
+                >
+                  {t("Owner API docs")}
+                </Link>
+              ) : null}
             </div>
           ))}
         </nav>
-        <article ref={article} className="dev-reference min-w-0 space-y-6" lang="en">
-          {terms.length ? (
+        <article
+          ref={article}
+          className="dev-reference min-w-0 space-y-6"
+          lang={ownerAPI ? undefined : "en"}
+        >
+          {ownerAPI ? (
+            <OwnerApiReference query={query} />
+          ) : terms.length ? (
             <>
               <h2 className="text-xl font-semibold">
                 {t("Search results")} <span className="text-fg-muted">({results.length})</span>

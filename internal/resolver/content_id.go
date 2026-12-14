@@ -258,11 +258,11 @@ func (s *Service) learnReleaseContent(ctx context.Context, key core.RatingKey, r
 
 		if s.db != nil && ctx.Value(speculativeHealthKey{}) == nil {
 			relID, cVal, pVal := rel.ID, scopedCID, bestPre
-			s.persistBookkeeping(ctx, func(ctx context.Context) {
+			s.persistWrite(ctx, func(ctx context.Context) error {
 				if s.db == nil {
-					return
+					return nil
 				}
-				_, _ = s.db.ExecContext(ctx,
+				_, err := s.db.ExecContext(ctx,
 					`INSERT INTO resolver_content_links(release_id, content_id, prefetch_id, updated_at)
 					 VALUES (?, ?, ?, ?)
 					 ON CONFLICT(release_id) DO UPDATE SET
@@ -270,6 +270,7 @@ func (s *Service) learnReleaseContent(ctx context.Context, key core.RatingKey, r
 					   prefetch_id=CASE WHEN excluded.prefetch_id<>'' THEN excluded.prefetch_id ELSE resolver_content_links.prefetch_id END,
 					   updated_at=excluded.updated_at`,
 					relID, cVal, pVal, now.Unix())
+				return err
 			})
 		}
 	}
@@ -502,18 +503,20 @@ func (s *Service) noteFailedGrab(ctx context.Context, keys []string, reason stri
 	if len(saved) == 0 || s.db == nil || ctx.Value(speculativeHealthKey{}) != nil {
 		return
 	}
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
 		if s.db == nil {
-			return
+			return nil
 		}
 		for _, k := range saved {
 			if _, err := s.db.ExecContext(ctx,
 				`INSERT INTO resolver_failed_grabs(content_id, reason, updated_at) VALUES (?, ?, ?)
 				 ON CONFLICT(content_id) DO UPDATE SET reason=excluded.reason, updated_at=excluded.updated_at`,
-				k, reason, now.Unix()); err == nil {
-				s.notify("grabfail:" + k)
+				k, reason, now.Unix()); err != nil {
+				return err
 			}
+			s.notify("grabfail:" + k)
 		}
+		return nil
 	})
 }
 

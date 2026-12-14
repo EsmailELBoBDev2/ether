@@ -593,16 +593,21 @@ func (s *Server) writeBody(w http.ResponseWriter, r *http.Request, status int, b
 			h.Set("X-Plex-Container-Total-Size", strconv.Itoa(*total))
 		}
 	}
-	if r.Method == http.MethodHead {
-		h.Set("Content-Length", strconv.Itoa(len(body)))
-		w.WriteHeader(status)
-		return
+	if len(body) > 1024 {
+		h.Add("Vary", "Accept-Encoding")
 	}
 	if len(body) > 1024 && acceptsGzip(r) {
 		h.Set("Content-Encoding", "gzip")
-		h.Add("Vary", "Accept-Encoding")
 		h.Set("X-Plex-Content-Original-Length", strconv.Itoa(len(body)))
+		if gz != nil {
+			h.Set("Content-Length", strconv.Itoa(len(gz)))
+		} else {
+			h.Del("Content-Length")
+		}
 		w.WriteHeader(status)
+		if r.Method == http.MethodHead {
+			return
+		}
 		if gz != nil {
 			_, _ = w.Write(gz)
 			return
@@ -612,7 +617,9 @@ func (s *Server) writeBody(w http.ResponseWriter, r *http.Request, status int, b
 	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
 }
 
 func acceptsGzip(r *http.Request) bool {

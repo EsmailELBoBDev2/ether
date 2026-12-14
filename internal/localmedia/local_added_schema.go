@@ -31,18 +31,38 @@ const localAddedBackfill = `
 	FROM dates d WHERE m.source_id=d.source_id AND m.key=d.key;`
 
 func init() {
-	store.Register("localmedia", localAddedSchemaVersion, localAddedColumn+localAddedBackfill+localAddedIndexes+sqliteLocalAddedTriggers())
-	store.RegisterDialect("localmedia", localAddedSchemaVersion, store.Postgres,
-		localAddedColumn+localAddedBackfill+localAddedIndexes+postgresLocalAddedTriggers())
+	store.Register("localmedia", localAddedSchemaVersion, "SELECT 1;")
+	store.RegisterSQLiteApply("localmedia", localAddedSchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
+		return execWithCatalogueMembers(ctx, tx, store.SQLite,
+			localAddedColumn+localAddedBackfill+localAddedIndexes+sqliteLocalAddedTriggers())
+	})
+	store.RegisterPostgresApply("localmedia", localAddedSchemaVersion, func(ctx context.Context, tx *sql.Tx) error {
+		return execWithCatalogueMembers(ctx, tx, store.Postgres,
+			localAddedColumn+localAddedBackfill+localAddedIndexes+postgresLocalAddedTriggers())
+	})
 	store.RegisterRestore("localmedia_added_times", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if store.RestoreSourceVersion(ctx, "localmedia") >= localAddedSchemaVersion {
 				return nil
 			}
-			_, err := tx.ExecContext(ctx, localAddedBackfill)
-			return err
+			return execWithCatalogueMembers(ctx, tx, store.RestoreDialect(ctx), localAddedBackfill)
 		}, nil
 	})
+}
+
+// The migration order puts libraries first when it is registered. Binaries
+// that register localmedia without libraries have no membership table.
+func execWithCatalogueMembers(ctx context.Context, tx *sql.Tx, dialect store.Dialect, statement string) error {
+	query := `SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='libraries_catalogue_members')`
+	if dialect == store.Postgres {
+		query = `SELECT to_regclass('libraries_catalogue_members') IS NOT NULL`
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, query).Scan(&exists); err != nil || !exists {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, statement)
+	return err
 }
 
 func sqliteLocalAddedTriggers() string {

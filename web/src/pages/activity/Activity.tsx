@@ -122,7 +122,7 @@ export default function Activity() {
                 </p>
               )
             ) : null}
-            {sessions.error && sessions.data && (
+            {Boolean(sessions.error) && sessions.data && (
               <p role="alert" className="text-sm text-danger">
                 {t("Activity could not be refreshed. Showing the previous sessions.")}
               </p>

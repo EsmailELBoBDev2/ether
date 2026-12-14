@@ -557,7 +557,7 @@ func (p QualityImportPlan) Apply(c *config.Config, name string) error {
 	for _, f := range c.Resolver.CustomFormats {
 		have[formatID(f)] = true
 	}
-	prof := p.Profile
+	prof := cloneImportedProfile(p.Profile)
 	prof.Name = name
 	if p.Source != "" {
 		prof.Import = &core.ProfileImport{
@@ -573,16 +573,6 @@ func (p QualityImportPlan) Apply(c *config.Config, name string) error {
 	} else {
 		prof.Import = nil
 	}
-	prof.AllowedQualities = slices.Clone(prof.AllowedQualities)
-	prof.QualityOrder = config.CloneQualityOrder(prof.QualityOrder)
-	prof.PreferredLanguages = slices.Clone(prof.PreferredLanguages)
-	if prof.MinCustomFormatScore != nil {
-		v := *prof.MinCustomFormatScore
-		prof.MinCustomFormatScore = &v
-	}
-	// A format a profile does not list scores 0 for it, as in Radarr and
-	// Sonarr, so adding the pack's formats changes no other profile.
-	scores := maps.Clone(prof.CustomFormatScores)
 	for _, f := range p.Definitions {
 		id := formatID(f)
 		if id == "" || have[id] {
@@ -594,9 +584,7 @@ func (p QualityImportPlan) Apply(c *config.Config, name string) error {
 		}
 		c.Resolver.CustomFormats = append(c.Resolver.CustomFormats, f)
 	}
-	if len(scores) > 0 {
-		prof.CustomFormatScores = scores
-	} else {
+	if len(prof.CustomFormatScores) == 0 {
 		prof.CustomFormatScores = nil
 	}
 	c.Quality.Profiles = append(c.Quality.Profiles, prof)

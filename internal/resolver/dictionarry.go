@@ -141,7 +141,7 @@ func (d *Dictionarry) Profiles(ctx context.Context, app string) ([]TrashProfile,
 		return nil, fmt.Errorf("app must be radarr or sonarr")
 	}
 	cat, err := d.catalog(ctx)
-	if err != nil {
+	if cat == nil {
 		return nil, err
 	}
 	return slices.Clone(cat.profiles[app]), nil
@@ -150,11 +150,15 @@ func (d *Dictionarry) Profiles(ctx context.Context, app string) ([]TrashProfile,
 // Import resolves a Dictionarry profile (by ID slug or exact profile name) and
 // the custom formats it references for app.
 func (d *Dictionarry) Import(ctx context.Context, app, id string) (QualityImport, map[string]core.CustomFormat, error) {
+	return d.importProfile(ctx, app, id, false)
+}
+
+func (d *Dictionarry) importProfile(ctx context.Context, app, id string, requireFresh bool) (QualityImport, map[string]core.CustomFormat, error) {
 	if !validApp(app) {
 		return QualityImport{}, nil, fmt.Errorf("app must be radarr or sonarr")
 	}
 	cat, err := d.catalog(ctx)
-	if err != nil {
+	if cat == nil || (requireFresh && err != nil) {
 		return QualityImport{}, nil, err
 	}
 	key := strings.TrimSpace(id)
@@ -186,6 +190,7 @@ func (d *Dictionarry) Import(ctx context.Context, app, id string) (QualityImport
 	return outImp, found, nil
 }
 
+// catalog returns the last good catalogue alongside the error if a refresh fails.
 func (d *Dictionarry) catalog(ctx context.Context) (*dictionarryCatalog, error) {
 	d.mu.Lock()
 	have := d.cached != nil
@@ -214,10 +219,7 @@ func (d *Dictionarry) catalog(ctx context.Context) (*dictionarryCatalog, error) 
 		d.mu.Lock()
 		stale := d.cached
 		d.mu.Unlock()
-		if stale != nil {
-			return stale, nil
-		}
-		return nil, err
+		return stale, err
 	}
 	return cat, nil
 }

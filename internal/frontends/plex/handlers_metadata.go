@@ -349,7 +349,8 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				// built-in catalogue search cache or detail prewarmer.
 				variants := s.svc().variants
 				policy, _ := variants.(frontend.VersionDiscoveryPolicy)
-				if !playProbed && !s.isExpKindKey(t.Key) && (policy == nil || !policy.VersionDiscoveryOnPlay(ctx, pr.User, t)) {
+				pr.versionDiscoveryOnPlay = policy != nil && policy.VersionDiscoveryOnPlay(ctx, pr.User, t)
+				if !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
 					if pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key) && variants != nil {
 						// Repeated metadata fetches while the same page is being
 						// watched must not retry a failed search on every fetch.

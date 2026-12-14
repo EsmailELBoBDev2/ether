@@ -1555,7 +1555,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			req.Prefer = ""
 		}
 	}
-	if (mode == searchStallRecovery || mode == searchSlowStartup) && offer.Release.ID == "" {
+	if (mode == searchStallRecovery || mode == searchSlowStartup) && offer.Release.ID == "" && prefer != core.MoreVersionsSelector {
 		req.Prefer, req.PreferredOnly = "", false
 	}
 	if mode == searchStallRecovery && offer.Release.ID == "" {

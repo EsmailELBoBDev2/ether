@@ -160,6 +160,11 @@ func (v *versionHandles) versionOffers(ctx context.Context, scope frontend.Versi
 	}
 	for _, candidate := range offered {
 		allowed[candidate.ID] = true
+		if candidate.Auto && candidate.Release.GrantedLocalFile() {
+			// A previously opened menu may still hold More versions after a
+			// search snapshot replaces the placeholder with concrete offers.
+			allowed[core.MoreVersionsSelector] = true
+		}
 		if id := candidate.Release.ID; id != "" && !core.IsAutoVersionSelector(id) && !core.IsExplicitVersionSlotSelector(id) {
 			allowed[id] = true
 		}
@@ -484,10 +489,11 @@ func (v *versionHandles) resolveRecord(ctx context.Context, scope frontend.Versi
 	// device after its session stops. Source admission still checks policy.
 	shown := v.broker.shownVersionOffer(v.protocol, scope.Viewer.ID, scope.Device.ID, normalizeVersionHandle(handle))
 	knownExact := v.protocol == "vela" && shown.Release.ID == release
-	// A language slot issued before discovery can disappear from the new
-	// menu while the client still holds it.
-	knownLanguageSlot := shown.ID == release && shown.Release.ID == "" && core.VersionSlotLanguage(release) != ""
-	if release == "" || len(release) > 512 || (!offered[release] && !knownExact && !knownLanguageSlot) {
+	// A discovery slot can disappear from a new menu while the issuing
+	// device still holds its handle.
+	knownDiscoverySlot := shown.ID == release && shown.Release.ID == "" &&
+		(core.VersionSlotLanguage(release) != "" || release == core.MoreVersionsSelector)
+	if release == "" || len(release) > 512 || (!offered[release] && !knownExact && !knownDiscoverySlot) {
 		return 0, "", core.ErrNotFound
 	}
 

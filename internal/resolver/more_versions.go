@@ -17,17 +17,7 @@ func localVersionRelease(rel core.Release) bool {
 // Drop local copies before ranking, including copies nested under a different
 // release as fallbacks. Leave the shared search snapshot intact.
 func streamingVersionReleases(results []core.Release) []core.Release {
-	out := make([]core.Release, 0, len(results))
-	for _, rel := range results {
-		if localVersionRelease(rel) {
-			continue
-		}
-		if len(rel.Fallbacks) > 0 {
-			rel.Fallbacks = streamingVersionReleases(rel.Fallbacks)
-		}
-		out = append(out, rel)
-	}
-	return out
+	return slices.DeleteFunc(slices.Clone(expandReleaseFallbacks(results)), localVersionRelease)
 }
 
 // withMoreVersions augments both the list and detail projections. Local
@@ -73,6 +63,7 @@ func (s *Service) withMoreVersions(ctx context.Context, req core.ResolveRequest,
 		versions[0] = local
 		if concreteStreamingVariant(auto) {
 			auto.ID, auto.Auto = auto.Release.ID, false
+			auto.Label = releaseparse.VersionLabelFromMedia(auto.Release, auto.Info)
 			if !slices.ContainsFunc(versions[1:], func(v core.ReleaseVariant) bool { return v.Release.ID == auto.Release.ID }) {
 				versions = append(versions, auto)
 			}

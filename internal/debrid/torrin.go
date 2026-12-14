@@ -93,6 +93,8 @@ func torrinStatusError(status int, message string) error {
 		return core.ErrReleaseRejected
 	case status == http.StatusBadRequest && message == "private torrents aren't supported yet":
 		return core.ErrPrivateUncached
+	case status == http.StatusForbidden && message == "seeding private trackers requires a paid plan":
+		return core.ErrPrivateUncached
 	case status == http.StatusConflict && (message == "job not complete" || message == "not cached"):
 		return core.ErrNotCached
 	}
@@ -260,9 +262,9 @@ func (p *torrin) submit(ctx context.Context, req AcquireRequest) (torrinJob, boo
 	if err == nil && torrinJobPath(job.ID) == "" {
 		return job, false, ErrTransient
 	}
-	// A 200 may reuse another app's job. Only 202 proves this submission
-	// created a new one, even if a 200 already contains signed streams.
-	return job, status == http.StatusAccepted, err
+	// Magnet submission uses 202 only for a new job. A 200 can reuse an
+	// existing job, as can a 202 from the separate private-seed upload path.
+	return job, r.path == torrinJobsPath && status == http.StatusAccepted, err
 }
 
 func (p *torrin) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {

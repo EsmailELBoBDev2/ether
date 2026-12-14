@@ -68,6 +68,9 @@ type BrokerDeps struct {
 	// it replaces SelectTracks and must preserve the unscoped behavior.
 	SelectScopedTracks func(context.Context, *core.Viewer, core.Device, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
 	Lookup             func(context.Context, *core.Viewer, core.Device, core.RatingKey) (*core.Title, error)
+	// ContentGuideDecision checks only locally cached guide facts and is used
+	// only for actual playback plans and opens, never for browse visibility.
+	ContentGuideDecision func(context.Context, *core.Viewer, *core.Title) error
 	// KindSource, when set, supplies non-catalogue plugin kind items: the
 	// projected title and an opener for its bytes. A plugin key in Plan is
 	// prepared through KindPlayback so it shares the decision, HLS and
@@ -639,7 +642,7 @@ func (b *Broker) titleUnreleased(ctx context.Context, title *core.Title) bool {
 // explicit Play only when the frontend set PlayIntent.ViewerPlay and the
 // plan is not a queued next item.
 func (b *Broker) Plan(ctx context.Context, req frontend.PlanRequest) (frontend.PlayPlan, error) {
-	return b.plan(ctx, req, !core.PrerollPreparation(ctx))
+	return b.plan(core.WithAdmissionItem(ctx, req.Item), req, !core.PrerollPreparation(ctx))
 }
 
 // plan serves Plan and DetailPlan; play is false for a detail plan.
@@ -801,6 +804,11 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	if title == nil || title.Key != req.Item {
 		return frontend.PlayPlan{}, core.ErrNotFound
+	}
+	if play && b.deps.ContentGuideDecision != nil {
+		if err := b.deps.ContentGuideDecision(ctx, v, title); err != nil {
+			return frontend.PlayPlan{}, err
+		}
 	}
 	if b.titleUnreleased(ctx, title) {
 		err := &core.UnreleasedError{Title: title.Title, Date: title.Released}
@@ -1538,6 +1546,11 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	}
 	if title == nil || title.Key != p.request.Item {
 		return frontend.Session{}, core.ErrNotFound
+	}
+	if b.deps.ContentGuideDecision != nil {
+		if err := b.deps.ContentGuideDecision(ctx, v, title); err != nil {
+			return frontend.Session{}, err
+		}
 	}
 	if b.titleUnreleased(ctx, title) {
 		failureReason = &core.UnreleasedError{Title: title.Title, Date: title.Released}

@@ -1,5 +1,5 @@
 import { configuredUploadBudgetLabel } from "./UploadBudget";
-import { Badge, Switch } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Switch } from "@braedonsaunders/appkit-ui";
 import {
   AlertCircle,
   AlertTriangle,
@@ -52,6 +52,7 @@ import {
 } from "./experience-format";
 import { LiveProvider } from "./LiveProvider";
 import { BadRelease, useCanBlockRelease } from "./BadRelease";
+import { PlayerMessageDrawer, sendPlayerMessage } from "./PlayerMessage";
 import type { PlayDetail, PlayTimeline, TimelineEntry, TimelineLevel } from "./types";
 
 type PlayDrawerTab = "overview" | "timeline";
@@ -363,11 +364,13 @@ export function PlayDrawer({
   session?: Stream | null;
   onClose: () => void;
 }) {
+  const [messageOpen, setMessageOpen] = useState(false);
   const [tab, setTab] = useState<PlayDrawerTab>("overview");
   const [showAll, setShowAll] = useState(false);
   useEffect(() => {
     setTab("overview");
     setShowAll(false);
+    setMessageOpen(false);
   }, [id]);
 
   const timelineId = tab === "timeline" ? id : null;
@@ -491,6 +494,20 @@ export function PlayDrawer({
 
   const hasTimelineActions = tab === "timeline" && tl && Boolean(tl.entries?.length);
   const canReportRelease = canBlockRelease && titleKey && releaseId;
+  const canMessagePlayer =
+    live && ["plex", "jellyfin", "emby", "vela", "silo"].includes(live.protocol);
+  if (live && messageOpen) {
+    return (
+      <PlayerMessageDrawer
+        open
+        viewer={viewer}
+        stopOnly={live.protocol === "plex"}
+        onClose={() => setMessageOpen(false)}
+        onSend={(message, stop) => sendPlayerMessage(live.id, message, stop)}
+      />
+    );
+  }
+
   return (
     <Drawer
       open={id != null}
@@ -500,7 +517,7 @@ export function PlayDrawer({
       documentTitle={displayTitle}
       description={description}
       footer={
-        hasTimelineActions || canReportRelease ? (
+        hasTimelineActions || canReportRelease || canMessagePlayer ? (
           <div className="flex w-full flex-wrap items-center justify-end gap-3">
             {hasTimelineActions && tl ? (
               <>
@@ -534,6 +551,11 @@ export function PlayDrawer({
                 releaseId={releaseId}
                 releaseName={live?.release || p?.releaseName}
               />
+            ) : null}
+            {canMessagePlayer ? (
+              <Button variant="outline" onClick={() => setMessageOpen(true)}>
+                {live.protocol === "plex" ? t("Stop with this message") : t("Send message")}
+              </Button>
             ) : null}
           </div>
         ) : undefined

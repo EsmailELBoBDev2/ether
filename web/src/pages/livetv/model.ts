@@ -102,6 +102,8 @@ export type Pin = {
   breaks?: ChannelLook;
 };
 export type Channel = {
+  pinLocked?: boolean;
+  pinLockedTitles?: string[];
   /** Apps that leave this channel out of their lineup; every other app lists it. */
   hiddenApps?: string[];
   /** Apps where this channel is explicitly shown even if one of its owner groups hides the app. */
@@ -883,10 +885,16 @@ export const tv = {
     );
     return Array.isArray(r) ? r : (r?.sources ?? []);
   },
-  play: (id: string, viewer?: string, hevc = false, hevc10 = false) =>
+  play: (
+    id: string,
+    viewer?: string,
+    hevc = false,
+    hevc10 = false,
+    pin?: { pin: string; createPin: boolean },
+  ) =>
     apiFetch<PreviewSession>(
       `/livetv/channels/${enc(id)}/play?${new URLSearchParams({ ...(viewer ? { viewer } : {}), ...(hevc ? { hevc: "1" } : {}), ...(hevc10 ? { hevc10: "1" } : {}) })}`,
-      { method: "POST", body: "{}" },
+      { method: "POST", body: JSON.stringify(pin ?? {}) },
     ),
   stopPreview: (session: string) =>
     apiFetch(`/livetv/sessions/${enc(session)}`, { method: "DELETE" }),

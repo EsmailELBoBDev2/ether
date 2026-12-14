@@ -58,6 +58,7 @@ type DirectStream struct {
 
 type session struct {
 	archiveProgress     archiveProgress
+	channelPIN          channelPINGrant
 	sweepEvidence       *sweepProbeEvidence
 	archiveInput        bool // staged relay grants have a finite upstream
 	catchUp             *catchUpSession
@@ -577,6 +578,11 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	if len(ps) > 0 {
 		p = &ps[0]
 	}
+	pin, err := s.authorizeChannelPIN(ctx, c, p, u)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+	ctx = context.WithValue(ctx, channelPINKey{}, pin)
 	if !s.allowed(ctx, u, c, p) {
 		return SessionInfo{}, core.ErrUnauthorized
 	}
@@ -610,6 +616,13 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		}
 		if ep != nil {
 			p = ep
+			if !channelPINAllows(ctx, c, p) {
+				pin, err = s.authorizeChannelPIN(ctx, c, p, u)
+				if err != nil {
+					return SessionInfo{}, err
+				}
+				ctx = context.WithValue(ctx, channelPINKey{}, pin)
+			}
 		}
 		tunedCh = c
 		tunedProg = p
@@ -619,6 +632,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	}
 	s.nextSubscription++
 	ss := &session{
+		channelPIN:    pin,
 		tuneStartedAt: started,
 		copyFirst:     copyFirst,
 		info: SessionInfo{
@@ -632,7 +646,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	if base == nil {
 		base = context.Background()
 	}
-	ss.ctx, ss.cancel = context.WithCancel(base)
+	ss.ctx, ss.cancel = context.WithCancel(context.WithValue(base, channelPINKey{}, pin))
 	// Probing and post-probe stream startup enforce their own bounded budgets
 	// so a dead input still fails fast while a slower route that answered its
 	// probe has room to open. startupCancel aborts whichever stage is running.
@@ -1047,7 +1061,7 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 		if len(ps) > 0 {
 			p = &ps[0]
 		}
-		if !s.allowed(ctx, u, c, p) {
+		if !s.allowed(context.WithValue(ctx, channelPINKey{}, ss.channelPIN), u, c, p) {
 			return nil, core.ErrUnauthorized
 		}
 	}

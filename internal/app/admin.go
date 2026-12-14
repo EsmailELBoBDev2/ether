@@ -73,9 +73,19 @@ func (a *App) buildAdmin() http.Handler {
 		ViewerPortalURL:  a.frontends.viewerPortalURL,
 		StremioPortalURL: a.frontends.viewerPortalSecureURL,
 		WatchTogether:    a.frontends.watchTogether,
-		CreateDLNAGuest:  a.createDLNAGuest,
-		Invites:          invites,
-		Lifecycle:        a.users,
+		MyKids:           myKidsPortal{a},
+		ProfileDetails:   a.users,
+		IsKidProfile:     func(id int64) bool { return a.safety != nil && a.safety.Get(id).KidProfile },
+		ParentGroupKids: func(ctx context.Context) (map[string][]int64, error) {
+			if a.safety == nil {
+				return nil, nil
+			}
+			return a.safety.ParentGroupKids(ctx)
+		},
+		ClearProfileHistory: a.clearProfileHistory,
+		CreateDLNAGuest:     a.createDLNAGuest,
+		Invites:             invites,
+		Lifecycle:           a.users,
 		LocalOwnerConfigured: func(ctx context.Context) bool {
 			owner, err := a.users.Owner(ctx)
 			if err != nil {

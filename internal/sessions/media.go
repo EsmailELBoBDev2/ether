@@ -1160,6 +1160,11 @@ func (b *Broker) currentItemPolicy(ctx context.Context, viewer *core.Viewer, s *
 			db, ok := b.deps.Live.(DirectLiveBackend)
 			return ok && db.DirectAllowed(liveCtx, viewer, s.directLive) == nil
 		}
+		if live, ok := b.deps.Live.(interface {
+			AllowedSession(context.Context, *core.Viewer, string, string) error
+		}); ok {
+			return live.AllowedSession(liveCtx, viewer, s.public.Channel, s.playID) == nil
+		}
 		return b.deps.Live.Allowed(liveCtx, viewer, s.public.Channel) == nil
 	}
 	lookup := b.deps.CurrentMediaLookup

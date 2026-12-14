@@ -8,6 +8,7 @@ import {
   confirmDialog,
 } from "@braedonsaunders/appkit-ui";
 import { Plus } from "lucide-react";
+import { Link } from "react-router-dom";
 import { useId, useState, type FormEvent } from "react";
 import { ConsoleAvatar } from "../../components/ConsoleImage";
 import { Drawer } from "../../components/Drawer";
@@ -21,12 +22,15 @@ import type { Viewer } from "../../lib/contract";
 import { formatDateTime, formatNumber, relativeTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 
-interface ViewerGroup {
+import { KidBadge } from "./lifecycle";
+
+export interface ViewerGroup {
   id: string;
   name: string;
   viewerIds: number[];
   revision: number;
   updatedAt?: number;
+  parentOf?: number[];
 }
 
 const path = "/viewer-groups";
@@ -58,7 +62,9 @@ export function ViewerGroups({
       viewers: current?.viewers ?? [],
       groups: [
         ...(current?.groups ?? []).filter((group) => group.id !== id),
-        ...(saved ? [saved] : []),
+        ...(saved
+          ? [{ ...saved, parentOf: current?.groups.find((group) => group.id === id)?.parentOf }]
+          : []),
       ],
     }));
     setEditing(undefined);
@@ -121,12 +127,10 @@ export function ViewerGroups({
                     {members.length > 0 && (
                       <span className="flex gap-1" title={members.map(viewerName).join(", ")}>
                         {members.slice(0, 4).map((viewer) => (
-                          <ConsoleAvatar
-                            key={viewer.id}
-                            src={viewer.thumb}
-                            name={viewerName(viewer)}
-                            size={26}
-                          />
+                          <span key={viewer.id} className="flex items-center gap-1">
+                            <ConsoleAvatar src={viewer.thumb} name={viewerName(viewer)} size={26} />
+                            {viewer.kidProfile && <KidBadge />}
+                          </span>
                         ))}
                       </span>
                     )}
@@ -242,6 +246,9 @@ function GroupDrawer({
   }
 
   const title = group.id ? group.name : t("New group");
+  const kids = (group.parentOf ?? [])
+    .map((id) => viewers.find((viewer) => viewer.id === id))
+    .filter((viewer) => viewer !== undefined);
   return (
     <Drawer
       open
@@ -280,6 +287,21 @@ function GroupDrawer({
             onChange={(event) => setName(event.target.value)}
           />
         </div>
+        {kids.length > 0 && (
+          <section className="space-y-2">
+            <h2 className="text-sm font-semibold">{t("Parent of")}</h2>
+            <ul className="divide-y divide-border">
+              {kids.map((kid) => (
+                <li key={kid.id} className="flex items-center gap-2 py-2">
+                  <Link to={`/viewers/${kid.id}`} className="text-sm text-primary hover:underline">
+                    {viewerName(kid)}
+                  </Link>
+                  <KidBadge />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <fieldset className="space-y-2" disabled={busy}>
           <legend className="mb-2 text-sm font-medium">{t("Viewers")}</legend>
           <Input
@@ -289,7 +311,7 @@ function GroupDrawer({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
-          <div className="divide-y divide-border rounded-lg border border-border">
+          <div className="divide-y divide-border">
             {matches.length === 0 && (
               <p className="p-3 text-sm text-fg-muted">{t("No viewers found")}</p>
             )}
@@ -312,6 +334,7 @@ function GroupDrawer({
                     <ConsoleAvatar src={viewer.thumb} name={viewerName(viewer)} size={28} />
                   </span>
                   <span className="min-w-0 break-words text-sm">{viewerName(viewer)}</span>
+                  {viewer.kidProfile && <KidBadge />}
                 </label>
               );
             })}

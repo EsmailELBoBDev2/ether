@@ -658,15 +658,16 @@ type User struct {
 	// PlexRestricted marks a managed Plex Home profile.
 	PlexRestricted bool `json:"-"`
 	// Hidden hides the viewer from public sign-in user pickers (Jellyfin/Emby IsHidden).
-	Hidden   bool   `json:"-"`
-	ID       int64  `json:"id"` // local id
-	PlexID   int64  `json:"plexId"`
-	UUID     string `json:"uuid,omitempty"`
-	Username string `json:"username"`
-	Title    string `json:"title"` // display name
-	Email    string `json:"email,omitempty"`
-	Thumb    string `json:"thumb,omitempty"`
-	IsOwner  bool   `json:"isOwner"`
+	Hidden      bool   `json:"-"`
+	ID          int64  `json:"id"` // local id
+	PlexID      int64  `json:"plexId"`
+	UUID        string `json:"uuid,omitempty"`
+	Username    string `json:"username"`
+	Title       string `json:"title"` // display name
+	ProfileName string `json:"-"`     // local display name override
+	Email       string `json:"email,omitempty"`
+	Thumb       string `json:"thumb,omitempty"`
+	IsOwner     bool   `json:"isOwner"`
 
 	StreamLimit       int         `json:"streamLimit"`       // 0 = server default
 	MaxContentRating  string      `json:"maxContentRating"`  // "" = unrestricted, e.g. "PG-13", "TV-14"

@@ -30,6 +30,12 @@ func (l sessionLive) Allowed(ctx context.Context, viewer *core.Viewer, id string
 	}
 	return l.service.AllowedChannelCached(ctx, viewer, id, l.cached)
 }
+func (l sessionLive) AllowedSession(ctx context.Context, viewer *core.Viewer, id, sessionID string) error {
+	if l.app != nil && !l.app.cfg.Read().LiveTV.AppsOffered() {
+		return core.ErrNotAvailable
+	}
+	return l.service.AllowedSessionChannelCached(ctx, viewer, id, sessionID, l.cached)
+}
 func (l sessionLive) DirectAllowed(ctx context.Context, viewer *core.Viewer, target *frontend.DirectLiveTarget) error {
 	if target == nil || target.LibraryID <= 0 || l.app == nil {
 		return core.ErrNotAvailable

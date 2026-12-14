@@ -122,6 +122,7 @@ const NOW = () => new Date();
 
 export interface FakeOptions {
   watchTogether?: "open" | "empty" | "off";
+  household?: string;
   ownerContact?: boolean;
   arrDemo?: boolean;
   manualTitles?: boolean;
@@ -1198,6 +1199,72 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const qualityMock = createQualityMock();
   const reportedPlays = new Set<string>();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
+  const profileEdits = new Map<number, { name: string; photo: string }>();
+  const clearedProfileHistory = new Set<number>();
+  const householdParents = new Map<number, number[]>();
+  const householdParentGroups = new Map<number, string[]>();
+  const householdBonus = new Map<number, number>();
+  const householdPolicy = {
+    kidProfile: true,
+    kidsAge: "family",
+    dailyMinutesSchoolDay: 60,
+    dailyMinutesWeekend: 90,
+    episodesInARow: 3,
+    bedtime: {
+      time: "20:30",
+      weekendTime: "21:30",
+      wakeTime: "06:00",
+      timezone: "America/Toronto",
+    },
+    stopAtBedtime: true,
+    timezone: "America/Toronto",
+  };
+  if (["kid", "limit", "parent"].includes(opts.household ?? "")) {
+    safetyPolicies.set(3, householdPolicy);
+    householdParents.set(3, [2]);
+    householdParentGroups.set(3, ["group-2"]);
+  }
+  function householdDetail(id: number) {
+    const policy = safetyPolicies.get(id) ?? {};
+    const bonusMinutes = householdBonus.get(id) ?? 0;
+    const limitMinutes = Number(policy.dailyMinutesSchoolDay ?? 0);
+    const usedSeconds = (opts.household === "limit" ? limitMinutes : 28) * 60;
+    const resets = new Date();
+    resets.setHours(24, 0, 0, 0);
+    return {
+      kids: { state: policy.kidProfile ? "kids" : "off", age: policy.kidsAge ?? "family" },
+      parents: policy.kidProfile
+        ? (householdParents.get(id) ?? []).map((id) => ({
+            id,
+            name:
+              profileEdits.get(id)?.name ?? VIEWERS.find((v) => v.id === id)?.title ?? String(id),
+          }))
+        : [],
+      parentGroupIds: householdParentGroups.get(id) ?? [],
+      parentChoices: VIEWERS.filter(
+        (v) => v.id !== id && !v.isOwner && !safetyPolicies.get(v.id)?.kidProfile,
+      ).map((v) => ({ id: v.id, name: v.title })),
+      contentGuideAvailable: opts.household === "kid",
+      ...(policy.kidProfile
+        ? {
+            watch: {
+              day: NOW().toISOString().slice(0, 10),
+              timezone: "America/Toronto",
+              resetsAt: resets.toISOString(),
+              limitMinutes,
+              bonusMinutes,
+              usedSeconds,
+              leftSeconds: Math.max(0, (limitMinutes + bonusMinutes) * 60 - usedSeconds),
+              limited: limitMinutes > 0,
+              exhausted: limitMinutes > 0 && usedSeconds >= (limitMinutes + bonusMinutes) * 60,
+              episodesInARow: policy.episodesInARow ?? 0,
+              sittingItems: 1,
+              inARowReached: false,
+            },
+          }
+        : {}),
+    };
+  }
   const simklAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
   const mdblistAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
   const traktAccounts = new Map<number, Omit<TraktStatus, "configured">>();
@@ -2592,7 +2659,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 ...(opts.screenFitDemo ? { screen: { width: 2560, height: 1440 } } : {}),
                 Username: "Sam Rivera",
                 Client: {
-                  product: "Plex for Apple TV",
+                  product: opts.household ? "Jellyfin" : "Plex for Apple TV",
+                  protocol: opts.household ? "jellyfin" : "plex",
                   deviceName: "Living Room",
                   platform: "tvOS",
                   remote: false,
@@ -4650,11 +4718,27 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const p = url.pathname.replace(/^\/ether\/api/, "");
     const groupMatch = /^\/viewer-groups(?:\/([^/]+))?$/.exec(p);
     if (groupMatch) {
-      if (method === "GET") return json({ groups: viewerGroups });
+      if (method === "GET") {
+        const parentOf = (groupId: string) =>
+          [...householdParentGroups]
+            .filter(
+              ([id, groups]) => safetyPolicies.get(id)?.kidProfile && groups.includes(groupId),
+            )
+            .map(([id]) => id);
+        return json({
+          groups: viewerGroups.map((group) => ({ ...group, parentOf: parentOf(group.id) })),
+        });
+      }
       const index = viewerGroups.findIndex((group) => group.id === groupMatch[1]);
       const existing = viewerGroups[index];
       if (method === "DELETE" && existing) {
         viewerGroups.splice(index, 1);
+        for (const [id, groups] of householdParentGroups) {
+          householdParentGroups.set(
+            id,
+            groups.filter((group) => group !== existing.id),
+          );
+        }
         return json({ deleted: true });
       }
       if (method === "POST" || method === "PUT") {
@@ -4674,6 +4758,107 @@ export function createFakeServer(opts: FakeOptions = {}) {
         else viewerGroups.push(saved);
         return json(saved, existing ? 200 : 201);
       }
+    }
+    const profileMatch = /^\/users\/(\d+)\/(profile|history)$/.exec(p);
+    if ((profileMatch?.[2] === "profile" || p === "/me/profile") && method === "PUT") {
+      const id = profileMatch ? Number(profileMatch[1]) : opts.household === "parent" ? 2 : 1;
+      const previous = profileEdits.get(id);
+      const input = body as { name?: string; avatar?: string; photo?: string };
+      const name = input.name ?? previous?.name ?? VIEWERS.find((v) => v.id === id)?.title ?? "";
+      const photo = input.avatar
+        ? avatarFor(input.avatar)
+        : input.photo
+          ? `data:image/png;base64,${input.photo}`
+          : input.photo === ""
+            ? ""
+            : (previous?.photo ?? avatarFor(name));
+      const result = { name, photo };
+      profileEdits.set(id, result);
+      return json(result);
+    }
+    if (profileMatch?.[2] === "history" && method === "DELETE") {
+      clearedProfileHistory.add(Number(profileMatch[1]));
+      return json({ cleared: true });
+    }
+    if (/^\/stats\/sessions\/[^/]+\/message$/.test(p) && method === "POST") {
+      return json({
+        streams: 1,
+        shown: 1,
+        plex: 0,
+        stopped: Number(!!(body as { stop?: boolean }).stop),
+      });
+    }
+    if (p === "/me/kids" && method === "GET" && opts.household === "parent") {
+      return json({
+        kids: [
+          {
+            id: 3,
+            name: "The Kids",
+            age: "family",
+            rating: "PG",
+            watch: householdDetail(3).watch,
+            playing: [
+              { title: "The Red Turtle", state: "playing", app: "jellyfin", device: "Living Room" },
+            ],
+          },
+        ],
+      });
+    }
+    if (opts.household === "parent" && p.startsWith("/me/kids/3/")) {
+      if (p.endsWith("/policy")) {
+        if (method === "PUT")
+          safetyPolicies.set(3, { ...safetyPolicies.get(3), ...(body as object) });
+        return json({
+          id: 3,
+          name: "The Kids",
+          policy: { ...safetyPolicies.get(3), maxContentRating: "PG" },
+          timezone: "America/Toronto",
+        });
+      }
+      if (p.endsWith("/bonus")) {
+        householdBonus.set(
+          3,
+          (householdBonus.get(3) ?? 0) + Number((body as { minutes: number }).minutes),
+        );
+        return json(householdDetail(3).watch);
+      }
+      if (p.endsWith("/message"))
+        return json({
+          streams: 1,
+          shown: 1,
+          plex: 0,
+          stopped: Number(!!(body as { stop?: boolean }).stop),
+        });
+    }
+    const kidMatch = /^\/safety\/viewers\/(\d+)(?:\/(kids|parents|bonus))?$/.exec(p);
+    if (kidMatch) {
+      const id = Number(kidMatch[1]);
+      if (method === "POST" && kidMatch[2] === "kids") {
+        const input = body as { enabled: boolean; age: string };
+        safetyPolicies.set(id, {
+          ...safetyPolicies.get(id),
+          ...(input.enabled ? householdPolicy : {}),
+          kidProfile: input.enabled,
+          kidsAge: input.age,
+        });
+        const user = state.users.find((user) => user.id === id);
+        if (user && input.enabled)
+          user.maxContentRating =
+            input.age === "teens" ? "PG-13" : input.age === "preschool" ? "G" : "PG";
+      }
+      if (method === "PUT" && kidMatch[2] === "parents") {
+        const { parents, groupIds } = body as { parents: number[]; groupIds?: string[] };
+        householdParents.set(id, parents);
+        if (groupIds) householdParentGroups.set(id, groupIds);
+      }
+      if (method === "POST" && kidMatch[2] === "bonus") {
+        householdBonus.set(
+          id,
+          (householdBonus.get(id) ?? 0) + Number((body as { minutes: number }).minutes),
+        );
+        return json(householdDetail(id).watch);
+      }
+      return json(householdDetail(id));
     }
     const profilePINMatch = /^\/users\/(\d+)\/profile-pin$/.exec(p);
     if (profilePINMatch && method === "PUT") {
@@ -8999,8 +9184,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   : (v.accessStatus ?? "active");
               return {
                 ...v,
+                title: profileEdits.get(v.id)?.name ?? v.title,
+                kidProfile: safetyPolicies.get(v.id)?.kidProfile === true,
                 accessStatus,
-                thumb: avatarFor(v.title),
+                thumb: profileEdits.get(v.id)?.photo ?? avatarFor(v.title),
                 lastActive: new Date(Date.now() - (i * 7 + 1) * 3600_000).toISOString(),
                 lifecycle,
               };
@@ -9623,14 +9810,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
             : (v.accessStatus ?? "active");
         return json({
           ...v,
+          title: profileEdits.get(id)?.name ?? v.title,
+          kidProfile: safetyPolicies.get(id)?.kidProfile === true,
+          ageLimit: state.users.find((user) => user.id === id)?.maxContentRating || v.ageLimit,
           accessStatus,
-          thumb: avatarFor(v.title),
+          thumb: profileEdits.get(id)?.photo ?? avatarFor(v.title),
           lastActive: new Date(Date.now() - 3600_000).toISOString(),
           lifecycle,
           ...(v.lifecycle?.source === "dlnaGuest"
             ? {}
             : { profilePinRequired: profilePINs.has(id) }),
-          recent,
+          recent: clearedProfileHistory.has(id) ? [] : recent,
         });
       }
       if (seg[2] === "taste" && !seg[3] && method === "GET") return json(taste(id));
@@ -10167,7 +10357,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (method === "POST" && sub === "link/plex")
         return json({ handle: "link1", code: "ABCD", authUrl: "https://plex.example/auth" });
       if (method === "POST" && sub === "link/plex/link1") return json({ done: true });
-      if (method === "GET" && sub === "") return json({ id: 1, username: "alice", title: "Alice" });
+      if (method === "GET" && sub === "") {
+        const id = opts.household === "parent" ? 2 : 1;
+        return json({
+          id,
+          username: "alice",
+          title: profileEdits.get(id)?.name ?? (id === 2 ? "Sam Rivera" : "Alice"),
+        });
+      }
       if (method === "POST" && sub === "quickconnect") {
         const code = String((body as { code?: string } | null)?.code ?? "");
         if (code === "EXPIRED") return err(400, "expired", "code expired");

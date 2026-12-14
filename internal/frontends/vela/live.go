@@ -129,6 +129,9 @@ func (i *instance) channels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		channel := object{"id": c.ID, "number": c.Number, "name": c.Name, "kind": c.Kind, "artwork": art, "favorite": c.Favorite, "rating": c.Rating}
+		if c.PINRequired {
+			channel["pinRequired"] = true
+		}
 		if c.ArchiveDays > 0 {
 			channel["archiveDays"] = c.ArchiveDays
 		}

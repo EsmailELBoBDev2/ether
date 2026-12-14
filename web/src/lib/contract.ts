@@ -501,6 +501,7 @@ export interface ViewerLifecycle {
 }
 
 export interface Viewer {
+  kidProfile?: boolean;
   id: number;
   plexId: number;
   username: string;

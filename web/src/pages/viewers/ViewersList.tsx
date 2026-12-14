@@ -21,7 +21,7 @@ import {
 import { useAsync } from "../../lib/hooks";
 import type { EtherUser } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
-import { isActiveViewer, isPlexSource, LifecycleBadges, lifecycleOf } from "./lifecycle";
+import { isActiveViewer, isPlexSource, KidBadge, LifecycleBadges, lifecycleOf } from "./lifecycle";
 import { ViewerGroups } from "./ViewerGroups";
 import { AddViewerDrawer } from "./ManageViewers";
 import { ImportPlexViewersDrawer } from "./ImportPlexViewersDrawer";
@@ -264,7 +264,7 @@ function People({ actions }: { actions: ReactNode }) {
                     <ConsoleAvatar src={v.thumb} name={viewerName(v)} size={34} />
                     <span className="min-w-0">
                       <span className="flex flex-wrap items-center gap-1.5 font-medium text-fg">
-                        {v.isOwner ? t("You") : viewerName(v)}{" "}
+                        {v.isOwner ? t("You") : viewerName(v)} {v.kidProfile && <KidBadge />}
                         <LifecycleBadges viewer={v} plexConnected={plexConnected} />
                       </span>
                       <span className="block text-xs text-fg-muted">

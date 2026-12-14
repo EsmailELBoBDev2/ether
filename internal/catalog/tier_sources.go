@@ -267,6 +267,7 @@ var tierUntouchedTables = []string{
 	"vela_profile_sessions", "vela_profile_switch_replays", "vela_profile_pin_attempts",
 	// Accounts, identity, sessions and devices.
 	"auth_", "identity_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
+	"safety_parents", "safety_parent_groups", "safety_watch_days", "safety_watch_sittings",
 	// Download quota ledger: counts a viewer's downloads per day; a removed
 	// title only frees a quota entry and is never a reason to keep it.
 	"safety_download_usage", "safety_prepared_download_reservations", "safety_download_bookings",

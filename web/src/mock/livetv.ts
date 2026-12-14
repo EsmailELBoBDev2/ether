@@ -29,6 +29,8 @@ type Channel = Record<string, unknown> & {
   kind: "virtual" | "iptv";
   enabled: boolean;
   favorite: boolean;
+  pinLocked?: boolean;
+  pinLockedTitles?: string[];
   sourceId?: string;
   guideId?: string;
   guideSourceId?: string;
@@ -759,10 +761,28 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
     return { added: additions.length, skipped: selected.length - additions.length };
   }
 
+  let previewPIN = "";
   function handle(method: string, seg: string[], q: URLSearchParams, body: unknown) {
     if (seg[0] !== "livetv") return null;
     const route = `${method} /${seg.slice(1).join("/")}`;
     const now = Date.now();
+    if (method === "POST" && seg[1] === "channels" && seg[3] === "play") {
+      const channel = channels.find((item) => item.id === seg[2]);
+      if (channel?.pinLocked || channel?.pinLockedTitles?.length) {
+        const input = body as { pin?: string; createPin?: boolean };
+        if (!previewPIN && !input?.createPin)
+          return { status: 403, body: { error: { code: "profile_pin_setup" } } };
+        if (input?.createPin && !previewPIN && input.pin) previewPIN = input.pin;
+        if (!input?.pin || input.pin !== previewPIN) {
+          return {
+            status: 403,
+            body: {
+              error: { code: input?.pin ? "profile_pin_incorrect" : "profile_pin_required" },
+            },
+          };
+        }
+      }
+    }
     if (route === "GET /groups") return { body: ownerGroups };
     if (route === "POST /groups/guide-tabs") {
       const selection = body as GuideTabSelection;

@@ -960,6 +960,8 @@ func refreshSnapshotMetadata(playback, current Channel) Channel {
 	playback.Favorite = current.Favorite
 	playback.Enabled = current.Enabled
 	playback.Private = current.Private
+	playback.PINLocked = current.PINLocked
+	playback.PINLockedTitles = current.PINLockedTitles
 	playback.Group = current.Group
 	playback.CustomGroup = current.CustomGroup
 	playback.Health = current.Health

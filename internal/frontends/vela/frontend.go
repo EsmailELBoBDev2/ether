@@ -439,6 +439,10 @@ func (i *instance) failFor(w http.ResponseWriter, v *frontend.Viewer, err error,
 const preparationRetryAttempts = 45
 
 func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, err error, requests ...*http.Request) {
+	if code := frontend.LivePINCode(err); code != "" {
+		problemMessage(w, http.StatusForbidden, "access", code, err.Error())
+		return
+	}
 	if len(requests) > 0 && requests[0] != nil && frontend.SearchWasSuperseded(requests[0].Context()) {
 		// The device's next keystroke replaced this search: an empty,
 		// final answer, never an error a client might retry.
@@ -489,7 +493,7 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 	}
 	var bedtime *frontend.ErrBedtime
 	if errors.As(err, &bedtime) {
-		send(w, http.StatusForbidden, object{"error": object{"class": "policy", "code": "bedtime", "message": bedtime.Error(), "nextAllowedAt": bedtime.NextAllowedAt.UTC().Format(time.RFC3339), "retry": object{"allowed": false}}})
+		send(w, http.StatusForbidden, object{"error": object{"class": "policy", "code": bedtime.Code(), "message": bedtime.Error(), "nextAllowedAt": bedtime.NextAllowedAt.UTC().Format(time.RFC3339), "retry": object{"allowed": false}}})
 		return
 	}
 

@@ -71,6 +71,9 @@ func (s surfaceLiveTV) viewer(ctx context.Context, v *core.Viewer) (*core.User, 
 }
 
 func (s surfaceLiveTV) liveChannel(ctx context.Context, viewer *core.Viewer, c livetv.Channel) (frontend.LiveChannel, error) {
+	if c.PINLocked {
+		return frontend.LiveChannel{PINRequired: true, ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind}, nil
+	}
 	groups, err := s.app.livetv.ChannelGroups(ctx, c.SourceID, c.Group, c.ID)
 	if err != nil {
 		return frontend.LiveChannel{}, err
@@ -125,7 +128,9 @@ func (s surfaceLiveTV) channels(ctx context.Context, viewer *core.Viewer, ids []
 	ctx = s.app.livetv.WithOwnerGroupIndex(ctx)
 	var channels []livetv.Channel
 	var err error
-	if ids == nil {
+	if s.surface == "vela" {
+		channels, err = s.app.livetv.VelaChannels(ctx, viewer, ids)
+	} else if ids == nil {
 		channels, err = s.app.livetv.AllowedChannels(ctx, viewer)
 	} else {
 		channels, err = s.app.livetv.AllowedChannelsForIDs(ctx, viewer, ids)

@@ -46,6 +46,7 @@ type LiveChannelRevision struct {
 
 // LiveChannel contains public metadata, never provider URLs or credentials.
 type LiveChannel struct {
+	PINRequired                          bool
 	ArchiveDays                          int `json:"archiveDays,omitempty"`
 	Groups                               []LiveGroup
 	ID, Number, Name, Kind, Logo, Rating string

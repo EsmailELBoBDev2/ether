@@ -175,6 +175,19 @@ func (a *App) newSessionBroker(events *sessions.EventBus) (*sessions.Broker, err
 			}
 			return a.catalog.StoredTitle(ctx, key)
 		},
+		ContentGuideDecision: func(ctx context.Context, v *core.Viewer, title *core.Title) error {
+			if v == nil || !a.safety.ForUser(v).ContentGuideEnabled {
+				return nil
+			}
+			categories, found, available := a.contentGuideCategories(ctx, title)
+			if !available {
+				return nil
+			}
+			if block := a.safety.ContentGuideDecision(v, categories, found); block != nil {
+				return block
+			}
+			return nil
+		},
 		CurrentMediaLookup: func(ctx context.Context, v *core.Viewer, _ core.Device, key core.RatingKey) (*core.Title, error) {
 			return a.librarySessionTitle(ctx, v, key, visibility, true, true)
 		},

@@ -1,6 +1,4 @@
-import { DashboardPanel } from "@braedonsaunders/appkit-dashboard/primitives";
 import { Button } from "@braedonsaunders/appkit-ui";
-import { Contact } from "lucide-react";
 import { useState } from "react";
 import { ContactLinks } from "../../components/ContactLinks";
 import { ViewerContactForm } from "../../components/ViewerContactForm";
@@ -11,15 +9,54 @@ import { apiFetch } from "../../lib/api";
 import { hasContact, parseViewerContact } from "../../lib/contact";
 import { useAsync } from "../../lib/hooks";
 
-export function ViewerContactCard({ viewerId }: { viewerId: number }) {
+export function ViewerContactDrawer({
+  viewerId,
+  onClose,
+}: {
+  viewerId: number;
+  onClose: () => void;
+}) {
   const path = `/viewers/${viewerId}/contact-info`;
   const state = useAsync(
     async (signal) => parseViewerContact(await apiFetch(path, { signal })),
     [path],
   );
   const [editing, setEditing] = useState(false);
+  if (editing && state.data) {
+    return (
+      <ViewerContactForm
+        initial={state.data}
+        save={async (value) =>
+          parseViewerContact(await apiFetch(path, { method: "PUT", body: JSON.stringify(value) }))
+        }
+        onSaved={(value) => {
+          state.setData(value);
+          setEditing(false);
+        }}
+        drawer={{ title: t("Edit viewer contact info"), onClose: () => setEditing(false) }}
+      />
+    );
+  }
   return (
-    <DashboardPanel title={t("Contact")} icon={<Contact size={16} />}>
+    <Drawer
+      open
+      title={t("Contact")}
+      onClose={onClose}
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          <Button type="button" variant="outline" onClick={onClose}>
+            {t("Close")}
+          </Button>
+          <Button
+            type="button"
+            disabled={state.loading || !!state.error || !state.data}
+            onClick={() => setEditing(true)}
+          >
+            {t("Edit")}
+          </Button>
+        </div>
+      }
+    >
       {state.loading ? (
         <LoadingRows rows={2} />
       ) : state.error || !state.data ? (
@@ -31,35 +68,11 @@ export function ViewerContactCard({ viewerId }: { viewerId: number }) {
             {t("Try again")}
           </Button>
         </div>
+      ) : hasContact(state.data) ? (
+        <ContactLinks contact={state.data} />
       ) : (
-        <div className="space-y-3">
-          {hasContact(state.data) ? (
-            <ContactLinks contact={state.data} />
-          ) : (
-            <p className="text-sm text-fg-muted">{t("No contact info yet.")}</p>
-          )}
-          <Button variant="secondary" onClick={() => setEditing(true)}>
-            {t("Edit")}
-          </Button>
-          {editing ? (
-            <Drawer open onClose={() => setEditing(false)} title={t("Edit viewer contact info")}>
-              <ViewerContactForm
-                initial={state.data}
-                save={async (value) =>
-                  parseViewerContact(
-                    await apiFetch(path, { method: "PUT", body: JSON.stringify(value) }),
-                  )
-                }
-                onSaved={(value) => {
-                  state.setData(value);
-                  setEditing(false);
-                }}
-                onCancel={() => setEditing(false)}
-              />
-            </Drawer>
-          ) : null}
-        </div>
+        <p className="text-sm text-fg-muted">{t("No contact info yet.")}</p>
       )}
-    </DashboardPanel>
+    </Drawer>
   );
 }

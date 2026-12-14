@@ -29,6 +29,7 @@ export function installMockBackend(): void {
     recording: recording === "finished" || recording === "expired" ? recording : undefined,
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
+    household: params.get("household") ?? undefined,
     arrDemo: params.has("arrDemo"),
     ownerContact: params.has("ownerContact"),
     sharedDatabaseFolder: params.has("sharedDatabaseFolder"),

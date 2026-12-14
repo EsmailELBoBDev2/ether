@@ -12,7 +12,7 @@ import {
   SettingsViewProvider,
 } from "../../components/layout";
 import { Badge, Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, CheckCircle2, Gauge, History } from "lucide-react";
+import { ArrowLeft, CheckCircle2, History } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
@@ -275,7 +275,6 @@ function ViewerProfileBody() {
           )}
         </>
       }
-      status={<ExperienceLink viewer={v} />}
       actions={
         <>
           <PluginActionMenu
@@ -289,6 +288,7 @@ function ViewerProfileBody() {
             </Button>
           )}
           <ViewerActions
+            key={v.id}
             viewer={v}
             onChange={() => {
               void viewer.reload();
@@ -297,6 +297,7 @@ function ViewerProfileBody() {
             onRebuild={() => void refresh()}
             rebuilding={refreshing}
             onPreviewHome={() => setTab("home")}
+            onOpenDetails={() => setDetailsViewer(id)}
           />
         </>
       }
@@ -337,11 +338,7 @@ function ViewerProfileBody() {
           params={{ recordType: "viewer", recordId: String(id) }}
         />
       ) : tab === "overview" ? (
-        <ViewerDashboard
-          viewer={v}
-          taste={taste.data}
-          showContact={Boolean(boot && !boot.admins)}
-        />
+        <ViewerDashboard viewer={v} taste={taste.data} />
       ) : tab === "limits" ? (
         <ViewerAccess key={`${id}:${settingsRev}`} viewer={v} />
       ) : tab === "playback" ? (
@@ -387,14 +384,6 @@ function ViewerProfileBody() {
             />
           ) : (
             <>
-              {v.profilePinRequired !== undefined && (
-                <ViewerProfilePIN
-                  key={id}
-                  id={id}
-                  pinRequired={v.profilePinRequired}
-                  onChange={setProfilePINRequired}
-                />
-              )}
               <SignInMethods
                 base={`/users/${id}`}
                 token={getToken()}
@@ -412,6 +401,14 @@ function ViewerProfileBody() {
                   ) : null
                 }
               />
+              {v.profilePinRequired !== undefined && (
+                <ViewerProfilePIN
+                  key={id}
+                  id={id}
+                  pinRequired={v.profilePinRequired}
+                  onChange={setProfilePINRequired}
+                />
+              )}
             </>
           )}
         </div>
@@ -472,6 +469,13 @@ function ViewerProfileBody() {
           key={id}
           id={id}
           name={name}
+          isOwner={v.isOwner}
+          photo={v.thumb}
+          rating={v.ageLimit ?? ""}
+          onChanged={async () => {
+            await viewer.reload();
+            setSettingsRev((n) => n + 1);
+          }}
           pinRequired={v.profilePinRequired}
           onPINChange={setProfilePINRequired}
           onClose={() => setDetailsViewer(undefined)}
@@ -488,18 +492,6 @@ function BackLink() {
       className="inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg"
     >
       <ArrowLeft size={14} /> {t("Viewers")}
-    </Link>
-  );
-}
-
-/** Deep link to this viewer's drawer in Activity › Experience. */
-function ExperienceLink({ viewer }: { viewer: ViewerDetail }) {
-  return (
-    <Link
-      to={`/activity/experience?viewer=${viewer.id}`}
-      className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-    >
-      <Gauge size={14} /> {t("See this viewer's experience")}
     </Link>
   );
 }

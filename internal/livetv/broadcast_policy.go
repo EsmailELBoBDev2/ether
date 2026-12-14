@@ -131,7 +131,8 @@ func (s *Service) broadcastTagsAllowed(ctx context.Context, ss *session, tags []
 	cache := ctx.Value(broadcastPolicyContextKey{}).(broadcastPolicyRequest).policy
 	user = cache.user
 	c := cache.channel
-	if s.sourcePaused(ctx, c) {
+	ctx = context.WithValue(ctx, channelPINKey{}, ss.channelPIN)
+	if !channelPINAllows(ctx, c, nil) || s.sourcePaused(ctx, c) {
 		return false
 	}
 	if !c.Enabled || c.MergedInto != "" || (!user.IsOwner && !cache.policy.Permits(c.ID, c.Private)) || (c.Personal != nil && (s.o.Picker == nil || (cache.policy.Personal != nil && cache.policy.Personal.Enabled != nil && !*cache.policy.Personal.Enabled))) {
@@ -181,7 +182,7 @@ func (s *Service) broadcastSegmentAllowed(ctx context.Context, ss *session, seg 
 // Audience admission is independent of the programme's rating. Checking a
 // channel's empty rating first would incorrectly hide a permitted programme.
 func (s *Service) audienceAllowed(ctx context.Context, u *core.User, c Channel) bool {
-	if u == nil || !c.Enabled || c.MergedInto != "" || !s.publishedTo(ctx, c) || s.sourcePaused(ctx, c) {
+	if u == nil || !c.Enabled || c.MergedInto != "" || !channelPINAllows(ctx, c, nil) || !s.publishedTo(ctx, c) || s.sourcePaused(ctx, c) {
 		return false
 	}
 	_, pol, err := s.withPolicy(ctx, u)

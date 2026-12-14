@@ -55,7 +55,13 @@ func (i *instance) profiles(w http.ResponseWriter, r *http.Request) {
 	for _, alt := range alternatives {
 		profiles = append(profiles, profileWire(alt))
 	}
-	send(w, http.StatusOK, object{"active": profileWire(active), "switchable": profiles})
+	activeProfile := profileWire(active)
+	if viewer, _, err := i.viewer(r); err == nil && viewer.ID == active.ID {
+		if avatar := i.viewerAvatar(r, viewer, access, requestDevice(r)); avatar != nil {
+			activeProfile["avatar"] = avatar
+		}
+	}
+	send(w, http.StatusOK, object{"active": activeProfile, "switchable": profiles})
 }
 
 func (i *instance) switchProfile(w http.ResponseWriter, r *http.Request) {

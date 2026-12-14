@@ -114,7 +114,7 @@ export function PinnedTab() {
             <LoadingRows rows={3} />
           </div>
         ) : (
-          <div className="paged-table-results">
+          <div className="paged-table-results [&_th:nth-child(5)]:whitespace-nowrap">
             <PagedTable<Pin>
               rows={state.data}
               rowKey={(p) => p.titleKey}

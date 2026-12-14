@@ -1474,9 +1474,11 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 			caps := req.Caps
 			caps.VideoCodecs = videoCodecs
 			caps.AudioCodecs = audioCodecs
+			if len(audioCodecs) > 0 {
+				caps.TranscodeAudioCodecs = nil
+			}
 			caps.HLSContainers = candidate.Containers
 			caps.TranscodeVideoCodecs = nil
-			caps.TranscodeAudioCodecs = nil
 			// MaxAudioChannels constrains this delivery, not direct-file
 			// decoding. Feed it into the audio planner so supported surround
 			// codecs are downmixed instead of repeatedly proposing copy.
@@ -1702,6 +1704,9 @@ func (b *Broker) decideAudioProfile(ps *core.PlaySession, baseCaps core.ClientCa
 	if ps == nil || b.deps.Transcoder == nil || ps.Info.Video() != nil || !ps.Info.HasPlayableMedia() {
 		return core.Decision{}, false
 	}
+	if allowTranscoding != nil && !*allowTranscoding {
+		baseOpts.PreserveLosslessAudio = true
+	}
 	allowed := func(d core.Decision) bool {
 		if d.Kind == core.DecisionDirectPlay {
 			return false
@@ -1748,7 +1753,9 @@ func (b *Broker) decideAudioProfile(ps *core.PlaySession, baseCaps core.ClientCa
 		tryCodecs := func(audioCodecs []string) (core.Decision, bool) {
 			caps := baseCaps
 			caps.AudioCodecs = audioCodecs
-			caps.TranscodeAudioCodecs = audioCodecs
+			if len(audioCodecs) > 0 {
+				caps.TranscodeAudioCodecs = audioCodecs
+			}
 			caps.HLSContainers = candidate.Containers
 			if candidate.MaxAudioChannels != "" {
 				limit, err := strconv.Atoi(candidate.MaxAudioChannels)

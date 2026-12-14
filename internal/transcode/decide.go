@@ -966,6 +966,8 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if a != nil && opts.ForceAudioEncode {
 		audioIssues = append(audioIssues, "audio must be encoded to match the output profile")
 	}
+	hls := opts.Protocol == "" || opts.Protocol == core.ProtocolHLS
+	preferLossy := !caps.Download && !opts.PreserveLosslessAudio && losslessAudio(a)
 
 	// Audio-only items (music tracks, audiobooks, podcasts): never invent a
 	// video codec, resolution, or video bitrate. Respect bitrate caps, audio
@@ -981,8 +983,12 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		why = append(why, audioIssues...)
 		why = append(why, otherIssues...)
 
+		var audioCodec string
+		if hls && preferLossy {
+			audioCodec = lossyAudioTarget(caps, a)
+		}
 		srcKbps := deliveryRates(info, core.Decision{AudioStream: a.Index, AudioCopy: true}).total
-		canCopy := opts.DirectStream && len(audioIssues) == 0 && (bitrateCap == 0 || srcKbps <= bitrateCap)
+		canCopy := audioCodec == "" && opts.DirectStream && len(audioIssues) == 0 && (bitrateCap == 0 || srcKbps <= bitrateCap)
 		if canCopy {
 			candContainer := outputContainer(caps, opts, "", a.Codec)
 			if opts.Protocol == core.ProtocolHTTP {
@@ -1010,7 +1016,9 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 			}
 		}
 
-		audioCodec := audioOnlyTarget(caps, opts, a)
+		if audioCodec == "" {
+			audioCodec = audioOnlyTarget(caps, opts, a)
+		}
 		audio := encodeAudioPlan(audioCodec, a, caps, 0)
 		if opts.Protocol == core.ProtocolDASH {
 			audio = segmentedAudioPlan(a, caps, opts, info.Container, "", audio)
@@ -1089,8 +1097,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	planOutputAudio := func(videoCodec string, encodeVideo bool) audioPlan {
 		matroskaOut := a != nil && outputContainer(caps, opts, videoCodec, a.Codec) == ContainerMatroska
 		var lossyTarget string
-		if !caps.Download && !opts.PreserveLosslessAudio && losslessAudio(a) &&
-			(encodeVideo || opts.Protocol == "" || opts.Protocol == core.ProtocolHLS) {
+		if preferLossy && (encodeVideo || hls) {
 			lossyTarget = lossyAudioTarget(caps, a)
 		}
 		plan := planAudio(a, caps, audioIssues, bitrateCap, matroskaOut, opts.Protocol != core.ProtocolHTTP && !caps.Download, lossyTarget)

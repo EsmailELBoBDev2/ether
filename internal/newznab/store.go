@@ -281,19 +281,30 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 
 // reserve checks and increments one budget counter ("hit" or "grab").
 func (c *Client) reserve(ctx context.Context, kind string) error {
-	if until, err := c.rateLimitUntil(ctx); err != nil {
-		return err
-	} else if blocked := c.cooldownError(until); blocked != nil {
-		return blocked
+	manual := core.IndexerPurpose(ctx) == core.IndexerPurposeTest
+	if !manual {
+		if until, err := c.rateLimitUntil(ctx); err != nil {
+			return err
+		} else if blocked := c.cooldownError(until); blocked != nil {
+			return blocked
+		}
 	}
 	cfg := c.Config()
-	limit, totalLimit, background, err := c.budgetLimits(ctx, kind)
+	var limit, totalLimit int
+	var background bool
+	var err error
+	if !manual {
+		limit, totalLimit, background, err = c.budgetLimits(ctx, kind)
+	}
 	lane.Shadow(lane.SiteCeiling, indexerLane(ctx), lane.Ceiling, lane.Indexer, lane.Bool(background))
 	if err != nil {
 		return err
 	}
 	feed := kind == "hit" && core.IndexerPurpose(ctx) == core.IndexerPurposeFeed
-	settle, err := core.ReserveBackground(ctx, kind, c.indexerID(), 1)
+	settle := func(int64) {}
+	if !manual {
+		settle, err = core.ReserveBackground(ctx, kind, c.indexerID(), 1)
+	}
 	if err != nil {
 		if errors.Is(err, core.ErrBudgetExhausted) {
 			return fmt.Errorf("%w: %w: %w", errLocalBudget, errSpeculativeShare, err)
@@ -372,7 +383,7 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 		if kind == "grab" {
 			learned = "grab_max"
 		}
-		if !cfg.UnlimitedDailyLimit {
+		if !manual && !cfg.UnlimitedDailyLimit {
 			// The local snapshot can lag another client's report. Check the
 			// current learned ceiling in the same statement that spends the hit
 			// or grab. The lookup is by the limits table's primary key.

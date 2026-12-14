@@ -125,7 +125,7 @@ func (l *HostLimiter) sweepPacersLocked(now time.Time) {
 }
 
 func (c *Client) waitForPacer(ctx context.Context, key string) error {
-	if err := c.activeCooldown(); err != nil {
+	if err := c.activeCooldown(); err != nil && core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
 		return err
 	}
 	if key == "" {
@@ -336,7 +336,7 @@ type heldHost struct {
 // further request on it (a fallback path) is paced again.
 func (c *Client) acquireHost(ctx context.Context, rawURL string) (context.Context, func(), error) {
 	ctx = c.withCooldownAccount(ctx)
-	if err := c.activeCooldown(); err != nil {
+	if err := c.activeCooldown(); err != nil && core.IndexerPurpose(ctx) != core.IndexerPurposeTest {
 		return ctx, nil, err
 	}
 	key := hostKey(rawURL)

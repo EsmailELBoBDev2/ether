@@ -115,10 +115,11 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	var throttled *core.DebridThrottleError
 	var picked *core.PickedVersionError
 	var limit *core.ServerStreamLimitError
+	var uncached *core.UncachedError
 	switch {
 	case errors.Is(err, core.ErrUnreleased):
 		return "title_unreleased", http.StatusConflict, unreleasedMessage(err, locale)
-	case errors.As(err, &pin), errors.Is(err, core.ErrReleaseIdentity):
+	case errors.As(err, &pin):
 		return "version_unavailable", http.StatusUnprocessableEntity, text.version
 	case errors.As(err, &picked), errors.Is(err, core.ErrVersionUnavailable):
 		return "version_unavailable", http.StatusConflict, text.version
@@ -133,6 +134,15 @@ func PlaybackSourceProblem(err error, languages ...string) (code string, status 
 	case errors.Is(err, core.ErrTrackNotInRelease):
 		message := core.TrackNotInReleaseMessage
 		return "track_not_in_release", http.StatusUnprocessableEntity, rowtext.Template(message).Render(rowtext.Locale(languages...), message)
+	case errors.Is(err, core.ErrWrongContent):
+		message := core.CopyTitleMismatchMessage
+		return "version_unavailable", http.StatusUnprocessableEntity, rowtext.Label(message).Render(rowtext.Locale(languages...), message)
+	case errors.As(err, &uncached) && !errors.Is(err, core.ErrDownloadQueued) && !errors.Is(err, core.ErrPreparing):
+		message := core.CopyNotReadyMessage
+		return "playback_unavailable", http.StatusNotFound, rowtext.Label(message).Render(rowtext.Locale(languages...), message)
+	case errors.Is(err, core.ErrDebridAddPaced):
+		message := core.CopyCheckTimeoutMessage
+		return "playback_unavailable", http.StatusServiceUnavailable, rowtext.Label(message).Render(rowtext.Locale(languages...), message)
 	case errors.Is(err, core.ErrKindCandidatesRejected), errors.Is(err, core.ErrArchiveUnstreamable),
 		errors.Is(err, core.ErrReleaseRejected), errors.Is(err, core.ErrArticleMissing), errors.Is(err, core.ErrArticleCorrupt):
 		return "playback_unavailable", http.StatusUnprocessableEntity, text.unavailable

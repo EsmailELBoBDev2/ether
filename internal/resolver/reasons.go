@@ -22,7 +22,9 @@ func emptyCandidateError(profile string, results []core.Release, candidates []Ca
 	if len(results) == 0 {
 		return core.ErrNoCopyFound
 	}
+	allWrongTitle := len(candidates) > 0
 	for _, c := range candidates {
+		allWrongTitle = allWrongTitle && c.Rejected && titleMismatchReason(c.Reason)
 		if !c.Rejected {
 			continue
 		}
@@ -37,5 +39,13 @@ func emptyCandidateError(profile string, results []core.Release, candidates []Ca
 			return &core.NoProfileReleaseError{Profile: profile}
 		}
 	}
+	if allWrongTitle {
+		return core.ErrReleaseIdentity
+	}
 	return core.ErrNotAvailable
+}
+
+func titleMismatchReason(reason string) bool {
+	return strings.HasPrefix(reason, "title mismatch") || strings.HasSuffix(reason, "title identifier mismatch") ||
+		reason == "episode title mismatch" || reason == "special identity mismatch"
 }

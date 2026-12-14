@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -53,13 +52,10 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 	}
 
 	spacing := p.addSpacing
-	if !background {
-		read := laneOf(ctx)
-		if read.Lane == lane.Play && read.Marks&lane.MarkExplicitPlay != 0 {
-			// Try the next copy within this Play's open budget. Still record
-			// the add for the shared minute budget and for background spacing.
-			spacing = 0
-		}
+	if !background && explicitPlayLane(ctx) {
+		// Try the next copy within this Play's open budget. Still record
+		// the add for the shared minute budget and for background spacing.
+		spacing = 0
 	}
 	var next time.Time
 	// The caller holds mu for admission bookkeeping. Only the in-memory

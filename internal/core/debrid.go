@@ -109,6 +109,12 @@ type ReleaseTarget struct {
 // failure or proof that the torrent is unusable for another title.
 var ErrWrongContent = fmt.Errorf("release contains different content: %w", ErrNotAvailable)
 
+const (
+	CopyNotReadyMessage      = "No copy is ready to play."
+	CopyTitleMismatchMessage = "No matching copy was found."
+	CopyCheckTimeoutMessage  = "A copy couldn't be checked in time."
+)
+
 const TrackNotInReleaseMessage = "This release doesn't contain the track"
 
 // ErrTrackNotInRelease preserves the request-specific rejection and identifies
@@ -147,7 +153,7 @@ var ErrPrivateUncached error = privateUncachedError{}
 
 // ErrDebridAddPaced reports that Ether deferred an add before calling the provider.
 // It carries no information about whether the release is cached or accepted.
-var ErrDebridAddPaced = fmt.Errorf("debrid add deferred by Ether's account spacing: %w", ErrSourceUnavailable)
+var ErrDebridAddPaced = fmt.Errorf("%s: %w", CopyCheckTimeoutMessage, ErrSourceUnavailable)
 
 // ErrDownloadWaiting reports that a known uncached release is waiting to be
 // submitted. A later Play retry can submit it when an add slot opens.

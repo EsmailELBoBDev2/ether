@@ -1238,6 +1238,12 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 			flow.Name = "Draft"
 		}
 	}
+	if req.Limits != nil {
+		if len(ValidateFlowLimits(*req.Limits)) > 0 {
+			return nil, ErrValidationFailed
+		}
+		flow.Limits = *req.Limits
+	}
 	if len(flow.Graph.Nodes) == 0 {
 		return nil, ErrValidationFailed
 	}

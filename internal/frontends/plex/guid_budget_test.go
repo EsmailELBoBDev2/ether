@@ -33,7 +33,7 @@ func TestBulkMetadataUsesCachedGUIDsWithoutNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?),(?,?,?,?,?)`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999, int64(breakingBad.Key), "show", 1396, "Boundary Bay", 2008); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?),(?,?,?,?,?) ON CONFLICT(key) DO NOTHING`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999, int64(breakingBad.Key), "show", 1396, "Boundary Bay", 2008); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
@@ -63,7 +63,7 @@ func TestHubsWarmPlexGUIDsInBackgroundAndEpisodesRenderHierarchy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?),(?,?,?,?,?)`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999, int64(breakingBad.Key), "show", 1396, "Boundary Bay", 2008); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?),(?,?,?,?,?) ON CONFLICT(key) DO NOTHING`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999, int64(breakingBad.Key), "show", 1396, "Boundary Bay", 2008); err != nil {
 		t.Fatal(err)
 	}
 
@@ -156,7 +156,7 @@ func TestDetailDoesNotWaitForRemotePlexIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?),(?,?,?,?,?)`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999, int64(breakingBad.Key), "show", 1396, "Boundary Bay", 2008); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?),(?,?,?,?,?) ON CONFLICT(key) DO NOTHING`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999, int64(breakingBad.Key), "show", 1396, "Boundary Bay", 2008); err != nil {
 		t.Fatal(err)
 	}
 	started, release := make(chan struct{}, 1), make(chan struct{})
@@ -255,7 +255,7 @@ func TestFirstOpenDetailReturnsPlexGUIDAndExtras(t *testing.T) {
 		fcGUID = "plex://movie/" + hexID
 	)
 	db := store.OpenTest(t)
-	if _, err := db.Exec(`INSERT OR IGNORE INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?)`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999); err != nil {
+	if _, err := db.Exec(`INSERT INTO catalog_titles(key,type,tmdb_id,title,year) VALUES(?,?,?,?,?) ON CONFLICT(key) DO NOTHING`, int64(fightClub.Key), "movie", 550, "Fjord Harbor", 1999); err != nil {
 		t.Fatal(err)
 	}
 	var extrasCalls atomic.Int32

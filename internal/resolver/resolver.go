@@ -1203,11 +1203,18 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 		case <-ctx.Done():
 			s.flightMu.Lock()
 			f.waiters--
-			if f.waiters == 0 && s.flights[key] == f {
+			last := f.waiters == 0
+			if last && s.flights[key] == f {
 				delete(s.flights, key)
 				f.cancel()
 			}
 			s.flightMu.Unlock()
+			if last {
+				// The final waiter owns cancellation and waits for resolve
+				// to join preparation. With other waiters the work still
+				// belongs to them, including any Play that joined it.
+				<-f.done
+			}
 			return nil, ctx.Err()
 		}
 	}

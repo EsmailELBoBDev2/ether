@@ -125,6 +125,7 @@ func TestProviderDiagnosticRedactsWholeTokens(t *testing.T) {
 		{"skipped k kip", "k", "skipped k kip"},
 		{"skipped skip,skip skip_it éskip", "skip", "skipped [redacted],[redacted] skip_it éskip"},
 		{"api_key=k", "k", "api_key=[redacted]"},
+		{`api_key="k" passkey='track secret'`, "k", "api_key=[redacted] passkey=[redacted]"},
 		{"announced: announce", "", "announced: [redacted]"},
 		{"'track secret' track+secret track%20secret", "", "'[redacted]' [redacted] [redacted]"},
 		{"failed to open " + tracker, "", "failed to open [redacted-url]"},

@@ -463,7 +463,7 @@ type providerDiagnostic struct {
 }
 
 var diagnosticURL = regexp.MustCompile(`(?i)\b(?:https?|udp|magnet)[:][^\s"']+`)
-var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|passkey|token|password)\s*[=:]\s*)[^\s,;"']+`)
+var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|passkey|token|password)\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;"']+)`)
 
 type trackerRedactionKey struct{}
 

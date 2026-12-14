@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -38,35 +37,27 @@ func (p RowInteractionPolicy) libraries() []Library {
 }
 
 func (p RowInteractionPolicy) Allowed(ctx context.Context, u *core.User, subject ReceiptSubject) bool {
-	if imp := subject.Impression; imp != nil {
-		if cache, ok := ctx.Value(rowInteractionBatchKey{}).(map[*core.NeutralImpression]bool); ok {
-			allowed, checked := cache[imp]
-			if !checked {
-				allowed = p.allowedImpression(ctx, u, imp)
-				cache[imp] = allowed
-			}
-			if !allowed {
-				return false
-			}
-		} else if !p.allowedImpression(ctx, u, imp) {
-			return false
-		}
-		if subject.Kind == "row" {
-			return true
-		}
-		i := strings.LastIndex(subject.ID, "/"+subject.Kind+"/")
-		if i < 0 {
-			return false
-		}
-		id := subject.ID[i+len(subject.Kind)+2:]
-		for _, entry := range imp.Entries {
-			if entry.Kind == subject.Kind && entry.ID == id {
-				return true
-			}
-		}
+	imp := subject.Impression
+	if imp == nil {
 		return false
 	}
-	return false
+	if cache, ok := ctx.Value(rowInteractionBatchKey{}).(map[*core.NeutralImpression]bool); ok {
+		allowed, checked := cache[imp]
+		if !checked {
+			allowed = p.allowedImpression(ctx, u, imp)
+			cache[imp] = allowed
+		}
+		if !allowed {
+			return false
+		}
+	} else if !p.allowedImpression(ctx, u, imp) {
+		return false
+	}
+	if subject.Kind == "row" {
+		return true
+	}
+	_, ok := receiptEntry(subject)
+	return ok
 }
 
 // This memo exists only during one issuance policy pass, fenced by the
@@ -296,6 +287,8 @@ func (p RowInteractionPolicy) allowedImpression(ctx context.Context, u *core.Use
 }
 
 // AllowedAction distinguishes a row exposure from one actually visible entry.
+// An entry's own receipt carries its scope even when the card is shown outside
+// the source row. Reporting the row is a separate action.
 func (p RowInteractionPolicy) AllowedAction(subject ReceiptSubject, kind frontend.RowInteractionKind) bool {
 	if subject.Impression == nil {
 		return false
@@ -345,11 +338,11 @@ func (p RowInteractionPolicy) Record(ctx context.Context, u *core.User, subject 
 		return ErrReceipt
 	}
 	if kind == frontend.RowClick && subject.Kind == string(frontend.RowEntryTitle) {
-		idx := strings.LastIndex(subject.ID, "/title/")
-		if idx < 0 {
+		entry, ok := receiptEntry(subject)
+		if !ok {
 			return ErrReceipt
 		}
-		key, err := core.ParseRatingKey(subject.ID[idx+len("/title/"):])
+		key, err := core.ParseRatingKey(entry.ID)
 		if err != nil {
 			return err
 		}

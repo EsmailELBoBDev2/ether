@@ -106,10 +106,10 @@ func PostgresIndexValid(ctx context.Context, db *sql.DB, name string) (bool, err
 	return valid, err
 }
 
-// TryPostgresIndexBuild reserves one session for the DDL and takes the same
-// advisory lock as migrations. The lock survives each internal transaction
-// of CREATE INDEX CONCURRENTLY. The caller can retry if the lock is busy or
-// a statement hits a lock timeout or deadlock.
+// TryPostgresIndexBuild reserves one session for the DDL. Its schema lock
+// excludes migrations, and its database-wide lock serializes builders that
+// can wait on each other's snapshots even across schemas. Both locks survive
+// the internal transactions of CREATE INDEX CONCURRENTLY.
 func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (bool, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -124,6 +124,9 @@ func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn
 		defer conn.Raw(func(any) error { return driver.ErrBadConn })
 	}
 	if err != nil || !acquired {
+		return false, err
+	}
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(CAST(? AS BIGINT))`, lockHash("background-index-build")).Scan(&acquired); err != nil || !acquired {
 		return false, err
 	}
 	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '500ms'`); err != nil {

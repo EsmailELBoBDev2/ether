@@ -663,40 +663,54 @@ func (c *Catalog) libraryFacetPeopleSearch(
 ) ([]core.CatalogFacetPerson, bool, error) {
 	var nameCond string
 	var nameArgs []any
-	var prefixOnly bool
+	var shortASCIITokens bool
 	if store.DialectOf(c.db) == store.Postgres {
 		const prefix = postgresPersonLexemes + ` @@ CAST(? AS tsquery)`
 		expr := personPrefixExpression(terms, "'", ":*", " & ", " | ")
-		prefixOnly = !slices.ContainsFunc(terms.Split, func(token string) bool { return !postgresShortPersonToken(token) })
-		if prefixOnly {
-			nameCond = `p.credits > 0 AND ` + prefix
-			nameArgs = []any{expr}
-		} else {
-			var conds []string
-			folded := c.pgSearchReady.Load()
-			for _, tok := range terms.Split {
-				switch {
-				case postgresShortPersonToken(tok):
-					conds = append(conds, prefix)
-					nameArgs = append(nameArgs, personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | "))
-				case folded && utf8.RuneCountInString(tok) >= 3:
-					conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND strpos(namematch_fold(p.name),?)>0)`)
-					nameArgs = append(nameArgs, store.PostgresSearchPattern(tok), tok)
-				case folded:
-					conds = append(conds, `(`+prefix+` AND namematch_fold(p.name) LIKE ? ESCAPE '\')`)
-					nameArgs = append(nameArgs, personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | "), escapeLike(tok)+"%")
-				case utf8.RuneCountInString(tok) < 3:
-					conds = append(conds, `(catalog_fold_person_name(p.name) COLLATE "C") LIKE ? ESCAPE '\'`)
-					nameArgs = append(nameArgs, escapeLike(tok)+"%")
-				default:
-					conds = append(conds, `catalog_fold_person_name(p.name) LIKE ? ESCAPE '\'`)
-					nameArgs = append(nameArgs, "%"+escapeLike(tok)+"%")
-				}
+		var conds []string
+		folded := c.pgSearchReady.Load()
+		hasInfix := !folded
+		shortASCIITokens = true
+		for _, tok := range terms.Split {
+			short := postgresShortPersonToken(tok)
+			runes := utf8.RuneCountInString(tok)
+			shortASCIITokens = shortASCIITokens && short
+			hasInfix = hasInfix || runes >= 3
+			switch {
+			case folded && short && len(tok) == 3:
+				// A token contained in a folded name also occurs in its stored
+				// split terms. Recheck candidates to exclude matches across joined
+				// words, using the cheaper fold when the whole name is ASCII.
+				conds = append(conds, `(CASE WHEN strpos(p.search_terms,?)=0 THEN FALSE
+					WHEN octet_length(p.name)=length(p.name) THEN strpos(lower(p.name COLLATE "C"),?)>0
+					ELSE strpos(namematch_fold(p.name),?)>0 END)`)
+				nameArgs = append(nameArgs, tok, tok, tok)
+			case folded && runes >= 3:
+				conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND strpos(namematch_fold(p.name),?)>0)`)
+				nameArgs = append(nameArgs, store.PostgresSearchPattern(tok), tok)
+			case folded && short:
+				conds = append(conds, `(CASE WHEN `+prefix+` THEN
+					CASE WHEN octet_length(p.name)=length(p.name) THEN starts_with(lower(p.name COLLATE "C"),?)
+					ELSE starts_with(namematch_fold(p.name),?) END ELSE FALSE END)`)
+				nameArgs = append(nameArgs, personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | "), tok, tok)
+			case folded:
+				conds = append(conds, `(`+prefix+` AND namematch_fold(p.name) LIKE ? ESCAPE '\')`)
+				nameArgs = append(nameArgs, personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | "), escapeLike(tok)+"%")
+			case runes < 3:
+				conds = append(conds, `(catalog_fold_person_name(p.name) COLLATE "C") LIKE ? ESCAPE '\'`)
+				nameArgs = append(nameArgs, escapeLike(tok)+"%")
+			default:
+				conds = append(conds, `catalog_fold_person_name(p.name) LIKE ? ESCAPE '\'`)
+				nameArgs = append(nameArgs, "%"+escapeLike(tok)+"%")
 			}
-			// Retain infix matches for longer tokens alongside the shared
-			// token and joined-prefix forms.
+		}
+		if hasInfix {
+			// Retain infix matches alongside the shared token and joined prefixes.
 			nameCond = `p.credits > 0 AND ((` + strings.Join(conds, " AND ") + `) OR ` + prefix + `)`
 			nameArgs = append(nameArgs, expr)
+		} else {
+			nameCond = `p.credits > 0 AND ` + prefix
+			nameArgs = []any{expr}
 		}
 	} else {
 		expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")
@@ -731,7 +745,7 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		return nil, false, err
 	}
 	defer cleanup()
-	if prefixOnly && !orderByCount {
+	if shortASCIITokens && !orderByCount {
 		// Apply visibility before paging. Count distinct credits only for the
 		// selected people, even when the prefix matches much of the catalogue.
 		const credits = ` FROM catalog_credits cr JOIN catalog_titles t ON t.key = cr.key

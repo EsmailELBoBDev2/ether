@@ -31,9 +31,7 @@ type catchUpCommands struct {
 	stopSample  bool
 	stopped     bool
 
-	seeks      map[[32]byte]catchUpSeekReceipt
-	generation string
-	media      string
+	seeks map[[32]byte]catchUpSeekReceipt
 }
 
 // lockCatchUpCommands serializes progress, stop and seek for an owned tune.
@@ -144,6 +142,5 @@ func (i *instance) reportCatchUp(ctx context.Context, access frontend.SessionAcc
 type catchUpSeekReceipt struct {
 	fingerprint [32]byte
 	info        frontend.CatchUpInfo
-	planID      string
 	position    float64
 }

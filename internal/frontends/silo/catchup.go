@@ -316,19 +316,8 @@ func (i *instance) replanCatchUp(w http.ResponseWriter, r *http.Request, viewer 
 		reply(w, 200, prior.plan(d))
 		return
 	}
-	generation := info.MediaGeneration
-	if commands.generation != "" && commands.media == info.MediaGeneration {
-		generation = commands.generation
-	}
-	if b.PlanKey != generation || b.FailedPlan != generation {
+	if b.PlanKey != info.MediaGeneration || b.FailedPlan != info.MediaGeneration {
 		reply(w, 409, map[string]any{"outcome": frontend.ReportConflict})
-		return
-	}
-	// A buffered seek can reuse the media URL. Its playback plan still
-	// advances, so a command based on the previous plan cannot undo it.
-	planID, err := controlCommandID()
-	if err != nil {
-		http.Error(w, "Unavailable", 503)
 		return
 	}
 	next, err := archive.SeekCatchUp(r.Context(), viewer, info.ID, time.Duration(b.Position*float64(time.Second)))
@@ -336,11 +325,7 @@ func (i *instance) replanCatchUp(w http.ResponseWriter, r *http.Request, viewer 
 		i.playbackError(w, viewer, err, r.Header.Get("Accept-Language"))
 		return
 	}
-	if next.MediaGeneration != info.MediaGeneration && next.MediaGeneration != "" {
-		planID = next.MediaGeneration
-	}
-	commands.generation, commands.media = planID, next.MediaGeneration
-	receipt := catchUpSeekReceipt{fingerprint: fingerprint, info: next, planID: planID, position: b.Position}
+	receipt := catchUpSeekReceipt{fingerprint: fingerprint, info: next, position: b.Position}
 	if commands.seeks == nil {
 		commands.seeks = make(map[[32]byte]catchUpSeekReceipt)
 	}
@@ -351,10 +336,7 @@ func (i *instance) replanCatchUp(w http.ResponseWriter, r *http.Request, viewer 
 func (receipt catchUpSeekReceipt) plan(d frontend.Device) map[string]any {
 	info := receipt.info
 	file := frontend.CatchUpGUID(frontend.CatchUpItem{Type: frontend.TypeEpisode, Programme: frontend.LiveTVProgramme{ChannelID: info.ChannelID, Start: info.Start}})
-	body := catchUpPlan(info, d, file, receipt.position)
-	plan := body["playback_plan"].(map[string]any)
-	plan["plan_id"], plan["plan_attempt_key"] = receipt.planID, receipt.planID
-	return body
+	return catchUpPlan(info, d, file, receipt.position)
 }
 
 func catchUpNext(page frontend.CatchUpPage, offset int, cursor func(int) string) map[string]any {

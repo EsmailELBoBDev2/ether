@@ -515,7 +515,13 @@ func (h liveTVHost) LibraryCatchUpSession(access frontend.SessionAccess, id stri
 		(access.Device.ID != "" && ss.caps.ClientID != access.Device.ID) {
 		return CatchUpInfo{}, false
 	}
-	return ss.catchUp.info, true
+	info := ss.catchUp.info
+	if access.Protocol == "silo" && len(ss.catchUp.previous) > 0 {
+		// Silo's plan names the first range in the combined playlist.
+		info.MediaGeneration = ss.catchUp.previous[0].info.MediaGeneration
+		info.Origin = ss.catchUp.previous[0].info.Origin
+	}
+	return info, true
 }
 
 // catchUpSearchKey folds a title or query to lower-case letters and digits,

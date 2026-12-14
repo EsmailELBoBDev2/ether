@@ -144,5 +144,8 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 		}
 		items = append(items, title)
 	}
+	if q.CatalogueOnly {
+		frontend.RememberRankedLibraryCards(ctx, active.ID, items)
+	}
 	return core.Page{Items: items, Total: total, TotalExact: true}, true, nil
 }

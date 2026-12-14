@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/httpclient"
-	"github.com/braedonsaunders/ether/internal/lane"
-	"github.com/braedonsaunders/ether/internal/textclip"
 	"io"
 	"log/slog"
 	"mime"
@@ -26,13 +23,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/retryafter"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // Provider errors. Callers classify with errors.Is.
@@ -460,8 +461,8 @@ type providerDiagnostic struct {
 	provider, release, hash string
 }
 
-var diagnosticURL = regexp.MustCompile(`(?i)\b(?:https?|udp|magnet)[:][^\s"']+`)
-var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|passkey|token|password)\s*[=:]\s*)[^\s,;"']+`)
+var diagnosticURL = regexp.MustCompile(`(?i)\b(?:https?|udp|magnet)(?::|%3a)[^\s"']+`)
+var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|passkey|token|password)\s*(?:[=:]|%3[ad])\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;"']+)`)
 
 type trackerRedactionKey struct{}
 
@@ -469,7 +470,7 @@ type trackerRedactionKey struct{}
 // credential, without its URL. Tracker credentials can live in path segments,
 // query values or userinfo.
 func withTrackerRedaction(ctx context.Context, magnet string) context.Context {
-	if _, ok := ctx.Value(trackerRedactionKey{}).(*strings.Replacer); ok {
+	if _, ok := ctx.Value(trackerRedactionKey{}).([]string); ok {
 		return ctx
 	}
 	m, err := url.Parse(magnet)
@@ -490,36 +491,59 @@ func withTrackerRedaction(ctx context.Context, magnet string) context.Context {
 			}
 		}
 	}
-	if len(secrets) == 0 {
+	var forms []string
+	for _, secret := range secrets {
+		forms = appendDiagnosticSecretForms(forms, secret)
+	}
+	if len(forms) == 0 {
 		return ctx
 	}
-	var pairs []string
-	for _, secret := range secrets {
-		if secret != "" {
-			pairs = append(pairs, secret, "[redacted]", url.QueryEscape(secret), "[redacted]", url.PathEscape(secret), "[redacted]")
-		}
-	}
-	return context.WithValue(ctx, trackerRedactionKey{}, strings.NewReplacer(pairs...))
+	slices.Sort(forms)
+	forms = slices.Compact(forms)
+	sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+	return context.WithValue(ctx, trackerRedactionKey{}, forms)
 }
 
 func cleanProviderDiagnostic(ctx context.Context, s, key string) string {
-	if scrub, ok := ctx.Value(trackerRedactionKey{}).(*strings.Replacer); ok {
-		s = scrub.Replace(s)
-	}
-	return cleanDiagnostic(s, key)
+	forms, _ := ctx.Value(trackerRedactionKey{}).([]string)
+	return cleanDiagnosticValues(s, key, forms)
 }
 
 func cleanDiagnostic(s, key string) string {
-	if key != "" {
-		s = strings.ReplaceAll(s, key, "[redacted]")
-		s = strings.ReplaceAll(s, url.QueryEscape(key), "[redacted]")
-	}
+	return cleanDiagnosticValues(s, key, nil)
+}
+
+func cleanDiagnosticValues(s, key string, trackerForms []string) string {
 	s = diagnosticURL.ReplaceAllString(s, "[redacted-url]")
 	s = diagnosticCredential.ReplaceAllString(s, "${1}[redacted]")
+	for _, secret := range trackerForms {
+		s = strings.ReplaceAll(s, secret, "[redacted]")
+	}
+	var keyForms [3]string
+	for _, secret := range appendDiagnosticSecretForms(keyForms[:0], key) {
+		s = strings.ReplaceAll(s, secret, "[redacted]")
+	}
 	if len(s) > 512 {
 		s = textclip.Bytes(s, 512)
 	}
 	return s
+}
+
+func appendDiagnosticSecretForms(forms []string, secret string) []string {
+	// A short value can be ordinary text. URLs and labeled credentials are
+	// scrubbed separately, regardless of the length of any value they contain.
+	if utf8.RuneCountInString(secret) < 4 {
+		return forms
+	}
+	forms = append(forms, secret)
+	query, path := url.QueryEscape(secret), url.PathEscape(secret)
+	if query != secret {
+		forms = append(forms, query)
+	}
+	if path != secret && path != query {
+		forms = append(forms, path)
+	}
+	return forms
 }
 
 type scrubbedProviderError struct {

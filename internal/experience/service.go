@@ -1214,6 +1214,7 @@ func pluginPlayRead(piv PluginItemView) (canPlay *bool, canRead *bool) {
 // StoredItem reads a title already in the catalogue. Resume, Next Up, and
 // other lists use it so one stale show cannot refresh from a provider.
 func (s *Service) StoredItem(ctx context.Context, req frontend.ItemRequest) (frontend.ItemDetail, error) {
+	ctx = core.WithDirectLookup(ctx)
 	v, err := s.viewer(ctx, req.Viewer)
 	if err != nil {
 		return frontend.ItemDetail{}, err
@@ -2138,6 +2139,9 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			}
 		}
 		return page, nil
+	}
+	if key.Kind() == core.KindShow || key.Kind() == core.KindSeason {
+		ctx = core.WithDirectLookup(ctx)
 	}
 	if key.Kind() == core.KindShow {
 		ctx = core.WithColdDetail(ctx, key)

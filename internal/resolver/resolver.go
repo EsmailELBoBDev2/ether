@@ -1066,6 +1066,9 @@ func (s *Service) logger() *slog.Logger {
 // Resolve implements core.Resolver. Concurrent calls for the same
 // title+profile share one search via a singleflight.
 func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	if req.Prefer == core.MoreVersionsSelector && (core.LocalResponse(ctx) || !playbackSearch(ctx)) {
+		return nil, core.ErrForegroundOnly
+	}
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
 		ctx = context.WithValue(reqmemo.With(ctx), cacheAutoKey{}, &autoCacheStates{})
@@ -1076,7 +1079,7 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if req.Title == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}
-	if s.indexer == nil && s.vault == nil {
+	if s.indexer == nil && s.vault == nil && req.Prefer != core.MoreVersionsSelector {
 		return nil, fmt.Errorf("resolver: no indexer configured")
 	}
 	q := s.qualityCfg()
@@ -1184,6 +1187,10 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		ctx = releasehealth.WithLookupBudget(ctx)
 	}
 	ctx = withAlternateTVDBLookupBudget(ctx)
+	streamOnly := req.Prefer == core.MoreVersionsSelector
+	if streamOnly {
+		ctx = context.WithValue(ctx, streamingVersionKey{}, true)
+	}
 	var fp string
 	if s.vault != nil {
 		fp = ProfileFingerprint(profile, wantedAudio(profile, req.User, s.catalogLanguage()))
@@ -1464,7 +1471,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		exclude[failedPreference] = true
 	}
 	sreq := s.explicitNumberedRequest(ctx, s.searchRequest(ctx, t))
-	mayHaveLocal := s.mayHaveLocalFileFor(ctx, sreq)
+	mayHaveLocal := !streamOnly && s.mayHaveLocalFileFor(ctx, sreq)
 	needArr := !req.PreferredOnly || req.Prefer == "" || strings.HasPrefix(req.Prefer, "arr:") || strings.HasPrefix(req.Prefer, "local:") || strings.HasPrefix(req.Prefer, core.VersionSelectorPrefix)
 	var localFiles []core.Release
 	if needArr && mayHaveLocal {
@@ -1498,7 +1505,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	effectiveThreeD := releaseparse.EffectiveThreeDMode(profile.ThreeDMode, req.Client)
 	titleVC := s.viewerTitleChoiceForResolve(req, exclude)
-	if titleVC != nil && (!route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
+	if titleVC != nil && (streamOnly || !route.allowsExplicit(titleVC.Release) || effectiveThreeD == core.ThreeDRequire) {
 		titleVC = nil
 	}
 	if titleVC != nil && effectiveThreeD == core.ThreeDOff {
@@ -1527,7 +1534,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 
 	showVC := s.viewerShowChoiceForResolve(req)
-	if effectiveThreeD == core.ThreeDRequire {
+	if streamOnly || effectiveThreeD == core.ThreeDRequire {
 		showVC = nil
 	}
 	// A saved series version taller than the height this client now declares
@@ -1994,6 +2001,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// tiers the client allows and never up to Auto/4K.
 	if slot, ok := parseVersionSlot(req.Prefer); ok {
 		plan := s.configuredSlots(profile, req.Client, core.MaxVariants, nil)
+		if streamOnly {
+			plan = []versionSlot{slot}
+		}
 		if slot.Kind == "copy" {
 			if !core.PlaybackVersionOfferDetails(ctx, req.Prefer).SameTier {
 				return nil, core.ErrVersionUnavailable
@@ -3418,6 +3428,9 @@ func (s *Service) rankWith(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	sreq = s.withAnimeNames(sreq, req.Title)
 	results = routedReleases(ctx, results)
+	if only, _ := ctx.Value(streamingVersionKey{}).(bool); only {
+		results = streamingVersionReleases(results)
+	}
 	if !core.LocalResponse(ctx) {
 		s.prepareSeriesYears(ctx, req.Title, sreq, results)
 		s.prepareTitleIDVerifications(ctx, req.Title, sreq, env.lang, results)

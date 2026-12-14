@@ -376,7 +376,7 @@ func (i *instance) titleVersionsProjection(ctx context.Context, v *frontend.View
 		if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok && !variant.Auto {
 			offers.RememberVersionOffer(scope, handle, variant)
 		}
-		if variant.Release.ID == "" || strings.HasPrefix(variant.Release.ID, frontend.VersionSelectorPrefix) {
+		if variant.ID != frontend.MoreVersionsSelector && (variant.Release.ID == "" || strings.HasPrefix(variant.Release.ID, frontend.VersionSelectorPrefix)) {
 			cold = true
 		}
 		playing := activeReleaseID != "" && variant.Release.ID == activeReleaseID
@@ -779,6 +779,9 @@ func formatVersionItem(handle string, v frontend.ReleaseVariant, languages strin
 	}
 
 	label := versionHumanLabel(v, placeholder, res, dr, source, edition, audio, sizeBytes)
+	if v.ID == frontend.MoreVersionsSelector && placeholder {
+		label = quality.MoreVersionsLabel(languages)
+	}
 	sharedLabel := ""
 	if !placeholder {
 		sharedLabel = quality.VerifiedVariantLabel(v)

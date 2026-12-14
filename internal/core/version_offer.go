@@ -97,6 +97,9 @@ func PlaybackVersionOfferDetails(ctx context.Context, selector string) VersionOf
 // VersionCopySelector is only valid with a scoped offer for a listed release.
 const VersionCopySelector = VersionSelectorPrefix + "eyJrIjoiY29weSJ9"
 
+// MoreVersionsSelector asks playback to discover a streaming copy on demand.
+const MoreVersionsSelector = VersionSelectorPrefix + "eyJrIjoic3RyZWFtIn0"
+
 // RetryVersionCopy opens another copy of a listed version after its particular
 // release fails. Pending acquisition still owns the original attempt.
 func RetryVersionCopy(ctx context.Context, variant ReleaseVariant, audio string, failure error, open func(context.Context, string) (*PlaySession, error)) (*PlaySession, error) {

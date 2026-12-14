@@ -60,6 +60,12 @@ type Editions interface {
 	Available(ctx context.Context, key core.RatingKey) (bool, bool)
 }
 
+// VersionDiscoveryPolicy identifies titles whose streaming options should be
+// discovered only when the viewer chooses to play them.
+type VersionDiscoveryPolicy interface {
+	VersionDiscoveryOnPlay(context.Context, *Viewer, *Title) bool
+}
+
 // ReleaseMediaEstimator optionally supplies estimated media facts for a release.
 type ReleaseMediaEstimator interface {
 	EstimateReleaseMedia(*Title, Release, []string) MediaInfo

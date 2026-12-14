@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -237,6 +238,9 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			v.Info = s.tvVersionInfo(ctx, t, caps, v.Info)
 		}
 		v.Info = variantInfoForClient(v.Info, caps)
+		if v.ID == frontend.MoreVersionsSelector && placeholderSlot(v) {
+			v.Label = quality.MoreVersionsLabel(pr.RowLocale)
+		}
 		m := buildMediaVariant(t, v, stamp, id)
 		if !listedChoice && !plexWeb && streams && !batchDetail && pr.versionItemKey == t.Key && !v.Auto && m.VideoResolution == "" {
 			// A named slot needs a resolution for the picker subtitle even

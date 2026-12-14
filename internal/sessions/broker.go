@@ -61,7 +61,8 @@ type BrokerDeps struct {
 	// LookupVersionRelease retrieves title-scoped metadata for a stored release.
 	LookupVersionRelease func(core.RatingKey, string) (core.Release, bool)
 	// ProjectVersionSlots reconstructs the cheap list projection on a play request.
-	ProjectVersionSlots func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
+	ProjectVersionSlots    func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
+	VersionDiscoveryOnPlay func(context.Context, frontend.Protocol, *core.Viewer, *core.Title) bool
 	// SelectScopedTracks receives the authenticated device as well. If present,
 	// it replaces SelectTracks and must preserve the unscoped behavior.
 	SelectScopedTracks func(context.Context, *core.Viewer, core.Device, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)

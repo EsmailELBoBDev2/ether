@@ -77,7 +77,7 @@ func TestServeVelaBrandCacheHeadersAndRevalidation(t *testing.T) {
 		wantCT      string
 		wantSWScope string
 	}{
-		// Stable shell files -> no-cache + ETag + Last-Modified.
+		// Stable shell files -> no-cache + ETag.
 		{urlPath: "/vela", wantCC: veladist.CacheControlRevalidate, wantCT: "text/html"},
 		{urlPath: "/vela/index.html", wantCC: veladist.CacheControlRevalidate, wantCT: "text/html"},
 		{urlPath: "/vela/live", wantCC: veladist.CacheControlRevalidate, wantCT: "text/html"},
@@ -135,8 +135,8 @@ func TestServeVelaBrandCacheHeadersAndRevalidation(t *testing.T) {
 			}
 			etag := rec.Header().Get("ETag")
 			lastMod := rec.Header().Get("Last-Modified")
-			if etag == "" || lastMod == "" {
-				t.Fatalf("GET %s missing validators: ETag=%q Last-Modified=%q", tc.urlPath, etag, lastMod)
+			if etag == "" || lastMod != "" {
+				t.Fatalf("GET %s unexpected validators: ETag=%q Last-Modified=%q", tc.urlPath, etag, lastMod)
 			}
 
 			// Matching If-None-Match revalidates cleanly with 304 Not Modified.

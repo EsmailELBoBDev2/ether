@@ -17,6 +17,9 @@ import (
 func (t *Thumbnails) extractLocalPreview(ctx context.Context, src core.TrickplaySource, at time.Duration) ([][]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, t.frameTimeout)
 	defer cancel()
+	if t.previewInput == nil {
+		return nil, core.ErrNotAvailable
+	}
 	input, closeInput, err := t.previewInput(ctx, src.InputURL)
 	if err != nil {
 		return nil, err

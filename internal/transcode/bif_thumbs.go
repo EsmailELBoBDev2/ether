@@ -524,7 +524,7 @@ func (t *Thumbnails) TrickplaySheetSnapshot(releaseID string, duration time.Dura
 func (t *Thumbnails) entryLocked(releaseID string) *thumbEntry {
 	e, ok := t.entries[releaseID]
 	if !ok {
-		e = &thumbEntry{frames: map[time.Duration][]byte{}, interval: t.interval}
+		e = &thumbEntry{frames: map[time.Duration][]byte{}, interval: t.interval, local: strings.HasPrefix(releaseID, core.LocalTrickplayCachePrefix)}
 		t.entries[releaseID] = e
 	}
 	t.touchLocked(e)

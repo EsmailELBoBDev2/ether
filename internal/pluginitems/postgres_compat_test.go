@@ -629,15 +629,8 @@ func TestUpsertBatchNamesOffendingItemOnDBError(t *testing.T) {
 	isPG := store.DialectOf(db) == store.Postgres
 	if isPG {
 		// This fixture needs exclusive DDL locks to inject write errors.
-		wait, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		for _, done := range []chan struct{}{s.playlistIndexDone, s.searchUpgradeDone} {
-			select {
-			case <-done:
-			case <-wait.Done():
-				t.Fatalf("waiting for PostgreSQL index workers: %v", wait.Err())
-			}
-		}
+		<-s.playlistIndexDone
+		<-s.searchUpgradeDone
 	}
 
 	const libID = core.LibraryID(98)

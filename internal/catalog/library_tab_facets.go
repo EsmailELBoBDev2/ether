@@ -669,14 +669,17 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		const prefix = postgresPersonLexemes + ` @@ CAST(? AS tsquery)`
 		expr := personPrefixExpression(terms, "'", ":*", " & ", " | ")
 		var conds []string
-		folded := c.pgSearchReady.Load()
-		hasInfix := !folded
 		asciiQuery := store.IsASCII(rawQuery)
-		shortASCIITokens = asciiQuery
+		shortASCIITokens = asciiQuery && !slices.ContainsFunc(terms.Split, func(tok string) bool {
+			return !postgresShortPersonToken(tok)
+		})
+		// Short ASCII count sorts benefit from the cheaper name predicate
+		// when the matches span much of the catalogue.
+		folded := c.pgSearchReady.Load() && !(shortASCIITokens && orderByCount)
+		hasInfix := !folded
 		for _, tok := range terms.Split {
 			short := asciiQuery && postgresShortPersonToken(tok)
 			runes := utf8.RuneCountInString(tok)
-			shortASCIITokens = shortASCIITokens && short
 			hasInfix = hasInfix || runes >= 3
 			switch {
 			case folded && short && len(tok) == 3:
@@ -741,6 +744,9 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		ORDER BY ` + orderClause + `
 		LIMIT ? OFFSET ?`
 
+	if shortASCIITokens && orderByCount {
+		return scanFacetPeoplePage(ctx, c.db, sqlStr, qArgs, limit)
+	}
 	// A cached generic plan can miss the selective trigram probe once
 	// PostgreSQL can no longer see the bound LIKE pattern while planning.
 	reader, cleanup, err := store.CustomPlanReader(ctx, c.db)
@@ -748,29 +754,6 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		return nil, false, err
 	}
 	defer cleanup()
-	if shortASCIITokens && orderByCount {
-		// Match each name once, then count visible titles for the whole set.
-		// Distinct person/title pairs count a title once even with several roles.
-		sqlStr := `WITH matching_people AS MATERIALIZED (
-			SELECT p.person_tmdb, p.name FROM catalog_person_names p
-			WHERE ` + nameCond + ` AND p.name <> ''
-		), visible_credits AS (
-			SELECT DISTINCT cr.person_tmdb, cr.key
-			FROM matching_people p
-			JOIN catalog_credits cr ON cr.person_tmdb = p.person_tmdb AND cr.kind = ?
-			JOIN catalog_titles t ON t.key = cr.key
-			WHERE (` + where + `)
-		), counts AS (
-			SELECT person_tmdb, COUNT(*) AS cnt FROM visible_credits GROUP BY person_tmdb
-		)
-		SELECT p.person_tmdb, p.name, counts.cnt
-		FROM counts JOIN matching_people p ON p.person_tmdb = counts.person_tmdb
-		ORDER BY ` + orderClause + ` LIMIT ? OFFSET ?`
-		qArgs := append(append([]any{}, nameArgs...), kind)
-		qArgs = append(qArgs, whereArgs...)
-		qArgs = append(qArgs, limit+1, offset)
-		return scanFacetPeoplePage(ctx, reader, sqlStr, qArgs, limit)
-	}
 	if shortASCIITokens {
 		// Apply visibility before paging. Count distinct credits only for the
 		// selected people, even when the prefix matches much of the catalogue.

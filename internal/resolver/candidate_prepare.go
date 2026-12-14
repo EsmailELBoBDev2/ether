@@ -177,6 +177,9 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 					tried = append(tried, fallbackValidation{trace: fb.trace, rel: fbRel, val: *hedgeVal})
 					promoted := fb
 					promoted.rel = fbRel
+					if leadVal != nil && !rejectsCandidate(leadVal.err) {
+						tried = append(tried, fallbackValidation{trace: cand.trace, rel: cand.rel, val: *leadVal})
+					}
 					fv := *hedgeVal
 					fv.promoted = &promoted
 					fv.fallbacks = tried

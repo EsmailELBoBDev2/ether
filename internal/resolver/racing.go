@@ -491,7 +491,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 				// Mark the failed group leader in trace before promoting the fallback.
 				lct := &tr.Candidates[origLeader.trace]
 				lct.Attempted = true
-				lct.Rejected = true
+				lct.Rejected = rejectsCandidate(lct.err)
 				if lct.Reason == "" {
 					lct.Reason = "health: unhealthy"
 				}

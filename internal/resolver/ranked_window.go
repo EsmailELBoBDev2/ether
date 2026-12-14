@@ -639,7 +639,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			if v.promoted != nil {
 				lct := &tr.Candidates[origLeader.trace]
 				lct.Attempted = true
-				lct.Rejected = true
+				lct.Rejected = rejectsCandidate(lct.err)
 				if lct.Reason == "" {
 					lct.Reason = "health: unhealthy"
 				}

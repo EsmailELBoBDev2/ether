@@ -750,15 +750,19 @@ func (s *Service) setKnown(ctx context.Context, providerID, hash, torrentID stri
 		s.persistTorrentVerdicts(ctx, []torrentVerdict{v})
 		return
 	}
-	if s.db != nil && store.DialectOf(s.db) == store.SQLite &&
-		(core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback) {
-		v.torrentID = torrentID
-		s.verdictWriter.enqueue(s, map[string]torrentVerdict{v.key(): v})
-		return
-	}
-	if s.db != nil {
-		_, err := s.db.ExecContext(ctx, torrentVerdictInsert+`(?, ?, ?, ?, ?)`+torrentVerdictUpdate,
+	if db := s.db; db != nil {
+		sqlitePlayback := store.DialectOf(db) == store.SQLite &&
+			(core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback)
+		if sqlitePlayback {
+			ctx = store.WithoutSQLiteWriterWait(ctx)
+		}
+		_, err := db.ExecContext(ctx, torrentVerdictInsert+`(?, ?, ?, ?, ?)`+torrentVerdictUpdate,
 			v.providerID, v.hash, torrentID, v.cached, v.at.Unix())
+		if sqlitePlayback && store.IsDatabaseWriteContention(err) {
+			v.torrentID = torrentID
+			s.verdictWriter.enqueue(s, map[string]torrentVerdict{v.key(): v})
+			return
+		}
 		if err != nil {
 			s.log.Debug("debrid: record torrent", "err", err)
 		}

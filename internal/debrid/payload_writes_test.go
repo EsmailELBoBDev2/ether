@@ -52,7 +52,7 @@ func TestPayloadWriterDrainsCapturedDatabase(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	s := &Service{db: db, log: slog.Default()}
-	p := Payload{Key: "release", ReleaseID: "release", Provider: "account", TorrentID: "file"}
+	p := Payload{Key: "release", ReleaseID: "release", Provider: "account", TorrentID: "file", InfoHash: strings.Repeat("a", 40), Size: 1}
 	s.verdictWriter.enqueuePayload(s, p.Key, payloadWrite{raw: string(p.Encode()), at: time.Now().Unix()})
 	s.db = nil
 	s.Close()

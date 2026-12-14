@@ -475,13 +475,14 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		if c.db == nil {
 			finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
 		} else {
-			dbCtx := claimCtx
 			sqlitePlayback := playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite
+			dbCtx, cancel := claimCtx, func() {}
 			if sqlitePlayback {
-				dbCtx = store.WithoutSQLiteWriterWait(claimCtx)
+				dbCtx, cancel = context.WithTimeout(store.WithoutSQLiteWriterWait(claimCtx), 250*time.Millisecond)
 			}
 			finish, err = c.reserveDBBudget(dbCtx, ep, day, kind, feed, timeout, check)
-			if sqlitePlayback && claimCtx.Err() == nil && store.IsDatabaseWriteContention(err) {
+			cancel()
+			if sqlitePlayback && claimCtx.Err() == nil && store.IsWriteContention(err) {
 				finish, err = c.cacheWriter.budget.reserve(claimCtx, c.db, ep, day, kind, feed, at, check)
 			}
 		}

@@ -23,17 +23,13 @@ type stallWriter struct {
 	status  int
 }
 
-// newStallWriter wraps w; timeout <= 0 returns w unchanged.
-func newStallWriter(w http.ResponseWriter, timeout time.Duration) http.ResponseWriter {
-	if timeout <= 0 {
-		return w
-	}
+func newStallWriter(w http.ResponseWriter, timeout time.Duration) *stallWriter {
 	return &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), timeout: timeout}
 }
 
 // newSessionRangeWriter gives the entire range the lifetime of its session.
 func newSessionRangeWriter(w http.ResponseWriter, request, session context.Context, timeout time.Duration) (*stallWriter, context.Context, func()) {
-	sw := &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), timeout: timeout}
+	sw := newStallWriter(w, timeout)
 	if session == nil {
 		return sw, request, func() {}
 	}

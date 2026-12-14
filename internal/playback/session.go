@@ -534,6 +534,7 @@ func (s *session) adopt(g *generation) {
 	info := g.infoSnapshot()
 	s.name = g.src.Name()
 	s.contentType = contentTypeForInfo(info, s.name, sourceMIME(g.src))
+	// Bind ranges to this opening without exposing its loopback token.
 	sum := sha1.Sum([]byte(g.token))
 	s.etag = `"` + hex.EncodeToString(sum[:10]) + `"`
 	s.modTime = g.res.Release.PubDate

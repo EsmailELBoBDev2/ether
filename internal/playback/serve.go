@@ -300,6 +300,10 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 		}
 	}
 	policy, customResponse := core.RangeResponseFrom(r.Context())
+	if recovered != "" && !webdav && policy.Serve == nil {
+		policy.StrictRanges = true
+		r = r.WithContext(core.WithRangeResponse(r.Context(), policy))
+	}
 	if customResponse && policy.MIME != nil {
 		if pm := policy.MIME(name); pm != "" && (pm != "application/octet-stream" || !strings.HasPrefix(rep.contentType, "audio/")) {
 			rep.contentType = pm

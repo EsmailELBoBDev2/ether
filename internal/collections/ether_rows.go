@@ -84,14 +84,25 @@ func etherRowStableID(id string) int64 {
 	return int64(binary.BigEndian.Uint64(hash[:8])&((1<<48)-1)) + etherRowIDBase
 }
 
+func repairPluginShelfScope(sp *core.CollectionSpec, src core.CollectionSource) {
+	saved, ok := etherSource(*sp)
+	if ok && saved.Kind == src.Kind && saved.List == src.List && sp.MediaType == MediaMixed &&
+		(len(sp.ContentScope) == 0 || slices.Equal(sp.ContentScope, []string{MediaMovie, MediaShow})) {
+		sp.ContentScope = []string{"all"}
+	}
+}
+
 // EnsureEtherRow saves the original template alongside the editable record.
 // Both inserts are idempotent across restarts and safe to retry after a
 // page save fails. IDs are disjoint from ordinary and shipped collections.
 func (s *Service) EnsureEtherRow(ctx context.Context, id, title string, src core.CollectionSource, description, previousID string) error {
-	if src.Kind == EtherRowSource("shelf") && src.List != "" {
+	pluginShelf := src.Kind == EtherRowSource("shelf") && src.List != ""
+	var scope []string
+	if pluginShelf {
 		title, description = pluginShelfCopy(title, description, src)
+		scope = []string{"all"}
 	}
-	sp := core.CollectionSpec{Name: title, Description: description, MediaType: MediaMixed, Sources: []core.CollectionSource{src}, Sort: "source", Refresh: RefreshLive}
+	sp := core.CollectionSpec{Name: title, Description: description, MediaType: MediaMixed, ContentScope: scope, Sources: []core.CollectionSource{src}, Sort: "source", Refresh: RefreshLive}
 	Normalize(&sp)
 	raw, err := specJSON(sp)
 	if err != nil {
@@ -134,6 +145,9 @@ WHERE s.slug=? AND s.builtin=1`, "default:"+previousID, previousID).Scan(&oldRaw
 			}
 		}
 	}
+	if pluginShelf {
+		repairPluginShelfScope(&current, src)
+	}
 	currentRaw, err := specJSON(current)
 	if err != nil {
 		return err
@@ -158,19 +172,26 @@ WHERE s.slug=? AND s.builtin=1`, "default:"+previousID, previousID).Scan(&oldRaw
 	if oldDefault == raw {
 		return tx.Commit()
 	}
-	if oldDefault != "" {
+	if oldDefault != "" || pluginShelf {
 		var saved, previous core.CollectionSpec
 		if err := json.Unmarshal([]byte(savedRaw), &saved); err != nil {
 			return err
 		}
-		if err := json.Unmarshal([]byte(oldDefault), &previous); err != nil {
-			return err
+		if oldDefault != "" {
+			if err := json.Unmarshal([]byte(oldDefault), &previous); err != nil {
+				return err
+			}
+			if saved.Name == previous.Name {
+				saved.Name = title
+			}
+			if saved.Description == previous.Description {
+				saved.Description = description
+			}
 		}
-		if saved.Name == previous.Name {
-			saved.Name = title
-		}
-		if saved.Description == previous.Description {
-			saved.Description = description
+		if pluginShelf {
+			// Startup ensures each declared shelf by ID. Repair its legacy
+			// scope in the same transaction as the new reset template.
+			repairPluginShelfScope(&saved, src)
 		}
 		nextRaw, err := specJSON(saved)
 		if err != nil {

@@ -231,7 +231,12 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 		return nil, res, core.ErrReleaseRejected
 	}
 	var cached *probeCache
-	if rel.GrantedLocalFile() {
+	if local, ok := src.(interface{ StoredMedia() *core.MediaInfo }); ok {
+		if info := local.StoredMedia(); info != nil {
+			cached = &probeCache{releaseID: rel.ID, info: *info, points: indexPointsOf(info.Keyframes), pointsSource: info.KeyframesSource, needsAugment: true}
+		}
+	}
+	if cached == nil && rel.GrantedLocalFile() {
 		cached = m.externalProbeCache(s.title, rel, src.Size(), "")
 	}
 	g, err := m.probeGeneration(ctx, s, res, src, finish, fallback, cached)

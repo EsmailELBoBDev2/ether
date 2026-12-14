@@ -205,8 +205,9 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 		}
 		liveApp := core.LiveApp(ctx)
 		in := &core.KindInput{
-			Title:    &title,
-			SourceID: key.String(),
+			Title:       &title,
+			SourceID:    key.String(),
+			StoredMedia: resolver.StoredFileMedia(ctx, viewer, key),
 			AwaitSource: func(ctx context.Context) (context.Context, error) {
 				return resolver.AwaitKindSource(ctx, viewer, key, kindAccept)
 			},
@@ -315,6 +316,8 @@ type kindMediaSource struct {
 	inner     any
 	releaseID string
 }
+
+func (k *kindMediaSource) StoredMedia() *core.MediaInfo { return k.media.StoredMedia }
 
 func (k *kindMediaSource) ReadAt(p []byte, off int64) (int, error) { return k.media.ReadAt(p, off) }
 func (k *kindMediaSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {

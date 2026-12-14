@@ -113,5 +113,5 @@ func openHostFile(hk *HostKind, src core.PlayableSource) (kindstream.ByteSource,
 	if mime == "" {
 		mime = "video/mp2t"
 	}
-	return &kindLocalFile{File: f, size: info.Size(), mime: mime}, nil
+	return &kindLocalFile{File: f, size: info.Size(), mime: mime, resolvedPath: src.Path}, nil
 }

@@ -183,7 +183,10 @@ func (s *Service) ClientIdentifier() string {
 
 func (s *Service) Close() {
 	s.closeOne.Do(func() {
+		// Synchronize with request-driven lookups adding themselves to wg.
+		s.mu.Lock()
 		s.cancel()
+		s.mu.Unlock()
 		s.wg.Wait()
 	})
 }

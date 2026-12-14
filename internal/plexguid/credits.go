@@ -414,14 +414,14 @@ type creditRevisionReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func currentCreditRevision(ctx context.Context, db creditRevisionReader, k core.RatingKey, guid string) (creditRevision, bool) {
+func currentCreditRevision(ctx context.Context, db creditRevisionReader, k core.RatingKey, guid string) (creditRevision, error) {
 	revision := creditRevision{key: k, guid: guid}
-	var mappedGUID string
-	err := db.QueryRowContext(ctx, `SELECT `+creditStamp+`, COALESCE(m.guid, ?)
+	err := db.QueryRowContext(ctx, `SELECT `+creditStamp+`
 		FROM (SELECT CAST(? AS BIGINT) AS rating_key) k
 		LEFT JOIN catalog_titles t ON t.key=k.rating_key
-		LEFT JOIN plexguid_mappings m ON m.rating_key=k.rating_key`, guid, int64(k)).Scan(&revision.stamp, &mappedGUID)
-	return revision, err == nil && mappedGUID == guid
+		LEFT JOIN plexguid_mappings m ON m.rating_key=k.rating_key
+		WHERE m.guid IS NULL OR m.guid=?`, int64(k), guid).Scan(&revision.stamp)
+	return revision, err
 }
 
 // StoreCredits durably caches tc for (k, guid) stamped against the title's
@@ -433,11 +433,14 @@ func (s *Service) StoreCredits(ctx context.Context, k core.RatingKey, guid strin
 	if _, _, ok := validCreditsGUID(guid); !ok {
 		return nil
 	}
-	revision, ok := currentCreditRevision(ctx, s.db, k, guid)
-	if !ok {
+	revision, err := currentCreditRevision(ctx, s.db, k, guid)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	_, err := s.storeCreditsAtRevision(ctx, revision, tc)
+	if err != nil {
+		return err
+	}
+	_, err = s.storeCreditsAtRevision(ctx, revision, tc)
 	return err
 }
 
@@ -456,9 +459,12 @@ func (s *Service) storeCreditsAtRevision(ctx context.Context, revision creditRev
 	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "plexguid:"+revision.key.String()); err != nil {
 		return false, err
 	}
-	current, ok := currentCreditRevision(ctx, tx, revision.key, revision.guid)
-	if !ok || current != revision {
+	current, err := currentCreditRevision(ctx, tx, revision.key, revision.guid)
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
+	}
+	if err != nil || current != revision {
+		return false, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO plexguid_title_credits(rating_key,guid,catalog_stamp,fetched_at,payload) VALUES(?,?,?,?,?)
 		ON CONFLICT(rating_key) DO UPDATE SET guid=excluded.guid, catalog_stamp=excluded.catalog_stamp, fetched_at=excluded.fetched_at, payload=excluded.payload`,
@@ -598,8 +604,8 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 	if tc, hit := s.CachedCredits(ctx, k, guid); hit {
 		return tc, true
 	}
-	revision, current := currentCreditRevision(ctx, s.db, k, guid)
-	if !current {
+	revision, err := currentCreditRevision(ctx, s.db, k, guid)
+	if err != nil {
 		return TitleCredits{}, false
 	}
 	if s.o.Token == nil || s.o.Token() == "" {
@@ -645,9 +651,9 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 				// An upstream timeout also earns a cooldown. Check the
 				// revision with a live context after the lookup expires.
 				checkCtx, stop := context.WithTimeout(s.ctx, bgLookupTimeout)
-				latest, current := currentCreditRevision(checkCtx, s.db, k, guid)
+				latest, err := currentCreditRevision(checkCtx, s.db, k, guid)
 				stop()
-				shouldCoolDown = current && latest == revision
+				shouldCoolDown = err == nil && latest == revision
 			}
 			s.mu.Lock()
 			delete(s.creditFlights, revision)
@@ -665,20 +671,18 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 	if f == nil || wait <= 0 {
 		return TitleCredits{}, false
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	select {
 	case <-f.done:
 		if !f.ok {
 			return TitleCredits{}, false
 		}
-		if latest, current := currentCreditRevision(ctx, s.db, k, guid); current && latest == revision {
-			return s.CachedCredits(ctx, k, guid)
+		if latest, err := currentCreditRevision(waitCtx, s.db, k, guid); err == nil && latest == revision {
+			return s.CachedCredits(waitCtx, k, guid)
 		}
 		return TitleCredits{}, false
-	case <-timer.C:
-		return TitleCredits{}, false
-	case <-ctx.Done():
+	case <-waitCtx.Done():
 		return TitleCredits{}, false
 	}
 }

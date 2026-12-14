@@ -1,6 +1,7 @@
 package newznab
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 )
 
 const (
@@ -38,12 +40,14 @@ type searchCacheWrite struct {
 // A manager owns one lazy writer for all of its indexers. A newer answer
 // replaces a queued answer for the same key. A full queue drops cache fills.
 type searchCacheWriter struct {
-	db      *sql.DB
-	mu      sync.Mutex
-	pending map[string]*searchCacheWrite
-	idle    chan struct{}
-	cancel  context.CancelFunc
-	closed  bool
+	db       *sql.DB
+	mu       sync.Mutex
+	pending  map[string]*searchCacheWrite
+	nzbs     map[string]nzbCacheWrite
+	nzbBytes int
+	idle     chan struct{}
+	cancel   context.CancelFunc
+	closed   bool
 }
 
 func (w *searchCacheWriter) put(job *searchCacheWrite) {
@@ -56,12 +60,58 @@ func (w *searchCacheWriter) put(job *searchCacheWrite) {
 		w.pending = make(map[string]*searchCacheWrite)
 	}
 	w.pending[job.key] = job
+	w.startLocked()
+}
+
+func (w *searchCacheWriter) startLocked() {
 	if w.idle == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		w.cancel = cancel
 		w.idle = make(chan struct{})
 		go w.run(ctx)
 	}
+}
+
+type nzbCacheWrite struct {
+	client *Client
+	rel    core.Release
+	body   []byte
+}
+
+func (c *Client) nzbCacheKey(r core.Release) string {
+	return c.indexerID() + "|" + searchIdentity(c.Config()) + "|" + nzbFlightKey(r)
+}
+
+func (c *Client) keepPlaybackNZB(ctx context.Context, r core.Release, body []byte) error {
+	// Plugin references and PostgreSQL's cross-node grab lock require the
+	// descriptor to be durable before the flight releases it.
+	if c.cacheWriter == nil || !playbackAccounting(ctx) || isPluginSearchNZB(r) || store.DialectOf(c.db) == store.Postgres {
+		return c.keepNZB(ctx, r, body)
+	}
+	if c.vault == nil {
+		return vault.ErrPayloadMissing
+	}
+	w := c.cacheWriter
+	key := c.nzbCacheKey(r)
+	copyBody := bytes.Clone(body)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.closed && len(w.nzbs) < 8 && w.nzbBytes+len(body) <= 64<<20 && w.nzbs[key].body == nil {
+		if w.nzbs == nil {
+			w.nzbs = make(map[string]nzbCacheWrite)
+		}
+		w.nzbs[key] = nzbCacheWrite{client: c, rel: r, body: copyBody}
+		w.nzbBytes += len(body)
+		w.startLocked()
+	}
+	return nil
+}
+
+func (w *searchCacheWriter) pendingNZB(key string) []byte {
+	w.mu.Lock()
+	body := w.nzbs[key].body
+	w.mu.Unlock()
+	return bytes.Clone(body)
 }
 
 func (w *searchCacheWriter) ready(key string, now time.Time) string {
@@ -89,8 +139,9 @@ func (w *searchCacheWriter) close() {
 func (w *searchCacheWriter) run(ctx context.Context) {
 	for {
 		w.mu.Lock()
-		if w.closed || len(w.pending) == 0 {
+		if w.closed || (len(w.pending) == 0 && len(w.nzbs) == 0) {
 			w.pending = nil
+			w.nzbs, w.nzbBytes = nil, 0
 			w.cancel()
 			close(w.idle)
 			w.idle, w.cancel = nil, nil
@@ -104,11 +155,26 @@ func (w *searchCacheWriter) run(ctx context.Context) {
 				break
 			}
 		}
+		var nzbKey string
+		var nzbWrite nzbCacheWrite
+		for nzbKey, nzbWrite = range w.nzbs {
+			break
+		}
 		w.mu.Unlock()
 
 		w.flush(ctx, batch)
+		if nzbKey != "" && ctx.Err() == nil {
+			// Preserve the original indexer binding across reload.
+			if nzbKey == nzbWrite.client.nzbCacheKey(nzbWrite.rel) {
+				nzbWrite.client.persistPlaybackNZB(ctx, nzbWrite.rel, nzbWrite.body)
+			}
+		}
 
 		w.mu.Lock()
+		if nzbKey != "" {
+			delete(w.nzbs, nzbKey)
+			w.nzbBytes -= len(nzbWrite.body)
+		}
 		for _, job := range batch {
 			if w.pending[job.key] == job {
 				delete(w.pending, job.key)

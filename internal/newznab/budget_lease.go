@@ -76,8 +76,8 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 			defer cancel()
 			return c.settleBudgetLease(wctx, lease, ep.id, day, kind, feed, sent)
 		}
-		if sent && playbackAccounting(ctx) {
-			c.queueLeaseSettlement(func() {
+		if sent && playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite {
+			c.queueUsageJob(func() {
 				_, _ = settle(context.Background())
 			})
 			return true, nil

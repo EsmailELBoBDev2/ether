@@ -283,16 +283,28 @@ func playbackAccounting(ctx context.Context) bool {
 	return core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback
 }
 
-func (c *Client) queueLeaseSettlement(settle func()) {
+func (c *Client) queueUsageJob(job func()) {
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
-	if len(c.leasePending) >= 64 {
-		// The provisional charge is already durable and the lease
-		// expires on its own. Never discard an actual indexer response.
+	if len(c.usageJobs) >= 64 {
+		// Provisional charges already live in the database and expire.
+		// Cache fills and counters can wait for the next observation.
 		return
 	}
-	c.leasePending = append(c.leasePending, settle)
+	c.usageJobs = append(c.usageJobs, job)
 	c.startUsageWriterLocked()
+}
+
+func (c *Client) saveOptional(ctx context.Context, write func(context.Context)) {
+	if !playbackAccounting(ctx) {
+		write(ctx)
+		return
+	}
+	c.queueUsageJob(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		write(ctx)
+	})
 }
 
 func (c *Client) drainUsage() {
@@ -302,17 +314,17 @@ func (c *Client) drainUsage() {
 		c.identityPending = nil
 		usage := c.usagePending
 		c.usagePending = nil
-		leases := c.leasePending
-		c.leasePending = nil
-		if len(batch) == 0 && len(usage) == 0 && len(leases) == 0 {
+		jobs := c.usageJobs
+		c.usageJobs = nil
+		if len(batch) == 0 && len(usage) == 0 && len(jobs) == 0 {
 			close(c.identityDone)
 			c.identityDone = nil
 			c.identityMu.Unlock()
 			return
 		}
 		c.identityMu.Unlock()
-		for _, settle := range leases {
-			settle()
+		for _, job := range jobs {
+			job()
 		}
 		for key, count := range batch {
 			c.writeIdentityUsage(key, count)

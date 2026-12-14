@@ -535,7 +535,7 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 				}
 			}
 			if playbackAccounting(ctx) {
-				c.queueLeaseSettlement(warn)
+				c.queueUsageJob(warn)
 			} else {
 				warn()
 			}
@@ -774,12 +774,15 @@ func (c *Client) capsToDB(ctx context.Context, caps *Caps, endpoint string) {
 	if err != nil {
 		return
 	}
-	if _, err := c.db.ExecContext(ctx,
-		`INSERT INTO newznab_caps(indexer_id, caps, fetched_at, endpoint) VALUES (?,?,?,?)
-		 ON CONFLICT(indexer_id) DO UPDATE SET caps=excluded.caps, fetched_at=excluded.fetched_at, endpoint=excluded.endpoint`,
-		c.indexerID(), string(raw), c.now().Unix(), endpoint); err != nil {
-		if debuggate.Enabled(context.Background(), c.log) {
-			c.log.Debug("newznab caps save failed", "outcome", logredact.ErrorKind(err))
+	id, at := c.indexerID(), c.now().Unix()
+	c.saveOptional(ctx, func(ctx context.Context) {
+		if _, err := c.db.ExecContext(ctx,
+			`INSERT INTO newznab_caps(indexer_id, caps, fetched_at, endpoint) VALUES (?,?,?,?)
+			 ON CONFLICT(indexer_id) DO UPDATE SET caps=excluded.caps, fetched_at=excluded.fetched_at, endpoint=excluded.endpoint
+			 WHERE newznab_caps.fetched_at <= excluded.fetched_at`, id, string(raw), at, endpoint); err != nil {
+			if debuggate.Enabled(ctx, c.log) {
+				c.log.Debug("newznab caps save failed", "outcome", logredact.ErrorKind(err))
+			}
 		}
-	}
+	})
 }

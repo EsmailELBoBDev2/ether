@@ -44,7 +44,7 @@ func historyField(value string) string {
 		return value
 	}
 	end := historyFieldLimit
-	for !utf8.RuneStart(value[end]) {
+	for end > 0 && !utf8.RuneStart(value[end]) {
 		end--
 	}
 	return value[:end]

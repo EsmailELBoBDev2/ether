@@ -90,11 +90,12 @@ func CarryVerdictWrites(dst, src context.Context) context.Context {
 }
 
 type verdictWriter struct {
-	mu      sync.Mutex
-	pending map[string]torrentVerdict
-	running bool
-	closed  bool
-	wg      sync.WaitGroup
+	mu       sync.Mutex
+	pending  map[string]torrentVerdict
+	payloads map[string]*payloadWrite
+	running  bool
+	closed   bool
+	wg       sync.WaitGroup
 }
 
 func (w *verdictWriter) enqueue(s *Service, batch map[string]torrentVerdict) {
@@ -112,6 +113,10 @@ func (w *verdictWriter) enqueue(s *Service, batch map[string]torrentVerdict) {
 			}
 		}
 	}
+	w.startLocked(s)
+}
+
+func (w *verdictWriter) startLocked(s *Service) {
 	if !w.running {
 		w.running = true
 		w.wg.Add(1)
@@ -125,7 +130,14 @@ func (w *verdictWriter) run(s *Service) {
 		w.mu.Lock()
 		batch := w.pending
 		w.pending = nil
-		if len(batch) == 0 {
+		payloads := make(map[string]*payloadWrite)
+		for key, p := range w.payloads {
+			payloads[key] = p
+			if len(payloads) == 8 {
+				break
+			}
+		}
+		if len(batch) == 0 && len(payloads) == 0 {
 			w.running = false
 			w.mu.Unlock()
 			return
@@ -138,6 +150,7 @@ func (w *verdictWriter) run(s *Service) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		s.writeTorrentVerdicts(ctx, rows, true)
 		cancel()
+		w.flushPayloads(s, payloads)
 	}
 }
 

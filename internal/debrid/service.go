@@ -583,7 +583,7 @@ func (e *entry) observeTransition(now time.Time, err error) (ev *backoffEvent, p
 		}
 		return nil, prevState, 0
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, core.ErrDebridAddPaced) || errors.Is(err, errListNotCounted) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, core.ErrDebridAddPaced) || errors.Is(err, errListNotCounted) || errors.Is(err, core.ErrPreparing) || store.IsDatabaseWriteContention(err) {
 		return nil, prevState, 0
 	}
 	e.stats.Failures++
@@ -1424,13 +1424,20 @@ func (s *Service) storedPayload(ctx context.Context, key string) (Payload, bool)
 	}
 	var raw string
 	var at int64
-	if err := s.db.QueryRowContext(ctx, `SELECT payload, updated_at FROM debrid_payloads WHERE release_key = ?`, key).Scan(&raw, &at); err != nil {
-		return Payload{}, false
+	if pending, ok := s.verdictWriter.payload(key); ok && pending.raw != "" {
+		raw, at = pending.raw, pending.at
+	} else {
+		if err := s.db.QueryRowContext(ctx, `SELECT payload, updated_at FROM debrid_payloads WHERE release_key = ?`, key).Scan(&raw, &at); err != nil {
+			return Payload{}, false
+		}
 	}
 	if s.now().Sub(time.Unix(at, 0)) > s.opts.PayloadTTL {
 		return Payload{}, false
 	}
 	p, err := DecodePayload([]byte(raw))
+	if pending, ok := s.verdictWriter.payload(key); ok && pending.removes(p) {
+		return Payload{}, false
+	}
 	if err == nil && p.Private && p.InfoHash != "" {
 		// A stored private descriptor counts after a restart.
 		core.NotePrivateHashes(ctx, []string{p.InfoHash})
@@ -1445,11 +1452,9 @@ func (s *Service) savePayload(ctx context.Context, p Payload) {
 	if s.db == nil || p.Key == "" {
 		return
 	}
-	_, err := s.db.ExecContext(context.WithoutCancel(ctx), `INSERT INTO debrid_payloads (release_key, payload, updated_at) VALUES (?, ?, ?)
-ON CONFLICT (release_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
-		p.Key, string(p.Encode()), now.Unix())
-	if err != nil {
-		s.log.Debug("debrid: save payload", "err", err)
+	raw := p.Encode()
+	if len(raw) <= maxStoredPayloadBytes {
+		s.verdictWriter.enqueuePayload(s, p.Key, payloadWrite{raw: string(raw), at: now.Unix()})
 	}
 }
 

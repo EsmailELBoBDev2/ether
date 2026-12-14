@@ -154,7 +154,7 @@ func ServeVelaWithBrand(w http.ResponseWriter, r *http.Request, dir string, bran
 		}
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("Service-Worker-Allowed", basePath)
-		serveStaticVelaFile(w, r, f, rel, s)
+		serveStaticVelaFile(w, r, f, rel)
 		return
 	}
 	// Branded or release PWA icons: always served with no-cache and ETag.
@@ -173,7 +173,7 @@ func ServeVelaWithBrand(w http.ResponseWriter, r *http.Request, dir string, bran
 		if e == nil && s.Mode().IsRegular() {
 			w.Header().Set("Content-Type", fallbackCT)
 			setVelaDocumentHeaders(w, fallbackCT == "image/svg+xml")
-			serveStaticVelaFile(w, r, f, rel, s)
+			serveStaticVelaFile(w, r, f, rel)
 			return
 		}
 		http.NotFound(w, r)
@@ -190,14 +190,14 @@ func ServeVelaWithBrand(w http.ResponseWriter, r *http.Request, dir string, bran
 		indexPath = rel
 	}
 	if indexPath != "" {
-		if info, err := f.Stat(indexPath); err == nil && usableLaunchFile(info) {
+		if info, err := f.Stat(indexPath); err == nil && info.Mode().IsRegular() {
 			if s.IsDir() && !strings.HasSuffix(rel, "/") {
 				target := url.URL{Path: basePath + "/" + rel + "/", RawQuery: r.URL.RawQuery, ForceQuery: r.URL.ForceQuery}
 				w.Header().Set("Cache-Control", veladist.CacheControlRevalidate)
 				http.Redirect(w, r, target.String(), http.StatusPermanentRedirect)
 				return
 			}
-			serveStaticVelaFile(w, r, f, indexPath, info)
+			serveStaticVelaFile(w, r, f, indexPath)
 			return
 		}
 	}
@@ -210,7 +210,7 @@ func ServeVelaWithBrand(w http.ResponseWriter, r *http.Request, dir string, bran
 		return
 	}
 	if e == nil && s.Mode().IsRegular() {
-		serveStaticVelaFile(w, r, f, rel, s)
+		serveStaticVelaFile(w, r, f, rel)
 		return
 	}
 	if velaSubresource(r, rel) {
@@ -241,24 +241,20 @@ func velaSubresource(r *http.Request, rel string) bool {
 	return false
 }
 
-func launchFileReady(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, "index.html"))
-	return err == nil && usableLaunchFile(info)
-}
-
-func usableLaunchFile(info os.FileInfo) bool {
-	return info.Mode().IsRegular() && info.Size() > 0
-}
-
 const maxVelaContentETagBytes = 2 << 20
 
-func serveStaticVelaFile(w http.ResponseWriter, r *http.Request, root *os.Root, rel string, info os.FileInfo) {
+func serveStaticVelaFile(w http.ResponseWriter, r *http.Request, root *os.Root, rel string) {
 	file, err := root.Open(rel)
 	if err != nil {
 		http.Error(w, "Vela client is unavailable", 503)
 		return
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		http.Error(w, "Vela client is unavailable", 503)
+		return
+	}
 
 	cc := veladist.StaticCacheControl(rel)
 	w.Header().Set("Cache-Control", cc)
@@ -285,11 +281,15 @@ func serveStaticVelaFile(w http.ResponseWriter, r *http.Request, root *os.Root, 
 			http.Error(w, "Vela client is unavailable", 503)
 			return
 		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			http.Error(w, "Vela client is unavailable", 503)
+			return
+		}
 		digest = hash.Sum(nil)
 	}
 	w.Header().Set("ETag", velaETag(digest))
-	// ServeContent seeks before delivering the body. Dates cannot validate
-	// files that can be replaced while retaining their original timestamp.
+	// Dates cannot validate files that can be replaced while retaining their
+	// original timestamp.
 	http.ServeContent(w, r, info.Name(), time.Time{}, content)
 }
 

@@ -1055,6 +1055,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 		if !knownSlots[sl.Slot] {
 			add(base+".slot", "unknown slot "+strconv.Quote(sl.Slot))
 		}
+		if sl.Slot == "title.detail" && !m.HasCapability(CapUI) {
+			add("ether.capabilities", "ui is required for title.detail")
+		}
 		label(base+".label", sl.Label, 40)
 		if !keyRe.MatchString(sl.Key) {
 			add(base+".key", "must be a simple key")
@@ -1117,6 +1120,18 @@ var knownSlots = map[string]bool{
 	"dashboard.panel": true, "actionMenu.title": true,
 	"actionMenu.viewer": true, "actionMenu.collection": true,
 	"actionMenu.release": true, "command": true,
+}
+
+func hasTitleDetailSlot(m Manifest) bool {
+	if m.Ether == nil {
+		return false
+	}
+	for _, sl := range m.Ether.Contributes.Slots {
+		if sl.Slot == "title.detail" && strings.HasPrefix(sl.Route, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 func validateLiveFeeds(m Manifest, add func(string, string), label func(string, string, int)) {

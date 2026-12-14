@@ -10199,6 +10199,10 @@ type Request struct {
 	// the two hint capabilities. Other POSTs to that route (setup tests,
 	// schedules, flow actions) are ordinary calls. Host-side only.
 	CacheHintPlay bool `json:"-"`
+	// TitleDetail marks a background title.detail slot lookup: Deadline uses
+	// the 8-second title-detail budget (within the granted deadline and the
+	// caller's context deadline) regardless of route prefix. Host-side only.
+	TitleDetail bool `json:"-"`
 	// CheckResponse validates a successful body before recording the call. Host-side only.
 	CheckResponse func(json.RawMessage) error `json:"-"`
 }
@@ -26235,8 +26239,27 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 		})
 	}
 	for _, sl := range man.Ether.Contributes.Slots {
-		// title.detail answers {"detail": ...} data for item pages, not a view.
-		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" || sl.Slot == "title.detail" {
+		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" {
+			continue
+		}
+		if sl.Slot == "title.detail" {
+			// title.detail answers {"detail": ...} structured data for item pages, not a ViewSpec view.
+			fixtures = append(fixtures, routeFixture{
+				method:        "GET",
+				path:          sl.Route,
+				query:         map[string][]string{"type": {"movie"}, "tmdbId": {"550"}, "imdbId": {"tt0137523"}, "title": {"Fight Club"}, "year": {"1999"}},
+				allowNotFound: true,
+				validate: func(resp wasm.Response) string {
+					if resp.Status == 204 || len(bytes.TrimSpace(resp.Body)) == 0 {
+						return ""
+					}
+					var doc map[string]any
+					if err := decodeResponseBody(resp.Body, &doc); err != nil {
+						return "title.detail response must be a JSON object: " + err.Error()
+					}
+					return ""
+				},
+			})
 			continue
 		}
 		route := sl.Route
@@ -30278,6 +30301,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 		if !knownSlots[sl.Slot] {
 			add(base+".slot", "unknown slot "+strconv.Quote(sl.Slot))
 		}
+		if sl.Slot == "title.detail" && !m.HasCapability(CapUI) {
+			add("ether.capabilities", "ui is required for title.detail")
+		}
 		label(base+".label", sl.Label, 40)
 		if !keyRe.MatchString(sl.Key) {
 			add(base+".key", "must be a simple key")
@@ -30344,6 +30370,22 @@ var knownSlots = map[string]bool{
 	"dashboard.panel": true, "actionMenu.title": true,
 	"actionMenu.viewer": true, "actionMenu.collection": true,
 	"actionMenu.release": true, "command": true,
+}
+``````
+
+## Source: internal/plugins/manifest.go#hasTitleDetailSlot
+
+``````
+func hasTitleDetailSlot(m Manifest) bool {
+	if m.Ether == nil {
+		return false
+	}
+	for _, sl := range m.Ether.Contributes.Slots {
+		if sl.Slot == "title.detail" && strings.HasPrefix(sl.Route, "/") {
+			return true
+		}
+	}
+	return false
 }
 ``````
 

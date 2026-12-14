@@ -1445,8 +1445,27 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 		})
 	}
 	for _, sl := range man.Ether.Contributes.Slots {
-		// title.detail answers {"detail": ...} data for item pages, not a view.
-		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" || sl.Slot == "title.detail" {
+		if strings.HasPrefix(sl.Slot, "actionMenu.") || sl.Slot == "command" {
+			continue
+		}
+		if sl.Slot == "title.detail" {
+			// title.detail answers {"detail": ...} structured data for item pages, not a ViewSpec view.
+			fixtures = append(fixtures, routeFixture{
+				method:        "GET",
+				path:          sl.Route,
+				query:         map[string][]string{"type": {"movie"}, "tmdbId": {"550"}, "imdbId": {"tt0137523"}, "title": {"Fight Club"}, "year": {"1999"}},
+				allowNotFound: true,
+				validate: func(resp wasm.Response) string {
+					if resp.Status == 204 || len(bytes.TrimSpace(resp.Body)) == 0 {
+						return ""
+					}
+					var doc map[string]any
+					if err := decodeResponseBody(resp.Body, &doc); err != nil {
+						return "title.detail response must be a JSON object: " + err.Error()
+					}
+					return ""
+				},
+			})
 			continue
 		}
 		route := sl.Route

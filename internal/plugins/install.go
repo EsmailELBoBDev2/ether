@@ -1593,6 +1593,10 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 		m.forgetSeasons(id)
 		m.broadcast(ctx)
 	}
+	if len(resolved) == 0 && hasTitleDetailSlot(r.Manifest) {
+		m.syncDescriptors(ctx, r)
+		m.broadcast(ctx)
+	}
 	return resolved, nil
 }
 

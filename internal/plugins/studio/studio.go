@@ -868,6 +868,9 @@ func (s *Studio) PreviewProject(
 			}
 			if route == "" {
 				for _, sl := range man.Ether.Contributes.Slots {
+					if sl.Slot == "title.detail" {
+						continue
+					}
 					if sl.Key == page || sl.Slot == page || strings.ReplaceAll(sl.Slot, ".", "-") == page {
 						route = sl.Route
 						break
@@ -879,9 +882,15 @@ func (s *Studio) PreviewProject(
 			page = man.Ether.Contributes.Pages[0].Key
 			route = man.Ether.Contributes.Pages[0].Route
 		}
-		if route == "" && len(man.Ether.Contributes.Slots) > 0 {
-			page = man.Ether.Contributes.Slots[0].Key
-			route = man.Ether.Contributes.Slots[0].Route
+		if route == "" {
+			for _, sl := range man.Ether.Contributes.Slots {
+				if sl.Slot == "title.detail" || sl.Route == "" {
+					continue
+				}
+				page = sl.Key
+				route = sl.Route
+				break
+			}
 		}
 	}
 	if route == "" {

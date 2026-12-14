@@ -1327,8 +1327,14 @@ button.catalog-next:hover {
 .catalog-query-unified .catalog-query-search > button,
 .catalog-query-unified .catalog-header-actions > button,
 .catalog-query-unified .catalog-tools > button,
-.catalog-query-unified .catalog-compact-action {
+.catalog-query-unified .catalog-compact-action,
+.catalog-query-unified .catalog-narrow-action {
   padding-inline: 8px;
+}
+.catalog-compact-tooltip,
+.catalog-narrow-tooltip,
+.catalog-narrow-icon {
+  display: none;
 }
 .catalog-query-unified .catalog-header-actions > a {
   white-space: nowrap;

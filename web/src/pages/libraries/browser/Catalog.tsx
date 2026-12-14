@@ -552,16 +552,16 @@ export function CatalogBrowser({
   const libraryToolbar = !!libraryScope?.id;
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
   const viewTools = (
-    <div className="catalog-tools">
+    <div className="catalog-tools catalog-view-tools">
       {watchlistPicker(libraryToolbar && list)}
       <Tooltip
         content={t("Find on TMDB")}
-        className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0 hidden"
+        className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0"
       >
         <Button
           size="sm"
           variant="ghost"
-          className="catalog-compact-action"
+          className="catalog-compact-action catalog-find-title"
           aria-label={t("Find on TMDB")}
           onClick={() => setLookupOpen(true)}
         >
@@ -572,6 +572,7 @@ export function CatalogBrowser({
       <Button
         size="sm"
         variant="ghost"
+        className="catalog-toolbar-icon"
         onClick={() => {
           void results.reload();
           void refreshHealth();
@@ -604,7 +605,7 @@ export function CatalogBrowser({
     </div>
   );
   const sortTools = (
-    <div className="catalog-tools">
+    <div className="catalog-tools catalog-sort-tools">
       {aiResult?.busy ? (
         <Button variant="ghost" onClick={ai.stop}>
           {t("Stop")}
@@ -612,6 +613,7 @@ export function CatalogBrowser({
       ) : null}
       {collection || aiActive ? null : (
         <ToolbarPicker
+          className="catalog-sort-picker"
           ariaLabel={t("Sort titles")}
           value={sort}
           options={SORTS}
@@ -621,6 +623,7 @@ export function CatalogBrowser({
       {!collection && !aiActive ? (
         <>
           <ToolbarPicker
+            className="catalog-sort-picker"
             ariaLabel={t("Secondary sort")}
             value={params.get("secondarySort") || ""}
             onChange={(v) => update("secondarySort", v)}
@@ -629,6 +632,7 @@ export function CatalogBrowser({
           <Button
             size="sm"
             variant="ghost"
+            className="catalog-toolbar-icon"
             aria-label={t("Reverse sort direction")}
             onClick={() => update("desc", desc ? "0" : "1")}
           >
@@ -638,6 +642,7 @@ export function CatalogBrowser({
             <Button
               size="sm"
               variant="ghost"
+              className="catalog-toolbar-icon"
               aria-label={`${t("Secondary sort")} · ${t("Reverse sort direction")}`}
               onClick={() => update("secondaryDesc", secondaryDesc ? "0" : "1")}
             >
@@ -681,11 +686,11 @@ export function CatalogBrowser({
             {canAdd ? (
               <Tooltip
                 content={t("Add title")}
-                className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0 hidden"
+                className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0"
               >
                 <Button
                   size="sm"
-                  className="catalog-compact-action"
+                  className="catalog-compact-action catalog-list-action"
                   aria-label={t("Add title")}
                   onClick={() =>
                     setCreate({

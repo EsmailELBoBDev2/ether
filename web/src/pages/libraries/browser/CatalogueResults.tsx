@@ -1,5 +1,5 @@
 import { Button, Checkbox, Popover } from "@braedonsaunders/appkit-ui";
-import { Bookmark, ChevronDown, ListChecks, X } from "lucide-react";
+import { Bookmark, ChevronDown, Columns3, ListChecks, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -16,6 +16,7 @@ import { Artwork } from "../../../components/Artwork";
 import type { TitleCard } from "../../../lib/contract";
 import { fixed } from "../../../lib/format";
 import { t, tn } from "../../../i18n";
+import { CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
 import { SelectionAction } from "./SelectionAction";
 import "./CatalogueResults.css";
 
@@ -356,7 +357,7 @@ export function CatalogueResults({
           type="button"
           variant="outline"
           size="sm"
-          className={list ? "gap-1 px-2" : undefined}
+          className={list ? "catalog-select-action gap-1 px-2" : undefined}
           aria-haspopup={selecting ? "menu" : undefined}
           aria-expanded={selecting ? selectionOpen : undefined}
           onClick={() => (selecting ? setSelectionOpen(!selectionOpen) : setSelectionMode(true))}
@@ -399,6 +400,21 @@ export function CatalogueResults({
         {selectionActions}
       </div>
     </Popover>
+  );
+  const columnsButton = (
+    <Button
+      size="sm"
+      variant="outline"
+      className={menu ? "catalog-list-action catalog-narrow-action px-2" : "ms-auto"}
+      aria-label={t("Columns")}
+      aria-haspopup="dialog"
+      aria-expanded={columnsOpen}
+      onClick={() => setColumnsOpen(!columnsOpen)}
+    >
+      {menu && <Columns3 size={14} className="catalog-narrow-icon" aria-hidden />}
+      <span>{t("Columns")}</span>
+      <ChevronDown size={13} className="text-fg-subtle" aria-hidden />
+    </Button>
   );
   const resultOptions = (
     <div className={`catalogue-result-options${toolbarTarget ? " in-toolbar" : ""}`}>
@@ -445,17 +461,13 @@ export function CatalogueResults({
           onOpenChange={setColumnsOpen}
           align="end"
           trigger={
-            <Button
-              size="sm"
-              variant="outline"
-              className={menu ? "px-2" : "ms-auto"}
-              aria-haspopup="dialog"
-              aria-expanded={columnsOpen}
-              onClick={() => setColumnsOpen(!columnsOpen)}
-            >
-              {t("Columns")}
-              <ChevronDown size={13} className="text-fg-subtle" aria-hidden />
-            </Button>
+            menu ? (
+              <CatalogToolbarTooltip label={t("Columns")} className="catalog-narrow-tooltip">
+                {columnsButton}
+              </CatalogToolbarTooltip>
+            ) : (
+              columnsButton
+            )
           }
         >
           <div className="grid gap-2 p-3 text-sm">

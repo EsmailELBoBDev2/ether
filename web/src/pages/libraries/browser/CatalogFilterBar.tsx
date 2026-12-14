@@ -1,8 +1,9 @@
 import { Button, Input, Select } from "@braedonsaunders/appkit-ui";
-import { Plus, Sparkles, Undo2, X } from "lucide-react";
+import { ListFilter, Plus, Sparkles, Undo2, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "../../../i18n";
 import { CatalogSearch } from "./CatalogSearch";
+import { CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
 import { catalogValueLabel } from "./catalogValueLabel";
 import { api, apiFetch } from "../../../lib/api";
 import { useAsync, useDebouncedValue } from "../../../lib/hooks";
@@ -315,18 +316,23 @@ export function CatalogFilterBar({
           }
         />
         {!collection ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setPicker(!picker);
-              setEditing(null);
-            }}
-            aria-expanded={picker}
-          >
-            <Plus size={14} />
-            {t("Filter")}
-          </Button>
+          <CatalogToolbarTooltip label={t("Filter")} className="catalog-narrow-tooltip">
+            <Button
+              size="sm"
+              variant="outline"
+              className="catalog-list-action catalog-narrow-action"
+              onClick={() => {
+                setPicker(!picker);
+                setEditing(null);
+              }}
+              aria-label={t("Filter")}
+              aria-expanded={picker}
+            >
+              <Plus size={14} aria-hidden />
+              <ListFilter size={14} className="catalog-narrow-icon" aria-hidden />
+              <span>{t("Filter")}</span>
+            </Button>
+          </CatalogToolbarTooltip>
         ) : null}
         {actions ? <div className="catalog-header-actions">{actions}</div> : null}
       </div>

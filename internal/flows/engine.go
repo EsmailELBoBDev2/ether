@@ -657,26 +657,9 @@ func (e *Engine) ingestEvent(ctx context.Context, ev events.Envelope, outboxID i
 		for _, f := range flowsSnap {
 			limits := f.Limits.Effective()
 			for _, n := range f.Graph.Nodes {
-				if n.Disabled || n.Kind != NodeTriggerEvent {
-					continue
-				}
-				cfg, decErr := DecodeConfig[EventTriggerConfig](n)
-				if decErr != nil {
-					continue
-				}
-				if !matchesAnyPattern(cfg.Events, ev.Type) {
-					continue
-				}
 				// Trigger pre-filter: evaluate before touching DB or rate-limit tokens.
-				if cfg.Filter != nil && !cfg.Filter.IsEmpty() {
-					ec, ecErr := getEvalCtx()
-					if ecErr != nil {
-						continue
-					}
-					ok, _, evalErr := EvalConditionGroup(*cfg.Filter, ec)
-					if evalErr != nil || !ok {
-						continue
-					}
+				if result := evaluateEventTrigger(n, ev, getEvalCtx); !result.matched {
+					continue
 				}
 
 				runID := NewRunID()
@@ -895,7 +878,7 @@ func (e *Engine) runClaimed(ctx context.Context, run Run) {
 		}
 		return
 	}
-	if _, _, execErr := e.executeRun(ctx, run, *flow, modeDurable, true); execErr != nil && ctx.Err() == nil {
+	if _, _, execErr := e.executeRun(ctx, run, *flow, modeDurable, true, nil); execErr != nil && ctx.Err() == nil {
 		e.logger.Warn("flows: execute run error", "runId", run.ID, "flowId", run.FlowID, "err", execErr)
 	}
 }
@@ -1259,7 +1242,7 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 		return nil, ErrValidationFailed
 	}
 
-	trigNode := selectTestTrigger(flow.Graph, req)
+	trigNode := initialTestTrigger(flow.Graph, req)
 	if trigNode == nil {
 		return nil, ErrValidationFailed
 	}
@@ -1267,45 +1250,26 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 	now := e.now().UTC()
 	ev := req.Event
 	var trigMeta map[string]any
+	var admission *eventTriggerEvaluation
 
 	switch trigNode.Kind {
 	case NodeTriggerEvent:
 		cfg, _ := DecodeConfig[EventTriggerConfig](*trigNode)
 		if ev.Type == "" {
 			ev = e.sampleEventForPatterns(cfg.Events, now)
-		} else if trimmed := strings.TrimSpace(string(ev.Payload)); (trimmed == "" || trimmed == "null") && e.opts.Events != nil {
-			if s, ok := e.opts.Events.Get(ev.Type); ok && s.Sample != nil {
-				ev.Payload = marshalJSONRaw(s.Sample)
+		} else if e.opts.Events != nil {
+			if s, ok := e.opts.Events.Get(ev.Type); ok {
+				if trimmed := strings.TrimSpace(string(ev.Payload)); (trimmed == "" || trimmed == "null") && s.Sample != nil {
+					ev.Payload = marshalJSONRaw(s.Sample)
+				}
 				if ev.Version <= 0 {
-					ev.Version = max(s.Version, 1)
+					ev.Version = s.Version
 				}
 			}
-		}
-		if ev.ID == "" {
-			ev.ID = events.NewID()
-		}
-		if ev.OccurredAt.IsZero() {
-			ev.OccurredAt = now
-		}
-		if ev.Version <= 0 {
-			ev.Version = 1
 		}
 		if len(ev.Payload) == 0 {
 			ev.Payload = json.RawMessage(`{}`)
 		}
-		if ev.Node == "" {
-			ev.Node = e.nodeID
-		}
-		if ev.Source == "" {
-			ev.Source = events.SourceBuiltin
-		}
-		ev.Meta.DryRun = req.DryRun
-		trigMeta = map[string]any{
-			"kind":   string(NodeTriggerEvent),
-			"nodeId": trigNode.ID,
-			"dryRun": req.DryRun,
-		}
-
 	case NodeTriggerManual:
 		cfg, _ := DecodeConfig[ManualTriggerConfig](*trigNode)
 		merged := mergeManualInputs(cfg.Inputs, req.Inputs)
@@ -1316,10 +1280,6 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 		if len(ev.Payload) == 0 {
 			ev.Payload = marshalJSONRaw(merged)
 		}
-		ev.ID = firstNonEmpty(ev.ID, events.NewID())
-		ev.OccurredAt = now
-		ev.Version = max(ev.Version, 1)
-		ev.Meta.DryRun = req.DryRun
 
 	case NodeTriggerWebhook:
 		payload := req.Inputs
@@ -1338,10 +1298,6 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 		if len(ev.Payload) == 0 {
 			ev.Payload = marshalJSONRaw(payload)
 		}
-		ev.ID = firstNonEmpty(ev.ID, events.NewID())
-		ev.OccurredAt = now
-		ev.Version = max(ev.Version, 1)
-		ev.Meta.DryRun = req.DryRun
 
 	case NodeTriggerSchedule:
 		trigMeta = map[string]any{
@@ -1356,10 +1312,11 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 		if len(ev.Payload) == 0 {
 			ev.Payload = json.RawMessage(`{}`)
 		}
-		ev.ID = firstNonEmpty(ev.ID, events.NewID())
-		ev.OccurredAt = now
-		ev.Version = max(ev.Version, 1)
-		ev.Meta.DryRun = req.DryRun
+	}
+	ev = e.completeTestEvent(ev, now, req.DryRun)
+	if trigNode.Kind == NodeTriggerEvent {
+		trigNode, admission = selectTestEventTrigger(flow.Graph, trigNode, req, ev)
+		trigMeta = map[string]any{"kind": string(NodeTriggerEvent), "nodeId": trigNode.ID}
 	}
 
 	ctxRaw, err := encodeRunState(runState{
@@ -1376,7 +1333,7 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 	}
 
 	mode := modeTestLive
-	persist := persistedFlow && !req.DryRun
+	persist := persistedFlow && !req.DryRun && (admission == nil || admission.matched)
 	if req.DryRun {
 		mode = modeTestDry
 		persist = false
@@ -1396,7 +1353,7 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 		DryRun:         req.DryRun,
 		Trigger:        marshalJSONRaw(trigMeta),
 		Context:        ctxRaw,
-		FlowDepth:      1,
+		FlowDepth:      ev.Meta.FlowDepth + 1,
 		StartedAt:      now,
 		UpdatedAt:      now,
 		LeaseOwner:     e.nodeID,
@@ -1408,11 +1365,12 @@ func (e *Engine) TestRun(ctx context.Context, req TestRunRequest) (*TestRunResul
 		}
 	}
 
-	finalRun, steps, err := e.executeRun(ctx, run, flow, mode, persist)
+	finalRun, steps, err := e.executeRun(ctx, run, flow, mode, persist, admission)
 	if err != nil {
 		return nil, err
 	}
-	return &TestRunResult{Run: finalRun, Steps: steps}, nil
+	noMatch := admission != nil && !admission.matched && admission.err == nil
+	return &TestRunResult{Run: finalRun, Steps: steps, NoMatch: noMatch}, nil
 }
 
 // CancelRun cancels an active pending, running, or waiting run and any active
@@ -1748,45 +1706,109 @@ done:
 	}
 }
 
-func selectTestTrigger(g Graph, req TestRunRequest) *Node {
-	if req.Trigger != "" {
-		for i := range g.Nodes {
-			if !g.Nodes[i].Disabled && g.Nodes[i].Kind == req.Trigger {
-				return &g.Nodes[i]
-			}
-		}
+func (e *Engine) completeTestEvent(ev events.Envelope, now time.Time, dryRun bool) events.Envelope {
+	if ev.ID == "" {
+		ev.ID = events.NewID()
 	}
-	if req.Event.Type != "" {
-		var firstEventTrig *Node
-		for i := range g.Nodes {
-			n := &g.Nodes[i]
-			if n.Disabled || n.Kind != NodeTriggerEvent {
-				continue
-			}
-			if firstEventTrig == nil {
-				firstEventTrig = n
-			}
-			if cfg, err := DecodeConfig[EventTriggerConfig](*n); err == nil && matchesAnyPattern(cfg.Events, req.Event.Type) {
-				return n
-			}
-		}
-		if firstEventTrig != nil {
-			return firstEventTrig
-		}
+	if ev.OccurredAt.IsZero() {
+		ev.OccurredAt = now
 	}
-	if len(req.Inputs) > 0 {
-		for i := range g.Nodes {
-			if !g.Nodes[i].Disabled && g.Nodes[i].Kind == NodeTriggerManual {
-				return &g.Nodes[i]
-			}
-		}
+	ev.Version = max(ev.Version, 1)
+	if ev.Node == "" {
+		ev.Node = e.nodeID
 	}
+	if ev.Source == "" {
+		ev.Source = events.SourceBuiltin
+	}
+	ev.Meta.DryRun = dryRun
+	return ev
+}
+
+func initialTestTrigger(g Graph, req TestRunRequest) *Node {
+	var first, event, manual *Node
 	for i := range g.Nodes {
-		if !g.Nodes[i].Disabled && g.Nodes[i].Kind.IsTrigger() {
-			return &g.Nodes[i]
+		n := &g.Nodes[i]
+		if n.Disabled || !n.Kind.IsTrigger() {
+			continue
+		}
+		if req.TriggerNodeID != "" && n.ID != req.TriggerNodeID {
+			continue
+		}
+		if req.Trigger != "" && n.Kind != req.Trigger {
+			continue
+		}
+		if first == nil {
+			first = n
+		}
+		if n.Kind == NodeTriggerEvent && event == nil {
+			event = n
+		}
+		if n.Kind == NodeTriggerManual && manual == nil {
+			manual = n
 		}
 	}
-	return nil
+	if req.Event.Type != "" && event != nil {
+		return event
+	}
+	if len(req.Inputs) > 0 && manual != nil {
+		return manual
+	}
+	return first
+}
+
+// Tests pick one trigger for a trace. Without a node selection, try all enabled
+// event triggers and prefer an admitted one over a diagnostic for a missed one.
+func selectTestEventTrigger(g Graph, initial *Node, req TestRunRequest, ev events.Envelope) (*Node, *eventTriggerEvaluation) {
+	getEvalCtx := sync.OnceValues(func() (EvalContext, error) {
+		return NewEvalContext(ev, nil, nil, nil)
+	})
+	result := evaluateEventTrigger(*initial, ev, getEvalCtx)
+	if result.matched || req.TriggerNodeID != "" {
+		return initial, &result
+	}
+	selected := initial
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		if n == initial || n.Disabled || n.Kind != NodeTriggerEvent {
+			continue
+		}
+		next := evaluateEventTrigger(*n, ev, getEvalCtx)
+		if next.matched {
+			return n, &next
+		}
+		if result.trace == nil && result.err == nil && (next.trace != nil || next.err != nil) {
+			selected, result = n, next
+		}
+	}
+	return selected, &result
+}
+
+type eventTriggerEvaluation struct {
+	matched bool
+	trace   *ConditionTrace
+	err     error
+}
+
+func evaluateEventTrigger(node Node, ev events.Envelope, getEvalCtx func() (EvalContext, error)) eventTriggerEvaluation {
+	if node.Disabled || node.Kind != NodeTriggerEvent || ev.Meta.FlowDepth >= MaxFlowDepth {
+		return eventTriggerEvaluation{}
+	}
+	cfg, err := DecodeConfig[EventTriggerConfig](node)
+	if err != nil {
+		return eventTriggerEvaluation{err: err}
+	}
+	if !matchesAnyPattern(cfg.Events, ev.Type) {
+		return eventTriggerEvaluation{}
+	}
+	if cfg.Filter == nil || cfg.Filter.IsEmpty() {
+		return eventTriggerEvaluation{matched: true}
+	}
+	ec, err := getEvalCtx()
+	if err != nil {
+		return eventTriggerEvaluation{err: err}
+	}
+	matched, trace, err := EvalConditionGroup(*cfg.Filter, ec)
+	return eventTriggerEvaluation{matched: matched && err == nil, trace: &trace, err: err}
 }
 
 func matchesAnyPattern(patterns []string, eventType string) bool {

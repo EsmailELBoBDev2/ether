@@ -230,6 +230,7 @@ func (e *Engine) executeRun(
 	flow Flow,
 	mode execMode,
 	persist bool,
+	admission *eventTriggerEvaluation,
 ) (Run, []RunStep, error) {
 	st, err := decodeRunState(run.Context)
 	if err != nil {
@@ -540,61 +541,51 @@ func (e *Engine) executeRun(
 			continue
 		}
 
-		evalCtx, err := st.evalContext()
-		if err != nil {
-			step.Status = StepFailed
-			step.Error = err.Error()
-			step.FinishedAt = e.now().UTC()
-			return e.failRun(ctx, run, flow, st, &step, memSteps, node.ID, err.Error(), mode, persist)
+		var evalCtx EvalContext
+		if node.Kind != NodeTriggerEvent || admission == nil || admission.matched {
+			var err error
+			evalCtx, err = st.evalContext()
+			if err != nil {
+				step.Status = StepFailed
+				step.Error = err.Error()
+				step.FinishedAt = e.now().UTC()
+				return e.failRun(ctx, run, flow, st, &step, memSteps, node.ID, err.Error(), mode, persist)
+			}
 		}
 
 		switch node.Kind {
 		case NodeTriggerEvent:
-			cfg, err := DecodeConfig[EventTriggerConfig](node)
-			if err != nil {
-				return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, err, mode, persist)
+			if admission != nil && admission.err != nil {
+				return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, admission.err, mode, persist)
 			}
-			redactedEv := redactEventMap(e.opts.Events, st.Event)
+			// Durable runs have already passed admission. Tests also retain the
+			// admission trace for display and can stop at a skipped trigger.
+			matched := admission == nil || admission.matched
 			outMap := map[string]any{
 				"eventType": st.Event.Type,
 				"eventId":   st.Event.ID,
-				"matched":   true,
+				"matched":   matched,
 			}
-			step.Input = marshalJSONRaw(redactedEv)
-			if mode != modeDurable && cfg.Filter != nil && !cfg.Filter.IsEmpty() {
-				matched, trace, evalErr := EvalConditionGroup(*cfg.Filter, evalCtx)
-				if evalErr != nil {
-					return e.failStepOrRun(ctx, run, flow, st, &step, memSteps, node, evalErr, mode, persist)
-				}
-				outMap["matched"] = matched
-				outMap["filter"] = trace
-				step.Output = marshalJSONRaw(outMap)
+			step.Input = marshalJSONRaw(redactEventMap(e.opts.Events, st.Event))
+			step.Status = StepSkipped
+			if matched {
 				step.Status = StepCompleted
-				step.FinishedAt = e.now().UTC()
-				step.DurationMS = max(0, step.FinishedAt.Sub(step.StartedAt).Milliseconds())
-				run.StepCount++
-				st.Steps[node.ID] = map[string]any{"matched": matched, "output": outMap}
-				st.Visited[node.ID] = true
-				st.popNode(node.ID)
-				if matched {
-					step.Branch = HandleNext
-					st.enqueue(outgoingTargets(edgesBySource, node.ID, HandleNext))
-				}
-				if err := checkpoint(&step, &run, nil); err != nil {
-					return run, memSteps, err
-				}
-				continue
+				step.Branch = HandleNext
 			}
-			step.Status = StepCompleted
-			step.Branch = HandleNext
+			if admission != nil && admission.trace != nil {
+				outMap["filter"] = admission.trace
+			}
 			step.Output = marshalJSONRaw(outMap)
+			delete(outMap, "filter")
 			step.FinishedAt = e.now().UTC()
 			step.DurationMS = max(0, step.FinishedAt.Sub(step.StartedAt).Milliseconds())
 			run.StepCount++
 			st.Steps[node.ID] = map[string]any{"output": outMap}
 			st.Visited[node.ID] = true
 			st.popNode(node.ID)
-			st.enqueue(outgoingTargets(edgesBySource, node.ID, HandleNext))
+			if matched {
+				st.enqueue(outgoingTargets(edgesBySource, node.ID, HandleNext))
+			}
 			if err := checkpoint(&step, &run, nil); err != nil {
 				return run, memSteps, err
 			}

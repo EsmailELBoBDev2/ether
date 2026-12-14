@@ -707,11 +707,12 @@ func removeValidationCode(issues []flows.ValidationIssue, code string) []flows.V
 // testRunBody keeps dryRun tri-state: omitted means dry (the design
 // default), so a plain {} can never fire real side effects.
 type testRunBody struct {
-	Graph   *flows.Graph    `json:"graph,omitempty"`
-	DryRun  *bool           `json:"dryRun,omitempty"`
-	Event   events.Envelope `json:"event,omitempty"`
-	Inputs  map[string]any  `json:"inputs,omitempty"`
-	Trigger flows.NodeKind  `json:"trigger,omitempty"`
+	Graph         *flows.Graph    `json:"graph,omitempty"`
+	DryRun        *bool           `json:"dryRun,omitempty"`
+	Event         events.Envelope `json:"event,omitempty"`
+	Inputs        map[string]any  `json:"inputs,omitempty"`
+	Trigger       flows.NodeKind  `json:"trigger,omitempty"`
+	TriggerNodeID string          `json:"triggerNodeId,omitempty"`
 }
 
 func (a *FlowsAPI) handleTestDraft(w http.ResponseWriter, r *http.Request) {
@@ -751,18 +752,19 @@ func (a *FlowsAPI) runTest(w http.ResponseWriter, r *http.Request, flowID string
 		body.Graph = &g
 	}
 	result, err := a.deps.Runtime.TestRun(r.Context(), flows.TestRunRequest{
-		FlowID:  flowID,
-		Graph:   body.Graph,
-		DryRun:  dry,
-		Event:   body.Event,
-		Inputs:  body.Inputs,
-		Trigger: body.Trigger,
+		FlowID:        flowID,
+		Graph:         body.Graph,
+		DryRun:        dry,
+		Event:         body.Event,
+		Inputs:        body.Inputs,
+		Trigger:       body.Trigger,
+		TriggerNodeID: body.TriggerNodeID,
 	})
 	if err != nil {
 		a.writeStoreError(w, err, "test run")
 		return
 	}
-	if result != nil && result.Run.FlowID != "" {
+	if result != nil && result.Run.FlowID != "" && !result.NoMatch {
 		a.publishRun(r.Context(), &result.Run)
 	}
 	writeJSON(w, http.StatusOK, result)

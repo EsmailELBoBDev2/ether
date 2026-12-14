@@ -802,11 +802,21 @@ func (c *Client) send(client *http.Client, req *http.Request, id config.Identity
 	return resp, sent, err
 }
 
+type searchReservedLogKey struct{}
+
 func (c *Client) budgetedDo(hc *http.Client, req *http.Request, kind string) (*http.Response, bool, error) {
 	ctx := req.Context()
-	finish, err := c.reserveRequest(ctx, kind, true)
+	if hc.Timeout <= 0 {
+		bounded := *hc
+		bounded.Timeout = defaultBudgetLeaseTimeout
+		hc = &bounded
+	}
+	finish, err := c.reserveRequest(ctx, kind, hc.Timeout)
 	if err != nil {
 		return nil, false, err
+	}
+	if reserved, _ := ctx.Value(searchReservedLogKey{}).(*bool); reserved != nil {
+		*reserved = true
 	}
 	if _, _, caps := capsRequest(ctx); kind == "hit" && !caps {
 		noteSearchAdmitted(ctx)
@@ -1899,7 +1909,11 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 	}
 	started := time.Now()
 	admitted := false
+	reserved := false
 	gctx, httpStatus := c.trackHTTPStatus(ctx)
+	if httpStatus != nil {
+		gctx = context.WithValue(gctx, searchReservedLogKey{}, &reserved)
+	}
 	results, err := c.guardSearch(gctx, u, true, c.requestTimeout(), func(ctx context.Context) ([]core.Release, error) {
 		admitted = true
 		started = time.Now()
@@ -1981,6 +1995,7 @@ func (c *Client) requestSearch(ctx context.Context, params url.Values, id config
 		logAttrs := []any{
 			"purpose", usagePurpose(ctx),
 			"admitted", admitted,
+			"reserved", reserved,
 			"results", len(out),
 			"duration_ms", time.Since(started).Milliseconds(),
 		}

@@ -90,6 +90,7 @@ type relayProducer struct {
 	gen       int
 	ingest    *hlsIngest
 	escalated bool
+	copyFirst bool
 	// hedge is a re-encode started beside a copy producer that is slow to
 	// cut its first segment; whichever cuts first becomes the producer.
 	hedge *relayHedge
@@ -208,7 +209,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			tl.startMinMedia, tl.startMedia = cut, cut
 		}
 	}
-	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut}
+	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst}
 	p.bind(ss)
 	tl.producing = p.producing.Load
 	tl.inputHealth = func() (UpstreamHealth, bool) { return p.s.inputHealth(p.sess.Load()) }
@@ -218,6 +219,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	p.ingest.accept = p.accept
 	p.ingest.split = p.split
 	p.ingest.copyFits = p.copyFits
+	p.ingest.skipOverlong = ss.copyFirst
 	return p
 }
 
@@ -545,7 +547,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			return false
 		}
 	}
-	if copyMode && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) && p.s != nil {
+	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) && p.s != nil {
 		if damaged, detail := p.s.segmentDamaged(seg.data); damaged {
 			// A connection can join mid-GOP, ahead of the parameter sets.
 			// Give subsequent opening cuts a chance before escalating.
@@ -626,6 +628,7 @@ func (p *relayProducer) rememberOpeningFailureLocked() bool {
 
 func (p *relayProducer) run(ctx context.Context) {
 	warmed := false
+	allowCopyFallback := !p.copyFirst
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
 	var overlong *overlongRelayCut
@@ -714,7 +717,8 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		ss := p.sess.Load()
 		var input *hlsInput
-		if g := p.s.sessionGrant(ss); g != nil && g.splitPrograms.Load() {
+		g := p.s.sessionGrant(ss)
+		if g != nil && g.splitPrograms.Load() {
 			input = g.hlsIfAny()
 		}
 		if err == errOriginEnded && input != nil {
@@ -815,11 +819,16 @@ func (p *relayProducer) run(ctx context.Context) {
 				p.adoptHedge(h)
 				continue
 			}
-		} else if !programEnding && copyMode && cold && !escalated && !flowing.IsZero() && now.Sub(later(startedAt, flowing)) > hedgeDelay {
+		} else if allowCopyFallback && !programEnding && copyMode && cold && !escalated && !flowing.IsZero() && now.Sub(later(startedAt, flowing)) > hedgeDelay {
 			p.startHedge(ctx)
 		}
 		ended := errors.Is(err, errOriginEnded) || failures >= 15
 		switch {
+		case g.copyInputFailingOver():
+			p.recover(ctx, "shared input switching to a backup")
+		case p.copyFirst && healthy && h.Failed && p.hasBackup():
+			g.notifyCopyInputFailover()
+			p.recover(ctx, "input failed")
 		case reformat != nil && now.Sub(reopened) > 10*time.Second:
 			p.reopen(ctx, *reformat)
 			if p.churn(now) {
@@ -842,14 +851,15 @@ func (p *relayProducer) run(ctx context.Context) {
 			// The tap's same-source reconnects already run; with a backup
 			// at hand the next rung starts now, while the client still
 			// plays its buffer, not after the deadline.
+			g.notifyCopyInputFailover()
 			p.recover(ctx, "input stalled, backup available")
-		case copyMode && !escalated && p.damaged.Load():
+		case allowCopyFallback && copyMode && !escalated && p.damaged.Load():
 			// Re-encode at once (it conceals); Steady takes over when it
 			// has capacity, sharing one encode across viewers.
 			p.noteRelayEscalation("damage", 0)
 			p.wantSteady(ctx, "damage")
 			p.escalate(ctx, "input damage: re-encoding conceals it")
-		case copyMode && !escalated && starvedFor > starveLimit:
+		case allowCopyFallback && copyMode && !escalated && starvedFor > starveLimit:
 			// Copy cannot cut where the source has no keyframe (lost,
 			// or a GOP far longer than the target). Re-encode, which
 			// cuts on its own keyframes.
@@ -1414,7 +1424,20 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	p.launchMu.Lock()
 	p.retireForReplacement()
 	p.launchMu.Unlock()
+	previous := p.s.sessionGrant(ss)
 	p.s.revokeInput(ss)
+	if previous.copyInputFailingOver() && previous.source != "" && previous.source == providerSourceID(c, src) {
+		// Give the other renditions a chance to drop the failed grant so
+		// switching feeds on a one-slot account can acquire the same slot.
+		wait := time.NewTimer(time.Second)
+		defer wait.Stop()
+		select {
+		case <-previous.copyInput.retired:
+		case <-wait.C:
+		case <-sctx.Done():
+			return sctx.Err()
+		}
+	}
 	ss.setSniffedManifest(nil)
 	if err := p.s.grantInputForContext(sctx, ss, grantSrc, headers, true, p.s.latencyPolicy().TargetLatency()); err != nil {
 		return err

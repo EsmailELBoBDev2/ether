@@ -94,7 +94,7 @@ func (s *Service) startFromTuneFacts(ctx, probeCtx context.Context, ss *session,
 		return false, nil
 	}
 	check := &session{
-		info: ss.info, caps: ss.caps, user: ss.user, ctx: ss.ctx,
+		info: ss.info, caps: ss.caps, user: ss.user, ctx: ss.ctx, copyFirst: ss.copyFirst,
 		inputURL: ss.inputURL, inputSource: ss.inputSource, inputHeaders: ss.inputHeaders,
 	}
 	if err := s.grantInputForContext(ctx, check, check.inputSource, check.inputHeaders, g.steady, g.lead); err != nil {

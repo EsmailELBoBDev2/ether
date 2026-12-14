@@ -36,6 +36,7 @@ import { ChannelLogo } from "./ChannelLogo";
 import { MapGuideButton } from "./GuideData";
 import { LivePreview } from "./LivePreview";
 import { STABILITY } from "./stability";
+import { PlaybackModeField } from "./PlaybackModeField";
 import { ScheduleTimeline, type TimelineElement } from "./ScheduleTimeline";
 import { timeLabel } from "./schedule-layout";
 import { Drawer } from "../../components/Drawer";
@@ -287,6 +288,12 @@ export function ChannelStudio({
   const windowUntil = virtual ? now + horizon * 24 * 60 * MINUTE : now + 8 * 60 * MINUTE;
   const hue = hueOf(c.id || c.name || "new");
   const source = sources.find((s) => s.id === c.sourceId);
+  const preferredInput = c.streamSources
+    ?.filter((input) => input.enabled)
+    .sort((a, b) => a.priority - b.priority)[0];
+  const playbackSource = preferredInput?.authSourceId
+    ? sources.find((s) => s.id === preferredInput.authSourceId)
+    : source;
 
   const tabs = virtual
     ? [
@@ -633,6 +640,13 @@ export function ChannelStudio({
                 </span>
               </span>
             </label>
+            <PlaybackModeField
+              value={c.playbackMode ?? ""}
+              inherited={playbackSource?.playbackMode ?? "automatic"}
+              onChange={(playbackMode: NonNullable<Channel["playbackMode"]>) =>
+                set({ playbackMode })
+              }
+            />
             <Field
               label={t("Stream stability")}
               htmlFor="ch-stability"

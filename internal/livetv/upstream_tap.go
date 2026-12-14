@@ -1187,7 +1187,13 @@ func (g *inputGrant) setTap(t *upstreamTap) {
 }
 
 func (g *inputGrant) setManifest(cm *cachedManifest) {
-	if g == nil || cm == nil || !cm.isMaster && !g.finite {
+	if g == nil || cm == nil {
+		return
+	}
+	if g.copyInput != nil {
+		g.copyInput.rememberRoot(cm)
+	}
+	if !cm.isMaster && !g.finite {
 		return
 	}
 	g.mu.Lock()
@@ -1217,6 +1223,9 @@ func (g *inputGrant) peekManifest(raw string) *cachedManifest {
 	}
 	if cm != nil && cm.raw == raw {
 		return cm
+	}
+	if g.copyInput != nil {
+		return g.copyInput.rootManifest(raw)
 	}
 	return nil
 }
@@ -1249,6 +1258,9 @@ func (g *inputGrant) consumeManifest(raw string) *cachedManifest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.manifest == nil || g.manifest.raw != raw {
+		if g.copyInput != nil {
+			return g.copyInput.rootManifest(raw)
+		}
 		return nil
 	}
 	cm := g.manifest
@@ -2283,7 +2295,7 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 	}
 	var g *inputGrant
 	for ref := range t.refs {
-		if ref.ctx.Err() == nil {
+		if ref.ctx.Err() == nil && ref.copyInput == nil {
 			g = ref
 			break
 		}

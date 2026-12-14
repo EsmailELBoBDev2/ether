@@ -14,6 +14,7 @@ type relayOutputKey struct {
 	video, audio      string
 	height, bitrate   int
 	copyOnly, hdr, dv bool
+	copyFirst         bool
 	cut               time.Duration
 	viewer            int64 // personal channels are private to a viewer
 }
@@ -36,7 +37,7 @@ func (s *Service) acquireOwnedRelay(ctx context.Context, ss *session, info core.
 	encoded, _ := json.Marshal(decision)
 	ss.mu.Lock()
 	key := relayOutputKey{
-		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut,
+		channel: ss.info.Channel.ID, decision: string(encoded), cut: cut, copyFirst: ss.copyFirst,
 		video: strings.Join(caps.VideoCodecs, ","), audio: strings.Join(caps.AudioCodecs, ","),
 		height: caps.MaxHeight, bitrate: caps.MaxBitrateKbps,
 		copyOnly: caps.NoVideoTranscode, hdr: caps.HDR10, dv: caps.DolbyVision,
@@ -114,7 +115,7 @@ func (s *Service) openSharedRelay(ctx context.Context, viewer *session, info cor
 	input := &session{
 		info: viewer.info, caps: viewer.caps, user: viewer.user, ctx: lifetime,
 		inputSource: viewer.inputSource, inputURL: viewer.inputURL, inputHeaders: viewer.inputHeaders,
-		sniffedManifest: viewer.sniffedManifest, steadyRefused: viewer.steadyRefused,
+		sniffedManifest: viewer.sniffedManifest, steadyRefused: viewer.steadyRefused, copyFirst: viewer.copyFirst,
 	}
 	replaced := s.transferInput(viewer, input)
 	viewer.mu.Unlock()

@@ -119,6 +119,7 @@ export type Channel = {
   /** Only viewers given this channel may watch it. */
   private?: boolean;
   transcode?: boolean;
+  playbackMode?: PlaybackMode | "";
   /** Stability preset override; empty or absent follows the server setting. */
   stability?: Stability | "";
   enabled: boolean;
@@ -396,7 +397,10 @@ export type ProviderLogin = {
   account?: SourceAccount;
   error?: string;
 };
+export type PlaybackMode = "automatic" | "copy-first";
+
 export type Source = {
+  playbackMode?: PlaybackMode;
   unratedRating?: string;
   logins?: ProviderLogin[];
   disabled?: boolean;
@@ -435,6 +439,7 @@ export type Source = {
 } & GroupRules &
   SourceLimitRules;
 export type SourceDraft = {
+  playbackMode?: PlaybackMode;
   unratedRating?: string;
   logins?: ProviderLogin[];
   disabled?: boolean;

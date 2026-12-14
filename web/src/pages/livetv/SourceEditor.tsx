@@ -56,6 +56,7 @@ import {
 import { sourceImportError } from "./sourceErrors";
 import { UnratedChannelRating } from "./UnratedChannelRating";
 import { SourceLimits } from "./SourceLimits";
+import { PlaybackModeField } from "./PlaybackModeField";
 import {
   addonChannelsKind,
   dayClock,
@@ -340,6 +341,7 @@ export function SourceEditor({
             unratedRating: source.unratedRating,
             refreshHours: source.refreshHours,
             activityRefreshMinutes: source.activityRefreshMinutes,
+            playbackMode: source.playbackMode,
             useLiveTV: source.useLiveTV,
             useVOD: source.useVOD,
             auth: source.auth ? structuredClone(source.auth) : undefined,
@@ -1351,6 +1353,12 @@ export function SourceEditor({
         {!xtream && !pluginBacked && !plex ? <SignIn auth={auth} onChange={setAuth} /> : null}
         {kind === "playlist" && !pluginBacked && !plex ? (
           <ClientIdentity auth={auth} onChange={setAuth} />
+        ) : null}
+        {kind === "playlist" ? (
+          <PlaybackModeField
+            value={draft.playbackMode || "automatic"}
+            onChange={(playbackMode) => setDraft((d) => ({ ...d, playbackMode }))}
+          />
         ) : null}
         <Field
           label={t("Keep it fresh")}

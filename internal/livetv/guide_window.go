@@ -103,6 +103,7 @@ func authEntryFromSource(src Source, now time.Time) authEntry {
 		return authEntry{at: now, disabled: true}
 	}
 	e := authEntry{
+		playbackMode:  src.PlaybackMode,
 		name:          src.Name,
 		playlistHost:  providerHost(src.PlaylistURL),
 		origin:        sourceOrigin(src),

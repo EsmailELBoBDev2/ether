@@ -56,11 +56,12 @@ var (
 )
 
 type inputRelay struct {
-	taps   tapRegistry // shared provider connections (upstream_tap.go)
-	mu     sync.Mutex
-	host   string // 127.0.0.1:port; "" until first use
-	grants map[[sha256.Size]byte]*inputGrant
-	bySess map[*session]*inputGrant
+	taps       tapRegistry // shared provider connections (upstream_tap.go)
+	mu         sync.Mutex
+	host       string // 127.0.0.1:port; "" until first use
+	grants     map[[sha256.Size]byte]*inputGrant
+	bySess     map[*session]*inputGrant
+	copyInputs map[copyInputKey]*sharedCopyInput
 	// health mirrors bySess for inputHealth, which must never wait on mu:
 	// grant changes hold it across a synchronous provider close.
 	health sync.Map // *session -> *inputGrant
@@ -81,6 +82,9 @@ type inputGrant struct {
 	sweepEvidence       *sweepProbeEvidence
 	policy              streamURLPolicy
 	finite              bool
+	copyInput           *sharedCopyInput
+	copyInputGeneration uint64
+	copyObjectFallback  sync.Once
 	variantCaps         core.ClientCaps // immutable input quality ceilings
 	variantLogged       sync.Once
 	networkDenialLogged sync.Once
@@ -354,6 +358,9 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 		lease.grants[g] = struct{}{}
 		s.loginPool.mu.Unlock()
 	}
+	if ss.copyFirst && !g.finite {
+		r.acquireCopyInputLocked(g, ss, src.ID, src.URL)
+	}
 	accepted = true
 	r.grants[tokenKey(g.token)] = g
 	r.bySess[ss] = g
@@ -426,6 +433,16 @@ func (s *Service) paceSessionInput(ctx context.Context, ss *session) (time.Durat
 	if g.source == "" || g.paced.Load() {
 		return 0, nil
 	}
+	if g.copyInput != nil {
+		return g.copyInput.pace(ctx, g, func() (time.Duration, error) {
+			return s.paceNewSessionInput(ctx, g)
+		})
+	}
+	return s.paceNewSessionInput(ctx, g)
+}
+
+func (s *Service) paceNewSessionInput(ctx context.Context, g *inputGrant) (time.Duration, error) {
+	r := &s.inputRelay
 	g.mu.Lock()
 	raw := g.resources["0"].url
 	headers := g.headers.Clone()
@@ -440,7 +457,7 @@ func (s *Service) paceSessionInput(ctx context.Context, ss *session) (time.Durat
 	if err != nil {
 		return 0, err
 	}
-	if joined {
+	if joined || g.copyInput != nil && g.copyInput.rootManifest(raw) != nil {
 		g.paced.Store(true)
 		return 0, nil
 	}
@@ -506,6 +523,9 @@ func (r *inputRelay) releaseGrant(g *inputGrant) {
 	}
 	if g.releaseSlot != nil {
 		g.releaseSlot()
+	}
+	if g.copyInput != nil {
+		r.releaseCopyInput(g.copyInput)
 	}
 }
 
@@ -1424,6 +1444,48 @@ func (s *Service) relayFetch(ctx context.Context, cancel context.CancelFunc, g *
 // goes straight back to ffmpeg, whose HLS demuxer skips the segment while
 // the reserve plays on; a slow answer would stall the decoder instead.
 func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g *inputGrant, raw string, in *http.Request, segment bool) (*http.Response, error) {
+	if input := g.copyInput; input != nil && input.hasManifest() {
+		if err := g.policy.checkRaw(ctx, raw); err != nil {
+			return nil, err
+		}
+		key := copyObjectKey{url: raw, byteRange: in.Header.Get("Range"), ifRange: in.Header.Get("If-Range")}
+		res, err := input.fetch(ctx, key, segment, func() (*http.Response, error) {
+			fctx, stop := context.WithTimeout(ctx, relayIOTimeout)
+			res, err := s.fetchRelayUpstream(fctx, stop, g, raw, in, segment)
+			if err != nil {
+				stop()
+				return nil, err
+			}
+			res.Body = &relayFetchBody{ReadCloser: res.Body, stop: stop}
+			return res, nil
+		})
+		if !errors.Is(err, errCopyObjectTooLarge) {
+			if err == nil && g.policy.pluginID != "" {
+				if err = g.policy.checkRaw(ctx, res.Request.URL.String()); err != nil {
+					res.Body.Close()
+					return nil, err
+				}
+			}
+			return res, err
+		}
+		g.copyObjectFallback.Do(func() {
+			g.log.Warn("live copy input could not share an upstream object", "reason", "object exceeded the shared input cache limit")
+		})
+	}
+	return s.fetchRelayUpstream(ctx, cancel, g, raw, in, segment)
+}
+
+type relayFetchBody struct {
+	io.ReadCloser
+	stop context.CancelFunc
+}
+
+func (b *relayFetchBody) Close() error {
+	b.stop()
+	return b.ReadCloser.Close()
+}
+
+func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelFunc, g *inputGrant, raw string, in *http.Request, segment bool) (*http.Response, error) {
 	client := *s.o.HTTPClient
 	client.Timeout = 0 // a live input is endless; idle time is bounded instead
 	ua := defaultUserAgent()

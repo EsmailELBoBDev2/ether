@@ -88,6 +88,7 @@ type session struct {
 	ready               bool
 	relayInfo           *core.MediaInfo
 	captionPlaylist     captionPlaylistKind // fixed when the HLS entrypoint is first served
+	copyFirst           bool                // effective tune policy, fixed across failover
 	steadyRefused       string              // why Steady refused this tune; Direct must not escalate back into it
 
 	broadcastOpeningUntil time.Time // opening readiness check and DASH wait deadline
@@ -598,6 +599,8 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	if c.Kind == "virtual" && p == nil {
 		return SessionInfo{}, core.ErrNotAvailable
 	}
+	copyFirst := s.copyFirstAtTune(ctx, c)
+	useBroadcast := !caps.LiveRecoveryEncode && !copyFirst && s.useBroadcast(c)
 	var eventProgs map[string]Programme
 	if c.Kind == "iptv" {
 		var ep *Programme
@@ -617,6 +620,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	s.nextSubscription++
 	ss := &session{
 		tuneStartedAt: started,
+		copyFirst:     copyFirst,
 		info: SessionInfo{
 			ID: attemptID, SubscriptionID: s.nextSubscription,
 			ActivityID: liveSessionID(), ClientSessionID: clientSessionID,
@@ -664,7 +668,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	if limiter, ok := s.o.Playback.(channelLimiter); ok {
 		if joined, ok := s.o.Playback.(interface {
 			JoinChannel(*core.User, core.ClientCaps, string, string) error
-		}); ok && !caps.LiveRecoveryEncode && s.useBroadcast(c) {
+		}); ok && useBroadcast {
 			group := "broadcast-" + c.ID
 			if c.Personal != nil {
 				group += "-viewer-" + strconv.FormatInt(u.ID, 10)
@@ -710,7 +714,10 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	// Input and output startup perform their I/O without ss.mu;
 	// close can therefore cancel it through the session context instead of
 	// waiting behind up to ~10s of upstream work.
-	if !caps.LiveRecoveryEncode && s.useBroadcast(c) {
+	if copyFirst {
+		s.sessionLog(ss).Info("live playback policy selected", "mode", PlaybackCopyFirst)
+	}
+	if useBroadcast {
 		var relaySeed *steadyLink
 		err = switchTx.retryEncoder(ctx, func() error {
 			return s.startBroadcastWithRelaySeed(ctx, ss, &relaySeed)
@@ -1185,7 +1192,7 @@ func (s *Service) startIPTVSession(ctx context.Context, ss *session, relaySeed *
 		return core.ErrNotFound
 	}
 	gen := ss.generation
-	stage := &session{info: ss.info, user: ss.user, caps: ss.caps, ctx: ss.ctx, steadyRefused: ss.steadyRefused, ephemeral: ss.ephemeral, direct: ss.direct}
+	stage := &session{info: ss.info, user: ss.user, caps: ss.caps, ctx: ss.ctx, copyFirst: ss.copyFirst, steadyRefused: ss.steadyRefused, ephemeral: ss.ephemeral, direct: ss.direct}
 	ss.mu.Unlock()
 
 	ctx, cancel := ss.bindContext(ctx)
@@ -1329,7 +1336,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	c := ss.info.Channel
 	c.StreamURL = ss.inputURL
 	analyze := len(ss.caps.VideoCodecs) > 0 || len(ss.caps.AudioCodecs) > 0 || ss.caps.ProbeLiveWithoutCodecs || (ss.caps.MultiviewGroup != "" && ss.caps.MaxHeight > 0) || broadcastUsesFMP4(ss.caps)
-	probe := analyze || c.Transcode || ss.caps.ProbeLiveInput
+	probe := analyze || c.Transcode || ss.copyFirst || ss.caps.ProbeLiveInput
 	// A cold tune overlaps codec analysis with the prefix read. When a
 	// previous tune supplied facts, verify them while the relay starts.
 	facts := s.lastTuneFacts(ss)
@@ -1345,7 +1352,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	}
 	isHLS := strings.HasPrefix(strings.TrimSpace(string(prefix)), "#EXTM3U") || strings.Contains(strings.ToLower(ctype), "mpegurl")
 	var info *core.MediaInfo
-	if isHLS && !c.Transcode {
+	if isHLS && !c.Transcode && !ss.copyFirst {
 		if s.transcoder() != nil && probe {
 			probeWaitCtx := probeCtx
 			var waitCancel context.CancelFunc

@@ -1078,6 +1078,9 @@ func validateChannel(c *Channel) error {
 	if err := validatePersonal(*c); err != nil {
 		return err
 	}
+	if !c.PlaybackMode.valid() {
+		return fmt.Errorf("invalid playback mode")
+	}
 	if !config.ValidLiveTVStability(c.Stability) {
 		return fmt.Errorf("invalid stability preset")
 	}
@@ -2793,6 +2796,9 @@ func (s *Service) importSourceLogged(ctx context.Context, src Source) (Source, e
 
 // importSource is ImportSource without the outcome log.
 func (s *Service) importSource(ctx context.Context, src Source) (Source, error) {
+	if !src.PlaybackMode.valid() {
+		return src, fmt.Errorf("invalid playback mode")
+	}
 	if old, err := s.storedSourceByID(ctx, src.ID); err == nil && (src.Disabled || old.Disabled != src.Disabled) {
 		tx, err := s.o.DB.BeginTx(ctx, nil)
 		if err != nil {
@@ -2814,6 +2820,9 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 			return old, err
 		}
 		current.Disabled = src.Disabled
+		if src.PlaybackMode != "" {
+			current.PlaybackMode = src.PlaybackMode
+		}
 		b, err := s.encodeSource(current)
 		if err != nil {
 			return current, err
@@ -3009,6 +3018,7 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				}
 				c.Transcode = previous.Transcode
 				c.Stability = previous.Stability
+				c.PlaybackMode = previous.PlaybackMode
 				c.Screens = previous.Screens
 				c.Look = previous.Look
 				c.DVRMinutes = previous.DVRMinutes
@@ -3311,6 +3321,9 @@ func nameCandidates(cs []Channel, channels map[string]Channel, names map[string]
 // SavePendingSource stores a named source that will receive a file upload
 // next. A body that already has a playlist or guide is imported instead.
 func (s *Service) SavePendingSource(ctx context.Context, src Source) (Source, error) {
+	if !src.PlaybackMode.valid() {
+		return src, fmt.Errorf("invalid playback mode")
+	}
 	src.PlaybackCDNDomains = nil
 	if src.ID == "" {
 		src.ID = randomID()

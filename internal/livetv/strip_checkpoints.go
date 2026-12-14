@@ -15,7 +15,7 @@ import (
 const stripCheckpointDays = 7
 
 func init() {
-	store.Register("livetv", 34, `CREATE TABLE livetv_strip_checkpoints (
+	store.Register("livetv", 36, `CREATE TABLE livetv_strip_checkpoints (
 		channel_id TEXT NOT NULL, recipe TEXT NOT NULL, day BIGINT NOT NULL, data TEXT NOT NULL,
 		PRIMARY KEY(channel_id, recipe, day)
 	);`)

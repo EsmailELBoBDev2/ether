@@ -1291,9 +1291,11 @@ export function IdentityRulesDrawer({
           ? {
               status: "ok",
               durationMs: res.durationMs,
-              message: t("Capabilities answered using {identity}.", {
-                identity: identityShortLabel(res.profile ?? "ether"),
-              }),
+              message:
+                res.message ??
+                t("Capabilities answered using {identity}.", {
+                  identity: identityShortLabel(res.profile ?? "ether"),
+                }),
               detail: routeDetail,
             }
           : {

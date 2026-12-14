@@ -1032,5 +1032,6 @@ func toAdminTestReport(rep newznab.TestReport) admin.IndexerTestReport {
 		UserAgent:   rep.UserAgent,
 		RequestType: rep.RequestType,
 		Route:       rep.Route,
+		Note:        rep.Note,
 	}
 }

@@ -1,5 +1,10 @@
 package core
 
+// IndexerTestNote describes the local cap after a successful connection test.
+type IndexerTestNote struct {
+	DailyCapResetAt int64 `json:"dailyCapResetAt"`
+}
+
 // IndexerStatus reports one indexer's budget state for today (UTC).
 // A remaining value of -1 means there is no personal cap; service limits still apply.
 type IndexerStatus struct {

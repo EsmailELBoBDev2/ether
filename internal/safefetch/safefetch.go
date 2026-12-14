@@ -76,6 +76,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -1257,6 +1258,9 @@ func (p policyTransport) roundTripViaHTTPProxy(bound *http.Request, dec *routeDe
 	}
 	if err := bw.Flush(); err != nil {
 		return fail(err)
+	}
+	if trace := httptrace.ContextClientTrace(bound.Context()); trace != nil && trace.WroteRequest != nil {
+		trace.WroteRequest(httptrace.WroteRequestInfo{})
 	}
 	if timeout := p.proxied.ResponseHeaderTimeout; timeout > 0 {
 		_ = conn.SetReadDeadline(time.Now().Add(timeout))

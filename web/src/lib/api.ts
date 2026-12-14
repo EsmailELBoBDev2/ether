@@ -89,7 +89,7 @@ import type {
   UpdateStatus,
   UsenetProvider,
 } from "./types";
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 
 export interface SupportDevice {
   id: string;
@@ -490,6 +490,25 @@ export interface SignInLockout {
 
 export type TestFn = () => Promise<TestResult>;
 
+function withIndexerTestNote<T extends IndexerTestResult>(res: T): T {
+  if (!res.ok || !res.note) return res;
+  const time = new Intl.DateTimeFormat(getLocale(), {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  }).format(new Date(res.note.dailyCapResetAt * 1000));
+  return {
+    ...res,
+    message: t(
+      "Connected. Ether has used up its daily cap. Searches resume at {time} or when you raise the cap.",
+      { time },
+    ),
+  };
+}
+
 export const api = {
   // ---- Bootstrap, sign-in, setup -----------------------------------------
   redeemSetupCode: (code: string) => post<{ ok: boolean }>("/setup/code", { code }),
@@ -607,7 +626,8 @@ export const api = {
   testUsenet: (p: UsenetProvider) => post<TestResult>("/test/usenet", p),
   setupPreset: (id: string) =>
     apiFetch<{ name: string; url: string }>(`/setup/presets/${encodeURIComponent(id)}`),
-  testIndexer: (ix: Indexer) => post<IndexerTestResult>("/test/indexer", ix),
+  testIndexer: (ix: Indexer) =>
+    post<IndexerTestResult>("/test/indexer", ix).then(withIndexerTestNote),
   /** The one indexer search order: owner indexers and plugin sources together. */
   indexerOrder: (signal?: AbortSignal) => apiFetch<IndexerOrder>("/indexer-order", { signal }),
   saveIndexerOrder: (order: string[]) => put<IndexerOrder>("/indexer-order", { order }),
@@ -616,7 +636,7 @@ export const api = {
     post<IdentityTestResult>("/test/indexer-identity", {
       indexerId,
       ...(rules ? { rules } : {}),
-    }),
+    }).then(withIndexerTestNote),
   testDebrid: (p: DebridProvider) => post<TestResult>("/test/debrid", p),
   testTVDB: (key: string) => post<TestResult>("/test/tvdb", { key }),
   testTMDB: (key: string) => post<TestResult>("/test/tmdb", { key }),

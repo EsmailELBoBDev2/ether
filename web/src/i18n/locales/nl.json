@@ -1602,10 +1602,6 @@
   "m_03facff8821157": "Glas · scores en details",
   "m_03fd1c3c824aaa": "(voltooid)",
   "m_03fd3266be460e": "Te veel pogingen met de installatiecode. Probeer het over een minuut opnieuw.",
-  "m_03fde45b99597a": {
-    "one": "{name} · {count} API-verzoek per dag",
-    "other": "{name} · {count} API-verzoeken per dag"
-  },
   "m_03fe09a2e754ba": "Profiel {profile}",
   "m_03fe99714e672d": "Gids verwijderen",
   "m_0400469a472c0a": "Toont alleen geforceerde ondertitels voor anderstalige stukken en tekst in beeld.",
@@ -1799,10 +1795,6 @@
   "m_046ff11d4cf9c4": "Beheren in Apps",
   "m_0470673a4a1224": "Transcodeerplaatsen",
   "m_0472607d4b422e": "Acties voor {row}",
-  "m_04736065ec00ca": {
-    "one": "{count} API-verzoek per dag",
-    "other": "{count} API-verzoeken per dag"
-  },
   "m_0474439da93757": "Audiovoorbeeld",
   "m_0474b5fa45d5ae": "Regel verwijderen",
   "m_0474e00de25f80": "Selecteer een serie",
@@ -5472,6 +5464,7 @@
   "m_0df46e41d4aff6": "Synchroniseren",
   "m_0df478c1032dd8": "Geen verwijderde titels",
   "m_0df503e1dca764": "HDR aan",
+  "m_0df56f23dd531f": "Verbonden. Ether heeft zijn daglimiet bereikt. Zoekopdrachten worden hervat om {time} of zodra je de limiet verhoogt.",
   "m_0df5c8d4675089": "Lijsten en planken",
   "m_0df6f2ca1df188": "Nieuws en actualiteiten",
   "m_0df79ee8347c6b": "Importeren",
@@ -5479,6 +5472,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Eerdere berichten laden",
   "m_0dfb63226cb403": "Voer een GitHub-repository-URL in.",
+  "m_0dfbce8e1b4eed": {
+    "one": "{count} verzoek per dag (zoekopdrachten en downloads)",
+    "other": "{count} verzoeken per dag (zoekopdrachten en downloads)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · elke {interval}",
   "m_0dfd7278d1bf78": "Herhalingen opnemen",
   "m_0dfd815b6d1546": "Kan de webspeler niet openen. Probeer het opnieuw.",
@@ -8641,6 +8638,7 @@
   "m_15d913be0d9980": "Nieuw deze week: {genre}",
   "m_15d9fc4b6908a8": "Deze provider niet meer gebruikt zodat eerst andere bronnen worden geprobeerd",
   "m_15da6d9c7b8503": "Titelartwork",
+  "m_15db71b59bf5b7": "verzoeken per dag (zoekopdrachten en downloads)",
   "m_15dd82a81078a0": "Kopiëren van",
   "m_15e083b58f2dde": "#{rank}",
   "m_15e2aed12f12b7": "TV-afleveringen",
@@ -9342,6 +9340,7 @@
     "other": "{count} formaatwijzigingen"
   },
   "m_178e82b68358b3": "stappen",
+  "m_178eb206a180dc": "Vandaag {used} van {limit} verzoeken gebruikt (zoekopdrachten en downloads)",
   "m_17907beac3a219": "Een debrid-account toevoegen",
   "m_1790eb58064265": "Pad in {app}",
   "m_1790f3628a5db7": "Recente aanroepen",
@@ -11428,7 +11427,6 @@
   "m_1cec0ac3097258": "Gedownloade gegevens onthouden",
   "m_1cec75f23a391a": "Houdt bekeken-markeringen, hervatposities en beoordelingen gelijk met het eigen Plex-account van deze kijker.",
   "m_1ced11ff881dec": "Nieuwe debrid-provider",
-  "m_1ced277bc65233": "API-verzoeken per dag",
   "m_1ced31a1380b66": "Herhalen",
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "De lijst laden mislukt: {error}. Typ waarden gescheiden door komma's.",

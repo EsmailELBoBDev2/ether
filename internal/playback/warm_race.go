@@ -61,24 +61,27 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		m.finishWarmRace(id, entry, selected != nil && race.winner.Load() == warmRacePlay)
 	}()
 	original := m.titleOriginalLanguage(s.title)
+	warmReady := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.warm[id] == entry && !entry.detailOnly && (entry.openingProven() || entry.probe != nil) &&
+			warmAcceptable(entry, profile, s.caps, original)
+	}
 	go func() {
 		select {
 		case <-cold.Done():
 			return
 		case <-entry.done:
 		}
-		m.mu.Lock()
-		ready := m.warm[id] == entry && !entry.detailOnly && (entry.openingProven() || entry.probe != nil) &&
-			warmAcceptable(entry, profile, s.caps, original)
-		m.mu.Unlock()
-		if ready && race.winner.CompareAndSwap(warmRacePending, warmRaceWarm) {
+		if warmReady() && race.winner.CompareAndSwap(warmRacePending, warmRaceWarm) {
 			cancelCold()
 		}
 	}()
 
 	g, err := m.selectInitialSource(cold, s, profile, admit)
 	race.winner.CompareAndSwap(warmRacePending, warmRacePlay)
-	if race.winner.Load() == warmRaceWarm && ctx.Err() == nil {
+	if g == nil && ctx.Err() == nil && (race.winner.Load() == warmRaceWarm || warmReady()) {
+		race.winner.Store(warmRaceWarm)
 		m.mu.Lock()
 		source := entry.activeSource
 		m.mu.Unlock()

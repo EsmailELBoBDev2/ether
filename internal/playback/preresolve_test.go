@@ -244,6 +244,60 @@ func TestPrepareDoesNotWaitForUsenetOpeningPrefetch(t *testing.T) {
 	}
 }
 
+type lateWarmOpenEngine struct {
+	core.Engine
+	started chan struct{}
+}
+
+func (e *lateWarmOpenEngine) Open(ctx context.Context, id string, nzb []byte) (core.MediaSource, error) {
+	if core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup {
+		close(e.started)
+		<-ctx.Done()
+		// Simulate a backend returning its handle after cancellation.
+		ctx = context.WithoutCancel(ctx)
+	}
+	return e.Engine.Open(ctx, id, nzb)
+}
+
+func TestExplicitPlayOpensWhileWarmOpenIsBlocked(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<20, time.Minute)}, []string{"r1"})
+	engine := &lateWarmOpenEngine{Engine: h.engine, started: make(chan struct{})}
+	h.m.deps.Engine = engine
+	caps := defaultCaps("client")
+	caps.Protocol = "plex"
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if !h.m.Prewarm(ctx, owner, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+		t.Fatal("detail warm skipped")
+	}
+	select {
+	case <-engine.started:
+	case <-ctx.Done():
+		t.Fatal("warm-up never opened")
+	}
+	id := identity{userID: owner.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+	h.m.mu.Lock()
+	warm := h.m.warm[id]
+	h.m.mu.Unlock()
+	if warm == nil {
+		t.Fatal("warm-up disappeared before Play")
+	}
+	ps, err := h.m.Prepare(core.WithExplicitPlay(ctx), owner, movieKey, caps)
+	if err != nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
+		t.Fatalf("Play = %+v, %v", ps, err)
+	}
+	select {
+	case <-warm.finished:
+	case <-ctx.Done():
+		t.Fatal("Play did not retire the losing warm-up")
+	}
+	h.engine.mu.Lock()
+	defer h.engine.mu.Unlock()
+	if sources := h.engine.sources; len(sources) != 2 || sources[0].closed.Load() || !sources[1].closed.Load() {
+		t.Fatalf("expected one live Play source and one closed late warm source, got %d sources", len(sources))
+	}
+}
+
 func TestWaitWarmProbeStopsAtTheCallerBudget(t *testing.T) {
 	user := &core.User{ID: 9}
 	caps := core.ClientCaps{ClientID: "adult"}

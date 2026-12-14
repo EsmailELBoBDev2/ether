@@ -34,7 +34,9 @@ CREATE TABLE vela_download_jobs (
 	UNIQUE (viewer_id, device, request_key)
 );
 CREATE INDEX vela_download_jobs_state ON vela_download_jobs(state, viewer_id);
+CREATE INDEX vela_download_jobs_title ON vela_download_jobs(title);
 `)
+	store.RegisterViewerTable("vela_downloads", "vela_download_jobs", "viewer_id", store.ViewerMergeDrop)
 }
 
 type preparedJob struct {

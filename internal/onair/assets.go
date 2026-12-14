@@ -338,12 +338,16 @@ func (s *Service) putReelAsset(ctx context.Context, name, path, digest string, s
 
 // On Air can run independently of Live TV (including plugin test databases).
 func (s *Service) hasChannelAssets(ctx context.Context) (bool, error) {
+	return s.channelAssetsTable(ctx, s.db)
+}
+
+func (s *Service) channelAssetsTable(ctx context.Context, db lookAssetQueryer) (bool, error) {
 	query := `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='livetv_channels')`
 	if store.DialectOf(s.db) == store.Postgres {
 		query = `SELECT to_regclass('livetv_channels') IS NOT NULL`
 	}
 	var exists bool
-	err := s.db.QueryRowContext(ctx, query).Scan(&exists)
+	err := db.QueryRowContext(ctx, query).Scan(&exists)
 	return exists, err
 }
 

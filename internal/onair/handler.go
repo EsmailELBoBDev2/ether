@@ -208,7 +208,8 @@ func (s *Service) Handler(resources ...func(chi.Router)) http.Handler {
 			return
 		}
 		defer f.Close()
-		v, e := s.UploadClip(r.Context(), chi.URLParam(r, "id"), h.Filename, f)
+		reel, replacing := chi.URLParam(r, "id"), r.FormValue("replace")
+		v, e := s.stageClip(r.Context(), reel, ReelClip{ID: newID(), Name: h.Filename, Replacing: replacing}, f, false)
 		result(w, v, e)
 	})
 	r.Put("/reels/{id}/clips/{clip}", func(w http.ResponseWriter, r *http.Request) {

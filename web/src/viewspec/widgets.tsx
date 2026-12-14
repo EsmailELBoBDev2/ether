@@ -21,7 +21,7 @@ import { TitleSearch } from "../components/pickers";
 import type { HealthLevel } from "../lib/health";
 import { SchemaGroups, type FieldDef, type FieldGroup } from "../pages/settings/SchemaForm";
 import { usePluginOptions } from "../pages/plugins/options";
-import { usePluginView } from "./context";
+import { hasMissingBinding, usePluginView } from "./context";
 import { validateFrameProps, validateWidgetProps } from "./registry";
 
 function WidgetError({ errors }: { errors: string[] }) {
@@ -354,6 +354,9 @@ function SettingsFormWidget({ props }: { props: Record<string, unknown> }) {
 function ActionButtonWidget({ props }: { props: Record<string, unknown> }) {
   const view = usePluginView();
   const [busy, setBusy] = useState(false);
+  if (hasMissingBinding(props, "action", "params")) {
+    return <WidgetError errors={["Action data is missing"]} />;
+  }
   const variant =
     props.variant === "outline" ||
     props.variant === "destructive" ||
@@ -385,6 +388,9 @@ function TitleMatchWidget({ props }: { props: Record<string, unknown> }) {
   const params = isObj(props.params) ? props.params : {};
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
+  if (hasMissingBinding(props, "action", "params")) {
+    return <WidgetError errors={["Action data is missing"]} />;
+  }
   return (
     <div className="space-y-2">
       {label ? <p className="text-sm font-medium text-fg">{label}</p> : null}

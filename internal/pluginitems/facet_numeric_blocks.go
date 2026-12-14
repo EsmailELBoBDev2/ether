@@ -29,6 +29,14 @@ const numericFacetBlockColumns = "library_id,level,kind,field,frequency,start_ke
 const numericFacetBlockInsert = "INSERT INTO " + numericFacetBlockTable + "(" + numericFacetBlockColumns + ") "
 const numericFacetBlockMatch = "library_id=%[1]s.library_id AND level=%[1]s.level AND kind=%[1]s.kind AND field=%[1]s.field"
 
+func init() {
+	// Replace the split triggers on databases that already applied the
+	// block migrations. The stored keys and counts need no backfill.
+	const version = 67
+	store.Register("pluginitems", version, numericFacetBlockTriggers(store.SQLite, true))
+	store.RegisterDialect("pluginitems", version, store.Postgres, numericFacetBlockTriggers(store.Postgres, true))
+}
+
 func numericFacetBlockBackfill(where string) string {
 	return numericFacetBlockInsert + fmt.Sprintf(`
 WITH projected AS (
@@ -86,15 +94,25 @@ ON CONFLICT(library_id,level,kind,field,frequency,start_key) DO UPDATE
 			" AND frequency=NEW.frequency AND start_key=NEW.start_key;")
 	for _, byCount := range []bool{false, true} {
 		match := fmt.Sprintf(numericFacetBlockMatch, "NEW")
-		suffix, condition, onlyCount, weight := "split_values", "NEW.frequency=0", "", "SUM(cnt)"
-		if byCount {
-			suffix, condition, onlyCount, weight = "split_ties", "NEW.frequency>0", " AND cnt=NEW.frequency", "0"
-		}
+		suffix, condition, onlyCount := "split_values", "NEW.frequency=0", ""
 		// A chunk can grow a block by more than one key. Split its final
 		// keys into roughly even parts, each still within the scan budget.
 		maxKeys := 2 * numericFacetBlockSize
 		parts := fmt.Sprintf("((NEW.n+%d)/%d)", maxKeys-1, maxKeys)
 		width := "((NEW.n+" + parts + "-1)/" + parts + ")"
+		upperWeight := "SUM(cnt)"
+		lowerWeight := fmt.Sprintf(`(
+	SELECT SUM(cnt) FROM (
+		SELECT cnt FROM plugin_facet_number_count WHERE %s AND bucket>=NEW.start_key AND cnt>0
+		ORDER BY bucket LIMIT %s
+	) lower_part
+)`, match, width)
+		if byCount {
+			suffix, condition, onlyCount = "split_ties", "NEW.frequency>0", " AND cnt=NEW.frequency"
+			// Tie blocks track only the number of keys. Use a scalar zero,
+			// since the lower half contains more than one key.
+			upperWeight, lowerWeight = "0", "0"
+		}
 		split := numericFacetBlockInsert + fmt.Sprintf(`
 WITH keys AS (
 	SELECT bucket,cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s AND cnt>0
@@ -104,13 +122,9 @@ WITH keys AS (
 )
 SELECT NEW.library_id,NEW.level,NEW.kind,NEW.field,NEW.frequency,MIN(bucket),COUNT(*),%[1]s
 FROM parts WHERE part>0 GROUP BY part;
-UPDATE plugin_facet_number_block SET n=%[4]s,weight=(
-	SELECT %[1]s FROM (
-		SELECT cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s AND cnt>0
-		ORDER BY bucket LIMIT %[4]s
-	) lower_part
-) WHERE %[2]s AND frequency=NEW.frequency AND start_key=NEW.start_key;
-`, weight, match, onlyCount, width)
+UPDATE plugin_facet_number_block SET n=%[4]s,weight=%[5]s
+WHERE %[2]s AND frequency=NEW.frequency AND start_key=NEW.start_key;
+`, upperWeight, match, onlyCount, width, lowerWeight)
 		when := fmt.Sprintf("NEW.n>%d AND %s", maxKeys, condition)
 		ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "UPDATE OF n", suffix, when, split)
 		if batch {

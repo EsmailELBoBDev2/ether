@@ -227,6 +227,9 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			return
 		}
 		pluginTitle = title
+		if s.isMusicCover(r.Context(), title, element) {
+			r = r.WithContext(context.WithValue(r.Context(), musicCoverPhotoKey{}, true))
+		}
 	}
 	if tag, ok := strings.CutPrefix(stamp, artworkChoicePrefix); ok && (element == "thumb" || element == "art") {
 		s.serveArtworkChoice(w, r, key, element, tag)

@@ -13,7 +13,9 @@ import (
 	"mime"
 
 	"github.com/HugoSmits86/nativewebp"
+	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 )
 
@@ -60,13 +62,14 @@ type RasterTransform struct {
 	Fit            bool
 	Cover, Upscale bool
 	Smooth         bool // use bicubic resampling when the output size changes
+	Normalize      bool // decode and re-encode even when the source already fits
 	Format         string
 	Blur           bool
 	Filters        RasterFilters
 }
 
 func (t RasterTransform) changesRaster(contentType string) bool {
-	if t.Filters.active() {
+	if t.Normalize || t.Filters.active() {
 		return true
 	}
 	switch contentType {
@@ -81,7 +84,7 @@ func (t RasterTransform) changesRaster(contentType string) bool {
 func RasterVariant(ctx context.Context, cache VariantCache, data []byte, contentType string, transform RasterTransform) ([]byte, string, error) {
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 	if !transform.changesRaster(mediaType) ||
-		(transform.Width == 0 && transform.Height == 0 && transform.Quality == 0 && !transform.Blur && !transform.Filters.active() && mediaType == "image/"+transform.Format) {
+		(!transform.Normalize && transform.Width == 0 && transform.Height == 0 && transform.Quality == 0 && !transform.Blur && !transform.Filters.active() && mediaType == "image/"+transform.Format) {
 		return data, contentType, nil
 	}
 	plan, unchanged, err := resolveRaster(data, mediaType, transform)
@@ -108,7 +111,7 @@ func RasterVariant(ctx context.Context, cache VariantCache, data []byte, content
 		}
 	}
 	// An undecodable or oversized source can still be served as-is for a fit.
-	if err != nil && transform.Fit && transform.Format == "" && !transform.Blur && !transform.Filters.active() && !errors.Is(err, context.Canceled) {
+	if err != nil && transform.Fit && transform.Format == "" && !transform.Normalize && !transform.Blur && !transform.Filters.active() && !errors.Is(err, context.Canceled) {
 		return data, contentType, nil
 	}
 	return out, outType, err
@@ -120,12 +123,15 @@ type resolvedRaster struct {
 }
 
 func resolveRaster(data []byte, mediaType string, transform RasterTransform) (resolvedRaster, bool, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return resolvedRaster{}, false, err
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return resolvedRaster{}, false, ErrDimensions
+	}
+	if transform.Normalize {
+		mediaType = "image/" + format
 	}
 	if transform.Format != "jpeg" && mediaType != "image/jpeg" {
 		transform.Quality = 0
@@ -147,7 +153,7 @@ func resolveRaster(data []byte, mediaType string, transform RasterTransform) (re
 			width = max(1, int(int64(cfg.Width)*int64(height)/int64(cfg.Height)))
 		}
 	}
-	if transform.Fit && width == cfg.Width && height == cfg.Height &&
+	if transform.Fit && !transform.Normalize && width == cfg.Width && height == cfg.Height &&
 		(transform.Format == "" || mediaType == "image/"+transform.Format) &&
 		!transform.Blur && !transform.Filters.active() && transform.Quality == 0 {
 		return resolvedRaster{}, true, nil
@@ -167,7 +173,7 @@ func resolveRaster(data []byte, mediaType string, transform RasterTransform) (re
 		return resolvedRaster{}, false, ErrDimensions
 	}
 	transform.Width, transform.Height = width, height
-	autoAlpha := transform.Fit && transform.Format == "" && (mediaType == "image/webp" || mediaType == "image/gif")
+	autoAlpha := transform.Fit && transform.Format == "" && (transform.Normalize && mediaType != "image/jpeg" || mediaType == "image/webp" || mediaType == "image/gif")
 	if transform.Fit && transform.Format == "" && mediaType == "image/png" {
 		transform.Format = "png"
 	}

@@ -22,6 +22,7 @@ func photoDimensions(r *http.Request) (int, int) {
 }
 
 type posterPhotoKey struct{}
+type musicCoverPhotoKey struct{}
 
 type posterPhotoMode uint8
 
@@ -39,6 +40,7 @@ func (s *Server) transformPhotoWith(r *http.Request, data []byte, contentType, f
 	q := r.URL.Query()
 	cover, upscale := photoQueryValue(q, "minSize") == "1", photoQueryValue(q, "upscale") == "1"
 	poster, _ := r.Context().Value(posterPhotoKey{}).(posterPhotoMode)
+	normalize := r.Context().Value(musicCoverPhotoKey{}) == true && r.URL.Path == "/photo/:/transcode"
 	if widthLedPosterPhoto(r, q, poster, contentType, width) {
 		// A catalogue poster with no explicit fit mode uses the historical
 		// width-led resize. Keep nearby CDN widths to avoid re-encoding.
@@ -57,10 +59,10 @@ func (s *Server) transformPhotoWith(r *http.Request, data []byte, contentType, f
 		width, height = buckets.Bucket(width), buckets.Bucket(height)
 	}
 	out, ct, err := kitimages.RasterVariant(r.Context(), cache, data, contentType, kitimages.RasterTransform{
-		Width: width, Height: height, Format: format, Fit: true, Cover: cover, Upscale: upscale, Smooth: poster != 0, Quality: quality, Filters: filters,
+		Width: width, Height: height, Format: format, Fit: true, Cover: cover, Upscale: upscale, Smooth: poster != 0, Normalize: normalize, Quality: quality, Filters: filters,
 	})
 	// Opaque provider responses can be proxied as-is when no conversion was requested.
-	if format == "" && errors.Is(err, image.ErrFormat) {
+	if !normalize && format == "" && errors.Is(err, image.ErrFormat) {
 		return data, contentType, nil
 	}
 	return out, ct, err

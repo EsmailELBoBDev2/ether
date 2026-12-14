@@ -696,6 +696,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					audioSearch.Start()
 				}
 			}
+			if out.databaseErr != nil {
+				if fallbackGen != nil {
+					return adoptFallback(false)
+				}
+				return nil, preparingOpen(out.databaseErr)
+			}
 			if ctx.Err() != nil {
 				break
 			}
@@ -761,8 +767,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				m.notePreferenceStale(ctx, s, res.Release.ID, "picked version was unavailable; resolver selected Auto")
 			}
 			if err != nil {
-				if errors.Is(err, core.ErrPreparing) {
-					return nil, err
+				if errors.Is(err, core.ErrPreparing) || transientDatabaseOpen(err) {
+					return nil, preparingOpen(err)
 				}
 				if errors.Is(err, core.ErrMoreCandidates) && ctx.Err() == nil && morePasses < maxMoreCandidatePasses {
 					morePasses++
@@ -938,7 +944,13 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if res.PreferenceUsed != "" {
 			rt.tryingPreferred(res.PreferenceUsed)
 		}
-		g, err := m.openGeneration(openCtx, s, res, fallback, cached)
+		g, err := m.openGenerationRetryDatabase(openCtx, s, res, fallback, cached)
+		if transientDatabaseOpen(err) {
+			if fallbackGen != nil {
+				return adoptFallback(false)
+			}
+			return nil, preparingOpen(err)
+		}
 		if err == nil {
 			res = g.res
 		}
@@ -1531,10 +1543,10 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 			return nil, fetchErr
 		}
 	}
+	if deferredFetch != nil {
+		return nil, deferredFetch
+	}
 	if knownOnly || (!strictPin && pref == "" && core.PlaybackAudioSearch(ctx).Exhausted()) {
-		if deferredFetch != nil {
-			return nil, deferredFetch
-		}
 		return nil, core.ErrNotAvailable
 	}
 	u := m.effectiveResolveUser(ctx, s.user)
@@ -1609,9 +1621,6 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 		return m.deps.Resolver.Resolve(ctx, req)
 	})
 	if err != nil {
-		if deferredFetch != nil && ctx.Err() == nil && searchExhausted(err) {
-			return nil, deferredFetch
-		}
 		if fetchesSettled && ctx.Err() == nil && (errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrNoSources)) {
 			if paused := fetchCooldown.Failure(); paused != nil {
 				return nil, paused
@@ -1648,6 +1657,34 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	})
 	budget.charge()
 	return res, nil
+}
+
+func transientDatabaseOpen(err error) bool {
+	return store.IsDatabaseWriteContention(err) || errors.Is(err, errPayloadFileBusy)
+}
+
+func preparingOpen(err error) error {
+	if errors.Is(err, core.ErrPreparing) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", core.ErrPreparing, err)
+}
+
+// Retry the same resolved payload once before handing a temporary refusal
+// back to the caller. It never spends another candidate or searches again.
+func (m *Manager) openGenerationRetryDatabase(ctx context.Context, s *session, res *core.Resolution, fallback func(int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	g, err := m.openGeneration(ctx, s, res, fallback, cached...)
+	if !transientDatabaseOpen(err) || ctx.Err() != nil {
+		return g, err
+	}
+	timer := time.NewTimer(75 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, err
+	case <-timer.C:
+		return m.openGeneration(ctx, s, res, fallback, cached...)
+	}
 }
 
 // openGeneration opens a release through the engine, exposes it on the
@@ -1705,8 +1742,8 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
 	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
 		if err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res); err != nil {
-			if store.IsDatabaseWriteContention(err) {
-				return nil, fmt.Errorf("%w: %w", core.ErrPreparing, err)
+			if transientDatabaseOpen(err) {
+				return nil, preparingOpen(err)
 			}
 			return nil, fmt.Errorf("check %s before playback: %w", res.Release.Name, err)
 		}
@@ -1734,8 +1771,8 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	m.log.Debug("playback candidate open", "session", s.id, "release", res.Release.ID, "duration", time.Since(openStarted), "ok", err == nil)
 	m.noteLiveOpen(ctx, s.id, res, time.Since(openStarted), err)
 	if err != nil {
-		if store.IsDatabaseWriteContention(err) {
-			return nil, fmt.Errorf("%w: %w", core.ErrPreparing, err)
+		if transientDatabaseOpen(err) {
+			return nil, preparingOpen(err)
 		}
 		m.rememberOpenFailure(s, res.Release, err)
 		if !pinned && permanentSourceFailure(err) {
@@ -1797,6 +1834,9 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			}
 			return nil, budgetErr
 		}
+	}
+	if transientDatabaseOpen(err) {
+		return nil, preparingOpen(err)
 	}
 	if !errors.Is(err, errRuntimeMismatchDeferred) && !errors.Is(err, frontend.ErrVersionUnavailable) {
 		m.rememberOpenFailure(s, res.Release, err)
@@ -1944,6 +1984,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, failure
+	case transientDatabaseOpen(perr):
+		m.dropGeneration(g)
+		return nil, preparingOpen(perr)
 	case ctx.Err() != nil:
 		m.dropGeneration(g)
 		return nil, ctx.Err()
@@ -1981,8 +2024,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 				if payload, ok := selector.NZBWithoutStream(res.NZB); ok {
 					next := *res
 					next.NZB = payload
-					if nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next); err == nil {
+					nextSource, nextFinish, err := m.openSource(ctx, s.sources, &next)
+					if err == nil || transientDatabaseOpen(err) {
 						m.dropGeneration(g)
+						if err != nil {
+							return nil, preparingOpen(err)
+						}
 						return m.probeGenerationFile(ctx, s, &next, nextSource, nextFinish, fallback, fileRetry+1)
 					}
 				}
@@ -3131,6 +3178,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			raceAlternates = raceAlternates[:min(len(raceAlternates), maxStartupCandidates)]
 		}
 		g, failed, lastErr = m.raceGenerations(ctx, s, tried, raceAlternates, fallback, width, accept, preferCopy, true, budget)
+		if transientDatabaseOpen(lastErr) {
+			return nil, preparingOpen(lastErr)
+		}
 		if err := ctx.Err(); err != nil {
 			if g != nil {
 				m.dropGeneration(g)
@@ -3208,7 +3258,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					lastErr = err
 					break
 				}
-				g, err = m.openGeneration(attemptCtx, s, res, fallback)
+				g, err = m.openGenerationRetryDatabase(attemptCtx, s, res, fallback)
 			}
 			if err == nil {
 				if perr := m.preflightSwap(attemptCtx, s, g); perr != nil {
@@ -3275,6 +3325,15 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					m.dropGeneration(fallbackGen)
 				}
 				return nil, ctx.Err()
+			}
+			if transientDatabaseOpen(err) {
+				if copySearchCancel != nil {
+					copySearchCancel()
+				}
+				if fallbackGen != nil {
+					m.dropGeneration(fallbackGen)
+				}
+				return nil, preparingOpen(err)
 			}
 			lastErr = err
 			if isNeedsEncodingRejection(err) {

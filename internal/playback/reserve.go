@@ -304,10 +304,10 @@ func (m *Manager) prepareSpeedAlternate(g *generation) {
 			return nil
 		}
 		fallback := func(size int64) core.MediaInfo { return core.MediaInfo{Size: size, Estimated: true} }
-		prepared, failed, _ := m.raceAlternates(ctx, s, tried, alts, fallback, failoverRaceWidth, accept, nil)
+		prepared, failed, raceErr := m.raceAlternates(ctx, s, tried, alts, fallback, failoverRaceWidth, accept, nil)
 		// Try remaining known alternates sequentially. Live recovery owns
 		// discovery if the prepared standby does not suffice.
-		if prepared == nil {
+		if prepared == nil && !transientDatabaseOpen(raceErr) {
 			tried = append(tried, failed...)
 			limit := failoverRaceWidth
 			if m.opts.MaxAttempts > 0 && m.opts.MaxAttempts < limit {
@@ -321,6 +321,9 @@ func (m *Manager) prepareSpeedAlternate(g *generation) {
 				tried = append(tried, res.Release.ID)
 				next, err := m.openGeneration(ctx, s, res, fallback)
 				if err != nil {
+					if transientDatabaseOpen(err) {
+						break
+					}
 					failed = append(failed, res.Release.ID)
 					continue
 				}

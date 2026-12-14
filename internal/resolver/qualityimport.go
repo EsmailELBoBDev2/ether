@@ -429,7 +429,11 @@ func PlanQualityImport(imp QualityImport, app string, found map[string]core.Cust
 		}
 		if f.Status == FormatPresent || f.Status == FormatAdd || fetched {
 			if fetched {
-				f.Score = formatScore(def, imp.ScoreSet)
+				if imp.Source == ImportSourceDictionarry {
+					f.Score = def.Scores[imp.Profile.Name]
+				} else {
+					f.Score = formatScore(def, imp.ScoreSet)
+				}
 			} else {
 				f.Score = formatScore(have, imp.ScoreSet)
 			}
@@ -463,6 +467,7 @@ func PlanQualityImport(imp QualityImport, app string, found map[string]core.Cust
 	if other := len(existing) - countPresent(plan.Formats); other > 0 {
 		plan.Warnings = append(plan.Warnings, fmt.Sprintf("%d custom %s already saved %s part of this profile and won't change its ranking.", other, plural(other, "format", "formats"), plural(other, "isn't", "aren't")))
 	}
+	plan.Profile.CustomFormatScores = maps.Clone(plan.Profile.CustomFormatScores)
 	if plan.Profile.CustomFormatScores == nil {
 		plan.Profile.CustomFormatScores = map[string]int{}
 	}

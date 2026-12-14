@@ -265,11 +265,10 @@ func (s *QualitySyncer) plan(ctx context.Context, imp core.ProfileImport, cfg co
 				return QualityImportPlan{}, fmt.Errorf("custom database %q is no longer configured", dbID)
 			}
 		}
-		qimp, found, err := client.Import(ctx, app, profileID)
+		qimp, found, err := client.importSaved(ctx, app, profileID)
 		if err != nil {
 			return QualityImportPlan{}, err
 		}
-		qimp.Source, qimp.ProfileID = ImportSourceDictionarry, profileID
 		if qimp.App != "" {
 			app = qimp.App
 		}
@@ -358,7 +357,7 @@ func (s *QualitySyncer) apply(c *config.Config, name string, saved core.ProfileI
 	if imported.Source == "" {
 		imported.Source = plan.Source
 	}
-	if imported.Profile == "" {
+	if imported.Profile == "" || plan.Source == ImportSourceDictionarry {
 		imported.Profile = plan.ProfileID
 	}
 	next.Import = &imported

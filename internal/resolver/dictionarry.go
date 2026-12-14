@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/httpclient"
@@ -42,7 +43,8 @@ const (
 
 var (
 	// ErrDictionarryNotFound reports a profile that Dictionarry does not list.
-	ErrDictionarryNotFound = errors.New("Profilarr (Dictionarry) has no such profile")
+	ErrDictionarryNotFound  = errors.New("Profilarr (Dictionarry) has no such profile")
+	ErrDictionarryAmbiguous = errors.New("More than one guide profile matches. Choose the profile again.")
 	// ErrDictionarryUnavailable wraps failures to reach or compile Dictionarry.
 	ErrDictionarryUnavailable = errors.New("Profilarr (Dictionarry) is unavailable")
 
@@ -77,8 +79,10 @@ type dictionarryCatalog struct {
 	profiles map[string][]TrashProfile
 	// imports by app -> profile ID ("2160p-remux") -> translated QualityImport.
 	imports map[string]map[string]QualityImport
-	// byName maps app -> lowercase profile name -> profile ID.
-	byName map[string]map[string]string
+	// Names and IDs have separate lookup tables. An empty folded alias is ambiguous.
+	byName       map[string]map[string]string
+	byFoldedName map[string]map[string]string
+	ambiguousIDs map[string]bool
 	// formats by app -> format ID -> compiled CustomFormat definition.
 	formats map[string]map[string]core.CustomFormat
 }
@@ -150,6 +154,15 @@ func (d *Dictionarry) Profiles(ctx context.Context, app string) ([]TrashProfile,
 // Import resolves a Dictionarry profile (by ID slug or exact profile name) and
 // the custom formats it references for app.
 func (d *Dictionarry) Import(ctx context.Context, app, id string) (QualityImport, map[string]core.CustomFormat, error) {
+	return d.importProfile(ctx, app, id, false)
+}
+
+// importSaved treats the saved reference as an ID, even if it is also a display name.
+func (d *Dictionarry) importSaved(ctx context.Context, app, id string) (QualityImport, map[string]core.CustomFormat, error) {
+	return d.importProfile(ctx, app, id, true)
+}
+
+func (d *Dictionarry) importProfile(ctx context.Context, app, id string, saved bool) (QualityImport, map[string]core.CustomFormat, error) {
 	if !validApp(app) {
 		return QualityImport{}, nil, fmt.Errorf("app must be radarr or sonarr")
 	}
@@ -158,10 +171,33 @@ func (d *Dictionarry) Import(ctx context.Context, app, id string) (QualityImport
 		return QualityImport{}, nil, err
 	}
 	key := strings.TrimSpace(id)
-	if mapped, ok := cat.byName[app][strings.ToLower(key)]; ok {
-		key = mapped
+	appImports := cat.imports[app]
+	imp, ok := appImports[key]
+	if !ok && !saved {
+		if mapped, exact := cat.byName[app][key]; exact {
+			imp, ok = appImports[mapped]
+		}
 	}
-	imp, ok := cat.imports[app][key]
+	if !ok && cat.ambiguousIDs[key] {
+		return QualityImport{}, nil, ErrDictionarryAmbiguous
+	}
+	if !ok {
+		// Keep a previously encoded ID working if another profile with the
+		// same slug has since disappeared from the archive.
+		if slug, encoded, encodedID := strings.Cut(key, ":"); encodedID {
+			if name, err := hex.DecodeString(encoded); err == nil && trashSlug(string(name)) == slug {
+				imp, ok = appImports[cat.byName[app][string(name)]]
+			}
+		}
+	}
+	if !ok && !saved {
+		if mapped, alias := cat.byFoldedName[app][strings.ToLower(key)]; alias {
+			if mapped == "" {
+				return QualityImport{}, nil, ErrDictionarryAmbiguous
+			}
+			imp, ok = appImports[mapped]
+		}
+	}
 	if !ok {
 		return QualityImport{}, nil, ErrDictionarryNotFound
 	}
@@ -169,6 +205,13 @@ func (d *Dictionarry) Import(ctx context.Context, app, id string) (QualityImport
 	outImp.FormatIDs = maps.Clone(imp.FormatIDs)
 	outImp.Skipped = slices.Clone(imp.Skipped)
 	outImp.Warnings = slices.Clone(imp.Warnings)
+	outImp.Profile.AllowedQualities = slices.Clone(imp.Profile.AllowedQualities)
+	outImp.Profile.QualityOrder = config.CloneQualityOrder(imp.Profile.QualityOrder)
+	outImp.Profile.CustomFormatScores = maps.Clone(imp.Profile.CustomFormatScores)
+	if imp.Profile.MinCustomFormatScore != nil {
+		minScore := *imp.Profile.MinCustomFormatScore
+		outImp.Profile.MinCustomFormatScore = &minScore
+	}
 
 	found := make(map[string]core.CustomFormat, len(imp.FormatIDs))
 	appFormats := cat.formats[app]
@@ -176,10 +219,13 @@ func (d *Dictionarry) Import(ctx context.Context, app, id string) (QualityImport
 		if cf, ok := appFormats[fid]; ok {
 			cp := cf
 			cp.Specifications = slices.Clone(cf.Specifications)
-			cp.Scores = maps.Clone(cf.Scores)
-			if score, hasScore := cf.Scores[imp.Profile.Name]; hasScore {
-				cp.Scores["default"] = score
+			for i, spec := range cp.Specifications {
+				cp.Specifications[i].Fields = maps.Clone(spec.Fields)
+				for key, value := range spec.Fields {
+					cp.Specifications[i].Fields[key] = slices.Clone(value)
+				}
 			}
+			cp.Scores = maps.Clone(cf.Scores)
 			found[fid] = cp
 		}
 	}
@@ -589,7 +635,7 @@ func extractDictionarryCatalog(ctx context.Context, db *sql.DB, dbID string) (*d
 	nameRows.Close()
 	formatIDs := map[string]map[string]string{}
 	for _, app := range []string{AppRadarr, AppSonarr} {
-		formatIDs[app] = dictionarryFormatIDsForDB(dbID, app, formatNames)
+		formatIDs[app], _ = dictionarryIDs(dictionarryPrefix(dbID, app), formatNames)
 	}
 
 	// Compile custom formats for both apps.
@@ -606,11 +652,18 @@ func extractDictionarryCatalog(ctx context.Context, db *sql.DB, dbID string) (*d
 	}
 
 	// 6. Build per-app profile summaries and QualityImport structs.
+	profileNames := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		profileNames = append(profileNames, p.name)
+	}
+	profileIDs, ambiguousIDs := dictionarryIDs("", profileNames)
 	cat := &dictionarryCatalog{
-		profiles: map[string][]TrashProfile{AppRadarr: {}, AppSonarr: {}},
-		imports:  map[string]map[string]QualityImport{AppRadarr: {}, AppSonarr: {}},
-		byName:   map[string]map[string]string{AppRadarr: {}, AppSonarr: {}},
-		formats:  formats,
+		profiles:     map[string][]TrashProfile{AppRadarr: {}, AppSonarr: {}},
+		imports:      map[string]map[string]QualityImport{AppRadarr: {}, AppSonarr: {}},
+		byName:       map[string]map[string]string{AppRadarr: {}, AppSonarr: {}},
+		byFoldedName: map[string]map[string]string{AppRadarr: {}, AppSonarr: {}},
+		ambiguousIDs: ambiguousIDs,
+		formats:      formats,
 	}
 
 	for _, p := range profiles {
@@ -618,10 +671,7 @@ func extractDictionarryCatalog(ctx context.Context, db *sql.DB, dbID string) (*d
 		if err != nil {
 			return nil, err
 		}
-		id := trashSlug(p.name)
-		if id == "" {
-			continue
-		}
+		id := profileIDs[p.name]
 		desc := cleanDictionarryDescription(p.description)
 		group := dictionarryProfileGroup(p.name, p.tags)
 
@@ -641,8 +691,13 @@ func extractDictionarryCatalog(ctx context.Context, db *sql.DB, dbID string) (*d
 			}
 			cat.profiles[app] = append(cat.profiles[app], summary)
 			cat.imports[app][id] = imp
-			cat.byName[app][strings.ToLower(p.name)] = id
-			cat.byName[app][strings.ToLower(id)] = id
+			cat.byName[app][p.name] = id
+			folded := strings.ToLower(p.name)
+			if _, exists := cat.byFoldedName[app][folded]; exists {
+				cat.byFoldedName[app][folded] = ""
+			} else {
+				cat.byFoldedName[app][folded] = id
+			}
 		}
 	}
 
@@ -778,6 +833,7 @@ func buildDictionarryImport(
 		return QualityImport{}, false
 	}
 	imp.App = app
+	imp.Source, imp.ProfileID = ImportSourceDictionarry, id
 
 	if len(excludedLangs) > 0 {
 		imp.Warnings = append(imp.Warnings, fmt.Sprintf("Excluded language rules (%s) are handled by custom format scoring rather than a hard profile filter.", strings.Join(excludedLangs, ", ")))
@@ -799,11 +855,6 @@ func buildDictionarryImport(
 	return imp, true
 }
 
-// dictionarryFormatIDs preserves readable IDs for unambiguous names. For
-// colliding slugs ("Dolby Digital" / "Dolby Digital +"), every member gets
-// its exact UTF-8 name encoded after a colon. Slugs cannot contain a colon,
-// and hex is lossless, so neither another slug nor another name can alias it.
-// Both definitions and profile references use this same catalog-wide mapping.
 func dictionarryPrefix(dbID, app string) string {
 	if strings.TrimSpace(dbID) != "" {
 		return "dictionarry-" + strings.TrimSpace(dbID) + "-" + app + "-"
@@ -811,21 +862,29 @@ func dictionarryPrefix(dbID, app string) string {
 	return "dictionarry-" + app + "-"
 }
 
-func dictionarryFormatIDsForDB(dbID, app string, names []string) map[string]string {
+// dictionarryIDs preserves readable IDs for unambiguous names. For
+// empty or colliding slugs ("Dolby Digital" / "Dolby Digital +"), every member gets
+// its exact UTF-8 name encoded after a colon. Slugs cannot contain a colon,
+// and hex is lossless, so neither another slug nor another name can alias it.
+// Both definitions and profile references use this same catalog-wide mapping.
+func dictionarryIDs(prefix string, names []string) (map[string]string, map[string]bool) {
 	counts := map[string]int{}
 	for _, name := range names {
 		counts[trashSlug(name)]++
 	}
-	prefix := dictionarryPrefix(dbID, app)
+	ambiguous := map[string]bool{}
 	ids := make(map[string]string, len(names))
 	for _, name := range names {
 		slug := trashSlug(name)
 		if counts[slug] > 1 {
+			ambiguous[slug] = true
+		}
+		if slug == "" || ambiguous[slug] {
 			slug += ":" + hex.EncodeToString([]byte(name))
 		}
 		ids[name] = prefix + slug
 	}
-	return ids
+	return ids, ambiguous
 }
 
 func extractDictionarryFormats(

@@ -167,9 +167,51 @@ CREATE TRIGGER ` + name + ` AFTER INSERT ON plugin_items REFERENCING NEW TABLE A
 `
 }
 
-// Match transitions by membership identity. A changed item_ref leaves one
-// old-only key to remove and one new-only key to project. Within a scope,
-// remove obsolete buckets and refresh ordering metadata on surviving members.
+// PostgreSQL disallows UPDATE OF with transition tables. Use the row images
+// to skip search-only writes entirely. Membership changes still accumulate
+// in the transaction's existing count queue.
+func numericFacetPostgresScopedItemUpdate() string {
+	const name = "plugin_facet_number_item_update"
+	const columns = numericFacetMoveColumns + "," + numericFacetOrderColumns + ",rating"
+	const item = `SELECT NEW.item_ref,NEW.library_id,NEW.level,NEW.plugin_id,NEW.kind_key,
+		NEW.released,NEW.added_at,NEW.year,NEW.rating`
+	moved := triggerColumnsChanged(true, numericFacetMoveColumns)
+	changed := triggerColumnsChanged(true, columns)
+	return dropNumericTrigger(true, name, "plugin_items") + `
+CREATE OR REPLACE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+	moved boolean := ` + moved + `;
+	same_ref boolean := OLD.item_ref=NEW.item_ref;
+	new_staged boolean := NOT ` + numericFacetPostgresOutsideBatch("NEW.item_ref") + `;
+BEGIN
+	IF same_ref AND new_staged THEN RETURN NULL; END IF;
+	IF same_ref OR ` + numericFacetPostgresOutsideBatch("OLD.item_ref") + ` THEN
+		` + numericFacetRemoveItemMembers + ` AND (moved OR (field='' AND (
+			(kind='year' AND OLD.year<>NEW.year) OR
+			(kind='decade' AND (OLD.year/10<>NEW.year/10 OR NEW.year NOT BETWEEN 1000 AND 9999)) OR
+			(kind IN ('released','release-second') AND OLD.released<>NEW.released) OR
+			(kind='rating' AND OLD.rating<>NEW.rating)
+		)));
+	END IF;
+	IF new_staged THEN RETURN NULL; END IF;
+	` + numericFacetMemberInsert + numericFacetPostgresItemSource("("+item+") i") + `
+	ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;
+	IF moved THEN
+		` + numericFacetPostgresItemFields("affected AS ("+item+"), ", "affected") + `
+	ELSE
+		UPDATE plugin_facet_number_member m SET released=NEW.released,added_at=NEW.added_at,year=NEW.year
+		WHERE m.item_ref=NEW.item_ref AND
+			(m.released,m.added_at,m.year) IS DISTINCT FROM (NEW.released,NEW.added_at,NEW.year);
+	END IF;
+	RETURN NULL;
+END; $$;
+CREATE TRIGGER ` + name + ` AFTER UPDATE OF ` + columns + ` ON plugin_items
+	FOR EACH ROW WHEN (` + changed + `) EXECUTE FUNCTION ` + name + `();
+`
+}
+
+// Version 68 matches transitions by membership identity. A changed item_ref
+// leaves one old-only key to remove and one new-only key to project.
 func numericFacetPostgresItemUpdate() string {
 	const name = "plugin_facet_number_item_update"
 	const table = "plugin_items"

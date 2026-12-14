@@ -36,7 +36,7 @@ CREATE OR REPLACE FUNCTION plugin_search_vector(text,tsvector) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  SELECT CASE WHEN $2=''::tsvector THEN native ELSE native || ts_delete($2,tsvector_to_array(native)) END
  FROM (SELECT to_tsvector('simple',normalize($1,NFC)) AS native) v
-$$;`)
+$$;`+numericFacetPostgresScopedItemUpdate())
 }
 
 const postgresSearchDocument = `setweight(plugin_search_vector(?,CAST(? AS tsvector)),'A') ||

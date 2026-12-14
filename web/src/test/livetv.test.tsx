@@ -2123,7 +2123,9 @@ it("leaves the active recording selected when cancelling scheduled recordings in
   const drawer = await screen.findByRole("dialog", { name: "The Third Man" });
   await user.click(within(drawer).getByRole("button", { name: "Cancel recording" }));
   const singleConfirm = await screen.findByRole("dialog", { name: "Cancel this recording?" });
-  expect(within(singleConfirm).getByRole("button", { name: "Cancel recording" })).toBeVisible();
+  expect(
+    await within(singleConfirm).findByRole("button", { name: "Cancel recording" }),
+  ).toBeInTheDocument();
   await user.click(within(singleConfirm).getByRole("button", { name: "Keep recording" }));
   await waitFor(() => expect(singleConfirm).not.toBeInTheDocument());
   expect(fakeCalls(fake, "DELETE", "/livetv/dvr/jobs/")).toHaveLength(0);

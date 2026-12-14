@@ -578,14 +578,14 @@ it("adds a local viewer through the guided flow and shows how to connect", async
   fireEvent.change(within(drawer).getByLabelText("Password"), {
     target: { value: "a-very-long-password" },
   });
-  const create = within(drawer).getByRole("button", { name: "Create viewer" });
+  const create = within(drawer).getByRole("button", { name: "Create viewer" }) as HTMLButtonElement;
   const confirmation = within(drawer).getByLabelText("Confirm password");
   expect(create).toBeDisabled();
   fireEvent.change(confirmation, { target: { value: "a-different-password" } });
   expect(confirmation).toHaveAttribute("aria-invalid", "true");
   expect(confirmation).toHaveAccessibleDescription("Passwords do not match.");
   expect(create).toBeDisabled();
-  fireEvent.submit(create.closest("form")!);
+  fireEvent.submit(create.form!);
   expect(calls(fake, "POST", "/users/local")).toHaveLength(0);
   fireEvent.change(confirmation, { target: { value: "a-very-long-password" } });
   expect(confirmation).not.toHaveAttribute("aria-invalid");

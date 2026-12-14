@@ -771,6 +771,12 @@ func (s *Session) finish(r *run) {
 		s.log.Warn("could not write stream output", "err", err, "stderr", tail(r.stderr.String(), 1500))
 		return
 	}
+	if r.spec.RelayCopyStream && r.produced > 0 {
+		// Reopening a sequential handoff would replay the same video under
+		// later segment numbers. Let the owned relay handle recovery.
+		s.endSeg = r.maxDone
+		return
+	}
 	// A device failure belongs to the host. Retry the same input before
 	// incrementing release failure counters or scheduling source recovery.
 	if err != nil && !s.softwareToneMapOnly && (r.hardwareFailure != "" || !r.stalled && r.hardwareInit.failed(r.stderr.String())) {
@@ -889,6 +895,15 @@ func (s *Session) finish(r *run) {
 			return
 		}
 		if err != nil && s.retryMissingLiveAudioLocked(r) {
+			return
+		}
+		if r.spec.RelayCopyChunks && r.produced == 0 {
+			// An input the growing MP4 muxer cannot open can still use the
+			// ordinary HLS copy path and its completed-cut handoff.
+			s.relayCopyChunks = false
+			if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "relay copy muxer fallback"); retryErr != nil {
+				s.failErr = retryErr
+			}
 			return
 		}
 		if err != nil && r.hw && !s.forceCPU && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {

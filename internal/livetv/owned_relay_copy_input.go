@@ -40,7 +40,7 @@ type relayOpenCopySource interface {
 
 func (in *relayCopyInput) serve(w http.ResponseWriter, r *http.Request, name string) {
 	if in.opening.open {
-		if source, ok := in.origin.hls.(relayOpenCopySource); ok && name == "cut.mp4" && r.Method == http.MethodGet && !in.served.Swap(true) {
+		if source, ok := in.origin.hls.(relayOpenCopySource); ok && name == "cut.mp4" && r.Method == http.MethodGet {
 			source.ServeRelayCopyCut(w, r, int(in.opening.segment.msn))
 			return
 		}

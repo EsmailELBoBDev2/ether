@@ -70,7 +70,8 @@ func (s *Session) RelayOpenCopyCut(n int) time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.cur
-	if r == nil || !r.spec.RelayCopyChunks || r.stopped || r.finished || n <= r.startSeg {
+	if r == nil || !r.spec.RelayCopyChunks || r.stopped || r.finished || n <= r.startSeg ||
+		(r.edits != nil && (len(r.edits.delta) != 0 || r.edits.keepInit)) {
 		return 0
 	}
 	c := &r.copyCut

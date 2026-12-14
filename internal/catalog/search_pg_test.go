@@ -94,3 +94,48 @@ func TestPostgresUnicodeTitlePeopleAndFranchiseSearch(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresShortPeoplePrefixAndPaging(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	if store.DialectOf(c.db) != store.Postgres {
+		t.Skip("PostgreSQL people search")
+	}
+	ctx := t.Context()
+	for _, stmt := range []string{
+		`INSERT INTO catalog_titles(key,type,title,browsable) VALUES
+		 (1,'movie','First',1), (2,'movie','Second',1), (3,'show','Hidden',1)`,
+		`INSERT INTO catalog_credits(key,person_tmdb,name,kind) VALUES
+		 (1,10,'A Vekler','cast'), (1,11,'B Vek Kravitz','cast'), (2,11,'B Vek Kravitz','cast'),
+		 (1,12,'C Cavek','cast'), (3,13,'0 Vek Hidden','cast'), (1,14,'0 Vek Director','director')`,
+	} {
+		if _, err := c.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		query     string
+		byCount   bool
+		offset    int
+		person    int64
+		itemCount int
+		more      bool
+	}{
+		{"vek", false, 0, 10, 1, true},
+		{"vek", false, 1, 11, 2, false},
+		{"vek", true, 0, 11, 2, true},
+		{"vek ravitz", false, 0, 11, 2, false},
+	} {
+		people, more, err := c.libraryFacetPeopleSearch(ctx, "cast", namematch.Parse(tt.query), tt.byCount,
+			tt.offset, 1, "t.type=?", []any{"movie"})
+		if err != nil || len(people) != 1 || people[0].PersonTMDB != tt.person || people[0].ItemCount != tt.itemCount || more != tt.more {
+			t.Fatalf("%q count order %v offset %d = %+v, more=%v, err=%v", tt.query, tt.byCount, tt.offset, people, more, err)
+		}
+	}
+	if c.pgSearchReady.Load() {
+		short, _ := c.personPrefixSQL(namematch.Parse("vek"), 20)
+		long, _ := c.personPrefixSQL(namematch.Parse("kravitz"), 20)
+		if strings.Contains(short, "ether_search_key") || !strings.Contains(long, "ether_search_key") {
+			t.Fatalf("unexpected short/long token routing\nshort: %s\nlong: %s", short, long)
+		}
+	}
+}

@@ -255,7 +255,7 @@ func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []a
 			// valid prefix matches. The tsquery still decides which names match.
 			var longest string
 			for _, token := range terms.Split {
-				if len(token) > len(longest) {
+				if !postgresShortPersonToken(token) && len(token) > len(longest) {
 					longest = token
 				}
 			}
@@ -270,6 +270,10 @@ func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []a
 	return `SELECT p.person_tmdb,p.name,p.credits FROM catalog_person_names_fts f
 		CROSS JOIN catalog_person_names p NOT INDEXED
 		WHERE p.person_tmdb=f.rowid AND catalog_person_names_fts MATCH ? AND p.credits>0 LIMIT ?`, []any{expr, limit}
+}
+
+func postgresShortPersonToken(token string) bool {
+	return len(token) < 4 && store.IsASCII(token)
 }
 
 func personPrefixExpression(terms namematch.Terms, quote, prefix, and, or string) string {

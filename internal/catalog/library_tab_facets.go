@@ -663,30 +663,41 @@ func (c *Catalog) libraryFacetPeopleSearch(
 ) ([]core.CatalogFacetPerson, bool, error) {
 	var nameCond string
 	var nameArgs []any
+	var prefixOnly bool
 	if store.DialectOf(c.db) == store.Postgres {
-		var conds []string
-		folded := c.pgSearchReady.Load()
-		for _, tok := range terms.Split {
-			if folded && utf8.RuneCountInString(tok) >= 3 {
-				conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND strpos(namematch_fold(p.name),?)>0)`)
-				nameArgs = append(nameArgs, store.PostgresSearchPattern(tok), tok)
-			} else if folded {
-				expr := personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | ")
-				conds = append(conds, `(`+postgresPersonLexemes+` @@ CAST(? AS tsquery) AND namematch_fold(p.name) LIKE ? ESCAPE '\')`)
-				nameArgs = append(nameArgs, expr, escapeLike(tok)+"%")
-			} else if utf8.RuneCountInString(tok) < 3 {
-				conds = append(conds, `(catalog_fold_person_name(p.name) COLLATE "C") LIKE ? ESCAPE '\'`)
-				nameArgs = append(nameArgs, escapeLike(tok)+"%")
-			} else {
-				conds = append(conds, `catalog_fold_person_name(p.name) LIKE ? ESCAPE '\'`)
-				nameArgs = append(nameArgs, "%"+escapeLike(tok)+"%")
-			}
-		}
-		// Retain the facet's PostgreSQL infix matches alongside the shared
-		// token and joined-prefix forms.
+		const prefix = postgresPersonLexemes + ` @@ CAST(? AS tsquery)`
 		expr := personPrefixExpression(terms, "'", ":*", " & ", " | ")
-		nameCond = `p.credits > 0 AND ((` + strings.Join(conds, " AND ") + `) OR ` + postgresPersonLexemes + ` @@ CAST(? AS tsquery))`
-		nameArgs = append(nameArgs, expr)
+		prefixOnly = !slices.ContainsFunc(terms.Split, func(token string) bool { return !postgresShortPersonToken(token) })
+		if prefixOnly {
+			nameCond = `p.credits > 0 AND ` + prefix
+			nameArgs = []any{expr}
+		} else {
+			var conds []string
+			folded := c.pgSearchReady.Load()
+			for _, tok := range terms.Split {
+				switch {
+				case postgresShortPersonToken(tok):
+					conds = append(conds, prefix)
+					nameArgs = append(nameArgs, personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | "))
+				case folded && utf8.RuneCountInString(tok) >= 3:
+					conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND strpos(namematch_fold(p.name),?)>0)`)
+					nameArgs = append(nameArgs, store.PostgresSearchPattern(tok), tok)
+				case folded:
+					conds = append(conds, `(`+prefix+` AND namematch_fold(p.name) LIKE ? ESCAPE '\')`)
+					nameArgs = append(nameArgs, personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | "), escapeLike(tok)+"%")
+				case utf8.RuneCountInString(tok) < 3:
+					conds = append(conds, `(catalog_fold_person_name(p.name) COLLATE "C") LIKE ? ESCAPE '\'`)
+					nameArgs = append(nameArgs, escapeLike(tok)+"%")
+				default:
+					conds = append(conds, `catalog_fold_person_name(p.name) LIKE ? ESCAPE '\'`)
+					nameArgs = append(nameArgs, "%"+escapeLike(tok)+"%")
+				}
+			}
+			// Retain infix matches for longer tokens alongside the shared
+			// token and joined-prefix forms.
+			nameCond = `p.credits > 0 AND ((` + strings.Join(conds, " AND ") + `) OR ` + prefix + `)`
+			nameArgs = append(nameArgs, expr)
+		}
 	} else {
 		expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")
 		nameCond = `p.credits > 0 AND p.person_tmdb IN (SELECT rowid FROM catalog_person_names_fts WHERE catalog_person_names_fts MATCH ?)`
@@ -720,6 +731,26 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		return nil, false, err
 	}
 	defer cleanup()
+	if prefixOnly && !orderByCount {
+		// Apply visibility before paging. Count distinct credits only for the
+		// selected people, even when the prefix matches much of the catalogue.
+		const credits = ` FROM catalog_credits cr JOIN catalog_titles t ON t.key = cr.key
+			WHERE cr.person_tmdb = p.person_tmdb AND cr.kind = ? AND (`
+		scope := credits + where + `)`
+		qArgs := append([]any{}, nameArgs...)
+		qArgs = append(qArgs, kind)
+		qArgs = append(qArgs, whereArgs...)
+		qArgs = append(qArgs, limit+1, offset, kind)
+		qArgs = append(qArgs, whereArgs...)
+		sqlStr := `WITH page AS MATERIALIZED (
+			SELECT p.person_tmdb, p.name FROM catalog_person_names p
+			WHERE ` + nameCond + ` AND p.name <> '' AND EXISTS (SELECT 1` + scope + `)
+			ORDER BY ` + orderClause + ` LIMIT ? OFFSET ?
+		)
+		SELECT p.person_tmdb, p.name, (SELECT COUNT(DISTINCT cr.key)` + scope + `) AS cnt
+		FROM page p ORDER BY ` + orderClause
+		return scanFacetPeoplePage(ctx, reader, sqlStr, qArgs, limit)
+	}
 	return scanFacetPeoplePage(ctx, reader, sqlStr, qArgs, limit)
 }
 

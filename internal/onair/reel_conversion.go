@@ -212,7 +212,7 @@ func (s *Service) completeLocalClip(parent context.Context, ref clipRef, key, st
 		}
 	}
 	s.o.Logger.Warn("reel clip conversion failed", "clip", c.ID, "error", failure)
-	c.Status, c.Error, c.Progress = "error", "Could not prepare this video.", 0
+	c.Status, c.Error, c.Progress = "error", clipConversionProblem(failure), 0
 	return false, errors.Join(failure, s.setClip(s.ctx, ref.reel, c))
 }
 

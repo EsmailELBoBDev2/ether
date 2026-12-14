@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -79,20 +80,7 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 	r.Clips = sorted
 	rows.Close()
 	for i := range r.Clips {
-		if r.Clips[i].Preview == "" {
-			r.Clips[i].Preview = "/ether/api/onair/reels/" + r.ID + "/clips/" + r.Clips[i].ID + "/preview"
-		}
-		if r.Clips[i].Link {
-			s.applyLinkState(r, &r.Clips[i])
-		} else {
-			s.mu.Lock()
-			path := s.reelReady[r.Clips[i].ID]
-			s.mu.Unlock()
-			if path == s.localClipPath(r.Clips[i]) {
-				r.Clips[i].Cached = true
-				r.Clips[i].playablePath = path
-			}
-		}
+		s.populateReelClip(r, &r.Clips[i])
 	}
 	if s.o.ReelChannels != nil {
 		usage, err := s.o.ReelChannels(ctx)
@@ -103,6 +91,23 @@ func (s *Service) Reel(ctx context.Context, id string) (Reel, error) {
 	}
 	return s.importClips(ctx, r)
 }
+func (s *Service) populateReelClip(r Reel, c *ReelClip) {
+	if c.Preview == "" {
+		c.Preview = "/ether/api/onair/reels/" + r.ID + "/clips/" + c.ID + "/preview"
+	}
+	if c.Link {
+		s.applyLinkState(r, c)
+		return
+	}
+	s.mu.Lock()
+	path := s.reelReady[c.ID]
+	s.mu.Unlock()
+	if path == s.localClipPath(*c) {
+		c.Cached = true
+		c.playablePath = path
+	}
+}
+
 func (s *Service) Reels(ctx context.Context) ([]Reel, error) {
 	rows, e := s.db.QueryContext(ctx, "SELECT id FROM onair_reels ORDER BY id")
 	if e != nil {
@@ -310,7 +315,12 @@ func (s *Service) renameClip(ctx context.Context, reel, id, name string) (ReelCl
 		return c, err
 	}
 	c.Name, c.AutoName = name, false
-	return c, s.setClip(ctx, reel, c)
+	if err := s.setClip(ctx, reel, c); err != nil {
+		return c, err
+	}
+	meta, _ := s.lookupReelClipMeta(reel, id)
+	s.populateReelClip(Reel{ID: reel, LoudnessMatch: meta.LoudnessMatch, TrimSilence: meta.TrimSilence}, &c)
+	return c, nil
 }
 
 func (s *Service) setClip(ctx context.Context, reel string, c ReelClip) error {
@@ -434,6 +444,21 @@ func nonemptyClipFile(path string) (os.FileInfo, error) {
 	return info, nil
 }
 
+var (
+	errClipTooLong = errors.New("reel clip maximum 3 minutes")
+	errClipNoVideo = errors.New("clip has no video")
+	errClipSilent  = errors.New("clip is silent")
+)
+
+func clipConversionProblem(err error) string {
+	for _, problem := range []error{errClipTooLong, errClipNoVideo, errClipSilent} {
+		if errors.Is(err, problem) {
+			return problem.Error()
+		}
+	}
+	return "Could not prepare this video."
+}
+
 func (s *Service) normalizeClipFile(ctx context.Context, plan normalizationPlan, source, out string, progress func(float64)) (time.Duration, error) {
 	if s.o.NormalizeClip != nil {
 		return s.o.NormalizeClip(ctx, Reel{LoudnessMatch: plan.loudness, TrimSilence: plan.trimSilence}, source, out)
@@ -446,7 +471,7 @@ func (s *Service) normalizeClipFile(ctx context.Context, plan normalizationPlan,
 		return 0, err
 	}
 	if info.Duration <= 0 || info.Duration > 3*time.Minute {
-		return 0, fmt.Errorf("reel clip maximum 3 minutes")
+		return 0, errClipTooLong
 	}
 	hasVideo, hasAudio := false, false
 	for _, st := range info.Streams {
@@ -454,7 +479,7 @@ func (s *Service) normalizeClipFile(ctx context.Context, plan normalizationPlan,
 		hasAudio = hasAudio || st.Type == "audio"
 	}
 	if !hasVideo {
-		return 0, fmt.Errorf("clip has no video")
+		return 0, errClipNoVideo
 	}
 	return s.encodeNormalizedClip(ctx, plan, source, out, info.Duration, hasAudio, progress)
 }
@@ -472,7 +497,7 @@ func (s *Service) encodeNormalizedClip(ctx context.Context, plan normalizationPl
 		}
 		duration = trimEnd - trimStart
 		if duration < time.Second/10 {
-			return 0, fmt.Errorf("clip is silent")
+			return 0, errClipSilent
 		}
 	}
 	w, h := plan.width, plan.height

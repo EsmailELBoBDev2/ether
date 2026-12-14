@@ -296,6 +296,9 @@ func (s *Service) checkedLinkCache(key string) (linkEntry, bool) {
 // ResolveReelClip triggers an on-demand background resolution for console preview.
 func (s *Service) ResolveReelClip(ctx context.Context, reelID, clipID string) (ReelClip, error) {
 	c, err := s.reelClip(ctx, reelID, clipID)
+	if err == ErrNotFound {
+		return s.importedReelClip(ctx, reelID, clipID)
+	}
 	if err != nil {
 		return c, err
 	}
@@ -549,15 +552,14 @@ func (s *Service) renderLink(ctx context.Context, job *linkJob) (linkEntry, stri
 	}
 	defer dl.cleanup()
 
-	const conversionError = "Could not prepare this video."
 	if err := os.MkdirAll(s.linkDir(), 0o750); err != nil {
-		return linkEntry{}, conversionError, err
+		return linkEntry{}, clipConversionProblem(err), err
 	}
 	s.linkProgress(job, "converting", 50)
 	if s.o.Acquire != nil {
 		convCtx, release, err := s.o.Acquire(ctx)
 		if err != nil {
-			return linkEntry{}, conversionError, err
+			return linkEntry{}, clipConversionProblem(err), err
 		}
 		defer release()
 		ctx = convCtx
@@ -567,12 +569,12 @@ func (s *Service) renderLink(ctx context.Context, job *linkJob) (linkEntry, stri
 		s.linkProgress(job, "converting", 50+min(49, pct*0.5))
 	})
 	if err != nil {
-		return linkEntry{}, conversionError, err
+		return linkEntry{}, clipConversionProblem(err), err
 	}
 	st, err := nonemptyClipFile(out)
 	if err != nil {
 		_ = os.Remove(out)
-		return linkEntry{}, conversionError, err
+		return linkEntry{}, clipConversionProblem(err), err
 	}
 	return linkEntry{Path: out, Size: st.Size(), Duration: dur, LastAired: s.now(), Title: dl.title, Attribution: dl.attribution}, "", nil
 }

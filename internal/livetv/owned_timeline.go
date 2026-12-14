@@ -687,6 +687,12 @@ func (t *ownedTimeline) liveSegmentCountLocked() int {
 	keep := ownedMinWindow
 	if t.target > 0 {
 		keep = max(keep, int(math.Ceil(float64(t.playlistWindow())/float64(t.target))))
+		// A splice can replace long copy cuts with shorter encoded cuts
+		// or slate. Keep enough actual media that sliding the playlist
+		// cannot leave less than three target durations (RFC 8216).
+		for keep < len(t.window) && t.elapsed-t.window[len(t.window)-keep].start < 3*t.target {
+			keep++
+		}
 	}
 	return keep
 }

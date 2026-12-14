@@ -508,8 +508,12 @@ func (s *Service) ResolveStreamSource(ctx context.Context, c Channel, src Stream
 }
 
 func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *StreamSource) (string, http.Header, error) {
+	request := *src
+	if src.streamOpenURL != "" {
+		request.URL = src.streamOpenURL
+	}
 	// Check availability and identify the owner from the same source row.
-	policy, err := s.loadStreamPolicy(ctx, c, *src, true)
+	policy, err := s.loadStreamPolicy(ctx, c, request, true)
 	if err != nil {
 		return "", nil, err
 	}
@@ -517,11 +521,7 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 	if err != nil {
 		return "", nil, err
 	}
-	reference := src.streamOpenURL
-	if reference == "" && isPluginStreamURL(src.URL) {
-		reference = src.URL
-	}
-	if reference == "" {
+	if !isPluginStreamURL(request.URL) {
 		if err := policy.checkRaw(ctx, src.URL); err != nil {
 			return "", nil, err
 		}
@@ -535,8 +535,6 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 	if opener == nil {
 		return "", nil, core.ErrNotAvailable
 	}
-	request := *src
-	request.URL = reference
 	opened, err := opener(ctx, c, request)
 	if err != nil {
 		return "", nil, err
@@ -563,7 +561,7 @@ func (s *Service) resolveStreamSource(ctx context.Context, c Channel, src *Strea
 		}
 	}
 	src.resolvedPolicy = &policy
-	src.streamOpenURL, src.streamRenewAt = reference, renewAt
+	src.streamOpenURL, src.streamRenewAt = request.URL, renewAt
 	return opened.URL, headers, nil
 }
 

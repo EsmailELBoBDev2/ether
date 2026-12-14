@@ -141,10 +141,11 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		case <-tick.C:
 		}
 		now := time.Now()
+		renewAt := p.s.o.Now()
 		p.mu.Lock()
 		a, sb := p.attempt, p.standby
 		p.mu.Unlock()
-		if sb != nil && (sb.failed.Load() || p.s.sessionGrant(sb.link.ss).needsStreamRenewal(p.s.o.Now())) {
+		if sb != nil && (sb.failed.Load() || p.s.healthGrant(sb.link.ss).needsStreamRenewal(renewAt)) {
 			p.mu.Lock()
 			if p.standby == sb {
 				p.standby = nil
@@ -172,7 +173,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			}
 			continue
 		}
-		if p.s.sessionGrant(a.link.ss).needsStreamRenewal(p.s.o.Now()) {
+		if p.s.healthGrant(a.link.ss).needsStreamRenewal(renewAt) {
 			p.mu.Lock()
 			retry := p.retry
 			if p.attempt == a && p.stalledAttempt == nil && retry != nil {

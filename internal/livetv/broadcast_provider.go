@@ -569,7 +569,7 @@ func (p *providerBroadcastPlanner) open(ctx context.Context) (transcode.Decoder,
 			}
 		}
 		if link != nil && (link.src.ID != id || (p.direct == nil && link.src.URL != src.URL) || (p.direct != nil && p.direct.needsRefresh(link.directGen)) ||
-			p.s.sessionGrant(link.ss).needsStreamRenewal(now) || link.uses >= steadyMaxLinkUses && !p.s.linkTransportAlive(link)) {
+			p.s.healthGrant(link.ss).needsStreamRenewal(now) || link.uses >= steadyMaxLinkUses && !p.s.linkTransportAlive(link)) {
 			p.rememberManifestLocked(link)
 			retired = append(retired, link)
 			if heldDisplaced == nil {

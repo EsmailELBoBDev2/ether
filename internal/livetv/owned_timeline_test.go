@@ -65,6 +65,45 @@ func parseOwned(t *testing.T, body []byte) (target int, segs []renderedSeg) {
 	return target, segs
 }
 
+func TestOwnedTimelineKeepsPublishingWhileReplacementWarms(t *testing.T) {
+	clock := time.Unix(1_000_000, 0)
+	tl := newOwnedTimeline("handoff", slog.New(slog.DiscardHandler), func() time.Time { return clock }, 0,
+		func(slateProfile) *slateClip { return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)} })
+	tl.inputHealth = func() (UpstreamHealth, bool) { return UpstreamHealth{Connected: true, Kind: "hls"}, true }
+	tl.expectStart(1, 4*time.Second)
+	tl.ingest(&ownedSegment{ext: "ts", dur: 4 * time.Second})
+	tl.producerChanging()
+	clock = clock.Add(5 * time.Second)
+	tl.tickLocked(clock)
+	tl.ingest(&ownedSegment{ext: "ts", dur: 4 * time.Second, disc: true})
+
+	target, segments := parseOwned(t, tl.render(func(seq int64, _ string) string { return strconv.FormatInt(seq, 10) },
+		func(name string) string { return name }))
+	if target != 4 || len(segments) != 3 || tl.slateSegments != 1 {
+		t.Fatalf("handoff playlist target = %d, segments = %+v, slate segments = %d", target, segments, tl.slateSegments)
+	}
+	for i, seg := range segments {
+		if seg.seq != int64(i) || seg.discSeq != int64(i) {
+			t.Fatalf("segment = %+v, want media and discontinuity sequence %d", seg, i)
+		}
+	}
+	for range 12 {
+		tl.ingest(&ownedSegment{ext: "ts", dur: time.Second})
+	}
+	target, segments = parseOwned(t, tl.render(func(seq int64, _ string) string { return strconv.FormatInt(seq, 10) },
+		func(name string) string { return name }))
+	var duration float64
+	for _, seg := range segments {
+		duration += seg.dur
+		if seg.discSeq != 2 {
+			t.Fatalf("aged playlist lost discontinuity sequence for segment %+v", seg)
+		}
+	}
+	if duration < 3*float64(target) {
+		t.Fatalf("aged playlist holds %vs with a target of %ds", duration, target)
+	}
+}
+
 // The owned timeline's numbering is what lets Ether splice recoveries into
 // one stream. Across a long session with slate runs, codec splices and a
 // sliding window: media sequence numbers only grow, every segment keeps its

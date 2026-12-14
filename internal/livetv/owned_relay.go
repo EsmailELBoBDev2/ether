@@ -528,7 +528,9 @@ func hlsCopyTarget(h UpstreamHealth, cut time.Duration) time.Duration {
 	if h.Kind != "hls" || h.copyTypicalCadence <= cut {
 		return cut
 	}
-	cadence := min(h.copyCadence, relayCopyTargetLimit)
+	// Provider durations can be nominal while the muxed cut includes
+	// an extra frame. Leave room for that before rounding up.
+	cadence := min(h.copyCadence+100*time.Millisecond, relayCopyTargetLimit)
 	return time.Duration((cadence+time.Second-1)/time.Second) * time.Second
 }
 
@@ -654,7 +656,7 @@ func (p *relayProducer) run(ctx context.Context) {
 	for sleepCtx(ctx, 100*time.Millisecond) {
 		inputSession := p.sess.Load()
 		if now := p.s.o.Now(); p.tl.started() && !now.Before(renewAfter) &&
-			p.s.sessionGrant(inputSession).needsStreamRenewal(now) {
+			p.s.healthGrant(inputSession).needsStreamRenewal(now) {
 			p.mu.Lock()
 			onSteady := p.steady != nil
 			p.mu.Unlock()
@@ -1403,7 +1405,7 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		}
 	}
 	candidates := append(p.s.orderedSourceCandidates(c, cur.ID), cur)
-	if why == "relay ended" {
+	if why == "relay ended" || p.s.healthGrant(ss).needsStreamRenewal(p.s.o.Now()) {
 		// The local muxer can end while the provider is still available.
 		// Reopen the selected feed before probing unrelated backups.
 		candidates = append([]StreamSource{cur}, candidates[:len(candidates)-1]...)

@@ -219,6 +219,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 	}
 	catalog := &refreshingArtworkCatalog{Catalog: s.catalog(), key: key, element: element}
 	var pluginTitle *frontend.Title
+	musicCover := false
 	if s.isExpKindKey(key) {
 		pr := FromContext(r.Context())
 		title, err := s.kindItem(r.Context(), pr, key)
@@ -227,7 +228,8 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			return
 		}
 		pluginTitle = title
-		if s.isMusicCover(r.Context(), title, element) {
+		musicCover = s.isMusicCover(r.Context(), title, element)
+		if musicCover {
 			r = r.WithContext(context.WithValue(r.Context(), musicCoverPhotoKey{}, true))
 		}
 	}
@@ -258,14 +260,16 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			}
 			if data, ct, err := reader.OwnerArtwork(ctx, frontend.ArtworkRequest{Viewer: FromContext(r.Context()).User, Item: key}, kind); err == nil {
 				data, ct, err = s.transformPhoto(r, data, ct)
-				if err != nil {
+				if err == nil && len(data) != 0 {
+					w.Header().Add("Vary", "X-Plex-Product")
+					w.Header().Add("Vary", "X-Plex-Token")
+					writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
+					return
+				}
+				if !musicCover {
 					writeHTTPError(w, http.StatusBadGateway)
 					return
 				}
-				w.Header().Add("Vary", "X-Plex-Product")
-				w.Header().Add("Vary", "X-Plex-Token")
-				writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
-				return
 			}
 		}
 	}
@@ -277,6 +281,10 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		element = "thumb"
 	}
 	if pluginTitle != nil {
+		if musicCover {
+			s.serveMusicCover(w, r, pluginTitle, element, width)
+			return
+		}
 		s.servePluginItemImage(w, r, pluginTitle, element, width)
 		return
 	}

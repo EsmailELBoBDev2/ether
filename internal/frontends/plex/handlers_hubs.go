@@ -58,6 +58,7 @@ type hubSpec struct {
 	state                  map[frontend.RatingKey]frontend.WatchStatus
 	uncacheablePluginShelf bool
 	renderSec              *Section
+	membershipChecked      bool
 }
 
 // Retain the bounded candidate row that was actually advertised. Clients can
@@ -291,6 +292,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		return edited.Items
 	}
 	build := func() []frontend.Title {
+		if hs.membershipChecked {
+			return h.Items
+		}
 		if kindSec {
 			return applyCollection(h.Items)
 		}
@@ -334,7 +338,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	pinned := (hc.section != 0 || h.Key != 0) && hs.state == nil && hs.key == "" && !related && !hs.uncacheablePluginShelf
 	isWatchlist := frontend.IsWatchlistHub(h.ID)
 	var page []frontend.Title
-	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity}
+	opts := renderOpts{media: true, state: hs.state, inSection: related, guids: related, detailEpisodes: !hs.plain, vis: &vis, section: renderSec, searchIdentity: hc.searchIdentity, membershipChecked: hs.membershipChecked}
 	generation := ""
 	var canonicalTotal *int
 	if pinned {
@@ -2529,17 +2533,19 @@ func (s *Server) enterSearch(r *http.Request, query string) (*http.Request, func
 func (s *Server) searchTypes(ctx context.Context, u *frontend.User, sectionID int) []frontend.MediaType {
 	var out []frontend.MediaType
 	seen := map[frontend.MediaType]bool{}
-	_, local := localLibraryScope(ctx)
 	for _, sec := range s.userSectionsCtx(ctx, u) {
 		if sectionID > 0 && sec.ID != sectionID {
 			continue
 		}
-		if sectionID > 0 && local && sec.Mixed {
-			return []frontend.MediaType{frontend.TypeMovie, frontend.TypeShow}
+		types := []frontend.MediaType{sec.Type}
+		if sec.Mixed {
+			types = []frontend.MediaType{frontend.TypeMovie, frontend.TypeShow}
 		}
-		if !seen[sec.Type] {
-			seen[sec.Type] = true
-			out = append(out, sec.Type)
+		for _, typ := range types {
+			if !seen[typ] {
+				seen[typ] = true
+				out = append(out, typ)
+			}
 		}
 	}
 	return out
@@ -2811,6 +2817,20 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		sort.SliceStable(page.Items, func(i, j int) bool { return page.Items[i].SearchScore > page.Items[j].SearchScore })
 		pluginItems = append(pluginItems, page.Items...)
 	}
+	if sectionID <= 0 {
+		items, sections, err := s.searchLocalTitles(ctx, pr, strings.TrimSpace(query), fetch)
+		if err != nil {
+			s.writeSearchErr(w, r, err, emptyHubSearch())
+			return
+		}
+		if len(items) > 0 {
+			ctx = context.WithValue(ctx, localSearchSectionsKey{}, sections)
+			pluginItems = append(pluginItems, items...)
+			sort.SliceStable(pluginItems, func(i, j int) bool {
+				return pluginItems[i].SearchScore > pluginItems[j].SearchScore
+			})
+		}
+	}
 	vibe, res, isVibe := result.Collection, mergePluginSearchResults(result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiRank := map[frontend.RatingKey]int{}
 	for i := 0; i < min(result.AIItems, len(res)); i++ {
@@ -2889,6 +2909,18 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			localSections := localSearchSections(ctx)
+			checked := slices.ContainsFunc(items, func(t frontend.Title) bool { return localSections[t.Key].ID != 0 })
+			if checked {
+				ordinary := slices.DeleteFunc(slices.Clone(items), func(t frontend.Title) bool { return localSections[t.Key].ID != 0 })
+				visible := make(map[frontend.RatingKey]bool, len(ordinary))
+				for _, t := range s.openableTitles(withStoredPolicy(ctx), pr.User, ordinary, false) {
+					visible[t.Key] = true
+				}
+				items = slices.DeleteFunc(items, func(t frontend.Title) bool {
+					return localSections[t.Key].ID == 0 && !visible[t.Key]
+				})
+			}
 			h := frontend.Hub{ID: hd.id, Title: hd.title, Type: mediaType, Items: items, More: more, Style: "shelf"}
 			scores := make(map[string]float64, len(items))
 			relevant := make(map[string]bool, len(items))
@@ -2911,7 +2943,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			hubIndex := len(mc.Hub)
-			spec := hubSpec{Hub: h, noPromoted: true}
+			spec := hubSpec{Hub: h, noPromoted: true, membershipChecked: checked}
 			if local && scopedSection {
 				spec.renderSec = &scopedSec
 			}

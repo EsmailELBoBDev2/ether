@@ -8,22 +8,21 @@ import (
 )
 
 func (i *instance) applyDetailFacts(r *http.Request, viewer *frontend.Viewer, title frontend.Title, out map[string]any) {
-	if r == nil || viewer == nil {
+	source, ok := i.host.Experience.(frontend.DetailFactsSource)
+	if !ok || r == nil || viewer == nil {
 		return
 	}
-	if source, ok := i.host.Experience.(frontend.DetailFactsSource); ok {
-		facts := source.DetailFacts(r.Context(), viewer, title)
-		tagline, _ := out["tagline"].(string)
-		overview, _ := out["overview"].(string)
-		tagline, overview = frontend.ApplyDetailHeader(tagline, overview, facts.Header)
-		if tagline != "" {
-			out["tagline"] = tagline
-		}
-		if overview != "" {
-			out["overview"] = overview
-		}
-		applySiloRatings(out, title, facts)
+	facts := source.DetailFacts(r.Context(), viewer, title)
+	tagline, _ := out["tagline"].(string)
+	overview, _ := out["overview"].(string)
+	tagline, overview = frontend.ApplyDetailHeader(tagline, overview, facts.Header)
+	if tagline != "" {
+		out["tagline"] = tagline
 	}
+	if overview != "" {
+		out["overview"] = overview
+	}
+	applySiloRatings(out, title, facts)
 }
 
 func applySiloRatings(out map[string]any, title frontend.Title, facts frontend.DetailFacts) {

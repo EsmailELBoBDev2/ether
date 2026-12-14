@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"context"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -62,53 +61,8 @@ type TitleDetailItem struct {
 }
 
 // TitleDetailSource is optional and is consulted only for single-title detail
-// responses. Implementations should return cached data quickly.
+// responses. Implementations must answer immediately from stored cache state
+// without waiting on plugin execution.
 type TitleDetailSource interface {
 	TitleDetails(context.Context, *core.Viewer, core.Title) []TitleDetail
-}
-
-// TitleDetailOverview formats short category summaries for clients that
-// choose to show them in plain text. Ether does not write this into server
-// metadata; the structured descriptions belong in clients that can present
-// them with spoiler controls.
-func TitleDetailOverview(details []TitleDetail) string {
-	const maxLine = 300
-	lines := make([]string, 0, len(details))
-	for _, detail := range details {
-		title := strings.TrimSpace(detail.Title)
-		if title == "" {
-			continue
-		}
-		parts := make([]string, 0, len(detail.Categories))
-		for _, category := range detail.Categories {
-			name := strings.TrimSpace(category.Name)
-			severity := strings.TrimSpace(category.Severity)
-			if name == "" || severity == "" || strings.EqualFold(severity, "none") || strings.EqualFold(severity, "unknown") {
-				continue
-			}
-			parts = append(parts, severity+" "+strings.ToLower(name))
-		}
-		if len(parts) == 0 {
-			continue
-		}
-		line := title + ": " + strings.Join(parts, " · ")
-		if r := []rune(line); len(r) > maxLine {
-			line = string(r[:maxLine-1]) + "…"
-		}
-		lines = append(lines, line)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// AppendTitleDetailOverview is retained for clients that explicitly opt in;
-// the media-server frontends do not call it.
-func AppendTitleDetailOverview(overview string, details []TitleDetail) string {
-	block := TitleDetailOverview(details)
-	if block == "" {
-		return overview
-	}
-	if strings.TrimSpace(overview) == "" {
-		return block
-	}
-	return strings.TrimRight(overview, "\r\n ") + "\n\n" + block
 }

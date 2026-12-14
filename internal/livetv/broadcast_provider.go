@@ -973,6 +973,7 @@ type providerBroadcastDecoder struct {
 	// Only the broadcast clock samples input throughput.
 	reserveSampleAt time.Time
 	reserveSample   time.Duration
+	paceAheadSample time.Duration
 }
 
 func (d *providerBroadcastDecoder) currentDecoder() transcode.Decoder {

@@ -670,20 +670,23 @@ func TestSteadyBroadcastHoldsAfterSustainedStarvation(t *testing.T) {
 func TestSteadySlowVideoRequiresSustainedReserveGrowth(t *testing.T) {
 	start := time.Now()
 	for _, tc := range []struct {
-		name   string
-		growth time.Duration
-		pace   time.Duration
-		slow   bool
+		name      string
+		growth    time.Duration
+		pace      time.Duration
+		readerLag time.Duration
+		slow      bool
 	}{
 		{name: "steady reserve", growth: time.Second / 4, pace: -time.Second},
 		{name: "pacing ahead", growth: 5 * time.Second, pace: 4 * time.Second},
-		{name: "decoder falling behind", growth: 5 * time.Second, pace: -time.Second, slow: true},
+		{name: "provider burst", growth: 5 * time.Second, pace: -time.Second},
+		{name: "decoder falling behind", growth: 5 * time.Second, pace: -time.Second, readerLag: 5 * time.Second, slow: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &providerBroadcastDecoder{}
 			h := UpstreamHealth{Kind: "ts", LiveSocket: true, ReserveDepth: 5 * time.Second, PaceAhead: tc.pace}
 			d.sampleReserveGrowth(start, h)
 			h.ReserveDepth += tc.growth
+			h.PaceAhead -= tc.readerLag
 			d.sampleReserveGrowth(start.Add(2*time.Second), h)
 			if d.slowVideo.Load() {
 				t.Fatal("a single provider burst should not retry the decoder")

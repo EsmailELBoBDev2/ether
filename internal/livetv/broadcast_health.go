@@ -161,10 +161,11 @@ func (d *providerBroadcastDecoder) sampleReserveGrowth(now time.Time, h Upstream
 	if !d.reserveSampleAt.IsZero() && elapsed < window {
 		return
 	}
-	if !d.reserveSampleAt.IsZero() && elapsed <= 2*window && h.ReserveDepth-d.reserveSample >= elapsed/3 {
+	if !d.reserveSampleAt.IsZero() && elapsed <= 2*window &&
+		h.ReserveDepth-d.reserveSample >= elapsed/3 && d.paceAheadSample-h.PaceAhead >= elapsed/3 {
 		d.slowVideo.Store(true)
 	}
-	d.reserveSampleAt, d.reserveSample = now, h.ReserveDepth
+	d.reserveSampleAt, d.reserveSample, d.paceAheadSample = now, h.ReserveDepth, h.PaceAhead
 }
 
 // growLead reports that the frame clock may tick a little early to raise a

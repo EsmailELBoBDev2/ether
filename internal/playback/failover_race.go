@@ -66,6 +66,9 @@ func (m *Manager) fetchAlternate(ctx context.Context, alt core.Release, fetch fu
 	if payload := verifiedAlternate(ctx, alt); len(payload) > 0 {
 		return payload, nil
 	}
+	if prepared, _ := ctx.Value(readAheadAlternateKey{}).(*core.Resolution); prepared != nil && prepared.Release.ID == alt.ID {
+		return prepared.NZB, nil
+	}
 	ctx = core.WithDebridFailover(ctx)
 	if alt.Protocol == core.ProtocolTorrent && !core.IsDebridActiveRecovery(ctx) {
 		ctx = core.WithDebridPlaybackDeadline(ctx, time.Now().Add(2*time.Second))

@@ -844,8 +844,8 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 				fo.repairValid = func() bool {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
-				fo.onMissing = func() {
-					s.reportReadAheadGap(s.ctx, c, inner, innerEnd)
+				fo.onMissing = func() bool {
+					return s.reportReadAheadGap(s.ctx, c, inner, innerEnd)
 				}
 				_, err := s.e.segment(s.ctx, s.rel, pf, i, core.PriorityReadahead, fo)
 				if err != nil {
@@ -925,7 +925,7 @@ type rangeOpts struct {
 	// articles finish (a stalled one could hold it indefinitely). The caller
 	// retries the range after backing off.
 	failFast bool
-	missing  func(begin, end int64) // affected media range in playback read-ahead
+	missing  func(begin, end int64) bool // affected media range in playback read-ahead
 }
 
 // prefetchRangeN is prefetchRange as o says.
@@ -990,11 +990,11 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			defer func() { <-sem }()
 			fo := fo
 			if o.missing != nil {
-				fo.onMissing = func() {
+				fo.onMissing = func() bool {
 					begin, end, _ := j.pf.rangeOf(j.i)
 					begin, end = max(begin, j.pc.off), min(end, j.pc.off+j.pc.n)
 					if begin >= end {
-						return
+						return false
 					}
 					begin, end = base+j.pc.bufOff+begin-j.pc.off, base+j.pc.bufOff+end-j.pc.off
 					if p.encrypted != nil {
@@ -1003,7 +1003,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 						begin -= (begin + encOff) % 16
 						end += (16-(end+encOff)%16)%16 + 16
 					}
-					o.missing(max(offset, begin), min(offset+length, end))
+					return o.missing(max(offset, begin), min(offset+length, end))
 				}
 			}
 			seg, err := e.segment(rctx, rel, j.pf, j.i, core.PriorityPrefetch, fo)

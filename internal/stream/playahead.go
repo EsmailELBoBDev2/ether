@@ -390,7 +390,7 @@ func (s *source) playAheadRun() (again bool, err error) {
 func (s *source) playAheadFetchOpts(ctx context.Context, c *cursor, parallel int) rangeOpts {
 	return rangeOpts{
 		parallel: parallel, meter: &s.meter, drain: true, failFast: true,
-		missing: func(begin, end int64) { s.reportReadAheadGap(ctx, c, begin, end) },
+		missing: func(begin, end int64) bool { return s.reportReadAheadGap(ctx, c, begin, end) },
 	}
 }
 

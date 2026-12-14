@@ -26,7 +26,7 @@ type damageSpan struct{ begin, end int64 }
 type damageRecovery struct {
 	mu       sync.Mutex
 	handler  func(offset, length int64) bool
-	ahead    func(offset int64)
+	ahead    func(offset int64) bool
 	observed map[int64]chan struct{}
 	probing  map[int]chan struct{}
 	denied   map[int]bool
@@ -45,21 +45,21 @@ func (s *source) SetDamageHandler(handler func(offset, length int64) bool) {
 	s.damage.mu.Unlock()
 }
 
-func (s *source) SetReadAheadGapHandler(handler func(offset int64)) {
+func (s *source) SetReadAheadGapHandler(handler func(offset int64) bool) {
 	s.damage.mu.Lock()
 	s.damage.ahead = handler
 	s.damage.mu.Unlock()
 }
 
-func (s *source) reportReadAheadGap(ctx context.Context, c *cursor, begin, end int64) {
+func (s *source) reportReadAheadGap(ctx context.Context, c *cursor, begin, end int64) bool {
 	if c == nil || ctx.Err() != nil {
-		return
+		return false
 	}
 	s.damage.mu.Lock()
 	handler := s.damage.ahead
 	s.damage.mu.Unlock()
 	if handler == nil {
-		return
+		return false
 	}
 	s.mu.Lock()
 	// Readers left behind by a seek can finish outstanding work.
@@ -72,9 +72,7 @@ func (s *source) reportReadAheadGap(ctx context.Context, c *cursor, begin, end i
 	floor := c.next
 	valid := !s.closed && latest == c && !c.blocked && time.Since(c.used) < playIdle
 	s.mu.Unlock()
-	if valid && max(floor, begin) < min(end, s.Size()) && ctx.Err() == nil {
-		handler(max(floor, begin))
-	}
+	return valid && max(floor, begin) < min(end, s.Size()) && ctx.Err() == nil && handler(max(floor, begin))
 }
 
 func (s *source) readRaw(ctx context.Context, p []byte, off int64, prio core.Priority) (int, error) {

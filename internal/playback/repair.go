@@ -215,7 +215,7 @@ func (m *Manager) noteRepair(g *generation, event core.RepairEvent) core.RepairW
 		d.monitoring = true
 	}
 	d.mu.Unlock()
-	if event.Phase != "repaired" && event.Phase != "obsolete" {
+	if !event.PreparingAhead && event.Phase != "repaired" && event.Phase != "obsolete" {
 		m.prepareDamageAlternate(g)
 	}
 	if start {
@@ -295,7 +295,10 @@ func (m *Manager) monitorRepair(g *generation) {
 			}
 			ctx, cancel := context.WithTimeout(g.sess.stopCtx, m.opts.FailoverTimeout)
 			position, _, _ := m.repairHorizon(g, core.RepairEvent{Offset: -1})
-			_, err := m.failoverWith(ctx, g.sess, g, position, failoverOpts{reason: "repair cannot beat playback deadline", followPlayer: true, quietFailure: true, preserveBuffer: true, stillNeeded: func() bool { return m.repairMustSwitch(g) }})
+			_, err := m.failoverWith(ctx, g.sess, g, position, failoverOpts{
+				reason: "repair cannot beat playback deadline", followPlayer: true, quietFailure: true,
+				preserveBuffer: true, repairDeadline: true, stillNeeded: func() bool { return m.repairMustSwitch(g) },
+			})
 			cancel()
 			g.backgroundFailover.Store(false)
 			if err != nil {

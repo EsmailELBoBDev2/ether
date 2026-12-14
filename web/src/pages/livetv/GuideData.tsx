@@ -497,6 +497,7 @@ export function GuideWorkbench({
         <>
           <Button
             size="sm"
+            variant="outline"
             className="shrink-0"
             onClick={() => void propose()}
             disabled={busy || coverage === null}

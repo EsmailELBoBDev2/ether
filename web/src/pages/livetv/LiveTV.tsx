@@ -1298,7 +1298,7 @@ function LiveTVBody() {
         onClose={() => void go({ kind: "guide" })}
         title={channelTitle}
         documentTitle={draft?.channel.name || channelTitle}
-        bodyClassName={draft ? "overflow-y-auto p-0" : undefined}
+        bodyClassName={draft ? "overflow-y-auto bg-bg p-0 [scrollbar-gutter:auto]" : undefined}
         description={
           draft?.channel.kind === "iptv"
             ? t("Stream, guide and who can watch.")

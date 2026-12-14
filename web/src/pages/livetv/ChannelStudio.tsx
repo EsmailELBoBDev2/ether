@@ -573,7 +573,7 @@ export function ChannelStudio({
           </div>
         </Drawer>
       )}
-      <div className="sticky top-0 z-20 border-b border-border bg-bg/95 px-4 backdrop-blur sm:px-6">
+      <div className="sticky top-0 z-20 border-b border-border bg-bg px-4 sm:px-6">
         <SubtabNav ariaLabel={t("Channel settings")} active={tab} onSelect={setTab} tabs={tabs} />
       </div>
 

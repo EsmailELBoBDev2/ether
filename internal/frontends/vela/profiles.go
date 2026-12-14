@@ -246,3 +246,32 @@ func (i *instance) watchProfileRevocation(scope string) (<-chan struct{}, func()
 	}
 	return nil, func() {}
 }
+
+// Disc menus own a separate engine and can keep serving a prepared stream
+// even when no ordinary playback session has been opened yet.
+func (i *instance) watchDiscProfile(owner frontend.DiscOwner, device frontend.Device, id string) {
+	if _, ok := i.profileIdentity(); !ok || i.ctx == nil {
+		return
+	}
+	ctx, cancel := i.watchProfileScope(i.ctx, owner.Grant, device)
+	go func() {
+		defer cancel()
+		ticker := time.NewTicker(profileRevocationPoll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				if i.ctx.Err() == nil {
+					stop, done := context.WithTimeout(context.Background(), authMutationBound)
+					defer done()
+					i.discs.Delete(stop, owner, id)
+				}
+				return
+			case <-ticker.C:
+				if _, err := i.discs.Title(owner, id); err != nil {
+					return
+				}
+			}
+		}
+	}()
+}

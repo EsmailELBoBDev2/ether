@@ -172,6 +172,7 @@ func (i *instance) newDiscSession(w http.ResponseWriter, r *http.Request) {
 		i.discProblem(w, r, v, err)
 		return
 	}
+	i.watchDiscProfile(owner, dev, s.ID)
 	i.projectDiscPreparationError(r, v, &s)
 	send(w, http.StatusOK, s)
 }

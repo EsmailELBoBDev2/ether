@@ -117,14 +117,14 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 	}
 	seenQuality := map[string]bool{}
 	skipped := map[string]bool{}
-	add := func(name string) (core.Source, bool) {
-		q, source, height, ok := parseImportedQuality(name)
+	add := func(name string) string {
+		q, _, height, ok := parseImportedQuality(name)
 		if !ok {
 			if !skipped[name] {
 				skipped[name] = true
 				imp.Skipped = append(imp.Skipped, name)
 			}
-			return "", false
+			return ""
 		}
 		if imp.App == "" {
 			if strings.HasPrefix(name, "Remux-") {
@@ -133,50 +133,60 @@ func ImportQualityProfile(data []byte) (QualityImport, error) {
 				imp.App = AppSonarr
 			}
 		}
-		if !seenQuality[q] {
-			seenQuality[q] = true
-			p.AllowedQualities = append(p.AllowedQualities, q)
+		if seenQuality[q] {
+			return ""
 		}
+		seenQuality[q] = true
+		p.AllowedQualities = append(p.AllowedQualities, q)
 		p.MaxHeight = max(p.MaxHeight, height)
 		if p.MinHeight == 0 || height < p.MinHeight {
 			p.MinHeight = height
 		}
-		return source, true
+		return q
 	}
 	// Starr ranks the top item highest; qualities grouped together rank
 	// equally.
-	for _, raw := range native.Items {
+	for i, raw := range native.Items {
 		var item struct {
 			Name    string            `json:"name"`
 			Allowed bool              `json:"allowed"`
 			Items   []json.RawMessage `json:"items"`
 		}
-		if json.Unmarshal(raw, &item) != nil || !item.Allowed {
+		if err := json.Unmarshal(raw, &item); err != nil || (strings.TrimSpace(item.Name) == "" && len(item.Items) == 0) {
+			return QualityImport{}, fmt.Errorf("quality profile: could not read quality entry %d", i+1)
+		}
+		if !item.Allowed {
 			continue
 		}
 		names := []string{item.Name}
 		if len(item.Items) > 0 {
 			names = names[:0]
-			for _, child := range item.Items {
+			for j, child := range item.Items {
 				var name string
 				if json.Unmarshal(child, &name) != nil {
 					var obj struct {
-						Name string `json:"name"`
+						Name    string `json:"name"`
+						Allowed *bool  `json:"allowed"`
 					}
-					if json.Unmarshal(child, &obj) != nil {
+					if err := json.Unmarshal(child, &obj); err != nil {
+						return QualityImport{}, fmt.Errorf("quality profile: could not read quality entry %d, member %d", i+1, j+1)
+					}
+					if obj.Allowed != nil && !*obj.Allowed {
 						continue
 					}
 					name = obj.Name
+				}
+				if strings.TrimSpace(name) == "" {
+					return QualityImport{}, fmt.Errorf("quality profile: could not read quality entry %d, member %d", i+1, j+1)
 				}
 				names = append(names, name)
 			}
 		}
 		var order []string
 		for _, name := range names {
-			if q, _, _, ok := parseImportedQuality(name); ok && !slices.Contains(order, q) {
+			if q := add(name); q != "" {
 				order = append(order, q)
 			}
-			add(name)
 		}
 		if len(order) > 0 {
 			p.QualityOrder = append(p.QualityOrder, core.QualityItem{Name: strings.TrimSpace(item.Name), Qualities: order})

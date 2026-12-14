@@ -43,21 +43,51 @@ func (i *instance) snapshotRows(r *http.Request, req frontend.RowRequest) ([]fro
 	return i.host.Experience.Rows(r.Context(), req)
 }
 
-func (i *instance) nowAvailableTitles(r *http.Request, v *frontend.Viewer) ([]frontend.Title, string) {
-	if i.host.Experience == nil {
-		return nil, ""
-	}
-	rows, err := i.snapshotHome(r, v, 50)
+// nowAvailableRows shares the authorized watchlist shelves with the virtual
+// library's discovery, sections and catalogue.
+func (i *instance) nowAvailableRows(r *http.Request, v *frontend.Viewer, limit int) ([]frontend.Row, error) {
+	rows, err := i.snapshotRows(r, frontend.RowRequest{
+		Viewer: v, Device: device(r), Placement: frontend.PlacementHome, Purpose: frontend.RowWatchlist, Limit: limit,
+	})
+	return onlyNowAvailable(rows), err
+}
+
+func (i *instance) nowAvailableName(r *http.Request, v *frontend.Viewer) (string, error) {
+	rows, err := i.nowAvailableRows(r, v, 1)
 	if err != nil {
-		return nil, ""
+		return "", err
 	}
-	for _, row := range onlyNowAvailable(rows) {
-		titles := rowTitles(row)
-		if len(titles) > 0 {
-			return titles, row.TitleMessage.Render(rowtext.Locale(device(r).Language), row.Title)
+	for _, row := range rows {
+		if len(rowTitles(row)) != 0 {
+			return row.TitleMessage.Render(rowtext.Locale(device(r).Language), row.Title), nil
 		}
 	}
-	return nil, ""
+	return "", nil
+}
+
+// readyShelfTitles interleaves configured shelves in layout order and emits
+// each title once. An expanded prefix of a shelf does not jump ahead of
+// titles already read from another shelf at the same depth.
+func readyShelfTitles(rows []frontend.Row, depth int) ([]frontend.Title, bool) {
+	shelves := make([][]frontend.Title, 0, len(rows))
+	exact := true
+	for _, row := range rows {
+		row = sectionTitleRow(row)
+		shelves = append(shelves, row.Items)
+		exact = exact && !row.ScanTruncated && (!row.More || row.RankedTop10)
+	}
+	seen := make(map[frontend.RatingKey]bool)
+	var titles []frontend.Title
+	for n := 0; n < depth; n++ {
+		for _, shelf := range shelves {
+			if n < len(shelf) && !seen[shelf[n].Key] {
+				title := shelf[n]
+				seen[title.Key] = true
+				titles = append(titles, title)
+			}
+		}
+	}
+	return titles, exact
 }
 
 func rowTitles(row frontend.Row) []frontend.Title {

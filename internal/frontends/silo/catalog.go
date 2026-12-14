@@ -106,8 +106,26 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			catalogValidation(w, r, "section_id", "A section id is required.")
 			return
 		}
-		i.sectionBrowse(w, r, v, token, offset, limit, scope)
+		if unsupportedRowFilters(q, query) {
+			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+			return
+		}
+		if window.After != 0 {
+			invalidCatalogCursor(w)
+			return
+		}
+		i.sectionBrowse(w, r, v, token, query, offset, limit, scope)
 		return
+	}
+	if q.Get("library_id") == nowAvailableLibraryID {
+		if window.After != 0 {
+			invalidCatalogCursor(w)
+			return
+		}
+		if (source != "" && source != "query") || unsupportedRowFilters(q, query) {
+			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+			return
+		}
 	}
 	switch source {
 	case "history":
@@ -228,19 +246,12 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		exact = result.TotalExact
 		more = more || offset+len(archive) < archiveCount
 	} else if q.Get("library_id") == nowAvailableLibraryID {
-		if query.Filter.Group != nil || q.Get("name_prefix") != "" || q.Get("q") != "" {
-			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+		page, more, err = i.nowAvailablePage(r, v, query, offset, limit)
+		if err != nil {
+			sectionReadError(w, err)
 			return
 		}
-		titles, _ := i.nowAvailableTitles(r, v)
-		total := len(titles)
-		start := min(offset, total)
-		end := total
-		if limit > 0 {
-			end = min(start+limit, total)
-		}
-		page = frontend.Page{Items: titles[start:end], Total: total}
-		more = end < total
+		exact = page.TotalExact
 	} else {
 		view := q.Get("library_id")
 		if view != "" {
@@ -336,16 +347,16 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	var next any
-	if more && len(items) > 0 {
-		continuation := catalogWindow{Scope: scope, Offset: offset + len(items)}
-		if q.Get("library_id") != "" && q.Get("library_id") != nowAvailableLibraryID && !query.Recursive && query.UnservedTypes == nil &&
-			frontend.IndexedSortSeekable(query.Sort) && len(page.Items) != 0 {
-			continuation.After = page.Items[len(page.Items)-1].Key
-		}
-		next = continuation.encode()
+	var after frontend.RatingKey
+	if q.Get("library_id") != "" && q.Get("library_id") != nowAvailableLibraryID && !query.Recursive && query.UnservedTypes == nil &&
+		frontend.IndexedSortSeekable(query.Sort) && len(page.Items) != 0 {
+		after = page.Items[len(page.Items)-1].Key
 	}
-	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": exact, "window_cursor": catalogWindow{Scope: scope}.encode(), "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
+	windowPage := pageWindow{offset: offset, consumed: len(items), total: page.Total, exact: exact, more: more}
+	if q.Get("library_id") == nowAvailableLibraryID {
+		windowPage.cap = maxCatalogRowItems
+	}
+	reply(w, 200, windowPage.catalogResponse(items, catalogWindow{Scope: scope}, after))
 }
 func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
@@ -683,7 +694,7 @@ func (i *instance) pageEditions(r *http.Request, v *frontend.Viewer, keys []fron
 }
 
 // sectionBrowse serves the selected row's Explore all page.
-func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, offset, limit int, scope string) {
+func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, query frontend.ItemQuery, offset, limit int, scope string) {
 	q := r.URL.Query()
 	view := q.Get("library_id")
 	if q.Get("scope") == "home" {
@@ -694,24 +705,35 @@ func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *fron
 		sectionReadError(w, err)
 		return
 	}
-	fetch := min(offset+limit+1, maxCatalogRowItems)
-	projected, partial, err := i.readProjectedSections(r, v, placement, native, fetch, q.Get("section_id"))
+	var section projectedSection
+	membership, exact, err := readCatalogRowWindow(offset, limit, func(fetch int) ([]frontend.Title, bool, error) {
+		projected, partial, err := i.readProjectedSections(r, v, placement, native, fetch, q.Get("section_id"))
+		if err != nil {
+			return nil, false, err
+		}
+		if len(projected) == 0 {
+			if partial {
+				return nil, false, frontend.ErrNotAvailable
+			}
+			return nil, false, frontend.ErrNotFound
+		}
+		section = projected[0]
+		row := section.row
+		exact := !partial && !row.ScanTruncated && (!row.More || row.RankedTop10)
+		if section.collection || row.Purpose == frontend.RowLive {
+			return nil, exact, nil
+		}
+		return sectionTitleRow(row).Items, exact, nil
+	}, query)
 	if err != nil {
 		sectionReadError(w, err)
 		return
 	}
-	if len(projected) == 0 {
-		if partial {
-			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		} else {
-			notFound(w)
-		}
+	row := section.row
+	if (section.collection || row.Purpose == frontend.RowLive) && rowHasTitleFilters(query) {
+		catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
 		return
 	}
-
-	section := projected[0]
-	row := section.row
-	exact := !partial && !row.ScanTruncated && (!row.More || row.RankedTop10)
 	var items []any
 	var total int
 	switch {
@@ -725,11 +747,17 @@ func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *fron
 		items = i.buildLiveChannelCards(row)
 		i.paintLiveCardArtwork(r, token, row, items)
 	default:
+		total = len(membership)
 		row = sectionTitleRow(row)
-		total = len(row.Items)
-		row.Items = paging.Slice(row.Items, offset, limit)
+		row.Items = paging.Slice(membership, offset, limit)
 		if len(row.Entries) != 0 {
-			row.Entries = paging.Slice(row.Entries, offset, limit)
+			entries := make([]frontend.RowEntry, 0, len(row.Items))
+			for _, entry := range row.Entries {
+				if rowTitleMatches(*entry.Title, query) {
+					entries = append(entries, entry)
+				}
+			}
+			row.Entries = paging.Slice(entries, offset, limit)
 		}
 		items, err = i.sectionCards(r, v, token, row, native == "")
 		if err != nil {

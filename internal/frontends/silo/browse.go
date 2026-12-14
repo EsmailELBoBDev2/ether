@@ -310,7 +310,12 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !published {
-		if _, name := i.nowAvailableTitles(r, v); name != "" {
+		name, err := i.nowAvailableName(r, v)
+		if err != nil {
+			sectionReadError(w, err)
+			return
+		}
+		if name != "" {
 			items = append([]any{map[string]any{"id": nowAvailableLibraryID, "name": name, "type": "mixed", "sort_order": 0}}, items...)
 		}
 	}

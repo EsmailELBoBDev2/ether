@@ -76,8 +76,7 @@ func (i *instance) sectionPlacement(r *http.Request, v *frontend.Viewer, wire st
 
 func (i *instance) sectionRows(r *http.Request, v *frontend.Viewer, placement frontend.Placement, native string, limit int) ([]frontend.Row, bool, error) {
 	if native == nowAvailableLibraryID {
-		rows, err := i.snapshotHome(r, v, limit)
-		rows = onlyNowAvailable(rows)
+		rows, err := i.nowAvailableRows(r, v, limit)
 		if err == nil && len(rows) == 0 {
 			err = frontend.ErrNotFound
 		}

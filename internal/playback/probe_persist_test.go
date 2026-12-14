@@ -464,7 +464,7 @@ func TestPersistedProbeZeroKeyframesRunsIndexFillAndPersistsSTSS(t *testing.T) {
 	h3 := newHarness(t, rels(), []string{"rel1"}, shared)
 
 	ps1 := h1.prepare(owner, movieKey, "client1")
-	<-h1.m.lookup(ps1.ID).current().indexReady
+	h1.m.lookup(ps1.ID).current().fills.Wait()
 	if err := h1.m.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -485,6 +485,8 @@ func TestPersistedProbeZeroKeyframesRunsIndexFillAndPersistsSTSS(t *testing.T) {
 	if snap2.KeyframesSource != core.KeyframeIndexMP4STSS || len(snap2.Keyframes) == 0 {
 		t.Fatalf("after startIndexFill: source=%q keyframes=%d, want %q and >0", snap2.KeyframesSource, len(snap2.Keyframes), core.KeyframeIndexMP4STSS)
 	}
+	// indexReady publishes the live index before its database write finishes.
+	g2.fills.Wait()
 	if err := h2.m.Close(); err != nil {
 		t.Fatal(err)
 	}

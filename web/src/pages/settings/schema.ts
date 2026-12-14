@@ -460,6 +460,7 @@ export const PLAY_VERSIONS: FieldGroup[] = localized(() => [
         key: "sameQualityAlternatives",
         label: t("Same-quality versions to offer"),
         kind: "number",
+        visibleWhen: { key: "oneVersionPerResolution", equals: false },
         min: 0,
         max: 5,
         step: 1,
@@ -469,6 +470,7 @@ export const PLAY_VERSIONS: FieldGroup[] = localized(() => [
         key: "alternativesPerResolution",
         label: t("Offer alternatives at every resolution"),
         kind: "bool",
+        visibleWhen: { key: "oneVersionPerResolution", equals: false },
         help: t(
           "Apply the alternatives count to each available resolution, up to seven versions total. Auto stays first; profile and device limits still apply.",
         ),

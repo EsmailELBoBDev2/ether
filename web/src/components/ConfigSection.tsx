@@ -191,6 +191,7 @@ export function ConfigSection({
       key={reactKey}
       def={config.data && fieldHelp ? { ...f, help: fieldHelp(f, config.data, draft) } : f}
       value={draft[f.key]}
+      formValues={draft}
       path={`${configKey}.${f.key}`}
       error={errors[`${configKey}.${f.key}`]}
       errors={errors}

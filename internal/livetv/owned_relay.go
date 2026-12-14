@@ -90,6 +90,7 @@ type relayProducer struct {
 	gen       int
 	ingest    *hlsIngest
 	escalated bool
+	copyFirst bool
 	// hedge is a re-encode started beside a copy producer that is slow to
 	// cut its first segment; whichever cuts first becomes the producer.
 	hedge *relayHedge
@@ -207,7 +208,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			tl.startMinMedia, tl.startMedia = cut, cut
 		}
 	}
-	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut}
+	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst}
 	p.bind(ss)
 	tl.producing = p.producing.Load
 	tl.inputHealth = func() (UpstreamHealth, bool) { return p.s.inputHealth(p.sess.Load()) }
@@ -542,7 +543,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			return false
 		}
 	}
-	if copyMode && !p.sess.Load().copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) && p.s != nil {
+	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) && p.s != nil {
 		if damaged, detail := p.s.segmentDamaged(seg.data); damaged {
 			// A connection can join mid-GOP, ahead of the parameter sets.
 			// Give subsequent opening cuts a chance before escalating.
@@ -623,7 +624,7 @@ func (p *relayProducer) rememberOpeningFailureLocked() bool {
 
 func (p *relayProducer) run(ctx context.Context) {
 	warmed := false
-	allowCopyFallback := !p.sess.Load().copyFirst
+	allowCopyFallback := !p.copyFirst
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
 	var overlong *overlongRelayCut

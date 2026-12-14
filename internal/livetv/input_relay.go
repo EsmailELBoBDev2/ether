@@ -56,11 +56,12 @@ var (
 )
 
 type inputRelay struct {
-	taps   tapRegistry // shared provider connections (upstream_tap.go)
-	mu     sync.Mutex
-	host   string // 127.0.0.1:port; "" until first use
-	grants map[[sha256.Size]byte]*inputGrant
-	bySess map[*session]*inputGrant
+	taps       tapRegistry // shared provider connections (upstream_tap.go)
+	mu         sync.Mutex
+	host       string // 127.0.0.1:port; "" until first use
+	grants     map[[sha256.Size]byte]*inputGrant
+	bySess     map[*session]*inputGrant
+	copyInputs map[copyInputKey]*sharedCopyInput
 	// health mirrors bySess for inputHealth, which must never wait on mu:
 	// grant changes hold it across a synchronous provider close.
 	health sync.Map // *session -> *inputGrant
@@ -81,6 +82,8 @@ type inputGrant struct {
 	sweepEvidence       *sweepProbeEvidence
 	policy              streamURLPolicy
 	finite              bool
+	copyInput           *sharedCopyInput
+	copyFallbackLogged  sync.Once
 	variantCaps         core.ClientCaps // immutable input quality ceilings
 	variantLogged       sync.Once
 	networkDenialLogged sync.Once
@@ -353,6 +356,12 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 		lease.grants[g] = struct{}{}
 		s.loginPool.mu.Unlock()
 	}
+	if ss.copyFirst && !g.finite {
+		// The upstream tier is shared. Relay decisions still enforce each
+		// viewer's codec and quality limits on the output.
+		g.variantCaps = core.ClientCaps{}
+		r.acquireCopyInputLocked(g, ss, src.URL)
+	}
 	accepted = true
 	r.grants[tokenKey(g.token)] = g
 	r.bySess[ss] = g
@@ -439,7 +448,7 @@ func (s *Service) paceSessionInput(ctx context.Context, ss *session) (time.Durat
 	if err != nil {
 		return 0, err
 	}
-	if joined {
+	if joined || g.copyInput != nil && g.copyInput.rootManifest(raw) != nil {
 		g.paced.Store(true)
 		return 0, nil
 	}
@@ -497,6 +506,9 @@ func (r *inputRelay) releaseGrant(g *inputGrant) {
 	}
 	// Synchronous: a retune that follows finds the old connection closed.
 	r.taps.release(g)
+	if g.copyInput != nil {
+		r.releaseCopyInput(g.copyInput)
+	}
 	if g.login != nil {
 		g.service.loginPool.mu.Lock()
 		delete(g.login.grants, g)
@@ -1423,6 +1435,48 @@ func (s *Service) relayFetch(ctx context.Context, cancel context.CancelFunc, g *
 // goes straight back to ffmpeg, whose HLS demuxer skips the segment while
 // the reserve plays on; a slow answer would stall the decoder instead.
 func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g *inputGrant, raw string, in *http.Request, segment bool) (*http.Response, error) {
+	if input := g.copyInput; input != nil && input.hasManifest() {
+		if err := g.policy.checkRaw(ctx, raw); err != nil {
+			return nil, err
+		}
+		key := copyObjectKey{url: raw, byteRange: in.Header.Get("Range"), ifRange: in.Header.Get("If-Range")}
+		res, err := input.fetch(ctx, key, segment, func() (*http.Response, error) {
+			fctx, stop := context.WithTimeout(ctx, relayIOTimeout)
+			res, err := s.fetchRelayUpstream(fctx, stop, g, raw, in, segment)
+			if err != nil {
+				stop()
+				return nil, err
+			}
+			res.Body = &relayFetchBody{ReadCloser: res.Body, stop: stop}
+			return res, nil
+		})
+		if !errors.Is(err, errCopyObjectTooLarge) {
+			if err == nil {
+				if err = g.policy.checkRaw(ctx, res.Request.URL.String()); err != nil {
+					res.Body.Close()
+					return nil, err
+				}
+			}
+			return res, err
+		}
+		g.copyFallbackLogged.Do(func() {
+			g.log.Warn("live copy input could not share an upstream object", "reason", "object exceeded the shared input cache limit")
+		})
+	}
+	return s.fetchRelayUpstream(ctx, cancel, g, raw, in, segment)
+}
+
+type relayFetchBody struct {
+	io.ReadCloser
+	stop context.CancelFunc
+}
+
+func (b *relayFetchBody) Close() error {
+	b.stop()
+	return b.ReadCloser.Close()
+}
+
+func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelFunc, g *inputGrant, raw string, in *http.Request, segment bool) (*http.Response, error) {
 	client := *s.o.HTTPClient
 	client.Timeout = 0 // a live input is endless; idle time is bounded instead
 	ua := defaultUserAgent()

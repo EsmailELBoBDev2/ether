@@ -148,13 +148,21 @@ func TestEventsSeparateHTTPRequestsFromCacheAndBudgetRefusals(t *testing.T) {
 
 	// Third speculative call for a DIFFERENT title exceeds the 15% detail share:
 	// refused locally (BudgetExhausted=true, SpeculativeHeld=true) with 0 HTTP hits.
-	otherWarmReq := core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{IMDB: "tt0000002"}, Title: "Other", Year: 2001}
-	if _, err := m.Search(detail, otherWarmReq); !errors.Is(err, core.ErrBudgetExhausted) {
+	otherDetailReq := core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{IMDB: "tt0000002"}, Title: "Other", Year: 2001}
+	if _, err := m.Search(detail, otherDetailReq); !errors.Is(err, core.ErrBudgetExhausted) {
 		t.Fatalf("expected speculative budget refusal, got %v", err)
 	}
 	evs = takeEvents()
 	if len(evs) != 1 || !evs[0].BudgetExhausted || !evs[0].SpeculativeHeld || searchHTTP() != 1 {
 		t.Fatalf("speculative refusal events=%+v http=%d", evs, searchHTTP())
+	}
+
+	warm, _ := core.WithSpeculative(core.WithIndexerPurpose(ctx, core.IndexerPurposeWarmup))
+	if _, err := m.Search(warm, otherDetailReq); !errors.Is(err, core.ErrForegroundOnly) {
+		t.Fatalf("expected a cold warm-up to stay local, got %v", err)
+	}
+	if evs := takeEvents(); len(evs) != 0 || searchHTTP() != 1 {
+		t.Fatalf("cold warm-up added events=%+v or HTTP requests=%d", evs, searchHTTP())
 	}
 
 	// 3. A new foreground title runs multi-attempt fallbacks.

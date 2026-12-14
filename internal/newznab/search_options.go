@@ -214,7 +214,7 @@ func (m *Manager) recordIndexerTiming(id string, dur time.Duration, err error) {
 
 // Cancellation and skips do not supply latency samples or new errors.
 func omitIndexerTiming(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, ErrIndexerPaused) || errors.Is(err, ErrCategoryUnsupported)
+	return errors.Is(err, context.Canceled) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, ErrIndexerPaused) || errors.Is(err, ErrCategoryUnsupported)
 }
 
 func (m *Manager) recordIndexerTimingLocked(id string, ms int64, errCode string) {

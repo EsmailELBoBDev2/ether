@@ -1465,11 +1465,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		// opening articles exist; takeWarm will not consume it until then.
 		m.mu.Lock()
 		e.res, e.probe, e.runtime, e.detailOnly = res, facts, title.Runtime, detailOnly
-		m.mu.Unlock()
 		if !usenetWarm(res) || prefetchBytes <= 0 || detailOnly {
 			e.markOpeningReady()
 		}
 		e.ready.Do(func() { close(e.done) })
+		m.mu.Unlock()
 		if facts != nil && !facts.info.Estimated {
 			m.RecordReleaseProbe(ctx, res.Release, res.NZB, facts.info)
 		}
@@ -2067,12 +2067,18 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		deadline = time.Now().Add(takeWarmOpeningWait)
 	} else if !waitWarmChan(ctx, e.done, deadline) {
 		m.mu.Lock()
-		if m.warm[warmID] == e {
-			m.removeWarmLocked(warmID)
-			e.cancelOpening()
+		// A completion at the deadline still belongs to this Play.
+		select {
+		case <-e.done:
+			m.mu.Unlock()
+		default:
+			if m.warm[warmID] == e {
+				m.removeWarmLocked(warmID)
+				e.cancelOpening()
+			}
+			m.mu.Unlock()
+			return nil
 		}
-		m.mu.Unlock()
-		return nil
 	}
 	if !waitWarmChan(ctx, e.opened, deadline) || !e.openingProven() {
 		return nil

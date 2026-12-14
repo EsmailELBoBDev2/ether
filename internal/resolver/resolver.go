@@ -1148,6 +1148,9 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	}
 
 	for retry := false; ; retry = true {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		s.flightMu.Lock()
 		f := s.flights[key]
 		if f == nil {

@@ -2,6 +2,8 @@ package debrid
 
 import (
 	"context"
+	"database/sql"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -77,7 +79,7 @@ func (s *Service) persistTorrentVerdicts(ctx context.Context, rows []torrentVerd
 		s.verdictWriter.enqueue(s, batch)
 		return
 	}
-	s.writeTorrentVerdicts(ctx, rows, false)
+	s.writeTorrentVerdicts(ctx, s.db, rows, false)
 }
 
 // CarryVerdictWrites preserves the response scope when a shared live search
@@ -102,7 +104,8 @@ type verdictWriter struct {
 func (w *verdictWriter) enqueue(s *Service, batch map[string]torrentVerdict) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed {
+	db := s.db
+	if w.closed || db == nil {
 		return
 	}
 	if w.pending == nil {
@@ -114,18 +117,18 @@ func (w *verdictWriter) enqueue(s *Service, batch map[string]torrentVerdict) {
 			}
 		}
 	}
-	w.startLocked(s)
+	w.startLocked(s, db)
 }
 
-func (w *verdictWriter) startLocked(s *Service) {
+func (w *verdictWriter) startLocked(s *Service, db *sql.DB) {
 	if !w.running {
 		w.running = true
 		w.wg.Add(1)
-		go w.run(s)
+		go w.run(s, db)
 	}
 }
 
-func (w *verdictWriter) run(s *Service) {
+func (w *verdictWriter) run(s *Service, db *sql.DB) {
 	defer w.wg.Done()
 	for {
 		w.mu.Lock()
@@ -155,12 +158,24 @@ func (w *verdictWriter) run(s *Service) {
 		for _, v := range batch {
 			rows = append(rows, v)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		s.writeTorrentVerdicts(ctx, rows, true)
-		cancel()
-		w.flushPayloads(s, payloads)
-		s.flushAnswerFiles(fills)
+		s.safelyFlush("torrent verdicts", func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			s.writeTorrentVerdicts(ctx, db, rows, true)
+		})
+		s.safelyFlush("payloads", func() { w.flushPayloads(s, db, payloads) })
+		s.safelyFlush("pack files", func() { s.flushAnswerFiles(db, fills) })
 	}
+}
+
+// A failed cache fill must leave the worker free to drain later fills.
+func (s *Service) safelyFlush(kind string, flush func()) {
+	defer func() {
+		if recover() != nil {
+			s.log.Error("debrid: cache writer panic", "kind", kind, "stack", string(debug.Stack()))
+		}
+	}()
+	flush()
 }
 
 func (w *verdictWriter) close() {
@@ -170,7 +185,7 @@ func (w *verdictWriter) close() {
 	w.wg.Wait()
 }
 
-func (s *Service) writeTorrentVerdicts(ctx context.Context, rows []torrentVerdict, deferred bool) {
+func (s *Service) writeTorrentVerdicts(ctx context.Context, db *sql.DB, rows []torrentVerdict, deferred bool) {
 	update := torrentVerdictUpdate
 	if deferred {
 		// A delayed discovery answer must not overwrite a newer DB row or
@@ -197,7 +212,7 @@ WHERE debrid_torrents.checked_at < excluded.checked_at
 		if len(keys) == 0 {
 			continue
 		}
-		_, err := s.db.ExecContext(ctx, torrentVerdictInsert+
+		_, err := db.ExecContext(ctx, torrentVerdictInsert+
 			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?),", len(keys)), ",")+update, args...)
 		if err != nil {
 			s.log.Debug("debrid: record torrent verdicts", "err", err)

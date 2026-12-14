@@ -513,7 +513,7 @@ func (m *Manager) attemptAllowed(attempt int) bool {
 
 // cacheTitle is the display title stored with cache metadata.
 func cacheTitle(t core.Title) string {
-	if t.Type == core.TypeEpisode {
+	if t.HasEpisodeNumbering() {
 		return fmt.Sprintf("%s · S%02dE%02d · %s", t.ShowTitle, t.Season, t.Episode, t.Title)
 	}
 	return t.Title

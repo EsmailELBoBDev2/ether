@@ -218,7 +218,10 @@ type fileUpdateCatalogue struct {
 	artifact CatalogueArtifact
 }
 
-func (c fileUpdateCatalogue) Resolve(context.Context, string, string) (CatalogueArtifact, error) {
+func (c fileUpdateCatalogue) Resolve(_ context.Context, _ string, version string) (CatalogueArtifact, error) {
+	if version != "" && version != c.artifact.Version {
+		return CatalogueArtifact{}, ErrCatalogueVersionNotFound
+	}
 	return c.artifact, nil
 }
 
@@ -244,6 +247,10 @@ func TestFileUpdateKeepsCatalogueVerification(t *testing.T) {
 	other := buildTestEtherPkg(t, id, "1.1.0", []string{"example.com"})
 	if _, err := m.UpdateFromPackage(ctx, id, other, InstallOptions{}); !errors.Is(err, ErrMarketplaceFileUpdate) {
 		t.Fatalf("expected Marketplace file update refusal, got %v", err)
+	}
+	unlisted := buildTestEtherPkg(t, id, "1.2.0", nil)
+	if _, err := m.UpdateFromPackage(ctx, id, unlisted, InstallOptions{}); !errors.Is(err, ErrMarketplaceFileUpdate) {
+		t.Fatalf("expected Marketplace refusal for an unlisted version, got %v", err)
 	}
 	r, err := m.UpdateFromPackage(ctx, id, v2, InstallOptions{})
 	if err != nil || !r.Verified || r.SourceKind != "catalogue" || r.Version != "1.1.0" {

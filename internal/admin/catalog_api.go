@@ -522,6 +522,12 @@ type personCard struct {
 	Image string `json:"image,omitempty"`
 }
 
+type musicTrackDetail struct {
+	Artist string `json:"artist,omitempty"`
+	Album  string `json:"album,omitempty"`
+	Number int    `json:"number,omitempty"`
+}
+
 type titleDetail struct {
 	IMDBID string `json:"imdbId,omitempty"`
 	TitleCard
@@ -532,7 +538,9 @@ type titleDetail struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	} `json:"collection"`
-	EpisodeOrder *TitleEpisodeOrder `json:"episodeOrder,omitempty"`
+	EpisodeOrder     *TitleEpisodeOrder `json:"episodeOrder,omitempty"`
+	EpisodeNumbering *bool              `json:"episodeNumbering,omitempty"`
+	MusicTrack       *musicTrackDetail  `json:"musicTrack,omitempty"`
 
 	// Facts for the drawer's overview; dates are YYYY-MM-DD.
 	Tagline                string   `json:"tagline,omitempty"`
@@ -600,7 +608,19 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 		Tagline: t.Tagline, Language: t.Language, Status: t.Status, Studios: t.Studios, Countries: t.Countries,
 		IsReleased: t.IsReleased(now), ReleaseDate: airDate(t.Released), HomeRelease: airDate(t.HomeReleased), LastAirDate: airDate(t.LastAirDate),
 		Seasons: t.ChildCount, Episodes: t.LeafCount}
-	if !key.IsPluginKey() {
+	if key.IsPluginKey() {
+		episodeNumbering := t.HasEpisodeNumbering()
+		d.EpisodeNumbering = &episodeNumbering
+		if track, ok := t.MusicTrack(); ok && (t.MediaClass == core.MediaClassMusic || t.MediaClass == "") {
+			artist := track.Artist.Title
+			if artist == "" {
+				if performers, _ := t.MusicArtists(); len(performers) > 0 {
+					artist = performers[0].Name
+				}
+			}
+			d.MusicTrack = &musicTrackDetail{Artist: artist, Album: track.Album.Title, Number: track.Position}
+		}
+	} else {
 		av := h.deps.Config.Get().Availability
 		d.HomeReleaseAgeAdmitted = av.ModeFor(string(t.Type)) == config.ModeDigital && catalog.HomeReleaseAgeAdmitted(t, now) && (!t.HomeReleaseChecked || t.HomeReleased.IsZero() || catalog.HomeReleaseAdmission(t.HomeReleased, av.HomeReleaseOffsetDays).After(now))
 	}

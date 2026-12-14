@@ -112,17 +112,28 @@ func TestAdminCatalogTitleResolvesPluginItemAndInheritsAncestorArtwork(t *testin
 	if w.Code != http.StatusOK {
 		t.Fatalf("track without own art: status %d body %s", w.Code, w.Body.String())
 	}
-	var got struct {
-		Key      string `json:"key"`
-		Title    string `json:"title"`
-		Poster   string `json:"poster"`
-		Backdrop string `json:"backdrop"`
+	type trackTitle struct {
+		Key              string `json:"key"`
+		Title            string `json:"title"`
+		Poster           string `json:"poster"`
+		Backdrop         string `json:"backdrop"`
+		EpisodeNumbering *bool  `json:"episodeNumbering"`
+		MusicTrack       struct {
+			Artist string `json:"artist"`
+			Album  string `json:"album"`
+			Number int    `json:"number"`
+		} `json:"musicTrack"`
 	}
+	var got trackTitle
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Key != trackItem.Key.String() || got.Title != "Speak to Me" {
 		t.Fatalf("unexpected title card: %+v", got)
+	}
+	if got.EpisodeNumbering == nil || *got.EpisodeNumbering ||
+		got.MusicTrack.Artist != "Pink Floyd" || got.MusicTrack.Album != "The Dark Side of the Moon" || got.MusicTrack.Number != 1 {
+		t.Fatalf("expected track metadata without TV numbering, got %+v", got)
 	}
 	if got.Poster != "https://art.example/dsotm-cover.jpg" {
 		t.Fatalf("expected inherited album poster, got %q", got.Poster)
@@ -136,12 +147,7 @@ func TestAdminCatalogTitleResolvesPluginItemAndInheritsAncestorArtwork(t *testin
 	if w.Code != http.StatusOK {
 		t.Fatalf("track with own art: status %d body %s", w.Code, w.Body.String())
 	}
-	got = struct {
-		Key      string `json:"key"`
-		Title    string `json:"title"`
-		Poster   string `json:"poster"`
-		Backdrop string `json:"backdrop"`
-	}{}
+	got = trackTitle{}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}

@@ -41,6 +41,9 @@ export interface ShowOrderCard extends TitleCard {
 export interface TitleDetail extends TitleCard {
   isReleased: boolean;
   episodeOrder?: EpisodeOrderDetails;
+  /** Plugin children can project as episodes without TV episode numbering. */
+  episodeNumbering?: boolean;
+  musicTrack?: { artist?: string; album?: string; number?: number };
   imdbId?: string;
   cast?: { id: number; name: string; role?: string; image?: string }[];
   directors?: { id: number; name: string; image?: string }[];

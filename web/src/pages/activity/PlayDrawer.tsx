@@ -42,6 +42,7 @@ import { trackLanguageName } from "../viewers/shared";
 import { ToneValue } from "./ExperienceDrawer";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
 import {
+  activityMediaSubtitle,
   DASH,
   decisionLabel as historyDecisionLabel,
   failedReason,
@@ -418,18 +419,12 @@ export function PlayDrawer({
   const canBlockRelease = useCanBlockRelease();
 
   const displayTitle =
-    (live ? media?.title : undefined) ||
+    (live || media?.musicTrack ? media?.title : undefined) ||
     live?.title ||
     (isLivePlay ? p?.channelName || p?.title : p?.title) ||
     t("Play");
   const subtitle =
-    media?.type === "episode" && media.showTitle
-      ? `${media.showTitle} · ${t("S{season} E{episode}", { season: media.season ?? 0, episode: media.episode ?? 0 })}`
-      : media?.year
-        ? String(media.year)
-        : isLivePlay && p?.title && p.title !== displayTitle
-          ? p.title
-          : "";
+    activityMediaSubtitle(media) || (isLivePlay && p?.title !== displayTitle ? p?.title || "" : "");
   const channel = live
     ? channelLabel(live)
     : p?.channelName || p?.channelNumber

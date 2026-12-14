@@ -774,7 +774,7 @@ func displayTitle(t *core.Title) string {
 		}
 		return t.Title
 	}
-	if t.Type == core.TypeEpisode {
+	if t.HasEpisodeNumbering() {
 		show := t.ShowTitle
 		if show == "" {
 			show = "?"

@@ -39,6 +39,7 @@ import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
 import { LiveProvider } from "./LiveProvider";
+import { activityMediaSubtitle } from "./experience-format";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 
 /** Mbps, the unit Activity uses everywhere. */
@@ -124,12 +125,7 @@ function StreamCard({
     connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
-  const subtitle =
-    title?.type === "episode" && title.showTitle
-      ? `${title.showTitle} · ${t("S{season} E{episode}", { season: title.season ?? 0, episode: title.episode ?? 0 })}`
-      : title?.year
-        ? String(title.year)
-        : "";
+  const subtitle = activityMediaSubtitle(title);
   const rate = mbpsOf((s.bitrateKbps ?? 0) * 1000);
   return (
     <article
@@ -322,12 +318,7 @@ function StreamRow({
     connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
-  const subtitle =
-    title?.type === "episode" && title.showTitle
-      ? `${title.showTitle} · ${t("S{season} E{episode}", { season: title.season ?? 0, episode: title.episode ?? 0 })}`
-      : title?.year
-        ? String(title.year)
-        : "";
+  const subtitle = activityMediaSubtitle(title);
   return (
     <li
       onClick={(e) => {

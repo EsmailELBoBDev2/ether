@@ -12,12 +12,17 @@ const sqliteProjectionNow = "CAST(strftime('%s','now') AS INTEGER)"
 
 func init() {
 	const component = "catalog_write_projections"
-	store.RegisterAfter(component, "catalog", "catalog_season_sort")
+	store.RegisterAfter(component, "catalog", "catalog_season_sort", "catalog_episode_show_sort")
 	store.Register(component, 1, sqliteWriteProjectionTriggers(""))
 	store.RegisterDialect(component, 1, store.Postgres, "SELECT 1;")
 	store.Register(component, 2, "CREATE TABLE "+sqliteBulkSeasonGuard+" (id INTEGER PRIMARY KEY);"+
 		sqliteWriteProjectionTriggers(" AND "+sqliteBulkSeasonIdle))
 	store.RegisterDialect(component, 2, store.Postgres, "SELECT 1;")
+	store.Register(component, 3, `
+DROP TRIGGER catalog_episode_show_sort_insert;
+DROP TRIGGER catalog_episode_show_sort_reparent;
+`+sqliteEpisodeShowSortChildren(" AND "+sqliteBulkSeasonIdle))
+	store.RegisterDialect(component, 3, store.Postgres, "SELECT 1;")
 	store.RegisterLocalTable(sqliteBulkSeasonGuard)
 }
 

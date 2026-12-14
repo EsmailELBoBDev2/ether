@@ -1466,6 +1466,10 @@ func prepareTitleUpsert(t core.Title, o upsertOpts, now int64) (preparedTitleUps
 }
 
 func titleUpsertSQL(postgres bool) string {
+	return titleUpsertSQLWithShowSort(postgres, false)
+}
+
+func titleUpsertSQLWithShowSort(postgres, showSort bool) string {
 	foldCols, foldVals, foldUpdate := "", "", ""
 	if !postgres {
 		foldCols = ",title_fold,original_title_fold"
@@ -1473,6 +1477,11 @@ func titleUpsertSQL(postgres bool) string {
 		foldUpdate = `
  title_fold=CASE WHEN excluded.title<>'' THEN excluded.title_fold ELSE catalog_titles.title_fold END,
  original_title_fold=CASE WHEN excluded.original_title<>'' THEN excluded.original_title_fold ELSE catalog_titles.original_title_fold END,`
+	}
+	if showSort {
+		foldCols += ",episode_show_sort_title"
+		foldVals += ",?"
+		foldUpdate += "\n episode_show_sort_title=excluded.episode_show_sort_title,"
 	}
 	return `
 INSERT INTO catalog_titles (key,type,tmdb_id,imdb,tvdb,show_key,show_tmdb,show_title,season_title,season,episode,

@@ -2,7 +2,10 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,12 +39,40 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 			}
 		}
 	}
+	var showSort string
+	var fresh []int64
 	if bulkSeason {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO "+sqliteBulkSeasonGuard+" (id) VALUES (1)"); err != nil {
 			return err
 		}
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT sort_title FROM catalog_titles WHERE key=? AND type='show'),'')",
+			items[0].t.ShowKey).Scan(&showSort); err != nil {
+			return err
+		}
+		if c.ftsFold {
+			titles := make([]core.Title, len(items))
+			for i, item := range items {
+				titles[i] = item.t
+			}
+			stored, err := storedKeys(ctx, tx, titles, nil)
+			if err != nil {
+				return err
+			}
+			for _, title := range titles {
+				if k := int64(title.Key); !stored[k] {
+					fresh = append(fresh, k)
+					stored[k] = true
+				}
+			}
+		}
 	}
-	template := titleUpsertSQL(postgres)
+	fold := len(fresh) >= ftsFoldMin
+	if fold {
+		if err := beginBulk(ctx, tx); err != nil {
+			return err
+		}
+	}
+	template := titleUpsertSQLWithShowSort(postgres, bulkSeason)
 	begin := strings.Index(template, "\nVALUES ")
 	end := strings.Index(template, "\nON CONFLICT")
 	if begin < 0 || end <= begin {
@@ -53,14 +84,22 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 		tail []any
 	}
 	groups := map[string]*group{}
-	joins := &joinBatch{postgres: postgres}
+	joins := &joinBatch{personFold: c.personFold && bulkSeason, bulk: fold, postgres: postgres}
+	region := c.config().Region
 	for _, item := range items {
 		o := item.o
-		o.region = c.config().Region
+		o.region = region
 		o.postgres = postgres
 		row, e := prepareTitleUpsert(item.t, o, now)
 		if e != nil {
 			return e
+		}
+		if bulkSeason {
+			sortTitle := ""
+			if row.t.Type == core.TypeEpisode {
+				sortTitle = showSort
+			}
+			row.args = slices.Insert(row.args, columns-1, any(sortTitle))
 		}
 		key := fmt.Sprint(row.args[columns:])
 		g := groups[key]
@@ -73,23 +112,35 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 			return e
 		}
 	}
+	var compact string
+	if bulkSeason {
+		fields := make([]string, columns)
+		for i := range fields {
+			fields[i] = fmt.Sprintf("value ->> %d", i)
+		}
+		// JSONB keeps each row parsed while SQLite extracts its columns.
+		compact = template[:begin] + "\nSELECT " + strings.Join(fields, ",") +
+			" FROM jsonb_each(?) WHERE true ORDER BY key" + template[end:]
+	}
 	for _, g := range groups {
 		// ~45 parameters per row: 500 stays below both engines' bind limits.
 		for start := 0; start < len(g.rows); start += 500 {
 			part := g.rows[start:min(start+500, len(g.rows))]
-			args := make([]any, 0, len(part)*columns+len(g.tail))
-			for _, row := range part {
-				args = append(args, row.args[:columns]...)
-			}
-			args = append(args, g.tail...)
-			q := template[:begin] + "\nVALUES " + valueRows(len(part), columns) + template[end:]
-			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			if err := writeLocalTitleBatch(ctx, tx, template[:begin], template[end:], compact, columns, part, g.tail); err != nil {
 				return err
 			}
 		}
 	}
 	if err := joins.flush(ctx, tx, now); err != nil {
 		return err
+	}
+	if fold {
+		if err := foldTitleSearch(ctx, tx, fresh); err != nil {
+			return err
+		}
+		if err := endBulk(ctx, tx); err != nil {
+			return err
+		}
 	}
 	keys := make([]core.RatingKey, len(items))
 	for i, item := range items {
@@ -176,4 +227,27 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 		c.cacheMu.Unlock()
 	}
 	return nil
+}
+
+func writeLocalTitleBatch(ctx context.Context, tx *sql.Tx, prefix, suffix, compact string, columns int, rows []preparedTitleUpsert, tail []any) error {
+	if compact != "" {
+		// SQLite otherwise compiles and binds tens of thousands of VALUES
+		// parameters for each cold season chunk. Keep the existing conflict
+		// rules while binding the ordered rows as one payload.
+		values := make([][]any, len(rows))
+		for i, row := range rows {
+			values[i] = row.args[:columns]
+		}
+		if payload, err := json.Marshal(values); err == nil {
+			_, err = tx.ExecContext(ctx, compact, append([]any{string(payload)}, tail...)...)
+			return err
+		}
+	}
+	args := make([]any, 0, len(rows)*columns+len(tail))
+	for _, row := range rows {
+		args = append(args, row.args[:columns]...)
+	}
+	args = append(args, tail...)
+	_, err := tx.ExecContext(ctx, prefix+"\nVALUES "+valueRows(len(rows), columns)+suffix, args...)
+	return err
 }

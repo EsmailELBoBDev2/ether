@@ -34,21 +34,11 @@ func init() {
 			return err
 		}, nil
 	})
-	const refreshEpisode = `
- UPDATE catalog_titles SET episode_show_sort_title=COALESCE(
-  (SELECT sort_title FROM catalog_titles WHERE key=NEW.show_key AND type='show'),'')
- WHERE key=NEW.key AND NEW.type='episode';
-`
 	const refreshShow = `
  UPDATE catalog_titles SET episode_show_sort_title=NEW.sort_title
  WHERE type='episode' AND show_key=NEW.key AND episode_show_sort_title<>NEW.sort_title;
 `
-	store.Register(component, 1, episodeShowSortSchema+`
-CREATE TRIGGER catalog_episode_show_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type='episode'
- BEGIN `+refreshEpisode+` END;
-CREATE TRIGGER catalog_episode_show_sort_reparent AFTER UPDATE OF show_key,type ON catalog_titles
- WHEN NEW.type='episode' AND (OLD.show_key<>NEW.show_key OR OLD.type<>NEW.type)
- BEGIN `+refreshEpisode+` END;
+	store.Register(component, 1, episodeShowSortSchema+sqliteEpisodeShowSortChildren("")+`
 CREATE TRIGGER catalog_episode_show_sort_parent_insert AFTER INSERT ON catalog_titles WHEN NEW.type='show'
  BEGIN `+refreshShow+` END;
 CREATE TRIGGER catalog_episode_show_sort_parent_update AFTER UPDATE OF sort_title,type ON catalog_titles
@@ -85,6 +75,20 @@ CREATE TRIGGER catalog_episode_show_sort_parent AFTER INSERT OR UPDATE OF sort_t
 	// one show cannot deadlock while upgrading their shared parent locks.
 	store.Register(component, 2, "SELECT 1;")
 	store.RegisterDialect(component, 2, store.Postgres, "CREATE OR REPLACE "+strings.Replace(pgChildFunction, "FOR SHARE", "FOR UPDATE", 1))
+}
+
+func sqliteEpisodeShowSortChildren(guard string) string {
+	const refresh = `
+ UPDATE catalog_titles SET episode_show_sort_title=COALESCE(
+  (SELECT sort_title FROM catalog_titles WHERE key=NEW.show_key AND type='show'),'')
+ WHERE key=NEW.key AND NEW.type='episode';
+`
+	return `
+CREATE TRIGGER catalog_episode_show_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type='episode'` + guard + `
+ BEGIN ` + refresh + ` END;
+CREATE TRIGGER catalog_episode_show_sort_reparent AFTER UPDATE OF show_key,type ON catalog_titles
+ WHEN NEW.type='episode' AND (OLD.show_key<>NEW.show_key OR OLD.type<>NEW.type)` + guard + `
+ BEGIN ` + refresh + ` END;`
 }
 
 // RebuildEpisodeShowSort copies each series' sort title onto its episodes,

@@ -196,6 +196,28 @@ func (s *playSession) selectedEmbeddedImageSubtitle(path object) *int {
 	return nil
 }
 
+func (s *playSession) selectedHLSImageSubtitle() (*int, bool) {
+	id, _ := s.plan["selectedSubtitleTrackId"].(string)
+	tracks, _ := s.plan["subtitleTracks"].([]object)
+	for _, track := range tracks {
+		index, ok := track["streamIndex"].(int)
+		codec, _ := track["codec"].(string)
+		if !ok || track["id"] != id || !frontend.IsImageSubtitle(codec) {
+			continue
+		}
+		delivery, _ := track["delivery"].(object)
+		switch delivery["kind"] {
+		case "burn-in":
+			return &index, true
+		case "external":
+			if delivery["format"] == "pgs" || delivery["format"] == "vobsub" {
+				return &index, false
+			}
+		}
+	}
+	return nil, false
+}
+
 func subtitleDelivery(plan object, id string) object {
 	tracks, _ := plan["subtitleTracks"].([]object)
 	for _, track := range tracks {

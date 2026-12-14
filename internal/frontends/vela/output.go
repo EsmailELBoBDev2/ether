@@ -59,7 +59,7 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 		url, _ := path["url"].(string)
 		hls := path["transport"] == "hls"
 		masterURL, query, _ := strings.Cut(url, "?")
-		master := hls && strings.HasSuffix(masterURL, "/master.m3u8")
+		master := hls && strings.HasSuffix(masterURL, "/master.m3u8") && s.rungFor(path) == ""
 		if s.client.Features.AdaptiveHLS && hls && path["id"] == adaptivePathID && path["readiness"] == "on-demand" && url == "" {
 			if s.adaptiveUnavailable != "" {
 				delete(path, "adaptive")

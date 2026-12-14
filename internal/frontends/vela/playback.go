@@ -1056,7 +1056,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if rung := s.rungFor(path); rung != "" {
-				url = strings.TrimSuffix(url, "master.m3u8") + rung + "/index.m3u8"
+				url = fixedQualityURL(url, path, rung)
 			}
 			path["url"] = url
 			path["timelineOriginSeconds"] = pos.Seconds()
@@ -1188,7 +1188,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		delete(path, "originalVideo")
 		delete(path, "byteLength")
 		if rung := s.rungFor(path); rung != "" {
-			url = strings.TrimSuffix(url, "master.m3u8") + rung + "/index.m3u8"
+			url = fixedQualityURL(url, path, rung)
 		}
 		path["url"], path["transport"], path["mimeType"] = url, "hls", "application/vnd.apple.mpegurl"
 		path["qualities"] = []object{}
@@ -1545,14 +1545,23 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	var url string
 	var err error
 	var subtitle *int
+	var burnImage bool
 	if format == frontend.StreamHLS {
-		subtitle = s.selectedEmbeddedImageSubtitle(selectedPlaybackPath(s.plan, paths))
+		current := selectedPlaybackPath(s.plan, paths)
+		subtitle = s.selectedEmbeddedImageSubtitle(current)
+		// A sidecar selection can be local to the Vela plan. Carry it into
+		// Auto so the broker can keep it separate even if an earlier HLS
+		// output used burn-in for a different selection.
+		if pathID == adaptivePathID && subtitle == nil {
+			subtitle, burnImage = s.selectedHLSImageSubtitle()
+		}
 	}
 	if !s.port(w, func() {
 		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{
 			Format: format, Position: origin, LazyStart: true, Continuous: true,
-			AdaptiveHLS: useAdaptive, AdaptiveMaxBitrate: adaptiveCap, PrimeAdaptiveBurnIn: true,
-			ReencodeVideo: handoff, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo, SubtitleStream: subtitle,
+			PrimeOpening: useAdaptive && pathID == adaptivePathID && !handoff,
+			AdaptiveHLS:  useAdaptive, AdaptiveMaxBitrate: adaptiveCap, PrimeAdaptiveBurnIn: true,
+			ReencodeVideo: handoff, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo, SubtitleStream: subtitle, BurnImageSubtitles: burnImage,
 		})
 	}) {
 		return false, nil
@@ -1566,7 +1575,7 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 		}
 	}
 	if rung := s.qualityRungs[pathID]; rung != "" {
-		url = strings.TrimSuffix(url, "master.m3u8") + rung + "/index.m3u8"
+		url = fixedQualityURL(url, path, rung)
 	}
 	path["url"], path["readiness"] = url, "ready"
 	if pathID == adaptivePathID && !slices.ContainsFunc(paths, func(candidate object) bool { return candidate["id"] == pathID }) {

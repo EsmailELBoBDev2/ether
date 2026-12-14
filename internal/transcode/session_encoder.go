@@ -421,9 +421,9 @@ func (s *Session) selectOpeningPrimeLocked() bool {
 		}
 		opening := AdaptiveOpeningRungs(rungs)[0]
 		for _, candidate := range rungs {
-			if s.canPrimeUHDLocked(candidate) {
+			better := candidate.Height > opening.Height || (candidate.Height == opening.Height && candidate.Bandwidth > opening.Bandwidth)
+			if better && s.canPrimeMeasuredHDRLocked(candidate) {
 				opening = candidate
-				break
 			}
 		}
 		track := slices.IndexFunc(s.rungs, func(r rung) bool { return r.id == opening.ID })
@@ -1293,7 +1293,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	r.proc = proc
 	if spec.AdaptiveHLS && !spec.FastStart && !s.liveInput && !s.archiveInput &&
 		!s.speculative && s.plan != nil {
-		r.openingSpeedKey = s.uhdOpeningSpeedKey(r.spec, runHW, s.plan.Dur(seg))
+		r.openingSpeedKey = s.hdrBurnInOpeningSpeedKey(r.spec, runHW, s.plan.Dur(seg))
 	}
 	startLog := runLog
 	if identity, ok := proc.(core.ProcessIdentity); ok {

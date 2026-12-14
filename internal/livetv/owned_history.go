@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,7 +67,22 @@ func (s *Service) historyDecision(ss *session, info core.MediaInfo, dec core.Dec
 	if ev == "" {
 		return dec, ""
 	}
-	next := s.transcoder().Decide(info, relayCaps(ss.caps), core.DecideOptions{DirectStream: false, AudioStream: -1, SubtitleStream: -1})
+	tc := s.transcoder()
+	caps := relayCaps(ss.caps)
+	opts := core.DecideOptions{AudioStream: -1, SubtitleStream: -1}
+	next := tc.Decide(info, caps, opts)
+	if ss.caps.Protocol == "vela" && next.EncodesVideo(info) && next.VideoCodec == "hevc" &&
+		transcode.OutputDynamicRange(info, next) == "sdr" && caps.SupportsVideo("h264") &&
+		(len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) {
+		// A history-driven encode already has to decode a problematic
+		// stream. Use AVC for SDR when available so a software fallback
+		// does not also have to encode HEVC at live speed.
+		caps.TranscodeVideoCodecs = []string{"h264"}
+		alternate := tc.Decide(info, caps, opts)
+		if alternate.EncodesVideo(info) && alternate.VideoCodec == "h264" {
+			next = alternate
+		}
+	}
 	if next.VideoCopy {
 		return dec, ""
 	}

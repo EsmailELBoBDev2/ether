@@ -114,7 +114,11 @@ func (b *Broker) qualityBitrateCap(ctx context.Context, s *brokerSession, viewer
 }
 
 func (b *Broker) addVelaQualityRungs(ctx context.Context, request *core.HLSRequest, s *brokerSession, viewer *core.Viewer) error {
-	variants, _, err := b.qualityPlan(ctx, s, viewer)
+	// A track change can rebuild the HLS output before it replaces
+	// the session's previous audio mapping and subtitle burn-in decision.
+	output := *s
+	output.decision = request.Decision
+	variants, _, err := b.qualityPlan(ctx, &output, viewer)
 	if err != nil {
 		return err
 	}

@@ -77,7 +77,7 @@ type LookState = {
   useChannels: string[];
   sequence: boolean;
   muted: boolean;
-  mix: { muted: string[]; solo: string };
+  mix: { sceneId: string; muted: string[]; solo: string };
 };
 type LookAction = {
   [K in keyof LookState]: { type: K; value: SetStateAction<LookState[K]> };
@@ -130,7 +130,7 @@ export function LookDrawer({
     useChannels: look.channelIds,
     sequence: false,
     muted: true,
-    mix: { muted: [], solo: "" },
+    mix: { sceneId: "", muted: [], solo: "" },
   }));
   const {
     draft,
@@ -247,19 +247,31 @@ export function LookDrawer({
   const preview = usePreviewBindings(channel, at, viewer, scene?.role ?? "ident");
   const bound = preview.bindings;
   const bindings = useMemo(() => styleBindings(draft, bound), [draft, bound]);
+  const previewMix = useMemo(() => {
+    const id = scene?.id ?? "";
+    if (mix.sceneId !== id) return { sceneId: id, muted: [], solo: "" };
+    const soundIds = new Set(scene?.sounds.map((sound) => sound.id));
+    const muted = mix.muted.filter((id) => soundIds.has(id));
+    const solo = soundIds.has(mix.solo) ? mix.solo : "";
+    return muted.length === mix.muted.length && solo === mix.solo ? mix : { ...mix, muted, solo };
+  }, [scene?.id, scene?.sounds, mix]);
+  useEffect(() => {
+    if (previewMix !== mix) setMix(previewMix);
+  }, [previewMix, mix]);
   const audioScene = useMemo(
     () =>
       scene
         ? {
             ...scene,
             sounds: scene.sounds.filter(
-              (s) => !mix.muted.includes(s.id) && (!mix.solo || mix.solo === s.id),
+              (s) =>
+                !previewMix.muted.includes(s.id) && (!previewMix.solo || previewMix.solo === s.id),
             ),
           }
         : undefined,
-    [scene, mix],
+    [scene, previewMix],
   );
-  usePreviewAudio(audioScene, clock.time, clock.playing, muted);
+  usePreviewAudio(audioScene, clock, muted);
   const playScene = () => {
     clock.seek(0);
     setMuted(false);
@@ -888,7 +900,10 @@ export function LookDrawer({
                         selected={selected}
                         onSelect={setSelected}
                         onChange={updateScene}
-                        onPreviewMixChange={(muted, solo) => setMix({ muted, solo })}
+                        previewMix={previewMix}
+                        onPreviewMixChange={(muted, solo) =>
+                          setMix({ sceneId: scene.id, muted, solo })
+                        }
                       />
                     </div>
                   </div>

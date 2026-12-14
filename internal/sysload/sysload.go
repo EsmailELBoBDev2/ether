@@ -21,15 +21,17 @@ import (
 // Sample is one reading. Rates and percentages cover the interval since
 // the previous reading; percentages are of the whole machine (all cores).
 type Sample struct {
-	At       time.Time  `json:"at"`
-	CPU      float64    `json:"cpu"`
-	CPUAt    *time.Time `json:"cpuAt,omitempty"`
-	MemTotal uint64     `json:"memTotal,omitempty"`
-	MemUsed  uint64     `json:"memUsed"`
-	NetRxBps float64    `json:"netRxBps"`
-	NetTxBps float64    `json:"netTxBps"`
-	ProcCPU  float64    `json:"procCpu"`
-	ProcRSS  uint64     `json:"procRss"`
+	At           time.Time  `json:"at"`
+	CPU          float64    `json:"cpu"`
+	CPUAt        *time.Time `json:"cpuAt,omitempty"`
+	MemTotal     uint64     `json:"memTotal,omitempty"`
+	MemUsed      uint64     `json:"memUsed"`
+	NetRxBps     float64    `json:"netRxBps"`
+	NetTxBps     float64    `json:"netTxBps"`
+	ProcCPU      float64    `json:"procCpu"`
+	ProcRSS      uint64     `json:"procRss"`
+	ProcCPUValid bool       `json:"procCpuValid"`
+	NetworkValid bool       `json:"networkValid"`
 	// GPU is the busiest GPU's utilisation, when known.
 	GPU   *float64   `json:"gpu,omitempty"`
 	GPUAt *time.Time `json:"gpuAt,omitempty"`
@@ -68,10 +70,19 @@ type Counters struct {
 	MemUsed, MemTotal uint64
 	SwapUsed          uint64
 	SwapTotal         uint64
-	NetRx, NetTx      uint64  // bytes on physical interfaces
-	ProcCPU           float64 // this process's CPU seconds
-	ProcRSS           uint64
-	Load              []float64
+	// Interfaces holds per-interface byte counters. A source reporting only
+	// aggregate counters may supply NetRx and NetTx instead.
+	Interfaces     map[string]InterfaceCounters
+	NetRx, NetTx   uint64
+	NetworkMissing bool
+	ProcCPU        float64 // this process's CPU seconds
+	ProcCPUMissing bool
+	ProcRSS        uint64
+	Load           []float64
+}
+
+type InterfaceCounters struct {
+	Rx, Tx uint64
 }
 
 // Source reads the machine. The default reads the real one; tests fake it.
@@ -191,15 +202,22 @@ func (s *Sampler) Sample(ctx context.Context) {
 
 func (s *Sampler) derive(a, b Counters, dt float64, now time.Time) Sample {
 	smp := Sample{At: now, MemUsed: b.MemUsed, MemTotal: b.MemTotal, ProcRSS: b.ProcRSS}
-	if total := b.CPUTotal - a.CPUTotal; total > 0 && dt <= s.maxCPUAge().Seconds() {
-		smp.CPUAt = &now
-		smp.CPU = clampPct((b.CPUBusy - a.CPUBusy) / total * 100)
-		// The process's CPU seconds against every core's elapsed time.
-		smp.ProcCPU = clampPct((b.ProcCPU - a.ProcCPU) / total * 100)
-	}
-	smp.NetRxBps = rate(a.NetRx, b.NetRx, dt)
-	smp.NetTxBps = rate(a.NetTx, b.NetTx, dt)
 	smp.setGPU(s.currentGPULocked(now))
+	if dt > s.maxCPUAge().Seconds() {
+		return smp
+	}
+	if total := b.CPUTotal - a.CPUTotal; total > 0 && finite(total) {
+		if busy := b.CPUBusy - a.CPUBusy; busy >= 0 && finite(busy) {
+			smp.CPUAt = &now
+			smp.CPU = clampPct(busy / total * 100)
+		}
+		// After a missing read, wait for two consecutive process counters.
+		if proc := b.ProcCPU - a.ProcCPU; !a.ProcCPUMissing && !b.ProcCPUMissing && proc >= 0 && finite(proc) {
+			smp.ProcCPU = clampPct(proc / total * 100)
+			smp.ProcCPUValid = true
+		}
+	}
+	smp.NetRxBps, smp.NetTxBps, smp.NetworkValid = networkRates(a, b, dt)
 	return smp
 }
 
@@ -221,6 +239,10 @@ func (s *Sampler) maybeGPULocked(ctx context.Context, now time.Time) {
 		s.gpuAttemptAt = s.opts.Now()
 		if err == nil && s.gpuDemandLocked(s.gpuAttemptAt) {
 			s.gpus = cloneGPUs(gpus)
+			for i := range s.gpus {
+				g := &s.gpus[i]
+				g.Util, g.Encoder, g.Decoder = availablePct(g.Util), availablePct(g.Encoder), availablePct(g.Decoder)
+			}
 			s.gpuObservedAt = s.gpuAttemptAt
 			s.gpuLoad = Reading{}
 			for _, g := range s.gpus {
@@ -320,6 +342,23 @@ func (s *Sampler) Snapshot() Snapshot {
 		out.Error = s.err.Error()
 	}
 	return out
+}
+
+func networkRates(a, b Counters, dt float64) (rx, tx float64, valid bool) {
+	if a.NetworkMissing || b.NetworkMissing {
+		return 0, 0, false
+	}
+	if a.Interfaces == nil && b.Interfaces == nil {
+		return rate(a.NetRx, b.NetRx, dt), rate(a.NetTx, b.NetTx, dt), true
+	}
+	for name, current := range b.Interfaces {
+		if previous, ok := a.Interfaces[name]; ok {
+			rx += rate(previous.Rx, current.Rx, dt)
+			tx += rate(previous.Tx, current.Tx, dt)
+			valid = true
+		}
+	}
+	return rx, tx, valid || (a.Interfaces != nil && b.Interfaces != nil && len(a.Interfaces) == 0 && len(b.Interfaces) == 0)
 }
 
 func rate(a, b uint64, dt float64) float64 {

@@ -83,7 +83,7 @@ func TestPostgresUnicodeTitlePeopleAndFranchiseSearch(t *testing.T) {
 			t.Fatalf("title match %q = %d, %v, want %d", query, got, err, want)
 		}
 	}
-	people, _, err := c.libraryFacetPeopleSearch(ctx, "cast", namematch.Parse("рлов"), true, false, 0, 10, "t.type='movie'", nil)
+	people, _, err := c.libraryFacetPeopleSearch(ctx, "cast", namematch.Parse("рлов"), false, 0, 10, "t.type='movie'", nil)
 	if err != nil || len(people) != 1 || people[0].Name != "АННА ОРЛОВА" {
 		t.Fatalf("people infix = %+v, %v", people, err)
 	}

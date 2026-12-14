@@ -555,7 +555,7 @@ func TestHEVCDecisionReportsMP4ForFragmentedHLS(t *testing.T) {
 		}
 	}
 	ps := &core.PlaySession{Info: info}
-	m := f.srv.decisionMedia(&fightClub, ps, core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, Container: "fmp4"}, playRequest{protocol: "hls"}, &ownerUser)
+	m := f.srv.decisionMedia(&fightClub, ps, core.Decision{Kind: core.DecisionRemux, VideoCopy: true, AudioCopy: true, Container: "fmp4"}, playRequest{protocol: "hls"}, &ownerUser, "")
 	if m.Container != "mp4" || len(m.Part) != 1 || m.Part[0].Container != "mp4" {
 		t.Fatalf("HEVC HLS advertised as MPEG-TS: %+v", m)
 	}

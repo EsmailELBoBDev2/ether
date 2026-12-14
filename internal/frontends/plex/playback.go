@@ -1969,7 +1969,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 			p.subtitles = "sidecar"
 		}
 	}
-	chosen := s.decisionMedia(t, ps, shown, p, pr.User)
+	chosen := s.decisionMedia(t, ps, shown, p, pr.User, md.LibrarySectionTitle)
 	for _, track := range chosen.Part[0].Stream {
 		if track.StreamType == 3 && streamSelected(track) {
 			s.log.Debug("Plex subtitle delivery", "key", p.key, "client", pr.ClientID, "session", p.sessionID,
@@ -2092,13 +2092,14 @@ func qualityBelowSource(caps frontend.ClientCaps, info frontend.MediaInfo) bool 
 }
 
 // decisionMedia renders the Media with decision attributes.
-func (s *Server) decisionMedia(t *frontend.Title, ps *frontend.PlaySession, dec frontend.Decision, p playRequest, u *frontend.User) model.Media {
+func (s *Server) decisionMedia(t *frontend.Title, ps *frontend.PlaySession, dec frontend.Decision, p playRequest, u *frontend.User, library string) model.Media {
 	stamp := ps.StartedAt.Unix()
 	if stamp <= 0 {
 		stamp = 1
 	}
 	info := ps.Info
-	m := buildMedia(t, info, stamp)
+	file := displayPartFile(t, library, sessionFileVersion(info, ps, frontend.Release{}))
+	m := buildFileMedia(t, info, stamp, file)
 	// The decision names the Media the session was admitted on, with the
 	// Part key and stream ids that Media was issued (play_identity.go).
 	var ik playIdentityKey
@@ -3486,7 +3487,7 @@ func (s *Server) servedTranscodeSessionModel(te *transcodeEntry) model.Transcode
 // (te.started). Tautulli and Plex Dashboard inspect Part@decision on the
 // session's Media to distinguish Direct Play (Part@decision omitted) from
 // Direct Stream (Part@decision="transcode" with VideoDecision="copy").
-func (s *Server) sessionTranscodeMedia(t *frontend.Title, te *transcodeEntry, viewer *Request) (model.Media, bool) {
+func (s *Server) sessionTranscodeMedia(t *frontend.Title, te *transcodeEntry, viewer *Request, library string) (model.Media, bool) {
 	if t == nil || te == nil || !te.started || viewer == nil || viewer.User == nil {
 		return model.Media{}, false
 	}
@@ -3550,7 +3551,7 @@ func (s *Server) sessionTranscodeMedia(t *frontend.Title, te *transcodeEntry, vi
 	if plexAndroidClient(viewer) && dec.BurnSubtitles && p.subtitles == "none" {
 		p.subtitles = "burn"
 	}
-	return s.decisionMedia(t, ps, dec, p, viewer.User), true
+	return s.decisionMedia(t, ps, dec, p, viewer.User, library), true
 }
 
 func buildTranscodeSessionModel(te *transcodeEntry, live liveTranscodeState) model.TranscodeSess {

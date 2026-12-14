@@ -256,7 +256,9 @@ func (s *Server) extraMetadata(ctx context.Context, e frontend.ExtraClip, parent
 	}
 	if withMedia {
 		syn := &frontend.Title{Key: e.Key, Type: frontend.TypeMovie, Title: e.Title, Runtime: e.Duration}
-		md.Media = []model.Media{buildMedia(syn, extraEstimateInfo(e), 1)}
+		info := extraEstimateInfo(e)
+		file := displayPartFile(syn, md.LibrarySectionTitle, frontend.ReleaseVariant{Info: info})
+		md.Media = []model.Media{buildFileMedia(syn, info, 1, file)}
 		if md.Duration == 0 {
 			md.Duration = md.Media[0].Duration
 		}
@@ -599,7 +601,7 @@ func (s *Server) extraDecision(w http.ResponseWriter, r *http.Request, pr *Reque
 	ps := &frontend.PlaySession{ID: "extra:" + p.sessionID, UserID: pr.User.ID, ClientID: pr.ClientID, Key: e.Key, Info: sess.info, StartedAt: s.now()}
 	md := s.extraMetadata(ctx, e, parent, false)
 	decisionItem(&md)
-	md.Media = []model.Media{s.decisionMedia(syn, ps, sess.decision, p, pr.User)}
+	md.Media = []model.Media{s.decisionMedia(syn, ps, sess.decision, p, pr.User, md.LibrarySectionTitle)}
 	if md.Duration == 0 {
 		md.Duration = md.Media[0].Duration
 	}

@@ -104,7 +104,9 @@ func (s *Server) prerollMetadata(e frontend.ExtraClip, clip frontend.PrerollClip
 	}
 	if withMedia {
 		syn := &frontend.Title{Key: e.Key, Type: frontend.TypeMovie, Title: e.Title, Runtime: e.Duration}
-		md.Media = []model.Media{buildMedia(syn, prerollInfo(clip), 1)}
+		info := prerollInfo(clip)
+		file := displayPartFile(syn, "", frontend.ReleaseVariant{Info: info})
+		md.Media = []model.Media{buildFileMedia(syn, info, 1, file)}
 	}
 	return md
 }

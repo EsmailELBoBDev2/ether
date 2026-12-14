@@ -30,7 +30,7 @@ func TestEnhancedPlayerHLSTargetSurvivesDecision(t *testing.T) {
 	if d.Kind != core.DecisionRemux || d.Container != transcode.ContainerMatroska || !d.VideoCopy || !d.AudioCopy {
 		t.Fatalf("explicit Matroska remux target lost: %+v", d)
 	}
-	m := f.srv.decisionMedia(title, session, d, p, &ownerUser)
+	m := f.srv.decisionMedia(title, session, d, p, &ownerUser, "")
 	if m.Container != "mkv" || m.Part[0].Container != "mkv" || m.Protocol != "hls" {
 		t.Fatalf("decision metadata disagrees with output: %+v", m)
 	}

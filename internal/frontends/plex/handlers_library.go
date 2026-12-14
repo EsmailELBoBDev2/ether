@@ -1577,6 +1577,7 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 		guids:             q.Get("includeGuids") == "1",
 		storedOnly:        true,
 		availabilityInSQL: sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL(),
+		section:           &sec,
 	})
 	if sub == "unwatched" {
 		for i := range mc.Metadata {
@@ -1741,7 +1742,7 @@ func (s *Server) sectionSearch(w http.ResponseWriter, r *http.Request, sec Secti
 		items = res
 	}
 	mc.Title2 = "Search for '" + query + "'"
-	mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{media: true, inSection: true})
+	mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{media: true, inSection: true, section: &sec})
 	mc.Size = len(mc.Metadata)
 	s.write(w, r, mc)
 }

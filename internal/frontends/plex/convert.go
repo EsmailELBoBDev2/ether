@@ -381,7 +381,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	var secOK bool
 	if o.section != nil && o.section.ID != 0 {
 		sec, secOK = *o.section, true
-	} else if !o.inSection && t.Key.Kind() != frontend.KindCollection {
+	} else if (!o.inSection || o.media && isPlayable(t.Type)) && t.Key.Kind() != frontend.KindCollection {
 		sec, secOK = s.sectionForTitle(ctx, t)
 	}
 	if secOK && !o.inSection && t.Key.Kind() != frontend.KindCollection {
@@ -676,7 +676,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			}
 		}
 		var media []model.Media
-		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, detail, withVariants, o.session, o.batchDetail, deferSlots, &selectedChapterMedia)
+		media, editionTitle, info = s.mediaForWithInfo(ctx, pr, t, sec.Title, detail, withVariants, o.session, o.batchDetail, deferSlots, &selectedChapterMedia)
 		if !deferred {
 			finish(media)
 		}
@@ -920,11 +920,12 @@ func (s *Server) resumedVersion(ctx context.Context, pr *Request, t *frontend.Ti
 // pages. The second result is editionTitle; session monitoring projects only
 // the admitted source. withVariants permits cached labels on detail/queue.
 func (s *Server) mediaFor(ctx context.Context, pr *Request, t *frontend.Title, withStreams, withVariants, sessionMedia bool) ([]model.Media, string) {
-	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, withStreams, withVariants, sessionMedia, false, nil, nil)
+	sec, _ := s.sectionForTitle(ctx, t)
+	media, edition, _ := s.mediaForWithInfo(ctx, pr, t, sec.Title, withStreams, withVariants, sessionMedia, false, nil, nil)
 	return media, edition
 }
 
-func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, withStreams, withVariants, sessionMedia, batchDetail bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo) ([]model.Media, string, frontend.MediaInfo) {
+func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo) ([]model.Media, string, frontend.MediaInfo) {
 	info, ps, resumed, probedSource := s.mediaInfoWithResumed(ctx, pr, t)
 	singleDetail := !batchDetail && withStreams && pr != nil && pr.versionItemKey == t.Key
 	identityKey := s.playIdentityFor(pr, t.Key)
@@ -1016,7 +1017,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			}
 			refs := s.variantRefs(t, versions)
 			render := func(ids map[frontend.VariantRef]int64) []model.Media {
-				return s.slotMedia(ctx, pr, t, versions, ids, info, ps, resumed, stamp, withStreams, batchDetail, selectedChapterMedia)
+				return s.slotMedia(ctx, pr, t, library, versions, ids, info, ps, resumed, stamp, withStreams, batchDetail, selectedChapterMedia)
 			}
 			if deferSlots != nil && len(refs) != 0 {
 				deferSlots(refs, render)
@@ -1061,18 +1062,19 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			probed = info
 		}
 		var cachedAuto frontend.MediaInfo
-		if media, edition := s.mediaForVariants(ctx, pr, t, stamp, probed, probedRelease, playedSelector, playedRec, ps, &cachedAuto); len(media) > 0 {
+		if media, edition := s.mediaForVariants(ctx, pr, t, library, stamp, probed, probedRelease, playedSelector, playedRec, ps, &cachedAuto); len(media) > 0 {
 			return media, edition, info
 		}
 		if cachedAuto.HasPlayableMedia() {
 			info, probedSource = cachedAuto, true
 		}
 	}
+	file := displayPartFile(t, library, sessionFileVersion(info, ps, resumed.rel))
 	htmlTV := !sessionMedia && plexSmartTVClient(pr)
 	if htmlTV {
 		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info)
 	}
-	m := buildMedia(t, info, stamp)
+	m := buildFileMedia(t, info, stamp, file)
 	if !withStreams && !sessionMedia && info.Estimated {
 		var claim *frontend.Release
 		if ps != nil && ps.Resolution != nil && ps.Resolution.Release.ID != "" && !strings.HasPrefix(ps.Resolution.Release.ID, frontend.VersionSelectorPrefix) {
@@ -1154,26 +1156,6 @@ func projectSelectedAudio(m *model.Media, info frontend.MediaInfo, sel selection
 	}
 }
 
-// partFileName is the virtual file name shown in "Get Info".
-func partFileName(t *frontend.Title, ext string) string {
-	name := t.Title
-	switch t.Type {
-	case frontend.TypeEpisode:
-		name = fmt.Sprintf("%s - s%02de%02d - %s", t.ShowTitle, t.Season, t.Episode, t.Title)
-	default:
-		if t.Year > 0 {
-			name = fmt.Sprintf("%s (%d)", t.Title, t.Year)
-		}
-	}
-	name = strings.Map(func(r rune) rune {
-		if strings.ContainsRune(`/\\:*?"<>|`, r) {
-			return -1
-		}
-		return r
-	}, name)
-	return "/ether/" + name + "." + ext
-}
-
 func mediaFileExt(info frontend.MediaInfo) string {
 	container := plexContainer(info.Container)
 	switch {
@@ -1250,7 +1232,6 @@ func buildMedia(t *frontend.Title, info frontend.MediaInfo, stamp int64) model.M
 		ID:           id,
 		Key:          mediaPartKey(id, stamp, info),
 		Duration:     dur,
-		File:         partFileName(t, mediaFileExt(info)),
 		Size:         info.Size,
 		AudioProfile: m.AudioProfile,
 		Container:    container,
@@ -2051,7 +2032,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	if len(ts) == 0 {
 		return nil
 	}
-	if !o.inSection && (o.section == nil || o.section.ID == 0) {
+	if (o.media || !o.inSection) && (o.section == nil || o.section.ID == 0) {
 		// One membership read per candidate library for the page; each
 		// row's metadata reads the attribution from the request memo.
 		s.sectionsForTitles(ctx, ts)

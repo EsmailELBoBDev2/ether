@@ -201,7 +201,6 @@ func channelBuilderTools(d Deps) []tools.Tool {
 			}
 		}
 		mergedBytes, _ := json.Marshal(merged)
-		c = livetv.Channel{}
 		_ = json.Unmarshal(mergedBytes, &c)
 		if raw, ok := patch["look"]; ok {
 			var err error

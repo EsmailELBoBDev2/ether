@@ -1750,7 +1750,9 @@ func (s *Server) sectionBrowseRequest(ctx context.Context, sec Section, t fronte
 	case "recentlyAdded":
 		br.q = frontend.BrowseQuery{Filter: br.q.Filter, Sort: frontend.SortAdded, Desc: true}
 		br.sortLastViewed = false
-		br.q.Filter.KnownAddedDate = true
+		// Local membership admits titles even without a catalogue release date.
+		_, local := localLibraryScope(ctx)
+		br.q.Filter.KnownAddedDate = !local
 		title = "Recently Added"
 	}
 	return br, title

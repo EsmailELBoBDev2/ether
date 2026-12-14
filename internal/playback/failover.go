@@ -432,8 +432,8 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		if s.caps.BroadcastBitrateKbps > 0 {
 			file := res.Release
 			file.Size, file.Info.FullSeason = info.Size, false
-			if video := info.Video(); video != nil && video.Height > file.Info.Height {
-				file.Info.Height = video.Height
+			if video := info.Video(); video != nil {
+				file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 			}
 			if !m.channelSourceAllowed(s, file) {
 				return false
@@ -1561,10 +1561,10 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 	if mode == searchStallRecovery && offer.Release.ID == "" {
 		if g := s.current(); g != nil {
 			if video := g.infoSnapshot().Video(); video != nil {
-				switch {
-				case video.Height > 1080:
+				switch core.ResolutionTier(video.Width, video.Height) {
+				case 2160:
 					req.RecoveryMaxHeight = 1080
-				case video.Height > 720:
+				case 1080:
 					req.RecoveryMaxHeight = 720
 				}
 			}
@@ -1733,8 +1733,8 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		file := res.Release
 		file.Size, file.Info.FullSeason = g.src.Size(), false
 		file.Info.Stereo3D = releaseparse.StereoLayout(file, g.src.Name(), g.infoSnapshot())
-		if video := g.infoSnapshot().Video(); video != nil && video.Height > file.Info.Height {
-			file.Info.Height = video.Height
+		if video := g.infoSnapshot().Video(); video != nil {
+			file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 		}
 		if !m.channelSourceAllowed(s, file) {
 			m.dropGeneration(g)

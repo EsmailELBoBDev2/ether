@@ -769,8 +769,8 @@ func (s *resumeStore) rememberedResolution(userID int64, key core.RatingKey, pro
 		file := got.res.Release
 		file.Size = got.size
 		if got.probe != nil {
-			if video := got.probe.info.Video(); video != nil && video.Height > file.Info.Height {
-				file.Info.Height = video.Height
+			if video := got.probe.info.Video(); video != nil {
+				file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 			}
 		}
 		if !releasepolicy.ChannelSourceAllowed(file, got.duration, caps.BroadcastBitrateKbps) {

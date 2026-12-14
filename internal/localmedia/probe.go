@@ -133,8 +133,8 @@ func (p Probe) ApplyTo(info *core.ReleaseInfo) {
 		return
 	}
 	if v := p.Info.Video(); v != nil {
-		if v.Height > 0 {
-			info.Height = v.Height
+		if tier := core.ResolutionTier(v.Width, v.Height); tier > 0 {
+			info.Height = tier
 		}
 		if v.Codec != "" {
 			info.VideoCodec = v.Codec

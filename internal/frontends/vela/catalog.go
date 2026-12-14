@@ -170,17 +170,7 @@ func watchWire(s frontend.WatchStatus) object {
 	if !s.LastViewedAt.IsZero() {
 		out["lastViewedAt"] = s.LastViewedAt.UTC().Format(time.RFC3339)
 	}
-	if s.Reading != nil {
-		reading := object{
-			"locator":  s.Reading.Locator,
-			"fraction": s.Reading.Fraction,
-		}
-		if s.Reading.Label != "" {
-			reading["label"] = s.Reading.Label
-		}
-		if !s.Reading.UpdatedAt.IsZero() {
-			reading["updatedAt"] = s.Reading.UpdatedAt.UTC().Format(time.RFC3339)
-		}
+	if reading := readingProgressWire(s.Reading); reading != nil {
 		out["reading"] = reading
 	}
 	return out

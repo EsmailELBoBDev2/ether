@@ -677,14 +677,17 @@ func init() {
 }
 
 type row struct {
-	ws                   core.WatchStatus
-	counted              bool
-	listeningCompletions string
-	exists               bool  // a stored row was loaded
-	version              int64 // stored version when loaded
-	watchAt              time.Time
-	ratingAt             time.Time
-	skipSave             bool
+	ws                      core.WatchStatus
+	counted                 bool
+	listeningCompletions    string
+	exists                  bool  // a stored row was loaded
+	version                 int64 // stored version when loaded
+	watchAt                 time.Time
+	ratingAt                time.Time
+	skipSave                bool
+	readingActionAt         time.Time
+	readingClientObservedAt int64
+	restoreReadingContinue  bool
 }
 
 // mergeDuration keeps the known runtime when an update omits it.
@@ -719,17 +722,17 @@ func saveTx(ctx context.Context, tx *sql.Tx, userID int64, r row) error {
 		res, err = tx.ExecContext(ctx, `UPDATE state_watch SET view_offset_ns=?, duration_ns=?, view_count=?, counted=?,
 		  last_viewed_at=?, user_rating=?, updated_at=?, watch_at=?, rating_at=?,
 		  reading_locator=?, reading_fraction=?, reading_label=?, reading_observed_at=?, reading_updated_at=?, listening_completions=?,
-		  version=version+1
+		  reading_action_at=?, reading_client_observed_at=?, version=version+1
 		  WHERE user_id=? AND rating_key=? AND version=?`,
 			int64(r.ws.ViewOffset), int64(r.ws.Duration), r.ws.ViewCount, counted, last, r.ws.UserRating, r.ws.UpdatedAt.UnixNano(), watchAt, ratingAt,
-			readLoc, readFrac, readLabel, readObs, readUpd, r.listeningCompletions,
+			readLoc, readFrac, readLabel, readObs, readUpd, r.listeningCompletions, unixNano(r.readingActionAt), r.readingClientObservedAt,
 			userID, int64(r.ws.Key), r.version)
 	} else {
 		res, err = tx.ExecContext(ctx, `INSERT INTO state_watch(user_id, rating_key, view_offset_ns, duration_ns, view_count, counted, last_viewed_at, user_rating, updated_at, watch_at, rating_at,
-		  reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, rating_key) DO NOTHING`,
+		  reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions, reading_action_at, reading_client_observed_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, rating_key) DO NOTHING`,
 			userID, int64(r.ws.Key), int64(r.ws.ViewOffset), int64(r.ws.Duration), r.ws.ViewCount, counted, last, r.ws.UserRating, r.ws.UpdatedAt.UnixNano(), watchAt, ratingAt,
-			readLoc, readFrac, readLabel, readObs, readUpd, r.listeningCompletions)
+			readLoc, readFrac, readLabel, readObs, readUpd, r.listeningCompletions, unixNano(r.readingActionAt), r.readingClientObservedAt)
 	}
 	if err != nil {
 		return err
@@ -1114,6 +1117,11 @@ func (s *State) updateTx(ctx context.Context, userID int64, keys []core.RatingKe
 		if err := saveTx(ctx, tx, userID, cur); err != nil {
 			return nil, err
 		}
+		if cur.restoreReadingContinue {
+			if err := restoreContinue(ctx, tx, userID, key); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.reviseListingTx(ctx, tx, userID, loaded, cur); err != nil {
 			return nil, err
 		}
@@ -1142,12 +1150,12 @@ func loadTx(ctx context.Context, tx *sql.Tx, userID int64, key core.RatingKey) (
 	var counted int
 	var readLoc, readLabel string
 	var readFrac float64
-	var readObs, readUpd int64
+	var readObs, readUpd, readingActionAt int64
 	err := tx.QueryRowContext(ctx, `SELECT view_offset_ns, duration_ns, view_count, counted, last_viewed_at, user_rating, updated_at, version, watch_at, rating_at,
-		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions
+		reading_locator, reading_fraction, reading_label, reading_observed_at, reading_updated_at, listening_completions, reading_action_at, reading_client_observed_at
 		FROM state_watch WHERE user_id=? AND rating_key=?`, userID, int64(key)).
 		Scan(&off, &dur, &r.ws.ViewCount, &counted, &last, &r.ws.UserRating, &upd, &r.version, &watchAt, &ratingAt,
-			&readLoc, &readFrac, &readLabel, &readObs, &readUpd, &r.listeningCompletions)
+			&readLoc, &readFrac, &readLabel, &readObs, &readUpd, &r.listeningCompletions, &readingActionAt, &r.readingClientObservedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, nil
 	}
@@ -1155,6 +1163,7 @@ func loadTx(ctx context.Context, tx *sql.Tx, userID int64, key core.RatingKey) (
 		return r, err
 	}
 	r.exists = true
+	r.readingActionAt = unixTime(readingActionAt)
 	r.ws.ViewOffset = time.Duration(off)
 	r.ws.Duration = time.Duration(dur)
 	r.counted = counted != 0

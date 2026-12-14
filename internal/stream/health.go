@@ -649,8 +649,12 @@ func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []hea
 // every provider tier ends the check immediately.
 func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []healthProbe, repairs ...func(slotRef) bool) (out sampleOutcome) {
 	out.total = len(plan)
-	if err := parent.Err(); err != nil || len(plan) == 0 {
+	if err := parent.Err(); err != nil {
 		out.err = err
+		return out
+	}
+	if len(plan) == 0 {
+		out.err = core.ErrSourceUnavailable
 		return out
 	}
 	// The fetcher reports how the STAT sample ran (connections, depth,

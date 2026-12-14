@@ -222,6 +222,12 @@ func (s *Service) MergeViewersWithRules(ctx context.Context, fromID, intoID int6
 }
 
 func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, intoID int64, mutate func(*sql.Tx) error) (bool, error) {
+	lockedMutation := func(tx *sql.Tx) error {
+		if err := store.LockViewerMembership(ctx, tx); err != nil {
+			return err
+		}
+		return mutate(tx)
+	}
 	if cfg != nil {
 		return cfg.UpdateInTransaction(ctx, s.db, func(c *config.Config) error {
 			if intoID == 0 {
@@ -230,14 +236,14 @@ func (s *Service) changeViewer(ctx context.Context, cfg *config.Store, fromID, i
 				config.ReplaceViewerInRules(&c.Quality, fromID, intoID)
 			}
 			return nil
-		}, mutate)
+		}, lockedMutation)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	if err := mutate(tx); err != nil {
+	if err := lockedMutation(tx); err != nil {
 		return false, err
 	}
 	err = tx.Commit()

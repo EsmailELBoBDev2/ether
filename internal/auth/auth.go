@@ -1404,6 +1404,9 @@ func (s *Service) setOwnerTx(ctx context.Context, a plextv.Account, serverToken 
 		return err
 	}
 	defer tx.Rollback()
+	if err := store.LockViewerMembership(ctx, tx); err != nil {
+		return err
+	}
 	// A Plex claim attaches to the existing local owner, retaining its viewer
 	// ID and all state. The claim is a plex.tv sign-in, so the claimer
 	// controls this Plex account: a non-owner viewer row already holding it

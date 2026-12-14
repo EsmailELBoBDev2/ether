@@ -15,6 +15,7 @@ export function Workspace({
   tabs,
   leading,
   title,
+  hideHeader = false,
   titleIcon,
   titleBadges,
   subtitle,
@@ -33,6 +34,8 @@ export function Workspace({
   /** Before the title, such as a small back link. */
   leading?: ReactNode;
   title: string;
+  /** Keep the accessible heading and document title without a page band. */
+  hideHeader?: boolean;
   titleIcon?: ReactNode;
   titleBadges?: ReactNode;
   subtitle?: ReactNode;
@@ -53,16 +56,20 @@ export function Workspace({
   return (
     <WorkspaceOverlayContext.Provider value={overlay}>
       <PageShell className="relative overflow-x-hidden">
-        <PageBand
-          title={title}
-          leading={leading}
-          titleIcon={titleIcon}
-          titleBadges={titleBadges}
-          subtitle={subtitle}
-          actions={actions}
-          status={status}
-          tabs={tabs}
-        />
+        {hideHeader ? (
+          <h1 className="sr-only">{title}</h1>
+        ) : (
+          <PageBand
+            title={title}
+            leading={leading}
+            titleIcon={titleIcon}
+            titleBadges={titleBadges}
+            subtitle={subtitle}
+            actions={actions}
+            status={status}
+            tabs={tabs}
+          />
+        )}
         {children != null && contentClassName !== undefined ? (
           <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
             <div className={cn(pageGutters, "py-4 sm:py-6", contentClassName)}>{children}</div>

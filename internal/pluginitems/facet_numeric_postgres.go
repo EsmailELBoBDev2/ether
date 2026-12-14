@@ -27,14 +27,14 @@ func init() {
 // changes in an append-only queue and update each exact bucket once per flush.
 func numericFacetPostgresBatchSchema() string {
 	return `
-CREATE TABLE plugin_facet_number_pending (
+CREATE TABLE IF NOT EXISTS plugin_facet_number_pending (
 	xact xid8 NOT NULL, library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
 	field TEXT NOT NULL, bucket BIGINT NOT NULL, delta BIGINT NOT NULL, search_label TEXT NOT NULL
 );
-CREATE INDEX plugin_facet_number_pending_xact ON plugin_facet_number_pending(xact);
-CREATE TABLE plugin_facet_number_flush (xact xid8 PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS plugin_facet_number_pending_xact ON plugin_facet_number_pending(xact);
+CREATE TABLE IF NOT EXISTS plugin_facet_number_flush (xact xid8 PRIMARY KEY);
 
-CREATE FUNCTION ether_flush_plugin_numeric_facets() RETURNS void
+CREATE OR REPLACE FUNCTION ether_flush_plugin_numeric_facets() RETURNS void
 LANGUAGE plpgsql SET jit=off AS $$
 DECLARE
 	current_xact xid8 := pg_current_xact_id();
@@ -69,12 +69,13 @@ BEGIN
 	` + strings.Join(numericFacetApplyBatchDeltas(true), ";\n\t") + `;
 END; $$;
 
-CREATE FUNCTION plugin_facet_number_flush_pending() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION plugin_facet_number_flush_pending() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 	PERFORM ether_flush_plugin_numeric_facets();
 	DELETE FROM plugin_facet_number_flush WHERE xact=NEW.xact;
 	RETURN NULL;
 END; $$;
+DROP TRIGGER IF EXISTS plugin_facet_number_flush_pending ON plugin_facet_number_flush;
 CREATE CONSTRAINT TRIGGER plugin_facet_number_flush_pending AFTER INSERT ON plugin_facet_number_flush
 	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION plugin_facet_number_flush_pending();
 `
@@ -128,7 +129,7 @@ func numericFacetPostgresFieldInsert() string {
 		CROSS JOIN LATERAL jsonb_array_elements(CAST(k.decl AS jsonb)->'fields') d(value)
 		WHERE d.value->>'key'=f.field`
 	return `
-CREATE INDEX plugin_item_fields_numeric_member ON plugin_item_fields(item_ref,field) WHERE v_text='';
+CREATE INDEX IF NOT EXISTS plugin_item_fields_numeric_member ON plugin_item_fields(item_ref,field) WHERE v_text='';
 ` + dropNumericTrigger(true, name, "plugin_item_fields") + `
 CREATE OR REPLACE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

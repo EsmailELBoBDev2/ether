@@ -37,6 +37,16 @@ func (i *instance) liveEventsStream(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
+	if _, available := i.profileIdentity(); available {
+		scope, err := i.grantScope(r.Context(), token, requestDevice(r))
+		if err != nil {
+			fail(w, err, r)
+			return
+		}
+		ctx, cancel := i.watchProfileScope(r.Context(), scope, requestDevice(r))
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
 	flush, ok := w.(http.Flusher)
 	if !ok {
 		i.unavailable(w, r)

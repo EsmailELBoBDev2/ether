@@ -24,7 +24,7 @@ type ProfileGroup struct {
 	Revision  int64   `json:"revision"`
 }
 
-const profileRequiresPIN = `(u.is_owner=1 OR (u.is_home=1 AND u.plex_id IS NOT NULL))`
+const profileRequiresPIN = `(u.is_owner=1 OR (u.is_home=1 AND u.plex_id IS NOT NULL AND COALESCE(u.plex_home_pin,1)=1))`
 
 func (g *Grants) ProfileGroups(ctx context.Context) ([]ProfileGroup, error) {
 	rows, err := g.db.QueryContext(ctx, `SELECT g.id,g.name,g.revision,m.viewer_id FROM vela_profile_groups g LEFT JOIN vela_profile_group_members m ON m.group_id=g.id ORDER BY LOWER(g.name),g.id,m.viewer_id`)
@@ -97,10 +97,11 @@ func (g *Grants) SaveProfileGroup(ctx context.Context, group ProfileGroup) (Prof
 			return ProfileGroup{}, err
 		}
 	}
-	if err := revokeUnsharedProfiles(ctx, tx); err != nil {
+	scopes, err := revokeUnsharedProfiles(ctx, tx)
+	if err != nil {
 		return ProfileGroup{}, err
 	}
-	return group, g.commitProfiles(tx)
+	return group, g.commitProfileRevocations(tx, scopes)
 }
 
 func (g *Grants) DeleteProfileGroup(ctx context.Context, id string, revision int64) error {
@@ -116,10 +117,11 @@ func (g *Grants) DeleteProfileGroup(ctx context.Context, id string, revision int
 	if err != nil {
 		return err
 	}
-	if err := revokeUnsharedProfiles(ctx, tx); err != nil {
+	scopes, err := revokeUnsharedProfiles(ctx, tx)
+	if err != nil {
 		return err
 	}
-	return g.commitProfiles(tx)
+	return g.commitProfileRevocations(tx, scopes)
 }
 
 func validProfilePIN(pin string) bool {
@@ -181,10 +183,11 @@ func (g *Grants) SetProfilePIN(ctx context.Context, viewer int64, pin *string) e
 	ON CONFLICT(viewer_id) DO UPDATE SET password_hash=excluded.password_hash,revision=vela_profile_pins.revision+1`, viewer, hash); err != nil {
 		return err
 	}
-	if err := revokeProfileFamilies(ctx, tx, false, `s.active_id=? AND s.anchor_id<>s.active_id`, viewer); err != nil {
+	scopes, err := revokeProfileFamilies(ctx, tx, false, `s.active_id=? AND s.anchor_id<>s.active_id`, viewer)
+	if err != nil {
 		return err
 	}
-	return g.commitProfiles(tx)
+	return g.commitProfileRevocations(tx, scopes)
 }
 
 const profileCommonGroup = `EXISTS (
@@ -197,26 +200,50 @@ const profileCommonGroup = `EXISTS (
 // Flip this policy to return the device to its signed-in viewer on refresh.
 const returnToAnchorOnGroupRemoval = false
 
-func revokeUnsharedProfiles(ctx context.Context, tx *sql.Tx) error {
+func revokeUnsharedProfiles(ctx context.Context, tx *sql.Tx) ([]string, error) {
 	return revokeProfileFamilies(ctx, tx, returnToAnchorOnGroupRemoval, `s.anchor_id<>s.active_id AND NOT EXISTS (
 	SELECT 1 FROM vela_profile_group_members a JOIN vela_profile_group_members b ON b.group_id=a.group_id
 	WHERE a.viewer_id=s.anchor_id AND b.viewer_id=s.active_id)`)
 }
 
-func revokeProfileFamilies(ctx context.Context, tx *sql.Tx, returnToAnchor bool, predicate string, args ...any) error {
+func revokeProfileFamilies(ctx context.Context, tx *sql.Tx, returnToAnchor bool, predicate string, args ...any) ([]string, error) {
 	families := `SELECT s.family_id FROM vela_profile_sessions s WHERE ` + predicate
+	query := `UPDATE identity_refresh_families SET revoked=1 WHERE revoked=0 AND id IN (` + families + `) RETURNING id`
 	if returnToAnchor {
-		if _, err := tx.ExecContext(ctx, `UPDATE vela_profile_sessions SET return_pending=1 WHERE family_id IN (`+families+`) AND
+		query = `UPDATE vela_profile_sessions SET return_pending=1 WHERE family_id IN (` + families + `) AND
 		EXISTS(SELECT 1 FROM identity_refresh_families f JOIN identity_grants g ON g.hash=f.access_hash
-		WHERE f.id=vela_profile_sessions.family_id AND f.revoked=0 AND g.revoked=0)`, args...); err != nil {
-			return err
+		WHERE f.id=vela_profile_sessions.family_id AND f.revoked=0 AND g.revoked=0) RETURNING family_id`
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var scopes []string
+	for rows.Next() {
+		var scope string
+		if err := rows.Scan(&scope); err != nil {
+			rows.Close()
+			return nil, err
 		}
-	} else if _, err := tx.ExecContext(ctx, `UPDATE identity_refresh_families SET revoked=1 WHERE revoked=0 AND id IN (`+families+`)`, args...); err != nil {
+		scopes = append(scopes, scope)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE identity_grants SET revoked=1 WHERE revoked=0 AND hash IN
+	(SELECT access_hash FROM identity_refresh_families WHERE id IN (`+families+`))`, args...)
+	return scopes, err
+}
+
+func (g *Grants) commitProfileRevocations(tx *sql.Tx, scopes []string) error {
+	if err := g.commitProfiles(tx); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE identity_grants SET revoked=1 WHERE revoked=0 AND hash IN
-	(SELECT access_hash FROM identity_refresh_families WHERE id IN (`+families+`))`, args...)
-	return err
+	g.notifyProfileRevocations(scopes)
+	return nil
 }
 
 func (g *Grants) beginProfiles(ctx context.Context) (*sql.Tx, error) {

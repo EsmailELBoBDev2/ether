@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -68,12 +69,12 @@ func (i *instance) switchProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	raw, _ := r.Context().Value(bodyKey{}).(json.RawMessage)
+	raw, bodyErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 	var input struct {
 		ProfileID string `json:"profileId"`
 		PIN       string `json:"pin"`
 	}
-	if key == "" || len(key) > 256 || len(raw) > 4096 || json.Unmarshal(raw, &input) != nil {
+	if key == "" || len(key) > 256 || bodyErr != nil || json.Unmarshal(raw, &input) != nil {
 		profileProblem(w, r, errProfileRequest)
 		return
 	}
@@ -161,11 +162,18 @@ func (i *instance) retireProfilePlayback(ctx context.Context, s *playSession) {
 	s.stopping = true
 	viewer, device := s.accessViewer, s.accessDevice
 	position := s.position
+	isArchive := s.archive != nil
 	info, save := s.catchUpToSave("stopped", i.catchUpNow())
 	s.mu.Unlock()
 
-	err := i.stopPlayback(ctx, frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "vela"}, s.id, s)
-	if save {
+	access := frontend.SessionAccess{Viewer: viewer, Device: device, Protocol: "vela"}
+	err := i.stopPlayback(ctx, access, s.id, s)
+	if errors.Is(err, frontend.ErrUnauthorized) && !isArchive {
+		if retire, ok := i.host.Sessions.(frontend.ProfilePlaybackRetirer); ok {
+			err = retire.RetireProfilePlayback(ctx, access, s.id)
+		}
+	}
+	if save && (err == nil || errors.Is(err, frontend.ErrNotFound)) {
 		i.saveCatchUp(ctx, viewer, info, position, "stopped")
 	}
 	s.mu.Lock()
@@ -176,5 +184,63 @@ func (i *instance) retireProfilePlayback(ctx context.Context, s *playSession) {
 		s.clearDisconnectTimerLocked()
 		s.plan["state"] = "ended"
 		s.publish("ended")
+		if s.stream != nil {
+			s.stream()
+		}
 	}
+}
+
+// Database scope checks cover revocations from other nodes and the owner
+// console. The request context is cancelled even if the stream is idle.
+func (i *instance) watchProfileScope(parent context.Context, scope string, d frontend.Device) (context.Context, context.CancelFunc) {
+	if _, ok := i.profileIdentity(); !ok {
+		return parent, func() {}
+	}
+	grants, ok := i.host.Identity.(frontend.GrantScopes)
+	if !ok {
+		return parent, func() {}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	go func() {
+		revoked, unwatch := i.watchProfileRevocation(scope)
+		defer unwatch()
+
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-revoked:
+				cancel()
+				return
+			case <-i.done():
+				cancel()
+				return
+			case <-ticker.C:
+				_, err := grants.GrantScopeCurrent(ctx, scope, d)
+				if errors.Is(err, frontend.ErrUnauthorized) || errors.Is(err, frontend.ErrNotFound) {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, cancel
+}
+
+func (i *instance) profileCredentialCanSignIn(r *http.Request, access string) bool {
+	identity, ok := i.profileIdentity()
+	if !ok {
+		return true
+	}
+	allowed, err := identity.ProfileCredentialCanSignIn(r.Context(), access, requestDevice(r))
+	return err == nil && allowed
+}
+
+func (i *instance) watchProfileRevocation(scope string) (<-chan struct{}, func()) {
+	if source, ok := i.host.Identity.(frontend.ProfileRevocations); ok {
+		return source.WatchProfileRevocation(scope)
+	}
+	return nil, func() {}
 }

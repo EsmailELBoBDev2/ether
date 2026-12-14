@@ -37,6 +37,19 @@ type ProfileSwitchResult struct {
 
 type ProfileSwitchIdentity interface {
 	ProfileSwitchingAvailable() bool
+	ProfileCredentialCanSignIn(context.Context, string, Device) (bool, error)
 	Profiles(context.Context, string, Device) (Profile, []Profile, error)
 	SwitchProfile(context.Context, ProfileSwitchRequest) (ProfileSwitchResult, error)
+}
+
+// ProfileRevocations signals local committed revocations of an exact Vela
+// refresh family. Callers also verify access against the durable store.
+type ProfileRevocations interface {
+	WatchProfileRevocation(scope string) (<-chan struct{}, func())
+}
+
+// ProfilePlaybackRetirer may release an admitted session even when its
+// viewer was disabled. The broker matches the original session binding.
+type ProfilePlaybackRetirer interface {
+	RetireProfilePlayback(context.Context, SessionAccess, string) error
 }

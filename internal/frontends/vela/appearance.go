@@ -131,9 +131,20 @@ func (i *instance) appearance(w http.ResponseWriter, r *http.Request) {
 // A viewer subscribes only while using Vela. No timers or goroutines exist at
 // idle. Reconnection always starts with the latest snapshot, including revision 0.
 func (i *instance) appearanceEvents(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := i.viewer(r); err != nil {
+	_, token, err := i.viewer(r)
+	if err != nil {
 		fail(w, err, r)
 		return
+	}
+	if _, available := i.profileIdentity(); available {
+		scope, err := i.grantScope(r.Context(), token, requestDevice(r))
+		if err != nil {
+			fail(w, err, r)
+			return
+		}
+		ctx, cancel := i.watchProfileScope(r.Context(), scope, requestDevice(r))
+		defer cancel()
+		r = r.WithContext(ctx)
 	}
 	flush, ok := w.(http.Flusher)
 	if !ok {

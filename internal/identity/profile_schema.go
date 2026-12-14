@@ -69,13 +69,16 @@ CREATE INDEX vela_profile_pin_attempts_expiry ON vela_profile_pin_attempts(expir
 `
 
 const profileSQLiteTriggers = `
-CREATE TRIGGER vela_profile_viewer_disabled AFTER UPDATE OF active ON auth_users
-WHEN OLD.active=1 AND NEW.active=0 BEGIN
+CREATE TRIGGER vela_profile_viewer_disabled AFTER UPDATE OF active, is_owner, is_home, plex_home_pin ON auth_users
+WHEN (OLD.active=1 AND NEW.active=0) OR (
+ (NEW.is_owner=1 OR (NEW.is_home=1 AND NEW.plex_id IS NOT NULL AND COALESCE(NEW.plex_home_pin,1)=1))
+ AND NOT EXISTS(SELECT 1 FROM vela_profile_pins WHERE viewer_id=NEW.id)
+) BEGIN
  UPDATE identity_refresh_families SET revoked=1 WHERE id IN
- (SELECT family_id FROM vela_profile_sessions WHERE anchor_id=NEW.id OR active_id=NEW.id);
+ (SELECT family_id FROM vela_profile_sessions WHERE (NEW.active=0 AND anchor_id=NEW.id) OR (active_id=NEW.id AND (NEW.active=0 OR anchor_id<>active_id)));
  UPDATE identity_grants SET revoked=1 WHERE hash IN
  (SELECT f.access_hash FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id
-  WHERE s.anchor_id=NEW.id OR s.active_id=NEW.id);
+  WHERE (NEW.active=0 AND s.anchor_id=NEW.id) OR (s.active_id=NEW.id AND (NEW.active=0 OR s.anchor_id<>s.active_id)));
 END;
 `
 
@@ -86,20 +89,26 @@ BEGIN
  RETURN NULL;
 END;
 $$;
-CREATE TRIGGER vela_profile_membership_lock BEFORE UPDATE OF active, is_owner, is_home OR DELETE ON auth_users
+CREATE TRIGGER vela_profile_membership_lock BEFORE UPDATE OF active, is_owner, is_home, plex_home_pin OR DELETE ON auth_users
  FOR EACH STATEMENT EXECUTE FUNCTION vela_profile_lock_membership();
 CREATE FUNCTION vela_profile_disable_viewer() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+ IF NOT ((OLD.active=1 AND NEW.active=0) OR (
+  (NEW.is_owner=1 OR (NEW.is_home=1 AND NEW.plex_id IS NOT NULL AND COALESCE(NEW.plex_home_pin,1)=1))
+  AND NOT EXISTS(SELECT 1 FROM vela_profile_pins WHERE viewer_id=NEW.id)
+ )) THEN
+  RETURN NEW;
+ END IF;
  UPDATE identity_refresh_families SET revoked=1 WHERE id IN
- (SELECT family_id FROM vela_profile_sessions WHERE anchor_id=NEW.id OR active_id=NEW.id);
+ (SELECT family_id FROM vela_profile_sessions WHERE (NEW.active=0 AND anchor_id=NEW.id) OR (active_id=NEW.id AND (NEW.active=0 OR anchor_id<>active_id)));
  UPDATE identity_grants SET revoked=1 WHERE hash IN
  (SELECT f.access_hash FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id
-  WHERE s.anchor_id=NEW.id OR s.active_id=NEW.id);
+  WHERE (NEW.active=0 AND s.anchor_id=NEW.id) OR (s.active_id=NEW.id AND (NEW.active=0 OR s.anchor_id<>s.active_id)));
  RETURN NEW;
 END;
 $$;
-CREATE TRIGGER vela_profile_viewer_disabled AFTER UPDATE OF active ON auth_users FOR EACH ROW
- WHEN (OLD.active=1 AND NEW.active=0) EXECUTE FUNCTION vela_profile_disable_viewer();
+CREATE TRIGGER vela_profile_viewer_disabled AFTER UPDATE OF active, is_owner, is_home, plex_home_pin ON auth_users FOR EACH ROW
+ EXECUTE FUNCTION vela_profile_disable_viewer();
 `
 
 // The membership epoch row is the first lock, before viewer, family and grant

@@ -796,7 +796,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Sign-out has no request payload or replay result that needs persistence.
-	if r.Pattern == "POST /vela/v0/titles/{id}/launch" || r.Pattern == "POST /vela/v0/auth/revoke" || r.Pattern == "DELETE /vela/v0/disc-sessions/{id}" {
+	if r.Pattern == "POST /vela/v0/profiles/switch" || r.Pattern == "POST /vela/v0/titles/{id}/launch" || r.Pattern == "POST /vela/v0/auth/revoke" || r.Pattern == "DELETE /vela/v0/disc-sessions/{id}" {
 		i.mux.ServeHTTP(w, r)
 		return
 	}
@@ -825,7 +825,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_json")
 		return
 	}
-	if r.Pattern == "POST /vela/v0/profiles/switch" || r.Pattern == "POST /vela/v0/titles/{id}/download" ||
+	if r.Pattern == "POST /vela/v0/titles/{id}/download" ||
 		(r.Method == "POST" && (r.URL.Path == "/vela/v0/live/guide/window" || r.URL.Path == "/vela/v0/search")) {
 		// Bulk guide window is a pure read with optional idempotencyKey and
 		// ETag revalidation rather than a persisted mutation. So is a
@@ -1438,7 +1438,12 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 		live = i.liveTVAvailable(r.Context(), v)
 	}
 	c := i.capabilitiesForLive(live)
-	if !plexHomeSwitchAllowed {
+	canSignIn := true
+	if v != nil {
+		access, _ := authhdr.Bearer(r.Header.Get("Authorization"))
+		canSignIn = i.profileCredentialCanSignIn(r, access)
+	}
+	if !plexHomeSwitchAllowed || !canSignIn {
 		delete(c, "plexHomeProfiles")
 		delete(c, plexProfileEnrollFeature)
 	}
@@ -1457,7 +1462,7 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 			if _, available := i.profileIdentity(); available {
 				features["profileSwitching"] = object{"available": true}
 			}
-			features["quickConnectApproval"] = object{"available": i.quickConnectApprovalAvailable(v)}
+			features["quickConnectApproval"] = object{"available": canSignIn && i.quickConnectApprovalAvailable(v)}
 			adaptive := i.proactiveFallbackAvailableFor(v)
 			features["proactiveFallback"] = object{"available": adaptive}
 			features["adaptiveHLS"] = object{"available": adaptive, "serverHandoff": adaptive}
@@ -1529,6 +1534,9 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	ctx, cancel := i.watchProfileScope(r.Context(), scope, frontend.Device{ID: deviceID})
+	defer cancel()
+	r = r.WithContext(ctx)
 	if strings.HasPrefix(tail, "archive/") {
 		i.serveCatchUpMedia(w, r, viewer, s, strings.TrimPrefix(tail, "archive/"))
 		return

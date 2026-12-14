@@ -210,6 +210,7 @@ func (g *Grants) SwitchProfile(ctx context.Context, req frontend.ProfileSwitchRe
 	if err := g.commitProfiles(tx); err != nil {
 		return frontend.ProfileSwitchResult{}, err
 	}
+	g.notifyProfileRevocations([]string{current.family})
 	g.emitRevoked(current.active, "device", "profile_switch")
 	return result, nil
 }
@@ -358,4 +359,23 @@ func (g *Grants) returnProfileOnRefresh(ctx context.Context, tx *sql.Tx, refresh
 		return profileCredentials{}, true, err
 	}
 	return result, true, nil
+}
+
+// A switched viewer can use Vela but cannot mint an independent sign-in that
+// bypasses the original anchor or the absolute refresh deadline.
+func (g *Grants) ProfileCredentialCanSignIn(ctx context.Context, access string, d core.Device) (bool, error) {
+	h, ok := grantHash(access)
+	if !ok || d.ID == "" {
+		return false, core.ErrUnauthorized
+	}
+	var derived bool
+	err := g.db.QueryRowContext(ctx, `SELECT EXISTS (
+	 SELECT 1 FROM identity_refresh_families f JOIN vela_profile_sessions s ON s.family_id=f.id
+	 WHERE f.access_hash=g.hash AND s.anchor_id<>s.active_id
+	) FROM identity_grants g JOIN auth_users u ON u.id=g.viewer_id
+	WHERE g.hash=? AND g.surface='vela' AND g.device_id=? AND g.revoked=0 AND u.active=1`, h, d.ID).Scan(&derived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, core.ErrUnauthorized
+	}
+	return !derived, err
 }

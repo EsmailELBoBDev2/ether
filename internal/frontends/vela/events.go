@@ -30,6 +30,8 @@ func (i *instance) watchSession(viewer *frontend.Viewer, device frontend.Device,
 		if profileSwitching {
 			interval = 2 * time.Second
 		}
+		revoked, unwatch := i.watchProfileRevocation(scope)
+		defer unwatch()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
@@ -109,6 +111,9 @@ func (i *instance) watchSession(viewer *frontend.Viewer, device frontend.Device,
 				s.mu.Unlock()
 			case <-ctx.Done():
 				return
+			case <-revoked:
+				revoked = nil
+				i.retireProfilePlayback(ctx, s)
 			case <-ticker.C:
 				resolver, ok := i.host.Identity.(frontend.GrantScopes)
 				if !ok {

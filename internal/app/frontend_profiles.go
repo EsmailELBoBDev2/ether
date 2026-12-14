@@ -24,3 +24,17 @@ func (s surfaceIdentity) SwitchProfile(ctx context.Context, req frontend.Profile
 	}
 	return s.grants.SwitchProfile(ctx, req)
 }
+
+func (s surfaceIdentity) ProfileCredentialCanSignIn(ctx context.Context, access string, d frontend.Device) (bool, error) {
+	if !s.ProfileSwitchingAvailable() {
+		return true, nil
+	}
+	return s.grants.ProfileCredentialCanSignIn(ctx, access, d)
+}
+
+func (s surfaceIdentity) WatchProfileRevocation(scope string) (<-chan struct{}, func()) {
+	if !s.ProfileSwitchingAvailable() {
+		return nil, func() {}
+	}
+	return s.grants.WatchProfileRevocation(scope)
+}

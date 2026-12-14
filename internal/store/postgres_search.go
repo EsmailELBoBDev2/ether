@@ -3,9 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const postgresTrigramClassSQL = `SELECT quote_ident(n.nspname)||'.gin_trgm_ops'
@@ -38,6 +43,19 @@ EXCEPTION WHEN OTHERS THEN
  RAISE NOTICE 'catalog: pg_trgm indexes unavailable: %', SQLERRM;
 END $$;`)
 	return ddl.String()
+}
+
+// PostgresEmptyTrigramIndexDDL builds a new index during a fresh install.
+// Upgrades with data leave the work to the concurrent builder.
+func PostgresEmptyTrigramIndexDDL(table, name, definition string) string {
+	return `
+DO $$ DECLARE opclass text;
+BEGIN
+ SELECT (` + postgresTrigramClassSQL + `) INTO opclass;
+ IF opclass IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ` + table + `) THEN
+  EXECUTE format('CREATE INDEX IF NOT EXISTS ` + name + ` ON ` + table + ` ` + strings.ReplaceAll(definition, "'", "''") + `', opclass);
+ END IF;
+END $$;`
 }
 
 func init() {
@@ -74,29 +92,68 @@ func PostgresSearchPattern(folded string) string {
 
 // PostgresTrigramClass returns the extension's qualified GIN operator class.
 // Its schema may differ from the application's search path.
-func PostgresTrigramClass(ctx context.Context, db *sql.DB) (string, error) {
+func PostgresTrigramClass(ctx context.Context, conn *sql.Conn) (string, error) {
 	var name string
-	err := db.QueryRowContext(ctx, `SELECT COALESCE((`+postgresTrigramClassSQL+`), '')`).Scan(&name)
+	err := conn.QueryRowContext(ctx, `SELECT COALESCE((`+postgresTrigramClassSQL+`), '')`).Scan(&name)
 	return name, err
 }
 
+const postgresIndexName = `quote_ident(current_schema())||'.'||quote_ident(?)`
+
 func PostgresIndexValid(ctx context.Context, db *sql.DB, name string) (bool, error) {
 	var valid bool
-	err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(?)),false)`, name).Scan(&valid)
+	err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(`+postgresIndexName+`)),false)`, name).Scan(&valid)
 	return valid, err
 }
 
-// BuildPostgresIndex replaces a failed concurrent build before retrying it.
-// Callers serialize builders with a session lock. name and definition are DDL
-// supplied by the component.
-func BuildPostgresIndex(ctx context.Context, db *sql.DB, name, definition string) error {
-	valid, err := PostgresIndexValid(ctx, db, name)
-	if err != nil || valid {
+// TryPostgresIndexBuild reserves one session for the DDL and takes the same
+// advisory lock as migrations. The lock survives each internal transaction
+// of CREATE INDEX CONCURRENTLY. The caller can retry if the lock is busy or
+// a statement hits a lock timeout or deadlock.
+func TryPostgresIndexBuild(ctx context.Context, db *sql.DB, build func(*sql.Conn) error) (bool, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	var acquired bool
+	err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(?, hashtext(current_schema()))`, migrationLockKey).Scan(&acquired)
+	if err != nil || acquired {
+		// Discard the session to release the lock and its lock_timeout setting,
+		// including when cancellation leaves the lock acquisition uncertain.
+		defer conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+	if err != nil || !acquired {
+		return false, err
+	}
+	if _, err := conn.ExecContext(ctx, `SET lock_timeout = '500ms'`); err != nil {
+		return false, err
+	}
+	err = build(conn)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01") {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// BuildPostgresIndex uses the locked session supplied by TryPostgresIndexBuild.
+// Only an invalid leftover index is dropped before creating its replacement.
+func BuildPostgresIndex(ctx context.Context, conn *sql.Conn, name, definition string) error {
+	var qualified string
+	var valid sql.NullBool
+	err := conn.QueryRowContext(ctx, `SELECT name, (SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass(name))
+		FROM (SELECT `+postgresIndexName+` AS name) index_name`, name).Scan(&qualified, &valid)
+	if err != nil || valid.Bool {
 		return err
 	}
-	if _, err = db.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+name); err != nil {
-		return err
+	if valid.Valid {
+		if _, err := conn.ExecContext(ctx, `DROP INDEX CONCURRENTLY IF EXISTS `+qualified); err != nil {
+			return fmt.Errorf("drop invalid index %s: %w", name, err)
+		}
 	}
-	_, err = db.ExecContext(ctx, `CREATE INDEX CONCURRENTLY `+name+` ON `+definition)
-	return err
+	if _, err := conn.ExecContext(ctx, `CREATE INDEX CONCURRENTLY `+name+` ON `+definition); err != nil {
+		return fmt.Errorf("build index %s: %w", name, err)
+	}
+	return nil
 }

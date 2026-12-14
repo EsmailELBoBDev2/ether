@@ -27,17 +27,7 @@ func init() {
 	store.Register("catalog_unicode_fold", 2, `SELECT 1;`)
 	ddl := namematch.PostgresFoldFunction()
 	for _, index := range postgresSearchIndexes {
-		// An empty install can build these immediately. On upgrades the
-		// catalogue worker builds them concurrently with normal reads/writes.
-		ddl += `
-DO $$ DECLARE opclass text;
-BEGIN
- SELECT quote_ident(n.nspname)||'.gin_trgm_ops' INTO opclass
- FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm';
- IF opclass IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ` + index.table + `) THEN
-  EXECUTE format('CREATE INDEX ` + index.name + ` ON ` + index.table + ` USING gin ` + strings.ReplaceAll(index.keys+index.where, "'", "''") + `', opclass);
- END IF;
-END $$;`
+		ddl += store.PostgresEmptyTrigramIndexDDL(index.table, index.name, `USING gin `+index.keys+index.where)
 	}
 	store.RegisterDialect("catalog_unicode_fold", 2, store.Postgres, ddl)
 }
@@ -77,21 +67,18 @@ func (c *Catalog) RunPostgresSearchIndexes(ctx context.Context) {
 }
 
 func (c *Catalog) ensurePostgresSearchIndexes(ctx context.Context) (bool, error) {
-	opclass, err := store.PostgresTrigramClass(ctx, c.db)
-	if err != nil || opclass == "" {
-		// Servers without pg_trgm keep the scan path, using the same Unicode fold.
-		return err == nil, err
-	}
-	unlock, acquired, err := store.TrySessionLock(ctx, c.db, "catalog-unicode-search-indexes")
-	if err != nil || !acquired {
-		return false, err
-	}
-	defer unlock()
-	for _, index := range postgresSearchIndexes {
-		def := index.table + ` USING gin ` + strings.ReplaceAll(index.keys, "%1$s", opclass) + index.where
-		if err := store.BuildPostgresIndex(ctx, c.db, index.name, def); err != nil {
-			return false, err
+	return store.TryPostgresIndexBuild(ctx, c.db, func(conn *sql.Conn) error {
+		opclass, err := store.PostgresTrigramClass(ctx, conn)
+		if err != nil || opclass == "" {
+			// Servers without pg_trgm keep the scan path with the same Unicode fold.
+			return err
 		}
-	}
-	return true, nil
+		for _, index := range postgresSearchIndexes {
+			def := index.table + ` USING gin ` + strings.ReplaceAll(index.keys, "%1$s", opclass) + index.where
+			if err := store.BuildPostgresIndex(ctx, conn, index.name, def); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

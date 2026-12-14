@@ -624,8 +624,21 @@ func TestLongFieldValuesAndPrefixDisambiguation(t *testing.T) {
 // #768: A database error during a batch upsert names the offending item (and
 // field, when applicable) instead of failing the whole batch anonymously.
 func TestUpsertBatchNamesOffendingItemOnDBError(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s, db := openTestService(t, Options{})
+	isPG := store.DialectOf(db) == store.Postgres
+	if isPG {
+		// This fixture needs exclusive DDL locks to inject write errors.
+		wait, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		for _, done := range []chan struct{}{s.playlistIndexDone, s.searchUpgradeDone} {
+			select {
+			case <-done:
+			case <-wait.Done():
+				t.Fatalf("waiting for PostgreSQL index workers: %v", wait.Err())
+			}
+		}
+	}
 
 	const libID = core.LibraryID(98)
 	const pluginID = "test.batcherr"
@@ -643,7 +656,6 @@ func TestUpsertBatchNamesOffendingItemOnDBError(t *testing.T) {
 		t.Fatalf("UpsertKind: %v", err)
 	}
 
-	isPG := store.DialectOf(db) == store.Postgres
 	if isPG {
 		if _, err := db.ExecContext(ctx, `ALTER TABLE plugin_item_fields ADD CONSTRAINT test_no_boom_field CHECK (v_text <> 'boom')`); err != nil {
 			t.Fatal(err)

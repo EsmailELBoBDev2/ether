@@ -16,6 +16,7 @@ import (
 
 const postgresPeopleIndex = "plugin_item_fields_person_unicode_trgm"
 const postgresUnicodeSearchMigrationVersion = 70
+const postgresPeopleIndexDefinition = `USING gin (ether_search_key(v_fold) %1$s) WHERE v_int>0 AND v_text<>''`
 
 func init() {
 	store.RegisterAfter("pluginitems", "search_unicode")
@@ -36,7 +37,8 @@ CREATE OR REPLACE FUNCTION plugin_search_vector(text,tsvector) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
  SELECT CASE WHEN $2=''::tsvector THEN native ELSE native || ts_delete($2,tsvector_to_array(native)) END
  FROM (SELECT to_tsvector('simple',normalize($1,NFC)) AS native) v
-$$;`+numericFacetPostgresScopedItemUpdate())
+$$;`+numericFacetPostgresScopedItemUpdate()+
+		store.PostgresEmptyTrigramIndexDDL("plugin_item_fields", postgresPeopleIndex, postgresPeopleIndexDefinition))
 }
 
 const postgresSearchDocument = `setweight(plugin_search_vector(?,CAST(? AS tsvector)),'A') ||
@@ -98,21 +100,28 @@ func (s *Service) runPostgresSearchUpgrade() {
 }
 
 func (s *Service) upgradePostgresSearch(ctx context.Context) (bool, error) {
+	valid, err := store.PostgresIndexValid(ctx, s.db, postgresPeopleIndex)
+	if err != nil {
+		return false, err
+	}
+	if !valid {
+		ready, err := store.TryPostgresIndexBuild(ctx, s.db, func(conn *sql.Conn) error {
+			opclass, err := store.PostgresTrigramClass(ctx, conn)
+			if err != nil || opclass == "" {
+				return err
+			}
+			return store.BuildPostgresIndex(ctx, conn, postgresPeopleIndex,
+				`plugin_item_fields `+strings.ReplaceAll(postgresPeopleIndexDefinition, "%1$s", opclass))
+		})
+		if err != nil || !ready {
+			return false, err
+		}
+	}
 	unlock, acquired, err := store.TrySessionLock(ctx, s.db, "plugin-unicode-search")
 	if err != nil || !acquired {
 		return false, err
 	}
 	defer unlock()
-	opclass, err := store.PostgresTrigramClass(ctx, s.db)
-	if err != nil {
-		return false, err
-	}
-	if opclass != "" {
-		if err := store.BuildPostgresIndex(ctx, s.db, postgresPeopleIndex,
-			`plugin_item_fields USING gin (ether_search_key(v_fold) `+opclass+`) WHERE v_int>0 AND v_text<>''`); err != nil {
-			return false, err
-		}
-	}
 	var cursor int64
 	for {
 		next, err := s.backfillPostgresSearchBatch(ctx, cursor)

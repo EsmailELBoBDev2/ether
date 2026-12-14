@@ -71,7 +71,7 @@ export function SoundLane({
     }
   };
   const drag = (
-    e: React.PointerEvent,
+    e: React.PointerEvent<HTMLElement>,
     initial: number,
     field: "at" | "start" | "end" | "fadeIn" | "fadeOut",
   ) => {

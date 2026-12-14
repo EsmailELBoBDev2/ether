@@ -231,8 +231,8 @@ export function LookDrawer({
   const history = useRef<Style[]>([]),
     future = useRef<Style[]>([]),
     current = useRef(draft);
-  current.current = draft;
   const change = (next: Style) => {
+    if (current.current !== draft) next = reconcileSave(draft, current.current, next);
     if (!gestureActive.current) history.current.push(current.current);
     future.current = [];
     current.current = next;
@@ -281,7 +281,7 @@ export function LookDrawer({
     clock.setPlaying(true);
   };
   const updateScene = (next: StyleScene) =>
-    change({ ...draft, scenes: draft.scenes.map((s) => (s.id === next.id ? next : s)) });
+    change({ ...draft, scenes: current.current.scenes.map((s) => (s.id === next.id ? next : s)) });
   const dirty = !draft.id || JSON.stringify(draft) !== JSON.stringify(saved);
   useUnsavedGuard(dirty);
   useEffect(
@@ -897,6 +897,7 @@ export function LookDrawer({
                     <div className="h-full overflow-auto px-3">
                       <Timeline
                         scene={scene}
+                        bindings={bindings}
                         duration={scene.document.duration}
                         time={clock.time}
                         playing={clock.playing}

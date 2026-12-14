@@ -72,7 +72,7 @@ export function confirmSceneTrim() {
   return confirmDialog({
     title: t("Trim scenes to fit?"),
     message: t(
-      "Layers that run past the end will be shortened. Layers and sounds that start after the cut will be removed.",
+      "Layers that run past the end will be shortened. Layers and sounds that start at or after the cut will be removed.",
     ),
     confirmLabel: t("Trim"),
   });

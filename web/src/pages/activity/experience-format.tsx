@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { getLocale, t, tn, tx } from "../../i18n";
+import type { AttemptOutcome } from "./types";
 import { formatBitrate, fixed, formatPercent } from "../../lib/format";
 import { decisionErrorSummary } from "../../lib/quality-fallback";
 import type { ExperienceCause, ExperienceMetrics, ReasonKind } from "./types";
@@ -162,7 +163,29 @@ export function decisionLabel(decision: string): string {
  * The failed-start reason in plain words (raw Go error chains are summarised),
  * or "left before the picture appeared" when nothing was recorded.
  */
-export function failedReason(reason: string): string {
+export function failedReason(reason: string, outcome?: AttemptOutcome): string {
+  switch (outcome?.code) {
+    case "canceled":
+      return t("The app stopped waiting");
+    case "left_before_picture":
+      return t("Left before the picture appeared");
+    case "no_release":
+    case "no_matching_version":
+      if (outcome.candidates != null) {
+        return `${t("No playable version found")}. ${t("Search results ({count})", { count: outcome.candidates })}`;
+      }
+      reason ||= outcome.detail || t("No playable version found");
+      break;
+    case "source_missing":
+      return t("Part of the release is missing");
+    case "timeout":
+      return t("Timed out waiting for sources");
+    case "source_cooldown":
+    case "unreleased":
+    case "required_audio_missing":
+      reason = outcome.detail || reason;
+      break;
+  }
   if (!reason.trim()) return t("Left before the picture appeared");
   if (reason.includes("The graphics processor cannot keep this video playing right now.")) {
     return t("The graphics processor cannot keep this video playing right now.");

@@ -27,6 +27,7 @@ import (
 )
 
 func init() {
+	store.Register("stats", 29, `ALTER TABLE stats_plays ADD COLUMN attempt_outcome TEXT NOT NULL DEFAULT '';`)
 	store.Register("stats", 1, `
 CREATE TABLE stats_plays (id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,rating_key INTEGER NOT NULL,username TEXT NOT NULL,title TEXT NOT NULL,platform TEXT NOT NULL,device TEXT NOT NULL,decision TEXT NOT NULL,started INTEGER NOT NULL,updated INTEGER NOT NULL,ended INTEGER NOT NULL DEFAULT 0,bytes INTEGER NOT NULL DEFAULT 0,watched_ms INTEGER NOT NULL DEFAULT 0,duration_ms INTEGER NOT NULL DEFAULT 0,completed INTEGER NOT NULL DEFAULT 0,failovers INTEGER NOT NULL DEFAULT 0,error TEXT NOT NULL DEFAULT '',timeline INTEGER NOT NULL DEFAULT 0,timeline_state TEXT NOT NULL DEFAULT '');
 CREATE INDEX stats_plays_started ON stats_plays(started DESC);
@@ -464,8 +465,8 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 		watchedMS = 0
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,bytes,watched_ms,completed,duration_ms,failovers,error,node_id,`+
-		`measured,played,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,client_ip,audio_copy,product,device_match,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,chapter_count,model,source_indexer,client_protocol,release_id,screen_width,screen_height) `+
-		`VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,title=excluded.title,platform=excluded.platform,device=excluded.device,decision=COALESCE(NULLIF(excluded.decision,''),stats_plays.decision),updated=excluded.updated,`+
+		`measured,played,pictured,ttff_ms,start_failed,buffer_events,buffer_ms,down_failovers,source_kbps,uhd,hdr,remote,origin,release_name,reason_kind,reason_detail,quality_fallback,client_ip,audio_copy,product,device_match,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,chapter_count,model,source_indexer,client_protocol,release_id,screen_width,screen_height,attempt_outcome) `+
+		`VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,title=excluded.title,platform=excluded.platform,device=excluded.device,decision=COALESCE(NULLIF(excluded.decision,''),stats_plays.decision),updated=excluded.updated,`+
 		`ended=excluded.ended,started=CASE WHEN stats_plays.attempt_ms IS NULL THEN stats_plays.started ELSE excluded.started END,attempt_ms=NULL,product=CASE WHEN excluded.product='' THEN stats_plays.product ELSE excluded.product END,device_match=CASE WHEN excluded.device_match='' THEN stats_plays.device_match ELSE excluded.device_match END,`+
 		`model=CASE WHEN excluded.model='' THEN stats_plays.model ELSE excluded.model END,`+
 		`client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),`+
@@ -497,9 +498,10 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 		`live_source_name=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_source_name ELSE excluded.live_source_name END,`+
 		`live_login_label=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_label ELSE excluded.live_login_label END,`+
 		`live_login_number=CASE WHEN excluded.live_source_name='' THEN stats_plays.live_login_number ELSE excluded.live_login_number END,`+
+		`attempt_outcome=CASE WHEN excluded.error='' AND stats_plays.error<>'' AND NOT (stats_plays.start_failed=1 AND excluded.pictured=1 AND excluded.start_failed=0) THEN stats_plays.attempt_outcome WHEN excluded.error=stats_plays.error AND excluded.error<>'' AND ? THEN stats_plays.attempt_outcome ELSE excluded.attempt_outcome END,`+
 		`screen_width=excluded.screen_width,screen_height=excluded.screen_height,chapter_count=excluded.chapter_count`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device, string(p.Decision), start.Unix(), now.Unix(), end, p.BytesServed, watchedMS, store.BoolInt(r.completed), p.Info.Duration.Milliseconds(), p.Failovers, problem, s.opts.NodeID,
-		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, p.Origin, q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, r.channelID, r.channelName, r.channelNumber, r.liveSourceName, r.liveLoginLabel, r.liveLoginNumber, r.chapters, p.Client.Model, p.SourceIndexer, p.Client.Protocol, r.releaseID, p.Screen.Width, p.Screen.Height)
+		1, q.played, q.pictured, q.ttffMS, q.startFailed, q.bufferEvents, q.bufferMS, p.DownFailovers, q.sourceKbps, q.uhd, q.hdr, q.remote, p.Origin, q.release, q.reasonKind, q.reasonDetail, p.QualityFallback, nullIP(p.Client.ClientIP), audioCopy(p), p.Client.Product, deviceMatch, r.channelID, r.channelName, r.channelNumber, r.liveSourceName, r.liveLoginLabel, r.liveLoginNumber, r.chapters, p.Client.Model, p.SourceIndexer, p.Client.Protocol, r.releaseID, p.Screen.Width, p.Screen.Height, encodeAttemptOutcome(p.AttemptOutcome, problem, q.pictured != 0 || p.BytesServed > 0, ended), p.AttemptOutcome.IsZero())
 	if err == nil && r.delivery != nil && s.opts.DeliveredVOD != nil {
 		d := r.delivery
 		d.once.Do(func() { s.opts.DeliveredVOD(d.id, d.viewer, d.key, d.protocol, d.started) })
@@ -731,37 +733,38 @@ func audioCopy(p *core.PlaySession) any {
 }
 
 type Play struct {
-	Screen          core.ScreenSize `json:"screen,omitzero"`
-	IP              *string         `json:"ip"`
-	ID              string          `json:"id"`
-	UserID          int64           `json:"userId"`
-	Key             int64           `json:"ratingKey"`
-	Username        string          `json:"username"`
-	Title           string          `json:"title"`
-	ChannelID       string          `json:"channelId,omitempty"`
-	ChannelName     string          `json:"channelName,omitempty"`
-	ChannelNumber   string          `json:"channelNumber,omitempty"`
-	LiveSourceName  string          `json:"liveSourceName,omitempty"`
-	LiveLoginLabel  string          `json:"liveLoginLabel,omitempty"`
-	LiveLoginNumber int             `json:"liveLoginNumber,omitempty"`
-	Platform        string          `json:"platform"`
-	Device          string          `json:"device"`
-	Decision        string          `json:"decision"`
-	DeliveryKind    string          `json:"deliveryKind"`
-	Started         int64           `json:"started"`
-	Updated         int64           `json:"updated"`
-	Ended           int64           `json:"ended"`
-	Bytes           int64           `json:"bytes"`
-	WatchedMS       int64           `json:"watchedMs"`
-	StartMS         *int64          `json:"startMs"`
-	DurationMS      int64           `json:"durationMs"`
-	Completed       bool            `json:"completed"`
-	FailedStart     bool            `json:"failedStart,omitempty"`
-	Failovers       int             `json:"failovers"`
-	Error           string          `json:"error"`
-	ReleaseID       string          `json:"releaseId,omitempty"`
-	ReleaseName     string          `json:"releaseName,omitempty"`
-	QualityFallback string          `json:"qualityFallback,omitempty"`
+	AttemptOutcome  core.AttemptOutcome `json:"attemptOutcome,omitzero"`
+	Screen          core.ScreenSize     `json:"screen,omitzero"`
+	IP              *string             `json:"ip"`
+	ID              string              `json:"id"`
+	UserID          int64               `json:"userId"`
+	Key             int64               `json:"ratingKey"`
+	Username        string              `json:"username"`
+	Title           string              `json:"title"`
+	ChannelID       string              `json:"channelId,omitempty"`
+	ChannelName     string              `json:"channelName,omitempty"`
+	ChannelNumber   string              `json:"channelNumber,omitempty"`
+	LiveSourceName  string              `json:"liveSourceName,omitempty"`
+	LiveLoginLabel  string              `json:"liveLoginLabel,omitempty"`
+	LiveLoginNumber int                 `json:"liveLoginNumber,omitempty"`
+	Platform        string              `json:"platform"`
+	Device          string              `json:"device"`
+	Decision        string              `json:"decision"`
+	DeliveryKind    string              `json:"deliveryKind"`
+	Started         int64               `json:"started"`
+	Updated         int64               `json:"updated"`
+	Ended           int64               `json:"ended"`
+	Bytes           int64               `json:"bytes"`
+	WatchedMS       int64               `json:"watchedMs"`
+	StartMS         *int64              `json:"startMs"`
+	DurationMS      int64               `json:"durationMs"`
+	Completed       bool                `json:"completed"`
+	FailedStart     bool                `json:"failedStart,omitempty"`
+	Failovers       int                 `json:"failovers"`
+	Error           string              `json:"error"`
+	ReleaseID       string              `json:"releaseId,omitempty"`
+	ReleaseName     string              `json:"releaseName,omitempty"`
+	QualityFallback string              `json:"qualityFallback,omitempty"`
 }
 
 func (s *Service) History(ctx context.Context, since, until time.Time, user int64, limit int) ([]Play, error) {
@@ -778,7 +781,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
 		`+historyFailedStart+`,`+measuredStartMS+`,`+deliveryKind+`,
-		release_id,release_name,screen_width,screen_height,quality_fallback FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
+		release_id,release_name,screen_width,screen_height,quality_fallback,attempt_outcome FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -786,10 +789,12 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	out := []Play{}
 	for rows.Next() {
 		var p Play
-		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback); err != nil {
+		var outcome string
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback, &outcome); err != nil {
 			return nil, err
 		}
 		p.Error = clampTimelineText(p.Error)
+		p.AttemptOutcome = decodeAttemptOutcome(outcome)
 		out = append(out, p)
 	}
 	return out, rows.Err()

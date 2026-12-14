@@ -40,6 +40,11 @@ ALTER TABLE availability_feeds ADD COLUMN catchup_bridge TEXT NOT NULL DEFAULT '
 ALTER TABLE availability_feeds ADD COLUMN catchup_front_tail TEXT NOT NULL DEFAULT '';
 ALTER TABLE availability_feeds ADD COLUMN catchup_front_offset INTEGER NOT NULL DEFAULT 0;
 `)
+	store.Register("availability", 11, `
+ALTER TABLE availability_releases ADD COLUMN check_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE availability_releases ADD COLUMN check_result TEXT NOT NULL DEFAULT '';
+ALTER TABLE availability_releases ADD COLUMN check_scope TEXT NOT NULL DEFAULT '';`)
+	store.Register("availability", 12, `ALTER TABLE availability_releases ADD COLUMN check_identity TEXT NOT NULL DEFAULT '';`)
 	store.Register("availability", 8, `ALTER TABLE availability_budget ADD COLUMN last_spent BIGINT NOT NULL DEFAULT 0;`)
 
 	// Ephemeral derived paging sets: never exported in logical backups, and
@@ -264,12 +269,18 @@ const changedObservation = `(availability_releases.generation<>excluded.generati
  (availability_releases.policy_digest<>substr(excluded.policy_digest,66) AND
  substr(availability_releases.policy_digest,1,65)<>substr(excluded.policy_digest,1,65)))`
 
-const observationColumns = `INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest) VALUES `
+const changedSourceCheck = `(availability_releases.generation<>excluded.generation OR
+ availability_releases.check_identity<>excluded.check_identity)`
+
+const observationColumns = `INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest,check_identity) VALUES `
 const observationConflict = ` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET
  generation=excluded.generation,last_seen=excluded.last_seen,title=excluded.title,name=excluded.name,protocol=excluded.protocol,priority=excluded.priority,
  payload=CASE WHEN availability_releases.policy_digest=excluded.policy_digest THEN availability_releases.payload ELSE excluded.payload END,
  first_seen=CASE WHEN availability_releases.generation<>excluded.generation THEN excluded.first_seen ELSE availability_releases.first_seen END,
- policy_digest=excluded.policy_digest,
+ policy_digest=excluded.policy_digest,check_identity=excluded.check_identity,
+ check_at=CASE WHEN ` + changedSourceCheck + ` THEN 0 ELSE availability_releases.check_at END,
+ check_result=CASE WHEN ` + changedSourceCheck + ` THEN '' ELSE availability_releases.check_result END,
+ check_scope=CASE WHEN ` + changedSourceCheck + ` THEN '' ELSE availability_releases.check_scope END,
  revision=CASE WHEN ` + changedObservation + ` THEN availability_releases.revision+1 ELSE availability_releases.revision END,
  verified_at=CASE WHEN ` + changedObservation + ` THEN 0 ELSE availability_releases.verified_at END,
  first_verified=CASE WHEN ` + changedObservation + ` THEN 0 ELSE availability_releases.first_verified END,
@@ -281,7 +292,7 @@ const observationConflict = ` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET
 
 // observationUpsert applies the same descriptor transition to single and batched writes.
 func observationUpsert(rows int, guard string) string {
-	const values = "(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+	const values = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
 	return observationColumns + strings.Repeat(values+",", rows-1) + values + observationConflict + guard
 }
 
@@ -317,7 +328,7 @@ func (s *Service) writeObservation(ctx context.Context, f core.ReleaseFeed, t co
 	if digest == "" {
 		digest = observationDigest(r)
 	}
-	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, cmp.Or(r.Protocol, f.Protocol), now, now, t.Popularity, policy, digest}, guardArgs...)
+	args := append([]any{r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, cmp.Or(r.Protocol, f.Protocol), now, now, t.Popularity, policy, digest, releaseCheckIdentity(r, f.Protocol)}, guardArgs...)
 	err = s.db.QueryRowContext(ctx, observationUpsert(1, guard)+` RETURNING revision`, args...).Scan(&revision)
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)
@@ -347,11 +358,25 @@ func observationGuard(generation string, revision int64, exists bool) (string, [
 	return " WHERE availability_releases.generation=? AND availability_releases.revision=?", []any{generation, revision}
 }
 
-func (s *Service) completeObservation(ctx context.Context, q queued, state, reason, checkedID, policy string, verified, next int64, attempts int) (bool, error) {
+type savedSourceCheck struct {
+	at            int64
+	result, scope string
+}
+
+func (s *Service) completeObservation(ctx context.Context, q queued, state, reason, checkedID, policy string, verified, next int64, attempts int, checks ...savedSourceCheck) (bool, error) {
+	var c *savedSourceCheck
+	if len(checks) != 0 {
+		c = &checks[0]
+	}
+	var at, result, scope any
+	if c != nil {
+		at, result, scope = c.at, c.result, c.scope
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state=?,reason=?,verified_at=?,checked_id=?,
+ check_at=COALESCE(?,check_at),check_result=COALESCE(?,check_result),check_scope=COALESCE(?,check_scope),
  first_verified=CASE WHEN first_verified=0 AND ?>0 THEN ? ELSE first_verified END,
  policy=?,next_check=?,attempts=attempts+? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
-		state, reason, verified, checkedID, verified, verified, policy, next, attempts, q.id, q.key, q.source, q.generation, q.revision)
+		state, reason, verified, checkedID, at, result, scope, verified, verified, policy, next, attempts, q.id, q.key, q.source, q.generation, q.revision)
 	if err != nil {
 		return false, err
 	}
@@ -401,6 +426,12 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 		}
 		total += n
 	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM availability_spending WHERE started<?`, s.now().Add(-spendingRetention).Unix())
+	if err != nil {
+		return total, err
+	}
+	n, _ := res.RowsAffected()
+	total += n
 	// First-look completion is durable. Pruning it would queue old titles again.
 	return total, nil
 }

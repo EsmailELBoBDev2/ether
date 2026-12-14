@@ -16,6 +16,7 @@ import { useAsync } from "../../../lib/hooks";
 import { localToday } from "../../calendar/model";
 import { AddNzbDrawer, type AddNzbTarget } from "./AddNzbDrawer";
 import { CatalogTags } from "./CatalogTags";
+import { TitleSpending } from "./TitleSpending";
 import { TitleAvailability } from "./TitleAvailability";
 import { TitleEpisodeOrder } from "./TitleEpisodeOrder";
 import { EditTitleDetails } from "./EditTitleDetails";
@@ -36,7 +37,7 @@ import {
 } from "./titleSchedule";
 import "./catalog.css";
 
-type InspectorTab = "overview" | "episodes" | "calendar" | "releases" | "availability";
+type InspectorTab = "overview" | "episodes" | "calendar" | "releases" | "availability" | "spending";
 
 /** The selected season and episode, with a separate flag for showing its details. */
 export interface EpisodeFocus {
@@ -102,6 +103,7 @@ export function TitleInspector({
   const [artworkRevision, setArtworkRevision] = useState(0);
   const [availabilityRevision, setAvailabilityRevision] = useState(0);
   const [orderOpen, setOrderOpen] = useState(openEpisodeOrder);
+  const [spendingFooter, setSpendingFooter] = useState<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<InspectorTab>(openAvailability ? "availability" : "overview");
   const [focus, setFocus] = useState<EpisodeFocus | null>(null);
   const [availabilityKey, setAvailabilityKey] = useState(initialEpisodeKey);
@@ -114,11 +116,13 @@ export function TitleInspector({
           { key: "episodes", label: t("Episodes") },
           { key: "calendar", label: t("Calendar") },
           { key: "availability", label: t("Availability") },
+          { key: "spending", label: t("Spending history") },
         ]
       : [
           { key: "overview", label: t("Overview") },
           { key: "releases", label: t("Releases") },
           { key: "availability", label: t("Availability") },
+          { key: "spending", label: t("Spending history") },
         ];
   const active = tabs.some((x) => x.key === tab) ? tab : "overview";
 
@@ -139,7 +143,13 @@ export function TitleInspector({
       documentTitle={(title?.key === titleKey ? title.title : null) ?? t("Title details")}
       size="lg"
       bodyClassName="overflow-y-auto p-0"
-      footer={editing ? <div ref={setEditFooter} className="w-full" /> : undefined}
+      footer={
+        editing ? (
+          <div ref={setEditFooter} className="w-full" />
+        ) : active === "spending" ? (
+          <div ref={setSpendingFooter} className="empty:hidden" />
+        ) : undefined
+      }
       headerActions={
         title && !editing && (isShow || isMovie) ? (
           <TitleMetadataActions
@@ -314,6 +324,13 @@ export function TitleInspector({
         <TitleCalendar title={title} schedule={schedule} onOpen={openEpisode} />
       ) : active === "releases" ? (
         <TitleReleases releases={releases} />
+      ) : active === "spending" ? (
+        <TitleSpending
+          key={title.key}
+          titleKey={title.key}
+          title={title.title}
+          footer={spendingFooter}
+        />
       ) : active === "availability" ? (
         <>
           <div className="mx-5 mt-4 space-y-2">

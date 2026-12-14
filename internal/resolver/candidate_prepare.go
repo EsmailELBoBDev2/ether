@@ -353,9 +353,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	if reusedPrepared {
 		v.nzb = bytes.Clone(prepared.NZB)
 	} else {
-		at := time.Now()
-		v.nzb, v.err = s.fetchPlaybackCandidate(ctx, rel)
-		v.fetchDuration = time.Since(at)
+		v = s.grabCandidate(ctx, rel)
 	}
 	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {
 		if exactCheck {
@@ -377,11 +375,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		}
 	}
 	if v.err == nil {
-		if len(v.nzb) > 0 {
-			rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(v.nzb))
-		}
-		var extraKeys []string
-		rel, extraKeys = s.learnReleaseContent(ctx, key, rel, v.nzb)
+		rel, extraKeys := s.learnGrabbedContent(ctx, key, rel, v.nzb)
 		v.rel = rel
 		v.extraContentKeys = extraKeys
 		if !pinned && title != nil && s.rejectedFor(key, rel) {
@@ -626,4 +620,19 @@ func (c *candidateChecks) close() {
 			p.consumed = true
 		}
 	}
+}
+
+// grabCandidate returns the same timed attempt to both the optimistic and
+// health-checked source paths. Callers still own the deadline and retries.
+func (s *Service) grabCandidate(ctx context.Context, rel core.Release) validation {
+	started := time.Now()
+	nzb, err := s.fetchPlaybackCandidate(ctx, rel)
+	return validation{rel: rel, nzb: nzb, err: err, fetchDuration: time.Since(started)}
+}
+
+func (s *Service) learnGrabbedContent(ctx context.Context, key core.RatingKey, rel core.Release, nzb []byte) (core.Release, []string) {
+	if len(nzb) > 0 {
+		rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(nzb))
+	}
+	return s.learnReleaseContent(ctx, key, rel, nzb)
 }

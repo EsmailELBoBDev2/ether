@@ -1183,7 +1183,7 @@ func (s *Server) notePlaybackRefusal(ctx context.Context, pr *Request, title *fr
 		return
 	}
 	if observer, ok := s.playback().(frontend.PlaybackAttemptRecorder); ok {
-		observer.NotePlaybackAttempt(pr.User, title, caps, started, errors.New(http.StatusText(http.StatusForbidden)))
+		observer.NotePlaybackAttempt(pr.User, title, caps, started, fmt.Errorf("%s: %w", http.StatusText(http.StatusForbidden), frontend.ErrUnauthorized))
 	}
 }
 

@@ -18,6 +18,7 @@ type discoverySnapshot struct {
 	episodeGateCutoff  time.Time
 	availability       config.Availability
 	policy             string
+	checkScopes        checkScopes
 	gatePolicy         string
 	sources            sourceSnapshot
 	usenet, torrent    bool
@@ -43,6 +44,7 @@ func (s *Service) discoverySnapshot() discoverySnapshot {
 		episodeGateCutoff:  s.episodeGateCutoff,
 		availability:       a,
 		policy:             policy,
+		checkScopes:        releaseCheckScopes(c),
 		gatePolicy:         computeGatePolicy(policy, usenet, torrent, feeds, a.IndexerIDs),
 		sources:            snapshotSources(feeds),
 		usenet:             usenet,

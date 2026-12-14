@@ -304,7 +304,9 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 	// a refusal or error hands the background allowance back.
 	reserved := false
 	defer func() {
-		if !reserved {
+		if reserved {
+			core.RecordBackgroundSpend(ctx, kind, c.Name(), 1)
+		} else {
 			settle(0)
 		}
 	}()

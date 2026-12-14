@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,17 +12,19 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // HistoryRecord is one persisted resolution outcome.
 type HistoryRecord struct {
-	Screen            core.ScreenSize `json:"screen,omitzero"`
-	Played            bool            `json:"played,omitempty"`
-	PlaybackDevice    string          `json:"playbackDevice,omitempty"`
-	PlaybackReason    string          `json:"playbackReason,omitempty"`
-	Kept              bool            `json:"kept"`
+	Outcome           core.AttemptOutcome `json:"outcome,omitzero"`
+	Screen            core.ScreenSize     `json:"screen,omitzero"`
+	Played            bool                `json:"played,omitempty"`
+	PlaybackDevice    string              `json:"playbackDevice,omitempty"`
+	PlaybackReason    string              `json:"playbackReason,omitempty"`
+	Kept              bool                `json:"kept"`
 	indexerID, packID string
 	ID                int64          `json:"id"`
 	At                time.Time      `json:"at"`
@@ -91,7 +94,7 @@ func compactTrace(tr Trace) Trace {
 }
 
 func historyFromTrace(tr Trace) HistoryRecord {
-	h := HistoryRecord{At: tr.At, TitleKey: tr.TitleKey, TitleName: tr.TitleName, Profile: tr.Profile,
+	h := HistoryRecord{Outcome: tr.Outcome, At: tr.At, TitleKey: tr.TitleKey, TitleName: tr.TitleName, Profile: tr.Profile,
 		ReleaseID: tr.Winner, Error: tr.Err, Failover: tr.Failover, Pinned: tr.PinStatus == "used",
 		Unverified: tr.Unverified, Chooser: tr.Chooser, ChosenVersion: tr.ChosenVersion,
 		Candidates: len(tr.Candidates) + tr.Omitted, Played: tr.Played, PlaybackDevice: tr.PlaybackDevice, PlaybackReason: tr.PlaybackReason}
@@ -138,6 +141,14 @@ type historyWork struct {
 // History is optional diagnostics. The resolver owns its writes independently
 // of client admission and can insert queued outcomes and prune retention together.
 func (s *Service) queueHistory(tr Trace, redact func(context.Context, string) string) {
+	if tr.Outcome.IsZero() {
+		stage := "resolve"
+		if tr.Played || tr.PluginKind {
+			stage = "playback"
+		}
+		tr.Outcome = resolveAttemptOutcome(stage, nil, tr, nil)
+		recordCandidateOutcomes(&tr)
+	}
 	work := []historyWork{{trace: compactTrace(tr), redact: redact}}
 	if s.db == nil {
 		s.writeHistory(s.bgCtx, work)
@@ -260,6 +271,7 @@ func scanHistory(r rowScanner, withTrace bool) (HistoryRecord, error) {
 				h.Screen = tr.Limits.Screen
 				h.ProfileMaxHeight, h.ClientMaxHeight, h.EffectiveMaxHeight = tr.Limits.ProfileConfiguredMaxHeight, tr.Limits.ClientMaxHeight, tr.Limits.ProfileMaxHeight
 			}
+			h.Outcome = detail.Outcome
 			h.Played, h.PlaybackDevice, h.PlaybackReason = tr.Played, tr.PlaybackDevice, tr.PlaybackReason
 			h.Unverified = tr.Unverified
 			h.Chooser = tr.Chooser
@@ -365,4 +377,44 @@ func (s *Service) HistoryEntry(ctx context.Context, id int64) (HistoryRecord, er
 		h = page[0]
 	}
 	return h, err
+}
+
+func resolveAttemptOutcome(stage string, title *core.Title, tr Trace, err error) core.AttemptOutcome {
+	out := events.ClassifyAttempt(stage, err, title, cmp.Or(tr.Err, tr.PlaybackReason))
+	count := len(tr.Candidates) + tr.Omitted
+	out.Candidates = &count
+	out.Profile = cmp.Or(out.Profile, tr.Profile)
+	if err == nil && tr.Winner == "" {
+		if tr.Err == "" {
+			out.State, out.Code = core.AttemptEmpty, "no_release"
+		} else {
+			out.State, out.Detail = core.AttemptFailed, logredact.Source(tr.Err)
+		}
+	}
+	return out
+}
+
+func recordCandidateOutcomes(trace *Trace) {
+	for i := range trace.Candidates {
+		c := &trace.Candidates[i]
+		if c.err != nil {
+			stage := "check"
+			if c.FetchDuration > 0 && !c.HealthChecked {
+				stage = "grab"
+			}
+			c.Outcome = events.ClassifyAttempt(stage, c.err, nil, c.Reason)
+		} else if c.Rejected {
+			state := core.AttemptRejected
+			stage := "ranking"
+			if c.Attempted {
+				state, stage = core.AttemptFailed, "check"
+			}
+			c.Outcome = core.AttemptOutcome{State: state, Stage: stage, Detail: logredact.Source(c.Reason)}
+		} else if c.Attempted {
+			c.Outcome = core.AttemptOutcome{State: core.AttemptSucceeded, Stage: "check"}
+			if !c.HealthChecked && c.FetchDuration > 0 {
+				c.Outcome.Stage = "grab"
+			}
+		}
+	}
 }

@@ -156,13 +156,13 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 
 // recordVerifiedRelease marks a remembered release observation verified and
 // opens availability_gate through the single shared rule for movies and episodes.
-func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, revision int64, policy, reason string, consoleVerified int, gatePolicy string) bool {
+func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, revision int64, policy, reason string, consoleVerified int, gatePolicy, scope string) bool {
 	now := s.now()
 	if t.Adult || (!t.IsReleased(now) && t.Type != core.TypeEpisode) {
 		return false
 	}
 	q := queued{id: r.ID, key: t.Key, source: f.ID, generation: f.Generation, revision: revision}
-	applied, err := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, now.Unix(), now.Add(6*time.Hour).Unix(), 0)
+	applied, err := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, now.Unix(), now.Add(6*time.Hour).Unix(), 0, savedSourceCheck{now.Unix(), "verified", scope})
 	if err != nil {
 		s.log.Debug("availability verified observation could not be saved", "error", err)
 	}
@@ -296,8 +296,10 @@ func (s *Service) gateKeys(ctx context.Context, filter string, filterArgs []any,
 	return out
 }
 
-// reopenRetainedGates rechecks retained verified evidence only for titles
-// being used or checked. Listing pages and their counts read published gates in SQL.
+// reopenRetainedGates applies current rules to retained verified evidence for
+// titles being used or checked. Previously verified rows keep the gate's
+// retention window. A prior policy rejection can be reversed with a fresh check
+// result before the normal verifier runs. Listing pages read published gates in SQL.
 func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.RatingKey]*core.Title, feeds map[string]core.ReleaseFeed, input discoverySnapshot, acceptable map[core.RatingKey]bool) error {
 	if len(titles) == 0 {
 		return nil
@@ -313,21 +315,22 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 	var pairs []feedPair
 	var sources []string
 	for batch := range store.Chunks(keys, 500) {
-		args := make([]any, 0, len(batch)+1)
-		args = append(args, input.retentionCutoff().Unix())
+		args := make([]any, 0, len(batch)+2)
+		args = append(args, input.retentionCutoff().Unix(), input.now.Add(-positiveCheckAge).Unix())
 		for _, k := range batch {
 			args = append(args, int64(k))
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id,generation,payload
- FROM availability_releases WHERE last_seen>=? AND state='verified'
+		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id,generation,payload,check_scope
+ FROM availability_releases WHERE last_seen>=?
+ AND (state='verified' OR (check_result='verified' AND check_at>?))
  AND rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var k core.RatingKey
-			var source, generation, payload string
-			if err := rows.Scan(&k, &source, &generation, &payload); err != nil {
+			var source, generation, payload, scope string
+			if err := rows.Scan(&k, &source, &generation, &payload, &scope); err != nil {
 				rows.Close()
 				return err
 			}
@@ -346,7 +349,7 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 			if r.Protocol == "" {
 				r.Protocol = feed.Protocol
 			}
-			if !input.usable(r.Protocol) || unverifiableHTTPStream(r, r.Protocol) {
+			if (scope != "" && scope != input.checkScopes.forProtocol(r.Protocol)) || !input.usable(r.Protocol) || unverifiableHTTPStream(r, r.Protocol) {
 				continue
 			}
 			if r.Info.Title == "" && r.Name != "" {
@@ -604,9 +607,9 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 		}
 		const relBatch = 250
 		for chunk := range store.Chunks(dedup, relBatch) {
-			args := make([]any, 0, len(chunk)*13)
+			args := make([]any, 0, len(chunk)*14)
 			for _, o := range chunk {
-				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, observationDigest(o.r))
+				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, observationDigest(o.r), releaseCheckIdentity(o.r, o.feed.Protocol))
 			}
 			query := observationUpsert(len(chunk), ` WHERE availability_releases.generation<>excluded.generation OR availability_releases.last_seen<=excluded.last_seen`)
 			if _, err := tx.ExecContext(ctx, query, args...); err != nil {

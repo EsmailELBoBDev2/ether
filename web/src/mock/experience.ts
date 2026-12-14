@@ -418,6 +418,9 @@ export function createExperienceMock(
       bytes: p.bytes,
       completed: p.completed,
       failedStart: p.failed,
+      ...(p.id === "failed-start" && !sourceCooldown
+        ? { attemptOutcome: { state: "empty", code: "no_release", candidates: 148 } }
+        : {}),
       failovers: p.failovers,
       ...(screenFitDemo && p === samplePlay
         ? { device: "MacBook Pro", platform: "Chrome", screen: { width: 2560, height: 1440 } }

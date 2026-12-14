@@ -238,9 +238,11 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				}
 			}
 		}
-		bctx, cancel := context.WithTimeout(core.WithUnattendedSearch(core.WithIndexerSkip(s.budgetContext(ctx, titleSearch), skip)), probeSourceTimeout)
+		opCtx, op := s.startSpending(ctx, "search", f.Name)
+		bctx, cancel := context.WithTimeout(core.WithUnattendedSearch(core.WithIndexerSkip(s.budgetContext(opCtx, titleSearch), skip)), probeSourceTimeout)
 		releases, err := s.d.Search(bctx, req)
 		cancel()
+		s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: t}, result: searchSpendingResult(releases, err)}})
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -254,9 +256,10 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		}
 		asked++
 		type retainedCandidate struct {
-			rel      core.Release
-			source   core.ReleaseFeed
-			revision int64
+			rel          core.Release
+			source       core.ReleaseFeed
+			revision     int64
+			physicalOnly bool
 		}
 		var retained []retainedCandidate
 		for _, r := range releases {
@@ -267,11 +270,15 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			if e != nil {
 				return e
 			}
-			if reason != "" {
+			physicalOnly := reason != ""
+			if physicalOnly {
 				if quality == "" {
 					quality = reason
 				}
-				continue
+				if r.ID == "" || r.Protocol != core.ProtocolTorrent || r.InfoHash == "" || !input.usable(core.ProtocolTorrent) {
+					continue
+				}
+				accepted = r
 			}
 			src := sources.origin(accepted)
 			if src.ID == "" {
@@ -284,20 +291,36 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			if e != nil {
 				return e
 			}
-			retained = append(retained, retainedCandidate{accepted, src, revision})
+			retained = append(retained, retainedCandidate{accepted, src, revision, physicalOnly})
 		}
-		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, releases)
+		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, t, releases)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		foundCandidate := false
 		for _, candidate := range retained {
 			accepted, src, revision := candidate.rel, candidate.source, candidate.revision
+			if candidate.physicalOnly {
+				result := "unavailable"
+				if verifiedHashes[strings.ToLower(accepted.InfoHash)] {
+					result = "verified"
+				} else if !definitiveCache {
+					continue
+				}
+				if _, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET check_at=?,check_result=?,check_scope=?
+ WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=? AND state<>'verified'`,
+					s.now().Unix(), result, input.checkScopes.torrent, accepted.ID, t.Key, src.ID, src.Generation, revision); err != nil {
+					return err
+				}
+				continue
+			}
+			foundCandidate = true
 			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" && input.usable(core.ProtocolTorrent) {
 				if verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)] {
-					s.recordVerifiedRelease(ctx, src, t, accepted, revision, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
+					s.recordVerifiedRelease(ctx, src, t, accepted, revision, policy, "Cached by a configured debrid provider", 1, input.gatePolicy, input.checkScopes.torrent)
 				} else if definitiveCache {
-					res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=? AND state<>'verified'`,
-						policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation, revision)
+					res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,check_at=?,check_result='unavailable',check_scope=?,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=? AND state<>'verified'`,
+						s.now().Unix(), input.checkScopes.torrent, policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation, revision)
 					if err != nil {
 						return err
 					}
@@ -310,7 +333,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "found", "", 0, basePrio)
 			}
 		}
-		if len(retained) > 0 && episodeRetry == 0 {
+		if foundCandidate && episodeRetry == 0 {
 			return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "none", "", 0, basePrio)
 		}
 	}
@@ -341,7 +364,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 	return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "none", "", 0, basePrio)
 }
 
-func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map[string]bool, bool) {
+func (s *Service) probeTorrentCache(ctx context.Context, title core.Title, rs []core.Release) (map[string]bool, bool) {
 	if s.d.CacheCheck == nil {
 		return nil, false
 	}
@@ -354,7 +377,8 @@ func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map
 	if len(hashes) == 0 {
 		return nil, false
 	}
-	bctx, cancel := context.WithTimeout(s.budgetContext(ctx, verifyCheck), 15*time.Second)
+	opCtx, op := s.startSpending(ctx, "cache", "")
+	bctx, cancel := context.WithTimeout(s.budgetContext(opCtx, verifyCheck), 15*time.Second)
 	cached, definitive := s.d.CacheCheck(bctx, hashes)
 	cancel()
 	verified := map[string]bool{}
@@ -364,6 +388,15 @@ func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map
 			verified[strings.ToLower(h)] = true
 		}
 	}
+	var answers []spendingAnswer
+	for _, r := range rs {
+		if r.Protocol != core.ProtocolTorrent || r.InfoHash == "" {
+			continue
+		}
+		result := cacheSpendingResult(verified[strings.ToLower(r.InfoHash)], definitive)
+		answers = append(answers, spendingAnswer{target: spendingTarget{title: title, releaseName: r.Name}, result: result})
+	}
+	s.finishSpending(ctx, op, answers)
 	return verified, definitive
 }
 

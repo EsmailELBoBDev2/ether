@@ -264,20 +264,22 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		candidatesByKey[unreleased[i].Key] = &unreleased[i]
 	}
 	observations := s.storedObservationStates(ctx, candidatesByKey)
-	qctx, cancel := context.WithTimeout(sctx, seasonRevealTimeout)
+	season := core.Title{Key: seasonKey, ShowKey: showKey, Title: req.Title}
+	searchCtx, searchOp := s.startSpending(sctx, "search", "")
+	qctx, cancel := context.WithTimeout(searchCtx, seasonRevealTimeout)
 	releases, err := s.d.Search(qctx, req)
 	cancel()
+	s.finishSpending(ctx, searchOp, []spendingAnswer{{target: spendingTarget{title: season}, result: searchSpendingResult(releases, err)}})
 	if ctx.Err() != nil {
 		return
 	}
-	_ = err // an empty or failed season search still leaves the per-episode lookups below
 	for i := range releases {
 		if releases[i].Info.Title == "" && releases[i].Name != "" {
 			releases[i].Info = releaseparse.Parse(releases[i].Name)
 		}
 	}
 
-	kept, verifiedHashes := s.cachedTorrentsForReveal(rctx, releases)
+	kept, verifiedHashes := s.cachedTorrentsForReveal(rctx, season, releases)
 
 	type packState struct {
 		checked bool
@@ -293,9 +295,15 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		if st, ok := packs[key]; ok && st.checked {
 			return st.match, st.known
 		}
-		pctx, stop := context.WithTimeout(rctx, 15*time.Second)
+		opCtx, op := s.startSpending(rctx, "check", raw.Indexer)
+		pctx, stop := context.WithTimeout(opCtx, 15*time.Second)
 		match, known := s.d.PackFiles(pctx, raw)
 		stop()
+		result := "unknown"
+		if known {
+			result = "verified"
+		}
+		s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: season, releaseName: raw.Name}, result: result}})
 		packs[key] = packState{checked: true, known: known, match: match}
 		return match, known
 	}
@@ -380,9 +388,11 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 			if top.Protocol != core.ProtocolHTTP {
 				checksUsed++
 			}
-			hctx, stop := context.WithTimeout(rctx, 20*time.Second)
+			opCtx, op := s.startSpending(rctx, "check", top.Indexer)
+			hctx, stop := context.WithTimeout(opCtx, 20*time.Second)
 			verr := s.d.Validator.VerifyFeedCandidate(hctx, &ep, top)
 			stop()
+			s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: ep, releaseName: top.Name}, result: spendingResult(verr)}})
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -421,9 +431,11 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		ereq.Episode = ep.Episode
 		ereq.EpisodeTitle = ep.Title
 		ereq.Released = cmp.Or(ep.EpisodeAirDate, ep.Released)
-		ectx, stop := context.WithTimeout(sctx, seasonRevealTimeout)
-		found, _ := s.d.Search(ectx, ereq)
+		opCtx, op := s.startSpending(sctx, "search", "")
+		ectx, stop := context.WithTimeout(opCtx, seasonRevealTimeout)
+		found, err := s.d.Search(ectx, ereq)
 		stop()
+		s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: ep}, result: searchSpendingResult(found, err)}})
 		if ctx.Err() != nil {
 			return
 		}
@@ -432,7 +444,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 				found[j].Info = releaseparse.Parse(found[j].Name)
 			}
 		}
-		ekept, ehashes := s.cachedTorrentsForReveal(rctx, found)
+		ekept, ehashes := s.cachedTorrentsForReveal(rctx, ep, found)
 		if chosen := evaluate(ep, ekept, ehashes); chosen != nil {
 			revealed = append(revealed, *chosen)
 		}
@@ -537,14 +549,14 @@ func (s *Service) rememberVerifiedReveal(ctx context.Context, src core.ReleaseFe
 		return false
 	}
 	q := queued{id: r.ID, key: ep.Key, source: src.ID, generation: src.Generation, revision: revision}
-	applied, _ := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, nowTS, nowTS+int64((6*time.Hour).Seconds()), 0)
+	applied, _ := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, nowTS, nowTS+int64((6*time.Hour).Seconds()), 0, savedSourceCheck{nowTS, "verified", releaseCheckScopes(s.cfg()).forProtocol(cmp.Or(r.Protocol, src.Protocol))})
 	if applied {
 		s.publishConsoleEvidence(ctx, ep.Key, r, src.ID, policy, 1)
 	}
 	return applied
 }
 
-func (s *Service) cachedTorrentsForReveal(ctx context.Context, rs []core.Release) ([]core.Release, map[string]bool) {
+func (s *Service) cachedTorrentsForReveal(ctx context.Context, title core.Title, rs []core.Release) ([]core.Release, map[string]bool) {
 	if s.d.CacheCheck == nil {
 		return rs, nil
 	}
@@ -562,9 +574,18 @@ func (s *Service) cachedTorrentsForReveal(ctx context.Context, rs []core.Release
 	if len(hashes) == 0 {
 		return rs, nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	opCtx, op := s.startSpending(ctx, "cache", "")
+	cctx, cancel := context.WithTimeout(opCtx, 15*time.Second)
 	cached, definitive := s.d.CacheCheck(cctx, hashes)
 	cancel()
+	var answers []spendingAnswer
+	for _, r := range rs {
+		if r.Protocol == core.ProtocolTorrent && r.InfoHash != "" {
+			result := cacheSpendingResult(cached[r.InfoHash] || cached[strings.ToLower(r.InfoHash)], definitive)
+			answers = append(answers, spendingAnswer{target: spendingTarget{title: title, releaseName: r.Name}, result: result})
+		}
+	}
+	s.finishSpending(ctx, op, answers)
 	if !definitive {
 		return rs, nil
 	}

@@ -45,6 +45,9 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 	}
 	if err != nil {
 		ev.Error = OwnerError(err)
+		if ev.Session != nil {
+			ev.Session.AttemptOutcome = events.ClassifyAttempt("playback", err, s.title, ev.Error)
+		}
 	}
 	if kind == "error" && s != nil && ev.Error != "" {
 		m.recordTimeline(s, TimelineEvent{
@@ -77,7 +80,7 @@ func (m *Manager) noteStreamRefusal(ctx context.Context, user *core.User, key co
 		}
 	}
 	m.ReportPlaybackFailure(ctx, user, key, title, caps, err)
-	m.publishPlaybackAttempt(ctx, user, key, title, caps, started, m.now(), OwnerError(err), "refusal")
+	m.publishPlaybackAttempt(ctx, user, key, title, caps, started, m.now(), err, "", "refusal")
 }
 
 // ReportPlaybackFailure publishes a terminal failure that has no source session.
@@ -101,26 +104,35 @@ func (m *Manager) NotePlaybackAttempt(user *core.User, title *core.Title, caps c
 }
 
 // NoteRefusedAttempt records an admission refusal before a session exists.
-func (m *Manager) NoteRefusedAttempt(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps, started time.Time, reason string) {
-	if title != nil && reason != "" {
-		m.publishPlaybackAttempt(ctx, user, title.Key, title, caps, started, m.now(), OwnerError(errors.New(reason)), "refusal")
+func (m *Manager) NoteRefusedAttempt(ctx context.Context, user *core.User, title *core.Title, caps core.ClientCaps, started time.Time, err error, reason string) {
+	if title != nil && err != nil {
+		m.publishPlaybackAttempt(ctx, user, title.Key, title, caps, started, m.now(), err, reason, "refusal")
 	}
 }
 
 func (m *Manager) notePlaybackAttempt(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, started, ended time.Time, err error) {
 	if err != nil {
-		m.publishPlaybackAttempt(ctx, user, key, title, caps, started, ended, OwnerError(err), "attempt")
+		m.publishPlaybackAttempt(ctx, user, key, title, caps, started, ended, err, "", "attempt")
 	}
 }
 
-func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, started, ended time.Time, reason, kind string) {
+func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, key core.RatingKey, title *core.Title, caps core.ClientCaps, started, ended time.Time, err error, reason, kind string) {
 	if user == nil || caps.NoPlaybackTelemetry || started.IsZero() {
 		return
+	}
+	if reason == "" {
+		reason = OwnerError(err)
+	} else {
+		reason = OwnerError(errors.New(reason))
+	}
+	outcome := events.ClassifyAttempt("open", err, title, reason)
+	if kind == "refusal" {
+		outcome.Stage = "admission"
 	}
 	elapsed := max(0, ended.Sub(started).Milliseconds())
 	p := &core.PlaySession{
 		ID: randomID(16), UserID: user.ID, Username: userLabel(user), ClientID: caps.ClientID,
-		Key: key, Client: caps, StartedAt: started, LastActive: ended,
+		Key: key, Client: caps, StartedAt: started, LastActive: ended, AttemptOutcome: outcome,
 		Experience: &core.PlayExperience{Requested: true, RequestedAt: started, StartTime: -1, StartFailure: reason, AttemptMS: &elapsed},
 	}
 	if title != nil {

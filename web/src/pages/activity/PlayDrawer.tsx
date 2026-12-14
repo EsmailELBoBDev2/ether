@@ -268,7 +268,7 @@ function TimelinePanel({
     play?.error && /^(?:context canceled|the app stopped waiting)$/i.test(failureRaw)
       ? play.error
       : failureRaw;
-  const failureCause = hasFailure ? failedReason(reason) : "";
+  const failureCause = hasFailure ? failedReason(reason, play?.attemptOutcome) : "";
   const entries = tl.entries ?? [];
   const visibleEntries = entries.filter(
     (entry) =>
@@ -734,7 +734,9 @@ export function PlayDrawer({
                 }
                 detail={
                   p.failed ? (
-                    <span title={p.error || undefined}>{failedReason(p.error)}</span>
+                    <span title={p.error || undefined}>
+                      {failedReason(p.error, p.attemptOutcome)}
+                    </span>
                   ) : undefined
                 }
               />
@@ -873,7 +875,7 @@ export function PlayDrawer({
               {p?.error && !p.failed ? (
                 <Detail label={t("Error")}>
                   <span className="text-danger" title={p.error}>
-                    {failedReason(p.error)}
+                    {failedReason(p.error, p.attemptOutcome)}
                   </span>
                 </Detail>
               ) : null}

@@ -267,7 +267,11 @@ func backfillNumericFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialec
 	ddl := dropNumericTrigger(pg, "plugin_facet_number_member_add", "plugin_facet_number_member") +
 		dropNumericTrigger(pg, "plugin_facet_number_count_number_blocks_add", "plugin_facet_number_count")
 	batch := hasTableTx(ctx, tx, dialect, numericFacetBatchTable)
-	_, err := tx.ExecContext(ctx, ddl+numericFacetPhaseSQL(numericFacetBackfillPhases(pg, where))+numericFacetMemberTriggers(dialect, batch)+numericFacetBlockTriggers(dialect, batch))
+	memberTriggers := numericFacetMemberTriggers(dialect, batch)
+	if pg && hasTableTx(ctx, tx, dialect, numericFacetPendingTable) {
+		memberTriggers = numericFacetPostgresMemberTriggers()
+	}
+	_, err := tx.ExecContext(ctx, ddl+numericFacetPhaseSQL(numericFacetBackfillPhases(pg, where))+memberTriggers+numericFacetBlockTriggers(dialect, batch))
 	return err
 }
 
@@ -550,5 +554,8 @@ UPDATE plugin_facet_number_count SET search_label='' WHERE kind IN ('rating','al
 	store.RegisterLocalTable(numericFacetBlockTable)
 	store.RegisterRestore("plugin_facet_numbers", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return refillNumericFacets, nil
-	}, "plugin_facet_number_member", "plugin_facet_number_count", numericFacetBlockTable)
+	}, "plugin_facet_number_member", "plugin_facet_number_count", numericFacetBlockTable,
+		// The PostgreSQL queue is empty after commit. Replaying memberships to
+		// populate these working tables would count the restored items twice.
+		numericFacetPendingTable, numericFacetFlushTable)
 }

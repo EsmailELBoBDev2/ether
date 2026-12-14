@@ -93,13 +93,14 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
 	exec(`INSERT INTO plugin_item_fields(item_ref,field,v_int) VALUES
  ('a','airdate',1704067200),('a','airdate',1704153600),('b','airdate',1704067200),('a','plays',2),('b','plays',2)`)
 	exec("UPDATE plugin_item_fields SET v_int=2 WHERE item_ref='old' AND field='plays'")
-	if err := flushNumericFacetBatch(ctx, tx, store.DialectOf(db) == store.Postgres, 99); err != nil {
+	if err := flushNumericFacetBatch(ctx, tx, store.DialectOf(db) == store.Postgres); err != nil {
 		t.Fatal(err)
 	}
+	var reader queryer = tx
 	count := func(level, kind, field string, bucket int64, want int) {
 		t.Helper()
 		var got int
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(cnt),0) FROM plugin_facet_number_count
+		err := reader.QueryRowContext(ctx, `SELECT COALESCE(SUM(cnt),0) FROM plugin_facet_number_count
  WHERE library_id=99 AND level=? AND kind=? AND field=? AND bucket=?`, level, kind, field, bucket).Scan(&got)
 		if err != nil || got != want {
 			t.Fatalf("%s/%s/%s bucket %d count = %d, want %d: %v", level, kind, field, bucket, got, want, err)
@@ -108,7 +109,7 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
 	blocks := func(frequency, wantN, wantWeight int) {
 		t.Helper()
 		var n, weight int
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(n),0),COALESCE(SUM(weight),0)
+		err := reader.QueryRowContext(ctx, `SELECT COALESCE(SUM(n),0),COALESCE(SUM(weight),0)
  FROM plugin_facet_number_block WHERE library_id=99 AND level='clip' AND kind='int' AND field='plays' AND frequency=?`, frequency).Scan(&n, &weight)
 		if err != nil || n != wantN || weight != wantWeight {
 			t.Fatalf("frequency %d block n=%d weight=%d, want %d/%d: %v", frequency, n, weight, wantN, wantWeight, err)
@@ -127,6 +128,12 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
 	exec("UPDATE plugin_items SET rating=9 WHERE item_ref='a'")
 	exec("UPDATE plugin_item_fields SET v_int=1 WHERE item_ref='b' AND field='plays'")
 	exec("DELETE FROM plugin_item_fields WHERE item_ref='a' AND field='airdate' AND v_int=1704067200")
+	// PostgreSQL folds unbatched edits together at commit. The explicit
+	// catalogue batch above also supports reading its aggregates before commit.
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	reader = db
 	count("clip", "rating", "", facetFloatKey(8.5), 2)
 	count("", "all-rating", "", facetFloatKey(9), 1)
 	count("clip", "date", "airdate", 2024, 2)
@@ -136,7 +143,7 @@ VALUES(?, ?, 'test.batch-facets', 'clips', 99, ?, 'clip', 'Clip', 'clip', 2024, 
 	blocks(2, 1, 0)
 	blocks(3, 0, 0)
 	var storedEnvelopeLabels int
-	if err := tx.QueryRowContext(ctx, `
+	if err := reader.QueryRowContext(ctx, `
 SELECT (SELECT COUNT(*) FROM plugin_facet_number_member WHERE library_id=99 AND kind='rating' AND search_label<>'') +
        (SELECT COUNT(*) FROM plugin_facet_number_count WHERE library_id=99 AND kind IN ('rating','all-rating') AND search_label<>'')`).
 		Scan(&storedEnvelopeLabels); err != nil {
@@ -144,10 +151,6 @@ SELECT (SELECT COUNT(*) FROM plugin_facet_number_member WHERE library_id=99 AND 
 	}
 	if storedEnvelopeLabels != 0 {
 		t.Fatalf("batch inserts and later rating edits stored %d envelope labels", storedEnvelopeLabels)
-	}
-
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
 	}
 }
 

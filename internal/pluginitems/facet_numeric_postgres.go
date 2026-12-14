@@ -1,0 +1,101 @@
+package pluginitems
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+const numericFacetPostgresBatchVersion = 68
+
+const numericFacetPendingTable = "plugin_facet_number_pending"
+const numericFacetFlushTable = "plugin_facet_number_flush"
+
+func init() {
+	store.Register("pluginitems", numericFacetPostgresBatchVersion, "SELECT 1;")
+	store.RegisterDialect("pluginitems", numericFacetPostgresBatchVersion, store.Postgres,
+		numericFacetPostgresBatchSchema()+numericFacetPostgresMemberTriggers())
+	store.RegisterLocalTable(numericFacetPendingTable)
+	store.RegisterLocalTable(numericFacetFlushTable)
+}
+
+// Count changes rewrite indexed tuples. A long transaction repeatedly
+// incrementing a popular bucket makes its next upsert walk the tuple versions
+// that vacuum cannot remove until the transaction ends. Record membership
+// changes in an append-only queue and update each exact bucket once per flush.
+func numericFacetPostgresBatchSchema() string {
+	return `
+CREATE TABLE plugin_facet_number_pending (
+	xact xid8 NOT NULL, library_id BIGINT NOT NULL, level TEXT NOT NULL, kind TEXT NOT NULL,
+	field TEXT NOT NULL, bucket BIGINT NOT NULL, delta BIGINT NOT NULL, search_label TEXT NOT NULL
+);
+CREATE INDEX plugin_facet_number_pending_xact ON plugin_facet_number_pending(xact);
+CREATE TABLE plugin_facet_number_flush (xact xid8 PRIMARY KEY);
+
+CREATE FUNCTION ether_flush_plugin_numeric_facets() RETURNS void
+LANGUAGE plpgsql SET jit=off AS $$
+DECLARE
+	current_xact xid8 := pg_current_xact_id();
+	touched_library BIGINT;
+BEGIN
+	FOR touched_library IN
+		SELECT DISTINCT library_id FROM plugin_facet_number_pending WHERE xact=current_xact ORDER BY library_id
+	LOOP
+		PERFORM ` + numericFacetLockSQL("touched_library") + `;
+	END LOOP;
+	IF NOT FOUND THEN RETURN; END IF;
+
+	WITH pending AS (
+		DELETE FROM plugin_facet_number_pending WHERE xact=current_xact
+		RETURNING library_id,level,kind,field,bucket,delta,search_label
+	), scoped AS (
+		SELECT library_id,level,kind,field,bucket,delta,search_label FROM pending
+		UNION ALL
+		SELECT library_id,'','all-'||kind,field,bucket,delta,search_label FROM pending
+		WHERE kind IN ('year','rating','release-second')
+	), net AS (
+		SELECT library_id,level,kind,field,bucket,SUM(delta) AS delta,
+			COALESCE(MIN(search_label) FILTER (WHERE delta>0),'') AS search_label
+		FROM scoped GROUP BY library_id,level,kind,field,bucket HAVING SUM(delta)<>0
+	)
+	INSERT INTO plugin_facet_number_batch_delta(library_id,level,kind,field,bucket,delta,old_count,search_label)
+	SELECT library_id,level,kind,field,bucket,delta,COALESCE((
+		SELECT c.cnt FROM plugin_facet_number_count c
+		WHERE (c.library_id,c.level,c.kind,c.field,c.bucket)=(net.library_id,net.level,net.kind,net.field,net.bucket)
+	),0),search_label FROM net;
+
+	` + strings.Join(numericFacetApplyBatchDeltas(), ";\n\t") + `;
+END; $$;
+
+CREATE FUNCTION plugin_facet_number_flush_pending() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	PERFORM ether_flush_plugin_numeric_facets();
+	DELETE FROM plugin_facet_number_flush WHERE xact=NEW.xact;
+	RETURN NULL;
+END; $$;
+CREATE CONSTRAINT TRIGGER plugin_facet_number_flush_pending AFTER INSERT ON plugin_facet_number_flush
+	DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION plugin_facet_number_flush_pending();
+`
+}
+
+func numericFacetPostgresMemberTriggers() string {
+	const member = "plugin_facet_number_member"
+	trigger := func(op, suffix, rows string, delta int) string {
+		name := member + "_" + suffix
+		return dropNumericTrigger(true, name, member) + fmt.Sprintf(`
+CREATE OR REPLACE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	INSERT INTO plugin_facet_number_pending(xact,library_id,level,kind,field,bucket,delta,search_label)
+	SELECT pg_current_xact_id(), library_id,level,kind,field,bucket,%[2]d,search_label FROM changed_members;
+	IF FOUND THEN
+		INSERT INTO plugin_facet_number_flush VALUES (pg_current_xact_id()) ON CONFLICT DO NOTHING;
+	END IF;
+	RETURN NULL;
+END; $$;
+CREATE TRIGGER %[1]s AFTER %[3]s ON %[4]s REFERENCING %[5]s TABLE AS changed_members
+	FOR EACH STATEMENT EXECUTE FUNCTION %[1]s();
+`, name, delta, op, member, rows)
+	}
+	return trigger("INSERT", "add", "NEW", 1) + trigger("DELETE", "subtract", "OLD", -1)
+}

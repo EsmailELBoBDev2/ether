@@ -441,7 +441,7 @@ func (e *Engine) Prefetch(ctx context.Context, releaseID string, payload []byte,
 	if offset == 0 && f.size > end {
 		ranges = append(ranges, [2]int64{max(end, f.size-tailPrefetchBytes), f.size})
 	}
-	return f.prefetch(ctx, ranges)
+	return f.prefetch(ctx, ranges, false)
 }
 
 // ListFiles forwards NZB release file listing (exact decoded sizes via PAR2/yEnc
@@ -1665,12 +1665,19 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 // whether this call started the run. slotHeld means the caller already
 // holds a read-ahead slot for the run (released when it ends).
 func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode, slotHeld bool) (*blockFlight, bool) {
+	return f.startRunRecording(ctx, idx, n, mode, slotHeld, nil)
+}
+
+func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode fetchMode, slotHeld bool, record map[int64]*blockFlight) (*blockFlight, bool) {
 	f.bmu.Lock()
 	if fl := f.flights[idx]; fl != nil {
+		if record != nil {
+			record[idx] = fl
+		}
 		f.bmu.Unlock()
 		return fl, false
 	}
-	if slotHeld && f.presentLocked(idx) {
+	if (slotHeld || record != nil) && f.presentLocked(idx) {
 		f.bmu.Unlock()
 		return nil, false
 	}
@@ -1695,6 +1702,9 @@ func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode,
 		fl := &blockFlight{done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm}
 		f.flights[i] = fl
 		fls = append(fls, fl)
+		if record != nil {
+			record[i] = fl
+		}
 	}
 	f.runCount++
 	f.bmu.Unlock()
@@ -2202,11 +2212,11 @@ func (f *remoteFile) isRateLimited() bool {
 }
 
 // prefetch warms byte ranges into the cache with bounded concurrency.
-func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
+func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64, playback bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if f.playback.Load() > 0 || f.isRateLimited() {
+	if !playback && (f.playback.Load() > 0 || f.isRateLimited()) {
 		return nil
 	}
 	maxRun, _, _ := f.e.tuning()
@@ -2236,7 +2246,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 				defer wg.Done()
 				// Wait for the whole run, not just its first block.
 				for i := idx; i < idx+n; i++ {
-					if f.playback.Load() > 0 {
+					if !playback && f.playback.Load() > 0 {
 						return // let a running range finish, but start no competing runs
 					}
 					f.bmu.Lock()
@@ -3673,6 +3683,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	n := 0
 	foreground := live && callerUrgent(ctx) && !core.IsPlaybackProbe(ctx) && !core.IsSpeculative(ctx)
 	direct := core.DirectSeekReadFrom(ctx)
+	parallel, _ := ctx.Value(directRangeKey{}).(*directRange)
 	retain := foreground && f.e.passThrough()
 	if foreground {
 		s.beginConsumption(f.e.now())
@@ -3773,7 +3784,10 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		fl := f.flights[first]
 		f.bmu.Unlock()
 		demandBlocks := min(maxRun, max(runLen, lastBlock-first+1))
-		if !present {
+		if parallel != nil && foreground && !sideRead {
+			parallel.fill(f, withAccountSample(inheritReadPriority(liveRun, ctx), ctx), first, maxRun)
+			fl = parallel.flights[first]
+		} else if !present {
 			runCtx, release := liveRun, context.CancelFunc(nil)
 			if seek && foreground && !warmSeek {
 				if span := s.seekSpan(maxRun); span > demandBlocks {
@@ -3802,10 +3816,10 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if fl != nil && fl.demand != nil && callerUrgent(ctx) {
 			f.promoteDemand(fl)
 		}
-		warmed := warmSeek && !present && f.warmSeekNeighbours(inheritReadPriority(meterEpoch, ctx), first, demandBlocks, backward, direct.Span)
+		warmed := parallel == nil && warmSeek && !present && f.warmSeekNeighbours(inheritReadPriority(meterEpoch, ctx), first, demandBlocks, backward, direct.Span)
 		// The seek burst already uses this read's speculative budget. The
 		// next range tops up ordinary read-ahead after it has landed.
-		if !sideRead && !warmed {
+		if parallel == nil && !sideRead && !warmed {
 			// Let the new playhead get its first block before starting a
 			// large refill. Keep the existing startup ramp on unknown edges.
 			refillAfterFirst = seek && f.readAheadSpan(maxRun) > min(maxRun, freshRunBlocks)
@@ -3818,6 +3832,14 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		var initial *blockFlight
 		if idx == first {
 			initial = firstFlight
+		}
+		if parallel != nil && foreground {
+			if flight := parallel.flights[idx]; flight != nil {
+				initial = flight
+			}
+			if off+int64(len(p)) >= (idx+1)*f.e.block {
+				delete(parallel.flights, idx)
+			}
 		}
 		data, err := f.block(ctx, idx, mode, min(maxRun, max(runLen, lastBlock-idx+1)), liveRun, initial)
 		if err != nil {

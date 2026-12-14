@@ -900,6 +900,13 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	ctx = core.WithReadOrigin(ctx, "playback.loopback", "client Range")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if meter && core.DirectSeekReadFrom(ctx).Length > 0 {
+		if source, ok := g.src.(interface {
+			WithDirectRange(context.Context, int64, int64) context.Context
+		}); ok {
+			ctx = source.WithDirectRange(ctx, off, length)
+		}
+	}
 	g.sess.mu.Lock()
 	analysis := background && g.sess.preparedOnly && g.sess.analysisSource
 	active := g.sess.backgroundHold.active(m.now())

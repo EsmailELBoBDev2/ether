@@ -201,7 +201,14 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		// or received. RecoveryBuffer reports contiguous published segments.
 		m.log.Debug("source reserve planned", "session", s.id, "position", position, "offset", lo, "bytes", n, "indexPoints", len(tm.Points), "estimatedOffset", tm.OffsetAt(position))
 		started := time.Now()
-		err := m.deps.Engine.Prefetch(ctx, g.releaseID(), g.res.NZB, lo, n)
+		var err error
+		if source, ok := g.src.(interface {
+			PrefetchPlaybackRange(context.Context, int64, int64) error
+		}); ok {
+			err = source.PrefetchPlaybackRange(ctx, lo, n)
+		} else {
+			err = m.deps.Engine.Prefetch(ctx, g.releaseID(), g.res.NZB, lo, n)
+		}
 		m.log.Debug("source reserve finished", "session", s.id, "release", g.releaseID(), "position", position,
 			"bytes", n, "prefetch_ms", time.Since(started).Milliseconds(), "ok", err == nil)
 		r.mu.Lock()

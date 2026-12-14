@@ -624,3 +624,19 @@ func TestWarmEntryHeadPermanentFailureCancelsExtras(t *testing.T) {
 		t.Fatal("rejected entry still in the warm map")
 	}
 }
+
+func TestWarmEntryHeadFailureKeepsOwnerPin(t *testing.T) {
+	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
+	newRealPins(t, h, movieKey, "r1")
+	e, _, _ := headWarmEntry(t, h, &ctxPrefetch{Engine: h.engine, err: core.ErrArticleMissing, seen: make(chan context.Context, 1)})
+	select {
+	case <-e.extrasOwner.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("failed upgrade did not settle")
+	}
+	h.resolver.mu.Lock()
+	defer h.resolver.mu.Unlock()
+	if reason := h.resolver.bad["r1"]; reason != "" {
+		t.Fatalf("warm failure marked the pinned release bad: %s", reason)
+	}
+}

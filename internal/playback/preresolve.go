@@ -1462,7 +1462,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			facts = nil
 		}
 		if !metadata && (automaticReserve || reason == core.PrewarmDetail || reason == core.PrewarmNextEpisode) {
-			prefetchBytes = openingPrefetchBytes(prefetchBytes, generation.src.Size(), infoSnap.Duration)
+			prefetchBytes = openingPrefetchBytes(prefetchBytes, generation.src.Size(), generation.infoSnapshot().Duration)
 		}
 
 		// Publish before prefetch so a play request need not wait for
@@ -1668,6 +1668,13 @@ func (m *Manager) warmNextEpisodeHead(requestCtx context.Context, id identity, e
 	if ctx.Err() != nil || !permanentSourceFailure(result.Err) {
 		return
 	}
+	// Let the publishing worker settle before clearing its resolution,
+	// otherwise it can mistake this for a resolve miss and cancel replacement.
+	select {
+	case <-e.finished:
+	case <-ctx.Done():
+		return
+	}
 
 	m.mu.Lock()
 	if m.warm[id] != e || ctx.Err() != nil {
@@ -1684,6 +1691,14 @@ func (m *Manager) warmNextEpisodeHead(requestCtx context.Context, id identity, e
 		m.mu.Unlock()
 	}()
 	failure := result.Err
+	title, err := m.deps.Catalog.Get(ctx, id.key)
+	if err != nil || title == nil {
+		return
+	}
+	choice := &session{ident: id, title: title, caps: caps, user: m.effectiveResolveUser(ctx, *user)}
+	if m.ownerChoiceCovers(choice, res.Release.ID) {
+		return
+	}
 	result = measureWarmRead(ctx, report != nil, func(ctx context.Context) error {
 		return m.ReplaceWarmSource(ctx, user, id.key, caps, res.Release, opts.StartOffset, runtime, failure)
 	})

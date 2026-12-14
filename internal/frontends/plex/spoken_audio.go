@@ -114,13 +114,71 @@ func spokenCredit(t *frontend.Title, role string, id int64) (string, int64) {
 	return "", 0
 }
 
-func spokenArtistMetadata(t *frontend.Title) model.Metadata {
+func spokenArtistMetadata(t *frontend.Title, counts *spokenLeafCounts) model.Metadata {
 	id := t.Key.String()
-	return model.Metadata{
+	m := model.Metadata{
 		Type: plexBaseArtist, RatingKey: id, Key: metadataKey(t.Key, frontend.TypeShow),
 		GUID: localAgentGUID(t.Key), Title: t.Title, ChildCount: model.Ptr(t.ChildCount),
 		LibrarySectionID: int(t.LibraryID),
 	}
+	if counts != nil {
+		m.LeafCount, m.ViewedLeafCount = model.Ptr(counts.total), model.Ptr(counts.viewed)
+	}
+	return m
+}
+
+func spokenAuthorQuery(q frontend.ItemQuery, sec Section, person int64) frontend.ItemQuery {
+	q.Filter.Facets = map[string][]string{sec.AuthorFacet: {strconv.FormatInt(person, 10)}}
+	q.SuppressExpand = true
+	return q
+}
+
+// Count only this person's indexed album matches, using the same field and
+// viewer scope as the author's children. A narrator credit in another field
+// cannot contribute to the author tally.
+func (s *Server) spokenAuthorCounts(ctx context.Context, pr *Request, sec Section, person int64) *spokenLeafCounts {
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
+	const batchSize = 200
+	q := spokenAuthorQuery(frontend.ItemQuery{Limit: batchSize, NoTotal: true}, sec, person)
+	var counts spokenLeafCounts
+	for {
+		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), q)
+		if err != nil || page.ScanTruncated {
+			return nil
+		}
+		albums := s.openableTitles(ctx, pr.User, page.Items, false)
+		leaves := s.spokenAlbumCounts(ctx, pr, albums)
+		for i := range albums {
+			if !s.isSpokenAlbum(ctx, &albums[i]) {
+				continue
+			}
+			album, ok := leaves[albums[i].Key]
+			if !ok {
+				return nil
+			}
+			counts.total += album.total
+			counts.viewed += album.viewed
+		}
+		if len(page.Items) < batchSize || page.TotalExact && q.Offset+len(page.Items) >= page.Total {
+			return &counts
+		}
+		q.Offset += len(page.Items)
+	}
+}
+
+func (s *Server) spokenArtistDetail(ctx context.Context, pr *Request, key frontend.RatingKey) (*frontend.Title, model.Metadata, error) {
+	t, err := s.spokenAuthorTitle(ctx, pr, key)
+	if err != nil {
+		return nil, model.Metadata{}, err
+	}
+	_, person, _ := key.PluginArtist()
+	var counts *spokenLeafCounts
+	if sec, ok := s.sectionForLibraryCtx(ctx, t.LibraryID); ok {
+		counts = s.spokenAuthorCounts(ctx, pr, sec, person)
+	}
+	return t, spokenArtistMetadata(t, counts), nil
 }
 
 func (s *Server) writeSpokenAuthors(w http.ResponseWriter, r *http.Request, pr *Request, sec Section) {
@@ -128,7 +186,11 @@ func (s *Server) writeSpokenAuthors(w http.ResponseWriter, r *http.Request, pr *
 	mc.ViewGroup, mc.ViewMode = plexBaseArtist, viewModeList
 	offset, size := pr.pageOf(0)
 	if reader, ok := s.exp().(frontend.LibraryFacetPeople); ok {
-		page, err := reader.LibraryFacetPeople(r.Context(), pr.User, plexDevice(pr), sec.IDString(), sec.AuthorFacet, "name", frontend.PageQuery{
+		ctx := r.Context()
+		if !reqmemo.Active(ctx) {
+			ctx = reqmemo.With(ctx)
+		}
+		page, err := reader.LibraryFacetPeople(ctx, pr.User, plexDevice(pr), sec.IDString(), sec.AuthorFacet, "name", frontend.PageQuery{
 			Offset: offset, Limit: max(size, 1), Query: strings.TrimSpace(r.URL.Query().Get("query")),
 		})
 		if err != nil {
@@ -138,7 +200,8 @@ func (s *Server) writeSpokenAuthors(w http.ResponseWriter, r *http.Request, pr *
 		if size > 0 {
 			for _, item := range page.Items {
 				t := frontend.Title{Key: frontend.PluginArtistKey(sec.LibraryID, item.Person.TMDB), Title: item.Person.Name, LibraryID: sec.LibraryID, ChildCount: item.ItemCount}
-				mc.Metadata = append(mc.Metadata, spokenArtistMetadata(&t))
+				counts := s.spokenAuthorCounts(ctx, pr, sec, item.Person.TMDB)
+				mc.Metadata = append(mc.Metadata, spokenArtistMetadata(&t, counts))
 			}
 		}
 		mc.SetPage(offset, page.Total)
@@ -161,9 +224,7 @@ func (s *Server) spokenAuthorAlbums(ctx context.Context, pr *Request, key fronte
 		if !sec.SpokenAudio || sec.AuthorFacet == "" || lib != 0 && sec.LibraryID != lib {
 			continue
 		}
-		query := q
-		query.Filter.Facets = map[string][]string{sec.AuthorFacet: {strconv.FormatInt(person, 10)}}
-		query.SuppressExpand = true
+		query := spokenAuthorQuery(q, sec, person)
 		role := strings.TrimSuffix(sec.AuthorFacet, "s")
 		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
 		if err != nil {

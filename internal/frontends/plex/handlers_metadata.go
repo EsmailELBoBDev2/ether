@@ -231,12 +231,12 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		switch k.Kind() {
 		case frontend.KindCollection, frontend.KindSmart:
 			if _, _, ok := k.PluginArtist(); ok {
-				t, err := s.spokenAuthorTitle(ctx, pr, k)
+				t, artist, err := s.spokenArtistDetail(ctx, pr, k)
 				if err != nil {
 					s.writeErr(w, r, err)
 					return
 				}
-				md = spokenArtistMetadata(t)
+				md = artist
 				if mc == nil {
 					mc = s.titleContainer(ctx, t)
 				}
@@ -505,6 +505,16 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 	for _, k := range keys {
 		switch k.Kind() {
 		case frontend.KindCollection, frontend.KindSmart:
+			if _, _, ok := k.PluginArtist(); ok {
+				t, md, err := s.spokenArtistDetail(ctx, pr, k)
+				if err == nil {
+					if mc == nil {
+						mc = s.titleContainer(ctx, t)
+					}
+					slots = append(slots, batchSlot{md: md})
+				}
+				continue
+			}
 			c, err := s.collection(ctx, pr.User, k)
 			if err != nil {
 				continue

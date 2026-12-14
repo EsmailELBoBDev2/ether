@@ -27,6 +27,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/ramcache"
 )
 
@@ -292,6 +293,8 @@ func (m *Manager) stageExternalSubtitle(dir string, info core.MediaInfo, source 
 type Manager struct {
 	replayOpenings replayOpenings
 	openingSpeeds  openingSpeeds
+	encodeSpeedsMu sync.Mutex
+	encodeSpeeds   *lru.Cache[encodeSpeedKey, encodeSpeedSample]
 	state          atomic.Pointer[hardwareState]
 	detecting      atomic.Bool
 	hwDetect       *hwDetectWorker
@@ -1418,29 +1421,45 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 	}
 
-	continuationSpec := runSpec{Info: req.Info, Decision: d, Start: offset}
-	managedContinuation := !req.LiveInput && d.EncodesVideo(req.Info) && m.managesContinuation(hw, continuationSpec)
+	continuationSpec := runSpec{Info: req.Info, Decision: d, Start: offset, AdaptiveHLS: req.AdaptiveHLS, Protocol: proto}
+	encodeVOD := !req.LiveInput && d.EncodesVideo(req.Info) && !enhancementSelected(d)
+	managedContinuation := encodeVOD && m.managesContinuation(hw, continuationSpec)
+	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
 	var continuation *hardwareReservation
-	if managedContinuation {
-		selected, picked, err := m.reserveContinuation(ctx, hw, continuationSpec, nil, id, !req.QualityPinned, req.QualityPinned, func(spec *runSpec, _ *hardwareState) {
-			m.guardDecode(spec, req.ReleaseID)
-		})
+	var qualityReason string
+	if encodeVOD && (managedContinuation || autoQuality) {
+		picked := continuationSpec
+		var err error
+		if managedContinuation {
+			_, picked, err = m.reserveContinuation(ctx, hw, continuationSpec, nil, id, autoQuality, req.QualityPinned, func(spec *runSpec, _ *hardwareState) {
+				m.guardDecode(spec, req.ReleaseID)
+			})
+		} else {
+			picked.Accel, picked.Features = core.HWAccel{Name: AccelNone}, hw.feat
+			picked, err = m.autoSoftwareQuality(picked, false)
+		}
 		if err != nil {
-			if errors.Is(err, errNoContinuation) && m.opts.onEncoder != nil {
-				m.opts.onEncoder(id, false, err.Error())
+			if errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) {
+				m.log.Info("Encoder could not start playback", "session", id, "qualityPinned", req.QualityPinned, "reason", err)
+				if m.opts.onEncoder != nil {
+					m.opts.onEncoder(id, false, err.Error())
+				}
 			}
 			return nil, err
 		}
 		continuation = picked.hardwareReservation
 		defer func() { continuation.release() }()
-		if picked.Decision.Reason == lowerQualityForCapacity {
+		if picked.Decision.MaxHeight != d.MaxHeight {
 			d = picked.Decision
 			rungs[0] = buildRungs(req.Info, d, adaptiveSettings{})[0]
 			if req.AdaptiveHLS {
 				encoder, _ := picked.videoEncoder()
 				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder)
 			}
-			m.log.Info(lowerQualityForCapacity, "session", id, "height", d.MaxHeight, "device", selected.hw.Name)
+			qualityReason = d.Reason
+			m.log.Info(qualityReason, "session", id, "height", d.MaxHeight, "device", picked.Accel.Name, "measuredSpeed", picked.qualityRejectedSpeed)
+		} else if picked.hardwareSkipReason == keepSelectedQuality {
+			qualityReason = keepSelectedQuality
 		}
 	}
 
@@ -1914,6 +1933,9 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	}
 	s.mu.Lock()
 	s.qualityPinned = req.QualityPinned
+	s.autoEncodeQuality = autoQuality
+	s.encoderQualityReason = qualityReason
+	s.staticTSQuality = req.StableTSOpening && s.container == ContainerMPEGTS
 	s.managedContinuation = managedContinuation
 	s.continuation = continuation
 	if !life.attach(s) {

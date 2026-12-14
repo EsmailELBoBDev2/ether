@@ -169,7 +169,6 @@ type sessionInput struct {
 	softwareDecode      bool // decoder failed; retain hardware encoder
 	forceCPU            bool
 	gpuFailover         hardwareFailover
-	qualityPinned       bool
 	managedContinuation bool
 	continuation        *hardwareReservation
 	capacityDecisions   map[int]core.Decision
@@ -200,6 +199,11 @@ type sessionInput struct {
 	liveTarget          time.Duration                 // fixed before the first live or measured archive playlist
 	liveRejected        map[string]bool               // sources that exceeded this session target
 	liveDurations       map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
+
+	qualityPinned        bool
+	autoEncodeQuality    bool
+	encoderQualityReason string
+	staticTSQuality      bool
 
 	// Header recovery survives input swaps and HTTP retries.
 	headerInputs          map[string]int // deterministic header attempts, retained across swaps
@@ -355,6 +359,9 @@ type mkvDelivery struct {
 // run is one ffmpeg process producing segments from startSeg on.
 type run struct {
 	openingSpeedKey      openingSpeedKey
+	speedSampler         encodeSpeedSampler
+	speedCommand         Command
+	speedReservation     *hardwareReservation
 	requested            time.Time
 	firstFragmentAt      time.Time
 	firstFragmentTrack   int

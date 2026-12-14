@@ -28,6 +28,9 @@ type runSpec struct {
 	SoftwareDecode      bool // keep hardware encode after a decoder init failure
 	HealTimestamps      bool
 	CopyOrigin          bool // retain audio from the measured video presentation origin
+
+	qualityRejectedSpeed float64
+
 	// CopyOriginLead is how long before its presentation the measured origin
 	// keyframe is decoded (PTS minus DTS).
 	CopyOriginLead time.Duration

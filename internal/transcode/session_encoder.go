@@ -160,6 +160,7 @@ func (s *Session) throttleLocked() {
 			err := r.proc.Pause()
 			if err == nil {
 				r.paused = true
+				r.speedSampler = encodeSpeedSampler{}
 				r.pausedDone = r.maxDone
 				if hasEncoderSeg {
 					r.pausedLead = encoderSeg
@@ -773,11 +774,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			// DASH and Matroska clients retain a static representation/header
 			// after publication. Route recovery can keep that format.
 			pinned := s.qualityPinned || !s.adaptiveHLS && s.wantTrack != 0
-			smaller := !pinned && !s.isDASH() && s.container != ContainerMatroska
+			smaller := !pinned && s.autoEncodeQuality && s.canChangeEncodeQualityLocked()
 			var err error
 			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, smaller, pinned, prepare)
 			if err != nil {
-				if errors.Is(err, errNoContinuation) {
+				if errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) {
 					s.releaseContinuationLocked()
 					s.failErr = err
 					if s.playbackDelivered {
@@ -1259,7 +1260,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		return errors.New("transcode: runner returned no process")
 	}
-	if spec.Decision.MaxHeight != rp.decision.MaxHeight && spec.Decision.Reason == lowerQualityForCapacity {
+	if spec.Decision.MaxHeight != rp.decision.MaxHeight && autoQualityChanged(spec.Decision.Reason) {
 		if s.capacityDecisions == nil {
 			s.capacityDecisions = make(map[int]core.Decision)
 		}
@@ -1271,7 +1272,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.liveDiscontinuities[seg] = true
 			s.playlist = nil
 		}
-		s.log.Info(lowerQualityForCapacity, "segment", seg, "height", spec.Decision.MaxHeight)
+		s.log.Info(spec.Decision.Reason, "segment", seg, "height", spec.Decision.MaxHeight, "measuredSpeed", spec.qualityRejectedSpeed)
 	}
 	if r.rtx {
 		s.decision.Enhancement = spec.Decision.Enhancement
@@ -1292,6 +1293,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	s.preparationLocked("encoder-start", r.track)
 	r.proc = proc
+	r.trackEncodeSpeed(Command{Args: args, hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(), hardwareReservation: spec.hardwareReservation})
 	if spec.AdaptiveHLS && !spec.FastStart && !s.liveInput && !s.archiveInput &&
 		!s.speculative && s.plan != nil {
 		r.openingSpeedKey = s.uhdOpeningSpeedKey(r.spec, runHW, s.plan.Dur(seg))
@@ -1322,11 +1324,26 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			"audioCopy", spec.Decision.AudioCopy, "prepare_ms", launchStarted.Sub(runRequested).Milliseconds(),
 			"gpu_wait_ms", hardwareWait.Milliseconds(), "launch_ms", (launchTime - hardwareWait).Milliseconds())
 	}
+	var qualityReason string
+	if r.track == 0 && spec.Decision.EncodesVideo(s.info) {
+		qualityReason = s.encoderQualityReason
+	}
+	if autoQualityChanged(spec.Decision.Reason) {
+		qualityReason = spec.Decision.Reason
+	} else if spec.hardwareSkipReason == keepSelectedQuality {
+		qualityReason = keepSelectedQuality
+	} else if spec.qualityRejectedSpeed > 0 && qualityReason == "" {
+		qualityReason = "Auto selected a faster encoder."
+	}
+	if qualityReason != "" {
+		r.reason = qualityReason
+		s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Reason: qualityReason})
+	}
 	if s.traceOn() {
 		if cause == "" {
 			cause = "unspecified"
 		}
-		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
+		runLog.Info("ffmpeg run", "event", "start", "reason", cause, "qualityReason", qualityReason, "measuredSpeed", spec.qualityRejectedSpeed, "segment", seg, "playhead", s.lastReq, "oldest", s.oldestFetchLocked())
 	}
 	startLog.Debug("ffmpeg args", "args", strings.Join(redactedRTXArgs(args), " "))
 	s.noteEncoder(true, args)

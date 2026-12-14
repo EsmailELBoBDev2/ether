@@ -2219,6 +2219,7 @@
   "m_057353c243b463": "Emby affiche vos groupes comme filtres d’étiquettes dans le guide.",
   "m_05736aca7cc909": "Ce film n'est pas encore sorti, il n'y a donc rien à lire. Ether commence à chercher dès sa sortie.",
   "m_057393ecaa356e": "Synchronisé {when}",
+  "m_0573c0899e08d5": "La vidéo est lue en qualité réduite pour que le serveur puisse suivre.",
   "m_0573f6461730ba": "L’audio déclaré doit correspondre à la langue originale de ce titre. Les sous-titres ne comptent pas, et un nom de fichier seul ne permet pas la comparaison.",
   "m_05742455c0c8cd": "Recherches élargies quand la première n’a rien trouvé de lisible.",
   "m_05742fcf9531fa": "ID de session",
@@ -9760,6 +9761,7 @@
   "m_186091336ae522": "Titres affichés",
   "m_1860a857f2afd1": "Nom de la règle",
   "m_1860d680a08bd8": "Films policiers et policiers avec le public le plus actif.",
+  "m_18620969bc7d7a": "Le serveur est trop occupé pour lire cette vidéo de manière fluide.",
   "m_1862bf1d297fb6": "Ajouté par",
   "m_186308d867518a": "Gérer l’accès aux bibliothèques",
   "m_186329470860c8": {

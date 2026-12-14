@@ -169,6 +169,7 @@ export interface FakeOptions {
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
   screenFitDemo?: boolean;
   remoteBudgetDemo?: boolean;
+  encodeSpeedDemo?: boolean;
   pausedSessionDemo?: boolean;
   viewerConnectionDemo?: boolean;
   liveProviderDemo?: boolean;
@@ -2330,7 +2331,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       },
       ip: "198.51.100.24",
       Decision: "transcode",
-      decisionReason: overrideKbps ? "upload budget 8.0 Mbps (configured)" : "",
+      decisionReason: opts.encodeSpeedDemo
+        ? "Playing at a lower quality so the server can keep up."
+        : overrideKbps
+          ? "upload budget 8.0 Mbps (configured)"
+          : "",
       decisionVideoCopy: false,
       decisionAudioCopy: false,
       bitrateKbps: 8000,
@@ -2600,7 +2605,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
               },
               ...(opts.pausedSessionDemo && opts.viewerConnectionDemo
                 ? [{ ...remoteSession, ...pausedSession }]
-                : opts.remoteBudgetDemo
+                : opts.remoteBudgetDemo || opts.encodeSpeedDemo
                   ? [remoteSession]
                   : []),
             ],

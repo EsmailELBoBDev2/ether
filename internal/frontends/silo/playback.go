@@ -241,6 +241,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options := frontend.DecideOptions{DirectPlay: direct, DirectStream: hls, AudioStream: -1, SubtitleStream: -1}
+	options.QualityPinned = qualityHeight > 0
 	if mobile && qualityHeight > 0 {
 		options.MaxHeight = qualityHeight
 	}

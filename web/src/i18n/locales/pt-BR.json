@@ -2219,6 +2219,7 @@
   "m_057353c243b463": "O Emby mostra seus grupos como filtros de tags no guia.",
   "m_05736aca7cc909": "Este filme ainda não foi lançado, então não há nada para reproduzir. O Ether começa a procurar após o lançamento.",
   "m_057393ecaa356e": "Sincronizado {when}",
+  "m_0573c0899e08d5": "O vídeo está sendo reproduzido em qualidade mais baixa para que o servidor consiga acompanhar.",
   "m_0573f6461730ba": "O áudio declarado precisa corresponder ao idioma original deste título. As legendas não contam, e um nome de arquivo sozinho não permite a comparação.",
   "m_05742455c0c8cd": "Pesquisas mais amplas quando a primeira não encontrou nada reproduzível.",
   "m_05742fcf9531fa": "ID da sessão",
@@ -9760,6 +9761,7 @@
   "m_186091336ae522": "Títulos exibidos",
   "m_1860a857f2afd1": "Nome da regra",
   "m_1860d680a08bd8": "Filmes de detetive e mistério com o público mais ativo.",
+  "m_18620969bc7d7a": "O servidor está muito ocupado para reproduzir este vídeo sem interrupções.",
   "m_1862bf1d297fb6": "Adicionado por",
   "m_186308d867518a": "Gerenciar acesso às bibliotecas",
   "m_186329470860c8": {

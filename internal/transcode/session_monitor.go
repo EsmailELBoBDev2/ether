@@ -234,6 +234,7 @@ func (s *Session) watch(r *run) {
 			collect(false)
 			s.mu.Lock()
 			s.advanceHandoffLocked(r)
+			s.observeEncodeSpeedLocked(r)
 			if s.cur == r && !s.retireIdleAdaptiveRunLocked(s.m.now()) {
 				s.throttleLocked()
 			}

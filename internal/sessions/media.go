@@ -336,6 +336,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if qualityChanged {
 			cap := *req.MaxHeight
 			options.MaxHeight = cap
+			options.QualityPinned = cap > 0
 			source := 0
 			if v := ps.Info.Video(); v != nil {
 				source = v.Height
@@ -503,6 +504,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}}
 	}
 	request := core.HLSRequest{WaitForEncoder: !req.PrepareOnly && !req.NoEncoderWait, EncoderViewer: viewer.Username, FirstSegmentAt: firstSegmentAt, LazyStart: req.LazyStart, Diagnostics: req.Continuous, Continuous: req.Continuous, RequireIndependentProof: b.policy(s.public.Protocol).DistributedBindings, SessionID: id, ReleaseID: ps.SourceReleaseID(), InputURL: b.deps.Playback.InputURL(s.playID), NoVideoTranscode: !s.live && b.videoOff(s.caps), Info: ps.Info, Decision: dec, StartOffset: startAt, SegmentDuration: req.SegmentDuration, Protocol: proto}
+	request.QualityPinned = s.opts.QualityPinned
 	// MediaBrowser profiles describe supported formats, but do not declare
 	// that a decoder can reconfigure inside a media playlist.
 	request.StableTSOpening = s.public.Protocol == "jellyfin" || s.public.Protocol == "emby"

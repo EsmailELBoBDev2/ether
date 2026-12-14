@@ -65,6 +65,8 @@ type HLSRequest struct {
 
 	// PMSDASH selects the single-video PMS manifest and five-second grid for Plex TV apps.
 	PMSDASH bool
+	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
+	QualityPinned bool `json:",omitempty"`
 	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.
 	DASHOriginalQuality bool
 
@@ -261,6 +263,8 @@ type SubtitleExtractor interface {
 
 // DecideOptions are per-request choices from the Plex decision request.
 type DecideOptions struct {
+	// QualityPinned carries a viewer choice independently of device and policy limits.
+	QualityPinned bool `json:",omitempty"`
 	// ScreenMaxHeight limits the output of an already necessary video encode.
 	ScreenMaxHeight int
 	// ToneMap limits apply only to HDR-to-SDR video conversion, never direct

@@ -177,6 +177,19 @@ type hardwareReservation struct {
 	route     hardwareRoute
 }
 
+func (g *hardwareCapacity) otherLoad(device string, held *hardwareReservation) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state := g.devices[device]
+	if state == nil {
+		return 0
+	}
+	if held != nil && held.gate == g && held.state == state && (!held.released || held.borrowed) {
+		return state.used - held.weight
+	}
+	return state.used
+}
+
 func (g *hardwareCapacity) available(c Command) bool {
 	available, _ := g.availability(c)
 	return available

@@ -2169,6 +2169,7 @@
   "m_057353c243b463": "Emby zeigt Ihre Gruppen als Tag-Filter im Programmführer.",
   "m_05736aca7cc909": "Dieser Film ist noch nicht erschienen, daher gibt es nichts abzuspielen. Ether beginnt mit der Suche nach der Veröffentlichung.",
   "m_057393ecaa356e": "Synchronisiert {when}",
+  "m_0573c0899e08d5": "Das Video läuft mit geringerer Qualität, damit der Server mithalten kann.",
   "m_0573f6461730ba": "Die angegebene Tonspur muss der Originalsprache dieses Titels entsprechen. Untertitel zählen nicht, und ein Dateiname allein ermöglicht den Vergleich nicht.",
   "m_05742455c0c8cd": "Breitere Suchen, wenn die erste Suche nichts Abspielbares gefunden hat.",
   "m_05742fcf9531fa": "Sitzungs-ID",
@@ -9529,6 +9530,7 @@
   "m_186091336ae522": "Angezeigte Titel",
   "m_1860a857f2afd1": "Regelname",
   "m_1860d680a08bd8": "Detektiv- und Mysteryfilme mit dem aktivsten Publikum.",
+  "m_18620969bc7d7a": "Der Server ist zu stark ausgelastet, um dieses Video flüssig abzuspielen.",
   "m_1862bf1d297fb6": "Hinzugefügt von",
   "m_186308d867518a": "Bibliothekszugriff verwalten",
   "m_186329470860c8": {

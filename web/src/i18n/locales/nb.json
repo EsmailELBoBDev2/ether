@@ -2169,6 +2169,7 @@
   "m_057353c243b463": "Emby viser gruppene dine som merkefiltre i programguiden.",
   "m_05736aca7cc909": "Denne filmen er ikke utgitt ennå, så det er ingenting å spille av. Ether begynner å lete når den kommer ut.",
   "m_057393ecaa356e": "Synkronisert {when}",
+  "m_0573c0899e08d5": "Videoen spilles av med lavere kvalitet slik at serveren kan holde tritt.",
   "m_0573f6461730ba": "Den oppgitte lyden må samsvare med tittelens originalspråk. Undertekster teller ikke, og et filnavn alene kan ikke brukes til sammenligningen.",
   "m_05742455c0c8cd": "Bredere søk når det første søket ikke fant noe avspillbart.",
   "m_05742fcf9531fa": "Økt-ID",
@@ -9529,6 +9530,7 @@
   "m_186091336ae522": "Viste titler",
   "m_1860a857f2afd1": "Regelnavn",
   "m_1860d680a08bd8": "Detektiv- og mysteriefilmer med det mest aktive publikummet.",
+  "m_18620969bc7d7a": "Serveren er for opptatt til å spille av denne videoen jevnt.",
   "m_1862bf1d297fb6": "Lagt til av",
   "m_186308d867518a": "Administrer bibliotekstilgang",
   "m_186329470860c8": {

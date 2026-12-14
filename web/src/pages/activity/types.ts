@@ -253,6 +253,10 @@ export function decisionReasonLabel(reason: string): string {
   switch (reason) {
     case "Playing at a lower quality because the graphics processor is busy.":
       return t("Playing at a lower quality because the graphics processor is busy.");
+    case "Playing at a lower quality so the server can keep up.":
+      return t("Playing at a lower quality so the server can keep up.");
+    case "The server is too busy to play this video smoothly.":
+      return t("The server is too busy to play this video smoothly.");
     case "remux for failover safety: health unverified":
       return t(
         "The source has not been fully checked. Direct Stream lets Ether switch files if it fails.",

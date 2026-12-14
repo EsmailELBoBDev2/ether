@@ -19,6 +19,7 @@ type HLSDiagnosticRecord struct {
 	Bytes    int64     `json:"bytes,omitempty"`
 	Codecs   string    `json:"codecs,omitempty"`
 	Playlist string    `json:"playlist,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
 	Error    string    `json:"error,omitempty"`
 }
 

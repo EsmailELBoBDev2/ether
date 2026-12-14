@@ -2169,6 +2169,7 @@
   "m_057353c243b463": "Emby gruplarınızı rehberde etiket filtreleri olarak gösterir.",
   "m_05736aca7cc909": "Bu film henüz çıkmadı, bu yüzden oynatılacak bir şey yok. Ether, film çıkınca aramaya başlar.",
   "m_057393ecaa356e": "{when} eşitlendi",
+  "m_0573c0899e08d5": "Sunucunun yetişebilmesi için video daha düşük kalitede oynatılıyor.",
   "m_0573f6461730ba": "Bildirilen ses, bu başlığın özgün diliyle eşleşmelidir. Altyazılar sayılmaz ve yalnızca bir dosya adı karşılaştırmaya yetmez.",
   "m_05742455c0c8cd": "İlk arama oynatılabilir bir şey bulamadığında yapılan daha geniş aramalar.",
   "m_05742fcf9531fa": "Oturum kimliği",
@@ -9517,6 +9518,7 @@
   "m_186091336ae522": "Gösterilen başlıklar",
   "m_1860a857f2afd1": "Kural adı",
   "m_1860d680a08bd8": "En aktif izleyici kitlesine sahip polisiye ve gizem filmleri.",
+  "m_18620969bc7d7a": "Sunucu bu videoyu akıcı biçimde oynatamayacak kadar meşgul.",
   "m_1862bf1d297fb6": "Ekleyen",
   "m_186308d867518a": "Kitaplık erişimini yönet",
   "m_186329470860c8": {

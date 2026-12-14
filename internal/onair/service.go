@@ -801,15 +801,12 @@ func (s *Service) CancelChannel(channelID string) {
 			}
 		}
 	}
-	linkCancels := s.cancelChannelLinksLocked(channelID)
+	s.cancelChannelLinksLocked(channelID)
 	cancel := s.activeCancel != nil && s.activeChannel == channelID
 	cancelFn := s.activeCancel
 	s.mu.Unlock()
 	if cancel {
 		cancelFn()
-	}
-	for _, fn := range linkCancels {
-		fn()
 	}
 }
 

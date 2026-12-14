@@ -358,7 +358,10 @@ func (s *Service) uploadClip(ctx context.Context, reel, name, source, attributio
 	if err := s.o.OperatorPolicy.Require(operatorpolicy.VideoEncode); err != nil {
 		return ReelClip{}, err
 	}
-	if _, e := s.Reel(ctx, reel); e != nil {
+	if _, e := s.reelSettings(ctx, reel); e != nil {
+		if e == sql.ErrNoRows {
+			e = ErrNotFound
+		}
 		return ReelClip{}, e
 	}
 	f, e := os.CreateTemp(s.o.Dir, ".upload-*")
@@ -417,7 +420,12 @@ func (p normalizationPlan) key(source string) string {
 }
 
 func nonemptyClipFile(path string) (os.FileInfo, error) {
-	info, err := os.Stat(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil {
 		return nil, err
 	}

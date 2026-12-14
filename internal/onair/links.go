@@ -311,9 +311,8 @@ type clipRef struct {
 }
 
 type linkDemand struct {
-	clipRef
-	channel string
-	manual  bool
+	manual   bool
+	channels map[string]time.Time
 }
 
 // linkJob owns all demand and progress for one source and normalization plan.
@@ -321,7 +320,7 @@ type linkDemand struct {
 type linkJob struct {
 	key, source string
 	plan        normalizationPlan
-	demand      map[linkDemand]time.Time
+	demand      map[clipRef]linkDemand
 	status      string
 	progress    float64
 	cancel      context.CancelFunc
@@ -346,12 +345,10 @@ func (s *Service) applyLinkStateLocked(key string, ref clipRef, c *ReelClip) {
 		}
 		return
 	}
-	if job := s.linkJobs[key]; job != nil {
-		for demand := range job.demand {
-			if demand.clipRef == ref && job.status != "" {
-				c.Status, c.Error, c.Progress = job.status, "", job.progress
-				return
-			}
+	if job := s.linkJobs[key]; job != nil && job.status != "" {
+		if _, waiting := job.demand[ref]; waiting {
+			c.Status, c.Error, c.Progress = job.status, "", job.progress
+			return
 		}
 	}
 	// Rows written before progress became transient may still contain it.
@@ -395,7 +392,7 @@ func (s *Service) resolveLinkClip(ctx context.Context, reelID, clipID string) (R
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failed, "link-"+key)
-	if !s.wantLinkLocked(key, meta.Source, plan, linkDemand{clipRef: ref, manual: true}, time.Time{}) {
+	if !s.wantLinkLocked(key, meta.Source, plan, ref, true, "", time.Time{}) {
 		return ReelClip{}, fmt.Errorf("import queue full")
 	}
 	s.applyLinkStateLocked(key, ref, &c)
@@ -426,23 +423,32 @@ func (s *Service) ensureReelClip(r core.ClipRequest) {
 	if !s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) || now.Before(s.failed["link-"+key].retry) {
 		return
 	}
-	s.wantLinkLocked(key, meta.Source, plan, linkDemand{clipRef: clipRef{r.ReelID, r.ReelClipID}, channel: r.ChannelID}, r.Boundary)
+	s.wantLinkLocked(key, meta.Source, plan, clipRef{r.ReelID, r.ReelClipID}, false, r.ChannelID, r.Boundary)
 }
 
-func (s *Service) wantLinkLocked(key, source string, plan normalizationPlan, demand linkDemand, boundary time.Time) bool {
+func (s *Service) wantLinkLocked(key, source string, plan normalizationPlan, ref clipRef, manual bool, channel string, boundary time.Time) bool {
 	job := s.linkJobs[key]
 	if job == nil {
-		job = &linkJob{key: key, source: source, plan: plan, demand: map[linkDemand]time.Time{}}
+		job = &linkJob{key: key, source: source, plan: plan, demand: map[clipRef]linkDemand{}}
 		if !s.queueLinkLocked(job) {
 			return false
 		}
 	}
-	if old, exists := job.demand[demand]; !exists || boundary.IsZero() || (!old.IsZero() && boundary.After(old)) {
-		job.demand[demand] = boundary
+	demand := job.demand[ref]
+	if manual {
+		demand.manual = true
+		if job.status == "" {
+			job.status = "downloading"
+		}
+	} else {
+		if demand.channels == nil {
+			demand.channels = map[string]time.Time{}
+		}
+		if old, exists := demand.channels[channel]; !exists || boundary.IsZero() || (!old.IsZero() && boundary.After(old)) {
+			demand.channels[channel] = boundary
+		}
 	}
-	if demand.manual && job.status == "" {
-		job.status = "downloading"
-	}
+	job.demand[ref] = demand
 	return true
 }
 
@@ -459,7 +465,7 @@ func (s *Service) queueLinkLocked(job *linkJob) bool {
 	}
 }
 
-func (s *Service) cancelChannelLinksLocked(channelID string) []context.CancelFunc {
+func (s *Service) cancelChannelLinksLocked(channelID string) {
 	for key, ent := range s.linkCache {
 		delete(ent.channels, channelID)
 		if len(ent.channels) == 0 {
@@ -467,41 +473,47 @@ func (s *Service) cancelChannelLinksLocked(channelID string) []context.CancelFun
 			s.linkCache[key] = ent
 		}
 	}
-	return s.detachLinksLocked(func(d linkDemand) bool { return !d.manual && d.channel == channelID })
+	for _, job := range s.linkJobs {
+		for ref, demand := range job.demand {
+			delete(demand.channels, channelID)
+			if !demand.manual && len(demand.channels) == 0 {
+				delete(job.demand, ref)
+			}
+		}
+		job.cancelIfAbandoned()
+	}
 }
 
 func (s *Service) cancelLinkClip(reelID string, c ReelClip) {
 	ref := clipRef{reelID, c.ID}
 	s.mu.Lock()
-	cancels := s.detachLinksLocked(func(d linkDemand) bool { return d.clipRef == ref })
-	s.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
+	defer s.mu.Unlock()
+	for _, job := range s.linkJobs {
+		delete(job.demand, ref)
+		job.cancelIfAbandoned()
 	}
 }
 
-func (s *Service) detachLinksLocked(remove func(linkDemand) bool) []context.CancelFunc {
-	var cancels []context.CancelFunc
-	for _, job := range s.linkJobs {
-		for demand := range job.demand {
-			if remove(demand) {
-				delete(job.demand, demand)
-			}
-		}
-		if len(job.demand) == 0 && job.cancel != nil {
-			job.abandoned = true
-			cancels = append(cancels, job.cancel)
-		}
+// Called with mu held so a consumer joining after cancellation is visible
+// to finishLinkJob when it decides whether to retry.
+func (j *linkJob) cancelIfAbandoned() {
+	if len(j.demand) == 0 && j.cancel != nil {
+		j.abandoned = true
+		j.cancel()
 	}
-	return cancels
 }
 
 func (s *Service) runLinkJob(job *linkJob) {
 	s.mu.Lock()
 	now := s.now()
-	for demand, boundary := range job.demand {
-		if !demand.manual && !boundary.IsZero() && !boundary.After(now) {
-			delete(job.demand, demand)
+	for ref, demand := range job.demand {
+		for channel, boundary := range demand.channels {
+			if !boundary.IsZero() && !boundary.After(now) {
+				delete(demand.channels, channel)
+			}
+		}
+		if !demand.manual && len(demand.channels) == 0 {
+			delete(job.demand, ref)
 		}
 	}
 	if len(job.demand) == 0 {
@@ -586,17 +598,13 @@ func (s *Service) finishLinkJob(job *linkJob, ent linkEntry, problem string, err
 			return
 		}
 	}
-	refs := map[clipRef]bool{}
-	ent.channels = map[string]bool{}
-	for demand := range job.demand {
-		refs[demand.clipRef] = true
-		if !demand.manual {
-			ent.channels[demand.channel] = true
-		}
+	refs := make([]clipRef, 0, len(job.demand))
+	for ref := range job.demand {
+		refs = append(refs, ref)
 	}
 	s.mu.Unlock()
 
-	for ref := range refs {
+	for _, ref := range refs {
 		meta, ok := s.lookupReelClipMeta(ref.reel, ref.clip)
 		if !ok || !meta.Link || s.linkKeyForMeta(meta) != job.key {
 			continue
@@ -622,6 +630,12 @@ func (s *Service) finishLinkJob(job *linkJob, ent linkEntry, problem string, err
 	hash := "link-" + job.key
 	if err == nil {
 		delete(s.failed, hash)
+		ent.channels = map[string]bool{}
+		for _, demand := range job.demand {
+			for channel := range demand.channels {
+				ent.channels[channel] = true
+			}
+		}
 		if len(ent.channels) > 0 {
 			ent.Pin = ent.LastAired.Add(3 * time.Hour)
 		}

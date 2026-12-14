@@ -45,13 +45,31 @@ type bufferedOutput struct {
 	published    atomic.Bool
 	mu           sync.Mutex
 	capture      chan struct{}
-	headers      map[int64]http.Header // At most one entry per retained segment.
-	supersededAt int64                 // -1 until a fixed-grid replacement is committed (Runtime.mu).
+	headers      *retainedHeaders
+	supersededAt int64 // -1 until a fixed-grid replacement is committed (Runtime.mu).
 	reason       string
 	// unbuffered is set once a segment could not be retained and was delivered
 	// anyway: the viewer is past the restart watermark, so this session is no
 	// longer recoverable and later segments pass straight through.
 	unbuffered bool
+}
+
+// Historical and current handles share headers, since eviction can remove
+// bytes from any generation of the session.
+type retainedHeaders struct {
+	mu    sync.RWMutex
+	byKey map[playbackbuffer.Key]http.Header
+}
+
+func (h *retainedHeaders) remove(keys []playbackbuffer.Key) {
+	if len(keys) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, key := range keys {
+		delete(h.byKey, key)
+	}
 }
 
 func (r *Runtime) newBufferedSession(route Route, q core.HLSRequest, s *remotetranscode.Session) *bufferedSession {
@@ -68,7 +86,7 @@ func (r *Runtime) newBufferedSession(route Route, q core.HLSRequest, s *remotetr
 		slog.Warn("recovery buffer admission refused", "session", route.Fence.Session, "error", err)
 		return nil // Existing public sequences are never overwritten or evicted.
 	}
-	return r.bufferedHandle(route, s, &bufferedOutput{headers: make(map[int64]http.Header), supersededAt: -1})
+	return r.bufferedHandle(route, s, &bufferedOutput{headers: &retainedHeaders{byKey: make(map[playbackbuffer.Key]http.Header)}, supersededAt: -1})
 }
 
 func (r *Runtime) bufferedHandle(route Route, session *remotetranscode.Session, output *bufferedOutput) *bufferedSession {
@@ -226,6 +244,7 @@ func (s *bufferedSession) unbuffer(n int) bool {
 	}
 	if !s.unbuffered {
 		s.unbuffered = true
+		s.headers.remove(s.r.o.OutputBuffer.DiscardStaged(s.route.Fence.Session))
 		if s.reason == "" {
 			s.reason = "segment retention unavailable; recovery disabled"
 		}
@@ -341,8 +360,12 @@ func (s *bufferedSession) serveSegment(w http.ResponseWriter, q *http.Request, n
 		return
 	}
 	err := s.r.o.OutputBuffer.Retain(q.Context(), key, playbackbuffer.MPEGTS, int64(len(capture.body)), bytes.NewReader(capture.body))
-	if errors.Is(err, playbackbuffer.ErrCapacity) && s.r.o.OutputBuffer.MakeRoom(key, int64(len(capture.body))) {
-		err = s.r.o.OutputBuffer.Retain(q.Context(), key, playbackbuffer.MPEGTS, int64(len(capture.body)), bytes.NewReader(capture.body))
+	if errors.Is(err, playbackbuffer.ErrCapacity) {
+		removed, fits := s.r.o.OutputBuffer.MakeRoom(key, int64(len(capture.body)))
+		s.headers.remove(removed)
+		if fits {
+			err = s.r.o.OutputBuffer.Retain(q.Context(), key, playbackbuffer.MPEGTS, int64(len(capture.body)), bytes.NewReader(capture.body))
+		}
 	}
 	if errors.Is(err, playbackbuffer.ErrCapacity) {
 		// Withholding the last byte would stop playback for good: the
@@ -384,7 +407,9 @@ func (s *bufferedSession) serveSegment(w http.ResponseWriter, q *http.Request, n
 		s.mu.Unlock()
 		return
 	}
-	s.headers[int64(n)] = capture.headers
+	s.headers.mu.Lock()
+	s.headers.byKey[key] = capture.headers
+	s.headers.mu.Unlock()
 	s.mu.Unlock()
 	_ = s.publishStaged(q.Context())
 	// A full client receipt can only follow publication. Future staged segments
@@ -406,7 +431,7 @@ func (s *bufferedSession) publishStaged(ctx context.Context) error {
 	x := s.r.executions[s.route.Fence.Session]
 	active := x != nil && x.route == s.route && x.replacement == nil && !x.stopping && !x.retired
 	s.r.mu.Unlock()
-	if !active {
+	if !active || s.unbuffered {
 		return ErrDenied
 	}
 	key := s.key(0)
@@ -415,14 +440,16 @@ func (s *bufferedSession) publishStaged(ctx context.Context) error {
 	snapshot, err := s.r.o.OutputBuffer.Snapshot(key.Session)
 	if err == nil {
 		var keys []playbackbuffer.Key
+		s.headers.mu.RLock()
 		for next := snapshot.State.PublishedFloor + 1; next <= 10000000; next++ {
-			if s.headers[next] == nil {
-				break
-			}
 			candidate := key
 			candidate.Sequence = next
+			if s.headers.byKey[candidate] == nil {
+				break
+			}
 			keys = append(keys, candidate)
 		}
+		s.headers.mu.RUnlock()
 		if len(keys) > 0 {
 			err = s.r.deliveryAuthority(ctx, s.route)
 			if err == nil {
@@ -440,9 +467,9 @@ func (s *bufferedSession) publishStaged(ctx context.Context) error {
 }
 
 func (s *bufferedSession) serveRetained(w http.ResponseWriter, q *http.Request, n int, key playbackbuffer.Key, retained *bool) bool {
-	s.mu.Lock()
-	headers := s.headers[int64(n)].Clone()
-	s.mu.Unlock()
+	s.headers.mu.RLock()
+	headers := s.headers.byKey[key].Clone()
+	s.headers.mu.RUnlock()
 	if headers != nil {
 		lease, err := s.r.o.OutputBuffer.Acquire(key)
 		if err != nil {
@@ -453,10 +480,7 @@ func (s *bufferedSession) serveRetained(w http.ResponseWriter, q *http.Request, 
 			}
 		}
 		if err != nil && !s.r.o.OutputBuffer.Has(key) {
-			// MakeRoom released these bytes behind the restart watermark.
-			s.mu.Lock()
-			delete(s.headers, int64(n))
-			s.mu.Unlock()
+			// The bytes were removed after we read their headers.
 			return false
 		}
 		if err == nil {

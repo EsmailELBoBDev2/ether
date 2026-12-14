@@ -639,7 +639,7 @@ export default function Me() {
             {viewer && !viewer.isOwner ? <YourContactInfo key={token} token={token} /> : null}
             <ReportProblem token={token} />
             <ConnectApps base="/me" token={token} />
-            <WatchTogether key={token} token={token} />
+            <WatchTogether key={`watch-together:${token}`} token={token} />
             <PortalTrakt token={token} />
             {viewer?.hasSeasons ? <SeasonalThemes token={token} /> : null}
             <SignInMethods base="/me" token={token} />

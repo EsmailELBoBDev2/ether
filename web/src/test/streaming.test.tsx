@@ -1243,21 +1243,25 @@ describe("Playback", () => {
   ] as const)("shows the Blu-ray Java %s state", async (bdjState, checked) => {
     renderApp("/playback/transcoding", { bdjState });
     const toggle = await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT);
+    const status = screen.getByRole("status", { name: "Blu-ray Java menus" });
     expect(toggle).toHaveProperty("checked", checked);
-    expect(screen.getByRole("status")).not.toHaveTextContent(/^$/);
-    if (bdjState === "downloading")
+    expect(status).not.toHaveTextContent(/^$/);
+    if (bdjState === "downloading") {
+      expect(status).toHaveTextContent(/^Downloading/);
       expect(
         screen.getByRole("progressbar", { name: "Blu-ray Java menu download progress" }),
       ).toBeInTheDocument();
-    if (bdjState === "downloading") expect(toggle).not.toBeDisabled();
-    if (bdjState === "failed")
+      expect(toggle).not.toBeDisabled();
+    }
+    if (bdjState === "failed") {
+      expect(status).toHaveTextContent("Download failed");
       expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    if (bdjState === "installed")
-      expect(screen.getByRole("status")).toHaveTextContent("1.3.4-ether.1");
+    }
+    if (bdjState === "installed") expect(status).toHaveTextContent("1.3.4-ether.1");
     if (bdjState === "unavailable") expect(toggle).toBeDisabled();
     if (bdjState === "host") {
       expect(toggle).toBeEnabled();
-      expect(screen.getByRole("status")).toHaveTextContent(
+      expect(status).toHaveTextContent(
         "Some Blu-ray menus need Java. This install already includes it.",
       );
       expect(screen.queryByText(/Downloads about 41 MB/)).not.toBeInTheDocument();

@@ -215,17 +215,14 @@ export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
   const buttonClass =
     "rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
   return (
-    <div
-      role="status"
-      className={cn("shrink-0 bg-bg-subtle", inline ? "rounded-md" : "border-b border-border")}
-    >
+    <div className={cn("shrink-0 bg-bg-subtle", inline ? "rounded-md" : "border-b border-border")}>
       <div
         className={cn(
           inline ? "px-3" : pageGutters,
           "flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm",
         )}
       >
-        <span className="text-fg">
+        <span role="status" aria-label={t("Settings")} className="text-fg">
           {everything
             ? t("Showing every setting on this page.")
             : tn(

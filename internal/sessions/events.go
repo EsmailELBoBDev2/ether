@@ -134,25 +134,8 @@ func (b *EventBus) deliver(event frontend.Event) {
 		if s.suppressesEcho(event) {
 			continue
 		}
-		copy := event
-		if event.Command != nil {
-			command := *event.Command
-			copy.Command = &command
-		}
-		if event.Session != nil {
-			session := *event.Session
-			if session.Capabilities != nil {
-				c := copyCapabilities(*session.Capabilities)
-				session.Capabilities = &c
-			}
-			copy.Session = &session
-		}
-		if event.Timeline != nil {
-			timeline := *event.Timeline
-			copy.Timeline = &timeline
-		}
 		select {
-		case s.pending <- copy:
+		case s.pending <- snapshotEvent(event):
 		default:
 			delete(b.subs, s)
 			close(s.done)

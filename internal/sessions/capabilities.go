@@ -22,35 +22,41 @@ func copyCapabilities(in frontend.SessionCapabilities) frontend.SessionCapabilit
 	out.PlayableMediaTypes = slices.Clone(in.PlayableMediaTypes)
 	out.SupportedCommands = slices.Clone(in.SupportedCommands)
 	out.DeviceProfile = slices.Clone(in.DeviceProfile)
-	if in.SupportsMediaControl != nil {
-		v := *in.SupportsMediaControl
-		out.SupportsMediaControl = &v
-	}
-	if in.SupportsPersistentIdentifier != nil {
-		v := *in.SupportsPersistentIdentifier
-		out.SupportsPersistentIdentifier = &v
-	}
-	if in.SupportsRemoteControl != nil {
-		v := *in.SupportsRemoteControl
-		out.SupportsRemoteControl = &v
-	}
+	out.SupportsMediaControl = clonePtr(in.SupportsMediaControl)
+	out.SupportsPersistentIdentifier = clonePtr(in.SupportsPersistentIdentifier)
+	out.SupportsRemoteControl = clonePtr(in.SupportsRemoteControl)
 	return out
 }
-func copySession(s frontend.Session) frontend.Session {
+
+func clonePtr[T any](in *T) *T {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	return &out
+}
+
+func cloneSession(s frontend.Session) frontend.Session {
 	if s.Capabilities != nil {
 		c := copyCapabilities(*s.Capabilities)
 		s.Capabilities = &c
 	}
 	if s.Media != nil {
-		m := publicMedia(*s.Media)
+		m := cloneMedia(*s.Media)
 		s.Media = &m
 	}
-	if s.Multiview != nil {
-		mv := *s.Multiview
-		s.Multiview = &mv
+	s.Multiview = clonePtr(s.Multiview)
+	return s
+}
+
+func copySession(s frontend.Session) frontend.Session {
+	s = cloneSession(s)
+	if s.Media != nil {
+		clearMediaURLs(s.Media)
 	}
 	return s
 }
+
 func (b *Broker) capabilityKey(ctx context.Context, a frontend.SessionAccess) (deviceKey, error) {
 	v, err := b.viewer(ctx, a.Viewer)
 	if err != nil {

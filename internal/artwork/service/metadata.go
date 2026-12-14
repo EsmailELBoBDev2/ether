@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"image"
 	"strconv"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -355,6 +357,13 @@ type artworkMetadata struct {
 	// usedAt is the row's used_at as last read or touched (Unix seconds).
 	usedAt int64
 }
+
+func (m artworkMetadata) complete() bool {
+	return m.width > 0 && m.height > 0 && m.blurhash != "" && m.thumbhash != ""
+}
+
+var errTemporaryArtwork = errors.New("temporary artwork")
+
 type artworkMetadataJob struct {
 	key     string
 	request frontend.ArtworkRequest
@@ -565,7 +574,11 @@ func (q *MetadataQueue) run() {
 			persist := q.persistable(ctx, job.request)
 			if persist {
 				err = q.compute(ctx, job)
-				metadata, loadErr = q.load(ctx, job.key)
+				if errors.Is(err, errTemporaryArtwork) {
+					loadErr = err
+				} else {
+					metadata, loadErr = q.load(ctx, job.key)
+				}
 				if err == nil {
 					err = loadErr
 				}
@@ -579,7 +592,7 @@ func (q *MetadataQueue) run() {
 				q.memory.Add(job.key, metadata)
 			}
 			delete(q.pending, job.key)
-			if err != nil && q.ctx.Err() == nil {
+			if err != nil && !errors.Is(err, errTemporaryArtwork) && q.ctx.Err() == nil {
 				if len(q.retry) >= 1024 {
 					for key, until := range q.retry {
 						if !time.Now().Before(until) {
@@ -616,7 +629,7 @@ func (q *MetadataQueue) compute(ctx context.Context, job artworkMetadataJob) err
 		return core.ErrUnauthorized
 	}
 	job.request.Viewer = viewer
-	if metadata, err := q.load(ctx, job.key); err == nil && metadata.thumbhash != "" {
+	if metadata, err := q.load(ctx, job.key); err == nil && metadata.complete() {
 		return nil
 	} else if err != nil && err != sql.ErrNoRows {
 		return err
@@ -645,7 +658,7 @@ func (q *MetadataQueue) compute(ctx context.Context, job artworkMetadataJob) err
 		defer cancel()
 		_, _ = q.db.ExecContext(cleanup, `DELETE FROM artwork_image_metadata_claims WHERE image_key=? AND token=?`, job.key, token)
 	}()
-	if metadata, err := q.load(ctx, job.key); err == nil && metadata.thumbhash != "" {
+	if metadata, err := q.load(ctx, job.key); err == nil && metadata.complete() {
 		return nil
 	} else if err != nil && err != sql.ErrNoRows {
 		return err
@@ -654,7 +667,8 @@ func (q *MetadataQueue) compute(ctx context.Context, job artworkMetadataJob) err
 	if err != nil {
 		return err
 	}
-	_, err = q.db.ExecContext(ctx, `INSERT INTO artwork_image_metadata(image_key,width,height,blurhash,thumbhash,used_at) VALUES(?,?,?,?,?,?) ON CONFLICT(image_key) DO UPDATE SET thumbhash=excluded.thumbhash,used_at=excluded.used_at WHERE artwork_image_metadata.thumbhash=''`, job.key, m.width, m.height, m.blurhash, m.thumbhash, time.Now().Unix())
+	_, err = q.db.ExecContext(ctx, `INSERT INTO artwork_image_metadata(image_key,width,height,blurhash,thumbhash,used_at) VALUES(?,?,?,?,?,?) ON CONFLICT(image_key) DO UPDATE SET width=excluded.width,height=excluded.height,blurhash=excluded.blurhash,thumbhash=excluded.thumbhash,used_at=excluded.used_at
+WHERE artwork_image_metadata.width<=0 OR artwork_image_metadata.height<=0 OR artwork_image_metadata.blurhash='' OR artwork_image_metadata.thumbhash=''`, job.key, m.width, m.height, m.blurhash, m.thumbhash, time.Now().Unix())
 	return err
 }
 
@@ -670,9 +684,13 @@ func (q *MetadataQueue) hash(ctx context.Context, job artworkMetadataJob) (artwo
 }
 
 func (q *MetadataQueue) hashImage(ctx context.Context, job artworkMetadataJob) (artworkMetadata, error) {
+	ctx = kitimages.TrackCachePolicy(ctx)
 	data, _, err := q.read(ctx, job.request, job.image, frontend.ArtworkTransform{})
 	if err != nil {
 		return artworkMetadata{}, err
+	}
+	if kitimages.NoStore(ctx) {
+		return artworkMetadata{}, errTemporaryArtwork
 	}
 	if len(data) == 0 || len(data) > 15<<20 {
 		return artworkMetadata{}, core.ErrNotAvailable
@@ -697,7 +715,7 @@ func (q *MetadataQueue) hashImage(ctx context.Context, job artworkMetadataJob) (
 	if q.RememberHashes != nil {
 		q.RememberHashes(ctx, data, hash, thumbhash)
 	}
-	return artworkMetadata{width: cfg.Width, height: cfg.Height, blurhash: hash, thumbhash: thumbhash}, nil
+	return artworkMetadata{width: decoded.Bounds().Dx(), height: decoded.Bounds().Dy(), blurhash: hash, thumbhash: thumbhash}, nil
 }
 
 // Wait joins workers after the owning context is cancelled.

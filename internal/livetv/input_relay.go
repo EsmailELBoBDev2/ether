@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"log/slog"
@@ -110,11 +111,13 @@ type inputGrant struct {
 	// splitPrograms ends each reader's playlist at the provider's next
 	// discontinuity, so one ffmpeg run never crosses a program change
 	// (an owned relay producer; see hlsMedia.programCut).
-	splitPrograms atomic.Bool
-	copyFallback  atomic.Pointer[relayCopyInput]
-	refreshable   bool
-	streamRenewAt time.Time
-	streamDenied  atomic.Bool
+	splitPrograms  atomic.Bool
+	ownedRelay     atomic.Bool
+	renewalBacklog atomic.Bool
+	copyFallback   atomic.Pointer[relayCopyInput]
+	refreshable    bool
+	streamRenewAt  time.Time
+	streamDenied   atomic.Bool
 	// histChannel/histSrc name the source in its history (the session's
 	// original source entry, not the resolved URL); immutable.
 	histChannel string
@@ -822,6 +825,12 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	if h := g.hlsIfAny(); h != nil {
+		if end, ok := h.endedManifest(raw); ok {
+			s.writeRelayManifest(w, g, end.base, end.body, true)
+			return
+		}
+	}
 	// The input itself is read through its shared provider connection.
 	if root && s.serveTapped(w, r, g, raw) {
 		return
@@ -829,14 +838,6 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 	// A Steady grant's segments may already be in memory.
 	if !root && s.servePrefetched(w, r, g, raw) {
 		return
-	}
-	if g.splitPrograms.Load() {
-		if h := g.hlsIfAny(); h != nil {
-			if ended, ok := h.endedManifest(raw); ok {
-				s.writeRelayManifest(w, g, ended.base, ended.body, true)
-				return
-			}
-		}
 	}
 	// Separate video/audio playlists of a demuxed HLS master align their
 	// starting windows on open before ffmpeg begins demuxing.
@@ -940,15 +941,37 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(res.StatusCode)
 	rc := http.NewResponseController(w)
 	buf := make([]byte, 32<<10)
+	var fingerprint hash.Hash
+	var rangeLen, rangeOff int64
+	if segment && g.refreshable && g.ownedRelay.Load() {
+		if res.StatusCode == http.StatusOK && r.Header.Get("Range") == "" {
+			fingerprint = sha256.New()
+		} else if span, _, _ := strings.Cut(res.Header.Get("Content-Range"), "/"); res.StatusCode == http.StatusPartialContent {
+			if _, err := fmt.Sscanf(span, "bytes %d-%d", &rangeOff, &rangeLen); err == nil && rangeLen >= rangeOff {
+				rangeLen = rangeLen - rangeOff + 1
+				fingerprint = sha256.New()
+			}
+		}
+	}
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
+			if fingerprint != nil {
+				_, _ = fingerprint.Write(buf[:n])
+			}
 			_ = rc.Flush()
 		}
 		if err != nil {
+			if err == io.EOF && fingerprint != nil {
+				var digest [sha256.Size]byte
+				fingerprint.Sum(digest[:0])
+				if h := g.hlsIfAny(); h != nil {
+					h.deliveredForRenewal(raw, digest, rangeLen, rangeOff)
+				}
+			}
 			return
 		}
 	}

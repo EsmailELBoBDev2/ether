@@ -80,17 +80,18 @@ type relayProducer struct {
 	sess         atomic.Pointer[session]
 	caps         core.ClientCaps // the relay's output capabilities
 
-	launchMu  sync.Mutex // serializes replacement with background overlap startup
-	mu        sync.Mutex
-	hls       core.HLSSession
-	cancel    context.CancelFunc
-	info      core.MediaInfo // the current source's probe
-	dec       core.Decision
-	cut       time.Duration
-	gen       int
-	ingest    *hlsIngest
-	escalated bool
-	copyFirst bool
+	launchMu         sync.Mutex // serializes replacement with background overlap startup
+	mu               sync.Mutex
+	hls              core.HLSSession
+	cancel           context.CancelFunc
+	info             core.MediaInfo // the current source's probe
+	dec              core.Decision
+	cut              time.Duration
+	gen              int
+	ingest           *hlsIngest
+	escalated        bool
+	copyFirst        bool
+	renewalPositions relaySourcePositions // retained across failed renewal attempts in the run loop
 	// hedge is a re-encode started beside a copy producer that is slow to
 	// cut its first segment; whichever cuts first becomes the producer.
 	hedge *relayHedge
@@ -339,6 +340,10 @@ func (p *relayProducer) launch(ctx context.Context, info core.MediaInfo, dec cor
 	// the relay races through that backlog and the timeline holds it.
 	hlsInput := info.Container == "hls"
 	backlog := hlsInput && !newFormat && p.s.stabilityReserve(ss.info.Channel) > 0
+	if g := p.s.sessionGrant(ss); g != nil {
+		g.ownedRelay.Store(true)
+		backlog = backlog || g.renewalBacklog.Load() && !newFormat
+	}
 	if hlsInput {
 		// FFmpeg cannot follow a provider's program change inside one run:
 		// a new encoder's PIDs become new streams the run never mapped, so
@@ -1465,15 +1470,20 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	grantSrc.URL = raw
 	grantSrc.Headers = rawHdrs
 	renew := src.streamOpenURL != "" && !probe
+	previous := p.s.sessionGrant(ss)
 	if renew {
 		p.tl.producerChanging()
+		if previous != nil && previous.ownedRelay.Load() {
+			if h := previous.hlsIfAny(); h != nil {
+				p.renewalPositions = p.drainForRenewal(sctx, h)
+			}
+		}
 	}
 	// End the old readers before revoking their URL. Otherwise the old
 	// muxer can keep restarting against a grant we just removed.
 	p.launchMu.Lock()
 	p.retireForReplacement()
 	p.launchMu.Unlock()
-	previous := p.s.sessionGrant(ss)
 	p.s.revokeInput(ss)
 	if previous.copyInputFailingOver() && previous.source != "" && previous.source == providerSourceID(c, src) {
 		// Give the other renditions a chance to drop the failed grant so
@@ -1513,6 +1523,11 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	if _, _, err := p.s.sniffInput(sctx, ss, 7); err != nil {
 		return err
 	}
+	if renew {
+		if err := p.s.prepareRenewal(sctx, p.s.sessionGrant(ss), ss.sniffedManifestFor(raw), p.renewalPositions); err != nil {
+			return err
+		}
+	}
 	p.mu.Lock()
 	info, dec, cut := p.info, p.dec, p.cut
 	p.mu.Unlock()
@@ -1531,6 +1546,7 @@ func (p *relayProducer) switchSource(ctx context.Context, ss *session, c Channel
 	err = p.start(sctx, info, dec, cut, false, !renew)
 	started = err == nil
 	if started {
+		p.renewalPositions = relaySourcePositions{}
 		ss.mu.Lock()
 		ss.info.ActiveSourceID = src.ID
 		ss.mu.Unlock()

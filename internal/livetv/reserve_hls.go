@@ -384,7 +384,12 @@ type hlsList struct {
 	// independently (Pluto TV lists video 12 and audio 11 for the same
 	// moment). The relay then lost 5 s of audio, dropped its opening cut and
 	// waited a whole segment longer to start.
-	seqShift int64
+	seqShift        int64
+	renewalWindow   mediaPlaylist
+	renewalBody     []byte
+	renewalMedia    *hlsMedia
+	renewalPosition sourcePosition
+	renewalEnd      hlsAlignedSnap
 }
 
 func (g *inputGrant) hlsIfAny() *hlsInput {
@@ -534,7 +539,12 @@ func (h *hlsInput) mediaFor(raw string, body []byte, base *url.URL, reader bool)
 	now := time.Now()
 	h.mu.Lock()
 	l := h.ensureListLocked(raw)
+	if end := l.renewalEnd.body; end != nil {
+		h.mu.Unlock()
+		return end, nil
+	}
 	h.recordListLocked(l, m, now)
+	h.rememberRenewalWindow(l, body, m)
 	reserve := h.g.reserve
 	if !l.initialized {
 		if h.demux.hasAnchor && h.isDemuxedAudioLocked(raw) {
@@ -658,8 +668,13 @@ func (l *hlsList) endAtProgramCut(m *hlsMedia) []byte {
 func (h *hlsInput) endedManifest(raw string) (hlsAlignedSnap, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if l := h.lists[raw]; l != nil && l.cut >= 0 {
-		return l.cutManifest, true
+	if l := h.lists[raw]; l != nil {
+		if l.renewalEnd.body != nil {
+			return l.renewalEnd, true
+		}
+		if h.g.splitPrograms.Load() && l.cut >= 0 {
+			return l.cutManifest, true
+		}
 	}
 	return hlsAlignedSnap{}, false
 }
@@ -1038,6 +1053,8 @@ func (h *hlsInput) applyDemuxedPair(
 	al := h.ensureListLocked(aRaw)
 	h.recordListLocked(vl, vm, now)
 	h.recordListLocked(al, am, now)
+	h.rememberRenewalWindow(vl, vBody, vm)
+	h.rememberRenewalWindow(al, aBody, am)
 
 	reserve := h.g.reserve
 	priorStream := func(l *hlsList) bool {
@@ -1386,6 +1403,10 @@ func (h *hlsInput) poll(raw string) {
 		l := h.lists[raw]
 		wait := 6 * time.Second
 		if l != nil {
+			if l.renewalEnd.body != nil {
+				h.mu.Unlock()
+				return
+			}
 			wait = max(time.Second, l.target/2)
 			if since := time.Since(l.fetchedAt); since < wait {
 				wait -= since

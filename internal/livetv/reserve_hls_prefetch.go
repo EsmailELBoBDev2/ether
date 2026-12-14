@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"crypto/sha256"
 	"io"
 	"mime"
 	"net/http"
@@ -247,7 +248,9 @@ func (s *Service) servePrefetched(w http.ResponseWriter, r *http.Request, g *inp
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(cached.body)))
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(cached.body)
+		if n, err := w.Write(cached.body); err == nil && n == len(cached.body) && g.refreshable && g.ownedRelay.Load() {
+			h.deliveredForRenewal(raw, sha256.Sum256(cached.body), 0, 0)
+		}
 		return true
 	}
 	f := h.prefetched(raw)
@@ -293,6 +296,8 @@ wait:
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(f.body)))
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(f.body)
+	if n, err := w.Write(f.body); err == nil && n == len(f.body) && g.refreshable && g.ownedRelay.Load() {
+		h.deliveredForRenewal(raw, sha256.Sum256(f.body), 0, 0)
+	}
 	return true
 }

@@ -9,6 +9,7 @@ import (
 )
 
 func init() {
+	store.Register("onair", 7, "SELECT 1;")
 	store.RegisterApply("onair", 7, alignStylePackageIDs)
 }
 

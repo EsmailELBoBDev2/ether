@@ -214,7 +214,12 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 	}
 	movieMode := input.availability.ModeFor(hiddenMovies)
 	movieGate := movieMode == config.ModePlayable && !input.availability.DisableMovieEvidenceGate && input.movieFeed
-	showGate := input.availability.ModeFor(hiddenShows) == config.ModePlayable && input.tvFeed
+	showGate := input.availability.ModeFor(hiddenShows) == config.ModePlayable
+	f.GateShowAired = showGate && !input.tvFeed
+	if showGate && (s.hasGateTable || f.GateShowAired) {
+		f.GateNow = input.now.Unix()
+		f.ShowGateCutoff = input.now.Add(-showEvidence).Unix()
+	}
 	f.DigitalDiscovery = movieMode == config.ModeDigital
 	f.DigitalDateEvidence = input.availability.DigitalDateEvidence
 	if f.DigitalDateEvidence {
@@ -231,9 +236,8 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 		if movieGate {
 			f.MovieGateCutoff = input.now.Add(-time.Duration(input.availability.EffectiveMovieEvidenceDays()) * 24 * time.Hour).Unix()
 		}
-		if showGate {
+		if showGate && input.tvFeed {
 			f.EpisodeGateCutoff = input.episodeGateCutoff.Unix()
-			f.ShowGateCutoff = input.now.Add(-showEvidence).Unix()
 		}
 		return f, nil
 	}
@@ -243,7 +247,7 @@ func (s *Service) PagingFilter(ctx context.Context, f core.Filter) (core.Filter,
 		if kind == hiddenMovies && !f.DigitalDiscovery && !movieGate {
 			continue
 		}
-		if kind != hiddenMovies && !showGate {
+		if kind != hiddenMovies && (!showGate || !input.tvFeed) {
 			continue
 		}
 		var seq int64

@@ -45,6 +45,7 @@ func clearGateFields(f *core.Filter) {
 	f.GatePolicy = ""
 	f.MovieGateCutoff = 0
 	f.ShowGateCutoff = 0
+	f.GateShowAired = false
 	f.EpisodeGateCutoff = 0
 	f.GateNow = 0
 	f.GateUpcomingMovies = false
@@ -130,29 +131,57 @@ func movieGateSQL(alias string, f core.Filter, nowTS int64) (string, []any) {
 	return sb.String(), args
 }
 
+func airedShowEpisodesSQL(alias string) string {
+	return "SELECT 1 FROM catalog_titles ce WHERE ce.show_key=" + alias + ".key AND ce.type='episode' AND ce.season>0 AND ce.release_known=1 AND ce.adult=0 AND ce.released_ts<=?"
+}
+
 // showGateSQL builds the sticky release-gate clause for a show row aliased as
 // alias. Shows premiered at or before ShowGateCutoff bypass the episode check
 // immediately; first-day series require at least one released regular episode
 // that is either settled or present in availability_gate (or a synthetic S01E01
 // gate row when TMDB has not mirrored any regular episodes yet).
 func showGateSQL(alias string, f core.Filter, nowTS int64) (string, []any) {
-	if f.GatePolicy == "" || f.ShowGateCutoff == 0 {
+	if f.ShowGateCutoff == 0 || (f.GatePolicy == "" && !f.GateShowAired) {
 		return "", nil
 	}
 	gNow := gateNowTS(f, nowTS)
+	episodeEvidence, episodeArgs := gateEvidenceSQL("ce.key", f)
+	airedEpisodes := airedShowEpisodesSQL(alias)
+	if f.GateShowAired {
+		// Without a feed, only a real aired child can establish the show.
+		// During the premiere window that child still needs evidence.
+		if f.GatePolicy == "" {
+			episodeEvidence = "EXISTS (SELECT 1 FROM availability_releases ar WHERE ar.rating_key=ce.key AND ar.state='verified' LIMIT 1 OFFSET 0)"
+			episodeArgs = nil
+		}
+		clause := "(" + alias + ".manual_type<>'' OR EXISTS (" + airedEpisodes +
+			" AND (+" + alias + ".released_ts<=? OR " + episodeEvidence + ") LIMIT 1 OFFSET 0))"
+		return clause, append([]any{gNow, f.ShowGateCutoff}, episodeArgs...)
+	}
 	epCutoff := f.EpisodeGateCutoff
 	if epCutoff == 0 {
 		epCutoff = f.ShowGateCutoff
 	}
 	synthKey := fmt.Sprintf("(%d+(%s.key-%d)*10000000)", int64(core.EpisodeKey(0, 1, 1)), alias, int64(core.ShowKey(0)))
-	episodeEvidence, episodeArgs := gateEvidenceSQL("ce.key", f)
 	synthEvidence, synthArgs := gateEvidenceSQL(synthKey, f)
 	clause := "(+" + alias + ".released_ts<=? OR +" + alias + ".released_ts>? OR " +
-		"EXISTS (SELECT 1 FROM catalog_titles ce WHERE ce.show_key=" + alias + ".key AND ce.type='episode' AND ce.season>0 AND ce.release_known=1 AND ce.adult=0 AND ce.released_ts<=? AND (+ce.released_ts<=? OR " + episodeEvidence + ") LIMIT 1 OFFSET 0) OR " +
+		"EXISTS (" + airedEpisodes + " AND (+ce.released_ts<=? OR " + episodeEvidence + ") LIMIT 1 OFFSET 0) OR " +
 		"(NOT EXISTS (SELECT 1 FROM catalog_titles ce WHERE ce.show_key=" + alias + ".key AND ce.type='episode' AND ce.season>0 LIMIT 1 OFFSET 0) AND " + synthEvidence + "))"
 	args := append([]any{f.ShowGateCutoff, gNow, gNow, epCutoff}, episodeArgs...)
 	args = append(args, synthArgs...)
 	return clause, args
+}
+
+// A playback pin can provide premiere evidence for a show that has aired.
+// Keep the aired-child requirement outside the pin bypass in discovery.
+func (c *Catalog) gateWithPlaybackPins(alias, predicate string, f core.Filter, nowTS int64, args []any) (string, []any) {
+	gate := c.orPlaybackPin(alias, predicate)
+	if gate != predicate && f.GateShowAired && (f.Type == "" || f.Type == core.TypeShow) {
+		gate = "(" + gate + " AND (" + alias + ".type<>'show' OR " + alias + ".manual_type<>'' OR EXISTS (" +
+			airedShowEpisodesSQL(alias) + " LIMIT 1 OFFSET 0)))"
+		args = append(args, gateNowTS(f, nowTS))
+	}
+	return gate, args
 }
 
 // episodeGateSQL builds the sticky release-gate clause for an episode row.
@@ -177,7 +206,7 @@ func episodeGateSQL(alias string, f core.Filter, nowTS int64) (string, []any) {
 // browseGateConds returns the sticky availability_gate SQL predicates for
 // browseWhere on table alias "t".
 func browseGateConds(f core.Filter, nowTS int64) ([]string, []any) {
-	if f.GatePolicy == "" {
+	if f.GatePolicy == "" && !f.GateShowAired {
 		return nil, nil
 	}
 	var conds []string
@@ -230,7 +259,7 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 	nowTS := c.now().Unix()
 	var parts []string
 	var args []any
-	if f.GatePolicy != "" {
+	if f.GatePolicy != "" || f.GateShowAired {
 		if mc, ma := movieGateSQL(alias, f, nowTS); mc != "" {
 			parts = append(parts, "("+alias+".type<>'movie' OR "+mc+")")
 			args = append(args, ma...)
@@ -284,14 +313,18 @@ func (c *Catalog) searchGateConds(ctx context.Context, alias string) (string, []
 	if len(parts) == 0 {
 		return "", nil
 	}
-	return c.orPlaybackPin(alias, "("+strings.Join(parts, " AND ")+")"), args
+	return c.gateWithPlaybackPins(alias, "("+strings.Join(parts, " AND ")+")", f, nowTS, args)
 }
 
 // PublishedDiscoveryShows checks availability for the provided series keys
 // with the same evidence predicate as catalogue paging.
 func (c *Catalog) PublishedDiscoveryShows(ctx context.Context, keys []core.RatingKey, f core.Filter) (map[core.RatingKey]bool, error) {
 	visible := make(map[core.RatingKey]bool, len(keys))
-	gate, gateArgs := showGateSQL("t", f, c.now().Unix())
+	nowTS := c.now().Unix()
+	gate, gateArgs := showGateSQL("t", f, nowTS)
+	if f.GateShowAired {
+		gate, gateArgs = c.gateWithPlaybackPins("t", gate, f, nowTS, gateArgs)
+	}
 	for part := range store.Chunks(keys, 500) {
 		member, args := c.keyMembership("t.key", false, part)
 		if gate != "" {

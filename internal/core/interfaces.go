@@ -159,6 +159,7 @@ type Filter struct {
 	GatePolicy         string `json:"-"`
 	MovieGateCutoff    int64  `json:"-"`
 	ShowGateCutoff     int64  `json:"-"`
+	GateShowAired      bool   `json:"-"` // In the date fallback, a series still needs an aired episode.
 	EpisodeGateCutoff  int64  `json:"-"`
 	GateNow            int64  `json:"-"`
 	GateUpcomingMovies bool   `json:"-"`

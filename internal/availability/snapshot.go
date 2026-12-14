@@ -85,7 +85,7 @@ func (input discoverySnapshot) usesReleaseDate(kind core.MediaType) bool {
 	case core.TypeMovie:
 		return input.availability.ModeFor(hiddenMovies) == config.ModePlayable &&
 			!input.availability.DisableMovieEvidenceGate && !input.movieFeed
-	case core.TypeShow, core.TypeEpisode:
+	case core.TypeEpisode:
 		return input.availability.ModeFor(hiddenShows) == config.ModePlayable && !input.tvFeed
 	}
 	return false

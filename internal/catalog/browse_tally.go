@@ -321,6 +321,11 @@ type tallyShape struct {
 // is counted directly.
 func (c *Catalog) tallyShape(f core.Filter) (tallyShape, bool) {
 	var s tallyShape
+	if f.GateShowAired && f.Type != core.TypeMovie {
+		// Even older shows can fail this child predicate. Count the exact
+		// browse predicate instead of correcting a time-bounded tally.
+		return s, false
+	}
 	switch f.Type {
 	case core.TypeMovie, core.TypeShow:
 		s.types = []string{string(f.Type)}

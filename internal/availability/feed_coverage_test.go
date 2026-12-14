@@ -33,7 +33,7 @@ func TestPlayableDiscoveryUsesReleaseDatesForKindsWithoutAFeed(t *testing.T) {
 			for _, item := range []struct {
 				title core.Title
 				gated bool
-			}{{movie, tc.movies}, {show, tc.tv}, {episode, tc.tv}} {
+			}{{movie, tc.movies}, {show, true}, {episode, tc.tv}} {
 				got := x.s.FilterDiscovery(ctx, []core.Title{item.title})
 				wantCode := "release_date"
 				if item.gated {
@@ -47,7 +47,7 @@ func TestPlayableDiscoveryUsesReleaseDatesForKindsWithoutAFeed(t *testing.T) {
 
 			filter, err := x.s.PagingFilter(ctx, core.Filter{})
 			if err != nil || (filter.MovieGateCutoff != 0) != tc.movies ||
-				(filter.ShowGateCutoff != 0) != tc.tv || (filter.EpisodeGateCutoff != 0) != tc.tv {
+				filter.ShowGateCutoff == 0 || filter.GateShowAired == tc.tv || (filter.EpisodeGateCutoff != 0) != tc.tv {
 				t.Fatalf("paging filter=%+v, err=%v", filter, err)
 			}
 		})

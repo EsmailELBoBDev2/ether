@@ -18,11 +18,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-type premiereNoNetwork struct{ t *testing.T }
+type premiereNoNetwork struct {
+	t      *testing.T
+	noFeed bool
+}
 
 func (f premiereNoNetwork) FeedSources() []core.ReleaseFeed {
-	// These tests exercise titles waiting for evidence from a configured feed.
-	return []core.ReleaseFeed{{ID: "f", Name: "Fake", Generation: "one", Supported: true}}
+	return []core.ReleaseFeed{{ID: "f", Name: "Fake", Generation: "one", Supported: !f.noFeed}}
 }
 func (f premiereNoNetwork) Recent(context.Context, string, int, int) ([]core.Release, error) {
 	f.t.Fatal("unexpected feed request")
@@ -65,7 +67,7 @@ func TestPremiereVisibilityBeforePaginationAndSearch(t *testing.T) {
 	}
 	r := resolver.New(nil, nil, db, cfg, resolver.Options{PinVisibilityChanged: c.InvalidatePlaybackPinVisibility})
 	defer r.Close()
-	a, err := availability.New(availability.Deps{DB: db, Config: func() config.Config { return cfg }, Feeds: premiereNoNetwork{t}, Catalog: c, Validator: r, Now: func() time.Time { return now }})
+	a, err := availability.New(availability.Deps{DB: db, Config: func() config.Config { return cfg }, Feeds: premiereNoNetwork{t: t}, Catalog: c, Validator: r, Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,12 +76,21 @@ func TestPremiereVisibilityBeforePaginationAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapped := availabilityCatalog{Catalog: c, availability: a}
-	console := core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole)
-	a.RecordSearch(console, ep, []core.Release{{ID: "proof", Name: "D.Premiere.S01E01.1080p.WEB-DL", Indexer: "Fake", NZBURL: "https://example.invalid/release"}})
-	if p, e := wrapped.Browse(t.Context(), core.BrowseQuery{Filter: core.Filter{Type: core.TypeShow}, Sort: core.SortTitle, Limit: 10}); e != nil || p.Total != 1 || len(p.Items) != 1 || p.Items[0].Key != core.ShowKey(5) {
-		t.Fatalf("unverified RecordSearch opened premiere show: %+v %v", p, e)
+	checkHidden := func() {
+		t.Helper()
+		if p, e := wrapped.Browse(t.Context(), core.BrowseQuery{Filter: core.Filter{Type: core.TypeShow}, Sort: core.SortTitle, Limit: 10}); e != nil || p.Total != 1 || len(p.Items) != 1 || p.Items[0].Key != core.ShowKey(5) {
+			t.Fatalf("unverified RecordSearch opened premiere show: %+v %v", p, e)
+		}
 	}
-	a.Observe(t.Context(), ep, core.Release{ID: "proof", Name: "D.Premiere.S01E01.1080p.WEB-DL", Indexer: "Fake"})
+	proof := core.Release{ID: "proof", Name: "D.Premiere.S01E01.1080p.WEB-DL", Indexer: "Fake"}
+	a.RecordSearch(t.Context(), ep, []core.Release{proof})
+	checkHidden()
+	console := core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole)
+	consoleRelease := proof
+	consoleRelease.NZBURL = "https://example.invalid/release"
+	a.RecordSearch(console, ep, []core.Release{consoleRelease})
+	checkHidden()
+	a.Observe(t.Context(), ep, proof)
 	for offset, want := range []core.RatingKey{core.ShowKey(4), core.ShowKey(5)} {
 		p, e := wrapped.Browse(t.Context(), core.BrowseQuery{Filter: core.Filter{Type: core.TypeShow}, Sort: core.SortTitle, Limit: 1, Offset: offset})
 		if e != nil || p.Total != 2 || len(p.Items) != 1 || p.Items[0].Key != want {
@@ -119,6 +130,92 @@ func TestPremiereVisibilityBeforePaginationAndSearch(t *testing.T) {
 		t.Fatalf("show with pinned premiere: %+v %v", p, err)
 	}
 
+}
+
+func TestNoFeedSeriesRequiresAiredEpisodeAndPremiereEvidence(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
+	cfg := config.Defaults(t.TempDir())
+	cfg.Usenet.Providers = []config.UsenetProvider{{Host: "fake", Enabled: true}}
+	c, err := catalog.New(db, nil, cfg.Catalog, slog.New(slog.DiscardHandler), catalog.WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, premiere := now.Add(-48*time.Hour), now.Add(-time.Hour)
+	var shows []core.Title
+	for i, item := range []struct {
+		title    string
+		released time.Time
+		hasChild bool
+		childAir time.Time
+	}{
+		{"A Empty", old, false, time.Time{}},
+		{"B Future Child", old, true, now.Add(72 * time.Hour)},
+		{"C Unknown Child", old, true, time.Time{}},
+		{"D Premiere", premiere, true, premiere},
+		{"E Classic", old, true, old},
+		{"F Recent", premiere, true, premiere},
+	} {
+		id := int64(i + 1)
+		show := core.Title{Key: core.ShowKey(id), Type: core.TypeShow, Title: item.title, Released: item.released, Language: "en"}
+		shows = append(shows, show)
+		if err := c.UpsertTitle(ctx, show, true); err != nil {
+			t.Fatal(err)
+		}
+		if item.hasChild {
+			ep := core.Title{Key: core.EpisodeKey(id, 1, 1), Type: core.TypeEpisode, ShowKey: show.Key,
+				ShowTitle: show.Title, Season: 1, Episode: 1, Released: item.childAir}
+			if err := c.UpsertTitle(ctx, ep, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	movie := core.Title{Key: core.MovieKey(7), Type: core.TypeMovie, Title: "Recent Movie", Released: premiere}
+	if err := c.UpsertTitle(ctx, movie, true); err != nil {
+		t.Fatal(err)
+	}
+	r := resolver.New(nil, nil, db, cfg, resolver.Options{})
+	defer r.Close()
+	a, err := availability.New(availability.Deps{DB: db, Config: func() config.Config { return cfg },
+		Feeds: premiereNoNetwork{t: t, noFeed: true}, Catalog: c, Validator: r, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	wrapped := availabilityCatalog{Catalog: c, availability: a}
+	assertShows := func(want ...core.RatingKey) {
+		t.Helper()
+		p, err := wrapped.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeShow}, Sort: core.SortTitle, Limit: 10})
+		if err != nil || p.Total != len(want) || len(p.Items) != len(want) {
+			t.Fatalf("browse shows: got %+v, %v, want %v", p, err, want)
+		}
+		visible := a.FilterDiscoveryCurrent(ctx, shows)
+		if len(visible) != len(want) {
+			t.Fatalf("discovery shows: got %+v, want %v", visible, want)
+		}
+		for i, key := range want {
+			if p.Items[i].Key != key || visible[i].Key != key {
+				t.Fatalf("show %d: browse=%d discovery=%d want=%d", i, p.Items[i].Key, visible[i].Key, key)
+			}
+		}
+	}
+	assertShows(core.ShowKey(5))
+	ep, err := c.CachedTitle(ctx, core.EpisodeKey(4, 1, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := core.Release{ID: "proof", Name: "D.Premiere.S01E01.1080p.WEB-DL", Indexer: "Fake"}
+	a.RecordSearch(ctx, ep, []core.Release{proof})
+	assertShows(core.ShowKey(5))
+	a.Observe(ctx, ep, proof)
+	assertShows(core.ShowKey(4), core.ShowKey(5))
+	now = premiere.Add(24 * time.Hour)
+	assertShows(core.ShowKey(4), core.ShowKey(5), core.ShowKey(6))
+	if p, err := wrapped.Browse(ctx, core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}, Limit: 10}); err != nil ||
+		p.Total != 1 || len(p.Items) != 1 || p.Items[0].Key != movie.Key {
+		t.Fatalf("recent movie date fallback: %+v, %v", p, err)
+	}
 }
 
 func TestAvailabilityCatalogFirstCharacterMatchesBrowse(t *testing.T) {
@@ -169,7 +266,7 @@ func TestAvailabilityCatalogFirstCharacterMatchesBrowse(t *testing.T) {
 
 	r := resolver.New(nil, nil, nil, cfg, resolver.Options{})
 	defer r.Close()
-	a, err := availability.New(availability.Deps{DB: db, Config: func() config.Config { return cfg }, Feeds: premiereNoNetwork{t}, Catalog: c, Validator: r, Now: func() time.Time { return now }})
+	a, err := availability.New(availability.Deps{DB: db, Config: func() config.Config { return cfg }, Feeds: premiereNoNetwork{t: t}, Catalog: c, Validator: r, Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +358,7 @@ func TestAvailabilityCatalogFirstCharacterMatchesBrowse(t *testing.T) {
 		labAvail, err := availability.New(availability.Deps{
 			DB:        roDB,
 			Config:    func() config.Config { return labCfg },
-			Feeds:     premiereNoNetwork{t},
+			Feeds:     premiereNoNetwork{t: t},
 			Catalog:   labCat,
 			Validator: r,
 		})

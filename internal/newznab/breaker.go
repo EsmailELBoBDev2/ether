@@ -269,7 +269,7 @@ func callerLeft(ctx context.Context) bool {
 }
 
 func backgroundSearch(ctx context.Context) bool {
-	return core.SpeculativeIndexerWork(ctx) || core.UnattendedIndexerSearch(ctx) ||
+	return core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) ||
 		core.IndexerPurpose(ctx) == core.IndexerPurposeFeed
 }
 

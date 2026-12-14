@@ -3038,7 +3038,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	if usableCache(entry, cacheHit) && len(entry.results) > 0 {
 		return fromCache(entry), true, nil
 	}
-	if core.IndexerSearchCacheOnly(ctx, fresh) {
+	if core.CachedIndexerSearch(ctx) {
 		if usableCache(entry, cacheHit) {
 			return fromCache(entry), true, nil
 		}

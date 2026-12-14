@@ -335,7 +335,7 @@ func (m *Manager) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 	if len(skipIDs) > 0 {
 		ctx = core.WithIndexerSkip(ctx, skipIDs)
 	}
-	m.logSearchAdmission(ctx, req)
+	m.logSearchAdmission(ctx)
 
 	if active == 0 {
 		statuses := make([]core.IndexerSearchStatus, len(slots))
@@ -689,7 +689,7 @@ func (m *Manager) searchClientCoalesced(ctx context.Context, cl *Client, req cor
 }
 
 func (m *Manager) searchClientCoalescedWith(ctx context.Context, cl *Client, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
-	if core.IndexerSearchCacheOnly(ctx, req.Fresh) {
+	if core.CachedIndexerSearch(ctx) {
 		return cl.SearchWith(ctx, req, arrived)
 	}
 	key := cl.indexerID() + "|" + cacheKey(cl, req)

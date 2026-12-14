@@ -9,8 +9,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
-func (m *Manager) logSearchAdmission(ctx context.Context, req core.SearchRequest) {
-	if core.IndexerSearchCacheOnly(ctx, req.Fresh) && debuggate.Enabled(ctx, m.log) {
+func (m *Manager) logSearchAdmission(ctx context.Context) {
+	if core.CachedIndexerSearch(ctx) && debuggate.Enabled(ctx, m.log) {
 		m.log.DebugContext(ctx, "background search admitted no live indexer requests", "purpose", usagePurpose(ctx), "reason", "cache-only context")
 	}
 }
@@ -19,7 +19,7 @@ func (m *Manager) logSearchFailure(ctx context.Context, c *Client, req core.Sear
 	if errors.Is(err, ErrCategoryUnsupported) {
 		return
 	}
-	cacheOnly := core.IndexerSearchCacheOnly(ctx, req.Fresh)
+	cacheOnly := core.CachedIndexerSearch(ctx)
 	if cacheOnly && errors.Is(err, core.ErrForegroundOnly) {
 		// No request was admitted. The warm-up policy logs cache-only
 		// admission separately, and a cache miss is an expected result.

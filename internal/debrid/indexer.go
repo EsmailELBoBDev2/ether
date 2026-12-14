@@ -224,7 +224,7 @@ func (x *Indexer) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 		return res, err
 	}
 	core.NotePrivate(ctx, res.Releases)
-	bounded := core.IndexerSearchCacheOnly(ctx, req.Fresh) ||
+	bounded := core.CachedIndexerSearch(ctx) ||
 		opts.FirstResults || opts.MinResults > 0 || opts.WaitTimeout > 0 || len(res.Pending) > 0
 	var finish func([]core.Release)
 	if owner && !bounded {
@@ -294,7 +294,7 @@ func (x *Indexer) warmAccountLists(ctx context.Context, req core.SearchRequest) 
 	if req.UsenetOnly || x.svc == nil || ctx.Err() != nil {
 		return
 	}
-	warm := !core.IndexerSearchCacheOnly(ctx, req.Fresh)
+	warm := !core.CachedIndexerSearch(ctx)
 	if warm {
 		purpose := core.IndexerPurpose(ctx)
 		warm = purpose == core.IndexerPurposeDetail || purpose == core.IndexerPurposePlayback
@@ -315,7 +315,7 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	started := time.Now()
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	ctx, requests := core.WithSourceRequests(ctx)
-	purpose, cacheOnly := core.IndexerPurpose(ctx), core.IndexerSearchCacheOnly(ctx, req.Fresh)
+	purpose, cacheOnly := core.IndexerPurpose(ctx), core.CachedIndexerSearch(ctx)
 	x.warmAccountLists(ctx, req)
 	var early *earlyChecks
 	if !req.UsenetOnly && !cacheOnly {
@@ -769,14 +769,14 @@ func (x *Indexer) SearchRescue(ctx context.Context, req core.SearchRequest) ([]c
 // indexer did not answer or the cache-check window expired. A gather
 // missing part of the search (an early Play start, another search's shared
 // indexer answer), or a purpose that does not ask
-// (core.CacheHintSearchPurpose), asks nothing. It does not wait: the ask
+// (searchHintsAllowed), asks nothing. It does not wait: the ask
 // runs in the background (AskSearchCacheHints) and its hints are seen by
 // later reads.
 func (x *Indexer) FinishSearch(ctx context.Context, req core.SearchRequest, rels []core.Release, gather *core.SearchGather) {
 	if req.UsenetOnly || x.svc == nil || gather.Incomplete() {
 		return
 	}
-	if ask, charged := core.CacheHintSearchPurpose(ctx); !searchHintsAllowed(ctx, ask, charged) {
+	if !searchHintsAllowed(ctx) {
 		return
 	}
 	x.svc.AskSearchCacheHints(ctx, rels, searchHintKey(req))

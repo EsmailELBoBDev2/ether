@@ -2067,7 +2067,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		return c.cachedCategoryListing(ctx, cats)
 	}
 	speculative := core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx)
-	cacheOnly := core.IndexerSearchCacheOnly(ctx, req.Fresh)
+	cacheOnly := core.CachedIndexerSearch(ctx)
 	if req.Fresh && !cacheOnly {
 		ctx = context.WithValue(ctx, freshSearchKey{}, true)
 	} else {
@@ -2599,7 +2599,7 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	if cfg := c.Config(); !cfg.Enabled {
 		return nil, fmt.Errorf("indexer %q is disabled", c.Name())
 	}
-	if !shadowed(ctx, lane.SiteRescueClient, lane.Rescue, !core.SpeculativeIndexerWork(ctx) && !core.CachedIndexerSearch(ctx)) {
+	if !rescueAllowed(ctx, lane.SiteRescueClient) {
 		// Rescue is Play's second pass; speculative work never fans out.
 		return nil, nil
 	}

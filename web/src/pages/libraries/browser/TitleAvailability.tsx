@@ -17,7 +17,6 @@ import {
   Pin as PinIcon,
   PinOff,
   Undo2,
-  CircleCheck,
   CircleDashed,
   Clock,
   RefreshCw,
@@ -55,7 +54,7 @@ import { PinModeField, pinModeLabel } from "../../releases/pinMode";
 import { RecordDrawer } from "../../sources/form";
 import { evidenceLine, useReleaseEvidence } from "./TitleInspector";
 import { airLabel, episodeState } from "./TitleEpisodes";
-import { shortCode, shortDate, type ScheduleEpisode, type ShowSchedule } from "./titleSchedule";
+import { shortCode, type ScheduleEpisode, type ShowSchedule } from "./titleSchedule";
 
 /**
  * What Ether would play right now: the release it picks first, the
@@ -106,16 +105,14 @@ export function TitleAvailability({
     title.type === "movie" && !arrDownloaded && !revision && !title.isReleased;
 
   const [searchEarly, setSearchEarly] = useState(false);
-  const showEarlySearch = movieUnreleased && !searchEarly;
   const code = evidence.data?.code;
-  const combineReleaseDate = showEarlySearch && code === "release_date";
-  const releaseDate = title.releaseDate || title.homeReleaseDate;
+  const visible =
+    code === "release_date" || code === "search" || code === "playable" || code === "digital";
+  const showEarlySearch = movieUnreleased && !searchEarly && !visible;
 
   return (
     <div className="catalog-tab">
-      {!isShow && !arrDownloaded && !combineReleaseDate ? (
-        <MovieVerdict code={code} title={title} />
-      ) : null}
+      {!isShow && !arrDownloaded ? <MovieVerdict code={code} title={title} /> : null}
       {isShow ? (
         <div className="catalog-avail-pick">
           <label htmlFor="catalog-avail-episode">{t("Episode")}</label>
@@ -145,14 +142,6 @@ export function TitleAvailability({
           )}
         </div>
       ) : null}
-      {isShow && code === "release_date" ? (
-        <Notice icon={<Clock size={16} />}>{evidenceLine("release_date")}</Notice>
-      ) : null}
-      {isShow && code === "search" ? (
-        <Notice tone="good" icon={<CircleCheck size={16} />}>
-          {evidenceLine(code)}
-        </Notice>
-      ) : null}
       {showEarlySearch ? (
         <Notice
           icon={<Clock size={16} />}
@@ -162,9 +151,7 @@ export function TitleAvailability({
             </Button>
           }
         >
-          {combineReleaseDate
-            ? evidenceLine("release_date", releaseDate ? shortDate(releaseDate, today) : undefined)
-            : t("This movie hasn’t been released yet.")}
+          {t("This movie hasn’t been released yet.")}
         </Notice>
       ) : searchKey ? (
         <Sources
@@ -191,7 +178,7 @@ function Notice({
   icon: ReactNode;
   children: ReactNode;
   actions?: ReactNode;
-  tone?: "good" | "warn";
+  tone?: "warn";
 }) {
   return (
     <div className={cn("catalog-notice", tone && `is-${tone}`)}>
@@ -205,23 +192,6 @@ function Notice({
 }
 
 function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
-  if (!code || code === "unknown" || code === "outside") return null;
-  if (code === "release_date")
-    return <Notice icon={<Clock size={16} />}>{evidenceLine(code)}</Notice>;
-  if (code === "search")
-    return (
-      <Notice tone="good" icon={<CircleCheck size={16} />}>
-        {evidenceLine(code)}
-      </Notice>
-    );
-  if (code === "playable" || code === "digital")
-    return (
-      <Notice tone="good" icon={<CircleCheck size={16} />}>
-        {code === "playable"
-          ? t("Viewers see this movie, and Ether has already confirmed a playable release.")
-          : t("Viewers see this movie. Ether finds a release when someone presses play.")}
-      </Notice>
-    );
   if (code === "theatrical")
     return (
       <Notice icon={<Clock size={16} />}>
@@ -239,7 +209,9 @@ function MovieVerdict({ code, title }: { code?: string; title: TitleDetail }) {
         {t("Hidden from viewers: releases exist, but none meets your quality profile yet.")}
       </Notice>
     );
-  return <Notice icon={<CircleDashed size={16} />}>{evidenceLine(code)}</Notice>;
+  return code === "waiting" ? (
+    <Notice icon={<CircleDashed size={16} />}>{evidenceLine(code)}</Notice>
+  ) : null;
 }
 
 const releaseSort = {

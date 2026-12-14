@@ -1084,7 +1084,6 @@
   "m_02bbfd11a6006c": "Actionfilme von 1980 bis 1989, gemischt",
   "m_02bc2102d07acf": "Aktivität · letzte 30 Tage",
   "m_02bc91de0fef68": "Ordner für abgeschlossene Downloads in Ether",
-  "m_02bd92138bd26a": "Zuschauer sehen diesen Film, und Ether hat bereits eine abspielbare Veröffentlichung bestätigt.",
   "m_02bdb75b0665ee": "Abgerufen, während fehlende Artikel repariert wurden.",
   "m_02bddd4029e48e": {
     "one": "Wechselt täglich {count} Titel",
@@ -3973,7 +3972,6 @@
   "m_0a08fc6ffce6da": "Ordnerpfad kopieren",
   "m_0a0944d0cf9ba9": "No accounts match \"{query}\"",
   "m_0a09609d64131e": "{name} wurde übersprungen (Titel ohne Treffer: {count}).",
-  "m_0a0996ed8560e8": "Zuschauer sehen diesen Film. Ether sucht eine Veröffentlichung, sobald jemand auf Wiedergabe drückt.",
   "m_0a0aa43d3c71b3": "Windows startet den Ether-Dienst nach 5 Sekunden wieder – oder nach bis zu einer Minute, wenn er heute schon mehrmals neu gestartet wurde.",
   "m_0a0b9a5c8243c6": "Mehr anzeigen",
   "m_0a0c861befca14": "Alles",

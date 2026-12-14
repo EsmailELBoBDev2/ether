@@ -172,6 +172,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	// a dropped opening cut or a restarted producer must not leave the
 	// first published segment's media seconds away from its playlist place.
 	tl.rebaseMedia = true
+	tl.guardOutputDeadline = caps.Protocol == "vela" && dec.EncodesVideo(info) && !browserRelayStartup(caps)
 	output := liveRelayInfo(info, dec)
 	container := "ts"
 	if dec.Container == transcode.ContainerFMP4 {
@@ -237,6 +238,9 @@ func (s *Service) runRelay(ss *session, p *relayProducer) *ownedLease {
 	runCtx, stop := context.WithCancel(base)
 	s.enableOwnedTimeshift(p.tl, ss.info.Channel)
 	p.tl.stopRecovery = stop
+	if p.tl.guardOutputDeadline {
+		p.tl.warmSlate()
+	}
 	closeProducer := sync.OnceFunc(p.close)
 	go p.tl.run(runCtx)
 	go func() {

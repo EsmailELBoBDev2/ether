@@ -39,6 +39,9 @@ type ownedTimeline struct {
 	// These callbacks read snapshots without waiting on the producer.
 	inputHealth func() (UpstreamHealth, bool)
 	producing   func() bool
+	// An encoded native relay can stop cutting media while transport
+	// packets keep arriving. Protect the player's playlist reload deadline.
+	guardOutputDeadline bool
 	// Relay recovery must finish within a tune budget after media runs out.
 	stopRecovery   context.CancelFunc
 	recoverySince  time.Time
@@ -575,7 +578,8 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 				quiet = liveInputOutage(health, t.target)
 			}
 		}
-		for (t.inputFailed || quiet) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
+		outputLate := t.guardOutputDeadline && (t.slating > 0 || now.Sub(t.lastAt) >= 5*t.target/4)
+		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break
 			}

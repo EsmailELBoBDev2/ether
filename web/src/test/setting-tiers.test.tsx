@@ -112,11 +112,30 @@ describe("setting tiers", () => {
     renderApp("/playback/transcoding");
     expect(await screen.findByLabelText("Streams per viewer", {}, WAIT)).toBeVisible();
     expect(screen.getByLabelText("Server-wide limit")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Delivery" })).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "More options: Who can watch at once" }),
     ).toBeNull();
     expect(hiddenKeys()).not.toContain("streams-per-viewer");
     expect(tierOf("maxStreams", "server")).toBe("essential");
+  });
+
+  it("jumps to the resolution switch when a version setting is unavailable", async () => {
+    const versionMode = settingsIndex().find((hit) => hit.key === "oneVersionPerResolution")!;
+    expect(versionMode.href).toBe("/releases/profiles");
+    expect(tierOf(versionMode.key, versionMode.scope)).toBe("essential");
+    renderApp(settingHref(versionMode.href, "sameQualityAlternatives"), {}, (fake) => {
+      fake.state.config.resolver.oneVersionPerResolution = true;
+    });
+    const mode = await screen.findByRole("switch", { name: "One version per resolution" }, WAIT);
+    expect(mode).toBeChecked();
+    await waitFor(() => expect(document.querySelector(".setting-focus")).toContainElement(mode));
+    fireEvent.click(await screen.findByRole("button", { name: "Show all" }, WAIT));
+    expect(screen.queryByLabelText("Same-quality versions to offer")).toBeNull();
+    expect(screen.queryByLabelText("Offer alternatives at every resolution")).toBeNull();
+    fireEvent.click(mode);
+    expect(screen.getByLabelText("Same-quality versions to offer")).toHaveValue(1);
+    expect(screen.getByLabelText("Offer alternatives at every resolution")).toBeVisible();
   });
 
   it("jumps to a setting lifted out of More options", async () => {

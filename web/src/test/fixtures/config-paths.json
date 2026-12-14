@@ -331,6 +331,7 @@
   "resolver.languageVersions",
   "resolver.maxCandidates",
   "resolver.offerHigherVersions",
+  "resolver.oneVersionPerResolution",
   "resolver.openOnDemandAddonStreams",
   "resolver.optimisticStart",
   "resolver.preferDirectVersions",

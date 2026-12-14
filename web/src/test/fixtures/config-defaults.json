@@ -148,6 +148,7 @@
       "unavailableCooloff": "24h0m0s",
       "maxCandidates": 3,
       "sameQualityAlternatives": 1,
+      "oneVersionPerResolution": false,
       "preferDirectVersions": "prefer",
       "offerHigherVersions": false,
       "blockedGroups": null,

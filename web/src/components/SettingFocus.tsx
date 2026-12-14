@@ -84,11 +84,13 @@ export function SettingAnchor({
 function byData<T extends HTMLElement>(
   root: ParentNode,
   selector: string,
-  attr: "setting" | "more",
+  attr: "setting" | "more" | "settingUnavailable",
   value: string,
 ): T | null {
   return (
-    Array.from(root.querySelectorAll<T>(selector)).find((el) => el.dataset[attr] === value) ?? null
+    Array.from(root.querySelectorAll<T>(selector)).find(
+      (el) => el.dataset[attr] === value && !el.parentElement?.closest("[hidden]"),
+    ) ?? null
   );
 }
 
@@ -111,9 +113,22 @@ export function SettingFocus() {
     const timer = window.setInterval(() => {
       tries++;
       const root = document.querySelector("main") ?? document.body;
-      const anchor = key
+      let anchor = key
         ? byData<HTMLElement>(document.body, "[data-setting]", "setting", key)
         : null;
+      if (key && !anchor) {
+        const unavailable = byData<HTMLElement>(
+          document.body,
+          "[data-setting-unavailable]",
+          "settingUnavailable",
+          key,
+        );
+        const controller = unavailable?.dataset.settingController;
+        if (controller) {
+          revealSetting(controller);
+          anchor = byData<HTMLElement>(document.body, "[data-setting]", "setting", controller);
+        }
+      }
       const row = anchor?.closest<HTMLElement>(".px-5") ?? anchor;
       if (row) {
         window.clearInterval(timer);

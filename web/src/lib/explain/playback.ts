@@ -144,7 +144,7 @@ export const entries: Record<string, Explain> = {
     aliases: ["direct play", "relay", "proxy", "remote playback", "direct stream"],
     config: "server.mediaDelivery",
     summary: "Whether apps may play straight from the source or always go through Ether.",
-    tier: "more",
+    tier: "essential",
     what: "Relay through Ether sends every direct-play file through the server. Auto lets an app fetch the file straight from the source for remote viewers and for local starts on a source that has delivered well before. Redirect to the source sends apps to the source whenever it can. Ether falls back to relaying when the link is not a plain public HTTPS address, may carry credentials, or the source host failed recently.",
     impact:
       "Direct delivery saves the server's upload bandwidth and can start sooner. Ether does not count that traffic in its bandwidth stats. Remote viewers are relayed anyway when you set an upload speed or a remote bitrate limit, so those limits can apply. Applies to every app.",

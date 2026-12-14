@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import type { Explain } from "./index";
 
 /** Releases pages. Sources: orchestration/artifacts/console-redesign/build/sources-stage1.md */
@@ -91,6 +92,28 @@ export const entries: Record<string, Explain> = {
   },
 
   // ---- Releases > Profiles > Version menu (schema fields) ---------------------
+  oneVersionPerResolution: {
+    get label() {
+      return t("One version per resolution");
+    },
+    get summary() {
+      return t(
+        "Show Auto and one copy at each available resolution. This takes the place of extra copies in the version menu.",
+      );
+    },
+    get what() {
+      return t(
+        "Auto stays first, followed by one copy each at 4K, 1080p, 720p and standard definition when available. This replaces extra copies and choices by audio language until you turn it off.",
+      );
+    },
+    get default() {
+      return t("Off");
+    },
+    tier: "essential",
+    config: "resolver.oneVersionPerResolution",
+    aliases: ["one copy", "picture quality", "4k 1080p 720p sd", "versions menu", "version picker"],
+    related: ["offerHigherVersions"],
+  },
   sameQualityAlternatives: {
     label: "Same-quality versions to offer",
     config: "resolver.sameQualityAlternatives",
@@ -102,9 +125,16 @@ export const entries: Record<string, Explain> = {
       "Each extra version is another release Ether has to rank for the menu. Viewers see a longer version list in Plex, Jellyfin, Emby, Vela and Silo.",
     bestFor: "A release sometimes fails and viewers want to switch by hand.",
     avoidWhen: "You want a short menu with only Auto.",
-    suggestion: "Leave at 1. The most you can offer is 3.",
+    get suggestion() {
+      return t("Leave at 1. The most you can offer is 5.");
+    },
     default: "1.",
-    related: ["alternativesPerResolution", "offerHigherVersions", "languageVersions"],
+    related: [
+      "oneVersionPerResolution",
+      "alternativesPerResolution",
+      "offerHigherVersions",
+      "languageVersions",
+    ],
   },
   alternativesPerResolution: {
     label: "Offer alternatives at every resolution",
@@ -119,7 +149,7 @@ export const entries: Record<string, Explain> = {
     bestFor: "Viewers want to pick a lower resolution by hand, for example on a weak connection.",
     avoidWhen: "You want the menu to hold only the closest alternatives to Auto.",
     default: "Off.",
-    related: ["sameQualityAlternatives", "offerHigherVersions"],
+    related: ["oneVersionPerResolution", "sameQualityAlternatives", "offerHigherVersions"],
   },
   languageVersions: {
     label: "Offer a version in each audio language",

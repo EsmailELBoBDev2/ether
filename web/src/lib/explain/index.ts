@@ -4,7 +4,8 @@
  * key `settingsIndex()` and `SettingAnchor` use). A key that several forms reuse
  * (`enabled`, `port`, ...) is keyed `"<scope>/<key>"` instead, e.g.
  * `"server/port"`; scope is the config section the form edits. Content is plain English
- * written from what the server code does; it is not run through `t()`.
+ * written from what the server code does. Translated text uses getters so it
+ * follows the active language.
  *
  * Each console page has its own file in this folder (`playback.ts`,
  * `releases.ts`, ...) that exports `entries`. Every `*.ts` file here except

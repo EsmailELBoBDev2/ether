@@ -464,7 +464,14 @@ export function SchemaField(props: {
     const matches = condition.in
       ? condition.in.some((expected) => matchesSettingValue(actual, expected))
       : matchesSettingValue(actual, condition.equals);
-    if (!matches) return null;
+    if (!matches)
+      return (
+        <span
+          hidden
+          data-setting-unavailable={props.def.key}
+          data-setting-controller={condition.key}
+        />
+      );
   }
   return (
     <SettingAnchor id={props.def.key} scope={scopeOfPath(props.path)}>

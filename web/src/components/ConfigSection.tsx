@@ -219,6 +219,7 @@ export function ConfigSection({
               {fields.map((f, j) => renderField(f, `${f.key}-${j}`))}
               {more.length ? (
                 <MoreOptions
+                  setting={g.id}
                   label={
                     g.title ? t("More options: {title}", { title: g.title }) : t("More options")
                   }

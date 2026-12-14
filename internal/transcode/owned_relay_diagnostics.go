@@ -4,24 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/logredact"
 )
-
-// RelayOpenCopyCut reports the number and approximate media duration of
-// the fMP4 copy cut that ffmpeg is still writing.
-func (s *Session) RelayOpenCopyCut() (int64, time.Duration) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.cur
-	if !s.retainsOwnedFMP4CopyCuts() || r == nil || r.finished || r.stopped || r.produced == 0 {
-		return -1, 0
-	}
-	r.progressMu.Lock()
-	defer r.progressMu.Unlock()
-	return int64(r.next()), r.progress.OutTime - r.liveMedia
-}
 
 // RelayOpeningFailure is available only to in-process callers. Playlist
 // responses keep their existing generic message.

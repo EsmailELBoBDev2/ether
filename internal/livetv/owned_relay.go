@@ -668,7 +668,7 @@ func (p *relayProducer) run(ctx context.Context) {
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
 	var overlong *overlongRelayCut
-	var renewAfter, copyRetryAt time.Time
+	var renewAfter time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
 		inputSession := p.sess.Load()
 		if now := p.s.clockNow(); p.tl.started() && !now.Before(renewAfter) &&
@@ -754,15 +754,6 @@ func (p *relayProducer) run(ctx context.Context) {
 			// the copy muxer's playlist slides past its original position.
 			p.tl.producerChanging()
 			continue
-		}
-		if allowCopyFallback && err == nil && !now.Before(copyRetryAt) && p.tl.started() {
-			if cut := p.openCopyCut(p.tl.targetDuration()); cut != nil {
-				if p.reencodeFromCut(ctx, cut) {
-					p.tl.producerChanging()
-					continue
-				}
-				copyRetryAt = time.Now().Add(time.Second)
-			}
 		}
 		if !warmed && p.tl.started() {
 			warmed = true

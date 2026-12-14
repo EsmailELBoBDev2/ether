@@ -384,7 +384,6 @@ type run struct {
 	previewTap          *previewTap
 	archivePrepared     bool          // written by the output watcher before publishing segment zero
 	pollNext            int           // next playlist segment the watcher has yet to consume
-	liveMedia           time.Duration // completed live media in this run
 	pollDisk            chan struct{} // fences unlocked file work before a replacement can reuse paths
 	playlist            playlistCache // the watcher's last parse of ffmpeg's playlist
 	textSubtitles       map[int]*textSubtitleRead

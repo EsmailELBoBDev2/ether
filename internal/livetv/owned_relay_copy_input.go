@@ -121,23 +121,6 @@ func (in *relayCopyInput) writePlaylist(w http.ResponseWriter, m mediaPlaylist) 
 	_, _ = io.WriteString(w, out.String())
 }
 
-func (p *relayProducer) openCopyCut(target time.Duration) *overlongRelayCut {
-	p.mu.Lock()
-	hls, copyMode := p.hls, p.dec.VideoCopy
-	p.mu.Unlock()
-	open, ok := hls.(interface{ RelayOpenCopyCut() (int64, time.Duration) })
-	if !copyMode || !ok || p.ingest.lastMSN < 0 {
-		return nil
-	}
-	n, dur := open.RelayOpenCopyCut()
-	// The ingest must have queued every cut before the open one. Allow
-	// some slack for muxer timestamps and audio leading the video.
-	if n != p.ingest.lastMSN+1 || dur <= target+500*time.Millisecond {
-		return nil
-	}
-	return &overlongRelayCut{segment: playlistSegment{msn: n, dur: dur}}
-}
-
 func (p *relayProducer) reencodeFromCut(ctx context.Context, cut *overlongRelayCut) bool {
 	p.launchMu.Lock()
 	defer p.launchMu.Unlock()

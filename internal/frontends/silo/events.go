@@ -124,7 +124,7 @@ func (i *instance) eventsSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	events, err := i.host.Events.Subscribe(ctx, frontend.EventScope{Viewer: ticket.Viewer, Protocol: "silo"})
+	events, err := i.host.Events.Subscribe(ctx, frontend.EventScope{Viewer: ticket.Viewer, Protocol: "silo", EchoDeviceID: ticket.Device.ID})
 	if err != nil {
 		http.Error(w, "Forbidden", 403)
 		return

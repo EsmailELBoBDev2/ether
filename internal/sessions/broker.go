@@ -570,33 +570,42 @@ func copyRequest(r frontend.PlanRequest) frontend.PlanRequest {
 }
 func copyStream(stream core.StreamInfo) core.StreamInfo {
 	for _, field := range []**bool{&stream.DefaultDisposition, &stream.ForcedDisposition, &stream.HearingImpaired, &stream.Original, &stream.VisualImpaired, &stream.Commentary, &stream.Dub, &stream.HDR10Plus, &stream.DolbyVisionBLPresent, &stream.DolbyVisionELPresent, &stream.DolbyVisionRPUPresent, &stream.ProbedInterlaced, &stream.DolbyVisionConfigurationPresent, &stream.DolbyVisionBLCompatibilityIDPresent} {
-		if *field != nil {
-			value := **field
-			*field = &value
-		}
+		*field = clonePtr(*field)
 	}
 	for _, field := range []**int{&stream.NALLengthSize, &stream.ReferenceFrames, &stream.VideoDelay, &stream.BitsPerRawSample, &stream.ProbedLevel, &stream.ProbedDolbyVisionProfile, &stream.ProbedDolbyVisionLevel} {
-		if *field != nil {
-			value := **field
-			*field = &value
-		}
+		*field = clonePtr(*field)
 	}
-	for _, field := range []**float64{&stream.AverageFrameRate, &stream.ReferenceFrameRate} {
-		if *field != nil {
-			value := **field
-			*field = &value
-		}
-	}
+	stream.AverageFrameRate = clonePtr(stream.AverageFrameRate)
+	stream.ReferenceFrameRate = clonePtr(stream.ReferenceFrameRate)
+	stream.Rotation = clonePtr(stream.Rotation)
+	stream.AACConfigPTS = clonePtr(stream.AACConfigPTS)
+	stream.AACSourceStart = clonePtr(stream.AACSourceStart)
 	return stream
 }
-func publicMedia(info core.MediaInfo) core.MediaInfo {
+
+func cloneMedia(info core.MediaInfo) core.MediaInfo {
 	info.Streams = slices.Clone(info.Streams)
 	for i := range info.Streams {
 		info.Streams[i] = copyStream(info.Streams[i])
-		info.Streams[i].ExternalURL = ""
 	}
 	info.Chapters = slices.Clone(info.Chapters)
 	info.Keyframes = slices.Clone(info.Keyframes)
+	info.Has64bitOffsets = clonePtr(info.Has64bitOffsets)
+	info.OptimizedForStreaming = clonePtr(info.OptimizedForStreaming)
+	info.FormatStartTime = clonePtr(info.FormatStartTime)
+	info.CopyTimeline = clonePtr(info.CopyTimeline)
+	return info
+}
+
+func clearMediaURLs(info *core.MediaInfo) {
+	for i := range info.Streams {
+		info.Streams[i].ExternalURL = ""
+	}
+}
+
+func publicMedia(info core.MediaInfo) core.MediaInfo {
+	info = cloneMedia(info)
+	clearMediaURLs(&info)
 	return info
 }
 

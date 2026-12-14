@@ -1,5 +1,5 @@
 import { configuredUploadBudgetLabel } from "./UploadBudget";
-import { Badge, Switch } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, Switch } from "@braedonsaunders/appkit-ui";
 import {
   AlertCircle,
   AlertTriangle,
@@ -51,6 +51,7 @@ import {
   startTone,
 } from "./experience-format";
 import { LiveProvider } from "./LiveProvider";
+import { PlayerMessageDrawer, sendPlayerMessage } from "./PlayerMessage";
 import { BadRelease } from "./BadRelease";
 import type { PlayDetail, PlayTimeline, TimelineEntry, TimelineLevel } from "./types";
 
@@ -387,9 +388,11 @@ export function PlayDrawer({
   session?: Stream | null;
   onClose: () => void;
 }) {
+  const [messageOpen, setMessageOpen] = useState(false);
   const [tab, setTab] = useState<PlayDrawerTab>("overview");
   useEffect(() => {
     setTab("overview");
+    setMessageOpen(false);
   }, [id]);
 
   const play = useAsync(
@@ -489,6 +492,17 @@ export function PlayDrawer({
       ? new Date(p.started * 1000).toLocaleString(getLocale())
       : undefined;
 
+  if (live && messageOpen) {
+    return (
+      <PlayerMessageDrawer
+        open
+        viewer={viewer}
+        onClose={() => setMessageOpen(false)}
+        onSend={(message, stop) => sendPlayerMessage(live.id, message, stop)}
+      />
+    );
+  }
+
   return (
     <Drawer
       open={id != null}
@@ -497,6 +511,13 @@ export function PlayDrawer({
       title={displayTitle}
       documentTitle={displayTitle}
       description={description}
+      footer={
+        live && ["jellyfin", "emby", "vela", "silo"].includes(live.protocol) ? (
+          <Button variant="outline" onClick={() => setMessageOpen(true)}>
+            {t("Send message")}
+          </Button>
+        ) : undefined
+      }
       subtabs={
         id ? (
           <div className="[&>div]:mb-0">

@@ -752,6 +752,7 @@
   "m_01fc1a0db354dc": "Valor de {label}",
   "m_01fd39694aac22": "O Ether não conseguiu ler esta notificação.",
   "m_01fd5b63526986": "Isso controla as buscas de metadados, não os arquivos de mídia baixados. Adicionar outra fonte ativa as buscas dela.",
+  "m_01fd695895a23d": "Enviar uma mensagem para {viewer}",
   "m_01fd896f496dd9": "URL da instância",
   "m_01fd9f811ec861": "Definição ausente · instale a definição deste site na aba Indexadores para pesquisar nele.",
   "m_01fddfd8378627": "Desativado",
@@ -901,8 +902,8 @@
   "m_0250d01435528a": "Diretor",
   "m_025192c86344ba": "Fixar pôster ({language})",
   "m_0251969e1beee5": {
-    "one": "Os títulos em {name} demoraram para mostrar a imagem. Uma vez, o espectador desistiu antes de ela aparecer.",
     "many": "Os títulos em {name} demoraram para mostrar a imagem. Espectadores desistiram {count} vezes antes de ela aparecer.",
+    "one": "Os títulos em {name} demoraram para mostrar a imagem. Uma vez, o espectador desistiu antes de ela aparecer.",
     "other": "Os títulos em {name} demoraram para mostrar a imagem. Espectadores desistiram {count} vezes antes de ela aparecer."
   },
   "m_0252376271ce67": "Unidades de trabalho",
@@ -3064,8 +3065,8 @@
   "m_07b87283be36d8": "Taxa de reprodução diária",
   "m_07b8f7e9728519": "Entre com a conta Plex proprietária deste servidor.",
   "m_07b906febc1566": {
-    "one": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reprodução não pôde começar.",
     "many": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reproduções não puderam começar.",
+    "one": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reprodução não pôde começar.",
     "other": "O Ether encontrou versões de {name}, mas nenhuma correspondia, então {count} reproduções não puderam começar."
   },
   "m_07b9f28c339c85": "Backups neste servidor",
@@ -5542,6 +5543,7 @@
   "m_0e2db851204948": "Abra o aplicativo no seu dispositivo.",
   "m_0e2e9f0f89961c": "{app} › {screen}",
   "m_0e3028426a4fa1": "Não conectado ao plex.tv",
+  "m_0e30b376713718": "Parar com esta mensagem",
   "m_0e30d9fe9b3249": "Identificando títulos · {done} / {total} pastas",
   "m_0e312847e021be": "Abrir {name}",
   "m_0e313ead3c26d3": "Este servidor faz parte de um cluster",
@@ -5592,6 +5594,7 @@
   "m_0e4e570da64cb9": "Gravar apenas estreias",
   "m_0e4ecd8b648336": "Configurar acesso remoto",
   "m_0e4ee49208a5ee": "Carregando arte do catálogo",
+  "m_0e4ff640f8e7d6": "Mensagem",
   "m_0e50603c437998": "O provedor respondeu {status} (temporariamente indisponível). Tente novamente em instantes.",
   "m_0e50b6b500ddc1": "Nó sem nome",
   "m_0e526c85f0fd7c": "Grupos do provedor incluídos",
@@ -8331,6 +8334,7 @@
   "m_151c42262ab268": "Desfazer tudo o que ele alterou",
   "m_151c4f65b70b7e": "Espectador {name} adicionado e acesso às bibliotecas concedido no Plex.tv",
   "m_151d235f60490a": "Escolher um indexador",
+  "m_151d66e585f08b": "Mensagem enviada",
   "m_151e425264640c": "Sem perfis",
   "m_1520323a5bb4f7": "Não foi possível baixar a lista de reprodução. {cause}",
   "m_1522272c8d1fcf": "Salvar visual",
@@ -9102,6 +9106,7 @@
   "m_170f35662d27fc": "Não foi possível pausar o acesso",
   "m_170fa95b64fdfd": "Mover {name}",
   "m_17107beca166b3": "0 herda a configuração do Usenet. Um número negativo desativa as conexões em espera para este provedor.",
+  "m_171138c0743e20": "Os apps do Plex não exibem mensagens.",
   "m_1712eba3d2676f": "Mostrar miniaturas ao avançar ou voltar o vídeo.",
   "m_1712f49b69239f": "Caches de arquivos das bibliotecas",
   "m_1713be1268bab1": "À noite",
@@ -9258,8 +9263,8 @@
   "m_17712c79c8ddcd": "{used} de {limit}",
   "m_17716059fc23b8": "Downloads de NZB por dia",
   "m_177250b84549aa": {
-    "one": "O Ether registrou este erro {count} vez: {message}",
     "many": "O Ether registrou este erro {count} vezes: {message}",
+    "one": "O Ether registrou este erro {count} vez: {message}",
     "other": "O Ether registrou este erro {count} vezes: {message}"
   },
   "m_1772853384be13": "Busca lançamentos no Newznab, Torznab, sites integrados e plugins do Stremio.",
@@ -11870,8 +11875,8 @@
   "m_1e3c32474a90bc": "Nó anterior",
   "m_1e3c53e9efa948": "Não foi possível salvar a página",
   "m_1e3c60f7e0458a": {
-    "one": "Voltou {count} vez",
     "many": "Voltou {count} vezes",
+    "one": "Voltou {count} vez",
     "other": "Voltou {count} vezes"
   },
   "m_1e3d1dc40422da": "Busca ao vivo: {kind}",
@@ -12547,8 +12552,8 @@
   "m_1fdfbd97401e6a": "Não foi possível visualizar os episódios",
   "m_1fe1110a304fa8": "{field} não é nenhum de {value}",
   "m_1fe18dbcc8783b": {
-    "one": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reprodução não pôde começar.",
     "many": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reproduções não puderam começar.",
+    "one": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reprodução não pôde começar.",
     "other": "{name} recusou pedidos porque chegaram muitos rápido demais, então {count} reproduções não puderam começar."
   },
   "m_1fe21bdb504cac": "Os longas-metragens de animação com maior audiência.",

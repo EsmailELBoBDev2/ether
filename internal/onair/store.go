@@ -245,7 +245,7 @@ func indexLookAssets(ctx context.Context, tx *sql.Tx, l Look, migration bool) er
 			query = "INSERT INTO onair_look_assets(look_id,digest) SELECT ?,digest FROM onair_assets WHERE digest=?"
 		}
 		if _, err := tx.ExecContext(ctx, query, l.ID, digest); err != nil {
-			return fmt.Errorf("an asset used by this style is unavailable: %w", err)
+			return assetProblem{copy: invalidAssetChoice}
 		}
 	}
 	return nil

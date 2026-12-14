@@ -90,7 +90,7 @@ func (s *Service) writeUploadedAsset(ctx context.Context, tx *sql.Tx, a Asset, s
 	if n, e := res.RowsAffected(); e != nil {
 		return e
 	} else if n == 0 {
-		return fmt.Errorf("this file is already in the Library as a different media type")
+		return assetProblem{copy: assetTypeConflict}
 	}
 	return s.recordReplica(ctx, tx, a.Digest)
 }
@@ -202,7 +202,7 @@ func (s *Service) prepareAssetUpload(ctx context.Context, kind, license string, 
 		}
 		info, e := s.o.Probe(ctx, f.Name())
 		if e != nil {
-			return nil, "", nil, fmt.Errorf("could not read this media file")
+			return nil, "", nil, assetProblem{copy: unreadableAsset}
 		}
 		if info == nil || info.Duration <= 0 || info.Duration > 30*time.Second {
 			return nil, "", nil, fmt.Errorf("asset duration must be at most 30 seconds")
@@ -230,7 +230,7 @@ func (s *Service) prepareAssetUpload(ctx context.Context, kind, license string, 
 			}
 			info, e = s.o.Probe(ctx, f.Name())
 			if e != nil || info == nil || info.Duration <= 0 {
-				return nil, "", nil, fmt.Errorf("could not read the extracted sound")
+				return nil, "", nil, assetProblem{copy: soundUnavailable}
 			}
 		}
 		facts = mediaAssetFacts(info)
@@ -262,7 +262,7 @@ func (s *Service) extractAssetAudio(ctx context.Context, input, format string) (
 	}
 	args = append(args, "-i", input, "-map", "0:a:0", "-vn", "-t", "31", "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-threads", "1", out)
 	if err := exec.CommandContext(ctx, ffmpeg, args...).Run(); err != nil {
-		return nil, fmt.Errorf("could not extract sound from this file")
+		return nil, assetProblem{copy: soundUnavailable}
 	}
 	return os.ReadFile(out)
 }

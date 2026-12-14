@@ -4496,6 +4496,7 @@
   "m_0b127c86de2246": "Mieszanie",
   "m_0b1282bb927605": "Oczekiwanie na ponowne połączenie Ether…",
   "m_0b13525c68664c": "Indeks filmów i seriali",
+  "m_0b13dc7f240be2": "Wybierz z biblioteki plik odpowiedniego typu.",
   "m_0b14af5e7ce77d": "Brak ostatnich odtworzeń",
   "m_0b14b340189d73": "Filtruj pluginy",
   "m_0b16654f3ae22a": "brak wyraźnego szczytu",
@@ -6885,6 +6886,7 @@
   "m_1122e220b9e4a3": "W użyciu: {used} · Wolne: {free}",
   "m_1123cdcd950d80": "Utrzymuj gotowość tytułów w trakcie oglądania",
   "m_11248332d9da39": "Opcjonalny limit dla odcinków. 0 używa limitów filmów.",
+  "m_1124dbca91204c": "Nie udało się wydobyć dźwięku z tego pliku.",
   "m_1125226fed31ac": "Włącz je we Wtyczkach, aby dodać jego kanały.",
   "m_112533f3049950": "W pamięci podręcznej debrid",
   "m_112731f3edf7ea": "Kategoria wiekowa tytułu przekracza limit.",
@@ -9500,6 +9502,7 @@
   "m_178d316181b924": "Ponowne uruchamianie…",
   "m_178ddeecd1dbde": "Poza okresem przechowywania",
   "m_178e122c5c2799": "Tytuły z początku Strony głównej widza są tu pomijane, aby po zmianie karty zawsze zobaczył coś nowego.",
+  "m_178e51976f9b11": "Ten plik jest już w bibliotece jako inny typ.",
   "m_178e5f518f2efb": {
     "few": "{count} zmiany formatu",
     "many": "{count} zmian formatu",

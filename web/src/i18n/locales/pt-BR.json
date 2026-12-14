@@ -4387,6 +4387,7 @@
   "m_0b127c86de2246": "Mesclagem",
   "m_0b1282bb927605": "Aguardando o Ether reconectar…",
   "m_0b13525c68664c": "Índice de filmes e séries",
+  "m_0b13dc7f240be2": "Escolha na biblioteca um arquivo do tipo certo.",
   "m_0b14af5e7ce77d": "Nenhuma reprodução recente",
   "m_0b14b340189d73": "Filtrar plugins",
   "m_0b16654f3ae22a": "sem pico claro",
@@ -6721,6 +6722,7 @@
   "m_1122e220b9e4a3": "{used} usados · {free} livres",
   "m_1123cdcd950d80": "Manter títulos em andamento aquecidos",
   "m_11248332d9da39": "Limite opcional para episódios. 0 usa os limites dos filmes.",
+  "m_1124dbca91204c": "Não foi possível extrair o som deste arquivo.",
   "m_1125226fed31ac": "Ative-os em Plugins para adicionar os canais.",
   "m_112533f3049950": "Em cache no debrid",
   "m_112731f3edf7ea": "A classificação do título passa do limite.",
@@ -9276,6 +9278,7 @@
   "m_178d316181b924": "Reiniciando…",
   "m_178ddeecd1dbde": "Fora da retenção",
   "m_178e122c5c2799": "Títulos do começo da página Início do espectador ficam de fora. Assim, ele sempre vê algo novo ao trocar de aba.",
+  "m_178e51976f9b11": "Este arquivo já está na biblioteca como outro tipo.",
   "m_178e5f518f2efb": {
     "many": "{count} mudanças de formato",
     "one": "{count} mudança de formato",

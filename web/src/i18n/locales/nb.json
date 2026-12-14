@@ -4280,6 +4280,7 @@
   "m_0b127c86de2246": "Blanding",
   "m_0b1282bb927605": "Venter på at Ether skal koble til igjen …",
   "m_0b13525c68664c": "Film- og serieindeks",
+  "m_0b13dc7f240be2": "Velg en fil av riktig type fra biblioteket.",
   "m_0b14af5e7ce77d": "Ingen nylige avspillinger",
   "m_0b14b340189d73": "Filtrer plugins",
   "m_0b16654f3ae22a": "ingen tydelig topp",
@@ -6559,6 +6560,7 @@
   "m_1122e220b9e4a3": "{used} brukt · {free} ledig",
   "m_1123cdcd950d80": "Hold titler som pågår forvarmet",
   "m_11248332d9da39": "Valgfri grense for episoder. 0 bruker filmgrensene.",
+  "m_1124dbca91204c": "Lyden kunne ikke hentes fra denne filen.",
   "m_1125226fed31ac": "Slå dem på under Utvidelser for å legge til kanalene.",
   "m_112533f3049950": "Mellomlagret hos debrid",
   "m_112731f3edf7ea": "Tittelen har høyere aldersgrense enn tillatt.",
@@ -9054,6 +9056,7 @@
   "m_178d316181b924": "Starter på nytt …",
   "m_178ddeecd1dbde": "Utenfor oppbevaringstiden",
   "m_178e122c5c2799": "Titler øverst på seerens Hjem vises ikke her, så et fanebytte alltid viser noe nytt.",
+  "m_178e51976f9b11": "Denne filen finnes allerede i biblioteket som en annen type.",
   "m_178e5f518f2efb": {
     "one": "{count} formatendring",
     "other": "{count} formatendringer"

@@ -567,7 +567,7 @@ func (s *Service) LibraryRoutes(r chi.Router) {
 func (s *Service) replaceLibraryAsset(w http.ResponseWriter, r *http.Request) {
 	old, e := s.libraryAssetRow(r.Context(), chi.URLParam(r, "id"))
 	if e != nil {
-		result(w, nil, e)
+		assetResult(w, r, nil, e)
 		return
 	}
 	if !multipart(w, r, assetLimit) {
@@ -576,26 +576,26 @@ func (s *Service) replaceLibraryAsset(w http.ResponseWriter, r *http.Request) {
 	defer r.MultipartForm.RemoveAll()
 	f, h, e := r.FormFile("file")
 	if e != nil {
-		result(w, nil, e)
+		assetResult(w, r, nil, e)
 		return
 	}
 	defer f.Close()
 	ctx := r.Context()
 	data, mime, facts, e := s.prepareAssetUpload(ctx, old.Kind, old.License, f)
 	if e != nil {
-		result(w, nil, e)
+		assetResult(w, r, nil, e)
 		return
 	}
 	a, stored, content := s.assetUpload(ctx, h.Filename, old.Kind, old.License, mime, data)
 	if a.Digest != old.Digest {
 		if e = s.replaceAssetReferences(ctx, old, a, stored, content, data, facts); e != nil {
-			result(w, nil, e)
+			assetResult(w, r, nil, e)
 			return
 		}
 		s.notifyLookChanged(ctx)
 	}
 	v, e := s.libraryAsset(ctx, a.Digest)
-	result(w, v, e)
+	assetResult(w, r, v, e)
 }
 
 func (s *Service) replaceAssetReferences(ctx context.Context, old, asset Asset, stored string, content, data []byte, facts *assetFacts) error {
@@ -740,7 +740,7 @@ func (s *Service) trimLibraryAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	asset, e := s.UploadAsset(r.Context(), name, a.Kind, a.License, io.LimitReader(file, assetLimit+1))
 	if e != nil {
-		result(w, nil, e)
+		assetResult(w, r, nil, e)
 		return
 	}
 	if _, e = s.db.ExecContext(r.Context(), "UPDATE onair_assets SET source=?,attribution=? WHERE digest=?", a.Source, a.Attribution, asset.Digest); e != nil {

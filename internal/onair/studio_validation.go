@@ -49,7 +49,7 @@ func validateScenes(ctx context.Context, assets lookAssetQueryer, l Look) error 
 			return err
 		}
 		if n == 0 {
-			return fmt.Errorf("%s: choose an available %s", where, kind)
+			return assetProblem{copy: invalidAssetChoice, where: where}
 		}
 		return nil
 	}

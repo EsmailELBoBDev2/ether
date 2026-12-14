@@ -4387,6 +4387,7 @@
   "m_0b127c86de2246": "Fusione",
   "m_0b1282bb927605": "In attesa che Ether si riconnetta…",
   "m_0b13525c68664c": "Indice di film e serie",
+  "m_0b13dc7f240be2": "Scegli dalla libreria un file del tipo corretto.",
   "m_0b14af5e7ce77d": "Nessuna riproduzione recente",
   "m_0b14b340189d73": "Filtra i plugin",
   "m_0b16654f3ae22a": "nessun picco evidente",
@@ -6721,6 +6722,7 @@
   "m_1122e220b9e4a3": "{used} usati · {free} liberi",
   "m_1123cdcd950d80": "Mantieni pronti i titoli in corso",
   "m_11248332d9da39": "Limite facoltativo per gli episodi. 0 usa i limiti dei film.",
+  "m_1124dbca91204c": "Non è stato possibile estrarre l’audio da questo file.",
   "m_1125226fed31ac": "Attivali in Plugin per aggiungere i suoi canali.",
   "m_112533f3049950": "Nella cache debrid",
   "m_112731f3edf7ea": "La classificazione del titolo supera il limite.",
@@ -9276,6 +9278,7 @@
   "m_178d316181b924": "Riavvio in corso…",
   "m_178ddeecd1dbde": "Oltre la conservazione",
   "m_178e122c5c2799": "I titoli in testa alla Home dello spettatore sono esclusi da questa pagina, così ogni scheda mostra qualcosa di nuovo.",
+  "m_178e51976f9b11": "Questo file è già nella libreria con un altro tipo.",
   "m_178e5f518f2efb": {
     "many": "{count} cambi di formato",
     "one": "{count} cambio di formato",

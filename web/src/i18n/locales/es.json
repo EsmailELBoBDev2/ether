@@ -4387,6 +4387,7 @@
   "m_0b127c86de2246": "Fusión",
   "m_0b1282bb927605": "Esperando a que Ether se reconecte…",
   "m_0b13525c68664c": "Índice de películas y series",
+  "m_0b13dc7f240be2": "Elige un archivo del tipo adecuado en la biblioteca.",
   "m_0b14af5e7ce77d": "No hay reproducciones recientes",
   "m_0b14b340189d73": "Filtrar plugins",
   "m_0b16654f3ae22a": "sin pico claro",
@@ -6721,6 +6722,7 @@
   "m_1122e220b9e4a3": "{used} usados · {free} libres",
   "m_1123cdcd950d80": "Mantener precalentados los títulos en curso",
   "m_11248332d9da39": "Límite opcional para episodios. 0 usa los límites de las películas.",
+  "m_1124dbca91204c": "No se pudo extraer el sonido de este archivo.",
   "m_1125226fed31ac": "Actívalos en Plugins para añadir sus canales.",
   "m_112533f3049950": "En caché de debrid",
   "m_112731f3edf7ea": "La clasificación del título supera su límite.",
@@ -9276,6 +9278,7 @@
   "m_178d316181b924": "Reiniciando…",
   "m_178ddeecd1dbde": "Fuera de retención",
   "m_178e122c5c2799": "Los títulos destacados en el Inicio del espectador se omiten aquí para mostrar algo nuevo al cambiar de pestaña.",
+  "m_178e51976f9b11": "Este archivo ya está en la biblioteca con otro tipo.",
   "m_178e5f518f2efb": {
     "many": "{count} cambios de formato",
     "one": "{count} cambio de formato",

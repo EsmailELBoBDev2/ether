@@ -4496,6 +4496,7 @@
   "m_0b127c86de2246": "Prolnutí",
   "m_0b1282bb927605": "Čeká se na opětovné připojení Etheru…",
   "m_0b13525c68664c": "Index filmů a seriálů",
+  "m_0b13dc7f240be2": "Vyberte v knihovně soubor správného typu.",
   "m_0b14af5e7ce77d": "Žádná nedávná přehrávání",
   "m_0b14b340189d73": "Filtrovat pluginy",
   "m_0b16654f3ae22a": "žádná zřetelná špička",
@@ -6885,6 +6886,7 @@
   "m_1122e220b9e4a3": "{used} využito · {free} volných",
   "m_1123cdcd950d80": "Udržovat rozkoukané tituly předehřáté",
   "m_11248332d9da39": "Volitelné omezení pro díly. 0 použije limity filmů.",
+  "m_1124dbca91204c": "Zvuk z tohoto souboru se nepodařilo získat.",
   "m_1125226fed31ac": "Zapněte je v Pluginech, aby se přidaly jeho kanály.",
   "m_112533f3049950": "Uloženo v mezipaměti debrid",
   "m_112731f3edf7ea": "Hodnocení titulu překračuje limit.",
@@ -9500,6 +9502,7 @@
   "m_178d316181b924": "Restartování…",
   "m_178ddeecd1dbde": "Mimo dobu uchování",
   "m_178e122c5c2799": "Tituly z úvodu stránky Domů se tu nezobrazí. Po přepnutí karty tak divák vždy najde něco nového.",
+  "m_178e51976f9b11": "Tento soubor už je v knihovně vedený pod jiným typem.",
   "m_178e5f518f2efb": {
     "few": "{count} změny formátu",
     "many": "{count} změny formátu",

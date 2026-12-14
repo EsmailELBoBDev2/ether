@@ -4387,6 +4387,7 @@
   "m_0b127c86de2246": "Fusion",
   "m_0b1282bb927605": "En attente de la reconnexion d’Ether…",
   "m_0b13525c68664c": "Index des films et séries",
+  "m_0b13dc7f240be2": "Choisissez un fichier du bon type dans la bibliothèque.",
   "m_0b14af5e7ce77d": "Aucune lecture récente",
   "m_0b14b340189d73": "Filtrer les plugins",
   "m_0b16654f3ae22a": "aucun pic net",
@@ -6721,6 +6722,7 @@
   "m_1122e220b9e4a3": "{used} utilisés · {free} libres",
   "m_1123cdcd950d80": "Garder les titres en cours prêts à être lus",
   "m_11248332d9da39": "Limite facultative pour les épisodes. 0 reprend les limites des films.",
+  "m_1124dbca91204c": "Impossible d’extraire le son de ce fichier.",
   "m_1125226fed31ac": "Activez-les dans Plugins pour ajouter ses chaînes.",
   "m_112533f3049950": "En cache sur le débrideur",
   "m_112731f3edf7ea": "Le titre dépasse sa limite de classification.",
@@ -9276,6 +9278,7 @@
   "m_178d316181b924": "Redémarrage…",
   "m_178ddeecd1dbde": "Hors rétention",
   "m_178e122c5c2799": "Les titres en tête de l’accueil du spectateur sont omis ici pour proposer du nouveau à chaque changement d’onglet.",
+  "m_178e51976f9b11": "Ce fichier figure déjà dans la bibliothèque sous un autre type.",
   "m_178e5f518f2efb": {
     "many": "{count} changements de format",
     "one": "{count} changement de format",

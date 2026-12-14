@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 )
 
 func replaceLookAsset(ctx context.Context, tx *sql.Tx, old, new string) ([]Look, error) {
@@ -133,7 +132,7 @@ func updateAssetRecords(ctx context.Context, tx *sql.Tx, table, query, digest st
 		if n, err := result.RowsAffected(); err != nil {
 			return err
 		} else if n == 0 {
-			return fmt.Errorf("a style or channel changed. Try replacing the file again")
+			return assetProblem{copy: retryAssetChange}
 		}
 	}
 	return nil

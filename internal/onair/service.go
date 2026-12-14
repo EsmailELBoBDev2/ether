@@ -1546,7 +1546,7 @@ func (s *Service) loadAssets(ctx context.Context, j *renderJob) error {
 			expected = "image"
 		}
 		if kind != expected {
-			return fmt.Errorf("choose an available %s", expected)
+			return assetProblem{copy: invalidAssetChoice}
 		}
 		b, e := s.assetBytes(ctx, d)
 		if e != nil {

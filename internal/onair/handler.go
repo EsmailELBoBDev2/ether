@@ -78,7 +78,7 @@ func (s *Service) Handler(resources ...func(chi.Router)) http.Handler {
 		}
 		l.ID = ""
 		v, e := s.SaveLook(r.Context(), l)
-		result(w, v, e)
+		assetResult(w, r, v, e)
 	})
 	r.Get("/looks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.Look(r.Context(), chi.URLParam(r, "id"))
@@ -105,7 +105,7 @@ func (s *Service) Handler(resources ...func(chi.Router)) http.Handler {
 		}
 		l.ID = id
 		v, e := s.SaveLook(r.Context(), l)
-		result(w, v, e)
+		assetResult(w, r, v, e)
 	})
 	r.Delete("/looks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		result(w, nil, s.DeleteLook(r.Context(), chi.URLParam(r, "id")))
@@ -126,7 +126,7 @@ func (s *Service) Handler(resources ...func(chi.Router)) http.Handler {
 			l.Pack = nil
 			l.ChannelIDs = []string{}
 			v, e := s.SaveLook(r.Context(), l)
-			result(w, v, e)
+			assetResult(w, r, v, e)
 		})
 	}
 	r.Post("/bindings", func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +161,7 @@ func (s *Service) Handler(resources ...func(chi.Router)) http.Handler {
 		}
 		defer f.Close()
 		a, e := s.UploadAsset(r.Context(), h.Filename, r.FormValue("kind"), r.FormValue("license"), f)
-		result(w, a, e)
+		assetResult(w, r, a, e)
 	})
 	r.Get("/assets/{id}", func(w http.ResponseWriter, r *http.Request) { s.serveAsset(w, r, chi.URLParam(r, "id")) })
 	r.Delete("/assets/{id}", func(w http.ResponseWriter, r *http.Request) {

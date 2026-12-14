@@ -203,6 +203,7 @@ type job struct {
 	kind     string // next_episode | resume | keep_warm | postplay
 	titleKey core.RatingKey
 	ttl      time.Duration
+	postplay *ppSession
 	run      func(ctx context.Context) error
 }
 
@@ -225,8 +226,9 @@ type Prefetcher struct {
 	idle    *sync.Cond
 
 	// Post-play sessions (postplay.go), keyed by user and title.
-	ppMu       sync.Mutex
-	ppSessions map[string]*ppSession
+	ppMu         sync.Mutex
+	ppGeneration uint64
+	ppSessions   map[string]*ppSession
 
 	jobs   chan job
 	warmC  chan struct{}
@@ -316,6 +318,9 @@ func (p *Prefetcher) Stats() Stats {
 // never blocks: past Cache.NextEpisodeAt of an episode it queues the next
 // episode's prefetch (once per user and episode).
 func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, duration time.Duration, state string) {
+	if user != nil && state == "stopped" {
+		p.dropPostPlaySession(user.ID, key)
+	}
 	if cfg := p.config(); cfg.DisableSpeculation || cfg.Mode == "off" {
 		return
 	}
@@ -332,8 +337,8 @@ func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, dur
 	}
 	// Post-play hook queue (#30): movies and finales pre-buffer their
 	// #1 pick near the end. Runs before the episode-only path below.
-	if p.config().SpeculativeWarming != "off" {
-		p.onTimelinePostPlay(user, key, offset, duration, state)
+	if state != "stopped" {
+		p.onTimelinePostPlay(user, key, offset, duration)
 	}
 	if user == nil || key.Kind() != core.KindEpisode || state != "playing" || duration <= 0 || offset <= 0 {
 		return
@@ -433,7 +438,11 @@ func (p *Prefetcher) runJob(j job) {
 	if j.titleKey != 0 {
 		outcome.titleKey = j.titleKey.String()
 	}
-	ctx, cancel := context.WithTimeout(p.ctx, p.opts.JobTimeout)
+	parent := p.ctx
+	if j.postplay != nil {
+		parent = j.postplay.ctx
+	}
+	ctx, cancel := context.WithTimeout(parent, p.opts.JobTimeout)
 	var err error
 	ran := false
 	if cfg := p.config(); !cfg.DisableSpeculation && cfg.Mode != "off" {

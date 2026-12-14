@@ -44,6 +44,11 @@ const (
 
 // ppSession is one viewer's playback session of one title.
 type ppSession struct {
+	id         string
+	generation uint64
+	ctx        context.Context
+	cancel     context.CancelFunc
+
 	at      time.Time // last timeline update
 	probed  bool
 	skip    bool // not a movie/finale: leave it to next-episode prefetch
@@ -55,20 +60,18 @@ func (p *Prefetcher) postplayEnabled() bool {
 	if p.deps.PostPlay == nil {
 		return false
 	}
-	return p.deps.PostPlayEnabled == nil || p.deps.PostPlayEnabled()
+	cfg := p.config()
+	return !cfg.DisableSpeculation && cfg.Mode != "off" && cfg.SpeculativeWarming != "off" &&
+		(p.deps.PostPlayEnabled == nil || p.deps.PostPlayEnabled())
 }
 
 // onTimelinePostPlay is the timeline half of the hook: cheap checks only,
 // all real work goes through the job queue. It never blocks.
-func (p *Prefetcher) onTimelinePostPlay(user *core.User, key core.RatingKey, offset, duration time.Duration, state string) {
+func (p *Prefetcher) onTimelinePostPlay(user *core.User, key core.RatingKey, offset, duration time.Duration) {
 	if user == nil || duration <= 0 || offset <= 0 || !p.postplayEnabled() {
 		return
 	}
 	if k := key.Kind(); k != core.KindMovie && k != core.KindEpisode {
-		return
-	}
-	if state == "stopped" {
-		p.dropPostPlaySession(user.ID, key)
 		return
 	}
 	if duration-offset > postplayProbeWindow {
@@ -77,12 +80,14 @@ func (p *Prefetcher) onTimelinePostPlay(user *core.User, key core.RatingKey, off
 	id := fmt.Sprintf("%d:%d", user.ID, key)
 	now := p.now()
 	p.ppMu.Lock()
-	s := p.ppSessions[id]
+	s := p.postPlaySessionLocked(id, now)
 	if s == nil {
 		if len(p.ppSessions) >= postplayMaxSessions {
 			p.prunePostPlayLocked(now)
 		}
-		s = &ppSession{trigger: duration - postplayTail}
+		p.ppGeneration++
+		ctx, cancel := context.WithCancel(p.ctx)
+		s = &ppSession{id: id, generation: p.ppGeneration, ctx: ctx, cancel: cancel, trigger: duration - postplayTail}
 		p.ppSessions[id] = s
 	}
 	s.at = now
@@ -98,39 +103,68 @@ func (p *Prefetcher) onTimelinePostPlay(user *core.User, key core.RatingKey, off
 	// hours by the previous session's finished jobs.
 	if !probed {
 		p.enqueue(job{
-			id:       "ppprobe:" + id,
+			id:       fmt.Sprintf("ppprobe:%d", s.generation),
 			kind:     "postplay_probe",
+			postplay: s,
 			titleKey: key,
-			run:      func(ctx context.Context) error { return p.probePostPlay(ctx, &u, key, duration) },
+			run:      func(ctx context.Context) error { return p.probePostPlay(ctx, s, key, duration) },
 		})
 		return
 	}
 	if offset >= trigger {
 		p.ppMu.Lock()
-		if s := p.ppSessions[id]; s != nil && !s.fired {
-			s.fired = true
+		if p.postPlaySessionLocked(id, p.now()) != s || s.fired {
+			p.ppMu.Unlock()
+			return
 		}
+		s.fired = true
 		p.ppMu.Unlock()
 		p.enqueue(job{
-			id:       "postplay:" + id,
+			id:       fmt.Sprintf("postplay:%d", s.generation),
 			kind:     "postplay",
+			postplay: s,
 			titleKey: key,
-			run:      func(ctx context.Context) error { return p.firePostPlay(ctx, &u, key) },
+			run:      func(ctx context.Context) error { return p.firePostPlay(ctx, s, &u, key) },
 		})
 	}
 }
 
 func (p *Prefetcher) dropPostPlaySession(userID int64, key core.RatingKey) {
 	p.ppMu.Lock()
-	delete(p.ppSessions, fmt.Sprintf("%d:%d", userID, key))
+	p.invalidatePostPlayLocked(fmt.Sprintf("%d:%d", userID, key))
 	p.ppMu.Unlock()
 }
 
+// invalidatePostPlayLocked retires this generation and cancels work already
+// running for it. Queued work checks the generation when a worker picks it up.
+func (p *Prefetcher) invalidatePostPlayLocked(id string) {
+	if s := p.ppSessions[id]; s != nil {
+		delete(p.ppSessions, id)
+		s.cancel()
+	}
+}
+
+func (p *Prefetcher) postPlaySessionLocked(id string, now time.Time) *ppSession {
+	s := p.ppSessions[id]
+	if s != nil && now.Sub(s.at) >= postplaySessionTTL {
+		p.invalidatePostPlayLocked(id)
+		return nil
+	}
+	return s
+}
+
+func (p *Prefetcher) postPlayActive(ctx context.Context, s *ppSession) bool {
+	if ctx.Err() != nil || !p.postplayEnabled() {
+		return false
+	}
+	p.ppMu.Lock()
+	defer p.ppMu.Unlock()
+	return p.postPlaySessionLocked(s.id, p.now()) == s
+}
+
 func (p *Prefetcher) prunePostPlayLocked(now time.Time) {
-	for id, s := range p.ppSessions {
-		if now.Sub(s.at) > postplaySessionTTL {
-			delete(p.ppSessions, id)
-		}
+	for id := range p.ppSessions {
+		p.postPlaySessionLocked(id, now)
 	}
 	// Still full (sessions that never sent "stopped" within the TTL):
 	// forget the least recently updated so the map stays bounded.
@@ -142,13 +176,16 @@ func (p *Prefetcher) prunePostPlayLocked(now time.Time) {
 				oldest, at = id, s.at
 			}
 		}
-		delete(p.ppSessions, oldest)
+		p.invalidatePostPlayLocked(oldest)
 	}
 }
 
 // probePostPlay decides, once per session, whether this title gets the
 // hook queue (movie, or season/series finale) and where its trigger is.
-func (p *Prefetcher) probePostPlay(ctx context.Context, user *core.User, key core.RatingKey, duration time.Duration) error {
+func (p *Prefetcher) probePostPlay(ctx context.Context, s *ppSession, key core.RatingKey, duration time.Duration) error {
+	if !p.postPlayActive(ctx, s) {
+		return nil
+	}
 	skip := false
 	if key.Kind() == core.KindEpisode {
 		finale, err := p.isFinale(ctx, key)
@@ -166,9 +203,8 @@ func (p *Prefetcher) probePostPlay(ctx context.Context, user *core.User, key cor
 			trigger = 0
 		}
 	}
-	id := fmt.Sprintf("%d:%d", user.ID, key)
 	p.ppMu.Lock()
-	if s := p.ppSessions[id]; s != nil {
+	if p.postPlaySessionLocked(s.id, p.now()) == s && ctx.Err() == nil {
 		s.probed, s.skip, s.trigger = true, skip, trigger
 	}
 	p.ppMu.Unlock()
@@ -233,7 +269,10 @@ func creditsTrigger(ms []markers.Marker, duration time.Duration) (time.Duration,
 
 // firePostPlay computes the hook queue (cached by the engine, so the
 // endpoint serves the same #1) and warms its first playable pick.
-func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core.RatingKey) error {
+func (p *Prefetcher) firePostPlay(ctx context.Context, s *ppSession, user *core.User, key core.RatingKey) error {
+	if !p.postPlayActive(ctx, s) {
+		return nil
+	}
 	var caps core.ClientCaps
 	if p.deps.Hints != nil {
 		caps, _, _ = p.deps.Hints.ClientCaps(user.ID, key)
@@ -251,7 +290,7 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 	if err != nil {
 		return err
 	}
-	if playable == nil {
+	if playable == nil || !p.postPlayActive(ctx, s) {
 		return nil
 	}
 	p.setCurrent(episodeLabel(playable), core.CacheCausePostPlay)
@@ -278,6 +317,9 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 	length := p.opts.PostPlayBytes
 	if p.deps.Hints != nil {
 		if rp, err := p.deps.Hints.ResumeFor(ctx, user, playable.Key, caps); err == nil && rp != nil {
+			if !p.postPlayActive(ctx, s) {
+				return nil
+			}
 			log.Info("pre-buffering post-play pick (stored release)")
 			p.noteCause(rp.ReleaseID(), core.CacheCausePostPlay, episodeLabel(playable))
 			warmed := clampLen(0, length, rp.Size)
@@ -289,6 +331,9 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 			}
 			return nil
 		}
+	}
+	if !p.postPlayActive(ctx, s) {
+		return nil
 	}
 	// Nobody waits on a post-play pre-buffer: fallback queries go one at a time.
 	res, err := p.deps.Resolver.Resolve(core.WithIndexerPurpose(core.WithUnattendedSearch(ctx), core.IndexerPurposeWarmup), core.ResolveRequest{Title: playable, Client: caps, User: user})
@@ -303,6 +348,9 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 		if err := p.deps.Hints.Remember(ctx, user, playable.Key, caps, res); err != nil {
 			log.Warn("remember post-play release failed", "err", err)
 		}
+	}
+	if !p.postPlayActive(ctx, s) {
+		return nil
 	}
 	log.Info("pre-buffering post-play pick", "release", res.Release.Name, "bytes", length)
 	p.noteCause(res.Release.ID, core.CacheCausePostPlay, episodeLabel(playable))

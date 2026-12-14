@@ -2988,6 +2988,12 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				}
 			}
 			if previous, ok := oldByID[c.ID]; ok {
+				if fetched.cachedLineup {
+					c.Number, c.ProviderNumber = previous.Number, previous.ProviderNumber
+					c.NumberOrigin, c.OwnerNumber = previous.NumberOrigin, previous.OwnerNumber
+					c.Group, c.CustomGroup = previous.Group, previous.CustomGroup
+					c.PlaylistIdentity = previous.PlaylistIdentity
+				}
 				c.Enabled = previous.Enabled
 				c.HiddenApps = previous.HiddenApps
 				c.ShownApps = previous.ShownApps

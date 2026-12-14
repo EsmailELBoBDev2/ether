@@ -54,6 +54,23 @@ func markPlaylistVariants(cs []Channel) {
 	}
 }
 
+func legacyPlaylistPriority(c Channel) int {
+	// Preserve an edited copy when older imports created several channels for
+	// the same row. Otherwise keep the original bare ID where possible.
+	priority := 0
+	if c.Favorite || c.OwnerNumber || c.ProviderNumber != "" && c.Number != c.ProviderNumber {
+		priority += 2
+	}
+	base := c.ProviderGuideID
+	if base == "" {
+		base = c.StreamURL
+	}
+	if c.ID == stableID(c.SourceID, base) {
+		priority++
+	}
+	return priority
+}
+
 // Retain existing channel IDs without assigning a previous feed's edits to
 // another feed that happens to share its guide ID. Each matching pass needs
 // an unambiguous key on both sides, even if other variants already matched.
@@ -65,10 +82,19 @@ func matchPlaylistChannels(cs []Channel, old map[string]Channel, history map[str
 	for id, identity := range history {
 		previous[id] = identity
 	}
+	legacyRecords := make(map[string]string)
 	for id, c := range old {
 		identity := c.PlaylistIdentity
 		if identity == nil {
 			identity = playlistIdentityOf(c)
+			if prior := legacyRecords[identity.Record]; prior != "" {
+				priority, priorPriority := legacyPlaylistPriority(c), legacyPlaylistPriority(old[prior])
+				if priority < priorPriority || priority == priorPriority && id > prior {
+					continue
+				}
+				delete(previous, prior)
+			}
+			legacyRecords[identity.Record] = id
 		}
 		previous[id] = identity
 	}

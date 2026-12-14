@@ -258,6 +258,14 @@ func New(db *sql.DB, opts Options) *Service {
 	if devices, err := svc.dash.registry.load(); err != nil {
 		opts.Logger.Warn("load device registry", "err", err)
 	} else {
+		if opts.AsyncObservations && store.DialectOf(db) == store.SQLite {
+			next, err := svc.dash.registry.reserveLocalIDs()
+			if err != nil {
+				opts.Logger.Warn("reserve local playback device IDs", "err", err)
+			} else {
+				svc.dash.nextDev = next
+			}
+		}
 		for i := range devices {
 			device := devices[i]
 			if device.CreatedAt == 0 {
@@ -336,6 +344,7 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 }
 
 type queuePlayObservation struct{}
+type samplePlayObservation struct{}
 
 // QueueRecord captures a playback event without waiting for the database writer.
 func (s *Service) QueueRecord(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
@@ -380,7 +389,11 @@ func (s *Service) recordViewing(ctx context.Context, p *core.PlaySession, at tim
 	}
 	turn := s.enqueuePlayWrite(rowID)
 	s.vmu.Unlock()
-	return s.persistViewing(ctx, r, rowID, v, turn)
+	err := s.persistViewing(ctx, r, rowID, v, turn)
+	if s.playObservations != nil && ctx.Value(samplePlayObservation{}) != nil && store.IsRetryableWrite(err) {
+		return s.enqueuePlayObservation(rowID, r, v)
+	}
+	return err
 }
 
 func (s *Service) persistViewing(ctx context.Context, r playSnapshot, rowID string, v *viewing, turn *list.Element) error {
@@ -551,8 +564,9 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 	if clientID == "" {
 		clientID = p.ClientID
 	}
+	var registered Device
 	if clientID != "" {
-		s.dash.SeeDevice(clientID, device, p.Client.Platform)
+		registered = s.dash.SeeDevice(clientID, device, p.Client.Platform)
 	}
 	q := r.measure
 	watchedMS := r.watchedMS
@@ -602,7 +616,13 @@ func (s *Service) record(ctx context.Context, r playSnapshot) error {
 		d.once.Do(func() { s.opts.DeliveredVOD(d.id, d.viewer, d.key, d.protocol, d.started) })
 	}
 	if err == nil && clientID != "" {
-		_, err = s.db.ExecContext(ctx, `UPDATE stats_device_registry SET last_seen=?,latest_play_id=? WHERE client_identifier=? AND last_seen<=?`, now.Unix(), p.ID, clientID, now.Unix())
+		if s.dash.registry.localWrites != nil {
+			if registered.ID > 1 {
+				err = s.dash.registry.noteLocalPlay(ctx, registered, now.Unix(), p.ID)
+			}
+		} else {
+			_, err = s.db.ExecContext(ctx, `UPDATE stats_device_registry SET last_seen=?,latest_play_id=? WHERE client_identifier=? AND last_seen<=?`, now.Unix(), p.ID, clientID, now.Unix())
+		}
 	}
 	return err
 }
@@ -733,6 +753,14 @@ func (s *Service) Sample(ctx context.Context) {
 	s.vmu.Lock()
 	s.viewings.prune(s.opts.Now().UTC())
 	s.vmu.Unlock()
+	if s.playObservations != nil && s.dash.registry.localWrites != nil {
+		// Take the cheap write when available so explicit samples remain
+		// visible immediately. A held writer must not discard the sampled
+		// bytes or delay sampling every device in turn.
+		bounded, cancel := context.WithTimeout(store.WithoutSQLiteWriterWait(ctx), 250*time.Millisecond)
+		defer cancel()
+		ctx = context.WithValue(bounded, samplePlayObservation{}, true)
+	}
 	if s.opts.Availability.Down() {
 		// Plays are held by Record; cumulative provider counters and
 		// snapshots simply wait for the next sample after the outage.
@@ -750,9 +778,6 @@ func (s *Service) Sample(ctx context.Context) {
 		}
 		return
 	}
-	if err := s.MaybeNewsletter(ctx); err != nil {
-		s.opts.Logger.Warn("weekly newsletter queue failed")
-	}
 	if s.opts.Playback != nil {
 		for _, p := range s.opts.Playback.Sessions() {
 			if err := s.Record(ctx, p, false, ""); err != nil {
@@ -769,6 +794,9 @@ func (s *Service) Sample(ctx context.Context) {
 				s.opts.Logger.Warn("sample live play stats", "err", err)
 			}
 		}
+	}
+	if err := s.MaybeNewsletter(ctx); err != nil {
+		s.opts.Logger.Warn("weekly newsletter queue failed")
 	}
 	if s.opts.Providers != nil {
 		if err := s.SnapshotProviders(ctx, s.opts.Providers()); err != nil {
@@ -861,6 +889,7 @@ type Play struct {
 	Platform        string              `json:"platform"`
 	Device          string              `json:"device"`
 	Decision        string              `json:"decision"`
+	ClientProtocol  core.Protocol       `json:"clientProtocol,omitempty"`
 	DeliveryKind    string              `json:"deliveryKind"`
 	Started         int64               `json:"started"`
 	Updated         int64               `json:"updated"`
@@ -921,7 +950,7 @@ func historyRows(ctx context.Context, db historyReader, where string, args []any
 		SELECT id,started FROM (`+keys+historyRecorded+` AND `+where+bound+`) recorded
 		UNION ALL
 		SELECT id,started FROM (`+keys+historyRefused+` AND `+where+bound+`) refused`+bound+`
-	) SELECT p.id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,p.started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
+	) SELECT p.id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,client_protocol,p.started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
 		`+historyFailedStart+`,`+measuredStartMS+`,`+deliveryKind+`,
 		release_id,release_name,screen_width,screen_height,quality_fallback,attempt_outcome
 	FROM page CROSS JOIN stats_plays p WHERE p.id=page.id ORDER BY page.started DESC`, pageArgs...)
@@ -933,7 +962,7 @@ func historyRows(ctx context.Context, db historyReader, where string, args []any
 	for rows.Next() {
 		var p Play
 		var outcome string
-		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback, &outcome); err != nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.ClientProtocol, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.DeliveryKind, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback, &outcome); err != nil {
 			return nil, err
 		}
 		p.Error = clampTimelineText(p.Error)

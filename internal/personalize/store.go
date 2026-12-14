@@ -163,11 +163,11 @@ type itemAgg struct {
 
 // writeImpressions upserts pre-aggregated impressions in one transaction.
 func (s *sqlStore) writeImpressions(ctx context.Context, rows []rowAgg, items []itemAgg, batch []impression) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := s.writeRecommendationImpressions(ctx, tx, batch); err != nil {
 		return err
 	}

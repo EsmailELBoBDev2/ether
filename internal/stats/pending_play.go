@@ -44,7 +44,7 @@ func (r playSnapshot) historyPlay() Play {
 	row := Play{
 		ID: p.ID, UserID: p.UserID, Key: int64(p.Key), Username: p.Username, Title: p.TitleName,
 		Platform: p.Client.Platform, Device: cmp.Or(p.Client.DeviceName, p.Client.Device),
-		Decision: string(p.Decision), DeliveryKind: sessionDeliveryKind(p), Started: start.Unix(), Updated: r.at.Unix(),
+		Decision: string(p.Decision), ClientProtocol: p.Client.Protocol, DeliveryKind: sessionDeliveryKind(p), Started: start.Unix(), Updated: r.at.Unix(),
 		Bytes: p.BytesServed, DurationMS: p.Info.Duration.Milliseconds(), Completed: r.completed,
 		Failovers: p.Failovers, Error: r.problem, ReleaseID: r.releaseID, ReleaseName: r.measure.release,
 		QualityFallback: p.QualityFallback, Screen: p.Screen, ChannelID: r.channelID, ChannelName: r.channelName,

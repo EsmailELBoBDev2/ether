@@ -866,15 +866,41 @@ func appendLanguageFallback(have []string, lang string) []string {
 
 // AudioFilters returns only known ffmpeg filters; arbitrary client strings never enter the command.
 func (r Rules) AudioFilters(channels int) []string {
+	return r.AudioFiltersForPlayback(channels, AudioProcessing{})
+}
+
+// AudioProcessing carries playback-only overrides. Nil toggles use the stored rules.
+type AudioProcessing struct {
+	Dialogue      *bool
+	Loudness      *bool
+	VolumePercent int
+}
+
+// AudioFiltersForPlayback combines client controls with the owner's defaults.
+func (r Rules) AudioFiltersForPlayback(channels int, request AudioProcessing) []string {
+	dialogue, loudness := r.DialogueBoost, r.Loudness
+	if request.Dialogue != nil {
+		dialogue = *request.Dialogue
+	}
+	if request.Loudness != nil {
+		loudness = *request.Loudness
+	}
 	var f []string
-	if r.DialogueBoost && channels >= 6 {
+	switch {
+	case dialogue && channels >= 6:
 		f = append(f, "pan=stereo|FL=0.7*FL+0.7*FC|FR=0.7*FR+0.7*FC")
+	case dialogue && channels == 2 && request.Dialogue != nil:
+		// Raise the center mix relative to sounds panned left or right.
+		f = append(f, "pan=stereo|FL=0.85*FL+0.15*FR|FR=0.85*FR+0.15*FL")
 	}
 	if r.NightMode {
 		f = append(f, "acompressor=threshold=0.125:ratio=4:attack=20:release=250:makeup=2")
 	}
-	if r.Loudness {
+	if loudness {
 		f = append(f, "loudnorm=I=-16:TP=-1.5:LRA=11")
+	}
+	if request.VolumePercent > 0 && request.VolumePercent != 100 {
+		f = append(f, fmt.Sprintf("volume=%d/100", request.VolumePercent))
 	}
 	return f
 }

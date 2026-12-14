@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 
@@ -157,9 +158,6 @@ func (s *Server) applyStreamPreferences(ctx context.Context, pr *Request, p *pla
 	p.subSel, p.subSet = sel.subtitle, sel.subtitleSet
 	if s.svc().trackPrefs != nil && pr.User != nil {
 		prefs := s.trackPreferences()
-		if filters, err := prefs.AudioFilters(ctx, pr.User, info, frontend.TrackSelection{Audio: p.audioSel}); err == nil {
-			p.opts.AudioFilters = filters
-		}
 		scope := s.trackScope(ctx, p.key)
 		if pr.ClientID != "" {
 			scope.Device = pr.ClientID
@@ -169,6 +167,36 @@ func (s *Server) applyStreamPreferences(ctx context.Context, pr *Request, p *pla
 		}
 	}
 }
+func audioToggle(value string) *bool {
+	switch value {
+	case "0", "1":
+		on := value == "1"
+		return &on
+	default:
+		return nil
+	}
+}
+
+func parseAudioProcessing(q url.Values) frontend.AudioProcessing {
+	volume, err := strconv.ParseInt(q.Get("audioBoost"), 10, 32)
+	if err != nil {
+		volume = 0
+	}
+	return frontend.AudioProcessing{Dialogue: audioToggle(q.Get("boostDialog")), VolumePercent: int(max(0, volume))}
+}
+
+func (s *Server) applyAudioProcessing(ctx context.Context, pr *Request, p *playRequest, info frontend.MediaInfo) {
+	if s.svc().trackPrefs == nil && p.audioProcessing == (frontend.AudioProcessing{}) {
+		return
+	}
+	prefs := s.trackPreferences()
+	if prefs == nil || p.audioSel < 0 {
+		return
+	}
+	filters, _ := prefs.AudioFilters(ctx, pr.User, info, frontend.TrackSelection{Audio: p.audioSel}, p.audioProcessing)
+	p.opts.AudioFilters = filters
+}
+
 func (s *Server) rememberStreamRequest(r *http.Request, user *frontend.Viewer, key frontend.RatingKey) {
 	if s.svc().trackPrefs == nil || user == nil {
 		return

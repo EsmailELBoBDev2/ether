@@ -1861,11 +1861,13 @@ type DiscoverySelectionOptions struct {
 	Unrestricted func(*core.User) bool
 }
 
+type AudioProcessing = trackprefs.AudioProcessing
+
 // TrackPreferenceSelector applies persisted track choices beneath explicit
 // client choices. (TrackPreferences in this package is the values struct.)
 type TrackPreferenceSelector interface {
 	Select(ctx context.Context, viewer *core.User, key core.RatingKey, info core.MediaInfo, original string, selected TrackSelection) (TrackSelection, error)
-	AudioFilters(ctx context.Context, viewer *core.User, info core.MediaInfo, selected TrackSelection) ([]string, error)
+	AudioFilters(ctx context.Context, viewer *core.User, info core.MediaInfo, selected TrackSelection, processing ...AudioProcessing) ([]string, error)
 	SelectScoped(ctx context.Context, viewer *core.User, key core.RatingKey, info core.MediaInfo, original string, scope TrackScope, selected TrackSelection, scopedError func(error)) (TrackSelection, error)
 	ScopedLimits(ctx context.Context, viewer *core.User, scope TrackScope, opts core.DecideOptions) (core.DecideOptions, error)
 }

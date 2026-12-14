@@ -237,24 +237,25 @@ func requestClientFrom(pr *Request) requestClient {
 
 // playRequest is a parsed decision/start request.
 type playRequest struct {
-	client         requestClient
-	manualSubtitle bool
-	key            frontend.RatingKey
-	collection     string
-	caps           frontend.ClientCaps
-	sourceLimits   *frontend.ClientCaps
-	opts           frontend.DecideOptions
-	sessionID      string // client transcode session id
-	offset         time.Duration
-	offsetSet      bool
-	protocol       string
-	copyTimestamps bool
-	audioSel       int                  // stream position, -1 = default
-	audioStream    *frontend.StreamInfo // selected identity, remapped after probing
-	sourceRevision string               // generation whose facts the decision published
-	sourceRelease  string
-	subSel         int // stream position, -1 = none/default
-	subSet         bool
+	client          requestClient
+	manualSubtitle  bool
+	key             frontend.RatingKey
+	collection      string
+	caps            frontend.ClientCaps
+	sourceLimits    *frontend.ClientCaps
+	opts            frontend.DecideOptions
+	audioProcessing frontend.AudioProcessing
+	sessionID       string // client transcode session id
+	offset          time.Duration
+	offsetSet       bool
+	protocol        string
+	copyTimestamps  bool
+	audioSel        int                  // stream position, -1 = default
+	audioStream     *frontend.StreamInfo // selected identity, remapped after probing
+	sourceRevision  string               // generation whose facts the decision published
+	sourceRelease   string
+	subSel          int // stream position, -1 = none/default
+	subSet          bool
 	// subNamed: this request's subtitleStreamID named the subtitle (or
 	// None). Otherwise the selection is the stored or preferred one, which
 	// is burned only when the client was shown it selected (#313).
@@ -780,7 +781,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 			caps.UploadBudgetCapKbps = limit
 		}
 	}
-	p := playRequest{client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
+	p := playRequest{audioProcessing: parseAudioProcessing(q), client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
 	// Plex for Roku sends hasMDE=1 on /decision only. A start that omits the
 	// parameter continues that decision in the same mode; otherwise it no
 	// longer matches the stored decision and re-plans with the legacy profile.
@@ -1406,6 +1407,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 		s.applyStreamPreferences(ctx, pr, p, t, ps.Info)
 		applySelections(p, ps.Info, s.audioLanguages(pr.User))
 		s.selectLegacyDecoderAudio(pr, p, ps.Info)
+		s.applyAudioProcessing(ctx, pr, p, ps.Info)
 		if !addon && p.subtitles == "none" && !keepsSelectedSubtitle(p, ps.Info) && !androidImageSubtitle(pr, ps.Info, p.opts) {
 			// The client handles the selected track itself.
 			if p.opts.SubtitleStream >= 0 {
@@ -2584,6 +2586,14 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	expected := entryExpectedStart(entry)
+	if entry != nil && entry.key == p.key && entry.userID == pr.User.ID {
+		if p.audioProcessing.Dialogue == nil {
+			p.audioProcessing.Dialogue = expected.audioProcessing.Dialogue
+		}
+		if p.audioProcessing.VolumePercent == 0 {
+			p.audioProcessing.VolumePercent = expected.audioProcessing.VolumePercent
+		}
+	}
 	if reboundPrior {
 		expected.sessionID = p.sessionID
 	}

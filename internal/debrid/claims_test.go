@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -376,6 +377,62 @@ func TestClaimAckLostBeforeRowWrittenLeavesUnclear(t *testing.T) {
 				t.Fatal("the ack was taken")
 			}
 			release()
+			if how == "closed" {
+				<-closed
+			} else {
+				flushClaims(t, w)
+			}
+			rows := readClaims(t, db)
+			if len(rows) != 1 || rows[0].state != claimUnclear || rows[0].itemID != "" {
+				t.Fatalf("claims %+v", rows)
+			}
+		})
+	}
+}
+
+// An ack lost while its row's insert is already being written (the insert
+// passed gate as "sent", and did not commit yet) still leaves the row
+// unclear once the insert commits, even with the queue full or the writer
+// closing.
+func TestClaimAckLostWhileInsertInFlightLeavesUnclear(t *testing.T) {
+	for _, how := range []string{"queue-full", "closed"} {
+		t.Run(how, func(t *testing.T) {
+			db := store.OpenTest(t)
+			scope := claimTestScope(db, config.DebridRealDebrid, true)
+			w := scope.w
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			w.beforeWrite = func(context.Context) bool {
+				once.Do(func() { // the insert: gate ran, the statement has not
+					close(entered)
+					<-release
+				})
+				return true
+			}
+			att := scope.begin()
+			att.send(askCtx())
+			<-entered
+			closed := make(chan struct{})
+			switch how {
+			case "queue-full":
+				for w.enqueue(claimOp{kind: "fill"}) {
+				}
+			case "closed":
+				go func() {
+					w.close(context.Background())
+					close(closed)
+				}()
+				waitFor(t, "the writer is closed", func() bool {
+					w.mu.Lock()
+					defer w.mu.Unlock()
+					return w.closed
+				})
+			}
+			att.ack(claimAnswer{itemID: "X1", itemKind: itemTorrent, origin: originCreated, proof: proofStrong})
+			if !att.lost.Load() || att.saved.Load() {
+				t.Fatalf("lost=%v saved=%v, want the ack lost before the insert committed", att.lost.Load(), att.saved.Load())
+			}
+			close(release)
 			if how == "closed" {
 				<-closed
 			} else {

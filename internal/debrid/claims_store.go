@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -292,6 +293,15 @@ func (w *claimWriter) enqueue(op claimOp) bool {
 		hook()
 	}
 	return true
+}
+
+// next puts op at the head of the queue, past its limit and while it
+// closes: only the writer's goroutine calls it, for a statement that
+// completes the one it just ran.
+func (w *claimWriter) next(op claimOp) {
+	w.mu.Lock()
+	w.queue = slices.Insert(w.queue, 0, op)
+	w.mu.Unlock()
 }
 
 func (w *claimWriter) run() {

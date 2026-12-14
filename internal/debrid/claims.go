@@ -278,7 +278,22 @@ func (a *claimAttempt) send(ctx context.Context) {
 		a.lane, a.site, s.purpose, boolInt(s.cachedOnly), claimSent, a.sentAt.UnixMilli()}
 	a.mu.Unlock()
 	if s.w != nil {
-		a.write("insert", claimInsert, func(err error) { a.saved.Store(err == nil) }, args...)
+		a.write("insert", claimInsert, a.inserted, args...)
+	}
+}
+
+// inserted hears the insert's result. A statement of the row lost while
+// the insert was already being written (its gate saw nothing lost) found no
+// row to mark unclear: the writer marks it next, so the row does not stay
+// "sent".
+func (a *claimAttempt) inserted(err error) {
+	if err != nil {
+		return
+	}
+	a.saved.Store(true)
+	if a.lost.Load() {
+		a.scope.w.next(claimOp{kind: "lost", query: `UPDATE debrid_claims SET state=?, revision=revision+1 WHERE claim_id=? AND state=?`,
+			args: []any{claimUnclear, a.id, claimSent}})
 	}
 }
 

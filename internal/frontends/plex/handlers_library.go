@@ -467,6 +467,7 @@ type browseRequest struct {
 	sortLastViewed   bool
 	lastViewedDesc   bool
 	invalidSort      bool
+	invalidFilter    bool
 	lastViewedAfter  int64
 	lastViewedBefore int64
 	limit            int // "limit" param; 0 = none
@@ -746,9 +747,7 @@ func (s *Server) parseBrowse(ctx context.Context, sec Section, t frontend.MediaT
 	}
 	br.q.Filter = f
 	br.limit, _ = strconv.Atoi(strings.TrimSpace(q.Get("limit")))
-	invalidFilter := br.invalidSort
 	br.applySortParam(q.Get("sort"), t, false)
-	br.invalidSort = br.invalidSort || invalidFilter
 	return br
 }
 
@@ -807,7 +806,7 @@ func (s *Server) browseFilterLeaf(ctx context.Context, result, scope frontend.Me
 	}
 	var leaf browseRequest
 	f := s.parseBrowseFilters(ctx, typ, u, filters, &leaf)
-	br.invalidSort = br.invalidSort || leaf.invalidSort
+	br.invalidFilter = br.invalidFilter || leaf.invalidFilter
 	if leaf.none {
 		return &frontend.FilterGroup{MatchNone: true}
 	}
@@ -917,12 +916,12 @@ func (s *Server) parseBrowseFilters(ctx context.Context, t frontend.MediaType, u
 		case "decade":
 			terms := splitVals(v)
 			if len(terms) == 0 {
-				br.invalidSort = true
+				br.invalidFilter = true
 			}
 			for _, term := range terms {
 				n, err := strconv.ParseInt(term, 10, 32)
 				if err != nil {
-					br.invalidSort = true
+					br.invalidFilter = true
 					continue
 				}
 				d := int(n/10) * 10
@@ -952,7 +951,7 @@ func (s *Server) parseBrowseFilters(ctx context.Context, t frontend.MediaType, u
 			for _, term := range splitVals(v) {
 				tier, ok := browseResolution(term)
 				if !ok {
-					br.invalidSort = true
+					br.invalidFilter = true
 					continue
 				}
 				if isNeg {
@@ -981,7 +980,7 @@ func (s *Server) parseBrowseFilters(ctx context.Context, t frontend.MediaType, u
 				ts = n
 			}
 			if !ok {
-				br.invalidSort = true
+				br.invalidFilter = true
 				continue
 			}
 			var id int64
@@ -1121,7 +1120,7 @@ func (s *Server) parseBrowseFilters(ctx context.Context, t frontend.MediaType, u
 				err = nil
 			}
 			if err != nil {
-				br.invalidSort = true
+				br.invalidFilter = true
 				continue
 			}
 			var id int64
@@ -1195,6 +1194,7 @@ func (s *Server) browseState(u *frontend.User, br browseRequest) *frontend.Filte
 }
 
 func (br *browseRequest) applySortParam(raw string, t frontend.MediaType, _ bool) {
+	br.invalidSort = false
 	br.q.SortTerms = nil
 	br.q.SecondarySorts = nil
 	br.sortLastViewed = false
@@ -1263,6 +1263,8 @@ func sortSpecFor(key, dir string) (so frontend.SortOrder, desc, lastViewed, vali
 	def := true // desc
 	valid = true
 	switch key {
+	case "id", "ratingKey":
+		so, def = frontend.SortKey, false
 	case "titleSort", "title", "":
 		so, def = frontend.SortTitle, false
 	case "originallyAvailableAt", "releaseDate":
@@ -1346,7 +1348,7 @@ func (s *Server) browseSelection(pr *Request, br browseRequest) frontend.Filter 
 // browse runs a catalogue query honouring paging and watch-state filters.
 func (s *Server) browse(ctx context.Context, pr *Request, br browseRequest) ([]frontend.Title, int, int, error) {
 	offset, size := pr.pageOf(br.limit)
-	if br.invalidSort {
+	if br.invalidSort || br.invalidFilter {
 		return nil, 0, offset, fmt.Errorf("plex: unknown sort")
 	}
 	if br.none {
@@ -1724,6 +1726,10 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 // section endpoint that supplied it. The caller chooses the paging window.
 func (s *Server) sectionBrowseRequest(ctx context.Context, sec Section, t frontend.MediaType, u *frontend.User, q url.Values, raw, sub string) (browseRequest, string) {
 	br := s.parseBrowse(ctx, sec, t, u, q, raw)
+	if br.invalidSort {
+		s.log.DebugContext(ctx, "unsupported Plex section sort, using default", "section", sec.ID)
+		br.applySortParam("", t, false)
+	}
 	var title string
 	switch sub {
 	case "unwatched":
@@ -1939,7 +1945,7 @@ func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Sectio
 	} else if sub == "firstCharacter" {
 		pr := FromContext(ctx)
 		br, _ := s.sectionBrowseRequest(ctx, sec, t, pr.User, r.URL.Query(), r.URL.RawQuery, "all")
-		if br.invalidSort {
+		if br.invalidSort || br.invalidFilter {
 			s.writeErr(w, r, fmt.Errorf("plex: unknown sort"))
 			return
 		}

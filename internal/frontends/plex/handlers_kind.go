@@ -252,7 +252,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			}
 			br.q.Filter.ChildVisibility = &policy
 		}
-		if br.invalidSort {
+		if br.invalidFilter {
 			s.writeErr(w, r, fmt.Errorf("plex: unknown sort"))
 			return
 		}

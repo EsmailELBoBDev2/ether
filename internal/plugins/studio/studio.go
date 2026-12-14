@@ -310,8 +310,6 @@ func (s *Studio) createDraft(ctx context.Context, p *Project) (*Project, error) 
 	p.calls = []plugins.CallRecord{}
 	p.logs = []string{}
 	p.journal = []plugins.JournalEntry{}
-	p.CreatedAt = s.now()
-	p.UpdatedAt = p.CreatedAt
 	if err := s.commitDraftLocked(ctx, p); err != nil {
 		return nil, err
 	}
@@ -387,6 +385,12 @@ func (s *Studio) commitDraftLocked(ctx context.Context, p *Project) error {
 		if len(s.projectIDs[p.PluginID]) != 0 {
 			return errDraftIDInUse
 		}
+	}
+	p.UpdatedAt = s.now()
+	if previous == nil {
+		p.CreatedAt = p.UpdatedAt
+	} else if !p.UpdatedAt.After(previous.UpdatedAt) {
+		p.UpdatedAt = previous.UpdatedAt.Add(time.Nanosecond)
 	}
 	if err := s.persistLocked(ctx, p); err != nil {
 		return err
@@ -485,11 +489,22 @@ func (s *Studio) saveFiles(ctx context.Context, id string, files map[string]stri
 		p.Shadow = *shadow
 	}
 	if settings != nil {
-		p.Settings = settings
+		// Put caller-owned maps, slices and custom JSON values into the
+		// same JSON representation that saved drafts use.
+		raw, err := json.Marshal(settings)
+		if err == nil {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.UseNumber()
+			p.Settings = nil
+			err = decoder.Decode(&p.Settings)
+		}
+		if err != nil {
+			s.mu.Unlock()
+			return nil, CompileResult{}, errors.New("Settings must contain valid JSON values.")
+		}
 	}
 	comp := s.CompileFiles(p.Files, "")
 	p.Diagnostics = comp.Diagnostics
-	p.UpdatedAt = s.now()
 	if err := s.commitDraftLocked(ctx, p); err != nil {
 		s.mu.Unlock()
 		return nil, CompileResult{}, err
@@ -1164,16 +1179,19 @@ func (s *Studio) installSourceFor(ctx context.Context, p *Project) (plugins.Sour
 }
 
 // SetShadow toggles shadow mode on a Studio project's dev instance.
-func (s *Studio) SetShadow(_ context.Context, id string, shadow bool) (*Project, error) {
+func (s *Studio) SetShadow(ctx context.Context, id string, shadow bool) (*Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.lookupLocked(id)
-	if !ok {
-		return nil, ErrProjectNotFound
+	p, err := s.resolveProjectLocked(id)
+	if err != nil {
+		return nil, err
 	}
-	p.Shadow = shadow
-	p.UpdatedAt = s.now()
-	return cloneProject(p), nil
+	candidate := *p
+	candidate.Shadow = shadow
+	if err := s.commitDraftLocked(ctx, &candidate); err != nil {
+		return nil, err
+	}
+	return cloneProject(&candidate), nil
 }
 
 // Journal returns the dev instance's recorded writes (shadow and live).
@@ -1861,9 +1879,32 @@ func cloneMap(in map[string]string) map[string]string {
 func cloneProject(p *Project) *Project {
 	cp := *p
 	cp.Files = cloneMap(p.Files)
+	if p.Settings != nil {
+		cp.Settings = cloneSetting(p.Settings).(map[string]any)
+	}
 	cp.Diagnostics = append([]wasm.Diagnostic(nil), p.Diagnostics...)
 	cp.calls = append([]plugins.CallRecord(nil), p.calls...)
 	cp.logs = append([]string(nil), p.logs...)
 	cp.journal = append([]plugins.JournalEntry(nil), p.journal...)
 	return &cp
+}
+
+// cloneSetting copies the JSON containers used by saved drafts.
+func cloneSetting(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(value))
+		for k, v := range value {
+			out[k] = cloneSetting(v)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, v := range value {
+			out[i] = cloneSetting(v)
+		}
+		return out
+	default:
+		return value
+	}
 }

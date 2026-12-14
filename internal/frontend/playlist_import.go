@@ -43,8 +43,8 @@ type PlaylistImport struct {
 	Matched     []ImportMatched
 	Unmatched   []ImportUnmatched
 	Error       string
-	// Truncated: the link's source shared fewer tracks than the playlist
-	// has (SourceTotal when the source said how many).
+	// Truncated means the import included only part of the source playlist.
+	// SourceTotal is set when the exact original track count is known.
 	Truncated   bool
 	SourceTotal int
 }

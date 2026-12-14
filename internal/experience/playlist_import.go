@@ -161,11 +161,12 @@ func (s *Service) StartPlaylistImport(ctx context.Context, viewer *core.Viewer, 
 		}
 		j.state = "reading"
 	default:
-		name, tracks, err := playlistimport.Parse(req.FileFormat, req.FileText)
+		name, tracks, truncated, err := playlistimport.ParseWithTruncation(req.FileFormat, req.FileText)
 		if err != nil {
 			return "", core.ErrUnsupportedImport
 		}
 		j.state, j.tracks, j.name = "matching", tracks, name
+		j.truncated = truncated
 		if j.name == "" {
 			j.name = strings.TrimSuffix(req.FileName, fileExt(req.FileName))
 		}

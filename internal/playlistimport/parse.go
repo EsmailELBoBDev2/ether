@@ -5,6 +5,7 @@ package playlistimport
 import (
 	"encoding/csv"
 	"errors"
+	"io"
 	"path"
 	"regexp"
 	"strconv"
@@ -22,6 +23,13 @@ var ErrUnreadable = errors.New("playlistimport: unreadable playlist")
 // Parse reads a playlist file of the given format ("m3u" or "csv") into its
 // name (when the file names one) and tracks, at most MaxTracks.
 func Parse(format, text string) (string, []core.ImportTrack, error) {
+	name, tracks, _, err := ParseWithTruncation(format, text)
+	return name, tracks, err
+}
+
+// ParseWithTruncation also reports whether the file had more than MaxTracks
+// valid entries. It stops after finding the first entry beyond the limit.
+func ParseWithTruncation(format, text string) (string, []core.ImportTrack, bool, error) {
 	text = strings.TrimPrefix(text, "\uFEFF")
 	switch strings.ToLower(format) {
 	case "m3u", "m3u8":
@@ -29,16 +37,16 @@ func Parse(format, text string) (string, []core.ImportTrack, error) {
 	case "csv":
 		return parseCSV(text)
 	}
-	return "", nil, ErrUnreadable
+	return "", nil, false, ErrUnreadable
 }
 
-func parseM3U(text string) (string, []core.ImportTrack, error) {
+func parseM3U(text string) (string, []core.ImportTrack, bool, error) {
 	var (
 		name   string
 		out    []core.ImportTrack
 		extinf *core.ImportTrack
 	)
-	for _, raw := range strings.Split(text, "\n") {
+	for raw := range strings.SplitSeq(text, "\n") {
 		line := strings.TrimSpace(raw)
 		switch {
 		case line == "" || line == "#EXTM3U":
@@ -51,9 +59,7 @@ func parseM3U(text string) (string, []core.ImportTrack, error) {
 				secs = secs[:i] // attributes after the duration
 			}
 			t := splitArtistTitle(rest)
-			if d, err := strconv.ParseFloat(strings.TrimSpace(secs), 64); err == nil && d > 0 {
-				t.DurationSec = d
-			}
+			t.DurationSec = duration(secs, false)
 			extinf = &t
 		case strings.HasPrefix(line, "#"):
 		default:
@@ -62,21 +68,27 @@ func parseM3U(text string) (string, []core.ImportTrack, error) {
 				t = *extinf
 			} else {
 				base := path.Base(strings.ReplaceAll(line, "\\", "/"))
-				t = splitArtistTitle(strings.TrimSuffix(base, path.Ext(base)))
+				label := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
+				prefix := trackNumber.FindString(label)
+				rest := strings.TrimPrefix(label, prefix)
+				if !strings.Contains(prefix, " - ") || strings.Contains(rest, " - ") {
+					label = rest
+				}
+				t = splitArtistTitle(label)
 			}
 			extinf = nil
 			if t.Title != "" {
+				if len(out) == MaxTracks {
+					return name, out, true, nil
+				}
 				out = append(out, t)
 			}
 		}
-		if len(out) >= MaxTracks {
-			break
-		}
 	}
 	if len(out) == 0 {
-		return "", nil, ErrUnreadable
+		return "", nil, false, ErrUnreadable
 	}
-	return name, out, nil
+	return name, out, false, nil
 }
 
 // splitExtinf finds the display-name comma outside quoted attributes.
@@ -104,29 +116,34 @@ func splitExtinf(info string) (string, string) {
 	return info, ""
 }
 
-// splitArtistTitle reads "Artist - Title" (a leading track number dropped).
+// splitArtistTitle reads "Artist - Title" without altering the artist label.
 func splitArtistTitle(s string) core.ImportTrack {
-	s = strings.TrimSpace(trackNumber.ReplaceAllString(strings.TrimSpace(s), ""))
+	s = strings.TrimSpace(s)
 	if artist, title, ok := strings.Cut(s, " - "); ok && strings.TrimSpace(artist) != "" {
 		return core.ImportTrack{Artist: strings.TrimSpace(artist), Title: strings.TrimSpace(title)}
 	}
 	return core.ImportTrack{Title: s}
 }
 
-// trackNumber is a leading "03 - " or "03. " on a file name.
-var trackNumber = regexp.MustCompile(`^\d{1,3}(?:\s*-\s+|\.\s*)`)
+// A dot needs whitespace after it. A dash is a track-number separator only
+// when an artist and title follow it, or when it isn't the artist separator.
+var trackNumber = regexp.MustCompile(`^\d{1,3}(?:\.\s+|\s*-\s+)`)
 
-func parseCSV(text string) (string, []core.ImportTrack, error) {
+func parseCSV(text string) (string, []core.ImportTrack, bool, error) {
 	r := csv.NewReader(strings.NewReader(text))
 	r.FieldsPerRecord = -1
 	r.LazyQuotes = true
-	rows, err := r.ReadAll()
-	if err != nil || len(rows) < 2 {
-		return "", nil, ErrUnreadable
+	header, err := r.Read()
+	if err != nil {
+		return "", nil, false, ErrUnreadable
 	}
 	col := map[string]int{}
-	durationMS, artistList := false, false
-	for i, h := range rows[0] {
+	artistList := false
+	durationColumn := struct {
+		index int
+		ms    bool
+	}{index: -1}
+	for i, h := range header {
 		key := strings.ToLower(strings.TrimSpace(h))
 		switch {
 		case key == "title" || key == "track" || key == "track name" || key == "name" || key == "song":
@@ -141,39 +158,56 @@ func parseCSV(text string) (string, []core.ImportTrack, error) {
 		case key == "isrc":
 			setOnce(col, "isrc", i)
 		case strings.HasPrefix(key, "duration") || key == "length" || key == "time":
-			setOnce(col, "duration", i)
-			durationMS = strings.Contains(key, "ms")
+			if durationColumn.index < 0 {
+				durationColumn.index = i
+				durationColumn.ms = strings.Contains(key, "ms")
+			}
 		}
 	}
 	if _, ok := col["title"]; !ok {
-		return "", nil, ErrUnreadable
+		return "", nil, false, ErrUnreadable
 	}
-	cell := func(row []string, k string) string {
-		i, ok := col[k]
-		if !ok || i >= len(row) {
+	value := func(row []string, i int) string {
+		if i < 0 || i >= len(row) {
 			return ""
 		}
 		return strings.TrimSpace(row[i])
 	}
+	cell := func(row []string, k string) string {
+		i, ok := col[k]
+		if !ok {
+			return ""
+		}
+		return value(row, i)
+	}
 	var out []core.ImportTrack
-	for _, row := range rows[1:] {
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", nil, false, ErrUnreadable
+		}
+		title := cell(row, "title")
+		if title == "" {
+			continue
+		}
+		if len(out) == MaxTracks {
+			return "", out, true, nil
+		}
 		artist := cell(row, "artist")
 		if artistList {
 			artist = firstArtist(artist)
 		}
-		t := core.ImportTrack{Title: cell(row, "title"), Artist: artist, Album: cell(row, "album"), ISRC: strings.ToUpper(cell(row, "isrc"))}
-		t.DurationSec = duration(cell(row, "duration"), durationMS)
-		if t.Title != "" {
-			out = append(out, t)
-		}
-		if len(out) >= MaxTracks {
-			break
-		}
+		t := core.ImportTrack{Title: title, Artist: artist, Album: cell(row, "album"), ISRC: strings.ToUpper(cell(row, "isrc"))}
+		t.DurationSec = duration(value(row, durationColumn.index), durationColumn.ms)
+		out = append(out, t)
 	}
 	if len(out) == 0 {
-		return "", nil, ErrUnreadable
+		return "", nil, false, ErrUnreadable
 	}
-	return "", out, nil
+	return "", out, false, nil
 }
 
 func setOnce(m map[string]int, k string, i int) {
@@ -194,6 +228,7 @@ func firstArtist(s string) string {
 
 // duration reads seconds, milliseconds (ms columns) or m:ss.
 func duration(s string, ms bool) float64 {
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0
 	}

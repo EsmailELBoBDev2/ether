@@ -111,6 +111,9 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 			pausedRelease = s.cur.releaseID()
 		}
 		s.mu.Unlock()
+		if s == watching && prevState == "playing" && newPos > prevPos && (state == "playing" || state == "stopped") {
+			m.queueVideoLoudness(s, prevPos, newPos)
+		}
 		m.observeViewerVersionChoice(s, newPos, state, prevState)
 		m.observeProgressDomainEvents(s, prevState, prevPausedAt, prevPos, prevProgressAt, state, newPos, now)
 		m.noteTimelineStall(s, now)

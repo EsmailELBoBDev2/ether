@@ -474,27 +474,31 @@ type Part struct {
 type Stream struct {
 	lead                 []string
 	alpha                bool
-	ID                   int64  `plex:"id"`
-	StreamType           int    `plex:"streamType"`
-	CanAutoSync          *bool  `plex:"canAutoSync"`          // subtitles
-	CanNormalizeLoudness *bool  `plex:"canNormalizeLoudness"` // audio
-	Selected             *bool  `plex:"selected"`
-	Default              *bool  `plex:"default"`
-	Forced               *bool  `plex:"forced"`
-	HearingImpaired      *bool  `plex:"hearingImpaired"`
-	VisualImpaired       *bool  `plex:"visualImpaired"`
-	Original             *bool  `plex:"original"`
-	Dub                  *bool  `plex:"dub"`
-	Comment              *bool  `plex:"comment"`
-	StreamIdentifier     string `plex:"streamIdentifier,omitempty"`
-	Codec                string `plex:"codec,omitempty"`
-	Index                *int   `plex:"index"`
-	Key                  string `plex:"key,omitempty"`
-	Channels             int    `plex:"channels,omitempty"`
-	Bitrate              int    `plex:"bitrate,omitempty"`
-	Language             string `plex:"language,omitempty"`
-	LanguageTag          string `plex:"languageTag,omitempty"`
-	LanguageCode         string `plex:"languageCode,omitempty"`
+	ID                   int64    `plex:"id"`
+	StreamType           int      `plex:"streamType"`
+	CanAutoSync          *bool    `plex:"canAutoSync"`          // subtitles
+	CanNormalizeLoudness *bool    `plex:"canNormalizeLoudness"` // audio
+	Loudness             *float64 `plex:"loudness"`
+	Peak                 *float64 `plex:"peak"`
+	LRA                  *float64 `plex:"lra"`
+	Threshold            *float64 `plex:"threshold"`
+	Selected             *bool    `plex:"selected"`
+	Default              *bool    `plex:"default"`
+	Forced               *bool    `plex:"forced"`
+	HearingImpaired      *bool    `plex:"hearingImpaired"`
+	VisualImpaired       *bool    `plex:"visualImpaired"`
+	Original             *bool    `plex:"original"`
+	Dub                  *bool    `plex:"dub"`
+	Comment              *bool    `plex:"comment"`
+	StreamIdentifier     string   `plex:"streamIdentifier,omitempty"`
+	Codec                string   `plex:"codec,omitempty"`
+	Index                *int     `plex:"index"`
+	Key                  string   `plex:"key,omitempty"`
+	Channels             int      `plex:"channels,omitempty"`
+	Bitrate              int      `plex:"bitrate,omitempty"`
+	Language             string   `plex:"language,omitempty"`
+	LanguageTag          string   `plex:"languageTag,omitempty"`
+	LanguageCode         string   `plex:"languageCode,omitempty"`
 	// From here PMS lists the technical attributes alphabetically.
 	Anamorphic           *bool   `plex:"anamorphic"`
 	AudioChannelLayout   string  `plex:"audioChannelLayout,omitempty"`

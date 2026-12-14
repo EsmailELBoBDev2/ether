@@ -47,10 +47,13 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	// Playback and prefetch.
 	a.playback, err = playback.New(playback.Deps{
 		AwaitingDigitalRelease: a.awaitingDigitalRelease,
-		OpenResolution:         a.openVaultResolution,
-		CheckResolution:        a.checkReleaseResolution,
-		AddonSecrets:           a.deliveryProtectedAddonData,
-		AugmentMedia:           a.enrichSubtitles,
+		QueueVideoLoudness: func(input core.VideoLoudnessInput) {
+			a.loudness.VideoCompleted(input)
+		},
+		OpenResolution:  a.openVaultResolution,
+		CheckResolution: a.checkReleaseResolution,
+		AddonSecrets:    a.deliveryProtectedAddonData,
+		AugmentMedia:    a.enrichSubtitles,
 		NativeProbe: func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
 			return transcode.ProbeSource(ctx, src, src.Size())
 		},

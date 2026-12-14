@@ -58,6 +58,7 @@ import { addonUrlHasDebridKey, isStremio, normalizeAddonUrl } from "./sources/In
 import { LanguageStep } from "./setup/LanguageStep";
 import { StarterBundlesCard } from "./setup/StarterBundlesCard";
 import { SetupReady, connectDevicePath } from "./setup/SetupReady";
+import { prioritizeNewRows, rebaseSetupDraft, setupStepDraft } from "./setup/draft";
 export { connectDevicePath };
 import {
   householdLanguageFor,
@@ -467,7 +468,23 @@ export default function Setup() {
     !app?.boot.locked?.some((path) => path.startsWith("cache."));
   const presets = app?.boot.setupPresets;
   const locked = app?.boot.locked;
-  const [cfg, setCfg] = useState<EtherConfig | null>(null);
+  const [cfg, setConfigState] = useState<EtherConfig | null>(null);
+  const draftRef = useRef<EtherConfig | null>(null);
+  const savedConfig = useRef<EtherConfig | null>(null);
+  const presetChanges = useRef(new Map<string, Indexer | null>());
+  const setCfg = useCallback((update: EtherConfig | ((draft: EtherConfig) => EtherConfig)) => {
+    const draft = draftRef.current;
+    const next = typeof update === "function" ? draft && update(draft) : update;
+    draftRef.current = next;
+    setConfigState(next);
+  }, []);
+  const acceptConfig = useCallback(
+    (fresh: EtherConfig, ancestor = savedConfig.current) => {
+      savedConfig.current = fresh;
+      setCfg((draft) => (ancestor ? rebaseSetupDraft(ancestor, draft, fresh) : fresh));
+    },
+    [setCfg],
+  );
   const [languageChoice, setLanguageChoice] = useState<HouseholdLanguage | null>(null);
   const languageBaseline = useRef<HouseholdLanguage | null>(null);
   const [householdRules, setHouseholdRules] = useState<StreamRules | null>(null);
@@ -487,7 +504,8 @@ export default function Setup() {
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
   const [providerImport, setProviderImport] = useState(false);
-  const pendingImports = useRef(new Set<string>());
+  const pendingImport = useRef<Promise<void> | null>(null);
+  const importNeedsRefresh = useRef(false);
   const [cacheRestartRequired, setCacheRestartRequired] = useState(false);
   const [skipped, setSkipped] = useState<Record<string, boolean>>(() => {
     try {
@@ -625,12 +643,16 @@ export default function Setup() {
           }
           resumePending.current = false;
         }
-        setCfg(c);
+        if (draftRef.current) acceptConfig(c);
+        else {
+          savedConfig.current = c;
+          setCfg(c);
+        }
         setPinDone(Boolean(c.plex.token));
         setLoadError(null);
       })
       .catch(setLoadError);
-  }, []);
+  }, [acceptConfig, setCfg]);
   useEffect(() => {
     mounted.current = true;
     load();
@@ -710,7 +732,7 @@ export default function Setup() {
       // Refresh only Plex so the next full-config save retains those credentials.
       const { plex } = await api.getConfig();
       if (!current()) return;
-      setCfg((c) => (c ? { ...c, plex } : c));
+      if (savedConfig.current) acceptConfig({ ...savedConfig.current, plex });
       // Do not allow the old draft token to be saved if refreshing the
       // newly stored credentials failed.
       setPlexRecovery(false);
@@ -916,12 +938,21 @@ export default function Setup() {
   const providers = cfg.usenet.providers ?? [];
   const indexers = cfg.indexers ?? [];
   const setProviders = (list: UsenetProvider[]) =>
-    setCfg({
-      ...cfg,
-      usenet: { ...cfg.usenet, providers: list.map((p, i) => ({ ...p, priority: i })) },
+    setCfg((current) => ({
+      ...current,
+      usenet: {
+        ...current.usenet,
+        providers: prioritizeNewRows(current.usenet.providers ?? [], list),
+      },
+    }));
+  const setIndexers = (update: Indexer[] | ((rows: Indexer[]) => Indexer[])) =>
+    setCfg((current) => {
+      const rows = current.indexers ?? [];
+      return {
+        ...current,
+        indexers: prioritizeNewRows(rows, typeof update === "function" ? update(rows) : update),
+      };
     });
-  const setIndexers = (list: Indexer[]) =>
-    setCfg({ ...cfg, indexers: list.map((x, i) => ({ ...x, priority: i })) });
   const patchProvider = (i: number, p: Partial<UsenetProvider>) =>
     setProviders(providers.map((x, j) => (j === i ? { ...x, ...p } : x)));
   const patchIndexer = (i: number, p: Partial<Indexer>) =>
@@ -929,13 +960,13 @@ export default function Setup() {
   const debridSupported = cfg.debrid !== undefined;
   const debrid = cfg.debrid?.providers ?? [];
   const setDebrid = (list: DebridProvider[]) =>
-    setCfg({
-      ...cfg,
+    setCfg((current) => ({
+      ...current,
       debrid: {
-        ...(cfg.debrid ?? { cachedOnly: true, removeUncached: true, providers: [] }),
-        providers: list.map((d, i) => ({ ...d, priority: i })),
+        ...(current.debrid ?? { cachedOnly: true, removeUncached: true, providers: [] }),
+        providers: prioritizeNewRows(current.debrid?.providers ?? [], list),
       },
-    });
+    }));
   const patchDebrid = (i: number, d: Partial<DebridProvider>) =>
     setDebrid(debrid.map((x, j) => (j === i ? { ...x, ...d } : x)));
   // Debrid streams torrents, Usenet providers stream Newznab results.
@@ -950,23 +981,29 @@ export default function Setup() {
     navigate("/server");
   };
 
-  async function readImportedProviders(draft: EtherConfig) {
-    if (!pendingImports.current.size) return draft;
-    const saved = await api.getConfig();
-    const usenet = (saved.usenet.providers ?? []).filter((p) => pendingImports.current.has(p.id));
-    const debrid = (saved.debrid?.providers ?? []).filter((p) => pendingImports.current.has(p.id));
-    const passed = (rows: { id: string }[]) =>
-      Object.fromEntries(rows.map(({ id }) => [id, { status: "ok" as const }]));
-    setProviderTests((tests) => ({ ...tests, ...passed(usenet) }));
-    setDebridTests((tests) => ({ ...tests, ...passed(debrid) }));
-    pendingImports.current.clear();
-    return {
-      ...draft,
-      usenet: { ...draft.usenet, providers: [...(draft.usenet.providers ?? []), ...usenet] },
-      debrid: draft.debrid
-        ? { ...draft.debrid, providers: [...(draft.debrid.providers ?? []), ...debrid] }
-        : saved.debrid,
-    };
+  function refreshImport(ids: string[] = []) {
+    importNeedsRefresh.current = true;
+    const previous = pendingImport.current;
+    const request = (async () => {
+      await previous?.catch(() => {});
+      const saved = await api.getConfig();
+      if (!mounted.current) return;
+      acceptConfig(saved);
+      const imported = new Set(ids);
+      const passed = (rows: { id: string }[]) =>
+        Object.fromEntries(
+          rows
+            .filter(({ id }) => imported.has(id))
+            .map(({ id }) => [id, { status: "ok" as const }]),
+        );
+      setProviderTests((tests) => ({ ...tests, ...passed(saved.usenet.providers ?? []) }));
+      setDebridTests((tests) => ({ ...tests, ...passed(saved.debrid?.providers ?? []) }));
+    })();
+    pendingImport.current = request;
+    void request.then(() => {
+      if (pendingImport.current === request) importNeedsRefresh.current = false;
+    }, setError);
+    return request;
   }
 
   const next = async (opts?: { defer?: boolean; skipMetadata?: boolean }) => {
@@ -974,11 +1011,6 @@ export default function Setup() {
     setError(null);
     try {
       if (opts?.defer && (stepId === "sources" || stepId === "indexers")) {
-        // Start the next page with saved settings; unfinished fields from the skipped page stay unsaved.
-        const saved = await api.getConfig();
-        pendingImports.current.clear();
-        setCfg(saved);
-        setReadyMade(false);
         recordDeferred(stepId, true);
         setStep(step + 1);
         return;
@@ -993,10 +1025,14 @@ export default function Setup() {
         const status = await api.setupStatus();
         setServerSteps(Object.fromEntries(status.steps.map((item) => [item.id, item.complete])));
       }
-      let draft = await readImportedProviders(cfg);
-      if (draft !== cfg) setCfg(draft);
+      await pendingImport.current?.catch(() => {});
+      if (importNeedsRefresh.current) await refreshImport();
+      const base = savedConfig.current!;
+      const changes = new Map(presetChanges.current);
+      const snapshot = setupStepDraft(stepId, base, draftRef.current!, changes);
+      let draft = snapshot;
       if (stepId === "catalog") {
-        const catalog = { ...cfg.catalog };
+        const catalog = { ...draft.catalog };
         if (tmdbEnabled !== null) catalog.tmdbDisabled = !tmdbEnabled;
         for (const source of opts?.skipMetadata ? [] : SETUP_METADATA_SOURCES) {
           if (metadata.data?.some((item) => item.id === source && item.keySource === "environment"))
@@ -1007,7 +1043,7 @@ export default function Setup() {
             if (source === "tmdb") catalog.tmdbDisabled = false;
           }
         }
-        draft = { ...cfg, catalog };
+        draft = { ...draft, catalog };
       }
       if (stepId === "language" && languageChoice) {
         const baseline = languageBaseline.current;
@@ -1023,9 +1059,9 @@ export default function Setup() {
           languageChoice.region !== cfg.catalog.region
         ) {
           draft = {
-            ...cfg,
+            ...draft,
             catalog: {
-              ...cfg.catalog,
+              ...draft.catalog,
               language: languageChoice.metadata,
               region: languageChoice.region,
             },
@@ -1046,20 +1082,28 @@ export default function Setup() {
         rememberLocale(languageChoice.console);
         await loadLocale(languageChoice.console);
       }
-      const saved = await api.putConfig(
-        savedDraft(
-          mergeFrontendSelection(
-            draft,
-            apps.map((item) => item.id),
-            frontends,
-          ),
-        ),
-      );
-      // The empty addon is not stored until it has an address. Keep the row so the next step can take it.
-      if (readyMade && !(saved.indexers ?? []).some((item) => isStremio(item))) {
-        saved.indexers = [...(saved.indexers ?? []), blankIndexer("stremio")];
-      }
-      setCfg(saved);
+      const cleaned = savedDraft(draft);
+      const payload =
+        stepId === "apps"
+          ? mergeFrontendSelection(
+              draft,
+              apps.map((item) => item.id),
+              frontends,
+            )
+          : setupStepDraft(
+              stepId,
+              base,
+              cleaned,
+              new Map(
+                [...changes].map(([id, row]) => [
+                  id,
+                  row ? (cleaned.indexers?.find((ix) => ix.id === id) ?? null) : null,
+                ]),
+              ),
+            );
+      const saved = await api.putConfig(payload);
+      acceptConfig(saved, snapshot);
+      if (stepId === "sources" || stepId === "indexers") presetChanges.current.clear();
       if (stepId === "sources" || stepId === "indexers") recordDeferred(stepId, false);
       if (step < steps.length - 1) setStep(step + 1);
       else if (opts?.skipMetadata) setFinishReview(true);
@@ -1499,10 +1543,7 @@ export default function Setup() {
           <ProviderImportDrawer
             open={providerImport}
             onClose={() => setProviderImport(false)}
-            onImported={async (ids) => {
-              for (const id of ids) pendingImports.current.add(id);
-              setCfg(await readImportedProviders(cfg));
-            }}
+            onImported={refreshImport}
           />
           {debridSupported ? (
             <SourceChoice
@@ -1750,9 +1791,8 @@ export default function Setup() {
                   const removed = indexers.filter(
                     (item) => isStremio(item) && item.url.trim() === TORRENTIO_URL,
                   );
-                  setIndexers(
-                    indexers.filter((item) => !removed.some((row) => row.id === item.id)),
-                  );
+                  for (const row of removed) presetChanges.current.set(row.id, null);
+                  setIndexers((rows) => rows.filter((item) => !presetChanges.current.has(item.id)));
                   setIndexerTests((current) => {
                     const nextTests = { ...current };
                     for (const row of removed) delete nextTests[row.id];
@@ -1769,8 +1809,9 @@ export default function Setup() {
                   return;
                 }
                 const row = { ...blankIndexer("stremio"), ...preset };
-                const rest = indexers.filter((item) => !(isStremio(item) && !item.url.trim()));
-                setIndexers([...rest, row]);
+                setIndexers((rows) => [...rows, row]);
+                const added = draftRef.current?.indexers?.find((item) => item.id === row.id);
+                if (added) presetChanges.current.set(row.id, added);
                 setReadyMade(true);
                 void runTest("indexer", row.id, () => api.testIndexer(normalizedIndexer(row)));
               }}
@@ -1946,7 +1987,7 @@ export default function Setup() {
             <div className="mt-4">
               <ProwlarrImport
                 onImported={() => {
-                  void api.getConfig().then((next) => setIndexers(next.indexers ?? []));
+                  void refreshImport();
                 }}
               />
             </div>

@@ -4,6 +4,7 @@ import {
   Button,
   EmptyState,
   PagedTable,
+  SettingsSection,
   confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
@@ -11,6 +12,8 @@ import { HeartPulse, Pin as PinIcon, PinOff, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
+import { Section } from "../../components/layout";
+import "../../components/paged-table-toolbar.css";
 import { t } from "../../i18n";
 import { errorMessage } from "../../lib/api";
 import { formatBytes, formatDateTime, relativeTime } from "../../lib/format";
@@ -94,143 +97,160 @@ export function PinnedTab() {
     }
   };
 
-  const availability = useAvailabilityDraft();
-
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        <Button variant="outline" size="sm" onClick={() => void state.reload()}>
-          <RefreshCw size={14} /> {t("Refresh")}
-        </Button>
+    <Section title={t("Pinned releases")}>
+      <div className="paged-table-toolbar grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3">
+        <div className="paged-table-actions flex justify-end">
+          <Button variant="outline" size="sm" onClick={() => void state.reload()}>
+            <RefreshCw size={14} /> {t("Refresh")}
+          </Button>
+        </div>
+        {state.error ? (
+          <div className="col-span-full">
+            <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
+          </div>
+        ) : !state.data ? (
+          <div className="col-span-full">
+            <LoadingRows rows={3} />
+          </div>
+        ) : (
+          <div className="paged-table-results">
+            <PagedTable<Pin>
+              rows={state.data}
+              rowKey={(p) => p.titleKey}
+              searchable
+              pageSize={25}
+              labels={pagedTableLabels({
+                searchLabel: t("Search pins"),
+                searchPlaceholder: t("Filter by title or release…"),
+              })}
+              defaultSort={{ key: "pinned", dir: "desc" }}
+              empty={<EmptyState icon={<PinIcon />} title={t("No pinned releases")} />}
+              columns={[
+                {
+                  key: "title",
+                  header: t("Title"),
+                  search: (p) => `${p.titleName} ${p.release.name} ${p.note ?? ""}`,
+                  sortValue: (p) => p.titleName,
+                  cell: (p) => (
+                    <span className="block">
+                      <Link
+                        to={releaseTitleHref(p.titleKey)}
+                        className="font-medium text-fg hover:underline"
+                      >
+                        {p.titleName || p.titleKey}
+                      </Link>
+                      {p.note ? (
+                        <span className="block text-xs text-fg-muted">{p.note}</span>
+                      ) : null}
+                    </span>
+                  ),
+                },
+                {
+                  key: "release",
+                  header: t("Release"),
+                  cell: (p) => (
+                    <span className="block">
+                      <span className="block break-all font-mono text-xs text-fg">
+                        {p.release.name}
+                      </span>
+                      <span className="text-xs text-fg-muted">
+                        {[
+                          hasReleaseQuality(p.release.info) || p.release.size > 0
+                            ? qualityLabel(p.release.info)
+                            : null,
+                          p.release.size > 0 ? formatBytes(p.release.size) : null,
+                          p.release.indexer,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                    </span>
+                  ),
+                },
+                {
+                  key: "mode",
+                  header: t("Mode"),
+                  cell: (p) => <span className="text-fg-muted">{pinModeLabel(p.fallback)}</span>,
+                },
+                {
+                  key: "pinned",
+                  header: t("Pinned"),
+                  sortValue: (p) => p.pinnedAt,
+                  cell: (p) => (
+                    <span className="text-fg-muted" title={formatDateTime(p.pinnedAt)}>
+                      {relativeTime(p.pinnedAt)}
+                    </span>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: t("Last status"),
+                  sortValue: (p) => p.lastStatus ?? "",
+                  cell: (p) => (
+                    <span className="block">
+                      <PinStatusBadge pin={p} />
+                      {p.lastReason ? (
+                        <span className="mt-1 block text-xs text-fg-muted">
+                          {releaseReasonLabel(p.lastReason)}
+                        </span>
+                      ) : null}
+                      {p.lastStatus ? (
+                        <span className="block text-[11px] text-fg-subtle">
+                          {relativeTime(p.lastCheckedAt)}
+                        </span>
+                      ) : null}
+                      {p.upkeep ? <PinUpkeepStatus pin={p} /> : null}
+                    </span>
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: <span className="sr-only">{t("Actions")}</span>,
+                  align: "right",
+                  cell: (p) => (
+                    <span className="flex justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy === p.titleKey}
+                        aria-label={t("Check health of the pin for {title}", {
+                          title: p.titleName,
+                        })}
+                        onClick={() => void check(p)}
+                      >
+                        <HeartPulse size={14} /> {t("Check")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy === p.titleKey}
+                        aria-label={t("Unpin {title}", { title: p.titleName })}
+                        onClick={() => void unpin(p)}
+                      >
+                        <PinOff size={14} /> {t("Unpin")}
+                      </Button>
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        )}
       </div>
-      {state.error ? (
-        <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
-      ) : !state.data ? (
-        <LoadingRows rows={3} />
-      ) : (
-        <PagedTable<Pin>
-          rows={state.data}
-          rowKey={(p) => p.titleKey}
-          searchable
-          pageSize={25}
-          labels={pagedTableLabels({
-            searchLabel: t("Search pins"),
-            searchPlaceholder: t("Filter by title or release…"),
-          })}
-          defaultSort={{ key: "pinned", dir: "desc" }}
-          empty={<EmptyState icon={<PinIcon />} title={t("No pinned releases")} />}
-          columns={[
-            {
-              key: "title",
-              header: t("Title"),
-              search: (p) => `${p.titleName} ${p.release.name} ${p.note ?? ""}`,
-              sortValue: (p) => p.titleName,
-              cell: (p) => (
-                <span className="block">
-                  <Link
-                    to={releaseTitleHref(p.titleKey)}
-                    className="font-medium text-fg hover:underline"
-                  >
-                    {p.titleName || p.titleKey}
-                  </Link>
-                  {p.note ? <span className="block text-xs text-fg-muted">{p.note}</span> : null}
-                </span>
-              ),
-            },
-            {
-              key: "release",
-              header: t("Release"),
-              cell: (p) => (
-                <span className="block">
-                  <span className="block break-all font-mono text-xs text-fg">
-                    {p.release.name}
-                  </span>
-                  <span className="text-xs text-fg-muted">
-                    {[
-                      hasReleaseQuality(p.release.info) || p.release.size > 0
-                        ? qualityLabel(p.release.info)
-                        : null,
-                      p.release.size > 0 ? formatBytes(p.release.size) : null,
-                      p.release.indexer,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-              ),
-            },
-            {
-              key: "mode",
-              header: t("Mode"),
-              cell: (p) => <span className="text-fg-muted">{pinModeLabel(p.fallback)}</span>,
-            },
-            {
-              key: "pinned",
-              header: t("Pinned"),
-              sortValue: (p) => p.pinnedAt,
-              cell: (p) => (
-                <span className="text-fg-muted" title={formatDateTime(p.pinnedAt)}>
-                  {relativeTime(p.pinnedAt)}
-                </span>
-              ),
-            },
-            {
-              key: "status",
-              header: t("Last status"),
-              sortValue: (p) => p.lastStatus ?? "",
-              cell: (p) => (
-                <span className="block">
-                  <PinStatusBadge pin={p} />
-                  {p.lastReason ? (
-                    <span className="mt-1 block text-xs text-fg-muted">
-                      {releaseReasonLabel(p.lastReason)}
-                    </span>
-                  ) : null}
-                  {p.lastStatus ? (
-                    <span className="block text-[11px] text-fg-subtle">
-                      {relativeTime(p.lastCheckedAt)}
-                    </span>
-                  ) : null}
-                  {p.upkeep ? <PinUpkeepStatus pin={p} /> : null}
-                </span>
-              ),
-            },
-            {
-              key: "actions",
-              header: <span className="sr-only">{t("Actions")}</span>,
-              align: "right",
-              cell: (p) => (
-                <span className="flex justify-end gap-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy === p.titleKey}
-                    aria-label={t("Check health of the pin for {title}", { title: p.titleName })}
-                    onClick={() => void check(p)}
-                  >
-                    <HeartPulse size={14} /> {t("Check")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy === p.titleKey}
-                    aria-label={t("Unpin {title}", { title: p.titleName })}
-                    onClick={() => void unpin(p)}
-                  >
-                    <PinOff size={14} /> {t("Unpin")}
-                  </Button>
-                </span>
-              ),
-            },
-          ]}
-        />
-      )}
-      {availability.draft ? (
-        <>
-          <PinUpkeepSetting availability={availability.draft} onChange={availability.setDraft} />
-          {availability.saveBar}
-        </>
-      ) : null}
-    </>
+    </Section>
+  );
+}
+
+export function PinnedSettings({ hidden }: { hidden: boolean }) {
+  const availability = useAvailabilityDraft();
+  if (!availability.draft) return null;
+  return (
+    <div hidden={hidden}>
+      <SettingsSection title={t("Pinned releases")}>
+        <PinUpkeepSetting availability={availability.draft} onChange={availability.setDraft} />
+      </SettingsSection>
+      {availability.saveBar}
+    </div>
   );
 }

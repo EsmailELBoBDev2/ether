@@ -70,6 +70,7 @@ export default function Playback() {
   // repairs a downloaded file (timing). The settings draft stays mounted on
   // both, so an unsaved change survives a look at the tool.
   const subtitlesPart = tab === "subtitles" && section === "timing" ? "timing" : "settings";
+  const prerollsPart = section === "list" ? "list" : "settings";
   const { locale } = useLocale();
   const { boot, dashboard } = useApp();
   const externalCommands = boot.capabilities?.["external-commands"] !== false;
@@ -160,8 +161,21 @@ export default function Playback() {
         />
       ) : null}
       {tab === "devices" ? <DeviceCapabilities /> : null}
+      {tab === "prerolls" ? (
+        <SubtabNav
+          ariaLabel={t("Pre-rolls")}
+          active={prerollsPart}
+          onSelect={(key) =>
+            navigate(key === "list" ? "/playback/prerolls/list" : "/playback/prerolls")
+          }
+          tabs={[
+            { key: "settings", label: t("Settings") },
+            { key: "list", label: t("Pre-roll list") },
+          ]}
+        />
+      ) : null}
       <ConfigSection
-        hidden={tab !== "prerolls"}
+        hidden={tab !== "prerolls" || prerollsPart !== "settings"}
         configKey="extras"
         groups={S.EXTRAS}
         label={t("Trailers")}
@@ -176,7 +190,7 @@ export default function Playback() {
             : field.help
         }
       />
-      {tab === "prerolls" ? <Prerolls /> : null}
+      {tab === "prerolls" ? <Prerolls part={prerollsPart} /> : null}
       <SkipButtons hidden={tab !== "extras"} />
       {tab === "extras" ? <MarkerCoverage /> : null}
       <ConfigSection

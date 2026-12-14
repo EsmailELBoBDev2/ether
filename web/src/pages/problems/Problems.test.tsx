@@ -43,7 +43,10 @@ describe("Problems", () => {
       () => expect(calls(fake, "POST", "/problems/prb_tv_never_started/resolve")).toHaveLength(1),
       WAIT,
     );
-    expect(await drawer.findByRole("button", { name: "Reopen" }, WAIT)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: TV })).not.toBeInTheDocument();
+      expect(screen.queryByText(TV)).not.toBeInTheDocument();
+    }, WAIT);
   });
 
   it("shows the reference, returns, raw error, related problems and asks Ether", async () => {

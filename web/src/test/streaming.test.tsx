@@ -829,7 +829,7 @@ describe("Release selection", () => {
   });
 
   it("edits blocked words next to blocked releases", async () => {
-    renderApp("/releases/blocklist");
+    renderApp("/releases/blocklist?section=settings");
     expect(await screen.findByLabelText("Blocked release groups", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByLabelText("Blocked terms")).toBeInTheDocument();
   });

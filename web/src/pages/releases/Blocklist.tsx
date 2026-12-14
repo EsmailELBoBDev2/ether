@@ -13,6 +13,7 @@ import { useId, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ConfigSection } from "../../components/ConfigSection";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
+import { Section } from "../../components/layout";
 import { Field } from "../../components/fields";
 import { t, tn, tx } from "../../i18n";
 import { errorMessage } from "../../lib/api";
@@ -54,14 +55,7 @@ export function BlocklistTab() {
   };
 
   return (
-    <>
-      <ReleaseHealthSection part="blocklist" />
-      <ConfigSection
-        configKey="resolver"
-        endpoint="resolver"
-        schemaId="releaseBlocks"
-        label={t("Words and groups")}
-      />
+    <Section title={t("Blocked releases")}>
       <div className="flex flex-wrap items-end gap-3">
         <Field label={t("Search")} htmlFor={`${id}-q`} className="w-72">
           <Input
@@ -203,6 +197,23 @@ export function BlocklistTab() {
           ) : null}
         </>
       )}
+    </Section>
+  );
+}
+
+export function BlocklistSettings({ hidden }: { hidden: boolean }) {
+  return (
+    <>
+      <div hidden={hidden}>
+        <ReleaseHealthSection part="blocklist" />
+      </div>
+      <ConfigSection
+        hidden={hidden}
+        configKey="resolver"
+        endpoint="resolver"
+        schemaId="releaseBlocks"
+        label={t("Words and groups")}
+      />
     </>
   );
 }

@@ -195,6 +195,9 @@ func (s *httpSession) SwapInput(ctx context.Context, inputURL string, info core.
 		s.spool = nil
 	}
 	s.closeProgressiveMuxesLocked()
+	if s.req.InputURL != inputURL {
+		s.req.ReleaseID = core.ReplacementRelease(ctx)
+	}
 	s.req.InputURL = inputURL
 	s.req.Info = info
 	s.req.StartOffset = at
@@ -649,10 +652,30 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.proc.Stop()
 		s.proc = nil
 	}
-	probe := runSpec{LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Protocol: core.ProtocolHTTP}
+	probe := runSpec{LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Protocol: core.ProtocolHTTP, Features: s.hardware().feat}
 	lease := s.req.InputLease
+	source := s.req.ReleaseID
 	s.mu.Unlock()
 	root := s.hardware()
+	if probe.embeddedTextBurn() != nil {
+		work, err := s.life.reserve(1)
+		if err == nil {
+			func() {
+				defer work[0].finish()
+				preloadCtx, cancel := cancelOnStop(r.Context(), s.life.cancel)
+				defer cancel()
+				probe.InputScopeHeaders, err = encoderScopeHeaders(lease, probe.Input)
+				if err == nil {
+					err = s.m.prepareTextBurn(preloadCtx, &probe, root.ffmpeg, s.dir, source, s.m.opts.stallTimeout)
+				}
+			}()
+		}
+		if err != nil {
+			s.log.Warn("http subtitles", "err", redactScopedCommandError(err, probe))
+			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	if needsCopyKeyframe(probe) {
 		if scope, err := encoderScopeHeaders(lease, probe.Input); err == nil {
 			probe.InputScopeHeaders = scope
@@ -673,6 +696,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			accel = core.HWAccel{Name: AccelNone}
 		}
 		spec := runSpec{SoftwareDecode: s.softwareDecode, SilenceAudio: silenceAudio, LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Accel: accel, Features: hw.feat, Protocol: core.ProtocolHTTP, InputTimeout: s.m.opts.stallTimeout}
+		spec.TextBurnPath, spec.TextBurnFonts, spec.SubtitleDir = probe.TextBurnPath, probe.TextBurnFonts, s.dir
 		spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
 		scopeHeaders, err := encoderScopeHeaders(s.req.InputLease, s.req.InputURL)
 		if err != nil {

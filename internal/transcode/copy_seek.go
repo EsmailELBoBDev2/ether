@@ -256,7 +256,14 @@ func copyKeyframePresentation(listing []byte, at time.Duration) (time.Duration, 
 
 // stopContext is a context canceled when stop closes (never, for nil).
 func stopContext(stop <-chan struct{}) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.Background())
+	return cancelOnStop(context.Background(), stop)
+}
+
+func cancelOnStop(parent context.Context, stop <-chan struct{}) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	if stop == nil {
+		return ctx, cancel
+	}
 	go func() {
 		select {
 		case <-stop:

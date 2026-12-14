@@ -2010,7 +2010,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	// A ladder has no selected rendition until the first media/init GET.
 	// Avoid encoding an expensive base only to discard it at that GET.
 	if !req.LazyStart && (len(rungs) <= 1 || len(warmAt) > 0) {
-		err = s.startRunForLocked(startSeg, false, "session start")
+		err = s.startRunForContextLocked(ctx, startSeg, false, "session start")
 	}
 	encodesVideo := s.decision.EncodesVideo(s.info)
 	s.mu.Unlock()
@@ -2358,11 +2358,15 @@ func (m *Manager) ExtractSubtitle(ctx context.Context, inputURL string, streamIn
 // ExtractAuthoredSubtitle shares the full-track cache and admission budget
 // with WebVTT extraction, keeping the authored ASS bytes under a separate key.
 func (m *Manager) ExtractAuthoredSubtitle(ctx context.Context, index int, codec string, read func(context.Context) ([]byte, error)) ([]byte, error) {
+	return m.extractSubtitleArtifact(ctx, index, codec, "ass", read)
+}
+
+func (m *Manager) extractSubtitleArtifact(ctx context.Context, index int, codec, format string, read func(context.Context) ([]byte, error)) ([]byte, error) {
 	source, _ := ctx.Value(subtitleSourceKey{}).(string)
 	if source == "" {
 		return read(ctx)
 	}
-	return m.subtitles.extract(ctx, subtitleCacheKey(source, codec, index)+"\x00ass", func(ctx context.Context, buf *bytes.Buffer) error {
+	return m.subtitles.extract(ctx, subtitleCacheKey(source, codec, index)+"\x00"+format, func(ctx context.Context, buf *bytes.Buffer) error {
 		data, err := read(ctx)
 		if err == nil {
 			buf.Write(data)

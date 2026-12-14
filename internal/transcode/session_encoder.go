@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -451,7 +450,12 @@ func (s *Session) PrimedOpeningRenditionID() string {
 
 // startRunForLocked starts a run and, when playback tracing is on, records why.
 func (s *Session) startRunForLocked(seg int, bigProbe bool, reason string) error {
-	err := s.tryStartRunForLocked(seg, bigProbe, reason)
+	return s.startRunForContextLocked(context.Background(), seg, bigProbe, reason)
+}
+
+func (s *Session) startRunForContextLocked(ctx context.Context, seg int, bigProbe bool, reason string) error {
+	s.traceCause = reason
+	err := s.startRunWithDemandLocked(ctx, seg, bigProbe, false)
 	if err == errStartSuperseded {
 		return nil // The newer run owns this session's encoder.
 	}
@@ -977,7 +981,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if manifest, _, ok := pceSeekInput(spec); ok {
 			l = strings.ReplaceAll(l, manifest, "[source]")
 		}
-		l = redactRTXLine(spec.redactTextBurnInput(l), spec.Input, spec.commandHeaders())
+		l = redactRTXLine(l, spec.Input, spec.commandHeaders())
 		if strings.Contains(strings.ToLower(l), "resize: ngx-vsr ") {
 			r.rtxConfirmed.Store(true)
 		}
@@ -1066,6 +1070,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	}
 	s.mu.Unlock()
 	var proc Process
+	runHW := hw
 	if openArchiveRange != nil {
 		ctx, cancel := stopContext(stopping)
 		input, openErr := openArchiveRange(ctx, spec.Start)
@@ -1095,22 +1100,24 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if err == nil {
 		spec.InputScopeHeaders, err = encoderScopeHeaders(inputLease, spec.Input)
 	}
-	if err == nil && spec.Decision.BurnSubtitles && spec.Features.hasFilter("subtitles") && !spec.LiveInput && isNetworkURL(spec.Input) {
-		sub := findStream(spec.Info, spec.Decision.SubtitleStream, "subtitle")
-		scoped, ok := inputLease.(interface{ TextBurnInputURL(string) (string, error) })
-		if ok && sub != nil && !sub.External && !IsImageSubtitle(sub.Codec) {
-			spec.TextBurnInput, err = scoped.TextBurnInputURL(spec.Input)
-			if err != nil {
-				err = core.ErrEncoderInputUnverified
-			}
+	if err == nil && spec.embeddedTextBurn() != nil {
+		preloadCtx, cancel := cancelOnStop(ctx, stopping)
+		source := r.releaseID
+		if spec.ArchiveInput {
+			source = "" // The archive range is only part of the release.
 		}
+		readTimeout := s.m.opts.stallTimeout
+		if readTimeout <= 0 && spec.Protocol == core.ProtocolDASH {
+			readTimeout = min(s.m.opts.manifestWait, s.m.opts.segmentTimeout) / 2
+		}
+		err = s.m.prepareTextBurn(preloadCtx, &spec, runHW.ffmpeg, spec.SubtitleDir, source, readTimeout)
+		cancel()
 	}
 	if err == nil {
 		// Scoped headers are available only after the lease is opened. They
 		// may make a previously valid bounded AAC seek unsuitable.
 		err = graphFailure(spec)
 	}
-	runHW := hw
 	var finishTone func(Process)
 	if err == nil {
 		finishTone = s.m.admitVAAPIToneFor(runHW, &spec, s.id)
@@ -1149,6 +1156,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		hintWork.finish()
 	}
 	launchStarted := time.Now()
+	if spec.TextBurnPath != "" {
+		r.started = launchStarted
+	}
 	launchAttempted := false
 	var hardwareWait time.Duration
 	if err == nil && enhancementSelected(spec.Decision) {
@@ -1212,9 +1222,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.decodeCorruption = corruption
 		r.decodeInput = trackDecodeInput(spec.Input, inputLease)
 	}
-	burnSource := cmp.Or(spec.TextBurnInput, spec.Input)
-	graph := filterGraph(args)
-	if isNetworkURL(burnSource) && strings.Contains(graph, "subtitles=filename="+escapeFilterValue(burnSource)+":si=") {
+	if spec.TextBurnPath != "" && isNetworkURL(spec.Input) {
 		r.textBurn = true
 		r.burnInput = trackConsumedInput(spec.Input, inputLease)
 	}

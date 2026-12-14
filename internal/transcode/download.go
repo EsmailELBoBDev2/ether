@@ -349,7 +349,7 @@ func (d *DownloadRemuxer) RemuxDownload(ctx context.Context, req core.DownloadRe
 	if ok && !downloadBurnsImage(req) && !qualityConversion {
 		hw := d.m.hardware()
 		remux := func(video *core.StreamInfo) (string, int64, error) {
-			return d.runDownload(ctx, hw, req, progress, core.EstimateDownloadBytes(req.Info, core.DownloadSourceSize, 0), "remux", hardwareLoad{},
+			return d.runDownload(ctx, hw, req, progress, core.EstimateDownloadBytes(req.Info, core.DownloadSourceSize, 0), "remux", hardwareLoad{}, nil,
 				func(part string, _ bool) []string {
 					return downloadTextArgs(downloadArgs(req.InputURL, video, audio, part), req.Info, req.Options.SubtitleStream, part)
 				})
@@ -368,7 +368,7 @@ func (d *DownloadRemuxer) RemuxDownload(ctx context.Context, req core.DownloadRe
 	path, size, err := d.convertDownload(ctx, req, progress)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, core.ErrDownloadBudget) && !errors.Is(err, ErrVideoTranscodingDisabled) && ok && qualityConversion && !downloadBurnsImage(req) {
 		d.m.log.Warn("download quality conversion failed; trying source quality", "err", err)
-		return d.runDownload(ctx, d.m.hardware(), req, progress, core.EstimateDownloadBytes(req.Info, core.DownloadSourceSize, 0), "remux", hardwareLoad{},
+		return d.runDownload(ctx, d.m.hardware(), req, progress, core.EstimateDownloadBytes(req.Info, core.DownloadSourceSize, 0), "remux", hardwareLoad{}, nil,
 			func(part string, _ bool) []string {
 				return downloadTextArgs(downloadArgs(req.InputURL, video, audio, part), req.Info, req.Options.SubtitleStream, part)
 			})
@@ -438,7 +438,7 @@ func (d *DownloadRemuxer) convertDownload(ctx context.Context, req core.Download
 	}
 	dec.Container = ContainerFMP4
 	spec := runSpec{Input: req.InputURL, Info: req.Info, Decision: dec, Accel: hw.hw, Features: hw.feat}
-	return d.runDownload(ctx, hw, req, progress, core.EstimateDownloadBytes(req.Info, core.DownloadOutputSize, dec.BitrateKbps), "convert", spec.hardwareLoad(),
+	return d.runDownload(ctx, hw, req, progress, core.EstimateDownloadBytes(req.Info, core.DownloadOutputSize, dec.BitrateKbps), "convert", spec.hardwareLoad(), &spec,
 		func(part string, softwareDecode bool) []string {
 			request := spec
 			request.SoftwareDecode = softwareDecode
@@ -450,7 +450,7 @@ func (d *DownloadRemuxer) convertDownload(ctx context.Context, req core.Download
 		})
 }
 
-func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, req core.DownloadRemuxRequest, progress func(float64), est int64, kind string, load hardwareLoad, argsFn func(part string, softwareDecode bool) []string) (string, int64, error) {
+func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, req core.DownloadRemuxRequest, progress func(float64), est int64, kind string, load hardwareLoad, convert *runSpec, argsFn func(part string, softwareDecode bool) []string) (string, int64, error) {
 	// Reclaim adopted orphans that crossed staleDownloadAge before
 	// handing out more budget (runtime expiry; see expireStaleAdopted).
 	d.expireStaleAdopted(time.Now())
@@ -512,6 +512,17 @@ func (d *DownloadRemuxer) runDownload(ctx context.Context, hw *hardwareState, re
 		}
 		d.removeDownloadLocked(part, file)
 	}()
+
+	if convert != nil && convert.embeddedTextBurn() != nil {
+		dir, err := os.MkdirTemp(d.dir, "burn-")
+		if err != nil {
+			return "", 0, err
+		}
+		defer os.RemoveAll(dir)
+		if err := d.m.prepareTextBurn(ctx, convert, hw.ffmpeg, dir, "", d.m.opts.stallTimeout); err != nil {
+			return "", 0, err
+		}
+	}
 
 	var stderr bytes.Buffer
 	cmd := Command{

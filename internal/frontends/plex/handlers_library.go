@@ -3,6 +3,7 @@ package plex
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1855,7 +1856,7 @@ func (s *Server) scopedSectionMembers(ctx context.Context, sec Section, items []
 		if (items[i].Type == frontend.TypeSeason || items[i].Type == frontend.TypeEpisode) && items[i].ShowKey != 0 {
 			k = items[i].ShowKey
 		}
-		if members[k] {
+		if members[k] || (items[i].Key.IsLocalPersonalKey() && items[i].LibraryID == libID) {
 			out = append(out, items[i])
 		}
 	}
@@ -2109,14 +2110,7 @@ func (s *Server) getTitles(ctx context.Context, keys []frontend.RatingKey) []fro
 	}
 	if ctx != nil && ctx.Value(storedPolicyKey{}) != nil {
 		if cached, ok := s.catalog().(frontend.CachedTitleBatchReader); ok {
-			var got map[frontend.RatingKey]frontend.Title
-			if len(catalogKeys) > 0 {
-				var err error
-				got, err = cached.CachedGetMany(ctx, catalogKeys)
-				if err != nil {
-					got = nil
-				}
-			}
+			got := s.cachedListingTitles(ctx, cached, catalogKeys)
 			if len(got) == 0 && len(pluginGot) == 0 {
 				return nil
 			}
@@ -2191,6 +2185,50 @@ func (s *Server) getTitles(ctx context.Context, keys []frontend.RatingKey) []fro
 		}
 	}
 	return out
+}
+
+type localLibraryTitleReader interface {
+	LocalLibraryTitles(context.Context, frontend.Filter, []frontend.RatingKey) (map[frontend.RatingKey]frontend.Title, error)
+}
+
+func (s *Server) cachedListingTitles(ctx context.Context, cached frontend.CachedTitleBatchReader, keys []frontend.RatingKey) map[frontend.RatingKey]frontend.Title {
+	scope, local := localLibraryScope(ctx)
+	reader, ok := s.catalog().(localLibraryTitleReader)
+	if local && ok {
+		var roots, children []frontend.RatingKey
+		for _, key := range keys {
+			switch key.Kind() {
+			case frontend.KindMovie, frontend.KindShow:
+				roots = append(roots, key)
+			default:
+				children = append(children, key)
+			}
+		}
+		out := make(map[frontend.RatingKey]frontend.Title, len(keys))
+		for start := 0; start < len(roots); start += 200 {
+			rows, err := reader.LocalLibraryTitles(ctx, frontend.Filter{CatalogueSources: scope.CatalogueSources}, roots[start:min(start+200, len(roots))])
+			if err != nil {
+				return nil
+			}
+			maps.Copy(out, rows)
+		}
+		if len(children) > 0 {
+			rows, err := cached.CachedGetMany(ctx, children)
+			if err != nil {
+				return nil
+			}
+			maps.Copy(out, rows)
+		}
+		return out
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	rows, err := cached.CachedGetMany(ctx, keys)
+	if err != nil {
+		return nil
+	}
+	return rows
 }
 
 func (s *Server) sectionOnDeck(w http.ResponseWriter, r *http.Request, sec Section) {
@@ -2367,6 +2405,10 @@ func (s *Server) sectionRecentlyViewed(w http.ResponseWriter, r *http.Request, s
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
+	_, local := localLibraryScope(ctx)
+	if local {
+		ctx = withStoredPolicy(ctx)
+	}
 	mc := s.sectionContainer(sec)
 	mc.Title2 = "Recently Viewed"
 	if s.state() != nil && pr.User != nil {
@@ -2383,7 +2425,12 @@ func (s *Server) sectionRecentlyViewed(w http.ResponseWriter, r *http.Request, s
 		})
 		if err == nil {
 			items = s.filterSectionMembers(ctx, sec, items)
-			mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{media: true})
+			opts := renderOpts{media: true}
+			if local {
+				vis := s.sectionVisibility(ctx, sec)
+				opts.vis, opts.section = &vis, &sec
+			}
+			mc.Metadata = s.renderTitles(ctx, pr, items, opts)
 		}
 	}
 	mc.Size = len(mc.Metadata)
@@ -2454,6 +2501,8 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(selected) == 1 && (hasKind || s.sectionHasLibraryScope(ctx, selected[0], pr.User)) && s.exp() != nil {
 		sec := selected[0]
+		ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
+		_, local := localLibraryScope(ctx)
 		_, pageSize := pr.pageOf(0)
 		if r.URL.Path != "/library/recentlyAdded" {
 			pageSize = size
@@ -2464,6 +2513,9 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 			Desc:   true,
 			Offset: max(pr.Start, 0),
 			Limit:  pageSize,
+		}
+		if local && pageSize == 0 {
+			req.Limit = 1
 		}
 		if unwatched {
 			w := false
@@ -2481,7 +2533,16 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 		mc := libraryContainer()
 		mc.Title1 = "Recently Added"
 		mc.Mixed = model.Ptr(true)
-		mc.Metadata = s.renderTitles(ctx, pr, page.Items, renderOpts{media: true, availabilityInSQL: true})
+		opts := renderOpts{media: true, availabilityInSQL: true}
+		if local {
+			vis := s.sectionVisibility(ctx, sec)
+			opts.vis, opts.section = &vis, &sec
+			opts.membershipChecked = !req.Recursive
+			if pageSize == 0 {
+				page.Items = nil
+			}
+		}
+		mc.Metadata = s.renderTitles(ctx, pr, page.Items, opts)
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(max(pr.Start, 0), page.Total)
 		s.write(w, r, mc)

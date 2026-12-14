@@ -23,6 +23,9 @@ func (s *Server) recentlyWatchedHub(ctx context.Context, pr *Request, sec Sectio
 		q.Set("type", "4")
 	}
 	br := s.parseBrowse(ctx, sec, kind, pr.User, q, q.Encode())
+	if _, local := localLibraryScope(ctx); local {
+		br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+	}
 	page := *pr
 	page.HasPage = true
 	page.Start = 0

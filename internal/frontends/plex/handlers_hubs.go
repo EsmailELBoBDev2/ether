@@ -257,6 +257,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	if renderSec != nil {
 		ctx = s.withSectionVisibilityScope(ctx, *renderSec, pr.User)
 	}
+	localScope, local := localLibraryScope(ctx)
 	if strings.HasPrefix(h.ID, "movie.recentlyviewed.") || strings.HasPrefix(h.ID, "tv.recentlyviewed.") {
 		if sec, ok := s.sectionFromHubID(ctx, h.ID); ok {
 			count := max(len(h.Items), 1)
@@ -296,6 +297,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if loader, ok := s.catalog().(frontend.RowFactsLoader); ok {
 			h.Items = loader.LoadRowFacts(ctx, h.Items)
 		}
+		items := h.Items
 		var unavailable func(*frontend.Title) bool
 		if sel := s.exp().NewRowSelection(frontend.RowSelectionOptions{Visibility: vis, PrioritizeAvailable: s.prioritizeAvailable(),
 			SameDayUnavailable: func(_ context.Context, t *frontend.Title) bool {
@@ -305,9 +307,17 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 				return unavailable(t)
 			},
 		}); sel != nil {
-			return applyCollection(sel.Items(ctx, pr.User, h))
+			items = sel.Items(ctx, pr.User, h)
 		}
-		return applyCollection(h.Items)
+		items = applyCollection(items)
+		if local && renderSec != nil {
+			items, scoped := s.scopedSectionMembers(ctx, *renderSec, items)
+			if !scoped {
+				return nil
+			}
+			return s.openableTitlesWith(withStoredPolicy(ctx), vis, pr.User, items, false)
+		}
+		return items
 	}
 	// Filter the section and availability before rendering or paging. The
 	// resulting wire list is the canonical generation (including its counts).
@@ -399,6 +409,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 	}
 	return hubRender{titles: page, total: total, paint: func(ctx context.Context) model.Hub {
+		if local {
+			ctx = frontend.WithLibraryVisibilityScope(ctx, localScope)
+		}
 		if frozen || isWatchlist {
 			ctx = withShelfMembers(ctx, page)
 		}
@@ -707,6 +720,8 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 		more  bool
 		err   error
 	)
+	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
+	_, local := localLibraryScope(ctx)
 	if activity, ok := s.exp().(frontend.LibraryActivity); sec.Mixed && ok {
 		latest, lerr := activity.LatestAdded(ctx, pr.User, plexDevice(pr), sec.IDString(), count+1)
 		if lerr != nil {
@@ -720,9 +735,9 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 			more = true
 			items = items[:count]
 		}
-	} else if isPluginKindSection(sec) && s.exp() != nil {
+	} else if (local || isPluginKindSection(sec)) && s.exp() != nil {
 		page, lerr := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), frontend.ItemQuery{
-			Filter:  frontend.Filter{KnownAddedDate: true},
+			Filter:  frontend.Filter{KnownAddedDate: true, SaferPlexRating: local && s.plexMetaOn()},
 			Sort:    frontend.SortAdded,
 			Desc:    true,
 			Limit:   count + 1,
@@ -737,7 +752,6 @@ func (s *Server) recentlyAddedHub(ctx context.Context, pr *Request, sec Section,
 			items = items[:count]
 		}
 	} else {
-		ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
 		recent := s.exp().NewRecent(frontend.RecentOptions{Visibility: s.sectionVisibility(ctx, sec), Unrestricted: func(u *frontend.User) bool { return !s.viewerRestricted(u) }})
 		items, more, err = recent.Added(ctx, pr.User, sec.Type, count, func(ctx context.Context, q frontend.BrowseQuery) (frontend.Page, error) {
 			q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, q.Filter)

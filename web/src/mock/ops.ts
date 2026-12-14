@@ -13,6 +13,7 @@ type Segment = {
   /** The segment belongs to a new start (a different `started`). */
   fresh?: boolean;
   steps?: number;
+  task?: string;
   failure?: StartupStatus["failure"];
   /** The failure's error, which only the signed-in owner reads. */
   detail?: string;
@@ -130,6 +131,7 @@ export function createOpsMock(opts: OpsOptions) {
           phase,
           fresh: true,
           steps: phase === "migrating" ? 14 : undefined,
+          task: phase === "migrating" && code === "cluster_copy" ? code : undefined,
           failure,
           detail,
           restoring: phase === "restoring" ? "ether-20261030T030000.000000000Z.tar.gz" : undefined,
@@ -231,7 +233,8 @@ export function createOpsMock(opts: OpsOptions) {
       ...base,
       phase: seg.phase,
       ready: false,
-      database: { kind: "sqlite" },
+      database: { kind: seg.task === "cluster_copy" ? "postgres" : "sqlite" },
+      task: seg.task,
     };
     if (seg.steps) {
       const step = Number.isFinite(seg.paces)

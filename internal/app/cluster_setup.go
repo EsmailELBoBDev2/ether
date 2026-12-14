@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,24 +12,36 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/atomicfile"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/service"
 	"github.com/braedonsaunders/ether/internal/startup"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/updater"
 )
 
 var errClusterSetup = errors.New("cluster setup requested")
 
+const clusterSetupFile = "cluster-setup-status"
+
+var clusterSetupInterrupted = extend.T("Cluster setup was interrupted. Ether is still using SQLite. Check the Ether logs before trying again.").Source
+
+const clusterSetupPending = "pending"
+
 type clusterSetup struct {
-	check   func(context.Context, clusterconfig.SetupRequest) error
-	execute func(context.Context, string, clusterconfig.SetupRequest) error
-	mu      sync.Mutex
-	request *clusterconfig.SetupRequest
-	state   string
-	message string
-	stop    chan struct{}
+	check    func(context.Context, clusterconfig.SetupRequest) error
+	execute  func(context.Context, string, clusterconfig.SetupRequest) error
+	progress func(store.Progress)
+	mu       sync.Mutex
+	request  *clusterconfig.SetupRequest
+	state    string
+	message  string
+	checking bool
+	log      *slog.Logger
+	stop     chan struct{}
 }
 
 // Serve owns the complete application lifetime. It binds the port as soon
@@ -56,6 +69,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 	if log == nil {
 		log = slog.Default()
 	}
+	setup.log = log
 	// Bound the heap before anything allocates in earnest: a
 	// container/RAM-aware soft limit, unless GOMEMLIMIT was set.
 	hoststat.ApplyMemoryLimit(log)
@@ -70,6 +84,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 	}
 	defer lock.Release()
 	opts.lock = lock
+	setup.loadStatus(opts.DataDir)
 	front := newFrontDoor(startup.NewTracker(opts.Version, time.Now), log)
 	defer func() { front.close() }()
 	opts.front = front
@@ -104,6 +119,7 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 			}
 			continue
 		}
+		setup.started(opts.DataDir, a.clustered())
 		rc.clear()
 		failures = 0
 		finish := func(bool) error { return nil }
@@ -140,8 +156,22 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		if ctx.Err() != nil {
 			return nil
 		}
-		if err := setup.apply(ctx, a.opts.DataDir); err != nil {
-			return err
+		front.tracker.Begin()
+		front.tracker.Work("cluster_prepare", 0, 0)
+		applyCtx := store.WithWorkProgress(ctx, front.tracker.Work)
+		setup.progress = func(p store.Progress) {
+			if p.Stage == store.StageMigrate {
+				front.tracker.Set(startup.PhaseMigrating)
+				front.tracker.Progress(p.Done+1, p.Total)
+			}
+		}
+		if err := setup.apply(applyCtx, a.opts.DataDir); err != nil {
+			front.tracker.Fail(failureOf(startFail(startup.FailConfig, err), false), 1, 0)
+			log.Error("cluster setup could not restore the local files", "err", err)
+			// The data folder may contain a mismatched settings/key pair.
+			// Keep the startup status available and wait for an operator.
+			<-ctx.Done()
+			return nil
 		}
 	}
 }
@@ -153,6 +183,34 @@ func startRetryDelay(failures int) time.Duration {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func (s *clusterSetup) loadStatus(dir string) {
+	raw, err := os.ReadFile(filepath.Join(dir, clusterSetupFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		s.log.Warn("could not read cluster setup status", "err", err)
+		return
+	}
+	s.state, s.message = "failed", string(raw)
+	if s.message == clusterSetupPending {
+		s.message = clusterSetupInterrupted
+	}
+}
+
+func (s *clusterSetup) started(dir string, clustered bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if clustered && (s.state == "starting" || s.state == "failed") {
+		s.state, s.message = "complete", ""
+		if err := os.Remove(filepath.Join(dir, clusterSetupFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.log.Warn("could not clear cluster setup status", "err", err)
+		}
+	} else if s.state == "starting" {
+		s.state, s.message = "failed", clusterSetupInterrupted
+	}
+}
 
 func (s *clusterSetup) apply(ctx context.Context, dir string) error {
 	s.mu.Lock()
@@ -175,25 +233,41 @@ func (s *clusterSetup) apply(ctx context.Context, dir string) error {
 		}
 		originals[name] = b
 	}
+	if err != nil {
+		err = errors.Join(clusterconfig.ErrSetupLocalRead, err)
+	}
+	wroteSettings := false
 	if err == nil {
 		actx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 		if s.execute != nil {
+			wroteSettings = true
 			err = s.execute(actx, dir, *req)
 		} else if req.Mode == "create" {
-			err = clusterconfig.Init(actx, clusterconfig.InitOptions{DataDir: dir, DatabaseURL: req.URL()})
+			// Repeat the checks after shutdown. The target's permissions or contents
+			// may have changed while the owner was reviewing or the backup ran.
+			cctx, finishCheck := context.WithTimeout(actx, 15*time.Second)
+			err = clusterconfig.CheckSetup(cctx, *req)
+			finishCheck()
+			if err == nil {
+				wroteSettings = true
+				err = clusterconfig.Init(actx, clusterconfig.InitOptions{
+					DataDir: dir, DatabaseURL: req.URL(), Logger: s.log, Progress: s.progress,
+				})
+			}
 		} else {
-			_, err = clusterconfig.Join(actx, clusterconfig.JoinOptions{DataDir: dir, DatabaseURL: req.DatabaseURL, Token: req.Token, Force: req.Replace})
+			wroteSettings = true
+			_, err = clusterconfig.Join(actx, clusterconfig.JoinOptions{DataDir: dir, DatabaseURL: req.DatabaseURL, Token: req.Token, Force: req.Replace, Logger: s.log})
 		}
 		cancel()
 	}
 	// Never leave a failed join's credential key paired with the old settings.
-	if err != nil {
+	if err != nil && wroteSettings {
 		for name, b := range originals {
 			path := filepath.Join(dir, name)
-			if e := os.WriteFile(path+".restore", b, 0600); e != nil {
-				return errors.New("cluster setup failed and local settings could not be restored; recover the automatic backup")
+			if current, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(current, b) {
+				continue
 			}
-			if e := os.Rename(path+".restore", path); e != nil {
+			if e := atomicfile.Write(path, b, 0600); e != nil {
 				return errors.New("cluster setup failed and local settings could not be restored; recover the automatic backup")
 			}
 		}
@@ -202,8 +276,14 @@ func (s *clusterSetup) apply(ctx context.Context, dir string) error {
 	defer s.mu.Unlock()
 	if err != nil {
 		s.state, s.message = "failed", clusterconfig.SetupError(err)
+		if s.log != nil {
+			s.log.Error("cluster setup failed; starting with the previous local settings", "err", err)
+			if writeErr := atomicfile.Write(filepath.Join(dir, clusterSetupFile), []byte(s.message), 0600); writeErr != nil {
+				s.log.Warn("could not save cluster setup failure", "err", writeErr)
+			}
+		}
 	} else {
-		s.state, s.message = "complete", "Cluster setup completed."
+		s.state, s.message = "starting", ""
 	}
 	return nil
 }
@@ -257,18 +337,18 @@ func (a *App) clusterSetupHandler() http.Handler {
 				return
 			}
 			s.mu.Lock()
-			if s.state == "checking" || s.state == "restarting" || s.state == "applying" {
+			if s.checking || s.state == "restarting" || s.state == "applying" || s.state == "starting" {
 				s.mu.Unlock()
 				fail(w, 409, "Cluster setup is already running.")
 				return
 			}
-			s.state = "checking"
+			s.checking = true
 			s.mu.Unlock()
 			queued := false
 			defer func() {
 				if !queued {
 					s.mu.Lock()
-					s.state = "idle"
+					s.checking = false
 					s.mu.Unlock()
 				}
 			}()
@@ -305,8 +385,15 @@ func (a *App) clusterSetupHandler() http.Handler {
 				fail(w, 500, "Could not create the automatic backup. Check the backup directory and try again.")
 				return
 			}
+			// Keep a secret-free record of acceptance before acknowledging the
+			// request, so a process restart cannot silently lose the attempt.
+			if err := atomicfile.Write(filepath.Join(a.opts.DataDir, clusterSetupFile), []byte(clusterSetupPending), 0600); err != nil {
+				fail(w, 500, extend.T("Ether could not save the setup request. Check that its data folder is writable and has free space.").Source)
+				return
+			}
 			s.mu.Lock()
-			s.request, s.state, s.message = &req, "restarting", "Ether is applying cluster settings and will reconnect automatically."
+			s.checking = false
+			s.request, s.state, s.message = &req, "restarting", ""
 			s.mu.Unlock()
 			queued = true
 			reply(w, http.StatusAccepted, map[string]any{"state": "restarting"})

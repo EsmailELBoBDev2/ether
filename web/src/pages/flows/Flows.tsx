@@ -1061,6 +1061,7 @@ function RunDetailDrawer({
           run={detail.data.run}
           steps={detail.data.steps}
           graph={detail.data.flow?.graph}
+          graphVersion={detail.data.flow?.version}
           catalogue={catalogueState.data}
         />
       )}

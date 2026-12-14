@@ -73,6 +73,24 @@ func (h *hlsInput) trackRenewalRead(raw string) (func(), bool) {
 	}, true
 }
 
+// Keep a separate lifetime for each known playlist's upstream reloads.
+// Sealing a rendition stops those requests while its muxer drains locally.
+func (h *hlsInput) renewalReloadContext(raw string) context.Context {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	l := h.lists[raw]
+	if l == nil || !l.renewalPosition.valid {
+		return nil
+	}
+	if l.renewalReload == nil {
+		l.renewalReload, l.stopReload = context.WithCancel(h.g.ctx)
+		if l.renewalEnd.body != nil {
+			l.stopReload()
+		}
+	}
+	return l.renewalReload
+}
+
 // sealRenewal ends the old input at the last segment its muxer has read.
 // The muxer can flush its open cut from those bytes while the timeline keeps
 // publishing its queued media. Never let it fetch another live window after
@@ -115,6 +133,9 @@ func (h *hlsInput) sealRenewal(ctx context.Context) bool {
 		}
 		body = append(append([]byte(nil), body...), "\n#EXT-X-ENDLIST\n"...)
 		l.renewalEnd = hlsAlignedSnap{body: shiftMediaSequence(body, l.seqShift), base: m.base}
+		if l.stopReload != nil {
+			l.stopReload()
+		}
 		sealed = true
 	}
 	h.renewalClosing = sealed

@@ -185,6 +185,11 @@ func (s *Session) livePlaylistLocked(t int) []byte {
 		return nil
 	}
 	target := s.liveTarget
+	if s.retainsOwnedFMP4CopyCuts() {
+		for n := first; n < listed; n++ {
+			target = max(target, time.Duration(math.Ceil(s.liveDurationLocked(t, n).Seconds()))*time.Second)
+		}
+	}
 	var b bytes.Buffer
 	version := 3
 	if hasInitSegment(s.container) {
@@ -634,10 +639,19 @@ func (e *liveTargetError) Error() string {
 
 func (s *Session) validateLiveDurationLocked(n int, d time.Duration) error {
 	s.establishLiveTargetLocked(d)
+	if d > 0 && s.retainsOwnedFMP4CopyCuts() {
+		// The owned timeline enforces its own fixed target. It needs the
+		// original fragment to re-encode a cut that no longer fits.
+		return nil
+	}
 	// EXTINF is printed to six decimal places; compare that same value using
 	// RFC 8216 nearest-integer rounding, including the half-second boundary.
 	if d <= 0 || math.Round(math.Round(d.Seconds()*1e6)/1e6) > s.liveTarget.Seconds() {
 		return &liveTargetError{n, d, s.liveTarget}
 	}
 	return nil
+}
+
+func (s *Session) retainsOwnedFMP4CopyCuts() bool {
+	return s.ownedRelay && s.container == ContainerFMP4 && s.decision.VideoCopy
 }

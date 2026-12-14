@@ -333,6 +333,28 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 	}
 	for i := sort.SearchInts(p.segments, next); i < len(p.segments); i++ {
 		n := p.segments[i]
+		if r.spec.RelayCopyChunks {
+			// The segment muxer lists its cut before closing the file.
+			// The following cut or process exit fences its final write.
+			if !exited && i == len(p.segments)-1 {
+				if _, err := os.Stat(s.trackSegPath(t, n+1)); err != nil {
+					break
+				}
+			}
+			if !r.relayCopyInitReady {
+				var err error
+				if !s.withPollDiskLocked(r, func() {
+					err = extractRelayCopyInit(s.trackSegPath(t, n), filepath.Join(r.spec.Dir, r.spec.InitName))
+				}) {
+					return
+				}
+				if err != nil {
+					s.failRunOutputLocked(r, err)
+					break
+				}
+				r.relayCopyInitReady = true
+			}
+		}
 		if r.spec.LiveKeyframeOpening && n != r.next() {
 			// A large connect burst can advance the private rolling
 			// playlist before the collector sees all its entries. Retry
@@ -749,6 +771,12 @@ func (s *Session) finish(r *run) {
 		s.log.Warn("could not write stream output", "err", err, "stderr", tail(r.stderr.String(), 1500))
 		return
 	}
+	if r.spec.RelayCopyStream && r.produced > 0 {
+		// Reopening a sequential handoff would replay the same video under
+		// later segment numbers. Let the owned relay handle recovery.
+		s.endSeg = r.maxDone
+		return
+	}
 	// A device failure belongs to the host. Retry the same input before
 	// incrementing release failure counters or scheduling source recovery.
 	if err != nil && !s.softwareToneMapOnly && (r.hardwareFailure != "" || !r.stalled && r.hardwareInit.failed(r.stderr.String())) {
@@ -867,6 +895,15 @@ func (s *Session) finish(r *run) {
 			return
 		}
 		if err != nil && s.retryMissingLiveAudioLocked(r) {
+			return
+		}
+		if r.spec.RelayCopyChunks && r.produced == 0 {
+			// An input the growing MP4 muxer cannot open can still use the
+			// ordinary HLS copy path and its completed-cut handoff.
+			s.relayCopyChunks = false
+			if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "relay copy muxer fallback"); retryErr != nil {
+				s.failErr = retryErr
+			}
 			return
 		}
 		if err != nil && r.hw && !s.forceCPU && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {

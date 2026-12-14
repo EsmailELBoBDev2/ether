@@ -161,6 +161,8 @@ type sessionInput struct {
 	liveFromBacklog        bool
 	liveEndOnEOF           bool
 	ownedRelay             bool
+	relayCopyChunks        bool
+	relayCutEncode         bool
 	relayOpeningError      error
 	relayArgumentFailure   bool
 	inputLease             core.EncoderInputLease
@@ -384,10 +386,12 @@ type run struct {
 	decodeFallback      string // guarded by Session.mu
 	releaseID           string
 	previewTap          *previewTap
-	archivePrepared     bool          // written by the output watcher before publishing segment zero
-	pollNext            int           // next playlist segment the watcher has yet to consume
-	pollDisk            chan struct{} // fences unlocked file work before a replacement can reuse paths
-	playlist            playlistCache // the watcher's last parse of ffmpeg's playlist
+	archivePrepared     bool           // written by the output watcher before publishing segment zero
+	pollNext            int            // next playlist segment the watcher has yet to consume
+	pollDisk            chan struct{}  // fences unlocked file work before a replacement can reuse paths
+	playlist            playlistCache  // the watcher's last parse of ffmpeg's playlist
+	copyCut             relayCopyClock // read only under Session.mu
+	relayCopyInitReady  bool
 	textSubtitles       map[int]*textSubtitleRead
 	textSubtitleThrough map[int]time.Duration // Protected by Session.mu.
 	textSubtitleEOF     map[int]bool          // Protected by Session.mu.

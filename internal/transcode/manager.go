@@ -1910,6 +1910,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			liveFromBacklog:     req.LiveInput && req.LiveFromBacklog,
 			liveEndOnEOF:        req.LiveEndOnEOF,
 			ownedRelay:          req.LiveInput && req.OwnedRelay,
+			relayCopyChunks:     req.LiveInput && req.OwnedRelay && req.RelayCopyChunks,
+			relayCutEncode:      req.LiveInput && req.OwnedRelay && req.RelayCutEncode,
 			loopInput:           len(slateData) > 0,
 			input:               req.InputURL,
 			inputHeaders:        inputHeaders,

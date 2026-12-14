@@ -1362,6 +1362,9 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 		case <-r.Context().Done():
 			return true
 		}
+		if h := g.hlsIfAny(); h != nil && s.serveEndedRelayManifest(w, g, h, raw) {
+			return true
+		}
 		if t.openErr != nil || t.status != http.StatusOK && t.status != http.StatusPartialContent {
 			if t.openErr == nil && isExpiredStatus(t.status) {
 				g.noteExpiredManifest(t.status)

@@ -165,18 +165,26 @@ ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING`
 // format their numeric keys on read, so the database need not spell them.
 const numericEnvelopeSearchLabel = "''"
 
+type numericItemBucket struct {
+	kind, key, present string
+}
+
+func numericItemBuckets(pg bool) [5]numericItemBucket {
+	return [...]numericItemBucket{
+		{"year", "year", "year>0"},
+		{"decade", "(year/10)*10", "year BETWEEN 1000 AND 9999"},
+		{"rating", "ether_facet_float_key(rating)", "rating>0"},
+		{"released", facetDateYear(pg, "released"), validFacetDate("released")},
+		{"release-second", "released", "released<>0"},
+	}
+}
+
 func numericItemSource(pg bool, where string) string {
 	var arms []string
-	add := func(kind, key, present string) {
-		predicate := where + " AND " + present
-		arms = append(arms, "SELECT library_id,level,'"+kind+"','',"+key+
-			",item_ref,released,added_at,year,"+numericEnvelopeSearchLabel+" FROM plugin_items WHERE "+predicate)
+	for _, facet := range numericItemBuckets(pg) {
+		arms = append(arms, "SELECT library_id,level,'"+facet.kind+"','',"+facet.key+
+			",item_ref,released,added_at,year,"+numericEnvelopeSearchLabel+" FROM plugin_items WHERE "+where+" AND "+facet.present)
 	}
-	add("year", "year", "year>0")
-	add("decade", "(year/10)*10", "year BETWEEN 1000 AND 9999")
-	add("rating", "ether_facet_float_key(rating)", "rating>0")
-	add("released", facetDateYear(pg, "released"), validFacetDate("released"))
-	add("release-second", "released", "released<>0")
 	return strings.Join(arms, "\nUNION ALL\n")
 }
 

@@ -17,7 +17,7 @@ func init() {
 	store.RegisterDialect("pluginitems", numericFacetPostgresBatchVersion, store.Postgres,
 		"LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;\n"+
 			numericFacetPostgresBatchSchema()+numericFacetPostgresMemberTriggers()+numericFacetPostgresFieldInsert()+
-			numericFacetItemOrderTrigger(true, true, true))
+			numericFacetPostgresItemInsert()+numericFacetItemOrderTrigger(true, true, true))
 	store.RegisterLocalTable(numericFacetPendingTable)
 	store.RegisterLocalTable(numericFacetFlushTable)
 }
@@ -105,6 +105,56 @@ CREATE TRIGGER %[1]s AFTER %[3]s ON %[4]s REFERENCING %[5]s TABLE AS changed_mem
 `, name, delta, op, member, rows)
 	}
 	return trigger("INSERT", "add", "NEW", 1) + trigger("DELETE", "subtract", "OLD", -1)
+}
+
+// Project the envelope from the supplied item rows without looking up the
+// items again. CASE also keeps invalid release dates out of to_timestamp.
+func numericFacetPostgresItemSource(from string) string {
+	var buckets []string
+	for _, facet := range numericItemBuckets(true) {
+		buckets = append(buckets, "('"+facet.kind+"',CASE WHEN "+facet.present+" THEN "+facet.key+" END)")
+	}
+	return `SELECT i.library_id,i.level,facet.kind,'',facet.bucket,i.item_ref,i.released,i.added_at,i.year,` +
+		numericEnvelopeSearchLabel + `
+	FROM ` + from + `
+	CROSS JOIN LATERAL (VALUES ` + strings.Join(buckets, ",\n\t\t") + `) facet(kind,bucket)
+	WHERE facet.bucket IS NOT NULL`
+}
+
+// Fields may already exist when an item is inserted. Probe the numeric field
+// index for those rows and use the transition row for scope and metadata.
+func numericFacetPostgresItemFields(ctes, items string) string {
+	from := items + ` i
+	CROSS JOIN LATERAL (
+		SELECT item_ref,field,v_int,v_real FROM plugin_item_fields WHERE item_ref=i.item_ref AND v_text='' OFFSET 0
+	) f
+	JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
+	CROSS JOIN LATERAL jsonb_array_elements(CAST(k.decl AS jsonb)->'fields') d(value)
+	WHERE d.value->>'key'=f.field`
+	return numericFacetMemberInsert + numericFieldProjection(true, ctes, from, "d.value->>'type'") + ";\n"
+}
+
+func numericFacetPostgresOutsideBatch(ref string) string {
+	return `NOT EXISTS (SELECT 1 FROM plugin_facet_number_batch b WHERE b.item_ref=` + ref + ` COLLATE "default")`
+}
+
+func numericFacetPostgresItemInsert() string {
+	const name = "plugin_facet_number_item_insert"
+	ctes := `affected AS (
+		SELECT i.item_ref,i.library_id,i.level,i.plugin_id,i.kind_key,i.released,i.added_at,i.year,i.rating
+		FROM inserted_items i WHERE ` + numericFacetPostgresOutsideBatch("i.item_ref") + `
+	)`
+	return dropNumericTrigger(true, name, "plugin_items") + `
+CREATE OR REPLACE FUNCTION ` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF NOT EXISTS (SELECT 1 FROM inserted_items) THEN RETURN NULL; END IF;
+	` + numericFacetMemberInsert + "WITH " + ctes + "\n" + numericFacetPostgresItemSource("affected i") + `;
+	` + numericFacetPostgresItemFields(ctes+", ", "affected") + `
+	RETURN NULL;
+END; $$;
+CREATE TRIGGER ` + name + ` AFTER INSERT ON plugin_items REFERENCING NEW TABLE AS inserted_items
+	FOR EACH STATEMENT EXECUTE FUNCTION ` + name + `();
+`
 }
 
 // An INSERT can add multiple values for the same item and field. Reproject

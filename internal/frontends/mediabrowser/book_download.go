@@ -22,16 +22,7 @@ import (
 // bookReadable reports whether detail represents a leaf plugin book that this
 // instance can serve through /Items/{id}/Download and /Items/{id}/File.
 func (i *instance) bookReadable(detail frontend.ItemDetail) bool {
-	if i == nil || i.host.KindStreams == nil || !detail.Title.Key.IsPluginKey() {
-		return false
-	}
-	if !mbIsBookItem(detail.Title) || mbIsFolder(detail.Title) || detail.Unavailable != nil {
-		return false
-	}
-	if detail.CanRead != nil && !*detail.CanRead {
-		return false
-	}
-	return true
+	return i != nil && i.host.KindStreams != nil && reading.CanOpen(detail)
 }
 
 type bookFileKey struct {
@@ -117,7 +108,7 @@ func (i *instance) serveBookFile(w http.ResponseWriter, r *http.Request, viewer 
 	if media.Closer != nil {
 		defer media.Closer.Close()
 	}
-	if media.ReaderAt == nil || media.Size < 0 {
+	if !reading.StreamReady(media) {
 		streamError(i.protocol, w, frontend.ErrNotAvailable, r.Header.Get("Accept-Language"))
 		return
 	}

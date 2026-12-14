@@ -1352,12 +1352,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	}
 	if reading.IsBookTitle(d.Title) {
 		out["canPlay"] = false
-		canRead := i.host.KindStreams != nil && d.Title.Key.IsPluginKey() && d.Unavailable == nil &&
-			d.Title.Type != frontend.TypeShow && d.Title.Type != frontend.TypeSeason
-		if d.CanRead != nil {
-			canRead = canRead && *d.CanRead
-		}
-		out["canRead"] = canRead
+		out["canRead"] = i.host.KindStreams != nil && reading.CanOpen(d)
 	} else if d.CanPlay != nil {
 		out["canPlay"] = *d.CanPlay
 	}

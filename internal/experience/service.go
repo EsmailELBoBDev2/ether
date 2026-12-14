@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/state"
 )
@@ -3218,13 +3219,23 @@ var _ frontend.ReadingProgressWriter = (*Service)(nil)
 
 func (s *Service) SetReadingProgress(ctx context.Context, v *core.Viewer, k core.RatingKey, progress frontend.ReadingProgress) error {
 	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
-	return s.mutate(ctx, v, k, func(u *core.User) error {
-		rs, ok := s.d.State.(core.ReadingState)
-		if !ok || rs == nil {
-			return core.ErrNotAvailable
-		}
-		return rs.SetReadingProgress(ctx, u.ID, k, progress)
-	})
+	ctx = core.WithCatalogViewer(ctx, v)
+	u, err := s.viewer(ctx, v)
+	if err != nil {
+		return err
+	}
+	title, err := s.playable(ctx, u, k)
+	if err != nil {
+		return err
+	}
+	if !reading.IsBookLeaf(*title) {
+		return reading.ErrNotReadable
+	}
+	rs, ok := s.d.State.(core.ReadingState)
+	if !ok || rs == nil {
+		return core.ErrNotAvailable
+	}
+	return rs.SetReadingProgress(ctx, u.ID, k, progress)
 }
 func (s *Service) SetNotInterested(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
 	return s.mutate(ctx, v, k, func(u *core.User) error {

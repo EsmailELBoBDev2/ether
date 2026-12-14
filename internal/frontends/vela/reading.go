@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -102,13 +103,12 @@ func (i *instance) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	access := ticketAccess{viewerID: v.ID, scope: scope, device: dev, key: k}
-	detail, e := i.host.Experience.Item(r.Context(), access.itemRequest(v))
+	detail, e := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), access.itemRequest(v))
 	if e != nil {
 		fail(w, e, r)
 		return
 	}
-	if !k.IsPluginKey() || !reading.IsBookTitle(detail.Title) ||
-		detail.Unavailable != nil || (detail.CanRead != nil && !*detail.CanRead) {
+	if !reading.CanOpen(detail) {
 		problem(w, 400, "request", "not_readable")
 		return
 	}
@@ -117,7 +117,10 @@ func (i *instance) read(w http.ResponseWriter, r *http.Request) {
 		fail(w, e, r)
 		return
 	}
-	if media == nil {
+	if !reading.StreamReady(media) {
+		if media != nil && media.Closer != nil {
+			_ = media.Closer.Close()
+		}
 		fail(w, frontend.ErrNotAvailable, r)
 		return
 	}
@@ -199,8 +202,8 @@ func (i *instance) readFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	detail, err := i.host.Experience.Item(r.Context(), entry.access.itemRequest(viewer))
-	if err != nil || !reading.IsBookTitle(detail.Title) || detail.Unavailable != nil || (detail.CanRead != nil && !*detail.CanRead) {
+	detail, err := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), entry.access.itemRequest(viewer))
+	if err != nil || !reading.CanOpen(detail) {
 		http.NotFound(w, r)
 		return
 	}
@@ -238,8 +241,13 @@ func (i *instance) readingProgress(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "not-found", "not_found")
 		return
 	}
-	if _, e := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k}); e != nil {
+	detail, e := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: k})
+	if e != nil {
 		fail(w, e, r)
+		return
+	}
+	if !reading.IsBookLeaf(detail.Title) {
+		problem(w, 400, "request", "not_readable")
 		return
 	}
 	var b struct {
@@ -282,6 +290,10 @@ func (i *instance) readingProgress(w http.ResponseWriter, r *http.Request) {
 		Label:      label,
 		ObservedAt: observedAt,
 	})
+	if errors.Is(err, reading.ErrNotReadable) {
+		problem(w, 400, "request", "not_readable")
+		return
+	}
 	if err != nil {
 		fail(w, err, r)
 		return

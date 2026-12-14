@@ -6,6 +6,7 @@ package reading
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"path"
 	"strings"
@@ -26,6 +27,33 @@ var AcceptPatterns = []string{"range", "download", "container", "release", "file
 // via reading/download paths rather than A/V playback.
 func IsBookTitle(t frontend.Title) bool {
 	return t.MediaClass == frontend.MediaClassBook || t.MBItemType == "Book"
+}
+
+// ErrNotReadable reports a title that cannot be read as a book.
+var ErrNotReadable = errors.New("This item is not a readable book")
+
+// IsBookLeaf reports whether t represents an individual readable book.
+func IsBookLeaf(t frontend.Title) bool {
+	switch t.Type {
+	case frontend.TypeShow, frontend.TypeSeason, "boxset":
+		return false
+	}
+	switch t.MBItemType {
+	case "Series", "Season", "Folder", "MusicArtist", "MusicAlbum", "PhotoAlbum":
+		return false
+	}
+	return IsBookTitle(t)
+}
+
+// CanOpen reports whether detail describes a plugin book eligible for reading.
+func CanOpen(detail frontend.ItemDetail) bool {
+	return detail.Title.Key.IsPluginKey() && IsBookLeaf(detail.Title) &&
+		detail.Unavailable == nil && (detail.CanRead == nil || *detail.CanRead)
+}
+
+// StreamReady reports whether the opened media can serve byte ranges.
+func StreamReady(media *frontend.KindMedia) bool {
+	return media != nil && media.ReaderAt != nil && media.Size >= 0
 }
 
 // CanonicalFormat normalizes a format name, file extension, or MIME type into

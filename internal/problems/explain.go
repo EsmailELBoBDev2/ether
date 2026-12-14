@@ -152,6 +152,7 @@ func (s *Service) WriteBundle(ctx context.Context, id string, w io.Writer) error
 	exported.Timeline = make([]TimelineEntry, len(p.Timeline))
 	for i, e := range p.Timeline {
 		e.Text = clean(e.Text)
+		e.TextKey, e.Count = "", 0
 		if len(e.Detail) > 0 {
 			e.Detail = exportDetail(e.Detail)
 			for k, v := range e.Detail {

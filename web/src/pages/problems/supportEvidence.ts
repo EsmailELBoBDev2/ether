@@ -94,7 +94,7 @@ export function recordingCoverageText(gap: Coverage): string {
       return t("The ZIP exceeded its size limit.");
   }
 
-  // Older capture payloads carry counts in the detail string. These three
+  // Capture payloads carry counts in the detail string. These three
   // messages have fixed collector/status pairs and fixed numeric positions.
   const counts = detail.match(/\d+/g)?.map((n) => formatNumber(Number(n))) ?? [];
   if (collector === "events" && status === "truncated" && counts.length === 2) {

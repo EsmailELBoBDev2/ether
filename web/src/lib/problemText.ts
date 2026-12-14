@@ -175,6 +175,8 @@ export const PROBLEM_TEXT: Record<string, (p: Params) => string> = {
   "problems.provider.debrid_failed.headline": (p) => t("{name} keeps failing to prepare titles", p),
   "problems.provider.debrid_failed.summary": (p) =>
     tn(count(p), "{name} couldn't get {count} title ready to play.", "{name} couldn't get {count} titles ready to play.", p),
+  "problems.provider.playback_timeout.headline": (p) => t("{name} took too long to respond", p),
+  "problems.provider.playback_timeout.summary": (p) => t("Ether waited too long for video from {name}. This can pause playback.", p),
   "problems.provider.outage.done.checking": (p) => t("Will keep checking it by itself", p),
   "problems.provider.outage.headline": (p) => t("{name} is down", p),
   "problems.provider.outage.summary": (p) => t("{name} stopped responding. Titles that need it can't play until it's back.", p),

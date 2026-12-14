@@ -265,6 +265,20 @@ var rules = map[string]rule{
 		o.Text = fmt.Sprintf("%s ran out of its allowance", s.Name)
 		return o, true
 	}},
+	events.EventProviderPlaybackTimeout: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		playID := ev.Correlation.PlayID
+		if playID == "" {
+			return Occurrence{}, false
+		}
+		s := providerSubject(p)
+		o := Occurrence{Type: TypeProviderPlaybackTimeout, Subject: s, Play: true,
+			Detail: map[string]string{"playId": playID}, Correlate: []string{s.ID, s.Name, playID}}
+		if ev.Correlation.TitleID != "" {
+			o.Title = &TitleRef{Key: ev.Correlation.TitleID, Title: cmp.Or(p.str("titleName"), ev.Correlation.TitleID)}
+		}
+		o.Text = fmt.Sprintf("%s took too long to respond during playback", s.Name)
+		return o, true
+	}},
 	events.EventProviderConnectionsSaturated: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
 		if ev.Correlation.PlayID == "" || p.num("playbackWaitMs") < 5000 {
 			return Occurrence{}, false

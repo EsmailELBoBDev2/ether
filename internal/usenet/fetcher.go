@@ -634,6 +634,7 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		}
 		var wire int64
 		part, wire, e = p.body(bctx, id, groups, prio, progress)
+		p.reportPlaybackTimeout(ctx, e)
 		settle(wire)
 		if e == nil {
 			e = validateArticleSlot(ctx, part)

@@ -3,7 +3,6 @@ package silo
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
@@ -148,7 +147,7 @@ type sectionPrep struct {
 	batched  bool
 }
 
-func (i *instance) sectionCards(r *http.Request, v *frontend.Viewer, credential string, row frontend.Row) ([]any, error) {
+func (i *instance) sectionCards(r *http.Request, v *frontend.Viewer, credential string, row frontend.Row, home bool) ([]any, error) {
 	titles := rowTitles(row)
 	// A Numbered row is a top ten.
 	if row.RankedTop10 && len(titles) > 10 {
@@ -179,7 +178,6 @@ func (i *instance) sectionCards(r *http.Request, v *frontend.Viewer, credential 
 			badges[entry.Title.Key] = entry.Badge
 		}
 	}
-	home := !strings.Contains(r.URL.Path, "/library/")
 	items := make([]any, 0, len(titles))
 	for _, t := range titles {
 		item := i.titleDTO(r, t, states[t.Key])
@@ -268,7 +266,7 @@ func (i *instance) discover(w http.ResponseWriter, r *http.Request) {
 		if !discoverRow(row) {
 			continue
 		}
-		cards, e := i.sectionCards(r, v, credential, row)
+		cards, e := i.sectionCards(r, v, credential, row, true)
 		if e != nil {
 			http.Error(w, "Unavailable", 503)
 			return

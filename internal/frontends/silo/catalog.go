@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -107,7 +106,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			catalogValidation(w, r, "section_id", "A section id is required.")
 			return
 		}
-		i.sectionBrowse(w, r, offset, limit)
+		i.sectionBrowse(w, r, v, token, offset, limit, scope)
 		return
 	}
 	switch source {
@@ -683,69 +682,67 @@ func (i *instance) pageEditions(r *http.Request, v *frontend.Viewer, keys []fron
 	return versions, true
 }
 
-// sectionBrowse serves a section's "Explore all" page: the items of that one
-// Home or library section, paged. The catalog used to ignore section_id and
-// answer with the whole catalogue (53,000 titles behind "On Now").
-func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, offset, limit int) {
+// sectionBrowse serves the selected row's Explore all page.
+func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, offset, limit int, scope string) {
 	q := r.URL.Query()
-	sectionID := q.Get("section_id")
-	path := "/api/v2/home/sections"
-	library := q.Get("library_id")
-	if library != "" && q.Get("scope") != "home" {
-		path = "/api/v2/library/" + library + "/sections"
+	view := q.Get("library_id")
+	if q.Get("scope") == "home" {
+		view = ""
 	}
-	params := url.Values{"item_limit": {"100"}}
-	for _, key := range []string{"image_size", "backdrop_width", "poster_width", "logo_width", "still_width"} {
-		if value := q.Get(key); value != "" {
-			params.Set(key, value)
+	placement, native, err := i.sectionPlacement(r, v, view)
+	if err != nil {
+		sectionReadError(w, err)
+		return
+	}
+	fetch := min(offset+limit+1, maxCatalogRowItems)
+	projected, partial, err := i.readProjectedSections(r, v, placement, native, fetch, q.Get("section_id"))
+	if err != nil {
+		sectionReadError(w, err)
+		return
+	}
+	if len(projected) == 0 {
+		if partial {
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		} else {
+			notFound(w)
 		}
-	}
-	sub := r.Clone(r.Context())
-	u := *r.URL
-	u.Path, u.RawPath, u.RawQuery = path, "", params.Encode()
-	sub.URL = &u
-	sub.RequestURI = u.RequestURI()
-	if path != "/api/v2/home/sections" {
-		sub.SetPathValue("library", library)
-	}
-	capture := &captureWriter{header: http.Header{}, status: 200}
-	i.sections(capture, sub)
-	if capture.status != 200 {
-		http.Error(w, http.StatusText(capture.status), capture.status)
 		return
 	}
-	var doc struct {
-		Sections []struct {
-			ID    string `json:"id"`
-			Items []any  `json:"items"`
-		} `json:"sections"`
-	}
-	if err := json.Unmarshal(capture.body.Bytes(), &doc); err != nil {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
+
+	section := projected[0]
+	row := section.row
+	exact := !partial && !row.ScanTruncated && (!row.More || row.RankedTop10)
 	var items []any
-	found := false
-	for _, section := range doc.Sections {
-		if section.ID == sectionID {
-			items, found = section.Items, true
-			break
+	var total int
+	switch {
+	case section.collection:
+		// Collection sections expose cards in the separate collections field.
+		items = []any{}
+	case row.Purpose == frontend.RowLive:
+		row.Entries = liveChannelEntries(row)
+		total = len(row.Entries)
+		row.Entries = paging.Slice(row.Entries, offset, limit)
+		items = i.buildLiveChannelCards(row)
+		i.paintLiveCardArtwork(r, token, row, items)
+	default:
+		row = sectionTitleRow(row)
+		total = len(row.Items)
+		row.Items = paging.Slice(row.Items, offset, limit)
+		if len(row.Entries) != 0 {
+			row.Entries = paging.Slice(row.Entries, offset, limit)
+		}
+		items, err = i.sectionCards(r, v, token, row, native == "")
+		if err != nil {
+			sectionReadError(w, err)
+			return
 		}
 	}
-	if !found {
-		notFound(w)
-		return
+	window := pageWindow{offset: offset, consumed: len(items), cap: maxCatalogRowItems, total: total, exact: exact, more: offset+len(items) < total}
+	initial := catalogWindow{Scope: scope}
+	reply(w, 200, window.catalogResponse(items, initial, 0))
+	if row.Purpose != frontend.RowLive && len(items) > 0 {
+		i.recordDeliveredRows(v, []frontend.NeutralImpression{deliveredSection(row, placement, row.Rank, len(items))})
 	}
-	start := min(offset, len(items))
-	end := len(items)
-	if limit > 0 {
-		end = min(start+limit, len(items))
-	}
-	var next any
-	if end < len(items) {
-		next = strconv.Itoa(end)
-	}
-	reply(w, 200, map[string]any{"items": items[start:end], "total": len(items), "total_exact": true, "window_cursor": "", "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
 }
 
 type captureWriter struct {

@@ -26,7 +26,8 @@ type StepAsideOptions struct {
 	Sessions func() []*core.PlaySession
 }
 
-// StepAside hides held movies and complete shows while protecting playback.
+// StepAside keeps held movies and complete shows out of browsing while
+// protecting playback and deliberate title lookups.
 type StepAside struct {
 	opts StepAsideOptions
 }
@@ -79,6 +80,9 @@ func (s *StepAside) Generation() uint64 {
 
 // HidesShow reports whether the viewer should see this show and its children.
 func (s *StepAside) HidesShow(ctx context.Context, show core.RatingKey) bool {
+	if core.DiscoveryRulesWaived(ctx) {
+		return false
+	}
 	c := s.snapshot()
 	if c == nil {
 		return false
@@ -114,7 +118,7 @@ func (s *StepAside) FilterTV(ctx context.Context, ts []core.Title) []core.Title 
 }
 
 func (s *StepAside) filter(ctx context.Context, ts []core.Title, c *stepAsideSnapshot) []core.Title {
-	if c == nil || len(ts) == 0 {
+	if c == nil || len(ts) == 0 || core.DiscoveryRulesWaived(ctx) {
 		return ts
 	}
 	anyCandidate := false

@@ -708,8 +708,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	cat := core.Catalog(a.catalog)
 	// The surface's availability filter and search sources carry step aside:
 	// Plex paths read FilterAvailableFunc and SearchSources directly, so the
-	// bare availability filter here let held titles through every list and
-	// search on Plex apps.
+	// same filtering applies on both paths, including the explicit-search
+	// exception for held titles.
 	if a.availability != nil {
 		cat = &availabilityCatalog{Catalog: a.catalog, availability: a.availability, stepAside: stepAside, app: a, protocol: protocol}
 		deps.FilterAvailable = filter
@@ -2058,7 +2058,7 @@ func (v stepAsideVibe) VibeCollection(ctx context.Context, user *core.User, quer
 	if err != nil || !ok {
 		return c, items, ok, err
 	}
-	return c, v.stepAside.FilterAvailable(core.WithCatalogViewer(ctx, user), items), ok, nil
+	return c, v.stepAside.FilterAvailable(core.WithDiscoverabilityRules(core.WithCatalogViewer(ctx, user)), items), ok, nil
 }
 
 type neutralLayoutFunc func(context.Context, *core.User, core.HomeSituation, string, []core.NeutralHomeRow) ([]core.NeutralHomeRow, error)
@@ -2079,7 +2079,7 @@ func (v stepAsideVibe) DescribeSearch(ctx context.Context, user *core.User, quer
 	}
 	result, err := source.DescribeSearch(ctx, user, query, wait)
 	if err == nil {
-		result.Items = v.stepAside.FilterAvailable(core.WithCatalogViewer(ctx, user), result.Items)
+		result.Items = v.stepAside.FilterAvailable(core.WithDiscoverabilityRules(core.WithCatalogViewer(ctx, user)), result.Items)
 	}
 	return result, err
 }

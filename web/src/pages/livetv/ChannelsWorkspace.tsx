@@ -17,7 +17,7 @@ import {
   Trash2,
   Tv,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Drawer } from "../../components/Drawer";
 import { Segmented } from "../../components/fields";
@@ -29,6 +29,7 @@ import { formatNumber } from "../../lib/format";
 import { useMediaQuery } from "../../lib/hooks";
 import { LIVE_APPS, type LiveApp, liveAppChipLabel, liveAppNote } from "./ChannelApps";
 import { ChannelBulkBar, type ChannelPatch, appStates } from "./ChannelBulkBar";
+import { channelMatchesScope, scopeValue, type ChannelScope } from "./guide-filter";
 import { ChannelLogo } from "./ChannelLogo";
 import { MoveChannelDialog } from "./MoveChannelDialog";
 import { GuideTabsDrawer } from "./SourceGroups";
@@ -71,13 +72,6 @@ export const CHANNEL_FILTERS = localized<{ value: ChannelFilter; label: string }
   { value: "missing", label: t("Needs a guide") },
 ]);
 
-type TreeScope =
-  | { kind: "every" }
-  | { kind: "ownerGroup"; id: string }
-  | { kind: "virtual" }
-  | { kind: "source"; sourceId: string }
-  | { kind: "providerGroup"; sourceId: string; group: string };
-
 type ScopeCount = { total: number; shown: number };
 
 type ChannelDragState = {
@@ -115,19 +109,8 @@ function guideTabKey(sourceId: string, name: string): string {
   return JSON.stringify([sourceId, normGroup(name)]);
 }
 
-function sameScope(a: TreeScope, b: TreeScope): boolean {
-  if (a.kind !== b.kind) return false;
-  switch (a.kind) {
-    case "every":
-    case "virtual":
-      return true;
-    case "ownerGroup":
-      return b.kind === "ownerGroup" && a.id === b.id;
-    case "source":
-      return b.kind === "source" && a.sourceId === b.sourceId;
-    case "providerGroup":
-      return b.kind === "providerGroup" && a.sourceId === b.sourceId && a.group === b.group;
-  }
+function sameScope(a: ChannelScope, b: ChannelScope): boolean {
+  return scopeValue(a) === scopeValue(b);
 }
 
 export function ChannelsWorkspace({
@@ -135,6 +118,9 @@ export function ChannelsWorkspace({
   sources,
   coverage,
   ownerGroups,
+  scope,
+  onScopeChange: setScope,
+  toolbarActions,
   query,
   filter,
   onFilterChange,
@@ -156,6 +142,9 @@ export function ChannelsWorkspace({
   sources: Source[];
   coverage: ReadonlyMap<string, Coverage> | null;
   ownerGroups: OwnerGroup[];
+  scope: ChannelScope;
+  onScopeChange: (scope: ChannelScope) => void;
+  toolbarActions?: ReactNode;
   query: string;
   filter: ChannelFilter;
   onFilterChange: (next: ChannelFilter) => void;
@@ -178,7 +167,6 @@ export function ChannelsWorkspace({
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [selectedApp, setSelectedApp] = useState<"all" | LiveApp>("all");
   const [statusFilter, setStatusFilter] = useState<ChannelStatusFilter>("all");
-  const [scope, setScope] = useState<TreeScope>({ kind: "every" });
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const selectionAnchor = useRef<string | null>(null);
 
@@ -295,12 +283,6 @@ export function ChannelsWorkspace({
   }, [compactGroups]);
 
   useEffect(() => {
-    if (scope.kind === "ownerGroup" && !ownerGroups.some((g) => g.id === scope.id)) {
-      setScope({ kind: "every" });
-    }
-  }, [scope, ownerGroups]);
-
-  useEffect(() => {
     if (selectedApp === "all" && (statusFilter === "shown" || statusFilter === "hidden")) {
       setStatusFilter("all");
     }
@@ -411,30 +393,7 @@ export function ChannelsWorkspace({
   const scoped = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return all.filter((c) => {
-      switch (scope.kind) {
-        case "every":
-          break;
-        case "virtual":
-          if (c.kind !== "virtual") return false;
-          break;
-        case "source":
-          if (c.kind === "virtual" || (c.sourceId ?? "") !== scope.sourceId) return false;
-          break;
-        case "providerGroup":
-          if (
-            c.kind === "virtual" ||
-            (c.sourceId ?? "") !== scope.sourceId ||
-            (c.group ?? "") !== scope.group
-          ) {
-            return false;
-          }
-          break;
-        case "ownerGroup": {
-          const gs = index.memberGroupsByChannel.get(c.id);
-          if (!gs?.some((g) => g.id === scope.id)) return false;
-          break;
-        }
-      }
+      if (!channelMatchesScope(c, scope)) return false;
 
       if (filter === "live" && !c.enabled) return false;
       if (filter === "favorites" && !c.favorite) return false;
@@ -1085,6 +1044,10 @@ export function ChannelsWorkspace({
       }
       case "source":
         return sourceNameById.get(scope.sourceId) || scope.sourceId || "IPTV";
+      case "named":
+        if (scope.filter === "provider") return t("Provider groups");
+        if (scope.filter === "yours") return t("Your groups");
+        return scope.filter.slice(5);
       case "providerGroup": {
         const sname = sourceNameById.get(scope.sourceId) || scope.sourceId || "IPTV";
         return `${sname} › ${scope.group || t("Ungrouped")}`;
@@ -1551,84 +1514,122 @@ export function ChannelsWorkspace({
           </div>
         </>
       ) : null}
-
-      <p className="mt-4 px-2 pt-2 text-[11px] leading-relaxed text-fg-subtle">
-        {selectedApp === "all"
-          ? t("Pick an app above to add or remove whole groups.")
-          : t("Tick a group to add or remove all of it in {app}. – means some.", {
-              app: liveAppChipLabel(selectedApp),
-            })}
-      </p>
     </>
   );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg">
-      {/* Showing-for app chips + contextual note */}
-      <div className="shrink-0 space-y-2 border-b border-border bg-surface px-3 py-3 sm:px-5">
-        <div
-          role="toolbar"
-          aria-label={t("Showing for")}
-          className="app-scroll flex min-w-0 items-center gap-1 overflow-x-auto whitespace-nowrap"
-        >
-          <span className="mr-1 shrink-0 text-xs font-medium text-fg-muted">
-            {t("Showing for")}
-          </span>
+      <div
+        role="toolbar"
+        aria-label={t("Channels")}
+        className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4"
+      >
+        <Checkbox
+          aria-label={t("Select all matches")}
+          checked={rows.length > 0 && checked.size === rows.length}
+          disabled={busy || rows.length === 0}
+          ref={(el) => {
+            if (el) el.indeterminate = checked.size > 0 && checked.size < rows.length;
+          }}
+          onChange={() => {
+            if (checked.size === rows.length) clearSelection();
+            else selectAllMatches();
+          }}
+        />
+        {compactGroups ? (
           <button
             type="button"
-            aria-pressed={selectedApp === "all"}
-            title={`${t("All apps")} · ${formatNumber(totalChannels)}`}
-            onClick={() => {
-              setSelectedApp("all");
-              if (statusFilter === "shown" || statusFilter === "hidden") {
-                setStatusFilter("all");
-              }
+            aria-label={t("Channel groups")}
+            aria-expanded={groupsOpen}
+            onClick={() => setGroupsOpen(true)}
+            className="inline-flex h-8 max-w-[13rem] items-center gap-1.5 rounded-lg border border-border bg-bg px-2.5 text-sm font-semibold text-fg transition-colors hover:bg-surface-hover"
+          >
+            <span className="min-w-0 truncate">{scopeTitle}</span>
+            <ChevronDown size={14} className="shrink-0 text-fg-subtle" aria-hidden />
+          </button>
+        ) : (
+          <h2
+            className="min-w-0 max-w-44 truncate text-sm font-semibold text-fg"
+            title={scopeTitle}
+          >
+            {scopeTitle}
+          </h2>
+        )}
+        <span className="text-xs tabular-nums text-fg-muted">
+          {tn(rows.length, "{count} channel", "{count} channels")}
+          {statusCounts.disabled > 0 ? (
+            <>
+              {" · "}
+              {tn(statusCounts.disabled, "{count} disabled", "{count} disabled")}
+            </>
+          ) : null}
+        </span>
+        {activeOwnerGroup ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setGroupDrawer({ open: true, group: activeOwnerGroup })}
+          >
+            <Pencil size={13} /> {t("Edit group")}
+          </Button>
+        ) : null}
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <ToolbarPicker
+            ariaLabel={t("Showing for")}
+            value={selectedApp}
+            onChange={(next) => {
+              setSelectedApp(next);
               clearSelection();
             }}
-            className={cn(
-              "inline-flex min-w-max xl:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
-              selectedApp === "all"
-                ? "border-primary/50 bg-primary-subtle text-primary"
-                : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",
-            )}
-          >
-            <span className="shrink-0">{t("All apps")}</span>
-            <span className="min-w-[3ch] truncate tabular-nums text-[11px] opacity-80">
-              {formatNumber(totalChannels)}
-            </span>
-          </button>
-          {LIVE_APPS.map((app) => {
-            const active = selectedApp === app;
-            const label = liveAppChipLabel(app);
-            const count = `${formatNumber(index.appTotals[app])} / ${formatNumber(totalChannels)}`;
-            return (
-              <button
-                key={app}
-                type="button"
-                aria-pressed={active}
-                title={`${label} · ${count}`}
-                onClick={() => {
-                  setSelectedApp(app);
-                  clearSelection();
-                }}
-                className={cn(
-                  "inline-flex min-w-max xl:min-w-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium transition-colors",
-                  active
-                    ? "border-primary/50 bg-primary-subtle text-primary"
-                    : "border-border bg-surface text-fg-muted hover:border-border-strong hover:text-fg",
-                )}
-              >
-                <span className="shrink-0">{label}</span>
-                <span className="min-w-[3ch] truncate tabular-nums text-[11px] opacity-80">
-                  {count}
-                </span>
-              </button>
-            );
-          })}
+            options={[
+              { value: "all", label: t("All apps"), meta: formatNumber(totalChannels) },
+              ...LIVE_APPS.map((app) => ({
+                value: app,
+                label: liveAppChipLabel(app),
+                meta: `${formatNumber(index.appTotals[app])} / ${formatNumber(totalChannels)}`,
+                hint: liveAppNote(app),
+              })),
+            ]}
+            searchable={false}
+          />
+          <Segmented
+            ariaLabel={t("Status")}
+            size="sm"
+            value={statusFilter}
+            onChange={(next) => {
+              setStatusFilter(next);
+              clearSelection();
+            }}
+            options={statusOptions}
+          />
+          <ToolbarPicker
+            ariaLabel={t("Show")}
+            value={filter}
+            onChange={onFilterChange}
+            options={CHANNEL_FILTERS.map((f) => ({
+              ...f,
+              hint:
+                f.value === "missing" && missingCount !== null
+                  ? tn(missingCount, "{count} channel", "{count} channels")
+                  : undefined,
+            }))}
+            menuClassName="w-48"
+          />
+          <ToolbarPicker
+            ariaLabel={t("Sort channels")}
+            value={sort}
+            onChange={onSortChange}
+            options={[
+              { value: "number", label: t("Channel #") },
+              { value: "name", label: t("Channel Name") },
+              { value: "id", label: t("Channel ID") },
+              { value: "source", label: t("Source") },
+            ]}
+            menuClassName="w-40"
+          />
         </div>
-        {selectedApp !== "all" ? (
-          <p className="text-xs text-fg-muted">{liveAppNote(selectedApp)}</p>
-        ) : null}
+        {toolbarActions}
       </div>
 
       {/* Main workspace split: Left group tree + Right virtualised channel list */}
@@ -1648,92 +1649,6 @@ export function ChannelsWorkspace({
           aria-label={t("Channels")}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-bg"
         >
-          {/* List header */}
-          <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-border bg-surface px-3 py-2.5">
-            <Checkbox
-              aria-label={t("Select all matches")}
-              checked={rows.length > 0 && checked.size === rows.length}
-              disabled={busy || rows.length === 0}
-              ref={(el) => {
-                if (el) el.indeterminate = checked.size > 0 && checked.size < rows.length;
-              }}
-              onChange={() => {
-                if (checked.size === rows.length) clearSelection();
-                else selectAllMatches();
-              }}
-            />
-            {compactGroups ? (
-              <button
-                type="button"
-                aria-label={t("Channel groups")}
-                aria-expanded={groupsOpen}
-                onClick={() => setGroupsOpen(true)}
-                className="inline-flex h-8 max-w-[13rem] items-center gap-1.5 rounded-lg border border-border bg-bg px-2.5 text-sm font-semibold text-fg transition-colors hover:bg-surface-hover"
-              >
-                <span className="min-w-0 truncate">{scopeTitle}</span>
-                <ChevronDown size={14} className="shrink-0 text-fg-subtle" aria-hidden />
-              </button>
-            ) : (
-              <h2 className="min-w-0 truncate text-sm font-semibold text-fg">{scopeTitle}</h2>
-            )}
-            <span className="text-xs tabular-nums text-fg-muted">
-              {tn(rows.length, "{count} channel", "{count} channels")}
-              {statusCounts.disabled > 0 ? (
-                <>
-                  {" · "}
-                  {tn(statusCounts.disabled, "{count} disabled", "{count} disabled")}
-                </>
-              ) : null}
-            </span>
-            {activeOwnerGroup ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setGroupDrawer({ open: true, group: activeOwnerGroup })}
-              >
-                <Pencil size={13} /> {t("Edit group")}
-              </Button>
-            ) : null}
-            <div className="ml-auto flex flex-wrap items-center gap-1.5">
-              <Segmented
-                ariaLabel={t("Status")}
-                size="sm"
-                value={statusFilter}
-                onChange={(next) => {
-                  setStatusFilter(next);
-                  clearSelection();
-                }}
-                options={statusOptions}
-              />
-              <ToolbarPicker
-                ariaLabel={t("Show")}
-                value={filter}
-                onChange={onFilterChange}
-                options={CHANNEL_FILTERS.map((f) => ({
-                  ...f,
-                  hint:
-                    f.value === "missing" && missingCount !== null
-                      ? tn(missingCount, "{count} channel", "{count} channels")
-                      : undefined,
-                }))}
-                menuClassName="w-48"
-              />
-              <ToolbarPicker
-                ariaLabel={t("Sort channels")}
-                value={sort}
-                onChange={onSortChange}
-                options={[
-                  { value: "number", label: t("Channel #") },
-                  { value: "name", label: t("Channel Name") },
-                  { value: "id", label: t("Channel ID") },
-                  { value: "source", label: t("Source") },
-                ]}
-                menuClassName="w-40"
-              />
-            </div>
-          </div>
-
           {/* Live drag / keyboard reorder preview banner */}
           {drag?.activated && draggedChannel ? (
             <div

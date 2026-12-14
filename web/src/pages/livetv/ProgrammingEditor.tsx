@@ -14,7 +14,7 @@ import { t, tn } from "../../i18n";
 import { Block, Channel, Pin, ProgramSource, blockLabel, minutesOfDay, timeOfDay } from "./model";
 import type { CollectionChoice } from "./ChannelStudio";
 import { ProgrammePicker } from "./ProgrammePicker";
-import { WeekGrid } from "./WeekGrid";
+import { WeekGrid, WeekGridHelp } from "./WeekGrid";
 import { SubtabNav } from "../../components/layout";
 import { Link, useSearchParams } from "react-router-dom";
 import { ClockRows } from "./onair/ClockRows";
@@ -294,7 +294,10 @@ export function ProgrammingEditor({
       {section === "blocks" && (
         <>
           <div className="flex items-center justify-between gap-3">
-            <h3 className="font-semibold">{t("Dayparts and programme blocks")}</h3>
+            <div className="flex items-center gap-2">
+              <h3 className="font-semibold">{t("Dayparts and programme blocks")}</h3>
+              <WeekGridHelp />
+            </div>
             <Button size="sm" onClick={() => setAdding(true)}>
               <Plus size={16} />
               {t("Add")}

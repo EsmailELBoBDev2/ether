@@ -39,6 +39,22 @@ function overlaps(blocks: Block[], day: number, start: number, end: number, skip
   });
 }
 
+export function WeekGridHelp() {
+  const help = t(
+    "Drag across a day to paint a block. Arrow keys move, Enter paints the focused hour, Delete removes the block under the cursor.",
+  );
+  return (
+    <button
+      type="button"
+      className="grid size-6 place-items-center rounded-full text-fg-muted hover:bg-bg-subtle hover:text-fg"
+      title={help}
+      aria-label={help}
+    >
+      <HelpCircle size={14} aria-hidden />
+    </button>
+  );
+}
+
 /**
  * A week of dayparts. Drag across a day to paint a block, or use the arrow
  * keys: Enter paints the focused hour, Shift+arrows resize the focused block.
@@ -110,21 +126,8 @@ export function WeekGrid({
     }
   };
 
-  const help = t(
-    "Drag across a day to paint a block. Arrow keys move, Enter paints the focused hour, Delete removes the block under the cursor.",
-  );
   return (
     <div className="space-y-2">
-      <div className="flex justify-end">
-        <button
-          type="button"
-          className="grid size-6 place-items-center rounded-full text-fg-muted hover:bg-bg-subtle hover:text-fg"
-          title={help}
-          aria-label={help}
-        >
-          <HelpCircle size={14} aria-hidden />
-        </button>
-      </div>
       <div
         role="grid"
         ref={scroller}

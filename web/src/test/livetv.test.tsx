@@ -1229,9 +1229,10 @@ it("organises per-app visibility, status filters and header guide-mapping link w
   );
   expect(within(topTabs).getByRole("tab", { name: "Guide" })).toBeInTheDocument();
 
-  const showingFor = screen.getByRole("toolbar", { name: "Showing for" });
-  expect(within(showingFor).getByRole("button", { name: /Vela/ })).toBeInTheDocument();
-  fireEvent.click(within(showingFor).getByRole("button", { name: /^Plex/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Showing for" }));
+  const showingFor = await screen.findByRole("menu", { name: "Showing for" });
+  expect(within(showingFor).getByRole("menuitemradio", { name: /Vela/ })).toBeInTheDocument();
+  fireEvent.click(within(showingFor).getByRole("menuitemradio", { name: /^Plex/ }));
 
   const statusBar = screen.getByRole("radiogroup", { name: "Status" });
   fireEvent.click(within(statusBar).getByRole("radio", { name: /^Hidden from Plex/ }));

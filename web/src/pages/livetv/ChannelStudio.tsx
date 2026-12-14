@@ -613,7 +613,7 @@ export function ChannelStudio({
           )
         ) : null}
         {tab === "stream" && !virtual ? (
-          <section className="max-w-2xl space-y-4">
+          <section className="min-w-0 space-y-4">
             <StreamSources channel={c} sources={sources} onChange={set} />
             <MergeMatchingFeeds channel={c} sources={sources} onChange={set} />
             <Field label={t("Group")} htmlFor="ch-group">
@@ -623,7 +623,7 @@ export function ChannelStudio({
                 onChange={(e) => set({ group: e.currentTarget.value })}
               />
             </Field>
-            <label className="flex items-start gap-3 rounded-xl border border-border bg-surface p-3">
+            <label className="flex items-start gap-3 border-y border-border py-3">
               <Switch
                 checked={c.transcode || false}
                 onChange={(e) => set({ transcode: e.currentTarget.checked })}
@@ -1255,21 +1255,11 @@ function MergeMatchingFeeds({
   };
 
   return (
-    <section
-      className="space-y-3 rounded-xl border border-border bg-surface p-4"
-      aria-labelledby={headingId}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-0.5">
-          <h3 id={headingId} className="text-sm font-semibold text-fg">
-            {t("Merge matching feeds")}
-          </h3>
-          <p className="text-xs text-fg-muted">
-            {t(
-              "Attach matching streams across your IPTV providers as automatic failover inputs, ordered by provider priority and stream quality.",
-            )}
-          </p>
-        </div>
+    <section className="space-y-3 border-y border-border py-3" aria-labelledby={headingId}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id={headingId} className="me-auto text-sm font-semibold text-fg">
+          {t("Merge matching feeds")}
+        </h3>
         {rules.length > 0 ? (
           <Segmented
             ariaLabel={t("Match mode")}
@@ -1282,6 +1272,9 @@ function MergeMatchingFeeds({
             ]}
           />
         ) : null}
+        <Button type="button" variant="outline" size="sm" onClick={addRule}>
+          <Plus size={14} /> {t("Add rule")}
+        </Button>
       </div>
 
       <MatchRuleRows
@@ -1289,12 +1282,11 @@ function MergeMatchingFeeds({
         ruleErrors={ruleErrors}
         onUpdate={updateRule}
         onRemove={removeRule}
-        onAdd={addRule}
         regexPlaceholder="^(?:US\s*\|\s*)?ESPN\b"
       />
 
       {rules.length > 0 ? (
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-bg-subtle/40 p-2.5">
+        <label className="flex cursor-pointer items-start gap-3 py-2">
           <Switch
             checked={hideDuplicates}
             onChange={(e) => setMerge(rules, match, e.currentTarget.checked)}
@@ -1329,7 +1321,7 @@ function MergeMatchingFeeds({
           </div>
 
           {preview && preview.inputs.length > 0 ? (
-            <ol className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-bg-subtle/30">
+            <ol className="divide-y divide-border">
               {preview.inputs.map((item, idx) => {
                 const roleLabel = !item.included
                   ? t("Skipped")

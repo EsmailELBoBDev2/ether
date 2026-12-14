@@ -136,7 +136,6 @@ export default function Activity() {
           </div>
         ) : null
       }
-      // Every tab keeps its filters here, so its four KPIs open the page at the same place.
       tabActions={
         tab === "now" ? (
           <>
@@ -147,9 +146,9 @@ export default function Activity() {
           <ExperiencePeriod />
         ) : tab === "recommendations" ? (
           <RecommendationPeriod viewers={viewers.data ?? []} />
-        ) : (
+        ) : tab !== "history" ? (
           <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
-        )
+        ) : null
       }
     >
       {tab === "now" ? (
@@ -161,12 +160,15 @@ export default function Activity() {
       ) : (
         <>
           {tab === "history" ? (
-            <PlayHistory
-              history={history.data}
-              summary={summary.data}
-              error={history.error}
-              onRetry={reloadViewing}
-            />
+            <>
+              <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
+              <PlayHistory
+                history={history.data}
+                summary={summary.data}
+                error={history.error}
+                onRetry={reloadViewing}
+              />
+            </>
           ) : tab === "viewing" ? (
             <Viewing
               summary={summary.data}

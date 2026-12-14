@@ -147,7 +147,7 @@ describe("Server › Cluster", () => {
     });
     fireEvent.click(await screen.findByRole("tab", { name: "Nodes" }, WAIT));
     const attic = await screen.findByRole("row", { name: /attic/ }, WAIT);
-    fireEvent.click(within(attic).getByRole("button", { name: "Manage" }));
+    fireEvent.click(within(attic).getByRole("link", { name: "attic" }));
     const drawer = within(await screen.findByRole("dialog", { name: "Manage" }, WAIT));
     const weight = await drawer.findByLabelText("Node weight", {}, WAIT);
     await waitFor(() => expect(weight).toBeEnabled(), WAIT);
@@ -185,7 +185,7 @@ describe("Server › Cluster", () => {
     expect(within(attic).getByLabelText("attic streams")).toHaveTextContent("2");
     expect(within(attic).getByLabelText("attic weight")).toHaveTextContent("2");
     expect(within(attic).getByText("198.51.100.20")).toBeInTheDocument();
-    expect(within(attic).getByRole("button", { name: "Manage" })).toBeEnabled();
+    expect(within(attic).getByRole("link", { name: "attic" })).toBeInTheDocument();
 
     const garage = rowOf(nodes, "garage");
     expect(within(garage).getByText("Offline")).toBeInTheDocument();

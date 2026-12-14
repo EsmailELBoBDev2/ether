@@ -236,9 +236,9 @@ describe("Libraries workspace", () => {
     fireEvent.click(checkboxes[0]!);
     fireEvent.click(checkboxes[1]!);
 
-    const selectionBar = within(selectLoaded.parentElement!);
-    expect(selectionBar.getByRole("button", { name: "Add to Watchlist" })).toBeInTheDocument();
-    const addToCollection = selectionBar.getByRole("button", { name: "Add to collection" });
+    fireEvent.click(screen.getByRole("button", { name: "2 selected" }));
+    expect(screen.getAllByRole("button", { name: "Add to Watchlist" }).length).toBeGreaterThan(1);
+    const addToCollection = screen.getByRole("button", { name: "Add to collection" });
     fireEvent.click(addToCollection);
 
     const menu = await screen.findByRole("menu", { name: "Add to collection" });
@@ -260,7 +260,7 @@ describe("Libraries workspace", () => {
       expect(keys.length).toBe(3);
     });
     expect(await screen.findByText("Added to My Watch Picks")).toBeInTheDocument();
-    expect(selectionBar.queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "2 selected" })).not.toBeInTheDocument();
   });
 
   it("deletes the built-in Movies library like any other library", async () => {

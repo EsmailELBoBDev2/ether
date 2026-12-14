@@ -167,7 +167,7 @@ function formatTimelineCopy(
     lines.push(`${t("Playback failed")}: ${failureCause}`);
   }
   lines.push("");
-  for (const e of timeline.entries) {
+  for (const e of timeline.entries ?? []) {
     const kind = e.type === "log" ? " (log)" : "";
     const detail = timelineDetail(e);
     lines.push(
@@ -230,31 +230,20 @@ const isStreamConverting = (s: Stream) =>
   s.decision === "transcode" || (s.decision === "copy" && !s.audioCopy);
 
 function TimelinePanel({
-  id,
-  live,
-  play,
-  displayTitle,
-  startedAt,
+  timeline,
+  tl,
+  showAll,
+  hasFailure,
+  failureRaw,
+  failureCause,
 }: {
-  id: string;
-  live: Stream | null;
-  play: PlayDetail | null;
-  displayTitle: string;
-  startedAt: Date | null;
+  timeline: ReturnType<typeof useAsync<PlayTimeline | null>>;
+  tl: PlayTimeline | null;
+  showAll: boolean;
+  hasFailure: boolean;
+  failureRaw: string;
+  failureCause: string;
 }) {
-  const [showAll, setShowAll] = useState(false);
-  useEffect(() => {
-    setShowAll(false);
-  }, [id]);
-
-  const timeline = useAsync(
-    (signal) =>
-      apiFetch<PlayTimeline>(`/activity/plays/${encodeURIComponent(id)}/timeline`, { signal }),
-    [id],
-  );
-  useInterval(() => void timeline.reload(), live ? 5_000 : null);
-
-  const tl = timeline.data && timeline.data.playId === id ? timeline.data : null;
   if (timeline.error && !tl) {
     return <ErrorPanel error={timeline.error} onRetry={() => void timeline.reload()} />;
   }
@@ -262,13 +251,6 @@ function TimelinePanel({
     return <LoadingRows rows={4} />;
   }
 
-  const hasFailure = Boolean(tl.failed || play?.failed || tl.error || play?.error);
-  const failureRaw = tl.error || play?.error || "";
-  const reason =
-    play?.error && /^(?:context canceled|the app stopped waiting)$/i.test(failureRaw)
-      ? play.error
-      : failureRaw;
-  const failureCause = hasFailure ? failedReason(reason, play?.attemptOutcome) : "";
   const entries = tl.entries ?? [];
   const visibleEntries = entries.filter(
     (entry) =>
@@ -298,42 +280,22 @@ function TimelinePanel({
           {t("No timeline was recorded for this play.")}
         </div>
       ) : (
-        <section
-          aria-label={t("Events and session logs")}
-          className="overflow-hidden rounded-xl border border-border bg-surface"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-fg">{t("Events and session logs")}</h3>
-              {!showAll && hiddenCount > 0 ? (
-                <p className="text-xs text-fg-muted">
-                  {tn(
-                    hiddenCount,
-                    "{count} routine log line hidden",
-                    "{count} routine log lines hidden",
-                  )}
-                </p>
-              ) : tl.capped ? (
-                <p className="text-xs text-fg-muted">{t("Showing opening and final entries")}</p>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-fg">
-                <Switch
-                  aria-label={t("Show all")}
-                  checked={showAll}
-                  onChange={(e) => setShowAll(e.currentTarget.checked)}
-                />
-                <span>{t("Show all")}</span>
-              </label>
-              <CopyButton
-                value={formatTimelineCopy(displayTitle, startedAt, failureRaw || failureCause, tl)}
-                label={t("Copy timeline")}
-              />
-            </div>
+        <section aria-label={t("Events and session logs")} className="space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-fg">{t("Events and session logs")}</h3>
+            {!showAll && hiddenCount > 0 ? (
+              <p className="text-xs text-fg-muted">
+                {tn(
+                  hiddenCount,
+                  "{count} routine log line hidden",
+                  "{count} routine log lines hidden",
+                )}
+              </p>
+            ) : tl.capped ? (
+              <p className="text-xs text-fg-muted">{t("Showing opening and final entries")}</p>
+            ) : null}
           </div>
-
-          <div className="px-4 py-4">
+          <div>
             {visibleEntries.length === 0 ? (
               <p className="text-sm text-fg-muted">
                 {t("No warnings or errors were logged. Turn on Show all to inspect session logs.")}
@@ -402,9 +364,25 @@ export function PlayDrawer({
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<PlayDrawerTab>("overview");
+  const [showAll, setShowAll] = useState(false);
   useEffect(() => {
     setTab("overview");
+    setShowAll(false);
   }, [id]);
+
+  const timelineId = tab === "timeline" ? id : null;
+  const timeline = useAsync(
+    (signal) =>
+      timelineId
+        ? apiFetch<PlayTimeline>(`/activity/plays/${encodeURIComponent(timelineId)}/timeline`, {
+            signal,
+          })
+        : Promise.resolve(null),
+    [],
+    timelineId ?? "",
+  );
+  useInterval(() => void timeline.reload(), timelineId && session ? 5_000 : null);
+  const tl = timeline.data && timeline.data.playId === timelineId ? timeline.data : null;
 
   const play = useAsync(
     (signal) =>
@@ -416,6 +394,13 @@ export function PlayDrawer({
   useInterval(() => void play.reload(), id && session ? 10_000 : null);
 
   const p = play.data && play.data.id === id ? play.data : null;
+  const hasFailure = Boolean(tl?.failed || p?.failed || tl?.error || p?.error);
+  const failureRaw = tl?.error || p?.error || "";
+  const reason =
+    p?.error && /^(?:context canceled|the app stopped waiting)$/i.test(failureRaw)
+      ? p.error
+      : failureRaw;
+  const failureCause = hasFailure ? failedReason(reason, p?.attemptOutcome) : "";
   const live = id && session ? session : null;
   const isLivePlay = Boolean(live?.isLive || p?.channelId || p?.channelName);
   const ratingKey = live?.ratingKey || p?.ratingKey;
@@ -504,6 +489,8 @@ export function PlayDrawer({
       ? new Date(p.started * 1000).toLocaleString(getLocale())
       : undefined;
 
+  const hasTimelineActions = tab === "timeline" && tl && Boolean(tl.entries?.length);
+  const canReportRelease = canBlockRelease && titleKey && releaseId;
   return (
     <Drawer
       open={id != null}
@@ -513,13 +500,41 @@ export function PlayDrawer({
       documentTitle={displayTitle}
       description={description}
       footer={
-        canBlockRelease && titleKey && releaseId ? (
-          <div className="flex w-full justify-end">
-            <BadRelease
-              titleKey={titleKey}
-              releaseId={releaseId}
-              releaseName={live?.release || p?.releaseName}
-            />
+        hasTimelineActions || canReportRelease ? (
+          <div className="flex w-full flex-wrap items-center justify-end gap-3">
+            {hasTimelineActions && tl ? (
+              <>
+                {tl.entries.some(
+                  (entry) =>
+                    entry.type !== "event" && entry.level !== "warn" && entry.level !== "error",
+                ) ? (
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-fg">
+                    <Switch
+                      aria-label={t("Show all")}
+                      checked={showAll}
+                      onChange={(e) => setShowAll(e.currentTarget.checked)}
+                    />
+                    <span>{t("Show all")}</span>
+                  </label>
+                ) : null}
+                <CopyButton
+                  value={formatTimelineCopy(
+                    displayTitle,
+                    startedAt,
+                    failureRaw || failureCause,
+                    tl,
+                  )}
+                  label={t("Copy timeline")}
+                />
+              </>
+            ) : null}
+            {canReportRelease ? (
+              <BadRelease
+                titleKey={titleKey}
+                releaseId={releaseId}
+                releaseName={live?.release || p?.releaseName}
+              />
+            ) : null}
           </div>
         ) : undefined
       }
@@ -529,7 +544,10 @@ export function PlayDrawer({
             <SubtabNav
               ariaLabel={t("Play sections")}
               active={tab}
-              onSelect={(k) => setTab(k as PlayDrawerTab)}
+              onSelect={(k) => {
+                setShowAll(false);
+                setTab(k as PlayDrawerTab);
+              }}
               tabs={[
                 { key: "overview", label: t("Overview") },
                 { key: "timeline", label: t("Timeline") },
@@ -541,11 +559,12 @@ export function PlayDrawer({
     >
       {tab === "timeline" && id ? (
         <TimelinePanel
-          id={id}
-          live={live}
-          play={p}
-          displayTitle={displayTitle}
-          startedAt={startedAt}
+          timeline={timeline}
+          tl={tl}
+          showAll={showAll}
+          hasFailure={hasFailure}
+          failureRaw={failureRaw}
+          failureCause={failureCause}
         />
       ) : !live && play.error && !p ? (
         <ErrorPanel error={play.error} onRetry={() => void play.reload()} />

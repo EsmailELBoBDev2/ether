@@ -32,7 +32,7 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import { Copy, KeyRound, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Field, Segmented } from "../../components/fields";
@@ -276,7 +276,14 @@ function ClusterOverviewBody() {
   const tab = ["nodes", "recovery", "tokens"].includes(params.get("tab") ?? "")
     ? params.get("tab")!
     : "overview";
-  const setTab = (next: string) => setParams({ tab: next });
+  const setTab = (next: string) =>
+    setParams((previous) => {
+      const params = new URLSearchParams(previous);
+      params.set("tab", next);
+      params.delete("node");
+      params.delete("area");
+      return params;
+    });
   const [, tick] = useState(0);
   useInterval(() => tick((n) => n + 1), 1000);
   const [addingNode, setAddingNode] = useState(false);
@@ -357,7 +364,7 @@ function ClusterOverviewBody() {
         ) : tab === "recovery" ? (
           <ClusterRecovery status={s} />
         ) : (
-          <div className="min-h-0 flex-1 space-y-4 overflow-auto">
+          <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
             {tab === "nodes" ? (
               <>
                 <Nodes
@@ -843,25 +850,34 @@ function Nodes({
   const manage = picked ?? linked;
   const setManage = (n: ClusterNode | null) => {
     setPicked(n);
-    if (!n && params.has("node")) setParams({ tab: "nodes" }, { replace: true });
+    if (!n && params.has("node")) {
+      const next = new URLSearchParams(params);
+      next.delete("node");
+      next.delete("area");
+      setParams(next, { replace: true });
+    }
+  };
+  const nodeHref = (node: ClusterNode) => {
+    const next = new URLSearchParams(params);
+    next.set("tab", "nodes");
+    next.set("node", node.id);
+    next.delete("area");
+    return `?${next}`;
   };
   return (
-    <Section
-      title={t("Nodes")}
-      actions={
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={onAdd}>
-            <Plus size={14} /> {t("Add node")}
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => setManage(status.self)}>
-            {t("Manage this node")}
-          </Button>
-        </div>
-      }
-    >
-      <div className="max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
+    <section aria-label={t("Nodes")} className="min-w-0 space-y-4">
+      <div className="flex items-center justify-end gap-2">
+        <Button size="sm" onClick={onAdd}>
+          <Plus size={14} /> {t("Add node")}
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setManage(status.self)}>
+          {t("Manage this node")}
+        </Button>
+      </div>
+      <div className="min-w-0 [&_td]:[overflow-wrap:anywhere] max-sm:[&_thead]:hidden max-sm:[&_tr]:grid max-sm:[&_tr]:grid-cols-2 max-sm:[&_td]:whitespace-normal max-sm:[&_td:first-child]:col-span-2 max-sm:[&_td]:text-left">
         <PagedTable<ClusterNode>
           rows={nodes}
+          onRowClick={setManage}
           rowKey={(n) => n.id}
           pageSize={25}
           searchable={nodes.length > 8}
@@ -880,7 +896,16 @@ function Nodes({
               cell: (n) => (
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="break-words font-medium text-fg">{nodeName(n)}</span>
+                    <Link
+                      to={nodeHref(n)}
+                      className="min-w-0 break-words font-medium text-fg hover:underline"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setPicked(null);
+                      }}
+                    >
+                      {nodeName(n)}
+                    </Link>
                     {n.leader ? <Badge variant="info">{t("Leader")}</Badge> : null}
                     {n.id === status.self?.id ? (
                       <Badge variant="outline">{t("This node")}</Badge>
@@ -945,15 +970,6 @@ function Nodes({
               ),
             },
             {
-              key: "manage",
-              header: "",
-              cell: (n) => (
-                <Button size="sm" variant="outline" onClick={() => setManage(n)}>
-                  {t("Manage")}
-                </Button>
-              ),
-            },
-            {
               key: "ip",
               header: t("Source address"),
               cell: (n) => (
@@ -981,7 +997,7 @@ function Nodes({
           onChanged={onChanged}
         />
       ) : null}
-    </Section>
+    </section>
   );
 }
 

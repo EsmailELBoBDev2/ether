@@ -20,10 +20,9 @@ import (
 )
 
 const (
-	searchCacheRowLimit     = 128 << 10
-	searchCacheDecodedLimit = 8 << 20
-	searchCacheQueueLimit   = 16
-	searchCacheBatchSize    = 4
+	searchCacheRowLimit   = 128 << 10
+	searchCacheQueueLimit = 16
+	searchCacheBatchSize  = 4
 )
 
 type searchCacheWrite struct {
@@ -41,6 +40,7 @@ type searchCacheWrite struct {
 // when the persistence queue is full or its transaction fails.
 type searchCacheWriter struct {
 	db       *sql.DB
+	budget   sqliteBudgetWrites
 	mu       sync.Mutex
 	pending  map[string]*searchCacheWrite
 	hot      *lru.Cache[string, *searchCacheWrite]
@@ -179,6 +179,7 @@ func (w *searchCacheWriter) close() {
 	if idle != nil {
 		<-idle
 	}
+	w.budget.close()
 }
 
 func (w *searchCacheWriter) run(ctx context.Context) {

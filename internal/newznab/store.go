@@ -170,6 +170,9 @@ func (b budgetSnapshot) withPending() budgetSnapshot {
 
 func (c *Client) budgetSnapshot(ctx context.Context, ep quotaEndpoint, now time.Time) (budgetSnapshot, error) {
 	if c.db != nil {
+		if store.DialectOf(c.db) == store.SQLite {
+			return c.cacheWriter.budget.snapshot(ctx, c.db, ep, now.UTC().Format("2006-01-02"), now)
+		}
 		return readBudgetSnapshot(ctx, c.db, ep, now)
 	}
 	apiMax, grabMax := c.reportedLimit("hit"), c.reportedLimit("grab")
@@ -472,14 +475,14 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		if c.db == nil {
 			finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
 		} else {
-			dbCtx, cancel := claimCtx, func() {}
-			if playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite {
-				dbCtx, cancel = context.WithTimeout(claimCtx, 250*time.Millisecond)
+			dbCtx := claimCtx
+			sqlitePlayback := playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite
+			if sqlitePlayback {
+				dbCtx = store.WithoutSQLiteWriterWait(claimCtx)
 			}
 			finish, err = c.reserveDBBudget(dbCtx, ep, day, kind, feed, timeout, check)
-			cancel()
-			if ctx.Err() == nil && playbackAccounting(ctx) && store.IsWriteContention(err) {
-				err = fmt.Errorf("%w: %w", core.ErrPreparing, err)
+			if sqlitePlayback && claimCtx.Err() == nil && store.IsDatabaseWriteContention(err) {
+				finish, err = c.cacheWriter.budget.reserve(claimCtx, c.db, ep, day, kind, feed, at, check)
 			}
 		}
 		if timeout <= 0 || !errors.Is(err, errBudgetLeaseHeld) {

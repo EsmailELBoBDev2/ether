@@ -237,9 +237,12 @@ describe("Libraries workspace", () => {
     fireEvent.click(checkboxes[1]!);
 
     fireEvent.click(screen.getByRole("button", { name: "2 selected" }));
-    expect(screen.getAllByRole("button", { name: "Add to Watchlist" }).length).toBeGreaterThan(1);
-    const addToCollection = screen.getByRole("button", { name: "Add to collection" });
-    fireEvent.click(addToCollection);
+    const selection = await screen.findByRole("menu", { name: "2 selected" });
+    expect(
+      within(selection).getByRole("menuitem", { name: "Add to Watchlist" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Add to Watchlist" }).length).toBeGreaterThan(0);
+    fireEvent.click(within(selection).getByRole("menuitem", { name: "Add to collection" }));
 
     const menu = await screen.findByRole("menu", { name: "Add to collection" });
     expect(within(menu).getByRole("menuitem", { name: "My Watch Picks" })).toBeInTheDocument();

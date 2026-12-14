@@ -3,14 +3,24 @@ import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
   ChevronDown,
+  FolderPlus,
   LayoutGrid,
-  Plus,
   List,
+  ListMinus,
+  LoaderCircle,
+  Plus,
   RefreshCw,
   Search,
-  LoaderCircle,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useApp } from "../../../app-context";
 import { Drawer } from "../../../components/Drawer";
@@ -30,6 +40,7 @@ import { useCatalogWatchlist } from "./useCatalogWatchlist";
 import { TitleInspector } from "./TitleInspector";
 import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
 import { BulkTitleTags } from "./BulkTitleTags";
+import { SelectionAction } from "./SelectionAction";
 import {
   appendHandPickedTitles,
   canTakeHandPickedTitles,
@@ -44,15 +55,24 @@ function AddToCollectionPicker({
   libraryScope,
   disabled,
   onAdded,
+  menu,
 }: {
   selected: CatalogueCard[];
   libraryScope?: { id?: number; type: string };
   disabled?: boolean;
   onAdded: () => void;
+  menu: boolean;
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const focusPicker = useCallback(
+    (panel: HTMLDivElement | null) => {
+      if (menu) panel?.focus({ preventScroll: true });
+    },
+    [menu],
+  );
   const collections = useAsync(
     () => (open ? api.collections() : Promise.resolve<CollectionSpec[] | null>(null)),
     [open],
@@ -110,24 +130,37 @@ function AddToCollectionPicker({
         if ((disabled || saving) && next) return;
         setOpen(next);
       }}
-      align="start"
+      align={menu ? "end" : "start"}
       side="bottom"
       className="w-64 max-w-[calc(100vw-1rem)] p-1"
       trigger={
-        <Button
-          size="sm"
-          variant="outline"
+        <SelectionAction
+          ref={trigger}
+          menu={menu}
           disabled={disabled || saving}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
         >
+          {menu && <FolderPlus size={14} className="shrink-0" aria-hidden />}
           {t("Add to collection")}
-          <ChevronDown size={13} className="shrink-0 text-fg-subtle" aria-hidden />
-        </Button>
+          <ChevronDown size={13} className="ms-auto shrink-0 text-fg-subtle" aria-hidden />
+        </SelectionAction>
       }
     >
-      <div role="menu" aria-label={t("Add to collection")} className="max-h-72 overflow-y-auto">
+      <div
+        ref={focusPicker}
+        role="menu"
+        aria-label={t("Add to collection")}
+        tabIndex={menu ? -1 : undefined}
+        className="max-h-72 overflow-y-auto"
+        onKeyDown={(event) => {
+          if (!menu || event.key !== "Escape") return;
+          event.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+        }}
+      >
         {collections.loading && !collections.data ? (
           <p className="px-2.5 py-2 text-xs text-fg-muted">{t("Loading…")}</p>
         ) : collections.error ? (
@@ -521,16 +554,9 @@ export function CatalogBrowser({
   const viewTools = (
     <div className="catalog-tools">
       {watchlistPicker()}
-      <Button
-        size={libraryToolbar && list ? "icon" : "sm"}
-        variant="ghost"
-        className={libraryToolbar && list ? "size-8" : undefined}
-        aria-label={t("Find on TMDB")}
-        title={libraryToolbar && list ? t("Find on TMDB") : undefined}
-        onClick={() => setLookupOpen(true)}
-      >
-        <Search size={14} aria-hidden />
-        {libraryToolbar && list ? null : t("Find on TMDB")}
+      <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)}>
+        {!(libraryToolbar && list) && <Search size={14} aria-hidden />}
+        {t("Find on TMDB")}
       </Button>
       <Button
         size="sm"
@@ -612,7 +638,11 @@ export function CatalogBrowser({
     </div>
   );
   return (
-    <div className={embedded ? "library-catalog" : "catalog-scroll app-scroll"}>
+    <div
+      className={
+        embedded ? `library-catalog${list ? " is-list-view" : ""}` : "catalog-scroll app-scroll"
+      }
+    >
       <CatalogFilterBar
         unified={libraryToolbar}
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
@@ -656,7 +686,7 @@ export function CatalogBrowser({
               <>
                 {viewTools}
                 {sortTools}
-                <div ref={setSelectionToolbar} />
+                <div ref={setSelectionToolbar} className={list ? "ms-auto" : undefined} />
               </>
             ) : null}
           </>
@@ -832,18 +862,18 @@ export function CatalogBrowser({
               onBulkWatchlist={addBulkWatchlist}
               renderSelectionAction={
                 !collection
-                  ? (selectedItems, clear, isBusy) => (
+                  ? (selectedItems, clear, isBusy, menu) => (
                       <>
                         <AddToCollectionPicker
                           selected={selectedItems}
                           libraryScope={libraryScope}
                           disabled={isBusy || removingMembers}
                           onAdded={clear}
+                          menu={menu}
                         />
                         {libraryScope?.collectionId ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
+                          <SelectionAction
+                            menu={menu}
                             disabled={isBusy || removingMembers || selectedItems.length > 2000}
                             onClick={() =>
                               void removeMembers(
@@ -852,12 +882,14 @@ export function CatalogBrowser({
                               )
                             }
                           >
+                            {menu && <ListMinus size={14} className="shrink-0" aria-hidden />}
                             {t("Remove from this library")}
-                          </Button>
+                          </SelectionAction>
                         ) : null}
                         <BulkTitleTags
                           keys={selectedItems.map((item) => item.key)}
                           disabled={isBusy || removingMembers || selectedItems.length > 5000}
+                          menu={menu}
                           onChanged={() => {
                             clear();
                             void browsed.reload();

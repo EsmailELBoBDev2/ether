@@ -1,12 +1,14 @@
 import { Button, Checkbox, Popover } from "@braedonsaunders/appkit-ui";
-import { ChevronDown } from "lucide-react";
+import { Bookmark, ChevronDown, ListChecks, X } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -14,6 +16,7 @@ import { Artwork } from "../../../components/Artwork";
 import type { TitleCard } from "../../../lib/contract";
 import { fixed } from "../../../lib/format";
 import { t, tn } from "../../../i18n";
+import { SelectionAction } from "./SelectionAction";
 import "./CatalogueResults.css";
 
 export type CatalogueCard = Pick<
@@ -52,6 +55,7 @@ export interface CatalogueResultsProps {
     selected: CatalogueCard[],
     clear: () => void,
     busy: boolean,
+    menu: boolean,
   ) => ReactNode;
 }
 
@@ -88,6 +92,12 @@ export function CatalogueResults({
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectionOpen, setSelectionOpen] = useState(false);
+  const selectionTrigger = useRef<HTMLButtonElement>(null);
+  const focusFirstSelectionAction = useCallback((panel: HTMLDivElement | null) => {
+    panel
+      ?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+      ?.focus({ preventScroll: true });
+  }, []);
   const [bulkError, setBulkError] = useState(false);
   const requested = useRef(0);
   useEffect(() => {
@@ -254,19 +264,32 @@ export function CatalogueResults({
     setSelectionMode(false);
     setSelectionOpen(false);
   };
+  const closeSelectionMenu = () => {
+    setSelectionOpen(false);
+    selectionTrigger.current?.focus();
+  };
+  const menu = Boolean(toolbarTarget);
   const selectionActions = selecting ? (
     <>
       {list ? (
-        <Button size="sm" variant="outline" disabled={writing} onClick={selectLoaded}>
+        <SelectionAction
+          menu={menu}
+          disabled={writing}
+          onClick={() => {
+            if (menu) closeSelectionMenu();
+            selectLoaded();
+          }}
+        >
+          {menu && <ListChecks size={14} className="shrink-0" aria-hidden />}
           {t("Select loaded titles")}
-        </Button>
+        </SelectionAction>
       ) : null}
       {hasSelection && onBulkWatchlist ? (
-        <Button
-          size="sm"
-          variant="outline"
+        <SelectionAction
+          menu={menu}
           disabled={writing}
           onClick={async () => {
+            if (menu) closeSelectionMenu();
             setWriting(true);
             setBulkError(false);
             try {
@@ -279,28 +302,121 @@ export function CatalogueResults({
             }
           }}
         >
+          {menu && <Bookmark size={14} className="shrink-0" aria-hidden />}
           {t("Add to Watchlist")}
-        </Button>
+        </SelectionAction>
       ) : null}
-      {hasSelection ? renderSelectionAction?.(selectedTitles, clearSelection, writing) : null}
-      <Button size="sm" variant="ghost" onClick={clearSelection}>
+      {hasSelection ? renderSelectionAction?.(selectedTitles, clearSelection, writing, menu) : null}
+      {menu && <div role="separator" className="my-1 border-t border-border" />}
+      <SelectionAction
+        menu={menu}
+        variant="ghost"
+        onClick={() => {
+          if (menu) closeSelectionMenu();
+          clearSelection();
+        }}
+      >
+        {menu && <X size={14} className="shrink-0" aria-hidden />}
         {t("Clear selection")}
-      </Button>
+      </SelectionAction>
     </>
   ) : null;
+  const selectedLabel = tn(selected.size, "{count} selected", "{count} selected");
+  const selectionMenuKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.target as Node)) return;
+    if (event.key === "Escape" || event.key === "Tab") {
+      closeSelectionMenu();
+      if (event.key === "Escape") event.stopPropagation();
+      return;
+    }
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const items = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+    );
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  };
+  const selectionMenu = (
+    <Popover
+      open={selectionOpen && selecting}
+      onOpenChange={setSelectionOpen}
+      align="end"
+      side="bottom"
+      className="w-max max-w-[min(18rem,calc(100vw-1rem))] p-1"
+      trigger={
+        <Button
+          ref={selectionTrigger}
+          type="button"
+          variant="outline"
+          size="sm"
+          className={list ? "gap-1 px-2" : undefined}
+          aria-haspopup={selecting ? "menu" : undefined}
+          aria-expanded={selecting ? selectionOpen : undefined}
+          onClick={() => (selecting ? setSelectionOpen(!selectionOpen) : setSelectionMode(true))}
+        >
+          {list ? (
+            <span className="grid [font-variant-numeric:tabular-nums]">
+              <span aria-hidden className="invisible col-start-1 row-start-1">
+                {t("Select")}
+              </span>
+              <span aria-hidden className="invisible col-start-1 row-start-1">
+                {tn(0, "{count} selected", "{count} selected")}
+              </span>
+              <span aria-hidden className="invisible col-start-1 row-start-1">
+                {tn(1, "{count} selected", "{count} selected")}
+              </span>
+              <span aria-hidden className="invisible col-start-1 row-start-1">
+                {tn(titles.length, "{count} selected", "{count} selected")}
+              </span>
+              <span className="col-start-1 row-start-1">
+                {selecting ? selectedLabel : t("Select")}
+              </span>
+            </span>
+          ) : (
+            selectedLabel
+          )}
+          <ChevronDown
+            size={13}
+            className={selecting ? "text-fg-subtle" : "invisible"}
+            aria-hidden
+          />
+        </Button>
+      }
+    >
+      <div
+        ref={focusFirstSelectionAction}
+        role="menu"
+        aria-label={selectedLabel}
+        onKeyDown={selectionMenuKeys}
+      >
+        {selectionActions}
+      </div>
+    </Popover>
+  );
   const resultOptions = (
     <div className={`catalogue-result-options${toolbarTarget ? " in-toolbar" : ""}`}>
       {selectable && titles.length ? (
         <>
           {list ? (
-            <Button
-              size="sm"
-              variant="outline"
-              aria-pressed={selecting}
-              onClick={() => (selecting ? clearSelection() : setSelectionMode(true))}
-            >
-              {t("Select")}
-            </Button>
+            menu ? (
+              selectionMenu
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                aria-pressed={selecting}
+                onClick={() => (selecting ? clearSelection() : setSelectionMode(true))}
+              >
+                {t("Select")}
+              </Button>
+            )
           ) : (
             <Button
               size="sm"
@@ -312,34 +428,15 @@ export function CatalogueResults({
               {toolbarTarget ? t("Select") : t("Select loaded titles")}
             </Button>
           )}
-          {selecting ? (
-            toolbarTarget ? (
-              <Popover
-                open={selectionOpen}
-                onOpenChange={setSelectionOpen}
-                align="end"
-                trigger={
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    aria-expanded={selectionOpen}
-                    onClick={() => setSelectionOpen(!selectionOpen)}
-                  >
-                    {tn(selected.size, "{count} selected", "{count} selected")}
-                  </Button>
-                }
-              >
-                <div className="flex flex-col items-stretch gap-2 p-2">{selectionActions}</div>
-              </Popover>
+          {selecting &&
+            (menu ? (
+              !list && selectionMenu
             ) : (
               <>
-                <span role="status">
-                  {tn(selected.size, "{count} selected", "{count} selected")}
-                </span>
+                <span role="status">{selectedLabel}</span>
                 {selectionActions}
               </>
-            )
-          ) : null}
+            ))}
         </>
       ) : null}
       {list && (
@@ -351,7 +448,7 @@ export function CatalogueResults({
             <Button
               size="sm"
               variant="outline"
-              className="ms-auto"
+              className={menu ? "px-2" : "ms-auto"}
               aria-haspopup="dialog"
               aria-expanded={columnsOpen}
               onClick={() => setColumnsOpen(!columnsOpen)}

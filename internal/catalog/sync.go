@@ -399,6 +399,7 @@ func (c *Catalog) reserveSync(ctx context.Context, trigger string) (func(), erro
 			unlock()
 		}
 		c.syncing.Store(false)
+		c.wakePlannerStats()
 		c.notifyStatus(false)
 	}, nil
 }

@@ -79,7 +79,7 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	}
 	items = items[offset:min(want, len(items))]
 	if q.Sort == core.SortAdded {
-		if err := applyAirAddedTimes(ctx, c.db, items, c.now()); err != nil {
+		if err := c.applyAirAddedTimes(ctx, items, c.now()); err != nil {
 			return nil, err
 		}
 	}

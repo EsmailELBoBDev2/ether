@@ -273,7 +273,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			return core.Page{}, err
 		}
 		if q.Sort == core.SortAdded {
-			if err := applyAirAddedTimes(ctx, c.db, items, c.now()); err != nil {
+			if err := c.applyAirAddedTimes(ctx, items, c.now()); err != nil {
 				return core.Page{}, err
 			}
 		}
@@ -358,7 +358,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 			dir = "DESC"
 		}
 		secOrder := browseSecondaryOrder("t", q.Filter.Type, q.SecondarySorts)
-		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, COALESCE(` + airAddedSQL + `,0) AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
+		query = `SELECT ` + prefixedCols("t") + ` FROM catalog_titles t JOIN (SELECT t.key AS page_key, COALESCE(` + c.airAddedProjection() + `,0) AS page_added FROM catalog_titles t` + keysetHint + ` WHERE ` + pageWhere +
 			` ORDER BY page_added ` + dir + secOrder + `, t.key ASC LIMIT ? OFFSET ?) p ON t.key=p.page_key ORDER BY p.page_added ` + dir + secOrder + `, p.page_key ASC`
 	}
 	queryArgs := append([]any{}, pageArgs...)
@@ -423,7 +423,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 	}
 	if q.Sort == core.SortAdded {
-		if err := applyAirAddedTimes(ctx, c.db, items, asOf); err != nil {
+		if err := c.applyAirAddedTimes(ctx, items, asOf); err != nil {
 			return core.Page{}, err
 		}
 	}
@@ -1619,7 +1619,7 @@ func (c *Catalog) countBrowse(ctx context.Context, f core.Filter, ckey, where st
 		}
 		return c.readBrowseCount(ctx, f, read, where, args)
 	}
-	if core.PublishedAvailability(ctx) {
+	if core.PublishedAvailability(ctx) || store.CatalogueRead(ctx) {
 		return count(ctx)
 	}
 	return c.countReads.Do(ctx, read, count)
@@ -1631,7 +1631,7 @@ func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read brows
 		return 0, err
 	}
 	if !ok {
-		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
+		if err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
 			return 0, err
 		}
 	}
@@ -1759,6 +1759,10 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 			})
 		}
 		return append([]core.FacetValue(nil), ent.vals...), nil
+	}
+	if store.CatalogueRead(ctx) {
+		vals, err := c.countFacet(ctx, f, facet)
+		return slices.Clone(vals), err
 	}
 	vals, err := c.facetReads.Do(ctx, browseCountRead{fkey, gen, minBucket}, func(ctx context.Context) ([]core.FacetValue, error) {
 		return c.countFacet(ctx, f, facet)
@@ -1897,7 +1901,7 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 		return v, true, nil
 	}
 	if tallied == nil {
-		rows, err := c.db.QueryContext(ctx, q, args...)
+		rows, err := c.metadataReader(ctx).QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}

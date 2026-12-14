@@ -145,6 +145,11 @@ func (c *Catalog) writeSummaryChunks(ctx context.Context, count int, write func(
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if count > 1 {
+				if err := store.WaitWALBudget(ctx, c.db); err != nil {
+					return err
+				}
+			}
 			held, err := write(start, start+size)
 			c.holds.summary.observe(summaryHold, size, held)
 			if errors.Is(err, errCatalogWriteChunkBudget) && size > 1 {

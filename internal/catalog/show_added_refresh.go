@@ -78,13 +78,20 @@ func (c *Catalog) refreshShowAdded(ctx context.Context) (bool, error) {
 	for _, date := range batch {
 		if date.typ == "episode" {
 			// A recomputation handles a premiere later than an earlier aired episode.
-			_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET show_added_ts=COALESCE((SELECT e.released_ts FROM catalog_titles e WHERE e.type='episode' AND e.show_key=catalog_titles.key AND e.release_known=1 AND e.released_ts<=? ORDER BY e.released_ts DESC LIMIT 1),released_ts) WHERE type='show' AND key=?`, now, date.show)
+			_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET show_added_ts=COALESCE((SELECT e.released_ts FROM catalog_titles e`+c.indexedBy("catalog_titles_episode_aired")+` WHERE e.type='episode' AND e.show_key=catalog_titles.key AND e.release_known=1 AND e.released_ts<=? ORDER BY e.released_ts DESC LIMIT 1),released_ts) WHERE type='show' AND key=?`, now, date.show)
 			if err != nil {
 				return false, err
 			}
 		}
 		// Inline the clock value since the expression uses it more than once.
-		_, err = tx.ExecContext(ctx, "UPDATE catalog_titles SET "+seasonSortValues(strconv.FormatInt(now, 10))+" WHERE type='season' AND show_key=? AND season=?", date.show, date.season)
+		var values string
+		if store.DialectOf(c.db) == store.Postgres {
+			values = seasonSortValues(strconv.FormatInt(now, 10))
+		} else {
+			added, premiere := sqliteSeasonSortDates(strconv.FormatInt(now, 10))
+			values = "season_added_ts=" + added + ", season_premiere_ts=" + premiere
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE catalog_titles SET "+values+" WHERE type='season' AND show_key=? AND season=?", date.show, date.season)
 		if err != nil {
 			return false, err
 		}

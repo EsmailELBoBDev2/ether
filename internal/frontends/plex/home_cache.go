@@ -42,7 +42,7 @@ const (
 	// homeProvisionalRefresh: after this long the next use of a provisional
 	// screen asks for a refresh.
 	homeProvisionalRefresh = 5 * time.Second
-	// homeMaxStale: older than this, a screen is rebuilt on the request.
+	// homeMaxStale: rebuild on the request if a refresh is not already running.
 	homeMaxStale = 30 * time.Minute
 	// homeRefreshQueue bounds pending background rebuilds; one runs at a time.
 	homeRefreshQueue   = 64
@@ -101,7 +101,6 @@ type homeEntry struct {
 
 type homeFlight struct {
 	hard homeStamp
-	done chan struct{}
 }
 
 type homeCache struct {
@@ -143,17 +142,18 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	hard, soft := s.homeStamps(pr, rev)
 	hard.recommendations = s.sectionRecommendationRevision(route, pr.User.ID)
 	c := s.homeCache()
-	var generation uint64
-	for waited := false; ; waited = true {
-		now := time.Now()
-		c.mu.Lock()
-		e := c.entries[key]
-		if e != nil && e.hard.matches(hard, e.pluginItems) && now.Sub(e.builtAt) < homeMaxStale {
+	now := time.Now()
+	c.mu.Lock()
+	e := c.entries[key]
+	if e != nil && e.hard.matches(hard, e.pluginItems) {
+		age := now.Sub(e.builtAt)
+		refreshing := e.flight != nil && e.flight.hard == hard
+		if age < homeMaxStale || refreshing {
 			e.usedAt = now
 			if !head {
 				e.tmpl, e.pr = detachedTemplate(r, pr)
 			}
-			stale := e.soft != soft || now.Sub(e.builtAt) >= homeRefreshAfter || e.outcome == homeProvisional && now.Sub(e.builtAt) >= homeProvisionalRefresh
+			stale := e.soft != soft || age >= homeRefreshAfter || e.outcome == homeProvisional && age >= homeProvisionalRefresh
 			body, gz, offset, total := e.body, e.gz, e.offset, e.total
 			impressions, warm, section := e.impressions, e.warm, e.section
 			c.mu.Unlock()
@@ -161,7 +161,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				s.writeBody(w, r, http.StatusOK, body, gz, offset, total)
 				return
 			}
-			if stale {
+			if stale && !refreshing {
 				s.queueHomeRefresh(key)
 			}
 			s.writeBody(w, r, http.StatusOK, body, gz, offset, total)
@@ -169,35 +169,22 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 			s.warmKey(ctx, pr, warm)
 			return
 		}
-		if head {
-			c.mu.Unlock()
-			s.writeHomeHead(w, r)
-			return
-		}
-		if e != nil && e.flight != nil && e.flight.hard == hard && !waited {
-			// A background rebuild for exactly this revision (after the
-			// viewer's playback stopped) is running: wait for it.
-			done := e.flight.done
-			c.mu.Unlock()
-			select {
-			case <-done:
-				continue
-			case <-ctx.Done():
-				return
-			}
-		}
-		c.generation++
-		generation = c.generation
-		c.mu.Unlock()
-		break
 	}
+	if head {
+		c.mu.Unlock()
+		s.writeHomeHead(w, r)
+		return
+	}
+	c.generation++
+	generation := c.generation
+	c.mu.Unlock()
 	b := s.buildHomeScreen(r, build)
 	if b.err != nil {
 		writePluginShelfError(w, b.err)
 		return
 	}
 	tmpl, prc := detachedTemplate(r, pr)
-	e, err := s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
+	e, err = s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
 		generation: generation, build: build, tmpl: tmpl, pr: prc})
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
@@ -530,7 +517,7 @@ func (s *Server) refreshHome(key string) {
 		// The next request can build under the current model and layout.
 		return
 	}
-	flight := &homeFlight{hard: hard, done: make(chan struct{})}
+	flight := &homeFlight{hard: hard}
 	c.mu.Lock()
 	if c.entries[key] != e || e.flight != nil {
 		c.mu.Unlock()
@@ -544,7 +531,6 @@ func (s *Server) refreshHome(key string) {
 			cur.flight = nil
 		}
 		c.mu.Unlock()
-		close(flight.done)
 	}()
 	r := tmpl.WithContext(ctx)
 	b := s.buildHomeScreen(r, build)

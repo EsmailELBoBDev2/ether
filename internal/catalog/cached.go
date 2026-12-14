@@ -151,7 +151,7 @@ func (c *Catalog) ShowTrajectories(ctx context.Context, shows []core.RatingKey) 
 		srows.Close()
 
 		rows, err := c.db.QueryContext(ctx, `
-			SELECT show_key, season, rating FROM catalog_titles
+			SELECT show_key, season, rating FROM catalog_titles`+c.indexedBy("catalog_titles_show_seasons")+`
 			WHERE type='season' AND season>0 AND rating>0 AND release_known=1 AND released_ts<=? AND show_key IN (`+ph+`)
 			ORDER BY show_key ASC, season ASC`, append([]any{nowTS}, part...)...)
 		if err != nil {
@@ -175,7 +175,7 @@ func (c *Catalog) ShowTrajectories(ctx context.Context, shows []core.RatingKey) 
 
 		// Fallback/augmentation from mirrored episode ratings when season ratings are 0.
 		erows, err := c.db.QueryContext(ctx, `
-			SELECT show_key, season, AVG(rating) FROM catalog_titles
+			SELECT show_key, season, AVG(rating) FROM catalog_titles`+c.indexedBy("catalog_titles_season_episode_aired")+`
 			WHERE type='episode' AND season>0 AND rating>0 AND release_known=1 AND released_ts<=? AND show_key IN (`+ph+`)
 			GROUP BY show_key, season
 			ORDER BY show_key ASC, season ASC`, append([]any{nowTS}, part...)...)
@@ -304,7 +304,7 @@ func (c *Catalog) CachedDiscoveryEpisodes(ctx context.Context, shows []core.Rati
 		for i, k := range batch {
 			args[i] = k
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE type='episode' AND season>0 AND show_key IN (`+placeholders(len(batch))+`)`, args...)
+		rows, err := c.metadataReader(ctx).QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND season>0 AND show_key IN (`+placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}

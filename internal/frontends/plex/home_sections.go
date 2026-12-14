@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/homefilter"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 func isVideoSection(sec Section) bool {
@@ -151,6 +152,7 @@ func (s *Server) sectionHubs(w http.ResponseWriter, r *http.Request, promotedOnl
 	if !ok {
 		return
 	}
+	perftrace.CataloguePhase(r.Context(), "section_hubs")
 	selection := homeHubSelection{onlyTransient: r.URL.Query().Get("onlyTransient") == "1"}
 	finalize := func(r *http.Request, mc *model.MediaContainer) {
 		finalizeHomeHubs(FromContext(r.Context()), mc, countParam(r, 12), func(row model.Hub) bool {
@@ -357,6 +359,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			sectionPlaylist = &h
 		}
 	}
+	perftrace.CataloguePhase(ctx, "section_recommendations")
 	outcome := homeComplete
 	if s.recommender() != nil {
 		hubs, err := s.recommendSectionFor(ctx, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
@@ -387,6 +390,7 @@ func (s *Server) buildSectionHubs(r *http.Request, sec Section, promotedOnly boo
 			specs = append(specs, hs)
 		}
 	}
+	perftrace.CataloguePhase(ctx, "render")
 	pages := make([]hubRender, 0, len(specs))
 	for _, spec := range specs {
 		pages = append(pages, s.prepareHub(ctx, pr, spec, hc, vis))

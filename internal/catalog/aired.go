@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -34,6 +35,28 @@ type airedResult struct {
 	shows   map[core.RatingKey]showAired
 }
 
+type airedCacheKey struct {
+	show       core.RatingKey
+	generation uint64
+	second     int64
+}
+
+type airedShowSnapshot struct {
+	total    showAired
+	found    bool
+	bySeason map[int]seasonAired
+}
+
+func newAiredCache() *lru.Cache[airedCacheKey, airedShowSnapshot] {
+	return lru.New(lru.Options[airedCacheKey, airedShowSnapshot]{
+		MaxEntries: 4096,
+		MaxCost:    8 << 20,
+		Cost: func(_ airedCacheKey, snapshot airedShowSnapshot) int64 {
+			return 128 + int64(len(snapshot.bySeason))*80
+		},
+	})
+}
+
 type airedMemo struct {
 	now     time.Time
 	mu      sync.Mutex
@@ -54,7 +77,7 @@ type seasonAired struct {
 // read rather than stored, so an episode moves into the counts the moment
 // its air date passes, without waiting for a refresh. A show the mirror
 // holds no seasons for keeps its stored counts.
-func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*core.Title, generation ...uint64) error {
+func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*core.Title, c *Catalog, generation uint64) error {
 	if deferred, _ := ctx.Value(deferAiredCountsKey{}).(bool); deferred {
 		return nil
 	}
@@ -82,6 +105,12 @@ func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*c
 		return nil
 	}
 	sort.Slice(showKeys, func(i, j int) bool { return showKeys[i] < showKeys[j] })
+	load := func(now time.Time, keys []core.RatingKey) (airedResult, error) {
+		if c == nil {
+			return queryAiredCounts(ctx, db, store.CatalogueReader(ctx, db), now, keys, nil)
+		}
+		return c.loadAiredCounts(ctx, now, keys, generation)
+	}
 
 	// The same show is hydrated through several rows on home, queue and postplay
 	// requests with overlapping subsets of shows. Share tallies per show for
@@ -100,32 +129,35 @@ func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*c
 		}
 		var missing []core.RatingKey
 		memo.mu.Lock()
-		defer memo.mu.Unlock()
 		for _, k := range showKeys {
 			if !memo.loaded[k] {
 				missing = append(missing, k)
 			}
 		}
+		memo.mu.Unlock()
+		var res airedResult
 		if len(missing) > 0 {
-			res, err := queryAiredCounts(ctx, db, memo.now, missing)
+			res, err = load(memo.now, missing)
 			if err != nil {
 				return err
 			}
-			for _, k := range missing {
-				memo.loaded[k] = true
-			}
-			for id, s := range res.seasons {
-				memo.seasons[id] = s
-			}
-			for k, sh := range res.shows {
-				memo.shows[k] = sh
-			}
+		}
+		memo.mu.Lock()
+		for _, k := range missing {
+			memo.loaded[k] = true
+		}
+		for id, s := range res.seasons {
+			memo.seasons[id] = s
+		}
+		for k, sh := range res.shows {
+			memo.shows[k] = sh
 		}
 		applyAiredResult(items, memo.seasons, memo.shows)
+		memo.mu.Unlock()
 		return nil
 	}
 
-	res, err := queryAiredCounts(ctx, db, now, showKeys)
+	res, err := load(now, showKeys)
 	if err != nil {
 		return err
 	}
@@ -133,12 +165,74 @@ func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*c
 	return nil
 }
 
-func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys []core.RatingKey) (airedResult, error) {
+// Share committed counts by show across sections, recommendations and Next
+// Up. Air dates stay exact to the second and a write invalidates the facts.
+// A cache miss gets its own indexed read and never waits for another build.
+func (c *Catalog) loadAiredCounts(ctx context.Context, now time.Time, keys []core.RatingKey, generation uint64) (airedResult, error) {
+	reader := c.metadataReader(ctx)
+	if c.airedCache == nil {
+		return queryAiredCounts(ctx, c.db, reader, now, keys, c.indexedBy)
+	}
+	second := now.Unix()
+	var missing []core.RatingKey
+	cached := make(map[core.RatingKey]airedShowSnapshot, len(keys))
+	c.cacheMu.Lock()
+	for _, show := range keys {
+		if snapshot, ok := c.airedCache.Get(airedCacheKey{show, generation, second}); ok {
+			cached[show] = snapshot
+		} else {
+			missing = append(missing, show)
+		}
+	}
+	c.cacheMu.Unlock()
+	res := airedResult{seasons: make(map[airedSeasonID]seasonAired), shows: make(map[core.RatingKey]showAired)}
+	if len(missing) != 0 {
+		var err error
+		res, err = queryAiredCounts(ctx, c.db, reader, now, missing, c.indexedBy)
+		if err != nil {
+			return airedResult{}, err
+		}
+		if c.WriteGeneration() == generation {
+			seasons := make(map[core.RatingKey]map[int]seasonAired, len(missing))
+			for id, facts := range res.seasons {
+				if seasons[id.show] == nil {
+					seasons[id.show] = make(map[int]seasonAired)
+				}
+				seasons[id.show][id.season] = facts
+			}
+			c.cacheMu.Lock()
+			for _, show := range missing {
+				total, found := res.shows[show]
+				c.airedCache.Add(airedCacheKey{show, generation, second}, airedShowSnapshot{total, found, seasons[show]})
+			}
+			c.cacheMu.Unlock()
+		}
+	}
+	for show, snapshot := range cached {
+		if snapshot.found {
+			res.shows[show] = snapshot.total
+		}
+		for season, facts := range snapshot.bySeason {
+			res.seasons[airedSeasonID{show, season}] = facts
+		}
+	}
+	return res, nil
+}
+
+func queryAiredCounts(ctx context.Context, db, reader *sql.DB, now time.Time, showKeys []core.RatingKey, indexedBy func(string) string) (airedResult, error) {
 	showFilter, showArgs := ratingKeyMembership(db, "s.show_key", false, showKeys)
-	dates := seasonDates("s", now.Unix())
-	reader := store.CatalogueReader(ctx, db)
+	var seasonHint, episodeHint, airedHint string
+	if indexedBy != nil {
+		// A date-leading SQLite index can walk almost the entire catalogue
+		// for each season with few or no matching episodes. Seek each show
+		// and season first, just as the PostgreSQL branch does below.
+		seasonHint = indexedBy("catalog_titles_show_seasons")
+		episodeHint = indexedBy("catalog_titles_show")
+		airedHint = indexedBy("catalog_titles_episode_counts")
+	}
+	dates := seasonDates("s", now.Unix(), episodeHint, airedHint)
 	seasonSQL := "SELECT s.show_key,s.season," + dates.premiere + "," + dates.added + "," + dates.eligible +
-		" FROM catalog_titles s WHERE s.type='season' AND " + showFilter
+		" FROM catalog_titles s" + seasonHint + " WHERE s.type='season' AND " + showFilter
 	if store.DialectOf(db) == store.Postgres {
 		// Aggregate counts avoid walking each aired episode. The date
 		// projections still use the indexed first and last episode ranges.
@@ -174,7 +268,7 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 		}
 		shows[show] = sh
 	}
-	rows, err := reader.QueryContext(ctx, seasonSQL, showArgs...)
+	rows, err := store.QueryRead(ctx, reader, seasonSQL, showArgs...)
 	if err != nil {
 		return airedResult{}, err
 	}
@@ -203,8 +297,12 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 	}
 	if len(missing) != 0 {
 		filter, args := ratingKeyMembership(db, "show_key", false, missing)
-		rows, err := reader.QueryContext(ctx, `SELECT show_key, season, MIN(released_ts), MAX(released_ts), COUNT(*)
-			FROM catalog_titles WHERE `+airedTypeColumn(db)+`='episode' AND adult IS NOT NULL AND adult=0 AND release_known=1 AND released_ts<=? AND `+filter+
+		typeCol := "type"
+		if airedHint == "" {
+			typeCol = airedTypeColumn(db)
+		}
+		rows, err := store.QueryRead(ctx, reader, `SELECT show_key, season, MIN(released_ts), MAX(released_ts), COUNT(*)
+			FROM catalog_titles`+airedHint+` WHERE `+typeCol+`='episode' AND adult IS NOT NULL AND adult=0 AND release_known=1 AND released_ts<=? AND `+filter+
 			` GROUP BY show_key,season`, append([]any{now.Unix()}, args...)...)
 		if err != nil {
 			return airedResult{}, err
@@ -263,7 +361,7 @@ func (c *Catalog) airedCounts(ctx context.Context, items []core.Title) error {
 		return nil
 	}
 	now, generation := c.snapshotTimeAndGeneration(ctx)
-	return applyAiredCounts(ctx, c.db, now, ptrs, generation)
+	return applyAiredCounts(ctx, c.db, now, ptrs, c, generation)
 }
 
 // listableSeason reports whether a season belongs in listings and navigation:

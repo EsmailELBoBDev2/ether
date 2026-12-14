@@ -18,6 +18,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 // Plex metadata type numbers.
@@ -187,6 +188,8 @@ func (s *Server) sectionContainer(sec Section) *model.MediaContainer {
 
 // sectionParam resolves {section} and checks the user's access.
 func (s *Server) sectionParam(w http.ResponseWriter, r *http.Request) (Section, bool) {
+	ctx := r.Context()
+	perftrace.CataloguePhase(ctx, "section")
 	id, err := strconv.Atoi(chi.URLParam(r, "section"))
 	if err != nil {
 		writeHTTPError(w, http.StatusNotFound)
@@ -199,9 +202,9 @@ func (s *Server) sectionParam(w http.ResponseWriter, r *http.Request) (Section, 
 		writeHTTPError(w, 404)
 		return Section{}, false
 	}
-	pr := FromContext(r.Context())
-	sec, ok := s.sectionByID(id)
-	if !ok || sec.hiddenFrom(pr) || !s.canSeeSection(pr.User, id) {
+	pr := FromContext(ctx)
+	sec, ok := s.sectionByIDCtx(ctx, id)
+	if !ok || sec.hiddenFrom(pr) || !frontend.SectionAllowed(pr.User, id) {
 		writeHTTPError(w, http.StatusNotFound)
 		return Section{}, false
 	}
@@ -1628,6 +1631,7 @@ func (s *Server) handleSectionSubKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
+	perftrace.CataloguePhase(r.Context(), "listing")
 	if sub == "all" && r.URL.Query().Has("guid") {
 		s.libraryByGUID(w, r, &sec)
 		return
@@ -1711,6 +1715,7 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 		s.writeErr(w, r, err)
 		return
 	}
+	perftrace.CataloguePhase(ctx, "render")
 	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
 	mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{
 		media:             true,
@@ -1931,6 +1936,7 @@ func (s *Server) filterAllowed(ctx context.Context, u *frontend.User, ts []front
 
 func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
 	ctx := r.Context()
+	perftrace.CataloguePhase(ctx, "facets")
 	t := typeFromParam(r.URL.Query().Get("type"))
 	if t == "" || t == "collection" {
 		t = sec.Type

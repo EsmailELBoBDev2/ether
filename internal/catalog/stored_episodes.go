@@ -904,7 +904,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		return core.Page{}, err
 	}
 	if q.Sort == core.SortAdded {
-		if err := applyAirAddedTimes(ctx, c.db, items, c.now()); err != nil {
+		if err := c.applyAirAddedTimes(ctx, items, c.now()); err != nil {
 			return core.Page{}, err
 		}
 	}
@@ -1055,7 +1055,7 @@ func (c *Catalog) storedSeasonsWhere(f core.Filter, probeParent bool) (string, [
 		conds = []string{"s.type='season'", "s.adult=0", cond}
 		outArgs = localArgs
 	} else {
-		conds = []string{"s.type='season'", "s.adult=0", "(" + seasonDates("s", c.now().Unix()).listable + ")"}
+		conds = []string{"s.type='season'", "s.adult=0", "(" + c.seasonDates("s", c.now().Unix()).listable + ")"}
 	}
 	conds = append(conds, fmt.Sprintf("s.key>%d AND s.key<%d", seasonKeyStart, seasonKeyEnd))
 	cConds, cArgs := c.childFilterConds("s", f, childExclude)

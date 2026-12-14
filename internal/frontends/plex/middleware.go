@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/faillog"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/perftrace"
 )
 
 type acceptanceContextKey struct{}
@@ -203,6 +204,7 @@ var publicPaths = map[string]bool{
 // PMS's 401 body.
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		perftrace.CataloguePhase(r.Context(), "authentication")
 		// The bare read has no representation, even before authentication.
 		if r.URL.Path == "/downloadQueue" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			writeHTTPError(w, http.StatusNotFound)

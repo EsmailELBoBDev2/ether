@@ -30,8 +30,14 @@ func WithCatalogueRead(ctx context.Context) context.Context {
 	return context.WithValue(ctx, catalogueReadKey{}, true)
 }
 
+// CatalogueRead reports whether a read is serving an interactive catalogue page.
+func CatalogueRead(ctx context.Context) bool {
+	on, _ := ctx.Value(catalogueReadKey{}).(bool)
+	return on
+}
+
 func CatalogueReader(ctx context.Context, db *sql.DB) *sql.DB {
-	if enabled, _ := ctx.Value(catalogueReadKey{}).(bool); enabled {
+	if CatalogueRead(ctx) {
 		if reader, ok := postgresCatalogueReaders.Load(db); ok {
 			return reader.(*sql.DB)
 		}

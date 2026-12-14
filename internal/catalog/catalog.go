@@ -285,6 +285,7 @@ type Catalog struct {
 	pgSearchReady            atomic.Bool
 	db                       *sql.DB
 	metadataReadDB           *sql.DB
+	catalogueReadDB          *sql.DB
 	remote                   atomic.Pointer[tmdbRef]
 	configUpdateMu           sync.Mutex // serializes transitions without blocking config readers
 	cfgMu                    sync.RWMutex
@@ -360,7 +361,9 @@ type Catalog struct {
 	posterPrefetch func(context.Context, []core.Title)
 
 	// High-speed in-memory read caches, invalidated atomically on writes.
-	writeGen atomic.Uint64
+	writeGen         atomic.Uint64
+	plannerStatsWake chan struct{}
+	plannerStatsRows atomic.Uint64
 	// frozenMinute drops the wall-clock minute from cache keys
 	// (FreezeCacheMinute).
 	frozenMinute atomic.Bool
@@ -376,6 +379,7 @@ type Catalog struct {
 	countReads     flight.Group[browseCountRead, int]
 	facetReads     flight.Group[browseCountRead, []core.FacetValue]
 	browseCache    *lru.Cache[string, cachedBrowse]
+	airedCache     *lru.Cache[airedCacheKey, airedShowSnapshot]
 	browseShuffles map[string]browseShuffle
 	episodeWalks   *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
 	grandCache     map[core.RatingKey]cachedBrowse
@@ -510,7 +514,16 @@ func WithMetadataReader(db *sql.DB) Option {
 	return func(c *Catalog) { c.metadataReadDB = db }
 }
 
+// WithCatalogueReader reserves connections for live browse while background
+// model and catalogue workers read through the ordinary pools.
+func WithCatalogueReader(db *sql.DB) Option {
+	return func(c *Catalog) { c.catalogueReadDB = db }
+}
+
 func (c *Catalog) metadataReader(ctx context.Context) *sql.DB {
+	if c.catalogueReadDB != nil && store.CatalogueRead(ctx) {
+		return c.catalogueReadDB
+	}
 	if _, bounded := ctx.Deadline(); c.metadataReadDB != nil && bounded && noReadWait(ctx) {
 		return c.metadataReadDB
 	}
@@ -639,11 +652,11 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 	if stale <= 0 {
 		stale = 24 * time.Hour
 	}
-	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, hydrateSlots: make(chan struct{}, hydrateLimit),
+	c := &Catalog{db: db, cfg: cfg, cfgVersion: &configVersion{}, log: log, hydrateSlots: make(chan struct{}, hydrateLimit), plannerStatsWake: make(chan struct{}, 1),
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},
-		browseCache: newBrowseCache(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
+		browseCache: newBrowseCache(), airedCache: newAiredCache(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
 		episodeWalks:   lru.New(lru.Options[episodeWalkKey, episodeWalkCursor]{MaxEntries: 512}),
 		personHydrated: map[int64]time.Time{}, listMirrored: map[string]time.Time{}}
 	c.setNow(time.Now)

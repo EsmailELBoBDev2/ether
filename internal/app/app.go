@@ -1188,6 +1188,9 @@ func (a *App) Run(ctx context.Context) error {
 
 	background.start(func() { a.housekeeping(ctx) })
 	background.start(func() { a.checkpointWAL(ctx) })
+	if a.catalog != nil {
+		background.start(func() { a.catalog.RunPlannerStats(ctx) })
+	}
 	background.start(func() { a.cluster.RunAsLeader(ctx, "scheduled maintenance", a.runMaintenance) })
 	background.start(func() { a.cluster.RunAsLeader(ctx, "poll limiter maintenance", a.maintainPollBuckets) })
 	background.start(func() { a.stats.Run(ctx) })

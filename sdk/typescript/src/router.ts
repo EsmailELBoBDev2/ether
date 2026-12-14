@@ -628,7 +628,11 @@ export function plugin<S = Record<string, unknown>>(
 
     if (method === "GET" && path.startsWith("/ether/nzb/")) {
       if (!routes.sourceNZB) {
-        return errorResponse(404, "not_found", "The plugin does not supply NZB files by ID.");
+        return errorResponse(
+          404,
+          "not_found",
+          "The plugin does not supply NZB files by ID.",
+        );
       }
       const id = decodeURIComponent(path.slice("/ether/nzb/".length));
       return mapResult(routes.sourceNZB({ id }, ctx), (xml) =>

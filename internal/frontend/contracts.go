@@ -1644,14 +1644,15 @@ type Session struct {
 	Protocol      Protocol
 	ViewerID      int64
 	// ClientSessionID is a non-secret protocol installation/session identifier.
-	ClientSessionID string
-	Device          core.Device
-	Item            core.RatingKey
-	Channel         string
-	Multiview       *MultiviewTarget
-	Media           *core.MediaInfo
-	StartedAt       time.Time
-	Capabilities    *SessionCapabilities
+	ClientSessionID        string
+	Device                 core.Device
+	Item                   core.RatingKey
+	Channel                string
+	Multiview              *MultiviewTarget
+	LiveQualityUnavailable bool `json:"-"` // the live source cannot be retuned at another quality
+	Media                  *core.MediaInfo
+	StartedAt              time.Time
+	Capabilities           *SessionCapabilities
 	// PlayMethod is the broker's live delivery decision for this session:
 	// "DirectPlay", "DirectStream" (remux) or "Transcode". Empty when the
 	// session is idle, live, or restored on another cluster node.

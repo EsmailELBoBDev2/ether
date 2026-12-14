@@ -1540,11 +1540,7 @@ type videoPlan struct {
 // displaySize is v's display size in square pixels: the coded size with
 // the sample aspect ratio applied (720x480 at SAR 32:27 displays 854x480).
 func displaySize(v *core.StreamInfo) (int, int) {
-	if v == nil || v.Width <= 0 || v.Height <= 0 {
-		return 0, 0
-	}
-	p := pictureOf(v)
-	return (v.Width*p.sarNum + p.sarDen/2) / p.sarDen, v.Height
+	return core.DisplayVideoSize(v)
 }
 
 // displayOutputSize is the encoded picture size for v at a height cap, in
@@ -1555,19 +1551,8 @@ func displayOutputSize(v *core.StreamInfo, maxH int) (int, int) {
 	return outputSize(w, h, maxH)
 }
 
-// outputSize scales (w,h) to height maxH, keeping aspect and even sizes.
 func outputSize(w, h, maxH int) (int, int) {
-	if w <= 0 || h <= 0 {
-		if maxH > 0 {
-			return even(maxH * 16 / 9), even(maxH)
-		}
-		return 0, 0
-	}
-	if maxH <= 0 || maxH >= h {
-		return even(w), even(h)
-	}
-	nw := int(float64(w)*float64(maxH)/float64(h) + 0.5)
-	return even(nw), even(maxH)
+	return core.ScaleOutputSize(w, h, maxH)
 }
 
 func even(n int) int {
@@ -1585,6 +1570,12 @@ func even(n int) int {
 // tonemap_opencl are the alternatives. There is no retag-only fallback:
 // a washed-out picture is not a tone map. ok is false when none of those
 // filters were probed.
+// cpuToneMap converts PQ/HLG to SDR BT.709 in software. zscale (zimg) is
+// the accurate path when this ffmpeg has it. libplacebo, tonemapx and
+// tonemap_opencl are the alternatives. There is no retag-only fallback:
+// a washed-out picture is not a tone map. ok is false when none of those
+// filters were probed.
+
 func cpuToneMap(f features) (string, bool) {
 	if f.hasFilter("zscale") && f.hasFilter("tonemap") {
 		return "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv", true

@@ -837,7 +837,6 @@ func ValidateLogical(r io.Reader) (LogicalHeader, error) {
 	seen := map[string]bool{}
 	var tables int
 	var total int64
-	counts := map[string]int64{}
 	for {
 		head, end, err := dec.next()
 		if err != nil {

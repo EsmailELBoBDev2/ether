@@ -53,6 +53,9 @@ type setupNotice string
 func (notice setupNotice) Error() string { return string(notice) }
 
 var (
+	errSetupCopyConnection   = setupNotice(extend.T("The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.").Source)
+	errSetupVerify           = setupNotice(extend.T("Ether could not verify the copied data. Check the Ether logs and use a fresh empty database to try again.").Source)
+	errSetupExistingCluster  = setupNotice(extend.T("This database already contains cluster settings. Join that cluster with a token.").Source)
 	errSetupBusy             = setupNotice(extend.T("Another move is already using this PostgreSQL database.").Source)
 	errSetupConnect          = setupNotice(extend.T("Ether could not reach PostgreSQL. Check the host, port, and database encryption settings from the machine running Ether.").Source)
 	errSetupAuth             = setupNotice(extend.T("PostgreSQL rejected the login. Check the database user and password.").Source)

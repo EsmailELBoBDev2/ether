@@ -39,14 +39,17 @@ type databaseHealth struct {
 }
 
 func (a *App) databaseHealth() databaseHealth {
-	if !a.clustered() {
+	if a.dbAvail == nil {
 		h := databaseHealth{State: "ok", Reachable: true, Integrity: a.integrity.Load(), SQLite: a.sqliteHealth()}
 		if h.SQLite != nil {
 			h.State, h.Reachable = h.SQLite.State, h.SQLite.State == "ok"
 		}
+		if h.Integrity != nil && !h.Integrity.OK {
+			h.State = "degraded"
+		}
 		return h
 	}
-	h := databaseHealth{Clustered: true}
+	h := databaseHealth{Clustered: a.clustered()}
 	av := a.dbAvail.State()
 	h.Reachable, h.LastError = av.Reachable, av.LastError
 	if !av.DownSince.IsZero() {
@@ -133,4 +136,28 @@ func (a *App) checkDatabase(ctx context.Context) (any, error) {
 	}
 	a.recordIntegrity(res)
 	return a.databaseHealth(), nil
+}
+
+// A standalone PostgreSQL server has no heartbeat. Probe connectivity so
+// held progress writes can resume even when the server is otherwise idle.
+func (a *App) monitorStandalonePostgres(ctx context.Context) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			check, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := a.db.PingContext(check)
+			cancel()
+			if ctx.Err() == nil {
+				if err == nil {
+					a.dbAvail.OK()
+				} else {
+					a.dbAvail.Fail(err)
+				}
+			}
+		}
+	}
 }

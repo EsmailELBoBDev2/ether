@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/onair"
@@ -34,8 +35,7 @@ const (
 )
 
 // buildCluster loads this node's identity and selects the runtime for the
-// database: Solo for SQLite (always leader, nothing shared), Postgres for a
-// shared PostgreSQL database.
+// configured topology: Solo schedules local work, Postgres coordinates nodes.
 func (a *App) buildCluster(dialect store.Dialect) error {
 	id, err := cluster.LoadIdentity(a.opts.DataDir)
 	if err != nil {
@@ -51,12 +51,14 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	log := a.log.With("component", "cluster")
 	a.peers = &peerSet{}
 	a.egress = &egressIP{}
-	if dialect != store.Postgres {
+	if dialect == store.Postgres {
+		a.dbAvail = store.NewAvailability(nil)
+	}
+	if dialect != store.Postgres || a.dbConfig.Mode == config.DatabaseModeStandalone {
 		a.cluster = cluster.NewSolo(local, log)
 		return nil
 	}
 	a.clusterFatal = make(chan error, 1)
-	a.dbAvail = store.NewAvailability(nil)
 	var clockBound time.Duration
 	var clockKnown bool
 	if p := a.deployment; p != nil {
@@ -326,6 +328,7 @@ func (a *App) sampleHealth(ctx context.Context) {
 // clusterStatus is GET /ether/api/cluster/.
 type clusterStatus struct {
 	SelfRuntime *selfRuntimeStatus `json:"selfRuntime,omitempty"`
+	Engine      string             `json:"engine,omitempty"`
 	Mode        string             `json:"mode"`
 	Self        cluster.Node       `json:"self"`
 	Leader      string             `json:"leader,omitempty"` // leader node ID, when known
@@ -343,7 +346,7 @@ type clusterStatus struct {
 func (a *App) clusterHandler() http.Handler {
 	mux := &route.Mux{}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		st := clusterStatus{Mode: a.cluster.Mode(), Self: a.cluster.Self(), Epoch: a.cluster.Epoch()}
+		st := clusterStatus{Mode: a.cluster.Mode(), Engine: a.dbConfig.Driver, Self: a.cluster.Self(), Epoch: a.cluster.Epoch()}
 		st.Self.Draining = a.nodeDraining()
 		st.SelfRuntime = a.selfRuntimeSnapshot(st.Self)
 		if a.cfg != nil {
@@ -375,6 +378,8 @@ func (a *App) clusterHandler() http.Handler {
 		if pg, ok := a.cluster.(*cluster.Postgres); ok {
 			h := pg.Health()
 			st.Health = &h
+		}
+		if a.dbAvail != nil {
 			db := a.databaseHealth()
 			st.Database = &db
 			if db.Message != "" {

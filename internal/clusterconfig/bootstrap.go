@@ -54,6 +54,8 @@ type InitOptions struct {
 	RequireEmpty bool
 	CopyProgress func(store.CopyProgress)
 	Standalone   bool
+	Stage        func(string) error
+	BeforeSwitch func() error
 }
 
 // Init turns a stopped standalone server into the first node of a cluster:
@@ -116,11 +118,31 @@ func Init(ctx context.Context, o InitOptions) error {
 		if err != nil {
 			return setupStage(errSetupSource, err)
 		}
+		if o.Stage != nil {
+			if err := o.Stage("copy"); err != nil {
+				_ = lite.Close()
+				return setupStage(errSetupSave, err)
+			}
+		}
 		store.WorkProgress(ctx, "cluster_copy", 0, 0)
 		if o.CopyProgress == nil {
 			err = copyDatabase(ctx, lite, pg)
 		} else {
-			err = store.CopyLogical(ctx, lite, pg, o.CopyProgress)
+			copyCtx, cancel := context.WithCancel(ctx)
+			var stageErr error
+			err = store.CopyLogical(copyCtx, lite, pg, func(p store.CopyProgress) {
+				if p.Verifying && o.Stage != nil {
+					stageErr = o.Stage("verify")
+					if stageErr != nil {
+						cancel()
+					}
+				}
+				o.CopyProgress(p)
+			})
+			cancel()
+			if stageErr != nil {
+				err = setupStage(errSetupSave, stageErr)
+			}
 		}
 		lite.Close()
 		if err != nil {
@@ -130,11 +152,25 @@ func Init(ctx context.Context, o InitOptions) error {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return setupStage(errSetupCopyTimeout, err)
 			}
+			if store.IsUnavailable(err) {
+				return setupStage(errSetupCopyConnection, err)
+			}
 			return setupStage(errSetupCopy, err)
 		}
 		log.Info("cluster init: copied the local database to PostgreSQL")
-	} else if !os.IsNotExist(err) {
+	} else if o.Standalone || !os.IsNotExist(err) {
 		return setupStage(errSetupSource, err)
+	}
+	if o.Standalone {
+		applied, err := store.AppliedMigrations(ctx, pg)
+		if err != nil {
+			return setupStage(errSetupVerify, err)
+		}
+		for component, version := range store.KnownMigrations() {
+			if applied[component] != version {
+				return setupStage(errSetupVerify, fmt.Errorf("migration %s: got %d, expected %d", component, applied[component], version))
+			}
+		}
 	}
 	mode := config.DatabaseModeCluster
 	if o.Standalone {
@@ -143,6 +179,11 @@ func Init(ctx context.Context, o InitOptions) error {
 		store.WorkProgress(ctx, "cluster_settings", 0, 0)
 		if err := Attach(ctx, cfgStore, pg, config.SharedOptions{PollInterval: -1, Logger: log}); err != nil {
 			return setupStage(errSetupSettings, err)
+		}
+	}
+	if o.BeforeSwitch != nil {
+		if err := o.BeforeSwitch(); err != nil {
+			return setupStage(errSetupSave, err)
 		}
 	}
 	if err := cfgStore.Update(func(c *config.Config) error {
@@ -157,6 +198,49 @@ func Init(ctx context.Context, o InitOptions) error {
 // copyDatabase streams a logical export of src into dst.
 func copyDatabase(ctx context.Context, src, dst *sql.DB) error {
 	return store.CopyLogical(ctx, src, dst, nil)
+}
+
+// CheckPromotion prevents a standalone machine from adopting an existing
+// cluster's settings when enabling clustering on its current database.
+func CheckPromotion(ctx context.Context, db *sql.DB) error {
+	v, err := NewShared(db).SharedVersion(ctx)
+	if err != nil {
+		return setupPostgresError(err, errSetupConnect)
+	}
+	if v != 0 {
+		return errSetupExistingCluster
+	}
+	return nil
+}
+
+// EnableCluster selects cluster mode on an already migrated database. The
+// next start seeds shared settings before it accepts clients.
+func EnableCluster(ctx context.Context, dir, databaseURL string, beforeSwitch func() error) error {
+	db, err := sql.Open(store.PostgresDriverName, databaseURL)
+	if err != nil {
+		return errSetupConnect
+	}
+	defer db.Close()
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := CheckPromotion(check, db); err != nil {
+		return err
+	}
+	cfg, err := config.Open(dir)
+	if err != nil {
+		return setupStage(ErrSetupLocalRead, err)
+	}
+	defer cfg.Close()
+	if err := beforeSwitch(); err != nil {
+		return setupStage(errSetupSave, err)
+	}
+	if err := cfg.Update(func(c *config.Config) error {
+		c.Database.Mode = config.DatabaseModeCluster
+		return nil
+	}); err != nil {
+		return setupStage(errSetupSave, err)
+	}
+	return nil
 }
 
 // JoinOptions configure Join.

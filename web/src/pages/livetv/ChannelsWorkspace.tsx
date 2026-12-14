@@ -14,11 +14,14 @@ import {
   GripVertical,
   Pencil,
   Plus,
+  Settings,
+  SlidersHorizontal,
   Trash2,
   Tv,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { Segmented } from "../../components/fields";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
@@ -121,6 +124,7 @@ export function ChannelsWorkspace({
   scope,
   onScopeChange: setScope,
   toolbarActions,
+  onOpenSettings,
   query,
   filter,
   onFilterChange,
@@ -145,6 +149,7 @@ export function ChannelsWorkspace({
   scope: ChannelScope;
   onScopeChange: (scope: ChannelScope) => void;
   toolbarActions?: ReactNode;
+  onOpenSettings?: () => void;
   query: string;
   filter: ChannelFilter;
   onFilterChange: (next: ChannelFilter) => void;
@@ -165,6 +170,15 @@ export function ChannelsWorkspace({
   const { locale } = useLocale();
   const compactGroups = useMediaQuery("(max-width: 1023px)");
   const [groupsOpen, setGroupsOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersTrigger = useRef<HTMLButtonElement>(null);
+  const [filterPanel, setFilterPanel] = useState<{ align: "start" | "end"; width: number }>({
+    align: "end",
+    width: 288,
+  });
+  const focusFirstFilter = useCallback((panel: HTMLDivElement | null) => {
+    panel?.querySelector("button")?.focus({ preventScroll: true });
+  }, []);
   const [selectedApp, setSelectedApp] = useState<"all" | LiveApp>("all");
   const [statusFilter, setStatusFilter] = useState<ChannelStatusFilter>("all");
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
@@ -1522,7 +1536,7 @@ export function ChannelsWorkspace({
       <div
         role="toolbar"
         aria-label={t("Channels")}
-        className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4"
+        className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4 lg:flex-nowrap"
       >
         <Checkbox
           aria-label={t("Select all matches")}
@@ -1555,7 +1569,7 @@ export function ChannelsWorkspace({
             {scopeTitle}
           </h2>
         )}
-        <span className="text-xs tabular-nums text-fg-muted">
+        <span className="shrink-0 text-xs tabular-nums text-fg-muted">
           {tn(rows.length, "{count} channel", "{count} channels")}
           {statusCounts.disabled > 0 ? (
             <>
@@ -1564,58 +1578,104 @@ export function ChannelsWorkspace({
             </>
           ) : null}
         </span>
-        {activeOwnerGroup ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setGroupDrawer({ open: true, group: activeOwnerGroup })}
+        <div className="ms-auto flex shrink-0 items-center gap-1.5">
+          <Popover
+            open={filtersOpen}
+            onOpenChange={(open) => {
+              setFiltersOpen(open);
+              if (!open) filtersTrigger.current?.focus();
+            }}
+            align={filterPanel.align}
+            className="w-max min-w-0 p-3"
+            trigger={
+              <Button
+                ref={filtersTrigger}
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-haspopup="dialog"
+                aria-expanded={filtersOpen}
+                className={cn(
+                  (filtersOpen ||
+                    selectedApp !== "all" ||
+                    statusFilter !== "all" ||
+                    filter !== "all") &&
+                    "border-primary/40 bg-primary-subtle",
+                )}
+                onClick={(event) => {
+                  const { left, right } = event.currentTarget.getBoundingClientRect();
+                  const before = right - 8;
+                  const after = window.innerWidth - left - 8;
+                  setFilterPanel({
+                    align: after >= 288 || after >= before ? "start" : "end",
+                    width: Math.min(288, Math.max(before, after)),
+                  });
+                  setFiltersOpen(!filtersOpen);
+                }}
+              >
+                <SlidersHorizontal size={14} aria-hidden />
+                {t("Filter")}
+                <ChevronDown size={13} className="text-fg-subtle" aria-hidden />
+              </Button>
+            }
           >
-            <Pencil size={13} /> {t("Edit group")}
-          </Button>
-        ) : null}
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          <ToolbarPicker
-            ariaLabel={t("Showing for")}
-            value={selectedApp}
-            onChange={(next) => {
-              setSelectedApp(next);
-              clearSelection();
-            }}
-            options={[
-              { value: "all", label: t("All apps"), meta: formatNumber(totalChannels) },
-              ...LIVE_APPS.map((app) => ({
-                value: app,
-                label: liveAppChipLabel(app),
-                meta: `${formatNumber(index.appTotals[app])} / ${formatNumber(totalChannels)}`,
-                hint: liveAppNote(app),
-              })),
-            ]}
-            searchable={false}
-          />
-          <Segmented
-            ariaLabel={t("Status")}
-            size="sm"
-            value={statusFilter}
-            onChange={(next) => {
-              setStatusFilter(next);
-              clearSelection();
-            }}
-            options={statusOptions}
-          />
-          <ToolbarPicker
-            ariaLabel={t("Show")}
-            value={filter}
-            onChange={onFilterChange}
-            options={CHANNEL_FILTERS.map((f) => ({
-              ...f,
-              hint:
-                f.value === "missing" && missingCount !== null
-                  ? tn(missingCount, "{count} channel", "{count} channels")
-                  : undefined,
-            }))}
-            menuClassName="w-48"
-          />
+            <div
+              ref={focusFirstFilter}
+              className="space-y-3"
+              style={{ width: filterPanel.width - 24 }}
+            >
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-fg-muted">{t("Showing for")}</div>
+                <ToolbarPicker
+                  ariaLabel={t("Showing for")}
+                  value={selectedApp}
+                  onChange={(next) => {
+                    setSelectedApp(next);
+                    clearSelection();
+                  }}
+                  options={[
+                    { value: "all", label: t("All apps"), meta: formatNumber(totalChannels) },
+                    ...LIVE_APPS.map((app) => ({
+                      value: app,
+                      label: liveAppChipLabel(app),
+                      meta: `${formatNumber(index.appTotals[app])} / ${formatNumber(totalChannels)}`,
+                      hint: liveAppNote(app),
+                    })),
+                  ]}
+                  searchable={false}
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-fg-muted">{t("Status")}</div>
+                <Segmented
+                  ariaLabel={t("Status")}
+                  size="sm"
+                  value={statusFilter}
+                  onChange={(next) => {
+                    setStatusFilter(next);
+                    clearSelection();
+                  }}
+                  options={statusOptions}
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-fg-muted">{t("Show")}</div>
+                <ToolbarPicker
+                  ariaLabel={t("Show")}
+                  value={filter}
+                  onChange={onFilterChange}
+                  options={CHANNEL_FILTERS.map((f) => ({
+                    ...f,
+                    hint:
+                      f.value === "missing" && missingCount !== null
+                        ? tn(missingCount, "{count} channel", "{count} channels")
+                        : undefined,
+                  }))}
+                  menuClassName="w-48"
+                />
+              </div>
+            </div>
+          </Popover>
           <ToolbarPicker
             ariaLabel={t("Sort channels")}
             value={sort}
@@ -1630,6 +1690,35 @@ export function ChannelsWorkspace({
           />
         </div>
         {toolbarActions}
+        {onOpenSettings || activeOwnerGroup ? (
+          <ActionMenu
+            variant="outline"
+            className="size-8 shrink-0"
+            scrollable
+            items={[
+              ...(onOpenSettings
+                ? [
+                    {
+                      key: "settings",
+                      label: t("Settings"),
+                      icon: Settings,
+                      onSelect: onOpenSettings,
+                    },
+                  ]
+                : []),
+              ...(activeOwnerGroup
+                ? [
+                    {
+                      key: "edit-group",
+                      label: t("Edit group"),
+                      icon: Pencil,
+                      onSelect: () => setGroupDrawer({ open: true, group: activeOwnerGroup }),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        ) : null}
       </div>
 
       {/* Main workspace split: Left group tree + Right virtualised channel list */}

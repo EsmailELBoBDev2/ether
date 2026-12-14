@@ -905,8 +905,18 @@ function LiveTVBody() {
   );
 
   const actions = (
-    <div className="ms-auto flex min-w-0 max-w-full items-center gap-2">
-      <div className="relative w-[clamp(7rem,12vw,15rem)] min-w-0">
+    <div
+      className={cn(
+        "flex min-w-0 max-w-full items-center gap-2",
+        (activeTab !== "channels" || Boolean(error)) && "ms-auto",
+      )}
+    >
+      <div
+        className={cn(
+          "relative min-w-0",
+          activeTab === "channels" ? "w-[clamp(7rem,18vw,18rem)]" : "w-[clamp(7rem,12vw,15rem)]",
+        )}
+      >
         <Search
           size={13}
           className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-fg-subtle"
@@ -977,7 +987,7 @@ function LiveTVBody() {
           onAddon={() => openNewSource("addon")}
         />
       )}
-      {settingsButton}
+      {activeTab !== "channels" || error ? settingsButton : null}
     </div>
   );
 
@@ -1201,6 +1211,7 @@ function LiveTVBody() {
                 scope={scope}
                 onScopeChange={setScope}
                 toolbarActions={actions}
+                onOpenSettings={() => setSettingsOpen(true)}
                 query={search}
                 filter={filter}
                 onFilterChange={setFilter}
@@ -1299,7 +1310,7 @@ function LiveTVBody() {
         onClose={() => void go({ kind: "guide" })}
         title={channelTitle}
         documentTitle={draft?.channel.name || channelTitle}
-        bodyClassName={draft ? "overflow-y-auto p-0" : undefined}
+        bodyClassName={draft ? "overflow-y-auto bg-bg p-0 [scrollbar-gutter:auto]" : undefined}
         description={
           draft?.channel.kind === "iptv"
             ? t("Stream, guide and who can watch.")

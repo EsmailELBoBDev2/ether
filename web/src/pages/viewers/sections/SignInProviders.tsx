@@ -1,6 +1,7 @@
-import { Button, Select, SettingsSection } from "@braedonsaunders/appkit-ui";
+import { Button, Input, Select, SettingsSection } from "@braedonsaunders/appkit-ui";
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
 import { useState } from "react";
+import { ActionMenu } from "../../../components/ActionMenu";
 import { ErrorPanel } from "../../../components/feedback";
 import { t } from "../../../i18n";
 import { apiFetch } from "../../../lib/api";
@@ -138,7 +139,7 @@ export function SignInProviders({ settings }: { settings: ReturnType<typeof useS
                 <li key={index}>
                   <label>
                     {t("Group name or ID")}
-                    <input
+                    <Input
                       value={group.group}
                       onChange={(event) => changeGroup(index, { group: event.target.value })}
                     />
@@ -181,34 +182,35 @@ export function SignInProviders({ settings }: { settings: ReturnType<typeof useS
                       ))}
                     </Select>
                   </label>
-                  <div className="provider-access-actions">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={t("Move up")}
-                      disabled={index === 0}
-                      onClick={() => moveGroup(index, index - 1)}
-                    >
-                      <ArrowUp size={16} />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={t("Move down")}
-                      disabled={index === groups.length - 1}
-                      onClick={() => moveGroup(index, index + 1)}
-                    >
-                      <ArrowDown size={16} />
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={t("Remove group")}
-                      onClick={() => setGroups(groups.filter((_, i) => i !== index))}
-                    >
-                      <Trash2 size={16} />
-                    </Button>
-                  </div>
+                  <ActionMenu
+                    variant="outline"
+                    className="size-10 shrink-0"
+                    scrollable
+                    items={[
+                      {
+                        key: "up",
+                        label: t("Move up"),
+                        icon: ArrowUp,
+                        disabled: locked || saving || index === 0,
+                        onSelect: () => moveGroup(index, index - 1),
+                      },
+                      {
+                        key: "down",
+                        label: t("Move down"),
+                        icon: ArrowDown,
+                        disabled: locked || saving || index === groups.length - 1,
+                        onSelect: () => moveGroup(index, index + 1),
+                      },
+                      {
+                        key: "remove",
+                        label: t("Remove group"),
+                        icon: Trash2,
+                        danger: true,
+                        disabled: locked || saving,
+                        onSelect: () => setGroups(groups.filter((_, i) => i !== index)),
+                      },
+                    ]}
+                  />
                 </li>
               ))}
             </ol>

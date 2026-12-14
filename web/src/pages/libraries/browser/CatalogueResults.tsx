@@ -1,4 +1,5 @@
 import { Button, Checkbox, Popover } from "@braedonsaunders/appkit-ui";
+import { ChevronDown } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -84,6 +85,8 @@ export function CatalogueResults({
   const [focused, setFocused] = useState(0);
   const [columns, setColumns] = useState<string[]>([...LIST_COLUMNS]);
   const [writing, setWriting] = useState(false);
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
   const [selectionOpen, setSelectionOpen] = useState(false);
   const [bulkError, setBulkError] = useState(false);
   const requested = useRef(0);
@@ -96,6 +99,7 @@ export function CatalogueResults({
   }, [items, loading, page, queryKey]);
   useEffect(() => {
     setSelected(new Set());
+    setSelectionMode(false);
     setSelectionOpen(false);
     setFocused(0);
     requested.current = 0;
@@ -237,6 +241,9 @@ export function CatalogueResults({
   } as CSSProperties;
   const selectable = Boolean(onBulkWatchlist || renderSelectionAction);
   const hasSelection = selected.size > 0;
+  const selecting = hasSelection || (list && selectionMode);
+  const showCheckboxes = selectable && (!list || selecting);
+  const selectLoaded = () => setSelected(new Set(titles.map((title) => title.key)));
   const selectedTitles = useMemo(() => {
     if (!selected.size) return [];
     const byKey = new Map(titles.map((title) => [title.key, title]));
@@ -244,11 +251,17 @@ export function CatalogueResults({
   }, [selected, titles]); // i18n: memo holds no copy
   const clearSelection = () => {
     setSelected(new Set());
+    setSelectionMode(false);
     setSelectionOpen(false);
   };
-  const selectionActions = hasSelection ? (
+  const selectionActions = selecting ? (
     <>
-      {onBulkWatchlist ? (
+      {list ? (
+        <Button size="sm" variant="outline" disabled={writing} onClick={selectLoaded}>
+          {t("Select loaded titles")}
+        </Button>
+      ) : null}
+      {hasSelection && onBulkWatchlist ? (
         <Button
           size="sm"
           variant="outline"
@@ -269,7 +282,7 @@ export function CatalogueResults({
           {t("Add to Watchlist")}
         </Button>
       ) : null}
-      {renderSelectionAction?.(selectedTitles, clearSelection, writing)}
+      {hasSelection ? renderSelectionAction?.(selectedTitles, clearSelection, writing) : null}
       <Button size="sm" variant="ghost" onClick={clearSelection}>
         {t("Clear selection")}
       </Button>
@@ -279,16 +292,27 @@ export function CatalogueResults({
     <div className={`catalogue-result-options${toolbarTarget ? " in-toolbar" : ""}`}>
       {selectable && titles.length ? (
         <>
-          <Button
-            size="sm"
-            variant={toolbarTarget ? "outline" : "ghost"}
-            aria-label={t("Select loaded titles")}
-            title={toolbarTarget ? t("Select loaded titles") : undefined}
-            onClick={() => setSelected(new Set(titles.map((title) => title.key)))}
-          >
-            {toolbarTarget ? t("Select") : t("Select loaded titles")}
-          </Button>
-          {hasSelection ? (
+          {list ? (
+            <Button
+              size="sm"
+              variant="outline"
+              aria-pressed={selecting}
+              onClick={() => (selecting ? clearSelection() : setSelectionMode(true))}
+            >
+              {t("Select")}
+            </Button>
+          ) : (
+            <Button
+              size="sm"
+              variant={toolbarTarget ? "outline" : "ghost"}
+              aria-label={t("Select loaded titles")}
+              title={toolbarTarget ? t("Select loaded titles") : undefined}
+              onClick={selectLoaded}
+            >
+              {toolbarTarget ? t("Select") : t("Select loaded titles")}
+            </Button>
+          )}
+          {selecting ? (
             toolbarTarget ? (
               <Popover
                 open={selectionOpen}
@@ -319,13 +343,30 @@ export function CatalogueResults({
         </>
       ) : null}
       {list && (
-        <details className="catalogue-columns">
-          <summary>{t("Columns")}</summary>
-          <div>
+        <Popover
+          open={columnsOpen}
+          onOpenChange={setColumnsOpen}
+          align="end"
+          trigger={
+            <Button
+              size="sm"
+              variant="outline"
+              className="ms-auto"
+              aria-haspopup="dialog"
+              aria-expanded={columnsOpen}
+              onClick={() => setColumnsOpen(!columnsOpen)}
+            >
+              {t("Columns")}
+              <ChevronDown size={13} className="text-fg-subtle" aria-hidden />
+            </Button>
+          }
+        >
+          <div className="grid gap-2 p-3 text-sm">
             {LIST_COLUMNS.map((column) => (
-              <label key={column}>
+              <label key={column} className="flex items-center gap-2">
                 <Checkbox
                   checked={columns.includes(column)}
+                  autoFocus={column === LIST_COLUMNS[0]}
                   onChange={() =>
                     setColumns((prev) =>
                       prev.includes(column)
@@ -344,7 +385,7 @@ export function CatalogueResults({
               </label>
             ))}
           </div>
-        </details>
+        </Popover>
       )}
     </div>
   );
@@ -354,7 +395,7 @@ export function CatalogueResults({
       {bulkError && <p role="alert">{t("Some watchlists could not be updated. Try again.")}</p>}
       {list && titles.length > 0 && (
         <div className="catalogue-list-header" role="row">
-          {selectable && <span className="catalogue-list-select-spacer" aria-hidden />}
+          {showCheckboxes && <span className="catalogue-list-select-spacer" aria-hidden />}
           <div className="catalogue-list-header-open">
             <span aria-hidden />
             <div className="catalogue-list-header-cols">
@@ -417,7 +458,7 @@ export function CatalogueResults({
                   height: rowHeight,
                 }}
               >
-                {selectable && (
+                {showCheckboxes && (
                   <label className="catalogue-result-select">
                     <Checkbox
                       checked={isSelected}

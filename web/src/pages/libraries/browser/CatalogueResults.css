@@ -11,43 +11,6 @@
 .catalogue-result-options:empty {
   display: none;
 }
-.catalogue-result-options button {
-  height: 28px;
-  min-height: 28px;
-  padding-top: 0;
-  padding-bottom: 0;
-  font-size: 0.75rem;
-}
-.catalogue-columns {
-  margin-left: auto;
-  position: relative;
-}
-.catalogue-columns summary {
-  cursor: pointer;
-  padding: 0.2rem 0.6rem;
-  line-height: 20px;
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
-}
-.catalogue-columns > div {
-  position: absolute;
-  right: 0;
-  top: 100%;
-  z-index: 30;
-  display: grid;
-  gap: 0.5rem;
-  background: var(--color-bg);
-  padding: 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: 0.5rem;
-  box-shadow: var(--shadow-lg);
-}
-.catalogue-columns label {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  white-space: nowrap;
-}
 .catalogue-list-header {
   display: flex;
   align-items: center;

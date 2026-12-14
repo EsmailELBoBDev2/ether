@@ -258,7 +258,7 @@ export function Prerolls({ part }: { part: "settings" | "list" }) {
             ) : items.length === 0 ? (
               <p className="col-span-full py-6 text-sm text-fg-muted">{t("No pre-rolls yet")}</p>
             ) : (
-              <div className="paged-table-results">
+              <div className="paged-table-results [&>div>input[type=search]]:h-8">
                 <PagedTable<Preroll>
                   rows={items}
                   rowKey={(p) => p.id}

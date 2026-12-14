@@ -49,28 +49,14 @@
 }
 
 .provider-access-list li {
-  display: list-item;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--color-border);
 }
 
 .provider-access-list li > label {
-  display: inline-grid;
   width: min(100%, 13rem);
-  margin-inline-end: 0.75rem;
-  vertical-align: middle;
-}
-
-.provider-access input:not([type="checkbox"]) {
-  background: var(--color-surface);
-  color: inherit;
-  border: 1px solid var(--color-border);
-  border-radius: 0.375rem;
-  padding: 0.4rem 0.6rem;
-}
-
-.provider-access-actions {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: middle;
 }

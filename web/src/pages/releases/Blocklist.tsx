@@ -64,7 +64,10 @@ export function BlocklistTab() {
   };
 
   return (
-    <section aria-label={t("Blocked releases")} className="min-w-0 space-y-4">
+    <section
+      aria-label={t("Blocked releases")}
+      className="min-w-0 space-y-4 [&_th:nth-child(2)]:w-2/5"
+    >
       <div className="flex items-center gap-2">
         <Input
           aria-label={t("Search")}
@@ -137,12 +140,13 @@ export function BlocklistTab() {
                 header: t("Release"),
                 sortValue: (e) => e.name ?? e.releaseId,
                 cell: (e) => (
-                  <span className="block">
+                  <span className="block [contain:inline-size]">
                     <Link
                       to={`?${entryParams(e.releaseId)}`}
                       preventScrollReset
                       onClick={(event) => event.stopPropagation()}
-                      className="block break-all font-mono text-xs text-fg hover:underline"
+                      title={e.name || e.releaseId}
+                      className="block truncate font-mono text-xs text-fg hover:underline"
                     >
                       {e.name || e.releaseId}
                     </Link>

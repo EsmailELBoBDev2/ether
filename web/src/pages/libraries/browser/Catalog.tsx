@@ -521,9 +521,16 @@ export function CatalogBrowser({
   const viewTools = (
     <div className="catalog-tools">
       {watchlistPicker()}
-      <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)}>
-        <Search size={14} />
-        {t("Find on TMDB")}
+      <Button
+        size={libraryToolbar && list ? "icon" : "sm"}
+        variant="ghost"
+        className={libraryToolbar && list ? "size-8" : undefined}
+        aria-label={t("Find on TMDB")}
+        title={libraryToolbar && list ? t("Find on TMDB") : undefined}
+        onClick={() => setLookupOpen(true)}
+      >
+        <Search size={14} aria-hidden />
+        {libraryToolbar && list ? null : t("Find on TMDB")}
       </Button>
       <Button
         size="sm"

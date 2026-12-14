@@ -40,6 +40,8 @@ type hlsSegment struct {
 	mapURI    string // active EXT-X-MAP URI, resolved against playlist base
 	encrypted bool   // active EXT-X-KEY with METHOD != NONE
 	disc      bool   // EXT-X-DISCONTINUITY immediately before this segment
+	rangeLen  int64
+	rangeOff  int64
 }
 
 // hlsMedia is a parsed live media playlist, kept as blocks of lines so a
@@ -93,6 +95,7 @@ func parseHLSMedia(b []byte, base *url.URL) *hlsMedia {
 	var pendingPDT time.Time
 	var hasPendingPDT, pendingDisc, encrypted bool
 	var activeMap string
+	var rangeLen, rangeOff, nextRangeOff int64
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
 		switch {
@@ -130,6 +133,10 @@ func parseHLSMedia(b []byte, base *url.URL) *hlsMedia {
 			a := hlsAttrs(strings.TrimPrefix(line, "#EXT-X-KEY:"))
 			method := strings.ToUpper(a["METHOD"])
 			encrypted = method != "" && method != "NONE"
+		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"):
+			if n, off, ok := parseByteRange(strings.TrimPrefix(line, "#EXT-X-BYTERANGE:"), nextRangeOff); ok {
+				rangeLen, rangeOff = n, off
+			}
 		case strings.HasPrefix(line, "#EXTINF:"):
 			v := strings.SplitN(strings.TrimPrefix(line, "#EXTINF:"), ",", 2)[0]
 			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f > 0 && f < 600 {
@@ -152,10 +159,13 @@ func parseHLSMedia(b []byte, base *url.URL) *hlsMedia {
 				mapURI:    activeMap,
 				encrypted: encrypted,
 				disc:      pendingDisc,
+				rangeLen:  rangeLen,
+				rangeOff:  rangeOff,
 			})
 			m.blocks = append(m.blocks, cur)
 			cur, dur = nil, 0
 			pendingPDT, hasPendingPDT, pendingDisc = time.Time{}, false, false
+			nextRangeOff, rangeLen, rangeOff = rangeLen+rangeOff, 0, 0
 			inSegs = true
 			continue
 		}
@@ -301,7 +311,19 @@ func (m *hlsMedia) windowLimit(floor int64, maxSegs int) []byte {
 	if mapTag != "" {
 		out = append(out, mapTag)
 	}
-	for _, block := range m.blocks[drop:end] {
+	for i, block := range m.blocks[drop:end] {
+		if i == 0 && drop > 0 && m.segs[drop].rangeLen > 0 {
+			// Clipping the window removes the preceding range. Make its
+			// implicit offset explicit so readers fetch the same bytes.
+			for j, line := range block {
+				if v, ok := strings.CutPrefix(strings.TrimSpace(line), "#EXT-X-BYTERANGE:"); ok && !strings.Contains(v, "@") {
+					block = slices.Clone(block)
+					seg := m.segs[drop]
+					block[j] = "#EXT-X-BYTERANGE:" + strconv.FormatInt(seg.rangeLen, 10) + "@" + strconv.FormatInt(seg.rangeOff, 10)
+					break
+				}
+			}
+		}
 		out = append(out, block...)
 	}
 	if !truncatedTail {

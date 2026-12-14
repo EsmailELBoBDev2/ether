@@ -741,6 +741,11 @@ func (p *passthroughProducer) reresolve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if src.streamOpenURL != "" {
+		// Some openers rotate credentials in headers while keeping the root
+		// URL. Re-read its variant URLs as well as the media window.
+		p.cachedManifest = nil
+	}
 	return p.open(rctx, src, raw, headers, true)
 }
 

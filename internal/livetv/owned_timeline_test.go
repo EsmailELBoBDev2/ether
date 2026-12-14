@@ -268,3 +268,23 @@ func TestOwnedTimelineAdvancesWithinTargetAfterLongSegment(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnedCopyOutputDeadlineWithHealthyInput(t *testing.T) {
+	clock := time.Unix(1_000_000, 0)
+	tl := newOwnedTimeline("copy-deadline", slog.New(slog.DiscardHandler), func() time.Time { return clock }, 0,
+		func(slateProfile) *slateClip { return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)} })
+	tl.inputHealth = func() (UpstreamHealth, bool) { return UpstreamHealth{Connected: true, Kind: "hls"}, true }
+	tl.setCopyOutputDeadline(true)
+	tl.expectStart(1, 6*time.Second)
+	tl.ingest(&ownedSegment{ext: "ts", dur: 5 * time.Second})
+	clock = clock.Add(6 * time.Second)
+	tl.tickLocked(clock)
+	if len(tl.window) != 1 {
+		t.Fatal("replaced the source before the deadline")
+	}
+	clock = clock.Add(250 * time.Millisecond)
+	tl.tickLocked(clock)
+	if len(tl.window) != 2 || !tl.window[1].slate || tl.window[1].seq != 1 || !tl.window[1].disc {
+		t.Fatal("healthy transport kept the copy output deadline from publishing slate")
+	}
+}

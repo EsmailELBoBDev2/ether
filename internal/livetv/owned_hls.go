@@ -152,6 +152,7 @@ func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 	pendingDisc, pendingGap := false, false
 	var dur time.Duration
 	var pdt time.Time
+	var explicitPDT bool
 	haveInf := false
 	sc := bufio.NewScanner(bytes.NewReader(body))
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -169,9 +170,11 @@ func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 			m.hasSequence = err == nil && m.sequence >= 0
 		case line == "#EXT-X-DISCONTINUITY":
 			pendingDisc = true
-			pdt = time.Time{}
+			if !explicitPDT {
+				pdt = time.Time{}
+			}
 		case strings.HasPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"):
-			pdt, _ = parseHLSPDT(strings.TrimPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"))
+			pdt, explicitPDT = parseHLSPDT(strings.TrimPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"))
 		case line == "#EXT-X-GAP":
 			pendingGap = true
 		case line == "#EXT-X-ENDLIST":
@@ -234,6 +237,7 @@ func parseMediaPlaylist(body []byte, base *url.URL) (mediaPlaylist, bool) {
 			}
 			m.segments = append(m.segments, cur)
 			cur = playlistSegment{}
+			explicitPDT = false
 			pendingDisc, pendingGap, haveInf, dur = false, false, false, 0
 		}
 	}

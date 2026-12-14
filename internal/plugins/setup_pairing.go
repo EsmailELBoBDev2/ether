@@ -46,6 +46,8 @@ type setupPairingTicket struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
+type setupPairingCallKey struct{}
+
 func validSetupPairingRoute(step, route string) bool {
 	tail, ok := strings.CutPrefix(route, "/ether/v1/setup/"+step+"/")
 	return ok && keyRe.MatchString(tail) && tail != "test"
@@ -87,9 +89,10 @@ func (m *Manager) StartSetupPairing(ctx context.Context, plugin, key, locale str
 		return session, fmt.Errorf("invalid pairing verification URL")
 	}
 	code := strings.TrimSpace(challenge.Code)
+	remaining := challenge.ExpiresAt.Sub(m.store.now())
 	if len(code) == 0 || len(code) > 128 || strings.ContainsFunc(code, unicode.IsControl) ||
 		strings.TrimSpace(challenge.Handle) == "" || len(challenge.Handle) > 4096 ||
-		!challenge.ExpiresAt.After(m.store.now()) || challenge.ExpiresAt.Sub(m.store.now()) > 24*time.Hour ||
+		remaining <= 0 || remaining > 24*time.Hour ||
 		challenge.IntervalSeconds < 0 || challenge.IntervalSeconds > 3600 {
 		return session, fmt.Errorf("invalid pairing challenge")
 	}
@@ -106,10 +109,13 @@ func (m *Manager) StartSetupPairing(ctx context.Context, plugin, key, locale str
 		return session, err
 	}
 	return SetupPairingSession{
-		Code: code, VerificationURL: target.String(), ExpiresAt: challenge.ExpiresAt,
+		Code:            code,
+		VerificationURL: target.String(),
+		ExpiresAt:       challenge.ExpiresAt,
 		ExpiresInMs:     challenge.ExpiresAt.Sub(m.store.now()).Milliseconds(),
 		IntervalSeconds: challenge.IntervalSeconds,
-		QR:              "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), Ticket: ticket,
+		QR:              "data:image/png;base64," + base64.StdEncoding.EncodeToString(png),
+		Ticket:          ticket,
 	}, nil
 }
 
@@ -147,7 +153,7 @@ func (m *Manager) PollSetupPairing(ctx context.Context, plugin, key, locale, tic
 	if result.RetryAfterSeconds < 0 || result.RetryAfterSeconds > 3600 || len(result.Detail) > 1024 {
 		return result, fmt.Errorf("invalid pairing status detail or delay")
 	}
-	result.Detail = m.store.redactKnown(ctx, plugin, result.Detail)
+	result.Detail = m.store.redactKnown(ctx, plugin, strings.ReplaceAll(result.Detail, payload.Handle, "[redacted]"))
 	if result.Status == "paired" {
 		err = m.recordSetupResult(ctx, record, key, SetupOK, result.Detail)
 	}
@@ -159,6 +165,7 @@ func (m *Manager) callSetupPairing(ctx context.Context, plugin, locale, path str
 	if err != nil {
 		return err
 	}
+	ctx = context.WithValue(ctx, setupPairingCallKey{}, true)
 	response, err := m.Call(ctx, plugin, Request{Method: "POST", Path: path, Locale: locale, Body: body})
 	if err != nil {
 		return err

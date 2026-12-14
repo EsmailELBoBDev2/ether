@@ -60,6 +60,12 @@ type PageService interface {
 	ResetPage(ctx context.Context, key core.PageKey) error
 }
 
+// pageCollectionWriter uses the same collection operations as the console.
+type pageCollectionWriter interface {
+	CreatePageCollection(context.Context, core.CollectionSpec) (*core.CollectionSpec, error)
+	DeletePageCollection(context.Context, string) error
+}
+
 func homeScreenTools(d Deps) []tools.Tool {
 	return []tools.Tool{
 		viewersListTool(d),
@@ -546,11 +552,30 @@ func pageApplyTool(d Deps) tools.Tool {
 
 			finalDraft := built.finalDraft
 			newSpecs := built.newCollections
-			return propose("Update Home screen", desc, details, built.proposalInput, func(ctx context.Context) (tools.Result, error) {
+			return propose("Update Home screen", desc, details, built.proposalInput, func(ctx context.Context) (_ tools.Result, applyErr error) {
 				createdIDs := make(map[string]string, len(newSpecs))
 				createdOut := make([]map[string]any, 0, len(newSpecs))
+				var create func(context.Context, core.CollectionSpec) (*core.CollectionSpec, error)
+				if d.Collections != nil {
+					create = d.Collections.CreateSpec
+				}
+				if writer, ok := d.Pages.(pageCollectionWriter); ok {
+					create = writer.CreatePageCollection
+					defer func() {
+						if applyErr == nil || len(createdIDs) == 0 {
+							return
+						}
+						cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+						defer cancel()
+						for _, id := range createdIDs {
+							if err := writer.DeletePageCollection(cleanupCtx, id); err != nil {
+								applyErr = tools.Userf("%s Collection %s could not be removed. Open Collections to review it.", tools.SafeMessage(applyErr), id)
+							}
+						}
+					}()
+				}
 				for _, nc := range newSpecs {
-					created, err := d.Collections.CreateSpec(ctx, nc.spec)
+					created, err := create(ctx, nc.spec)
 					if err != nil {
 						return tools.Result{}, err
 					}
@@ -580,11 +605,14 @@ func pageApplyTool(d Deps) tools.Tool {
 					return tools.Result{}, mapPageErr(err)
 				}
 				data := map[string]any{
-					"saved":    true,
-					"page":     saved.Key,
-					"viewerId": viewerID,
-					"revision": saved.Revision,
-					"rowCount": len(saved.Rows),
+					"saved":       true,
+					"page":        saved.Key,
+					"viewerId":    viewerID,
+					"revision":    saved.Revision,
+					"rowCount":    len(saved.Rows),
+					"addedRows":   built.addedRowLabels,
+					"updatedRows": built.updatedRowLabels,
+					"removedRows": built.removedRowLabels,
 				}
 				if len(createdOut) > 0 {
 					data["createdCollections"] = createdOut
@@ -849,15 +877,13 @@ func viewerTasteSetTool(d Deps) tools.Tool {
 					if err != nil {
 						return tools.Result{}, err
 					}
-					if err := d.Viewers.RefreshViewer(ctx, &savedUser); err != nil {
-						return tools.Result{}, err
-					}
+					refreshErr := d.Viewers.RefreshViewer(ctx, &savedUser)
 					count := len(savedOverrides)
 					if profile != nil {
 						count = len(profile.Overrides)
 					}
 					return tools.Result{
-						Data:  map[string]any{"updated": true, "viewerId": viewerID, "overrideCount": count},
+						Data:  map[string]any{"updated": true, "viewerId": viewerID, "overrideCount": count, "overrides": savedOverrides, "refreshed": refreshErr == nil},
 						Links: []tools.Link{{Label: "Open Viewers", Route: "/viewers"}},
 					}, nil
 				}), nil

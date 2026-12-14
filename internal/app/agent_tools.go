@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -1367,14 +1366,16 @@ func (vs *appViewerService) SetTasteOverrides(ctx context.Context, user *core.Us
 	if vs.a.personalize == nil {
 		return nil, core.ErrNotAvailable
 	}
-	return vs.a.personalize.SetTasteOverrides(ctx, user, overrides)
+	var profile core.TasteProfile
+	err := vs.a.curationRequest(ctx, "PUT", viewerCurationPath(user.ID, "taste/overrides"), "", map[string]any{"overrides": overrides}, &profile)
+	return &profile, err
 }
 
 func (vs *appViewerService) RefreshViewer(ctx context.Context, user *core.User) error {
 	if vs.a.personalize == nil {
 		return core.ErrNotAvailable
 	}
-	return vs.a.personalize.Refresh(ctx, user)
+	return vs.a.curationRequest(ctx, "POST", viewerCurationPath(user.ID, "refresh"), "", nil, nil)
 }
 
 func (vs *appViewerService) CatalogRules(_ context.Context, viewerID int64) (catalog.ViewerRules, error) {
@@ -1388,7 +1389,7 @@ func (vs *appViewerService) SetCatalogRules(ctx context.Context, viewerID int64,
 	if vs.a.catalog == nil {
 		return core.ErrNotAvailable
 	}
-	return vs.a.catalog.PutViewerRules(ctx, viewerID, rules)
+	return vs.a.curationRequest(ctx, "PUT", viewerCurationPath(viewerID, "catalog-rules"), "", rules, nil)
 }
 
 type appPageService struct {
@@ -1399,46 +1400,7 @@ func (ps *appPageService) ListPages(ctx context.Context) ([]core.PageSummary, er
 	if ps.a.personalize == nil {
 		return nil, core.ErrNotAvailable
 	}
-	home, err := ps.a.personalize.PageDocument(ctx, core.PageHome)
-	if err != nil {
-		return nil, err
-	}
-	out := []core.PageSummary{{
-		Key:       home.Page.Key,
-		Name:      "Home",
-		RowCount:  len(home.Page.Rows),
-		Saved:     home.Saved,
-		Apps:      []string{"vela", "plex", "mediaBrowser", "silo"},
-		Catalogue: true,
-	}}
-	for _, l := range home.Libraries {
-		catalogue := l.Plugin == "" && l.PluginID == "" && (slices.Contains(l.Caps, core.CapCatalogue) || l.MediaType != "")
-		for i, t := range l.RowsTabs {
-			key := core.LibraryPage(l.ID, t.Key)
-			p, saved := ps.a.personalize.Page(ctx, key)
-			apps := []string{"vela"}
-			if i == 0 {
-				apps = append(apps, "silo")
-				if l.MediaType != "" {
-					apps = append(apps, "plex", "mediaBrowser")
-				}
-			}
-			out = append(out, core.PageSummary{
-				Key:        p.Key,
-				Name:       l.Name + " › " + t.Label,
-				Library:    l.ID,
-				Tab:        t.Key,
-				Experience: l.Experience,
-				MediaType:  l.MediaType,
-				PluginID:   l.PluginID,
-				Catalogue:  catalogue,
-				RowCount:   len(p.Rows),
-				Saved:      saved,
-				Apps:       apps,
-			})
-		}
-	}
-	return out, nil
+	return admin.PageSummaries(ctx, ps.a.personalize)
 }
 
 func (ps *appPageService) PageDocument(ctx context.Context, key core.PageKey) (core.PageDocument, error) {
@@ -1460,27 +1422,6 @@ func (ps *appPageService) PreviewPage(ctx context.Context, viewer *core.User, ke
 		return nil, core.ErrNotAvailable
 	}
 	return ps.a.personalize.PreviewPage(ctx, viewer, key, req)
-}
-
-func (ps *appPageService) SavePage(ctx context.Context, p core.RowPage) (core.RowPage, error) {
-	if ps.a.personalize == nil {
-		return core.RowPage{}, core.ErrNotAvailable
-	}
-	return ps.a.personalize.SavePage(ctx, p)
-}
-
-func (ps *appPageService) SavePageVariant(ctx context.Context, p core.RowPage, viewer int64) (core.RowPage, error) {
-	if ps.a.personalize == nil {
-		return core.RowPage{}, core.ErrNotAvailable
-	}
-	return ps.a.personalize.SavePageVariant(ctx, p, viewer)
-}
-
-func (ps *appPageService) ResetPage(ctx context.Context, key core.PageKey) error {
-	if ps.a.personalize == nil {
-		return core.ErrNotAvailable
-	}
-	return ps.a.personalize.ResetPage(ctx, key)
 }
 
 func (a *App) consoleRoutes() []builtin.RouteInfo {

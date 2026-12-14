@@ -118,9 +118,9 @@ func writePageError(w http.ResponseWriter, err error) {
 	}
 }
 
-// pageSummaries lists Home and every rows tab of every library, in
+// PageSummaries lists Home and every rows tab of every library, in
 // library and tab order.
-func pageSummaries(ctx context.Context, e RecommendationPages) ([]core.PageSummary, error) {
+func PageSummaries(ctx context.Context, e RecommendationPages) ([]core.PageSummary, error) {
 	home, err := e.PageDocument(ctx, core.PageHome)
 	if err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (h *Handler) handleListPages(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := pageSummaries(r.Context(), e)
+	out, err := PageSummaries(r.Context(), e)
 	if err != nil {
 		writePageError(w, err)
 		return
@@ -451,7 +451,7 @@ func (h *Handler) handleCollectionUsage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	names := map[core.PageKey]string{}
-	if sums, err := pageSummaries(r.Context(), e); err == nil {
+	if sums, err := PageSummaries(r.Context(), e); err == nil {
 		for _, s := range sums {
 			names[s.Key] = s.Name
 		}

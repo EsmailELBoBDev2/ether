@@ -298,6 +298,9 @@ func (s *Studio) CreateProject(ctx context.Context, opts CreateProjectOptions) (
 		collections: map[string]json.RawMessage{},
 		watchState:  map[string]bool{},
 	}
+	if man, err := plugins.ParseManifest([]byte(files["manifest.json"])); err == nil {
+		p.updatePageDefaults(man)
+	}
 	if err := s.persistLocked(ctx, p); err != nil {
 		return nil, err
 	}
@@ -348,6 +351,27 @@ func (s *Studio) lookupLocked(id string) (*Project, bool) {
 		return s.projects[ids[0]], true
 	}
 	return nil, false
+}
+
+// updatePageDefaults pairs the default page with its current route. A starter
+// may also have a separate Run route, such as the list starter's catalog.
+func (p *Project) updatePageDefaults(man plugins.Manifest) {
+	keepStarterRoute := false
+	if p.DefaultPath != "" && !strings.HasPrefix(p.DefaultPath, "/ether/view/") {
+		tpl, ok := LookupTemplate(p.Template)
+		keepStarterRoute = ok && tpl.DefaultRoute == p.DefaultPath
+	}
+	p.DefaultPage = ""
+	if !keepStarterRoute {
+		p.DefaultPath = ""
+	}
+	if man.Ether != nil && len(man.Ether.Contributes.Pages) > 0 {
+		page := man.Ether.Contributes.Pages[0]
+		p.DefaultPage = page.Key
+		if !keepStarterRoute {
+			p.DefaultPath = page.Route
+		}
+	}
 }
 
 func (s *Studio) setProjectLocked(p *Project) {
@@ -427,6 +451,7 @@ func (s *Studio) saveFiles(ctx context.Context, id string, files map[string]stri
 	p.Files = merged
 	if manRaw, hasMan := merged["manifest.json"]; hasMan {
 		if man, err := plugins.ParseManifest([]byte(manRaw)); err == nil {
+			p.updatePageDefaults(man)
 			if man.ID != "" {
 				p.PluginID = man.ID
 			}

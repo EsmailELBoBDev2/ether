@@ -138,12 +138,6 @@ func (s *Studio) createFromFiles(ctx context.Context, name, pluginID, template, 
 		merged[k] = v
 	}
 	comp := s.CompileFiles(merged, "")
-	defaultPage := ""
-	if man, err := plugins.ParseManifest([]byte(merged["manifest.json"])); err == nil && man.Ether != nil {
-		if pages := man.Ether.Contributes.Pages; len(pages) > 0 {
-			defaultPage = pages[0].Key
-		}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seq++
@@ -156,10 +150,13 @@ func (s *Studio) createFromFiles(ctx context.Context, name, pluginID, template, 
 	p := &Project{
 		ID: projID, Template: template, Name: name, PluginID: pluginID, AddonOf: addonOf,
 		Installed: installed, Files: merged, Shadow: true, Settings: map[string]any{},
-		Diagnostics: comp.Diagnostics, DefaultPage: defaultPage, CreatedAt: now, UpdatedAt: now,
+		Diagnostics: comp.Diagnostics, CreatedAt: now, UpdatedAt: now,
 		kv: map[string][]byte{}, calls: []plugins.CallRecord{}, logs: []string{},
 		journal: []plugins.JournalEntry{}, collections: map[string]json.RawMessage{},
 		watchState: map[string]bool{},
+	}
+	if man, err := plugins.ParseManifest([]byte(merged["manifest.json"])); err == nil {
+		p.updatePageDefaults(man)
 	}
 	if err := s.persistLocked(ctx, p); err != nil {
 		return nil, err

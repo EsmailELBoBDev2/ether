@@ -137,6 +137,19 @@ func (g *Grants) SwitchProfile(ctx context.Context, req frontend.ProfileSwitchRe
 		}
 	} else if !errors.Is(err, core.ErrNotFound) {
 		return result, err
+	} else {
+		var known bool
+		err = g.db.QueryRowContext(ctx, `SELECT EXISTS (
+		 SELECT 1 FROM identity_grants WHERE hash=? AND surface='vela' AND device_id=? AND revoked=0
+		 UNION ALL
+		 SELECT 1 FROM vela_profile_switch_replays WHERE prior_hash=? AND device_id=? AND request_key=? AND expires>?
+		)`, prior, req.Device.ID, prior, req.Device.ID, req.Key, now).Scan(&known)
+		if err != nil {
+			return result, err
+		}
+		if !known {
+			return result, core.ErrUnauthorized
+		}
 	}
 
 	// Reserve a KDF slot before the write lock. Rate limits and the version

@@ -138,6 +138,7 @@ admin/prerolls_api.go prerollRoutes GET /api/admin/prerolls | read
 admin/prerolls_api.go prerollRoutes GET /api/admin/prerolls/{id}/plays | read
 admin/prerolls_api.go prerollRoutes GET /api/admin/prerolls/{id}/preview | read
 admin/prerolls_api.go prerollRoutes GET /api/admin/prerolls/{id}/thumb | derived
+admin/profile_groups.go profileGroupRoutes GET /api/viewer-groups | read
 admin/vela.go velaRoutes pattern method + " /api/vela/" + action | mount
 admin/vela_skins.go velaSkinRoutes GET /api/vela/skins | read
 admin/viewers_api.go personalizationRoutes GET /api/insights/activity | read

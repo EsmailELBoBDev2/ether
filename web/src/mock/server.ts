@@ -118,6 +118,7 @@ const MOCK_EQUIVALENTS: Record<string, string[]> = {
 const NOW = () => new Date();
 
 export interface FakeOptions {
+  watchTogether?: "open" | "empty" | "off";
   ownerContact?: boolean;
   arrDemo?: boolean;
   manualTitles?: boolean;
@@ -5126,6 +5127,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
     if (p === "/me/owner-contact" && method === "GET") {
       return json({ contact: state.config.server.contact ?? {} });
+    }
+    if (p === "/me/watch-together" && method === "GET" && opts.watchTogether) {
+      const jellyfin = state.config.frontends?.jellyfin;
+      if (!jellyfin?.enabled) return json({ available: false, rooms: [] });
+      return json({
+        available: true,
+        webUrl: `${jellyfin.publishedAddresses?.[0] ?? "http://ether.local/jellyfin"}/web/`,
+        rooms:
+          opts.watchTogether === "open"
+            ? [
+                { name: "Friday movie night", state: "playing", members: 4 },
+                { name: "After dinner", state: "paused", members: 2 },
+                { name: "Weekend watch", state: "waiting", members: 1 },
+              ]
+            : [],
+      });
     }
     if (opts.ownerContact && p === "/me/invite/redeem" && method === "POST") {
       if ((body as { secret?: string }).secret === "mock-secret") {

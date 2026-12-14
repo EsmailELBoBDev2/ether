@@ -553,7 +553,9 @@ func (p *pool) decodeHedge(ctx context.Context, c *Conn, id string) (*yenc.Part,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return c.BodyDecode(readCtx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
+	limit := articleDecodeLimit(ctx)
+	part, err := c.BodyDecode(readCtx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
+	return part, articleDecodeError(err, p.o.MaxArticleSize, limit)
 }
 
 // superseded reports whether a fetch or its parent was cancelled because the

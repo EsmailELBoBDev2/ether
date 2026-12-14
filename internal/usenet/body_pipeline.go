@@ -15,8 +15,9 @@ import (
 )
 
 type bodyKey struct {
-	id, group string
-	prio      core.Priority
+	id, group   string
+	prio        core.Priority
+	decodeLimit int64
 }
 type bodyFlight struct {
 	key          bodyKey
@@ -71,6 +72,7 @@ func (p *pool) body(ctx context.Context, id string, groups []string, prio core.P
 	}
 	prio = clampPriority(prio)
 	key := p.bodyKeyFor(id, groups, prio)
+	key.decodeLimit = articleDecodeLimit(ctx)
 	part, wire, err = p.bodyOnce(ctx, key, true, progress)
 	if prio == core.PriorityLive && err == errLeftTail {
 		var retryWire int64
@@ -206,7 +208,12 @@ func (p *pool) bodyKeyFor(id string, groups []string, prio core.Priority) bodyKe
 // joinable reports whether a BODY request would join work already in flight
 // here rather than start its own.
 func (p *pool) joinable(id string, groups []string, prio core.Priority) bool {
+	return p.joinableLimited(id, groups, prio, 0)
+}
+
+func (p *pool) joinableLimited(id string, groups []string, prio core.Priority, limit int64) bool {
 	key := p.bodyKeyFor(id, groups, prio)
+	key.decodeLimit = limit
 	p.bodyMu.Lock()
 	defer p.bodyMu.Unlock()
 	return p.findBodyLocked(key, true) != nil
@@ -234,7 +241,7 @@ func (p *pool) findBodyLocked(key bodyKey, speculative bool) *bodyFlight {
 		f = nil
 		if key.prio == core.PriorityLive && speculative {
 			for prio := core.PriorityReadahead; prio <= core.PriorityPrefetch; prio++ {
-				candidate := p.bodyFlights[bodyKey{id: key.id, group: key.group, prio: prio}]
+				candidate := p.bodyFlights[bodyKey{id: key.id, group: key.group, prio: prio, decodeLimit: key.decodeLimit}]
 				if candidate != nil && candidate.started && candidate.ctx.Err() == nil {
 					f = candidate
 					break
@@ -463,7 +470,7 @@ func (p *pool) bodyWorker(prio core.Priority) {
 			// A raised tail is the furthest speculative work in the queue.
 			for i := len(q) - 1; i >= spare; i-- {
 				candidate := q[i]
-				if candidate.raised && !candidate.solo && candidate.key.group == f.key.group &&
+				if candidate.raised && !candidate.solo && candidate.key.group == f.key.group && candidate.key.decodeLimit == f.key.decodeLimit &&
 					candidate.ctx.Err() == nil && !closedTo(candidate) {
 					batch = append(batch, candidate)
 					q = slices.Delete(q, i, i+1)
@@ -474,7 +481,7 @@ func (p *pool) bodyWorker(prio core.Priority) {
 		}
 		for i := 0; i < len(q) && len(batch) < depth && len(batch) <= extra; {
 			candidate := q[i]
-			if !candidate.raised && !candidate.solo && candidate.key.group == f.key.group && candidate.ctx.Err() == nil {
+			if !candidate.raised && !candidate.solo && candidate.key.group == f.key.group && candidate.key.decodeLimit == f.key.decodeLimit && candidate.ctx.Err() == nil {
 				batch = append(batch, candidate)
 				q = slices.Delete(q, i, i+1)
 			} else {
@@ -554,7 +561,8 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 	beforeWire := c.wireBytes()
 	mark := beforeWire
 	batchStart := time.Now()
-	opt := &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize}
+	limit := batch[0].key.decodeLimit
+	opt := &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)}
 	var report func(yenc.Header, []byte)
 	if f := batch[0]; f.solo {
 		if ctx, ok := f.ctx.(*progressiveBodyContext); ok {
@@ -575,6 +583,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		}
 	}, func(i int, part *yenc.Part, err error) {
 		f := batch[i]
+		err = articleDecodeError(err, p.o.MaxArticleSize, limit)
 		if i+1 < len(batch) {
 			p.bodyMu.Lock()
 			next := batch[i+1]

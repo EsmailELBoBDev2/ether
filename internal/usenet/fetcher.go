@@ -597,7 +597,7 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 	req := routeReq{prio: rprio}
 	metered := core.MeteredUsenetBody(ctx)
 	if !metered {
-		req.joinable = func(p *pool) bool { return p.joinable(id, groups, rprio) }
+		req.joinable = func(p *pool) bool { return p.joinableLimited(id, groups, rprio, articleDecodeLimit(ctx)) }
 	}
 	err := f.each(ctx, id, "fetch-body", req, func(ctx context.Context, p *pool) error {
 		if core.IsBackgroundCheck(ctx) {
@@ -694,7 +694,9 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 				return err
 			}
 		}
-		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
+		limit := articleDecodeLimit(ctx)
+		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
+		err = articleDecodeError(err, p.o.MaxArticleSize, limit)
 		if spendErr != nil {
 			_ = c.Close()
 			return spendErr
@@ -1446,7 +1448,7 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 			case errors.Is(err, errSpeculativePause):
 				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
 				break attempts
-			case errors.Is(err, core.ErrBudgetExhausted):
+			case errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, ErrArticleDecodeLimit):
 				return err
 			case errors.Is(err, errArticleSlotMismatch):
 				// Identity is specific to the calling NZB's slot. Do not

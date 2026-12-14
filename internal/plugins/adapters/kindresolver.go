@@ -497,6 +497,9 @@ func (r *KindResolver) openSingleSource(ctx context.Context, rec pluginitems.Kin
 	defer func() {
 		r.recordKindDecision(ctx, rec.PluginID, item, targetSrc, candidates, false, err)
 	}()
+	if r.executableKindSource(targetSrc) {
+		return nil, core.ErrNotMediaFile
+	}
 	ksDeps := r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil)
 	bs, err := kindstream.Open(ctx, targetSrc, ksDeps)
 	if err != nil {
@@ -962,6 +965,9 @@ func (r *KindResolver) KindVersions(ctx context.Context, viewer *core.Viewer, ke
 	rejectedLocal := false
 	for _, src := range sources {
 		if src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt {
+			continue
+		}
+		if r.executableKindSource(src) {
 			continue
 		}
 		var localPath string
@@ -3180,7 +3186,7 @@ func flightKeyForItemSource(ref core.ItemRef, partIdx *int, source string) resol
 // failed in playback. It does not look at exclusions or provider backoff.
 func (r *KindResolver) savedWinnerForOpen(ctx context.Context, item core.KindItem, partIdx *int) (src core.PlayableSource, ok, expired bool, err error) {
 	src, ok, expired, err = r.items.GetPartResolutionForOpen(ctx, item.Ref, partIdx)
-	if err != nil || !ok {
+	if err != nil || !ok || r.executableKindSource(src) {
 		return src, false, expired, err
 	}
 	// Saving a candidate list can refresh the row TTL without refreshing the
@@ -4004,7 +4010,7 @@ func (r *KindResolver) filterAndOrderCandidates(pluginID string, sources []core.
 		if src.ExpiresAt > 0 && nowUnix >= src.ExpiresAt {
 			continue
 		}
-		if r.stereoKindSource(pluginID, src, defaultTitle) || sourceExcluded(src, defaultTitle, exclude) {
+		if r.executableKindSource(src) || r.stereoKindSource(pluginID, src, defaultTitle) || sourceExcluded(src, defaultTitle, exclude) {
 			continue
 		}
 		if r.isSourceBackingOff(src) {
@@ -4532,6 +4538,10 @@ func stereoKindSource(src core.PlayableSource, title string) bool {
 	return releaseparse.IsStereo(releaseparse.StereoLayout(playableSourceRelease(src, title), "", core.MediaInfo{}))
 }
 
+func (r *KindResolver) executableKindSource(src core.PlayableSource) bool {
+	return r.resolver.ExecutableRelease(playableSourceRelease(src, ""))
+}
+
 func (r *KindResolver) stereoKindSource(pluginID string, src core.PlayableSource, title string) bool {
 	if info, ok := r.cachedSourceProbe(pluginID, src, "", 0); ok {
 		if video := info.Video(); video != nil && video.Stereo3D != "" {
@@ -4853,6 +4863,9 @@ func (r *KindResolver) stripCandidateAuth(cand core.SourceCandidate) core.Source
 
 func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release) (_ core.MediaSource, err error) {
 	defer func() { err = logredact.SourceError(err) }()
+	if r.resolver.ExecutableRelease(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	start := time.Now()
 	rel = r.stripReleaseAuth(rel)
 	if rel.Protocol == core.ProtocolTorrent || rel.InfoHash != "" || rel.MagnetURL != "" {

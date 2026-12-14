@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -372,8 +373,17 @@ func (s *Service) markBadContentLocked(keys []string, mark badMark) {
 }
 
 func (s *Service) isBadRelease(rel core.Release, extraKeys ...string) bool {
+	if s.ExecutableRelease(rel) {
+		return true
+	}
 	_, ok := s.badReasonRelease(rel, extraKeys...)
 	return ok
+}
+
+// ExecutableRelease is shared by ranking and plugin search. The name rule also
+// applies when the plugin host is running without a resolver service.
+func (s *Service) ExecutableRelease(rel core.Release) bool {
+	return releaseparse.HasExecutableName(rel)
 }
 
 func (s *Service) badReasonRelease(rel core.Release, extraKeys ...string) (string, bool) {

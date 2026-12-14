@@ -2844,6 +2844,9 @@ func (c *Client) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
 // the indexer: false for an NZB read from the vault or one taken from
 // another caller's download. Only the indexer's own downloads are grabs.
 func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte, bool, error) {
+	if releaseparse.HasExecutableName(r) {
+		return nil, false, core.ErrNotMediaFile
+	}
 	if !c.Config().Enabled {
 		return nil, false, core.ErrNotAvailable
 	}

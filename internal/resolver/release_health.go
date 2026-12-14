@@ -24,6 +24,9 @@ func (s *Service) checkReleaseChoice(ctx context.Context, rel core.Release, data
 // FetchPlaybackNZB also serves playback's direct alternate path, which
 // bypasses resolver ranking and validation.
 func (s *Service) FetchPlaybackNZB(ctx context.Context, rel core.Release, fetch func(context.Context, core.Release) ([]byte, error)) ([]byte, error) {
+	if s.ExecutableRelease(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	ctx = releasehealth.WithLookupBudget(ctx)
 	enabled := !core.IsOwnerPinnedRelease(ctx, rel.ID) && s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet
 	if enabled {

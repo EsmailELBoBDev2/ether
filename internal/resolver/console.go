@@ -834,7 +834,7 @@ func (s *Service) SeasonReleases(ctx context.Context, season *core.Title, episod
 		}
 		for ri, ct := range trace.Candidates {
 			rel := results[ri]
-			if ct.Rejected && !ct.Pinned {
+			if ct.Rejected && !ct.Pinned && ct.Reason != core.ReasonNotMediaFile {
 				continue
 			}
 			cr := ConsoleRelease{

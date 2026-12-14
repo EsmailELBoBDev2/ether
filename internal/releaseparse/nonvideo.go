@@ -55,6 +55,12 @@ func IsExecutableRelease(s string) bool {
 	return strings.Contains(s, ".") && reExecutableTail.MatchString(cleanReleaseExtTarget(s))
 }
 
+// HasExecutableName applies the release-name rule to explicit file selections too.
+func HasExecutableName(rel core.Release) bool {
+	return IsExecutableRelease(rel.Name) || IsExecutableRelease(rel.FileName) ||
+		rel.Target != nil && (IsExecutableRelease(rel.Target.ExactFile) || IsExecutableRelease(rel.Target.Member))
+}
+
 // IsBaitFile also recognizes legacy video double extensions with extra tags.
 func IsBaitFile(s string) bool {
 	trimmed := cleanReleaseExtTarget(s)

@@ -49,6 +49,9 @@ func (r *KindResolver) kindDiagnosticRelease(ctx context.Context, src core.Playa
 }
 
 func (r *KindResolver) fetchPluginNZB(ctx context.Context, rel core.Release) ([]byte, error) {
+	if r.resolver.ExecutableRelease(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	if r.pluginNZBs == nil {
 		return r.indexer.FetchNZB(ctx, rel)
 	}

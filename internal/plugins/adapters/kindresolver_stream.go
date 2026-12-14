@@ -382,6 +382,13 @@ func (r *KindResolver) folderFileRefs(ctx context.Context, rels []core.Release) 
 }
 
 func (r *KindResolver) scoreIndexerReleases(ctx context.Context, query, profile string, rels []core.Release) ([]core.SourceCandidate, error) {
+	kept := rels[:0:0]
+	for _, rel := range rels {
+		if !r.resolver.ExecutableRelease(rel) {
+			kept = append(kept, rel)
+		}
+	}
+	rels = kept
 	if len(rels) == 0 {
 		return []core.SourceCandidate{}, nil
 	}

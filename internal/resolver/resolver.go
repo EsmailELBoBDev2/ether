@@ -3630,7 +3630,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			rel.Target.OriginalLanguage = movieOrig
 		}
 		in := rankInput{rel: rel, request: candReq, seasonEvidence: seasonEvidence}
-		if nonVideoRelease(rel, t, sreq) {
+		if s.ExecutableRelease(rel) {
+			in.identityReason = core.ReasonNotMediaFile
+		} else if nonVideoRelease(rel, t, sreq) {
 			in.identityReason = ReasonNotAVideoFile
 		} else {
 			in.identityReason = identity.reject(rel, t, candReq)
@@ -3692,7 +3694,8 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			// The preference attempt already traced this release.
 			continue
 		}
-		if (pinID != "" && rel.ID == pinID) || (env.consolePin != nil && sameConsoleSource(rel, *env.consolePin)) {
+		pinned := (pinID != "" && rel.ID == pinID) || (env.consolePin != nil && sameConsoleSource(rel, *env.consolePin))
+		if pinned && inputs[ri].identityReason != core.ReasonNotMediaFile {
 			tr := -1
 			if trace != nil {
 				tr = len(trace.Candidates)
@@ -3714,6 +3717,13 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			// Keep the historical per-episode trace ID for a rejected pack.
 			ct.PackID = rel.ID
 			ct.ReleaseID = core.TargetReleaseID(rel.ID, core.ReleaseTarget{Season: candidateReq.Season, Episode: candidateReq.Episode})
+		}
+		if in.identityReason == core.ReasonNotMediaFile {
+			ct.Rejected, ct.Reason, ct.Pinned = true, core.ReasonNotMediaFile, pinned
+			if trace != nil {
+				trace.Candidates = append(trace.Candidates, ct)
+			}
+			continue
 		}
 		if !s.ChannelSourceAllowed(sizedForEpisode(rel), req.Client, t) {
 			clientRejected = true
@@ -4404,6 +4414,9 @@ func (s *Service) rejectReason(rel core.Release, t *core.Title, sreq core.Search
 
 func (s *Service) rejectReasonFor(rel core.Release, t *core.Title, sreq core.SearchRequest,
 	profile core.QualityProfile, rcfg config.Resolver, caps core.ClientCaps, exclude map[string]bool, preferred bool, user *core.User, probedLangs []string, env rankEnv, identity *releaseIdentityCheck) string {
+	if s.ExecutableRelease(rel) {
+		return core.ReasonNotMediaFile
+	}
 	// Usenet passwords are supplied by NZB metadata and validated by the engine.
 	if rel.Password && rel.Protocol == core.ProtocolTorrent {
 		return "passworded"

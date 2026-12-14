@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -181,19 +182,34 @@ func (s *Service) DeleteReel(ctx context.Context, id string) error {
 		return e
 	}
 	defer tx.Rollback()
+	if e = lockReelBudget(ctx, tx); e != nil {
+		return e
+	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM onair_imports WHERE reel_id=?", id); e != nil {
 		return e
 	}
-	if _, e = tx.ExecContext(ctx, "DELETE FROM onair_reel_clips WHERE reel_id=?", id); e != nil {
+	rows, e := tx.QueryContext(ctx, "DELETE FROM onair_reel_clips WHERE reel_id=? RETURNING source_digest", id)
+	if e != nil {
+		return e
+	}
+	digests := []string{}
+	for rows.Next() {
+		var digest string
+		if e = rows.Scan(&digest); e != nil {
+			rows.Close()
+			return e
+		}
+		digests = append(digests, digest)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
 		return e
 	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM onair_reels WHERE id=?", id); e != nil {
 		return e
 	}
-	digests := make([]string, 0, len(r.Clips))
-	for _, c := range r.Clips {
-		digests = append(digests, c.SourceDigest)
-	}
+
 	if e = s.dropUnusedReelSources(ctx, tx, digests); e != nil {
 		return e
 	}
@@ -269,17 +285,19 @@ func (s *Service) uploadClip(ctx context.Context, reel, name, source, attributio
 	if n == 0 || n > 500<<20 {
 		return ReelClip{}, fmt.Errorf("clip maximum 500 MB")
 	}
-	a, e := s.putReelAsset(ctx, name, f.Name(), hex.EncodeToString(h.Sum(nil)), n)
-	if e != nil {
-		return ReelClip{}, e
-	}
-	c := ReelClip{Source: source, Attribution: attribution, ID: newID(), Name: name, SourceDigest: a.Digest, Status: "converting", Size: n}
+	digest := hex.EncodeToString(h.Sum(nil))
+	c := ReelClip{Source: source, Attribution: attribution, ID: newID(), Name: name, SourceDigest: digest, Status: "converting", Size: n}
 	if len(importID) > 0 {
 		c.ID = importID[0]
 	}
 	c.Preview = "/ether/api/onair/reels/" + reel + "/clips/" + c.ID + "/preview"
 	data, _ := json.Marshal(c)
-	_, e = s.db.ExecContext(ctx, "INSERT INTO onair_reel_clips(id,reel_id,name,duration_ms,source_digest,status,created_at,data) VALUES(?,?,?,0,?,'converting',?,?) ON CONFLICT(id) DO NOTHING", c.ID, reel, c.Name, a.Digest, time.Now().UnixNano(), string(data))
+	_, e = s.putReelAsset(ctx, name, f.Name(), digest, n, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO onair_reel_clips(id,reel_id,name,duration_ms,source_digest,status,created_at,data) VALUES(?,?,?,0,?,'converting',?,?) ON CONFLICT(id) DO NOTHING",
+			c.ID, reel, c.Name, digest, time.Now().UnixNano(), string(data))
+		return err
+	})
+
 	if e != nil {
 		return c, e
 	}
@@ -325,6 +343,7 @@ func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err
 	if !hasVideo {
 		return fmt.Errorf("clip has no video")
 	}
+	s.storeAssetFacts(ctx, c.SourceDigest, mediaAssetFacts(info))
 	r, err := s.Reel(ctx, reel)
 	if err != nil {
 		return err
@@ -572,6 +591,9 @@ func (s *Service) deleteClipRow(ctx context.Context, reel string, c ReelClip) er
 		return e
 	}
 	defer tx.Rollback()
+	if e = lockReelBudget(ctx, tx); e != nil {
+		return e
+	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM onair_reel_clips WHERE reel_id=? AND id=?", reel, c.ID); e != nil {
 		return e
 	}
@@ -591,33 +613,25 @@ func (s *Service) deleteClipRow(ctx context.Context, reel string, c ReelClip) er
 // and kept counting against the reel budget. The caller holds assetMu,
 // taken before its transaction.
 func (s *Service) dropUnusedReelSources(ctx context.Context, tx *sql.Tx, digests []string) error {
-	channels, e := s.hasChannelAssets(ctx)
-	if e != nil {
-		return e
-	}
-	query := `DELETE FROM onair_assets WHERE digest=? AND kind='reel' AND NOT EXISTS(SELECT 1 FROM onair_reel_clips WHERE source_digest=?) AND NOT EXISTS(SELECT 1 FROM onair_looks WHERE data LIKE ?) AND NOT EXISTS(SELECT 1 FROM onair_families WHERE data LIKE ?)`
-	if channels {
-		query += ` AND NOT EXISTS(SELECT 1 FROM livetv_channels WHERE data LIKE ?)`
-	}
 	seen := map[string]bool{}
 	for _, d := range digests {
 		if d == "" || seen[d] {
 			continue
 		}
 		seen[d] = true
-		like := "%" + d + "%"
-		args := []any{d, d, like, like}
-		if channels {
-			args = append(args, like)
+		var size int64
+		err := tx.QueryRowContext(ctx, `DELETE FROM onair_reel_sources WHERE digest=?
+            AND NOT EXISTS(SELECT 1 FROM onair_reel_clips WHERE source_digest=?) RETURNING size`, d, d).Scan(&size)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
-		res, e := tx.ExecContext(ctx, query, args...)
-		if e != nil {
-			return e
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			if _, e = tx.ExecContext(ctx, "DELETE FROM onair_asset_replicas WHERE digest=?", d); e != nil {
-				return e
+		if size > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE onair_settings SET v=CAST(CAST(v AS BIGINT)-? AS TEXT) WHERE k='reel_bytes'", size); err != nil {
+				return err
 			}
+		}
+		if err := s.deleteUnusedAsset(ctx, tx, d, true); err != nil {
+			return err
 		}
 	}
 	return nil

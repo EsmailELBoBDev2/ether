@@ -1498,7 +1498,7 @@ func (s *Service) loadAssets(ctx context.Context, j *renderJob) error {
 	collectSceneAssets(j.Doc.Layers, j.Bind.Bindings, refs)
 	for _, key := range []string{"type.display", "type.mono", "type.body", "logo", "brand.logo"} {
 		d, _ := j.Bind.Tokens[key].(string)
-		if len(d) == 64 {
+		if assetDigest(d) {
 			refs[d] = d
 		}
 	}
@@ -1511,7 +1511,7 @@ func (s *Service) loadAssets(ctx context.Context, j *renderJob) error {
 			j.Bind.Slots[slot] = d
 			continue
 		}
-		if len(d) != 64 {
+		if !assetDigest(d) {
 			if d != "" && s.o.Artwork != nil {
 				im, e := s.o.Artwork(ctx, d)
 				if e != nil {
@@ -1532,6 +1532,9 @@ func (s *Service) loadAssets(ctx context.Context, j *renderJob) error {
 		var kind, mime string
 		if e := s.db.QueryRowContext(ctx, "SELECT kind,mime FROM onair_assets WHERE digest=?", d).Scan(&kind, &mime); e != nil {
 			return e
+		}
+		if kind != "image" && kind != "font" {
+			return fmt.Errorf("choose an available image or font")
 		}
 		b, e := s.assetBytes(ctx, d)
 		if e != nil {

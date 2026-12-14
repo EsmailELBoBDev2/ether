@@ -15,6 +15,14 @@ import (
 )
 
 func init() {
+	store.Register("onair", 8, `
+        CREATE TABLE onair_reel_sources(digest TEXT PRIMARY KEY REFERENCES onair_assets(digest),size BIGINT NOT NULL);
+        INSERT INTO onair_reel_sources(digest,size)
+            SELECT a.digest,a.size FROM onair_assets a WHERE a.size>0
+            AND EXISTS(SELECT 1 FROM onair_reel_clips c WHERE c.source_digest=a.digest);
+        INSERT INTO onair_settings(k,v) SELECT 'reel_bytes',CAST(COALESCE(SUM(size),0) AS TEXT) FROM onair_reel_sources;
+        UPDATE onair_assets SET duration_ms=NULL WHERE kind IN ('video','audio','reel') AND duration_ms=0 AND stored<>'link';
+    `)
 	store.Register("onair", 7, "")
 	store.RegisterApply("onair", 7, migrateLookAssets)
 	store.Register("onair", 6, `DROP TABLE IF EXISTS onair_copy;`)

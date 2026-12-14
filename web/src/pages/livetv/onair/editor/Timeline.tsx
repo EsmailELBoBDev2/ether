@@ -27,6 +27,7 @@ import {
 } from "./keyframes";
 import { applyAnimation, presets, type AnimationPreset } from "./animation-presets";
 import { SoundLane } from "./SoundLane";
+import { soundOffset } from "./studio-validation";
 
 import { onair } from "../model";
 import { LibraryPicker } from "../../library/LibraryPicker";
@@ -393,7 +394,7 @@ export function Timeline(p: {
         {
           id: uuid(),
           assetDigest: a.digest,
-          at: p.time,
+          at: soundOffset(p.time, p.duration),
           start: 0,
           end: a.durationMs ? a.durationMs / 1000 : undefined,
           volume: 1,

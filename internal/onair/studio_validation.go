@@ -14,6 +14,21 @@ import (
 
 var controlToken = regexp.MustCompile(`\{control\.([^{}]+)\}`)
 
+// Keep these editor-facing rules in sync with the Studio validation corpus.
+func validRoleDuration(seconds float64) bool {
+	return seconds >= 4 && seconds <= 30 && math.Mod(seconds, 4) == 0
+}
+
+func validSoundSettings(snd SceneSound, duration float64) bool {
+	nonnegative := func(seconds float64) bool {
+		return seconds >= 0 && !math.IsInf(seconds, 0)
+	}
+	return snd.ID != "" && snd.AssetDigest != "" && snd.At >= 0 && snd.At < duration &&
+		nonnegative(snd.Start) && snd.Volume >= 0 && snd.Volume <= 1 &&
+		nonnegative(snd.FadeIn) && nonnegative(snd.FadeOut) &&
+		(snd.End == nil || (nonnegative(*snd.End) && *snd.End > snd.Start))
+}
+
 func validateScenes(ctx context.Context, assets lookAssetQueryer, l Look) error {
 	controls := map[string]StyleControl{}
 	for _, c := range l.Controls {
@@ -36,7 +51,7 @@ func validateScenes(ctx context.Context, assets lookAssetQueryer, l Look) error 
 		controls[c.ID] = c
 	}
 	for role, c := range l.Roles {
-		if c.Duration < 4 || c.Duration > 30 || math.Mod(c.Duration, 4) != 0 {
+		if !validRoleDuration(c.Duration) {
 			return fmt.Errorf("%s duration must be a multiple of 4 between 4 and 30 seconds", role)
 		}
 	}
@@ -85,7 +100,7 @@ func validateScenes(ctx context.Context, assets lookAssetQueryer, l Look) error 
 		}
 		soundIDs := map[string]bool{}
 		for _, snd := range sc.Sounds {
-			if snd.ID == "" || soundIDs[snd.ID] || snd.AssetDigest == "" || snd.At < 0 || snd.At >= role.Duration || snd.Start < 0 || snd.Volume < 0 || snd.Volume > 1 || snd.FadeIn < 0 || snd.FadeOut < 0 || (snd.End != nil && *snd.End <= snd.Start) {
+			if soundIDs[snd.ID] || !validSoundSettings(snd, role.Duration) {
 				return fmt.Errorf("%s, sound %q: check id, trim, offset, fades and volume", where, snd.ID)
 			}
 			soundIDs[snd.ID] = true

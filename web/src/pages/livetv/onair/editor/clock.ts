@@ -8,7 +8,10 @@ export function useStageClock(
     [loop, setLoop] = useState(opts.loop ?? true),
     [rate, setRate] = useState(opts.rate ?? 1);
   const current = useRef(time);
-  current.current = time;
+  current.current = Math.min(time, duration);
+  useEffect(() => {
+    setTime((previous) => Math.min(previous, duration));
+  }, [duration]);
   useEffect(() => {
     if (!playing) return;
     let frame = 0,
@@ -31,7 +34,7 @@ export function useStageClock(
     return () => cancelAnimationFrame(frame);
   }, [duration, playing, loop, rate]);
   return {
-    time,
+    time: Math.min(time, duration),
     playing,
     setPlaying,
     seek: (t: number) => setTime(Math.max(0, Math.min(duration, t))),

@@ -3804,7 +3804,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 				if directCheck {
 					directRejection, checked = sourceDecision.DirectPlayCheck(facts, deviceCaps)
 				}
-				if checked && directRejection != "" {
+				if checked && directRejection != "" && !probed && rel.Info.Container == "" {
+					// An estimated container defaults to MKV. Probe the source
+					// before treating that guess as a direct-play rejection.
+					videoPenalty, audio, native = 0, audioUnknown, false
+				} else if checked && directRejection != "" {
 					videoPenalty = max(2, videoPenalty)
 					ct.CompatibilityReason = directRejection
 				} else if checked {

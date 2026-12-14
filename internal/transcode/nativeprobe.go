@@ -1212,7 +1212,7 @@ func mkvTracksOf(b []byte) ([]mkvTrack, error) {
 }
 
 const (
-	mkvVideoTrack, mkvAudioTrack, mkvSubtitleTrack, mkvMetadataTrack = 1, 2, 0x11, 0x21
+	mkvTrackKindVideo, mkvTrackKindAudio, mkvTrackKindSubtitle, mkvTrackKindMetadata = 1, 2, 0x11, 0x21
 )
 
 // demuxed mirrors which tracks take a stream index in FFmpeg's demuxer.
@@ -1222,11 +1222,11 @@ func (t mkvTrack) demuxed() bool {
 	}
 	lead := t.codecID[0]
 	switch t.kind {
-	case mkvVideoTrack:
+	case mkvTrackKindVideo:
 		return lead == 'V'
-	case mkvAudioTrack:
+	case mkvTrackKindAudio:
 		return lead == 'A'
-	case mkvSubtitleTrack, mkvMetadataTrack:
+	case mkvTrackKindSubtitle, mkvTrackKindMetadata:
 		return lead == 'D' || lead == 'S'
 	}
 	return false
@@ -1241,7 +1241,7 @@ func (t mkvTrack) stream(index int) (core.StreamInfo, bool, error) {
 	if t.encrypted || t.privScoped {
 		return core.StreamInfo{}, false, incomplete("encrypted or compressed codec private")
 	}
-	if t.kind == mkvMetadataTrack {
+	if t.kind == mkvTrackKindMetadata {
 		return core.StreamInfo{}, true, nil
 	}
 	si := core.StreamInfo{Index: index, Title: t.name, Default: t.flagDefault, Forced: t.forced}
@@ -1261,10 +1261,10 @@ func (t mkvTrack) stream(index int) (core.StreamInfo, bool, error) {
 	}
 	var err error
 	switch t.kind {
-	case mkvVideoTrack:
+	case mkvTrackKindVideo:
 		si.Type = "video"
 		err = t.video(&si)
-	case mkvAudioTrack:
+	case mkvTrackKindAudio:
 		si.Type = "audio"
 		if !t.hasLanguage && bcpLanguage == "" {
 			si.ImplicitLanguage, si.Language = si.Language, ""

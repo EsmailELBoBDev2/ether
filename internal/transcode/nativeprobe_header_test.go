@@ -27,17 +27,25 @@ func TestCompleteMatroskaSubtitleTracksAfterPartialProbe(t *testing.T) {
 		el(mkvTrackEntry, elU(mkvTrackNumber, 7), elU(mkvTrackType, 0x11), elS(mkvCodecID, "S_HDMV/PGS"), elS(mkvLanguage, "eng"), elU(mkvFlagForced, 1)),
 		el(mkvTrackEntry, elU(mkvTrackNumber, 8), elU(mkvTrackType, 0x11), elS(mkvCodecID, "S_VOBSUB")),
 		el(mkvTrackEntry, elU(mkvTrackNumber, 9), elU(mkvTrackType, 0x11), elS(mkvCodecID, "S_DVBSUB")),
+		el(mkvTrackEntry, elU(mkvTrackNumber, 10), elU(mkvTrackType, 0x11), elS(mkvCodecID, "S_TEXT/UTF8")),
 	)
 	file := append(el(mkvEBML, elS(mkvDocType, "matroska")), el(mkvSegment, tracks)...)
 	ctx := context.Background()
 	info := core.MediaInfo{Container: "mkv", Duration: time.Hour, StreamListIncomplete: true, Streams: []core.StreamInfo{
 		{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160},
 		{Index: 1, Type: "audio", Codec: "truehd", Channels: 8, SampleRate: 48000},
+		{Index: 3, Type: "subtitle", Codec: "unknown"},
+		{Index: 5, Type: "subtitle", Codec: "subrip", Title: "Existing text"},
 	}}
+	wrong := core.CloneMediaInfo(info)
+	wrong.Streams[2].Index = 0 // mismatched index is unsafe to supplement
+	if CompleteMatroskaSubtitleTracks(ctx, bytes.NewReader(file), int64(len(file)), &wrong) {
+		t.Fatal("merged tracks with contradictory indexes")
+	}
 	if !CompleteMatroskaSubtitleTracks(ctx, bytes.NewReader(file), int64(len(file)), &info) {
 		t.Fatal("did not recover the declared subtitle tracks")
 	}
-	if len(info.Streams) != 5 || info.StreamListIncomplete || info.Streams[1].Codec != "truehd" {
+	if len(info.Streams) != 6 || info.StreamListIncomplete || info.Streams[1].Codec != "truehd" || info.Streams[5].Title != "Existing text" {
 		t.Fatalf("unexpected completed probe: %+v", info)
 	}
 	for i, codec := range []string{"pgs", "vobsub", "dvbsub"} {

@@ -16,11 +16,6 @@ func CompleteMatroskaSubtitleTracks(ctx context.Context, src io.ReaderAt, size i
 	if info == nil || info.Estimated || info.Container != "mkv" || size <= 0 {
 		return false
 	}
-	if !info.StreamListIncomplete && slices.ContainsFunc(info.Streams, func(st core.StreamInfo) bool {
-		return st.Type == "subtitle" && st.Codec != "" && st.Codec != "unknown"
-	}) {
-		return false
-	}
 	s := &nativeSource{ctx: ctx, src: src, size: size, left: DefaultHeaderProbeBudget}
 	head, err := s.read(0, int(min(size, nativeHeadBytes)))
 	if err != nil {
@@ -37,8 +32,12 @@ func CompleteMatroskaSubtitleTracks(ctx context.Context, src io.ReaderAt, size i
 		if st.External || st.Index < 0 || st.Index >= len(header.Streams) {
 			return false
 		}
+		if _, duplicate := probed[st.Index]; duplicate {
+			return false
+		}
 		h := header.Streams[st.Index]
-		if h.Type != st.Type || (h.Codec != "" && st.Codec != "" && st.Codec != "unknown" && core.SubtitleCodecName(h.Codec) != core.SubtitleCodecName(st.Codec)) {
+		knownCodec := st.Codec != "" && st.Codec != "unknown"
+		if h.Type != st.Type || (h.Codec != "" && knownCodec && core.SubtitleCodecName(h.Codec) != core.SubtitleCodecName(st.Codec)) {
 			return false
 		}
 		probed[st.Index] = i
@@ -61,7 +60,7 @@ func CompleteMatroskaSubtitleTracks(ctx context.Context, src io.ReaderAt, size i
 				streams[i].ContainerTrackID = h.ContainerTrackID
 				changed = true
 			}
-		} else if !found {
+		} else if !found || (h.Type == "subtitle" && (streams[i].Codec == "" || streams[i].Codec == "unknown")) {
 			complete = false
 		}
 	}
@@ -88,11 +87,11 @@ func matroskaTrackList(data []byte) (*core.MediaInfo, error) {
 		i := len(list.Streams)
 		st := core.StreamInfo{Index: i}
 		switch t.kind {
-		case mkvVideoTrack:
+		case mkvTrackKindVideo:
 			st.Type = "video"
-		case mkvAudioTrack:
+		case mkvTrackKindAudio:
 			st.Type = "audio"
-		case mkvSubtitleTrack:
+		case mkvTrackKindSubtitle:
 			st.Type = "subtitle"
 			if track, ok, _ := t.stream(i); ok {
 				st = track

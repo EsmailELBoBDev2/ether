@@ -63,7 +63,7 @@ func (t *Thumbnails) claimPreviewTap(input, dir string, sequence int, at time.Du
 	}
 	for key, job := range t.running {
 		src := job.source
-		if job.canceled || job.tap != nil || src.InputURL != input || at >= src.Info.Duration || src.Request == nil {
+		if job.canceled || job.tap != nil || src.LocalLifetime != nil || src.InputURL != input || at >= src.Info.Duration || src.Request == nil {
 			continue
 		}
 		req := src.Request

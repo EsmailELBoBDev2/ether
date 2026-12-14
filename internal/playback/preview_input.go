@@ -16,6 +16,9 @@ import (
 // video packet. This byte budget applies across all FFmpeg range requests.
 const previewReadBudget = 8 << 20
 
+// Local seeks can decode from the previous keyframe to the requested time.
+const localPreviewReadBudget = 64 << 20
+
 type indexedPreviewReadKey struct{}
 
 type previewInput struct {
@@ -24,6 +27,7 @@ type previewInput struct {
 	header            []byte
 	cluster           int64
 	subtitle          bool
+	local             bool
 	transportSubtitle bool
 	remaining         atomic.Int64
 	reserved          atomic.Int64
@@ -32,7 +36,22 @@ type previewInput struct {
 
 // PreviewInput issues a bounded, expiring reader for a current loopback URL.
 func (m *Manager) PreviewInput(ctx context.Context, input string) (string, func(), error) {
+	if m.LocalPreviewLifetime(input) != nil {
+		url, _, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, localPreviewReadBudget, true, false, false)
+		return url, release, err
+	}
 	return m.newPreviewInput(ctx, input, nil, 0)
+}
+
+// LocalPreviewLifetime ties independent file seeks to the open generation.
+func (m *Manager) LocalPreviewLifetime(input string) context.Context {
+	g := m.generationFor(input)
+	if g != nil {
+		if _, ok := g.src.(core.LocalFileSource); ok {
+			return g.ctx
+		}
+	}
+	return nil
 }
 
 // IndexedPreviewInput skips container discovery and tail reads for Matroska
@@ -72,7 +91,7 @@ func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string,
 		// Blu-ray transport stream can spend most of a GiB on that span.
 		budget = 1152 << 20
 	}
-	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, budget, true, transport)
+	url, job, release, err := m.scopedBackgroundInput(ctx, input, nil, 0, budget, false, true, transport)
 	if err != nil {
 		return "", nil, err
 	}
@@ -83,18 +102,18 @@ func (m *Manager) ImageSubtitleInput(ctx context.Context, input string) (string,
 }
 
 func (m *Manager) newPreviewInput(ctx context.Context, input string, header []byte, cluster int64) (string, func(), error) {
-	url, _, release, err := m.scopedBackgroundInput(ctx, input, header, cluster, previewReadBudget, false, false)
+	url, _, release, err := m.scopedBackgroundInput(ctx, input, header, cluster, previewReadBudget, false, false, false)
 	return url, release, err
 }
 
-func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, header []byte, cluster, budget int64, subtitle, transportSubtitle bool) (string, *previewInput, func(), error) {
+func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, header []byte, cluster, budget int64, local, subtitle, transportSubtitle bool) (string, *previewInput, func(), error) {
 	path, ok := strings.CutPrefix(input, m.baseURL)
 	if !ok || !strings.HasPrefix(path, "/src/") || strings.ContainsAny(path, "?#") {
 		return "", nil, nil, core.ErrNotAvailable
 	}
 	token := rand.Text()
 	ctx, cancel := context.WithCancel(ctx)
-	job := &previewInput{ctx: ctx, path: path, header: header, cluster: cluster, subtitle: subtitle, transportSubtitle: transportSubtitle}
+	job := &previewInput{ctx: ctx, path: path, header: header, cluster: cluster, local: local, subtitle: subtitle, transportSubtitle: transportSubtitle}
 	job.remaining.Store(budget)
 	m.previewInputs.Store(token, job)
 	return input + "?background=1&preview=" + token, job, func() {
@@ -103,12 +122,12 @@ func (m *Manager) scopedBackgroundInput(ctx context.Context, input string, heade
 	}, nil
 }
 
-type subtitleBudgetWriter struct {
+type scopedReadBudgetWriter struct {
 	io.Writer
 	job *previewInput
 }
 
-func (w subtitleBudgetWriter) Write(p []byte) (int, error) {
+func (w scopedReadBudgetWriter) Write(p []byte) (int, error) {
 	// A demuxer can open a new range before the old response closes.
 	// Reserve only this chunk so an open-ended range leaves room to seek.
 	var allowed int64

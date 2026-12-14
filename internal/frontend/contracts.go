@@ -757,6 +757,7 @@ type KindMedia struct {
 	Name        string
 	Release     core.Release
 	MediaSource core.MediaSource
+	StoredMedia *core.MediaInfo
 }
 
 // KindLeaf is one playable leaf entry within a plugin kind container item.

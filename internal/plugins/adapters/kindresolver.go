@@ -42,6 +42,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"golang.org/x/sync/singleflight"
 )
 
 // maxRecentSourceCandidates bounds category-only recent-release searches
@@ -174,6 +175,7 @@ type cachedKindCandidates struct {
 // plugin content kinds and supplies the host-side ResolveSources callback for
 // plugins.KindBackends.
 type KindResolver struct {
+	fileProbes           singleflight.Group
 	mgr                  *plugins.Manager
 	libs                 *libraries.Service
 	items                *pluginitems.Service
@@ -565,6 +567,7 @@ func (r *KindResolver) kindMediaForSource(ctx context.Context, rec pluginitems.K
 		Name:        bs.Name(),
 		Release:     rel,
 		MediaSource: unwrapKindMediaSource(bs),
+		StoredMedia: r.openedFileProbe(ctx, item, bs),
 	}
 }
 
@@ -1470,6 +1473,7 @@ func (r *KindResolver) OpenKindPartExcluding(ctx context.Context, viewer *core.V
 			Name:        bs.Name(),
 			Release:     rel,
 			MediaSource: unwrapKindMediaSource(bs),
+			StoredMedia: r.openedFileProbe(ctx, item, bs),
 		}, nil
 	}
 
@@ -1660,6 +1664,7 @@ func (r *KindResolver) openPlayableItemMediaExcluding(ctx context.Context, rec p
 		Name:        bs.Name(),
 		Release:     rel,
 		MediaSource: unwrapKindMediaSource(bs),
+		StoredMedia: r.openedFileProbe(ctx, item, bs),
 	}, nil
 }
 
@@ -3137,7 +3142,7 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 				f.Close()
 				return nil, core.ErrSourceUnavailable
 			}
-			return &kindLocalFile{File: f, size: info.Size(), mime: src.MIME}, nil
+			return &kindLocalFile{File: f, size: info.Size(), mime: src.MIME, resolvedPath: resolved}, nil
 		},
 		HTTP:  r.http,
 		Cache: ns,
@@ -5188,9 +5193,13 @@ func extractItemSizeAndMIME(item core.KindItem, decl plugins.MediaKindMeta) (int
 
 type kindLocalFile struct {
 	*os.File
-	size int64
-	mime string
+	size         int64
+	mime         string
+	resolvedPath string
 }
+
+func (f *kindLocalFile) LocalFile() *os.File   { return f.File }
+func (f *kindLocalFile) LocalFilePath() string { return f.resolvedPath }
 
 func (f *kindLocalFile) Size() int64  { return f.size }
 func (f *kindLocalFile) Name() string { return filepath.Base(f.File.Name()) }

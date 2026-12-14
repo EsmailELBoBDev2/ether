@@ -68,7 +68,7 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	}
 	// Findroid reads the whole index in order. Group adjacent queued sheets
 	// so the fast prefetch doesn't fill the queue before it reaches far tiles.
-	if req.EarlyFrame && len(job.pending) > 0 {
+	if src.LocalLifetime == nil && req.EarlyFrame && len(job.pending) > 0 {
 		last := &job.pending[len(job.pending)-1]
 		window := *last.Request
 		if last.InputURL == src.InputURL && window.EarlyFrame && window.Slots+req.Slots <= maxPreviewWindowSlots &&
@@ -80,7 +80,11 @@ func (job *thumbJob) enqueuePreview(src core.TrickplaySource, interval time.Dura
 	}
 	const maxPendingWindows = 32
 	if len(job.pending) < maxPendingWindows {
-		job.pending = append(job.pending, src)
+		if src.LocalLifetime != nil && !req.Coarse && req.Slots == 1 {
+			job.pending = slices.Insert(job.pending, 0, src)
+		} else {
+			job.pending = append(job.pending, src)
+		}
 	}
 }
 
@@ -105,12 +109,25 @@ func (t *Thumbnails) previewSlots(duration time.Duration, req core.TrickplayRequ
 	return slots
 }
 
+func (t *Thumbnails) requestedPreviewSlots(duration time.Duration, req core.TrickplayRequest, local bool) []time.Duration {
+	if !local || req.Coarse {
+		return t.previewSlots(duration, req)
+	}
+	start := max(0, req.Start)
+	start -= start % t.interval
+	end := min(duration, start+time.Duration(min(req.Slots, maxPreviewWindowSlots))*t.interval)
+	if end <= start {
+		return nil
+	}
+	return seekSheetTargets(start, end, t.interval)
+}
+
 func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySource) {
 	if !previewSourceCurrent(ctx, src) {
 		return
 	}
 	toneMapped := keepsHDR(src.Info.Video())
-	if src.Request.EarlyFrame {
+	if src.Request.EarlyFrame && src.LocalLifetime == nil {
 		t.restorePreview(src.ReleaseID, toneMapped)
 		t.generateSeekSheet(ctx, src, toneMapped)
 		return
@@ -119,7 +136,8 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 		return
 	}
 	t.restorePreview(src.ReleaseID, toneMapped)
-	slots := t.previewSlots(src.Info.Duration, *src.Request)
+	local := src.LocalLifetime != nil
+	slots := t.requestedPreviewSlots(src.Info.Duration, *src.Request, local)
 	changed := false
 	extractionFailed := false
 	defer func() {
@@ -132,7 +150,9 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 	}()
 	previewBatch := 4
 	indexed := t.previewInput != nil && indexedPreviewVideo(src.Info) != nil
-	if indexed {
+	if local {
+		previewBatch = 1
+	} else if indexed {
 		previewBatch = 10
 	}
 	for start := 0; start < len(slots); {
@@ -198,8 +218,20 @@ func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySo
 			break // A complete index cannot be built from the remaining slots.
 		}
 		start = end
+		if local && start < len(slots) && src.Request.Slots != 1 {
+			t.mu.Lock()
+			job := t.running[src.ReleaseID]
+			yield := len(job.pending) > 0 && job.pending[0].LocalLifetime != nil && job.pending[0].Request.Slots == 1
+			if yield {
+				job.pending = append(job.pending, src)
+			}
+			t.mu.Unlock()
+			if yield {
+				return
+			}
+		}
 	}
-	if extractionFailed && previewSourceCurrent(ctx, src) {
+	if extractionFailed && !local && previewSourceCurrent(ctx, src) {
 		t.mu.Lock()
 		entry := t.entries[src.ReleaseID]
 		if ctx.Err() == nil && len(t.running[src.ReleaseID].pending) == 0 &&
@@ -320,6 +352,9 @@ const previewSeekLead = 150 * time.Millisecond
 // the small, finite clips. Ending each input at its first packet flushes
 // decoder reorder buffers immediately, even on HEVC sources with long GOPs.
 func (t *Thumbnails) extractPreviews(ctx context.Context, src core.TrickplaySource, targets []time.Duration) ([][]byte, error) {
+	if src.LocalLifetime != nil {
+		return t.extractLocalPreview(ctx, src, targets[0])
+	}
 	if t.waitForPlayback != nil {
 		ready, release, err := t.waitForPlayback(ctx)
 		if err != nil {

@@ -104,6 +104,7 @@ type thumbJob struct {
 }
 
 type thumbEntry struct {
+	local          bool
 	frames         map[time.Duration][]byte
 	slotTimes      []time.Duration
 	fallback       []byte
@@ -239,6 +240,12 @@ func (t *Thumbnails) EnsureTrickplay(_ context.Context, src core.TrickplaySource
 		return
 	}
 	e := t.entryLocked(src.ReleaseID)
+	if src.LocalLifetime != nil && t.demand {
+		e.local = true
+		req := *src.Request
+		req.Start -= req.Start % t.interval
+		src.Request = &req
+	}
 	if src.Info.Duration > 0 {
 		e.duration = src.Info.Duration
 	}
@@ -318,7 +325,7 @@ func (t *Thumbnails) trickplayFailedLocked(e *thumbEntry, request *core.Trickpla
 	// The caller has already checked for usable images. Retry only if
 	// this window has failed slots and still has some work left.
 	failed := false
-	for _, at := range t.previewSlots(e.duration, *request) {
+	for _, at := range t.requestedPreviewSlots(e.duration, *request, e.local) {
 		if e.failedSlots[at] {
 			failed = true
 		} else if len(e.frames[at]) == 0 {
@@ -377,6 +384,10 @@ func (t *Thumbnails) TrickplayFrame(releaseID string, at time.Duration) ([]byte,
 		return nil, false
 	}
 	t.touchLocked(e)
+	if e.local {
+		frame := e.frames[at-at%t.interval]
+		return append([]byte(nil), frame...), len(frame) != 0
+	}
 	var best, first time.Duration
 	found, haveFirst := false, false
 	for tm := range e.frames {
@@ -513,7 +524,7 @@ func (t *Thumbnails) TrickplaySheetSnapshot(releaseID string, duration time.Dura
 func (t *Thumbnails) entryLocked(releaseID string) *thumbEntry {
 	e, ok := t.entries[releaseID]
 	if !ok {
-		e = &thumbEntry{frames: map[time.Duration][]byte{}, interval: t.interval}
+		e = &thumbEntry{frames: map[time.Duration][]byte{}, interval: t.interval, local: strings.HasPrefix(releaseID, core.LocalTrickplayCachePrefix)}
 		t.entries[releaseID] = e
 	}
 	t.touchLocked(e)
@@ -795,6 +806,16 @@ func (t *Thumbnails) extractFrame(ctx context.Context, input string, at time.Dur
 // complete, the source stops answering, or the store closes.
 func (t *Thumbnails) generate(ctx context.Context, src core.TrickplaySource) {
 	defer t.wg.Done()
+	if src.LocalLifetime != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(src.LocalLifetime, cancel)
+		defer stop()
+		if src.LocalLifetime.Err() != nil {
+			cancel()
+		}
+	}
 	defer func() {
 		t.mu.Lock()
 		job := t.running[src.ReleaseID]

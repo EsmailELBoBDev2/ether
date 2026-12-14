@@ -8,7 +8,7 @@ import {
   Sparkles,
   Wrench,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { CopyButton } from "../../components/CopyButton";
@@ -86,14 +86,22 @@ export function ProblemDrawer({
   });
   const p = problem.data && problem.data.id === id ? problem.data : null;
   const [busy, setBusy] = useState("");
+  const currentId = useRef(id);
+  currentId.current = id;
 
-  const run = async (key: string, task: () => Promise<unknown>, done: string) => {
+  const run = async (key: string, task: () => Promise<Pick<Problem, "status">>, done: string) => {
     setBusy(key);
     try {
-      await task();
+      const updated = await task();
+      const ended =
+        key === "resolve" || key === "mute" || (p?.status === "open" && updated.status !== "open");
       toast.success(done);
-      await Promise.all([problem.reload(), refreshProblemSummary()]);
+      if (currentId.current === id) {
+        if (ended) onClose();
+        else void problem.reload();
+      }
       onChanged();
+      void refreshProblemSummary();
     } catch (e) {
       toast.error(t("That didn't work"), { description: errorMessage(e) });
     } finally {

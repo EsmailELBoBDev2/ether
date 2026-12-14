@@ -115,15 +115,20 @@ export const problemsApi = {
   get: (id: string, signal?: AbortSignal) =>
     apiFetch<Problem>(`/problems/${enc(id)}`, { signal }).then(normalizeProblem),
   summary: (signal?: AbortSignal) => apiFetch<ProblemCounts>("/problems/summary", { signal }),
-  resolve: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
-  reopen: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
-  mute: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/mute`, { method: "POST" }),
+  resolve: (id: string) =>
+    apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
+  reopen: (id: string) =>
+    apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
+  mute: (id: string) =>
+    apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/mute`, { method: "POST" }),
   /** The scrubbed question Ask Ether starts a conversation with. */
   ask: (id: string) => apiFetch<{ prompt: string }>(`/problems/${enc(id)}/ask`, { method: "POST" }),
   bundle: (id: string) => apiBlob(`${API_BASE}/problems/${enc(id)}/bundle`),
   /** An "action" fix: its href is the owner API path that performs it. */
   runFix: (fix: ProblemFix) =>
-    apiFetch<unknown>(fix.href.replace(/^\/ether\/api(?=\/)/, ""), { method: "POST" }),
+    apiFetch<Pick<Problem, "status">>(fix.href.replace(/^\/ether\/api(?=\/)/, ""), {
+      method: "POST",
+    }),
 };
 
 /** Empty lists may arrive as null; the drawer reads them as lists. */

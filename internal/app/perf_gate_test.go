@@ -18,11 +18,14 @@ import (
 	"path/filepath"
 	"runtime/pprof"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/perfharness"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -608,6 +611,10 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 		}
 	}
 	a.perf.waitTraces()
+	if store.DialectOf(a.db) == store.Postgres && len(perfharness.OnlySteps(perfharness.Only(cs, []string{"vela"}), []string{"bootstrap"})) != 0 {
+		runVelaBootstrapBurst(t, a, viewers[0])
+	}
+
 	// A Home without the owner's personalized rows would pass the scale
 	// comparison without measuring the screen production serves.
 	if rows := ownerHomeRows(t, port, viewers[0].PlexToken); rows < 1 {
@@ -652,6 +659,61 @@ func runPerfScale(t *testing.T, name string, scale perfharness.Scale, quick bool
 	}
 	t.Logf("%s: replayed in %s", name, time.Since(start).Round(time.Millisecond))
 	return rows
+}
+
+// runVelaBootstrapBurst uses distinct devices so cold bootstrap builders do not
+// join a single response. The session read exercises a second frontend while
+// the burst is active and keeps the fixture independent of media providers.
+func runVelaBootstrapBurst(t *testing.T, a *App, viewer perfharness.Viewer) {
+	t.Helper()
+	grants, err := identity.NewGrants(a.db, a.users, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	const workers = 20
+	requests := make([]*http.Request, workers)
+	for n := range requests {
+		device := core.Device{ID: fmt.Sprintf("perf-bootstrap-burst-%d", n)}
+		token, err := grants.Issue(ctx, viewer.ID, nil, "vela", device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/vela/v0/bootstrap", nil).WithContext(ctx)
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("X-Vela-Device-Id", device.ID)
+		requests[n] = r
+	}
+	var wg sync.WaitGroup
+	entered := make(chan struct{}, workers)
+	start := make(chan struct{})
+	for _, r := range requests {
+		wg.Go(func() {
+			<-start
+			entered <- struct{}{}
+			w := httptest.NewRecorder()
+			a.Handler().ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Errorf("bootstrap burst answered %d", w.Code)
+			}
+		})
+	}
+	close(start)
+	for range workers {
+		<-entered
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/status/sessions", nil).WithContext(ctx)
+	r.Header.Set("X-Plex-Token", viewer.PlexToken)
+	started := time.Now()
+	a.Handler().ServeHTTP(w, r)
+	elapsed := time.Since(started)
+	wg.Wait()
+	if w.Code != http.StatusOK || elapsed > 4*time.Second {
+		t.Errorf("Plex session read during bootstrap burst: status=%d duration=%s", w.Code, elapsed)
+	}
+	t.Logf("Plex session read during bootstrap burst: %s", elapsed)
 }
 
 // perfGatePostgres copies the generated library in dir into a new schema on

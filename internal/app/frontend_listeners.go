@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/go-chi/chi/v5/middleware"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/braedonsaunders/ether/internal/builtinfrontends"
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -29,18 +30,19 @@ import (
 // frontendListeners owns listeners and announcers for independently mounted
 // protocol instances. A failed bind is retained as status, not a process error.
 type frontendListeners struct {
-	log               *slog.Logger
-	perf              *perfObserver
-	failures401       map[frontend.Protocol]*faillog.Tracker
-	observed          *observedAddresses
-	trustedProxies    func() []netip.Prefix
-	mu                sync.Mutex
-	opMu              sync.Mutex
-	registry          *frontend.Registry
-	running           map[frontend.Protocol]*runningFrontend
-	failures          map[frontend.Protocol]string
-	discovery         *sharedDiscovery
-	discoveryEndpoint func(context.Context, frontend.Protocol, netip.AddrPort) (string, error)
+	log                *slog.Logger
+	perf               *perfObserver
+	catalogueAdmission *semaphore.Weighted
+	failures401        map[frontend.Protocol]*faillog.Tracker
+	observed           *observedAddresses
+	trustedProxies     func() []netip.Prefix
+	mu                 sync.Mutex
+	opMu               sync.Mutex
+	registry           *frontend.Registry
+	running            map[frontend.Protocol]*runningFrontend
+	failures           map[frontend.Protocol]string
+	discovery          *sharedDiscovery
+	discoveryEndpoint  func(context.Context, frontend.Protocol, netip.AddrPort) (string, error)
 }
 type runningFrontend struct {
 	servers         []*http.Server
@@ -523,7 +525,7 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 		return nil
 	}
 	next = m.observeTraffic(id, mountPrefix, next)
-	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next))
+	observed := m.perf.wrap(string(id), catalogueDeadline(string(id), next, m.catalogueAdmission))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			r = r.WithContext(context.WithValue(r.Context(), frontendQueryContextKey{}, true))

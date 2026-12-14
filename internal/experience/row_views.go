@@ -101,10 +101,27 @@ type RowViewOptions struct {
 func (s *RowViewService) resolveAll(ctx context.Context, u *core.User, device core.Device, protocol core.Protocol, refs []core.NeutralEntryRef) ([]frontend.RowEntry, error) {
 	var entries []frontend.RowEntry
 	if s.o.ResolveEntries != nil {
-		var err error
-		entries, err = s.o.ResolveEntries(ctx, u, device, protocol, refs)
-		if err != nil || len(entries) != len(refs) {
+		// A title can appear on many shelves in one visit. Resolve it once
+		// per policy pass. Keep distinct watchlist and badge references.
+		unique := make([]core.NeutralEntryRef, 0, len(refs))
+		index := make(map[core.NeutralEntryRef]int, len(refs))
+		order := make([]int, len(refs))
+		for i, ref := range refs {
+			n, ok := index[ref]
+			if !ok {
+				n = len(unique)
+				index[ref] = n
+				unique = append(unique, ref)
+			}
+			order[i] = n
+		}
+		resolved, err := s.o.ResolveEntries(ctx, u, device, protocol, unique)
+		if err != nil || len(resolved) != len(unique) {
 			return nil, ErrRowViewStale
+		}
+		entries = make([]frontend.RowEntry, len(refs))
+		for i, n := range order {
+			entries[i] = resolved[n]
 		}
 	} else {
 		entries = make([]frontend.RowEntry, 0, len(refs))

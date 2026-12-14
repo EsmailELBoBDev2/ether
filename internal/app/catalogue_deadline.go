@@ -6,17 +6,35 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
+	"golang.org/x/sync/semaphore"
 )
 
 // Only buffer finite catalogue responses. Playback, exports and event streams
 // need to keep writing as data arrives and have their own deadlines.
-func catalogueDeadline(surface string, next http.Handler) http.Handler {
+func catalogueDeadline(surface string, next http.Handler, admission *semaphore.Weighted) http.Handler {
 	budget := 15 * time.Second
 	if surface == "console" {
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
-	bounded := http.TimeoutHandler(next, budget, http.StatusText(http.StatusGatewayTimeout))
+	queued := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if admission != nil {
+			perftrace.CataloguePhase(r.Context(), "admission")
+			if err := admission.Acquire(r.Context(), 1); err != nil {
+				http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+				return
+			}
+			// Release when the handler actually exits, including after a timeout.
+			defer admission.Release(1)
+			r = r.WithContext(store.WithCatalogueRead(r.Context()))
+			perftrace.CataloguePhase(r.Context(), "handler")
+		}
+		next.ServeHTTP(w, r)
+	})
+	bounded := http.TimeoutHandler(queued, budget, http.StatusText(http.StatusGatewayTimeout))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if catalogueDeadlineRoute(surface, r) {
 			ctx, cancel := context.WithTimeout(r.Context(), budget)

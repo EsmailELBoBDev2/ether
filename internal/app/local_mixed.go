@@ -19,7 +19,7 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	if l.app == nil || l.app.catalog == nil || viewer == nil || !viewer.IsOwner || q.Recursive ||
 		(q.Sort != core.SortTitle && q.Sort != core.SortIndex) || q.Watched != nil || q.Favorite != nil ||
 		(q.Limit <= 0 && q.AdjacentTo == 0) || q.Limit > 5000 ||
-		q.Level != "" || q.Role != "" || q.Season != nil || q.FilterByProviderIDs || q.CollectionKey != 0 {
+		q.Level != "" || q.Role != "" || q.Season != nil || q.FilterByProviderIDs || q.CollectionKey != 0 || q.Resumable {
 		return core.Page{}, false, nil
 	}
 	plain := q.Filter
@@ -62,6 +62,9 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	if hidden, err := l.app.state.HasHiddenRecordingCopies(ctx, active.ID); err != nil || hidden {
 		return core.Page{}, false, nil
 	}
+	if stepAside := l.app.newStepAsideFor(l.protocol); stepAside != nil && stepAside.Active() {
+		return core.Page{}, false, nil
+	}
 	svc := l.app.localMediaService()
 	if svc == nil {
 		return core.Page{}, false, nil
@@ -95,7 +98,10 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	shows = shows && mediaType != core.TypeMovie && !slices.Contains(q.ExcludedTypes, core.TypeShow)
 	personalQ := q
 	personalQ.Types = nil
-	folders, videos := personalQueryKinds(personalQ)
+	var folders, videos bool
+	if !q.CatalogueOnly {
+		folders, videos = personalQueryKinds(personalQ)
+	}
 	vctx := core.WithCatalogViewer(ctx, active)
 	keys, total, err := svc.BrowseMixedTitleKeys(vctx, lib.ID, localmedia.PersonalBrowse{
 		Folders: folders, Videos: videos, Desc: q.Desc, Limit: q.Limit, Offset: q.Offset,
@@ -107,7 +113,13 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	if err != nil {
 		return core.Page{}, true, err
 	}
-	titles, err := l.app.cachedOrLocalPersonalGetMany(vctx, keys)
+	var catalogueKeys []core.RatingKey
+	for _, key := range keys {
+		if !key.IsLocalPersonalKey() {
+			catalogueKeys = append(catalogueKeys, key)
+		}
+	}
+	titles, err := l.app.catalog.LocalRankTitles(vctx, q.Filter, catalogueKeys)
 	if err != nil {
 		return core.Page{}, true, err
 	}
@@ -115,6 +127,11 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	view := surfaceViewerPolicy{app: l.app}
 	for _, key := range keys {
 		title, ok := titles[key]
+		if key.IsLocalPersonalKey() {
+			if personal, err := l.app.personalStoredTitle(vctx, key); err == nil && personal != nil {
+				title, ok = *personal, true
+			}
+		}
 		if !ok || !frontend.TitleAllowedContext(vctx, view, active, &title) {
 			// A concurrent metadata or policy change can invalidate the
 			// stored projection. The ordinary source path rechecks it.

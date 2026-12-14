@@ -2,6 +2,7 @@ package silo
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -14,87 +15,69 @@ type skipSettings struct {
 	autoRecap              bool
 }
 
-func (s skipSettings) hideIntro() bool { return s.introMode == "never" }
-
 func (s skipSettings) seekIntro() bool {
 	return s.introMode == "always" || (s.autoIntro && s.introMode != "never")
 }
 
-func (i *instance) skipSettings(r *http.Request, viewer *frontend.Viewer) skipSettings {
-	settings := skipSettings{introMode: "ask"}
-	var mode string
-	if json.Unmarshal(i.effectiveSetting(r, viewer, "playback.intro_skip_mode"), &mode) == nil {
-		switch mode {
-		case "never", "ask", "always":
-			settings.introMode = mode
-		}
+func (i *instance) introSkipMode(r *http.Request, viewer *frontend.Viewer) (string, error) {
+	setting, err := i.effectiveSetting(r, viewer, "playback.intro_skip_mode")
+	if err != nil {
+		return "", err
 	}
-	settings.autoIntro = settingBool(i.effectiveSetting(r, viewer, "playback.auto_skip_intro"))
-	settings.autoCredits = settingBool(i.effectiveSetting(r, viewer, "playback.auto_skip_credits"))
-	settings.autoRecap = settingBool(i.effectiveSetting(r, viewer, "playback.auto_skip_recap"))
-	return settings
+	var mode string
+	if err := json.Unmarshal(setting.value, &mode); err != nil {
+		return "", err
+	}
+	switch mode {
+	case "never", "ask", "always":
+		return mode, nil
+	default:
+		return "", errors.New("invalid intro skip mode")
+	}
 }
 
-func settingBool(raw json.RawMessage) bool {
-	var value bool
-	if json.Unmarshal(raw, &value) != nil {
-		return false
+func (i *instance) skipSettings(r *http.Request, viewer *frontend.Viewer) (skipSettings, error) {
+	mode, err := i.introSkipMode(r, viewer)
+	if err != nil {
+		return skipSettings{}, err
 	}
-	return value
+	settings := skipSettings{introMode: mode}
+	for _, flag := range []struct {
+		key    string
+		target *bool
+	}{
+		{"playback.auto_skip_intro", &settings.autoIntro},
+		{"playback.auto_skip_credits", &settings.autoCredits},
+		{"playback.auto_skip_recap", &settings.autoRecap},
+	} {
+		setting, err := i.effectiveSetting(r, viewer, flag.key)
+		if err != nil {
+			return skipSettings{}, err
+		}
+		var enabled *bool
+		if err := json.Unmarshal(setting.value, &enabled); err != nil {
+			return skipSettings{}, err
+		}
+		if enabled == nil {
+			return skipSettings{}, errors.New("invalid auto skip setting")
+		}
+		*flag.target = *enabled
+	}
+	return settings, nil
 }
 
 func (i *instance) subtitleSyncMS(r *http.Request, viewer *frontend.Viewer) int {
-	var value int
-	if json.Unmarshal(i.effectiveSetting(r, viewer, "player.subtitle_sync_ms"), &value) != nil || value < -10000 || value > 10000 {
+	const key = "player.subtitle_sync_ms"
+	setting, err := i.effectiveSetting(r, viewer, key)
+	if err != nil {
 		return 0
 	}
-	return value
-}
-
-func (i *instance) effectiveSetting(r *http.Request, viewer *frontend.Viewer, key string) json.RawMessage {
-	definition, ok := settingDefinitions[key]
-	if !ok {
-		return nil
+	value, err := settingInteger(setting.value)
+	definition := settingDefinitions[key]
+	if err != nil || value < int64(definition.minimum) || value > int64(definition.maximum) {
+		return 0
 	}
-	fallback := json.RawMessage(definition.defaultJSON)
-	if viewer == nil || i.host.Preferences == nil {
-		return fallback
-	}
-	for _, scope := range []string{"profile_device", "profile_series", "profile_library", "profile_client", "profile", "account"} {
-		if !definition.acceptsScope(scope) {
-			continue
-		}
-		id, ok := i.settingScope(r, viewer, scope)
-		if !ok {
-			continue
-		}
-		stored, found, err := i.getSetting(r, viewer, key, scope, id)
-		if err != nil || !found {
-			continue
-		}
-		return stored.Value
-	}
-	if definition.acceptsScope("profile") {
-		for field, settingKey := range profileSettings {
-			if settingKey != key {
-				continue
-			}
-			raw, err := i.host.Preferences.Get(r.Context(), viewer, "profile", profileKey)
-			if err != nil {
-				break
-			}
-			var saved map[string]any
-			if json.Unmarshal(raw, &saved) != nil {
-				break
-			}
-			if value, ok := saved[field]; !ok {
-				break
-			} else if encoded, err := json.Marshal(value); err == nil {
-				return encoded
-			}
-		}
-	}
-	return fallback
+	return int(value)
 }
 
 type fileTimeline struct {
@@ -161,7 +144,8 @@ func (f fileTimeline) segments(hideIntro bool) []any {
 }
 
 func (i *instance) hideIntroMarker(r *http.Request, viewer *frontend.Viewer) bool {
-	return i.skipSettings(r, viewer).hideIntro()
+	mode, err := i.introSkipMode(r, viewer)
+	return err != nil || mode == "never"
 }
 
 func attachWatchMarkers(item map[string]any, segments []any) {
@@ -181,8 +165,8 @@ func attachWatchMarkers(item map[string]any, segments []any) {
 }
 
 func (i *instance) skipIntroAtStart(r *http.Request, viewer *frontend.Viewer, scope frontend.VersionScope, key frontend.RatingKey, versionHandle string, position time.Duration) time.Duration {
-	settings := i.skipSettings(r, viewer)
-	if (!settings.seekIntro() && !settings.autoCredits && !settings.autoRecap) || i.host.Experience == nil {
+	settings, err := i.skipSettings(r, viewer)
+	if err != nil || (!settings.seekIntro() && !settings.autoCredits && !settings.autoRecap) || i.host.Experience == nil {
 		return position
 	}
 	detail, err := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: viewer, Device: device(r), Key: key})
@@ -219,8 +203,8 @@ func (i *instance) skipIntroAtStart(r *http.Request, viewer *frontend.Viewer, sc
 // A detail-source offer has no version handle. Its measured duration is
 // available on the admitted plan, after the source has been matched.
 func (i *instance) skipDetailSourceAtStart(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, media frontend.MediaInfo, position time.Duration) time.Duration {
-	settings := i.skipSettings(r, scope.Viewer)
-	if (!settings.seekIntro() && !settings.autoCredits && !settings.autoRecap) || i.host.Experience == nil {
+	settings, err := i.skipSettings(r, scope.Viewer)
+	if err != nil || (!settings.seekIntro() && !settings.autoCredits && !settings.autoRecap) || i.host.Experience == nil {
 		return position
 	}
 	detail, err := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: scope.Viewer, Device: scope.Device, Key: key})

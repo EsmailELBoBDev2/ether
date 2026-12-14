@@ -93,6 +93,29 @@ func (d settingDefinition) acceptsScope(scope string) bool {
 	return false
 }
 
+// settingInteger accepts all JSON number spellings of a whole number.
+func settingInteger(raw json.RawMessage) (int64, error) {
+	var number *float64
+	if err := json.Unmarshal(raw, &number); err != nil {
+		return 0, err
+	}
+	if number == nil || math.Trunc(*number) != *number || *number < math.MinInt64 || *number >= -float64(math.MinInt64) {
+		return 0, errors.New("expected an integer")
+	}
+	return int64(*number), nil
+}
+
+func (d settingDefinition) normalizeInteger(raw json.RawMessage) (json.RawMessage, error) {
+	if (d.kind != "integer" && !d.numeric) || string(raw) == "null" {
+		return raw, nil
+	}
+	value, err := settingInteger(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(strconv.FormatInt(value, 10)), nil
+}
+
 func (d settingDefinition) valid(raw json.RawMessage) bool {
 	if string(raw) == "null" {
 		return d.nullable
@@ -105,9 +128,12 @@ func (d settingDefinition) valid(raw json.RawMessage) bool {
 	case "boolean":
 		_, ok := value.(bool)
 		return ok
-	case "integer", "number":
+	case "integer":
+		n, err := settingInteger(raw)
+		return err == nil && (!d.hasMinimum || float64(n) >= d.minimum) && (!d.hasMaximum || float64(n) <= d.maximum)
+	case "number":
 		v, ok := value.(float64)
-		return ok && !math.IsInf(v, 0) && (d.kind != "integer" || math.Trunc(v) == v) && (!d.hasMinimum || v >= d.minimum) && (!d.hasMaximum || v <= d.maximum)
+		return ok && !math.IsInf(v, 0) && (!d.hasMinimum || v >= d.minimum) && (!d.hasMaximum || v <= d.maximum)
 	case "string":
 		_, ok := value.(string)
 		return ok
@@ -119,11 +145,11 @@ func (d settingDefinition) valid(raw json.RawMessage) bool {
 		return language.Valid(v)
 	case "enum":
 		if d.numeric {
-			v, ok := value.(float64)
-			if !ok || math.Trunc(v) != v {
+			v, err := settingInteger(raw)
+			if err != nil {
 				return false
 			}
-			text := strconv.FormatInt(int64(v), 10)
+			text := strconv.FormatInt(v, 10)
 			for _, choice := range d.choices {
 				if choice == text {
 					return true
@@ -348,13 +374,13 @@ func (i *instance) setTrackValue(r *http.Request, v *frontend.Viewer, key, scope
 		patch.SubtitleAppearance = &appearance
 		field = "appearance"
 	case "playback.max_bitrate_kbps":
-		var value *int
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return err
-		}
 		n := 0
-		if value != nil {
-			n = *value
+		if string(raw) != "null" {
+			value, err := settingInteger(raw)
+			if err != nil {
+				return err
+			}
+			n = int(value)
 		}
 		patch.MaxBitrateKbps = &n
 		field = "bitrate"
@@ -431,6 +457,65 @@ func (i *instance) getSetting(r *http.Request, viewer *frontend.Viewer, key, sco
 	return value, true, nil
 }
 
+type resolvedSetting struct {
+	value   json.RawMessage
+	source  string
+	scopeID string
+}
+
+func (i *instance) effectiveSetting(r *http.Request, viewer *frontend.Viewer, key string) (resolvedSetting, error) {
+	d := settingDefinitions[key]
+	fallback := resolvedSetting{value: json.RawMessage(d.defaultJSON), source: "default"}
+	if viewer == nil || i.host.Preferences == nil {
+		return fallback, nil
+	}
+	for _, scope := range []string{"profile_device", "profile_series", "profile_library", "profile_client", "profile", "account"} {
+		if !d.acceptsScope(scope) {
+			continue
+		}
+		id, ok := i.settingScope(r, viewer, scope)
+		if !ok {
+			continue
+		}
+		stored, found, err := i.getSetting(r, viewer, key, scope, id)
+		if err != nil {
+			return resolvedSetting{}, err
+		}
+		if found {
+			value, err := d.normalizeInteger(stored.Value)
+			return resolvedSetting{value: value, source: scope, scopeID: id}, err
+		}
+	}
+	// Older profile writes predate the revisioned settings store.
+	if d.acceptsScope("profile") && !trackField(key) {
+		for field, settingKey := range profileSettings {
+			if settingKey != key {
+				continue
+			}
+			raw, err := i.host.Preferences.Get(r.Context(), viewer, "profile", profileKey)
+			if errors.Is(err, frontend.ErrPreferencesNotFound) {
+				break
+			}
+			if err != nil {
+				return resolvedSetting{}, err
+			}
+			var saved map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				return resolvedSetting{}, err
+			}
+			if value, ok := saved[field]; ok {
+				if field == "preferred_metadata_language" && string(value) == `""` {
+					value = json.RawMessage("null")
+				}
+				value, err = d.normalizeInteger(value)
+				return resolvedSetting{value: value, source: "profile"}, err
+			}
+			break
+		}
+	}
+	return fallback, nil
+}
+
 func (i *instance) settingValues(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
@@ -463,67 +548,26 @@ func (i *instance) settingValues(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[key] = true
-		row := map[string]any{"key": key, "value": json.RawMessage(d.defaultJSON), "source": "default", "definition_revision": d.contractRevision()}
-		for _, scope := range []string{"profile_device", "profile_series", "profile_library", "profile_client", "profile", "account"} {
-			if !d.acceptsScope(scope) {
-				continue
-			}
-			id, ok := i.settingScope(r, v, scope)
-			if !ok {
-				continue
-			}
-			stored, found, err := i.getSetting(r, v, key, scope, id)
-			if err != nil {
-				http.Error(w, "Unavailable", 503)
-				return
-			}
-			if !found {
-				continue
-			}
-			row["value"] = stored.Value
-			row["source"] = scope
-			row["scope"] = scope
-			if scope != "account" {
+		setting, err := i.effectiveSetting(r, v, key)
+		if err != nil {
+			http.Error(w, "Unavailable", 503)
+			return
+		}
+		row := map[string]any{"key": key, "value": setting.value, "source": setting.source, "definition_revision": d.contractRevision()}
+		if setting.source != "default" {
+			row["scope"] = setting.source
+			if setting.source != "account" {
 				row["profile_id"] = i.viewerWireID(r.Context(), v.ID)
 			}
-			switch scope {
+			switch setting.source {
 			case "profile_device":
-				row["device_id"] = id
+				row["device_id"] = setting.scopeID
 			case "profile_client":
-				row["client_family"] = id
+				row["client_family"] = setting.scopeID
 			case "profile_library":
-				row["library_id"], _ = i.wireID(r.Context(), "library", id)
+				row["library_id"], _ = i.wireID(r.Context(), "library", setting.scopeID)
 			case "profile_series":
-				row["series_id"] = id
-			}
-			break
-		}
-		// Older profile writes predate the revisioned settings store. Read
-		// their saved value until the corresponding setting is explicitly set.
-		if row["source"] == "default" && d.acceptsScope("profile") && !trackField(key) {
-			for field, settingKey := range profileSettings {
-				if settingKey != key {
-					continue
-				}
-				raw, err := i.host.Preferences.Get(r.Context(), v, "profile", profileKey)
-				if err != nil && !errors.Is(err, frontend.ErrPreferencesNotFound) {
-					http.Error(w, "Unavailable", 503)
-					return
-				}
-				if err == nil {
-					var saved map[string]any
-					if json.Unmarshal(raw, &saved) != nil {
-						http.Error(w, "Unavailable", 503)
-						return
-					}
-					if value, ok := saved[field]; ok {
-						if field == "preferred_metadata_language" && value == "" {
-							value = nil
-						}
-						row["value"], row["source"], row["scope"], row["profile_id"] = value, "profile", "profile", i.viewerWireID(r.Context(), v.ID)
-					}
-				}
-				break
+				row["series_id"] = setting.scopeID
 			}
 		}
 		if trackField(key) {
@@ -690,6 +734,11 @@ func (i *instance) settingWrite(w http.ResponseWriter, r *http.Request) {
 		Value json.RawMessage `json:"value"`
 	}
 	if decode(r, &body) != nil || !d.valid(body.Value) || (key == "playback.subtitle_appearance" && !validSubtitleAppearance(body.Value)) {
+		http.Error(w, "Bad Request", 400)
+		return
+	}
+	body.Value, err = d.normalizeInteger(body.Value)
+	if err != nil {
 		http.Error(w, "Bad Request", 400)
 		return
 	}

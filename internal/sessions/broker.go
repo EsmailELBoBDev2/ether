@@ -365,6 +365,8 @@ type Broker struct {
 	lazyWrites          *store.Outbox[string, lazyWrite]
 	versionWrites       *store.Outbox[string, versionWrite]
 	deliveryWrites      *store.Outbox[string, func(context.Context) error]
+	sourceOfferMu       sync.Mutex
+	sourceOfferWrites   *store.Outbox[string, sourceOfferWrite]
 	deliveryOrder       uint64
 	holdMu              sync.Mutex
 	holds               map[string]*capabilityHold
@@ -447,6 +449,10 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 			b.lazyWrites = store.NewOutbox(store.OutboxOptions[string, lazyWrite]{
 				Name: "lazy playback tickets", Cap: maxLazyCapabilities, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: persistQueuedLazy,
+			})
+			b.sourceOfferWrites = store.NewOutbox(store.OutboxOptions[string, sourceOfferWrite]{
+				Name: "Silo source offers", Cap: maxSourceOffers, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: b.saveSourceOffer,
 			})
 			b.versionWrites = store.NewOutbox(store.OutboxOptions[string, versionWrite]{
 				Name: "playback version IDs", Cap: 4096, Timeout: time.Second,
@@ -2944,7 +2950,7 @@ func (b *Broker) Close(ctx context.Context) {
 		drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		var drains sync.WaitGroup
 		for _, closeQueue := range []func(context.Context) error{
-			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites),
+			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites), queueClose(b.sourceOfferWrites),
 		} {
 			if closeQueue != nil {
 				drains.Go(func() {

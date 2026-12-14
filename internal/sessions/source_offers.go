@@ -126,9 +126,17 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 			return offerSelector{}, 0, core.ErrNotFound
 		}
 		var release string
-		err := tx.QueryRowContext(ctx, `SELECT item_id,release_id FROM sessions_version_ids WHERE handle=? AND surface=?`, reference, string(s.protocol)).Scan(&item, &release)
-		if err != nil {
-			return offerSelector{}, 0, offerLookupError(err)
+		queued := false
+		if q := s.broker.versionWrites; q != nil {
+			if pending, ok := q.Pending(reference); ok && pending.surface == s.protocol {
+				item, release, queued = int64(pending.item), pending.release, true
+			}
+		}
+		if !queued {
+			err := tx.QueryRowContext(ctx, `SELECT item_id,release_id FROM sessions_version_ids WHERE handle=? AND surface=?`, reference, string(s.protocol)).Scan(&item, &release)
+			if err != nil {
+				return offerSelector{}, 0, offerLookupError(err)
+			}
 		}
 		// Version ids do not expire; the offer's own TTL bounds it.
 		expires = until
@@ -192,6 +200,9 @@ func (s *sourceOffers) IssueBatch(ctx context.Context, scope frontend.VersionSco
 			}
 			break
 		}
+	}
+	if s.localOffers() {
+		return s.issueLocal(ctx, scope, targets, allowed)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -275,6 +286,16 @@ func (s *sourceOffers) IssueBatch(ctx context.Context, scope frontend.VersionSco
 }
 
 func (s *sourceOffers) read(ctx context.Context, scope frontend.VersionScope, id string) (frontend.SourceOffer, capability.Header, error) {
+	if s.localOffers() {
+		if pending, found := s.broker.sourceOfferWrites.Pending(id); found {
+			if pending.revoke || scope.Protocol != s.protocol || scope.Viewer == nil ||
+				pending.header.HeaderScope != s.headerScope(scope) ||
+				pending.header.ExpiresMillis <= s.broker.deps.Now().UnixMilli() {
+				return frontend.SourceOffer{}, capability.Header{}, frontend.ErrSourceGone
+			}
+			return pending.offer(), pending.header, nil
+		}
+	}
 	var out frontend.SourceOffer
 	var h capability.Header
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -346,6 +367,28 @@ func (s *sourceOffers) Resolve(ctx context.Context, scope frontend.VersionScope,
 	if _, _, err = s.selector(ctx, tx, scope, out.Target, allowed, validateOffer); err != nil {
 		return frontend.SourceOffer{}, err
 	}
+	if s.localOffers() {
+		if pending, found := s.broker.sourceOfferWrites.Pending(id); found {
+			if pending.revoke || pending.header.Digest != header.Digest ||
+				pending.header.ExpiresMillis <= s.broker.deps.Now().UnixMilli() {
+				return frontend.SourceOffer{}, frontend.ErrSourceGone
+			}
+			return out, nil
+		}
+		// The pending offer may have committed after this read transaction's
+		// snapshot. Recheck using a fresh read, including any queued revocation.
+		if err = tx.Commit(); err != nil {
+			return frontend.SourceOffer{}, err
+		}
+		_, current, err := s.read(ctx, scope, id)
+		if err != nil {
+			return frontend.SourceOffer{}, err
+		}
+		if current.Digest != header.Digest {
+			return frontend.SourceOffer{}, frontend.ErrSourceGone
+		}
+		return out, nil
+	}
 	// Recheck header revocation after policy/selector lookup before publishing.
 	var live int
 	number, _ := strconv.ParseInt(id, 10, 64)
@@ -372,9 +415,19 @@ func (s *sourceOffers) Revoke(ctx context.Context, scope frontend.VersionScope, 
 		return err
 	}
 	scope.Viewer = viewer
+	if s.localOffers() {
+		s.broker.sourceOfferMu.Lock()
+		defer s.broker.sourceOfferMu.Unlock()
+	}
 	_, header, err := s.read(ctx, scope, id)
 	if err != nil {
 		return err
+	}
+	if s.localOffers() {
+		if !s.broker.sourceOfferWrites.Enqueue(id, sourceOfferWrite{wire: id, header: header, revoke: true, cutoff: s.broker.deps.Now().UnixMilli()}) {
+			return core.ErrNotAvailable
+		}
+		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

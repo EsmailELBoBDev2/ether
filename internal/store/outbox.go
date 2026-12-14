@@ -526,6 +526,17 @@ func (ob *Outbox[K, V]) Pending(key K) (V, bool) {
 	return zero, false
 }
 
+// PendingValues returns a snapshot in replay order, including the active write.
+func (ob *Outbox[K, V]) PendingValues() []V {
+	ob.mu.Lock()
+	defer ob.mu.Unlock()
+	values := make([]V, 0, len(ob.entries))
+	for entry := ob.order.Front(); entry != nil; entry = entry.Next() {
+		values = append(values, entry.Value.(*outboxEntry[K, V]).val)
+	}
+	return values
+}
+
 // CountPending counts all entries and those matching a cheap predicate.
 // It is intended for queues populated exclusively with Enqueue.
 func (ob *Outbox[K, V]) CountPending(matches func(V) bool) (total, matching int) {

@@ -296,7 +296,7 @@ func (v *versionHandles) remember(ctx context.Context, item core.RatingKey, ids 
 	if len(releases) == 0 {
 		return nil
 	}
-	if v.broker.versionWrites != nil && v.protocol != "silo" {
+	if v.broker.versionWrites != nil {
 		for _, release := range releases {
 			if !v.broker.versionWrites.Enqueue(ids[release], versionWrite{v.protocol, item, release, now.Unix()}) {
 				return core.ErrNotAvailable

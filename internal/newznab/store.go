@@ -700,26 +700,31 @@ func (c *Client) cacheGet(ctx context.Context, key string) ([]core.Release, bool
 		core.NotePrivateHashes(ctx, e.private)
 		return c.bindReleases(e.results), true
 	}
-	pending, raw := c.cacheWriter.lookup(key, now)
-	if pending != nil && raw == "" {
-		cfg := c.Config()
-		if indexerIDFor(pending.cfg) == indexerIDFor(cfg) && searchIdentity(pending.cfg) == searchIdentity(cfg) {
-			core.NotePrivateHashes(ctx, pending.private)
-			return searchCacheSnapshot(c.bindReleases(pending.results)), true
+	if job := c.cacheWriter.lookup(key, now); job != nil {
+		if rels, ok := c.readSearchWrite(ctx, job); ok {
+			return rels, true
 		}
 	}
-	if raw == "" {
-		err := c.db.QueryRowContext(ctx, `SELECT results FROM newznab_cache WHERE cache_key=? AND indexer_id=? AND expires_at>=?`,
-			key, c.indexerID(), now.Unix()).Scan(&raw)
-		if err != nil {
-			return nil, false
-		}
+	var raw string
+	err := c.db.QueryRowContext(ctx, `SELECT results FROM newznab_cache WHERE cache_key=? AND indexer_id=? AND expires_at>=?`,
+		key, c.indexerID(), now.Unix()).Scan(&raw)
+	if err != nil {
+		return nil, false
 	}
 	rels, private, ok := c.decodeCachedPrivate(raw)
 	if ok {
 		core.NotePrivateHashes(ctx, private)
 	}
 	return rels, ok
+}
+
+func (c *Client) readSearchWrite(ctx context.Context, job *searchCacheWrite) ([]core.Release, bool) {
+	cfg := c.Config()
+	if job.indexer != indexerIDFor(cfg) || job.identity != searchIdentity(cfg) {
+		return nil, false
+	}
+	core.NotePrivateHashes(ctx, job.private)
+	return c.bindReleases(searchCacheSnapshot(job.results)), true
 }
 
 // emptySearchCacheTTL bounds how long a 0-result indexer search is cached, so
@@ -729,9 +734,6 @@ const emptySearchCacheTTL = 3 * time.Minute
 // cachePut stores results with the private hashes ctx's record holds
 // (core.PrivateHashes), which a de-duplication may have dropped from them.
 func (c *Client) cachePut(ctx context.Context, key string, results []core.Release) {
-	if len(results) > searchCacheReleaseLimit {
-		return
-	}
 	results = c.bindReleases(results)
 	private := core.PrivateHashesFrom(ctx).Hashes()
 	// The owner's "Remember searches for" is a hard cap: age may only shorten it.
@@ -752,7 +754,9 @@ func (c *Client) cachePut(ctx context.Context, key string, results []core.Releas
 	if !cacheableSearch(results) {
 		return
 	}
-	c.cacheWriter.put(&searchCacheWrite{client: c, cfg: c.Config(), key: key, results: searchCacheSnapshot(results), private: private, expires: exp})
+	cfg := c.Config()
+	c.cacheWriter.put(&searchCacheWrite{client: c, cfg: cfg, indexer: indexerIDFor(cfg), identity: searchIdentity(cfg),
+		key: key, results: searchCacheSnapshot(results), private: private, expires: exp})
 }
 
 // --- caps cache ---

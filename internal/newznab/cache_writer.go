@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
@@ -24,51 +25,66 @@ const (
 	searchCacheDecodedLimit = 8 << 20
 	searchCacheQueueLimit   = 16
 	searchCacheBatchSize    = 4
-	searchCacheReleaseLimit = 4096
 )
 
 type searchCacheWrite struct {
-	client  *Client
-	cfg     config.Indexer
-	key     string
-	results []core.Release
-	private []string
-	expires time.Time
-	raw     string // set by the worker under mu, after redaction and compression
+	client            *Client
+	cfg               config.Indexer
+	key               string
+	results           []core.Release
+	private           []string
+	expires           time.Time
+	indexer, identity string
 }
 
 // A manager owns one lazy writer for all of its indexers. A newer answer
-// replaces a queued answer for the same key. A full queue drops cache fills.
+// replaces a queued answer for the same key. The hot cache also keeps answers
+// when the persistence queue is full or its transaction fails.
 type searchCacheWriter struct {
 	db       *sql.DB
 	mu       sync.Mutex
 	pending  map[string]*searchCacheWrite
+	hot      *lru.Cache[string, *searchCacheWrite]
 	nzbs     map[string]nzbCacheWrite
 	nzbBytes int
 	idle     chan struct{}
-	cancel   context.CancelFunc
 	closed   bool
 }
 
 func (w *searchCacheWriter) put(job *searchCacheWrite) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || (len(w.pending) >= searchCacheQueueLimit && w.pending[job.key] == nil) {
+	if w.closed {
+		return
+	}
+	if w.hot == nil {
+		w.hot = lru.New(lru.Options[string, *searchCacheWrite]{
+			MaxEntries: 64, MaxCost: 32 << 20,
+			Cost: func(_ string, job *searchCacheWrite) int64 {
+				cost := 256 + len(job.private)*64 + len(job.results)*1024
+				for _, r := range job.results {
+					cost += len(r.Name) + len(r.GUID) + len(r.NZBURL) + len(r.MagnetURL) + len(r.StreamURL)
+				}
+				return int64(min(cost, 32<<20))
+			},
+		})
+	}
+	w.hot.Add(job.key, job)
+	if len(w.pending) >= searchCacheQueueLimit && w.pending[job.key] == nil {
 		return
 	}
 	if w.pending == nil {
 		w.pending = make(map[string]*searchCacheWrite)
 	}
 	w.pending[job.key] = job
+	pendingSearchWrites.Store(searchWriteKey{w.db, job.key}, job)
 	w.startLocked()
 }
 
 func (w *searchCacheWriter) startLocked() {
 	if w.idle == nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		w.cancel = cancel
 		w.idle = make(chan struct{})
-		go w.run(ctx)
+		go w.run(context.Background())
 	}
 }
 
@@ -114,21 +130,51 @@ func (w *searchCacheWriter) pendingNZB(key string) []byte {
 	return bytes.Clone(body)
 }
 
-func (w *searchCacheWriter) lookup(key string, now time.Time) (*searchCacheWrite, string) {
+// Managers attached to the same DB pool see outstanding writes during a
+// handoff. Entries live here only until their bounded flush finishes.
+type searchWriteKey struct {
+	db  *sql.DB
+	key string
+}
+
+var pendingSearchWrites sync.Map
+
+func (w *searchCacheWriter) lookup(key string, now time.Time) *searchCacheWrite {
+	if value, ok := pendingSearchWrites.Load(searchWriteKey{w.db, key}); ok {
+		if job := value.(*searchCacheWrite); now.Before(job.expires) {
+			return job
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if job := w.pending[key]; job != nil && now.Before(job.expires) {
-		return job, job.raw
+	if w.hot != nil {
+		if job, ok := w.hot.Get(key); ok && now.Before(job.expires) {
+			return job
+		}
 	}
-	return nil, ""
+	return nil
+}
+
+func (w *searchCacheWriter) recentSearches(now time.Time, indexer string, limit int) []*searchCacheWrite {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var jobs []*searchCacheWrite
+	if w.hot != nil {
+		for _, job := range w.hot.All() {
+			if now.Before(job.expires) && (indexer == "" || job.indexer == indexer) {
+				jobs = append(jobs, job)
+				if len(jobs) == limit {
+					break
+				}
+			}
+		}
+	}
+	return jobs
 }
 
 func (w *searchCacheWriter) close() {
 	w.mu.Lock()
 	w.closed = true
-	if w.cancel != nil {
-		w.cancel()
-	}
 	idle := w.idle
 	w.mu.Unlock()
 	if idle != nil {
@@ -139,12 +185,11 @@ func (w *searchCacheWriter) close() {
 func (w *searchCacheWriter) run(ctx context.Context) {
 	for {
 		w.mu.Lock()
-		if w.closed || (len(w.pending) == 0 && len(w.nzbs) == 0) {
+		if len(w.pending) == 0 && len(w.nzbs) == 0 {
 			w.pending = nil
 			w.nzbs, w.nzbBytes = nil, 0
-			w.cancel()
 			close(w.idle)
-			w.idle, w.cancel = nil, nil
+			w.idle = nil
 			w.mu.Unlock()
 			return
 		}
@@ -176,6 +221,7 @@ func (w *searchCacheWriter) run(ctx context.Context) {
 			w.nzbBytes -= len(nzbWrite.body)
 		}
 		for _, job := range batch {
+			pendingSearchWrites.CompareAndDelete(searchWriteKey{w.db, job.key}, job)
 			if w.pending[job.key] == job {
 				delete(w.pending, job.key)
 			}
@@ -199,9 +245,6 @@ func (w *searchCacheWriter) flush(ctx context.Context, batch []*searchCacheWrite
 		if packed == "" {
 			continue // An incomplete cache hit could hide a playable release.
 		}
-		w.mu.Lock()
-		job.raw = packed
-		w.mu.Unlock()
 		values = append(values, "(?,?,?,?)")
 		args = append(args, job.key, indexerIDFor(job.cfg), packed, job.expires.Unix())
 	}
@@ -259,6 +302,7 @@ func compactStoredSearchCache(ctx context.Context, tx *sql.Tx) error {
 // Cache serialization owns a copy of the search result list. Drop all
 // non-serialized bulk data before handing the snapshot to the worker.
 func searchCacheSnapshot(results []core.Release) []core.Release {
+	results = slices.Clone(results)
 	for i := range results {
 		r := &results[i]
 		r.Fallbacks, r.TorrentFiles = nil, nil

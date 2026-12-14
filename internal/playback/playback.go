@@ -422,6 +422,8 @@ type flightKey struct {
 	deferSupersession bool
 	detail            bool
 	noVideoTranscode  bool
+	copyMaxHeight     int
+	copyMaxKbps       int
 }
 
 type warmBudgetKey struct {
@@ -1305,6 +1307,9 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// Play must be able to resolve independently if the read found nothing.
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
 	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode}
+	if fk.noVideoTranscode {
+		fk.copyMaxHeight, fk.copyMaxKbps = caps.MaxHeight, caps.MaxBitrateKbps
+	}
 	f := m.flights[fk]
 	if f == nil && !deferSupersession {
 		// Join the bounded decision wait (PrepareWithin) already preparing

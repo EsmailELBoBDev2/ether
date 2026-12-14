@@ -32,8 +32,8 @@ func (b *Broker) profileDiagnostic(event ProfileDiagnostic) {
 
 const reasonVideoTranscodingOff = "needs a video transcode, and transcoding is off"
 
-// videoOff is videoTranscodingOff for one request: the server switch, or the
-// owner's switch for this viewer carried on the caps.
+// videoOff combines the server switch with the effective viewer and request
+// restrictions carried on the caps.
 func (b *Broker) videoOff(caps core.ClientCaps) bool {
 	return caps.NoVideoTranscode || b.videoTranscodingOff()
 }
@@ -1441,6 +1441,9 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		if videoOff && decisionEncodesVideo(d, ps.Info) {
 			rejectedForVideoOff = true
 			reject("delivery", reasonVideoTranscodingOff)
+			if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding && d.Reason != "" {
+				reject("delivery", d.Reason)
+			}
 		} else {
 			reject("delivery", outputRejection(d, ps.Info, req.Intent.AllowTranscoding))
 			if d.Reason != "" {

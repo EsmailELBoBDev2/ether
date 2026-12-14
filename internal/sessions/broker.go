@@ -1196,6 +1196,25 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 				err = fallbackErr
 			}
 		}
+		if conversionForbidden && clientCap.clientKbps > 0 && !discStart &&
+			errors.Is(err, core.ErrVideoTranscodingDisabled) {
+			// Try the existing over-preset copy fallback only after searching
+			// within the preset. Household and network limits still apply.
+			lifted := clientCapLifted(req, clientCap.ownerKbps, clientCap.ownerHeight)
+			liftedCtx := b.withSourceDecision(prepareCtx, lifted)
+			if lifted.Intent.Options.DirectPlay && lifted.Intent.OriginalPlayback.Valid() {
+				liftedCtx = b.withOriginalSource(liftedCtx, copyRequest(lifted))
+			}
+			if rememberedFallback || autoRelease {
+				liftedCtx = core.WithAutomaticVersion(liftedCtx)
+				release, prepareExact, rememberedFallback = "", false, false
+				req.Intent.ExactVersion = false
+			}
+			ps, err = b.prepareSurface(liftedCtx, playback, v, req.Item, lifted.Caps, release, prepareExact)
+			if err == nil && autoRelease && ps != nil && ps.Resolution != nil {
+				req.Version, release = ps.Resolution.Release.ID, ps.Resolution.Release.ID
+			}
+		}
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		slog.Info("playback trace: broker.Plan PrepareSurface",

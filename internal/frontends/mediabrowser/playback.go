@@ -497,6 +497,12 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		// Background writes (a viewer's saved library list) wait for this.
 		defer i.plays.begin()()
 	}
+	if channel == "" && body.EnableTranscoding == nil && len(route.Query(r.URL.Query(), "EnableTranscoding")) == 0 &&
+		len(body.DeviceProfile.DirectPlayProfiles) > 0 && body.DeviceProfile.TranscodingProfiles != nil && len(body.DeviceProfile.TranscodingProfiles) == 0 {
+		// An explicit direct-play list with no conversion targets is copy-only.
+		// Clients such as Findroid leave both lists empty to omit declarations.
+		delivery.transcoding = false
+	}
 	opts := delivery.options
 	if body.AudioStreamIndex != nil && *body.AudioStreamIndex >= 0 {
 		opts.AudioStream = *body.AudioStreamIndex

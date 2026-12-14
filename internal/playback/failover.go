@@ -842,7 +842,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 						return nil, err
 					}
 					if errors.Is(lastErr, core.ErrVideoTranscodingDisabled) {
-						return nil, fmt.Errorf("%w: %w", err, core.ErrVideoTranscodingDisabled)
+						return nil, fmt.Errorf("%w: %w", err, lastErr)
 					}
 					if errors.As(lastErr, &reqLang) {
 						return nil, fmt.Errorf("%w: %w", err, reqLang)

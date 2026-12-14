@@ -13,6 +13,11 @@ func (m *Manager) sessionFitsSelection(ctx context.Context, s *session, caps cor
 	if s == nil || s.closed || s.exact != exact {
 		return false
 	}
+	// A later request that allows conversion needs its own source selection
+	// and must not inherit the previous session's copy-only recovery rules.
+	if (s.caps.NoVideoTranscode || s.noVideoTranscodeActive()) && !m.videoOff(caps) {
+		return false
+	}
 	if caps.Protocol == "vela" && !exact && isAutoVersionSelector(prefer) {
 		if caps.HDR10 != s.caps.HDR10 || caps.DolbyVision != s.caps.DolbyVision ||
 			caps.DVProfilesExplicit != s.caps.DVProfilesExplicit || caps.DolbyVisionBaseOnly != s.caps.DolbyVisionBaseOnly ||

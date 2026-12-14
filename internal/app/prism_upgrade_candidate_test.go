@@ -41,7 +41,7 @@ var prismCandidateMigrations = map[string]int{
 	"watchsend":                  2,
 	"plexmeta":                   3,
 	"invites":                    3,
-	"onair":                      9,
+	"onair":                      8,
 	"pluginitems":                59,
 	"plugins_catalogue":          3,
 	"catalog_bulk":               3,

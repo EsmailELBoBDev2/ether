@@ -15,8 +15,6 @@ import (
 )
 
 func init() {
-	store.Register("onair", 9, "SELECT 1;")
-	store.RegisterApply("onair", 9, alignStylePackageIDs)
 	store.Register("onair", 8, `
         CREATE TABLE onair_reel_sources(digest TEXT PRIMARY KEY REFERENCES onair_assets(digest),size BIGINT NOT NULL);
         INSERT INTO onair_reel_sources(digest,size)
@@ -26,7 +24,12 @@ func init() {
         UPDATE onair_assets SET duration_ms=NULL WHERE kind IN ('video','audio','reel') AND duration_ms=0 AND stored<>'link';
     `)
 	store.Register("onair", 7, "SELECT 1;")
-	store.RegisterApply("onair", 7, migrateLookAssets)
+	store.RegisterApply("onair", 7, func(ctx context.Context, tx *sql.Tx) error {
+		if err := migrateLookAssets(ctx, tx); err != nil {
+			return err
+		}
+		return alignStylePackageIDs(ctx, tx)
+	})
 	store.Register("onair", 6, `DROP TABLE IF EXISTS onair_copy;`)
 	// Media facts live with the asset so every node sees them. duration_ms is
 	// NULL until probed; 0 means the asset has no duration (or could not be read).

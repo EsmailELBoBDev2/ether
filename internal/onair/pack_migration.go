@@ -57,6 +57,6 @@ func alignStylePackageIDs(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err = tx.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS onair_looks_pack_id ON onair_looks(pack_id) WHERE pack_id<>''")
+	_, err = tx.ExecContext(ctx, "CREATE UNIQUE INDEX onair_looks_pack_id ON onair_looks(pack_id) WHERE pack_id<>''")
 	return err
 }

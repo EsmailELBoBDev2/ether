@@ -198,6 +198,12 @@ func (e *warmEntry) claimOpening() bool {
 	return true
 }
 
+func (e *warmEntry) playOwnsOpening() bool {
+	e.cancelMu.Lock()
+	defer e.cancelMu.Unlock()
+	return e.openingClaims > 0
+}
+
 func (e *warmEntry) releaseOpeningClaim() {
 	e.cancelMu.Lock()
 	e.openingClaims--
@@ -606,7 +612,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 			}
 			if wasSpeculative && attempt == 0 && ctx.Err() == nil && time.Now().Before(deadline) {
 				m.mu.Lock()
-				if m.warm[id] == e {
+				if m.warm[id] == e && !e.playOwnsOpening() {
 					m.removeWarmLocked(id)
 					e.cancelOpening()
 				}

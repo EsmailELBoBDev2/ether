@@ -92,6 +92,7 @@ func (e *fakeEngine) Prefetch(ctx context.Context, id string, nzb []byte, off, n
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.calls = append(e.calls, call{id, string(nzb), off, n})
+	core.AddPrefetchBytes(ctx, int(n))
 	return nil
 }
 

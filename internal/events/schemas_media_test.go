@@ -81,16 +81,17 @@ func TestMediaDomainSchemasComplete(t *testing.T) {
 		EventVaultPackCompacted:  {domain: "vault"},
 		EventVaultQuotaWarning:   {domain: "vault"},
 
-		// cache (5)
+		// cache (6)
 		EventCacheBudgetFull:        {domain: "cache", critical: true, legacy: []string{"cache.full"}},
 		EventCacheBudgetRecovered:   {domain: "cache", legacy: []string{"cache.recovered"}},
 		EventCacheEvictionSpike:     {domain: "cache"},
+		EventCachePrefetchScheduled: {domain: "cache"},
 		EventCachePrefetchCompleted: {domain: "cache"},
 		EventCachePrefetchFailed:    {domain: "cache"},
 	}
 
-	if len(expected) != 61 {
-		t.Fatalf("expected map size = %d, want 61", len(expected))
+	if len(expected) != 62 {
+		t.Fatalf("expected map size = %d, want 62", len(expected))
 	}
 
 	for typ, want := range expected {

@@ -264,16 +264,9 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 	p.setCurrent(ctx, playable.Key, episodeLabel(playable), core.CacheCausePostPlay)
 	log := p.log.With("user", user.ID, "after", key, "pick", playable.Key, "reason", picks[0].Reason)
 	if p.deps.Prewarmer != nil {
-		if p.deps.Prewarmer.Prewarm(ctx, user, playable.Key, caps, core.PrewarmOptions{
+		p.scheduleWarm(ctx, user, playable.Key, caps, core.PrewarmOptions{
 			Reason: core.PrewarmPostPlay, PrefetchBytes: p.opts.PostPlayBytes, DuringPlayback: true,
-		}) {
-			if out := outcomeFromContext(ctx); out != nil {
-				out.bytesWarmed = p.opts.PostPlayBytes
-			}
-			log.Info("pre-warming post-play pick")
-		} else {
-			log.Debug("post-play prewarm skipped by playback budgets")
-		}
+		})
 		return nil
 	}
 	// Fallback while no Prewarmer is wired: resolve + pull opening bytes,
@@ -284,13 +277,9 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 			log.Info("pre-buffering post-play pick (stored release)")
 			p.noteCause(rp.ReleaseID(), core.CacheCausePostPlay, episodeLabel(playable))
 			warmed := clampLen(0, length, rp.Size)
-			if err := p.deps.Engine.Prefetch(ctx, rp.ReleaseID(), rp.NZB, 0, warmed); err != nil {
-				return err
-			}
-			if out := outcomeFromContext(ctx); out != nil {
-				out.bytesWarmed = warmed
-			}
-			return nil
+			return p.readWarm(ctx, func(ctx context.Context) error {
+				return p.deps.Engine.Prefetch(ctx, rp.ReleaseID(), rp.NZB, 0, warmed)
+			})
 		}
 	}
 	// Nobody waits on a post-play pre-buffer: fallback queries go one at a time.
@@ -310,13 +299,9 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 	log.Info("pre-buffering post-play pick", "release", res.Release.Name, "bytes", length)
 	p.noteCause(res.Release.ID, core.CacheCausePostPlay, episodeLabel(playable))
 	warmed := clampLen(0, length, res.Release.Size)
-	if err := p.deps.Engine.Prefetch(ctx, res.Release.ID, res.NZB, 0, warmed); err != nil {
-		return err
-	}
-	if out := outcomeFromContext(ctx); out != nil {
-		out.bytesWarmed = warmed
-	}
-	return nil
+	return p.readWarm(ctx, func(ctx context.Context) error {
+		return p.deps.Engine.Prefetch(ctx, res.Release.ID, res.NZB, 0, warmed)
+	})
 }
 
 // playablePick turns a pick into the title Play would start: a movie

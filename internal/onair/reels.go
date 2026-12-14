@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
@@ -136,7 +137,7 @@ func (s *Service) Reels(ctx context.Context) ([]Reel, error) {
 	return out, nil
 }
 func (s *Service) SaveReel(ctx context.Context, r Reel) (Reel, error) {
-	if strings.TrimSpace(r.Name) == "" || len(r.Name) > 120 || (r.Order != "shuffle" && r.Order != "sequence") || r.RepeatHours < 0 || r.RepeatHours > 8760 {
+	if strings.TrimSpace(r.Name) == "" || utf8.RuneCountInString(r.Name) > 120 || (r.Order != "shuffle" && r.Order != "sequence") || r.RepeatHours < 0 || r.RepeatHours > 8760 {
 		return r, fmt.Errorf("invalid reel name, order or repeat window")
 	}
 	if r.ID == "" {
@@ -283,15 +284,25 @@ func (s *Service) uploadClip(ctx context.Context, reel, name, source, attributio
 	if e != nil {
 		return c, e
 	}
-	job := renderJob{Hash: "reel-" + c.ID, convert: func(ctx context.Context) error { return s.convertClip(ctx, reel, c) }}
-	if !s.enqueue(job) {
-		c.Status = "error"
-		c.Error = "render queue full"
-		s.setClip(ctx, reel, c)
-		return c, fmt.Errorf("render queue full")
-	}
-	return c, nil
+	return c, s.queueClipConversion(ctx, reel, c)
 }
+
+const clipQueueFull = "render queue full"
+
+func (s *Service) queueClipConversion(ctx context.Context, reel string, c ReelClip) error {
+	c.Status = "converting"
+	c.Error = ""
+	if s.enqueue(renderJob{Hash: "reel-" + c.ID, convert: func(ctx context.Context) error { return s.convertClip(ctx, reel, c) }}) {
+		return nil
+	}
+	c.Status = "error"
+	c.Error = clipQueueFull
+	if err := s.setClip(ctx, reel, c); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s", clipQueueFull)
+}
+
 func (s *Service) convertClip(ctx context.Context, reel string, c ReelClip) (err error) {
 	defer func() {
 		if err != nil && ctx.Err() == nil {

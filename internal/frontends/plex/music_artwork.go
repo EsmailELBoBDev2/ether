@@ -67,8 +67,8 @@ func (s *Server) tryMusicCover(r *http.Request, title *frontend.Title, element s
 	ctx := r.Context()
 	pr := FromContext(ctx)
 	art := s.getHost().Artwork
+	req := frontend.ArtworkRequest{Viewer: pr.User, Device: plexDevice(pr), Item: title.Key, PluginNetwork: true}
 	if art != nil {
-		req := frontend.ArtworkRequest{Viewer: pr.User, Device: plexDevice(pr), Item: title.Key}
 		if images, _, err := art.List(ctx, req); err == nil {
 			kinds := []string{frontend.ImagePoster, frontend.ImageThumb, frontend.ImageStill, frontend.ImageBackdrop}
 			if element == "thumb" && title.Type == frontend.TypeEpisode {
@@ -95,7 +95,10 @@ func (s *Server) tryMusicCover(r *http.Request, title *frontend.Title, element s
 	case ctx.Err() != nil || path == "":
 		return false
 	case strings.HasPrefix(path, "https://") || strings.HasPrefix(path, "http://"):
-		return art == nil && s.channelLogos != nil && write(s.channelLogos.GetUntrustedURL(ctx, path))
+		if art != nil {
+			return write(art.Read(ctx, req, frontend.Image{Kind: frontend.ImagePoster, Path: path}, frontend.ArtworkTransform{Width: width}))
+		}
+		return s.channelLogos != nil && write(s.channelLogos.GetUntrustedURL(ctx, path))
 	default:
 		for _, size := range []string{tmdbSize(width), "original"} {
 			if img, err := s.svc().images.Get(ctx, s.svc().imageURL(path, size), s.now()); err == nil && img != nil && write(img.Data, img.ContentType, nil) {

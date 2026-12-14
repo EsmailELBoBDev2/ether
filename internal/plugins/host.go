@@ -319,6 +319,35 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 	return false
 }
 
+// ArtworkNetworkPolicy authorizes an item's remote artwork and supplies a
+// cache scope that changes when the plugin's network permissions change.
+func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID string) (string, func(context.Context, *url.URL) (context.Context, error), error) {
+	h := &host{m: m, plugin: pluginID}
+	r, g, err := h.record(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if r.Manifest.Ether == nil || r.Shadow || g.revoked("network") {
+		return "", nil, ErrPermissionDenied
+	}
+	network := r.Manifest.Ether.Permissions.Network
+	operator := DeclaresOperatorHosts(r.Manifest)
+	trusted := trustedFetchHosts(r.Manifest, g)
+	scope, err := json.Marshal([][]string{{pluginID}, network, g.LocalHosts, g.OperatorHosts})
+	if err != nil {
+		return "", nil, err
+	}
+	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
+		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil ||
+			!(networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u))) {
+			return ctx, ErrPermissionDenied
+		}
+		ctx = safefetch.WithoutMediaURLPolicy(ctx)
+		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+		return safefetch.WithTrustedHosts(ctx, trusted), nil
+	}, nil
+}
+
 type liveStreamNetworkError struct {
 	Host string
 }

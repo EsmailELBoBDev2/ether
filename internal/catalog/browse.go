@@ -298,7 +298,16 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		if keysetHint == "" {
 			keysetHint = c.ratingKeyPageHint()
 		}
-		query = c.ratingKeyPageSQL("t", "catalog_titles t"+keysetHint, pageWhere, q.Desc)
+		if q.Filter.Type == "" && store.DialectOf(c.db) == store.Postgres {
+			// Walk the mixed root index in global key order. A correlated
+			// probe keeps browsable and other filters from pulling the page
+			// onto a type-first index that needs a sort across both types.
+			probe := "candidate.adult=0 AND candidate.type IN ('movie','show') AND EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=candidate.key AND " +
+				pageWhere + " LIMIT 1 OFFSET 0)"
+			query = c.ratingKeyPageSQL("candidate", "catalog_titles candidate", probe, q.Desc)
+		} else {
+			query = c.ratingKeyPageSQL("t", "catalog_titles t"+keysetHint, pageWhere, q.Desc)
+		}
 	} else if !computedAdded && (ownedLibrarySource(q.Filter) || (q.Filter.LocalOnly && q.NoTotal && q.Filter.Type != "")) {
 		hint := keysetHint
 		if store.DialectOf(c.db) != store.Postgres && !consolePositiveEvidence(q.Filter) && !consoleHasSparseCandidates(q.Filter) {

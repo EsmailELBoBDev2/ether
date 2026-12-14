@@ -1450,6 +1450,12 @@ const (
 	StreamHTTP   StreamFormat = "http"
 )
 
+const (
+	// SiloLiveRecoveryPrefix reserves a scoped HLS namespace for the replacement timeline.
+	SiloLiveRecoveryPrefix   = "segment/silo-recovery-"
+	SiloLiveRecoveryPlaylist = SiloLiveRecoveryPrefix + "index.m3u8"
+)
+
 // StreamRequest describes output, not an upstream URL or credential. The
 // broker owns the input, decision and stream grant.
 type StreamRequest struct {

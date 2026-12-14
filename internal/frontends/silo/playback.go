@@ -287,6 +287,10 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		hydrateLivePlan(&plan, session.Media)
 	}
 	access := frontend.SessionAccess{Viewer: v, Device: d, Protocol: "silo"}
+	if liveFile {
+		route := i.streamDecision(r, access, session.ID, plan.Decision)
+		plan.Decision.Kind, plan.Decision.VideoCopy, plan.Decision.Reason = route.Kind, route.VideoCopy, route.Reason
+	}
 	matchOffer := func() error {
 		if liveFile {
 			return nil
@@ -347,7 +351,7 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		plan.SelectedSubtitle = &subtitle
 	}
 	output, requireAuthoredFidelity := i.projectPlayback(r, access, session.ID, b, plan, format, liveFile, cap.Client.HLSTextRenditions, "", b.Position)
-	delivery := siloDelivery(format, liveFile, plan.Decision)
+	delivery := siloDelivery(format, plan.Decision)
 	if liveFile {
 		if session.LiveQualityUnavailable {
 			output["available_qualities"] = []any{}
@@ -359,15 +363,15 @@ func (i *instance) playbackStart(w http.ResponseWriter, r *http.Request) {
 		output["livePolicy"] = live.LatencyPolicy()
 	}
 	document := siloPlanDocument(session.ID, output)
-	i.rememberPlan(session.ID, playbackPlan{format: format, live: liveFile, baseID: plan.ID, delivery: delivery, requireAuthored: requireAuthoredFidelity, body: document, start: raw, media: plan.Media, hlsRenditions: cap.Client.HLSTextRenditions, decision: plan.Decision, baseDecision: plan.Decision, subtitle: plan.SubtitleStream(), viewerID: v.ID, deviceID: d.ID, liveQualityUnavailable: session.LiveQualityUnavailable})
+	i.rememberPlan(session.ID, playbackPlan{format: format, live: liveFile, baseID: plan.ID, delivery: delivery, requireAuthored: requireAuthoredFidelity, body: document, start: raw, media: plan.Media, hlsRenditions: cap.Client.HLSTextRenditions, decision: plan.Decision, baseDecision: plan.Decision, subtitle: plan.SubtitleStream(), viewerID: v.ID, deviceID: d.ID, liveQualityUnavailable: session.LiveQualityUnavailable, liveCaps: cap.Client})
 	reply(w, 201, document)
 }
 
-func siloDelivery(format frontend.StreamFormat, live bool, decision frontend.Decision) string {
+func siloDelivery(format frontend.StreamFormat, decision frontend.Decision) string {
 	if format == frontend.StreamDirect {
 		return "original_http"
 	}
-	if live || decision.VideoCopy {
+	if decision.VideoCopy {
 		return "server_remux_hls"
 	}
 	return "server_transcode_hls"
@@ -383,7 +387,7 @@ func (i *instance) streamDecision(r *http.Request, access frontend.SessionAccess
 }
 
 func (i *instance) projectPlayback(r *http.Request, access frontend.SessionAccess, accessID string, b startRequest, plan frontend.PlayPlan, format frontend.StreamFormat, liveFile, renditions bool, revision string, position float64) (map[string]any, bool) {
-	delivery := siloDelivery(format, liveFile, plan.Decision)
+	delivery := siloDelivery(format, plan.Decision)
 	proto, mime := "http_progressive", "video/"+plan.Media.Container
 	media := siloMediaURL(accessID, format)
 	if format == frontend.StreamHLS {
@@ -624,6 +628,9 @@ type playbackPlan struct {
 	deviceID               string
 	lastUsed               time.Time
 	receipts               map[string]map[string]any
+	liveCaps               frontend.ClientCaps
+	liveRecoveryPending    bool
+	liveRecoveryHeight     *int
 	liveQualityUnavailable bool
 	decision, baseDecision frontend.Decision
 	subtitle               int
@@ -1238,7 +1245,7 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 		output["source"].(map[string]any)["source_origin"] = origin
 	}
 	document := siloPlanDocument(id, output)
-	snap.body, snap.format, snap.delivery, snap.decision, snap.requireAuthored, snap.subtitle = document, nextFormat, siloDelivery(nextFormat, false, decision), decision, authored, subtitle
+	snap.body, snap.format, snap.delivery, snap.decision, snap.requireAuthored, snap.subtitle = document, nextFormat, siloDelivery(nextFormat, decision), decision, authored, subtitle
 	snap.forcedEncode = snap.forcedEncode || req.ReencodeVideo
 	if recovering {
 		snap.receipts = maps.Clone(snap.receipts)
@@ -1253,7 +1260,11 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 
 func (i *instance) replanLivePlayback(w http.ResponseWriter, r *http.Request, access frontend.SessionAccess, session frontend.Session, b replanRequest, snap playbackPlan) {
 	id := session.ID
-	if !nonFailureReplan(b.Operation) || b.Operation == "track_change" {
+	if !nonFailureReplan(b.Operation) {
+		i.recoverLivePlayback(w, r, access, id, b, snap)
+		return
+	}
+	if b.Operation == "track_change" {
 		siloAdaptationUnavailable(w, id)
 		return
 	}
@@ -1281,24 +1292,32 @@ func (i *instance) replanLivePlayback(w http.ResponseWriter, r *http.Request, ac
 		siloAdaptationUnavailable(w, id)
 		return
 	}
-	path, err := i.host.Sessions.StartStream(r.Context(), access, id, frontend.StreamRequest{Format: frontend.StreamHLS, MaxHeight: &height})
-	if errors.Is(err, frontend.ErrNotAvailable) || (err == nil && path == session.MediaPath) {
-		siloAdaptationUnavailable(w, id)
-		return
-	}
-	if err != nil {
-		i.playbackError(w, access.Viewer, err, r.Header.Get("Accept-Language"))
-		return
+	if snap.liveRecoveryPending {
+		snap.liveRecoveryHeight = &height
+	} else {
+		path, err := i.host.Sessions.StartStream(r.Context(), access, id, frontend.StreamRequest{Format: frontend.StreamHLS, MaxHeight: &height})
+		if errors.Is(err, frontend.ErrNotAvailable) || (err == nil && path == session.MediaPath) {
+			siloAdaptationUnavailable(w, id)
+			return
+		}
+		if err != nil {
+			i.playbackError(w, access.Viewer, err, r.Header.Get("Accept-Language"))
+			return
+		}
 	}
 	start.Quality = label
 	decision := snap.decision
 	decision.MaxHeight = height
+	if !snap.liveRecoveryPending {
+		route := i.streamDecision(r, access, id, decision)
+		decision.Kind, decision.VideoCopy, decision.Reason = route.Kind, route.VideoCopy, route.Reason
+	}
 	planID := current["plan_id"].(string)
 	output, authored := i.projectPlayback(r, access, id, start, frontend.PlayPlan{ID: planID, Media: snap.media, Decision: decision, SelectedSubtitle: &snap.subtitle}, frontend.StreamHLS, true, snap.hlsRenditions, "", 0)
 	// Source facts and choices describe the original tune. The recipe
 	// describes the replacement output, when the tuner measured it.
 	output["effective_recipe"] = map[string]any{"video_codec": decision.VideoCodec, "audio_codec": decision.AudioCodec}
-	if updated, ok := i.ownedSession(context.WithoutCancel(r.Context()), access, id); ok && updated.Media != nil && !updated.Media.Estimated {
+	if updated, ok := i.ownedSession(context.WithoutCancel(r.Context()), access, id); !snap.liveRecoveryPending && ok && updated.Media != nil && !updated.Media.Estimated {
 		measured := frontend.PlayPlan{ID: planID, Decision: decision}
 		hydrateLivePlan(&measured, updated.Media)
 		tuned, _ := i.projectPlayback(r, access, id, start, measured, frontend.StreamHLS, true, snap.hlsRenditions, "", 0)
@@ -1307,10 +1326,83 @@ func (i *instance) replanLivePlayback(w http.ResponseWriter, r *http.Request, ac
 	}
 	output["livePolicy"] = current["livePolicy"]
 	output["plan_attempt_key"] = fmt.Sprintf("%s:live:q%d", planID, height)
+	if snap.forcedEncode {
+		output["stream"].(map[string]any)["url"] = siloLiveRecoveryURL(id)
+	}
 	document := siloPlanDocument(id, output)
 	snap.body, snap.decision, snap.requireAuthored = document, decision, authored
+	snap.delivery = siloDelivery(frontend.StreamHLS, decision)
 	i.rememberPlan(id, snap)
 	reply(w, http.StatusOK, document)
+}
+
+func siloLiveRecoveryURL(id string) string {
+	return strings.TrimSuffix(siloMediaURL(id, frontend.StreamHLS), "master.m3u8") + frontend.SiloLiveRecoveryPlaylist
+}
+
+func (i *instance) recoverLivePlayback(w http.ResponseWriter, r *http.Request, access frontend.SessionAccess, id string, b replanRequest, snap playbackPlan) {
+	current := snap.body["playback_plan"].(map[string]any)
+	key, planID := current["plan_attempt_key"].(string), current["plan_id"].(string)
+	nextID := snap.baseID + ":live:transcode"
+	video, audio := snap.liveCaps.LiveRecoveryCodecs()
+	route := i.streamDecision(r, access, id, snap.decision)
+	if b.PlanKey != key || (b.FailedPlan != planID && b.FailedPlan != key) ||
+		snap.forcedEncode || snap.liveQualityUnavailable || snap.delivery != "server_remux_hls" || !route.VideoCopy ||
+		slices.Contains(b.Attempted, nextID) || video == "" || audio == "" {
+		siloAdaptationUnavailable(w, id)
+		return
+	}
+	var start startRequest
+	if json.Unmarshal(snap.start, &start) != nil {
+		siloAdaptationUnavailable(w, id)
+		return
+	}
+	start.Quality, _ = current["active_quality"].(string)
+	decision := snap.decision
+	decision.Kind, decision.VideoCopy, decision.AudioCopy = "transcode", false, false
+	decision.VideoCodec, decision.AudioCodec = video, audio
+	decision.Reason = "live_transcode_hls"
+	output, authored := i.projectPlayback(r, access, id, start, frontend.PlayPlan{ID: nextID, Media: snap.media, Decision: decision, SelectedSubtitle: &snap.subtitle}, frontend.StreamHLS, true, snap.hlsRenditions, "", 0)
+	output["livePolicy"] = current["livePolicy"]
+	output["stream"].(map[string]any)["url"] = siloLiveRecoveryURL(id)
+	document := siloPlanDocument(id, output)
+	snap.body, snap.decision, snap.requireAuthored = document, decision, authored
+	snap.delivery = siloDelivery(frontend.StreamHLS, decision)
+	snap.forcedEncode, snap.liveRecoveryPending = true, true
+	snap.receipts = maps.Clone(snap.receipts)
+	if snap.receipts == nil {
+		snap.receipts = make(map[string]map[string]any, 1)
+	}
+	snap.receipts[b.ReplanID] = document
+	i.rememberPlan(id, snap)
+	reply(w, http.StatusOK, document)
+}
+
+func (i *instance) openLiveRecovery(w http.ResponseWriter, r *http.Request, access frontend.SessionAccess, id string) bool {
+	unlock := i.lockPlaybackPlan(id)
+	defer unlock()
+	snap, ok := i.rememberedPlan(id)
+	if !ok || !snap.live || !snap.forcedEncode || snap.viewerID != access.Viewer.ID || snap.deviceID != access.Device.ID {
+		http.NotFound(w, r)
+		return false
+	}
+	if !snap.liveRecoveryPending {
+		return true
+	}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.WriteHeader(http.StatusOK)
+		return false
+	}
+	_, err := i.host.Sessions.StartStream(r.Context(), access, id, frontend.StreamRequest{Format: frontend.StreamHLS, MaxHeight: snap.liveRecoveryHeight, ReencodeVideo: true})
+	if err != nil {
+		i.playbackError(w, access.Viewer, err, r.Header.Get("Accept-Language"))
+		return false
+	}
+	snap.liveRecoveryPending = false
+	snap.liveRecoveryHeight = nil
+	i.rememberPlan(id, snap)
+	return true
 }
 
 func siloAdaptationUnavailable(w http.ResponseWriter, sessionID string) {
@@ -1410,6 +1502,9 @@ func (i *instance) serveSessionMedia(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	access := frontend.SessionAccess{Viewer: viewer, Device: device(r), Protocol: "silo"}
+	if resource == frontend.SiloLiveRecoveryPlaylist && !i.openLiveRecovery(w, r, access, sessionID) {
+		return
+	}
 	if i.tryServeSessionSubtitleResource(w, r, media, access, sessionID, resource) {
 		return
 	}
@@ -1679,7 +1774,7 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 		projection["source"].(map[string]any)["source_origin"] = origin
 	}
 	document := siloPlanDocument(id, projection)
-	snap.format, snap.delivery = format, siloDelivery(format, false, plan.Decision)
+	snap.format, snap.delivery = format, siloDelivery(format, plan.Decision)
 	snap.body, snap.requireAuthored, snap.decision, snap.subtitle = document, authored, plan.Decision, subtitle
 	i.rememberPlan(id, snap)
 	reply(w, http.StatusOK, document)

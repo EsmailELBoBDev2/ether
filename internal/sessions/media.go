@@ -180,8 +180,11 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if req.Format != frontend.StreamHLS {
 			return "", core.ErrNotAvailable
 		}
-		if req.MaxHeight != nil {
-			return b.replanLive(ctx, viewer, s, *req.MaxHeight)
+		if req.ReencodeVideo || req.MaxHeight != nil {
+			if req.ReencodeVideo && a.Protocol != "silo" {
+				return "", core.ErrNotAvailable
+			}
+			return b.replanLive(ctx, viewer, s, req.MaxHeight, req.ReencodeVideo)
 		}
 		return path + "live/index.m3u8", nil
 	}
@@ -1037,10 +1040,12 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 	live := b.sessions[sessionID]
 	grant := ""
 	tuned := false
+	recovery := false
 	replacementRevision := ""
 	if live != nil {
 		grant = live.grant
 		tuned = live.live
+		recovery = live.caps.LiveRecoveryEncode
 		if live.originalReplaced && resource == "file" && a.Viewer != nil && a.Viewer.ID == live.public.ViewerID && a.Protocol == live.public.Protocol && a.Device.ID != "" && a.Device.ID == live.public.Device.ID {
 			replacementRevision = live.sourceETag
 		}
@@ -1062,6 +1067,18 @@ func (b *Broker) ServeSessionMedia(w http.ResponseWriter, r *http.Request, a fro
 	// media grant and every URI satisfies PlaybackMediaAuthorization.Scope.
 	if tuned && a.Protocol == "silo" {
 		liveBase = "/api/v2/playback/transcode/" + sessionID + "/segment/"
+		if recovery {
+			name, ok := strings.CutPrefix(resource, frontend.SiloLiveRecoveryPrefix)
+			if !ok || strings.Contains(name, "/") || !sessionResource(sessionID, name) {
+				http.NotFound(w, r)
+				return
+			}
+			resource = "segment/" + name
+			liveBase = "/api/v2/playback/transcode/" + sessionID + "/" + frontend.SiloLiveRecoveryPrefix
+		} else if strings.HasPrefix(resource, frontend.SiloLiveRecoveryPrefix) {
+			http.NotFound(w, r)
+			return
+		}
 		switch {
 		case resource == "master.m3u8":
 			resourcePath = "live/index.m3u8"
@@ -1818,8 +1835,22 @@ func (b *Broker) PlayingRelease(ctx context.Context, a frontend.SessionAccess, i
 }
 
 func (b *Broker) StreamDecision(ctx context.Context, a frontend.SessionAccess, id string) (core.Decision, error) {
-	if _, _, err := b.access(ctx, a, id); err != nil {
+	s, _, err := b.access(ctx, a, id)
+	if err != nil {
 		return core.Decision{}, err
+	}
+	if s.live {
+		live, ok := b.deps.Live.(liveEncodingBackend)
+		if !ok {
+			return core.Decision{}, core.ErrNotAvailable
+		}
+		encoded, err := live.LiveVideoEncoded(s.playID)
+		decision := s.decision
+		decision.VideoCopy = !encoded
+		if encoded {
+			decision.Kind, decision.Reason = core.DecisionTranscode, "live_transcode_hls"
+		}
+		return decision, err
 	}
 	entry, ok := b.bindings.Get(id)
 	if !ok || !entry.Started {

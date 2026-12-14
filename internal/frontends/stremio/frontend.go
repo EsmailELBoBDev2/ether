@@ -75,7 +75,7 @@ func (i *instance) registerRoutes() error {
 	if err := i.router.Handle(http.MethodGet, "/{credential}/manifest.json", http.HandlerFunc(i.manifest)); err != nil {
 		return err
 	}
-	for _, pattern := range []string{"/{credential}/catalog/{type}/{id}", "/{credential}/catalog/{type}/{id}/{extra}"} {
+	for _, pattern := range []string{"/{credential}/catalog/{type}/{id}", "/{credential}/catalog/{type}/{id}/{extra...}"} {
 		if err := i.router.Handle(http.MethodGet, pattern, http.HandlerFunc(i.catalog)); err != nil {
 			return err
 		}
@@ -105,19 +105,19 @@ type instance struct {
 
 const catalogPageTTL = 15 * time.Second
 
-// catalogPages keeps one encoded catalog body per viewer and page freshness
+// catalogPages keeps authorized catalogue cards per viewer, device and page freshness
 // for up to catalogPageTTL. A catalogue, policy, or grant change drops it
 // immediately; the TTL ensures model builds and hourly rotations expire it.
-// The body is the response already authorized for that viewer.
+// Artwork is rendered separately for each request.
 type catalogPages struct {
 	mu      sync.Mutex
-	entries map[string]catalogPage
+	entries map[catalogQueryKey]catalogPage
 }
 
 type catalogPage struct {
 	fresh       frontend.PageFreshness
 	at          time.Time
-	body        []byte
+	cards       []catalogCard
 	impressions []frontend.NeutralImpression
 }
 
@@ -162,7 +162,10 @@ func (i *instance) Handler() http.Handler {
 		if strings.HasPrefix(r.URL.Path, MountPath+"/") {
 			r = r.Clone(r.Context())
 			u := *r.URL
+			escaped := u.EscapedPath()
 			u.Path = strings.TrimPrefix(u.Path, MountPath)
+			_, rest, _ := strings.Cut(strings.TrimPrefix(escaped, "/"), "/")
+			u.RawPath = "/" + rest
 			r.URL = &u
 		}
 		next.ServeHTTP(w, r)
@@ -200,28 +203,14 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	types := map[string]bool{}
 	catalogs := []any{}
-	for _, view := range views {
-		types[stremioLibraryType(view)] = true
+	for _, catalog := range catalogDescriptors(views) {
+		extras := make([]any, 0, len(catalog.extras))
+		for _, name := range catalog.extras {
+			extras = append(extras, map[string]any{"name": name})
+		}
+		catalogs = append(catalogs, map[string]any{"type": catalog.typ, "id": catalog.id, "name": catalog.name, "extra": extras})
 	}
-	for _, typ := range []string{"movie", "series"} {
-		if !types[typ] {
-			continue
-		}
-		alias, name := "ether-movies", "Ether Movies"
-		if typ == "series" {
-			alias, name = "ether-series", "Ether Series"
-		}
-		catalogs = append(catalogs, map[string]any{"type": typ, "id": alias, "name": name, "extra": []any{map[string]any{"name": "search"}, map[string]any{"name": "skip"}, map[string]any{"name": "genre"}}})
-		for _, row := range []struct{ id, name string }{{"continue", "Continue Watching"}, {"recent", "Recently Released"}, {"recommendations", "Recommendations"}} {
-			catalogs = append(catalogs, map[string]any{"type": typ, "id": "ether-" + row.id, "name": row.name, "extra": []any{map[string]any{"name": "skip"}}})
-		}
-	}
-	// One catalog per published library whose presentation is a valid
-	// Stremio type (spec §6.4). The library's catalog id is ether-lib-<id>;
-	// plugin items are addressed as pk: ItemRefs.
-	catalogs = append(catalogs, libraryCatalogs(views)...)
 	collections, err := i.collectionCatalogs(r, viewer, deviceFor(credential))
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -234,22 +223,4 @@ func (i *instance) manifest(w http.ResponseWriter, r *http.Request) {
 		"idPrefixes": []string{"tmdb:", "tt", "pk:", catalogKeyPrefix},
 		"catalogs":   catalogs,
 	})
-}
-
-// libraryCatalogs lists one ether-lib-<id> catalog for every library the
-// viewer may open whose Stremio presentation type is one Stremio accepts,
-// built-in and plugin alike.
-func libraryCatalogs(views []frontend.View) []any {
-	out := make([]any, 0, len(views))
-	for _, view := range views {
-		typ := stremioLibraryType(view)
-		if typ == "" {
-			continue
-		}
-		out = append(out, map[string]any{
-			"type": typ, "id": libraryCatalogID(view.ID), "name": view.Name,
-			"extra": []any{map[string]any{"name": "skip"}},
-		})
-	}
-	return out
 }

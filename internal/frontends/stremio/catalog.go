@@ -1,22 +1,18 @@
 package stremio
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	kitsort "github.com/braedonsaunders/ether/internal/frontend/kit/sort"
 )
 
 func deviceFor(credential string) frontend.Device {
@@ -28,13 +24,44 @@ const libraryCatalogPrefix = "ether-lib-"
 
 func libraryCatalogID(viewID string) string { return libraryCatalogPrefix + viewID }
 
-// libraryIDFromCatalog returns the library view id for an ether-lib-<id>
-// catalog id, or "" when the id names something else.
-func libraryIDFromCatalog(catalogID string) string {
-	if !strings.HasPrefix(catalogID, libraryCatalogPrefix) {
-		return ""
+type catalogDescriptor struct {
+	typ, id, name, libraryID string
+	purpose                  frontend.RowPurpose
+	extras                   []string
+}
+
+func catalogDescriptors(views []frontend.View) []catalogDescriptor {
+	var libraries, catalogs []catalogDescriptor
+	types := map[string]bool{}
+	for _, view := range views {
+		typ := stremioLibraryType(view)
+		if typ == "" {
+			continue
+		}
+		types[typ] = true
+		libraries = append(libraries, catalogDescriptor{
+			typ: typ, id: libraryCatalogID(view.ID), name: view.Name, libraryID: view.ID, extras: []string{"skip"},
+		})
 	}
-	return strings.TrimPrefix(catalogID, libraryCatalogPrefix)
+	for _, aggregate := range []catalogDescriptor{
+		{typ: "movie", id: "ether-movies", name: "Ether Movies"},
+		{typ: "series", id: "ether-series", name: "Ether Series"},
+	} {
+		if !types[aggregate.typ] {
+			continue
+		}
+		aggregate.extras = []string{"search", "skip", "genre"}
+		catalogs = append(catalogs, aggregate)
+		for _, home := range []catalogDescriptor{
+			{id: "ether-continue", name: "Continue Watching", purpose: frontend.RowContinue},
+			{id: "ether-recent", name: "Recently Released", purpose: frontend.RowRecentlyReleased},
+			{id: "ether-recommendations", name: "Recommendations", purpose: frontend.RowRecommendation},
+		} {
+			home.typ, home.extras = aggregate.typ, []string{"skip"}
+			catalogs = append(catalogs, home)
+		}
+	}
+	return append(catalogs, libraries...)
 }
 
 // stremioLibraryType maps a published library's Stremio presentation to a type
@@ -85,7 +112,7 @@ func (i *instance) itemRefs(r *http.Request, viewer *frontend.Viewer, titles []f
 	}
 	keys := make([]frontend.RatingKey, 0, len(titles))
 	for _, title := range titles {
-		if title.IDs.TMDB <= 0 && title.Key.IsPluginKey() {
+		if (title.IDs.TMDB <= 0 || title.Key.Allocated()) && title.Key.IsPluginKey() {
 			keys = append(keys, title.Key)
 		}
 	}
@@ -102,39 +129,50 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	i.observeClient(r, credential, viewer)
 	typ, id := r.PathValue("type"), r.PathValue("id")
 	catalogID := strings.TrimSuffix(id, ".json")
-	purpose := map[string]frontend.RowPurpose{"ether-continue": frontend.RowContinue, "ether-recent": frontend.RowRecentlyReleased, "ether-recommendations": frontend.RowRecommendation}[catalogID]
-	libID := libraryIDFromCatalog(catalogID)
 	collectionKey := collectionKeyFromCatalog(catalogID)
-	if (typ != "movie" && typ != "series") || (purpose == "" && libID == "" && collectionKey == 0 && !((typ == "movie" && catalogID == "ether-movies") || (typ == "series" && catalogID == "ether-series"))) {
-		http.NotFound(w, r)
-		return
-	}
 	views, viewErr := i.host.Experience.Views(r.Context(), viewer)
 	if viewErr != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	descriptors := catalogDescriptors(views)
+	var selected catalogDescriptor
 	allowed := false
-	for _, view := range views {
-		if stremioLibraryType(view) != typ {
+	for _, descriptor := range descriptors {
+		if descriptor.typ != typ {
 			continue
 		}
-		if purpose != "" || collectionKey != 0 || libID != "" && view.ID == libID || catalogID == "ether-movies" || catalogID == "ether-series" {
-			allowed = true
+		if descriptor.id == catalogID {
+			selected, allowed = descriptor, true
 			break
 		}
+		if collectionKey != 0 && (typ == "movie" || typ == "series") {
+			allowed = true
+		}
 	}
+	purpose, libID := selected.purpose, selected.libraryID
 	if !allowed {
 		http.NotFound(w, r)
 		return
 	}
 	extra := r.URL.Query()
-	if raw := r.PathValue("extra"); raw != "" {
-		if !strings.HasSuffix(raw, ".json") {
+	if r.PathValue("extra") != "" {
+		parts := strings.SplitN(strings.Trim(r.URL.EscapedPath(), "/"), "/", 5)
+		if len(parts) != 5 || strings.Contains(parts[4], "/") || !strings.HasSuffix(strings.TrimSuffix(r.PathValue("extra"), "/"), ".json") {
 			http.NotFound(w, r)
 			return
 		}
-		extra, err = url.ParseQuery(strings.TrimSuffix(raw, ".json"))
+		// Parse the escaped query segment, including literal punctuation in values.
+		raw := parts[4]
+		// Drop the five decoded suffix bytes without decoding any value.
+		for range ".json" {
+			if len(raw) >= 3 && raw[len(raw)-3] == '%' {
+				raw = raw[:len(raw)-3]
+			} else {
+				raw = raw[:len(raw)-1]
+			}
+		}
+		extra, err = url.ParseQuery(raw)
 		if err != nil {
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
@@ -143,10 +181,10 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	q := frontend.ItemQuery{Limit: 100}
+	q := frontend.ItemQuery{Limit: catalogWindow, NoTotal: true}
 	if skip := extra.Get("skip"); skip != "" {
 		q.Offset, err = strconv.Atoi(skip)
-		if err != nil || q.Offset < 0 || q.Offset > 10000 {
+		if err != nil || q.Offset < 0 || q.Offset > maxCatalogSkip {
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
@@ -155,120 +193,26 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		q.Filter.Genres = []string{genre}
 	}
 	device := deviceFor(credential)
-	fresh, cacheKey := i.catalogCacheKey(viewer, typ, catalogID, extra, q)
-	recorder, reportsRows := i.host.Experience.(frontend.DeliveredRowRecorder)
-	if page, ok := i.cachedCatalog(cacheKey, fresh); ok && collectionKey == 0 {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(page.body)
-		if reportsRows {
-			recorder.RecordDeliveredRows(viewer, page.impressions)
+	key := catalogQueryKey{viewerID: viewer.ID, deviceID: device.ID, typ: typ, id: catalogID,
+		skip: q.Offset, genre: extra.Get("genre"), search: extra.Get("search")}
+	var fresh frontend.PageFreshness
+	if i.host.PageFreshness != nil {
+		fresh = i.host.PageFreshness()
+	}
+	if collectionKey == 0 {
+		if page, ok := i.cachedCatalog(key, fresh); ok {
+			i.renderCatalog(w, r, credential, viewer, device, typ, page)
+			return
 		}
-		return
 	}
 	var titles []frontend.Title
-	previewTitles := map[frontend.RatingKey]bool{}
+	var cards []catalogCard
 	var impressions []frontend.NeutralImpression
-	var sources map[frontend.RatingKey]int
 	if purpose == frontend.RowRecentlyReleased {
-		q.Sort, _ = kitsort.Order("PremiereDate")
-		q.Desc = true
-		titles, err = i.libraryPage(r, viewer, device, typ, q)
+		q.Sort, q.Desc = core.SortReleased, true
+		cards, err = i.libraryPage(r, viewer, device, typ, descriptors, q)
 	} else if purpose != "" {
-		var rows []frontend.Row
-		req := frontend.RowRequest{Viewer: viewer, Device: device, Placement: frontend.PlacementHome, Purpose: purpose, Limit: 100}
-		if purpose == frontend.RowRecommendation {
-			// Recommendations is the Home page's watch rows, flattened in
-			// page order; the request takes every row, not one purpose.
-			req.Purpose = ""
-		}
-		rows, err = i.homeRows(r.Context(), req)
-		if err == nil {
-			if reportsRows {
-				sources = make(map[frontend.RatingKey]int)
-			}
-			seen := map[frontend.RatingKey]bool{}
-			end := q.Offset + q.Limit
-		rows:
-			for _, row := range rows {
-				if !catalogRow(purpose, row) {
-					continue
-				}
-				if reportsRows {
-					impressions = append(impressions, frontend.NeutralImpression{RowID: row.ID, Kind: row.Kind,
-						Title: row.Title, Purpose: row.Purpose, Rank: len(impressions), Situation: row.Situation})
-				}
-				items := row.Items
-				if len(row.Entries) > 0 {
-					items = nil
-					for _, entry := range row.Entries {
-						if entry.Kind == frontend.RowEntryTitle && entry.Title != nil {
-							items = append(items, *entry.Title)
-						}
-					}
-				}
-				var promotedShows map[frontend.RatingKey]frontend.Title
-				if typ == "series" {
-					if batch, ok := i.host.Experience.(frontend.TitleBatchReader); ok {
-						var need []frontend.RatingKey
-						for _, title := range items {
-							if _, ok := promoteSeries(title); !ok && title.ShowKey != 0 {
-								need = append(need, title.ShowKey)
-							}
-						}
-						if len(need) > 0 {
-							if shows, berr := batch.BatchTitles(r.Context(), viewer, need); berr == nil {
-								promotedShows = make(map[frontend.RatingKey]frontend.Title, len(shows))
-								for _, sh := range shows {
-									promotedShows[sh.Key] = sh
-								}
-							}
-						}
-					}
-				}
-				for _, title := range items {
-					if typ == "series" {
-						promoted, ok := promoteSeries(title)
-						if !ok {
-							if promotedShows != nil {
-								sh, found := promotedShows[title.ShowKey]
-								if !found {
-									continue
-								}
-								title = sh
-							} else {
-								detail, e := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), frontend.ItemRequest{Viewer: viewer, Device: device, Key: title.ShowKey})
-								if e != nil {
-									continue
-								}
-								title = detail.Title
-							}
-						} else {
-							title = promoted
-						}
-					}
-					if string(title.Type) != map[string]string{"movie": "movie", "series": "show"}[typ] || seen[title.Key] {
-						continue
-					}
-					if sources != nil {
-						sources[title.Key] = len(impressions) - 1
-					}
-					previewTitles[title.Key] = row.PreviewOnFocus
-					seen[title.Key] = true
-					titles = append(titles, title)
-					if len(titles) == end {
-						break rows
-					}
-				}
-			}
-			if q.Offset >= len(titles) {
-				titles = nil
-			} else {
-				titles = titles[q.Offset:]
-				if len(titles) > q.Limit {
-					titles = titles[:q.Limit]
-				}
-			}
-		}
+		cards, impressions, err = i.homePage(r, viewer, device, typ, purpose, q)
 	} else if collectionKey != 0 {
 		q.Types = []frontend.MediaType{collectionMediaType(typ)}
 		page, e := i.host.Experience.Children(r.Context(), viewer, device, collectionKey, q)
@@ -278,8 +222,8 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		err, titles = e, page.Items
 	} else if query := extra.Get("search"); query != "" {
-		scopedLib := false
-		if libID != "" {
+		scopedLib := libID != "" && (typ == "tv" || typ == "channel")
+		if libID != "" && !scopedLib {
 			if sr, ok := i.host.Experience.(frontend.LibraryScopeReader); ok {
 				if _, scoped, se := sr.LibraryBrowseFilter(r.Context(), viewer, libID, frontend.Filter{}); se == nil && scoped {
 					scopedLib = true
@@ -299,32 +243,45 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		page, e := i.host.Experience.LibraryItems(r.Context(), viewer, device, libID, q)
 		err, titles = e, page.Items
 	} else {
-		titles, err = i.libraryPage(r, viewer, device, typ, q)
+		cards, err = i.libraryPage(r, viewer, device, typ, descriptors, q)
 	}
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	refs, err := i.itemRefs(r, viewer, titles)
-	if err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
+	if titles != nil {
+		cards, err = i.catalogCards(r, viewer, titles)
+		if err != nil {
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
-	metas := make([]map[string]any, 0, len(titles))
-	posters := i.artwork(r, credential, viewer, device, titles)
+	page := catalogPage{cards: cards, impressions: impressions}
+	if collectionKey == 0 {
+		i.storeCatalog(key, fresh, page)
+	}
+	i.renderCatalog(w, r, credential, viewer, device, typ, page)
+}
+
+func (i *instance) renderCatalog(w http.ResponseWriter, r *http.Request, credential string, viewer *frontend.Viewer, device frontend.Device, typ string, page catalogPage) {
+	cards := page.cards
+	titles := make([]frontend.Title, 0, len(cards))
 	var previewItems []frontend.Title
-	for _, title := range titles {
-		if previewTitles[title.Key] {
-			previewItems = append(previewItems, title)
+	for _, card := range cards {
+		titles = append(titles, card.title)
+		if card.preview {
+			previewItems = append(previewItems, card.title)
 		}
 	}
+	posters := i.artwork(r, credential, viewer, device, titles)
 	backdrops := i.backdropArtwork(r, credential, viewer, device, previewItems)
-	for _, title := range titles {
-		id := stremioMetaID(title, refs[title.Key])
-		if id == "" {
-			continue
+	metas := make([]map[string]any, 0, len(cards))
+	for _, card := range cards {
+		title := card.title
+		meta := map[string]any{"id": card.id, "type": typ, "name": title.Title}
+		if title.Summary != "" {
+			meta["description"] = title.Summary
 		}
-		meta := map[string]any{"id": id, "type": typ, "name": title.Title, "description": title.Summary}
 		if title.Year > 0 {
 			meta["releaseInfo"] = strconv.Itoa(title.Year)
 		}
@@ -335,67 +292,218 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			meta["poster"] = backdrop
 			meta["posterShape"] = "landscape"
 		}
-		if source, ok := sources[title.Key]; ok {
-			impressions[source].Items = append(impressions[source].Items, title.Key)
-		}
 		metas = append(metas, meta)
 	}
-	var body bytes.Buffer
-	if err := json.NewEncoder(&body).Encode(map[string]any{"metas": metas}); err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	impressions = slices.DeleteFunc(impressions, func(imp frontend.NeutralImpression) bool { return len(imp.Items) == 0 })
-	if collectionKey == 0 {
-		i.storeCatalog(cacheKey, fresh, body.Bytes(), impressions)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(body.Bytes())
-	if reportsRows {
-		recorder.RecordDeliveredRows(viewer, impressions)
+	writeJSON(w, map[string]any{"metas": metas})
+	if recorder, ok := i.host.Experience.(frontend.DeliveredRowRecorder); ok && len(page.impressions) != 0 {
+		recorder.RecordDeliveredRows(viewer, page.impressions)
 	}
 }
 
-func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, q frontend.ItemQuery) ([]frontend.Title, error) {
-	views, err := i.host.Experience.Views(r.Context(), viewer)
-	if err != nil {
-		return nil, err
-	}
-	want := map[string]string{"movie": "movie", "series": "show"}[typ]
-	var wanted []frontend.View
-	for _, view := range views {
-		if string(view.Type) == want {
-			wanted = append(wanted, view)
+type catalogCard struct {
+	id      string
+	title   frontend.Title
+	preview bool
+}
+
+func (i *instance) catalogCards(r *http.Request, viewer *frontend.Viewer, titles []frontend.Title) ([]catalogCard, error) {
+	refs, err := i.itemRefs(r, viewer, titles)
+	cards := make([]catalogCard, 0, len(titles))
+	for _, title := range titles {
+		if id := stremioMetaID(title, refs[title.Key]); id != "" {
+			cards = append(cards, catalogCard{id: id, title: frontend.Title{
+				Key: title.Key, Type: title.Type, Title: title.Title, Summary: title.Summary, Year: title.Year,
+				PosterPath: title.PosterPath, BackdropPath: title.BackdropPath,
+				Released: title.Released, StoredReleaseTimestamp: title.StoredReleaseTimestamp, ItemRef: title.ItemRef,
+			}})
 		}
 	}
-	var titles []frontend.Title
-	offset := q.Offset
-	for n, view := range wanted {
-		query := q
-		query.Offset = offset
-		query.Limit = q.Limit - len(titles)
-		// Stremio pages by skip alone. Counting a filter's matches reads
-		// every title it admits, so the page is asked for without a total.
-		query.NoTotal = true
-		page, err := i.host.Experience.LibraryItems(r.Context(), viewer, device, view.ID, query)
-		if err != nil {
-			return nil, err
+	return cards, err
+}
+
+// Each collector serves a single presentation type, so its IDs are unique
+// within that type. Skipped cards still participate in deduplication.
+type catalogCollector struct {
+	seen  map[string]bool
+	skip  int
+	limit int
+	cards []catalogCard
+}
+
+func newCatalogCollector(q frontend.ItemQuery) catalogCollector {
+	return catalogCollector{seen: make(map[string]bool), skip: q.Offset, limit: q.Limit}
+}
+
+func (c *catalogCollector) add(card catalogCard) bool {
+	if c.seen[card.id] {
+		return false
+	}
+	c.seen[card.id] = true
+	if len(c.seen) <= c.skip {
+		return false
+	}
+	c.cards = append(c.cards, card)
+	return true
+}
+
+func (c *catalogCollector) full() bool { return len(c.cards) == c.limit }
+
+const (
+	catalogWindow  = 100
+	maxCatalogSkip = 10000
+	// Allow room for nonmatching and duplicate cards while bounding each
+	// source independently of the size of its library or Home row.
+	maxCatalogCandidates = 4 * (maxCatalogSkip + catalogWindow)
+)
+
+type libraryCursor struct {
+	id     string
+	offset int
+	cards  []catalogCard
+	done   bool
+}
+
+func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, descriptors []catalogDescriptor, q frontend.ItemQuery) ([]catalogCard, error) {
+	var cursors []libraryCursor
+	for _, descriptor := range descriptors {
+		if descriptor.typ == typ && descriptor.libraryID != "" {
+			cursors = append(cursors, libraryCursor{id: descriptor.libraryID})
 		}
-		titles = append(titles, page.Items...)
-		if len(titles) >= q.Limit {
-			break
-		}
-		if len(page.Items) == 0 && offset > 0 && n < len(wanted)-1 {
-			// The skip lies past this view. Only its total says how much
-			// of the skip the next view still owes.
-			query.NoTotal = false
-			if page, err = i.host.Experience.LibraryItems(r.Context(), viewer, device, view.ID, query); err != nil {
-				return nil, err
+	}
+	// Generic catalogues retain library order. Release pages merge the heads
+	// of sorted windows, advancing only the source whose head is consumed.
+	recent := q.Sort == core.SortReleased
+	query := q
+	query.NoTotal, query.SuppressExpand = true, true
+	ctx := frontend.WithStoredArtwork(r.Context())
+	collector := newCatalogCollector(q)
+	for prefix := 0; !collector.full(); {
+		best := -1
+		for n := prefix; n < len(cursors); n++ {
+			cursor := &cursors[n]
+			for len(cursor.cards) == 0 && !cursor.done && cursor.offset < maxCatalogCandidates {
+				query.Offset = cursor.offset
+				query.Limit = min(catalogWindow, maxCatalogCandidates-cursor.offset)
+				page, err := i.host.Experience.LibraryItems(ctx, viewer, device, cursor.id, query)
+				if err != nil {
+					return nil, err
+				}
+				cursor.offset += len(page.Items)
+				cursor.done = len(page.Items) < query.Limit || page.TotalExact && cursor.offset >= page.Total
+				cursor.cards, err = i.catalogCards(r, viewer, page.Items)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if len(cursor.cards) == 0 {
+				if !cursor.done {
+					return collector.cards, nil
+				}
+				continue
+			}
+			if !recent {
+				prefix, best = n, n
+				break
+			}
+			if best < 0 || core.CompareTitleRelease(cursor.cards[0].title, cursors[best].cards[0].title, true) < 0 {
+				best = n
 			}
 		}
-		offset = max(0, offset-page.Total)
+		if best < 0 {
+			break
+		}
+		cursor := &cursors[best]
+		collector.add(cursor.cards[0])
+		cursor.cards = cursor.cards[1:]
 	}
-	return titles, nil
+	return collector.cards, nil
+}
+
+func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, purpose frontend.RowPurpose, q frontend.ItemQuery) ([]catalogCard, []frontend.NeutralImpression, error) {
+	req := frontend.RowRequest{Viewer: viewer, Device: device, Placement: frontend.PlacementHome, Purpose: purpose, Limit: catalogWindow}
+	if purpose == frontend.RowRecommendation {
+		req.Purpose = ""
+	}
+	previousSize := make(map[string]int)
+	for {
+		rows, err := i.homeRows(r.Context(), req)
+		if err != nil {
+			return nil, nil, err
+		}
+		collector := newCatalogCollector(q)
+		var impressions []frontend.NeutralImpression
+		expand := false
+		rank := 0
+		for _, row := range rows {
+			if !catalogRow(purpose, row) {
+				continue
+			}
+			items := row.Items[:min(len(row.Items), req.Limit)]
+			size := len(items)
+			if len(row.Entries) > 0 {
+				size = min(len(row.Entries), req.Limit)
+				items = nil
+				for _, entry := range row.Entries[:size] {
+					if entry.Kind == frontend.RowEntryTitle && entry.Title != nil {
+						items = append(items, *entry.Title)
+					}
+				}
+			}
+			impression := frontend.NeutralImpression{RowID: row.ID, Kind: row.Kind,
+				Title: row.Title, Purpose: row.Purpose, Rank: rank, Situation: row.Situation}
+			rank++
+			for start := 0; start < len(items) && !collector.full(); start += catalogWindow {
+				window := items[start:min(start+catalogWindow, len(items))]
+				if typ == "series" {
+					window, err = i.seriesCards(r, viewer, device, window)
+					if err != nil {
+						return nil, nil, err
+					}
+				}
+				var matching []frontend.Title
+				for _, title := range window {
+					if title.Type == collectionMediaType(typ) {
+						matching = append(matching, title)
+					}
+				}
+				cards, err := i.catalogCards(r, viewer, matching)
+				if err != nil {
+					return nil, nil, err
+				}
+				for _, card := range cards {
+					card.preview = row.PreviewOnFocus
+					if collector.add(card) {
+						impression.Items = append(impression.Items, card.title.Key)
+					}
+					if collector.full() {
+						break
+					}
+				}
+			}
+			if len(impression.Items) != 0 {
+				impressions = append(impressions, impression)
+			}
+			if collector.full() {
+				break
+			}
+			// A full prefix may have more even if the producer omitted More.
+			// Some rows have a producer-side cap and cannot grow when asked.
+			rowKey := row.Key
+			if rowKey == "" {
+				rowKey = row.ID
+			}
+			if previous, tried := previousSize[rowKey]; req.Limit < maxCatalogCandidates &&
+				(row.More || size == req.Limit) && (!tried || size > previous) {
+				previousSize[rowKey] = size
+				expand = true
+				break
+			}
+		}
+		if !expand {
+			return collector.cards, impressions, nil
+		}
+		req.Limit = min(req.Limit*2, maxCatalogCandidates)
+	}
 }
 
 // catalogRow reports whether a Home row feeds the catalogue for purpose.
@@ -430,44 +538,69 @@ func (i *instance) homeRows(ctx context.Context, req frontend.RowRequest) ([]fro
 	return i.host.Experience.Rows(ctx, req)
 }
 
-// promoteSeries turns an episode row into its show when the row already
-// carries the show identity. Missing show facts fall back to an item read.
-func promoteSeries(title frontend.Title) (frontend.Title, bool) {
-	if string(title.Type) != "episode" || title.ShowKey == 0 {
-		return title, true
+func (i *instance) seriesCards(r *http.Request, viewer *frontend.Viewer, device frontend.Device, items []frontend.Title) ([]frontend.Title, error) {
+	var need []frontend.RatingKey
+	requested := make(map[frontend.RatingKey]bool)
+	for _, title := range items {
+		if title.Type == "episode" && title.ShowKey != 0 &&
+			(title.ShowTitle == "" || title.ShowYear == 0 || title.ShowIDs.TMDB <= 0) && !requested[title.ShowKey] {
+			need = append(need, title.ShowKey)
+			requested[title.ShowKey] = true
+		}
 	}
-	if title.ShowIDs.TMDB <= 0 {
-		return title, false
+	parents := make(map[frontend.RatingKey]frontend.Title, len(need))
+	if len(need) != 0 {
+		ctx := frontend.WithNoContainerExpand(r.Context())
+		if batch, ok := i.host.Experience.(frontend.TitleBatchReader); ok {
+			shows, err := batch.BatchTitles(ctx, viewer, need)
+			if err != nil {
+				return nil, err
+			}
+			for _, show := range shows {
+				parents[show.Key] = show
+			}
+		} else {
+			for _, key := range need {
+				detail, err := i.host.Experience.Item(ctx, frontend.ItemRequest{Viewer: viewer, Device: device, Key: key})
+				if err == nil {
+					parents[key] = detail.Title
+				}
+			}
+		}
 	}
-	show := title
-	show.Key = title.ShowKey
-	show.Type = "show"
-	show.IDs = title.ShowIDs
-	if title.ShowTitle != "" {
-		show.Title = title.ShowTitle
+	out := make([]frontend.Title, 0, len(items))
+	for _, title := range items {
+		if title.Type != "episode" || title.ShowKey == 0 {
+			out = append(out, title)
+			continue
+		}
+		show := parents[title.ShowKey]
+		if show.Type != frontend.TypeShow {
+			show = frontend.Title{Key: title.ShowKey, Type: frontend.TypeShow}
+		}
+		if show.IDs.TMDB == 0 {
+			show.IDs.TMDB = title.ShowIDs.TMDB
+		}
+		if show.Title == "" {
+			show.Title = title.ShowTitle
+		}
+		if show.Year == 0 {
+			show.Year = title.ShowYear
+		}
+		if show.Title != "" {
+			out = append(out, show)
+		}
 	}
-	if title.ShowYear > 0 {
-		show.Year = title.ShowYear
-	}
-	return show, true
+	return out, nil
 }
 
-func (i *instance) catalogCacheKey(viewer *frontend.Viewer, typ, catalogID string, extra url.Values, q frontend.ItemQuery) (frontend.PageFreshness, string) {
-	var fresh frontend.PageFreshness
-	if i.host.PageFreshness != nil {
-		fresh = i.host.PageFreshness()
-	}
-	genre := ""
-	if len(q.Filter.Genres) > 0 {
-		genre = q.Filter.Genres[0]
-	}
-	key := strings.Join([]string{
-		strconv.FormatInt(viewer.ID, 10), typ, catalogID, strconv.Itoa(q.Offset), genre, extra.Get("search"),
-	}, "|")
-	return fresh, key
+type catalogQueryKey struct {
+	viewerID                         int64
+	deviceID, typ, id, genre, search string
+	skip                             int
 }
 
-func (i *instance) cachedCatalog(key string, fresh frontend.PageFreshness) (catalogPage, bool) {
+func (i *instance) cachedCatalog(key catalogQueryKey, fresh frontend.PageFreshness) (catalogPage, bool) {
 	if i.host.PageFreshness == nil {
 		return catalogPage{}, false
 	}
@@ -483,7 +616,7 @@ func (i *instance) cachedCatalog(key string, fresh frontend.PageFreshness) (cata
 	return ent, true
 }
 
-func (i *instance) storeCatalog(key string, fresh frontend.PageFreshness, body []byte, impressions []frontend.NeutralImpression) {
+func (i *instance) storeCatalog(key catalogQueryKey, fresh frontend.PageFreshness, page catalogPage) {
 	if i.host.PageFreshness == nil {
 		return
 	}
@@ -491,7 +624,7 @@ func (i *instance) storeCatalog(key string, fresh frontend.PageFreshness, body [
 	i.pages.mu.Lock()
 	defer i.pages.mu.Unlock()
 	if i.pages.entries == nil {
-		i.pages.entries = map[string]catalogPage{}
+		i.pages.entries = map[catalogQueryKey]catalogPage{}
 	}
 	if len(i.pages.entries) >= 128 {
 		for k, ent := range i.pages.entries {
@@ -500,8 +633,9 @@ func (i *instance) storeCatalog(key string, fresh frontend.PageFreshness, body [
 			}
 		}
 		if len(i.pages.entries) >= 128 {
-			i.pages.entries = map[string]catalogPage{}
+			i.pages.entries = map[catalogQueryKey]catalogPage{}
 		}
 	}
-	i.pages.entries[key] = catalogPage{fresh: fresh, at: now, body: append([]byte(nil), body...), impressions: impressions}
+	page.fresh, page.at = fresh, now
+	i.pages.entries[key] = page
 }

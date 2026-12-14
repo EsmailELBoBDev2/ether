@@ -1996,7 +1996,7 @@ func (s *surfaceExperience) Children(ctx context.Context, viewer *core.Viewer, d
 
 func (s *surfaceExperience) LibraryItems(ctx context.Context, viewer *core.Viewer, device core.Device, viewID string, query frontend.ItemQuery) (core.Page, error) {
 	page, err := s.Service.LibraryItems(ctx, viewer, device, viewID, query)
-	if err == nil {
+	if err == nil && !frontend.StoredArtwork(ctx) {
 		s.warmArtwork(page.Items, device)
 	}
 	return page, err

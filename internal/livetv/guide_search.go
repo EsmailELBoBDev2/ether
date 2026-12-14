@@ -12,6 +12,9 @@ import (
 func init() {
 	const version = 39
 	store.Register("livetv", version, `SELECT 1;`)
+	for _, column := range []string{"search_name", "search_id", "search_names"} {
+		store.RegisterLocalColumn("livetv_guide_channels", column)
+	}
 	ddl := postgresGuideSearchSchema()
 	store.RegisterDialect("livetv", version, store.Postgres, ddl)
 	store.RegisterPostgresApply("livetv", version, func(ctx context.Context, tx *sql.Tx) error {

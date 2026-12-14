@@ -46,6 +46,9 @@ func (s *Service) withMoreVersions(ctx context.Context, req core.ResolveRequest,
 		}
 		files := s.nativeLocalFilesFor(ctx, req)
 		if len(files) == 0 {
+			if req.StepAside && !concreteStreamingVariant(auto) {
+				return s.appendStreamingVersion(ctx, req, versions)
+			}
 			return versions
 		}
 		ctx = forVersionMenu(core.WithLocalResponse(ctx))
@@ -69,6 +72,10 @@ func (s *Service) withMoreVersions(ctx context.Context, req core.ResolveRequest,
 			}
 		}
 	}
+	return s.appendStreamingVersion(ctx, req, versions)
+}
+
+func (s *Service) appendStreamingVersion(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant) []core.ReleaseVariant {
 	if slices.ContainsFunc(versions[1:], concreteStreamingVariant) {
 		return versions
 	}

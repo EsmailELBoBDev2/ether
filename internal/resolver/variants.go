@@ -40,6 +40,9 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 		return s.VersionSlots(ctx, req, max, true)
 	}
 	versions, err := s.variants(ctx, req, max)
+	if err == nil && len(versions) == 0 && req.StepAside {
+		return s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+	}
 	if err == nil {
 		versions = s.cacheDetailVariants(req, max, false, versions)
 		if req.ResumePlayback {

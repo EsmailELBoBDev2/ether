@@ -845,6 +845,8 @@ type ResolveRequest struct {
 	Title            *Title
 	Client           ClientCaps
 	User             *User
+	// StepAside is a version-menu hint for titles held by another media server.
+	StepAside bool
 	// PlayedRelease is the release this viewer last played of the title
 	// (the one a resume opens); Variants names Auto after it (additive).
 	PlayedRelease string

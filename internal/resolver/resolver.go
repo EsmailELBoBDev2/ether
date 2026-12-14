@@ -1370,7 +1370,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	// A preferred pin leads Auto unless it already failed. A strict pin
 	// retains its existing precedence relative to saved viewer choices.
 	pin, pinNote := s.pinForResolve(req)
-	if pin != nil && (!route.allowsExplicit(pin.Release) || streamOnly) {
+	if pin != nil && !route.allowsExplicit(pin.Release) {
 		pin, pinNote = nil, ""
 	}
 	if pin == nil && pinNote == pinSkippedByRoutingNote {

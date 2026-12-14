@@ -87,8 +87,9 @@ func (v *VersionFlows) Call(ctx context.Context, k VersionFlowKey, vs []core.Rel
 		}
 		return VersionSnapshot{}, nil
 	}
-	// The explicit 3D entry can sit alongside the configured version slots.
-	if len(vs) > core.MaxVariants+1 {
+	// An explicit 3D or on-demand streaming entry can sit alongside the
+	// configured slots, including on titles that offer both.
+	if len(vs) > core.MaxVariants+2 {
 		return VersionSnapshot{}, errors.New("too many versions")
 	}
 	rows := make([]storedVersion, 0, len(vs))
@@ -216,7 +217,7 @@ ON CONFLICT(user_id,client_id,title_key) DO UPDATE SET
 	if err = json.Unmarshal([]byte(data), &rows); err != nil {
 		return VersionSnapshot{}, err
 	}
-	if len(rows) > core.MaxVariants+1 {
+	if len(rows) > core.MaxVariants+2 {
 		return VersionSnapshot{}, fmt.Errorf("stored version count %d", len(rows))
 	}
 	out := make([]core.ReleaseVariant, len(rows))

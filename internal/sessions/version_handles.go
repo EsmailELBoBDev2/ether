@@ -160,7 +160,8 @@ func (v *versionHandles) versionOffers(ctx context.Context, scope frontend.Versi
 	}
 	for _, candidate := range offered {
 		allowed[candidate.ID] = true
-		if candidate.Auto && candidate.Release.GrantedLocalFile() {
+		if candidate.Auto && (candidate.Release.GrantedLocalFile() ||
+			v.broker.deps.VersionDiscoveryOnPlay != nil && v.broker.deps.VersionDiscoveryOnPlay(ctx, v.protocol, viewer, title)) {
 			// A previously opened menu may still hold More versions after a
 			// search snapshot replaces the placeholder with concrete offers.
 			allowed[core.MoreVersionsSelector] = true

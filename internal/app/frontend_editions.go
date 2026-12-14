@@ -126,6 +126,7 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 			req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
 		}
 	}
+	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	variants, err := s.app.resolver.Variants(ctx, req, max)
 	if err == nil && s.app.playback != nil {
 		variants = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, variants)
@@ -134,11 +135,18 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 	return variants, err
 }
 
+func (s surfaceEditions) stepAsideHolds(protocol core.Protocol, title *core.Title) bool {
+	if s.surface != "" {
+		protocol = core.Protocol(s.surface)
+	}
+	return s.app.newStepAsideFor(protocol).HoldsTitle(title)
+}
+
 func (s surfaceEditions) VersionDiscoveryOnPlay(ctx context.Context, viewer *core.Viewer, title *core.Title) bool {
 	if s.app == nil || title == nil {
 		return false
 	}
-	if s.app.newStepAsideFor(core.Protocol(s.surface)).HoldsTitle(title) {
+	if s.stepAsideHolds("", title) {
 		return true
 	}
 	media := s.app.localMediaService()
@@ -255,6 +263,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 			}
 		}
 	}
+	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	versions, err := s.app.resolver.VersionSlots(ctx, req, max, labels)
 	if err == nil && labels && s.app.playback != nil {
 		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)

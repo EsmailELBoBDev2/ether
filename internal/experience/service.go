@@ -1495,6 +1495,7 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 	if len(keys) == 0 {
 		return nil, nil
 	}
+	storedOnly := core.LocalResponse(ctx) && s.d.CachedGetMany != nil
 	ctx = s.NoProviderWait(ctx)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
@@ -1583,7 +1584,22 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 			}
 		}
 		for _, k := range missed {
-			if s.d.Get != nil {
+			if storedOnly && k.Kind() == core.KindSeason && s.d.CachedVirtualSeason != nil {
+				t, err := s.d.CachedVirtualSeason(ctx, v, k)
+				if err != nil && !errors.Is(err, core.ErrNotFound) {
+					return nil, err
+				}
+				if err == nil && t != nil && t.Key == k {
+					visible, err := s.visibleResult(ctx, v, t)
+					if err != nil {
+						return nil, err
+					}
+					if visible {
+						allowed[k] = *t
+					}
+				}
+			}
+			if !storedOnly && s.d.Get != nil {
 				t, err := s.item(ctx, v, k)
 				if err != nil && !errors.Is(err, core.ErrNotFound) {
 					return nil, err
@@ -1695,7 +1711,10 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 			}
 		}
 	}
-	sectionAllowed := s.sectionOrFilterAllowedBatchWithParents(ctx, v, titles, s.d.Visibility.SectionFor, readParents)
+	sectionAllowed, err := s.readSectionOrFilterAllowedBatch(ctx, v, titles, s.d.Visibility.SectionFor, readParents)
+	if err != nil {
+		return nil, err
+	}
 	candidates := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		title := titles[i]

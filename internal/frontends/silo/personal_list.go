@@ -90,7 +90,7 @@ func (i *instance) personalCards(r *http.Request, v *frontend.Viewer, credential
 	if titles == nil {
 		titles = make(map[frontend.RatingKey]frontend.Title, len(page.Keys))
 		if batch, ok := i.host.Experience.(frontend.TitleBatchReader); ok {
-			loaded, err := batch.BatchTitles(ctx, v, page.Keys)
+			loaded, err := batch.BatchTitles(frontend.WithLocalResponse(ctx), v, page.Keys)
 			if err != nil {
 				return nil, err
 			}

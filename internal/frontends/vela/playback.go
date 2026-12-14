@@ -2130,7 +2130,11 @@ func sourceMIME(container string) string {
 
 func playbackTransport(plan frontend.PlayPlan, audioOnly bool, c client) (frontend.StreamFormat, string, string) {
 	supportsHLS := c.HLS || c.MSE
-	if supportsHLS && c.Features.AdaptiveHLS && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" {
+	// A negotiated Dolby Vision file already has a compatible decoder.
+	// Keep its original delivery and offer adaptive HLS separately.
+	video := plan.Media.Video()
+	directDV := plan.Decision.Kind == frontend.DecisionDirectPlay && video != nil && video.DolbyVision
+	if supportsHLS && c.Features.AdaptiveHLS && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" && !directDV {
 		return frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
 	}
 	if plan.Decision.Kind == frontend.DecisionDirectPlay {

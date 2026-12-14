@@ -928,19 +928,32 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	if b.videoOff(caps) {
 		caps.NoVideoTranscode = true
 	}
-	dec = HLSDecision(dec, opts.DirectPlay, func() core.Decision {
-		retry := opts
-		retry.DirectPlay = false
-		return b.deps.Transcoder.Decide(ps.Info, caps, retry)
-	}, func(d core.Decision) core.Decision {
-		if ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo() {
+	if caps.Protocol == "vela" && dec.Kind == core.DecisionDirectPlay {
+		// The original player can decode codecs that the HLS player did not
+		// declare. Negotiate HLS before packaging any original tracks.
+		opts.DirectPlay = false
+		opts.Protocol = core.ProtocolHLS
+		output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: "vela", Caps: caps,
+			Intent: frontend.PlayIntent{Options: opts, AllowTranscoding: allowTranscoding}})
+		if err != nil {
+			return output, false
+		}
+		dec = output
+	} else {
+		dec = HLSDecision(dec, opts.DirectPlay, func() core.Decision {
 			retry := opts
 			retry.DirectPlay = false
-			retry.DirectStream = false
 			return b.deps.Transcoder.Decide(ps.Info, caps, retry)
-		}
-		return d
-	})
+		}, func(d core.Decision) core.Decision {
+			if ps.Info.Video() != nil && caps.EffectiveAlwaysEncodeVideo() {
+				retry := opts
+				retry.DirectPlay = false
+				retry.DirectStream = false
+				return b.deps.Transcoder.Decide(ps.Info, caps, retry)
+			}
+			return d
+		})
+	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
 		if fallback, ok := b.mediaBrowserFallback(ps, caps, opts, allowTranscoding, "hls"); ok {

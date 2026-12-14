@@ -57,7 +57,7 @@ type Deps struct {
 	Cache core.CacheProvenanceRecorder
 	// PostPlay ranks the personalized hook queue (optional; #30). With
 	// it set, the end of a movie or season/series finale pre-buffers the
-	// #1 pick instead of relying on next-episode prefetch.
+	// first playable pick alongside next-episode prefetch.
 	PostPlay core.PostPlayer
 	// Prewarmer warms the pick through the playback manager when it
 	// implements core.Prewarmer; nil falls back to resolve + Engine.Prefetch.
@@ -92,7 +92,7 @@ type Options struct {
 	RetryAfter time.Duration
 	// JobTimeout bounds one job (default 10m).
 	JobTimeout time.Duration
-	// PostPlayBytes is how much of the #1 post-play pick to pre-buffer
+	// PostPlayBytes is how much of the selected post-play pick to pre-buffer
 	// (default 40 MiB, inside the 32–48 MiB the countdown needs).
 	PostPlayBytes int64
 	// Now is the clock (tests).

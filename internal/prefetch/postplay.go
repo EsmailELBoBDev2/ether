@@ -12,9 +12,9 @@ import (
 
 // Post-play pre-buffering (roadmap item #30): when a movie or a
 // season/series finale enters its last minutes, the personalized hook
-// queue is computed once and its #1 pick is warmed — through
+// queue is computed once and its first playable pick is warmed through
 // core.Prewarmer when the playback manager offers it, otherwise by
-// resolving and pulling the opening bytes like next-episode prefetch —
+// resolving and pulling the opening bytes like next-episode prefetch,
 // so the 10-second post-play countdown launches instantly. Ordinary
 // episodes keep the existing next-episode path (Up Next), and the two
 // can warm different titles at a season boundary; continuation retains its
@@ -231,8 +231,7 @@ func creditsTrigger(ms []markers.Marker, duration time.Duration) (time.Duration,
 	return 0, false
 }
 
-// firePostPlay computes the hook queue (cached by the engine, so the
-// endpoint serves the same #1) and warms its first playable pick.
+// firePostPlay warms the first playable title in the ranked hook queue.
 func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core.RatingKey) error {
 	var caps core.ClientCaps
 	if p.deps.Hints != nil {
@@ -244,22 +243,26 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 	if err != nil {
 		return fmt.Errorf("postplay picks for %s: %w", key, err)
 	}
-	if len(picks) == 0 {
-		return nil
+	for i := range picks {
+		pick := &picks[i]
+		playable, err := p.playablePick(ctx, user, &pick.Title)
+		if err != nil {
+			return err
+		}
+		if playable != nil {
+			return p.warmPostPlayPick(ctx, user, key, caps, playable, pick.Reason)
+		}
 	}
-	playable, err := p.playablePick(ctx, user, &picks[0].Title)
-	if err != nil {
-		return err
-	}
-	if playable == nil {
-		return nil
-	}
+	return nil
+}
+
+func (p *Prefetcher) warmPostPlayPick(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, playable *core.Title, reason string) error {
 	p.setCurrent(episodeLabel(playable), core.CacheCausePostPlay)
 	if out := outcomeFromContext(ctx); out != nil {
 		out.titleKey = playable.Key.String()
 		out.titleName = episodeLabel(playable)
 	}
-	log := p.log.With("user", user.ID, "after", key, "pick", playable.Key, "reason", picks[0].Reason)
+	log := p.log.With("user", user.ID, "after", key, "pick", playable.Key, "reason", reason)
 	if p.deps.Prewarmer != nil {
 		if p.deps.Prewarmer.Prewarm(ctx, user, playable.Key, caps, core.PrewarmOptions{
 			Reason: core.PrewarmPostPlay, PrefetchBytes: p.opts.PostPlayBytes, DuringPlayback: true,
@@ -317,36 +320,52 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, user *core.User, key core
 }
 
 // playablePick turns a pick into the title Play would start: a movie
-// itself, or a show's next unwatched episode (resume-aware).
+// itself, or a show's most recent resume or first unwatched episode.
 func (p *Prefetcher) playablePick(ctx context.Context, user *core.User, t *core.Title) (*core.Title, error) {
 	switch t.Type {
 	case core.TypeMovie, core.TypeEpisode:
 		return t, nil
 	case core.TypeShow:
+		if p.deps.State == nil {
+			return nil, nil
+		}
 		eps, err := p.deps.Catalog.Grandchildren(ctx, t.Key)
 		if err != nil {
 			return nil, fmt.Errorf("episodes of %s: %w", t.Key, err)
 		}
+		var eligible []*core.Title
 		var keys []core.RatingKey
-		for _, ep := range eps {
-			if ep.Season > 0 {
+		now := p.now()
+		for i := range eps {
+			ep := &eps[i]
+			if ep.Season > 0 && !ep.Released.After(now) {
+				eligible = append(eligible, ep)
 				keys = append(keys, ep.Key)
 			}
 		}
-		statuses := map[core.RatingKey]core.WatchStatus{}
-		if p.deps.State != nil && len(keys) > 0 {
-			statuses, _ = p.deps.State.GetMany(ctx, user.ID, keys)
+		if len(keys) == 0 {
+			return nil, nil
 		}
-		for i := range eps {
-			ep := &eps[i]
-			if ep.Season == 0 || statuses[ep.Key].ViewCount > 0 {
-				continue
-			}
-			if !ep.Released.IsZero() && ep.Released.After(p.now()) {
-				continue
-			}
-			return ep, nil
+		statuses, err := p.deps.State.GetMany(ctx, user.ID, keys)
+		if err != nil {
+			return nil, fmt.Errorf("watch state for %s: %w", t.Key, err)
 		}
+		var resume, unwatched *core.Title
+		var resumeState core.WatchStatus
+		for _, ep := range eligible {
+			ws := statuses[ep.Key]
+			ws.Key = ep.Key
+			if ws.MoreRecentResume(resumeState) {
+				resume, resumeState = ep, ws
+			}
+			if unwatched == nil && !ws.ContinueFinished() {
+				unwatched = ep
+			}
+		}
+		if resume != nil {
+			return resume, nil
+		}
+		return unwatched, nil
 	}
 	return nil, nil
 }

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"log/slog"
 	"net"
@@ -396,10 +397,46 @@ func (im *Images) GetURL(ctx context.Context, rawURL string) ([]byte, string, er
 // as PNG after validation and rendering, including on cache hits.
 func (im *Images) GetUntrustedURL(ctx context.Context, rawURL string) ([]byte, string, error) {
 	data, ct, err := im.getUntrustedURL(ctx, rawURL)
+	return im.rasterizeURLImage(ctx, data, ct, err)
+}
+
+func (im *Images) rasterizeURLImage(ctx context.Context, data []byte, ct string, err error) ([]byte, string, error) {
 	if err != nil || !strings.HasPrefix(ct, "image/svg+xml") {
 		return data, ct, err
 	}
 	return im.urlRaster.Rasterize(ctx, "", data, RasterOptions{Format: "png"})
+}
+
+// GetPluginArtworkURL checks the original URL even on a cache hit. The
+// guarded transport checks every redirect before making a request to it.
+func (im *Images) GetPluginArtworkURL(ctx context.Context, rawURL, scope string, authorize func(context.Context, *url.URL) (context.Context, error)) ([]byte, string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || scope == "" || authorize == nil {
+		return nil, "", ErrInvalidPath
+	}
+	if _, err := authorize(ctx, u); err != nil {
+		return nil, "", err
+	}
+	client := *im.guardedClient
+	client.Transport = pluginArtworkTransport{base: client.Transport, authorize: authorize}
+	sum := sha1.Sum([]byte(scope + "\x00" + rawURL))
+	data, ct, err := im.getRevalidatingURL(ctx, "plugin-artwork/"+hex.EncodeToString(sum[:]), &client, rawURL)
+	return im.rasterizeURLImage(ctx, data, ct, err)
+}
+
+type pluginArtworkTransport struct {
+	base      http.RoundTripper
+	authorize func(context.Context, *url.URL) (context.Context, error)
+}
+
+func (t pluginArtworkTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	ctx, err := t.authorize(r.Context(), r.URL)
+	if err != nil {
+		return nil, err
+	}
+	r = r.Clone(ctx)
+	r.Header.Del("Referer")
+	return t.base.RoundTrip(r)
 }
 
 func (im *Images) getUntrustedURL(ctx context.Context, rawURL string) ([]byte, string, error) {
@@ -947,6 +984,12 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 		return fetchResult{status: http.StatusOK, permanent: true, err: fmt.Errorf("artwork: %s is too large", rawURL)}
 	}
 	ct := sniff(data)
+	if _, pluginArtwork := client.Transport.(pluginArtworkTransport); pluginArtwork && len(data) != 0 {
+		ct, err = validatedPluginArtworkType(data, ct)
+		if err != nil {
+			return fetchResult{status: http.StatusOK, err: err}
+		}
+	}
 	if len(data) == 0 || !strings.HasPrefix(ct, "image/") {
 		return fetchResult{status: http.StatusOK, permanent: true, err: fmt.Errorf("artwork: %s is not an image", rawURL)}
 	}
@@ -958,6 +1001,17 @@ func (im *Images) fetchURL(ctx context.Context, client *http.Client, rawURL stri
 		)
 	}
 	return res
+}
+
+func validatedPluginArtworkType(data []byte, contentType string) (string, error) {
+	if contentType == "image/svg+xml" {
+		return contentType, validateSVG(data)
+	}
+	_, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	return "image/" + format, nil
 }
 
 func (im *Images) negErrorLocked(key string, now time.Time) (error, bool) {

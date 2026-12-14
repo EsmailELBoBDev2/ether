@@ -250,7 +250,7 @@ func (s *Server) stampedThumbURL(t *frontend.Title, stamp string) string {
 		}
 		return "/library/metadata/" + t.Key.String() + "/thumb/" + version
 	}
-	if t.PosterPath == "" && t.StillPath == "" {
+	if t.PosterPath == "" && t.StillPath == "" && !(t.Key.IsPluginKey() && t.MediaClass == frontend.MediaClassMusic && t.BackdropPath != "") {
 		// A movie or show with no artwork gets Ether's generated poster.
 		// Its stamp names the drawn image, so the URL changes (and client
 		// caches refetch) when the title gains a real poster.
@@ -496,12 +496,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 			m.ParentKey = "/library/metadata/" + season.String()
 			m.ParentThumb = "/library/metadata/" + season.String() + "/thumb/" + imageStamp(t)
 			if isTrack {
-				album := frontend.Title{Key: track.Album.Key, UpdatedAt: track.Album.UpdatedAt}
-				stamp := s.ownerArtworkVersion(&album, frontend.ImagePoster)
-				if stamp == "" {
-					stamp = imageStamp(&album)
-				}
-				m.ParentThumb = m.ParentKey + "/thumb/" + stamp
+				m.ParentThumb = s.musicParentThumb(m.ParentKey, track.Album)
 			}
 			if m.Thumb == "" && (isTrack && track.CoverOwner == track.Album.Key || !isTrack && t.Key.IsPluginKey()) {
 				m.Thumb = m.ParentThumb
@@ -531,6 +526,12 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 				m.GrandparentTitle = track.Artist.Title
 			}
 			m.GrandparentThumb = "/library/metadata/" + showKey.String() + "/thumb/" + s.posterStamp(imageStamp(t))
+			if isTrack {
+				m.GrandparentThumb = s.musicParentThumb(m.GrandparentKey, track.Artist)
+				if m.Thumb == "" {
+					m.Thumb = m.GrandparentThumb
+				}
+			}
 			m.GrandparentArt = "/library/metadata/" + showKey.String() + "/art/" + imageStamp(t)
 			if m.Art == "" {
 				m.Art = m.GrandparentArt

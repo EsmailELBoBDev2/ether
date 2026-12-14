@@ -26,6 +26,9 @@ type ArtworkRequest struct {
 	// Programme selects one airing on Channel. Its ID is carried by Image.Subject
 	// in a channel-bound programme image capability; it never grants a title.
 	Programme string
+	// PluginNetwork applies the plugin's network permissions to remote artwork
+	// redirects that leave the published URL's origin.
+	PluginNetwork bool
 }
 
 // ArtworkTransform describes the requested output. Zero dimensions preserve

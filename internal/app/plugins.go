@@ -63,6 +63,7 @@ type pluginRuntime struct {
 	kindCatalog      *adapters.KindCatalog
 	kindResolver     *adapters.KindResolver
 	screens          *screens.Service
+	titleDetails     *titleDetailCache
 	// adapterCtrl keeps plugin-provided frontend adapters registered with
 	// the frontend registry; adapterTickets mints the scoped stream tickets
 	// adapter responses embed.
@@ -115,9 +116,18 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		a.libraries.SetChangeHook(nil)
 		schedules.close()
 	})
-	mgr, err := plugins.New(plugins.Deps{
-		Background:                        &a.background,
-		OnRecordsChanged:                  schedules.refresh,
+	var titleDetails *titleDetailCache
+	var mgr *plugins.Manager
+	mgr, err = plugins.New(plugins.Deps{
+		Background: &a.background,
+		OnRecordsChanged: func() {
+			schedules.refresh()
+			if titleDetails != nil && mgr != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				titleDetails.reloadFromManager(ctx, mgr)
+			}
+		},
 		ScheduleManifestRefreshExternally: true,
 		OperatorPolicy:                    a.cfg.OperatorPolicy(),
 		FFmpeg:                            ffmpeg,
@@ -349,6 +359,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	if err := mgr.PrepareSettings(ctx); err != nil {
 		return nil, err
 	}
+	titleDetails = newTitleDetailCache(mgr, &a.background, now)
 	indexURL, indexKey := cfg.Plugins.Catalogue()
 	cat, err := catalogue.New(catalogue.Options{
 		OperatorPolicy: a.cfg.OperatorPolicy(),
@@ -694,6 +705,12 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		a.publishLibrarySections()
 	})
 	screensSvc := a.buildScreensService(mgr)
+	mgr.OnSync(func(syncCtx context.Context, r plugins.Record) {
+		titleDetails.syncRecord(syncCtx, mgr, r)
+	})
+	mgr.OnRemove(func(_ context.Context, id string) {
+		titleDetails.removePlugin(id)
+	})
 
 	if a.resolver != nil {
 		a.resolver.SetRankingHooks(adapters.Ranking{Manager: mgr, Registry: a.extendRT.registry})
@@ -842,6 +859,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		kindCatalog:      kindCatalog,
 		kindResolver:     kindResolver,
 		screens:          screensSvc,
+		titleDetails:     titleDetails,
 		adapterTickets:   adapterTickets,
 	}, nil
 }

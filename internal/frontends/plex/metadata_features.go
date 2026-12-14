@@ -121,7 +121,8 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 			if excludeVideo && ch.MediaClass == frontend.MediaClassVideo {
 				continue
 			}
-			if ch.Type != frontend.TypeShow && ch.Type != frontend.TypeSeason && !s.isSpokenAlbum(ctx, &ch) {
+			spokenAlbum := s.isSpokenAlbum(ctx, &ch)
+			if ch.Type != frontend.TypeShow && ch.Type != frontend.TypeSeason && !spokenAlbum {
 				out = append(out, ch)
 				if len(out) >= maxExpand {
 					out = out[:maxExpand]
@@ -133,7 +134,13 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 				continue
 			}
 			before := len(out)
-			sub, serr := s.kindChildrenForParent(walkCtx, pr, &ch)
+			var sub []frontend.Title
+			var serr error
+			if spokenAlbum {
+				sub, serr = s.kindChildrenForParent(walkCtx, pr, &ch)
+			} else {
+				sub, serr = s.kindChildren(walkCtx, pr, ch.Key)
+			}
 			if serr != nil {
 				continue
 			}

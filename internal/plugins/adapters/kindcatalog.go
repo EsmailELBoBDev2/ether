@@ -2460,12 +2460,33 @@ func (c *KindCatalog) MembersOf(ctx context.Context, lib core.Library, keys []co
 	if c == nil || c.libs == nil || len(keys) == 0 {
 		return nil, nil
 	}
+	var lookup []core.RatingKey
+	for i, k := range keys {
+		if parent, _, ok := k.PluginChapter(); ok {
+			if lookup == nil {
+				lookup = slices.Clone(keys)
+			}
+			lookup[i] = parent
+		}
+	}
+	if lookup == nil {
+		lookup = keys
+	}
 	if c.titlesInLibrary != nil {
-		return c.titlesInLibrary(ctx, lib, keys)
+		members, err := c.titlesInLibrary(ctx, lib, lookup)
+		if err != nil {
+			return nil, err
+		}
+		for i, k := range keys {
+			if lookup[i] != k && members[lookup[i]] {
+				members[k] = true
+			}
+		}
+		return members, nil
 	}
 	out := make(map[core.RatingKey]bool, len(keys))
-	for _, k := range keys {
-		ok, err := c.MemberOf(ctx, lib, k)
+	for i, k := range keys {
+		ok, err := c.MemberOf(ctx, lib, lookup[i])
 		if err != nil {
 			return nil, err
 		}

@@ -776,10 +776,15 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	lo, hi := pr.window(len(kids))
 	page := kids[lo:hi]
 	rendered := s.renderTitles(ctx, pr, page, renderOpts{media: true, inSection: true, storedOnly: true})
+	childrenByKey := make(map[string]*frontend.Title, len(page))
+	for i := range page {
+		childrenByKey[page[i].Key.String()] = &page[i]
+	}
 	for i := range rendered {
-		rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &page[i])
-		if parent.OrderedList && page[i].ItemIndex > 0 {
-			rendered[i].Index = model.Ptr(page[i].ItemIndex)
+		child := childrenByKey[rendered[i].RatingKey]
+		rendered[i].Type = kindTypeForBase(base, rendered[i].Type, child)
+		if parent.OrderedList && child != nil && child.ItemIndex > 0 {
+			rendered[i].Index = model.Ptr(child.ItemIndex)
 			rendered[i].ParentIndex = nil
 		}
 	}

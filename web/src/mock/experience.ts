@@ -583,7 +583,17 @@ export function createExperienceMock(
       const user = Number(q.get("user")) || 0;
       const rows = window(days).filter((p) => !user || p.userId === user);
       if (seg[1] === "history") {
-        return { status: 200, body: rows.slice(0, 500).map(historyPlay) };
+        const query = q.get("q")?.trim().toLowerCase();
+        if (!query) return { status: 200, body: rows.slice(0, 500).map(historyPlay) };
+        const matches = rows
+          .map(historyPlay)
+          .filter((p) =>
+            [p.title, p.username, p.device, p.platform, p.decision]
+              .join(" ")
+              .toLowerCase()
+              .includes(query),
+          );
+        return { status: 200, body: matches.slice(0, 500) };
       }
       const group = (key: (p: MockPlay) => string, label?: (p: MockPlay) => string) => {
         const m = new Map<

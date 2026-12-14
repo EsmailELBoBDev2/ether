@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
 import { DomainPage, useRouteTab } from "../../components/layout";
 import { localized, t } from "../../i18n";
@@ -8,7 +9,7 @@ import type { UploadBudgetStatus } from "../../lib/types";
 import { uploadBudgetUsage } from "./UploadBudget";
 import { fetchLiveSessions, LIVE_SESSIONS_MS, useLiveSessionsRefresh } from "../../lib/sessions";
 import { clusterActivity } from "./cluster";
-import { PlayHistory, ViewingFilters } from "./History";
+import { HistorySearch, PlayHistory, ViewingFilters } from "./History";
 import { Experience, ExperiencePeriod } from "./Experience";
 import { NowPlaying, ProtocolFilter, useNowView, ViewSwitch } from "./NowPlaying";
 import { Recommendations, RecommendationPeriod } from "./Recommendations";
@@ -86,12 +87,18 @@ export default function Activity() {
     [query, viewingTab],
   );
   const historyTab = tab === "history";
+  const [params] = useSearchParams();
+  const historySearch = params.get("q")?.trim() ?? "";
+  const historyQuery = historySearch
+    ? `${query}&${new URLSearchParams({ q: historySearch })}`
+    : query;
   const history = useAsync(
     async (signal) => {
       if (!historyTab) return undefined;
-      return (await apiFetch<Play[] | null>(`/stats/history${query}`, { signal })) ?? [];
+      return (await apiFetch<Play[] | null>(`/stats/history${historyQuery}`, { signal })) ?? [];
     },
-    [query, historyTab],
+    [historyTab],
+    historyTab ? historyQuery : undefined,
   );
   const reloadViewing = () => {
     void summary.reload();
@@ -161,9 +168,13 @@ export default function Activity() {
         <>
           {tab === "history" ? (
             <>
-              <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
+              <div className="flex flex-wrap items-center gap-2">
+                <HistorySearch />
+                <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
+              </div>
               <PlayHistory
                 history={history.data}
+                query={historySearch}
                 summary={summary.data}
                 error={history.error}
                 onRetry={reloadViewing}

@@ -1,6 +1,16 @@
 import { screenLabel } from "../../lib/screen";
 import { Badge, EmptyState, Input, PagedTable, Select } from "@braedonsaunders/appkit-ui";
-import { CheckCircle2, Clock, History as HistoryIcon, PlayCircle, Users } from "lucide-react";
+import {
+  CheckCircle2,
+  Clock,
+  History as HistoryIcon,
+  PlayCircle,
+  Search,
+  Users,
+  X,
+} from "lucide-react";
+import { useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Kpi, KpiRow } from "../../components/Kpi";
 import { LiveChannelArtwork } from "../../components/SessionArtwork";
@@ -19,8 +29,59 @@ import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
+import { useUrlSearchDraft } from "../../lib/useUrlSearchDraft";
 import { ToneValue } from "./ExperienceDrawer";
 import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
+
+export function HistorySearch() {
+  const [params, setParams] = useSearchParams();
+  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useUrlSearchDraft(
+    params.get("q") ?? "",
+    (value, options) => {
+      const next = new URLSearchParams(params);
+      if (value) next.set("q", value);
+      else next.delete("q");
+      setParams(next, options);
+    },
+    250,
+  );
+
+  return (
+    <div className="relative w-full max-w-xs">
+      <Search
+        className="pointer-events-none absolute start-2.5 top-2 text-fg-subtle"
+        size={16}
+        aria-hidden
+      />
+      <Input
+        ref={input}
+        type="search"
+        className="h-8 ps-9 pe-9 [&::-webkit-search-cancel-button]:hidden"
+        aria-label={t("Search play history")}
+        placeholder={t("Find a title, viewer or device…")}
+        value={draft}
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          setDraft(value, value === "");
+        }}
+      />
+      {draft && (
+        <button
+          type="button"
+          className="absolute end-0 top-0 grid size-8 place-items-center rounded text-fg-subtle hover:text-fg-muted"
+          aria-label={t("Clear search")}
+          onClick={() => {
+            setDraft("", true);
+            input.current?.focus();
+          }}
+        >
+          <X size={16} aria-hidden />
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** Period, viewer and year-in-review filters shared by viewing reports. */
 export function ViewingFilters({
@@ -131,11 +192,13 @@ function statusCell(p: Play) {
 /** Recorded plays for the selected period and viewer. */
 export function PlayHistory({
   history,
+  query,
   summary,
   error,
   onRetry,
 }: {
   history: Play[] | undefined;
+  query: string;
   summary: Summary | undefined;
   error: unknown;
   onRetry: () => void;
@@ -153,33 +216,24 @@ export function PlayHistory({
     <>
       {!history ? (
         <LoadingRows rows={4} />
-      ) : history.length ? (
+      ) : (
         <PagedTable
           rows={history}
           rowKey={(p) => p.id}
           pageSize={20}
           onRowClick={(p) => openPlay(p.id)}
-          empty={t("No recorded plays in this period.")}
+          empty={
+            <EmptyState
+              icon={<HistoryIcon />}
+              title={query ? t("No matches for “{query}”", { query }) : t("No plays yet")}
+            />
+          }
           defaultSort={{ key: "started", dir: "desc" }}
-          labels={pagedTableLabels({
-            searchLabel: t("Search play history"),
-            searchPlaceholder: t("Find a title, viewer or device…"),
-          })}
+          labels={pagedTableLabels()}
           columns={[
             {
               key: "title",
               header: t("Title / viewer"),
-              search: (p) =>
-                [
-                  p.channelNumber,
-                  p.channelName,
-                  p.title,
-                  p.username,
-                  p.liveSourceName,
-                  p.liveLoginLabel,
-                ]
-                  .filter(Boolean)
-                  .join(" "),
               sortValue: (p) => (isLivePlay(p) ? p.channelName || p.title : p.title),
               cell: (p) => {
                 if (isLivePlay(p)) {
@@ -236,7 +290,6 @@ export function PlayHistory({
             {
               key: "device",
               header: t("Device"),
-              search: (p) => (p.device || p.platform) + " " + deliveryLabel(p) + " " + p.decision,
               cell: (p) => (
                 <>
                   {p.device || p.platform || t("Unknown")}
@@ -276,8 +329,6 @@ export function PlayHistory({
             { key: "status", header: t("Status"), cell: statusCell },
           ]}
         />
-      ) : (
-        <EmptyState icon={<HistoryIcon />} title={t("No plays yet")} />
       )}
       <KpiRow>
         <Kpi

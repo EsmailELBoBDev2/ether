@@ -150,6 +150,7 @@ export function Experience() {
           <PagedTable<Row>
             rows={rows}
             rowKey={(r) => String(r.userId)}
+            searchable
             pageSize={20}
             onRowClick={(r) => update("viewer", String(r.userId))}
             labels={pagedTableLabels({

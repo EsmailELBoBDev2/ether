@@ -1457,9 +1457,13 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 				setAdaptiveRungCodecs(req.Info, &rungs[0], v, encoder)
 			}
 			qualityReason = d.Reason
-			m.log.Info(qualityReason, "session", id, "height", d.MaxHeight, "device", picked.Accel.Name, "measuredSpeed", picked.qualityRejectedSpeed)
 		} else if picked.hardwareSkipReason == keepSelectedQuality {
 			qualityReason = keepSelectedQuality
+		} else if picked.hardwareSkipReason == fasterEncoderSelected || picked.qualityRejectedSpeed > 0 {
+			qualityReason = fasterEncoderSelected
+		}
+		if qualityReason != "" {
+			m.log.Info(qualityReason, "session", id, "height", picked.hardwareLoad().height, "device", picked.Accel.Name, "measuredSpeed", picked.qualityRejectedSpeed)
 		}
 	}
 

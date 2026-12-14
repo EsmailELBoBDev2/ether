@@ -129,17 +129,15 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	}
 	m.encodeSpeedsMu.Unlock()
 
-	if sample.slow < 2 || !s.autoEncodeQuality || s.speculative || !s.adaptiveHLS && r.track != 0 ||
-		!s.canChangeEncodeQualityLocked() || nextEncodeHeight(key.height) == 0 || r.next() > s.lastReq+3 {
+	next, height := r.next(), nextEncodeHeight(key.height)
+	if sample.slow < 2 || !s.autoEncodeQuality || s.speculative || s.encodeQualityPinnedLocked(r.track) ||
+		height == 0 || next > s.lastReq+3 || next >= s.total || r.planEnd > 0 && next >= r.planEnd ||
+		!s.canChangeEncodeQualityLocked(r.track, next, r.planEnd) {
 		return
 	}
 	// Continue from the first unpublished segment. A seek or rendition
 	// request racing this restart still has normal ownership priority.
-	next := r.next()
-	if next >= s.total || r.planEnd > 0 && next >= r.planEnd {
-		return
-	}
-	d := lowerEncodeDecision(r.spec, nextEncodeHeight(key.height), lowerQualityForSpeed)
+	d := lowerEncodeDecision(r.spec, height, lowerQualityForSpeed)
 	if s.capacityDecisions == nil {
 		s.capacityDecisions = make(map[int]core.Decision)
 	}
@@ -157,9 +155,27 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	}
 }
 
-func (s *Session) canChangeEncodeQualityLocked() bool {
-	return !s.isDASH() && s.contract == nil && s.sourceLimitPicture == nil && !s.staticTSQuality &&
-		(s.container == ContainerFMP4 || s.container == ContainerMPEGTS)
+func (s *Session) encodeQualityPinnedLocked(track int) bool {
+	// On a non-adaptive ladder the client requests the rendition itself.
+	return s.qualityPinned || !s.adaptiveHLS && track != 0
+}
+
+func (s *Session) canChangeEncodeQualityLocked(track, segment, end int) bool {
+	if s.isDASH() || s.contract != nil || s.sourceLimitPicture != nil || s.staticTSQuality ||
+		s.container != ContainerFMP4 && s.container != ContainerMPEGTS {
+		return false
+	}
+	if track < 0 || track >= len(s.done) {
+		return true
+	}
+	// A seek may restart into a range that was already published with a
+	// different decoder configuration. Keep that range on its own clock.
+	for n := range s.done[track] {
+		if n >= segment && (end <= 0 || n < end) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *run) trackEncodeSpeed(cmd Command) {

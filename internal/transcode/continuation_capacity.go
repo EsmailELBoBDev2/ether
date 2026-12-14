@@ -18,6 +18,7 @@ const (
 	lowerQualityForCapacity = "Playing at a lower quality because the graphics processor is busy."
 	lowerQualityForSpeed    = "Playing at a lower quality so the server can keep up."
 	keepSelectedQuality     = "Keeping the selected quality because the graphics processor is busy."
+	fasterEncoderSelected   = "Auto selected a faster encoder."
 )
 
 var errEncodeTooSlow = &GraphError{Message: "The server is too busy to play this video smoothly.", Code: "encoder_cannot_keep_up"}
@@ -161,7 +162,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 					picked.hardwareReservation = nil
 					if contended {
 						picked.Features = root.feat
-						if !exactSoftwareCodec(picked) {
+						if !exactSoftwareCodec(picked) || graphFailure(picked) != nil {
 							return root, original, errNoContinuation
 						}
 						picked.hardwareSkipReason = keepSelectedQuality
@@ -221,12 +222,14 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		}
 		break
 	}
-	if smaller || !pinned {
+	if !pinned {
 		software := original
 		software.Accel, software.Features = core.HWAccel{Name: AccelNone}, root.feat
 		software.hardwareReservation = nil
 		if exactSoftwareCodec(software) && graphFailure(software) == nil {
 			if speed := m.measuredEncodeSpeed(software, continuationCommand(software)); speed >= 1 {
+				software.hardwareSkipReason = fasterEncoderSelected
+				software.qualityRejectedSpeed = rejectedSpeed
 				return root, software, ctx.Err()
 			}
 			if smaller {
@@ -240,6 +243,17 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 		return root, original, errEncodeTooSlow
 	}
 	return root, original, errNoContinuation
+}
+
+func (s *Session) continuationErrorLocked(seg int, err error) error {
+	if errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) {
+		s.releaseContinuationLocked()
+		s.failErr = err
+		if s.playbackDelivered {
+			s.notifyCapacityFailureLocked(seg, err)
+		}
+	}
+	return err
 }
 
 func (s *Session) releaseContinuationLocked() {

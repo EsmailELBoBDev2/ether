@@ -744,9 +744,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	defer finishAdmission()
 	preferredHW := hw
 	hardwareRecovery = hardwareRecovery || s.forceCPU || len(s.gpuFailover.failed) != 0
-	if hardwareRecovery {
+	if hardwareRecovery || !spec.Decision.EncodesVideo(s.info) {
 		s.releaseContinuationLocked()
 	}
+	pinned := s.encodeQualityPinnedLocked(s.wantTrack)
+	autoQuality := !pinned && s.autoEncodeQuality && s.canChangeEncodeQualityLocked(s.wantTrack, seg, rp.planEnd)
 	if !s.forceCPU && !enhancementSelected(spec.Decision) {
 		failed := maps.Clone(s.gpuFailover.failed)
 		if len(busy) > 0 {
@@ -769,23 +771,15 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			s.m.guardDecode(spec, s.releaseID)
 		}
 
-		if s.managedContinuation && !hardwareRecovery && spec.Decision.EncodesVideo(s.info) {
+		// A ladder can start with a copy and select an encode later.
+		// Apply the same reservation rules once that rendition is known.
+		managed := s.managedContinuation || !s.liveInput && (pinned || s.adaptiveHLS && autoQuality) && s.m.managesContinuation(hw, spec)
+		if managed && !hardwareRecovery && spec.Decision.EncodesVideo(s.info) {
 			spec.hardwareReservation = s.continuation
-			// DASH and Matroska clients retain a static representation/header
-			// after publication. Route recovery can keep that format.
-			pinned := s.qualityPinned || !s.adaptiveHLS && s.wantTrack != 0
-			smaller := !pinned && s.autoEncodeQuality && s.canChangeEncodeQualityLocked()
 			var err error
-			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, smaller, pinned, prepare)
+			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, autoQuality, pinned, prepare)
 			if err != nil {
-				if errors.Is(err, errNoContinuation) || errors.Is(err, errEncodeTooSlow) {
-					s.releaseContinuationLocked()
-					s.failErr = err
-					if s.playbackDelivered {
-						s.notifyCapacityFailureLocked(seg, err)
-					}
-				}
-				return err
+				return s.continuationErrorLocked(seg, err)
 			}
 			if s.continuation != spec.hardwareReservation {
 				s.releaseContinuationLocked()
@@ -796,6 +790,16 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
 			spec.Features.softwareToneMapOnly = true
+		}
+	}
+	if autoQuality && spec.Decision.EncodesVideo(s.info) && !spec.usesHardwarePipeline() &&
+		autoQualityChanged(spec.Decision.Reason) {
+		// A software downshift can also skip rungs that this encoder has
+		// already shown it cannot sustain.
+		var err error
+		spec, err = s.m.autoSoftwareQuality(spec, false)
+		if err != nil {
+			return s.continuationErrorLocked(seg, err)
 		}
 	}
 	if spec.Decision.EncodesVideo(s.info) && s.container == ContainerFMP4 &&
@@ -1332,8 +1336,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		qualityReason = spec.Decision.Reason
 	} else if spec.hardwareSkipReason == keepSelectedQuality {
 		qualityReason = keepSelectedQuality
-	} else if spec.qualityRejectedSpeed > 0 && qualityReason == "" {
-		qualityReason = "Auto selected a faster encoder."
+	} else if spec.hardwareSkipReason == fasterEncoderSelected || spec.qualityRejectedSpeed > 0 && qualityReason == "" {
+		qualityReason = fasterEncoderSelected
 	}
 	if qualityReason != "" {
 		r.reason = qualityReason

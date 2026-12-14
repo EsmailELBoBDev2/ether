@@ -994,7 +994,7 @@ func (b *Broker) markStreamReplacing(id string) func() {
 	}
 }
 
-func (b *Broker) waitForStreamReplacement(ctx context.Context, id string) {
+func (b *Broker) waitForStreamReplacement(ctx context.Context, id string) bool {
 	b.mu.Lock()
 	var done <-chan struct{}
 	if s := b.sessions[id]; s != nil {
@@ -1002,7 +1002,7 @@ func (b *Broker) waitForStreamReplacement(ctx context.Context, id string) {
 	}
 	b.mu.Unlock()
 	if done == nil {
-		return
+		return false
 	}
 	timer := time.NewTimer(250 * time.Millisecond)
 	defer timer.Stop()
@@ -1011,6 +1011,7 @@ func (b *Broker) waitForStreamReplacement(ctx context.Context, id string) {
 	case <-timer.C:
 	case <-ctx.Done():
 	}
+	return true
 }
 
 // ServeMedia validates a session-scoped capability on every request.
@@ -1431,17 +1432,22 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		http.NotFound(w, r)
 		return
 	}
-	scopedHLS := s.acceptsHLSMedia() && len(tail) <= 2 && transcode.IsScopedSegmentName(tail[len(tail)-1])
+	acceptsHLS := s.acceptsHLSMedia()
+	name := tail[len(tail)-1]
+	scopedHLS := acceptsHLS && len(tail) <= 2 && transcode.IsScopedSegmentName(name)
+	playlist := acceptsHLS && ((len(tail) == 1 && name == "master.m3u8") ||
+		(name == "index.m3u8" && (len(tail) == 1 || len(tail) == 2 && validRung(tail[0]))))
 	hs, ok := b.transcodeSession(s.public.ID)
-	if scopedHLS && (!ok || hs == nil) {
-		b.waitForStreamReplacement(r.Context(), s.public.ID)
+	replacing := false
+	if (scopedHLS || playlist) && (!ok || hs == nil) {
+		replacing = b.waitForStreamReplacement(r.Context(), s.public.ID)
 		hs, ok = b.transcodeSession(s.public.ID)
 	}
 	if r.Context().Err() != nil {
 		return
 	}
 	if !ok || hs == nil {
-		if scopedHLS {
+		if scopedHLS || replacing {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusServiceUnavailable)

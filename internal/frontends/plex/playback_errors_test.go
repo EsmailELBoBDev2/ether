@@ -170,12 +170,14 @@ func TestPlaybackMessageKeepsTheCausePrivate(t *testing.T) {
 		{"queued at TorBox behind active downloads", &core.UncachedError{Err: &core.DownloadQueuedError{Provider: "TorBox", ActiveDownloads: 3, Err: core.ErrDownloadQueued}}, "Getting playback ready…"},
 		{"preparing queued plugin release", &core.PreparingError{RetryAfter: 5 * time.Second, Err: &core.UncachedError{Err: core.ErrDownloadQueued}}, "Getting playback ready…"},
 		{"stream limit", core.ErrStreamLimit, "Too many streams are playing right now. Stop one to watch this."},
-		{"cached-only", &core.UncachedError{Err: notCached("a"), CachedOnly: true}, msgPlayFailed},
-		{"cached-only, Usenet found nothing", &core.UncachedError{Err: notCached("a"), CachedOnly: true, Usenet: core.UsenetNone}, msgPlayFailed},
-		{"cached-only, Usenet releases broken", fmt.Errorf("%w (last failure: x)", &core.UncachedError{Err: notCached("a"), CachedOnly: true, Usenet: core.UsenetFailed}), msgPlayFailed},
-		{"warm-up with cached-only off", &core.UncachedError{Err: notCached("a"), Usenet: core.UsenetNone}, msgPlayFailed},
+		{"cached-only", &core.UncachedError{Err: notCached("a"), CachedOnly: true}, core.CopyNotReadyMessage},
+		{"cached-only, Usenet found nothing", &core.UncachedError{Err: notCached("a"), CachedOnly: true, Usenet: core.UsenetNone}, core.CopyNotReadyMessage},
+		{"cached-only, Usenet releases broken", fmt.Errorf("%w (last failure: x)", &core.UncachedError{Err: notCached("a"), CachedOnly: true, Usenet: core.UsenetFailed}), core.CopyNotReadyMessage},
+		{"warm-up with cached-only off", &core.UncachedError{Err: notCached("a"), Usenet: core.UsenetNone}, core.CopyNotReadyMessage},
 		{"download limit", &core.UncachedError{Err: fmt.Errorf("%q: %w", "a", core.ErrDownloadLimit)}, msgPlayFailed},
 		{"download refused after a transient add failure", &core.UncachedError{Err: fmt.Errorf("%w: %w", core.ErrDownloadRefused, errors.New("HTTP 503"))}, msgPlayFailed},
+		{"wrong title", core.ErrReleaseIdentity, core.CopyTitleMismatchMessage},
+		{"copy check deferred", core.ErrDebridAddPaced, core.CopyCheckTimeoutMessage},
 	}
 	for _, c := range cases {
 		if got := playbackMessage(c.err); got != c.want {

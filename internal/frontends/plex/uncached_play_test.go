@@ -442,7 +442,7 @@ func TestRealDebridForegroundPlayTriesNextCachedCopy(t *testing.T) {
 	// The 1080p copy ranks first but the service only has the 720p copy.
 	e.ix.torrents = e.ix.torrents[2:]
 	e.remote.finish(e.hashes[3])
-	if code, message := e.decide(t, "cached-fallback"); code == codeGeneralError || code == http.StatusServiceUnavailable {
+	if code, message := e.decide(t, "cached-fallback"); code != codeDirectPlayOK && code != codeConversionOK {
 		t.Fatalf("expected the cached copy to play, got %v %q", code, message)
 	}
 	adds := e.remote.added()

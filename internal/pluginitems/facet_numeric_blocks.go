@@ -90,28 +90,28 @@ ON CONFLICT(library_id,level,kind,field,frequency,start_key) DO UPDATE
 		if byCount {
 			suffix, condition, onlyCount, weight = "split_ties", "NEW.frequency>0", " AND cnt=NEW.frequency", "0"
 		}
-		// A chunk can grow a block by more than one key. Partition its
-		// final keys into 128-key blocks in one scan of the count index.
-		if byCount {
-			weight = "0"
-		}
+		// A chunk can grow a block by more than one key. Split its final
+		// keys into roughly even parts, each still within the scan budget.
+		maxKeys := 2 * numericFacetBlockSize
+		parts := fmt.Sprintf("((NEW.n+%d)/%d)", maxKeys-1, maxKeys)
+		width := "((NEW.n+" + parts + "-1)/" + parts + ")"
 		split := numericFacetBlockInsert + fmt.Sprintf(`
 WITH keys AS (
 	SELECT bucket,cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s AND cnt>0
 	ORDER BY bucket LIMIT NEW.n
 ), parts AS (
-	SELECT bucket,cnt,(ROW_NUMBER() OVER (ORDER BY bucket)-1)/%[4]d AS part FROM keys
+	SELECT bucket,cnt,(ROW_NUMBER() OVER (ORDER BY bucket)-1)/%[4]s AS part FROM keys
 )
 SELECT NEW.library_id,NEW.level,NEW.kind,NEW.field,NEW.frequency,MIN(bucket),COUNT(*),%[1]s
 FROM parts WHERE part>0 GROUP BY part;
-UPDATE plugin_facet_number_block SET n=%[4]d,weight=(
+UPDATE plugin_facet_number_block SET n=%[4]s,weight=(
 	SELECT %[1]s FROM (
 		SELECT cnt FROM plugin_facet_number_count WHERE %[2]s AND bucket>=NEW.start_key%[3]s AND cnt>0
-		ORDER BY bucket LIMIT %[4]d
+		ORDER BY bucket LIMIT %[4]s
 	) lower_part
 ) WHERE %[2]s AND frequency=NEW.frequency AND start_key=NEW.start_key;
-`, weight, match, onlyCount, numericFacetBlockSize)
-		when := fmt.Sprintf("NEW.n>%d AND %s", 2*numericFacetBlockSize, condition)
+`, weight, match, onlyCount, width)
+		when := fmt.Sprintf("NEW.n>%d AND %s", maxKeys, condition)
 		ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "UPDATE OF n", suffix, when, split)
 		if batch {
 			ddl += collectionDerivedTrigger(dialect, numericFacetBlockTable, "INSERT", suffix+"_insert", when, split)

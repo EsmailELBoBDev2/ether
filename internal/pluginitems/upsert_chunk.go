@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -569,14 +570,24 @@ func (s *Service) applyUpsertChunk(ctx context.Context, tx *sql.Tx, kind KindRec
 
 	var numericRefs []core.ItemRef
 	if plan.result.added+plan.result.updated > 1 {
+		numericFields := make(map[string]bool)
+		for _, field := range kind.Decl.Fields {
+			switch field.Type {
+			case "int", "float", "date", "duration":
+				numericFields[field.Key] = true
+			}
+		}
 		for i, item := range chunk {
 			if !changed[i] {
 				continue
 			}
 			it := item.validated.Item
 			old, found := existing[it.Ref]
+			fields := plan.fields[i]
 			if !found || old.level != it.Level || old.year != int64(it.Year) || old.released != it.Released ||
-				old.rating != it.Rating || len(plan.fields[i].removed)+len(plan.fields[i].written) > 0 {
+				old.rating != it.Rating ||
+				slices.ContainsFunc(fields.removed, func(f fieldRowKey) bool { return f.text == "" && numericFields[f.field] }) ||
+				slices.ContainsFunc(fields.written, func(f IndexedFieldValue) bool { return f.Text == "" && numericFields[f.Field] }) {
 				numericRefs = append(numericRefs, it.Ref)
 			}
 		}

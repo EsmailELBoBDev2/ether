@@ -3051,7 +3051,11 @@ func (s *Service) mutate(ctx context.Context, viewer *core.User, key core.Rating
 	return fn(v)
 }
 func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKey, played bool) error {
-	ctx = state.WithOrigin(ctx, state.Origin{Surface: s.d.Protocol})
+	origin := state.Origin{Surface: s.d.Protocol}
+	if requestOrigin := frontend.WatchOriginFrom(ctx); requestOrigin.Surface == s.d.Protocol {
+		origin.ClientID = requestOrigin.ClientID
+	}
+	ctx = state.WithOrigin(ctx, origin)
 	viewer, err := s.viewer(ctx, v)
 	if err != nil {
 		return err

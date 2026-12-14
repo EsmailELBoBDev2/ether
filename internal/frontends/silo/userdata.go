@@ -29,26 +29,28 @@ func (i *instance) mutation(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	if _, err = i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: v, Device: device(r), Key: key}); err != nil {
+	dev := device(r)
+	ctx := frontend.WithWatchOrigin(r.Context(), frontend.WatchOrigin{Surface: "silo", ClientID: dev.ID})
+	if _, err = i.host.Experience.Item(ctx, frontend.ItemRequest{Viewer: v, Device: dev, Key: key}); err != nil {
 		notFound(w)
 		return
 	}
 	switch r.PathValue("kind") {
 	case "not_interested":
-		err = i.host.Experience.SetNotInterested(r.Context(), v, key, r.Method == "PUT")
+		err = i.host.Experience.SetNotInterested(ctx, v, key, r.Method == "PUT")
 	case "watchlist":
-		err = i.host.Experience.SetWatchlist(r.Context(), v, key, r.Method == "PUT")
+		err = i.host.Experience.SetWatchlist(ctx, v, key, r.Method == "PUT")
 	default:
 		if r.Method == "PUT" {
-			err = i.host.Experience.SetFavorite(r.Context(), v, key, true)
+			err = i.host.Experience.SetFavorite(ctx, v, key, true)
 		} else if r.Method == "DELETE" {
-			err = i.host.Experience.SetFavorite(r.Context(), v, key, false)
+			err = i.host.Experience.SetFavorite(ctx, v, key, false)
 		}
 	case "watched":
 		if r.Method == "POST" {
-			err = i.host.Experience.SetPlayed(r.Context(), v, key)
+			err = i.host.Experience.SetPlayed(ctx, v, key)
 		} else {
-			err = i.host.Experience.SetUnplayed(r.Context(), v, key)
+			err = i.host.Experience.SetUnplayed(ctx, v, key)
 		}
 	}
 	if err != nil {

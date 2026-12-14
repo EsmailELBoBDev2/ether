@@ -650,7 +650,11 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			err = a.watchlist.Remove(ctx, u.ID, k)
 		}
 		if err == nil && a.sessionEvents != nil {
-			if e := a.sessionEvents.Publish(ctx, frontend.Event{Type: "UserDataChanged", ViewerID: u.ID, Item: k, OriginProtocol: protocol}); e != nil && a.log != nil {
+			event := frontend.Event{Type: "UserDataChanged", ViewerID: u.ID, Item: k, OriginProtocol: protocol}
+			if origin := frontend.WatchOriginFrom(ctx); origin.Surface == protocol {
+				event.OriginClientID = origin.ClientID
+			}
+			if e := a.sessionEvents.Publish(ctx, event); e != nil && a.log != nil {
 				a.log.Warn("watchlist event publication failed", "err", e)
 			}
 		}

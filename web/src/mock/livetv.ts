@@ -953,8 +953,19 @@ export function createLiveTVMock(titles: FakeTitle[], empty = false) {
       }
       return { body: { ok: true } };
     }
-    if (route === "GET /channels/summary")
-      return { body: sortByNumber(channels.filter((c) => !c.mergedInto)) };
+    if (route === "GET /channels/summary") {
+      const sourceNames = new Map(sources.map((s) => [s.id, s.name]));
+      const groups = ownerGroups.map((g) => ({
+        id: g.id,
+        match: compileOwnerGroupMatcher(g, sourceNames),
+      }));
+      return {
+        body: sortByNumber(channels.filter((c) => !c.mergedInto)).map((channel) => ({
+          ...channel,
+          ownerGroupIds: groups.filter((g) => g.match(channel)).map((g) => g.id),
+        })),
+      };
+    }
     if (route === "GET /channels/page") {
       const needle = (q.get("q") || "").toLowerCase();
       const filter = q.get("filter") || "all";

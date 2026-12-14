@@ -35,7 +35,6 @@ import { GuideTabsDrawer } from "./SourceGroups";
 import { ManageOwnerGroupsDrawer, OwnerGroupDrawer } from "./OwnerGroupDrawer";
 import {
   channelVisibleInApp,
-  compileOwnerGroupMatcher,
   compressOwnerGroupMembers,
   isChannelSource,
   normGroup,
@@ -316,29 +315,7 @@ export function ChannelsWorkspace({
   // Single O(N) pass over allChannels to compute per-app totals, channel-to-owner-group
   // memberships, and counts for every row in the left group tree.
   const index = useMemo(() => {
-    const allFlagGroups = ownerGroups.filter((g) => g.all && !g.rules?.length);
-    const byProvKey = new Map<string, OwnerGroup[]>();
-    const byChanId = new Map<string, OwnerGroup[]>();
-    const ruleMatchers: { group: OwnerGroup; match: (c: ChannelSummary) => boolean }[] = [];
-
-    for (const g of ownerGroups) {
-      if (g.rules?.length) {
-        ruleMatchers.push({ group: g, match: compileOwnerGroupMatcher(g, sourceNameById) });
-        continue;
-      }
-      if (g.all) continue;
-      for (const pg of g.groups ?? []) {
-        const k = `${pg.sourceId}\u0000${pg.name}`;
-        const list = byProvKey.get(k);
-        if (list) list.push(g);
-        else byProvKey.set(k, [g]);
-      }
-      for (const cid of g.channels ?? []) {
-        const list = byChanId.get(cid);
-        if (list) list.push(g);
-        else byChanId.set(cid, [g]);
-      }
-    }
+    const groupsById = new Map(ownerGroups.map((group) => [group.id, group]));
 
     const appTotals: Record<LiveApp, number> = {
       plex: 0,
@@ -363,46 +340,11 @@ export function ChannelsWorkspace({
     const memberGroupsByChannel = new Map<string, OwnerGroup[]>();
 
     for (const c of all) {
-      const provMatches =
-        c.kind !== "virtual"
-          ? byProvKey.get(`${c.sourceId ?? ""}\u0000${c.group ?? ""}`)
-          : undefined;
-      const chanMatches = byChanId.get(c.id);
-      let ruleMatches: OwnerGroup[] | undefined;
-      if (ruleMatchers.length > 0) {
-        for (const rm of ruleMatchers) {
-          if (rm.match(c)) {
-            if (ruleMatches) ruleMatches.push(rm.group);
-            else ruleMatches = [rm.group];
-          }
-        }
-      }
-
-      let cGroups: OwnerGroup[] | undefined;
-      const hitBuckets =
-        (allFlagGroups.length ? 1 : 0) +
-        (provMatches?.length ? 1 : 0) +
-        (chanMatches?.length ? 1 : 0) +
-        (ruleMatches?.length ? 1 : 0);
-      if (hitBuckets > 0) {
-        if (hitBuckets === 1) {
-          cGroups = allFlagGroups.length
-            ? allFlagGroups
-            : provMatches?.length
-              ? provMatches
-              : chanMatches?.length
-                ? chanMatches
-                : ruleMatches;
-        } else {
-          const hit = new Set<string>();
-          for (const g of allFlagGroups) hit.add(g.id);
-          if (provMatches) for (const g of provMatches) hit.add(g.id);
-          if (chanMatches) for (const g of chanMatches) hit.add(g.id);
-          if (ruleMatches) for (const g of ruleMatches) hit.add(g.id);
-          cGroups = ownerGroups.filter((g) => hit.has(g.id));
-        }
-        if (cGroups?.length) memberGroupsByChannel.set(c.id, cGroups);
-      }
+      const cGroups = c.ownerGroupIds?.flatMap((id) => {
+        const group = groupsById.get(id);
+        return group ? [group] : [];
+      });
+      if (cGroups?.length) memberGroupsByChannel.set(c.id, cGroups);
 
       for (const app of LIVE_APPS) {
         if (channelVisibleInApp(c, app, cGroups)) appTotals[app]++;
@@ -452,7 +394,7 @@ export function ChannelsWorkspace({
       sourceMap,
       memberGroupsByChannel,
     };
-  }, [all, ownerGroups, sources, selectedApp, sourceNameById]);
+  }, [all, ownerGroups, sources, selectedApp]);
 
   const hasCoverage = useCallback(
     (c: ChannelSummary): boolean => {

@@ -26,7 +26,7 @@ import { useDebouncedValue } from "../../lib/hooks";
 import { ChannelLogo } from "./ChannelLogo";
 import {
   clock,
-  compileOwnerGroupMatcher,
+  inOwnerGroup,
   dayClock,
   progress,
   isGuideSource,
@@ -380,17 +380,15 @@ export function GuideWorkbench({
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const groups = useMemo(() => groupGuideChannels(channels), [channels]);
-  const sourceNames = useMemo(() => new Map(sources.map((s) => [s.id, sourceTitle(s)])), [sources]);
   const scopedChannels = useMemo(() => {
     if (!group) return channels;
     if (group.startsWith("owner:")) {
       const og = ownerGroups.find((x) => x.id === group.slice(6));
       if (!og) return channels;
-      const matchesOwner = compileOwnerGroupMatcher(og, sourceNames);
-      return channels.filter(matchesOwner);
+      return channels.filter((channel) => inOwnerGroup(channel, og.id));
     }
     return filterGuideChannels(channels, { app: "all", group });
-  }, [channels, group, ownerGroups, sourceNames]);
+  }, [channels, group, ownerGroups]);
   const scopedIds = useMemo(
     () => (group ? new Set(scopedChannels.map((c) => c.id)) : null),
     [group, scopedChannels],

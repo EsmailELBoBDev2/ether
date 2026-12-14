@@ -53,7 +53,7 @@ func init() {
 			return err
 		}, nil
 	})
-	sqliteTriggers := sqliteSeasonSortTriggers(seasonSortValues(sqliteNow), cols, "")
+	sqliteTriggers := sqliteSeasonSortTriggers(seasonSortValues(sqliteNow), cols, "", "")
 	store.Register(component, 1, seasonSortBackfill("INTEGER", sqliteNow)+sqliteTriggers)
 
 	// Version 2 added competing catalogue indexes on staging. Reserve that
@@ -91,7 +91,7 @@ CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF `+
 `)
 }
 
-func sqliteSeasonSortTriggers(values, cols, changed string) string {
+func sqliteSeasonSortTriggers(values, cols, changed, bulkGuard string) string {
 	refresh := func(row string) string {
 		// Resolve the season keys before the update. SQLite can use the
 		// existing show/season partial index for the lookup, including
@@ -100,13 +100,16 @@ func sqliteSeasonSortTriggers(values, cols, changed string) string {
 			" WHERE key IN (SELECT key FROM catalog_titles WHERE type='season' AND show_key=" + row + ".show_key AND season=" + row +
 			".season) AND " + row + ".type IN ('season','episode')" + changed + ";"
 	}
-	return "CREATE TRIGGER catalog_season_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type IN ('season','episode') BEGIN " +
+	updateChanged := "OLD.type IS NOT NEW.type OR OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR " +
+		"OLD.released_ts IS NOT NEW.released_ts OR OLD.release_known IS NOT NEW.release_known OR OLD.adult IS NOT NEW.adult"
+	if bulkGuard != "" {
+		updateChanged = "(" + updateChanged + ")" + bulkGuard
+	}
+	return "CREATE TRIGGER catalog_season_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type IN ('season','episode')" + bulkGuard + " BEGIN " +
 		refresh("NEW") + " END;" +
-		"CREATE TRIGGER catalog_season_sort_delete AFTER DELETE ON catalog_titles WHEN OLD.type='episode' BEGIN " +
+		"CREATE TRIGGER catalog_season_sort_delete AFTER DELETE ON catalog_titles WHEN OLD.type='episode'" + bulkGuard + " BEGIN " +
 		refresh("OLD") + " END;" +
-		"CREATE TRIGGER catalog_season_sort_update AFTER UPDATE OF " + cols + " ON catalog_titles WHEN " +
-		"OLD.type IS NOT NEW.type OR OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR " +
-		"OLD.released_ts IS NOT NEW.released_ts OR OLD.release_known IS NOT NEW.release_known OR OLD.adult IS NOT NEW.adult BEGIN " +
+		"CREATE TRIGGER catalog_season_sort_update AFTER UPDATE OF " + cols + " ON catalog_titles WHEN " + updateChanged + " BEGIN " +
 		refresh("NEW") + strings.TrimSuffix(refresh("OLD"), ";") +
 		" AND (OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR NEW.type NOT IN ('season','episode')); END;"
 }

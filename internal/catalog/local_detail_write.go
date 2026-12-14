@@ -24,6 +24,23 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 	defer cancel()
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
+	// Each SQLite episode trigger normally rescans the season and its show.
+	// A cold season fill can update those projections once before committing.
+	bulkSeason := !postgres && !warmSnapshots && len(items) > 128
+	if bulkSeason {
+		season := items[0].t
+		for _, item := range items[1:] {
+			if item.t.Type != core.TypeEpisode || item.t.ShowKey != season.ShowKey || item.t.Season != season.Season {
+				bulkSeason = false
+				break
+			}
+		}
+	}
+	if bulkSeason {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+sqliteBulkSeasonGuard+" (id) VALUES (1)"); err != nil {
+			return err
+		}
+	}
 	template := titleUpsertSQL(postgres)
 	begin := strings.Index(template, "\nVALUES ")
 	end := strings.Index(template, "\nON CONFLICT")
@@ -101,6 +118,21 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 	rows.Close()
 	if err != nil {
 		return err
+	}
+	if bulkSeason {
+		season := items[0].t
+		added, premiere := sqliteSeasonSortDates(sqliteProjectionNow)
+		if _, err := tx.ExecContext(ctx, "UPDATE catalog_titles SET season_added_ts="+added+
+			",season_premiere_ts="+premiere+" WHERE type='season' AND show_key=? AND season=?", season.ShowKey, season.Season); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE catalog_titles SET show_added_ts="+sqliteShowAddedDate(sqliteProjectionNow)+
+			" WHERE type='show' AND key=?", season.ShowKey); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+sqliteBulkSeasonGuard+" WHERE id=1"); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err

@@ -29,6 +29,9 @@ type ConsoleCatalog interface {
 type ConsoleDeps struct {
 	Catalog         ConsoleCatalog
 	BlockBadRelease func(context.Context, BlockRequest, string) (BlockEntry, error)
+	// TitleBlockSwitchNodes lists the playback nodes to notify after a title block.
+	TitleBlockSwitchNodes  func(context.Context) ([]string, error)
+	WakeTitleBlockSwitches func()
 	// Invalidate drops anything prepared for a title (playback's
 	// pre-resolved warm entries) so the next play honours a change.
 	Invalidate func(core.RatingKey)

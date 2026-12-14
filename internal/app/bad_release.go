@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
@@ -22,6 +23,29 @@ func (a *App) wakeBadReleaseWorker() {
 	case a.badReleaseWake <- struct{}{}:
 	default:
 	}
+}
+
+func (a *App) notifyTitleBlockSwitches() {
+	a.wakeBadReleaseWorker()
+	a.badReleaseBus.Notify("title-block-switch")
+}
+
+func (a *App) titleBlockSwitchNodes(ctx context.Context) ([]string, error) {
+	self := a.clusterNodeID()
+	nodes := []string{self}
+	if !a.clustered() {
+		return nodes, nil
+	}
+	members, err := a.cluster.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, node := range members {
+		if node.ID != self && node.Caps.Roles.Has(config.RoleSource) {
+			nodes = append(nodes, node.ID)
+		}
+	}
+	return nodes, nil
 }
 
 func (a *App) badReleaseCacheNodes(ctx context.Context) ([]string, error) {
@@ -97,6 +121,7 @@ func (a *App) runBadReleaseCleanups(ctx context.Context) {
 			timer.Stop()
 		case <-timer.C:
 		}
+		a.runTitleBlockSwitches(ctx, node, parallel)
 		jobs, err := a.resolver.DueBadReleaseCleanups(ctx, node, time.Now(), parallel)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -116,6 +141,37 @@ func (a *App) runBadReleaseCleanups(ctx context.Context) {
 			delay = max(time.Second, min(idlePoll, time.Until(next)))
 		}
 		timer.Reset(delay)
+	}
+}
+
+func (a *App) runTitleBlockSwitches(ctx context.Context, node string, limit int) {
+	if a.playback == nil {
+		return
+	}
+	jobs, err := a.resolver.TakeTitleBlockSwitches(ctx, node, limit)
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Warn("read pending title block switches", "err", err)
+		}
+		return
+	}
+	var batch sync.WaitGroup
+	for _, job := range jobs {
+		batch.Go(func() { a.switchOffBlockedRelease(ctx, job.TitleKey, job.ReleaseID) })
+	}
+	batch.Wait()
+	if len(jobs) == limit {
+		a.wakeBadReleaseWorker()
+	}
+}
+
+func (a *App) switchOffBlockedRelease(ctx context.Context, key core.RatingKey, releaseID string) {
+	switchCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	if key != 0 {
+		a.playback.SwitchOffTitleRelease(switchCtx, key, releaseID)
+	} else {
+		a.playback.SwitchOffRelease(switchCtx, releaseID)
 	}
 }
 
@@ -140,9 +196,7 @@ func (a *App) tryBadReleaseCleanup(ctx context.Context, node string, job resolve
 		if err != nil || !claimed {
 			return false
 		}
-		switchCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		a.playback.SwitchOffRelease(switchCtx, job.ReleaseID)
-		cancel()
+		a.switchOffBlockedRelease(ctx, 0, job.ReleaseID)
 		// A concurrent unblock can cancel a cleanup while failover is opening
 		// an alternate. Recheck before retiring any more cached files.
 		blocked, err := a.resolver.OwnerReleaseBlocked(ctx, job.ReleaseID)

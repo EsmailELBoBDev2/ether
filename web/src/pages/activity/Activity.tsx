@@ -61,6 +61,8 @@ export default function Activity() {
   const [nowView, setNowView] = useNowView();
   const query = viewingQuery(filter);
   const viewingTab = tab === "viewing" || tab === "delivery";
+  const historyTab = tab === "history";
+  const showViewingFilters = historyTab || viewingTab;
 
   const [truncated, setTruncated] = useState(false);
   const sessions = useAsync(async (signal) => {
@@ -87,7 +89,22 @@ export default function Activity() {
     },
     [query, viewingTab],
   );
-  const historyTab = tab === "history";
+  const yearRange = useAsync(
+    async (signal) => {
+      if (!showViewingFilters) return undefined;
+      return apiFetch<{ currentYear: number; oldestYear?: number }>(
+        "/stats/history?include=year-range",
+        { signal },
+      );
+    },
+    [showViewingFilters],
+  );
+  const range = yearRange.data;
+  const years = range?.oldestYear
+    ? Array.from({ length: range.currentYear - range.oldestYear + 1 }, (_, i) =>
+        String(range.currentYear - i),
+      )
+    : [];
   const [params] = useSearchParams();
   const historySearch = params.get("q")?.trim() ?? "";
   const historyQuery = historySearch
@@ -153,7 +170,12 @@ export default function Activity() {
         ) : tab === "recommendations" ? (
           <RecommendationPeriod viewers={viewers.data ?? []} />
         ) : tab !== "history" ? (
-          <ViewingFilters value={filter} onChange={setFilter} viewers={viewers.data ?? []} />
+          <ViewingFilters
+            value={filter}
+            onChange={setFilter}
+            viewers={viewers.data ?? []}
+            years={years}
+          />
         ) : null
       }
     >
@@ -167,7 +189,7 @@ export default function Activity() {
         <>
           {tab === "history" ? (
             <>
-              <div className="-mx-1 flex items-center gap-2 overflow-x-auto px-1 py-1">
+              <div className="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 py-1">
                 <ActivitySearch
                   className="min-w-40 max-w-72 flex-[1_1_12rem]"
                   label={t("Search play history")}
@@ -178,6 +200,7 @@ export default function Activity() {
                   value={filter}
                   onChange={setFilter}
                   viewers={viewers.data ?? []}
+                  years={years}
                 />
               </div>
               <PlayHistory

@@ -1,5 +1,5 @@
 import { screenLabel } from "../../lib/screen";
-import { Badge, Input, Select, cn } from "@braedonsaunders/appkit-ui";
+import { Badge, Select, cn } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, Clock, PlayCircle, Users } from "lucide-react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Kpi, KpiRow } from "../../components/Kpi";
@@ -28,13 +28,18 @@ export function ViewingFilters({
   value,
   onChange,
   viewers,
+  years,
   compact = false,
 }: {
   value: ViewingFilter;
   onChange: (next: ViewingFilter) => void;
   viewers: EtherUser[];
+  years: string[];
   compact?: boolean;
 }) {
+  // Keep an active year selectable even if its plays have since been removed.
+  const yearOptions =
+    value.year && !years.includes(value.year) ? [...years, value.year].sort().reverse() : years;
   return (
     <div
       className={cn("flex items-center gap-2", compact ? "shrink-0 flex-nowrap" : "flex-wrap")}
@@ -66,18 +71,19 @@ export function ViewingFilters({
           </option>
         ))}
       </Select>
-      <label className="inline-flex items-center gap-2 text-sm text-fg-muted">
-        {t("Year")}
-        <Input
-          aria-label={t("Year in review")}
-          className={cn("h-8 text-sm", compact ? "w-20" : "w-24")}
-          type="number"
-          min={2000}
-          max={new Date().getFullYear()}
-          value={value.year}
-          onChange={(e) => onChange({ ...value, year: e.target.value })}
-        />
-      </label>
+      <Select
+        aria-label={t("Year in review")}
+        className="h-8 w-40 text-sm"
+        value={value.year}
+        onChange={(e) => onChange({ ...value, year: e.target.value })}
+      >
+        <option value="">{t("Any year")}</option>
+        {yearOptions.map((year) => (
+          <option key={year} value={year}>
+            {year}
+          </option>
+        ))}
+      </Select>
     </div>
   );
 }

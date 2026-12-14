@@ -1544,14 +1544,22 @@ func (i *instance) switchPlaybackPath(w http.ResponseWriter, r *http.Request, v 
 	var url string
 	var err error
 	var subtitle *int
+	var burnImage bool
 	if format == frontend.StreamHLS {
-		subtitle = s.selectedEmbeddedImageSubtitle(selectedPlaybackPath(s.plan, paths))
+		current := selectedPlaybackPath(s.plan, paths)
+		subtitle = s.selectedEmbeddedImageSubtitle(current)
+		// A sidecar selection can be local to the Vela plan. Carry it into
+		// Auto so the broker can keep it separate even if an earlier HLS
+		// output used burn-in for a different selection.
+		if pathID == adaptivePathID && subtitle == nil {
+			subtitle, burnImage = s.selectedHLSImageSubtitle()
+		}
 	}
 	if !s.port(w, func() {
 		url, err = i.host.Sessions.StartStream(r.Context(), i.access(r, v), id, frontend.StreamRequest{
 			Format: format, Position: origin, LazyStart: true, Continuous: true,
 			AdaptiveHLS: useAdaptive, AdaptiveMaxBitrate: adaptiveCap, PrimeAdaptiveBurnIn: true,
-			ReencodeVideo: handoff, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo, SubtitleStream: subtitle,
+			ReencodeVideo: handoff, StartupRetry: startupRetry, RestoreVideoCopy: copyVideo, SubtitleStream: subtitle, BurnImageSubtitles: burnImage,
 		})
 	}) {
 		return false, nil

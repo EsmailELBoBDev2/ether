@@ -505,6 +505,10 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	// MediaBrowser profiles describe supported formats, but do not declare
 	// that a decoder can reconfigure inside a media playlist.
 	request.StableTSOpening = s.public.Protocol == "jellyfin" || s.public.Protocol == "emby"
+	// Build fixed renditions from the same delivery decision as the new
+	// base. On a track change s.decision still describes the previous
+	// stream, including its audio mapping and burn-in state.
+	s.decision = dec
 	if req.Continuous && s.public.Protocol == "vela" && !adaptive {
 		if err := b.addVelaQualityRungs(ctx, &request, s, viewer); err != nil {
 			return "", err

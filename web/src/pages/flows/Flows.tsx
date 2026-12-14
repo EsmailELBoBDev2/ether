@@ -292,7 +292,6 @@ function FlowListTab({ flowsState }: { flowsState: ReturnType<typeof useFlowsLis
   return (
     <>
       <Section
-        title={t("Flows")}
         className="flex min-h-[360px] flex-1 flex-col"
         actions={
           <>

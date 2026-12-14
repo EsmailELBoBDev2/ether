@@ -196,6 +196,29 @@ func openContainerExpandEnv(t *testing.T) *containerExpandEnv {
 	}
 }
 
+func testContainerExpandWithSynctest(t *testing.T, run func(*testing.T, *containerExpandEnv)) {
+	t.Helper()
+	env := openContainerExpandEnv(t)
+	postgres := store.DialectOf(env.db) == store.Postgres
+	if postgres {
+		// The pool can open more connections inside the bubble. An idle
+		// connection's pgx timers must never be reset by the outside cleaner.
+		env.db.SetConnMaxIdleTime(0)
+		env.db.SetConnMaxLifetime(0)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if postgres {
+			// Close connections opened in the bubble before the outer fixture cleanup.
+			defer func() {
+				if err := env.db.Close(); err != nil {
+					t.Errorf("close PostgreSQL test database: %v", err)
+				}
+			}()
+		}
+		run(t, env)
+	})
+}
+
 func newContainerExpandHarnessWithEnv(t *testing.T, env *containerExpandEnv, pluginID string, ttlHours int, now func() time.Time) (*containerExpandHarness, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1034,8 +1057,7 @@ func TestContainerExpandOnOpen(t *testing.T) {
 	})
 
 	t.Run("self-refresh with different parentId preserves stored parent and keeps children", func(t *testing.T) {
-		env := openContainerExpandEnv(t)
-		synctest.Test(t, func(t *testing.T) {
+		testContainerExpandWithSynctest(t, func(t *testing.T, env *containerExpandEnv) {
 			h, cleanup := newContainerExpandHarnessWithEnv(t, env, "community.example.w320.parent-mismatch", 24, time.Now)
 			defer func() {
 				cleanup()
@@ -1155,8 +1177,7 @@ func TestContainerExpandOnOpen(t *testing.T) {
 	})
 
 	t.Run("failed expansion backs off across opens and single-flights across detail and children", func(t *testing.T) {
-		env := openContainerExpandEnv(t)
-		synctest.Test(t, func(t *testing.T) {
+		testContainerExpandWithSynctest(t, func(t *testing.T, env *containerExpandEnv) {
 			h, cleanup := newContainerExpandHarnessWithEnv(t, env, "community.example.w320.backoff", 24, time.Now)
 			defer func() {
 				cleanup()

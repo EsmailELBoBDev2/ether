@@ -494,6 +494,12 @@ func (run *scanRun) checkOffline() (bool, error) {
 		haveRec = true
 	}
 	st, online := run.s.rootOnline(run.root, rec, haveRec)
+	if online && run.device != "" && st.Device != run.device {
+		// A successful legacy upgrade is only safe at the start of a walk.
+		st.Online = false
+		st.Reason = differentDevice
+		online = false
+	}
 	if online {
 		return false, nil
 	}

@@ -102,21 +102,29 @@ func validFacetDate(expr string) string {
 // Narrow the source to the changed item or field before projecting it. A
 // declaration disambiguates zeroes, dates, durations, and empty text values.
 func numericFieldSource(pg bool, where string) string {
-	decl := `CROSS JOIN json_each(k.decl,'$.fields') d
-		WHERE json_extract(d.value,'$.key')=f.field AND f.v_text='' AND (` + where + ")"
-	kind := "json_extract(d.value,'$.type')"
+	values := "CROSS JOIN json_each(k.decl,'$.fields') d"
+	key, kind := "json_extract(d.value,'$.key')", "json_extract(d.value,'$.type')"
 	if pg {
-		decl = `CROSS JOIN LATERAL jsonb_array_elements(CAST(k.decl AS jsonb)->'fields') d(value)
-		WHERE d.value->>'key'=f.field AND f.v_text='' AND (` + where + ")"
-		kind = "d.value->>'type'"
+		values = "CROSS JOIN LATERAL jsonb_array_elements(CAST(k.decl AS jsonb)->'fields') d(value)"
+		key, kind = "d.value->>'key'", "d.value->>'type'"
+	}
+	decls := ""
+	join := "JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key " + values +
+		" WHERE " + key + "=f.field AND f.v_text='' AND (" + where + ")"
+	if where == "TRUE" {
+		// Decode each library declaration once during a database-wide
+		// backfill. Row triggers look up one item's declaration.
+		decls = "decls AS MATERIALIZED (SELECT k.plugin_id,k.kind_key," + key + " AS field," + kind +
+			" AS kind FROM plugin_kinds k " + values + " WHERE " + kind + " IN ('int','float','date','duration')), "
+		kind = "d.kind"
+		join = "JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key AND d.field=f.field WHERE f.v_text=''"
 	}
 	year := "CASE WHEN " + validFacetDate("f.v_int") + " THEN " + facetDateYear(pg, "f.v_int") + " END"
-	return `WITH fields AS (
+	return "WITH " + decls + `fields AS (
 	SELECT i.library_id,i.level,` + kind + ` AS kind,f.field,
 		f.item_ref,i.released,i.added_at,i.year,f.v_int,f.v_real
 	FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
-	JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key
-	` + decl + `
+	` + join + `
 ), facets AS (
 	SELECT library_id,level,CASE WHEN facet.n=1 THEN 'date-decade' ELSE kind END AS kind,field,
 		CASE kind WHEN 'int' THEN v_int
@@ -133,7 +141,8 @@ func numericFieldSource(pg bool, where string) string {
 		((kind='int' AND v_real=0) OR (kind='float' AND v_int=0) OR
 		 (kind='date' AND date_year IS NOT NULL) OR (kind='duration' AND v_real=0 AND v_int>=0))
 )
-SELECT DISTINCT library_id,level,kind,field,bucket,item_ref,released,added_at,year,search_label FROM facets`
+SELECT library_id,level,kind,field,bucket,item_ref,released,added_at,year,search_label FROM facets WHERE TRUE
+ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING`
 }
 
 func numericItemSource(pg bool, where string) string {
@@ -380,8 +389,12 @@ func init() {
 	migration := func(dialect store.Dialect) string {
 		pg := dialect == store.Postgres
 		tables, indexes := numericFacetSchema(pg)
-		return dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + tables + numericFacetBlocksSchema +
+		ddl := dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + tables + numericFacetBlocksSchema +
 			numericFacetBackfill(pg) + indexes + numericFacetMemberTriggers(dialect) + numericFacetBlockTriggers(dialect) + numericFacetTriggers(pg)
+		if pg {
+			ddl += "ANALYZE plugin_facet_number_member; ANALYZE plugin_facet_number_count; ANALYZE plugin_facet_number_block;"
+		}
+		return ddl
 	}
 	store.Register("pluginitems", numericFacetMigrationVersion, migration(store.SQLite))
 	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, migration(store.Postgres))

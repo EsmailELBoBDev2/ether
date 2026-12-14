@@ -2,6 +2,7 @@ package pluginitems
 
 import (
 	"context"
+	"database/sql"
 	"math"
 	"slices"
 	"strconv"
@@ -318,19 +319,44 @@ SELECT idx,COALESCE((
 	return rows.Err()
 }
 
-func (t facetNumberTally) newest(ctx context.Context, db queryer, bucket tallyFacetBucket) (string, error) {
-	var ref string
-	query := "SELECT item_ref FROM plugin_facet_number_member WHERE kind<>'release-second' AND " + numericTallyScope
-	args := t.args()
-	if bucket.lo == bucket.hi {
-		query += " AND bucket=?"
-		args = append(args, bucket.lo)
-	} else {
-		query += " AND bucket BETWEEN ? AND ?"
-		args = append(args, bucket.lo, bucket.hi)
+func (t facetNumberTally) newestRefs(ctx context.Context, db queryer, buckets []tallyFacetBucket) ([]core.ItemRef, error) {
+	refs := make([]core.ItemRef, len(buckets))
+	var tuples []string
+	var args []any
+	for i, bucket := range buckets {
+		if bucket.ref != "" {
+			refs[i] = core.ItemRef(bucket.ref)
+			continue
+		}
+		tuples = append(tuples, "(CAST(? AS INTEGER), CAST(? AS BIGINT), CAST(? AS BIGINT))")
+		args = append(args, i, bucket.lo, bucket.hi)
 	}
-	err := db.QueryRowContext(ctx, query+" ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT 1", args...).Scan(&ref)
-	return ref, err
+	if len(tuples) == 0 {
+		return refs, nil
+	}
+	const scoped = "SELECT item_ref FROM plugin_facet_number_member WHERE kind<>'release-second' AND " + numericTallyScope
+	const newest = " ORDER BY released DESC,added_at DESC,year DESC,item_ref LIMIT 1"
+	query := "WITH wanted(idx,lo,hi) AS (VALUES " + strings.Join(tuples, ",") + `)
+SELECT w.idx,CASE WHEN w.lo=w.hi THEN (` + scoped + ` AND bucket=w.lo` + newest + `)
+	ELSE (` + scoped + ` AND bucket BETWEEN w.lo AND w.hi` + newest + `) END FROM wanted w`
+	args = append(args, t.args()...)
+	rows, err := db.QueryContext(ctx, query, append(args, t.args()...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var i int
+		var ref sql.NullString
+		if err := rows.Scan(&i, &ref); err != nil {
+			return nil, err
+		}
+		if !ref.Valid {
+			return nil, sql.ErrNoRows
+		}
+		refs[i] = core.ItemRef(ref.String)
+	}
+	return refs, rows.Err()
 }
 
 func (s *Service) numericTallyBuckets(ctx context.Context, tally facetNumberTally, policy *libraryfilter.Filter) ([]FacetBucket, error) {
@@ -419,16 +445,9 @@ func (s *Service) numericTallyCollections(ctx context.Context, tally facetNumber
 
 	more := len(buckets) > limit
 	buckets = buckets[:min(len(buckets), limit)]
-	refs := make([]core.ItemRef, len(buckets))
-	for i, bucket := range buckets {
-		ref := bucket.ref
-		if ref == "" {
-			ref, err = tally.newest(ctx, reader, bucket)
-			if err != nil {
-				return FacetCollectionsPage{}, err
-			}
-		}
-		refs[i] = core.ItemRef(ref)
+	refs, err := tally.newestRefs(ctx, reader, buckets)
+	if err != nil {
+		return FacetCollectionsPage{}, err
 	}
 	items, err := queryItemsByRef(ctx, reader, refs)
 	if err != nil {

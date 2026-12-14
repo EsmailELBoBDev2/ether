@@ -542,9 +542,9 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		if time.Since(p.reportedAt) >= 30*time.Second {
 			p.reportHistory()
 		}
-		if now := p.s.o.Now(); p.src.streamRenewalDue(now) && !now.Before(renewAfter) {
+		if now := p.s.clockNow(); p.src.streamRenewalDue(now) && !now.Before(renewAfter) {
 			err := p.reresolve(ctx)
-			renewAfter = p.s.o.Now().Add(streamRenewRetry)
+			renewAfter = p.s.clockNow().Add(streamRenewRetry)
 			if err == nil {
 				p.errs, p.reresolved = 0, false
 			} else {

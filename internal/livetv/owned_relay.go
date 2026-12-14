@@ -655,7 +655,7 @@ func (p *relayProducer) run(ctx context.Context) {
 	var renewAfter time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
 		inputSession := p.sess.Load()
-		if now := p.s.o.Now(); p.tl.started() && !now.Before(renewAfter) &&
+		if now := p.s.clockNow(); p.tl.started() && !now.Before(renewAfter) &&
 			p.s.healthGrant(inputSession).needsStreamRenewal(now) {
 			p.mu.Lock()
 			onSteady := p.steady != nil
@@ -665,7 +665,7 @@ func (p *relayProducer) run(ctx context.Context) {
 				c, src := inputSession.info.Channel, inputSession.inputSource
 				inputSession.mu.Unlock()
 				err := p.switchSource(ctx, inputSession, c, src, false)
-				renewAfter = p.s.o.Now().Add(streamRenewRetry)
+				renewAfter = p.s.clockNow().Add(streamRenewRetry)
 				if err == nil {
 					overlong, failures = nil, 0
 					continue
@@ -1405,7 +1405,7 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		}
 	}
 	candidates := append(p.s.orderedSourceCandidates(c, cur.ID), cur)
-	if why == "relay ended" || p.s.healthGrant(ss).needsStreamRenewal(p.s.o.Now()) {
+	if why == "relay ended" || p.s.healthGrant(ss).needsStreamRenewal(p.s.clockNow()) {
 		// The local muxer can end while the provider is still available.
 		// Reopen the selected feed before probing unrelated backups.
 		candidates = append([]StreamSource{cur}, candidates[:len(candidates)-1]...)

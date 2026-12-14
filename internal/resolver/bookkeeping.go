@@ -62,7 +62,7 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) bool {
 	s.bookkeepingSize += units
 	if len(job.history) != 0 && len(s.bookkeeping) != 0 {
 		tail := &s.bookkeeping[len(s.bookkeeping)-1]
-		const historyBatchSize = 32
+		const historyBatchSize = 8
 		if len(tail.history) > 0 && len(tail.history)+len(job.history) <= historyBatchSize {
 			tail.history = append(tail.history, job.history...)
 			s.bgMu.Unlock()

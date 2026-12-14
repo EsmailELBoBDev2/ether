@@ -1131,6 +1131,16 @@ button.catalog-next:hover {
   flex-shrink: 0;
   margin-top: 1px;
 }
+.catalog-notice-body {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.catalog-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .catalog-notice p {
   font-size: 13px;
   line-height: 1.6;

@@ -801,14 +801,19 @@ function MovieDates({
   );
 }
 
-function evidenceLine(code: string) {
+function evidenceLine(code: string, date?: string) {
   if (code === "playable" || code === "digital") return t("Ready to play");
   if (code === "theatrical") return t("In theatres only");
   if (code === "quality") return t("Hidden by your quality profile");
   if (code === "release_date")
-    return t(
-      "Shown on its release date because your sources don’t list new releases for titles like this.",
-    );
+    return date
+      ? t(
+          "Shown on its release date ({date}) because your sources don’t list new releases for titles like this.",
+          { date },
+        )
+      : t(
+          "Shown on its release date because your sources don’t list new releases for titles like this.",
+        );
   if (code === "waiting") return t("Waiting for a playable release");
   return "";
 }

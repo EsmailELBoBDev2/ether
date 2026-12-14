@@ -55,7 +55,7 @@ import { PinModeField, pinModeLabel } from "../../releases/pinMode";
 import { RecordDrawer } from "../../sources/form";
 import { evidenceLine, useReleaseEvidence } from "./TitleInspector";
 import { airLabel, episodeState } from "./TitleEpisodes";
-import { shortCode, type ScheduleEpisode, type ShowSchedule } from "./titleSchedule";
+import { shortCode, shortDate, type ScheduleEpisode, type ShowSchedule } from "./titleSchedule";
 
 /**
  * What Ether would play right now: the release it picks first, the
@@ -106,10 +106,16 @@ export function TitleAvailability({
     title.type === "movie" && !arrDownloaded && !revision && !title.isReleased;
 
   const [searchEarly, setSearchEarly] = useState(false);
+  const showEarlySearch = movieUnreleased && !searchEarly;
+  const code = evidence.data?.code;
+  const combineReleaseDate = showEarlySearch && code === "release_date";
+  const releaseDate = title.releaseDate || title.homeReleaseDate;
 
   return (
     <div className="catalog-tab">
-      {!isShow && !arrDownloaded ? <MovieVerdict code={evidence.data?.code} title={title} /> : null}
+      {!isShow && !arrDownloaded && !combineReleaseDate ? (
+        <MovieVerdict code={code} title={title} />
+      ) : null}
       {isShow ? (
         <div className="catalog-avail-pick">
           <label htmlFor="catalog-avail-episode">{t("Episode")}</label>
@@ -139,15 +145,21 @@ export function TitleAvailability({
           )}
         </div>
       ) : null}
-      {isShow && evidence.data?.code === "release_date" ? (
+      {isShow && code === "release_date" ? (
         <Notice icon={<Clock size={16} />}>{evidenceLine("release_date")}</Notice>
       ) : null}
-      {movieUnreleased && !searchEarly ? (
-        <Notice icon={<Clock size={16} />}>
-          {t("This movie hasn’t been released yet.")}
-          <Button size="sm" variant="outline" onClick={() => setSearchEarly(true)}>
-            {t("Search releases")}
-          </Button>
+      {showEarlySearch ? (
+        <Notice
+          icon={<Clock size={16} />}
+          actions={
+            <Button size="sm" variant="outline" onClick={() => setSearchEarly(true)}>
+              {t("Search releases")}
+            </Button>
+          }
+        >
+          {combineReleaseDate
+            ? evidenceLine("release_date", releaseDate ? shortDate(releaseDate, today) : undefined)
+            : t("This movie hasn’t been released yet.")}
         </Notice>
       ) : searchKey ? (
         <Sources
@@ -168,16 +180,21 @@ export function TitleAvailability({
 function Notice({
   icon,
   children,
+  actions,
   tone,
 }: {
-  icon: React.ReactNode;
-  children: React.ReactNode;
+  icon: ReactNode;
+  children: ReactNode;
+  actions?: ReactNode;
   tone?: "good" | "warn";
 }) {
   return (
     <div className={cn("catalog-notice", tone && `is-${tone}`)}>
       {icon}
-      <p>{children}</p>
+      <div className="catalog-notice-body">
+        <p>{children}</p>
+        {actions ? <div className="catalog-notice-actions">{actions}</div> : null}
+      </div>
     </div>
   );
 }

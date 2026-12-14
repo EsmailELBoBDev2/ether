@@ -145,9 +145,9 @@ export function TitleInspector({
       bodyClassName="overflow-y-auto p-0"
       footer={
         editing ? (
-          <div ref={setEditFooter} data-drawer-footer-slot="" className="w-full" />
+          <div ref={setEditFooter} className="w-full" />
         ) : active === "spending" ? (
-          <div ref={setSpendingFooter} data-drawer-footer-slot="" />
+          <div ref={setSpendingFooter} />
         ) : undefined
       }
       headerActions={

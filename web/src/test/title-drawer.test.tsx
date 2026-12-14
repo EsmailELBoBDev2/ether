@@ -69,7 +69,7 @@ describe("Catalog title drawer", () => {
       within(tabs)
         .getAllByRole("tab")
         .map((t) => t.textContent),
-    ).toEqual(["Overview", "Episodes", "Calendar", "Availability"]);
+    ).toEqual(["Overview", "Episodes", "Calendar", "Availability", "Spending history"]);
     expect(await within(drawer).findByText("Next episode")).toBeInTheDocument();
     expect(within(drawer).getByText("S2 · E3 · Part 3")).toBeInTheDocument();
     // Future synopses stay hidden on the overview.
@@ -110,7 +110,7 @@ describe("Catalog title drawer", () => {
       within(tabs)
         .getAllByRole("tab")
         .map((t) => t.textContent),
-    ).toEqual(["Overview", "Releases", "Availability"]);
+    ).toEqual(["Overview", "Releases", "Availability", "Spending history"]);
     const dates = await within(drawer).findByRole("region", { name: "Release dates" });
     await waitFor(() =>
       expect(within(dates).getByText("At home").parentElement).toHaveTextContent("Feb 14"),
@@ -122,6 +122,21 @@ describe("Catalog title drawer", () => {
     expect(within(drawer).getByText("Today")).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole("radio", { name: /All countries/ }));
     await waitFor(() => expect(within(drawer).getByText(/Cannes/)).toBeInTheDocument());
+  });
+
+  it("keeps both spending pages and removes Load more when history runs out", async () => {
+    const { fake } = renderAppWith("/catalog?title=1000001", () => undefined);
+    const drawer = within(await screen.findByRole("dialog", { name: "Midnight Verdict" }));
+    fireEvent.click(drawer.getByRole("tab", { name: "Spending history" }));
+    const history = within(drawer.getByRole("region", { name: "Spending history" }));
+    const loadMore = await drawer.findByRole("button", { name: "Load more" });
+    expect(history.getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(history.getAllByRole("listitem")).toHaveLength(3));
+    expect(drawer.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    const requests = calls(fake, "GET", "/availability/title/1000001?view=spending");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.path).toMatch(/&before=\d+&beforeId=cache-1$/);
   });
 
   it("uploads a manual NZB on a movie title page and surfaces it in Availability", async () => {

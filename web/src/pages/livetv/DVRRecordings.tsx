@@ -440,7 +440,7 @@ function RecordingLists({
   const selectionItems: ContextMenuEntry[] = [
     {
       key: "select-all",
-      label: t("Select all"),
+      label: tab === "recorded" && !searchRecordings ? t("Select page") : t("Select all"),
       onSelect: () => setSelection(new Set(visibleIds)),
     },
   ];
@@ -512,6 +512,7 @@ function RecordingLists({
               items={selectionItems}
               variant="outline"
               size="sm"
+              scrollable
               disabled={busy || (tab === "recorded" && recordings.loading)}
             >
               {tn(selectedIds.size, "{count} selected", "{count} selected")}

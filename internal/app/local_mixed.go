@@ -42,6 +42,9 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	if !reflect.DeepEqual(plain, core.Filter{}) {
 		return core.Page{}, false, nil
 	}
+	if len(q.Filter.CatalogueSources) != 1 || q.Filter.CatalogueSources[0] != core.LocalCatalogueSource(lib.ID) {
+		return core.Page{}, false, nil
+	}
 	ctx = l.withApp(ctx)
 	active, _, err := l.app.authorizePersonalLibrary(ctx, viewer, lib.ID, false, false)
 	if err != nil {
@@ -104,7 +107,7 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	if !q.CatalogueOnly {
 		folders, videos = personalQueryKinds(personalQ)
 	}
-	vctx := core.WithCatalogViewer(ctx, active)
+	vctx := core.WithLibraryVisibilityScope(core.WithCatalogViewer(ctx, active), q.Filter)
 	keys, total, err := svc.BrowseMixedTitleKeys(vctx, lib.ID, localmedia.PersonalBrowse{
 		Folders: folders, Videos: videos, Desc: q.Desc, Limit: q.Limit, Offset: q.Offset,
 		StartAt: q.StartAt, AdjacentTo: q.AdjacentTo, After: q.After,
@@ -121,7 +124,7 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 			catalogueKeys = append(catalogueKeys, key)
 		}
 	}
-	titles, err := l.app.catalog.LocalLibraryTitles(vctx, q.Filter, catalogueKeys)
+	titles, err := l.app.catalog.CachedAdmittedLocalTitles(vctx, catalogueKeys)
 	if err != nil {
 		return core.Page{}, true, err
 	}

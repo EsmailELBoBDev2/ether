@@ -14,6 +14,13 @@ func (c *Catalog) AllowsLocalTitleRanks(f core.Filter, viewer int64) bool {
 		c.libraryViewerPolicy(f, viewer, true).Passive()
 }
 
+// CachedAdmittedLocalTitles hydrates catalogue keys already selected by local
+// membership and policy. A matched file supplies release admission; cached
+// titles still go through the adult and season checks.
+func (c *Catalog) CachedAdmittedLocalTitles(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	return c.cachedProjectedTitles(ctx, keys, c.visibleLocalTitle)
+}
+
 // LocalLibraryTitles hydrates known keys in a local library. The stored
 // membership is the availability gate for these keys.
 func (c *Catalog) LocalLibraryTitles(ctx context.Context, f core.Filter, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {

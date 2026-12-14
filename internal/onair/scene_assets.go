@@ -95,14 +95,16 @@ func lookAssetDigests(l Look) map[string]string {
 	return refs
 }
 
-func collectSceneAssets(layers []scene.Layer, bindings scene.Bindings, refs map[string]string) {
+func collectSceneAssets(layers []scene.Layer, bindings scene.Bindings, refs map[string]string) map[string]string {
+	kinds := map[string]string{}
 	mapSceneAssets(layers, func(value, kind string) string {
 		d := bindings.Resolve(value)
 		if d != "" && (kind == "image" || assetDigest(d)) {
-			refs[d] = d
+			refs[d], kinds[d] = d, kind
 		}
 		return value
 	})
+	return kinds
 }
 
 // Be conservative: any keyframes, procedural layer, behaviour or post effect

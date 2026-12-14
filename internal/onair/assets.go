@@ -31,29 +31,45 @@ func (s *Service) putAsset(ctx context.Context, name, kind, license, mime string
 }
 
 func (s *Service) putAssetWithFacts(ctx context.Context, name, kind, license, mime string, b []byte, facts *assetFacts) (Asset, error) {
-	sum := sha256.Sum256(b)
-	a := Asset{Digest: hex.EncodeToString(sum[:]), Name: name, Kind: kind, License: license, Size: int64(len(b)), MIME: mime, UsedBy: []string{}}
-	a.URL = "/ether/api/onair/assets/" + a.Digest
-	// The file is durable before its row, and assetMu keeps a concurrent
-	// delete of the same digest from removing it in between.
+	a, stored, content := s.assetUpload(ctx, name, kind, license, mime, b)
+	if facts == nil {
+		facts = s.probeAssetFacts(ctx, kind, b, "")
+	}
 	s.assetMu.Lock()
 	defer s.assetMu.Unlock()
-	if facts == nil {
-		facts = s.probeAssetFacts(ctx, a.Kind, b, "")
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return a, err
+	}
+	defer tx.Rollback()
+	if err := s.writeUploadedAsset(ctx, tx, a, stored, content, b, facts); err != nil {
+		return a, err
+	}
+	if err = tx.Commit(); err != nil {
+		return a, err
+	}
+	if stored == "db" {
+		s.announceAssets(ctx)
+	}
+	return s.AssetMetadata(ctx, a.Digest)
+}
+
+func (s *Service) assetUpload(ctx context.Context, name, kind, license, mime string, b []byte) (Asset, string, []byte) {
+	sum := sha256.Sum256(b)
+	asset := Asset{Digest: hex.EncodeToString(sum[:]), Name: name, Kind: kind, License: license, Size: int64(len(b)), MIME: mime}
+	stored, content, _ := s.newContent(ctx, func() ([]byte, error) { return b, nil })
+	return asset, stored, content
+}
+
+func (s *Service) writeUploadedAsset(ctx context.Context, tx *sql.Tx, a Asset, stored string, content, b []byte, facts *assetFacts) error {
+	// The file must be durable before its row becomes visible.
+	if _, _, err := s.blobs.Put(a.Digest, bytes.NewReader(b)); err != nil {
+		return err
 	}
 	var duration any
 	var width, height int
 	if facts != nil {
 		duration, width, height = facts.durationMS, facts.width, facts.height
-	}
-	stored, content, _ := s.newContent(ctx, func() ([]byte, error) { return b, nil })
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return a, e
-	}
-	defer tx.Rollback()
-	if _, _, e = s.blobs.Put(a.Digest, bytes.NewReader(b)); e != nil {
-		return a, e
 	}
 	// A reel-only upload can be adopted into the Library without touching its
 	// clip references or making a second copy of the bytes.
@@ -67,25 +83,16 @@ func (s *Service) putAssetWithFacts(ctx context.Context, name, kind, license, mi
         height=CASE WHEN onair_assets.duration_ms IS NULL THEN excluded.height ELSE onair_assets.height END,
         duration_ms=COALESCE(onair_assets.duration_ms,excluded.duration_ms)
         WHERE onair_assets.kind=excluded.kind OR (onair_assets.kind='reel' AND onair_assets.stored<>'link')`,
-		a.Digest, kind, name, mime, a.Size, license, content, time.Now().Unix(), stored, duration, width, height)
+		a.Digest, a.Kind, a.Name, a.MIME, a.Size, a.License, content, time.Now().Unix(), stored, duration, width, height)
 	if e != nil {
-		return a, e
+		return e
 	}
 	if n, e := res.RowsAffected(); e != nil {
-		return a, e
+		return e
 	} else if n == 0 {
-		return a, fmt.Errorf("this file is already in the Library as a different media type")
+		return fmt.Errorf("this file is already in the Library as a different media type")
 	}
-	if e = s.recordReplica(ctx, tx, a.Digest); e != nil {
-		return a, e
-	}
-	if e = tx.Commit(); e != nil {
-		return a, e
-	}
-	if stored == "db" {
-		s.announceAssets(ctx)
-	}
-	return s.AssetMetadata(ctx, a.Digest)
+	return s.recordReplica(ctx, tx, a.Digest)
 }
 
 // AssetMetadata reads one asset's stored facts by digest: a single indexed row,
@@ -195,7 +202,7 @@ func (s *Service) prepareAssetUpload(ctx context.Context, kind, license string, 
 		}
 		info, e := s.o.Probe(ctx, f.Name())
 		if e != nil {
-			return nil, "", nil, e
+			return nil, "", nil, fmt.Errorf("could not read this media file")
 		}
 		if info == nil || info.Duration <= 0 || info.Duration > 30*time.Second {
 			return nil, "", nil, fmt.Errorf("asset duration must be at most 30 seconds")

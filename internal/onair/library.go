@@ -580,13 +580,14 @@ func (s *Service) replaceLibraryAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	ctx := r.Context()
-	a, e := s.UploadAsset(ctx, h.Filename, old.Kind, old.License, f)
+	data, mime, facts, e := s.prepareAssetUpload(ctx, old.Kind, old.License, f)
 	if e != nil {
 		result(w, nil, e)
 		return
 	}
+	a, stored, content := s.assetUpload(ctx, h.Filename, old.Kind, old.License, mime, data)
 	if a.Digest != old.Digest {
-		if e = s.replaceAssetReferences(ctx, old, a); e != nil {
+		if e = s.replaceAssetReferences(ctx, old, a, stored, content, data, facts); e != nil {
 			result(w, nil, e)
 			return
 		}
@@ -596,7 +597,7 @@ func (s *Service) replaceLibraryAsset(w http.ResponseWriter, r *http.Request) {
 	result(w, v, e)
 }
 
-func (s *Service) replaceAssetReferences(ctx context.Context, old, asset Asset) error {
+func (s *Service) replaceAssetReferences(ctx context.Context, old, asset Asset, stored string, content, data []byte, facts *assetFacts) error {
 	s.assetMu.Lock()
 	defer s.assetMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -605,6 +606,21 @@ func (s *Service) replaceAssetReferences(ctx context.Context, old, asset Asset) 
 	}
 	defer tx.Rollback()
 	if err = lockReelBudget(ctx, tx); err != nil {
+		return err
+	}
+	var oldKind string
+	if err = tx.QueryRowContext(ctx, "SELECT kind FROM onair_assets WHERE digest=?", old.Digest).Scan(&oldKind); errors.Is(err, sql.ErrNoRows) || (err == nil && oldKind != old.Kind) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	defer func() {
+		// A rollback leaves the database unchanged; clean up any staged file
+		// that did not become shared with another upload.
+		_ = tx.Rollback()
+		s.removeUnreferenced(context.WithoutCancel(ctx), asset.Digest)
+	}()
+	if err = s.writeUploadedAsset(ctx, tx, asset, stored, content, data, facts); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE onair_assets SET
@@ -640,6 +656,7 @@ func (s *Service) replaceAssetReferences(ctx context.Context, old, asset Asset) 
 	s.mu.Lock()
 	err = tx.Commit()
 	if err == nil {
+		s.lookRevision++
 		for _, look := range looks {
 			s.looks[look.ID] = look
 		}
@@ -652,6 +669,9 @@ func (s *Service) replaceAssetReferences(ctx context.Context, old, asset Asset) 
 		s.refreshLookHashes(look)
 	}
 	s.removeUnreferenced(ctx, old.Digest)
+	if stored == "db" {
+		s.announceAssets(ctx)
+	}
 	s.WakeUpcoming()
 	return nil
 }

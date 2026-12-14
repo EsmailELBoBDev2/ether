@@ -289,6 +289,7 @@ func migrateLookAssets(ctx context.Context, tx *sql.Tx) error {
 func (s *Service) publishLook(l Look) {
 	s.mu.Lock()
 	s.looks[l.ID] = l
+	s.lookRevision++
 	s.mu.Unlock()
 	// Only refresh accounting here. Rendering starts when a viewer needs it.
 	s.refreshLookHashes(l)
@@ -296,20 +297,24 @@ func (s *Service) publishLook(l Look) {
 }
 
 func (s *Service) DeleteLook(ctx context.Context, id string) error {
-	_, e := s.db.ExecContext(ctx, "DELETE FROM onair_looks WHERE id=?", id)
-	if e == nil {
+	s.assetMu.Lock()
+	_, err := s.db.ExecContext(ctx, "DELETE FROM onair_looks WHERE id=?", id)
+	if err == nil {
 		s.mu.Lock()
 		delete(s.looks, id)
 		delete(s.progress, id)
 		delete(s.lookJobs, id)
+		s.lookRevision++
 		s.mu.Unlock()
+	}
+	s.assetMu.Unlock()
+	if err == nil {
 		s.WakeUpcoming()
+		s.notifyLookChanged(ctx)
 	}
-	if e == nil && s.o.Changed != nil {
-		e = s.o.Changed(ctx)
-	}
-	return e
+	return err
 }
+
 func (s *Service) seed(ctx context.Context) error {
 	var existing string
 	if s.db.QueryRowContext(ctx, "SELECT v FROM onair_settings WHERE k='seeded'").Scan(&existing) == nil {

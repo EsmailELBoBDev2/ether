@@ -83,7 +83,7 @@ type Debrid struct {
 	// ReadAheadChunks fixes the sequential read-ahead window in chunks
 	// (0 = adaptive to measured throughput; negative disables read-ahead).
 	ReadAheadChunks int `json:"readAheadChunks,omitempty"`
-	// MaxConnections caps concurrent range requests per open file (0 = 4).
+	// MaxConnections caps concurrent debrid media range requests (0 = 4).
 	MaxConnections int `json:"maxConnections,omitempty"`
 	// RealDebridAddSpacingSeconds spaces mutations of Real-Debrid's add
 	// endpoint per account (0 = 20 seconds, capped at 5 minutes). Reads are

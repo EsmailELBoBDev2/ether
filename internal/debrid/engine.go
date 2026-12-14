@@ -126,9 +126,11 @@ type Engine struct {
 
 	// limit caps connections per media host across both owned transports;
 	// backoff spaces requests to a host whose connections keep failing.
-	limit   *connCap
-	gate    *hostGate
-	backoff *hostBackoff
+	limit        *connCap
+	gate         *hostGate
+	mediaGate    *hostGate
+	directRanges atomic.Int32 // open direct responses using the shared media budget
+	backoff      *hostBackoff
 
 	// hcReplay and hedgeReplay refuse redirects: media reads whose link
 	// rides a remembered edge run through them, so a signed URL (and its
@@ -280,6 +282,13 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	e.limit = limit
 	e.gate = newHostGate(limit)
 	e.gate.log = e.log
+	if svc != nil {
+		e.mediaGate = newHostGate(limit)
+		e.mediaGate.limit = func(string) (int, time.Time) {
+			_, configured, _ := e.tuning()
+			return configured, time.Time{}
+		}
+	}
 	e.backoff = newHostBackoff(e.log)
 	if e.now == nil {
 		e.now = time.Now
@@ -1665,12 +1674,19 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 // whether this call started the run. slotHeld means the caller already
 // holds a read-ahead slot for the run (released when it ends).
 func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode, slotHeld bool) (*blockFlight, bool) {
+	return f.startRunRecording(ctx, idx, n, mode, slotHeld, nil)
+}
+
+func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode fetchMode, slotHeld bool, record map[int64]*blockFlight) (*blockFlight, bool) {
 	f.bmu.Lock()
 	if fl := f.flights[idx]; fl != nil {
+		if record != nil {
+			record[idx] = fl
+		}
 		f.bmu.Unlock()
 		return fl, false
 	}
-	if slotHeld && f.presentLocked(idx) {
+	if (slotHeld || record != nil) && f.presentLocked(idx) {
 		f.bmu.Unlock()
 		return nil, false
 	}
@@ -1695,6 +1711,9 @@ func (f *remoteFile) startRun(ctx context.Context, idx, n int64, mode fetchMode,
 		fl := &blockFlight{done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm}
 		f.flights[i] = fl
 		fls = append(fls, fl)
+		if record != nil {
+			record[i] = fl
+		}
 	}
 	f.runCount++
 	f.bmu.Unlock()
@@ -1858,7 +1877,6 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	}()
 	start := first * f.e.block
 	end := min((first+int64(len(fls)))*f.e.block, f.size) - 1
-	began := f.e.now()
 	// A span run (a seek's first request or adaptive read-ahead longer
 	// than the plain limit) may meet a host that serves shorter ranges.
 	// Ask once again from the same offset, within both what the host
@@ -1935,6 +1953,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	f.ttfbNext++
 	f.bmu.Unlock()
 	var got int64
+	began := f.e.now()
 	bodyRetries := 0
 	var received bool
 	accountSample, _ := ctx.Value(accountSampleKey{}).(bool)
@@ -2048,6 +2067,15 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		}
 		f.hasMedia.Store(true)
 		got += int64(len(buf))
+		// Publish a completed body sample before waking the next range.
+		// Admission and retry delays are not per-connection throughput.
+		if i == len(fls)-1 && bodyRetries == 0 && got >= 2*f.e.block {
+			if elapsed := f.e.now().Sub(began); elapsed > 0 {
+				f.bmu.Lock()
+				f.tput = ewma(f.tput, float64(got)/elapsed.Seconds(), f.tput == 0)
+				f.bmu.Unlock()
+			}
+		}
 		remaining.Store(max(0, end+1-(idx*f.e.block+int64(len(buf)))))
 		f.e.stats.fetched.Add(1)
 		f.e.stats.bytes.Add(int64(len(buf)))
@@ -2066,12 +2094,6 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		// A published block belongs to the cache and its readers now; do
 		// not keep it alive until the rest of a long run has arrived.
 		fls[i] = nil
-	}
-	elapsed := f.e.now().Sub(began)
-	if got > 0 && elapsed > 0 {
-		f.bmu.Lock()
-		f.tput = ewma(f.tput, float64(got)/elapsed.Seconds(), f.tput == 0)
-		f.bmu.Unlock()
 	}
 	if err != nil || bodyRetries != 0 || ctx.Err() != nil || reqCtx.Err() != nil || httpCtx.Err() != nil {
 		bodyElapsed = 0
@@ -2143,6 +2165,9 @@ func inheritReadPriority(dst, src context.Context) context.Context {
 func gateUrgent(ctx context.Context) bool {
 	if demand, _ := ctx.Value(playheadDemandKey{}).(*atomic.Bool); demand != nil && demand.Load() {
 		return true
+	}
+	if ctx.Value(directTailKey{}) != nil {
+		return false
 	}
 	mode, ok := ctx.Value(fetchModeKey{}).(fetchMode)
 	return (!ok || mode == fetchUrgent || mode == fetchDurable || mode == fetchMetadata) && callerUrgent(ctx)
@@ -2789,6 +2814,10 @@ type admittedRequest struct {
 	start, end, size int64
 }
 
+// All media requests share the configured budget. The separate host gate
+// still enforces the CDN's socket limit and its temporary cooldowns.
+const mediaBudget = "debrid media"
+
 // admitted, when set, runs once the request holds its connection slot and
 // host admission, and returns what to send; its error fails the request.
 func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urgent bool, slots chan struct{}, admitted func() (admittedRequest, error)) (*http.Response, timing, error) {
@@ -2916,6 +2945,14 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 		<-slots
 		return nil, timing{}, err
 	}
+	shared, err := e.mediaGate.acquire(ctx, mediaBudget, priorityFor(ctx), preempt)
+	if err != nil {
+		host()
+		<-slots
+		return nil, timing{}, err
+	}
+	releaseHost := host
+	host = func() { releaseHost(); shared() }
 	// Bind the first-byte policy after admission, which may replace the link.
 	p, _ := ctx.Value(directKey{}).(Payload)
 	caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context)
@@ -3020,8 +3057,14 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 				<-slots
 				return
 			}
+			hedgeShared, ok := e.mediaGate.tryAcquire(mediaBudget)
+			if !ok {
+				hedgeHost()
+				<-slots
+				return
+			}
 			e.stats.hedges.Add(1)
-			launch(e.hedge, true, nil, hedgeHost)
+			launch(e.hedge, true, nil, func() { hedgeHost(); hedgeShared() })
 			pending++
 		}
 	}
@@ -3673,6 +3716,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	n := 0
 	foreground := live && callerUrgent(ctx) && !core.IsPlaybackProbe(ctx) && !core.IsSpeculative(ctx)
 	direct := core.DirectSeekReadFrom(ctx)
+	parallel, _ := ctx.Value(directRangeKey{}).(*directRange)
 	retain := foreground && f.e.passThrough()
 	if foreground {
 		s.beginConsumption(f.e.now())
@@ -3773,7 +3817,10 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		fl := f.flights[first]
 		f.bmu.Unlock()
 		demandBlocks := min(maxRun, max(runLen, lastBlock-first+1))
-		if !present {
+		if parallel != nil && foreground && !sideRead {
+			parallel.fill(f, withAccountSample(inheritReadPriority(liveRun, ctx), ctx), first, maxRun)
+			fl = parallel.flights[first]
+		} else if !present {
 			runCtx, release := liveRun, context.CancelFunc(nil)
 			if seek && foreground && !warmSeek {
 				if span := s.seekSpan(maxRun); span > demandBlocks {
@@ -3802,13 +3849,13 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if fl != nil && fl.demand != nil && callerUrgent(ctx) {
 			f.promoteDemand(fl)
 		}
-		warmed := warmSeek && !present && f.warmSeekNeighbours(inheritReadPriority(meterEpoch, ctx), first, demandBlocks, backward, direct.Span)
+		warmed := parallel == nil && warmSeek && !present && f.warmSeekNeighbours(inheritReadPriority(meterEpoch, ctx), first, demandBlocks, backward, direct.Span)
 		// The seek burst already uses this read's speculative budget. The
 		// next range tops up ordinary read-ahead after it has landed.
-		if !sideRead && !warmed {
+		if parallel == nil && !sideRead && !warmed {
 			// Let the new playhead get its first block before starting a
 			// large refill. Keep the existing startup ramp on unknown edges.
-			refillAfterFirst = seek && f.readAheadSpan(maxRun) > min(maxRun, freshRunBlocks)
+			refillAfterFirst = seek && direct.Length == 0 && f.readAheadSpan(maxRun) > min(maxRun, freshRunBlocks)
 			if !refillAfterFirst {
 				s.readAhead(ctx, meterEpoch, lastBlock)
 			}
@@ -3818,6 +3865,14 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		var initial *blockFlight
 		if idx == first {
 			initial = firstFlight
+		}
+		if parallel != nil && foreground {
+			if flight := parallel.flights[idx]; flight != nil {
+				initial = flight
+			}
+			if off+int64(len(p)) >= (idx+1)*f.e.block {
+				delete(parallel.flights, idx)
+			}
 		}
 		data, err := f.block(ctx, idx, mode, min(maxRun, max(runLen, lastBlock-idx+1)), liveRun, initial)
 		if err != nil {
@@ -3845,6 +3900,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	// Cached deliveries must keep a degraded route exploring too: a fully
 	// buffered reader may otherwise never complete another network fetch.
 	if n > 0 && live && !core.IsSpeculative(ctx) && !isAnalysisRead(ctx) {
+		if parallel != nil && foreground && lastBlock+1 == parallel.end {
+			s.readAhead(ctx, meterEpoch, lastBlock)
+		}
 		f.kickDiscovery()
 	}
 	if int64(n) < int64(len(p)) {

@@ -460,6 +460,25 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		recovery = seekSource.RecoveryBuffer()
 		s.noteSpeedSeek(recovery.SeekAt, m.opts.SpeedGrace)
 	}
+	if !hasHLS && decision == core.DecisionDirectPlay && g.res != nil &&
+		(g.res.Release.Protocol == core.ProtocolTorrent || g.res.Release.Protocol == core.ProtocolHTTP) {
+		s.speedMu.Lock()
+		rate, known := s.speed.rateWindow(now, minObservationWindow(m.opts.SpeedGrace))
+		s.speedMu.Unlock()
+		media := mediaBps(g.infoSnapshot(), g.src.Size())
+		if source, ok := g.src.(interface{ DirectPlaybackCapacity() float64 }); ok {
+			// Even a healthy cache cannot sustain playback once the full
+			// connection budget delivers fewer bytes than the media needs.
+			if capacity := source.DirectPlaybackCapacity(); capacity > 0 && capacity < media {
+				if !known || capacity < rate {
+					rate, known = capacity, true
+				}
+			}
+		}
+		if known && media > 0 {
+			m.observeThroughput(s.ident.key, g.res.Release.Protocol, g.releaseID(), now, rate, media)
+		}
+	}
 	blocked := g.reads.longest(now)
 	if (tracksSeeks || (!hasHLS && decision == core.DecisionDirectPlay)) &&
 		m.checkStartupStarvation(s, g, recovery, blocked, now) {
@@ -539,7 +558,12 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	minWin := minObservationWindow(m.opts.SpeedGrace)
 	readBps, readOK := s.speed.rateWindow(now, minWin)
 	if readOK && g.res != nil {
-		m.observeThroughput(s.ident.key, g.res.Release.Protocol, now, readBps, media)
+		protocol := g.res.Release.Protocol
+		releaseID := g.releaseID()
+		if protocol == core.ProtocolUsenet {
+			releaseID = ""
+		}
+		m.observeThroughput(s.ident.key, protocol, releaseID, now, readBps, media)
 	}
 	var netBps float64
 	var netOK bool

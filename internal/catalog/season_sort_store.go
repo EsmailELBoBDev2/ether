@@ -35,14 +35,6 @@ func init() {
 	const sqliteNow = "CAST(strftime('%s','now') AS INTEGER)"
 	const pgNow = "EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)"
 	const cols = "type,show_key,season,released_ts,adult"
-	// Every episode mutation looks up the parent season and the first/last
-	// aired release. Index both lookups so filling a season does not
-	// repeatedly scan its growing episode set.
-	store.Register(component, 2, `
-CREATE INDEX catalog_season_sort_parent ON catalog_titles(show_key, season) WHERE type='season';
-CREATE INDEX catalog_season_sort_episode_date ON catalog_titles(show_key, season, released_ts) WHERE type='episode' AND release_known=1;
-CREATE INDEX catalog_season_sort_public_episode_date ON catalog_titles(show_key, season, released_ts) WHERE type='episode' AND release_known=1 AND adult=0;
-`)
 	store.RegisterRestore(component, func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		if store.RestoreSourceVersion(ctx, component) >= 1 {
 			return nil, nil
@@ -56,21 +48,23 @@ CREATE INDEX catalog_season_sort_public_episode_date ON catalog_titles(show_key,
 			return err
 		}, nil
 	})
-	sqliteRefresh := func(row string) string {
-		return "UPDATE catalog_titles SET " + seasonSortValues(sqliteNow) +
-			" WHERE type='season' AND show_key=" + row + ".show_key AND season=" + row +
-			".season AND " + row + ".type IN ('season','episode');"
-	}
-	store.Register(component, 1, seasonSortBackfill("INTEGER", sqliteNow)+
-		"CREATE TRIGGER catalog_season_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type IN ('season','episode') BEGIN "+
-		sqliteRefresh("NEW")+" END;"+
-		"CREATE TRIGGER catalog_season_sort_delete AFTER DELETE ON catalog_titles WHEN OLD.type='episode' BEGIN "+
-		sqliteRefresh("OLD")+" END;"+
-		"CREATE TRIGGER catalog_season_sort_update AFTER UPDATE OF "+cols+" ON catalog_titles WHEN "+
-		"OLD.type IS NOT NEW.type OR OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR "+
-		"OLD.released_ts IS NOT NEW.released_ts OR OLD.release_known IS NOT NEW.release_known OR OLD.adult IS NOT NEW.adult BEGIN "+
-		sqliteRefresh("NEW")+strings.TrimSuffix(sqliteRefresh("OLD"), ";")+
-		" AND (OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR NEW.type NOT IN ('season','episode')); END;")
+	sqliteTriggers := sqliteSeasonSortTriggers(seasonSortValues(sqliteNow), cols)
+	store.Register(component, 1, seasonSortBackfill("INTEGER", sqliteNow)+sqliteTriggers)
+
+	// Version 2 added competing catalogue indexes on staging. Reserve that
+	// version and remove them when upgrading a database that applied it.
+	store.Register(component, 2, "SELECT 1;")
+	const dropIndexes = `
+DROP INDEX IF EXISTS catalog_season_sort_parent;
+DROP INDEX IF EXISTS catalog_season_sort_episode_date;
+DROP INDEX IF EXISTS catalog_season_sort_public_episode_date;
+`
+	store.Register(component, 3, dropIndexes+`
+DROP TRIGGER catalog_season_sort_insert;
+DROP TRIGGER catalog_season_sort_delete;
+DROP TRIGGER catalog_season_sort_update;
+`+sqliteTriggers)
+	store.RegisterDialect(component, 3, store.Postgres, dropIndexes)
 	store.RegisterDialect(component, 1, store.Postgres, seasonSortBackfill("BIGINT", pgNow)+`
 CREATE FUNCTION catalog_season_sort_change() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE old_show BIGINT; old_season INTEGER; new_show BIGINT; new_season INTEGER; season_key BIGINT;
@@ -90,6 +84,26 @@ END $$;
 CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF `+cols+` ON catalog_titles
  FOR EACH ROW EXECUTE FUNCTION catalog_season_sort_change();
 `)
+}
+
+func sqliteSeasonSortTriggers(values, cols string) string {
+	refresh := func(row string) string {
+		// Resolve the season keys before the update. SQLite can use the
+		// existing show/season partial index for the lookup, including
+		// while the tier swap is rebuilding indexes under temporary names.
+		return "UPDATE catalog_titles SET " + values +
+			" WHERE key IN (SELECT key FROM catalog_titles WHERE type='season' AND show_key=" + row + ".show_key AND season=" + row +
+			".season) AND " + row + ".type IN ('season','episode');"
+	}
+	return "CREATE TRIGGER catalog_season_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type IN ('season','episode') BEGIN " +
+		refresh("NEW") + " END;" +
+		"CREATE TRIGGER catalog_season_sort_delete AFTER DELETE ON catalog_titles WHEN OLD.type='episode' BEGIN " +
+		refresh("OLD") + " END;" +
+		"CREATE TRIGGER catalog_season_sort_update AFTER UPDATE OF " + cols + " ON catalog_titles WHEN " +
+		"OLD.type IS NOT NEW.type OR OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR " +
+		"OLD.released_ts IS NOT NEW.released_ts OR OLD.release_known IS NOT NEW.release_known OR OLD.adult IS NOT NEW.adult BEGIN " +
+		refresh("NEW") + strings.TrimSuffix(refresh("OLD"), ";") +
+		" AND (OLD.show_key IS NOT NEW.show_key OR OLD.season IS NOT NEW.season OR NEW.type NOT IN ('season','episode')); END;"
 }
 
 func seasonSortBackfill(integer, asOf string) string {

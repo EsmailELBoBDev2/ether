@@ -22,6 +22,10 @@ CREATE TABLE availability_hidden_current (
 );`
 
 func init() {
+	store.Register("availability", 9, `
+ALTER TABLE availability_releases ADD COLUMN check_at BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE availability_releases ADD COLUMN check_result TEXT NOT NULL DEFAULT '';
+ALTER TABLE availability_releases ADD COLUMN check_scope TEXT NOT NULL DEFAULT '';`)
 	store.Register("availability", 8, `ALTER TABLE availability_budget ADD COLUMN last_spent BIGINT NOT NULL DEFAULT 0;`)
 
 	// Ephemeral derived paging sets: never exported in logical backups, and
@@ -254,10 +258,14 @@ func (s *Service) remember(ctx context.Context, f core.ReleaseFeed, t core.Title
 	now := s.now().Unix()
 	_, err = s.db.ExecContext(ctx, `INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(id,rating_key,source_id) DO UPDATE SET last_seen=excluded.last_seen,payload=CASE WHEN availability_releases.policy_digest=excluded.policy_digest THEN availability_releases.payload ELSE excluded.payload END,policy_digest=excluded.policy_digest,priority=excluded.priority,
- verified_at=CASE WHEN availability_releases.generation<>excluded.generation THEN 0 ELSE availability_releases.verified_at END,
+ check_at=CASE WHEN (availability_releases.generation<>excluded.generation OR (availability_releases.policy_digest<>'' AND availability_releases.policy_digest<>excluded.policy_digest)) THEN 0 ELSE availability_releases.check_at END,
+ check_result=CASE WHEN (availability_releases.generation<>excluded.generation OR (availability_releases.policy_digest<>'' AND availability_releases.policy_digest<>excluded.policy_digest)) THEN '' ELSE availability_releases.check_result END,
+ check_scope=CASE WHEN (availability_releases.generation<>excluded.generation OR (availability_releases.policy_digest<>'' AND availability_releases.policy_digest<>excluded.policy_digest)) THEN '' ELSE availability_releases.check_scope END,
+ revision=availability_releases.revision+CASE WHEN (availability_releases.generation<>excluded.generation OR (availability_releases.policy_digest<>'' AND availability_releases.policy_digest<>excluded.policy_digest)) THEN 1 ELSE 0 END,
+ verified_at=CASE WHEN (availability_releases.generation<>excluded.generation OR (availability_releases.policy_digest<>'' AND availability_releases.policy_digest<>excluded.policy_digest)) THEN 0 ELSE availability_releases.verified_at END,
  first_verified=CASE WHEN availability_releases.generation<>excluded.generation THEN 0 ELSE availability_releases.first_verified END,
- next_check=CASE WHEN availability_releases.generation<>excluded.generation THEN 0 ELSE availability_releases.next_check END,
- state=CASE WHEN availability_releases.generation<>excluded.generation THEN 'observed' ELSE availability_releases.state END,
+ next_check=CASE WHEN (availability_releases.generation<>excluded.generation OR (availability_releases.policy_digest<>'' AND availability_releases.policy_digest<>excluded.policy_digest)) THEN 0 ELSE availability_releases.next_check END,
+ state=CASE WHEN (availability_releases.generation<>excluded.generation OR (availability_releases.policy_digest<>'' AND availability_releases.policy_digest<>excluded.policy_digest)) THEN 'observed' ELSE availability_releases.state END,
  generation=excluded.generation`, r.ID, t.Key, f.ID, f.Generation, raw, t.Title, r.Name, r.Protocol, now, now, t.Popularity, policy, releasePolicyDigest(r))
 	if err == nil {
 		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, -1)

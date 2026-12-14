@@ -163,10 +163,10 @@ func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed,
 	}
 	nowTS := now.Unix()
 	retry := now.Add(6 * time.Hour).Unix()
-	res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='verified',reason=?,verified_at=?,checked_id=?,
+	res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='verified',reason=?,verified_at=?,checked_id=?,check_at=?,check_result='verified',check_scope=?,
  first_verified=CASE WHEN first_verified=0 THEN ? ELSE first_verified END,
  policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND NOT (state='unknown' AND revision>0)`,
-		reason, nowTS, r.ID, nowTS, policy, retry, r.ID, t.Key, f.ID, f.Generation)
+		reason, nowTS, r.ID, nowTS, releaseCheckScopes(s.cfg()).forProtocol(r.Protocol), nowTS, policy, retry, r.ID, t.Key, f.ID, f.Generation)
 	if err != nil {
 		s.log.Debug("availability verified observation could not be saved", "error", err)
 		return
@@ -317,21 +317,22 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 	var pairs []feedPair
 	var sources []string
 	for batch := range store.Chunks(keys, 500) {
-		args := make([]any, 0, len(batch)+1)
-		args = append(args, input.retentionCutoff().Unix())
+		args := make([]any, 0, len(batch)+2)
+		args = append(args, input.retentionCutoff().Unix(), input.now.Add(-positiveCheckAge).Unix())
 		for _, k := range batch {
 			args = append(args, int64(k))
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id,generation,payload
- FROM availability_releases WHERE last_seen>=? AND state='verified'
+		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id,generation,payload,check_scope
+ FROM availability_releases WHERE last_seen>=?
+ AND ((state='verified' AND check_result='') OR (check_result='verified' AND check_at>?))
  AND rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var k core.RatingKey
-			var source, generation, payload string
-			if err := rows.Scan(&k, &source, &generation, &payload); err != nil {
+			var source, generation, payload, scope string
+			if err := rows.Scan(&k, &source, &generation, &payload, &scope); err != nil {
 				rows.Close()
 				return err
 			}
@@ -350,7 +351,7 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 			if r.Protocol == "" {
 				r.Protocol = feed.Protocol
 			}
-			if !input.usable(r.Protocol) || unverifiableHTTPStream(r, r.Protocol) {
+			if (scope != "" && scope != input.checkScopes.forProtocol(r.Protocol)) || !input.usable(r.Protocol) || unverifiableHTTPStream(r, r.Protocol) {
 				continue
 			}
 			if r.Info.Title == "" && r.Name != "" {
@@ -613,7 +614,7 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 				sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?)")
 				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, releasePolicyDigest(o.r))
 			}
-			sb.WriteString(` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET generation=excluded.generation,payload=excluded.payload,policy_digest=excluded.policy_digest,first_seen=excluded.first_seen,last_seen=excluded.last_seen,state='observed',verified_at=0,first_verified=0,next_check=0,revision=availability_releases.revision+1 WHERE availability_releases.generation<>excluded.generation`)
+			sb.WriteString(` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET generation=excluded.generation,payload=excluded.payload,policy_digest=excluded.policy_digest,first_seen=excluded.first_seen,last_seen=excluded.last_seen,state='observed',verified_at=0,check_at=0,check_result='',check_scope='',first_verified=0,next_check=0,revision=availability_releases.revision+1 WHERE availability_releases.generation<>excluded.generation`)
 			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
 				return
 			}

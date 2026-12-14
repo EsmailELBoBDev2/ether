@@ -521,10 +521,10 @@ func (s *Service) rememberVerifiedReveal(ctx context.Context, src core.ReleaseFe
 	if err := s.remember(ctx, src, ep, r, policy); err != nil {
 		return
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='verified',reason=?,verified_at=?,checked_id=?,
+	_, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='verified',reason=?,verified_at=?,checked_id=?,check_at=?,check_result='verified',check_scope=?,
  first_verified=CASE WHEN first_verified=0 THEN ? ELSE first_verified END,
  policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=?`,
-		reason, nowTS, r.ID, nowTS, policy, nowTS+int64((6*time.Hour).Seconds()), r.ID, ep.Key, src.ID, src.Generation)
+		reason, nowTS, r.ID, nowTS, releaseCheckScopes(s.cfg()).forProtocol(r.Protocol), nowTS, policy, nowTS+int64((6*time.Hour).Seconds()), r.ID, ep.Key, src.ID, src.Generation)
 	if err == nil {
 		s.publishConsoleEvidence(ctx, ep.Key, r, src.ID, policy, 1)
 	}

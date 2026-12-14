@@ -159,8 +159,8 @@ func (s *Service) seedGatePolicy(ctx context.Context, input discoverySnapshot) (
 
 func (s *Service) gateSeedKeys(ctx context.Context, input discoverySnapshot, cursor core.RatingKey) ([]core.RatingKey, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT rating_key FROM availability_releases
- WHERE rating_key>? AND last_seen>=? AND state='verified'
- ORDER BY rating_key LIMIT ?`, int64(cursor), input.retentionCutoff().Unix(), gateSeedBatch)
+ WHERE rating_key>? AND last_seen>=? AND (state='verified' OR (check_result='verified' AND check_at>?))
+ ORDER BY rating_key LIMIT ?`, int64(cursor), input.retentionCutoff().Unix(), input.now.Add(-positiveCheckAge).Unix(), gateSeedBatch)
 	if err != nil {
 		return nil, err
 	}

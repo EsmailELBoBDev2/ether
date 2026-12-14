@@ -31,6 +31,36 @@ func sameMain(a, b Main) bool {
 	return true
 }
 
+// protectedMain rejects missing, conflicting or empty Main packets.
+func (s *Set) protectedMain(id ID) (Main, bool) {
+	m, ok := s.Main[id]
+	return m, ok && !m.Invalid && m.SliceSize > 0 && len(m.Files) > 0
+}
+
+// FirstProtectedMain returns the first index in file-description order
+// whose Main packet protects a described file from the same recovery set.
+func (s *Set) FirstProtectedMain() (Main, bool) {
+	described := make(map[fileKey]bool, len(s.Files))
+	for _, f := range s.Files {
+		described[fileKey{f.SetID, f.ID}] = true
+	}
+	checked := make(map[ID]bool)
+	for _, f := range s.Files {
+		if checked[f.SetID] {
+			continue
+		}
+		checked[f.SetID] = true
+		if m, ok := s.protectedMain(f.SetID); ok {
+			for _, id := range m.Files {
+				if described[fileKey{f.SetID, id}] {
+					return m, true
+				}
+			}
+		}
+	}
+	return Main{}, false
+}
+
 type Block struct {
 	File           *File
 	Offset, Length int64
@@ -45,8 +75,8 @@ type Layout struct {
 // RecoveryLayout rejects incomplete metadata rather than guessing coefficient
 // order, treating unprotected files as protected, or allocating from huge sizes.
 func (s *Set) RecoveryLayout(id ID, maxSlice int64) (*Layout, error) {
-	m, ok := s.Main[id]
-	if !ok || m.Invalid || m.SliceSize <= 0 || m.SliceSize > maxSlice {
+	m, ok := s.protectedMain(id)
+	if !ok || m.SliceSize > maxSlice {
 		return nil, errors.New("par2: invalid or oversized recovery layout")
 	}
 	l := &Layout{ID: id, SliceSize: m.SliceSize}

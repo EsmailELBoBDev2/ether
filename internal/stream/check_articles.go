@@ -41,6 +41,9 @@ func (e *Engine) CheckArticles(ctx context.Context, releaseID string, nzbData []
 // CheckFileArticles checks the selected posted file or its RAR volume set.
 // A nil target uses the whole-release sampling policy.
 func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbData []byte, target *core.ReleaseTarget) (core.UsenetCheckResult, error) {
+	if err := ctx.Err(); err != nil {
+		return core.UsenetCheckResult{}, err
+	}
 	if err := e.ctx.Err(); err != nil {
 		return core.UsenetCheckResult{}, ErrClosed
 	}
@@ -306,7 +309,7 @@ func (e *Engine) selectArticleCheckFiles(ctx context.Context, rel *release) ([]*
 		rel.infoMu.RLock()
 		info := pf.file.Info
 		rel.infoMu.RUnlock()
-		if info.Kind == nzb.KindPar2 {
+		if !info.Kind.IsPayload() {
 			continue
 		}
 		nonPar2 = append(nonPar2, pf)
@@ -330,10 +333,8 @@ func (e *Engine) selectArticleCheckFiles(ctx context.Context, rel *release) ([]*
 		}
 		return cands[0].files, sets, missingVols
 	}
-	selected := rel.files
-	if len(payload) > 0 {
-		selected = payload
-	} else if len(nonPar2) > 0 {
+	selected := payload
+	if len(selected) == 0 {
 		selected = nonPar2
 	}
 	sets, missingVols := archiveCheckSets(rel, selected)

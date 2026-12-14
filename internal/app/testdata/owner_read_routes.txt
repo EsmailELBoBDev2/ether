@@ -192,6 +192,7 @@ app/cluster.go clusterHandler GET /nodes/{id}/role-preflight | read
 app/cluster.go clusterHandler GET /{$} | read
 app/cluster_setup.go clusterSetupHandler GET /setup | read
 app/console_stream.go consoleStreamHandlers mount "stream" | mount
+app/database_move.go databaseHandler GET /{$} | read
 app/diagnostics.go diagnosticsHandler GET / | read
 app/discovery.go discoveryHandlers mount "discovery" | mount
 app/discovery.go discoveryHandlers mount "discovery/overlays" | mount

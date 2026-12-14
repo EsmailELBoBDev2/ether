@@ -63,7 +63,7 @@ const (
 
 // These areas can expose credentials or change how the server authenticates,
 // executes code, or stores data.
-var ownerAreas = strings.Fields("auth me setup identities password owner config test outbound maintenance updates backups restore cluster migration adoption plugins-setup plugin-tests flows agent mcp llm proposals actions arr-integrations debrid mdblist simkl support traces notifications web-player auth-lockouts owner-api console-credentials addon-relay invite access indexer-sites sources credentials plex-auth owner-tokens plex-servers")
+var ownerAreas = strings.Fields("auth me setup identities password owner config test outbound maintenance updates backups restore cluster database migration adoption plugins-setup plugin-tests flows agent mcp llm proposals actions arr-integrations debrid mdblist simkl support traces notifications web-player auth-lockouts owner-api console-credentials addon-relay invite access indexer-sites sources credentials plex-auth owner-tokens plex-servers")
 
 var readPosts = map[string]bool{
 	"/api/collections/list":                          true,

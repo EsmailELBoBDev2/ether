@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -202,8 +203,8 @@ func (a *App) promoteAvailable() bool {
 }
 
 func (a *App) databaseHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	mux := &route.Mux{}
+	mux.HandleFunc("GET /{$}", databaseOwner(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		var bytes int64
@@ -221,7 +222,8 @@ func (a *App) databaseHandler() http.Handler {
 			st = s.move.snapshot()
 		}
 		var envURL string
-		if a.deployment == nil && (config.Database{}).Effective(os.Getenv).IsPostgres() {
+		envDB := (config.Database{}).Effective(os.Getenv)
+		if envDB.IsPostgres() && envDB.URL == a.dbConfig.URL {
 			envURL = a.dbConfig.Redacted().URL
 		}
 		databaseReply(w, 200, map[string]any{
@@ -229,17 +231,21 @@ func (a *App) databaseHandler() http.Handler {
 			"environmentUrl": envURL, "moveAvailable": a.moveAvailable(), "promoteAvailable": a.promoteAvailable(),
 			"move": st,
 		})
-	})
-	mux.HandleFunc("POST /check", a.handleDatabaseTransition("check"))
-	mux.HandleFunc("POST /move", a.handleDatabaseTransition("move"))
-	mux.HandleFunc("POST /promote", a.handleDatabaseTransition("promote"))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /check", databaseOwner(a.handleDatabaseTransition("check")))
+	mux.HandleFunc("POST /move", databaseOwner(a.handleDatabaseTransition("move")))
+	mux.HandleFunc("POST /promote", databaseOwner(a.handleDatabaseTransition("promote")))
+	return mux
+}
+
+func databaseOwner(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if access, _ := admin.RequestAccess(r.Context()); !access.Owner {
 			databaseReply(w, http.StatusForbidden, map[string]any{"error": map[string]string{"code": "forbidden", "message": "Owner access required"}})
 			return
 		}
-		mux.ServeHTTP(w, r)
-	})
+		next(w, r)
+	}
 }
 
 func databaseReply(w http.ResponseWriter, status int, body any) {

@@ -31,6 +31,7 @@ type progressWrite struct {
 	origin           Origin
 	skipResume       bool
 	discAuthored     bool
+	publishLocalMark bool
 	offline          *frontend.OfflineProgress
 	offlineResult    *frontend.TimelinePersistenceResult
 }

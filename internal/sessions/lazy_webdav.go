@@ -86,17 +86,58 @@ func (s *lazyStreams) evictIdleWebDAVInTx(ctx context.Context, tx *sql.Tx, scope
 		if !idle {
 			continue
 		}
-		if err := capability.DropHeadersInTx(ctx, tx, scope, []string{hash}); err != nil {
-			unlock()
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions_lazy_streams WHERE hash=? AND protocol='webdav' AND viewer_id=?`, hash, scope.ViewerID); err != nil {
+		if err := retireWebDAVCapability(ctx, tx, scope, hash); err != nil {
 			unlock()
 			return nil, err
 		}
 		return unlock, nil
 	}
 	return nil, nil
+}
+
+func retireWebDAVCapability(ctx context.Context, tx *sql.Tx, scope capability.HeaderScope, hash string) error {
+	if err := capability.DropHeadersInTx(ctx, tx, scope, []string{hash}); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM sessions_lazy_streams WHERE hash=? AND protocol='webdav' AND viewer_id=?`, hash, scope.ViewerID)
+	return err
+}
+
+func (s *lazyStreams) pendingWebDAVRetirement(hash string) bool {
+	if q := s.broker.lazyWrites; q != nil {
+		_, count := q.CountPending(func(w lazyWrite) bool { return w.retireHash == hash })
+		return count != 0
+	}
+	return false
+}
+
+// At the WebDAV quota, choose an idle binding using a read and its in-memory
+// gate. Publication of the replacement and retirement commit together.
+func (s *lazyStreams) reserveIdleWebDAVRetirement(ctx context.Context, viewer, now int64) (string, func(), error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT s.hash FROM sessions_lazy_streams s
+WHERE s.protocol='webdav' AND s.viewer_id=? AND s.expires>?
+AND NOT EXISTS (SELECT 1 FROM capability_claims c WHERE c.namespace='lazy-stream' AND c.digest=s.hash)
+ORDER BY s.expires,s.hash LIMIT ?`, viewer, now, maxLazyViewerCapabilities)
+	if err != nil {
+		return "", nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hash string
+		if err := rows.Scan(&hash); err != nil {
+			return "", nil, err
+		}
+		if s.pendingWebDAVRetirement(hash) {
+			continue
+		}
+		if _, renewing := s.broker.lazyWrites.Pending(hash); renewing {
+			continue
+		}
+		if unlock, ok := s.broker.lockIdleWebDAV(hash); ok {
+			return hash, unlock, nil
+		}
+	}
+	return "", nil, rows.Err()
 }
 
 // Try the gate without waiting: a request holding it may need the database

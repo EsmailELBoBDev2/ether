@@ -17,12 +17,13 @@ type lazyWrite struct {
 	raw                 string
 	at, expires         time.Time
 	stable, activeReuse bool
+	retireHash          string
 }
 
 func persistQueuedLazy(ctx context.Context, _ string, w lazyWrite) error {
 	// Serving still rechecks the bound grant. Publication only records an
 	// already validated capability, with the exact lifetime it was issued.
-	return w.surface.persistLazy(ctx, w.token, w.reference, w.viewer, w.request, w.raw, w.at, w.expires, w.stable, w.activeReuse, !w.stable)
+	return w.surface.persistLazy(ctx, w.token, w.reference, w.viewer, w.request, w.raw, w.at, w.expires, w.stable, w.activeReuse, !w.stable, w.retireHash)
 }
 
 func (s *lazyStreams) queuesLazy() bool {
@@ -30,7 +31,7 @@ func (s *lazyStreams) queuesLazy() bool {
 		return false
 	}
 	switch s.protocol {
-	case "stremio", "jellyfin", "emby", "dlna", "m3u", "xtream":
+	case "stremio", "jellyfin", "emby", "dlna", "m3u", "xtream", "webdav":
 		return true
 	default:
 		return false
@@ -42,10 +43,16 @@ func (s *lazyStreams) queueLazy(ctx context.Context, w lazyWrite) error {
 	hash := lazyHash(w.token)
 	b.lazyWriteMu.Lock()
 	defer b.lazyWriteMu.Unlock()
+	if s.protocol == "webdav" && s.pendingWebDAVRetirement(hash) {
+		return &capability.CapacityError{Scope: "viewer", Domain: "lazy-stream"}
+	}
 	if existing, ok := b.lazyWrites.Pending(hash); ok {
 		if existing.viewer == w.viewer && existing.reference == w.reference && existing.surface.protocol == s.protocol {
-			if w.stable && !b.lazyWrites.Enqueue(hash, w) {
-				return core.ErrNotAvailable
+			if w.stable {
+				w.retireHash = existing.retireHash
+				if !sameLazyDecision(existing.request, w.request) || !b.lazyWrites.Enqueue(hash, w) {
+					return core.ErrNotAvailable
+				}
 			}
 			return nil
 		}
@@ -75,6 +82,18 @@ FROM capability_headers h WHERE h.namespace='lazy-stream' AND
 				return core.ErrNotAvailable
 			}
 			return nil
+		}
+	}
+	if s.protocol == "webdav" && viewerUse+pendingViewer == maxLazyViewerCapabilities {
+		retired, unlock, err := s.reserveIdleWebDAVRetirement(ctx, w.viewer, now)
+		if err != nil {
+			return err
+		}
+		if retired != "" {
+			defer unlock()
+			w.retireHash = retired
+			viewerUse--
+			total--
 		}
 	}
 	if viewerUse+pendingViewer >= maxLazyViewerCapabilities {

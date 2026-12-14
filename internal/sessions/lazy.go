@@ -246,7 +246,7 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 	if s.queuesLazy() {
 		err = s.queueLazy(ctx, lazyWrite{surface: s, token: token, reference: ref, viewer: viewer.ID, request: req, raw: string(data), at: now, expires: expires, stable: stable, activeReuse: activeReuse})
 	} else {
-		err = s.persistLazy(ctx, token, ref, viewer.ID, req, string(data), now, expires, stable, activeReuse, false)
+		err = s.persistLazy(ctx, token, ref, viewer.ID, req, string(data), now, expires, stable, activeReuse, false, "")
 	}
 	if err != nil {
 		return "", err
@@ -272,7 +272,7 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 }
 
 // persistLazy reserves capability capacity on issuance or first redemption.
-func (s *lazyStreams) persistLazy(ctx context.Context, token, ref string, viewerID int64, req frontend.PlanRequest, data string, now, expires time.Time, stable, activeReuse, redeem bool) error {
+func (s *lazyStreams) persistLazy(ctx context.Context, token, ref string, viewerID int64, req frontend.PlanRequest, data string, now, expires time.Time, stable, activeReuse, redeem bool, retireHash string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -302,6 +302,17 @@ func (s *lazyStreams) persistLazy(ctx context.Context, token, ref string, viewer
 	}
 	if present == 0 {
 		header := capability.Header{HeaderScope: capability.HeaderScope{Namespace: "lazy-stream", ViewerID: viewerID, Surface: string(s.protocol)}, Digest: lazyHash(token), ExpiresMillis: expires.UnixMilli()}
+		if retireHash != "" {
+			unlock, idle := s.broker.lockIdleWebDAV(retireHash)
+			if !idle {
+				return context.DeadlineExceeded
+			}
+			defer unlock()
+			defer tx.Rollback()
+			if err := retireWebDAVCapability(ctx, tx, header.HeaderScope, retireHash); err != nil {
+				return err
+			}
+		}
 		if s.protocol == "webdav" {
 			// The domain quota counts all surfaces together. Check it before
 			// inserting, since a PostgreSQL trigger error aborts the transaction.
@@ -733,7 +744,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.queuesLazy() {
 			err = s.queueLazy(ctx, lazyWrite{surface: s, token: token, reference: reference, viewer: viewerID, request: req, raw: raw, at: now, expires: time.UnixMilli(expires)})
 		} else {
-			err = s.persistLazy(ctx, token, reference, viewerID, req, raw, now, time.UnixMilli(expires), false, false, true)
+			err = s.persistLazy(ctx, token, reference, viewerID, req, raw, now, time.UnixMilli(expires), false, false, true, "")
 		}
 		if err != nil {
 			markViewerCapacity(w, err)
@@ -770,6 +781,10 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { unlock() }()
+	if s.protocol == "webdav" && s.pendingWebDAVRetirement(hash) {
+		http.NotFound(w, r)
+		return
+	}
 	if s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
 		http.NotFound(w, r)
 		return

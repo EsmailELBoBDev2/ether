@@ -659,6 +659,11 @@ func (s *Service) observeOnlineState(ctx context.Context, ev state.Event) error 
 	if now.IsZero() {
 		now = s.opts.Now()
 	}
+	// These reports can be replayed after a writer hold. A play created
+	// after the event or on another known surface cannot be its target.
+	const eligible = `user_id=? AND rating_key=? AND ended=0 AND channel_id='' AND started<=?
+AND (?='' OR client_protocol='' OR client_protocol=?)`
+	scope := []any{ev.UserID, int64(ev.Key), now.Unix(), string(ev.Origin.Surface), string(ev.Origin.Surface)}
 	completed := 0
 	var newlyCompletedID string
 	if ev.Completed && ev.Kind != state.EventPlayback {
@@ -666,8 +671,8 @@ func (s *Service) observeOnlineState(ctx context.Context, ev state.Event) error 
 		var id string
 		var prevCompleted, count int
 		if err := s.db.QueryRowContext(ctx,
-			`SELECT id,completed,(SELECT COUNT(*) FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='') FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='' LIMIT 1`,
-			ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key),
+			`SELECT id,completed,(SELECT COUNT(*) FROM stats_plays WHERE `+eligible+`) FROM stats_plays WHERE `+eligible+` LIMIT 1`,
+			append(slices.Clone(scope), scope...)...,
 		).Scan(&id, &prevCompleted, &count); err == nil && count == 1 && prevCompleted == 0 {
 			newlyCompletedID = id
 		}
@@ -689,9 +694,9 @@ func (s *Service) observeOnlineState(ctx context.Context, ev state.Event) error 
 		duration_ms=CASE WHEN CAST(? AS BIGINT)>duration_ms THEN CAST(? AS BIGINT) ELSE duration_ms END,
 		completed=CASE WHEN CAST(? AS BIGINT)>completed THEN CAST(? AS BIGINT) ELSE completed END
 		FROM report
-		WHERE id=(SELECT id FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')
-		AND (SELECT COUNT(*) FROM stats_plays WHERE user_id=? AND rating_key=? AND ended=0 AND channel_id='')=1`,
-		timelineAt, ev.State, position, ev.Duration.Milliseconds(), ev.Duration.Milliseconds(), completed, completed, ev.UserID, int64(ev.Key), ev.UserID, int64(ev.Key))
+		WHERE id=(SELECT id FROM stats_plays WHERE `+eligible+`)
+		AND (SELECT COUNT(*) FROM stats_plays WHERE `+eligible+`)=1`,
+		append(append([]any{timelineAt, ev.State, position, ev.Duration.Milliseconds(), ev.Duration.Milliseconds(), completed, completed}, scope...), scope...)...)
 	if err != nil {
 		return err
 	}

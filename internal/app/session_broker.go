@@ -308,9 +308,9 @@ func cachedSessionTitle(ctx context.Context, viewer *core.Viewer, key core.Ratin
 	return title, nil
 }
 
-// subscribeSessionState publishes protocol-neutral committed state invalidations.
+// subscribeSessionState publishes protocol-neutral watch invalidations.
 func subscribeSessionState(watch *state.State, events *sessions.EventBus, onError func(error)) func() {
-	return watch.Subscribe(func(ev state.Event) {
+	return watch.SubscribeWatchInvalidations(func(ev state.Event) {
 		if ev.Kind == state.EventPlayback || ev.Kind == state.EventProgress && ev.Completed {
 			return
 		}

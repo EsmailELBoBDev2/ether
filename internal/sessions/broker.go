@@ -2702,14 +2702,14 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 	transfers := b.lazyTransfers[s.public.ID]
 	delete(b.lazyTransfers, s.public.ID)
 	b.mu.Unlock()
+	for _, cancel := range transfers {
+		cancel()
+	}
 	waitReadRetirement(reads)
 	if hold != nil {
 		// Plex applies its own idle rule after the stop, so other sources of
 		// the same release keep their thumbnails.
 		hold.Close(!b.policy(s.public.Protocol).ExternalAdmission)
-	}
-	for _, cancel := range transfers {
-		cancel()
 	}
 	if !ok {
 		return nil
@@ -2725,8 +2725,6 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 		}
 		b.cluster.announceRetired(ctx, s)
 	}
-	b.cleanupSampleReceipt(ctx, s)
-
 	b.bindings.Remove(s.public.ID)
 	if s.live {
 		err := b.deps.Live.Stop(ctx, &core.Viewer{ID: s.public.ViewerID}, s.playID)
@@ -2737,6 +2735,7 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 			err = nil
 		}
 		b.settleRetirement(context.WithoutCancel(ctx), s, err == nil)
+		b.cleanupSampleReceipt(ctx, s)
 		b.publish(ctx, sessionEvent("SessionStopped", s.public, nil))
 		return err
 	}
@@ -2747,6 +2746,9 @@ func (b *Broker) stopLocked(ctx context.Context, s *brokerSession) error {
 	if err := b.retireBackends(ctx, s, stopSource); err != nil && b.deps.OnEventError != nil {
 		b.deps.OnEventError(err)
 	}
+	// Receipt retirement must follow encoder release. The queue may have
+	// closed during shutdown, when cleanup can fall back to the writer.
+	b.cleanupSampleReceipt(ctx, s)
 	b.publish(ctx, sessionEvent("SessionStopped", s.public, nil))
 	return nil
 }

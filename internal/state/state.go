@@ -156,6 +156,8 @@ type Event struct {
 	// Account identifies imported watch state from a connected account.
 	// Local clients refresh from it without uploading it to watch services.
 	Account bool
+	// localMarkPublished suppresses a second client invalidation on replay.
+	localMarkPublished bool
 	// ResumeSet is true on an EventProgress that changed the stored resume
 	// point; Resume is the point now stored (0 when it was cleared). A
 	// completion is reported by its own event, not as a cleared resume.
@@ -438,15 +440,16 @@ type subItem struct {
 }
 
 type subscription struct {
-	mu         sync.Mutex
-	cond       *sync.Cond
-	queue      []subItem
-	head       int
-	disposable int
-	closed     bool
-	aborted    bool
-	done       chan struct{}
-	dropped    uint64
+	watchInvalidations bool
+	mu                 sync.Mutex
+	cond               *sync.Cond
+	queue              []subItem
+	head               int
+	disposable         int
+	closed             bool
+	aborted            bool
+	done               chan struct{}
+	dropped            uint64
 }
 
 func newSubscription() *subscription {
@@ -607,6 +610,17 @@ func (sub *subscription) next() (subItem, bool) {
 // for each subscriber. Under backpressure, disposable mid-playback progress
 // updates are shed before durable and lifecycle events.
 func (s *State) Subscribe(fn func(Event)) func() {
+	return s.subscribe(fn, false)
+}
+
+// SubscribeWatchInvalidations delivers accepted local watch marks immediately
+// and committed events for other updates. The other subscribers retain their
+// commit-only contract for journaling, webhooks and integrations.
+func (s *State) SubscribeWatchInvalidations(fn func(Event)) func() {
+	return s.subscribe(fn, true)
+}
+
+func (s *State) subscribe(fn func(Event), watchInvalidations bool) func() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -615,6 +629,7 @@ func (s *State) Subscribe(fn func(Event)) func() {
 	id := s.next
 	s.next++
 	sub := newSubscription()
+	sub.watchInvalidations = watchInvalidations
 	s.subs[id] = sub
 	go func() {
 		defer func() {
@@ -654,9 +669,16 @@ func (s *State) Subscribe(fn func(Event)) func() {
 }
 
 func (s *State) emit(ev Event) {
+	s.dispatchWatchEvent(ev, false)
+}
+
+func (s *State) dispatchWatchEvent(ev Event, accepted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, sub := range s.subs {
+		if (accepted && !sub.watchInvalidations) || (!accepted && sub.watchInvalidations && ev.localMarkPublished) {
+			continue
+		}
 		if dropped, pressured := sub.enqueue(ev); pressured && (dropped == 1 || dropped%1024 == 0) {
 			s.log.Warn("state subscriber queue under pressure", "subscriber", id, "dropped", dropped, "kind", ev.Kind)
 		}
@@ -1306,8 +1328,7 @@ func (s *State) progressChange(ctx context.Context, userID int64, key core.Ratin
 // Scrobble marks an item watched: view count increments, offset clears.
 func (s *State) Scrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchScrobble, progress: progressWrite{origin: originFrom(ctx)}})
-		return err
+		return s.queueWatchMark(ctx, userID, key, true)
 	}
 	return s.ScrobbleMany(ctx, userID, []core.RatingKey{key})
 }
@@ -1327,8 +1348,7 @@ func (s *State) scrobbleManyAt(ctx context.Context, userID int64, keys []core.Ra
 // user's rating and history log are kept (history is a log, not status).
 func (s *State) Unscrobble(ctx context.Context, userID int64, key core.RatingKey) error {
 	if s.pending != nil {
-		_, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: watchUnscrobble, progress: progressWrite{origin: originFrom(ctx)}})
-		return err
+		return s.queueWatchMark(ctx, userID, key, false)
 	}
 	return s.UnscrobbleMany(ctx, userID, []core.RatingKey{key})
 }
@@ -1342,6 +1362,29 @@ func (s *State) unscrobbleManyAt(ctx context.Context, userID int64, keys []core.
 	return s.updateWatchAt(ctx, userID, keys, at, s.markChange(ctx, userID, progressWrite{kind: watchUnscrobble, at: at}))
 }
 
+func watchMarkEvent(userID int64, key core.RatingKey, now time.Time, played bool) Event {
+	ev := Event{Kind: EventUnscrobble, UserID: userID, Key: key, At: now}
+	if played {
+		ev.Kind, ev.Fraction, ev.Completed = EventScrobble, 1, true
+	}
+	return ev
+}
+
+func (s *State) queueWatchMark(ctx context.Context, userID int64, key core.RatingKey, played bool) error {
+	kind := watchUnscrobble
+	if played {
+		kind = watchScrobble
+	}
+	write := progressWrite{at: s.now().UTC(), origin: originFrom(ctx), publishLocalMark: true}
+	accepted, err := s.pending.put(progressKey{userID, key}, pendingWrite{kind: kind, progress: write})
+	if err == nil && accepted {
+		ev := watchMarkEvent(userID, key, write.at, played)
+		ev.Origin = write.origin
+		s.dispatchWatchEvent(ev, true)
+	}
+	return err
+}
+
 func (s *State) markChange(ctx context.Context, userID int64, w progressWrite) rowChange {
 	return func(cur *row, now time.Time) (bool, bool, []Event) {
 		if !w.at.IsZero() && watchWriteStale(ctx, now, cur.watchAt) {
@@ -1349,11 +1392,13 @@ func (s *State) markChange(ctx context.Context, userID int64, w progressWrite) r
 			return false, false, nil
 		}
 		reduceWatchAction(cur, w, now, 0)
-		if w.kind == watchScrobble {
-			return true, true, []Event{{Kind: EventScrobble, UserID: userID, Key: cur.ws.Key, Duration: cur.ws.Duration,
-				Fraction: 1, Completed: true, At: now}}
+		played := w.kind == watchScrobble
+		ev := watchMarkEvent(userID, cur.ws.Key, now, played)
+		ev.localMarkPublished = w.publishLocalMark
+		if played {
+			ev.Duration = cur.ws.Duration
 		}
-		return false, false, []Event{{Kind: EventUnscrobble, UserID: userID, Key: cur.ws.Key, At: now}}
+		return played, played, []Event{ev}
 	}
 }
 

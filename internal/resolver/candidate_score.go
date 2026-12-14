@@ -139,7 +139,7 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 		switch rel.Protocol {
 		case core.ProtocolTorrent:
 			cand.TorrentURL = rel.NZBURL
-		case core.ProtocolUsenet, "":
+		case core.ProtocolUsenet:
 			cand.NZBURL = rel.NZBURL
 		}
 		if !releaseparse.IsVideoRelease(rel.Name) {
@@ -192,7 +192,7 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 		switch {
 		case rejected:
 			tier = rejectedTier
-		case usenetBackoff && isUsenetSourceRelease(rel):
+		case usenetBackoff && rel.Protocol == core.ProtocolUsenet:
 			tier = backoffTier
 		case belowScore || belowQuality || policyResult.Fallback > 0:
 			tier = fallbackTier
@@ -302,10 +302,6 @@ func normalizeSourceRelease(rel core.Release) core.Release {
 		}
 	}
 	return rel
-}
-
-func isUsenetSourceRelease(rel core.Release) bool {
-	return rel.Protocol == core.ProtocolUsenet || (rel.Protocol == "" && rel.NZBURL != "")
 }
 
 func isRejectedSourceRelease(s *Service, rel core.Release, profile core.QualityProfile, rcfg config.Resolver, policyResult releasepolicy.Result, hardSubbed bool) bool {

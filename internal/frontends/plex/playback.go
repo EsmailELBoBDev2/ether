@@ -2347,6 +2347,10 @@ func applyStreamDecision(st model.Stream, src frontend.StreamInfo, dec frontend.
 	switch st.StreamType {
 	case 1:
 		st.Decision = "copy"
+		if dec.VideoCopy && dec.ConvertDolbyVision {
+			st.DOVIPresent, st.DOVIProfile, st.DOVIVersion = model.Ptr(true), 8, "1.0"
+			st.DOVIBLCompatID, st.DOVIBLPresent, st.DOVIELPresent, st.DOVIRPUPresent = model.Ptr(1), model.Ptr(true), model.Ptr(false), model.Ptr(true)
+		}
 		if dec.StripDolbyVision {
 			st.DOVIPresent, st.DOVIProfile, st.DOVILevel, st.DOVIVersion = nil, 0, 0, ""
 			st.DOVIBLCompatID, st.DOVIBLPresent, st.DOVIELPresent, st.DOVIRPUPresent = nil, nil, nil, nil
@@ -2853,6 +2857,9 @@ func (s *Server) masterPlaylist(r *http.Request, entry *transcodeEntry, hs front
 				// line must follow the same rule (see hls_attributes.go).
 				if rg.Codecs != "" {
 					line += fmt.Sprintf(",CODECS=%q", rg.Codecs)
+				}
+				if rg.SupplementalCodecs != "" {
+					line += fmt.Sprintf(",VIDEO-RANGE=PQ,SUPPLEMENTAL-CODECS=%q", rg.SupplementalCodecs)
 				}
 				if rg.FrameRate > 0 {
 					line += fmt.Sprintf(",FRAME-RATE=%.3f", rg.FrameRate)

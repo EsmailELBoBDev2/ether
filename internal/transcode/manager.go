@@ -1140,6 +1140,11 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		// fast-start ramps, governor clamps or lower-bitrate encode rungs.
 		adapt.FastStart, adapt.Governor, adapt.Ladder, adapt.LadderUnderCopy = false, false, false, false
 	}
+	if d.ConvertDolbyVision {
+		// Keep the base rendition on one Dolby Vision configuration. An
+		// encoded opening or bitrate clamp would deliver HDR10 under it.
+		adapt.FastStart, adapt.Governor = false, false
+	}
 	if enhancementSelected(d) {
 		// Native VSR keeps a steady clock. Lower rungs use ordinary FFmpeg
 		// on that same clock; never change the timeline on a VSR fallback.

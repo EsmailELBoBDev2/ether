@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -101,10 +102,12 @@ func convertRPUs(ctx context.Context, runner Runner, tool, dir string, input []b
 	if len(units) != count {
 		return nil, fmt.Errorf("Dolby Vision converter returned %d of %d metadata units", len(units), count)
 	}
-	for _, unit := range units {
-		if len(unit) < 3 || (unit[0]>>1)&63 != 62 {
-			return nil, errors.New("Dolby Vision converter returned an invalid RPU NAL unit")
+	for i, unit := range units {
+		if len(unit) < 3 || unit[0] != 0x19 {
+			return nil, errors.New("Dolby Vision converter returned an invalid RPU")
 		}
+		// The editor uses raw RPU units without the HEVC NAL header.
+		units[i] = append([]byte{0x7c, 0x01}, unit...)
 	}
 	return units, nil
 }
@@ -117,8 +120,12 @@ func OutputDV81(v *core.StreamInfo) core.StreamInfo {
 	out.DolbyVisionProfile, out.DolbyVisionCompatibilityID = 8, 1
 	out.ProbedDolbyVisionProfile = nil
 	out.DolbyVisionConfigurationPresent = &yes
-	out.DolbyVisionBLPresent, out.DolbyVisionELPresent = &yes, &no
-	out.ColorTransfer, out.CodecTag, out.CodecString = "smpte2084", "hvc1", ""
+	out.DolbyVisionBLPresent, out.DolbyVisionELPresent, out.DolbyVisionRPUPresent = &yes, &no, &yes
+	out.DolbyVisionBLCompatibilityIDPresent = &yes
+	out.ColorTransfer, out.CodecTag = "smpte2084", "hvc1"
+	if !strings.HasPrefix(out.CodecString, "hvc1.") {
+		out.CodecString = ""
+	}
 	return out
 }
 
@@ -135,7 +142,7 @@ func writeDVFile(path string, data []byte) error {
 // quirks as a native 8.1 source. A generic Dolby Vision flag or a registry's
 // profile 8 alone does not identify the supported variant.
 func canConvertDV81(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideOptions) bool {
-	if !dv7Input(v) || caps.DolbyVisionBaseOnly || !caps.DolbyVision ||
+	if !dv7Input(v) || caps.DolbyVisionBaseOnly || caps.ExplicitNoHDR || !caps.DolbyVision ||
 		(caps.DVProfilesExplicit && len(caps.DVProfiles) == 0) ||
 		(len(caps.DVProfiles) > 0 && !slices.Contains(caps.DVProfiles, 8)) ||
 		!opts.DirectStream || (opts.Protocol != "" && opts.Protocol != core.ProtocolHLS) || caps.Download ||
@@ -149,6 +156,10 @@ func canConvertDV81(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideOp
 	}
 	output := OutputDV81(v)
 	opts.DirectPlay = false
+	if declared {
+		// An affirmative 8.1 declaration is sufficient for the converted stream.
+		caps.DVProfiles = []int{8}
+	}
 	return declared && hdr10BaseReason(&output, caps, opts) == ""
 }
 

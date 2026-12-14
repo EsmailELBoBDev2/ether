@@ -176,7 +176,7 @@ func extractDVSample(data []byte, nalLength int, input *bytes.Buffer) (dvSample,
 			}
 			rpu = true
 			input.Write(rpuStart)
-			input.Write(nal)
+			input.Write(nal[2:])
 			sample.units = append(sample.units, nil)
 		case 63: // encapsulated enhancement-layer NAL
 		default:

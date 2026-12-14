@@ -871,7 +871,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	// resolution through a copy-only mux.
 	hdr10BaseWhy := hdr10BaseReason(v, caps, opts)
 	hdr10Base := hdr10BaseWhy != ""
-	convertDV := pol.DolbyVisionConversion && canConvertDV81(v, caps, opts)
+	convertDV := pol.DolbyVisionConversion && !opts.DisableDolbyVisionConversion && canConvertDV81(v, caps, opts)
 
 	// 1. Direct play.
 	if opts.DirectPlay && !(a != nil && opts.ForceAudioEncode) && !hdr10Base && !convertDV && containerOK && len(videoIssues) == 0 && len(audioIssues) == 0 && len(otherIssues) == 0 {
@@ -910,8 +910,14 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if len(caps.TranscodeVideoCodecs) > 0 {
 		caps.VideoCodecs = caps.TranscodeVideoCodecs
 	}
-	if len(caps.TranscodeVideoCodecs) > 0 || (opts.DirectPlay && v != nil && v.DolbyVisionProfile == 7 && velaAndroidTVDeclaresDV7(caps)) {
-		videoIssues, _, _ = collectIssues(info, v, a, sub, issueContext{
+	if convertDV || len(caps.TranscodeVideoCodecs) > 0 || (opts.DirectPlay && v != nil && v.DolbyVisionProfile == 7 && velaAndroidTVDeclaresDV7(caps)) {
+		video := v
+		if convertDV {
+			output := OutputDV81(v)
+			video = &output
+			caps.DVProfiles = []int{8}
+		}
+		videoIssues, _, _ = collectIssues(info, video, a, sub, issueContext{
 			caps: caps, heightCap: heightCap, bitrateCap: bitrateCap, burn: burn, audioFilters: d.AudioFilters,
 		}, false)
 	}

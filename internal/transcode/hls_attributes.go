@@ -109,7 +109,7 @@ func HLSVariantAttributes(info core.MediaInfo, d core.Decision) string {
 					videoRange = "HLG"
 				}
 				if brand != "" {
-					supplemental = fmt.Sprintf("dvh1.08.%02d/%s", v.DolbyVisionLevel, brand)
+					supplemental = dv8Supplemental(v.DolbyVisionLevel, brand)
 				}
 			}
 		}
@@ -177,4 +177,8 @@ func segmentedAudioCodecs(info core.MediaInfo, d core.Decision) string {
 		codec = "aac"
 	}
 	return estimateCodecs(codec, "", 0, 0)
+}
+
+func dv8Supplemental(level int, brand string) string {
+	return fmt.Sprintf("dvh1.08.%02d/%s", level, brand)
 }

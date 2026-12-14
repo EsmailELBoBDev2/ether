@@ -97,8 +97,9 @@ const (
 type Service struct {
 	o Options
 
-	mu    sync.Mutex
-	cache map[string]cached
+	mu         sync.Mutex
+	cache      map[string]cached
+	generation uint64
 	// lastPass is when the last background pass finished (zero: never).
 	lastPass time.Time
 }
@@ -242,12 +243,17 @@ func (s *Service) Calendar(ctx context.Context, q Query) (*Response, error) {
 		s.mu.Unlock()
 		return c.resp, nil
 	}
+	generation := s.generation
 	s.mu.Unlock()
 	resp, err := s.build(ctx, q, now)
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation != s.generation {
+		return resp, nil
+	}
 	if len(s.cache) >= cacheSize {
 		for k, c := range s.cache {
 			if now.Sub(c.at) >= cacheTTL || len(s.cache) >= cacheSize {
@@ -256,15 +262,19 @@ func (s *Service) Calendar(ctx context.Context, q Query) (*Response, error) {
 		}
 	}
 	s.cache[key] = cached{at: now, resp: resp}
-	s.mu.Unlock()
 	return resp, nil
 }
 
 // Invalidate drops cached calendars.
 func (s *Service) Invalidate() {
 	s.mu.Lock()
-	s.cache = map[string]cached{}
+	s.invalidateLocked()
 	s.mu.Unlock()
+}
+
+func (s *Service) invalidateLocked() {
+	s.generation++
+	clear(s.cache)
 }
 
 func normalize(q Query, now time.Time) Query {

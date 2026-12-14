@@ -324,7 +324,6 @@
   "m_00e25c606908e1": "Die Datei konnte nicht gelesen werden",
   "m_00e2d0443289c1": "Dateiliste eingeben",
   "m_00e34724c58736": "Quelle {rate}",
-  "m_00e59696fbcd8a": "Heute {used} von {limit} Anfragen verbraucht",
   "m_00e5dc2a38841e": "Qualitätsregeln",
   "m_00e5f461938c27": "Ether hat eine Anfrage für eine Wiedergabeliste erkannt, konnte ihr aber kein gesendetes Video oder Audio zuordnen.",
   "m_00e671231e3913": "Trotzdem jetzt installieren",
@@ -1603,10 +1602,6 @@
   "m_03facff8821157": "Glas · Wertungen und Details",
   "m_03fd1c3c824aaa": "(abgeschlossen)",
   "m_03fd3266be460e": "Zu viele Versuche mit dem Einrichtungscode. Versuche es in einer Minute erneut.",
-  "m_03fde45b99597a": {
-    "one": "{name} · {count} API-Anfrage pro Tag",
-    "other": "{name} · {count} API-Anfragen pro Tag"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Programm entfernen",
   "m_0400469a472c0a": "Zeigt nur erzwungene Untertitel für fremdsprachige Stellen und Schilder.",
@@ -1800,10 +1795,6 @@
   "m_046ff11d4cf9c4": "In Apps verwalten",
   "m_0470673a4a1224": "Transkodierungsplätze",
   "m_0472607d4b422e": "Aktionen für {row}",
-  "m_04736065ec00ca": {
-    "one": "{count} API-Anfrage pro Tag",
-    "other": "{count} API-Anfragen pro Tag"
-  },
   "m_0474439da93757": "Audiovorschau",
   "m_0474b5fa45d5ae": "Regel entfernen",
   "m_0474e00de25f80": "Serie auswählen",
@@ -5473,6 +5464,7 @@
   "m_0df46e41d4aff6": "Synchronisiert",
   "m_0df478c1032dd8": "Keine entfernten Titel",
   "m_0df503e1dca764": "HDR an",
+  "m_0df56f23dd531f": "Verbunden. Ether hat sein Tageslimit erreicht. Die Suche wird um {time} fortgesetzt oder sobald du das Limit erhöhst.",
   "m_0df5c8d4675089": "Listen und Reihen",
   "m_0df6f2ca1df188": "Nachrichten & Aktuelles",
   "m_0df79ee8347c6b": "Importieren",
@@ -5480,6 +5472,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Frühere Nachrichten laden",
   "m_0dfb63226cb403": "Gib eine GitHub-Repository-URL ein.",
+  "m_0dfbce8e1b4eed": {
+    "one": "{count} Anfrage pro Tag (Suchen und Downloads)",
+    "other": "{count} Anfragen pro Tag (Suchen und Downloads)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · alle {interval}",
   "m_0dfd7278d1bf78": "Wiederholungen aufnehmen",
   "m_0dfd815b6d1546": "Der Webplayer konnte nicht geöffnet werden. Versuche es erneut.",
@@ -8642,6 +8638,7 @@
   "m_15d913be0d9980": "Neu diese Woche: {genre}",
   "m_15d9fc4b6908a8": "Diesen Anbieter nicht mehr genutzt, damit zuerst andere Quellen versucht werden",
   "m_15da6d9c7b8503": "Titel-Artwork",
+  "m_15db71b59bf5b7": "Anfragen pro Tag (Suchen und Downloads)",
   "m_15dd82a81078a0": "Kopieren von",
   "m_15e083b58f2dde": "Nr. {rank}",
   "m_15e2aed12f12b7": "Serienfolgen",
@@ -9343,6 +9340,7 @@
     "other": "{count} Formatwechsel"
   },
   "m_178e82b68358b3": "Schritte",
+  "m_178eb206a180dc": "Heute {used} von {limit} Anfragen verbraucht (Suchen und Downloads)",
   "m_17907beac3a219": "Ein Debrid-Konto hinzufügen",
   "m_1790eb58064265": "Pfad in {app}",
   "m_1790f3628a5db7": "Letzte Aufrufe",
@@ -11429,7 +11427,6 @@
   "m_1cec0ac3097258": "Heruntergeladene Daten merken",
   "m_1cec75f23a391a": "Hält Gesehen-Markierungen, Fortsetzungspositionen und Bewertungen mit dem eigenen Plex-Konto dieses Zuschauers abgeglichen.",
   "m_1ced11ff881dec": "Neuer Debrid-Anbieter",
-  "m_1ced277bc65233": "API-Anfragen pro Tag",
   "m_1ced31a1380b66": "Wiederholen",
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "Die Liste konnte nicht geladen werden: {error}. Gib Werte durch Kommas getrennt ein.",

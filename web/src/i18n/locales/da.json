@@ -324,7 +324,6 @@
   "m_00e25c606908e1": "Kunne ikke læse filen",
   "m_00e2d0443289c1": "Indtast en filliste",
   "m_00e34724c58736": "kilde {rate}",
-  "m_00e59696fbcd8a": "{used} af {limit} forespørgsler brugt i dag",
   "m_00e5dc2a38841e": "Kvalitetsregler",
   "m_00e5f461938c27": "Ether registrerede en anmodning om en afspilningsliste, men kunne ikke knytte den til sendt video eller lyd.",
   "m_00e671231e3913": "Installer alligevel nu",
@@ -1603,10 +1602,6 @@
   "m_03facff8821157": "Glas · scorer og detaljer",
   "m_03fd1c3c824aaa": "(fuldført)",
   "m_03fd3266be460e": "For mange forsøg med opsætningskoden. Prøv igen om et minut.",
-  "m_03fde45b99597a": {
-    "one": "{name} · {count} API-forespørgsel om dagen",
-    "other": "{name} · {count} API-forespørgsler om dagen"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Fjern guide",
   "m_0400469a472c0a": "Viser kun tvungne undertekster til fremmedsprogede dele og skilte.",
@@ -1800,10 +1795,6 @@
   "m_046ff11d4cf9c4": "Administrer i Apps",
   "m_0470673a4a1224": "Transkodningspladser",
   "m_0472607d4b422e": "Handlinger for {row}",
-  "m_04736065ec00ca": {
-    "one": "{count} API-forespørgsel om dagen",
-    "other": "{count} API-forespørgsler om dagen"
-  },
   "m_0474439da93757": "Lydforhåndsvisning",
   "m_0474b5fa45d5ae": "Fjern regel",
   "m_0474e00de25f80": "Vælg en serie",
@@ -5473,6 +5464,7 @@
   "m_0df46e41d4aff6": "Synkroniserer",
   "m_0df478c1032dd8": "Ingen fjernede titler",
   "m_0df503e1dca764": "HDR til",
+  "m_0df56f23dd531f": "Forbundet. Ether har opbrugt sin daglige grænse. Søgninger genoptages kl. {time}, eller når du hæver grænsen.",
   "m_0df5c8d4675089": "Lister og hylder",
   "m_0df6f2ca1df188": "Nyheder og aktualitet",
   "m_0df79ee8347c6b": "Importér",
@@ -5480,6 +5472,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Indlæs tidligere beskeder",
   "m_0dfb63226cb403": "Indtast en GitHub-repository-URL.",
+  "m_0dfbce8e1b4eed": {
+    "one": "{count} forespørgsel om dagen (søgninger og downloads)",
+    "other": "{count} forespørgsler om dagen (søgninger og downloads)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · hver {interval}",
   "m_0dfd7278d1bf78": "Optag genudsendelser",
   "m_0dfd815b6d1546": "Kunne ikke åbne webafspilleren. Prøv igen.",
@@ -8642,6 +8638,7 @@
   "m_15d913be0d9980": "Nyt i denne uge: {genre}",
   "m_15d9fc4b6908a8": "Holdt op med at bruge denne udbyder, så andre kilder prøves først",
   "m_15da6d9c7b8503": "Titelgrafik",
+  "m_15db71b59bf5b7": "forespørgsler pr. dag (søgninger og downloads)",
   "m_15dd82a81078a0": "Kopiér fra",
   "m_15e083b58f2dde": "Nr. {rank}",
   "m_15e2aed12f12b7": "TV-afsnit",
@@ -9343,6 +9340,7 @@
     "other": "{count} formatskift"
   },
   "m_178e82b68358b3": "trin",
+  "m_178eb206a180dc": "{used} af {limit} forespørgsler brugt i dag (søgninger og downloads)",
   "m_17907beac3a219": "Tilføj en debrid-konto",
   "m_1790eb58064265": "Sti i {app}",
   "m_1790f3628a5db7": "Seneste kald",
@@ -11429,7 +11427,6 @@
   "m_1cec0ac3097258": "Husk downloadede data",
   "m_1cec75f23a391a": "Holder sete-markeringer, genoptagelsespositioner og bedømmelser i trit med denne seers egen Plex-konto.",
   "m_1ced11ff881dec": "Ny debrid-udbyder",
-  "m_1ced277bc65233": "API-forespørgsler pr. dag",
   "m_1ced31a1380b66": "Gentag",
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "Kunne ikke indlæse listen: {error}. Skriv værdier adskilt af kommaer.",

@@ -329,7 +329,6 @@
   "m_00e25c606908e1": "Não foi possível ler o arquivo",
   "m_00e2d0443289c1": "Inserir uma lista de arquivos",
   "m_00e34724c58736": "origem {rate}",
-  "m_00e59696fbcd8a": "{used} de {limit} solicitações usadas hoje",
   "m_00e5dc2a38841e": "Regras de qualidade",
   "m_00e5f461938c27": "O Ether detectou uma solicitação de lista de reprodução, mas não conseguiu associá-la a nenhum vídeo ou áudio enviado.",
   "m_00e671231e3913": "Instalar agora mesmo assim",
@@ -1642,11 +1641,6 @@
   "m_03facff8821157": "Vidro · notas e detalhes",
   "m_03fd1c3c824aaa": "(concluído)",
   "m_03fd3266be460e": "Muitas tentativas com o código de configuração. Tente novamente em um minuto.",
-  "m_03fde45b99597a": {
-    "many": "{name} · {count} de solicitações de API por dia",
-    "one": "{name} · {count} solicitação de API por dia",
-    "other": "{name} · {count} solicitações de API por dia"
-  },
   "m_03fe09a2e754ba": "Perfil {profile}",
   "m_03fe99714e672d": "Remover guia",
   "m_0400469a472c0a": "Mostra apenas legendas forçadas para partes em língua estrangeira e placas.",
@@ -1842,11 +1836,6 @@
   "m_046ff11d4cf9c4": "Gerenciar em Aplicativos",
   "m_0470673a4a1224": "Vagas de transcodificação",
   "m_0472607d4b422e": "Ações para {row}",
-  "m_04736065ec00ca": {
-    "many": "{count} solicitações de API por dia",
-    "one": "{count} solicitação de API por dia",
-    "other": "{count} solicitações de API por dia"
-  },
   "m_0474439da93757": "Prévia de áudio",
   "m_0474b5fa45d5ae": "Remover regra",
   "m_0474e00de25f80": "Selecione uma série",
@@ -5601,6 +5590,7 @@
   "m_0df46e41d4aff6": "Sincronizando",
   "m_0df478c1032dd8": "Nenhum título removido",
   "m_0df503e1dca764": "HDR ativado",
+  "m_0df56f23dd531f": "Conectado. O Ether atingiu seu limite diário. As buscas serão retomadas às {time} ou quando você aumentar o limite.",
   "m_0df5c8d4675089": "Listas e prateleiras",
   "m_0df6f2ca1df188": "Notícias e atualidades",
   "m_0df79ee8347c6b": "Importar",
@@ -5608,6 +5598,11 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Carregar mensagens anteriores",
   "m_0dfb63226cb403": "Insira a URL de um repositório do GitHub.",
+  "m_0dfbce8e1b4eed": {
+    "many": "{count} solicitações por dia (buscas e downloads)",
+    "one": "{count} solicitação por dia (buscas e downloads)",
+    "other": "{count} solicitações por dia (buscas e downloads)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · a cada {interval}",
   "m_0dfd7278d1bf78": "Gravar reprises",
   "m_0dfd815b6d1546": "Não foi possível abrir o player web. Tente novamente.",
@@ -8846,6 +8841,7 @@
   "m_15d913be0d9980": "Novidades da semana: {genre}",
   "m_15d9fc4b6908a8": "Parou de usar este provedor para que outras fontes sejam tentadas primeiro",
   "m_15da6d9c7b8503": "Arte do título",
+  "m_15db71b59bf5b7": "Solicitações por dia (buscas e downloads)",
   "m_15dd82a81078a0": "Copiar de",
   "m_15e083b58f2dde": "nº {rank}",
   "m_15e2aed12f12b7": "Episódios de TV",
@@ -9566,6 +9562,7 @@
     "other": "{count} mudanças de formato"
   },
   "m_178e82b68358b3": "etapas",
+  "m_178eb206a180dc": "{used} de {limit} solicitações usadas hoje (buscas e downloads)",
   "m_17907beac3a219": "Adicionar uma conta debrid",
   "m_1790eb58064265": "Caminho no {app}",
   "m_1790f3628a5db7": "Chamadas recentes",
@@ -11694,7 +11691,6 @@
   "m_1cec0ac3097258": "Lembrar dados baixados",
   "m_1cec75f23a391a": "Mantém as marcações de assistido, as posições de retomada e as avaliações alinhadas com a própria conta Plex deste espectador.",
   "m_1ced11ff881dec": "Novo provedor debrid",
-  "m_1ced277bc65233": "Solicitações de API por dia",
   "m_1ced31a1380b66": "Repetir",
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "Não foi possível carregar a lista: {error}. Digite os valores separados por vírgula.",

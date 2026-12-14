@@ -145,7 +145,7 @@ function IndexerRequestSummary({
                 time: relativeTime(new Date(reset * 1000)),
               })
             : cap > 0
-              ? tn(cap, "{count} API request a day", "{count} API requests a day")
+              ? formatDailyLimitLabel(cap)
               : t("Automatic limits")}
         {sourceNote ? ` · ${sourceNote}` : ""}
         {usage.enabled && usage.retryAt

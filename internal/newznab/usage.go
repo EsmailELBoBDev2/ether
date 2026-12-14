@@ -79,11 +79,12 @@ const (
 // route used by a manual indexer or capabilities test without exposing URLs,
 // API keys, cookies, or header values.
 type TestReport struct {
-	Profile     string `json:"profile,omitempty"`
-	RuleID      string `json:"ruleId,omitempty"`
-	UserAgent   string `json:"userAgent,omitempty"`
-	RequestType string `json:"requestType,omitempty"`
-	Route       string `json:"route,omitempty"`
+	Profile     string                `json:"profile,omitempty"`
+	RuleID      string                `json:"ruleId,omitempty"`
+	UserAgent   string                `json:"userAgent,omitempty"`
+	RequestType string                `json:"requestType,omitempty"`
+	Route       string                `json:"route,omitempty"`
+	Note        *core.IndexerTestNote `json:"note,omitempty"`
 }
 
 // IdentityRequestCount is one credential-free slice of an indexer's outbound

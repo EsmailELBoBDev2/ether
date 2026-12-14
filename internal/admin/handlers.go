@@ -430,13 +430,14 @@ func withProvider(p config.UsenetProvider) config.Config {
 }
 
 type indexerTestResult struct {
-	OK          bool   `json:"ok"`
-	Error       string `json:"error,omitempty"`
-	DurationMs  int64  `json:"durationMs"`
-	Profile     string `json:"profile,omitempty"`
-	RuleID      string `json:"ruleId,omitempty"`
-	RequestType string `json:"requestType,omitempty"`
-	Route       string `json:"route,omitempty"`
+	OK          bool                  `json:"ok"`
+	Error       string                `json:"error,omitempty"`
+	DurationMs  int64                 `json:"durationMs"`
+	Profile     string                `json:"profile,omitempty"`
+	RuleID      string                `json:"ruleId,omitempty"`
+	RequestType string                `json:"requestType,omitempty"`
+	Route       string                `json:"route,omitempty"`
+	Note        *core.IndexerTestNote `json:"note,omitempty"`
 }
 
 func (h *Handler) handleTestIndexer(w http.ResponseWriter, r *http.Request) {
@@ -479,6 +480,8 @@ func (h *Handler) handleTestIndexer(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		res.Error = err.Error()
+	} else {
+		res.Note = rep.Note
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -628,6 +631,8 @@ func (h *Handler) handleTestIndexerIdentity(w http.ResponseWriter, r *http.Reque
 	}
 	if testErr != nil {
 		res["error"] = testErr.Error()
+	} else if rep.Note != nil {
+		res["note"] = rep.Note
 	}
 	writeJSON(w, http.StatusOK, res)
 }

@@ -7365,7 +7365,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ ok: Boolean(key && key !== "••••") || configured, durationMs: 73 });
       }
       case "POST /test/indexer": {
-        const ix = (body ?? {}) as { id?: string; url?: string; kind?: string };
+        const ix = (body ?? {}) as Partial<Indexer>;
         const durationMs = 40 + (hash(ix.id || route) % 200);
         if (ix.kind === "stremio" || ix.kind === "cardigann") {
           return json({ ok: true, durationMs });
@@ -7395,6 +7395,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
             matched = r;
           }
         }
+        const usage = indexerUsage(state.config.indexers).indexers.find((row) => row.id === ix.id);
+        const cap = ix.unlimitedDailyLimit ? 0 : (ix.dailyLimit ?? 0);
+        const note =
+          usage && cap > 0 && usage.today.hits + usage.today.grabs >= cap
+            ? { dailyCapResetAt: usage.resetAt }
+            : undefined;
         return json({
           ok: true,
           durationMs,
@@ -7402,6 +7408,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ruleId: matched?.id || undefined,
           requestType: "test",
           route: (ix.id ?? "").startsWith("prowlarr-") ? "prowlarr" : "direct",
+          note,
         });
       }
       case "POST /test/usenet":

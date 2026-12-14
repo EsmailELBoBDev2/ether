@@ -137,7 +137,7 @@ describe("Sources › Indexers sites", () => {
       secretSettings: { password: "••••" },
     });
     fireEvent.click(within(drawer).getByRole("button", { name: "More options" }));
-    fireEvent.change(within(drawer).getByLabelText("API requests per day"), {
+    fireEvent.change(within(drawer).getByLabelText("Requests per day (searches and downloads)"), {
       target: { value: "80" },
     });
     fireEvent.click(within(drawer).getByRole("button", { name: "Save indexer" }));

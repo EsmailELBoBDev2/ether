@@ -44,6 +44,51 @@ func TestUnsentRequestReturnsItsBudgetSlot(t *testing.T) {
 	}
 }
 
+func TestAbandonedBudgetLeaseExpiresWithoutReclaimingFreshPeer(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	clock := &fakeClock{t: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
+	cfg := testConfig("https://indexer.example")
+	cfg.DailyLimit = 2
+	opts := Options{Now: clock.now}
+	abandoned := New(cfg, db, opts)
+	late, err := abandoned.reserveRequest(ctx, "hit", defaultBudgetLeaseTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.add(time.Minute)
+	peer := New(cfg, db, opts)
+	fresh, err := peer.reserveRequest(ctx, "hit", defaultBudgetLeaseTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := peer.Remaining(ctx); err != nil || r.HitsUsed != 0 || r.HitsRemaining != 0 {
+		t.Fatalf("two in-flight slots: %+v, %v", r, err)
+	}
+	if err := peer.reserve(ctx, "hit"); !errors.Is(err, core.ErrIndexerHostBusy) {
+		t.Fatalf("expected a temporary hold, got %v", err)
+	}
+	clock.add(defaultBudgetLeaseTimeout + budgetLeaseGrace - time.Minute)
+	m := NewManager(db, []config.Indexer{cfg}, opts)
+	defer m.Close()
+	current := m.Clients()[0]
+	if r, err := current.Remaining(ctx); err != nil || r.HitsUsed != 0 || r.HitsRemaining != 1 {
+		t.Fatalf("startup should recover only the expired slot: %+v, %v", r, err)
+	}
+	if err := current.reserve(ctx, "hit"); err != nil {
+		t.Fatalf("reserve the recovered slot before midnight: %v", err)
+	}
+	late(true)
+	fresh(true)
+	if r, err := current.Remaining(ctx); err != nil || r.HitsUsed != 2 || r.HitsRemaining != 0 {
+		t.Fatalf("late settlement must not consume the fresh slot: %+v, %v", r, err)
+	}
+}
+
 func TestServiceUsageReconcilesAcrossClients(t *testing.T) {
 	ctx := t.Context()
 	db, err := store.OpenMemory(ctx)
@@ -94,10 +139,12 @@ func TestManualProbeContactsServiceWithLocalCapAndPause(t *testing.T) {
 	defer db.Close()
 	cfg := testConfig("https://indexer.example")
 	cfg.DailyLimit = 1
+	clock := &fakeClock{t: time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)}
 	requests := 0
 	rejected := false
 	opts := Options{
 		testDB: db,
+		Now:    clock.now,
 		UnguardedTransportForTests: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			requests++
 			body := "<caps/>"
@@ -115,8 +162,12 @@ func TestManualProbeContactsServiceWithLocalCapAndPause(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = c.recordRateLimit(ctx, "60", core.ErrBudgetExhausted)
-	if err := TestWithOptions(ctx, cfg, opts); err != nil || requests != 2 {
+	rep, err := TestDetailedWithOptions(ctx, cfg, opts)
+	if err != nil || requests != 2 {
 		t.Fatalf("manual check reached service %d times: %v", requests, err)
+	}
+	if rep.Note == nil || rep.Note.DailyCapResetAt != nextBudgetDay(clock.now()).Unix() {
+		t.Fatalf("successful check should report the local cap reset: %+v", rep)
 	}
 	if r, err := c.Remaining(ctx); err != nil || r.HitsUsed != 3 || r.HitsRemaining != 0 {
 		t.Fatalf("budget after the manual check: %+v, %v", r, err)

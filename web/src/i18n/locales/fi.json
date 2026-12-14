@@ -324,7 +324,6 @@
   "m_00e25c606908e1": "Tiedostoa ei voitu lukea",
   "m_00e2d0443289c1": "Anna tiedostoluettelo",
   "m_00e34724c58736": "lähde {rate}",
-  "m_00e59696fbcd8a": "Tänään käytetty {used}/{limit} pyyntöä",
   "m_00e5dc2a38841e": "Laatusäännöt",
   "m_00e5f461938c27": "Ether havaitsi soittolistapyynnön, mutta ei voinut yhdistää siihen lähetettyä kuvaa tai ääntä.",
   "m_00e671231e3913": "Asenna silti nyt",
@@ -1603,10 +1602,6 @@
   "m_03facff8821157": "Lasi · pisteet ja tiedot",
   "m_03fd1c3c824aaa": "(valmis)",
   "m_03fd3266be460e": "Liian monta määrityskoodiyritystä. Yritä uudelleen minuutin kuluttua.",
-  "m_03fde45b99597a": {
-    "one": "{name} · {count} API-pyyntö päivässä",
-    "other": "{name} · {count} API-pyyntöä päivässä"
-  },
   "m_03fe09a2e754ba": "Profiili {profile}",
   "m_03fe99714e672d": "Poista opas",
   "m_0400469a472c0a": "Näyttää vain pakotetut tekstitykset vieraskielisissä kohdissa ja kylteissä.",
@@ -1800,10 +1795,6 @@
   "m_046ff11d4cf9c4": "Hallitse Sovelluksissa",
   "m_0470673a4a1224": "Transkoodauspaikat",
   "m_0472607d4b422e": "Rivin {row} toiminnot",
-  "m_04736065ec00ca": {
-    "one": "{count} API-pyyntö päivässä",
-    "other": "{count} API-pyyntöä päivässä"
-  },
   "m_0474439da93757": "Äänen esikatselu",
   "m_0474b5fa45d5ae": "Poista sääntö",
   "m_0474e00de25f80": "Valitse sarja",
@@ -5473,6 +5464,7 @@
   "m_0df46e41d4aff6": "Synkronoidaan",
   "m_0df478c1032dd8": "Ei poistettuja nimikkeitä",
   "m_0df503e1dca764": "HDR päällä",
+  "m_0df56f23dd531f": "Yhteys toimii. Etherin päiväkohtainen raja on täynnä. Haut jatkuvat ajankohtana {time} tai kun nostat rajaa.",
   "m_0df5c8d4675089": "Listat ja hyllyt",
   "m_0df6f2ca1df188": "Uutiset ja ajankohtaisohjelmat",
   "m_0df79ee8347c6b": "Tuo",
@@ -5480,6 +5472,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Lataa aiemmat viestit",
   "m_0dfb63226cb403": "Anna GitHub-projektin verkko-osoite.",
+  "m_0dfbce8e1b4eed": {
+    "one": "{count} pyyntö päivässä (haut ja lataukset)",
+    "other": "{count} pyyntöä päivässä (haut ja lataukset)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · {interval} välein",
   "m_0dfd7278d1bf78": "Tallenna uusinnat",
   "m_0dfd815b6d1546": "Verkkosoitinta ei voitu avata. Yritä uudelleen.",
@@ -8642,6 +8638,7 @@
   "m_15d913be0d9980": "Uutta tällä viikolla: {genre}",
   "m_15d9fc4b6908a8": "Lopetti tämän palveluntarjoajan käytön, jotta muita lähteitä kokeillaan ensin",
   "m_15da6d9c7b8503": "Nimikkeen kuvitus",
+  "m_15db71b59bf5b7": "pyyntöjä päivässä (haut ja lataukset)",
   "m_15dd82a81078a0": "Kopioi kohteesta",
   "m_15e083b58f2dde": "#{rank}",
   "m_15e2aed12f12b7": "TV-jaksot",
@@ -9343,6 +9340,7 @@
     "other": "{count} formaatin vaihdosta"
   },
   "m_178e82b68358b3": "vaihetta",
+  "m_178eb206a180dc": "Tänään käytetty {used}/{limit} pyyntöä (haut ja lataukset)",
   "m_17907beac3a219": "Lisää debrid-tili",
   "m_1790eb58064265": "Polku sovelluksessa {app}",
   "m_1790f3628a5db7": "Viimeisimmät kutsut",
@@ -11429,7 +11427,6 @@
   "m_1cec0ac3097258": "Muista ladattu data",
   "m_1cec75f23a391a": "Pitää katsottu-merkinnät, jatkokohdat ja arviot samoina tämän katsojan oman Plex-tilin kanssa.",
   "m_1ced11ff881dec": "Uusi debrid-palveluntarjoaja",
-  "m_1ced277bc65233": "API-pyyntöjä päivässä",
   "m_1ced31a1380b66": "Toista",
   "m_1cee3449acf1f4": "Ohjelmisto",
   "m_1cefecb40c7755": "Luetteloa ei voitu ladata: {error}. Kirjoita arvot pilkuilla erotettuina.",

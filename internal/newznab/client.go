@@ -3548,7 +3548,7 @@ func TestDetailedWithOptions(ctx context.Context, cfg config.Indexer, opts Optio
 	if _, err := c.doSearch(octx, params, id, config.IdentityMediaAny); err != nil {
 		return obs.report(fallback), humanError(name, err)
 	}
-	return obs.report(fallback), nil
+	return c.testReport(ctx, obs.report(fallback)), nil
 }
 
 // TestCaps runs a single t=caps request against cfg using the identity
@@ -3600,7 +3600,19 @@ func testCapsInternal(ctx context.Context, cfg config.Indexer, opts Options) (Te
 	if _, err := c.fetchCaps(octx); err != nil {
 		return obs.report(fallback), id, humanError(name, err)
 	}
-	return obs.report(fallback), id, nil
+	return c.testReport(ctx, obs.report(fallback)), id, nil
+}
+
+func (c *Client) testReport(ctx context.Context, report TestReport) TestReport {
+	cfg := c.Config()
+	if cfg.DailyLimit > 0 && !cfg.UnlimitedDailyLimit {
+		now := c.now()
+		snap, err := c.budgetSnapshot(ctx, c.quotaEndpoint(), now)
+		if err == nil && snap.local.hits+snap.local.grabs >= cfg.DailyLimit {
+			report.Note = &core.IndexerTestNote{DailyCapResetAt: nextBudgetDay(now).Unix()}
+		}
+	}
+	return report
 }
 
 // touchVaultForRead records a vault hit without letting live playback wait 10s

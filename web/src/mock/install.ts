@@ -21,7 +21,11 @@ export function installMockBackend(): void {
   setMockAgentPace(Number(params.get("agentPace") ?? 70));
   const llmHealth = params.get("llmHealth");
   const recording = params.get("recording");
+  const rooms = params.get("watchTogether");
+  const watchTogether =
+    rooms === "open" || rooms === "empty" || rooms === "off" ? rooms : undefined;
   const fake = createFakeServer({
+    watchTogether,
     recording: recording === "finished" || recording === "expired" ? recording : undefined,
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
@@ -259,6 +263,7 @@ export function installMockBackend(): void {
       .map((s) => s.trim())
       .filter(Boolean),
   );
+  if (watchTogether === "off") offApps.add("jellyfin");
   fake.state.config.frontends = Object.fromEntries(
     [
       "plex",
@@ -273,6 +278,12 @@ export function installMockBackend(): void {
       "plugin:ether.music:subsonic",
     ].map((id) => [id, { enabled: !offApps.has(id) }]),
   );
+  if (watchTogether) {
+    fake.state.config.frontends.jellyfin = {
+      enabled: !offApps.has("jellyfin"),
+      publishedAddresses: [new URL("/jellyfin", window.location.origin).href],
+    };
+  }
   if (params.get("catalogKey") === "missing") fake.state.config.catalog.tmdbKey = "";
   // Deterministic account workspaces for owner-console visual review.
   if (params.get("integrations") === "all") {

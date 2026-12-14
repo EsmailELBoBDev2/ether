@@ -284,6 +284,14 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
+	slowPrepared := auto && res != nil && s.offlineOriginal == nil && !s.caps.Download &&
+		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
+		m.rememberedSourceSlow(s.ident.key, res.Release.ID) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID)
+	if slowPrepared {
+		preparedFallback, preparedFacts, preparedResume = res, cached, fromResume
+		preparedTried = []string{res.Release.ID}
+		res, cached, fromResume = nil, nil, false
+	}
 	profileChanged := res != nil && res.ProfileIdentity != "" && res.ProfileIdentity != profileKey(profile)
 	if res != nil && !s.exact && !profileChanged {
 		preparedTried = slices.Clone(res.FailedReleases)
@@ -593,6 +601,10 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		openFailuresSettled = openFailuresSettled && settledCooldownCandidate(err)
 	}
 	for attempt := 0; (m.attemptAllowed(attempt) || res == nil && preparedFallback != nil) && ctx.Err() == nil && !audioSearch.Exhausted(); attempt++ {
+		if slowPrepared && (capFallbackAttempted || !m.attemptAllowed(attempt)) {
+			slowPrepared, capFallbackAttempted = false, false
+			alternates = nil
+		}
 		if capFallbackAttempted {
 			alternates = slices.DeleteFunc(slices.Clone(alternates), func(alt core.Release) bool {
 				return len(verifiedAlternates[alt.ID]) == 0
@@ -626,7 +638,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 				}
 			})
 		}
-		if !capFallbackAttempted && res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
+		if !slowPrepared && !capFallbackAttempted && res == nil && preparedFallback != nil && (!hdrAuto || len(alternates) == 0) {
 			localAlternate := auto && slices.ContainsFunc(alternates, func(r core.Release) bool {
 				return r.GrantedLocalFile() && !slices.Contains(tried, r.ID)
 			})
@@ -765,6 +777,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 					continue
 				}
 				if preparedFallback != nil && ctx.Err() == nil {
+					slowPrepared = false
 					alternates = nil
 					continue
 				}

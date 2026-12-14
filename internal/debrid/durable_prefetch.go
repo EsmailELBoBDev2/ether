@@ -24,7 +24,7 @@ func (e *Engine) DurablePrefetch(ctx context.Context, id string, payload []byte,
 		return err
 	}
 	defer e.releaseFile(f)
-	if err = f.prefetch(ctx, [][2]int64{{off, min(off+n, f.size)}}); err != nil {
+	if err = f.prefetch(ctx, [][2]int64{{off, min(off+n, f.size)}}, false); err != nil {
 		return err
 	}
 	for idx := off / e.block; idx*e.block < min(off+n, f.size); idx++ {

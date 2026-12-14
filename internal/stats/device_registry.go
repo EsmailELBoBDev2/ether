@@ -236,7 +236,7 @@ func (r *deviceRegistry) seedHistory() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var floor int64
-	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(device_id),0) FROM state_history`).Scan(&floor)
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT device_id FROM state_history ORDER BY device_id DESC LIMIT 1),0)`).Scan(&floor)
 	if err != nil {
 		msg := strings.ToLower(err.Error())
 		if !strings.Contains(msg, "no such table") && !strings.Contains(msg, "no such column") && !strings.Contains(msg, "does not exist") {

@@ -500,6 +500,15 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		})
 		return
 	}
+	if !hasHLS && decision == core.DecisionDirectPlay && g.res != nil &&
+		(g.res.Release.Protocol == core.ProtocolTorrent || g.res.Release.Protocol == core.ProtocolHTTP) {
+		s.speedMu.Lock()
+		rate, known := s.speed.rateWindow(now, minObservationWindow(m.opts.SpeedGrace))
+		s.speedMu.Unlock()
+		if media := mediaBps(g.infoSnapshot(), g.src.Size()); known && media > 0 {
+			m.observeThroughput(s.ident.key, g.res.Release.Protocol, g.releaseID(), now, rate, media)
+		}
+	}
 	if downs+misses >= m.opts.MaxDownFailovers {
 		return
 	}
@@ -538,8 +547,8 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	s.speedMu.Lock()
 	minWin := minObservationWindow(m.opts.SpeedGrace)
 	readBps, readOK := s.speed.rateWindow(now, minWin)
-	if readOK && g.res != nil {
-		m.observeThroughput(s.ident.key, g.res.Release.Protocol, now, readBps, media)
+	if readOK && g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet {
+		m.observeThroughput(s.ident.key, g.res.Release.Protocol, "", now, readBps, media)
 	}
 	var netBps float64
 	var netOK bool

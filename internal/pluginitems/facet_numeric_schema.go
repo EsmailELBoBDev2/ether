@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -112,20 +114,34 @@ func numericFieldSource(pg bool, where string) string {
 	decls := ""
 	join := "JOIN plugin_kinds k ON k.plugin_id=i.plugin_id AND k.kind_key=i.kind_key " + values +
 		" WHERE " + key + "=f.field AND f.v_text='' AND (" + where + ")"
+	from := "plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref " + join
 	if where == "TRUE" {
 		// Decode each library declaration once during a database-wide
 		// backfill. Row triggers look up one item's declaration.
 		decls = "decls AS MATERIALIZED (SELECT k.plugin_id,k.kind_key," + key + " AS field," + kind +
 			" AS kind FROM plugin_kinds k " + values + " WHERE " + kind + " IN ('int','float','date','duration')), "
 		kind = "d.kind"
-		join = "JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key AND d.field=f.field WHERE f.v_text=''"
+		if pg {
+			// Probe the leading (item_ref,field) columns of the existing
+			// unique field index. The lateral boundary prevents a plan
+			// from joining the raw field table to large runs of items that
+			// share their plugin, kind and field names.
+			from = `plugin_items i JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key
+	CROSS JOIN LATERAL (
+		SELECT item_ref,field,v_int,v_real FROM plugin_item_fields
+		WHERE item_ref=i.item_ref AND field=d.field AND v_text=''
+		OFFSET 0
+	) f`
+		} else {
+			from = `plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
+	JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key AND d.field=f.field WHERE f.v_text=''`
+		}
 	}
 	year := "CASE WHEN " + validFacetDate("f.v_int") + " THEN " + facetDateYear(pg, "f.v_int") + " END"
 	return "WITH " + decls + `fields AS (
 	SELECT i.library_id,i.level,` + kind + ` AS kind,f.field,
 		f.item_ref,i.released,i.added_at,i.year,f.v_int,f.v_real
-	FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
-	` + join + `
+	FROM ` + from + `
 ), facets AS (
 	SELECT library_id,level,CASE WHEN facet.n=1 THEN 'date-decade' ELSE kind END AS kind,field,
 		CASE kind WHEN 'int' THEN v_int
@@ -177,16 +193,50 @@ func numericFacetMemberScopes(where string) string {
 	WHERE kind IN ('year','rating','release-second') AND (` + where + ")"
 }
 
-func numericFacetBackfill(pg bool, where string) string {
-	return numericFacetMemberInsert + numericItemSource(pg, where) + ";\n" +
-		numericFacetMemberInsert + numericFieldSource(pg, strings.ReplaceAll(where, "library_id", "i.library_id")) + ";\n" +
-		numericFacetCountInsert + `
-	WITH scopes(library_id,level,kind,field,bucket,search_label) AS (
-		` + numericFacetMemberScopes(where) + `
-	)
-	SELECT library_id,level,kind,field,bucket,COUNT(*),MIN(search_label)
-	FROM scopes GROUP BY library_id,level,kind,field,bucket;
-` + numericFacetBlockBackfill(where)
+type numericFacetPhase struct {
+	name string
+	sql  string
+}
+
+func numericFacetBackfillPhases(pg bool, where string) []numericFacetPhase {
+	return []numericFacetPhase{
+		{"numeric facet item values", numericFacetMemberInsert + numericItemSource(pg, where) + ";"},
+		{"numeric facet custom fields", numericFacetMemberInsert + numericFieldSource(pg, strings.ReplaceAll(where, "library_id", "i.library_id")) + ";"},
+		{"numeric facet exact counts", numericFacetCountInsert + `
+WITH scopes(library_id,level,kind,field,bucket,search_label) AS (
+	` + numericFacetMemberScopes(where) + `
+)
+SELECT library_id,level,kind,field,bucket,COUNT(*),MIN(search_label)
+FROM scopes GROUP BY library_id,level,kind,field,bucket;
+`},
+		{"numeric facet page blocks", numericFacetBlockBackfill(where)},
+	}
+}
+
+func numericFacetPhaseSQL(phases []numericFacetPhase) string {
+	var ddl strings.Builder
+	for _, phase := range phases {
+		ddl.WriteString(phase.sql)
+		ddl.WriteByte('\n')
+	}
+	return ddl.String()
+}
+
+func numericFacetMigration(dialect store.Dialect) []numericFacetPhase {
+	pg := dialect == store.Postgres
+	tables, indexes := numericFacetSchema(pg)
+	prepare := dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + tables + numericFacetBlocksSchema
+	phases := []numericFacetPhase{{"numeric facet schema", prepare}}
+	phases = append(phases, numericFacetBackfillPhases(pg, "TRUE")...)
+	phases = append(phases,
+		numericFacetPhase{"numeric facet indexes", indexes},
+		numericFacetPhase{"numeric facet triggers", numericFacetMemberTriggers(dialect, false) +
+			numericFacetBlockTriggers(dialect, false) + numericFacetTriggers(pg, false)})
+	if pg {
+		phases = append(phases, numericFacetPhase{"numeric facet statistics",
+			"ANALYZE plugin_facet_number_member; ANALYZE plugin_facet_number_count; ANALYZE plugin_facet_number_block;"})
+	}
+	return phases
 }
 
 func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
@@ -207,7 +257,7 @@ func backfillNumericFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialec
 	ddl := dropNumericTrigger(pg, "plugin_facet_number_member_add", "plugin_facet_number_member") +
 		dropNumericTrigger(pg, "plugin_facet_number_count_number_blocks_add", "plugin_facet_number_count")
 	batch := hasTableTx(ctx, tx, dialect, numericFacetBatchTable)
-	_, err := tx.ExecContext(ctx, ddl+numericFacetBackfill(pg, where)+numericFacetMemberTriggers(dialect, batch)+numericFacetBlockTriggers(dialect, batch))
+	_, err := tx.ExecContext(ctx, ddl+numericFacetPhaseSQL(numericFacetBackfillPhases(pg, where))+numericFacetMemberTriggers(dialect, batch)+numericFacetBlockTriggers(dialect, batch))
 	return err
 }
 
@@ -234,13 +284,12 @@ func numericFacetLockSQL(library string) string {
 }
 
 func numericFacetMemberTriggers(dialect store.Dialect, batch bool) string {
-	// PostgreSQL needs a stable block boundary between seeking and applying
-	// a delta. Hold the library lock before changing any counts. The SQLite
-	// writer transaction already serializes boundary changes.
+	// The bulk path reads exact counts before applying its deltas and uses
+	// the current block boundaries. Every PostgreSQL writer takes the same
+	// library lock before changing either. SQLite serializes writers itself.
 	lock := func(row string) string {
 		if dialect == store.Postgres {
-			return "IF " + row + ".kind IN ('int','float','rating','year') THEN " +
-				"PERFORM " + numericFacetLockSQL(row+".library_id") + "; END IF;"
+			return "PERFORM " + numericFacetLockSQL(row+".library_id") + ";"
 		}
 		return ""
 	}
@@ -416,18 +465,32 @@ func init() {
 		})
 
 	store.Register("pluginitems", 60, "SELECT 1;")
-	migration := func(dialect store.Dialect) string {
-		pg := dialect == store.Postgres
-		tables, indexes := numericFacetSchema(pg)
-		ddl := dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + tables + numericFacetBlocksSchema +
-			numericFacetBackfill(pg, "TRUE") + indexes + numericFacetMemberTriggers(dialect, false) + numericFacetBlockTriggers(dialect, false) + numericFacetTriggers(pg, false)
-		if pg {
-			ddl += "ANALYZE plugin_facet_number_member; ANALYZE plugin_facet_number_count; ANALYZE plugin_facet_number_block;"
+	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetPhaseSQL(numericFacetMigration(store.SQLite)))
+	pgPhases := numericFacetMigration(store.Postgres)
+	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, numericFacetPhaseSQL(pgPhases))
+	store.RegisterPostgresApply("pluginitems", numericFacetMigrationVersion, func(ctx context.Context, tx *sql.Tx) error {
+		// The PostgreSQL migrator shares one transaction across pending
+		// versions. Restore its JIT setting before the next version runs.
+		var jit string
+		if err := tx.QueryRowContext(ctx, "SHOW jit").Scan(&jit); err != nil {
+			return err
 		}
-		return ddl
-	}
-	store.Register("pluginitems", numericFacetMigrationVersion, migration(store.SQLite))
-	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, migration(store.Postgres))
+		if _, err := tx.ExecContext(ctx, "SET LOCAL jit=off"); err != nil {
+			return err
+		}
+		task := fmt.Sprintf("pluginitems/%d", numericFacetMigrationVersion)
+		store.WorkProgress(ctx, task, 0, len(pgPhases))
+		for i, phase := range pgPhases {
+			started := time.Now()
+			if _, err := tx.ExecContext(ctx, phase.sql); err != nil {
+				return fmt.Errorf("%s: %w", phase.name, err)
+			}
+			slog.InfoContext(ctx, "numeric facet migration phase", "phase", phase.name, "duration", time.Since(started))
+			store.WorkProgress(ctx, task, i+1, len(pgPhases))
+		}
+		_, err := tx.ExecContext(ctx, "SELECT set_config('jit', ?, true)", jit)
+		return err
+	})
 	for _, table := range obsoleteNumericFacetTables {
 		store.RegisterLocalTable(table)
 	}

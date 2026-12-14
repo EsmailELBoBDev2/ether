@@ -135,13 +135,11 @@ func (t *Thumbnails) requestedPreviewSlots(duration time.Duration, req core.Tric
 	if !local || req.Coarse {
 		return t.previewSlots(duration, req)
 	}
-	start := max(0, req.Start)
-	start -= start % t.interval
-	end := min(duration, start+time.Duration(min(req.Slots, maxPreviewWindowSlots))*t.interval)
-	if end <= start {
+	req, ok := core.BoundTrickplayRequest(duration, t.interval, req)
+	if !ok {
 		return nil
 	}
-	return seekSheetTargets(start, end, t.interval)
+	return seekSheetTargets(req.Start, t.interval, req.Slots)
 }
 
 func (t *Thumbnails) generateRequested(ctx context.Context, src core.TrickplaySource) {

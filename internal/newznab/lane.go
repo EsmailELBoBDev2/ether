@@ -26,12 +26,6 @@ func indexerLane(ctx context.Context) lane.Read {
 	return lane.Of(ctx)
 }
 
-// shadowed reports a yes/no answer a site already computed and returns it.
-func shadowed(ctx context.Context, site lane.Site, a lane.Action, today bool) bool {
-	lane.Shadow(site, indexerLane(ctx), a, lane.Indexer, lane.Bool(today))
-	return today
-}
-
 // paceLane is the lane the pacer class is read from. It reads the
 // request's own context, as the pacer always has: a caps fetch's fallback
 // request is paced as a caps request, not as its caller. It leaves out the

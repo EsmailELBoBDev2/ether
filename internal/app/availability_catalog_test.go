@@ -21,7 +21,8 @@ import (
 type premiereNoNetwork struct{ t *testing.T }
 
 func (f premiereNoNetwork) FeedSources() []core.ReleaseFeed {
-	return []core.ReleaseFeed{{ID: "f", Name: "Fake", Generation: "one"}}
+	// These tests exercise titles waiting for evidence from a configured feed.
+	return []core.ReleaseFeed{{ID: "f", Name: "Fake", Generation: "one", Supported: true}}
 }
 func (f premiereNoNetwork) Recent(context.Context, string, int, int) ([]core.Release, error) {
 	f.t.Fatal("unexpected feed request")

@@ -281,10 +281,12 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	e.limit = limit
 	e.gate = newHostGate(limit)
 	e.gate.log = e.log
-	e.mediaGate = newHostGate(limit)
-	e.mediaGate.limit = func(string) (int, time.Time) {
-		_, configured, _ := e.tuning()
-		return configured, time.Time{}
+	if svc != nil {
+		e.mediaGate = newHostGate(limit)
+		e.mediaGate.limit = func(string) (int, time.Time) {
+			_, configured, _ := e.tuning()
+			return configured, time.Time{}
+		}
 	}
 	e.backoff = newHostBackoff(e.log)
 	if e.now == nil {
@@ -2811,12 +2813,12 @@ type admittedRequest struct {
 	start, end, size int64
 }
 
-// admitted, when set, runs once the request holds its connection slot and
-// host admission, and returns what to send; its error fails the request.
 // All media requests share the configured budget. The separate host gate
 // still enforces the CDN's socket limit and its temporary cooldowns.
 const mediaBudget = "debrid media"
 
+// admitted, when set, runs once the request holds its connection slot and
+// host admission, and returns what to send; its error fails the request.
 func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urgent bool, slots chan struct{}, admitted func() (admittedRequest, error)) (*http.Response, timing, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, timing{}, err

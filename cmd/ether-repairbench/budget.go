@@ -26,7 +26,7 @@ type byteBudget struct {
 	changed  chan struct{}
 }
 
-func (b *byteBudget) reserve(ctx context.Context, ceiling, listed int64) (int64, error) {
+func (b *byteBudget) reserve(ctx context.Context, ceiling, listed, minimum int64) (int64, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -35,13 +35,13 @@ func (b *byteBudget) reserve(ctx context.Context, ceiling, listed int64) (int64,
 		left := min(ceiling, b.limit) - b.used
 		// The NZB provides an approximate encoded size. Use it for
 		// admission when known and leave room for modest underestimates.
-		if left <= 0 || left < listed {
+		if left <= 0 || left < listed || left < minimum {
 			b.mu.Unlock()
 			return 0, errByteBudget
 		}
 		want := min(left, int64(yenc.DefaultMaxSize))
 		if listed > 0 {
-			want = min(want, max(listed, 64<<10))
+			want = min(want, max(listed, minimum*2, 64<<10))
 		}
 		if available := left - b.reserved; available >= want {
 			b.reserved += want
@@ -114,33 +114,44 @@ func (f *faultFetcher) BodyPartBurst(ctx context.Context, id string, g []string,
 	if f.deny[id] {
 		return nil, core.ArticlePart{}, core.ErrArticleMissing
 	}
-	reserved, err := f.ledger.reserve(ctx, f.ceiling, f.sizes[id])
-	if err != nil {
-		if errors.Is(err, errByteBudget) {
-			f.exhausted.Store(true)
+	var minimum int64
+	for {
+		reserved, err := f.ledger.reserve(ctx, f.ceiling, f.sizes[id], minimum)
+		if err != nil {
+			if errors.Is(err, errByteBudget) {
+				f.exhausted.Store(true)
+			}
+			return nil, core.ArticlePart{}, err
 		}
-		return nil, core.ArticlePart{}, err
+
+		bounded := usenet.WithArticleDecodeLimit(ctx, reserved)
+		f.calls.Add(1)
+		var data []byte
+		var part core.ArticlePart
+		if burst, ok := f.ArticleFetcher.(core.BurstArticleFetcher); ok && !until.IsZero() {
+			data, part, err = burst.BodyPartBurst(bounded, id, g, p, until)
+		} else {
+			data, part, err = f.ArticleFetcher.BodyPart(bounded, id, g, p)
+		}
+		if int64(len(data)) > reserved || errors.Is(err, usenet.ErrArticleDecodeLimit) {
+			f.ledger.settle(reserved, 0)
+			// A listing can understate its size. Retry only with a larger
+			// reservation, up to the budget and the normal decoder limit.
+			if reserved < yenc.DefaultMaxSize {
+				minimum = reserved + 1
+				continue
+			}
+			f.exhausted.Store(true)
+			return nil, core.ArticlePart{}, errByteBudget
+		}
+		if err != nil {
+			data = nil
+		}
+		used := int64(len(data))
+		f.ledger.settle(reserved, used)
+		f.bytes.Add(used)
+		return data, part, err
 	}
-	ctx = usenet.WithArticleDecodeLimit(ctx, reserved)
-	f.calls.Add(1)
-	var data []byte
-	var part core.ArticlePart
-	if burst, ok := f.ArticleFetcher.(core.BurstArticleFetcher); ok && !until.IsZero() {
-		data, part, err = burst.BodyPartBurst(ctx, id, g, p, until)
-	} else {
-		data, part, err = f.ArticleFetcher.BodyPart(ctx, id, g, p)
-	}
-	if int64(len(data)) > reserved || errors.Is(err, usenet.ErrArticleDecodeLimit) {
-		f.exhausted.Store(true)
-		data, part, err = nil, core.ArticlePart{}, errByteBudget
-	}
-	if err != nil {
-		data = nil
-	}
-	used := int64(len(data))
-	f.ledger.settle(reserved, used)
-	f.bytes.Add(used)
-	return data, part, err
 }
 
 func (f *faultFetcher) Body(ctx context.Context, id string, g []string, p core.Priority) ([]byte, error) {

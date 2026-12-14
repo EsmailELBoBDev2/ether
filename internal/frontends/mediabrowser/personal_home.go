@@ -1446,6 +1446,7 @@ func (i *instance) applyHomeSectionDefaults(r *http.Request, v *frontend.Viewer,
 
 func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want frontend.MediaType) {
 	r = withJellyfinListFiles(withBrowseMemo(withListMediaEstimate(withSeriesStudioCache(r))))
+	r = r.WithContext(frontend.WithPublishedAvailability(r.Context()))
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)

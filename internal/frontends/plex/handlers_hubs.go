@@ -589,6 +589,17 @@ func (s *Server) renderHubs(ctx context.Context, pr *Request, hubs []frontend.Hu
 			pre.PreloadStored(ctx, keys)
 		}
 	}
+	if hc.related != 0 && len(hubs) > 1 {
+		if loader, ok := s.catalog().(frontend.RowFactsLoader); ok {
+			var titles []frontend.Title
+			for _, hub := range hubs {
+				titles = append(titles, hub.Items...)
+			}
+			// Prime the request memo across related rows. The individual
+			// rows still apply their own visibility and wire shaping.
+			loader.LoadRowFacts(ctx, titles)
+		}
+	}
 	pages := make([]hubRender, 0, len(hubs))
 	for _, h := range hubs {
 		spec := hubSpec{Hub: h}
@@ -1743,7 +1754,8 @@ func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key front
 		return nil
 	}
 	// The opened title's direct lookup must not waive browsing rules for its rows.
-	ctx, pr, cancel := optionalDetailRequest(frontend.WithoutDirectLookup(ctx), pr)
+	ctx = frontend.WithPublishedAvailability(frontend.WithoutDirectLookup(ctx))
+	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
 	defer cancel()
 	var out []model.Hub
 	if s.recommender() != nil {

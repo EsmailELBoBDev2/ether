@@ -50,10 +50,12 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 	}
 	var colKeys, plKeys, cardKeys []core.RatingKey
 	var channelIDs []string
-	var titles []core.Title
-	// A key can appear in two rows with different title facts. Only batch
-	// identical pointers or keys with a single representation in this pass.
-	byKey := map[core.RatingKey]*core.Title{}
+	var titleBatches [][]*core.Title
+	// Keep different representations of a key in separate batches. The
+	// availability filter returns keys, so combining two such entries in a
+	// batch could apply one entry's result to the other.
+	titleOccurrences := map[core.RatingKey]int{}
+	seenTitle := map[*core.Title]bool{}
 	checkedCols := map[core.RatingKey]bool{}
 	checkedPls := map[core.RatingKey]bool{}
 	addCol := func(k core.RatingKey) {
@@ -67,13 +69,14 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 		for _, e := range row.Entries {
 			switch e.Kind {
 			case frontend.RowEntryTitle:
-				if e.Title != nil && !e.Watchlist {
-					if old, found := byKey[e.Title.Key]; !found {
-						byKey[e.Title.Key] = e.Title
-						titles = append(titles, *e.Title)
-					} else if old != e.Title {
-						byKey[e.Title.Key] = nil
+				if e.Title != nil && !e.Watchlist && !seenTitle[e.Title] {
+					seenTitle[e.Title] = true
+					batch := titleOccurrences[e.Title.Key]
+					titleOccurrences[e.Title.Key]++
+					if batch == len(titleBatches) {
+						titleBatches = append(titleBatches, nil)
 					}
+					titleBatches[batch] = append(titleBatches[batch], e.Title)
 				}
 			case frontend.RowEntryCollection:
 				if e.Collection != nil {
@@ -92,14 +95,16 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 		}
 	}
 	proof := rowEntryBatchProof{viewer: u}
-	if len(titles) > 0 {
-		batch := titles[:0]
-		proof.available = make(map[*core.Title]bool, len(titles))
-		for _, title := range titles {
-			if original := byKey[title.Key]; original != nil {
-				batch = append(batch, title)
-				proof.available[original] = false
-			}
+	if len(titleBatches) > 0 {
+		proof.available = make(map[*core.Title]bool, len(seenTitle))
+	}
+	for _, originals := range titleBatches {
+		batch := make([]core.Title, 0, len(originals))
+		byKey := make(map[core.RatingKey]*core.Title, len(originals))
+		for _, title := range originals {
+			batch = append(batch, *title)
+			byKey[title.Key] = title
+			proof.available[title] = false
 		}
 		for _, title := range p.Visibility.Available(ctx, u, batch) {
 			proof.available[byKey[title.Key]] = true

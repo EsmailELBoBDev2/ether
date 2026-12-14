@@ -13,10 +13,11 @@ import (
 
 // Event contains a playback snapshot; subscribers must not retain live Sources.
 type Event struct {
-	Kind    string
-	Session *core.PlaySession
-	At      time.Time
-	Error   string
+	Kind          string
+	Session       *core.PlaySession
+	At            time.Time
+	Error         string
+	ConsoleReason string
 }
 type eventBus struct {
 	mu   sync.RWMutex
@@ -46,6 +47,7 @@ func (m *Manager) emitEvent(kind string, s *session, err error) {
 	}
 	if err != nil {
 		ev.Error = OwnerError(err)
+		ev.ConsoleReason = events.PlaybackConsoleReason(err)
 		if ev.Session != nil {
 			ev.Session.AttemptOutcome = events.ClassifyAttempt("playback", err, s.title, ev.Error)
 		}
@@ -147,7 +149,7 @@ func (m *Manager) publishPlaybackAttempt(ctx context.Context, user *core.User, k
 			At: started, Kind: "started", Level: "info", Message: "Playback requested", Detail: trace,
 		})
 	}
-	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason})
+	m.publishEvent(Event{Kind: kind, At: ended, Session: p, Error: reason, ConsoleReason: events.PlaybackConsoleReason(err)})
 }
 
 func (f *flight) noteAttempt(ctx context.Context, caps core.ClientCaps, play bool, at time.Time) {

@@ -171,6 +171,8 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
     return t("The app asked to play without converting, and no version can play that way.");
   }
   switch (outcome?.code) {
+    case "plugin_source_open_failed":
+      return outcome.detail || reason;
     case "canceled":
       return t("The app stopped waiting");
     case "left_before_picture":

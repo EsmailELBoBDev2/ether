@@ -496,12 +496,17 @@ func (r *KindResolver) projectedTitle(ctx context.Context, item core.KindItem, r
 }
 
 func (r *KindResolver) openSingleSource(ctx context.Context, rec pluginitems.KindRecord, lib core.Library, item core.KindItem, partIdx *int, targetSrc core.PlayableSource, allowQueue bool, resolved kindResolveResult) (_ *frontend.KindMedia, err error) {
+	var openErr error
 	defer func() {
+		if err != nil {
+			err = r.sourceOpenFailure(ctx, rec.PluginID, err, []kindstream.SourceFailure{{Source: targetSrc, Err: openErr}})
+		}
 		r.recordKindDecision(ctx, rec.PluginID, item, targetSrc, resolved.sources, false, resolved.skipReason, err)
 	}()
 	ksDeps := r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil)
 	bs, err := kindstream.Open(ctx, targetSrc, ksDeps)
 	if err != nil {
+		openErr = err
 		r.noteRefused(item, partIdx, targetSrc, err)
 		failures := []kindstream.SourceFailure{{Source: targetSrc, Err: err}}
 		if pendingErr := r.tryPendingFallback(ctx, resolved.pendingFallback, failures, 1); pendingErr != nil {
@@ -2980,6 +2985,7 @@ func (r *KindResolver) collectPlayableLeaves(ctx context.Context, rec pluginitem
 type skippedSources struct {
 	failures         []kindstream.SourceFailure
 	attempts         []kindstream.SourceFailure
+	openFailures     []kindstream.SourceFailure
 	contractFailures []kindstream.SourceFailure
 	anyPluginAnswer  bool
 }
@@ -3130,7 +3136,9 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		OnSourceFailed: func(attempt, total int, src core.PlayableSource, took time.Duration, err error) {
 			r.noteRefused(item, partIdx, src, err)
 			if skipped != nil {
-				skipped.attempts = append(skipped.attempts, kindstream.SourceFailure{Source: src, Err: err})
+				failure := kindstream.SourceFailure{Source: src, Err: err}
+				skipped.attempts = append(skipped.attempts, failure)
+				skipped.openFailures = append(skipped.openFailures, failure)
 				skipped.noteContractFailure(src, err)
 				if kindstream.IsPluginRefusal(err) {
 					skipped.anyPluginAnswer = true
@@ -3225,6 +3233,9 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 	// ids the host remembers from an earlier refusal do not.
 	userFailover := len(exclude) > 0
 	defer func() {
+		if err != nil {
+			err = r.sourceOpenFailure(ctx, rec.PluginID, err, skipped.openFailures)
+		}
 		r.recordKindDecision(ctx, rec.PluginID, item, winner, candidates, userFailover, skipReason, err, skipped.contractFailures...)
 	}()
 	if item.Unavailable != nil {
@@ -3354,6 +3365,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 				}
 				return bs, cachedSrc, nil
 			}
+			skipped.openFailures = append(skipped.openFailures, kindstream.SourceFailure{Source: cachedSrc, Err: oerr})
 			r.noteRefused(item, partIdx, cachedSrc, oerr)
 			skipped.noteContractFailure(cachedSrc, oerr)
 			if ctx.Err() != nil {
@@ -3430,6 +3442,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			if oerr == nil {
 				return saveAndReturn(bs, *backingOffCached)
 			}
+			skipped.openFailures = append(skipped.openFailures, kindstream.SourceFailure{Source: *backingOffCached, Err: oerr})
 			if errors.Is(oerr, core.ErrBudgetExhausted) {
 				cachedBudgetErr = errors.Join(cachedBudgetErr, oerr)
 			}
@@ -3449,6 +3462,7 @@ func (r *KindResolver) openItemByteSourceExcluding(ctx context.Context, rec plug
 			if oerr == nil {
 				return saveAndReturn(bs, *backingOffCached)
 			}
+			skipped.openFailures = append(skipped.openFailures, kindstream.SourceFailure{Source: *backingOffCached, Err: oerr})
 			if errors.Is(oerr, core.ErrBudgetExhausted) {
 				cachedBudgetErr = errors.Join(cachedBudgetErr, oerr)
 			}

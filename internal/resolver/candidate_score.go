@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -109,13 +110,16 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 	usenetBackoff := s != nil && s.usenetBackingOff()
 	out := make([]core.SourceCandidate, len(rels))
 
+	const (
+		rejectedTier = iota
+		backoffTier
+		fallbackTier
+		acceptedTier
+	)
 	type videoSlot struct {
-		idx int
-		rel core.Release
-		cf  int
-		rej bool
-		fb  bool
-		pol releasepolicy.Result
+		idx  int
+		tier int
+		rank candidate
 	}
 	var videos []videoSlot
 
@@ -184,14 +188,36 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 
 		belowScore := profile.MinCustomFormatScore != nil && sc.counted < *profile.MinCustomFormatScore
 		belowQuality := belowPreferredQuality(info, profile)
+		tier := acceptedTier
+		switch {
+		case rejected:
+			tier = rejectedTier
+		case usenetBackoff && isUsenetSourceRelease(rel):
+			tier = backoffTier
+		case belowScore || belowQuality || policyResult.Fallback > 0:
+			tier = fallbackTier
+		}
+		keys := rankKeys{
+			height:   info.Height,
+			position: core.QualityPosition(profile.QualityOrder, info, info.Height),
+		}
+		if preferRevision {
+			keys.revision = revisionRank(info)
+		}
 		out[i] = cand
 		videos = append(videos, videoSlot{
-			idx: i,
-			rel: rel,
-			cf:  sc.total,
-			rej: rejected,
-			fb:  belowScore || belowQuality || policyResult.Fallback > 0,
-			pol: policyResult,
+			idx:  i,
+			tier: tier,
+			rank: candidate{
+				rel:             rel,
+				keys:            keys,
+				cf:              sc.total,
+				counted:         sc.counted,
+				belowScore:      belowScore,
+				fallback:        belowQuality,
+				policy:          policyResult,
+				preferredStereo: releaseparse.IsStereo(info.Stereo3D) && (profile.ThreeDMode == core.ThreeDPrefer || profile.ThreeDMode == core.ThreeDRequire),
+			},
 		})
 	}
 
@@ -199,7 +225,7 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 		videoRels := make([]core.Release, len(videos))
 		verified := make([]bool, len(videos))
 		for i, v := range videos {
-			videoRels[i] = v.rel
+			videoRels[i] = v.rank.rel
 		}
 		if s != nil {
 			vmap := s.verifiedReleases(ctx, videoRels)
@@ -221,14 +247,32 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 			}
 			for i, key := range keys {
 				points := int(max(min(key, maxPluginPoints), -maxPluginPoints))
-				videos[i].cf += points
+				videos[i].rank.cf += points
 			}
 		}
 	}
 
-	for _, v := range videos {
-		backingOff := usenetBackoff && isUsenetSourceRelease(v.rel)
-		score := combineSourceCandidateScore(v.rel.Info, profile, preferRevision, v.cf, v.rej, v.fb, v.pol.Fallback, backingOff)
+	compare := func(a, b videoSlot) int {
+		if a.tier != b.tier {
+			return cmp.Compare(b.tier, a.tier)
+		}
+		if order := compareFallbackRanks(a.rank, b.rank); order != 0 {
+			return order
+		}
+		return compareQualityRanks(a.rank, b.rank)
+	}
+	// Assign an ordinal to each distinct rank, from lowest to highest.
+	// Keep rejected and fallback scores negative and write into the original rows.
+	slices.SortFunc(videos, func(a, b videoSlot) int { return compare(b, a) })
+	ordinal := 1
+	for i, v := range videos {
+		if i > 0 && compare(videos[i-1], v) != 0 {
+			ordinal++
+		}
+		score := ordinal
+		if v.tier != acceptedTier {
+			score -= len(videos) + 1
+		}
 		out[v.idx].Score = &score
 	}
 	return out, nil
@@ -302,41 +346,4 @@ func isRejectedSourceRelease(s *Service, rel core.Release, profile core.QualityP
 		}
 	}
 	return rejectPolicy(rel, &core.Title{}, profile, core.ClientCaps{}, false, false) != ""
-}
-
-func combineSourceCandidateScore(info core.ReleaseInfo, profile core.QualityProfile, preferRevision bool, cf int, rejected, fallback bool, policyFallback int, providerBackoff bool) int {
-	if rejected {
-		return -1_000_000 + clampCandidatePoints(cf, -40_000, 40_000)
-	}
-	pos := core.QualityPosition(profile.QualityOrder, info, info.Height)
-	rev := 0
-	if preferRevision {
-		rev = revisionRank(info)
-	}
-	if providerBackoff {
-		order := pos*100 + rev*50 + clampCandidatePoints(cf/100, -100, 100)
-		if fallback {
-			order -= 5_000
-		}
-		return -930_000 + clampCandidatePoints(order, -15_000, 15_000)
-	}
-	if fallback {
-		tier := min(max(policyFallback, 0), 8)
-		return -500_000 - tier*50_000 + fallbackHeight(info)*10 + clampCandidatePoints(cf, -10_000, 10_000)
-	}
-	stereoBonus := 0
-	if releaseparse.IsStereo(info.Stereo3D) && (profile.ThreeDMode == core.ThreeDPrefer || profile.ThreeDMode == core.ThreeDRequire) {
-		stereoBonus = 1_000_000
-	}
-	return stereoBonus + pos*100_000 + rev*50_000 + clampCandidatePoints(cf, -20_000, 20_000)
-}
-
-func clampCandidatePoints(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
 }

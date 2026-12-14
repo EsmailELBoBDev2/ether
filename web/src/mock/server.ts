@@ -2233,7 +2233,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         linkRefreshes: 3,
         errors: 0,
       },
-      providers: providers.map((p, i) => {
+      providers: providers.map((p) => {
         const base = {
           id: p.id,
           name: p.name,
@@ -2242,27 +2242,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
           priority: p.priority,
           accountSlots: 6,
           slots: state.clustered ? 2 : 6,
+          requests: 0,
+          failures: 0,
+          cached: 0,
+          notCached: 0,
+          reused: 0,
+          latency: {
+            resolveMs: 0,
+            linkMs: 0,
+            connectMs: 0,
+            ttfbMs: 0,
+            throughputBps: 0,
+            samples: 0,
+          },
         };
-        const idle = {
-          resolveMs: 0,
-          linkMs: 0,
-          connectMs: 0,
-          ttfbMs: 0,
-          throughputBps: 0,
-          samples: 0,
-        };
-        if (!p.enabled || !p.apiKey)
-          return {
-            ...base,
-            state: "disabled",
-            requests: 0,
-            failures: 0,
-            cached: 0,
-            notCached: 0,
-            reused: 0,
-            latency: idle,
-          };
-        if (i === 0)
+        if (!p.enabled || !p.apiKey) return { ...base, state: "disabled" };
+        if (p.id === "rd-1")
           return {
             ...base,
             state: "ok",
@@ -2295,20 +2290,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
             },
             lastSuccess: new Date(Date.now() - 4 * 60_000).toISOString(),
           };
-        return {
-          ...base,
-          state: "backoff",
-          lastError: "rate limited by the service; retrying shortly",
-          backoffUntil: new Date(Date.now() + 5 * 60_000).toISOString(),
-          requests: 9,
-          failures: 3,
-          cached: 2,
-          notCached: 4,
-          linksRefreshed: 0,
-          reused: 0,
-          latency: idle,
-          lastSuccess: new Date(Date.now() - 3 * 3600_000).toISOString(),
-        };
+        if (p.id === "tb-1")
+          return {
+            ...base,
+            state: "backoff",
+            lastError: "rate limited by the service; retrying shortly",
+            backoffUntil: new Date(Date.now() + 5 * 60_000).toISOString(),
+            requests: 9,
+            failures: 3,
+            cached: 2,
+            notCached: 4,
+            linksRefreshed: 0,
+            lastSuccess: new Date(Date.now() - 3 * 3600_000).toISOString(),
+          };
+        return { ...base, state: "ok" };
       }),
     };
   }

@@ -132,21 +132,16 @@ func (c *Client) cachedCategoryListing(ctx context.Context, cats []int) ([]core.
 	defer rows.Close()
 	var out []core.Release
 	seen := map[string]bool{}
-	identity := searchIdentity(c.Config())
 	for rows.Next() {
 		var raw string
-		var doc cachedResults
 		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		if json.Unmarshal([]byte(raw), &doc) != nil || doc.Identity != identity {
-			continue
-		}
-		rs, ok := c.decodeCached(raw)
+		rs, private, ok := c.decodeCachedPrivate(raw)
 		if !ok {
 			continue
 		}
-		core.NotePrivateHashes(ctx, doc.PrivateHashes)
+		core.NotePrivateHashes(ctx, private)
 		core.NotePrivate(ctx, rs)
 		for _, r := range rs {
 			inCategory := slices.ContainsFunc(cats, func(cat int) bool {
@@ -192,15 +187,11 @@ func (m *Manager) CachedReleases(ctx context.Context) ([]core.Release, error) {
 		}
 		// Bulk reuse must establish the same configuration binding as cacheKey.
 		// Older cache rows remain usable by exact Search, but cannot be bulk adopted.
-		var doc cachedResults
-		if json.Unmarshal([]byte(raw), &doc) != nil || doc.Identity != searchIdentity(c.Config()) {
-			continue
-		}
-		rs, ok := c.decodeCached(raw)
+		rs, private, ok := c.decodeCachedPrivate(raw)
 		if !ok {
 			continue
 		}
-		core.NotePrivateHashes(ctx, doc.PrivateHashes)
+		core.NotePrivateHashes(ctx, private)
 		core.NotePrivate(ctx, rs)
 		for _, r := range rs {
 			if !seen[r.ID] {

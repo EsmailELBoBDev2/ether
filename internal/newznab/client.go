@@ -96,8 +96,9 @@ type Options struct {
 	// use). Production code never sets it.
 	UnguardedTransportForTests http.RoundTripper
 	// testDB shares the configured account's limits with one-off tests.
-	testDB  *sql.DB
-	onEvent func(Event)
+	testDB      *sql.DB
+	onEvent     func(Event)
+	cacheWriter *searchCacheWriter
 	// Events receives non-blocking indexer.* domain events when set.
 	Events *events.Bus
 }
@@ -208,6 +209,7 @@ type Client struct {
 	backendFlights searchFlights
 	cacheMu        sync.RWMutex
 	memCache       map[string]memCacheEntry
+	cacheWriter    *searchCacheWriter
 	torrents       torrentDescriptorCache
 	br             breaker
 	backgroundBR   breaker
@@ -273,6 +275,12 @@ var _ core.Indexer = (*Client)(nil)
 // then live in memory).
 func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 	c := &Client{cfg: cfg, db: db, prowlarrURL: strings.TrimSpace(opts.ProwlarrURL), reqTimeout: opts.RequestTimeout, customHTTP: opts.HTTPClient != nil, onEvent: opts.onEvent, events: opts.Events, vault: opts.Vault, legacyDir: opts.LegacyNZBDir, publicIndexer: opts.PublicIndexer, backends: opts.Backend}
+	if db != nil {
+		c.cacheWriter = opts.cacheWriter
+		if c.cacheWriter == nil {
+			c.cacheWriter = &searchCacheWriter{db: db}
+		}
+	}
 	c.backgroundBR.threshold = backgroundBreakerThreshold
 	c.queryFlights.followAdmitted = true
 	c.queryFlights.log = c.flightLog("query")

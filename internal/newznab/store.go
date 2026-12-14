@@ -685,11 +685,13 @@ func (c *Client) cacheGet(ctx context.Context, key string) ([]core.Release, bool
 		core.NotePrivateHashes(ctx, e.private)
 		return c.bindReleases(e.results), true
 	}
-	var raw string
-	var exp int64
-	err := c.db.QueryRowContext(ctx, `SELECT results, expires_at FROM newznab_cache WHERE cache_key=? AND indexer_id=?`, key, c.indexerID()).Scan(&raw, &exp)
-	if err != nil || now.Unix() > exp {
-		return nil, false
+	raw := c.cacheWriter.ready(key, now)
+	if raw == "" {
+		err := c.db.QueryRowContext(ctx, `SELECT results FROM newznab_cache WHERE cache_key=? AND indexer_id=? AND expires_at>=?`,
+			key, c.indexerID(), now.Unix()).Scan(&raw)
+		if err != nil {
+			return nil, false
+		}
 	}
 	rels, private, ok := c.decodeCachedPrivate(raw)
 	if ok {
@@ -705,6 +707,9 @@ const emptySearchCacheTTL = 3 * time.Minute
 // cachePut stores results with the private hashes ctx's record holds
 // (core.PrivateHashes), which a de-duplication may have dropped from them.
 func (c *Client) cachePut(ctx context.Context, key string, results []core.Release) {
+	if len(results) > searchCacheReleaseLimit {
+		return
+	}
 	results = c.bindReleases(results)
 	private := core.PrivateHashesFrom(ctx).Hashes()
 	// The owner's "Remember searches for" is a hard cap: age may only shorten it.
@@ -722,18 +727,7 @@ func (c *Client) cachePut(ctx context.Context, key string, results []core.Releas
 		c.memCache[key] = memCacheEntry{results: append([]core.Release(nil), results...), private: private, expires: exp}
 		return
 	}
-	raw, ok := c.encodeCached(results, private)
-	if !ok {
-		return
-	}
-	if _, err := c.db.ExecContext(ctx,
-		`INSERT INTO newznab_cache(cache_key, indexer_id, results, expires_at) VALUES (?,?,?,?)
-		 ON CONFLICT(cache_key) DO UPDATE SET results=excluded.results, expires_at=excluded.expires_at`,
-		key, c.indexerID(), raw, exp.Unix()); err != nil {
-		if debuggate.Enabled(context.Background(), c.log) {
-			c.log.Debug("newznab cache save failed", "outcome", logredact.ErrorKind(err))
-		}
-	}
+	c.cacheWriter.put(&searchCacheWrite{client: c, cfg: c.Config(), key: key, results: searchCacheSnapshot(results), private: private, expires: exp})
 }
 
 // --- caps cache ---

@@ -28,13 +28,44 @@ const libraryCatalogPrefix = "ether-lib-"
 
 func libraryCatalogID(viewID string) string { return libraryCatalogPrefix + viewID }
 
-// libraryIDFromCatalog returns the library view id for an ether-lib-<id>
-// catalog id, or "" when the id names something else.
-func libraryIDFromCatalog(catalogID string) string {
-	if !strings.HasPrefix(catalogID, libraryCatalogPrefix) {
-		return ""
+type catalogDescriptor struct {
+	typ, id, name, libraryID string
+	purpose                  frontend.RowPurpose
+	extras                   []string
+}
+
+func catalogDescriptors(views []frontend.View) []catalogDescriptor {
+	var libraries, catalogs []catalogDescriptor
+	types := map[string]bool{}
+	for _, view := range views {
+		typ := stremioLibraryType(view)
+		if typ == "" {
+			continue
+		}
+		types[typ] = true
+		libraries = append(libraries, catalogDescriptor{
+			typ: typ, id: libraryCatalogID(view.ID), name: view.Name, libraryID: view.ID, extras: []string{"skip"},
+		})
 	}
-	return strings.TrimPrefix(catalogID, libraryCatalogPrefix)
+	for _, aggregate := range []catalogDescriptor{
+		{typ: "movie", id: "ether-movies", name: "Ether Movies"},
+		{typ: "series", id: "ether-series", name: "Ether Series"},
+	} {
+		if !types[aggregate.typ] {
+			continue
+		}
+		aggregate.extras = []string{"search", "skip", "genre"}
+		catalogs = append(catalogs, aggregate)
+		for _, home := range []catalogDescriptor{
+			{id: "ether-continue", name: "Continue Watching", purpose: frontend.RowContinue},
+			{id: "ether-recent", name: "Recently Released", purpose: frontend.RowRecentlyReleased},
+			{id: "ether-recommendations", name: "Recommendations", purpose: frontend.RowRecommendation},
+		} {
+			home.typ, home.extras = aggregate.typ, []string{"skip"}
+			catalogs = append(catalogs, home)
+		}
+	}
+	return append(catalogs, libraries...)
 }
 
 // stremioLibraryType maps a published library's Stremio presentation to a type
@@ -109,39 +140,45 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	i.observeClient(r, credential, viewer)
 	typ, id := r.PathValue("type"), r.PathValue("id")
 	catalogID := strings.TrimSuffix(id, ".json")
-	purpose := map[string]frontend.RowPurpose{"ether-continue": frontend.RowContinue, "ether-recent": frontend.RowRecentlyReleased, "ether-recommendations": frontend.RowRecommendation}[catalogID]
-	libID := libraryIDFromCatalog(catalogID)
 	collectionKey := collectionKeyFromCatalog(catalogID)
-	if (typ != "movie" && typ != "series") || (purpose == "" && libID == "" && collectionKey == 0 && !((typ == "movie" && catalogID == "ether-movies") || (typ == "series" && catalogID == "ether-series"))) {
-		http.NotFound(w, r)
-		return
-	}
 	views, viewErr := i.host.Experience.Views(r.Context(), viewer)
 	if viewErr != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	descriptors := catalogDescriptors(views)
+	var selected catalogDescriptor
 	allowed := false
-	for _, view := range views {
-		if stremioLibraryType(view) != typ {
+	for _, descriptor := range descriptors {
+		if descriptor.typ != typ {
 			continue
 		}
-		if purpose != "" || collectionKey != 0 || libID != "" && view.ID == libID || catalogID == "ether-movies" || catalogID == "ether-series" {
-			allowed = true
+		if descriptor.id == catalogID {
+			selected, allowed = descriptor, true
 			break
 		}
+		if collectionKey != 0 && (typ == "movie" || typ == "series") {
+			allowed = true
+		}
 	}
+	purpose, libID := selected.purpose, selected.libraryID
 	if !allowed {
 		http.NotFound(w, r)
 		return
 	}
 	extra := r.URL.Query()
-	if raw := r.PathValue("extra"); raw != "" {
-		if !strings.HasSuffix(raw, ".json") {
+	if r.PathValue("extra") != "" {
+		parts := strings.SplitN(strings.Trim(r.URL.EscapedPath(), "/"), "/", 5)
+		if len(parts) != 5 || strings.Contains(parts[4], "/") || !strings.HasSuffix(r.PathValue("extra"), ".json") {
 			http.NotFound(w, r)
 			return
 		}
-		extra, err = url.ParseQuery(strings.TrimSuffix(raw, ".json"))
+		// Parse the escaped query segment, including literal punctuation in values.
+		raw := parts[4]
+		for _, suffix := range []string{".json", "%2Ejson", "%2ejson"} {
+			raw = strings.TrimSuffix(raw, suffix)
+		}
+		extra, err = url.ParseQuery(raw)
 		if err != nil {
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
@@ -179,7 +216,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	if purpose == frontend.RowRecentlyReleased {
 		q.Sort, _ = kitsort.Order("PremiereDate")
 		q.Desc = true
-		titles, err = i.libraryPage(r, viewer, device, typ, q)
+		titles, err = i.libraryPage(r, viewer, device, typ, descriptors, q)
 	} else if purpose != "" {
 		var rows []frontend.Row
 		req := frontend.RowRequest{Viewer: viewer, Device: device, Placement: frontend.PlacementHome, Purpose: purpose, Limit: 100}
@@ -306,7 +343,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		page, e := i.host.Experience.LibraryItems(r.Context(), viewer, device, libID, q)
 		err, titles = e, page.Items
 	} else {
-		titles, err = i.libraryPage(r, viewer, device, typ, q)
+		titles, err = i.libraryPage(r, viewer, device, typ, descriptors, q)
 	}
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -359,16 +396,11 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, q frontend.ItemQuery) ([]frontend.Title, error) {
-	views, err := i.host.Experience.Views(r.Context(), viewer)
-	if err != nil {
-		return nil, err
-	}
-	want := map[string]string{"movie": "movie", "series": "show"}[typ]
-	var wanted []frontend.View
-	for _, view := range views {
-		if string(view.Type) == want {
-			wanted = append(wanted, view)
+func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, descriptors []catalogDescriptor, q frontend.ItemQuery) ([]frontend.Title, error) {
+	var wanted []string
+	for _, descriptor := range descriptors {
+		if descriptor.typ == typ && descriptor.libraryID != "" {
+			wanted = append(wanted, descriptor.libraryID)
 		}
 	}
 	var titles []frontend.Title
@@ -380,7 +412,7 @@ func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device 
 		// Stremio pages by skip alone. Counting a filter's matches reads
 		// every title it admits, so the page is asked for without a total.
 		query.NoTotal = true
-		page, err := i.host.Experience.LibraryItems(r.Context(), viewer, device, view.ID, query)
+		page, err := i.host.Experience.LibraryItems(r.Context(), viewer, device, view, query)
 		if err != nil {
 			return nil, err
 		}
@@ -392,7 +424,7 @@ func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device 
 			// The skip lies past this view. Only its total says how much
 			// of the skip the next view still owes.
 			query.NoTotal = false
-			if page, err = i.host.Experience.LibraryItems(r.Context(), viewer, device, view.ID, query); err != nil {
+			if page, err = i.host.Experience.LibraryItems(r.Context(), viewer, device, view, query); err != nil {
 				return nil, err
 			}
 		}

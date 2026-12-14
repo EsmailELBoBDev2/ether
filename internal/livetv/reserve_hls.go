@@ -425,8 +425,8 @@ type hlsList struct {
 	// waited a whole segment longer to start.
 	seqShift        int64
 	renewalWindow   mediaPlaylist
-	renewalBody     []byte
-	renewalMedia    *hlsMedia
+	renewalListed   hlsAlignedSnap
+	renewalRead     hlsAlignedSnap
 	renewalPosition sourcePosition
 	renewalEnd      hlsAlignedSnap
 }

@@ -24,7 +24,7 @@ var errRenewalChangedInputFormat = errors.New("renewed input is no longer HLS")
 func (h *hlsInput) rememberRenewalWindow(l *hlsList, body []byte, m *hlsMedia) {
 	if h.g.refreshable && h.g.ownedRelay.Load() && l.renewalEnd.body == nil {
 		l.renewalWindow, _ = parseMediaPlaylist(body, m.base)
-		l.renewalBody, l.renewalMedia = body, m
+		l.renewalListed = hlsAlignedSnap{body: body, base: m.base}
 	}
 }
 
@@ -41,6 +41,7 @@ func (h *hlsInput) deliveredForRenewal(raw string, digest [sha256.Size]byte, len
 			if seg.uri == raw && seg.rangeLen == length && seg.rangeOff == offset &&
 				(!l.renewalPosition.valid || seg.msn >= l.renewalPosition.segment.msn) {
 				l.renewalPosition = sourcePosition{segment: seg, valid: true, hasMSN: l.renewalWindow.hasSequence, digest: digest}
+				l.renewalRead = l.renewalListed
 			}
 		}
 	}
@@ -95,10 +96,12 @@ func (h *hlsInput) sealRenewal(ctx context.Context) bool {
 	defer h.mu.Unlock()
 	sealed := false
 	for _, l := range h.lists {
-		m := l.renewalMedia
-		if m == nil || !l.renewalPosition.valid {
+		if !l.renewalPosition.valid || l.renewalRead.body == nil {
 			continue
 		}
+		// Health polls can move the live window past a slow reader. Seal
+		// the playlist that actually contained the last delivered segment.
+		m := parseHLSMedia(l.renewalRead.body, l.renewalRead.base)
 		last := l.renewalPosition.segment.msn
 		// Leave one prior segment in the window. A reader already beyond
 		// the last segment sees ENDLIST and flushes its remaining packets.
@@ -108,7 +111,7 @@ func (h *hlsInput) sealRenewal(ctx context.Context) bool {
 		}
 		body := m.windowLimit(floor, int(last-floor+1))
 		if body == nil {
-			body = l.renewalBody
+			body = l.renewalRead.body
 		}
 		body = append(append([]byte(nil), body...), "\n#EXT-X-ENDLIST\n"...)
 		l.renewalEnd = hlsAlignedSnap{body: shiftMediaSequence(body, l.seqShift), base: m.base}

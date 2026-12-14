@@ -167,7 +167,7 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 
 		rejected := isRejectedSourceRelease(s, rel, profile, rcfg, policyResult, hardSubbed)
 		pastRet := s != nil && s.pastRetention(rel, now)
-		sc, serr := scoreSourceRelease(s, scorer, rel, profile, policyResult, formatFacts{pastRetention: pastRet})
+		sc, serr := scoreReleaseWith(scorer, rel, profile, core.ClientCaps{}, nil, policyResult, formatFacts{pastRetention: pastRet})
 		if serr != nil {
 			if errors.Is(serr, errFormatTimeout) {
 				rejected = true
@@ -262,51 +262,6 @@ func normalizeSourceRelease(rel core.Release) core.Release {
 
 func isUsenetSourceRelease(rel core.Release) bool {
 	return rel.Protocol == core.ProtocolUsenet || (rel.Protocol == "" && rel.NZBURL != "")
-}
-
-func scoreSourceRelease(s *Service, scorer *FormatScorer, rel core.Release, profile core.QualityProfile, policy releasepolicy.Result, facts formatFacts) (releaseScore, error) {
-	if s != nil {
-		return s.scoreRelease(rel, profile, core.ClientCaps{}, nil, policy, facts)
-	}
-	formatRel := sizedForEpisode(rel)
-	counted, matches, err := scorer.ScoreForProfile(formatRel, profile.CustomFormatScores, nil)
-	if err != nil {
-		return releaseScore{}, err
-	}
-	total := counted
-	revisionScored := false
-	for _, m := range matches {
-		revisionScored = revisionScored || (m.revision && m.Score != 0)
-	}
-	for _, id := range builtinFormatMatches(formatRel, profile, core.ClientCaps{}, facts) {
-		if id == core.FormatRepackProper && revisionScored {
-			continue
-		}
-		score, scored := profile.CustomFormatScores[id]
-		if id == core.FormatViewerLanguage && facts.viewerLanguage.ProfilePreferred != "" && (!scored || score == 0) {
-			score, scored = defaultPreferredLanguageScore, true
-		}
-		if !scored || score == 0 {
-			continue
-		}
-		name := BuiltinFormatName(id)
-		if id == core.FormatViewerLanguage {
-			score = viewerLanguageScore(score, facts.viewerLanguage.Rank)
-			name = viewerLanguageFormatName(facts.viewerLanguage)
-		}
-		total += score
-		matches = append(matches, FormatMatch{ID: id, Name: name, Score: score})
-	}
-	for _, r := range profile.ReleaseRules {
-		if r.Action != "prefer" || r.Disabled || policy.PreferRule(r.ID) <= 0 {
-			continue
-		}
-		id := core.RuleFormatPrefix + r.ID
-		score := profile.CustomFormatScores[id]
-		total += score
-		matches = append(matches, FormatMatch{ID: id, Name: r.Name, Score: score})
-	}
-	return releaseScore{total: total, counted: counted, matches: matches}, nil
 }
 
 func isRejectedSourceRelease(s *Service, rel core.Release, profile core.QualityProfile, rcfg config.Resolver, policyResult releasepolicy.Result, hardSubbed bool) bool {

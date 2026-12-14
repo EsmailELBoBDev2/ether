@@ -3619,6 +3619,7 @@
   "m_093108a36cfeb1": "O tipo de lançamento.",
   "m_0931cd10fc2286": "STARTTLS (geralmente 587)",
   "m_0931f6c8f585c5": "Palavra-chave",
+  "m_0932b770d73de1": "Não foi possível salvar estas configurações.",
   "m_0933839a7171d6": "Último erro {when}",
   "m_0933f18fb2cb6b": {
     "many": "Falha ao importar {count} espectadores do Plex",
@@ -5921,6 +5922,7 @@
   "m_0f32bc5a30458e": "Esta biblioteca contém títulos que o limite {rating} vai ocultar",
   "m_0f3386bd810cf4": "Iniciar a reprodução antes de terminar a verificação da Usenet",
   "m_0f364717d4ba79": "Alterações da predefinição ainda não salvas: {settings}",
+  "m_0f368e99ff729e": "Mais de um rascunho usa este ID de plugin. Abra o rascunho na lista do Studio.",
   "m_0f3772f9b14afa": "Ajuste fino",
   "m_0f3777a17b2bb3": "Mudou para conversão pelo processador para a reprodução continuar",
   "m_0f386fcfecaa27": "Transmissão de um canal",
@@ -11850,6 +11852,7 @@
   "m_1e468132aa1882": "Gráfico",
   "m_1e468806073018": "Sem dispositivos.",
   "m_1e468d2efbfa0c": "Pré-visualizar o modelo {name}",
+  "m_1e47123020f03b": "Outro rascunho já usa este ID de plugin.",
   "m_1e4771958aa129": "A tela inicial só vai mostrar as fileiras que você marcar.",
   "m_1e47ed296567ab": "O endereço do painel (ex.: {example}), ou cole um link completo do Xtream para preencher seu login.",
   "m_1e47fcbd207e1f": "Endereço das fontes",

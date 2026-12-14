@@ -3703,6 +3703,7 @@
   "m_093108a36cfeb1": "Typ vydání.",
   "m_0931cd10fc2286": "STARTTLS (obvykle 587)",
   "m_0931f6c8f585c5": "Klíčové slovo",
+  "m_0932b770d73de1": "Tato nastavení se nepodařilo uložit.",
   "m_0933839a7171d6": "Poslední chyba {when}",
   "m_0933f18fb2cb6b": {
     "few": "Nepodařilo se importovat {count} diváky z Plexu",
@@ -6063,6 +6064,7 @@
   "m_0f32bc5a30458e": "Tato knihovna obsahuje tituly, které limit {rating} skryje",
   "m_0f3386bd810cf4": "Spustit přehrávání před dokončením kontroly Usenetu",
   "m_0f364717d4ba79": "Neuložené změny předvolby: {settings}",
+  "m_0f368e99ff729e": "Toto ID pluginu používá více konceptů. Otevřete koncept ze seznamu ve Studiu.",
   "m_0f3772f9b14afa": "Doladit",
   "m_0f3777a17b2bb3": "Přepnul na převod procesorem, aby přehrávání pokračovalo",
   "m_0f386fcfecaa27": "Stream jednoho kanálu",
@@ -12127,6 +12129,7 @@
   "m_1e468132aa1882": "Graf",
   "m_1e468806073018": "Žádná zařízení.",
   "m_1e468d2efbfa0c": "Náhled šablony {name}",
+  "m_1e47123020f03b": "Toto ID pluginu už používá jiný koncept.",
   "m_1e4771958aa129": "Na domovské stránce se zobrazí jen zaškrtnuté řádky.",
   "m_1e47ed296567ab": "Adresa panelu (např. {example}), nebo vložte celý odkaz Xtream pro vyplnění přihlášení.",
   "m_1e47fcbd207e1f": "Adresa zdrojů",

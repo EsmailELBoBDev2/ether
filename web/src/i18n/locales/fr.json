@@ -3619,6 +3619,7 @@
   "m_093108a36cfeb1": "Le type de version.",
   "m_0931cd10fc2286": "STARTTLS (généralement 587)",
   "m_0931f6c8f585c5": "Mot-clé",
+  "m_0932b770d73de1": "Ces paramètres n’ont pas pu être enregistrés.",
   "m_0933839a7171d6": "Dernière erreur {when}",
   "m_0933f18fb2cb6b": {
     "many": "Échec de l’importation de {count} spectateurs depuis Plex",
@@ -5921,6 +5922,7 @@
   "m_0f32bc5a30458e": "Cette bibliothèque contient des titres que la limite {rating} masquera",
   "m_0f3386bd810cf4": "Lancer la lecture avant la fin de la vérification Usenet",
   "m_0f364717d4ba79": "Modifications du préréglage non enregistrées : {settings}",
+  "m_0f368e99ff729e": "Plusieurs brouillons utilisent cet identifiant d’extension. Ouvrez le brouillon depuis la liste dans Studio.",
   "m_0f3772f9b14afa": "Affiner",
   "m_0f3777a17b2bb3": "Passé à la conversion par le processeur pour que la lecture continue",
   "m_0f386fcfecaa27": "Flux d’une chaîne",
@@ -11846,6 +11848,7 @@
   "m_1e468132aa1882": "Graphique",
   "m_1e468806073018": "Aucun appareil.",
   "m_1e468d2efbfa0c": "Aperçu du modèle {name}",
+  "m_1e47123020f03b": "Un autre brouillon utilise déjà cet identifiant d’extension.",
   "m_1e4771958aa129": "Son accueil n’affichera que les rangées cochées.",
   "m_1e47ed296567ab": "L’adresse du panneau (p. ex. {example}), ou collez un lien Xtream complet pour remplir votre connexion.",
   "m_1e47fcbd207e1f": "Adresse des sources",

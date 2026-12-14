@@ -3535,6 +3535,7 @@
   "m_093108a36cfeb1": "Der Release-Typ.",
   "m_0931cd10fc2286": "STARTTLS (meist 587)",
   "m_0931f6c8f585c5": "Schlagwort",
+  "m_0932b770d73de1": "Diese Einstellungen konnten nicht gespeichert werden.",
   "m_0933839a7171d6": "Letzter Fehler {when}",
   "m_0933f18fb2cb6b": {
     "one": "Import von {count} Zuschauer aus Plex fehlgeschlagen",
@@ -5781,6 +5782,7 @@
   "m_0f32bc5a30458e": "Diese Bibliothek enthält Titel, die die Altersgrenze {rating} ausblendet",
   "m_0f3386bd810cf4": "Wiedergabe starten, bevor die Usenet-Prüfung abgeschlossen ist",
   "m_0f364717d4ba79": "Noch nicht gespeicherte Änderungen der Vorlage: {settings}",
+  "m_0f368e99ff729e": "Mehrere Entwürfe verwenden diese Plugin-ID. Öffne den Entwurf über die Liste in Studio.",
   "m_0f3772f9b14afa": "Feinabstimmen",
   "m_0f3777a17b2bb3": "Auf Umwandlung per Prozessor gewechselt, damit die Wiedergabe weiterlief",
   "m_0f386fcfecaa27": "Stream eines Senders",
@@ -11576,6 +11578,7 @@
   "m_1e468132aa1882": "Diagramm",
   "m_1e468806073018": "Keine Geräte.",
   "m_1e468d2efbfa0c": "Vorlage {name} in der Vorschau ansehen",
+  "m_1e47123020f03b": "Ein anderer Entwurf verwendet bereits diese Plugin-ID.",
   "m_1e4771958aa129": "Auf dem Startbildschirm erscheinen nur die ausgewählten Zeilen.",
   "m_1e47ed296567ab": "Die Panel-Adresse (z. B. {example}), oder füge einen vollständigen Xtream-Link ein, um deine Anmeldung auszufüllen.",
   "m_1e47fcbd207e1f": "Quelladresse",

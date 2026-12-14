@@ -31,8 +31,9 @@ import (
 var ErrProjectNotFound = errors.New("studio: project not found")
 
 var (
-	errDraftIDInUse   = errors.New("Another draft already uses this plugin ID.")
-	errAmbiguousDraft = errors.New("More than one draft uses this plugin ID. Open the draft from the Studio list.")
+	errDraftIDInUse   = errors.New(extend.T("Another draft already uses this plugin ID.").Source)
+	errDraftSettings  = errors.New(extend.T("These settings could not be saved.").Source)
+	errAmbiguousDraft = errors.New(extend.T("More than one draft uses this plugin ID. Open the draft from the Studio list.").Source)
 )
 
 // Deps are the explicit dependencies for the Studio service.
@@ -500,7 +501,7 @@ func (s *Studio) saveFiles(ctx context.Context, id string, files map[string]stri
 		}
 		if err != nil {
 			s.mu.Unlock()
-			return nil, CompileResult{}, errors.New("Settings must contain valid JSON values.")
+			return nil, CompileResult{}, errDraftSettings
 		}
 	}
 	comp := s.CompileFiles(p.Files, "")

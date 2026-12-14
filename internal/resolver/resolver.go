@@ -463,8 +463,8 @@ type Service struct {
 	versionRankings          map[[32]byte]versionRanking
 	detailVariants           map[[32]byte]*detailVariantSnapshot        // bgMu; lazy detail labels
 	detailVariantWorkers     int                                        // bgMu
-	refills                  map[string]searchRefill                    // search key -> in-flight discovery; guarded by bgMu
-	refillRetryAfter         map[string]refillMark                      // next detail discovery allowed; guarded by bgMu
+	refills                  map[string]chan struct{}                   // search key -> in-flight cache refill; guarded by bgMu
+	refillRetryAfter         map[string]time.Time                       // next cache refill allowed; guarded by bgMu
 	speculativeBudgetUntil   map[string]time.Time                       // purpose -> cooloff after discovery-share exhaustion; guarded by bgMu
 	seaDexQueue              []seaDexJob                                // guarded by bgMu
 	seaDexPending            map[string]bool                            // guarded by bgMu
@@ -1663,7 +1663,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			if req.Prefer != "" {
 				selector, slotRelease = req.Prefer, res.Release.ID
 			}
-			s.refillSearchCache(t, true, true)
+			s.refillSearchCache(t)
 			return res, nil
 		}
 	}
@@ -1929,7 +1929,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		cachedIncomplete = false
 	}
 	if cachedIncomplete && playbackSearch(ctx) && !core.CachedIndexerSearch(ctx) {
-		s.refillSearchCache(t, true, true)
+		s.refillSearchCache(t)
 	}
 	// Allow a failed early slate to follow the search past the startup
 	// target, with one shared wait budget under the caller's play deadline.
@@ -2993,13 +2993,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	ctx, private := core.WithPrivateHashes(ctx)
 	key := searchCacheKey(req)
 	ls, _ := ctx.Value(liveSearchContextKey{}).(*liveSearch)
-	refillOwnsLive := ctx.Value(refillSearchContextKey{}) != nil
-	finishLive := func(results []core.Release) {
-		if !refillOwnsLive {
-			s.finishLiveSearch(ls, results)
-		}
-	}
-	speculative := core.SpeculativeIndexerWork(ctx)
+	finishLive := func(results []core.Release) { s.finishLiveSearch(ls, results) }
 	early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation)
 	readCache := func() (searchCacheEntry, bool) {
 		if fresh {
@@ -3066,11 +3060,11 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 			core.NoteSearchIncomplete(ctx)
 			gather.MarkIncomplete()
 		}
-		if refillOwnsLive && len(results) > 0 && err == nil {
+		if write, ok := ctx.Value(refillSearchContextKey{}).(*searchWrite); ok && len(results) > 0 && err == nil {
 			s.storeSearchCacheEntry(searchCacheEntry{
 				req: req, results: results, private: private.Hashes(),
 				incomplete: incomplete, gapUntil: gapUntil,
-			}, nil)
+			}, write)
 		}
 		return results, true, err
 	}
@@ -3092,67 +3086,15 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 	}
 
-	var mark refillMark
-	// A detail search starts before playback preparation. Join it rather
-	// than spending a second set of indexer requests for the same title.
-	if !fresh && !refillOwnsLive && !playbackSearch(ctx) {
-		s.bgMu.Lock()
-		refill := s.refills[key]
-		mark = s.refillRetryAfter[key]
-		s.bgMu.Unlock()
-		if refill.done != nil {
-			// Source preparation can use live candidates from the refill.
-			// Keep the same bound on waiting before starting its own search.
-			var bound <-chan time.Time
-			var prep *searchPreparation
-			if !speculative {
-				t := time.NewTimer(playStartDeadline)
-				defer t.Stop()
-				bound = t.C
-				prep = early
-			}
-			joined := time.Now()
-			results, complete, err := refill.wait(ctx, req, prep, bound)
-			if playbackSearch(ctx) {
-				s.logJoinedSearch(refill, joined, results, complete, err)
-			}
-			if err != nil || len(results) > 0 {
-				core.NoteSearchIncomplete(ctx)
-				gather.MarkIncomplete()
-				return results, false, err
-			}
-			entry, cacheHit = readCache()
-			if complete && speculative {
-				s.bgMu.Lock()
-				mark = s.refillRetryAfter[key]
-				s.bgMu.Unlock()
-			}
-		}
-	}
 	if usableCache(entry, cacheHit) {
 		return fromCache(entry), true, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	if speculative && mark.emptyFor != nil && s.now().Before(mark.until) &&
-		(searchCacheEntry{req: *mark.emptyFor}).serves(req) {
-		return nil, false, errRecentEmptyRefill
-	}
 	if s.speculativeBudgetPaused(ctx) {
 		finishLive(nil)
 		return nil, false, errSpeculativePaused
-	}
-	// A fresh Play never waits on a detail page's search, but its early
-	// checks take that search's rows as they arrive, while Play's own
-	// requests share the same sources' requests (newznab searchFlights).
-	if fresh && early != nil && !early.refreshingProfile && playbackSearch(ctx) && !refillOwnsLive && !core.OwnSourceRequests(ctx) {
-		s.bgMu.Lock()
-		refill := s.refills[key]
-		s.bgMu.Unlock()
-		if refill.done != nil && refill.searchesFresh() {
-			defer early.feedFrom(s, refill, req)()
-		}
 	}
 	// Keep fleet coverage separate from other searches in this Resolve.
 	// An early handoff marks the caller incomplete while the fleet can

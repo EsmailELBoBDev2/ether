@@ -335,7 +335,7 @@ func (m *Manager) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 	if len(skipIDs) > 0 {
 		ctx = core.WithIndexerSkip(ctx, skipIDs)
 	}
-	ctx = m.reuseWarmSearch(ctx, req, allClients)
+	m.logSearchAdmission(ctx, req)
 
 	if active == 0 {
 		statuses := make([]core.IndexerSearchStatus, len(slots))

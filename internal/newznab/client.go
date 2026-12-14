@@ -2067,7 +2067,7 @@ func (c *Client) Search(ctx context.Context, req core.SearchRequest) ([]core.Rel
 		return c.cachedCategoryListing(ctx, cats)
 	}
 	speculative := core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx)
-	cacheOnly := cacheOnlySearch(ctx, c, req)
+	cacheOnly := core.IndexerSearchCacheOnly(ctx, req.Fresh)
 	if req.Fresh && !cacheOnly {
 		ctx = context.WithValue(ctx, freshSearchKey{}, true)
 	} else {

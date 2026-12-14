@@ -445,7 +445,7 @@ func skipIndexerForRequest(ctx context.Context, req core.SearchRequest, cfg conf
 // the slowest indexer is done.
 func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	clients := m.Clients()
-	ctx = m.reuseWarmSearch(ctx, req, clients)
+	m.logSearchAdmission(ctx, req)
 	type slot struct {
 		results  []core.Release
 		err      error

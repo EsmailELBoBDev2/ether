@@ -123,7 +123,7 @@ func indexerChecks() []indexerCheck {
 			return lane.Waits, paceLane(ctx)
 		}},
 		{"newznab.cacheonly", lane.LiveSearch, false, func(ctx context.Context) (lane.Cell, lane.Read) {
-			cacheOnly := cacheOnlySearch(ctx, nil, core.SearchRequest{})
+			cacheOnly := core.IndexerSearchCacheOnly(ctx, false)
 			r := indexerLane(ctx)
 			r.CachedOnly = cacheOnly
 			return lane.Bool(!cacheOnly), r

@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
@@ -392,5 +395,40 @@ func TestSuccessfulPluginFallbackRecordsSkipReason(t *testing.T) {
 				t.Fatalf("trace should show the redacted reason: %+v, err=%v", entry.Trace, err)
 			}
 		})
+	}
+}
+
+func TestFailedPluginOpenNamesSourcesInConsoleOnly(t *testing.T) {
+	history := resolver.New(nil, nil, nil, config.Defaults(""), resolver.Options{})
+	t.Cleanup(func() { _ = history.Close() })
+	e := newSavedWinnerEnv(t, func(deps *adapters.KindResolverDeps) {
+		deps.Resolver = history
+	}, savedWinnerPriorityFixture{
+		resolve: func(context.Context) (plugins.Response, error) {
+			return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(`{"sources":[
+				{"id":"primary","label":"First library","pattern":"range","mime":"audio/flac","url":"https://media.example/dead.flac"},
+				{"id":"alternate","label":"Second library https://owner:private@media.example","pattern":"range","mime":"audio/flac","url":"https://media.example/dead.flac"}
+			]}`)}, nil
+		},
+	})
+	ctx := t.Context()
+	prepared, err := e.kr.AwaitKindSource(ctx, e.viewer, e.item.Key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.kr.OpenKind(prepared, e.viewer, e.item.Key, nil)
+	if !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("open error = %v, want the existing unavailable classification", err)
+	}
+	if strings.Contains(err.Error(), "First library") || strings.Contains(err.Error(), "file not found") {
+		t.Fatalf("public open error contains the console reason: %v", err)
+	}
+	const want = "First library: file not found · Second library [url]: file not found"
+	if got := events.PlaybackConsoleReason(err); got != want {
+		t.Fatalf("console reason = %q, want %q", got, want)
+	}
+	rows, _, readErr := history.History(ctx, resolver.HistoryFilter{TitleKey: e.item.Key})
+	if readErr != nil || len(rows) != 1 || rows[0].PlaybackReason != want || rows[0].ReleaseID != "" {
+		t.Fatalf("failed open trace = %+v, err=%v", rows, readErr)
 	}
 }

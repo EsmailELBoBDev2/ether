@@ -176,7 +176,7 @@ type PlaybackSessionFailedPayload struct {
 	Pictured         bool   `json:"pictured,omitempty" event:"label=Playback showed a picture"`
 	QualityProfile   string `json:"qualityProfile,omitempty" event:"label=Quality profile"`
 	RequestedAtMS    int64  `json:"requestedAtMs,omitempty" event:"label=Playback requested at;unit=ms"`
-	ConsoleReason    string `json:"consoleReason,omitempty" event:"label=Console playback reason"`
+	ConsoleReason    string `json:"consoleReason,omitempty" event:"label=Console playback reason;secret"`
 	ReasonCode       string `json:"reasonCode,omitempty" event:"label=Reason code;example=unreleased"`
 	Reason           string `json:"reason,omitempty" event:"label=Reason;example=not released until 12 Dec 2026"`
 	ReleaseDate      string `json:"releaseDate,omitempty" event:"label=Release date;example=2026-12-12"`

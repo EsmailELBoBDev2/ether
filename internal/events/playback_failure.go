@@ -33,6 +33,7 @@ func PlaybackConsoleReason(err error) string {
 // PlaybackHistoryOutcome adds the diagnostic only when writing owner history.
 func PlaybackHistoryOutcome(outcome core.AttemptOutcome, consoleReason string) core.AttemptOutcome {
 	if consoleReason != "" {
+		outcome.State = core.AttemptFailed
 		outcome.Code = "plugin_source_open_failed"
 		outcome.Detail = consoleReason
 	}

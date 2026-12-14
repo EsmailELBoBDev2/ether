@@ -2,6 +2,7 @@ package onair
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -231,6 +232,27 @@ func (s *Service) imports(ctx context.Context, reel string) ([]ImportJob, error)
 	}
 	return out, rows.Err()
 }
+func (j ImportJob) reelClip() ReelClip {
+	return ReelClip{ID: j.ID, Name: j.Name, Source: j.Source, Attribution: j.Attribution, Status: j.Status, Progress: j.Progress, Error: j.Error}
+}
+
+func (s *Service) importedReelClip(ctx context.Context, reel, id string) (ReelClip, error) {
+	var raw string
+	var job ImportJob
+	err := s.db.QueryRowContext(ctx, "SELECT data FROM onair_imports WHERE id=? AND reel_id=?", id, reel).Scan(&raw)
+	if err == sql.ErrNoRows {
+		// An import can create its clip between the first lookup and this one.
+		return s.reelClip(ctx, reel, id)
+	}
+	if err != nil {
+		return ReelClip{}, err
+	}
+	if err := json.Unmarshal([]byte(raw), &job); err != nil {
+		return ReelClip{}, err
+	}
+	return job.reelClip(), nil
+}
+
 func (s *Service) importClips(ctx context.Context, r Reel) (Reel, error) {
 	jobs, e := s.imports(ctx, r.ID)
 	for _, j := range jobs {
@@ -243,7 +265,7 @@ func (s *Service) importClips(ctx context.Context, r Reel) (Reel, error) {
 		if found {
 			continue
 		}
-		r.Clips = append(r.Clips, ReelClip{ID: j.ID, Name: j.Name, Source: j.Source, Attribution: j.Attribution, Status: j.Status, Progress: j.Progress, Error: j.Error})
+		r.Clips = append(r.Clips, j.reelClip())
 	}
 	return r, e
 }

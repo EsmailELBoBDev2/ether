@@ -4086,6 +4086,7 @@
   "m_0a57b9ca4a5180": "Esegui ogni",
   "m_0a57da959424bb": "Link dell'addon",
   "m_0a58e8bbfd0f5c": "Un limite su disco pari a 0 consente spazio illimitato. Per disattivarla, torna alle preimpostazioni e scegli Nessuna cache su disco.",
+  "m_0a5945f8244ed2": "Avvio",
   "m_0a5bcbdd19d2fe": "Sfondo",
   "m_0a5e0e61e1383c": {
     "many": "Tutti tranne {count} spettatori",
@@ -9835,6 +9836,7 @@
     "other": "Secondi"
   },
   "m_18d4f38ded7c87": "Notifiche",
+  "m_18d4f79fea045f": "Tempo da quando premi Riproduci a quando appare la prima immagine",
   "m_18d542e86eecf8": "Configura il suo account in Configurazione, poi verifica la connessione.",
   "m_18d650e4e87778": "Associato al proprietario",
   "m_18d7cb789a27d6": "Critico",

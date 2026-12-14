@@ -4187,6 +4187,7 @@
   "m_0a57b9ca4a5180": "Uruchamiaj co",
   "m_0a57da959424bb": "Link do dodatku",
   "m_0a58e8bbfd0f5c": "Limit dysku równy 0 oznacza brak ograniczeń. Aby wyłączyć pamięć podręczną, wróć do ustawień wstępnych i wybierz Bez pamięci podręcznej na dysku.",
+  "m_0a5945f8244ed2": "Start",
   "m_0a5bcbdd19d2fe": "Tło",
   "m_0a5e0e61e1383c": {
     "few": "Wszyscy oprócz {count} widzów",
@@ -10078,6 +10079,7 @@
     "other": "Sekundy"
   },
   "m_18d4f38ded7c87": "Powiadomienia",
+  "m_18d4f79fea045f": "Czas od naciśnięcia Odtwórz do wyświetlenia pierwszego obrazu",
   "m_18d542e86eecf8": "Skonfiguruj konto w Konfiguracji, a następnie przetestuj połączenie.",
   "m_18d650e4e87778": "Przejęty przez właściciela",
   "m_18d7cb789a27d6": "Krytyczny",

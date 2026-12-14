@@ -62,6 +62,7 @@ export type Play = {
   ended: number;
   bytes: number;
   watchedMs: number;
+  startMs?: number | null;
   completed: boolean;
   failedStart?: boolean;
   failovers: number;
@@ -207,6 +208,7 @@ export type PlayDetail = Play &
     ratingKey?: number;
     platform: string;
     durationMs: number;
+    startMs: number | null;
     ip?: string;
     networkReason?: string;
     avgBitrateKbps?: number;

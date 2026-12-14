@@ -3986,6 +3986,7 @@
   "m_0a57b9ca4a5180": "Ausführen alle",
   "m_0a57da959424bb": "Addon-Link",
   "m_0a58e8bbfd0f5c": "Ein Festplattenlimit von 0 erlaubt unbegrenzten Speicherplatz. Wähle unter Zurück zu Vorlagen die Option Kein Festplattencache, um ihn auszuschalten.",
+  "m_0a5945f8244ed2": "Start",
   "m_0a5bcbdd19d2fe": "Hintergrundbild",
   "m_0a5e0e61e1383c": {
     "one": "Alle außer {count} Zuschauer",
@@ -9594,6 +9595,7 @@
     "other": "Sekunden"
   },
   "m_18d4f38ded7c87": "Benachrichtigungen",
+  "m_18d4f79fea045f": "Zeit vom Drücken auf Wiedergabe bis zum ersten Bild",
   "m_18d542e86eecf8": "Richte das Konto unter Einrichtung ein und teste dann die Verbindung.",
   "m_18d650e4e87778": "Vom Besitzer beansprucht",
   "m_18d7cb789a27d6": "Kritisch",

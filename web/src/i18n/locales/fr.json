@@ -4086,6 +4086,7 @@
   "m_0a57b9ca4a5180": "Exécuter tous les",
   "m_0a57da959424bb": "Lien de l’addon",
   "m_0a58e8bbfd0f5c": "Une limite de disque de 0 autorise un espace illimité. Pour le désactiver, choisissez Pas de cache disque dans Retour aux préréglages.",
+  "m_0a5945f8244ed2": "Démarrage",
   "m_0a5bcbdd19d2fe": "Fond d’écran",
   "m_0a5e0e61e1383c": {
     "many": "Tout le monde sauf {count} spectateurs",
@@ -9835,6 +9836,7 @@
     "other": "Secondes"
   },
   "m_18d4f38ded7c87": "Notifications",
+  "m_18d4f79fea045f": "Temps écoulé entre l’appui sur Lecture et l’affichage de la première image",
   "m_18d542e86eecf8": "Configurez son compte dans Configuration, puis testez la connexion.",
   "m_18d650e4e87778": "Réclamé par le propriétaire",
   "m_18d7cb789a27d6": "Critique",

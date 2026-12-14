@@ -3986,6 +3986,7 @@
   "m_0a57b9ca4a5180": "Uitvoeren elke",
   "m_0a57da959424bb": "Add-on-link",
   "m_0a58e8bbfd0f5c": "Een schijflimiet van 0 staat onbeperkte ruimte toe. Kies Geen schijfcache onder Terug naar voorinstellingen om deze uit te schakelen.",
+  "m_0a5945f8244ed2": "Start",
   "m_0a5bcbdd19d2fe": "Achtergrond",
   "m_0a5e0e61e1383c": {
     "one": "Iedereen behalve {count} kijker",
@@ -9594,6 +9595,7 @@
     "other": "Seconden"
   },
   "m_18d4f38ded7c87": "Meldingen",
+  "m_18d4f79fea045f": "Tijd tussen het drukken op Afspelen en het verschijnen van het eerste beeld",
   "m_18d542e86eecf8": "Stel het account in onder Instellen en test daarna de verbinding.",
   "m_18d650e4e87778": "Geclaimd door de eigenaar",
   "m_18d7cb789a27d6": "Kritiek",

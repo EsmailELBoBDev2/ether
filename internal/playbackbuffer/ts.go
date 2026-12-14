@@ -126,7 +126,7 @@ func parseTS(b []byte) ([]TrackFacts, bool, bool) {
 				typ := v[i]
 				id := binary.BigEndian.Uint16(v[i+1:i+3]) & 8191
 				n := int(binary.BigEndian.Uint16(v[i+3:i+5]) & 4095)
-				if (typ != 0x1b && typ != 0x0f) || tracks[id] != nil || i+5+n > end || id == 0 || int(id) == pmt {
+				if (typ != tsH264 && typ != tsAAC) || tracks[id] != nil || i+5+n > end || id == 0 || int(id) == pmt {
 					return nil, false, false
 				}
 				tracks[id] = &tsTrack{fact: TrackFacts{PID: id, StreamType: typ}}
@@ -204,7 +204,6 @@ func finishPES(t *tsTrack) bool {
 // Accept repeated SPS/PPS when their bytes match the initial configuration.
 // Independence remains a property of the first picture.
 func h264(t *tsTrack, b []byte) bool {
-	var repeated []byte
 	vcl := false
 	for len(b) > 0 {
 		nal, rest, ok := mpegts.AnnexBNAL(b, true)
@@ -214,19 +213,17 @@ func h264(t *tsTrack, b []byte) bool {
 		typ := nal[0] & 31
 		switch typ {
 		case 7, 8:
-			if vcl {
+			if t.count == 0 && !t.firstVCL {
+				t.config = append(t.config, byte(typ), byte(len(nal)>>8), byte(len(nal)))
+				t.config = append(t.config, nal...)
+				if typ == 7 {
+					t.sps = true
+				} else {
+					t.pps = true
+				}
+			} else if !hasH264ParameterSet(t.config, nal) {
 				return false
 			}
-			config := &t.config
-			if t.count != 0 {
-				config = &repeated
-			} else if typ == 7 {
-				t.sps = true
-			} else {
-				t.pps = true
-			}
-			*config = append(*config, typ, byte(len(nal)>>8), byte(len(nal)))
-			*config = append(*config, nal...)
 		case 1, 5:
 			if !t.firstVCL {
 				t.fact.Independent = typ == 5 && t.sps && t.pps
@@ -236,7 +233,21 @@ func h264(t *tsTrack, b []byte) bool {
 		}
 		b = rest
 	}
-	return vcl && (len(repeated) == 0 || bytes.Equal(repeated, t.config))
+	return vcl
+}
+
+// Repeated SPS/PPS at later IDRs are normal. Match each against the
+// initial configuration without changing the first picture's independence or
+// the configuration fingerprint used across generations.
+func hasH264ParameterSet(config, nal []byte) bool {
+	for len(config) > 0 {
+		n := int(binary.BigEndian.Uint16(config[1:3]))
+		if bytes.Equal(config[3:3+n], nal) {
+			return true
+		}
+		config = config[3+n:]
+	}
+	return false
 }
 
 func adts(t *tsTrack, b []byte) bool {

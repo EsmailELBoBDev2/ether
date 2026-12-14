@@ -58,9 +58,17 @@ func (r *Runtime) probeEncoder(ctx context.Context, x *execution) (string, error
 	return "status-failure", err
 }
 
+func bufferRepresentationSupported(q core.HLSRequest) bool {
+	video, audio := transcode.HLSOutputCodecs(q)
+	return playbackbuffer.SupportsMPEGTSCodecs(video, audio)
+}
+
 // encoderRecoverySupported is shared with dead-boot retirement: lack of spare
 // capacity or a temporary RPC failure must not turn a recoverable plan terminal.
 func encoderRecoverySupported(q core.HLSRequest, encoder string) bool {
+	if !bufferRepresentationSupported(q) {
+		return false
+	}
 	if q.Decision.VideoCopy {
 		return transcode.ValidCopyTimeline(q)
 	}

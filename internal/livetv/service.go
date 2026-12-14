@@ -792,7 +792,7 @@ func itemFromTitle(t core.Title) Item {
 	return Item{Key: t.Key, Title: t.Title, DurationMS: t.Runtime.Milliseconds(), Summary: t.Summary, Rating: t.ContentRating, EnforcementRating: enf, Thumb: t.PosterPath, Art: t.BackdropPath, ShowKey: t.ShowKey, Season: t.Season, Episode: t.Episode, ReleasedMS: released}
 }
 func (s *Service) expand(ctx context.Context, c *Channel) error {
-	if err := prepareProgramming(c, s.o.Now()); err != nil {
+	if err := prepareProgramming(c, s.o.Now); err != nil {
 		return err
 	}
 	if c.Personal != nil {

@@ -172,7 +172,7 @@ func validateSlotIDs(c Channel) error {
 	return nil
 }
 
-func prepareProgramming(c *Channel, now time.Time) error {
+func prepareProgramming(c *Channel, now func() time.Time) error {
 	if err := validateSlotIDs(*c); err != nil {
 		return err
 	}
@@ -191,7 +191,7 @@ func prepareProgramming(c *Channel, now time.Time) error {
 			}
 		}
 	}
-	today := now.In(zoneOf(c.Timezone)).Format("2006-01-02")
+	var today string
 	var prepare func([]ProgramSource, string, string)
 	prepare = func(sources []ProgramSource, prefix, date string) {
 		for i := range sources {
@@ -203,6 +203,9 @@ func prepareProgramming(c *Channel, now time.Time) error {
 				if date != "" {
 					src.StartDate = date
 				} else if src.StartDate == "" {
+					if today == "" {
+						today = now().In(zoneOf(c.Timezone)).Format("2006-01-02")
+					}
 					src.StartDate = today
 				}
 			}

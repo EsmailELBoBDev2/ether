@@ -975,7 +975,7 @@ func (s *Service) Observe(ctx context.Context, t *core.Title, r core.Release) {
 	if err := s.remember(ctx, f, *t, r, policy); err != nil {
 		return
 	}
-	s.recordVerifiedRelease(ctx, f, *t, r, policy, playbackEvidenceReason, -1, s.currentGatePolicy())
+	s.recordVerifiedRelease(ctx, f, *t, r, policy, playbackEvidenceReason, -1, s.currentGatePolicy(), releaseCheckScopes(s.cfg()).forProtocol(cmp.Or(r.Protocol, f.Protocol)))
 }
 
 // Candidates serves remembered descriptors locally; playback still applies its

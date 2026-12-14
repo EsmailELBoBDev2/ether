@@ -1,7 +1,7 @@
-import type { AttemptOutcome } from "./types";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { getLocale, t, tn, tx } from "../../i18n";
+import type { AttemptOutcome } from "./types";
 import { formatBitrate, fixed, formatPercent } from "../../lib/format";
 import { decisionErrorSummary } from "../../lib/quality-fallback";
 import type { ExperienceCause, ExperienceMetrics, ReasonKind } from "./types";
@@ -171,9 +171,11 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
       return t("Left before the picture appeared");
     case "no_release":
     case "no_matching_version":
-      return outcome.candidates == null
-        ? t("No playable version found")
-        : `${t("No playable version found")}. ${t("Search results ({count})", { count: outcome.candidates })}`;
+      if (outcome.candidates != null) {
+        return `${t("No playable version found")}. ${t("Search results ({count})", { count: outcome.candidates })}`;
+      }
+      reason ||= outcome.detail || t("No playable version found");
+      break;
     case "source_missing":
       return t("Part of the release is missing");
     case "timeout":

@@ -127,11 +127,11 @@ func (s *Service) recordAttempt(ctx context.Context, r playSnapshot, start time.
 		attempt_ms=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.attempt_ms ELSE excluded.attempt_ms END
 		WHERE stats_plays.attempt_ms IS NOT NULL AND stats_plays.updated<=excluded.updated`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device,
-		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false))
+		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false, true))
 	return err
 }
 
-func encodeAttemptOutcome(o core.AttemptOutcome, problem string, played bool) string {
+func encodeAttemptOutcome(o core.AttemptOutcome, problem string, played, ended bool) string {
 	if o.IsZero() {
 		switch {
 		case problem == core.AppStoppedWaiting:
@@ -140,8 +140,10 @@ func encodeAttemptOutcome(o core.AttemptOutcome, problem string, played bool) st
 			o = core.AttemptOutcome{State: core.AttemptFailed, Stage: "playback", Detail: problem}
 		case played:
 			o = core.AttemptOutcome{State: core.AttemptSucceeded, Stage: "playback"}
-		default:
+		case ended:
 			o = core.AttemptOutcome{State: core.AttemptFailed, Stage: "playback", Code: "left_before_picture"}
+		default:
+			o = core.AttemptOutcome{State: core.AttemptPending, Stage: "playback"}
 		}
 	}
 	raw, _ := json.Marshal(o)

@@ -40,7 +40,7 @@ export type Summary = {
 };
 
 export type AttemptOutcome = {
-  state: "succeeded" | "failed" | "deferred" | "canceled" | "rejected" | "empty";
+  state: "pending" | "succeeded" | "failed" | "deferred" | "canceled" | "rejected" | "empty";
   code?: string;
   detail?: string;
   stage?: string;

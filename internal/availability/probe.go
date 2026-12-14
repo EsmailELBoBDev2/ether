@@ -313,8 +313,8 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 						result = "verified"
 					}
 					_, e := s.db.ExecContext(ctx, `UPDATE availability_releases SET check_at=?,check_result=?,check_scope=?
- WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=0 AND state<>'verified'`,
-						s.now().Unix(), result, input.checkScopes.forProtocol(r.Protocol), r.ID, t.Key, src.ID, src.Generation)
+ WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND check_identity=? AND state<>'verified' AND NOT (state='unknown' AND revision>0)`,
+						s.now().Unix(), result, input.checkScopes.forProtocol(r.Protocol), r.ID, t.Key, src.ID, src.Generation, releaseCheckIdentity(r, src.Protocol))
 					if e != nil {
 						return e
 					}
@@ -331,11 +331,15 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			}
 			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" && input.usable(core.ProtocolTorrent) {
 				if verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)] {
-					s.recordVerifiedRelease(ctx, src, t, accepted, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
+					s.recordVerifiedRelease(ctx, src, t, accepted, policy, "Cached by a configured debrid provider", 1, input.gatePolicy, input.checkScopes.torrent)
 				} else if definitiveCache {
-					_, _ = s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,check_at=?,check_result='unavailable',check_scope=?,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND state<>'verified'`,
-						s.now().Unix(), input.checkScopes.forProtocol(accepted.Protocol), policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation)
-					s.publishConsoleEvidence(ctx, t.Key, accepted, src.ID, policy, 0)
+					res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,check_at=?,check_result='unavailable',check_scope=?,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND check_identity=? AND state<>'verified' AND NOT (state='unknown' AND revision>0)`,
+						s.now().Unix(), input.checkScopes.torrent, policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation, releaseCheckIdentity(accepted, src.Protocol))
+					if err == nil {
+						if n, _ := res.RowsAffected(); n > 0 {
+							s.publishConsoleEvidence(ctx, t.Key, accepted, src.ID, policy, 0)
+						}
+					}
 				}
 			}
 			if s.isGateOpen(ctx, input.gatePolicy, t.Key) {

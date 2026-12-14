@@ -5,6 +5,7 @@ import "time"
 type AttemptState string
 
 const (
+	AttemptPending   AttemptState = "pending"
 	AttemptSucceeded AttemptState = "succeeded"
 	AttemptFailed    AttemptState = "failed"
 	AttemptDeferred  AttemptState = "deferred"

@@ -205,9 +205,9 @@ func (p PlaybackSessionFailedPayload) AttemptOutcome() core.AttemptOutcome {
 	switch p.ReasonCode {
 	case "canceled":
 		state = core.AttemptCanceled
-	case "source_cooldown", "indexer_budget_exhausted", "source_budget_exhausted", "search_paused", "download_service_busy", "preparing", "download_queued":
+	case "source_cooldown", "indexer_budget_exhausted", "source_budget_exhausted", "search_paused", "download_service_busy", "preparing", "download_queued", "more_candidates":
 		state = core.AttemptDeferred
-	case "content_rating", "content_policy", "bedtime", "access_denied", "release_identity_rejected":
+	case "content_rating", "content_policy", "bedtime", "access_denied", "release_identity_rejected", "wrong_content", "release_rejected":
 		state = core.AttemptRejected
 	case "no_release", "no_matching_version":
 		state = core.AttemptEmpty
@@ -227,6 +227,14 @@ func ClassifyAttempt(stage string, err error, title *core.Title, detail string) 
 	}
 	p := PlaybackSessionFailedPayload{Stage: stage, Error: logredact.Source(detail)}
 	p.SetPlaybackFailureReason(err, title)
+	switch {
+	case errors.Is(err, core.ErrMoreCandidates):
+		p.ReasonCode = "more_candidates"
+	case errors.Is(err, core.ErrWrongContent) && p.ReasonCode != "track_not_in_release":
+		p.ReasonCode = "wrong_content"
+	case errors.Is(err, core.ErrReleaseRejected) && p.ReasonCode == "playback_failed":
+		p.ReasonCode = "release_rejected"
+	}
 	outcome := p.AttemptOutcome()
 	outcome.RetryAt = core.SourceRetryAt(err)
 	return outcome

@@ -96,7 +96,7 @@ function statusCell(p: Play) {
           </Badge>
         ) : null}
       </div>
-      {p.error || (p.failedStart && p.attemptOutcome) ? (
+      {p.error || (p.failedStart && p.attemptOutcome?.state === "failed") ? (
         <p className="text-xs text-danger" title={p.error}>
           {failedReason(p.error, p.attemptOutcome)}
         </p>

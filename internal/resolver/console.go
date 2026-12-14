@@ -336,11 +336,11 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	if t == nil {
 		return nil, fmt.Errorf("resolver: nil title")
 	}
-	start := time.Now()
+	started := time.Now()
 	ctx, queries := core.WithSearchLog(ctx)
 	trace := Trace{At: s.now(), TitleKey: t.Key, TitleName: consoleTitleName(t), Profile: opts.Profile}
 	defer func() {
-		trace.TotalDuration = time.Since(start)
+		trace.TotalDuration = time.Since(started)
 		trace.Queries, trace.QueriesDropped = queries.Queries()
 		if answer != nil {
 			trace.Winner = answer.Winner
@@ -367,12 +367,14 @@ func (s *Service) SearchReleases(ctx context.Context, t *core.Title, opts Search
 	library, _, _, _ := s.libraryCandidates(ctx, req, sreq, profile, "", nil, true)
 	library = append(library, s.localFilesFor(ctx, sreq)...)
 	trace.Profile = profile.Name
+	start := time.Now()
 	var results []core.Release
 	var cached bool
 	if s.indexer != nil {
 		fresh := opts.Fresh || s.searchNeedsRefresh(ctx, t, sreq)
 		searchCtx := withSeasonSplit(ctx, wantedAudio(profile, nil, s.catalogLanguage()), t)
 		results, cached, err = s.searchConsoleTitle(searchCtx, req, &sreq, profile, fresh, opts.Fresh)
+		trace.SearchDuration = time.Since(start)
 		if err != nil && len(library) == 0 {
 			return nil, err
 		}

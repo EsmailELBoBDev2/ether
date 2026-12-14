@@ -156,7 +156,7 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 
 // recordVerifiedRelease marks a remembered release observation verified and
 // opens availability_gate through the single shared rule for movies and episodes.
-func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy, reason string, consoleVerified int, gatePolicy string) {
+func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, policy, reason string, consoleVerified int, gatePolicy, scope string) {
 	now := s.now()
 	if t.Adult || (!t.IsReleased(now) && t.Type != core.TypeEpisode) {
 		return
@@ -165,16 +165,16 @@ func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed,
 	retry := now.Add(6 * time.Hour).Unix()
 	res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='verified',reason=?,verified_at=?,checked_id=?,check_at=?,check_result='verified',check_scope=?,
  first_verified=CASE WHEN first_verified=0 THEN ? ELSE first_verified END,
- policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND NOT (state='unknown' AND revision>0)`,
-		reason, nowTS, r.ID, nowTS, releaseCheckScopes(s.cfg()).forProtocol(r.Protocol), nowTS, policy, retry, r.ID, t.Key, f.ID, f.Generation)
+ policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND check_identity=? AND NOT (state='unknown' AND revision>0)`,
+		reason, nowTS, r.ID, nowTS, scope, nowTS, policy, retry, r.ID, t.Key, f.ID, f.Generation, releaseCheckIdentity(r, f.Protocol))
 	if err != nil {
 		s.log.Debug("availability verified observation could not be saved", "error", err)
 		return
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
 		_ = s.openGate(ctx, gatePolicy, t.Key, f.ID, nowTS)
+		s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, consoleVerified)
 	}
-	s.publishConsoleEvidence(ctx, t.Key, r, f.ID, policy, consoleVerified)
 }
 
 func (s *Service) gateChanged() {
@@ -605,16 +605,16 @@ func (s *Service) matchRetainedAndOpenGate(ctx context.Context, titles map[core.
 		for chunk := range store.Chunks(dedup, relBatch) {
 			var sb strings.Builder
 			sb.Grow(256 + len(chunk)*28)
-			sb.WriteString(`INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest) VALUES `)
-			args := make([]any, 0, len(chunk)*13)
+			sb.WriteString(`INSERT INTO availability_releases(id,rating_key,source_id,generation,payload,title,name,protocol,first_seen,last_seen,priority,policy,policy_digest,check_identity) VALUES `)
+			args := make([]any, 0, len(chunk)*14)
 			for i, o := range chunk {
 				if i > 0 {
 					sb.WriteByte(',')
 				}
-				sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, releasePolicyDigest(o.r))
+				sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+				args = append(args, o.r.ID, o.t.Key, o.feed.ID, o.feed.Generation, o.p.raw, o.t.Title, o.r.Name, cmp.Or(o.r.Protocol, o.feed.Protocol), o.p.seen, o.p.seen, o.t.Popularity, input.policy, releasePolicyDigest(o.r), releaseCheckIdentity(o.r, o.feed.Protocol))
 			}
-			sb.WriteString(` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET generation=excluded.generation,payload=excluded.payload,policy_digest=excluded.policy_digest,first_seen=excluded.first_seen,last_seen=excluded.last_seen,state='observed',verified_at=0,check_at=0,check_result='',check_scope='',first_verified=0,next_check=0,revision=availability_releases.revision+1 WHERE availability_releases.generation<>excluded.generation`)
+			sb.WriteString(` ON CONFLICT(id,rating_key,source_id) DO UPDATE SET generation=excluded.generation,payload=excluded.payload,policy_digest=excluded.policy_digest,first_seen=excluded.first_seen,last_seen=excluded.last_seen,state='observed',verified_at=0,check_at=0,check_result='',check_scope='',check_identity=excluded.check_identity,first_verified=0,next_check=0,revision=availability_releases.revision+1 WHERE availability_releases.generation<>excluded.generation`)
 			if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
 				return
 			}

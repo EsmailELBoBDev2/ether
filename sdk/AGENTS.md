@@ -451,7 +451,7 @@ than billed as guest wall time):
 | Route group | Effective deadline | Effective unit budget |
 |---|---|---|
 | `/stream/*`, `/ether/open*` | 3 s (60 s for Stremio add-on `/stream/*`) | 30,000 units (600,000 for Stremio `/stream/*`) |
-| `/ether/search`, `/ether/files/*` (source category search) | 10 s | 100,000 units |
+| `/ether/search`, `/ether/files/*`, `/ether/nzb/*` (source category search and release lookup) | 10 s | 100,000 units |
 | `/subtitles/*`, `/ether/subtitles/*` | 5 s (10 s for Stremio add-ons) | 50,000 units (100,000 for Stremio) |
 | `/ether/v1/kinds/*/resolve` | 12 s | 120,000 units |
 | `/ether/v1/kinds/*/live/resolve`, `/ether/v1/kinds/*/match` | 5 s | 50,000 units |
@@ -558,6 +558,13 @@ To serve Music or Books searches too, declare
 `{files: [{path, size}]}`) and `openStream` with `file` / `fileIndex`. Declare
 the host the opened URL lives on in `permissions.network`. See
 "Source plugins that answer category searches" in docs/plugin-kinds.md.
+
+For Usenet releases, a category search can supply `ether.nzbXml` (inline XML),
+`ether.nzb` (an ID served by `sourceNZB` / `SourceNZB` / `source_nzb`), or
+`ether.nzbRef` (a permanent reference from `nzb_request`). Give the result an
+`ether.releaseName` and, if needed, an `ether.password` for its archive. Ether
+stores the NZB and uses the owner's Usenet provider for checks and playback.
+See [the NZB example](../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 
 If the file is already on disk in a folder the owner granted you, skip the
 lazy round trip: with `folders:read`, answer the same searches with

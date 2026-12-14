@@ -82,3 +82,8 @@ file listings, `timeoutMs` for Usenet availability checks, and
 [Source queries](plugin-kinds.md) for usage and retry examples. Hosted SDK
 route contexts expose the API revision as `hostApiVersion` in TypeScript and
 `HostAPIVersion` in Go. Continue to declare protocol 1 in the manifest.
+
+The [Source discovery chapter](/ether/plugins/reference/host-sources) includes a
+category search example that supplies an NZB and its archive password. See
+[the wire contract](plugin-kinds.md#supply-an-nzb-from-a-category-search) for
+the inline XML, route ID and vault reference forms.

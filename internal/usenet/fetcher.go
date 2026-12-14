@@ -28,6 +28,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/yenc"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Defaults for Options.
@@ -567,7 +569,7 @@ func bodyOutcome(err error) string {
 }
 
 // logBodyFetch is called only when debug logging is enabled.
-func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, wire int64, duration, poolWait time.Duration, hedged bool, err error) {
+func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, byteField string, bytes int64, duration, poolWait time.Duration, hedged bool, err error) {
 	n := f.bodyLogSeq.Add(1)
 	if n%50 != 1 && duration < 500*time.Millisecond {
 		return
@@ -579,7 +581,7 @@ func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, wir
 	f.log.Debug("usenet: body fetched",
 		"provider", cmp.Or(p.cfg.Name, p.cfg.ID),
 		"prio", prio,
-		"wire_bytes", wire,
+		byteField, bytes,
 		"decoded_bytes", decoded,
 		"duration", duration,
 		"pool_wait", poolWait,
@@ -624,12 +626,16 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		debug := debuggate.Enabled(ctx, f.log)
 		var start time.Time
 		var poolWait *time.Duration
-		bctx, bspan := beginBodySpan(ctx, p, prio)
-		if debug || bspan != nil {
+		bctx := ctx
+		var waitSpan trace.Span
+		if telemetry.Enabled() {
+			bctx, waitSpan = startBodyTrace(ctx, p, prio, "usenet.body.wait")
+		}
+		if debug || waitSpan != nil {
 			poolWait = new(time.Duration)
 			bctx = context.WithValue(bctx, poolWaitKey{}, poolWait)
 		}
-		if prio == core.PriorityLive || debug || bspan != nil {
+		if prio == core.PriorityLive || debug {
 			start = time.Now()
 		}
 		var wire int64
@@ -638,15 +644,19 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		if e == nil {
 			e = validateArticleSlot(ctx, part)
 		}
-		if bspan != nil {
+		if waitSpan != nil {
 			hedged, _ := ctx.Value(hedgedKey{}).(*atomic.Bool)
-			bspan.end(p, prio, part, wire, *poolWait, time.Since(start), hedged, e)
+			waitSpan.SetAttributes(
+				attribute.Bool("usenet.hedged", hedged != nil && hedged.Load()),
+				attribute.Int64("usenet.pool_wait_ms", poolWait.Milliseconds()),
+			)
+			finishBodyTrace(waitSpan, bodyTraceOutcome(ctx, e))
 		}
 		if e == nil && prio == core.PriorityLive {
 			p.noteLiveFetch(time.Since(start))
 		}
 		if debug {
-			f.logBodyFetch(p, prio, part, wire, time.Since(start), *poolWait, false, e)
+			f.logBodyFetch(p, prio, part, "settlement_bytes", wire, time.Since(start), *poolWait, false, e)
 		}
 		return e
 	})

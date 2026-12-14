@@ -5,8 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -18,68 +18,118 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// This file holds the body-fetch span and metrics. Every entry point is gated
-// on telemetry.Enabled, so with telemetry off a body fetch pays one check.
+// bodyWire partitions the socket reads between successive BODY replies. A
+// buffered read can contain bytes for a later reply; those bytes belong to the
+// attempt that performed the read. Every socket byte is counted at most once.
+type bodyWire struct {
+	conn *Conn
+	mark int64
+}
 
-// bodySpan is one provider attempt of a body fetch. It is nil when telemetry
-// is off, and its methods accept a nil receiver.
+func newBodyWire(c *Conn) bodyWire {
+	return bodyWire{conn: c, mark: c.wireBytes()}
+}
+
+func (w *bodyWire) take() int64 {
+	now := w.conn.wireBytes()
+	n := now - w.mark
+	w.mark = now
+	return n
+}
+
+// bodySpan describes one physical attempt. A caller waiting on a shared
+// result has its own wait span and does not own any socket reads.
 type bodySpan struct {
 	span     trace.Span
 	provider string
+	prio     core.Priority
+	start    time.Time
 }
 
-// beginBodySpan opens a usenet.body span for one provider attempt and returns
-// the context the attempt should run under, so nested work joins the span.
-func beginBodySpan(ctx context.Context, p *pool, prio core.Priority) (context.Context, *bodySpan) {
-	if !telemetry.Enabled() {
-		return ctx, nil
-	}
+func startBodyTrace(ctx context.Context, p *pool, prio core.Priority, name string) (context.Context, trace.Span) {
 	class := telemetry.Interactive
 	if prio == core.PriorityPrefetch || core.IsBackgroundCheck(ctx) {
 		class = telemetry.Background
 	}
-	provider := telemetryProvider(p)
-	ctx, span := telemetry.Start(ctx, class, "usenet.body",
-		attribute.String("usenet.provider", provider),
+	return telemetry.Start(ctx, class, name,
+		attribute.String("usenet.provider", telemetryProvider(p)),
 		attribute.Int("usenet.prio", int(prio)),
 	)
-	return ctx, &bodySpan{span: span, provider: provider}
 }
 
-// end sets the outcome attributes, ends the span and records the body metrics.
-func (b *bodySpan) end(p *pool, prio core.Priority, part *yenc.Part, wire int64, poolWait, d time.Duration, hedged *atomic.Bool, err error) {
-	if b == nil {
-		return
+func beginBodySpan(ctx context.Context, p *pool, prio core.Priority, hedged bool) *bodySpan {
+	if !telemetry.Enabled() {
+		return nil
 	}
-	provider := b.provider
-	outcome := bodyOutcome(err)
+	_, span := startBodyTrace(ctx, p, prio, "usenet.body")
+	span.SetAttributes(attribute.Bool("usenet.hedged", hedged))
+	return &bodySpan{span: span, provider: telemetryProvider(p), prio: prio, start: time.Now()}
+}
+
+func bodyTraceOutcome(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, errHedgeWon), errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), errHedgeWon):
+		return "hedge-won"
+	case errors.Is(err, context.Canceled) && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded):
+		return "superseded"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		return bodyOutcome(err)
+	}
+}
+
+func finishBodyTrace(span trace.Span, outcome string) {
+	span.SetAttributes(attribute.String("usenet.outcome", outcome))
+	switch outcome {
+	case "ok", "canceled", "hedge-won", "superseded":
+	default:
+		span.SetStatus(codes.Error, outcome)
+	}
+	span.End()
+}
+
+// end settles the measured portion of the attempt, including partial reads.
+// The returned delta can also be used as input to a separate budget charge.
+func (b *bodySpan) end(ctx context.Context, w *bodyWire, part *yenc.Part, poolWait time.Duration, err error) int64 {
+	wire := w.take()
+	if b == nil {
+		return wire
+	}
+	outcome := bodyTraceOutcome(ctx, err)
 	decoded := 0
 	if part != nil {
 		decoded = len(part.Data)
 	}
-	isHedged := hedged != nil && hedged.Load()
 	b.span.SetAttributes(
 		attribute.Int64("usenet.wire_bytes", wire),
 		attribute.Int("usenet.decoded_bytes", decoded),
 		attribute.Int64("usenet.pool_wait_ms", poolWait.Milliseconds()),
-		attribute.Bool("usenet.hedged", isHedged),
-		attribute.String("usenet.outcome", outcome),
 	)
-	if outcome != "ok" {
-		b.span.SetStatus(codes.Error, outcome)
-	}
-	b.span.End()
-
 	ins := bodyInstruments()
-	ctx := context.Background()
-	attrs := metric.WithAttributes(attribute.String("provider", provider), attribute.Int("prio", int(prio)))
-	ins.duration.Record(ctx, d.Seconds(), metric.WithAttributes(
-		attribute.String("provider", provider),
-		attribute.Int("prio", int(prio)),
+	attrs := metric.WithAttributes(attribute.String("provider", b.provider), attribute.Int("prio", int(b.prio)))
+	ins.duration.Record(ctx, time.Since(b.start).Seconds(), metric.WithAttributes(
+		attribute.String("provider", b.provider),
+		attribute.Int("prio", int(b.prio)),
 		attribute.String("outcome", outcome),
 	))
 	ins.poolWait.Record(ctx, poolWait.Seconds(), attrs)
 	ins.bytes.Add(ctx, wire, attrs)
+	finishBodyTrace(b.span, outcome)
+	return wire
+}
+
+func bodyFlightTraceContext(base, caller context.Context) context.Context {
+	if telemetry.Enabled() {
+		return trace.ContextWithSpanContext(base, trace.SpanContextFromContext(caller))
+	}
+	return base
+}
+
+func noteJoinedBody(ctx context.Context) {
+	if telemetry.Enabled() {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("usenet.shared_result", true))
+	}
 }
 
 // latencyBuckets are the explicit bounds, in seconds, for the body latency

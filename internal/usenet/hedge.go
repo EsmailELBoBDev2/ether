@@ -204,6 +204,8 @@ func (r *hedgeRace) wasted(n int64) {
 	}
 }
 
+var errHedgeWon = errors.New("usenet: hedge delivered the article")
+
 type hedgeResult struct {
 	part *yenc.Part
 	err  error
@@ -289,6 +291,7 @@ func (f *Fetcher) bodyLive(ctx context.Context, id string, groups []string, prog
 			primary, primaryErr, timerC = nil, r.err, nil
 		case r := <-hedged:
 			if r.err == nil {
+				pcancelCause(errHedgeWon)
 				ok = true
 				return r.part, nil
 			}
@@ -342,7 +345,7 @@ func (f *Fetcher) startHedge(ctx context.Context, id string, groups []string, pr
 		}
 		if !start.IsZero() {
 			// reserveHedge takes a slot immediately or skips the attempt.
-			f.logBodyFetch(target, core.PriorityLive, part, wire, time.Since(start), 0, true, err)
+			f.logBodyFetch(target, core.PriorityLive, part, "wire_bytes", wire, time.Since(start), 0, true, err)
 		}
 		if superseded(hctx, ctx) {
 			out <- hedgeResult{err: context.Canceled}

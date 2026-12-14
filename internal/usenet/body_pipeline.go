@@ -21,7 +21,7 @@ type bodyKey struct {
 type bodyFlight struct {
 	key          bodyKey
 	ctx          context.Context
-	cancel       context.CancelFunc
+	cancel       context.CancelCauseFunc
 	done         chan struct{}
 	waiters      int
 	shared       bool
@@ -109,6 +109,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 	p.bodyMu.Lock()
 	if f := p.joinBodyLocked(key, speculative); f != nil {
 		p.bodyMu.Unlock()
+		noteJoinedBody(ctx)
 		return p.waitBody(ctx, key, f)
 	}
 	p.bodyMu.Unlock()
@@ -137,6 +138,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		f = p.joinBodyLocked(key, speculative)
 	}
 	if f != nil {
+		noteJoinedBody(ctx)
 		p.bodyAdmission.Release(prio)
 	} else {
 		p.mu.Lock()
@@ -153,7 +155,7 @@ func (p *pool) bodyOnce(ctx context.Context, key bodyKey, speculative bool, prog
 		if until := burstUntil(ctx); time.Now().Before(until) {
 			base = context.WithValue(base, burstKey{}, until)
 		}
-		fctx, cancel := context.WithCancel(base)
+		fctx, cancel := context.WithCancelCause(bodyFlightTraceContext(base, ctx))
 		f = &bodyFlight{key: key, ctx: fctx, cancel: cancel, done: make(chan struct{}), waiters: 1}
 		f.yieldable = prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx)
 		if progress != nil {
@@ -259,7 +261,7 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 		// A BODY already sent for an article delivered by another fetch is
 		// read and discarded rather than cut, which would break the socket.
 		if f.waiters == 0 && !(f.started && errors.Is(context.Cause(ctx), core.ErrArticleSuperseded)) {
-			f.cancel()
+			f.cancel(context.Cause(ctx))
 		}
 		p.bodyMu.Unlock()
 		return nil, maxEncodedBody(p.o.MaxArticleSize), ctx.Err()
@@ -342,7 +344,7 @@ func (p *pool) completeBody(f *bodyFlight, part *yenc.Part, err error) {
 		p.signalRaisedLocked()
 	}
 	f.part, f.err = part, err
-	f.cancel()
+	f.cancel(nil)
 	close(f.done)
 	p.bodyMu.Unlock()
 	p.bodyAdmission.Release(f.key.prio)
@@ -552,7 +554,14 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 	var timedOutTail bool
 	lastReplayed := false
 	beforeWire := c.wireBytes()
-	mark := beforeWire
+	wire := newBodyWire(c)
+	var spans []*bodySpan
+	if telemetry.Enabled() {
+		spans = make([]*bodySpan, len(batch))
+		for i, f := range batch {
+			spans[i] = beginBodySpan(f.ctx, p, prio, false)
+		}
+	}
 	batchStart := time.Now()
 	opt := &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize}
 	var report func(yenc.Header, []byte)
@@ -586,9 +595,11 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 			p.bodyMu.Unlock()
 		}
 		bodyStarted := c.bodyStarted
-		now := c.wireBytes()
-		f.wire += now - mark
-		mark = now
+		var span *bodySpan
+		if spans != nil {
+			span = spans[i]
+		}
+		f.wire += span.end(f.ctx, &wire, part, f.poolWait, err)
 		if err != nil && bodyStarted {
 			// An abandoned body's unread remainder is unknown.
 			f.wire += maxEncodedBody(p.o.MaxArticleSize)
@@ -719,7 +730,7 @@ func (p *pool) hasBodyWork() bool {
 func (p *pool) cancelBodies() {
 	p.bodyMu.Lock()
 	for _, f := range p.bodyFlights {
-		f.cancel()
+		f.cancel(nil)
 	}
 	p.bodyMu.Unlock()
 }
@@ -770,7 +781,7 @@ func (p *pool) requeueBodies(replay []*bodyFlight, prio core.Priority) {
 	for _, f := range replay {
 		f.started = false
 		if f.waiters == 0 || f.ctx.Err() != nil {
-			f.cancel()
+			f.cancel(nil)
 			abandoned = append(abandoned, f)
 			continue
 		}

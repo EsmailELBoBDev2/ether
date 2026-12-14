@@ -429,6 +429,8 @@ type hlsList struct {
 	renewalRead     hlsAlignedSnap
 	renewalPosition sourcePosition
 	renewalEnd      hlsAlignedSnap
+	renewalReload   context.Context
+	stopReload      context.CancelFunc
 }
 
 func (g *inputGrant) hlsIfAny() *hlsInput {
@@ -1469,6 +1471,16 @@ func (h *hlsInput) poll(raw string) {
 		}
 		ctx, cancel := context.WithTimeout(h.g.ctx, max(2*time.Second, l.target))
 		res, err := s.relayFetch(ctx, cancel, h.g, raw, &http.Request{Header: http.Header{}})
+		h.mu.Lock()
+		sealed := l.renewalEnd.body != nil
+		h.mu.Unlock()
+		if sealed {
+			if res != nil {
+				res.Body.Close()
+			}
+			cancel()
+			return
+		}
 		var events []UpstreamEvent
 		if err == nil && res.StatusCode == http.StatusOK {
 			b, rerr := io.ReadAll(io.LimitReader(res.Body, relayManifestLimit+1))

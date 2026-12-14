@@ -827,8 +827,7 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h := g.hlsIfAny(); h != nil {
-		if end, ok := h.endedManifest(raw); ok {
-			s.writeRelayManifest(w, g, end.base, end.body, true)
+		if s.serveEndedRelayManifest(w, g, h, raw) {
 			return
 		}
 		if g.refreshable && g.ownedRelay.Load() {
@@ -874,11 +873,10 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		// A reload already in flight when a renewal seals this rendition
 		// must still see EOF, even if the old token has just expired.
 		if h := g.hlsIfAny(); h != nil {
-			if end, ok := h.endedManifest(raw); ok {
+			if s.serveEndedRelayManifest(w, g, h, raw) {
 				if res != nil {
 					res.Body.Close()
 				}
-				s.writeRelayManifest(w, g, end.base, end.body, true)
 				return
 			}
 		}
@@ -1037,12 +1035,22 @@ func (s *Service) serveRelayManifest(w http.ResponseWriter, g *inputGrant, raw s
 		b, events = h.mediaFor(raw, b, base, true)
 		h.deliver(events)
 		if g.splitPrograms.Load() {
-			if ended, ok := h.endedManifest(raw); ok {
-				b, base = ended.body, ended.base
+			if s.serveEndedRelayManifest(w, g, h, raw) {
+				return
 			}
 		}
 	}
 	s.writeRelayManifest(w, g, base, b, hls)
+}
+
+func (s *Service) serveEndedRelayManifest(w http.ResponseWriter, g *inputGrant, h *hlsInput, raw string) bool {
+	end, ok := h.endedManifest(raw)
+	if !ok {
+		return false
+	}
+	w.Header().Set("Connection", "close")
+	s.writeRelayManifest(w, g, end.base, end.body, true)
+	return true
 }
 
 func (s *Service) writeRelayManifest(w http.ResponseWriter, g *inputGrant, base *url.URL, b []byte, hls bool) {
@@ -1250,6 +1258,9 @@ func (s *Service) serveAlignedDemuxedPlaylist(w http.ResponseWriter, r *http.Req
 	reqRes, peerURL, peerRes := vRes, pairAudio, aRes
 	if raw == pairAudio {
 		reqRes, peerURL, peerRes = aRes, pairVideo, vRes
+	}
+	if s.serveEndedRelayManifest(w, g, h, raw) {
+		return true
 	}
 	if reqRes.err != nil || (reqRes.status != http.StatusOK && reqRes.status != http.StatusPartialContent) {
 		if reqRes.err == nil && isExpiredStatus(reqRes.status) {
@@ -1548,6 +1559,16 @@ func (b *relayFetchBody) Close() error {
 }
 
 func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelFunc, g *inputGrant, raw string, in *http.Request, segment bool) (*http.Response, error) {
+	if !segment && g.refreshable && g.ownedRelay.Load() {
+		if h := g.hlsIfAny(); h != nil {
+			if reload := h.renewalReloadContext(raw); reload != nil {
+				if err := reload.Err(); err != nil {
+					return nil, err
+				}
+				defer context.AfterFunc(reload, cancel)()
+			}
+		}
+	}
 	client := *s.o.HTTPClient
 	client.Timeout = 0 // a live input is endless; idle time is bounded instead
 	ua := defaultUserAgent()

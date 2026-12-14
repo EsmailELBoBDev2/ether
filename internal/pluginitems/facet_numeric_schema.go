@@ -227,6 +227,14 @@ func numericFacetMigration(dialect store.Dialect) []numericFacetPhase {
 	tables, indexes := numericFacetSchema(pg)
 	prepare := dropStagingNumericFacets(pg) + numericFacetFunctions(pg) + tables + numericFacetBlocksSchema
 	phases := []numericFacetPhase{{"numeric facet schema", prepare}}
+	if pg {
+		// An upgrade can reach here before autoanalyze has ever run on the
+		// source tables, or after earlier migrations have changed them.
+		phases = append(phases, numericFacetPhase{"numeric facet source statistics", `
+ANALYZE plugin_items (item_ref, plugin_id, kind_key);
+ANALYZE plugin_item_fields (item_ref, field, v_text);
+ANALYZE plugin_kinds (plugin_id, kind_key);`})
+	}
 	phases = append(phases, numericFacetBackfillPhases(pg, "TRUE")...)
 	phases = append(phases,
 		numericFacetPhase{"numeric facet indexes", indexes},

@@ -213,7 +213,7 @@ describe("Backups & import", () => {
   });
 });
 
-// Exercise the existing Backups destination independently of Health navigation.
+// Exercise the database check independently of navigation.
 describe("Database recovery context", () => {
   const previous = {
     clustered: false,
@@ -255,15 +255,13 @@ describe("Database recovery context", () => {
         return original(input, init);
       }),
     );
-    render(<Backups />);
+    render(
+      <MemoryRouter>
+        <DatabaseRecovery />
+      </MemoryRouter>,
+    );
     expect(await screen.findByText("The last database check found an issue")).toBeInTheDocument();
     expect(screen.getByText("FTS finding <raw>")).toBeInTheDocument();
-    expect(
-      await screen.findByText(
-        "No snapshots available here. If you saved a backup elsewhere, choose it below.",
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Choose backup file")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(await screen.findByText("Check timed out")).toBeInTheDocument();
     expect(screen.getByText("FTS finding <raw>")).toBeInTheDocument();

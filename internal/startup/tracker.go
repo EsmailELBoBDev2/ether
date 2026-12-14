@@ -65,11 +65,21 @@ type Failure struct {
 	Recoverable bool `json:"recoverable,omitempty"`
 }
 
+// DatabaseMove is the credential-free progress of a database transition.
+type DatabaseMove struct {
+	Kind   string `json:"kind"`
+	Stage  string `json:"stage"`
+	Tables int    `json:"tables,omitempty"`
+	Total  int    `json:"total,omitempty"`
+	Rows   int64  `json:"rows,omitempty"`
+}
+
 // Status is the startup status endpoint's document. It carries no
 // settings and no credentials; the endpoint serves its Public view.
 type Status struct {
-	Phase Phase `json:"phase"`
-	Ready bool  `json:"ready"`
+	Phase        Phase         `json:"phase"`
+	Ready        bool          `json:"ready"`
+	DatabaseMove *DatabaseMove `json:"databaseMove,omitempty"`
 	// Message is a one-line English summary (for logs and API clients;
 	// the console words its own from Phase and the fields below).
 	Message string `json:"message"`
@@ -132,7 +142,7 @@ func (t *Tracker) Begin() {
 	defer t.mu.Unlock()
 	now := t.now().UTC()
 	db, version := t.st.Database, t.st.Version
-	t.st = Status{Phase: PhaseStarting, Message: messages[PhaseStarting], Started: now, Since: now, Database: db, Version: version}
+	t.st = Status{Phase: PhaseStarting, Message: messages[PhaseStarting], Started: now, Since: now, Database: db, Version: version, DatabaseMove: t.st.DatabaseMove}
 }
 
 // Set moves to phase, clearing the previous phase's details.
@@ -148,6 +158,11 @@ func (t *Tracker) Set(phase Phase) {
 			s.Restoring = ""
 		}
 	})
+}
+
+// SetDatabaseMove records progress across the stop and subsequent start.
+func (t *Tracker) SetDatabaseMove(move *DatabaseMove) {
+	t.update(func(s *Status) { s.DatabaseMove = move })
 }
 
 // Work records a real operation independently of the migration ordinal.

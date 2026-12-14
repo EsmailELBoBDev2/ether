@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
@@ -7,7 +8,7 @@ import {
   Input,
   Select,
 } from "@braedonsaunders/appkit-ui";
-import { Check, Database, Network, Server } from "lucide-react";
+import { Check, Database, Network, Plus, Server } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
@@ -22,8 +23,10 @@ import type { ClusterSetupRequest } from "../../lib/types";
 export function ClusterSetup({
   available,
   onComplete,
+  existingDatabase,
 }: {
   available: boolean;
+  existingDatabase?: { canPromote: boolean; onAdd: () => void };
   onComplete: () => void;
 }) {
   const [mode, setMode] = useState<"create" | "join" | null>(null);
@@ -32,32 +35,48 @@ export function ClusterSetup({
   const configured = app?.boot.setupComplete ?? true;
   return (
     <>
-      <div className="grid gap-4 md:grid-cols-2">
-        <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
-          <Database size={24} className="text-primary" />
-          <h2 className="text-base font-semibold text-fg">{t("Create a cluster")}</h2>
-          <Button disabled={!available || !configured} onClick={() => setMode("create")}>
-            {t("Create cluster")}
-          </Button>
-          {!configured ? (
-            <p className="text-xs text-fg-muted">
-              {tx("{finishSetup} before creating a cluster.", {
-                finishSetup: (
-                  <Link className="underline" to="/setup">
-                    {t("Finish this server’s setup")}
-                  </Link>
-                ),
-              })}
-            </p>
-          ) : null}
-        </div>
-        <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
-          <Network size={24} className="text-primary" />
-          <h2 className="text-base font-semibold text-fg">{t("Join an existing cluster")}</h2>
+      <div className="grid auto-rows-fr gap-4 md:grid-cols-2">
+        <SetupCard
+          icon={<Database size={24} aria-hidden />}
+          title={existingDatabase ? t("Add another machine") : t("Create a cluster")}
+          description={
+            existingDatabase
+              ? t("Use this machine’s database for the new cluster.")
+              : t("Start a cluster with an empty PostgreSQL database.")
+          }
+          note={
+            existingDatabase
+              ? !existingDatabase.canPromote &&
+                t("Your environment controls whether this server can join a cluster.")
+              : !configured &&
+                tx("{finishSetup} before creating a cluster.", {
+                  finishSetup: (
+                    <Link className="underline" to="/setup">
+                      {t("Finish this server’s setup")}
+                    </Link>
+                  ),
+                })
+          }
+        >
+          {existingDatabase ? (
+            <Button disabled={!existingDatabase.canPromote} onClick={existingDatabase.onAdd}>
+              <Plus size={14} /> {t("Add node")}
+            </Button>
+          ) : (
+            <Button disabled={!available || !configured} onClick={() => setMode("create")}>
+              {t("Create cluster")}
+            </Button>
+          )}
+        </SetupCard>
+        <SetupCard
+          icon={<Network size={24} aria-hidden />}
+          title={t("Join an existing cluster")}
+          description={t("Use a join token from another machine.")}
+        >
           <Button variant="outline" disabled={!available} onClick={() => setMode("join")}>
             {t("Join cluster")}
           </Button>
-        </div>
+        </SetupCard>
       </div>
       {!available ? (
         <Alert variant="warning">
@@ -72,6 +91,32 @@ export function ClusterSetup({
         <SetupWizard mode={mode} configured={configured} onClose={close} onComplete={onComplete} />
       ) : null}
     </>
+  );
+}
+
+function SetupCard({
+  icon,
+  title,
+  description,
+  note,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  description: string;
+  note?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-start gap-4 rounded-xl border border-border bg-surface p-6">
+      <div className="text-primary">{icon}</div>
+      <div className="space-y-1">
+        <h2 className="text-base font-semibold text-fg">{title}</h2>
+        <p className="text-sm text-fg-muted">{description}</p>
+        {note && <p className="text-xs text-fg-muted">{note}</p>}
+      </div>
+      <div className="mt-auto">{children}</div>
+    </div>
   );
 }
 

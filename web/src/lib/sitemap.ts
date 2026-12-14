@@ -478,6 +478,11 @@ const PAGES = localized<PageDef[]>(() => [
     keywords: searchTerms(msg("snapshot restore schedule")),
   },
   {
+    href: "/maintenance/database",
+    title: t("Database"),
+    sections: [],
+  },
+  {
     href: "/maintenance/updates",
     title: t("Updates"),
     sections: [],

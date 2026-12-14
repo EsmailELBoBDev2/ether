@@ -21,7 +21,6 @@ import { PendingRestore, RestoreReportPanel } from "./RestoreReport";
 import { RestoreDrawer, type RestoreSource } from "./RestoreDrawer";
 import { getLocale, t } from "../../i18n";
 import { apiFetch, API_BASE, getToken, SESSION_HEADER } from "../../lib/api";
-import { DatabaseRecovery } from "./DatabaseRecovery";
 import { formatBytes } from "../../lib/format";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 
@@ -132,7 +131,6 @@ export function Backups() {
   return (
     <>
       <div className="space-y-6">
-        <DatabaseRecovery />
         {loadError && !data ? (
           <ErrorPanel error={loadError} onRetry={() => void load()} />
         ) : (
@@ -234,6 +232,7 @@ export function Backups() {
 
             <Section
               title={t("Snapshots")}
+              bodyClassName="divide-y divide-border [&_div:has(>table)]:rounded-none [&_div:has(>table)]:border-0 [&_div:has(>table)]:shadow-none [&_div:has(>table)+div]:px-5 [&_div:has(>table)+div]:pb-4 [&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5"
               actions={
                 <Button
                   size="sm"
@@ -245,9 +244,11 @@ export function Backups() {
               }
             >
               {data?.warning ? (
-                <Alert variant="warning" role="status">
-                  <AlertDescription>{data.warning}</AlertDescription>
-                </Alert>
+                <div className="px-5 py-4">
+                  <Alert variant="warning" role="status">
+                    <AlertDescription>{data.warning}</AlertDescription>
+                  </Alert>
+                </div>
               ) : null}
               <SettingsRow
                 stacked
@@ -271,25 +272,31 @@ export function Backups() {
                 />
               </SettingsRow>
               {passwordPrompt && !passwordOK ? (
-                <Alert variant="warning" role="alert" id="backup-password-prompt">
-                  <AlertDescription>
-                    {t("Enter a backup password to download")}
-                    {". "}
-                    {t(
-                      "Downloads are encrypted with it and restoring one asks for it again. At least {min} characters; Ether does not keep it.",
-                      { min: MIN_BACKUP_PASSWORD },
-                    )}
-                  </AlertDescription>
-                </Alert>
+                <div className="px-5 py-4">
+                  <Alert variant="warning" role="alert" id="backup-password-prompt">
+                    <AlertDescription>
+                      {t("Enter a backup password to download")}
+                      {". "}
+                      {t(
+                        "Downloads are encrypted with it and restoring one asks for it again. At least {min} characters; Ether does not keep it.",
+                        { min: MIN_BACKUP_PASSWORD },
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                </div>
               ) : null}
               {data ? (
                 <PagedTable
                   rows={data.snapshots ?? []}
                   rowKey={(s) => s.name}
                   pageSize={10}
-                  empty={t(
-                    "No snapshots available here. If you saved a backup elsewhere, choose it below.",
-                  )}
+                  empty={
+                    <p className="px-5 py-4 text-sm text-fg-muted">
+                      {t(
+                        "No snapshots available here. If you saved a backup elsewhere, choose it below.",
+                      )}
+                    </p>
+                  }
                   defaultSort={{ key: "created", dir: "desc" }}
                   labels={pagedTableLabels({ searchLabel: t("Search backups") })}
                   columns={[
@@ -371,20 +378,24 @@ export function Backups() {
                   ]}
                 />
               ) : (
-                <LoadingRows rows={3} />
+                <div className="px-5 py-4">
+                  <LoadingRows rows={3} />
+                </div>
               )}
             </Section>
 
             <Section
               title={t("Restore a backup")}
               description={
-                restore?.oneClick === false
-                  ? t(
-                      "Restore a backup you downloaded from Ether. Ether checks it first; on a cluster it then guides you through replacing the shared database.",
-                    )
-                  : t(
-                      "Restore a backup you downloaded from Ether, or pick a snapshot above. Ether checks it first, keeps your current data so you can undo, and restarts by itself.",
-                    )
+                restore?.oneClick === false && !clustered
+                  ? t("Check a backup before restoring it into a separate Ether installation.")
+                  : restore?.oneClick === false
+                    ? t(
+                        "Restore a backup you downloaded from Ether. Ether checks it first; on a cluster it then guides you through replacing the shared database.",
+                      )
+                    : t(
+                        "Restore a backup you downloaded from Ether, or pick a snapshot above. Ether checks it first, keeps your current data so you can undo, and restarts by itself.",
+                      )
               }
             >
               <FilePick
@@ -401,6 +412,7 @@ export function Backups() {
       <RestoreDrawer
         source={restoring}
         oneClick={restore?.oneClick !== false}
+        standalonePostgres={restore?.oneClick === false && !clustered}
         onClose={() => {
           setRestoring(null);
           void load();

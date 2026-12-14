@@ -53,6 +53,11 @@ type setupNotice string
 func (notice setupNotice) Error() string { return string(notice) }
 
 var (
+	errSetupCopyData         = setupNotice(extend.T("PostgreSQL rejected text in the SQLite database. Check the Ether logs to see which table needs attention.").Source)
+	errSetupCopyConnection   = setupNotice(extend.T("The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.").Source)
+	errSetupVerify           = setupNotice(extend.T("Ether could not verify the copied data. Check the Ether logs and use a fresh empty database to try again.").Source)
+	errSetupExistingCluster  = setupNotice(extend.T("This database already contains cluster settings. Join that cluster with a token.").Source)
+	errSetupBusy             = setupNotice(extend.T("Another move is already using this PostgreSQL database.").Source)
 	errSetupConnect          = setupNotice(extend.T("Ether could not reach PostgreSQL. Check the host, port, and database encryption settings from the machine running Ether.").Source)
 	errSetupAuth             = setupNotice(extend.T("PostgreSQL rejected the login. Check the database user and password.").Source)
 	errSetupDatabase         = setupNotice(extend.T("PostgreSQL could not find that database. Check the database name.").Source)
@@ -93,6 +98,10 @@ func setupPostgresError(err, fallback error) error {
 			}
 		case "25006":
 			return setupStage(errSetupReadOnly, err)
+		case "22021", "22P05":
+			if fallback == errSetupCopy {
+				return setupStage(errSetupCopyData, err)
+			}
 		}
 	}
 	if fallback == errSetupMigration && errors.Is(err, context.DeadlineExceeded) {
@@ -111,37 +120,66 @@ func CheckSetup(ctx context.Context, s SetupRequest) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
+	if s.Mode == "create" {
+		return CheckDestination(ctx, s.URL())
+	}
 	db, err := sql.Open(store.PostgresDriverName, s.URL())
 	if err != nil {
 		return setupNotice(extend.T("Check the PostgreSQL connection details and try again.").Source)
 	}
 	defer db.Close()
-	if err := db.PingContext(ctx); err != nil {
-		return setupNotice(SetupError(setupPostgresError(err, errSetupConnect)))
-	}
-	var version string
-	if err := db.QueryRowContext(ctx, `SHOW server_version_num`).Scan(&version); err != nil {
-		return setupNotice(extend.T("Ether could not read the PostgreSQL version. Check the connection and try again.").Source)
-	}
-	v, _ := strconv.Atoi(version)
-	if v < 140000 {
-		return setupNotice(extend.T("Use PostgreSQL 14 or newer for this cluster.").Source)
-	}
-	var tables int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')`).Scan(&tables); err != nil {
-		return setupNotice(extend.T("Ether could not inspect the PostgreSQL schema. Check the connection and permissions.").Source)
-	}
-	if s.Mode == "create" {
-		if tables != 0 {
-			return setupNotice(extend.T("This database schema already contains data. Choose an empty database or join its existing cluster.").Source)
-		}
-		return checkCreatePermissions(ctx, db)
+	tables, err := inspectDestination(ctx, db)
+	if err != nil {
+		return err
 	}
 	if tables == 0 {
 		return setupNotice(extend.T("This database has no Ether cluster. Create the cluster on the first server.").Source)
 	}
 	tok, _ := ParseJoinToken(s.Token)
 	return checkJoin(ctx, db, tok, time.Now())
+}
+
+// CheckDestination tests an empty PostgreSQL destination without writing.
+func CheckDestination(ctx context.Context, url string) error {
+	if !dburl.IsPostgres(url) {
+		return setupNotice(extend.T("Enter a PostgreSQL connection URL.").Source)
+	}
+	db, err := sql.Open(store.PostgresDriverName, url)
+	if err != nil {
+		return setupNotice(extend.T("Check the PostgreSQL connection details and try again.").Source)
+	}
+	defer db.Close()
+	return checkDestination(ctx, db)
+}
+
+func checkDestination(ctx context.Context, db *sql.DB) error {
+	tables, err := inspectDestination(ctx, db)
+	if err != nil {
+		return err
+	}
+	if tables != 0 {
+		return setupNotice(extend.T("This database schema already contains data. Choose an empty database or join its existing cluster.").Source)
+	}
+	return checkCreatePermissions(ctx, db)
+}
+
+func inspectDestination(ctx context.Context, db *sql.DB) (int, error) {
+	if err := db.PingContext(ctx); err != nil {
+		return 0, setupNotice(SetupError(setupPostgresError(err, errSetupConnect)))
+	}
+	var version string
+	if err := db.QueryRowContext(ctx, `SHOW server_version_num`).Scan(&version); err != nil {
+		return 0, setupNotice(extend.T("Ether could not read the PostgreSQL version. Check the connection and try again.").Source)
+	}
+	v, _ := strconv.Atoi(version)
+	if v < 140000 {
+		return 0, setupNotice(extend.T("Use PostgreSQL 14 or newer.").Source)
+	}
+	var tables int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')`).Scan(&tables); err != nil {
+		return 0, setupNotice(extend.T("Ether could not inspect the PostgreSQL schema. Check the connection and permissions.").Source)
+	}
+	return tables, nil
 }
 
 func checkCreatePermissions(ctx context.Context, db *sql.DB) error {

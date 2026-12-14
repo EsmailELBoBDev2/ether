@@ -92,6 +92,7 @@ func (a *App) extensionHandlers() map[string]http.Handler {
 	m["updates"] = a.updatesHandler()
 	m["server/restart"] = a.restartHandler()
 	m["cluster"] = a.clusterHandler()
+	m["database"] = a.databaseHandler()
 	if a.resolver != nil {
 		var syncQuality func(ctx context.Context) (resolver.QualitySyncReport, error)
 		if a.qualitySync != nil {

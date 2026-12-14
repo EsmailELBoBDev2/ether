@@ -244,6 +244,7 @@ type App struct {
 	// databaseURL is the cluster database, placed in join tokens
 	// (cluster_settings.go); empty on a standalone server.
 	databaseURL string
+	dbConfig    config.Database
 
 	// cluster is Solo on SQLite and Postgres on a shared database; peers
 	// caches the other nodes' URIs for the plex.tv publisher.
@@ -600,6 +601,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if a.deployment != nil {
 		dbCfg = cfg.Database
 	}
+	a.dbConfig = dbCfg
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
 	}
@@ -626,14 +628,18 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// retrying cannot fix (bad password, missing database, invalid URL)
 	// still fail at once.
 	var gate store.MigrationGate
-	if dbCfg.IsPostgres() {
+	if dbCfg.Clustered() {
 		id, err := cluster.LoadIdentity(opts.DataDir)
 		if err != nil {
 			return nil, fmt.Errorf("cluster: %w", err)
 		}
 		gate = startupMigrationsGate(id.NodeID, cfg.Database.DeferMigrations, clusterLiveAfter, time.Now)
 	}
-	if a.db, dialect, err = store.OpenWithRetry(ctx, store.Options{
+	dbCtx, dbCancel := ctx, func() {}
+	if opts.clusterSetup != nil && opts.clusterSetup.move.opening() {
+		dbCtx, dbCancel = context.WithTimeout(ctx, 45*time.Second)
+	}
+	a.db, dialect, err = store.OpenWithRetry(dbCtx, store.Options{
 		DataDir: opts.DataDir, Driver: dbCfg.Driver, URL: dbCfg.URL,
 		Logger: a.log.With("component", "store"), MigrationGate: gate,
 		SnapshotFiles: snapshotFiles, Progress: a.storeProgress,
@@ -649,7 +655,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			a.log.Error("database: PostgreSQL is unreachable; waiting for it before starting",
 				"url", dbCfg.Redacted().URL, "attempt", attempt, "retry", wait, "err", err)
 		},
-	}); err != nil {
+	})
+	dbCancel()
+	if err != nil {
 		a.Close() // libera o instance lock (o db não foi aberto)
 		return nil, startFail(openFailure(err, dbCfg.IsPostgres()), fmt.Errorf("database: %w", err))
 	}
@@ -747,7 +755,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.Close()
 		return nil, fmt.Errorf("convert credential blobs: %w", err)
 	}
-	if dialect == store.Postgres {
+	if a.clustered() {
 		if err := a.attachCluster(ctx, dbCfg.URL); err != nil {
 			a.Close()
 			return nil, err
@@ -1096,6 +1104,11 @@ func (a *App) Run(ctx context.Context) error {
 	if err := a.confirmRestore(); err != nil {
 		return err
 	}
+	if a.opts.clusterSetup != nil {
+		if err := a.opts.clusterSetup.move.confirm(ctx, a); err != nil {
+			return err
+		}
+	}
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
 	defer a.serving.Store(false)
@@ -1103,6 +1116,9 @@ func (a *App) Run(ctx context.Context) error {
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,
 		"version", a.opts.Version, "spike", cfg.Spike.Enabled)
+	if a.dbAvail != nil && !a.clustered() {
+		background.start(func() { a.monitorStandalonePostgres(ctx) })
+	}
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
 	background.start(func() { a.catalog.FinishStartup(ctx) })

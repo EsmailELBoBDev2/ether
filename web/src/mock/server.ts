@@ -1,3 +1,4 @@
+import type { DatabaseAttempt } from "../lib/database";
 import type { ViewerContact } from "../lib/contact";
 import qrcode from "qrcode-generator";
 import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
@@ -146,6 +147,7 @@ export interface FakeOptions {
   cluster?: boolean;
   clusterFollower?: boolean;
   clusterSetupFailed?: boolean;
+  databaseMove?: string;
   /** Pin the server in a startup state (see mock/ops.ts), e.g. "migrating" or "failed:database_corrupt". */
   startup?: string;
   /** Milliseconds per step of a simulated restart or restore. */
@@ -2673,6 +2675,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   // ---- Cluster -----------------------------------------------------------------------
 
+  let standalonePostgres = opts.databaseMove === "success" || opts.databaseMove === "standalone";
+  let databaseAttempt: DatabaseAttempt =
+    opts.databaseMove === "progress"
+      ? { kind: "move", state: "running", stage: "copy", tables: 182, total: 291, rows: 48500 }
+      : opts.databaseMove === "failure"
+        ? {
+            kind: "move",
+            state: "failed",
+            stage: "copy",
+            message:
+              "The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.",
+          }
+        : opts.databaseMove === "success"
+          ? { kind: "move", state: "complete", stage: "restart" }
+          : { state: "idle" };
+  let mockMoveStarted = 0;
   let clusterSetupState = opts.clusterSetupFailed ? "failed" : "idle";
   let nodePaused = false;
   const nodeControls = new Map<
@@ -2806,6 +2824,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       },
       warnings,
       mode: state.clustered ? "postgres" : "solo",
+      engine: state.clustered || standalonePostgres ? "postgres" : "sqlite",
       self,
       leader: nodes[0]!.id,
       epoch: state.clustered ? 4 : 1,
@@ -7779,12 +7798,53 @@ export function createFakeServer(opts: FakeOptions = {}) {
               return { ...u, lifecycle: { ...lifecycle, paused: state.pausedViewers.has(u.id) } };
             }),
         });
+      case "GET /database": {
+        if (mockMoveStarted && databaseAttempt.state === "running") {
+          const elapsed = Date.now() - mockMoveStarted;
+          if (elapsed >= 7000) {
+            standalonePostgres = true;
+            databaseAttempt = { kind: "move", state: "complete", stage: "restart" };
+          } else if (elapsed >= 5500) {
+            databaseAttempt = { kind: "move", state: "running", stage: "restart" };
+          } else if (elapsed >= 4300) {
+            databaseAttempt = { kind: "move", state: "running", stage: "verify" };
+          } else if (elapsed >= 1200) {
+            databaseAttempt = {
+              kind: "move",
+              state: "running",
+              stage: "copy",
+              tables: Math.floor((elapsed - 1200) / 11),
+              total: 291,
+            };
+          }
+        }
+        const postgres = standalonePostgres || state.clustered;
+        return json({
+          engine: postgres ? "postgres" : "sqlite",
+          sizeBytes: postgres ? 2_900_000_000 : 2_600_000_000,
+          health: opts.damagedDatabase ? "degraded" : "ok",
+          moveAvailable: !postgres,
+          move: databaseAttempt,
+        });
+      }
+      case "POST /database/check":
+        return json({ ok: true });
+      case "POST /database/move":
+        mockMoveStarted = Date.now();
+        databaseAttempt = { kind: "move", state: "running", stage: "backup" };
+        return json(databaseAttempt, 202);
+      case "POST /database/promote":
+        state.clustered = true;
+        standalonePostgres = false;
+        databaseAttempt = { kind: "promote", state: "complete", stage: "restart" };
+        return json(databaseAttempt, 202);
       case "GET /cluster":
         return json(clusterStatus());
       case "GET /cluster/setup":
         return json({
           available: true,
           state: clusterSetupState,
+          canPromote: standalonePostgres,
           message:
             clusterSetupState === "failed"
               ? "Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database."

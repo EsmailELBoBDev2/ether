@@ -12,6 +12,7 @@ import { api, apiFetch } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
 import type { UpdateStatus } from "../../lib/types";
+import { DatabaseSettings } from "./Database";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
 import { Backups } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
@@ -155,6 +156,7 @@ const MAINTENANCE_TABS = localized(
     [
       { key: "schedule", label: t("Schedule") },
       { key: "backups", label: t("Backups") },
+      { key: "database", label: t("Database") },
       { key: "updates", label: t("Updates") },
     ] as const,
 );
@@ -248,6 +250,7 @@ export function MaintenancePage() {
     >
       {tab === "schedule" ? <MaintenanceSchedule /> : null}
       {tab === "backups" ? <Backups /> : null}
+      {tab === "database" ? <DatabaseSettings /> : null}
       {tab === "updates" ? <UpdatesTab /> : null}
     </DomainPage>
   );

@@ -34,7 +34,8 @@ import { ClusterSetup } from "./ClusterSetup";
 import { SettingsRow } from "../../components/SettingsRow";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { localized, t, t as translateSetupMessage, tn } from "../../i18n";
-import { api, errorMessage, uuid } from "../../lib/api";
+import { api, ApiError, errorMessage, uuid } from "../../lib/api";
+import { databaseApi } from "../../lib/database";
 import { fixed, formatDateTime, parseTime, relativeTime } from "../../lib/format";
 import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
 import type {
@@ -287,10 +288,22 @@ export function ClusterOverview() {
   if (!s) return <LoadingRows rows={3} />;
   if (!clustered)
     return (
-      <DomainPage title={t("Cluster")} base="/cluster">
+      <DomainPage
+        title={t("Cluster")}
+        base="/cluster"
+        actions={
+          <Button asChild variant="outline" size="sm">
+            <a href={CLUSTER_DOCS} target="_blank" rel="noreferrer">
+              {t("Read the cluster guide")}
+            </a>
+          </Button>
+        }
+      >
         <Standalone
           status={s}
           available={setup.data?.available ?? false}
+          canPromote={setup.data?.canPromote ?? false}
+          onAdd={setAddingNode}
           message={setup.data?.state === "failed" ? setup.data.message : undefined}
           onComplete={refreshSetup}
         />
@@ -663,14 +676,57 @@ function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: b
 function Standalone({
   status,
   available,
+  canPromote,
+  onAdd,
   message,
   onComplete,
 }: {
   status: ClusterStatus;
   available: boolean;
+  canPromote: boolean;
+  onAdd: (active: boolean) => void;
   message?: string;
   onComplete: () => void;
 }) {
+  const postgres = status.engine === "postgres";
+  const [open, setOpen] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState("");
+  useInterval(
+    () => {
+      void databaseApi.status().then(
+        ({ move }) => {
+          if (move.kind !== "promote") return;
+          if (move.state === "complete") {
+            setWaiting(false);
+            setOpen(false);
+            onComplete();
+          } else if (move.state === "failed") {
+            setWaiting(false);
+            onAdd(false);
+            setError(move.message ?? "");
+          }
+        },
+        () => undefined,
+      );
+    },
+    waiting ? 1200 : null,
+  );
+
+  const promote = async () => {
+    setWaiting(true);
+    setError("");
+    onAdd(true);
+    try {
+      await databaseApi.promote();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 0 || err.status === 503)) return;
+      setError(errorMessage(err));
+      setWaiting(false);
+      onAdd(false);
+    }
+  };
+
   return (
     <>
       {message ? (
@@ -682,21 +738,56 @@ function Standalone({
       <SettingsSection title={t("This server")}>
         <SettingsRow
           title={t("Role")}
-          control={<Badge variant="secondary">{t("Standalone (SQLite)")}</Badge>}
+          control={
+            <Badge variant="secondary">
+              {postgres ? t("Standalone (PostgreSQL)") : t("Standalone (SQLite)")}
+            </Badge>
+          }
         />
         {status.self?.version ? (
           <SettingsRow title={t("Version")} description={status.self.version} />
         ) : null}
       </SettingsSection>
-      <ClusterSetup available={available} onComplete={onComplete} />
-      <a
-        className="text-sm text-fg-muted underline"
-        href={CLUSTER_DOCS}
-        target="_blank"
-        rel="noreferrer"
-      >
-        {t("Read the cluster guide")}
-      </a>
+      <ClusterSetup
+        available={available}
+        onComplete={onComplete}
+        existingDatabase={
+          postgres
+            ? {
+                canPromote,
+                onAdd: () => {
+                  setError("");
+                  setOpen(true);
+                },
+              }
+            : undefined
+        }
+      />
+      {open && (
+        <Drawer
+          open
+          onClose={() => setOpen(false)}
+          title={t("Add another machine")}
+          footer={
+            !waiting && <Button onClick={() => void promote()}>{t("Enable clustering")}</Button>
+          }
+        >
+          <div className="space-y-4">
+            {error && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{t(error)}</AlertDescription>
+              </Alert>
+            )}
+            <p className="text-sm text-fg-muted">
+              {waiting
+                ? t("Waiting for Ether to reconnect…")
+                : t(
+                    "Ether will back up this server and restart. Then you can create a join token for the other machine.",
+                  )}
+            </p>
+          </div>
+        </Drawer>
+      )}
     </>
   );
 }

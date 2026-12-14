@@ -10,7 +10,7 @@ import (
 // Administrative actions, setup, catalogue sync and background jobs use
 // owner-granted limits.
 func ViewerRequestPath(path string) bool {
-	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
+	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/nzb/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -33,11 +33,11 @@ func OptionalCallPath(path string) bool {
 // the plugin's granted deadline and the caller's remaining time.
 const CacheHintSearchDeadline = 2 * time.Second
 
-// IsSourceSearchPath identifies a stream_source plugin's category search
-// (/ether/search) and release file listing (/ether/files/{id}) routes (#792).
+// IsSourceSearchPath identifies a stream_source plugin's category search,
+// release file listing and NZB retrieval routes.
 func IsSourceSearchPath(path string) bool {
 	p, _, _ := strings.Cut(path, "?")
-	return p == "/ether/search" || strings.HasPrefix(p, "/ether/files/")
+	return p == "/ether/search" || strings.HasPrefix(p, "/ether/files/") || strings.HasPrefix(p, "/ether/nzb/")
 }
 
 // KindSyncPath identifies a media kind's background catalogue calls (browse,
@@ -159,7 +159,7 @@ func DeadlineFor(path string) time.Duration {
 	case strings.HasPrefix(p, "/ether/open"), strings.HasPrefix(p, "/stream/"):
 		return 3 * time.Second
 	case IsSourceSearchPath(p):
-		// A category search or file listing asks the plugin's own tracker
+		// A category search, file listing or NZB retrieval may ask the plugin's tracker
 		// or engine live; the caller's search deadline still bounds it.
 		return 10 * time.Second
 	case strings.HasPrefix(p, "/ether/tool"):

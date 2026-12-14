@@ -3101,7 +3101,9 @@ func (c *Client) fetchNZB(ctx context.Context, r core.Release) ([]byte, bool, er
 			}
 			return nil, reserved, err
 		}
-		c.keepNZB(ctx, r, body)
+		if err := c.keepNZB(ctx, r, body); err != nil && isPluginSearchNZB(r) {
+			return nil, reserved, errPluginNZB
+		}
 		return body, reserved, nil
 	}
 	// r.NZBURL comes from the indexer's feed, so it is untrusted data:
@@ -3659,12 +3661,12 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 			return body, err
 		}
 	}
-	if isPluginNZB(ctx) && strings.HasPrefix(r.ContentID, nzb.ContentIDPrefix) {
+	if isPluginNZB(ctx) && !isPluginSearchNZB(r) && strings.HasPrefix(r.ContentID, nzb.ContentIDPrefix) {
 		if body, err := read(vault.Key(r.ContentID)); !errors.Is(err, vault.ErrNotFound) {
 			return body, err
 		}
 	}
-	if names, ok := c.vault.(vault.NZBIdentityLookup); ok && isPluginNZB(ctx) && r.Name != "" && r.Size > 0 {
+	if names, ok := c.vault.(vault.NZBIdentityLookup); ok && isPluginNZB(ctx) && !isPluginSearchNZB(r) && r.Name != "" && r.Size > 0 {
 		key, found, err := names.ByNZBName(ctx, r.Name, r.Size)
 		if err != nil {
 			return nil, err
@@ -3708,9 +3710,9 @@ func (c *Client) nzbHoldIDs(r core.Release) []string {
 	return ids
 }
 
-func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) {
+func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error {
 	if c.vault == nil {
-		return
+		return vault.ErrPayloadMissing
 	}
 	r.IndexerID = c.indexerID()
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
@@ -3738,7 +3740,9 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) {
 		}
 		c.nzbFlightMu.Unlock()
 		c.log.Warn("could not store indexer release in vault", "outcome", "failed")
+		return err
 	}
+	return nil
 }
 
 // kindLabel names how the indexer is searched, for diagnostics that must

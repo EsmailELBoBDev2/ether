@@ -535,6 +535,10 @@ type etherStream struct {
 	Languages   []string `json:"languages,omitempty"`
 	Lazy        bool     `json:"lazy,omitempty"`
 	File        string   `json:"file,omitempty"`
+	NZB         string   `json:"nzb,omitempty"`
+	NZBXML      string   `json:"nzbXml,omitempty"`
+	NZBRef      string   `json:"nzbRef,omitempty"`
+	Password    string   `json:"password,omitempty"`
 }
 
 // convert turns an answer into releases in the add-on's order. Ordinary
@@ -646,9 +650,12 @@ func (b *addonBackend) ResolveTorrent(_ context.Context, r core.Release, _ func(
 // FetchNZB implements newznab.Backend for an add-on's Usenet streams,
 // exactly as for an add-on entered on the Indexers page.
 func (b *addonBackend) FetchNZB(ctx context.Context, r core.Release, reserve func(context.Context, string) error) ([]byte, error) {
-	_, rec, err := b.record(ctx)
+	mgr, rec, err := b.record(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(r.GUID, newznab.PluginSearchNZBRoutePrefix) {
+		return b.fetchSearchNZB(ctx, mgr, rec, r, reserve)
 	}
 	origin := ""
 	if u, err := stremio.NormalizeURL(rec.SourceURL); err == nil {

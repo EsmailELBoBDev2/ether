@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -143,6 +144,14 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 			}
 			continue
 		}
+		if eb.NZB != "" || eb.NZBXML != "" || eb.NZBRef != "" {
+			if rel, ok := b.pluginCategoryNZB(ctx, rec.ID, st, eb, cat); ok {
+				out[i] = rel
+			} else {
+				skipped++
+			}
+			continue
+		}
 		if eb.ReleaseName != "" {
 			st.BehaviorHints.Filename = eb.ReleaseName
 			if st.Description == "" && st.Title == "" {
@@ -169,7 +178,7 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 		}
 	}
 	if skipped > 0 {
-		slog.Default().Debug("source plugin search answers skipped without a lazy id, torrent or NZB", "plugin", rec.ID, "skipped", skipped)
+		slog.Default().Debug("source plugin search answers skipped without a usable release", "plugin", rec.ID, "skipped", skipped)
 	}
 	keys := make([]int, 0, len(out))
 	for i := range out {
@@ -187,6 +196,16 @@ func (b *addonBackend) convertCategory(ctx context.Context, rec plugins.Record, 
 // names the plugin and the lazy id as a title lookup's lazy stream does.
 func pluginCategoryRelease(pluginID string, st stremio.Stream, eb etherStream, cat int) (core.Release, bool) {
 	id := strings.TrimSpace(eb.ID)
+	rel := categoryRelease(st, eb, cat)
+	if id == "" || rel.Name == "" || len(id) > maxPluginReleaseIDBytes {
+		return core.Release{}, false
+	}
+	rel.Protocol = "direct"
+	rel.GUID = fmt.Sprintf("plugin:%s:lazy:%s", pluginID, id)
+	return rel, true
+}
+
+func categoryRelease(st stremio.Stream, eb etherStream, cat int) core.Release {
 	name := strings.TrimSpace(eb.ReleaseName)
 	if name == "" {
 		name = strings.TrimSpace(st.Title)
@@ -194,21 +213,74 @@ func pluginCategoryRelease(pluginID string, st stremio.Stream, eb etherStream, c
 	if name == "" {
 		name = strings.TrimSpace(st.Name)
 	}
-	if id == "" || name == "" || len(id) > maxPluginReleaseIDBytes {
-		return core.Release{}, false
-	}
 	rel := core.Release{
 		Name:     name,
 		Size:     max(eb.Size, 0),
 		Category: cat,
 		Info:     releaseparse.Parse(name),
-		Protocol: "direct",
-		GUID:     fmt.Sprintf("plugin:%s:lazy:%s", pluginID, id),
 	}
 	if len(eb.Languages) > 0 {
 		rel.Info.Languages = mergeLanguages(rel.Info.Languages, eb.Languages)
 	}
-	return rel, true
+	return rel
+}
+
+// Plugin NZB IDs name one path segment on both hosted and remote runtimes.
+var searchNZBID = regexp.MustCompile(`^[A-Za-z0-9_.~-]{1,512}$`)
+
+func (b *addonBackend) pluginCategoryNZB(ctx context.Context, plugin string, st stremio.Stream, eb etherStream, cat int) (core.Release, bool) {
+	indexers, ok := b.s.inner.(*newznab.Manager)
+	if !ok || len(eb.Password) > newznab.MaxPluginSearchNZBPasswordBytes {
+		return core.Release{}, false
+	}
+	rel := categoryRelease(st, eb, cat)
+	if rel.Name == "" {
+		return core.Release{}, false
+	}
+	rel.Protocol = core.ProtocolUsenet
+	rel.Password = strings.TrimSpace(eb.Password) != ""
+	var err error
+	switch {
+	case eb.NZB != "" && eb.NZBXML == "" && eb.NZBRef == "":
+		if !searchNZBID.MatchString(eb.NZB) || eb.NZB == "." || eb.NZB == ".." {
+			return core.Release{}, false
+		}
+		rel.GUID, err = indexers.RegisterPluginSearchNZB(ctx, plugin, eb.NZB, eb.Password)
+	case eb.NZB == "" && (eb.NZBXML == "" || eb.NZBRef == ""):
+		rel, err = indexers.StorePluginSearchNZB(ctx, b.instance, rel, eb.NZBXML, eb.NZBRef, eb.Password)
+	default:
+		return core.Release{}, false
+	}
+	return rel, err == nil
+}
+
+func (b *addonBackend) fetchSearchNZB(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, r core.Release, reserve func(context.Context, string) error) ([]byte, error) {
+	indexers, ok := b.s.inner.(*newznab.Manager)
+	if !ok || !rec.Enabled || rec.Manifest.SourceSearch() == nil {
+		return nil, core.ErrSourceUnavailable
+	}
+	id, password, err := indexers.PluginSearchNZBRoute(ctx, rec.ID, r.GUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := reserve(ctx, "grab"); err != nil {
+		return nil, err
+	}
+	if err := b.s.spendGrab(ctx, rec.ID); err != nil {
+		return nil, err
+	}
+	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: "/ether/nzb/" + id})
+	if err != nil {
+		return nil, err
+	}
+	if resp.Status != http.StatusOK {
+		he := &stremio.HTTPError{Status: resp.Status, RetryAfter: header(resp.Headers, "Retry-After")}
+		if he.RateLimited() {
+			return nil, &newznab.RateLimitError{RetryAfter: he.RetryAfter, Err: he}
+		}
+		return nil, core.ErrSourceUnavailable
+	}
+	return newznab.PreparePluginSearchNZB(resp.Body, password)
 }
 
 // maxPluginReleaseFileBytes bounds an owner-folder file path a caller can

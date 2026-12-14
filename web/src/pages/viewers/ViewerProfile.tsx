@@ -1,5 +1,5 @@
 import { ConsoleAvatar } from "../../components/ConsoleImage";
-import { useSlots, PluginActionMenu } from "../../viewspec/slots/Slots";
+import { useSlots } from "../../viewspec/slots/Slots";
 import { PluginView } from "../../viewspec/PluginView";
 import { SlotAnchor } from "../../components/SlotXray";
 import { textOf } from "../../lib/extend";
@@ -277,11 +277,6 @@ function ViewerProfileBody() {
       }
       actions={
         <>
-          <PluginActionMenu
-            slot="actionMenu.viewer"
-            recordId={String(id)}
-            onRefresh={() => void viewer.reload()}
-          />
           {v.profilePinRequired !== undefined && (
             <Button size="sm" variant="outline" onClick={() => setDetailsViewer(id)}>
               {t("Details")}
@@ -294,6 +289,7 @@ function ViewerProfileBody() {
               void viewer.reload();
               setSettingsRev((n) => n + 1);
             }}
+            onPluginRefresh={() => void viewer.reload()}
             onRebuild={() => void refresh()}
             rebuilding={refreshing}
             onPreviewHome={() => setTab("home")}

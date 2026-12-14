@@ -60,9 +60,9 @@ export function ViewerCatalogRules({ id, region }: { id: number; region: string 
     }
   };
   return (
-    <SettingsSection title={t("Catalogue rules")}>
+    <SettingsSection>
       {data.policy.broken ? (
-        <p role="alert" className="text-sm text-danger">
+        <p role="alert" className="px-5 pt-4 text-sm text-danger">
           {t(
             "Some saved rules could not be read. Titles stay hidden until you edit or remove the rules and save.",
           )}

@@ -11,9 +11,11 @@ import { useAsync } from "../../lib/hooks";
 
 export function ViewerContactDrawer({
   viewerId,
+  viewerName,
   onClose,
 }: {
   viewerId: number;
+  viewerName: string;
   onClose: () => void;
 }) {
   const path = `/viewers/${viewerId}/contact-info`;
@@ -40,7 +42,7 @@ export function ViewerContactDrawer({
   return (
     <Drawer
       open
-      title={t("Contact")}
+      title={t("Contact · {name}", { name: viewerName })}
       onClose={onClose}
       footer={
         <div className="flex w-full items-center justify-between gap-2">

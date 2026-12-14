@@ -20,7 +20,7 @@ import {
   type PluginProposal,
   type PluginViewContextValue,
 } from "./context";
-import { ViewSpecPage } from "./Render";
+import { firstPageHeader, ViewSpecPage } from "./Render";
 import { validatePluginSpec } from "./validate";
 import type { PageSpec } from "@braedonsaunders/appkit-viewspec";
 
@@ -122,7 +122,7 @@ type PluginViewProps = {
   params?: Record<string, string | number | undefined>;
   /** Called with each loaded document, so a page chrome can show its title. */
   onDoc?: (doc: PluginViewDoc) => void;
-  /** The page chrome shows the plugin's page header, so skip it in the body. */
+  /** The page chrome shows the first visible header's title and description. */
   liftPageHeader?: boolean;
 };
 
@@ -347,14 +347,7 @@ function LoadedPluginView({
         {!doc && !error ? <LoadingRows rows={3} /> : null}
         {doc ? (
           <div hidden={!!error}>
-            <ViewSpecPage
-              spec={
-                liftPageHeader
-                  ? { ...doc.spec, header: doc.spec.header.filter((b) => b.kind !== "page-header") }
-                  : doc.spec
-              }
-              data={doc.data}
-            />
+            <ViewSpecPage spec={doc.spec} data={doc.data} liftPageHeader={liftPageHeader} />
           </div>
         ) : null}
       </div>
@@ -373,19 +366,6 @@ function LoadedPluginView({
 
 /** The plain title and description of a document's page header, if any. */
 export function pageHeaderText(doc: PluginViewDoc): { title?: string; description?: string } {
-  const header = doc.spec.header.find((b) => b.kind === "page-header") as
-    { title?: unknown; description?: unknown } | undefined;
-  if (!header) return {};
-  const read = (v: unknown): string | undefined => {
-    if (typeof v === "string") return v;
-    if (v && typeof v === "object" && typeof (v as { $?: unknown }).$ === "string") {
-      let cur: unknown = doc.data;
-      for (const part of (v as { $: string }).$.split(".")) {
-        cur = cur && typeof cur === "object" ? (cur as Record<string, unknown>)[part] : undefined;
-      }
-      return typeof cur === "string" || typeof cur === "number" ? String(cur) : undefined;
-    }
-    return undefined;
-  };
-  return { title: read(header.title), description: read(header.description) };
+  const header = firstPageHeader(doc.spec, doc.data);
+  return { title: header?.title, description: header?.description };
 }

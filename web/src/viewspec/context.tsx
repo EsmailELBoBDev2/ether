@@ -150,3 +150,12 @@ export function visible(when: FieldRef | undefined, scope: unknown, root: unknow
   if (!when) return true;
   return Boolean(resolveIn(scope, root, when));
 }
+
+/** A change to a result set starts that group's pagination over. */
+export function updateViewFilters(
+  view: PluginViewContextValue,
+  pageKey: string | null,
+  patch: Record<string, string | undefined>,
+) {
+  view.setParams(pageKey === null ? patch : { [pageKey]: undefined, ...patch });
+}

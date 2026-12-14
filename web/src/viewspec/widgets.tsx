@@ -21,7 +21,7 @@ import { TitleSearch } from "../components/pickers";
 import type { HealthLevel } from "../lib/health";
 import { SchemaGroups, type FieldDef, type FieldGroup } from "../pages/settings/SchemaForm";
 import { usePluginOptions } from "../pages/plugins/options";
-import { usePluginView } from "./context";
+import { updateViewFilters, usePluginView } from "./context";
 import { validateFrameProps, validateWidgetProps } from "./registry";
 
 function WidgetError({ errors }: { errors: string[] }) {
@@ -573,10 +573,12 @@ export function EtherWidget({ name, props }: { name: string; props: Record<strin
 export function EtherFrame({
   name,
   props,
+  pageKey = "page",
   children,
 }: {
   name: string;
   props: Record<string, unknown>;
+  pageKey?: string | null;
   children: ReactNode;
 }) {
   const view = usePluginView();
@@ -607,7 +609,9 @@ export function EtherFrame({
               <SubtabNav
                 ariaLabel={t("Plugin sections")}
                 active={active}
-                onSelect={(key) => view.setParams({ [param]: key })}
+                onSelect={(key) => {
+                  if (key !== active) updateViewFilters(view, pageKey, { [param]: key });
+                }}
                 tabs={tabs}
               />
             </div>

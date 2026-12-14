@@ -276,6 +276,7 @@ func assignImportedNumbers(ctx context.Context, tx *sql.Tx, source string, cs []
 	var writes []numberReservation
 	for _, c := range cs {
 		r := reserveChannelNumber(c, now)
+		r.source = source // Use the same source scope used to read reservations.
 		previous := saved[c.ID]
 		seen := previous.seen
 		previous.seen = r.seen

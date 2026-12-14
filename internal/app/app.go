@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -186,17 +187,18 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
-	badReleaseWake   chan struct{}
-	badReleaseBus    *clusterbus.Invalidator
-	background       appWork
-	proxyAuth        *admin.ProxyAuth
-	adminRoutes      *admin.Handler
-	deployment       *deploymentRuntime
-	brokerPlayback   core.Playback
-	bdjRuntime       *bdj.BundleManager
-	brokerTranscoder core.Transcoder
-	perf             *perfObserver // per-request database cost, budgets and trace
-	availability     *availability.Service
+	catalogueAdmission *semaphore.Weighted
+	badReleaseWake     chan struct{}
+	badReleaseBus      *clusterbus.Invalidator
+	background         appWork
+	proxyAuth          *admin.ProxyAuth
+	adminRoutes        *admin.Handler
+	deployment         *deploymentRuntime
+	brokerPlayback     core.Playback
+	bdjRuntime         *bdj.BundleManager
+	brokerTranscoder   core.Transcoder
+	perf               *perfObserver // per-request database cost, budgets and trace
+	availability       *availability.Service
 	// availabilityLive publishes availability to background workers (the
 	// personalization builder) that start before buildAvailability runs.
 	availabilityLive atomic.Pointer[availability.Service]
@@ -650,6 +652,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		return nil, startFail(openFailure(err, dbCfg.IsPostgres()), fmt.Errorf("database: %w", err))
 	}
 	a.perf.db = a.db
+	if dialect == store.Postgres {
+		// Share a FIFO admission queue across all catalogue frontends. Keep
+		// headroom in the 16-connection pool for playback and session traffic.
+		a.catalogueAdmission = semaphore.NewWeighted(4)
+	}
 	phaseStart := time.Now()
 	phase := func(name string) {
 		a.log.Info("startup phase", "phase", name, "duration", time.Since(phaseStart))

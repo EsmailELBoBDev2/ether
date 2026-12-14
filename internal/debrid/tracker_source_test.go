@@ -118,15 +118,21 @@ func TestQueuePrivateTorrentSource(t *testing.T) {
 	}
 }
 
-func TestProviderDiagnosticRedactsWholeTokens(t *testing.T) {
-	tracker := "https://tracker.example/announce?user=kip&passkey=track+secret"
+func TestProviderDiagnosticRedactsEmbeddedSecrets(t *testing.T) {
+	const key = "fixture-api-key"
+	const passkey = "fixture-passkey-47"
+	tracker := "https://tracker.example/announce/" + passkey + "?user=kip&passkey=track+secret"
 	ctx := withTrackerRedaction(context.Background(), "magnet:?tr="+url.QueryEscape(tracker))
 	for _, tc := range []struct{ message, key, want string }{
 		{"skipped k kip", "k", "skipped k kip"},
-		{"skipped skip,skip skip_it éskip", "skip", "skipped [redacted],[redacted] skip_it éskip"},
+		{"apikey-" + key + " rejected", key, "apikey-[redacted] rejected"},
+		{"key_" + key + " rejected", key, "key_[redacted] rejected"},
+		{key + "XYZ", key, "[redacted]XYZ"},
 		{"api_key=k", "k", "api_key=[redacted]"},
 		{`api_key="k" passkey='track secret'`, "k", "api_key=[redacted] passkey=[redacted]"},
-		{"announced: announce", "", "announced: [redacted]"},
+		{"tr=http%3A%2F%2Ftracker%2Fannounce%2F" + passkey, "", "tr=[redacted-url]"},
+		{"announce%3Fpasskey%3D" + passkey, "", "[redacted]%3Fpasskey%3D[redacted]"},
+		{"passkey%3ak", "k", "passkey%3a[redacted]"},
 		{"'track secret' track+secret track%20secret", "", "'[redacted]' [redacted] [redacted]"},
 		{"failed to open " + tracker, "", "failed to open [redacted-url]"},
 	} {

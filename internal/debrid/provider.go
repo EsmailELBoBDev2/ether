@@ -23,7 +23,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -462,8 +461,8 @@ type providerDiagnostic struct {
 	provider, release, hash string
 }
 
-var diagnosticURL = regexp.MustCompile(`(?i)\b(?:https?|udp|magnet)[:][^\s"']+`)
-var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|passkey|token|password)\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;"']+)`)
+var diagnosticURL = regexp.MustCompile(`(?i)\b(?:https?|udp|magnet)(?::|%3a)[^\s"']+`)
+var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|passkey|token|password)\s*(?:[=:]|%3[ad])\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;"']+)`)
 
 type trackerRedactionKey struct{}
 
@@ -518,11 +517,11 @@ func cleanDiagnosticValues(s, key string, trackerForms []string) string {
 	s = diagnosticURL.ReplaceAllString(s, "[redacted-url]")
 	s = diagnosticCredential.ReplaceAllString(s, "${1}[redacted]")
 	for _, secret := range trackerForms {
-		s = redactDiagnosticToken(s, secret)
+		s = strings.ReplaceAll(s, secret, "[redacted]")
 	}
 	var keyForms [3]string
 	for _, secret := range appendDiagnosticSecretForms(keyForms[:0], key) {
-		s = redactDiagnosticToken(s, secret)
+		s = strings.ReplaceAll(s, secret, "[redacted]")
 	}
 	if len(s) > 512 {
 		s = textclip.Bytes(s, 512)
@@ -545,37 +544,6 @@ func appendDiagnosticSecretForms(forms []string, secret string) []string {
 		forms = append(forms, path)
 	}
 	return forms
-}
-
-func redactDiagnosticToken(s, secret string) string {
-	var out strings.Builder
-	start := 0
-	for offset := 0; offset < len(s); {
-		index := strings.Index(s[offset:], secret)
-		if index < 0 {
-			break
-		}
-		index += offset
-		end := index + len(secret)
-		before, _ := utf8.DecodeLastRuneInString(s[:index])
-		after, _ := utf8.DecodeRuneInString(s[end:])
-		if diagnosticTokenRune(before) || diagnosticTokenRune(after) {
-			offset = index + 1
-			continue
-		}
-		out.WriteString(s[start:index])
-		out.WriteString("[redacted]")
-		start, offset = end, end
-	}
-	if start == 0 {
-		return s
-	}
-	out.WriteString(s[start:])
-	return out.String()
-}
-
-func diagnosticTokenRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || r == '_' || r == '-'
 }
 
 type scrubbedProviderError struct {

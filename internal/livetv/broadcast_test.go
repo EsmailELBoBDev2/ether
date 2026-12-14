@@ -544,7 +544,7 @@ func TestPCMFadeContinuesEmittedEndpoint(t *testing.T) {
 	}
 }
 
-func TestSteadyBroadcastWaitsForLateProgrammeWithoutFading(t *testing.T) {
+func TestSteadyBroadcastBridgesLateProgrammeOnTheOutputClock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		format := smallBroadcastFormat()
 		format.FPSNum, format.FPSDen = 25, 1
@@ -555,8 +555,6 @@ func TestSteadyBroadcastWaitsForLateProgrammeWithoutFading(t *testing.T) {
 		}
 		defer b.close()
 		b.burstNoWait = true
-		b.bursting = true
-		b.startupUntil = time.Now().Add(20 * time.Second)
 		input := &broadcastInput{plan: plan, started: b.origin, frames: make(chan transcode.RawFrame, 8)}
 		b.current = input
 		queue := newBroadcastFrameQueue(format.FPSNum)
@@ -568,7 +566,7 @@ func TestSteadyBroadcastWaitsForLateProgrammeWithoutFading(t *testing.T) {
 			frame.PCM = bytes.Repeat([]byte{sound}, len(frame.PCM))
 			return frame
 		}
-		checkOutput := func(now time.Time, want transcode.RawFrame) {
+		checkOutput := func(now time.Time, picture, sound byte) {
 			t.Helper()
 			if !b.step(now) || queue.pending() != 1 {
 				t.Fatalf("tick %d did not produce exactly one frame", b.tick)
@@ -576,39 +574,24 @@ func TestSteadyBroadcastWaitsForLateProgrammeWithoutFading(t *testing.T) {
 			got, ok := queue.pop(t.Context())
 			defer got.ReleaseVideo()
 			if !ok || b.mode != plan.id || !got.OutputTime.Equal(now) ||
-				!bytes.Equal(got.Video, want.Video) || !bytes.Equal(got.PCM, want.PCM) {
+				got.Video[0] != picture || got.PCM[len(got.PCM)-1] != sound {
 				t.Fatalf("tick %d changed the programme picture, audio, or timestamp", b.tick)
 			}
 			b.tick++
 		}
 		first := makeFrame(40, 12)
 		input.frames <- first
-		checkOutput(b.origin, first)
+		checkOutput(b.origin, 40, 12)
 
-		for n, gap := range []time.Duration{120 * time.Millisecond, 2 * time.Second, 80 * time.Millisecond} {
-			scheduled := b.origin.Add(format.FrameTime(b.tick))
-			time.Sleep(time.Until(scheduled.Add(-b.lead)))
-			if b.step(scheduled) {
-				t.Fatalf("gap %d inserted a tick before a late frame arrived", n)
-			}
-			if n == 0 {
-				if b.startupUntil.After(time.Now()) {
-					t.Fatal("startup burst continued past its input")
-				}
-				b.bursting = false
-			}
-			time.Sleep(gap - time.Millisecond)
-			if b.step(scheduled) || b.mode != plan.id || queue.pending() != 0 {
-				t.Fatalf("gap %d interrupted programme output", n)
-			}
-			time.Sleep(time.Millisecond)
-			next := makeFrame(byte(41+n), byte(20+n))
-			input.frames <- next
-			checkOutput(scheduled, next)
-			nextDue := b.origin.Add(format.FrameTime(b.tick)).Add(-b.lead)
-			if wait := time.Until(nextDue); wait != format.FrameTime(1) {
-				t.Fatalf("gap %d left the next clock tick %v away", n, wait)
-			}
+		for range 2 {
+			time.Sleep(format.FrameTime(1))
+			checkOutput(time.Now(), 40, 12)
+		}
+		time.Sleep(format.FrameTime(1))
+		input.frames <- makeFrame(41, 20)
+		checkOutput(time.Now(), 41, 20)
+		if b.lead != 0 || input.stalledNoted {
+			t.Fatal("an isolated gap changed the output schedule or marked the decoder stalled")
 		}
 	})
 }
@@ -635,34 +618,21 @@ func TestSteadyBroadcastHoldsAfterSustainedStarvation(t *testing.T) {
 			t.Fatal("first programme tick did not air")
 		}
 		b.tick++
-		scheduled := b.origin.Add(format.FrameTime(b.tick))
-		time.Sleep(time.Until(scheduled))
-		if b.step(scheduled) {
-			t.Fatal("hold started on the first missed tick")
+		for gap := format.FrameTime(b.tick); gap < steadyHoldPicture; gap = format.FrameTime(b.tick) {
+			time.Sleep(time.Until(b.origin.Add(gap)))
+			want := "hold"
+			if gap <= liveAudioBridge {
+				want = plan.id
+			}
+			if !b.step(time.Now()) || b.mode != want {
+				t.Fatalf("at %v, mode = %q, want an output tick in %q", gap, b.mode, want)
+			}
+			b.tick++
 		}
-		time.Sleep(liveHoldAfter - time.Millisecond)
-		if b.step(scheduled) {
-			t.Fatal("hold started before the starvation deadline")
-		}
-		time.Sleep(time.Millisecond)
-		if !b.step(scheduled) || b.mode != "hold" {
-			t.Fatal("sustained starvation did not start the hold")
-		}
-		b.tick++
-		scheduled = b.origin.Add(format.FrameTime(b.tick))
 		input.frames <- blackFrame(format, tickSamples(format, b.tick))
-		time.Sleep(time.Until(scheduled.Add(-b.lead)))
-		if !b.step(scheduled) || b.mode != "hold" || len(input.frames) != 1 {
-			t.Fatal("the first returning frame should wait for the refill")
-		}
-		b.tick++
-		for len(input.frames) < cap(input.frames) {
-			input.frames <- blackFrame(format, tickSamples(format, b.tick))
-		}
-		scheduled = b.origin.Add(format.FrameTime(b.tick))
-		time.Sleep(time.Until(scheduled.Add(-b.lead)))
-		if !b.step(scheduled) || b.mode != plan.id || !input.liveGapSince.IsZero() {
-			t.Fatal("the refilled programme did not resume")
+		time.Sleep(time.Until(b.origin.Add(format.FrameTime(b.tick))))
+		if !b.step(time.Now()) || b.mode != plan.id || len(input.frames) != 0 {
+			t.Fatal("the first returning frame did not air immediately")
 		}
 	})
 }

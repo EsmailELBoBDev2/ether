@@ -1318,6 +1318,7 @@ button.catalog-next:hover {
   order: 0;
 }
 .catalog-query-controls,
+.catalog-view-actions,
 .catalog-action-label {
   display: contents;
 }

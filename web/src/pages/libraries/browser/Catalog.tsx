@@ -568,44 +568,46 @@ export function CatalogBrowser({
         <Search size={14} />
         {t("Find on TMDB")}
       </CatalogToolbarAction>
-      <CatalogToolbarTooltip label={t("Reload catalog")}>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="catalog-toolbar-icon"
-          onClick={() => {
-            void results.reload();
-            void refreshHealth();
-          }}
-          disabled={busy}
-          aria-label={t("Reload catalog")}
-        >
-          <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
-        </Button>
-      </CatalogToolbarTooltip>
-      <div className="catalog-view-toggle" role="group" aria-label={t("Catalog layout")}>
-        <CatalogToolbarTooltip label={t("Poster view")}>
+      <div className="catalog-view-actions">
+        <CatalogToolbarTooltip label={t("Reload catalog")}>
           <Button
-            size="icon"
-            variant={!list ? "secondary" : "ghost"}
-            aria-label={t("Poster view")}
-            aria-pressed={!list}
-            onClick={() => update("view", "")}
+            size="sm"
+            variant="ghost"
+            className="catalog-toolbar-icon"
+            onClick={() => {
+              void results.reload();
+              void refreshHealth();
+            }}
+            disabled={busy}
+            aria-label={t("Reload catalog")}
           >
-            <LayoutGrid size={15} aria-hidden />
+            <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
           </Button>
         </CatalogToolbarTooltip>
-        <CatalogToolbarTooltip label={t("List view")}>
-          <Button
-            size="icon"
-            variant={list ? "secondary" : "ghost"}
-            aria-label={t("List view")}
-            aria-pressed={list}
-            onClick={() => update("view", "list")}
-          >
-            <List size={15} aria-hidden />
-          </Button>
-        </CatalogToolbarTooltip>
+        <div className="catalog-view-toggle" role="group" aria-label={t("Catalog layout")}>
+          <CatalogToolbarTooltip label={t("Poster view")}>
+            <Button
+              size="icon"
+              variant={!list ? "secondary" : "ghost"}
+              aria-label={t("Poster view")}
+              aria-pressed={!list}
+              onClick={() => update("view", "")}
+            >
+              <LayoutGrid size={15} aria-hidden />
+            </Button>
+          </CatalogToolbarTooltip>
+          <CatalogToolbarTooltip label={t("List view")}>
+            <Button
+              size="icon"
+              variant={list ? "secondary" : "ghost"}
+              aria-label={t("List view")}
+              aria-pressed={list}
+              onClick={() => update("view", "list")}
+            >
+              <List size={15} aria-hidden />
+            </Button>
+          </CatalogToolbarTooltip>
+        </div>
       </div>
     </div>
   );

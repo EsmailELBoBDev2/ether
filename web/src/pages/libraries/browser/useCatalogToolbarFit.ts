@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 
-const ACTIONS = ["find", "add", "viewers"] as const;
+const ACTIONS = ["find", "add", "viewers", "select"] as const;
 export type CatalogToolbarCollapsible = (typeof ACTIONS)[number];
-const COMPACT = ["", "find", "find add", "find add viewers", "find add viewers search"];
+const COMPACT = [...ACTIONS, "search"];
 const EXPAND_MARGIN = 6;
 
 export function useCatalogToolbarFit(enabled: boolean) {
@@ -59,7 +59,7 @@ export function useCatalogToolbarFit(enabled: boolean) {
       }
       if (nextLevel === ACTIONS.length && !fits()) nextLevel++;
 
-      const searchCanShrink = COMPACT.length - 1;
+      const searchCanShrink = COMPACT.length;
       if (overflowing && nextLevel <= level && level < searchCanShrink) nextLevel = level + 1;
       // Keep the whole row reachable in a window narrower than its minimum width.
       const nextScroll = overflowing && level === searchCanShrink && nextLevel === level;
@@ -69,7 +69,7 @@ export function useCatalogToolbarFit(enabled: boolean) {
         frame = 0;
         level = nextLevel;
         scroll = nextScroll;
-        toolbar.dataset.compact = COMPACT[level];
+        toolbar.dataset.compact = COMPACT.slice(0, level).join(" ");
         toolbar.toggleAttribute("data-toolbar-scroll", scroll);
         schedule();
       });

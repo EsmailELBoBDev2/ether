@@ -980,17 +980,20 @@ type Transcode struct {
 
 	RTXVideo RTXVideo `json:"rtxVideo"`
 
-	SeekPreviews           bool   `json:"seekPreviews"`
-	VideoTranscoding       string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
-	FFmpegPath             string `json:"ffmpegPath"`       // empty = bundled, then PATH
-	FFprobePath            string `json:"ffprobePath"`
-	HWAccel                string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"
-	VAAPIDevice            string `json:"vaapiDevice"`
-	TempDir                string `json:"tempDir"`
-	PauseReleaseMinutes    int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
-	MaxTranscodes          int    `json:"maxTranscodes"`
-	RemoteMaxBitrateKbps   int    `json:"remoteMaxBitrateKbps"`
-	RemoteUploadBudgetKbps int    `json:"remoteUploadBudgetKbps"`
+	SeekPreviews        bool   `json:"seekPreviews"`
+	VideoTranscoding    string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
+	FFmpegPath          string `json:"ffmpegPath"`       // empty = bundled, then PATH
+	FFprobePath         string `json:"ffprobePath"`
+	HWAccel             string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"
+	VAAPIDevice         string `json:"vaapiDevice"`
+	TempDir             string `json:"tempDir"`
+	PauseReleaseMinutes int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
+	MaxTranscodes       int    `json:"maxTranscodes"`
+	// AcceptRemoteTranscodes opts this full-server node into serving video
+	// transcodes for other cluster nodes when a working hardware encoder is available.
+	AcceptRemoteTranscodes bool `json:"acceptRemoteTranscodes,omitempty"`
+	RemoteMaxBitrateKbps   int  `json:"remoteMaxBitrateKbps"`
+	RemoteUploadBudgetKbps int  `json:"remoteUploadBudgetKbps"`
 
 	// Adaptive HLS engine (additive). Numeric zero values select the
 	// transcode package defaults; see Defaults for the shipped values.

@@ -13,6 +13,7 @@ type Diagnostics struct {
 	ReadinessReason   string       `json:"readinessReason,omitempty"`
 	TranscodeCapacity *int         `json:"transcodeCapacity,omitempty"`
 	Transcodes        *int         `json:"transcodes,omitempty"`
+	RemoteTranscodes  *int         `json:"remoteTranscodes,omitempty"`
 	// Source counters describe NNTP provider slots only, excluding gateway and HTTP sockets.
 	SourceConnectionCapacity *int     `json:"sourceConnectionCapacity,omitempty"`
 	SourceConnections        *int     `json:"sourceConnections,omitempty"`

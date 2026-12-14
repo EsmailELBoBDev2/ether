@@ -16,8 +16,9 @@ const Topic = "nodecontrol.changed"
 const Freshness = 30 * time.Second
 
 type Patch struct {
-	Weight   *int  `json:"weight,omitempty"`
-	Draining *bool `json:"draining,omitempty"`
+	Weight                 *int  `json:"weight,omitempty"`
+	Draining               *bool `json:"draining,omitempty"`
+	AcceptRemoteTranscodes *bool `json:"acceptRemoteTranscodes,omitempty"`
 }
 type Request struct {
 	RequestID       string `json:"requestId"`
@@ -32,8 +33,10 @@ type Capability struct {
 	Reason    string `json:"reason"`
 }
 type Observed struct {
-	Weight   int  `json:"weight"`
-	Draining bool `json:"draining"`
+	Weight                 int  `json:"weight"`
+	Draining               bool `json:"draining"`
+	AcceptRemoteTranscodes bool `json:"acceptRemoteTranscodes,omitempty"`
+	HardwareEncoderWorking bool `json:"hardwareEncoderWorking,omitempty"`
 }
 type Control struct {
 	NodeID           string       `json:"nodeId"`

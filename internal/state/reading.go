@@ -12,7 +12,7 @@ import (
 )
 
 func init() {
-	store.Register("state", 20, `
+	store.Register("state", 21, `
 ALTER TABLE state_watch ADD COLUMN reading_action_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE state_watch ADD COLUMN reading_client_observed_at INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("state", 12, `

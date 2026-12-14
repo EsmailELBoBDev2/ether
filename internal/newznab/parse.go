@@ -86,7 +86,7 @@ func (r rawItem) toRelease(indexer string) core.Release {
 	// page there and the NZB only in <enclosure url> (which is what Sonarr and
 	// Radarr download). Use <link> only when it is an NZB download.
 	nzbURL := r.link
-	if r.enclosure != "" && !strings.HasPrefix(strings.ToLower(r.enclosure), "magnet:") && (nzbURL == "" || !looksLikeNZBDownload(nzbURL)) {
+	if r.enclosure != "" && !IsMagnetLink(r.enclosure) && (nzbURL == "" || !looksLikeNZBDownload(nzbURL)) {
 		nzbURL = r.enclosure
 	}
 	usenetDate := parseDate(r.usenetDate)
@@ -114,13 +114,13 @@ func (r rawItem) toRelease(indexer string) core.Release {
 	rel.Seeders, rel.Peers, rel.FileCount = r.seeders, r.peers, r.files
 	rel.DebridCached = r.debridCached
 	magnet := r.magnet
-	if magnet == "" && strings.HasPrefix(strings.ToLower(r.link), "magnet:") {
+	if magnet == "" && IsMagnetLink(r.link) {
 		magnet = r.link
 	}
-	if magnet == "" && strings.HasPrefix(strings.ToLower(r.enclosure), "magnet:") {
+	if magnet == "" && IsMagnetLink(r.enclosure) {
 		magnet = r.enclosure
 	}
-	if strings.HasPrefix(strings.ToLower(rel.NZBURL), "magnet:") {
+	if IsMagnetLink(rel.NZBURL) {
 		rel.NZBURL = "" // a magnet is not a downloadable document
 	}
 	rel.MagnetURL = magnet

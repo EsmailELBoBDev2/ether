@@ -120,14 +120,10 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 	var videos []videoSlot
 
 	for i, rel := range rels {
-		infoHash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
-		magnet := strings.TrimSpace(rel.MagnetURL)
-		dlURL := strings.TrimSpace(rel.NZBURL)
-		isTorrent := rel.Protocol == core.ProtocolTorrent ||
-			(rel.Protocol == "" && (infoHash != "" || magnet != ""))
+		rel = normalizeSourceRelease(rel)
 		cand := core.SourceCandidate{
-			InfoHash:  infoHash,
-			Magnet:    magnet,
+			InfoHash:  rel.InfoHash,
+			Magnet:    rel.MagnetURL,
 			Title:     rel.Name,
 			Size:      rel.Size,
 			Seeders:   rel.Seeders,
@@ -136,22 +132,11 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 			IndexerID: rel.IndexerID,
 			Category:  rel.Category,
 		}
-		if isTorrent {
-			if strings.HasPrefix(strings.ToLower(dlURL), "magnet:") {
-				if cand.Magnet == "" {
-					cand.Magnet = dlURL
-				}
-				if cand.InfoHash == "" {
-					cand.InfoHash = newznab.InfoHashFromMagnet(dlURL)
-				}
-			} else if dlURL != "" {
-				cand.TorrentURL = dlURL
-			}
-			if cand.InfoHash == "" && cand.Magnet != "" {
-				cand.InfoHash = newznab.InfoHashFromMagnet(cand.Magnet)
-			}
-		} else if rel.Protocol == core.ProtocolUsenet || rel.Protocol == "" {
-			cand.NZBURL = dlURL
+		switch rel.Protocol {
+		case core.ProtocolTorrent:
+			cand.TorrentURL = rel.NZBURL
+		case core.ProtocolUsenet, "":
+			cand.NZBURL = rel.NZBURL
 		}
 		if !releaseparse.IsVideoRelease(rel.Name) {
 			out[i] = cand
@@ -249,11 +234,34 @@ func ScoreSourceCandidates(ctx context.Context, s *Service, profileName string, 
 	return out, nil
 }
 
-func isUsenetSourceRelease(rel core.Release) bool {
-	if rel.Protocol == core.ProtocolUsenet {
-		return true
+// normalizeSourceRelease gives rules and candidate output the same transport.
+func normalizeSourceRelease(rel core.Release) core.Release {
+	rel.InfoHash = strings.ToLower(strings.TrimSpace(rel.InfoHash))
+	rel.MagnetURL = strings.TrimSpace(rel.MagnetURL)
+	rel.NZBURL = strings.TrimSpace(rel.NZBURL)
+	magnetLink := newznab.IsMagnetLink(rel.NZBURL)
+	if rel.Protocol == "" && (rel.InfoHash != "" || rel.MagnetURL != "" || magnetLink) {
+		rel.Protocol = core.ProtocolTorrent
 	}
-	return rel.Protocol == "" && strings.TrimSpace(rel.NZBURL) != "" && strings.TrimSpace(rel.InfoHash) == "" && strings.TrimSpace(rel.MagnetURL) == ""
+	if rel.Protocol == core.ProtocolTorrent {
+		if magnetLink {
+			if rel.MagnetURL == "" {
+				rel.MagnetURL = rel.NZBURL
+			}
+			if rel.InfoHash == "" {
+				rel.InfoHash = newznab.InfoHashFromMagnet(rel.NZBURL)
+			}
+			rel.NZBURL = ""
+		}
+		if rel.InfoHash == "" && rel.MagnetURL != "" {
+			rel.InfoHash = newznab.InfoHashFromMagnet(rel.MagnetURL)
+		}
+	}
+	return rel
+}
+
+func isUsenetSourceRelease(rel core.Release) bool {
+	return rel.Protocol == core.ProtocolUsenet || (rel.Protocol == "" && rel.NZBURL != "")
 }
 
 func scoreSourceRelease(s *Service, scorer *FormatScorer, rel core.Release, profile core.QualityProfile, policy releasepolicy.Result, facts formatFacts) (releaseScore, error) {

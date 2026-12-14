@@ -24,19 +24,23 @@ func ReleaseQualityName(info ReleaseInfo, h int) string {
 
 // QualityPosition is the release's place in the quality order (Radarr and
 // Sonarr's QualityProfile.GetIndex): higher is better, qualities in one item
-// tie, and a quality no item lists ranks 0.
+// tie, and a quality no item lists ranks 0. An explicitly listed height
+// takes precedence over its nominal tier.
 func QualityPosition(order []QualityItem, info ReleaseInfo, height int) int {
 	q := ReleaseQualityName(info, height)
 	if q == "" {
 		return 0
 	}
-	tier := ReleaseQualityName(info, ResolutionTier(0, height))
+	var tierName string
+	if tier := ResolutionTier(0, height); tier != height {
+		tierName = ReleaseQualityName(info, tier)
+	}
 	tierPosition := 0
 	for i, item := range order {
 		if slices.Contains(item.Qualities, q) {
 			return len(order) - i
 		}
-		if tierPosition == 0 && tier != q && slices.Contains(item.Qualities, tier) {
+		if tierPosition == 0 && tierName != "" && slices.Contains(item.Qualities, tierName) {
 			tierPosition = len(order) - i
 		}
 	}

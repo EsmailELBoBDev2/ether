@@ -436,6 +436,13 @@ func (c condition) evaluate(r core.Release, ctx Context) State {
 		if n >= c.Min && (c.Max == 0 || n <= c.Max) {
 			return Match
 		}
+		// Keep custom height ranges such as 360–360 working as well.
+		if c.Field == "height" {
+			height := float64(r.Info.Height)
+			if height >= c.Min && (c.Max == 0 || height <= c.Max) {
+				return Match
+			}
+		}
 		return Miss
 	}
 	if c.Field == "language" || c.Field == "subtitles" {

@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -740,7 +741,11 @@ func (s *Server) parseBrowse(ctx context.Context, sec Section, t frontend.MediaT
 		f.ExcludeKeywords = keywords
 	}
 	f.SaferPlexRating = s.plexMetaOn()
-	if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok && u != nil {
+	_, local := localLibraryScope(ctx)
+	// A mixed local library applies share restrictions per title type in
+	// LibraryItems. A typed listing or facet has a single share predicate.
+	mixedRoots := local && sec.Mixed && typeFromParam(q.Get("type")) == ""
+	if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok && u != nil && !mixedRoots {
 		var empty bool
 		f, empty = s.exp().MergeShareFilter(f, share.BrowseShareFilter(u, t))
 		br.none = br.none || empty
@@ -1944,18 +1949,10 @@ func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Sectio
 		}
 	} else if sub == "firstCharacter" {
 		pr := FromContext(ctx)
-		br, _ := s.sectionBrowseRequest(ctx, sec, t, pr.User, r.URL.Query(), r.URL.RawQuery, "all")
-		if br.invalidSort {
-			s.writeErr(w, r, fmt.Errorf("plex: unknown sort"))
+		vals, err = s.sectionFirstCharacters(ctx, pr, sec, t, r.URL.Query(), r.URL.RawQuery)
+		if errors.Is(err, errSectionFacetSort) {
+			s.writeErr(w, r, err)
 			return
-		}
-		if !br.none {
-			var scoped bool
-			br.q.Filter, scoped = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
-			if scoped {
-				ctx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
-			}
-			vals, err = s.firstCharacter(ctx, s.browseSelection(pr, br))
 		}
 	} else {
 		pr := FromContext(ctx)
@@ -2010,6 +2007,57 @@ func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Sectio
 	}
 	mc.Size = len(mc.Directory)
 	s.write(w, r, mc)
+}
+
+var errSectionFacetSort = errors.New("plex: unknown sort")
+
+func (s *Server) sectionFirstCharacters(ctx context.Context, pr *Request, sec Section, typ frontend.MediaType, q url.Values, raw string) ([]frontend.FacetValue, error) {
+	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
+	_, local := localLibraryScope(ctx)
+	types := []frontend.MediaType{typ}
+	if local && sec.Mixed && typeFromParam(q.Get("type")) == "" {
+		types = []frontend.MediaType{frontend.TypeMovie, frontend.TypeShow}
+		// The mixed listing applies each type's share rule to its own titles.
+		// Count the same two predicates and add the buckets together.
+		sec.Mixed = false
+	}
+	var vals []frontend.FacetValue
+	for _, typ := range types {
+		br, _ := s.sectionBrowseRequest(ctx, sec, typ, pr.User, q, raw, "all")
+		if br.invalidSort {
+			return nil, errSectionFacetSort
+		}
+		if br.none {
+			continue
+		}
+		if local && strings.TrimSpace(q.Get("query")) != "" {
+			br.q.Filter.Query = strings.TrimSpace(q.Get("query"))
+		}
+		var scoped bool
+		br.q.Filter, scoped = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
+		facetCtx := ctx
+		if scoped {
+			facetCtx = frontend.WithLibraryVisibilityScope(ctx, br.q.Filter)
+		}
+		buckets, err := s.firstCharacter(facetCtx, s.browseSelection(pr, br))
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, buckets...)
+	}
+	if len(types) == 1 {
+		return vals, nil
+	}
+	sort.Slice(vals, func(i, j int) bool { return vals[i].Key < vals[j].Key })
+	merged := vals[:0]
+	for _, val := range vals {
+		if n := len(merged); n > 0 && merged[n-1].Key == val.Key {
+			merged[n-1].Count += val.Count
+		} else {
+			merged = append(merged, val)
+		}
+	}
+	return merged, nil
 }
 
 // Retain raw parameter order because group operators apply to adjacent rules.
@@ -2483,7 +2531,8 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 	var selected []Section
 	hasKind := false
 	for _, sec := range s.browsableSections(pr) {
-		if wantSection > 0 && sec.ID != wantSection || wantType != "" && wantType != sec.Type {
+		mixedType := wantSection == sec.ID && sec.Mixed && (wantType == frontend.TypeMovie || wantType == frontend.TypeShow)
+		if wantSection > 0 && sec.ID != wantSection || wantType != "" && wantType != sec.Type && !mixedType {
 			continue
 		}
 		selected = append(selected, sec)
@@ -2517,11 +2566,14 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 		if local && pageSize == 0 {
 			req.Limit = 1
 		}
+		if sec.Mixed && wantType != "" {
+			req.Types = []frontend.MediaType{wantType}
+		}
 		if unwatched {
 			w := false
 			req.Watched = &w
 		}
-		if r.URL.Path == "/library/recentlyAdded" && sec.Type == frontend.TypeShow && sec.PluginID == "" {
+		if r.URL.Path == "/library/recentlyAdded" && sec.PluginID == "" && (sec.Type == frontend.TypeShow || sec.Mixed && wantType == frontend.TypeShow) {
 			req.Recursive = true
 			req.Types = []frontend.MediaType{frontend.TypeEpisode}
 		}

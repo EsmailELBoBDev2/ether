@@ -2529,9 +2529,13 @@ func (s *Server) enterSearch(r *http.Request, query string) (*http.Request, func
 func (s *Server) searchTypes(ctx context.Context, u *frontend.User, sectionID int) []frontend.MediaType {
 	var out []frontend.MediaType
 	seen := map[frontend.MediaType]bool{}
+	_, local := localLibraryScope(ctx)
 	for _, sec := range s.userSectionsCtx(ctx, u) {
 		if sectionID > 0 && sec.ID != sectionID {
 			continue
+		}
+		if sectionID > 0 && local && sec.Mixed {
+			return []frontend.MediaType{frontend.TypeMovie, frontend.TypeShow}
 		}
 		if !seen[sec.Type] {
 			seen[sec.Type] = true
@@ -2790,6 +2794,23 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			people.titles[mt] = s.filterSectionReasoned(ctx, scopedSec, rts)
 		}
 	}
+	_, local := localLibraryScope(ctx)
+	if local && scopedSection && s.canSeeSectionCtx(ctx, pr.User, scopedSec.ID) {
+		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), scopedSec.IDString(), frontend.ItemQuery{
+			Filter:  frontend.Filter{Query: strings.TrimSpace(query), SaferPlexRating: s.plexMetaOn()},
+			Limit:   fetch,
+			NoTotal: true,
+		})
+		if err != nil {
+			s.writeSearchErr(w, r, err, emptyHubSearch())
+			return
+		}
+		for i := range page.Items {
+			page.Items[i].SearchScore = fallbackTitleSearchScore(page.Items[i].Title, query)
+		}
+		sort.SliceStable(page.Items, func(i, j int) bool { return page.Items[i].SearchScore > page.Items[j].SearchScore })
+		pluginItems = append(pluginItems, page.Items...)
+	}
 	vibe, res, isVibe := result.Collection, mergePluginSearchResults(result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiRank := map[frontend.RatingKey]int{}
 	for i := 0; i < min(result.AIItems, len(res)); i++ {
@@ -2891,6 +2912,9 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			hubIndex := len(mc.Hub)
 			spec := hubSpec{Hub: h, noPromoted: true}
+			if local && scopedSection {
+				spec.renderSec = &scopedSec
+			}
 			hc, vis := s.hubVisibility(ctx, spec, hubCtx{searchIdentity: true})
 			prepared := s.prepareHub(ctx, pr, spec, hc, vis)
 			paint := prepared.paint

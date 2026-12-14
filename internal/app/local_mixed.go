@@ -24,6 +24,8 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 	}
 	plain := q.Filter
 	plain.CatalogueSources = nil
+	// The rank is restricted to owners with no rating cap or share rules.
+	plain.SaferPlexRating = false
 	mediaType := plain.Type
 	switch mediaType {
 	case "", core.TypeMovie, core.TypeShow:

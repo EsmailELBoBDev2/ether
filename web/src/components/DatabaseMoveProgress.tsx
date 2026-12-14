@@ -1,8 +1,24 @@
-import { Alert, AlertDescription, AlertTitle, Progress } from "@braedonsaunders/appkit-ui";
+import { Progress } from "@braedonsaunders/appkit-ui";
 import { Check, CircleAlert } from "lucide-react";
 import { t } from "../i18n";
-import type { DatabaseWork } from "../lib/database";
-import { LevelBadge } from "./status";
+import type { DatabaseStage, DatabaseWork } from "../lib/database";
+
+const stages = ["backup", "prepare", "copy", "verify", "restart"] as const;
+
+export function databaseMoveStageLabel(stage: DatabaseStage) {
+  switch (stage) {
+    case "backup":
+      return t("Back up database");
+    case "prepare":
+      return t("Prepare PostgreSQL");
+    case "copy":
+      return t("Copy data");
+    case "verify":
+      return t("Verify data");
+    case "restart":
+      return t("Restart Ether");
+  }
+}
 
 export function DatabaseMoveProgress({
   stage,
@@ -12,36 +28,39 @@ export function DatabaseMoveProgress({
   state = "running",
   message,
 }: DatabaseWork & { state?: "running" | "complete" | "failed"; message?: string }) {
-  const steps = [
-    { key: "backup", label: t("Back up database") },
-    { key: "prepare", label: t("Prepare PostgreSQL") },
-    { key: "copy", label: t("Copy data") },
-    { key: "verify", label: t("Verify data") },
-    { key: "restart", label: t("Restart Ether") },
-  ];
-  const step = steps.findIndex(({ key }) => key === stage);
+  const step = stages.indexOf(stage);
 
   return (
-    <div className="space-y-4" aria-live="polite">
+    <div className="divide-y divide-border" aria-live="polite">
       {state === "failed" && (
-        <Alert variant="destructive" role="alert">
-          <AlertTitle>{t("The database move stopped")}</AlertTitle>
-          <AlertDescription>
-            {message && <p>{t(message)}</p>}
-            <p className="mt-1">{t("Ether is still using SQLite. Your data is safe.")}</p>
-          </AlertDescription>
-        </Alert>
+        <div className="flex items-start gap-3 px-4 py-4 text-sm sm:px-6" role="alert">
+          <CircleAlert className="mt-0.5 shrink-0 text-danger" size={16} aria-hidden />
+          <div className="min-w-0 space-y-1">
+            <p className="font-medium text-danger">{t("The database move stopped")}</p>
+            {message && <p className="break-words text-fg-muted">{t(message)}</p>}
+            <p className="text-fg-muted">{t("Ether is still using SQLite. Your data is safe.")}</p>
+          </div>
+        </div>
       )}
-      {state === "complete" && <LevelBadge level="ok" label={t("Ether now uses PostgreSQL.")} />}
-      <ol className="divide-y divide-border overflow-hidden rounded-lg border border-border">
-        {steps.map(({ key, label }, i) => (
+      {state === "complete" && (
+        <div className="flex items-center gap-3 px-4 py-4 text-sm font-medium sm:px-6">
+          <Check className="shrink-0 text-success" size={16} aria-hidden />
+          {t("Ether now uses PostgreSQL.")}
+        </div>
+      )}
+      <ol className="divide-y divide-border">
+        {stages.map((key, i) => (
           <li
             key={key}
-            className="space-y-2 px-4 py-3 text-sm"
+            className="space-y-2 px-4 py-3 text-sm sm:px-6"
             aria-current={i === step && state !== "complete" ? "step" : undefined}
           >
             <div className="flex items-center justify-between gap-3">
-              <span className={i === step ? "font-semibold" : "text-fg-muted"}>{label}</span>
+              <span
+                className={i === step && state !== "complete" ? "font-semibold" : "text-fg-muted"}
+              >
+                {databaseMoveStageLabel(key)}
+              </span>
               {(i < step || state === "complete") && (
                 <Check className="text-success" size={16} aria-label={t("Done")} />
               )}
@@ -56,7 +75,11 @@ export function DatabaseMoveProgress({
             </div>
             {state === "running" && stage === "copy" && key === "copy" && total > 0 && (
               <>
-                <Progress aria-label={label} value={(tables / total) * 100} className="h-1.5" />
+                <Progress
+                  aria-label={databaseMoveStageLabel(key)}
+                  value={(tables / total) * 100}
+                  className="h-1.5"
+                />
                 {rows > 0 && (
                   <p className="text-xs text-fg-muted">
                     {t("Rows copied in the current table: {count}", { count: rows })}

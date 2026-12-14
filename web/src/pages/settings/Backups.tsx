@@ -220,6 +220,7 @@ export function Backups() {
 
             <Section
               title={t("Snapshots")}
+              bodyClassName="divide-y divide-border [&_div:has(>table)]:rounded-none [&_div:has(>table)]:border-0 [&_div:has(>table)]:shadow-none [&_div:has(>table)+div]:px-5 [&_div:has(>table)+div]:pb-4 [&_tr>:first-child]:pl-5 [&_tr>:last-child]:pr-5"
               actions={
                 <Button
                   size="sm"
@@ -231,9 +232,11 @@ export function Backups() {
               }
             >
               {data?.warning ? (
-                <Alert variant="warning" role="status">
-                  <AlertDescription>{data.warning}</AlertDescription>
-                </Alert>
+                <div className="px-5 py-4">
+                  <Alert variant="warning" role="status">
+                    <AlertDescription>{data.warning}</AlertDescription>
+                  </Alert>
+                </div>
               ) : null}
               <SettingsRow
                 stacked
@@ -257,25 +260,31 @@ export function Backups() {
                 />
               </SettingsRow>
               {passwordPrompt && !passwordOK ? (
-                <Alert variant="warning" role="alert" id="backup-password-prompt">
-                  <AlertDescription>
-                    {t("Enter a backup password to download")}
-                    {". "}
-                    {t(
-                      "Downloads are encrypted with it and restoring one asks for it again. At least {min} characters; Ether does not keep it.",
-                      { min: MIN_BACKUP_PASSWORD },
-                    )}
-                  </AlertDescription>
-                </Alert>
+                <div className="px-5 py-4">
+                  <Alert variant="warning" role="alert" id="backup-password-prompt">
+                    <AlertDescription>
+                      {t("Enter a backup password to download")}
+                      {". "}
+                      {t(
+                        "Downloads are encrypted with it and restoring one asks for it again. At least {min} characters; Ether does not keep it.",
+                        { min: MIN_BACKUP_PASSWORD },
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                </div>
               ) : null}
               {data ? (
                 <PagedTable
                   rows={data.snapshots ?? []}
                   rowKey={(s) => s.name}
                   pageSize={10}
-                  empty={t(
-                    "No snapshots available here. If you saved a backup elsewhere, choose it below.",
-                  )}
+                  empty={
+                    <p className="px-5 py-4 text-sm text-fg-muted">
+                      {t(
+                        "No snapshots available here. If you saved a backup elsewhere, choose it below.",
+                      )}
+                    </p>
+                  }
                   defaultSort={{ key: "created", dir: "desc" }}
                   labels={pagedTableLabels({ searchLabel: t("Search backups") })}
                   columns={[
@@ -357,7 +366,9 @@ export function Backups() {
                   ]}
                 />
               ) : (
-                <LoadingRows rows={3} />
+                <div className="px-5 py-4">
+                  <LoadingRows rows={3} />
+                </div>
               )}
             </Section>
 

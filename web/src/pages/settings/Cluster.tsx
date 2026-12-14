@@ -23,7 +23,7 @@ import {
   Textarea,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { Copy, Database, KeyRound, Plus } from "lucide-react";
+import { Copy, KeyRound, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
@@ -288,7 +288,17 @@ export function ClusterOverview() {
   if (!s) return <LoadingRows rows={3} />;
   if (!clustered)
     return (
-      <DomainPage title={t("Cluster")} base="/cluster">
+      <DomainPage
+        title={t("Cluster")}
+        base="/cluster"
+        actions={
+          <Button asChild variant="outline" size="sm">
+            <a href={CLUSTER_DOCS} target="_blank" rel="noreferrer">
+              {t("Read the cluster guide")}
+            </a>
+          </Button>
+        }
+      >
         <Standalone
           status={s}
           available={setup.data?.available ?? false}
@@ -741,32 +751,16 @@ function Standalone({
       <ClusterSetup
         available={available}
         onComplete={onComplete}
-        createPanel={
-          postgres ? (
-            <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
-              <Database size={24} className="text-primary" />
-              <h2 className="text-base font-semibold text-fg">{t("Add another machine")}</h2>
-              <p className="text-sm text-fg-muted">
-                {t(
-                  "This machine uses PostgreSQL on its own. You can add another machine using the same database.",
-                )}
-              </p>
-              <Button
-                disabled={!canPromote}
-                onClick={() => {
+        existingDatabase={
+          postgres
+            ? {
+                canPromote,
+                onAdd: () => {
                   setError("");
                   setOpen(true);
-                }}
-              >
-                <Plus size={14} /> {t("Add node")}
-              </Button>
-              {!canPromote && (
-                <p className="text-xs text-fg-muted">
-                  {t("Your environment controls whether this server can join a cluster.")}
-                </p>
-              )}
-            </div>
-          ) : undefined
+                },
+              }
+            : undefined
         }
       />
       {open && (
@@ -794,14 +788,6 @@ function Standalone({
           </div>
         </Drawer>
       )}
-      <a
-        className="text-sm text-fg-muted underline"
-        href={CLUSTER_DOCS}
-        target="_blank"
-        rel="noreferrer"
-      >
-        {t("Read the cluster guide")}
-      </a>
     </>
   );
 }

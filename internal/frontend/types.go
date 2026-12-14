@@ -264,3 +264,8 @@ type HLSPreparationEvent = core.HLSPreparationEvent
 
 // VersionIneligibleError reports a terminal client delivery refusal for a version.
 type VersionIneligibleError = core.VersionIneligibleError
+
+// OutputGeometry returns the encoded square-pixel size at the height cap.
+func OutputGeometry(video *StreamInfo, maxHeight int) (int, int) {
+	return core.VideoOutputGeometry(video, maxHeight)
+}

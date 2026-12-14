@@ -243,6 +243,9 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 	session := frontend.Session{ID: id, MediaPath: "/sessions/media/" + id + "/" + grant + "/live/index.m3u8", Protocol: req.Protocol, ViewerID: viewer.ID, Device: p.request.Device, Channel: p.request.Channel, Multiview: mvSession, Media: &liveMedia, StartedAt: b.deps.Now(), PlayMethod: "Transcode"}
 	if req.Protocol == "silo" {
 		session.ClientSessionID = p.request.Intent.ClientSessionID
+		measured := siloMeasuredLiveMedia(tunedMedia)
+		session.Media = &measured
+		session.LiveQualityUnavailable = directRef != nil
 	}
 	if err := b.enrichCapabilities(ctx, &session); err != nil {
 		_ = b.deps.Live.Stop(ctx, viewer, liveID)
@@ -302,6 +305,18 @@ func (b *Broker) openLive(ctx context.Context, req frontend.OpenRequest, p broke
 	}
 	b.publish(ctx, sessionEvent("SessionStarted", session, nil))
 	return copySession(session), nil
+}
+
+// Silo describes measured tracks separately from codec defaults used to
+// keep the client compatible with an unmeasured tune.
+func siloMeasuredLiveMedia(media *core.MediaInfo) core.MediaInfo {
+	if media == nil {
+		return core.MediaInfo{Estimated: true}
+	}
+	out := publicMedia(*media)
+	out.Duration, out.Size = 0, 0
+	out.Chapters, out.Keyframes = nil, nil
+	return out
 }
 
 func normalizeLiveMedia(in *core.MediaInfo, defaultContainer string) core.MediaInfo {

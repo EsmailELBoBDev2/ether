@@ -746,9 +746,6 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 					VideoCodec string `json:"video_codec"`
 					AudioCodec string `json:"audio_codec"`
 				} `json:"effective_recipe"`
-				SelectedTracks struct {
-					Audio map[string]any `json:"audio"`
-				} `json:"selected_tracks"`
 				Stream struct {
 					URL string `json:"url"`
 				} `json:"stream"`
@@ -758,8 +755,7 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 			t.Fatal(err)
 		}
 		if startDoc.Outcome != "playable" || startDoc.SessionID == "" || startDoc.PlaybackPlan.PlanAttemptKey == "" ||
-			startDoc.PlaybackPlan.EffectiveRecipe.VideoCodec == "" || startDoc.PlaybackPlan.EffectiveRecipe.AudioCodec == "" ||
-			startDoc.PlaybackPlan.SelectedTracks.Audio == nil {
+			startDoc.PlaybackPlan.EffectiveRecipe.VideoCodec == "" || startDoc.PlaybackPlan.EffectiveRecipe.AudioCodec == "" {
 			t.Fatalf("%s incomplete live plan: %s", tcChan.ch.Kind, startW.Body.String())
 		}
 		if err := siloScopeAllows(startDoc.SessionID, startDoc.PlaybackPlan.Stream.URL); err != nil {
@@ -780,7 +776,9 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 			t.Fatalf("%s first segment (%s): %d %q", tcChan.ch.Kind, nextURI, segW.Code, segW.Body.String())
 		}
 
-		// Failed route -> replan must return a different plan_attempt_key/route, and then adaptation_unavailable once exhausted.
+		// Live failure recovery has no real alternative route yet, so it
+		// reports adaptation_unavailable instead of announcing a transcode
+		// that would replay the same playlist.
 		replan1Body := fmt.Sprintf(`{"installation_id":%q,"protocol_version":3,"operation":"failure_recovery","playback_attempt_id":"attempt-%s","replan_request_id":"replan-1","failed_plan_id":%q,"plan_attempt_id":"pa-1","plan_attempt_key":%q,"attempted_plan_keys":[%q],"attempt_count":1,"quality_preference":"auto","position_seconds":0}`,
 			capDoc.InstallationID, tcChan.ch.Kind, startDoc.PlaybackPlan.PlanID, startDoc.PlaybackPlan.PlanAttemptKey, startDoc.PlaybackPlan.PlanAttemptKey)
 		replan1W := request("POST", "/api/v2/playback/"+startDoc.SessionID+"/replan", replan1Body)
@@ -788,37 +786,16 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 			t.Fatalf("%s replan 1: %d %s", tcChan.ch.Kind, replan1W.Code, replan1W.Body.String())
 		}
 		var replan1Doc struct {
-			Outcome      string `json:"outcome"`
-			PlaybackPlan struct {
-				PlanID         string `json:"plan_id"`
-				PlanAttemptKey string `json:"plan_attempt_key"`
-				Delivery       string `json:"delivery"`
-			} `json:"playback_plan"`
-		}
-		if err := json.Unmarshal(replan1W.Body.Bytes(), &replan1Doc); err != nil {
-			t.Fatal(err)
-		}
-		if replan1Doc.Outcome != "playable" || replan1Doc.PlaybackPlan.PlanAttemptKey == "" || replan1Doc.PlaybackPlan.PlanAttemptKey == startDoc.PlaybackPlan.PlanAttemptKey || replan1Doc.PlaybackPlan.Delivery == startDoc.PlaybackPlan.Delivery {
-			t.Fatalf("%s replan 1 returned duplicate plan or route: %s", tcChan.ch.Kind, replan1W.Body.String())
-		}
-
-		replan2Body := fmt.Sprintf(`{"installation_id":%q,"protocol_version":3,"operation":"failure_recovery","playback_attempt_id":"attempt-%s","replan_request_id":"replan-2","failed_plan_id":%q,"plan_attempt_id":"pa-2","plan_attempt_key":%q,"attempted_plan_keys":[%q,%q],"attempt_count":2,"quality_preference":"auto","position_seconds":0}`,
-			capDoc.InstallationID, tcChan.ch.Kind, replan1Doc.PlaybackPlan.PlanID, replan1Doc.PlaybackPlan.PlanAttemptKey, startDoc.PlaybackPlan.PlanAttemptKey, replan1Doc.PlaybackPlan.PlanAttemptKey)
-		replan2W := request("POST", "/api/v2/playback/"+startDoc.SessionID+"/replan", replan2Body)
-		if replan2W.Code != 200 {
-			t.Fatalf("%s replan 2: %d %s", tcChan.ch.Kind, replan2W.Code, replan2W.Body.String())
-		}
-		var replan2Doc struct {
 			Outcome  string `json:"outcome"`
 			Terminal struct {
 				Reason string `json:"reason"`
 			} `json:"terminal"`
 		}
-		if err := json.Unmarshal(replan2W.Body.Bytes(), &replan2Doc); err != nil {
+		if err := json.Unmarshal(replan1W.Body.Bytes(), &replan1Doc); err != nil {
 			t.Fatal(err)
 		}
-		if replan2Doc.Outcome != "adaptation_unavailable" || replan2Doc.Terminal.Reason == "" {
-			t.Fatalf("%s replan 2 expected adaptation_unavailable, got: %s", tcChan.ch.Kind, replan2W.Body.String())
+		if replan1Doc.Outcome != "adaptation_unavailable" || replan1Doc.Terminal.Reason == "" {
+			t.Fatalf("%s replan 1 expected adaptation_unavailable, got: %s", tcChan.ch.Kind, replan1W.Body.String())
 		}
 	}
 }

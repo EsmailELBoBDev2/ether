@@ -341,6 +341,9 @@ func (b *Broker) replanLive(ctx context.Context, viewer *core.Viewer, snap *brok
 	}
 
 	liveMedia := normalizeLiveMedia(tunedMedia, livePlanContainer(nextCaps))
+	if snap.public.Protocol == "silo" {
+		liveMedia = siloMeasuredLiveMedia(tunedMedia)
+	}
 	newGrant := rand.Text()
 	newMediaPath := "/sessions/media/" + snap.public.ID + "/" + newGrant + "/live/index.m3u8"
 	now := b.deps.Now()

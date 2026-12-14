@@ -115,8 +115,9 @@ type instance struct {
 
 	catchUpCommands catchUpCommandTable
 
-	plansMu sync.Mutex
-	plans   map[string]playbackPlan
+	planOperations [64]sync.Mutex
+	plansMu        sync.Mutex
+	plans          map[string]playbackPlan
 
 	probeMu        sync.Mutex
 	activeProbes   int

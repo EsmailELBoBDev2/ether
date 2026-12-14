@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 
-const ACTIONS = ["find", "add", "viewers", "select"] as const;
-export type CatalogToolbarCollapsible = (typeof ACTIONS)[number];
-const COMPACT = [...ACTIONS, "search"];
+const COMPACT = ["find", "add", "viewers", "search", "select"] as const;
+export type CatalogToolbarCollapsible = Exclude<(typeof COMPACT)[number], "search">;
 const EXPAND_MARGIN = 6;
 
 export function useCatalogToolbarFit(enabled: boolean) {
@@ -34,11 +33,18 @@ export function useCatalogToolbarFit(enabled: boolean) {
       // A visible tooltip can contribute to scrollWidth. Check the in-flow widths too.
       const overflowing =
         toolbar.scrollWidth > available && controlsWidth + gap + searchWidth > available;
-      let required = controlsWidth + gap + parseFloat(getComputedStyle(search).flexBasis);
+      const preferredSearchWidth = parseFloat(getComputedStyle(search).flexBasis);
+      let required = controlsWidth + gap + preferredSearchWidth;
 
       // Both versions of each action keep their intrinsic width inside clipped grid tracks.
       // This gives us the width of every state in one read, even when labels are hidden.
-      const savings = ACTIONS.map((name) => {
+      const savings = COMPACT.map((name) => {
+        if (name === "search") {
+          const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+          const minSearchWidth =
+            Number(style.getPropertyValue("--library-toolbar-search-min-rem")) * rem;
+          return preferredSearchWidth - minSearchWidth;
+        }
         const action = controls.querySelector(`[data-catalog-collapse="${name}"]`);
         const label = action?.querySelector<HTMLElement>(".catalog-action-label > span");
         const iconTrack = action?.querySelector<HTMLElement>(".catalog-action-icon");
@@ -57,12 +63,9 @@ export function useCatalogToolbarFit(enabled: boolean) {
         required -= saving;
         nextLevel++;
       }
-      if (nextLevel === ACTIONS.length && !fits()) nextLevel++;
-
-      const searchCanShrink = COMPACT.length;
-      if (overflowing && nextLevel <= level && level < searchCanShrink) nextLevel = level + 1;
+      if (overflowing && nextLevel <= level && level < COMPACT.length) nextLevel = level + 1;
       // Keep the whole row reachable in a window narrower than its minimum width.
-      const nextScroll = overflowing && level === searchCanShrink && nextLevel === level;
+      const nextScroll = overflowing && level === COMPACT.length && nextLevel === level;
       if (nextLevel === level && nextScroll === scroll) return;
 
       frame = requestAnimationFrame(() => {

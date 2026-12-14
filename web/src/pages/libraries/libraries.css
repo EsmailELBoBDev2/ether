@@ -258,6 +258,7 @@
   --library-toolbar-padding: 6px;
   --library-toolbar-font-size: 0.875rem;
   --library-toolbar-icon-width: 1.75rem;
+  --library-toolbar-search-min-rem: 10;
   flex-wrap: nowrap;
   gap: var(--library-toolbar-gap);
 }
@@ -277,7 +278,7 @@
 }
 
 .library-catalog .catalog-list-toolbar[data-compact~="search"] .catalog-unified-search {
-  min-width: 10rem;
+  min-width: calc(var(--library-toolbar-search-min-rem) * 1rem);
 }
 
 .catalog-query-unified .catalog-list-toolbar .catalog-query-controls,

@@ -2136,6 +2136,7 @@
   "m_0551c5a470a7ca": "Couldn't read this MDBList link. Private lists need an MDBList API key.",
   "m_0551eae506dab3": "Episode order saved",
   "m_0552080ca75090": "Ether could not start the move. Test the connection and try again.",
+  "m_055241790dc6b0": "Cancel selected recordings?",
   "m_0552c6ffcc22ae": "Enter a name.",
   "m_0552fdeb4cbe9b": "Open the Plex sign-in page",
   "m_05530bab922ad5": "Adds a capability: {capability}",
@@ -3870,6 +3871,7 @@
     "other": "{count} indexers no longer have a chosen tag"
   },
   "m_09c398fe8f9183": "Everyone else, at home",
+  "m_09c4cae69d971d": "Delete selected recording rules?",
   "m_09c51d40f9fe36": "Stop this server and its background work safely. Active streams must finish before setup can proceed.",
   "m_09c5ebba9b7879": "Definitions updated",
   "m_09c7f446f907d3": "VPN container on this computer",
@@ -5494,6 +5496,7 @@
   "m_0e00d84e39ea19": "Pairing QR code",
   "m_0e0259be059a2e": "Linux graphics device, for example /dev/dri/renderD128. Leave empty unless converted video fails to start.",
   "m_0e032c567072ac": "{size} currently free",
+  "m_0e0598654d9ae3": "This deletes the selected recording files.",
   "m_0e05d16a15fd03": "Stopped playing ({count} attempts): {reason}",
   "m_0e0760e66b8462": "Seasonal themes",
   "m_0e0aadbc8aa0a3": "TVs & streaming boxes",
@@ -6516,6 +6519,7 @@
   "m_1089c04c64834f": "Channel actions",
   "m_108a5844831529": "Open this console from outside your network",
   "m_108b41637f364f": "Category",
+  "m_108c7b043fb11a": "Remove protection",
   "m_108ce7d935381c": "Playback failed",
   "m_108d5f5c4a281e": "Open title details",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6609,6 +6613,7 @@
   "m_10c2aa549811a8": "How Plex apps find and reach this server. Outside reachability uses Plex's own connectivity result.",
   "m_10c3a0a121bdc8": "Wait until date",
   "m_10c3d5c6233976": "Could not apply the draft",
+  "m_10c4a03c9119cd": "Delete selected recordings?",
   "m_10c53b127b1a87": {
     "one": "Showing the newest {shown} of {count} blocked release.",
     "other": "Showing the newest {shown} of {count} blocked releases."
@@ -12203,6 +12208,7 @@
   "m_1ee7eb9267ce60": "Enter a backup password to download",
   "m_1ee836b0304ceb": "Exception matched",
   "m_1ee9fdc61f1eef": "Trim layer start",
+  "m_1eea504ade2c07": "Stop selected recordings?",
   "m_1eea6788af3052": "Close build",
   "m_1eeb28ee007d30": "Leave empty for the official feed.",
   "m_1eec347fe25b76": "Bot token",

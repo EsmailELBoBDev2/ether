@@ -2133,6 +2133,7 @@
   "m_0551c5a470a7ca": "Tätä MDBList-linkkiä ei voitu lukea. Yksityiset listat vaativat MDBListin API-avaimen.",
   "m_0551eae506dab3": "Jaksojärjestys tallennettu",
   "m_0552080ca75090": "Ether ei voinut aloittaa siirtoa. Testaa yhteys ja yritä uudelleen.",
+  "m_055241790dc6b0": "Perutaanko valitut tallennukset?",
   "m_0552c6ffcc22ae": "Anna nimi.",
   "m_0552fdeb4cbe9b": "Avaa Plexin kirjautumissivu",
   "m_05530bab922ad5": "Lisää toiminnon: {capability}",
@@ -3868,6 +3869,7 @@
     "other": "{count} indeksoijalla ei ole enää valittua tunnistetta"
   },
   "m_09c398fe8f9183": "Kaikki muut, kotona",
+  "m_09c4cae69d971d": "Poistetaanko valitut tallennussäännöt?",
   "m_09c51d40f9fe36": "Pysäytä tämä palvelin ja sen taustatyöt turvallisesti. Aktiivisten toistojen on päätyttävä ennen kuin asennus voi jatkua.",
   "m_09c5ebba9b7879": "Määritykset päivitetty",
   "m_09c7f446f907d3": "VPN-kontti tällä tietokoneella",
@@ -5487,6 +5489,7 @@
   "m_0e00d84e39ea19": "Pariliitoksen QR-koodi",
   "m_0e0259be059a2e": "Linuxin grafiikkalaite, esimerkiksi /dev/dri/renderD128. Jätä tyhjäksi, ellei muunnettu video käynnisty.",
   "m_0e032c567072ac": "{size} vapaana tällä hetkellä",
+  "m_0e0598654d9ae3": "Valittujen tallenteiden tiedostot poistetaan.",
   "m_0e05d16a15fd03": "Toisto pysähtyi ({count} yritystä): {reason}",
   "m_0e0760e66b8462": "Kausiteemat",
   "m_0e0aadbc8aa0a3": "Televisiot ja suoratoistolaitteet",
@@ -6509,6 +6512,7 @@
   "m_1089c04c64834f": "Kanavatoiminnot",
   "m_108a5844831529": "Avaa tämä konsoli myös kotiverkon ulkopuolelta",
   "m_108b41637f364f": "Luokka",
+  "m_108c7b043fb11a": "Poista suojaus",
   "m_108ce7d935381c": "Toisto epäonnistui",
   "m_108d5f5c4a281e": "Avaa nimikkeen tiedot",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6602,6 +6606,7 @@
   "m_10c2aa549811a8": "Miten Plex-sovellukset löytävät tämän palvelimen ja ottavat siihen yhteyden. Ulkopuolinen tavoitettavuus perustuu Plexin omaan yhteystulokseen.",
   "m_10c3a0a121bdc8": "Odota päivämäärään asti",
   "m_10c3d5c6233976": "Luonnoksen käyttäminen epäonnistui",
+  "m_10c4a03c9119cd": "Poistetaanko valitut tallenteet?",
   "m_10c53b127b1a87": {
     "one": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta.",
     "other": "Näytetään uusimmat {shown} / {count} estetystä julkaisusta."
@@ -12185,6 +12190,7 @@
   "m_1ee7eb9267ce60": "Anna varmuuskopion salasana ladataksesi",
   "m_1ee836b0304ceb": "Poikkeus täsmäsi",
   "m_1ee9fdc61f1eef": "Rajaa tason alkua",
+  "m_1eea504ade2c07": "Pysäytetäänkö valitut tallennukset?",
   "m_1eea6788af3052": "Sulje lisäosan luonti",
   "m_1eeb28ee007d30": "Jätä tyhjäksi käyttääksesi virallista syötettä.",
   "m_1eec347fe25b76": "Botin token",

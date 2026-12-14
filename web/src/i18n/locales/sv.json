@@ -2133,6 +2133,7 @@
   "m_0551c5a470a7ca": "Det gick inte att läsa den här MDBList-länken. Privata listor kräver en API-nyckel från MDBList.",
   "m_0551eae506dab3": "Avsnittsordningen sparades",
   "m_0552080ca75090": "Ether kunde inte starta flytten. Testa anslutningen och försök igen.",
+  "m_055241790dc6b0": "Avboka de valda inspelningarna?",
   "m_0552c6ffcc22ae": "Ange ett namn.",
   "m_0552fdeb4cbe9b": "Öppna Plex inloggningssida",
   "m_05530bab922ad5": "Lägger till en funktion: {capability}",
@@ -3868,6 +3869,7 @@
     "other": "{count} indexerare har inte längre en vald tagg"
   },
   "m_09c398fe8f9183": "Alla andra, hemma",
+  "m_09c4cae69d971d": "Ta bort de valda inspelningsreglerna?",
   "m_09c51d40f9fe36": "Stoppa den här servern och dess bakgrundsarbete på ett säkert sätt. Aktiva strömmar måste avslutas innan installationen kan fortsätta.",
   "m_09c5ebba9b7879": "Definitionerna uppdaterades",
   "m_09c7f446f907d3": "VPN-container på den här datorn",
@@ -5487,6 +5489,7 @@
   "m_0e00d84e39ea19": "QR-kod för parkoppling",
   "m_0e0259be059a2e": "Linux-grafikenhet, till exempel /dev/dri/renderD128. Lämna tomt om inte den omvandlade videon vägrar starta.",
   "m_0e032c567072ac": "{size} ledigt just nu",
+  "m_0e0598654d9ae3": "Filerna för de valda inspelningarna tas bort.",
   "m_0e05d16a15fd03": "Uppspelningen avbröts ({count} försök): {reason}",
   "m_0e0760e66b8462": "Säsongsteman",
   "m_0e0aadbc8aa0a3": "TV-apparater och streamingboxar",
@@ -6509,6 +6512,7 @@
   "m_1089c04c64834f": "Kanalåtgärder",
   "m_108a5844831529": "Öppna den här konsolen utanför ditt nätverk",
   "m_108b41637f364f": "Kategori",
+  "m_108c7b043fb11a": "Ta bort skydd",
   "m_108ce7d935381c": "Uppspelningen misslyckades",
   "m_108d5f5c4a281e": "Öppna titeldetaljer",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6602,6 +6606,7 @@
   "m_10c2aa549811a8": "Hur Plex-appar hittar och når den här servern. Nåbarhet utifrån bygger på Plex egna anslutningsresultat.",
   "m_10c3a0a121bdc8": "Vänta till datum",
   "m_10c3d5c6233976": "Kunde inte tillämpa utkastet",
+  "m_10c4a03c9119cd": "Ta bort de valda inspelningarna?",
   "m_10c53b127b1a87": {
     "one": "Visar de nyaste {shown} av {count} blockerad release.",
     "other": "Visar de nyaste {shown} av {count} blockerade releaser."
@@ -12185,6 +12190,7 @@
   "m_1ee7eb9267ce60": "Ange ett lösenord för säkerhetskopia för att ladda ned",
   "m_1ee836b0304ceb": "Undantag matchade",
   "m_1ee9fdc61f1eef": "Trimma lagrets början",
+  "m_1eea504ade2c07": "Stoppa de valda inspelningarna?",
   "m_1eea6788af3052": "Stäng tilläggsbygget",
   "m_1eeb28ee007d30": "Lämna tomt för det officiella flödet.",
   "m_1eec347fe25b76": "Bot-token",

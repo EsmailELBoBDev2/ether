@@ -2133,6 +2133,7 @@
   "m_0551c5a470a7ca": "Deze MDBList-link kon niet worden gelezen. Voor privélijsten is een MDBList-API-sleutel nodig.",
   "m_0551eae506dab3": "Afleveringsvolgorde opgeslagen",
   "m_0552080ca75090": "Ether kon de verhuizing niet starten. Test de verbinding en probeer het opnieuw.",
+  "m_055241790dc6b0": "Geselecteerde opnamen annuleren?",
   "m_0552c6ffcc22ae": "Voer een naam in.",
   "m_0552fdeb4cbe9b": "Open de Plex-inlogpagina",
   "m_05530bab922ad5": "Voegt een functie toe: {capability}",
@@ -3868,6 +3869,7 @@
     "other": "{count} indexers hebben geen gekozen tag meer"
   },
   "m_09c398fe8f9183": "Alle anderen, thuis",
+  "m_09c4cae69d971d": "Geselecteerde opnameregels verwijderen?",
   "m_09c51d40f9fe36": "Stop deze server en zijn achtergrondtaken veilig. Actieve streams moeten eerst eindigen voordat de installatie kan doorgaan.",
   "m_09c5ebba9b7879": "Definities bijgewerkt",
   "m_09c7f446f907d3": "VPN-container op deze computer",
@@ -5487,6 +5489,7 @@
   "m_0e00d84e39ea19": "QR-code voor koppelen",
   "m_0e0259be059a2e": "Linux-grafisch apparaat, bijvoorbeeld /dev/dri/renderD128. Laat leeg, tenzij de omgezette video niet start.",
   "m_0e032c567072ac": "{size} momenteel vrij",
+  "m_0e0598654d9ae3": "De bestanden van de geselecteerde opnamen worden verwijderd.",
   "m_0e05d16a15fd03": "Afspelen is gestopt ({count} pogingen): {reason}",
   "m_0e0760e66b8462": "Seizoensthema’s",
   "m_0e0aadbc8aa0a3": "Tv's & mediaspelers",
@@ -6509,6 +6512,7 @@
   "m_1089c04c64834f": "Kanaalacties",
   "m_108a5844831529": "Deze console ook buiten je netwerk openen",
   "m_108b41637f364f": "Categorie",
+  "m_108c7b043fb11a": "Beveiliging opheffen",
   "m_108ce7d935381c": "Afspelen mislukt",
   "m_108d5f5c4a281e": "Titelgegevens openen",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6602,6 +6606,7 @@
   "m_10c2aa549811a8": "Hoe Plex-apps deze server vinden en bereiken. Bereikbaarheid van buitenaf gebruikt het eigen connectiviteitsresultaat van Plex.",
   "m_10c3a0a121bdc8": "Wacht tot datum",
   "m_10c3d5c6233976": "Kan het concept niet toepassen",
+  "m_10c4a03c9119cd": "Geselecteerde opnamen verwijderen?",
   "m_10c53b127b1a87": {
     "one": "De nieuwste {shown} van {count} geblokkeerde release wordt getoond.",
     "other": "De nieuwste {shown} van {count} geblokkeerde releases worden getoond."
@@ -12185,6 +12190,7 @@
   "m_1ee7eb9267ce60": "Voer een back-upwachtwoord in om te downloaden",
   "m_1ee836b0304ceb": "Uitzondering komt overeen",
   "m_1ee9fdc61f1eef": "Begin laag inkorten",
+  "m_1eea504ade2c07": "Geselecteerde opnamen stoppen?",
   "m_1eea6788af3052": "Plugin bouwen sluiten",
   "m_1eeb28ee007d30": "Laat leeg voor de officiële feed.",
   "m_1eec347fe25b76": "Bottoken",

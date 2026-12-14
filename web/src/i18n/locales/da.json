@@ -2133,6 +2133,7 @@
   "m_0551c5a470a7ca": "Kunne ikke læse dette MDBList-link. Private lister kræver en MDBList API-nøgle.",
   "m_0551eae506dab3": "Episoderækkefølge gemt",
   "m_0552080ca75090": "Ether kunne ikke starte flytningen. Test forbindelsen, og prøv igen.",
+  "m_055241790dc6b0": "Annuller de valgte optagelser?",
   "m_0552c6ffcc22ae": "Angiv et navn.",
   "m_0552fdeb4cbe9b": "Åbn Plex-loginsiden",
   "m_05530bab922ad5": "Tilføjer en funktion: {capability}",
@@ -3868,6 +3869,7 @@
     "other": "{count} indexere har ikke længere et valgt tag"
   },
   "m_09c398fe8f9183": "Alle andre, hjemme",
+  "m_09c4cae69d971d": "Slet de valgte optagelsesregler?",
   "m_09c51d40f9fe36": "Stop denne server og dens baggrundsarbejde på sikker vis. Aktive streams skal afsluttes, før opsætningen kan fortsætte.",
   "m_09c5ebba9b7879": "Definitioner opdateret",
   "m_09c7f446f907d3": "VPN-container på denne computer",
@@ -5487,6 +5489,7 @@
   "m_0e00d84e39ea19": "QR-kode til parring",
   "m_0e0259be059a2e": "Linux-grafikenhed, for eksempel /dev/dri/renderD128. Lad feltet stå tomt, medmindre den konverterede video ikke starter.",
   "m_0e032c567072ac": "{size} ledig lige nu",
+  "m_0e0598654d9ae3": "Filerne til de valgte optagelser slettes.",
   "m_0e05d16a15fd03": "Afspilningen stoppede ({count} forsøg): {reason}",
   "m_0e0760e66b8462": "Sæsontemaer",
   "m_0e0aadbc8aa0a3": "TV'er og streamingbokse",
@@ -6509,6 +6512,7 @@
   "m_1089c04c64834f": "Kanalhandlinger",
   "m_108a5844831529": "Åbn denne konsol uden for dit netværk",
   "m_108b41637f364f": "Kategori",
+  "m_108c7b043fb11a": "Fjern beskyttelse",
   "m_108ce7d935381c": "Afspilning mislykkedes",
   "m_108d5f5c4a281e": "Åbn titeldetaljer",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6602,6 +6606,7 @@
   "m_10c2aa549811a8": "Sådan finder og når Plex-apps denne server. Tilgængelighed udefra bruger Plex’ eget forbindelsesresultat.",
   "m_10c3a0a121bdc8": "Vent til dato",
   "m_10c3d5c6233976": "Kunne ikke anvende udkastet",
+  "m_10c4a03c9119cd": "Slet de valgte optagelser?",
   "m_10c53b127b1a87": {
     "one": "Viser de nyeste {shown} af {count} blokeret udgivelse.",
     "other": "Viser de nyeste {shown} af {count} blokerede udgivelser."
@@ -12185,6 +12190,7 @@
   "m_1ee7eb9267ce60": "Angiv en backupadgangskode for at downloade",
   "m_1ee836b0304ceb": "Undtagelse matchede",
   "m_1ee9fdc61f1eef": "Beskær lagets start",
+  "m_1eea504ade2c07": "Stop de valgte optagelser?",
   "m_1eea6788af3052": "Luk pluginbyggeren",
   "m_1eeb28ee007d30": "Lad feltet stå tomt for det officielle feed.",
   "m_1eec347fe25b76": "Bot-token",

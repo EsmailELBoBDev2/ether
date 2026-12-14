@@ -2133,6 +2133,7 @@
   "m_0551c5a470a7ca": "Kunne ikke lese denne MDBList-lenken. Private lister krever en API-nøkkel fra MDBList.",
   "m_0551eae506dab3": "Episoderekkefølge lagret",
   "m_0552080ca75090": "Ether kunne ikke starte flyttingen. Test tilkoblingen og prøv igjen.",
+  "m_055241790dc6b0": "Avlyse de valgte opptakene?",
   "m_0552c6ffcc22ae": "Skriv inn et navn.",
   "m_0552fdeb4cbe9b": "Åpne Plex-påloggingssiden",
   "m_05530bab922ad5": "Legger til en funksjon: {capability}",
@@ -3868,6 +3869,7 @@
     "other": "{count} indekserere har ikke lenger en valgt tagg"
   },
   "m_09c398fe8f9183": "Alle andre, hjemme",
+  "m_09c4cae69d971d": "Slette de valgte opptaksreglene?",
   "m_09c51d40f9fe36": "Stopp denne serveren og bakgrunnsarbeidet på en trygg måte. Aktive strømmer må fullføres før oppsettet kan fortsette.",
   "m_09c5ebba9b7879": "Definisjoner oppdatert",
   "m_09c7f446f907d3": "VPN-container på denne datamaskinen",
@@ -5487,6 +5489,7 @@
   "m_0e00d84e39ea19": "QR-kode for paring",
   "m_0e0259be059a2e": "Linux-grafikkenhet, for eksempel /dev/dri/renderD128. La feltet stå tomt med mindre den konverterte videoen ikke starter.",
   "m_0e032c567072ac": "{size} ledig nå",
+  "m_0e0598654d9ae3": "Filene til de valgte opptakene blir slettet.",
   "m_0e05d16a15fd03": "Avspillingen stoppet ({count} forsøk): {reason}",
   "m_0e0760e66b8462": "Sesongtemaer",
   "m_0e0aadbc8aa0a3": "TV-er og strømmebokser",
@@ -6509,6 +6512,7 @@
   "m_1089c04c64834f": "Kanalhandlinger",
   "m_108a5844831529": "Åpne denne konsollen utenfor nettverket ditt",
   "m_108b41637f364f": "Kategori",
+  "m_108c7b043fb11a": "Fjern beskyttelse",
   "m_108ce7d935381c": "Avspilling mislyktes",
   "m_108d5f5c4a281e": "Åpne titteldetaljer",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6602,6 +6606,7 @@
   "m_10c2aa549811a8": "Hvordan Plex-apper finner og når denne serveren. Tilgjengelighet utenfra bruker Plex sitt eget tilkoblingsresultat.",
   "m_10c3a0a121bdc8": "Vent til dato",
   "m_10c3d5c6233976": "Kunne ikke bruke utkastet",
+  "m_10c4a03c9119cd": "Slette de valgte opptakene?",
   "m_10c53b127b1a87": {
     "one": "Viser de nyeste {shown} av {count} blokkerte utgivelse.",
     "other": "Viser de nyeste {shown} av {count} blokkerte utgivelser."
@@ -12185,6 +12190,7 @@
   "m_1ee7eb9267ce60": "Skriv inn et sikkerhetskopipassord for å laste ned",
   "m_1ee836b0304ceb": "Unntak traff",
   "m_1ee9fdc61f1eef": "Beskjær lagstart",
+  "m_1eea504ade2c07": "Stanse de valgte opptakene?",
   "m_1eea6788af3052": "Lukk byggingen av programtillegget",
   "m_1eeb28ee007d30": "La stå tomt for den offisielle feeden.",
   "m_1eec347fe25b76": "Bot-token",

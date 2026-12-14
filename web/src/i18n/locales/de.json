@@ -2133,6 +2133,7 @@
   "m_0551c5a470a7ca": "Dieser MDBList-Link konnte nicht gelesen werden. Private Listen benötigen einen MDBList-API-Schlüssel.",
   "m_0551eae506dab3": "Episodenreihenfolge gespeichert",
   "m_0552080ca75090": "Ether konnte den Umzug nicht starten. Testen Sie die Verbindung und versuchen Sie es erneut.",
+  "m_055241790dc6b0": "Ausgewählte Aufnahmen absagen?",
   "m_0552c6ffcc22ae": "Gib einen Namen ein.",
   "m_0552fdeb4cbe9b": "Plex-Anmeldeseite öffnen",
   "m_05530bab922ad5": "Fügt eine Funktion hinzu: {capability}",
@@ -3868,6 +3869,7 @@
     "other": "{count} Indexer haben keines der gewählten Tags mehr"
   },
   "m_09c398fe8f9183": "Alle anderen, zu Hause",
+  "m_09c4cae69d971d": "Ausgewählte Aufnahmeregeln löschen?",
   "m_09c51d40f9fe36": "Beende diesen Server und seine Hintergrundaufgaben sicher. Aktive Streams müssen enden, bevor die Einrichtung fortgesetzt werden kann.",
   "m_09c5ebba9b7879": "Definitionen aktualisiert",
   "m_09c7f446f907d3": "VPN-Container auf diesem Computer",
@@ -5487,6 +5489,7 @@
   "m_0e00d84e39ea19": "QR-Code zum Koppeln",
   "m_0e0259be059a2e": "Linux-Grafikgerät, zum Beispiel /dev/dri/renderD128. Leer lassen, außer das umgewandelte Video startet nicht.",
   "m_0e032c567072ac": "Derzeit {size} frei",
+  "m_0e0598654d9ae3": "Die Dateien der ausgewählten Aufnahmen werden gelöscht.",
   "m_0e05d16a15fd03": "Wiedergabe wurde unterbrochen ({count} Versuche): {reason}",
   "m_0e0760e66b8462": "Saisonale Designs",
   "m_0e0aadbc8aa0a3": "TVs & Streaming-Boxen",
@@ -6509,6 +6512,7 @@
   "m_1089c04c64834f": "Kanalaktionen",
   "m_108a5844831529": "Diese Konsole auch außerhalb deines Netzwerks öffnen",
   "m_108b41637f364f": "Kategorie",
+  "m_108c7b043fb11a": "Schutz entfernen",
   "m_108ce7d935381c": "Wiedergabe fehlgeschlagen",
   "m_108d5f5c4a281e": "Titeldetails öffnen",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6602,6 +6606,7 @@
   "m_10c2aa549811a8": "Wie Plex-Apps diesen Server finden und erreichen. Die Erreichbarkeit von außen nutzt das Konnektivitätsergebnis von Plex selbst.",
   "m_10c3a0a121bdc8": "Bis Datum warten",
   "m_10c3d5c6233976": "Entwurf konnte nicht angewendet werden",
+  "m_10c4a03c9119cd": "Ausgewählte Aufnahmen löschen?",
   "m_10c53b127b1a87": {
     "one": "Die neuesten {shown} von {count} gesperrten Release werden angezeigt.",
     "other": "Die neuesten {shown} von {count} gesperrten Releases werden angezeigt."
@@ -12185,6 +12190,7 @@
   "m_1ee7eb9267ce60": "Gib zum Herunterladen ein Backup-Passwort ein",
   "m_1ee836b0304ceb": "Ausnahme trifft zu",
   "m_1ee9fdc61f1eef": "Ebenenanfang kürzen",
+  "m_1eea504ade2c07": "Ausgewählte Aufnahmen stoppen?",
   "m_1eea6788af3052": "Plugin-Erstellung schließen",
   "m_1eeb28ee007d30": "Leer lassen für den offiziellen Feed.",
   "m_1eec347fe25b76": "Bot-Token",

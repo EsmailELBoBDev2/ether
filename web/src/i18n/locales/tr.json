@@ -2133,6 +2133,7 @@
   "m_0551c5a470a7ca": "Bu MDBList bağlantısı okunamadı. Özel listeler için bir MDBList API anahtarı gerekir.",
   "m_0551eae506dab3": "Bölüm sırası kaydedildi",
   "m_0552080ca75090": "Ether taşımayı başlatamadı. Bağlantıyı test edip yeniden deneyin.",
+  "m_055241790dc6b0": "Seçili kayıtlar iptal edilsin mi?",
   "m_0552c6ffcc22ae": "Bir ad girin.",
   "m_0552fdeb4cbe9b": "Plex oturum açma sayfasını aç",
   "m_05530bab922ad5": "Bir özellik ekler: {capability}",
@@ -3868,6 +3869,7 @@
     "other": "{count} indeksleyicide seçili etiket kalmadı"
   },
   "m_09c398fe8f9183": "Diğer herkes, evde",
+  "m_09c4cae69d971d": "Seçili kayıt kuralları silinsin mi?",
   "m_09c51d40f9fe36": "Bu sunucuyu ve arka plan işlerini güvenle durdurun. Kurulumun ilerleyebilmesi için etkin akışların bitmesi gerekir.",
   "m_09c5ebba9b7879": "Tanımlar güncellendi",
   "m_09c7f446f907d3": "Bu bilgisayardaki VPN kapsayıcısı",
@@ -5478,6 +5480,7 @@
   "m_0e00d84e39ea19": "Eşleştirme QR kodu",
   "m_0e0259be059a2e": "Linux grafik aygıtı, örneğin /dev/dri/renderD128. Dönüştürülen video başlamazsa dışında boş bırakın.",
   "m_0e032c567072ac": "Şu anda {size} boş",
+  "m_0e0598654d9ae3": "Seçili kayıtların dosyaları silinecek.",
   "m_0e05d16a15fd03": "Oynatma durdu ({count} deneme): {reason}",
   "m_0e0760e66b8462": "Mevsimsel temalar",
   "m_0e0aadbc8aa0a3": "TV'ler ve medya oynatıcılar",
@@ -6500,6 +6503,7 @@
   "m_1089c04c64834f": "Kanal işlemleri",
   "m_108a5844831529": "Bu konsolu ağınızın dışından açın",
   "m_108b41637f364f": "Kategori",
+  "m_108c7b043fb11a": "Korumayı kaldır",
   "m_108ce7d935381c": "Oynatma başarısız oldu",
   "m_108d5f5c4a281e": "Yapım ayrıntılarını aç",
   "m_108dfdd97255b5": "{value} GiB",
@@ -6593,6 +6597,7 @@
   "m_10c2aa549811a8": "Plex uygulamalarının bu sunucuyu nasıl bulup ulaştığı. Dışarıdan erişilebilirlik, Plex'in kendi bağlantı sonucunu kullanır.",
   "m_10c3a0a121bdc8": "Tarihe kadar bekle",
   "m_10c3d5c6233976": "Taslak uygulanamadı",
+  "m_10c4a03c9119cd": "Seçili kayıtlar silinsin mi?",
   "m_10c53b127b1a87": {
     "one": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor.",
     "other": "Engellenen {count} sürümden en yeni {shown} tanesi gösteriliyor."
@@ -12173,6 +12178,7 @@
   "m_1ee7eb9267ce60": "İndirmek için bir yedek parolası girin",
   "m_1ee836b0304ceb": "İstisna eşleşti",
   "m_1ee9fdc61f1eef": "Katman başlangıcını kırp",
+  "m_1eea504ade2c07": "Seçili kayıtlar durdurulsun mu?",
   "m_1eea6788af3052": "Eklenti oluşturmayı kapat",
   "m_1eeb28ee007d30": "Resmi akış için boş bırakın.",
   "m_1eec347fe25b76": "Bot belirteci",

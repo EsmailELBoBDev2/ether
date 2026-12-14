@@ -9,7 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"math/rand/v2"
+	mathrand "math/rand/v2"
 	"net/url"
 	"slices"
 	"strconv"
@@ -1109,7 +1109,7 @@ func (r *room) setQueue(queue []qitem) {
 	r.queue = queue
 	if r.shuffle == "Shuffle" {
 		r.sortedQueue = slices.Clone(queue)
-		rand.Shuffle(len(queue), func(i, j int) { queue[i], queue[j] = queue[j], queue[i] })
+		mathrand.Shuffle(len(queue), func(i, j int) { queue[i], queue[j] = queue[j], queue[i] })
 	}
 }
 

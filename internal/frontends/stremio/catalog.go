@@ -27,6 +27,7 @@ type catalogDescriptor struct {
 	typ, id, name, libraryID string
 	purpose                  frontend.RowPurpose
 	extras                   []string
+	canonicalCatalogue       bool
 }
 
 func catalogDescriptors(views []frontend.View) []catalogDescriptor {
@@ -40,6 +41,7 @@ func catalogDescriptors(views []frontend.View) []catalogDescriptor {
 		types[typ] = true
 		libraries = append(libraries, catalogDescriptor{
 			typ: typ, id: libraryCatalogID(view.ID), name: view.Name, libraryID: view.ID, extras: []string{"skip"},
+			canonicalCatalogue: view.GeneratedCatalogue && view.Type == collectionMediaType(typ),
 		})
 	}
 	for _, aggregate := range []catalogDescriptor{
@@ -330,8 +332,12 @@ const (
 
 func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, descriptors []catalogDescriptor, q frontend.ItemQuery) ([]catalogCard, error) {
 	var libraries []string
+	var firstCanonical bool
 	for _, descriptor := range descriptors {
 		if descriptor.typ == typ && descriptor.libraryID != "" {
+			if len(libraries) == 0 {
+				firstCanonical = descriptor.canonicalCatalogue
+			}
 			libraries = append(libraries, descriptor.libraryID)
 		}
 	}
@@ -345,6 +351,23 @@ func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device 
 	collector := paging.NewDistinctPage[string, catalogCard](q.Offset, q.Limit)
 	if collector.Full() {
 		return nil, nil
+	}
+	// The generated catalogue has one addressable card per title: packed keys
+	// identify their TMDB titles and allocated keys use their own Ether IDs.
+	// Its indexed offset is therefore also the distinct offset while the page
+	// stays in this first source. A page crossing libraries needs the prefix's
+	// IDs to suppress duplicates in later sources. Release windows merge by
+	// date across sources, so they still use the distinct window walk below.
+	if firstCanonical && compare == nil && q.Offset >= catalogWindow {
+		indexed := query
+		indexed.IndexedOnly = true
+		page, err := i.host.Experience.LibraryItems(ctx, viewer, device, libraries[0], indexed)
+		if err == nil && (len(page.Items) == q.Limit || len(libraries) == 1) {
+			return i.catalogCards(r, viewer, page.Items)
+		}
+		if err != nil && !errors.Is(err, frontend.ErrNotAvailable) {
+			return nil, err
+		}
 	}
 	read := func(id string, offset, limit int) (paging.Window[catalogCard], error) {
 		query.Offset, query.Limit = offset, limit

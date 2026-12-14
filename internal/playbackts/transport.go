@@ -159,70 +159,31 @@ func parse(b []byte, limits Limits) (transport, error) {
 	}
 	return t, nil
 }
-func timestamp(b []byte, prefix byte) (int64, bool) {
-	if len(b) < 5 || b[0]>>4 != prefix || b[0]&1 == 0 || b[2]&1 == 0 || b[4]&1 == 0 {
-		return 0, false
-	}
-	return int64(b[0]>>1&7)<<30 | int64(b[1])<<22 | int64(b[2]>>1)<<15 | int64(b[3])<<7 | int64(b[4]>>1), true
-}
 func finishPES(t *track, limits Limits, count *int) error {
-	b := t.pending
-	if len(b) < 14 || !bytes.Equal(b[:3], []byte{0, 0, 1}) || b[6] != 0x80 || (b[7] != 0x80 && b[7] != 0xc0) {
-		return ErrUnsupported
-	}
-	n := int(binary.BigEndian.Uint16(b[4:6]))
-	if n == 0 || n+6 != len(b) {
-		return ErrUnsupported
-	}
-	h := 5
-	if b[7] == 0xc0 {
-		h = 10
-	}
-	if int(b[8]) != h || 9+h >= len(b) {
-		return ErrUnsupported
-	}
-	pts, ok := timestamp(b[9:], b[7]>>6)
+	p, ok := mpegts.DecodePES(t.pending, mpegts.PESProfile{})
 	if !ok {
 		return ErrUnsupported
 	}
-	dts := pts
-	if h == 10 {
-		dts, ok = timestamp(b[14:], 1)
-		if !ok {
-			return ErrUnsupported
-		}
-	}
-	if pts < dts {
-		return ErrUnsupported
-	}
+	pts, dts := p.PTS, p.DTS
 	if len(t.PES) > 0 {
 		last := t.PES[len(t.PES)-1]
 		if pts <= last.PTS || dts <= last.DTS {
 			return ErrUnsupported
 		}
 	}
-	payload := b[9+h:]
+	payload := p.Payload
 	obs := pesObservation{PTS: pts, DTS: dts, PayloadHash: sha256.Sum256(payload)}
 	if t.Type == 0x0f {
-		if b[3] < 0xc0 || b[3] > 0xdf || pts != dts {
+		if p.StreamID < 0xc0 || p.StreamID > 0xdf || pts != dts {
 			return ErrUnsupported
 		}
 		for len(payload) > 0 {
 			// MPEG-4 AAC-LC, one raw_data_block, no CRC; other profiles unsupported.
-			if len(payload) < 7 || payload[0] != 0xff || payload[1] != 0xf1 || payload[2]>>6 != 1 || payload[6]&3 != 0 {
+			f, ok := mpegts.ADTS(payload)
+			if !ok || f.MPEGVersion != 0 || f.HeaderSize != 7 || f.Profile != 1 || f.RateIndex != 3 || f.Channels > 2 {
 				return ErrUnsupported
 			}
-			rateIndex := payload[2] >> 2 & 15
-			channels := (payload[2]&1)<<2 | payload[3]>>6
-			rates := [13]int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
-			if rateIndex != 3 || channels == 0 || channels > 2 {
-				return ErrUnsupported
-			}
-			size := int(payload[3]&3)<<11 | int(payload[4])<<3 | int(payload[5]>>5)
-			if size <= 7 || size > len(payload) {
-				return ErrUnsupported
-			}
-			config := []byte{2<<3 | rateIndex>>1, (rateIndex&1)<<7 | channels<<3}
+			config := []byte{2<<3 | f.RateIndex>>1, (f.RateIndex&1)<<7 | f.Channels<<3}
 			if t.Config == nil {
 				t.Config = config
 			} else if !bytes.Equal(config, t.Config) {
@@ -232,11 +193,11 @@ func finishPES(t *track, limits Limits, count *int) error {
 				return ErrUnsupported
 			}
 			(*count)++
-			obs.Units = append(obs.Units, accessUnit{Hash: sha256.Sum256(payload[7:size]), Size: size - 7, Samples: 1024, Rate: rates[rateIndex]})
-			payload = payload[size:]
+			obs.Units = append(obs.Units, accessUnit{Hash: sha256.Sum256(payload[f.HeaderSize:f.Size]), Size: f.Size - f.HeaderSize, Samples: 1024, Rate: 48000})
+			payload = payload[f.Size:]
 		}
 	} else {
-		if b[3] < 0xe0 || b[3] > 0xef {
+		if p.StreamID < 0xe0 || p.StreamID > 0xef {
 			return ErrUnsupported
 		}
 		// Annex-B NAL observations do not prove decoded video AU ends. That
@@ -261,36 +222,18 @@ func finishPES(t *track, limits Limits, count *int) error {
 	return nil
 }
 func videoConfig(b []byte) ([]byte, error) {
-	prefix := func(b []byte) int {
-		if len(b) >= 4 && bytes.Equal(b[:4], []byte{0, 0, 0, 1}) {
-			return 4
-		}
-		if len(b) >= 3 && bytes.Equal(b[:3], []byte{0, 0, 1}) {
-			return 3
-		}
-		return 0
-	}
 	var config []byte
 	vcl := false
 	sps, pps := false, false
 	for len(b) > 0 {
-		n := prefix(b)
-		if n == 0 {
-			return nil, ErrUnsupported
-		}
-		b = b[n:]
-		end := 0
-		for end < len(b) && prefix(b[end:]) == 0 {
-			end++
-		}
-		nal := b[:end]
-		if len(nal) == 0 || nal[0]&0x80 != 0 {
+		nal, rest, ok := mpegts.AnnexBNAL(b, false)
+		if !ok {
 			return nil, ErrUnsupported
 		}
 		typ := nal[0] & 31
 		switch typ {
 		case 7, 8:
-			if len(nal) < 4 || len(nal) > 65535 || vcl || (typ == 7 && sps) || (typ == 8 && pps) {
+			if vcl || (typ == 7 && sps) || (typ == 8 && pps) {
 				return nil, ErrUnsupported
 			}
 			if typ == 7 {
@@ -301,15 +244,9 @@ func videoConfig(b []byte) ([]byte, error) {
 			config = append(config, byte(len(nal)>>8), byte(len(nal)))
 			config = append(config, nal...)
 		case 1, 5:
-			if len(nal) < 2 {
-				return nil, ErrUnsupported
-			}
 			vcl = true
-		case 6, 9, 10, 11, 12:
-		default:
-			return nil, ErrUnsupported
 		}
-		b = b[end:]
+		b = rest
 	}
 	if !vcl || sps != pps {
 		return nil, ErrUnsupported

@@ -47,16 +47,9 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
  )
 $$;
 CREATE INDEX IF NOT EXISTS catalog_person_names_folded_exact
- ON catalog_person_names ((catalog_fold_person_name(name) COLLATE "C"), credits DESC, person_tmdb);
-DO $$
-BEGIN
- CREATE EXTENSION IF NOT EXISTS pg_trgm;
- CREATE INDEX IF NOT EXISTS catalog_person_names_folded_trgm
-  ON catalog_person_names USING gin (catalog_fold_person_name(name) gin_trgm_ops);
-EXCEPTION WHEN OTHERS THEN
- RAISE NOTICE 'catalog: pg_trgm unavailable for folded person search: %', SQLERRM;
-END
-$$;`)
+ ON catalog_person_names ((catalog_fold_person_name(name) COLLATE "C"), credits DESC, person_tmdb);`+
+		store.PostgresTrigramDDL(`CREATE INDEX IF NOT EXISTS catalog_person_names_folded_trgm
+  ON catalog_person_names USING gin (catalog_fold_person_name(name) %1$s)`))
 }
 
 const (
@@ -120,7 +113,12 @@ func (c *Catalog) readPeopleMatches(ctx context.Context, terms namematch.Terms, 
 	exact := `SELECT person_tmdb,name,credits FROM catalog_person_names WHERE ` + joined + `=? AND credits>0
 		ORDER BY credits DESC, person_tmdb LIMIT ?`
 	prefix, args := c.personPrefixSQL(terms, fetchLimit)
-	rows, err := c.db.QueryContext(ctx, `SELECT * FROM (`+exact+`) AS exact_names
+	reader, cleanup, err := store.CustomPlanReader(ctx, c.db)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	rows, err := reader.QueryContext(ctx, `SELECT * FROM (`+exact+`) AS exact_names
 		UNION ALL SELECT * FROM (`+prefix+`) AS prefix_names`, append([]any{terms.Joined, fetchLimit}, args...)...)
 	if err != nil {
 		return nil, err

@@ -75,15 +75,8 @@ IF TG_OP<>'INSERT' THEN `+vocab("OLD.", "-1")+` END IF;
 IF TG_OP<>'DELETE' THEN `+vocab("NEW.", "1")+` END IF;
 RETURN NULL; END $$;
 CREATE TRIGGER catalog_studio_names AFTER INSERT OR DELETE ON catalog_studios FOR EACH ROW EXECUTE FUNCTION catalog_studio_names();
-CREATE TRIGGER catalog_studio_names_update AFTER UPDATE OF studio ON catalog_studios FOR EACH ROW WHEN (OLD.studio IS DISTINCT FROM NEW.studio) EXECUTE FUNCTION catalog_studio_names();
-DO $$
-BEGIN
- CREATE EXTENSION IF NOT EXISTS pg_trgm;
- CREATE INDEX IF NOT EXISTS catalog_studio_names_trgm ON catalog_studio_names USING gin (LOWER(studio) gin_trgm_ops);
-EXCEPTION WHEN OTHERS THEN
- RAISE NOTICE 'catalog: pg_trgm unavailable, studio filters scan the vocabulary: %', SQLERRM;
-END
-$$;`)
+CREATE TRIGGER catalog_studio_names_update AFTER UPDATE OF studio ON catalog_studios FOR EACH ROW WHEN (OLD.studio IS DISTINCT FROM NEW.studio) EXECUTE FUNCTION catalog_studio_names();`+
+		store.PostgresTrigramDDL(`CREATE INDEX IF NOT EXISTS catalog_studio_names_trgm ON catalog_studio_names USING gin (LOWER(studio) %1$s)`))
 }
 
 // studioNamesLike is the stored studio names whose lower-case form matches

@@ -1005,6 +1005,17 @@ func (s *Server) resumeStartHint(ctx context.Context, pr *Request, p playRequest
 	return 0
 }
 
+// directRestartOffset is already in the replacement file's timeline.
+// An explicit start or decision offset still controls where the player seeks.
+func directRestartOffset(ps *frontend.PlaySession, p playRequest, entry, priorEntry *transcodeEntry) time.Duration {
+	if p.offsetSet || p.offset != 0 ||
+		(entry != nil && (entry.started || entry.requested.offsetSet)) ||
+		(priorEntry != nil && !priorEntry.started && priorEntry.requested.offsetSet) {
+		return 0
+	}
+	return ps.DirectRestartAt
+}
+
 // declaredQualityCap is the ceiling the client itself declared on this request
 // (videoResolution or a non-default maxVideoBitrate), read from the untrimmed
 // caps: sourceSelectionCaps zeroes the bitrate for Mobile clients. Permanent
@@ -2715,6 +2726,9 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		resumeHint = s.resumeStartHint(ctx, pr, p, entry, priorEntry)
 	}
 	startAt := ps.SourcePosition(p.offset)
+	if restartAt := directRestartOffset(ps, p, entry, priorEntry); restartAt > 0 {
+		startAt, resumeHint = restartAt, 0
+	}
 	var firstSegmentAt, segmentDuration time.Duration
 	indexedCopyOpening := 0
 	if dec.AndroidMatroskaHLS && dec.VideoCopy {

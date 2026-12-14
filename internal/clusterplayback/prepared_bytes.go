@@ -144,7 +144,7 @@ func (p *RemotePlayback) serveRange(w http.ResponseWriter, q *http.Request, id s
 	}
 	w.WriteHeader(response.StatusCode)
 	if q.Method != "HEAD" {
-		if _, err := io.Copy(w, response.Body); err != nil && download && q.Context().Err() == nil {
+		if _, err := io.Copy(w, response.Body); err != nil && q.Context().Err() == nil {
 			panic(http.ErrAbortHandler)
 		}
 	}

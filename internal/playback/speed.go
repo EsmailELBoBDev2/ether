@@ -495,7 +495,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		!firstStall.IsZero() && now.Sub(firstStall) <= 2*time.Minute &&
 		(recovery.SeekAt.IsZero() || firstStall.After(recovery.SeekAt))
 	viewerPosition := s.viewerPosition
-	container, name := s.container, s.name
 	s.mu.Unlock()
 	if pull, ok := hls.(core.ClientPullSource); ok && pull.ClientPull(viewerPosition).ViewerLimited() {
 		s.speedMu.Lock()
@@ -528,14 +527,12 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		// actual HLS/DASH session, where SwapInput can restart the muxer.
 		return
 	}
-	if !hasHLS && decision == core.DecisionDirectPlay && !spliceable(container, name) && !s.canRestartDirectPlay() {
-		// Non-restartable byte-range surfaces cannot follow a 409 remux
-		// switch, and non-spliceable containers cannot swap bytes in place.
+	if !hasHLS && decision == core.DecisionDirectPlay && !s.canRestartDirectPlay() {
+		// A fixed file URL cannot follow a remux switch.
 		return
 	}
-	// Safe swap paths only: an HLS/DASH session restarts ffmpeg at the
-	// mapped time; a direct-play session goes through the #5 logic
-	// (exact-size splice, TS splice, or a switch to remux).
+	// HLS/DASH can swap inputs at the mapped media position. Direct play
+	// can recover through a new playback decision on restartable clients.
 	if !hasHLS && decision != core.DecisionDirectPlay {
 		return
 	}

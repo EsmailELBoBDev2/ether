@@ -230,6 +230,8 @@ func serveSingleRangeBody(w http.ResponseWriter, r *http.Request, status int, st
 			return err
 		}
 		if errors.Is(err, errEndResponse) {
+			h.Del("ETag")
+			h.Del("Last-Modified")
 			http.Error(w, "source changed; restart playback", http.StatusConflict)
 			return err
 		}
@@ -507,12 +509,8 @@ func isNonAVDocumentSource(src core.MediaSource) bool {
 	return false
 }
 
-// spliceable reports whether a container tolerates a byte stream switching
-// to a different file mid-response. Only MPEG-TS does: it is a sequence of
-// self-contained 188-byte packets with in-band codec parameters, so a
-// demuxer resynchronises on the next sync byte. Matroska, MP4 and AVI carry
-// codec setup and seek tables in headers the client already parsed.
-func spliceable(container, name string) bool {
+// isTransportStream recognizes MPEG-TS containers and their BDAV variants.
+func isTransportStream(container, name string) bool {
 	switch strings.ToLower(container) {
 	case "mpegts", "ts", "m2ts":
 		return true

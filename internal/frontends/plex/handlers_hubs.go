@@ -829,15 +829,17 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	hc := s.hubContext(pr, 0)
 	mc := hubContainer()
 	var hubs []frontend.Hub
+	outcome := homeComplete
 	if s.recommender() != nil {
 		var err error
-		if hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount)); err != nil {
+		hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount))
+		if err != nil {
 			s.log.Warn("home hubs", "err", err)
 		}
+		outcome = homeRecommendationOutcome(hubs, err)
 	}
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
-	provisional := s.recommender() != nil && !hasRecommendedRows(hubs)
 	if source, ok := s.recommender().(collectionCardHubSource); ok {
 		hubs = append(hubs, source.CollectionCardHubs(ctx, pr.User, hc, count)...)
 	}
@@ -954,18 +956,21 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	finalizeHomeHubs(pr, mc, count, func(row model.Hub) bool {
 		return selection.keep(row.HubIdentifier)
 	})
-	return homeBuild{mc: mc, served: served, provisional: provisional}
+	return homeBuild{mc: mc, served: served, outcome: outcome}
 }
 
-// hasRecommendedRows reports recommender rows beyond the Continue Watching
-// placeholder: without them the viewer's model was not ready yet.
-func hasRecommendedRows(hubs []frontend.Hub) bool {
+// homeRecommendationOutcome distinguishes a failed read from a model that
+// returned only its Continue Watching placeholder or has no rows ready yet.
+func homeRecommendationOutcome(hubs []frontend.Hub, err error) homeOutcome {
+	if err != nil {
+		return homeFailed
+	}
 	for _, h := range hubs {
 		if h.ID != "home.continue" {
-			return true
+			return homeComplete
 		}
 	}
-	return false
+	return homeProvisional
 }
 
 // hubContext is the personalization context of a hubs request: the

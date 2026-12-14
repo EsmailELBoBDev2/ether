@@ -90,6 +90,7 @@ type relayProducer struct {
 	gen              int
 	ingest           *hlsIngest
 	escalated        bool
+	retainingCopy    bool // the encoder starts on the first unaired copy cut
 	copyFirst        bool
 	renewalPositions relaySourcePositions // retained across failed renewal attempts in the run loop
 	// hedge is a re-encode started beside a copy producer that is slow to
@@ -389,6 +390,7 @@ func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel contex
 	p.rememberOpeningFailureLocked()
 	p.hls, p.cancel, p.info, p.dec, p.cut = hls, cancel, info, dec, cut
 	p.escalated = p.escalated || retainCopyInput
+	p.retainingCopy = retainCopyInput
 	p.reformat = nil
 	p.openedMedia, p.droppedSkewed = false, 0
 	p.startedAt = time.Now()
@@ -562,9 +564,12 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	copyMode := p.dec.VideoCopy && !p.escalated
 	cut := p.cut
 	opened := p.openedMedia
+	retainingCopy := p.retainingCopy
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
-	if !opened && dropped < maxOpeningSkewDrops {
+	// The fallback resumes at an exact copy boundary. A late audio track
+	// must not erase the first video fragments at that boundary.
+	if !opened && !retainingCopy && dropped < maxOpeningSkewDrops {
 		if reason := p.openingSkewReason(seg, dropped); reason != "" {
 			p.mu.Lock()
 			p.droppedSkewed++

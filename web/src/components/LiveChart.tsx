@@ -193,17 +193,20 @@ export function LiveChart({
           }}
         >
           <p className="text-fg-subtle">{ago(times[hover], now)}</p>
-          {series.map((s) => (
-            <p key={s.key} className="flex items-center justify-between gap-3 text-fg">
-              <span className="flex items-center gap-1.5 text-fg-muted">
-                <span className={cn("size-2 rounded-full", s.swatch)} />
-                {s.label}
-              </span>
-              <span className="font-medium tabular-nums">
-                {s.values[hover] == null ? "—" : format(s.values[hover])}
-              </span>
-            </p>
-          ))}
+          {series.map((s) => {
+            const value = s.values[hover];
+            return (
+              <p key={s.key} className="flex items-center justify-between gap-3 text-fg">
+                <span className="flex items-center gap-1.5 text-fg-muted">
+                  <span className={cn("size-2 rounded-full", s.swatch)} />
+                  {s.label}
+                </span>
+                <span className="font-medium tabular-nums">
+                  {value == null ? "—" : format(value)}
+                </span>
+              </p>
+            );
+          })}
         </div>
       ) : null}
     </div>

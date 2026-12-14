@@ -129,12 +129,14 @@ func (b *addonBackend) record(ctx context.Context) (*plugins.Manager, plugins.Re
 	return mgr, rec, nil
 }
 
-// streamManifest is the Stremio manifest a stream lookup reads. An Ether
-// source plugin that declares no stream resource is asked like an add-on
-// whose stream resource inherits the manifest's types and prefixes.
+// streamManifest preserves implicit stream support for legacy title sources.
+// A category-search source with no title declarations is search-only.
 func streamManifest(man plugins.Manifest) stremio.Manifest {
 	m := man.Stremio()
 	if man.Ether != nil && !m.HasResource(stremio.ResourceStream) {
+		if man.SourceSearch() != nil && len(m.Types) == 0 && !man.AnswersSeason() {
+			return m
+		}
 		m.Resources = append(append(stremio.Resources(nil), m.Resources...), stremio.Resource{Name: stremio.ResourceStream, Short: true})
 		if len(m.Types) == 0 {
 			m.Types = []string{stremio.TypeMovie, stremio.TypeSeries}

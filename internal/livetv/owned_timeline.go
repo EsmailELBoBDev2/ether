@@ -49,6 +49,7 @@ type ownedTimeline struct {
 
 	mu                 sync.Mutex
 	changingProducer   bool
+	copyOutputDeadline bool
 	target             time.Duration // fixed at the first publication
 	windowSpan         time.Duration
 	dvrWindow          time.Duration
@@ -144,6 +145,7 @@ type ownedSegment struct {
 	span       int
 	start      time.Duration // exact cumulative session time, independent of PDT
 	dur        time.Duration
+	rebase     bool // locally remuxed after a passthrough handoff
 	disc       bool
 	pdt        time.Time
 	data       []byte
@@ -255,6 +257,12 @@ func (t *ownedTimeline) producerChanging() {
 	t.changingProducer = true
 	t.mu.Unlock()
 	t.warmSlate()
+}
+
+func (t *ownedTimeline) setCopyOutputDeadline(copyVideo bool) {
+	t.mu.Lock()
+	t.copyOutputDeadline = copyVideo
+	t.mu.Unlock()
 }
 
 // expectStart sets how many segments the first playlist should carry
@@ -590,6 +598,10 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			}
 		}
 		outputLate := (t.guardOutputDeadline || t.changingProducer) && (t.slating > 0 || now.Sub(t.lastAt) >= 5*t.target/4)
+		// Copy cannot cut until another keyframe arrives. Transport health
+		// can stay green for the whole long GOP. Cover that wait from the
+		// last published cut, allowing a small poll/muxer scheduling margin.
+		outputLate = outputLate || t.copyOutputDeadline && (t.slating > 0 || now.Sub(t.lastAt) >= t.target+250*time.Millisecond)
 		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break
@@ -762,7 +774,7 @@ func (seg ownedSegment) bytes() ([]byte, error) {
 // of the span moves with it, keeping its media continuous. A span that
 // cannot be measured, or a segment that cannot be moved, goes out as cut.
 func (t *ownedTimeline) rebaseLocked(seg *ownedSegment) {
-	if !t.rebaseMedia {
+	if !t.rebaseMedia && !seg.rebase {
 		return
 	}
 	if seg.disc || len(t.window) == 0 && len(t.history) == 0 {

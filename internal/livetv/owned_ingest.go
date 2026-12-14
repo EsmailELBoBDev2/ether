@@ -83,7 +83,9 @@ type hlsIngest struct {
 
 	lastMSN     int64
 	lastURI     string
-	trackSource bool
+	passthrough bool // keep provider cuts within the timeline's fixed target
+	hashSource  bool // track byte fingerprints for expiring provider URLs
+	rebaseMedia bool
 	position    sourcePosition
 	renewing    bool
 	gapNext     bool // the next ingested segment follows lost media
@@ -188,6 +190,13 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 		in.target = m.target
 	}
 	segs := m.segments
+	if in.passthrough && !in.tl.started() {
+		floor := m.target
+		for _, seg := range segs {
+			floor = max(floor, segmentHLSTarget(seg.dur))
+		}
+		in.tl.expectStart(0, floor)
+	}
 	from := 0
 	switch {
 	case len(segs) == 0:
@@ -275,6 +284,9 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			in.gapNext = true
 			continue
 		}
+		if in.passthrough && in.overTarget(s.dur) {
+			return progress, &passthroughOversize{s}
+		}
 		if in.lastMSN >= 0 && s.msn > in.lastMSN+1 && !in.gapNext {
 			in.gapNext = true
 		}
@@ -304,6 +316,9 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			continue
 		}
 		parts := []*ownedSegment{seg}
+		if in.passthrough && in.overTarget(seg.dur) {
+			return progress, &passthroughOversize{s}
+		}
 		if in.split != nil {
 			parts = in.split(seg)
 		}
@@ -324,6 +339,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 				continue
 			}
 			part.disc = part.disc || in.gapNext || disc
+			part.rebase = in.rebaseMedia
 			in.gapNext, disc = false, false
 			if batchOpening {
 				opening = append(opening, part)
@@ -336,8 +352,11 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 				in.tl.ingest(part)
 			}
 			in.media += part.dur
-			if in.trackSource {
-				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence, digest: sha256.Sum256(seg.data)}
+			if in.passthrough {
+				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence}
+				if in.hashSource {
+					in.position.digest = sha256.Sum256(seg.data)
+				}
 				in.renewing = false
 			}
 			progress = true
@@ -347,6 +366,11 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 		return progress, errOriginEnded
 	}
 	return progress, nil
+}
+
+func (in *hlsIngest) overTarget(d time.Duration) bool {
+	target := in.tl.targetDuration()
+	return target > 0 && segmentHLSTarget(d) > target
 }
 
 // Retain a bounded number of origin lookups. The timeline owns the copies

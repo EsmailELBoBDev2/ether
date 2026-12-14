@@ -175,6 +175,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	// first published segment's media seconds away from its playlist place.
 	tl.rebaseMedia = true
 	tl.guardOutputDeadline = caps.Protocol == "vela" && dec.EncodesVideo(info) && !browserRelayStartup(caps)
+	tl.copyOutputDeadline = dec.VideoCopy
 	output := liveRelayInfo(info, dec)
 	container := "ts"
 	if dec.Container == transcode.ContainerFMP4 {
@@ -246,7 +247,7 @@ func (s *Service) runRelay(ss *session, p *relayProducer) *ownedLease {
 	runCtx, stop := context.WithCancel(base)
 	s.enableOwnedTimeshift(p.tl, ss.info.Channel)
 	p.tl.stopRecovery = stop
-	if p.tl.guardOutputDeadline {
+	if p.tl.guardOutputDeadline || p.dec.VideoCopy {
 		p.tl.warmSlate()
 	}
 	closeProducer := sync.OnceFunc(p.close)
@@ -389,6 +390,7 @@ func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel contex
 	p.openedMedia, p.droppedSkewed = false, 0
 	p.startedAt = time.Now()
 	p.tl.producerStarted(p.startedAt)
+	p.tl.setCopyOutputDeadline(dec.VideoCopy)
 	origin := &localRelayOrigin{hls: hls, name: id}
 	if p.ingest.origin == nil {
 		p.ingest.origin = origin

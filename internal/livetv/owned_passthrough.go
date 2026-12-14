@@ -264,6 +264,7 @@ type passthroughProducer struct {
 	suggest      chan sourceChoice
 	provider     providerTracker
 	providerFeed atomic.Pointer[steadyFeed]
+	relay        atomic.Pointer[relayProducer]
 	login        *loginLease // held by the producer, independently of its viewers
 	releaseSlot  func()
 	inputKey     string
@@ -484,7 +485,8 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 		p.ingest.reserve = reserve
 		p.ingest.rebase(o)
 	}
-	p.ingest.trackSource = src.streamOpenURL != ""
+	p.ingest.passthrough = true
+	p.ingest.hashSource = src.streamOpenURL != ""
 	p.ingest.seed, p.ingest.seedBase = seed, seedBase
 	p.src, p.raw, p.headers = src, raw, headers
 	return nil
@@ -499,6 +501,9 @@ func (p *passthroughProducer) noteLoginFailure(lease *loginLease, err error) {
 }
 
 func (p *passthroughProducer) servingProvider() *providerChange {
+	if relay := p.relay.Load(); relay != nil {
+		return relay.servingProvider()
+	}
 	return steadyProvider(p.providerFeed.Load(), p.provider.current.Load())
 }
 
@@ -569,6 +574,16 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		progress, err := p.ingest.step(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		var oversize *passthroughOversize
+		if errors.As(err, &oversize) {
+			if p.handoffOverlong(ctx) {
+				return
+			}
+			// Keep the playlist valid when encoding is unavailable. The next
+			// legal input segment can still play after the gap.
+			p.ingest.skipOversize(oversize.segment)
+			continue
 		}
 		p.watchChurn(ctx)
 		now := time.Now()

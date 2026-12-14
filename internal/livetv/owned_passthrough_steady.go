@@ -128,6 +128,7 @@ func (p *passthroughProducer) takeSteady() bool {
 		p.ingest = newHLSIngest(p.tl, nil, p.log, 0, 2)
 	}
 	p.ingest.live = true
+	p.ingest.passthrough = false
 	p.ingest.rebase(&steadyOrigin{feed: feed})
 	p.tl.splice(true)
 	p.log.Warn("owned passthrough handed off to Steady", "evidence", class)

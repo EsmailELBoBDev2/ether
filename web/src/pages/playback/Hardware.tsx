@@ -246,10 +246,25 @@ function toneMapName(path: string): string {
   }
 }
 
-function HardwareField({ label, children }: { label: string; children: ReactNode }) {
+function HardwareField({
+  label,
+  icon,
+  children,
+}: {
+  label: string;
+  icon?: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <div className="min-w-0">
-      <dt className="text-xs text-fg-muted">{label}</dt>
+    <div className={icon ? "relative min-w-0 ps-[2.625rem]" : "min-w-0"}>
+      <dt className="text-xs text-fg-muted">
+        {icon ? (
+          <span className="absolute inset-s-0 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg bg-bg-subtle text-fg">
+            {icon}
+          </span>
+        ) : null}
+        {label}
+      </dt>
       <dd className="mt-0.5 break-words text-sm font-medium text-fg">{children}</dd>
     </div>
   );
@@ -434,14 +449,9 @@ export function HardwareStatus({ state }: { state?: AsyncState<Hardware | null> 
             </p>
           ) : null}
           <dl className="flex flex-wrap items-center gap-x-8 gap-y-2 pb-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-bg-subtle text-fg">
-                {vendorMark(accel?.name, vendor)}
-              </span>
-              <HardwareField label={t("Video conversion")}>
-                {vendorLabel(accel?.name, vendor)}
-              </HardwareField>
-            </div>
+            <HardwareField label={t("Video conversion")} icon={vendorMark(accel?.name, vendor)}>
+              {vendorLabel(accel?.name, vendor)}
+            </HardwareField>
             {accel?.device ? (
               <HardwareField label={t("Device")}>{accel.device}</HardwareField>
             ) : null}

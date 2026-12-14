@@ -21,9 +21,7 @@ func localSearchSections(ctx context.Context) map[frontend.RatingKey]Section {
 // local libraries. LibraryItems receives only the matched keys, so it can
 // apply the same policy as section search without walking the library.
 func (s *Server) searchLocalTitles(ctx context.Context, pr *Request, query string, limit int) ([]frontend.Title, map[frontend.RatingKey]Section, error) {
-	catalog, ok := s.catalog().(interface {
-		LocalSearchMemberships(context.Context, string, []string, int) (map[string]map[frontend.RatingKey]float64, error)
-	})
+	catalog, ok := s.catalog().(frontend.LocalSearchMembershipCatalog)
 	if !ok {
 		return nil, nil, nil
 	}

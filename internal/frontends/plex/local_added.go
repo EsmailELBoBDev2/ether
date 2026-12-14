@@ -14,9 +14,7 @@ func (s *Server) localAddedTimes(ctx context.Context, titles []frontend.Title) m
 	if !scoped && len(searchSections) == 0 {
 		return nil
 	}
-	reader, ok := s.catalog().(interface {
-		LocalFileAddedTimes(context.Context, frontend.LibraryID, []frontend.RatingKey) (map[frontend.RatingKey]int64, error)
-	})
+	reader, ok := s.catalog().(frontend.LocalFileAddedTimesCatalog)
 	if !ok {
 		return nil
 	}

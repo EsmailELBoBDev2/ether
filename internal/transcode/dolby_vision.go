@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,7 +113,7 @@ func convertRPUs(ctx context.Context, runner Runner, tool, dir string, input []b
 	return units, nil
 }
 
-// outputDV81 describes the delivered video in manifests and client profile
+// OutputDV81 describes the delivered video in manifests and client profile
 // checks without changing the source facts used to build the FFmpeg command.
 func OutputDV81(v *core.StreamInfo) core.StreamInfo {
 	out := *v
@@ -129,13 +130,18 @@ func OutputDV81(v *core.StreamInfo) core.StreamInfo {
 	return out
 }
 
-func writeDVFile(path string, data []byte) error {
-	tmp := path + ".dovi.tmp"
-	defer os.Remove(tmp)
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
+func replaceDVFile(path string, write func(io.Writer) error) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".dovi-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(tmp.Name())
+	writeErr := write(tmp)
+	closeErr := tmp.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // canConvertDV81 requires a variant declaration and honors the same player
@@ -154,13 +160,13 @@ func canConvertDV81(v *core.StreamInfo, caps core.ClientCaps, opts core.DecideOp
 	if len(caps.DVProfileVariants) > 0 {
 		declared = slices.Contains(caps.DVProfileVariants, "8.1")
 	}
+	if !declared {
+		return false
+	}
 	output := OutputDV81(v)
 	opts.DirectPlay = false
-	if declared {
-		// An affirmative 8.1 declaration is sufficient for the converted stream.
-		caps.DVProfiles = []int{8}
-	}
-	return declared && hdr10BaseReason(&output, caps, opts) == ""
+	caps.DVProfiles = []int{8}
+	return hdr10BaseReason(&output, caps, opts) == ""
 }
 
 func dv7Input(v *core.StreamInfo) bool {
@@ -182,7 +188,10 @@ func (s *Session) convertDVSegment(r *run, path string) error {
 		if err != nil {
 			return err
 		}
-		if err := writeDVFile(initPath, updated); err != nil {
+		if err := replaceDVFile(initPath, func(w io.Writer) error {
+			_, err := w.Write(updated)
+			return err
+		}); err != nil {
 			return err
 		}
 		r.dvInit = config

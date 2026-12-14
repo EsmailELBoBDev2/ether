@@ -1962,7 +1962,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		s.dash.pms = req.PMSDASH
 	}
 	s.Touch()
-	s.log.Info("transcode session starting", "protocol", proto, "kind", d.Kind, "container", d.Container,
+	s.log.Info("transcode session starting", "protocol", proto, "kind", d.Kind, "container", d.Container, "convertDolbyVision", d.ConvertDolbyVision,
 		"offset", offset, "segment", startSeg, "segments", s.total, "reason", d.Reason,
 		"damageProbe", damageProbeTime, "copyOriginProbe", copyOriginProbeTime, "packetSample", packetSampleTime,
 		"keyframeIndexWait", keyframeIndexWait, "preflightMs", (keyframeIndexWait + damageProbeTime + copyOriginProbeTime + packetSampleTime).Milliseconds(),

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -208,7 +209,7 @@ func writeDVSample(out *bytes.Buffer, sample *dvSample, n int, rpu []byte) error
 	return nil
 }
 
-func rewriteDVFragment(out *bytes.Buffer, data []byte, f dvFragment, n int, rpus [][]byte) (int, error) {
+func rewriteDVFragment(out io.Writer, data []byte, f dvFragment, n int, rpus [][]byte) ([][]byte, error) {
 	var payload bytes.Buffer
 	at := f.mdat.start + f.mdat.hdr
 	for _, r := range f.runs {
@@ -219,7 +220,7 @@ func rewriteDVFragment(out *bytes.Buffer, data []byte, f dvFragment, n int, rpus
 		} else {
 			for i := range r.samples {
 				if err := writeDVSample(&payload, &r.samples[i], n, rpus[0]); err != nil {
-					return 0, err
+					return nil, err
 				}
 				rpus = rpus[1:]
 			}
@@ -276,11 +277,19 @@ func rewriteDVFragment(out *bytes.Buffer, data []byte, f dvFragment, n int, rpus
 	}
 	moof.Write(data[at:f.moof.end])
 	if moof.Len()+8 != moofSize {
-		return 0, errDVLayout
+		return nil, errDVLayout
 	}
-	out.Write(makeMP4Box("moof", moof.Bytes()))
-	out.Write(makeMP4Box("mdat", payload.Bytes()))
-	return len(rpus), nil
+	if _, err := out.Write(makeMP4Box("moof", moof.Bytes())); err != nil {
+		return nil, err
+	}
+	var header [8]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(header)+payload.Len()))
+	copy(header[4:], "mdat")
+	if _, err := out.Write(header[:]); err != nil {
+		return nil, err
+	}
+	_, err := payload.WriteTo(out)
+	return rpus, err
 }
 
 func convertDV81Segment(ctx context.Context, runner Runner, tool, path string, init dv81Init) error {
@@ -330,21 +339,24 @@ func convertDV81Segment(ctx context.Context, runner Runner, tool, path string, i
 	if err != nil {
 		return err
 	}
-	var out bytes.Buffer
-	for _, box := range boxes {
-		if box.typ == "styp" {
-			out.Write(data[box.start:box.end])
-			break
+	return replaceDVFile(path, func(out io.Writer) error {
+		for _, box := range boxes {
+			if box.typ == "styp" {
+				if _, err := out.Write(data[box.start:box.end]); err != nil {
+					return err
+				}
+				break
+			}
 		}
-	}
-	for _, f := range fragments {
-		// HLS addresses complete files. The original sidx's byte ranges
-		// would point at the old sample data, so omit that optional index.
-		remaining, err := rewriteDVFragment(&out, data, f, init.nalLength, rpus)
-		if err != nil {
-			return err
+		for _, f := range fragments {
+			// HLS addresses complete files. The original sidx's byte ranges
+			// would point at the old sample data, so omit that optional index.
+			var err error
+			rpus, err = rewriteDVFragment(out, data, f, init.nalLength, rpus)
+			if err != nil {
+				return err
+			}
 		}
-		rpus = rpus[len(rpus)-remaining:]
-	}
-	return writeDVFile(path, out.Bytes())
+		return nil
+	})
 }

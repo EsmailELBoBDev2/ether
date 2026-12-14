@@ -459,12 +459,13 @@ func applyProfileRangeCaps(caps core.ClientCaps) core.ClientCaps {
 	hasRangeCond := false
 	for _, codec := range caps.Profiles.Codecs {
 		videoCodec := codec.MediaType == "" || strings.EqualFold(codec.MediaType, "video")
+		hevcFMP4 := videoCodec && profileContains(codec.Codecs, "hevc") && profileContains(codec.Containers, transcode.ContainerFMP4)
 		for _, cond := range codec.Conditions {
 			if videoCodec && strings.EqualFold(cond.Property, "VideoRangeType") {
 				hasRangeCond = true
 			}
 			listed = noteProfileRange(&caps, cond) || listed
-			if videoCodec && caps.Protocol != "vela" && !caps.ExplicitNoHDR && strings.EqualFold(cond.Property, "VideoRangeType") &&
+			if hevcFMP4 && caps.Protocol != "vela" && !caps.ExplicitNoHDR && strings.EqualFold(cond.Property, "VideoRangeType") &&
 				(strings.EqualFold(cond.Operator, "Equals") || strings.EqualFold(cond.Operator, "EqualsAny") ||
 					strings.EqualFold(cond.Operator, "NotEquals") && strings.Contains(cond.Value, "|")) &&
 				(profileEqualsAny("DOVIWithHDR10", cond.Value) || profileEqualsAny("DOVIWithHDR10Plus", cond.Value)) {
@@ -1554,7 +1555,8 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 			// cap. This allows a lower resolution when the required H.264 level
 			// or dimensions cannot support the original size.
 			tryAttempt := func(attempt core.DecideOptions) (core.Decision, bool, bool) {
-				decision, err := Decide(b.deps.Playback, b.deps.Transcoder, DecisionRequest{Session: ps, Caps: caps, Options: attempt, PreferRemux: req.Intent.PreferRemux, PreserveSourceOnFailure: true, NoVideoTranscode: videoOff})
+				request := DecisionRequest{Session: ps, Caps: caps, Options: attempt, PreferRemux: req.Intent.PreferRemux, PreserveSourceOnFailure: true, NoVideoTranscode: videoOff}
+				decision, err := Decide(b.deps.Playback, b.deps.Transcoder, request)
 				if err == nil && !allowed(decision) {
 					if videoOff && decisionEncodesVideo(decision, ps.Info) {
 						reject(candidate.Delivery, reasonVideoTranscodingOff)
@@ -1566,8 +1568,8 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 					return decision, false, false
 				}
 				if decision.ConvertDolbyVision && !profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
-					attempt.DisableDolbyVisionConversion = true
-					decision, err = Decide(b.deps.Playback, b.deps.Transcoder, DecisionRequest{Session: ps, Caps: caps, Options: attempt, PreferRemux: req.Intent.PreferRemux, PreserveSourceOnFailure: true, NoVideoTranscode: videoOff})
+					request.Options.DisableDolbyVisionConversion = true
+					decision, err = Decide(b.deps.Playback, b.deps.Transcoder, request)
 					if err != nil || decision.Kind == core.DecisionDirectPlay || !allowed(decision) {
 						return decision, false, false
 					}

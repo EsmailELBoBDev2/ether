@@ -23,7 +23,8 @@ set -eu
 
 # shellcheck disable=SC1007 # CDPATH= intentionally clears CDPATH for cd
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-LOCK=${FFMPEG_LOCK:-"$ROOT/packaging/ffmpeg.lock.json"}
+BUNDLED_LOCK="$ROOT/packaging/ffmpeg.lock.json"
+LOCK=${FFMPEG_LOCK:-"$BUNDLED_LOCK"}
 OUT=${FFMPEG_OUT:-"$ROOT/dist/ffmpeg"}
 
 # PY is a python that really runs. On Windows runners `python3` can be the
@@ -53,10 +54,11 @@ host_platform() {
   echo "$goos-$goarch"
 }
 
-# lock_field <platform> <field> — read from the lock JSON.
-lock_field() {
+# lock_field <platform> <field> [lock] — read from the lock JSON.
+lock_field() (
+  lock_file=${3:-"$LOCK"}
   if [ -n "$PY" ]; then
-    "$PY" - "$LOCK" "$1" "$2" <<'PY'
+    "$PY" - "$lock_file" "$1" "$2" <<'PY'
 import json, sys
 lock, plat, field = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(lock) as f:
@@ -67,12 +69,12 @@ except KeyError:
     sys.exit(1)
 PY
   elif command -v jq >/dev/null 2>&1; then
-    jq -er --arg p "$1" --arg f "$2" '.artifacts[$p][$f]' "$LOCK"
+    jq -er --arg p "$1" --arg f "$2" '.artifacts[$p][$f]' "$lock_file"
   else
-    echo "fetch-ffmpeg: need a working python3/python or jq to read $LOCK" >&2
+    echo "fetch-ffmpeg: need a working python3/python or jq to read $lock_file" >&2
     exit 1
   fi
-}
+)
 
 all_platforms() {
   if [ -n "$PY" ]; then
@@ -156,8 +158,10 @@ download_and_unpack() (
 
 fetch_dovi() (
   plat=$1
-  url=$(lock_field "$plat" dovi_url)
-  want=$(lock_field "$plat" dovi_sha256)
+  # Custom FFmpeg locks can keep their existing format. The bundle
+  # pins dovi_tool independently of the selected FFmpeg archives.
+  url=$(lock_field "$plat" dovi_url "$BUNDLED_LOCK") || return 0
+  want=$(lock_field "$plat" dovi_sha256 "$BUNDLED_LOCK")
   dest="$OUT/$plat"
   case "$plat" in
     windows-*) tool=dovi_tool.exe ;;

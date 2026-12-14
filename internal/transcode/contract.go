@@ -318,15 +318,6 @@ func adaptToContract(old core.Decision, oldInfo, newInfo core.MediaInfo, contain
 	if c == nil || newV == nil {
 		return d
 	}
-	if c.dv && c.dvProfile == 8 && c.dvCompat == 1 && old.ConvertDolbyVision && dv7Input(newV) {
-		output := OutputDV81(newV)
-		if c.copied && c.copies(&output) && !d.BurnSubtitles {
-			d.Kind, d.VideoCopy = core.DecisionRemux, true
-			d.VideoCodec, d.MaxHeight = newV.Codec, newV.Height
-			d.ToneMap, d.StripDolbyVision, d.ConvertDolbyVision = false, false, true
-			return d
-		}
-	}
 	if c.copied && c.copies(newV) && !d.BurnSubtitles {
 		d.Kind = core.DecisionRemux
 		d.VideoCopy = true

@@ -8,12 +8,12 @@ import { errorMessage } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
 import { useDebouncedValue, useInterval } from "../../lib/hooks";
 import { LIVE_APPS, liveAppName } from "./ChannelApps";
-import { GuideSourceList, GuideWorkbench, sourceTitle } from "./GuideData";
+import { GuideSourceList, GuideWorkbench } from "./GuideData";
 import { GuideGrid } from "./GuideGrid";
 import { filterGuideChannels, groupGuideChannels, type GuideAppFilter } from "./guide-filter";
 import {
   MINUTE,
-  compileOwnerGroupMatcher,
+  inOwnerGroup,
   groupBy,
   sortByNumber,
   tv,
@@ -136,16 +136,13 @@ export function GuidePage({
   const missingLabel = missingCount ?? missing;
 
   const groups = useMemo(() => groupGuideChannels(channels), [channels]);
-  // Your groups (by rule, provider group or picked channels) are owner groups,
-  // not channel renames: filter them with the same matcher Channels uses.
-  const sourceNames = useMemo(() => new Map(sources.map((s) => [s.id, sourceTitle(s)])), [sources]);
   const ownerGroup = group.startsWith("owner:")
     ? ownerGroups.find((g) => g.id === group.slice(6))
     : undefined;
   const guideChannels = useMemo(
     () =>
-      ownerGroup ? channels.filter(compileOwnerGroupMatcher(ownerGroup, sourceNames)) : channels,
-    [channels, ownerGroup, sourceNames],
+      ownerGroup ? channels.filter((channel) => inOwnerGroup(channel, ownerGroup.id)) : channels,
+    [channels, ownerGroup],
   );
   // A remembered group that was since deleted or renamed would leave the
   // guide empty: fall back to every group once the lineup has loaded.

@@ -2959,14 +2959,10 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 			oldByID[c.ID] = c
 		}
 	}
-	keepNumber := map[string]Channel{}
-	for _, c := range cs {
-		if previous, ok := oldByID[c.ID]; ok && (c.numberMissing || c.ProviderNumber == "" || numberPinned(previous, fetched.ProviderNumbers)) {
-			keepNumber[c.ID] = previous
+	if !fetched.cachedLineup {
+		if err := assignImportedNumbers(ctx, tx, src.ID, cs, oldByID, old, s.o.Now(), strings.HasPrefix(src.Kind, "plugin:")); err != nil {
+			return src, err
 		}
-	}
-	if err := assignImportedNumbers(ctx, tx, src.ID, cs, keepNumber, old, s.o.Now(), strings.HasPrefix(src.Kind, "plugin:")); err != nil {
-		return src, err
 	}
 	// Write in batches: one statement per row also fires the database's
 	// per-statement viewer-policy trigger once per row, which made a large
@@ -2992,9 +2988,6 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				}
 			}
 			if previous, ok := oldByID[c.ID]; ok {
-				if _, keep := keepNumber[c.ID]; keep {
-					c.Number = previous.Number
-				}
 				c.Enabled = previous.Enabled
 				c.HiddenApps = previous.HiddenApps
 				c.ShownApps = previous.ShownApps
@@ -3016,9 +3009,6 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				c.InputMerge = previous.InputMerge
 				c.SuppressedAutoBackups = slices.Clone(previous.SuppressedAutoBackups)
 				c.OwnerStreamSources = previous.OwnerStreamSources
-				if previous.CustomGroup {
-					c.Group, c.CustomGroup = previous.Group, true
-				}
 				if fetched.AddonInputs {
 					c.StreamSources = mergeAddonStreams(c.StreamSources, previous.StreamSources)
 				} else {
@@ -3207,17 +3197,6 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		s.notifySourcesChanged()
 	}
 	return src, err
-}
-
-// numberPinned reports whether a stored channel's number is the owner's
-// rather than the provider's. Channels stored before provider numbers were
-// recorded keep theirs, unless the new lineup is wholly provider-numbered
-// (an Xtream panel, whose older M3U import generated numbers per group).
-func numberPinned(previous Channel, providerNumbered bool) bool {
-	if previous.ProviderNumber == "" {
-		return !providerNumbered
-	}
-	return previous.Number != previous.ProviderNumber
 }
 
 // guidePinned reports whether a stored channel's guide mapping is the owner's

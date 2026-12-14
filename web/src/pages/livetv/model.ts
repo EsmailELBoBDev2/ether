@@ -175,7 +175,12 @@ export type Channel = {
 export type ChannelSummary = Omit<Channel, "epoch" | "seed" | "shuffle" | "items"> &
   Partial<Pick<Channel, "epoch" | "seed" | "shuffle" | "items">> & {
     readonly archiveDays?: number;
+    readonly ownerGroupIds?: readonly string[];
   };
+export function inOwnerGroup(channel: ChannelSummary, groupId: string): boolean {
+  return channel.ownerGroupIds?.includes(groupId) ?? false;
+}
+
 export type ChannelCounts = {
   all: number;
   live: number;
@@ -545,8 +550,8 @@ function unpackOwnerGroups(raw: unknown): OwnerGroup[] {
 
 /**
  * Translates a Go RE2-style rule pattern (case-insensitive by default unless
- * inline flags like (?i) or (?-i) are set) into a JS RegExp for client-side
- * membership display. Authoritative validation happens on the server.
+ * inline flags like (?i) or (?-i) are set) into a JS RegExp for local rule editing and mock data. Saved group
+ * membership comes from the server.
  */
 export function compileOwnerGroupRegExp(pattern: string): RegExp | null {
   if (!pattern || pattern.length > 4096) return null;
@@ -590,7 +595,7 @@ export function compileOwnerGroupMatcher(
   g: Pick<OwnerGroup, "all" | "groups" | "channels" | "rules" | "match">,
   sourceNames?: ReadonlyMap<string, string>,
 ): (c: ChannelRuleLike) => boolean {
-  const pkeys = new Set((g.groups ?? []).map((p) => `${p.sourceId}\u0000${p.name}`));
+  const pkeys = new Set((g.groups ?? []).map((p) => `${p.sourceId}\u0000${normGroup(p.name)}`));
   const cids = new Set(g.channels ?? []);
   const include: ((c: ChannelRuleLike) => boolean)[] = [];
   const exclude: ((c: ChannelRuleLike) => boolean)[] = [];
@@ -643,7 +648,7 @@ export function compileOwnerGroupMatcher(
     let hit =
       Boolean(g.all) ||
       cids.has(c.id) ||
-      (c.kind !== "virtual" && pkeys.has(`${c.sourceId ?? ""}\u0000${c.group ?? ""}`));
+      (c.kind !== "virtual" && pkeys.has(`${c.sourceId ?? ""}\u0000${normGroup(c.group ?? "")}`));
     if (!hit && include.length > 0) {
       hit = matchAll ? include.every((fn) => fn(c)) : include.some((fn) => fn(c));
     }

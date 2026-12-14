@@ -739,6 +739,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 	}
 
 	c.Archive = nil
+	numberEdited := false
 	if old.ID != "" && c.Kind == "iptv" && (c.SourceID == "" || c.SourceID == old.SourceID) {
 		if old.ProviderNumber != "" && old.Number == old.ProviderNumber && c.Number == c.ProviderNumber {
 			c.Number = old.Number
@@ -761,12 +762,23 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 			}
 		}
 		c.ProviderNumber = old.ProviderNumber
+		c.PlaylistIdentity = old.PlaylistIdentity
+		c.NumberOrigin, c.OwnerNumber = old.NumberOrigin, old.OwnerNumber
+		numberEdited = c.Number != old.Number
+		if numberEdited {
+			c.OwnerNumber = c.Number != c.ProviderNumber
+		}
 		c.ProviderGuideID = old.ProviderGuideID
 		c.ProviderLogo = old.ProviderLogo
 	}
 	if c.SourceID != "" {
 		if err := s.lockSourceEdits(ctx, tx, []string{c.SourceID}); err != nil {
 			return nil, err
+		}
+		if numberEdited {
+			if err := writeNumberReservations(ctx, tx, []numberReservation{reserveChannelNumber(*c, s.o.Now())}); err != nil {
+				return nil, err
+			}
 		}
 	}
 

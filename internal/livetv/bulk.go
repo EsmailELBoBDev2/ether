@@ -131,6 +131,16 @@ func (s *Service) UpdateChannels(ctx context.Context, change ChannelBatch) (int,
 		return 0, err
 	}
 	dialect := store.DialectOf(s.o.DB)
+	numberIDs := make([]string, 0, len(numbers))
+	for id := range numbers {
+		numberIDs = append(numberIDs, id)
+	}
+	numberChannels, err := numberEditChannels(ctx, tx, numberIDs)
+	if err != nil {
+		return 0, err
+	}
+	reservations := make([]numberReservation, 0, len(numberIDs))
+	now := s.o.Now()
 	if apps || len(numbers) > 0 {
 		var current map[string]channelAppOverridePair
 		if apps {
@@ -147,6 +157,15 @@ func (s *Service) UpdateChannels(ctx context.Context, change ChannelBatch) (int,
 			}
 			if num, ok := numbers[id]; ok {
 				item["number"] = num
+				c := numberChannels[id]
+				c.Number, c.OwnerNumber = num, num != c.ProviderNumber
+				item["ownerNumber"] = c.OwnerNumber
+				if c.SourceID != "" {
+					if group, ok := patch["group"].(string); ok {
+						c.Group = group
+					}
+					reservations = append(reservations, reserveChannelNumber(c, now))
+				}
 			}
 			if apps {
 				cur := current[id]
@@ -189,6 +208,9 @@ func (s *Service) UpdateChannels(ctx context.Context, change ChannelBatch) (int,
 		if err := patchChannels(ctx, tx, expression, string(payload), ids); err != nil {
 			return 0, err
 		}
+	}
+	if err = writeNumberReservations(ctx, tx, reservations); err != nil {
+		return 0, err
 	}
 	var invalidated []string
 	if change.Group != nil || len(numbers) > 0 {

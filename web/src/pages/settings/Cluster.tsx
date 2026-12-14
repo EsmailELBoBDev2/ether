@@ -276,7 +276,14 @@ function ClusterOverviewBody() {
   const tab = ["nodes", "recovery", "tokens"].includes(params.get("tab") ?? "")
     ? params.get("tab")!
     : "overview";
-  const setTab = (next: string) => setParams({ tab: next });
+  const setTab = (next: string) =>
+    setParams((previous) => {
+      const params = new URLSearchParams(previous);
+      params.set("tab", next);
+      params.delete("node");
+      params.delete("area");
+      return params;
+    });
   const [, tick] = useState(0);
   useInterval(() => tick((n) => n + 1), 1000);
   const [addingNode, setAddingNode] = useState(false);
@@ -843,7 +850,19 @@ function Nodes({
   const manage = picked ?? linked;
   const setManage = (n: ClusterNode | null) => {
     setPicked(n);
-    if (!n && params.has("node")) setParams({ tab: "nodes" }, { replace: true });
+    if (!n && params.has("node")) {
+      const next = new URLSearchParams(params);
+      next.delete("node");
+      next.delete("area");
+      setParams(next, { replace: true });
+    }
+  };
+  const nodeHref = (node: ClusterNode) => {
+    const next = new URLSearchParams(params);
+    next.set("tab", "nodes");
+    next.set("node", node.id);
+    next.delete("area");
+    return `?${next}`;
   };
   return (
     <section aria-label={t("Nodes")} className="min-w-0 space-y-4">
@@ -878,7 +897,7 @@ function Nodes({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Link
-                      to={`?tab=nodes&node=${encodeURIComponent(n.id)}`}
+                      to={nodeHref(n)}
                       className="min-w-0 break-words font-medium text-fg hover:underline"
                       onClick={(event) => {
                         event.stopPropagation();

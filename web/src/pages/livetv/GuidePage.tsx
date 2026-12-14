@@ -22,6 +22,7 @@ import {
 import {
   MINUTE,
   groupBy,
+  isChannelSource,
   sortByNumber,
   tv,
   type Channel,
@@ -154,7 +155,10 @@ export function GuidePage({
   );
   const groupChoices = useMemo(() => {
     const groups = groupGuideChannels(channels);
-    const bySource = new Map<string, Set<string>>();
+    const sourceNames = new Map(sources.map((source) => [source.id, source.name]));
+    const bySource = new Map(
+      sources.filter(isChannelSource).map((source) => [source.id, new Set<string>()]),
+    );
     for (const channel of channels) {
       if (channel.kind === "virtual") continue;
       const sourceId = channel.sourceId ?? "";
@@ -177,21 +181,18 @@ export function GuidePage({
         group: t("Your groups"),
       });
     }
+    const namedChoices = new Set<string>();
     for (const [names, filter, label] of [
       [groups.yours, "yours", t("Your groups")],
       [groups.provider, "provider", t("Provider groups")],
     ] as const) {
-      if (!names.length || (filter === "yours" && ownerGroups.length && sub === "grid")) continue;
+      if (!names.length) continue;
       if (filter !== "yours" || !ownerGroups.length) {
         choices.push({ scope: { kind: "named", filter }, label, group: label });
       }
       for (const name of names) {
-        if (
-          choices.some(
-            (item) => item.scope.kind === "named" && item.scope.filter === `name:${name}`,
-          )
-        )
-          continue;
+        if (namedChoices.has(name)) continue;
+        namedChoices.add(name);
         choices.push({
           scope: { kind: "named", filter: `name:${name}` },
           label: name,
@@ -200,8 +201,7 @@ export function GuidePage({
       }
     }
     for (const [sourceId, names] of bySource) {
-      const sourceName =
-        sources.find((source) => source.id === sourceId)?.name || sourceId || "IPTV";
+      const sourceName = sourceNames.get(sourceId) || sourceId || "IPTV";
       choices.push({
         scope: { kind: "source", sourceId },
         label: sourceName,
@@ -216,7 +216,7 @@ export function GuidePage({
       }
     }
     return choices;
-  }, [channels, ownerGroups, scope.kind, sources, sub, locale]);
+  }, [channels, ownerGroups, scope.kind, sources, locale]);
 
   const groupPicker =
     groupChoices.length > 1 || scope.kind !== "every" ? (

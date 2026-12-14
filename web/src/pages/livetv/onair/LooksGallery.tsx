@@ -146,11 +146,13 @@ export function LooksGallery({
   onSelect,
   query = "",
   inDrawer = false,
+  toolbarActions,
 }: {
   looks: Style[];
   /** The lineup panel's search text. */
   query?: string;
   inDrawer?: boolean;
+  toolbarActions?: React.ReactNode;
   onNew(): void;
   onSelect(id: string): void;
 }) {
@@ -239,11 +241,9 @@ export function LooksGallery({
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-fg">{heading}</h2>
-            <p className="text-sm text-fg-muted">{subtitle}</p>
-          </div>
-          <Button disabled={working} onClick={() => void create(blankStyle())}>
+          <h2 className="text-lg font-semibold text-fg">{heading}</h2>
+          {toolbarActions}
+          <Button size="sm" disabled={working} onClick={() => void create(blankStyle())}>
             {t("Start from blank")}
           </Button>
         </div>

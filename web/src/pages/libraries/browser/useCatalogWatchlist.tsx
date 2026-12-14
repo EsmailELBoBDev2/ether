@@ -22,7 +22,13 @@ function WatchlistViewerPicker({
       open={open}
       onOpenChange={setOpen}
       trigger={
-        <Button size="sm" variant="outline" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-expanded={open}
+          title={t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.")}
+          onClick={() => setOpen(!open)}
+        >
           {t("Watchlist viewers")} <ChevronDown size={14} />
         </Button>
       }

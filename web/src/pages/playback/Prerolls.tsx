@@ -202,29 +202,31 @@ export function Prerolls({ part }: { part: "settings" | "list" }) {
   );
 
   return (
-    <div className="space-y-6">
-      {part === "settings" && items?.length ? (
-        <div className="space-y-6">
-          <SettingsSection title={t("Pre-rolls")}>
-            <SettingsRow
-              title={t("When several match")}
-              control={
-                <Segmented<Selection>
-                  ariaLabel={t("When several match")}
-                  size="sm"
-                  value={selection}
-                  onChange={(v) => void choose(v)}
-                  options={[
-                    { value: "priority", label: t("Highest priority plays") },
-                    { value: "shuffle", label: t("Shuffle") },
-                  ]}
-                />
-              }
-            />
-          </SettingsSection>
-          <PrerollSimulation prerolls={items} />
-        </div>
-      ) : null}
+    <>
+      <div hidden={part !== "settings"} className="space-y-6">
+        {items?.length ? (
+          <>
+            <SettingsSection title={t("Pre-rolls")}>
+              <SettingsRow
+                title={t("When several match")}
+                control={
+                  <Segmented<Selection>
+                    ariaLabel={t("When several match")}
+                    size="sm"
+                    value={selection}
+                    onChange={(v) => void choose(v)}
+                    options={[
+                      { value: "priority", label: t("Highest priority plays") },
+                      { value: "shuffle", label: t("Shuffle") },
+                    ]}
+                  />
+                }
+              />
+            </SettingsSection>
+            <PrerollSimulation prerolls={items} />
+          </>
+        ) : null}
+      </div>
       {part === "list" ? (
         <section aria-label={t("Pre-roll list")}>
           <div className="paged-table-toolbar grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-3">
@@ -296,7 +298,7 @@ export function Prerolls({ part }: { part: "settings" | "list" }) {
           for (const p of created) merge(p);
         }}
       />
-    </div>
+    </>
   );
 }
 

@@ -48,6 +48,7 @@ function name(p: Airing) {
 export function DVRRecordings({
   channels,
   openSettings,
+  toolbarActions,
   status,
   search,
   editing,
@@ -55,6 +56,7 @@ export function DVRRecordings({
 }: {
   channels: ChannelSummary[];
   openSettings: () => void;
+  toolbarActions: ReactNode;
   status: AsyncState<DVRStatus | undefined>;
   search: string;
   editing: Rule | undefined;
@@ -62,7 +64,10 @@ export function DVRRecordings({
 }) {
   if (status.error)
     return (
-      <div className="p-4">
+      <div className="space-y-3 p-4">
+        <Button size="sm" variant="outline" onClick={openSettings}>
+          {t("Live TV settings")}
+        </Button>
         <ErrorPanel error={status.error} onRetry={() => void status.reload()} />
       </div>
     );
@@ -82,6 +87,7 @@ export function DVRRecordings({
   return (
     <RecordingLists
       status={status.data}
+      toolbarActions={toolbarActions}
       channels={channels}
       search={search}
       editing={editing}
@@ -92,12 +98,14 @@ export function DVRRecordings({
 
 function RecordingLists({
   status,
+  toolbarActions,
   channels,
   search,
   editing,
   onEdit,
 }: {
   status: DVRStatus;
+  toolbarActions: ReactNode;
   channels: ChannelSummary[];
   search: string;
   editing: Rule | undefined;
@@ -205,7 +213,7 @@ function RecordingLists({
 
   return (
     <div className="mx-auto w-full max-w-[90rem] space-y-4 p-4 sm:p-6">
-      <div className="min-w-0 [&>div]:mb-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 [&>div]:mb-0">
         <SubtabNav
           ariaLabel={t("Recordings")}
           tabs={tabs}
@@ -222,8 +230,9 @@ function RecordingLists({
           }}
           className="flex-wrap"
         />
+        {toolbarActions}
       </div>
-      <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
+      <div className="flex flex-wrap gap-x-6 gap-y-2 border-b border-border pb-3 text-sm">
         <span className="inline-flex min-w-0 items-center gap-2">
           <Circle
             size={12}
@@ -263,10 +272,7 @@ function RecordingLists({
           }
         />
       ) : null}
-      <section
-        aria-label={tabs.find(({ key }) => key === tab)?.label}
-        className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface"
-      >
+      <section aria-label={tabs.find(({ key }) => key === tab)?.label} className="min-w-0">
         {tab === "upcoming" && (
           <>
             {!jobs.data && jobs.loading ? (

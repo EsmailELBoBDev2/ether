@@ -27,16 +27,7 @@ import {
   Upload,
   UserRound,
 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -993,16 +984,11 @@ function LiveTVBody() {
   if (tab === "sources") return null;
 
   const state = error ? (
-    <div className="p-6">
+    <div className="space-y-4 p-6">
+      <div className="flex">{actions}</div>
       <ErrorPanel error={error} />
     </div>
   ) : null;
-
-  const pageToolbar = (content: ReactNode) => (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface px-3 py-2 sm:px-4">
-      {content}
-    </div>
-  );
 
   const aside =
     activeTab === "library" ? (
@@ -1023,12 +1009,13 @@ function LiveTVBody() {
   const main =
     activeTab === "library" ? (
       <div className="p-4 sm:p-6">
-        <Library />
+        <Library toolbarActions={actions} />
       </div>
     ) : activeTab === "looks" ? (
       <LooksGallery
         looks={looks}
         query={q}
+        toolbarActions={actions}
         onNew={() => setParams(new URLSearchParams({ look: "new" }))}
         onSelect={(id) => setParams(new URLSearchParams({ look: id }))}
       />
@@ -1143,9 +1130,6 @@ function LiveTVBody() {
                 ]}
               />
               <SettingsViewBar inline />
-              {activeTab === "library" || activeTab === "looks" || activeTab === "recordings"
-                ? pageToolbar(actions)
-                : null}
             </>
           }
           asideLabel={t("Lineup")}
@@ -1166,6 +1150,7 @@ function LiveTVBody() {
                 <DVRRecordings
                   channels={sorted}
                   openSettings={() => setSettingsOpen(true)}
+                  toolbarActions={actions}
                   status={recordingsDVR}
                   search={recordingsQuery}
                   editing={recordingRule}

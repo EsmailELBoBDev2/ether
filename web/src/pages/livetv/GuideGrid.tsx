@@ -638,7 +638,7 @@ export function GuideGrid({
                   {full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 </Button>
               </div>
-              {toolbarActions}
+              {!full ? toolbarActions : null}
             </div>
           )}
         </div>

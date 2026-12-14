@@ -298,8 +298,12 @@ func (s *Server) homeKey(route string, r *http.Request, pr *Request) string {
 		case "x-plex-token", "x-plex-client-identifier", "x-plex-session-identifier", "x-plex-device-name":
 			continue
 		}
-		vs = append([]string(nil), vs...)
-		sort.Strings(vs)
+		// selectHomeHubs treats identifiers as a set. Preserve value order
+		// for other options, including those read with Values.Get.
+		if k == "identifier" {
+			vs = append([]string(nil), vs...)
+			sort.Strings(vs)
+		}
 		q[k] = vs
 	}
 	caps := s.clientCaps(pr)

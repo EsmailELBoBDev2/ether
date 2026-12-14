@@ -508,7 +508,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		Plex:      r.plex,
 		MachineID: cfg.Server.MachineIdentifier,
 		Version:   a.opts.Version,
-		Vela:      vela.Frontend{AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, NewDiscSessions: a.discSessionFactory(), DiscMenusEnabled: a.discMenusEnabled},
+		Vela:      vela.Frontend{PreparedDownloads: a.velaPreparedDownloads(r.broker.Playback()), AssetsDir: filepath.Join(a.frontendClientsDir(), "vela"), DB: a.db, ReplayKey: a.cfg.DerivedKey("vela-idempotency-v0"), Skins: a.velaSkinsStore(), DiscSources: r.broker, NewDiscSessions: a.discSessionFactory(), DiscMenusEnabled: a.discMenusEnabled},
 	}
 	for _, f := range builtinfrontends.Frontends(cfgFrontends) {
 		if err := r.registry.Register(f); err != nil {

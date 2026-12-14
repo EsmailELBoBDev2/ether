@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 var ErrDownloadPreempted = errors.New("download encoder yielded to playback")
@@ -21,7 +20,11 @@ func (d *DownloadRemuxer) ExplicitAvailable() bool {
 
 // ExplicitVariants uses the playback quality menu with the device's offline
 // decoders and the MP4 muxer's supported output families.
-func (d *DownloadRemuxer) ExplicitVariants(info core.MediaInfo, caps core.ClientCaps, offline *frontend.OriginalPlaybackCapabilities) []core.QualityVariant {
+func (d *DownloadRemuxer) ExplicitVariants(info core.MediaInfo, caps core.ClientCaps, offline interface {
+	Valid() bool
+	SupportsVideo(core.MediaInfo) bool
+	SupportsAudio(string) bool
+}) []core.QualityVariant {
 	if !d.ExplicitAvailable() || caps.NoVideoTranscode || !offline.Valid() || info.Estimated || info.Video() == nil {
 		return nil
 	}
@@ -96,6 +99,17 @@ func (d *DownloadRemuxer) ExplicitDownload(ctx context.Context, req core.Downloa
 	run := func(softwareDecode bool) error {
 		spec.SoftwareDecode = softwareDecode
 		args := downloadConvertArgs(spec, path)
+		for n := 0; n+1 < len(args); n++ {
+			if args[n] == "-map_chapters" {
+				args[n+1] = "0"
+			}
+		}
+		for _, sub := range req.Info.Streams {
+			if sub.Type == "subtitle" && !sub.External && IsTextSubtitle(sub.Codec) {
+				args = downloadTextArgs(args, req.Info, sub.Index, path)
+				break
+			}
+		}
 		// Allow room in the reservation for the last muxed packets and moov.
 		args = append(args[:len(args)-1], "-fs", strconv.FormatInt(maxBytes-(1<<20), 10), path)
 		cmd := Command{Path: hw.ffmpeg, Args: args, Stderr: io.Discard, hardwareDevice: hw.hw.Device, hardwareLoad: spec.hardwareLoad()}

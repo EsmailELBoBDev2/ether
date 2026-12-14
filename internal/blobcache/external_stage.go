@@ -41,3 +41,11 @@ func (p *Partial) ExternalStage(maxBytes, scratchBytes int64, write func(string)
 	p.accountWrite(int(st.Size()), st.Size())
 	return nil
 }
+
+// Writable reports whether this cache can admit media files. Allocation still
+// checks current budget, permissions and the volume guard.
+func (c *Cache) Writable() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && !c.options.Disabled
+}

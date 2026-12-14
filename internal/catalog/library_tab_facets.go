@@ -608,7 +608,7 @@ func (c *Catalog) LibraryFacetPeople(ctx context.Context, q core.CatalogFacetPeo
 	more := false
 
 	if len(terms.Split) > 0 {
-		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, terms, !store.IsASCII(rawQuery), orderByCount, offset, limit, where, args)
+		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, terms, orderByCount, offset, limit, where, args)
 		if err != nil {
 			return core.CatalogFacetPeoplePage{}, err
 		}
@@ -656,7 +656,6 @@ func (c *Catalog) libraryFacetPeopleSearch(
 	ctx context.Context,
 	kind string,
 	terms namematch.Terms,
-	unicodeQuery bool,
 	orderByCount bool,
 	offset, limit int,
 	where string,
@@ -666,7 +665,7 @@ func (c *Catalog) libraryFacetPeopleSearch(
 	var nameArgs []any
 	if store.DialectOf(c.db) == store.Postgres {
 		var conds []string
-		folded := unicodeQuery && c.pgSearchReady.Load()
+		folded := c.pgSearchReady.Load()
 		for _, tok := range terms.Split {
 			if folded && utf8.RuneCountInString(tok) >= 3 {
 				conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND strpos(namematch_fold(p.name),?)>0)`)
@@ -714,7 +713,14 @@ func (c *Catalog) libraryFacetPeopleSearch(
 		ORDER BY ` + orderClause + `
 		LIMIT ? OFFSET ?`
 
-	return c.scanFacetPeoplePage(ctx, sqlStr, qArgs, limit)
+	// A cached generic plan can miss the selective trigram probe once
+	// PostgreSQL can no longer see the bound LIKE pattern while planning.
+	reader, cleanup, err := store.CustomPlanReader(ctx, c.db)
+	if err != nil {
+		return nil, false, err
+	}
+	defer cleanup()
+	return scanFacetPeoplePage(ctx, reader, sqlStr, qArgs, limit)
 }
 
 func (c *Catalog) libraryFacetPeopleDirect(
@@ -743,7 +749,7 @@ func (c *Catalog) libraryFacetPeopleDirect(
 		ORDER BY ` + orderClause + `
 		LIMIT ? OFFSET ?`
 
-	return c.scanFacetPeoplePage(ctx, sqlStr, qArgs, limit)
+	return scanFacetPeoplePage(ctx, c.db, sqlStr, qArgs, limit)
 }
 
 func (c *Catalog) libraryFacetPeopleLargeByName(
@@ -878,8 +884,8 @@ func (c *Catalog) libraryFacetPeopleLargeByCount(
 	return filtered[offset:end], end < len(filtered), nil
 }
 
-func (c *Catalog) scanFacetPeoplePage(ctx context.Context, sqlStr string, qArgs []any, limit int) ([]core.CatalogFacetPerson, bool, error) {
-	rows, err := c.db.QueryContext(ctx, sqlStr, qArgs...)
+func scanFacetPeoplePage(ctx context.Context, reader Queryer, sqlStr string, qArgs []any, limit int) ([]core.CatalogFacetPerson, bool, error) {
+	rows, err := reader.QueryContext(ctx, sqlStr, qArgs...)
 	if err != nil {
 		return nil, false, err
 	}

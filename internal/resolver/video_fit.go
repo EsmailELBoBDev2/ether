@@ -64,7 +64,7 @@ func releaseVideoFit(rel core.Release, title *core.Title, caps core.ClientCaps, 
 	// The download worker can retry with a taller source for encoding.
 	allowTallerSource := caps.Download && !caps.OriginalDownload && caps.DownloadSourceMaxHeight > 0 && !caps.NoVideoTranscode
 	switch {
-	case info.VideoCodec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(info.VideoCodec):
+	case sourceCodecNeedsTranscode(info, caps):
 		fit.reason = "video codec unsupported by client"
 	case (caps.MaxHeight > 0 && info.Height > caps.MaxHeight) || (codecHeightExceeded && !allowTallerSource):
 		fit.reason = ReasonAboveClientMaxResolution
@@ -83,6 +83,11 @@ func releaseVideoFit(rel core.Release, title *core.Title, caps core.ClientCaps, 
 		fit.kind, fit.reason = videoConvertible, ReasonAboveClientMaxResolution
 	}
 	return fit
+}
+
+func sourceCodecNeedsTranscode(info core.ReleaseInfo, caps core.ClientCaps) bool {
+	return info.VideoCodec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(info.VideoCodec) &&
+		!caps.OriginalSourceVideoCandidate(info.Container, info.VideoCodec)
 }
 
 func exceedsVideoBitrate(info core.ReleaseInfo, average float64, caps core.ClientCaps, remoteCap int) bool {

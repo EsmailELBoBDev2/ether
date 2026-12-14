@@ -756,6 +756,8 @@ type ClientCaps struct {
 
 	// PreserveEmptyVideoCodecs prevents registry inference when the adapter owns codec defaults.
 	PreserveEmptyVideoCodecs bool `json:"preserveEmptyVideoCodecs,omitempty"`
+	// OriginalPlayback describes a separate file demuxer and decoder for source selection.
+	OriginalPlayback *OriginalPlaybackCapabilities `json:"originalPlayback,omitempty"`
 	// DeferSourceCodecValidation lets delivery selection handle a source codec mismatch.
 	DeferSourceCodecValidation bool `json:"deferSourceCodecValidation,omitempty"`
 	// AwaitAdmissionIndex briefly joins the generation-owned index before delivery selection.

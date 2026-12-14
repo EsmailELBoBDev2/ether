@@ -1,7 +1,6 @@
 package sessions
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -1816,50 +1815,11 @@ func selectedImageSubtitleNeedsConversion(info core.MediaInfo, req frontend.Plan
 }
 
 func (b *Broker) originalBudgetRejection(info core.MediaInfo, req frontend.PlanRequest) []string {
-	var reasons []string
-	if req.Caps.EffectiveAlwaysEncodeVideo() {
-		reasons = append(reasons, "owner policy requires video encoding")
+	remoteCap := 0
+	if req.Caps.Remote && b != nil && b.deps.RemoteBitrateLimit != nil {
+		remoteCap = b.deps.RemoteBitrateLimit()
 	}
-	if req.Caps.OwnerPlayback.Containers && !req.Caps.SupportsContainer(info.Container) {
-		reasons = append(reasons, "source container excluded by app compatibility override")
-	}
-	if v := info.Video(); v != nil {
-		if req.Caps.OwnerPlayback.Video && !req.Caps.SupportsVideo(v.Codec) {
-			reasons = append(reasons, "video codec excluded by app compatibility override")
-		}
-		if reason := transcode.DirectPlayDolbyVisionRejection(v, req.Caps, req.Intent.Options); reason != "" {
-			reasons = append(reasons, reason)
-		}
-		if req.Intent.Options.MaxHeight > 0 && v.Height > req.Intent.Options.MaxHeight {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, req.Intent.Options.MaxHeight))
-		}
-		if req.Intent.Options.MaxWidth > 0 && v.Width > req.Intent.Options.MaxWidth {
-			reasons = append(reasons, fmt.Sprintf("%dpx width exceeds client %dpx limit", v.Width, req.Intent.Options.MaxWidth))
-		}
-		if h := req.Caps.VideoMaxHeights[v.Codec]; h > 0 && v.Height > h {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds %dp %s decoder limit", v.Height, h, v.Codec))
-		}
-		if req.Caps.MaxHeightSource == "App compatibility override" && req.Caps.MaxHeight > 0 && v.Height > req.Caps.MaxHeight {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds %dp app compatibility limit", v.Height, req.Caps.MaxHeight))
-		} else if height := stricterLimit(req.Caps.QualityRuleMaxHeight, req.Caps.MaxHeight); height > 0 &&
-			(req.Caps.ExplicitMaxHeight || req.Caps.QualityRuleMaxHeight > 0) && v.Height > height &&
-			(req.Intent.Options.MaxHeight <= 0 || height < req.Intent.Options.MaxHeight) {
-			reasons = append(reasons, fmt.Sprintf("%dp exceeds client %dp limit", v.Height, height))
-		}
-	}
-	bitrateCap := stricterLimit(req.Intent.Options.MaxBitrateKbps, req.Caps.MaxBitrateKbps)
-	if req.Caps.Remote {
-		if b != nil && b.deps.RemoteBitrateLimit != nil {
-			if limit := b.deps.RemoteBitrateLimit(); limit > 0 && (bitrateCap == 0 || limit < bitrateCap) {
-				bitrateCap = limit
-			}
-		}
-	}
-	sourceKbps := transcode.SourceBitrateKbps(info)
-	if bitrateCap > 0 && sourceKbps > bitrateCap {
-		reasons = append(reasons, req.Caps.BitrateLimitReason(sourceKbps, bitrateCap))
-	}
-	return reasons
+	return transcode.OriginalPlaybackBudgetRejection(info, req.Caps, req.Intent.Options, remoteCap)
 }
 
 // Diagnostics use only resolved source facts and declarations, never source URLs.

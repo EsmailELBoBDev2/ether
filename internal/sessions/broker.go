@@ -513,13 +513,8 @@ func clientKey(protocol frontend.Protocol, device core.Device) string {
 }
 
 func copyRequest(r frontend.PlanRequest) frontend.PlanRequest {
-	if r.Intent.OriginalPlayback != nil {
-		original := *r.Intent.OriginalPlayback
-		original.DemuxContainers = slices.Clone(original.DemuxContainers)
-		original.VideoDecoders = slices.Clone(original.VideoDecoders)
-		original.AudioDecoders = slices.Clone(original.AudioDecoders)
-		r.Intent.OriginalPlayback = &original
-	}
+	r.Intent.OriginalPlayback = r.Intent.OriginalPlayback.Clone()
+	r.Caps.OriginalPlayback = r.Caps.OriginalPlayback.Clone()
 
 	if r.Intent.AudioOrdinal != nil {
 		ordinal := *r.Intent.AudioOrdinal
@@ -668,6 +663,12 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	if req.Protocol == "silo" && req.Intent.ClientSessionID != "" && !canonicalUUID(req.Intent.ClientSessionID) {
 		return frontend.PlayPlan{}, core.ErrUnauthorized
+	}
+	if req.Protocol == "vela" {
+		req.Caps.OriginalPlayback = nil
+		if req.Item != 0 && req.Intent.Options.DirectPlay && !core.DiscNavigation(ctx) {
+			req.Caps.OriginalPlayback = req.Intent.OriginalPlayback
+		}
 	}
 	if b.policy(req.Protocol).ExternalAdmission {
 		if admit, ok := frontend.PlanAdmissionFrom(ctx); ok {

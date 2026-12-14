@@ -576,7 +576,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 // streaming formats (formats_builtin.go) score the same facts.
 func compatibilityNote(r core.Release, c core.ClientCaps, t *core.Title) string {
 	var notes []string
-	if r.Info.VideoCodec != "" && len(c.VideoCodecs) > 0 && !c.SupportsVideo(r.Info.VideoCodec) {
+	if sourceCodecNeedsTranscode(r.Info, c) {
 		notes = append(notes, "video transcode required")
 	}
 	if r.Info.AudioCodec != "" && len(c.AudioCodecs) > 0 {

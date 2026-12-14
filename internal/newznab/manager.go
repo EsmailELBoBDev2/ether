@@ -191,7 +191,7 @@ func (m *Manager) ApplyConfig(cfg config.Config) {
 	indexers := append([]config.Indexer(nil), cfg.Indexers...)
 	if cfg.Prowlarr.Disabled {
 		for i := range indexers {
-			if indexers[i].ProwlarrImport != nil {
+			if IsProwlarrIndexer(indexers[i]) {
 				indexers[i].Enabled = false
 			}
 		}

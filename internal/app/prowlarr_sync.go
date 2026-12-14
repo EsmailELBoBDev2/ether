@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -163,8 +164,9 @@ func (a *App) handleProwlarrSync(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	errProwlarrSave    = errors.New("prowlarr: save failed")
-	errProwlarrChanged = errors.New("prowlarr: settings changed during discovery")
+	errProwlarrSave      = errors.New("prowlarr: save failed")
+	errProwlarrChanged   = errors.New("prowlarr: settings changed during discovery")
+	errProwlarrUnchanged = errors.New("prowlarr: indexers unchanged")
 )
 
 // syncProwlarr discovers outside the write path. The saved revision is
@@ -198,7 +200,9 @@ func (a *App) syncProwlarr(ctx context.Context, expected, cfg config.Prowlarr, c
 	if ownerSave {
 		cfg.Revision++
 	}
+	var effective []config.Indexer
 	stopped := 0
+	linkKey := a.cfg.EnvironmentLock("prowlarr.apiKey") != ""
 	if commit {
 		err := a.cfg.Update(func(c *config.Config) error {
 			if !c.Prowlarr.Equal(expected) {
@@ -207,26 +211,35 @@ func (a *App) syncProwlarr(ctx context.Context, expected, cfg config.Prowlarr, c
 			if cfg.Disabled {
 				c.Prowlarr = cfg
 			} else {
-				stopped = applyProwlarrSync(c, cfg, report.Indexers, a.cfg.EnvironmentLock("prowlarr.apiKey") != "")
+				previous := slices.Clone(c.Indexers)
+				effective, stopped = applyProwlarrSync(c, cfg, report.Indexers, linkKey)
+				if !ownerSave && reflect.DeepEqual(previous, c.Indexers) {
+					return errProwlarrUnchanged
+				}
 			}
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, errProwlarrUnchanged) {
 			return report, 0, false, fmt.Errorf("%w: %w", errProwlarrSave, err)
 		}
 		if !cfg.Disabled {
 			a.noteProwlarrStatus(cfg, "ok", false)
 		}
-	} else if !cfg.Disabled && !expected.Disabled && sameConnection {
-		a.noteProwlarrStatus(expected, "ok", false)
+	} else if !cfg.Disabled {
+		current.Indexers = slices.Clone(current.Indexers)
+		effective, stopped = applyProwlarrSync(&current, cfg, report.Indexers, linkKey)
+		if !expected.Disabled && sameConnection {
+			a.noteProwlarrStatus(expected, "ok", false)
+		}
 	}
+	report.Indexers = effective
 	return report, stopped, false, nil
 }
 
 // applyProwlarrSync upserts found into c and records the connection.
 // Tags empty: leave every other indexer as it was.
 // Tags set: disable enabled indexers from this Prowlarr that are not in found.
-func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Indexer, linkKey bool) (stopped int) {
+func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Indexer, linkKey bool) (effective []config.Indexer, stopped int) {
 	cfg.Tags = config.NormalizeProwlarrTags(cfg.Tags)
 	prefix := newznab.ProwlarrIDPrefix(cfg)
 	byID := map[string]int{}
@@ -248,31 +261,28 @@ func applyProwlarrSync(c *config.Config, cfg config.Prowlarr, found []config.Ind
 			}
 		}
 		if i, ok := byID[x.ID]; ok {
-			c.Indexers[i] = mergeProwlarrIndexer(c.Indexers[i], x)
+			x = mergeProwlarrIndexer(c.Indexers[i], x)
+			c.Indexers[i] = x
 		} else {
 			byID[x.ID] = len(c.Indexers)
 			c.Indexers = append(c.Indexers, x)
 		}
+		effective = append(effective, x)
 	}
 	c.Prowlarr = cfg
 	if len(cfg.Tags) == 0 || prefix == "" {
-		return 0
+		return effective, 0
 	}
 	for i, x := range c.Indexers {
 		if !strings.HasPrefix(x.ID, prefix) || kept[x.ID] || !x.Enabled {
 			continue
 		}
-		// The sync's own stop: re-enabled when the tag comes back.
-		imported := config.IndexerImport{DailyLimit: x.DailyLimit, UnlimitedDailyLimit: x.UnlimitedDailyLimit, DailyGrabs: x.DailyGrabs, Priority: x.Priority}
-		if x.ProwlarrImport != nil {
-			imported = *x.ProwlarrImport
-		}
-		imported.Enabled = false
+		// Re-enable when the tag returns without inventing an import baseline.
 		c.Indexers[i].Enabled = false
-		c.Indexers[i].ProwlarrImport = &imported
+		c.Indexers[i].ProwlarrTagStopped = true
 		stopped++
 	}
-	return stopped
+	return effective, stopped
 }
 
 // mergeProwlarrIndexer updates a stored Prowlarr indexer from a sync's
@@ -294,7 +304,7 @@ func mergeProwlarrIndexer(old, fresh config.Indexer) config.Indexer {
 	if prev == nil || old.Priority != prev.Priority {
 		fresh.Priority = old.Priority
 	}
-	if prev == nil || old.Enabled != prev.Enabled {
+	if !old.ProwlarrTagStopped && (prev == nil || old.Enabled != prev.Enabled) {
 		fresh.Enabled = old.Enabled
 	}
 	if prev == nil || !prev.CategoriesKnown || !slices.Equal(old.MovieCategories, prev.MovieCategories) {
@@ -303,6 +313,7 @@ func mergeProwlarrIndexer(old, fresh config.Indexer) config.Indexer {
 	if prev == nil || !prev.CategoriesKnown || !slices.Equal(old.TVCategories, prev.TVCategories) {
 		fresh.TVCategories = old.TVCategories
 	}
+	fresh.Language = old.Language
 	fresh.KindCategories = old.KindCategories
 	fresh.TimeoutSeconds = old.TimeoutSeconds
 	return fresh

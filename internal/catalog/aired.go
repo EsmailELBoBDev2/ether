@@ -171,9 +171,16 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 			CROSS JOIN LATERAL (SELECT season,released_ts,child_count FROM catalog_titles
 				WHERE type='season' AND show_key=keys.key OFFSET 0) s`
 		seasonArgs = []any{keys}
-		episodeSQL = `SELECT keys.key,e.season,e.total,e.aired,e.earliest FROM ` + pgKeySource +
-			` CROSS JOIN LATERAL (` + episodeAggregate + `show_key=keys.key GROUP BY season) e`
-		episodeArgs = []any{keys, nowTS, nowTS}
+		episodeSQL = `SELECT keys.key,e.season,e.total,
+			e.known-(SELECT COUNT(*) FROM catalog_titles t WHERE t.show_key=keys.key AND t.season=e.season
+				AND t.type='episode' AND t.adult=0 AND t.release_known=1 AND t.released_ts>?) AS aired,
+			COALESCE((SELECT t.released_ts FROM catalog_titles t WHERE t.show_key=keys.key AND t.season=e.season
+				AND t.type='episode' AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?
+				ORDER BY t.released_ts LIMIT 1),0) AS earliest
+			FROM ` + pgKeySource + ` CROSS JOIN LATERAL (
+				SELECT season,total,known FROM catalog_season_episode_counts WHERE show_key=keys.key AND total>0 OFFSET 0
+			) e`
+		episodeArgs = []any{nowTS, nowTS, keys}
 	}
 	{
 		rows, err := store.CatalogueReader(ctx, db).QueryContext(ctx, seasonSQL, seasonArgs...)

@@ -749,20 +749,22 @@ func (c *Catalog) libraryFacetPeopleSearch(
 	}
 	defer cleanup()
 	if shortASCIITokens && orderByCount {
-		// Fix the matching people before visiting their credits. The correlated
-		// aggregate walks the credit index for each person, and the final page
-		// uses exact visible title counts across the entire matching set.
+		// Match each name once, then count visible titles for the whole set.
+		// Distinct person/title pairs count a title once even with several roles.
 		sqlStr := `WITH matching_people AS MATERIALIZED (
 			SELECT p.person_tmdb, p.name FROM catalog_person_names p
 			WHERE ` + nameCond + ` AND p.name <> ''
+		), visible_credits AS (
+			SELECT DISTINCT cr.person_tmdb, cr.key
+			FROM matching_people p
+			JOIN catalog_credits cr ON cr.person_tmdb = p.person_tmdb AND cr.kind = ?
+			JOIN catalog_titles t ON t.key = cr.key
+			WHERE (` + where + `)
+		), counts AS (
+			SELECT person_tmdb, COUNT(*) AS cnt FROM visible_credits GROUP BY person_tmdb
 		)
 		SELECT p.person_tmdb, p.name, counts.cnt
-		FROM matching_people p CROSS JOIN LATERAL (
-			SELECT COUNT(DISTINCT cr.key) AS cnt FROM catalog_credits cr
-			JOIN catalog_titles t ON t.key = cr.key
-			WHERE cr.person_tmdb = p.person_tmdb AND cr.kind = ? AND (` + where + `)
-			HAVING COUNT(DISTINCT cr.key) > 0
-		) counts
+		FROM counts JOIN matching_people p ON p.person_tmdb = counts.person_tmdb
 		ORDER BY ` + orderClause + ` LIMIT ? OFFSET ?`
 		qArgs := append(append([]any{}, nameArgs...), kind)
 		qArgs = append(qArgs, whereArgs...)

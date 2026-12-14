@@ -108,6 +108,7 @@ func TestPostgresShortPeoplePrefixAndPaging(t *testing.T) {
 		 (1,10,'A Vekler','cast'), (1,11,'B Vek Kravitz','cast'), (2,11,'B Vek Kravitz','cast'),
 		 (1,12,'C Cavek','cast'), (3,13,'0 Vek Hidden','cast'), (1,14,'0 Vek Director','director'),
 		 (1,15,'D Evék','cast'), (1,16,'E Calv Ekland','cast'), (1,17,'F Mazöe','cast')`,
+		`INSERT INTO catalog_credits(key,person_tmdb,name,kind,role) VALUES (1,10,'A Vekler','cast','Second role')`,
 	} {
 		if _, err := c.db.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)

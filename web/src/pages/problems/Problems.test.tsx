@@ -58,7 +58,9 @@ describe("Problems", () => {
     expect(await drawer.findByText("Came back 2 times", {}, WAIT)).toBeVisible();
     expect(drawer.getAllByText(/^P-\d+$/)[0]).toBeVisible();
     fireEvent.click(drawer.getByRole("button", { name: "More actions" }));
-    expect(await screen.findByRole("button", { name: "Copy the error" })).toBeVisible();
+    const copy = await screen.findByRole("button", { name: "Copy the error" }, WAIT);
+    await waitFor(() => expect(copy).toBeVisible(), WAIT);
+    const actions = within(copy.closest('[role="dialog"]')!);
     expect(drawer.getAllByRole("link", { name: /Open this play/ })[0]).toHaveAttribute(
       "href",
       "/activity/history?play=play_tv_arrival_1",
@@ -72,7 +74,7 @@ describe("Problems", () => {
         { once: true },
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Ask Ether" }));
+    fireEvent.click(actions.getByRole("button", { name: "Ask Ether" }));
     expect(await asked).toContain("Living Room TV");
   });
 

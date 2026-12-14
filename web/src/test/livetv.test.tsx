@@ -200,8 +200,8 @@ describe("Live TV studio", () => {
     expect(archived).toHaveAccessibleDescription("Catch-up: 7 days");
     expect(screen.getByRole("button", { name: "102 Retro TV" })).not.toHaveAccessibleDescription();
 
-    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Settings" }));
+    const toolbar = within(screen.getByRole("toolbar", { name: "Channels" }));
+    await userEvent.click(toolbar.getByRole("button", { name: "Settings" }));
     const drawer = await screen.findByRole("dialog", { name: "Live TV settings" });
     const slider = await within(drawer).findByRole("slider", {
       name: "Rewind live TV up to 60 minutes",
@@ -1933,7 +1933,8 @@ describe("Live TV channel drawers and responsive workspace polish", () => {
       // Inline groups rail is collapsed until requested.
       expect(screen.queryByRole("navigation", { name: "Channel groups" })).toBeNull();
 
-      fireEvent.click(within(list).getByRole("button", { name: "Channel groups" }));
+      const toolbar = within(screen.getByRole("toolbar", { name: "Channels" }));
+      fireEvent.click(toolbar.getByRole("button", { name: "Channel groups" }));
       const sheet = await screen.findByRole("dialog", { name: "Channel groups" }, WAIT);
       fireEvent.click(within(sheet).getByRole("button", { name: "Strong IPTV" }));
 
@@ -2001,20 +2002,20 @@ describe("Live TV channel drawers and responsive workspace polish", () => {
   });
 });
 
-it("opens a new recording rule from the Live TV header on every DVR subtab", async () => {
+it("opens a new recording rule from the recordings toolbar on every DVR subtab", async () => {
   renderAppWith("/livetv/recordings", () => undefined);
   const user = userEvent.setup();
-  const tabs = within(await screen.findByRole("tablist", { name: "Recordings" }));
-  const topTabs = screen.getByRole("tablist", { name: "Live TV" });
-  const header = within(topTabs.closest("header")!);
-  const add = header.getByRole("button", { name: "Add rule" });
-  expect(header.getByRole("searchbox", { name: "Search recordings" })).toHaveAttribute(
+  const tabList = await screen.findByRole("tablist", { name: "Recordings" });
+  const tabs = within(tabList);
+  const toolbar = within(tabList.parentElement!);
+  const add = toolbar.getByRole("button", { name: "Add rule" });
+  expect(toolbar.getByRole("searchbox", { name: "Search recordings" })).toHaveAttribute(
     "placeholder",
     "Search recordings…",
   );
   for (const name of ["Upcoming", "Recording rules", "Recorded"]) {
     await user.click(tabs.getByRole("tab", { name }));
-    expect(screen.getByRole("button", { name: "Add rule" })).toBe(add);
+    expect(toolbar.getByRole("button", { name: "Add rule" })).toBe(add);
     await user.click(add);
     expect(await screen.findByRole("dialog", { name: "New recording rule" })).toBeVisible();
     await user.keyboard("{Escape}");
@@ -2027,10 +2028,10 @@ it("opens a new recording rule from the Live TV header on every DVR subtab", asy
 it("searches DVR tabs, edits a retention rule and protects a recording on the next page", async () => {
   const { fake } = renderAppWith("/livetv/recordings", () => undefined);
   const user = userEvent.setup();
-  const tabs = within(await screen.findByRole("tablist", { name: "Recordings" }));
+  const tabList = await screen.findByRole("tablist", { name: "Recordings" });
+  const tabs = within(tabList);
   expect(tabs.getByRole("tab", { name: "Upcoming", selected: true })).toBeVisible();
-  const topTabs = screen.getByRole("tablist", { name: "Live TV" });
-  const search = within(topTabs.closest("header")!).getByRole("searchbox", {
+  const search = within(tabList.parentElement!).getByRole("searchbox", {
     name: "Search recordings",
   });
   await user.type(search, "TCM");

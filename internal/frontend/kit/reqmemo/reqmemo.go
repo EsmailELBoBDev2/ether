@@ -21,7 +21,7 @@ const ttl = 2 * time.Second
 
 type entry struct {
 	v  any
-	at time.Time
+	at time.Time // zero for a caller's explicit per-request snapshot
 }
 
 type memoKey struct{}
@@ -51,7 +51,7 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 		return load()
 	}
 	m.mu.Lock()
-	if e, ok := m.m[key]; ok && time.Since(e.at) < ttl {
+	if e, ok := m.m[key]; ok && (e.at.IsZero() || time.Since(e.at) < ttl) {
 		m.mu.Unlock()
 		return e.v.(T), nil
 	}
@@ -61,11 +61,25 @@ func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, erro
 		return v, err
 	}
 	m.mu.Lock()
-	if len(m.m) < 16384 {
+	if e, ok := m.m[key]; ok && e.at.IsZero() {
+		v = e.v.(T)
+	} else if len(m.m) < 16384 {
 		m.m[key] = entry{v: v, at: time.Now()}
 	}
 	m.mu.Unlock()
 	return v, nil
+}
+
+// StoreForRequest records a preloaded value for a finite response, even if
+// rendering outlasts the regular memo TTL. The caller owns invalidation.
+func StoreForRequest[T any](ctx context.Context, key string, value T) {
+	if m, _ := ctx.Value(memoKey{}).(*memo); m != nil {
+		m.mu.Lock()
+		if _, exists := m.m[key]; exists || len(m.m) < 16384 {
+			m.m[key] = entry{v: value}
+		}
+		m.mu.Unlock()
+	}
 }
 
 // Forget drops key, for a request that writes what it read.

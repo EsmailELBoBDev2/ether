@@ -12,5 +12,8 @@ func Active(ctx context.Context) bool          { return kit.Active(ctx) }
 func Do[T any](ctx context.Context, key string, load func() (T, error)) (T, error) {
 	return kit.Do(ctx, key, load)
 }
+func StoreForRequest[T any](ctx context.Context, key string, value T) {
+	kit.StoreForRequest(ctx, key, value)
+}
 func Forget(ctx context.Context, key string)          { kit.Forget(ctx, key) }
 func ForgetPrefix(ctx context.Context, prefix string) { kit.ForgetPrefix(ctx, prefix) }

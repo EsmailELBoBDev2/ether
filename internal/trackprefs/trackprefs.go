@@ -330,6 +330,9 @@ func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, 
 	}
 	b, _ := json.Marshal(c)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO trackprefs_memory VALUES(?,?,?,?,?) ON CONFLICT(user_id,show_id,kind) DO UPDATE SET choice=excluded.choice,updated_at=excluded.updated_at`, user, target, kind, string(b), time.Now().Unix())
+	if err == nil {
+		reqmemo.Forget(ctx, memoryMemoKey(user, target, kind))
+	}
 	return err
 }
 
@@ -344,6 +347,9 @@ func (s *Service) ForgetChoice(ctx context.Context, user int64, key core.RatingK
 		return errors.New("invalid stream memory")
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, user, target, kind)
+	if err == nil {
+		reqmemo.Forget(ctx, memoryMemoKey(user, target, kind))
+	}
 	return err
 }
 
@@ -356,12 +362,16 @@ func (s *Service) SubtitleOff(ctx context.Context, user int64, key core.RatingKe
 
 func (s *Service) Forget(ctx context.Context, user, show int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=?`, user, show)
+	if err == nil {
+		reqmemo.Forget(ctx, memoryMemoKey(user, show, "audio"))
+		reqmemo.Forget(ctx, memoryMemoKey(user, show, "subtitle"))
+	}
 	return err
 }
 
 // PreloadChoices batches remembered tracks for a rendered page. Missing choices
 // are memoized too; otherwise a page of episodes still issues two reads per show.
-// The memo belongs only to this read request and retains its normal short TTL.
+// The choices are a snapshot for this rendered page, including slow renders.
 func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.RatingKey) error {
 	if !reqmemo.Active(ctx) {
 		return nil
@@ -404,7 +414,7 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 		for _, target := range batch {
 			for _, kind := range []string{"audio", "subtitle"} {
 				key := memoryMemoKey(user, target, kind)
-				_, _ = reqmemo.Do(ctx, key, func() (storedValue, error) { return values[key], nil })
+				reqmemo.StoreForRequest(ctx, key, values[key])
 			}
 		}
 	}

@@ -21,6 +21,7 @@ export function ActionMenu({
   className,
   scrollable = false,
   card = false,
+  disabled,
   footer,
 }: {
   items: ContextMenuEntry[];
@@ -32,6 +33,7 @@ export function ActionMenu({
   scrollable?: boolean;
   /** Also open at the cursor from the nearest data-card-actions container. */
   card?: boolean;
+  disabled?: boolean;
   footer?: ReactNode;
 }) {
   const menu = useContextMenu();
@@ -82,6 +84,7 @@ export function ActionMenu({
       <Button
         ref={trigger}
         type="button"
+        disabled={disabled}
         variant={variant}
         size={size}
         aria-label={children ? undefined : label}

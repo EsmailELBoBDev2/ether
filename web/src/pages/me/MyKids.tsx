@@ -10,12 +10,12 @@ import { normalizePolicy, type SafetyPolicy } from "../viewers/shared";
 import {
   BedtimeRows,
   ContentGuideRows,
-  BonusButtons,
+  BonusMenu,
   KIDS_AGES,
   LimitMessageRows,
   WatchTimeRows,
   WeekendRow,
-  watchSummary,
+  WatchUsage,
   type WatchStatus,
 } from "../viewers/KidsAccount";
 
@@ -26,7 +26,7 @@ import {
 // within the kids range. Libraries, tags and the Kids switch stay with the
 // owner. Served by /api/me/kids, which checks the link on every call.
 
-type KidStream = { title: string; state: string; app?: string; device?: string };
+type KidStream = { title: string; state: string; app?: string; protocol?: string; device?: string };
 
 export type MyKid = {
   id: number;
@@ -190,7 +190,7 @@ function KidSettings({
     }
   };
   return (
-    <div className="rounded-lg border border-border">
+    <div className="divide-y divide-border">
       <SettingsRow
         title={t("Age group")}
         description={dirty ? t("Save or discard your changes first.") : undefined}
@@ -284,12 +284,13 @@ function KidCard({
   const [messaging, setMessaging] = useState(false);
   const [editing, setEditing] = useState(false);
   const watch = kid.watch;
-  const canMessage = kid.playing.some(
-    (stream) =>
-      stream.app && ["jellyfin", "emby", "vela", "silo"].includes(stream.app.toLowerCase()),
+  const protocols = kid.playing.map((stream) =>
+    (stream.protocol || stream.app || "").toLowerCase(),
   );
-  const canStopWithMessage =
-    canMessage || kid.playing.some((stream) => stream.app?.toLowerCase() === "plex");
+  const canMessage = protocols.some((protocol) =>
+    ["jellyfin", "emby", "vela", "silo"].includes(protocol),
+  );
+  const canStopWithMessage = canMessage || protocols.includes("plex");
   const age = KIDS_AGES.find((a) => a.value === kid.age)?.label;
   const bonus = async (minutes: number) => {
     setBusy(true);
@@ -323,7 +324,7 @@ function KidCard({
         {age ? <Badge variant="info">{age}</Badge> : null}
       </div>
       <div className="space-y-1 text-sm">
-        {watch ? <p>{watchSummary(watch)}</p> : null}
+        {watch ? <WatchUsage watch={watch} /> : null}
         {watch?.episodesInARow ? (
           <p className="text-fg-muted">
             {watch.inARowReached && watch.breakUntil
@@ -352,7 +353,9 @@ function KidCard({
         )}
       </div>
       <div className="flex flex-wrap gap-2">
-        {watch?.limited ? <BonusButtons busy={busy} onBonus={(m) => void bonus(m)} /> : null}
+        {watch?.limited ? (
+          <BonusMenu label={t("Add time")} busy={busy} onBonus={(m) => void bonus(m)} />
+        ) : null}
         {canStopWithMessage && (
           <Button size="sm" variant="outline" onClick={() => setMessaging(true)}>
             <MessageSquare size={13} />
@@ -361,18 +364,13 @@ function KidCard({
         )}
         <Button
           size="sm"
-          variant="ghost"
+          variant="outline"
           aria-expanded={editing}
           onClick={() => setEditing((e) => !e)}
         >
           {editing ? t("Hide settings") : t("Change settings")}
         </Button>
       </div>
-      {watch?.limited ? (
-        <p className="text-xs text-fg-muted">
-          {t("Bonus time ends at midnight ({zone}).", { zone: watch.timezone })}
-        </p>
-      ) : null}
       {editing ? <KidSettings token={token} kidId={kid.id} onSaved={reload} /> : null}
       <PlayerMessageDrawer
         open={messaging}

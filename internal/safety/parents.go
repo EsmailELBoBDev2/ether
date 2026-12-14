@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
+	_ "github.com/braedonsaunders/ether/internal/identity" // registers the shared profile groups
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -24,6 +26,17 @@ func init() {
 		CREATE TABLE safety_parents(user_id BIGINT NOT NULL, parent_id BIGINT NOT NULL, created_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(user_id, parent_id));
 		CREATE INDEX safety_parents_parent ON safety_parents(parent_id);
 	`)
+	store.RegisterAfter("safety", "vela_profiles")
+	store.Register("safety", 9, `
+		CREATE TABLE safety_parent_groups(
+			user_id BIGINT NOT NULL,
+			group_id TEXT NOT NULL REFERENCES vela_profile_groups(id) ON DELETE CASCADE,
+			PRIMARY KEY(user_id, group_id)
+		);
+		CREATE INDEX safety_parent_groups_group ON safety_parent_groups(group_id, user_id);
+	`)
+	store.RegisterViewerTable("safety", "safety_parent_groups", "user_id", store.ViewerMergeMove, "group_id")
+
 	// A removed viewer leaves no link behind, as kid or as parent.
 	store.RegisterViewerPurge("safety", []string{"safety_parents"}, func(ctx context.Context, tx *sql.Tx, viewerID int64) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM safety_parents WHERE user_id=? OR parent_id=?`, viewerID, viewerID)
@@ -80,7 +93,17 @@ func (s *Service) ParentsOf(ctx context.Context, kidID int64) ([]int64, error) {
 // KidsOf lists the viewers parentID is linked to as a parent, lowest id
 // first.
 func (s *Service) KidsOf(ctx context.Context, parentID int64) ([]int64, error) {
-	return s.linkedIDs(ctx, `SELECT user_id FROM safety_parents WHERE parent_id=? ORDER BY user_id`, parentID)
+	if parentID <= 0 {
+		return nil, nil
+	}
+	return s.linkedIDs(ctx, `WITH parent(id) AS (SELECT CAST(? AS BIGINT))
+		SELECT p.user_id FROM safety_parents p JOIN parent ON p.parent_id=parent.id
+		UNION
+		SELECT g.user_id FROM safety_parent_groups g
+		JOIN vela_profile_group_members m ON m.group_id=g.group_id
+		JOIN parent ON m.viewer_id=parent.id
+		WHERE g.user_id<>parent.id
+		ORDER BY user_id`, parentID)
 }
 
 // IsParent reports whether parentID is linked as kidID's parent. It reads
@@ -90,18 +113,61 @@ func (s *Service) IsParent(ctx context.Context, parentID, kidID int64) (bool, er
 	if s == nil || s.db == nil || parentID <= 0 || kidID <= 0 || parentID == kidID {
 		return false, nil
 	}
-	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM safety_parents WHERE user_id=? AND parent_id=?`, kidID, parentID).Scan(&one)
-	if err == sql.ErrNoRows {
-		return false, nil
-	}
-	return err == nil, err
+	var linked bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM safety_parents WHERE user_id=? AND parent_id=?
+		UNION ALL
+		SELECT 1 FROM safety_parent_groups g
+		JOIN vela_profile_group_members m ON m.group_id=g.group_id
+		WHERE g.user_id=? AND m.viewer_id=?
+	)`, kidID, parentID, kidID, parentID).Scan(&linked)
+	return linked, err
 }
 
-// SetParents replaces kidID's parents with parents. The caller checks who
-// may be a parent; this only refuses a viewer as its own parent and more
-// than MaxParents.
-func (s *Service) SetParents(ctx context.Context, kidID int64, parents []int64, now time.Time) error {
+// ParentGroupsOf lists the existing Groups selected as parents of a kid.
+func (s *Service) ParentGroupsOf(ctx context.Context, kidID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT group_id FROM safety_parent_groups WHERE user_id=? ORDER BY group_id`, kidID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ParentGroupKids backs the Groups drawer. Dormant assignments do not appear
+// as active parent access.
+func (s *Service) ParentGroupKids(ctx context.Context) (map[string][]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT g.group_id,g.user_id FROM safety_parent_groups g
+		JOIN auth_users u ON u.id=g.user_id WHERE u.active=1 AND u.is_owner=0 ORDER BY g.user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]int64{}
+	for rows.Next() {
+		var group string
+		var kid int64
+		if err := rows.Scan(&group, &kid); err != nil {
+			return nil, err
+		}
+		if s.Get(kid).KidProfile {
+			out[group] = append(out[group], kid)
+		}
+	}
+	return out, rows.Err()
+}
+
+// SetParents replaces the parent links. A nil groups slice keeps earlier
+// group assignments when an older caller only sends individual parents.
+func (s *Service) SetParents(ctx context.Context, kidID int64, parents []int64, groups *[]string, now time.Time) error {
 	if s == nil || s.db == nil || kidID <= 0 {
 		return fmt.Errorf("safety: invalid viewer")
 	}
@@ -121,6 +187,26 @@ func (s *Service) SetParents(ctx context.Context, kidID int64, parents []int64, 
 		return err
 	}
 	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, fmt.Sprintf("parents/%d", kidID)); err != nil {
+		return err
+	}
+	if groups != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM safety_parent_groups WHERE user_id=?`, kidID); err != nil {
+			return err
+		}
+		for _, groupID := range *groups {
+			result, err := tx.ExecContext(ctx, `INSERT INTO safety_parent_groups(user_id,group_id)
+				SELECT ?,id FROM vela_profile_groups WHERE id=?`, kidID, groupID)
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return err
+			} else if n != 1 {
+				return core.ErrNotFound
+			}
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM safety_parents WHERE user_id=?`, kidID); err != nil {
 		return err
 	}

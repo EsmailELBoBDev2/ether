@@ -50,6 +50,7 @@ export function ChannelPINLock({
     >
       <div className="space-y-4">
         <SettingsRow
+          className="px-0 pt-0"
           title={t("Require a PIN for the whole channel")}
           description={t("Everyone uses their own profile PIN, including the owner.")}
           control={

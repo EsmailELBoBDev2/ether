@@ -89,10 +89,11 @@ const maxParentBonus = 12 * 60
 
 // myKidStream is one stream a kid is watching now.
 type myKidStream struct {
-	Title  string `json:"title"`
-	State  string `json:"state"`
-	App    string `json:"app,omitempty"`
-	Device string `json:"device,omitempty"`
+	Title    string `json:"title"`
+	State    string `json:"state"`
+	App      string `json:"app,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
+	Device   string `json:"device,omitempty"`
 }
 
 // myKid is one kid in a parent's list.
@@ -216,7 +217,7 @@ func (a *App) kidStreams(kidID int64) []myKidStream {
 		if device == "" {
 			device = strings.TrimSpace(s.Client.Device)
 		}
-		out = append(out, myKidStream{Title: title, State: string(core.PlaySessionLiveness(s)), App: strings.TrimSpace(s.Client.Product), Device: device})
+		out = append(out, myKidStream{Title: title, State: string(core.PlaySessionLiveness(s)), App: strings.TrimSpace(s.Client.Product), Protocol: string(s.Client.Protocol), Device: device})
 	}
 	return out
 }

@@ -34,6 +34,7 @@ type viewerSafetyDetail struct {
 	Watch                 *safety.WatchStatus `json:"watch,omitempty"`
 	Changes               []string            `json:"changes,omitempty"`
 	Parents               []viewerRef         `json:"parents"`
+	ParentGroupIDs        []string            `json:"parentGroupIds,omitempty"`
 	ParentChoices         []viewerRef         `json:"parentChoices,omitempty"`
 	ContentGuideAvailable bool                `json:"contentGuideAvailable"`
 }
@@ -83,6 +84,11 @@ func (a *App) viewerSafetyHandler() http.Handler {
 				return
 			}
 			out.Parents = a.viewerRefs(r.Context(), parents)
+			out.ParentGroupIDs, err = a.safety.ParentGroupsOf(r.Context(), id)
+			if err != nil {
+				safetyError(w, http.StatusInternalServerError, "could not read the viewer's parents")
+				return
+			}
 			viewers, err := a.users.Users(r.Context())
 			if err != nil {
 				safetyError(w, http.StatusInternalServerError, "could not read viewers")
@@ -153,13 +159,14 @@ func (a *App) viewerSafetyHandler() http.Handler {
 			return
 		}
 		var body struct {
-			Parents []int64 `json:"parents"`
+			Parents  []int64   `json:"parents"`
+			GroupIDs *[]string `json:"groupIds"`
 		}
 		if !decode(w, r, &body) {
 			return
 		}
 		var rule parentRuleError
-		switch err := a.setParents(r.Context(), id, body.Parents); {
+		switch err := a.setParents(r.Context(), id, body.Parents, body.GroupIDs); {
 		case errors.Is(err, core.ErrNotFound):
 			safetyError(w, http.StatusNotFound, "no such viewer")
 			return

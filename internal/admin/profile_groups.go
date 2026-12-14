@@ -30,6 +30,11 @@ func (h *Handler) profileGroupRoutes(api func(string, http.HandlerFunc)) {
 	api("PUT /api/users/{id}/profile-pin", h.handleProfilePIN)
 }
 
+type consoleProfileGroup struct {
+	identity.ProfileGroup
+	ParentOf []int64 `json:"parentOf,omitempty"`
+}
+
 func (h *Handler) handleProfileGroups(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !h.profileConsoleOwner(r) {
@@ -49,7 +54,19 @@ func (h *Handler) handleProfileGroups(w http.ResponseWriter, r *http.Request) {
 			writeProfileGroupError(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"groups": groups})
+		var families map[string][]int64
+		if h.deps.ParentGroupKids != nil {
+			families, err = h.deps.ParentGroupKids(ctx)
+			if err != nil {
+				writeProfileGroupError(w, r, err)
+				return
+			}
+		}
+		out := make([]consoleProfileGroup, 0, len(groups))
+		for _, group := range groups {
+			out = append(out, consoleProfileGroup{ProfileGroup: group, ParentOf: families[group.ID]})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"groups": out})
 		return
 	}
 	if r.Method == http.MethodDelete {

@@ -169,6 +169,8 @@ type Deps struct {
 	StremioPortalURL   func(context.Context, *http.Request) (string, error)
 	// MyKids backs a parent's "My kids" section on /ether/me. Nil hides it.
 	ProfileDetails      ProfileDetails
+	IsKidProfile        func(int64) bool
+	ParentGroupKids     func(context.Context) (map[string][]int64, error)
 	ClearProfileHistory func(context.Context, int64) error
 	MyKids              MyKids
 	CreateDLNAGuest     func(context.Context) (*core.Viewer, error)

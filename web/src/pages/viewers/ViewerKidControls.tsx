@@ -1,8 +1,8 @@
-import { Button, Select, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { useEffect, useState } from "react";
+import { Button, Label, Select, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
-import { SubtabNav } from "../../components/layout";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
@@ -18,6 +18,7 @@ import {
   WeekendRow,
   type ViewerSafety,
 } from "./KidsAccount";
+import type { ViewerGroup } from "./ViewerGroups";
 import { normalizePolicy, type SafetyPolicy } from "./shared";
 
 export function useViewerKid(id: number, enabled: boolean) {
@@ -32,6 +33,7 @@ export function ViewerKidControls({
   id,
   rating,
   details,
+  groups,
   onChanged,
   onSaved,
   formId,
@@ -40,6 +42,7 @@ export function ViewerKidControls({
   id: number;
   rating: string;
   details: ViewerSafety;
+  groups: ViewerGroup[];
   onChanged: (result: ViewerSafety) => void;
   onSaved: () => void;
   formId: string;
@@ -51,7 +54,6 @@ export function ViewerKidControls({
   );
   const [draft, setDraft] = useState<SafetyPolicy>();
   const [ratingDraft, setRatingDraft] = useState(canonicalRating(rating));
-  const [tab, setTab] = useState("time");
   useEffect(() => {
     if (p.data) setDraft(normalizePolicy(p.data));
   }, [p.data]);
@@ -80,78 +82,75 @@ export function ViewerKidControls({
   return (
     <form
       id={formId}
-      className="space-y-3 rounded-xl border border-border bg-surface p-4"
+      className="space-y-5"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}
     >
-      <h2 className="font-semibold">{t("Kid profile")}</h2>
-      <SubtabNav
-        ariaLabel={t("Kid profile")}
-        active={tab}
-        onSelect={setTab}
-        tabs={[
-          { key: "time", label: t("Watch time") },
-          { key: "ratings", label: t("Rating limit") },
-          { key: "parents", label: t("Parents") },
-          { key: "messages", label: t("Messages") },
-        ]}
-      />
-      {tab === "time" && (
-        <>
-          <WatchTimeRows
-            viewerId={id}
-            policy={draft}
-            watch={details.watch}
-            onChange={patch}
-            onWatch={(watch) => onChanged({ ...details, watch })}
-          />
-          <WeekendRow policy={draft} onChange={patch} />
-          <BedtimeRows policy={draft} onChange={patch} />
-        </>
-      )}
-      {tab === "ratings" && (
-        <>
-          <SettingsRow
-            title={t("Rating limit")}
-            control={
-              <Select
-                aria-label={t("Rating limit")}
-                value={ratingDraft}
-                onChange={(event) => setRatingDraft(event.target.value)}
-              >
-                {!RATING_LEVELS.some((level) => level.value === ratingDraft) && (
-                  <option value={ratingDraft}>{ratingDraft || t("No limit")}</option>
-                )}
-                {RATING_LEVELS.map((level) => (
-                  <option value={level.value} key={level.value}>
-                    {level.name} ({level.labels})
-                  </option>
-                ))}
-              </Select>
-            }
-          />
-          <ContentGuideRows
-            enabled={!!draft.contentGuideEnabled}
-            limits={draft.contentGuideMax ?? {}}
-            unknown={draft.contentGuideUnknown ?? "block"}
-            available={!!details.contentGuideAvailable}
-            onChange={patch}
-          />
-        </>
-      )}
-      {tab === "parents" && (
+      <KidSection title={t("Watch time")}>
+        <WatchTimeRows
+          viewerId={id}
+          policy={draft}
+          watch={details.watch}
+          onChange={patch}
+          onWatch={(watch) => onChanged({ ...details, watch })}
+        />
+        <WeekendRow policy={draft} onChange={patch} />
+        <BedtimeRows policy={draft} onChange={patch} />
+      </KidSection>
+      <KidSection title={t("Rating limit")}>
+        <SettingsRow
+          title={t("Content rating limit")}
+          control={
+            <Select
+              aria-label={t("Content rating limit")}
+              value={ratingDraft}
+              onChange={(event) => setRatingDraft(event.target.value)}
+            >
+              <option value="">{t("No limit")}</option>
+              {ratingDraft && !RATING_LEVELS.some((level) => level.value === ratingDraft) && (
+                <option value={ratingDraft}>{ratingDraft}</option>
+              )}
+              {RATING_LEVELS.map((level) => (
+                <option value={level.value} key={level.value}>
+                  {level.name} ({level.labels})
+                </option>
+              ))}
+            </Select>
+          }
+        />
+        <ContentGuideRows
+          enabled={!!draft.contentGuideEnabled}
+          limits={draft.contentGuideMax ?? {}}
+          unknown={draft.contentGuideUnknown ?? "block"}
+          available={!!details.contentGuideAvailable}
+          onChange={patch}
+        />
+      </KidSection>
+      <KidSection title={t("Parents")}>
         <ParentsRow
           viewerId={id}
-          status={details.kids}
           parents={details.parents ?? []}
           choices={details.parentChoices ?? []}
+          groups={groups}
+          groupIds={details.parentGroupIds ?? []}
           onChanged={onChanged}
         />
-      )}
-      {tab === "messages" && <LimitMessageRows policy={draft} onChange={patch} />}
+      </KidSection>
+      <KidSection title={t("Messages")}>
+        <LimitMessageRows policy={draft} onChange={patch} />
+      </KidSection>
     </form>
+  );
+}
+
+function KidSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section>
+      <h2 className="border-b border-border pb-2 font-semibold text-fg">{title}</h2>
+      <div className="divide-y divide-border [&>div]:px-0">{children}</div>
+    </section>
   );
 }
 
@@ -166,6 +165,7 @@ export function KidProfileSwitch({
   onClose: () => void;
   onChanged: (result: ViewerSafety) => void;
 }) {
+  const ageId = useId();
   const [age, setAge] = useState(details.kids.age || "family");
   const [busy, setBusy] = useState(false);
   const enabled = details.kids.state === "kids";
@@ -193,18 +193,26 @@ export function KidProfileSwitch({
       open
       title={t("Kid profile")}
       onClose={onClose}
+      headerActions={
+        enabled && (
+          <ActionMenu
+            disabled={busy}
+            items={[
+              { key: "off", label: t("Turn off kid profile"), onSelect: () => void save(false) },
+              {
+                key: "clear",
+                label: t("Turn off and clear default limits"),
+                onSelect: () => void save(false, true),
+              },
+            ]}
+          />
+        )
+      }
       footer={
-        <div className="flex flex-wrap justify-end gap-2">
-          {enabled && (
-            <>
-              <Button variant="outline" disabled={busy} onClick={() => void save(false)}>
-                {t("Turn off kid profile")}
-              </Button>
-              <Button variant="outline" disabled={busy} onClick={() => void save(false, true)}>
-                {t("Turn off and clear default limits")}
-              </Button>
-            </>
-          )}
+        <div className="flex w-full items-center justify-between gap-2">
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            {t("Cancel")}
+          </Button>
           <Button
             disabled={busy || (enabled && age === details.kids.age)}
             onClick={() => void save(true)}
@@ -214,22 +222,16 @@ export function KidProfileSwitch({
         </div>
       }
     >
-      <SettingsRow
-        title={t("Age group")}
-        control={
-          <Select
-            aria-label={t("Age group")}
-            value={age}
-            onChange={(event) => setAge(event.target.value)}
-          >
-            {KIDS_AGES.map((group) => (
-              <option key={group.value} value={group.value}>
-                {group.label}
-              </option>
-            ))}
-          </Select>
-        }
-      />
+      <div className="space-y-2">
+        <Label htmlFor={ageId}>{t("Age group")}</Label>
+        <Select id={ageId} value={age} onChange={(event) => setAge(event.target.value)}>
+          {KIDS_AGES.map((group) => (
+            <option key={group.value} value={group.value}>
+              {group.label}
+            </option>
+          ))}
+        </Select>
+      </div>
     </Drawer>
   );
 }

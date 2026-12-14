@@ -1,6 +1,6 @@
 import { Button, Input, Label, toast } from "@braedonsaunders/appkit-ui";
 import { UserRound } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ConsoleAvatar } from "../../components/ConsoleImage";
 import { Drawer } from "../../components/Drawer";
 import { localized, t } from "../../i18n";
@@ -29,7 +29,7 @@ export function ProfileEditor({
   onSaved: (name: string) => void;
 }) {
   const nameId = useId();
-  const photoId = useId();
+  const photoInput = useRef<HTMLInputElement>(null);
   const formId = useId();
   const [draft, setDraft] = useState(name);
   const [picked, setPicked] = useState("");
@@ -44,7 +44,7 @@ export function ProfileEditor({
       onClose={onClose}
       size="md"
       footer={
-        <div className="flex justify-end gap-2">
+        <div className="flex w-full items-center justify-between gap-2">
           <Button variant="outline" onClick={onClose}>
             {t("Cancel")}
           </Button>
@@ -106,64 +106,57 @@ export function ProfileEditor({
             autoFocus
           />
         </div>
-        <div className="space-y-3">
-          <Label htmlFor={photoId}>{t("Profile photo")}</Label>
-          <div>
+        <section className="space-y-3">
+          <h2 className="text-sm font-medium">{t("Profile photo")}</h2>
+          <div className="flex flex-wrap items-center gap-4">
             {preview ? (
               <span
-                className={`grid size-16 place-items-center rounded-full text-white ${preview.color}`}
+                className={`grid size-24 shrink-0 place-items-center rounded-full text-white ${preview.color}`}
               >
-                <UserRound size={32} />
+                <UserRound size={48} />
               </span>
             ) : (
               <ConsoleAvatar
                 name={draft}
                 src={uploaded === undefined ? photo : uploaded}
-                className="size-16"
+                size={96}
               />
             )}
-          </div>
-          <Input
-            id={photoId}
-            type="file"
-            aria-label={t("Upload photo")}
-            accept="image/png,image/jpeg,image/gif,image/webp"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (!file) return;
-              if (file.size > 5 * 1024 * 1024) {
-                setError(t("Choose an image under 5 MB."));
-                return;
-              }
-              const reader = new FileReader();
-              reader.onload = () => {
-                setPicked("");
-                setError("");
-                setUploaded(String(reader.result));
-              };
-              reader.readAsDataURL(file);
-            }}
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            {avatars.map((avatar) => (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={photoInput}
+                type="file"
+                hidden
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  if (!file) return;
+                  if (file.size > 5 * 1024 * 1024) {
+                    setError(t("Choose an image under 5 MB."));
+                    return;
+                  }
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    setPicked("");
+                    setError("");
+                    setUploaded(String(reader.result));
+                  };
+                  reader.readAsDataURL(file);
+                }}
+              />
               <Button
-                key={avatar.value}
                 variant="outline"
                 type="button"
-                aria-pressed={picked === avatar.value}
-                onClick={() => {
-                  setUploaded(undefined);
-                  setPicked(avatar.value);
-                }}
+                disabled={busy}
+                onClick={() => photoInput.current?.click()}
               >
-                <span className={`size-3 rounded-full ${avatar.color}`} />
-                {avatar.label}
+                {t("Upload photo")}
               </Button>
-            ))}
-            {(photo || uploaded || picked) && (
               <Button
-                variant="ghost"
+                variant="outline"
                 type="button"
+                disabled={busy || !(picked || (uploaded ?? photo))}
                 onClick={() => {
                   setUploaded("");
                   setPicked("");
@@ -171,9 +164,29 @@ export function ProfileEditor({
               >
                 {t("Remove photo")}
               </Button>
-            )}
+            </div>
           </div>
-        </div>
+          <fieldset className="space-y-2" disabled={busy}>
+            <legend className="mb-2 text-sm font-medium">{t("Avatar colour")}</legend>
+            <div className="flex flex-wrap items-center gap-2">
+              {avatars.map((avatar) => (
+                <Button
+                  key={avatar.value}
+                  variant="outline"
+                  type="button"
+                  aria-pressed={picked === avatar.value}
+                  onClick={() => {
+                    setUploaded(undefined);
+                    setPicked(avatar.value);
+                  }}
+                >
+                  <span className={`size-3 rounded-full ${avatar.color}`} />
+                  {avatar.label}
+                </Button>
+              ))}
+            </div>
+          </fieldset>
+        </section>
         {error && (
           <p role="alert" className="text-sm text-danger">
             {error}

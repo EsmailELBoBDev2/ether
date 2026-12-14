@@ -1176,6 +1176,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const profileEdits = new Map<number, { name: string; photo: string }>();
   const clearedProfileHistory = new Set<number>();
   const householdParents = new Map<number, number[]>();
+  const householdParentGroups = new Map<number, string[]>();
   const householdBonus = new Map<number, number>();
   const householdPolicy = {
     kidProfile: true,
@@ -1195,6 +1196,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   if (["kid", "limit", "parent"].includes(opts.household ?? "")) {
     safetyPolicies.set(3, householdPolicy);
     householdParents.set(3, [2]);
+    householdParentGroups.set(3, ["group-2"]);
   }
   function householdDetail(id: number) {
     const policy = safetyPolicies.get(id) ?? {};
@@ -1212,6 +1214,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
               profileEdits.get(id)?.name ?? VIEWERS.find((v) => v.id === id)?.title ?? String(id),
           }))
         : [],
+      parentGroupIds: householdParentGroups.get(id) ?? [],
       parentChoices: VIEWERS.filter(
         (v) => v.id !== id && !v.isOwner && !safetyPolicies.get(v.id)?.kidProfile,
       ).map((v) => ({ id: v.id, name: v.title })),
@@ -4591,7 +4594,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     },
     {
       id: "group-2",
-      name: "Weekend movies",
+      name: opts.household ? "Downstairs" : "Weekend movies",
       viewerIds: [2],
       revision: 1,
       updatedAt: Date.now() - 3 * 86400_000,
@@ -4604,11 +4607,27 @@ export function createFakeServer(opts: FakeOptions = {}) {
     const p = url.pathname.replace(/^\/ether\/api/, "");
     const groupMatch = /^\/viewer-groups(?:\/([^/]+))?$/.exec(p);
     if (groupMatch) {
-      if (method === "GET") return json({ groups: viewerGroups });
+      if (method === "GET") {
+        const parentOf = (groupId: string) =>
+          [...householdParentGroups]
+            .filter(
+              ([id, groups]) => safetyPolicies.get(id)?.kidProfile && groups.includes(groupId),
+            )
+            .map(([id]) => id);
+        return json({
+          groups: viewerGroups.map((group) => ({ ...group, parentOf: parentOf(group.id) })),
+        });
+      }
       const index = viewerGroups.findIndex((group) => group.id === groupMatch[1]);
       const existing = viewerGroups[index];
       if (method === "DELETE" && existing) {
         viewerGroups.splice(index, 1);
+        for (const [id, groups] of householdParentGroups) {
+          householdParentGroups.set(
+            id,
+            groups.filter((group) => group !== existing.id),
+          );
+        }
         return json({ deleted: true });
       }
       if (method === "POST" || method === "PUT") {
@@ -4717,7 +4736,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
             input.age === "teens" ? "PG-13" : input.age === "preschool" ? "G" : "PG";
       }
       if (method === "PUT" && kidMatch[2] === "parents") {
-        householdParents.set(id, (body as { parents: number[] }).parents);
+        const { parents, groupIds } = body as { parents: number[]; groupIds?: string[] };
+        householdParents.set(id, parents);
+        if (groupIds) householdParentGroups.set(id, groupIds);
       }
       if (method === "POST" && kidMatch[2] === "bonus") {
         householdBonus.set(
@@ -8871,6 +8892,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
               return {
                 ...v,
                 title: profileEdits.get(v.id)?.name ?? v.title,
+                kidProfile: safetyPolicies.get(v.id)?.kidProfile === true,
                 accessStatus,
                 thumb: profileEdits.get(v.id)?.photo ?? avatarFor(v.title),
                 lastActive: new Date(Date.now() - (i * 7 + 1) * 3600_000).toISOString(),
@@ -9495,6 +9517,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({
           ...v,
           title: profileEdits.get(id)?.name ?? v.title,
+          kidProfile: safetyPolicies.get(id)?.kidProfile === true,
           ageLimit: state.users.find((user) => user.id === id)?.maxContentRating || v.ageLimit,
           accessStatus,
           thumb: profileEdits.get(id)?.photo ?? avatarFor(v.title),

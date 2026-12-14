@@ -53,7 +53,7 @@ export function ViewerProfilePIN({
   }
 
   return (
-    <section className="space-y-3 rounded-xl border border-border bg-surface p-5">
+    <section className="space-y-3 [&:not(:first-child)]:pt-4">
       <h2 className="font-semibold">{t("Profile PIN")}</h2>
       <form className="space-y-2" onSubmit={submit}>
         <Label htmlFor={inputId}>{pinRequired ? t("New PIN") : t("PIN")}</Label>

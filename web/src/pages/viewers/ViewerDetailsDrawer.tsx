@@ -1,6 +1,7 @@
 import { Button, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { useId, useState } from "react";
 import { Link } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
@@ -40,6 +41,7 @@ export function ViewerDetailsDrawer({
   const [clearing, setClearing] = useState(false);
   const [savingLimits, setSavingLimits] = useState(false);
   const limitsForm = useId();
+  const isKid = kid.data?.kids.state === "kids";
   if (action === "edit") {
     return (
       <ProfileEditor
@@ -58,7 +60,7 @@ export function ViewerDetailsDrawer({
         title={t("Clear watch history")}
         onClose={() => setAction(undefined)}
         footer={
-          <div className="flex justify-end gap-2">
+          <div className="flex w-full items-center justify-between gap-2">
             <Button variant="outline" disabled={clearing} onClick={() => setAction(undefined)}>
               {t("Cancel")}
             </Button>
@@ -109,30 +111,42 @@ export function ViewerDetailsDrawer({
       onClose={onClose}
       title={name}
       documentTitle={t("Details")}
+      headerActions={
+        <ActionMenu
+          items={[
+            { key: "edit", label: t("Edit profile"), onSelect: () => setAction("edit") },
+            ...(!isOwner && kid.data
+              ? [
+                  {
+                    key: "kid",
+                    label: isKid ? t("Kid profile settings") : t("Mark as kid profile"),
+                    onSelect: () => setAction("kid"),
+                  },
+                ]
+              : []),
+            {
+              key: "history",
+              label: t("Clear watch history"),
+              danger: true,
+              onSelect: () => setAction("history"),
+            },
+          ]}
+        />
+      }
       footer={
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setAction("edit")}>
-            {t("Edit profile")}
+        <div className="flex w-full items-center justify-between gap-2">
+          <Button type="button" variant="outline" disabled={savingLimits} onClick={onClose}>
+            {t("Close")}
           </Button>
-          <Button variant="outline" onClick={() => setAction("history")}>
-            {t("Clear watch history")}
-          </Button>
-          {!isOwner && kid.data && (
-            <Button variant="outline" onClick={() => setAction("kid")}>
-              {kid.data.kids.state === "kids"
-                ? t("Kid profile settings")
-                : t("Mark as kid profile")}
-            </Button>
-          )}
-          {kid.data?.kids.state === "kids" && (
-            <Button form={limitsForm} type="submit" disabled={savingLimits} className="ml-auto">
-              {t("Save limits")}
+          {isKid && (
+            <Button form={limitsForm} type="submit" disabled={savingLimits}>
+              {t("Save")}
             </Button>
           )}
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-5 divide-y divide-border">
         {kid.data?.kids.state === "kids" && (
           <ViewerKidControls
             id={id}
@@ -140,6 +154,7 @@ export function ViewerDetailsDrawer({
             formId={limitsForm}
             onBusy={setSavingLimits}
             details={kid.data}
+            groups={groups.data ?? []}
             onChanged={kid.setData}
             onSaved={() => {
               onChanged();
@@ -148,7 +163,7 @@ export function ViewerDetailsDrawer({
           />
         )}
         <ViewerProfilePIN id={id} pinRequired={pinRequired} onChange={onPINChange} />
-        <section className="space-y-3 rounded-xl border border-border bg-surface p-5">
+        <section className="space-y-3 pt-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="font-semibold">{t("Groups")}</h2>
             <Link to="/viewers/groups" className="text-sm text-primary hover:underline">

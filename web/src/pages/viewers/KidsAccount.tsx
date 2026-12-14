@@ -1,21 +1,25 @@
 import {
   Badge,
   Button,
-  Input,
+  Label,
+  Progress,
+  Textarea,
   SearchSelect,
   Select,
   Switch,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { Plus, Trash2, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { ChevronDown, Plus, Trash2, X } from "lucide-react";
+import { useId, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { ActionMenu } from "../../components/ActionMenu";
 import { ChipGroup, NumberInput } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
 import { localized, t } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { formatMinutes, unit } from "../../lib/format";
+import type { ViewerGroup } from "./ViewerGroups";
 import type { SafetyPolicy } from "./shared";
 
 // The Kids section of a viewer's page (the kids account switch, watch
@@ -49,6 +53,7 @@ export type ViewerSafety = {
   changes?: string[];
   /** Viewers linked as this Kids account's parents. */
   parents?: ViewerRef[];
+  parentGroupIds?: string[];
   parentChoices?: ViewerRef[];
   contentGuideAvailable?: boolean;
 };
@@ -107,9 +112,19 @@ export function ContentGuideRows({
 }) {
   if (!available) return null;
   return (
-    <div className="border-y border-border bg-surface/30 px-3">
+    <>
       <SettingsRow
-        title={t("Parents Guide limits")}
+        title={
+          <span className="flex flex-wrap items-baseline gap-2">
+            {t("Parents Guide limits")}
+            <Link
+              className="text-xs text-primary hover:underline"
+              to="/plugins/installed?plugin=community.parentsguide"
+            >
+              {t("Manage plugin")}
+            </Link>
+          </span>
+        }
         control={
           <Switch
             checked={enabled}
@@ -163,15 +178,7 @@ export function ContentGuideRows({
           />
         </>
       ) : null}
-      <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2 text-xs text-fg-muted">
-        <Link
-          className="shrink-0 text-accent hover:underline"
-          to="/plugins/installed?plugin=community.parentsguide"
-        >
-          {t("Manage plugin")}
-        </Link>
-      </div>
-    </div>
+    </>
   );
 }
 
@@ -263,6 +270,12 @@ export function WatchTimeRows({
   };
   return (
     <>
+      {watch && (
+        <div className="space-y-3 py-3">
+          <WatchUsage watch={watch} />
+          {watch.limited && <BonusMenu busy={busy} onBonus={(minutes) => void bonus(minutes)} />}
+        </div>
+      )}
       <SettingsRow
         title={t("Daily limit on school days")}
         description={
@@ -299,13 +312,6 @@ export function WatchTimeRows({
           />
         }
       />
-      {watch?.limited ? (
-        <SettingsRow
-          title={t("Bonus time")}
-          description={`${watchSummary(watch)} ${t("Bonus time ends at midnight ({zone}).", { zone: watch.timezone })}`}
-          control={<BonusButtons busy={busy} onBonus={(m) => void bonus(m)} />}
-        />
-      ) : null}
       <SettingsRow
         title={t("Episodes in a row")}
         description={t(
@@ -334,6 +340,7 @@ export function LimitMessageRows({
   policy: SafetyPolicy;
   onChange: (p: Partial<SafetyPolicy>) => void;
 }) {
+  const fieldsId = useId();
   const warnings = policy.limitWarnings ?? [];
   const warningsEnabled = !policy.limitWarningsOff && warnings.length > 0;
   const placeholders = { minutes: "{minutes}", time: "{time}" };
@@ -373,33 +380,45 @@ export function LimitMessageRows({
           control={
             <div className="space-y-2">
               {warnings.map((w, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <NumberInput
-                    className="w-20"
-                    aria-label={t("Minutes before")}
-                    min={1}
-                    max={120}
-                    value={w.minutes}
-                    onChange={(n) =>
-                      setWarning(i, { ...w, minutes: Math.min(120, Math.max(1, Math.round(n))) })
-                    }
-                  />
-                  <Input
-                    className="flex-1"
-                    aria-label={t("Warning text")}
+                <div key={i} className="space-y-2 border-b border-border pb-3">
+                  <div className="flex items-end justify-between gap-3">
+                    <div className="space-y-1">
+                      <Label htmlFor={`${fieldsId}-minutes-${i}`}>{t("Minutes before")}</Label>
+                      <NumberInput
+                        id={`${fieldsId}-minutes-${i}`}
+                        className="w-20"
+                        min={1}
+                        max={120}
+                        value={w.minutes}
+                        onChange={(n) =>
+                          setWarning(i, {
+                            ...w,
+                            minutes: Math.min(120, Math.max(1, Math.round(n))),
+                          })
+                        }
+                      />
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={t("Remove")}
+                      onClick={() =>
+                        onChange({ limitWarnings: warnings.filter((_, j) => j !== i) })
+                      }
+                    >
+                      <Trash2 size={14} />
+                    </Button>
+                  </div>
+                  <Label htmlFor={`${fieldsId}-text-${i}`}>{t("Warning text")}</Label>
+                  <Textarea
+                    id={`${fieldsId}-text-${i}`}
+                    className="w-full"
+                    rows={2}
                     placeholder={t("Default text")}
                     maxLength={300}
                     value={w.text ?? ""}
                     onChange={(e) => setWarning(i, { ...w, text: e.target.value })}
                   />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={t("Remove")}
-                    onClick={() => onChange({ limitWarnings: warnings.filter((_, j) => j !== i) })}
-                  >
-                    <Trash2 size={14} />
-                  </Button>
                 </div>
               ))}
               {warnings.length < 5 ? (
@@ -421,34 +440,34 @@ export function LimitMessageRows({
           }
         />
       ) : null}
-      <SettingsRow
-        title={t("Bedtime stop message")}
-        description={t("Shown when bedtime stops playback. Leave empty for the default text.")}
-        control={
-          <Input
-            className="w-72"
-            aria-label={t("Bedtime stop message")}
-            maxLength={300}
-            value={policy.bedtimeStopMessage ?? ""}
-            onChange={(e) => onChange({ bedtimeStopMessage: e.target.value })}
-          />
-        }
-      />
-      <SettingsRow
-        title={t("Watch time stop message")}
-        description={t(
-          "Shown when today's watch time stops playback. Leave empty for the default text.",
-        )}
-        control={
-          <Input
-            className="w-72"
-            aria-label={t("Watch time stop message")}
-            maxLength={300}
-            value={policy.limitStopMessage ?? ""}
-            onChange={(e) => onChange({ limitStopMessage: e.target.value })}
-          />
-        }
-      />
+      <div className="space-y-2 px-5 py-4">
+        <Label htmlFor={`${fieldsId}-bedtime`}>{t("Bedtime stop message")}</Label>
+        <p className="text-sm text-fg-muted">
+          {t("Shown when bedtime stops playback. Leave empty for the default text.")}
+        </p>
+        <Textarea
+          id={`${fieldsId}-bedtime`}
+          className="w-full"
+          rows={2}
+          maxLength={300}
+          value={policy.bedtimeStopMessage ?? ""}
+          onChange={(e) => onChange({ bedtimeStopMessage: e.target.value })}
+        />
+      </div>
+      <div className="space-y-2 px-5 py-4">
+        <Label htmlFor={`${fieldsId}-watch`}>{t("Watch time stop message")}</Label>
+        <p className="text-sm text-fg-muted">
+          {t("Shown when today's watch time stops playback. Leave empty for the default text.")}
+        </p>
+        <Textarea
+          id={`${fieldsId}-watch`}
+          className="w-full"
+          rows={2}
+          maxLength={300}
+          value={policy.limitStopMessage ?? ""}
+          onChange={(e) => onChange({ limitStopMessage: e.target.value })}
+        />
+      </div>
       <SettingsRow
         title={t("Stop paused streams")}
         description={t("Minutes a stream can stay paused before it stops. 0 is off.")}
@@ -588,95 +607,112 @@ export function BedtimeRows({
 }
 
 /** A viewer the parent picker can list. */
-/**
- * The owner's parent picker on a Kids account: viewers who may change the
- * kid's watch time, bedtime and messages from their own account page. Not
- * the owner, the kid, or another Kids account. While the Kids account is
- * off it only lists the parents kept, who have no access then.
- */
+/** Parents can be individual viewers or existing profile groups. */
 export function ParentsRow({
   viewerId,
-  status,
   parents,
   choices,
+  groups,
+  groupIds,
   onChanged,
 }: {
   viewerId: number;
-  status: KidsStatus | undefined;
   parents: ViewerRef[];
   choices: ViewerRef[];
+  groups: ViewerGroup[];
+  groupIds: string[];
   onChanged: (next: ViewerSafety) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const on = status?.state === "kids";
-  if (!status || (!on && parents.length === 0)) return null;
-  const linked = new Set(parents.map((p) => p.id));
-  // Parents are added one at a time: there is no "select all", so one click
-  // never hands every viewer a kid's limits.
-  const candidates = choices
-    .filter((v) => !linked.has(v.id))
-    .map((viewer) => ({
-      value: String(viewer.id),
-      label: viewer.name,
-    }));
-  const ids = parents.map((p) => String(p.id));
-  const save = async (next: string[]) => {
+  const linked = parents.map((parent) => parent.id);
+  const candidates = [
+    ...choices
+      .filter((viewer) => !linked.includes(viewer.id))
+      .map((viewer) => ({
+        value: `viewer:${viewer.id}`,
+        label: viewer.name,
+      })),
+    ...groups
+      .filter((group) => !groupIds.includes(group.id))
+      .map((group) => ({
+        value: `group:${group.id}`,
+        label: group.name,
+        hint: t("Group"),
+      })),
+  ];
+  const save = async (parents: number[], groupIds: string[]) => {
     setBusy(true);
     try {
       onChanged(
         await apiFetch<ViewerSafety>(`/safety/viewers/${viewerId}/parents`, {
           method: "PUT",
-          body: JSON.stringify({ parents: next.map(Number) }),
+          body: JSON.stringify({ parents, groupIds }),
         }),
       );
       toast.success(t("Parents saved"));
-    } catch (e) {
-      toast.error(errorMessage(e));
+    } catch (err) {
+      toast.error(errorMessage(err));
     } finally {
       setBusy(false);
     }
   };
+  const assignments = [
+    ...parents.map((parent) => ({
+      key: `viewer:${parent.id}`,
+      name: parent.name,
+      remove: () =>
+        void save(
+          linked.filter((id) => id !== parent.id),
+          groupIds,
+        ),
+    })),
+    ...groups
+      .filter((group) => groupIds.includes(group.id))
+      .map((group) => ({
+        key: `group:${group.id}`,
+        name: group.name,
+        remove: () =>
+          void save(
+            linked,
+            groupIds.filter((id) => id !== group.id),
+          ),
+      })),
+  ];
   return (
-    <SettingsRow
-      title={t("Parents")}
-      control={
-        <div className="flex w-full min-w-0 flex-col gap-2 sm:w-72">
-          {parents.length ? (
-            <ul aria-label={t("Parents")} className="flex flex-wrap gap-1.5">
-              {parents.map((p) => (
-                <li key={p.id}>
-                  <Badge variant="secondary" className="gap-1 pr-1">
-                    {p.name}
-                    <button
-                      type="button"
-                      className="rounded-sm p-0.5 hover:bg-black/10 disabled:opacity-50"
-                      aria-label={t("Remove {name} as a parent", { name: p.name })}
-                      disabled={busy}
-                      onClick={() => void save(ids.filter((id) => id !== String(p.id)))}
-                    >
-                      <X size={12} />
-                    </button>
-                  </Badge>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {on ? (
-            <SearchSelect
-              {...searchSelectLabels()}
-              ariaLabel={t("Add a parent")}
-              placeholder={t("Add a parent…")}
-              value=""
-              onChange={(id) => {
-                if (id) void save([...ids, id]);
-              }}
-              options={candidates}
-              disabled={busy || candidates.length === 0}
-            />
-          ) : null}
-        </div>
-      }
-    />
+    <div className="space-y-3 py-3">
+      {assignments.length > 0 && (
+        <ul className="flex flex-wrap gap-2" aria-label={t("Parents")}>
+          {assignments.map((parent) => (
+            <li key={parent.key}>
+              <Badge variant="secondary" className="gap-1 pr-1">
+                {parent.name}
+                <button
+                  type="button"
+                  className="rounded-sm p-0.5 hover:bg-black/10 disabled:opacity-50"
+                  aria-label={t("Remove {name} as a parent", { name: parent.name })}
+                  onClick={parent.remove}
+                  disabled={busy}
+                >
+                  <X size={12} />
+                </button>
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+      <SearchSelect
+        {...searchSelectLabels()}
+        ariaLabel={t("Add a parent")}
+        placeholder={t("Add a parent…")}
+        value=""
+        options={candidates}
+        disabled={busy || candidates.length === 0}
+        onChange={(value) => {
+          if (value.startsWith("viewer:")) void save([...linked, Number(value.slice(7))], groupIds);
+          if (value.startsWith("group:")) void save(linked, [...groupIds, value.slice(6)]);
+        }}
+      />
+    </div>
   );
 }
 
@@ -713,28 +749,51 @@ export function watchSummary(watch: WatchStatus): string {
     : text;
 }
 
-/** The +15 min, +30 min and +1 h bonus time buttons. */
-export function BonusButtons({
+export function WatchUsage({ watch }: { watch: WatchStatus }) {
+  if (!watch.limited) return <p className="text-sm text-fg-muted">{watchSummary(watch)}</p>;
+  const limit = Math.max(0, watch.limitMinutes + watch.bonusMinutes);
+  const used = Math.floor(watch.usedSeconds / 60);
+  const value = t("{used} of {limit}", {
+    used: used ? formatMinutes(used) : unit(0, "minute"),
+    limit: formatMinutes(limit),
+  });
+  return (
+    <div className="space-y-2" role="status">
+      <p className={watch.exhausted ? "text-sm font-semibold text-warning" : "text-sm text-fg"}>
+        {watch.exhausted && <>{t("Used up today")} · </>}
+        {value}
+      </p>
+      <Progress
+        aria-label={t("Watch time")}
+        aria-valuetext={value}
+        value={limit > 0 ? (watch.usedSeconds / (limit * 60)) * 100 : 100}
+        className={watch.exhausted ? "[&>div]:bg-warning" : undefined}
+      />
+    </div>
+  );
+}
+
+export function BonusMenu({
   busy,
   onBonus,
+  label = t("Add bonus time"),
 }: {
   busy: boolean;
   onBonus: (minutes: number) => void;
+  label?: string;
 }) {
   return (
-    <div className="flex flex-wrap gap-2">
-      {[15, 30, 60].map((m) => (
-        <Button
-          key={m}
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          aria-label={t("Add {time} for today", { time: formatMinutes(m) })}
-          onClick={() => onBonus(m)}
-        >
-          +{formatMinutes(m)}
-        </Button>
-      ))}
-    </div>
+    <ActionMenu
+      variant="outline"
+      size="sm"
+      disabled={busy}
+      items={[15, 30, 60].map((minutes) => ({
+        key: String(minutes),
+        label: formatMinutes(minutes),
+        onSelect: () => onBonus(minutes),
+      }))}
+    >
+      {label} <ChevronDown size={14} />
+    </ActionMenu>
   );
 }

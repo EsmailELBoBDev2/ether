@@ -150,7 +150,8 @@ type viewer struct {
 	HoursWatched30d float64         `json:"hoursWatched30d"`
 	Lifecycle       viewerLifecycle `json:"lifecycle"`
 	// AgeLimit is the viewer's content-rating ceiling ("" none).
-	AgeLimit string `json:"ageLimit,omitempty"`
+	AgeLimit   string `json:"ageLimit,omitempty"`
+	KidProfile bool   `json:"kidProfile,omitempty"`
 }
 
 func toViewer(u ViewerRecord, st core.ViewerStats) viewer {
@@ -165,6 +166,14 @@ func toViewer(u ViewerRecord, st core.ViewerStats) viewer {
 		v.LastActive = &t
 	}
 	return v
+}
+
+func (h *Handler) viewerSummary(u ViewerRecord, stats core.ViewerStats) viewer {
+	row := toViewer(u, stats)
+	if h.deps.IsKidProfile != nil && !u.IsOwner {
+		row.KidProfile = h.deps.IsKidProfile(u.ID)
+	}
+	return row
 }
 
 // viewerByID looks a user up for a {id} path parameter, answering 400/404
@@ -207,7 +216,7 @@ func (h *Handler) handleViewers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]viewer, 0, len(users))
 	for _, u := range users {
-		out = append(out, toViewer(u, stats[u.ID]))
+		out = append(out, h.viewerSummary(u, stats[u.ID]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"viewers": out})
 }
@@ -248,7 +257,7 @@ func (h *Handler) handleViewer(w http.ResponseWriter, r *http.Request) {
 		viewer
 		Recent             []recentViewing `json:"recent"`
 		ProfilePINRequired *bool           `json:"profilePinRequired,omitempty"`
-	}{toViewer(*u, stats[u.ID]), rv, pinSet})
+	}{h.viewerSummary(*u, stats[u.ID]), rv, pinSet})
 }
 
 type viewerRecommendationLanguages interface {

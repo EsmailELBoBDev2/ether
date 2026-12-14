@@ -42,7 +42,7 @@ func (a *App) isKidsAccount(ctx context.Context, viewerID int64) (bool, error) {
 // setParents replaces kidID's parents after checking the rules. Removing a
 // parent always works, so the owner can clear links a Kids account that
 // was turned off still keeps; adding one needs the Kids account on.
-func (a *App) setParents(ctx context.Context, kidID int64, parents []int64) error {
+func (a *App) setParents(ctx context.Context, kidID int64, parents []int64, groupIDs *[]string) error {
 	kid, _, st, err := a.kidsStatusOf(ctx, kidID)
 	if err != nil {
 		return err
@@ -53,7 +53,18 @@ func (a *App) setParents(ctx context.Context, kidID int64, parents []int64) erro
 	parents = slices.Clone(parents)
 	slices.Sort(parents)
 	parents = slices.Compact(parents)
-	if len(parents) > safety.MaxParents {
+	groupCount := 0
+	if groupIDs != nil {
+		groups := slices.Clone(*groupIDs)
+		slices.Sort(groups)
+		groups = slices.Compact(groups)
+		groupIDs = &groups
+		groupCount = len(groups)
+		if groupCount > 0 && st.State != kidsStateKids {
+			return parentRuleError{"Only a Kids account can have parents."}
+		}
+	}
+	if len(parents)+groupCount > safety.MaxParents {
 		return parentRuleError{"Choose at most 8 parents."}
 	}
 	current, err := a.safety.ParentsOf(ctx, kidID)
@@ -83,7 +94,7 @@ func (a *App) setParents(ctx context.Context, kidID int64, parents []int64) erro
 			return parentRuleError{"A Kids account can't be a parent."}
 		}
 	}
-	return a.safety.SetParents(ctx, kidID, parents, time.Now())
+	return a.safety.SetParents(ctx, kidID, parents, groupIDs, time.Now())
 }
 
 // viewerRefs names ids, skipping viewers that are gone.
@@ -120,8 +131,15 @@ func (a *App) parentKid(ctx context.Context, parentID, kidID int64) (*core.User,
 	if err != nil || kid == nil || kid.IsOwner {
 		return nil, safety.Policy{}, core.ErrNotFound
 	}
-	p := a.safety.Get(kidID)
-	if a.safety.Get(parentID).KidProfile || !p.KidProfile {
+	parentPolicy, err := a.safety.FreshPolicy(ctx, parentID)
+	if err != nil {
+		return nil, safety.Policy{}, err
+	}
+	p, err := a.safety.FreshPolicy(ctx, kidID)
+	if err != nil {
+		return nil, safety.Policy{}, err
+	}
+	if parentPolicy.KidProfile || !p.KidProfile {
 		return nil, safety.Policy{}, core.ErrNotFound
 	}
 	return kid, p, nil

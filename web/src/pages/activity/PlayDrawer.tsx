@@ -52,7 +52,6 @@ import {
 } from "./experience-format";
 import { LiveProvider } from "./LiveProvider";
 import { PlayerMessageDrawer, sendPlayerMessage } from "./PlayerMessage";
-import { BadRelease } from "./BadRelease";
 import type { PlayDetail, PlayTimeline, TimelineEntry, TimelineLevel } from "./types";
 
 type PlayDrawerTab = "overview" | "timeline";
@@ -415,7 +414,6 @@ export function PlayDrawer({
         ? live.key
         : undefined;
   const media = useTitle(id ? titleKey : undefined);
-  const releaseId = live?.releaseId || p?.releaseId;
 
   const displayTitle =
     (live ? media?.title : undefined) ||
@@ -531,15 +529,6 @@ export function PlayDrawer({
                 { key: "timeline", label: t("Timeline") },
               ]}
             />
-            {titleKey && releaseId ? (
-              <div className="mt-2">
-                <BadRelease
-                  titleKey={titleKey}
-                  releaseId={releaseId}
-                  releaseName={live?.release || p?.releaseName}
-                />
-              </div>
-            ) : null}
           </div>
         ) : undefined
       }

@@ -128,14 +128,16 @@ func (r *Recorder) sealLocked(c *capture, flags [3]bool) error {
 	if r.captures[c.id] != c {
 		return ErrNotFound
 	}
-	if len(blob) == 0 {
+	if len(blob) == 0 && len(c.zip) > 0 {
 		return errArchiveLimit
 	}
 	c.gaps = gaps
 	c.titles, c.users, c.addrs = flags[0], flags[1], flags[2]
-	c.zip = blob
-	c.sealedFiles = names
-	c.sealedIdentity = &ident
+	if len(blob) > 0 {
+		c.zip = blob
+		c.sealedFiles = names
+		c.sealedIdentity = &ident
+	}
 	return nil
 }
 
@@ -465,12 +467,11 @@ func sealArchive(content []archived, gaps []Gap, snap finishSnap, uses []secretU
 			return set, attempt[origin:]
 		}
 		if len(content) == 0 {
-			gap := Gap{Collector: "zip", Status: "truncated", Detail: "The collected files and coverage details exceeded the archive size limit."}
-			om, _ := json.Marshal([]Gap{gap})
-			fixed := []archived{{name: "omissions.json", body: om}}
-			man, _ := json.Marshal(manifestFor(fixed, snap))
-			fixed = append(fixed, archived{name: "manifest.json", body: man})
-			return fixed, append(attempt[origin:], gap)
+			fixed := []archived{{name: "README.md", body: []byte("Ether support package " + Schema + "\n\nThe collected files did not fit in the archive budget.\n")}}
+			note := append(attempt, Gap{Collector: "zip", Status: "truncated", Detail: "Archive exceeded its byte budget."})
+			om, _ = json.Marshal(note)
+			fixed = append(fixed, archived{name: "omissions.json", body: om})
+			return fixed, note[origin:]
 		}
 		last := content[len(content)-1]
 		gaps = append(gaps, Gap{Collector: last.name, Status: "truncated", Detail: "Left out to stay within the archive byte budget."})

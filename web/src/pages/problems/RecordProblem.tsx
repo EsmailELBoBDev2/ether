@@ -76,11 +76,6 @@ export function RecordProblem({
   const recording = capture?.state === "recording";
   const finished = capture?.state === "finished";
   const sealed = (capture?.preview?.files?.length ?? 0) > 0;
-  const emptyRecording =
-    sealed &&
-    !capture?.preview?.files?.some(
-      (file) => file === "events.jsonl" || file === "logs/capture.log",
-    );
   const refreshId =
     open && (recording || (capture?.autoFinished && !sealed)) ? capture?.id : undefined;
 
@@ -439,15 +434,9 @@ export function RecordProblem({
                     {o.count ? ` ×${o.count}` : ""} {o.route ?? ""}
                   </li>
                 ))}
-                {emptyRecording ? (
-                  <li className="text-fg-muted">
-                    {t(
-                      "The ZIP has no saved device activity or matching logs. To try again, start a new recording, select your device, and repeat the problem before pressing Finish.",
-                    )}
-                  </li>
-                ) : (capture.observations ?? []).length === 0 && !sealed ? (
+                {(capture.observations ?? []).length === 0 && (
                   <li className="text-fg-muted">{t("No evidence yet.")}</li>
-                ) : null}
+                )}
               </ul>
             </div>
             {hypotheses.length > 0 && (

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -147,4 +148,47 @@ func (s surfaceTrackPreferences) PreloadChoices(ctx context.Context, user int64,
 		return nil
 	}
 	return s.app.trackprefs.PreloadChoices(ctx, user, keys)
+}
+
+func (s surfaceTrackPreferences) PrepareTrackEdit(ctx context.Context, v *frontend.Viewer, scope, id string, edit frontend.TrackPreferenceEdit) (func(*sql.Tx) (func(), error), error) {
+	if err := s.active(ctx, v); err != nil {
+		return nil, err
+	}
+	var selection trackprefs.Scope
+	switch scope {
+	case "profile":
+	case "device":
+		selection.Device = id
+	case "library":
+		selection.Library = id
+	case "series":
+		selection.Series = id
+	default:
+		return nil, frontend.ErrInvalidPreferences
+	}
+	fallback, _, err := s.app.trackprefs.ScopedRulesWithSources(ctx, v.ID, selection)
+	if err != nil {
+		return nil, err
+	}
+	return func(tx *sql.Tx) (func(), error) {
+		rules, err := s.app.trackprefs.WriteTrackEdit(ctx, tx, v.ID, scope, id, edit, fallback)
+		if err != nil {
+			return nil, err
+		}
+		var changed bool
+		if scope == "profile" && (edit.Patch.AudioLanguages != nil || edit.Patch.SubtitleLanguages != nil) {
+			changed, err = s.app.users.WriteTrackLanguages(ctx, tx, v.ID, rules.AudioLanguages, rules.SubtitleLanguages)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return func() {
+			s.app.trackprefs.InvalidateTrackEdit(ctx, v.ID)
+			if changed {
+				if err := s.app.users.TrackLanguagesCommitted(context.WithoutCancel(ctx)); err != nil {
+					s.app.log.Warn("Refresh viewer languages", "viewer", v.ID, "error", err)
+				}
+			}
+		}, nil
+	}, nil
 }

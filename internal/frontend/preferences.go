@@ -11,6 +11,7 @@ import (
 )
 
 var ErrPreferencesLimit = errors.New("frontend preferences limit exceeded")
+var ErrPreferenceWriteConflict = errors.New("concurrent preference write")
 var ErrInvalidPreferences = errors.New("invalid frontend preferences")
 
 // ErrPreferencesNotFound identifies a missing record without exposing storage.

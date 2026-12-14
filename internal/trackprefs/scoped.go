@@ -2,6 +2,7 @@ package trackprefs
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -45,6 +46,22 @@ func (s *Service) DeleteScopedField(ctx context.Context, user int64, scope, id, 
 }
 
 func (s *Service) PutScoped(ctx context.Context, user int64, scope, id string, value ScopedRules) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := putScoped(ctx, tx, user, scope, id, value); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.InvalidateTrackEdit(ctx, user)
+	return nil
+}
+
+func putScoped(ctx context.Context, tx *sql.Tx, user int64, scope, id string, value ScopedRules) error {
 	if user <= 0 || (scope != "device" && scope != "series" && scope != "library") || id == "" || len(id) > 128 || strings.ContainsAny(id, "\x00\r\n") {
 		return errors.New("invalid scoped track preference")
 	}
@@ -85,18 +102,9 @@ func (s *Service) PutScoped(ctx context.Context, user int64, scope, id string, v
 		return err
 	}
 	if value.AudioLanguages == nil && value.SubtitleLanguages == nil && value.SubtitleMode == nil && value.SubtitleAppearance == nil && value.MaxBitrateKbps == nil && value.MaxHeight == nil {
-		_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_scoped WHERE user_id=? AND scope=? AND scope_id=?`, user, scope, id)
-		if err == nil {
-			s.forgetRules()
-			reqmemo.Forget(ctx, scopedAllMemoKey(user))
-		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM trackprefs_scoped WHERE user_id=? AND scope=? AND scope_id=?`, user, scope, id)
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	fields := map[string]any{}
 	if value.AudioLanguages != nil {
 		fields["audio"] = *value.AudioLanguages
@@ -136,11 +144,7 @@ func (s *Service) PutScoped(ctx context.Context, user int64, scope, id string, v
 			return e
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	s.forgetRules()
-	reqmemo.Forget(ctx, scopedAllMemoKey(user))
+
 	return nil
 }
 

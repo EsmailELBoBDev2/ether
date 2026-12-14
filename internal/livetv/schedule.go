@@ -47,11 +47,11 @@ func epochCalendar(c Channel) bool {
 // shuffle, clipping the item that would run past end. from/until only decide
 // which programmes are returned; the cursor jumps whole cycles so a narrow
 // window sees the same programme as a wide one.
-func emitCycle(out *[]Programme, c Channel, items, filler []Item, shuffle bool, anchor, end, from, until time.Time, salt int64, mode string) {
+func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, end, from, until time.Time, salt int64) {
 	if !end.After(from) || !until.After(anchor) {
 		return
 	}
-	ordered := arrange(items, filler, mode, shuffle, c.Seed, salt, 0)
+	ordered := seg.order(items, seg.filler, c.Seed, salt)
 	if len(ordered) == 0 {
 		emitSlate(out, c, anchor, end, from, until)
 		return
@@ -88,7 +88,7 @@ func emitCycle(out *[]Programme, c Channel, items, filler []Item, shuffle bool, 
 func weeklySchedule(c Channel, from, until time.Time) []Programme {
 	if len(c.Blocks) == 0 && epochCalendar(c) && (c.Look == nil || c.Look.Placement != "insert") {
 		var out []Programme
-		emitCycle(&out, c, c.Items, nil, c.Shuffle, c.Epoch, until.Add(24*time.Hour), from, until, 0, "")
+		emitCycle(&out, c, c.Items, segment{shuffle: c.Shuffle}, c.Epoch, until.Add(24*time.Hour), from, until, 0)
 		return out
 	}
 	return scheduleCalendar(c, from, until, zoneOf(c.Timezone))
@@ -235,7 +235,7 @@ func emitSegment(out *[]Programme, c Channel, seg segment, day time.Time, startM
 		emitWalk(out, c, items, seg, anchor, end, from, until, loc, salt, recent)
 		return
 	}
-	emitCycle(out, c, items, seg.filler, seg.shuffle || seg.mode == "shuffle", anchor, end, from, until, salt, seg.mode)
+	emitCycle(out, c, items, seg, anchor, end, from, until, salt)
 }
 
 func needsWalk(seg segment) bool {
@@ -253,7 +253,7 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 		return
 	}
 	random := seg.mode == "random"
-	seq := arrange(items, nil, seg.mode, seg.shuffle || seg.mode == "shuffle", c.Seed, salt, seg.marathon)
+	seq := seg.order(items, nil, c.Seed, salt)
 	var units [][]Item
 	var pos []int
 	if random {
@@ -489,6 +489,10 @@ func appendProgramme(out *[]Programme, c Channel, item Item, cursor, finish, fro
 	if finish.After(from) && cursor.Before(until) && finish.After(cursor) {
 		*out = append(*out, Programme{naturalBreaks: naturalBreakPolicy(c.Look), BlockID: c.programmingBlockID, SourceID: item.SourceID, Pinned: c.programmingPinned, Rule: programmeRule(c, item), ID: fmt.Sprintf("%s-%d", c.ID, cursor.UnixMilli()), ChannelID: c.ID, Start: cursor, End: finish, Item: item})
 	}
+}
+
+func (seg segment) order(items, filler []Item, seed, salt int64) []Item {
+	return arrange(items, filler, seg.mode, seg.shuffle, seed, salt, seg.marathon)
 }
 
 func arrange(items, filler []Item, mode string, shuffle bool, seed, salt int64, marathon core.RatingKey) []Item {

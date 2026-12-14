@@ -42,18 +42,30 @@ func resolveChannelItems(ctx context.Context, catalog CatalogService, selected [
 		if supplied := strings.TrimSpace(item.Title); supplied != "" && !strings.EqualFold(supplied, strings.TrimSpace(title.Title)) {
 			return nil, fmt.Sprintf("%s could not use %q because catalogue key %d resolves to %q; the draft was left unchanged", scope, supplied, item.Key, title.Title), nil
 		}
+		if title.Type == core.TypeShow {
+			episodes, ok := catalog.(interface {
+				Grandchildren(context.Context, core.RatingKey) ([]core.Title, error)
+			})
+			if !ok {
+				return nil, fmt.Sprintf("Choose episodes from %q to add them to the channel.", title.Title), nil
+			}
+			resolved, err := livetv.ShowProgrammes(ctx, episodes, title.Key, 10000-len(items))
+			if err != nil {
+				return nil, "", err
+			}
+			if len(resolved) == 0 {
+				return nil, fmt.Sprintf("%q has no episodes available to add.", title.Title), nil
+			}
+			items = append(items, resolved...)
+			continue
+		}
 		if title.Runtime < time.Second {
 			return nil, fmt.Sprintf("%s could not use %q because its running time is unavailable; the draft was left unchanged", scope, title.Title), nil
 		}
-		var released int64
-		if !title.Released.IsZero() {
-			released = title.Released.UnixMilli()
+		if len(items) == 10000 {
+			return nil, "", tools.Userf("channel exceeds 10000 programmes")
 		}
-		items = append(items, livetv.Item{
-			Key: title.Key, Title: title.Title, DurationMS: title.Runtime.Milliseconds(), Summary: title.Summary,
-			Rating: title.ContentRating, Thumb: title.PosterPath, Art: title.BackdropPath, Genres: append([]string(nil), title.Genres...),
-			MediaType: string(title.Type), Year: title.Year, ShowKey: title.ShowKey, Season: title.Season, Episode: title.Episode, ReleasedMS: released,
-		})
+		items = append(items, livetv.ItemFromTitle(*title))
 	}
 	return items, "", nil
 }
@@ -78,6 +90,43 @@ func normalizeChannelSelection(c *livetv.Channel, base, input livetv.Channel, pa
 			}
 		}
 	}
+}
+
+// Hydrate only lists that are inputs to expansion. Other source kinds carry
+// preview Items that will be rebuilt from their selectors.
+func resolveChannelSources(ctx context.Context, catalog CatalogService, sources []livetv.ProgramSource, scope string, depth int) (string, error) {
+	if len(sources) == 0 {
+		return "", nil
+	}
+	if depth > 8 || len(sources) > 100 {
+		return "", tools.Userf("too many programming sources")
+	}
+	for i := range sources {
+		src := &sources[i]
+		switch src.Kind {
+		case "mix":
+			if issue, err := resolveChannelSources(ctx, catalog, src.Sources, scope, depth+1); issue != "" || err != nil {
+				return issue, err
+			}
+			continue
+		case "", "items", "collection", "filter":
+			if src.Collection != 0 || src.Filter != nil {
+				continue
+			}
+		case "movies":
+			if src.Filter != nil && src.Pool > 0 {
+				continue
+			}
+		default:
+			continue
+		}
+		items, issue, err := resolveChannelItems(ctx, catalog, src.Items, scope)
+		if issue != "" || err != nil {
+			return issue, err
+		}
+		src.Items = items
+	}
+	return "", nil
 }
 
 func validateChannelDraft(c livetv.Channel, links []string) error {
@@ -237,21 +286,52 @@ func channelBuilderTools(d Deps) []tools.Tool {
 			c.Items = items
 		}
 
+		resolve := func(items *[]livetv.Item, sources []livetv.ProgramSource, scope string) (tools.Result, error) {
+			var issue string
+			var err error
+			if len(*items) > 0 {
+				*items, issue, err = resolveChannelItems(ctx, d.Catalog, *items, scope)
+			} else {
+				issue, err = resolveChannelSources(ctx, d.Catalog, sources, scope, 0)
+			}
+			if issue != "" {
+				return tools.Result{Data: map[string]any{"status": "not_proposed", "message": issue}}, nil
+			}
+			return tools.Result{}, err
+		}
+		if len(input.Sources) > 0 && len(c.Sources) > 0 {
+			if rejected, err := resolve(&c.Items, c.Sources, "channel"); rejected.Data != nil || err != nil {
+				return rejected, err
+			}
+		}
 		if _, explicit := patch["blocks"]; explicit {
 			for i := range c.Blocks {
 				b := &c.Blocks[i]
-				if len(b.Items) == 0 {
-					continue
+				if len(b.Items) > 0 {
+					b.Collection, b.Filter, b.Sources = 0, nil, nil
+				} else if len(b.Sources) > 0 {
+					b.Collection, b.Filter = 0, nil
+				} else if b.Collection != 0 {
+					b.Filter = nil
 				}
-				items, issue, err := resolveChannelItems(ctx, d.Catalog, b.Items, fmt.Sprintf("block %q", b.Name))
-				if err != nil {
-					return tools.Result{}, err
+				if rejected, err := resolve(&b.Items, b.Sources, fmt.Sprintf("block %q", b.Name)); rejected.Data != nil || err != nil {
+					return rejected, err
 				}
-				if issue != "" {
-					return tools.Result{Data: map[string]any{"status": "not_proposed", "message": issue}}, nil
+			}
+		}
+		if _, explicit := patch["pins"]; explicit {
+			for i := range c.Pins {
+				pin := &c.Pins[i]
+				scope := fmt.Sprintf("pinned slot %q", pin.Name)
+				if len(pin.Sources) > 0 {
+					if issue, err := resolveChannelSources(ctx, d.Catalog, pin.Sources, scope, 0); err != nil {
+						return tools.Result{}, err
+					} else if issue != "" {
+						return tools.Result{Data: map[string]any{"status": "not_proposed", "message": issue}}, nil
+					}
+				} else if rejected, err := resolve(&pin.Items, nil, scope); rejected.Data != nil || err != nil {
+					return rejected, err
 				}
-				b.Items = items
-				b.Collection, b.Filter, b.Sources = 0, nil, nil
 			}
 		}
 		if e = validateChannelDraft(c, input.Links); e != nil {

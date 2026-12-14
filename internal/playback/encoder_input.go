@@ -19,6 +19,8 @@ var encoderInputSlots = make(chan struct{}, maxEncoderInputs)
 
 type encoderInputKey struct{}
 
+const textBurnInputQuery = "textBurn"
+
 type encoderInputScope struct {
 	lastWrite                atomic.Int64
 	pendingWrites            atomic.Int32
@@ -26,6 +28,7 @@ type encoderInputScope struct {
 	session                  *session
 	source                   *sourceLifetime
 	id                       string
+	textBurnID               string
 	mu                       sync.Mutex
 	claimed, sealed, drained bool
 	pending                  int
@@ -61,7 +64,7 @@ func (m *Manager) ReserveEncoderInput(ctx context.Context, id string, expected c
 	// Entropy and allocation precede the manager lock. A collision refuses
 	// admission before charging capacity; never overwrite another live scope
 	// or retry entropy while holding the manager-global lock.
-	scope := &encoderInputScope{manager: m, source: responsibility, id: randomID(32), done: make(chan struct{})}
+	scope := &encoderInputScope{manager: m, source: responsibility, id: randomID(32), textBurnID: randomID(32), done: make(chan struct{})}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -82,6 +85,9 @@ func (m *Manager) ReserveEncoderInput(ctx context.Context, id string, expected c
 	if _, exists := m.encoderInputs[scope.id]; exists {
 		return nil, core.ErrNotAvailable
 	}
+	if _, exists := m.textBurnInputs[scope.textBurnID]; exists {
+		return nil, core.ErrNotAvailable
+	}
 	select {
 	case encoderInputSlots <- struct{}{}:
 	default:
@@ -90,8 +96,10 @@ func (m *Manager) ReserveEncoderInput(ctx context.Context, id string, expected c
 	scope.session = s
 	if m.encoderInputs == nil {
 		m.encoderInputs = make(map[string]*encoderInputScope)
+		m.textBurnInputs = make(map[string]*encoderInputScope)
 	}
 	m.encoderInputs[scope.id] = scope
+	m.textBurnInputs[scope.textBurnID] = scope
 	return scope, nil
 }
 
@@ -143,6 +151,24 @@ func (s *encoderInputScope) HeadersForInput(input string) (map[string]string, er
 		return nil, err
 	}
 	return map[string]string{core.EncoderInputScopeHeader: s.id}, nil
+}
+
+// TextBurnInputURL lets FFmpeg's subtitles filter reopen the same loopback
+// source. The filter opens its own HTTP connection without the main input's
+// headers, so it needs a separate URL scoped to this encoder.
+func (s *encoderInputScope) TextBurnInputURL(input string) (string, error) {
+	if _, err := s.inputGeneration(input); err != nil {
+		return "", err
+	}
+	u, err := url.Parse(input)
+	if err != nil {
+		return "", err
+	}
+	if u.RawQuery != "" {
+		return "", nil // keep the background input's existing read policy
+	}
+	u.RawQuery = url.Values{textBurnInputQuery: {s.textBurnID}}.Encode()
+	return u.String(), nil
 }
 
 func (s *encoderInputScope) AwaitInputKeyframes(ctx context.Context, input string) []core.KeyframePoint {
@@ -255,6 +281,7 @@ func (s *encoderInputScope) drain() {
 	m.mu.Lock()
 	if m.encoderInputs[s.id] == s {
 		delete(m.encoderInputs, s.id)
+		delete(m.textBurnInputs, s.textBurnID)
 	}
 	m.mu.Unlock()
 	<-encoderInputSlots
@@ -268,14 +295,25 @@ func (s *encoderInputScope) drain() {
 
 func (m *Manager) encoderInputRequest(r *http.Request, g *generation) (*http.Request, error) {
 	values := r.Header.Values(core.EncoderInputScopeHeader)
-	if len(values) == 0 {
+	textBurn, scopedSubtitle := r.URL.Query()[textBurnInputQuery]
+	if len(values) == 0 && !scopedSubtitle {
 		return r, nil
+	}
+	if scopedSubtitle {
+		// Do not combine the subtitle scope with other read modes or headers.
+		if len(values) != 0 || len(textBurn) != 1 || r.URL.RawQuery != textBurnInputQuery+"="+textBurn[0] {
+			return nil, core.ErrNotAvailable
+		}
+		values = textBurn
 	}
 	if len(values) != 1 || values[0] == "" {
 		return nil, core.ErrNotAvailable
 	}
 	m.mu.Lock()
 	scope := m.encoderInputs[values[0]]
+	if scopedSubtitle {
+		scope = m.textBurnInputs[values[0]]
+	}
 	valid := scope != nil && !m.closed && m.tokens[g.sess.id+"/"+g.token] == g && scope.matches(g) && scope.sourceActive()
 	m.mu.Unlock()
 	if valid {

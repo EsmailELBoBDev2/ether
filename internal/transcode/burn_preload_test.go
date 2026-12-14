@@ -2,12 +2,31 @@ package transcode
 
 import (
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 )
+
+func TestTextBurnFilterUsesScopedSource(t *testing.T) {
+	info := mustParse(t, "mkv_pgs.json")
+	d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerMatroska, VideoCodec: "h264", AudioStream: 1, AudioCopy: true, SubtitleStream: 5, BurnSubtitles: true}
+	spec := baseSpec(info, d)
+	spec.TextBurnInput = spec.Input + "?textBurn=subtitle-scope"
+	args := buildArgs(spec)
+	if got := argValue(args, "-i"); got != spec.Input {
+		t.Fatal("main FFmpeg input changed")
+	}
+	if !strings.Contains(filterGraph(args), "subtitles=filename="+escapeFilterValue(spec.TextBurnInput)+":si=") {
+		t.Fatal("the subtitles filter did not get the scoped source")
+	}
+	if strings.Contains(spec.redactedEncoderArgs(args), "subtitle-scope") || strings.Contains(spec.redactTextBurnInput(filterGraph(args)), "subtitle-scope") {
+		t.Fatal("subtitle scope leaked into diagnostics")
+	}
+}
 
 // flowLease models the encoder input scope: flowing = completed writes are
 // advancing; held = a write is pending on a reader that stopped reading.
@@ -60,8 +79,17 @@ func TestBurnPreloadStalledWhenInputStops(t *testing.T) {
 }
 
 func TestBurnPreloadStalledAfterCap(t *testing.T) {
-	s, r, _ := burnWatchSession(t, true, true, burnPreloadGrace+time.Second, 0)
-	if !stalledAfter(s, r) {
+	s, r, _ := burnWatchSession(t, true, true, time.Minute, 0)
+	var w runWatchdog
+	w.check(s, r)
+	w.at = w.at.Add(-2 * s.m.opts.stallTimeout)
+	w.check(s, r)
+	if r.stalled {
+		t.Fatal("text-burn run stalled before the cap")
+	}
+	r.started = time.Now().Add(-burnPreloadGrace)
+	w.check(s, r)
+	if !r.stalled {
 		t.Fatal("text-burn run past the grace cap was not stalled")
 	}
 }

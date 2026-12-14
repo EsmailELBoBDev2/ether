@@ -951,7 +951,7 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			projectMovedHomeRows(mc.Hub, served)
 		}
 	} else {
-		mc.Hub = heroReadyHomeHubs(pr, mc.Hub)
+		mc.Hub = heroReadyHomeHubs(mc.Hub)
 	}
 	finalizeHomeHubs(pr, mc, count, func(row model.Hub) bool {
 		return selection.keep(row.HubIdentifier)

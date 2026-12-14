@@ -508,9 +508,9 @@ func (p *Prefetcher) finishLocked(outcome *jobOutcome) {
 	case outcome.read.BytesRead > 0:
 		p.seen[j.id] = &entry{state: stateDone, at: p.now(), ttl: j.ttl}
 		p.stats.Completed++
-	case outcome.retryAfter > 0:
+	case outcome.retryAfter > 0 && j.ttl > 0:
 		p.seen[j.id] = &entry{state: stateDone, at: p.now(), ttl: outcome.retryAfter}
-	case outcome.suppress:
+	case outcome.suppress && j.ttl > 0:
 		p.seen[j.id] = &entry{state: stateDone, at: p.now(), ttl: j.ttl}
 	default:
 		delete(p.seen, j.id)

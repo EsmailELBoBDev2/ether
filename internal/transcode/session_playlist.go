@@ -140,6 +140,9 @@ func (s *Session) renderPlaylistLocked(t int) []byte {
 }
 
 func (s *Session) vodTargetDurationLocked() time.Duration {
+	if s.vodTarget != 0 {
+		return s.vodTarget
+	}
 	target := s.plan.TargetDuration()
 	if s.adaptiveHLS && len(s.rungs) > 1 && s.container == ContainerFMP4 {
 		// AVPlayer can cancel a request with no data after one target duration.
@@ -147,6 +150,7 @@ func (s *Session) vodTargetDurationLocked() time.Duration {
 		// where HTTP must wait for the published file before sending a body.
 		target = max(target, 10*time.Second)
 	}
+	s.vodTarget = target
 	return target
 }
 

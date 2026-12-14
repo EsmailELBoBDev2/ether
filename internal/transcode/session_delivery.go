@@ -43,7 +43,7 @@ func (s *Session) ArchiveRangeComplete() bool {
 // Ladder requests can include encoder handoff as well as muxing. Allow
 // three target durations, with headroom for short-segment renditions.
 func (s *Session) mediaPublicationWaitLocked() time.Duration {
-	if s.isDASH() || s.liveInput || len(s.rungs) < 2 || s.m.opts.segmentTimeoutSet {
+	if !s.adaptiveHLS || s.isDASH() || s.liveInput || len(s.rungs) < 2 || s.m.opts.segmentTimeoutSet {
 		return s.m.opts.segmentTimeout
 	}
 	target := s.segDur
@@ -135,6 +135,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 	// A long wait keeps bytes flowing to the player (segment_padding.go).
 	var pw *paddedSegmentWriter
 	var padC <-chan time.Time
+	padLimit := s.m.opts.segmentPadLimit
+	if s.adaptiveHLS && padLimit == segmentPadMax {
+		padLimit = max(padLimit, wait)
+	}
 	if unit := segmentPadding(s.container); unit != nil && !s.archiveInput && !s.measuredMKV && !s.isDASH() && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
 		pw = &paddedSegmentWriter{ResponseWriter: w, unit: unit}
 		w = pw
@@ -413,7 +417,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			s.throttleLocked()
 		}
 		waitingRun = 0
-		if s.pendingStart {
+		if s.pendingStart && (!s.adaptiveHLS || s.pendingRunCoversLocked(t, dependency)) {
 			waitingRun = s.runSeq
 		}
 		ch := s.changed
@@ -430,7 +434,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			case <-padC:
 				// Padding is not progress: keep waiting for the same change.
 				waited := time.Since(waitStart)
-				if pw.committed && waited >= s.m.opts.segmentPadLimit {
+				if pw.committed && waited >= padLimit {
 					stopTimer(dwell)
 					s.log.Warn("segment still not ready after padding; aborting the request", "segment", n, "waited", waited)
 					return // finish aborts the committed response

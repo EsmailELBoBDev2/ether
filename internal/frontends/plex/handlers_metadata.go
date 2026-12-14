@@ -207,8 +207,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		if mc == nil {
 			mc = libraryContainer()
 		}
+		wide := q.Get(wideShelfParam) == "1"
 		ranked := q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) &&
-			rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1")
+			rankedMetadataOffset(pr, mc.Metadata, 0, wide)
 		if pr.HasPage && q.Get(metadataPageParam) == "1" {
 			// This is the listing key emitted for a merged Home row.
 			// Its separate hubKey still refreshes the whole visible batch.
@@ -220,7 +221,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		s.projectFileAvailability(r, mc)
 		mc.Size = len(mc.Metadata)
 		if ranked && len(mc.Metadata) != 0 {
-			mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
+			mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
 		}
 		s.write(w, r, mc)
 		return
@@ -405,8 +406,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	s.projectFileAvailability(r, mc)
 	mc.Size = len(mc.Metadata)
-	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, q.Get(wideShelfParam) == "1") {
-		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
+	wide := q.Get(wideShelfParam) == "1"
+	if q.Get(rankedShelfParam) == "1" && !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, 0, wide) {
+		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
 	}
 	s.write(w, r, mc)
 }

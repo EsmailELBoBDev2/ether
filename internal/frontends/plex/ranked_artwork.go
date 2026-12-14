@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	kitcaps "github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -36,28 +35,24 @@ func markRankedShelf(h *model.Hub, wide bool) {
 	}
 }
 
-// Ranked shelves need a portrait fallback for clients that draw a native movie
-// or show poster regardless of the requested Home look. Only clients with
-// established coverArt support get the numbered landscape variant on the wire.
-func rankedLandscapeCards(pr *Request) bool {
-	if pr == nil {
-		return true
-	}
-	if !supportsCoverArtDisplayImage(pr) {
+// Apple TV can use a typed coverArt image for an explicitly wide hub.
+func rankedCoverArt(pr *Request) bool {
+	if pr == nil || !supportsCoverArtDisplayImage(pr) {
 		return false
 	}
-	switch strings.ToLower(pr.Platform) {
-	case "ios", "ipados", "tvos":
+	switch strings.ToLower(strings.TrimSpace(pr.Product)) {
+	case "plex for apple tv":
 		return true
+	case "", "plex":
+		return strings.EqualFold(strings.TrimSpace(pr.Platform), "tvOS")
 	}
-	switch strings.ToLower(pr.Product) {
-	case "plex for ios", "plex for apple tv":
-		return true
-	}
-	return kitcaps.AndroidMobile(frontend.ClientCaps{
-		Product: pr.Product, Platform: pr.Platform, Device: pr.Device,
-		Model: pr.Model, Version: pr.Version,
-	})
+	return false
+}
+
+// Plex Web's hero cards read art. Its shelves use thumb and its metadata
+// normalization drops typed coverArt images.
+func rankedHeroArt(pr *Request) bool {
+	return pr != nil && (strings.EqualFold(strings.TrimSpace(pr.Product), "Plex Web") || rankedCoverArt(pr))
 }
 
 func rankedMetadataOffset(pr *Request, items []model.Metadata, offset int, wide bool) bool {
@@ -70,7 +65,8 @@ func rankedMetadataOffset(pr *Request, items []model.Metadata, offset int, wide 
 		}
 	}
 
-	landscapeCards := rankedLandscapeCards(pr)
+	wide = wide && rankedHeroArt(pr)
+	coverArt := wide && rankedCoverArt(pr)
 	for n := range items {
 		m := &items[n]
 		q := url.Values{"ranked": {strconv.Itoa(offset + n + 1)}, "rv": {heroPosterURL(*m)}}
@@ -78,28 +74,22 @@ func rankedMetadataOffset(pr *Request, items []model.Metadata, offset int, wide 
 		m.Thumb = portrait
 		images := make([]model.Image, 0, len(m.Image)+2)
 		for _, img := range m.Image {
-			if img.Type != "coverPoster" && (!landscapeCards || img.Type != "coverArt") {
+			if img.Type != "coverPoster" && (!coverArt || img.Type != "coverArt") {
 				images = append(images, img)
 			}
 		}
 		m.Image = append(images, model.Image{Type: "coverPoster", URL: portrait})
-		if landscapeCards {
+		if wide {
 			q.Set("rankshape", "wide")
 			landscape := "/library/metadata/" + m.RatingKey + "/art?" + q.Encode()
-			m.Image = append(m.Image, model.Image{Type: "coverArt", URL: landscape})
-			if wide {
-				paintRankedLandscape(m, landscape)
+			m.Art = landscape
+			m.Image = setCardImage(m.Image, model.Image{Type: "background", URL: landscape, Alt: m.Title})
+			if coverArt {
+				m.Image = append(m.Image, model.Image{Type: "coverArt", URL: landscape})
 			}
 		}
 	}
 	return true
-}
-
-// paintRankedLandscape fills both the legacy fields and the typed images.
-func paintRankedLandscape(m *model.Metadata, landscape string) {
-	m.Thumb, m.Art, m.Composite = landscape, landscape, landscape
-	m.Image = setCardImage(m.Image, model.Image{Type: "background", URL: landscape, Alt: m.Title})
-	m.Image = setCardImage(m.Image, model.Image{Type: "coverPoster", URL: landscape, Alt: m.Title})
 }
 
 func plainRankedArtwork(pr *Request) bool {
@@ -109,8 +99,7 @@ func plainRankedArtwork(pr *Request) bool {
 func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey) {
 	rank, err := strconv.Atoi(r.URL.Query().Get("ranked"))
 	shape := r.URL.Query().Get("rankshape")
-	wide := shape == "wide"
-	if err != nil || rank < 1 || rank > frontend.RankedRowSize || (shape != "" && !wide) || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow) {
+	if err != nil || rank < 1 || rank > frontend.RankedRowSize || (shape != "" && shape != "wide") || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow) {
 		writeHTTPError(w, 404)
 		return
 	}
@@ -121,6 +110,8 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 	}
 	// The image box is a direct signal of the requested shape. Honor it even
 	// for a previously issued URL, before minSize can center-crop the rank.
+	pr := FromContext(r.Context())
+	wide := shape == "wide" && rankedHeroArt(pr)
 	if requestedWidth > 0 && requestedHeight > 0 && requestedWidth != requestedHeight {
 		wide = requestedWidth > requestedHeight
 	}
@@ -134,7 +125,6 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		return
 	}
 	r = r.WithContext(kitimages.TrackCachePolicy(r.Context()))
-	pr := FromContext(r.Context())
 	req := frontend.ArtworkRequest{Viewer: pr.User, Item: key, Device: frontend.Device{Language: pr.Language, Product: pr.Product, Platform: pr.Platform}}
 	images, complete, err := art.List(r.Context(), req)
 	if err != nil || !complete {
@@ -184,15 +174,9 @@ func supportsCoverArtDisplayImage(pr *Request) bool {
 	return pr == nil || !frontend.HasQuirk(pr.Product, pr.Platform, pr.Device, pr.Model, pr.Version, rankedNoCoverArtDisplayImageQuirk)
 }
 
-// rankedDisplayImageMeta returns Meta.DisplayImage requesting wide "coverArt"
-// cards for clients that read server-supplied Image[type="coverArt"] entries
-// (such as Plex for iOS and Apple TV). Plex Web and desktop/HTML clients built
-// on Plex's web-client bundle overwrite server Image arrays during metadata
-// normalization and leave only coverPoster, so requesting coverArt causes them
-// to draw blank 16:9 cards. Without Meta.DisplayImage they can use the
-// row's ranked thumb.
-func rankedDisplayImageMeta(pr *Request, items []model.Metadata) *model.Meta {
-	if !rankedLandscapeCards(pr) {
+// Only request coverArt when the row includes a supported landscape variant.
+func rankedDisplayImageMeta(pr *Request, items []model.Metadata, wide bool) *model.Meta {
+	if !wide || !rankedCoverArt(pr) {
 		return nil
 	}
 	meta := &model.Meta{}
@@ -213,7 +197,7 @@ func paintRankedCollection(pr *Request, mc *model.MediaContainer, offset int, wi
 		mc.Metadata = mc.Metadata[:min(len(mc.Metadata), frontend.RankedRowSize-offset)]
 	}
 	if !plainRankedArtwork(pr) && rankedMetadataOffset(pr, mc.Metadata, offset, wide) {
-		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata)
+		mc.Meta = rankedDisplayImageMeta(pr, mc.Metadata, wide)
 	}
 	total := frontend.RankedRowSize
 	if mc.TotalSize != nil {
@@ -283,6 +267,7 @@ func (s *Server) writeRankedImage(w http.ResponseWriter, r *http.Request, data [
 	}
 	w.Header().Add("Vary", "X-Plex-Token")
 	w.Header().Add("Vary", "X-Plex-Product")
+	w.Header().Add("Vary", "X-Plex-Platform")
 	writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
 	return true
 }

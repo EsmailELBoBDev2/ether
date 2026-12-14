@@ -828,7 +828,19 @@ func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf per
 }
 
 func (i *instance) prependPersonalViews(r *http.Request, v *frontend.Viewer, items []any) []any {
-	shelves := i.personalViewShelves(r, i.loadedPersonalShelves(r.Context(), v, device(r)))
+	ctx, dev := r.Context(), device(r)
+	key := personalCacheKey(string(i.protocol), v, dev, i.personalConfig())
+	gen := i.policyGeneration(ctx)
+	i.personal.mu.Lock()
+	slot, ok := i.personal.items[key]
+	i.personal.mu.Unlock()
+	// The view list needs folder names and counts, which the identity cache
+	// already holds. A first request without fresh identities still loads Home.
+	shelves := slot.shelves
+	if !ok || slot.gen != gen || time.Since(slot.at) >= personalIdentityTTL {
+		shelves = i.loadedPersonalShelves(ctx, v, dev)
+	}
+	shelves = i.personalViewShelves(r, shelves)
 	if len(shelves) == 0 {
 		return items
 	}

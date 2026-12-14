@@ -346,8 +346,9 @@ func verifyRelayCopyFallback(t *testing.T, ffmpeg string, s *Service, p *relayPr
 	if !p.reencodeFromCut(ctx, cut) {
 		t.Fatal("could not start the replacement encoder")
 	}
-	if !p.escalated || p.dec.VideoCopy || p.cut != 2*time.Second {
-		t.Fatal("expected a re-encode forced to the fixed two-second GOP")
+	const wantCut = time.Second
+	if !p.escalated || p.dec.VideoCopy || p.cut != wantCut {
+		t.Fatalf("expected a re-encode with a fixed %v GOP, got escalated=%v videoCopy=%v cut=%v", wantCut, p.escalated, p.dec.VideoCopy, p.cut)
 	}
 	for sleepCtx(ctx, 50*time.Millisecond) {
 		body, _, err := p.ingest.origin.media(ctx)
@@ -360,13 +361,13 @@ func verifyRelayCopyFallback(t *testing.T, ffmpeg string, s *Service, p *relayPr
 		}
 		var duration time.Duration
 		for _, seg := range m.segments {
-			if segmentHLSTarget(seg.dur) > 2*time.Second {
-				t.Fatalf("fallback encoded an oversized segment: %v", seg.dur)
+			if seg.dur != wantCut {
+				t.Fatalf("fallback cut %d lasts %v, want %v", seg.msn, seg.dur, wantCut)
 			}
 			duration += seg.dur
 		}
-		if len(m.segments) != 4 || duration != 8*time.Second {
-			t.Fatalf("fallback produced %d cuts totaling %v, want four cuts totaling eight seconds", len(m.segments), duration)
+		if len(m.segments) != 8 || duration != 8*time.Second {
+			t.Fatalf("fallback produced %d cuts totaling %v, want eight cuts totaling eight seconds", len(m.segments), duration)
 		}
 		return
 	}

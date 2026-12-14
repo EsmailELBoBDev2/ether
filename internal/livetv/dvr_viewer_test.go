@@ -202,7 +202,7 @@ func TestDVRGuideSkipsRevokedViewer(t *testing.T) {
 	}
 }
 
-func TestDVRYieldProviderBusyYieldsOtherViewer(t *testing.T) {
+func TestDVRYieldRequiresAProviderHold(t *testing.T) {
 	owner := &core.User{ID: 1, IsOwner: true}
 	alice := &core.User{ID: 2}
 	bob := &core.User{ID: 3}
@@ -232,19 +232,18 @@ func TestDVRYieldProviderBusyYieldsOtherViewer(t *testing.T) {
 	s.recorder.mu.Unlock()
 
 	// Per-viewer stream limit for Bob must NOT yield Alice's recording.
-	if s.recorder.yieldForViewer(ctx, bob, ch2.ID, core.ErrStreamLimit) {
+	if stopped, _ := s.recorder.yieldSession(ctx, viewerCapacity{userID: bob.ID}); stopped {
 		t.Fatal("Bob's per-viewer stream limit yielded Alice's recording")
 	}
-	// ErrProviderBusy wraps core.ErrStreamLimit, so Bob tuning a channel on prov-1
-	// MUST still yield Alice's recording on prov-1.
-	if !s.recorder.yieldForViewer(ctx, bob, ch2.ID, ErrProviderBusy) {
-		t.Fatal("ErrProviderBusy did not yield another viewer's recording on the busy provider")
+	// Matching the busy provider alone does not prove a release.
+	if stopped, _ := s.recorder.yieldSession(ctx, viewerCapacity{account: ch2.SourceID}); stopped {
+		t.Fatal("provider contention yielded a recording without an input hold")
 	}
 	s.mu.Lock()
 	_, stillOpen := s.sessions[ss.info.ID]
 	s.mu.Unlock()
-	if stillOpen {
-		t.Fatal("yielded recording session was not stopped")
+	if !stillOpen {
+		t.Fatal("recording without a provider hold was stopped")
 	}
 }
 

@@ -44,10 +44,16 @@ func NormalizeInfoHash(s string) string {
 	return ""
 }
 
+// IsMagnetLink reports whether a download link uses the magnet URI scheme.
+func IsMagnetLink(link string) bool {
+	scheme, _, ok := strings.Cut(link, ":")
+	return ok && strings.EqualFold(scheme, "magnet")
+}
+
 // InfoHashFromMagnet extracts the v1 info hash from a magnet URI's
 // xt=urn:btih: parameter; "" when absent.
 func InfoHashFromMagnet(magnet string) string {
-	if !strings.HasPrefix(strings.ToLower(magnet), "magnet:") {
+	if !IsMagnetLink(magnet) {
 		return ""
 	}
 	values := MagnetValues(magnet)
@@ -666,11 +672,10 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q redirected to a magnet without an info hash: %w", r.Name, core.ErrReleaseRejected)
 	}
-	retryAfter := c.observeRateHeaders(hctx, resp)
+	recordHTTPStatus(hctx, resp.StatusCode)
+	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		// Honor the throttle like API requests do, so the next play does
-		// not immediately hit the throttled indexer again.
-		return r, true, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
+		return r, true, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -688,6 +693,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	}
 	if trimmed := bytes.TrimSpace(body); bytes.HasPrefix(bytes.ToLower(trimmed), []byte("magnet:")) {
 		if h := InfoHashFromMagnet(string(trimmed)); h != "" {
+			applyHint()
 			r.InfoHash = h
 			if r.Private {
 				r.MagnetURL = BareMagnet(h)
@@ -704,6 +710,7 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q: %w", r.Name, err)
 	}
+	applyHint()
 	r.InfoHash = meta.InfoHash
 	r.Private = r.Private || meta.Private
 	r.TorrentFiles = meta.Files
@@ -720,17 +727,10 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 }
 
 func (c *Client) torrentResponseError(ctx context.Context, resp *http.Response, body []byte, retryAfter string) error {
-	if _, err := parseFeed(body, c.Name()); err != nil {
-		var ae *APIError
-		if errors.As(err, &ae) {
-			if ae.Budget {
-				return c.recordRateLimit(ctx, retryAfter, ae)
-			}
-			return ae
-		}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return apiError(resp.StatusCode, resp.Status)
+	_, err := parseFeed(body, c.Name())
+	var api *APIError
+	if resp.StatusCode != http.StatusOK || errors.As(err, &api) {
+		return c.responseRefusal(ctx, resp, retryAfter, err)
 	}
 	return nil
 }

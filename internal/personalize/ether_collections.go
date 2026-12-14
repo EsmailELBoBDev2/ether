@@ -225,42 +225,149 @@ func (e *Engine) bindEtherCollections(ctx context.Context, p *core.RowPage) (boo
 				continue
 			}
 		}
-		params := map[string]string{}
-		var variants []string
-		for _, p := range info.Params {
-			v := src.Params[p.Key]
-			if v == "" || v == p.Default {
-				continue
-			}
-			params[p.Key] = v
-			label := v
-			for _, c := range p.Choices {
-				if c.Value == v {
-					label = c.Label
-					break
-				}
-			}
-			variants = append(variants, label)
-		}
-		if len(params) == 0 {
-			continue
-		}
-		id := etherVariantID(src.Kind, params)
-		if err := cs.EnsureEtherRow(ctx, id, info.Title+" · "+strings.Join(variants, " · "), core.CollectionSource{Kind: etherSourcePrefix + src.Kind, Params: params}, info.Description, ""); err != nil {
+		bound, err := bindEtherVariant(ctx, cs, src, info, false, false)
+		if err != nil {
 			return false, err
 		}
-		src.CollectionID, src.Params = id, nil
-		for _, param := range info.Params {
-			if param.Required {
-				if src.Params == nil {
-					src.Params = map[string]string{}
-				}
-				src.Params[param.Key] = params[param.Key]
-			}
-		}
-		changed = true
+		changed = changed || bound
 	}
 	return changed, nil
+}
+
+// rebindEtherOptionEdits handles edits submitted with an existing collection
+// ID. A page read from storage and a hydrated editor document can both carry
+// copies of collection options. Only an edit should select a different variant.
+func (e *Engine) rebindEtherOptionEdits(ctx context.Context, p *core.RowPage, previous core.RowPage, preview bool) error {
+	cs, ok := e.opts.Collections.(etherCollections)
+	if !ok {
+		return nil
+	}
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
+	oldSources := make(map[string]core.RowSource, len(previous.Rows))
+	for _, row := range previous.Rows {
+		oldSources[row.ID] = row.Source
+	}
+	for i := range p.Rows {
+		src := &p.Rows[i].Source
+		if src.CollectionID == "" || !editableEtherSource(src.Kind) {
+			continue
+		}
+		info, known := e.sourceInfo(src.Kind)
+		sp := cs.EtherRowSpec(ctx, src.CollectionID)
+		if !known || sp == nil || len(sp.Sources) != 1 || sp.Sources[0].Kind != etherSourcePrefix+src.Kind {
+			continue
+		}
+		old := oldSources[p.Rows[i].ID]
+		sameBinding := old.Kind == src.Kind && old.CollectionID == src.CollectionID
+		if sameBinding && maps.Equal(src.Params, old.Params) {
+			continue
+		}
+		effective := info.WithRequiredParamDefaults(sp.Sources[0].Params)
+		params := make(map[string]string, len(effective))
+		maps.Copy(params, effective)
+		for key, value := range src.Params {
+			params[key] = value
+		}
+		if sameBinding {
+			for _, param := range info.Params {
+				if _, supplied := src.Params[param.Key]; !supplied && !param.Required && old.Params[param.Key] != "" {
+					delete(params, param.Key)
+				}
+			}
+		}
+		count := ""
+		if rowCountOption(info) {
+			// The number of rows is a layout choice. Older variants may
+			// still carry the count, which remains the fallback.
+			count = src.Param("count", effective["count"])
+			delete(params, "count")
+			effective = maps.Clone(effective)
+			delete(effective, "count")
+		}
+		if maps.Equal(params, effective) {
+			continue
+		}
+		if err := info.ValidateParams(params); err != nil {
+			return &ValidationError{Problems: []Problem{{fmt.Sprintf("rows[%d].source", i), err.Error()}}}
+		}
+		if src.Kind == SourceShelf {
+			src.Params = params
+			src.CollectionID = ""
+			plugin := e.shelfPlugin(ctx, p.Key, p.Rows[i].Scope.Libraries, params["shelf"])
+			if id := shelfCollectionID(plugin, params["shelf"]); plugin != "" && cs.EtherRowSpec(ctx, id) != nil {
+				src.CollectionID = id
+			}
+			continue
+		}
+		if count != "" {
+			params["count"] = count
+		}
+		src.Params = params
+		if _, err := bindEtherVariant(ctx, cs, src, info, true, preview); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func rowCountOption(info core.RowSourceInfo) bool {
+	return !strings.HasPrefix(info.Kind, "plugin:") && slices.ContainsFunc(info.Params, func(p core.RowParam) bool {
+		return p.Key == "count"
+	})
+}
+
+// bindEtherVariant gives previews and saves the same variant ID. A preview
+// can use the submitted options directly when that variant does not yet exist.
+func bindEtherVariant(ctx context.Context, cs etherCollections, src *core.RowSource, info core.RowSourceInfo, force, preview bool) (bool, error) {
+	params := map[string]string{}
+	var variants []string
+	for _, p := range info.Params {
+		v := src.Params[p.Key]
+		if v == "" || v == p.Default || p.Key == "count" && rowCountOption(info) {
+			continue
+		}
+		params[p.Key] = v
+		label := v
+		for _, c := range p.Choices {
+			if c.Value == v {
+				label = c.Label
+				break
+			}
+		}
+		variants = append(variants, label)
+	}
+	if len(params) == 0 && !force {
+		return false, nil
+	}
+	id := etherVariantID(src.Kind, params)
+	params = info.WithRequiredParamDefaults(params)
+	if err := info.ValidateParams(params); err != nil {
+		return false, &ValidationError{Problems: []Problem{{"rows.source", err.Error()}}}
+	}
+	if preview {
+		src.CollectionID = id
+		return true, nil
+	}
+	title := info.Title
+	if len(variants) > 0 {
+		title += " · " + strings.Join(variants, " · ")
+	}
+	if err := cs.EnsureEtherRow(ctx, id, title, core.CollectionSource{Kind: etherSourcePrefix + src.Kind, Params: params}, info.Description, ""); err != nil {
+		return false, err
+	}
+	rowParams := map[string]string{}
+	for _, param := range info.Params {
+		if param.Required {
+			rowParams[param.Key] = params[param.Key]
+		}
+	}
+	if rowCountOption(info) && src.Params["count"] != "" {
+		rowParams["count"] = src.Params["count"]
+	}
+	src.CollectionID, src.Params = id, rowParams
+	return true, nil
 }
 
 func (e *Engine) resolveEtherOptions(ctx context.Context, p core.RowPage) core.RowPage {
@@ -282,18 +389,17 @@ func (e *Engine) resolveEtherOptions(ctx context.Context, p core.RowPage) core.R
 			continue
 		}
 		if len(sp.Sources[0].Params) > 0 || src.CollectionID != "" {
-			// A dedicated collection owns content options. Required selector
-			// fields remain on the saved page so its picker can show them.
-
+			info, _ := e.sourceInfo(src.Kind)
 			params := make(map[string]string, len(sp.Sources[0].Params))
 			maps.Copy(params, sp.Sources[0].Params)
 			if src.CollectionID != "" {
-				maps.Copy(params, src.Params)
-				if src.Kind == KindCountry {
-					params["country"] = sp.Sources[0].Params["country"]
+				// Bound rows take their options from the collection. Older
+				// variants may have omitted a required default.
+				params = info.WithRequiredParamDefaults(params)
+				if rowCountOption(info) && src.Params["count"] != "" {
+					params["count"] = src.Params["count"]
 				}
 			} else {
-				info, _ := e.sourceInfo(src.Kind)
 				for _, param := range info.Params {
 					if value := src.Params[param.Key]; value != "" && value != param.Default {
 						params[param.Key] = value
@@ -431,8 +537,8 @@ func (e *Engine) editedEtherSpec(ctx context.Context, cs etherCollections, pl *p
 		id = shelfCollectionID(e.shelfPlugin(ctx, pl.page.Key, libraries, shelf), shelf)
 	}
 	sp := cs.EtherRowSpec(ctx, id)
-	if sp == nil || !sp.HasLibraryScope() && len(sp.Rules)+len(sp.Exclude)+len(sp.ExcludeKeys) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
-		sp.Rotate == nil && sp.MediaType == "mixed" {
+	if sp == nil || sp.HasUnrestrictedRowContent() && len(sp.Rules)+len(sp.Exclude)+len(sp.ExcludeKeys) == 0 && sp.Sort == "source" && sp.Limit == 0 &&
+		sp.Rotate == nil {
 		return nil
 	}
 	out := *sp

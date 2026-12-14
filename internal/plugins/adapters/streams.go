@@ -1145,26 +1145,6 @@ func pluginOrigin(rawURL string) string {
 	return u.Scheme + "://" + u.Host
 }
 
-func mergeLanguages(existing, extra []string) []string {
-	seen := make(map[string]bool, len(existing)+len(extra))
-	var out []string
-	for _, list := range [][]string{existing, extra} {
-		for _, l := range list {
-			l = strings.TrimSpace(l)
-			if l == "" {
-				continue
-			}
-			key := strings.ToLower(l)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
 // ---------------------------------------------------------------------------
 // Engine & HealthChecker wrapper for local file streams (core.LocalFileSource)
 

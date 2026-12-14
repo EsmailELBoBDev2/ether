@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -93,10 +92,7 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 	for i := range titles {
 		byKey[titles[i].Key] = &titles[i]
 	}
-	feeds := make(map[string]core.ReleaseFeed, len(input.feeds))
-	for _, f := range input.feeds {
-		feeds[f.ID] = f
-	}
+	feeds := input.sources.byID
 	// Check retained observations before spending a provider request on a
 	// due title, including the first check after its gate policy changed.
 	if err := s.reopenRetainedGates(offRequest(ctx), byKey, feeds, input, open); err != nil {
@@ -132,23 +128,20 @@ func (s *Service) probeDue(ctx context.Context, seedDiscovery bool) error {
 			continue
 		}
 		retry := item.state == "retry"
-		next, state := int64(0), "none"
-		if !retry {
-			next, state = s.now().Add(15*time.Minute).Unix(), "retry"
-		}
-		// Claim the first look before making any request. An interrupted
-		// first look leaves its one retry queued.
+		// Keep the completed outcome and retry stage while work is leased.
+		// An interruption leaves the same attempt due again after the lease.
+		lease := s.now().Add(15 * time.Minute).Unix()
 		res, err := s.db.ExecContext(ctx, `UPDATE availability_title_checks AS checks
- SET checked_at=?,next_check=?,state=? WHERE rating_key=? AND next_check=? AND state=? AND gate_policy=?
+ SET next_check=? WHERE rating_key=? AND next_check=? AND state=? AND gate_policy=? AND anchor_ts=?
  AND NOT `+store.AvailabilityGateVisibleSQL("checks.rating_key")+``,
-			nowTS, next, state, int64(item.key), item.next, item.state, gp, gp)
+			lease, int64(item.key), item.next, item.state, gp, item.anchor, gp)
 		if err != nil {
 			return err
 		}
 		if claimed, err := res.RowsAffected(); err != nil || claimed == 0 {
 			continue
 		}
-		err = s.probeOneDue(ctx, *t, item.anchor, item.windowEnd, basePrio, retry, input)
+		err = s.probeOneDue(ctx, *t, item.anchor, item.windowEnd, basePrio, retry, lease, input)
 		if err != nil {
 			if benign(err) {
 				return err
@@ -167,7 +160,7 @@ const (
 )
 
 // probeOneDue asks one eligible source (or the search-only addon fleet) for t.
-func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windowEndTS int64, basePrio float64, retry bool, input discoverySnapshot) error {
+func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windowEndTS int64, basePrio float64, retry bool, lease int64, input discoverySnapshot) error {
 	anime := t.IsAnime()
 	if t.Type == core.TypeEpisode && t.ShowKey != 0 {
 		if show, err := s.d.Catalog.CachedTitle(ctx, t.ShowKey); err == nil && show != nil {
@@ -210,7 +203,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		req.ShowEpisodeCount = t.ShowEpisodeCount
 	}
 
-	sources := input.feeds
+	sources := input.sources
 	ids := input.availability.IndexerIDs
 	policy := input.policy
 	quality := ""
@@ -218,7 +211,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 	// Search-only installs have no incoming feed to discover a late upload.
 	// Let fresh episodes go first and spend the existing budget on retries.
 	var episodeRetry int64
-	if t.Type == core.TypeEpisode && windowEndTS == 0 && len(sources) == 0 {
+	if t.Type == core.TypeEpisode && windowEndTS == 0 && !input.hasRecentFeed(t.Type, anime) {
 		now := s.now()
 		interval := time.Hour
 		if now.Sub(time.Unix(anchorTS, 0)) >= 48*time.Hour {
@@ -227,30 +220,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		episodeRetry = now.Add(interval).Unix()
 	}
 
-	var targets, dedicated []core.ReleaseFeed
-	for _, f := range sources {
-		if !selected(ids, f.ID) {
-			continue
-		}
-		switch {
-		case f.AnimeOnly && anime:
-			dedicated = append(dedicated, f)
-		case !f.AnimeOnly:
-			family := 2000
-			if req.Type == core.TypeEpisode {
-				family = 5000
-			}
-			if len(f.Categories) == 0 || slices.ContainsFunc(f.Categories, func(cat int) bool { return cat/1000*1000 == family }) {
-				targets = append(targets, f)
-			}
-		}
-	}
-	// Support search-only installations (Stremio add-ons, debrid scrapers) that
-	// have no Newznab/Torznab feed sources registered.
-	if len(sources) == 0 && len(ids) == 0 {
-		targets = []core.ReleaseFeed{{ID: "probe", Name: "probe", Generation: "probe", Supported: true}}
-	}
-
+	targets := sources.searchTargets(ids, t.Type, anime)
 	// Spread first looks across eligible sources. Fetch at most one
 	// targeted search per attempt.
 	slot := uint64(max(0, (s.now().Unix()-anchorTS)/3600)) + uint64(t.Key)
@@ -258,15 +228,11 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		first := int(slot % uint64(len(targets)))
 		targets = targets[first : first+1]
 	}
-	if len(dedicated) > 0 {
-		source := dedicated[slot%uint64(len(dedicated))]
-		targets = []core.ReleaseFeed{source}
-	}
 	for _, f := range targets {
 		var skip map[string]bool
-		if len(sources) > 0 {
-			skip = make(map[string]bool, len(sources))
-			for _, other := range sources {
+		if len(sources.all) > 0 {
+			skip = make(map[string]bool, len(sources.all))
+			for _, other := range sources.all {
 				if other.ID != f.ID {
 					skip[other.ID] = true
 				}
@@ -287,8 +253,12 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			continue
 		}
 		asked++
-		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, releases)
-		foundCandidate := false
+		type retainedCandidate struct {
+			rel      core.Release
+			source   core.ReleaseFeed
+			revision int64
+		}
+		var retained []retainedCandidate
 		for _, r := range releases {
 			if r.Info.Title == "" && r.Name != "" {
 				r.Info = releaseparse.Parse(r.Name)
@@ -303,33 +273,49 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				}
 				continue
 			}
-			foundCandidate = true
-			src := feedFor(sources, accepted)
+			src := sources.origin(accepted)
 			if src.ID == "" {
+				if !sources.canUseProbeOrigin(accepted) {
+					continue
+				}
 				src = core.ReleaseFeed{ID: "probe", Name: accepted.Indexer, Generation: "probe", Protocol: accepted.Protocol, Supported: true}
 			}
-			if e = s.remember(ctx, src, t, accepted, policy); e != nil {
+			revision, e := s.rememberRevision(ctx, src, t, accepted, policy)
+			if e != nil {
 				return e
 			}
+			retained = append(retained, retainedCandidate{accepted, src, revision})
+		}
+		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, releases)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		for _, candidate := range retained {
+			accepted, src, revision := candidate.rel, candidate.source, candidate.revision
 			if accepted.Protocol == core.ProtocolTorrent && accepted.InfoHash != "" && input.usable(core.ProtocolTorrent) {
 				if verifiedHashes[accepted.InfoHash] || verifiedHashes[strings.ToLower(accepted.InfoHash)] {
-					s.recordVerifiedRelease(ctx, src, t, accepted, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
+					s.recordVerifiedRelease(ctx, src, t, accepted, revision, policy, "Cached by a configured debrid provider", 1, input.gatePolicy)
 				} else if definitiveCache {
-					_, _ = s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND state<>'verified'`,
-						policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation)
-					s.publishConsoleEvidence(ctx, t.Key, accepted, src.ID, policy, 0)
+					res, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=? AND state<>'verified'`,
+						policy, s.now().Unix()+3600, accepted.ID, t.Key, src.ID, src.Generation, revision)
+					if err != nil {
+						return err
+					}
+					if n, _ := res.RowsAffected(); n > 0 {
+						s.publishConsoleEvidence(ctx, t.Key, accepted, src.ID, policy, 0)
+					}
 				}
 			}
 			if s.isGateOpen(ctx, input.gatePolicy, t.Key) {
-				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "found", "", 0, basePrio)
+				return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "found", "", 0, basePrio)
 			}
 		}
-		if foundCandidate && episodeRetry == 0 {
-			return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
+		if len(retained) > 0 && episodeRetry == 0 {
+			return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "none", "", 0, basePrio)
 		}
 	}
 	if episodeRetry != 0 && asked > 0 {
-		return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "retry", quality, episodeRetry, 0)
+		return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "retry", quality, episodeRetry, 0)
 	}
 	if asked == 0 && (denied > 0 || failed > 0) {
 		nextAt := int64(0)
@@ -344,15 +330,15 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				nextAt, state = next.Unix(), "retry"
 			}
 		}
-		if err := s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, state, "Search could not be completed", nextAt, basePrio); err != nil {
+		if err := s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, state, "Search could not be completed", nextAt, basePrio); err != nil {
 			return err
 		}
 		return nil
 	}
 	if quality != "" {
-		return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "quality", quality, 0, basePrio)
+		return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "quality", quality, 0, basePrio)
 	}
-	return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
+	return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, lease, anchorTS, "none", "", 0, basePrio)
 }
 
 func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map[string]bool, bool) {
@@ -381,15 +367,6 @@ func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map
 	return verified, definitive
 }
 
-func feedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {
-	for _, f := range feeds {
-		if f.Name == r.Indexer || f.ID == r.Indexer {
-			return f
-		}
-	}
-	return core.ReleaseFeed{}
-}
-
 // titleCheck is a title's last probe: when, what it found, and when the next
 // scheduled retry runs (zero: nothing pending).
 type titleCheck struct {
@@ -398,27 +375,33 @@ type titleCheck struct {
 }
 
 func (s *Service) titleCheck(ctx context.Context, key core.RatingKey) (titleCheck, error) {
+	return s.readTitleCheck(ctx, key, s.snapshotFor(ctx).gatePolicy)
+}
+
+func (s *Service) readTitleCheck(ctx context.Context, key core.RatingKey, gatePolicy string) (titleCheck, error) {
 	var checked, next int64
 	var c titleCheck
-	err := s.db.QueryRowContext(ctx, `SELECT checked_at,next_check,state,reason FROM availability_title_checks WHERE rating_key=? AND gate_policy=?`, int64(key), s.currentGatePolicy()).Scan(&checked, &next, &c.state, &c.reason)
+	err := s.db.QueryRowContext(ctx, `SELECT checked_at,next_check,state,reason FROM availability_title_checks WHERE rating_key=? AND gate_policy=?`, int64(key), gatePolicy).Scan(&checked, &next, &c.state, &c.reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return titleCheck{}, nil
 	}
 	if err != nil {
 		return titleCheck{}, err
 	}
-	c.checked = time.Unix(checked, 0)
+	if checked > 0 {
+		c.checked = time.Unix(checked, 0)
+	}
 	if next > 0 {
 		c.next = time.Unix(next, 0)
 	}
 	return c, nil
 }
 
-func (s *Service) saveTitleCheckDue(ctx context.Context, gp string, key core.RatingKey, state, reason string, nextAt int64, priority float64) error {
+func (s *Service) saveTitleCheckDue(ctx context.Context, gp string, key core.RatingKey, lease, anchor int64, state, reason string, nextAt int64, priority float64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE availability_title_checks SET checked_at=?,next_check=?,state=?,reason=?,priority=?
- WHERE rating_key=? AND gate_policy=? AND state<>'found'
+ WHERE rating_key=? AND gate_policy=? AND next_check=? AND anchor_ts=? AND state<>'found'
  AND NOT EXISTS (SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=? AND closed=0)`,
-		s.now().Unix(), nextAt, state, reason, priority, int64(key), gp, gp, int64(key))
+		s.now().Unix(), nextAt, state, reason, priority, int64(key), gp, lease, anchor, gp, int64(key))
 	return err
 }
 

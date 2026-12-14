@@ -724,7 +724,7 @@ func (s *Service) PluginAction(ctx context.Context, viewer *core.User, req Actio
 	rc.mu.Lock()
 	recs := rc.records
 	rc.mu.Unlock()
-	s.revs.stamp(recs, out.Records)
+	s.revs.stamp(recs, out.Records, rc.imageIDs)
 	if toast := strings.TrimSpace(ans.Toast); toast != "" && !bareURLRe.MatchString(toast) {
 		out.Toast = textclip.Runes(toast, 200)
 	}

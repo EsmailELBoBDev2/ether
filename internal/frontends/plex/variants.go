@@ -300,7 +300,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		// subtitle track, and its player settings panel then reads the id
 		// of an undefined selected subtitle and ends playback (#267).
 		{
-			info := s.withCachedSidecars(ctx, pr.User, t, variant.Info)
+			info := s.withCachedSidecars(ctx, pr.User, t, variant.Info, &variant.Release)
 			info, partSelection := subtitleInfoForPart(info, stored, m.Part[0].ID)
 			var active *frontend.PlaySession
 			if played {

@@ -24,7 +24,7 @@ import { textOf } from "./extend";
  * Title-backed rules carry `labels`: display names parallel to `value`.
  */
 
-type ValueKind = "facet" | "lookup" | "title" | "number" | "date" | "bool" | "library";
+type ValueKind = "text" | "facet" | "lookup" | "title" | "number" | "date" | "bool" | "library";
 
 export interface FieldMeta {
   field: RuleField;
@@ -71,6 +71,15 @@ const tagField = (): FieldMeta => ({
 });
 
 export const FIELDS = localized<FieldMeta[]>(() => [
+  {
+    field: "titleText",
+    label: t("Title search"),
+    group: t("Content"),
+    kind: "text",
+    ops: ["is"],
+    defaultOp: "is",
+    hint: "",
+  },
   {
     field: "genre",
     label: t("Genre"),
@@ -269,7 +278,16 @@ export const FIELDS = localized<FieldMeta[]>(() => [
     hint: t("Most recent regular episode air date (TV shows)"),
   },
   {
-    field: "addedAt",
+    field: "displayAddedAt",
+    label: t("Date added"),
+    group: t("Dates"),
+    kind: "date",
+    ops: DATE_OPS,
+    defaultOp: "within",
+    hint: t("Movie release date or latest episode air date"),
+  },
+  {
+    field: "etherAdded",
     label: t("Added to Ether"),
     group: t("Dates"),
     kind: "date",
@@ -316,11 +334,13 @@ export const FIELD_BY_NAME: Record<RuleField, FieldMeta> = localized(
 );
 
 export function fieldMeta(field: string): FieldMeta | undefined {
-  return field === "library"
-    ? libraryField()
-    : field === "tag"
-      ? tagField()
-      : (FIELD_BY_NAME as Record<string, FieldMeta | undefined>)[field];
+  return field === "addedAt"
+    ? FIELD_BY_NAME.etherAdded
+    : field === "library"
+      ? libraryField()
+      : field === "tag"
+        ? tagField()
+        : (FIELD_BY_NAME as Record<string, FieldMeta | undefined>)[field];
 }
 
 const OP_LABELS = localized<Record<RuleOp, string>>(() => ({
@@ -425,6 +445,8 @@ export function valueFor(meta: FieldMeta, op: RuleOp, prev?: unknown): unknown {
       ? []
       : [prev];
   switch (meta.kind) {
+    case "text":
+      return typeof prev === "string" ? prev : "";
     case "library":
       return typeof prev === "number" ? prev : null;
     case "bool":
@@ -570,6 +592,8 @@ export function isRuleComplete(rule: Rule): boolean {
     if (typeof v === "object" && v !== null) return Object.keys(v).length > 0;
     return isNonEmptyScalar(v);
   }
+  if (meta.kind === "text")
+    return typeof v === "string" && v.trim() !== "" && [...v].length >= 3 && !/[%_\\]/.test(v);
   if (meta.kind === "title") return pickedTitlesOf(rule).length > 0;
   if (meta.kind === "bool") return typeof v === "boolean";
   if (Array.isArray(v)) {
@@ -642,6 +666,7 @@ export function describeRule(rule: Rule, allValues = false): string {
     return t("{field} in the last {window}", { field: label, window: formatWithin(v) });
   if (rule.op === "unknown") return t("{field} is not set", { field: label });
   if (rule.op === "known") return t("{field} is set", { field: label });
+  if (rule.field === "titleText") return t("Title contains {value}", { value: String(v || "…") });
   if (meta?.field === "title") {
     const names = pickedTitlesOf(rule).map((p) => p.title || `#${p.key}`);
     const shown =
@@ -895,7 +920,11 @@ export const SORTS = localized<{ value: CollectionSort; label: string; hint: str
     label: t("Latest season premiere"),
     hint: t("Premiere of the latest aired regular season; unknown dates last"),
   },
-  { value: "added", label: t("Date added"), hint: t("When titles entered Ether") },
+  {
+    value: "added",
+    label: t("Date added"),
+    hint: t("Movie release date or latest episode air date"),
+  },
   { value: "title", label: t("Title"), hint: t("Alphabetical") },
   {
     value: "personal",
@@ -941,12 +970,14 @@ export function blankSpec(mediaType: CollectionSpec["mediaType"] = "movie"): Col
 /** Fill in anything a server or template omitted so the editor never meets undefined. */
 export function normalizeSpec(spec: Partial<CollectionSpec>): CollectionSpec {
   const base = blankSpec(spec.mediaType ?? "movie");
+  const dateField = (rule: Rule): Rule =>
+    rule.field === "addedAt" ? { ...rule, field: "etherAdded" } : rule;
   return {
     ...base,
     ...spec,
     sources: Array.isArray(spec.sources) && spec.sources.length ? spec.sources : base.sources,
-    rules: Array.isArray(spec.rules) ? spec.rules : [],
-    exclude: Array.isArray(spec.exclude) ? spec.exclude : [],
+    rules: Array.isArray(spec.rules) ? spec.rules.map(dateField) : [],
+    exclude: Array.isArray(spec.exclude) ? spec.exclude.map(dateField) : [],
     artwork: { ...base.artwork, ...(spec.artwork ?? {}) },
     browseInApps: spec.browseInApps ?? base.browseInApps,
   };

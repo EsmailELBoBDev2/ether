@@ -29,8 +29,10 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 		Shared:            sharedShelf,
 		Allowed:           a.safety.Allowed,
 		WatchlistPosition: a.cacheWatchlistPosition,
-		WatchlistIntents:  a.cacheWatchlistIntents, WatchlistDone: a.cacheWatchlistDone,
-		Catalog: a.catalog, Resolver: a.resolver, Engine: a.media, Cache: a.cache,
+		WatchlistIntents:  a.cacheWatchlistIntents,
+		WatchlistDone:     a.cacheWatchlistDone,
+		WatchlistDefer:    a.cacheWatchlistDefer,
+		Catalog:           a.catalog, Resolver: a.resolver, Engine: a.media, Cache: a.cache,
 		State: a.state, Household: a.cacheHousehold,
 		Config: a.runningCacheConfig, Owner: a.users.Owner,
 		Active: func() bool {
@@ -56,7 +58,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	}
 	a.buildDiscovery()
 	a.episodeorder = episodeorder.New(a.db, a.tmdb, a.catalog)
-	a.catalog.SetMetadataEpisodeGroup(a.episodeorder.MetadataGroup)
+	a.catalog.SetMetadataEpisodeGroupMapping(a.episodeorder.MetadataGroupMapping)
 	a.buildUploadBudget()
 	if err := a.buildLiveTV(); err != nil {
 		return fmt.Errorf("live TV: %w", err)

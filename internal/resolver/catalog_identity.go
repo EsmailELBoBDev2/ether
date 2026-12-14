@@ -504,29 +504,16 @@ func (f localIdentity) seasonName(t *core.Title, req core.SearchRequest) string 
 }
 
 func seasonAllowedByRelease(rel core.Release, req core.SearchRequest, season int) bool {
-	if rel.Info.FullSeason && slices.Contains(rel.Info.Seasons, req.Season) && slices.Contains(rel.Info.Seasons, season) {
-		return true
-	}
 	if seasonSplitTarget(rel, req) && slices.Contains(rel.Info.Seasons, season) {
 		return true
 	}
-	for _, alias := range core.EpisodeAliases(req) {
-		if alias.Season != season {
-			continue
-		}
-		if rel.Info.FullSeason {
-			if slices.Contains(rel.Info.Seasons, season) {
-				return true
-			}
-		} else if releaseparse.EpisodeMatches(rel.Info, alias.Season, alias.Episode) {
-			return true
-		}
-	}
 	if rel.Info.FullSeason {
-		for _, target := range req.ReleasePackTargets {
-			if target.Season == season && slices.Contains(rel.Info.Seasons, season) {
-				return true
-			}
+		selectedSeason, _, ok := packNumbers(rel.Info, req)
+		return ok && selectedSeason == season && slices.Contains(rel.Info.Seasons, season)
+	}
+	for _, alias := range core.EpisodeAliases(req) {
+		if alias.Season == season && releaseparse.EpisodeMatches(rel.Info, alias.Season, alias.Episode) {
+			return true
 		}
 	}
 	return false

@@ -174,6 +174,7 @@ type eventAlertSnapshot struct {
 	close      bool
 	lastSeenAt time.Time
 	settledAt  time.Time
+	revision   string
 }
 
 type sentAlertKey struct {
@@ -233,6 +234,7 @@ func (e *AlertEngine) SeedScheduleEvent(ev core.LiveEvent) {
 		state:      ev.Status.State,
 		close:      ev.Status.Close,
 		lastSeenAt: now,
+		revision:   ev.UpdatedAt,
 	}
 	if isTerminalEventState(ev.Status.State) {
 		snap.settledAt = now
@@ -348,6 +350,7 @@ func (e *AlertEngine) detectTransitions(ev core.LiveEvent, now time.Time) []stri
 			state:      state,
 			close:      isClose,
 			lastSeenAt: now,
+			revision:   ev.UpdatedAt,
 		}
 		// A cold snapshot establishes state; only witnessed transitions alert.
 		if isTerminalEventState(state) {
@@ -358,15 +361,25 @@ func (e *AlertEngine) detectTransitions(ev core.LiveEvent, now time.Time) []stri
 		return nil
 	}
 
+	if IsStaleUpdate(prev.revision, ev.UpdatedAt) {
+		return nil
+	}
 	prevState := prev.state
 	prevClose := prev.close
+	if !prev.settledAt.IsZero() {
+		// A postponed fixture can be rescheduled under the same ID.
+		// Keep finished and canceled fixtures settled.
+		if prevState != core.LiveEventStatePostponed ||
+			(state != core.LiveEventStatePre && state != core.LiveEventStateIn) {
+			return nil
+		}
+		prev.settledAt = time.Time{}
+	}
 	prev.state = state
 	prev.close = isClose
 	prev.lastSeenAt = now
-
-	if isTerminalEventState(prevState) {
-		// Once settled, no further alerts fire for this event.
-		return nil
+	if ev.UpdatedAt != "" {
+		prev.revision = ev.UpdatedAt
 	}
 
 	if state == core.LiveEventStateIn && prevState != core.LiveEventStateIn {
@@ -384,6 +397,13 @@ func (e *AlertEngine) detectTransitions(ev core.LiveEvent, now time.Time) []stri
 
 	e.pruneLocked(now)
 	return kinds
+}
+
+func (e *AlertEngine) hasNewerRevision(ev core.LiveEvent) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	snapshot := e.events[ev.ID]
+	return snapshot != nil && IsStaleUpdate(snapshot.revision, ev.UpdatedAt)
 }
 
 func (e *AlertEngine) claimSent(viewerID int64, eventID, kind string, now time.Time) bool {

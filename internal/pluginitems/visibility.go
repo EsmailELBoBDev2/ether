@@ -143,7 +143,11 @@ func (s *Service) ConsoleHasVisible(ctx context.Context, lib core.Library, level
 	args = append([]any{int64(lib.ID), level}, args...)
 	query := `SELECT EXISTS(SELECT 1 FROM plugin_items i WHERE i.library_id=? AND i.level=? AND (` + where + `))`
 	key := browseCountCacheKey("console-visible", query, args)
-	gen, minute := s.WriteGen(), s.countMinuteBucket()
+	rev, err := s.catalogueRevision(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	gen, minute := rev.data, s.countMinuteBucket()
 	if count, ok := s.countCacheGet(key, gen, minute); ok {
 		return count != 0, false, nil
 	}
@@ -166,8 +170,16 @@ func (s *Service) ConsoleHasVisible(ctx context.Context, lib core.Library, level
 		}()
 		ctx, cancel := context.WithTimeout(s.bgCtx, 10*time.Second)
 		defer cancel()
+		ctx, done, err := s.beginCatalogueRead(ctx)
+		if err != nil {
+			return
+		}
+		defer done()
+		if s.snapshot(ctx).revision != rev {
+			return
+		}
 		var exists bool
-		if err := s.db.QueryRowContext(ctx, query, args...).Scan(&exists); err != nil {
+		if err := s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&exists); err != nil {
 			return
 		}
 		total := 0

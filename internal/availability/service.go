@@ -31,7 +31,7 @@ type Feeds interface {
 	Recent(context.Context, string, int, int) ([]core.Release, error)
 }
 type Catalog interface {
-	ReleaseMatches(context.Context, []core.Release) (map[string][]core.Title, error)
+	ReleaseMatches(context.Context, []core.Release) ([][]core.Title, error)
 	CachedTitle(context.Context, core.RatingKey) (*core.Title, error)
 	CachedTitles(context.Context, []core.RatingKey) ([]core.Title, error)
 }
@@ -554,6 +554,7 @@ type queued struct {
 const maxVerifyPasses = 4
 
 func (s *Service) verify(parent context.Context) error {
+	freeOnly := false
 	for range maxVerifyPasses {
 		if parent.Err() != nil {
 			return parent.Err()
@@ -561,7 +562,11 @@ func (s *Service) verify(parent context.Context) error {
 		if _, cfg := s.discoverySnap(); !s.checksEnabled(cfg) || (s.d.Active != nil && s.d.Active()) {
 			return nil
 		}
-		more, err := s.verifyPass(parent)
+		more, err := s.verifyPass(parent, freeOnly)
+		if errors.Is(err, core.ErrBudgetExhausted) && !freeOnly {
+			freeOnly = true
+			continue
+		}
 		if err != nil || !more {
 			return err
 		}
@@ -573,7 +578,7 @@ func unverifiableHTTPStream(r core.Release, protocol string) bool {
 	return protocol == core.ProtocolHTTP && (r.StreamOnDemand || r.StreamURL == "")
 }
 
-func (s *Service) verifyPass(parent context.Context) (bool, error) {
+func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error) {
 	policy, cfg := s.discoverySnap()
 	nowTime := s.now()
 	now := nowTime.Unix()
@@ -601,16 +606,36 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		where = "(next_check<=? OR policy<>?)"
 		args = append(args, policy)
 	}
-	for _, f := range s.d.Feeds.FeedSources() {
+	var used int64
+	err := s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	budgetFull := freeOnly || used >= int64(cfg.Checks)
+	// Filter metered work before ranking per title or taking the global batch.
+	// A batched torrent lookup uses the provider request budget only.
+	protocols := []any{core.ProtocolHTTP}
+	if s.d.CacheCheck != nil && s.usable(core.ProtocolTorrent) {
+		protocols = append(protocols, core.ProtocolTorrent)
+	}
+	addSource := func(f core.ReleaseFeed) {
 		sources[f.ID] = f
+		clause := "(source_id=? AND generation=?"
+		args = append(args, f.ID, f.Generation)
+		if budgetFull {
+			clause += " AND COALESCE(NULLIF(protocol,''),?) IN (" + store.Placeholders(len(protocols)) + ")"
+			args = append(args, f.Protocol)
+			args = append(args, protocols...)
+		}
+		allowed = append(allowed, clause+")")
+	}
+	for _, f := range s.d.Feeds.FeedSources() {
 		if selected(cfg.IndexerIDs, f.ID) {
-			allowed = append(allowed, "(source_id=? AND generation=?)")
-			args = append(args, f.ID, f.Generation)
+			addSource(f)
 		}
 	}
 	if len(cfg.IndexerIDs) == 0 {
-		sources["probe"] = core.ReleaseFeed{ID: "probe", Name: "probe", Generation: "probe", Supported: true}
-		allowed = append(allowed, "(source_id='probe' AND generation='probe')")
+		addSource(core.ReleaseFeed{ID: "probe", Name: "probe", Generation: "probe", Supported: true})
 	}
 	if len(allowed) == 0 {
 		return false, nil
@@ -643,14 +668,11 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 	}
 	rawScanned := len(work)
 	if rawScanned == 0 {
-		s.lastVerifyPolicy = policy
+		if !budgetFull {
+			s.lastVerifyPolicy = policy
+		}
 		return false, nil
 	}
-	// Direct HTTP descriptors need no provider call. Even with an exhausted
-	// allowance they can be considered in the same bounded batch.
-	var used int64
-	_ = s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
-	budgetFull := cfg.Checks <= 0 || used >= int64(cfg.Checks)
 	budgetBlocked := false
 	// Preflight locally before spending any provider calls. Deferred rows move
 	// out of the queue so disabled sources cannot starve useful candidates.
@@ -678,7 +700,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			protocol = f.Protocol
 		}
 		if !ok || f.Generation != q.generation || (q.source != "probe" && !selected(cfg.IndexerIDs, q.source)) || e != nil || !s.usable(protocol) || unverifiableHTTPStream(r, protocol) || (protocol == core.ProtocolTorrent && (r.InfoHash == "" || s.d.CacheCheck == nil)) {
-			_, e = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=?`, now+3600, policy, q.id, q.key, q.source)
+			_, e = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
 			if e != nil {
 				return false, e
 			}
@@ -689,7 +711,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		}
 		t, e := s.verifyTitle(parent, q.key, nowTime)
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(nowTime) && t.Type != core.TypeEpisode) || (!t.IsReleased(nowTime) && r.Info.FullSeason && protocol == core.ProtocolTorrent) || (!cfg.Verify && !s.needsPlayableGate(*t, nowTime, cfg)) {
-			_, err := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=?`, now+3600, policy, q.id, q.key, q.source)
+			_, err := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
 			if err != nil {
 				return false, err
 			}
@@ -700,14 +722,13 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			return false, e
 		}
 		if reason != "" {
-			_, e = s.db.ExecContext(parent, `UPDATE availability_releases SET state='policy',reason=?,verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=?`, reason, policy, now+86400, q.id, q.key, q.source)
+			_, e = s.completeObservation(parent, q, "policy", reason, "", policy, 0, now+86400, 0)
 			if e != nil {
 				return false, e
 			}
 			continue
 		}
-		if budgetFull && protocol != core.ProtocolHTTP {
-			budgetBlocked = true
+		if budgetFull && protocol != core.ProtocolHTTP && protocol != core.ProtocolTorrent {
 			continue
 		}
 		eligible = append(eligible, q)
@@ -720,9 +741,6 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 	}
 	work = eligible
 	if len(work) == 0 {
-		if budgetBlocked {
-			return false, core.ErrBudgetExhausted
-		}
 		return true, nil
 	}
 	retryWithoutGate := false
@@ -748,28 +766,24 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 			case isCached:
 				verifiedTS := s.now().Unix()
 				retry := s.now().Add(6 * time.Hour).Unix()
-				res, e := s.db.ExecContext(parent, `UPDATE availability_releases SET state='verified',reason='Cached by a configured debrid provider',verified_at=?,checked_id=?,
- first_verified=CASE WHEN first_verified=0 THEN ? ELSE first_verified END,
- policy=?,next_check=?,attempts=attempts+1 WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
-					verifiedTS, r.ID, verifiedTS, policy, retry, q.id, q.key, q.source, q.generation, q.revision)
+				applied, e := s.completeObservation(parent, q, "verified", "Cached by a configured debrid provider", r.ID, policy, verifiedTS, retry, 1)
 				if e != nil {
 					return false, e
 				}
-				if n, _ := res.RowsAffected(); n > 0 {
+				if applied {
 					_ = s.openGate(parent, gp, q.key, q.source, verifiedTS)
+					r.ID = q.id
+					s.publishConsoleEvidence(parent, q.key, r, q.source, policy, 1)
 				}
-				projectionRelease := r
-				projectionRelease.ID = q.id
-				s.publishConsoleEvidence(parent, q.key, projectionRelease, q.source, policy, 1)
 			case definitive:
-				_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET state='unavailable',reason='Not cached by the configured debrid providers',verified_at=0,policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`,
-					policy, now+3600, q.id, q.key, q.source, q.generation, q.revision)
+				applied, e := s.completeObservation(parent, q, "unavailable", "Not cached by the configured debrid providers", r.ID, policy, 0, now+3600, 0)
 				if e != nil {
 					return false, e
 				}
-				projectionRelease := r
-				projectionRelease.ID = q.id
-				s.publishConsoleEvidence(parent, q.key, projectionRelease, q.source, policy, 0)
+				if applied {
+					r.ID = q.id
+					s.publishConsoleEvidence(parent, q.key, r, q.source, policy, 0)
+				}
 				retryWithoutGate = true
 			default:
 				if _, c := s.discoverySnap(); !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
@@ -811,7 +825,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		}
 		t, e := s.verifyTitle(parent, q.key, s.now())
 		if e != nil || t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) || (!c.Verify && !s.needsPlayableGate(*t, s.now(), c)) {
-			_, _ = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=?`, now+3600, policy, q.id, q.key, q.source)
+			_, _ = s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, now+3600, policy, q.id, q.key, q.source, q.generation, q.revision)
 			continue
 		}
 		if protocol == core.ProtocolHTTP {
@@ -875,26 +889,26 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 				retryWithoutGate = true
 			}
 		}
-		res, err := s.db.ExecContext(parent, `UPDATE availability_releases SET state=?,reason=?,verified_at=?,checked_id=?,
- first_verified=CASE WHEN first_verified=0 AND ?>0 THEN ? ELSE first_verified END,
- policy=?,next_check=?,attempts=attempts+1 WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=?`, state, reason, verified, r.ID, verified, verified, policy, retry, q.id, q.key, q.source, q.generation, q.revision)
+		applied, err := s.completeObservation(parent, q, state, reason, r.ID, policy, verified, retry, 1)
 		if err != nil {
 			return false, err
 		}
-		if state == "verified" {
-			if n, _ := res.RowsAffected(); n > 0 {
-				_ = s.openGate(parent, gp, q.key, q.source, verified)
-			}
+		if !applied {
+			continue
 		}
-		projectionRelease := r
-		projectionRelease.ID = q.id
-		s.publishConsoleEvidence(parent, q.key, projectionRelease, q.source, policy, -1)
+		if state == "verified" {
+			_ = s.openGate(parent, gp, q.key, q.source, verified)
+		}
+		r.ID = q.id
+		s.publishConsoleEvidence(parent, q.key, r, q.source, policy, -1)
 	}
 	if budgetBlocked {
 		return false, core.ErrBudgetExhausted
 	}
 	if rawScanned < 256 && len(eligible) < 24 && !retryWithoutGate {
-		s.lastVerifyPolicy = policy
+		if !budgetFull {
+			s.lastVerifyPolicy = policy
+		}
 		return false, nil
 	}
 	return true, nil
@@ -903,60 +917,76 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 // Observe reuses an actual successful resolver health check. Optimistic starts
 // and prepared sessions without health evidence do not call this method.
 func (s *Service) Observe(ctx context.Context, t *core.Title, r core.Release) {
-	defer s.clearVisibility()
-	if t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) {
-		return
+	if complete := s.BeginObservation(ctx, t, r); complete != nil {
+		complete(ctx, r)
 	}
-	if season := releaseSeasonKey(t); season != 0 {
-		s.RevealSeason(ctx, season)
+}
+
+// BeginObservation captures the descriptor revision before playback checks it.
+func (s *Service) BeginObservation(ctx context.Context, t *core.Title, r core.Release) func(context.Context, core.Release) {
+	if t == nil || t.Adult || (!t.IsReleased(s.now()) && t.Type != core.TypeEpisode) {
+		return nil
 	}
 	if r.Info.Title == "" && r.Name != "" {
 		r.Info = releaseparse.Parse(r.Name)
 	}
-	_, reason, err := s.d.Validator.FeedCandidate(ctx, t, r)
-	if err != nil || reason != "" {
-		return
-	}
-	var f core.ReleaseFeed
-	for _, src := range s.d.Feeds.FeedSources() {
-		if src.Name == r.Indexer || src.ID == r.Indexer {
-			f = src
-			break
-		}
-	}
-	if f.ID == "" {
+	sources := snapshotSources(s.d.Feeds.FeedSources())
+	f := sources.origin(r)
+	attributable := f.ID != "" || sources.canUseProbeOrigin(r)
+	if f.ID == "" && attributable {
 		f = core.ReleaseFeed{ID: "probe", Name: cmp.Or(r.Indexer, "playback"), Generation: "probe", Protocol: r.Protocol, Supported: true}
 	}
-	if r.ID == "" {
-		_ = s.openGate(ctx, s.currentGatePolicy(), t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
-		return
-	}
 	policy := s.policy()
-	if err := s.remember(ctx, f, *t, r, policy); err != nil {
-		return
+	gp := s.currentGatePolicy()
+	guard, args, captureErr := s.captureObservation(ctx, f, t.Key, r.ID)
+	return func(ctx context.Context, checked core.Release) {
+		if season := releaseSeasonKey(t); season != 0 {
+			s.RevealSeason(ctx, season)
+		}
+		if captureErr != nil || !attributable {
+			return
+		}
+		if checked.Info.Title == "" && checked.Name != "" {
+			checked.Info = releaseparse.Parse(checked.Name)
+		}
+		_, reason, err := s.d.Validator.FeedCandidate(ctx, t, checked)
+		if err != nil || reason != "" {
+			return
+		}
+		if r.ID == "" {
+			_ = s.openGate(ctx, gp, t.Key, cmp.Or(r.Indexer, "playback"), s.now().Unix())
+			return
+		}
+		// The resolver adds content hashes while fetching. Keep them in the payload
+		// and use the descriptor seen before the check as the material identity.
+		digest := observationDigest(r)[:65] + releasePolicyDigest(checked)
+		revision, err := s.writeObservation(ctx, f, *t, checked, policy, digest, guard, args...)
+		if err != nil {
+			return
+		}
+		defer s.clearVisibility()
+		s.recordVerifiedRelease(ctx, f, *t, checked, revision, policy, playbackEvidenceReason, -1, gp)
 	}
-	s.recordVerifiedRelease(ctx, f, *t, r, policy, playbackEvidenceReason, -1, s.currentGatePolicy())
 }
 
 // Candidates serves remembered descriptors locally; playback still applies its
 // exact viewer/device policy and validates the selected source.
 func (s *Service) Candidates(ctx context.Context, t *core.Title) []core.Release {
-	rows, err := s.db.QueryContext(ctx, `SELECT source_id,generation,payload FROM availability_releases WHERE rating_key=? ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, t.Key)
+	args := []any{t.Key}
+	allowed := []string{"(source_id='probe' AND generation='probe')"}
+	for _, feed := range s.d.Feeds.FeedSources() {
+		allowed = append(allowed, "(source_id=? AND generation=?)")
+		args = append(args, feed.ID, feed.Generation)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload FROM availability_releases WHERE rating_key=? AND (`+strings.Join(allowed, " OR ")+`) ORDER BY verified_at DESC,last_seen DESC LIMIT 24`, args...)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
-	current := map[string]string{}
-	for _, f := range s.d.Feeds.FeedSources() {
-		current[f.ID] = f.Generation
-	}
 	var out []core.Release
 	for rows.Next() {
-		var id, gen, raw string
-		if rows.Scan(&id, &gen, &raw) != nil {
-			continue
-		}
-		if !(id == "probe" && gen == "probe") && current[id] != gen {
+		var raw string
+		if rows.Scan(&raw) != nil {
 			continue
 		}
 		if r, e := s.decode(raw); e == nil {

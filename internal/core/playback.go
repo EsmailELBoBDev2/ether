@@ -309,8 +309,15 @@ type PlaybackSourceDisplay struct {
 	SourceOrigin string `json:"sourceOrigin,omitempty"`
 }
 
+type PlaybackArchive struct {
+	ChannelID, ProgrammeID string
+	Start, End             time.Time
+}
+
 type PlaySession struct {
-	Screen ScreenSize `json:"screen,omitzero"`
+	// Archive identifies a finite Live TV airing or an explicit archive range.
+	Archive *PlaybackArchive `json:"-"`
+	Screen  ScreenSize       `json:"screen,omitzero"`
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
 
@@ -528,6 +535,8 @@ type EncoderStatus struct {
 	PlayerPosition *time.Duration `json:"playerPosition,omitempty"`
 	Runway         *time.Duration `json:"runway,omitempty"`
 	Decision       Decision       `json:"decision"`
+	// OutputBitrateKbps includes the active encoder's video target and audio.
+	OutputBitrateKbps int `json:"-"`
 	// Rung is the ABR rung the active run encodes ("" or "base" for the
 	// session's primary decision).
 	Rung               string        `json:"rung,omitempty"`

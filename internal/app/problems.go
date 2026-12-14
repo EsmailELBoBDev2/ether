@@ -326,7 +326,11 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 		if h.Code == "device_unconfirmed" {
 			continue
 		}
-		rec.Steps = append(rec.Steps, problems.TimelineEntry{At: rec.Finished, Kind: problems.KindEvent, Text: h.Text})
+		at := rec.Finished
+		if h.At != nil {
+			at = *h.At
+		}
+		rec.Steps = append(rec.Steps, problems.TimelineEntry{At: at, Kind: problems.KindEvent, Text: h.Text})
 	}
 	return svc.RecordOwner(ctx, rec)
 }

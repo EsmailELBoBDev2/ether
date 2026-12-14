@@ -17,10 +17,6 @@ func (c *Catalog) consoleMergedKeys(ctx context.Context, where string, args []an
 		return keys, err
 	}
 	specs := append([]core.SortSpec{{Sort: q.Sort, Desc: q.Desc}}, q.SecondarySorts...)
-	columns := []string{"t.key"}
-	for _, s := range specs {
-		columns = append(columns, sortColumn("t", s.Sort))
-	}
 	type row struct {
 		key  core.RatingKey
 		vals []any
@@ -38,11 +34,17 @@ func (c *Catalog) consoleMergedKeys(ctx context.Context, where string, args []an
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
 		typed := q.Filter
 		typed.Type = typ
+		typedQuery := q
+		typedQuery.Filter = typed
+		columns := []string{"t.key"}
+		for _, s := range specs {
+			columns = append(columns, browseSortColumn("t", typ, s.Sort))
+		}
 		typedWhere, typedArgs, err := c.browseWhere(typed)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM catalog_titles t`+hint+` WHERE `+typedWhere+` AND t.type=? ORDER BY `+browseOrder(q)+`, t.key ASC LIMIT ?`, append(append([]any{}, typedArgs...), string(typ), offset+limit)...)
+		rows, err := c.db.QueryContext(ctx, `SELECT `+strings.Join(columns, ",")+` FROM catalog_titles t`+hint+` WHERE `+typedWhere+` AND t.type=? ORDER BY `+browseOrder(typedQuery)+`, t.key ASC LIMIT ?`, append(append([]any{}, typedArgs...), string(typ), offset+limit)...)
 		if err != nil {
 			return nil, err
 		}

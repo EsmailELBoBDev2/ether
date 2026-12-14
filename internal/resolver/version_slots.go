@@ -134,18 +134,26 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		return slots, err
 	}
 	if labels && core.LocalResponse(ctx) {
-		versions, err := s.detailVariantRead(req, limit, true)
+		if req.Title == nil {
+			return nil, fmt.Errorf("resolver: nil title")
+		}
+		key, err := s.detailVariantKey(req, limit, true)
+		if err != nil {
+			return nil, err
+		}
+		searchExpires := s.detailSearchExpiry(req)
+		versions, fresh, err := s.detailVariantRead(req, limit, key, searchExpires)
 		if err != nil {
 			return versions, err
 		}
 		versions = s.filterCachedLocalVariants(ctx, req, versions)
-		if req.Title != nil && core.ColdDetail(ctx, req.Title.Key) {
-			// The already-cached search or a native local file can supply tracks
-			// before a background version snapshot exists. Plugin ranking remains
-			// off the read path.
+		if core.ColdDetail(ctx, req.Title.Key) {
 			entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
 			searchWarm := found && !entry.incomplete
-			if len(versions) == 0 || versions[0].Release.ID == versions[0].ID {
+			if !fresh || len(versions) == 0 || versions[0].Release.ID == versions[0].ID {
+				// The already-cached search or a native local file can supply tracks
+				// before a background version snapshot exists. Plugin ranking remains
+				// off the read path.
 				results := slices.Clone(entry.results)
 				for _, r := range s.nativeLocalFilesFor(ctx, req) {
 					results = withRelease(results, r)
@@ -154,7 +162,10 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 					dec := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
 					if !usesPluginRanking(dec.profile) {
 						if cached, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(cached) > 0 {
-							versions = cached
+							if searchWarm {
+								cached = s.cacheDetailVariantsAt(key, req, cached, searchExpires)
+							}
+							versions = s.filterCachedLocalVariants(ctx, req, cached)
 						}
 					}
 				}
@@ -393,6 +404,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	partialLive := false
 	var menuKey [32]byte
 	var keyErr error
+	var searchExpires time.Time
 	if labels {
 		search := s.titleSearchRequest(req.Title)
 		if allowLive {
@@ -411,6 +423,9 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		if ok {
 			results = slices.Clone(entry.results)
 			searchWarm = !entry.incomplete
+			if searchWarm {
+				searchExpires = entry.expires
+			}
 			if entry.incomplete {
 				partialLive = true
 			}
@@ -427,7 +442,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 	}
 	versions, err := s.versionSlotsWithResults(ctx, req, limit, labels, results, searchWarm)
 	if allowLive && labels && keyErr == nil && err == nil && len(versions) > 0 && !partialLive {
-		versions = s.cacheDetailVariantsAt(menuKey, req, versions)
+		versions = s.cacheDetailVariantsAt(menuKey, req, versions, searchExpires)
 	}
 	return versions, partialLive, err
 }
@@ -614,27 +629,17 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	return out, nil
 }
 
-// dedupeVersionSlots drops a filled slot whose release is already listed by
-// an earlier slot: the same release from two indexers (two IDs, one exact
-// size), including a remembered or pinned pick that resolves to it.
+// dedupeVersionSlots keeps the first slot for each file, including a
+// remembered or pinned pick that resolves to an already listed file.
 func dedupeVersionSlots(in []core.ReleaseVariant) []core.ReleaseVariant {
 	out := in[:0]
-	seenID := map[string]bool{}
-	seenSize := map[int64]bool{}
+	var listed []core.Release
 	for _, v := range in {
-		placeholder := v.Release.ID == "" || strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
-		if !placeholder {
-			size := v.Info.Size
-			if size <= 0 || v.Info.Estimated {
-				size = v.Release.Size
-			}
-			if seenID[v.Release.ID] || (size > 0 && seenSize[size]) {
+		if v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix) {
+			if containsReleaseFile(listed, v.Release) {
 				continue
 			}
-			seenID[v.Release.ID] = true
-			if size > 0 {
-				seenSize[size] = true
-			}
+			listed = append(listed, v.Release)
 		}
 		out = append(out, v)
 	}
@@ -889,17 +894,11 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 	if len(ranked) == 0 && auto.ID == "" {
 		return out
 	}
-	used := map[string]bool{}
+	var picked []core.Release
 	keys := map[string]bool{}
-	// The same release listed by two indexers has two IDs but one exact
-	// byte size; it fills one slot, never two.
-	sizes := map[int64]bool{}
 	take := func(r core.Release) {
-		used[r.ID] = true
+		picked = append(picked, r)
 		keys[variantKey(r.Info)] = true
-		if r.Size > 0 {
-			sizes[r.Size] = true
-		}
 	}
 	for i, slot := range slots {
 		if slot.Kind == "auto" && auto.ID != "" {
@@ -929,7 +928,7 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 					continue
 				}
 				for _, c := range ranked {
-					if c.rel.ID == req.PlayedRelease && !used[c.rel.ID] && (c.rel.Size <= 0 || !sizes[c.rel.Size]) {
+					if c.rel.ID == req.PlayedRelease && !containsReleaseFile(picked, c.rel) {
 						out[i] = c.rel
 						take(c.rel)
 						break
@@ -954,7 +953,7 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 				}
 				continue
 			}
-			if used[r.ID] || (r.Size > 0 && sizes[r.Size]) {
+			if containsReleaseFile(picked, r) {
 				continue
 			}
 			match := false

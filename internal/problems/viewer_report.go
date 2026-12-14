@@ -95,7 +95,7 @@ func (s *Service) recordViewerReport(ctx context.Context, userID int64, o Occurr
 	if muted {
 		return false, nil, ErrReportMuted
 	}
-	opened, reopened, r, _, err := s.recordInTx(ctx, tx, o)
+	opened, reopened, r, _, err := s.recordInTx(ctx, tx, o, nil)
 	if err != nil {
 		return false, nil, err
 	}

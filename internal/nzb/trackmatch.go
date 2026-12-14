@@ -148,16 +148,14 @@ func MatchTrackIndex(names []string, want TrackHint, mimeFilter string) (idx int
 		}
 	}
 	if wantTitle != "" {
-		if i, ok, ambig := matchTrackByTitle(byNum, wantTitle, strippedTitle); ok || ambig {
-			return i, ok, ambig
-		}
-		if want.Number <= 0 {
-			if i, ok, ambig := matchTrackByTitle(byDisc, wantTitle, strippedTitle); ok || ambig {
-				return i, ok, ambig
+		// Prefer the requested slot and disc within each title rank. Search
+		// the other slots for the exact edition before relaxing the title.
+		for _, relaxed := range []bool{false, true} {
+			for _, group := range [][]parsedTrack{byNum, byDisc, cands} {
+				if i, ok, ambig := matchTrackByTitle(group, wantTitle, strippedTitle, relaxed); ok || ambig {
+					return i, ok, ambig
+				}
 			}
-		}
-		if i, ok, ambig := matchTrackByTitle(cands, wantTitle, strippedTitle); ok || ambig {
-			return i, ok, ambig
 		}
 	}
 	if len(byNum) == 0 && want.Disc <= 1 && want.Number > 0 {
@@ -467,46 +465,55 @@ func trackTitleKey(title string) string {
 	}, title)
 }
 
-func trackTitleKeys(stem string) []string {
+func trackTitleKeys(stem string, relaxed bool) []string {
 	title := strings.TrimLeftFunc(trackNameWithoutNumber(stem), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
-	keys := []string{trackTitleKey(stem), trackTitleKey(title), trackTitleKey(stripTitleEdition(title))}
+	editionKey := trackTitleKey
+	if relaxed {
+		editionKey = func(s string) string { return trackTitleKey(stripTitleEdition(s)) }
+	}
+	keys := []string{editionKey(stem), editionKey(title)}
 	// A spaced separator after a standalone track number may introduce a
 	// title that starts with digits (e.g. "02 - 02 Degrees").
 	if sep := reTitleSeparator.FindStringIndex(stem); sep != nil {
 		prefix := stem[:sep[0]]
 		if m := reFileLeadNum.FindStringIndex(prefix); m != nil && m[1] == len(prefix) {
-			numberedTitle := stem[sep[1]:]
-			keys = append(keys, trackTitleKey(numberedTitle), trackTitleKey(stripTitleEdition(numberedTitle)))
+			keys = append(keys, editionKey(stem[sep[1]:]))
 		}
 	}
 	// Artist - Title and Artist - Track Number - Title both occur in
 	// compilations. Scene filenames also use bare dashes between fields
 	// with underscores between words.
-	withoutEdition := stripTitleEdition(title)
-	if fields := reTitleSeparator.Split(withoutEdition, -1); len(fields) > 1 {
-		keys = append(keys, trackTitleKey(fields[len(fields)-1]))
-	} else if !strings.ContainsAny(withoutEdition, " \t") {
-		fields := strings.Split(withoutEdition, "-")
+	if relaxed {
+		title = stripTitleEdition(title)
+	}
+	if fields := reTitleSeparator.Split(title, -1); len(fields) > 1 {
+		keys = append(keys, editionKey(fields[len(fields)-1]))
+	} else if !strings.ContainsAny(title, " \t") {
+		fields := strings.Split(title, "-")
 		// Numbered scene filenames may omit the release group after the title.
 		lead := reFileLeadNum.FindStringSubmatchIndex(stem)
 		numbered := lead != nil && strings.HasPrefix(stem[lead[3]:], "-")
 		if len(fields) == 3 || len(fields) == 2 && numbered {
-			keys = append(keys, trackTitleKey(fields[1]))
+			keys = append(keys, editionKey(fields[1]))
 		}
 	}
 	return keys
 }
 
-func matchTrackByTitle(cands []parsedTrack, title, stripped string) (int, bool, bool) {
-	for _, want := range []string{title, stripped} {
+func matchTrackByTitle(cands []parsedTrack, title, stripped string, relaxed bool) (int, bool, bool) {
+	wants := []string{title}
+	if relaxed && stripped != title {
+		wants = append(wants, stripped)
+	}
+	for _, want := range wants {
 		if want == "" {
 			continue
 		}
 		match := -1
 		for _, cand := range cands {
-			if !slices.Contains(trackTitleKeys(cand.stem), want) {
+			if !slices.Contains(trackTitleKeys(cand.stem, relaxed), want) {
 				continue
 			}
 			if match >= 0 {

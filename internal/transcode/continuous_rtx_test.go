@@ -7,7 +7,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,17 +18,11 @@ import (
 type simRTXRunner struct {
 	ExecRunner
 	ffmpeg    string
-	mu        sync.Mutex
-	rtxCalls  [][]string
 	failStart atomic.Bool
 	crashTick atomic.Int64 // >0: close process after Nms
 }
 
 func (r *simRTXRunner) StartRTX(cmd Command) (Process, error) {
-	r.mu.Lock()
-	r.rtxCalls = append(r.rtxCalls, append([]string(nil), cmd.Args...))
-	r.mu.Unlock()
-
 	if r.failStart.Load() {
 		return nil, errors.New("simulated NVEncC start failure")
 	}
@@ -110,21 +103,6 @@ func (r *simRTXRunner) StartRTX(cmd Command) (Process, error) {
 		}()
 	}
 	return proc, nil
-}
-
-func (r *simRTXRunner) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.rtxCalls)
-}
-
-func (r *simRTXRunner) lastArgs() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.rtxCalls) == 0 {
-		return nil
-	}
-	return r.rtxCalls[len(r.rtxCalls)-1]
 }
 
 func TestContinuousRTXEligibilityAndArgs(t *testing.T) {

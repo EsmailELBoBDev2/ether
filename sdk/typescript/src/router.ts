@@ -547,18 +547,17 @@ export function plugin<S = Record<string, unknown>>(
       if (Object.keys(decoded.errors).length > 0) {
         return okResponse({ errors: decoded.errors });
       }
-      if (routes.configure) {
-        const nextCtx: PluginContext<S> = { ...ctx, settings: decoded.settings };
-        return mapResult(routes.configure(decoded.settings, nextCtx), (res) => {
-          const errors = res?.errors ?? {};
-          if (Object.keys(errors).length === 0) {
-            currentSettings = decoded.settings;
-          }
-          return okResponse({ errors });
-        });
-      }
-      currentSettings = decoded.settings;
-      return okResponse({ errors: {} });
+      const accept = (result?: ConfigureResponse | void): RawResponse => {
+        const errors = result?.errors ?? {};
+        if (Object.keys(errors).length === 0) {
+          currentSettings = decoded.settings;
+        }
+        return okResponse({ errors });
+      };
+      if (!routes.configure) return accept();
+
+      const nextCtx: PluginContext<S> = { ...ctx, settings: decoded.settings };
+      return mapResult(routes.configure(decoded.settings, nextCtx), accept);
     }
 
     if (method === "POST" && path === "/ether/subtitles/download") {

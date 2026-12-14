@@ -5,15 +5,20 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/sdk/instrumentation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -37,6 +42,7 @@ const (
 	defaultOTLPEndpoint = "http://localhost:4318"
 	defaultOTLPTimeout  = 10 * time.Second
 	tracesPath          = "/v1/traces"
+	maxOTLPResponseSize = 64 << 10
 	// Field 1 of ExportTraceServiceRequest is `repeated ResourceSpans resource_spans`.
 	exportRequestResourceSpansField = protowire.Number(1)
 )
@@ -50,6 +56,7 @@ type otlpClient struct {
 	timeout  time.Duration
 	client   *http.Client
 	lifetime context.Context
+	closed   atomic.Bool
 }
 
 // newOTLPClient reads one signal's settings. The signal-specific endpointVar
@@ -71,10 +78,7 @@ func newOTLPClient(signal, base, endpointVar, headersVar, path string) *otlpClie
 	if headers == "" {
 		headers = os.Getenv("OTEL_EXPORTER_OTLP_HEADERS")
 	}
-	timeout := defaultOTLPTimeout
-	if ms, err := strconv.Atoi(os.Getenv("OTEL_EXPORTER_OTLP_TIMEOUT")); err == nil && ms > 0 {
-		timeout = time.Duration(ms) * time.Millisecond
-	}
+	timeout := envMilliseconds("OTEL_EXPORTER_OTLP_TIMEOUT", defaultOTLPTimeout)
 	return &otlpClient{
 		signal:   signal,
 		endpoint: endpoint,
@@ -85,6 +89,15 @@ func newOTLPClient(signal, base, endpointVar, headersVar, path string) *otlpClie
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// envMilliseconds checks the range before multiplying into a time.Duration.
+func envMilliseconds(name string, fallback time.Duration) time.Duration {
+	ms, err := strconv.ParseInt(os.Getenv(name), 10, 64)
+	if err != nil || ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) {
+		return fallback
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // spanExporter implements sdktrace.SpanExporter over OTLP/HTTP protobuf.
@@ -118,21 +131,31 @@ func parseHeaders(s string) map[string]string {
 
 // ExportSpans sends one batch of ended spans.
 func (e *spanExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	if e.closed.Load() {
+		return sdkmetric.ErrExporterShutdown
+	}
 	if len(spans) == 0 {
 		return nil
 	}
-	body := encodeRepeated(exportRequestResourceSpansField, buildResourceSpans(spans))
+	body, err := encodeRepeated(exportRequestResourceSpansField, buildResourceSpans(spans))
+	if err != nil {
+		return fmt.Errorf("otlp traces request could not be encoded: %w", err)
+	}
 	return e.post(ctx, body)
 }
 
-// Shutdown releases idle connections. Spans are flushed by the batcher before this runs.
-func (e *spanExporter) Shutdown(context.Context) error {
-	e.client.CloseIdleConnections()
+// Shutdown closes the exporter after its SDK reader or batcher has drained.
+func (c *otlpClient) Shutdown(context.Context) error {
+	c.closed.Store(true)
+	c.client.CloseIdleConnections()
 	return nil
 }
 
 // post sends one encoded export request and treats any non-2xx reply as an error.
 func (c *otlpClient) post(ctx context.Context, body []byte) error {
+	if c.closed.Load() {
+		return sdkmetric.ErrExporterShutdown
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	if c.lifetime != nil {
@@ -158,34 +181,113 @@ func (c *otlpClient) post(ctx context.Context, body []byte) error {
 		return fmt.Errorf("otlp %s transport failed", c.signal)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 != 2 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxOTLPResponseSize))
 		return fmt.Errorf("otlp %s export: HTTP %d", c.signal, resp.StatusCode)
 	}
+	reply, err := io.ReadAll(io.LimitReader(resp.Body, maxOTLPResponseSize+1))
+	if err != nil {
+		return fmt.Errorf("otlp %s export reply could not be read", c.signal)
+	}
+	if len(reply) > maxOTLPResponseSize {
+		return fmt.Errorf("otlp %s export reply is too large", c.signal)
+	}
+	rejected, warning, ok := exportPartialSuccess(reply)
+	if !ok {
+		return fmt.Errorf("otlp %s export reply is invalid", c.signal)
+	}
+	// The SDK reports this error and does not retry the accepted records.
+	if rejected > 0 {
+		unit := "spans"
+		if c.signal == "metrics" {
+			unit = "data points"
+		}
+		return fmt.Errorf("otlp %s export: collector rejected %d %s", c.signal, rejected, unit)
+	}
+	if warning {
+		return fmt.Errorf("otlp %s export: collector accepted the batch with a warning", c.signal)
+	}
 	return nil
+}
+
+// Both collector responses use field 1 for partial_success. Its fields are
+// rejected item count (1) and error message (2). Read them without linking gRPC.
+func exportPartialSuccess(reply []byte) (rejected int64, warning, ok bool) {
+	for len(reply) != 0 {
+		num, typ, n := protowire.ConsumeTag(reply)
+		if n < 0 {
+			return 0, false, false
+		}
+		reply = reply[n:]
+		if num != 1 || typ != protowire.BytesType {
+			n = protowire.ConsumeFieldValue(num, typ, reply)
+			if n < 0 {
+				return 0, false, false
+			}
+			reply = reply[n:]
+			continue
+		}
+		var partial []byte
+		partial, n = protowire.ConsumeBytes(reply)
+		if n < 0 {
+			return 0, false, false
+		}
+		reply = reply[n:]
+		for len(partial) != 0 {
+			num, typ, n = protowire.ConsumeTag(partial)
+			if n < 0 {
+				return 0, false, false
+			}
+			partial = partial[n:]
+			switch {
+			case num == 1 && typ == protowire.VarintType:
+				var count uint64
+				count, n = protowire.ConsumeVarint(partial)
+				if count > math.MaxInt64 {
+					return 0, false, false
+				}
+				rejected = int64(count)
+			case num == 2 && typ == protowire.BytesType:
+				var message []byte
+				message, n = protowire.ConsumeBytes(partial)
+				if !utf8.Valid(message) {
+					return 0, false, false
+				}
+				warning = len(message) != 0
+			default:
+				n = protowire.ConsumeFieldValue(num, typ, partial)
+			}
+			if n < 0 {
+				return 0, false, false
+			}
+			partial = partial[n:]
+		}
+	}
+	return rejected, warning, true
 }
 
 // encodeRepeated writes a request message whose only content is a repeated
 // message field num, such as ExportTraceServiceRequest{resource_spans} or
 // ExportMetricsServiceRequest{resource_metrics}, by hand. Each element is
 // marshaled on its own, so the grpc-bearing collector package is not needed.
-func encodeRepeated[M proto.Message](num protowire.Number, msgs []M) []byte {
+func encodeRepeated[M proto.Message](num protowire.Number, msgs []M) ([]byte, error) {
 	var b []byte
 	for _, m := range msgs {
 		raw, err := proto.Marshal(m)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		b = protowire.AppendTag(b, num, protowire.BytesType)
 		b = protowire.AppendBytes(b, raw)
 	}
-	return b
+	return b, nil
 }
 
 // scopeKey groups spans under one ResourceSpans by instrumentation scope.
 type scopeKey struct {
 	rs                    *tracepb.ResourceSpans
 	name, version, schema string
+	attributes            attribute.Distinct
 }
 
 // buildResourceSpans groups spans by resource and instrumentation scope.
@@ -199,19 +301,17 @@ func buildResourceSpans(spans []sdktrace.ReadOnlySpan) []*tracepb.ResourceSpans 
 		if rs == nil {
 			rs = &tracepb.ResourceSpans{
 				Resource:  &resourcepb.Resource{Attributes: toKeyValues(res.Attributes())},
-				SchemaUrl: res.SchemaURL(),
+				SchemaUrl: otlpString(res.SchemaURL()),
 			}
 			byRes[res] = rs
 			out = append(out, rs)
 		}
 		sc := s.InstrumentationScope()
-		key := scopeKey{rs: rs, name: sc.Name, version: sc.Version, schema: sc.SchemaURL}
+		key := scopeKey{rs: rs, name: sc.Name, version: sc.Version, schema: sc.SchemaURL, attributes: sc.Attributes.Equivalent()}
 		ss := byScope[key]
 		if ss == nil {
-			ss = &tracepb.ScopeSpans{
-				Scope:     &commonpb.InstrumentationScope{Name: sc.Name, Version: sc.Version},
-				SchemaUrl: sc.SchemaURL,
-			}
+			scope, schema := toScope(sc)
+			ss = &tracepb.ScopeSpans{Scope: scope, SchemaUrl: schema}
 			byScope[key] = ss
 			rs.ScopeSpans = append(rs.ScopeSpans, ss)
 		}
@@ -220,20 +320,34 @@ func buildResourceSpans(spans []sdktrace.ReadOnlySpan) []*tracepb.ResourceSpans 
 	return out
 }
 
+func toScope(sc instrumentation.Scope) (*commonpb.InstrumentationScope, string) {
+	return &commonpb.InstrumentationScope{
+		Name:       otlpString(sc.Name),
+		Version:    otlpString(sc.Version),
+		Attributes: toKeyValues(sc.Attributes.ToSlice()),
+	}, otlpString(sc.SchemaURL)
+}
+
+func remoteContextFlags(remote bool) uint32 {
+	flags := uint32(tracepb.SpanFlags_SPAN_FLAGS_CONTEXT_HAS_IS_REMOTE_MASK)
+	if remote {
+		flags |= uint32(tracepb.SpanFlags_SPAN_FLAGS_CONTEXT_IS_REMOTE_MASK)
+	}
+	return flags
+}
+
 func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 	sc := s.SpanContext()
 	tid := sc.TraceID()
 	sid := sc.SpanID()
-	// Bits 8 and 9 (SPAN_FLAGS_CONTEXT_HAS_IS_REMOTE, _IS_REMOTE) describe the parent.
-	flags := uint32(sc.TraceFlags()) | 0x100
-	if s.Parent().IsRemote() {
-		flags |= 0x200
-	}
+	// The span's remoteness bits describe the parent context.
+	flags := uint32(sc.TraceFlags()) | remoteContextFlags(s.Parent().IsRemote())
 	sp := &tracepb.Span{
 		TraceId:                tid[:],
+		TraceState:             sc.TraceState().String(),
 		SpanId:                 sid[:],
 		Flags:                  flags,
-		Name:                   s.Name(),
+		Name:                   otlpString(s.Name()),
 		Kind:                   tracepb.Span_SpanKind(s.SpanKind()),
 		StartTimeUnixNano:      uint64(s.StartTime().UnixNano()),
 		EndTimeUnixNano:        uint64(s.EndTime().UnixNano()),
@@ -250,7 +364,7 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 	for _, ev := range s.Events() {
 		sp.Events = append(sp.Events, &tracepb.Span_Event{
 			TimeUnixNano:           uint64(ev.Time.UnixNano()),
-			Name:                   ev.Name,
+			Name:                   otlpString(ev.Name),
 			Attributes:             toKeyValues(ev.Attributes),
 			DroppedAttributesCount: uint32(ev.DroppedAttributeCount),
 		})
@@ -260,6 +374,8 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 		lsid := l.SpanContext.SpanID()
 		sp.Links = append(sp.Links, &tracepb.Span_Link{
 			TraceId:                ltid[:],
+			TraceState:             l.SpanContext.TraceState().String(),
+			Flags:                  uint32(l.SpanContext.TraceFlags()) | remoteContextFlags(l.SpanContext.IsRemote()),
 			SpanId:                 lsid[:],
 			Attributes:             toKeyValues(l.Attributes),
 			DroppedAttributesCount: uint32(l.DroppedAttributeCount),
@@ -269,7 +385,7 @@ func toSpan(s sdktrace.ReadOnlySpan) *tracepb.Span {
 }
 
 func toStatus(c codes.Code, desc string) *tracepb.Status {
-	st := &tracepb.Status{Message: desc}
+	st := &tracepb.Status{Message: otlpString(desc)}
 	switch c {
 	case codes.Ok:
 		st.Code = tracepb.Status_STATUS_CODE_OK
@@ -287,7 +403,7 @@ func toKeyValues(attrs []attribute.KeyValue) []*commonpb.KeyValue {
 	}
 	out := make([]*commonpb.KeyValue, 0, len(attrs))
 	for _, kv := range attrs {
-		out = append(out, &commonpb.KeyValue{Key: string(kv.Key), Value: toAnyValue(kv.Value)})
+		out = append(out, &commonpb.KeyValue{Key: otlpString(string(kv.Key)), Value: toAnyValue(kv.Value)})
 	}
 	return out
 }
@@ -301,7 +417,18 @@ func toAnyValue(v attribute.Value) *commonpb.AnyValue {
 	case attribute.FLOAT64:
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_DoubleValue{DoubleValue: v.AsFloat64()}}
 	case attribute.STRING:
-		return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v.AsString()}}
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: otlpString(v.AsString())}}
+	case attribute.BYTESLICE:
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_BytesValue{BytesValue: v.AsByteSlice()}}
+	case attribute.SLICE:
+		items := v.AsSlice()
+		vals := make([]*commonpb.AnyValue, 0, len(items))
+		for _, item := range items {
+			vals = append(vals, toAnyValue(item))
+		}
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: vals}}}
+	case attribute.MAP:
+		return &commonpb.AnyValue{Value: &commonpb.AnyValue_KvlistValue{KvlistValue: &commonpb.KeyValueList{Values: toKeyValues(v.AsMap())}}}
 	case attribute.BOOLSLICE:
 		var vals []*commonpb.AnyValue
 		for _, x := range v.AsBoolSlice() {
@@ -323,9 +450,15 @@ func toAnyValue(v attribute.Value) *commonpb.AnyValue {
 	case attribute.STRINGSLICE:
 		var vals []*commonpb.AnyValue
 		for _, x := range v.AsStringSlice() {
-			vals = append(vals, &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: x}})
+			vals = append(vals, &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: otlpString(x)}})
 		}
 		return &commonpb.AnyValue{Value: &commonpb.AnyValue_ArrayValue{ArrayValue: &commonpb.ArrayValue{Values: vals}}}
 	}
-	return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v.String()}}
+	return &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: otlpString(v.String())}}
+}
+
+// otlpString repairs malformed text at the protobuf boundary so one invalid
+// field cannot prevent export of the other records in the batch.
+func otlpString(s string) string {
+	return strings.ToValidUTF8(s, "\uFFFD")
 }

@@ -449,6 +449,9 @@ func (a *App) buildAdmin() http.Handler {
 	cfg := a.cfg.Read()
 	deps.SetupCode = admin.NewSetupCode(a.opts.DataDir, a.log,
 		a.proxyAuth == nil && !cfg.SetupComplete && !cfg.Plex.Claimed && !deps.OwnerConfigured(context.Background()))
+	if a.streamRT != nil {
+		deps.ConsoleStream = a.streamRT.hub
+	}
 	h := admin.NewHandler(deps)
 	a.adminRoutes = h
 	if a.streamRT != nil {

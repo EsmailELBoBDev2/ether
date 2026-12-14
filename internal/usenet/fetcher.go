@@ -27,7 +27,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/telemetry"
 	"github.com/braedonsaunders/ether/internal/yenc"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Defaults for Options.
@@ -567,7 +570,7 @@ func bodyOutcome(err error) string {
 }
 
 // logBodyFetch is called only when debug logging is enabled.
-func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, wire int64, duration, poolWait time.Duration, hedged bool, err error) {
+func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, byteField string, bytes int64, duration, poolWait time.Duration, hedged bool, err error) {
 	n := f.bodyLogSeq.Add(1)
 	if n%50 != 1 && duration < 500*time.Millisecond {
 		return
@@ -579,7 +582,7 @@ func (f *Fetcher) logBodyFetch(p *pool, prio core.Priority, part *yenc.Part, wir
 	f.log.Debug("usenet: body fetched",
 		"provider", cmp.Or(p.cfg.Name, p.cfg.ID),
 		"prio", prio,
-		"wire_bytes", wire,
+		byteField, bytes,
 		"decoded_bytes", decoded,
 		"duration", duration,
 		"pool_wait", poolWait,
@@ -597,7 +600,7 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 	req := routeReq{prio: rprio}
 	metered := core.MeteredUsenetBody(ctx)
 	if !metered {
-		req.joinable = func(p *pool) bool { return p.joinable(id, groups, rprio) }
+		req.joinable = func(p *pool) bool { return p.joinableLimited(id, groups, rprio, articleDecodeLimit(ctx)) }
 	}
 	err := f.each(ctx, id, "fetch-body", req, func(ctx context.Context, p *pool) error {
 		if core.IsBackgroundCheck(ctx) {
@@ -624,12 +627,16 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		debug := debuggate.Enabled(ctx, f.log)
 		var start time.Time
 		var poolWait *time.Duration
-		bctx, bspan := beginBodySpan(ctx, p, prio)
-		if debug || bspan != nil {
+		bctx := ctx
+		var waitSpan trace.Span
+		if telemetry.Enabled() {
+			bctx, waitSpan = startBodyTrace(ctx, prio, "usenet.body.wait", telemetryProvider(p))
+		}
+		if debug || waitSpan != nil {
 			poolWait = new(time.Duration)
 			bctx = context.WithValue(bctx, poolWaitKey{}, poolWait)
 		}
-		if prio == core.PriorityLive || debug || bspan != nil {
+		if prio == core.PriorityLive || debug {
 			start = time.Now()
 		}
 		var wire int64
@@ -638,15 +645,19 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		if e == nil {
 			e = validateArticleSlot(ctx, part)
 		}
-		if bspan != nil {
+		if waitSpan != nil {
 			hedged, _ := ctx.Value(hedgedKey{}).(*atomic.Bool)
-			bspan.end(p, prio, part, wire, *poolWait, time.Since(start), hedged, e)
+			waitSpan.SetAttributes(
+				attribute.Bool("usenet.hedged", hedged != nil && hedged.Load()),
+				attribute.Int64("usenet.pool_wait_ms", poolWait.Milliseconds()),
+			)
+			finishBodyTrace(waitSpan, bodyTraceOutcome(ctx, e))
 		}
 		if e == nil && prio == core.PriorityLive {
 			p.noteLiveFetch(time.Since(start))
 		}
 		if debug {
-			f.logBodyFetch(p, prio, part, wire, time.Since(start), *poolWait, false, e)
+			f.logBodyFetch(p, prio, part, "settlement_bytes", wire, time.Since(start), *poolWait, false, e)
 		}
 		return e
 	})
@@ -658,7 +669,16 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 // spend the probe's allowance or be interrupted by its byte limit.
 func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio core.Priority) (*yenc.Part, error) {
 	var part *yenc.Part
-	err := p.withConn(ctx, prio, func(c *Conn) error {
+	var waitStart time.Time
+	if telemetry.Enabled() {
+		waitStart = time.Now()
+	}
+	err := p.withConn(ctx, prio, func(c *Conn) (err error) {
+		var poolWait time.Duration
+		if !waitStart.IsZero() {
+			poolWait = time.Since(waitStart)
+			defer func() { waitStart = time.Now() }()
+		}
 		const chunk = 256 << 10
 		settle, err := core.ReserveBackground(ctx, "bytes", "usenet", chunk)
 		if err != nil {
@@ -694,7 +714,12 @@ func (p *pool) meteredBody(ctx context.Context, id string, groups []string, prio
 				return err
 			}
 		}
-		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: p.o.MaxArticleSize})
+		wire := newBodyWire(c)
+		span := beginBodySpan(ctx, p, prio, false)
+		defer func() { span.end(ctx, &wire, part, poolWait, err) }()
+		limit := articleDecodeLimit(ctx)
+		part, err = c.BodyDecode(ctx, id, &yenc.DecodeOptions{MaxSize: articleDecodeSize(p.o.MaxArticleSize, limit)})
+		err = articleDecodeError(err, p.o.MaxArticleSize, limit)
 		if spendErr != nil {
 			_ = c.Close()
 			return spendErr
@@ -1446,7 +1471,7 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 			case errors.Is(err, errSpeculativePause):
 				lastErr = fmt.Errorf("%s: %w", providerLabel(p.cfg), err)
 				break attempts
-			case errors.Is(err, core.ErrBudgetExhausted):
+			case errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, ErrArticleDecodeLimit):
 				return err
 			case errors.Is(err, errArticleSlotMismatch):
 				// Identity is specific to the calling NZB's slot. Do not
@@ -1866,7 +1891,7 @@ func (f *Fetcher) CheckBodyPart(ctx context.Context, messageID string, groups []
 		var bodyStarted bool
 		var used int64
 		defer func() { settle(used) }()
-		err = p.withConn(ctx, prio, func(c *Conn) error {
+		err = p.withConn(ctx, prio, func(c *Conn) (err error) {
 			before := c.wireBytes()
 			defer func() { used += c.wireBytes() - before }()
 			if p.o.UseGroup && len(groups) > 0 && !slices.Contains(groups, c.CurrentGroup()) {
@@ -1874,6 +1899,9 @@ func (f *Fetcher) CheckBodyPart(ctx context.Context, messageID string, groups []
 					return err
 				}
 			}
+			wire := newBodyWire(c)
+			span := beginBodySpan(ctx, p, prio, false)
+			defer func() { span.end(ctx, &wire, nil, 0, err) }()
 			reader, err := c.Body(ctx, id)
 			bodyStarted = c.bodyStarted
 			if err == nil {

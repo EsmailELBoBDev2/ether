@@ -39,6 +39,9 @@ func (s *Service) browseLastViewed(
 		if err != nil {
 			return BrowsePage{}, err
 		}
+		if !cur.matchesSort("last_viewed_at", desc, true) {
+			return BrowsePage{}, errInvalidPageCursor
+		}
 	}
 
 	watchArgs := []any{viewerID, int64(q.LibraryID)}
@@ -101,7 +104,7 @@ func (s *Service) browseLastViewed(
 		source := " FROM " + from + " WHERE " + p0Where.String()
 		querySQL := rolledCTE + "SELECT " + cols + ", " + date + source +
 			" ORDER BY " + date + " " + dir + ", " + member + " ASC LIMIT ? OFFSET ?"
-		rows, err := s.db.QueryContext(ctx, querySQL, append(append([]any(nil), p0Args...), limit+1, offset)...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, append(append([]any(nil), p0Args...), limit+1, offset)...)
 		if err != nil {
 			return BrowsePage{}, err
 		}
@@ -127,7 +130,7 @@ func (s *Service) browseLastViewed(
 				offset = 0
 			} else {
 				var dated int
-				if err := s.db.QueryRowContext(ctx, rolledCTE+"SELECT COUNT(*)"+source, p0Args...).Scan(&dated); err != nil {
+				if err := s.catalogueReader(ctx).QueryRowContext(ctx, rolledCTE+"SELECT COUNT(*)"+source, p0Args...).Scan(&dated); err != nil {
 					return BrowsePage{}, err
 				}
 				offset = max(0, offset-dated)
@@ -347,7 +350,7 @@ func (s *Service) LoadItemHistory(ctx context.Context, libraryID core.LibraryID,
 		refs = append(refs, item.Ref)
 	}
 	memberSQL, encoded := memberRefSource(store.DialectOf(s.db) == store.Postgres, refs)
-	rows, err := s.db.QueryContext(ctx, rolledBrowseHistoryCTE("")+
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, rolledBrowseHistoryCTE("")+
 		"SELECT item_ref, last_viewed_at FROM rolled WHERE item_ref IN ("+memberSQL+")", viewer, int64(libraryID), encoded)
 	if err != nil {
 		return err
@@ -385,7 +388,7 @@ func (s *Service) LoadTitleHistory(ctx context.Context, viewer int64, titles []c
 			positions[title.Key] = append(positions[title.Key], i)
 			chunk[i].LastViewedSortAt = 0
 		}
-		rows, err := s.db.QueryContext(ctx, "SELECT rating_key, last_viewed_at FROM state_watch WHERE user_id = ? AND last_viewed_at > 0 AND rating_key IN ("+store.Placeholders(len(chunk))+")", args...)
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, "SELECT rating_key, last_viewed_at FROM state_watch WHERE user_id = ? AND last_viewed_at > 0 AND rating_key IN ("+store.Placeholders(len(chunk))+")", args...)
 		if err != nil {
 			return err
 		}

@@ -13,6 +13,8 @@ import { Link } from "react-router-dom";
 import { getLocale, t, tn } from "../../i18n";
 import { problemReason, type ProblemLogLine, type TimelineEntry } from "../../lib/problems";
 
+import { supportEvidenceText } from "./supportEvidence";
+
 const KIND_ICON = {
   occurrence: { Icon: AlertTriangle, tone: "text-warning" },
   event: { Icon: Activity, tone: "text-fg-subtle" },
@@ -85,7 +87,7 @@ function TimelineStep({
   // A step about one Play links to it in Activity › History.
   const playId = entry.detail?.playId || entry.detail?.sessionId;
   const reason = entry.detail?.reportReason;
-  let message = entry.text;
+  let message = supportEvidenceText(entry.text);
   if (reason) message = reportReasonLabel(reason);
   else if (entry.detail?.reasonCode === "no_release" && entry.detail.reason) {
     const failure = entry.detail.reason;

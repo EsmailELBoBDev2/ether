@@ -152,5 +152,9 @@ func subjectFor(f *File) string {
 		}
 		return f.Subject
 	}
-	return `"` + f.Name + `" yEnc (1/` + strconv.Itoa(f.SegmentCount()) + `)`
+	subject := `"` + f.Name + `" yEnc (1/` + strconv.Itoa(f.SegmentCount()) + `)`
+	if f.SubjectCount > 0 {
+		subject = "[" + strconv.Itoa(f.SubjectIndex) + "/" + strconv.Itoa(f.SubjectCount) + "] " + subject
+	}
+	return subject
 }

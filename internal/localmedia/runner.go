@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia/identify"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
@@ -46,9 +47,11 @@ type MatchedTitle struct {
 // Needs a look, and a nil ArrForRoot means every file takes the full
 // matching path.
 type RunnerOptions struct {
-	Searcher       identify.Searcher
-	EpisodeChecker identify.EpisodeChecker
-	AbsoluteMapper func(ids identify.IDs, absolute int) (season, episode int, ok bool)
+	Searcher                  identify.Searcher
+	EpisodeChecker            identify.EpisodeChecker
+	BeginIdentify             func(context.Context) context.Context
+	AbsoluteMapper            func(ids identify.IDs, absolute int) (season, episode int, ok bool)
+	ResolveEpisodeCoordinates func(context.Context, identify.IDs, []int, string) []EpisodeRef
 	// ArrForRoot returns Arr-asserted identities keyed by path
 	// relative to the root, for the files an Arr manages. Best
 	// effort: an error is logged and matching falls back to Ether.
@@ -58,10 +61,11 @@ type RunnerOptions struct {
 	// ResolveNFO supplies a catalogue ID for a match whose NFO only
 	// supplied external provider IDs.
 	ResolveNFO func(ctx context.Context, ids identify.IDs, kind string) int64
-	// Materialize fetches and stores newly matched titles so browse
-	// can show them. It runs inside the scan job, never on a client
-	// path, and its failures must not fail the scan.
+	// Materialize observes pending titles. An observer cannot acknowledge work.
 	Materialize func(ctx context.Context, titles []MatchedTitle)
+	// MaterializeCommitted fetches catalogue records in the scan job and
+	// returns only the titles whose required records were stored.
+	MaterializeCommitted func(ctx context.Context, titles []MatchedTitle) []MatchedTitle
 	// ExpectedRuntime returns a catalogue runtime for the proposed movie or
 	// combined episode set. Zero leaves the match unchanged.
 	ExpectedRuntime func(context.Context, Proposal) time.Duration
@@ -86,12 +90,14 @@ type RunnerOptions struct {
 	// OnPlayed runs off the play path when a local file is actually
 	// played (marker warming in the app). Lazy-analysis only: it
 	// must not sweep the library.
-	OnPlayed func(ctx context.Context, file File)
+	OnPlayed func(ctx context.Context, file File, episode core.EpisodeNumber)
 	Logger   *slog.Logger
 	// PollInterval is the network-root check cadence (default 5m).
 	PollInterval time.Duration
 	// SettleAge overrides the scanner's still-copying quiet period.
 	SettleAge time.Duration
+	// Clock supplies the scanner time for file settling.
+	Clock func() time.Time
 }
 
 const (
@@ -109,15 +115,12 @@ type Runner struct {
 	scanner *scan.Scanner
 
 	mu      sync.Mutex
-	roots   map[int64]RootRef
-	locks   map[int64]*sync.Mutex
-	runs    map[int64]*scanRunState
+	roots   map[int64]*rootLifecycle
 	probes  map[int64]*scanRunState
 	probeMu sync.Mutex
 	probeCh map[string]chan struct{} // per-device probe bounds
 	baseCtx context.Context
 	cancel  context.CancelFunc
-	watcher *scan.Watcher
 	started bool
 	wg      sync.WaitGroup
 }
@@ -127,13 +130,23 @@ var (
 	_ Identifier = (*Runner)(nil)
 )
 
+type rootLifecycle struct {
+	mu       sync.Mutex // serializes scans and observer replacement
+	binding  Root
+	run      *scanRunState
+	observer *scan.Watcher
+}
+
 type scanRunState struct {
+	binding          Root
+	epoch            int64
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
 	probeDone        chan struct{}
 	dirs             []DirFingerprint
 	changedDirs      map[string]bool
+	nfoDirs          map[string]bool
 	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
 }
 
@@ -141,7 +154,10 @@ type scanRunState struct {
 func (r *Runner) ScanProgress(rootID int64) *ScanProgress {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	run := r.runs[rootID]
+	var run *scanRunState
+	if life := r.roots[rootID]; life != nil {
+		run = life.run
+	}
 	if run == nil {
 		run = r.probes[rootID]
 	}
@@ -165,12 +181,11 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	}
 	r := &Runner{
 		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"),
-		roots: map[int64]RootRef{}, locks: map[int64]*sync.Mutex{},
-		runs: map[int64]*scanRunState{}, probes: map[int64]*scanRunState{}, baseCtx: context.Background(),
+		roots: map[int64]*rootLifecycle{}, probes: map[int64]*scanRunState{}, baseCtx: context.Background(),
 	}
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
-		Gate: opts.Gate, SettleAge: opts.SettleAge,
+		Gate: opts.Gate, SettleAge: opts.SettleAge, Clock: opts.Clock,
 		LinkPaths: func(ctx context.Context, root scan.Root) scan.LinkPaths {
 			return svc.mountLinkPaths(ctx, root.Path)
 		},
@@ -207,6 +222,7 @@ func identifyProposalToLocal(p identify.Proposal) Proposal {
 		Edition: p.Edition, VersionGroup: p.VersionGroup,
 		ExtraType: p.ExtraType, ExtraOf: p.ExtraOf, Parts: p.Parts, PersonalPath: p.PersonalPath,
 		NeedsLook: p.NeedsLook, arrEvidence: p.ArrEvidence,
+		matchEvidence: p.MatchEvidence, companionsOnly: p.CompanionsOnly, retryMatch: p.RetryMatch,
 	}
 	for _, c := range p.Candidates {
 		kind := c.Kind
@@ -267,6 +283,28 @@ func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
 		out[i] = localEntryToScan(f)
 	}
 	return out, nil
+}
+
+func (a scanStateAdapter) FileByKey(rootID string, key scan.FileKey) (scan.Entry, bool, error) {
+	ctx, id, err := a.ctx(rootID)
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	rows, err := a.r.svc.db.QueryContext(ctx, `SELECT relpath, disk_relpath, kind FROM local_files
+		WHERE root_id=? AND (key_volume<>0 OR key_index<>0) AND key_volume=? AND key_index=? LIMIT 2`,
+		id, int64(key.Volume), int64(key.Index))
+	if err != nil {
+		return scan.Entry{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	e := scan.Entry{RootID: rootID, Key: key}
+	if !rows.Next() {
+		return scan.Entry{}, false, rows.Err()
+	}
+	if err := rows.Scan(&e.RelPath, &e.DiskRelPath, &e.Kind); err != nil {
+		return scan.Entry{}, false, err
+	}
+	return e, !rows.Next(), rows.Err()
 }
 
 func (a scanStateAdapter) Dirs(rootID, parentRel string) ([]string, error) {
@@ -331,18 +369,30 @@ func (a scanSinkAdapter) DirSeen(rootID, rel string, fp scan.DirFingerprint) err
 	}
 	a.r.mu.Lock()
 	defer a.r.mu.Unlock()
-	if rs, ok := a.r.runs[id]; ok {
+	if rs := a.r.roots[id].run; rs != nil {
 		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount)})
 	}
 	return nil
 }
 
 func (a scanSinkAdapter) RootStatus(st scan.RootStatus) error {
-	ctx, _, err := a.r.runCtx(st.RootID)
+	id, err := parseRootID(st.RootID)
 	if err != nil {
 		return err
 	}
-	return a.r.svc.ApplyRootStatus(ctx, scanStatusToLocal(st))
+	a.r.mu.Lock()
+	life := a.r.roots[id]
+	a.r.mu.Unlock()
+	rs := life.run
+	firstOnline := st.Online && rs.epoch == 0
+	epoch, err := a.r.svc.applyRootStatus(rs.ctx, rs.binding, scanStatusToLocal(st), firstOnline, rs.epoch)
+	if err == nil && firstOnline {
+		rs.epoch = epoch
+		observed := rs.binding
+		observed.Network = st.Network
+		a.r.ensureObserver(life, st.RootID, observed)
+	}
+	return err
 }
 
 // --- run bookkeeping ---
@@ -354,23 +404,28 @@ func (r *Runner) runCtx(rootID string) (context.Context, int64, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if rs, ok := r.runs[id]; ok {
-		return rs.ctx, id, nil
+	if life := r.roots[id]; life != nil && life.run != nil {
+		return life.run.ctx, id, nil
 	}
 	return r.baseCtx, id, nil
 }
 
 func (r *Runner) noteChange(id int64, c scan.Change) {
-	if c.Op == scan.Missing {
-		return // a vanished file needs no matching
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	rs, ok := r.runs[id]
-	if !ok || rs.changedDirs == nil {
+	rs := r.roots[id].run
+	if rs == nil || rs.changedDirs == nil {
 		return
 	}
 	rs.changedDirs[dirOf(c.Entry.RelPath)] = true
+	for _, rel := range []string{c.Entry.RelPath, c.FromRelPath} {
+		if strings.EqualFold(path.Base(rel), "tvshow.nfo") {
+			if rs.nfoDirs == nil {
+				rs.nfoDirs = make(map[string]bool)
+			}
+			rs.nfoDirs[dirOf(rel)] = true
+		}
+	}
 	if c.FromRelPath != "" {
 		rs.changedDirs[dirOf(c.FromRelPath)] = true
 	}
@@ -378,8 +433,8 @@ func (r *Runner) noteChange(id int64, c scan.Change) {
 
 func (r *Runner) flushDirs(ctx context.Context, id int64) error {
 	r.mu.Lock()
-	rs, ok := r.runs[id]
-	if !ok || len(rs.dirs) == 0 {
+	rs := r.roots[id].run
+	if rs == nil || len(rs.dirs) == 0 {
 		r.mu.Unlock()
 		return nil
 	}
@@ -389,57 +444,41 @@ func (r *Runner) flushDirs(ctx context.Context, id int64) error {
 	return r.svc.UpsertDirs(ctx, id, dirs)
 }
 
-func (r *Runner) rootLock(id int64) *sync.Mutex {
+func (r *Runner) lifecycle(id int64) *rootLifecycle {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	m, ok := r.locks[id]
-	if !ok {
-		m = &sync.Mutex{}
-		r.locks[id] = m
+	life := r.roots[id]
+	if life == nil {
+		life = &rootLifecycle{}
+		r.roots[id] = life
 	}
-	return m
+	return life
 }
 
-// register makes the scanner aware of a root, replacing a stale path.
-// It reports whether the watcher needs restarting to cover a change.
-func (r *Runner) register(ref RootRef) bool {
+// AddRoot registers a saved root's path for link resolution. The next
+// scan installs its observer after validating the current binding.
+func (r *Runner) AddRoot(ref RootRef) {
 	id, err := parseRootID(ref.ID)
 	if err != nil {
-		return false
+		return
 	}
-	r.mu.Lock()
-	prev, existed := r.roots[id]
-	changed := !existed || prev.Path != ref.Path
-	r.roots[id] = ref
-	r.mu.Unlock()
-	if changed {
-		r.scanner.SetRoot(scan.Root{ID: ref.ID, Path: ref.Path})
+	life := r.lifecycle(id)
+	if !life.mu.TryLock() {
+		// The queued scan will register the latest path under the binding lock.
+		return
 	}
-	return changed
+	defer life.mu.Unlock()
+	r.scanner.SetRoot(scan.Root{ID: ref.ID, Path: ref.Path})
 }
 
-func (r *Runner) ensureRegistered(ctx context.Context, rootID string) (Root, error) {
-	id, err := parseRootID(rootID)
-	if err != nil {
-		return Root{}, fmt.Errorf("%w: bad root id %q", ErrInvalid, rootID)
-	}
-	root, err := r.svc.GetRoot(ctx, id)
-	if err != nil {
-		return Root{}, err
-	}
-	if r.register(RootRef{ID: rootID, Path: root.Path}) {
-		r.restartWatcher()
-	}
-	return root, nil
-}
+type scanEpochKey struct{}
+type scanObserverKey struct{}
 
-// AddRoot registers a root with the scanner (Scanner interface). The
-// owner API calls it when a root is added; ScanRoot also registers
-// lazily from the store, so a missed call costs nothing.
-func (r *Runner) AddRoot(ref RootRef) {
-	if r.register(ref) {
-		r.restartWatcher()
+func scanEpoch(ctx context.Context) int64 {
+	if run, _ := ctx.Value(scanEpochKey{}).(*scanRunState); run != nil {
+		return run.epoch
 	}
+	return 0
 }
 
 // KickDir rescans one directory of a root in the background: the
@@ -508,38 +547,67 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err != nil {
 		return ScanSummary{}, err
 	}
-	root, err := r.ensureRegistered(ctx, rootID)
+	id, err := parseRootID(rootID)
 	if err != nil {
 		return ScanSummary{}, err
 	}
-	lock := r.rootLock(root.ID)
-	lock.Lock()
-
-	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
-		lock.Unlock()
+	life := r.lifecycle(id)
+	life.mu.Lock()
+	scanLock := r.svc.rootLock(id)
+	scanLock.Lock()
+	finishScan := sync.OnceFunc(func() {
+		r.mu.Lock()
+		life.run = nil
+		r.mu.Unlock()
+		scanLock.Unlock()
+		life.mu.Unlock()
+	})
+	defer finishScan()
+	if err := ctx.Err(); err != nil {
 		return ScanSummary{}, err
 	}
+	observer, _ := ctx.Value(scanObserverKey{}).(*scan.Watcher)
+	if observer != nil && observer != life.observer {
+		return ScanSummary{}, nil
+	}
+	root, err := r.svc.GetRoot(ctx, id)
+	if err != nil {
+		return ScanSummary{}, err
+	}
+	if life.binding.generation != root.generation || life.binding.Path != root.Path {
+		if observer != nil {
+			return ScanSummary{}, nil
+		}
+		life.stopObserver()
+		life.binding = root
+	}
+	r.scanner.SetRoot(scan.Root{ID: rootID, Path: root.Path})
+	if err := r.svc.prepareRootBinding(ctx, root); err != nil {
+		return ScanSummary{}, err
+	}
+
 	rs := &scanRunState{
-		ctx: ctx, rootID: root.ID, changedDirs: map[string]bool{},
+		rootID: root.ID, binding: root, changedDirs: map[string]bool{},
 		progress: ScanProgress{Phase: "walking"},
 	}
+	ctx = context.WithValue(ctx, scanEpochKey{}, rs)
+	rs.ctx = ctx
 	if retryFailed {
 		rs.newProbeFailures = make(map[int64]bool)
 	}
 	r.mu.Lock()
-	r.runs[root.ID] = rs
+	life.run = rs
 	r.mu.Unlock()
-	finishScan := sync.OnceFunc(func() {
-		r.mu.Lock()
-		delete(r.runs, root.ID)
-		r.mu.Unlock()
-		lock.Unlock()
-	})
-	defer finishScan()
-
+	recoverWatch := observer != nil && !observer.Status(rootID).Watching
+	if recoverWatch {
+		mode, dirRel = modeFull, ""
+	}
+	// Fingerprints from an earlier path still describe the stored rows.
+	// Reconcile them with a full walk on the next whole-root scan.
+	rebound := mode != modeTargeted && root.generation != 0 && root.LastScanFinished.IsZero()
 	var sum scan.Summary
 	switch {
-	case retryFailed:
+	case retryFailed || recoverWatch || rebound:
 		sum, err = r.scanner.RescanTree(ctx, rootID, dirRel)
 	case mode == modeTargeted:
 		sum, err = r.scanner.Rescan(ctx, rootID, dirRel)
@@ -552,31 +620,30 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 		r.log.WarnContext(ctx, "local folders scan skipped links", "root", rootID, "folder", root.Path, "count", count)
 	}
 	out := ScanSummary{Status: scanStatusToLocal(sum.Status), FilesSeen: sum.FilesSeen, Changes: sum.Changes}
-	if ferr := r.flushDirs(ctx, root.ID); ferr != nil && err == nil {
-		err = ferr
-	}
 	if err != nil {
 		return out, err
 	}
 	if !sum.Status.Online {
-		// Offline: the scanner emitted nothing and the store keeps
-		// everything. No finish, no confirmation, no matching.
+		life.stopObserver()
+		// A missing mount cannot commit pending fingerprints or strikes.
 		return out, nil
+	}
+	if err := r.flushDirs(ctx, root.ID); err != nil {
+		return out, err
 	}
 
 	r.mu.Lock()
 	changedDirs := rs.changedDirs
 	rs.changedDirs = nil
 	r.mu.Unlock()
-	if ierr := r.identifyChanged(ctx, root, changedDirs, mode, retryDir, rs); ierr != nil && ctx.Err() == nil {
+	if ierr := r.identifyChanged(ctx, root, changedDirs, rs.nfoDirs, mode, retryFailed && mode == modeFull, retryDir, rs); ierr != nil && ctx.Err() == nil {
 		// Matching failing (TMDB down, say) must not strand the
 		// scan lifecycle: files stay unmatched for the next scan.
 		r.log.Warn("local folders matching failed", "root", rootID, "err", ierr)
 	}
-	if titles, applied, ierr := r.svc.applyImportedMatches(ctx, root.ID); ierr != nil && ctx.Err() == nil {
-		r.log.Warn("local folders imported matches failed", "root", rootID, "err", ierr)
-	} else if applied > 0 && len(titles) > 0 && r.opts.Materialize != nil {
-		r.opts.Materialize(ctx, titles)
+	applied, err := r.svc.ApplyImportedMatches(ctx, root.ID)
+	if err != nil && ctx.Err() == nil {
+		r.log.Warn("local folders imported matches failed", "root", rootID, "err", err)
 	}
 	r.mu.Lock()
 	newFailures := rs.newProbeFailures
@@ -587,7 +654,17 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	for _, entry := range sum.Pending {
 		pending[entry.RelPath] = true
 	}
-	if err := r.svc.markScanFinished(ctx, root.ID, dirRel, pending); err != nil {
+	if mode == modeTargeted {
+		removed, err := r.svc.confirmMissing(ctx, root.ID, dirRel, pending)
+		if err != nil {
+			return out, err
+		}
+		if removed == 0 && (sum.Changes > 0 || retryFailed || len(changedDirs) > 0 || applied > 0) {
+			if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
+				return out, err
+			}
+		}
+	} else if err := r.svc.markScanFinished(ctx, root.ID, dirRel, pending); err != nil {
 		return out, err
 	}
 	finishScan()
@@ -601,9 +678,15 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	var reviewErr error
 	if reviewStored {
 		reviewErr = r.reviewStoredMatches(ctx, root)
+		if errors.Is(reviewErr, ErrRootOffline) {
+			reviewErr = nil
+		}
 	}
 	if probedFiles || reviewStored {
-		if err := r.svc.refreshCounts(ctx, root.ID); err != nil {
+		scanLock.Lock()
+		err := r.svc.refreshCounts(ctx, root.ID)
+		scanLock.Unlock()
+		if err != nil {
 			return out, errors.Join(reviewErr, err)
 		}
 	}
@@ -612,6 +695,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	}
 	if err := ctx.Err(); err != nil {
 		return out, err
+	}
+	if err := r.materializePending(ctx, root.ID); err != nil && ctx.Err() == nil {
+		r.log.Warn("local catalogue work could not be saved", "root", rootID, "err", err)
 	}
 	if r.opts.OnScanFinished != nil && ctx.Err() == nil {
 		r.opts.OnScanFinished(ctx, root)
@@ -654,11 +740,6 @@ func (r *Runner) recheckPending(rootID string, pending []scan.Entry) {
 // batch is identified and stored before the next window starts.
 const identifyWindow = 2000
 
-// materializeWindow bounds the de-duplication set for titles handed
-// to the catalogue materialiser; when it fills, the titles so far are
-// handed over and the set starts again.
-const materializeWindow = 8192
-
 // identifyChanged matches unresolved files in the given directories
 // and their two nearest ancestors, where title-level NFOs may live.
 // A full scan also rechecks stored unresolved files and applies newly
@@ -667,14 +748,31 @@ const materializeWindow = 8192
 // stays with its videos), and NFO entries from an ancestor directory
 // are carried into the next window as context, so results match one
 // whole-tree call without holding the whole tree in memory.
-func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map[string]bool, mode scanMode, subtree string, run *scanRunState) error {
+func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs, nfoDirs map[string]bool, mode scanMode, refreshLegacy bool, subtree string, run *scanRunState) error {
 	r.setScanProgress(run, "matching", 0, 0)
 	if len(changedDirs) == 0 && mode == modePoll {
 		return nil
 	}
+	// A show NFO can identify videos in unchanged season folders.
+	for dir := range nfoDirs {
+		parents := []string{dir}
+		for len(parents) > 0 {
+			children, err := r.svc.scanStateChildren(ctx, root.ID, parents, nil)
+			if err != nil {
+				return err
+			}
+			for _, child := range children {
+				changedDirs[child] = true
+			}
+			parents = children
+		}
+	}
+	if r.opts.BeginIdentify != nil {
+		ctx = r.opts.BeginIdentify(ctx)
+	}
 	base := r.identifyOptions(ctx, root)
 	if mode != modePoll {
-		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs, mode == modeFull, subtree); err != nil {
+		if err := r.svc.dirsNeedingIdentify(ctx, root.ID, base.Arr, changedDirs, mode == modeFull, refreshLegacy, subtree); err != nil {
 			return err
 		}
 	}
@@ -720,7 +818,6 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 	r.setScanProgress(run, "matching", 0, len(dirs))
 
 	searches := &boundedSearchCache{inner: base.Searcher, cache: map[searchCacheKey][]identify.Candidate{}}
-	materializer := &materializeAcc{seen: map[MatchedTitle]bool{}}
 
 	var batch []identify.Entry
 	var files map[string]identifyFile
@@ -729,7 +826,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := r.identifyBatch(ctx, root, base, searches, batch, files, materializer); err != nil {
+		if err := r.identifyBatch(ctx, root, base, searches, batch, files); err != nil {
 			return err
 		}
 		// Carry ancestor NFO entries into the next window: a
@@ -746,7 +843,7 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		clear(batch[len(carry):])
 		batch = carry
 		clear(files)
-		return materializer.flush(ctx, r, false)
+		return nil
 	}
 	for i, dir := range dirs {
 		if len(batch) >= identifyWindow && lastDir != "" && !strings.HasPrefix(dir, lastDir+"/") {
@@ -755,13 +852,13 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 			}
 			r.setScanProgress(run, "matching", i, len(dirs))
 		}
-		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir, base.Arr)
+		need, err := r.svc.filesNeedingIdentify(ctx, root.ID, dir)
 		if err != nil {
 			return err
 		}
 		for _, f := range need {
 			batch = append(batch, identify.Entry{RelPath: f.relPath, Size: f.size, Kind: identify.Kind(f.kind), ModTime: nanoOrZero(f.mtime)})
-			if f.partContext || (r.opts.ExpectedRuntime != nil && f.kind == KindVideo) {
+			if f.kind == KindVideo || f.kind == KindStrm || f.kind == KindDisc {
 				if files == nil {
 					files = make(map[string]identifyFile)
 				}
@@ -777,14 +874,14 @@ func (r *Runner) identifyChanged(ctx context.Context, root Root, changedDirs map
 		return err
 	}
 	r.setScanProgress(run, "matching", len(dirs), len(dirs))
-	return materializer.flush(ctx, r, true)
+	return nil
 }
 
 // identifyBatch identifies one window of entries and stores the
 // proposals. The Arr map is cut down to this window's files first:
 // Identify copies and normalises it per call, and a whole-root map
 // would make every window pay for every Arr file.
-func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, files map[string]identifyFile, materializer *materializeAcc) error {
+func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Options, searches *boundedSearchCache, entries []identify.Entry, files map[string]identifyFile) error {
 	hasItem := false
 	for _, e := range entries {
 		if e.Kind == identify.KindVideo || e.Kind == identify.KindDisc || e.Kind == identify.KindStrm {
@@ -807,21 +904,53 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			}
 		}
 	}
+	var matchError error
+	opts.OnMatchError = func(_ string, err error) {
+		if matchError == nil {
+			matchError = err
+		}
+	}
+	opts.RefreshMatch = func(rel, evidence, arrEvidence string) bool {
+		f := files[rel]
+		if f.manual {
+			return false
+		}
+		previous := strings.TrimPrefix(strings.TrimPrefix(f.matchEvidence, "retry:"), "moved:")
+		if strings.HasPrefix(f.matchEvidence, "retry:") {
+			return true
+		}
+		if f.source == "arr" && (f.state == StateMatched || f.state == StateNeedsLook) {
+			return arrEvidence != "" && (f.storedStack || arrEvidence != f.arrEvidence || evidence != previous)
+		}
+		if previous == "review:"+evidence {
+			return arrEvidence != ""
+		}
+		return arrEvidence != "" || evidence != previous ||
+			f.state == StateUnmatched || f.state == StateNeedsLook || f.missingCoords ||
+			(f.source == "nfo" && f.key == 0 && f.state == StateMatched)
+	}
 	props, err := identify.Identify(ctx, entries, opts)
 	if err != nil {
 		return err
 	}
+	if matchError != nil {
+		r.log.WarnContext(ctx, "local folders title lookup will retry", "root", root.ID, "err", matchError)
+	}
 	local := make([]Proposal, 0, len(props))
 	for _, p := range props {
 		f, ok := files[p.RelPath]
-		if f.partContext {
+		if f.secondary && len(p.Parts) == 0 {
 			continue // secondary parts are context, not independent matches
 		}
 		if p.Source == "nfo" && len(p.Candidates) > 0 && p.Candidates[0].IDs.TMDB == 0 && r.opts.ResolveNFO != nil {
 			p.Candidates[0].IDs.TMDB = r.opts.ResolveNFO(ctx, p.Candidates[0].IDs, string(p.Kind))
 		}
 		proposal := identifyProposalToLocal(p)
-		if ok && !f.partContext {
+		proposal.scannedID, proposal.scannedMtime, proposal.scannedSize = f.id, f.mtime, f.size
+		if !p.CompanionsOnly {
+			r.resolveEpisodeCoordinates(ctx, p, &proposal)
+		}
+		if ok && !p.CompanionsOnly && f.kind == KindVideo {
 			r.reviewShortMatch(ctx, root, File{ID: f.id, Probe: f.probe}, &proposal)
 		}
 		local = append(local, proposal)
@@ -832,8 +961,26 @@ func (r *Runner) identifyBatch(ctx context.Context, root Root, base identify.Opt
 			return err
 		}
 	}
-	materializer.add(local)
 	return nil
+}
+
+// Resolve non-numbered files before making them visible to playback.
+func (r *Runner) resolveEpisodeCoordinates(ctx context.Context, parsed identify.Proposal, p *Proposal) {
+	if p.Kind != identify.KindEpisode || p.NeedsLook || len(parsed.Candidates) == 0 ||
+		(p.Source != "arr" && p.Confidence < MatchThreshold) {
+		return
+	}
+	if p.Season >= 0 && len(p.Episodes) > 0 {
+		return
+	}
+	if r.opts.ResolveEpisodeCoordinates != nil && (len(p.Absolute) > 0 || p.AirDate != "") {
+		p.Coordinates = r.opts.ResolveEpisodeCoordinates(ctx, parsed.Candidates[0].IDs, p.Absolute, p.AirDate)
+		if len(p.Coordinates) > 0 {
+			p.Season = p.Coordinates[0].Season
+			return
+		}
+	}
+	p.NeedsLook = true
 }
 
 // reviewShortMatch runs before publishing an automatic match. Disc features
@@ -920,50 +1067,6 @@ func (c *boundedSearchCache) Search(ctx context.Context, query string, year int,
 	c.cache[key] = out
 	c.mu.Unlock()
 	return out, nil
-}
-
-// materializeAcc accumulates matched titles across identify windows,
-// de-duplicated within a bounded window.
-type materializeAcc struct {
-	seen   map[MatchedTitle]bool
-	titles []MatchedTitle
-}
-
-func (a *materializeAcc) add(props []Proposal) {
-	for _, p := range props {
-		if p.NeedsLook || len(p.Candidates) == 0 || (p.Kind != "movie" && p.Kind != "episode") {
-			continue
-		}
-		if p.Source != "arr" && p.Confidence < MatchThreshold {
-			continue
-		}
-		tmdb := p.Candidates[0].TMDB
-		if tmdb <= 0 {
-			continue
-		}
-		season := -1
-		if p.Kind == "episode" {
-			season = p.Season
-		}
-		t := MatchedTitle{TMDB: tmdb, Kind: p.Kind, Season: season}
-		if !a.seen[t] {
-			a.seen[t] = true
-			a.titles = append(a.titles, t)
-		}
-	}
-}
-
-func (a *materializeAcc) flush(ctx context.Context, r *Runner, last bool) error {
-	if r.opts.Materialize == nil || len(a.titles) == 0 {
-		return nil
-	}
-	if !last && len(a.seen) < materializeWindow {
-		return nil
-	}
-	r.opts.Materialize(ctx, a.titles)
-	a.titles = nil
-	a.seen = map[MatchedTitle]bool{}
-	return nil
 }
 
 // identifyOptions builds the identifier callbacks for one root: the
@@ -1117,7 +1220,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 		close(run.probeDone)
 		r.mu.Unlock()
 	}()
-	pass := backgroundProbe{commitLock: r.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir}
+	pass := backgroundProbe{commitLock: r.svc.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir}
 	var done, total int
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64
@@ -1191,6 +1294,11 @@ func (r *Runner) completeProbe(ctx context.Context, root Root, out probeCompleti
 // fire-and-forget off the Runner's own lifetime; nothing runs for
 // a title nobody plays, and nothing sweeps the library.
 func (r *Runner) NotifyPlayed(fileID int64) {
+	r.NotifyPlayedForEpisode(fileID, core.EpisodeNumber{})
+}
+
+// NotifyPlayedForEpisode keeps the requested catalogue coordinate with the file.
+func (r *Runner) NotifyPlayedForEpisode(fileID int64, episode core.EpisodeNumber) {
 	ctx := r.baseCtx
 	r.wg.Add(1)
 	go func() {
@@ -1203,7 +1311,7 @@ func (r *Runner) NotifyPlayed(fileID int64) {
 			return
 		}
 		if r.opts.OnPlayed != nil {
-			r.opts.OnPlayed(ctx, f)
+			r.opts.OnPlayed(ctx, f, episode)
 		}
 		if next, ok, err := r.svc.NextEpisodeFile(ctx, fileID); err == nil && ok && next.MatchSource != "arr" {
 			if err := r.EnsureProbed(ctx, next.ID); err != nil && ctx.Err() == nil {
@@ -1227,7 +1335,7 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if _, ok := ParseProbe(f.Probe); ok || (f.probeFailed && f.MatchSource != "arr") {
 		return nil
 	}
-	lock := r.rootLock(f.RootID)
+	lock := r.svc.rootLock(f.RootID)
 	lock.Lock()
 	defer lock.Unlock()
 	f, err = r.svc.GetFile(ctx, fileID)
@@ -1281,8 +1389,8 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 	if out.failureChanged && probeErr != nil {
 		if pass == nil {
 			r.mu.Lock()
-			if run := r.runs[root.ID]; run != nil && run.newProbeFailures != nil {
-				run.newProbeFailures[f.ID] = true
+			if life := r.roots[root.ID]; life != nil && life.run != nil && life.run.newProbeFailures != nil {
+				life.run.newProbeFailures[f.ID] = true
 			}
 			r.mu.Unlock()
 		}
@@ -1424,9 +1532,8 @@ func (r *Runner) Start(ctx context.Context) error {
 		return err
 	}
 	for _, root := range roots {
-		r.register(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path})
+		r.AddRoot(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path})
 	}
-	r.restartWatcher()
 
 	r.wg.Add(2)
 	go func() {
@@ -1452,57 +1559,68 @@ func (r *Runner) Start(ctx context.Context) error {
 // runner itself started. Safe without Start.
 func (r *Runner) Close() {
 	r.mu.Lock()
-	watcher, cancel := r.watcher, r.cancel
+	cancel := r.cancel
 	r.started = false
-	r.mu.Unlock()
-	if watcher != nil {
-		watcher.Close()
+	lives := make([]*rootLifecycle, 0, len(r.roots))
+	for _, life := range r.roots {
+		lives = append(lives, life)
 	}
+	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	for _, life := range lives {
+		life.mu.Lock()
+		life.stopObserver()
+		life.mu.Unlock()
 	}
 	r.wg.Wait()
 }
 
-// restartWatcher (re)builds the filesystem watcher over the current
-// root set. The watcher has no add-root call, so a root added, moved
-// or removed means a fresh watcher; offline and network roots report
-// Polling and the poll loop drives them.
-func (r *Runner) restartWatcher() {
+func (life *rootLifecycle) stopObserver() {
+	if life.observer != nil {
+		life.observer.Close()
+		life.observer = nil
+	}
+}
+
+// ensureObserver runs under the binding lock, after a successful scan.
+// Polling remains active until StartRoot has installed the entire tree.
+func (r *Runner) ensureObserver(life *rootLifecycle, id string, root Root) {
+	if root.Network {
+		life.stopObserver()
+		return
+	}
+	if life.observer != nil && life.observer.Status(id).Watching {
+		return
+	}
 	r.mu.Lock()
-	if !r.started {
-		r.mu.Unlock()
-		return
-	}
-	old, ctx := r.watcher, r.baseCtx
-	r.watcher = nil
+	base, started := r.baseCtx, r.started
 	r.mu.Unlock()
-	if old != nil {
-		old.Close()
-	}
-	if ctx.Err() != nil {
+	if !started || base.Err() != nil {
 		return
 	}
-	w := r.scanner.NewWatcher(scan.WatchOptions{
+	life.stopObserver()
+	var w *scan.Watcher
+	w = r.scanner.NewWatcher(scan.WatchOptions{
 		Rescan: func(ctx context.Context, rootID, dirRel string) error {
+			runCtx := context.WithValue(base, scanObserverKey{}, w)
+			mode := modeTargeted
+			if !w.Status(rootID).Watching {
+				mode = modeFull
+			}
 			r.wg.Add(1)
 			go func() {
 				defer r.wg.Done()
-				if _, err := r.run(ctx, rootID, dirRel, modeTargeted, false); err != nil && ctx.Err() == nil {
+				if _, err := r.run(runCtx, rootID, dirRel, mode, false); err != nil && runCtx.Err() == nil {
 					r.log.Debug("watch rescan failed", "root", rootID, "dir", dirRel, "err", err)
 				}
 			}()
 			return nil
 		},
 	})
-	if err := w.Start(ctx); err != nil {
-		r.log.Warn("local folders watching could not start; folders will be checked on the poll timer", "err", err)
-		w.Close()
-		return
-	}
-	r.mu.Lock()
-	r.watcher = w
-	r.mu.Unlock()
+	w.StartRoot(base, scan.Root{ID: id, Path: root.Path})
+	life.observer = w
 }
 
 // pollLoop drives every root the watcher is not watching: network
@@ -1535,24 +1653,36 @@ func (r *Runner) pollOnceAll(ctx context.Context) {
 		}
 		return
 	}
-	changed := false
+	all := make(map[int64]bool, len(roots))
 	for _, root := range roots {
-		if r.register(RootRef{ID: strconv.FormatInt(root.ID, 10), Path: root.Path}) {
-			changed = true
-		}
-	}
-	if changed {
-		r.restartWatcher()
+		all[root.ID] = true
 	}
 	r.mu.Lock()
-	watcher := r.watcher
+	var removed []int64
+	for id := range r.roots {
+		if !all[id] {
+			removed = append(removed, id)
+		}
+	}
 	r.mu.Unlock()
+	for _, id := range removed {
+		life := r.lifecycle(id)
+		life.mu.Lock()
+		life.stopObserver()
+		r.scanner.RemoveRoot(strconv.FormatInt(id, 10))
+		life.mu.Unlock()
+	}
 	for _, root := range roots {
 		if ctx.Err() != nil {
 			return
 		}
 		id := strconv.FormatInt(root.ID, 10)
-		if watcher != nil && watcher.Status(id).Watching {
+		life := r.lifecycle(root.ID)
+		life.mu.Lock()
+		watching := root.Online && life.binding.generation == root.generation &&
+			life.observer != nil && life.observer.Status(id).Watching
+		life.mu.Unlock()
+		if watching {
 			continue
 		}
 		if _, err := r.PollOnce(ctx, id); err != nil && ctx.Err() == nil {

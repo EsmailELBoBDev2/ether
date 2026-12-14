@@ -146,6 +146,7 @@ type IndexerTestReport struct {
 }
 
 type Deps struct {
+	ConsoleStream      *StreamHub
 	SignInPlugins      func(context.Context) ([]SignInChoice, error)
 	SQLiteHealth       func() *store.SQLiteHealth
 	ProxyAuth          *ProxyAuth
@@ -551,7 +552,7 @@ type requestLogKey struct{}
 // route patterns and response metadata reach the debug record.
 func (h *Handler) serveOwnerAPI(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	path := r.URL.Path
-	if h.deps.AuditLog != nil && auditlogMethod(r.Method) && strings.HasPrefix(path, "/api/") &&
+	if h.deps.AuditLog != nil && auditlog.IsConsoleChangeMethod(r.Method) && strings.HasPrefix(path, "/api/") &&
 		r.Context().Value(auditlogKey{}) == nil {
 		note := &auditNote{}
 		rWithAudit := r.WithContext(context.WithValue(r.Context(), auditlogKey{}, note))
@@ -701,28 +702,35 @@ func (h *Handler) routes() *route.Mux {
 	api("POST /api/plex/remote/check", h.handleCheckPlexRemote)
 	api("GET /api/plex/status", h.handlePlexStatus)
 
-	api("POST /api/test/usenet", h.handleTestUsenet)
-	api("POST /api/test/{kind}/{id}/speed", h.handleProviderSpeed)
-	api("POST /api/test/indexer", h.handleTestIndexer)
-	api("POST /api/test/indexer-identity", h.handleTestIndexerIdentity)
+	for _, diagnostic := range []struct {
+		path    string
+		handler http.HandlerFunc
+	}{
+		{"usenet", h.handleTestUsenet},
+		{"{kind}/{id}/speed", h.handleProviderSpeed},
+		{"indexer", h.handleTestIndexer},
+		{"indexer-identity", h.handleTestIndexerIdentity},
+		{"debrid", h.handleTestDebrid},
+		{"tmdb", h.handleTestTMDB},
+		{"tvdb", h.handleTestTVDB},
+		{"opensubtitles", h.handleTestOpenSubtitles},
+		{"subdl", h.handleTestSubDL},
+		{"subsource", h.handleTestSubSource},
+		{"llm", h.handleTestLLM},
+		{"trakt", h.handleTestTrakt},
+		{"introdb", h.handleTestIntroDB},
+		{"skipdb", h.handleTestSkipDB},
+	} {
+		api("POST /api/test/"+diagnostic.path, withAuditOperation(auditlog.ConsoleDiagnostic, diagnostic.handler))
+	}
 	api("POST /api/indexer/preview", h.handleIndexerPreview)
-	api("POST /api/test/debrid", h.handleTestDebrid)
-	api("POST /api/test/tmdb", h.handleTestTMDB)
-	api("POST /api/test/tvdb", h.handleTestTVDB)
 	api("GET /api/metadata/sources", h.handleMetadataSources)
-	api("POST /api/test/opensubtitles", h.handleTestOpenSubtitles)
-	api("POST /api/test/subdl", h.handleTestSubDL)
-	api("POST /api/test/subsource", h.handleTestSubSource)
-	api("POST /api/test/llm", h.handleTestLLM)
 	api("GET /api/llm/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, h.deps.LLMHealth.Snapshot())
 	})
 	api("GET /api/llm/providers", h.handleLLMProviders)
 	api("POST /api/llm/models", h.handleLLMModels)
-	api("POST /api/test/trakt", h.handleTestTrakt)
-	api("POST /api/test/introdb", h.handleTestIntroDB)
-	api("POST /api/test/skipdb", h.handleTestSkipDB)
 	api("POST /api/outbound/check", h.handleOutboundCheck)
 	api("GET /api/outbound/connection", h.handleOutboundConnection)
 	api("PUT /api/outbound/rules", h.handleOutboundRule)
@@ -765,7 +773,7 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/problems/summary", h.problems)
 	api("GET /api/problems/{id}", h.problems)
 	api("GET /api/problems/{id}/bundle", h.problems)
-	api("POST /api/problems/{id}/resolve", h.problems)
+	api("POST /api/problems/{id}/resolve", withAuditOperation(auditlog.ConsoleMutation, h.problems))
 	api("POST /api/problems/{id}/reopen", h.problems)
 	api("POST /api/problems/{id}/mute", h.problems)
 	api("POST /api/problems/{id}/ask", h.problems)

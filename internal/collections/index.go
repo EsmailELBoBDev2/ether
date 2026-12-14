@@ -19,28 +19,29 @@ import (
 // everything rule evaluation, sorting and title cards need, so a preview
 // over the whole catalogue never touches SQLite.
 type entry struct {
-	key         core.RatingKey
-	typ         core.MediaType
-	contentKind core.MediaType
-	kindLabel   string
-	itemRef     core.ItemRef
-	libraryID   core.LibraryID
-	title       string
-	sortTitle   string
-	year        int
-	released    int64 // unix seconds, 0 = unknown
-	added       int64
-	runtime     int // minutes, 0 = unknown
-	rating      float64
-	votes       int
-	pop         float64
-	lang        string
-	crating     string
-	erating     string
-	collID      int64
-	poster      string
-	backdrop    string
-	detail      bool
+	key          core.RatingKey
+	typ          core.MediaType
+	contentKind  core.MediaType
+	kindLabel    string
+	itemRef      core.ItemRef
+	libraryID    core.LibraryID
+	title        string
+	sortTitle    string
+	year         int
+	released     int64 // unix seconds, 0 = unknown
+	displayAdded int64
+	catalogAdded int64
+	runtime      int // minutes, 0 = unknown
+	rating       float64
+	votes        int
+	pop          float64
+	lang         string
+	crating      string
+	erating      string
+	collID       int64
+	poster       string
+	backdrop     string
+	detail       bool
 
 	genres          []string // display names
 	genresLC        []string
@@ -147,7 +148,7 @@ func (e *entry) card() core.Title {
 
 // entryFromTitle builds an entry from a full title (TMDB results joined to
 // the catalogue, titles loaded from the mirror, or projected plugin items).
-func entryFromTitle(t core.Title, in *interner) *entry {
+func entryFromTitle(t core.Title, in *interner, now time.Time) *entry {
 	enf := contentrating.EffectiveEnforcement(t.EnforcementRating, t.ContentRating, t.Adult, t.Keywords)
 	// An adult flag overrides an inconsistent family certification.
 	if t.Adult && contentrating.EnforceLevelOf(enf) <= contentrating.Parental {
@@ -174,8 +175,12 @@ func entryFromTitle(t core.Title, in *interner) *entry {
 	if !t.Released.IsZero() {
 		e.released = t.Released.Unix()
 	}
-	if t.PluginAddedAt > 0 {
-		e.added = t.PluginAddedAt
+	e.catalogAdded = t.CatalogAddedAt
+	if t.Key.IsPluginKey() {
+		e.catalogAdded = t.PluginAddedAt
+		e.displayAdded = t.PluginAddedAt
+	} else if added := t.DateAdded(now); !added.IsZero() {
+		e.displayAdded = added.Unix()
 	}
 	for _, g := range t.Genres {
 		e.genres = append(e.genres, in.str(g))
@@ -430,7 +435,7 @@ func (ix *index) current() *snapshot {
 
 // add records titles joined to the browsable set since the last rebuild.
 // The snapshot is copied on write so readers never see a partial update.
-func (ix *index) add(ts []core.Title) {
+func (ix *index) add(ts []core.Title, now time.Time) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	var fresh []*entry
@@ -438,7 +443,7 @@ func (ix *index) add(ts []core.Title) {
 		if t.Key.IsPluginKey() || (t.Type != core.TypeMovie && t.Type != core.TypeShow) {
 			continue
 		}
-		e := entryFromTitle(t, ix.intern)
+		e := entryFromTitle(t, ix.intern, now)
 		ix.extra[t.Key] = e
 		fresh = append(fresh, e)
 	}
@@ -553,17 +558,15 @@ func (ix *index) load(ctx context.Context) (*snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	items, err := ix.mirror.Snapshot(ctx)
+	now := ix.now()
+	items, err := ix.mirror.SnapshotAt(ctx, now)
 	if err != nil {
 		return nil, err
 	}
 	in := newInterner()
-	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(items)), print: fp, builtAt: ix.now()}
+	snap := &snapshot{entries: make(map[core.RatingKey]*entry, len(items)), print: fp, builtAt: now}
 	for _, item := range items {
-		e := entryFromTitle(item.Title, in)
-		if added := item.Title.DateAdded(ix.now()); !added.IsZero() {
-			e.added = added.Unix()
-		}
+		e := entryFromTitle(item.Title, in, now)
 		e.detail = e.detail || item.Detailed
 		snap.entries[e.key] = e
 		snap.order = append(snap.order, e)

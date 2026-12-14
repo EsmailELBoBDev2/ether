@@ -175,8 +175,9 @@ func (a *App) favoriteTitleRole(ctx context.Context, key core.RatingKey) string 
 	if a == nil || a.pluginsRT == nil || a.pluginsRT.kindCatalog == nil {
 		return ""
 	}
-	piv, err := a.pluginsRT.kindCatalog.Item(ctx, key)
-	if err != nil {
+	views, err := a.pluginsRT.kindCatalog.ItemsMany(ctx, []core.RatingKey{key})
+	piv, ok := views[key]
+	if err != nil || !ok {
 		return ""
 	}
 	if piv.Title.MediaRole != "" {

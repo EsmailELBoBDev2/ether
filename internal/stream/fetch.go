@@ -51,14 +51,15 @@ type flightKey struct {
 
 // flight is one in-progress segment fetch that same-priority requests join.
 type flight struct {
-	decoded chan struct{} // validated bytes ready; independent of cache persistence
-	stored  chan struct{} // completed any cache persistence, for durable prefetch waiters
-	cacheID string        // cache namespace owned by this flight
-	done    chan struct{}
-	seg     *segData
-	err     error
-	waiters int
-	cancel  context.CancelCauseFunc
+	decoded   chan struct{}    // validated bytes ready; independent of cache persistence
+	stored    chan struct{}    // completed any cache persistence, for durable prefetch waiters
+	cacheID   string           // cache namespace owned by this flight
+	allowance *repairAllowance // download budget owned by this flight
+	done      chan struct{}
+	seg       *segData
+	err       error
+	waiters   int
+	cancel    context.CancelCauseFunc
 
 	// noHot is fetchOpts.noHot; raised: its read-ahead was granted a slot
 	// past the source's connection share (grantRaised); decodedClosed and
@@ -97,6 +98,7 @@ func (fl *flight) notifyStateLocked() {
 
 // fetchOpts says where a fetched segment may be stored.
 type fetchOpts struct {
+	allowance      *repairAllowance // charged only for transfers this work starts
 	repairProgress func(*postedFile, int, core.RepairEvent) core.RepairWindow
 	burstUntil     time.Time
 	parallel       int                   // independent bulk-reader window concurrency
@@ -264,6 +266,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			stored:     make(chan struct{}),
 			done:       make(chan struct{}),
 			cacheID:    fo.cacheID,
+			allowance:  fo.allowance,
 			noHot:      fo.noHot,
 			prefix:     fo.prefix,
 			waiters:    1,
@@ -342,7 +345,8 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			if fl.err != nil && errors.Is(fl.err, context.Canceled) && ctx.Err() == nil && e.ctx.Err() == nil {
 				return nil, true, fl.err
 			}
-			if joined && errors.Is(fl.err, core.ErrStreamLimit) {
+			if joined && (errors.Is(fl.err, core.ErrStreamLimit) ||
+				(fl.allowance != fo.allowance && errors.Is(fl.err, errRepairAllowance))) {
 				// Admission belongs to the request that owned the miss.
 				// Let a different viewer retry with its own admission callback.
 				return nil, true, fl.err
@@ -853,7 +857,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 				}
 			}
 		}
-		if errors.Is(err, core.ErrBudgetExhausted) {
+		if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errRepairAllowance) {
 			return nil, false, err
 		}
 		if errors.Is(err, core.ErrArticleMissing) {
@@ -894,6 +898,13 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 		ctx = core.WithReadAheadRaised(ctx)
 	}
 	defer release()
+	if fo.allowance != nil {
+		reserved, err := fo.allowance.reserve(ctx, pf.repairArticleEstimate(i))
+		if err != nil {
+			return nil, core.ArticlePart{}, err
+		}
+		defer func() { fo.allowance.settle(reserved, len(data)) }()
+	}
 	started := fo.meter.begin()
 	ctx = core.WithProviderMissHint(ctx, &pf.misses)
 	ctx = core.WithArticlePartValidator(ctx, func(data []byte, part core.ArticlePart) error {
@@ -949,7 +960,7 @@ func (e *Engine) loadAlternate(ctx context.Context, pf *postedFile, i int, prio 
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if errors.Is(err, core.ErrBudgetExhausted) {
+			if errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errRepairAllowance) {
 				return nil, err
 			}
 			if !isMissing(err) && !errors.Is(err, core.ErrArticleCorrupt) && !errors.Is(err, ErrCorrupt) {
@@ -1057,7 +1068,7 @@ func (e *Engine) normalize(pf *postedFile, i int, data []byte, part core.Article
 		} else if part.FileSize == 0 {
 			seg.untrustedMeta = true
 		} else {
-			seg.rangeExact = part.Part == i+1 && part.Total >= part.Part && part.FileSize >= part.End
+			seg.rangeExact = part.Part == i+1 && (part.Total == 0 || part.Total >= part.Part) && part.FileSize >= part.End
 		}
 	} else {
 		// No multipart range header: trust the index estimate.

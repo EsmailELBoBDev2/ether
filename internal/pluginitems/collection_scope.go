@@ -181,11 +181,11 @@ func (s *Service) ReplaceCollectionPicksTx(ctx context.Context, tx *sql.Tx, id i
 		}
 		from := collectionItemJoin(isPG, "("+refs+") r")
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_items
-			(collection_id,item_ref,source_ref,part_key,part_title,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,rating_level,live,updated_at)
+			(collection_id,item_ref,source_ref,part_key,part_title,library_id,level,parent_ref,sort_title,added_at,released,year,rating,idx,rating_level,live,updated_at,track_order)
 			SELECT ?,CASE WHEN r.part_key=0 THEN i.item_ref ELSE CAST(r.part_key AS TEXT) END,
 			  i.item_ref,r.part_key,r.part_title,i.library_id,i.level,i.parent_ref,
 			  CASE WHEN r.part_key=0 THEN i.sort_title ELSE r.part_sort END,
-			  i.added_at,i.released,i.year,i.rating,CASE WHEN r.part_key=0 THEN i.idx ELSE r.part_index END,i.rating_level,1,i.updated_at FROM `+from+
+			  i.added_at,i.released,i.year,i.rating,CASE WHEN r.part_key=0 THEN i.idx ELSE r.part_index END,i.rating_level,1,i.updated_at,i.track_order FROM `+from+
 			` WHERE TRUE ON CONFLICT(collection_id,item_ref) DO NOTHING`, id, string(raw)); err != nil {
 			return err
 		}
@@ -239,7 +239,7 @@ func memberCursorRef(item core.KindItem) string {
 
 func collectionProjectedCols(cols string) string {
 	return strings.NewReplacer("i.seq", "CASE WHEN "+collectionPartKeySQL+"=0 THEN i.seq ELSE -"+collectionPartKeySQL+" END",
-		"i.title", "CASE WHEN r.part_key=0 THEN i.title ELSE r.part_title END", "i.sort_title", "r.sort_title", "i.idx", "r.idx").Replace(cols)
+		"i.title", "CASE WHEN r.part_key=0 THEN i.title ELSE r.part_title END", "i.sort_title", "r.sort_title", "i.idx", "r.idx", "i.track_order", "r.track_order").Replace(cols)
 }
 
 // CollectionPart resolves only an explicitly picked part, using the
@@ -270,7 +270,7 @@ func (s *Service) CollectionPart(ctx context.Context, collectionID int64, librar
 
 func (s *Service) CollectionRevision(ctx context.Context, id int64) (int64, error) {
 	var revision int64
-	err := s.db.QueryRowContext(ctx, `SELECT revision FROM plugin_collection_revisions WHERE collection_id=?`, id).Scan(&revision)
+	err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT revision FROM plugin_collection_revisions WHERE collection_id=?`, id).Scan(&revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -292,7 +292,7 @@ func collectionIndexTable(isPG bool, orderBy string) string {
 			fields := strings.Fields(orderBy)
 			column := strings.TrimPrefix(fields[0], "i.")
 			index = "plugin_collection_" + column + "_asc"
-			if (column == "released" || column == "updated_at") && fields[1] == "DESC," {
+			if (column == "released" || column == "updated_at" || column == "track_order") && fields[1] == "DESC," {
 				index = "plugin_collection_" + column + "_desc"
 			}
 		}
@@ -334,7 +334,7 @@ func (s *Service) collectionBrowseTally(ctx context.Context, q BrowseQuery, pare
 		query += " AND root=1"
 	}
 	var tally browseTallyInfo
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(&tally.total)
+	err := s.catalogueReader(ctx).QueryRowContext(ctx, query, args...).Scan(&tally.total)
 	tally.totalExact = err == nil
 	return tally, err
 }
@@ -348,7 +348,7 @@ func (s *Service) CollectionKindLibraries(ctx context.Context, ids []int64) (map
 		for n, id := range chunk {
 			args[n] = id
 		}
-		rows, err := s.db.QueryContext(ctx, `SELECT collection_id,library_id FROM plugin_collection_tallies
+		rows, err := s.catalogueReader(ctx).QueryContext(ctx, `SELECT collection_id,library_id FROM plugin_collection_tallies
 			WHERE total>0 AND collection_id IN (`+store.Placeholders(len(chunk))+`) GROUP BY collection_id,library_id`, args...)
 		if err != nil {
 			return nil, err

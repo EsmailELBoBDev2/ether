@@ -252,7 +252,7 @@ func (s *Service) collectionFacetDriver(ctx context.Context, q BrowseQuery, clau
 		return nil, nil
 	}
 	var size int
-	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(total),0) FROM plugin_collection_tallies WHERE collection_id=? AND library_id=?`, q.CollectionID, q.LibraryID).Scan(&size); err != nil {
+	if err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT COALESCE(SUM(total),0) FROM plugin_collection_tallies WHERE collection_id=? AND library_id=?`, q.CollectionID, q.LibraryID).Scan(&size); err != nil {
 		return nil, err
 	}
 	var best *browseDriver
@@ -262,7 +262,7 @@ func (s *Service) collectionFacetDriver(ctx context.Context, q BrowseQuery, clau
 			// first republish. Its missing-value postings cannot drive a
 			// complement until they cover every live member.
 			var covered int
-			if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(total),0)
+			if err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT COALESCE(SUM(total),0)
 				FROM plugin_collection_facet_counts WHERE collection_id=? AND library_id=?
 				AND ((field=? AND value='present') OR (field=? AND value='missing'))`,
 				q.CollectionID, q.LibraryID, "@present:"+clause.key, "@missing:"+clause.key).Scan(&covered); err != nil {
@@ -283,7 +283,7 @@ func (s *Service) collectionFacetDriver(ctx context.Context, q BrowseQuery, clau
 			where := ` WHERE collection_id=? AND library_id=? AND field=? AND ` + arm.where
 			probe := append([]any{q.CollectionID, int64(q.LibraryID), arm.field}, arm.args...)
 			var count int
-			if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(total),0) FROM plugin_collection_facet_counts`+where, probe...).Scan(&count); err != nil {
+			if err := s.catalogueReader(ctx).QueryRowContext(ctx, `SELECT COALESCE(SUM(total),0) FROM plugin_collection_facet_counts`+where, probe...).Scan(&count); err != nil {
 				return nil, err
 			}
 			total += count

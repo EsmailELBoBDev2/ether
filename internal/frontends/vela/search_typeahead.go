@@ -160,7 +160,8 @@ func (i *instance) typeAheadSearch(w http.ResponseWriter, r *http.Request, v *fr
 	var page frontend.TypeAheadPage
 	if turn == nil || iq.SearchSupplements {
 		var err error
-		page, err = source.SearchTypeAhead(r.Context(), v, requestDevice(r), b.Query, iq)
+		req := frontend.SearchRequest{Term: b.Query, Options: iq}
+		page, err = req.ReadTypeAhead(r.Context(), source, v, requestDevice(r))
 		if err != nil {
 			failForSearch(w, r, err)
 			return
@@ -289,21 +290,11 @@ func (i *instance) startTypeAheadSources(turn *typeAheadTurn, sources []frontend
 	seen := make(map[string]bool, len(sources))
 	var work context.Context
 	for _, source := range sources {
-		if turn.pending == typeAheadSources || source.Read == nil || seen[source.ID] {
+		if seen[source.ID] {
 			continue
 		}
-		select {
-		case state.workers <- struct{}{}:
-		default:
-			return
-		}
 		seen[source.ID] = true
-		if turn.handle == "" {
-			work, turn.cancel = context.WithDeadline(i.ctx, turn.expires)
-			turn.handle = rand.Text()
-			state.handles[turn.handle] = turn
-		}
-		id := strconv.Itoa(turn.pending + 1)
+		id := strconv.Itoa(len(turn.sources) + 1)
 		placement := "after"
 		if source.Lead {
 			placement = "lead"
@@ -312,8 +303,24 @@ func (i *instance) startTypeAheadSources(turn *typeAheadTurn, sources []frontend
 		runes := []rune(label)
 		label = string(runes[:min(len(runes), 48)])
 		turn.sources = append(turn.sources, object{"id": id, "kind": source.Kind, "label": label, "placement": placement})
-		turn.pending++
-		go i.runTypeAheadSource(work, turn, id, source.Read)
+		if turn.pending < typeAheadSources && source.Read != nil {
+			select {
+			case state.workers <- struct{}{}:
+				if work == nil {
+					work, turn.cancel = context.WithDeadline(i.ctx, turn.expires)
+				}
+				turn.pending++
+				go i.runTypeAheadSource(work, turn, id, source.Read)
+				continue
+			default:
+			}
+		}
+		// Keep the local results and report supplements that could not start.
+		turn.batches = append(turn.batches, typeAheadBatch{sourceID: id, state: "failed"})
+	}
+	if len(turn.sources) > 0 {
+		turn.handle = rand.Text()
+		state.handles[turn.handle] = turn
 	}
 }
 

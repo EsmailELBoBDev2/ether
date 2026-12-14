@@ -77,8 +77,7 @@ type Preview struct {
 	source               Source
 	files                map[string][]byte
 	manifestRaw          json.RawMessage
-	resolvedSettings     json.RawMessage
-	resolvedStrings      map[string]map[string]string
+	resolved             resolvedPackage
 }
 
 // InstallReviewMessage tells an owner how to recover from a changed preview.
@@ -406,10 +405,8 @@ func readPkg(pkg []byte) (json.RawMessage, map[string][]byte, error) {
 	if !ok {
 		return nil, nil, fmt.Errorf("plugins: package has no manifest.json")
 	}
-	if d, ok := files["digest"]; ok {
-		if strings.TrimSpace(string(d)) != pkgDigest(files) {
-			return nil, nil, fmt.Errorf("plugins: package digest does not match its contents")
-		}
+	if _, ok := files["digest"]; ok && !pkgdigest.Matches(files) {
+		return nil, nil, fmt.Errorf("plugins: package digest does not match its contents")
 	}
 	return man, files, nil
 }
@@ -430,71 +427,95 @@ func settingsRef(raw json.RawMessage) string {
 	return ""
 }
 
-// resolve fills the preview's settings schema and strings from the
-// package files, and validates the resolved schema (SPEC §5.5).
+type packageFileReader func(string) ([]byte, bool)
+
+func packageFiles(files map[string][]byte) packageFileReader {
+	return func(path string) ([]byte, bool) {
+		data, ok := files[path]
+		return data, ok
+	}
+}
+
+type resolvedPackage struct {
+	schema    json.RawMessage
+	strings   map[string]map[string]string
+	documents ScreenDocuments
+}
+
 func (p *Preview) resolve() error {
-	if err := validateSegmentFiles(p.Manifest, p.files); err != nil {
+	resolved, err := resolvePackage(p.Manifest, p.source.Kind, packageFiles(p.files))
+	if err != nil {
 		return err
 	}
-	man := p.Manifest
+	p.resolved = resolved
+	if p.Manifest.Ether != nil {
+		p.Summary = pluginText(resolved.strings, p.Manifest.Ether.Summary)
+	}
+	return nil
+}
+
+func resolvePackage(man Manifest, sourceKind string, read packageFileReader) (resolvedPackage, error) {
+	var out resolvedPackage
+	if err := validateSegmentFilesFrom(man, read); err != nil {
+		return resolvedPackage{}, err
+	}
 	if man.Ether == nil {
-		return nil
+		return out, nil
 	}
-	p.resolvedSettings = man.Ether.Settings
+	out.schema = man.Ether.Settings
 	if ref := settingsRef(man.Ether.Settings); ref != "" {
-		b, ok := p.files[ref]
+		b, ok := read(ref)
 		if !ok {
-			return &ValidationError{[]FieldError{{"ether.settings.$ref", "the settings file is missing from the package"}}}
+			return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.settings.$ref", "the settings file is missing from the package"}}}
 		}
-		p.resolvedSettings = b
+		out.schema = b
 	}
-	if err := LintSettingsSchema(p.resolvedSettings); err != nil {
-		return err
+	if err := LintSettingsSchema(out.schema); err != nil {
+		return resolvedPackage{}, err
 	}
-	if err := validateGlobalSearchSetting(man, p.resolvedSettings); err != nil {
-		return &ValidationError{[]FieldError{{"ether.search.globalSetting", err.Error()}}}
+	if err := validateGlobalSearchSetting(man, out.schema); err != nil {
+		return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.search.globalSetting", err.Error()}}}
 	}
-	if err := validateIntegrationFiles(man, p.resolvedSettings, p.files); err != nil {
-		return err
+	if err := validateIntegrationFiles(man, out.schema, read); err != nil {
+		return resolvedPackage{}, err
 	}
-	p.resolvedStrings = map[string]map[string]string{}
+	out.strings = map[string]map[string]string{}
 	for loc, raw := range man.Ether.Strings {
 		var path string
 		var doc map[string]string
 		if json.Unmarshal(raw, &path) == nil {
-			b, ok := p.files[path]
+			b, ok := read(path)
 			if !ok {
-				return &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is missing from the package"}}}
+				return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is missing from the package"}}}
 			}
 			if err := json.Unmarshal(b, &doc); err != nil {
-				return &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is not a JSON object of text"}}}
+				return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.strings." + loc, "the strings file is not a JSON object of text"}}}
 			}
 		} else if err := json.Unmarshal(raw, &doc); err != nil {
-			return &ValidationError{[]FieldError{{"ether.strings." + loc, "must be a file path or an object of text"}}}
+			return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.strings." + loc, "must be a file path or an object of text"}}}
 		}
-		p.resolvedStrings[loc] = doc
+		out.strings[loc] = doc
 	}
 	if man.Ether.Runtime.Kind == "hosted" {
 		entry := man.Ether.Runtime.Entry
 		if entry == "" {
 			entry = man.Ether.Runtime.Module
 		}
-		if p.source.Kind == "pkg" || p.source.Kind == "catalogue" {
-			if _, ok := p.files[entry]; !ok {
-				return &ValidationError{[]FieldError{{"ether.runtime", "the entry file is missing from the package"}}}
+		if sourceKind == "pkg" || sourceKind == "catalogue" {
+			if _, ok := read(entry); !ok {
+				return resolvedPackage{}, &ValidationError{[]FieldError{{"ether.runtime", "the entry file is missing from the package"}}}
 			}
 		}
 	}
 	if ScreensUseDocuments(man) {
-		english := func(key string) (string, bool) { t, ok := p.resolvedStrings["en"][key]; return t, ok }
-		if _, err := CompileScreenDocuments(man, p.files, english); err != nil {
-			return err
+		english := func(key string) (string, bool) { t, ok := out.strings["en"][key]; return t, ok }
+		docs, err := compileScreenDocumentsFrom(man, read, english)
+		if err != nil {
+			return resolvedPackage{}, err
 		}
+		out.documents = docs
 	}
-	if man := p.Manifest; man.Ether != nil {
-		p.Summary = pluginText(p.resolvedStrings, man.Ether.Summary)
-	}
-	return nil
+	return out, nil
 }
 
 // cachedSourceEntry holds a recently fetched remote package/manifest so a
@@ -677,7 +698,7 @@ func (m *Manager) PreviewInstall(ctx context.Context, src Source) (*Preview, err
 				existingSettings = row.Settings
 			}
 		}
-		p.PendingOperatorHosts = PendingOperatorHosts(man, existingGrants, existingSettings, p.resolvedSettings, m.BlockedOperatorHosts(man.ID), true)
+		p.PendingOperatorHosts = PendingOperatorHosts(man, existingGrants, existingSettings, p.resolved.schema, m.BlockedOperatorHosts(man.ID), true)
 	}
 	p.Icon = m.previewIcon(ctx, man, files, src)
 	// The conformance kit checks packages Ether runs; a plain Stremio add-on
@@ -847,6 +868,8 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	} else if err := m.checkCatalogueVersion(ctx, man); err != nil {
 		return Record{}, err
 	}
+	unlock := m.lockPluginSettings(man.ID)
+	defer unlock()
 	cur, curErr := m.store.record(ctx, man.ID)
 	if curErr != nil && !errors.Is(curErr, ErrNotFound) {
 		return Record{}, curErr
@@ -903,22 +926,13 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	var writeStyle func(context.Context, *sql.Tx) error
 	var publishStyle func()
 	if man.RuntimeKind() == "data" {
-		if opts.fileUpdateDigest != "" {
-			if m.deps.StageStyleUpdate == nil {
-				return Record{}, fmt.Errorf("plugins: style import is unavailable")
-			}
-			var err error
-			writeStyle, publishStyle, err = m.deps.StageStyleUpdate(ctx, man.ID, p.files)
-			if err != nil {
-				return Record{}, err
-			}
-		} else {
-			if m.deps.ImportStylePack == nil {
-				return Record{}, fmt.Errorf("plugins: style import is unavailable")
-			}
-			if err := m.deps.ImportStylePack(ctx, man.ID, p.files); err != nil {
-				return Record{}, err
-			}
+		if m.deps.StageStyleUpdate == nil {
+			return Record{}, fmt.Errorf("plugins: style import is unavailable")
+		}
+		var err error
+		writeStyle, publishStyle, err = m.deps.StageStyleUpdate(ctx, man.ID, p.files)
+		if err != nil {
+			return Record{}, err
 		}
 	}
 	r := Record{
@@ -966,16 +980,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	}
 	// Pause new calls to this plugin while its bundle changes. Other plugins
 	// can keep using their cached runtimes while the write is in progress.
-	m.mu.Lock()
-	if m.runtimeReplacing[man.ID] {
-		m.mu.Unlock()
+	if !m.beginRuntimeReplacement(man.ID) {
 		return Record{}, ErrBusy
 	}
-	if m.runtimeReplacing == nil {
-		m.runtimeReplacing = map[string]bool{}
-	}
-	m.runtimeReplacing[man.ID] = true
-	m.mu.Unlock()
 	dropped, err := m.store.saveGrants(ctx, r, &g, cur.Manifest, opts.fileUpdateDigest != "", func(tx *sql.Tx) error {
 		if opts.fileUpdateDigest != "" {
 			// Lock the installed row and make sure the update we reviewed is
@@ -999,13 +1006,13 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 				return err
 			}
 		}
-		row.Strings = p.resolvedStrings
-		row.Schema = p.resolvedSettings
+		row.Strings = p.resolved.strings
+		row.Schema = p.resolved.schema
 		if _, err := m.store.sealSettings(r, row); err != nil {
 			return err
 		}
 		if opts.Settings != nil {
-			if err := m.store.applySettings(r, &row, opts.Settings); err != nil {
+			if err := m.store.prepareSettings(r, &row, opts.Settings, false); err != nil {
 				return err
 			}
 		}
@@ -1018,6 +1025,9 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		if err := m.store.upsertRecord(ctx, tx, r); err != nil {
 			return err
 		}
+		if err := updatePackageRevision(ctx, tx, man.ID); err != nil {
+			return err
+		}
 		if writeStyle != nil {
 			if err := writeStyle(ctx, tx); err != nil {
 				return err
@@ -1028,22 +1038,11 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		}
 		return nil
 	})
-	m.mu.Lock()
+	m.finishRuntimeReplacement(ctx, man.ID, err == nil)
 	if err != nil {
-		delete(m.runtimeReplacing, man.ID)
-		m.mu.Unlock()
 		return Record{}, err
 	}
-	m.store.invalidateSettings()
-	runtimes := m.detachRuntimesLocked(man.ID)
-	m.mu.Unlock()
-	if m.store.publishSettingsChange != nil {
-		m.store.publishSettingsChange(ctx)
-	}
-	m.finishRuntimeClose(man.ID, runtimes)
-	m.mu.Lock()
-	delete(m.runtimeReplacing, man.ID)
-	m.mu.Unlock()
+	unlock()
 	if publishStyle != nil {
 		publishStyle()
 	}
@@ -1057,7 +1056,6 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	if err != nil {
 		return Record{}, err
 	}
-	m.syncDescriptors(ctx, saved)
 	m.broadcast(ctx)
 	if !existing && saved.Enabled {
 		m.mu.Lock()
@@ -1285,6 +1283,8 @@ func (m *Manager) applyUpdate(ctx context.Context, id string, opts InstallOption
 
 // Rollback returns a plugin to its previous version (one step).
 func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
+	unlock := m.lockPluginSettings(id)
+	defer unlock()
 	r, err := m.store.record(ctx, id)
 	if err != nil {
 		return Record{}, err
@@ -1292,7 +1292,11 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	if r.PrevVersion == "" {
 		return Record{}, fmt.Errorf("plugins: %s has no earlier version to go back to", id)
 	}
-	manRaw, ok := m.store.file(ctx, id, r.PrevVersion, "manifest.json")
+	files, err := m.store.files(ctx, id, r.PrevVersion)
+	if err != nil {
+		return Record{}, err
+	}
+	manRaw, ok := files["manifest.json"]
 	if !ok {
 		return Record{}, fmt.Errorf("plugins: the earlier version of %s is no longer stored", id)
 	}
@@ -1307,6 +1311,7 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	if err := m.checkCatalogueVersion(ctx, man); err != nil {
 		return Record{}, err
 	}
+	current := r
 	prev := r.PrevVersion
 	r.Version, r.Manifest, r.ManifestRaw, r.Name = prev, man, manRaw, man.Name
 	if man.Ether != nil {
@@ -1314,66 +1319,25 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 	}
 	r.PrevVersion = ""
 	r.UpdateVersion, r.updateManifest, r.updateFiles = "", "", ""
-	// Strings and schema come from the rolled-back package files.
-	p := &Preview{Manifest: man, RuntimeLimits: m.grantedRuntimeLimits(man), files: map[string][]byte{}, source: Source{Kind: r.SourceKind}}
-	// Reload known files for the target version so resolution works.
-	for _, name := range artifactPaths(man) {
-		if b, ok := m.store.file(ctx, id, prev, name); ok {
-			p.files[name] = b
-		}
-	}
-	if err := p.resolve(); err == nil {
-		row, err := m.store.settings(ctx, id)
-		if err != nil {
-			return Record{}, err
-		}
-		row.Strings, row.Schema = p.resolvedStrings, p.resolvedSettings
-		if _, err := m.store.sealSettings(r, row); err != nil {
-			return Record{}, err
-		}
-		if err := m.store.putSettings(ctx, id, row); err != nil {
-			return Record{}, err
-		}
-	}
-	if err := m.store.upsert(ctx, r); err != nil {
+	resolved, err := resolvePackage(man, r.SourceKind, packageFiles(files))
+	if err != nil {
 		return Record{}, err
 	}
-	m.closeRuntime(id)
-	// Rollback is one step: the version rolled back from is no longer
-	// reachable, so its bundle goes.
-	if err := m.store.dropOtherVersions(ctx, id, prev, ""); err != nil {
-		m.log.Warn("plugin rollback: dropping old artifacts failed", "plugin", id, "err", err)
+	if !m.beginRuntimeReplacement(id) {
+		return Record{}, ErrBusy
 	}
+	err = m.store.rollbackPackage(ctx, current, r, resolved)
+	m.finishRuntimeReplacement(ctx, id, err == nil)
+	if err != nil {
+		return Record{}, err
+	}
+	unlock()
 	saved, err := m.store.record(ctx, id)
 	if err != nil {
 		return Record{}, err
 	}
-	m.syncDescriptors(ctx, saved)
 	m.broadcast(ctx)
 	return saved, nil
-}
-
-func artifactPaths(man Manifest) []string {
-	if man.Ether == nil {
-		return nil
-	}
-	var out []string
-	if man.Ether.Runtime.Entry != "" {
-		out = append(out, man.Ether.Runtime.Entry)
-	}
-	if man.Ether.Runtime.Module != "" {
-		out = append(out, man.Ether.Runtime.Module)
-	}
-	if ref := settingsRef(man.Ether.Settings); ref != "" {
-		out = append(out, ref)
-	}
-	for _, raw := range man.Ether.Strings {
-		var p string
-		if json.Unmarshal(raw, &p) == nil && p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 // --- configure, test, options, health ---
@@ -1438,9 +1402,13 @@ func (m *Manager) mergedSettings(ctx context.Context, id string) (map[string]any
 	if err != nil {
 		return nil, err
 	}
+	return m.store.settingsForDelivery(rec, row)
+}
+
+func (s *storage) settingsForDelivery(rec Record, row settingsRow) (map[string]any, error) {
 	out := runtimeContentSettings(rec, row)
 	for name, stored := range row.Secrets {
-		plain, err := m.store.openSecret(id, name, stored)
+		plain, err := s.openSecret(rec.ID, name, stored)
 		if err != nil {
 			return nil, err
 		}
@@ -1480,17 +1448,19 @@ func (s *storage) applySettings(rec Record, row *settingsRow, incoming map[strin
 	return nil
 }
 
-// Configure validates incoming settings against the schema, stores them
-// (secrets sealed per plugin; a "Saved" value keeps the stored secret),
-// then calls the plugin's /ether/configure and surfaces its field errors.
+// Configure stages an edit and saves it after the plugin accepts it.
+// A "Saved" value keeps an existing sealed credential.
 func (m *Manager) Configure(ctx context.Context, id string, incoming map[string]any) (map[string]string, error) {
 	return m.configure(ctx, id, incoming, false, "")
 }
 
 func (m *Manager) configure(ctx context.Context, id string, incoming map[string]any, integrationPatch bool, setupStep string) (map[string]string, error) {
-	lock := m.notificationLock(id)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := m.lockPluginSettings(id)
+	defer unlock()
+	incoming = maps.Clone(incoming)
+	if incoming == nil {
+		incoming = map[string]any{}
+	}
 	r, err := m.store.record(ctx, id)
 	if err != nil {
 		return nil, err
@@ -1527,239 +1497,113 @@ func (m *Manager) configure(ctx context.Context, id string, incoming map[string]
 			}
 		}
 	}
-	withDefaults := NonSecretSettings(nil, row.Schema, settingsSecrets(r))
-	secrets := secretFieldNames(row.Schema, settingsSecrets(r))
-	for key, value := range incoming {
-		if integrationPatch && value == nil && !secrets[key] {
-			continue
-		}
-		withDefaults[key] = value
-	}
-	incoming = withDefaults
-	if err := validateSettingsValues(row.Schema, incoming); err != nil {
-		return nil, err
-	}
 	if _, err := m.store.sealSettings(r, row); err != nil {
 		return nil, err
 	}
-	if err := m.store.applySettings(r, &row, incoming); err != nil {
+	if err := m.store.prepareSettings(r, &row, incoming, integrationPatch); err != nil {
 		return nil, err
 	}
-	if err := m.store.putSettings(ctx, id, row); err != nil {
+	fields, err := m.deliverSettingsEdit(ctx, r, row)
+	if err != nil || len(fields) > 0 {
+		return fields, err
+	}
+	// Finish saving after acceptance even if the owner has closed the page.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DeadlineFor("/ether/configure"))
+	defer cancel()
+	if err := m.store.commitSettingsEdit(saveCtx, id, row); err != nil {
+		m.closeRuntime(id)
 		return nil, err
 	}
 	m.forgetSeasons(id)
-	for k := range row.Secrets {
-		_ = m.store.deleteDerivedSecret(ctx, id, k)
-	}
-	if m.settingsQuarantined(id) {
+	quarantined := m.settingsQuarantined(id)
+	if quarantined {
 		m.settingsQuarantine.Delete(id)
-		m.syncDescriptors(ctx, r)
-		m.broadcast(ctx)
 	}
-	// Deliver to the plugin. No runtime yet (WS8) is not an error: the
-	// settings are stored and will be delivered on first start.
-	merged, err := m.mergedSettings(ctx, id)
+	unlock()
+	if quarantined || hasTitleDetailSlot(r.Manifest) || r.Manifest.HasCapability(CapDebridProvider) ||
+		r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Seasons != nil {
+		m.broadcast(saveCtx, id)
+	}
+	return fields, nil
+}
+
+func (s *storage) prepareSettings(rec Record, row *settingsRow, incoming map[string]any, integrationPatch bool) error {
+	values := NonSecretSettings(nil, row.Schema, settingsSecrets(rec))
+	secrets := secretFieldNames(row.Schema, settingsSecrets(rec))
+	for key, value := range incoming {
+		if !integrationPatch || value != nil || secrets[key] {
+			values[key] = value
+		}
+	}
+	for key := range secrets {
+		if _, supplied := values[key]; !supplied && row.Secrets[key] != "" {
+			values[key] = savedSecret
+		}
+		if _, env := contentEnvironment(rec.Manifest, key); env != "" {
+			if _, supplied := values[key]; !supplied {
+				values[key] = savedSecret
+			}
+		}
+	}
+	if err := validateSettingsValues(row.Schema, values); err != nil {
+		return err
+	}
+	return s.applySettings(rec, row, values)
+}
+
+func (m *Manager) deliverSettingsEdit(ctx context.Context, rec Record, row settingsRow) (map[string]string, error) {
+	// An unavailable runtime receives the accepted document when it opens.
+	if rec.Manifest.IsStremioOnly() || !m.effectiveRecord(rec).Enabled {
+		return nil, nil
+	}
+	merged, err := m.store.settingsForDelivery(rec, row)
 	if err != nil {
 		return nil, err
 	}
-	body, _ := json.Marshal(merged)
-	resp, err := m.Call(ctx, id, Request{Method: "POST", Path: "/ether/configure", Body: body})
+	request, err := settingsDeliveryRequest(rec.ID, merged)
 	if err != nil {
-		if err == ErrNoRuntime || err == ErrDisabled {
+		return nil, err
+	}
+	resp, err := m.Call(ctx, rec.ID, request)
+	if err != nil {
+		if errors.Is(err, ErrNoRuntime) || errors.Is(err, ErrDisabled) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	var out struct {
+	fields, err := configureResponse(resp)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range fields {
+		if key, ok := strings.CutPrefix(v, "$t:"); ok {
+			if translated, ok := m.ResolveText(ctx, rec.ID, key, "en"); ok {
+				fields[k] = translated
+			}
+		}
+	}
+	return fields, nil
+}
+
+func settingsDeliveryRequest(id string, values map[string]any) (Request, error) {
+	body, err := json.Marshal(values)
+	return Request{PluginID: id, Method: http.MethodPost, Path: "/ether/configure", Body: body}, err
+}
+
+func configureResponse(resp Response) (map[string]string, error) {
+	if resp.Status != 0 && (resp.Status < http.StatusOK || resp.Status >= http.StatusMultipleChoices) {
+		return nil, ErrUnavailable
+	}
+	if len(bytes.TrimSpace(resp.Body)) == 0 {
+		return nil, nil
+	}
+	var out *struct {
 		Errors map[string]string `json:"errors"`
 	}
-	if len(resp.Body) > 0 {
-		_ = json.Unmarshal(resp.Body, &out)
+	if err := json.Unmarshal(resp.Body, &out); err != nil || out == nil {
+		return nil, ErrMalformedResponse
 	}
-	resolved := map[string]string{}
-	for k, v := range out.Errors {
-		if strings.HasPrefix(v, "$t:") {
-			if s, ok := m.ResolveText(ctx, id, strings.TrimPrefix(v, "$t:"), "en"); ok {
-				v = s
-			}
-		}
-		resolved[k] = v
-	}
-	if len(resolved) == 0 && r.Manifest.HasCapability(CapDebridProvider) {
-		m.syncDescriptors(ctx, r)
-	}
-	if len(resolved) == 0 && r.Manifest.Ether != nil && r.Manifest.Ether.Contributes.Seasons != nil {
-		m.forgetSeasons(id)
-		m.broadcast(ctx)
-	}
-	if len(resolved) == 0 && hasTitleDetailSlot(r.Manifest) {
-		m.syncDescriptors(ctx, r)
-		m.broadcast(ctx)
-	}
-	return resolved, nil
-}
-
-// validateSettingsValues does server-side structural checks: required
-// fields present, no json-kind fields, value types roughly match kinds.
-func validateSettingsValues(schema json.RawMessage, values map[string]any) error {
-	var f []FieldError
-	var walk func(any)
-	walk = func(n any) {
-		switch t := n.(type) {
-		case map[string]any:
-			name, hasName := firstString(t, "key", "name", "id", "field")
-			kind, _ := t["kind"].(string)
-			if hasName && kind != "" && kind != "group" {
-				if req, _ := t["required"].(bool); req {
-					if v, ok := values[name]; !ok || v == "" {
-						f = append(f, FieldError{"/" + name, "is required"})
-					}
-				}
-				if v, ok := values[name]; ok && v != nil {
-					if kind == "rows" {
-						f = append(f, validateRowsSetting("/"+name, t["columns"], v)...)
-					} else if msg := settingValueProblem(kind, v); msg != "" {
-						f = append(f, FieldError{"/" + name, msg})
-					}
-				}
-			}
-			for k, v := range t {
-				// A rows field's columns describe each row, not top-level
-				// settings.
-				if k == "columns" || (k == "visibleWhen" && kind != "") {
-					continue
-				}
-				walk(v)
-			}
-		case []any:
-			for _, v := range t {
-				walk(v)
-			}
-		}
-	}
-	var doc any
-	if json.Unmarshal(schema, &doc) == nil {
-		walk(doc)
-	}
-	if len(f) > 0 {
-		return &ValidationError{f}
-	}
-	return nil
-}
-
-// maxTextareaBytes bounds one textarea value; maxRows bounds a rows field.
-const (
-	maxTextareaBytes = 64 << 10
-	maxRows          = 200
-)
-
-// settingValueProblem checks the shape of the value kinds whose structure
-// the console does not already enforce.
-func settingValueProblem(kind string, v any) string {
-	switch kind {
-	case "textarea":
-		s, ok := v.(string)
-		if !ok {
-			return "must be text"
-		}
-		if len(s) > maxTextareaBytes {
-			return "is longer than 64 KB"
-		}
-	case "color":
-		s, ok := v.(string)
-		if !ok || (s != "" && !validHexColor(s)) {
-			return "must be a colour like #e3424f"
-		}
-	case "bool":
-		if _, ok := v.(bool); !ok {
-			return "must be true or false"
-		}
-	case "number":
-		switch v.(type) {
-		case float64, int, int64, json.Number:
-		default:
-			return "must be a number"
-		}
-	case "url":
-		s, ok := v.(string)
-		if !ok || (s != "" && !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://")) {
-			return "must be an http or https URL"
-		}
-	case "text", "language":
-		s, ok := v.(string)
-		if !ok {
-			return "must be text"
-		}
-		if len(s) > maxTextareaBytes {
-			return "is longer than 64 KB"
-		}
-	case "rows":
-		rows, ok := v.([]any)
-		if !ok {
-			return "must be a list of rows"
-		}
-		if len(rows) > maxRows {
-			return "has too many rows"
-		}
-		for _, r := range rows {
-			if _, ok := r.(map[string]any); !ok {
-				return "must be a list of rows"
-			}
-		}
-	}
-	return ""
-}
-
-func validateRowsSetting(ptr string, rawCols, v any) []FieldError {
-	if msg := settingValueProblem("rows", v); msg != "" {
-		return []FieldError{{ptr, msg}}
-	}
-	rows, _ := v.([]any)
-	cols, _ := rawCols.([]any)
-	if len(cols) == 0 {
-		return nil
-	}
-	var errs []FieldError
-	for i, rawRow := range rows {
-		row, _ := rawRow.(map[string]any)
-		for _, rawCol := range cols {
-			col, ok := rawCol.(map[string]any)
-			if !ok {
-				continue
-			}
-			colName, hasName := firstString(col, "key", "name", "id", "field")
-			colKind, _ := col["kind"].(string)
-			if !hasName || colKind == "" {
-				continue
-			}
-			colPtr := fmt.Sprintf("%s/%d/%s", ptr, i, colName)
-			val, exists := row[colName]
-			if req, _ := col["required"].(bool); req && (!exists || val == nil || val == "") {
-				errs = append(errs, FieldError{colPtr, "is required"})
-				continue
-			}
-			if !exists || val == nil {
-				continue
-			}
-			if msg := settingValueProblem(colKind, val); msg != "" {
-				errs = append(errs, FieldError{colPtr, msg})
-			}
-		}
-	}
-	return errs
-}
-
-func validHexColor(s string) bool {
-	if len(s) != 7 || s[0] != '#' {
-		return false
-	}
-	for _, c := range s[1:] {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
-			return false
-		}
-	}
-	return true
+	return out.Errors, nil
 }
 
 // TestResult is the plugin's /ether/test answer.

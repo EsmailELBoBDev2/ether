@@ -23,6 +23,13 @@ import type { AuditLogEntry, AuditLogPage } from "../lib/types";
 
 const PAGE = 50;
 
+type AuditPageState = {
+  key: string;
+  page: AuditLogPage | null;
+  pending: boolean;
+  error: unknown;
+};
+
 /** The name a category goes by in the filter; unknown ones show as stored. */
 export function categoryLabel(category: string): string {
   switch (category) {
@@ -66,41 +73,51 @@ export default function AuditLog() {
   const query = params.get("q")?.trim() ?? "";
   const [categories, setCategories] = useState<string[]>([]);
   const category = categories.join(",");
-  const [page, setPage] = useState<AuditLogPage | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const key = JSON.stringify([query, category]);
+  const [state, setState] = useState<AuditPageState | null>(null);
+  const [categoryOptions, setCategoryOptions] = useState<AuditLogPage["categories"]>([]);
   const [open, setOpen] = useState<AuditLogEntry | null>(null);
-  const request = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const active = state?.key === key ? state : null;
+  const page = active?.page;
+  const error = active?.error;
+  const hasMore = Boolean(page?.nextCursor || page?.next);
 
-  const load = useCallback(async () => {
-    const id = ++request.current;
-    try {
-      const next = await api.auditlog({ q: query, category, limit: PAGE });
-      if (id !== request.current) return;
-      setPage(next);
-      setError(null);
-    } catch (e) {
-      if (id === request.current) setError(e);
-    }
-  }, [query, category]);
+  const load = useCallback(
+    async (appendTo: AuditLogPage | null = null) => {
+      if (appendTo && request.current) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      setState({ key, page: appendTo, pending: true, error: null });
+      try {
+        const cursor = appendTo?.nextCursor;
+        const before = cursor ? undefined : appendTo?.next;
+        const next = await api.auditlog(
+          { q: query, category, cursor, before, limit: PAGE },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const page = appendTo ? { ...next, entries: [...appendTo.entries, ...next.entries] } : next;
+        setState({ key, page, pending: false, error: null });
+        setCategoryOptions(next.categories);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setState({ key, page: appendTo, pending: false, error });
+      } finally {
+        if (request.current === controller) request.current = null;
+      }
+    },
+    [key, query, category],
+  );
 
   useEffect(() => {
     void load();
+    return () => request.current?.abort();
   }, [load]);
 
-  const more = async () => {
-    if (!page?.next) return;
-    const id = request.current;
-    setLoadingMore(true);
-    try {
-      const next = await api.auditlog({ q: query, category, before: page.next, limit: PAGE });
-      if (id !== request.current) return;
-      setPage({ ...next, entries: [...page.entries, ...next.entries] });
-    } catch (e) {
-      setError(e);
-    } finally {
-      setLoadingMore(false);
-    }
+  const more = () => {
+    if (page && hasMore && !active?.pending) void load(page);
   };
 
   return (
@@ -126,7 +143,7 @@ export default function AuditLog() {
             label={t("Category")}
             value={categories}
             onChange={setCategories}
-            options={(page?.categories ?? []).map((c) => ({
+            options={categoryOptions.map((c) => ({
               value: c.category,
               label: categoryLabel(c.category),
               meta: (
@@ -149,10 +166,12 @@ export default function AuditLog() {
         </div>
       </div>
 
-      {error ? (
-        <ErrorPanel error={error} onRetry={() => void load()} />
-      ) : !page ? (
-        <LoadingRows rows={6} />
+      {!page ? (
+        error ? (
+          <ErrorPanel error={error} onRetry={() => void load()} />
+        ) : (
+          <LoadingRows rows={6} />
+        )
       ) : page.entries.length === 0 ? (
         <EmptyState icon={<ShieldCheck />} title={t("Nothing in the audit log matches")} />
       ) : (
@@ -173,9 +192,11 @@ export default function AuditLog() {
         </Table>
       )}
 
-      {page?.next ? (
+      {page && error ? <ErrorPanel error={error} /> : null}
+
+      {hasMore ? (
         <div className="flex justify-center">
-          <Button variant="outline" size="sm" disabled={loadingMore} onClick={() => void more()}>
+          <Button variant="outline" size="sm" disabled={active?.pending} onClick={more}>
             {t("Load more")}
           </Button>
         </div>

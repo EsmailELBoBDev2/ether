@@ -19,10 +19,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
-	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
+	"github.com/braedonsaunders/ether/internal/watchlist"
 )
 
 type experienceSituationKey struct{}
@@ -378,7 +378,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return mt, string(mt), !p.AdapterOnly
 		}
 		return presentLibraryForProtocol(p, protocol, mt)
-	}, BeginPeopleRead: a.beginPeopleRead, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
+	}, BeginPeopleRead: a.beginPeopleRead, FavoriteKeysPage: a.favorites.TitleKeysPage, WatchlistPage: a.watchlistPage(vis), NotInterestedKeysPage: a.notInterestedKeysPage, NotInterestedEntry: a.notInterestedEntry, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
 		entries, _, err := a.notInterested.Snapshot(ctx, u)
 		if err != nil {
 			return nil, err
@@ -550,25 +550,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 						}
 					}
 				}
-				if fileID, isLocal := localmedia.ParseGUID(version.Release.GUID); isLocal {
-					if svc := a.localMediaService(); svc != nil {
-						if sidecars, sErr := svc.SidecarStreams(ctx, fileID); sErr == nil && len(sidecars) > 0 {
-							filtered := filterCoveredLocalSidecars(sidecars, version.Info.Streams)
-							if len(filtered) > 0 {
-								merged := core.CloneMediaInfo(version.Info)
-								nextIdx := 0
-								for _, st := range merged.Streams {
-									nextIdx = max(nextIdx, st.Index+1)
-								}
-								for _, sc := range filtered {
-									sc.Index = nextIdx
-									nextIdx++
-									merged.Streams = append(merged.Streams, sc)
-								}
-								version.Info = merged
-							}
-						}
-					}
+				if sidecars := filterCoveredLocalSidecars(a.localReleaseSidecars(ctx, version.Release.GUID), version.Info.Streams); len(sidecars) > 0 {
+					merged := core.CloneMediaInfo(version.Info)
+					merged.Streams = append(merged.Streams, sidecars...)
+					version.Info = merged
 				}
 				projected := frontendVersion(title, version)
 				if version.ID == core.MoreVersionsSelector {
@@ -610,6 +595,12 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 				opts = append(opts, extras.IncludeClientYouTube)
 			}
 			clips, err := a.extras.List(ctx, title, device.Language, opts...)
+			if errors.Is(err, extras.ErrListBusy) {
+				return frontend.ItemDetail{}, core.JobsBusyFromPending(err.Error(), 1000)
+			}
+			if errors.Is(err, extras.ErrListUnavailable) {
+				return frontend.ItemDetail{}, frontend.ErrSourceUnavailable
+			}
 			if err != nil {
 				return frontend.ItemDetail{}, err
 			}
@@ -665,16 +656,18 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if a.watchlist == nil {
 			return core.ErrNotAvailable
 		}
-		var err error
-		if on {
-			err = a.watchlist.Remind(ctx, u, k)
-		} else {
-			err = a.watchlist.Remove(ctx, u.ID, k)
-		}
+		result, err := a.watchlist.Mutate(ctx, u, k, on, watchlist.MembershipWrite)
 		if err == nil && a.sessionEvents != nil {
-			if e := a.sessionEvents.Publish(ctx, frontend.Event{Type: "UserDataChanged", ViewerID: u.ID, Item: k, OriginProtocol: protocol}); e != nil && a.log != nil {
+			event := frontend.Event{Type: "UserDataChanged", Cause: frontend.EventCauseWatchlist, ViewerID: u.ID, Item: k, OriginProtocol: protocol}
+			if origin := frontend.WatchOriginFrom(ctx); origin.Surface == protocol {
+				event.OriginClientID = origin.ClientID
+			}
+			if e := a.sessionEvents.Publish(ctx, event); e != nil && a.log != nil {
 				a.log.Warn("watchlist event publication failed", "err", e)
 			}
+		}
+		if result.TraktPending {
+			return frontend.ErrWatchlistTraktPending
 		}
 		return err
 	}, RemoveContinue: func(ctx context.Context, u *core.User, k core.RatingKey) error {
@@ -728,8 +721,8 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.Collections = a.discoveryPersonal.ReviewCollections(a.collections)
 	}
 	deps.Recommender = a.personalize
-	deps.NextUp = func(ctx context.Context, viewer *core.User, limit int) ([]core.Title, error) {
-		return a.experienceContinueKind(ctx, viewer, liveLibraries(), rowVis, core.TypeShow, limit)
+	deps.ContinueCandidates = func(ctx context.Context, viewer *core.User) ([]experience.ContinueCandidate, error) {
+		return a.experienceContinueCandidates(ctx, viewer, liveLibraries(), rowVis)
 	}
 	deps.VibeSearch = a.collections
 	deps.SearchSources = a.searchSourcesFor(stepAside)
@@ -835,13 +828,12 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if a.db != nil {
 		db := a.db
 		deps.HomeRevision = func(ctx context.Context, u *core.User) (frontend.HomeRevision, error) {
-			pending := a.state.PendingWatchRevision(u.ID)
-			revision, err := experience.ReadHomeRevision(ctx, db, u)
-			if pending != 0 {
-				revision.Viewer += "." + strconv.FormatUint(pending, 36)
-				revision.Listing += "." + strconv.FormatUint(pending, 36)
+			viewerRevision, err := experience.ReadViewerRevision(ctx, db, u.ID, a.state.PendingWatchRevision(u.ID))
+			if err != nil {
+				return frontend.HomeRevision{}, err
 			}
-			if err == nil && (protocol == "plex" || protocol == "vela") {
+			revision := viewerRevision.Home()
+			if protocol == "plex" || protocol == "vela" {
 				now := time.Now()
 				if clock := a.fixtureClock(); clock != nil {
 					now = clock()
@@ -2010,7 +2002,7 @@ func (s *surfaceExperience) Children(ctx context.Context, viewer *core.Viewer, d
 
 func (s *surfaceExperience) LibraryItems(ctx context.Context, viewer *core.Viewer, device core.Device, viewID string, query frontend.ItemQuery) (core.Page, error) {
 	page, err := s.Service.LibraryItems(ctx, viewer, device, viewID, query)
-	if err == nil {
+	if err == nil && !frontend.StoredArtwork(ctx) {
 		s.warmArtwork(page.Items, device)
 	}
 	return page, err

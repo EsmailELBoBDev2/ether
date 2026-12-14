@@ -22,7 +22,15 @@ type pendingWrite struct {
 	kind     watchActionKind
 	seq      uint64
 }
+type pendingFence struct {
+	done      chan struct{}
+	remaining int
+	err       error
+}
+
 type pendingWrites struct {
+	fences  map[int64]*pendingFence
+	retired map[int64]struct{}
 	mu      sync.Mutex
 	entries map[progressKey]pendingWrite
 	seq     uint64
@@ -43,6 +51,12 @@ func newPendingWrites(s *State) *pendingWrites {
 func (p *pendingWrites) put(k progressKey, w pendingWrite) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if _, retired := p.retired[k.user]; retired {
+		return false, core.ErrUnauthorized
+	}
+	if p.fences[k.user] != nil {
+		return false, core.ErrNotAvailable
+	}
 	if p.closed {
 		return false, errors.New("state: pending writes closed")
 	}
@@ -50,6 +64,9 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) (bool, error) {
 	if !ok && len(p.entries) >= pendingCapacity {
 		p.s.log.Warn("state: pending watch writes full", "capacity", pendingCapacity)
 		return false, errors.New("state: pending watch writes full")
+	}
+	if w.progress.at.IsZero() {
+		w.progress.at = p.s.now().UTC()
 	}
 	w.progress.kind = w.kind
 	w.received = w.progress.at
@@ -73,10 +90,71 @@ func (p *pendingWrites) put(k progressKey, w pendingWrite) (bool, error) {
 	}
 	return true, nil
 }
-func (p *pendingWrites) latestAt(k progressKey) time.Time {
+
+// FenceViewerWrites closes admission for both viewers and waits for the queue
+// worker to persist their accepted writes. An aborted change reopens admission.
+func (s *State) FenceViewerWrites(ctx context.Context, from, into int64) (func(bool), error) {
+	if s.pending == nil {
+		return func(bool) {}, nil
+	}
+	p := s.pending
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.entries[k].progress.at
+	if p.fences[from] != nil || into != 0 && p.fences[into] != nil {
+		p.mu.Unlock()
+		return nil, core.ErrNotAvailable
+	}
+	if p.fences == nil {
+		p.fences = make(map[int64]*pendingFence)
+	}
+	fence := &pendingFence{done: make(chan struct{})}
+	p.fences[from] = fence
+	if into != 0 {
+		p.fences[into] = fence
+	}
+	for k := range p.entries {
+		if p.fences[k.user] == fence {
+			fence.remaining++
+		}
+	}
+	if fence.remaining == 0 {
+		close(fence.done)
+	}
+	p.mu.Unlock()
+	release := func(committed bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.fences, from)
+		delete(p.fences, into)
+		if committed {
+			if p.retired == nil {
+				p.retired = make(map[int64]struct{})
+			}
+			p.retired[from] = struct{}{}
+		}
+	}
+	select {
+	case <-fence.done:
+		if fence.err == nil {
+			return release, nil
+		}
+		release(false)
+		return nil, fence.err
+	case <-ctx.Done():
+		release(false)
+		return nil, ctx.Err()
+	case <-p.stop:
+		release(false)
+		return nil, core.ErrNotAvailable
+	}
+}
+
+func (p *pendingWrites) acknowledgeFenceLocked(user int64) {
+	if fence := p.fences[user]; fence != nil {
+		fence.remaining--
+		if fence.remaining == 0 && fence.err == nil {
+			close(fence.done)
+		}
+	}
 }
 
 func (p *pendingWrites) snapshot(user int64, keys []core.RatingKey) map[core.RatingKey]pendingWrite {
@@ -122,6 +200,7 @@ func (p *pendingWrites) remove(k progressKey, seq uint64) {
 	defer p.mu.Unlock()
 	if w, ok := p.entries[k]; ok && w.seq == seq {
 		delete(p.entries, k)
+		p.acknowledgeFenceLocked(k.user)
 	}
 }
 
@@ -136,6 +215,7 @@ func (p *pendingWrites) acknowledge(k progressKey, applied pendingWrite) {
 	}
 	if w.seq == applied.seq {
 		delete(p.entries, k)
+		p.acknowledgeFenceLocked(k.user)
 		return
 	}
 	actions := watchActions(w.progress.before, applied.progress.at)
@@ -169,11 +249,27 @@ func (p *pendingWrites) run() {
 			continue
 		}
 		if !store.IsWriteContention(err) {
-			// Only a busy writer is worth waiting for; any other failure would
-			// hold every later watch write behind this one forever.
-			p.s.log.Warn("state: dropping watch write that cannot be applied", "user", k.user, "key", k.key, "kind", w.kind, "err", err)
-			p.remove(k, w.seq)
-			continue
+			p.mu.Lock()
+			current, queued := p.entries[k]
+			if !queued {
+				// A synchronous write already folded this queued action.
+				p.mu.Unlock()
+				continue
+			}
+			fence := p.fences[k.user]
+			if fence != nil {
+				if fence.err == nil {
+					fence.err = err
+					close(fence.done)
+				}
+			} else if current.seq == w.seq {
+				delete(p.entries, k)
+			}
+			p.mu.Unlock()
+			if fence == nil {
+				p.s.log.Warn("state: dropping watch write that cannot be applied", "user", k.user, "key", k.key, "kind", w.kind, "err", err)
+				continue
+			}
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {

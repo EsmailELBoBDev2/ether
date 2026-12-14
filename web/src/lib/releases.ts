@@ -18,6 +18,11 @@ export function releaseReasonLabel(reason: string): string {
   return reason;
 }
 
+export function guideImportWarning(warning: string): string {
+  const rule = /^Language rule left out \((.*)\)\.$/s.exec(warning)?.[1];
+  return rule ? t("Language rule left out ({rule}).", { rule }) : warning;
+}
+
 export interface ReleaseInfo {
   stereo3d?: string;
   title?: string;
@@ -41,6 +46,7 @@ export interface ReleaseInfo {
 }
 
 export interface Release {
+  indexerId?: string;
   id: string;
   guid?: string;
   indexer: string;
@@ -130,6 +136,7 @@ export interface ConsoleSearch {
   titleName: string;
   profile: string;
   cached: boolean;
+  indexerStatus?: "failed" | "partial";
   searchedAt: string;
   duration: number;
   winner?: string;
@@ -182,6 +189,7 @@ export interface BlockEntry {
   reason: string;
   source: "auto" | "owner";
   manual: boolean;
+  health?: HealthResult;
   createdAt: string;
   updatedAt: string;
 }

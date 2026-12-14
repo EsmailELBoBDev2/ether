@@ -31,7 +31,7 @@ import { ErrorPanel } from "../../../components/feedback";
 import { t, tn } from "../../../i18n";
 import { errorMessage } from "../../../lib/api";
 import type { TitleDetail } from "../../../lib/contract";
-import { formatBytes, relativeTime } from "../../../lib/format";
+import { formatBytes } from "../../../lib/format";
 import { useAsync } from "../../../lib/hooks";
 import {
   MEDIA_MOVIE,
@@ -47,9 +47,9 @@ import {
   type ConsoleRelease,
   releaseReasonLabel,
   type ConsoleSearch,
-  type HealthResult,
 } from "../../../lib/releases";
 import { localToday } from "../../calendar/model";
+import { ReleaseHealthBadge } from "../../releases/ReleaseHealthBadge";
 import { PinStatusBadge } from "../../releases/Pinned";
 import { PinModeField, pinModeLabel } from "../../releases/pinMode";
 import { RecordDrawer } from "../../sources/form";
@@ -79,16 +79,15 @@ export function TitleAvailability({
 }) {
   const today = localToday();
   const isShow = title.type === "show";
-  // Episodes Ether can search: aired ones in the schedule window, newest first.
+  // The latest aired episode can fall beyond the bounded schedule window.
+  const last = schedule?.last;
   const aired = isShow
-    ? (schedule?.episodes ?? [])
-        .filter((e) => e.airDate && e.airDate <= today)
-        .reverse()
-        .concat(
-          schedule?.last && !(schedule.episodes ?? []).some((e) => e.key === schedule.last!.key)
-            ? [schedule.last]
-            : [],
-        )
+    ? [
+        ...(last ? [last] : []),
+        ...(schedule?.episodes ?? [])
+          .filter((e) => e.key !== last?.key && e.airDate && e.airDate <= today)
+          .reverse(),
+      ]
     : [];
   const picked: ScheduleEpisode | undefined = isShow
     ? (aired.find((e) => e.key === episodeKey) ?? (episodeKey ? undefined : aired[0]))
@@ -101,11 +100,7 @@ export function TitleAvailability({
     : title.title;
   const evidence = useReleaseEvidence(title.key, title.type);
   const movieUnreleased =
-    title.type === "movie" &&
-    !arrDownloaded &&
-    !revision &&
-    (!title.releaseDate || title.releaseDate > today) &&
-    !title.homeReleaseDate;
+    title.type === "movie" && !arrDownloaded && !revision && !title.isReleased;
 
   const [searchEarly, setSearchEarly] = useState(false);
 
@@ -289,9 +284,10 @@ function Sources({
     setBusy(true);
     try {
       await releaseConsole.forget(key);
-      result.setData(await releaseConsole.search(key, { profile, fresh: true }));
+      const search = await releaseConsole.search(key, { profile, fresh: true });
+      result.setData(search);
       void onSearched?.();
-      toast.success(t("Searched the indexers again"));
+      if (!search.indexerStatus) toast.success(t("Searched the indexers again"));
     } catch (e) {
       toast.error(t("Search failed"), { description: errorMessage(e) });
     } finally {
@@ -440,7 +436,9 @@ function Sources({
                 ]
                   .filter(Boolean)
                   .join(" · ")
-              : t("No releases found on your indexers.")}
+              : result.data.indexerStatus
+                ? null
+                : t("No releases found on your indexers.")}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -471,6 +469,13 @@ function Sources({
           </Button>
         </div>
       </header>
+      {result.data.indexerStatus ? (
+        <Notice icon={<ShieldAlert size={16} />} tone="warn">
+          {result.data.indexerStatus === "failed"
+            ? t("Online search failed. Showing local releases.")
+            : t("Some online sources did not respond. Results may be incomplete.")}
+        </Notice>
+      ) : null}
       <div className="flex flex-wrap items-end gap-3">
         <Field label={t("Release profile")} htmlFor={`${id}-profile`}>
           <Select
@@ -581,7 +586,7 @@ function Sources({
       ) : null}
       {matches.slice(0, limit).map((r) => (
         <ReleaseCard
-          key={r.release.id}
+          key={JSON.stringify([r.release.indexerId || r.release.indexer, r.release.id])}
           r={r}
           primary={r === winner}
           actions={
@@ -854,37 +859,8 @@ function ReleaseCard({
           </span>
         ))}
       </p>
-      <HealthBadge health={r.health} />
+      <ReleaseHealthBadge health={r.health} />
     </article>
-  );
-}
-
-function HealthBadge({ health }: { health?: HealthResult | null }) {
-  if (!health) return <span className="text-xs text-fg-subtle">{t("Not checked")}</span>;
-  if (health.source === "blocked")
-    return (
-      <span>
-        <Badge variant="destructive">{t("Blocked")}</Badge>
-      </span>
-    );
-  return (
-    <span>
-      {health.healthy ? (
-        <Badge variant="success">{t("Healthy")}</Badge>
-      ) : health.blocked ? (
-        <Badge variant="destructive">{t("Failed")}</Badge>
-      ) : (
-        <Badge variant="warning">{t("Check failed")}</Badge>
-      )}
-      <span className="mt-1 block text-[11px] text-fg-subtle">
-        {health.source === "verified"
-          ? t("Verified {when}", { when: relativeTime(health.checkedAt) })
-          : t("Checked {when}", { when: relativeTime(health.checkedAt) })}
-      </span>
-      {health.reason && !health.healthy ? (
-        <span className="block text-[11px] text-fg-muted">{health.reason}</span>
-      ) : null}
-    </span>
   );
 }
 

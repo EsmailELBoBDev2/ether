@@ -57,8 +57,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		if err != nil {
 			return "", 0, false, nil // Browse returns the error
 		}
-		if kind == "field" && (parsed.Sort != col || parsed.Desc != desc ||
-			parsed.Phase < 0 || parsed.Phase > 1 || (parsed.StartPhase && parsed.Phase != 1)) {
+		if !parsed.matchesSort(col, desc, kind == "field") {
 			return "", 0, false, nil
 		}
 	}
@@ -130,7 +129,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 		isPG := store.DialectOf(s.db) == store.Postgres
 		querySQL, queryArgs = plan.pageSQLAndArgs(isPG, "r.item_ref,r."+col, pageWhere, pageArgs, browseOrderBy(col, desc), 2, n-1)
 	}
-	rows, err := s.db.QueryContext(ctx, querySQL, queryArgs...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return "", 0, false, err
 	}
@@ -152,7 +151,7 @@ func (s *Service) skipBrowse(ctx context.Context, q BrowseQuery, n, planLimit in
 			// caller treats the returned position as an unknown total.
 			return "", 0, true, nil
 		}
-		err := s.db.QueryRowContext(ctx, countSQL, pageArgs...).Scan(&total)
+		err := s.catalogueReader(ctx).QueryRowContext(ctx, countSQL, pageArgs...).Scan(&total)
 		return "", total, err == nil, err
 	}
 	var ref string
@@ -241,7 +240,7 @@ func (s *Service) skipIndexedField(ctx context.Context, q BrowseQuery, plan brow
 	}
 	if skipped == n {
 		var exists bool
-		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM plugin_items i WHERE "+where+")", args...).Scan(&exists); err != nil {
+		if err := s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM plugin_items i WHERE "+where+")", args...).Scan(&exists); err != nil {
 			return "", 0, false, err
 		}
 		if exists {
@@ -262,7 +261,7 @@ func (s *Service) skipIndexedField(ctx context.Context, q BrowseQuery, plan brow
 // after it. Asking past the end needs one scalar count for the exact total.
 func (s *Service) seekBrowseKeys(ctx context.Context, from, where, refCol, valueCol, order string, args []any, kind string, n int) (string, browseSortValue, int, bool, error) {
 	query := "SELECT " + refCol + ", " + valueCol + " FROM " + from + " WHERE " + where + " ORDER BY " + order + " LIMIT 2 OFFSET ?"
-	rows, err := s.db.QueryContext(ctx, query, append(append([]any(nil), args...), n-1)...)
+	rows, err := s.catalogueReader(ctx).QueryContext(ctx, query, append(append([]any(nil), args...), n-1)...)
 	var value browseSortValue
 	if err != nil {
 		return "", value, 0, false, err
@@ -273,7 +272,7 @@ func (s *Service) seekBrowseKeys(ctx context.Context, from, where, refCol, value
 			return "", value, 0, false, err
 		}
 		var count int
-		err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+from+" WHERE "+where, args...).Scan(&count)
+		err := s.catalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*) FROM "+from+" WHERE "+where, args...).Scan(&count)
 		return "", value, count, false, err
 	}
 	var ref string

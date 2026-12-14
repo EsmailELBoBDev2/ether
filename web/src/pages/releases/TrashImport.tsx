@@ -40,6 +40,7 @@ import { itemName } from "../../lib/qualityRanking";
 import {
   appForMedia,
   qualityGateLabel,
+  guideImportWarning,
   releaseConsole,
   type ImportFormat,
   type ProfileMedia,
@@ -1355,7 +1356,7 @@ function ImportPreview({
           <AlertDescription>
             <ul className="mt-1 list-disc space-y-1 pl-5">
               {plan.warnings.map((w) => (
-                <li key={w}>{w}</li>
+                <li key={w}>{guideImportWarning(w)}</li>
               ))}
             </ul>
           </AlertDescription>

@@ -33,7 +33,7 @@ var lockedColumns = map[string][]string{
 	"poster":         {"poster"},
 	"backdrop":       {"backdrop"},
 	"year":           {"year"},
-	"releaseDate":    {"released_ts"},
+	"releaseDate":    {"released_ts", "release_epoch"},
 	"runtimeMinutes": {"runtime_sec"},
 	"language":       {"language"},
 	"contentRating":  {"content_rating", "content_rating_rank", "content_rating_source", "enforcement_rating", "certifications"},
@@ -120,6 +120,10 @@ func applyLockedValue(ctx context.Context, tx *sql.Tx, key core.RatingKey, field
 	if err := json.Unmarshal([]byte(raw), &values); err != nil {
 		return err
 	}
+	// A legacy release override only stored the timestamp.
+	if field == "releaseDate" && len(values) == 1 {
+		values = append(values, json.RawMessage("0"))
+	}
 	if len(cols) == 0 || len(cols) != len(values) {
 		return fmt.Errorf("catalog: invalid stored override %q", field)
 	}
@@ -196,7 +200,11 @@ func encodeTitleEdit(field string, raw json.RawMessage, manual bool) (string, er
 			}
 			ts = d.Unix()
 		}
-		values = []any{ts}
+		epoch := 0
+		if ts == 0 && s != "" {
+			epoch = 1
+		}
+		values = []any{ts, epoch}
 	case "title", "originalTitle", "summary", "tagline", "language", "contentRating", "searchTerms":
 		max := map[string]int{"title": 300, "originalTitle": 300, "summary": 16000, "tagline": 1000, "language": 35, "contentRating": 64, "searchTerms": 300}
 		if json.Unmarshal(raw, &s) != nil || len(s) > max[field] || field == "searchTerms" && !manual {
@@ -334,7 +342,7 @@ func (c *Catalog) EditTitle(ctx context.Context, key core.RatingKey, edit TitleE
 		return err
 	}
 	if t, err := c.storedTitle(ctx, key); err == nil {
-		c.noteSearchWrites([]core.Title{*t})
+		c.noteSearchWrites(ctx, []core.Title{*t})
 	}
 	return nil
 }
@@ -354,9 +362,23 @@ func lockTitleRow(ctx context.Context, tx *sql.Tx, key core.RatingKey, postgres 
 }
 
 func upsertProviderTitle(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts, now int64) error {
+	if o.checkIdentity && o.postgres {
+		if err := store.LockKey(ctx, store.Postgres, tx, "title-match:"+t.Key.String()); err != nil {
+			return err
+		}
+	}
 	_, manual, err := lockTitleRow(ctx, tx, t.Key, o.postgres)
 	if err != nil || manual != "" {
 		return err
+	}
+	if o.checkIdentity {
+		_, match, err := titleIdentityAt(ctx, tx, t.Key, t.Type, t.IDs)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if !match.compatible() {
+			return core.ErrMetadataIdentity
+		}
 	}
 	locks, err := readTitleLocks(ctx, tx, t.Key)
 	if err != nil {

@@ -173,7 +173,9 @@ func (s *Service) preferSteadyAtTune(c Channel, key broadcastKey) bool {
 	if s.broadcasts.running(key) != nil {
 		return true
 	}
-	for _, src := range s.orderedSourceCandidates(c) {
+	if candidates := s.orderedSourceCandidates(c); len(candidates) > 0 {
+		// Only the leading candidate decides the initial delivery mode.
+		src := candidates[0]
 		if history, ok := s.sourceHistory(c.ID, src); ok {
 			if facts := history.TuneFacts; facts != nil && s.o.Now().Sub(facts.At) < tuneFactsLifetime {
 				code, _ := steadyRefusal(&facts.Info)

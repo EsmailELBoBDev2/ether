@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -731,7 +732,7 @@ func (s *Service) reconcileInputMergesTx(ctx context.Context, tx *sql.Tx) (chang
 
 // saveChannelWithMerges persists c and reconciles input merges across stored
 // channels atomically when merge rules or merged state are involved.
-func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]string, error) {
+func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revision *string) ([]string, error) {
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -740,6 +741,27 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]stri
 
 	if err := s.lockChannelWriter(ctx, tx); err != nil {
 		return nil, err
+	}
+
+	if revision != nil {
+		var raw []byte
+		err := tx.QueryRowContext(ctx, "SELECT data FROM livetv_channels WHERE id=?", c.ID).Scan(&raw)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if *revision != "" {
+				return nil, ErrChannelChanged
+			}
+		case err != nil:
+			return nil, err
+		default:
+			var current Channel
+			if err := json.Unmarshal(raw, &current); err != nil {
+				return nil, err
+			}
+			if ChannelRevision(current) != *revision {
+				return nil, ErrChannelChanged
+			}
+		}
 	}
 
 	all, err := channels(ctx, tx)

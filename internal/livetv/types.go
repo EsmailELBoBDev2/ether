@@ -143,6 +143,7 @@ type ChannelArchive struct {
 
 type Channel struct {
 	Pins                 []PinnedSlot `json:"pins,omitempty"`
+	stripPlan            *stripPlan
 	programmingFill      bool
 	programmingNotBefore time.Time
 	programmingReels     map[string]*ReelSnapshot
@@ -272,6 +273,10 @@ type Source struct {
 	Kind        string     `json:"kind,omitempty"` // a source kind id, e.g. plugin:<id>/channels
 	PlaylistURL string     `json:"playlistUrl,omitempty"`
 	GuideURL    string     `json:"guideUrl,omitempty"`
+
+	PlexDisabledCursor int      `json:"plexDisabledCursor,omitempty"`
+	PlexGridRetries    []string `json:"plexGridRetries,omitempty"`
+
 	// PlaylistGuide reports that the last import used a guide URL found in
 	// the playlist's #EXTM3U header (x-tvg-url / url-tvg) because the owner
 	// set no guide of their own.
@@ -380,9 +385,13 @@ type EventStreamRef struct {
 }
 
 type Programme struct {
+	stripPosition      *int   // used while rendering a day; cleared before returning it
 	guideArtworkSource string // set from the stored guide row, never from feed data
 
-	xmltvFacts       *xmlProgrammeFacts
+	xmltvFacts        *xmlProgrammeFacts
+	guideInferredStop bool
+	// GuideRepeat distinguishes an explicit repeat from unspecified premiere status.
+	GuideRepeat      bool   `json:"guideRepeat,omitempty"`
 	BlockID          string `json:"blockId,omitempty"`
 	SourceID         string `json:"sourceId,omitempty"`
 	Pinned           bool   `json:"pinned,omitempty"`

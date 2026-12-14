@@ -8,11 +8,13 @@
 package auditlog
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/store"
+	"modernc.org/sqlite/lib"
 )
 
 func init() {
@@ -38,6 +41,10 @@ CREATE TABLE audit_log (
 );
 CREATE INDEX audit_log_at ON audit_log(at_ms);
 CREATE INDEX audit_log_category ON audit_log(category, id);
+`)
+	store.Register("auditlog", 2, `
+CREATE INDEX audit_log_time_id ON audit_log(at_ms DESC, id DESC);
+DROP INDEX audit_log_at;
 `)
 }
 
@@ -81,7 +88,9 @@ type Query struct {
 	Q string
 	// Categories keeps entries in any of these categories; empty keeps all.
 	Categories []string
-	// Before returns entries older than this id (the previous page's Next).
+	// Cursor resumes before the (event time, ID) pair in the previous page's NextCursor.
+	Cursor string
+	// Before accepts the previous page's numeric Next for older clients.
 	Before int64
 	Limit  int
 }
@@ -96,6 +105,7 @@ type CategoryCount struct {
 type Page struct {
 	Entries    []Entry         `json:"entries"`
 	Next       int64           `json:"next,omitempty"`
+	NextCursor string          `json:"nextCursor,omitempty"`
 	Categories []CategoryCount `json:"categories"`
 }
 
@@ -119,21 +129,41 @@ func NewStore(db *sql.DB) *Store {
 
 // Add stores one entry. Console and bus producers use Record.
 func (s *Store) Add(ctx context.Context, e Entry) error {
-	return s.addBatch(ctx, []Entry{e})
+	_, err := s.addBatch(ctx, []Entry{e}, s.now())
+	return err
 }
 
-func (s *Store) addBatch(ctx context.Context, batch []Entry) error {
+type batchFailure int
+
+const (
+	batchStop batchFailure = iota
+	batchRetry
+	batchSplit
+)
+
+// addBatch permits replay only before a commit attempt and after rollback
+// succeeds. Begin failures are safe to retry because no writes have run.
+func (s *Store) addBatch(ctx context.Context, batch []Entry, now time.Time) (failure batchFailure, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return batchError(err, false), err
 	}
-	defer tx.Rollback()
+	committing := false
+	defer func() {
+		if rollbackErr := tx.Rollback(); committing || rollbackErr != nil {
+			failure = batchStop
+		}
+	}()
 	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "audit-log"); err != nil {
-		return err
+		return batchError(err, false), err
 	}
+	cutoff := now.Add(-s.retention).UnixMilli()
 	for _, e := range batch {
 		if e.At.IsZero() {
-			e.At = s.now()
+			e.At = now
+		}
+		if e.At.UnixMilli() < cutoff {
+			continue
 		}
 		details := ""
 		if len(e.Details) > 0 && len(e.Details) <= MaxDetailsBytes && json.Valid(e.Details) {
@@ -144,15 +174,57 @@ func (s *Store) addBatch(ctx context.Context, batch []Entry) error {
 			 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			e.At.UnixMilli(), clip(e.Category, 40), clip(e.Action, maxText), clip(e.Label, maxText),
 			clip(e.Actor, 80), e.ActorID, clip(e.Target, maxText), e.Status, details); err != nil {
-			return err
+			return batchError(err, true), err
 		}
 	}
-	// MAX(id) uses the primary key index. Using the id window keeps the
-	// row count bounded even when expiry has already left gaps.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM audit_log WHERE id <= (SELECT MAX(id) FROM audit_log) - ?`, MaxEntries); err != nil {
-		return err
+	if err := trimRetention(ctx, tx, cutoff); err != nil {
+		return batchError(err, false), err
 	}
-	return tx.Commit()
+	committing = true
+	return batchStop, tx.Commit()
+}
+
+func batchError(err error, inserting bool) batchFailure {
+	var sqliteErr interface{ Code() int }
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() & 0xff {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return batchRetry
+		case sqlite3.SQLITE_CONSTRAINT, sqlite3.SQLITE_TOOBIG:
+			if inserting {
+				return batchSplit
+			}
+		}
+	}
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) {
+		state := pgErr.SQLState()
+		switch state {
+		case "40001", "40P01", "55P03": // serialization, deadlock, lock unavailable
+			return batchRetry
+		}
+		if inserting && (strings.HasPrefix(state, "22") || strings.HasPrefix(state, "23") || state == "P0001") {
+			return batchSplit
+		}
+	}
+	return batchStop
+}
+
+func (s *Store) writeBatch(ctx context.Context, batch []Entry, now time.Time) {
+	failure, err := s.addBatch(ctx, batch, now)
+	// Retry transient errors once within the original batch deadline.
+	if failure == batchRetry && ctx.Err() == nil {
+		failure, err = s.addBatch(ctx, batch, now)
+	}
+	if failure == batchSplit && len(batch) > 1 && ctx.Err() == nil {
+		mid := len(batch) / 2
+		s.writeBatch(ctx, batch[:mid], now)
+		s.writeBatch(ctx, batch[mid:], now)
+		return
+	}
+	if err != nil {
+		slog.Warn("Audit log write failed", "entries", len(batch), "error", err)
+	}
 }
 
 // Record enqueues an entry for the background writer. A full queue sheds
@@ -165,6 +237,11 @@ func (s *Store) Record(e Entry) {
 	defer s.mu.Unlock()
 	if s.closed {
 		return
+	}
+	if len(e.Details) > MaxDetailsBytes {
+		e.Details = nil
+	} else {
+		e.Details = bytes.Clone(e.Details)
 	}
 	s.startLocked()
 	select {
@@ -240,11 +317,8 @@ func (s *Store) writeLoop(queue <-chan Entry, done chan<- struct{}) {
 				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := s.addBatch(ctx, batch)
+			s.writeBatch(ctx, batch, s.now())
 			cancel()
-			if err != nil {
-				slog.Warn("Audit log write failed", "entries", len(batch), "error", err)
-			}
 			if n := s.dropped.Swap(0); n > 0 {
 				slog.Warn("Audit log queue was full", "dropped", n)
 			}
@@ -266,40 +340,76 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	if limit > MaxLimit {
 		limit = MaxLimit
 	}
+	cutoff := s.now().Add(-s.retention).UnixMilli()
+	dialect := store.DialectOf(s.db)
+	opts := &sql.TxOptions{ReadOnly: true}
+	if dialect == store.Postgres {
+		opts.Isolation = sql.LevelRepeatableRead
+	}
+	tx, err := s.db.BeginTx(ctx, opts)
+	if err != nil {
+		return page, err
+	}
+	defer tx.Rollback()
+
 	where := []string{"at_ms >= ?"}
-	args := []any{s.now().Add(-s.retention).UnixMilli()}
+	args := []any{cutoff}
 	var cats []string
 	for _, c := range q.Categories {
-		if c = strings.TrimSpace(c); c != "" && !slices.Contains(cats, c) && len(cats) < 50 {
+		if c = strings.TrimSpace(c); c != "" {
 			cats = append(cats, c)
 		}
 	}
 	if len(cats) > 0 {
-		where = append(where, "category IN ("+strings.TrimSuffix(strings.Repeat("?,", len(cats)), ",")+")")
-		for _, c := range cats {
-			args = append(args, c)
+		// One bind parameter keeps large category selections within the
+		// database parameter limit. IN ignores repeated category names.
+		values, err := json.Marshal(cats)
+		if err != nil {
+			return page, err
+		}
+		predicate := "category IN (SELECT value FROM json_each(?))"
+		if dialect == store.Postgres {
+			predicate = "category IN (SELECT jsonb_array_elements_text(CAST(? AS jsonb)))"
+		}
+		where = append(where, predicate)
+		args = append(args, string(values))
+	}
+	if atMS, id, ok := parseCursor(q.Cursor); ok {
+		where = append(where, "(at_ms, id) < (?, ?)")
+		args = append(args, atMS, id)
+	} else if q.Before > 0 {
+		// Resolve older numeric cursors while the anchor still exists.
+		// If it aged out, preserve the original ID boundary.
+		var atMS int64
+		err := tx.QueryRowContext(ctx, "SELECT at_ms FROM audit_log WHERE id = ?", q.Before).Scan(&atMS)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			where = append(where, "id < ?")
+			args = append(args, q.Before)
+		case err != nil:
+			return page, err
+		default:
+			where = append(where, "(at_ms, id) < (?, ?)")
+			args = append(args, atMS, q.Before)
 		}
 	}
-	if q.Before > 0 {
-		where = append(where, "id < ?")
-		args = append(args, q.Before)
-	}
-	if text := strings.ToLower(strings.TrimSpace(q.Q)); text != "" {
-		like := "%" + escapeLike(clip(text, 200)) + "%"
+	if text := strings.TrimSpace(q.Q); text != "" {
+		fold := "unicode_lower"
+		if dialect == store.Postgres {
+			fold = "lower"
+		}
 		var ors []string
 		for _, col := range []string{"label", "action", "actor", "target", "details"} {
-			ors = append(ors, "LOWER("+col+") LIKE ? ESCAPE '\\'")
-			args = append(args, like)
+			ors = append(ors, store.Contains(dialect, fold+"("+col+")", fold+"(?)"))
+			args = append(args, text)
 		}
 		where = append(where, "("+strings.Join(ors, " OR ")+")")
 	}
-	query := `SELECT id, at_ms, category, action, label, actor, actor_id, target, status, details FROM audit_log`
-	if len(where) > 0 {
-		query += " WHERE " + strings.Join(where, " AND ")
-	}
-	query += " ORDER BY id DESC LIMIT ?"
+	query := `SELECT id, at_ms, category, action, label, actor, actor_id, target, status, details FROM audit_log
+		WHERE ` + strings.Join(where, " AND ") + " ORDER BY at_ms DESC, id DESC LIMIT ?"
+
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return page, err
 	}
@@ -322,9 +432,11 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	}
 	if len(page.Entries) > limit {
 		page.Entries = page.Entries[:limit]
-		page.Next = page.Entries[limit-1].ID
+		last := page.Entries[limit-1]
+		page.Next = last.ID
+		page.NextCursor = strconv.FormatInt(last.At.UnixMilli(), 10) + "," + strconv.FormatInt(last.ID, 10)
 	}
-	counts, err := s.db.QueryContext(ctx, `SELECT category, COUNT(*) FROM audit_log WHERE at_ms >= ? GROUP BY category ORDER BY category`, s.now().Add(-s.retention).UnixMilli())
+	counts, err := tx.QueryContext(ctx, `SELECT category, COUNT(*) FROM audit_log WHERE at_ms >= ? GROUP BY category ORDER BY category`, cutoff)
 	if err != nil {
 		return page, err
 	}
@@ -345,19 +457,37 @@ func (s *Store) Prune(ctx context.Context) error {
 		return nil
 	}
 	cutoff := s.now().Add(-s.retention).UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM audit_log WHERE at_ms < ?`, cutoff); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	var maxID sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM audit_log`).Scan(&maxID); err != nil {
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "audit-log"); err != nil {
 		return err
 	}
-	if maxID.Valid && maxID.Int64 > MaxEntries {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM audit_log WHERE id <= ?`, maxID.Int64-MaxEntries); err != nil {
-			return err
-		}
+	if err := trimRetention(ctx, tx, cutoff); err != nil {
+		return err
 	}
-	return nil
+	return tx.Commit()
+}
+
+func trimRetention(ctx context.Context, tx *sql.Tx, cutoff int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM audit_log WHERE at_ms < ?`, cutoff); err != nil {
+		return err
+	}
+	// The first row beyond the cap is an inclusive deletion boundary.
+	// One indexed walk finds it even if the IDs are sparse.
+	var atMS, id int64
+	err := tx.QueryRowContext(ctx, `SELECT at_ms, id FROM audit_log
+		ORDER BY at_ms DESC, id DESC LIMIT 1 OFFSET ?`, MaxEntries).Scan(&atMS, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM audit_log WHERE (at_ms, id) <= (?, ?)`, atMS, id)
+	return err
 }
 
 func clip(s string, n int) string {
@@ -372,6 +502,12 @@ func clip(s string, n int) string {
 	return s[:cut]
 }
 
-func escapeLike(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+func parseCursor(cursor string) (atMS, id int64, ok bool) {
+	at, after, found := strings.Cut(cursor, ",")
+	if !found {
+		return 0, 0, false
+	}
+	atMS, atErr := strconv.ParseInt(at, 10, 64)
+	id, idErr := strconv.ParseInt(after, 10, 64)
+	return atMS, id, atErr == nil && idErr == nil && id > 0
 }

@@ -23,6 +23,9 @@ func (m *Manager) observeThroughput(key core.RatingKey, protocol string, at time
 	set := &m.throughputSamples
 	for i, previous := range *set {
 		if previous.key == key && previous.protocol == protocol {
+			if at.Before(previous.At) {
+				return
+			}
 			*set = slices.Delete(*set, i, i+1)
 			break
 		}
@@ -50,17 +53,24 @@ func (m *Manager) ProviderSpeedEvidence() (typicalMbps float64, usenet []speedte
 	}
 	m.throughputMu.Lock()
 	defer m.throughputMu.Unlock()
-	var rates []int64
+	now := m.now()
+	latest := make(map[core.RatingKey]speedtest.Observation, len(m.throughputSamples))
 	for _, sample := range m.throughputSamples {
-		age := m.now().Sub(sample.At)
+		age := now.Sub(sample.At)
 		if age <= 24*time.Hour {
-			rates = append(rates, sample.MediaBps)
+			if previous, ok := latest[sample.key]; !ok || !sample.At.Before(previous.At) {
+				latest[sample.key] = sample.Observation
+			}
 		}
 		if sample.protocol == core.ProtocolUsenet && age <= time.Hour {
 			usenet = append(usenet, sample.Observation)
 		}
 	}
-	if len(rates) > 0 {
+	if len(latest) > 0 {
+		rates := make([]int64, 0, len(latest))
+		for _, sample := range latest {
+			rates = append(rates, sample.MediaBps)
+		}
 		slices.Sort(rates)
 		n := len(rates)
 		typicalMbps = (float64(rates[(n-1)/2]) + float64(rates[n/2])) * 4 / 1e6

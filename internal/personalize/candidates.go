@@ -58,7 +58,8 @@ type candRow struct {
 	relaxedTyped map[core.MediaType][]candItem
 	// hub is set for rows that arrive as finished hubs (owner collections,
 	// Continue Watching); assembly keeps their identity.
-	hub *core.Hub
+	hub    *core.Hub
+	scoped *core.ScopedCollectionItems
 	// coldHome section rows also appear on new viewers' Homes; coldOnly
 	// rows appear only for new viewers.
 	coldHome, coldOnly bool

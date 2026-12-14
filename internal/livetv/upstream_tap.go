@@ -169,12 +169,14 @@ var (
 )
 
 type tapRegistry struct {
-	external map[string]int
-	inputs   map[string]map[string]int
-	mu       sync.Mutex
-	byKey    map[string]*upstreamTap
-	bySource map[string]map[*upstreamTap]struct{}
-	pace     map[string]*sourcePace
+	retiringInputs map[providerInputRef]bool
+	waitingViewers map[string]int
+	external       map[string]int
+	inputs         map[string]map[string]int
+	mu             sync.Mutex
+	byKey          map[string]*upstreamTap
+	bySource       map[string]map[*upstreamTap]struct{}
+	pace           map[string]*sourcePace
 }
 
 // sourcePace spaces a source's new provider streams.

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/extras"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
@@ -260,32 +259,18 @@ func (s cinemaSurface) Trailers(ctx context.Context, viewer *core.Viewer, device
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	candidates := make([]experience.CinemaCandidate, 0, len(titles))
 	streams := extraSurface{extras: s.extras}
-	lookups := 0
-	for _, title := range titles {
-		if lookups >= 12 || len(candidates) >= limit || ctx.Err() != nil {
-			break
-		}
-		if frontend.SameTrailerTitle(detail.Title, title) || title.Type != core.TypeMovie || watched[title.Key] {
-			continue
-		}
-		lookups++
-		item, err := s.exp.Item(ctx, frontend.ItemRequest{Viewer: viewer, Device: device, Key: title.Key})
-		if err != nil {
-			continue
-		}
-		for _, clip := range item.Extras {
-			if clip.ClientOnly || clip.ParentKey == feature || (clip.Kind != "trailer" && clip.Kind != "teaser") {
-				continue
+	return frontend.SelectCinemaTrailers(ctx, detail.Title, titles, limit,
+		func(_ int, title core.Title) bool { return watched[title.Key] },
+		func(_ int, title core.Title) []frontend.Extra {
+			item, err := s.exp.Item(ctx, frontend.ItemRequest{Viewer: viewer, Device: device, Key: title.Key})
+			if err != nil {
+				return nil
 			}
-			if streams.CinemaReady(ctx, clip.Key) {
-				candidates = append(candidates, experience.CinemaCandidate{Title: item.Title, Extras: []frontend.Extra{clip}})
-				break
-			}
-		}
-	}
-	return experience.SelectCinemaTrailers(feature, candidates, limit), nil
+			return item.Extras
+		},
+		func(key core.RatingKey) bool { return streams.CinemaReady(ctx, key) },
+	), nil
 }
 
 func (s cinemaSurface) candidates(ctx context.Context, viewer *core.Viewer, device core.Device, feature core.RatingKey) ([]core.Title, error) {
@@ -412,14 +397,21 @@ func (s subtitleSurface) DownloadForPlayback(ctx context.Context, access fronten
 		}
 	}
 
+	var commit frontend.CommitSubtitleDownload
 	if s.app.db != nil {
-		if err := sessions.NewSubtitleIntents(s.app.db).Record(ctx, viewer.ID, key, true); err != nil {
+		commit, err = sessions.NewSubtitleIntents(s.app.db).BeginDownload(ctx, viewer.ID, key)
+		if err != nil {
 			return 0, err
 		}
 	}
 	info, err := s.app.subtitles.DownloadOnDemand(ctx, &detail.Title, fileID)
 	if err != nil {
 		return 0, err
+	}
+	if commit != nil {
+		if err := commit(ctx); err != nil {
+			return 0, err
+		}
 	}
 	if lease != nil {
 		target.SessionID = playSessionID

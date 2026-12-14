@@ -47,8 +47,8 @@ func pluginFixtureDecl() plugins.MediaKindMeta {
 
 // seedPluginLibrary writes one plugin library with n flat, playable items and
 // its maintained tally. It mirrors the rows pluginitems.UpsertKind and the
-// pull sync would write, but in one bulk transaction, so the fixture stays
-// fast at a million items.
+// pull sync would write. Use the same bounded batches as catalogue fixtures
+// so a million items never have to commit one multi-gigabyte WAL transaction.
 func seedPluginLibrary(ctx context.Context, db *sql.DB, n int) error {
 	if n <= 0 {
 		return nil
@@ -89,16 +89,18 @@ VALUES(?, ?, ?, ?, ?, 1)`,
 		return err
 	}
 
-	stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO plugin_items(
-	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx,
-	title, sort_title, year, released, rating, playable, child_count, leaf_count,
-	hints, fields, etag, added_at, updated_at, seen_at, missed_walks
-) VALUES (?, ?, ?, ?, ?, ?, '', 'clip', 0, ?, ?, ?, ?, ?, 1, 0, 0, '{}', '{}', '', ?, ?, ?, 0)`)
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	defer stmt.Close()
+
+	g := &generator{ctx: ctx, db: db}
+	defer func() {
+		if g.tx != nil {
+			_ = g.tx.Rollback()
+		}
+	}()
+	const columns = `item_ref, seq, plugin_id, kind_key, library_id, external_id,
+		level, title, sort_title, year, rating, playable, added_at, updated_at, seen_at`
 
 	titles := []string{"Field Clip", "Harbour Clip", "Signal Clip", "Winter Clip", "Glass Clip", "Echo Clip", "Stone Clip", "Iron Clip", "Paper Clip", "Ocean Clip"}
 	for i := 0; i < n; i++ {
@@ -108,13 +110,20 @@ INSERT INTO plugin_items(
 		title := fmt.Sprintf("%s %07d", titles[i%len(titles)], i)
 		sortTitle := fmt.Sprintf("%s %07d", titles[i%len(titles)], i)
 		year := 1970 + (i % 55)
-		released := int64(0)
 		rating := float64((i % 100)) / 10
-		if _, err := stmt.ExecContext(ctx, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,
-			title, sortTitle, year, released, rating, now, now, now); err != nil {
+		if err := g.insert("plugin_items", columns, ref, seq, pluginFixturePluginID, pluginFixtureKindKey, pluginFixtureLibraryID, extID,
+			"clip", title, sortTitle, year, rating, 1, now, now, now); err != nil {
 			return fmt.Errorf("seed plugin item %d: %w", i, err)
 		}
 	}
+	if err := g.flush(); err != nil {
+		return err
+	}
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `UPDATE plugin_items_seq SET next = ? WHERE id = 1`, n+1); err != nil {
 		return err
 	}

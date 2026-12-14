@@ -5,6 +5,7 @@ import (
 	"database/sql"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -38,6 +39,37 @@ func (s *SubtitleIntents) Record(ctx context.Context, viewer int64, key core.Rat
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions_subtitle_intent(viewer_id,rating_key,revision,manual) VALUES(?,?,1,?) ON CONFLICT(viewer_id,rating_key) DO UPDATE SET revision=sessions_subtitle_intent.revision+1,manual=excluded.manual`, viewer, int64(key), value)
 	return err
+}
+
+// BeginDownload invalidates earlier publication snapshots while preserving the
+// last committed choice. A failed or abandoned download has nothing to undo.
+func (s *SubtitleIntents) BeginDownload(ctx context.Context, viewer int64, key core.RatingKey) (frontend.CommitSubtitleDownload, error) {
+	if s == nil || s.db == nil || viewer <= 0 || !key.Valid() {
+		return nil, core.ErrNotAvailable
+	}
+	var revision int64
+	err := s.db.QueryRowContext(ctx, `INSERT INTO sessions_subtitle_intent(viewer_id,rating_key,revision,manual) VALUES(?,?,1,0) ON CONFLICT(viewer_id,rating_key) DO UPDATE SET revision=sessions_subtitle_intent.revision+1 RETURNING revision`, viewer, int64(key)).Scan(&revision)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		result, err := s.db.ExecContext(ctx, `UPDATE sessions_subtitle_intent SET revision=revision+1,manual=1 WHERE viewer_id=? AND rating_key=? AND revision=?`, viewer, int64(key), revision)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n != 1 {
+			return core.ErrSourceChanged
+		}
+		return err
+	}, nil
+}
+
+func (b *Broker) BeginAuthorizedSubtitleDownload(ctx context.Context, viewer int64, key core.RatingKey) (frontend.CommitSubtitleDownload, error) {
+	if b == nil || b.deps.DB == nil {
+		return func(context.Context) error { return nil }, nil
+	}
+	return NewSubtitleIntents(b.deps.DB).BeginDownload(ctx, viewer, key)
 }
 
 func (s *SubtitleIntents) Snapshot(ctx context.Context, viewer int64, key core.RatingKey) (SubtitleIntent, error) {

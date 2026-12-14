@@ -3,8 +3,8 @@ package usenet
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/telemetry"
@@ -16,13 +16,14 @@ import (
 func TestTelemetryOffBodySpanDoesNotAllocate(t *testing.T) {
 	defer telemetry.SetEnabledForTest(false)()
 	ctx := context.Background()
+	wire := newBodyWire(&Conn{wire: new(atomic.Int64)})
 	errFetch := errors.New("fetch failed")
 	if n := testing.AllocsPerRun(1000, func() {
-		spanCtx, span := beginBodySpan(ctx, nil, core.PriorityLive)
-		if span != nil || spanCtx != ctx {
+		span := beginBodySpan(ctx, nil, core.PriorityLive, false)
+		if span != nil {
 			t.Fatal("telemetry off opened a body span")
 		}
-		span.end(nil, core.PriorityLive, nil, 0, 0, time.Millisecond, nil, errFetch)
+		span.end(ctx, &wire, nil, 0, errFetch)
 	}); n != 0 {
 		t.Fatalf("telemetry-off body span hooks allocate %.1f times per fetch", n)
 	}
@@ -31,9 +32,10 @@ func TestTelemetryOffBodySpanDoesNotAllocate(t *testing.T) {
 func BenchmarkTelemetryOffBodySpan(b *testing.B) {
 	defer telemetry.SetEnabledForTest(false)()
 	ctx := context.Background()
+	wire := newBodyWire(&Conn{wire: new(atomic.Int64)})
 	b.ReportAllocs()
 	for b.Loop() {
-		_, span := beginBodySpan(ctx, nil, core.PriorityLive)
-		span.end(nil, core.PriorityLive, nil, 0, 0, time.Millisecond, nil, nil)
+		span := beginBodySpan(ctx, nil, core.PriorityLive, false)
+		span.end(ctx, &wire, nil, 0, nil)
 	}
 }

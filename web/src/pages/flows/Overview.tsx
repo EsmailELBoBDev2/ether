@@ -132,6 +132,7 @@ export function FlowsOverview({
     lastReload.current = Date.now();
     void stats.reload();
   });
+  useStreamEvent("stream.reset", () => void stats.reload());
   useInterval(() => void stats.reload(), 60_000);
   const [describeOpen, setDescribeOpen] = useState(false);
 

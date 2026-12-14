@@ -14,9 +14,11 @@ import (
 // APIError is a typed Newznab error document (<error code=".." description=".."/>)
 // or an HTTP-level failure translated into the same shape.
 type APIError struct {
-	Code        int
-	Description string
-	Budget      bool // daily limit / rate limited; unwraps to core.ErrBudgetExhausted
+	Code         int
+	Description  string
+	HTTPStatus   int
+	DocumentCode int
+	Budget       bool // daily limit / rate limited; unwraps to core.ErrBudgetExhausted
 }
 
 func (e *APIError) Error() string {
@@ -51,6 +53,7 @@ func apiError(code int, desc string) error {
 func documentError(code int, desc string) error {
 	e := apiError(code, desc).(*APIError)
 	e.Budget = e.Budget || code == 500 || code == 501
+	e.DocumentCode = code
 	return e
 }
 

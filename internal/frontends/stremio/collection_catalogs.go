@@ -1,6 +1,7 @@
 package stremio
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -29,15 +30,22 @@ func collectionMediaType(typ string) frontend.MediaType {
 }
 
 // Stremio represents collections as named catalogs in its Discover menu.
-func (i *instance) collectionCatalogs(r *http.Request, viewer *frontend.Viewer, device frontend.Device) []any {
+func (i *instance) collectionCatalogs(r *http.Request, viewer *frontend.Viewer, device frontend.Device) ([]any, error) {
+	catalogs, err := i.readCollectionCatalogs(r, viewer, device)
+	if errors.Is(err, frontend.ErrRowViewStale) {
+		return i.readCollectionCatalogs(r, viewer, device)
+	}
+	return catalogs, err
+}
+
+func (i *instance) readCollectionCatalogs(r *http.Request, viewer *frontend.Viewer, device frontend.Device) ([]any, error) {
 	const limit = 100
 	var catalogs []any
-	for offset := 0; ; {
-		page, err := i.host.Experience.Collections(r.Context(), viewer, device, frontend.CollectionQuery{
-			AuthoredOnly: true, ServerOnly: true, NoTotal: true, Limit: limit, Offset: offset,
-		})
-		if err != nil || len(page.Items) == 0 {
-			break
+	query := frontend.CollectionQuery{AuthoredOnly: true, ServerOnly: true, NoTotal: true, Limit: limit}
+	for {
+		page, err := i.host.Experience.Collections(r.Context(), viewer, device, query)
+		if err != nil {
+			return nil, err
 		}
 		for _, col := range page.Items {
 			if col.Key.Kind() != frontend.KindSmart || col.Key.IsEphemeral() || col.OwnerUserID != 0 {
@@ -52,10 +60,10 @@ func (i *instance) collectionCatalogs(r *http.Request, viewer *frontend.Viewer, 
 				"extra": []any{map[string]any{"name": "skip"}},
 			})
 		}
-		offset += len(page.Items)
-		if len(page.Items) < limit || offset > page.Total {
-			break
+		query.Offset += len(page.Items)
+		if len(page.Items) < limit || query.Offset > page.Total {
+			return catalogs, nil
 		}
+		query.Revision = page.Revision
 	}
-	return catalogs
 }

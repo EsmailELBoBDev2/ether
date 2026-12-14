@@ -119,6 +119,10 @@ const fields = (): Field[] => [
   { key: "seasons", label: t("Seasons"), category: t("Ratings & runtime"), kind: "number" },
   { key: "episodes", label: t("Episodes"), category: t("Ratings & runtime"), kind: "number" },
 ];
+export function catalogFilterLabel(field: string): string {
+  return fields().find(({ key }) => key === field)?.label ?? field;
+}
+
 export function CatalogFilterBar({
   params,
   onChange,

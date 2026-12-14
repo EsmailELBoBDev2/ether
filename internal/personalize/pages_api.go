@@ -24,6 +24,12 @@ func (e *Engine) PageDocument(ctx context.Context, key core.PageKey) (core.PageD
 	if !saved {
 		p = e.editableDefaultPage(ctx, p)
 	}
+	resolved := e.resolveEtherOptions(ctx, p)
+	for i := range p.Rows {
+		if p.Rows[i].Source.CollectionID != "" {
+			p.Rows[i].Source.Params = resolved.Rows[i].Source.Params
+		}
+	}
 	doc := core.PageDocument{Page: p, Saved: saved, ViewersWithChanges: []core.ViewerChanges{}}
 	if id, _, ok := key.Library(); ok {
 		libs := e.pageLibraries(ctx)

@@ -38,23 +38,13 @@ func (i *instance) library(r *http.Request, v *frontend.Viewer, d frontend.Devic
 		if string(view.Type) != typ {
 			continue
 		}
-		for offset := 0; offset < 100000; {
-			page, err := i.host.Experience.LibraryItems(r.Context(), v, d, view.ID, frontend.ItemQuery{Offset: offset, Limit: 250})
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, page.Items...)
-			offset += len(page.Items)
-			if offset >= page.Total {
-				break
-			}
-			if len(page.Items) == 0 {
-				return nil, fmt.Errorf("incomplete library listing")
-			}
-			if offset >= 100000 {
-				return nil, fmt.Errorf("library exceeds browse bound")
-			}
+		items, err := libpath.WalkTitles(r.Context(), 250, func(offset, limit int) (frontend.Page, error) {
+			return i.host.Experience.LibraryItems(r.Context(), v, d, view.ID, frontend.ItemQuery{Offset: offset, Limit: limit})
+		})
+		if err != nil {
+			return nil, err
 		}
+		out = append(out, items...)
 	}
 	return out, nil
 }
@@ -87,23 +77,11 @@ func (i *instance) listChildren(r *http.Request, viewer *frontend.Viewer, device
 	case "movie":
 		return []resource{{name: node.name + ".mkv", key: node.key, kind: "file"}}, nil
 	case "show", "season", "collection":
-		var titles []frontend.Title
-		for offset := 0; offset < 100000; {
-			page, err := i.host.Experience.Children(r.Context(), viewer, device, node.key, frontend.ItemQuery{Offset: offset, Limit: 500})
-			if err != nil {
-				return nil, err
-			}
-			titles = append(titles, page.Items...)
-			offset += len(page.Items)
-			if offset >= page.Total {
-				break
-			}
-			if len(page.Items) == 0 {
-				return nil, fmt.Errorf("incomplete child listing")
-			}
-			if offset >= 100000 {
-				return nil, fmt.Errorf("child listing exceeds browse bound")
-			}
+		titles, err := libpath.WalkTitles(r.Context(), 500, func(offset, limit int) (frontend.Page, error) {
+			return i.host.Experience.Children(r.Context(), viewer, device, node.key, frontend.ItemQuery{Offset: offset, Limit: limit})
+		})
+		if err != nil {
+			return nil, err
 		}
 		var out []resource
 		for _, title := range titles {
@@ -119,26 +97,42 @@ func (i *instance) listChildren(r *http.Request, viewer *frontend.Viewer, device
 		}
 		return unique(out), nil
 	case "collections":
-		var out []resource
-		for offset := 0; offset < 100000; {
-			page, err := i.host.Experience.Collections(r.Context(), viewer, device, frontend.CollectionQuery{Offset: offset, Limit: 500})
-			if err != nil {
-				return nil, err
-			}
-			for _, collection := range page.Items {
-				out = append(out, resource{name: libpath.Safe(collection.Title), dir: true, key: collection.Key, kind: "collection"})
-			}
-			offset += len(page.Items)
-			if offset >= page.Total {
-				return unique(out), nil
-			}
-			if len(page.Items) == 0 {
-				return nil, fmt.Errorf("incomplete collection listing")
-			}
+		items, err := i.collectionListing(r, viewer, device)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("collection listing exceeds browse bound")
+		out := make([]resource, 0, len(items))
+		for _, collection := range items {
+			out = append(out, resource{name: libpath.Safe(collection.Title), dir: true, key: collection.Key, kind: "collection"})
+		}
+		return unique(out), nil
 	}
 	return nil, nil
+}
+
+// Retry a stale continuation from page one, discarding the entire old listing.
+func (i *instance) collectionListing(r *http.Request, viewer *frontend.Viewer, device frontend.Device) ([]frontend.Collection, error) {
+	for range 2 {
+		items, err := libpath.Walk(r.Context(), 500, func(offset, limit int, revision string) (libpath.Page[frontend.Collection], error) {
+			page, err := i.host.Experience.Collections(r.Context(), viewer, device, frontend.CollectionQuery{Offset: offset, Limit: limit, Revision: revision})
+			return libpath.Page[frontend.Collection]{Items: page.Items, Total: page.Total, Revision: page.Revision}, err
+		})
+		if errors.Is(err, frontend.ErrRowViewStale) || errors.Is(err, libpath.ErrStale) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[frontend.RatingKey]bool, len(items))
+		for _, item := range items {
+			if seen[item.Key] {
+				return nil, frontend.ErrNotAvailable
+			}
+			seen[item.Key] = true
+		}
+		return items, nil
+	}
+	return nil, frontend.ErrRowViewStale
 }
 
 // Use the shared deterministic collision policy so other frontends can
@@ -146,11 +140,12 @@ func (i *instance) listChildren(r *http.Request, viewer *frontend.Viewer, device
 func unique(nodes []resource) []resource {
 	items := make([]libpath.NamedKey, 0, len(nodes))
 	for _, node := range nodes {
-		name := node.name
-		if node.kind == "file" {
-			name = strings.TrimSuffix(name, ".mkv")
+		name := libpath.NamedKey{Name: node.name, Key: node.key}
+		if !node.dir {
+			name.Extension = path.Ext(node.name)
+			name.Name = strings.TrimSuffix(node.name, name.Extension)
 		}
-		items = append(items, libpath.NamedKey{Name: name, Key: node.key})
+		items = append(items, name)
 	}
 	names := libpath.Disambiguate(items)
 	seen := make(map[frontend.RatingKey]bool, len(nodes))
@@ -165,9 +160,6 @@ func unique(nodes []resource) []resource {
 		}
 		seen[node.key] = true
 		node.name = name
-		if node.kind == "file" {
-			node.name += ".mkv"
-		}
 		out = append(out, node)
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].name < out[b].name })
@@ -195,7 +187,7 @@ func (i *instance) resolve(r *http.Request, viewer *frontend.Viewer, device fron
 		if err != nil {
 			return resource{}, err
 		}
-		child, found := index.byName[part]
+		child, found := index.byName[libpath.ComparisonKey(part)]
 		if !found {
 			return resource{}, errNotFound
 		}

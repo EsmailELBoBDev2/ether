@@ -293,6 +293,30 @@ func (c *reviewCollections) IncludesFranchises(typ core.MediaType) bool {
 	return ok && base.IncludesFranchises(typ)
 }
 
+func (c *reviewCollections) CollectionTabOrder(ctx context.Context) (core.CollectionTabOrder, error) {
+	if base, ok := c.base.(core.CollectionTabOrderSource); ok {
+		return base.CollectionTabOrder(ctx)
+	}
+	return core.CollectionOrderExisting, nil
+}
+
+func (c *reviewCollections) CollectionTabState(ctx context.Context) (core.CollectionTabOrder, string, error) {
+	if base, ok := c.base.(core.CollectionTabStateSource); ok {
+		return base.CollectionTabState(ctx)
+	}
+	mode, err := c.CollectionTabOrder(ctx)
+	return mode, "", err
+}
+
+func (c *reviewCollections) OrderCollectionHeaders(ctx context.Context, cols []core.Collection) error {
+	if base, ok := c.base.(interface {
+		OrderCollectionHeaders(context.Context, []core.Collection) error
+	}); ok {
+		return base.OrderCollectionHeaders(ctx, cols)
+	}
+	return nil
+}
+
 // VisitOwned forwards bounded owner batches, followed by the viewer's review.
 func (c *reviewCollections) VisitOwned(ctx context.Context, u *core.User, typ core.MediaType, query string, batchSize int, after core.RatingKey, visit func([]core.Collection) (bool, error)) (bool, error) {
 	base, ok := c.base.(interface {

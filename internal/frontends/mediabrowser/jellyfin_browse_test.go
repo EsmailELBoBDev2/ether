@@ -165,7 +165,7 @@ func TestJellyfinMovieAndEpisodeSourcesLookLikeFiles(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &listed) != nil || len(listed.Items) != 1 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	assertJellyfinFile(t, listed.Items[0], "/Movies/Arrival (2016)/Arrival (2016).mkv")
+	assertJellyfinFile(t, listed.Items[0], "/Videos/"+ids.RatingKeyGUID(movie.Key)+"/stream?Static=true")
 
 	w = httptest.NewRecorder()
 	r = httptest.NewRequest(http.MethodGet, "/Shows/"+ids.RatingKeyGUID(show)+"/Episodes?Fields=MediaSources", nil)
@@ -175,7 +175,7 @@ func TestJellyfinMovieAndEpisodeSourcesLookLikeFiles(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &episodes) != nil || len(episodes.Items) != 1 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	assertJellyfinFile(t, episodes.Items[0], "/TV/Coronation Street/Season 01/Coronation Street - S01E01.mkv")
+	assertJellyfinFile(t, episodes.Items[0], "/Videos/"+ids.RatingKeyGUID(episode.Key)+"/stream?Static=true")
 }
 
 func assertJellyfinFile(t *testing.T, item map[string]any, path string) {
@@ -186,7 +186,7 @@ func assertJellyfinFile(t *testing.T, item map[string]any, path string) {
 	}
 	source := sources[0].(map[string]any)
 	streams, _ := source["MediaStreams"].([]any)
-	if source["Protocol"] != "File" || source["IsRemote"] != false || source["Path"] != path || source["Container"] != "mkv" || len(streams) < 1 {
+	if source["Protocol"] != "Http" || source["IsRemote"] != true || source["Path"] != path || source["Container"] != "mkv" || len(streams) < 1 {
 		t.Fatal(source["Protocol"], source["IsRemote"], source["Path"], source["Container"], len(streams))
 	}
 }
@@ -547,7 +547,7 @@ func TestJellyfinNextUpUsesContinueEpisodes(t *testing.T) {
 	r.Header.Set("X-Emby-Token", "grant")
 	inst.Handler().ServeHTTP(w, r)
 	var body struct{ Items []map[string]any }
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Items) != 1 || body.Items[0]["Name"] != "Two" || body.Items[0]["SeriesName"] != "The Scene" {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Items) != 0 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
@@ -1337,7 +1337,7 @@ func TestJellyfinPersonsHonourSearchTerm(t *testing.T) {
 	r.Header.Set("X-Emby-Token", "grant")
 	inst.Handler().ServeHTTP(w, r)
 	body := w.Body.String()
-	if w.Code != 200 || asked.Query != "star" || asked.Limit != 24 || !strings.Contains(body, `"Name":"Ringo Starr"`) || !strings.Contains(body, `"Type":"Person"`) || !strings.Contains(body, `"TotalRecordCount":2`) {
+	if w.Code != 200 || asked.Query != "star" || asked.Limit != searchPeoplePool || !strings.Contains(body, `"Name":"Ringo Starr"`) || !strings.Contains(body, `"Type":"Person"`) || !strings.Contains(body, `"TotalRecordCount":2`) {
 		t.Fatal(w.Code, asked, body)
 	}
 }

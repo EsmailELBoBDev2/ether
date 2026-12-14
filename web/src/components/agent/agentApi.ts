@@ -4,7 +4,7 @@
  * array where the spec leaves the envelope open.
  */
 import type { AgentMessage, AgentPanelLabels } from "@braedonsaunders/appkit-ai/react";
-import { t } from "../../i18n";
+import { getLocale, t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
 import { textOf, type Descriptor } from "../../lib/extend";
 
@@ -60,12 +60,19 @@ export async function fetchAgentStatus(): Promise<AgentStatus> {
   return parseAgentStatus(await apiFetch<unknown>("/agent/status"));
 }
 
+function threadDate(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value !== "number") return undefined;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
 export function parseThreads(value: unknown): AgentThreadSummary[] {
   return listOf<Record_>(value, "threads").map((thread) => ({
     id: String(thread.id ?? ""),
     title: typeof thread.title === "string" && thread.title ? thread.title : t("Conversation"),
-    createdAt: typeof thread.createdAt === "string" ? thread.createdAt : undefined,
-    updatedAt: typeof thread.updatedAt === "string" ? thread.updatedAt : undefined,
+    createdAt: threadDate(thread.createdAt),
+    updatedAt: threadDate(thread.updatedAt),
   }));
 }
 
@@ -132,6 +139,7 @@ export async function decideAgentApproval(
 }> {
   return apiFetch(`/agent/approvals/${encodeURIComponent(approvalId)}`, {
     method: "POST",
+    headers: { "Accept-Language": getLocale() },
     body: JSON.stringify({ decision, note, context }),
   });
 }

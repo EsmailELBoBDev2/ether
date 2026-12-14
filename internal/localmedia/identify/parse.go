@@ -27,7 +27,8 @@ type parsedName struct {
 	AnimeStyle   bool
 	// FileYear is the year of the file's stored change time (0 when
 	// unknown). A candidate first released later cannot be this file.
-	FileYear int
+	FileYear            int
+	InvalidEpisodeRange bool
 }
 
 var (
@@ -47,7 +48,8 @@ var (
 	// Fansub / anime absolute: "[Group] Show - 101", "Show - 101 [1080p]".
 	reFansubGroup = regexp.MustCompile(`^\s*\[([^\]]+)\]\s*`)
 	reAbsTail     = regexp.MustCompile(`[\s._]*[-–—][\s._]*(\d{1,4})\s*(?:v\d+)?\s*(?:\[|\(|$)`)
-	reEpRangePart = regexp.MustCompile(`(?i)E?-?(\d{1,4})`)
+	reAbsRange    = regexp.MustCompile(`[\s._]+[-–—][\s._]+(\d{1,4})\s*[-–—]\s*(\d{1,4})\s*(?:v\d+)?\s*(?:\[|\(|$)`)
+	reEpRangePart = regexp.MustCompile(`(?i)(-?)\s*E?\s*(\d{1,4})`)
 
 	// Stacked media parts require a separator before the keyword so words
 	// like "Sparta" or "Attempt 1" never match. Spaced "Part <N>" is matched
@@ -118,6 +120,15 @@ func extraFromSuffix(stem string) string {
 		}
 	}
 	return ""
+}
+
+// StackPart returns the directory and shared stem key for a numbered part.
+func StackPart(rel string) (string, int, bool) {
+	base, num, ok := splitPart(stemOf(baseOf(rel)))
+	if !ok || base == "" {
+		return "", 0, false
+	}
+	return dirOf(rel) + "\x00" + strings.ToLower(base), num, true
 }
 
 // splitPart splits a stacked-part suffix (cd1, disc2, pt1, .part1) off a stem,
@@ -212,6 +223,8 @@ func isPlausibleAbsoluteNumber(n int, animeStyle bool, folderSeason int, hasPare
 	return n > 100 && !hasParenYear
 }
 
+const invalidEpisodeRangeSeason = -2
+
 // parseEpisodeMarker extracts S/E, multi-episode ranges, 1x02 and
 // date forms from a spaced stem. It returns the text before the match
 // (the show title candidate) too.
@@ -230,21 +243,25 @@ func parseEpisodeMarker(stem string, folderSeason int) (season int, episodes []i
 		if loc[6] >= 0 {
 			rest = stem[loc[6]:loc[7]]
 		}
-		// "-E02", "E02", "-02": a range or a list. Expand a contiguous
-		// range of at most 8 so E01-03 means 1,2,3.
-		for _, pm := range reEpRangePart.FindAllStringSubmatch(rest, -1) {
-			if n, err := strconv.Atoi(pm[1]); err == nil && n > 0 {
+		// A dash fills the gap from the previous episode. Joined E
+		// markers list only the named episodes.
+		const maxRangeEpisodes = 100
+		previous := first
+		for _, part := range reEpRangePart.FindAllStringSubmatch(rest, -1) {
+			n, _ := strconv.Atoi(part[2])
+			if part[1] == "-" {
+				if previous <= 0 || n < previous || n-previous >= maxRangeEpisodes ||
+					(loc[1] < len(stem) && stem[loc[1]] >= '0' && stem[loc[1]] <= '9') {
+					return invalidEpisodeRangeSeason, nil, "", stem[:loc[0]], true
+				}
+				for ep := previous + 1; ep < n; ep++ {
+					episodes = append(episodes, ep)
+				}
+			}
+			if n > 0 {
 				episodes = append(episodes, n)
 			}
-		}
-		if len(episodes) == 2 && episodes[1] > episodes[0] && episodes[1]-episodes[0] <= 8 &&
-			strings.Contains(rest, "-") {
-			firstEp, lastEp := episodes[0], episodes[1]
-			full := []int{firstEp}
-			for n := firstEp + 1; n <= lastEp; n++ {
-				full = append(full, n)
-			}
-			episodes = full
+			previous = n
 		}
 		return season, dedupe(episodes), "", stem[:loc[0]], true
 	}
@@ -291,9 +308,6 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 	p := parsedName{Season: -1}
 	raw := stripTags(stem)
 
-	// Edition: {edition-…} tag first, then releaseparse's name rules.
-	p.Edition = parseEditionTag(stem)
-
 	// Fansub group prefix marks anime style.
 	work := raw
 	if reFansubGroup.MatchString(work) {
@@ -301,23 +315,35 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 		work = reFansubGroup.ReplaceAllString(work, "")
 	}
 
-	info := releaseparse.Parse(raw)
-	if p.Edition == "" {
-		p.Edition = releaseparse.ParseEdition(raw)
-		if p.Edition == "" {
-			p.Edition = info.Edition
-		}
-	}
+	info := releaseparse.Parse(stripIDTags(stem))
+	p.Edition = info.Edition
 	p.Height = info.Height
 
 	season, episodes, airDate, before, hasMarker := parseEpisodeMarker(work, folderSeason)
+	explicitNumber := len(episodes) > 0 || len(info.Seasons) > 0
 	dateRejected := !hasMarker && reDate.MatchString(work)
 	hasParenYear := reYearPar.MatchString(work)
+	// Read the whole absolute range before a trailing-number parser can
+	// discard its first member.
+	if !hasMarker && !dateRejected {
+		if loc := reAbsRange.FindStringSubmatchIndex(work); loc != nil {
+			first, _ := strconv.Atoi(work[loc[2]:loc[3]])
+			last, _ := strconv.Atoi(work[loc[4]:loc[5]])
+			title := cleanTitleText(work[:loc[0]])
+			if last >= first && isPlausibleAbsoluteNumber(first, p.AnimeStyle, folderSeason, hasParenYear, title) &&
+				isPlausibleAbsoluteNumber(last, p.AnimeStyle, folderSeason, hasParenYear, title) {
+				for n := first; n <= last; n++ {
+					p.Absolute = append(p.Absolute, n)
+				}
+				before = work[:loc[0]]
+			}
+		}
+	}
 	// A lone "10x10" token is a title, not an episode marker, however
 	// releaseparse reads it. Also guard seasonless episode guesses from
 	// releaseparse when the stem looks like a movie "(YYYY)" or camera clip.
 	loneXTitle := reLoneXTitle.MatchString(strings.TrimSpace(reYearPar.ReplaceAllString(work, "")))
-	if !hasMarker && len(info.Episodes) > 0 && !loneXTitle {
+	if !hasMarker && len(p.Absolute) == 0 && len(info.Episodes) > 0 && !loneXTitle {
 		if len(info.Seasons) > 0 || p.AnimeStyle || folderSeason >= 0 || (!hasParenYear && !isCameraPrefix(info.Title)) {
 			hasMarker = true
 			episodes = info.Episodes
@@ -332,7 +358,7 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 			hasMarker = true
 		}
 	}
-	if len(info.AbsoluteEpisodes) > 0 {
+	if len(p.Absolute) == 0 && len(info.AbsoluteEpisodes) > 0 {
 		allPlausible := true
 		for _, n := range info.AbsoluteEpisodes {
 			if !isPlausibleAbsoluteNumber(n, p.AnimeStyle, folderSeason, hasParenYear, info.Title) {
@@ -359,11 +385,21 @@ func parseStem(stem, folderTitle string, folderYear, folderSeason int) parsedNam
 		}
 	}
 
+	// The fallback parser can report the same fansub number as both an
+	// episode and an absolute number. A season folder does not verify the
+	// episode number within that season.
+	if len(p.Absolute) > 0 && !explicitNumber {
+		episodes = nil
+	}
 	isTV := hasMarker || len(p.Absolute) > 0 || folderSeason >= 0
 	p.IsTV = isTV
 	p.Season = season
 	p.Episodes = episodes
 	p.AirDate = airDate
+	if season == invalidEpisodeRangeSeason {
+		p.InvalidEpisodeRange = true
+		p.Season, p.Absolute, p.AirDate = -1, nil, ""
+	}
 	if p.Season < 0 && folderSeason >= 0 {
 		p.Season = folderSeason
 	}

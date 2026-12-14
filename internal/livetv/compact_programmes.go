@@ -108,6 +108,30 @@ func (s *compactProgrammes) slice(channelID string, from, until time.Time) []Pro
 	return out
 }
 
+// timelineSlice includes the opening pieces of a commercial run when
+// the requested window starts partway through it.
+func (s *compactProgrammes) timelineSlice(c Channel, from, until time.Time) []Programme {
+	first, last := s.bounds(from, until)
+	if first == last {
+		return nil
+	}
+	kind := timelineKind(c, s.programme(c.ID, first))
+	if timelineCommercial(kind) || kind == "ident" {
+		for first > 0 && s.end(first-1).UnixMilli() >= s.start(first).UnixMilli() {
+			kind = timelineKind(c, s.programme(c.ID, first-1))
+			if !timelineCommercial(kind) && kind != "ident" {
+				break
+			}
+			first--
+		}
+	}
+	out := make([]Programme, last-first)
+	for i := range out {
+		out[i] = s.programme(c.ID, first+i)
+	}
+	return out
+}
+
 func (s *compactProgrammes) bounds(from, until time.Time) (int, int) {
 	if s == nil {
 		return 0, 0

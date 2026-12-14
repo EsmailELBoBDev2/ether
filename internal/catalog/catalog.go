@@ -193,6 +193,10 @@ CREATE INDEX catalog_credits_person_kind ON catalog_credits(person_tmdb, kind, k
 	// to bare certificates (for example {"GB":"12A","US":"PG-13"}) so
 	// viewer-localized surfaces can pick the viewer's preferred region.
 	store.Register("catalog", 65, `ALTER TABLE catalog_titles ADD COLUMN certifications TEXT NOT NULL DEFAULT '';`)
+	store.Register("catalog", 94, `
+ALTER TABLE catalog_titles ADD COLUMN summary_language TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_titles ADD COLUMN tagline_language TEXT NOT NULL DEFAULT '';
+`)
 }
 
 // dropUnkeyableEpisodes removes mirrored seasons and episodes whose numbers
@@ -239,6 +243,7 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
+	localMediaNodeID      string
 	ownerCollectionLabels bool
 	libraryMembership     libraryMembershipCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
@@ -258,6 +263,8 @@ type Catalog struct {
 	listSummaries  map[core.RatingKey]listSummary
 	remoteSearches remoteSearchCache // search_remote_cache.go
 	posters        posterResolver    // posters.go
+
+	episodeGroupMappingLoader atomic.Pointer[metadataGroupMappingLoader]
 
 	startupContext           context.Context
 	metadataSources          *core.MetadataSources
@@ -363,15 +370,16 @@ type Catalog struct {
 	// that read them (queryListRows), so the page's image signer, which
 	// reads the same titles right after, does not read them again; and the
 	// rows an image grant read (ArtworkRows), for the image reads after it.
-	exportCache  map[exportCacheKey]cachedStoredTitle
-	countCache   map[string]cachedCount
-	countReads   flight.Group[browseCountRead, int]
-	facetReads   flight.Group[browseCountRead, []core.FacetValue]
-	browseCache  *lru.Cache[string, cachedBrowse]
-	episodeWalks *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
-	grandCache   map[core.RatingKey]cachedBrowse
-	facetCache   map[string]cachedFacet
-	statsCache   cachedStats
+	exportCache    map[exportCacheKey]cachedStoredTitle
+	countCache     map[string]cachedCount
+	countReads     flight.Group[browseCountRead, int]
+	facetReads     flight.Group[browseCountRead, []core.FacetValue]
+	browseCache    *lru.Cache[string, cachedBrowse]
+	browseShuffles map[string]browseShuffle
+	episodeWalks   *lru.Cache[episodeWalkKey, episodeWalkCursor] // guarded by cacheMu
+	grandCache     map[core.RatingKey]cachedBrowse
+	facetCache     map[string]cachedFacet
+	statsCache     cachedStats
 
 	personMu       sync.Mutex
 	personHydrated map[int64]time.Time
@@ -405,6 +413,7 @@ type Catalog struct {
 
 // SyncEvent describes a catalogue sync lifecycle transition.
 type SyncEvent struct {
+	AttemptID  string
 	Phase      string // "started", "completed", "failed"
 	Trigger    string // "scheduled", "manual", "startup"
 	Added      int
@@ -561,6 +570,11 @@ func (c *Catalog) SetLibraryPolicies(p LibraryPolicies) error {
 // WithStartupContext carries cancellation and upgrade progress into constructor backfills.
 func WithStartupContext(ctx context.Context) Option {
 	return func(c *Catalog) { c.startupContext = ctx }
+}
+
+// WithLocalMediaNode scopes playable local resolutions to this cluster node.
+func WithLocalMediaNode(nodeID string) Option {
+	return func(c *Catalog) { c.localMediaNodeID = nodeID }
 }
 
 func WithNow(fn func() time.Time) Option {

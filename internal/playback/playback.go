@@ -382,12 +382,13 @@ type Manager struct {
 	releaseProbeKeys    map[string]string
 	releaseProbesLoaded bool
 
-	versionProbeMu     sync.Mutex
-	versionProbeClosed bool
-	versionProbes      map[core.RatingKey]*versionProbeState
-	versionProbeCancel context.CancelFunc
-	versionProbeSem    chan struct{}
-	versionProbeWG     sync.WaitGroup
+	versionProbeMu       sync.Mutex
+	versionProbeClosed   bool
+	versionProbes        map[core.RatingKey]bool
+	versionProbeAttempts map[versionProbeCandidate]versionProbeAttempt
+	versionProbeCancel   context.CancelFunc
+	versionProbeSem      chan struct{}
+	versionProbeWG       sync.WaitGroup
 
 	versionPrechecks versionPrecheckRuns // picked-version checks run ahead of Play (version_precheck.go)
 
@@ -587,7 +588,7 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		pinKick:          make(chan struct{}, 1),
 		releaseProbes:    map[string]core.MediaInfo{},
 		releaseProbeKeys: map[string]string{},
-		versionProbes:    map[core.RatingKey]*versionProbeState{},
+		versionProbes:    map[core.RatingKey]bool{},
 		versionProbeSem:  make(chan struct{}, 1),
 	}
 	m.resumeSaveCond = sync.NewCond(&m.resumeSaveMu)
@@ -2212,19 +2213,34 @@ func (m *Manager) sessionForSurface(surface string, userID int64, clientID strin
 	s := m.byIdent[identity{userID: userID, clientID: clientID, key: key, surface: surf, staticRead: staticRead, variant: release, exact: exact}]
 	if s == nil && release != "" {
 		if def := m.byIdent[identity{userID: userID, clientID: clientID, key: key, surface: surf, staticRead: staticRead}]; def != nil && !def.closed {
-			if g := def.current(); g != nil && g.releaseID() == release {
+			selection := core.SessionSelection{Purpose: core.ReuseSession, Release: release, Exact: exact}
+			if g := def.current(); g != nil && selection.Prefers(core.SessionCandidate{Release: g.releaseID()}, nil) {
 				s = def
 			}
 		}
 	}
 	if s == nil && !exact {
+		selection := core.SessionSelection{
+			Purpose: core.ReuseSession, Release: release,
+			Scope: &core.SessionScope{Surface: surf, Viewer: userID, ClientID: clientID, Title: key},
+		}
+		var best *core.SessionCandidate
 		for id, cand := range m.byIdent {
-			if cand == nil || cand.closed || id.discNavigation || id.userID != userID || id.clientID != clientID || id.key != key || id.surface != surf || id.staticRead != staticRead {
+			if cand == nil || cand.closed || id.discNavigation || id.staticRead != staticRead {
 				continue
 			}
-			if g := cand.current(); g != nil && (release == "" || g.releaseID() == release) {
-				s = cand
-				break
+			cand.mu.Lock()
+			candidate := core.SessionCandidate{
+				ID: cand.id, Surface: id.surface, Viewer: id.userID, ClientID: id.clientID,
+				Title: id.key, Opened: !cand.preparedOnly, StartedAt: cand.startedAt,
+			}
+			g := cand.cur
+			cand.mu.Unlock()
+			if g != nil {
+				candidate.Release = g.releaseID()
+				if selection.Prefers(candidate, best) {
+					s, best = cand, &candidate
+				}
 			}
 		}
 	}

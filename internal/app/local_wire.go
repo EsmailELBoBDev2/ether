@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/localmedia"
@@ -24,7 +25,7 @@ import (
 //	Runner --scan.Scanner--> filesystem (watch on local disks, poll else)
 //	Runner --identify + localTMDBSearch--> TMDB search + season data
 //	Runner --ArrForRoot--> stored Arr snapshots, via the path mapping
-//	Runner --Materialize--> catalog.Get by TMDB key (title, show, season)
+//	Runner --MaterializeCommitted--> catalogue records by TMDB key (title, show, season)
 //
 // Playback reads the store through localMediaService (see
 // extend_sources.go); scanning pauses behind playback through the
@@ -46,18 +47,20 @@ func (a *App) localRunner() *localmedia.Runner {
 	}
 	search := newLocalTMDBSearch(a.tmdb)
 	r := localmedia.NewRunner(svc, localmedia.RunnerOptions{
-		Searcher:        search,
-		EpisodeChecker:  search.EpisodeExists,
-		ArrForRoot:      a.localArrForRoot,
-		ArrForPreview:   a.localArrForPreview,
-		ResolveNFO:      a.resolveLocalNFO,
-		Materialize:     a.materializeLocalTitles,
-		Gate:            &localPlaybackGate{app: a},
-		ProbeFile:       a.probeLocalFile,
-		ExpectedRuntime: search.ExpectedRuntime,
-		OnScanFinished:  a.maybeMigrateArrFileReleases,
-		OnPlayed:        a.warmLocalMarkers,
-		Logger:          a.log,
+		Searcher:                  search,
+		EpisodeChecker:            search.EpisodeExists,
+		BeginIdentify:             beginLocalSearchScope,
+		ResolveEpisodeCoordinates: a.resolveLocalEpisodeCoordinates,
+		ArrForRoot:                a.localArrForRoot,
+		ArrForPreview:             a.localArrForPreview,
+		ResolveNFO:                a.resolveLocalNFO,
+		MaterializeCommitted:      a.materializeCommittedLocalTitles,
+		Gate:                      &localPlaybackGate{app: a},
+		ProbeFile:                 a.probeLocalFile,
+		ExpectedRuntime:           search.ExpectedRuntime,
+		OnScanFinished:            a.maybeMigrateArrFileReleases,
+		OnPlayed:                  a.warmLocalMarkers,
+		Logger:                    a.log,
 	})
 	a.localFilesRunner = r
 	return r
@@ -114,38 +117,131 @@ func (a *App) startLocalFiles(ctx context.Context) {
 	r.Close()
 }
 
-// materializeLocalTitles fetches and stores newly matched titles by
-// TMDB id, the way Arr sync resolves keys: a movie by its movie key,
-// a show by its show key, and every season the files carry by its
-// season key, which stores that season's episodes too. Without this,
-// a title the catalogue has never seen stays invisible to browse,
-// which joins the stored titles table. Errors are the scan job's to
-// log, never the client's to see.
 func (a *App) materializeLocalTitles(ctx context.Context, titles []localmedia.MatchedTitle) {
+	a.materializeCommittedLocalTitles(ctx, titles)
+}
+
+// A show with local episodes needs both the show and the assigned season
+// in the mirror before the scan can acknowledge the match.
+func (a *App) materializeCommittedLocalTitles(ctx context.Context, titles []localmedia.MatchedTitle) []localmedia.MatchedTitle {
 	if a.catalog == nil {
-		return
+		return nil
 	}
-	seen := map[core.RatingKey]bool{}
-	get := func(key core.RatingKey) {
-		if key == 0 || seen[key] || ctx.Err() != nil {
-			return
+	results := map[core.RatingKey]bool{}
+	ensure := func(key core.RatingKey) bool {
+		if ok, seen := results[key]; seen {
+			return ok
 		}
-		seen[key] = true
-		if _, err := a.catalog.Get(ctx, key); err != nil && a.log != nil {
+		if key == 0 || ctx.Err() != nil {
+			return false
+		}
+		err := a.catalog.EnsureLocalMatchStored(ctx, key)
+		results[key] = err == nil
+		if err != nil && a.log != nil {
 			a.log.DebugContext(ctx, "local title could not be added to the catalogue yet", "key", key, "err", err)
 		}
+		return err == nil
 	}
+	var done []localmedia.MatchedTitle
 	for _, t := range titles {
 		switch t.Kind {
 		case "movie":
-			get(core.MovieKey(t.TMDB))
+			if ensure(core.MovieKey(t.TMDB)) {
+				done = append(done, t)
+			}
 		case "episode":
-			get(core.ShowKey(t.TMDB))
-			if t.Season >= 0 {
-				get(core.SeasonKey(t.TMDB, t.Season))
+			showOK := ensure(core.ShowKey(t.TMDB))
+			seasonOK := t.Season < 0 || ensure(core.SeasonKey(t.TMDB, t.Season))
+			if showOK && seasonOK {
+				done = append(done, t)
 			}
 		}
 	}
+	return done
+}
+
+// Keep one show's reverse lookup in the scan scope. Layouts are read on
+// demand for files that need them and can be retried on the next scan.
+type localEpisodeLookup struct {
+	id         int64
+	byAbsolute map[int]catalog.EpisodeCoordinate
+	byDate     map[string]catalog.EpisodeCoordinate
+}
+
+func (a *App) resolveLocalEpisodeCoordinates(ctx context.Context, ids identify.IDs, absolute []int, date string) []localmedia.EpisodeRef {
+	if a.catalog == nil {
+		return nil
+	}
+	if ids.TMDB <= 0 {
+		ids.TMDB = a.resolveLocalNFO(ctx, ids, "episode")
+		if ids.TMDB <= 0 {
+			return nil
+		}
+	}
+	scope, _ := ctx.Value(localSearchScopeKey{}).(*localSearchScope)
+	lookup := localEpisodeLookup{}
+	if scope != nil {
+		lookup = scope.layout
+	}
+	if lookup.id != ids.TMDB {
+		lookup = a.loadLocalEpisodeLookup(tmdb.Background(ctx), ids.TMDB)
+		if scope != nil {
+			scope.layout = lookup
+		}
+	}
+	if len(absolute) == 0 {
+		ep := lookup.byDate[date]
+		if ep.Key == 0 {
+			return nil
+		}
+		return []localmedia.EpisodeRef{{Season: ep.Season, Episode: ep.Episode, Absolute: ep.Absolute}}
+	}
+	refs := make([]localmedia.EpisodeRef, 0, len(absolute))
+	for _, n := range absolute {
+		ep := lookup.byAbsolute[n]
+		if ep.Key == 0 {
+			return nil
+		}
+		refs = append(refs, localmedia.EpisodeRef{Season: ep.Season, Episode: ep.Episode, Absolute: n})
+	}
+	return refs
+}
+
+func (a *App) loadLocalEpisodeLookup(ctx context.Context, id int64) localEpisodeLookup {
+	lookup := localEpisodeLookup{id: id}
+	show, err := a.catalog.Get(ctx, core.ShowKey(id))
+	if err != nil {
+		return lookup
+	}
+	layout, err := a.catalog.HydrateEpisodeLayout(ctx, show.Key)
+	if err != nil {
+		return lookup
+	}
+	for season := range layout.Seasons {
+		if season > 0 && !layout.Complete[season] {
+			return lookup
+		}
+	}
+	lookup.byAbsolute = make(map[int]catalog.EpisodeCoordinate)
+	lookup.byDate = make(map[string]catalog.EpisodeCoordinate)
+	for _, ep := range layout.Episodes {
+		if ep.Absolute > 0 {
+			if _, duplicate := lookup.byAbsolute[ep.Absolute]; duplicate {
+				lookup.byAbsolute[ep.Absolute] = catalog.EpisodeCoordinate{}
+			} else {
+				lookup.byAbsolute[ep.Absolute] = ep
+			}
+		}
+		if !ep.AirDate.IsZero() {
+			day := ep.AirDate.Format(time.DateOnly)
+			if _, duplicate := lookup.byDate[day]; duplicate {
+				lookup.byDate[day] = catalog.EpisodeCoordinate{}
+			} else {
+				lookup.byDate[day] = ep
+			}
+		}
+	}
+	return lookup
 }
 
 // resolveLocalNFO uses the same type-specific provider lookup as the old
@@ -179,7 +275,7 @@ func (a *App) resolveLocalNFO(ctx context.Context, ids identify.IDs, kind string
 // root. It reads the stored Arr snapshots (no Arr round trips) and
 // translates paths with the connection's mappings: the owner's
 // manual mapping first, then the ones discovery worked out from
-// real files (arr_local_roots). With no Arr configured, or no
+// real files on this node. With no Arr configured, or no
 // mapping, every file takes Ether's own matching path.
 func (a *App) localArrForRoot(ctx context.Context, root localmedia.Root) (map[string]identify.ArrInfo, error) {
 	return a.localArrLookup(ctx, root, nil)
@@ -207,7 +303,6 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 		if len(mappings) == 0 {
 			continue
 		}
-		mountApproved := slices.Contains(linkPaths.Mounts, row.EtherMountPath)
 		source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
 		rows, err := a.db.QueryContext(ctx,
 			`SELECT key, data FROM arr_titles WHERE source_id=? AND arr_url=?`, source, row.URL)
@@ -247,11 +342,18 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 					return nil
 				}
 				var aliases []string
-				if mountApproved {
-					if rel, ok := relativeArrPath(row.ArrMountPath, raw); ok {
-						target := filepath.Join(row.EtherMountPath, filepath.FromSlash(rel))
-						aliases = paths.mountAliases(ctx, target, preview)
+				// Use the most specific approved mount pair that holds the Arr path.
+				best := -1
+				for _, pair := range row.MountPairs {
+					if !slices.Contains(linkPaths.Mounts, pair.EtherPath) {
+						continue
 					}
+					rel, ok := relativeArrPath(pair.ArrPath, raw)
+					if !ok || len(normalizeArrPath(pair.ArrPath)) <= best {
+						continue
+					}
+					best = len(normalizeArrPath(pair.ArrPath))
+					aliases = paths.mountAliases(ctx, filepath.Join(pair.EtherPath, filepath.FromSlash(rel)), preview)
 				}
 				for _, m := range mappings {
 					rel, ok := relativeArrPath(m.ArrRoot, raw)
@@ -302,13 +404,9 @@ func (a *App) localArrLookup(ctx context.Context, root localmedia.Root, preview 
 // localPlaybackGate pauses scanning on a device while a local file
 // from that device is playing. A session counts when its resolved
 // release is a native local file whose root sits on the device the
-// scanner asked about. File-to-device answers are cached: a file's
-// device never changes under a live root.
+// scanner asked about.
 type localPlaybackGate struct {
 	app *App
-
-	mu      sync.Mutex
-	devices map[int64]string // local file id -> scanner device id
 }
 
 func (g *localPlaybackGate) Busy(device string) bool {
@@ -335,30 +433,5 @@ func (g *localPlaybackGate) Busy(device string) bool {
 }
 
 func (g *localPlaybackGate) deviceOf(svc *localmedia.Service, fileID int64) string {
-	g.mu.Lock()
-	if dev, ok := g.devices[fileID]; ok {
-		g.mu.Unlock()
-		return dev
-	}
-	g.mu.Unlock()
-
-	ctx := context.Background()
-	f, err := svc.GetFile(ctx, fileID)
-	if err != nil {
-		return ""
-	}
-	root, err := svc.GetRoot(ctx, f.RootID)
-	if err != nil || root.DeviceID == "" {
-		return ""
-	}
-	g.mu.Lock()
-	if g.devices == nil {
-		g.devices = map[int64]string{}
-	}
-	if len(g.devices) >= 1024 {
-		g.devices = map[int64]string{}
-	}
-	g.devices[fileID] = root.DeviceID
-	g.mu.Unlock()
-	return root.DeviceID
+	return svc.PlaybackDevice(context.Background(), fileID)
 }

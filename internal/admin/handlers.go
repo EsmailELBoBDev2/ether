@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/datafs"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plextv"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -64,7 +65,7 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 		}
 	}
 	enabledIndexers, keylessSources := 0, 0
-	for _, ix := range cfg.Indexers {
+	for _, ix := range cfg.EffectiveIndexers() {
 		if !ix.Enabled {
 			continue
 		}
@@ -601,7 +602,7 @@ func (h *Handler) handleTestIndexerIdentity(w http.ResponseWriter, r *http.Reque
 		id, err := h.deps.TestIndexerIdentity(ctx, target, policy)
 		testErr = err
 		route := "direct"
-		if target.ProwlarrImport != nil || strings.HasPrefix(target.ID, "prowlarr-") {
+		if newznab.IsProwlarrIndexer(target) {
 			route = "prowlarr"
 		}
 		rep = IndexerTestReport{
@@ -1082,21 +1083,12 @@ func (h *Handler) handleLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	filter := logFilterFromQuery(r.URL.Query())
-	entries := h.logs.query(limit, filter)
-	if entries == nil {
-		entries = []LogEntry{}
-	}
-	writeJSON(w, http.StatusOK, struct {
-		logFacets
-		Entries    []LogEntry `json:"entries"`
-		Total      int        `json:"total"`
-		Components []string   `json:"components"`
-	}{h.logs.facets(filter), entries, h.logs.Len(), h.logs.componentNames()})
+	writeJSON(w, http.StatusOK, h.logs.snapshot(limit, filter))
 }
 
 func (h *Handler) handleClearLogs(w http.ResponseWriter, r *http.Request) {
-	h.logs.Clear()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	oldestID := h.logs.Clear()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "oldestId": oldestID})
 }
 
 // DiskFree reports available bytes on the filesystem containing path.

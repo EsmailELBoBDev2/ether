@@ -12,6 +12,51 @@ type WatchedFunc func(Recording) (bool, time.Time)
 // watchedGrace keeps a watched recording a day so a viewer can go back.
 const watchedGrace = 24 * time.Hour
 
+// RetentionBatchSize bounds each database page of retention candidates.
+const RetentionBatchSize = 64
+
+// RetentionPolicy evaluates one keep rule at a fixed instant.
+type RetentionPolicy struct {
+	Keep Keep
+	Now  time.Time
+}
+
+func (p RetentionPolicy) DayCutoff() time.Time {
+	return p.Now.AddDate(0, 0, -p.Keep.N)
+}
+
+func (p RetentionPolicy) Expired(r Recording, newer int, watched bool, viewedAt time.Time) bool {
+	switch p.Keep.Mode {
+	case KeepLatest:
+		return newer >= p.Keep.N
+	case KeepDays:
+		return r.Created.UnixMilli() < p.DayCutoff().UnixMilli()
+	case KeepUntilWatched:
+		return watched && viewedAt.Before(p.Now.Add(-watchedGrace))
+	default:
+		return false
+	}
+}
+
+func WatchedState(watched WatchedFunc, r Recording) (bool, time.Time) {
+	if watched == nil {
+		return false, time.Time{}
+	}
+	return watched(r)
+}
+
+// The in-memory order uses the same precision and tie-breaker as SQL.
+// Latest retention uses the reverse order.
+const retentionOldestSQL = "created_ms ASC,id ASC"
+const retentionNewestSQL = "created_ms DESC,id DESC"
+
+func olderRecording(a, b Recording) bool {
+	if ams, bms := a.Created.UnixMilli(), b.Created.UnixMilli(); ams != bms {
+		return ams < bms
+	}
+	return a.ID < b.ID
+}
+
 // Retention splits recordings into those their rule's keep policy has
 // expired and, in eviction order, those that may go when space is needed.
 // Recordings in progress, protected ones and those whose rule keeps all
@@ -19,7 +64,7 @@ const watchedGrace = 24 * time.Hour
 func Retention(recs []Recording, rules map[string]Rule, watched WatchedFunc, now time.Time) (expired, evictable []Recording) {
 	byRule := map[string][]Recording{}
 	for _, r := range recs {
-		if r.Status == JobRecording || r.Protect {
+		if (r.Status != JobCompleted && r.Status != JobPartial) || r.Protect {
 			continue
 		}
 		byRule[r.RuleID] = append(byRule[r.RuleID], r)
@@ -34,31 +79,16 @@ func Retention(recs []Recording, rules map[string]Rule, watched WatchedFunc, now
 		if rule, ok := rules[ruleID]; ok && ruleID != "" {
 			keep = rule.Keep
 		}
-		// Newest first, for "keep the latest N".
-		sort.Slice(list, func(i, j int) bool { return list[i].Created.After(list[j].Created) })
+		if keep.Mode == KeepAll {
+			continue
+		}
+		policy := RetentionPolicy{Keep: keep, Now: now}
+		sort.Slice(list, func(i, j int) bool { return olderRecording(list[j], list[i]) })
 		for i, r := range list {
-			seen, at := false, time.Time{}
-			if watched != nil {
-				seen, at = watched(r)
-			}
-			switch keep.Mode {
-			case KeepAll:
+			seen, at := WatchedState(watched, r)
+			if policy.Expired(r, i, seen, at) {
+				expired = append(expired, r)
 				continue
-			case KeepLatest:
-				if i >= keep.N {
-					expired = append(expired, r)
-					continue
-				}
-			case KeepDays:
-				if now.Sub(r.Created) > time.Duration(keep.N)*24*time.Hour {
-					expired = append(expired, r)
-					continue
-				}
-			case KeepUntilWatched:
-				if seen && now.Sub(at) > watchedGrace {
-					expired = append(expired, r)
-					continue
-				}
 			}
 			spare = append(spare, candidate{rec: r, watched: seen})
 		}
@@ -68,12 +98,9 @@ func Retention(recs []Recording, rules map[string]Rule, watched WatchedFunc, now
 		if spare[i].watched != spare[j].watched {
 			return spare[i].watched
 		}
-		if !spare[i].rec.Created.Equal(spare[j].rec.Created) {
-			return spare[i].rec.Created.Before(spare[j].rec.Created)
-		}
-		return spare[i].rec.ID < spare[j].rec.ID
+		return olderRecording(spare[i].rec, spare[j].rec)
 	})
-	sort.Slice(expired, func(i, j int) bool { return expired[i].Created.Before(expired[j].Created) })
+	sort.Slice(expired, func(i, j int) bool { return olderRecording(expired[i], expired[j]) })
 	for _, c := range spare {
 		evictable = append(evictable, c.rec)
 	}

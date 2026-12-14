@@ -16,6 +16,7 @@ export type Bucket = {
 
 export type Summary = {
   plays: number;
+  uniqueViewers?: number;
   watchedMs: number;
   bytes: number;
   completed: number;
@@ -58,6 +59,7 @@ export type Play = {
   device: string;
   platform: string;
   decision: string;
+  deliveryKind?: string;
   started: number;
   ended: number;
   bytes: number;

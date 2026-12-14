@@ -342,6 +342,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		key = exactTitleKey
 	}
 
+	var completeObservation func(context.Context, core.Release)
+	if title != nil && s.beginObservation != nil && vault.KeyOf(rel) == "" {
+		completeObservation = s.beginObservation(ctx, title, rel)
+	}
 	v := validation{rel: rel}
 	searchHealthKeys := s.releaseHealth.KeysForObservation(rel)
 	prepared := preparedAutoSource(ctx)
@@ -465,7 +469,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				}
 				// A staged check that passed its first stage reports once its
 				// background stage ends (stagedCheck.done).
-				if evidence != nil && !v.healthCached && !(staged.started() && v.healthy && v.err == nil) {
+				if evidence != nil && !v.healthCached && v.stagedHealth == nil {
 					s.releaseHealth.Observe(healthCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
 				}
 				cancelHealth()
@@ -481,8 +485,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 					}
 				}
 			}
-			if v.healthy && v.err == nil && !v.healthCached && s.observed != nil && vault.KeyOf(rel) == "" {
-				if title != nil {
+			if v.healthy && v.err == nil && !v.healthCached {
+				if completeObservation != nil {
+					s.persistBookkeeping(ctx, func(ctx context.Context) { completeObservation(ctx, rel) })
+				} else if title != nil && s.observed != nil && vault.KeyOf(rel) == "" {
 					s.persistBookkeeping(ctx, func(ctx context.Context) { s.observed(ctx, title, rel) })
 				}
 			}

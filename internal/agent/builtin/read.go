@@ -346,7 +346,13 @@ func readTools(d Deps) []tools.Tool {
 				core.PublishDescribeProgress(ctx, nil, found)
 				out := make([]any, 0, len(found))
 				for _, t := range found {
-					out = append(out, titleSummary(t))
+					summary := titleSummary(t)
+					selection := map[string]any{"key": t.Key}
+					if title := strings.TrimSpace(t.Title); title == summary["title"] {
+						selection["title"] = title
+					}
+					summary["selection"] = selection
+					out = append(out, summary)
 				}
 				return tools.Result{Data: map[string]any{"results": out}}, nil
 			},

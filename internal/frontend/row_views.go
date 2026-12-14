@@ -41,7 +41,17 @@ type RowViewPageRequest struct {
 	Kinds         []RowEntryKind
 }
 
+// RowViewDescription carries the presentation and placement of an authorized snapshot.
+type RowViewDescription struct {
+	RowView
+	Collection  RatingKey
+	Placement   Placement
+	ViewID, Tab string
+	Item        RatingKey
+}
+
 type RowViewPage struct {
+	Description *RowViewDescription
 	// ExpiresAt is the earliest expiry of the visit and its page receipts.
 	ExpiresAt        time.Time
 	RankedTop10      bool

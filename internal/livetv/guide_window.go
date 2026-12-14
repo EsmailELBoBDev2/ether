@@ -595,10 +595,7 @@ func (s *Service) GuideWindowForChannels(ctx context.Context, u *core.User, from
 			}
 			perChannel := make(map[int][]Programme, len(iptvChannels))
 			fromMS := from.UnixMilli()
-			untilMS := until.UnixMilli()
-			if until.UnixNano()%int64(time.Millisecond) != 0 && until.UnixNano() > 0 {
-				untilMS++
-			}
+			untilMS := ceilMillis(until)
 			rawDelivered := 0
 			for start := 0; start < len(readyKeys); start += guideBatch {
 				end := min(start+guideBatch, len(readyKeys))

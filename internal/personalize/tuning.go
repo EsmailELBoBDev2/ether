@@ -113,7 +113,7 @@ func novelty(ts *Taste, t *core.Title) float64 {
 	}
 	best := 0.0
 	for _, g := range normGenres(t.Genres) {
-		best = math.Max(best, ts.Genre[g])
+		best = math.Max(best, ts.genreWeight(g))
 	}
 	return 1 - clamp(best, 0, 1)
 }

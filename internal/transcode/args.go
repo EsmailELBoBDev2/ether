@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"fmt"
-	"log/slog"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -209,24 +208,6 @@ func videoEncoder(codec string, accel core.HWAccel, f features) (name string, hw
 	default:
 		return "libx264", false
 	}
-}
-
-// warnVideoEncoderFallback logs the otherwise silent HEVC->H.264 fallback
-// in videoEncoder: HEVC was requested but neither a hardware HEVC encoder
-// nor libx265 is available, so the run encodes libx264 instead. It is a
-// no-op for every other encoder choice. It reports whether it warned so
-// the per-session caller can latch it to at most once per session
-// (videoEncoder itself is pure and runs several times per run).
-func warnVideoEncoderFallback(log *slog.Logger, codec string, accel core.HWAccel, f features) bool {
-	if log == nil || codec != "hevc" {
-		return false
-	}
-	if enc, hw := videoEncoder(codec, accel, f); !hw && enc == "libx264" {
-		log.Warn("HEVC requested but no HEVC encoder available; falling back to libx264",
-			"requestedCodec", codec, "encoder", enc)
-		return true
-	}
-	return false
 }
 
 // httpMuxArgs writes the negotiated progressive container to stdout.
@@ -933,10 +914,7 @@ func buildCodecArgs(s runSpec) []string {
 					enc = "opus"
 				}
 			}
-			kbps := audioBitrateKbps(codec, ch)
-			if d.AudioBitrateKbps > 0 && d.AudioBitrateKbps < kbps {
-				kbps = d.AudioBitrateKbps
-			}
+			kbps := encodedAudioKbps(d, a)
 			args = append(args, "-c:a", enc, "-ac", strconv.Itoa(ch), "-ar", strconv.Itoa(decisionAudioRate(d)))
 			if codec != "flac" && !strings.HasPrefix(codec, "pcm") {
 				args = append(args, "-b:a", fmt.Sprintf("%dk", kbps))
@@ -1559,11 +1537,7 @@ type videoPlan struct {
 // displaySize is v's display size in square pixels: the coded size with
 // the sample aspect ratio applied (720x480 at SAR 32:27 displays 854x480).
 func displaySize(v *core.StreamInfo) (int, int) {
-	if v == nil || v.Width <= 0 || v.Height <= 0 {
-		return 0, 0
-	}
-	p := pictureOf(v)
-	return (v.Width*p.sarNum + p.sarDen/2) / p.sarDen, v.Height
+	return core.DisplayVideoSize(v)
 }
 
 // displayOutputSize is the encoded picture size for v at a height cap, in
@@ -1574,19 +1548,8 @@ func displayOutputSize(v *core.StreamInfo, maxH int) (int, int) {
 	return outputSize(w, h, maxH)
 }
 
-// outputSize scales (w,h) to height maxH, keeping aspect and even sizes.
 func outputSize(w, h, maxH int) (int, int) {
-	if w <= 0 || h <= 0 {
-		if maxH > 0 {
-			return even(maxH * 16 / 9), even(maxH)
-		}
-		return 0, 0
-	}
-	if maxH <= 0 || maxH >= h {
-		return even(w), even(h)
-	}
-	nw := int(float64(w)*float64(maxH)/float64(h) + 0.5)
-	return even(nw), even(maxH)
+	return core.ScaleOutputSize(w, h, maxH)
 }
 
 func even(n int) int {
@@ -1658,10 +1621,7 @@ func androidSilenceCodecArgs(s runSpec) []string {
 			enc = "opus"
 		}
 	}
-	kbps := audioBitrateKbps(codec, ch)
-	if d.AudioBitrateKbps > 0 && d.AudioBitrateKbps < kbps {
-		kbps = d.AudioBitrateKbps
-	}
+	kbps := encodedAudioKbps(d, nil)
 	args := []string{"-c:a", enc, "-ac", strconv.Itoa(ch), "-ar", strconv.Itoa(decisionAudioRate(d)), "-b:a", fmt.Sprintf("%dk", kbps)}
 	if enc == "opus" {
 		args = append(args, "-strict", "-2")
@@ -1677,14 +1637,12 @@ func (s runSpec) hasStagedSubtitle(sub *core.StreamInfo) bool {
 // inside segmented Matroska. Burned and non-Matroska decisions keep the
 // sidecar path. A nil return means the run stays subtitle-free (-sn).
 func matroskaSubtitle(s runSpec) *core.StreamInfo {
-	if s.Decision.Container != ContainerMatroska || s.Decision.BurnSubtitles {
-		return nil
-	}
 	sub := findStream(s.Info, s.Decision.SubtitleStream, "subtitle")
-	if sub == nil || (!IsTextSubtitle(sub.Codec) && !IsImageSubtitle(sub.Codec)) {
-		return nil
-	}
-	if sub.External && (!s.hasStagedSubtitle(sub) || IsImageSubtitle(sub.Codec)) {
+	if sub == nil || ResolveSubtitleDelivery(*sub, core.ClientCaps{}, SubtitleTarget{
+		SourceContainer: s.Info.Container, Container: s.Decision.Container, Protocol: s.Protocol,
+		Burn: s.Decision.BurnSubtitles, BurnText: true, MuxOnly: true,
+		StagedExternal: s.hasStagedSubtitle(sub),
+	}) != SubtitleEmbedded {
 		return nil
 	}
 	return sub
@@ -2295,6 +2253,10 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		codec = "h264"
 	}
 	enc, hw := s.videoEncoder()
+	if codec == "hevc" && enc == "libx264" {
+		p.err = &GraphError{Message: "An HEVC encoder is unavailable for this stream."}
+		return p
+	}
 	if !hw {
 		p.inputArgs = append(p.inputArgs, "-threads", strconv.Itoa(softwareThreadBudget(v.Width, v.Height, runtime.GOMAXPROCS(0))))
 	}
@@ -2541,14 +2503,10 @@ func hdrX265Params(outRange string) string {
 
 // videoBitrate is the video share of a transcode decision's bitrate.
 func videoBitrate(info core.MediaInfo, d core.Decision) int {
-	k := d.BitrateKbps - decisionAudioKbps(info, d)
-	if d.BitrateKbps <= 0 {
-		k = bitrateCeiling(d.MaxHeight, d.VideoCodec)
+	if info.Video() == nil {
+		return encodedVideoKbps(d, decisionAudioKbps(info, d))
 	}
-	if k < 200 {
-		k = 200
-	}
-	return k
+	return deliveryRates(info, d).video
 }
 
 // subtitleArgs extracts one embedded text subtitle stream as WebVTT on

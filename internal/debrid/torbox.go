@@ -196,18 +196,18 @@ func tbID(n json.Number) string {
 	return s
 }
 
-func tbCount(n json.Number) int {
+func tbCount(n json.Number) *int {
 	s := strings.TrimSpace(n.String())
-	if s == "" {
-		return 0
+	if i, err := strconv.Atoi(s); err == nil && i >= 0 {
+		return &i
 	}
-	if i, err := strconv.Atoi(s); err == nil && i > 0 {
-		return i
+	if f, err := strconv.ParseFloat(s, 64); err == nil && f >= 0 {
+		i := int(f)
+		if i >= 0 {
+			return &i
+		}
 	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
-		return int(f)
-	}
-	return 0
+	return nil
 }
 
 func matchesQueuedHash(candidate string, hashes ...string) bool {
@@ -456,7 +456,7 @@ func (p *torBox) followQueuedTorrent(ctx context.Context, hash, queuedHash, queu
 		return queuedTorrentStatus{
 			StillQueued:     true,
 			QueuedID:        qid,
-			ActiveDownloads: active,
+			ActiveDownloads: &active,
 		}, nil
 	}
 	return queuedTorrentStatus{}, nil
@@ -551,7 +551,7 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 					if req.CachedOnly {
 						return nil, err
 					}
-					return nil, queued(qid, req.InfoHash, active, err)
+					return nil, queued(qid, req.InfoHash, &active, err)
 				}
 				return nil, fmt.Errorf("torbox: duplicate torrent not listed: %w", core.ErrSourceUnavailable)
 			}

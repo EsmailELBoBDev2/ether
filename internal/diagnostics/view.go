@@ -18,8 +18,9 @@ type Observation struct {
 
 // Hypothesis is an inference kept separate from observations.
 type Hypothesis struct {
-	Code string `json:"code"`
-	Text string `json:"text"`
+	Code string     `json:"code"`
+	Text string     `json:"text"`
+	At   *time.Time `json:"at,omitempty"`
 }
 
 // Gap is something the package does not contain, and why.

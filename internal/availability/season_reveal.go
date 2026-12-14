@@ -259,6 +259,11 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		}
 	}
 
+	candidatesByKey := make(map[core.RatingKey]*core.Title, len(unreleased))
+	for i := range unreleased {
+		candidatesByKey[unreleased[i].Key] = &unreleased[i]
+	}
+	observations := s.storedObservationStates(ctx, candidatesByKey)
 	qctx, cancel := context.WithTimeout(sctx, seasonRevealTimeout)
 	releases, err := s.d.Search(qctx, req)
 	cancel()
@@ -295,9 +300,9 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		return match, known
 	}
 
-	var feeds []core.ReleaseFeed
+	var feeds sourceSnapshot
 	if s.d.Feeds != nil {
-		feeds = s.d.Feeds.FeedSources()
+		feeds = snapshotSources(s.d.Feeds.FeedSources())
 	}
 	policy := s.policy()
 	gp := s.currentGatePolicy()
@@ -439,10 +444,17 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 
 	revealAt := s.now()
 	revealTS := revealAt.Unix()
-	keys := make([]core.RatingKey, len(revealed))
-	for i, item := range revealed {
-		keys[i] = item.ep.Key
-		s.rememberVerifiedReveal(ctx, item.src, item.ep, item.rel, policy, item.reason, revealTS)
+	keys := make([]core.RatingKey, 0, len(revealed))
+	saved := revealed[:0]
+	for _, item := range revealed {
+		if item.src.ID != "" && s.rememberVerifiedReveal(ctx, item.src, item.ep, item.rel, policy, item.reason, revealTS, observations) {
+			keys = append(keys, item.ep.Key)
+			saved = append(saved, item)
+		}
+	}
+	revealed = saved
+	if len(revealed) == 0 {
+		return
 	}
 	if err := s.recordPlayableEpisodes(ctx, keys, revealAt); err != nil {
 		s.log.Warn("season reveal could not record playable episodes", "season", seasonKey, "error", err)
@@ -500,9 +512,9 @@ func ensureEpisodeTarget(accepted, raw core.Release, ep core.Title) core.Release
 	return accepted
 }
 
-func revealFeedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {
-	src := feedFor(feeds, r)
-	if src.ID == "" {
+func revealFeedFor(feeds sourceSnapshot, r core.Release) core.ReleaseFeed {
+	src := feeds.origin(r)
+	if src.ID == "" && feeds.canUseProbeOrigin(r) {
 		src = core.ReleaseFeed{
 			ID:         "probe",
 			Name:       cmp.Or(r.Indexer, "probe"),
@@ -514,20 +526,22 @@ func revealFeedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {
 	return src
 }
 
-func (s *Service) rememberVerifiedReveal(ctx context.Context, src core.ReleaseFeed, ep core.Title, r core.Release, policy, reason string, nowTS int64) {
+func (s *Service) rememberVerifiedReveal(ctx context.Context, src core.ReleaseFeed, ep core.Title, r core.Release, policy, reason string, nowTS int64, observations map[string]storedObsState) bool {
 	if r.ID == "" {
-		return
+		return true
 	}
-	if err := s.remember(ctx, src, ep, r, policy); err != nil {
-		return
+	st, exists := observations[observationKey(r.ID, ep.Key, src.ID)]
+	guard, args := observationGuard(st.gen, st.revision, exists)
+	revision, err := s.writeObservation(ctx, src, ep, r, policy, "", guard, args...)
+	if err != nil {
+		return false
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE availability_releases SET state='verified',reason=?,verified_at=?,checked_id=?,
- first_verified=CASE WHEN first_verified=0 THEN ? ELSE first_verified END,
- policy=?,next_check=? WHERE id=? AND rating_key=? AND source_id=? AND generation=?`,
-		reason, nowTS, r.ID, nowTS, policy, nowTS+int64((6*time.Hour).Seconds()), r.ID, ep.Key, src.ID, src.Generation)
-	if err == nil {
+	q := queued{id: r.ID, key: ep.Key, source: src.ID, generation: src.Generation, revision: revision}
+	applied, _ := s.completeObservation(ctx, q, "verified", reason, r.ID, policy, nowTS, nowTS+int64((6*time.Hour).Seconds()), 0)
+	if applied {
 		s.publishConsoleEvidence(ctx, ep.Key, r, src.ID, policy, 1)
 	}
+	return applied
 }
 
 func (s *Service) cachedTorrentsForReveal(ctx context.Context, rs []core.Release) ([]core.Release, map[string]bool) {

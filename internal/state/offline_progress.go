@@ -55,8 +55,8 @@ func (s *State) PatchItemPlayback(ctx context.Context, user int64, key core.Rati
 	if patch.LastPlayedAt != nil && patch.LastPlayedAt.Before(at) {
 		at = *patch.LastPlayedAt
 	}
-	return s.updateAt(ctx, user, []core.RatingKey{key}, at, func(cur *row, now time.Time) (bool, bool, []Event) {
-		if s.staleOfflineProgress(cur, now, user, key) {
+	return s.updateWatchAt(ctx, user, []core.RatingKey{key}, at, func(cur *row, now time.Time) (bool, bool, []Event) {
+		if staleOfflineProgress(cur, now) {
 			cur.skipSave = true
 			return false, false, nil
 		}
@@ -103,7 +103,6 @@ func (s *State) PatchItemPlayback(ctx context.Context, user int64, key core.Rati
 	})
 }
 
-func (s *State) staleOfflineProgress(cur *row, at time.Time, user int64, key core.RatingKey) bool {
-	return !at.After(cur.ws.LastViewedAt) || !at.After(cur.watchAt) ||
-		(s.pending != nil && !at.After(s.pending.latestAt(progressKey{user, key})))
+func staleOfflineProgress(cur *row, at time.Time) bool {
+	return !at.After(cur.ws.LastViewedAt) || !at.After(cur.watchAt)
 }

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -249,21 +248,14 @@ func (l localPersonalAdapter) Item(ctx context.Context, viewer *core.User, key c
 		return experience.LocalPersonalItem{}, core.ErrNotFound
 	}
 	t := personalItemTitle(item)
-	rel := svc.PersonalRelease(vctx, item, file.Probe)
-	var info core.MediaInfo
-	if p, hasProbe := localmedia.ParseProbe(file.Probe); hasProbe {
-		info = p.ClientMediaInfo(file.Size)
-	} else {
-		info = core.MediaInfo{
-			Container: strings.TrimPrefix(strings.ToLower(path.Ext(file.RelPath)), "."),
-			Duration:  item.Duration,
-			Size:      file.Size,
-			FileSize:  file.Size,
-			Estimated: true,
-		}
+	playback, err := svc.PersonalRelease(vctx, item, file)
+	if err != nil {
+		t.Runtime = 0
+		return experience.LocalPersonalItem{Title: t, Images: l.app.personalTitleImages(active, &t)}, nil
 	}
-	if rel.Size > info.Size {
-		info.Size = rel.Size
+	rel, info := playback.Release, playback.Media
+	if playback.PartCount > 1 {
+		t.Runtime = info.Duration
 	}
 	if sidecars := l.app.localSidecars(vctx, &t, info.Streams); len(sidecars) > 0 {
 		nextIdx := 0
@@ -284,9 +276,8 @@ func (l localPersonalAdapter) Item(ctx context.Context, viewer *core.User, key c
 		Release:      rel,
 		Info:         info,
 	})
-	if parts, perr := svc.PartsOf(vctx, item.FileID); perr == nil && len(parts) > 1 {
-		n := len(parts)
-		fv.PartCount = &n
+	if playback.PartCount > 1 {
+		fv.PartCount = &playback.PartCount
 	}
 	return experience.LocalPersonalItem{
 		Title:    t,

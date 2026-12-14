@@ -4,7 +4,7 @@
  * start's phases → ready) so the console's reconnect flow runs for real;
  * `startup` pins the server in a starting or failed state instead.
  */
-import type { RestoreReport, StartupPhase, StartupStatus } from "../lib/ops";
+import type { BackupMediaCoverage, RestoreReport, StartupPhase, StartupStatus } from "../lib/ops";
 
 type Segment = {
   /** Length in paces; Infinity holds the phase. */
@@ -71,7 +71,14 @@ export function createOpsMock(opts: OpsOptions) {
   let pending: { staged: string; kind: string; source: string; requested: string } | null = null;
   const staged = new Map<
     string,
-    { id: string; kind: string; source: string; created: string; size: number; path: string }
+    BackupMediaCoverage & {
+      id: string;
+      kind: string;
+      source: string;
+      created: string;
+      size: number;
+      path: string;
+    }
   >();
 
   if (opts.restore === "restored" || opts.restore === "failed" || opts.restore === "rolledback") {
@@ -85,6 +92,7 @@ export function createOpsMock(opts: OpsOptions) {
       restoredAt: new Date(Date.now() - 4 * 60_000).toISOString(),
       ...(opts.restore === "restored"
         ? {
+            onairSkipped: true,
             rollback: "restore-20261031T101500.000Z",
             rollbackPath: "/config/rollbacks/restore-20261031T101500.000Z",
             files: ["config.json", ".credentials-key", "ether.db", "ether.db-wal"],
@@ -169,7 +177,9 @@ export function createOpsMock(opts: OpsOptions) {
     }
   }
 
-  function restartTimeline(restore?: { source: string; created?: string; kind: string }) {
+  function restartTimeline(
+    restore?: BackupMediaCoverage & { source: string; created?: string; kind: string },
+  ) {
     play(
       [
         { paces: 1, phase: "stopping" },
@@ -191,6 +201,8 @@ export function createOpsMock(opts: OpsOptions) {
             kind: restore.kind as RestoreReport["kind"],
             source: restore.source,
             backupCreated: restore.created,
+            onairSkipped: restore.onairSkipped,
+            onairMissing: restore.onairMissing,
             restoredAt: new Date().toISOString(),
             rollback: "restore-20261031T101500.000Z",
             rollbackPath: "/config/rollbacks/restore-20261031T101500.000Z",
@@ -308,8 +320,20 @@ export function createOpsMock(opts: OpsOptions) {
 
   function restoreRoute(method: string, rest: string[], body: unknown, headers: Headers): Result {
     const clustered = opts.clustered?.() ?? false;
-    if (method === "GET" && rest.length === 0)
-      return { status: 200, body: { oneClick: !clustered, report, pending } };
+    if (method === "GET" && rest.length === 0) {
+      const undoable = Boolean(report?.rollback);
+      return {
+        status: 200,
+        body: {
+          oneClick: !clustered,
+          report,
+          pending,
+          pendingUnreadable: opts.restore === "pending-unreadable",
+          undoable,
+          undoRestoredAt: undoable ? report?.restoredAt : undefined,
+        },
+      };
+    }
     if (method === "POST" && rest[0] === "snapshot" && rest[1]) {
       const name = decodeURIComponent(rest[1]);
       const snap = opts.backups().find((b) => b.name === name);
@@ -322,6 +346,7 @@ export function createOpsMock(opts: OpsOptions) {
         source: name,
         created: snap.created,
         size: snap.size * 3.1,
+        onairMissing: 2,
         path: `/config/${id}`,
       };
       staged.set(id, s);
@@ -371,7 +396,13 @@ export function createOpsMock(opts: OpsOptions) {
       const source =
         rest[0] === "undo"
           ? { source: report?.source ?? "", kind: "undo" }
-          : { source: s?.source ?? "", created: s?.created, kind: s?.kind ?? "snapshot" };
+          : {
+              source: s?.source ?? "",
+              created: s?.created,
+              kind: s?.kind ?? "snapshot",
+              onairMissing: s?.onairMissing,
+              onairSkipped: s?.onairSkipped,
+            };
       pending = {
         staged: rest[1] ?? "undo",
         kind: source.kind,

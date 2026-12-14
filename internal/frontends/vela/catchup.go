@@ -130,7 +130,7 @@ func (i *instance) saveCatchUp(ctx context.Context, v *frontend.Viewer, info fro
 	if state != "playing" {
 		state = "paused"
 	}
-	err := watch.CatchUpProgress(ctx, v, frontend.CatchUpEpisodeID(info.ProgrammeID), position, 0, state)
+	err := watch.CatchUpProgress(frontend.WithCatchUpProgressSession(ctx, info.ID), v, frontend.CatchUpEpisodeID(info.ProgrammeID), position, 0, state)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		slog.Warn("catch-up progress not saved", "frontend", "vela", "err", err)
 	}

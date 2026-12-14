@@ -175,8 +175,10 @@ func mount(ctx context.Context, host frontend.Host, machineID string, protocol f
 	if err := r.Handle("GET", "/LiveTv/Programs/{id}", http.HandlerFunc(inst.programme)); err != nil {
 		return nil, err
 	}
-	if err := r.Handle("GET", "/LiveTv/Recordings", http.HandlerFunc(inst.recordings)); err != nil {
-		return nil, err
+	for _, path := range []string{"/LiveTv/Recordings", "/LiveTv/Recordings/Series", "/LiveTv/Recordings/Groups"} {
+		if err := r.Handle("GET", path, http.HandlerFunc(inst.recordings)); err != nil {
+			return nil, err
+		}
 	}
 	for _, method := range []string{"GET", "HEAD"} {
 		for _, path := range []string{
@@ -270,7 +272,7 @@ func (i *instance) Handler() http.Handler {
 		// clears it before a fill so the cache is never held open for it.
 		inner := next
 		next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := frontend.WithSynchronousArtworkMetadata(r.Context(), 100*time.Millisecond)
+			ctx := frontend.WithSynchronousArtworkBlurHash(r.Context(), 100*time.Millisecond)
 			inner.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

@@ -2,9 +2,6 @@ package catalog
 
 import (
 	"database/sql"
-	"encoding/binary"
-	"encoding/hex"
-	"hash/fnv"
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -57,17 +54,6 @@ func ratingKeyJSON(keys []core.RatingKey) string {
 	}
 	b = append(b, ']')
 	return string(b)
-}
-
-// keySetDigest identifies a key set for cache keys without formatting it.
-func keySetDigest(keys []core.RatingKey) string {
-	h := fnv.New128a()
-	var buf [8]byte
-	for _, k := range keys {
-		binary.LittleEndian.PutUint64(buf[:], uint64(k))
-		h.Write(buf[:])
-	}
-	return strconv.Itoa(len(keys)) + ":" + hex.EncodeToString(h.Sum(nil))
 }
 
 func (c *Catalog) stepAsideCondition(column string, f core.Filter) (string, []any) {

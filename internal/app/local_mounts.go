@@ -7,8 +7,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
+
+type connectionMount struct {
+	config.ArrMountPair
+	libraries []ArrPathMapping
+}
 
 // localLinkPaths applies a connection's mount settings to the Local folders
 // roots that cover its library folders, including existing or imported roots.
@@ -16,14 +22,9 @@ func (a *App) localLinkPaths(ctx context.Context, root string) scan.LinkPaths {
 	if a.cfg == nil {
 		return scan.LinkPaths{}
 	}
-	type connectionMount struct {
-		arr, ether string
-		libraries  []ArrPathMapping
-	}
 	var mounts []connectionMount
-	var paths scan.LinkPaths
 	for _, row := range a.cfg.Read().ArrIntegrations {
-		if row.Disabled || !filepath.IsAbs(row.EtherMountPath) {
+		if row.Disabled || len(row.MountPairs) == 0 {
 			continue
 		}
 		var libraries []ArrPathMapping
@@ -35,20 +36,29 @@ func (a *App) localLinkPaths(ctx context.Context, root string) scan.LinkPaths {
 		if len(libraries) == 0 {
 			continue
 		}
-		paths.Mounts = append(paths.Mounts, row.EtherMountPath)
-		mounts = append(mounts, connectionMount{row.ArrMountPath, row.EtherMountPath, libraries})
+		for _, pair := range row.MountPairs {
+			mounts = append(mounts, connectionMount{pair, libraries})
+		}
 	}
+	return mountLinkPaths(mounts)
+}
+
+func mountLinkPaths(mounts []connectionMount) scan.LinkPaths {
+	var paths scan.LinkPaths
 	if len(mounts) == 0 {
 		return paths
 	}
+	for _, mount := range mounts {
+		paths.Mounts = append(paths.Mounts, mount.EtherPath)
+	}
 	// Prefer a more specific mount when connection mappings overlap.
 	slices.SortStableFunc(mounts, func(a, b connectionMount) int {
-		return len(normalizeArrPath(b.arr)) - len(normalizeArrPath(a.arr))
+		return len(normalizeArrPath(b.ArrPath)) - len(normalizeArrPath(a.ArrPath))
 	})
 	paths.Translate = func(link, target string) (string, bool) {
 		for _, mount := range mounts {
 			for _, library := range mount.libraries {
-				if mapped, ok := translateMountLink(library, mount.arr, mount.ether, link, target); ok {
+				if mapped, ok := translateMountLink(library, mount.ArrPath, mount.EtherPath, link, target); ok {
 					return mapped, true
 				}
 			}

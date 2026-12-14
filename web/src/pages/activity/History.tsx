@@ -78,6 +78,21 @@ function playChannelTitle(p: Play): string {
   );
 }
 
+function deliveryLabel(p: Play): string {
+  switch (p.deliveryKind) {
+    case "direct-play":
+      return t("Direct play");
+    case "direct-stream":
+      return t("Direct stream");
+    case "audio-transcode":
+      return t("Only audio converted");
+    case "transcode":
+      return t("Video converted");
+    default:
+      return p.decision;
+  }
+}
+
 function statusCell(p: Play) {
   return (
     <div className="space-y-1">
@@ -136,7 +151,7 @@ export function PlayHistory({
         />
         <Kpi
           label={t("Viewers")}
-          value={summary ? formatNumber(summary.users.length, 0) : DASH}
+          value={summary ? formatNumber(summary.uniqueViewers ?? summary.users.length, 0) : DASH}
           icon={<Users size={18} />}
           tone="info"
         />
@@ -242,11 +257,11 @@ export function PlayHistory({
             {
               key: "device",
               header: t("Device"),
-              search: (p) => (p.device || p.platform) + " " + p.decision,
+              search: (p) => (p.device || p.platform) + " " + deliveryLabel(p) + " " + p.decision,
               cell: (p) => (
                 <>
                   {p.device || p.platform || t("Unknown")}
-                  <span className="block text-xs text-fg-muted">{p.decision}</span>
+                  <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
                   {p.screen ? (
                     <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
                   ) : null}

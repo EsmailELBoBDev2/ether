@@ -16,6 +16,7 @@ import (
 // Caller holds b.mu. Keeping a bounded tombstone makes late progress and
 // duplicate stops harmless without retaining grants or upstream credentials.
 func (b *Broker) rememberRetiredLocked(s *brokerSession) {
+	s.uploadReservation.Release()
 	b.releaseIndependentPlayer(s)
 	now := b.deps.Now()
 	for id, r := range b.retired {

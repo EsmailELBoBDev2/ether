@@ -91,12 +91,7 @@ func lowPriority(ctx context.Context) bool {
 // live, so a warm-up a Play promotes gains both.
 type inheritedAddPermissionKey struct{}
 
-func mayTrialAdd(ctx context.Context) bool {
-	allowed, _, _ := trialAdd(ctx)
-	return allowed
-}
-
-// trialAdd is mayTrialAdd with the next-episode session check it made:
+// trialAdd reports add permission and the next-episode session check:
 // live is that check's answer and asked whether it was made, here or for
 // the request a detached reader inherited its permission from. The check
 // runs at most once.

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 
@@ -60,6 +61,7 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, a.tmdb.Close)
 	opts := append(a.catalogOptions(),
 		catalog.WithStartupContext(ctx),
+		catalog.WithLocalMediaNode(a.clusterNodeID()),
 		catalog.WithLibraryPolicies(a.loadLibraryPolicies(ctx)),
 		catalog.WithTMDBDemand(a.tmdbLibraryDemand),
 	)
@@ -105,7 +107,9 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 	a.catalog.SetEpisodeOrderDefault(a.libraryEpisodeOrder)
 	a.catalog.SetEpisodeOrderBatchDefault(a.libraryEpisodeOrders)
 	a.catalog.SetMetadataSourceDefault(a.libraryMetadataSource)
-	a.catalog.SetSourceIdentityRekey(a.rekeyTitleBindings)
+	a.catalog.SetSourceIdentityRekey(func(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges []core.TitleKeyRange) (func(), error) {
+		return a.rekeyTitleBindings(ctx, tx, old, next, ranges, false)
+	})
 
 	return nil
 }

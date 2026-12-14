@@ -309,10 +309,16 @@ type xmlEpisodeNum struct {
 
 // xmlProgrammeFacts retains the source representation for stored uploads.
 type xmlProgrammeFacts struct {
-	Date       string          `xml:"date,omitempty"`
-	EpisodeNum []xmlEpisodeNum `xml:"episode-num,omitempty"`
-	New        *struct{}       `xml:"new,omitempty"`
-	Premiere   *xmlText        `xml:"premiere,omitempty"`
+	Date            string              `xml:"date,omitempty"`
+	EpisodeNum      []xmlEpisodeNum     `xml:"episode-num,omitempty"`
+	New             *struct{}           `xml:"new,omitempty"`
+	Premiere        *xmlText            `xml:"premiere,omitempty"`
+	PreviouslyShown *xmlPreviouslyShown `xml:"previously-shown,omitempty"`
+}
+
+type xmlPreviouslyShown struct {
+	Start   string `xml:"start,attr,omitempty"`
+	Channel string `xml:"channel,attr,omitempty"`
 }
 
 type xmlProgramme struct {
@@ -340,6 +346,30 @@ type XMLGuide struct {
 	// <programme>. A valid guide has none; they are skipped rather than
 	// buffered, so name candidates they declare are missed.
 	LateChannels int
+	canonicalIDs xmltvGuideIDs
+}
+
+// xmltvGuideIDs records spellings that identify exactly one guide key.
+// An empty value marks a collision and leaves the requested spelling intact.
+type xmltvGuideIDs map[string]string
+
+func (ids xmltvGuideIDs) add(id string) {
+	key := strings.ToLower(strings.TrimSpace(id))
+	if key == "" {
+		return
+	}
+	if previous, ok := ids[key]; !ok {
+		ids[key] = id
+	} else if previous != id {
+		ids[key] = ""
+	}
+}
+
+func (ids xmltvGuideIDs) canonical(id string) string {
+	if canonical := ids[strings.ToLower(strings.TrimSpace(id))]; canonical != "" {
+		return canonical
+	}
+	return id
 }
 
 // mergeXMLGuide folds src into dst when a playlist advertises several XMLTV
@@ -410,6 +440,11 @@ func xmlTime(s string) (time.Time, error) {
 	}
 	return time.Time{}, fmt.Errorf("invalid XMLTV timestamp %q", s)
 }
+
+func formatXMLTVTime(t time.Time) string {
+	return t.UTC().Format("20060102150405.999999999 -0700")
+}
+
 func ParseXMLTV(r io.Reader) (XMLGuide, error) {
 	g, _, err := parseXMLTV(r, guideFilter{})
 	return g, err
@@ -452,7 +487,8 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 	d := xml.NewDecoder(limited)
 	root := false
 	dropped := false
-	boundaryStarts := map[string]time.Time{}
+	firstAfter := map[string]time.Time{}
+	lastBefore := map[string]time.Time{}
 	// allow starts as the caller's set. Resolve replaces it with a copy plus
 	// its candidates; the caller's map is never mutated.
 	allow := f.IDs
@@ -573,13 +609,17 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 				if !start.Before(f.Until) {
 					// A later listing can supply a missing stop without
 					// retaining its title, description or artwork.
-					if first := boundaryStarts[channel]; first.IsZero() || start.Before(first) {
-						boundaryStarts[channel] = start
+					if first := firstAfter[channel]; first.IsZero() || start.Before(first) {
+						firstAfter[channel] = start
 					}
 					keep = false
-				} else if !end.IsZero() && !end.After(from) {
-					keep = false
-				} else if end.IsZero() && start.Before(from.Add(-24*time.Hour)) {
+				} else if (!end.IsZero() && !end.After(from)) || (end.IsZero() && start.Before(from.Add(-24*time.Hour))) {
+					// If any discarded start follows a missing-stop listing,
+					// that listing ends by from. The latest such start
+					// suffices to make that decision, even in an unsorted feed.
+					if last := lastBefore[channel]; last.IsZero() || start.After(last) {
+						lastBefore[channel] = start
+					}
 					keep = false
 				}
 			}
@@ -631,7 +671,8 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 				item.Rating = p.Rating[0].Value
 			}
 			applyXMLTVEpisode(&item, p)
-			programme := Programme{ID: stableID(p.Channel, p.Start), ChannelID: p.Channel, Start: start, End: end, Item: item}
+			programme := Programme{ID: stableID(p.Channel, p.Start), ChannelID: p.Channel, Start: start, End: end, Item: item,
+				GuideRepeat: p.PreviouslyShown != nil && !item.Premiere}
 			if f.keepUploadFacts {
 				facts := p.xmlProgrammeFacts
 				programme.xmltvFacts = &facts
@@ -647,7 +688,7 @@ func parseXMLTV(r io.Reader, f guideFilter) (XMLGuide, bool, error) {
 	}
 	// A guide with no programmes still prunes its channels at EOF.
 	resolve()
-	g.Programmes = inferMissingStops(g.Programmes, boundaryStarts)
+	g.Programmes = inferMissingStops(dedupeProgrammes(g.Programmes), lastBefore, firstAfter)
 	if f.timed() {
 		kept := g.Programmes[:0]
 		for _, p := range g.Programmes {
@@ -715,7 +756,7 @@ func formatXMLTV(g XMLGuide) (string, error) {
 		if err := xmlEscape(&b, p.ChannelID); err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&b, `" start="%s" stop="%s"><title>`, p.Start.UTC().Format("20060102150405 -0700"), p.End.UTC().Format("20060102150405 -0700"))
+		fmt.Fprintf(&b, `" start="%s" stop="%s"><title>`, formatXMLTVTime(p.Start), formatXMLTVTime(p.End))
 		if err := xmlEscape(&b, p.Item.Title); err != nil {
 			return "", err
 		}
@@ -767,6 +808,11 @@ func formatXMLTV(g XMLGuide) (string, error) {
 			if facts.New != nil {
 				b.WriteString("<new/>")
 			}
+			if facts.PreviouslyShown != nil {
+				if err := enc.EncodeElement(facts.PreviouslyShown, xml.StartElement{Name: xml.Name{Local: "previously-shown"}}); err != nil {
+					return "", err
+				}
+			}
 		}
 		if p.Item.Rating != "" {
 			b.WriteString("<rating><value>")
@@ -785,28 +831,10 @@ func xmlEscape(b *strings.Builder, s string) error {
 	return xml.EscapeText(b, []byte(s))
 }
 
-// dedupeProgrammes keeps the last entry for each channel and start time, the
-// same result one-row ON CONFLICT DO UPDATE produced. Provider guides repeat
-// entries, and a multi-row ON CONFLICT cannot touch one row twice.
-func dedupeProgrammes(ps []Programme) []Programme {
-	seen := make(map[string]int, len(ps))
-	out := ps[:0]
-	for _, p := range ps {
-		key := p.ChannelID + "\x00" + strconv.FormatInt(p.Start.UnixMilli(), 10)
-		if i, ok := seen[key]; ok {
-			out[i] = p
-			continue
-		}
-		seen[key] = len(out)
-		out = append(out, p)
-	}
-	return out
-}
-
 // inferMissingStops ends each programme without a stop time at the start
 // of the next later programme on its channel; one with no successor has no
 // knowable end and is dropped.
-func inferMissingStops(ps []Programme, boundaryStarts map[string]time.Time) []Programme {
+func inferMissingStops(ps []Programme, boundaries ...map[string]time.Time) []Programme {
 	open := false
 	for _, p := range ps {
 		if p.End.IsZero() {
@@ -821,9 +849,11 @@ func inferMissingStops(ps []Programme, boundaryStarts map[string]time.Time) []Pr
 	for _, p := range ps {
 		starts[p.ChannelID] = append(starts[p.ChannelID], p.Start)
 	}
-	for channel, start := range boundaryStarts {
-		if ts := starts[channel]; len(ts) > 0 {
-			starts[channel] = append(ts, start)
+	for _, boundary := range boundaries {
+		for channel, start := range boundary {
+			if ts := starts[channel]; len(ts) > 0 {
+				starts[channel] = append(ts, start)
+			}
 		}
 	}
 	for _, ts := range starts {
@@ -838,6 +868,7 @@ func inferMissingStops(ps []Programme, boundaryStarts map[string]time.Time) []Pr
 				continue
 			}
 			p.End = ts[i]
+			p.guideInferredStop = true
 			p.Item.DurationMS = p.End.Sub(p.Start).Milliseconds()
 		}
 		out = append(out, p)

@@ -74,11 +74,12 @@ func (s *Session) retryBackoffLocked(attempt int) time.Duration {
 }
 
 func (s *Session) clientGoneLocked(now time.Time) bool {
-	if s.closed || s.stoppedAt.Load() != 0 {
+	activity := s.activitySnapshot(now)
+	if s.closed || activity.stopped {
 		return true
 	}
 	if s.m != nil && s.m.opts.idleTimeout > 0 {
-		if now.Sub(s.LastAccess()) >= s.m.opts.idleTimeout && now.UnixNano() >= s.pauseDeadline() {
+		if activity.idle >= s.m.opts.idleTimeout && activity.canExpire(now) {
 			return true
 		}
 	}
@@ -198,6 +199,16 @@ func (s *Session) watch(r *run) {
 				r.previewTap.finish(nil)
 				s.removals.remove(r.previewTap.path)
 			}
+			// Only the watch goroutine reads parser state. Publish EOF
+			// readiness after the final tee collection.
+			s.mu.Lock()
+			if len(r.textSubtitles) > 0 {
+				r.textSubtitleEOF = make(map[int]bool, len(r.textSubtitles))
+				for index, state := range r.textSubtitles {
+					r.textSubtitleEOF[index] = state.drained
+				}
+			}
+			s.mu.Unlock()
 			s.finish(r)
 			s.mu.Lock()
 			obsolete := s.cur != r
@@ -334,7 +345,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		} else if !ready {
 			break // its segments wait with it
 		}
-		if s.total > 0 && n >= s.total+2 {
+		if s.total > 0 && n >= s.total+hlsTailOverflow {
 			r.pollNext = n + 1
 			continue // past any plausible trailing sliver
 		}
@@ -688,7 +699,7 @@ func (s *Session) clientNearLocked(seg int) bool {
 	if s.m == nil || s.m.opts.maxAhead <= 0 || s.segDur <= 0 {
 		return true
 	}
-	return seg-s.lastReq <= s.leadLimitLocked(s.wantTrack)
+	return seg-s.encoderPlayheadLocked() <= s.leadLimitLocked(s.wantTrack)
 }
 
 // finish records a run's exit and reacts to failures: a hardware encoder
@@ -712,6 +723,12 @@ func (s *Session) finish(r *run) {
 	}
 	defer s.broadcastLocked()
 	if s.closed || r.stopped || s.cur != r {
+		return
+	}
+	if err != nil && outputWriteFailure(r.stderr.String()) {
+		s.failErr = errors.New("The server could not write the stream.")
+		s.inputFailed = true
+		s.log.Warn("could not write stream output", "err", err, "stderr", tail(r.stderr.String(), 1500))
 		return
 	}
 	// A device failure belongs to the host. Retry the same input before
@@ -1297,9 +1314,30 @@ func (s *Session) recoverLiveLocked(r *run, err error) {
 	}
 }
 
+// Match definitive output failures, since generic trailer and mux errors
+// can also be secondary to an encoder failing to produce any packets.
+func outputWriteFailure(stderr string) bool {
+	l := strings.ToLower(stderr)
+	for _, reason := range []string{"no space left on device", "disk quota exceeded", "read-only file system", "file too large"} {
+		if strings.Contains(l, reason) {
+			return true
+		}
+	}
+	for _, line := range strings.Split(l, "\n") {
+		if strings.Contains(line, "av_interleaved_write_frame") || strings.Contains(line, "error muxing a packet") ||
+			strings.Contains(line, "error writing output") || strings.Contains(line, "failed to open segment") {
+			return true
+		}
+	}
+	return false
+}
+
 // looksLikeEncoderFailure tells a hardware encoder/filter failure apart
 // from an input failure, so only the former switches the session to CPU.
 func looksLikeEncoderFailure(stderr string, spec runSpec) bool {
+	if outputWriteFailure(stderr) {
+		return false
+	}
 	if strings.TrimSpace(stderr) == "" || (spec.Accel.Name == AccelVAAPI && vaapiVulkanDeviceLost(stderr)) {
 		return true
 	}

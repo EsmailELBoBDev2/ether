@@ -112,6 +112,15 @@ func (s *Service) writeUpsertChunk(ctx context.Context, kind KindRecord, pluginI
 	res.held = held
 	if res.added > 0 || res.updated > 0 {
 		s.noteWrite()
+		if observer := s.metadataObserver.Load(); observer != nil {
+			keys := make([]core.RatingKey, 0, res.added+res.updated)
+			for i, item := range chunk {
+				if plan.changed[i] {
+					keys = append(keys, item.validated.Item.Key)
+				}
+			}
+			(*observer)(ctx, keys)
+		}
 	}
 	return res, nil
 }
@@ -616,11 +625,11 @@ func (s *Service) applyUpsertChunk(ctx context.Context, tx *sql.Tx, kind KindRec
 		if isPG {
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO plugin_items(
-	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx,
+	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, track_order,
 	title, sort_title, summary, year, released, rating, rating_level, playable, child_count, leaf_count,
 	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording, search_tsv
 ) VALUES(
-	?, ?, ?, ?, ?, ?, ?, ?, ?,
+	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?,
 	setweight(to_tsvector('simple', ?), 'A') || setweight(to_tsvector('simple', ?), 'B') || setweight(to_tsvector('simple', ?), 'C')
@@ -628,6 +637,7 @@ INSERT INTO plugin_items(
 	parent_ref   = excluded.parent_ref,
 	level        = excluded.level,
 	idx          = excluded.idx,
+	track_order  = excluded.track_order,
 	title        = excluded.title,
 	sort_title   = excluded.sort_title,
 	summary      = excluded.summary,
@@ -649,7 +659,7 @@ INSERT INTO plugin_items(
 	content_hash = excluded.content_hash,
 	recording    = excluded.recording,
 	search_tsv   = excluded.search_tsv`,
-				string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index,
+				string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index, trackOrderKey(*it, p.parentRef),
 				it.Title, it.SortTitle, it.Summary, it.Year, it.Released, it.Rating, p.ratingLevel, p.playableInt, it.ChildCount, it.LeafCount,
 				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording,
 				it.Title, v.SearchFields, v.SearchPeople,
@@ -659,17 +669,18 @@ INSERT INTO plugin_items(
 		} else {
 			if _, err := tx.ExecContext(ctx, `
 INSERT INTO plugin_items(
-	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx,
+	item_ref, seq, plugin_id, kind_key, library_id, external_id, parent_ref, level, idx, track_order,
 	title, sort_title, summary, year, released, rating, rating_level, playable, child_count, leaf_count,
 	unavailable, hints, fields, etag, added_at, updated_at, seen_at, missed_walks, pinned, content_hash, recording
 ) VALUES(
-	?, ?, ?, ?, ?, ?, ?, ?, ?,
+	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 	?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?
 ) ON CONFLICT(item_ref) DO UPDATE SET
 	parent_ref   = excluded.parent_ref,
 	level        = excluded.level,
 	idx          = excluded.idx,
+	track_order  = excluded.track_order,
 	title        = excluded.title,
 	sort_title   = excluded.sort_title,
 	summary      = excluded.summary,
@@ -690,7 +701,7 @@ INSERT INTO plugin_items(
 	pinned       = CASE WHEN plugin_items.pinned <> 0 OR excluded.pinned <> 0 THEN 1 ELSE 0 END,
 	content_hash = excluded.content_hash,
 	recording    = excluded.recording`,
-				string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index,
+				string(it.Ref), seq, pluginID, kindKey, int64(kind.LibraryID), it.ID, p.parentRef, it.Level, it.Index, trackOrderKey(*it, p.parentRef),
 				it.Title, it.SortTitle, it.Summary, it.Year, it.Released, it.Rating, p.ratingLevel, p.playableInt, it.ChildCount, it.LeafCount,
 				p.unavailableStr, p.hintsStr, p.fieldsStr, it.ETag, addedAt, nowUnix, seenAt, pinInt, p.hash, it.Recording,
 			); err != nil {

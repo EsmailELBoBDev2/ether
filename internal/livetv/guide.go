@@ -528,7 +528,11 @@ func (s *Service) Coverage(ctx context.Context) ([]GuideCoverage, error) {
 	for _, c := range all {
 		v := GuideCoverage{ChannelID: c.ID}
 		if c.Kind == "virtual" {
-			ps := Schedule(virtual[c.ID], from, until)
+			channel := virtual[c.ID]
+			ps := Schedule(channel, from, until)
+			if len(ps) == 0 && !firstRecurringStripDay(channel, zoneOf(channel.Timezone)).IsZero() {
+				s.noteVirtualGuideDemand(c.ID, false)
+			}
 			v.Programmes = len(ps)
 			if len(ps) > 0 {
 				end := ps[len(ps)-1].End.UTC()
@@ -1202,6 +1206,9 @@ func nextRefresh(src Source, horizon *time.Time) (time.Time, bool) {
 		return src.LastErrorAt.Add(backoff).UTC(), true
 	}
 	next := src.UpdatedAt.Add(iv)
+	if len(src.PlexGridRetries) > 0 {
+		next = src.UpdatedAt.Add(minRefreshInterval)
+	}
 	if horizon != nil && (src.GuideURL != "" || src.PlaylistGuide || defaultGuideFeatures(src).Remote) {
 		if h := horizon.Add(-guideHorizonMargin); h.Before(next) {
 			next = h
@@ -1406,7 +1413,7 @@ func (s *Service) wakeSourceRefresh() {
 func (s *Service) loadScheduledSources(ctx context.Context) ([]Source, error) {
 	// Only scheduling fields are read; inline uploads can be large.
 	d := store.DialectOf(s.o.DB)
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT id, `+store.JSONText(d, "data", "kind")+`, `+store.JSONText(d, "data", "playlistUrl")+`, `+store.JSONText(d, "data", "guideUrl")+`, `+store.JSONText(d, "data", "playlistGuide")+`, `+store.JSONInt(d, "data", "refreshHours")+`, `+store.JSONText(d, "data", "updatedAt")+`, `+store.JSONText(d, "data", "lastErrorAt")+`, `+store.JSONInt(d, "data", "refreshFailures")+`, `+store.JSONInt(d, "data", "activityRefreshMinutes")+` FROM livetv_sources WHERE COALESCE(CAST(`+store.JSONText(d, "data", "disabled")+` AS TEXT), 'false') NOT IN ('true', '1') ORDER BY id`)
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT id, `+store.JSONText(d, "data", "kind")+`, `+store.JSONText(d, "data", "playlistUrl")+`, `+store.JSONText(d, "data", "guideUrl")+`, `+store.JSONText(d, "data", "playlistGuide")+`, `+store.JSONInt(d, "data", "refreshHours")+`, `+store.JSONText(d, "data", "updatedAt")+`, `+store.JSONText(d, "data", "lastErrorAt")+`, `+store.JSONInt(d, "data", "refreshFailures")+`, `+store.JSONInt(d, "data", "activityRefreshMinutes")+`, `+store.JSONText(d, "data", "plexGridRetries")+` FROM livetv_sources WHERE COALESCE(CAST(`+store.JSONText(d, "data", "disabled")+` AS TEXT), 'false') NOT IN ('true', '1') ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1414,13 +1421,14 @@ func (s *Service) loadScheduledSources(ctx context.Context) ([]Source, error) {
 	var srcs []Source
 	for rows.Next() {
 		var id string
-		var kind, playlist, guide, playlistGuide, updated, failed sql.NullString
+		var kind, playlist, guide, playlistGuide, updated, failed, gridRetries sql.NullString
 		var hours, failures, activityMinutes sql.NullInt64
-		if rows.Scan(&id, &kind, &playlist, &guide, &playlistGuide, &hours, &updated, &failed, &failures, &activityMinutes) != nil {
+		if rows.Scan(&id, &kind, &playlist, &guide, &playlistGuide, &hours, &updated, &failed, &failures, &activityMinutes, &gridRetries) != nil {
 			continue
 		}
 		src := Source{ID: id, Kind: kind.String, PlaylistURL: playlist.String, GuideURL: guide.String, PlaylistGuide: playlistGuide.String == "true" || playlistGuide.String == "1", RefreshHours: int(hours.Int64), RefreshFailures: int(failures.Int64)}
 		src.ActivityRefreshMinutes = int(activityMinutes.Int64)
+		_ = json.Unmarshal([]byte(gridRetries.String), &src.PlexGridRetries)
 		src.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated.String)
 		if t, e := time.Parse(time.RFC3339Nano, failed.String); e == nil {
 			src.LastErrorAt = &t

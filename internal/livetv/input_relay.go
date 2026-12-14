@@ -87,6 +87,7 @@ type inputGrant struct {
 
 	login        *loginLease
 	releaseSlot  func()
+	inputRef     providerInputRef
 	provider     servingProvider
 	log          *slog.Logger // immutable, credential-free session correlation
 	token        string
@@ -233,7 +234,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 		leaseKey = "vod:archive:" + randomID()
 	}
 	inputKey := providerInputKey(leaseKey, headers, src.Headers)
-	release, err := s.holdProviderInput(source, inputKey, entry.limit)
+	release, err := s.acquireProviderInput(ctx, source, inputKey, entry.limit)
 	if err != nil {
 		return err
 	}
@@ -316,7 +317,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 	g := &inputGrant{sweepEvidence: ss.sweepEvidence, policy: policy, finite: ss.archiveInput, variantCaps: core.ClientCaps{MaxHeight: ss.caps.MaxHeight, MaxBitrateKbps: ss.caps.MaxBitrateKbps}, login: lease, provider: providerForInput(entry, src, lease), reserve: reserve, lead: lead, steady: steady, service: s, direct: direct, directGen: directGen, histChannel: c.ID, histSrc: histSrc,
 		log:   s.sessionLog(ss).With("input", src.ID),
 		token: base64.RawURLEncoding.EncodeToString(b[:]), origin: relayOrigin(u), headers: headers.Clone(), mediaHeaders: redirectMediaHeaders(src.Headers),
-		ctx: grantCtx, cancel: cancel, releaseSlot: release, slots: make(chan struct{}, relayConcurrency), source: source,
+		ctx: grantCtx, cancel: cancel, releaseSlot: release, inputRef: providerInputRef{source, inputKey}, slots: make(chan struct{}, relayConcurrency), source: source,
 		manifest:  manifest,
 		resources: map[string]*relayResource{"0": {name: relayName("stream", u.Path), url: src.URL}},
 		byKey:     map[string]string{},

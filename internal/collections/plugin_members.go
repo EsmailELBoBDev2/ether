@@ -182,14 +182,8 @@ func entryMatchesSpecType(sp core.CollectionSpec, e *entry, sections map[int]cor
 		return e.key.Kind() == core.KindMovie || e.key.Kind() == core.KindEpisode
 	}
 	kind := e.effectiveKind()
-	if canonical, ok := canonicalPluginMediaType(sp.MediaType); ok {
-		return string(kind) == canonical
-	}
-	switch sp.MediaType {
-	case MediaMovie:
-		return !e.key.IsPluginKey() && e.typ == core.TypeMovie
-	case MediaShow:
-		return !e.key.IsPluginKey() && e.typ == core.TypeShow
+	if sp.MediaType == MediaMovie || sp.MediaType == MediaShow || isPluginMediaType(sp.MediaType) {
+		return core.MatchesCollectionContentKind(sp.MediaType, e.key, e.typ, kind)
 	}
 	// MediaMixed: match against ContentScope (defaulting to movie+show when omitted).
 	scopes := sp.ContentScope
@@ -203,18 +197,8 @@ func entryMatchesSpecType(sp core.CollectionSpec, e *entry, sections map[int]cor
 				return kind != ""
 			}
 			return e.typ == core.TypeMovie || e.typ == core.TypeShow
-		case scope == MediaMovie:
-			if !e.key.IsPluginKey() && e.typ == core.TypeMovie {
-				return true
-			}
-		case scope == MediaShow:
-			if !e.key.IsPluginKey() && e.typ == core.TypeShow {
-				return true
-			}
-		case isPluginMediaType(scope):
-			if canonical, ok := canonicalPluginMediaType(scope); ok && string(kind) == canonical {
-				return true
-			}
+		case core.MatchesCollectionContentKind(scope, e.key, e.typ, kind):
+			return true
 		default:
 			if id, ok := core.ParseCollectionLibraryScope(scope); ok {
 				if e.libraryID == id {

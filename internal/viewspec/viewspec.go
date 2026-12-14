@@ -115,7 +115,7 @@ var forbiddenSegments = map[string]bool{
 
 // validFieldPath reports whether a dot path stays off the prototype chain.
 func validFieldPath(path string) bool {
-	if len(path) < 1 || len(path) > 200 {
+	if path == "" || exceedsStringLimit(path, 200) {
 		return false
 	}
 	for _, segment := range strings.Split(path, ".") {

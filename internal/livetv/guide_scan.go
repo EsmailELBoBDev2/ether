@@ -112,15 +112,6 @@ func (s *Service) scanProviderGuide(ctx context.Context, channels []Channel, key
 		AND (p.start_ms, s.pos)>(?,?)
 		ORDER BY p.start_ms, s.pos LIMIT ?`
 
-	// Round up the exclusive ceiling to include candidates in its partial
-	// millisecond. The caller checks the exact date predicates.
-	ceilMillis := func(t time.Time) int64 {
-		ms := t.UnixMilli()
-		if time.UnixMilli(ms).Before(t) {
-			ms++
-		}
-		return ms
-	}
 	startCeiling := ceilMillis(until)
 	startFloor := int64(-1 << 63)
 	if !minStart.IsZero() {

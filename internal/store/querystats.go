@@ -61,7 +61,7 @@ type queryStatsKey struct{}
 // measurement never hides cost from the request that paid for it.
 func WithQueryStats(ctx context.Context) (context.Context, *QueryStats) {
 	s := &QueryStats{}
-	if outer := QueryStatsFrom(ctx); outer != nil {
+	if outer := recorderFrom(ctx); outer != nil {
 		return context.WithValue(ctx, queryStatsKey{}, &chainedStats{inner: s, outer: outer}), s
 	}
 	return context.WithValue(ctx, queryStatsKey{}, s), s
@@ -145,7 +145,7 @@ func QueryStatsFrom(ctx context.Context) *QueryStats {
 	return nil
 }
 
-// recorder is what a driver records into: a QueryStats, or a nested pair.
+// recorder is what a driver records into: a QueryStats, or a chain of nested measurements.
 type recorder interface {
 	record(query string, rows int64, d time.Duration)
 	wrote()
@@ -153,7 +153,10 @@ type recorder interface {
 	beganWrite()
 }
 
-type chainedStats struct{ inner, outer *QueryStats }
+type chainedStats struct {
+	inner *QueryStats
+	outer recorder
+}
 
 func (c *chainedStats) record(q string, rows int64, d time.Duration) {
 	c.inner.record(q, rows, d)
@@ -271,9 +274,8 @@ func (s *QueryStats) WriteTransactions() int64 { return s.transactions.Load() }
 
 func (s *QueryStats) wrote() { s.writes.Add(1) }
 
-// Writes is the number of statements executed for their effect (Exec):
-// inserts, updates and deletes. A read path should have none; each one
-// waits for SQLite's single writer.
+// Writes counts executed statements classified as mutations, including
+// statements that return rows.
 func (s *QueryStats) Writes() int64 { return s.writes.Load() }
 
 // Queries is the number of statements executed.
@@ -282,7 +284,7 @@ func (s *QueryStats) Queries() int64 { return s.queries.Load() }
 // Rows is the number of result rows read back from the database.
 func (s *QueryStats) Rows() int64 { return s.rows.Load() }
 
-// MaxRows is the largest result set returned by one statement.
+// MaxRows is the most rows read from any one statement, across its result sets.
 func (s *QueryStats) MaxRows() int64 { return s.maxRows.Load() }
 
 // DBTime is the time spent inside the driver (executing, stepping rows).
@@ -326,7 +328,17 @@ func (r *countedRows) Next(dest []driver.Value) error {
 	r.spent += time.Since(start)
 	if err == nil {
 		r.n++
-	} else if err == io.EOF {
+	} else if err == io.EOF && !r.HasNextResultSet() {
+		r.finish()
+	}
+	return err
+}
+
+func (r *countedRows) NextResultSet() error {
+	start := time.Now()
+	err := r.rowsExtras.NextResultSet()
+	r.spent += time.Since(start)
+	if err == io.EOF {
 		r.finish()
 	}
 	return err

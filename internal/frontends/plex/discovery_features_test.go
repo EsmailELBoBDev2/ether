@@ -156,9 +156,9 @@ func TestDiscoveryPlexRatingNormalizationAndStickyDismissal(t *testing.T) {
 	title.Rating, title.VoteCount = 8.4, 100
 	for _, detail := range []bool{false, true} {
 		md := f.srv.metadata(ctx, pr, &title, renderOpts{detail: detail})
-		if md.Rating != 9.2 || md.RatingImage != "rottentomatoes://image.rating.ripe" ||
-			md.AudienceRating != 8.8 || md.AudienceRatingImage != "imdb://image.rating" || len(md.Rating_) != 3 {
-			t.Fatalf("detail=%v: attributes %.1f %s / %.1f %s, Rating %+v", detail, md.Rating, md.RatingImage, md.AudienceRating, md.AudienceRatingImage, md.Rating_)
+		if md.Rating == nil || *md.Rating != 9.2 || md.RatingImage != "rottentomatoes://image.rating.ripe" ||
+			md.AudienceRating == nil || *md.AudienceRating != 8.8 || md.AudienceRatingImage != "imdb://image.rating" || len(md.Rating_) != 3 {
+			t.Fatalf("detail=%v: attributes %v %s / %v %s, Rating %+v", detail, md.Rating, md.RatingImage, md.AudienceRating, md.AudienceRatingImage, md.Rating_)
 		}
 	}
 	if e := f.srv.discoveryRemoveContinue(ctx, pr, fightClub.Key); e != nil {

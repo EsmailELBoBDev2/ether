@@ -65,6 +65,7 @@ type Person struct {
 // [series]). Real hierarchy parents carry Key; synthetic facet-backed parents
 // (such as a 1-level book's series facet) carry FacetID (e.g. "facet:series:Dune").
 type TitleParent struct {
+	UpdatedAt    time.Time `json:"-"`
 	Key          RatingKey `json:"-"`
 	FacetID      string    `json:"facetId,omitempty"`
 	Title        string    `json:"title"`
@@ -118,10 +119,12 @@ type Title struct {
 	ContentKind MediaType `json:"contentKind,omitempty"`
 	ItemRef     ItemRef   `json:"itemRef,omitempty"`
 	LibraryID   LibraryID `json:"-"`
+	TrackOrder  string    `json:"-"`
 	ItemIndex   int       `json:"-"`
 	OrderedList bool      `json:"-"` // plugin level with explicit ordered membership
 	// StoredReleaseTimestamp preserves an index value whose projected date is zero.
 	StoredReleaseTimestamp int64                  `json:"-"`
+	CatalogAddedAt         int64                  `json:"-"` // catalogue insertion in Unix seconds
 	PluginAddedAt          int64                  `json:"-"`
 	KindLaunchable         bool                   `json:"-"` // a client runtime opens this item instead of a media stream
 	KindPresentation       *KindTitlePresentation `json:"-"`
@@ -179,7 +182,7 @@ type Title struct {
 	Title         string `json:"title"`
 	OriginalTitle string `json:"originalTitle,omitempty"`
 	// EnglishTitle is TMDB's primary en-US title when the catalogue language
-	// is non-English; release matching only, never serialized (additive).
+	// is non-English. It supports title and release matching and is never serialized.
 	EnglishTitle string `json:"-"`
 	SortTitle    string `json:"sortTitle,omitempty"`
 	Tagline      string `json:"tagline,omitempty"`
@@ -216,6 +219,9 @@ type Title struct {
 	Studios               []string `json:"studios,omitempty"`
 	Countries             []string `json:"countries,omitempty"`
 	Language              string   `json:"language,omitempty"` // ISO 639-1 original language
+	// SummaryLanguage and TaglineLanguage describe the copy when its locale is known.
+	SummaryLanguage string `json:"-"`
+	TaglineLanguage string `json:"-"`
 	// ContentRating is the certification in contentrating's stored form:
 	// bare US labels ("PG", "TV-14"), region-qualified otherwise ("de/6").
 	ContentRating string `json:"contentRating,omitempty"`
@@ -239,6 +245,8 @@ type Title struct {
 	// (1 is the exact title; zero outside search results). Frontends order
 	// result groups and report relevance from it. Never persisted.
 	SearchScore float64 `json:"-"`
+	// SearchExactName is the folded name that matched the query exactly.
+	SearchExactName string `json:"-"`
 
 	PosterPath   string `json:"posterPath,omitempty"`
 	BackdropPath string `json:"backdropPath,omitempty"`
@@ -672,16 +680,17 @@ type User struct {
 // the client profile and its declared limits.
 // SupportsImageSubtitleWindow checks the Vela client's bitmap declaration.
 func (c ClientCaps) SupportsImageSubtitleWindow(track StreamInfo) bool {
-	format := ImageSubtitleWindowFormat(track.Codec)
-	if c.Protocol != "vela" || !c.ImageSubtitleWindowsExplicit || track.External || format == "" || c.Profiles == nil {
+	return c.SupportsImageSubtitleWindowIn(track, "")
+}
+
+// SupportsImageSubtitleWindowIn applies the declaration to the source track.
+func (c ClientCaps) SupportsImageSubtitleWindowIn(track StreamInfo, sourceContainer string) bool {
+	if c.Protocol != "vela" || !c.ImageSubtitleWindowsExplicit || track.External || ImageSubtitleWindowFormat(track.Codec) == "" || c.Profiles == nil {
 		return false
 	}
-	for _, p := range c.Profiles.Subtitles {
-		if strings.EqualFold(p.Method, "external") && ImageSubtitleWindowFormat(p.Format) == format {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(c.Profiles.Subtitles, func(p ClientSubtitleProfile) bool {
+		return MatchesSubtitleProfile(p, track, "external", sourceContainer)
+	})
 }
 
 // SupportsEmbeddedImageSubtitle matches a bitmap track against native codecs,
@@ -726,6 +735,9 @@ type ClientCaps struct {
 	// Playback telemetry is supplied by the adapter.
 	InferBuffering      bool `json:"inferBuffering,omitempty"`
 	NoPlaybackTelemetry bool `json:"noPlaybackTelemetry,omitempty"`
+
+	// LiveRecoveryEncode requires an encoded live timeline for this tune.
+	LiveRecoveryEncode bool `json:"-"`
 
 	// BestEffortLiveStart bounds startup waits; playlist requests finish admission.
 	BestEffortLiveStart bool `json:"bestEffortLiveStart,omitempty"`

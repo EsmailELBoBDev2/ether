@@ -2,8 +2,6 @@ package availability
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -25,27 +23,32 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	if err != nil || t == nil {
 		return TitleEvidence{Code: "unknown"}, err
 	}
+	ctx = WithDiscoveryMemo(ctx)
 	input := s.snapshotFor(ctx)
 	if !input.needsEvidence(*t) {
 		return TitleEvidence{Code: "outside"}, nil
 	}
 	visible := len(s.FilterDiscovery(ctx, []core.Title{*t})) == 1
-	var checked, next int64
-	var state, reason string
-	qerr := s.db.QueryRowContext(ctx, `SELECT checked_at,next_check,state,reason FROM availability_title_checks WHERE rating_key=?`, int64(key)).Scan(&checked, &next, &state, &reason)
-	if qerr != nil && !errors.Is(qerr, sql.ErrNoRows) {
-		return TitleEvidence{}, qerr
+	check, err := s.readTitleCheck(ctx, key, input.gatePolicy)
+	if err != nil {
+		return TitleEvidence{}, err
 	}
-	out := TitleEvidence{CheckedAt: checked, NextCheck: next, Reason: reason}
+	out := TitleEvidence{Reason: check.reason}
+	if !check.checked.IsZero() {
+		out.CheckedAt = check.checked.Unix()
+	}
+	if !check.next.IsZero() {
+		out.NextCheck = check.next.Unix()
+	}
 	if visible {
-		if state == "found" || s.isGateOpen(ctx, s.currentGatePolicy(), key) || s.hasPlayableObservation(ctx, key) {
+		if check.state == "found" || s.isGateOpen(ctx, input.gatePolicy, key) || s.hasPlayableObservation(ctx, key) {
 			out.Code = "playable"
 			return out, nil
 		}
 		out.Code = "digital"
 		return out, nil
 	}
-	if state == "quality" {
+	if check.state == "quality" {
 		out.Code = "quality"
 		return out, nil
 	}

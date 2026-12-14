@@ -109,7 +109,7 @@ func (c *Catalog) readEpisodeLayout(ctx context.Context, show *core.Title, order
 	}
 	for _, season := range seasons {
 		out.Seasons[season.Season] = season.key
-		out.Complete[season.Season] = season.fetched != 0
+		out.Complete[season.Season] = season.fetched > 0
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT e.episode_key,e.season,e.episode,e.absolute,e.air_date,t.tmdb_id,t.tvdb,t.imdb,
  CASE WHEN d.key IS NOT NULL THEN t.released_ts ELSE 0 END, COALESCE(d.key,0)

@@ -866,7 +866,7 @@ func TestExpandAllowedLibrariesScopesMatchKind(t *testing.T) {
 	if rels, err := svc.LocalReleases(movieViewerCtx, idMovie, -1, 0); err != nil || len(rels) != 1 {
 		t.Fatalf("movie viewer LocalReleases = %+v, %v", rels, err)
 	}
-	if src, err := svc.OpenSourceGUID(movieViewerCtx, localmedia.GUIDFor(byName["movie.mkv"].ID), "r1"); err != nil {
+	if src, err := svc.OpenSourceGUID(movieViewerCtx, byName["movie.mkv"].ReleaseGUID(), localmedia.ReleaseIDFor(byName["movie.mkv"].ReleaseGUID())); err != nil {
 		t.Fatalf("movie viewer OpenSourceGUID(movie) = %v", err)
 	} else {
 		_ = src.Close()

@@ -144,10 +144,7 @@ func (s *Service) publishCarryReview(ctx context.Context, input discoverySnapsho
 }
 
 func (s *Service) evaluateCarriedGates(ctx context.Context, input discoverySnapshot, keys []core.RatingKey, titles map[core.RatingKey]*core.Title) ([]gateOpening, []core.RatingKey, error) {
-	feeds := make(map[string]core.ReleaseFeed, len(input.feeds))
-	for _, f := range input.feeds {
-		feeds[f.ID] = f
-	}
+	feeds := input.sources.byID
 	args := make([]any, 0, len(keys)+1)
 	args = append(args, input.retentionCutoff().Unix())
 	for _, key := range keys {

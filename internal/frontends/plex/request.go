@@ -88,6 +88,7 @@ type Request struct {
 	versionFlowKey  frontend.RatingKey // selected pre-play/queue item only
 	configuredSlots bool               // configured identities, independent of discovery
 	versionErr      error
+	supportSession  string // diagnostics-only transcode session correlation
 	supportAttempt  string // diagnostics-only request correlation; never sent to clients
 
 	// diag is the identity the client actually sent, captured at parse time and
@@ -337,5 +338,9 @@ func browseScope(r *http.Request, pr *Request) string {
 			}
 		}
 	}
-	return pr.ClientID + "|" + r.URL.Path + "|" + q.Encode()
+	client := pr.ClientID
+	if client == "" {
+		client = pr.RemoteIP.String()
+	}
+	return client + "|" + r.URL.Path + "|" + q.Encode()
 }

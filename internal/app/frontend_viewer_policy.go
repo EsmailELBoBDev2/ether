@@ -131,22 +131,22 @@ func (s surfaceViewerPolicy) RemainingDailyDownloads(ctx context.Context, u *cor
 	}
 	return s.app.safety.RemainingDailyDownloads(ctx, u)
 }
-func (s surfaceViewerPolicy) ReconcileDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, actualBytes int64) core.DownloadLimitDecision {
+func (s surfaceViewerPolicy) ReconcileDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking, actualBytes int64) core.DownloadLimitDecision {
 	if s.app == nil || s.app.safety == nil {
 		return core.DownloadLimitDecision{Allowed: true}
 	}
-	return s.app.safety.ReconcileDownloadBytes(ctx, u, key, actualBytes)
+	return s.app.safety.ReconcileDownloadBytes(ctx, u, key, booking, actualBytes)
 }
 
-func (s surfaceViewerPolicy) RecordDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, bytes int64) {
+func (s surfaceViewerPolicy) RecordDownloadBytes(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking, bytes int64) {
 	if s.app != nil && s.app.safety != nil {
-		s.app.safety.RecordDownloadBytes(ctx, u, key, bytes)
+		s.app.safety.RecordDownloadBytes(ctx, u, key, booking, bytes)
 	}
 }
 
-func (s surfaceViewerPolicy) ReleaseDownloadReservation(ctx context.Context, u *core.User, key core.RatingKey) {
+func (s surfaceViewerPolicy) ReleaseDownloadReservation(ctx context.Context, u *core.User, key core.RatingKey, booking core.DownloadBooking) {
 	if s.app != nil && s.app.safety != nil {
-		s.app.safety.ReleaseDownloadReservation(ctx, u, key)
+		s.app.safety.ReleaseDownloadReservation(ctx, u, key, booking)
 	}
 }
 

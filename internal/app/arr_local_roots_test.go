@@ -722,7 +722,7 @@ func TestLocalArrFileLinkMapping(t *testing.T) {
 	row := config.ArrIntegration{
 		ID: "radarr", Kind: "radarr", Name: "Radarr", URL: "http://radarr.test", APIKey: "test",
 		ArrPath: "/movies", EtherPath: root,
-		ArrMountPath: "/arr-mount", EtherMountPath: mount,
+		MountPairs: []config.ArrMountPair{{ArrPath: "/arr-mount", EtherPath: mount}},
 	}
 	if err := a.cfg.Update(func(c *config.Config) error {
 		c.ArrIntegrations = []config.ArrIntegration{row}

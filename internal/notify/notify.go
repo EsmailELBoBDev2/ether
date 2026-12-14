@@ -125,6 +125,8 @@ type EmbedField struct {
 }
 
 type Event struct {
+	// Members contains the original events when this is a digest.
+	Members          []Event            `json:"members,omitempty"`
 	PlaybackFailure  *PlaybackFailure   `json:"playbackFailure,omitempty"`
 	PlaybackFailures []*PlaybackFailure `json:"playbackFailures,omitempty"`
 	HTML             string             `json:"html,omitempty"`
@@ -533,27 +535,18 @@ func (s *Service) DeliverToChannels(ctx context.Context, channelIDs []string, e 
 		firstErr  error
 	)
 	for _, c := range targets {
-		digestWait := c.DigestMinutes > 0 && !opts.BypassDigest
+		channelOpts := opts
+		channelOpts.BypassDigest = opts.BypassDigest || c.DigestMinutes == 0
+		plan := planDelivery(c, e, channelOpts, now)
 		var rowID int64
-		if !opts.QueueOnly && !digestWait {
+		if plan.sendNow {
 			rowID, err = s.recordDelivery(ctx, c, e)
 			if err != nil {
 				return results, err
 			}
 		}
 		if rowID == 0 {
-			due := now
-			immediate := 1
-			if digestWait {
-				due = now.Add(time.Duration(c.DigestMinutes) * time.Minute)
-				immediate = 0
-			}
-			raw, err := json.Marshal(e)
-			if err != nil {
-				return results, err
-			}
-			if _, err := s.db.ExecContext(ctx, `INSERT INTO notify_queue(channel,event,created,due,immediate) VALUES(?,?,?,?,?)`,
-				c.ID, string(raw), now.Unix(), due.Unix(), immediate); err != nil {
+			if err := plan.enqueue(ctx, s.db); err != nil {
 				return results, err
 			}
 			results = append(results, DeliverResult{ChannelID: c.ID, Status: "queued"})
@@ -561,20 +554,16 @@ func (s *Service) DeliverToChannels(ctx context.Context, channelIDs []string, e 
 			continue
 		}
 
-		status, detail := "sent", ""
-		deliverErr := s.deliver(ctx, c, e)
-		if deliverErr != nil {
-			status, detail = "failed", deliverErr.Error()
-			if firstErr == nil {
-				firstErr = deliverErr
-			}
-		} else {
-			succeeded++
-		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE notify_queue SET status=?,error=? WHERE id=?`, status, detail, rowID); err != nil {
+		result, deliverErr, err := s.sendDelivery(ctx, c, deliveryPayload{event: e, ids: []int64{rowID}})
+		if err != nil {
 			return results, err
 		}
-		results = append(results, DeliverResult{ChannelID: c.ID, Status: status, Error: detail})
+		if deliverErr == nil {
+			succeeded++
+		} else if firstErr == nil {
+			firstErr = deliverErr
+		}
+		results = append(results, result)
 	}
 	s.publishEvent(e)
 	if succeeded == 0 && firstErr != nil {
@@ -626,15 +615,8 @@ func matches(events []string, k string) bool {
 	return false
 }
 
-func enqueueWith(ctx context.Context, db interface {
-	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, c Channel, e Event, now time.Time) error {
-	raw, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	_, err = db.ExecContext(ctx, `INSERT INTO notify_queue(channel,event,created,due,immediate) VALUES(?,?,?,?,?)`, c.ID, string(raw), now.Unix(), deliveryDue(c, e, now).Unix(), immediateEvent(e))
-	return err
+func enqueueWith(ctx context.Context, tx *sql.Tx, c Channel, e Event, now time.Time) error {
+	return planDelivery(c, e, emittedDeliveryOptions(e), now).enqueue(ctx, tx)
 }
 
 // ObservePlayback only enqueues; network delivery runs separately in Run.
@@ -703,38 +685,15 @@ func (s *Service) Drain(ctx context.Context) error {
 		if !c.Enabled {
 			continue
 		}
-		ids, events, err := s.claimDelivery(ctx, c)
+		payload, err := s.claimDelivery(ctx, c)
 		if err != nil {
 			return err
 		}
-		if len(ids) == 0 {
+		if len(payload.ids) == 0 {
 			continue
 		}
-		e := events[0]
-		if len(events) > 1 {
-			e.HTML = ""
-			e.Title = fmt.Sprintf("Ether digest: %d events", len(events))
-			parts := []string{}
-			if e.PlaybackFailure != nil {
-				e.Fields = nil
-			}
-			e.PlaybackFailure = nil
-			for _, v := range events {
-				if v.PlaybackFailure != nil {
-					e.PlaybackFailures = append(e.PlaybackFailures, v.PlaybackFailure)
-				}
-				parts = append(parts, v.Title+": "+v.Message)
-			}
-			e.Message = strings.Join(parts, "\n")
-		}
-		status, detail := "sent", ""
-		if err := s.deliver(ctx, c, e); err != nil {
-			status, detail = "failed", err.Error()
-		}
-		for _, id := range ids {
-			if _, err := s.db.ExecContext(ctx, `UPDATE notify_queue SET status=?,error=? WHERE id=? AND claimed_by=?`, status, detail, id, s.opts.NodeID); err != nil {
-				return err
-			}
+		if _, _, err := s.sendDelivery(ctx, c, payload); err != nil {
+			return err
 		}
 	}
 	// A claim whose node stopped mid-delivery is recorded as failed rather
@@ -763,20 +722,4 @@ func (s *Service) Drain(ctx context.Context) error {
 		return err
 	}
 	return nil
-}
-
-// Critical lifecycle events bypass digest delays. Crash delivery itself is handled
-// by the independent monitor, without relying on this queue or database.
-func deliveryDue(c Channel, e Event, now time.Time) time.Time {
-	if immediateEvent(e) == 1 {
-		return now
-	}
-	return now.Add(time.Duration(c.DigestMinutes) * time.Minute)
-}
-
-func immediateEvent(e Event) int {
-	if strings.HasPrefix(e.Kind, "server.") || e.Kind == "test" || e.Kind == "newsletter.weekly" {
-		return 1
-	}
-	return 0
 }

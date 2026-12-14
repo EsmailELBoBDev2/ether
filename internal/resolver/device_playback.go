@@ -91,6 +91,7 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 	}
 	weighAudio = weighAudio && (len(caps.AudioCodecs) > 0 || len(caps.TranscodeAudioCodecs) > 0 || len(caps.AudioLimits) > 0 || caps.ConvertSurroundAudio)
 	checkVideo := len(caps.VideoCodecs) > 0 || caps.MaxHeight > 0 || caps.MaxBitrateKbps > 0 ||
+		len(caps.VideoMaxHeights) > 0 || len(caps.VideoLevels) > 0 ||
 		caps.Product != "" || caps.Platform != "" || caps.Protocol != "" || playback != nil
 	if !checkVideo && !weighAudio {
 		return 0, audioUnknown, false
@@ -98,8 +99,9 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 	info := probe
 	estimated := !probed || probe.Estimated
 	if estimated {
-		if checkVideo && releaseNeedsVideoTranscode(rel, title, caps, remoteCap) {
-			videoPenalty = 2 + oversizedVideo(rel.Info.Height, caps.MaxHeight, bitrateForRelease(rel, title), caps.MaxBitrateKbps)
+		fit := releaseVideoFit(rel, title, caps, remoteCap)
+		if checkVideo && fit.kind != videoCopy {
+			videoPenalty = 2 + oversizedVideo(rel.Info.Height, caps.MaxHeight, int(fit.averageKbps), caps.MaxBitrateKbps)
 		}
 		// Missing video facts leave the release eligible for probing.
 		checkVideo = checkVideo && videoPenalty == 0 && (rel.Info.VideoCodec != "" || rel.Info.DolbyVision || rel.Info.HDR10) &&
@@ -108,7 +110,7 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 			return videoPenalty, audioUnknown, false
 		}
 		info = estimateVariantInfo(title, sizedForEpisode(rel), wanted)
-		if bitrateForRelease(rel, title) <= 0 {
+		if fit.averageKbps <= 0 {
 			info.BitrateKbps = 0
 			for i := range info.Streams {
 				info.Streams[i].BitrateKbps = 0
@@ -170,13 +172,6 @@ func releaseDevicePenalties(rel core.Release, title *core.Title, caps core.Clien
 		videoPenalty = 2 + oversizedVideo(info.Video().Height, caps.MaxHeight, info.BitrateKbps, caps.MaxBitrateKbps)
 	}
 	return videoPenalty, audio, d.Kind == core.DecisionDirectPlay
-}
-
-func bitrateForRelease(rel core.Release, title *core.Title) int {
-	if title == nil || title.Runtime <= 0 || rel.Info.FullSeason {
-		return 0
-	}
-	return int(float64(rel.Size) * 8 / title.Runtime.Seconds() / 1000)
 }
 
 func oversizedVideo(height, maxHeight, bitrate, maxBitrate int) int {

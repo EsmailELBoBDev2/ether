@@ -35,6 +35,14 @@ requests, cold requests (the first after a start) and loaded requests
 | console | owner console pages | 250 ms | 1.5 s | 750 ms |
 | playback | playback setup (reported, not gated: it needs providers) | 1 s | 3 s | 3 s |
 
+Reports use the nearest-rank percentile for successful samples. Sort the
+samples and select index `ceil(n × p) − 1`, where `p` is the percentile as a
+fraction. For example, p95 over five samples is the slowest sample.
+The count beside each percentile is the number of samples used.
+
+Playback errors and over-budget samples are shown in the report. Strict mode
+gates the other budgeted classes and incomplete replay runs.
+
 In production, every request also carries a database budget. A request that
 spends more than 500 ms in the database, runs more than 300 statements, or
 takes more than 2 s of wall time (media and event streams excepted) is

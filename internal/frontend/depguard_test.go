@@ -50,6 +50,11 @@ func TestFrontendImports(t *testing.T) {
 			// Downloaded third-party client builds (the official Jellyfin Web
 			// artifact the native apps load). Stdlib + xz only, no services.
 			prefix + "webclient": true,
+			// Person-name folding shared with catalogue search and ranking:
+			// stdlib + x/text only, no services.
+			prefix + "namematch": true,
+			// Guide-listing classification shared with DVR rules: stdlib only.
+			prefix + "programmekind": true,
 		}
 		for _, imp := range f.Imports {
 			name, err := strconv.Unquote(imp.Path.Value)

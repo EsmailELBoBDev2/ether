@@ -163,12 +163,21 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 		m.Tagline = localized.Tagline
 	}
 	if d.OverviewTranslate != nil && pr.Language != "" {
-		if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, allowTranslation); ok {
-			if summary != "" {
-				m.Summary = summary
-			}
-			if tagline != "" {
-				m.Tagline = tagline
+		description := t
+		if localized != nil {
+			description = localized
+		}
+		lang := frontend.NormalizeLanguage(pr.Language)
+		summaryLocalized := lang != "" && lang == frontend.NormalizeLanguage(description.SummaryLanguage)
+		taglineLocalized := lang != "" && lang == frontend.NormalizeLanguage(description.TaglineLanguage)
+		if (!summaryLocalized && t.Summary != "") || (!taglineLocalized && t.Tagline != "") {
+			if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, allowTranslation); ok {
+				if summary != "" && !summaryLocalized {
+					m.Summary = summary
+				}
+				if tagline != "" && !taglineLocalized {
+					m.Tagline = tagline
+				}
 			}
 		}
 	}

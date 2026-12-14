@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/ramcache"
+	"github.com/braedonsaunders/ether/internal/textclip"
 )
 
 // ErrTooManyTranscodes is returned by StartHLS when config MaxTranscodes
@@ -2106,18 +2107,12 @@ func (m *Manager) reapIdle(now time.Time) {
 			_ = s.Close()
 			continue
 		}
-		// An authenticated stop is terminal even if the dead player keeps
-		// fetching segments: those fetches touch LastAccess, so without
-		// this a stopped session (and its suspended ffmpeg) never reaps
-		// (#410). Close kills the process through its guardian, stopped
-		// or not.
-		if s.stoppedAt.Load() != 0 {
-			s.log.Info("closing stopped session")
-			_ = s.Close()
-			continue
-		}
-		if idle, pauseExpired := s.idleFor(now); idle > m.opts.idleTimeout && pauseExpired {
-			s.log.Info("closing idle session", "idle", idle.Round(time.Second))
+		if activity, claimed := s.claimIdle(now, m.opts.idleTimeout); claimed {
+			if activity.stopped {
+				s.log.Info("closing stopped session")
+			} else {
+				s.log.Info("closing idle session", "idle", activity.idle.Round(time.Second))
+			}
 			_ = s.Close()
 			continue
 		}
@@ -2142,6 +2137,21 @@ func (m *Manager) reapIdle(now time.Time) {
 			_ = h.Close()
 		}
 	}
+}
+
+func (s *Session) claimIdle(now time.Time, timeout time.Duration) (sessionActivitySnapshot, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	activity := s.activitySnapshot(now)
+	// Explicit stop takes precedence over active reads and pause retention.
+	if s.closed || (!activity.stopped && (activity.idle <= timeout || !activity.canExpire(now))) {
+		return activity, false
+	}
+	if !s.encoder.seal() {
+		return activity, false
+	}
+	s.closed = true
+	return activity, true
 }
 
 const managerShutdownBudget = time.Minute
@@ -2494,24 +2504,11 @@ func (m *Manager) extractSubtitle(ctx context.Context, inputURL string, streamIn
 
 // tailWriter keeps the last 4 KiB written.
 type tailWriter struct {
-	mu  sync.Mutex
-	buf []byte
+	textclip.ByteTail
 }
 
 func (t *tailWriter) Write(b []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf = append(t.buf, b...)
-	if len(t.buf) > 4096 {
-		t.buf = t.buf[len(t.buf)-4096:]
-	}
-	return len(b), nil
-}
-
-func (t *tailWriter) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
+	return t.ByteTail.Write(b, 4<<10)
 }
 
 // AudioFallbackAvailable requires the actual AAC encoder and fragmented MP4

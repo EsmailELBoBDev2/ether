@@ -81,7 +81,16 @@ func (c *Catalog) stepAsideAiredEpisodes(ctx context.Context, shows []core.Ratin
 					airTS = date.Unix()
 				}
 			}
-			recordStepAsideAir(out, sk, core.RatingKey(epKey), core.EpisodeCoordinate{Season: season, Episode: episode}, airTS, now)
+			key := core.RatingKey(epKey)
+			if season == 0 && !summaryTotal {
+				schedule := out[sk]
+				if schedule.Specials == nil {
+					schedule.Specials = make(map[core.RatingKey]struct{})
+				}
+				schedule.Specials[key] = struct{}{}
+				out[sk] = schedule
+			}
+			recordStepAsideAir(out, sk, key, core.EpisodeCoordinate{Season: season, Episode: episode}, airTS, now)
 		}
 		err = rows.Err()
 		rows.Close()

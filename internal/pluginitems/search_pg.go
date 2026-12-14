@@ -45,6 +45,7 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 	if viewerID <= 0 {
 		viewerID = core.CatalogViewerID(ctx)
 	}
+	appendWatchedFilter(&where, &args, q.Watched, viewerID, false)
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return BrowsePage{}, err
 	}
@@ -64,12 +65,12 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 		matchArg++
 	}
 
+	order, err := s.resolveSearchOrder(ctx, q, viewerID)
+	if err != nil {
+		return BrowsePage{}, err
+	}
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
-	querySQL := `SELECT ` + prefixedItemCols("i.") + `
-FROM ` + from + `
-WHERE ` + where.String() + `
-ORDER BY
-	CASE
+	relevanceSQL := `	CASE
 		WHEN LOWER(i.title) = ? OR i.sort_title = ? THEN 0
 		WHEN LOWER(i.title) LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\' THEN 1
 		ELSE 2
@@ -81,27 +82,12 @@ ORDER BY
 	ts_rank(i.search_tsv, to_tsquery('simple', ?)) DESC,
 	i.rating DESC,
 	i.sort_title ASC,
-	i.item_ref ASC
-LIMIT ?`
-	qArgs := append(append([]any(nil), args...), exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort, tsQuery, limit+1)
-	var titleMatch string
+	i.item_ref ASC`
+	relevanceArgs := []any{exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort, tsQuery}
+	var titleMatch, otherMatch string
 	if len(tokens) > 1 {
 		titleMatch = buildPostgresTitleTSQuery(tokens)
+		otherMatch = "(" + tsQuery + ") & !(" + titleMatch + ")"
 	}
-	items, err := s.searchItemWindow(ctx, querySQL, qArgs, matchArg, titleMatch, limit)
-	if err != nil {
-		return BrowsePage{}, err
-	}
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
-	}
-
-	total, totalExact, err := s.resolveSearchTotal(ctx, q,
-		`SELECT COUNT(*) FROM `+from+` WHERE `+where.String(),
-		where.String(), args, hasMore, len(items))
-	if err != nil {
-		return BrowsePage{}, err
-	}
-	return BrowsePage{Items: items, Total: total, TotalExact: totalExact && q.CollectionID == 0}, nil
+	return s.pageSearch(ctx, q, limit, order, from, where.String(), args, matchArg, titleMatch, otherMatch, relevanceSQL, relevanceArgs)
 }

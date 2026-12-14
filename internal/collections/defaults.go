@@ -78,7 +78,8 @@ func (s *Service) adoptLibraryDefaultTemplates(ctx context.Context) error {
 // the whole catalogue once for every network. Owners can edit it freely: more
 // complex rules automatically use the ordinary collection evaluator.
 func localFacetSpec(sp core.CollectionSpec) (string, bool) {
-	if sp.ReleaseMode == "upcoming" || sp.ReleaseMode == "mixed" {
+	// Rotation works on a bounded, materialized candidate set.
+	if includesFuture(sp) || rotatingCollection(sp) {
 		return "", false
 	}
 	// Titles removed by hand need the build, which leaves them out.

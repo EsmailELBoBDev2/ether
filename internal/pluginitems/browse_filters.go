@@ -248,6 +248,25 @@ func (s *Service) appendBrowseEmptyPlan(ctx context.Context, lib core.LibraryID,
 	return nil
 }
 
+// appendWatchedFilter uses the same viewer and item keys for browse and search.
+func appendWatchedFilter(where *strings.Builder, args *[]any, watched *bool, viewerID int64, collection bool) {
+	if watched == nil {
+		return
+	}
+	if viewerID <= 0 {
+		if *watched {
+			where.WriteString(` AND 0=1`)
+		}
+		return
+	}
+	where.WriteString(` AND `)
+	if !*watched {
+		where.WriteString(`NOT `)
+	}
+	where.WriteString(`EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id = ? AND w.rating_key = ` + memberKeySQL(collection) + ` AND w.view_count > 0)`)
+	*args = append(*args, viewerID)
+}
+
 // appendBrowseExcludeQuery drops items whose indexed text matches excludeQuery
 // using the same tokenization and prefix matching as Search (#807). On
 // PostgreSQL it evaluates directly against i.search_tsv; on SQLite it probes

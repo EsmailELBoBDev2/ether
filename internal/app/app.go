@@ -223,6 +223,7 @@ type App struct {
 	prowlarrMu     sync.Mutex
 	apiKeysMu      sync.Mutex
 	apiKeys        *identity.APIKeys
+	prowlarrHealth config.Prowlarr
 	prowlarrState  string
 	prowlarrKept   bool
 	proxyGen       uint64
@@ -734,6 +735,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			a.Close()
 			return nil, fmt.Errorf("libraries: migrate config names: %w", err)
 		}
+		if err := a.cfg.ClearLegacyLibraryNames(); err != nil {
+			a.log.Warn("libraries: could not clear migrated library names", "err", err)
+		}
 	}
 	if err := a.checkCredentialKey(ctx); err != nil {
 		a.Close()
@@ -1054,29 +1058,38 @@ func (a *App) Run(ctx context.Context) error {
 	front.setTLS(a.certs.TLSConfig)
 	front.setProxies(a.cfg.TrustedProxyCIDRs)
 	front.setRemote(a.cfg.AllowRemoteConsole)
-	front.reconcileConsole(cfg.Server)
-	a.frontends.setConsoleAddr(front.consoleAddr(), front.consoleOnMain.Load())
-	var consoleLiveStopped atomic.Bool
-	defer consoleLiveStopped.Store(true)
-	a.cfg.Subscribe(func(c config.Config) {
-		if consoleLiveStopped.Load() {
+	var consoleLiveMu sync.Mutex
+	var consoleLiveStopped bool
+	var published service.LocalEndpoints
+	defer func() {
+		consoleLiveMu.Lock()
+		consoleLiveStopped = true
+		consoleLiveMu.Unlock()
+	}()
+	refreshConsole := func() {
+		consoleLiveMu.Lock()
+		defer consoleLiveMu.Unlock()
+		if consoleLiveStopped {
 			return
 		}
-		front.reconcileConsole(c.Server)
+		// Config callbacks can overlap. Reconcile the latest config and
+		// publish its listeners as one snapshot for the desktop user.
+		front.reconcileConsole(a.cfg.Read().Server)
 		a.frontends.setConsoleAddr(front.consoleAddr(), front.consoleOnMain.Load())
-		if activeAddr := front.activeConsoleAddr(); activeAddr != nil {
-			_ = service.PublishLocalURL(a.opts.DataDir, strings.TrimSuffix(probeURL(activeAddr), "/identity"))
+		endpoints := service.LocalEndpoints{
+			MainURL: listenerBaseURL(addr), ConsoleURL: listenerBaseURL(front.activeConsoleAddr()),
 		}
-	})
-	// Publish the actual listener, including automatic port fallback, without
-	// exposing the service's protected configuration to the desktop user.
-	publishAddr := front.activeConsoleAddr()
-	if publishAddr == nil {
-		publishAddr = addr
+		if endpoints == published {
+			return
+		}
+		if err := service.PublishLocalEndpoints(a.opts.DataDir, endpoints); err != nil {
+			a.log.Warn("publish local tray endpoints", "err", err)
+			return
+		}
+		published = endpoints
 	}
-	if err := service.PublishLocalURL(a.opts.DataDir, strings.TrimSuffix(probeURL(publishAddr), "/identity")); err != nil {
-		a.log.Warn("publish local tray endpoint", "err", err)
-	}
+	a.cfg.Subscribe(func(config.Config) { refreshConsole() })
+	refreshConsole()
 	// A restore applied at this start counts from here: the server is
 	// about to serve on it. If it cannot be recorded, nothing is served
 	// and Serve puts the original data back.
@@ -1282,14 +1295,13 @@ func (a *App) runQualitySync(ctx context.Context) {
 	run := func(now time.Time) {
 		sync := a.cfg.Get().Quality.Sync
 		due := resolver.SyncDue(sync, now)
+		if sync.LastError != "" {
+			// Failed runs keep the last success time. Retry on the same
+			// cadence whether or not that success is still within the interval.
+			due = sync.Enabled && (lastAttempt.IsZero() || now.Sub(lastAttempt) >= 15*time.Minute)
+		}
 		if !due {
-			// A run where a profile failed still advances LastRun so the
-			// cadence stays sane; retry those sooner without hammering the
-			// guide every minute.
-			retry := sync.Enabled && sync.LastError != "" && (lastAttempt.IsZero() || now.Sub(lastAttempt) >= 15*time.Minute)
-			if !retry {
-				return
-			}
+			return
 		}
 		lastAttempt = now
 		report, err := a.qualitySync.Sync(ctx)

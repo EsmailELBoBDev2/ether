@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -833,20 +834,21 @@ func TestSeasonSourceBudgetRefusalComesFirst(t *testing.T) {
 	for range 3 {
 		_, _ = env.debIdx.Search(ctx, pack)
 	}
-	rep, err := env.nzb.Usage(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := ""
-	for _, ix := range rep.Indexers {
-		if ix.Name == "Season Source" {
-			id = ix.ID
+	var id, endpoint string
+	for _, client := range env.nzb.Clients() {
+		if client.Name() == "Season Source" {
+			cfg := client.Config()
+			id = cfg.ID
+			sum := sha256.Sum256([]byte(cfg.URL + "\x00" + cfg.APIKey))
+			endpoint = fmt.Sprintf("%x", sum[:12])
+			break
 		}
 	}
 	if id == "" {
-		t.Fatalf("no indexer row for the source in %+v", rep.Indexers)
+		t.Fatal("no indexer configured for the source")
 	}
-	if _, err := env.db.ExecContext(ctx, `INSERT INTO newznab_rate_limit(indexer_id, retry_at) VALUES (?,?)`, id, time.Now().Add(time.Hour).Unix()); err != nil {
+	if _, err := env.db.ExecContext(ctx, `INSERT INTO newznab_account_cooldowns(indexer_id, endpoint, retry_at_ns) VALUES (?,?,?)`,
+		id, endpoint, time.Now().Add(time.Hour).UnixNano()); err != nil {
 		t.Fatal(err)
 	}
 	req := pack

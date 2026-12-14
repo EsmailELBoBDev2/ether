@@ -224,7 +224,6 @@ func (b *Broker) DetailPlan(ctx context.Context, req frontend.PlanRequest) (fron
 func (b *Broker) detailDecision(ctx context.Context, req frontend.PlanRequest, viewer *core.Viewer, title *core.Title, source *core.PlaySession, p frontend.PlayPlan) (frontend.PlayPlan, error) {
 	req.Caps.Protocol = req.Protocol
 	req.Caps.ClientID = clientKey(req.Protocol, req.Device)
-	applySubtitleProfiles(&req.Caps)
 	var err error
 	if b.deps.SelectScopedTracks != nil {
 		req.Intent.Options, err = b.deps.SelectScopedTracks(ctx, viewer, req.Device, title, source.Info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)

@@ -64,24 +64,16 @@ func (m *Manager) addonRuntime(ctx context.Context, r Record, recordEpoch uint64
 		return nil, ErrDisabled
 	}
 	key := r.ID + addonRuntimeSuffix
-	m.mu.Lock()
-	if m.runtimeReplacing[r.ID] || recordEpoch != m.runtimeEpoch[r.ID] {
-		m.mu.Unlock()
+	if !m.runtimeEpochMatches(r.ID, recordEpoch) {
 		return nil, ErrUnavailable
 	}
-	rt, ok := m.runtimes[key]
+	rt, epoch, err := m.runtimeAtRecord(ctx, r, key)
+	if err != nil || rt != nil {
+		return rt, err
+	}
+	m.mu.Lock()
 	f, hasFactory := m.fatories["remote"]
 	m.mu.Unlock()
-	if ok {
-		return rt, nil
-	}
-	current, err := m.store.record(ctx, r.ID)
-	if err != nil {
-		return nil, err
-	}
-	if !current.Enabled || string(current.ManifestRaw) != string(r.ManifestRaw) || current.SourceURL != r.SourceURL {
-		return nil, ErrUnavailable
-	}
 	if !hasFactory {
 		return nil, ErrNoRuntime
 	}
@@ -92,7 +84,7 @@ func (m *Manager) addonRuntime(ctx context.Context, r Record, recordEpoch uint64
 		return nil, err
 	}
 	m.mu.Lock()
-	if recordEpoch != m.runtimeEpoch[r.ID] || m.runtimeReplacing[r.ID] {
+	if epoch != m.runtimeEpoch[r.ID] || m.runtimeReplacing[r.ID] {
 		m.mu.Unlock()
 		_ = rt.Close()
 		return nil, ErrUnavailable
@@ -103,6 +95,7 @@ func (m *Manager) addonRuntime(ctx context.Context, r Record, recordEpoch uint64
 		return existing, nil
 	}
 	m.runtimes[key] = rt
+	m.runtimeRecords[key] = runtimeRecordFor(r)
 	m.mu.Unlock()
 	return rt, nil
 }

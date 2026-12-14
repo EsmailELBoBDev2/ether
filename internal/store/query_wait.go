@@ -25,13 +25,18 @@ type queryWait struct {
 // observed before database/sql or a gate waiter has returned to the handler.
 func trackQueryWait(ctx context.Context, kind queryWaitKind) func() {
 	var stats []*QueryStats
-	switch rec := recorderFrom(ctx).(type) {
-	case *QueryStats:
-		stats = []*QueryStats{rec}
-	case *chainedStats:
-		stats = []*QueryStats{rec.inner, rec.outer}
-	default:
+	rec := recorderFrom(ctx)
+	if rec == nil {
 		return nil
+	}
+	for {
+		if chain, ok := rec.(*chainedStats); ok {
+			stats = append(stats, chain.inner)
+			rec = chain.outer
+			continue
+		}
+		stats = append(stats, rec.(*QueryStats))
+		break
 	}
 	wait := &queryWait{kind: kind, started: time.Now()}
 	for _, s := range stats {

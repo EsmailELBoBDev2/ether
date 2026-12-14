@@ -126,6 +126,7 @@ func (s *Service) AddNZB(ctx context.Context, t *core.Title, filename, customNam
 		Private:    true,
 		ProfileFP:  fp,
 		OwnerMatch: true,
+		Binding:    vault.BindingForSearch(sreq),
 		TitleKey:   sreq.Title,
 		Year:       sreq.Year,
 		Season:     sreq.Season,
@@ -141,7 +142,7 @@ func (s *Service) AddNZB(ctx context.Context, t *core.Title, filename, customNam
 	if err != nil {
 		return AddedNZB{}, err
 	}
-	rel := vaultSearchRelease(entry, sreq)
+	rel := vaultSearchRelease(entry)
 	if norm := s.normalizeSearchResults(sreq, []core.Release{rel}); len(norm) == 1 {
 		rel = norm[0]
 	}

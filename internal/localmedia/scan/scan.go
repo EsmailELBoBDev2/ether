@@ -66,6 +66,15 @@ func (v FileVersion) Changed(other FileVersion) bool {
 	return v.Size != other.Size || !v.ModTime.Equal(other.ModTime) || v.Key.ReplacedBy(other.Key)
 }
 
+// ObserveFileVersion reads the same size, mtime and file key used by scans.
+func ObserveFileVersion(path string) (FileVersion, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return FileVersion{}, err
+	}
+	return FileVersion{Size: info.Size(), ModTime: info.ModTime(), Key: fileKeyOf(path, info)}, nil
+}
+
 // Kind classifies an entry by extension or disc-folder shape.
 type Kind uint8
 
@@ -295,6 +304,18 @@ func (s *Scanner) SetRoot(r Root) {
 	s.roots = append(s.roots, r)
 }
 
+// RemoveRoot forgets a deleted binding.
+func (s *Scanner) RemoveRoot(id string) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+	for i, root := range s.roots {
+		if root.ID == id {
+			s.roots = append(s.roots[:i], s.roots[i+1:]...)
+			return
+		}
+	}
+}
+
 func (s *Scanner) root(id string) (Root, bool) {
 	s.rootsMu.RLock()
 	defer s.rootsMu.RUnlock()
@@ -366,7 +387,6 @@ type scanRun struct {
 	pendingInDir int
 	moves        *moveBuffer
 	now          time.Time
-	emitErr      error
 	offline      bool
 	ignoreStack  []cachedIgnore
 	links        LinkResolver
@@ -633,7 +653,9 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 	if run.offline {
 		return run.sum, nil
 	}
-	if run.moves.hasMissing() {
+	// Previously struck files may be confirmed even when this walk
+	// found no new missing files. Recheck the mount in both cases.
+	if run.moves.hasMissing() || run.haveRec {
 		if offline, oerr := run.checkOffline(); oerr != nil {
 			return run.sum, oerr
 		} else if offline {

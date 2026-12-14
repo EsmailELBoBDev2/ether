@@ -91,10 +91,7 @@ func (s *Service) seedGatePolicy(ctx context.Context, input discoverySnapshot) (
 
 	start := time.Now()
 	s.log.Info("availability gate seeding started", "scanned", scanned, "admitted", admitted)
-	feeds := make(map[string]core.ReleaseFeed, len(input.feeds))
-	for _, feed := range input.feeds {
-		feeds[feed.ID] = feed
-	}
+	feeds := input.sources.byID
 	ctx = offRequest(ctx)
 	for batch := 1; ; batch++ {
 		if err := ctx.Err(); err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/state"
 )
 
 // ref is a TMDB entity referenced by a rule or source: by id, by name, or
@@ -29,6 +30,7 @@ type rule struct {
 	class fieldClass
 	op    string
 	label string
+	text  string // classTitleText
 
 	tags []string  // lower-cased (classTags) or canonical keys (classTitle)
 	refs []ref     // classRefs
@@ -166,6 +168,10 @@ func compileRule(cr core.CollectionRule) (*rule, error) {
 		return nil, fmt.Errorf("%s needs a value", cr.Field)
 	}
 	switch class {
+	case classTitleText:
+		if json.Unmarshal(raw, &r.text) != nil || !catalog.CanSaveTitleSearch(r.text) {
+			return nil, fmt.Errorf("enter at least three characters without %%, _ or backslashes")
+		}
 	case classTitle:
 		vals, err := stringList(raw)
 		if err != nil || len(vals) == 0 || len(vals) > 500 {
@@ -341,6 +347,13 @@ func stringList(raw json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
+func numericRefID(n float64) (int64, error) {
+	if n <= 0 || n >= 1<<63 || n != math.Trunc(n) {
+		return 0, fmt.Errorf("ids are positive whole numbers")
+	}
+	return int64(n), nil
+}
+
 // refList accepts 123, "123", "name", {"id":123,"name":"…","region":"US"}
 // and lists of those.
 func refList(raw json.RawMessage) ([]ref, string, error) {
@@ -354,10 +367,11 @@ func refList(raw json.RawMessage) ([]ref, string, error) {
 	add = func(v any) error {
 		switch x := v.(type) {
 		case float64:
-			if x <= 0 || x != math.Trunc(x) {
-				return fmt.Errorf("ids are positive whole numbers")
+			id, err := numericRefID(x)
+			if err != nil {
+				return err
 			}
-			out = append(out, ref{ID: int64(x)})
+			out = append(out, ref{ID: id})
 		case string:
 			x = strings.TrimSpace(x)
 			if x == "" {
@@ -373,7 +387,11 @@ func refList(raw json.RawMessage) ([]ref, string, error) {
 			if id, ok := x["id"]; ok {
 				switch n := id.(type) {
 				case float64:
-					rf.ID = int64(n)
+					var err error
+					rf.ID, err = numericRefID(n)
+					if err != nil {
+						return err
+					}
 				case string:
 					rf.ID, _ = strconv.ParseInt(n, 10, 64)
 				}
@@ -522,7 +540,8 @@ func parseDateValue(s string) (dateValue, error) {
 
 // evalCtx carries what rule evaluation needs beyond the entry itself.
 type evalCtx struct {
-	now time.Time
+	titleMatches map[string]map[core.RatingKey]bool
+	now          time.Time
 	// providers maps a watchProvider rule (by pointer) to the set of keys
 	// streaming there, fetched from TMDB before evaluation.
 	providers map[*rule]map[core.RatingKey]bool
@@ -541,6 +560,8 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 		return !slices.ContainsFunc(r.children, func(child *rule) bool { return !child.match(e, ec) })
 	}
 	switch r.class {
+	case classTitleText:
+		return ec != nil && ec.titleMatches[r.text][e.key]
 	case classTitle:
 		return setOp(r.op, len(r.tags), func(i int) bool {
 			return r.tags[i] == e.key.String() || r.tags[i] == string(e.itemRef)
@@ -564,10 +585,13 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 			return set != nil && set[e.key]
 		}
 		var ts int64
-		if r.field == "released" {
+		switch r.field {
+		case "released":
 			ts = e.released
-		} else {
-			ts = e.added
+		case "displayAddedAt":
+			ts = e.displayAdded
+		case "addedAt", "etherAdded":
+			ts = e.catalogAdded
 		}
 		if ts == 0 {
 			return false
@@ -590,9 +614,9 @@ func (r *rule) match(e *entry, ec *evalCtx) bool {
 		st := ec.status[e.key]
 		var v bool
 		if r.field == "watched" {
-			v = st.ViewCount > 0
+			v = state.IsWatched(st)
 		} else {
-			v = st.ViewOffset > 0 && st.ViewCount == 0
+			v = state.IsInProgress(st)
 		}
 		if r.op == "isNot" {
 			return v != r.boolVal

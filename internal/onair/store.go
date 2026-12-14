@@ -9,13 +9,27 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/store"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 func init() {
+	store.Register("onair", 8, `
+        CREATE TABLE onair_reel_sources(digest TEXT PRIMARY KEY REFERENCES onair_assets(digest),size BIGINT NOT NULL);
+        INSERT INTO onair_reel_sources(digest,size)
+            SELECT a.digest,a.size FROM onair_assets a WHERE a.size>0
+            AND EXISTS(SELECT 1 FROM onair_reel_clips c WHERE c.source_digest=a.digest);
+        INSERT INTO onair_settings(k,v) SELECT 'reel_bytes',CAST(COALESCE(SUM(size),0) AS TEXT) FROM onair_reel_sources;
+        UPDATE onair_assets SET duration_ms=NULL WHERE kind IN ('video','audio','reel') AND duration_ms=0 AND stored<>'link';
+    `)
+	store.Register("onair", 7, "SELECT 1;")
+	store.RegisterApply("onair", 7, func(ctx context.Context, tx *sql.Tx) error {
+		if err := migrateLookAssets(ctx, tx); err != nil {
+			return err
+		}
+		return alignStylePackageIDs(ctx, tx)
+	})
 	store.Register("onair", 6, `DROP TABLE IF EXISTS onair_copy;`)
 	// Media facts live with the asset so every node sees them. duration_ms is
 	// NULL until probed; 0 means the asset has no duration (or could not be read).
@@ -141,16 +155,7 @@ func (s *Service) Looks(ctx context.Context) ([]Look, error) {
 	return out, nil
 }
 func (s *Service) Look(ctx context.Context, id string) (Look, error) {
-	var b string
-	var l Look
-	e := s.db.QueryRowContext(ctx, "SELECT data FROM onair_looks WHERE id=?", id).Scan(&b)
-	if errors.Is(e, sql.ErrNoRows) {
-		return l, ErrNotFound
-	}
-	if e == nil {
-		e = json.Unmarshal([]byte(b), &l)
-		l.emptyCollections()
-	}
+	l, e := s.storedLook(ctx, id)
 	if e == nil && s.o.StyleChannels != nil {
 		usage, err := s.o.StyleChannels(ctx)
 		if err != nil {
@@ -161,17 +166,39 @@ func (s *Service) Look(ctx context.Context, id string) (Look, error) {
 	}
 	return l, e
 }
+
+func (s *Service) storedLook(ctx context.Context, id string) (Look, error) {
+	var b string
+	var l Look
+	e := s.db.QueryRowContext(ctx, "SELECT data FROM onair_looks WHERE id=?", id).Scan(&b)
+	if errors.Is(e, sql.ErrNoRows) {
+		return l, ErrNotFound
+	}
+	if e == nil {
+		e = json.Unmarshal([]byte(b), &l)
+		l.emptyCollections()
+	}
+	return l, e
+}
 func (s *Service) SaveLook(ctx context.Context, l Look) (Look, error) {
 	saved, err := s.saveLook(ctx, l)
-	if err == nil && s.o.Changed != nil {
-		err = s.o.Changed(ctx)
+	if err == nil {
+		s.notifyLookChanged(ctx)
 	}
 	return saved, err
 }
-func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
-	if e := s.validateLook(ctx, l); e != nil {
-		return l, e
+
+// The save has committed. Guide invalidation can be retried independently
+// by Live TV, and must not turn this save into an apparent failed mutation.
+func (s *Service) notifyLookChanged(ctx context.Context) {
+	if s.o.Changed != nil {
+		if err := s.o.Changed(ctx); err != nil {
+			s.o.Logger.Warn("onair: saved style, guide refresh pending", "err", err)
+		}
 	}
+}
+
+func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
 	if l.ID == "" {
 		l.ID = newID()
 	}
@@ -179,7 +206,7 @@ func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
 		l.ChannelIDs = []string{}
 	}
 	l.Render = nil
-	l.Pack = nil
+	l.Pack = nil // Owner edits turn a package style into a local style.
 	s.assetMu.Lock()
 	defer s.assetMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -187,7 +214,10 @@ func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
 		return l, err
 	}
 	defer tx.Rollback()
-	if err := writeLook(ctx, tx, l, ""); err != nil {
+	if err := validateLookWithAssets(ctx, tx, l); err != nil {
+		return l, err
+	}
+	if err := writeLook(ctx, tx, l); err != nil {
 		return l, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -197,21 +227,74 @@ func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
 	return l, nil
 }
 
-func writeLook(ctx context.Context, tx *sql.Tx, l Look, packID string) error {
+func writeLook(ctx context.Context, tx *sql.Tx, l Look) error {
 	b, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO onair_looks(id,data,updated_at,pack_id) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at,pack_id=COALESCE(NULLIF(excluded.pack_id,''),onair_looks.pack_id)", l.ID, string(b), time.Now().Unix(), packID); err != nil {
+	packID := ""
+	if l.Pack != nil {
+		packID = l.Pack.ID
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO onair_looks(id,data,updated_at,pack_id) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at,pack_id=excluded.pack_id", l.ID, string(b), time.Now().Unix(), packID); err != nil {
 		return err
 	}
+	return indexLookAssets(ctx, tx, l, false)
+}
+
+func indexLookAssets(ctx context.Context, tx *sql.Tx, l Look, migration bool) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM onair_look_assets WHERE look_id=?", l.ID); err != nil {
 		return err
 	}
-	re := regexp.MustCompile(`"([a-f0-9]{64})"`)
-	for _, m := range re.FindAllSubmatch(b, -1) {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO onair_look_assets(look_id,digest) VALUES(?,?) ON CONFLICT(look_id,digest) DO NOTHING", l.ID, string(m[1])); err != nil {
-			return fmt.Errorf("referenced asset missing: %w", err)
+	for digest, kind := range lookAssetDigests(l) {
+		if migration && kind == "video" {
+			// Older reel uploads overwrote the original Library kind.
+			if _, err := tx.ExecContext(ctx, "UPDATE onair_assets SET kind='video' WHERE digest=? AND kind='reel' AND stored<>'link'", digest); err != nil {
+				return err
+			}
+		}
+		query := "INSERT INTO onair_look_assets(look_id,digest) VALUES(?,?)"
+		if migration {
+			// Keep old styles readable even if an asset was already lost.
+			query = "INSERT INTO onair_look_assets(look_id,digest) SELECT ?,digest FROM onair_assets WHERE digest=?"
+		}
+		if _, err := tx.ExecContext(ctx, query, l.ID, digest); err != nil {
+			return assetProblem{copy: invalidAssetChoice}
+		}
+	}
+	return nil
+}
+
+func migrateLookAssets(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX onair_look_assets_digest ON onair_look_assets(digest,look_id);
+        CREATE INDEX onair_reel_clips_source ON onair_reel_clips(source_digest,reel_id)`); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id,data FROM onair_looks")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var looks []Look
+	for rows.Next() {
+		var id, raw string
+		var look Look
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &look); err != nil {
+			return err
+		}
+		look.ID = id
+		looks = append(looks, look)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for _, look := range looks {
+		if err := indexLookAssets(ctx, tx, look, true); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -220,6 +303,7 @@ func writeLook(ctx context.Context, tx *sql.Tx, l Look, packID string) error {
 func (s *Service) publishLook(l Look) {
 	s.mu.Lock()
 	s.looks[l.ID] = l
+	s.lookRevision++
 	s.mu.Unlock()
 	// Only refresh accounting here. Rendering starts when a viewer needs it.
 	s.refreshLookHashes(l)
@@ -227,20 +311,24 @@ func (s *Service) publishLook(l Look) {
 }
 
 func (s *Service) DeleteLook(ctx context.Context, id string) error {
-	_, e := s.db.ExecContext(ctx, "DELETE FROM onair_looks WHERE id=?", id)
-	if e == nil {
+	s.assetMu.Lock()
+	_, err := s.db.ExecContext(ctx, "DELETE FROM onair_looks WHERE id=?", id)
+	if err == nil {
 		s.mu.Lock()
 		delete(s.looks, id)
 		delete(s.progress, id)
 		delete(s.lookJobs, id)
+		s.lookRevision++
 		s.mu.Unlock()
+	}
+	s.assetMu.Unlock()
+	if err == nil {
 		s.WakeUpcoming()
+		s.notifyLookChanged(ctx)
 	}
-	if e == nil && s.o.Changed != nil {
-		e = s.o.Changed(ctx)
-	}
-	return e
+	return err
 }
+
 func (s *Service) seed(ctx context.Context) error {
 	var existing string
 	if s.db.QueryRowContext(ctx, "SELECT v FROM onair_settings WHERE k='seeded'").Scan(&existing) == nil {

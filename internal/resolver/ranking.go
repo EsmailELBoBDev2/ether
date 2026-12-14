@@ -82,23 +82,8 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	if a.trackPreference != b.trackPreference {
 		return a.trackPreference > b.trackPreference
 	}
-	// Soft profile preferences precede the ordinary quality comparer.
-	if a.belowScore != b.belowScore {
-		return !a.belowScore
-	}
-	if a.belowScore && a.counted != b.counted {
-		return a.counted > b.counted
-	}
-	if a.fallback != b.fallback {
-		return !a.fallback
-	}
-	// Unlisted lower qualities still prefer the closest resolution.
-	if a.fallback && b.fallback && a.keys.height != b.keys.height {
-		return a.keys.height > b.keys.height
-	}
-	// Gates.
-	if a.policy.Fallback != b.policy.Fallback {
-		return a.policy.Fallback < b.policy.Fallback
+	if order := compareFallbackRanks(a, b); order != 0 {
+		return order < 0
 	}
 	if a.langOK != b.langOK {
 		return a.langOK
@@ -122,24 +107,8 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	if a.seasonEvidence != b.seasonEvidence {
 		return a.seasonEvidence
 	}
-	// Stereoscopic 3D leads when the profile and client prefer or require it;
-	// non-preferred stereo still yields to 2D in the same quality tier.
-	if a.preferredStereo != b.preferredStereo {
-		return a.preferredStereo
-	}
-	// Radarr/Sonarr.
-	if x.position != y.position {
-		return x.position > y.position
-	}
-	aStereo, bStereo := releaseparse.IsStereo(a.rel.Info.Stereo3D), releaseparse.IsStereo(b.rel.Info.Stereo3D)
-	if aStereo != bStereo {
-		return !aStereo
-	}
-	if x.revision != y.revision {
-		return x.revision > y.revision
-	}
-	if a.cf != b.cf {
-		return a.cf > b.cf
+	if order := compareQualityRanks(a, b); order != 0 {
+		return order < 0
 	}
 	if a.rangeFit != b.rangeFit {
 		return a.rangeFit > b.rangeFit
@@ -185,6 +154,52 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 		return !x.pack
 	}
 	return chapterTiebreak && x.chapters > y.chapters
+}
+
+// compareFallbackRanks orders the profile gates shared by playback and plugin scoring.
+func compareFallbackRanks(a, b candidate) int {
+	if order := comparePreferred(!a.belowScore, !b.belowScore); order != 0 {
+		return order
+	}
+	if a.belowScore && a.counted != b.counted {
+		return cmp.Compare(b.counted, a.counted)
+	}
+	if order := comparePreferred(!a.fallback, !b.fallback); order != 0 {
+		return order
+	}
+	// Unlisted lower qualities still prefer the closest resolution.
+	if a.fallback && a.keys.height != b.keys.height {
+		return cmp.Compare(b.keys.height, a.keys.height)
+	}
+	return cmp.Compare(a.policy.Fallback, b.policy.Fallback)
+}
+
+func compareQualityRanks(a, b candidate) int {
+	// Preferred 3D leads. Otherwise 2D wins within a quality tier.
+	if order := comparePreferred(a.preferredStereo, b.preferredStereo); order != 0 {
+		return order
+	}
+	if a.keys.position != b.keys.position {
+		return cmp.Compare(b.keys.position, a.keys.position)
+	}
+	if order := comparePreferred(!releaseparse.IsStereo(a.rel.Info.Stereo3D), !releaseparse.IsStereo(b.rel.Info.Stereo3D)); order != 0 {
+		return order
+	}
+	if a.keys.revision != b.keys.revision {
+		return cmp.Compare(b.keys.revision, a.keys.revision)
+	}
+	return cmp.Compare(b.cf, a.cf)
+}
+
+func comparePreferred(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // rankContext is what the keys read besides the release.

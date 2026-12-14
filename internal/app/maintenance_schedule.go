@@ -63,7 +63,10 @@ type maintenanceRow struct {
 	due     time.Time
 }
 
-const collectionRefreshTask = "collections"
+const (
+	collectionRefreshTask   = "collections"
+	maintenanceFailureDelay = 15 * time.Minute
+)
 
 func (task maintenanceTask) needsWindow() bool {
 	return task.id != collectionRefreshTask
@@ -155,17 +158,8 @@ func (a *App) maintainDatabase(ctx context.Context) error {
 	return err
 }
 
-// nextMaintenanceOpening uses local wall time and the same membership rule
-// as the updater, including overnight windows and clock changes.
 func nextMaintenanceOpening(now time.Time, cfg config.Updates) time.Time {
-	if updater.InMaintenanceWindow(now, cfg) {
-		return now
-	}
-	for t := now.Truncate(time.Minute).Add(time.Minute); ; t = t.Add(time.Minute) {
-		if updater.InMaintenanceWindow(t, cfg) {
-			return t
-		}
-	}
+	return updater.NextMaintenanceOpening(now, cfg)
 }
 
 func maintenanceDue(now, due time.Time, cfg config.Updates, active, quietest int, allowBusy bool) bool {
@@ -180,8 +174,9 @@ func maintenanceDue(now, due time.Time, cfg config.Updates, active, quietest int
 	}
 	// Prefer the lowest stream count observed this window. Near closing,
 	// accept the current load so a brief earlier lull cannot starve retention.
-	return (active <= quietest && !updater.InMaintenanceWindow(now.Add(15*time.Minute), cfg)) ||
-		!updater.InMaintenanceWindow(now.Add(time.Minute), cfg)
+	close := updater.MaintenanceWindowClose(now, cfg)
+	return !close.IsZero() && (close.Sub(now) <= time.Minute ||
+		(active <= quietest && close.Sub(now) <= 15*time.Minute))
 }
 
 func (a *App) maintenanceStreams(ctx context.Context) int {
@@ -460,6 +455,11 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 		}
 	}()
 	run := task.run
+	if task.id == "catalogue" {
+		run = func(ctx context.Context) error {
+			return a.catalog.MaintainWithRetry(ctx, now.Add(maintenanceFailureDelay))
+		}
+	}
 	var alerts *backupAlerts
 	var retry time.Time
 	if task.id == "backup" && req == nil {
@@ -490,17 +490,13 @@ func (a *App) performMaintenance(ctx context.Context, now time.Time, task mainte
 	if task.interval == 24*time.Hour && task.id != "backup" && req == nil {
 		// Anchor daily tasks to the next window, even if playback
 		// delayed this run until late in the current one.
-		cfg := a.cfg.Read().Updates
-		for t := now.Truncate(time.Minute).Add(time.Minute); t.Before(next); t = t.Add(time.Minute) {
-			if !updater.InMaintenanceWindow(t, cfg) {
-				next = t
-				break
-			}
+		if close := updater.MaintenanceWindowClose(now, a.cfg.Read().Updates); !close.IsZero() && close.Before(next) {
+			next = close
 		}
 	}
 	failure := ""
 	if runErr != nil {
-		next = maxTime(now.Add(15*time.Minute), retry)
+		next = maxTime(now.Add(maintenanceFailureDelay), retry)
 		failure = runErr.Error()
 		a.log.Warn("maintenance task failed", "task", task.id, "err", runErr)
 	} else {

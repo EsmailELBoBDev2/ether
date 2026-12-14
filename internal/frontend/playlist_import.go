@@ -2,9 +2,13 @@ package frontend
 
 import (
 	"context"
+	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+// MaxPlaylistImportTracks is the maximum number of tracks processed in one import.
+const MaxPlaylistImportTracks = core.MaxPlaylistImportTracks
 
 // PlaylistImportRequest starts an import into a library: a playlist link,
 // or a playlist file (format m3u or csv) with its text.
@@ -33,6 +37,13 @@ type ImportUnmatched struct {
 	Candidates []Title
 }
 
+// ImportUnresolved is a source track that still needs an identification answer.
+type ImportUnresolved struct {
+	Index  int
+	Source core.ImportTrack
+	Reason string // unresolved | unavailable | timeout
+}
+
 // PlaylistImport is an import's progress and result.
 type PlaylistImport struct {
 	ID          string
@@ -42,9 +53,11 @@ type PlaylistImport struct {
 	Total, Done int
 	Matched     []ImportMatched
 	Unmatched   []ImportUnmatched
+	Unresolved  []ImportUnresolved
+	CanRetry    bool
 	Error       string
-	// Truncated: the link's source shared fewer tracks than the playlist
-	// has (SourceTotal when the source said how many).
+	// Truncated means only part of the source playlist was processed.
+	// SourceTotal is the source track count when known.
 	Truncated   bool
 	SourceTotal int
 }
@@ -54,6 +67,7 @@ type PlaylistImports interface {
 	PlaylistImportSupport(ctx context.Context) (links []string, files bool)
 	StartPlaylistImport(ctx context.Context, viewer *core.Viewer, req PlaylistImportRequest) (string, error)
 	PlaylistImport(ctx context.Context, viewer *core.Viewer, id string) (PlaylistImport, error)
+	RetryPlaylistImport(ctx context.Context, viewer *core.Viewer, id string) error
 	SavePlaylistImport(ctx context.Context, viewer *core.Viewer, id, name string, exclude []int, choose map[int]core.RatingKey) (*core.Playlist, error)
 }
 
@@ -65,3 +79,6 @@ var ErrInvalidImportChoice = core.ErrInvalidImportChoice
 
 // ImportTrack re-exports core.ImportTrack.
 type ImportTrack = core.ImportTrack
+
+// ErrPlaylistImportCapacity means all import slots are in use.
+var ErrPlaylistImportCapacity = errors.New("too many playlist imports are running")

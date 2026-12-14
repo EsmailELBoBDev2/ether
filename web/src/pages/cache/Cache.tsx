@@ -141,6 +141,7 @@ export type CacheSnapshot = {
     size: number;
     lastOpen: string;
     inUse: boolean;
+    retained?: boolean;
   }[];
   policy?: Policy;
   shared?: boolean;

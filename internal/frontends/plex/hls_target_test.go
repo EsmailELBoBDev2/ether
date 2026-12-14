@@ -12,6 +12,7 @@ import (
 func TestEnhancedPlayerHLSTargetSurvivesDecision(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()
+	f.srv.setTranscoder(realDecideTranscoder{fakeTranscoder: f.trans})
 	pr := &Request{User: &ownerUser, ClientID: "enhanced-player", Product: "Plex for Apple TV", Platform: "tvOS", ProfileExtra: "add-transcode-target(type=videoProfile&context=all&protocol=hls&container=mkv&videoCodec=h264,hevc&audioCodec=aac,eac3)"}
 	caps := pr.ClientCaps(0)
 	if len(caps.HLSContainers) != 1 || caps.HLSContainers[0] != "mkv" {

@@ -158,7 +158,7 @@ func TestTrailerPreviewPurposeIsolation(t *testing.T) {
 		t.Fatal("pending status changed", polled, err)
 	}
 	b.mu.Lock()
-	done := b.previewPreparations[req.Viewer.ID].done
+	done := b.previewPreparations[trailerIdentity(req.Viewer.ID, req, "preview").slot].done
 	b.mu.Unlock()
 	close(cold)
 	<-done
@@ -250,7 +250,7 @@ func TestPreviewRefocusReusesWorkerSlot(t *testing.T) {
 		b.previewWG.Wait()
 	}()
 	preview := func(viewer int64, item core.RatingKey, poll bool) (*previewPreparation, error) {
-		return b.previewSource(ctx, PreviewRequest{Item: item}, &core.Viewer{ID: viewer}, &core.Title{Key: item}, poll)
+		return b.previewSource(ctx, &core.Viewer{ID: viewer}, &core.Title{Key: item}, trailerIdentity(viewer, PreviewRequest{Item: item}, "preview"), poll)
 	}
 	if _, err := preview(1, 1, false); !errors.Is(err, ErrPreviewPreparing) {
 		t.Fatal("initial focus:", err)
@@ -278,7 +278,7 @@ func TestPreviewRefocusReusesWorkerSlot(t *testing.T) {
 		t.Fatal("latest focus:", err)
 	}
 	b.mu.Lock()
-	done := b.previewPreparations[1].done
+	done := b.previewPreparations[previewSlot{viewer: 1, purpose: "preview"}].done
 	b.mu.Unlock()
 	// Cancellation of the harness releases the old source callback. The
 	// replacement workers use detached request contexts.
@@ -287,7 +287,7 @@ func TestPreviewRefocusReusesWorkerSlot(t *testing.T) {
 	if key := <-starts; key != 3 {
 		t.Fatal("viewer slot ran a superseded focus:", key)
 	}
-	job, err := b.previewSource(context.Background(), PreviewRequest{Item: 3}, &core.Viewer{ID: 1}, &core.Title{Key: 3}, true)
+	job, err := b.previewSource(context.Background(), &core.Viewer{ID: 1}, &core.Title{Key: 3}, trailerIdentity(1, PreviewRequest{Item: 3}, "preview"), true)
 	if err != nil || job.source.SourceGeneration != "replacement" {
 		t.Fatal("replacement unavailable:", err)
 	}

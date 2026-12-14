@@ -117,7 +117,7 @@ func (m *Manager) applyPlaybackProgress(sessions []*session, watching *session, 
 		m.observeViewerVersionChoice(s, newPos, state, prevState)
 		m.observeProgressDomainEvents(s, prevState, prevPausedAt, prevPos, prevProgressAt, state, newPos, now)
 		m.noteTimelineStall(s, now)
-		m.observeTimelineStall(s, now)
+		m.observeTimelineStall(s, now, nil, playbackSpeedEvidence{})
 		if stateChanged {
 			m.emitEvent("progress", s, nil)
 		}

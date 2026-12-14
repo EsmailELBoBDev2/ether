@@ -152,6 +152,8 @@ type RankerInsight struct {
 	// trained on.
 	Examples  int `json:"examples"`
 	Positives int `json:"positives"`
+	// CurrentOutcomes counts labelled impressions still available for training.
+	CurrentOutcomes int `json:"currentOutcomes"`
 	// AUC of the learned model and of the hand-tuned baseline on held-out
 	// impressions (0.5 = chance). Zero when there is not enough data.
 	AUC         float64 `json:"auc"`

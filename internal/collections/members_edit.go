@@ -45,21 +45,8 @@ func (s *Service) EditMembers(ctx context.Context, id string, add, remove, resto
 	}
 	sp := cloneSpec(row.spec)
 	out := &MemberEdit{}
-	changed := applyMemberEdit(&sp, add, remove, out)
-	restored := make(map[core.RatingKey]bool, len(restore))
-	for _, key := range restore {
-		restored[key] = true
-	}
-	sp.ExcludeKeys = slices.DeleteFunc(sp.ExcludeKeys, func(raw string) bool {
-		key, _ := core.ParseRatingKey(raw)
-		if !restored[key] {
-			return false
-		}
-		out.Restored++
-		changed = true
-		return true
-	})
-	if !changed {
+	removed := applyMemberEdit(&sp, add, remove, restore, out)
+	if out.Added+out.Removed+out.Restored == 0 {
 		v := row.view()
 		out.Collection = &v
 		return out, nil
@@ -67,7 +54,7 @@ func (s *Service) EditMembers(ctx context.Context, id string, add, remove, resto
 	if err := s.prepareUpdate(ctx, row, &sp); err != nil {
 		return nil, err
 	}
-	if err := s.saveMemberEdit(ctx, row, sp, add, remove, restore); err != nil {
+	if err := s.saveMemberEdit(ctx, row, sp, removed); err != nil {
 		return nil, err
 	}
 	s.forgetRowMemo(ctx)
@@ -81,7 +68,7 @@ func (s *Service) EditMembers(ctx context.Context, id string, add, remove, resto
 
 // saveMemberEdit persists manual exclusions and removes the affected
 // stored members together. The expected spec also fences an old rebuild.
-func (s *Service) saveMemberEdit(ctx context.Context, row *specRow, sp core.CollectionSpec, add, remove, restore []core.RatingKey) error {
+func (s *Service) saveMemberEdit(ctx context.Context, row *specRow, sp core.CollectionSpec, removed []core.RatingKey) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -90,17 +77,8 @@ func (s *Service) saveMemberEdit(ctx context.Context, row *specRow, sp core.Coll
 	if err := s.writeSpecUpdateOn(ctx, tx, row.id, sp, false, nil, false, row); err != nil {
 		return err
 	}
-	retained := make(map[core.RatingKey]bool, len(add)+len(restore))
-	for _, keys := range [][]core.RatingKey{add, restore} {
-		for _, key := range keys {
-			retained[key] = true
-		}
-	}
 	var removedCount int64
-	for _, key := range remove {
-		if !key.IsTitleKey() || retained[key] {
-			continue
-		}
+	for _, key := range removed {
 		result, err := tx.ExecContext(ctx, `DELETE FROM collections_members WHERE spec_id=? AND key=?`, row.id, int64(key))
 		if err != nil {
 			return err
@@ -130,76 +108,89 @@ type MemberEdit struct {
 	Skipped    int                  `json:"skipped"`
 }
 
-// applyMemberEdit changes sp in place, counts into out, and reports whether
-// sp changed. A title of the wrong type for the collection is skipped.
-func applyMemberEdit(sp *core.CollectionSpec, add, remove []core.RatingKey, out *MemberEdit) bool {
+// applyMemberEdit counts distinct changes and returns the keys to delete
+// from the stored build. Add and restore take precedence over remove.
+func applyMemberEdit(sp *core.CollectionSpec, add, remove, restore []core.RatingKey, out *MemberEdit) []core.RatingKey {
 	fits := func(key core.RatingKey) bool {
-		// Hand-picked titles are movies and shows (titlesKind.Validate).
-		switch key.Kind() {
-		case core.KindMovie:
-			return sp.MediaType != MediaShow
-		case core.KindShow:
-			return sp.MediaType != MediaMovie
-		}
-		return false
+		return key.IsTitleKey() && (key.Kind() == core.KindMovie && sp.MediaType != MediaShow ||
+			key.Kind() == core.KindShow && sp.MediaType != MediaMovie)
 	}
-	changed := false
+	skipped := make(map[core.RatingKey]bool)
+	retained := make(map[core.RatingKey]bool)
+	for _, key := range restore {
+		retained[key] = true
+	}
+
 	excluded := excludedKeySet(sp.ExcludeKeys)
 	if excluded == nil {
 		excluded = make(map[core.RatingKey]bool, len(remove))
 	}
-	for _, key := range remove {
-		if !key.IsTitleKey() {
-			out.Skipped++
-			continue
-		}
-		if !excluded[key] {
-			sp.ExcludeKeys = append(sp.ExcludeKeys, key.String())
-			excluded[key] = true
-			out.Removed++
-			changed = true
-		}
-	}
-	for _, key := range add {
-		if !fits(key) {
-			out.Skipped++
-			continue
-		}
-		out.Added++
-		raw := key.String()
-		if excluded[key] {
-			sp.ExcludeKeys = slices.DeleteFunc(sp.ExcludeKeys, func(raw string) bool {
-				stored, _ := core.ParseRatingKey(raw)
-				return stored == key
-			})
-			delete(excluded, key)
-			changed = true
-		}
-		listed := false
-		first := -1
-		for i := range sp.Sources {
-			if sp.Sources[i].Kind != "titles" {
-				continue
-			}
-			if first < 0 {
-				first = i
-			}
-			if slices.Contains(sp.Sources[i].Keys, raw) {
-				listed = true
-			}
-		}
-		if listed {
+	first := -1
+	listed := make(map[core.RatingKey]bool)
+	for i, source := range sp.Sources {
+		if source.Kind != "titles" {
 			continue
 		}
 		if first < 0 {
-			sp.Sources = append(sp.Sources, core.CollectionSource{Kind: "titles", Keys: []string{raw}})
-		} else {
-			sp.Sources[first].Keys = append(sp.Sources[first].Keys, raw)
+			first = i
 		}
-		changed = true
+		for _, raw := range source.Keys {
+			if key, err := core.ParseRatingKey(raw); err == nil {
+				listed[key] = true
+			}
+		}
+	}
+	cleared := make(map[core.RatingKey]bool)
+	for _, key := range add {
+		if !fits(key) {
+			skipped[key] = true
+			continue
+		}
+		retained[key] = true
+		wasExcluded := excluded[key]
+		if wasExcluded {
+			cleared[key] = true
+			delete(excluded, key)
+		}
+		if listed[key] {
+			continue
+		}
+		if first < 0 {
+			first = len(sp.Sources)
+			sp.Sources = append(sp.Sources, core.CollectionSource{Kind: "titles"})
+		}
+		sp.Sources[first].Keys = append(sp.Sources[first].Keys, key.String())
+		listed[key] = true
+		if !wasExcluded {
+			out.Added++
+		}
+	}
+	for _, key := range restore {
+		if excluded[key] {
+			cleared[key] = true
+		}
+	}
+	if len(cleared) != 0 {
+		sp.ExcludeKeys = slices.DeleteFunc(sp.ExcludeKeys, func(raw string) bool {
+			key, err := core.ParseRatingKey(raw)
+			return err == nil && cleared[key]
+		})
+	}
+	var removed []core.RatingKey
+	for _, key := range remove {
+		if !fits(key) {
+			skipped[key] = true
+			continue
+		}
+		if !retained[key] && !excluded[key] {
+			sp.ExcludeKeys = append(sp.ExcludeKeys, key.String())
+			excluded[key] = true
+			removed = append(removed, key)
+		}
 	}
 	if len(sp.ExcludeKeys) == 0 {
 		sp.ExcludeKeys = nil
 	}
-	return changed
+	out.Removed, out.Restored, out.Skipped = len(removed), len(cleared), len(skipped)
+	return removed
 }

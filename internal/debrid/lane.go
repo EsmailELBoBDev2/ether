@@ -39,7 +39,7 @@ func listReadAllowed(ctx context.Context, site lane.Site) bool {
 	return allowed
 }
 
-// fullListRead is !lowPriority(ctx) || mayTrialAdd(ctx), reported.
+// fullListRead is true when the request is foreground or has trial-add permission.
 func fullListRead(ctx context.Context, site lane.Site) bool {
 	if !lowPriority(ctx) {
 		lane.Shadow(site, laneOf(ctx), lane.ListRead, lane.AddOnly, lane.Yes)

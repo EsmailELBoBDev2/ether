@@ -23,7 +23,7 @@ const (
 )
 
 func collectionPageSources() []core.RowSourceInfo {
-	media := core.RowParam{Key: "media", Label: "Titles", Type: core.ParamText, Max: 32}
+	media := core.RowParam{Key: "media", Label: "Titles", Type: core.ParamText, Max: 256}
 	return []core.RowSourceInfo{
 		{Kind: collectionRecent, Title: "Recent", Group: "new", Params: []core.RowParam{
 			{Key: "date", Label: "Date to use", Type: core.ParamChoice, Default: "release", Choices: []core.ParamOption{
@@ -78,7 +78,8 @@ func normalizeCollectionPage(key core.PageKey, row *core.Row) error {
 			return fmt.Errorf("row %d: choose a collection page source", i+1)
 		}
 		media := row.Source.Param("media", "all")
-		if _, isLibrary := core.ParseCollectionLibraryScope(media); !isLibrary &&
+		_, _, isPluginKind := core.ParsePluginMediaType(media)
+		if _, isLibrary := core.ParseCollectionLibraryScope(media); !isLibrary && !isPluginKind &&
 			media != "all" && media != string(core.TypeMovie) && media != string(core.TypeShow) {
 			return fmt.Errorf("row %d: choose a library or content type", i+1)
 		}
@@ -103,6 +104,18 @@ func (e *Engine) CollectionPageFor(ctx context.Context, user *core.User, hc core
 		if row.RowID != rowID || row.Source != SourceCollectionCards || row.row.CollectionPage == nil || !row.active(user.ID, hc) {
 			continue
 		}
+		if prefixSource, ok := source.(collectionCardPrefixSource); ok {
+			if match := collectionCardPrefix(row.row.Source); match != "" {
+				cards, err := prefixSource.FindCollectionCards(ctx, user, match, core.MaxCollectionCards)
+				if err != nil {
+					return nil, err
+				}
+				if slices.ContainsFunc(cards, func(card core.Collection) bool { return card.Key == key }) {
+					return row.row.CollectionPage, nil
+				}
+				continue
+			}
+		}
 		keys, err := collectionCardKeys(ctx, source, row.row.Source)
 		if err != nil {
 			return nil, err
@@ -121,6 +134,7 @@ func (e *Engine) CollectionRows(ctx context.Context, page *core.CollectionPageLa
 
 func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionPageLayout, now time.Time, members []core.Title, added map[core.RatingKey]time.Time, preview bool) []core.HomeRow {
 	rows := make([]core.HomeRow, 0, len(page.Rows))
+	var libraries []core.PageLibrary
 	for _, spec := range page.Rows {
 		info, ok := collectionSource(spec.Source.Kind)
 		if !ok {
@@ -129,10 +143,16 @@ func (e *Engine) buildCollectionRows(ctx context.Context, page *core.CollectionP
 		candidates := members
 		media := spec.Source.Param("media", "all")
 		if library, ok := core.ParseCollectionLibraryScope(media); ok {
-			candidates = e.collectionRowLibraryMembers(ctx, library, members)
+			if libraries == nil {
+				libraries = e.pageLibraries(ctx)
+			}
+			candidates = nil
+			if i := slices.IndexFunc(libraries, func(lib core.PageLibrary) bool { return lib.ID == library }); i >= 0 {
+				candidates = e.collectionRowLibraryMembers(ctx, libraries[i], members)
+			}
 			media = "all"
 		}
-		items := collectionRowItems(spec.Source, now, candidates, added, core.MediaType(media))
+		items := collectionRowItems(spec.Source, now, candidates, added, media)
 		if len(items) == 0 && !preview {
 			continue
 		}
@@ -192,28 +212,35 @@ func (e *Engine) previewCollectionPage(ctx context.Context, viewer *core.User, r
 	return &core.CollectionPagePreview{Name: card.Title, Rows: e.buildCollectionRows(ctx, req.Row.CollectionPage, hc.Now, titles, added, true)}, nil
 }
 
-func (e *Engine) collectionRowLibraryMembers(ctx context.Context, library core.LibraryID, members []core.Title) []core.Title {
-	if e.opts.LibraryMembers == nil {
-		return nil
-	}
-	keys := make([]core.RatingKey, len(members))
-	for i, member := range members {
-		keys[i] = member.Key
-	}
-	found, _, scoped, err := e.opts.LibraryMembers(ctx, library, keys)
-	if err != nil || !scoped {
-		return nil
-	}
-	result := make([]core.Title, 0, len(found))
-	for _, member := range members {
-		if found[member.Key] {
-			result = append(result, member)
+func (e *Engine) collectionRowLibraryMembers(ctx context.Context, lib core.PageLibrary, members []core.Title) []core.Title {
+	if lib.Plugin != "" || lib.PluginID != "" {
+		var selected []core.Title
+		for _, member := range members {
+			if member.LibraryID == lib.ID {
+				selected = append(selected, member)
+			}
 		}
+		return selected
+	}
+	keys := make([]core.RatingKey, 0, len(members))
+	byKey := make(map[core.RatingKey]core.Title, len(members))
+	for _, member := range members {
+		keys = append(keys, member.Key)
+		byKey[member.Key] = member
+	}
+	scope := e.rowLibraryScope(lib, 0, func(key core.RatingKey) core.MediaType { return baseType(byKey[key].Type) })
+	selected, err := core.WalkRowKeys(ctx, keys, []core.RowKeyScope{scope})
+	if err != nil {
+		return nil
+	}
+	result := make([]core.Title, 0, len(selected.Keys))
+	for _, key := range selected.Keys {
+		result = append(result, byKey[key])
 	}
 	return result
 }
 
-func collectionRowItems(source core.RowSource, now time.Time, members []core.Title, added map[core.RatingKey]time.Time, media core.MediaType) []core.Title {
+func collectionRowItems(source core.RowSource, now time.Time, members []core.Title, added map[core.RatingKey]time.Time, media string) []core.Title {
 	days, _ := strconv.Atoi(source.Param("days", "30"))
 	cutoff := now.AddDate(0, 0, -days)
 	rating, _ := strconv.Atoi(source.Param("rating", "7"))
@@ -229,8 +256,16 @@ func collectionRowItems(source core.RowSource, now time.Time, members []core.Tit
 	matches := make([]*core.Title, 0, len(members))
 	for i := range members {
 		t := &members[i]
-		if media != "all" && t.Type != media {
-			continue
+		if media != "all" {
+			kind := t.ContentKind
+			if kind == "" {
+				if pluginID, kindKey, _, ok := t.ItemRef.Parse(); ok {
+					kind = core.PluginMediaType(pluginID, kindKey)
+				}
+			}
+			if !core.MatchesCollectionContentKind(media, t.Key, t.Type, kind) {
+				continue
+			}
 		}
 		switch source.Kind {
 		case collectionRecent:

@@ -458,6 +458,7 @@ export interface ConfigResponse {
 }
 
 export interface EtherConfig {
+  prowlarr?: { disabled?: boolean };
   frontends?: Record<
     string,
     {
@@ -1034,11 +1035,23 @@ export interface LogFacets {
   componentCounts?: Record<string, number>;
 }
 
+export interface LogSummary extends LogFacets {
+  total: number;
+  components?: string[];
+  oldestId?: number;
+  newestId?: number;
+}
+
+export interface LogSnapshot extends LogSummary {
+  entries: LogEntry[] | null;
+}
+
 export interface LogEntry {
   category?: string;
   id: number;
   time: string;
   level: string;
+  severity?: number;
   message: string;
   attrs?: Record<string, string>;
 }
@@ -1057,6 +1070,7 @@ export interface AuditLogEntry {
 export interface AuditLogPage {
   entries: AuditLogEntry[];
   next?: number;
+  nextCursor?: string;
   categories: { category: string; count: number }[];
 }
 export interface DiskInfo {
@@ -1198,8 +1212,29 @@ export interface LLMModel {
   label?: string;
 }
 
+/** Indexer budget status from the local or remote source node. */
+export interface IndexerStatus {
+  id: string;
+  indexer: string;
+  day: string;
+  hitsUsed: number;
+  hitsLimit: number;
+  hitsRemaining: number;
+  unlimitedDailyLimit?: boolean;
+  grabsUsed: number;
+  grabsLimit: number;
+  grabsRemaining: number;
+  retryAt?: number;
+  pausedUntil?: number;
+  missingDefinition?: boolean;
+  enabled: boolean;
+  torrent: boolean;
+}
+
 /** GET /dashboard: one JSON blob per wired status provider. */
 export interface DashboardData {
+  dashboardGeneration?: string;
+  dashboardRevision?: number;
   configWarnings?: FieldError[] | null;
   sections: Record<string, unknown>;
   names: string[];
@@ -1382,6 +1417,12 @@ export interface CreatedJoinToken {
 /** One machine-load reading (internal/sysload). Percentages cover all cores. */
 export interface LoadSample {
   at: string;
+  cpuAt?: string;
+  gpuAt?: string;
+  procCpuValid?: boolean;
+  networkValid?: boolean;
+  /** Total memory when this sample was taken. */
+  memTotal?: number;
   cpu: number;
   memUsed: number;
   netRxBps: number;

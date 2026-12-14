@@ -547,8 +547,13 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	s.speedMu.Lock()
 	minWin := minObservationWindow(m.opts.SpeedGrace)
 	readBps, readOK := s.speed.rateWindow(now, minWin)
-	if readOK && g.res != nil && g.res.Release.Protocol == core.ProtocolUsenet {
-		m.observeThroughput(s.ident.key, g.res.Release.Protocol, "", now, readBps, media)
+	if readOK && g.res != nil {
+		protocol := g.res.Release.Protocol
+		releaseID := g.releaseID()
+		if protocol == core.ProtocolUsenet {
+			releaseID = ""
+		}
+		m.observeThroughput(s.ident.key, protocol, releaseID, now, readBps, media)
 	}
 	var netBps float64
 	var netOK bool

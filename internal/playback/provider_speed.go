@@ -67,15 +67,26 @@ func (m *Manager) ProviderSpeedEvidence() (typicalMbps float64, usenet []speedte
 	m.throughputMu.Lock()
 	defer m.throughputMu.Unlock()
 	var rates []int64
-	for _, sample := range m.throughputSamples {
-		age := m.now().Sub(sample.At)
-		if age <= 24*time.Hour {
-			rates = append(rates, sample.MediaBps)
-		}
-		if sample.protocol == core.ProtocolUsenet && age <= time.Hour {
-			usenet = append(usenet, sample.Observation)
+	torrentTitles := make(map[core.RatingKey]bool)
+	now := m.now()
+	for _, sample := range slices.Backward(m.throughputSamples) {
+		age := now.Sub(sample.At)
+		switch sample.protocol {
+		case core.ProtocolTorrent:
+			if age <= 24*time.Hour && !torrentTitles[sample.key] {
+				rates = append(rates, sample.MediaBps)
+				torrentTitles[sample.key] = true
+			}
+		case core.ProtocolUsenet:
+			if age <= 24*time.Hour {
+				rates = append(rates, sample.MediaBps)
+			}
+			if age <= time.Hour {
+				usenet = append(usenet, sample.Observation)
+			}
 		}
 	}
+	slices.Reverse(usenet)
 	if len(rates) > 0 {
 		slices.Sort(rates)
 		n := len(rates)

@@ -52,9 +52,10 @@ type versionPrecheckKey struct {
 }
 
 type versionPrecheck struct {
-	rel   core.Release
-	check *candidateCheck
-	at    time.Time
+	rel           core.Release
+	check         *candidateCheck
+	at            time.Time
+	logCompletion func()
 }
 
 type versionPrecheckState struct {
@@ -288,14 +289,17 @@ func (s *Service) startVersionPrecheck(title *core.Title, rel core.Release) bool
 	ctx = context.WithValue(ctx, speculativeHealthKey{}, true)
 	var owner candidateChecks // the table owns it; cancelled on expiry, eviction or Close
 	check := owner.start(ctx, s, rel)
-	st.entries[key] = &versionPrecheck{rel: rel, check: check, at: now}
 	ref := logredact.Fingerprint(rel.ID)
+	logCompletion := sync.OnceFunc(func() {
+		s.logger().Info("picked version warm completed", "title_key", title.Key, "release_ref", ref, "warm", "check",
+			"duration_ms", check.finished.Sub(now).Milliseconds(), "outcome", precheckOutcome(check.result))
+	})
+	st.entries[key] = &versionPrecheck{rel: rel, check: check, at: now, logCompletion: logCompletion}
 	s.logger().Info("picked version warm started", "title_key", title.Key, "release_ref", ref, "warm", "check")
 	go func() {
 		defer s.bgWG.Done()
 		<-check.done
-		s.logger().Info("picked version warm completed", "title_key", title.Key, "release_ref", ref, "warm", "check",
-			"duration_ms", time.Since(now).Milliseconds(), "outcome", precheckOutcome(check.result))
+		logCompletion()
 	}()
 	return true
 }
@@ -340,6 +344,8 @@ func (s *Service) takeVersionPrecheck(title core.RatingKey, rel core.Release) *c
 	delete(st.entries, key)
 	select {
 	case <-e.check.done:
+		// Play can observe the result before the background logger wakes up.
+		e.logCompletion()
 		if !e.check.result.healthy || e.check.result.err != nil {
 			s.logger().Info("picked version warm not reused", "title_key", title, "release_ref", logredact.Fingerprint(rel.ID),
 				"age_ms", time.Since(e.at).Milliseconds(), "outcome", precheckOutcome(e.check.result))

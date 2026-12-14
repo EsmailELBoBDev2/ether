@@ -19,7 +19,7 @@ func (s *Service) relayPlan(ss *session, info core.MediaInfo) (dec core.Decision
 	caps := relayCaps(ss.caps)
 	videoEncode := s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode)
 	tc := s.transcoder()
-	opts := core.DecideOptions{DirectStream: !ss.info.Channel.Transcode || !videoEncode, AudioStream: -1, SubtitleStream: -1}
+	opts := core.DecideOptions{DirectStream: !ss.info.Channel.Transcode || !videoEncode, AudioStream: -1, SubtitleStream: -1, ForceAudioEncode: ss.caps.LiveRecoveryEncode}
 	dec = tc.Decide(info, caps, opts)
 	if videoEncode && !dec.VideoCopy && dec.VideoCodec == "hevc" && ss.caps.SupportsVideo("h264") &&
 		(len(caps.TranscodeVideoCodecs) == 0 || slices.Contains(caps.TranscodeVideoCodecs, "h264")) {
@@ -36,7 +36,7 @@ func (s *Service) relayPlan(ss *session, info core.MediaInfo) (dec core.Decision
 		}
 	}
 	canSteady := ss.steadyRefused == "" || ss.steadyRefused == steadyRefusedCopy
-	steady = videoEncode && canSteady && s.screenStyle(ss.info.Channel, false) != "error" && !dec.VideoCopy && s.canEscalateSteady(info)
+	steady = videoEncode && !ss.caps.LiveRecoveryEncode && canSteady && s.screenStyle(ss.info.Channel, false) != "error" && !dec.VideoCopy && s.canEscalateSteady(info)
 	if relayTSOnly(ss.caps) {
 		dec.Container = "mpegts"
 	} else if broadcastUsesFMP4(ss.caps) {
@@ -96,6 +96,11 @@ func relayTSOnly(viewer core.ClientCaps) bool {
 
 func (s *Service) startIPTVRelay(ctx context.Context, ss *session, info core.MediaInfo) error {
 	dec, cut, steady := s.relayPlan(ss, info)
+	if ss.caps.LiveRecoveryEncode && (dec.Kind != core.DecisionTranscode || !dec.EncodesVideo(info) || dec.AudioCopy ||
+		!s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) || !slices.Contains(ss.caps.TranscodeVideoCodecs, dec.VideoCodec) ||
+		(dec.AudioStream >= 0 && !slices.Contains(ss.caps.TranscodeAudioCodecs, dec.AudioCodec))) {
+		return core.ErrNotAvailable
+	}
 	if steady {
 		prevTranscode := ss.info.Channel.Transcode
 		s.revokeInput(ss)

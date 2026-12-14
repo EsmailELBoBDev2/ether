@@ -86,6 +86,10 @@ type LiveMediaBackend interface {
 	TuneMedia(context.Context, *core.Viewer, string, core.ClientCaps, string) (string, *core.MediaInfo, error)
 }
 
+type liveEncodingBackend interface {
+	LiveVideoEncoded(context.Context, *core.Viewer, string) (bool, error)
+}
+
 // DirectLiveBackend optionally supports tuning direct-URL live streams (such as
 // plugin library live tabs) without registering a Live TV channel.
 type DirectLiveBackend interface {

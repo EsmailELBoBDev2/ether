@@ -736,6 +736,9 @@ type ClientCaps struct {
 	InferBuffering      bool `json:"inferBuffering,omitempty"`
 	NoPlaybackTelemetry bool `json:"noPlaybackTelemetry,omitempty"`
 
+	// LiveRecoveryEncode requires an encoded live timeline for this tune.
+	LiveRecoveryEncode bool `json:"-"`
+
 	// BestEffortLiveStart bounds startup waits; playlist requests finish admission.
 	BestEffortLiveStart bool `json:"bestEffortLiveStart,omitempty"`
 	// NativeBrowserLiveHLS requires the browser's minimum startup window.

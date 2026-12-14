@@ -280,9 +280,13 @@ func multiviewTileMaxHeight(deviceMaxHeight, tileCount, declaredTileHeight int) 
 // playing until the replacement is ready, and if the source cannot go higher
 // the existing output and URL are kept unchanged. Caller holds the tile or
 // owner gate.
-func (b *Broker) replanLive(ctx context.Context, viewer *core.Viewer, snap *brokerSession, requestedMaxHeight int) (string, error) {
+func (b *Broker) replanLive(ctx context.Context, viewer *core.Viewer, snap *brokerSession, requestedHeight *int, recoverVideo bool) (string, error) {
 	if b.deps.Live == nil || snap == nil || !snap.live || snap.directLive != nil || snap.public.Channel == "" {
 		return "", core.ErrNotAvailable
+	}
+	requestedMaxHeight := snap.caps.MaxHeight
+	if requestedHeight != nil {
+		requestedMaxHeight = *requestedHeight
 	}
 	if requestedMaxHeight < 0 || requestedMaxHeight > 16384 {
 		return "", frontend.ErrInvalidMultiview
@@ -300,7 +304,7 @@ func (b *Broker) replanLive(ctx context.Context, viewer *core.Viewer, snap *brok
 	}
 	oldPath := "/sessions/media/" + snap.public.ID + "/" + snap.grant + "/live/index.m3u8"
 	upgrading := requestedMaxHeight == 0 || (snap.caps.MaxHeight > 0 && (nextHeight == 0 || nextHeight > snap.caps.MaxHeight))
-	if nextHeight == snap.caps.MaxHeight || (upgrading && snap.knownVideoHeight > 0 && snap.caps.MaxHeight > 0 && snap.knownVideoHeight < snap.caps.MaxHeight) {
+	if !recoverVideo && (nextHeight == snap.caps.MaxHeight || (upgrading && snap.knownVideoHeight > 0 && snap.caps.MaxHeight > 0 && snap.knownVideoHeight < snap.caps.MaxHeight)) {
 		b.mu.Lock()
 		b.touchMultiviewLocked(snap.multiviewGroup, b.deps.Now())
 		b.mu.Unlock()
@@ -310,6 +314,18 @@ func (b *Broker) replanLive(ctx context.Context, viewer *core.Viewer, snap *brok
 	nextCaps := snap.caps
 	nextCaps.MaxHeight = nextHeight
 	nextCaps.ExplicitMaxHeight = nextHeight > 0
+	if recoverVideo {
+		if snap.caps.LiveRecoveryEncode {
+			return oldPath, nil
+		}
+		video, audio := nextCaps.LiveRecoveryCodecs()
+		if video == "" || audio == "" {
+			return "", core.ErrNotAvailable
+		}
+		nextCaps.LiveRecoveryEncode = true
+		nextCaps.TranscodeVideoCodecs = []string{video}
+		nextCaps.TranscodeAudioCodecs = []string{audio}
+	}
 
 	liveCtx := core.WithLiveHandover(core.WithLiveApp(ctx, string(snap.public.Protocol)))
 	if err := b.deps.Live.Allowed(liveCtx, viewer, snap.public.Channel); err != nil {
@@ -328,7 +344,7 @@ func (b *Broker) replanLive(ctx context.Context, viewer *core.Viewer, snap *brok
 	}
 
 	newHeight := liveVideoHeight(tunedMedia)
-	if snap.knownVideoHeight > 0 && newHeight > 0 {
+	if !recoverVideo && snap.knownVideoHeight > 0 && newHeight > 0 {
 		noUpgrade := upgrading && newHeight <= snap.knownVideoHeight
 		noDowngrade := !upgrading && nextHeight > 0 && (snap.caps.MaxHeight == 0 || nextHeight < snap.caps.MaxHeight) && newHeight >= snap.knownVideoHeight
 		if noUpgrade || noDowngrade {

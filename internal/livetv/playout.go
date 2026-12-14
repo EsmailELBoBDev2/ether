@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/streamgrant"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -583,7 +584,15 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	tunedProg = p
 	// Apply the viewer override only to this tune's channel copy. A channel
 	// already requiring conversion remains converted for every viewer.
-	if c.Kind == "iptv" && policy.Transcode {
+	if caps.LiveRecoveryEncode {
+		if c.Kind != "iptv" {
+			return SessionInfo{}, core.ErrNotAvailable
+		}
+		if !s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) {
+			return SessionInfo{}, core.ErrVideoTranscodingDisabled
+		}
+	}
+	if c.Kind == "iptv" && (policy.Transcode || caps.LiveRecoveryEncode) {
 		c.Transcode = true
 	}
 	if c.Kind == "virtual" && p == nil {
@@ -655,7 +664,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	if limiter, ok := s.o.Playback.(channelLimiter); ok {
 		if joined, ok := s.o.Playback.(interface {
 			JoinChannel(*core.User, core.ClientCaps, string, string) error
-		}); ok && s.useBroadcast(c) {
+		}); ok && !caps.LiveRecoveryEncode && s.useBroadcast(c) {
 			group := "broadcast-" + c.ID
 			if c.Personal != nil {
 				group += "-viewer-" + strconv.FormatInt(u.ID, 10)
@@ -701,7 +710,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	// Input and output startup perform their I/O without ss.mu;
 	// close can therefore cancel it through the session context instead of
 	// waiting behind up to ~10s of upstream work.
-	if s.useBroadcast(c) {
+	if !caps.LiveRecoveryEncode && s.useBroadcast(c) {
 		var relaySeed *steadyLink
 		err = switchTx.retryEncoder(ctx, func() error {
 			return s.startBroadcastWithRelaySeed(ctx, ss, &relaySeed)
@@ -959,6 +968,26 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	info.Channel.StreamSources = nil
 	ready = true
 	return info, nil
+}
+
+// LiveVideoEncoded reports the active live output, including relay escalation.
+func (s *Service) LiveVideoEncoded(ctx context.Context, id string, u *core.User) (bool, error) {
+	ss, err := s.getSession(ctx, id, u)
+	if err != nil {
+		return false, err
+	}
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if ss.broadcast != nil {
+		return true, nil
+	}
+	if ss.owned != nil && ss.owned.relay != nil {
+		relay := ss.owned.relay
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return !relay.dec.VideoCopy, nil
+	}
+	return false, nil
 }
 
 func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*session, error) {

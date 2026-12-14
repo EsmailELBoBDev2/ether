@@ -29,6 +29,7 @@ type bodyFlight struct {
 	yieldable    bool          // the caller that started this flight opted into preemption
 	staleRetried bool          // one free fresh dial after a dropped idle socket
 	started      bool          // BODY window flushed; guarded by bodyMu
+	startedAt    time.Time     // when the BODY went on the wire; guarded by bodyMu
 	behind       bool          // pipelined behind a reply not yet received; guarded by bodyMu
 	liveWaiters  int           // urgent callers sharing a transmitted speculative flight
 	wire         int64         // bytes the BODY moved (worst case for an abandoned body); worker-owned until done
@@ -58,8 +59,8 @@ func (f *bodyFlight) reportProgress(progress *core.ArticleProgress) {
 
 // body coalesces requests at the same priority. Live requests may also join an
 // already transmitted speculative BODY, but bypass queued speculative copies.
-// Active sharing uses the connection's existing idle and command deadlines; it
-// does not impose the stream layer's queued-work hedge delay on an active transfer.
+// Playback bounds how long it shares a speculative transfer before using a
+// live socket of its own.
 // Each waiter can cancel independently; the last waiter cancels the work.
 // Admission bounds queued metadata independently of connection count.
 // wire is what the BODY moved off the socket, or the worst case for the
@@ -72,7 +73,7 @@ func (p *pool) body(ctx context.Context, id string, groups []string, prio core.P
 	prio = clampPriority(prio)
 	key := p.bodyKeyFor(id, groups, prio)
 	part, wire, err = p.bodyOnce(ctx, key, true, progress)
-	if prio == core.PriorityLive && err == errLeftTail {
+	if prio == core.PriorityLive && err == errLeaveSpeculative {
 		var retryWire int64
 		part, retryWire, err = p.bodyOnce(ctx, key, false, progress)
 		wire += retryWire
@@ -80,9 +81,10 @@ func (p *pool) body(ctx context.Context, id string, groups []string, prio core.P
 	return part, wire, err
 }
 
-// errLeftTail is waitBody's report that a live caller left a speculative
-// pipeline tail to fetch on a live socket of its own.
-var errLeftTail = errors.New("usenet: left a pipelined tail")
+// errLeaveSpeculative requests an independent live BODY.
+var errLeaveSpeculative = errors.New("usenet: left a speculative transfer")
+
+const playbackBodyShare = 250 * time.Millisecond
 
 var (
 	errPrefetchYield    = errors.New("usenet: prefetch yielded to playback")
@@ -90,7 +92,7 @@ var (
 )
 
 func (p *pool) bodyBackoff(prio core.Priority) error {
-	if prio != core.PriorityLive && time.Now().UnixNano() < p.speculativeBodyUntil.Load() {
+	if prio == core.PriorityPrefetch && time.Now().UnixNano() < p.speculativeBodyUntil.Load() {
 		return errSpeculativePause
 	}
 	return nil
@@ -246,11 +248,20 @@ func (p *pool) findBodyLocked(key bodyKey, speculative bool) *bodyFlight {
 }
 
 func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.Part, int64, error) {
-	if p.leaveTail(ctx, key, f) {
-		return nil, 0, errLeftTail
+	wait := ctx
+	if key.prio == core.PriorityLive && f.key.prio != core.PriorityLive && core.PlaybackReadFrom(ctx).PlayID != "" {
+		p.bodyMu.Lock()
+		until := f.startedAt.Add(playbackBodyShare)
+		p.bodyMu.Unlock()
+		var cancel context.CancelFunc
+		wait, cancel = context.WithDeadline(ctx, until)
+		defer cancel()
+	}
+	if p.leaveTail(wait, key, f) {
+		return nil, 0, errLeaveSpeculative
 	}
 	select {
-	case <-ctx.Done():
+	case <-wait.Done():
 		p.bodyMu.Lock()
 		f.waiters--
 		if key.prio == core.PriorityLive && f.key.prio != core.PriorityLive {
@@ -262,6 +273,9 @@ func (p *pool) waitBody(ctx context.Context, key bodyKey, f *bodyFlight) (*yenc.
 			f.cancel()
 		}
 		p.bodyMu.Unlock()
+		if ctx.Err() == nil {
+			return nil, maxEncodedBody(p.o.MaxArticleSize), errLeaveSpeculative
+		}
 		return nil, maxEncodedBody(p.o.MaxArticleSize), ctx.Err()
 	case <-f.done:
 		if out, ok := ctx.Value(poolWaitKey{}).(*time.Duration); ok && out != nil {
@@ -567,6 +581,7 @@ func (p *pool) runBodyBatchContext(parent context.Context, c *Conn, batch []*bod
 		p.bodyMu.Lock()
 		for j, f := range batch {
 			f.started = true
+			f.startedAt = time.Now()
 			f.behind = j > 0 && f.raised
 		}
 		p.bodyMu.Unlock()

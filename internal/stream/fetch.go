@@ -254,8 +254,13 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		if prio == core.PriorityPrefetch && core.InterruptiblePrefetch(ctx) {
 			parent = core.WithInterruptiblePrefetch(parent)
 		}
-		if admit := core.UsenetRead(ctx); admit != nil && prio == core.PriorityLive {
-			parent = core.WithUsenetRead(parent, admit)
+		if prio == core.PriorityLive {
+			if admit := core.UsenetRead(ctx); admit != nil {
+				parent = core.WithUsenetRead(parent, admit)
+			}
+			if read := core.PlaybackReadFrom(ctx); read.PlayID != "" {
+				parent = core.WithPlaybackRead(parent, read)
+			}
 		}
 		fctx, cancel := context.WithCancelCause(parent)
 		liveCtx, liveCancel := context.WithCancel(fctx)

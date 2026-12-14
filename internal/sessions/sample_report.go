@@ -117,6 +117,15 @@ func (b *Broker) cleanupSampleReceipt(ctx context.Context, s *brokerSession) {
 	if s.public.Protocol != "silo" || b.deps.DB == nil {
 		return
 	}
+	if b.deliveryWrites != nil {
+		id := s.public.ID
+		if b.deliveryWrites.Enqueue("receipt/"+id, func(ctx context.Context) error {
+			_, err := b.deps.DB.ExecContext(ctx, `DELETE FROM sessions_sample_receipts WHERE session_id=?`, id)
+			return err
+		}) {
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	tx, err := b.deps.DB.BeginTx(ctx, nil)

@@ -63,9 +63,7 @@ it("stops a late tune before tuning the next channel and viewer", async () => {
   await act(async () => {
     stopped();
   });
-  await waitFor(() =>
-    expect(mocks.play).toHaveBeenCalledWith("b", "2", false, false, undefined),
-  );
+  await waitFor(() => expect(mocks.play).toHaveBeenCalledWith("b", "2", false, false, undefined));
   await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
   view.unmount();
   await waitFor(() => expect(mocks.stop).toHaveBeenCalledWith("b"));

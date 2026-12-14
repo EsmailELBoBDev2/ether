@@ -1,4 +1,4 @@
-import { Badge, Button, Spinner } from "@braedonsaunders/appkit-ui";
+import { Badge, Button } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { ErrorPanel } from "../../../components/feedback";
@@ -21,6 +21,17 @@ type Entry = {
   costs: Cost[];
 };
 type SpendingPage = { entries: Entry[]; more: boolean };
+
+export function loadTitleSpending(titleKey: string, signal: AbortSignal, cursor?: Entry) {
+  const query = new URLSearchParams({ view: "spending" });
+  if (cursor) {
+    query.set("before", String(cursor.started));
+    query.set("beforeId", cursor.id);
+  }
+  return apiFetch<SpendingPage>(`/availability/title/${encodeURIComponent(titleKey)}?${query}`, {
+    signal,
+  });
+}
 
 function resultLabel(result: string): string {
   switch (result) {
@@ -72,10 +83,12 @@ function costLabel(cost: Cost): string {
 }
 
 export function TitleSpending({
+  initialPage,
   titleKey,
   title,
   footer,
 }: {
+  initialPage: SpendingPage;
   titleKey: string;
   title: string;
   footer: HTMLElement | null;
@@ -83,30 +96,18 @@ export function TitleSpending({
   const [earlier, setEarlier] = useState<Entry[]>([]);
   const [cursor, setCursor] = useState<Entry>();
   const state = useAsync(
-    (signal) => {
-      const query = new URLSearchParams({ view: "spending" });
-      if (cursor) {
-        query.set("before", String(cursor.started));
-        query.set("beforeId", cursor.id);
-      }
-      return apiFetch<SpendingPage>(
-        `/availability/title/${encodeURIComponent(titleKey)}?${query}`,
-        { signal },
-      );
-    },
-    [titleKey, cursor],
+    (signal) => (cursor ? loadTitleSpending(titleKey, signal, cursor) : Promise.resolve(null)),
+    [titleKey],
+    cursor?.id,
   );
-  const page = state.data;
-  const entries =
-    cursor && (state.loading || state.error) ? earlier : [...earlier, ...(page?.entries ?? [])];
+  const page = cursor ? state.data : initialPage;
+  const entries = cursor ? [...earlier, ...(page?.entries ?? [])] : initialPage.entries;
   const day = new Intl.DateTimeFormat(getLocale(), { dateStyle: "long" });
   const time = new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" });
   return (
     <section aria-label={t("Spending history")} className="px-5 py-3">
       {state.error ? <ErrorPanel error={state.error} onRetry={() => void state.reload()} /> : null}
-      {state.loading && !entries.length ? (
-        <Spinner label={t("Loading")} />
-      ) : !entries.length && !state.error ? (
+      {!entries.length && !state.error ? (
         <p className="py-4 text-sm text-fg-muted">
           {t("No spending recorded for this title yet.")}
         </p>
@@ -166,12 +167,12 @@ export function TitleSpending({
           })}
         </ol>
       ) : null}
-      {footer && page?.more
+      {footer && (page?.more ?? Boolean(cursor))
         ? createPortal(
             <Button
               size="sm"
               variant="outline"
-              disabled={state.loading || Boolean(state.error)}
+              disabled={Boolean(cursor && (state.loading || state.error))}
               onClick={() => {
                 setEarlier(entries);
                 setCursor(entries.at(-1));

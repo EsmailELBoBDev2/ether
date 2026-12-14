@@ -31,9 +31,7 @@ func (x *Indexer) PrepareSources(ctx context.Context, releases []core.Release) [
 				if p, ok := x.svc.reusablePayload(dctx, out[i]); ok {
 					out[i].InfoHash = p.InfoHash
 					out[i].Private = out[i].Private || p.Private
-					if out[i].Private {
-						out[i].MagnetURL = bareMagnet(out[i].InfoHash)
-					}
+					out[i].SetTorrentSource(p.Magnet, nil)
 					continue
 				}
 				if resolves && dctx.Err() == nil {
@@ -41,9 +39,7 @@ func (x *Indexer) PrepareSources(ctx context.Context, releases []core.Release) [
 						// Keep ranking, identity and episode target unchanged.
 						out[i].InfoHash, out[i].MagnetURL = resolved.InfoHash, resolved.MagnetURL
 						out[i].Private = out[i].Private || resolved.Private
-						if out[i].Private {
-							out[i].MagnetURL = bareMagnet(out[i].InfoHash)
-						}
+						out[i].TorrentFiles, out[i].TorrentSource = resolved.TorrentFiles, resolved.TorrentSource
 					}
 				}
 			}

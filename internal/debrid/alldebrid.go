@@ -76,8 +76,8 @@ type adMagnet struct {
 }
 
 func (p *allDebrid) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
-	defer scrubProviderError(&retErr, p.key)
-	return pacedCall(ctx, p.pace, r, r.path == "/v4/magnet/upload", func(ctx context.Context, r apiRequest) (json.RawMessage, error) {
+	defer scrubProviderError(ctx, &retErr, p.key)
+	return pacedCall(ctx, p.pace, r, endpointClass(r) == "add", func(ctx context.Context, r apiRequest) (json.RawMessage, error) {
 		return p.request(ctx, r)
 	})
 }
@@ -99,11 +99,11 @@ func (p *allDebrid) request(ctx context.Context, r apiRequest) (json.RawMessage,
 	var env adEnvelope
 	derr := decodeJSON("alldebrid", body, &env)
 	if status >= 200 && status < 300 && derr == nil && env.Status == "success" {
-		if r.path == "/v4/magnet/upload" {
+		if endpointClass(r) == "add" {
 			if ms := adMagnets(env.Data); len(ms) > 0 && ms[0].Error != nil {
 				e := ms[0].Error
 				logProviderResponse(ctx, p.key, status, e.Code, e.Message)
-				return nil, adRequestError(r.path, status, e.Code, cleanDiagnostic(e.Message, p.key))
+				return nil, adRequestError(r.path, status, e.Code, cleanProviderDiagnostic(ctx, e.Message, p.key))
 			}
 		}
 		return env.Data, nil
@@ -112,7 +112,7 @@ func (p *allDebrid) request(ctx context.Context, r apiRequest) (json.RawMessage,
 		return nil, derr
 	}
 	logProviderResponse(ctx, p.key, status, env.Error.Code, env.Error.Message)
-	return nil, adRequestError(r.path, status, env.Error.Code, cleanDiagnostic(env.Error.Message, p.key))
+	return nil, adRequestError(r.path, status, env.Error.Code, cleanProviderDiagnostic(ctx, env.Error.Message, p.key))
 }
 
 func adRequestError(path string, status int, code, msg string) error {
@@ -169,11 +169,15 @@ func (p *allDebrid) CheckCached(context.Context, []string) (map[string]bool, err
 func adMagnets(data json.RawMessage) []adMagnet {
 	var wrap struct {
 		Magnets json.RawMessage `json:"magnets"`
+		Files   json.RawMessage `json:"files"` // torrent upload returns the same fields
 	}
 	if json.Unmarshal(data, &wrap) != nil {
 		return nil
 	}
 	t := bytes.TrimSpace(wrap.Magnets)
+	if len(t) == 0 {
+		t = bytes.TrimSpace(wrap.Files)
+	}
 	if len(t) == 0 {
 		return nil
 	}
@@ -378,6 +382,7 @@ func (p *allDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired,
 }
 
 func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, err error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)
@@ -400,7 +405,11 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 		}
 	}
 	if id == "" {
-		data, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/v4/magnet/upload", form: url.Values{"magnets[]": {req.Magnet}}})
+		add := apiRequest{method: http.MethodPost, path: "/v4/magnet/upload", form: url.Values{"magnets[]": {req.Magnet}}}
+		if len(req.torrentData) > 0 {
+			add = torrentUpload("/v4/magnet/upload/file", "files[]", req.torrentData)
+		}
+		data, err := p.do(ctx, add)
 		if errors.Is(err, errDuplicateTorrent) {
 			id, ready, _, err = p.findHeld(ctx, req.InfoHash)
 			if err == nil && id == "" {

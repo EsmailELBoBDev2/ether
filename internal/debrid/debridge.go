@@ -108,12 +108,12 @@ func (p *debridge) do(ctx context.Context, client *http.Client, method, endpoint
 		return errDebridgeQuota
 	case "not_cached":
 		if failure.Reason != "" {
-			return fmt.Errorf("debridge: %s: %w", cleanDiagnostic(failure.Reason, p.key), core.ErrNotCached)
+			return fmt.Errorf("debridge: %s: %w", cleanProviderDiagnostic(ctx, failure.Reason, p.key), core.ErrNotCached)
 		}
 		return core.ErrNotCached
 	case "upstream_error":
 		if failure.Reason != "" {
-			return fmt.Errorf("debridge: upstream error (%s); check the upstream account", cleanDiagnostic(failure.Reason, p.key))
+			return fmt.Errorf("debridge: upstream error (%s); check the upstream account", cleanProviderDiagnostic(ctx, failure.Reason, p.key))
 		}
 		return errors.New("debridge: upstream error; check the upstream account")
 	case "invalid_request", "too_many_items", "internal":
@@ -319,7 +319,7 @@ func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.
 		return nil, time.Time{}, time.Time{}, false, err
 	}
 	if reply.Transient {
-		reason := cleanDiagnostic(reply.TransientReason, p.key)
+		reason := cleanProviderDiagnostic(ctx, reply.TransientReason, p.key)
 		var cause error
 		switch {
 		case reason == "not_cached_slate":
@@ -343,6 +343,7 @@ func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.
 }
 
 func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var err error
 		req, err = prepareAcquire(ctx, p, req, false)
@@ -368,6 +369,7 @@ func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 }
 
 func (p *debridge) Link(ctx context.Context, h Handle) (DirectLink, error) {
+	ctx = withTrackerRedaction(ctx, h.Magnet)
 	h, err := prepareHandle(h)
 	if err != nil {
 		return DirectLink{}, err

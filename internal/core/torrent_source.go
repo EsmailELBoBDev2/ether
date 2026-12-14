@@ -20,6 +20,8 @@ func (*TorrentSource) GoString() string { return "[redacted]" }
 func (r *Release) SetTorrentSource(magnet string, data []byte) {
 	if len(data) > 0 || (r.Private && HasTorrentTrackers(magnet)) {
 		r.TorrentSource = &TorrentSource{magnet: magnet, data: data}
+	} else {
+		r.TorrentSource = nil
 	}
 	if !r.Private {
 		r.MagnetURL = magnet

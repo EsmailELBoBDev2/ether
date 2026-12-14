@@ -178,6 +178,7 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 			if r, ok := byID[cands[i].rel.ID]; ok {
 				cands[i].rel.InfoHash, cands[i].rel.MagnetURL = r.InfoHash, r.MagnetURL
 				cands[i].rel.Private = cands[i].rel.Private || r.Private
+				cands[i].rel.TorrentFiles, cands[i].rel.TorrentSource = r.TorrentFiles, r.TorrentSource
 			}
 		}
 		s.cachePreparedSources(title, byID)
@@ -323,6 +324,10 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 			copy(updated, e.results)
 			for i := range updated {
 				if p, ok := byID[updated[i].ID]; ok {
+					if p.TorrentSource != nil && p.TorrentSource != updated[i].TorrentSource {
+						updated[i].TorrentSource, updated[i].TorrentFiles = p.TorrentSource, p.TorrentFiles
+						cacheChanged = true
+					}
 					if updated[i].InfoHash == "" && p.InfoHash != "" {
 						updated[i].InfoHash = p.InfoHash
 						cacheChanged = true
@@ -356,6 +361,9 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 	c.mu.Lock()
 	for id, p := range byID {
 		if r, ok := c.recent[id]; ok {
+			if p.TorrentSource != nil {
+				r.rel.TorrentSource, r.rel.TorrentFiles = p.TorrentSource, p.TorrentFiles
+			}
 			if r.rel.InfoHash == "" && p.InfoHash != "" {
 				r.rel.InfoHash = p.InfoHash
 			}

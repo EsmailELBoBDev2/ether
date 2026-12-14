@@ -630,7 +630,7 @@ func (s *Service) VersionSourceUnavailable(titleKey core.RatingKey, rel core.Rel
 	if s.isBadRelease(rel) || s.recentlyFailedRelease(rel) {
 		return true
 	}
-	if rel.Protocol == core.ProtocolTorrent && !rel.OpensOnDemand() && (rel.Private || s.cachedOnly()) {
+	if rel.Protocol == core.ProtocolTorrent && !rel.OpensOnDemand() && (s.cachedOnly() || rel.Private && rel.NZBURL == "" && !core.HasTorrentTrackers(rel.TorrentMagnet())) {
 		s.cfgMu.RLock()
 		hasLocal := s.localCacheHas
 		s.cfgMu.RUnlock()

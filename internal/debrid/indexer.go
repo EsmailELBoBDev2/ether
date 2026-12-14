@@ -271,7 +271,7 @@ func (x *Indexer) filterFinishedSearch(ctx context.Context, res core.IndexerSear
 	dropUncached := x.svc.Config().CachedOnly
 	explain := x.explainUncached(out, cached)
 	for _, r := range out {
-		if r.Protocol == core.ProtocolTorrent && (dropUncached || r.Private) && x.confirmedUncached(ctx, r, cached) {
+		if r.Protocol == core.ProtocolTorrent && dropUncached && x.confirmedUncached(ctx, r, cached) {
 			if explain == 0 {
 				continue
 			}
@@ -416,11 +416,11 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 			hit, checked := cached[r.InfoHash]
 			// Late unknowns must not suppress the season query or claim a
 			// release ID before it can return a confirmed match.
-			if expired && r.InfoHash != "" && !checked && (dropUncached || r.Private) {
+			if expired && r.InfoHash != "" && !checked && dropUncached {
 				unknown = append(unknown, r)
 				continue
 			}
-			if (dropUncached || r.Private) && x.confirmedUncached(ctx, r, cached) {
+			if dropUncached && x.confirmedUncached(ctx, r, cached) {
 				if explain == 0 {
 					continue
 				}
@@ -560,6 +560,19 @@ func (x *Indexer) explainUncached(rels []core.Release, cached map[string]bool) i
 func (x *Indexer) QueueDownload(ctx context.Context, r core.Release) ([]byte, error) {
 	if r.Protocol != core.ProtocolTorrent || !x.svc.Enabled() {
 		return nil, fmt.Errorf("release %q: %w", r.Name, core.ErrNotCached)
+	}
+	needsDescriptor := r.InfoHash == "" || r.Private && r.NZBURL != "" && len(r.TorrentData()) == 0
+	if needsDescriptor && !x.svc.Config().CachedOnly && !core.IsBackgroundCheck(ctx) {
+		if tr, ok := x.inner.(TorrentResolver); ok {
+			resolved, err := tr.ResolveTorrent(ctx, r)
+			if err == nil {
+				if resolved.TorrentSource != nil || !core.HasTorrentTrackers(r.TorrentMagnet()) {
+					r = resolved
+				}
+			} else if !core.HasTorrentTrackers(r.TorrentMagnet()) || ctx.Err() != nil {
+				return nil, err
+			}
+		}
 	}
 	return x.svc.QueueDownload(ctx, r)
 }
@@ -719,7 +732,7 @@ func (x *Indexer) SearchRescue(ctx context.Context, req core.SearchRequest) ([]c
 	dropUncached := x.svc.Config().CachedOnly
 	explain := x.explainUncached(out, cached)
 	for _, r := range out {
-		if r.Protocol == core.ProtocolTorrent && (dropUncached || r.Private) && x.confirmedUncached(ctx, r, cached) {
+		if r.Protocol == core.ProtocolTorrent && dropUncached && x.confirmedUncached(ctx, r, cached) {
 			if explain == 0 {
 				continue
 			}

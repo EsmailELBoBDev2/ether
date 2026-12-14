@@ -117,6 +117,7 @@ export interface SupportCapture {
   observations: {
     at: string;
     kind: string;
+    textKey?: string;
     count?: number;
     status?: number;
     route?: string;

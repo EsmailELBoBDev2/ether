@@ -436,7 +436,7 @@ export function RecordProblem({
               <ul className="space-y-1 text-sm">
                 {(capture.observations ?? []).map((o, i) => (
                   <li key={`${o.at}-${o.kind}-${i}`}>
-                    {o.kind}
+                    {o.textKey ? t(o.textKey) : t("The app made a request")}
                     {o.count ? ` ×${o.count}` : ""} {o.route ?? ""}
                     {o.uncorrelated ? ` · ${t("Device not identified.")}` : ""}
                   </li>

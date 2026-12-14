@@ -1,4 +1,4 @@
-import type { SupportFinish } from "../lib/api";
+import type { SupportCapture, SupportFinish } from "../lib/api";
 
 /**
  * Mock Problems endpoints (GET/POST /ether/api/problems…) with fixtures that
@@ -1301,7 +1301,7 @@ export function createProblemsMock(
     note?: string;
     device?: (typeof DEVICES)[number];
     discovery: (typeof DEVICES)[number][];
-    observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
+    observations: SupportCapture["observations"];
     hypotheses: { code: string; text: string; at?: string }[];
     coverage: { collector: string; status: string; detail: string }[];
     preview?: unknown;
@@ -1327,9 +1327,10 @@ export function createProblemsMock(
   const observe = (c: Capture) => {
     const seconds = (Date.now() - Date.parse(c.startedAt)) / 1000;
     const shown = Math.min(STEPS.length, 1 + Math.floor(seconds / 5));
-    c.observations = STEPS.slice(0, shown).map(([kind, , route], i) => ({
+    c.observations = STEPS.slice(0, shown).map(([kind, textKey, route], i) => ({
       at: new Date(Date.parse(c.startedAt) + i * 5000).toISOString(),
       kind,
+      textKey,
       ...(route ? { route } : {}),
       ...(kind === "timeline.received" ? { count: 4 } : {}),
     }));
@@ -1404,11 +1405,11 @@ export function createProblemsMock(
           textKey: "You started recording",
           ...(c.note ? { detail: { note: c.note } } : {}),
         },
-        ...c.observations.map((o, i) => ({
+        ...c.observations.map((o) => ({
           at: o.at,
           kind: "event" as const,
-          text: `${STEPS[i]?.[1] ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
-          textKey: STEPS[i]?.[1] ?? "The app made a request",
+          text: `${o.textKey ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
+          textKey: o.textKey,
           count: o.count,
           ...(o.route ? { detail: { route: o.route } } : {}),
         })),

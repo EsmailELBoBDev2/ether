@@ -110,8 +110,6 @@ export const indexerConnection = (row: Indexer) => [
   row.timeoutSeconds,
 ];
 
-export type DraftTestKind = "provider" | "indexer" | "debrid";
-
 export function draftConnections(config: EtherConfig | null) {
   return new Map<string, unknown>([
     ...(config?.usenet.providers ?? []).map(

@@ -992,10 +992,15 @@ export default function Setup() {
   const setIndexers = (update: Indexer[] | ((rows: Indexer[]) => Indexer[])) =>
     setCfg((current) => {
       const rows = current.indexers ?? [];
-      return {
-        ...current,
-        indexers: prioritizeNewRows(rows, typeof update === "function" ? update(rows) : update),
-      };
+      const indexers = prioritizeNewRows(
+        rows,
+        typeof update === "function" ? update(rows) : update,
+      );
+      const remaining = new Set(indexers.map((row) => row.id));
+      for (const [id, pending] of presetChanges.current) {
+        if (pending && !remaining.has(id)) presetChanges.current.delete(id);
+      }
+      return { ...current, indexers };
     });
   const patchProvider = (i: number, p: Partial<UsenetProvider>) =>
     setProviders(providers.map((x, j) => (j === i ? { ...x, ...p } : x)));
@@ -2062,7 +2067,10 @@ export default function Setup() {
                 {t("Import from Prowlarr")}
               </summary>
               <div className="mt-4">
-                <ProwlarrImport onImporting={setImporting} onImported={() => refreshImport()} />
+                <ProwlarrImport
+                  onImporting={setImporting}
+                  onImported={() => refreshImport().catch(() => {})}
+                />
               </div>
             </details>
           </div>

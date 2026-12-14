@@ -203,16 +203,23 @@ function initialHouseholdLanguage(input: {
   if (input.setupComplete || input.remembered != null) return saved;
 
   const fresh = freshHouseholdLanguage(input.browserLanguages);
-  const region = input.catalogRegion && input.catalogRegion !== "US" ? saved.region : fresh.region;
+  const hasAudio = input.audioLanguages.length > 0 || input.preferOriginal;
+  const hasSubtitle = input.subtitleLanguages.length > 0;
+  const catalogConfigured =
+    hasAudio ||
+    hasSubtitle ||
+    Boolean(input.catalogLanguage && input.catalogLanguage !== "en-US") ||
+    Boolean(input.catalogRegion && input.catalogRegion !== "US");
+  const region = catalogConfigured && input.catalogRegion ? saved.region : fresh.region;
   return {
     ...saved,
     region,
     metadata:
-      input.catalogLanguage && input.catalogLanguage !== "en-US"
+      catalogConfigured && input.catalogLanguage
         ? saved.metadata
         : metadataFor(fresh.console, region),
-    audio: input.audioLanguages.length || input.preferOriginal ? saved.audio : fresh.audio,
-    subtitle: input.subtitleLanguages.length ? saved.subtitle : fresh.subtitle,
+    audio: hasAudio ? saved.audio : fresh.audio,
+    subtitle: hasSubtitle ? saved.subtitle : fresh.subtitle,
   };
 }
 

@@ -224,7 +224,8 @@ func (x *Indexer) SearchWithOptions(ctx context.Context, req core.SearchRequest,
 		return res, err
 	}
 	core.NotePrivate(ctx, res.Releases)
-	bounded := opts.FirstResults || opts.MinResults > 0 || opts.WaitTimeout > 0 || len(res.Pending) > 0
+	bounded := core.IndexerSearchCacheOnly(ctx, req.Fresh) ||
+		opts.FirstResults || opts.MinResults > 0 || opts.WaitTimeout > 0 || len(res.Pending) > 0
 	var finish func([]core.Release)
 	if owner && !bounded {
 		finish = func(rels []core.Release) { x.FinishSearch(ctx, req, rels, gather) }
@@ -293,7 +294,7 @@ func (x *Indexer) warmAccountLists(ctx context.Context, req core.SearchRequest) 
 	if req.UsenetOnly || x.svc == nil || ctx.Err() != nil {
 		return
 	}
-	warm := !core.IsUnattendedSearch(ctx)
+	warm := !core.IndexerSearchCacheOnly(ctx, req.Fresh)
 	if warm {
 		purpose := core.IndexerPurpose(ctx)
 		warm = purpose == core.IndexerPurposeDetail || purpose == core.IndexerPurposePlayback
@@ -317,7 +318,7 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 	purpose, cacheOnly := core.IndexerPurpose(ctx), core.IndexerSearchCacheOnly(ctx, req.Fresh)
 	x.warmAccountLists(ctx, req)
 	var early *earlyChecks
-	if !req.UsenetOnly {
+	if !req.UsenetOnly && !cacheOnly {
 		early = x.earlyCacheChecks(ctx, arrived)
 	}
 	if early != nil {
@@ -386,6 +387,10 @@ func (x *Indexer) SearchWith(ctx context.Context, req core.SearchRequest, arrive
 		out = append(out, r)
 	}
 	if len(torrents) == 0 || core.HasIndexerStatusObserver(ctx) {
+		return out, nil
+	}
+	if cacheOnly {
+		x.rankAvailability(out, nil)
 		return out, nil
 	}
 	// One bulk availability call per provider that offers it: torrents

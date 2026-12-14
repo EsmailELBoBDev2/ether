@@ -760,7 +760,7 @@ func (c *Client) cachePut(ctx context.Context, key string, results []core.Releas
 	}
 	cfg := c.Config()
 	c.cacheWriter.put(&searchCacheWrite{client: c, cfg: cfg, indexer: indexerIDFor(cfg), identity: searchIdentity(cfg),
-		key: key, results: searchCacheSnapshot(results), private: private, expires: exp})
+		key: key, results: searchCacheSnapshot(results), private: private, expires: exp, elapsedExpiry: time.Now().Add(ttl)})
 }
 
 // --- caps cache ---

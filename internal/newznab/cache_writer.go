@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -32,6 +32,7 @@ type searchCacheWrite struct {
 	results           []core.Release
 	private           []string
 	expires           time.Time
+	elapsedExpiry     time.Time
 	indexer, identity string
 }
 
@@ -47,6 +48,7 @@ type searchCacheWriter struct {
 	nzbs     map[string]nzbCacheWrite
 	nzbBytes int
 	idle     chan struct{}
+	cancel   context.CancelFunc
 	closed   bool
 }
 
@@ -70,7 +72,15 @@ func (w *searchCacheWriter) put(job *searchCacheWrite) {
 	}
 	w.hot.Add(job.key, job)
 	if len(w.pending) >= searchCacheQueueLimit && w.pending[job.key] == nil {
-		return
+		var oldest *searchCacheWrite
+		for _, pending := range w.pending {
+			if oldest == nil || pending.elapsedExpiry.Before(oldest.elapsedExpiry) {
+				oldest = pending
+			}
+		}
+		delete(w.pending, oldest.key)
+		pendingSearchWrites.CompareAndDelete(searchWriteKey{w.db, oldest.key}, oldest)
+		job.client.log.Warn("newznab search cache queue full; replaced an older write")
 	}
 	if w.pending == nil {
 		w.pending = make(map[string]*searchCacheWrite)
@@ -83,7 +93,9 @@ func (w *searchCacheWriter) put(job *searchCacheWrite) {
 func (w *searchCacheWriter) startLocked() {
 	if w.idle == nil {
 		w.idle = make(chan struct{})
-		go w.run(context.Background())
+		ctx, cancel := context.WithCancel(context.Background())
+		w.cancel = cancel
+		go w.run(ctx)
 	}
 }
 
@@ -91,6 +103,7 @@ type nzbCacheWrite struct {
 	client *Client
 	rel    core.Release
 	body   []byte
+	queued time.Time
 }
 
 func (c *Client) nzbCacheKey(r core.Release) string {
@@ -111,11 +124,22 @@ func (c *Client) keepPlaybackNZB(ctx context.Context, r core.Release, body []byt
 	copyBody := bytes.Clone(body)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.closed && len(w.nzbs) < 8 && w.nzbBytes+len(body) <= 64<<20 && w.nzbs[key].body == nil {
+	for !w.closed && w.nzbs[key].body == nil && len(body) <= 64<<20 && (len(w.nzbs) >= 8 || w.nzbBytes+len(body) > 64<<20) {
+		var oldest string
+		for candidate, pending := range w.nzbs {
+			if oldest == "" || pending.queued.Before(w.nzbs[oldest].queued) {
+				oldest = candidate
+			}
+		}
+		w.nzbBytes -= len(w.nzbs[oldest].body)
+		delete(w.nzbs, oldest)
+		c.log.Warn("newznab payload queue full; replaced an older write")
+	}
+	if !w.closed && len(body) <= 64<<20 && w.nzbs[key].body == nil {
 		if w.nzbs == nil {
 			w.nzbs = make(map[string]nzbCacheWrite)
 		}
-		w.nzbs[key] = nzbCacheWrite{client: c, rel: r, body: copyBody}
+		w.nzbs[key] = nzbCacheWrite{client: c, rel: r, body: copyBody, queued: time.Now()}
 		w.nzbBytes += len(body)
 		w.startLocked()
 	}
@@ -174,10 +198,18 @@ func (w *searchCacheWriter) recentSearches(now time.Time, indexer string, limit 
 func (w *searchCacheWriter) close() {
 	w.mu.Lock()
 	w.closed = true
-	idle := w.idle
+	idle, stop := w.idle, w.cancel
 	w.mu.Unlock()
 	if idle != nil {
-		<-idle
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-idle:
+		case <-timer.C:
+			stop()
+			<-idle
+		}
+		stop()
 	}
 	w.budget.close()
 }
@@ -185,7 +217,13 @@ func (w *searchCacheWriter) close() {
 func (w *searchCacheWriter) run(ctx context.Context) {
 	for {
 		w.mu.Lock()
-		if len(w.pending) == 0 && len(w.nzbs) == 0 {
+		if ctx.Err() != nil || len(w.pending) == 0 && len(w.nzbs) == 0 {
+			if ctx.Err() != nil {
+				slog.Warn("newznab cache closed with pending writes", "searches", len(w.pending), "payloads", len(w.nzbs))
+				for _, job := range w.pending {
+					pendingSearchWrites.CompareAndDelete(searchWriteKey{w.db, job.key}, job)
+				}
+			}
 			w.pending = nil
 			w.nzbs, w.nzbBytes = nil, 0
 			close(w.idle)
@@ -211,12 +249,16 @@ func (w *searchCacheWriter) run(ctx context.Context) {
 		if nzbKey != "" && ctx.Err() == nil {
 			// Preserve the original indexer binding across reload.
 			if nzbKey == nzbWrite.client.nzbCacheKey(nzbWrite.rel) {
-				nzbWrite.client.persistPlaybackNZB(ctx, nzbWrite.rel, nzbWrite.body)
+				if err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+					return nzbWrite.client.persistPlaybackNZB(attempt, nzbWrite.rel, nzbWrite.body)
+				}); err != nil {
+					nzbWrite.client.log.Warn("newznab playback payload write unfinished", "outcome", logredact.ErrorKind(err))
+				}
 			}
 		}
 
 		w.mu.Lock()
-		if nzbKey != "" {
+		if nzbKey != "" && w.nzbs[nzbKey].queued == nzbWrite.queued {
 			delete(w.nzbs, nzbKey)
 			w.nzbBytes -= len(nzbWrite.body)
 		}
@@ -236,7 +278,7 @@ func (w *searchCacheWriter) flush(ctx context.Context, batch []*searchCacheWrite
 	var keys []any
 	overflow := make(map[string]string)
 	for _, job := range batch {
-		if ctx.Err() != nil || !job.client.now().Before(job.expires) {
+		if ctx.Err() != nil || !job.elapsedExpiry.IsZero() && !time.Now().Before(job.elapsedExpiry) {
 			continue
 		}
 		raw, ok := encodeCached(job.cfg, job.results, job.private)
@@ -254,12 +296,10 @@ func (w *searchCacheWriter) flush(ctx context.Context, batch []*searchCacheWrite
 	if len(values) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := w.persist(ctx, values, args, keys, overflow); err != nil {
-		if log := batch[0].client.log; debuggate.Enabled(ctx, log) {
-			log.Debug("newznab cache save failed", "outcome", logredact.ErrorKind(err))
-		}
+	if err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+		return w.persist(attempt, values, args, keys, overflow)
+	}); err != nil {
+		batch[0].client.log.Warn("newznab cache write unfinished", "outcome", logredact.ErrorKind(err))
 	}
 }
 
@@ -269,11 +309,11 @@ func (w *searchCacheWriter) persist(ctx context.Context, values []string, args, 
 		return err
 	}
 	defer done()
-	tx, err := w.db.BeginTx(ctx, nil)
+	tx, finish, err := store.BeginJoinedTx(ctx, w.db)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO newznab_cache(cache_key,indexer_id,results,expires_at) VALUES `+strings.Join(values, ",")+
 		` ON CONFLICT(cache_key) DO UPDATE SET results=excluded.results, expires_at=excluded.expires_at`, args...); err != nil {
 		return err

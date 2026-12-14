@@ -335,7 +335,10 @@ func (s *sourceOffers) Resolve(ctx context.Context, scope frontend.VersionScope,
 			return frontend.SourceOffer{}, err
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	// The selector and revocation checks are reads. SQLite's default
+	// transaction mode would acquire the writer for them.
+	opts := &sql.TxOptions{ReadOnly: store.DialectOf(s.db) == store.SQLite}
+	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
 		return frontend.SourceOffer{}, err
 	}

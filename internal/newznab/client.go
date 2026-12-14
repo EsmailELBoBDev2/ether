@@ -3787,12 +3787,8 @@ func (c *Client) keepNZB(ctx context.Context, r core.Release, body []byte) error
 	return nil
 }
 
-func (c *Client) persistPlaybackNZB(ctx context.Context, r core.Release, body []byte) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := c.putNZB(ctx, r, body, c.nzbIdentities(r)[1:]); err != nil && !store.IsWriteContention(err) {
-		c.log.Warn("could not store indexer release in vault", "outcome", logredact.ErrorKind(err))
-	}
+func (c *Client) persistPlaybackNZB(ctx context.Context, r core.Release, body []byte) error {
+	return c.putNZB(ctx, r, body, c.nzbIdentities(r)[1:])
 }
 
 func (c *Client) putNZB(ctx context.Context, r core.Release, body []byte, aliases []string) error {

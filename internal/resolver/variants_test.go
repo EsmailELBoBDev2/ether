@@ -580,6 +580,7 @@ func TestVariantsAlternativeCountSetting(t *testing.T) {
 		rel("c", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H.264-EDITH", 6000),
 		rel("d", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H.264-KiNGS", 5000),
 		rel("e", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H.264-NTb", 4000),
+		rel("f", "The.Signal.1999.1080p.WEB-DL.AAC2.0.H.264-NOGRP", 3000),
 	}
 	for _, tc := range []struct{ setting, want int }{{0, 0}, {1, 1}, {3, 3}, {9, 5}, {-2, 0}} {
 		cfg := testCfg()

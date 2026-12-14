@@ -6105,6 +6105,7 @@
   "m_0f8d798a2e1e6b": "No se encontraron coincidencias",
   "m_0f8edfd5434ec0": "No se han podido cargar las opciones: {error}",
   "m_0f90618417a9de": "Precalentamiento y precarga",
+  "m_0f90d2841a41c9": "Una versión por resolución",
   "m_0f9117ecd1e50e": {
     "many": "{count} canales elegidos a mano incluidos",
     "one": "{count} canal elegido a mano incluido",
@@ -10912,6 +10913,7 @@
   "m_1badf2d75631ed": "Se incluye todo lo de las fuentes.",
   "m_1bae0313b27b44": "Usa estas direcciones sin modificarlas. Sustituir el nombre del servidor por una dirección IP provoca una discrepancia con el nombre del certificado. Que aparezca una dirección no confirma que el acceso remoto funcione.",
   "m_1baee3b85aee1d": "Déjalo en 0 para el comportamiento integrado.",
+  "m_1baefff12ea10a": "Muestra Auto y una copia por cada resolución disponible. Esta opción sustituye las copias adicionales en el menú de versiones.",
   "m_1bb017459816e7": "RSS de listas de seguimiento de amigos",
   "m_1bb01f194b811f": "No hay guía de programación para las próximas horas.",
   "m_1bb22174345ab2": "De tu perfil fuera de casa",

@@ -50,6 +50,8 @@ type ReleaseVariant struct {
 	// Label is the viewer-facing name, e.g. "4K Dolby Vision Remux" or
 	// "1080p WEB-DL (High Compatibility)".
 	Label string `json:"label"`
+	// FixedLabel keeps a configured menu name when release facts are refreshed.
+	FixedLabel bool `json:"fixedLabel,omitempty"`
 	// Edition is the cut, e.g. "Director's Cut", "Extended", "IMAX"; empty
 	// for the theatrical/unspecified cut.
 	Edition string `json:"edition,omitempty"`

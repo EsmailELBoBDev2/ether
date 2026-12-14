@@ -380,6 +380,9 @@ func (s *Service) includeVideoCopyVersion(ctx context.Context, req core.ResolveR
 			}
 		}
 	}
+	if versions[0].FixedLabel {
+		return versions
+	}
 	if !hasCopy {
 		if limit <= 0 || limit > core.MaxVariants {
 			limit = core.MaxVariants

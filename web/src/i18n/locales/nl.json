@@ -5962,6 +5962,7 @@
   "m_0f8d798a2e1e6b": "Geen overeenkomsten gevonden",
   "m_0f8edfd5434ec0": "Keuzes konden niet worden geladen: {error}",
   "m_0f90618417a9de": "Opwarmen en prefetch",
+  "m_0f90d2841a41c9": "Eén versie per resolutie",
   "m_0f9117ecd1e50e": {
     "one": "{count} handmatig gekozen kanaal inbegrepen",
     "other": "{count} handmatig gekozen kanalen inbegrepen"
@@ -10659,6 +10660,7 @@
   "m_1badf2d75631ed": "Alles uit de bronnen is opgenomen.",
   "m_1bae0313b27b44": "Gebruik deze adressen ongewijzigd. Als u de hostnaam vervangt door een IP-adres, komt de certificaatnaam niet overeen. Een vermeld adres bewijst niet dat externe toegang werkt.",
   "m_1baee3b85aee1d": "Laat op 0 staan voor het ingebouwde gedrag.",
+  "m_1baefff12ea10a": "Toon Auto en één exemplaar per beschikbare resolutie. Dit vervangt de extra exemplaren in het versiemenu.",
   "m_1bb017459816e7": "Watchlist-RSS van vrienden",
   "m_1bb01f194b811f": "Geen tv-gids voor de komende uren.",
   "m_1bb22174345ab2": "Uit je profiel voor onderweg",

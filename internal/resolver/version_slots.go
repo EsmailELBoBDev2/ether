@@ -50,6 +50,14 @@ func parseVersionSlot(id string) (versionSlot, bool) {
 	return v, e == nil && v.id() == id
 }
 
+func (v versionSlot) matchesResolution(info core.ReleaseInfo) bool {
+	tier := info.ResolutionTier()
+	if v.Height == 480 {
+		return tier > 0 && tier < 720
+	}
+	return tier == v.Height
+}
+
 func (v versionSlot) placeholderHeight(profile core.QualityProfile) int {
 	height := v.Height
 	if height == 0 {
@@ -72,7 +80,9 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		if labels && req.ResumePlayback {
 			s.presentResumeAuto(req, versions)
 		}
-		versions = s.withMoreVersions(ctx, req, versions)
+		if !s.resolverCfg().OneVersionPerResolution {
+			versions = s.withMoreVersions(ctx, req, versions)
+		}
 	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
@@ -212,7 +222,9 @@ func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.Rel
 		} else {
 			auto.Info = estimateVariantInfo(req.Title, rel, nil)
 		}
-		auto.Label = releaseparse.WithStereoLabel(variantLabel(rel, "auto"), releaseparse.StereoLayout(rel, "", auto.Info))
+		if !auto.FixedLabel {
+			auto.Label = releaseparse.WithStereoLabel(variantLabel(rel, "auto"), releaseparse.StereoLayout(rel, "", auto.Info))
+		}
 	}
 	auto.Availability, auto.AvailabilityNote = core.VersionInstant, ""
 	auto.AutoSelectionReason = core.AutoResumeSource
@@ -502,6 +514,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	slots, picks := s.menuSlotPicks(profile, req, limit, langVersions, candidates, auto, titleVC)
 	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
+	onePerResolution := s.resolverCfg().OneVersionPerResolution
 	for i, slot := range slots {
 		placeholder := i >= len(picks) || picks[i].ID == ""
 		if i != 0 && placeholder && searchWarm {
@@ -535,7 +548,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			if i == 0 {
 				kind = "auto"
 			}
-			label = releaseparse.WithStereoLabel(variantLabel(r, kind), releaseparse.StereoLayout(r, "", info))
+			if !onePerResolution {
+				label = releaseparse.WithStereoLabel(variantLabel(r, kind), releaseparse.StereoLayout(r, "", info))
+			}
 		} else if i == 0 {
 			// Cold Auto still needs the bootstrap tracks clients use before
 			// admission. They do not name any known audio language (#624).
@@ -552,7 +567,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			// over Auto. Keep the selector so an explicit pick can search.
 			info = core.MediaInfo{Estimated: true, Duration: req.Title.Runtime}
 		}
-		v := core.ReleaseVariant{ID: slot.id(), Label: label, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
+		v := core.ReleaseVariant{ID: slot.id(), Label: label, FixedLabel: onePerResolution, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
 		if labels {
 			v.Remembered = i == 0 && autoRemembered
 			if i == 0 && !placeholder {
@@ -563,9 +578,11 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		}
 		out = append(out, v)
 	}
-	out = dedupeVersionSlots(out)
+	if !onePerResolution {
+		out = dedupeVersionSlots(out)
+	}
 	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)
-	if labels && req.Client.Protocol == "vela" && !req.Client.Download {
+	if !onePerResolution && labels && req.Client.Protocol == "vela" && !req.Client.Download {
 		seen := map[string]bool{}
 		added := 0
 		for _, candidate := range discCandidates {
@@ -587,7 +604,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			}
 		}
 	}
-	out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
+	if !onePerResolution {
+		out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
+	}
 	for i := range out {
 		v := &out[i]
 		v.AboveProfileLimit = !v.Auto && profile.MaxHeight > 0 && v.Release.Info.Height > profile.MaxHeight
@@ -641,7 +660,7 @@ func (s *Service) configuredSlots(profile core.QualityProfile, caps core.ClientC
 			add(versionSlot{Kind: "language", Language: lang})
 		}
 	}
-	if !cfg.AlternativesPerResolution && !perSource {
+	if !cfg.OneVersionPerResolution && !cfg.AlternativesPerResolution && !perSource {
 		addLanguages()
 		for n := 0; n < alts; n++ {
 			add(versionSlot{Kind: "alternative", Ordinal: n})
@@ -669,6 +688,12 @@ func (s *Service) configuredSlots(profile core.QualityProfile, caps core.ClientC
 		if h <= ceiling {
 			heights = append(heights, h)
 		}
+	}
+	if cfg.OneVersionPerResolution {
+		for _, h := range append(heights, 480) {
+			add(versionSlot{Kind: "resolution", Height: h})
+		}
+		return slots
 	}
 	if len(heights) == 0 {
 		heights = []int{min(480, ceiling)}
@@ -739,6 +764,15 @@ func slotLabel(v versionSlot) string {
 	switch v.Kind {
 	case "auto":
 		return "Auto"
+	case "resolution":
+		switch v.Height {
+		case 2160:
+			return "4K UHD"
+		case 480:
+			return "SD"
+		default:
+			return core.ResolutionLabel(0, v.Height)
+		}
 	case "alternative":
 		return fmt.Sprintf("Same-quality version %d", v.Ordinal+1)
 	case "distinct":
@@ -912,6 +946,14 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 		}
 		for _, c := range ranked {
 			r := c.rel
+			// Auto is a playback action. A resolution can show the same source.
+			if slot.Kind == "resolution" {
+				if slot.matchesResolution(r.Info) {
+					out[i] = r
+					return
+				}
+				continue
+			}
 			if used[r.ID] || (r.Size > 0 && sizes[r.Size]) {
 				continue
 			}
@@ -1020,6 +1062,13 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 			primary: func(c candidate) bool {
 				return languageCovered(s.releaseAudioLanguages(c.rel, original), slot.Language)
 			},
+			sameHeight: func(candidate) bool { return false },
+			stepDown:   func(candidate) bool { return false },
+		}
+	case "resolution":
+		return slotMatcher{
+			targetH:    slot.Height,
+			primary:    func(c candidate) bool { return slot.matchesResolution(c.rel.Info) },
 			sameHeight: func(candidate) bool { return false },
 			stepDown:   func(candidate) bool { return false },
 		}
@@ -1196,6 +1245,8 @@ func slotFallbackNote(slot versionSlot, targetHeight int, rel core.Release, trie
 	switch {
 	case slot.Kind == "language" && slot.Language != "":
 		wanted = releaseparse.LanguageDisplayName(slot.Language)
+	case slot.Kind == "resolution":
+		wanted = slotLabel(slot)
 	case slot.Kind == "tier" && slot.Height > 0:
 		wanted = fmt.Sprintf("%dp", slot.Height)
 		if slot.Source != "" {
@@ -1363,7 +1414,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		equivalent := releasepolicy.NewVersionFallback(offer, want)
 		matchesSlot := matcher.primary
 		matcher.primary = func(c candidate) bool {
-			if p.slot.Kind == "tier" && p.slot.Source != "" && !matchesSlot(c) {
+			if (p.slot.Kind == "resolution" || (p.slot.Kind == "tier" && p.slot.Source != "")) && !matchesSlot(c) {
 				return false
 			}
 			probe, _ := s.probedMediaFor(c.rel)

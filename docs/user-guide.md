@@ -758,6 +758,13 @@ and 1080p choices. Auto is unchanged and still follows your profile. **Offer
 higher versions** remains a separate opt-in for choices above the profile's
 resolution ceiling. These modes are off by default.
 
+For **Auto → 4K UHD → 1080p → 720p → SD**, open **Releases › Profiles ›
+Version menu**, turn on **One version per resolution**, and save. Ether shows
+one copy at each resolution with an eligible release, in that order. Choose a
+profile and device that allow 4K to see all five when those copies are available.
+The setting is off by default. It takes precedence over extra copies while on.
+You can also set `ETHER_ONE_VERSION_PER_RESOLUTION=true` on the server.
+
 For finer control, `resolver.sourceVersions` in `config.json` sets each source
 at each resolution to `"offer"`, `"required"` or `"off"` (an omitted cell is
 off), and replaces the single switch when present. Restart Ether after editing

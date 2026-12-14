@@ -137,14 +137,12 @@ func (i *instance) appearanceEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, available := i.profileIdentity(); available {
-		scope, err := i.grantScope(r.Context(), token, requestDevice(r))
-		if err != nil {
-			fail(w, err, r)
-			return
+		device := requestDevice(r)
+		if scope, err := i.grantScope(r.Context(), token, device); err == nil {
+			ctx, cancel := i.watchProfileScope(r.Context(), scope, device)
+			defer cancel()
+			r = r.WithContext(ctx)
 		}
-		ctx, cancel := i.watchProfileScope(r.Context(), scope, requestDevice(r))
-		defer cancel()
-		r = r.WithContext(ctx)
 	}
 	flush, ok := w.(http.Flusher)
 	if !ok {

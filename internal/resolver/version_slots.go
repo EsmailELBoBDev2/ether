@@ -65,13 +65,15 @@ func (v versionSlot) placeholderHeight(profile core.QualityProfile) int {
 // Cached release facts can label and order the choices for the requesting
 // device. Only the normal admission path opens a selected slot.
 func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, limit int, labels bool) (versions []core.ReleaseVariant, err error) {
-	if labels && req.ResumePlayback {
-		defer func() {
-			if err == nil {
-				s.presentResumeAuto(req, versions)
-			}
-		}()
-	}
+	defer func() {
+		if err != nil {
+			return
+		}
+		if labels && req.ResumePlayback {
+			s.presentResumeAuto(req, versions)
+		}
+		versions = s.withMoreVersions(ctx, req, versions)
+	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
 	req = s.withClientDeliveryBudget(req)
@@ -1003,6 +1005,12 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 		slotPick = picks[selected]
 	}
 	switch slot.Kind {
+	case "stream":
+		return slotMatcher{
+			primary:    func(c candidate) bool { return !localVersionRelease(c.rel) },
+			sameHeight: func(candidate) bool { return false },
+			stepDown:   func(candidate) bool { return false },
+		}
 	case "language":
 		// Failover stays in the chosen language: every height carrying
 		// it is primary, in ranked order, and nothing steps outside it.
@@ -1305,7 +1313,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	titleVC := s.viewerTitleChoiceForResolve(autoReq, nil)
 	showVC := s.viewerShowChoiceForResolve(autoReq)
 	slotProfile := p.profile
-	if s.resolverCfg().OfferHigherVersions && p.slot.Kind != "alternative" {
+	if s.resolverCfg().OfferHigherVersions && p.slot.Kind != "alternative" && p.slot.Kind != "stream" {
 		if relaxed, ok := relaxedVariantProfile(p.profile, p.req.Client); ok {
 			slotProfile = relaxed
 			if ranked, _, e := s.rankCandidatesLocal(ctx, autoReq, p.sreq, relaxed, results, p.trace, p.pinID, false); e == nil {
@@ -1330,7 +1338,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	}
 	// A named tier can be fulfilled by a matching release that the menu
 	// reserved for Auto. An ordinal still needs its own ranked pick.
-	allowFulfill := slotPick.ID != "" || p.slot.Kind == "language" ||
+	allowFulfill := slotPick.ID != "" || p.slot.Kind == "language" || p.slot.Kind == "stream" ||
 		(p.req.PreferredOnly && p.slot.Kind == "tier" && p.slot.Ordinal == 0)
 	matcher := s.newSlotMatcher(p.slot, p.selected, picks, auto, titleOriginalLanguage(t))
 	if shown.ID != "" {

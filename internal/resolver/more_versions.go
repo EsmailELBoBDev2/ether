@@ -1,0 +1,117 @@
+package resolver
+
+import (
+	"context"
+	"slices"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+)
+
+type streamingVersionKey struct{}
+
+func localVersionRelease(rel core.Release) bool {
+	return isNativeLocalFile(rel) || rel.GrantedLocalFile()
+}
+
+// Drop local copies before ranking, including copies nested under a different
+// release as fallbacks. Leave the shared search snapshot intact.
+func streamingVersionReleases(results []core.Release) []core.Release {
+	out := make([]core.Release, 0, len(results))
+	for _, rel := range results {
+		if localVersionRelease(rel) {
+			continue
+		}
+		if len(rel.Fallbacks) > 0 {
+			rel.Fallbacks = streamingVersionReleases(rel.Fallbacks)
+		}
+		out = append(out, rel)
+	}
+	return out
+}
+
+// withMoreVersions augments both the list and detail projections. Local
+// presence and release evidence are read by title. Opening this menu never
+// fills the search cache or opens a media source.
+func (s *Service) withMoreVersions(ctx context.Context, req core.ResolveRequest, versions []core.ReleaseVariant) []core.ReleaseVariant {
+	if req.Title == nil || req.Client.Download || req.Client.BroadcastBitrateKbps > 0 {
+		return versions
+	}
+	kind := req.Title.Key.Kind()
+	if kind != core.KindMovie && kind != core.KindEpisode {
+		return versions
+	}
+	if len(versions) == 0 || !versions[0].Auto {
+		return versions
+	}
+	auto := versions[0]
+	if !localVersionRelease(auto.Release) {
+		// A pin or in-progress source can intentionally lead Auto. Keep its
+		// existing playback and menu behavior.
+		if auto.Pinned || auto.Remembered || req.ResumePlayback {
+			return versions
+		}
+		files := s.nativeLocalFilesFor(ctx, req)
+		if len(files) == 0 {
+			return versions
+		}
+		ctx = forVersionMenu(core.WithLocalResponse(ctx))
+		search := s.cachedSearchRequest(req.Title)
+		decision := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+		req.Client = decision.caps
+		ranked, _, err := s.rankCandidatesLocal(ctx, req, search, decision.profile, files, nil, "", false)
+		ranked = s.autoVersionCandidates(req.Client, decision.profile, ranked)
+		if err != nil || len(ranked) == 0 {
+			return versions
+		}
+		local := s.moreVersionVariant(ctx, req, ranked[0].rel)
+		local.ID, local.Auto = auto.ID, true
+		versions = slices.Clone(versions)
+		versions[0] = local
+		if concreteStreamingVariant(auto) {
+			auto.ID, auto.Auto = auto.Release.ID, false
+			if !slices.ContainsFunc(versions[1:], func(v core.ReleaseVariant) bool { return v.Release.ID == auto.Release.ID }) {
+				versions = append(versions, auto)
+			}
+		}
+	}
+	if slices.ContainsFunc(versions[1:], concreteStreamingVariant) {
+		return versions
+	}
+	ctx = forVersionMenu(core.WithLocalResponse(ctx))
+	search := s.cachedSearchRequest(req.Title)
+	profile := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title))).profile
+	results, _ := s.peekSearchCache(searchCacheKey(search))
+	if len(results) > 0 && !usesPluginRanking(profile) {
+		ranked, _, err := s.rankCandidatesLocal(ctx, req, search, profile, streamingVersionReleases(results), nil, "", false)
+		for _, candidate := range s.autoVersionCandidates(req.Client, profile, ranked) {
+			if err == nil && !s.VersionSourceUnavailable(req.Title.Key, candidate.rel) {
+				return append(versions, s.moreVersionVariant(ctx, req, candidate.rel))
+			}
+		}
+	}
+	placeholder := core.Release{ID: core.MoreVersionsSelector}
+	return append(versions, core.ReleaseVariant{
+		ID: placeholder.ID, Release: placeholder, Availability: core.VersionFetch,
+		Info: core.MediaInfo{Estimated: true},
+	})
+}
+
+func concreteStreamingVariant(v core.ReleaseVariant) bool {
+	id := v.Release.ID
+	return !core.IsAutoVersionSelector(id) && !core.IsExplicitVersionSlotSelector(id) &&
+		!localVersionRelease(v.Release) && v.Availability != core.VersionUnavailable
+}
+
+func (s *Service) moreVersionVariant(ctx context.Context, req core.ResolveRequest, rel core.Release) core.ReleaseVariant {
+	info, ok := s.probedMediaFor(rel)
+	if !ok {
+		info = estimateVariantInfo(req.Title, rel, nil)
+	}
+	availability, note := s.classifyVariantAvailability(ctx, req.Title.Key, rel, false, true)
+	return core.ReleaseVariant{
+		ID: rel.ID, Release: rel, Info: info, Edition: rel.Info.Edition,
+		Label:        releaseparse.VersionLabelFromMedia(rel, info),
+		Availability: availability, AvailabilityNote: note,
+	}
+}

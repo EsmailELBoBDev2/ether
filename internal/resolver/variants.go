@@ -46,6 +46,9 @@ func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int
 			s.presentResumeAuto(req, versions)
 		}
 	}
+	if err == nil {
+		versions = s.withMoreVersions(ctx, req, versions)
+	}
 	return versions, err
 }
 

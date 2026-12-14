@@ -40,6 +40,8 @@ type StreamSource struct {
 	// Headers are request headers this input needs (a Stremio stream's
 	// proxy headers), sent after the source's own.
 	Headers map[string]string `json:"headers,omitempty"`
+	// PlaylistHeaderOverrides records which playlist headers the owner set or removed.
+	PlaylistHeaderOverrides []string `json:"playlistHeaderOverrides,omitempty"`
 
 	// The policy carries the resolved input's owner into playback. Its
 	// authorizer still checks current grants for each URL.
@@ -162,20 +164,29 @@ func mergeImportedStreams(imported, previous Channel) []StreamSource {
 	out := append([]StreamSource(nil), previous.StreamSources...)
 	// Only the import-owned entry follows refreshed playlist URLs. Removing that
 	// entry is an explicit owner override; refresh must not recreate it.
+	previousPlaylistID := stableID(previous.ID, "playlist")
+	importedPlaylistID := stableID(imported.ID, "playlist")
 	for i := range out {
-		playlist := out[i].ID == stableID(imported.ID, "playlist")
+		playlist := out[i].ID == previousPlaylistID
+		importedID := out[i].ID
 		if playlist {
 			out[i].URL = imported.StreamURL
+			// The parsed input's provisional ID can change with its headers.
+			importedID = importedPlaylistID
 		}
 		for _, src := range imported.StreamSources {
-			if src.ID != out[i].ID {
+			if src.ID != importedID {
 				continue
 			}
 			if out[i].AuthSourceID == "" && src.AuthSourceID != "" {
 				out[i].AuthSourceID = src.AuthSourceID
 			}
 			if playlist {
-				out[i].Headers = CleanInputHeaders(src.Headers)
+				if imported.PlaylistIdentity != nil {
+					out[i].Headers = refreshPlaylistHeaders(out[i], src.Headers)
+				} else {
+					out[i].Headers = CleanInputHeaders(src.Headers)
+				}
 			}
 			break
 		}

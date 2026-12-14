@@ -3062,7 +3062,11 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				c.InputMerge = previous.InputMerge
 				c.SuppressedAutoBackups = slices.Clone(previous.SuppressedAutoBackups)
 				c.OwnerStreamSources = previous.OwnerStreamSources
-				if fetched.AddonInputs {
+				if fetched.cachedLineup {
+					// A fallback fetch contains no new provider inputs. Use the
+					// latest stored inputs, including edits made during the fetch.
+					c.StreamSources, c.StreamURL = previous.StreamSources, previous.StreamURL
+				} else if fetched.AddonInputs {
 					c.StreamSources = mergeAddonStreams(c.StreamSources, previous.StreamSources)
 				} else {
 					c.StreamSources = mergeImportedStreams(c, previous)

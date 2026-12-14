@@ -751,6 +751,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel, revisio
 		c.Archive = old.Archive
 		c.ProviderAdult = old.ProviderAdult
 		if old.SourceID != "" {
+			rememberPlaylistHeaderEdits(c.StreamSources, old.StreamSources, stableID(c.ID, "playlist"))
 			if !old.CustomLogo && old.Logo == old.ProviderLogo && !c.CustomLogo && c.ProviderLogo != "" && c.Logo == c.ProviderLogo {
 				c.Logo = old.Logo
 				c.LogoMatched = old.LogoMatched

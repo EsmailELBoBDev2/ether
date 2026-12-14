@@ -242,7 +242,12 @@ func TestCalendarQueryPlansUseRangeIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := func(name, q string, args ...any) string {
-		rows, err := db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q, args...)
+		isPostgres := store.DialectOf(db) == store.Postgres
+		explain := "EXPLAIN QUERY PLAN "
+		if isPostgres {
+			explain = "EXPLAIN "
+		}
+		rows, err := db.QueryContext(ctx, explain+q, args...)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -251,18 +256,30 @@ func TestCalendarQueryPlansUseRangeIndexes(t *testing.T) {
 		for rows.Next() {
 			var id, parent, notused int
 			var detail string
-			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			dest := []any{&id, &parent, &notused, &detail}
+			if isPostgres {
+				dest = []any{&detail}
+			}
+			if err := rows.Scan(dest...); err != nil {
 				t.Fatal(err)
 			}
 			out += detail + "; "
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
 		}
 		return out
 	}
 	epPlan := check("episodes",
 		`SELECT key FROM catalog_titles WHERE type='episode' AND release_known=1 AND season>0 AND adult=0 AND show_key IN (?) AND released_ts>=? AND released_ts<? ORDER BY released_ts, key LIMIT ?`,
 		int64(core.ShowKey(900)), day(1).Unix(), day(30).Unix(), 500)
-	if !containsSub(epPlan, "catalog_titles_episode_aired") {
-		t.Fatalf("ScheduledShows did not use catalog_titles_episode_aired: %s", epPlan)
+	episodeSeek := containsSub(epPlan, "catalog_titles_episode_aired")
+	if store.DialectOf(db) == store.Postgres {
+		episodeSeek = (episodeSeek || containsSub(epPlan, "catalog_titles_season_episode_aired")) &&
+			containsSub(epPlan, "Index Cond: ((show_key =") && containsSub(epPlan, "released_ts >=") && containsSub(epPlan, "released_ts <")
+	}
+	if !episodeSeek {
+		t.Fatalf("ScheduledShows did not seek episodes by show and date: %s", epPlan)
 	}
 	popPlan := check("popular_movies",
 		`SELECT key FROM catalog_titles WHERE type='movie' AND adult=0 AND released_ts>=? AND released_ts<? AND popularity>0 ORDER BY popularity DESC, key LIMIT ?`,

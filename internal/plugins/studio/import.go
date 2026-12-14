@@ -103,13 +103,13 @@ func sourceFiles(pkg map[string][]byte) map[string]string {
 		if !utf8.Valid(b) {
 			continue
 		}
-		if source != "" && name == source {
-			out[name] = string(b)
+		if source != "" {
+			if name == source || (name != entry && name != entry+".map") {
+				out[name] = string(b)
+			}
 			continue
 		}
-		if strings.HasSuffix(name, ".map") ||
-			(source == "" && strings.HasPrefix(name, "dist/")) ||
-			(source != "" && name == entry) {
+		if strings.HasSuffix(name, ".map") || strings.HasPrefix(name, "dist/") {
 			continue
 		}
 		switch path.Ext(name) {
@@ -122,8 +122,10 @@ func sourceFiles(pkg map[string][]byte) map[string]string {
 	}
 	if source != "" {
 		delete(rt, studioSourceEntry)
+		rt["entry"] = source
+		out["manifest.json"] = prettyJSON(doc)
 		if js, _, _ := wasm.Compile(out, source); len(js) > 0 {
-			entry = source
+			return out
 		}
 		rt["entry"] = entry
 		out["manifest.json"] = prettyJSON(doc)

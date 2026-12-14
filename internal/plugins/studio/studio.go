@@ -1061,8 +1061,7 @@ func (s *Studio) buildInstallSource(ctx context.Context, id string) (plugins.Sou
 		for suffix := 2; ; suffix++ {
 			existing, hasEntry := byteFiles[entry]
 			_, hasMap := byteFiles[entry+".map"]
-			if (!hasEntry || (entry == sourceEntry && bytes.Equal(existing, comp.compiledJS))) &&
-				(!hasMap || len(comp.sourcemap) == 0) {
+			if !hasMap && (!hasEntry || (entry == sourceEntry && bytes.Equal(existing, comp.compiledJS))) {
 				break
 			}
 			entry = fmt.Sprintf("dist/plugin-%d.js", suffix)

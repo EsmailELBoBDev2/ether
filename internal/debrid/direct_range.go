@@ -2,11 +2,16 @@ package debrid
 
 import (
 	"context"
+	"math"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type directRangeKey struct{}
+
+type directTailKey struct{}
+
+const directPlaybackHeadroom = 1.5
 
 // A direct HTTP response owns one group of runs at a time. Keep their
 // flights until consumed so a fast later run cannot evict its own bytes
@@ -18,7 +23,7 @@ type directRange struct {
 
 func (s *httpSource) WithDirectRange(ctx context.Context, offset, length int64) context.Context {
 	f := s.f
-	if length < 8<<20 || offset < 0 || offset >= f.size || cap(f.conns) < 2 || f.isRateLimited() {
+	if length <= 2<<20 || offset < 0 || offset >= f.size || f.isRateLimited() {
 		return ctx
 	}
 	if p, _ := f.payload(); p.PluginStream {
@@ -30,19 +35,39 @@ func (s *httpSource) WithDirectRange(ctx context.Context, offset, length int64) 
 	})
 }
 
+// directCapacity uses the existing per-connection sample and the full
+// provider budget. Queueing behind another viewer is excluded from the sample.
+func (f *remoteFile) directCapacity() (limit int, perConnection float64, bitrate int64) {
+	_, configured, _ := f.e.tuning()
+	p, _ := f.payload()
+	hostCap, _ := f.e.limit.current(dialAddr(p.URL))
+	f.bmu.Lock()
+	perConnection = f.tput
+	f.bmu.Unlock()
+	return min(configured, cap(f.conns), hostCap), perConnection, f.bitrateFloor.Load()
+}
+
 func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int64) {
 	if first < r.groupEnd || first >= r.end {
 		return
 	}
-	_, conns, _ := f.e.tuning()
-	lanes := int64(min(conns, cap(f.conns), defaultHostConnections))
+	limit, rate, bitrate := f.directCapacity()
+	lanes := int64(limit)
+	if rate > 0 && bitrate > 0 {
+		lanes = int64(math.Ceil(min(float64(limit), directPlaybackHeadroom*float64(bitrate)/rate)))
+	}
+	windowRun := f.e.spanLimit(maxRun)
 	window := max(1, int64(maxReadAheadBytes)/f.e.block)
-	group := min(r.end-first, window, lanes*min(maxRun, window))
+	group := min(r.end-first, window, lanes*min(windowRun, window))
 	stride := (group + lanes - 1) / lanes
 	r.groupEnd = first + group
 	r.flights = make(map[int64]*blockFlight)
 	for lo := first; lo < r.groupEnd; lo += stride {
 		hi := min(lo+stride, r.groupEnd)
+		runCtx := ctx
+		if lo != first {
+			runCtx = context.WithValue(runCtx, directTailKey{}, true)
+		}
 		for idx := lo; idx < hi; idx++ {
 			f.bmu.Lock()
 			fl := f.flights[idx]
@@ -52,7 +77,10 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 				r.flights[idx] = fl
 			}
 			if !present {
-				f.startRunRecording(ctx, idx, hi-idx, fetchUrgent, false, r.flights)
+				if hi-idx > maxRun {
+					runCtx = context.WithValue(runCtx, spanFallbackKey{}, maxRun)
+				}
+				f.startRunRecording(runCtx, idx, hi-idx, fetchUrgent, false, r.flights)
 				break
 			}
 		}

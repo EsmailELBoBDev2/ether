@@ -126,9 +126,10 @@ type Engine struct {
 
 	// limit caps connections per media host across both owned transports;
 	// backoff spaces requests to a host whose connections keep failing.
-	limit   *connCap
-	gate    *hostGate
-	backoff *hostBackoff
+	limit     *connCap
+	gate      *hostGate
+	mediaGate *hostGate
+	backoff   *hostBackoff
 
 	// hcReplay and hedgeReplay refuse redirects: media reads whose link
 	// rides a remembered edge run through them, so a signed URL (and its
@@ -280,6 +281,11 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	e.limit = limit
 	e.gate = newHostGate(limit)
 	e.gate.log = e.log
+	e.mediaGate = newHostGate(limit)
+	e.mediaGate.limit = func(string) (int, time.Time) {
+		_, configured, _ := e.tuning()
+		return configured, time.Time{}
+	}
 	e.backoff = newHostBackoff(e.log)
 	if e.now == nil {
 		e.now = time.Now
@@ -1868,7 +1874,6 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	}()
 	start := first * f.e.block
 	end := min((first+int64(len(fls)))*f.e.block, f.size) - 1
-	began := f.e.now()
 	// A span run (a seek's first request or adaptive read-ahead longer
 	// than the plain limit) may meet a host that serves shorter ranges.
 	// Ask once again from the same offset, within both what the host
@@ -1945,6 +1950,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	f.ttfbNext++
 	f.bmu.Unlock()
 	var got int64
+	began := f.e.now()
 	bodyRetries := 0
 	var received bool
 	accountSample, _ := ctx.Value(accountSampleKey{}).(bool)
@@ -2058,6 +2064,15 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		}
 		f.hasMedia.Store(true)
 		got += int64(len(buf))
+		// Publish a completed body sample before waking the next range.
+		// Admission and retry delays are not per-connection throughput.
+		if i == len(fls)-1 && bodyRetries == 0 && got >= 2*f.e.block {
+			if elapsed := f.e.now().Sub(began); elapsed > 0 {
+				f.bmu.Lock()
+				f.tput = ewma(f.tput, float64(got)/elapsed.Seconds(), f.tput == 0)
+				f.bmu.Unlock()
+			}
+		}
 		remaining.Store(max(0, end+1-(idx*f.e.block+int64(len(buf)))))
 		f.e.stats.fetched.Add(1)
 		f.e.stats.bytes.Add(int64(len(buf)))
@@ -2076,12 +2091,6 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		// A published block belongs to the cache and its readers now; do
 		// not keep it alive until the rest of a long run has arrived.
 		fls[i] = nil
-	}
-	elapsed := f.e.now().Sub(began)
-	if got > 0 && elapsed > 0 {
-		f.bmu.Lock()
-		f.tput = ewma(f.tput, float64(got)/elapsed.Seconds(), f.tput == 0)
-		f.bmu.Unlock()
 	}
 	if err != nil || bodyRetries != 0 || ctx.Err() != nil || reqCtx.Err() != nil || httpCtx.Err() != nil {
 		bodyElapsed = 0
@@ -2153,6 +2162,9 @@ func inheritReadPriority(dst, src context.Context) context.Context {
 func gateUrgent(ctx context.Context) bool {
 	if demand, _ := ctx.Value(playheadDemandKey{}).(*atomic.Bool); demand != nil && demand.Load() {
 		return true
+	}
+	if ctx.Value(directTailKey{}) != nil {
+		return false
 	}
 	mode, ok := ctx.Value(fetchModeKey{}).(fetchMode)
 	return (!ok || mode == fetchUrgent || mode == fetchDurable || mode == fetchMetadata) && callerUrgent(ctx)
@@ -2801,6 +2813,10 @@ type admittedRequest struct {
 
 // admitted, when set, runs once the request holds its connection slot and
 // host admission, and returns what to send; its error fails the request.
+// All media requests share the configured budget. The separate host gate
+// still enforces the CDN's socket limit and its temporary cooldowns.
+const mediaBudget = "debrid media"
+
 func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urgent bool, slots chan struct{}, admitted func() (admittedRequest, error)) (*http.Response, timing, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, timing{}, err
@@ -2926,6 +2942,14 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 		<-slots
 		return nil, timing{}, err
 	}
+	shared, err := e.mediaGate.acquire(ctx, mediaBudget, priorityFor(ctx), preempt)
+	if err != nil {
+		host()
+		<-slots
+		return nil, timing{}, err
+	}
+	releaseHost := host
+	host = func() { releaseHost(); shared() }
 	// Bind the first-byte policy after admission, which may replace the link.
 	p, _ := ctx.Value(directKey{}).(Payload)
 	caller, _ := ctx.Value(pluginReadCallerKey{}).(context.Context)
@@ -3030,8 +3054,14 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 				<-slots
 				return
 			}
+			hedgeShared, ok := e.mediaGate.tryAcquire(mediaBudget)
+			if !ok {
+				hedgeHost()
+				<-slots
+				return
+			}
 			e.stats.hedges.Add(1)
-			launch(e.hedge, true, nil, hedgeHost)
+			launch(e.hedge, true, nil, func() { hedgeHost(); hedgeShared() })
 			pending++
 		}
 	}

@@ -127,12 +127,18 @@ func (r *KindResolver) recordKindSearch(ctx context.Context, pluginID string, it
 	r.saveKindTrace(ctx, pluginID, tr)
 }
 
-func (r *KindResolver) recordKindDecision(ctx context.Context, pluginID string, item core.KindItem, winner core.PlayableSource, sources []core.PlayableSource, failover bool, err error, contractFailures ...kindstream.SourceFailure) {
+func (r *KindResolver) recordKindDecision(ctx context.Context, pluginID string, item core.KindItem, winner core.PlayableSource, sources []core.PlayableSource, failover bool, skipReason string, err error, contractFailures ...kindstream.SourceFailure) {
 	if !r.recordsKindTrace(ctx) {
 		return
 	}
 	tr := r.kindTrace(ctx, item)
 	tr.Failover = failover
+	if err == nil && skipReason != "" {
+		if r.mgr != nil {
+			skipReason = r.mgr.RedactDiagnostic(ctx, pluginID, skipReason)
+		}
+		tr.PlaybackReason = textclip.Bytes(strings.Join(strings.Fields(logredact.Source(skipReason)), " "), 512)
+	}
 	var decision *kindDecisionError
 	switch {
 	case errors.As(err, &decision):
@@ -218,6 +224,30 @@ func kindFailureReason(err error) string {
 		return core.ErrReleaseRejected.Error()
 	}
 	return core.ErrSourceUnavailable.Error()
+}
+
+// Read diagnostics independently so malformed optional fields cannot break
+// an otherwise playable resolve reply.
+func kindSourceSkipReason(body json.RawMessage) string {
+	type diagnostic struct {
+		SkipReason     json.RawMessage `json:"skipReason"`
+		FallbackReason json.RawMessage `json:"fallbackReason"`
+		Reason         json.RawMessage `json:"reason"`
+	}
+	var reply struct {
+		diagnostic
+		Debug diagnostic `json:"debug"`
+	}
+	_ = json.Unmarshal(body, &reply)
+	for _, d := range []diagnostic{reply.diagnostic, reply.Debug} {
+		for _, field := range []json.RawMessage{d.SkipReason, d.FallbackReason, d.Reason} {
+			var reason string
+			if json.Unmarshal(field, &reason) == nil && strings.TrimSpace(reason) != "" {
+				return reason
+			}
+		}
+	}
+	return ""
 }
 
 type kindRejectionDetail struct {

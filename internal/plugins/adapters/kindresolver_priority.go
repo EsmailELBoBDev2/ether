@@ -86,10 +86,11 @@ func needsPriorityProbe(order plugins.PlaybackOrder, saved core.PlayableSource) 
 }
 
 type priorityOpen struct {
-	bytes kindstream.ByteSource
-	src   core.PlayableSource
-	parts []core.KindItemPart
-	err   error
+	skipReason string
+	bytes      kindstream.ByteSource
+	src        core.PlayableSource
+	parts      []core.KindItemPart
+	err        error
 }
 
 func startPriorityOpen(ctx context.Context, open func() priorityOpen) <-chan priorityOpen {
@@ -136,9 +137,10 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 			return r.isSourceBackingOff(candidate) || !preferredToSaved(order, candidate, saved)
 		})
 		bs, src, err := kindstream.OpenSources(probeCtx, candidates, r.kindstreamDeps(ctx, rec, lib, item, partIdx, nil))
-		return priorityOpen{bytes: bs, src: src, parts: answer.parts, err: err}
+		return priorityOpen{bytes: bs, src: src, parts: answer.parts, skipReason: answer.skipReason, err: err}
 	})
 	probeDeadline := probeCtx.Done()
+	var skipReason string
 	for savedDone != nil || preferredDone != nil {
 		select {
 		case <-ctx.Done():
@@ -150,6 +152,7 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 			savedDone = nil
 		case preferred := <-preferredDone:
 			preferredDone, probeDeadline = nil, nil
+			skipReason = preferred.skipReason
 			if preferred.err == nil {
 				if result.bytes != nil {
 					_ = result.bytes.Close()
@@ -160,5 +163,6 @@ func (r *KindResolver) openWithSourcePriority(ctx context.Context, rec pluginite
 			preferredDone, probeDeadline = nil, nil
 		}
 	}
+	result.skipReason = skipReason
 	return result, false
 }

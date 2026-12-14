@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
+	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
 // savedWinnerEnv is one plugin track whose /resolve answers a single fresh
@@ -349,5 +351,46 @@ func TestSavedWinnerSurvivesPriorityProbeDeadline(t *testing.T) {
 	}
 	if id := e.savedID(t); id != "saved" {
 		t.Fatalf("saved winner = %q, want saved", id)
+	}
+}
+
+func TestSuccessfulPluginFallbackRecordsSkipReason(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		saved      bool
+		diagnostic string
+	}{
+		{"fresh resolve", false, `"skipReason":"First source unavailable until 18:05. See https://media.example/private"`},
+		{"saved fallback", true, `"debug":{"reason":"First source unavailable until 18:05. See https://media.example/private"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			history := resolver.New(nil, nil, nil, config.Defaults(""), resolver.Options{})
+			t.Cleanup(func() { _ = history.Close() })
+			e := newSavedWinnerEnv(t, func(deps *adapters.KindResolverDeps) {
+				deps.Resolver = history
+			}, savedWinnerPriorityFixture{
+				order: []string{"fresh", "saved"},
+				resolve: func(context.Context) (plugins.Response, error) {
+					return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(
+						`{"sources":[{"id":"saved","pattern":"range","mime":"audio/flac","url":"https://media.example/saved.flac"}],` + tc.diagnostic + `}`)}, nil
+				},
+			})
+			if tc.saved {
+				e.save(t, rangeSource("saved", "/saved.flac"))
+			}
+			if got := e.play(t); got != "audio:/saved.flac" {
+				t.Fatalf("played %q, want fallback", got)
+			}
+			ctx := context.Background()
+			rows, _, err := history.History(ctx, resolver.HistoryFilter{TitleKey: e.item.Key})
+			const want = "First source unavailable until 18:05. See [url]"
+			if err != nil || len(rows) != 1 || rows[0].PlaybackReason != want || rows[0].Error != "" || rows[0].ReleaseID == "" {
+				t.Fatalf("history should show a successful fallback and its reason: %+v, err=%v", rows, err)
+			}
+			entry, err := history.HistoryEntry(ctx, rows[0].ID)
+			if err != nil || entry.Trace == nil || entry.Trace.PlaybackReason != want {
+				t.Fatalf("trace should show the redacted reason: %+v, err=%v", entry.Trace, err)
+			}
+		})
 	}
 }

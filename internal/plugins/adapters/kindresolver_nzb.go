@@ -83,7 +83,7 @@ func (r *KindResolver) openSavedKindSource(ctx context.Context, rec pluginitems.
 	}
 	openCtx, cancel := withHardTimeout(newznab.WithVaultedPluginNZB(ctx), r.candidateOpenTimeout)
 	defer cancel()
-	media, err := r.openSingleSource(openCtx, rec, lib, item, partIdx, src, false, nil, nil)
+	media, err := r.openSingleSource(openCtx, rec, lib, item, partIdx, src, false, kindResolveResult{})
 	if ctx.Err() == nil && (errors.Is(err, core.ErrSourceUnavailable) || errors.Is(err, releasehealth.ErrBlocked)) {
 		return nil, nil
 	}

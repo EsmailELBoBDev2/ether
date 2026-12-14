@@ -3,11 +3,15 @@ package builtin
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -117,7 +121,7 @@ func channelBuilderTools(d Deps) []tools.Tool {
 		"items":      map[string]any{"type": "array", "maxItems": 200, "description": "Exact catalogue selections; when non-empty these replace collection/filter/sources in this block", "items": itemSchema},
 		"collection": map[string]any{"type": "integer", "minimum": 1}, "filter": filterSchema,
 	}}
-	return []tools.Tool{tool(tools.Tool{Name: "livetv_channel_apply", OpenWorld: true, Title: "Apply channel", Description: `Propose creating or updating a virtual channel. Returns a reviewable before/after and never writes until owner approval. Submit channel programming fields (unrelated access and stream settings are preserved): id (empty for new), name, number, kind=virtual, enabled, items [{key,title}], collection, filter, sources, blocks [{name,start,end,days,items,mode,collection,filter,sources}], mode (order,shuffle,random,marathon,newest), timezone, look. Catalogue and collection keys must be JSON numbers, not strings. Copy the selection object for each title from catalog_search; never use a TMDB/IMDb id or a result position. Non-empty explicit items are authoritative and replace collection/filter/sources at the same channel or block scope. Filters use {type:"movie"|"show",genres:["Comedy"],yearFrom:1980,yearTo:1989,minVotes:100,minRating:6}. Prefer bounded collection/filter sources only when they express the requested set; enumerate exact search results for a finite named set that the filter cannot express. Ether resolves explicit keys and supplies canonical titles and runtimes. No theme or branding: omit style and channel.look; do not call look_draft. Optional style is a complete validated 9-role On Air look from look_draft (covering ident, upnext, tonight, break, back, offair, welcome, lowerthird, bug); complete all 9 roles before calling livetv_channel_apply. It is saved only on Apply. commercialLinks holds at most 30 HTTPS YouTube/Vimeo video links, downloaded only on Apply, each limited to 120 seconds. Use web_search to find links from search terms first. Preserve all unrelated fields on updates.`, InputSchema: schema(map[string]any{"editorChannel": map[string]any{"type": "object", "additionalProperties": true, "description": "Host-provided unsaved channel; never set this yourself"}, "expectedRevision": pString("Opaque revision for approval replay; omit on first proposal", 64), "channel": map[string]any{"type": "object", "description": "Channel programming. For a new channel provide name and number. Optional fields may be omitted; no theme means omit look and style.", "additionalProperties": true, "properties": map[string]any{
+	return []tools.Tool{tool(tools.Tool{Name: "livetv_channel_apply", OpenWorld: true, Title: "Apply channel", Description: `Propose creating or updating a virtual channel. Returns a reviewable before/after and never writes until owner approval. Submit channel programming fields (unrelated access and stream settings are preserved): id (empty for new), name, number, kind=virtual, enabled, items [{key,title}], collection, filter, sources, blocks [{name,start,end,days,items,mode,collection,filter,sources}], mode (order,shuffle,random,marathon,newest), timezone, look. Catalogue and collection keys must be JSON numbers, not strings. Copy the selection object for each title from catalog_search; never use a TMDB/IMDb id or a result position. Non-empty explicit items are authoritative and replace collection/filter/sources at the same channel or block scope. Filters use {type:"movie"|"show",genres:["Comedy"],yearFrom:1980,yearTo:1989,minVotes:100,minRating:6}. Prefer bounded collection/filter sources only when they express the requested set; enumerate exact search results for a finite named set that the filter cannot express. Ether resolves explicit keys and supplies canonical titles and runtimes. No theme or branding: omit style and channel.look; do not call look_draft. Optional style is a complete validated 9-role On Air look from look_draft (covering ident, upnext, tonight, break, back, offair, welcome, lowerthird, bug); complete all 9 roles before calling livetv_channel_apply. It is saved only on Apply. commercialLinks holds at most 30 HTTPS YouTube/Vimeo video links, downloaded only on Apply, each limited to 120 seconds. Use web_search to find links from search terms first. Preserve all unrelated fields on updates.`, InputSchema: schema(map[string]any{"editorChannel": map[string]any{"type": "object", "additionalProperties": true, "description": "Host-provided unsaved channel; never set this yourself"}, "expectedRevision": pString("Opaque revision for approval replay; omit on first proposal", 64), "applyId": pString("Internal approval identifier; omit on first proposal", 32), "channel": map[string]any{"type": "object", "description": "Channel programming. For a new channel provide name and number. Optional fields may be omitted; no theme means omit look and style.", "additionalProperties": true, "properties": map[string]any{
 		"id":   pString("Existing channel id; omit for a new channel", 128),
 		"name": pString("Channel name", 120), "number": pString("Channel number as a string, e.g. 101", 32),
 		"kind": pEnum("Channel kind", "virtual"), "enabled": pBool("Whether the channel is enabled"),
@@ -174,7 +178,6 @@ func channelBuilderTools(d Deps) []tools.Tool {
 				return tools.Result{}, tools.Userf("only virtual channels can be programmed")
 			}
 			before = &v
-			var err error
 			original, err = recordChannelRevision(in, livetv.ChannelRevision(v))
 			if err != nil {
 				return tools.Result{}, err
@@ -308,50 +311,138 @@ func channelBuilderTools(d Deps) []tools.Tool {
 			details = append(details, tools.ProposalDetail{Label: "Commercial", Value: link})
 		}
 
+		applyID := channelApplyID(ctx, in)
+		creating := before == nil
+		var mu sync.Mutex
+		var applied *livetv.Channel
+		var lookID, reelID string
 		result := propose("Apply channel", fmt.Sprintf("Apply programming and branding for %q", c.Name), details, in, func(ctx context.Context) (tools.Result, error) {
-			if before != nil && editor == nil {
-				current, err := w.Channel(ctx, c.ID)
-				if err != nil {
-					return tools.Result{}, err
-				}
-				if livetv.ChannelRevision(current) != original {
-					return tools.Result{}, channelChanged()
+			mu.Lock()
+			defer mu.Unlock()
+			if applied != nil {
+				return channelApplyResult(*applied), nil
+			}
+
+			draft := c
+			if c.Look != nil {
+				look := *c.Look
+				draft.Look = &look
+			}
+			if creating {
+				draft.ID = applyID
+			}
+			if editor == nil {
+				current, err := w.Channel(ctx, draft.ID)
+				if creating {
+					if err == nil {
+						return channelApplyResult(current), nil
+					}
+					if !errors.Is(err, core.ErrNotFound) {
+						return tools.Result{}, err
+					}
+				} else {
+					if err != nil {
+						return tools.Result{}, err
+					}
+					if livetv.ChannelRevision(current) != original {
+						return tools.Result{}, channelChanged()
+					}
 				}
 			}
 			if stylePtr != nil {
-				style := *stylePtr
-				style.ID = ""
-				style.ChannelIDs = nil
-				l, err := d.OnAir.SaveLook(ctx, style)
-				if err != nil {
-					return tools.Result{}, err
+				if lookID == "" {
+					style := *stylePtr
+					style.ID = approvalResourceID(applyID, "look")
+					style.ChannelIDs = nil
+					l, err := d.OnAir.SaveLook(ctx, style)
+					if err != nil {
+						return tools.Result{}, err
+					}
+					lookID = l.ID
 				}
-				if c.Look == nil {
-					c.Look = &livetv.ChannelLook{Ident: true, UpNext: true, OffAir: true}
+				if draft.Look == nil {
+					draft.Look = &livetv.ChannelLook{Ident: true, UpNext: true, OffAir: true}
 				}
-				c.Look.LookID = l.ID
+				draft.Look.LookID = lookID
 			}
 			if len(input.Links) > 0 {
-				reel, err := commercials.ImportChannelCommercials(ctx, c.Name, input.Links)
-				if err != nil {
-					return tools.Result{}, err
+				if reelID == "" {
+					var reel onair.Reel
+					var err error
+					if importer, ok := commercials.(interface {
+						ResumeChannelCommercials(context.Context, string, string, []string) (onair.Reel, error)
+					}); ok {
+						reel, err = importer.ResumeChannelCommercials(ctx, approvalResourceID(applyID, "reel"), draft.Name, input.Links)
+					} else {
+						reel, err = commercials.ImportChannelCommercials(ctx, draft.Name, input.Links)
+					}
+					if err != nil {
+						return tools.Result{}, err
+					}
+					reelID = reel.ID
 				}
-				if c.Look == nil {
-					c.Look = &livetv.ChannelLook{}
+				if draft.Look == nil {
+					draft.Look = &livetv.ChannelLook{}
 				}
-				c.Look.ReelID = reel.ID
-				c.Look.BreakContent = "reel"
-				c.Look.Breaks = "between"
-				c.Look.BreakSeconds = 120
-				c.Look.Placement = "insert"
+				draft.Look.ReelID = reelID
+				draft.Look.BreakContent = "reel"
+				draft.Look.Breaks = "between"
+				draft.Look.BreakSeconds = 120
+				draft.Look.Placement = "insert"
 			}
 			if editor != nil {
-				return tools.Result{Data: map[string]any{"channel": c}}, nil
+				applied = &draft
+				return channelApplyResult(draft), nil
 			}
-			saved, err := w.SaveChannel(ctx, c)
-			return tools.Result{Data: map[string]any{"channel": saved}}, err
+			saved, err := saveReviewedChannel(ctx, w, draft, original, creating)
+			if err == nil {
+				applied = &saved
+			}
+			return channelApplyResult(saved), err
 		})
 		result.Data = map[string]any{"channel": c, "style": stylePtr, "before": before, "status": "proposed"}
 		return result, nil
 	}})}
+}
+
+func channelApplyID(ctx context.Context, input map[string]any) string {
+	if tools.IsApprovalReplay(ctx) {
+		if id, ok := input["applyId"].(string); ok && len(id) == 32 {
+			if _, err := hex.DecodeString(id); err == nil {
+				return id
+			}
+		}
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		panic(err)
+	}
+	encoded := hex.EncodeToString(id[:])
+	input["applyId"] = encoded
+	return encoded
+}
+
+func approvalResourceID(applyID, resource string) string {
+	sum := sha256.Sum256([]byte(applyID + ":" + resource))
+	return hex.EncodeToString(sum[:16])
+}
+
+func channelApplyResult(channel livetv.Channel) tools.Result {
+	return tools.Result{Data: map[string]any{"channel": channel}}
+}
+
+func saveReviewedChannel(ctx context.Context, writer channelLookWriter, draft livetv.Channel, revision string, creating bool) (livetv.Channel, error) {
+	if w, ok := writer.(interface {
+		SaveChannelRevision(context.Context, livetv.Channel, string) (livetv.Channel, error)
+	}); ok {
+		saved, err := w.SaveChannelRevision(ctx, draft, revision)
+		if errors.Is(err, livetv.ErrChannelChanged) {
+			if creating {
+				return w.Channel(ctx, draft.ID)
+			}
+			return livetv.Channel{}, channelChanged()
+		}
+		return saved, err
+	}
+	return writer.SaveChannel(ctx, draft)
 }

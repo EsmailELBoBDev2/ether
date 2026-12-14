@@ -1228,6 +1228,15 @@ func (s *Service) DraftChannel(ctx context.Context, c Channel) (Channel, error) 
 }
 
 func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
+	return s.saveChannel(ctx, c, nil)
+}
+
+// SaveChannelRevision saves a reviewed edit. An empty revision requires a new ID.
+func (s *Service) SaveChannelRevision(ctx context.Context, c Channel, revision string) (Channel, error) {
+	return s.saveChannel(ctx, c, &revision)
+}
+
+func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) (Channel, error) {
 	if c.ID == "" {
 		c.ID = randomID()
 	}
@@ -1258,7 +1267,7 @@ func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
 	if err := validateChannel(&c); err != nil {
 		return c, err
 	}
-	invalidated, err := s.saveChannelWithMerges(ctx, &c)
+	invalidated, err := s.saveChannelWithMerges(ctx, &c, revision)
 	if err == nil {
 		if !c.Enabled {
 			s.cancelGraphics(c.ID)

@@ -74,9 +74,6 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		}
 		check, _ := s.titleCheck(ctx, t.Key)
 		state := check.state
-		if !check.next.IsZero() && check.state != "" {
-			row.NextCheck = check.next.Unix()
-		}
 		row.Reason = check.reason
 		src := evidence[t.Key]
 		switch {

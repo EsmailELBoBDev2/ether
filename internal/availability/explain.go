@@ -37,9 +37,6 @@ func (s *Service) Explain(ctx context.Context, key core.RatingKey) (TitleEvidenc
 	if !check.checked.IsZero() {
 		out.CheckedAt = check.checked.Unix()
 	}
-	if !check.next.IsZero() {
-		out.NextCheck = check.next.Unix()
-	}
 	if visible {
 		if check.state == "found" || s.isGateOpen(ctx, input.gatePolicy, key) || s.hasPlayableObservation(ctx, key) {
 			out.Code = "playable"

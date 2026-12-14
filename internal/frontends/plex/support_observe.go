@@ -4,11 +4,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 )
 
 func (s *Server) observeRequest(r *http.Request, sr *requestlog.Recorder, elapsed time.Duration) {
@@ -46,6 +47,18 @@ func (s *Server) observeRequest(r *http.Request, sr *requestlog.Recorder, elapse
 		if sr.Sampling {
 			ev.Response = summarizePlexResponse(sr.Sample, sr.Truncated, sr.Header().Get("Content-Encoding"))
 		}
+	} else if frontend.DiagnosticPlaybackRequestPath(r.URL.Path) {
+		result := ev
+		result.Kind = frontend.DiagnosticKindRequest
+		result.Duration = elapsed
+		result.Cancelled = r.Context().Err() != nil
+		result.DBQueries, result.DBTime = s.exp().RequestDatabaseObservation(r.Context())
+		if pr.User == nil {
+			result.DeviceKey = ""
+		}
+		s.svc().support.ObservePlayback(result)
+		// Keep idle classification events coalescible across segment requests.
+		ev.AttemptKey = ""
 	} else if status >= 400 && kind == frontend.DiagnosticKindDevice && pr.User != nil {
 		// ClassifyRequest maps most paths to a bare device sighting, which
 		// the recorder never ring-buffers. A rejection on such a path (a
@@ -169,7 +182,7 @@ func (s *Server) supportEvent(pr *Request, kind frontend.DiagnosticKind) fronten
 // Capture the authenticated receipt before a long media handler can block.
 // A start has no response status and does not imply successful delivery.
 func (s *Server) observePlaybackRequestStart(r *http.Request, pr *Request) {
-	if s.svc().support == nil || !s.svc().support.Recording() || pr == nil || pr.User == nil || !frontend.DiagnosticPlaybackRequestPath(r.URL.Path) {
+	if s.svc().support == nil || pr == nil || pr.User == nil || !frontend.DiagnosticPlaybackRequestPath(r.URL.Path) {
 		return
 	}
 	pr.supportAttempt = rand.Text()
@@ -180,6 +193,10 @@ func (s *Server) observePlaybackRequestStart(r *http.Request, pr *Request) {
 	}
 	ev := s.supportEvent(pr, frontend.DiagnosticKindRequestStarted)
 	ev.Method, ev.Route = r.Method, r.URL.Path
+	if !s.svc().support.Recording() {
+		s.svc().support.ObservePlayback(ev)
+		return
+	}
 	ev.Query = frontend.SafeDiagnosticQuery(r.URL.Query())
 	ev.Range = supportRange(r.Header.Get("Range"))
 	ev.Client = s.supportClientFacts(pr, s.declaredCaps(pr), "request")

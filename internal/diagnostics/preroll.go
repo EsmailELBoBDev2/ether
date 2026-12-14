@@ -87,10 +87,12 @@ func playbackHistory(e Event) (historyEntry, bool) {
 		viewer: e.ViewerID, status: e.Status, bytes: max(0, e.Bytes), duration: e.Duration,
 		dbQueries: e.DBQueries, dbTime: e.DBTime, cancelled: e.Cancelled, unidentified: e.Uncorrelated,
 	}
-	if key, dropped := boundKey(e.DeviceKey); key != "" {
-		h.device = sha256.Sum256([]byte(key))
-	} else if dropped {
-		h.unidentified = true
+	if e.ViewerID != 0 {
+		if key, dropped := boundKey(e.DeviceKey); key != "" {
+			h.device = sha256.Sum256([]byte(key))
+		} else if dropped {
+			h.unidentified = true
+		}
 	}
 	if key, _ := boundKey(e.AttemptKey); key != "" {
 		h.attempt = sha256.Sum256([]byte("ether-support-alias:attempt:" + key))

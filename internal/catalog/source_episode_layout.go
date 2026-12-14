@@ -73,7 +73,7 @@ func (c *Catalog) readEpisodeLayout(ctx context.Context, show *core.Title, order
 		}
 		rows, err := c.db.QueryContext(ctx, `SELECT t.key,t.tmdb_id,t.tvdb,t.imdb,t.season,t.episode,
  COALESCE(p.air_ts,CASE WHEN evidence.earliest_ts=t.released_ts THEN 0 ELSE t.released_ts END)
- FROM catalog_titles t
+	 FROM catalog_titles t`+c.indexedBy("catalog_titles_show")+`
  LEFT JOIN catalog_episode_provider_air p ON p.key=t.key
  LEFT JOIN catalog_episode_release evidence ON evidence.key=t.key
  WHERE t.show_key=? AND t.type='episode' AND t.key<5000000000000000 ORDER BY t.season,t.episode,t.key`, show.Key)
@@ -248,7 +248,7 @@ func (c *Catalog) EpisodeGap(ctx context.Context, show core.RatingKey) ([]Episod
 			}
 		} else if order == tmdbAired && !show.Allocated() {
 			var n int
-			err = c.db.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(child_count),0) FROM catalog_titles WHERE show_key=? AND type='season'`, show).Scan(&n, &item.Count)
+			err = c.db.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(child_count),0) FROM catalog_titles`+c.indexedBy("catalog_titles_show_seasons")+` WHERE show_key=? AND type='season'`, show).Scan(&n, &item.Count)
 			if err != nil {
 				return nil, err
 			}

@@ -192,6 +192,10 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			stats.TrackOpenStatements()
 			ctx = context.WithValue(ctx, catalogueOutcomeKey{}, &outcome)
 			ctx, catalogueTiming = perftrace.WithCatalogueTiming(ctx)
+		} else if surface == "plex" && r.Method == http.MethodGet {
+			if id, ok := strings.CutPrefix(r.URL.Path, "/library/metadata/"); ok && id != "" && !strings.Contains(strings.TrimSuffix(id, "/"), "/") {
+				stats.TrackOpenStatements()
+			}
 		}
 		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		w = recorder

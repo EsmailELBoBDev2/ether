@@ -98,6 +98,10 @@ type statRows struct {
 // analyzeCopy analyses table in a scratch copy of its rows and installs the
 // statistics in one write on conn, returning how long that write took.
 func analyzeCopy(ctx context.Context, conn *sql.Conn, path, table string) (time.Duration, error) {
+	var schemaVersion int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA schema_version`).Scan(&schemaVersion); err != nil {
+		return 0, err
+	}
 	schema, err := copySchema(ctx, conn, table)
 	if err != nil {
 		return 0, err
@@ -106,7 +110,7 @@ func analyzeCopy(ctx context.Context, conn *sql.Conn, path, table string) (time.
 	if err != nil {
 		return 0, err
 	}
-	return installStats(ctx, conn, table, stats)
+	return installStats(ctx, conn, table, stats, schemaVersion)
 }
 
 // tableSchema is what the scratch database needs to rebuild one table.
@@ -306,13 +310,20 @@ func sweepAnalyzeScratch(dir, base string, now time.Time) {
 
 // installStats replaces table's statistics rows with stats in one write
 // transaction: a delete and a few dozen inserts.
-func installStats(ctx context.Context, conn *sql.Conn, table string, stats statRows) (time.Duration, error) {
+func installStats(ctx context.Context, conn *sql.Conn, table string, stats statRows, schemaVersion int64) (time.Duration, error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	began := time.Now()
 	defer tx.Rollback()
+	var current int64
+	if err := tx.QueryRowContext(ctx, `PRAGMA schema_version`).Scan(&current); err != nil {
+		return 0, err
+	}
+	if current != schemaVersion {
+		return 0, fmt.Errorf("schema changed while copying planner statistics for %s", table)
+	}
 	var has1, has4 int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE name='sqlite_stat1'), COUNT(*) FILTER (WHERE name='sqlite_stat4') FROM sqlite_schema WHERE name IN ('sqlite_stat1','sqlite_stat4')`).Scan(&has1, &has4); err != nil {
 		return 0, err

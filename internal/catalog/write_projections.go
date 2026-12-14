@@ -10,14 +10,14 @@ func init() {
 	const component = "catalog_write_projections"
 	store.RegisterAfter(component, "catalog", "catalog_season_sort")
 	const now = "CAST(strftime('%s','now') AS INTEGER)"
-	added, premiere := seasonSortDates(now)
+	added, premiere := sqliteSeasonSortDates(now)
 	seasonChanged := " AND (season_added_ts IS NOT " + added + " OR season_premiere_ts IS NOT " + premiere + ")"
 	const seasonColumns = "type,show_key,season,released_ts,adult,release_epoch"
 	store.Register(component, 1, `
 DROP TRIGGER catalog_season_sort_insert;
 DROP TRIGGER catalog_season_sort_delete;
 DROP TRIGGER catalog_season_sort_update;
-`+sqliteSeasonSortTriggers(seasonSortValues(now), seasonColumns, seasonChanged)+`
+`+sqliteSeasonSortTriggers("season_added_ts="+added+",season_premiere_ts="+premiere, seasonColumns, seasonChanged)+`
 DROP TRIGGER catalog_show_added_insert;
 DROP TRIGGER catalog_show_added_delete;
 DROP TRIGGER catalog_show_added_update;
@@ -27,14 +27,26 @@ DROP TRIGGER catalog_rank_update;
 	store.RegisterDialect(component, 1, store.Postgres, "SELECT 1;")
 }
 
+func sqliteSeasonSortDates(now string) (added, premiere string) {
+	// Triggers must also run while the tier migration renames indexes. Use
+	// the show/season equality as the indexable input and apply the date
+	// condition in the aggregate so a global date index cannot drive it.
+	const scope = " FROM catalog_titles e WHERE e.show_key=catalog_titles.show_key AND e.season=catalog_titles.season AND +e.type='episode'"
+	aired := "e.release_known=1 AND e.released_ts<=" + now
+	return "COALESCE((SELECT MAX(CASE WHEN " + aired + " THEN e.released_ts END)" + scope +
+			"), CASE WHEN catalog_titles.release_known=1 AND catalog_titles.released_ts<=" + now + " THEN catalog_titles.released_ts END,0)",
+		"COALESCE(CASE WHEN catalog_titles.release_known=1 THEN catalog_titles.released_ts END," +
+			"(SELECT MIN(CASE WHEN e.adult=0 AND " + aired + " THEN e.released_ts END)" + scope + "),0)"
+}
+
 // Importing older episodes rarely changes the indexed date on their parent.
 // SQLite rewrites index entries when an UPDATE assigns their columns, even
 // if the computed value stayed the same.
 func guardedShowAddedTriggers(now string) string {
 	const oldShow = "CASE WHEN OLD.type='show' THEN OLD.key WHEN OLD.type='episode' THEN OLD.show_key END"
 	const newShow = "CASE WHEN NEW.type='show' THEN NEW.key WHEN NEW.type='episode' THEN NEW.show_key END"
-	date := "COALESCE((SELECT e.released_ts FROM catalog_titles e WHERE e.type='episode' AND e.show_key=catalog_titles.key" +
-		" AND e.release_known=1 AND e.released_ts<=" + now + " ORDER BY e.released_ts DESC LIMIT 1), released_ts)"
+	date := "COALESCE((SELECT MAX(CASE WHEN e.release_known=1 AND e.released_ts<=" + now + " THEN e.released_ts END)" +
+		" FROM catalog_titles e WHERE e.show_key=catalog_titles.key AND +e.type='episode'), released_ts)"
 	refresh := func(where string) string {
 		return "UPDATE catalog_titles SET show_added_ts=" + date + " WHERE type='show' AND " + where + " AND show_added_ts IS NOT " + date + ";"
 	}

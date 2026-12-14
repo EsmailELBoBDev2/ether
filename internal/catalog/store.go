@@ -832,7 +832,6 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, need
 		return err
 	}
 	memo.mu.Lock()
-	defer memo.mu.Unlock()
 	missing := showArgs[:0]
 	for _, arg := range showArgs {
 		key := core.RatingKey(arg.(int64))
@@ -842,16 +841,21 @@ func (c *Catalog) loadSeriesIdentities(ctx context.Context, showArgs []any, need
 			missing = append(missing, arg)
 		}
 	}
+	memo.mu.Unlock()
 	if len(missing) == 0 {
 		return nil
 	}
 	if err := c.querySeriesIdentities(ctx, missing, needsSeasonCounts, shows); err != nil {
 		return err
 	}
+	memo.mu.Lock()
 	for _, arg := range missing {
 		key := core.RatingKey(arg.(int64))
-		memo.shows[key] = shows[key]
+		if previous := memo.shows[key]; previous == nil || !previous.counted {
+			memo.shows[key] = shows[key]
+		}
 	}
+	memo.mu.Unlock()
 	return nil
 }
 
@@ -875,11 +879,12 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 		}
 	}
 	seasonCounts := "'[]'"
+	seasonRows := "catalog_titles s" + c.indexedBy("catalog_titles_show_seasons")
 	var bound []any
 	if len(countArgs) != 0 {
 		countKeys, countBound := c.hydrationKeys(countArgs)
 		seasonCounts = "CASE WHEN wanted.key IN (" + countKeys + ") THEN " +
-			snapshot(tuple+"(s.season,s.child_count) ORDER BY s.key", "catalog_titles s WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
+			snapshot(tuple+"(s.season,s.child_count) ORDER BY s.key", seasonRows+" WHERE s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR s.key<5000000000000000)") +
 			" ELSE '[]' END"
 		bound = countBound
 	}
@@ -889,15 +894,15 @@ func (c *Catalog) querySeriesIdentities(ctx context.Context, showArgs []any, nee
 	// stubs while still treating incomplete/gapped season sets as unknown (0).
 	canonicalSeason := "s.type='season' AND s.season>0 AND s.show_key=wanted.key AND (wanted.key>=5000000000000000 OR (s.key<5000000000000000 AND NOT (s.tmdb_id=0 AND s.tvdb>0 AND s.child_count<=0)))"
 	leafTotal := "CASE WHEN COALESCE(t.leaf_count,0)>0 THEN t.leaf_count " +
-		"WHEN NOT EXISTS (SELECT 1 FROM catalog_titles s WHERE " + canonicalSeason + " AND s.child_count<=0) " +
-		"THEN COALESCE((SELECT SUM(s.child_count) FROM catalog_titles s WHERE " + canonicalSeason + "),0) ELSE 0 END"
+		"WHEN NOT EXISTS (SELECT 1 FROM " + seasonRows + " WHERE " + canonicalSeason + " AND s.child_count<=0) " +
+		"THEN COALESCE((SELECT SUM(s.child_count) FROM " + seasonRows + " WHERE " + canonicalSeason + "),0) ELSE 0 END"
 	q := `WITH wanted(key) AS (` + showKeys + `)
 SELECT wanted.key,COALESCE(t.imdb,''),COALESCE(t.tvdb,0),COALESCE(t.year,0),COALESCE(t.original_title,''),
 	COALESCE(t.title,''),COALESCE(t.content_rating,''),COALESCE(t.english_title,''),COALESCE(t.enforcement_rating,''),COALESCE(t.certifications,''),` + leafTotal + `,
 	` + snapshot("keyword", "catalog_keywords WHERE key=wanted.key") + ", " +
 		snapshot("title", "catalog_alt_titles WHERE key=wanted.key") + ", " + seasonCounts +
 		" FROM wanted LEFT JOIN catalog_titles t ON t.key=wanted.key"
-	rows, err := c.db.QueryContext(ctx, q, append(showBound, bound...)...)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, append(showBound, bound...)...)
 	if err != nil {
 		return err
 	}

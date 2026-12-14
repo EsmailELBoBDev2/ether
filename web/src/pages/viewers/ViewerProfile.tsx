@@ -37,6 +37,7 @@ import { TasteView } from "./TasteView";
 import { ViewerDashboard } from "./ViewerDashboard";
 import { ViewerAccess, ViewerAccountSync } from "./ViewerAccess";
 import { ViewerActions, TvCodeForm } from "./ViewerActions";
+import { ViewerProfilePIN } from "./ViewerProfilePIN";
 import { ViewerPlayback } from "./ViewerPlayback";
 import { ViewerStatus, viewerLifecycle, viewerStatus } from "./ViewerStatus";
 
@@ -340,23 +341,28 @@ export default function ViewerProfile() {
               title={activeLogin.label}
             />
           ) : (
-            <SignInMethods
-              base={`/users/${id}`}
-              token={getToken()}
-              owner
-              self={v.isOwner}
-              quickConnect={
-                <section className="rounded-xl border border-border bg-surface p-5 space-y-4">
-                  <h2 className="font-semibold">{t("Approve a TV code")}</h2>
-                  <TvCodeForm key={id} viewer={v} />
-                </section>
-              }
-              beforeDevices={
-                serverAccess ? (
-                  <ConnectApps base={`/viewers/${id}`} token={getToken()} manageLogins />
-                ) : null
-              }
-            />
+            <>
+              {v.profilePinRequired !== undefined && (
+                <ViewerProfilePIN key={id} id={id} pinRequired={v.profilePinRequired} />
+              )}
+              <SignInMethods
+                base={`/users/${id}`}
+                token={getToken()}
+                owner
+                self={v.isOwner}
+                quickConnect={
+                  <section className="rounded-xl border border-border bg-surface p-5 space-y-4">
+                    <h2 className="font-semibold">{t("Approve a TV code")}</h2>
+                    <TvCodeForm key={id} viewer={v} />
+                  </section>
+                }
+                beforeDevices={
+                  serverAccess ? (
+                    <ConnectApps base={`/viewers/${id}`} token={getToken()} manageLogins />
+                  ) : null
+                }
+              />
+            </>
           )}
         </div>
       ) : tab === "home" ? (

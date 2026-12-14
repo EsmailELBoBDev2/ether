@@ -24,6 +24,7 @@ import { useAsync } from "../../lib/hooks";
 import type { EtherUser } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { isActiveViewer, isPlexSource, LifecycleBadges, lifecycleOf } from "./lifecycle";
+import { ViewerGroups } from "./ViewerGroups";
 import { AddViewerDrawer } from "./ManageViewers";
 import { ImportPlexViewersDrawer } from "./ImportPlexViewersDrawer";
 import { SignInProviders } from "./sections/SignInProviders";
@@ -65,6 +66,7 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
           admins.role.fullAccess ||
           admins.role.permissions.includes("admins.manage"))),
   );
+  const [groupsOpen, setGroupsOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -109,12 +111,18 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
                 <Button size="sm" variant="outline" onClick={() => setImporting(true)}>
                   <MonitorSmartphone size={14} /> {t("Import from Plex")}
                 </Button>
+                {!admins && (
+                  <Button size="sm" variant="outline" onClick={() => setGroupsOpen(true)}>
+                    <Users size={14} /> {t("Groups")}
+                  </Button>
+                )}
                 <Button size="sm" onClick={() => setAdding(true)}>
                   <Plus size={14} /> {t("Add viewer")}
                 </Button>
               </div>
             }
           />
+          {groupsOpen && <ViewerGroups onClose={() => setGroupsOpen(false)} />}
           <AddViewerDrawer
             open={adding}
             onClose={() => setAdding(false)}

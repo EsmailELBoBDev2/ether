@@ -520,6 +520,7 @@ interface ViewerActivity {
 }
 
 export interface ViewerDetail extends Viewer {
+  profilePinRequired?: boolean;
   recent: ViewerActivity[];
 }
 

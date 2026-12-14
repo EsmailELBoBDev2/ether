@@ -4515,9 +4515,53 @@ export function createFakeServer(opts: FakeOptions = {}) {
     return err(404, "not_found", "not found");
   }
 
+  let nextViewerGroup = 2;
+  const viewerGroups = [{ id: "group-1", name: "Downstairs", viewerIds: [2, 3], revision: 1 }];
+  const profilePINs = new Set([3]);
+
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+    const groupMatch = /^\/viewer-groups(?:\/([^/]+))?$/.exec(p);
+    if (groupMatch) {
+      if (method === "GET") return json({ groups: viewerGroups });
+      const index = viewerGroups.findIndex((group) => group.id === groupMatch[1]);
+      const existing = viewerGroups[index];
+      if (method === "DELETE" && existing) {
+        viewerGroups.splice(index, 1);
+        return json({ deleted: true });
+      }
+      if (method === "POST" || method === "PUT") {
+        const input = body as { name: string; viewerIds: number[]; revision?: number };
+        if (method === "PUT" && (!existing || input.revision !== existing.revision))
+          return err(409, "revision_conflict", "This group changed. Open it again.");
+        if (input.viewerIds.some((id) => (id === 1 || id === 3) && !profilePINs.has(id)))
+          return err(409, "pin_required_for_group", "Set a PIN before adding this profile.");
+        const saved = {
+          id: existing?.id ?? `group-${nextViewerGroup++}`,
+          name: input.name,
+          viewerIds: input.viewerIds,
+          revision: (existing?.revision ?? 0) + 1,
+        };
+        if (existing) viewerGroups[index] = saved;
+        else viewerGroups.push(saved);
+        return json(saved, existing ? 200 : 201);
+      }
+    }
+    const profilePINMatch = /^\/users\/(\d+)\/profile-pin$/.exec(p);
+    if (profilePINMatch && method === "PUT") {
+      const id = Number(profilePINMatch[1]);
+      const { pin } = body as { pin: string | null };
+      if (
+        pin === null &&
+        (id === 1 || id === 3) &&
+        viewerGroups.some((group) => group.viewerIds.includes(id))
+      )
+        return err(409, "pin_required_for_group", "Set a PIN before adding this profile.");
+      if (pin === null) profilePINs.delete(id);
+      else profilePINs.add(id);
+      return json({ pinRequired: pin !== null });
+    }
     if (method === "POST" && p === "/image/remote") {
       return new Response(
         '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="96"><rect width="64" height="96" fill="#52525b"/></svg>',
@@ -9273,6 +9317,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           thumb: avatarFor(v.title),
           lastActive: new Date(Date.now() - 3600_000).toISOString(),
           lifecycle,
+          ...(v.lifecycle?.source === "dlnaGuest"
+            ? {}
+            : { profilePinRequired: profilePINs.has(id) }),
           recent,
         });
       }

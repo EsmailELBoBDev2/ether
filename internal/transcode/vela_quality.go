@@ -55,12 +55,19 @@ func AdaptiveQualityVariants(info core.MediaInfo, base core.Decision, caps core.
 	return qualityVariants(info, base, caps, maxWidth, maxHeight, maxKbps, support, true)
 }
 
-// AdaptiveAudio gives each muxed variant the same AAC-LC output, including
-// an encoded sample clock on the video-copy rung.
+// AdaptiveAudio gives each muxed variant the same encoded audio and sample clock.
 func AdaptiveAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps) (core.Decision, bool) {
 	a := pickAudio(info, base.AudioStream)
 	if a == nil {
 		return base, true
+	}
+	if losslessAudio(a) && !base.AudioCopy && (base.AudioCodec == "ac3" || base.AudioCodec == "eac3") {
+		// Keep the surround output already negotiated for HLS on every rung.
+		base.Kind = core.DecisionTranscode
+		return base, true
+	}
+	if len(caps.TranscodeAudioCodecs) > 0 {
+		caps.AudioCodecs = caps.TranscodeAudioCodecs
 	}
 	if !caps.SupportsAudio("aac") {
 		return base, false

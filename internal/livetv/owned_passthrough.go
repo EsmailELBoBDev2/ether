@@ -486,7 +486,7 @@ func (p *passthroughProducer) openAttempt(ctx context.Context, src StreamSource,
 		p.ingest.rebase(o)
 	}
 	p.ingest.passthrough = true
-	p.ingest.hashSource = src.streamOpenURL != ""
+	p.ingest.pluginInput = src.streamOpenURL != ""
 	p.ingest.seed, p.ingest.seedBase = seed, seedBase
 	p.src, p.raw, p.headers = src, raw, headers
 	return nil
@@ -540,6 +540,10 @@ func (p *passthroughProducer) run(ctx context.Context) {
 		if p.takeSteady() {
 			continue
 		}
+		if p.waitingForSteady() {
+			sleepCtx(ctx, 100*time.Millisecond)
+			continue
+		}
 		if p.onSteady() {
 			// Steady owns recovery for the whole channel now; the
 			// timeline's deadline and slate still guard it.
@@ -586,6 +590,9 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			continue
 		}
 		p.watchChurn(ctx)
+		if p.waitingForSteady() {
+			continue
+		}
 		now := time.Now()
 		if progress {
 			p.errs, p.reresolved, p.rounds, p.directFailoverTried, backoff = 0, false, 0, false, 250*time.Millisecond
@@ -663,11 +670,11 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			// redirects and plugin/Xtream resolution).
 			p.reresolved = true
 			p.stalls++
-			p.churn(ctx, "stall")
 			p.log.Warn("owned passthrough re-resolving source", "stale", stale, "errors", p.errs, "err", errString(err))
 			if rerr := p.reresolve(ctx); rerr != nil {
 				p.log.Warn("owned passthrough re-resolution failed", Diagnose("source_resolve", rerr).LogAttrs()...)
 			}
+			p.churn(ctx, "stall")
 			continue
 		case p.reresolved && (hard || p.errs >= 6 || stale >= 2*td):
 			// Third rung: the next source in the channel's health order.
@@ -676,10 +683,11 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			// slate holds the playlist.
 			if pluginDenied {
 				p.stalls++
-				p.churn(ctx, "stall")
 			}
 			p.s.recordSourceHealth(p.c.ID, p.src, firstErr(err, errOriginStalled), false)
-			p.failover(ctx)
+			if p.failover(ctx) && pluginDenied {
+				p.churn(ctx, "stall")
+			}
 			sleepCtx(ctx, p.roundDelay())
 			p.reresolved, p.errs = false, 0
 			continue

@@ -68,7 +68,7 @@ func TestPassthroughRenewalKeepsItsPublishedSequence(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	tl := newOwnedTimeline("renewal", log, nil, 0, nil)
 	in := newHLSIngest(tl, renewalTestOrigin(old), log, 0, 3)
-	in.passthrough, in.hashSource = true, true
+	in.passthrough = true
 	if progress, err := in.step(ctx); err != nil || !progress {
 		t.Fatalf("initial ingest: progress=%t err=%v", progress, err)
 	}

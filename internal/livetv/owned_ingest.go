@@ -84,7 +84,7 @@ type hlsIngest struct {
 	lastMSN     int64
 	lastURI     string
 	passthrough bool // keep provider cuts within the timeline's fixed target
-	hashSource  bool // track byte fingerprints for expiring provider URLs
+	pluginInput bool // authorization failures are handled by stream renewal
 	rebaseMedia bool
 	position    sourcePosition
 	renewing    bool
@@ -300,7 +300,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 				return progress, ctx.Err()
 			}
 			var providerErr *TuneError
-			if in.hashSource && errors.As(err, &providerErr) && streamAccessExpired(providerErr.UpstreamStatus) {
+			if in.pluginInput && errors.As(err, &providerErr) && streamAccessExpired(providerErr.UpstreamStatus) {
 				return progress, &segmentError{err}
 			}
 			if in.failMSN == s.msn {
@@ -357,10 +357,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			}
 			in.media += part.dur
 			if in.passthrough {
-				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence}
-				if in.hashSource {
-					in.position.digest = sha256.Sum256(seg.data)
-				}
+				in.position = sourcePosition{segment: s, valid: true, hasMSN: m.hasSequence, digest: sha256.Sum256(seg.data)}
 				in.renewing = false
 			}
 			progress = true

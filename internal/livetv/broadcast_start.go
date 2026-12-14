@@ -738,6 +738,8 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 				if admitted.link != nil {
 					provider.primed = admitted.link
 					provider.ladder.next = admitted.link.src.ID
+					provider.handoffSource = admitted.link.src.ID
+					provider.handoffPosition = admitted.link.handoffPosition
 				}
 			}
 			planner = provider

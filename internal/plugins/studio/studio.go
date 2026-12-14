@@ -1030,6 +1030,10 @@ func (s *Studio) NotifyInstalled(ctx context.Context, rec plugins.Record) {
 // installBundlePath is where an installed Studio plugin's compiled bundle lives.
 const installBundlePath = "dist/plugin.js"
 
+// studioSourceEntry is package metadata on ether.runtime. The host uses entry
+// to run the bundle, and Studio uses this field to reopen the original source.
+const studioSourceEntry = "studioSourceEntry"
+
 func (s *Studio) buildInstallSource(ctx context.Context, id string) (plugins.Source, error) {
 	p, err := s.GetProject(ctx, id)
 	if err != nil {
@@ -1052,13 +1056,25 @@ func (s *Studio) buildInstallSource(ctx context.Context, id string) (plugins.Sou
 		// Install the bundle Studio already built, under a .js entry. Left at
 		// the .ts path, the host would bundle the bundle again and its
 		// exports would vanish inside the second wrapper.
+		sourceEntry := man.Ether.Runtime.Entry
 		entry := installBundlePath
+		for suffix := 2; ; suffix++ {
+			existing, hasEntry := byteFiles[entry]
+			_, hasMap := byteFiles[entry+".map"]
+			if (!hasEntry || (entry == sourceEntry && bytes.Equal(existing, comp.compiledJS))) &&
+				(!hasMap || len(comp.sourcemap) == 0) {
+				break
+			}
+			entry = fmt.Sprintf("dist/plugin-%d.js", suffix)
+		}
 		byteFiles[entry] = comp.compiledJS
 		if len(comp.sourcemap) > 0 {
 			byteFiles[entry+".map"] = comp.sourcemap
 		}
 		var doc map[string]any
-		if err := json.Unmarshal(manifest, &doc); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(manifest))
+		dec.UseNumber()
+		if err := dec.Decode(&doc); err != nil {
 			return plugins.Source{}, err
 		}
 		ether, _ := doc["ether"].(map[string]any)
@@ -1067,6 +1083,7 @@ func (s *Studio) buildInstallSource(ctx context.Context, id string) (plugins.Sou
 			return plugins.Source{}, fmt.Errorf("studio: manifest runtime is missing")
 		}
 		runtime["entry"] = entry
+		runtime[studioSourceEntry] = sourceEntry
 		if manifest, err = json.Marshal(doc); err != nil {
 			return plugins.Source{}, err
 		}

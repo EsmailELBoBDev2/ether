@@ -615,6 +615,11 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	// could forward authentication to an unintended endpoint.
 	client := *hc
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resource := "debrid"
+	if class == "add" || r.path == "/v1/streams" {
+		resource = "account_add"
+	}
+	core.RecordBackgroundSpend(ctx, resource, req.URL.Hostname(), 1)
 	resp, err := client.Do(req)
 	if err != nil {
 		if cause := context.Cause(req.Context()); cause != nil && ctx.Err() == nil {

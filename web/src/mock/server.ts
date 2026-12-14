@@ -5963,6 +5963,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
       q.get("view") === "spending"
     ) {
       const now = Math.floor(Date.now() / 1000);
+      const title = byKey.get(decodeURIComponent(seg[2]!));
+      const release = (title?.title || "Example film").replaceAll(" ", ".");
       return json({
         more: false,
         entries: [
@@ -5971,7 +5973,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             started: now - 3800,
             kind: "check",
             source: "Example Indexer",
-            release: "The.Long.Night.2024.1080p.WEB-DL",
+            release: `${release}.1080p.WEB-DL`,
             result: "verified",
             costs: [
               { resource: "check", amount: 1 },
@@ -5984,7 +5986,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             started: now - 7200,
             kind: "cache",
             shared: 3,
-            release: "The.Long.Night.2024.2160p.WEB-DL",
+            release: `${release}.2160p.WEB-DL`,
             result: "uncached",
             costs: [{ resource: "debrid", amount: 1, source: "Example Download Service" }],
           },

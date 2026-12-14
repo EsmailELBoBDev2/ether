@@ -276,16 +276,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 		bctx, cancel := context.WithTimeout(core.WithUnattendedSearch(core.WithIndexerSkip(s.budgetContext(opCtx, titleSearch), skip)), probeSourceTimeout)
 		releases, err := s.d.Search(bctx, req)
 		cancel()
-		result := "found"
-		switch {
-		case err != nil && len(releases) > 0:
-			result = "partial"
-		case err != nil:
-			result = spendingResult(err)
-		case len(releases) == 0:
-			result = "empty"
-		}
-		s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: t}, result: result}})
+		s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: t}, result: searchSpendingResult(releases, err)}})
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -309,16 +300,32 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				return e
 			}
 			if reason != "" {
+				// A cache lookup already answered this request. Keep its
+				// physical evidence even when today's release rules reject it.
+				if r.ID != "" && r.Protocol == core.ProtocolTorrent && r.InfoHash != "" &&
+					input.usable(core.ProtocolTorrent) && (definitiveCache || verifiedHashes[strings.ToLower(r.InfoHash)]) {
+					src := observationFeed(sources, r)
+					if e := s.remember(ctx, src, t, r, policy); e != nil {
+						return e
+					}
+					result := "unavailable"
+					if verifiedHashes[strings.ToLower(r.InfoHash)] {
+						result = "verified"
+					}
+					_, e := s.db.ExecContext(ctx, `UPDATE availability_releases SET check_at=?,check_result=?,check_scope=?
+ WHERE id=? AND rating_key=? AND source_id=? AND generation=? AND revision=0 AND state<>'verified'`,
+						s.now().Unix(), result, input.checkScopes.forProtocol(r.Protocol), r.ID, t.Key, src.ID, src.Generation)
+					if e != nil {
+						return e
+					}
+				}
 				if quality == "" {
 					quality = reason
 				}
 				continue
 			}
 			foundCandidate = true
-			src := feedFor(sources, accepted)
-			if src.ID == "" {
-				src = core.ReleaseFeed{ID: "probe", Name: accepted.Indexer, Generation: "probe", Protocol: accepted.Protocol, Supported: true}
-			}
+			src := observationFeed(sources, accepted)
 			if e = s.remember(ctx, src, t, accepted, policy); e != nil {
 				return e
 			}
@@ -400,6 +407,15 @@ func (s *Service) probeTorrentCache(ctx context.Context, title core.Title, rs []
 	}
 	s.finishSpending(ctx, op, answers)
 	return verified, definitive
+}
+
+func observationFeed(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {
+	if f := feedFor(feeds, r); f.ID != "" {
+		return f
+	}
+	return core.ReleaseFeed{
+		ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true,
+	}
 }
 
 func feedFor(feeds []core.ReleaseFeed, r core.Release) core.ReleaseFeed {

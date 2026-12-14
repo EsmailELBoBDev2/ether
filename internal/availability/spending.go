@@ -65,14 +65,12 @@ type titleSpendingOperation struct {
 	costs   map[[2]string]int64
 }
 
-type titleSpendingKey struct{}
-
 func (s *Service) startSpending(ctx context.Context, kind, source string) (context.Context, *titleSpendingOperation) {
 	op := &titleSpendingOperation{
 		started: s.now().Unix(), kind: kind, source: logredact.Source(source),
 		costs: make(map[[2]string]int64),
 	}
-	return context.WithValue(ctx, titleSpendingKey{}, op), op
+	return core.WithBackgroundSpendObserver(ctx, op.add), op
 }
 
 func (op *titleSpendingOperation) add(resource, source string, n int64) {
@@ -213,5 +211,18 @@ func spendingResult(err error) string {
 		return "unavailable"
 	default:
 		return "failed"
+	}
+}
+
+func searchSpendingResult(releases []core.Release, err error) string {
+	switch {
+	case err != nil && len(releases) > 0:
+		return "partial"
+	case err != nil:
+		return spendingResult(err)
+	case len(releases) == 0:
+		return "empty"
+	default:
+		return "found"
 	}
 }

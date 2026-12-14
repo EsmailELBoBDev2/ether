@@ -172,25 +172,29 @@ func validateSlotIDs(c Channel) error {
 	return nil
 }
 
-func prepareProgramming(c *Channel, now func() time.Time) error {
-	if err := validateSlotIDs(*c); err != nil {
-		return err
-	}
-	restoreLegacyFilterSelectors(c)
+func assignSlotIDs(c *Channel, generate func(slot, attempt int) string) {
 	ids := slotIDs(*c)
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		seen[*id] = true
 	}
-	for _, id := range ids {
-		for *id == "" {
-			candidate := randomID()
+	for slot, id := range ids {
+		for attempt := 0; *id == ""; attempt++ {
+			candidate := generate(slot, attempt)
 			if !seen[candidate] {
 				*id = candidate
 				seen[candidate] = true
 			}
 		}
 	}
+}
+
+func prepareProgramming(c *Channel, now func() time.Time) error {
+	if err := validateSlotIDs(*c); err != nil {
+		return err
+	}
+	restoreLegacyFilterSelectors(c)
+	assignSlotIDs(c, func(_, _ int) string { return randomID() })
 	var today string
 	var prepare func([]ProgramSource, string, string)
 	prepare = func(sources []ProgramSource, prefix, date string) {

@@ -202,7 +202,10 @@ func (s *Service) channelStripPlan(ctx context.Context, c Channel, from, until t
 		return c, nil
 	}
 	first := stripWeek(anchor, civilDay(from, loc))
-	last := stripWeek(anchor, civilDay(until.Add(-time.Nanosecond), loc))
+	last := first
+	if publishing || (len(c.Clock) > 0 && c.clipDuration != nil) {
+		last = stripWeek(anchor, civilDay(until.Add(-time.Nanosecond), loc))
+	}
 	recipe := s.stripRecipe(c)
 	plan, err := s.loadStripPlan(ctx, c, recipe, anchor, first, last)
 	if errors.Is(err, errVirtualGuidePreparing) {

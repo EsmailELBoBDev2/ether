@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -478,7 +479,16 @@ func (s *Service) executeTool(ctx context.Context, p tools.Principal, threadID, 
 		toolPart["callSignature"] = call.Signature
 	}
 	var input map[string]any
-	if json.Unmarshal(call.Input, &input) != nil || input == nil {
+	var inputErr error
+	if call.Name == "studio_project_save" && json.Valid(call.Input) {
+		// Patch values may contain numbers that cannot round-trip through float64.
+		dec := json.NewDecoder(bytes.NewReader(call.Input))
+		dec.UseNumber()
+		inputErr = dec.Decode(&input)
+	} else {
+		inputErr = json.Unmarshal(call.Input, &input)
+	}
+	if inputErr != nil || input == nil {
 		input = map[string]any{}
 		toolPart["input"] = input
 		if len(call.Input) > 0 && string(call.Input) != "{}" {

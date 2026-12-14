@@ -155,19 +155,14 @@ func (s surfaceTrackPreferences) PrepareTrackEdit(ctx context.Context, v *fronte
 	if err := s.active(ctx, v); err != nil {
 		return nil, err
 	}
-	var selection trackprefs.Scope
 	switch scope {
-	case "profile":
-	case "device":
-		selection.Device = id
-	case "library":
-		selection.Library = id
-	case "series":
-		selection.Series = id
+	case "profile", "device", "library", "series":
 	default:
 		return nil, frontend.ErrInvalidPreferences
 	}
-	fallback, _, err := s.app.trackprefs.ScopedRulesWithSources(ctx, v.ID, selection)
+	// Scoped edits read only their own rows inside the transaction. The profile
+	// rules supply the fallback when there is no override at the target scope.
+	fallback, err := s.app.trackprefs.GetRules(ctx, v.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +188,7 @@ func (s surfaceTrackPreferences) PrepareTrackEdit(ctx context.Context, v *fronte
 			}
 		}
 		return func() {
-			s.app.trackprefs.InvalidateTrackEdit(ctx, v.ID)
+			s.app.trackprefs.InvalidateTrackEdit(ctx)
 			if changed {
 				if err := s.app.users.TrackLanguagesCommitted(context.WithoutCancel(ctx)); err != nil {
 					s.app.log.Warn("Refresh viewer languages", "viewer", v.ID, "error", err)

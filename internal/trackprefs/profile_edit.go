@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/reqmemo"
 )
@@ -155,8 +154,7 @@ func writeScopedEdit(ctx context.Context, tx *sql.Tx, user int64, scope, id stri
 }
 
 // InvalidateTrackEdit publishes the committed change to subsequent readers.
-func (s *Service) InvalidateTrackEdit(ctx context.Context, user int64) {
+func (s *Service) InvalidateTrackEdit(ctx context.Context) {
 	s.forgetRules()
-	reqmemo.Forget(ctx, "trackprefs:stored:"+strconv.FormatInt(user, 10))
-	reqmemo.Forget(ctx, scopedAllMemoKey(user))
+	reqmemo.ForgetPrefix(ctx, "trackprefs:")
 }

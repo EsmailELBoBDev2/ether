@@ -57,7 +57,7 @@ func (s *Service) PutScoped(ctx context.Context, user int64, scope, id string, v
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.InvalidateTrackEdit(ctx, user)
+	s.InvalidateTrackEdit(ctx)
 	return nil
 }
 

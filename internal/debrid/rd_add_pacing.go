@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -59,8 +60,29 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 	if p.hasRDAddDB() {
 		p.mu.Unlock()
 		defer p.mu.Lock()
+		state, err := readRDAddState(ctx, p.answers.db, p.identity)
+		if err != nil {
+			if store.IsDatabaseWriteContention(err) {
+				return time.Time{}, fmt.Errorf("%w: %w", core.ErrPreparing, err)
+			}
+			return time.Time{}, err
+		}
+		if now.Before(state.Until) {
+			return time.Time{}, errRDAddPaused
+		}
+		// Sleeping until an already known slot is available takes no write
+		// lock. Admission still rechecks the state under the actual lock.
+		if next := state.reserve(now, spacing, background); !next.IsZero() {
+			return next, nil
+		}
 	}
-	err := p.updateRDAdds(ctx, spacing, func(_ context.Context, _ *sql.Tx, state *rdAddState) (bool, error) {
+	writeCtx := ctx
+	if p.hasRDAddDB() && store.DialectOf(p.answers.db) == store.SQLite {
+		var cancel context.CancelFunc
+		writeCtx, cancel = context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+	}
+	err := p.updateRDAdds(writeCtx, spacing, func(_ context.Context, _ *sql.Tx, state *rdAddState) (bool, error) {
 		// Recheck the clock after acquiring the shared lock.
 		now := time.Now()
 		if now.Before(state.Until) {
@@ -69,6 +91,9 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 		next = state.reserve(now, spacing, background)
 		return next.IsZero(), nil
 	})
+	if ctx.Err() == nil && store.IsWriteContention(err) {
+		err = fmt.Errorf("%w: %w", core.ErrPreparing, err)
+	}
 	return next, err
 }
 
@@ -83,6 +108,22 @@ func (s *rdAddState) reserve(now time.Time, spacing time.Duration, background bo
 
 func (p *accountPacer) hasRDAddDB() bool {
 	return p.answers != nil && p.answers.db != nil
+}
+
+func readRDAddState(ctx context.Context, db store.Querier, account string) (rdAddState, error) {
+	var state rdAddState
+	var data string
+	err := db.QueryRowContext(ctx, `SELECT state FROM debrid_rd_add_pacing WHERE account=?`, account).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return state, nil
+	}
+	if err != nil {
+		return state, fmt.Errorf("real-debrid: read add pacing: %w", err)
+	}
+	if err := json.Unmarshal([]byte(data), &state); err != nil {
+		return state, fmt.Errorf("real-debrid: decode add pacing: %w", err)
+	}
+	return state, nil
 }
 
 // The database is authoritative when present. Otherwise the caller holds mu.
@@ -101,16 +142,9 @@ func (p *accountPacer) updateRDAdds(ctx context.Context, spacing time.Duration, 
 	if err := store.LockKey(ctx, store.DialectOf(db), tx, "debrid-rd-add:"+p.identity); err != nil {
 		return fmt.Errorf("real-debrid: lock add pacing: %w", err)
 	}
-	var state rdAddState
-	var data string
-	err = tx.QueryRowContext(ctx, `SELECT state FROM debrid_rd_add_pacing WHERE account=?`, p.identity).Scan(&data)
-	switch {
-	case err == nil:
-		if err := json.Unmarshal([]byte(data), &state); err != nil {
-			return fmt.Errorf("real-debrid: decode add pacing: %w", err)
-		}
-	case !errors.Is(err, sql.ErrNoRows):
-		return fmt.Errorf("real-debrid: read add pacing: %w", err)
+	state, err := readRDAddState(ctx, tx, p.identity)
+	if err != nil {
+		return err
 	}
 	changed, err := update(ctx, tx, &state)
 	if err != nil || !changed {
@@ -146,6 +180,15 @@ func (p *accountPacer) noteRDAddSuccess(ctx context.Context) error {
 	spacing := p.addSpacing
 	if p.hasRDAddDB() {
 		p.mu.Unlock()
+		// Most successful adds have no decline streak to reset. Inspect
+		// the row on a reader before considering a write transaction.
+		state, err := readRDAddState(ctx, p.answers.db, p.identity)
+		if err != nil {
+			return err
+		}
+		if state.LastDecline.IsZero() {
+			return nil
+		}
 	} else {
 		defer p.mu.Unlock()
 	}

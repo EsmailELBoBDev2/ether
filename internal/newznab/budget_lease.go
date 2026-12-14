@@ -71,9 +71,18 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 		return nil, err
 	}
 	return func(sent bool) (bool, error) {
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		return c.settleBudgetLease(wctx, lease, ep.id, day, kind, feed, sent)
+		settle := func(parent context.Context) (bool, error) {
+			wctx, cancel := context.WithTimeout(parent, 2*time.Second)
+			defer cancel()
+			return c.settleBudgetLease(wctx, lease, ep.id, day, kind, feed, sent)
+		}
+		if sent && playbackAccounting(ctx) {
+			c.queueLeaseSettlement(func() {
+				_, _ = settle(context.Background())
+			})
+			return true, nil
+		}
+		return settle(context.WithoutCancel(ctx))
 	}, nil
 }
 

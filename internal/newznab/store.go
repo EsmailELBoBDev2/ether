@@ -472,7 +472,15 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		if c.db == nil {
 			finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
 		} else {
-			finish, err = c.reserveDBBudget(claimCtx, ep, day, kind, feed, timeout, check)
+			dbCtx, cancel := claimCtx, func() {}
+			if playbackAccounting(ctx) && store.DialectOf(c.db) == store.SQLite {
+				dbCtx, cancel = context.WithTimeout(claimCtx, 250*time.Millisecond)
+			}
+			finish, err = c.reserveDBBudget(dbCtx, ep, day, kind, feed, timeout, check)
+			cancel()
+			if ctx.Err() == nil && playbackAccounting(ctx) && store.IsWriteContention(err) {
+				err = fmt.Errorf("%w: %w", core.ErrPreparing, err)
+			}
 		}
 		if timeout <= 0 || !errors.Is(err, errBudgetLeaseHeld) {
 			break
@@ -513,16 +521,23 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		}
 		c.recordUsage(ctx, kind, ep.id, day, at)
 		if !background && !manual && c.events != nil {
-			wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), learnedLimitsTimeout)
-			defer cancel()
-			if snap, err := c.budgetSnapshot(wctx, ep, at); err == nil {
-				for _, bound := range ceilings {
-					c.emitBudgetWarning(day, bound.metric, bound.used(snap.local), bound.limit)
+			warn := func() {
+				wctx, cancel := context.WithTimeout(context.Background(), learnedLimitsTimeout)
+				defer cancel()
+				if snap, err := c.budgetSnapshot(wctx, ep, at); err == nil {
+					for _, bound := range ceilings {
+						c.emitBudgetWarning(day, bound.metric, bound.used(snap.local), bound.limit)
+					}
+					if !cfg.UnlimitedDailyLimit {
+						used, cap := snap.serviceBudget(kind)
+						c.emitBudgetWarning(day, ceilings[0].metric, used, cap)
+					}
 				}
-				if !cfg.UnlimitedDailyLimit {
-					used, cap := snap.serviceBudget(kind)
-					c.emitBudgetWarning(day, ceilings[0].metric, used, cap)
-				}
+			}
+			if playbackAccounting(ctx) {
+				c.queueLeaseSettlement(warn)
+			} else {
+				warn()
 			}
 		}
 		return nil

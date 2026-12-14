@@ -2651,9 +2651,13 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	// An unchecked add says nothing about title availability.
 	for _, c := range all {
-		if err := trace.Candidates[c.trace].err; errors.Is(err, core.ErrDebridAddPaced) {
+		if err := trace.Candidates[c.trace].err; errors.Is(err, core.ErrDebridAddPaced) || errors.Is(err, core.ErrPreparing) {
 			trace.Err = err.Error()
 			return nil, err
+		}
+		if err := trace.Candidates[c.trace].err; store.IsDatabaseWriteContention(err) {
+			trace.Err = core.ErrPreparing.Error()
+			return nil, fmt.Errorf("%w: %w", core.ErrPreparing, err)
 		}
 	}
 	// An occupied provider is temporary; keep the title available and expose

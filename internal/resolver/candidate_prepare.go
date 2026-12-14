@@ -295,7 +295,7 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 		if key := vault.KeyOf(r); key != "" && s.vault != nil && r.Protocol != core.ProtocolTorrent {
 			rec, err := s.vault.Get(ctx, key)
 			if err == nil && rec != nil && rec.Kind == vault.KindUsenet && len(rec.XML) > 0 {
-				_ = s.vault.Touch(ctx, key, true)
+				s.persistBookkeeping(ctx, func(ctx context.Context) { _ = s.vault.Touch(ctx, key, true) })
 				return rec.XML, nil
 			}
 			if s.indexer == nil {

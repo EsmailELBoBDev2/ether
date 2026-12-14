@@ -199,6 +199,7 @@ type Client struct {
 	identityMu      sync.Mutex
 	identityPending map[identityDayKey]int64
 	usagePending    map[requestUsageKey]int64
+	leasePending    []func()
 	identityDone    chan struct{}
 	rate            rateLimitState
 	apiLimit        apiLimitState
@@ -840,6 +841,11 @@ func (c *Client) budgetedDo(hc *http.Client, req *http.Request, kind string) (*h
 	resp, err := hc.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	sent := resp != nil || wrote.Load()
 	if settleErr := finish(sent); settleErr != nil {
+		if resp != nil && store.IsWriteContention(settleErr) {
+			// The charge was reserved before sending. A late accounting
+			// update cannot invalidate a response the indexer already sent.
+			return resp, sent, err
+		}
 		if err == nil {
 			resp.Body.Close()
 			return nil, sent, settleErr

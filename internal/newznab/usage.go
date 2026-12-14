@@ -279,6 +279,22 @@ func (c *Client) startUsageWriterLocked() {
 	}
 }
 
+func playbackAccounting(ctx context.Context) bool {
+	return core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback
+}
+
+func (c *Client) queueLeaseSettlement(settle func()) {
+	c.identityMu.Lock()
+	defer c.identityMu.Unlock()
+	if len(c.leasePending) >= 64 {
+		// The provisional charge is already durable and the lease
+		// expires on its own. Never discard an actual indexer response.
+		return
+	}
+	c.leasePending = append(c.leasePending, settle)
+	c.startUsageWriterLocked()
+}
+
 func (c *Client) drainUsage() {
 	for {
 		c.identityMu.Lock()
@@ -286,13 +302,18 @@ func (c *Client) drainUsage() {
 		c.identityPending = nil
 		usage := c.usagePending
 		c.usagePending = nil
-		if len(batch) == 0 && len(usage) == 0 {
+		leases := c.leasePending
+		c.leasePending = nil
+		if len(batch) == 0 && len(usage) == 0 && len(leases) == 0 {
 			close(c.identityDone)
 			c.identityDone = nil
 			c.identityMu.Unlock()
 			return
 		}
 		c.identityMu.Unlock()
+		for _, settle := range leases {
+			settle()
+		}
 		for key, count := range batch {
 			c.writeIdentityUsage(key, count)
 		}
@@ -361,7 +382,7 @@ func (c *Client) recordUsage(ctx context.Context, kind, id, day string, at time.
 	} else if key.grab {
 		key.kind = "grab"
 	}
-	if !core.IsPlaybackDelivery(ctx) {
+	if !playbackAccounting(ctx) {
 		c.writeUsage(context.WithoutCancel(ctx), key, 1)
 		return
 	}

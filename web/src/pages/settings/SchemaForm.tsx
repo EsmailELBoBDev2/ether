@@ -480,7 +480,7 @@ export function SchemaField(props: {
         <fieldset disabled aria-label={environmentLockNote(variable)}>
           <SchemaFieldBody
             {...props}
-            def={props.def.kind === "secret" ? { ...props.def, kind: "readonly" } : props.def}
+            value={props.def.kind === "secret" && props.value ? REDACTED : props.value}
             disabled
             onChange={() => {}}
           />
@@ -850,6 +850,7 @@ function SchemaFieldBody({
       const input =
         def.kind === "secret" ? (
           <SecretInput
+            maskStored
             id={id}
             ariaLabel={def.label}
             value={String(value ?? "")}

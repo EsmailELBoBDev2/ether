@@ -1,6 +1,9 @@
 package app
 
-import "github.com/braedonsaunders/ether/internal/store"
+import (
+	"github.com/braedonsaunders/ether/internal/auth"
+	"github.com/braedonsaunders/ether/internal/store"
+)
 
 func init() {
 	store.RegisterAfter("vela_downloads", "auth", "safety")
@@ -9,7 +12,7 @@ CREATE TABLE vela_download_admission (id INTEGER PRIMARY KEY);
 INSERT INTO vela_download_admission (id) VALUES (1);
 CREATE TABLE vela_download_jobs (
 	id TEXT PRIMARY KEY,
-	viewer_id BIGINT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+	viewer_id BIGINT NOT NULL `+auth.ViewerCascadeForeignKeySQL+`,
 	device TEXT NOT NULL,
 	request_key TEXT NOT NULL,
 	digest TEXT NOT NULL,

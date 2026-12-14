@@ -23,6 +23,18 @@ import { personalRecipe } from "./onair/defaults";
 import { ChannelLook, OnAirAsset, Reel, onair } from "./onair/model";
 import { RundownOrderEditor } from "./onair/RundownOrderEditor";
 
+// Presets and older drafts can reach the editor before the server projects
+// their filter as a source. Expanded items are a preview of that filter.
+function editableBlock(block: Block): Block {
+  if (!block.filter || block.sources?.length) return block;
+  const { filter, collection, watched, ...fields } = block;
+  return {
+    ...fields,
+    sources: [{ kind: "filter", filter, collection, watched }],
+    items: [],
+  };
+}
+
 function detectedBreaks(channel: Channel): number {
   const counts = new Map<number, number>();
   const items = (list: Channel["items"] | undefined) => {
@@ -173,13 +185,18 @@ export function ProgrammingEditor({
       if (pin >= 0)
         setEditing({ kind: "pin", index: iPin(pin), value: structuredClone(pins[pin]!) });
       else if (block >= 0)
-        setEditing({ kind: "block", index: block, value: structuredClone(blocks[block]!) });
+        setEditing({
+          kind: "block",
+          index: block,
+          value: editableBlock(structuredClone(blocks[block]!)),
+        });
     }
     onEditHandled?.();
   }, [editRequest]);
 
   const openBlock = (i: number) => {
-    if (blocks[i]) setEditing({ kind: "block", index: i, value: structuredClone(blocks[i]!) });
+    if (blocks[i])
+      setEditing({ kind: "block", index: i, value: editableBlock(structuredClone(blocks[i]!)) });
   };
   const add = (kind: "block" | "daypart" | "pin" | "special") => {
     setAdding(false);
@@ -289,7 +306,11 @@ export function ProgrammingEditor({
               onChange={(next) => onChange({ blocks: next })}
               onAdd={(block) => {
                 setError("");
-                setEditing({ kind: "block", index: -1, value: { ...block, id: id() } });
+                setEditing({
+                  kind: "block",
+                  index: -1,
+                  value: editableBlock({ ...block, id: id() }),
+                });
               }}
               selected={editing?.kind === "block" ? editing.index : null}
               onSelect={(i) => {

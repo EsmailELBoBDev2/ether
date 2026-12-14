@@ -259,7 +259,7 @@ export function LookDrawer({
         : undefined,
     [scene, mix],
   );
-  usePreviewAudio(audioScene, clock.time, clock.playing, muted);
+  usePreviewAudio(audioScene, clock, muted);
   const playScene = () => {
     clock.seek(0);
     setMuted(false);

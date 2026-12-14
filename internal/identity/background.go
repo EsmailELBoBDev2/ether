@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
-	"sync"
 )
 
 var backgroundByDB sync.Map // *sql.DB -> *backgroundWrites
@@ -19,7 +19,7 @@ type backgroundWrites struct {
 	stop     context.CancelFunc
 	ctx      context.Context
 	queues   []func(context.Context) error
-	activity *store.Outbox[int64, int64]
+	activity *viewerActivity
 }
 
 // TrackBackgroundWrites attaches identity's detached writes to the store
@@ -72,12 +72,12 @@ func (w *backgroundWrites) start(write func()) bool {
 	return true
 }
 
-func (w *backgroundWrites) activityTouches(db *sql.DB) *store.Outbox[int64, int64] {
+func (w *backgroundWrites) activityTouches(db *sql.DB) *viewerActivity {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.activity == nil && !w.closed {
-		w.activity = newIdentityTouches("viewer activity", viewerActivityWriter(db))
-		w.queues = append(w.queues, w.activity.Close)
+		w.activity = newViewerActivity(db)
+		w.queues = append(w.queues, w.activity.touches.Close)
 	}
 	return w.activity
 }

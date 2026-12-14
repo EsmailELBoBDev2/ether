@@ -404,6 +404,7 @@ type session struct {
 	decision         core.DecisionKind
 	decisionReason   string
 	deliveryDecision *core.Decision
+	transcodeNodeID  string
 
 	// Encoded responses are metered at the client-facing writer.
 	encodedOutput bool
@@ -697,6 +698,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionReason:    s.decisionReason,
 		DecisionVideoCopy: s.decisionVideoCopy,
 		DecisionAudioCopy: s.decisionAudioCopy,
+		TranscodeNodeID:   s.transcodeNodeID,
 		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),
 		LastActive:        s.lastActive,

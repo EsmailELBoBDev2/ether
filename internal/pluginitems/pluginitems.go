@@ -168,7 +168,8 @@ DROP INDEX IF EXISTS plugin_item_fields_lookup_int;
 CREATE INDEX plugin_item_fields_lookup_int ON plugin_item_fields(field, v_int, item_ref) WHERE v_text = '' OR v_int <> 0;
 `)
 
-	store.Register("pluginitems", 7, `
+	fieldTallyMigration := func(from string) string {
+		return `
 CREATE TABLE plugin_item_field_tally (
 	library_id INTEGER NOT NULL,
 	level      TEXT    NOT NULL,
@@ -179,8 +180,7 @@ CREATE TABLE plugin_item_field_tally (
 );
 INSERT INTO plugin_item_field_tally(library_id, level, field, v_text, cnt)
 SELECT i.library_id, i.level, f.field, f.v_text, COUNT(*)
-FROM plugin_item_fields f
-JOIN plugin_items i ON i.item_ref = f.item_ref
+` + from + `
 WHERE f.v_text <> '' AND i.level <> ''
 GROUP BY i.library_id, i.level, f.field, f.v_text;
 INSERT INTO plugin_item_field_tally(library_id, level, field, v_text, cnt)
@@ -190,7 +190,10 @@ WHERE level <> ''
 GROUP BY library_id, field, v_text;
 CREATE INDEX plugin_item_field_tally_count
 	ON plugin_item_field_tally(library_id, level, field, cnt DESC, v_text);
-`)
+`
+	}
+	store.Register("pluginitems", 7, fieldTallyMigration("FROM plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref"))
+	store.RegisterDialect("pluginitems", 7, store.Postgres, pgItemBackfillStats+store.TranslateDDL(fieldTallyMigration(pgBackfillItemsFromFields)))
 
 	store.Register("pluginitems", 5, `
 CREATE TABLE plugin_facet_expansions (

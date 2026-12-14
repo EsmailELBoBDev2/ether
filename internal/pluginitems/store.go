@@ -881,6 +881,9 @@ func applyMigration3Postgres(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_kinds ADD COLUMN fts_version BIGINT NOT NULL DEFAULT 0`); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, pgItemBackfillStats); err != nil {
+		return err
+	}
 	return reindexAllTx(ctx, tx, true)
 }
 

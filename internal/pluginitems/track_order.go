@@ -56,6 +56,11 @@ func installTrackOrder(dialect store.Dialect, collation, triggers string) func(c
 				}
 			}
 		}
+		if dialect == store.Postgres {
+			if err := analyzePostgresBackfill(ctx, tx, "plugin_items", "plugin_collection_items"); err != nil {
+				return err
+			}
+		}
 		if err := backfillTrackOrder(ctx, tx); err != nil {
 			return err
 		}

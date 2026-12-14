@@ -122,16 +122,8 @@ func numericFieldSource(pg bool, where string) string {
 			" AS kind FROM plugin_kinds k " + values + " WHERE " + kind + " IN ('int','float','date','duration')), "
 		kind = "d.kind"
 		if pg {
-			// Probe the leading (item_ref,field) columns of the existing
-			// unique field index. The lateral boundary prevents a plan
-			// from joining the raw field table to large runs of items that
-			// share their plugin, kind and field names.
-			from = `plugin_items i JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key
-	CROSS JOIN LATERAL (
-		SELECT item_ref,field,v_int,v_real FROM plugin_item_fields
-		WHERE item_ref=i.item_ref AND field=d.field AND v_text=''
-		OFFSET 0
-	) f`
+			from = pgBackfillItemsFromFields + `
+	JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key AND d.field=f.field WHERE f.v_text=''`
 		} else {
 			from = `plugin_item_fields f JOIN plugin_items i ON i.item_ref=f.item_ref
 	JOIN decls d ON d.plugin_id=i.plugin_id AND d.kind_key=i.kind_key AND d.field=f.field WHERE f.v_text=''`
@@ -230,10 +222,7 @@ func numericFacetMigration(dialect store.Dialect) []numericFacetPhase {
 	if pg {
 		// An upgrade can reach here before autoanalyze has ever run on the
 		// source tables, or after earlier migrations have changed them.
-		phases = append(phases, numericFacetPhase{"numeric facet source statistics", `
-ANALYZE plugin_items (item_ref, plugin_id, kind_key);
-ANALYZE plugin_item_fields (item_ref, field, v_text);
-ANALYZE plugin_kinds (plugin_id, kind_key);`})
+		phases = append(phases, numericFacetPhase{"numeric facet source statistics", pgItemBackfillStats})
 	}
 	phases = append(phases, numericFacetBackfillPhases(pg, "TRUE")...)
 	phases = append(phases,
@@ -260,6 +249,12 @@ func BackfillFixtureNumericFacets(ctx context.Context, tx *sql.Tx, libraryID cor
 
 func backfillNumericFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, where string) error {
 	pg := dialect == store.Postgres
+	if pg {
+		if _, err := tx.ExecContext(ctx, pgItemBackfillStats); err != nil {
+			return err
+		}
+	}
+
 	// Restore resumes triggers before calling hooks. The set-based backfill
 	// already builds every derived row, so suspend just its insert triggers.
 	ddl := dropNumericTrigger(pg, "plugin_facet_number_member_add", "plugin_facet_number_member") +

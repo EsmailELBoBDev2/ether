@@ -287,7 +287,17 @@ func seedCollectionRanks(ctx context.Context, tx *sql.Tx, dialect store.Dialect,
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds SELECT DISTINCT collection_id FROM plugin_collection_items WHERE TRUE ON CONFLICT DO NOTHING`); err != nil {
 		return err
 	}
-	return rebuildCollectionRankBuckets(ctx, tx, dialect, 0, len(projected) > 0 && projected[0])
+	admission := len(projected) > 0 && projected[0]
+	if dialect == store.Postgres {
+		tables := []string{"plugin_collection_items", "plugin_collection_fields", "plugin_collection_rank_builds", "plugin_kinds", "plugin_items", "plugin_item_fields"}
+		if admission {
+			tables = append(tables, "state_watch")
+		}
+		if err := analyzePostgresBackfill(ctx, tx, tables...); err != nil {
+			return err
+		}
+	}
+	return rebuildCollectionRankBuckets(ctx, tx, dialect, 0, admission)
 }
 
 func collectionRankScopeFor(q BrowseQuery) string {

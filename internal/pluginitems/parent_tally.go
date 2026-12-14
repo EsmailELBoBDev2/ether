@@ -625,6 +625,9 @@ func applyMigration15SQLite(ctx context.Context, tx *sql.Tx) error {
 }
 
 func applyMigration15Postgres(ctx context.Context, tx *sql.Tx) error {
+	if err := analyzePostgresBackfill(ctx, tx, "plugin_items", "plugin_kinds"); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, migration15PostgresDDL)
 	return err
 }
@@ -637,6 +640,9 @@ func applyMigration16SQLite(ctx context.Context, tx *sql.Tx) error {
 }
 
 func applyMigration16Postgres(ctx context.Context, tx *sql.Tx) error {
+	if err := analyzePostgresBackfill(ctx, tx, "plugin_items", "plugin_kinds"); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, migration16PostgresDDL); err != nil {
 		return err
 	}

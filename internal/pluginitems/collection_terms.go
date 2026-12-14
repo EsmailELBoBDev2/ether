@@ -65,17 +65,27 @@ END;
 		if _, err := tx.ExecContext(ctx, collectionTermDDL+sqliteOrderTrigger); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, sqliteCollectionTermsInsert(`r.live=1`))
-		return err
+		return backfillCollectionTerms(ctx, tx, store.SQLite)
 	})
 	store.RegisterPostgresApply("pluginitems", 40, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, pgDDL); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, pgCollectionTermsInsert(`r.live=1`))
-		return err
+		return backfillCollectionTerms(ctx, tx, store.Postgres)
 	})
 	registerCollectionTermSorts()
+}
+
+func backfillCollectionTerms(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
+	stmt := sqliteCollectionTermsInsert("r.live=1")
+	if dialect == store.Postgres {
+		if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_items", "plugin_items"); err != nil {
+			return err
+		}
+		stmt = pgCollectionTermsInsert("r.live=1")
+	}
+	_, err := tx.ExecContext(ctx, stmt)
+	return err
 }
 
 func registerCollectionTermSorts() {
@@ -126,7 +136,7 @@ WHEN `+changed+` BEGIN
 END;`)
 		return err
 	})
-	store.RegisterDialect("pluginitems", 45, store.Postgres, alterPG.String()+ddl+`
+	store.RegisterDialect("pluginitems", 45, store.Postgres, alterPG.String()+"ANALYZE plugin_collection_items,plugin_collection_terms;\n"+ddl+`
 CREATE OR REPLACE FUNCTION plugin_collection_term_set_sort() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  SELECT `+columns+` INTO NEW.added_at,NEW.released,NEW.year,NEW.rating,NEW.idx
@@ -164,7 +174,9 @@ func sqliteCollectionTermsInsert(where string) string {
 
 func pgCollectionTermsInsert(where string) string {
 	return collectionTermsColumns + `FROM plugin_collection_items r
-	JOIN plugin_items i ON i.item_ref=r.source_ref
+	CROSS JOIN LATERAL (
+		SELECT title,search_tsv FROM plugin_items WHERE item_ref=r.source_ref OFFSET 0
+	) i
 	CROSS JOIN LATERAL plugin_collection_lexemes(i.title||' '||r.part_title||' '||COALESCE(array_to_string(tsvector_to_array(i.search_tsv),' '),'')) AS t(term)
 	WHERE ` + where + ` ON CONFLICT DO NOTHING`
 }

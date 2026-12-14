@@ -10,9 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const collectionFacetRawJoin = "JOIN plugin_item_fields f ON f.item_ref=r.source_ref"
+
 const collectionFacetInsert = `INSERT INTO plugin_collection_facets(collection_id,library_id,field,value,item_ref)
  SELECT r.collection_id,r.library_id,f.field,substr(f.v_text,1,384),r.item_ref
- FROM plugin_collection_items r JOIN plugin_item_fields f ON f.item_ref=r.source_ref
+ FROM plugin_collection_items r ` + collectionFacetRawJoin + `
  WHERE r.live=1 AND f.v_text<>''`
 
 func collectionFacetSchema(dialect store.Dialect, typed ...bool) string {
@@ -155,9 +157,19 @@ func init() {
 }
 
 func seedCollectionFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, typed bool) error {
+	if dialect == store.Postgres {
+		if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_items", "plugin_item_fields", "plugin_kinds"); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plugin_collection_rank_builds
 	SELECT collection_id FROM plugin_collection_items UNION SELECT collection_id FROM plugin_collection_facets WHERE TRUE ON CONFLICT DO NOTHING`); err != nil {
 		return err
+	}
+	if dialect == store.Postgres {
+		if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_rank_builds"); err != nil {
+			return err
+		}
 	}
 	if err := rebuildCollectionFacets(ctx, tx, dialect, typed); err != nil {
 		return err
@@ -168,10 +180,17 @@ func seedCollectionFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect
 
 func rebuildCollectionFacets(ctx context.Context, tx *sql.Tx, dialect store.Dialect, typed bool) error {
 	const scope = "collection_id IN (SELECT collection_id FROM plugin_collection_rank_builds)"
-	insert := collectionFacetInsert + " AND r." + scope + " ON CONFLICT DO NOTHING;"
+	postings := "plugin_item_fields"
 	if typed {
-		insert = strings.Replace(insert, "JOIN plugin_item_fields", "JOIN plugin_collection_facet_values", 1) +
-			collectionMissingFacetInsert(dialect, " AND r."+scope, "")
+		postings = "plugin_collection_facet_values"
+	}
+	join := "JOIN " + postings + " f ON f.item_ref=r.source_ref"
+	if dialect == store.Postgres {
+		join = "CROSS JOIN LATERAL (SELECT field,v_text FROM " + postings + " WHERE item_ref=r.source_ref OFFSET 0) f"
+	}
+	insert := strings.Replace(collectionFacetInsert, collectionFacetRawJoin, join, 1) + " AND r." + scope + " ON CONFLICT DO NOTHING;"
+	if typed {
+		insert += collectionMissingFacetInsert(dialect, " AND r."+scope, "")
 	}
 	_, err := tx.ExecContext(ctx, `
  DELETE FROM plugin_collection_facets WHERE `+scope+`;

@@ -31,10 +31,19 @@ const collectionFieldDelete = `DELETE FROM plugin_collection_fields
     WHERE collection_id IN (SELECT collection_id FROM plugin_collection_items WHERE item_ref=OLD.item_ref)
     AND item_ref=OLD.item_ref AND field=OLD.field AND v_int=OLD.v_int AND OLD.v_text='';`
 
-const collectionFieldRebuild = `INSERT INTO plugin_collection_fields (collection_id,library_id,item_ref,field,v_int,v_real)
-    SELECT r.collection_id,r.library_id,f.item_ref,f.field,f.v_int,f.v_real
-    FROM plugin_collection_items r JOIN plugin_item_fields f ON f.item_ref=r.item_ref AND f.v_text=''
-    WHERE r.live=1`
+func collectionFieldRebuild(dialect store.Dialect) string {
+	const insert = `INSERT INTO plugin_collection_fields (collection_id,library_id,item_ref,field,v_int,v_real)
+    SELECT r.collection_id,r.library_id,f.item_ref,f.field,f.v_int,f.v_real`
+	if dialect == store.Postgres {
+		return insert + `
+ FROM plugin_item_fields f CROSS JOIN LATERAL (
+	SELECT collection_id,library_id,live FROM plugin_collection_items WHERE item_ref=f.item_ref OFFSET 0
+ ) r WHERE r.live=1 AND f.v_text=''`
+	}
+	return insert + `
+ FROM plugin_collection_items r JOIN plugin_item_fields f ON f.item_ref=r.item_ref
+ WHERE r.live=1 AND f.v_text=''`
+}
 
 func init() {
 	const sqliteDDL = collectionFieldDDL + `
@@ -69,7 +78,13 @@ CREATE TRIGGER plugin_collection_field_sync AFTER INSERT OR UPDATE OR DELETE ON 
 			if _, err := tx.ExecContext(ctx, `DELETE FROM plugin_collection_fields`); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, collectionFieldRebuild)
+			dialect := store.RestoreDialect(ctx)
+			if dialect == store.Postgres {
+				if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_items", "plugin_item_fields"); err != nil {
+					return err
+				}
+			}
+			_, err := tx.ExecContext(ctx, collectionFieldRebuild(dialect))
 			return err
 		}, nil
 	})
@@ -114,6 +129,11 @@ CREATE TRIGGER plugin_collection_field_band_update AFTER UPDATE OF rating_level 
 		apply := func(ctx context.Context, tx *sql.Tx) error {
 			if !hasColumnTx(ctx, tx, dialect, "plugin_collection_fields", "rating_level") {
 				if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_collection_fields ADD COLUMN rating_level INTEGER NOT NULL DEFAULT 0`); err != nil {
+					return err
+				}
+			}
+			if dialect == store.Postgres {
+				if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_items", "plugin_collection_fields"); err != nil {
 					return err
 				}
 			}
@@ -172,6 +192,11 @@ CREATE TRIGGER plugin_collection_field_score_update AFTER UPDATE OF rating ON pl
 		apply := func(ctx context.Context, tx *sql.Tx) error {
 			if !hasColumnTx(ctx, tx, dialect, "plugin_collection_fields", "score_band") {
 				if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_collection_fields ADD COLUMN score_band INTEGER NOT NULL DEFAULT 0`); err != nil {
+					return err
+				}
+			}
+			if dialect == store.Postgres {
+				if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_items", "plugin_collection_fields"); err != nil {
 					return err
 				}
 			}

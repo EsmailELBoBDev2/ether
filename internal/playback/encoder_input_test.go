@@ -237,7 +237,7 @@ func TestEncoderInputExactGenerationAndLegacyWire(t *testing.T) {
 	}
 }
 
-func TestSubtitleInputTracksCompletedScopedLoopbackWrites(t *testing.T) {
+func TestScopedSubtitleInputDoesNotCountAsEncoderProgress(t *testing.T) {
 	h, ps, outcome := inputHarness(t)
 	g := h.m.lookup(ps.ID).current()
 	scope := inputLease(t, h.m, ps.ID, outcome)
@@ -245,12 +245,13 @@ func TestSubtitleInputTracksCompletedScopedLoopbackWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := h.m.urlFor(g)
+	subtitleInput := input + "?background=1&subtitle=1"
 	headers, err := scope.HeadersForInput(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fetch := func(gen *generation) int {
-		r := httptest.NewRequest(http.MethodGet, input+"?background=1&subtitle=1", nil)
+	fetch := func(rawURL string, gen *generation) int {
+		r := httptest.NewRequest(http.MethodGet, rawURL, nil)
 		r.Header.Set("Range", "bytes=0-0")
 		for k, v := range headers {
 			r.Header.Set(k, v)
@@ -262,15 +263,21 @@ func TestSubtitleInputTracksCompletedScopedLoopbackWrites(t *testing.T) {
 		return w.Code
 	}
 	since := time.Now()
-	if got := fetch(g); got != http.StatusPartialContent || !scope.EncoderInputWroteSince(since) {
-		t.Fatalf("subtitle read status=%d, completed write=%v", got, scope.EncoderInputWroteSince(since))
+	if got := fetch(subtitleInput, g); got != http.StatusPartialContent {
+		t.Fatalf("subtitle read status=%d", got)
+	}
+	if scope.EncoderInputWroteSince(since) || scope.EncoderInputFlowingSince(since) {
+		t.Fatal("background subtitle read counted as encoder progress")
+	}
+	if got := fetch(input, g); got != http.StatusPartialContent || !scope.EncoderInputWroteSince(since) {
+		t.Fatalf("primary input status=%d, completed write=%v", got, scope.EncoderInputWroteSince(since))
 	}
 	other := h.prepare(owner, movie2, "other-input")
-	if got := fetch(h.m.lookup(other.ID).current()); got != http.StatusForbidden {
+	if got := fetch(subtitleInput, h.m.lookup(other.ID).current()); got != http.StatusForbidden {
 		t.Fatalf("subtitle scope admitted an unrelated source: %d", got)
 	}
 	scope.SealInput()
-	if got := fetch(g); got != http.StatusForbidden {
+	if got := fetch(subtitleInput, g); got != http.StatusForbidden {
 		t.Fatalf("sealed subtitle scope still accepted reads: %d", got)
 	}
 }

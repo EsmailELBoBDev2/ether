@@ -1008,6 +1008,8 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 		}
 	}()
 	flushFirst := !background
+	// Scoped background reads share the input's lifetime. Only primary input
+	// writes tell the encoder watchdog that FFmpeg is consuming its input.
 	trackInput := input != nil && meter
 	for c := range ch {
 		if c.n > 0 {

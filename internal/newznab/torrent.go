@@ -488,9 +488,6 @@ func (d *bdecoder) skip(depth int) error {
 
 // knownTorrent completes a release that already identifies its torrent.
 func knownTorrent(r core.Release) (core.Release, bool) {
-	if r.Private && r.NZBURL != "" && len(r.TorrentData()) == 0 {
-		return r, false
-	}
 	h := NormalizeInfoHash(r.InfoHash)
 	if h == "" {
 		h = InfoHashFromMagnet(r.TorrentMagnet())
@@ -510,8 +507,8 @@ func knownTorrent(r core.Release) (core.Release, bool) {
 }
 
 // ResolveTorrent fills a torrent release's InfoHash and MagnetURL by
-// downloading its .torrent link (counting as a grab) when needed. A private
-// release with a download URL can retrieve the file even if it has a hash.
+// downloading its .torrent link (counting as a grab) when the indexer only
+// supplied a download URL.
 func (c *Client) ResolveTorrent(ctx context.Context, r core.Release) (core.Release, error) {
 	out, _, err := c.resolveTorrentCached(ctx, r)
 	return out, err

@@ -91,16 +91,18 @@ func WithVaultedPluginNZB(ctx context.Context) context.Context {
 }
 
 type pluginNZBReference struct {
-	Key       vault.Key
-	ID        string
-	GUID      string
-	IndexerID string
-	Link      string
-	Name      string
-	Size      int64
-	Category  int
-	ContentID string
-	Fallbacks []pluginNZBReference `json:",omitempty"`
+	Key           vault.Key
+	ID            string
+	GUID          string
+	IndexerID     string
+	Link          string
+	Name          string
+	Size          int64
+	Category      int
+	ContentID     string
+	TorrentMagnet string               `json:",omitempty"`
+	Private       bool                 `json:",omitempty"`
+	Fallbacks     []pluginNZBReference `json:",omitempty"`
 }
 
 func (r pluginNZBReference) release() core.Release {
@@ -209,7 +211,8 @@ func (m *Manager) PluginReleaseReferences(ctx context.Context, releases []core.R
 	for i, r := range releases {
 		switch {
 		case r.Protocol == core.ProtocolTorrent:
-			if r.NZBURL != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.NZBURL)), "magnet:") {
+			if r.NZBURL != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.NZBURL)), "magnet:") ||
+				core.HasTorrentTrackers(r.TorrentMagnet()) {
 				descriptors[i] = m.pluginRefDescriptor(r, pluginTorrentSeal)
 			}
 		case r.Protocol == core.ProtocolUsenet && r.InfoHash == "" && r.MagnetURL == "":
@@ -237,11 +240,18 @@ func (m *Manager) PluginReleaseReferences(ctx context.Context, releases []core.R
 }
 
 func (m *Manager) pluginRefDescriptor(r core.Release, purpose string) pluginRefDescriptor {
-	return pluginRefDescriptor{purpose, pluginNZBReference{
+	desc := pluginNZBReference{
 		ID: r.ID, GUID: r.GUID, IndexerID: r.IndexerID,
 		Link: m.StripLinkAuth(r).NZBURL, Name: r.Name, Size: r.Size,
 		Category: r.Category, ContentID: r.ContentID,
-	}}
+	}
+	if purpose == pluginTorrentSeal {
+		desc.Private = r.Private
+		if core.HasTorrentTrackers(r.TorrentMagnet()) {
+			desc.TorrentMagnet = r.TorrentMagnet()
+		}
+	}
+	return pluginRefDescriptor{purpose, desc}
 }
 
 // PluginLegacyReferences converts old download links without a search or grab.
@@ -679,6 +689,15 @@ func (m *Manager) ResolvePluginTorrent(ctx context.Context, rel core.Release) (c
 		}
 		rel.ID, rel.GUID, rel.IndexerID = stored.ID, stored.GUID, stored.IndexerID
 		rel.NZBURL, rel.Name, rel.Size = stored.Link, stored.Name, stored.Size
+		rel.Private = rel.Private || stored.Private
+		if stored.TorrentMagnet != "" {
+			hash := InfoHashFromMagnet(stored.TorrentMagnet)
+			if hash == "" || rel.InfoHash != "" && NormalizeInfoHash(rel.InfoHash) != hash {
+				return rel, core.ErrReleaseRejected
+			}
+			rel.InfoHash = hash
+			rel.SetTorrentSource(stored.TorrentMagnet, nil)
+		}
 	} else {
 		legacy, err := m.legacyPluginDownload(rel)
 		if err != nil {
@@ -686,7 +705,22 @@ func (m *Manager) ResolvePluginTorrent(ctx context.Context, rel core.Release) (c
 		}
 		rel.ID, rel.GUID, rel.IndexerID, rel.NZBURL = legacy.ID, legacy.GUID, legacy.IndexerID, legacy.NZBURL
 	}
-	result, err := m.ResolveTorrent(ctx, rel)
+	fetch := rel
+	if fetch.NZBURL != "" {
+		fetch.InfoHash, fetch.MagnetURL, fetch.TorrentSource = "", "", nil
+	}
+	result, err := m.ResolveTorrent(ctx, fetch)
+	if hash := NormalizeInfoHash(rel.InfoHash); err == nil && hash != "" && result.InfoHash != hash {
+		err = core.ErrReleaseRejected
+	}
+	if ctx.Err() == nil {
+		hasMagnet := core.HasTorrentTrackers(rel.TorrentMagnet())
+		if hasMagnet && !core.HasTorrentTrackers(result.TorrentMagnet()) ||
+			err != nil && (hasMagnet || !rel.Private && NormalizeInfoHash(rel.InfoHash) != "") {
+			result, _ = knownTorrent(rel)
+			err = nil
+		}
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return rel, err

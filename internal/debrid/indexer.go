@@ -564,8 +564,14 @@ func (x *Indexer) QueueDownload(ctx context.Context, r core.Release) ([]byte, er
 	needsDescriptor := r.InfoHash == "" || r.Private && (r.NZBURL != "" || r.TorrentRef != "") && len(r.TorrentData()) == 0
 	if needsDescriptor && !x.svc.Config().CachedOnly && !core.IsBackgroundCheck(ctx) {
 		if tr, ok := x.inner.(TorrentResolver); ok {
-			resolved, err := tr.ResolveTorrent(ctx, r)
-			if err == nil && r.InfoHash != "" && !strings.EqualFold(r.InfoHash, resolved.InfoHash) {
+			// Prefer metainfo on the explicit download path. Clear the
+			// known identity on the fetch copy so the resolver uses the URL.
+			fetch := r
+			if r.Private {
+				fetch.InfoHash, fetch.MagnetURL, fetch.TorrentSource = "", "", nil
+			}
+			resolved, err := tr.ResolveTorrent(ctx, fetch)
+			if hash := normalizeBareHash(r.InfoHash); err == nil && hash != "" && !strings.EqualFold(hash, resolved.InfoHash) {
 				err = core.ErrReleaseRejected
 			}
 			if err == nil {

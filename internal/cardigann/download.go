@@ -254,20 +254,18 @@ func (r *Runner) getPayload(ctx context.Context, u *url.URL, method string, hdr 
 // downloading its .torrent (one grab) when the result had only a link.
 func (r *Runner) ResolveTorrent(ctx context.Context, rel core.Release, reserve Reserver) (core.Release, error) {
 	rel.Private = rel.Private || r.def.IsPrivate()
-	if !rel.Private || rel.NZBURL == "" || len(rel.TorrentData()) != 0 {
-		h := newznab.NormalizeInfoHash(rel.InfoHash)
-		if h == "" {
-			h = newznab.InfoHashFromMagnet(rel.TorrentMagnet())
+	h := newznab.NormalizeInfoHash(rel.InfoHash)
+	if h == "" {
+		h = newznab.InfoHashFromMagnet(rel.TorrentMagnet())
+	}
+	if h != "" {
+		rel.InfoHash = h
+		magnet := rel.TorrentMagnet()
+		if magnet == "" {
+			magnet = newznab.MagnetFor(h, rel.Name, nil)
 		}
-		if h != "" {
-			rel.InfoHash = h
-			magnet := rel.TorrentMagnet()
-			if magnet == "" {
-				magnet = newznab.MagnetFor(h, rel.Name, nil)
-			}
-			rel.SetTorrentSource(magnet, rel.TorrentData())
-			return rel, nil
-		}
+		rel.SetTorrentSource(magnet, rel.TorrentData())
+		return rel, nil
 	}
 	if rel.NZBURL == "" {
 		return rel, fmt.Errorf("%s: torrent %q has no download link: %w", r.def.Name, rel.Name, core.ErrReleaseRejected)

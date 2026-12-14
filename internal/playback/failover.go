@@ -1903,6 +1903,15 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		info, prober, perr = m.probeMedia(pctx, g, src, false)
 	}
 	cancel()
+	if prober == "ffprobe" && perr == nil && !core.IsBackgroundFileProbe(ctx) {
+		// Recover TrackEntries on the file already opened for playback,
+		// before sidecars are assigned stream indexes and the plan is built.
+		trackCtx, cancelTracks := context.WithTimeout(ctx, 750*time.Millisecond)
+		if transcode.CompleteMatroskaSubtitleTracks(core.WithReadOrigin(core.WithPlaybackProbe(trackCtx), "playback.probe", "Matroska tracks"), src, src.Size(), info) {
+			m.log.DebugContext(ctx, "supplemented playback probe from Matroska tracks", "session", s.id, "streams", len(info.Streams))
+		}
+		cancelTracks()
+	}
 	probeDuration := time.Since(probeStarted)
 	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo

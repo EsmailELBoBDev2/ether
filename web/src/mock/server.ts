@@ -1005,6 +1005,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     high: popularity[Math.floor(((popularity.length - 1) * 9) / 10)] ?? 0,
   };
   const byKey = new Map(catalog.map((t) => [t.key, t]));
+  const spendingNow = Math.floor(Date.now() / 1000);
+  const singlePageSpendingKey = catalog.find((title) => title.title !== "Midnight Verdict")?.key;
   const collectionBooks: FakeTitle[] = [
     {
       key: "8000000001000001",
@@ -6372,44 +6374,50 @@ export function createFakeServer(opts: FakeOptions = {}) {
       seg.length === 3 &&
       q.get("view") === "spending"
     ) {
-      const now = Math.floor(Date.now() / 1000);
       const title = byKey.get(decodeURIComponent(seg[2]!));
-      const release = (title?.title || "Example film").replaceAll(" ", ".");
-      return json({
-        more: false,
-        entries: [
-          {
-            id: "check-1",
-            started: now - 3800,
-            kind: "check",
-            source: "Example Indexer",
-            release: `${release}.1080p.WEB-DL`,
-            result: "verified",
-            costs: [
-              { resource: "check", amount: 1 },
-              { resource: "grab", amount: 1 },
-              { resource: "bytes", amount: 4_285_600 },
-            ],
-          },
-          {
-            id: "cache-1",
-            started: now - 7200,
-            kind: "cache",
-            shared: 3,
-            release: `${release}.2160p.WEB-DL`,
-            result: "uncached",
-            costs: [{ resource: "debrid", amount: 1, source: "Example Download Service" }],
-          },
-          {
-            id: "search-1",
-            started: now - 90_000,
-            kind: "search",
-            source: "Example Indexer",
-            result: "found",
-            costs: [{ resource: "hit", amount: 1 }],
-          },
-        ],
-      });
+      const paged = title?.title === "Midnight Verdict";
+      if (!title || (!paged && title.key !== singlePageSpendingKey)) {
+        return json({ entries: [], more: false });
+      }
+      const release = title.title.replaceAll(" ", ".");
+      const entries = [
+        {
+          id: "check-1",
+          started: spendingNow - 3800,
+          kind: "check",
+          source: "Example Indexer",
+          release: `${release}.1080p.WEB-DL`,
+          result: "verified",
+          costs: [
+            { resource: "check", amount: 1 },
+            { resource: "grab", amount: 1 },
+            { resource: "bytes", amount: 4_285_600 },
+          ],
+        },
+        {
+          id: "cache-1",
+          started: spendingNow - 7200,
+          kind: "cache",
+          shared: 3,
+          release: `${release}.2160p.WEB-DL`,
+          result: "uncached",
+          costs: [{ resource: "debrid", amount: 1, source: "Example Download Service" }],
+        },
+        {
+          id: "search-1",
+          started: spendingNow - 90_000,
+          kind: "search",
+          source: "Example Indexer",
+          result: "found",
+          costs: [{ resource: "hit", amount: 1 }],
+        },
+      ];
+      const before = q.get("before");
+      const remaining = before
+        ? entries.filter((entry) => entry.started < Number(before))
+        : entries;
+      const limit = paged ? 2 : entries.length;
+      return json({ entries: remaining.slice(0, limit), more: remaining.length > limit });
     }
 
     // Static routes

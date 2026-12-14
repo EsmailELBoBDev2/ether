@@ -95,10 +95,10 @@ export function TitleSpending({
       );
     },
     [titleKey, cursor],
+    cursor?.id,
   );
   const page = state.data;
-  const entries =
-    cursor && (state.loading || state.error) ? earlier : [...earlier, ...(page?.entries ?? [])];
+  const entries = [...earlier, ...(page?.entries ?? [])];
   const day = new Intl.DateTimeFormat(getLocale(), { dateStyle: "long" });
   const time = new Intl.DateTimeFormat(getLocale(), { timeStyle: "short" });
   return (
@@ -166,7 +166,7 @@ export function TitleSpending({
           })}
         </ol>
       ) : null}
-      {footer && page?.more
+      {footer && (page?.more || (cursor && !page))
         ? createPortal(
             <Button
               size="sm"

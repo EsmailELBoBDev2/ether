@@ -129,6 +129,11 @@ func UnreleasedLabel(languages ...string) string {
 	return unreleasedText[locale].unaired
 }
 
+func UnconfirmedReleaseNotice(languages ...string) string {
+	_, locale := language.MatchStrings(playbackErrorLocaleMatcher, languages...)
+	return unreleasedText[locale].unconfirmed
+}
+
 func unreleasedMessage(err error, locale int) string {
 	var release *UnreleasedError
 	if errors.As(err, &release) && release.Title != "" {

@@ -80,6 +80,25 @@ func (c *availabilityCatalog) Children(ctx context.Context, k core.RatingKey) ([
 	}
 	return c.stepAside.FilterTV(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }
+
+func (c *availabilityCatalog) GatedEpisodes(ctx context.Context, episodes []core.Title) []core.Title {
+	available := c.availability.FilterDiscovery(core.WithPublishedAvailability(ctx), episodes)
+	if len(available) == len(episodes) {
+		return nil
+	}
+	seen := make(map[core.RatingKey]bool, len(available))
+	for _, ep := range available {
+		seen[ep.Key] = true
+	}
+	var waiting []core.Title
+	for _, ep := range episodes {
+		if !seen[ep.Key] {
+			waiting = append(waiting, ep)
+		}
+	}
+	return c.stepAside.FilterTV(ctx, c.Catalog.FilterVisibility(ctx, waiting))
+}
+
 func (c *availabilityCatalog) Grandchildren(ctx context.Context, k core.RatingKey) ([]core.Title, error) {
 	ts, e := c.Catalog.Grandchildren(ctx, k)
 	if e != nil {

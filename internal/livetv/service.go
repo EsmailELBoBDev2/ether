@@ -1072,23 +1072,8 @@ func validateChannel(c *Channel) error {
 		}
 	}
 	c.ShownApps = shown
-	if c.Look != nil {
-		if err := c.Look.Bug.Validate(); err != nil {
-			return err
-		}
-		if err := validateLookRundown(c.Look); err != nil {
-			return err
-		}
-	}
-	if c.Look != nil && c.Look.BreakPattern != nil {
-		if e := c.Look.BreakPattern.Validate(); e != nil {
-			return e
-		}
-		if c.Look.ReelID == "" {
-			return fmt.Errorf("commercial pods require a reel")
-		}
-		c.Look.BreakContent = "reel"
-		c.Look.Placement = "insert"
+	if err := validateChannelLook(c.Look); err != nil {
+		return err
 	}
 	if err := validatePersonal(*c); err != nil {
 		return err

@@ -3,7 +3,6 @@ package builtin
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -163,7 +162,7 @@ func channelBuilderTools(d Deps) []tools.Tool {
 			editor = &draft
 		}
 		var before *livetv.Channel
-		var original []byte
+		var original string
 		if editor != nil {
 			before = editor
 		} else if c.ID != "" {
@@ -175,12 +174,11 @@ func channelBuilderTools(d Deps) []tools.Tool {
 				return tools.Result{}, tools.Userf("only virtual channels can be programmed")
 			}
 			before = &v
-			original, _ = json.Marshal(v)
-			fingerprint := fmt.Sprintf("%x", sha256.Sum256(original))
-			if expected, ok := in["expectedRevision"].(string); ok && expected != fingerprint {
-				return tools.Result{}, tools.Userf("channel changed; review a fresh proposal")
+			var err error
+			original, err = recordChannelRevision(in, livetv.ChannelRevision(v))
+			if err != nil {
+				return tools.Result{}, err
 			}
-			in["expectedRevision"] = fingerprint
 		}
 		// Overlay only programming/branding fields; access, stream and owner
 		// settings always come from the saved channel, never model output.
@@ -194,13 +192,21 @@ func channelBuilderTools(d Deps) []tools.Tool {
 		patchBytes, _ := json.Marshal(in["channel"])
 		patch := map[string]json.RawMessage{}
 		_ = json.Unmarshal(patchBytes, &patch)
-		for _, key := range []string{"name", "number", "enabled", "items", "collection", "filter", "sources", "blocks", "mode", "align", "fit", "timezone", "shuffle", "look", "fallback", "offAir", "pins", "filler", "repeatDays", "watched", "seed", "epoch"} {
+		for _, key := range []string{"name", "number", "enabled", "items", "collection", "filter", "sources", "blocks", "mode", "align", "fit", "timezone", "shuffle", "fallback", "offAir", "pins", "filler", "repeatDays", "watched", "seed", "epoch"} {
 			if v, ok := patch[key]; ok {
 				merged[key] = v
 			}
 		}
 		mergedBytes, _ := json.Marshal(merged)
+		c = livetv.Channel{}
 		_ = json.Unmarshal(mergedBytes, &c)
+		if raw, ok := patch["look"]; ok {
+			var err error
+			c.Look, err = patchChannelLook(base.Look, raw)
+			if err != nil {
+				return tools.Result{}, err
+			}
+		}
 		if _, explicit := patch["items"]; explicit && len(c.Items) > 0 {
 			items, issue, err := resolveChannelItems(ctx, d.Catalog, c.Items, "channel")
 			if err != nil {
@@ -308,9 +314,8 @@ func channelBuilderTools(d Deps) []tools.Tool {
 				if err != nil {
 					return tools.Result{}, err
 				}
-				now, _ := json.Marshal(current)
-				if string(now) != string(original) {
-					return tools.Result{}, tools.Userf("channel changed; review a fresh proposal")
+				if livetv.ChannelRevision(current) != original {
+					return tools.Result{}, channelChanged()
 				}
 			}
 			if stylePtr != nil {

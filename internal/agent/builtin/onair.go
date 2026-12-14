@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -177,7 +178,7 @@ func onairTools(d Deps) []tools.Tool {
 				return tools.Result{Data: map[string]any{"look": saved}}, e
 			}), nil
 		}}),
-		tool(tools.Tool{Name: "livetv_channel_look", Title: "Apply a channel look", Description: "Propose changing one channel's look and enabled moments. Preserves programming, audience and other channel settings. Nothing changes until owner approval.", InputSchema: schema(map[string]any{"channelId": pString("Local channel id", 128), "look": map[string]any{"type": "object", "additionalProperties": true, "description": "ChannelLook: lookId, ident, upNext, offAir and optional break, placement and overlay settings"}}, "channelId", "look"), Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
+		tool(tools.Tool{Name: "livetv_channel_look", Title: "Apply a channel look", Description: "Propose changing one channel's look and enabled moments. Preserves programming, audience and other channel settings. Nothing changes until owner approval.", InputSchema: schema(map[string]any{"channelId": pString("Local channel id", 128), "expectedRevision": pString("Opaque revision for approval replay; omit on first proposal", 64), "look": map[string]any{"type": "object", "additionalProperties": true, "description": "ChannelLook: lookId, ident, upNext, offAir and optional break, placement and overlay settings"}}, "channelId", "look"), Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
 			w, ok := d.LiveTV.(channelLookWriter)
 			if !ok || d.OnAir == nil {
 				return tools.Result{}, tools.Userf("On Air is unavailable")
@@ -190,23 +191,45 @@ func onairTools(d Deps) []tools.Tool {
 			if e != nil {
 				return tools.Result{}, e
 			}
-			var look livetv.ChannelLook
-			if e = json.Unmarshal(b, &look); e != nil {
-				return tools.Result{}, tools.Userf("invalid channel look")
-			}
-			if _, e = d.OnAir.Look(ctx, look.LookID); e != nil {
-				return tools.Result{}, e
-			}
 			c, e := w.Channel(ctx, id)
 			if e != nil {
 				return tools.Result{}, e
 			}
-			return propose("Apply a channel look", fmt.Sprintf("Change the look on %q", c.Name), []tools.ProposalDetail{{Label: "Channel", Value: c.Name}, {Label: "Look", Value: look.LookID}}, in, func(ctx context.Context) (tools.Result, error) {
+			revision, e := recordChannelRevision(in, livetv.ChannelRevision(c.Look))
+			if e != nil {
+				return tools.Result{}, e
+			}
+			look, e := patchChannelLook(c.Look, b)
+			if e != nil {
+				return tools.Result{}, e
+			}
+			var lookID string
+			if look != nil {
+				lookID = look.LookID
+			}
+			if lookID != "" {
+				if _, e = d.OnAir.Look(ctx, lookID); e != nil {
+					return tools.Result{}, e
+				}
+			}
+			return propose("Apply a channel look", fmt.Sprintf("Change the look on %q", c.Name), []tools.ProposalDetail{{Label: "Channel", Value: c.Name}, {Label: "Look", Value: lookID}}, in, func(ctx context.Context) (tools.Result, error) {
+				if writer, ok := w.(interface {
+					SaveChannelLook(context.Context, string, string, *livetv.ChannelLook) (livetv.Channel, error)
+				}); ok {
+					saved, e := writer.SaveChannelLook(ctx, id, revision, look)
+					if errors.Is(e, livetv.ErrChannelChanged) {
+						return tools.Result{}, channelChanged()
+					}
+					return tools.Result{Data: map[string]any{"channel": saved.ID, "look": saved.Look}}, e
+				}
 				current, e := w.Channel(ctx, id)
 				if e != nil {
 					return tools.Result{}, e
 				}
-				current.Look = &look
+				if livetv.ChannelRevision(current.Look) != revision {
+					return tools.Result{}, channelChanged()
+				}
+				current.Look = look
 				saved, e := w.SaveChannel(ctx, current)
 				return tools.Result{Data: map[string]any{"channel": saved.ID, "look": saved.Look}}, e
 			}), nil

@@ -126,10 +126,11 @@ type Engine struct {
 
 	// limit caps connections per media host across both owned transports;
 	// backoff spaces requests to a host whose connections keep failing.
-	limit     *connCap
-	gate      *hostGate
-	mediaGate *hostGate
-	backoff   *hostBackoff
+	limit        *connCap
+	gate         *hostGate
+	mediaGate    *hostGate
+	directRanges atomic.Int32 // open direct responses using the shared media budget
+	backoff      *hostBackoff
 
 	// hcReplay and hedgeReplay refuse redirects: media reads whose link
 	// rides a remembered edge run through them, so a signed URL (and its
@@ -3854,7 +3855,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		if parallel == nil && !sideRead && !warmed {
 			// Let the new playhead get its first block before starting a
 			// large refill. Keep the existing startup ramp on unknown edges.
-			refillAfterFirst = seek && f.readAheadSpan(maxRun) > min(maxRun, freshRunBlocks)
+			refillAfterFirst = seek && direct.Length == 0 && f.readAheadSpan(maxRun) > min(maxRun, freshRunBlocks)
 			if !refillAfterFirst {
 				s.readAhead(ctx, meterEpoch, lastBlock)
 			}

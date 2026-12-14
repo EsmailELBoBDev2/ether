@@ -30,6 +30,8 @@ func (s *httpSource) WithDirectRange(ctx context.Context, offset, length int64) 
 		return ctx
 	}
 	end := offset + min(length, f.size-offset)
+	f.e.directRanges.Add(1)
+	context.AfterFunc(ctx, func() { f.e.directRanges.Add(-1) })
 	return context.WithValue(ctx, directRangeKey{}, &directRange{
 		end: (end-1)/f.e.block + 1,
 	})
@@ -62,9 +64,13 @@ func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int
 		return
 	}
 	limit, rate, bitrate := f.directCapacity()
-	lanes := int64(limit)
+	// A live response gets a share of the budget at each refill. The
+	// admission gate still prioritizes a new viewer's head if earlier
+	// responses started before it arrived and are using the spare slots.
+	viewers := max(1, int(f.e.directRanges.Load()))
+	lanes := int64(max(1, limit/viewers))
 	if rate > 0 && bitrate > 0 {
-		lanes = int64(math.Ceil(min(float64(limit), directPlaybackHeadroom*float64(bitrate)/rate)))
+		lanes = int64(math.Ceil(min(float64(lanes), directPlaybackHeadroom*float64(bitrate)/rate)))
 	}
 	windowRun := f.e.spanLimit(maxRun)
 	window := max(1, int64(maxReadAheadBytes)/f.e.block)

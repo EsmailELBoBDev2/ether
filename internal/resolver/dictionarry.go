@@ -179,7 +179,7 @@ func (d *Dictionarry) importProfile(ctx context.Context, app, id string, saved b
 			imp, ok = appImports[mapped]
 		}
 	}
-	if !ok && cat.ambiguousIDs[key] {
+	if !ok && cat.ambiguousIDs[strings.ToLower(key)] {
 		return QualityImport{}, nil, ErrDictionarryAmbiguous
 	}
 	if !ok {
@@ -188,6 +188,10 @@ func (d *Dictionarry) importProfile(ctx context.Context, app, id string, saved b
 		if slug, encoded, encodedID := strings.Cut(key, ":"); encodedID {
 			if name, err := hex.DecodeString(encoded); err == nil && trashSlug(string(name)) == slug {
 				imp, ok = appImports[cat.byName[app][string(name)]]
+				if ok {
+					imp.ProfileID = key
+					imp.TrashID = dictionarryPrefix(d.o.DatabaseID, app) + key
+				}
 			}
 		}
 	}

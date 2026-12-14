@@ -17,6 +17,11 @@ export function releaseReasonLabel(reason: string): string {
   return reason;
 }
 
+export function guideImportWarning(warning: string): string {
+  const rule = /^Language rule left out \((.*)\)\.$/s.exec(warning)?.[1];
+  return rule ? t("Language rule left out ({rule}).", { rule }) : warning;
+}
+
 export interface ReleaseInfo {
   stereo3d?: string;
   title?: string;

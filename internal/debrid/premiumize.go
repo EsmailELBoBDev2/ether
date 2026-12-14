@@ -54,10 +54,13 @@ type pmStatus struct {
 }
 
 func (p *premiumize) do(ctx context.Context, r apiRequest, out any) (retErr error) {
-	defer scrubProviderError(&retErr, p.key)
+	defer scrubProviderError(ctx, &retErr, p.key)
 	var retryDelay time.Duration
 	r.pace, r.retryDelay = p.api, &retryDelay
-	if r.method == http.MethodGet {
+	var auth func(*http.Request)
+	if r.body != nil {
+		auth = func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+p.key) }
+	} else if r.method == http.MethodGet {
 		if r.query == nil {
 			r.query = url.Values{}
 		}
@@ -68,7 +71,7 @@ func (p *premiumize) do(ctx context.Context, r apiRequest, out any) (retErr erro
 		}
 		r.form.Set("apikey", p.key)
 	}
-	status, body, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, nil)
+	status, body, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, auth)
 	if err != nil {
 		if status != 0 {
 			logProviderHTTPError(ctx, p.key, status, body)
@@ -145,6 +148,7 @@ func (p *premiumize) directdl(ctx context.Context, magnet string) ([]File, error
 }
 
 func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)
@@ -163,7 +167,11 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 	if !hit {
 		if !req.CachedOnly {
 			// Queue a cloud download for later; playback never waits for it.
-			if err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/transfer/create", form: url.Values{"src": {req.Magnet}}}, nil); err != nil {
+			add := apiRequest{method: http.MethodPost, path: "/transfer/create", form: url.Values{"src": {req.Magnet}}}
+			if len(req.torrentData) > 0 {
+				add = torrentUpload("/transfer/create", "src", req.torrentData)
+			}
+			if err := p.do(ctx, add, nil); err != nil {
 				return nil, fmt.Errorf("premiumize: create transfer: %w", err)
 			}
 			return nil, &untrackedPending{err: fmt.Errorf("premiumize: %w", core.ErrNotCached)}
@@ -182,6 +190,7 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 }
 
 func (p *premiumize) Link(ctx context.Context, h Handle) (DirectLink, error) {
+	ctx = withTrackerRedaction(ctx, h.Magnet)
 	var herr error
 	h, herr = prepareHandle(h)
 	if herr != nil {

@@ -132,7 +132,10 @@ func (r rawItem) toRelease(indexer string) core.Release {
 		rel.Protocol = core.ProtocolTorrent
 		rel.Private = r.private
 		if rel.Private {
-			rel.MagnetURL = BareMagnet(rel.InfoHash)
+			rel.SetTorrentSource(magnet, nil)
+			if strings.HasPrefix(strings.ToLower(rel.GUID), "magnet:") {
+				rel.GUID = rel.MagnetURL
+			}
 			// Every completed item counts for the process-wide record
 			// as it is parsed, whatever later happens to the response.
 			core.NotePrivate(context.Background(), []core.Release{rel})

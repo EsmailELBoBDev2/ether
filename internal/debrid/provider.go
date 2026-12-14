@@ -12,8 +12,10 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"path"
 	"regexp"
@@ -202,8 +204,9 @@ type File struct {
 
 // AcquireRequest asks a provider to make a torrent available.
 type AcquireRequest struct {
-	InfoHash string
-	Magnet   string
+	InfoHash    string
+	Magnet      string
+	torrentData []byte
 	// TorrentID reuses a torrent already on the account ("" adds anew).
 	TorrentID string
 	// Choose picks the wanted file; providers that select files (Real-Debrid)
@@ -425,6 +428,24 @@ type apiRequest struct {
 	hash             string // the add's info hash, for Real-Debrid decline tracking
 }
 
+// writeTorrentFile attaches the original metainfo using a fixed filename.
+func writeTorrentFile(w *multipart.Writer, field string, data []byte) {
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="release.torrent"`, field))
+	h.Set("Content-Type", "application/x-bittorrent")
+	// Callers use a bytes.Buffer, which cannot fail a write.
+	part, _ := w.CreatePart(h)
+	_, _ = part.Write(data)
+}
+
+func torrentUpload(path, field string, data []byte) apiRequest {
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	writeTorrentFile(w, field, data)
+	_ = w.Close()
+	return apiRequest{method: http.MethodPost, path: path, body: &body, ctype: w.FormDataContentType()}
+}
+
 // apiReply is the status and headers of a provider response.
 type apiReply struct {
 	size   int64
@@ -438,8 +459,54 @@ type providerDiagnostic struct {
 	provider, release, hash string
 }
 
-var diagnosticURL = regexp.MustCompile(`(?i)\b(?:https?|magnet)[:][^\s"']+`)
-var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|token|password)\s*[=:]\s*)[^\s,;"']+`)
+var diagnosticURL = regexp.MustCompile(`(?i)\b(?:https?|udp|magnet)[:][^\s"']+`)
+var diagnosticCredential = regexp.MustCompile(`(?i)(bearer\s+|(?:api[_-]?key|access[_-]?token|passkey|token|password)\s*[=:]\s*)[^\s,;"']+`)
+
+type trackerRedactionKey struct{}
+
+// withTrackerRedaction also covers providers that echo only the tracker
+// credential, without its URL. Tracker credentials can live in path segments,
+// query values or userinfo.
+func withTrackerRedaction(ctx context.Context, magnet string) context.Context {
+	if _, ok := ctx.Value(trackerRedactionKey{}).(*strings.Replacer); ok {
+		return ctx
+	}
+	m, err := url.Parse(magnet)
+	if err != nil || !strings.EqualFold(m.Scheme, "magnet") {
+		return ctx
+	}
+	var secrets []string
+	for _, tracker := range m.Query()["tr"] {
+		if u, err := url.Parse(tracker); err == nil {
+			secrets = append(secrets, tracker)
+			secrets = append(secrets, strings.Split(u.Path, "/")...)
+			for _, values := range u.Query() {
+				secrets = append(secrets, values...)
+			}
+			if u.User != nil {
+				password, _ := u.User.Password()
+				secrets = append(secrets, u.User.Username(), password)
+			}
+		}
+	}
+	if len(secrets) == 0 {
+		return ctx
+	}
+	var pairs []string
+	for _, secret := range secrets {
+		if secret != "" {
+			pairs = append(pairs, secret, "[redacted]", url.QueryEscape(secret), "[redacted]", url.PathEscape(secret), "[redacted]")
+		}
+	}
+	return context.WithValue(ctx, trackerRedactionKey{}, strings.NewReplacer(pairs...))
+}
+
+func cleanProviderDiagnostic(ctx context.Context, s, key string) string {
+	if scrub, ok := ctx.Value(trackerRedactionKey{}).(*strings.Replacer); ok {
+		s = scrub.Replace(s)
+	}
+	return cleanDiagnostic(s, key)
+}
 
 func cleanDiagnostic(s, key string) string {
 	if key != "" {
@@ -462,9 +529,9 @@ type scrubbedProviderError struct {
 func (e scrubbedProviderError) Error() string { return e.message }
 func (e scrubbedProviderError) Unwrap() error { return e.cause }
 
-func scrubProviderError(err *error, key string) {
+func scrubProviderError(ctx context.Context, err *error, key string) {
 	if *err != nil {
-		if message := cleanDiagnostic((*err).Error(), key); message != (*err).Error() {
+		if message := cleanProviderDiagnostic(ctx, (*err).Error(), key); message != (*err).Error() {
 			*err = scrubbedProviderError{message: message, cause: *err}
 		}
 	}
@@ -477,7 +544,7 @@ func logProviderResponse(ctx context.Context, key string, status int, code, msg 
 	if !ok {
 		return
 	}
-	clean := func(s string) string { return cleanDiagnostic(s, key) }
+	clean := func(s string) string { return cleanProviderDiagnostic(ctx, s, key) }
 	if code == "" {
 		code = fmt.Sprintf("HTTP %d", status)
 	}

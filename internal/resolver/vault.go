@@ -239,8 +239,12 @@ func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, p
 		var files []vault.TorrentFile
 		if p, err := debrid.DecodePayload(payload); err == nil {
 			r.InfoHash = cmp.Or(p.InfoHash, r.InfoHash)
-			r.MagnetURL = cmp.Or(p.Magnet, r.MagnetURL)
 			r.Private = r.Private || p.Private
+			if r.Private {
+				r.SetTorrentSource("", nil)
+			} else {
+				r.MagnetURL = cmp.Or(p.Magnet, r.MagnetURL)
+			}
 			if p.Path != "" {
 				files = []vault.TorrentFile{{Path: p.Path, Size: p.Size}}
 			}

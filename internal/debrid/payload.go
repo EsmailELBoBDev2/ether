@@ -44,8 +44,8 @@ type ZipMember struct {
 // Payload identifies one file of a torrent held by a debrid provider. It is
 // persisted by playback for resume, so it stores stable identifiers (info
 // hash, magnet, provider torrent and file ids, path and size) from which a
-// fresh link can be generated after the last one expires. It never holds
-// an API key.
+// fresh link can be generated after the last one expires. Magnets can contain
+// tracker credentials.
 type Payload struct {
 	Key       string    `json:"key,omitempty"`       // payload cache key (release + target)
 	ReleaseID string    `json:"releaseId,omitempty"` // core.Release.ID (segment cache key)
@@ -53,7 +53,7 @@ type Payload struct {
 	Kind      string    `json:"kind"`                // config.DebridKinds
 	InfoHash  string    `json:"infoHash"`            // lower-case hex v1 info hash
 	Magnet    string    `json:"magnet,omitempty"`    // magnet URI used to (re)add the torrent
-	Private   bool      `json:"private,omitempty"`   // private-tracker torrent: bare hash & existing cache only
+	Private   bool      `json:"private,omitempty"`   // private-tracker torrent
 	TorrentID string    `json:"torrentId,omitempty"` // provider torrent / magnet id
 	FileID    string    `json:"fileId,omitempty"`    // provider file id
 	Path      string    `json:"path"`                // file path inside the torrent
@@ -63,8 +63,9 @@ type Payload struct {
 	Expires   time.Time `json:"expires,omitempty"`   // when URL should be regenerated
 	// RefreshAt is when lookups start taking a new URL (shortLinkRefresh);
 	// zero means linkMargin before Expires. URL may be sent until Expires.
-	RefreshAt time.Time `json:"refreshAt,omitempty"`
-	noCache   bool      // link is only valid for the active source
+	RefreshAt   time.Time `json:"refreshAt,omitempty"`
+	torrentData []byte    // original metainfo is passed only to the provider add call
+	noCache     bool      // link is only valid for the active source
 	// OnReplayEdge records that URL stands on a CDN edge the engine moved
 	// the link to (resumeOnAnotherEdge), not on the host the provider
 	// signed. Media reads on such a link refuse redirects: a followed hop

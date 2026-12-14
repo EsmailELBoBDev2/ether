@@ -1157,12 +1157,18 @@ func (r *Runner) toFound(d rowData) (found, error) {
 		rel.Seeders, rel.Peers = d.seeders, d.seeders+d.leechers
 		rel.NZBURL = d.download
 		rel.MagnetURL = d.magnet
+		if strings.HasPrefix(strings.ToLower(rel.NZBURL), "magnet:") {
+			if rel.MagnetURL == "" {
+				rel.MagnetURL = rel.NZBURL
+			}
+			rel.NZBURL = ""
+		}
 		rel.InfoHash = newznab.NormalizeInfoHash(d.infohash)
-		if rel.InfoHash == "" && d.magnet != "" {
-			rel.InfoHash = newznab.InfoHashFromMagnet(d.magnet)
+		if rel.InfoHash == "" && rel.MagnetURL != "" {
+			rel.InfoHash = newznab.InfoHashFromMagnet(rel.MagnetURL)
 		}
 		if rel.Private {
-			rel.MagnetURL = newznab.BareMagnet(rel.InfoHash)
+			rel.SetTorrentSource(rel.MagnetURL, nil)
 		} else if rel.MagnetURL == "" && rel.InfoHash != "" {
 			rel.MagnetURL = newznab.MagnetFor(rel.InfoHash, title, nil)
 		}
@@ -1173,8 +1179,8 @@ func (r *Runner) toFound(d rowData) (found, error) {
 	switch {
 	case d.details != "":
 		rel.GUID = d.details
-	case d.download != "":
-		rel.GUID = d.download
+	case rel.NZBURL != "":
+		rel.GUID = rel.NZBURL
 	case rel.InfoHash != "":
 		rel.GUID = rel.InfoHash
 	default:

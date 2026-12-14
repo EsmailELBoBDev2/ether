@@ -82,7 +82,7 @@ type ocFile struct {
 // do sends r with a JSON body (when body != nil) and returns the raw
 // answer, or a classified error when the answer is an error object.
 func (p *offcloud) do(ctx context.Context, r apiRequest, body any) (_ json.RawMessage, retErr error) {
-	defer scrubProviderError(&retErr, p.key)
+	defer scrubProviderError(ctx, &retErr, p.key)
 	var retryDelay time.Duration
 	r.pace, r.retryDelay = p.api, &retryDelay
 	if r.query == nil {
@@ -285,6 +285,7 @@ func (p *offcloud) files(ctx context.Context, id string) ([]File, error) {
 }
 
 func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)

@@ -1,6 +1,7 @@
 package debrid
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -74,8 +75,8 @@ type rdInfo struct {
 }
 
 func (p *realDebrid) do(ctx context.Context, r apiRequest, out any) (retErr error) {
-	defer scrubProviderError(&retErr, p.key)
-	_, err := pacedCall(ctx, p.pace, r, r.path == "/torrents/addMagnet", func(ctx context.Context, r apiRequest) (struct{}, error) {
+	defer scrubProviderError(ctx, &retErr, p.key)
+	_, err := pacedCall(ctx, p.pace, r, endpointClass(r) == "add", func(ctx context.Context, r apiRequest) (struct{}, error) {
 		return struct{}{}, p.request(ctx, r, out)
 	})
 	if rest, ok := strings.CutPrefix(r.path, "/torrents/"); ok && errors.Is(err, ErrGone) {
@@ -107,7 +108,7 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 		return err
 	}
 	if status >= 200 && status < 300 {
-		if r.path == "/torrents/addMagnet" {
+		if endpointClass(r) == "add" {
 			if err := p.pace.noteRDAddSuccess(ctx); err != nil {
 				if d, ok := ctx.Value(diagnosticKey{}).(providerDiagnostic); ok {
 					d.log.Warn("reset Real-Debrid add decline history", "provider", cleanDiagnostic(d.provider, p.key), "err", err)
@@ -123,7 +124,7 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 	}
 	var e rdError
 	_ = decodeJSON("real-debrid", body, &e)
-	if r.path == "/torrents/addMagnet" && !lowPriority(ctx) && (status == http.StatusUnavailableForLegalReasons || e.ErrorCode == 35) {
+	if endpointClass(r) == "add" && !lowPriority(ctx) && (status == http.StatusUnavailableForLegalReasons || e.ErrorCode == 35) {
 		held, until, err := p.pace.noteRDAddDecline(ctx, time.Now(), r.hash)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrTransient, err)
@@ -141,6 +142,7 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 		code = strconv.Itoa(e.ErrorCode)
 	}
 	logProviderResponse(ctx, p.key, status, code, e.Error)
+	e.Error = cleanProviderDiagnostic(ctx, e.Error, p.key)
 	err = p.classify(status, e)
 	if status == http.StatusUnavailableForLegalReasons || errors.Is(err, ErrBlocked) {
 		if strings.HasPrefix(r.path, "/unrestrict/") || strings.HasPrefix(r.path, "/torrents/selectFiles/") {
@@ -670,6 +672,7 @@ func (p *realDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 }
 
 func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, err error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)
@@ -705,8 +708,12 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 			var out struct {
 				ID string `json:"id"`
 			}
-			form := url.Values{"magnet": {req.Magnet}}
-			err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/torrents/addMagnet", form: form, hash: req.InfoHash}, &out)
+			add := apiRequest{method: http.MethodPost, path: "/torrents/addMagnet", form: url.Values{"magnet": {req.Magnet}}}
+			if len(req.torrentData) > 0 {
+				add = apiRequest{method: http.MethodPut, path: "/torrents/addTorrent", body: bytes.NewReader(req.torrentData), ctype: "application/x-bittorrent"}
+			}
+			add.hash = req.InfoHash
+			err := p.do(ctx, add, &out)
 			switch {
 			case err == nil && out.ID != "":
 				id, added = out.ID, true
@@ -760,7 +767,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	if info.Hash != "" && req.InfoHash != "" && !strings.EqualFold(info.Hash, req.InfoHash) {
 		return nil, fmt.Errorf("%w: %w", errRDHashChanged, ErrGone)
 	}
-	if req.Private && info.Status != "downloaded" {
+	if req.Private && !core.HasTorrentTrackers(req.Magnet) && info.Status != "downloaded" {
 		return nil, core.ErrPrivateUncached
 	}
 	var chosen File

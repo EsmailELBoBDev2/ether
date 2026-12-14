@@ -178,6 +178,8 @@ func (s *Service) prepareSources(ctx context.Context, cands []candidate, title *
 			if r, ok := byID[cands[i].rel.ID]; ok {
 				cands[i].rel.InfoHash, cands[i].rel.MagnetURL = r.InfoHash, r.MagnetURL
 				cands[i].rel.Private = cands[i].rel.Private || r.Private
+				cands[i].rel.TorrentFiles = r.TorrentFiles
+				cands[i].rel.UseTorrentSource(r.TorrentSource())
 			}
 		}
 		s.cachePreparedSources(title, byID)
@@ -308,7 +310,13 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 	// A prepared .torrent can show that a release is private: it counts
 	// for this process and is kept with the title's cached results.
 	var private []string
-	for _, p := range byID {
+	for id, p := range byID {
+		// The bounded indexer descriptor cache keeps the original file.
+		// Search and console caches only need the magnet.
+		if len(p.TorrentData()) > 0 {
+			p.SetTorrentSource(p.TorrentMagnet(), nil)
+			byID[id] = p
+		}
 		if p.Private && p.InfoHash != "" {
 			private = append(private, strings.ToLower(p.InfoHash))
 		}
@@ -323,6 +331,11 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 			copy(updated, e.results)
 			for i := range updated {
 				if p, ok := byID[updated[i].ID]; ok {
+					if src := p.TorrentSource(); src != nil && src != updated[i].TorrentSource() {
+						updated[i].UseTorrentSource(src)
+						updated[i].TorrentFiles = p.TorrentFiles
+						cacheChanged = true
+					}
 					if updated[i].InfoHash == "" && p.InfoHash != "" {
 						updated[i].InfoHash = p.InfoHash
 						cacheChanged = true
@@ -356,6 +369,10 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 	c.mu.Lock()
 	for id, p := range byID {
 		if r, ok := c.recent[id]; ok {
+			if src := p.TorrentSource(); src != nil {
+				r.rel.UseTorrentSource(src)
+				r.rel.TorrentFiles = p.TorrentFiles
+			}
 			if r.rel.InfoHash == "" && p.InfoHash != "" {
 				r.rel.InfoHash = p.InfoHash
 			}

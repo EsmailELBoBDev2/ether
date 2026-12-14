@@ -30,7 +30,7 @@ type apiPlayCalls struct {
 
 func endpointClass(r apiRequest) string {
 	switch r.path {
-	case "/torrents/addMagnet", "/v4/magnet/upload", "/seedbox/add", "/torrents/createtorrent", "/transfer/create", "/cloud":
+	case "/torrents/addMagnet", "/torrents/addTorrent", "/v4/magnet/upload", "/v4/magnet/upload/file", "/seedbox/add", "/torrents/createtorrent", "/transfer/create", "/cloud":
 		return "add"
 	case "/unrestrict/link", "/v4/link/unlock", "/torrents/requestdl", "/transfer/directdl":
 		return "link"

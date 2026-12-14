@@ -100,7 +100,7 @@ type dlTorrent struct {
 }
 
 func (p *debridLink) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
-	defer scrubProviderError(&retErr, p.key)
+	defer scrubProviderError(ctx, &retErr, p.key)
 	return pacedCall(ctx, p.pace, r, r.path == "/seedbox/add", func(ctx context.Context, r apiRequest) (json.RawMessage, error) {
 		return p.request(ctx, r)
 	})
@@ -125,8 +125,8 @@ func (p *debridLink) request(ctx context.Context, r apiRequest) (json.RawMessage
 		return nil, derr
 	}
 	logProviderResponse(ctx, p.key, status, env.Error, env.Desc)
-	env.Desc = cleanDiagnostic(env.Desc, p.key)
-	env.Error = cleanDiagnostic(env.Error, p.key)
+	env.Desc = cleanProviderDiagnostic(ctx, env.Desc, p.key)
+	env.Error = cleanProviderDiagnostic(ctx, env.Error, p.key)
 	err = p.classify(status, env)
 	if status == http.StatusUnavailableForLegalReasons || errors.Is(err, ErrBlocked) {
 		if r.path == "/seedbox/add" || env.Error == "infringingTorrent" {
@@ -284,6 +284,7 @@ func (p *debridLink) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 }
 
 func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, err error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)
@@ -298,7 +299,11 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		if req.CachedOnly && reInfoHash.MatchString(req.InfoHash) {
 			src, hashOnly = strings.ToLower(req.InfoHash), true
 		}
-		data, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/seedbox/add", form: url.Values{"url": {src}}})
+		add := apiRequest{method: http.MethodPost, path: "/seedbox/add", form: url.Values{"url": {src}}}
+		if !hashOnly && len(req.torrentData) > 0 {
+			add = torrentUpload("/seedbox/add", "file", req.torrentData)
+		}
+		data, err := p.do(ctx, add)
 		if errors.Is(err, errDuplicateTorrent) {
 			// The account already holds this hash (added by another app
 			// or node). Only this collision needs a fresh account-wide

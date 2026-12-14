@@ -224,7 +224,7 @@ func matchesQueuedHash(candidate string, hashes ...string) bool {
 }
 
 func (p *torBox) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
-	defer scrubProviderError(&retErr, p.key)
+	defer scrubProviderError(ctx, &retErr, p.key)
 	var retryDelay time.Duration
 	r.pace, r.retryDelay = p.api, &retryDelay
 	status, body, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, func(req *http.Request) {
@@ -498,6 +498,7 @@ func (t *tbTorrent) createdSince(answered time.Time) bool {
 }
 
 func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)
@@ -520,7 +521,11 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 		// that check and creation. Keep the server-side guard authoritative.
 		var body bytes.Buffer
 		mw := multipart.NewWriter(&body)
-		_ = mw.WriteField("magnet", req.Magnet)
+		if len(req.torrentData) > 0 {
+			writeTorrentFile(mw, "file", req.torrentData)
+		} else {
+			_ = mw.WriteField("magnet", req.Magnet)
+		}
 		// TorBox defaults allow_zip=true and collapses torrents with 100+
 		// files into one .zip unless explicitly disabled; Ether selects
 		// individual files itself (#667).

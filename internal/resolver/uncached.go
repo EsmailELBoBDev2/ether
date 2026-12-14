@@ -90,7 +90,9 @@ func (s *Service) uncachedOutcome(ctx context.Context, ranked []candidate, resul
 	for _, i := range uncached {
 		ct := &tr.Candidates[ranked[i].trace]
 		errs = append(errs, ct.err)
-		if ranked[i].rel.Private || errors.Is(ct.err, core.ErrPrivateUncached) {
+		rel := ranked[i].rel
+		if (rel.Private || errors.Is(ct.err, core.ErrPrivateUncached)) &&
+			!rel.HasTorrentDownloadSource() {
 			continue
 		}
 		allPrivate = false

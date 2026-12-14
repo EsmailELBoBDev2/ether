@@ -1517,17 +1517,17 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	if ok {
 		return reused.Encode(), nil
 	}
-	magnet := rel.MagnetURL
-	if rel.Private || magnet == "" {
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
 		magnet = bareMagnet(hash)
 	}
-	base := Payload{Key: key, ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Target: rel.Target, Release: rel.Name}
+	base := Payload{Key: key, ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Target: rel.Target, Release: rel.Name}
 	choose := func(files []File) (File, error) {
 		s.recordTorrentFiles(ctx, rel, files)
 		return chooseReleaseFile(files, rel)
 	}
 	phase = time.Now()
-	queuedPayload, queuedErr, foundQueued := s.followQueued(ctx, rel, entries, base, choose)
+	queuedPayload, queuedErr, foundQueued := s.followQueued(withTrackerRedaction(ctx, magnet), rel, entries, base, choose)
 	queued = time.Since(phase)
 	if foundQueued {
 		return queuedPayload, queuedErr
@@ -1596,7 +1596,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	}
 	joined := checks.err()
 	if joined == nil {
-		if rel.Private {
+		if rel.Private && !core.HasTorrentTrackers(rel.TorrentMagnet()) {
 			return nil, core.ErrPrivateUncached
 		}
 		return nil, fmt.Errorf("%q: %w", rel.Name, core.ErrNotCached)
@@ -1652,7 +1652,7 @@ func (s *Service) acquireReleaseOn(ctx context.Context, e *entry, rel core.Relea
 // Providers that support bulk cache checks are queried first so uncached
 // torrents are skipped without adding; providers without bulk checks check
 // cache via acquireOn (removing uncached torrents when RemoveUncached is on
-// and never adding private torrents unless already known cached). Returns
+// and requiring cache evidence for private torrents). Returns
 // core.ErrNotCached when no provider holds the torrent cached.
 func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]core.ReleaseFile, error) {
 	if s == nil {
@@ -1671,15 +1671,15 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 	if hash == "" {
 		return nil, fmt.Errorf("debrid: torrent %q has no info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
-	magnet := rel.MagnetURL
-	if rel.Private || magnet == "" {
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
 		magnet = bareMagnet(hash)
 	}
 	// Populate knownFor via bulk cache checks on providers that support them
 	// (no-op for hashes already known and for providers without bulk checks).
 	s.CheckCached(ctx, []string{hash})
 
-	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Release: rel.Name, Target: &core.ReleaseTarget{AllowNonVideo: true}}
+	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name, Target: &core.ReleaseTarget{AllowNonVideo: true}}
 	var checks cacheCheckErrors
 	rel.InfoHash = hash
 	ordered, held := s.markedFirst(ctx, entries, rel)
@@ -1829,11 +1829,11 @@ func (s *Service) CachedPackMatcher(ctx context.Context, rel core.Release) (func
 	if hash == "" {
 		return nil, true
 	}
-	magnet := rel.MagnetURL
-	if rel.Private || magnet == "" {
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
 		magnet = bareMagnet(hash)
 	}
-	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Release: rel.Name}
+	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name}
 	definitive := true
 	ordered, held := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
@@ -2168,7 +2168,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 // download started, and core.ErrDownloadRefused (or core.ErrDownloadLimit)
 // when no provider would take it. Background checks never start downloads.
 func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, error) {
-	if rel.Private {
+	if rel.Private && !core.HasTorrentTrackers(rel.TorrentMagnet()) {
 		return nil, core.ErrPrivateUncached
 	}
 	if s.Config().CachedOnly || !shadowed(ctx, lane.SiteQueue, lane.Download, lane.CacheChecked, !core.IsBackgroundCheck(ctx)) {
@@ -2222,11 +2222,11 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	s.setQueuedLocked(key, queuedDownload{hash: hash, release: rel.Name, at: now})
 	s.queuedMu.Unlock()
 
-	magnet := rel.MagnetURL
+	magnet := rel.TorrentMagnet()
 	if magnet == "" {
-		magnet = "magnet:?xt=urn:btih:" + hash
+		magnet = bareMagnet(hash)
 	}
-	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Target: rel.Target, Release: rel.Name}
+	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Target: rel.Target, Release: rel.Name}
 	choose := func(files []File) (File, error) {
 		s.recordTorrentFiles(ctx, rel, files)
 		return chooseReleaseFile(files, rel)
@@ -2380,6 +2380,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ctx = context.WithValue(ctx, diagnosticKey{}, providerDiagnostic{s.log, displayName(e.config()), base.Release, base.InfoHash})
+	ctx = withTrackerRedaction(ctx, base.Magnet)
 	cfg := s.Config()
 	hash := base.InfoHash
 	_, trialAdd := e.p.(pacedProvider)
@@ -2392,9 +2393,6 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 	}
 
-	if base.Private {
-		download = false
-	}
 	started := s.now()
 	findStarted := time.Now()
 	torrentID := base.TorrentID
@@ -2482,7 +2480,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		cachedOnly = core.IsBackgroundCheck(ctx)
 		lane.Shadow(lane.SiteAcquireCachedOnly, laneOf(ctx), lane.Download, e.laneClass(), lane.Bool(!cachedOnly))
 	}
-	req := AcquireRequest{InfoHash: hash, Magnet: base.Magnet, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
+	req := AcquireRequest{InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
 	if base.Private {
 		var perr error
@@ -2544,9 +2542,10 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		} else {
 			acq, err = e.p.Acquire(ctx, req)
 		}
+		scrubProviderError(ctx, &err, e.config().APIKey)
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
-			err = wrapPrivateNotCached(req.Private, err)
+			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
 		}
 		switch {
 		case errors.Is(err, ErrAddRefused):
@@ -2622,6 +2621,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 	}
 	p := base
+	p.torrentData = nil
 	providerConfig := e.config()
 	p.Provider, p.Kind = providerConfig.ID, providerConfig.Kind
 	if p.IsPluginProvider() {
@@ -2910,8 +2910,10 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 	}
 	lctx, cancel := context.WithTimeout(ctx, timeout)
 	lctx = context.WithValue(lctx, diagnosticKey{}, providerDiagnostic{s.log, displayName(e.config()), p.Release, p.InfoHash})
+	lctx = withTrackerRedaction(lctx, p.Magnet)
 	start := s.now()
 	dl, err := e.link(lctx, p.handle())
+	scrubProviderError(lctx, &err, e.config().APIKey)
 	if err == nil || ctx.Err() == nil { // the caller's budget is not a provider failure
 		s.observe(e, err)
 	}

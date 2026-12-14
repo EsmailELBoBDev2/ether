@@ -4923,7 +4923,8 @@ func (r *KindResolver) openPreparedRelease(ctx context.Context, rel core.Release
 		}
 		acqCtx, acqCancel := withHardTimeout(ctx, r.engineOpenTimeout)
 		defer acqCancel()
-		if rel.InfoHash == "" && rel.MagnetURL == "" && (rel.NZBURL != "" || rel.TorrentRef != "") {
+		needsDescriptor := rel.InfoHash == "" && rel.MagnetURL == "" && (rel.NZBURL != "" || rel.TorrentRef != "")
+		if needsDescriptor || queueMode && rel.TorrentRef != "" {
 			resolved, err := r.resolveTorrent(acqCtx, rel)
 			if err != nil {
 				if r.log != nil {

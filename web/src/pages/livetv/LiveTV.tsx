@@ -955,9 +955,7 @@ function LiveTVBody() {
               ? t("Search Library")
               : activeTab === "looks"
                 ? styleCopy("Search styles…")
-                : activeTab === "recordings"
-                  ? t("Search recordings…")
-                  : t("Search")
+                : t("Search")
           }
           aria-label={
             activeTab === "library"

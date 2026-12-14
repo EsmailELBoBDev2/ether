@@ -167,6 +167,21 @@ describe("Catalog title drawer", () => {
     expect(drawer.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
+  it("keeps both spending pages and removes Load more when history runs out", async () => {
+    const { fake } = renderAppWith("/catalog?title=1000001", () => undefined);
+    const drawer = within(await screen.findByRole("dialog", { name: "Midnight Verdict" }));
+    fireEvent.click(await drawer.findByRole("tab", { name: "Spending history" }));
+    const history = within(drawer.getByRole("region", { name: "Spending history" }));
+    const loadMore = await drawer.findByRole("button", { name: "Load more" });
+    expect(history.getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(history.getAllByRole("listitem")).toHaveLength(3));
+    expect(drawer.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    const requests = calls(fake, "GET", "/availability/title/1000001?view=spending");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.path).toMatch(/&before=\d+&beforeId=cache-1$/);
+  });
+
   it("uploads a manual NZB on a movie title page and surfaces it in Availability", async () => {
     const { fake } = renderAppWith(`/catalog?title=${movie.key}`, respond);
     const drawer = await screen.findByRole("dialog", { name: "Glass Orchard" });

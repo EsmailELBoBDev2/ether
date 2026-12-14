@@ -152,7 +152,7 @@ export function TitleInspector({
         editing ? (
           <div ref={setEditFooter} className="w-full" />
         ) : active === "spending" ? (
-          <div ref={setSpendingFooter} className="empty:hidden" />
+          <div ref={setSpendingFooter} />
         ) : undefined
       }
       headerActions={

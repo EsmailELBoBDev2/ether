@@ -25,11 +25,15 @@ export function DVRRuleDrawer({
   channels,
   close,
   saved,
+  busy,
+  onDelete,
 }: {
   rule: Rule;
   channels: ChannelSummary[];
   close: () => void;
   saved: () => void;
+  busy: boolean;
+  onDelete?: () => void;
 }) {
   const savedTime =
     rule.slotMinute < 0
@@ -50,7 +54,7 @@ export function DVRRuleDrawer({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving) return;
+    if (saving || busy) return;
     setSaving(true);
     setError(null);
     try {
@@ -66,7 +70,7 @@ export function DVRRuleDrawer({
   }
 
   async function discard() {
-    if (saving) return;
+    if (saving || busy) return;
     if (
       !dirty ||
       (await confirmDialog({
@@ -87,9 +91,16 @@ export function DVRRuleDrawer({
       title={title}
       documentTitle={title}
       footer={
-        <Button className="ml-auto" form={form} type="submit" disabled={saving}>
-          {saving ? t("Saving…") : t("Save rule")}
-        </Button>
+        <>
+          {onDelete && (
+            <Button type="button" variant="ghost" disabled={saving || busy} onClick={onDelete}>
+              {t("Delete")}
+            </Button>
+          )}
+          <Button className="ml-auto" form={form} type="submit" disabled={saving || busy}>
+            {saving ? t("Saving…") : t("Save rule")}
+          </Button>
+        </>
       }
     >
       <form id={form} onSubmit={(event) => void save(event)} className="space-y-3">

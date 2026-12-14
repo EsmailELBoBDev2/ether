@@ -1,3 +1,4 @@
+import type { PageSpec } from "@braedonsaunders/appkit-viewspec";
 import type { ExtendHandler } from "./index";
 import type {
   StudioCallRecord,
@@ -191,24 +192,17 @@ function defaultViewSpec(title: string) {
       ],
       body: [
         {
-          kind: "stat-tile",
-          iconKey: "layers",
-          accent: "primary",
+          kind: "summary-line",
           label: "Status",
-          value: { $: "status" },
+          value: { kind: "text", field: { $: "status" } },
         },
         {
-          kind: "panel",
-          title: "Preview output",
-          blocks: [
-            {
-              kind: "text",
-              content: { $: "note" },
-            },
-          ],
+          kind: "summary-line",
+          label: "Preview output",
+          value: { kind: "text", field: { $: "note" } },
         },
       ],
-    },
+    } satisfies PageSpec,
     data: {
       title,
       subtitle: "Live ViewSpec v1 preview from the Studio sandbox.",

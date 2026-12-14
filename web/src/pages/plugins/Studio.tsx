@@ -775,11 +775,16 @@ function LiveWorkspace({
                     onLiveSearch={saveLiveSearch}
                     saving={saving || discarding}
                     epoch={project.updatedAt ? Date.parse(project.updatedAt) : 0}
+                    empty={
+                      project.template === "ranking" && !project.defaultPage ? (
+                        <p className="text-sm text-fg-muted">
+                          {t("Ranking steps have no visual preview. Use Try it.")}
+                        </p>
+                      ) : undefined
+                    }
                   />
                   {project.defaultPage ? (
-                    <div className="rounded-xl border border-border p-4">
-                      <PluginView plugin={`studio:${project.id}`} page={project.defaultPage} />
-                    </div>
+                    <PluginView plugin={`studio:${project.id}`} page={project.defaultPage} />
                   ) : null}
                 </div>
               ) : null
@@ -883,9 +888,7 @@ function LiveWorkspace({
                     epoch={project.updatedAt ? Date.parse(project.updatedAt) : 0}
                   />
                   {project.defaultPage ? (
-                    <div className="rounded-xl border border-border p-4">
-                      <PluginView plugin={`studio:${project.id}`} page={project.defaultPage} />
-                    </div>
+                    <PluginView plugin={`studio:${project.id}`} page={project.defaultPage} />
                   ) : NATIVE_PREVIEW.has(project.template) ? null : (
                     <p>
                       {t("This draft has no page preview. Switch to Code to see how it works.")}

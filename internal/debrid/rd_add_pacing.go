@@ -155,12 +155,10 @@ func (p *accountPacer) mergePendingAdmissions(state *rdAddState) {
 	}
 }
 
-func (p *accountPacer) flushPendingAdds() error {
+func (p *accountPacer) flushPendingAdds(ctx context.Context) error {
 	p.mu.Lock()
 	spacing := p.addSpacing
 	p.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	return p.updateRDAdds(ctx, spacing, func(context.Context, *sql.Tx, *rdAddState) (bool, error) {
 		return false, nil
 	})

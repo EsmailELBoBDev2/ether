@@ -3,6 +3,7 @@ package debrid
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -20,31 +21,43 @@ func (w *verdictWriter) enqueueAnswerFiles(s *Service, fill answerFileWrite) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	db := s.db
-	if w.closed || db == nil || len(w.files) >= 32 {
+	if w.closed || db == nil {
 		return
+	}
+	if len(w.files) >= 32 {
+		copy(w.files, w.files[1:])
+		w.files = w.files[:len(w.files)-1]
+		s.log.Warn("debrid pack file queue full; replaced an older write")
 	}
 	w.files = append(w.files, fill)
 	w.startLocked(s, db)
 }
 
 func (s *Service) flushAnswerFiles(db *sql.DB, fills []answerFileWrite) {
-	if len(fills) == 0 {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	if err := s.writeAnswerFiles(ctx, db, fills); err != nil {
+		s.log.Warn("debrid pack file write unfinished", "err", err)
+	}
+}
+
+func (s *Service) writeAnswerFiles(ctx context.Context, db *sql.DB, fills []answerFileWrite) error {
+	if len(fills) == 0 {
+		return nil
+	}
 	done, err := store.BackgroundWrite(ctx, db)
 	if err != nil {
-		return
+		return err
 	}
 	defer done()
 	for _, fill := range fills {
 		if _, err := db.ExecContext(ctx, `UPDATE debrid_answers SET files=?
 			WHERE account=? AND info_hash=? AND file_key=? AND files=?`,
 			fill.files, fill.account, fill.key.hash, fill.key.file, fill.expected); err != nil {
-			s.log.Debug("debrid: save pack files", "err", err)
+			return err
 		}
 	}
+	return nil
 }
 
 type payloadWrite struct {
@@ -71,7 +84,7 @@ func (w *verdictWriter) enqueuePayload(s *Service, key string, p payloadWrite) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	db := s.db
-	if key == "" || w.closed || db == nil || (len(w.payloads) >= 64 && w.payloads[key] == nil) {
+	if key == "" || w.closed || db == nil {
 		return
 	}
 	if p.raw == "" {
@@ -84,55 +97,63 @@ func (w *verdictWriter) enqueuePayload(s *Service, key string, p payloadWrite) {
 	if w.payloads == nil {
 		w.payloads = make(map[string]*payloadWrite)
 	}
+	if len(w.payloads) >= 64 && w.payloads[key] == nil {
+		var oldest string
+		for key, pending := range w.payloads {
+			if oldest == "" || pending.at < w.payloads[oldest].at {
+				oldest = key
+			}
+		}
+		delete(w.payloads, oldest)
+		s.log.Warn("debrid payload queue full; replaced an older write")
+	}
 	p.db = db
 	w.payloads[key] = &p
 	w.startLocked(s, db)
 }
 
-func (w *verdictWriter) flushPayloads(s *Service, db *sql.DB, batch map[string]*payloadWrite) {
+func (w *verdictWriter) flushPayloads(ctx context.Context, db *sql.DB, batch map[string]*payloadWrite) error {
 	if len(batch) == 0 {
-		return
+		return nil
 	}
-	defer func() {
-		w.mu.Lock()
-		for key, p := range batch {
-			if w.payloads[key] == p {
-				delete(w.payloads, key)
-			}
-		}
-		w.mu.Unlock()
-	}()
 	var values []string
 	var args []any
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if done, err := store.BackgroundWrite(ctx, db); err == nil {
-		defer done()
-		for key, p := range batch {
-			if p.raw == "" {
-				removeTrialPayload(ctx, db, key, *p)
-				continue
+	done, err := store.BackgroundWrite(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer done()
+	for key, p := range batch {
+		if p.raw == "" {
+			if err := removeTrialPayload(ctx, db, key, *p); err != nil {
+				return err
 			}
-			values = append(values, "(?,?,?)")
-			args = append(args, key, p.raw, p.at)
+			continue
 		}
-		if len(values) > 0 {
-			_, err := db.ExecContext(ctx, `INSERT INTO debrid_payloads (release_key,payload,updated_at) VALUES `+strings.Join(values, ",")+`
+		values = append(values, "(?,?,?)")
+		args = append(args, key, p.raw, p.at)
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO debrid_payloads (release_key,payload,updated_at) VALUES `+strings.Join(values, ",")+`
 ON CONFLICT (release_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at
 WHERE debrid_payloads.updated_at <= excluded.updated_at`, args...)
-			if err != nil {
-				s.log.Debug("debrid: save payloads", "err", err)
-			}
-		}
-	}
+	return err
 }
 
-func removeTrialPayload(ctx context.Context, db *sql.DB, key string, trial payloadWrite) {
+func removeTrialPayload(ctx context.Context, db *sql.DB, key string, trial payloadWrite) error {
 	var raw string
-	if db.QueryRowContext(ctx, "SELECT payload FROM debrid_payloads WHERE release_key = ?", key).Scan(&raw) != nil {
-		return
+	err := db.QueryRowContext(ctx, "SELECT payload FROM debrid_payloads WHERE release_key = ?", key).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if p, err := DecodePayload([]byte(raw)); err == nil && trial.removes(p) {
-		_, _ = db.ExecContext(ctx, "DELETE FROM debrid_payloads WHERE release_key = ? AND payload = ?", key, raw)
+		_, err := db.ExecContext(ctx, "DELETE FROM debrid_payloads WHERE release_key = ? AND payload = ?", key, raw)
+		return err
 	}
+	return nil
 }

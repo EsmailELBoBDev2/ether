@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -165,11 +166,22 @@ func (d *diskCache) queuePut(digest [sha256.Size]byte, e cacheEntry) {
 	d.queueMu.Lock()
 	defer d.queueMu.Unlock()
 	prior, queued := d.queued[digest]
-	if d.closed || (queued && e.expires.Before(prior.expires)) || (!queued && len(d.queued) >= maxQueued) {
+	if d.closed || queued && e.expires.Before(prior.expires) {
 		return
 	}
 	if d.queued == nil {
 		d.queued = make(map[[sha256.Size]byte]cacheEntry)
+	}
+	if !queued && len(d.queued) >= maxQueued {
+		var oldest [sha256.Size]byte
+		var expires time.Time
+		for key, prior := range d.queued {
+			if expires.IsZero() || prior.expires.Before(expires) {
+				oldest, expires = key, prior.expires
+			}
+		}
+		delete(d.queued, oldest)
+		slog.Warn("TMDB disk cache queue full; replaced an older write")
 	}
 	d.queued[digest] = e
 	if d.idle == nil {
@@ -181,7 +193,7 @@ func (d *diskCache) queuePut(digest [sha256.Size]byte, e cacheEntry) {
 func (d *diskCache) drain() {
 	for {
 		d.queueMu.Lock()
-		if d.closed || len(d.queued) == 0 {
+		if len(d.queued) == 0 {
 			d.queued = nil
 			close(d.idle)
 			d.idle = nil

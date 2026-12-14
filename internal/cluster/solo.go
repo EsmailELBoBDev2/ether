@@ -39,7 +39,7 @@ func (s *Solo) Self() Node {
 	n := Node{
 		ID: s.local.Identity.NodeID, Name: s.local.Identity.Name, Version: s.local.Version,
 		Caps: s.local.caps(), Load: s.local.load(), StartedAt: s.started, LastSeen: time.Now(),
-		InternalAddress: s.local.InternalAddress, ProtocolVersion: s.local.protocol(), Incarnation: s.incarnation,
+		InternalAddress: s.local.internalAddress(), ProtocolVersion: s.local.protocol(), Incarnation: s.incarnation,
 		Leader: s.IsLeader(), Live: true, Draining: s.local.draining(), Migrations: s.local.Migrations,
 	}
 	if s.local.Addrs != nil && s.local.serverEligible() {
@@ -80,7 +80,7 @@ func (s *Solo) Subscribe(topic string, fn func([]byte)) func() { return s.bus.su
 func (s *Solo) Nodes(context.Context) ([]Node, error)    { return []Node{s.Self()}, nil }
 func (s *Solo) AllNodes(context.Context) ([]Node, error) { return []Node{s.Self()}, nil }
 func (s *Solo) Start(context.Context) error {
-	return (config.Server{NodeRoles: s.local.Roles, InternalAddress: s.local.InternalAddress}).ValidateNodeSettings(config.Database{})
+	return (config.Server{NodeRoles: s.local.Roles, InternalAddress: s.local.internalAddress()}).ValidateNodeSettings(config.Database{})
 }
 
 // StepDown is a no-op: a standalone server always leads.

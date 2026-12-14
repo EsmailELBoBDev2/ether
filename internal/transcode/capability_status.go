@@ -77,7 +77,7 @@ func (m *Manager) RetestHardware() {
 	m.mu.Lock()
 	scheduled := m.scheduleHWDetectLocked(true)
 	m.mu.Unlock()
-	if scheduled && m.opts.onChange != nil {
-		m.opts.onChange()
+	if scheduled {
+		m.notifyChange()
 	}
 }

@@ -304,6 +304,12 @@ type Manager struct {
 	slotChanged    chan struct{}
 	slotViewers    list.List
 	slotHolders    []*transcodeSlot
+	onSlotChange   []func()
+	onChangeHooks  []func()
+	hwGate         *hardwareCapacity
+	hwFailed       map[hardwareRoute]time.Time
+	hwLastWorking  bool
+	hwWorkingKnown bool
 	subtitleMu     sync.Mutex
 	continuousWG   sync.WaitGroup
 	slateMu        sync.Mutex
@@ -390,6 +396,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	if _, real := o.runner.(ExecRunner); real {
 		gate = &hostHardwareCapacity
 	}
+	m.hwGate = gate
 	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))
@@ -404,6 +411,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		return nil, err
 	}
 	m.state.Store(st)
+	m.syncHardwareHealth()
 	m.cleanStale()
 	m.primeHardwareDecode(st, nil, cfg, false)
 	m.wg.Add(1)
@@ -601,8 +609,8 @@ func (m *Manager) noteGraphError(err error) {
 	m.graphErr = err.Error()
 	m.mu.Unlock()
 	m.log.Warn("transcode graph unavailable", "err", err)
-	if changed && m.opts.onChange != nil {
-		m.opts.onChange()
+	if changed {
+		m.notifyChange()
 	}
 }
 
@@ -744,8 +752,9 @@ func (m *Manager) UpdateConfig(cfg config.Transcode) {
 		scheduled = m.scheduleHWDetectLocked(false)
 	}
 	m.mu.Unlock()
-	if scheduled && m.opts.onChange != nil {
-		m.opts.onChange()
+	healthChanged := m.syncHardwareHealth()
+	if scheduled || healthChanged {
+		m.notifyChange()
 	}
 }
 
@@ -2220,7 +2229,7 @@ func (m *Manager) Close() error {
 		}
 		close(m.stop)
 		for _, holder := range append([]*transcodeSlot(nil), m.slotHolders...) {
-			if holder.priority == SlotBackground {
+			if holder.priority == SlotBackground || holder.priority == SlotRemote {
 				m.releaseSlotLocked(holder)
 			}
 		}

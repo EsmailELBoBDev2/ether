@@ -208,8 +208,8 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 				m.detecting.Store(false)
 			}
 			m.mu.Unlock()
-			if notify && m.opts.onChange != nil {
-				m.opts.onChange()
+			if notify {
+				m.notifyChange()
 			}
 			continue
 		}
@@ -226,6 +226,7 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			m.detecting.Store(false)
 			if next.detectErr == "" {
 				m.graphErr = ""
+				clear(m.hwFailed)
 			}
 			if old != nil && old != emptyHardwareState && old != next {
 				if m.sessionsIdleLocked() {
@@ -256,9 +257,8 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		for _, device := range next.devices() {
 			m.prepareLiveSDR(device, liveSDRCtx)
 		}
-		if m.opts.onChange != nil {
-			m.opts.onChange()
-		}
+		m.syncHardwareHealth()
+		m.notifyChange()
 	}
 }
 
@@ -487,7 +487,7 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		decode = newDecodeProbeCache(m.runner, ffmpeg, ffprobe, m.tempDir, feat.encoders)
 		decode.db, decode.log = m.opts.decodeDB, m.log
 		decode.now, decode.goos = m.opts.now, detector.goos
-		decode.onChange = m.opts.onChange
+		decode.onChange = m.notifyChange
 		decode.node, decode.etherVersion = m.opts.capabilityNode, m.opts.capabilityVersion
 		hwSnap := hw
 		if m.opts.capabilityVersion != "" {

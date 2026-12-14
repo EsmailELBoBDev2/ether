@@ -9,7 +9,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { Ban, RefreshCw, Undo2 } from "lucide-react";
-import { Fragment, useState } from "react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ConfigSection } from "../../components/ConfigSection";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -21,6 +21,7 @@ import { useAsync, useDebouncedValue } from "../../lib/hooks";
 import { releaseConsole, type BlockEntry } from "../../lib/releases";
 import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { ReleaseHealthBadge } from "./ReleaseHealthBadge";
+import { ReleaseName } from "./ReleaseName";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 
 /** Releases Ether will never pick: failed health checks and failovers, plus owner blocks. */
@@ -146,18 +147,9 @@ export function BlocklistTab() {
                       preventScrollReset
                       onClick={(event) => event.stopPropagation()}
                       title={e.name || e.releaseId}
-                      className="block font-mono text-xs text-fg [overflow-wrap:anywhere] hover:underline"
+                      className="block hover:underline"
                     >
-                      {(e.name || e.releaseId).split(/([._]+)/).map((part, index) =>
-                        index % 2 === 0 ? (
-                          part
-                        ) : (
-                          <Fragment key={index}>
-                            {part}
-                            <wbr />
-                          </Fragment>
-                        ),
-                      )}
+                      <ReleaseName name={e.name || e.releaseId} />
                     </Link>
                     {e.indexer ? <span className="text-xs text-fg-muted">{e.indexer}</span> : null}
                   </span>

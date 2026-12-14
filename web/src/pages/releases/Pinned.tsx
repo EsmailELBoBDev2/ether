@@ -30,6 +30,7 @@ import {
 import { releaseTitleHref } from "../libraries/browser/releaseTitleHref";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import { pinModeLabel } from "./pinMode";
+import { ReleaseName } from "./ReleaseName";
 
 /** Last outcome of a pin: playing, failing, not playable for an app, or not tried yet. */
 export function PinStatusBadge({ pin }: { pin: Pin }) {
@@ -114,7 +115,7 @@ export function PinnedTab() {
             <LoadingRows rows={3} />
           </div>
         ) : (
-          <div className="paged-table-results [&_th:nth-child(5)]:whitespace-nowrap">
+          <div className="paged-table-results [&_th:nth-child(2)]:w-2/5 [&_th:nth-child(5)]:whitespace-nowrap lg:[&_th:nth-child(2)]:w-1/2">
             <PagedTable<Pin>
               rows={state.data}
               rowKey={(p) => p.titleKey}
@@ -150,10 +151,8 @@ export function PinnedTab() {
                   key: "release",
                   header: t("Release"),
                   cell: (p) => (
-                    <span className="block">
-                      <span className="block break-all font-mono text-xs text-fg">
-                        {p.release.name}
-                      </span>
+                    <span className="block [contain:inline-size]">
+                      <ReleaseName name={p.release.name} />
                       <span className="text-xs text-fg-muted">
                         {[
                           hasReleaseQuality(p.release.info) || p.release.size > 0

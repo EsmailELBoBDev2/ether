@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,69 @@ import (
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func TestLocalLibraryBrowseIgnoresStreamedAdmission(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.OpenMemory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	hide := func(scope, language string) core.LibraryExclusion {
+		value, _ := json.Marshal(language)
+		return core.LibraryExclusion{Action: "hide", Scope: scope, MediaType: "movie", Match: "all",
+			Rules: []core.CollectionRule{{Field: "language", Op: "is", Value: value}}}
+	}
+	c, err := New(db, nil, config.Catalog{ReleaseMode: config.ModeDigital}, nil, WithLibraryPolicies(LibraryPolicies{
+		MovieRules: []core.LibraryExclusion{hide(core.VisibilityDiscovery, "fr"), hide(core.VisibilityEverywhere, "ja")},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	const libraryID = core.LibraryID(37)
+	source := core.LocalCatalogueSource(libraryID)
+	unknown, future, adult, everywhere, elsewhere := core.MovieKey(101), core.MovieKey(102), core.MovieKey(103), core.MovieKey(104), core.MovieKey(105)
+	show := core.ShowKey(106)
+	for _, title := range []core.Title{
+		{Key: unknown, Type: core.TypeMovie, Title: "No date, language or poster", Year: 1913},
+		{Key: future, Type: core.TypeMovie, Title: "Owned future release", Released: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), Language: "fr"},
+		{Key: adult, Type: core.TypeMovie, Title: "Adult title", Adult: true},
+		{Key: everywhere, Type: core.TypeMovie, Title: "Hidden everywhere", Language: "ja"},
+		{Key: elsewhere, Type: core.TypeMovie, Title: "Outside this library"},
+		{Key: show, Type: core.TypeShow, Title: "Undated local series"},
+	} {
+		if err := c.UpsertTitle(ctx, title, false); err != nil {
+			t.Fatal(err)
+		}
+		if title.Key != elsewhere {
+			if _, err := db.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES(?,?)`, source, title.Key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f := core.Filter{Type: core.TypeMovie, CatalogueSources: []string{source}}
+	items, err := c.LocalLibraryTitles(ctx, f, []core.RatingKey{unknown, future, adult, everywhere, elsewhere, show})
+	if err != nil || len(items) != 2 || items[unknown].Key != unknown || items[future].Key != future {
+		t.Fatalf("local rank hydration: keys=%v err=%v", items, err)
+	}
+	for _, sort := range []core.SortOrder{core.SortTitle, core.SortReleased, core.SortPopularity} {
+		page, err := c.Browse(ctx, core.BrowseQuery{Filter: f, Sort: sort, Limit: 10})
+		if err != nil || !page.TotalExact || page.Total != 2 || len(page.Items) != 2 {
+			t.Fatalf("local browse (%s): page=%+v err=%v", sort, page, err)
+		}
+	}
+	year := f
+	year.YearFrom, year.YearTo, year.LocalOnly = 1913, 1913, true
+	page, err := c.Browse(ctx, core.BrowseQuery{Filter: year, Sort: core.SortTitle, Limit: 10, NoTotal: true})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Key != unknown {
+		t.Fatalf("local year with no browsable catalogue titles: page=%+v err=%v", page, err)
+	}
+	parents, err := c.ResolveShowParents(core.WithLibraryVisibilityScope(ctx, f), []core.RatingKey{show})
+	if err != nil || parents[show].Key != show {
+		t.Fatalf("undated local parent: parents=%+v err=%v", parents, err)
+	}
+}
 
 func TestLocalFoldersCatalogueMembership(t *testing.T) {
 	ctx := context.Background()

@@ -119,7 +119,7 @@ func (l localPersonalAdapter) BrowseMixedTitleRank(ctx context.Context, viewer *
 			catalogueKeys = append(catalogueKeys, key)
 		}
 	}
-	titles, err := l.app.catalog.LocalRankTitles(vctx, q.Filter, catalogueKeys)
+	titles, err := l.app.catalog.LocalLibraryTitles(vctx, q.Filter, catalogueKeys)
 	if err != nil {
 		return core.Page{}, true, err
 	}

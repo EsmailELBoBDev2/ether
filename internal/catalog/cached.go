@@ -632,6 +632,9 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 // stale, missing, or non-show keys. Individual Get failures are omitted, as
 // inherited visibility treats them as inaccessible.
 func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	if scope, ok := core.LibraryVisibilityScope(ctx); ok && localLibrarySource(scope) != "" {
+		return c.LocalLibraryTitles(ctx, core.Filter{Type: core.TypeShow, CatalogueSources: scope.CatalogueSources}, keys)
+	}
 	out := make(map[core.RatingKey]core.Title, len(keys))
 	if len(keys) == 0 {
 		return out, nil

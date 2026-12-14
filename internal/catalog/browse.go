@@ -166,6 +166,10 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 		}
 		if !totalExact {
 			total = offset + limit
+			if localLibrarySource(q.Filter) != "" {
+				// Let the next read pick up the background total.
+				pageCacheable = false
+			}
 		}
 	default:
 		if !cacheable {
@@ -1502,6 +1506,15 @@ func (c *Catalog) countBrowseCheap(ctx context.Context, f core.Filter, ckey, whe
 	total, ok, err := c.tallyTotal(ctx, f, where, args)
 	if err != nil {
 		return 0, false, err
+	}
+	if !ok && localLibrarySource(f) != "" {
+		// A local library can contain any number of files. Reuse the console's
+		// background count for a filter with no maintained tally.
+		if !cacheable {
+			return 0, false, nil
+		}
+		total, pending, err := c.ConsoleCount(ctx, f)
+		return total, !pending, err
 	}
 	if !ok {
 		if !ownedLibrarySource(f) && f.FirstCharacter != "" && (f.Type == core.TypeMovie || f.Type == core.TypeShow) {

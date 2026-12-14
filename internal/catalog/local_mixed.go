@@ -14,9 +14,9 @@ func (c *Catalog) AllowsLocalTitleRanks(f core.Filter, viewer int64) bool {
 		c.libraryViewerPolicy(f, viewer, true).Passive()
 }
 
-// LocalRankTitles hydrates a page selected from the local title rank. The
-// stored membership is the availability gate for these keys.
-func (c *Catalog) LocalRankTitles(ctx context.Context, f core.Filter, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+// LocalLibraryTitles hydrates known keys in a local library. The stored
+// membership is the availability gate for these keys.
+func (c *Catalog) LocalLibraryTitles(ctx context.Context, f core.Filter, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
 	out := make(map[core.RatingKey]core.Title, len(keys))
 	if len(keys) == 0 || localLibrarySource(f) == "" {
 		return out, nil

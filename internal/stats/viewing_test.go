@@ -319,7 +319,7 @@ func TestRefusalAndFailedSessionShareHistoryEntry(t *testing.T) {
 			ctx := t.Context()
 			svc := New(db, Options{Now: func() time.Time { return now }})
 			defer svc.Close(ctx)
-			const reason = "No release matched this viewer's quality profile (4K)"
+			const reason = "this device needs video conversion, which is turned off"
 			play := core.PlaySession{
 				ID: "failed-session", UserID: 7, Key: core.EpisodeKey(8892, 20, 38), TitleName: "Show - S20E38 - Ambag",
 				Client:     core.ClientCaps{ClientID: "browser", Protocol: "plex"},
@@ -328,6 +328,7 @@ func TestRefusalAndFailedSessionShareHistoryEntry(t *testing.T) {
 			}
 			refusal := play
 			refusal.ID, refusal.TitleName = "refusal", "Ambag"
+			refusal.AttemptOutcome = core.AttemptOutcome{State: core.AttemptFailed, Code: "video_conversion_off", Stage: "admission", Detail: reason}
 			refusal.StartedAt = now.Add(10 * time.Second)
 			at := now.Add(21 * time.Second)
 			elapsed := at.Sub(refusal.StartedAt).Milliseconds()
@@ -349,6 +350,9 @@ func TestRefusalAndFailedSessionShareHistoryEntry(t *testing.T) {
 			rows, err := svc.History(ctx, now.Add(-time.Minute), now.Add(time.Minute), 7, 10)
 			if err != nil || len(rows) != 1 || !rows[0].FailedStart || rows[0].Title != play.TitleName || rows[0].Error != reason {
 				t.Fatalf("history=%+v, err=%v", rows, err)
+			}
+			if got := rows[0].AttemptOutcome; got != refusal.AttemptOutcome {
+				t.Fatalf("attempt outcome = %+v, want %+v", got, refusal.AttemptOutcome)
 			}
 		})
 	}

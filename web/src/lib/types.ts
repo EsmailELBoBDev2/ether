@@ -1068,6 +1068,7 @@ export interface AuditLogEntry {
 export interface AuditLogPage {
   entries: AuditLogEntry[];
   next?: number;
+  nextCursor?: string;
   categories: { category: string; count: number }[];
 }
 export interface DiskInfo {

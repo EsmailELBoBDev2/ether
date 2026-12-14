@@ -685,9 +685,11 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 1000 {
-		limit = 1000
+	maxLimit := 1000
+	if q.Sort == core.SortKey {
+		maxLimit = 10000
 	}
+	limit = min(limit, maxLimit)
 	offset := max(q.Offset, 0)
 	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	uncacheable := c.storedBrowseUncacheable(q.Filter) || len(q.SortTerms) != 0
@@ -1019,10 +1021,10 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 }
 
 func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, args []any, desc bool, after core.RatingKey, offset, limit int) ([]core.Title, error) {
-	from := c.sortPageFrom(alias, "catalog_titles_rating_key_page")
+	from := c.sortPageFrom(alias, ratingKeyPageIndex)
 	if alias == "e" {
 		// The episode predicate already probes the parent by primary key.
-		from = "catalog_titles e" + c.indexedBy("catalog_titles_rating_key_page")
+		from = "catalog_titles e" + c.indexedBy(ratingKeyPageIndex)
 	}
 	if after != 0 {
 		op := ">"
@@ -1224,9 +1226,11 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 1000 {
-		limit = 1000
+	maxLimit := 1000
+	if q.Sort == core.SortKey {
+		maxLimit = 10000
 	}
+	limit = min(limit, maxLimit)
 	offset := max(q.Offset, 0)
 	gen, minBucket := c.writeGen.Load(), c.minuteBucket()
 	cacheable := q.Filter.Group == nil && !c.storedBrowseUncacheable(q.Filter) && len(q.SortTerms) == 0

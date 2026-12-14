@@ -1578,6 +1578,15 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			if err != nil {
 				return core.Page{}, err
 			}
+			for q.Sort == core.SortKey && len(page.Items) < limit && page.NextCursor != "" && page.NextCursor != cursor {
+				cursor = page.NextCursor
+				next, err := s.d.PluginLibraries.Browse(ctx, lib, q, cursor, limit-len(page.Items))
+				if err != nil {
+					return core.Page{}, err
+				}
+				page.Items = append(page.Items, next.Items...)
+				page.NextCursor = next.NextCursor
+			}
 			checkpoint(offset+len(page.Items), page.NextCursor)
 			if page.Items == nil {
 				page.Items = []core.Title{}

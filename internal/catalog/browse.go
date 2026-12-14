@@ -71,9 +71,11 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 500 {
-		limit = 500
+	maxLimit := 500
+	if q.Sort == core.SortKey && q.ListRows == nil {
+		maxLimit = 10000
 	}
+	limit = min(limit, maxLimit)
 	offset := q.Offset
 	if offset < 0 {
 		offset = 0
@@ -271,7 +273,7 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	ratingKeyOrder := q.Sort == core.SortKey && len(q.SecondarySorts) == 0
 	if ratingKeyOrder && q.Filter.Type != "" && !consoleHasSparseCandidates(q.Filter) && q.Filter.CollectionMembers == 0 &&
 		!ownedLibrarySource(q.Filter) && keysetHint == "" {
-		keysetHint = c.indexedBy("catalog_titles_rating_key_page")
+		keysetHint = c.indexedBy(ratingKeyPageIndex)
 	}
 	if q.Sort == core.SortKey && q.AfterKey > 0 {
 		op := ">"

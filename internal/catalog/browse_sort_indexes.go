@@ -2,6 +2,8 @@ package catalog
 
 import "github.com/braedonsaunders/ether/internal/store"
 
+const ratingKeyPageIndex = "catalog_titles_rating_key_page"
+
 func init() {
 	const component = "catalog_browse_sort"
 	store.RegisterAfter(component, "catalog")
@@ -15,6 +17,6 @@ CREATE INDEX catalog_season_number_desc ON catalog_titles(season DESC,key) WHERE
 CREATE INDEX catalog_browse_mixed_year ON catalog_titles(type,adult,year,sort_title,key);
 `)
 	store.Register(component, 2, `
-CREATE INDEX catalog_titles_rating_key_page ON catalog_titles(type,key) WHERE adult=0;
+CREATE INDEX `+ratingKeyPageIndex+` ON catalog_titles(type,key,browsable,release_known,released_ts) WHERE adult=0;
 `)
 }

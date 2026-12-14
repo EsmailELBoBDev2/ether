@@ -279,7 +279,11 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			query.Recursive = true
 			query.Types = []frontend.MediaType{pluginRequestedType}
 		}
+		requestedSort := query.Sort
 		query = sanitizePluginSectionQuery(sec, q, query)
+		if q.Get("sort") != "" && requestedSort != "" && query.Sort == "" {
+			s.log.DebugContext(ctx, "unsupported Plex plugin section sort, using default", "section", sec.ID)
+		}
 	} else if sec.Mixed {
 		if mixedExplicitType {
 			query.Types = []frontend.MediaType{t}

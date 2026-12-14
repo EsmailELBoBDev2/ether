@@ -1263,7 +1263,7 @@ func sortSpecFor(key, dir string) (so frontend.SortOrder, desc, lastViewed, vali
 	def := true // desc
 	valid = true
 	switch key {
-	case "id", "ratingKey":
+	case "id", "ratingKey", "ratingkey":
 		so, def = frontend.SortKey, false
 	case "titleSort", "title", "":
 		so, def = frontend.SortTitle, false

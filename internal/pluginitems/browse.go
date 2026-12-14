@@ -1590,8 +1590,11 @@ func (s *Service) resolveBrowseTotal(
 	if tally.totalExact {
 		return tally.total, true, nil
 	}
-	if q.CollectionID > 0 && !strings.HasPrefix(q.Sort, "key:") && q.Sort != "key" {
-		return itemCount, false, nil
+	if q.CollectionID > 0 {
+		col, _, _, _ := parseBrowseSort(q)
+		if col != "rating_key" {
+			return itemCount, false, nil
+		}
 	}
 	if singlePage {
 		return itemCount, true, nil

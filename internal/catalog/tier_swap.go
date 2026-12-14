@@ -74,6 +74,7 @@ const (
 var tierPinnedIndexes = func() map[string]bool {
 	indexes := map[string]bool{
 		keysetIndex:                                  true,
+		ratingKeyPageIndex:                           true,
 		"catalog_season_air_cursor":                  true,
 		"catalog_season_added_asc":                   true,
 		"catalog_season_added_desc":                  true,

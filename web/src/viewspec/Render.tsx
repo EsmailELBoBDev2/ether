@@ -325,40 +325,74 @@ const STAT_ICONS: Record<string, typeof Activity> = {
   users: Users,
 };
 
+function resolvePageHeader(
+  block: Extract<Block, { kind: "page-header" }>,
+  scope: unknown,
+  root: unknown,
+) {
+  if (!visible(block.when, scope, root)) return undefined;
+  const backHref = block.back && safeHref(textIn(block.back.href, scope, root));
+  return {
+    title: textIn(block.title, scope, root),
+    description: textIn(block.description, scope, root) || undefined,
+    back:
+      block.back && backHref ? (
+        <a
+          href={backHref}
+          className="mb-1 inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg"
+        >
+          <ChevronLeft size={14} aria-hidden />
+          {textIn(block.back.label, scope, root)}
+        </a>
+      ) : null,
+    actions: block.actions
+      ?.filter((action) => visible(action.when, scope, root))
+      .map((action, i) => <WidgetRefView key={i} refSpec={action} scope={scope} root={root} />),
+  };
+}
+
+export function firstPageHeader(spec: PageSpec, data: unknown) {
+  const root = data ?? {};
+  for (const [index, block] of spec.header.entries()) {
+    if (block.kind !== "page-header") continue;
+    const header = resolvePageHeader(block, root, root);
+    if (header) return { index, ...header };
+  }
+}
+
+function PageHeaderView({
+  header,
+  lifted = false,
+}: {
+  header: ReturnType<typeof resolvePageHeader>;
+  lifted?: boolean;
+}) {
+  if (!header || (lifted && !header.back && !header.actions?.length)) return null;
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        {header.back}
+        {lifted ? null : (
+          <>
+            <h2 className="text-lg font-semibold text-fg">{header.title}</h2>
+            {header.description ? (
+              <p className="mt-0.5 max-w-2xl text-sm text-fg-muted">{header.description}</p>
+            ) : null}
+          </>
+        )}
+      </div>
+      {header.actions?.length ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">{header.actions}</div>
+      ) : null}
+    </div>
+  );
+}
+
 function BlockView({ block, scope, root }: { block: Block; scope: unknown; root: unknown }) {
   if (!visible("when" in block ? block.when : undefined, scope, root)) return null;
   switch (block.kind) {
-    case "page-header": {
-      const backHref = block.back ? safeHref(textIn(block.back.href, scope, root)) : null;
-      return (
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            {block.back && backHref ? (
-              <a
-                href={backHref}
-                className="mb-1 inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg"
-              >
-                <ChevronLeft size={14} aria-hidden />
-                {textIn(block.back.label, scope, root)}
-              </a>
-            ) : null}
-            <h2 className="text-lg font-semibold text-fg">{textIn(block.title, scope, root)}</h2>
-            {block.description ? (
-              <p className="mt-0.5 max-w-2xl text-sm text-fg-muted">
-                {textIn(block.description, scope, root)}
-              </p>
-            ) : null}
-          </div>
-          {block.actions?.length ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {block.actions.map((action, i) => (
-                <WidgetRefView key={i} refSpec={action} scope={scope} root={root} />
-              ))}
-            </div>
-          ) : null}
-        </div>
-      );
-    }
+    case "page-header":
+      return <PageHeaderView header={resolvePageHeader(block, scope, root)} />;
     case "filter-bar":
       return <FilterBarView block={block} scope={scope} root={root} />;
     case "summary-line":
@@ -502,11 +536,30 @@ function Blocks({
 }
 
 /** Render a validated plugin page document against its loader data. */
-export function ViewSpecPage({ spec, data }: { spec: PageSpec; data: unknown }) {
+export function ViewSpecPage({
+  spec,
+  data,
+  liftPageHeader = false,
+}: {
+  spec: PageSpec;
+  data: unknown;
+  liftPageHeader?: boolean;
+}) {
   const root: unknown = data ?? {};
+  const lifted = liftPageHeader ? firstPageHeader(spec, root) : undefined;
   return (
     <div className="space-y-6" data-testid="viewspec-page">
-      {spec.header.length ? <Blocks blocks={spec.header} scope={root} root={root} /> : null}
+      {spec.header.length ? (
+        <div className="space-y-4">
+          {spec.header.map((block, i) =>
+            lifted?.index === i ? (
+              <PageHeaderView key={i} header={lifted} lifted />
+            ) : (
+              <BlockView key={i} block={block} scope={root} root={root} />
+            ),
+          )}
+        </div>
+      ) : null}
       <Blocks blocks={spec.body} scope={root} root={root} />
     </div>
   );

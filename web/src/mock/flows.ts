@@ -9,7 +9,6 @@ import {
   autoLayoutGraph,
   FLOW_PICKER,
   LEGACY_NOTIFY_TO_CANONICAL,
-  validateTemplateSyntax,
   wouldCreateCycle,
   type ActionSpec,
   type ConditionGroup,
@@ -1535,11 +1534,6 @@ export function validateFlowGraph(graph: Graph): ValidationResult {
         for (const p of spec.params ?? []) {
           if (p.required && (params[p.key] === undefined || params[p.key] === ""))
             err("missing_param", `“${p.label}” is required.`, n.id);
-          const v = params[p.key];
-          if (p.template && typeof v === "string") {
-            const terr = validateTemplateSyntax(v);
-            if (terr) err("bad_template", `${p.label}: ${terr}`, n.id);
-          }
         }
       }
     }
@@ -1841,10 +1835,37 @@ export function createFlowsMock(opts: FlowsMockOptions = {}) {
       if (method === "GET" && seg[1] === "catalogue" && seg[2] === "actions")
         return json({ actions: FLOW_ACTIONS });
       if (method === "GET" && seg[1] === "templates") return json({ templates });
-      if (method === "POST" && seg[1] === "validate")
-        return json(
-          validateFlowGraph((b.graph ?? { schemaVersion: 1, nodes: [], edges: [] }) as Graph),
-        );
+      if (method === "POST" && seg[1] === "validate") {
+        const graph = (b.graph ?? { schemaVersion: 1, nodes: [], edges: [] }) as Graph;
+        const result = validateFlowGraph(graph);
+        // A fixture for the daily UTC preset shown in the offline editor.
+        const scheduleNext: Record<string, string> = {};
+        for (const node of graph.nodes) {
+          const cfg = node.config as Record<string, unknown> | undefined;
+          if (
+            node.kind !== "trigger.schedule" ||
+            cfg?.cron !== "0 9 * * *" ||
+            (cfg.timezone && cfg.timezone !== "UTC")
+          )
+            continue;
+          const next = new Date();
+          next.setUTCHours(9, 0, 0, 0);
+          if (next.getTime() <= Date.now()) next.setUTCDate(next.getUTCDate() + 1);
+          scheduleNext[node.id] = next.toISOString();
+        }
+        return json({ ...result, scheduleNext });
+      }
+      if (method === "POST" && seg[1] === "template-preview") {
+        // Only direct sample fields are simulated offline. Real previews use Go.
+        const template = String(b.template ?? "");
+        const sample = b.sample as Record<string, unknown> | undefined;
+        if (!sample) return json({});
+        const text = template.replace(/\{\{\s*payload\.(\w+)\s*\}\}/g, (token, key: string) => {
+          const value = Object.hasOwn(sample, key) ? sample[key] : undefined;
+          return value == null ? "" : typeof value === "object" ? token : String(value);
+        });
+        return json(text.includes("{{") || text.includes("}}") ? { unavailable: true } : { text });
+      }
       if (method === "POST" && seg[1] === "describe") {
         const prompt = String(b.prompt ?? "").trim();
         if (!prompt || prompt.length > 2000) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -228,6 +229,8 @@ func (a *FlowsAPI) Handler() http.Handler {
 	s.Handle("*", "/", flowsMethodNotAllowed("GET, POST"))
 	s.HandleFunc(http.MethodPost, "/validate", a.handleValidate)
 	s.Handle("*", "/validate", flowsMethodNotAllowed("POST"))
+	s.HandleFunc(http.MethodPost, "/template-preview", a.handleTemplatePreview)
+	s.Handle("*", "/template-preview", flowsMethodNotAllowed("POST"))
 	s.HandleFunc(http.MethodPost, "/test", a.handleTestDraft)
 	s.Handle("*", "/test", flowsMethodNotAllowed("POST"))
 	s.HandleFunc(http.MethodPost, "/describe", a.handleDescribeFlow)
@@ -684,7 +687,9 @@ func (a *FlowsAPI) handleValidate(w http.ResponseWriter, r *http.Request) {
 	if g.SchemaVersion == 0 {
 		g.SchemaVersion = flows.SchemaVersion
 	}
-	res := flows.ValidateFlow(flows.Flow{Name: body.Name, Graph: g, Limits: body.Limits}, a.validateOpts())
+	opts := a.validateOpts()
+	opts.PreviewSchedules = true
+	res := flows.ValidateFlow(flows.Flow{Name: body.Name, Graph: g, Limits: body.Limits}, opts)
 	// A draft without a name yet is still editor-validatable: drop the
 	// name requirement when the caller did not supply one.
 	if strings.TrimSpace(body.Name) == "" {
@@ -692,6 +697,28 @@ func (a *FlowsAPI) handleValidate(w http.ResponseWriter, r *http.Request) {
 		res.Valid = len(res.Errors) == 0
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *FlowsAPI) handleTemplatePreview(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Template  string         `json:"template"`
+		Sample    map[string]any `json:"sample"`
+		EventType string         `json:"eventType"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.UseNumber()
+	if err := dec.Decode(&body); err != nil || dec.Decode(new(any)) != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad_preview", "Could not read the template preview.")
+		return
+	}
+	var ctx *flows.EvalContext
+	if body.Sample != nil {
+		event := events.Envelope{Type: body.EventType, Node: "node-1", OccurredAt: a.now()}
+		meta := event.MetaMap()
+		meta["payload"] = body.Sample
+		ctx = &flows.EvalContext{Payload: body.Sample, Event: meta}
+	}
+	writeJSON(w, http.StatusOK, flows.PreviewTemplate(body.Template, ctx))
 }
 
 func removeValidationCode(issues []flows.ValidationIssue, code string) []flows.ValidationIssue {

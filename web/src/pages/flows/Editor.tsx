@@ -140,7 +140,8 @@ export function FlowEditorDrawer({
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   const [view, setView] = useState<View>({ x: 24, y: 24, k: 1 });
-  const [validation, setValidation] = useState<ValidationResult | null>(null);
+  const [checks, setChecks] = useState<{ graph: Graph; result: ValidationResult } | null>(null);
+  const validation = checks?.result ?? null;
   const [showIssues, setShowIssues] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [testOpen, setTestOpen] = useState(false);
@@ -276,7 +277,7 @@ export function FlowEditorDrawer({
       flowsApi
         .validateGraph({ name, graph, limits }, ctrl.signal)
         .then((result) => {
-          if (!ctrl.signal.aborted) setValidation(result);
+          if (!ctrl.signal.aborted) setChecks({ graph, result });
         })
         .catch(() => undefined);
     }, 450);
@@ -516,8 +517,8 @@ export function FlowEditorDrawer({
     return () => ro.disconnect();
   }, [canRenderCanvas, measureAnchors]);
 
-  const showSaveProblems = useCallback((result: ValidationResult) => {
-    setValidation(result);
+  const showSaveProblems = useCallback((graph: Graph, result: ValidationResult) => {
+    setChecks({ graph, result });
     setSelectedNode(null);
     setSelectedEdge(null);
     setShowIssues(true);
@@ -543,10 +544,10 @@ export function FlowEditorDrawer({
         .validateGraph({ name: payload.name, graph: clean, limits })
         .catch(() => null);
       if (fresh && !fresh.valid) {
-        showSaveProblems(fresh);
+        showSaveProblems(graph, fresh);
         return;
       }
-      if (fresh) setValidation(fresh);
+      if (fresh) setChecks({ graph, result: fresh });
       const wasNew = !savedId;
       const saved = savedId
         ? await flowsApi.updateFlow(savedId, payload)
@@ -562,7 +563,7 @@ export function FlowEditorDrawer({
       onSaved?.(saved, wasNew);
     } catch (e) {
       const problems = validationFromError(e);
-      if (problems) showSaveProblems(problems);
+      if (problems) showSaveProblems(graph, problems);
       else toast.error(errorMessage(e));
     } finally {
       setSaving(false);
@@ -657,11 +658,12 @@ export function FlowEditorDrawer({
   };
 
   const selected = graph.nodes.find((n) => n.id === selectedNode) ?? null;
-  const scheduleIssue = validation?.errors?.find(
-    (issue) =>
-      issue.nodeId === selected?.id &&
-      (issue.code === "schedule_no_run" || issue.code === "schedule_search_failed"),
-  );
+  const scheduleChecks =
+    selected?.kind === "trigger.schedule" &&
+    checks?.graph.nodes.find((node) => node.id === selected.id)?.config === selected.config
+      ? checks?.result
+      : undefined;
+  const scheduleIssue = scheduleChecks?.errors?.find((issue) => issue.nodeId === selected?.id);
   const fieldGroups = useMemo(() => {
     if (!catalogue || !selected) return [];
     return buildFieldGroups(graph, selected.id, catalogue.events, catalogue.actions, {
@@ -670,10 +672,15 @@ export function FlowEditorDrawer({
     // `locale` re-runs the memo so picker group labels follow a language switch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalogue, graph, selected, locale]);
-  const sample = useMemo(() => {
-    if (!catalogue || !selected) return undefined;
-    return upstreamEventSchemas(graph, selected.id, catalogue.events)[0]?.sample;
-  }, [catalogue, graph, selected]);
+  const sampleEvent =
+    catalogue && selected
+      ? upstreamEventSchemas(graph, selected.id, catalogue.events)[0]
+      : undefined;
+  const sample = useMemo(
+    () =>
+      sampleEvent?.sample ? { ...sampleEvent.sample, __eventType: sampleEvent.type } : undefined,
+    [sampleEvent],
+  );
 
   const errorCount = validation?.errors?.length ?? 0;
   const warningCount = validation?.warnings?.length ?? 0;
@@ -1224,6 +1231,7 @@ export function FlowEditorDrawer({
                     fieldGroups={fieldGroups}
                     sample={sample}
                     scheduleError={scheduleIssue ? issueMessage(scheduleIssue) : undefined}
+                    scheduleNext={scheduleChecks?.scheduleNext?.[selected.id]}
                     onChange={(next) => touch((current) => replaceGraphNode(current, next))}
                   />
                 ) : (

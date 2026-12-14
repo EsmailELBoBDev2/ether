@@ -24,9 +24,10 @@ type ValidationIssue struct {
 
 // ValidationResult aggregates every error and non-fatal warning for a graph.
 type ValidationResult struct {
-	Valid    bool              `json:"valid"`
-	Errors   []ValidationIssue `json:"errors,omitempty"`
-	Warnings []ValidationIssue `json:"warnings,omitempty"`
+	Valid        bool                 `json:"valid"`
+	Errors       []ValidationIssue    `json:"errors,omitempty"`
+	Warnings     []ValidationIssue    `json:"warnings,omitempty"`
+	ScheduleNext map[string]time.Time `json:"scheduleNext,omitempty"`
 }
 
 // Error summarizes the first validation error, or empty when Valid.
@@ -43,13 +44,14 @@ func (r ValidationResult) Error() string {
 
 // ValidateOptions injects live registries and optional overrides into validation.
 type ValidateOptions struct {
-	Events   *events.Registry
-	Actions  ActionRegistry
-	Triggers TriggerRegistry
-	MaxNodes int
-	MaxEdges int
-	MaxBytes int
-	Now      time.Time
+	Events           *events.Registry
+	Actions          ActionRegistry
+	Triggers         TriggerRegistry
+	MaxNodes         int
+	MaxEdges         int
+	MaxBytes         int
+	Now              time.Time
+	PreviewSchedules bool
 }
 
 var nodeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
@@ -207,8 +209,14 @@ func ValidateGraph(g Graph, opts ValidateOptions) ValidationResult {
 			}
 
 		case NodeTriggerSchedule:
-			_, scheduleValidation := scheduleNodeNext(n, i, opts.Now, true)
+			next, scheduleValidation := scheduleNodeNext(n, i, opts.Now, true)
 			res.Errors = append(res.Errors, scheduleValidation.Errors...)
+			if opts.PreviewSchedules && scheduleValidation.Valid {
+				if res.ScheduleNext == nil {
+					res.ScheduleNext = make(map[string]time.Time)
+				}
+				res.ScheduleNext[n.ID] = next
+			}
 
 		case NodeTriggerWebhook:
 			cfg, err := DecodeConfig[WebhookTriggerConfig](n)

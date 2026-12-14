@@ -369,3 +369,20 @@ func (d *liveHardwareDecoder) StarvingErrors() (time.Duration, bool) {
 func (d *liveHardwareDecoder) Diagnostics() string {
 	return d.current.Load().Diagnostics()
 }
+
+// RetrySlowLiveVideo excludes this decoder's hardware route from the next
+// open on the grant. The caller keeps this decoder until a replacement airs.
+func (d *liveHardwareDecoder) RetrySlowLiveVideo() bool {
+	dec := d.current.Load()
+	if dec.hardwareFault == nil {
+		return false
+	}
+	state := d.request.LiveDecode
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.failover.failed[routeFor(dec.videoRoute)] {
+		return false
+	}
+	state.failover.reject(dec.videoRoute, "Live video decoding could not keep up")
+	return true
+}

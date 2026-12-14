@@ -667,6 +667,35 @@ func TestSteadyBroadcastHoldsAfterSustainedStarvation(t *testing.T) {
 	})
 }
 
+func TestSteadySlowVideoRequiresSustainedReserveGrowth(t *testing.T) {
+	start := time.Now()
+	for _, tc := range []struct {
+		name   string
+		growth time.Duration
+		pace   time.Duration
+		slow   bool
+	}{
+		{name: "steady reserve", growth: time.Second / 4, pace: -time.Second},
+		{name: "pacing ahead", growth: 5 * time.Second, pace: 4 * time.Second},
+		{name: "decoder falling behind", growth: 5 * time.Second, pace: -time.Second, slow: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &providerBroadcastDecoder{}
+			h := UpstreamHealth{Kind: "ts", LiveSocket: true, ReserveDepth: 5 * time.Second, PaceAhead: tc.pace}
+			d.sampleReserveGrowth(start, h)
+			h.ReserveDepth += tc.growth
+			d.sampleReserveGrowth(start.Add(2*time.Second), h)
+			if d.slowVideo.Load() {
+				t.Fatal("a single provider burst should not retry the decoder")
+			}
+			d.sampleReserveGrowth(start.Add(8*time.Second), h)
+			if got := d.slowVideo.Load(); got != tc.slow {
+				t.Fatalf("slow decoder signal = %v, want %v", got, tc.slow)
+			}
+		})
+	}
+}
+
 // The edge may lead schedule time only by media actually produced. A fast
 // source fills that lead without a cold-playlist hold; a slow source has a
 // bounded burst attempt and returns to its ordinary continuous clock.

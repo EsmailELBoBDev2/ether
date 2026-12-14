@@ -270,6 +270,17 @@ type tapCloseBarrier struct {
 	entered, finish chan struct{}
 }
 
+func TestTapAllowsFirstTwoSecondBurstGap(t *testing.T) {
+	tap := upstreamTap{ts: newTSSplicer()}
+	if threshold := tap.stallThresholdLocked(0); threshold <= 2*time.Second {
+		t.Fatalf("unmeasured cadence stalls before the second burst can arrive: %v", threshold)
+	}
+	tap.stallAfter = 3 * time.Second
+	if threshold := tap.stallThresholdLocked(0); threshold != 3*time.Second {
+		t.Fatalf("measured cadence deadline = %v, want 3s", threshold)
+	}
+}
+
 func (b *tapCloseBarrier) Close() error {
 	close(b.entered)
 	<-b.finish

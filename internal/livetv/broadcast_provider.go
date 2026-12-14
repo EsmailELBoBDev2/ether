@@ -969,6 +969,10 @@ type providerBroadcastDecoder struct {
 	nextMu        sync.Mutex // protects splice state during Next and Close
 	lastCandidate time.Time
 	changeAired   int64 // aired ticks at the previous distinct change
+	slowVideo     atomic.Bool
+	// Only the broadcast clock samples input throughput.
+	reserveSampleAt time.Time
+	reserveSample   time.Duration
 }
 
 func (d *providerBroadcastDecoder) currentDecoder() transcode.Decoder {

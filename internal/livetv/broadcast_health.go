@@ -50,7 +50,7 @@ func (b *broadcast) logHealth(reason string, now, scheduled time.Time) {
 	if b.holdMode != "" {
 		attrs = append(attrs, "hold", b.holdMode, "holdFor", now.Sub(b.holdSince).Round(time.Millisecond))
 	}
-	if b.current != nil && reason != "periodic" {
+	if b.current != nil && (reason != "periodic" || len(b.current.frames) == 0) {
 		d := b.current.decoder
 		if wrapped, ok := d.(*overlayDecoder); ok {
 			d = wrapped.Decoder
@@ -65,6 +65,12 @@ func (b *broadcast) logHealth(reason string, now, scheduled time.Time) {
 	b.mu.Lock()
 	for id, r := range b.renditions {
 		attrs = append(attrs, "rendition", id, "queued", r.queue.pending())
+		if source, ok := r.encoder.(interface{ VideoBackend() string }); ok {
+			attrs = append(attrs, "videoOutput", source.VideoBackend())
+		}
+		if source, ok := r.encoder.(interface{ RealtimeSpeed() float64 }); ok {
+			attrs = append(attrs, "encodeSpeed", source.RealtimeSpeed())
+		}
 		if index := r.encoder.Segments(); index != nil {
 			if latest, ok := index.Latest(); ok {
 				attrs = append(attrs, "publishedLead", time.Until(latest.Start.Add(latest.Duration)).Round(time.Millisecond))
@@ -134,7 +140,31 @@ func (p *providerBroadcastPlanner) refillInput() {
 	p.mu.Unlock()
 	if a != nil && a.link != nil {
 		p.s.refillSteadyInput(a.link.ss)
+		if a.decoder != nil {
+			h, _ := p.s.inputHealth(a.link.ss)
+			a.decoder.sampleReserveGrowth(time.Now(), h)
+		}
 	}
+}
+
+// sampleReserveGrowth is called only with a thin decoded queue. A healthy
+// input that gains media in the ring while its reader is behind the release
+// clock points to the decoder, even when it delivers enough pictures to avoid
+// the picture-stall watchdog.
+func (d *providerBroadcastDecoder) sampleReserveGrowth(now time.Time, h UpstreamHealth) {
+	const window = 8 * time.Second
+	if h.Kind != "ts" || !h.LiveSocket || h.Stalled || h.Failed || h.PaceAhead >= 0 || h.ReserveDepth < 3*time.Second {
+		d.reserveSampleAt = time.Time{}
+		return
+	}
+	elapsed := now.Sub(d.reserveSampleAt)
+	if !d.reserveSampleAt.IsZero() && elapsed < window {
+		return
+	}
+	if !d.reserveSampleAt.IsZero() && elapsed <= 2*window && h.ReserveDepth-d.reserveSample >= elapsed/3 {
+		d.slowVideo.Store(true)
+	}
+	d.reserveSampleAt, d.reserveSample = now, h.ReserveDepth
 }
 
 // growLead reports that the frame clock may tick a little early to raise a

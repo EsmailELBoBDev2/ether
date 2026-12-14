@@ -393,8 +393,15 @@ func (p *pmsPair) historyPage(ctx context.Context) ([]pmsMetadata, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		if len(items) > 0 && int64(items[0].ViewedAt) == p.inCursor && pmsHistoryIdentity(items[0]) == p.inBoundary {
-			return items[1:], total, nil
+		if len(items) > 0 {
+			at := int64(items[0].ViewedAt)
+			if !p.inclusiveHistory && at == after {
+				p.inclusiveHistory = true
+				return p.historyPage(ctx)
+			}
+			if at == p.inCursor && pmsHistoryIdentity(items[0]) == p.inBoundary {
+				return items[1:], total, nil
+			}
 		}
 	}
 	items, total, err := p.client.history(ctx, p.serverToken, p.accountID, after, 0, pmsHistoryPage)

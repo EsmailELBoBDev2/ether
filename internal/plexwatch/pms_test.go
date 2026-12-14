@@ -1070,3 +1070,41 @@ func TestPMSBackfillInclusiveViewedAtDoesNotStall(t *testing.T) {
 		t.Fatal("movieA after bulk-watched second was not imported")
 	}
 }
+
+func TestPMSBackfillInclusiveViewedAtKeepsSavedBoundary(t *testing.T) {
+	h := newPMSHarness(t)
+	pms, srv := h.server("inclusive-boundary", 100, pmsReceive)
+	base := h.clock.Now().Add(-30 * 24 * time.Hour).Truncate(time.Second)
+	cursor := base.Add(time.Second)
+	pms.mu.Lock()
+	pms.inclusiveAt = true
+	for range 135 {
+		pms.viewLocked(1, 102, base)
+	}
+	for range 13 {
+		pms.viewLocked(1, 102, cursor)
+	}
+	boundary := "key:/status/sessions/history/" + strconv.FormatInt(pms.nextHist, 10)
+	for range 120 {
+		pms.viewLocked(1, 101, cursor)
+	}
+	pms.viewLocked(1, 111, cursor.Add(time.Second))
+	pms.mu.Unlock()
+
+	if _, err := h.svc.db.ExecContext(h.ctx, `UPDATE plexwatch_pms_viewer
+		SET in_cursor=?, in_skip=13, in_boundary=?, in_backfill=1, in_backfill_read=148, next_run=0
+		WHERE server_id=? AND account_id=1`, cursor.Unix(), boundary, srv.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.RunOnce(h.ctx)
+	got, err := h.svc.Server(h.ctx, srv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bf := got.Viewers[0].InBackfill; bf.Running || bf.DoneAt == 0 || bf.Processed != 269 {
+		t.Fatalf("backfill did not complete across the saved boundary: %+v", bf)
+	}
+	if h.localWatched(movieB) || !h.localWatched(movieA) || !h.localWatched(episodeE) {
+		t.Fatal("backfill replayed acknowledged views or skipped new views across the boundary")
+	}
+}

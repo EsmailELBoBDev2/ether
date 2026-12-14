@@ -90,6 +90,8 @@ const numericFacetMemberInsert = `INSERT INTO plugin_facet_number_member
 
 const numericFacetMemberShifts = "(shift=0 OR kind IN ('year','rating'))"
 
+const numericFacetMemberBackfill = numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts
+
 const numericFacetCountInsert = `INSERT INTO plugin_facet_number_count
 	(library_id, level, kind, field, shift, bucket, cnt, search_label)`
 
@@ -154,13 +156,64 @@ func facetSourceView(pg bool) string {
 
 const numericFacetRangeKinds = "('int','float')"
 
+// PostgreSQL builds the same aggregates as the row triggers, one table at a
+// time. Hold the same write locks as CREATE TRIGGER before reading the source
+// tables so writes cannot slip in between backfill and trigger installation.
+func numericFacetPostgresBackfill() string {
+	return `LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;
+` + numericFacetMemberBackfill + `;
+
+-- Year and rating members already include their shifted buckets. Calendar
+-- and other exact-only members contribute only to their stored bucket.
+` + numericFacetCountInsert + `
+SELECT library_id, level, kind, field, shift, bucket, COUNT(*),
+	CASE WHEN shift=0 THEN MIN(search_label) ELSE '' END
+FROM plugin_facet_number_member
+GROUP BY library_id, level, kind, field, shift, bucket;
+
+-- Numeric collection fields store only exact members. Roll up their counts
+-- once per exact value to populate the higher shifts.
+` + numericFacetCountInsert + `
+SELECT c.library_id, c.level, c.kind, c.field, s.shift, c.bucket >> s.shift AS count_bucket, SUM(c.cnt), ''
+FROM plugin_facet_number_count c CROSS JOIN plugin_facet_number_shift s
+WHERE c.shift=0 AND c.kind IN ` + numericFacetRangeKinds + ` AND s.shift>0
+GROUP BY c.library_id, c.level, c.kind, c.field, s.shift, count_bucket;
+
+` + numericFacetSearchInsert + `
+SELECT c.library_id, c.level, c.kind, c.field, k.search_key, c.bucket, c.cnt
+FROM plugin_facet_number_count c
+CROSS JOIN LATERAL (` + numericSearchKeyCTEs(true, "c.search_label") + `
+	SELECT search_key FROM keys
+) k
+WHERE c.shift=0 AND c.kind IN ` + numericFacetRangeKinds + `;
+
+-- The empty search key ranks all exact values. Each other key ranks the
+-- exact values in its search postings, with the same three sort modes.
+` + numericFacetRankInsert + `
+WITH postings AS (
+	SELECT library_id, level, kind, field, '' AS search_key, bucket, cnt
+	FROM plugin_facet_number_count WHERE shift=0 AND kind IN ` + numericFacetRangeKinds + `
+	UNION ALL
+	SELECT library_id, level, kind, field, search_key, bucket, cnt
+	FROM plugin_facet_number_search
+)
+SELECT p.library_id, p.level, p.kind, p.field, p.search_key, rank_mode.sort_count, s.shift,
+	(CASE WHEN rank_mode.sort_count=0 THEN p.cnt ELSE p.bucket END) >> s.shift AS rank_bucket,
+	COUNT(*)
+FROM postings p CROSS JOIN plugin_facet_number_shift s
+CROSS JOIN LATERAL (VALUES (CAST(-1 AS BIGINT)), (0), (p.cnt)) rank_mode(sort_count)
+WHERE s.shift>0 OR rank_mode.sort_count=0
+GROUP BY p.library_id, p.level, p.kind, p.field, p.search_key, rank_mode.sort_count, s.shift, rank_bucket;
+`
+}
+
 func refillNumericFacets(ctx context.Context, tx *sql.Tx) error {
 	for _, stmt := range []string{
 		"DELETE FROM plugin_facet_number_member",
 		"DELETE FROM plugin_facet_number_count",
 		"DELETE FROM plugin_facet_number_search",
 		"DELETE FROM plugin_facet_number_rank",
-		numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts,
+		numericFacetMemberBackfill,
 	} {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("rebuild numeric facets: %w", err)
@@ -364,10 +417,9 @@ func init() {
 			}
 		})
 
-	memberBackfill := numericFacetMemberInsert + " WHERE " + numericFacetMemberShifts + ";"
-	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetSchema+numericFacetSource(false)+numericFacetTriggers(false)+memberBackfill)
+	store.Register("pluginitems", numericFacetMigrationVersion, numericFacetSchema+numericFacetSource(false)+numericFacetTriggers(false)+numericFacetMemberBackfill+";")
 	pgSchema := strings.Replace(numericFacetSchema, "item_ref TEXT NOT NULL", `item_ref TEXT COLLATE "C" NOT NULL`, 1)
-	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, pgSchema+numericFacetSource(true)+numericFacetTriggers(true)+memberBackfill)
+	store.RegisterDialect("pluginitems", numericFacetMigrationVersion, store.Postgres, pgSchema+numericFacetSource(true)+numericFacetPostgresBackfill()+numericFacetTriggers(true))
 	store.RegisterLocalTable("plugin_facet_number_member")
 	store.RegisterLocalTable("plugin_facet_number_count")
 	store.RegisterLocalTable("plugin_facet_number_shift")

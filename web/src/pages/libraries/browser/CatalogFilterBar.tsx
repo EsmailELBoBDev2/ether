@@ -267,7 +267,11 @@ export function CatalogFilterBar({
         <CatalogSearch
           label={t("Find a title")}
           placeholder={
-            aiEnabled ? t("Search titles or describe what you want…") : t("Search catalog…")
+            aiEnabled
+              ? unified
+                ? t("Search")
+                : t("Search titles or describe what you want…")
+              : t("Search catalog…")
           }
           value={params.get("q") || ""}
           onChange={(text) => {

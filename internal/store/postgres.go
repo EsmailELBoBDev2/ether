@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/dburl"
-	"github.com/braedonsaunders/ether/internal/debuggate"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -13,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/dburl"
+	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/jackc/pgx/v5"
 )
 

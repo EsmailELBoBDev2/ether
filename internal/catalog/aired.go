@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -158,32 +157,24 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 	var order []airedSeasonID
 	nowTS := now.Unix()
 	seasonSQL := `SELECT show_key,season,released_ts,child_count FROM catalog_titles WHERE ` + airedTypeColumn(db) + `='season' AND ` + showFilter
-	episodeAggregate := `SELECT season,COUNT(*) AS total,
+	episodeSQL := `SELECT show_key,season,COUNT(*) AS total,
 		COUNT(CASE WHEN release_known=1 AND released_ts<=? AND adult=0 THEN 1 END) AS aired,
 		COALESCE(MIN(CASE WHEN release_known=1 AND released_ts<=? AND adult=0 THEN released_ts END),0) AS earliest
-		FROM catalog_titles WHERE ` + airedTypeColumn(db) + `='episode' AND adult IS NOT NULL AND `
-	episodeSQL := strings.Replace(episodeAggregate, "SELECT season", "SELECT show_key,season", 1) + showFilter + ` GROUP BY show_key,season`
+		FROM catalog_titles WHERE ` + airedTypeColumn(db) + `='episode' AND adult IS NOT NULL AND ` +
+		showFilter + ` GROUP BY show_key,season`
+	pg := store.DialectOf(db) == store.Postgres
+	reader := store.CatalogueReader(ctx, db)
 	seasonArgs := showArgs
 	episodeArgs := append([]any{nowTS, nowTS}, showArgs...)
-	if store.DialectOf(db) == store.Postgres {
+	if pg {
 		keys := ratingKeyJSON(showKeys)
 		seasonSQL = `SELECT keys.key,s.season,s.released_ts,s.child_count FROM ` + pgKeySource + `
 			CROSS JOIN LATERAL (SELECT season,released_ts,child_count FROM catalog_titles
 				WHERE type='season' AND show_key=keys.key OFFSET 0) s`
 		seasonArgs = []any{keys}
-		episodeSQL = `SELECT keys.key,e.season,e.total,
-			e.known-(SELECT COUNT(*) FROM catalog_titles t WHERE t.show_key=keys.key AND t.season=e.season
-				AND t.type='episode' AND t.adult=0 AND t.release_known=1 AND t.released_ts>?) AS aired,
-			COALESCE((SELECT t.released_ts FROM catalog_titles t WHERE t.show_key=keys.key AND t.season=e.season
-				AND t.type='episode' AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?
-				ORDER BY t.released_ts LIMIT 1),0) AS earliest
-			FROM ` + pgKeySource + ` CROSS JOIN LATERAL (
-				SELECT season,total,known FROM catalog_season_episode_counts WHERE show_key=keys.key AND total>0 OFFSET 0
-			) e`
-		episodeArgs = []any{nowTS, nowTS, keys}
 	}
 	{
-		rows, err := store.CatalogueReader(ctx, db).QueryContext(ctx, seasonSQL, seasonArgs...)
+		rows, err := reader.QueryContext(ctx, seasonSQL, seasonArgs...)
 		if err != nil {
 			return airedResult{}, err
 		}
@@ -208,8 +199,42 @@ func queryAiredCounts(ctx context.Context, db *sql.DB, now time.Time, showKeys [
 			return airedResult{}, err
 		}
 	}
+	if pg {
+		// A known season premiere needs only the count. Look up the first
+		// episode for undated seasons or shows whose seasons are inferred.
+		needEarliest := make(map[core.RatingKey]bool)
+		for _, key := range showKeys {
+			if !hasSeasonRows[key] {
+				needEarliest[key] = true
+			}
+		}
+		for id, season := range seasons {
+			if season.date == 0 {
+				needEarliest[id.show] = true
+			}
+		}
+		earliestShows := make([]core.RatingKey, 0, len(needEarliest))
+		for _, key := range showKeys {
+			if needEarliest[key] {
+				earliestShows = append(earliestShows, key)
+			}
+		}
+		episodeSQL = `SELECT keys.key,e.season,e.total,
+			e.known-CASE WHEN e.known=0 THEN 0 ELSE (SELECT COUNT(*) FROM catalog_titles t
+				WHERE t.show_key=keys.key AND t.season=e.season AND t.type='episode'
+				AND t.adult=0 AND t.release_known=1 AND t.released_ts>?) END AS aired,
+			CASE WHEN keys.key IN (SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON)))
+				THEN COALESCE((SELECT t.released_ts FROM catalog_titles t WHERE t.show_key=keys.key AND t.season=e.season
+					AND t.type='episode' AND t.adult=0 AND t.release_known=1 AND t.released_ts<=?
+					ORDER BY t.released_ts LIMIT 1),0) ELSE 0 END AS earliest
+			FROM ` + pgKeySource + ` CROSS JOIN LATERAL (
+				SELECT season,total,known FROM catalog_season_episode_counts WHERE show_key=keys.key AND total>0 OFFSET 0
+			) e`
+		episodeArgs = []any{nowTS, ratingKeyJSON(earliestShows), nowTS, ratingKeyJSON(showKeys)}
+	}
+
 	{
-		rows, err := store.CatalogueReader(ctx, db).QueryContext(ctx, episodeSQL, episodeArgs...)
+		rows, err := reader.QueryContext(ctx, episodeSQL, episodeArgs...)
 		if err != nil {
 			return airedResult{}, err
 		}

@@ -459,9 +459,11 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 	pg := store.DialectOf(c.db) == store.Postgres
 	keyedParts := make(map[int][]any, 2)
-	keyedSource := func(body, alias string, keyList []core.RatingKey) string {
+	// An array of keys supplies a single index condition, without turning
+	// the JSON values into a join that can scan an entire fact table.
+	keyedWhere := func(col string, keyList []core.RatingKey) string {
 		keyedParts[len(parts)] = []any{ratingKeyJSON(keyList)}
-		return pgKeySource + " CROSS JOIN LATERAL (" + body + " OFFSET 0) " + alias
+		return col + " = ANY(ARRAY(SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))))"
 	}
 
 	if set&factEpisodeAirLoaded == 0 {
@@ -485,9 +487,8 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			joins := ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
 			stamp := "CAST(" + episodeAirStampSQL + " AS TEXT)"
 			if pg {
-				from := keyedSource(`SELECT t.key, `+stamp+` AS stamp FROM catalog_titles t`+joins+
-					` WHERE t.key=keys.key AND t.type='episode'`, "air", episodes)
-				part("air.key", "'episode_air'", "air.stamp", "''", "''", "''", "''", "''", "''", "''", from)
+				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
+					`catalog_titles t`+joins+` WHERE t.type='episode' AND `+keyedWhere("t.key", episodes))
 			} else {
 				// With JSON-bound keys SQLite can prefer a type index and
 				// walk every episode. key is the rowid (INTEGER PRIMARY KEY).
@@ -498,16 +499,14 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 	if set&factTrailers != 0 {
 		from := `catalog_remote_trailers WHERE key IN (` + ph + `)`
-		key := "key"
 		if pg {
 			ratings := make([]core.RatingKey, len(keys))
 			for i, arg := range keys {
 				ratings[i] = core.RatingKey(arg.(int64))
 			}
-			from = keyedSource(`SELECT r.key,r.name,r.url FROM catalog_remote_trailers r WHERE r.key=keys.key`, "r", ratings)
-			key = "r.key"
+			from = `catalog_remote_trailers WHERE ` + keyedWhere("key", ratings)
 		}
-		part(key, "'trailer'", "name", "url", "''", "''", "''", "''", "''", "''", from)
+		part("key", "'trailer'", "name", "url", "''", "''", "''", "''", "''", "''", from)
 	}
 	array, tuple := "json_group_array", "json_array"
 	if store.DialectOf(c.db) == store.Postgres {

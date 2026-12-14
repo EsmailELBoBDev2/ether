@@ -680,7 +680,7 @@ func runVelaBootstrapBurst(t *testing.T, a *App, viewer perfharness.Viewer) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := httptest.NewRequest(http.MethodGet, "/vela/v0/bootstrap", nil).WithContext(ctx)
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/vela/v0/bootstrap", nil).WithContext(ctx)
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("X-Vela-Device-Id", device.ID)
 		requests[n] = r
@@ -704,7 +704,7 @@ func runVelaBootstrapBurst(t *testing.T, a *App, viewer perfharness.Viewer) {
 		<-entered
 	}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/status/sessions", nil).WithContext(ctx)
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/status/sessions", nil).WithContext(ctx)
 	r.Header.Set("X-Plex-Token", viewer.PlexToken)
 	started := time.Now()
 	a.Handler().ServeHTTP(w, r)

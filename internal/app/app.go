@@ -188,17 +188,18 @@ type Options struct {
 // App is a running Ether server.
 type App struct {
 	catalogueAdmission *semaphore.Weighted
-	badReleaseWake     chan struct{}
-	badReleaseBus      *clusterbus.Invalidator
-	background         appWork
-	proxyAuth          *admin.ProxyAuth
-	adminRoutes        *admin.Handler
-	deployment         *deploymentRuntime
-	brokerPlayback     core.Playback
-	bdjRuntime         *bdj.BundleManager
-	brokerTranscoder   core.Transcoder
-	perf               *perfObserver // per-request database cost, budgets and trace
-	availability       *availability.Service
+
+	badReleaseWake   chan struct{}
+	badReleaseBus    *clusterbus.Invalidator
+	background       appWork
+	proxyAuth        *admin.ProxyAuth
+	adminRoutes      *admin.Handler
+	deployment       *deploymentRuntime
+	brokerPlayback   core.Playback
+	bdjRuntime       *bdj.BundleManager
+	brokerTranscoder core.Transcoder
+	perf             *perfObserver // per-request database cost, budgets and trace
+	availability     *availability.Service
 	// availabilityLive publishes availability to background workers (the
 	// personalization builder) that start before buildAvailability runs.
 	availabilityLive atomic.Pointer[availability.Service]

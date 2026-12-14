@@ -1,5 +1,7 @@
+import { Button } from "@braedonsaunders/appkit-ui";
+import { CheckCircle2, Copy, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { CopyButton } from "../../components/CopyButton";
+import { copyText } from "../../components/CopyButton";
 import { t } from "../../i18n";
 import { librariesApi, type SetupPairingSession } from "./api";
 
@@ -135,8 +137,9 @@ export function SetupPairingPanel({
   complete: boolean;
   locale: string;
 }) {
+  const paired = complete || state.status === "paired";
   let status: string;
-  if (complete || state.status === "paired") status = t("Device paired");
+  if (paired) status = t("Device paired");
   else if (state.status === "starting") status = t("Getting a pairing code…");
   else if (state.status === "start-failed") status = t("Could not get a pairing code.");
   else if (state.status === "expired") status = t("This code has expired.");
@@ -145,11 +148,11 @@ export function SetupPairingPanel({
   else if (state.status === "reconnecting") status = t("Could not check pairing. Trying again…");
   else status = "";
 
-  const challenge = !complete && "session" in state ? state : null;
+  const challenge = !paired && "session" in state ? state : null;
   return (
     <>
       {challenge ? (
-        <div className="flex flex-wrap items-center gap-5 rounded-xl border border-border bg-surface p-4">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
           <img
             src={challenge.session.qr}
             alt={t("Pairing QR code")}
@@ -157,12 +160,21 @@ export function SetupPairingPanel({
             width={160}
             height={160}
           />
-          <div className="min-w-0 flex-1 space-y-2">
+          <div className="min-w-0 flex-1 basis-48 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <code dir="ltr" className="break-all text-2xl font-semibold tracking-wider">
                 {challenge.session.code}
               </code>
-              <CopyButton value={challenge.session.code} label={t("Copy pairing code")} />
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="size-8"
+                aria-label={t("Copy pairing code")}
+                onClick={() => void copyText(challenge.session.code)}
+              >
+                <Copy size={15} aria-hidden />
+              </Button>
             </div>
             <p className="text-sm text-fg-muted">
               {t("Scan the QR code or open the link and enter the code.")}
@@ -186,7 +198,16 @@ export function SetupPairingPanel({
         </div>
       ) : null}
       <div role="status" aria-live="polite" className="text-sm empty:hidden">
-        {status ? <p>{status}</p> : null}
+        {status ? (
+          <p className="flex items-center gap-2">
+            {paired ? (
+              <CheckCircle2 size={16} className="shrink-0 text-success" aria-hidden />
+            ) : challenge || state.status === "starting" ? (
+              <LoaderCircle size={16} className="shrink-0 motion-safe:animate-spin" aria-hidden />
+            ) : null}
+            {status}
+          </p>
+        ) : null}
         {state.status !== "paired" && "detail" in state && state.detail ? (
           <p className="whitespace-pre-wrap text-fg-muted">{state.detail}</p>
         ) : null}

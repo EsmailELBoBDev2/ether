@@ -265,6 +265,19 @@ function SetupSteps({
       if (active < data.steps.length - 1) select(active + 1);
     });
 
+  const continueStep = () => (active < data.steps.length - 1 ? select(active + 1) : onClose());
+  const skipButton = (
+    <Button variant="ghost" disabled={busy} onClick={() => void skip()}>
+      {step?.skipLabel || t("Skip for now")}
+    </Button>
+  );
+  const doneButton =
+    active === data.steps.length - 1 && data.blockers.length === 0 ? (
+      <Button variant="outline" onClick={onClose}>
+        {t("Done")}
+      </Button>
+    ) : null;
+
   return (
     <div className="flex flex-col gap-4">
       {data.intro ? <SetupCopy copy={data.intro} /> : null}
@@ -370,18 +383,33 @@ function SetupSteps({
           {finished && data.closing ? <SetupCopy copy={data.closing} /> : null}
         </section>
       ) : null}
-      {step && footer
+      {step?.pairing && footer
+        ? createPortal(
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {skipButton}
+              <div className="ms-auto flex flex-wrap justify-end gap-2">
+                {doneButton}
+                {complete || pairingActive ? (
+                  <Button disabled={busy || !complete} onClick={continueStep}>
+                    {step.continueLabel || t("Continue")}
+                  </Button>
+                ) : (
+                  <Button disabled={busy} onClick={() => void run(() => pairing.start(saveFields))}>
+                    {pairing.state.status === "expired"
+                      ? t("Get a new code")
+                      : pairing.state.status === "failed" || pairing.state.status === "start-failed"
+                        ? t("Try again")
+                        : t("Get a pairing code")}
+                  </Button>
+                )}
+              </div>
+            </div>,
+            footer,
+          )
+        : null}
+      {step && !step.pairing && footer
         ? createPortal(
             <div className="flex flex-wrap gap-2">
-              {step.pairing && !complete && !pairingActive ? (
-                <Button disabled={busy} onClick={() => void run(() => pairing.start(saveFields))}>
-                  {pairing.state.status === "expired"
-                    ? t("Get a new code")
-                    : pairing.state.status === "failed" || pairing.state.status === "start-failed"
-                      ? t("Try again")
-                      : t("Get a pairing code")}
-                </Button>
-              ) : null}
               {step.action ? (
                 <Button
                   variant={ready ? "outline" : undefined}
@@ -422,15 +450,11 @@ function SetupSteps({
                 </Button>
               ) : null}
               {complete ? (
-                <Button
-                  disabled={busy}
-                  onClick={() => (active < data.steps.length - 1 ? select(active + 1) : onClose())}
-                >
+                <Button disabled={busy} onClick={continueStep}>
                   {step.continueLabel || t("Continue")}
                 </Button>
               ) : null}
-              {!step.pairing &&
-              (!complete || step.test || stepFields.length > 0) &&
+              {(!complete || step.test || stepFields.length > 0) &&
               (!step.action || step.test || step.grant || step.appToken) ? (
                 <Button
                   disabled={busy || !ready}
@@ -449,14 +473,8 @@ function SetupSteps({
                     : step.continueLabel || t("Save and continue")}
                 </Button>
               ) : null}
-              <Button variant="ghost" disabled={busy} onClick={() => void skip()}>
-                {step.skipLabel || t("Skip for now")}
-              </Button>
-              {active === data.steps.length - 1 && data.blockers.length === 0 ? (
-                <Button variant="outline" onClick={onClose}>
-                  {t("Done")}
-                </Button>
-              ) : null}
+              {skipButton}
+              {doneButton}
             </div>,
             footer,
           )

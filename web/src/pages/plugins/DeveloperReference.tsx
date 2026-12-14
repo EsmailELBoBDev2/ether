@@ -7,6 +7,7 @@ import {
   useState,
   isValidElement,
   type ReactElement,
+  type ReactNode,
   createElement,
 } from "react";
 import { Link, useParams, useSearchParams, useLocation } from "react-router-dom";
@@ -108,6 +109,17 @@ function Copy({ value }: { value: string }) {
     </Button>
   );
 }
+function ReferenceCodeBlock({ value, children }: { value: string; children: ReactNode }) {
+  return (
+    <div className="reference-code-block relative">
+      <div className="absolute end-3 top-3">
+        <Copy value={value} />
+      </div>
+      <pre>{children}</pre>
+    </div>
+  );
+}
+
 function AssistantCopy() {
   const [state, setState] = useState<"idle" | "done" | "error">("idle");
   const reference = useAsync(async (signal) => {
@@ -178,12 +190,7 @@ function Markdown({ text, anchorPrefix }: { text: string; anchorPrefix: string }
           const value = isValidElement(children)
             ? String((children as ReactElement<{ children?: unknown }>).props.children ?? "")
             : String(children);
-          return (
-            <div>
-              <pre>{children}</pre>
-              <Copy value={value} />
-            </div>
-          );
+          return <ReferenceCodeBlock value={value}>{children}</ReferenceCodeBlock>;
         },
       }}
     >
@@ -387,10 +394,9 @@ export default function DeveloperReference() {
                       {s.path}
                     </summary>
                     <div className="mt-3">
-                      <Copy value={s.code} />
-                      <pre className="mt-3">
+                      <ReferenceCodeBlock value={s.code}>
                         <code>{s.code}</code>
-                      </pre>
+                      </ReferenceCodeBlock>
                     </div>
                   </details>
                 ),

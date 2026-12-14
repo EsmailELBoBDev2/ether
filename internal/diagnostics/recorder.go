@@ -34,6 +34,7 @@ type Recorder struct {
 	sesOrder    []string
 	captures    map[string]*capture
 	samples     int
+	history     requestHistory
 	// testArchiveLimit, when set, replaces the archive byte caps. Production
 	// leaves it zero. Tests use it to force a budget drop.
 	testArchiveLimit int
@@ -81,6 +82,7 @@ type capture struct {
 	frozen             bool
 	sealedFiles        []string
 	sealedIdentity     *IdentityPreview
+	history            []historyEntry
 }
 
 // New records observations in memory. A nil clock uses time.Now.
@@ -105,8 +107,12 @@ func (r *Recorder) now() time.Time { return r.deps.Now().UTC() }
 func (r *Recorder) Recording() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.recordingLocked(r.now())
+}
+
+func (r *Recorder) recordingLocked(at time.Time) bool {
 	for _, c := range r.captures {
-		if c.state == "recording" && r.now().Before(c.deadline) {
+		if c.state == "recording" && at.Before(c.deadline) {
 			return true
 		}
 	}
@@ -144,12 +150,17 @@ func (r *Recorder) secretUses() []secretUse {
 // Observe retains one bounded event. Ordinary device sightings update the
 // device table and do not take a ring slot.
 func (r *Recorder) Observe(e Event) {
-	e = boundEvent(e, r.secretUses())
 	if e.Time.IsZero() {
 		e.Time = r.now()
 	}
+	h, hasHistory := playbackHistory(e)
+	e = boundEvent(e, r.secretUses())
+	e.hasHistory = hasHistory
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if hasHistory {
+		r.history.append(h)
+	}
 	now := r.now()
 	r.pruneDevicesLocked(now)
 	if e.DeviceKey != "" {
@@ -173,6 +184,41 @@ func (r *Recorder) Observe(e Event) {
 		return
 	}
 	r.appendLocked(e)
+}
+
+// ObservePlayback keeps lightweight request evidence for playback that was
+// outside a recording when the middleware observed it.
+func (r *Recorder) ObservePlayback(e Event) {
+	if e.Time.IsZero() {
+		e.Time = r.now()
+	}
+	h, ok := playbackHistory(e)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	r.history.append(h)
+	key, _ := boundKey(e.DeviceKey)
+	d := r.devices[key]
+	needSighting := key != "" && (d == nil || d.viewerID != e.ViewerID ||
+		!d.info.LastSeen.Add(deviceRecent).After(h.at))
+	// Record may have been pressed since the middleware checked. Deliver
+	// the same request facts to any capture that has already started.
+	if r.recordingLocked(h.at) {
+		fact := h.event()
+		fact.hasHistory = true
+		fact.DeviceKey = key
+		fact.playbackRoute = PlaybackTrafficRoute(fact.Protocol, fact.Route)
+		r.fanoutLocked(fact)
+		r.appendLocked(fact)
+	}
+	r.mu.Unlock()
+	if needSighting {
+		r.Observe(Event{
+			Time: e.Time, Kind: KindDevice, DeviceKey: e.DeviceKey, ViewerID: e.ViewerID,
+			DeviceName: e.DeviceName, Model: e.Model, Product: e.Product, Platform: e.Platform, AppVersion: e.AppVersion,
+		})
+	}
 }
 
 func (r *Recorder) touchDeviceLocked(e Event, now time.Time) {
@@ -403,6 +449,7 @@ func (r *Recorder) Start(token string, in StartIn) (CaptureView, error) {
 		note:     boundNote(in.Note, r.secretUses()),
 		titles:   in.IncludeTitles, users: in.IncludeUsernames, addrs: in.IncludeAddresses,
 		started: now, deadline: now.Add(maxDuration), state: "recording",
+		history: r.history.snapshot(now),
 	}
 	if confirmed {
 		r.rememberDeviceSnap(c)
@@ -506,6 +553,7 @@ func (r *Recorder) Expire() {
 
 func (r *Recorder) expireLocked() {
 	now := r.now()
+	r.history.expire(now)
 	for _, c := range r.captures {
 		if c.state == "recording" && !now.Before(c.deadline) {
 			r.finishLocked(c, c.deadline)
@@ -593,7 +641,7 @@ func (r *Recorder) viewLocked(c *capture) CaptureView {
 	if c.state == "finished" && !c.finished.IsZero() {
 		end = c.finished
 	}
-	return r.viewWithEventsLocked(c, c.evidenceCopy(c.started.Add(-preRoll), end))
+	return r.viewWithEventsLocked(c, c.evidenceCopy(c.started.Add(-requestHistoryWindow), end))
 }
 
 func (r *Recorder) viewWithEventsLocked(c *capture, events []Event) CaptureView {
@@ -706,6 +754,9 @@ func (r *Recorder) acceptLocked(c *capture, e Event) {
 			return
 		}
 		c.markUnattributed(&e)
+		if e.Time.Before(c.started) {
+			e.beforeRecording = true
+		}
 		if !e.Time.Before(c.deadline) {
 			if c.extendsOpen(e) {
 				c.boundaryN++
@@ -791,6 +842,9 @@ func (r *Recorder) seedLocked(c *capture, end time.Time) {
 		end = c.deadline
 	}
 	r.eachLocked(func(e Event) {
+		if e.Time.Before(c.started) && e.hasHistory {
+			return
+		}
 		until := e.Until
 		if until.IsZero() {
 			until = e.Time
@@ -806,6 +860,7 @@ func (r *Recorder) seedLocked(c *capture, end time.Time) {
 		}
 		if r.subjectLocked(c, e) {
 			c.markUnattributed(&e)
+			e.beforeRecording = e.Time.Before(c.started)
 			c.appendEv(e)
 			return
 		}
@@ -862,10 +917,15 @@ func (c *capture) evidenceCopy(from, end time.Time) []Event {
 	if c == nil {
 		return nil
 	}
-	var out []Event
+	out := c.historyEvidence(nil, from, end)
 	c.eachEv(func(e Event) {
 		if e.Kind == KindRequest && e.Status < 400 && e.Time.Before(c.started) {
 			return
+		}
+		if e.beforeRecording {
+			e.Username = ""
+			e.Peer = ""
+			e.Response = nil
 		}
 		until := e.Until
 		if until.IsZero() {
@@ -916,6 +976,8 @@ func observations(events []Event) []Observation {
 		out = append(out, Observation{
 			At: e.Time, Kind: e.Kind, Count: e.Repeat + 1, Status: e.Status,
 			Route: e.Route, Bytes: e.Bytes, Uncorrelated: e.Uncorrelated,
+			BeforeRecording: e.beforeRecording, DurationMS: e.Duration.Milliseconds(),
+			Code: e.signal, Phase: e.signalPhase, Outcome: e.signalOutcome,
 		})
 	}
 	return out

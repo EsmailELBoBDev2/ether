@@ -316,10 +316,22 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 		if o.Code != "" {
 			detail["code"] = o.Code
 		}
+		if o.BeforeRecording {
+			detail["beforeRecording"] = "true"
+		}
+		if o.BeforeRecording && o.DurationMS > 0 {
+			detail["durationMs"] = strconv.FormatInt(o.DurationMS, 10)
+		}
 		if o.Uncorrelated {
 			detail["device"] = "Device not identified."
 		}
-		text := diagnostics.ObservationText(o.Kind)
+		if o.Kind == diagnostics.KindServerSignal {
+			delete(detail, "code")
+			if o.Outcome != "" {
+				detail["outcome"] = o.Outcome
+			}
+		}
+		text := diagnostics.ObservationText(o)
 		if o.Count > 1 {
 			text = fmt.Sprintf("%s (%d times)", text, o.Count)
 		}

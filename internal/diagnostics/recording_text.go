@@ -8,6 +8,7 @@ var (
 	pollOnlyText                = extend.T("No playback request was observed in this capture. Poll responses, including HTTP 404, are not a playback failure.").Source
 	encoderFailedText           = extend.T("The encoder reported a startup failure.").Source
 	playlistWithoutDeliveryText = extend.T("Ether saw a playlist request but could not match it to any video or audio sent.").Source
+	databaseSlowText            = extend.T("The database was slow to respond").Source
 
 	observationText = map[Kind]string{
 		KindDevice:             extend.T("The device contacted Ether").Source,
@@ -24,15 +25,27 @@ var (
 		KindTranscodeDecision:  extend.T("Ether decided how to convert the video").Source,
 		KindPlaybackDecision:   extend.T("Ether decided how to play it").Source,
 		KindClientCapabilities: extend.T("The app said what it can play").Source,
+		KindRequestStarted:     extend.T("Ether received a playback request").Source,
+	}
+	serverSignalText = map[string]string{
+		"sqlite writer waited":      extend.T("Ether waited to write to the database").Source,
+		"store: slow query":         databaseSlowText,
+		"store: slow tx begin":      databaseSlowText,
+		"stream release validation": extend.T("Ether checked a copy for playback").Source,
 	}
 )
 
-// ObservationText describes one observation for saved timelines and support.
-func ObservationText(kind Kind) string {
-	if kind == KindPlaybackReported {
-		kind = KindTimelineReceived
+// ObservationText supplies the same catalogue source for Evidence and saved timelines.
+func ObservationText(o Observation) string {
+	if o.Kind == KindServerSignal {
+		if text := serverSignalText[o.Code]; text != "" {
+			return text
+		}
 	}
-	if text := observationText[kind]; text != "" {
+	if o.Kind == KindPlaybackReported {
+		return observationText[KindTimelineReceived]
+	}
+	if text := observationText[o.Kind]; text != "" {
 		return text
 	}
 	return requestText
@@ -45,6 +58,11 @@ func IsRecordingText(text string) bool {
 		return true
 	}
 	for _, message := range observationText {
+		if text == message {
+			return true
+		}
+	}
+	for _, message := range serverSignalText {
 		if text == message {
 			return true
 		}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -24,8 +25,9 @@ type subject struct {
 	device frontend.Device
 }
 type bag struct {
-	mu    sync.Mutex
-	value subject
+	mu      sync.Mutex
+	value   subject
+	receipt diagnostics.Event
 }
 type bagKey struct{}
 
@@ -49,7 +51,16 @@ func Seen(r *http.Request, rec *diagnostics.Recorder, protocol string, user *fro
 	if b, ok := r.Context().Value(bagKey{}).(*bag); ok {
 		b.mu.Lock()
 		b.value = subject{user: user, device: device}
+		receipt := b.receipt
+		b.receipt = diagnostics.Event{}
 		b.mu.Unlock()
+		if receipt.Kind != "" {
+			receipt.ViewerID = user.ID
+			if device.ID != "" {
+				receipt.DeviceKey = frontend.PlaybackClientID(frontend.Protocol(protocol), device.ID)
+			}
+			rec.ObservePlayback(receipt)
+		}
 	}
 }
 
@@ -74,28 +85,53 @@ func (s *sample) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Wrap leaves the writer untouched outside an active recording. Authentication
-// and the device binding are checked before a response can be sampled.
+// Wrap observes playback outside an active recording. Authentication and
+// the device binding are checked before a response can be sampled.
 func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Request) (*frontend.Viewer, frontend.Device), safePath func(string) string, next http.Handler) http.Handler {
 	if rec == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !rec.Recording() {
+		recording := rec.Recording()
+		playbackRoute := diagnostics.PlaybackTrafficRoute(protocol, r.URL.Path)
+		if !recording && playbackRoute == "" {
 			next.ServeHTTP(w, r)
 			return
 		}
+		start := time.Now()
 		b := &bag{}
 		r = r.WithContext(context.WithValue(r.Context(), bagKey{}, b))
-		viewer, d := authenticate(r)
+		var viewer *frontend.Viewer
+		var d frontend.Device
+		var attempt string
+		if playbackRoute != "" {
+			attempt = rand.Text()
+		}
+		mediaBrowser := protocol == "emby" || protocol == "jellyfin"
+		if recording || mediaBrowser {
+			// Media Browser has already authenticated its principal in the
+			// outer middleware. Its callback only checks the viewer scope.
+			viewer, d = authenticate(r)
+		}
+		if !recording {
+			b.receipt = diagnostics.Event{
+				Time: start, Kind: diagnostics.KindRequestStarted, Protocol: protocol, Method: r.Method, Route: playbackRoute,
+				AttemptKey: attempt,
+			}
+			if playbackRoute == "/sessions/lazy/*" || (mediaBrowser && viewer == nil) {
+				rec.ObservePlayback(b.receipt)
+				b.receipt = diagnostics.Event{}
+			}
+		}
 		if viewer != nil {
 			Seen(r, rec, protocol, viewer, d)
 		}
-		path := safePath(r.URL.Path)
-		playbackRoute := diagnostics.PlaybackTrafficRoute(protocol, r.URL.Path)
-		start := time.Now()
-		ev := diagnostics.Event{Protocol: protocol, Method: r.Method, Route: path}
-		if playbackRoute != "" {
+		path := playbackRoute
+		if recording && (protocol != "stremio" || playbackRoute == "") {
+			path = safePath(r.URL.Path)
+		}
+		ev := diagnostics.Event{Protocol: protocol, Method: r.Method, Route: path, AttemptKey: attempt}
+		if recording && playbackRoute != "" {
 			receipt := ev
 			receipt.Time, receipt.Kind = start, diagnostics.KindRequestStarted
 			if viewer != nil {
@@ -108,7 +144,7 @@ func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Re
 			}
 			rec.Observe(receipt)
 		}
-		sampleBody := viewer != nil && d.ID != "" && sampleable(protocol, r) && rec.BeginSample(frontend.PlaybackClientID(frontend.Protocol(protocol), d.ID))
+		sampleBody := recording && viewer != nil && d.ID != "" && sampleable(protocol, r) && rec.BeginSample(frontend.PlaybackClientID(frontend.Protocol(protocol), d.ID))
 		if sampleBody {
 			defer rec.EndSample()
 		}
@@ -120,7 +156,11 @@ func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Re
 		next.ServeHTTP(sw, r)
 		b.mu.Lock()
 		subject := b.value
+		pending := b.receipt
 		b.mu.Unlock()
+		if pending.Kind != "" {
+			rec.ObservePlayback(pending)
+		}
 		if (subject.user == nil || subject.device.ID == "") && playbackRoute == "" {
 			return
 		}
@@ -133,9 +173,11 @@ func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Re
 		if subject.user != nil && subject.device.ID != "" {
 			d := subject.device
 			ev.DeviceKey = frontend.PlaybackClientID(frontend.Protocol(protocol), d.ID)
-			ev.Product, ev.Platform, ev.DeviceName, ev.Device, ev.AppVersion = d.Product, d.Platform, d.DeviceName, d.Client, d.Version
-			ev.Username = subject.user.Username
-			ev.Query = diagnostics.SafeQuery(r.URL.Query())
+			if recording {
+				ev.Product, ev.Platform, ev.DeviceName, ev.Device, ev.AppVersion = d.Product, d.Platform, d.DeviceName, d.Client, d.Version
+				ev.Username = subject.user.Username
+				ev.Query = diagnostics.SafeQuery(r.URL.Query())
+			}
 		} else {
 			ev.Route = playbackRoute
 		}
@@ -148,6 +190,10 @@ func Wrap(rec *diagnostics.Recorder, protocol string, authenticate func(*http.Re
 		if stats := store.QueryStatsFrom(r.Context()); stats != nil {
 			ev.DBQueries = stats.Queries()
 			ev.DBTime = stats.DBTime()
+		}
+		if !recording {
+			rec.ObservePlayback(ev)
+			return
 		}
 		// A response sample is usable only when its pre-auth claim was verified.
 		if sampleBody && d.ID == subject.device.ID && viewer != nil && viewer.ID == subject.user.ID {

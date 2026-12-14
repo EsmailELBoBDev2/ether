@@ -21,6 +21,21 @@ export function supportEvidenceText(text: string): string {
   }
 }
 
+export function supportOutcomeText(outcome: string): string {
+  switch (outcome) {
+    case "ok":
+      return t("Passed");
+    case "canceled":
+      return t("Cancelled");
+    case "timeout":
+      return t("Timed out");
+    case "failed":
+      return t("Failed");
+    default:
+      return "";
+  }
+}
+
 type Coverage = SupportCapture["coverage"][number];
 type Identity = NonNullable<SupportCapture["preview"]>["identity"];
 

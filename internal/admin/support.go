@@ -30,7 +30,7 @@ func supportCapturePayload(view diagnostics.CaptureView) supportCaptureResponse 
 	for _, o := range view.Observations {
 		out.Observations = append(out.Observations, supportObservation{
 			Observation: o,
-			TextKey:     diagnostics.ObservationText(o.Kind),
+			TextKey:     diagnostics.ObservationText(o),
 		})
 	}
 	return out

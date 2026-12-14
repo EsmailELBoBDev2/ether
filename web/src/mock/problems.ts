@@ -1327,13 +1327,34 @@ export function createProblemsMock(
   const observe = (c: Capture) => {
     const seconds = (Date.now() - Date.parse(c.startedAt)) / 1000;
     const shown = Math.min(STEPS.length, 1 + Math.floor(seconds / 5));
-    c.observations = STEPS.slice(0, shown).map(([kind, textKey, route], i) => ({
+    const recent = STEPS.slice(0, shown).map(([kind, textKey, route], i) => ({
       at: new Date(Date.parse(c.startedAt) + i * 5000).toISOString(),
       kind,
       textKey,
       ...(route ? { route } : {}),
       ...(kind === "timeline.received" ? { count: 4 } : {}),
     }));
+    c.observations = [
+      {
+        at: new Date(Date.parse(c.startedAt) - 7000).toISOString(),
+        kind: "request.started",
+        textKey: "Ether received a playback request",
+        route: c.deviceConfirmed
+          ? "/video/:/transcode/universal/start.m3u8"
+          : "/video/:/transcode/universal/*",
+        uncorrelated: !c.deviceConfirmed,
+        beforeRecording: true,
+      },
+      {
+        at: new Date(Date.parse(c.startedAt) - 5000).toISOString(),
+        kind: "server.signal",
+        textKey: "Ether waited to write to the database",
+        code: "sqlite writer waited",
+        durationMs: 2100,
+        beforeRecording: true,
+      },
+      ...recent,
+    ];
     const playlist = c.observations.find((o) => o.kind === "stream.requested");
     c.hypotheses =
       playlist && !c.observations.some((o) => o.kind === "media.bytes")
@@ -1405,14 +1426,24 @@ export function createProblemsMock(
           textKey: "You started recording",
           ...(c.note ? { detail: { note: c.note } } : {}),
         },
-        ...c.observations.map((o) => ({
-          at: o.at,
-          kind: "event" as const,
-          text: `${o.textKey ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
-          textKey: o.textKey,
-          count: o.count,
-          ...(o.route ? { detail: { route: o.route } } : {}),
-        })),
+        ...c.observations.map((o) => {
+          const detail: Record<string, string> = {};
+          if (o.route) detail.route = o.route;
+          if (o.status) detail.status = String(o.status);
+          if (o.beforeRecording) detail.beforeRecording = "true";
+          if (o.beforeRecording && o.durationMs) detail.durationMs = String(o.durationMs);
+          if (o.uncorrelated) detail.device = "Device not identified.";
+          if (o.outcome) detail.outcome = o.outcome;
+          const textKey = o.textKey ?? "The app made a request";
+          return {
+            at: o.at,
+            kind: "event" as const,
+            text: textKey + (o.count && o.count > 1 ? ` (${o.count} times)` : ""),
+            textKey,
+            count: o.count,
+            detail,
+          };
+        }),
         ...c.hypotheses.map((h) => ({
           at: h.at ?? at,
           kind: "event" as const,

@@ -238,8 +238,32 @@ func reportMarkdown(rows []reportRow, findings []Finding, extra []archived) []by
 		if e.Kind == KindRequestStarted {
 			status, duration, response = "", "", "Request received"
 		}
+		if e.BeforeRecording {
+			response += " (before recording started)"
+		}
 		fmt.Fprintf(&b, "| #%d %s | %s | %s | %s | %s | %s |\n", row.line, e.At.UTC().Format("15:04:05.000"), reportCell(reportClient(e)), reportCell(request), status, duration, reportCell(response))
 		count++
+	}
+	wroteSignals := false
+	for _, row := range rows {
+		e := row.event
+		if e.Kind != KindServerSignal || !e.BeforeRecording {
+			continue
+		}
+		if !wroteSignals {
+			b.WriteString("\n## Server signals before recording started\n\n")
+			wroteSignals = true
+		}
+		fmt.Fprintf(&b, "- %s %s", e.At.UTC().Format("15:04:05.000"), reportCell(e.Signal))
+		for _, detail := range []string{e.Phase, e.Outcome} {
+			if detail != "" {
+				fmt.Fprintf(&b, " · %s", reportCell(detail))
+			}
+		}
+		if e.DurationMS > 0 {
+			fmt.Fprintf(&b, " · %s", reportDuration(e.DurationMS))
+		}
+		b.WriteByte('\n')
 	}
 	b.WriteString("\n## Playback request receipts and capabilities\n\nStarts are recorded before streaming. A start does not prove response completion. Admission rows show the capabilities actually passed to playback; request rows show declarations only.\n\n| Event | Stage | Attribution | Registry | Registry / owner override / declaration / effective max resolution | Video codecs |\n| --- | --- | --- | --- | --- | --- |\n")
 	capCount := 0

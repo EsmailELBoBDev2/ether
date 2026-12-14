@@ -18,8 +18,8 @@ func hypotheses(events []Event, confirmed bool) []Hypothesis {
 			if route != otherRoute {
 				hasPlay = true
 			}
-			if route == manifestStartRoute && e.AttemptKey != "" && !e.Uncorrelated {
-				receipts[e.AttemptKey] = e
+			if attempt := requestAttempt(e); route == manifestStartRoute && attempt != "" && !e.Uncorrelated {
+				receipts[attempt] = e
 			}
 		case KindPlaybackRequested, KindMediaRequest, KindPlaybackReported, KindSourceChosen,
 			KindSourceRejected, KindTranscodeDecision, KindPlaybackDecision, KindEncoderStarted:
@@ -55,7 +55,7 @@ func hypotheses(events []Event, confirmed bool) []Hypothesis {
 	// for segments fall back to the most recent start in their own session.
 	for i, e := range playback {
 		if e.Kind == KindStreamRequested {
-			if receipt, ok := receipts[e.AttemptKey]; ok && !e.Uncorrelated {
+			if receipt, ok := receipts[requestAttempt(e)]; ok && !e.Uncorrelated {
 				playback[i].Time = receipt.Time
 			}
 		}

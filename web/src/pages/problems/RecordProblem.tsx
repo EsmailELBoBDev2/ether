@@ -18,6 +18,7 @@ import {
   recordingIdentityText,
   recordingRedactionText,
   supportEvidenceText,
+  supportOutcomeText,
 } from "./supportEvidence";
 
 type ProblemCategory = "playback" | "picture" | "subtitles" | "library" | "other";
@@ -438,6 +439,12 @@ export function RecordProblem({
                   <li key={`${o.at}-${o.kind}-${i}`}>
                     {o.textKey ? t(o.textKey) : t("The app made a request")}
                     {o.count ? ` ×${o.count}` : ""} {o.route ?? ""}
+                    {o.beforeRecording ? ` · ${t("Before recording started")}` : ""}
+                    {o.beforeRecording && o.status ? ` · ${t("Status")} ${o.status}` : ""}
+                    {o.beforeRecording && o.durationMs
+                      ? ` · ${t("{value} ms", { value: o.durationMs })}`
+                      : ""}
+                    {o.outcome ? ` · ${supportOutcomeText(o.outcome)}` : ""}
                     {o.uncorrelated ? ` · ${t("Device not identified.")}` : ""}
                   </li>
                 ))}

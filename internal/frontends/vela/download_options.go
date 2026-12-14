@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"net/http"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
@@ -24,7 +23,7 @@ type downloadOption struct {
 	Container    string `json:"container,omitempty"`
 	Estimate     int64  `json:"estimatedBytes,omitempty"`
 
-	recipe core.QualityVariant
+	recipe frontend.PreparedDownloadVariant
 }
 
 type downloadOptions struct {
@@ -41,7 +40,7 @@ type downloadOptions struct {
 }
 
 func (i *instance) preparedAvailable(v *frontend.Viewer) bool {
-	return i.prepared != nil && i.prepared.available() && i.preparedPolicyAllows(v)
+	return i.prepared != nil && i.prepared.Available() && i.preparedPolicyAllows(v)
 }
 
 func (i *instance) preparedPolicyAllows(v *frontend.Viewer) bool {
@@ -49,7 +48,7 @@ func (i *instance) preparedPolicyAllows(v *frontend.Viewer) bool {
 	if cfg.Downloads.NoTranscode || cfg.Transcode.VideoTranscodingOff() || !cfg.OperatorPolicy().Allows(frontend.OperatorDownloads) {
 		return false
 	}
-	if p, ok := i.host.ViewerPolicy.(interface{ VideoTranscodingDisabled(*core.User) bool }); ok && p.VideoTranscodingDisabled(v) {
+	if p, ok := i.host.ViewerPolicy.(frontend.VideoTranscodingPolicy); ok && p.VideoTranscodingDisabled(v) {
 		return false
 	}
 	if p, ok := i.host.ViewerPolicy.(frontend.DownloadLimitPolicy); ok && p.DownloadAllowance(v).NoTranscode {
@@ -58,13 +57,13 @@ func (i *instance) preparedPolicyAllows(v *frontend.Viewer) bool {
 	return true
 }
 
-func (i *instance) downloadQualityLimits(v *frontend.Viewer, caps core.ClientCaps) core.ClientCaps {
+func (i *instance) downloadQualityLimits(v *frontend.Viewer, caps frontend.ClientCaps) frontend.ClientCaps {
 	cfg := i.host.HostConfig()
 	caps.MaxHeight = lowerDownloadHeight(caps.MaxHeight, cfg.Downloads.MaxHeight)
 	if p, ok := i.host.ViewerPolicy.(frontend.DownloadLimitPolicy); ok {
 		caps.MaxHeight = lowerDownloadHeight(caps.MaxHeight, p.DownloadAllowance(v).MaxHeight)
 	}
-	if p, ok := i.host.ViewerPolicy.(core.BitrateAccessPolicy); ok {
+	if p, ok := i.host.ViewerPolicy.(frontend.BitrateAccessPolicy); ok {
 		caps.MaxBitrateKbps = lowerDownloadHeight(caps.MaxBitrateKbps, p.BitrateLimit(v))
 	}
 	if caps.Remote {
@@ -205,7 +204,7 @@ func (i *instance) projectDownloadOptions(w http.ResponseWriter, r *http.Request
 	if i.preparedAvailable(v) {
 		identityCaps := out.caps
 		identityCaps.ClientIP = ""
-		for _, q := range i.prepared.Encoder.ExplicitVariants(info, out.caps, out.offline) {
+		for _, q := range i.prepared.Variants(info, out.caps, out.offline) {
 			// Sign the recipe and the effective policy rather than storing
 			// offers in process memory. App and server restarts can reread it.
 			mac := hmac.New(sha256.New, i.nonceKey)

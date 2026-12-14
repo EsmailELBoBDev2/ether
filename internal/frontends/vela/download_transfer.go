@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rangefile"
@@ -27,9 +26,9 @@ type preparedTicket struct {
 	Expires    int64
 }
 
-func (i *instance) sealPreparedTicket(j preparedJob, access ticketAccess, expires time.Time) (string, error) {
+func (i *instance) sealPreparedTicket(j frontend.PreparedDownloadInfo, access ticketAccess, expires time.Time) (string, error) {
 	if i.seal == nil {
-		return "", core.ErrNotAvailable
+		return "", frontend.ErrNotAvailable
 	}
 	data, err := json.Marshal(preparedTicket{Job: j.ID, Scope: access.scope, Viewer: j.Viewer,
 		Device: access.device, Expires: expires.UnixMilli()})
@@ -62,13 +61,6 @@ func (i *instance) unsealPreparedTicket(r *http.Request) (preparedTicket, bool) 
 	return ticket, true
 }
 
-func (i *instance) preparedCanReach(ctx context.Context, j preparedJob) bool {
-	if j.Node == i.prepared.node || i.prepared.SharedPool && j.PoolID == i.prepared.PoolID {
-		return j.PoolID == i.prepared.PoolID && i.prepared.PoolReady()
-	}
-	return i.prepared.ReachNode != nil && i.prepared.ReachNode(ctx, j.Node)
-}
-
 func (i *instance) servePrepared(w http.ResponseWriter, r *http.Request) {
 	ticket, ok := i.unsealPreparedTicket(r)
 	if !ok {
@@ -76,18 +68,23 @@ func (i *instance) servePrepared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	j, err := i.preparedByID(ctx, ticket.Job, ticket.Viewer, ticket.Device.ID)
-	if err != nil || j.State != "ready" || j.Expires <= i.serverNow().UnixMilli() {
+	job, err := i.prepared.ByID(ctx, ticket.Job, ticket.Viewer, ticket.Device.ID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	j := job.Info()
+	if j.State != "ready" || j.Expires <= i.serverNow().UnixMilli() {
 		http.NotFound(w, r)
 		return
 	}
 	access := ticketAccess{viewerID: j.Viewer, device: ticket.Device, key: j.Title, scope: ticket.Scope}
-	if _, err := i.preparedViewer(ctx, access, j, core.ClientCaps{}, false); err != nil {
+	if _, err := i.preparedViewer(ctx, access, j); err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	if j.Node != i.prepared.node && (!i.prepared.SharedPool || j.PoolID != i.prepared.PoolID) {
-		if ctx.Value(forwardedPreparedKey{}) == nil && i.prepared.Forward != nil && i.prepared.Forward(w, r, j.Node) {
+	if job.NeedsForwarding() {
+		if job.Forward(w, r) {
 			return
 		}
 		w.Header().Set("Retry-After", "5")
@@ -100,20 +97,12 @@ func (i *instance) servePrepared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer i.downloads.closeSource(j.Viewer, nil)
-	if j.PoolID != i.prepared.PoolID {
-		http.NotFound(w, r)
-		return
-	}
-	f, err := i.preparedPool().OpenByKey(j.ID)
+	f, err := job.Open()
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
-	if f.Size() != j.Size {
-		http.NotFound(w, r)
-		return
-	}
 	if track := r.PathValue("track"); track != "" {
 		sidecar := j.Sidecars[track]
 		if sidecar == "" || i.host.Subtitles == nil {
@@ -129,11 +118,15 @@ func (i *instance) servePrepared(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	check := func() bool {
-		current, err := i.preparedByID(ctx, j.ID, j.Viewer, j.Device)
-		if err != nil || current.State != "ready" || current.Expires <= i.serverNow().UnixMilli() {
+		job, err := i.prepared.ByID(ctx, j.ID, j.Viewer, j.Device)
+		if err != nil {
 			return false
 		}
-		_, err = i.preparedViewer(ctx, access, current, core.ClientCaps{}, false)
+		current := job.Info()
+		if current.State != "ready" || current.Expires <= i.serverNow().UnixMilli() {
+			return false
+		}
+		_, err = i.preparedViewer(ctx, access, current)
 		return err == nil
 	}
 	reader := &preparedReader{ReaderAt: f, recheck: check, next: time.Now().Add(time.Second)}
@@ -142,8 +135,7 @@ func (i *instance) servePrepared(w http.ResponseWriter, r *http.Request) {
 	rangefile.ServeChecked(w, r.WithContext(frontend.WithDownloadRange(ctx)), name, "",
 		j.Size, time.Time{}, reader, func(_ int64, _ error) {
 			if check() {
-				j.Problem = "conversion_failed"
-				i.recordPreparedFailure(j)
+				job.RecordReadFailure()
 			}
 		})
 }
@@ -163,11 +155,4 @@ func (p *preparedReader) ReadAt(b []byte, offset int64) (int, error) {
 		p.next = time.Now().Add(time.Second)
 	}
 	return p.ReaderAt.ReadAt(b, offset)
-}
-
-type forwardedPreparedKey struct{}
-
-// ForwardedPreparedDownload prevents another hop from the private listener.
-func ForwardedPreparedDownload(r *http.Request) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), forwardedPreparedKey{}, true))
 }

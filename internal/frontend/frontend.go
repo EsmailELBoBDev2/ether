@@ -537,6 +537,8 @@ type Host struct {
 	KindStreams KindStreams
 	// OfflineDownloads opens originals without using playback capacity.
 	OfflineDownloads OfflineDownloadSources
+	// NewPreparedDownloads starts the optional conversion service for a mount.
+	NewPreparedDownloads func(context.Context) (PreparedDownloads, error)
 	// Loudness answers measured loudness for audio titles; nil sends none.
 	Loudness LoudnessReader
 	// SkipMarkers reads cached intro/credits ranges for playback plans; nil

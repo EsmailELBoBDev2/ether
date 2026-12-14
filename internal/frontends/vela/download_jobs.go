@@ -2,93 +2,15 @@ package vela
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/blobcache"
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/transcode"
 )
-
-const preparedLease = time.Minute
-
-type PreparedDownloads struct {
-	Pool       *blobcache.Cache
-	PoolReady  func() bool
-	Node       string
-	PoolID     string
-	SharedPool bool
-	Encoder    *transcode.DownloadRemuxer
-	WithSource func(context.Context, *core.Viewer, core.RatingKey, core.ClientCaps, string, string, *core.KindInput, func(*core.PlaySession, string, string) error) error
-	KindSource func(context.Context, *core.Viewer, core.RatingKey) (*core.KindInput, error)
-	Viewer     func(context.Context, int64) (*core.Viewer, error)
-	Forward    func(http.ResponseWriter, *http.Request, string) bool
-	ReachNode  func(context.Context, string) bool
-	Failure    func(core.RatingKey, int64, string, string, string)
-}
-
-type preparedDownloads struct {
-	PreparedDownloads
-	node, boot string
-	mu         sync.Mutex
-	cancel     map[string]context.CancelFunc
-	wg         sync.WaitGroup
-	closed     bool
-}
-
-func (p *preparedDownloads) available() bool {
-	return p.PoolReady != nil && p.PoolReady() && p.Encoder.ExplicitAvailable()
-}
-
-func (i *instance) startPrepared(deps *PreparedDownloads) error {
-	if deps == nil || i.db == nil || deps.Pool == nil || deps.Encoder == nil || deps.WithSource == nil {
-		return nil
-	}
-	boot, err := mintReadTicketToken()
-	if err != nil {
-		return err
-	}
-	p := &preparedDownloads{PreparedDownloads: *deps, node: deps.Node, boot: boot, cancel: make(map[string]context.CancelFunc)}
-	i.prepared = p
-	i.maintainPrepared(i.ctx, true)
-	i.sweepPrepared(i.ctx)
-	i.reconcilePreparedFiles(i.ctx)
-	p.wg.Go(func() {
-		timer := time.NewTicker(20 * time.Second)
-		defer timer.Stop()
-		for {
-			select {
-			case <-i.ctx.Done():
-				return
-			case <-timer.C:
-				i.maintainPrepared(i.ctx, false)
-				i.sweepPrepared(i.ctx)
-			}
-		}
-	})
-	return nil
-}
-
-func (i *instance) preparedPool() *blobcache.Namespace {
-	budget := i.host.HostConfig().Downloads.DiskBudgetBytes
-	if budget <= 0 {
-		budget = 20 << 30
-	}
-	return i.prepared.Pool.Namespace("vela-prepared-downloads", blobcache.Quota{MaxBytes: budget})
-}
-
-func (i *instance) recordPreparedFailure(j preparedJob) {
-	if i.prepared.Failure != nil {
-		i.prepared.Failure(j.Title, j.Viewer, j.ID, j.Problem, j.Name)
-	}
-}
 
 func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 	v, credential, err := i.viewer(r)
@@ -124,7 +46,8 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 	requestKey = hash(requestKey)
 	raw, _ := ctx.Value(bodyKey{}).(json.RawMessage)
 	digest := hashJSON([]any{title, raw})
-	replay := func(j preparedJob) {
+	replay := func(job frontend.PreparedDownloadJob) {
+		j := job.Info()
 		if j.Digest != digest {
 			i.downloadError(w, r, 409, "request", "idempotency_conflict", 0)
 			return
@@ -133,12 +56,13 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 			i.downloadError(w, r, 404, "not-found", "not_found", 0)
 			return
 		}
-		i.answerPrepared(w, r, i.checkPreparedFile(ctx, j), true)
+		job.Check(ctx)
+		i.answerPrepared(w, r, job.Info(), true)
 	}
-	if j, err := i.preparedByKey(ctx, requestKey, v.ID, dev.ID); err == nil {
+	if j, err := i.prepared.ByKey(ctx, requestKey, v.ID, dev.ID); err == nil {
 		replay(j)
 		return
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	} else if !errors.Is(err, frontend.ErrNotFound) {
 		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
 		return
 	}
@@ -161,56 +85,45 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 		i.downloadError(w, r, status, "source", code, 0)
 		return
 	}
-	grant, err := i.grantScope(ctx, credential, dev)
-	if err != nil {
+	if _, err := i.grantScope(ctx, credential, dev); err != nil {
 		fail(w, err, r)
 		return
 	}
-	access := ticketAccess{viewerID: v.ID, scope: grant, device: dev, key: title}
 	id, err := mintReadTicketToken()
 	if err != nil {
 		fail(w, err, r)
 		return
 	}
-	p := i.prepared
-	now := i.serverNow()
-	j := preparedJob{ID: id, Viewer: v.ID, Device: dev.ID, Key: requestKey, Digest: digest,
-		Title: title, Node: p.node, Boot: p.boot, State: "queued", Created: now.UnixMilli(), Changed: now.UnixMilli(),
-		preparedPayload: preparedPayload{Version: options.VersionID, Release: options.release,
-			Name: options.title.Title, PoolID: p.PoolID, Recipe: selected.recipe, Estimate: selected.Estimate, Remote: options.caps.Remote, Delegated: v.Delegated}}
-	accepted, err := i.insertPrepared(ctx, j, v)
-	if errors.Is(err, errPreparedLimit) {
+	job, err := i.prepared.Create(ctx, v, frontend.PreparedDownloadRequest{
+		ID: id, Device: dev.ID, Key: requestKey, Digest: digest, Title: options.title,
+		Version: options.VersionID, Release: options.release, Recipe: selected.recipe, Estimate: selected.Estimate,
+		Caps: options.caps, OriginalPlayback: options.offline,
+		Authorize: func(ctx context.Context, viewer *frontend.Viewer, j frontend.PreparedDownloadInfo) (*frontend.Viewer, error) {
+			return i.checkPreparedViewer(ctx, viewer, dev, j, options.caps, true)
+		},
+		Describe: func(ctx context.Context, viewer *frontend.Viewer, source *frontend.OfflineDownloadSource) frontend.PreparedDownloadMetadata {
+			tracks, sidecars := i.downloadSidecars(ctx, viewer, &options.title, source, "")
+			markers := i.skipMarkers(ctx, title, source.Media, options.declared.Features.RecapPreviewMarkers)
+			return frontend.PreparedDownloadMetadata{Sidecars: sidecars, SidecarTracks: tracks, Markers: markers}
+		},
+	})
+	if errors.Is(err, frontend.ErrPreparedDownloadLimit) {
 		i.downloadError(w, r, 429, "policy", "download_limit", 0)
 		return
 	}
 	if err != nil {
-		if existing, lookup := i.preparedByKey(ctx, requestKey, v.ID, dev.ID); lookup == nil {
+		if existing, lookup := i.prepared.ByKey(ctx, requestKey, v.ID, dev.ID); lookup == nil {
 			replay(existing)
 			return
 		}
 		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
 		return
 	}
-	if !accepted {
+	if job == nil {
 		i.downloadError(w, r, 429, "capacity", "try_again_later", 30)
 		return
 	}
-	p.mu.Lock()
-	if !p.closed {
-		jobCtx, cancel := context.WithTimeout(i.ctx, 6*time.Hour)
-		p.cancel[j.ID] = cancel
-		p.wg.Go(func() {
-			defer cancel()
-			defer func() {
-				p.mu.Lock()
-				delete(p.cancel, j.ID)
-				p.mu.Unlock()
-			}()
-			i.runPrepared(jobCtx, j, options, access)
-		})
-	}
-	p.mu.Unlock()
-	i.answerPrepared(w, r, j, true)
+	i.answerPrepared(w, r, job.Info(), true)
 }
 
 func (i *instance) preparedVisible(ctx context.Context, v *frontend.Viewer, dev frontend.Device, k frontend.RatingKey) bool {
@@ -223,35 +136,31 @@ func (i *instance) preparedVisible(ctx context.Context, v *frontend.Viewer, dev 
 		!detail.Title.IsFutureRelease(i.serverNow()) && (detail.CanPlay == nil || *detail.CanPlay)
 }
 
-func (i *instance) preparedViewer(ctx context.Context, access ticketAccess, j preparedJob, caps core.ClientCaps, worker bool) (*frontend.Viewer, error) {
-	current := func() (*core.Viewer, error) { return access.currentViewer(ctx, i.host.Identity) }
-	if worker && i.prepared.Viewer != nil {
-		current = func() (*core.Viewer, error) { return i.prepared.Viewer(ctx, j.Viewer) }
-	}
-	v, err := current()
+func (i *instance) preparedViewer(ctx context.Context, access ticketAccess, j frontend.PreparedDownloadInfo) (*frontend.Viewer, error) {
+	v, err := access.currentViewer(ctx, i.host.Identity)
 	if err != nil || v == nil {
-		return nil, errPreparedPolicy
+		return nil, frontend.ErrPreparedDownloadPolicy
 	}
-	if worker && j.Delegated {
-		who := *v
-		who.Delegated = true
-		v = &who
-	}
-	if !i.preparedVisible(ctx, v, access.device, j.Title) || !i.preparedPolicyAllows(v) || worker && !i.prepared.available() {
-		return nil, errPreparedPolicy
+	return i.checkPreparedViewer(ctx, v, access.device, j, frontend.ClientCaps{}, false)
+}
+
+func (i *instance) checkPreparedViewer(ctx context.Context, v *frontend.Viewer, dev frontend.Device, j frontend.PreparedDownloadInfo, caps frontend.ClientCaps, worker bool) (*frontend.Viewer, error) {
+	if !i.preparedVisible(ctx, v, dev, j.Title) || !i.preparedPolicyAllows(v) || worker && !i.prepared.Available() {
+		return nil, frontend.ErrPreparedDownloadPolicy
 	}
 	if p, ok := i.host.ViewerPolicy.(frontend.PlaybackConfirmationPolicy); ok {
-		v, err = p.ConfirmPlayback(ctx, v, j.Remote, i.serverNow())
-		if err != nil || v == nil {
-			return nil, errPreparedPolicy
+		current, err := p.ConfirmPlayback(ctx, v, j.Remote, i.serverNow())
+		if err != nil || current == nil {
+			return nil, frontend.ErrPreparedDownloadPolicy
 		}
+		v = current
 	}
 	caps.Remote = j.Remote
 	if i.host.Capabilities != nil {
 		caps.Protocol = "vela"
-		caps.ClientID = frontend.PlaybackClientID("vela", access.device.ID)
-		caps.DeviceName, caps.Platform = access.device.DeviceName, access.device.Platform
-		applied := i.host.Capabilities.ApplyClientRules(i.host.HostConfig().Quality, caps, v, core.MediaAny)
+		caps.ClientID = frontend.PlaybackClientID("vela", dev.ID)
+		caps.DeviceName, caps.Platform = dev.DeviceName, dev.Platform
+		applied := i.host.Capabilities.ApplyClientRules(i.host.HostConfig().Quality, caps, v, frontend.MediaAny)
 		caps.MaxHeight = lowerDownloadHeight(caps.MaxHeight, applied.MaxHeight)
 		if !applied.DefaultRemoteBitrate {
 			caps.MaxBitrateKbps = lowerDownloadHeight(caps.MaxBitrateKbps, applied.MaxBitrateKbps)
@@ -259,18 +168,18 @@ func (i *instance) preparedViewer(ctx context.Context, access ticketAccess, j pr
 		caps.NoVideoTranscode = caps.NoVideoTranscode || applied.NoVideoTranscode
 	}
 	caps = i.downloadQualityLimits(v, caps)
-	if caps.NoVideoTranscode || caps.MaxHeight > 0 && j.Recipe.Rung.Height > caps.MaxHeight ||
-		caps.MaxBitrateKbps > 0 && j.Recipe.Rung.Bandwidth > caps.MaxBitrateKbps*1000 {
-		return nil, errPreparedPolicy
+	if caps.NoVideoTranscode || caps.MaxHeight > 0 && j.Rung.Height > caps.MaxHeight ||
+		caps.MaxBitrateKbps > 0 && j.Rung.Bandwidth > caps.MaxBitrateKbps*1000 {
+		return nil, frontend.ErrPreparedDownloadPolicy
 	}
 	blocked, err := i.host.OfflineDownloads.ReleaseBlocked(ctx, j.Release)
 	if err != nil || blocked {
-		return nil, core.ErrSourceChanged
+		return nil, frontend.ErrSourceChanged
 	}
 	return v, nil
 }
 
-func (i *instance) answerPrepared(w http.ResponseWriter, r *http.Request, j preparedJob, prepare bool) {
+func (i *instance) answerPrepared(w http.ResponseWriter, r *http.Request, j frontend.PreparedDownloadInfo, prepare bool) {
 	if prepare {
 		w.Header().Set("Location", "/vela/v0/downloads/"+j.ID)
 	}
@@ -280,7 +189,8 @@ func (i *instance) answerPrepared(w http.ResponseWriter, r *http.Request, j prep
 	}
 	out := object{"id": j.ID, "state": j.State, "progress": nil}
 	status := http.StatusOK
-	if j.pending() {
+	switch j.State {
+	case "queued", "preparing", "encoding", "finalizing":
 		out["pollAfterSeconds"] = 3
 		if j.Progress != nil {
 			out["progress"] = *j.Progress
@@ -306,69 +216,64 @@ func (i *instance) answerPrepared(w http.ResponseWriter, r *http.Request, j prep
 	send(w, status, out)
 }
 
-func (i *instance) preparedRequest(w http.ResponseWriter, r *http.Request) (preparedJob, ticketAccess, *frontend.Viewer, bool) {
+func (i *instance) preparedRequest(w http.ResponseWriter, r *http.Request) (frontend.PreparedDownloadJob, ticketAccess, bool) {
 	var none ticketAccess
 	v, credential, err := i.viewer(r)
 	if err != nil {
 		i.downloadError(w, r, 401, "authentication", "authentication_failed", 0)
-		return preparedJob{}, none, nil, false
+		return nil, none, false
 	}
 	dev := requestDevice(r)
 	if i.prepared == nil || dev.ID == "" {
 		i.downloadError(w, r, 404, "not-found", "not_found", 0)
-		return preparedJob{}, none, nil, false
+		return nil, none, false
 	}
-	j, err := i.preparedByID(r.Context(), r.PathValue("job"), v.ID, dev.ID)
-	if err != nil || !i.preparedVisible(r.Context(), v, dev, j.Title) {
+	job, err := i.prepared.ByID(r.Context(), r.PathValue("job"), v.ID, dev.ID)
+	if err != nil {
 		i.downloadError(w, r, 404, "not-found", "not_found", 0)
-		return preparedJob{}, none, nil, false
+		return nil, none, false
+	}
+	title := job.Info().Title
+	if !i.preparedVisible(r.Context(), v, dev, title) {
+		i.downloadError(w, r, 404, "not-found", "not_found", 0)
+		return nil, none, false
 	}
 	grant, err := i.grantScope(r.Context(), credential, dev)
 	if err != nil {
 		fail(w, err, r)
-		return preparedJob{}, none, nil, false
+		return nil, none, false
 	}
-	return j, ticketAccess{viewerID: v.ID, device: dev, key: j.Title, scope: grant}, v, true
+	return job, ticketAccess{viewerID: v.ID, device: dev, key: title, scope: grant}, true
 }
 
 func (i *instance) statusPrepared(w http.ResponseWriter, r *http.Request) {
-	if j, _, _, ok := i.preparedRequest(w, r); ok {
-		j = i.checkPreparedFile(r.Context(), j)
-		i.answerPrepared(w, r, j, false)
+	if job, _, ok := i.preparedRequest(w, r); ok {
+		job.Check(r.Context())
+		i.answerPrepared(w, r, job.Info(), false)
 	}
 }
 
 func (i *instance) cancelPrepared(w http.ResponseWriter, r *http.Request) {
-	j, _, _, ok := i.preparedRequest(w, r)
+	job, _, ok := i.preparedRequest(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	j = i.checkPreparedFile(ctx, j)
+	job.Check(ctx)
+	j := job.Info()
 	if j.State == "expired" || j.State == "ready" && j.Expires <= i.serverNow().UnixMilli() {
 		i.downloadError(w, r, 410, "source", "download_expired", 0)
 		return
 	}
-	if j.State != "cancelled" {
-		if err := i.cancelPreparedJob(ctx, j.ID); err != nil {
-			i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
-			return
-		}
+	if err := job.Cancel(ctx); err != nil {
+		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
+		return
 	}
-
-	p := i.prepared
-	p.mu.Lock()
-	if cancel := p.cancel[j.ID]; cancel != nil {
-		cancel()
-	}
-	p.mu.Unlock()
-	j.State, j.Progress = "cancelled", nil
-	i.deletePreparedFile(ctx, j)
-	i.answerPrepared(w, r, j, false)
+	i.answerPrepared(w, r, job.Info(), false)
 }
 
 func (i *instance) grantPrepared(w http.ResponseWriter, r *http.Request) {
-	j, access, _, ok := i.preparedRequest(w, r)
+	job, access, ok := i.preparedRequest(w, r)
 	if !ok {
 		return
 	}
@@ -377,7 +282,8 @@ func (i *instance) grantPrepared(w http.ResponseWriter, r *http.Request) {
 		i.downloadError(w, r, 400, "request", "invalid_request", 0)
 		return
 	}
-	j = i.checkPreparedFile(r.Context(), j)
+	job.Check(r.Context())
+	j := job.Info()
 	if j.State == "expired" || j.State == "ready" && j.Expires <= i.serverNow().UnixMilli() {
 		i.downloadError(w, r, 410, "source", "download_expired", 0)
 		return
@@ -386,11 +292,11 @@ func (i *instance) grantPrepared(w http.ResponseWriter, r *http.Request) {
 		i.downloadError(w, r, 409, "source", "download_not_ready", 0)
 		return
 	}
-	if !i.preparedCanReach(r.Context(), j) {
+	if !job.CanReach(r.Context()) {
 		i.downloadError(w, r, 503, "capacity", "resource_capacity", 5)
 		return
 	}
-	if _, err := i.preparedViewer(r.Context(), access, j, core.ClientCaps{}, false); err != nil {
+	if _, err := i.preparedViewer(r.Context(), access, j); err != nil {
 		i.downloadError(w, r, 403, "policy", "download_not_allowed", 0)
 		return
 	}
@@ -421,20 +327,4 @@ func (i *instance) grantPrepared(w http.ResponseWriter, r *http.Request) {
 		URL: downloadURL, ExpiresAt: expiry.UTC(), ETag: j.ETag, SourceID: strings.Trim(j.ETag, `"`),
 		ByteLength: j.Size, MIMEType: "video/mp4", Filename: filename, Container: "mp4",
 		OriginalVideo: originalVideo(*j.Media), AudioTracks: audio, SubtitleTracks: subs, Chapters: chapters(*j.Media), Markers: j.Markers})
-}
-
-func (i *instance) cancelPreparedJob(ctx context.Context, id string) error {
-	tx, err := i.lockPrepared(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE vela_download_jobs SET state='cancelled', changed=?
-		WHERE id=? AND state<>'cancelled'`, i.serverNow().UnixMilli(), id); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM safety_prepared_download_reservations WHERE id=?", id); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

@@ -1,4 +1,4 @@
-package vela
+package app
 
 import (
 	"context"
@@ -8,36 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/store"
 )
-
-func init() {
-	store.RegisterAfter("vela_downloads", "auth", "safety")
-	store.Register("vela_downloads", 1, `
-CREATE TABLE vela_download_admission (id INTEGER PRIMARY KEY);
-INSERT INTO vela_download_admission (id) VALUES (1);
-CREATE TABLE vela_download_jobs (
-	id TEXT PRIMARY KEY,
-	viewer_id BIGINT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
-	device TEXT NOT NULL,
-	request_key TEXT NOT NULL,
-	digest TEXT NOT NULL,
-	title BIGINT NOT NULL,
-	node TEXT NOT NULL,
-	boot TEXT NOT NULL,
-	state TEXT NOT NULL,
-	lease_until BIGINT NOT NULL,
-	created BIGINT NOT NULL,
-	changed BIGINT NOT NULL,
-	expires BIGINT NOT NULL DEFAULT 0,
-	payload TEXT NOT NULL,
-	UNIQUE (viewer_id, device, request_key)
-);
-CREATE INDEX vela_download_jobs_state ON vela_download_jobs(state, viewer_id);
-CREATE INDEX vela_download_jobs_title ON vela_download_jobs(title);
-`)
-	store.RegisterViewerTable("vela_downloads", "vela_download_jobs", "viewer_id", store.ViewerMergeDrop)
-}
 
 type preparedJob struct {
 	ID, Device, Key, Digest, Node, Boot, State string
@@ -58,9 +29,9 @@ type preparedPayload struct {
 	Size                                int64         `json:",omitempty"`
 	ETag, Problem                       string
 	Sidecars                            map[string]string `json:",omitempty"`
-	SidecarTracks                       []object          `json:",omitempty"`
+	SidecarTracks                       []map[string]any  `json:",omitempty"`
 	Media                               *core.MediaInfo   `json:",omitempty"`
-	Markers                             []object          `json:",omitempty"`
+	Markers                             []map[string]any  `json:",omitempty"`
 }
 
 const preparedColumns = "id, viewer_id, device, request_key, digest, title, node, boot, state, created, changed, expires, payload"
@@ -76,24 +47,16 @@ func scanPrepared(row interface{ Scan(...any) error }) (preparedJob, error) {
 	return j, err
 }
 
-func (j preparedJob) pending() bool {
-	switch j.State {
-	case "queued", "preparing", "encoding", "finalizing":
-		return true
-	}
-	return false
+func (p *velaPreparedDownloads) preparedByID(ctx context.Context, id string, viewer int64, device string) (preparedJob, error) {
+	return scanPrepared(p.db.QueryRowContext(ctx, "SELECT "+preparedColumns+" FROM vela_download_jobs WHERE id=? AND viewer_id=? AND device=?", id, viewer, device))
 }
 
-func (i *instance) preparedByID(ctx context.Context, id string, viewer int64, device string) (preparedJob, error) {
-	return scanPrepared(i.db.QueryRowContext(ctx, "SELECT "+preparedColumns+" FROM vela_download_jobs WHERE id=? AND viewer_id=? AND device=?", id, viewer, device))
+func (p *velaPreparedDownloads) preparedByKey(ctx context.Context, key string, viewer int64, device string) (preparedJob, error) {
+	return scanPrepared(p.db.QueryRowContext(ctx, "SELECT "+preparedColumns+" FROM vela_download_jobs WHERE request_key=? AND viewer_id=? AND device=?", key, viewer, device))
 }
 
-func (i *instance) preparedByKey(ctx context.Context, key string, viewer int64, device string) (preparedJob, error) {
-	return scanPrepared(i.db.QueryRowContext(ctx, "SELECT "+preparedColumns+" FROM vela_download_jobs WHERE request_key=? AND viewer_id=? AND device=?", key, viewer, device))
-}
-
-func (i *instance) lockPrepared(ctx context.Context) (*sql.Tx, error) {
-	tx, err := i.db.BeginTx(ctx, nil)
+func (p *velaPreparedDownloads) lockPrepared(ctx context.Context) (*sql.Tx, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +69,7 @@ func (i *instance) lockPrepared(ctx context.Context) (*sql.Tx, error) {
 	return tx, nil
 }
 
-func (i *instance) writePrepared(ctx context.Context, db interface {
+func (p *velaPreparedDownloads) writePrepared(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, j preparedJob, prior string) (bool, error) {
 	payload, err := json.Marshal(j.preparedPayload)
@@ -117,7 +80,7 @@ func (i *instance) writePrepared(ctx context.Context, db interface {
 		SET state=?, changed=CASE WHEN state=? THEN changed ELSE ? END, expires=?, payload=?
 		WHERE id=? AND state=? AND node=? AND boot=?
 		AND (state NOT IN ('queued','preparing','encoding','finalizing') OR lease_until>?)`,
-		j.State, j.State, i.serverNow().UnixMilli(), j.Expires, string(payload), j.ID, prior, j.Node, j.Boot, i.serverNow().UnixMilli())
+		j.State, j.State, p.serverNow().UnixMilli(), j.Expires, string(payload), j.ID, prior, j.Node, j.Boot, p.serverNow().UnixMilli())
 	if err != nil {
 		return false, err
 	}
@@ -125,15 +88,15 @@ func (i *instance) writePrepared(ctx context.Context, db interface {
 	return n == 1, err
 }
 
-func (i *instance) maintainPrepared(ctx context.Context, startup bool) {
-	now := i.serverNow()
+func (p *velaPreparedDownloads) maintainPrepared(ctx context.Context, startup bool) {
+	now := p.serverNow()
 	where := "lease_until<=?"
 	args := []any{now.UnixMilli()}
 	if startup {
 		where += " OR (node=? AND boot<>?)"
-		args = append(args, i.prepared.node, i.prepared.boot)
+		args = append(args, p.Node, p.boot)
 	}
-	rows, err := i.db.QueryContext(ctx, "SELECT "+preparedColumns+` FROM vela_download_jobs
+	rows, err := p.db.QueryContext(ctx, "SELECT "+preparedColumns+` FROM vela_download_jobs
 		WHERE state IN ('queued','preparing','encoding','finalizing') AND (`+where+")", args...)
 	if err != nil {
 		return
@@ -153,17 +116,33 @@ func (i *instance) maintainPrepared(ctx context.Context, startup bool) {
 			continue
 		}
 		match := append([]any{now.UnixMilli(), string(payload), j.ID, prior}, args...)
-		res, err := i.db.ExecContext(ctx, `UPDATE vela_download_jobs SET state='failed',changed=?,payload=?
+		res, err := p.db.ExecContext(ctx, `UPDATE vela_download_jobs SET state='failed',changed=?,payload=?
 			WHERE id=? AND state=? AND (`+where+")", match...)
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 1 {
-				i.recordPreparedFailure(j)
+				p.recordPreparedFailure(j)
 			}
 		}
 	}
-	_, _ = i.db.ExecContext(ctx, `DELETE FROM safety_prepared_download_reservations WHERE id IN
+	_, _ = p.db.ExecContext(ctx, `DELETE FROM safety_prepared_download_reservations WHERE id IN
 		(SELECT id FROM vela_download_jobs WHERE state IN ('failed','cancelled','expired','ready'))`)
-	_, _ = i.db.ExecContext(ctx, `DELETE FROM vela_download_jobs WHERE
+	_, _ = p.db.ExecContext(ctx, `DELETE FROM vela_download_jobs WHERE
 		(state IN ('failed','cancelled','expired') AND changed<=?)
 		OR (state='ready' AND expires<=?)`, now.Add(-24*time.Hour).UnixMilli(), now.Add(-24*time.Hour).UnixMilli())
+}
+
+func (p *velaPreparedDownloads) cancelPreparedJob(ctx context.Context, id string) error {
+	tx, err := p.lockPrepared(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE vela_download_jobs SET state='cancelled', changed=?
+		WHERE id=? AND state<>'cancelled'`, p.serverNow().UnixMilli(), id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM safety_prepared_download_reservations WHERE id=?", id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

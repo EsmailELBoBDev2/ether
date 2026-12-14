@@ -195,10 +195,12 @@ func (s *httpSession) SwapInput(ctx context.Context, inputURL string, info core.
 		s.spool = nil
 	}
 	s.closeProgressiveMuxesLocked()
+	if s.req.InputURL != inputURL {
+		s.req.ReleaseID = core.ReplacementRelease(ctx)
+	}
 	s.req.InputURL = inputURL
 	s.req.Info = info
 	s.req.StartOffset = at
-	s.req.ReleaseID = core.ReplacementRelease(ctx)
 	if s.proc != nil {
 		s.proc.Stop()
 		s.proc = nil
@@ -660,9 +662,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			func() {
 				defer work[0].finish()
+				preloadCtx, cancel := cancelOnStop(r.Context(), s.life.cancel)
+				defer cancel()
 				probe.InputScopeHeaders, err = encoderScopeHeaders(lease, probe.Input)
 				if err == nil {
-					err = s.m.prepareTextBurn(r.Context(), &probe, root.ffmpeg, s.dir, source, s.m.opts.stallTimeout)
+					err = s.m.prepareTextBurn(preloadCtx, &probe, root.ffmpeg, s.dir, source, s.m.opts.stallTimeout)
 				}
 			}()
 		}

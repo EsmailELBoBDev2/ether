@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1093,14 +1092,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		spec.InputScopeHeaders, err = encoderScopeHeaders(inputLease, spec.Input)
 	}
 	if err == nil && spec.embeddedTextBurn() != nil {
-		preloadCtx, cancel := context.WithCancel(ctx)
-		go func() {
-			select {
-			case <-stopping:
-				cancel()
-			case <-preloadCtx.Done():
-			}
-		}()
+		preloadCtx, cancel := cancelOnStop(ctx, stopping)
 		source := r.releaseID
 		if spec.ArchiveInput {
 			source = "" // The archive range is only part of the release.

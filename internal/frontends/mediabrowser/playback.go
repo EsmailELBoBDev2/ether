@@ -1073,7 +1073,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := []any{source}
 	if listVersions && !versionRequested && autoSwitchedRelease == "" {
-		if alternatives := i.releaseVersionSourcesWith(r, scope, key, titleLanguage, variants, source, menuPrefetch); alternatives != nil {
+		if alternatives := i.releaseVersionSourcesWith(r, scope, key, playbackItem, variants, source, menuPrefetch); alternatives != nil {
 			sources = alternatives
 		}
 		timings.addMenu(menuPrefetch)

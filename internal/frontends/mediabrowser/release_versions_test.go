@@ -153,8 +153,12 @@ func TestDetailListsAutoAndReleaseVariants(t *testing.T) {
 			t.Fatalf("%s: variant handles missing: %v", tc.name, sources)
 		}
 		name, _ := sources[1]["Name"].(string)
-		if name != variants[1].Label {
-			t.Fatalf("%s: source name = %q, want shared version label %q", tc.name, name, variants[1].Label)
+		if want := variants[1].Label + " · HEVC"; name != want {
+			t.Fatalf("%s: source name = %q, want shared version label %q", tc.name, name, want)
+		}
+		if sources[1]["Path"] != "/Movies/Movie/Movie - 2160p WEB-DL HEVC DV.mkv" ||
+			sources[2]["Path"] != "/Movies/Movie/Movie - 1080p WEB-DL HEVC.mkv" {
+			t.Fatalf("%s: incorrect version paths: %v, %v", tc.name, sources[1]["Path"], sources[2]["Path"])
 		}
 		if strings.Contains(body, "rel-2160") || strings.Contains(body, "rel-1080") {
 			t.Fatalf("%s: release ids leaked: %s", tc.name, body)

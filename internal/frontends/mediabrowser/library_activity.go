@@ -411,7 +411,7 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 			item["Path"] = path
 		}
 		if fieldSet(r)["mediasources"] {
-			editions := i.jellyfinEditions(r, viewer, title)
+			editions := i.jellyfinEditions(r, viewer, title, path)
 			if len(editions) == 1 {
 				item["MediaSources"] = []any{editions[0].source}
 				applyJellyfinEditionFacts(item, editions[0].media)

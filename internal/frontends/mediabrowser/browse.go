@@ -616,7 +616,7 @@ func (i *instance) browseRoutes() error {
 					item["Path"] = p
 				}
 				if fieldSet(r)["mediasources"] && !mbIsBookItem(title) {
-					editions := i.jellyfinEditions(r, v, title)
+					editions := i.jellyfinEditions(r, v, title, paths[title.Key])
 					if len(editions) == 1 {
 						item["MediaSources"] = []any{editions[0].source}
 						applyJellyfinEditionFacts(item, editions[0].media)
@@ -1236,7 +1236,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 			if mbIsBookItem(title) {
 				continue
 			}
-			editions := i.jellyfinEditions(r, v, title)
+			editions := i.jellyfinEditions(r, v, title, paths[title.Key])
 			rankedEditions[title.Key] = editions
 			if len(editions) > 1 {
 				// This list expands one title into several cards. Its title
@@ -1254,7 +1254,7 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 		}
 		editions := rankedEditions[title.Key]
 		if rankedEditions == nil && !mbIsBookItem(title) {
-			editions = i.jellyfinEditions(r, v, title)
+			editions = i.jellyfinEditions(r, v, title, paths[title.Key])
 		}
 		if len(editions) > 1 {
 			for _, edition := range editions {
@@ -1262,6 +1262,11 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 				item["Id"] = edition.handle
 				item["MediaSources"] = []any{edition.source}
 				applyJellyfinEditionFacts(item, edition.media)
+				if p, _ := edition.source["Path"].(string); p != "" {
+					item["Path"] = p
+				} else if p := paths[title.Key]; p != "" {
+					item["Path"] = p
+				}
 				for key, value := range images[title.Key] {
 					item[key] = value
 				}

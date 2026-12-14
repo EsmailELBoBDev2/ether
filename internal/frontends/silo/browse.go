@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 )
 
 func notFound(w http.ResponseWriter) {
@@ -1088,6 +1091,8 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 			if len(listed) == 0 {
 				probedFiles = countProbedFiles(versions)
 			}
+			usedFiles := make(map[string]bool, len(versions))
+			usedLabels := make(map[string]bool, len(versions))
 			for n, version := range versions {
 				id := offers[n].ID
 				if watch {
@@ -1301,15 +1306,15 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 				if d.Title.DateAdded(time.Now()).IsZero() {
 					delete(item, "added_at")
 				}
-				if fileName := frontend.ReleaseDisplayName(frontend.Release{Name: version.FileName}); fileName != "" {
-					item["file_name"] = fileName
-				} else if version.Display.ReleaseName != "" {
-					item["file_name"] = version.Display.ReleaseName
-				} else if estimated && resolution == "" && audio == "" && !hdr && version.Display.Label != "" {
-					item["file_name"] = version.Display.Label
+				if version.FileName != "" || version.Display.ReleaseName != "" ||
+					len(versions) > 1 && (version.Display.FileLabel != "" || !estimated) ||
+					estimated && resolution == "" && audio == "" && !hdr && version.Display.Label != "" {
+					ext := libpath.MediaExtension(version.Media.Container, version.Media.AudioOnly())
+					file := libpath.MediaFile(&d.Title, "", quality.VersionFileLabel(version), ext)
+					item["file_name"] = path.Base(libpath.DistinctMediaFile(file, usedFiles))
 				}
 				if version.Display.Label != "" {
-					item["quality_label"] = version.Display.Label
+					item["quality_label"] = quality.DistinctVersionLabel(version.Display.Label, usedLabels)
 				}
 				if version.Display.ReleaseName != "" {
 					item["release_name"] = version.Display.ReleaseName

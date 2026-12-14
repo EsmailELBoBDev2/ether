@@ -691,7 +691,7 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			if te, ok := s.activeTranscodeForSession(e); ok {
 				activeTE = te
 				if sessionTitle != nil {
-					if m, ok := s.sessionTranscodeMedia(sessionTitle, te, viewer); ok {
+					if m, ok := s.sessionTranscodeMedia(sessionTitle, te, viewer, md.LibrarySectionTitle); ok {
 						md.Media = []model.Media{m}
 					}
 				}

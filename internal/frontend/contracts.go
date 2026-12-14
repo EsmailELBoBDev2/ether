@@ -727,6 +727,7 @@ type Version struct {
 
 // VersionDisplay describes a named source before or after it is probed.
 type VersionDisplay struct {
+	FileLabel   string
 	Label       string
 	ReleaseName string
 	Height      int

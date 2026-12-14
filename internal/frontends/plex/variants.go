@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -80,7 +81,7 @@ func (s *Server) partTitle(partID int64) (key frontend.RatingKey, releaseID stri
 // Ordinary details can gain versions as discovery completes. Explicit
 // pre-play and the selected queue item freeze a short-lived flow. Clustered
 // flows adopt the committed snapshot before returning metadata.
-func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.Title, stamp int64, probed frontend.MediaInfo, probedRelease, playedSelector string, playedRec *frontend.Release, ps *frontend.PlaySession, cachedAuto *frontend.MediaInfo) ([]model.Media, string) {
+func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.Title, library string, stamp int64, probed frontend.MediaInfo, probedRelease, playedSelector string, playedRec *frontend.Release, ps *frontend.PlaySession, cachedAuto *frontend.MediaInfo) ([]model.Media, string) {
 	if s.svc().variants == nil || pr.User == nil {
 		return nil, ""
 	}
@@ -257,6 +258,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 	stored := s.selections.get(pr.User.ID, int64(t.Key))
 	out := make([]model.Media, 0, len(vs))
 	usedLabels := make(map[string]bool, len(vs))
+	usedFiles := make(map[string]bool, len(vs))
 	htmlTV := plexSmartTVClient(pr)
 	for i, v := range vs {
 		// The played version carries the session's probe; before playback
@@ -272,6 +274,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		} else if !v.Auto && sameVariantRelease(v.Release, vs[0].Release) && probedReady && !matchedNonAuto && !probeDisagrees(v.Info, probed) {
 			variant.Info = mergeProbedVariantInfo(v.Info, probed, probed.Video() != nil && v.Info.BitrateKbps > 0)
 		}
+		file := libpath.DistinctMediaFile(displayPartFile(t, library, variant), usedFiles)
 		variant.Info = variantInfoForClient(variant.Info, caps)
 		// Plex apps choose a Media by its file facts and ignore selected,
 		// and an automatic choice arrives exactly like a Play Version pick.
@@ -283,7 +286,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 		} else if !v.Auto && !played && i != admittedIdx && manualOnlyOffer(v, variant.Info) {
 			variant.Info = frontend.MediaInfo{Estimated: true, Duration: variant.Info.Duration, BitrateKbps: variant.DisplayBitrateKbps(t.Runtime)}
 		}
-		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids))
+		m := buildMediaVariant(t, variant, stamp, s.variantMediaID(t, variant, ids), file)
 		s.fillVersionBitrate(ctx, t, variant, &m)
 		m.Part[0].Key = s.playIDs.partKey(ik, m.ID, m.Part[0].Key, now)
 		var previewSession *frontend.PlaySession
@@ -388,9 +391,9 @@ func variantInfoForClient(info frontend.MediaInfo, caps frontend.ClientCaps) fro
 }
 
 // buildMediaVariant attaches the issued Part ID and the label for Play Version.
-func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id int64) model.Media {
+func buildMediaVariant(t *frontend.Title, v frontend.ReleaseVariant, stamp, id int64, file string) model.Media {
 	v.Info.BitrateKbps = v.DisplayBitrateKbps(t.Runtime)
-	m := buildMedia(t, v.Info, stamp)
+	m := buildFileMedia(t, v.Info, stamp, file)
 	if id != int64(t.Key) {
 		m.ID = id
 		m.Part[0].ID = id

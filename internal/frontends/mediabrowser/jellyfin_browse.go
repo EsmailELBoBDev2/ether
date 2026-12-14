@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -1310,7 +1311,7 @@ type jellyfinEdition struct {
 // the title id. Several copies become separate items, matching a library that
 // stores each file as its own item. Emby and Jellyfin both embed these on a
 // list row when the request asks for MediaSources.
-func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, title frontend.Title) []jellyfinEdition {
+func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, title frontend.Title, authorizedPath string) []jellyfinEdition {
 	if i == nil || i.host.Editions == nil || viewer == nil || r == nil {
 		return nil
 	}
@@ -1334,6 +1335,8 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 	var scope frontend.VersionScope
 	var scopeErr error
 	scoped := false
+	usedLabels := make(map[string]bool, len(versions))
+	usedFiles := make(map[string]bool, len(versions))
 	for _, version := range versions {
 		if version.Media.Estimated || version.Media.Size <= 0 || version.ID == "" {
 			continue
@@ -1354,6 +1357,19 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 			id = handle
 		}
 		source := i.mediaSourceDTO(id, version.Media)
+		if len(versions) > 1 {
+			name := version.Name
+			if name == "" {
+				name = quality.VersionFileLabel(version)
+			}
+			if name == "" {
+				name = title.Title
+			}
+			source["Name"] = quality.DistinctVersionLabel(name, usedLabels)
+			if authorizedPath == "" {
+				versionDisplayFile(source, title, quality.VersionFileLabel(version), version.Media, usedFiles)
+			}
+		}
 		if i.protocol == "emby" {
 			i.versionSourceFacts(source, version)
 			i.embyMediaSourceDTO(source, ids.RatingKeyGUID(title.Key), version.Media)

@@ -173,6 +173,9 @@ CREATE TABLE local_node_roots (
     `
 	store.Register("localmedia", 21, rootEpochs)
 	store.RegisterDialect("localmedia", 21, store.Postgres, rootEpochs)
+	const rootFileKeyVolume = `ALTER TABLE local_roots ADD COLUMN file_key_volume BIGINT NOT NULL DEFAULT 0;`
+	store.Register("localmedia", 22, rootFileKeyVolume)
+	store.RegisterDialect("localmedia", 22, store.Postgres, rootFileKeyVolume)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

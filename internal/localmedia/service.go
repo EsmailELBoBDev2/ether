@@ -365,7 +365,7 @@ func (s *Service) UpdateRootPath(ctx context.Context, id int64, rootPath string)
 	var libraryID core.LibraryID
 	err = tx.QueryRowContext(ctx, `UPDATE local_roots
 		SET path=?,
-			device_id='', dir_times_unreliable=0, scan_interrupted=1,
+			device_id='', file_key_volume=0, dir_times_unreliable=0, scan_interrupted=1,
             online=0, offline_reason='', binding_pending=1, last_scan_finished=0,
             binding_generation=binding_generation+1,
 			updated_at=?
@@ -521,7 +521,8 @@ func (s *Service) applyRootStatus(ctx context.Context, root Root, st RootStatus,
 		return 0, ErrRootOffline
 	}
 	var online int
-	if err := tx.QueryRowContext(ctx, `SELECT online FROM local_roots WHERE id=?`, root.ID).Scan(&online); err != nil {
+	var oldVolume int64
+	if err := tx.QueryRowContext(ctx, `SELECT online, file_key_volume FROM local_roots WHERE id=?`, root.ID).Scan(&online, &oldVolume); err != nil {
 		return 0, err
 	}
 	if !st.Online {
@@ -549,6 +550,9 @@ func (s *Service) applyRootStatus(ctx context.Context, root Root, st RootStatus,
 		}
 	}
 	if err != nil {
+		return 0, err
+	}
+	if err := stampRootFileKeyVolume(ctx, tx, root.ID, st, oldVolume); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {

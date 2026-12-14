@@ -129,6 +129,10 @@ type RootStatus struct {
 	Network bool
 	// PreviousDevice is the legacy identity this check verified for replacement.
 	PreviousDevice string
+	// FileKeyVolume is the current OS volume number for a stable mount or UUID.
+	FileKeyVolume uint64
+	// SameStorage records continuity with the stored root identity.
+	SameStorage bool
 	// DirTimesUnreliable is set when a full walk found changes inside a
 	// directory whose fingerprint had not moved (some FUSE, mergerfs,
 	// rclone and SMB mounts). The caller should persist it; that root is
@@ -501,6 +505,7 @@ func (run *scanRun) checkOffline() (bool, error) {
 		online = false
 	}
 	if online {
+		run.sum.Status.FileKeyVolume = st.FileKeyVolume
 		return false, nil
 	}
 	run.offline = true
@@ -546,6 +551,10 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 	if reason := s.checkStorage(root, f, info, len(names), rec, observed, &st); reason != "" {
 		st.Reason = reason
 		return st, false
+	}
+	if strings.HasPrefix(st.Device, "mount:") || strings.HasPrefix(st.Device, "uuid:") {
+		st.FileKeyVolume = fileKeyOf(root.Path, info).Volume
+		st.SameStorage = rec.Device == st.Device || st.PreviousDevice != ""
 	}
 	st.Online = true
 	st.DirTimesUnreliable = rec.DirTimesUnreliable

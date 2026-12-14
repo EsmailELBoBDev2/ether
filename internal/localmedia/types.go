@@ -87,6 +87,10 @@ type RootStatus struct {
 	Network bool
 	// PreviousDevice is the verified legacy device allowed to be replaced.
 	PreviousDevice string
+	// FileKeyVolume is the OS volume number of the stable root device.
+	FileKeyVolume uint64
+	// SameStorage records continuity with the stored root identity.
+	SameStorage bool
 	// DirTimesUnreliable means directory mtimes cannot be trusted here.
 	DirTimesUnreliable bool
 	// Watching: filesystem events drive rescans. Polling: the caller must

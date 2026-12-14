@@ -22,7 +22,7 @@ func (s *Service) applyNodeRootStatus(ctx context.Context, root Root, st RootSta
 	}
 	defer tx.Rollback()
 	// Lock the binding and retain the shared device check across nodes.
-	var allocated int64
+	var allocated, oldVolume int64
 	device := ""
 	if st.Online {
 		device = st.Device
@@ -31,8 +31,8 @@ func (s *Service) applyNodeRootStatus(ctx context.Context, root Root, st RootSta
         device_id=CASE WHEN ?<>'' THEN ? ELSE device_id END
         WHERE id=? AND binding_generation=? AND binding_pending=0
         AND (?='' OR device_id=? OR device_id=?)
-        RETURNING scan_epoch`, b2i(start), device, device, root.ID, root.generation,
-		device, device, st.PreviousDevice).Scan(&allocated)
+        RETURNING scan_epoch, file_key_volume`, b2i(start), device, device, root.ID, root.generation,
+		device, device, st.PreviousDevice).Scan(&allocated, &oldVolume)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrRootOffline
 	}
@@ -81,6 +81,9 @@ func (s *Service) applyNodeRootStatus(ctx context.Context, root Root, st RootSta
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return 0, ErrNotFound
+	}
+	if err := stampRootFileKeyVolume(ctx, tx, root.ID, st, oldVolume); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

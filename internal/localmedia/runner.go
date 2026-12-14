@@ -245,7 +245,8 @@ func scanStatusToLocal(st scan.RootStatus) RootStatus {
 	return RootStatus{
 		RootID: st.RootID, Online: st.Online, Reason: st.Reason, Device: st.Device,
 		PreviousDevice: st.PreviousDevice,
-		Network:        st.Network, DirTimesUnreliable: st.DirTimesUnreliable,
+		FileKeyVolume:  st.FileKeyVolume, SameStorage: st.SameStorage,
+		Network: st.Network, DirTimesUnreliable: st.DirTimesUnreliable,
 		Watching: st.Watching, Polling: st.Polling,
 	}
 }

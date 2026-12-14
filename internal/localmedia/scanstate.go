@@ -163,6 +163,33 @@ func (s *Service) ScanStateRootRecord(ctx context.Context, rootID int64) (RootRe
 		FileCount: root.FileCount, DirTimesUnreliable: root.DirTimesUnreliable}, true, nil
 }
 
+// stampRootFileKeyVolume runs with the root binding locked. Only the recorded
+// root volume is re-stamped, so keys on nested mounts and linked volumes keep
+// their own device numbers. The legacy device supplies the first old volume.
+func stampRootFileKeyVolume(ctx context.Context, tx *sql.Tx, rootID int64, st RootStatus, previous int64) error {
+	current := int64(st.FileKeyVolume) //nolint:gosec // preserve the uint64 bit pattern
+	if !st.Online || current == 0 || current == previous {
+		return nil
+	}
+	if st.SameStorage {
+		if previous == 0 {
+			if vol, ok := strings.CutPrefix(st.PreviousDevice, "vol:"); ok {
+				if n, err := strconv.ParseUint(vol, 10, 64); err == nil {
+					previous = int64(n) //nolint:gosec // preserve the uint64 bit pattern
+				}
+			}
+		}
+		if previous != 0 && previous != current {
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET key_volume=?
+				WHERE root_id=? AND key_volume=? AND key_volume<>0 AND key_index<>0`, current, rootID, previous); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE local_roots SET file_key_volume=? WHERE id=?`, current, rootID)
+	return err
+}
+
 // ConfirmMissing removes struck rows whose strike predates the current
 // scan (missing_since < last_scan_started) and that have not reappeared —
 // the second half of the two-strike rule. dirPrefix limits confirmation

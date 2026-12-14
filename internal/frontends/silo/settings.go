@@ -1,6 +1,7 @@
 package silo
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -307,6 +308,15 @@ var trackFields = map[string]string{
 	"playback.preferred_quality":   "height",
 }
 
+func profileTrackSetting(key string) bool {
+	switch trackFields[key] {
+	case "audio", "subtitle", "subtitle_mode", "height":
+		return true
+	default:
+		return false
+	}
+}
+
 func trackField(key string) bool { return trackFields[key] != "" }
 
 func firstLanguage(languages []string) string {
@@ -447,6 +457,22 @@ func profileBlob(raw json.RawMessage, err error) (map[string]json.RawMessage, er
 		return nil, frontend.ErrInvalidPreferences
 	}
 	return fields, nil
+}
+
+func updateProfileBlob(ctx context.Context, records frontend.PreferenceRecords, v *frontend.Viewer, update func(map[string]json.RawMessage)) error {
+	raw, _, _, err := records.GetVersioned(ctx, v, "profile", profileKey)
+	fields, err := profileBlob(raw, err)
+	if err != nil {
+		return err
+	}
+	update(fields)
+	fields["_updated_at"], _ = json.Marshal(time.Now().UTC().Format(time.RFC3339Nano))
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	_, _, err = records.PutVersioned(ctx, v, "profile", profileKey, encoded)
+	return err
 }
 
 func (i *instance) legacyProfileSetting(r *http.Request, v *frontend.Viewer, key string) (json.RawMessage, error) {
@@ -691,27 +717,20 @@ func (i *instance) settingWrite(w http.ResponseWriter, r *http.Request) {
 	var afterCommit func()
 	write := func(tx *sql.Tx, records frontend.PreferenceRecords) error {
 		if reset {
-			if scope == "profile" {
-				if field := profileSettingField(key); field != "" {
-					raw, _, _, err := records.GetVersioned(ctx, v, "profile", profileKey)
-					fields, err := profileBlob(raw, err)
-					if err != nil {
-						return err
-					}
-					if _, exists := fields[field]; exists {
-						delete(fields, field)
-						encoded, err := json.Marshal(fields)
-						if err != nil {
-							return err
-						}
-						if _, _, err := records.PutVersioned(ctx, v, "profile", profileKey, encoded); err != nil {
-							return err
-						}
-					}
-				}
-			}
 			if err := records.Delete(ctx, v, client, key); err != nil {
 				return err
+			}
+			if scope == "profile" {
+				field := profileSettingField(key)
+				if field != "" || profileTrackSetting(key) {
+					if err := updateProfileBlob(ctx, records, v, func(fields map[string]json.RawMessage) {
+						if field != "" {
+							delete(fields, field)
+						}
+					}); err != nil {
+						return err
+					}
+				}
 			}
 		} else {
 			rev, updated, err := records.PutVersioned(ctx, v, client, key, value)

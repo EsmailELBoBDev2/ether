@@ -62,7 +62,20 @@ func (i *instance) profileData(r *http.Request, v *frontend.Viewer) (map[string]
 				p[profileField] = decoded
 			}
 		}
+		for key := range trackFields {
+			if !profileTrackSetting(key) {
+				continue
+			}
+			value, found, err := i.getSetting(r, v, key, "profile", "")
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				advance(value.UpdatedAt)
+			}
+		}
 	}
+
 	tracks, err := i.host.TrackPreferences.Get(r.Context(), v)
 	if err != nil {
 		return nil, err
@@ -286,20 +299,11 @@ func (i *instance) patchProfile(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(blobUpdates) != 0 || prepare != nil {
-			raw, _, _, err := records.GetVersioned(ctx, v, "profile", profileKey)
-			fields, err := profileBlob(raw, err)
-			if err != nil {
-				return err
-			}
-			for key, value := range blobUpdates {
-				fields[key] = value
-			}
-			fields["_updated_at"], _ = json.Marshal(time.Now().UTC().Format(time.RFC3339Nano))
-			encoded, err := json.Marshal(fields)
-			if err != nil {
-				return err
-			}
-			if _, _, err := records.PutVersioned(ctx, v, "profile", profileKey, encoded); err != nil {
+			if err := updateProfileBlob(ctx, records, v, func(fields map[string]json.RawMessage) {
+				for key, value := range blobUpdates {
+					fields[key] = value
+				}
+			}); err != nil {
 				return err
 			}
 		}

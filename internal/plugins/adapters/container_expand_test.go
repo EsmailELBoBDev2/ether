@@ -329,9 +329,10 @@ func TestExactArtistSearchKeepsStoredDiscographyWithoutExpanding(t *testing.T) {
 	if err != nil || searchErr != nil || len(titles) != 2 || titles[1].Title != "Stored Album" {
 		t.Fatalf("local artist search = %+v, %v, context %v", titles, err, searchErr)
 	}
-	artist := h.mustItem(t, "artist")
-	if h.mgr.IsExpandJobRunning(h.plugin, containerExpandDedupKey(h.plugin, "music", artist.Ref)) {
-		t.Fatal("search scheduled an expansion for an unopened artist")
+	select {
+	case <-started:
+		t.Fatal("search started an expansion for an unopened artist")
+	case <-time.After(100 * time.Millisecond):
 	}
 
 }
@@ -1600,10 +1601,16 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 		t.Fatal("fill did not return Pending while the plugin was still working")
 	}
 
+	releaseSecondViewer := make(chan struct{})
+	defer close(releaseSecondViewer)
 	if started, err := h.mgr.StartExpandJobPriority(h.plugin, "/test", "viewer-two", true,
 		func(ctx context.Context, _ *plugins.ExpandJobRunner) error {
-			<-ctx.Done()
-			return ctx.Err()
+			select {
+			case <-releaseSecondViewer:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}, nil); err != nil || !started {
 		t.Fatalf("fill second viewer slot: %v, %v", started, err)
 	}

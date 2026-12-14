@@ -2418,6 +2418,36 @@ func (c *librariesConsole) setupHandler() http.Handler {
 		}
 		libJSON(w, http.StatusOK, result)
 	})
+	mux.HandleFunc("POST /{plugin}/{step}/pairing/start", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		session, err := c.app.pluginsRT.mgr.StartSetupPairing(r.Context(), r.PathValue("plugin"), r.PathValue("step"), r.URL.Query().Get("locale"))
+		if err != nil {
+			libError(w, http.StatusBadGateway, "Could not get a pairing code")
+			return
+		}
+		libJSON(w, http.StatusOK, session)
+	})
+	mux.HandleFunc("POST /{plugin}/{step}/pairing/poll", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		var body struct {
+			Ticket string `json:"ticket"`
+		}
+		if !decodeLibBody(w, r, &body) {
+			return
+		}
+		result, err := c.app.pluginsRT.mgr.PollSetupPairing(r.Context(), r.PathValue("plugin"), r.PathValue("step"), r.URL.Query().Get("locale"), body.Ticket)
+		if err != nil {
+			libError(w, http.StatusBadGateway, "Could not check pairing")
+			return
+		}
+		libJSON(w, http.StatusOK, result)
+	})
 	return mux
 }
 

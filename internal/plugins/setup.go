@@ -133,6 +133,20 @@ func validateSetup(e *EtherBlock, add func(string, string), label func(string, s
 		}) {
 			add(base+".appToken", "must name a frontend adapter that uses an app sign-in")
 		}
+		if s.Pairing != nil {
+			if !validSetupPairingRoute(s.Key, s.Pairing.Start) {
+				add(base+".pairing.start", "must be a route under /ether/v1/setup/<step>/")
+			}
+			if !validSetupPairingRoute(s.Key, s.Pairing.Poll) || s.Pairing.Poll == s.Pairing.Start {
+				add(base+".pairing.poll", "must be a different route under /ether/v1/setup/<step>/")
+			}
+			if s.Test != "" || s.WaitFor || s.Action != "" || s.Grant != "" || s.AppToken != "" || s.Link != "" {
+				add(base+".pairing", "cannot be combined with a test, waitFor, action, grant, appToken, or link")
+			}
+			if e.Runtime.Kind == "data" {
+				add(base+".pairing", "requires a plugin runtime that handles requests")
+			}
+		}
 	}
 }
 
@@ -325,7 +339,7 @@ func (m *Manager) RunSetupAction(ctx context.Context, pluginID, stepKey, locale 
 	} else if reply.Job != "" {
 		return result, fmt.Errorf("the plugin returned an invalid job")
 	}
-	if step.Test == "" && step.Grant == "" && step.AppToken == "" {
+	if step.Test == "" && step.Grant == "" && step.AppToken == "" && step.Pairing == nil {
 		if err := m.recordSetupResult(ctx, record, stepKey, SetupOK, result.Detail); err != nil {
 			return result, err
 		}
@@ -365,6 +379,9 @@ func (m *Manager) TestSetupStep(ctx context.Context, pluginID, stepKey string) (
 	step, ok := setupStepOf(r, stepKey)
 	if !ok {
 		return SetupTestResult{}, fmt.Errorf("%w: plugin has no setup step %q", ErrUnavailable, stepKey)
+	}
+	if step.Pairing != nil {
+		return SetupTestResult{}, fmt.Errorf("%w: this step completes when the device pairs", ErrUnavailable)
 	}
 	if step.Test == "" {
 		res := SetupTestResult{OK: true}

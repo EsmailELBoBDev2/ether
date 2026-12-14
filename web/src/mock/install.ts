@@ -71,6 +71,7 @@ export function installMockBackend(): void {
     pausedSessionDemo: params.getAll("sessions").includes("paused"),
     cluster,
     clusterFollower,
+    databaseMove: params.get("databaseMove") ?? undefined,
     clusterSetupFailed: params.get("clusterSetup") === "failed",
     startup: params.get("startup") ?? undefined,
     viewers: Number(params.get("viewers") ?? 0),

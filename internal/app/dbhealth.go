@@ -13,6 +13,7 @@ import (
 // it: GET /ether/api/cluster/ (field "database") and
 // GET /ether/api/status/database.
 type databaseHealth struct {
+	Engine string `json:"engine,omitempty"`
 	// Clustered is false on a standalone (SQLite) server, which reports
 	// nothing else.
 	Clustered bool `json:"clustered"`
@@ -40,7 +41,7 @@ type databaseHealth struct {
 
 func (a *App) databaseHealth() databaseHealth {
 	if a.dbAvail == nil {
-		h := databaseHealth{State: "ok", Reachable: true, Integrity: a.integrity.Load(), SQLite: a.sqliteHealth()}
+		h := databaseHealth{Engine: "sqlite", State: "ok", Reachable: true, Integrity: a.integrity.Load(), SQLite: a.sqliteHealth()}
 		if h.SQLite != nil {
 			h.State, h.Reachable = h.SQLite.State, h.SQLite.State == "ok"
 		}
@@ -49,7 +50,7 @@ func (a *App) databaseHealth() databaseHealth {
 		}
 		return h
 	}
-	h := databaseHealth{Clustered: a.clustered()}
+	h := databaseHealth{Engine: "postgres", Clustered: a.clustered()}
 	av := a.dbAvail.State()
 	h.Reachable, h.LastError = av.Reachable, av.LastError
 	if !av.DownSince.IsZero() {

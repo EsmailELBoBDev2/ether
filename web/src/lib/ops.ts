@@ -1,3 +1,4 @@
+import type { DatabaseWork } from "./database";
 import { t } from "../i18n";
 import { API_BASE, API_CALL_HEADERS, ApiError, apiFetch, getToken, SESSION_HEADER } from "./api";
 
@@ -29,6 +30,7 @@ export type StartupFailureCode =
   | "unknown";
 
 export interface StartupStatus {
+  databaseMove?: DatabaseWork;
   phase: StartupPhase;
   ready: boolean;
   message: string;

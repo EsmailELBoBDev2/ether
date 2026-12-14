@@ -125,12 +125,14 @@ func Init(ctx context.Context, o InitOptions) error {
 			}
 		}
 		store.WorkProgress(ctx, "cluster_copy", 0, 0)
+		verifying := false
 		if o.CopyProgress == nil {
 			err = copyDatabase(ctx, lite, pg)
 		} else {
 			copyCtx, cancel := context.WithCancel(ctx)
 			var stageErr error
 			err = store.CopyLogical(copyCtx, lite, pg, func(p store.CopyProgress) {
+				verifying = p.Verifying
 				if p.Verifying && o.Stage != nil {
 					stageErr = o.Stage("verify")
 					if stageErr != nil {
@@ -146,6 +148,9 @@ func Init(ctx context.Context, o InitOptions) error {
 		}
 		lite.Close()
 		if err != nil {
+			if verifying {
+				return setupStage(errSetupVerify, err)
+			}
 			if errors.Is(err, store.ErrNotEmpty) {
 				return fmt.Errorf("the PostgreSQL database is not empty (%w); create a new, empty database for the cluster", err)
 			}
@@ -155,7 +160,7 @@ func Init(ctx context.Context, o InitOptions) error {
 			if store.IsUnavailable(err) {
 				return setupStage(errSetupCopyConnection, err)
 			}
-			return setupStage(errSetupCopy, err)
+			return setupPostgresError(err, errSetupCopy)
 		}
 		log.Info("cluster init: copied the local database to PostgreSQL")
 	} else if o.Standalone || !os.IsNotExist(err) {

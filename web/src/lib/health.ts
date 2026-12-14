@@ -931,7 +931,7 @@ export function transcodeHealth(v: unknown): HealthItem | null {
  * there is something to report.
  */
 export function databaseHealth(v: unknown, now = new Date()): HealthItem | null {
-  const base = { id: "database" as const, label: t("Database"), href: "/maintenance/backups" };
+  const base = { id: "database" as const, label: t("Database"), href: "/maintenance/database" };
   if (!isPlainObject(v)) return null;
   if (v.clustered === true) {
     const held = num(v.held);
@@ -960,6 +960,15 @@ export function databaseHealth(v: unknown, now = new Date()): HealthItem | null 
           ? t("Shared PostgreSQL database reachable")
           : t("Not reported"),
       details: [],
+    };
+  }
+  if (v.engine === "postgres") {
+    const reachable = v.reachable === true;
+    return {
+      ...base,
+      level: !reachable ? "error" : v.state === "recovering" ? "warn" : "ok",
+      summary: !reachable ? t("Database unavailable") : t("PostgreSQL is reachable"),
+      details: [str(v.message)].filter(Boolean),
     };
   }
   // Wait for an integrity observation before adding a health item.

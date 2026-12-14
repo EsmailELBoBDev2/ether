@@ -1343,6 +1343,7 @@ export interface ClusterStatus {
     transition: { node: string; role: string; phase: "drain" | "restart" };
   };
   mode: "solo" | "postgres";
+  engine?: "sqlite" | "postgres";
   self: ClusterNode;
   selfRuntime?: ClusterSelfRuntime;
   leader?: string;
@@ -1422,6 +1423,7 @@ export interface ClusterSetupRequest {
 }
 export interface ClusterSetupStatus {
   available: boolean;
+  canPromote?: boolean;
   state: "idle" | "restarting" | "applying" | "starting" | "complete" | "failed";
   message?: string;
 }

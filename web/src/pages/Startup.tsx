@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from "react";
 import { EtherMark } from "../components/brand";
 import { MutationError } from "../components/feedback";
 import { PasswordInput } from "../components/fields";
+import { DatabaseMoveProgress } from "../components/DatabaseMoveProgress";
 import { ServerProgress, StartFailure, useServerReconnect } from "../components/ServerProgress";
 import { t, tx } from "../i18n";
 import { LanguagePicker } from "../i18n/react";
@@ -122,7 +123,9 @@ export default function Startup({ onReady }: { onReady: () => void }) {
           <StartFailure status={status} detail={recoverable ? detail : undefined} />
         ) : (
           <Card className="reveal p-5 shadow-lg sm:p-6">
-            {status ? (
+            {status?.databaseMove?.kind === "move" ? (
+              <DatabaseMoveProgress {...status.databaseMove} />
+            ) : status ? (
               <ServerProgress kind="startup" state={state} />
             ) : (
               <div className="flex items-center gap-3 text-sm text-fg-muted" role="status">

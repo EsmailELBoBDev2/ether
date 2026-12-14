@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Alert,
   AlertDescription,
@@ -22,8 +23,10 @@ import type { ClusterSetupRequest } from "../../lib/types";
 export function ClusterSetup({
   available,
   onComplete,
+  createPanel,
 }: {
   available: boolean;
+  createPanel?: ReactNode;
   onComplete: () => void;
 }) {
   const [mode, setMode] = useState<"create" | "join" | null>(null);
@@ -33,24 +36,26 @@ export function ClusterSetup({
   return (
     <>
       <div className="grid gap-4 md:grid-cols-2">
-        <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
-          <Database size={24} className="text-primary" />
-          <h2 className="text-base font-semibold text-fg">{t("Create a cluster")}</h2>
-          <Button disabled={!available || !configured} onClick={() => setMode("create")}>
-            {t("Create cluster")}
-          </Button>
-          {!configured ? (
-            <p className="text-xs text-fg-muted">
-              {tx("{finishSetup} before creating a cluster.", {
-                finishSetup: (
-                  <Link className="underline" to="/setup">
-                    {t("Finish this server’s setup")}
-                  </Link>
-                ),
-              })}
-            </p>
-          ) : null}
-        </div>
+        {createPanel ?? (
+          <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
+            <Database size={24} className="text-primary" />
+            <h2 className="text-base font-semibold text-fg">{t("Create a cluster")}</h2>
+            <Button disabled={!available || !configured} onClick={() => setMode("create")}>
+              {t("Create cluster")}
+            </Button>
+            {!configured ? (
+              <p className="text-xs text-fg-muted">
+                {tx("{finishSetup} before creating a cluster.", {
+                  finishSetup: (
+                    <Link className="underline" to="/setup">
+                      {t("Finish this server’s setup")}
+                    </Link>
+                  ),
+                })}
+              </p>
+            ) : null}
+          </div>
+        )}
         <div className="space-y-4 rounded-xl border border-border bg-surface p-6">
           <Network size={24} className="text-primary" />
           <h2 className="text-base font-semibold text-fg">{t("Join an existing cluster")}</h2>

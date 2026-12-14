@@ -21,7 +21,6 @@ import { PendingRestore, RestoreReportPanel } from "./RestoreReport";
 import { RestoreDrawer, type RestoreSource } from "./RestoreDrawer";
 import { getLocale, t } from "../../i18n";
 import { apiFetch, API_BASE, getToken, SESSION_HEADER } from "../../lib/api";
-import { DatabaseRecovery } from "./DatabaseRecovery";
 import { formatBytes } from "../../lib/format";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 
@@ -131,7 +130,6 @@ export function Backups() {
   return (
     <>
       <div className="space-y-6">
-        <DatabaseRecovery />
         {loadError && !data ? (
           <ErrorPanel error={loadError} onRetry={() => void load()} />
         ) : (
@@ -366,13 +364,15 @@ export function Backups() {
             <Section
               title={t("Restore a backup")}
               description={
-                restore?.oneClick === false
-                  ? t(
-                      "Restore a backup you downloaded from Ether. Ether checks it first; on a cluster it then guides you through replacing the shared database.",
-                    )
-                  : t(
-                      "Restore a backup you downloaded from Ether, or pick a snapshot above. Ether checks it first, keeps your current data so you can undo, and restarts by itself.",
-                    )
+                restore?.oneClick === false && !clustered
+                  ? t("Check a backup before restoring it into a separate Ether installation.")
+                  : restore?.oneClick === false
+                    ? t(
+                        "Restore a backup you downloaded from Ether. Ether checks it first; on a cluster it then guides you through replacing the shared database.",
+                      )
+                    : t(
+                        "Restore a backup you downloaded from Ether, or pick a snapshot above. Ether checks it first, keeps your current data so you can undo, and restarts by itself.",
+                      )
               }
             >
               <FilePick
@@ -389,6 +389,7 @@ export function Backups() {
       <RestoreDrawer
         source={restoring}
         oneClick={restore?.oneClick !== false}
+        standalonePostgres={restore?.oneClick === false && !clustered}
         onClose={() => {
           setRestoring(null);
           void load();

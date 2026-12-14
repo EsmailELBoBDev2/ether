@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -339,6 +340,8 @@ func (a *App) clusterSetupHandler() http.Handler {
 		reply(w, code, map[string]any{"error": map[string]string{"code": "cluster_setup", "message": message}})
 	}
 	s := a.opts.clusterSetup
+	available := s != nil && os.Getenv(config.DatabaseURLEnv) == "" &&
+		!strings.EqualFold(strings.TrimSpace(os.Getenv(config.DatabaseModeEnv)), config.DatabaseModeStandalone)
 	mux.HandleFunc("GET /setup", func(w http.ResponseWriter, r *http.Request) {
 		if s == nil {
 			reply(w, 200, map[string]any{"available": false, "state": "idle"})
@@ -346,11 +349,18 @@ func (a *App) clusterSetupHandler() http.Handler {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		reply(w, 200, map[string]any{"available": os.Getenv(config.DatabaseURLEnv) == "", "state": s.state, "message": s.message, "canPromote": a.promoteAvailable()})
+		state, message := s.state, s.message
+		if s.move != nil {
+			move := s.move.snapshot()
+			if move.Kind == "promote" && move.State == "failed" {
+				state, message = move.State, move.Message
+			}
+		}
+		reply(w, 200, map[string]any{"available": available, "state": state, "message": message, "canPromote": a.promoteAvailable()})
 	})
 	for _, path := range []string{"/setup/check", "/setup/apply"} {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			if s == nil || os.Getenv(config.DatabaseURLEnv) != "" {
+			if !available {
 				fail(w, 409, "This deployment fixes the database through its environment; change that deployment setting before using guided setup.")
 				return
 			}

@@ -814,6 +814,30 @@ this node** or on that node's *General* page (`server.clusterWeight` in its `con
 gets twice the share of a node at the default of `1`. Weights are listed on
 the Cluster page.
 
+### Using PostgreSQL on one machine
+
+In **Maintenance › Database**, check the current database and choose **Move to
+PostgreSQL** to move a SQLite installation. Provide an empty database on
+PostgreSQL 14 or later and test the connection. Once playback is idle, Ether
+makes a backup, stops background work, copies and checks the data, and
+restarts on PostgreSQL. It keeps the original SQLite file and the backup. If
+the move fails before Ether is ready, Ether resumes on SQLite and shows where
+the move stopped. Use a fresh empty destination if the failed attempt already
+prepared its schema.
+
+Deployments can use `ETHER_DATABASE_URL` to open PostgreSQL directly and
+`ETHER_DATABASE_MODE=standalone` to run without cluster membership. Set
+`ETHER_DATABASE_MODE=cluster` to select clustering explicitly. Existing
+PostgreSQL installations without a mode keep their cluster behavior. The
+Database tab shows the effective environment URL with the password masked.
+For a standalone PostgreSQL server whose mode is managed in the console,
+**Cluster › Add node** uses the existing database and restarts so you can
+create a join token.
+
+To return to SQLite with current data, take a fresh backup and restore it
+onto a separate Ether installation using SQLite. Check the restored data
+before redirecting clients.
+
 ### Backups
 
 Scheduled backups run on whichever node leads and are saved on that node.

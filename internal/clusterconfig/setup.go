@@ -53,6 +53,7 @@ type setupNotice string
 func (notice setupNotice) Error() string { return string(notice) }
 
 var (
+	errSetupCopyData         = setupNotice(extend.T("PostgreSQL rejected text in the SQLite database. Check the Ether logs to see which table needs attention.").Source)
 	errSetupCopyConnection   = setupNotice(extend.T("The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.").Source)
 	errSetupVerify           = setupNotice(extend.T("Ether could not verify the copied data. Check the Ether logs and use a fresh empty database to try again.").Source)
 	errSetupExistingCluster  = setupNotice(extend.T("This database already contains cluster settings. Join that cluster with a token.").Source)
@@ -97,6 +98,10 @@ func setupPostgresError(err, fallback error) error {
 			}
 		case "25006":
 			return setupStage(errSetupReadOnly, err)
+		case "22021", "22P05":
+			if fallback == errSetupCopy {
+				return setupStage(errSetupCopyData, err)
+			}
 		}
 	}
 	if fallback == errSetupMigration && errors.Is(err, context.DeadlineExceeded) {

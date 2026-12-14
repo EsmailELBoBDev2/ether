@@ -114,8 +114,10 @@ func (s *Service) ConsoleHandler(deps ConsoleDeps) http.Handler {
 		consoleError(w, http.StatusNotFound, "not_found", "no such release console endpoint")
 	})
 	// Indexer requests the owner starts here are console searches.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mux.ServeHTTP(w, r.WithContext(core.WithIndexerPurpose(r.Context(), core.IndexerPurposeConsole)))
+	return route.Wrap(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(core.WithIndexerPurpose(r.Context(), core.IndexerPurposeConsole)))
+		})
 	})
 }
 

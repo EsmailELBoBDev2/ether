@@ -99,6 +99,9 @@ func serveGatedChi(router chi.Routes, h http.Handler, w http.ResponseWriter, r *
 
 // Registered returns the inventory of a handler that exposes its registrations.
 func Registered(h http.Handler) ([]Route, bool) {
+	if wrapped, ok := h.(wrapped); ok {
+		return Registered(wrapped.inner)
+	}
 	if source, ok := h.(interface{ Routes() []Route }); ok {
 		return source.Routes(), true
 	}

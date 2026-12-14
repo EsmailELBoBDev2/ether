@@ -809,7 +809,7 @@ func (h *Handler) routes() *route.Mux {
 		serve := h.requireAuth(mounted.ServeHTTP)
 		mux.Handle(prefix+"/", route.Mount(serve))
 		if path == "arr-integrations" {
-			mux.Handle("POST "+prefix+"/title", requireCSRF(func(w http.ResponseWriter, r *http.Request) {
+			mux.Handle("POST "+prefix+"/title", route.Mount(requireCSRF(func(w http.ResponseWriter, r *http.Request) {
 				if core.IsGrantCredential(tokenFromRequest(r)) {
 					if viewer, err := h.portalViewer(r); err == nil && viewer != nil && !viewer.IsOwner {
 						writeError(w, http.StatusForbidden, "forbidden", "Owner access required")
@@ -817,7 +817,7 @@ func (h *Handler) routes() *route.Mux {
 					}
 				}
 				serve(w, r)
-			}))
+			})))
 		}
 		// Serve the subtree root directly. ServeMux's slash redirect otherwise
 		// loses the outer /ether prefix after the console strips it.

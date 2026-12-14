@@ -58,6 +58,9 @@ func (h *Handler) recordConsoleChange(r *http.Request, status int, note *auditNo
 		entry.Actor = access.AdminsName
 		entry.ActorID = access.AdministratorID
 	}
+	if access.OwnerAPIScope != "" {
+		entry.Actor = "owner API token"
+	}
 	if note != nil {
 		if note.target != "" {
 			entry.Target = note.target

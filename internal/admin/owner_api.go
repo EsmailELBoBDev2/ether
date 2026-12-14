@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -83,7 +84,7 @@ func (h *Handler) admitOwnerAPI(w http.ResponseWriter, r *http.Request) *http.Re
 	token := tokenFromRequest(r)
 	// Preserve normal header precedence without accepting the Plex header
 	// as a transport for Ether owner API tokens.
-	if r.Header.Get("X-Plex-Token") != "" || h.deps.IdentityGrants == nil || !h.deps.Config.Read().SetupComplete {
+	if strings.TrimSpace(r.Header.Get("X-Plex-Token")) != "" || h.deps.IdentityGrants == nil || !h.deps.Config.Read().SetupComplete {
 		ownerAPIUnauthorized(w)
 		return nil
 	}
@@ -153,7 +154,12 @@ func (h *Handler) handleOwnerAPITokens(w http.ResponseWriter, r *http.Request) {
 		}
 		h.createOwnerAPIToken(w, r, access.OwnerID)
 	case http.MethodDelete:
-		ok, err := grants.RevokeSurface(r.Context(), access.OwnerID, identity.SurfaceOwnerAPI, r.PathValue("id"))
+		id := r.PathValue("id")
+		if len(id) != 64 {
+			writeError(w, http.StatusNotFound, "owner_api_not_found", "This API token is no longer active.")
+			return
+		}
+		ok, err := grants.RevokeSurface(r.Context(), access.OwnerID, identity.SurfaceOwnerAPI, id)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "owner_api_revoke_failed", "Could not revoke the API token.")
 			return

@@ -300,8 +300,10 @@ func (s *Service) gateKeys(ctx context.Context, filter string, filterArgs []any,
 	return out
 }
 
-// reopenRetainedGates rechecks retained verified evidence only for titles
-// being used or checked. Listing pages and their counts read published gates in SQL.
+// reopenRetainedGates applies current rules to retained verified evidence for
+// titles being used or checked. Previously verified rows keep the gate's
+// retention window. A prior policy rejection can be reversed with a fresh check
+// result before the normal verifier runs. Listing pages read published gates in SQL.
 func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.RatingKey]*core.Title, feeds map[string]core.ReleaseFeed, input discoverySnapshot, acceptable map[core.RatingKey]bool) error {
 	if len(titles) == 0 {
 		return nil
@@ -324,7 +326,7 @@ func (s *Service) reopenRetainedGates(ctx context.Context, titles map[core.Ratin
 		}
 		rows, err := s.db.QueryContext(ctx, `SELECT rating_key,source_id,generation,payload,check_scope
  FROM availability_releases WHERE last_seen>=?
- AND ((state='verified' AND check_result='') OR (check_result='verified' AND check_at>?))
+ AND (state='verified' OR (check_result='verified' AND check_at>?))
  AND rating_key IN (`+store.Placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return err

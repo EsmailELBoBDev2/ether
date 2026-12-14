@@ -53,7 +53,7 @@ func NewBackedRemoteCache(store *artwork.Images) *RemoteCache {
 }
 
 func (c *RemoteCache) GetCatalogPoster(ctx context.Context, title *core.Title, path, language string, width int) ([]byte, string, error) {
-	if c.store == nil {
+	if !c.store.HasCatalogPosterVariants() {
 		return nil, "", core.ErrUnsupported
 	}
 	return c.store.GetCatalogPoster(ctx, title, path, language, width)

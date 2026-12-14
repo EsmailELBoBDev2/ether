@@ -11,6 +11,11 @@ import (
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
 
+// HasCatalogPosterVariants reports whether the store has a title artwork source.
+func (im *Images) HasCatalogPosterVariants() bool {
+	return im != nil && im.o.PosterVariants != nil
+}
+
 // GetCatalogPoster upgrades undersized automatic artwork on demand. Explicit
 // owner artwork and independently selected variants use their own read paths.
 func (im *Images) GetCatalogPoster(ctx context.Context, title *core.Title, path, language string, width int) ([]byte, string, error) {

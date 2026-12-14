@@ -410,8 +410,8 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 			if cache, ok := a.Images.(frontend.CatalogPosterCache); ok {
 				if title, err := a.title(ctx, req.Item); err == nil && title.PosterPath == path {
 					data, ct, err := cache.GetCatalogPoster(ctx, title, path, req.Device.Language, width)
-					if !errors.Is(err, core.ErrUnsupported) {
-						return data, ct, err
+					if err == nil {
+						return data, ct, nil
 					}
 				}
 			}

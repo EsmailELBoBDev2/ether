@@ -152,11 +152,32 @@ func (s *Switch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// The identity goes on the request the guard returned.
 		rt := Route{Method: b.route.Method, Pattern: joinPattern(cur.prefix, b.route.Pattern)}
-		b.handler.ServeHTTP(w, withSelection(selected, cur.then(selection{prefix: cur.prefix, route: rt, ok: true, pinned: b.pinned})))
+		selected = withSelection(selected, cur.then(selection{prefix: cur.prefix, route: rt, ok: true, pinned: b.pinned}))
+		gated(b.handler).ServeHTTP(w, selected)
 		return
 	}
 	// A fallback never answers under an identity a parent selected.
 	s.next.ServeHTTP(w, withSelection(r, cur.then(selection{prefix: cur.prefix})))
+}
+
+type gateKey struct{}
+type routeGate func(http.ResponseWriter, *http.Request, Route) bool
+
+// WithGate checks the route that will serve a request before its handler runs.
+func WithGate(r *http.Request, gate func(http.ResponseWriter, *http.Request, Route) bool) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), gateKey{}, routeGate(gate)))
+}
+
+func gated(h http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if gate, ok := r.Context().Value(gateKey{}).(routeGate); ok {
+			rt, _ := Selected(r)
+			if !gate(w, r, rt) {
+				return
+			}
+		}
+		h.ServeHTTP(w, r)
+	}
 }
 
 // Clone is the public way to isolate the standard library's path values.

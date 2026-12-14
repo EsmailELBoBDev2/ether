@@ -299,8 +299,8 @@ func (h *Handler) flowsRoutes(mux *route.Mux) {
 		return
 	}
 	owner := h.requireAuth(route.StripPrefix("/api/flows", api.Handler()).ServeHTTP)
-	mux.Handle("/api/flows", owner)
-	mux.Handle("/api/flows/", owner)
+	mux.HandleMount("/api/flows", owner)
+	mux.HandleMount("/api/flows/", owner)
 }
 
 func (a *FlowsAPI) requireStore(w http.ResponseWriter) bool {

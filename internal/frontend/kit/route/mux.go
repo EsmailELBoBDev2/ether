@@ -15,12 +15,25 @@ type Mux struct {
 }
 
 func (m *Mux) Handle(pattern string, handler http.Handler) {
+	m.handle(pattern, handler, false)
+}
+
+// HandleMount defers a request's route gate to the mounted router.
+func (m *Mux) HandleMount(pattern string, handler http.Handler) {
+	m.handle(pattern, handler, true)
+}
+
+func (m *Mux) handle(pattern string, handler http.Handler, mount bool) {
 	method, path, hasMethod := strings.Cut(pattern, " ")
 	if !hasMethod {
 		method, path = "*", pattern
 	}
 	rt := Route{Method: method, Pattern: path}
-	m.mux.Handle(pattern, decorate(rt, handler))
+	handler = decorate(rt, handler)
+	if !mount {
+		handler = gated(handler)
+	}
+	m.mux.Handle(pattern, handler)
 	m.routes = append(m.routes, rt)
 }
 
@@ -31,6 +44,21 @@ func (m *Mux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http
 func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) { m.mux.ServeHTTP(w, r) }
 
 func (m *Mux) Routes() []Route { return append([]Route(nil), m.routes...) }
+
+// GuardMux applies a route gate to a standard ServeMux using its own matcher.
+// The mux is immutable once mounted. It still sets its normal path values
+// when serving the request and handles redirects and method mismatches.
+func GuardMux(m *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, gatedRequest := r.Context().Value(gateKey{}).(routeGate); gatedRequest {
+			_, pattern := m.Handler(r)
+			r.Pattern = pattern
+			gated(m).ServeHTTP(w, r)
+			return
+		}
+		m.ServeHTTP(w, r)
+	})
+}
 
 // OpaqueChi returns Opaque(h) for a chi router and h otherwise. chi
 // records patterns without methods, so its subtree gets one identity.

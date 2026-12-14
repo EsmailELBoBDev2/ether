@@ -170,6 +170,7 @@ type Deps struct {
 	CreateDLNAGuest    func(context.Context) (*core.Viewer, error)
 	LocalIdentity      *identity.Local
 	IdentityGrants     *identity.Grants
+	OwnerAPIReady      func(context.Context) error
 	IdentityLimiter    *identity.LoginLimiter
 	// OwnerCredentialChanged runs after an owner local sign-in, setup and
 	// any local password change (the app refreshes the owner's recovery
@@ -448,6 +449,7 @@ type Handler struct {
 	portalPins     *pinHandles
 	linkPins       *pinHandles
 	authLimit      *authLimiter
+	ownerAPILimit  ownerAPILimiter
 	loginBodySlots chan struct{}
 	proxyHintNames proxyHintCache
 	imports        providerImports
@@ -541,6 +543,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		w.Header().Set("Cache-Control", "no-store")
+		if identity.IsOwnerAPICredential(tokenFromRequest(r)) {
+			r = h.admitOwnerAPI(w, r)
+			if r == nil {
+				return
+			}
+		}
 	}
 	h.mux.ServeHTTP(w, r)
 }
@@ -649,6 +657,11 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("POST /api/auth/pin", h.limitAuth(h.handleSignInStart))
 	mux.HandleFunc("POST /api/auth/pin/{handle}", requireCSRF(h.limitAuth(h.handleSignInPoll)))
 	api("GET /api/auth/lockouts", h.handleListLockouts)
+	if h.deps.IdentityGrants != nil {
+		api("GET /api/owner-api-tokens", h.handleOwnerAPITokens)
+		api("POST /api/owner-api-tokens", h.handleOwnerAPITokens)
+		api("DELETE /api/owner-api-tokens/{id}", h.handleOwnerAPITokens)
+	}
 	api("DELETE /api/auth/lockouts", h.handleClearAllLockouts)
 	api("DELETE /api/auth/lockouts/{key}", h.handleClearLockout)
 	mux.HandleFunc("POST /api/auth/session", h.limitAuth(h.handleSessionCreate))
@@ -791,9 +804,10 @@ func (h *Handler) routes() *route.Mux {
 
 	for path, handler := range h.deps.Extensions {
 		prefix := "/api/" + path
-		mounted := route.StripPrefix(prefix, route.OpaqueChi(handler))
+		handler = route.OpaqueChi(handler)
+		mounted := route.StripPrefix(prefix, ownerAPIMount(handler))
 		serve := h.requireAuth(mounted.ServeHTTP)
-		mux.Handle(prefix+"/", serve)
+		mux.HandleMount(prefix+"/", serve)
 		if path == "arr-integrations" {
 			mux.Handle("POST "+prefix+"/title", requireCSRF(func(w http.ResponseWriter, r *http.Request) {
 				if core.IsGrantCredential(tokenFromRequest(r)) {
@@ -807,7 +821,7 @@ func (h *Handler) routes() *route.Mux {
 		}
 		// Serve the subtree root directly. ServeMux's slash redirect otherwise
 		// loses the outer /ether prefix after the console strips it.
-		mux.Handle(prefix, h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleMount(prefix, h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 			next := r.Clone(r.Context())
 			u := *r.URL
 			u.Path = prefix + "/"

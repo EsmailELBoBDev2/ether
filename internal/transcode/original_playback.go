@@ -13,7 +13,7 @@ func OriginalPlaybackBudgetRejection(info core.MediaInfo, caps core.ClientCaps, 
 	if caps.EffectiveAlwaysEncodeVideo() {
 		reasons = append(reasons, "owner policy requires video encoding")
 	}
-	if caps.OwnerPlayback.Containers && !caps.SupportsContainer(info.Container) {
+	if caps.OwnerPlayback.Containers && (!info.Estimated || info.Container != "") && !caps.SupportsContainer(info.Container) {
 		reasons = append(reasons, "source container excluded by app compatibility override")
 	}
 	if v := info.Video(); v != nil {

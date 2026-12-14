@@ -3791,7 +3791,11 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		if (reason == "" || (videoOff && reason == ReasonAboveProfileMaxResolution)) &&
 			(autoStereo || videoOff || rcfg.PreferDirectVersions != "off" || menu || captureRanking || req.Client.PreferredSourceHeight >= 720) {
 			videoPenalty, audio, native = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted, copyOptions)
-			velaCompatibility := req.Client.Protocol == "vela" && sourceDecision.Compatibility != nil
+			// The original-file route needs probed media. A matching declaration
+			// keeps an estimated release eligible until those facts are available.
+			originalPendingProbe := (!probed || probe.Estimated) && sourceDecision.Options.DirectPlay &&
+				deviceCaps.OriginalSourceVideoCandidate(rel.Info.Container, rel.Info.VideoCodec)
+			velaCompatibility := req.Client.Protocol == "vela" && sourceDecision.Compatibility != nil && !originalPendingProbe
 			decoderCompatibility := copyFirst && sourceDecision.VideoCompatible != nil
 			if videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
 				facts := probe
@@ -4336,8 +4340,8 @@ func scoreReleaseWith(scorer *FormatScorer, rel core.Release, profile core.Quali
 	for _, id := range builtinFormatMatches(formatRel, profile, caps, facts) {
 		// An unsupported direct codec loses its positive ranking bonus. The
 		// owner's eligibility checks still see the actual source format.
-		if codec != "" && len(caps.VideoCodecs) > 0 && !caps.SupportsVideo(codec) &&
-			id == core.CodecFormat(codec) && profile.CustomFormatScores[id] > 0 {
+		if codec != "" && id == core.CodecFormat(codec) && profile.CustomFormatScores[id] > 0 &&
+			sourceCodecNeedsTranscode(formatRel.Info, caps) {
 			continue
 		}
 		if id == core.FormatRepackProper && revisionScored {

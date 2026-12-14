@@ -212,7 +212,7 @@ func parseName(name string) core.ReleaseInfo {
 		source = core.SourceBluRay
 	}
 	info.Source = overrideSource(source, spaced, floor)
-	info.NativeSource = parseNativeSource(metadata)
+	info.NativeSource = parseNativeSource(metadata, info.Source)
 	info.VideoCodec = parseVideoCodec(upper)
 	info.AudioCodec, info.Atmos = parseAudio(upper)
 	if m := reChannels.FindStringSubmatch(strings.ToUpper(spaced)); m != nil {
@@ -420,15 +420,19 @@ func overrideSource(source core.Source, spaced string, floor int) core.Source {
 }
 
 var (
-	telesyncTag = regexp.MustCompile(`(?i)\b(?:HD[ -]?TS|TSRIP|TELESYNC|TS)\b`)
-	telecineTag = regexp.MustCompile(`(?i)\b(?:HD[ -]?TC|TCRIP|TELECINE|TC)\b`)
+	telesyncTag = regexp.MustCompile(`(?i)\b(?:HD[ -]?TS|TSRIP|TELESYNC)\b`)
+	telecineTag = regexp.MustCompile(`(?i)\b(?:HD[ -]?TC|TCRIP|TELECINE)\b`)
 )
 
-func parseNativeSource(metadata string) core.NativeSource {
+func parseNativeSource(metadata string, source core.Source) core.NativeSource {
 	switch {
 	case telecineTag.MatchString(metadata):
 		return core.NativeSourceTelecine
 	case telesyncTag.MatchString(metadata):
+		return core.NativeSourceTelesync
+	case source == core.SourceCam && tokenIndex(metadata, "TC") >= 0:
+		return core.NativeSourceTelecine
+	case source == core.SourceCam && tokenIndex(metadata, "TS") >= 0:
 		return core.NativeSourceTelesync
 	case tokenIndex(metadata, "WORKPRINT") >= 0:
 		return core.NativeSourceWorkprint

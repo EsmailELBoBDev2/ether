@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -49,6 +50,13 @@ func NewRemoteCache(budget int64, client *http.Client) *RemoteCache {
 // NewBackedRemoteCache delegates to the shared memory and disk image store.
 func NewBackedRemoteCache(store *artwork.Images) *RemoteCache {
 	return &RemoteCache{store: store}
+}
+
+func (c *RemoteCache) GetCatalogPoster(ctx context.Context, title *core.Title, path, language string, width int) ([]byte, string, error) {
+	if c.store == nil {
+		return nil, "", core.ErrUnsupported
+	}
+	return c.store.GetCatalogPoster(ctx, title, path, language, width)
 }
 
 func (c *RemoteCache) IsImmutableURL(rawURL string) bool {

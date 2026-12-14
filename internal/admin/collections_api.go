@@ -90,6 +90,7 @@ func (h *Handler) collectionRoutes(mux *route.Mux, api func(string, http.Handler
 	api("POST /api/catalog/retier", h.handleResumeCatalogRetier)
 	api("POST /api/catalog/sync", h.handleStartCatalogSync)
 	api("POST /api/catalog/browse", h.handleCatalogBrowse)
+	api("GET /api/catalog/poster/{key}", h.handleCatalogPoster)
 	api("GET /api/catalog/interpret", h.handleCatalogInterpretCapability)
 	api("POST /api/catalog/interpret", h.handleCatalogInterpret)
 	api("POST /api/catalog/search", h.handleCatalogSearch)

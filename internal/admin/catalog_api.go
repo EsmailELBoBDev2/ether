@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -227,7 +228,16 @@ func (h *Handler) handleCatalogBrowse(w http.ResponseWriter, r *http.Request) {
 	if q.CursorPage && hasMore && len(page.Items) > 0 {
 		nextCursor = encodeCatalogCursor(q, page.Items[len(page.Items)-1].Key)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": cardsFor(page.Items), "total": page.Total, "totalExact": !q.NoTotal, "hasMore": hasMore, "nextCursor": nextCursor})
+	cards := cardsFor(page.Items)
+	if h.deps.CatalogPoster != nil {
+		for i, title := range page.Items {
+			if !title.Key.IsPluginKey() && (title.Type == core.TypeMovie || title.Type == core.TypeShow) &&
+				title.PosterPath != "" && title.ManualArtwork&(core.ManualPoster|core.ManualStill) == 0 {
+				cards[i].Poster = "/ether/api/catalog/poster/" + cards[i].Key + "?w=342"
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": cards, "total": page.Total, "totalExact": !q.NoTotal, "hasMore": hasMore, "nextCursor": nextCursor})
 }
 
 // ImageProxy serves TMDB artwork by path at the TMDB size covering w.
@@ -615,6 +625,27 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 // errImageNotFound and errInvalidImage are matched by message-agnostic
 // interfaces so the proxy can live in another package.
 var errBadImagePath = errors.New("path must be a TMDB image path like /abc123.jpg")
+
+func (h *Handler) handleCatalogPoster(w http.ResponseWriter, r *http.Request) {
+	key, err := core.ParseRatingKey(r.PathValue("key"))
+	if err != nil || h.deps.CatalogPoster == nil {
+		writeError(w, http.StatusNotFound, "not_found", "image not found")
+		return
+	}
+	width, _ := strconv.Atoi(r.URL.Query().Get("w"))
+	if width <= 0 || width > 4000 {
+		width = 500
+	}
+	data, ct, err := h.deps.CatalogPoster(r.Context(), key, width)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "image not found")
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Security-Policy", imageCSP)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+}
 
 // handleImage proxies TMDB artwork for the owner UI. It is public (images
 // are loaded by <img> tags, which cannot send the owner token) but only

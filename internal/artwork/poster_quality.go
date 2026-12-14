@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -19,11 +20,8 @@ func (im *Images) GetCatalogPoster(ctx context.Context, title *core.Title, path,
 			return im.Get(ctx, path, width)
 		}
 		if sizePath, ok := im.tmdbKeyFromURL(path); ok {
-			for i := range sizePath {
-				if sizePath[i] == '/' {
-					return im.Get(ctx, sizePath[i:], width)
-				}
-			}
+			_, filename, _ := strings.Cut(sizePath, "/")
+			return im.Get(ctx, "/"+filename, width)
 		}
 		return im.GetUntrustedURL(ctx, path)
 	}
@@ -34,7 +32,7 @@ func (im *Images) GetCatalogPoster(ctx context.Context, title *core.Title, path,
 		return data, ct, err
 	}
 
-	target := width
+	target := min(width, 780)
 	if target <= 0 {
 		target = 500
 	}

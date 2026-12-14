@@ -19,6 +19,20 @@ export type CatalogueCard = Pick<
   "key" | "title" | "poster" | "year" | "rating" | "runtimeMinutes" | "genres" | "summary"
 > & { type?: TitleCard["type"]; caption?: string };
 
+function sizedPoster(src: string | undefined, width: number): string | undefined {
+  if (!src?.startsWith("/ether/api/")) return src;
+  const url = new URL(src, window.location.origin);
+  if (
+    url.pathname.startsWith("/ether/api/catalog/poster/") ||
+    url.pathname === "/ether/api/image" ||
+    url.pathname === "/ether/api/image/generated"
+  ) {
+    url.searchParams.set("w", String(width));
+    return url.pathname + url.search;
+  }
+  return src;
+}
+
 export interface CatalogueResultsProps {
   items: CatalogueCard[];
   list: boolean;
@@ -62,7 +76,7 @@ export function CatalogueResults({
   const viewport = useRef<HTMLDivElement>(null);
   const scrollParent = useRef<HTMLElement | null>(null);
   const measureView = useRef<(() => void) | null>(null);
-  const [size, setSize] = useState({ width: 900, height: 640, top: 0 });
+  const [size, setSize] = useState({ width: 900, height: 640, top: 0, dpr: 1 });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focused, setFocused] = useState(0);
   const [columns, setColumns] = useState<string[]>([...LIST_COLUMNS]);
@@ -102,11 +116,15 @@ export function CatalogueResults({
       const edge = surface ? surface.getBoundingClientRect().top + surface.clientTop : 0;
       const next = {
         width: el.clientWidth || 900,
+        dpr: window.devicePixelRatio || 1,
         height: (surface ? surface.clientHeight : window.innerHeight) || 640,
         top: edge - el.getBoundingClientRect().top,
       };
       setSize((prev) =>
-        prev.width === next.width && prev.height === next.height && prev.top === next.top
+        prev.width === next.width &&
+        prev.height === next.height &&
+        prev.top === next.top &&
+        prev.dpr === next.dpr
           ? prev
           : next,
       );
@@ -136,7 +154,11 @@ export function CatalogueResults({
     return [...new Map(all.map((title) => [title.key, title])).values()];
   }, [pages, queryKey, loading, page, items]); // i18n: memo holds no copy
   const lanes = list ? 1 : Math.max(2, Math.floor(size.width / 165));
-  const rowHeight = list ? 84 : Math.round((size.width / lanes - 16) * 1.5) + 114;
+  const cardWidth = size.width / lanes - 16;
+  const rowHeight = list ? 84 : Math.round(cardWidth * 1.5) + 114;
+  // Use a shared width for each row and round up to avoid new cache entries
+  // for every single-pixel change in the console window.
+  const posterWidth = Math.min(4000, Math.max(64, Math.ceil((cardWidth * size.dpr) / 64) * 64));
   const rowCount = Math.ceil(titles.length / lanes);
   const firstRow = Math.max(0, Math.floor(size.top / rowHeight) - 2);
   const lastRow = Math.max(
@@ -376,7 +398,7 @@ export function CatalogueResults({
                   aria-label={t("Inspect {title}", { title: title.title })}
                 >
                   <Artwork
-                    src={title.poster}
+                    src={list ? title.poster : sizedPoster(title.poster, posterWidth)}
                     alt=""
                     title={title.title}
                     className="catalogue-result-artwork"

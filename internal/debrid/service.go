@@ -2604,6 +2604,15 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		torrentID = req.TorrentID
 	}
+	// The claim record of this acquisition's adds (claims.go): it records
+	// only, and never delays or refuses an add.
+	// A private release is a download only when its prepared request is
+	// not cached-only (it carries its trackers).
+	claimDownload := download && !req.CachedOnly
+	if !base.Private {
+		claimDownload = download
+	}
+	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
 	// The owner's Real-Debrid name list stops only the add request itself
@@ -2651,6 +2660,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			acq, err = e.p.Acquire(ctx, req)
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
+		req.claims.settle(acq, err)
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
 			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
@@ -2674,6 +2684,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		// One still downloading (pending) stays as it is.
 		req.TorrentID = ""
 		req.privateChecked = false
+		req.claims.setSite("readd")
 		id, release, cerr := s.reclaimOrFind(ctx, e, hash, torrentID, err)
 		if cerr == nil {
 			defer release()
@@ -3056,13 +3067,18 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID string, remove bool, mayRemove func(context.Context, string) bool) {
 	s.rememberBlocked(e, hash)
 	if remove && torrentID != "" {
+		removed, veto := false, ""
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		if mayRemove == nil || mayRemove(rctx, torrentID) {
 			if err := e.p.Remove(rctx, torrentID); err == nil {
+				removed = true
 				s.forgetTorrent(rctx, e.config().ID, hash)
 			}
+		} else {
+			veto = vetoInUse
 		}
 		cancel()
+		s.claimRemoval(e, torrentID, reasonBlockedLink, veto, removed)
 	}
 	s.log.Info("debrid provider blocks file", "provider", displayName(e.config()), "hash", hash)
 }

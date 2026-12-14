@@ -377,6 +377,27 @@ func (p *allDebrid) files(ctx context.Context, id string) ([]File, error) {
 	return out, nil
 }
 
+// adClaimAnswer is what an upload answer proves. An upload of a held hash
+// answers with the existing magnet and refreshes its date, so no date ever
+// proves who made it: only the full list read before the upload can.
+func adClaimAnswer(id string, added bool, baselineAt time.Time, failed []string) claimAnswer {
+	ans := claimAnswer{itemID: id, itemKind: itemTorrent, origin: originUnknown, proof: proofNone,
+		baselineAt: baselineAt, baselineComplete: !baselineAt.IsZero(), noDate: true}
+	switch {
+	case !added:
+		ans.origin, ans.proof = originReused, proofStrong
+		ans.evidence = map[string]string{"baseline": "held as failed"}
+	case !baselineAt.IsZero():
+		// The id was not in the list read before the upload.
+		ans.origin, ans.proof = originCreated, proofPartial
+		ans.evidence = map[string]string{"baseline": "lacked hash"}
+		if len(failed) > 0 {
+			ans.evidence["baseline"] = "held only failed copies"
+		}
+	}
+	return ans
+}
+
 func (p *allDebrid) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
 	return p.pace.acquireRemembered(ctx, req, p.opts.Now, p.acquire)
 }
@@ -393,6 +414,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 	id, added := req.TorrentID, false
 	ready := false
 	var failed []string
+	var baselineAt time.Time
 	if id == "" {
 		// An upload of a hash the account already holds can answer with the
 		// existing magnet's id, indistinguishable from a fresh add. Look the
@@ -400,23 +422,31 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 		if !addAllowed(ctx, lane.SiteADAcquire, lane.AddOnly) {
 			return nil, errBackgroundUndecided
 		}
+		listedAt := p.opts.Now()
 		if id, ready, failed, err = p.findHeld(ctx, req.InfoHash); err != nil {
 			return nil, err
 		}
+		baselineAt = listedAt
 	}
 	if id == "" {
 		add := apiRequest{method: http.MethodPost, path: "/v4/magnet/upload", form: url.Values{"magnets[]": {req.Magnet}}}
 		if len(req.torrentData) > 0 {
 			add = torrentUpload("/v4/magnet/upload/file", "files[]", req.torrentData)
 		}
-		data, err := p.do(ctx, add)
+		att := req.claims.begin()
+		data, err := p.do(att.bind(ctx), add)
 		if errors.Is(err, errDuplicateTorrent) {
 			id, ready, _, err = p.findHeld(ctx, req.InfoHash)
 			if err == nil && id == "" {
 				err = fmt.Errorf("alldebrid: torrent processing: %w", ErrPending)
 			}
+			if id != "" {
+				att.ack(claimAnswer{itemID: id, itemKind: itemTorrent, origin: originReconciled, proof: proofWeak,
+					evidence: map[string]string{"answer": "duplicate"}, noDate: true})
+			}
 		}
 		if err != nil {
+			att.fail(err)
 			return nil, err
 		}
 		if id == "" {
@@ -428,9 +458,10 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 			// when the upload answers with its id.
 			id, ready = ms[0].ID.String(), ms[0].Ready
 			added = !slices.Contains(failed, id)
+			att.ack(adClaimAnswer(id, added, baselineAt, failed))
 		}
 	}
-	cleanup := func() bool { return req.cleanupAdded(ctx, added, id, p.Remove) }
+	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	for polls := 0; !ready && polls < p.opts.ReadyPolls; polls++ {
 		st, err := p.status(ctx, id)
 		if err != nil {
@@ -446,7 +477,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 		if st.StatusCode > adStatusReady { // 5+ are errors
 			logProviderResponse(ctx, p.key, http.StatusOK, strconv.Itoa(st.StatusCode), "magnet failed")
 			p.list.forget(id)
-			cleanup()
+			cleanup(reasonFailedTrial)
 			var verdict error
 			switch st.StatusCode {
 			case 7, 10, 15: // no download or peers within the provider's window
@@ -466,7 +497,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 	}
 	if !ready {
 		err := fmt.Errorf("alldebrid: magnet is not ready: %w", core.ErrNotCached)
-		if req.CachedOnly && cleanup() {
+		if req.CachedOnly && cleanup(reasonUncachedTrial) {
 			return nil, err
 		}
 		return nil, pending(id, err)
@@ -480,7 +511,7 @@ func (p *allDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquire
 	}
 	chosen, err := req.Choose(files)
 	if err != nil {
-		cleanup()
+		cleanup(reasonFailedTrial)
 		return nil, err
 	}
 	p.list.remember(req.InfoHash, id)

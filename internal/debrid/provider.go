@@ -231,6 +231,9 @@ type AcquireRequest struct {
 	// matched the release): a provider answers errAddNameSkipped instead of
 	// sending an add request. A torrent already on the account is used.
 	skipAdd bool
+	// claims records each add this request sends (claims.go); nil records
+	// nothing.
+	claims *claimScope
 }
 
 // mayRemove reports whether a torrent added by this request may be removed.
@@ -238,14 +241,17 @@ func (r AcquireRequest) mayRemove(ctx context.Context, torrentID string) bool {
 	return r.MayRemove == nil || r.MayRemove(ctx, torrentID)
 }
 
-// cleanupAdded removes only items owned by this acquire, after checking active use.
-func (r AcquireRequest) cleanupAdded(ctx context.Context, added bool, id string, remove func(context.Context, string) error) bool {
-	if !added || !r.RemoveUncached {
+// cleanupAdded removes only items owned by this acquire, after checking
+// active use. reason is recorded on the item's claim with the outcome.
+func (r AcquireRequest) cleanupAdded(ctx context.Context, reason claimReason, added bool, id string, remove func(context.Context, string) error) bool {
+	att := r.claims.attemptFor(id)
+	att.noteTrial(reason)
+	if !added {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	return r.mayRemove(ctx, id) && remove(ctx, id) == nil
+	return r.removeTrial(ctx, att, reason, id, r.mayRemove, remove)
 }
 
 // recordPositionalCache leaves unanswered hashes unknown.
@@ -705,6 +711,10 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	}
 	// Provider API endpoints are fixed. Redirects would bypass pacing and
 	// could forward authentication to an unintended endpoint.
+	claimed := class == "add" || r.path == "/v1/streams"
+	if claimed {
+		claimSend(ctx) // queues the add's claim row right before it leaves; never waits
+	}
 	client := *hc
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resource := "debrid"
@@ -720,6 +730,10 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 		return 0, nil, fmt.Errorf("%w: %w", ErrTransport, sanitize(err))
 	}
 	defer resp.Body.Close()
+	if claimed {
+		date, _ := http.ParseTime(resp.Header.Get("Date"))
+		claimFrom(ctx).answer(resp.StatusCode, date)
+	}
 	delay := retryAfter(resp.Header.Get("Retry-After"))
 	if r.retryDelay != nil {
 		*r.retryDelay = delay

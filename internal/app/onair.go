@@ -26,7 +26,7 @@ import (
 func (a *App) buildOnAir() error {
 	o := onair.Options{OperatorPolicy: a.cfg.OperatorPolicy(), Enabled: func() bool { return a.livetv != nil && a.livetv.Enabled() }, Showcase: parityShowcase(), Changed: func(ctx context.Context) error {
 		if a.livetv != nil {
-			return a.livetv.RefreshGuide(ctx)
+			a.livetv.RequestGuideRefresh()
 		}
 		return nil
 	}, ReelsChanged: func(ctx context.Context) {

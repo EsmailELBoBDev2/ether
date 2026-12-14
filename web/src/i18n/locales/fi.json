@@ -4312,6 +4312,7 @@
   "m_0b127c86de2246": "Sekoitus",
   "m_0b1282bb927605": "Odotetaan Etherin yhdistyvän uudelleen…",
   "m_0b13525c68664c": "Elokuvien ja sarjojen indeksi",
+  "m_0b13dc7f240be2": "Valitse kirjastosta oikeantyyppinen tiedosto.",
   "m_0b14af5e7ce77d": "Ei viimeaikaisia toistoja",
   "m_0b14b340189d73": "Suodata plugineja",
   "m_0b16654f3ae22a": "ei selvää huippua",
@@ -6612,6 +6613,7 @@
   "m_1122e220b9e4a3": "{used} käytössä · {free} vapaana",
   "m_1123cdcd950d80": "Pidä keskeneräiset nimikkeet esilämmitettyinä",
   "m_11248332d9da39": "Valinnainen raja jaksoille. 0 käyttää elokuvan rajoja.",
+  "m_1124dbca91204c": "Tästä tiedostosta ei voitu poimia ääntä.",
   "m_1125226fed31ac": "Ota ne käyttöön Liitännäisissä, niin sen kanavat lisätään.",
   "m_112533f3049950": "Debrid-välimuistissa",
   "m_112731f3edf7ea": "Nimikkeen ikäraja ylittää sallitun rajan.",
@@ -9126,6 +9128,7 @@
   "m_178ddeecd1dbde": "Säilytysajan ulkopuolella",
   "m_178e122c5c2799": "Katselijan Etusivun kärjessä olevat nimikkeet jätetään tältä sivulta pois, jotta välilehden vaihto tuo aina jotain uutta.",
   "m_178e1484343e67": "Tarkistetaan tiedostojen tietoja · {done} / {total}",
+  "m_178e51976f9b11": "Tämä tiedosto on jo kirjastossa toisella tyypillä.",
   "m_178e5f518f2efb": {
     "one": "{count} formaatin vaihdos",
     "other": "{count} formaatin vaihdosta"

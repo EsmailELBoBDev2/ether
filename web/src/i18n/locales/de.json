@@ -4312,6 +4312,7 @@
   "m_0b127c86de2246": "Mischmodus",
   "m_0b1282bb927605": "Warten, bis Ether sich wieder verbindet…",
   "m_0b13525c68664c": "Film- und Serienindex",
+  "m_0b13dc7f240be2": "Wähle in der Bibliothek eine Datei des passenden Typs aus.",
   "m_0b14af5e7ce77d": "Keine letzten Wiedergaben",
   "m_0b14b340189d73": "Plugins filtern",
   "m_0b16654f3ae22a": "keine klare Spitze",
@@ -6612,6 +6613,7 @@
   "m_1122e220b9e4a3": "{used} belegt · {free} frei",
   "m_1123cdcd950d80": "Begonnene Titel vorgewärmt halten",
   "m_11248332d9da39": "Optionale Grenze für Folgen. 0 verwendet die Filmgrenzen.",
+  "m_1124dbca91204c": "Der Ton konnte aus dieser Datei nicht übernommen werden.",
   "m_1125226fed31ac": "Aktiviere sie unter Plugins, um die Kanäle hinzuzufügen.",
   "m_112533f3049950": "Im Debrid-Cache",
   "m_112731f3edf7ea": "Die Altersfreigabe des Titels liegt über der Grenze.",
@@ -9126,6 +9128,7 @@
   "m_178ddeecd1dbde": "Außerhalb der Aufbewahrung",
   "m_178e122c5c2799": "Titel, die beim Zuschauer oben auf der Startseite stehen, fehlen hier. So gibt es beim Tabwechsel immer etwas Neues.",
   "m_178e1484343e67": "Dateidetails werden geprüft · {done} / {total}",
+  "m_178e51976f9b11": "Diese Datei ist bereits unter einem anderen Typ in der Bibliothek vorhanden.",
   "m_178e5f518f2efb": {
     "one": "{count} Formatwechsel",
     "other": "{count} Formatwechsel"

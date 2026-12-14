@@ -4312,6 +4312,7 @@
   "m_0b127c86de2246": "Overvloeien",
   "m_0b1282bb927605": "Wachten tot Ether weer verbinding maakt…",
   "m_0b13525c68664c": "Film- en serie-index",
+  "m_0b13dc7f240be2": "Kies een bestand van het juiste type uit de bibliotheek.",
   "m_0b14af5e7ce77d": "Geen recente weergaven",
   "m_0b14b340189d73": "Plugins filteren",
   "m_0b16654f3ae22a": "geen duidelijke piek",
@@ -6612,6 +6613,7 @@
   "m_1122e220b9e4a3": "{used} gebruikt · {free} vrij",
   "m_1123cdcd950d80": "Titels in uitvoering warm houden",
   "m_11248332d9da39": "Optionele grens voor afleveringen. 0 gebruikt de filmgrenzen.",
+  "m_1124dbca91204c": "Het geluid kon niet uit dit bestand worden gehaald.",
   "m_1125226fed31ac": "Zet ze aan bij Plugins om de zenders toe te voegen.",
   "m_112533f3049950": "In de debridcache",
   "m_112731f3edf7ea": "De classificatie van de titel ligt boven de limiet.",
@@ -9126,6 +9128,7 @@
   "m_178ddeecd1dbde": "Buiten bewaartermijn",
   "m_178e122c5c2799": "Titels bovenaan Home van de kijker blijven weg van deze pagina. Zo ziet de kijker altijd iets nieuws bij het wisselen van tabblad.",
   "m_178e1484343e67": "Bestandsdetails controleren · {done} / {total}",
+  "m_178e51976f9b11": "Dit bestand staat al als een ander type in de bibliotheek.",
   "m_178e5f518f2efb": {
     "one": "{count} formaatwijziging",
     "other": "{count} formaatwijzigingen"

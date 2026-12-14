@@ -4316,6 +4316,7 @@
   "m_0b127c86de2246": "Blend",
   "m_0b1282bb927605": "Waiting for Ether to reconnect…",
   "m_0b13525c68664c": "Movies & shows index",
+  "m_0b13dc7f240be2": "Choose a file of the right type from the Library.",
   "m_0b14af5e7ce77d": "No recent plays",
   "m_0b14b340189d73": "Filter plugins",
   "m_0b16654f3ae22a": "no clear peak",
@@ -6619,6 +6620,7 @@
   "m_1122e220b9e4a3": "{used} used · {free} free",
   "m_1123cdcd950d80": "Keep in-progress titles warm",
   "m_11248332d9da39": "Optional override for TV episodes. 0 uses the movie limits.",
+  "m_1124dbca91204c": "Sound could not be taken from this file.",
   "m_1125226fed31ac": "Switch them on in Plugins to add its channels.",
   "m_112533f3049950": "Cached on debrid",
   "m_112731f3edf7ea": "The title is rated above its limit.",
@@ -9136,6 +9138,7 @@
   "m_178ddeecd1dbde": "Past retention",
   "m_178e122c5c2799": "Titles the viewer's Home leads with stay off this page, so switching tabs always shows something new.",
   "m_178e1484343e67": "Checking file details · {done} / {total}",
+  "m_178e51976f9b11": "This file is already in the Library under a different type.",
   "m_178e5f518f2efb": {
     "one": "{count} format change",
     "other": "{count} format changes"

@@ -4312,6 +4312,7 @@
   "m_0b127c86de2246": "Karıştırma",
   "m_0b1282bb927605": "Ether'in yeniden bağlanması bekleniyor…",
   "m_0b13525c68664c": "Film ve dizi dizini",
+  "m_0b13dc7f240be2": "Kitaplıktan doğru türde bir dosya seçin.",
   "m_0b14af5e7ce77d": "Yakın zamanda oynatma yok",
   "m_0b14b340189d73": "Eklentileri filtrele",
   "m_0b16654f3ae22a": "belirgin bir zirve yok",
@@ -6603,6 +6604,7 @@
   "m_1122e220b9e4a3": "{used} kullanımda · {free} boş",
   "m_1123cdcd950d80": "Devam eden başlıkları hazır tut",
   "m_11248332d9da39": "Bölümler için isteğe bağlı sınır. 0 film sınırlarını kullanır.",
+  "m_1124dbca91204c": "Bu dosyadan ses alınamadı.",
   "m_1125226fed31ac": "Kanallarını eklemek için Eklentiler'den açın.",
   "m_112533f3049950": "Debrid önbelleğinde",
   "m_112731f3edf7ea": "İçeriğin derecelendirmesi sınırın üstünde.",
@@ -9114,6 +9116,7 @@
   "m_178ddeecd1dbde": "Saklama süresi dışında",
   "m_178e122c5c2799": "İzleyicinin Ana Sayfasının başında gösterilen başlıklar burada görünmez. Böylece sekme değiştirince her zaman yeni içerikler görünür.",
   "m_178e1484343e67": "Dosya ayrıntıları kontrol ediliyor · {done} / {total}",
+  "m_178e51976f9b11": "Bu dosya kitaplıkta zaten başka bir tür olarak bulunuyor.",
   "m_178e5f518f2efb": {
     "one": "{count} biçim değişikliği",
     "other": "{count} biçim değişikliği"

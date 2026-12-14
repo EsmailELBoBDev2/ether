@@ -156,6 +156,7 @@ type Service struct {
 	renderTimes   map[string]time.Duration
 	progress      map[string]*Progress
 	lookJobs      map[string][]string
+	lookRevision  uint64
 	importCancels map[string]context.CancelFunc
 	jobs          chan renderJob
 	clipJobs      chan renderJob
@@ -998,13 +999,18 @@ func (s *Service) watchUpcoming() {
 		// On a standalone server, s.looks is loaded in New() and updated by
 		// SaveLook/DeleteLook; only clustered servers need a database reload.
 		if s.o.Members != nil {
+			s.mu.Lock()
+			revision := s.lookRevision
+			s.mu.Unlock()
 			if ls, e := s.Looks(s.ctx); e == nil {
 				snapshot := map[string]Look{}
 				for _, l := range ls {
 					snapshot[l.ID] = l
 				}
 				s.mu.Lock()
-				s.looks = snapshot
+				if revision == s.lookRevision {
+					s.looks = snapshot
+				}
 				s.evict()
 				s.evictLinksLocked("")
 				s.mu.Unlock()
@@ -1495,11 +1501,13 @@ func (s *Service) loadAssets(ctx context.Context, j *renderJob) error {
 	for k, d := range j.Request.Art {
 		refs[k] = d
 	}
-	collectSceneAssets(j.Doc.Layers, j.Bind.Bindings, refs)
-	for _, key := range []string{"type.display", "type.mono", "type.body", "logo", "brand.logo"} {
+	kinds := collectSceneAssets(j.Doc.Layers, j.Bind.Bindings, refs)
+	for key, kind := range map[string]string{
+		"type.display": "font", "type.mono": "font", "type.body": "font", "logo": "image", "brand.logo": "image",
+	} {
 		d, _ := j.Bind.Tokens[key].(string)
-		if len(d) == 64 {
-			refs[d] = d
+		if assetDigest(d) {
+			refs[d], kinds[d] = d, kind
 		}
 	}
 	for slot, d := range refs {
@@ -1511,7 +1519,7 @@ func (s *Service) loadAssets(ctx context.Context, j *renderJob) error {
 			j.Bind.Slots[slot] = d
 			continue
 		}
-		if len(d) != 64 {
+		if !assetDigest(d) {
 			if d != "" && s.o.Artwork != nil {
 				im, e := s.o.Artwork(ctx, d)
 				if e != nil {
@@ -1532,6 +1540,13 @@ func (s *Service) loadAssets(ctx context.Context, j *renderJob) error {
 		var kind, mime string
 		if e := s.db.QueryRowContext(ctx, "SELECT kind,mime FROM onair_assets WHERE digest=?", d).Scan(&kind, &mime); e != nil {
 			return e
+		}
+		expected := kinds[d]
+		if expected == "" {
+			expected = "image"
+		}
+		if kind != expected {
+			return assetProblem{copy: invalidAssetChoice}
 		}
 		b, e := s.assetBytes(ctx, d)
 		if e != nil {

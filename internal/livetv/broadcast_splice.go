@@ -36,12 +36,13 @@ type pumped struct {
 }
 
 type decoderPump struct {
-	dec         transcode.Decoder
-	ch          chan pumped
-	cancel      context.CancelFunc
-	held        *pumped // a candidate's first picture, kept until the switch
-	opened      time.Time
-	changeNoted bool // debounce this decoder's selected-stream starvation signature
+	dec          transcode.Decoder
+	ch           chan pumped
+	cancel       context.CancelFunc
+	held         *pumped // a candidate's first picture, kept until the switch
+	opened       time.Time
+	changeNoted  bool // debounce this decoder's selected-stream starvation signature
+	forSlowVideo bool
 }
 
 func startPump(parent context.Context, dec transcode.Decoder) *decoderPump {
@@ -79,6 +80,10 @@ type starving interface {
 	StarvingErrors() (time.Duration, bool)
 }
 
+type slowLiveVideoRetrier interface {
+	RetrySlowLiveVideo() bool
+}
+
 // pull is the next picture of the current decoder, splicing a live-edge
 // candidate in when the current one starves.
 func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame, error) {
@@ -92,6 +97,22 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 	defer tick.Stop()
 	failed := d.cur.ch == nil
 	for {
+		if d.cand != nil && time.Since(d.cand.opened) >= steadyFirstFrameRejoin {
+			d.cand.close()
+			d.cand = nil
+			if failed {
+				return transcode.RawFrame{}, errSteadyStarved
+			}
+		}
+		if !failed && d.cand == nil && d.slowVideo.Swap(false) {
+			if source, ok := d.cur.dec.(slowLiveVideoRetrier); ok && source.RetrySlowLiveVideo() {
+				d.lastCandidate = time.Now()
+				if dec, err := d.reopen(); err == nil {
+					d.cand = startPump(d.life, dec)
+					d.cand.forSlowVideo = true
+				}
+			}
+		}
 		var candidate chan pumped
 		if d.cand != nil && d.cand.held == nil {
 			candidate = d.cand.ch
@@ -117,7 +138,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			d.cur.ch = nil
 		case r := <-candidate:
 			if r.err != nil {
-				storm := errors.Is(r.err, transcode.ErrInputChanged) && d.noteChange(d.cand)
+				storm := !d.cand.forSlowVideo && errors.Is(r.err, transcode.ErrInputChanged) && d.noteChange(d.cand)
 				d.cand.close()
 				d.cand = nil
 				if storm {
@@ -145,8 +166,11 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			open, switchAfter = spliceOpenAfter, spliceSwitchAfter
 		}
 		switch {
-		case d.cand != nil && d.cand.held != nil && (failed || starved >= switchAfter):
-			if d.noteChange(d.cur) {
+		case d.cand != nil && d.cand.held != nil && (d.cand.forSlowVideo || failed || starved >= switchAfter):
+			reason := "stream change"
+			if d.cand.forSlowVideo && !failed {
+				reason = "decoder could not keep up with live video"
+			} else if d.noteChange(d.cur) {
 				return transcode.RawFrame{}, errSteadyChangeStorm
 			}
 			frame := d.cand.held.frame
@@ -156,14 +180,8 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			d.decoder = d.cand.dec
 			d.decoderMu.Unlock()
 			d.cur, d.cand = d.cand, nil
-			d.planner.logger().Info("live input spliced to a new decoder", "input", d.sourceID, "reason", "stream change", "starved", starved, "confirmed", failed)
+			d.planner.logger().Info("live input spliced to a new decoder", "input", d.sourceID, "reason", reason, "starved", starved, "confirmed", failed)
 			return frame, nil
-		case d.cand != nil && time.Since(d.cand.opened) >= steadyFirstFrameRejoin:
-			d.cand.close()
-			d.cand = nil
-			if failed {
-				return transcode.RawFrame{}, errSteadyStarved
-			}
 		case d.cand == nil && (failed || starved >= open) && time.Since(d.lastCandidate) >= spliceRetryAfter:
 			d.lastCandidate = time.Now()
 			if dec, err := d.reopen(); err == nil {
@@ -171,7 +189,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			} else if failed {
 				return transcode.RawFrame{}, err
 			}
-		case d.cand != nil && !failed && starved == 0 && time.Since(d.cand.opened) >= spliceRecovered:
+		case d.cand != nil && !d.cand.forSlowVideo && !failed && starved == 0 && time.Since(d.cand.opened) >= spliceRecovered:
 			d.cand.close()
 			d.cand = nil
 		}

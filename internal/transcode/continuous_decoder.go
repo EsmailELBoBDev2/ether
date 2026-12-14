@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 type decoderBuffer struct {
@@ -30,6 +32,7 @@ type continuousDecoder struct {
 	closeOnce        sync.Once
 	releaseLookahead func()
 	videoPool        *rawVideoPool
+	videoRoute       core.HWAccel
 	hardwareFault    chan struct{}
 	faultOnce        sync.Once
 	faultReason      string // published by closing hardwareFault
@@ -147,9 +150,10 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	// ahead of the sockets by its own queues, so stamps may lead pictures by
 	// dozens; the queue holds far more than that.
 	pts := make(chan time.Duration, 4096)
-	d := &continuousDecoder{}
+	d := &continuousDecoder{videoRoute: core.HWAccel{Name: AccelNone}}
 	if len(hardware.input) > 0 {
 		d.hardwareFault = make(chan struct{})
+		d.videoRoute = st.hw
 	}
 	d.audioStart.Store(-1)
 	cmd := Command{Path: st.ffmpeg, Args: args, hardwareDevice: st.hw.Device}
@@ -581,8 +585,8 @@ func (d *continuousDecoder) Close() error {
 
 // Diagnostics reports bounded decoder progress without exposing the input URL.
 func (d *continuousDecoder) Diagnostics() string {
-	return fmt.Sprintf("videoFrames=%d audioTicks=%d assembled=%d ptsLines=%d stage=%d ptsQ=%d vq=%d aq=%d queued=%d fillSkipped=%d lastPTS=%s exited=%t stderr=%s",
-		d.reads[0].Load(), d.reads[1].Load(), d.assembled.Load(), d.ptsLines.Load(), d.stage.Load(), len(d.ptsQ), len(d.vq), len(d.aq), len(d.frames),
+	return fmt.Sprintf("videoBackend=%s videoFrames=%d audioTicks=%d assembled=%d ptsLines=%d stage=%d ptsQ=%d vq=%d aq=%d queued=%d fillSkipped=%d lastPTS=%s exited=%t stderr=%s",
+		d.videoRoute.Name, d.reads[0].Load(), d.reads[1].Load(), d.assembled.Load(), d.ptsLines.Load(), d.stage.Load(), len(d.ptsQ), len(d.vq), len(d.aq), len(d.frames),
 		d.fillSkipped.Load(), time.Duration(d.lastPTS.Load()), d.processExited(), d.stderr.String())
 }
 

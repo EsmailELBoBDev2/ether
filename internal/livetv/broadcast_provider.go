@@ -769,14 +769,19 @@ func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, l
 	c := p.channel
 	life, cancel := context.WithCancel(ctx)
 	var reopen func() (transcode.Decoder, error)
+	var inputHealth func() UpstreamHealth
 	var provider servingProvider
 	if link != nil {
 		reopen = func() (transcode.Decoder, error) { return p.startDecoder(life, link, true) }
+		inputHealth = func() UpstreamHealth {
+			h, _ := p.s.inputHealth(link.ss)
+			return h
+		}
 		if g := p.s.sessionGrant(link.ss); g != nil {
 			provider = g.provider
 		}
 	}
-	return &providerBroadcastDecoder{reopen: reopen, life: life, cancel: cancel, decoder: d, planner: p, provider: provider, sourceID: src.ID, firstFrame: firstFrame, started: time.Now(), frame: time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum), ready: func() {}, healthy: func() {
+	return &providerBroadcastDecoder{reopen: reopen, inputHealth: inputHealth, life: life, cancel: cancel, decoder: d, planner: p, provider: provider, sourceID: src.ID, firstFrame: firstFrame, started: time.Now(), frame: time.Second * time.Duration(p.format.FPSDen) / time.Duration(p.format.FPSNum), ready: func() {}, healthy: func() {
 		p.s.recordSourceHealth(c.ID, src, nil, true)
 		p.mu.Lock()
 		p.ladder.delivered(src.ID)
@@ -969,6 +974,15 @@ type providerBroadcastDecoder struct {
 	nextMu        sync.Mutex // protects splice state during Next and Close
 	lastCandidate time.Time
 	changeAired   int64 // aired ticks at the previous distinct change
+	slowVideo     atomic.Bool
+	decodedPairs  atomic.Int64
+	// Only the output clock samples decoding throughput.
+	inputHealth        func() UpstreamHealth
+	decodeSampleAt     time.Time
+	decodeWindowAt     time.Time
+	decodeWindowPairs  int64
+	decodeWindowHealth UpstreamHealth
+	decodeSlowReported bool
 }
 
 func (d *providerBroadcastDecoder) currentDecoder() transcode.Decoder {
@@ -1029,6 +1043,7 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			d.planner.logger().Debug("live input first picture", "input", d.sourceID, "waited", time.Since(d.started), "skippedAired", d.skipped, "pts", frame.SourcePTS, "floor", floor, "decoder", details)
 		}
 		d.once.Do(d.ready)
+		d.decodedPairs.Add(1)
 		return frame, nil
 	}
 }

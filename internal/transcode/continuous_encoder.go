@@ -572,6 +572,13 @@ func (e *continuousEncoder) Segments() SegmentIndex { return e.index }
 // RecentPublishLag is the worst publication lag within about the last minute.
 func (e *continuousEncoder) RecentPublishLag() time.Duration { return e.index.RecentLag() }
 func (e *continuousEncoder) RealtimeSpeed() float64          { return math.Float64frombits(e.speed.Load()) }
+func (e *continuousEncoder) VideoBackend() string {
+	if c := e.currentChild(); c != nil {
+		return c.accel.Name
+	}
+	return ""
+}
+
 func (e *continuousEncoder) Diagnostics() string {
 	progress := map[string]string{}
 	if c := e.currentChild(); c != nil && c.proc != nil && c.proc.stderr != nil {

@@ -80,6 +80,10 @@ var (
 	// is not jitter. Bursty providers (HLS segments restreamed as TS) raise a
 	// tap's threshold toward tapStallMax as healthy inter-burst gaps are seen.
 	tapStallAfter = 2 * time.Second
+	// Give an unmeasured two-second burst one watchdog interval to arrive.
+	// The first short read may start partway through a provider batch, so
+	// its media duration alone cannot establish the sender's cadence.
+	tapWatchInterval = 250 * time.Millisecond
 	// tapStallMax caps the learned threshold and burst estimate. Only
 	// measured ring reserve can justify a longer wait.
 	tapStallMax = 8 * time.Second
@@ -2017,6 +2021,9 @@ func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration
 	if limit > tapStallAfter && t.body != nil && t.epochBytes > 0 && !t.failed && minDepth > tapStallRunwayFloor {
 		return tapStallDeadline
 	}
+	if t.stallAfter <= tapStallAfter {
+		limit = max(limit, tapStallAfter+tapWatchInterval)
+	}
 	return min(limit, tapStallMax)
 }
 
@@ -2179,7 +2186,7 @@ func (t *upstreamTap) capacityLocked() time.Duration {
 // allow, and only cuts a quiet connection on a single-connection account after
 // tapQuietCutAfter so transient silences resume without a teardown.
 func (t *upstreamTap) watch() {
-	tick := time.NewTicker(250 * time.Millisecond)
+	tick := time.NewTicker(tapWatchInterval)
 	defer tick.Stop()
 	for {
 		select {
@@ -2195,9 +2202,9 @@ func (t *upstreamTap) watch() {
 		now := time.Now()
 		decision := t.stallDecisionLocked(now)
 		silence, thresh := decision.silence, decision.threshold
-		pictureThreshold := decision.pictureThreshold
-		picStall := t.body != nil && len(t.active) > 0 && t.minDepthLocked() == 0 && silence >= broadcastStall &&
-			(pictureThreshold <= tapStallAfter || silence >= pictureThreshold)
+		// A speculative replacement is also a real reconnect when it wins.
+		// Let a drained reader wait for an ordinary burst before racing.
+		picStall := t.body != nil && len(t.active) > 0 && t.minDepthLocked() == 0 && silence >= decision.pictureThreshold
 		stall := !t.stalled && t.body != nil && silence >= thresh
 		if stall {
 			if t.reconnects > 0 && silence >= tapStallMax && t.ts != nil &&

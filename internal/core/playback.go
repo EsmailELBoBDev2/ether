@@ -724,6 +724,9 @@ type SourceDecision struct {
 	// VideoCompatible checks declared decoder restrictions that apply to
 	// both native and remuxed video, using media metadata alone.
 	VideoCompatible func(MediaInfo, ClientCaps) bool
+	// OriginalCompatible checks the separate original-file decoder path.
+	// Resolver estimates may nominate a candidate; preparation checks its probe.
+	OriginalCompatible func(MediaInfo, ClientCaps) bool
 }
 
 // WithSourceDecision carries the playback request's output permissions

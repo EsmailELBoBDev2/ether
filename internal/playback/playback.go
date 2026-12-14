@@ -421,6 +421,7 @@ type flightKey struct {
 	exact             bool
 	deferSupersession bool
 	detail            bool
+	noVideoTranscode  bool
 }
 
 type warmBudgetKey struct {
@@ -1113,7 +1114,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 		storedTitle != nil && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: storedTitle, Client: caps, User: user})
 	fits := func(s *session, prefer string) bool {
-		if !m.sessionFitsSelection(s, caps, prefer, exact) {
+		if !m.sessionFitsSelection(ctx, s, caps, prefer, exact) {
 			return false
 		}
 		if !recheckLocal || exact || !isAutoVersionSelector(prefer) || s.id == reuseID ||
@@ -1303,7 +1304,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// A chapter read can open an existing source but cannot trial-add one.
 	// Play must be able to resolve independently if the read found nothing.
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage}
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode}
 	f := m.flights[fk]
 	if f == nil && !deferSupersession {
 		// Join the bounded decision wait (PrepareWithin) already preparing
@@ -1389,7 +1390,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	var prior *flight
 	if play && caps.Protocol == "plex" && caps.ClientID != "" && !detail {
-		prior = m.holdAbandonedPrepareLocked(id, f, caps, prefer, exact)
+		prior = m.holdAbandonedPrepareLocked(ctx, id, f, caps, prefer, exact)
 		if prior != nil {
 			defer m.releaseAbandonedPrepare(prior)
 		}

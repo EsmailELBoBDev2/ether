@@ -3529,8 +3529,9 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 	}
 	policy, hot, exclude, rcfg, wanted, accepted := env.policy, env.hot, env.exclude, env.rcfg, env.wanted, env.accepted
 	copyFirst := !videoOff && !menu && pinID == "" && foregroundVideoCopy(ctx, req, rcfg.PreferDirectVersions)
+	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	captureRanking := reuseRanking && !menu && !copyFirst && env.hot == nil && env.skipPreference == "" && ctx.Value(usenetRoutingKey{}) == nil &&
-		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio()
+		!core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && sourceDecision.OriginalCompatible == nil
 	deviceCaps, deviceRemoteCap := devicePlaybackCaps(req.Client, remoteCap, videoOff)
 	if !req.Client.Download && core.IsAutoVersionSelector(req.Prefer) && req.Client.PreferredSourceHeight >= 720 {
 		// Judge Auto copy at the requested output limits. Keep decoder-only
@@ -3540,7 +3541,6 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			deviceCaps.MaxHeight = req.Client.PreferredSourceHeight
 		}
 	}
-	sourceDecision, hasSourceDecision := core.PlaybackSourceDecision(ctx)
 	var copyOptions *core.DecideOptions
 	if copyFirst {
 		deviceCaps, deviceRemoteCap = req.Client, remoteCap
@@ -3793,12 +3793,15 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			videoPenalty, audio, native = releaseDevicePenalties(rel, t, deviceCaps, deviceRemoteCap, probe, probed, rcfg.PreferDirectVersions != "off", wanted, copyOptions)
 			velaCompatibility := req.Client.Protocol == "vela" && sourceDecision.Compatibility != nil
 			decoderCompatibility := copyFirst && sourceDecision.VideoCompatible != nil
-			if videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
+			originalCompatibility := reason == "" && sourceDecision.OriginalCompatible != nil
+			if originalCompatibility || videoPenalty == 0 && (velaCompatibility || decoderCompatibility) {
 				facts := probe
 				if !probed && (rel.Info.DolbyVision || rel.Info.HDR10 || rel.Info.VideoCodec != "") {
 					facts = estimateVariantInfo(t, sizedForEpisode(rel), wanted)
 				}
-				if v := facts.Video(); v != nil {
+				if originalCompatibility && sourceDecision.OriginalCompatible(facts, deviceCaps) {
+					videoPenalty, audio, native = 0, audioCopies, true
+				} else if v := facts.Video(); v != nil && videoPenalty == 0 {
 					needsEncode := decoderCompatibility && !sourceDecision.VideoCompatible(facts, deviceCaps)
 					if !needsEncode && velaCompatibility {
 						d := sourceDecision.Compatibility(facts, &core.Resolution{Title: t.Key, Release: rel, HealthVerified: verifiedIDs[rel.ID]}, deviceCaps)

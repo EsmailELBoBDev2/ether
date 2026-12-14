@@ -1257,6 +1257,22 @@ func (b *Broker) decideProfile(ps *core.PlaySession, req frontend.PlanRequest) (
 	return b.decideProfileOutput(ps, req)
 }
 
+func (b *Broker) allowsOriginalRuntime(info core.MediaInfo, req frontend.PlanRequest, separateImage bool) bool {
+	original := req.Intent.OriginalPlayback
+	if req.Protocol != "vela" || req.Channel != "" || !req.Intent.Options.DirectPlay || !original.Valid() ||
+		(!separateImage && selectedImageSubtitleNeedsConversion(info, req)) || len(b.originalBudgetRejection(info, req)) != 0 {
+		return false
+	}
+	if !original.Supports(info, req.Intent.Options.AudioStream) &&
+		!(b.AudioFallbackAvailable() && original.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && original.SupportsVideo(info)) {
+		return false
+	}
+	v := info.Video()
+	return v == nil || !v.DolbyVision || v.DolbyVisionProfile != 7 ||
+		!req.Caps.DV81Declared && !slices.Contains(req.Caps.DVProfileVariants, "8.1") ||
+		b.deps.Transcoder == nil || !b.deps.Transcoder.Decide(info, req.Caps, req.Intent.Options).ConvertDolbyVision
+}
+
 func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequest) (core.Decision, error) {
 	if ps == nil {
 		return core.Decision{}, core.ErrNotFound
@@ -1279,14 +1295,10 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		}
 	}
 	separateImage := velaImageSubtitleSeparate(ps.Info, req)
-	if !requiresRemux && req.Protocol == "vela" && req.Channel == "" && req.Intent.Options.DirectPlay && (separateImage || !selectedImageSubtitleNeedsConversion(ps.Info, req)) && len(b.originalBudgetRejection(ps.Info, req)) == 0 && (req.Intent.OriginalPlayback.Supports(ps.Info, req.Intent.Options.AudioStream) || (b.AudioFallbackAvailable() && req.Intent.OriginalPlayback.SupportsAudio("aac") && (req.Intent.AllowTranscoding == nil || *req.Intent.AllowTranscoding) && req.Intent.OriginalPlayback.SupportsVideo(ps.Info))) {
-		if v := ps.Info.Video(); v == nil || !v.DolbyVision || v.DolbyVisionProfile != 7 ||
-			!req.Caps.DV81Declared && !slices.Contains(req.Caps.DVProfileVariants, "8.1") ||
-			b.deps.Transcoder == nil || !b.deps.Transcoder.Decide(ps.Info, req.Caps, req.Intent.Options).ConvertDolbyVision {
-			d := directFileDecision(ps.Info, req.Intent.Options)
-			d.Reason = "original_runtime"
-			return d, nil
-		}
+	if !requiresRemux && b.allowsOriginalRuntime(ps.Info, req, separateImage) {
+		d := directFileDecision(ps.Info, req.Intent.Options)
+		d.Reason = "original_runtime"
+		return d, nil
 	}
 
 	rejected := []frontend.RejectedPlaybackPath{{Path: "original", Reasons: b.originalRejection(ps.Info, req)}}

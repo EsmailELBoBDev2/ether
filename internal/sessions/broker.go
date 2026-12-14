@@ -749,6 +749,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		// Carry the request limit into release ranking, preparation and source
 		// recovery without saving it as a device capability.
 		req.Caps.NoVideoTranscode = true
+		if req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
+			req.Caps.DeferSourceCodecValidation = true
+		}
 	}
 	if b.deps.BitrateLimit != nil {
 		limit := b.deps.BitrateLimit(v)
@@ -1105,6 +1108,9 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		req.ExpectedSourceETag == "" {
 		ctx = b.withSourceDecision(ctx, req)
 	}
+	if conversionForbidden && req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
+		ctx = b.withOriginalSource(ctx, copyRequest(req))
+	}
 	if (play && req.Intent.ViewerPlay && !req.Intent.Queued) || core.PrerollPreparation(ctx) {
 		ctx = core.WithExplicitPlay(ctx)
 	}
@@ -1453,6 +1459,9 @@ func (b *Broker) Open(ctx context.Context, req frontend.OpenRequest) (openedSess
 	b.mu.Unlock()
 	if !ok {
 		return frontend.Session{}, core.ErrUnauthorized
+	}
+	if p.request.Intent.AllowTranscoding != nil && !*p.request.Intent.AllowTranscoding {
+		defer func() { openErr = frontend.WithoutPlaybackConversion(openErr) }()
 	}
 	var failureTitle *core.Title
 	var failureReason error

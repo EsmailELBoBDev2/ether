@@ -64,7 +64,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 	// If the existing session does not fit the requested version or a newer
 	// remembered choice, stop it (for non-deferred callers) and open fresh.
 	if s := m.byIdent[id]; s != nil && !s.closed {
-		fits := m.sessionFitsSelection(s, caps, prefer, exact)
+		fits := m.sessionFitsSelection(ctx, s, caps, prefer, exact)
 		if fits && prefer == "" {
 			if g := s.current(); g != nil && !m.rememberedChoiceAllows(s, g.releaseID()) {
 				fits = false
@@ -87,7 +87,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 			return nil, errors.New("playback: shutting down")
 		}
 	}
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession}
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, noVideoTranscode: caps.NoVideoTranscode}
 	m.admitForegroundWarmLocked(id)
 	f := m.flights[fk]
 	if f == nil {

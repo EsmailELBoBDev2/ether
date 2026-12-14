@@ -472,9 +472,7 @@ func (h *dryRunHost) CallHost(ctx context.Context, name string, raw json.RawMess
 		var rawVal json.RawMessage
 		if len(args) > 1 {
 			rawVal = args[1]
-			if json.Unmarshal(args[1], &val) != nil {
-				val = string(args[1])
-			}
+			val = plugins.DecodeKVValue(rawVal)
 		}
 		if len(rawVal) == 0 {
 			rawVal, _ = json.Marshal(val)

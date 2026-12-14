@@ -1150,6 +1150,13 @@ func (s *Studio) Journal(_ context.Context, id string, shadowOnly bool) ([]plugi
 	return out, nil
 }
 
+type collectionUpsertInverse struct {
+	ID       string          `json:"id"`
+	Existed  bool            `json:"existed"`
+	Previous json.RawMessage `json:"previous"`
+	Doc      json.RawMessage `json:"doc"`
+}
+
 // Undo reverts all non-undone entries in the dev instance's journal, newest first.
 func (s *Studio) Undo(_ context.Context, id string) (int, error) {
 	s.mu.Lock()
@@ -1167,12 +1174,9 @@ func (s *Studio) Undo(_ context.Context, id string) (int, error) {
 		if !e.Shadow {
 			switch e.Op {
 			case "collections.upsert":
-				var inv struct {
-					ID       string          `json:"id"`
-					Previous json.RawMessage `json:"previous"`
-				}
+				var inv collectionUpsertInverse
 				if json.Unmarshal(e.Inverse, &inv) == nil && inv.ID != "" {
-					if len(inv.Previous) > 0 {
+					if inv.Existed {
 						p.collections[inv.ID] = inv.Previous
 					} else {
 						delete(p.collections, inv.ID)
@@ -1334,9 +1338,9 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 
 	case "kv.put":
 		key := str(0)
-		val := str(1)
-		if val == "" && len(args) > 1 {
-			val = string(args[1])
+		var val string
+		if len(args) > 1 {
+			val = plugins.DecodeKVValue(args[1])
 		}
 		p.kv[key] = []byte(val)
 		h.s.mu.Unlock()
@@ -1489,14 +1493,15 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 		if colName == "" {
 			colName = colID
 		}
-		prev := p.collections[colID]
+		prev, existed := p.collections[colID]
 		if !p.Shadow && colID != "" {
 			p.collections[colID] = rawDoc
 		}
-		recordJournal("collections.upsert", colName, map[string]any{
-			"id":       colID,
-			"previous": prev,
-			"doc":      rawDoc,
+		recordJournal("collections.upsert", colName, collectionUpsertInverse{
+			ID:       colID,
+			Existed:  existed,
+			Previous: prev,
+			Doc:      rawDoc,
 		})
 		h.s.mu.Unlock()
 		return json.RawMessage("null"), nil

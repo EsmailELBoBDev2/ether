@@ -322,12 +322,30 @@ func (s *Server) handleCompanionPoll(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusTooManyRequests)
 		return
 	}
-	p.name, p.product, p.version = strings.Clone(name), strings.Clone(product), strings.Clone(version)
+	nameProvided := companionDescriptorPresent(r, q, "X-Plex-Device-Name") ||
+		companionDescriptorPresent(r, q, "X-Plex-Device")
+	if p.name == "" || nameProvided {
+		p.name = strings.Clone(name)
+	}
+	if companionDescriptorPresent(r, q, "X-Plex-Product") {
+		p.product = strings.Clone(product)
+	}
+	if companionDescriptorPresent(r, q, "X-Plex-Version") {
+		p.version = strings.Clone(version)
+	}
 	p.address = ""
 	if pr.RemoteIP.IsValid() {
 		p.address = pr.RemoteIP.String()
 	}
-	p.deviceClass, p.protocolVersion, p.capabilities = deviceClass, protocolVersion, capabilities
+	if q.Has("deviceClass") {
+		p.deviceClass = deviceClass
+	}
+	if q.Has("protocolVersion") {
+		p.protocolVersion = protocolVersion
+	}
+	if q.Has("protocolCapabilities") {
+		p.capabilities = capabilities
+	}
 	p.lastPoll = c.now()
 	wake := make(chan struct{}, 1)
 	p.pollWake = wake
@@ -862,6 +880,18 @@ func companionStoppedTimeline(commandID string) *companionTimelineContainer {
 	return &companionTimelineContainer{CommandID: commandID, Location: "navigation", Timeline: []companionTimelineState{
 		{Type: "video", State: "stopped"}, {Type: "music", State: "stopped"}, {Type: "photo", State: "stopped"},
 	}}
+}
+
+func companionDescriptorPresent(r *http.Request, q url.Values, name string) bool {
+	if _, ok := r.Header[http.CanonicalHeaderKey(name)]; ok {
+		return true
+	}
+	for key := range q {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func companionName(pr *Request) string {

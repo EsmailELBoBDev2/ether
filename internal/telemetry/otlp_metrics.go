@@ -3,9 +3,6 @@ package telemetry
 import (
 	"context"
 	"fmt"
-	"os"
-	"strconv"
-	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/sdk/instrumentation"
@@ -31,7 +28,6 @@ const (
 // default histogram buckets unless an instrument sets its own).
 type metricExporter struct {
 	*otlpClient
-	closed atomic.Bool
 }
 
 // newMetricExporter reads OTEL_EXPORTER_OTLP_METRICS_ENDPOINT (plus /v1/metrics
@@ -76,20 +72,10 @@ func (e *metricExporter) ForceFlush(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// Shutdown releases idle connections. The periodic reader exports once more before calling it.
-func (e *metricExporter) Shutdown(context.Context) error {
-	e.closed.Store(true)
-	e.client.CloseIdleConnections()
-	return nil
-}
-
 // metricInterval reads OTEL_METRIC_EXPORT_INTERVAL in milliseconds. Unset,
 // zero or invalid values mean the 30 second default.
 func metricInterval() time.Duration {
-	if ms, err := strconv.Atoi(os.Getenv(envMetricInterval)); err == nil && ms > 0 {
-		return time.Duration(ms) * time.Millisecond
-	}
-	return defaultMetricInterval
+	return envMilliseconds(envMetricInterval, defaultMetricInterval)
 }
 
 // buildResourceMetrics converts one collection to a single ResourceMetrics.

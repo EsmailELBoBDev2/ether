@@ -5,15 +5,19 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -37,6 +41,7 @@ const (
 	defaultOTLPEndpoint = "http://localhost:4318"
 	defaultOTLPTimeout  = 10 * time.Second
 	tracesPath          = "/v1/traces"
+	maxOTLPResponseSize = 64 << 10
 	// Field 1 of ExportTraceServiceRequest is `repeated ResourceSpans resource_spans`.
 	exportRequestResourceSpansField = protowire.Number(1)
 )
@@ -50,6 +55,7 @@ type otlpClient struct {
 	timeout  time.Duration
 	client   *http.Client
 	lifetime context.Context
+	closed   atomic.Bool
 }
 
 // newOTLPClient reads one signal's settings. The signal-specific endpointVar
@@ -71,10 +77,7 @@ func newOTLPClient(signal, base, endpointVar, headersVar, path string) *otlpClie
 	if headers == "" {
 		headers = os.Getenv("OTEL_EXPORTER_OTLP_HEADERS")
 	}
-	timeout := defaultOTLPTimeout
-	if ms, err := strconv.Atoi(os.Getenv("OTEL_EXPORTER_OTLP_TIMEOUT")); err == nil && ms > 0 {
-		timeout = time.Duration(ms) * time.Millisecond
-	}
+	timeout := envMilliseconds("OTEL_EXPORTER_OTLP_TIMEOUT", defaultOTLPTimeout)
 	return &otlpClient{
 		signal:   signal,
 		endpoint: endpoint,
@@ -85,6 +88,15 @@ func newOTLPClient(signal, base, endpointVar, headersVar, path string) *otlpClie
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
+}
+
+// envMilliseconds checks the range before multiplying into a time.Duration.
+func envMilliseconds(name string, fallback time.Duration) time.Duration {
+	ms, err := strconv.ParseInt(os.Getenv(name), 10, 64)
+	if err != nil || ms <= 0 || ms > math.MaxInt64/int64(time.Millisecond) {
+		return fallback
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // spanExporter implements sdktrace.SpanExporter over OTLP/HTTP protobuf.
@@ -118,6 +130,9 @@ func parseHeaders(s string) map[string]string {
 
 // ExportSpans sends one batch of ended spans.
 func (e *spanExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	if e.closed.Load() {
+		return sdkmetric.ErrExporterShutdown
+	}
 	if len(spans) == 0 {
 		return nil
 	}
@@ -128,14 +143,18 @@ func (e *spanExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnl
 	return e.post(ctx, body)
 }
 
-// Shutdown releases idle connections. Spans are flushed by the batcher before this runs.
-func (e *spanExporter) Shutdown(context.Context) error {
-	e.client.CloseIdleConnections()
+// Shutdown closes the exporter after its SDK reader or batcher has drained.
+func (c *otlpClient) Shutdown(context.Context) error {
+	c.closed.Store(true)
+	c.client.CloseIdleConnections()
 	return nil
 }
 
 // post sends one encoded export request and treats any non-2xx reply as an error.
 func (c *otlpClient) post(ctx context.Context, body []byte) error {
+	if c.closed.Load() {
+		return sdkmetric.ErrExporterShutdown
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	if c.lifetime != nil {
@@ -161,11 +180,89 @@ func (c *otlpClient) post(ctx context.Context, body []byte) error {
 		return fmt.Errorf("otlp %s transport failed", c.signal)
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 != 2 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxOTLPResponseSize))
 		return fmt.Errorf("otlp %s export: HTTP %d", c.signal, resp.StatusCode)
 	}
+	reply, err := io.ReadAll(io.LimitReader(resp.Body, maxOTLPResponseSize+1))
+	if err != nil {
+		return fmt.Errorf("otlp %s export reply could not be read", c.signal)
+	}
+	if len(reply) > maxOTLPResponseSize {
+		return fmt.Errorf("otlp %s export reply is too large", c.signal)
+	}
+	rejected, warning, ok := exportPartialSuccess(reply)
+	if !ok {
+		return fmt.Errorf("otlp %s export reply is invalid", c.signal)
+	}
+	// The SDK reports this error and does not retry the accepted records.
+	if rejected > 0 {
+		unit := "spans"
+		if c.signal == "metrics" {
+			unit = "data points"
+		}
+		return fmt.Errorf("otlp %s export: collector rejected %d %s", c.signal, rejected, unit)
+	}
+	if warning {
+		return fmt.Errorf("otlp %s export: collector accepted the batch with a warning", c.signal)
+	}
 	return nil
+}
+
+// Both collector responses use field 1 for partial_success. Its fields are
+// rejected item count (1) and error message (2). Read them without linking gRPC.
+func exportPartialSuccess(reply []byte) (rejected int64, warning, ok bool) {
+	for len(reply) != 0 {
+		num, typ, n := protowire.ConsumeTag(reply)
+		if n < 0 {
+			return 0, false, false
+		}
+		reply = reply[n:]
+		if num != 1 || typ != protowire.BytesType {
+			n = protowire.ConsumeFieldValue(num, typ, reply)
+			if n < 0 {
+				return 0, false, false
+			}
+			reply = reply[n:]
+			continue
+		}
+		var partial []byte
+		partial, n = protowire.ConsumeBytes(reply)
+		if n < 0 {
+			return 0, false, false
+		}
+		reply = reply[n:]
+		for len(partial) != 0 {
+			num, typ, n = protowire.ConsumeTag(partial)
+			if n < 0 {
+				return 0, false, false
+			}
+			partial = partial[n:]
+			switch {
+			case num == 1 && typ == protowire.VarintType:
+				var count uint64
+				count, n = protowire.ConsumeVarint(partial)
+				if count > math.MaxInt64 {
+					return 0, false, false
+				}
+				rejected = int64(count)
+			case num == 2 && typ == protowire.BytesType:
+				var message []byte
+				message, n = protowire.ConsumeBytes(partial)
+				if !utf8.Valid(message) {
+					return 0, false, false
+				}
+				warning = len(message) != 0
+			default:
+				n = protowire.ConsumeFieldValue(num, typ, partial)
+			}
+			if n < 0 {
+				return 0, false, false
+			}
+			partial = partial[n:]
+		}
+	}
+	return rejected, warning, true
 }
 
 // encodeRepeated writes a request message whose only content is a repeated

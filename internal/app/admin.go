@@ -380,7 +380,15 @@ func (a *App) buildAdmin() http.Handler {
 			}
 			return libraryScopeFilter(lib, req), nil
 		},
-		Images:                a.images,
+		Images: a.images,
+		CatalogPoster: func(ctx context.Context, key core.RatingKey, width int) ([]byte, string, error) {
+			title, err := a.catalog.StoredTitle(ctx, key)
+			if err != nil || title == nil || title.PosterPath == "" || key.IsPluginKey() ||
+				(title.Type != core.TypeMovie && title.Type != core.TypeShow) {
+				return nil, "", core.ErrNotFound
+			}
+			return a.images.GetCatalogPoster(ctx, title, title.PosterPath, title.Language, width)
+		},
 		TitlePosters:          a.titlePosters(),
 		OwnerArtwork:          a.artwork,
 		PlexWatch:             a.plexWatchAPI(),

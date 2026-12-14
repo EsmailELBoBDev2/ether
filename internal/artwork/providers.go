@@ -77,10 +77,7 @@ func (im *Images) GetPoster(ctx context.Context, t *core.Title, fallback string,
 			}
 		}
 	}
-	if strings.HasPrefix(fallback, "http://") || strings.HasPrefix(fallback, "https://") {
-		return im.GetUntrustedURL(ctx, fallback)
-	}
-	return im.Get(ctx, fallback, w)
+	return im.GetCatalogPoster(ctx, t, fallback, "", w)
 }
 
 func providerURL(p config.Posters, t *core.Title) (string, bool) {

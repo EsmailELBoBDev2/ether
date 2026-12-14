@@ -405,6 +405,17 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 		if width <= 0 && entry.image.Kind != frontend.ImageBackdrop && entry.image.Kind != frontend.ImageThumb && entry.image.Kind != frontend.ImageLogo {
 			width = defaultWidth
 		}
+		if (entry.image.Kind == frontend.ImagePoster || entry.image.Kind == frontend.ImageThumb) &&
+			(req.Item.Kind() == core.KindMovie || req.Item.Kind() == core.KindShow) {
+			if cache, ok := a.Images.(frontend.CatalogPosterCache); ok {
+				if title, err := a.title(ctx, req.Item); err == nil && title.PosterPath == path {
+					data, ct, err := cache.GetCatalogPoster(ctx, title, path, req.Device.Language, width)
+					if err == nil {
+						return data, ct, nil
+					}
+				}
+			}
+		}
 		return a.remote(ctx, path, width)
 	}
 }

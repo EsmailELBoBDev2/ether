@@ -328,7 +328,18 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 	if width <= 0 && height == 0 {
 		r, width = unsizedRemoteImage(r, element, defWidth)
 	}
+	if t := catalog.title; t != nil && t.Key == key && (element == "poster" || element == "thumb") &&
+		(t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow) && t.PosterPath == path {
+		r = r.WithContext(context.WithValue(r.Context(), catalogPosterKey{}, catalogPoster{t, width}))
+	}
 	s.serveRemoteImage(w, r, s.svc().imageURL(path, tmdbSize(width)))
+}
+
+type catalogPosterKey struct{}
+
+type catalogPoster struct {
+	title *frontend.Title
+	width int
 }
 
 // Direct backdrop URLs have no fit parameters. Serve a TV-sized variant
@@ -403,9 +414,21 @@ func (s *Server) writeRemoteImage(w http.ResponseWriter, r *http.Request, u stri
 	if width > 0 || height > 0 {
 		r = r.WithContext(kitimages.WithRasterFit(r.Context()))
 	}
-	img, err := s.svc().images.Get(r.Context(), u, s.now())
-	if err != nil {
-		return err
+	var img *frontend.ArtworkRemoteImage
+	var err error
+	if poster, ok := r.Context().Value(catalogPosterKey{}).(catalogPoster); ok {
+		if cache, ok := s.svc().images.(frontend.CatalogPosterCache); ok {
+			data, ct, readErr := cache.GetCatalogPoster(r.Context(), poster.title, poster.title.PosterPath, FromContext(r.Context()).Language, poster.width)
+			if readErr == nil {
+				img = &frontend.ArtworkRemoteImage{Data: data, ContentType: ct}
+			}
+		}
+	}
+	if img == nil {
+		img, err = s.svc().images.Get(r.Context(), u, s.now())
+		if err != nil {
+			return err
+		}
 	}
 	// When the sharper original was wanted but could not be fetched, the
 	// smaller image is a stand-in: it must keep revalidating, whatever

@@ -19,11 +19,12 @@ func (s *Server) recentlyWatchedHub(ctx context.Context, pr *Request, sec Sectio
 		prefix, title = "tv", "Recently Watched Episodes"
 	}
 	q := url.Values{"sort": {"lastViewedAt:desc"}, "unwatched": {"0"}, "viewOffset": {"0"}}
-	if kind == frontend.TypeEpisode {
-		q.Set("type", "4")
+	_, local := localLibraryScope(ctx)
+	if kind == frontend.TypeEpisode || local && sec.Mixed {
+		q.Set("type", strconv.Itoa(typeNumber(kind)))
 	}
 	br := s.parseBrowse(ctx, sec, kind, pr.User, q, q.Encode())
-	if _, local := localLibraryScope(ctx); local {
+	if local {
 		br.q.Filter, _ = s.sectionBrowseScope(ctx, sec, pr.User, br.q.Filter)
 	}
 	page := *pr

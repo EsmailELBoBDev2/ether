@@ -2566,14 +2566,16 @@ func (s *Server) handleRecentlyAdded(w http.ResponseWriter, r *http.Request) {
 		if local && pageSize == 0 {
 			req.Limit = 1
 		}
+		kind := sec.Type
 		if sec.Mixed && wantType != "" {
-			req.Types = []frontend.MediaType{wantType}
+			kind = wantType
+			req.Types = []frontend.MediaType{kind}
 		}
 		if unwatched {
 			w := false
 			req.Watched = &w
 		}
-		if r.URL.Path == "/library/recentlyAdded" && sec.PluginID == "" && (sec.Type == frontend.TypeShow || sec.Mixed && wantType == frontend.TypeShow) {
+		if r.URL.Path == "/library/recentlyAdded" && sec.PluginID == "" && kind == frontend.TypeShow {
 			req.Recursive = true
 			req.Types = []frontend.MediaType{frontend.TypeEpisode}
 		}

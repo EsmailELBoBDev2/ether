@@ -53,7 +53,14 @@ func (d *DownloadRemuxer) ExplicitVariants(info core.MediaInfo, caps core.Client
 		base.AudioBitrateKbps = 192
 	}
 	var variants []core.QualityVariant
-	support := qualitySupportFor(hw)
+	support := QualitySupport{DolbyVision5: hw.feat.hasFilter("tonemapx")}
+	for _, device := range hw.devices() {
+		feat := device.feat
+		feat.openCL = nil
+		_, hardware := videoEncoder("hevc", device.hw, feat)
+		support.HEVC = support.HEVC || hardware || feat.hasEncoder("libx265")
+		support.ToneMap = support.ToneMap || len(toneMapPaths(feat, device.hw)) > 0 || feat.vaapiToneMap != nil
+	}
 	// Build each declared codec's menu independently. This preserves the
 	// playback ladder and puts mobile-compatible AVC choices ahead of HEVC.
 	for _, codec := range caps.VideoCodecs {

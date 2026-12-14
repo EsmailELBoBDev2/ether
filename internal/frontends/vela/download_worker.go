@@ -99,6 +99,7 @@ func (i *instance) claimPrepared(ctx context.Context, j *preparedJob) (bool, err
 func (i *instance) runPrepared(parent context.Context, j preparedJob, options downloadOptions, access ticketAccess) {
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
+	id, boot := j.ID, j.Boot
 	heartbeatDone := make(chan struct{})
 	go func() {
 		defer close(heartbeatDone)
@@ -112,7 +113,7 @@ func (i *instance) runPrepared(parent context.Context, j preparedJob, options do
 				now := i.serverNow()
 				res, err := i.db.ExecContext(ctx, `UPDATE vela_download_jobs SET lease_until=?
 					WHERE id=? AND boot=? AND lease_until>? AND state IN ('queued','preparing','encoding','finalizing')`,
-					now.Add(preparedLease).UnixMilli(), j.ID, j.Boot, now.UnixMilli())
+					now.Add(preparedLease).UnixMilli(), id, boot, now.UnixMilli())
 				if err == nil {
 					if n, _ := res.RowsAffected(); n == 1 {
 						continue
@@ -343,7 +344,7 @@ func (i *instance) finishPrepared(ctx context.Context, j preparedJob, prior stri
 }
 
 func (i *instance) checkPreparedFile(ctx context.Context, j preparedJob) preparedJob {
-	if j.State != "ready" || !i.prepared.SharedPool && j.Node != i.prepared.node {
+	if j.State != "ready" || j.Node != i.prepared.node && (!i.prepared.SharedPool || j.PoolID != i.prepared.PoolID) {
 		return j
 	}
 	if j.Expires <= i.serverNow().UnixMilli() {
@@ -365,7 +366,7 @@ func (i *instance) expirePreparedFile(ctx context.Context, j *preparedJob) {
 }
 
 func (i *instance) deletePreparedFile(ctx context.Context, j preparedJob) {
-	if !i.prepared.SharedPool && j.Node != i.prepared.node || !i.prepared.PoolReady() {
+	if j.PoolID != i.prepared.PoolID || !i.prepared.SharedPool && j.Node != i.prepared.node || !i.prepared.PoolReady() {
 		return
 	}
 	removed, err := i.preparedPool().RemoveAlias(ctx, j.ID)

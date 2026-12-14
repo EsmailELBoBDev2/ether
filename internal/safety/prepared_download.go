@@ -53,8 +53,9 @@ func (s *Service) ReservePreparedDownload(ctx context.Context, tx *sql.Tx, u *co
 	if err != nil {
 		return core.DownloadLimitDecision{}, err
 	}
+	limitBytes := int64(allowance.LimitAmount) << 30
 	if allowance.LimitUnit == "titles" && !counted && titles >= int64(allowance.LimitAmount) ||
-		allowance.LimitUnit == "gb" && total+max(0, bytes-previous) > int64(allowance.LimitAmount)<<30 {
+		allowance.LimitUnit == "gb" && (total > limitBytes || max(0, bytes-previous) > limitBytes-total) {
 		return core.DownloadLimitDecision{Unit: allowance.LimitUnit, Period: allowance.LimitPeriod, ResetAt: reset}, nil
 	}
 	if finish {

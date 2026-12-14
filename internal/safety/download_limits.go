@@ -193,12 +193,18 @@ func (s *Service) ReconcileDownloadBytes(ctx context.Context, u *core.User, key 
 	if allowance.LimitUnit == "gb" {
 		_, from, to, resetAt := downloadPeriod(allowance.LimitPeriod, s.nowTime())
 		if rowDay >= from && rowDay < to {
-			var otherBytes int64
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(bytes),0) FROM safety_download_usage WHERE user_id=? AND day>=? AND day<? AND NOT (day=? AND item_key=?)`, u.ID, from, to, rowDay, int64(key)).Scan(&otherBytes); err != nil {
+			_, total, _, previous, err := downloadQuotaUsage(ctx, tx, u.ID, from, to, rowDay, key, "")
+			if err != nil {
+				return core.DownloadLimitDecision{Allowed: true}
+			}
+			var preparedBytes int64
+			err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(bytes),0) FROM safety_prepared_download_reservations WHERE user_id=? AND day=? AND item_key=?`,
+				u.ID, rowDay, int64(key)).Scan(&preparedBytes)
+			if err != nil {
 				return core.DownloadLimitDecision{Allowed: true}
 			}
 			limitBytes := int64(allowance.LimitAmount) << 30
-			if otherBytes+actualBytes > limitBytes {
+			if max(actualBytes, preparedBytes) > limitBytes-(total-previous) {
 				return core.DownloadLimitDecision{
 					Allowed: false,
 					Unit:    "gb",

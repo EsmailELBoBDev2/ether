@@ -119,6 +119,7 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 		i.downloadError(w, r, 422, "source", "quality_unavailable", 0)
 		return
 	}
+	requestKey = hash(requestKey)
 	digest := hashJSON([]any{title, req})
 	replay := func(j preparedJob) {
 		if j.Digest != digest {
@@ -340,6 +341,7 @@ func (i *instance) cancelPrepared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	j = i.checkPreparedFile(ctx, j)
 	if j.State == "expired" || j.State == "ready" && j.Expires <= i.serverNow().UnixMilli() {
 		i.downloadError(w, r, 410, "source", "download_expired", 0)
 		return

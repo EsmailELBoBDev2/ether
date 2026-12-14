@@ -47,12 +47,12 @@ func (a *App) velaPreparedDownloads(playback core.Playback) *vela.PreparedDownlo
 				return
 			}
 			_ = a.eventBus.PublishTyped(events.EventPlaybackSessionFailed, events.PlaybackSessionFailedPayload{
-				Stage: "download", SessionID: id,
+				Stage:      "download",
 				ReasonCode: code, Reason: vela.PreparedDownloadMessage(code), Error: vela.PreparedDownloadMessage(code),
 				PlaybackSessionContext: events.PlaybackSessionContext{
 					TitleKey: key.String(), TitleName: name,
 					Viewer: events.PlaybackViewerContext{ID: viewer},
-					Client: events.PlaybackClientContext{Product: "Vela", Protocol: "vela"},
+					Client: events.PlaybackClientContext{ID: id, Product: "Vela", Protocol: "vela"},
 				},
 			}, events.WithCorrelation(events.Correlation{ViewerID: viewer, TitleID: key.String(), SessionID: id}))
 		},

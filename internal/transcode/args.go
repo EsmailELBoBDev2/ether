@@ -54,6 +54,7 @@ type runSpec struct {
 	LiveInput           bool
 	LiveFromBacklog     bool // live HLS input: start at its first listed segment
 	RelayCopyChunks     bool // flush readable fMP4 fragments inside private live copy cuts
+	RelayCutEncode      bool // re-encode from private fMP4 copy output
 	RelayCopyStream     bool // sequential fMP4 input from a live copy cut
 	CopyTimestamps      bool
 	// RTXTimeline preserves the native session's clock and rendition-local
@@ -583,7 +584,7 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	if s.BigProbe || (bitmap && (sub.Width <= 0 || sub.Height <= 0)) {
 		args = append(args, "-probesize", "50000000", "-analyzeduration", "10000000")
-	} else if s.RelayCopyStream {
+	} else if s.RelayCutEncode && s.Decision.Container == ContainerFMP4 {
 		// The init already describes both mapped tracks. FPS sampling can
 		// otherwise delay the handoff by several private fragments.
 		args = append(args, "-probesize", "524288", "-analyzeduration", "250000", "-fpsprobesize", "0")

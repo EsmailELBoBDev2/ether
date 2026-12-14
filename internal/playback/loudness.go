@@ -16,14 +16,16 @@ func (m *Manager) queueVideoLoudness(s *session, before, at time.Duration) {
 	if g == nil || g.src == nil || (decision == nil && s.mediaBytes.Load() == 0) {
 		return
 	}
-	info := g.infoSnapshot()
-	if info.Estimated || info.DurationEstimated || info.Video() == nil ||
-		core.ReachedWatchedThreshold(before, info.Duration) || !core.ReachedWatchedThreshold(at, info.Duration) {
+	g.mu.Lock()
+	duration := g.info.Duration
+	if !core.ReachedWatchedThreshold(at, duration) || core.ReachedWatchedThreshold(before, duration) ||
+		g.info.Estimated || g.info.DurationEstimated || g.info.Video() == nil {
+		g.mu.Unlock()
 		return
 	}
 
 	index := -1
-	for _, stream := range info.Streams {
+	for _, stream := range g.info.Streams {
 		if stream.Type != "audio" || stream.External {
 			continue
 		}
@@ -35,11 +37,12 @@ func (m *Manager) queueVideoLoudness(s *session, before, at time.Duration) {
 			index = stream.Index
 		}
 	}
+	g.mu.Unlock()
 	if index < 0 {
 		return
 	}
 	m.deps.QueueVideoLoudness(core.VideoLoudnessInput{
-		Key: s.ident.key, Size: g.src.Size(), Stream: index, Duration: info.Duration,
+		Key: s.ident.key, Size: g.src.Size(), Stream: index, Duration: duration,
 		Open: func() (core.MediaSource, func(), bool) {
 			if !g.acquire() {
 				return nil, nil, false

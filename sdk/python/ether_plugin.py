@@ -97,6 +97,13 @@ class _SetupStepRequired(TypedDict):
     key: str
 
 
+class SetupPairing(TypedDict):
+    """Two distinct plugin routes under /ether/v1/setup/<step>/."""
+
+    start: str
+    poll: str
+
+
 class SetupStep(_SetupStepRequired, total=False):
     label: str
     hint: str
@@ -115,6 +122,7 @@ class SetupStep(_SetupStepRequired, total=False):
     optional: bool
     grant: Literal["folders"]
     appToken: str
+    pairing: SetupPairing
     link: str
     linkLabel: str
 
@@ -2419,6 +2427,9 @@ class PluginInstance:
     def on_setup_test(self, tester: Any) -> None:
         self._setup_tester = tester
 
+    def on_setup_pairing(self, provider: SetupPairingProvider) -> None:
+        self._setup_pairing_provider = provider
+
     def on_screen_source(self, screen: str, route: str, handler: Callable[..., Any]) -> None:
         """Answer a document's ``plugin`` source; ``screen`` may be ``"*"``.
 
@@ -2451,6 +2462,7 @@ class PluginInstance:
     onLive = on_live
     onFrontend = on_frontend
     onSetupTest = on_setup_test
+    onSetupPairing = on_setup_pairing
     onScreenSource = on_screen_source
     onScreenAction = on_screen_action
 
@@ -2550,6 +2562,21 @@ class PluginInstance:
                 return _error_response(404, "not_found", "Setup test handler is not registered.")
             body.setdefault("step", parts[1])
             return _ok_response(tester.test_setup(ctx, body))
+
+        if method == "POST" and len(parts) == 3 and parts[0] == "setup":
+            setup = (self.manifest.get("ether") or {}).get("contributes", {}).get("setup", {})
+            for step in setup.get("steps", []):
+                pairing = step.get("pairing") or {}
+                if step.get("key") != parts[1] or path not in (pairing.get("start"), pairing.get("poll")):
+                    continue
+                provider = getattr(self, "_setup_pairing_provider", None)
+                if provider is None:
+                    return _error_response(404, "not_found", "Setup pairing handler is not registered.")
+                if path == pairing.get("start"):
+                    return _ok_response(provider.start_pairing(ctx, {"step": parts[1]}))
+                if not isinstance(body.get("handle"), str):
+                    return _error_response(400, "invalid_handle", "A pairing handle is required.")
+                return _ok_response(provider.poll_pairing(ctx, {"step": parts[1], "handle": body["handle"]}))
 
         if len(parts) < 3 or parts[0] != "kinds":
             return None
@@ -4858,6 +4885,44 @@ class SetupTester:
     """Answer /ether/v1/setup/{step}/test with {ok, detail, fields?}."""
 
     def test_setup(self, ctx: PluginContext, req: Dict[str, Any]) -> Dict[str, Any]:
+        raise NotImplementedError
+
+
+class SetupPairingStartRequest(TypedDict):
+    step: str
+
+
+class SetupPairingPollRequest(SetupPairingStartRequest):
+    handle: str
+
+
+class _SetupPairingChallengeRequired(TypedDict):
+    code: str
+    verificationUrl: str
+    expiresAt: str
+    handle: str
+
+
+class SetupPairingChallenge(_SetupPairingChallengeRequired, total=False):
+    intervalSeconds: int
+
+
+class _SetupPairingResultRequired(TypedDict):
+    status: Literal["pending", "paired", "expired", "failed"]
+
+
+class SetupPairingResult(_SetupPairingResultRequired, total=False):
+    detail: str
+    retryAfterSeconds: int
+
+
+class SetupPairingProvider:
+    """Answer the pairing routes declared in guided setup steps."""
+
+    def start_pairing(self, ctx: PluginContext, req: SetupPairingStartRequest) -> SetupPairingChallenge:
+        raise NotImplementedError
+
+    def poll_pairing(self, ctx: PluginContext, req: SetupPairingPollRequest) -> SetupPairingResult:
         raise NotImplementedError
 
 

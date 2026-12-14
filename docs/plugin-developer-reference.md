@@ -31,6 +31,11 @@ in English to preserve exact API vocabulary and make snippets searchable against
 the code. UI controls (search, results, copy, navigation controls) use the console
 translation catalogue. No runtime translation or network search is performed.
 
+For device pairing, see the console's `/ether/plugins/reference/settings` guide
+and the [SDK example](../sdk/typescript/README.md#device-pairing-in-guided-setup).
+The generated contract documents the manifest's `SetupPairing` routes and the
+challenge and poll response shapes.
+
 Hosted SDK imports must be bundled into the entry artifact before packaging;
 bare imports do not resolve inside the hosted virtual filesystem. Remote and
 hosted APIs differ: folder/secret services are hosted only. Test paid accounts

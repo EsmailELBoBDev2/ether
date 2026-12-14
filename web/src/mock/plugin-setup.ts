@@ -31,6 +31,16 @@ export const bookSetupSteps: SetupStepSpec[] = [
     optional: true,
   },
   {
+    key: "pair-device",
+    title: "Pair a reading device",
+    body: "Connect a device to your reading account.",
+    pairing: {
+      start: "/ether/v1/setup/pair-device/start",
+      poll: "/ether/v1/setup/pair-device/poll",
+    },
+    optional: true,
+  },
+  {
     key: "first-book",
     title: "Open a book in your app",
     body: "Open any book to check that your app can reach Ether.",

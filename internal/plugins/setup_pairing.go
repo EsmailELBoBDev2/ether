@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -34,8 +35,9 @@ type SetupPairingSession struct {
 	Code            string    `json:"code"`
 	VerificationURL string    `json:"verificationUrl"`
 	ExpiresAt       time.Time `json:"expiresAt"`
+	ExpiresInMs     int64     `json:"expiresInMs"`
 	IntervalSeconds int       `json:"intervalSeconds,omitempty"`
-	QRPNG           []byte    `json:"qrPng"`
+	QR              string    `json:"qr"`
 	Ticket          string    `json:"ticket"`
 }
 
@@ -87,7 +89,7 @@ func (m *Manager) StartSetupPairing(ctx context.Context, plugin, key, locale str
 	code := strings.TrimSpace(challenge.Code)
 	if len(code) == 0 || len(code) > 128 || strings.ContainsFunc(code, unicode.IsControl) ||
 		strings.TrimSpace(challenge.Handle) == "" || len(challenge.Handle) > 4096 ||
-		!challenge.ExpiresAt.After(m.store.now()) ||
+		!challenge.ExpiresAt.After(m.store.now()) || challenge.ExpiresAt.Sub(m.store.now()) > 24*time.Hour ||
 		challenge.IntervalSeconds < 0 || challenge.IntervalSeconds > 3600 {
 		return session, fmt.Errorf("invalid pairing challenge")
 	}
@@ -105,7 +107,9 @@ func (m *Manager) StartSetupPairing(ctx context.Context, plugin, key, locale str
 	}
 	return SetupPairingSession{
 		Code: code, VerificationURL: target.String(), ExpiresAt: challenge.ExpiresAt,
-		IntervalSeconds: challenge.IntervalSeconds, QRPNG: png, Ticket: ticket,
+		ExpiresInMs:     challenge.ExpiresAt.Sub(m.store.now()).Milliseconds(),
+		IntervalSeconds: challenge.IntervalSeconds,
+		QR:              "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), Ticket: ticket,
 	}, nil
 }
 

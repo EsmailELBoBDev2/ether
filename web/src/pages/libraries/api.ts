@@ -463,6 +463,7 @@ export interface SetupStepSpec {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
+  pairing?: { start: string; poll: string };
   link?: string;
   linkLabel?: string;
 }
@@ -475,6 +476,21 @@ export interface SetupStep extends SetupStepSpec {
 export interface SetupCopy {
   intro?: string;
   closing?: string;
+}
+
+export interface SetupPairingSession {
+  code: string;
+  verificationUrl: string;
+  expiresInMs: number;
+  intervalSeconds?: number;
+  qr: string;
+  ticket: string;
+}
+
+export interface SetupPairingResult {
+  status: "pending" | "paired" | "expired" | "failed";
+  detail?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface PluginSetup extends SetupCopy {
@@ -766,6 +782,22 @@ export const librariesApi = {
     apiFetch<{ detail?: string; job?: string }>(
       `/plugins-setup/${encodeURIComponent(plugin)}/${encodeURIComponent(step)}/action?locale=${encodeURIComponent(locale)}`,
       { method: "POST" },
+    ),
+  startSetupPairing: (plugin: string, step: string, locale: string, signal: AbortSignal) =>
+    apiFetch<SetupPairingSession>(
+      `/plugins-setup/${encodeURIComponent(plugin)}/${encodeURIComponent(step)}/pairing/start?locale=${encodeURIComponent(locale)}`,
+      { method: "POST", signal },
+    ),
+  pollSetupPairing: (
+    plugin: string,
+    step: string,
+    locale: string,
+    ticket: string,
+    signal: AbortSignal,
+  ) =>
+    apiFetch<SetupPairingResult>(
+      `/plugins-setup/${encodeURIComponent(plugin)}/${encodeURIComponent(step)}/pairing/poll?locale=${encodeURIComponent(locale)}`,
+      { method: "POST", body: JSON.stringify({ ticket }), signal },
     ),
   skipSetupStep: (plugin: string, step: string) =>
     apiFetch<{ ok: boolean }>(

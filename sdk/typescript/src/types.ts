@@ -1171,8 +1171,15 @@ export interface SetupStep {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
+  pairing?: SetupPairing;
   link?: string;
   linkLabel?: string;
+}
+
+/** Two distinct plugin routes under /ether/v1/setup/<step>/. */
+export interface SetupPairing {
+  start: string;
+  poll: string;
 }
 
 export interface SetupMeta {
@@ -1744,6 +1751,30 @@ export interface SetupTestResult {
   ok: boolean;
   detail?: string;
   fields?: Record<string, string>;
+}
+
+export interface SetupPairingStartRequest {
+  step: string;
+}
+
+export interface SetupPairingPollRequest extends SetupPairingStartRequest {
+  handle: string;
+}
+
+export interface SetupPairingChallenge {
+  code: string;
+  verificationUrl: string;
+  /** RFC 3339 timestamp. */
+  expiresAt: string;
+  /** Opaque plugin value sent back to the poll route. */
+  handle: string;
+  intervalSeconds?: number;
+}
+
+export interface SetupPairingResult {
+  status: "pending" | "paired" | "expired" | "failed";
+  detail?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface EtherManifestBlock {

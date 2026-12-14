@@ -255,11 +255,81 @@ Use optional `ether.contributes.setup.intro` and `ether.contributes.setup.closin
 | `grant: "folders"` | Shows the folder picker. Requires `ether.permissions.folders: "read"`. |
 | `action: "/ether/action/<key>"` | Posts an empty object when the owner presses Run. Return `detail` or `toast` for feedback, or `job` to show background progress. An action-only step completes when the action succeeds or the job starts. |
 | `appToken: "<adapter key>"` | Creates an app sign-in for the chosen viewer and a declared frontend adapter. Shows the address and credentials once without putting them in plugin settings. |
+| `pairing: {start, poll}` | Shows a device code and QR code. Checks progress and completes the step after the device pairs. |
 | `waitFor: true` | Runs the required `test` periodically while the step is open and its inputs are saved, and offers Check again. |
 | `link: "/sources"` | Opens a console route. Browser Back reopens the same step and runs the required `test`. |
 | `optional: true` | Marks the step optional without blocking content libraries. |
 
 `/ether/v1/setup/{step}/test` receives `{step, fields}` and returns `{ok, detail, fields?}`. Keep tests cheap and safe to repeat. The test detail is shown on both success and failure. Never include secrets in responses. Required steps gate content-library sync and visibility until passed or owner-skipped. See the generated SetupStep and settings accessors for exact shapes.
+
+## Device pairing in guided setup
+
+Add a step like this to `ether.contributes.setup.steps`:
+
+```json
+{
+  "key": "pair-device",
+  "title": "Pair your device",
+  "body": "Connect a device to your account.",
+  "fields": [],
+  "test": "",
+  "required": true,
+  "pairing": {
+    "start": "/ether/v1/setup/pair-device/start",
+    "poll": "/ether/v1/setup/pair-device/poll"
+  }
+}
+```
+
+Both routes use POST and have distinct names underneath
+`/ether/v1/setup/<step>/`. The name `test` is reserved. Register a provider on
+the plugin instance. In this example, `device-auth.ts` implements the service's
+device authorization flow and saves the connected account.
+
+```ts
+import { beginDeviceAuth, checkDeviceAuth } from "./device-auth.ts";
+
+myPlugin.onSetupPairing({
+  async startPairing(_request, ctx) {
+    const flow = await beginDeviceAuth(ctx);
+    return {
+      code: flow.userCode,
+      verificationUrl: flow.verificationUrl,
+      expiresAt: flow.expiresAt.toISOString(),
+      intervalSeconds: flow.intervalSeconds,
+      handle: flow.deviceCode,
+    };
+  },
+  async pollPairing({ handle }, ctx) {
+    // Return "paired" only after saving the connection. Repeated polls
+    // for the same handle should return the same terminal status.
+    return await checkDeviceAuth(handle, ctx);
+  },
+});
+```
+
+Use `OnSetupPairing` in Go or `on_setup_pairing` in Python. Raw handlers receive
+`{step}` on start and `{step, handle}` on poll. Ether saves any fields collected
+by the step first. Read saved settings from the SDK context and read secrets
+through the usual host APIs.
+
+The challenge contains a display code (up to 128 bytes), an absolute HTTP(S)
+verification URL (up to 1,024 bytes, without embedded credentials), an RFC 3339
+expiry in the next 24 hours, and a private handle (up to 4,096 bytes). Use HTTPS
+for internet services. Ether shows the code and link to the owner and encodes
+the same link in the QR code. Only the plugin sees the original handle.
+
+Poll returns `{status, detail?, retryAfterSeconds?}`. Use `pending` while waiting,
+`paired` for success, `expired` for an expired code, or `failed` for a denial or
+other terminal failure. Keep optional owner-facing detail free of secrets and
+under 1,024 bytes. Ether waits five seconds between polls by default. Set
+`intervalSeconds` at start or return a longer `retryAfterSeconds` with `pending`
+to respect the provider's limit (whole seconds, up to 3,600). Ether backs off
+when a request fails and stops when the code expires or the owner leaves the
+step. The owner can request a fresh code after expiry or failure.
+
+Only `paired` completes the step automatically. The owner can still skip it.
+Use separate steps for tests, waits, actions, grants, app credentials, or links.
 
 ## Events & Flows
 
@@ -10201,6 +10271,7 @@ type SetupMeta struct {
 | `optional` | `bool` | may be omitted (see validation for conditions) |  |
 | `grant` | `string` | may be omitted (see validation for conditions) |  |
 | `appToken` | `string` | may be omitted (see validation for conditions) |  |
+| `pairing` | `*SetupPairing` | may be omitted (see validation for conditions) |  |
 | `link` | `string` | may be omitted (see validation for conditions) |  |
 | `linkLabel` | `string` | may be omitted (see validation for conditions) |  |
 
@@ -10230,8 +10301,27 @@ type SetupStep struct {
 	Optional      bool              `json:"optional,omitempty"`
 	Grant         string            `json:"grant,omitempty"`
 	AppToken      string            `json:"appToken,omitempty"`
+	Pairing       *SetupPairing     `json:"pairing,omitempty"`
 	Link          string            `json:"link,omitempty"`
 	LinkLabel     string            `json:"linkLabel,omitempty"`
+}
+``````
+
+## Source: internal/plugins/contract.go#SetupPairing.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `start` | `string` | emitted (validation may require a value) | POST returns a SetupPairingChallenge. |
+| `poll` | `string` | emitted (validation may require a value) | POST returns a SetupPairingResult. |
+
+
+## Source: internal/plugins/contract.go#SetupPairing
+
+``````
+// SetupPairing declares the two plugin routes for a device pairing step.
+type SetupPairing struct {
+	Start string `json:"start"` // POST returns a SetupPairingChallenge.
+	Poll  string `json:"poll"`  // POST returns a SetupPairingResult.
 }
 ``````
 
@@ -35666,6 +35756,20 @@ func validateSetup(e *EtherBlock, add func(string, string), label func(string, s
 		}) {
 			add(base+".appToken", "must name a frontend adapter that uses an app sign-in")
 		}
+		if s.Pairing != nil {
+			if !validSetupPairingRoute(s.Key, s.Pairing.Start) {
+				add(base+".pairing.start", "must be a route under /ether/v1/setup/<step>/")
+			}
+			if !validSetupPairingRoute(s.Key, s.Pairing.Poll) || s.Pairing.Poll == s.Pairing.Start {
+				add(base+".pairing.poll", "must be a different route under /ether/v1/setup/<step>/")
+			}
+			if s.Test != "" || s.WaitFor || s.Action != "" || s.Grant != "" || s.AppToken != "" || s.Link != "" {
+				add(base+".pairing", "cannot be combined with a test, waitFor, action, grant, appToken, or link")
+			}
+			if e.Runtime.Kind == "data" {
+				add(base+".pairing", "requires a plugin runtime that handles requests")
+			}
+		}
 	}
 }
 ``````
@@ -35902,7 +36006,7 @@ func (m *Manager) RunSetupAction(ctx context.Context, pluginID, stepKey, locale 
 	} else if reply.Job != "" {
 		return result, fmt.Errorf("the plugin returned an invalid job")
 	}
-	if step.Test == "" && step.Grant == "" && step.AppToken == "" {
+	if step.Test == "" && step.Grant == "" && step.AppToken == "" && step.Pairing == nil {
 		if err := m.recordSetupResult(ctx, record, stepKey, SetupOK, result.Detail); err != nil {
 			return result, err
 		}
@@ -35954,6 +36058,9 @@ func (m *Manager) TestSetupStep(ctx context.Context, pluginID, stepKey string) (
 	step, ok := setupStepOf(r, stepKey)
 	if !ok {
 		return SetupTestResult{}, fmt.Errorf("%w: plugin has no setup step %q", ErrUnavailable, stepKey)
+	}
+	if step.Pairing != nil {
+		return SetupTestResult{}, fmt.Errorf("%w: this step completes when the device pairs", ErrUnavailable)
 	}
 	if step.Test == "" {
 		res := SetupTestResult{OK: true}
@@ -36036,6 +36143,242 @@ func (m *Manager) SkipSetupStep(ctx context.Context, pluginID, stepKey string) e
 	}
 	m.syncDescriptors(ctx, r)
 	m.broadcast(ctx)
+	return nil
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingChallenge.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `code` | `string` | emitted (validation may require a value) |  |
+| `verificationUrl` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `time.Time` | emitted (validation may require a value) |  |
+| `handle` | `string` | emitted (validation may require a value) | Plugin-only value returned to pairing.poll. |
+| `intervalSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingChallenge
+
+``````
+// SetupPairingChallenge is the plugin's reply to POST pairing.start.
+type SetupPairingChallenge struct {
+	Code            string    `json:"code"`
+	VerificationURL string    `json:"verificationUrl"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	Handle          string    `json:"handle"` // Plugin-only value returned to pairing.poll.
+	IntervalSeconds int       `json:"intervalSeconds,omitempty"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingResult.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `status` | `string` | emitted (validation may require a value) | pending\|paired\|expired\|failed |
+| `detail` | `string` | may be omitted (see validation for conditions) |  |
+| `retryAfterSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingResult
+
+``````
+// SetupPairingResult is the plugin's reply to POST pairing.poll.
+type SetupPairingResult struct {
+	Status            string `json:"status"` // pending|paired|expired|failed
+	Detail            string `json:"detail,omitempty"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingSession.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `code` | `string` | emitted (validation may require a value) |  |
+| `verificationUrl` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `time.Time` | emitted (validation may require a value) |  |
+| `expiresInMs` | `int64` | emitted (validation may require a value) |  |
+| `intervalSeconds` | `int` | may be omitted (see validation for conditions) |  |
+| `qr` | `string` | emitted (validation may require a value) |  |
+| `ticket` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingSession
+
+``````
+// SetupPairingSession is the public challenge plus Ether's sealed poll ticket.
+type SetupPairingSession struct {
+	Code            string    `json:"code"`
+	VerificationURL string    `json:"verificationUrl"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	ExpiresInMs     int64     `json:"expiresInMs"`
+	IntervalSeconds int       `json:"intervalSeconds,omitempty"`
+	QR              string    `json:"qr"`
+	Ticket          string    `json:"ticket"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#setupPairingTicket.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `handle` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `time.Time` | emitted (validation may require a value) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#setupPairingTicket
+
+``````
+type setupPairingTicket struct {
+	Handle    string    `json:"handle"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#validSetupPairingRoute
+
+``````
+func validSetupPairingRoute(step, route string) bool {
+	tail, ok := strings.CutPrefix(route, "/ether/v1/setup/"+step+"/")
+	return ok && keyRe.MatchString(tail) && tail != "test"
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#setupPairingContext
+
+``````
+func setupPairingContext(record Record, step SetupStep) []string {
+	return []string{"plugins_setup", "pairing", record.ID, record.Version,
+		record.InstalledAt.Format(time.RFC3339Nano), step.Key, step.Pairing.Start, step.Pairing.Poll}
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.setupPairingStep
+
+``````
+func (m *Manager) setupPairingStep(ctx context.Context, plugin, key string) (Record, SetupStep, error) {
+	record, err := m.Get(ctx, plugin)
+	if err != nil {
+		return Record{}, SetupStep{}, err
+	}
+	step, ok := setupStepOf(record, key)
+	if !ok || step.Pairing == nil || !record.Enabled || m.store.sealer == nil {
+		return Record{}, SetupStep{}, fmt.Errorf("%w: device pairing is unavailable", ErrUnavailable)
+	}
+	return record, step, nil
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.StartSetupPairing
+
+``````
+func (m *Manager) StartSetupPairing(ctx context.Context, plugin, key, locale string) (SetupPairingSession, error) {
+	var session SetupPairingSession
+	record, step, err := m.setupPairingStep(ctx, plugin, key)
+	if err != nil {
+		return session, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var challenge SetupPairingChallenge
+	if err := m.callSetupPairing(callCtx, plugin, locale, step.Pairing.Start, map[string]string{"step": key}, &challenge); err != nil {
+		return session, err
+	}
+	target, err := url.Parse(challenge.VerificationURL)
+	if err != nil || len(challenge.VerificationURL) > 1024 ||
+		strings.ContainsAny(challenge.VerificationURL, "\\") || strings.ContainsFunc(challenge.VerificationURL, unicode.IsSpace) ||
+		(target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.User != nil {
+		return session, fmt.Errorf("invalid pairing verification URL")
+	}
+	code := strings.TrimSpace(challenge.Code)
+	if len(code) == 0 || len(code) > 128 || strings.ContainsFunc(code, unicode.IsControl) ||
+		strings.TrimSpace(challenge.Handle) == "" || len(challenge.Handle) > 4096 ||
+		!challenge.ExpiresAt.After(m.store.now()) || challenge.ExpiresAt.Sub(m.store.now()) > 24*time.Hour ||
+		challenge.IntervalSeconds < 0 || challenge.IntervalSeconds > 3600 {
+		return session, fmt.Errorf("invalid pairing challenge")
+	}
+	png, err := qrcode.Encode(target.String(), qrcode.Medium, 256)
+	if err != nil {
+		return session, err
+	}
+	payload, err := json.Marshal(setupPairingTicket{Handle: challenge.Handle, ExpiresAt: challenge.ExpiresAt})
+	if err != nil {
+		return session, err
+	}
+	ticket, err := m.store.sealer.SealField(string(payload), setupPairingContext(record, step)...)
+	if err != nil {
+		return session, err
+	}
+	return SetupPairingSession{
+		Code: code, VerificationURL: target.String(), ExpiresAt: challenge.ExpiresAt,
+		ExpiresInMs:     challenge.ExpiresAt.Sub(m.store.now()).Milliseconds(),
+		IntervalSeconds: challenge.IntervalSeconds,
+		QR:              "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), Ticket: ticket,
+	}, nil
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.PollSetupPairing
+
+``````
+func (m *Manager) PollSetupPairing(ctx context.Context, plugin, key, locale, ticket string) (SetupPairingResult, error) {
+	var result SetupPairingResult
+	record, step, err := m.setupPairingStep(ctx, plugin, key)
+	if err != nil {
+		return result, err
+	}
+	expired := SetupPairingResult{Status: "expired"}
+	if len(ticket) > 32768 || !config.IsSealed(ticket) {
+		return expired, nil
+	}
+	plain, legacy, err := m.store.sealer.OpenField(ticket, setupPairingContext(record, step)...)
+	var payload setupPairingTicket
+	if err != nil || legacy || json.Unmarshal([]byte(plain), &payload) != nil || !payload.ExpiresAt.After(m.store.now()) {
+		return expired, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, min(20*time.Second, payload.ExpiresAt.Sub(m.store.now())))
+	defer cancel()
+	err = m.callSetupPairing(callCtx, plugin, locale, step.Pairing.Poll, map[string]string{
+		"step": key, "handle": payload.Handle,
+	}, &result)
+	if !payload.ExpiresAt.After(m.store.now()) {
+		return expired, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	switch result.Status {
+	case "pending", "paired", "expired", "failed":
+	default:
+		return result, fmt.Errorf("invalid pairing status")
+	}
+	if result.RetryAfterSeconds < 0 || result.RetryAfterSeconds > 3600 || len(result.Detail) > 1024 {
+		return result, fmt.Errorf("invalid pairing status detail or delay")
+	}
+	result.Detail = m.store.redactKnown(ctx, plugin, result.Detail)
+	if result.Status == "paired" {
+		err = m.recordSetupResult(ctx, record, key, SetupOK, result.Detail)
+	}
+	return result, err
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.callSetupPairing
+
+``````
+func (m *Manager) callSetupPairing(ctx context.Context, plugin, locale, path string, fields map[string]string, result any) error {
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	response, err := m.Call(ctx, plugin, Request{Method: "POST", Path: path, Locale: locale, Body: body})
+	if err != nil {
+		return err
+	}
+	if response.Status < 200 || response.Status >= 300 || json.Unmarshal(response.Body, result) != nil {
+		return fmt.Errorf("invalid pairing reply")
+	}
 	return nil
 }
 ``````
@@ -42560,6 +42903,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.setup.closing` | `string` | false | {"description":"Markdown shown after all steps pass or are skipped. Supports $t: strings.","maxLength":300} |
 | `ether.contributes.setup.intro` | `string` | false | {"description":"Markdown shown before the steps. Supports $t: strings.","maxLength":300} |
 | `ether.contributes.setup.steps` | `array` | true | {"minItems":1} |
+| `ether.contributes.setup.steps[].pairing` | `object` | false | {"additionalProperties":false,"description":"Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.","required":["start","poll"]} |
+| `ether.contributes.setup.steps[].pairing.poll` | `string` | true | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
+| `ether.contributes.setup.steps[].pairing.start` | `string` | true | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
 | `ether.contributes.slots` | `array` | false | {} |
 | `ether.contributes.slots[].action` | `string` | false | {"pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
 | `ether.contributes.slots[].key` | `string` | true | {} |
@@ -44782,6 +45128,27 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                 },
                 "steps": {
                   "items": {
+                    "properties": {
+                      "pairing": {
+                        "additionalProperties": false,
+                        "description": "Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.",
+                        "properties": {
+                          "poll": {
+                            "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          },
+                          "start": {
+                            "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "start",
+                          "poll"
+                        ],
+                        "type": "object"
+                      }
+                    },
                     "type": "object"
                   },
                   "minItems": 1,
@@ -46774,6 +47141,15 @@ the plugin.
 - `appToken: "<adapter key>"` creates credentials for the chosen viewer using the
   plugin's declared frontend adapter. Ether shows the credentials and address in
   the step; it never writes the credentials into plugin settings.
+- `pairing: {start, poll}` shows a device code, a QR code and live status. Declare
+  two POST routes below `/ether/v1/setup/<step>/`. Start returns `code`,
+  `verificationUrl`, `expiresAt` and a private `handle`. Poll receives the handle
+  and returns `pending`, `paired`, `expired`, or `failed` in `status`. Return
+  `paired` after saving the connection. Ether saves the step's settings before
+  start, keeps the handle sealed, and completes the step when pairing succeeds.
+  Keep polls safe to repeat and let unused handles expire. Use a separate step
+  for an action, folder grant, app credentials, link, or test.
+  See the [SDK example](typescript/README.md#device-pairing-in-guided-setup).
 - `waitFor: true` needs a `test`. While the step is open and its inputs are saved,
   Ether calls the test every few seconds and offers **Check again**. Keep tests
   cheap and safe to repeat. A test's `detail` is shown on success and failure.
@@ -65443,6 +65819,90 @@ type SetupTester interface {
 }
 ``````
 
+## Source: sdk/go/kinds.go#SetupPairingProvider
+
+``````
+// SetupPairingProvider handles the pairing routes declared in setup steps.
+type SetupPairingProvider interface {
+	StartPairing(ctx *Context, req SetupPairingStartRequest) (SetupPairingChallenge, error)
+	PollPairing(ctx *Context, req SetupPairingPollRequest) (SetupPairingResult, error)
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingStartRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `step` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingStartRequest
+
+``````
+type SetupPairingStartRequest struct {
+	Step string `json:"step"`
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingPollRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `step` | `string` | emitted (validation may require a value) |  |
+| `handle` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingPollRequest
+
+``````
+type SetupPairingPollRequest struct {
+	Step   string `json:"step"`
+	Handle string `json:"handle"`
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingChallenge.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `code` | `string` | emitted (validation may require a value) |  |
+| `verificationUrl` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `string` | emitted (validation may require a value) | RFC 3339 |
+| `handle` | `string` | emitted (validation may require a value) |  |
+| `intervalSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingChallenge
+
+``````
+type SetupPairingChallenge struct {
+	Code            string `json:"code"`
+	VerificationURL string `json:"verificationUrl"`
+	ExpiresAt       string `json:"expiresAt"` // RFC 3339
+	Handle          string `json:"handle"`
+	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingResult.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `status` | `string` | emitted (validation may require a value) | pending\|paired\|expired\|failed |
+| `detail` | `string` | may be omitted (see validation for conditions) |  |
+| `retryAfterSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingResult
+
+``````
+type SetupPairingResult struct {
+	Status            string `json:"status"` // pending|paired|expired|failed
+	Detail            string `json:"detail,omitempty"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+}
+``````
+
 ## Source: sdk/go/kinds.go#kindHandlers.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -65460,6 +65920,7 @@ type kindHandlers struct {
 	liveFeeds map[string]LiveFeedProvider
 	frontend  map[string]FrontendAdapter
 	setup     SetupTester
+	pairing   SetupPairingProvider
 	// screen sources and actions by "<screen>/<name>" ("*" matches any screen).
 	screenSources map[string]ScreenSourceHandler
 	screenActions map[string]ScreenActionHandler
@@ -65521,6 +65982,13 @@ func (p *Plugin) OnFrontend(key string, a FrontendAdapter) { p.kinds().frontend[
 ``````
 // OnSetupTest registers the handler for /ether/v1/setup/{step}/test.
 func (p *Plugin) OnSetupTest(t SetupTester) { p.kinds().setup = t }
+``````
+
+## Source: sdk/go/kinds.go#*Plugin.OnSetupPairing
+
+``````
+// OnSetupPairing registers the handler for declared setup pairing routes.
+func (p *Plugin) OnSetupPairing(provider SetupPairingProvider) { p.kinds().pairing = provider }
 ``````
 
 ## Source: sdk/go/kinds.go#*Context.StreamURL
@@ -65768,6 +66236,46 @@ func (p *Plugin) dispatchKinds(pctx *Context, method, path string, req RawReques
 			in.Step, _ = url.PathUnescape(parts[1])
 		}
 		res, err := p.kindHandlers.setup.TestSetup(pctx, in)
+		if err != nil {
+			return toRouteErrorResponse(err), true
+		}
+		return okJSON(res, http.StatusOK), true
+	case len(parts) == 3 && parts[0] == "setup" && method == http.MethodPost:
+		return p.dispatchSetupPairing(pctx, path, req.Body)
+	}
+	return RawResponse{}, false
+}
+``````
+
+## Source: sdk/go/kinds.go#*Plugin.dispatchSetupPairing
+
+``````
+func (p *Plugin) dispatchSetupPairing(ctx *Context, path string, body []byte) (RawResponse, bool) {
+	if p.manifest.Ether == nil || p.manifest.Ether.Contributes == nil || p.manifest.Ether.Contributes.Setup == nil {
+		return RawResponse{}, false
+	}
+	for _, step := range p.manifest.Ether.Contributes.Setup.Steps {
+		pairing := step.Pairing
+		if pairing == nil || (path != pairing.Start && path != pairing.Poll) {
+			continue
+		}
+		if p.kindHandlers == nil || p.kindHandlers.pairing == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "Setup pairing handler is not registered."), true
+		}
+		provider := p.kindHandlers.pairing
+		if path == pairing.Start {
+			res, err := provider.StartPairing(ctx, SetupPairingStartRequest{Step: step.Key})
+			if err != nil {
+				return toRouteErrorResponse(err), true
+			}
+			return okJSON(res, http.StatusOK), true
+		}
+		in := SetupPairingPollRequest{}
+		if err := json.Unmarshal(body, &in); err != nil {
+			return errorJSON(http.StatusBadRequest, "invalid_json", "Request body must be valid JSON."), true
+		}
+		in.Step = step.Key
+		res, err := provider.PollPairing(ctx, in)
 		if err != nil {
 			return toRouteErrorResponse(err), true
 		}
@@ -72755,6 +73263,7 @@ type SetupMeta struct {
 | `optional` | `bool` | may be omitted (see validation for conditions) |  |
 | `grant` | `string` | may be omitted (see validation for conditions) |  |
 | `appToken` | `string` | may be omitted (see validation for conditions) |  |
+| `pairing` | `*SetupPairing` | may be omitted (see validation for conditions) |  |
 | `link` | `string` | may be omitted (see validation for conditions) |  |
 | `linkLabel` | `string` | may be omitted (see validation for conditions) |  |
 
@@ -72782,8 +73291,27 @@ type SetupStep struct {
 	Optional      bool              `json:"optional,omitempty"`
 	Grant         string            `json:"grant,omitempty"`
 	AppToken      string            `json:"appToken,omitempty"`
+	Pairing       *SetupPairing     `json:"pairing,omitempty"`
 	Link          string            `json:"link,omitempty"`
 	LinkLabel     string            `json:"linkLabel,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#SetupPairing.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `start` | `string` | emitted (validation may require a value) |  |
+| `poll` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#SetupPairing
+
+``````
+// SetupPairing declares two distinct plugin routes under /ether/v1/setup/<step>/.
+type SetupPairing struct {
+	Start string `json:"start"`
+	Poll  string `json:"poll"`
 }
 ``````
 
@@ -75781,6 +76309,13 @@ class _SetupStepRequired(TypedDict):
     key: str
 
 
+class SetupPairing(TypedDict):
+    """Two distinct plugin routes under /ether/v1/setup/<step>/."""
+
+    start: str
+    poll: str
+
+
 class SetupStep(_SetupStepRequired, total=False):
     label: str
     hint: str
@@ -75799,6 +76334,7 @@ class SetupStep(_SetupStepRequired, total=False):
     optional: bool
     grant: Literal["folders"]
     appToken: str
+    pairing: SetupPairing
     link: str
     linkLabel: str
 
@@ -78103,6 +78639,9 @@ class PluginInstance:
     def on_setup_test(self, tester: Any) -> None:
         self._setup_tester = tester
 
+    def on_setup_pairing(self, provider: SetupPairingProvider) -> None:
+        self._setup_pairing_provider = provider
+
     def on_screen_source(self, screen: str, route: str, handler: Callable[..., Any]) -> None:
         """Answer a document's ``plugin`` source; ``screen`` may be ``"*"``.
 
@@ -78135,6 +78674,7 @@ class PluginInstance:
     onLive = on_live
     onFrontend = on_frontend
     onSetupTest = on_setup_test
+    onSetupPairing = on_setup_pairing
     onScreenSource = on_screen_source
     onScreenAction = on_screen_action
 
@@ -78234,6 +78774,21 @@ class PluginInstance:
                 return _error_response(404, "not_found", "Setup test handler is not registered.")
             body.setdefault("step", parts[1])
             return _ok_response(tester.test_setup(ctx, body))
+
+        if method == "POST" and len(parts) == 3 and parts[0] == "setup":
+            setup = (self.manifest.get("ether") or {}).get("contributes", {}).get("setup", {})
+            for step in setup.get("steps", []):
+                pairing = step.get("pairing") or {}
+                if step.get("key") != parts[1] or path not in (pairing.get("start"), pairing.get("poll")):
+                    continue
+                provider = getattr(self, "_setup_pairing_provider", None)
+                if provider is None:
+                    return _error_response(404, "not_found", "Setup pairing handler is not registered.")
+                if path == pairing.get("start"):
+                    return _ok_response(provider.start_pairing(ctx, {"step": parts[1]}))
+                if not isinstance(body.get("handle"), str):
+                    return _error_response(400, "invalid_handle", "A pairing handle is required.")
+                return _ok_response(provider.poll_pairing(ctx, {"step": parts[1], "handle": body["handle"]}))
 
         if len(parts) < 3 or parts[0] != "kinds":
             return None
@@ -80545,6 +81100,44 @@ class SetupTester:
         raise NotImplementedError
 
 
+class SetupPairingStartRequest(TypedDict):
+    step: str
+
+
+class SetupPairingPollRequest(SetupPairingStartRequest):
+    handle: str
+
+
+class _SetupPairingChallengeRequired(TypedDict):
+    code: str
+    verificationUrl: str
+    expiresAt: str
+    handle: str
+
+
+class SetupPairingChallenge(_SetupPairingChallengeRequired, total=False):
+    intervalSeconds: int
+
+
+class _SetupPairingResultRequired(TypedDict):
+    status: Literal["pending", "paired", "expired", "failed"]
+
+
+class SetupPairingResult(_SetupPairingResultRequired, total=False):
+    detail: str
+    retryAfterSeconds: int
+
+
+class SetupPairingProvider:
+    """Answer the pairing routes declared in guided setup steps."""
+
+    def start_pairing(self, ctx: PluginContext, req: SetupPairingStartRequest) -> SetupPairingChallenge:
+        raise NotImplementedError
+
+    def poll_pairing(self, ctx: PluginContext, req: SetupPairingPollRequest) -> SetupPairingResult:
+        raise NotImplementedError
+
+
 # Spec-name aliases.
 Matcher = KindMatcher
 
@@ -81220,6 +81813,75 @@ and no plugin call happens while rendering.
 
 Tunnel mode currently makes one connection. Use a process supervisor to
 restart the sidecar after a disconnection.
+
+## Device pairing in guided setup
+
+Add a step like this to `ether.contributes.setup.steps`:
+
+```json
+{
+  "key": "pair-device",
+  "title": "Pair your device",
+  "body": "Connect a device to your account.",
+  "fields": [],
+  "test": "",
+  "required": true,
+  "pairing": {
+    "start": "/ether/v1/setup/pair-device/start",
+    "poll": "/ether/v1/setup/pair-device/poll"
+  }
+}
+```
+
+Both routes use POST and have distinct names underneath
+`/ether/v1/setup/<step>/`. The name `test` is reserved. Register a provider on
+the plugin instance. In this example, `device-auth.ts` implements the service's
+device authorization flow and saves the connected account.
+
+```ts
+import { beginDeviceAuth, checkDeviceAuth } from "./device-auth.ts";
+
+myPlugin.onSetupPairing({
+  async startPairing(_request, ctx) {
+    const flow = await beginDeviceAuth(ctx);
+    return {
+      code: flow.userCode,
+      verificationUrl: flow.verificationUrl,
+      expiresAt: flow.expiresAt.toISOString(),
+      intervalSeconds: flow.intervalSeconds,
+      handle: flow.deviceCode,
+    };
+  },
+  async pollPairing({ handle }, ctx) {
+    // Return "paired" only after saving the connection. Repeated polls
+    // for the same handle should return the same terminal status.
+    return await checkDeviceAuth(handle, ctx);
+  },
+});
+```
+
+Use `OnSetupPairing` in Go or `on_setup_pairing` in Python. Raw handlers receive
+`{step}` on start and `{step, handle}` on poll. Ether saves any fields collected
+by the step first. Read saved settings from the SDK context and read secrets
+through the usual host APIs.
+
+The challenge contains a display code (up to 128 bytes), an absolute HTTP(S)
+verification URL (up to 1,024 bytes, without embedded credentials), an RFC 3339
+expiry in the next 24 hours, and a private handle (up to 4,096 bytes). Use HTTPS
+for internet services. Ether shows the code and link to the owner and encodes
+the same link in the QR code. Only the plugin sees the original handle.
+
+Poll returns `{status, detail?, retryAfterSeconds?}`. Use `pending` while waiting,
+`paired` for success, `expired` for an expired code, or `failed` for a denial or
+other terminal failure. Keep optional owner-facing detail free of secrets and
+under 1,024 bytes. Ether waits five seconds between polls by default. Set
+`intervalSeconds` at start or return a longer `retryAfterSeconds` with `pending`
+to respect the provider's limit (whole seconds, up to 3,600). Ether backs off
+when a request fails and stops when the code expires or the owner leaves the
+step. The owner can request a fresh code after expiry or failure.
+
+Only `paired` completes the step automatically. The owner can still skip it.
+Use separate steps for tests, waits, actions, grants, app credentials, or links.
 
 ## Sidecars
 
@@ -83468,6 +84130,7 @@ export {
   type LiveFeedProvider,
   type Matcher,
   type SetupTester,
+  type SetupPairingProvider,
 } from "./kinds.ts";
 export { archiveList, parseFeed, scrapeLinks, scrapeText, type ArchiveMember, type ParsedFeed } from "./kit.ts";
 export {
@@ -83533,6 +84196,11 @@ import type {
   RawResponse,
   SetupTestRequest,
   SetupTestResult,
+  SetupPairingChallenge,
+  SetupPairingPollRequest,
+  SetupPairingResult,
+  SetupPairingStartRequest,
+  SetupStep,
   SourceCandidate,
   StreamUrlOptions,
 } from "./types.ts";
@@ -83598,6 +84266,11 @@ export interface FrontendAdapter<S = Record<string, unknown>> {
 
 export interface SetupTester<S = Record<string, unknown>> {
   testSetup(req: SetupTestRequest, ctx: PluginContext<S>): MaybePromise<SetupTestResult>;
+}
+
+export interface SetupPairingProvider<S = Record<string, unknown>> {
+  startPairing(req: SetupPairingStartRequest, ctx: PluginContext<S>): MaybePromise<SetupPairingChallenge>;
+  pollPairing(req: SetupPairingPollRequest, ctx: PluginContext<S>): MaybePromise<SetupPairingResult>;
 }
 
 /** Request an indexer NZB through Ether and get its file list and vault reference. */
@@ -83717,6 +84390,7 @@ export interface KindHandlers<S = Record<string, unknown>> {
   screenSources?: Map<string, ScreenSourceHandler<S>>;
   screenActions?: Map<string, ScreenActionHandler<S>>;
   setup?: SetupTester<S>;
+  pairing?: SetupPairingProvider<S>;
 }
 
 /** What Ether sends a screen source: the document's arguments with their holes filled. */
@@ -83860,6 +84534,7 @@ export async function dispatchKinds<S = Record<string, unknown>>(
   handlers: KindHandlers<S>,
   req: RawRequest,
   ctx: PluginContext<S>,
+  setupSteps?: SetupStep[],
 ): Promise<RawResponse | null> {
   const method = (req.method || "GET").toUpperCase();
   const path = (req.path || "/").split("?")[0] ?? "/";
@@ -83926,6 +84601,17 @@ export async function dispatchKinds<S = Record<string, unknown>>(
     if (!handlers.setup) return err(404, "not_found", "Setup test handler is not registered.");
     const input = { step: String(body.step || parts[1]), fields: body.fields as Record<string, unknown> | undefined };
     return ok(await handlers.setup.testSetup(input, ctx));
+  }
+  if (method === "POST" && parts.length === 3 && parts[0] === "setup") {
+    const step = setupSteps?.find((step) => step.key === parts[1]);
+    if (step?.pairing && (path === step.pairing.start || path === step.pairing.poll)) {
+      if (!handlers.pairing) return err(404, "not_found", "Setup pairing handler is not registered.");
+      if (path === step.pairing.start) {
+        return ok(await handlers.pairing.startPairing({ step: step.key }, ctx));
+      }
+      if (typeof body.handle !== "string") return err(400, "invalid_handle", "A pairing handle is required.");
+      return ok(await handlers.pairing.pollPairing({ step: step.key, handle: body.handle }, ctx));
+    }
   }
 
   if (parts.length === 4 && (parts[0] === "screens" || parts[0] === "surfaces") && (parts[2] === "sources" || parts[2] === "actions")) {
@@ -84508,6 +85194,7 @@ import {
   type KindResolver,
   type LiveFeedProvider,
   type SetupTester,
+  type SetupPairingProvider,
 } from "./kinds.ts";
 import {
   createHostedClient,
@@ -84637,6 +85324,7 @@ export interface PluginInstance<S = Record<string, unknown>> {
   /** Runs a manifest-declared screen action. */
   onScreenAction(screen: string, action: string, handler: import("./kinds.ts").ScreenActionHandler<S>): void;
   onSetupTest(tester: SetupTester<S>): void;
+  onSetupPairing(provider: SetupPairingProvider<S>): void;
 }
 
 function getHeader(
@@ -85410,7 +86098,7 @@ export function plugin<S = Record<string, unknown>>(
     }
 
     if (path.startsWith("/ether/v1/")) {
-      return dispatchKinds(kindHandlers, req, ctx).then(
+      return dispatchKinds(kindHandlers, req, ctx, manifest.ether?.contributes?.setup?.steps).then(
         (r) => r ?? errorResponse(404, "not_found", `No route matched ${method} ${path}.`),
       );
     }
@@ -85495,6 +86183,7 @@ export function plugin<S = Record<string, unknown>>(
       (kindHandlers.screenActions ??= new Map()).set(`${screen}/${action}`, handler);
     },
     onSetupTest: (tester) => { kindHandlers.setup = tester; },
+    onSetupPairing: (provider) => { kindHandlers.pairing = provider; },
   };
 
   if (isHostedRuntime()) {
@@ -87850,8 +88539,15 @@ export interface SetupStep {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
+  pairing?: SetupPairing;
   link?: string;
   linkLabel?: string;
+}
+
+/** Two distinct plugin routes under /ether/v1/setup/<step>/. */
+export interface SetupPairing {
+  start: string;
+  poll: string;
 }
 
 export interface SetupMeta {
@@ -88423,6 +89119,30 @@ export interface SetupTestResult {
   ok: boolean;
   detail?: string;
   fields?: Record<string, string>;
+}
+
+export interface SetupPairingStartRequest {
+  step: string;
+}
+
+export interface SetupPairingPollRequest extends SetupPairingStartRequest {
+  handle: string;
+}
+
+export interface SetupPairingChallenge {
+  code: string;
+  verificationUrl: string;
+  /** RFC 3339 timestamp. */
+  expiresAt: string;
+  /** Opaque plugin value sent back to the poll route. */
+  handle: string;
+  intervalSeconds?: number;
+}
+
+export interface SetupPairingResult {
+  status: "pending" | "paired" | "expired" | "failed";
+  detail?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface EtherManifestBlock {

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/mpegts"
-
 	"github.com/braedonsaunders/ether/internal/playbackbuffer"
 )
 

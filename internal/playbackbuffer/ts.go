@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"sort"
 
 	"github.com/braedonsaunders/ether/internal/mpegts"
-	"sort"
 )
 
 // Facts describe container observations, not a decoder verdict or sample-end

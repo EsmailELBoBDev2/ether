@@ -376,7 +376,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			return mt, string(mt), !p.AdapterOnly
 		}
 		return presentLibraryForProtocol(p, protocol, mt)
-	}, BeginPeopleRead: a.beginPeopleRead, FavoriteKeysPage: a.favorites.TitleKeysPage, WatchlistPage: a.watchlistPage, NotInterestedKeysPage: a.notInterestedKeysPage, NotInterestedEntry: a.notInterestedEntry, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
+	}, BeginPeopleRead: a.beginPeopleRead, FavoriteKeysPage: a.favorites.TitleKeysPage, WatchlistPage: a.watchlistPage(vis), NotInterestedKeysPage: a.notInterestedKeysPage, NotInterestedEntry: a.notInterestedEntry, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
 		entries, _, err := a.notInterested.Snapshot(ctx, u)
 		if err != nil {
 			return nil, err

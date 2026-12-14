@@ -48,6 +48,9 @@ func (s *Service) MembershipPage(ctx context.Context, viewer *core.User, offset,
 	if viewer == nil || viewer.ID <= 0 {
 		return frontend.PersonalListPage{}, core.ErrUnauthorized
 	}
+	if offset < 0 || limit < 1 || limit > 200 || offset > int(^uint(0)>>1)-limit {
+		return frontend.PersonalListPage{}, core.ErrNotAvailable
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT w.item_key,w.title,EXISTS (
 			SELECT 1 FROM watchlist_items ready

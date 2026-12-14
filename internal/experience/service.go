@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -359,7 +360,7 @@ func (s *Service) viewer(ctx context.Context, v *core.User) (*core.User, error) 
 	active, err := reqmemo.Do(ctx, "experience:active:"+strconv.FormatInt(v.ID, 10), func() (*core.User, error) {
 		return s.d.Active(ctx, v.ID)
 	})
-	if err != nil && !errors.Is(err, core.ErrUnauthorized) {
+	if err != nil && !errors.Is(err, core.ErrUnauthorized) && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 	if err != nil || active == nil || active.ID != v.ID {
@@ -1684,6 +1685,9 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 					break
 				}
 				show, e := s.d.Visibility.GetTitle(ctx, key)
+				if e != nil && !errors.Is(e, core.ErrNotFound) {
+					return nil, e
+				}
 				if e == nil && show != nil {
 					shows[key] = *show
 				}
@@ -3259,7 +3263,7 @@ func (s *Service) SetNotInterested(ctx context.Context, v *core.Viewer, k core.R
 func (s *Service) SetFavorite(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
 	return s.mutate(ctx, v, k, func(u *core.User) error {
 		if s.d.Favorites == nil {
-			return core.ErrNotFound
+			return core.ErrNotAvailable
 		}
 		_, err := s.d.Favorites(ctx, u, k, on)
 		return err

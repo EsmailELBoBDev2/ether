@@ -123,6 +123,7 @@ type KindResolverDeps struct {
 	Authorize     func(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error
 	ProbeCache    MediaProbeCache
 	ProbeStream   func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
+	FFmpegPath    func() string
 	Logger        *slog.Logger
 	// Optional release-open budget overrides (0 uses sensible production defaults).
 	NZBFetchTimeout      time.Duration
@@ -193,6 +194,7 @@ type KindResolver struct {
 	authorize            func(ctx context.Context, viewer *core.Viewer, key core.RatingKey) error
 	probeCache           MediaProbeCache
 	probeStream          func(ctx context.Context, inputURL string) (*core.MediaInfo, error)
+	ffmpegPath           func() string
 	backoff              *kindstream.HostBackoff
 	log                  *slog.Logger
 	nzbFetchTimeout      time.Duration
@@ -336,6 +338,7 @@ func NewKindResolver(deps KindResolverDeps) *KindResolver {
 		authorize:            deps.Authorize,
 		probeCache:           deps.ProbeCache,
 		probeStream:          deps.ProbeStream,
+		ffmpegPath:           deps.FFmpegPath,
 		backoff:              kindstream.NewHostBackoff(),
 		log:                  log.With("component", "kindresolver"),
 		nzbFetchTimeout:      nzbFetchTimeout,
@@ -614,6 +617,11 @@ func (r *KindResolver) OpenKindSource(ctx context.Context, viewer *core.Viewer, 
 	if core.IndexerPurpose(ctx) == core.IndexerPurposeOther {
 		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
 	}
+	if parent, _, ok := key.PluginChapter(); ok {
+		return r.openChapter(ctx, key, func() (*frontend.KindMedia, error) {
+			return r.OpenKindSource(ctx, viewer, parent, sourceID, accept)
+		})
+	}
 	var forcedPart *int
 	if parentKey, pIdx, isPart := key.PluginPart(); isPart {
 		key = parentKey
@@ -796,6 +804,9 @@ func (r *KindResolver) openExactPartSource(ctx context.Context, rec pluginitems.
 // kindVersionTarget identifies the item and part shared by version lookup and
 // admission preflight. Composite items have no per-release menu.
 func (r *KindResolver) kindVersionTarget(ctx context.Context, viewer *core.Viewer, key core.RatingKey, firstPart bool) (item core.KindItem, lib core.Library, rec pluginitems.KindRecord, part *int, playable bool, err error) {
+	if book, _, ok := key.PluginChapter(); ok {
+		key = book
+	}
 	parent, index, isPart := key.PluginPart()
 	if isPart {
 		key = parent
@@ -1280,6 +1291,11 @@ func (r *KindResolver) OpenKindExcluding(ctx context.Context, viewer *core.Viewe
 	}
 	if core.IndexerPurpose(ctx) == core.IndexerPurposeOther {
 		ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback)
+	}
+	if parent, _, ok := key.PluginChapter(); ok {
+		return r.openChapter(ctx, key, func() (*frontend.KindMedia, error) {
+			return r.OpenKindExcluding(ctx, viewer, parent, accept, exclude)
+		})
 	}
 	if parentKey, partIdx, isPart := key.PluginPart(); isPart {
 		return r.OpenKindPartExcluding(ctx, viewer, parentKey, partIdx, accept, exclude)

@@ -230,6 +230,18 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		var md model.Metadata
 		switch k.Kind() {
 		case frontend.KindCollection, frontend.KindSmart:
+			if _, _, ok := k.PluginArtist(); ok {
+				t, artist, err := s.spokenArtistDetail(ctx, pr, k)
+				if err != nil {
+					s.writeErr(w, r, err)
+					return
+				}
+				md = artist
+				if mc == nil {
+					mc = s.titleContainer(ctx, t)
+				}
+				break
+			}
 			c, err := s.collection(ctx, pr.User, k)
 			if err != nil {
 				s.writeErr(w, r, err)
@@ -493,6 +505,16 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 	for _, k := range keys {
 		switch k.Kind() {
 		case frontend.KindCollection, frontend.KindSmart:
+			if _, _, ok := k.PluginArtist(); ok {
+				t, md, err := s.spokenArtistDetail(ctx, pr, k)
+				if err == nil {
+					if mc == nil {
+						mc = s.titleContainer(ctx, t)
+					}
+					slots = append(slots, batchSlot{md: md})
+				}
+				continue
+			}
 			c, err := s.collection(ctx, pr.User, k)
 			if err != nil {
 				continue
@@ -994,6 +1016,10 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
+	if _, _, ok := k.PluginArtist(); ok {
+		s.writeSpokenAuthorChildren(w, r, pr, k)
+		return
+	}
 	switch k.Kind() {
 	case frontend.KindCollection, frontend.KindSmart:
 		s.collectionItems(w, r, k)
@@ -1020,7 +1046,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.writePluginPlaylistItems(w, r, parent)
 		return
 	}
-	if parent.Type == frontend.TypeMovie || parent.Type == frontend.TypeEpisode {
+	if (parent.Type == frontend.TypeMovie || parent.Type == frontend.TypeEpisode) && !s.isSpokenAlbum(ctx, parent) {
 		writeHTTPError(w, http.StatusBadRequest)
 		return
 	}
@@ -1252,6 +1278,15 @@ func (s *Server) handleAllLeaves(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.revealDetail(pr, parent)
+	if s.isSpokenAlbum(ctx, parent) {
+		kids, err := s.kindChildrenForParent(ctx, pr, parent)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		s.writeKindChildren(w, r, pr, parent, kids)
+		return
+	}
 	var eps []frontend.Title
 	switch parent.Type {
 	case frontend.TypeShow:

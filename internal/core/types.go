@@ -146,6 +146,11 @@ type Title struct {
 	// clients that only play leaf items can play it.
 	SelfChild bool `json:"-"`
 
+	// AudioChapter identifies a chapter range within a single source file.
+	AudioChapter *Chapter `json:"-"`
+	// AudioChapters holds the catalogue's declared chapter markers for playback.
+	AudioChapters []Chapter `json:"-"`
+
 	// LyricsDeclared identifies a playable item whose kind declares lyrics.
 	LyricsDeclared bool `json:"-"`
 

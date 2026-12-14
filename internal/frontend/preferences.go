@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"time"
@@ -10,6 +11,7 @@ import (
 )
 
 var ErrPreferencesLimit = errors.New("frontend preferences limit exceeded")
+var ErrPreferenceWriteConflict = errors.New("concurrent preference write")
 var ErrInvalidPreferences = errors.New("invalid frontend preferences")
 
 // ErrPreferencesNotFound identifies a missing record without exposing storage.
@@ -45,4 +47,16 @@ type SubtitlePreferenceUpdate func(*TrackPreferences)
 // change to the viewer's shared subtitle rules.
 type PreferencesWithSubtitles interface {
 	UpdateWithSubtitles(context.Context, *core.Viewer, string, string, PreferenceUpdate, SubtitlePreferenceUpdate) error
+}
+
+// PreferenceRecords is the versioned storage available inside a preference write.
+type PreferenceRecords interface {
+	VersionedPreferences
+	Delete(context.Context, *Viewer, string, string) error
+}
+
+// PreferenceTransactions serializes writes for an active viewer. Related
+// durable state may be updated through the same transaction.
+type PreferenceTransactions interface {
+	TransactPreferences(context.Context, *Viewer, func(*sql.Tx, PreferenceRecords) error) error
 }

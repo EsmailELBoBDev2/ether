@@ -75,25 +75,11 @@ func (i *instance) effectiveSetting(r *http.Request, viewer *frontend.Viewer, ke
 		return stored.Value
 	}
 	if definition.acceptsScope("profile") {
-		for field, settingKey := range profileSettings {
-			if settingKey != key {
-				continue
-			}
-			raw, err := i.host.Preferences.Get(r.Context(), viewer, "profile", profileKey)
-			if err != nil {
-				break
-			}
-			var saved map[string]any
-			if json.Unmarshal(raw, &saved) != nil {
-				break
-			}
-			if value, ok := saved[field]; !ok {
-				break
-			} else if encoded, err := json.Marshal(value); err == nil {
-				return encoded
-			}
+		if value, err := i.legacyProfileSetting(r, viewer, key); err == nil && value != nil {
+			return value
 		}
 	}
+
 	return fallback
 }
 

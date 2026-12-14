@@ -71,12 +71,16 @@ func (s Preferences) Delete(ctx context.Context, viewer *core.Viewer, client, ke
 }
 
 func (s Preferences) GetVersioned(ctx context.Context, viewer *core.Viewer, client, key string) (json.RawMessage, int64, time.Time, error) {
+	return s.getVersioned(ctx, s.db, viewer, client, key)
+}
+
+func (s Preferences) getVersioned(ctx context.Context, db store.Querier, viewer *core.Viewer, client, key string) (json.RawMessage, int64, time.Time, error) {
 	if err := s.valid(viewer, client, key); err != nil {
 		return nil, 0, time.Time{}, err
 	}
 	var raw string
 	var rev, updated int64
-	err := s.db.QueryRowContext(ctx, `SELECT p.value,p.revision,p.updated_at FROM frontend_preferences p JOIN auth_users u ON u.id=p.viewer_id WHERE p.viewer_id=? AND p.surface=? AND p.client=? AND p.pref_key=? AND u.active=1`, viewer.ID, string(s.surface), client, key).Scan(&raw, &rev, &updated)
+	err := db.QueryRowContext(ctx, `SELECT p.value,p.revision,p.updated_at FROM frontend_preferences p JOIN auth_users u ON u.id=p.viewer_id WHERE p.viewer_id=? AND p.surface=? AND p.client=? AND p.pref_key=? AND u.active=1`, viewer.ID, string(s.surface), client, key).Scan(&raw, &rev, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, time.Time{}, frontend.ErrPreferencesNotFound
 	}
@@ -84,6 +88,68 @@ func (s Preferences) GetVersioned(ctx context.Context, viewer *core.Viewer, clie
 		return nil, 0, time.Time{}, err
 	}
 	return json.RawMessage(raw), rev, time.UnixMilli(updated).UTC(), nil
+}
+
+type preferenceTx struct {
+	Preferences
+	tx       *sql.Tx
+	viewerID int64
+}
+
+func (s Preferences) TransactPreferences(ctx context.Context, viewer *core.Viewer, write func(*sql.Tx, frontend.PreferenceRecords) error) error {
+	return s.transactPreferences(ctx, viewer, func(records preferenceTx) error {
+		return write(records.tx, records)
+	})
+}
+
+func (s Preferences) transactPreferences(ctx context.Context, viewer *core.Viewer, write func(preferenceTx) error) error {
+	if s.db == nil || s.surface == "" || viewer == nil || viewer.ID <= 0 {
+		return core.ErrUnauthorized
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The viewer lock serializes reads and quota checks across writers on
+	// SQLite and PostgreSQL.
+	lock, err := tx.ExecContext(ctx, `UPDATE auth_users SET id=id WHERE id=? AND active=1`, viewer.ID)
+	if err != nil {
+		return err
+	}
+	n, err := lock.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return core.ErrUnauthorized
+	}
+	if err := write(preferenceTx{Preferences: s, tx: tx, viewerID: viewer.ID}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s preferenceTx) valid(viewer *core.Viewer, client, key string) error {
+	if viewer == nil || viewer.ID != s.viewerID {
+		return core.ErrUnauthorized
+	}
+	return s.Preferences.valid(viewer, client, key)
+}
+
+func (s preferenceTx) GetVersioned(ctx context.Context, viewer *core.Viewer, client, key string) (json.RawMessage, int64, time.Time, error) {
+	if err := s.valid(viewer, client, key); err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	return s.getVersioned(ctx, s.tx, viewer, client, key)
+}
+
+func (s preferenceTx) Delete(ctx context.Context, viewer *core.Viewer, client, key string) error {
+	if err := s.valid(viewer, client, key); err != nil {
+		return err
+	}
+	_, err := s.tx.ExecContext(ctx, `DELETE FROM frontend_preferences WHERE viewer_id=? AND surface=? AND client=? AND pref_key=?`, viewer.ID, string(s.surface), client, key)
+	return err
 }
 
 func (s Preferences) PutVersioned(ctx context.Context, viewer *core.Viewer, client, key string, raw json.RawMessage) (int64, time.Time, error) {
@@ -110,26 +176,40 @@ func (s Preferences) write(ctx context.Context, viewer *core.Viewer, client, key
 			return 0, time.Time{}, err
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	var rev int64
+	var updated time.Time
+	err := s.transactPreferences(ctx, viewer, func(records preferenceTx) error {
+		var err error
+		rev, updated, err = records.write(ctx, viewer, client, key, raw, update)
+		if err != nil {
+			return err
+		}
+		if companion != nil {
+			return companion(records.tx)
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, time.Time{}, err
 	}
-	defer tx.Rollback()
-	lock, err := tx.ExecContext(ctx, `UPDATE auth_users SET id=id WHERE id=? AND active=1`, viewer.ID)
-	if err != nil {
+	return rev, updated, nil
+}
+
+func (s preferenceTx) PutVersioned(ctx context.Context, viewer *core.Viewer, client, key string, raw json.RawMessage) (int64, time.Time, error) {
+	return s.write(ctx, viewer, client, key, raw, nil)
+}
+
+func (s preferenceTx) write(ctx context.Context, viewer *core.Viewer, client, key string, raw json.RawMessage, update frontend.PreferenceUpdate) (int64, time.Time, error) {
+	if err := s.valid(viewer, client, key); err != nil {
 		return 0, time.Time{}, err
 	}
-	n, err := lock.RowsAffected()
-	if err != nil {
-		return 0, time.Time{}, err
+	if update == nil {
+		if err := validatePreferenceValue(raw); err != nil {
+			return 0, time.Time{}, err
+		}
 	}
-	if n != 1 {
-		return 0, time.Time{}, core.ErrUnauthorized
-	}
-	// The viewer lock serializes reads and quota checks across writers on
-	// SQLite and PostgreSQL.
 	var previous string
-	err = tx.QueryRowContext(ctx, `SELECT value FROM frontend_preferences WHERE viewer_id=? AND surface=? AND client=? AND pref_key=?`, viewer.ID, string(s.surface), client, key).Scan(&previous)
+	err := s.tx.QueryRowContext(ctx, `SELECT value FROM frontend_preferences WHERE viewer_id=? AND surface=? AND client=? AND pref_key=?`, viewer.ID, string(s.surface), client, key).Scan(&previous)
 	missing := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !missing {
 		return 0, time.Time{}, err
@@ -149,7 +229,7 @@ func (s Preferences) write(ctx context.Context, viewer *core.Viewer, client, key
 	}
 	if missing {
 		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM frontend_preferences WHERE viewer_id=?`, viewer.ID).Scan(&count); err != nil {
+		if err = s.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM frontend_preferences WHERE viewer_id=?`, viewer.ID).Scan(&count); err != nil {
 			return 0, time.Time{}, err
 		}
 		if count >= maxPreferencesPerViewer {
@@ -158,16 +238,8 @@ func (s Preferences) write(ctx context.Context, viewer *core.Viewer, client, key
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	var rev int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO frontend_preferences(viewer_id,surface,client,pref_key,value,revision,updated_at) VALUES(?,?,?,?,?,1,?) ON CONFLICT(viewer_id,surface,client,pref_key) DO UPDATE SET value=excluded.value,revision=frontend_preferences.revision+1,updated_at=excluded.updated_at RETURNING revision`, viewer.ID, string(s.surface), client, key, string(raw), now.UnixMilli()).Scan(&rev)
+	err = s.tx.QueryRowContext(ctx, `INSERT INTO frontend_preferences(viewer_id,surface,client,pref_key,value,revision,updated_at) VALUES(?,?,?,?,?,1,?) ON CONFLICT(viewer_id,surface,client,pref_key) DO UPDATE SET value=excluded.value,revision=frontend_preferences.revision+1,updated_at=excluded.updated_at RETURNING revision`, viewer.ID, string(s.surface), client, key, string(raw), now.UnixMilli()).Scan(&rev)
 	if err != nil {
-		return 0, time.Time{}, err
-	}
-	if companion != nil {
-		if err = companion(tx); err != nil {
-			return 0, time.Time{}, err
-		}
-	}
-	if err = tx.Commit(); err != nil {
 		return 0, time.Time{}, err
 	}
 	return rev, now, nil
@@ -185,3 +257,4 @@ func validatePreferenceValue(raw json.RawMessage) error {
 
 var _ frontend.Preferences = Preferences{}
 var _ frontend.UpdatingPreferences = Preferences{}
+var _ frontend.PreferenceTransactions = Preferences{}

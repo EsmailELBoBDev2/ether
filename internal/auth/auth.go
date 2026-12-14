@@ -1991,3 +1991,31 @@ func (s *Service) UpdateUser(ctx context.Context, u core.User) error {
 	}
 	return err
 }
+
+// WriteTrackLanguages mirrors the ordered playback lists in the viewer row
+// without rewriting account policy from a cached user snapshot.
+func (s *Service) WriteTrackLanguages(ctx context.Context, tx *sql.Tx, user int64, audio, subtitles []string) (bool, error) {
+	encode := func(values []string) string {
+		normalized := make([]string, 0, len(values))
+		for _, value := range values {
+			normalized = append(normalized, strings.ToLower(value))
+		}
+		raw, _ := json.Marshal(normalized)
+		return string(raw)
+	}
+	aud, sub := encode(audio), encode(subtitles)
+	result, err := tx.ExecContext(ctx, `UPDATE auth_users SET audio_languages=?, subtitle_languages=?, updated_at=? WHERE id=? AND active=1 AND (audio_languages<>? OR subtitle_languages<>?)`, aud, sub, s.o.Now().Unix(), user, aud, sub)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count != 0, err
+}
+
+// TrackLanguagesCommitted refreshes the account view after the durable write.
+func (s *Service) TrackLanguagesCommitted(ctx context.Context) error {
+	s.gen.Add(1)
+	err := s.reload(ctx)
+	s.notify("")
+	return err
+}

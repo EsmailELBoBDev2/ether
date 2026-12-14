@@ -181,8 +181,13 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	}
 	tl.setHint(slateProfileFromInfo(c.ID, &output, container))
 	target := relayTargetFloor(cut)
-	if dec.VideoCopy && keyframeRelayOpening(info) {
-		target = s.relayCopyTarget(ss, info, cut)
+	if dec.VideoCopy {
+		if keyframeRelayOpening(info) {
+			target = s.relayCopyTarget(ss, info, cut)
+		} else if info.Container == "hls" {
+			h, _ := s.inputHealth(ss)
+			target = max(target, hlsCopyTarget(h, cut))
+		}
 	}
 	tl.expectStart(2, target)
 	tl.startMinMedia = 2 * cut
@@ -516,6 +521,17 @@ func relayCopyCadence(h UpstreamHealth, cutDur time.Duration) time.Duration {
 	return min(h.copyCadence, 2*relayStartWait)
 }
 
+// HLS arrives in bursts at the provider's segment cadence. A short first
+// relay cut can come from the initial backlog even when later cuts follow
+// that longer cadence. Budget for it before publishing the fixed target.
+func hlsCopyTarget(h UpstreamHealth, cut time.Duration) time.Duration {
+	if h.Kind != "hls" || h.copyTypicalCadence <= cut {
+		return cut
+	}
+	cadence := min(h.copyCadence, relayCopyTargetLimit)
+	return time.Duration((cadence+time.Second-1)/time.Second) * time.Second
+}
+
 // accept vets codec, picture integrity and the HLS target before a cut airs.
 func (p *relayProducer) accept(seg *ownedSegment) bool {
 	if seg.format.mislabeled {
@@ -532,6 +548,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	}
 	p.mu.Lock()
 	copyMode := p.dec.VideoCopy && !p.escalated
+	cut := p.cut
 	opened := p.openedMedia
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
@@ -572,7 +589,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		var cadence time.Duration
 		if copyMode && p.s != nil && !p.tl.started() {
 			h, _ := p.s.inputHealth(p.sess.Load())
-			cadence = relayCopyCadence(h, seg.dur)
+			cadence = max(relayCopyCadence(h, seg.dur), hlsCopyTarget(h, cut))
 		}
 		if target, fits := p.tl.fitRelayCut(seg.dur, cadence); !fits {
 			if p.log != nil {
@@ -592,6 +609,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 	p.mu.Lock()
 	copyMode := p.dec.VideoCopy
+	cut := p.cut
 	p.mu.Unlock()
 	if !copyMode {
 		return true
@@ -601,7 +619,7 @@ func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 		longest = max(longest, part.dur)
 	}
 	h, _ := p.s.inputHealth(p.sess.Load())
-	_, fits := p.tl.fitRelayCut(longest, relayCopyCadence(h, longest))
+	_, fits := p.tl.fitRelayCut(longest, max(relayCopyCadence(h, longest), hlsCopyTarget(h, cut)))
 	return fits
 }
 
@@ -681,6 +699,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		if errors.As(err, &overlong) {
 			// Retain the cut across encoder admission retries, even when
 			// the copy muxer's playlist slides past its original position.
+			p.tl.producerChanging()
 			continue
 		}
 		if !warmed && p.tl.started() {
@@ -904,9 +923,7 @@ func (p *relayProducer) reencodeDecision() (core.Decision, bool) {
 	if next.VideoCopy {
 		return next, false
 	}
-	if next.Container != transcode.ContainerFMP4 && next.Container != transcode.ContainerMPEGTS {
-		next.Container = dec.Container
-	}
+	next.Container = dec.Container
 	return next, true
 }
 
@@ -1323,9 +1340,14 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 		return
 	}
 	p.log.Warn("owned relay switching producer to re-encode", "reason", why)
+	p.tl.producerChanging()
 	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	if err := p.start(sctx, info, next, p.s.latencyPolicy().SegmentDuration(), false, true); err != nil {
+	cut := min(p.tl.targetDuration(), p.s.latencyPolicy().SegmentDuration())
+	if cut <= 0 {
+		cut = p.s.latencyPolicy().SegmentDuration()
+	}
+	if err := p.start(sctx, info, next, cut, false, false); err != nil {
 		p.log.Warn("owned relay re-encode producer failed", Diagnose("relay_escalate", err).LogAttrs()...)
 		p.recover(ctx, "re-encode start failed")
 	}

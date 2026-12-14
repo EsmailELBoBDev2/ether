@@ -48,6 +48,7 @@ type ownedTimeline struct {
 	recoveryFailed *TuneError // retained after the producer shuts down
 
 	mu                 sync.Mutex
+	changingProducer   bool
 	target             time.Duration // fixed at the first publication
 	windowSpan         time.Duration
 	dvrWindow          time.Duration
@@ -247,6 +248,15 @@ func (t *ownedTimeline) producerStarted(at time.Time) {
 	}
 }
 
+// Keep publishing queued media during a planned handoff. If the queue
+// runs out, cover the playlist's reload deadline until new media arrives.
+func (t *ownedTimeline) producerChanging() {
+	t.mu.Lock()
+	t.changingProducer = true
+	t.mu.Unlock()
+	t.warmSlate()
+}
+
 // expectStart sets how many segments the first playlist should carry
 // (segs > 0) and raises the floor of the target duration (the source's own
 // target). Both are fixed once anything is published: the target duration
@@ -303,6 +313,7 @@ func (t *ownedTimeline) ingestBatch(segments []*ownedSegment) {
 	now := t.now()
 	t.lastIngestAt = now
 	t.inputFailed = false
+	t.changingProducer = false
 	if t.firstAt.IsZero() {
 		t.firstAt = now
 	}
@@ -578,7 +589,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 				quiet = liveInputOutage(health, t.target)
 			}
 		}
-		outputLate := t.guardOutputDeadline && (t.slating > 0 || now.Sub(t.lastAt) >= 5*t.target/4)
+		outputLate := (t.guardOutputDeadline || t.changingProducer) && (t.slating > 0 || now.Sub(t.lastAt) >= 5*t.target/4)
 		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break

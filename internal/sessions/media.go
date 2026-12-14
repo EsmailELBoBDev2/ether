@@ -1633,7 +1633,28 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	var body strings.Builder
 	body.WriteString("#EXTM3U\n")
 	var rungs []core.HLSRung
-	if adaptive, ok := hs.(core.AdaptiveHLSSession); ok && s.adaptiveHLS {
+	fixed := ""
+	if s.public.Protocol == "vela" {
+		fixed = r.URL.Query().Get("rendition")
+	}
+	if fixed != "" {
+		ladder, ok := hs.(core.HLSLadderSession)
+		if !ok || !validRung(fixed) || s.adaptiveHLS {
+			http.NotFound(w, r)
+			return
+		}
+		for _, rung := range ladder.Rungs() {
+			if rung.ID == fixed && (rung.DynamicRange == "hdr10" || rung.DynamicRange == "hlg") {
+				rungs = append(rungs, rung)
+				break
+			}
+		}
+		if len(rungs) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		body.WriteString("#EXT-X-VERSION:7\n")
+	} else if adaptive, ok := hs.(core.AdaptiveHLSSession); ok && s.adaptiveHLS {
 		rungs = adaptive.AdaptiveRungs()
 
 		if rungs != nil && len(rungs) == 0 {
@@ -1691,7 +1712,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	if len(rungs) > 0 {
 		outputRange = rungs[0].DynamicRange
 		for _, rung := range rungs {
-			writeRungVariant(&body, rung, s.adaptiveHLS)
+			writeRungVariant(&body, rung, s.adaptiveHLS || fixed != "")
 		}
 	} else {
 		entry, ok := b.bindings.Get(s.public.ID)
@@ -1733,7 +1754,7 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 	// when the client declares support for that output.
 	hdr10Client := !s.caps.ExplicitNoHDR && (slices.Contains(s.caps.HDRFormats, "hdr10") ||
 		(len(s.caps.HDRFormats) == 0 && s.caps.HDR10))
-	if fs, ok := hs.(core.HLSSDRFallbackSession); ok && s.public.Protocol == "vela" &&
+	if fs, ok := hs.(core.HLSSDRFallbackSession); ok && s.public.Protocol == "vela" && fixed == "" &&
 		!(outputRange == "hdr10" && hdr10Client) && body.String() != "#EXTM3U\n" {
 		if rung, ok := fs.SDRFallbackRung(); ok {
 			fallback := []core.HLSRung{rung}

@@ -232,7 +232,7 @@ func (i *instance) prepareFallback(w http.ResponseWriter, r *http.Request, v *fr
 	}
 	for _, p := range s.plan["paths"].([]object) {
 		if p["id"] == pathID {
-			p["url"] = strings.TrimSuffix(url, "master.m3u8") + chosen.ID + "/index.m3u8"
+			p["url"] = fixedQualityURL(url, p, chosen.ID)
 			p["readiness"] = "ready"
 			p["timelineOriginSeconds"] = origin.Seconds()
 		}
@@ -335,6 +335,20 @@ func (s *playSession) rungFor(path object) string {
 	id, _ := path["id"].(string)
 	return s.qualityRungs[id]
 }
+
+func fixedQualityURL(url string, path object, rung string) string {
+	master, _, _ := strings.Cut(url, "?")
+	quality, _ := path["quality"].(object)
+	switch quality["dynamicRange"] {
+	case "hdr10", "hlg":
+		// A bare media playlist cannot advertise the rendition's decoder
+		// and video range to AVPlayer before it opens the stream.
+		return master + "?rendition=" + rung
+	default:
+		return strings.TrimSuffix(master, "master.m3u8") + rung + "/index.m3u8"
+	}
+}
+
 func hlsDirectory(url string) string {
 	if strings.HasSuffix(url, "master.m3u8") {
 		return strings.TrimSuffix(url, "master.m3u8")

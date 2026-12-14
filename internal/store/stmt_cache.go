@@ -139,11 +139,34 @@ func (c *stmtConn) prepare(ctx context.Context, query string) (driver.Stmt, erro
 // is the whole connection measured. SQLite measures by walking every
 // statement the connection holds, which made each query's release cost
 // grow with the cache.
+// Each hit buys a bounded amount of recency. A hot statement survives a
+// stream of one-offs, but a previously hot statement becomes a victim when
+// it has gone unused for long enough.
+func (r stmtRank) evictionPriority() uint64 {
+	return r.used + 32*uint64(r.hits)
+}
+
+func (c *stmtConn) discardFree(query string, index int) {
+	list := c.free[query]
+	_ = list[index].Close()
+	copy(list[index:], list[index+1:])
+	list[len(list)-1] = nil
+	c.freeEntries--
+	c.freeOverhead -= 2*len(query) + 512
+	if len(list) == 1 {
+		delete(c.free, query)
+		delete(c.rank, query)
+	} else {
+		c.free[query] = list[:len(list)-1]
+	}
+}
+
 func (c *stmtConn) release(query string, stmt driver.Stmt, reused bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	status, ok := c.inner.(sqlite.DBStatus)
-	if !ok {
+	overhead := 2*len(query) + 512
+	if !ok || overhead >= stmtCacheBytes {
 		_ = stmt.Close()
 		return
 	}
@@ -171,7 +194,7 @@ func (c *stmtConn) release(query string, stmt driver.Stmt, reused bool) {
 	}
 	c.free[query] = append(c.free[query], stmt)
 	c.freeEntries++
-	c.freeOverhead += 2*len(query) + 512
+	c.freeOverhead += overhead
 	c.clock++
 	// Age old popularity so formerly hot shapes do not permanently crowd out
 	// a new working set. Repeatedly used statements remain protected from a
@@ -190,34 +213,38 @@ func (c *stmtConn) release(query string, stmt driver.Stmt, reused bool) {
 	}
 	for {
 		bytes, _, err := status.Status(sqlite.DBStatusStmtUsed, false)
-		if err == nil && c.freeEntries <= stmtCacheEntries && bytes+c.freeOverhead <= stmtCacheBytes {
+		if err != nil {
+			c.discardFree(query, len(c.free[query])-1)
+			break
+		}
+		if c.freeEntries <= stmtCacheEntries && bytes+c.freeOverhead <= stmtCacheBytes {
 			break
 		}
 		var victim string
-		var vr stmtRank
+		var priority uint64
 		found := false
 		for q, list := range c.free {
-			if len(list) == 0 {
+			// Admit the returned statement before it has any cache hits.
+			// Older copies of the same SQL are still eligible.
+			if len(list) == 0 || (q == query && len(list) == 1) {
 				continue
 			}
-			r := c.rank[q]
-			if !found || r.hits < vr.hits || (r.hits == vr.hits && r.used < vr.used) {
-				victim, vr, found = q, r, true
+			p := c.rank[q].evictionPriority()
+			if !found || p < priority {
+				victim, priority, found = q, p, true
 			}
 		}
 		if !found {
+			// The statement cannot fit even after all eligible entries
+			// have been removed. Keep the hard memory limit.
+			c.discardFree(query, len(c.free[query])-1)
 			break
 		}
-		list := c.free[victim]
-		_ = list[len(list)-1].Close()
-		c.freeEntries--
-		c.freeOverhead -= 2*len(victim) + 512
-		if len(list) == 1 {
-			delete(c.free, victim)
-			delete(c.rank, victim)
-		} else {
-			c.free[victim] = list[:len(list)-1]
+		index := len(c.free[victim]) - 1
+		if victim == query {
+			index--
 		}
+		c.discardFree(victim, index)
 	}
 	// A connection with no reusable statement must not hold a process-wide
 	// reservation and starve connections which could use one.

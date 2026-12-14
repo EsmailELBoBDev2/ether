@@ -1272,13 +1272,9 @@ func (s *Service) walkBrowseTreeStream(ctx context.Context, caller Caller, rec K
 				if r.err != nil {
 					return nil, maxRetry, r.err
 				}
+				req := core.KindBrowseRequest{ParentID: tasks[r.idx].parentExtID, Level: nextLevel}
 				for j := range r.items {
-					if r.items[j].ParentID == "" {
-						r.items[j].ParentID = tasks[r.idx].parentExtID
-					}
-					if r.items[j].Level == "" {
-						r.items[j].Level = nextLevel
-					}
+					plugins.NormalizeKindBrowseItem(req, &r.items[j])
 				}
 				if collectAll {
 					allItems = append(allItems, r.items...)

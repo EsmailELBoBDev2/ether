@@ -13,7 +13,7 @@ import {
   confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { KeyRound, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { CopyButton } from "../../components/CopyButton";
 import { Drawer } from "../../components/Drawer";
@@ -64,14 +64,6 @@ export function OwnerAPITokens({ revision }: { revision: number }) {
 
   return (
     <>
-      <Alert variant="info">
-        <KeyRound size={16} aria-hidden />
-        <AlertDescription>
-          {t(
-            "API tokens let scripts and other apps connect to Ether. Give each app its own token so you can take away its access any time.",
-          )}
-        </AlertDescription>
-      </Alert>
       {list.error ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-sm text-fg-muted" role="alert">
@@ -284,15 +276,11 @@ function CreateTokenDrawer({ onClose, onCreated }: { onClose: () => void; onCrea
       }
     >
       {secret ? (
-        <div className="space-y-4">
-          <Alert variant="warning">
-            <AlertDescription>
-              {t("Copy this token now and keep it somewhere safe. Ether shows it only once.")}
-            </AlertDescription>
-          </Alert>
+        <div className="space-y-2">
           <code className="block break-all rounded-lg border border-border bg-bg-subtle px-3 py-2 font-mono text-sm text-fg select-all">
             {secret}
           </code>
+          <p className="text-sm text-fg-muted">{t("Shown only once. Copy it now.")}</p>
         </div>
       ) : (
         <form

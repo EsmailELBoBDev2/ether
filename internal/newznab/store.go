@@ -17,6 +17,10 @@ import (
 )
 
 func init() {
+	store.Register("newznab", 11, `
+ALTER TABLE newznab_budget ADD COLUMN pending_hits INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE newznab_budget ADD COLUMN pending_grabs INTEGER NOT NULL DEFAULT 0;
+`)
 	store.Register("newznab", 9, `CREATE INDEX newznab_cache_by_indexer_expiry ON newznab_cache(indexer_id,expires_at);`)
 	store.Register("newznab", 8, `ALTER TABLE newznab_budget ADD COLUMN feed_hits INTEGER NOT NULL DEFAULT 0;`)
 	store.Register("newznab", 7, `
@@ -118,14 +122,15 @@ func (c *Client) today() string {
 }
 
 type memBudget struct {
-	day                   string
-	hits, grabs, feedHits int
+	day                       string
+	hits, grabs, feedHits     int
+	pendingHits, pendingGrabs int
 }
 
 // counts returns today's (hits, grabs).
 func (c *Client) counts(ctx context.Context) (int, int, error) {
 	counts, err := c.budgetCounts(ctx, c.indexerID(), c.today())
-	return counts.hits, counts.grabs, err
+	return counts.hits - counts.pendingHits, counts.grabs - counts.pendingGrabs, err
 }
 
 func (c *Client) budgetCounts(ctx context.Context, id, day string) (memBudget, error) {
@@ -139,8 +144,8 @@ func (c *Client) budgetCounts(ctx context.Context, id, day string) (memBudget, e
 	}
 	var counts memBudget
 	err := c.db.QueryRowContext(ctx,
-		`SELECT hits, grabs, feed_hits FROM newznab_budget WHERE indexer_id=? AND day=?`, id, day).
-		Scan(&counts.hits, &counts.grabs, &counts.feedHits)
+		`SELECT hits, grabs, feed_hits, pending_hits, pending_grabs FROM newznab_budget WHERE indexer_id=? AND day=?`, id, day).
+		Scan(&counts.hits, &counts.grabs, &counts.feedHits, &counts.pendingHits, &counts.pendingGrabs)
 	if err == sql.ErrNoRows {
 		return memBudget{}, nil
 	}
@@ -279,14 +284,28 @@ func (c *Client) backgroundBudgetRefusal(ctx context.Context, kind string) error
 	return nil
 }
 
-// reserve checks and increments one budget counter ("hit" or "grab").
+// reserve spends a request for a backend that owns its transport.
 func (c *Client) reserve(ctx context.Context, kind string) error {
+	finish, err := c.reserveRequest(ctx, kind, false)
+	if err == nil {
+		finish(true)
+	}
+	return err
+}
+
+// reserveRequest claims a slot before sending, atomically across nodes. A
+// guarded HTTP request settles the slot after transport admission, returning
+// it if the request never went out.
+func (c *Client) reserveRequest(ctx context.Context, kind string, pending bool) (func(sent bool), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	manual := core.IndexerPurpose(ctx) == core.IndexerPurposeTest
 	if !manual {
 		if until, err := c.rateLimitUntil(ctx); err != nil {
-			return err
+			return nil, err
 		} else if blocked := c.cooldownError(until); blocked != nil {
-			return blocked
+			return nil, blocked
 		}
 	}
 	cfg := c.Config()
@@ -298,7 +317,7 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 	}
 	lane.Shadow(lane.SiteCeiling, indexerLane(ctx), lane.Ceiling, lane.Indexer, lane.Bool(background))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	feed := kind == "hit" && core.IndexerPurpose(ctx) == core.IndexerPurposeFeed
 	settle := func(int64) {}
@@ -307,17 +326,13 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 	}
 	if err != nil {
 		if errors.Is(err, core.ErrBudgetExhausted) {
-			return fmt.Errorf("%w: %w: %w", errLocalBudget, errSpeculativeShare, err)
+			return nil, fmt.Errorf("%w: %w: %w", errLocalBudget, errSpeculativeShare, err)
 		}
-		return err
+		return nil, err
 	}
-	// Until the indexer budget below takes the request, nothing is sent:
-	// a refusal or error hands the background allowance back.
 	reserved := false
 	defer func() {
-		if reserved {
-			core.RecordBackgroundSpend(ctx, kind, c.Name(), 1)
-		} else {
+		if !reserved {
 			settle(0)
 		}
 	}()
@@ -332,7 +347,9 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 		feedLimit = maxDailyFeedHits
 	}
 	ceilings := requestCeilings(kind, limit, totalLimit, feedLimit)
-	day, id := c.today(), c.indexerID()
+	at, id := c.now(), indexerIDFor(cfg)
+	day := at.UTC().Format("2006-01-02")
+	col := ceilings[0].column
 	var counts memBudget
 	if c.db == nil {
 		c.budgetMu.Lock()
@@ -345,12 +362,18 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 			if !background {
 				c.emitBudgetExhausted(day, bound.metric, used, bound.limit)
 			}
-			return budgetError()
+			return nil, budgetError()
 		}
 		if kind == "grab" {
 			c.mem.grabs++
+			if pending {
+				c.mem.pendingGrabs++
+			}
 		} else {
 			c.mem.hits++
+			if pending {
+				c.mem.pendingHits++
+			}
 		}
 		if feed {
 			c.mem.feedHits++
@@ -361,12 +384,14 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 		if _, err := c.db.ExecContext(ctx,
 			`INSERT INTO newznab_budget(indexer_id, day) VALUES (?,?) ON CONFLICT(indexer_id, day) DO NOTHING`,
 			id, day); err != nil {
-			return err
+			return nil, err
 		}
 		// One conditional increment checks and reserves atomically, so nodes
 		// sharing the database can never overspend the budget together.
-		col := ceilings[0].column
 		q := `UPDATE newznab_budget SET ` + col + `=` + col + `+1`
+		if pending {
+			q += `, pending_` + col + `=pending_` + col + `+1`
+		}
 		if feed {
 			q += `, feed_hits=feed_hits+1`
 		}
@@ -412,20 +437,66 @@ func (c *Client) reserve(ctx context.Context, kind string) error {
 					}
 				}
 			}
-			return budgetError()
+			return nil, budgetError()
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	reserved = true
-	c.recordUsage(ctx, kind)
-	if !background && c.events != nil {
-		for _, bound := range ceilings {
-			c.emitBudgetWarning(day, bound.metric, bound.used(counts), bound.limit)
+	return func(sent bool) {
+		if pending {
+			c.settleRequest(ctx, id, day, col, feed, sent)
+		}
+		if !sent {
+			settle(0)
+			return
+		}
+		core.RecordBackgroundSpend(ctx, kind, c.Name(), 1)
+		c.recordUsage(ctx, kind, id, day, at)
+		if !background && c.events != nil {
+			for _, bound := range ceilings {
+				c.emitBudgetWarning(day, bound.metric, bound.used(counts), bound.limit)
+			}
+		}
+	}, nil
+}
+
+func (c *Client) settleRequest(ctx context.Context, id, day, col string, feed, sent bool) {
+	if c.db == nil {
+		c.budgetMu.Lock()
+		defer c.budgetMu.Unlock()
+		if c.mem.day == day {
+			if col == "grabs" {
+				c.mem.pendingGrabs--
+				if !sent {
+					c.mem.grabs--
+				}
+			} else {
+				c.mem.pendingHits--
+				if !sent {
+					c.mem.hits--
+				}
+			}
+			if feed && !sent {
+				c.mem.feedHits--
+			}
+		}
+		return
+	}
+	pendingCol := "pending_" + col
+	q := `UPDATE newznab_budget SET ` + pendingCol + `=` + pendingCol + `-1`
+	if !sent {
+		q += `, ` + col + `=` + col + `-1`
+		if feed {
+			q += `, feed_hits=feed_hits-1`
 		}
 	}
-	return nil
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if _, err := c.db.ExecContext(wctx, q+` WHERE indexer_id=? AND day=? AND `+pendingCol+`>0`, id, day); err != nil {
+		c.log.Warn("could not settle indexer request budget", "outcome", logredact.ErrorKind(err))
+	}
 }
 
 // reservationSnapshot reads the counters and the learned ceiling together

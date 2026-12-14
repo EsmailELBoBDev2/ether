@@ -643,21 +643,20 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	if hc.Timeout == 0 {
 		hc.Timeout = defaultHTTPTimeout
 	}
-	if err := c.reserve(hctx, "grab"); err != nil {
-		return r, false, err
-	}
-	resp, err := hc.Do(req)
+	resp, sent, err := c.budgetedDo(&hc, req, "grab")
 	if resp != nil && resp.StatusCode/100 == 3 && strings.HasPrefix(strings.ToLower(resp.Header.Get("Location")), "magnet:") {
 		redirected = true
 	}
-	defer c.recordIdentityRequest(hctx, id, RequestTypeTorrentGrab, c.classifyRoute(initialURL, redirected))
+	if sent {
+		defer c.recordIdentityRequest(hctx, id, RequestTypeTorrentGrab, c.classifyRoute(initialURL, redirected))
+	}
 	if err != nil {
 		// url.Error embeds the URL, which can carry the indexer API key.
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return r, true, fmt.Errorf("newznab: download torrent for %q: %w", r.Name, err)
+		return r, sent, fmt.Errorf("newznab: download torrent for %q: %w", r.Name, err)
 	}
 	defer resp.Body.Close()
 	if loc := resp.Header.Get("Location"); resp.StatusCode/100 == 3 && strings.HasPrefix(strings.ToLower(loc), "magnet:") {

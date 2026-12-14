@@ -108,14 +108,14 @@ func (a *App) buildDiscovery() {
 			if a.personalize != nil {
 				a.personalize.InvalidateViewerOwnerRows(userID)
 			}
-			a.publishWatchlistChange(ctx, userID, key)
+			a.publishWatchlistChange(ctx, userID, key, frontend.EventCauseAvailable)
 		},
 		OnUnavailable: func(ctx context.Context, userID int64, title core.Title, reason string) {
 			a.onWatchlistUnavailable(ctx, userID, title, reason)
 			if a.personalize != nil {
 				a.personalize.InvalidateViewerOwnerRows(userID)
 			}
-			a.publishWatchlistChange(ctx, userID, title.Key)
+			a.publishWatchlistChange(ctx, userID, title.Key, frontend.EventCauseUnavailable)
 		},
 		OnSynced: a.onWatchlistSynced,
 		OnFriendsRSSChanged: func(ctx context.Context) {
@@ -188,11 +188,11 @@ func (a *App) buildDiscovery() {
 	a.discoveryFeatures.OverviewTranslate = a.lang.Overview
 }
 
-func (a *App) publishWatchlistChange(ctx context.Context, userID int64, key core.RatingKey) {
+func (a *App) publishWatchlistChange(ctx context.Context, userID int64, key core.RatingKey, cause frontend.EventCause) {
 	if a.sessionEvents == nil {
 		return
 	}
-	event := frontend.Event{Type: "LibraryChanged", ViewerID: userID, Item: key}
+	event := frontend.Event{Type: "LibraryChanged", Cause: cause, ViewerID: userID, Item: key}
 	if userID > 0 {
 		if viewer, err := a.users.User(ctx, userID); err == nil && viewer != nil {
 			event.RowIDs = a.watchlist.HomeHubIDs(ctx, viewer)

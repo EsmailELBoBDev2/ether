@@ -746,6 +746,7 @@ type Play struct {
 	Ended           int64           `json:"ended"`
 	Bytes           int64           `json:"bytes"`
 	WatchedMS       int64           `json:"watchedMs"`
+	StartMS         *int64          `json:"startMs"`
 	DurationMS      int64           `json:"durationMs"`
 	Completed       bool            `json:"completed"`
 	FailedStart     bool            `json:"failedStart,omitempty"`
@@ -772,7 +773,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 		args = append(args, user)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
-		`+historyFailedStart+`,
+		`+historyFailedStart+`,`+measuredStartMS+`,
 		release_id,release_name,screen_width,screen_height,quality_fallback FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -781,7 +782,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 	out := []Play{}
 	for rows.Next() {
 		var p Play
-		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback); err != nil {
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Key, &p.Username, &p.Title, &p.ChannelID, &p.ChannelName, &p.ChannelNumber, &p.LiveSourceName, &p.LiveLoginLabel, &p.LiveLoginNumber, &p.Platform, &p.Device, &p.Decision, &p.Started, &p.Updated, &p.Ended, &p.Bytes, &p.WatchedMS, &p.DurationMS, &p.Completed, &p.Failovers, &p.Error, &p.IP, &p.FailedStart, &p.StartMS, &p.ReleaseID, &p.ReleaseName, &p.Screen.Width, &p.Screen.Height, &p.QualityFallback); err != nil {
 			return nil, err
 		}
 		p.Error = clampTimelineText(p.Error)

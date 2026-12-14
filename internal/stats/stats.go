@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -772,19 +773,26 @@ type Play struct {
 }
 
 func (s *Service) History(ctx context.Context, since, until time.Time, user int64, limit int) ([]Play, error) {
-	where, args := historyPredicate(store.DialectOf(s.db), since, until, user, "")
+	where, args := historyWindow(since, until, user)
 	return historyRows(ctx, s.db, where, args, limit)
 }
 
-func historyPredicate(d store.Dialect, since, until time.Time, user int64, query string) (string, []any) {
-	// Keep delivered plays and confirmed failed starts, including attempts
-	// that ended before any media arrived. List refusals as attempts.
-	where := `((attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyFailedStart + ` OR error<>'')) OR (attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')) AND started>=? AND started<?`
+// History includes delivered plays, failed starts, and terminal refusals.
+const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyFailedStart + ` OR error<>''))`
+const historyRefused = `(attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')`
+
+func historyWindow(since, until time.Time, user int64) (string, []any) {
+	where := `started>=? AND started<?`
 	args := []any{since.Unix(), until.Unix()}
 	if user != 0 {
 		where += ` AND user_id=?`
 		args = append(args, user)
 	}
+	return where, args
+}
+
+func historyPredicate(d store.Dialect, since, until time.Time, user int64, query string) (string, []any) {
+	where, args := historyWindow(since, until, user)
 	if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
 		const searchText = `(channel_number || ' ' || channel_name || ' ' || title || ' ' || username || ' ' || live_source_name || ' ' || live_login_label || ' ' || device || ' ' || platform || ' ' || decision)`
 		where += ` AND ` + store.FoldContainsExpr(d, searchText, needle, "?")
@@ -801,9 +809,11 @@ func historyRows(ctx context.Context, db historyReader, where string, args []any
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
-		`+historyFailedStart+`,`+measuredStartMS+`,`+deliveryKind+`,
-		release_id,release_name,screen_width,screen_height,quality_fallback,attempt_outcome FROM stats_plays WHERE `+where+` ORDER BY started DESC LIMIT ?`, append(args, limit)...)
+	selectPlay := `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
+		` + historyFailedStart + `,` + measuredStartMS + `,` + deliveryKind + `,
+		release_id,release_name,screen_width,screen_height,quality_fallback,attempt_outcome FROM stats_plays WHERE `
+	rows, err := db.QueryContext(ctx, selectPlay+historyRecorded+` AND `+where+
+		` UNION ALL `+selectPlay+historyRefused+` AND `+where+` ORDER BY started DESC LIMIT ?`, append(append(slices.Clone(args), args...), limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -834,7 +844,7 @@ type historyPage struct {
 	Totals historyTotals `json:"totals"`
 }
 
-func (s *Service) historyWithTotals(ctx context.Context, d store.Dialect, where string, args []any, limit int) (historyPage, error) {
+func (s *Service) historyWithTotals(ctx context.Context, d store.Dialect, where string, args []any, limit int, searched bool) (historyPage, error) {
 	var page historyPage
 	// Both reads must see the same plays, including writes from live playback.
 	opts := &sql.TxOptions{ReadOnly: true}
@@ -850,10 +860,29 @@ func (s *Service) historyWithTotals(ctx context.Context, d store.Dialect, where 
 	if err != nil {
 		return page, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(DISTINCT user_id),CAST(COALESCE(SUM(watched_ms),0) AS BIGINT),
-		CAST(COALESCE(SUM(completed),0) AS BIGINT) FROM stats_plays WHERE `+where, args...).Scan(
-		&page.Totals.Plays, &page.Totals.UniqueViewers, &page.Totals.WatchedMS, &page.Totals.Completed)
+	page.Totals, err = readHistoryTotals(ctx, tx, d, where, args, searched)
 	return page, err
+}
+
+func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, where string, args []any, searched bool) (historyTotals, error) {
+	var totals historyTotals
+	const perViewer = `SELECT user_id, COUNT(*) AS plays, SUM(watched_ms) AS watched, SUM(completed) AS completed FROM stats_plays`
+	prefix, recordedIndex, refusedIndex := "", "", ""
+	if d == store.SQLite && !searched {
+		// SQLite can stream each GROUP BY in index order instead of sorting all plays.
+		prefix = store.SQLiteOnly
+		recordedIndex = ` INDEXED BY stats_history_totals_by_viewer`
+		refusedIndex = ` INDEXED BY stats_history_refused_by_viewer`
+	}
+	err := tx.QueryRowContext(ctx, prefix+`WITH grouped AS (`+
+		perViewer+recordedIndex+` WHERE `+historyRecorded+` AND `+where+` GROUP BY user_id UNION ALL `+
+		perViewer+refusedIndex+` WHERE `+historyRefused+` AND `+where+` GROUP BY user_id
+	), viewers AS (
+		SELECT SUM(plays) AS plays, SUM(watched) AS watched, SUM(completed) AS completed FROM grouped GROUP BY user_id
+	) SELECT CAST(COALESCE(SUM(plays),0) AS BIGINT), COUNT(*), CAST(COALESCE(SUM(watched),0) AS BIGINT),
+		CAST(COALESCE(SUM(completed),0) AS BIGINT) FROM viewers`, append(slices.Clone(args), args...)...).Scan(
+		&totals.Plays, &totals.UniqueViewers, &totals.WatchedMS, &totals.Completed)
+	return totals, err
 }
 
 type Bucket struct {

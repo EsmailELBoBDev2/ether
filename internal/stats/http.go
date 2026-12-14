@@ -6,6 +6,7 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
@@ -88,7 +89,7 @@ func (s *Service) Handler() http.Handler {
 		d := store.DialectOf(s.db)
 		where, args := historyPredicate(d, since, until, user, params.Get("q"))
 		if params.Get("include") == "totals" {
-			page, err := s.historyWithTotals(r.Context(), d, where, args, 500)
+			page, err := s.historyWithTotals(r.Context(), d, where, args, 500, strings.TrimSpace(params.Get("q")) != "")
 			if err != nil {
 				fail(w, 500, "History unavailable")
 				return

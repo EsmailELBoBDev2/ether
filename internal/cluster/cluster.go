@@ -202,6 +202,15 @@ type Local struct {
 	Migrations map[string]int
 }
 
+func (l Local) internalAddress() string {
+	if l.InternalAddressFunc != nil {
+		if addr := l.InternalAddressFunc(); addr != "" {
+			return addr
+		}
+	}
+	return l.InternalAddress
+}
+
 func (l Local) protocol() uint32 {
 	if l.Protocol != nil {
 		return l.Protocol()

@@ -180,18 +180,27 @@ func (a *App) nodeAddrs(ctx context.Context) []string {
 
 func (a *App) nodeCaps() cluster.Caps {
 	cfg := a.cfg.Get()
-	caps := cluster.Caps{Diagnostics: a.nodeDiagnostics(), Weight: cfg.Server.ClusterWeight, EgressIP: a.egress.get()}
+	caps := cluster.Caps{
+		Diagnostics:            a.nodeDiagnostics(),
+		Weight:                 cfg.Server.ClusterWeight,
+		EgressIP:               a.egress.get(),
+		AcceptRemoteTranscodes: cfg.Transcode.AcceptRemoteTranscodes,
+	}
 	if cfg.Transcode.VideoTranscodingOff() {
 		caps.VideoTranscoding = "off"
 	}
 	if a.transcoder != nil {
 		caps.Transcode, caps.HWAccel = true, a.transcoder.HWAccel().Name
 		caps.HardwareDevices = a.transcoder.HardwareDevices()
+		caps.HardwareEncoderWorking = a.transcoder.WorkingHardwareEncoder()
 	}
 	if a.deployment != nil && a.deployment.encoder != nil {
 		caps.Transcode = true
 		caps.HWAccel = a.deployment.encoder.HWAccel().Name
 		caps.HardwareDevices = a.deployment.encoder.HardwareDevices()
+		if a.transcoder == nil {
+			caps.HardwareEncoderWorking = a.deployment.encoder.WorkingHardwareEncoder()
+		}
 	}
 	caps.Diagnostics = a.nodeDiagnostics()
 	if a.onair != nil {

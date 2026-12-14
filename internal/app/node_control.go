@@ -30,9 +30,30 @@ type nodeControlTarget struct{ a *App }
 
 func (t nodeControlTarget) Observe() (nodecontrol.Observed, []nodecontrol.Capability) {
 	a := t.a
+	cfg := a.cfg.Get()
+	fullServer := cfg.Server.NodeRoles.FullServer()
+	workingHW := a.transcoder != nil && a.transcoder.WorkingHardwareEncoder()
+	accepting := cfg.Transcode.AcceptRemoteTranscodes
+	locked := a.cfg.Locked("transcode.acceptRemoteTranscodes")
+	acceptCap := nodecontrol.Capability{Key: "acceptRemoteTranscodes", Scope: "node"}
+	switch {
+	case !fullServer:
+		acceptCap.Supported = false
+		acceptCap.Reason = "specialist_node"
+	case locked:
+		acceptCap.Supported = false
+		acceptCap.Reason = "env_locked"
+	case !workingHW && !accepting:
+		acceptCap.Supported = false
+		acceptCap.Reason = "hardware_encoder_required"
+	default:
+		acceptCap.Supported = true
+		acceptCap.Reason = "live_transcode_pool"
+	}
 	caps := []nodecontrol.Capability{
 		{Key: "weight", Scope: "node", Supported: true, Reason: "live_budget_weight"},
 		{Key: "draining", Scope: "node", Reason: "ownership_interlock_required"},
+		acceptCap,
 		{Key: "maxStreams", Scope: "fleet", Reason: "fleet_setting"},
 		{Key: "defaultStreamLimit", Scope: "fleet", Reason: "fleet_setting"},
 		{Key: "videoTranscoding", Scope: "node", Reason: "not_allowlisted"},
@@ -48,7 +69,12 @@ func (t nodeControlTarget) Observe() (nodecontrol.Observed, []nodecontrol.Capabi
 			}
 		}
 	}
-	return nodecontrol.Observed{Weight: a.cfg.Get().Server.ClusterWeight, Draining: a.nodeDraining()}, caps
+	return nodecontrol.Observed{
+		Weight:                 cfg.Server.ClusterWeight,
+		Draining:               a.nodeDraining(),
+		AcceptRemoteTranscodes: accepting,
+		HardwareEncoderWorking: workingHW,
+	}, caps
 }
 func (t nodeControlTarget) Apply(ctx context.Context, p nodecontrol.Patch) string {
 	a := t.a
@@ -60,11 +86,30 @@ func (t nodeControlTarget) Apply(ctx context.Context, p nodecontrol.Patch) strin
 	if p.Draining != nil {
 		return "ownership_interlock_required"
 	}
-	if p.Weight != nil {
-		if *p.Weight < 1 || *p.Weight > 100 {
-			return "invalid_weight"
+	if p.Weight != nil && (*p.Weight < 1 || *p.Weight > 100) {
+		return "invalid_weight"
+	}
+	if p.AcceptRemoteTranscodes != nil {
+		if !a.cfg.Get().Server.NodeRoles.FullServer() {
+			return "specialist_node"
 		}
+		if a.cfg.Locked("transcode.acceptRemoteTranscodes") {
+			return "env_locked"
+		}
+		if *p.AcceptRemoteTranscodes && (a.transcoder == nil || !a.transcoder.WorkingHardwareEncoder()) {
+			return "hardware_encoder_required"
+		}
+	}
+	if p.Weight != nil {
 		if err := a.cfg.Update(func(c *config.Config) error { c.Server.ClusterWeight = *p.Weight; return nil }); err != nil {
+			return "save_failed"
+		}
+	}
+	if p.AcceptRemoteTranscodes != nil {
+		if err := a.cfg.Update(func(c *config.Config) error {
+			c.Transcode.AcceptRemoteTranscodes = *p.AcceptRemoteTranscodes
+			return nil
+		}); err != nil {
 			return "save_failed"
 		}
 	}
@@ -73,6 +118,9 @@ func (t nodeControlTarget) Apply(ctx context.Context, p nodecontrol.Patch) strin
 	}
 	obs, _ := t.Observe()
 	if p.Weight != nil && obs.Weight != *p.Weight {
+		return "observation_mismatch"
+	}
+	if p.AcceptRemoteTranscodes != nil && obs.AcceptRemoteTranscodes != *p.AcceptRemoteTranscodes {
 		return "observation_mismatch"
 	}
 	return ""

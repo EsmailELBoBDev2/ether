@@ -3080,14 +3080,18 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		results, err := s.indexer.Search(core.WithCachedIndexerSearch(searchCtx), req)
 		results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
 		incomplete, gapUntil := s.searchCoverage(coverage, results)
-		if len(results) == 0 && err == nil {
+		write, refill := ctx.Value(refillSearchContextKey{}).(*searchWrite)
+		// A refill can publish a complete cached answer, including an
+		// empty one. Source cache misses report a gap or an error and
+		// leave the configured version placeholders in place.
+		if len(results) == 0 && err == nil && (!refill || incomplete || ctx.Err() != nil) {
 			err = core.ErrForegroundOnly
 		}
 		if incomplete || err != nil {
 			core.NoteSearchIncomplete(ctx)
 			gather.MarkIncomplete()
 		}
-		if write, ok := ctx.Value(refillSearchContextKey{}).(*searchWrite); ok && len(results) > 0 && err == nil {
+		if refill && err == nil && ctx.Err() == nil {
 			s.storeSearchCacheEntry(searchCacheEntry{
 				req: req, results: results, private: private.Hashes(),
 				incomplete: incomplete, gapUntil: gapUntil,

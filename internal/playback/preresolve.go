@@ -1045,7 +1045,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 		}
 		if e.nextEpisode {
-			ctx = core.WithUnattendedSearch(ctx)
+			if !playProbe || !core.QueuePlayProbe(requestCtx) {
+				ctx = core.WithUnattendedSearch(ctx)
+			}
 			probeCtx := ctx
 			isSuccessor := sync.OnceValue(func() bool {
 				if !playProbe {
@@ -1851,7 +1853,11 @@ func warmAcceptable(e *warmEntry, profile core.QualityProfile, caps core.ClientC
 		if maxMBPerMin > 0 && mbPerMin > maxMBPerMin {
 			return false
 		}
-		if minMBPerMin > 0 && mbPerMin < minMBPerMin {
+		// The resolver applied the current profile's release size floor
+		// before the warm-up opened the file. Its probed size and duration
+		// can differ from the catalogue facts used in ranking, especially
+		// for packs. Recheck the floor when the viewer changes profiles.
+		if minMBPerMin > 0 && mbPerMin < minMBPerMin && e.profileKey != profileKey(profile) {
 			return false
 		}
 	}

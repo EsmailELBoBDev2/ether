@@ -177,6 +177,8 @@ func dv7Input(v *core.StreamInfo) bool {
 		(v.DolbyVisionRPUPresent == nil || *v.DolbyVisionRPUPresent)
 }
 
+// convertDVSegment edits the RPUs in copied HEVC packets. An encode would
+// need converted metadata on its input frames, before the encoder runs.
 func (s *Session) convertDVSegment(r *run, path string) error {
 	if r.dvInit.track == 0 {
 		initPath := filepath.Join(r.spec.Dir, r.spec.InitName)

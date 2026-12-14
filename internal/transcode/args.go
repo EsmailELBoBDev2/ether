@@ -2053,6 +2053,12 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		}
 	case "libx265":
 		params := "log-level=error"
+		if v := s.Info.Video(); s.Features.x265DolbyVisionOption && v != nil &&
+			v.DolbyVision && core.EffectiveDolbyVisionProfile(v) == 7 {
+			// Some profile 7 RPUs can look like profile 8 to x265's auto
+			// detection. The planned encode carries the HDR10 base layer.
+			e = append(e, "-dolbyvision", "0")
+		}
 		if s.Decision.Container == ContainerFMP4 && s.ChunkDir != "" && len(s.KeyTimes) > 0 {
 			// An ordinary forced I-frame near a scene cut need not be an
 			// IDR. The HLS muxer needs a marked keyframe at each planned cut.

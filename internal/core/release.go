@@ -26,6 +26,17 @@ const (
 	SourceRemux    Source = "remux"
 )
 
+// NativeSource records source tags that custom formats distinguish within a
+// playback source category.
+type NativeSource string
+
+const (
+	NativeSourceTelesync  NativeSource = "telesync"
+	NativeSourceTelecine  NativeSource = "telecine"
+	NativeSourceWorkprint NativeSource = "workprint"
+	NativeSourceRawTV     NativeSource = "raw-tv"
+)
+
 // RankPluginPrefix namespaces plugin-contributed ranking steps:
 // "plugin:<plugin id>/<key>". A profile lists the steps it uses in
 // QualityProfile.PluginScores; each adds the number its plugin returns for
@@ -41,24 +52,25 @@ func IsPluginRankingStep(step string) bool {
 
 // ReleaseInfo is what can be parsed from a release name.
 type ReleaseInfo struct {
-	Stereo3D    string   `json:"stereo3d,omitempty"`
-	HardSubbed  bool     `json:"hardSubbed,omitempty"`
-	Title       string   `json:"title"`
-	Edition     string   `json:"edition,omitempty"`
-	Year        int      `json:"year,omitempty"`
-	Seasons     []int    `json:"seasons,omitempty"`
-	Episodes    []int    `json:"episodes,omitempty"`
-	FullSeason  bool     `json:"fullSeason,omitempty"`
-	Height      int      `json:"height,omitempty"` // 480, 720, 1080, 2160
-	Source      Source   `json:"source,omitempty"`
-	VideoCodec  string   `json:"videoCodec,omitempty"` // h264, hevc, av1
-	HDR10       bool     `json:"hdr10,omitempty"`
-	DolbyVision bool     `json:"dolbyVision,omitempty"`
-	AudioCodec  string   `json:"audioCodec,omitempty"` // aac, ac3, eac3, truehd, dts, dtshd
-	Atmos       bool     `json:"atmos,omitempty"`
-	Channels    string   `json:"channels,omitempty"` // "5.1"
-	Group       string   `json:"group,omitempty"`
-	Languages   []string `json:"languages,omitempty"`
+	Stereo3D     string       `json:"stereo3d,omitempty"`
+	HardSubbed   bool         `json:"hardSubbed,omitempty"`
+	Title        string       `json:"title"`
+	Edition      string       `json:"edition,omitempty"`
+	Year         int          `json:"year,omitempty"`
+	Seasons      []int        `json:"seasons,omitempty"`
+	Episodes     []int        `json:"episodes,omitempty"`
+	FullSeason   bool         `json:"fullSeason,omitempty"`
+	Height       int          `json:"height,omitempty"` // 480, 720, 1080, 2160
+	Source       Source       `json:"source,omitempty"`
+	NativeSource NativeSource `json:"nativeSource,omitempty"`
+	VideoCodec   string       `json:"videoCodec,omitempty"` // h264, hevc, av1
+	HDR10        bool         `json:"hdr10,omitempty"`
+	DolbyVision  bool         `json:"dolbyVision,omitempty"`
+	AudioCodec   string       `json:"audioCodec,omitempty"` // aac, ac3, eac3, truehd, dts, dtshd
+	Atmos        bool         `json:"atmos,omitempty"`
+	Channels     string       `json:"channels,omitempty"` // "5.1"
+	Group        string       `json:"group,omitempty"`
+	Languages    []string     `json:"languages,omitempty"`
 	// SubtitleLanguages are subtitle languages a release declares without
 	// claiming the audio (VOSTFR, VOSE, SUBFRENCH) (additive).
 	SubtitleLanguages []string `json:"subtitleLanguages,omitempty"`

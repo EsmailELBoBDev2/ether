@@ -1103,7 +1103,7 @@ func dictionarryModifierEnum(mod string) (int, bool) {
 }
 
 func dictionarryLanguageEnum(name string) (int, bool) {
-	switch n := strings.ToLower(strings.TrimSpace(name)); n {
+	switch n := formatLanguageName(name); n {
 	case "any":
 		return languageAny, true
 	case "original":

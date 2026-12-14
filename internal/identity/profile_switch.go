@@ -102,7 +102,7 @@ func (g *Grants) Profiles(ctx context.Context, credential string, device core.De
 		// Older grants can still show their signed-in profile. Alternatives
 		// require a current refresh family so switching can retire its scope.
 		var hasFamily bool
-		if err := g.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_refresh_families WHERE access_hash=?)`, prior).Scan(&hasFamily); err != nil {
+		if err := g.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_refresh_tokens WHERE access_hash=?)`, prior).Scan(&hasFamily); err != nil {
 			return frontend.Profile{}, nil, err
 		}
 		if !hasFamily {

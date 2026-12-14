@@ -195,6 +195,12 @@ export function failureText(s: StartupStatus): { title: string; body: string } {
 
 export function workTitle(task: string): string {
   switch (task) {
+    case "cluster_prepare":
+      return t("Preparing the PostgreSQL database…");
+    case "cluster_copy":
+      return t("Copying your data to PostgreSQL…");
+    case "cluster_settings":
+      return t("Saving the cluster settings…");
     case "sort_titles":
       return t("Normalizing catalogue titles…");
     case "snapshot":

@@ -1455,7 +1455,7 @@ export interface ClusterSetupRequest {
 }
 export interface ClusterSetupStatus {
   available: boolean;
-  state: "idle" | "checking" | "restarting" | "applying" | "complete" | "failed";
+  state: "idle" | "restarting" | "applying" | "starting" | "complete" | "failed";
   message?: string;
 }
 

@@ -144,6 +144,7 @@ export interface FakeOptions {
   /** Serve as a node of a three-node PostgreSQL cluster instead of a standalone server. */
   cluster?: boolean;
   clusterFollower?: boolean;
+  clusterSetupFailed?: boolean;
   /** Pin the server in a startup state (see mock/ops.ts), e.g. "migrating" or "failed:database_corrupt". */
   startup?: string;
   /** Milliseconds per step of a simulated restart or restore. */
@@ -2670,7 +2671,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   // ---- Cluster -----------------------------------------------------------------------
 
-  let clusterSetupState = "idle";
+  let clusterSetupState = opts.clusterSetupFailed ? "failed" : "idle";
   let nodePaused = false;
   const nodeControls = new Map<
     string,
@@ -7675,7 +7676,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /cluster":
         return json(clusterStatus());
       case "GET /cluster/setup":
-        return json({ available: true, state: clusterSetupState });
+        return json({
+          available: true,
+          state: clusterSetupState,
+          message:
+            clusterSetupState === "failed"
+              ? "Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database."
+              : undefined,
+        });
       case "POST /cluster/setup/check": {
         const req = body as { mode: string; token: string; replace: boolean };
         if (req.mode === "join" && state.boot.setupComplete && !req.replace)

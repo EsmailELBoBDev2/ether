@@ -102,32 +102,36 @@ function tmdbFromRatingKey(key: string): { tmdbId: number; mediaType: string } |
 }
 
 function TitleCardWidget({ props }: { props: Record<string, unknown> }) {
-  const inline = toTitleCard(props.item);
+  const inline = useMemo(() => toTitleCard(props.item), [props.item]);
   const key =
     props.ratingKey != null
       ? str(props.ratingKey)
       : typeof props.tmdbId === "number"
         ? ratingKeyForTmdb(props.tmdbId, str(props.mediaType) || undefined)
         : "";
-  const [fetched, setFetched] = useState<TitleCard | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [lookup, setLookup] = useState<{ key: string; card: TitleCard | null } | null>(null);
+  const needsLookup = !inline && !!key;
   useEffect(() => {
-    if (inline || !key) return;
+    if (!needsLookup) {
+      setLookup(null);
+      return;
+    }
     let live = true;
-    setFailed(false);
+    setLookup(null);
     api
       .title(key)
-      .then((detail) => {
-        if (live) setFetched(detail);
+      .then((card) => {
+        if (live) setLookup({ key, card });
       })
       .catch(() => {
-        if (live) setFailed(true);
+        if (live) setLookup({ key, card: null });
       });
     return () => {
       live = false;
     };
-  }, [inline, key]);
-  const card = inline ?? fetched;
+  }, [needsLookup, key]);
+  const current = lookup?.key === key ? lookup : null;
+  const card = inline ?? current?.card;
   if (card) {
     return (
       <div className="w-32 max-w-full">
@@ -135,7 +139,7 @@ function TitleCardWidget({ props }: { props: Record<string, unknown> }) {
       </div>
     );
   }
-  if (failed || !key) {
+  if (current || !key) {
     return <p className="text-sm text-fg-muted">{t("Title not found")}</p>;
   }
   return (
@@ -298,9 +302,27 @@ function toFieldDef(raw: unknown): { def?: FieldDef; error?: string } {
 function SettingsFormWidget({ props }: { props: Record<string, unknown> }) {
   const view = usePluginView();
   const options = usePluginOptions(view.plugin);
-  const [values, setValues] = useState<Record<string, unknown>>(() =>
-    isObj(props.values) ? { ...props.values } : {},
-  );
+  const incoming = isObj(props.values) ? props.values : {};
+  const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const [snapshot, setSnapshot] = useState(props.values);
+  const sameValue = (a: unknown, b: unknown) =>
+    Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b);
+  // Once the loader echoes an edit, later refreshes can replace that field.
+  if (snapshot !== props.values) {
+    setSnapshot(props.values);
+    setDraft(
+      Object.fromEntries(
+        Object.entries(draft).filter(([key, value]) => !sameValue(value, incoming[key])),
+      ),
+    );
+  }
+  const values = { ...incoming, ...draft };
+  const changeValues = (next: Record<string, unknown>) =>
+    setDraft(
+      Object.fromEntries(
+        Object.entries(next).filter(([key, value]) => !sameValue(value, incoming[key])),
+      ),
+    );
   const [busy, setBusy] = useState(false);
   const groups: FieldGroup[] = [];
   const errors: string[] = [];
@@ -336,7 +358,7 @@ function SettingsFormWidget({ props }: { props: Record<string, unknown> }) {
     <SchemaGroups
       groups={groups}
       value={values}
-      onChange={setValues}
+      onChange={changeValues}
       errors={{}}
       prefix="pluginSettings"
       showUnknownFields={false}
@@ -519,7 +541,7 @@ export function EtherWidget({ name, props }: { name: string; props: Record<strin
     case "ether.liveChart":
       return <LiveChartWidget props={props} />;
     case "ether.settingsForm":
-      return <SettingsFormWidget props={props} />;
+      return <SettingsFormWidget key={str(props.action)} props={props} />;
     case "ether.actionButton":
       return <ActionButtonWidget props={props} />;
     case "ether.titleMatch":

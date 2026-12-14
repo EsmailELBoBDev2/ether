@@ -28,7 +28,6 @@ type postplayEntry struct {
 	picks []core.PostPlayPick
 	at    time.Time
 	hour  int // local hour the ranking was computed for
-	limit int
 }
 
 func (e *Engine) hookState() *hookState {

@@ -74,8 +74,8 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 	ck := postplayKey{user: u.ID, key: tk, exclusions: exclusionSig, rules: rules}
 	hs := e.hookState()
 	hs.mu.Lock()
-	if ent := hs.postplay[ck]; ent != nil && ent.hour == hc.Now.Hour() && hc.Now.Sub(ent.at) < postplayTTL && ent.limit >= limit {
-		picks := append([]core.PostPlayPick(nil), ent.picks[:min(limit, len(ent.picks))]...)
+	if ent := hs.postplay[ck]; ent != nil && ent.hour == hc.Now.Hour() && hc.Now.Sub(ent.at) < postplayTTL && len(ent.picks) >= limit {
+		picks := append([]core.PostPlayPick(nil), ent.picks[:limit]...)
 		hs.mu.Unlock()
 		return picks, nil
 	}
@@ -111,7 +111,7 @@ func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched
 			hs.postplay = map[postplayKey]*postplayEntry{}
 		}
 	}
-	hs.postplay[ck] = &postplayEntry{picks: append([]core.PostPlayPick(nil), picks...), at: hc.Now, hour: hc.Now.Hour(), limit: limit}
+	hs.postplay[ck] = &postplayEntry{picks: append([]core.PostPlayPick(nil), picks...), at: hc.Now, hour: hc.Now.Hour()}
 	hs.mu.Unlock()
 	return picks, nil
 }

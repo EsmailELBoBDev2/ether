@@ -659,6 +659,8 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 	if mc == nil {
 		mc = libraryContainer()
 	}
+	optionalCtx, cancel := frontend.WithDetailEnrichment(ctx)
+	defer cancel()
 	for _, slot := range slots {
 		if !slot.isTitle {
 			mc.Metadata = append(mc.Metadata, slot.md)
@@ -668,7 +670,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 		if !ok {
 			continue
 		}
-		s.projectDetailBlocks(ctx, pr, slot.title, &md, memo, includeChildren, includeOnDeck, includeRelated, includeExtras, extraTypes)
+		s.projectDetailBlocks(ctx, optionalCtx, pr, slot.title, &md, memo, includeChildren, includeOnDeck, includeRelated, includeExtras, extraTypes)
 		if includePrefs {
 			md.Preferences = s.itemTrackPreferences(ctx, pr, slot.title)
 		}
@@ -692,7 +694,7 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 
 	// Per-viewer decision header (#31); detail pages only, never lists.
 	s.decorateDetail(ctx, pr, t, &md)
-	s.projectDetailBlocks(ctx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
+	s.projectDetailBlocks(ctx, ctx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
 	if extras || related {
 		s.refreshDetailGUID(ctx, t, &md, extras)
 	}
@@ -762,7 +764,7 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 	}
 }
 
-func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
+func (s *Server) projectDetailBlocks(ctx, optionalCtx context.Context, pr *Request, t *frontend.Title, md *model.Metadata, memo showEpisodes, children, onDeck, related, extras bool, extraTypes string) {
 	if memo == nil {
 		memo = showEpisodes{}
 	}
@@ -797,20 +799,20 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 			}
 			if items := s.renderTitles(ctx, pr, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = s.projectDetailExtras(ctx, pr, ep, extraTypes)
+					items[0].Extras = s.projectDetailExtras(optionalCtx, pr, ep, extraTypes)
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}
 		}
 	}
 	if related {
-		hubs := s.renderDetailRelated(ctx, pr, t.Key, t, 12)
+		hubs := s.renderDetailRelated(optionalCtx, pr, t.Key, t, 12)
 		if s.recommender() != nil || len(hubs) > 0 {
 			md.Related = &model.Related{Hub: hubs}
 		}
 	}
 	if extras {
-		ex := s.projectDetailExtras(ctx, pr, t, extraTypes)
+		ex := s.projectDetailExtras(optionalCtx, pr, t, extraTypes)
 		md.Extras = ex
 		if len(ex.Metadata) > 0 {
 			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
@@ -819,9 +821,12 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 }
 
 func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *frontend.Title, extraTypes string) *model.Extras {
+	result := &model.Extras{}
+	if ctx.Err() != nil {
+		return result
+	}
 	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
 	defer cancel()
-	result := &model.Extras{}
 	for _, e := range s.extrasFor(ctx, pr, title, extraTypes) {
 		if ctx.Err() != nil {
 			break

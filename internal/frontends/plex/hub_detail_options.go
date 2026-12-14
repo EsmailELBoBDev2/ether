@@ -85,11 +85,13 @@ func (s *Server) applyHubDetailOptions(ctx context.Context, mc *model.MediaConta
 		memo = showEpisodes{}
 	}
 	extraTypes := q.Get("extraTypes")
+	optionalCtx, cancel := frontend.WithDetailEnrichment(ctx)
+	defer cancel()
 	for i := range slots {
 		title := &slots[i].title
 		row := slots[i].row
 		var proj model.Metadata
-		s.projectDetailBlocks(ctx, pr, title, &proj, memo, children, onDeck, related, extras, extraTypes)
+		s.projectDetailBlocks(ctx, optionalCtx, pr, title, &proj, memo, children, onDeck, related, extras, extraTypes)
 		row.Children, row.OnDeck, row.Related, row.Extras = proj.Children, proj.OnDeck, proj.Related, proj.Extras
 		if preferences {
 			row.Preferences = s.itemTrackPreferences(ctx, pr, title)

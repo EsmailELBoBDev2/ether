@@ -1721,6 +1721,9 @@ func (s *Server) detailRelated(ctx context.Context, pr *Request) frontend.Detail
 }
 
 func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key frontend.RatingKey, title *frontend.Title, count int) []model.Hub {
+	if ctx.Err() != nil {
+		return nil
+	}
 	// The opened title's direct lookup must not waive browsing rules for its rows.
 	ctx, pr, cancel := optionalDetailRequest(frontend.WithoutDirectLookup(ctx), pr)
 	defer cancel()

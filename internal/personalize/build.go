@@ -152,6 +152,7 @@ func (e *Engine) worker(ctx context.Context) {
 // buildAndStore builds a model and installs it unless a newer one landed
 // meanwhile.
 func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, error) {
+	start := time.Now()
 	bctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancel()
 	e.mu.Lock()
@@ -166,7 +167,8 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	m, err := e.buildModel(bctx, u, userID == genericID)
 	if err != nil {
 		if ctx.Err() == nil {
-			e.log.Warn("personalize: model build failed", "user", userID, "err", err)
+			e.log.Warn("personalize: model build failed", "user", userID, "err", err,
+				"elapsed", time.Since(start), "budget", e.opts.BuildTimeout, "build_deadline", errors.Is(bctx.Err(), context.DeadlineExceeded))
 		}
 		return nil, err
 	}
@@ -336,7 +338,7 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 	if pending == nil && (m == nil || m.generic || e.modelStale(m, now)) {
 		e.ensureModel(user.ID)
 	}
-	if m == nil {
+	if shared == nil || e.modelStale(shared, now) {
 		e.ensureModel(genericID)
 	}
 	return m, shared

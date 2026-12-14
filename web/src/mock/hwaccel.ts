@@ -15,12 +15,14 @@ const amdPreview: Hardware = {
   hardwareToneMap: true,
   toneMapDecision: { route: "cpu", output: 1080, cpu: 1.61, gpu: 1.14 },
   colour: ["zscale", "colorspace", "scale"],
-  hardwareVerdicts: [
-    ["h264", "high", "yuv420p"],
-    ["hevc", "main", "yuv420p"],
-    ["hevc", "main10", "yuv420p10le"],
-    ["av1", "main", "yuv420p10le"],
-  ].map(([codec, profile, pixelFormat]) => ({
+  hardwareVerdicts: (
+    [
+      ["h264", "high", "yuv420p"],
+      ["hevc", "main", "yuv420p"],
+      ["hevc", "main10", "yuv420p10le"],
+      ["av1", "main", "yuv420p10le"],
+    ] as const
+  ).map(([codec, profile, pixelFormat]) => ({
     operation: "decode",
     codec,
     profile,
@@ -63,6 +65,7 @@ export function installLiveHardwareMock(
     fake.state.config.transcode = {
       ...fake.state.config.transcode,
       hwAccel: gen9 ? "qsv" : (preview?.hwaccel?.name ?? "none"),
+      ...(preview ? { maxTranscodes: preview.videoEncoderLimit } : {}),
       ...(gen9 || preset === "amd" ? { vaapiDevice: "/dev/dri/renderD128" } : {}),
     };
   }

@@ -121,7 +121,7 @@ func profileProblem(w http.ResponseWriter, r *http.Request, err error) {
 		status, class, code, message = http.StatusForbidden, "policy", "pin_required", "Enter this profile’s PIN."
 	case errors.Is(err, frontend.ErrProfilePINIncorrect):
 		status, class, code, message = http.StatusForbidden, "policy", "pin_incorrect", "That PIN is incorrect."
-	case errors.Is(err, frontend.ErrHouseholdProfileIneligible):
+	case errors.Is(err, frontend.ErrForbidden), errors.Is(err, frontend.ErrHouseholdProfileIneligible):
 		status, class, code, message = http.StatusForbidden, "policy", "forbidden", "You do not have access to this setting."
 	case errors.Is(err, frontend.ErrNotFound):
 		status, class, code, message = http.StatusNotFound, "not-found", "not_found", "This is no longer available."

@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,5 +115,22 @@ func TestQueuePrivateTorrentSource(t *testing.T) {
 				t.Fatal("expected a redacted upstream diagnostic")
 			}
 		})
+	}
+}
+
+func TestProviderDiagnosticRedactsWholeTokens(t *testing.T) {
+	tracker := "https://tracker.example/announce?user=kip&passkey=track+secret"
+	ctx := withTrackerRedaction(context.Background(), "magnet:?tr="+url.QueryEscape(tracker))
+	for _, tc := range []struct{ message, key, want string }{
+		{"skipped k kip", "k", "skipped k kip"},
+		{"skipped skip,skip skip_it éskip", "skip", "skipped [redacted],[redacted] skip_it éskip"},
+		{"api_key=k", "k", "api_key=[redacted]"},
+		{"announced: announce", "", "announced: [redacted]"},
+		{"'track secret' track+secret track%20secret", "", "'[redacted]' [redacted] [redacted]"},
+		{"failed to open " + tracker, "", "failed to open [redacted-url]"},
+	} {
+		if got := cleanProviderDiagnostic(ctx, tc.message, tc.key); got != tc.want {
+			t.Errorf("diagnostic for %q = %q, want %q", tc.message, got, tc.want)
+		}
 	}
 }

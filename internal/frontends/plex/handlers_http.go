@@ -208,6 +208,10 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.stopPlexHLS(p.sessionID)
 	}
+	startAt := ps.SourcePosition(p.offset)
+	if restartAt := directRestartOffset(ps, p, entry, priorEntry); restartAt > 0 {
+		startAt = restartAt
+	}
 	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
 		SessionID:        p.sessionID,
 		ReleaseID:        ps.SourceReleaseID(),
@@ -215,7 +219,7 @@ func (s *Server) handleStartHTTP(w http.ResponseWriter, r *http.Request) {
 		NoVideoTranscode: entry.caps.NoVideoTranscode,
 		Info:             ps.Info,
 		Decision:         dec,
-		StartOffset:      ps.SourcePosition(p.offset),
+		StartOffset:      startAt,
 		Protocol:         frontend.ProtocolHTTP,
 		CopyTimestamps:   p.copyTimestamps,
 	})

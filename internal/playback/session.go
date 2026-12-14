@@ -388,6 +388,7 @@ type session struct {
 	// merely a new request. Guarded by mu; see takeStallContinue.
 	stallContinues   int
 	requiresRemux    bool
+	directRestartAt  time.Duration
 	prefer           string             // release ID the viewer picked (PrepareVariant); read-only after creation
 	exact            bool               // exact selection must never switch releases
 	binding          core.SourceBinding // why an exact session holds its release: which failures may still replace it
@@ -687,6 +688,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		Failovers:         s.failovers,
 		DownFailovers:     s.downFailovers,
 		RequiresRemux:     s.requiresRemux,
+		DirectRestartAt:   s.directRestartAt,
 	}
 	if !s.viewerAt.IsZero() {
 		offset := s.viewerPosition.Milliseconds()

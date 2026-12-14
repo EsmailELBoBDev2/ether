@@ -213,7 +213,7 @@ func (m *Manager) ServeRange(w http.ResponseWriter, r *http.Request, sessionID s
 	m.serveRange(w, r, sessionID, true)
 }
 
-// ServeRelayedRange serves bytes through a peer that cannot forward a late abort.
+// ServeRelayedRange serves confirmed bytes through a peer.
 func (m *Manager) ServeRelayedRange(w http.ResponseWriter, r *http.Request, sessionID string) {
 	m.serveRange(w, r, sessionID, false)
 }
@@ -390,7 +390,7 @@ func (m *Manager) serveRange(w http.ResponseWriter, r *http.Request, sessionID s
 			// see a broken response, not one that ends as if complete.
 			panic(http.ErrAbortHandler)
 		}
-		if allowPrefix && rangeWriter.status >= 200 && rangeWriter.status < 300 &&
+		if rangeWriter.status >= 200 && rangeWriter.status < 300 &&
 			(errors.Is(err, errEndResponse) || errors.Is(err, errShortSource)) {
 			// Headers already went out. Terminate the transport so the player
 			// sees an interrupted transfer (including on multipart requests).

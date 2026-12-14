@@ -3506,6 +3506,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	s.cur = g
 	if remuxSwitch {
 		s.requiresRemux = true
+		s.directRestartAt = AlignTime(at, oldInfo.Duration, newInfo.Duration)
 	}
 	s.failovers++
 	if fo.down {

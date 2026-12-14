@@ -2,6 +2,7 @@ package playback
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 	"time"

@@ -766,6 +766,9 @@ func TestFailoverMidResponseRequiresRestartForTS(t *testing.T) {
 	if !bytes.Equal(body, expected("A", 0, a.FailFrom)) {
 		t.Fatal("prefix not from A")
 	}
+	if st, _ := h.m.Session(ps.ID); st.DirectRestartAt != 25*time.Second {
+		t.Fatalf("TS restart time = %v, want 25s at the last complete packet", st.DirectRestartAt)
+	}
 	retry, _, err := get(t, srv.URL, map[string]string{"Range": "bytes=110000-110999", "If-Range": resp.Header.Get("ETag")})
 	if err != nil || retry.StatusCode != http.StatusConflict || retry.Header.Get("ETag") != "" {
 		t.Fatalf("stale TS range: status=%d ETag=%q err=%v", retry.StatusCode, retry.Header.Get("ETag"), err)
@@ -780,11 +783,12 @@ func TestFailoverMidResponseRequiresRestartForBDAV(t *testing.T) {
 	ps := h.prepare(owner, movieKey, "c1")
 	srv := directPlayServer(t, h.m, ps.ID)
 
-	resp, body, err := get(t, srv.URL, nil)
-	if err == nil || resp.StatusCode != http.StatusOK || int64(len(body)) != a.FailFrom {
+	start := a.FailFrom - 8*bdavPacket + 1
+	resp, body, err := get(t, srv.URL, map[string]string{"Range": fmt.Sprintf("bytes=%d-", start)})
+	if err == nil || resp.StatusCode != http.StatusPartialContent || int64(len(body)) != a.FailFrom-start {
 		t.Fatalf("BDAV transfer did not end at the read failure: %d %v len=%d", resp.StatusCode, err, len(body))
 	}
-	if !bytes.Equal(body, expected("A", 0, a.FailFrom)) {
+	if !bytes.Equal(body, expected("A", start, a.FailFrom-start)) {
 		t.Fatal("BDAV prefix not from A")
 	}
 	if !h.m.RequiresRemux(ps.ID) {

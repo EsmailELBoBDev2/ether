@@ -184,6 +184,9 @@ func (s *Server) handleStartDASH(w http.ResponseWriter, r *http.Request) {
 		s.stopPlexHLS(p.sessionID)
 	}
 	firstSegmentAt := s.resumeStartHint(ctx, pr, p, entry, priorEntry)
+	if restartAt := directRestartOffset(ps, p, entry, priorEntry); restartAt > 0 {
+		firstSegmentAt = restartAt
+	}
 	plexWeb := strings.EqualFold(strings.TrimSpace(startPR.Product), "Plex Web")
 	hs, err := s.startPlexHLS(ctx, pr.User, ps.ID, p.sessionID, frontend.HLSRequest{
 		SoftSubtitleStream:  sessionSoftSubtitle(entry, startPR, dec),

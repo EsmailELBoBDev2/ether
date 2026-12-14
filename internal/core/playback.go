@@ -317,6 +317,10 @@ type PlaySession struct {
 	// OriginalRevision is the revision a replanned native file URL must name.
 	OriginalRevision string `json:"-"`
 
+	// DirectRestartAt is the replacement source's media time for a remux
+	// restart when the player does not supply its own position.
+	DirectRestartAt time.Duration `json:"-"`
+
 	Encoder       *EncoderStatus `json:"encoder,omitempty"`
 	PlaybackGroup string         `json:"playbackGroup,omitempty"`
 	// DeliveryEncoderIDs associate local Live TV encoders with their viewer.

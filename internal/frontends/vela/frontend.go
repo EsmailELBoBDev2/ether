@@ -31,13 +31,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
 	"github.com/braedonsaunders/ether/internal/perftrace"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/webclient"
 )
 
 type object = map[string]any
 
 type Frontend struct {
-	NewDiscSessions func(context.Context) frontend.DiscMenuSessions
+	QueuePlaybackReplays bool
+	NewDiscSessions      func(context.Context) frontend.DiscMenuSessions
 	// DiscMenusEnabled is checked dynamically so a settings change does not
 	// require remounting the frontend.
 	DiscMenusEnabled func() bool
@@ -264,6 +266,9 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 			return nil, err
 		}
 	}
+	if f.QueuePlaybackReplays && i.db != nil {
+		i.initPlaybackReplayWrites()
+	}
 	i.routes()
 	return i, nil
 }
@@ -305,33 +310,34 @@ type instance struct {
 	trickplayPollInterval    time.Duration
 	trickplayPublishInterval time.Duration
 
-	host            frontend.Host
-	ctx             context.Context
-	cancel          context.CancelFunc
-	mux             *http.ServeMux
-	registered      []frontend.Route
-	assets          string
-	mu              sync.Mutex
-	previewRates    map[int64]previewRate
-	previewRequests map[previewRequestKey]previewRequest
-	themes          map[string]themeGrant
-	sessions        map[string]*playSession
-	replayMu        sync.Mutex
-	replaySwept     atomic.Int64
-	replays         map[string]*replay
-	publicReplays   map[string]*replay
-	plexSelMu       sync.Mutex
-	plexSels        map[string]*plexSelection
-	aiMu            sync.Mutex
-	aiJobs          map[string]*aiSearchJob
-	aiActive        int
-	warmMu          sync.Mutex
-	warmClients     map[string]negotiatedClient
-	warmPending     map[string]bool
-	readMu          sync.Mutex
-	readTickets     map[string]*readTicket
-	downloads       downloadTickets
-	prepared        frontend.PreparedDownloads
+	host                 frontend.Host
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	mux                  *http.ServeMux
+	registered           []frontend.Route
+	assets               string
+	mu                   sync.Mutex
+	previewRates         map[int64]previewRate
+	previewRequests      map[previewRequestKey]previewRequest
+	themes               map[string]themeGrant
+	sessions             map[string]*playSession
+	replayMu             sync.Mutex
+	replaySwept          atomic.Int64
+	replays              map[string]*replay
+	publicReplays        map[string]*replay
+	playbackReplayWrites *store.Outbox[string, playbackReplayWrite]
+	plexSelMu            sync.Mutex
+	plexSels             map[string]*plexSelection
+	aiMu                 sync.Mutex
+	aiJobs               map[string]*aiSearchJob
+	aiActive             int
+	warmMu               sync.Mutex
+	warmClients          map[string]negotiatedClient
+	warmPending          map[string]bool
+	readMu               sync.Mutex
+	readTickets          map[string]*readTicket
+	downloads            downloadTickets
+	prepared             frontend.PreparedDownloads
 }
 
 func (i *instance) cursorNonce(domain string, plain []byte) ([]byte, error) {
@@ -386,7 +392,7 @@ func (*instance) Discovery() []frontend.Announcer { return nil }
 func (i *instance) Status(context.Context) frontend.Status {
 	return frontend.Status{TargetVersion: "0", Conformance: "unverified", WebPlayerReady: webclient.VelaReady(i.assets)}
 }
-func (i *instance) Close(context.Context) error {
+func (i *instance) Close(ctx context.Context) error {
 	if i.cancel != nil {
 		i.cancel()
 	}
@@ -404,6 +410,11 @@ func (i *instance) Close(context.Context) error {
 	i.downloads.close()
 	if i.prepared != nil {
 		i.prepared.Close()
+	}
+	if i.playbackReplayWrites != nil {
+		drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return i.playbackReplayWrites.Close(drain)
 	}
 	return nil
 }
@@ -1045,6 +1056,8 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 	}()
 	if !durable {
 		i.mux.ServeHTTP(out, r)
+	} else if i.playbackReplayWrites != nil && playbackReplayRoute(r.Pattern) {
+		i.serveLocalPlaybackMutation(out, r, replayDevice, key, digest)
 	} else {
 		i.serveDurableMutation(out, r, replayDevice, key, digest, &claimed)
 	}

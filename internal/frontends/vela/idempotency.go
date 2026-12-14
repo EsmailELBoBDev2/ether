@@ -8,12 +8,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func init() {
@@ -174,6 +176,10 @@ func (i *instance) claim(ctx context.Context, key, digest string) (*savedRespons
 	if e != nil {
 		return nil, false, e
 	}
+	return i.decodeReplay(key, digest, stored, data, expires, now)
+}
+
+func (i *instance) decodeReplay(key, digest, stored string, data []byte, expires, now int64) (*savedResponse, bool, error) {
 	if stored != digest {
 		return nil, true, nil
 	}
@@ -246,18 +252,102 @@ var errPending = errors.New("mutation outcome pending")
 // save records the outcome for replay until the later of until and the
 // default retention.
 func (i *instance) save(ctx context.Context, key string, out savedResponse, until time.Time) error {
-	b, e := json.Marshal(out)
-	if e != nil {
-		return e
+	data, err := i.sealReplay(key, out)
+	if err != nil {
+		return err
 	}
-	nonce := make([]byte, i.seal.NonceSize())
-	if _, e = rand.Read(nonce); e != nil {
-		return e
-	}
-	data := i.seal.Seal(nonce, nonce, b, []byte(key))
 	if min := time.Now().Add(replayRetention); until.Before(min) {
 		until = min
 	}
-	_, e = i.db.ExecContext(ctx, `UPDATE vela_replays SET response=?,expires=? WHERE key=?`, data, until.UnixMilli(), key)
-	return e
+	_, err = i.db.ExecContext(ctx, `UPDATE vela_replays SET response=?,expires=? WHERE key=?`, data, until.UnixMilli(), key)
+	return err
+}
+
+func (i *instance) sealReplay(key string, out savedResponse) ([]byte, error) {
+	b, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, i.seal.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return i.seal.Seal(nonce, nonce, b, []byte(key)), nil
+}
+
+type playbackReplayWrite struct {
+	digest  string
+	data    []byte
+	expires int64
+	cutoff  int64
+}
+
+func (i *instance) initPlaybackReplayWrites() {
+	i.playbackReplayWrites = store.NewOutbox(store.OutboxOptions[string, playbackReplayWrite]{
+		Name: "Vela playback replays", Cap: 1024, Timeout: time.Second,
+		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+		Apply: func(ctx context.Context, key string, w playbackReplayWrite) error {
+			_, err := i.db.ExecContext(ctx, `INSERT INTO vela_replays(key,digest,response,expires) VALUES(?,?,?,?)
+ON CONFLICT(key) DO UPDATE SET digest=excluded.digest,response=excluded.response,expires=excluded.expires
+WHERE vela_replays.expires<=?`, key, w.digest, w.data, w.expires, w.cutoff)
+			return err
+		},
+	})
+}
+
+func playbackReplayRoute(pattern string) bool {
+	switch pattern {
+	case "POST /vela/v0/playback", "POST /vela/v0/titles/{id}/watch", "POST /vela/v0/sessions/{id}/commands":
+		return true
+	default:
+		return false
+	}
+}
+
+// The in-process claim in serve already serializes callers sharing a key.
+// A completed receipt is replayable immediately and persisted by the outbox.
+func (i *instance) serveLocalPlaybackMutation(out *httptest.ResponseRecorder, r *http.Request, device device, key, digest string) {
+	ctx, cancel := persistContext(r)
+	now := time.Now()
+	i.sweepReplays(now.UnixMilli())
+	var stored string
+	var data []byte
+	var expires int64
+	var err error
+	if pending, ok := i.playbackReplayWrites.Pending(key); ok {
+		stored, data, expires = pending.digest, pending.data, pending.expires
+	} else {
+		err = i.db.QueryRowContext(ctx, `SELECT digest,response,expires FROM vela_replays WHERE key=? AND expires>?`, key, now.UnixMilli()).Scan(&stored, &data, &expires)
+	}
+	cancel()
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		fail(out, err, r)
+		return
+	}
+	if expires > now.UnixMilli() {
+		saved, conflict, err := i.decodeReplay(key, digest, stored, data, expires, now.UnixMilli())
+		switch {
+		case errors.Is(err, errPending):
+			pendingProblem(out, err)
+		case err != nil:
+			fail(out, err, r)
+		case conflict:
+			problem(out, 409, "conflict", "idempotency_conflict")
+		default:
+			i.writeMutationReplay(out, r, device, *saved)
+		}
+		return
+	}
+	i.mux.ServeHTTP(out, r)
+	if releasable(r, out, r.Context().Err() != nil) {
+		return
+	}
+	data, err = i.sealReplay(key, savedResponse{Status: out.Code, Header: out.Header(), Body: out.Body.Bytes()})
+	if err != nil {
+		slog.Warn("seal Vela playback receipt", "route", r.Pattern, "err", err)
+		return
+	}
+	if !i.playbackReplayWrites.Enqueue(key, playbackReplayWrite{digest: digest, data: data, cutoff: now.UnixMilli(), expires: time.Now().Add(replayRetention).UnixMilli()}) {
+		slog.Warn("Vela playback receipt queued after close", "route", r.Pattern)
+	}
 }

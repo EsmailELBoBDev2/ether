@@ -2,6 +2,7 @@ package localmedia
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -111,6 +112,7 @@ type Runner struct {
 	roots   map[int64]RootRef
 	locks   map[int64]*sync.Mutex
 	runs    map[int64]*scanRunState
+	probes  map[int64]*scanRunState
 	probeMu sync.Mutex
 	probeCh map[string]chan struct{} // per-device probe bounds
 	baseCtx context.Context
@@ -129,6 +131,7 @@ type scanRunState struct {
 	progress         ScanProgress // guarded by Runner.mu
 	ctx              context.Context
 	rootID           int64
+	probeDone        chan struct{}
 	dirs             []DirFingerprint
 	changedDirs      map[string]bool
 	newProbeFailures map[int64]bool // failed during pre-match review on an explicit rescan
@@ -138,7 +141,11 @@ type scanRunState struct {
 func (r *Runner) ScanProgress(rootID int64) *ScanProgress {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if run := r.runs[rootID]; run != nil {
+	run := r.runs[rootID]
+	if run == nil {
+		run = r.probes[rootID]
+	}
+	if run != nil {
 		progress := run.progress
 		return &progress
 	}
@@ -159,7 +166,7 @@ func NewRunner(svc *Service, opts RunnerOptions) *Runner {
 	r := &Runner{
 		svc: svc, opts: opts, log: log.With("component", "localmedia-runner"),
 		roots: map[int64]RootRef{}, locks: map[int64]*sync.Mutex{},
-		runs: map[int64]*scanRunState{}, baseCtx: context.Background(),
+		runs: map[int64]*scanRunState{}, probes: map[int64]*scanRunState{}, baseCtx: context.Background(),
 	}
 	r.scanner = &scan.Scanner{
 		State: scanStateAdapter{r: r}, Sink: scanSinkAdapter{r: r},
@@ -507,9 +514,9 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	}
 	lock := r.rootLock(root.ID)
 	lock.Lock()
-	defer lock.Unlock()
 
 	if err := r.svc.MarkScanStarted(ctx, root.ID); err != nil {
+		lock.Unlock()
 		return ScanSummary{}, err
 	}
 	rs := &scanRunState{
@@ -522,11 +529,13 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	r.mu.Lock()
 	r.runs[root.ID] = rs
 	r.mu.Unlock()
-	defer func() {
+	finishScan := sync.OnceFunc(func() {
 		r.mu.Lock()
 		delete(r.runs, root.ID)
 		r.mu.Unlock()
-	}()
+		lock.Unlock()
+	})
+	defer finishScan()
 
 	var sum scan.Summary
 	switch {
@@ -581,6 +590,8 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if err := r.svc.markScanFinished(ctx, root.ID, dirRel, pending); err != nil {
 		return out, err
 	}
+	finishScan()
+	r.recheckPending(rootID, sum.Recheck)
 	probedFiles, perr := r.probeChanged(ctx, root, retryFailed, retryDir, newFailures, pending, rs)
 	if perr != nil && ctx.Err() == nil {
 		r.log.Debug("local folders probing incomplete", "root", rootID, "err", perr)
@@ -605,7 +616,6 @@ func (r *Runner) run(ctx context.Context, rootID, dirRel string, mode scanMode, 
 	if r.opts.OnScanFinished != nil && ctx.Err() == nil {
 		r.opts.OnScanFinished(ctx, root)
 	}
-	r.recheckPending(rootID, sum.Recheck)
 	return out, nil
 }
 
@@ -848,7 +858,7 @@ func (r *Runner) reviewShortMatch(ctx context.Context, root Root, f File, p *Pro
 		if f.probeFailed {
 			return
 		}
-		completion, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
+		completion, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) }, nil)
 		if err == nil && completion.storedID != 0 {
 			probe, ok, _ = r.svc.FileProbe(ctx, f.ID)
 		}
@@ -1065,14 +1075,43 @@ func (r *Runner) deviceSemaphore(root Root) chan struct{} {
 	return ch
 }
 
-// probeChanged probes every file of the root that has no usable
-// probe, in batches, bounded per device and behind the playback
-// gate. Unchanged probed files are never re-probed. Scan job only.
+// claimProbePass serializes probe passes without blocking a root scan.
+func (r *Runner) claimProbePass(ctx context.Context, run *scanRunState) error {
+	for ctx.Err() == nil {
+		r.mu.Lock()
+		active := r.probes[run.rootID]
+		if active == nil {
+			run.probeDone = make(chan struct{})
+			run.progress = ScanProgress{Phase: "probing"}
+			r.probes[run.rootID] = run
+			r.mu.Unlock()
+			return nil
+		}
+		r.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-active.probeDone:
+		}
+	}
+	return ctx.Err()
+}
+
+// probeChanged reads eligible files in batches, bounded per device and
+// behind the playback gate. The scan lock is only needed to save each result.
 func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, retryDir string, newFailures map[int64]bool, pending map[string]bool, run *scanRunState) (bool, error) {
 	if r.opts.ProbeFile == nil {
 		return false, nil
 	}
-	r.setScanProgress(run, "probing", 0, 0)
+	if err := r.claimProbePass(ctx, run); err != nil {
+		return false, err
+	}
+	defer func() {
+		r.mu.Lock()
+		delete(r.probes, root.ID)
+		close(run.probeDone)
+		r.mu.Unlock()
+	}()
+	lock := r.rootLock(root.ID)
 	var done, total int
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64
@@ -1080,6 +1119,9 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 	for {
 		files, err := r.svc.filesNeedingProbe(ctx, root.ID, after, probeBatch, retryFailed, retryDir)
 		if err != nil || len(files) == 0 {
+			if err == nil {
+				r.setScanProgress(run, "probing", done, done)
+			}
 			return changed, err
 		}
 		// Count once, after finding work. Unchanged roots skip the
@@ -1096,12 +1138,19 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 				return changed, err
 			}
 			after = f.ID
-			if newFailures[f.ID] || pending[f.RelPath] {
+			current := !newFailures[f.ID] && !pending[f.RelPath]
+			if current {
+				current, err = r.svc.isProbeCandidate(ctx, f, retryFailed, retryDir)
+				if err != nil {
+					return changed, err
+				}
+			}
+			if !current {
 				total = max(done, total-1)
 				r.setScanProgress(run, "probing", done, total)
 				continue
 			}
-			out, err := r.probeOne(ctx, root, f, links)
+			out, err := r.probeOne(ctx, root, f, links, lock)
 			if err != nil {
 				return changed, err
 			}
@@ -1111,7 +1160,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 				return changed, err
 			}
 			done++
-			r.setScanProgress(run, "probing", done, total)
+			r.setScanProgress(run, "probing", done, max(done, total))
 		}
 	}
 }
@@ -1188,7 +1237,7 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
-	out, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
+	out, err := r.probeOne(ctx, root, f, func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) }, nil)
 	if err != nil {
 		return err
 	}
@@ -1199,20 +1248,58 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	return err
 }
 
-func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() scan.LinkResolver) (probeCompletion, error) {
+// A background probe takes the root lock only to commit. The device slot
+// must already be released, since matching can probe while holding the lock.
+func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() scan.LinkResolver, commitLock *sync.Mutex) (probeCompletion, error) {
+	probe, tried, probeErr := r.readProbe(ctx, root, f, links)
+	if !tried || ctx.Err() != nil {
+		return probeCompletion{}, ctx.Err()
+	}
+	var raw json.RawMessage
+	if probeErr == nil {
+		var err error
+		raw, err = probe.Marshal()
+		if err != nil {
+			return probeCompletion{}, err
+		}
+	}
+	if commitLock != nil {
+		commitLock.Lock()
+	}
+	out, err := r.svc.persistProbe(ctx, f, raw, commitLock != nil)
+	if commitLock != nil {
+		commitLock.Unlock()
+	}
+	if out.failureChanged && probeErr != nil {
+		if commitLock == nil {
+			r.mu.Lock()
+			if run := r.runs[root.ID]; run != nil && run.newProbeFailures != nil {
+				run.newProbeFailures[f.ID] = true
+			}
+			r.mu.Unlock()
+		}
+		r.log.DebugContext(ctx, "local file probe failed", "root", root.ID, "file", f.RelPath, "err", probeErr)
+	}
+	if out.storedID != 0 && r.opts.AfterProbe != nil {
+		r.opts.AfterProbe(ctx, root, f, probe)
+	}
+	return out, err
+}
+
+func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() scan.LinkResolver) (Probe, bool, error) {
 	if !probeKindEligible(f.Kind) || !f.MissingSince.IsZero() || f.Unreadable {
-		return probeCompletion{}, nil
+		return Probe{}, false, nil
 	}
 	// Disc folders probe at their main feature's first file; the
 	// stored size then describes the whole feature.
 	target, featureSize, ok := probeTarget(root, f, links())
 	if !ok {
-		return probeCompletion{}, nil
+		return Probe{}, false, nil
 	}
 	sem := r.deviceSemaphore(root)
 	select {
 	case <-ctx.Done():
-		return probeCompletion{}, ctx.Err()
+		return Probe{}, false, ctx.Err()
 	case sem <- struct{}{}:
 	}
 	defer func() { <-sem }()
@@ -1222,42 +1309,16 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 			select {
 			case <-ctx.Done():
 				t.Stop()
-				return probeCompletion{}, ctx.Err()
+				return Probe{}, false, ctx.Err()
 			case <-t.C:
 			}
 		}
 	}
 	probe, err := r.opts.ProbeFile(ctx, target)
-	if err != nil {
-		if ctx.Err() != nil {
-			return probeCompletion{}, ctx.Err()
-		}
-		out, saveErr := r.svc.persistProbe(ctx, f, nil)
-		if out.failureChanged {
-			r.mu.Lock()
-			if run := r.runs[root.ID]; run != nil && run.newProbeFailures != nil {
-				run.newProbeFailures[f.ID] = true
-			}
-			r.mu.Unlock()
-			r.log.DebugContext(ctx, "local file probe failed", "root", root.ID, "file", f.RelPath, "err", err)
-		}
-		return out, saveErr
-	}
 	if featureSize > 0 {
 		probe.Info.Size = featureSize
 	}
-	raw, err := probe.Marshal()
-	if err != nil {
-		return probeCompletion{}, err
-	}
-	out, err := r.svc.persistProbe(ctx, f, raw)
-	if err != nil {
-		return probeCompletion{}, err
-	}
-	if out.storedID != 0 && r.opts.AfterProbe != nil {
-		r.opts.AfterProbe(ctx, root, f, probe)
-	}
-	return out, nil
+	return probe, true, err
 }
 
 // probeTarget resolves the path to hand the prober. For stacked

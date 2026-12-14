@@ -345,12 +345,21 @@ func (s *Service) filesNeedingProbe(ctx context.Context, rootID, after int64, li
 	return out, rows.Err()
 }
 
+// Recheck queued work after a concurrent scan may have changed the file.
+func (s *Service) isProbeCandidate(ctx context.Context, f File, retryFailed bool, retryDir string) (bool, error) {
+	filter, args := probeCandidateFilter(f.RootID, retryFailed, retryDir)
+	var eligible bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+filter+` AND `+probeFileVersion+`)`,
+		append(args, probeVersionArgs(f)...)...).Scan(&eligible)
+	return eligible, err
+}
+
 // Only write a result to the file version that was handed to the prober.
-const probeFileVersion = `id=? AND relpath=? AND size=? AND mtime=? AND key_volume=? AND key_index=?
+const probeFileVersion = `id=? AND relpath=? AND disk_relpath=? AND size=? AND mtime=? AND key_volume=? AND key_index=?
 	AND missing_since=0 AND unreadable=0`
 
 func probeVersionArgs(f File) []any {
-	return []any{f.ID, f.RelPath, f.Size, timeNano(f.ModTime), int64(f.Key.Volume), int64(f.Key.Index)} //nolint:gosec
+	return []any{f.ID, f.RelPath, f.DiskRelPath, f.Size, timeNano(f.ModTime), int64(f.Key.Volume), int64(f.Key.Index)} //nolint:gosec
 }
 
 type probeCompletion struct {
@@ -360,7 +369,7 @@ type probeCompletion struct {
 
 // persistProbe records either outcome against the snapshot handed to the
 // prober. A result overtaken by a version change or another write is ignored.
-func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage) (probeCompletion, error) {
+func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage, background bool) (probeCompletion, error) {
 	var set string
 	var args []any
 	failed := raw == nil
@@ -375,8 +384,12 @@ func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage)
 	}
 	args = append(args, s.now().Unix(), f.Probe, b2i(f.probeFailed))
 	args = append(args, probeVersionArgs(f)...)
-	result, err := s.db.ExecContext(ctx, `UPDATE local_files SET `+set+`, updated_at=?
-		WHERE COALESCE(probe,'')=? AND probe_failed=? AND `+probeFileVersion, args...)
+	q := `UPDATE local_files SET ` + set + `, updated_at=?
+		WHERE COALESCE(probe,'')=? AND probe_failed=? AND ` + probeFileVersion
+	if background {
+		q += ` AND match_source<>'arr'`
+	}
+	result, err := s.db.ExecContext(ctx, q, args...)
 	if err != nil {
 		return probeCompletion{}, err
 	}

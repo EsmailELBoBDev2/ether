@@ -798,11 +798,16 @@ export function PlexServersManager({
                   <SettingsRow
                     key={account.id}
                     setting="plex-server-person"
+                    inlineTitle
                     title={
-                      <span className="flex items-center gap-2">
-                        {account.name || t("Plex account {id}", { id: account.id })}
+                      <span className="inline-flex min-w-0 items-center gap-2">
+                        <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+                          {account.name || t("Plex account {id}", { id: account.id })}
+                        </span>
                         {account.owner ? (
-                          <Badge variant="secondary">{t("Server owner")}</Badge>
+                          <Badge variant="secondary" className="shrink-0">
+                            {t("Server owner")}
+                          </Badge>
                         ) : null}
                       </span>
                     }

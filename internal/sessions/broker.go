@@ -675,6 +675,14 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			return b.planPlexAdmission(ctx, req, admit)
 		}
 	}
+	if core.PrerollPreparation(ctx) || (play && req.Intent.ViewerPlay && !req.Intent.Queued && !req.Intent.Estimate) {
+		ctx = core.WithExplicitPlay(ctx)
+		if play && (req.Protocol == "jellyfin" || req.Protocol == "emby") {
+			// PlaybackInfo can anticipate a queue item before the player
+			// has opened its stream. Keep its extra hint lookup disabled.
+			ctx = core.WithoutPlayCacheHints(ctx)
+		}
+	}
 	var failureTitle *core.Title
 	conversionForbidden := req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding
 	if conversionForbidden {
@@ -1112,9 +1120,6 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	if conversionForbidden && req.Protocol == "vela" && req.Intent.Options.DirectPlay && req.Intent.OriginalPlayback.Valid() {
 		ctx = b.withOriginalSource(ctx, copyRequest(req))
-	}
-	if (play && req.Intent.ViewerPlay && !req.Intent.Queued) || core.PrerollPreparation(ctx) {
-		ctx = core.WithExplicitPlay(ctx)
 	}
 	var ps *core.PlaySession
 	automatic := detail == nil && (release == "" || autoRelease || rememberedFallback)

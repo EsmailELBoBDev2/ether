@@ -1395,13 +1395,9 @@ type PlayIntent struct {
 	// replaces it only when it is first observed playing; preloading its
 	// media does not. It never counts as a second stream.
 	Queued bool
-	// ViewerPlay marks a start a viewer pressed Play for: Vela's playback
-	// request and Silo's playback start, nothing else. Jellyfin/Emby never
-	// set it: some clients send IsPlayback true for queue prefetches, so a
-	// PlaybackInfo is no proof of a Play. The broker then makes its source
-	// preparation core.ExplicitPlay, unless the plan is queued or a detail
-	// plan. Lazy stream fetches, version switches, failover and every other
-	// plan leave it unset.
+	// ViewerPlay marks a request that starts playback. The broker marks its
+	// source preparation as explicit Play for admission. Detail estimates,
+	// queue prefetches and media HEAD probes leave ViewerPlay unset.
 	ViewerPlay bool
 	// AdaptiveHLS allows Vela to open a slow client link on a temporary
 	// encoded rendition while retaining the existing copied output.

@@ -81,7 +81,7 @@ func (s *Service) cacheHinter() CacheHinter {
 // playback purpose that downloads and failovers carry too, and not
 // speculative, unattended, background or analysis work.
 func explicitPlay(ctx context.Context) bool {
-	return core.ExplicitPlay(ctx) &&
+	return core.ExplicitPlay(ctx) && !core.PlayCacheHintsSuppressed(ctx) &&
 		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 }
 

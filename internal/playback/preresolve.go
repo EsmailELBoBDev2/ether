@@ -979,6 +979,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		promoted = make(chan struct{})
 	}
 	warmParent, markPlay := core.WithExplicitPlayLatch(m.ctx)
+	if caps.Protocol == "jellyfin" || caps.Protocol == "emby" {
+		warmParent = core.WithoutPlayCacheHints(warmParent)
+	}
 	if playProbe && previous == 0 && core.ExplicitPlay(requestCtx) {
 		markPlay()
 	}

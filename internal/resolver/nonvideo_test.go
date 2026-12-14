@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -89,9 +90,13 @@ func TestPreProbeBaitAndNonVideoRejection(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing trace candidate for %s", bad.ID)
 		}
-		if !ct.Rejected || ct.Reason != ReasonNotAVideoFile || ct.HealthChecked {
+		want := ReasonNotAVideoFile
+		if strings.HasPrefix(bad.ID, "bait-") {
+			want = core.ReasonNotMediaFile
+		}
+		if !ct.Rejected || ct.Reason != want || ct.HealthChecked {
 			t.Errorf("%s (%q): Rejected=%v Reason=%q HealthChecked=%v; want Rejected=true Reason=%q HealthChecked=false",
-				bad.ID, bad.Name, ct.Rejected, ct.Reason, ct.HealthChecked, ReasonNotAVideoFile)
+				bad.ID, bad.Name, ct.Rejected, ct.Reason, ct.HealthChecked, want)
 		}
 	}
 

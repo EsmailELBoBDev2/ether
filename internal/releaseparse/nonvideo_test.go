@@ -1,6 +1,25 @@
 package releaseparse
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestIsExecutableRelease(t *testing.T) {
+	for _, ext := range strings.Fields("exe scr bat cmd com msi lnk vbs js jar apk ps1 pif hta") {
+		for _, suffix := range []string{"", " [PASSWORD]", " (password protected)", "{{secret}}", ".par2", ".vol00+03.PAR2", ".001"} {
+			name := "Artist.Album.2026.FLAC." + strings.ToUpper(ext) + suffix
+			if !IsExecutableRelease(name) {
+				t.Errorf("executable name not rejected: %q", name)
+			}
+		}
+	}
+	for _, name := range []string{"Artist.Album.FLAC", "Artist.Com.Track.FLAC", "Band.Exe.Live.FLAC", "Film.2026.1080p.WEB-DL", "Book.EPUB", "Track Has an exe"} {
+		if IsExecutableRelease(name) {
+			t.Errorf("media name rejected: %q", name)
+		}
+	}
+}
 
 func TestIsVideoRelease(t *testing.T) {
 	videos := []string{

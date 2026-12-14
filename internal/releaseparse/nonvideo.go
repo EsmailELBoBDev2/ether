@@ -57,7 +57,11 @@ func IsExecutableRelease(s string) bool {
 
 // HasExecutableName applies the release-name rule to explicit file selections too.
 func HasExecutableName(rel core.Release) bool {
-	return IsExecutableRelease(rel.Name) || IsExecutableRelease(rel.FileName) ||
+	name := rel.Name
+	if rel.DisplayName != nil {
+		name = *rel.DisplayName
+	}
+	return IsExecutableRelease(name) || IsExecutableRelease(rel.FileName) || IsExecutableRelease(rel.TorrentName) ||
 		rel.Target != nil && (IsExecutableRelease(rel.Target.ExactFile) || IsExecutableRelease(rel.Target.Member))
 }
 

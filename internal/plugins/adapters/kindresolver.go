@@ -2396,6 +2396,7 @@ func (r *KindResolver) resolveIndexerSearch(ctx context.Context, pluginID string
 }
 
 func (r *KindResolver) finishIndexerSearch(ctx context.Context, query, profile string, rels []core.Release, statuses []core.IndexerSearchStatus, pending []core.IndexerRef) (core.SourceResolveResult, error) {
+	rels = r.indexerMediaReleases(rels)
 	if query == "" {
 		rels = append([]core.Release(nil), rels...)
 		sort.SliceStable(rels, func(i, j int) bool {
@@ -2616,6 +2617,9 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 			}
 		}
 		if cand.PluginRelease != nil && cand.InfoHash == "" && cand.Magnet == "" && cand.TorrentURL == "" && cand.TorrentRef == "" && cand.NZBURL == "" && cand.NZBRef == "" {
+			if releaseparse.IsExecutableRelease(cand.Title) {
+				return nil, core.ErrNotMediaFile
+			}
 			cand.FileIndex = nil
 			cand.Files = nil
 			return r.pluginReleaseFiles(ctx, cand)
@@ -2630,6 +2634,9 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 		rel, err := releaseFromHint(core.ReleaseHint{Candidate: &listCand, FileCount: fileCount}, "")
 		if err != nil {
 			return nil, err
+		}
+		if r.resolver.ExecutableRelease(rel) {
+			return nil, core.ErrNotMediaFile
 		}
 		if rel.Protocol == core.ProtocolUsenet {
 			if r.indexer == nil {
@@ -4765,7 +4772,7 @@ func (r *KindResolver) listNZBFiles(ctx context.Context, releaseID string, data 
 			return nil, core.ReleaseListStats{}, err
 		}
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, core.ReleaseListStats{}, err
 	}

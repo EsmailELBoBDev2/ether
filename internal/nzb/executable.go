@@ -1,14 +1,29 @@
 package nzb
 
-import "github.com/braedonsaunders/ether/internal/releaseparse"
+import (
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+)
+
+// ParseMedia parses an NZB for media planning before any payload is opened.
+func ParseMedia(data []byte) (*NZB, error) {
+	doc, err := Parse(data)
+	if err == nil && doc.HasExecutablePayload() {
+		return nil, core.ErrNotMediaFile
+	}
+	return doc, err
+}
 
 // HasExecutablePayload reports whether any of the largest listed payloads is
 // an executable or script. Listed segment sizes suffice without article reads.
 func (n *NZB) HasExecutablePayload() bool {
+	if n == nil {
+		return false
+	}
 	var largest int64
 	var executable bool
 	for _, f := range n.Files {
-		if !f.Info.Kind.IsPayload() || f.Info.Kind == KindNFO || f.Info.Kind == KindSFV {
+		if f == nil || !f.Info.Kind.IsPayload() || f.Info.Kind == KindNFO || f.Info.Kind == KindSFV {
 			continue
 		}
 		size := f.Bytes()

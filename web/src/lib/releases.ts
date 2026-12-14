@@ -6,6 +6,9 @@ import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./t
 /** Release console API (/ether/api/releases): search, pins, blocklist, history. */
 
 export function releaseReasonLabel(reason: string): string {
+  if (reason === "Not a media file") {
+    return t("Not a media file");
+  }
   if (reason === "skipped: Always Usenet only uses Usenet") {
     return t("skipped: Always Usenet only uses Usenet");
   }

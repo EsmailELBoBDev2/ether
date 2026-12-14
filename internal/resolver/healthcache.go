@@ -234,6 +234,9 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return nil
 	}
 	id := res.Release.ID
+	if s.ExecutableRelease(res.Release) {
+		return core.ErrNotMediaFile
+	}
 	bad := s.isBadRelease(res.Release) || s.recentlyFailedRelease(res.Release)
 	if !core.IsOwnerPinnedRelease(ctx, id) {
 		if bad {
@@ -257,7 +260,7 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		if protocolOf(res.Release) == core.ProtocolUsenet && ctx.Err() == nil &&
 			!core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 			!core.IsOwnerPinnedRelease(ctx, id) && ctx.Value(speculativeHealthKey{}) == nil &&
-			(errors.Is(err, stream.ErrIncomplete) || errors.Is(err, core.ErrArticleMissing)) {
+			(errors.Is(err, stream.ErrIncomplete) || errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrNotMediaFile)) {
 			s.recordUsenetVerdict(res.Release, res.NZB, false, err.Error())
 			s.recordFailedValidation(ctx, res.Release, validation{err: err, healthChecked: true})
 		}

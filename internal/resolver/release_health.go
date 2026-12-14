@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -37,6 +38,9 @@ func (s *Service) FetchPlaybackNZB(ctx context.Context, rel core.Release, fetch 
 	}
 	started := time.Now()
 	data, err := fetch(ctx, rel)
+	if errors.Is(err, core.ErrNotMediaFile) {
+		s.rememberExecutableRelease(ctx, rel)
+	}
 	if debuggate.Enabled(ctx, s.logger()) {
 		s.logger().DebugContext(ctx, "playback release payload fetched", "release_ref", logredact.Fingerprint(rel.ID),
 			"protocol", protocolOf(rel), "fetch_ms", time.Since(started).Milliseconds(), "bytes", len(data),

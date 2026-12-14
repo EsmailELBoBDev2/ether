@@ -615,7 +615,7 @@ func (e *Engine) acquire(nzbData []byte, aliases ...string) (*release, error) {
 		return rel, nil
 	}
 
-	doc, err := nzb.Parse(nzbData)
+	doc, err := nzb.ParseMedia(nzbData)
 	if err != nil {
 		return nil, err
 	}

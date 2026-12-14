@@ -155,6 +155,9 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 		}
 		ct.Rejected = true
 		ct.Reason = "nzb fetch: " + err.Error()
+		if errors.Is(err, core.ErrNotMediaFile) {
+			ct.Reason = core.ReasonNotMediaFile
+		}
 		ct.err = err
 		if permanentGrabFailure(err) {
 			s.recordFailedValidation(ctx, cand.rel, attempt)
@@ -166,6 +169,9 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 	winner.rel, extraKeys = s.learnGrabbedContent(ctx, key, winner.rel, nzb)
 	var rejectErr error
 	switch {
+	case s.ExecutableRelease(winner.rel):
+		rejectErr = core.ErrNotMediaFile
+		s.rememberExecutableRelease(ctx, winner.rel)
 	case key != 0 && s.rejectedFor(key, winner.rel):
 		rejectErr = core.ErrReleaseRejected
 	case s.isBadRelease(winner.rel, extraKeys...):

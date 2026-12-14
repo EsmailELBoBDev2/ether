@@ -34,6 +34,9 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 	if rec == nil || rec.NZB == nil {
 		return nil, ErrNoPlayableFile
 	}
+	if rec.NZB.HasExecutablePayload() {
+		return nil, core.ErrNotMediaFile
+	}
 	doc := *rec.NZB
 	if rec.Password != "" {
 		doc.Meta = maps.Clone(doc.Meta)

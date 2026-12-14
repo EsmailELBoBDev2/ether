@@ -32,7 +32,7 @@ import {
 } from "../../lib/extend";
 import { withRuleScores } from "../../lib/qualityRanking";
 import type { QualityProfile, ReleaseCondition, ReleaseRule } from "../../lib/types";
-import type { ConsoleRelease } from "../../lib/releases";
+import { releaseReasonLabel, type ConsoleRelease } from "../../lib/releases";
 import { TitlePicker } from "./TitlePicker";
 
 /**
@@ -1045,7 +1045,9 @@ export function RulePreview({ profile }: { profile: QualityProfile }) {
                     : t("Matches")}
               </Badge>
             </div>
-            {row.reason && <p className="mb-1 text-xs text-danger">{row.reason}</p>}
+            {row.reason && (
+              <p className="mb-1 text-xs text-danger">{releaseReasonLabel(row.reason)}</p>
+            )}
             {row.preferences?.explanations.map((e) => (
               <p key={e.id} className="text-xs text-fg-muted">
                 <span className="font-medium">{e.name}</span>

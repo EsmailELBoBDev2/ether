@@ -166,7 +166,7 @@ func PackEpisodeNZB(data []byte, r core.Release) ([]byte, error) {
 	if r.Info.FullSeason || r.Target == nil || r.Target.AllowNonVideo || r.Target.Episode <= 0 {
 		return EpisodeNZB(data, r.Target)
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func EpisodeNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 		return nonVideoNZB(data, t)
 	}
 	if t != nil && t.Episode <= 0 && (len(t.MovieTitles) > 0 || len(t.WantedLanguages) > 0) {
-		doc, err := nzb.Parse(data)
+		doc, err := nzb.ParseMedia(data)
 		if err != nil {
 			return nil, err
 		}
@@ -230,7 +230,7 @@ func EpisodeNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 	if t == nil || t.Episode <= 0 {
 		return data, nil
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func episodeNZBDoc(doc *nzb.NZB, t *core.ReleaseTarget) ([]byte, error) {
 // plugin's file choice is honoured on Usenet as ChooseFile honours it on
 // debrid.
 func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +331,9 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 			return nil, fmt.Errorf("usenet file %q matched %d files: %w", t.ExactFile, len(matches), core.ErrWrongContent)
 		}
 		selected = matches[0]
+	}
+	if releaseparse.IsExecutableRelease(selected.Name) {
+		return nil, core.ErrNotMediaFile
 	}
 
 	// Serve loose posted files as raw bytes. For archive files, keep and
@@ -399,7 +402,7 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 // engine selects the requested non-video member or media-MIME file (loose or
 // archived) instead of running video-only heuristics.
 func nonVideoNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}

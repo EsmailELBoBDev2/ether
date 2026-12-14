@@ -156,6 +156,9 @@ func (s *Service) readVersionRanking(key [32]byte, results []core.Release) ([]ca
 	if !ok || !s.now().Before(rank.until) || !reflect.DeepEqual(rank.results, results) {
 		return nil, false
 	}
+	if slices.ContainsFunc(rank.ranked, func(c candidate) bool { return s.ExecutableRelease(c.rel) }) {
+		return nil, false
+	}
 	return slices.Clone(rank.ranked), true
 }
 

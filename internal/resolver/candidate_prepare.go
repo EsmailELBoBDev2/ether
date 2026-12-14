@@ -295,6 +295,9 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 		if key := vault.KeyOf(r); key != "" && s.vault != nil && r.Protocol != core.ProtocolTorrent {
 			rec, err := s.vault.Get(ctx, key)
 			if err == nil && rec != nil && rec.Kind == vault.KindUsenet && len(rec.XML) > 0 {
+				if rec.NZB.HasExecutablePayload() {
+					return nil, core.ErrNotMediaFile
+				}
 				_ = s.vault.Touch(ctx, key, true)
 				return rec.XML, nil
 			}
@@ -314,6 +317,9 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
+	if s.ExecutableRelease(rel) {
+		return validation{rel: rel, err: core.ErrNotMediaFile}
+	}
 	defer func() { rememberVerifiedAlternate(ctx, result) }()
 	defer vault.HoldRelease(s.vault, rel)()
 	pinned := core.IsOwnerPinnedRelease(ctx, rel.ID)
@@ -378,6 +384,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		rel, extraKeys := s.learnGrabbedContent(ctx, key, rel, v.nzb)
 		v.rel = rel
 		v.extraContentKeys = extraKeys
+		if s.ExecutableRelease(rel) {
+			v.err = core.ErrNotMediaFile
+			return v
+		}
 		if !pinned && title != nil && s.rejectedFor(key, rel) {
 			v.err = core.ErrReleaseRejected
 			return v

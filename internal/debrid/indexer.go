@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
 // TorrentResolver fills a torrent release's info hash and magnet (by
@@ -798,6 +799,9 @@ func WithOriginalUsenetCheck(ctx context.Context, check func(context.Context, co
 // payload of the release's main video file (or the wanted episode of a
 // season pack); for anything else, the inner indexer's NZB.
 func (x *Indexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	if r.ExecutablePayload || releaseparse.HasExecutableName(r) {
+		return nil, core.ErrNotMediaFile
+	}
 	if r.Protocol == core.ProtocolHTTP {
 		return x.svc.DirectPayload(ctx, r)
 	}

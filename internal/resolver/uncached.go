@@ -183,6 +183,9 @@ func (s *Service) uncachedOutcome(ctx context.Context, ranked []candidate, resul
 }
 
 func candidateErrorReason(err error) string {
+	if errors.Is(err, core.ErrNotMediaFile) {
+		return core.ReasonNotMediaFile
+	}
 	if errors.Is(err, core.ErrPrivateUncached) {
 		return core.PrivateTorrentReason
 	}

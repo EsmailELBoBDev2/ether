@@ -982,6 +982,9 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	if !ok {
 		return HealthResult{}, ErrUnknownRelease
 	}
+	if s.ExecutableRelease(rel) {
+		return HealthResult{ReleaseID: releaseID, Reason: core.ReasonNotMediaFile, Source: "check", CheckedAt: s.now()}, nil
+	}
 	if rel.Protocol == core.ProtocolHTTP {
 		if err := ctx.Err(); err != nil {
 			return HealthResult{}, err
@@ -1034,6 +1037,9 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 		rel, extraKeys = s.learnReleaseContent(ctx, titleKey, rel, nzb)
 	}
 	switch {
+	case rel.ExecutablePayload || errors.Is(err, core.ErrNotMediaFile):
+		res.Reason = core.ReasonNotMediaFile
+		s.rememberExecutableRelease(ctx, rel)
 	case err != nil:
 		res.Reason = "nzb fetch: " + err.Error()
 		definitive = permanentGrabFailure(err)

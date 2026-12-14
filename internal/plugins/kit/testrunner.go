@@ -22,14 +22,15 @@ import (
 
 // FixtureCase is one recorded test fixture in tests/fixtures.json.
 type FixtureCase struct {
-	Name       string            `json:"name"`
-	Method     string            `json:"method"`
-	Path       string            `json:"path"`
-	Query      map[string]string `json:"query,omitempty"`
-	Headers    map[string]string `json:"headers,omitempty"`
-	Body       json.RawMessage   `json:"body,omitempty"`
-	WantStatus int               `json:"wantStatus"`
-	WantFields map[string]any    `json:"wantFields,omitempty"`
+	Name            string            `json:"name"`
+	Method          string            `json:"method"`
+	Path            string            `json:"path"`
+	Query           map[string]string `json:"query,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	Body            json.RawMessage   `json:"body,omitempty"`
+	FollowRedirects bool              `json:"followRedirects,omitempty"` // Remote HTTP fixtures only.
+	WantStatus      int               `json:"wantStatus"`
+	WantFields      map[string]any    `json:"wantFields,omitempty"`
 }
 
 // FixtureSuite is the schema of tests/fixtures.json.
@@ -236,26 +237,35 @@ func runRemoteFixtureCase(ctx context.Context, base string, tc FixtureCase) (res
 	if method == "" {
 		method = http.MethodGet
 	}
-	q := url.Values{}
-	for k, v := range tc.Query {
-		q.Set(k, v)
-	}
-	target := base + tc.Path
-	if len(q) > 0 {
-		target += "?" + q.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(tc.Body))
+	req, err := http.NewRequestWithContext(ctx, method, base+tc.Path, bytes.NewReader(tc.Body))
 	if err != nil {
 		result.Error = err.Error()
 		return result
 	}
+	if len(tc.Query) > 0 {
+		q, err := url.ParseQuery(req.URL.RawQuery)
+		if err != nil {
+			result.Error = "invalid query in fixture path: " + err.Error()
+			return result
+		}
+		for k, v := range tc.Query {
+			q.Add(k, v)
+		}
+		req.URL.RawQuery = q.Encode()
+	}
 	for k, v := range tc.Headers {
 		req.Header.Set(k, v)
 	}
-	if len(tc.Body) > 0 {
+	if _, recorded := req.Header["Content-Type"]; !recorded && len(tc.Body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	client := &http.Client{Timeout: 30 * time.Second}
+	if !tc.FollowRedirects {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		result.Error = err.Error()
 		return result

@@ -3,6 +3,8 @@ import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
   ChevronDown,
+  FolderPlus,
+  ListMinus,
   LayoutGrid,
   Plus,
   List,
@@ -30,6 +32,7 @@ import { useCatalogWatchlist } from "./useCatalogWatchlist";
 import { TitleInspector } from "./TitleInspector";
 import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
 import { BulkTitleTags } from "./BulkTitleTags";
+import { SelectionAction } from "./SelectionAction";
 import {
   appendHandPickedTitles,
   canTakeHandPickedTitles,
@@ -44,11 +47,13 @@ function AddToCollectionPicker({
   libraryScope,
   disabled,
   onAdded,
+  menu,
 }: {
   selected: CatalogueCard[];
   libraryScope?: { id?: number; type: string };
   disabled?: boolean;
   onAdded: () => void;
+  menu: boolean;
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -110,21 +115,21 @@ function AddToCollectionPicker({
         if ((disabled || saving) && next) return;
         setOpen(next);
       }}
-      align="start"
+      align={menu ? "end" : "start"}
       side="bottom"
       className="w-64 max-w-[calc(100vw-1rem)] p-1"
       trigger={
-        <Button
-          size="sm"
-          variant="outline"
+        <SelectionAction
+          menu={menu}
           disabled={disabled || saving}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
         >
+          {menu && <FolderPlus size={14} className="shrink-0" aria-hidden />}
           {t("Add to collection")}
-          <ChevronDown size={13} className="shrink-0 text-fg-subtle" aria-hidden />
-        </Button>
+          <ChevronDown size={13} className="ms-auto shrink-0 text-fg-subtle" aria-hidden />
+        </SelectionAction>
       }
     >
       <div role="menu" aria-label={t("Add to collection")} className="max-h-72 overflow-y-auto">
@@ -521,16 +526,9 @@ export function CatalogBrowser({
   const viewTools = (
     <div className="catalog-tools">
       {watchlistPicker()}
-      <Button
-        size={libraryToolbar && list ? "icon" : "sm"}
-        variant="ghost"
-        className={libraryToolbar && list ? "size-8" : undefined}
-        aria-label={t("Find on TMDB")}
-        title={libraryToolbar && list ? t("Find on TMDB") : undefined}
-        onClick={() => setLookupOpen(true)}
-      >
-        <Search size={14} aria-hidden />
-        {libraryToolbar && list ? null : t("Find on TMDB")}
+      <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)}>
+        {!(libraryToolbar && list) && <Search size={14} aria-hidden />}
+        {t("Find on TMDB")}
       </Button>
       <Button
         size="sm"
@@ -612,7 +610,11 @@ export function CatalogBrowser({
     </div>
   );
   return (
-    <div className={embedded ? "library-catalog" : "catalog-scroll app-scroll"}>
+    <div
+      className={
+        embedded ? `library-catalog${list ? " is-list-view" : ""}` : "catalog-scroll app-scroll"
+      }
+    >
       <CatalogFilterBar
         unified={libraryToolbar}
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
@@ -656,7 +658,7 @@ export function CatalogBrowser({
               <>
                 {viewTools}
                 {sortTools}
-                <div ref={setSelectionToolbar} />
+                <div ref={setSelectionToolbar} className="ms-auto" />
               </>
             ) : null}
           </>
@@ -832,18 +834,18 @@ export function CatalogBrowser({
               onBulkWatchlist={addBulkWatchlist}
               renderSelectionAction={
                 !collection
-                  ? (selectedItems, clear, isBusy) => (
+                  ? (selectedItems, clear, isBusy, menu) => (
                       <>
                         <AddToCollectionPicker
                           selected={selectedItems}
                           libraryScope={libraryScope}
                           disabled={isBusy || removingMembers}
                           onAdded={clear}
+                          menu={menu}
                         />
                         {libraryScope?.collectionId ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
+                          <SelectionAction
+                            menu={menu}
                             disabled={isBusy || removingMembers || selectedItems.length > 2000}
                             onClick={() =>
                               void removeMembers(
@@ -852,12 +854,14 @@ export function CatalogBrowser({
                               )
                             }
                           >
+                            {menu && <ListMinus size={14} className="shrink-0" aria-hidden />}
                             {t("Remove from this library")}
-                          </Button>
+                          </SelectionAction>
                         ) : null}
                         <BulkTitleTags
                           keys={selectedItems.map((item) => item.key)}
                           disabled={isBusy || removingMembers || selectedItems.length > 5000}
+                          menu={menu}
                           onChanged={() => {
                             clear();
                             void browsed.reload();

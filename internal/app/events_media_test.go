@@ -48,10 +48,17 @@ func TestAppMediaEventsRegistryCompletedAndTerminated(t *testing.T) {
 		"vault":    0,
 		"cache":    0,
 	}
+	providerTimeoutSchemas := 0
 	for _, s := range reg.List() {
 		if _, ok := mediaDomains[s.Domain]; ok {
 			mediaDomains[s.Domain]++
 		}
+		if s.Type == events.EventProviderPlaybackTimeout && s.Domain == "provider" {
+			providerTimeoutSchemas++
+		}
+	}
+	if providerTimeoutSchemas != 1 {
+		t.Errorf("%s schemas in the provider domain = %d, want 1", events.EventProviderPlaybackTimeout, providerTimeoutSchemas)
 	}
 	if _, ok := reg.Get(events.EventReleasePlayOutcome); !ok {
 		t.Error("release outcome schema is missing")
@@ -64,7 +71,7 @@ func TestAppMediaEventsRegistryCompletedAndTerminated(t *testing.T) {
 		"livetv":   12,
 		"resolver": 8,
 		"indexer":  6,
-		"provider": 8,
+		"provider": 9,
 		"vault":    5,
 		"cache":    6,
 	}

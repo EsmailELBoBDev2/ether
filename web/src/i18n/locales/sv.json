@@ -3881,6 +3881,7 @@
   "m_09f6da2fe8b4d9": "Öppna Silo och välj {action}.",
   "m_09f927a50560c1": "Gillar",
   "m_09f99ce9fa74b4": "till {time}",
+  "m_09f9fedcdda0e6": "PIN-koden tas bort",
   "m_09fa337f01ef15": "Något behöver uppmärksamhet",
   "m_09fba1ba69eb22": "Dra för att ändra ordning (eller Mellanslag + pilar / Alt+↑↓)",
   "m_09fba84548d03c": "aug.",
@@ -5766,6 +5767,7 @@
   "m_0efad86e39412c": "sammanfattning var {minutes} min",
   "m_0efada33b20dd3": "Inga {app}-servrar ännu.",
   "m_0efbb3fc6bf1b4": "Redan matchad",
+  "m_0efc0c660a3770": "Ingen PIN-kod",
   "m_0efc271961dc5a": "Regisserad av Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11795,6 +11797,7 @@
   "m_1e6e3c933b0f1f": "Dess plugin är avstängt. Slå på det under {link}.",
   "m_1e6ea0d653d9a3": "Guiden från {name} uppdateras inte",
   "m_1e6ee054299fd6": "Finns inte i leverantörens lista",
+  "m_1e6ffbbb304a18": "PIN-kod inställd",
   "m_1e717b7f6c6343": {
     "one": "{count} att skapa ({skipped} finns redan)",
     "other": "{count} att skapa ({skipped} finns redan)"

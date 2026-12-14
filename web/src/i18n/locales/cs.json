@@ -4074,6 +4074,7 @@
   "m_09f6da2fe8b4d9": "Otevřete Silo a zvolte {action}.",
   "m_09f927a50560c1": "Má rád",
   "m_09f99ce9fa74b4": "do {time}",
+  "m_09f9fedcdda0e6": "PIN bude odstraněn",
   "m_09fa337f01ef15": "Něco vyžaduje pozornost",
   "m_09fba1ba69eb22": "Přetažením změňte pořadí (nebo Mezerník + šipky / Alt+↑↓)",
   "m_09fba84548d03c": "srp.",
@@ -6042,6 +6043,7 @@
   "m_0efad86e39412c": "souhrn každých {minutes} min",
   "m_0efada33b20dd3": "Zatím žádné servery {app}.",
   "m_0efbb3fc6bf1b4": "Již přiřazeno",
+  "m_0efc0c660a3770": "Bez PINu",
   "m_0efc271961dc5a": "Režie Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -12348,6 +12350,7 @@
   "m_1e6e3c933b0f1f": "Její plugin je vypnutý. Zapněte ho v sekci {link}.",
   "m_1e6ea0d653d9a3": "Průvodce z {name} se neaktualizuje",
   "m_1e6ee054299fd6": "Není v seznamu poskytovatele",
+  "m_1e6ffbbb304a18": "PIN je nastaven",
   "m_1e717b7f6c6343": {
     "few": "{count} k vytvoření ({skipped} již existují)",
     "many": "{count} k vytvoření ({skipped} již existuje)",

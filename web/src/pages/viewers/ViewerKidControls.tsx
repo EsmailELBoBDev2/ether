@@ -1,12 +1,11 @@
-import { Button, Label, Select, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { Button, Label, Select, toast } from "@braedonsaunders/appkit-ui";
+import { useId, useState, type ReactNode } from "react";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
-import { ErrorPanel } from "../../components/feedback";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
-import { canonicalRating, RATING_LEVELS } from "../../lib/contentRatings";
+import { RATING_LEVELS } from "../../lib/contentRatings";
 import { useAsync } from "../../lib/hooks";
 import {
   BedtimeRows,
@@ -19,7 +18,7 @@ import {
   type ViewerSafety,
 } from "./KidsAccount";
 import type { ViewerGroup } from "./ViewerGroups";
-import { normalizePolicy, type SafetyPolicy } from "./shared";
+import type { SafetyPolicy } from "./shared";
 
 export function useViewerKid(id: number, enabled: boolean) {
   return useAsync(
@@ -32,72 +31,36 @@ export function useViewerKid(id: number, enabled: boolean) {
 export function ViewerKidControls({
   id,
   rating,
+  policy,
   details,
   groups,
+  disabled,
   onChanged,
-  onSaved,
-  formId,
-  onBusy,
+  onPolicyChange,
+  onRatingChange,
 }: {
   id: number;
   rating: string;
+  policy: SafetyPolicy;
   details: ViewerSafety;
   groups: ViewerGroup[];
+  disabled: boolean;
   onChanged: (result: ViewerSafety) => void;
-  onSaved: () => void;
-  formId: string;
-  onBusy: (busy: boolean) => void;
+  onPolicyChange: (patch: Partial<SafetyPolicy>) => void;
+  onRatingChange: (rating: string) => void;
 }) {
-  const p = useAsync(
-    (signal) => apiFetch<SafetyPolicy>(`/safety/policies/${id}`, { signal }),
-    [id],
-  );
-  const [draft, setDraft] = useState<SafetyPolicy>();
-  const [ratingDraft, setRatingDraft] = useState(canonicalRating(rating));
-  useEffect(() => {
-    if (p.data) setDraft(normalizePolicy(p.data));
-  }, [p.data]);
-  useEffect(() => setRatingDraft(canonicalRating(rating)), [rating]);
-  if (p.error) return <ErrorPanel error={p.error} onRetry={() => void p.reload()} />;
-  if (!draft) return <Spinner label={t("Loading")} />;
-  const patch = (next: Partial<SafetyPolicy>) => setDraft({ ...draft, ...next });
-  const save = async () => {
-    onBusy(true);
-    try {
-      await apiFetch(`/safety/policies/${id}`, { method: "PUT", body: JSON.stringify(draft) });
-      if (ratingDraft !== canonicalRating(rating)) {
-        await apiFetch(`/users/${id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ maxContentRating: ratingDraft }),
-        });
-      }
-      toast.success(t("Saved"));
-      onSaved();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      onBusy(false);
-    }
-  };
   return (
-    <form
-      id={formId}
-      className="space-y-5"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void save();
-      }}
-    >
+    <fieldset disabled={disabled} className="space-y-5">
       <KidSection title={t("Watch time")}>
         <WatchTimeRows
           viewerId={id}
-          policy={draft}
+          policy={policy}
           watch={details.watch}
-          onChange={patch}
+          onChange={onPolicyChange}
           onWatch={(watch) => onChanged({ ...details, watch })}
         />
-        <WeekendRow policy={draft} onChange={patch} />
-        <BedtimeRows policy={draft} onChange={patch} />
+        <WeekendRow policy={policy} onChange={onPolicyChange} />
+        <BedtimeRows policy={policy} onChange={onPolicyChange} />
       </KidSection>
       <KidSection title={t("Rating limit")}>
         <SettingsRow
@@ -105,12 +68,12 @@ export function ViewerKidControls({
           control={
             <Select
               aria-label={t("Content rating limit")}
-              value={ratingDraft}
-              onChange={(event) => setRatingDraft(event.target.value)}
+              value={rating}
+              onChange={(event) => onRatingChange(event.target.value)}
             >
               <option value="">{t("No limit")}</option>
-              {ratingDraft && !RATING_LEVELS.some((level) => level.value === ratingDraft) && (
-                <option value={ratingDraft}>{ratingDraft}</option>
+              {rating && !RATING_LEVELS.some((level) => level.value === rating) && (
+                <option value={rating}>{rating}</option>
               )}
               {RATING_LEVELS.map((level) => (
                 <option value={level.value} key={level.value}>
@@ -121,11 +84,11 @@ export function ViewerKidControls({
           }
         />
         <ContentGuideRows
-          enabled={!!draft.contentGuideEnabled}
-          limits={draft.contentGuideMax ?? {}}
-          unknown={draft.contentGuideUnknown ?? "block"}
+          enabled={!!policy.contentGuideEnabled}
+          limits={policy.contentGuideMax ?? {}}
+          unknown={policy.contentGuideUnknown ?? "block"}
           available={!!details.contentGuideAvailable}
-          onChange={patch}
+          onChange={onPolicyChange}
         />
       </KidSection>
       <KidSection title={t("Parents")}>
@@ -139,9 +102,9 @@ export function ViewerKidControls({
         />
       </KidSection>
       <KidSection title={t("Messages")}>
-        <LimitMessageRows policy={draft} onChange={patch} />
+        <LimitMessageRows policy={policy} onChange={onPolicyChange} />
       </KidSection>
-    </form>
+    </fieldset>
   );
 }
 

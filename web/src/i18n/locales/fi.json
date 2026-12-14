@@ -3881,6 +3881,7 @@
   "m_09f6da2fe8b4d9": "Avaa Silo ja valitse {action}.",
   "m_09f927a50560c1": "Pitää",
   "m_09f99ce9fa74b4": "{time} asti",
+  "m_09f9fedcdda0e6": "PIN-koodi poistetaan",
   "m_09fa337f01ef15": "Jokin vaatii huomiota",
   "m_09fba1ba69eb22": "Järjestä vetämällä (tai Välilyönti + nuolet / Alt+↑↓)",
   "m_09fba84548d03c": "elo",
@@ -5766,6 +5767,7 @@
   "m_0efad86e39412c": "yhteenveto {minutes} min välein",
   "m_0efada33b20dd3": "Ei vielä {app}-palvelimia.",
   "m_0efbb3fc6bf1b4": "Jo yhdistetty",
+  "m_0efc0c660a3770": "Ei PIN-koodia",
   "m_0efc271961dc5a": "Ohjaus Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11795,6 +11797,7 @@
   "m_1e6e3c933b0f1f": "Sen liitännäinen on pois päältä. Ota se käyttöön kohdassa {link}.",
   "m_1e6ea0d653d9a3": "Opas lähteestä {name} ei päivity",
   "m_1e6ee054299fd6": "Ei palveluntarjoajan luettelossa",
+  "m_1e6ffbbb304a18": "PIN-koodi asetettu",
   "m_1e717b7f6c6343": {
     "one": "{count} luodaan ({skipped} jo olemassa)",
     "other": "{count} luodaan ({skipped} jo olemassa)"

@@ -3881,6 +3881,7 @@
   "m_09f6da2fe8b4d9": "Åbn Silo, og vælg {action}.",
   "m_09f927a50560c1": "Kan lide",
   "m_09f99ce9fa74b4": "til {time}",
+  "m_09f9fedcdda0e6": "Pinkoden fjernes",
   "m_09fa337f01ef15": "Noget kræver opmærksomhed",
   "m_09fba1ba69eb22": "Træk for at omarrangere (eller Mellemrum + pile / Alt+↑↓)",
   "m_09fba84548d03c": "aug.",
@@ -5766,6 +5767,7 @@
   "m_0efad86e39412c": "samlet levering hver {minutes}. min",
   "m_0efada33b20dd3": "Ingen {app}-servere endnu.",
   "m_0efbb3fc6bf1b4": "Allerede matchet",
+  "m_0efc0c660a3770": "Ingen pinkode",
   "m_0efc271961dc5a": "Instrueret af Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11795,6 +11797,7 @@
   "m_1e6e3c933b0f1f": "Dens plugin er slået fra. Slå det til under {link}.",
   "m_1e6ea0d653d9a3": "Guiden fra {name} opdateres ikke",
   "m_1e6ee054299fd6": "Ikke på udbyderens liste",
+  "m_1e6ffbbb304a18": "Pinkode angivet",
   "m_1e717b7f6c6343": {
     "one": "{count} oprettes ({skipped} findes allerede)",
     "other": "{count} oprettes ({skipped} findes allerede)"

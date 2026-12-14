@@ -15,10 +15,10 @@ import { Link } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
 import { ChipGroup, NumberInput } from "../../components/fields";
 import { SettingsRow } from "../../components/SettingsRow";
-import { localized, t } from "../../i18n";
+import { localized, t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { apiFetch, errorMessage } from "../../lib/api";
-import { formatMinutes, unit } from "../../lib/format";
+import { formatMinutes, formatNumber, unit } from "../../lib/format";
 import type { ViewerGroup } from "./ViewerGroups";
 import type { SafetyPolicy } from "./shared";
 
@@ -606,7 +606,40 @@ export function BedtimeRows({
   );
 }
 
-/** A viewer the parent picker can list. */
+function parentGroupLabels(groups: ViewerGroup[]): Map<string, string> {
+  const byName = new Map<string, ViewerGroup[]>();
+  for (const group of groups) {
+    const name = group.name.trim().toLocaleLowerCase();
+    const matches = byName.get(name) ?? [];
+    matches.push(group);
+    byName.set(name, matches);
+  }
+
+  const labels = new Map<string, string>();
+  for (const matches of byName.values()) {
+    if (matches.length === 1) {
+      labels.set(matches[0]!.id, matches[0]!.name);
+      continue;
+    }
+    const bySize = new Map<number, ViewerGroup[]>();
+    for (const group of matches) {
+      const count = group.viewerIds.length;
+      const peers = bySize.get(count) ?? [];
+      peers.push(group);
+      bySize.set(count, peers);
+    }
+    for (const [count, peers] of bySize) {
+      const members = tn(count, "{count} member", "{count} members");
+      peers.sort((a, b) => a.id.localeCompare(b.id));
+      peers.forEach((group, index) => {
+        const label = `${group.name} · ${members}`;
+        labels.set(group.id, peers.length > 1 ? `${label} (${formatNumber(index + 1)})` : label);
+      });
+    }
+  }
+  return labels;
+}
+
 /** Parents can be individual viewers or existing profile groups. */
 export function ParentsRow({
   viewerId,
@@ -625,6 +658,7 @@ export function ParentsRow({
 }) {
   const [busy, setBusy] = useState(false);
   const linked = parents.map((parent) => parent.id);
+  const groupLabels = parentGroupLabels(groups);
   const candidates = [
     ...choices
       .filter((viewer) => !linked.includes(viewer.id))
@@ -636,7 +670,7 @@ export function ParentsRow({
       .filter((group) => !groupIds.includes(group.id))
       .map((group) => ({
         value: `group:${group.id}`,
-        label: group.name,
+        label: groupLabels.get(group.id) ?? group.name,
         hint: t("Group"),
       })),
   ];
@@ -670,7 +704,7 @@ export function ParentsRow({
       .filter((group) => groupIds.includes(group.id))
       .map((group) => ({
         key: `group:${group.id}`,
-        name: group.name,
+        name: groupLabels.get(group.id) ?? group.name,
         remove: () =>
           void save(
             linked,

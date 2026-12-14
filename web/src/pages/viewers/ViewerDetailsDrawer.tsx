@@ -1,16 +1,29 @@
 import { Button, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { useId, useState } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
+import { canonicalRating } from "../../lib/contentRatings";
 import { apiFetch } from "../../lib/api";
 import { ProfileEditor } from "./ProfileEditor";
 import { KidProfileSwitch, useViewerKid, ViewerKidControls } from "./ViewerKidControls";
 import { useAsync } from "../../lib/hooks";
-import { loadViewerGroups } from "./ViewerGroups";
-import { ViewerProfilePIN } from "./ViewerProfilePIN";
+import { loadViewerGroups, profileError } from "./ViewerGroups";
+import {
+  ProfilePINFields,
+  confirmPINRemoval,
+  saveProfilePIN,
+  validProfilePIN,
+} from "./ViewerProfilePIN";
+import { normalizePolicy, type SafetyPolicy } from "./shared";
+
+type ViewerDraft = {
+  policy?: Partial<SafetyPolicy>;
+  rating?: string;
+  pin?: string | null;
+};
 
 export function ViewerDetailsDrawer({
   id,
@@ -29,7 +42,7 @@ export function ViewerDetailsDrawer({
   isOwner: boolean;
   photo?: string;
   rating: string;
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
   onPINChange: (required: boolean) => void;
   onClose: () => void;
 }) {
@@ -39,9 +52,68 @@ export function ViewerDetailsDrawer({
   const kid = useViewerKid(id, !isOwner);
   const [action, setAction] = useState<"edit" | "history" | "kid">();
   const [clearing, setClearing] = useState(false);
-  const [savingLimits, setSavingLimits] = useState(false);
-  const limitsForm = useId();
+  const [saving, setSaving] = useState(false);
+  const [draft, setDraft] = useState<ViewerDraft>({});
+  const formId = useId();
   const isKid = kid.data?.kids.state === "kids";
+  const policy = useAsync(
+    (signal) =>
+      isKid ? apiFetch<SafetyPolicy>(`/safety/policies/${id}`, { signal }) : Promise.resolve(null),
+    [id, isKid],
+  );
+  const policyDraft = policy.data
+    ? normalizePolicy({ ...policy.data, ...draft.policy })
+    : undefined;
+  const savedRating = canonicalRating(rating);
+  const ratingDraft = draft.rating ?? savedRating;
+  const validPIN = !draft.pin || validProfilePIN(draft.pin);
+  const pinChanged = draft.pin === null ? pinRequired : Boolean(draft.pin);
+  const limitsChanged = isKid && Boolean(draft.policy || ratingDraft !== savedRating);
+  const canSave = validPIN && (pinChanged || limitsChanged) && !saving;
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!canSave) return;
+    setSaving(true);
+    const saved: ViewerDraft = {};
+    let changed = false;
+    try {
+      if (limitsChanged && draft.policy && policyDraft) {
+        const result = await apiFetch<SafetyPolicy>(`/safety/policies/${id}`, {
+          method: "PUT",
+          body: JSON.stringify(policyDraft),
+        });
+        policy.setData(result);
+        saved.policy = undefined;
+        changed = true;
+      }
+      if (limitsChanged && ratingDraft !== savedRating) {
+        await apiFetch(`/users/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ maxContentRating: ratingDraft }),
+        });
+        saved.rating = undefined;
+        changed = true;
+      }
+      if (pinChanged && draft.pin !== undefined) {
+        const result = await saveProfilePIN(id, draft.pin);
+        onPINChange(result.pinRequired);
+        saved.pin = undefined;
+        changed = true;
+      }
+      toast.success(t("Saved"));
+    } catch (err) {
+      toast.error(profileError(err));
+    } finally {
+      if (changed) {
+        await onChanged();
+        if (isKid) void kid.reload();
+        setDraft((current) => ({ ...current, ...saved }));
+      }
+      setSaving(false);
+    }
+  }
+
   if (action === "edit") {
     return (
       <ProfileEditor
@@ -98,7 +170,9 @@ export function ViewerDetailsDrawer({
         onClose={() => setAction(undefined)}
         onChanged={(next) => {
           kid.setData(next);
-          onChanged();
+          if (isKid && next.kids.state === "kids") void policy.reload();
+          setDraft((current) => ({ pin: current.pin }));
+          void onChanged();
           setAction(undefined);
         }}
       />
@@ -108,11 +182,14 @@ export function ViewerDetailsDrawer({
   return (
     <Drawer
       open
-      onClose={onClose}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
       title={name}
       documentTitle={t("Details")}
       headerActions={
         <ActionMenu
+          disabled={saving}
           items={[
             { key: "edit", label: t("Edit profile"), onSelect: () => setAction("edit") },
             ...(!isOwner && kid.data
@@ -135,34 +212,51 @@ export function ViewerDetailsDrawer({
       }
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <Button type="button" variant="outline" disabled={savingLimits} onClick={onClose}>
+          <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
             {t("Close")}
           </Button>
-          {isKid && (
-            <Button form={limitsForm} type="submit" disabled={savingLimits}>
-              {t("Save")}
-            </Button>
-          )}
+          <Button form={formId} type="submit" disabled={!canSave}>
+            {saving ? t("Saving…") : t("Save")}
+          </Button>
         </div>
       }
     >
       <div className="space-y-5 divide-y divide-border">
-        {kid.data?.kids.state === "kids" && (
-          <ViewerKidControls
-            id={id}
-            rating={rating}
-            formId={limitsForm}
-            onBusy={setSavingLimits}
-            details={kid.data}
-            groups={groups.data ?? []}
-            onChanged={kid.setData}
-            onSaved={() => {
-              onChanged();
-              void kid.reload();
+        {isKid &&
+          (policy.error ? (
+            <ErrorPanel error={policy.error} onRetry={() => void policy.reload()} />
+          ) : policyDraft && kid.data ? (
+            <ViewerKidControls
+              id={id}
+              rating={ratingDraft}
+              policy={policyDraft}
+              disabled={saving}
+              details={kid.data}
+              groups={groups.data ?? []}
+              onChanged={kid.setData}
+              onPolicyChange={(patch) =>
+                setDraft((d) => ({ ...d, policy: { ...d.policy, ...patch } }))
+              }
+              onRatingChange={(rating) => setDraft((d) => ({ ...d, rating }))}
+            />
+          ) : (
+            <Spinner label={t("Loading")} />
+          ))}
+        <form
+          id={formId}
+          onSubmit={(event) => void save(event)}
+          className="[&:not(:first-child)]:pt-4"
+        >
+          <ProfilePINFields
+            pin={draft.pin === undefined ? "" : draft.pin}
+            pinRequired={pinRequired}
+            disabled={saving}
+            onChange={(pin) => setDraft((d) => ({ ...d, pin }))}
+            onRemove={async () => {
+              if (await confirmPINRemoval()) setDraft((d) => ({ ...d, pin: null }));
             }}
           />
-        )}
-        <ViewerProfilePIN id={id} pinRequired={pinRequired} onChange={onPINChange} />
+        </form>
         <section className="space-y-3 pt-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="font-semibold">{t("Groups")}</h2>

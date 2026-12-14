@@ -4594,7 +4594,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     },
     {
       id: "group-2",
-      name: opts.household ? "Downstairs" : "Weekend movies",
+      name: "Weekend movies",
       viewerIds: [2],
       revision: 1,
       updatedAt: Date.now() - 3 * 86400_000,

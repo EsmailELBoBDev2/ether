@@ -3977,6 +3977,7 @@
   "m_09f6da2fe8b4d9": "Ouvrez Silo et choisissez {action}.",
   "m_09f927a50560c1": "Aime",
   "m_09f99ce9fa74b4": "jusqu’à {time}",
+  "m_09f9fedcdda0e6": "Le code PIN sera supprimé",
   "m_09fa337f01ef15": "Quelque chose demande votre attention",
   "m_09fba1ba69eb22": "Glisser pour réorganiser (ou Espace + flèches / Alt+↑↓)",
   "m_09fba84548d03c": "août",
@@ -5903,6 +5904,7 @@
   "m_0efad86e39412c": "regroupement toutes les {minutes} min",
   "m_0efada33b20dd3": "Aucun serveur {app} pour le moment.",
   "m_0efbb3fc6bf1b4": "Déjà associé",
+  "m_0efc0c660a3770": "Aucun code PIN",
   "m_0efc271961dc5a": "Réalisé par Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -12066,6 +12068,7 @@
   "m_1e6e3c933b0f1f": "Son plugin est désactivé. Activez-le dans {link}.",
   "m_1e6ea0d653d9a3": "Le guide de {name} ne se met pas à jour",
   "m_1e6ee054299fd6": "Absent de la liste du fournisseur",
+  "m_1e6ffbbb304a18": "Code PIN défini",
   "m_1e717b7f6c6343": {
     "many": "{count} à créer ({skipped} déjà présentes)",
     "one": "{count} à créer ({skipped} déjà présente)",

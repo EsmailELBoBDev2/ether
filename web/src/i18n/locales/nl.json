@@ -3881,6 +3881,7 @@
   "m_09f6da2fe8b4d9": "Open Silo en kies {action}.",
   "m_09f927a50560c1": "Vindt leuk",
   "m_09f99ce9fa74b4": "tot {time}",
+  "m_09f9fedcdda0e6": "De pincode wordt verwijderd",
   "m_09fa337f01ef15": "Er vraagt iets om aandacht",
   "m_09fba1ba69eb22": "Sleep om te herordenen (of Spatie + pijlen / Alt+↑↓)",
   "m_09fba84548d03c": "aug.",
@@ -5766,6 +5767,7 @@
   "m_0efad86e39412c": "overzicht elke {minutes} min",
   "m_0efada33b20dd3": "Nog geen {app}-servers.",
   "m_0efbb3fc6bf1b4": "Al gekoppeld",
+  "m_0efc0c660a3770": "Geen pincode",
   "m_0efc271961dc5a": "Geregisseerd door Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11795,6 +11797,7 @@
   "m_1e6e3c933b0f1f": "De bijbehorende plugin staat uit. Zet deze aan bij {link}.",
   "m_1e6ea0d653d9a3": "De gids van {name} wordt niet bijgewerkt",
   "m_1e6ee054299fd6": "Niet in de lijst van de provider",
+  "m_1e6ffbbb304a18": "Pincode ingesteld",
   "m_1e717b7f6c6343": {
     "one": "{count} aan te maken ({skipped} al aanwezig)",
     "other": "{count} aan te maken ({skipped} al aanwezig)"

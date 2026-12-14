@@ -3786,6 +3786,7 @@
   "m_09f6da2fe8b4d9": "打开 Silo 并选择{action}。",
   "m_09f927a50560c1": "喜欢",
   "m_09f99ce9fa74b4": "至 {time}",
+  "m_09f9fedcdda0e6": "将移除 PIN 码",
   "m_09fa337f01ef15": "有事项需要注意",
   "m_09fba1ba69eb22": "拖动排序（或空格 + 方向键 / Alt+↑↓）",
   "m_09fba84548d03c": "8月",
@@ -5631,6 +5632,7 @@
   "m_0efad86e39412c": "每 {minutes} 分钟汇总一次",
   "m_0efada33b20dd3": "还没有 {app} 服务器。",
   "m_0efbb3fc6bf1b4": "已匹配",
+  "m_0efc0c660a3770": "未设置 PIN 码",
   "m_0efc271961dc5a": "格蕾塔·葛韦格 导演",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11525,6 +11527,7 @@
   "m_1e6e3c933b0f1f": "其插件已关闭。请在 {link} 中开启。",
   "m_1e6ea0d653d9a3": "{name} 的节目指南未更新",
   "m_1e6ee054299fd6": "不在提供商的列表中",
+  "m_1e6ffbbb304a18": "已设置 PIN 码",
   "m_1e717b7f6c6343": {
     "other": "将创建 {count} 个（{skipped} 个已存在）"
   },

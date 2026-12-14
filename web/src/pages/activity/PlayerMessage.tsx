@@ -1,5 +1,5 @@
 import { Button, Label, Textarea, toast } from "@braedonsaunders/appkit-ui";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Drawer } from "../../components/Drawer";
 import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
@@ -63,7 +63,6 @@ export function PlayerMessageDrawer({
   onClose: () => void;
   onSend: (message: string, stop: boolean) => Promise<boolean>;
 }) {
-  const id = useId();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const message = text.trim();
@@ -102,17 +101,32 @@ export function PlayerMessageDrawer({
         </div>
       }
     >
-      <div className="space-y-2">
-        <Label htmlFor={id}>{t("Message")}</Label>
-        <Textarea
-          id={id}
-          rows={4}
-          maxLength={MAX_PLAYER_MESSAGE}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          autoFocus
-        />
-      </div>
+      <MessageField value={text} onChange={setText} />
     </Drawer>
+  );
+}
+
+function MessageField({ value, onChange }: { value: string; onChange: (text: string) => void }) {
+  const id = useId();
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const field = ref.current;
+    // Let the drawer record its trigger before moving focus into the composer.
+    queueMicrotask(() => {
+      if (ref.current === field) field?.focus({ preventScroll: true });
+    });
+  }, []);
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id}>{t("Message")}</Label>
+      <Textarea
+        ref={ref}
+        id={id}
+        rows={4}
+        maxLength={MAX_PLAYER_MESSAGE}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </div>
   );
 }

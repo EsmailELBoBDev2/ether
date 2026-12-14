@@ -3881,6 +3881,7 @@
   "m_09f6da2fe8b4d9": "Åpne Silo og velg {action}.",
   "m_09f927a50560c1": "Liker",
   "m_09f99ce9fa74b4": "til {time}",
+  "m_09f9fedcdda0e6": "PIN-koden blir fjernet",
   "m_09fa337f01ef15": "Noe trenger oppmerksomhet",
   "m_09fba1ba69eb22": "Dra for å endre rekkefølge (eller Mellomrom + piler / Alt+↑↓)",
   "m_09fba84548d03c": "aug.",
@@ -5766,6 +5767,7 @@
   "m_0efad86e39412c": "samlevarsel hvert {minutes}. minutt",
   "m_0efada33b20dd3": "Ingen {app}-servere ennå.",
   "m_0efbb3fc6bf1b4": "Allerede koblet",
+  "m_0efc0c660a3770": "Ingen PIN-kode",
   "m_0efc271961dc5a": "Regissert av Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11795,6 +11797,7 @@
   "m_1e6e3c933b0f1f": "Utvidelsen er slått av. Slå den på under {link}.",
   "m_1e6ea0d653d9a3": "Guiden fra {name} oppdateres ikke",
   "m_1e6ee054299fd6": "Ikke i leverandørens liste",
+  "m_1e6ffbbb304a18": "PIN-kode angitt",
   "m_1e717b7f6c6343": {
     "one": "{count} opprettes ({skipped} finnes allerede)",
     "other": "{count} opprettes ({skipped} finnes allerede)"

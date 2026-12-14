@@ -441,8 +441,8 @@ export default function ViewerProfile() {
           isOwner={v.isOwner}
           photo={v.thumb}
           rating={v.ageLimit ?? ""}
-          onChanged={() => {
-            void viewer.reload();
+          onChanged={async () => {
+            await viewer.reload();
             setSettingsRev((n) => n + 1);
           }}
           pinRequired={v.profilePinRequired}

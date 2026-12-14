@@ -3786,6 +3786,7 @@
   "m_09f6da2fe8b4d9": "開啟 Silo 並選擇{action}。",
   "m_09f927a50560c1": "喜歡",
   "m_09f99ce9fa74b4": "至 {time}",
+  "m_09f9fedcdda0e6": "將移除 PIN 碼",
   "m_09fa337f01ef15": "有事項需要注意",
   "m_09fba1ba69eb22": "拖曳排序（或空白鍵 + 方向鍵 / Alt+↑↓）",
   "m_09fba84548d03c": "8月",
@@ -5631,6 +5632,7 @@
   "m_0efad86e39412c": "每 {minutes} 分鐘摘要一次",
   "m_0efada33b20dd3": "還沒有 {app} 伺服器。",
   "m_0efbb3fc6bf1b4": "已配對",
+  "m_0efc0c660a3770": "未設定 PIN 碼",
   "m_0efc271961dc5a": "葛雷塔葛韋格 導演",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11525,6 +11527,7 @@
   "m_1e6e3c933b0f1f": "其外掛程式已關閉。請前往 {link} 開啟。",
   "m_1e6ea0d653d9a3": "{name} 的節目表未更新",
   "m_1e6ee054299fd6": "不在供應商的清單中",
+  "m_1e6ffbbb304a18": "已設定 PIN 碼",
   "m_1e717b7f6c6343": {
     "other": "將建立 {count} 個（{skipped} 個已存在）"
   },

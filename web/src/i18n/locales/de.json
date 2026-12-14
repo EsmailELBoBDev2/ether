@@ -3881,6 +3881,7 @@
   "m_09f6da2fe8b4d9": "Öffne Silo und wähle {action}.",
   "m_09f927a50560c1": "Mag",
   "m_09f99ce9fa74b4": "bis {time}",
+  "m_09f9fedcdda0e6": "PIN wird entfernt",
   "m_09fa337f01ef15": "Etwas braucht Aufmerksamkeit",
   "m_09fba1ba69eb22": "Ziehen zum Neuordnen (oder Leertaste + Pfeile / Alt+↑↓)",
   "m_09fba84548d03c": "Aug.",
@@ -5766,6 +5767,7 @@
   "m_0efad86e39412c": "Zusammenfassung alle {minutes} Min.",
   "m_0efada33b20dd3": "Noch keine {app}-Server.",
   "m_0efbb3fc6bf1b4": "Bereits zugeordnet",
+  "m_0efc0c660a3770": "Keine PIN",
   "m_0efc271961dc5a": "Regie: Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11795,6 +11797,7 @@
   "m_1e6e3c933b0f1f": "Das zugehörige Plugin ist deaktiviert. Aktivieren Sie es unter {link}.",
   "m_1e6ea0d653d9a3": "Der Programmführer von {name} wird nicht aktualisiert",
   "m_1e6ee054299fd6": "Nicht in der Liste des Anbieters",
+  "m_1e6ffbbb304a18": "PIN gesetzt",
   "m_1e717b7f6c6343": {
     "one": "{count} zu erstellen ({skipped} bereits vorhanden)",
     "other": "{count} zu erstellen ({skipped} bereits vorhanden)"

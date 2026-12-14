@@ -3881,6 +3881,7 @@
   "m_09f6da2fe8b4d9": "Silo’yu açın ve {action} seçeneğini seçin.",
   "m_09f927a50560c1": "Seviyor",
   "m_09f99ce9fa74b4": "{time} saatine kadar",
+  "m_09f9fedcdda0e6": "PIN kaldırılacak",
   "m_09fa337f01ef15": "Bir şey ilgi bekliyor",
   "m_09fba1ba69eb22": "Sıralamak için sürükleyin (veya Boşluk + oklar / Alt+↑↓)",
   "m_09fba84548d03c": "Ağu",
@@ -5757,6 +5758,7 @@
   "m_0efad86e39412c": "her {minutes} dk özet",
   "m_0efada33b20dd3": "Henüz {app} sunucusu yok.",
   "m_0efbb3fc6bf1b4": "Zaten eşleştirilmiş",
+  "m_0efc0c660a3770": "PIN yok",
   "m_0efc271961dc5a": "Yönetmen Greta Gerwig",
   "m_0efdf148615a74": "SkipDB",
   "m_0efe42de3edc94": "TMDB · {country}",
@@ -11783,6 +11785,7 @@
   "m_1e6e3c933b0f1f": "Eklentisi kapalı. {link} bölümünden açın.",
   "m_1e6ea0d653d9a3": "{name} rehberi güncellenmiyor",
   "m_1e6ee054299fd6": "Sağlayıcının listesinde yok",
+  "m_1e6ffbbb304a18": "PIN ayarlandı",
   "m_1e717b7f6c6343": {
     "one": "{count} oluşturulacak ({skipped} zaten mevcut)",
     "other": "{count} oluşturulacak ({skipped} zaten mevcut)"

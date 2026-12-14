@@ -101,10 +101,9 @@ input[type="checkbox"]:disabled {
   }
 }
 
-/* Prevent horizontal overflow of the document, app shell, and slide-in drawer
- * portals so focusing an input while a drawer slides in on phone cannot shift
- * or clip the console sideways. */
-html,
+/* Keep root overflow visible so the body's overflow applies to the viewport.
+ * The body's horizontal clip and the drawer's scroll lock then use the same
+ * viewport without changing its vertical scroll position. */
 body {
   overflow-x: clip;
   max-width: 100%;

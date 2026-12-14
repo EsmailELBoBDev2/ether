@@ -14,6 +14,7 @@ import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { useRegistry } from "../../lib/extend";
 import { humanizeToolName, registrySuggestions, toolLabelsFromDescriptors } from "./agentApi";
+import "./ask-ether-panel.css";
 
 const KNOWN_TOOLS = [
   "server_status",
@@ -200,7 +201,7 @@ export default function AskEtherPanel({
   return (
     <div
       ref={panel}
-      className="flex min-h-0 flex-1 flex-col [&>div>header]:hidden [&_section[aria-label]_dl_dd]:whitespace-pre-line"
+      className="ask-ether-panel flex min-h-0 flex-1 flex-col [&>div>header]:hidden [&_section[aria-label]_dl_dd]:whitespace-pre-line"
     >
       <AgentPanel
         enabled

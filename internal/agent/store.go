@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -56,6 +57,7 @@ WHERE agent_messages.id=ordered.id AND agent_messages.seq<>ordered.new_seq;
 DROP INDEX agent_messages_thread;
 CREATE UNIQUE INDEX agent_messages_thread ON agent_messages(thread_id, seq);
 `)
+	store.Register("agent", 3, `ALTER TABLE agent_approvals ADD COLUMN outcome TEXT NOT NULL DEFAULT '{}';`)
 }
 
 func newID(prefix string) string {
@@ -87,8 +89,9 @@ type Approval struct {
 	Details                           json.RawMessage
 	Status, DecisionNote              string
 	FailureReason                     string
-	// Result is returned to the editor after approval; it is not persisted.
+	// Result is returned to the editor, and persisted for reversible changes.
 	Result map[string]any
+	Undo   json.RawMessage
 }
 
 // SecretReq is one durable credential request (never the value).
@@ -339,8 +342,16 @@ func (s *Store) ClaimApproval(ctx context.Context, id string) (bool, error) {
 }
 
 func (s *Store) UpdateApproval(ctx context.Context, a Approval) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE agent_approvals SET status=?,decision_note=?,failure_reason=?,decided_at=? WHERE id=?`,
-		a.Status, a.DecisionNote, a.FailureReason, nowMs(), a.ID)
+	outcome := "{}"
+	if len(a.Undo) > 0 || a.ToolName == "curation_undo" && a.Result != nil {
+		raw, err := json.Marshal(tools.ApprovalOutcome{Result: a.Result, Undo: a.Undo})
+		if err != nil {
+			return err
+		}
+		outcome = string(raw)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE agent_approvals SET status=?,decision_note=?,failure_reason=?,decided_at=?,outcome=? WHERE id=?`,
+		a.Status, a.DecisionNote, a.FailureReason, nowMs(), outcome, a.ID)
 	return err
 }
 

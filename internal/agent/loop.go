@@ -772,6 +772,10 @@ func (s *Service) applyApproval(ctx context.Context, p tools.Principal, appr *Ap
 	applied, err := result.Proposal.Apply(ctx)
 	if err == nil {
 		appr.Result = applied.Data
+		appr.Undo = applied.Undo
+		if len(appr.Undo) > 0 {
+			appr.Result["canUndo"] = true
+		}
 	}
 	status := "approved"
 	mapErr := ""

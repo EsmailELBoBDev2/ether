@@ -350,6 +350,32 @@ func (s *Service) DeleteSpec(ctx context.Context, id string) error {
 	return nil
 }
 
+// DeleteSpecIf removes an owner collection only while its spec still matches
+// and the caller's usage check succeeds under the page save lock.
+func (s *Service) DeleteSpecIf(ctx context.Context, id string, unchanged func(core.CollectionSpec) bool, unused func() bool) error {
+	row, err := s.rowByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if row.builtin {
+		return conflictError{ErrBuiltIn}
+	}
+	if !unchanged(row.view()) {
+		return conflictError{errors.New("This collection has changed.")}
+	}
+	if err := s.deleteRowMatching(ctx, row.id, row, func() error {
+		if !unused() {
+			return conflictError{errors.New("This collection is used on a page.")}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	s.forgetRowMemo(ctx)
+	s.changed(row.id)
+	return nil
+}
+
 func (s *Service) deleteSpecRow(ctx context.Context, row *specRow) error {
 	if row.builtin {
 		return conflictError{ErrBuiltIn}

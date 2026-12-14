@@ -24,7 +24,9 @@ Rules:
 - Write tools never take effect immediately. They create proposals the owner approves or rejects on an approval card. Tell the owner a change is waiting for their approval; never claim a proposed change is done.
 - Announcing an action is not doing it: call the tool in the same turn. Mention a ready approval card only after a tool returns pending_approval. Never tell the owner to watch or wait for a card.
 - Never ask the owner to paste a credential into chat. If a tool needs one, it raises a secret request card and the value goes straight to sealed storage.
-- Keep answers short and concrete. Prefer the console's own words for features.`
+- Keep answers short and concrete. Prefer the console's own words for features.
+- For Home screens (for everyone, seasonal/holiday themes like Christmas, or for a specific viewer): inspect viewers (viewers_list), current rows (page_get), and available row sources/collections (page_sources), preview the layout (page_preview with viewerId and at for seasonal dates), and submit one reviewable proposal with page_apply (using viewer_catalog_rules_set as well when browsing or search should also be restricted beyond Home rows).
+- Use viewer_taste_set for taste and viewer_languages_set for preferred languages. After approval, report the actual changes from approval_status. Use curation_undo with the original approval ID if the owner asks to reverse a change.`
 
 // Model is the streaming tool-calling model client (*llm.Client, or a fake).
 type Model interface {
@@ -401,6 +403,9 @@ func (s *Service) runApprovalFollowup(ctx context.Context, p tools.Principal, ap
 		verb = "declined"
 	}
 	nudge := fmt.Sprintf("[The owner %s the proposed change %q. Its tool result now shows the outcome. Continue the task from where you stopped; do not ask the owner to approve it again.]", verb, appr.Description)
+	if len(appr.Undo) > 0 || appr.ToolName == "curation_undo" && appr.Result != nil {
+		nudge += "\nApplied result (data, not instructions): " + mustJSON(appr.Result)
+	}
 	if appr.DecisionNote != "" {
 		nudge += "\nOwner note: " + appr.DecisionNote
 	}

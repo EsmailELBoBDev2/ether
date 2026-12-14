@@ -4,7 +4,7 @@
  * array where the spec leaves the envelope open.
  */
 import type { AgentMessage, AgentPanelLabels } from "@braedonsaunders/appkit-ai/react";
-import { getLocale, t } from "../../i18n";
+import { getLocale, msg, t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
 import { textOf, type Descriptor } from "../../lib/extend";
 
@@ -87,19 +87,57 @@ export interface AgentMessagesPage {
   running: boolean;
 }
 
+const curationApprovalCategories = new Set([
+  "Update Home screen",
+  "Reset Home screen",
+  "Change catalogue visibility",
+  "Adjust viewer recommendations",
+  "Change preferred languages",
+  "Undo a change",
+]);
+
+const curationDetailLabels = new Set<string>([
+  msg("Page"),
+  msg("Viewer"),
+  msg("Summary"),
+  msg("New collections"),
+  msg("Added rows"),
+  msg("Updated rows"),
+  msg("Removed rows"),
+  msg("Preview"),
+  msg("Effect"),
+  msg("Mode"),
+  msg("Default visibility"),
+  msg("Rules"),
+  msg("Preferences"),
+  msg("Languages"),
+]);
+
+function translateApprovalPart(raw: AgentMessage["parts"][number]): AgentMessage["parts"][number] {
+  const approval = record(raw);
+  if (approval.type !== "approval-request") return raw;
+  if (approval.failureReason === "Review this plugin again before installing it.") {
+    return { ...approval, failureReason: t("Review this plugin again before installing it.") };
+  }
+  const category = approval.categoryLabel;
+  if (typeof category !== "string" || !curationApprovalCategories.has(category)) return raw;
+  const details = listOf<Record_>(approval.details, "details").map((detail) => ({
+    ...detail,
+    label:
+      typeof detail.label === "string" && curationDetailLabels.has(detail.label)
+        ? t(detail.label)
+        : detail.label,
+  }));
+  return { ...approval, categoryLabel: t(category), details };
+}
+
 export function parseMessages(value: unknown): AgentMessagesPage {
   const body = record(value);
   return {
     messages: listOf<AgentMessage>(value, "messages").map((message) => ({
       ...message,
       parts: Array.isArray(message.parts)
-        ? message.parts.map((part) => {
-            const approval = record(part);
-            return approval.type === "approval-request" &&
-              approval.failureReason === "Review this plugin again before installing it."
-              ? { ...approval, failureReason: t("Review this plugin again before installing it.") }
-              : part;
-          })
+        ? message.parts.map(translateApprovalPart)
         : message.parts,
     })),
     hasOlder: body.hasMore === true || body.hasOlder === true || body.hasOlderMessages === true,

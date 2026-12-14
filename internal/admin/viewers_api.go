@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -275,6 +277,14 @@ func (h *Handler) handleViewerRecommendationLanguages(w http.ResponseWriter, r *
 			writeError(w, http.StatusBadRequest, "bad_json", err.Error())
 			return
 		}
+		lock := &h.viewerCuration[u.ID%int64(len(h.viewerCuration))]
+		lock.Lock()
+		defer lock.Unlock()
+		if !matchViewerSettings(w, r, func() ([]string, error) {
+			return service.PreferredLanguages(r.Context(), u.ID)
+		}) {
+			return
+		}
 		body.Languages, err = service.SetPreferredLanguages(r.Context(), &u.User, body.Languages)
 	} else {
 		body.Languages, err = service.PreferredLanguages(r.Context(), u.ID)
@@ -316,6 +326,18 @@ func (h *Handler) handleViewerOverrides(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
+	lock := &h.viewerCuration[u.ID%int64(len(h.viewerCuration))]
+	lock.Lock()
+	defer lock.Unlock()
+	if !matchViewerSettings(w, r, func() ([]core.TasteOverride, error) {
+		taste, err := h.deps.Personalization.Taste(ctx, &u.User)
+		if taste == nil || err != nil {
+			return nil, err
+		}
+		return taste.Overrides, nil
+	}) {
+		return
+	}
 	p, err := h.deps.Personalization.SetTasteOverrides(ctx, &u.User, body.Overrides)
 	if err != nil {
 		writeEngineError(w, err)
@@ -435,21 +457,21 @@ func (h *Handler) handleViewerCatalogRules(w http.ResponseWriter, r *http.Reques
 			writeError(w, 400, "invalid", "Invalid catalogue rules")
 			return
 		}
+		lock := &h.viewerCuration[u.ID%int64(len(h.viewerCuration))]
+		lock.Lock()
+		defer lock.Unlock()
+		if !matchViewerSettings(w, r, func() (catalog.ViewerRules, error) {
+			return service.ViewerRules(u.ID), nil
+		}) {
+			return
+		}
 		if err := service.PutViewerRules(r.Context(), u.ID, p); err != nil {
 			writeError(w, 400, "invalid", err.Error())
 			return
 		}
+		setAuditNote(r, strconv.FormatInt(u.ID, 10), map[string]any{"mode": p.Mode})
 	}
-	pol := service.LibraryPolicies()
-	movieRules := core.WithoutLibraryScopedRules(pol.MovieRules)
-	showRules := core.WithoutLibraryScopedRules(pol.ShowRules)
-	combined := make([]core.LibraryExclusion, 0, len(movieRules)+len(showRules))
-	combined = append(combined, movieRules...)
-	combined = append(combined, showRules...)
-	ids := make([]string, len(combined))
-	for i, rule := range combined {
-		ids[i] = catalog.RuleIdentity(rule)
-	}
+	combined, ids, globalDefault := GlobalViewerCatalogRules(service)
 	vr := service.ViewerRules(u.ID)
 	if len(vr.Exemptions) > 0 {
 		skip := map[string]bool{}
@@ -472,9 +494,50 @@ func (h *Handler) handleViewerCatalogRules(w http.ResponseWriter, r *http.Reques
 		}
 		vr.Exemptions = norm
 	}
+	writeJSON(w, 200, map[string]any{"policy": vr, "globalRules": combined, "globalDefault": globalDefault, "globalIDs": ids})
+}
+
+// GlobalViewerCatalogRules lists the catalogue rules that viewers may be
+// exempted from, in the same order and with the same IDs as the console.
+func GlobalViewerCatalogRules(service ViewerCatalogRules) ([]core.LibraryExclusion, []string, string) {
+	pol := service.LibraryPolicies()
+	movieRules := core.WithoutLibraryScopedRules(pol.MovieRules)
+	showRules := core.WithoutLibraryScopedRules(pol.ShowRules)
+	combined := make([]core.LibraryExclusion, 0, len(movieRules)+len(showRules))
+	combined = append(combined, movieRules...)
+	combined = append(combined, showRules...)
+	ids := make([]string, len(combined))
+	for i, rule := range combined {
+		ids[i] = catalog.RuleIdentity(rule)
+	}
 	globalDefault := "show"
 	if pol.MovieDefault == "hide" && pol.ShowDefault == "hide" {
 		globalDefault = "hide"
 	}
-	writeJSON(w, 200, map[string]any{"policy": vr, "globalRules": combined, "globalDefault": globalDefault, "globalIDs": ids})
+	return combined, ids, globalDefault
+}
+
+// matchViewerSettings checks an optional fingerprint while competing console
+// writes for the same viewer are excluded.
+func matchViewerSettings[T any](w http.ResponseWriter, r *http.Request, read func() (T, error)) bool {
+	match := r.Header.Get("If-Match")
+	if match == "" {
+		return true
+	}
+	current, err := read()
+	if err != nil {
+		writeEngineError(w, err)
+		return false
+	}
+	raw, err := json.Marshal(current)
+	if err != nil {
+		writeEngineError(w, err)
+		return false
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != match {
+		writeError(w, http.StatusPreconditionFailed, "precondition_failed", "These settings have changed. Review the current settings before trying again.")
+		return false
+	}
+	return true
 }

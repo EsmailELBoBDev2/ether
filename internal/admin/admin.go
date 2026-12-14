@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admins"
@@ -457,6 +458,7 @@ type Handler struct {
 	imports        providerImports
 	rebuilds       collectionRebuilds
 	pagePreviews   pagePreviewCache
+	viewerCuration [64]sync.Mutex
 }
 
 // NewHandler builds the admin handler. It panics when Deps.Config is nil.
@@ -549,14 +551,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
+// DispatchOwnerAPI replays an in-process console request with the authority
+// of the outer, authenticated owner request. Each nested change gets its own
+// audit entry. No credentials or network connection are needed.
+func (h *Handler) DispatchOwnerAPI(w http.ResponseWriter, r *http.Request) {
+	access, ok := RequestAccess(r.Context())
+	if !ok || !access.Owner {
+		writeError(w, http.StatusForbidden, "forbidden", "Owner access required")
+		return
+	}
+	ctx := context.WithValue(r.Context(), auditlogKey{}, (*auditNote)(nil))
+	h.mux.ServeHTTP(w, r.WithContext(ctx))
+}
+
 type requestLogKey struct{}
 
 // serveOwnerAPI runs after the normal authorization check. Only registered
 // route patterns and response metadata reach the debug record.
 func (h *Handler) serveOwnerAPI(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
 	path := r.URL.Path
+	note, _ := r.Context().Value(auditlogKey{}).(*auditNote)
 	if h.deps.AuditLog != nil && auditlog.IsConsoleChangeMethod(r.Method) && strings.HasPrefix(path, "/api/") &&
-		r.Context().Value(auditlogKey{}) == nil {
+		note == nil {
 		note := &auditNote{}
 		rWithAudit := r.WithContext(context.WithValue(r.Context(), auditlogKey{}, note))
 		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)

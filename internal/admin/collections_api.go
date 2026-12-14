@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -374,6 +376,7 @@ func (h *Handler) handleCreateCollection(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.invalidateOwnerRows()
+	setAuditNote(r, s.ID, nil)
 	writeJSON(w, http.StatusCreated, viewOf(*s))
 }
 
@@ -410,13 +413,51 @@ func (h *Handler) handleResetEtherCollection(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, viewOf(*spec))
 }
 
+// CollectionRevision compares the saved console fields and ignores background
+// rebuilds, whose timestamps, item counts and warnings can change at any time.
+func CollectionRevision(spec core.CollectionSpec) string {
+	spec.LastBuiltAt, spec.ItemCount, spec.Warnings = nil, 0, nil
+	raw, _ := json.Marshal(spec)
+	hash := sha256.Sum256(raw)
+	return hex.EncodeToString(hash[:])
+}
+
 func (h *Handler) handleDeleteCollection(w http.ResponseWriter, r *http.Request) {
-	if err := h.deps.Collections.DeleteSpec(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	var err error
+	if r.URL.Query().Get("unused") == "1" {
+		service, ok := h.deps.Collections.(interface {
+			DeleteSpecIf(context.Context, string, func(core.CollectionSpec) bool, func() bool) error
+		})
+		match := r.Header.Get("If-Match")
+		if !ok || match == "" || h.deps.Personalization == nil {
+			writeError(w, http.StatusPreconditionFailed, "precondition_failed", "The collection could not be checked.")
+			return
+		}
+		err = service.DeleteSpecIf(r.Context(), id, func(spec core.CollectionSpec) bool {
+			return CollectionRevision(viewOf(spec).CollectionSpec) == match
+		}, func() bool {
+			return !hasExplicitPageUse(h.deps.Personalization.CollectionUsage(r.Context(), id, nil))
+		})
+	} else {
+		err = h.deps.Collections.DeleteSpec(r.Context(), id)
+	}
+	if err != nil {
 		h.writeServiceError(w, err)
 		return
 	}
+	setAuditNote(r, id, nil)
 	h.invalidateOwnerRows()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func hasExplicitPageUse(uses []core.PageUsage) bool {
+	for _, use := range uses {
+		if !use.PickedByEther {
+			return true
+		}
+	}
+	return false
 }
 
 const maxBulkCollections = 500

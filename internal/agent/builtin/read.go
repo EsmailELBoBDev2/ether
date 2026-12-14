@@ -655,7 +655,7 @@ func readTools(d Deps) []tools.Tool {
 		}),
 		tool(tools.Tool{
 			Name: "approval_status", Title: "Approval status", ReadOnly: true,
-			Description: "Whether a proposed change is still waiting, was approved or was rejected. Give the approvalId a write tool returned.",
+			Description: "Check the decision and what changed after approval. Give the approvalId a write tool returned.",
 			InputSchema: schema(map[string]any{
 				"approvalId": pString("An approval id from a write tool result", 64),
 			}, "approvalId"),
@@ -686,6 +686,9 @@ func readTools(d Deps) []tools.Tool {
 				}
 				if a.Note != "" {
 					data["note"] = truncate(a.Note, 200)
+				}
+				if a.Outcome.Result != nil {
+					data["result"] = a.Outcome.Result
 				}
 				return tools.Result{Data: data}, nil
 			},

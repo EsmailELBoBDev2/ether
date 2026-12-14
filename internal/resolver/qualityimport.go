@@ -29,6 +29,8 @@ const (
 type QualityImport struct {
 	Profile   core.QualityProfile `json:"profile"`
 	FormatIDs map[string]string   `json:"formatIds"`
+	// formatScores holds the guide profile's own scores, keyed by format ID.
+	formatScores map[string]int
 	// TrashID is the profile's TRaSH ID, which its default format groups
 	// are keyed by.
 	TrashID string `json:"trashId,omitempty"`
@@ -418,7 +420,7 @@ func formatScore(f core.CustomFormat, set string) int {
 // make the scoring configuration invalid.
 func PlanQualityImport(imp QualityImport, app string, found map[string]core.CustomFormat, cfg config.Config) QualityImportPlan {
 	plan := QualityImportPlan{Source: imp.Source, App: app, ProfileID: imp.ProfileID, TrashID: imp.TrashID,
-		Profile: imp.Profile, ScoreSet: imp.ScoreSet, Skipped: imp.Skipped,
+		Profile: cloneImportedProfile(imp.Profile), ScoreSet: imp.ScoreSet, Skipped: imp.Skipped,
 		Formats: []ImportFormat{}, Warnings: append([]string{}, imp.Warnings...)}
 	if plan.Skipped == nil {
 		plan.Skipped = []string{}
@@ -466,7 +468,9 @@ func PlanQualityImport(imp QualityImport, app string, found map[string]core.Cust
 			f.Status, f.Reason = FormatMissing, "Not found in TRaSH Guides"
 		}
 		if f.Status == FormatPresent || f.Status == FormatAdd || fetched {
-			if fetched {
+			if score, ok := imp.formatScores[id]; ok {
+				f.Score = score
+			} else if fetched {
 				f.Score = formatScore(def, imp.ScoreSet)
 			} else {
 				f.Score = formatScore(have, imp.ScoreSet)

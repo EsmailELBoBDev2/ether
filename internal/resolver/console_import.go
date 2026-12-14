@@ -271,9 +271,6 @@ func (h *consoleAPI) plan(w http.ResponseWriter, r *http.Request, in importReque
 			h.dictionarryFail(w, err)
 			return QualityImportPlan{}, false
 		}
-		// Dictionarry profile IDs are name slugs; saving the slug keeps a
-		// later sync working if the guide renames its display name.
-		imp.Source, imp.ProfileID = ImportSourceDictionarry, trashSlug(in.Profile)
 		cfg := config.Config{Resolver: h.s.resolverCfg(), Quality: h.s.qualityCfg()}
 		plan := PlanQualityImport(imp, app, found, cfg)
 		plan.Database = dbID
@@ -384,6 +381,8 @@ func (h *consoleAPI) importFail(w http.ResponseWriter, err error) {
 
 func (h *consoleAPI) dictionarryFail(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrDictionarryAmbiguous):
+		consoleError(w, http.StatusBadRequest, "ambiguous_profile", err.Error())
 	case errors.Is(err, ErrDictionarryNotFound):
 		consoleError(w, http.StatusNotFound, "not_found", "Profilarr (Dictionarry) has no such profile")
 	case errors.Is(err, context.Canceled):

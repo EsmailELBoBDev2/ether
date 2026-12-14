@@ -152,7 +152,11 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 	var ambiguous bool
 	err := s.deps.Save(func(c *config.Config) error {
 		// Update may re-run this mutation against fresher settings.
-		report.ProfilesUpdated, report.FormatsAdded, report.FormatsUpdated, report.FormatsRemoved = 0, 0, 0, 0
+		report.ProfilesUpdated = 0
+		before := make(map[string]core.CustomFormat, len(c.Resolver.CustomFormats))
+		for _, def := range c.Resolver.CustomFormats {
+			before[formatID(def)] = def
+		}
 		matches, reserved, hasAmbiguousMatches := matchSyncProfiles(targets, c.Quality.Profiles)
 		ambiguous = hasAmbiguousMatches
 		incomplete := failed || ambiguous
@@ -176,8 +180,19 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 			s.apply(c, matches[i], *t.plan, now, &report)
 		}
 		if !incomplete {
-			report.FormatsRemoved = pruneManagedFormats(c, desired)
+			pruneManagedFormats(c, desired)
 		}
+		report.FormatsAdded, report.FormatsUpdated = 0, 0
+		for _, def := range c.Resolver.CustomFormats {
+			id := formatID(def)
+			if previous, ok := before[id]; !ok {
+				report.FormatsAdded++
+			} else if !sameFormatDefinition(previous, def) {
+				report.FormatsUpdated++
+			}
+			delete(before, id)
+		}
+		report.FormatsRemoved = len(before)
 		if c.Quality.Sync.Enabled && c.Quality.Sync.Interval.D() <= 0 {
 			// A config that predates the interval keeps working on the
 			// documented once-a-day default.
@@ -267,11 +282,13 @@ func (s *QualitySyncer) plan(ctx context.Context, imp core.ProfileImport, cfg co
 				return QualityImportPlan{}, fmt.Errorf("custom database %q is no longer configured", dbID)
 			}
 		}
-		qimp, found, err := client.importProfile(ctx, app, profileID, true)
+		qimp, found, err := client.importSaved(ctx, app, profileID)
 		if err != nil {
 			return QualityImportPlan{}, err
 		}
-		qimp.Source, qimp.ProfileID = ImportSourceDictionarry, profileID
+		if qimp.App != "" {
+			app = qimp.App
+		}
 		plan := PlanQualityImport(qimp, app, found, cfg)
 		plan.Database = dbID
 		return plan, nil
@@ -332,7 +349,7 @@ func (s *QualitySyncer) apply(c *config.Config, idx int, plan QualityImportPlan,
 	if imported.Source == "" {
 		imported.Source = plan.Source
 	}
-	if imported.Profile == "" {
+	if imported.Profile == "" || plan.Source == ImportSourceDictionarry {
 		imported.Profile = plan.ProfileID
 	}
 
@@ -357,12 +374,10 @@ func (s *QualitySyncer) apply(c *config.Config, idx int, plan QualityImportPlan,
 		if at < 0 {
 			// No other profile lists the new format, so it scores 0 there.
 			c.Resolver.CustomFormats = append(c.Resolver.CustomFormats, def)
-			report.FormatsAdded++
 			continue
 		}
 		if c.Resolver.CustomFormats[at].ManagedBy != "" && !sameFormatDefinition(c.Resolver.CustomFormats[at], def) {
 			c.Resolver.CustomFormats[at] = def
-			report.FormatsUpdated++
 		}
 	}
 	if !sameProfileDefinition(cur, next) {
@@ -391,7 +406,7 @@ func sameProfileDefinition(a, b core.QualityProfile) bool {
 // other format, so only nonzero references count; desired holds the formats
 // the synced plans still reference at any score. Manual definitions are
 // never removed.
-func pruneManagedFormats(c *config.Config, desired map[string]bool) int {
+func pruneManagedFormats(c *config.Config, desired map[string]bool) {
 	used := map[string]bool{}
 	for id := range desired {
 		used[id] = true
@@ -404,11 +419,9 @@ func pruneManagedFormats(c *config.Config, desired map[string]bool) int {
 		}
 	}
 	kept := make([]core.CustomFormat, 0, len(c.Resolver.CustomFormats))
-	removed := 0
 	for _, f := range c.Resolver.CustomFormats {
 		id := formatID(f)
 		if f.ManagedBy != "" && !used[id] {
-			removed++
 			// Every reference is a backfilled 0; drop the dangling key so
 			// the saved score maps only name formats that still exist.
 			for i := range c.Quality.Profiles {
@@ -419,7 +432,6 @@ func pruneManagedFormats(c *config.Config, desired map[string]bool) int {
 		kept = append(kept, f)
 	}
 	c.Resolver.CustomFormats = kept
-	return removed
 }
 
 func sameFormatDefinition(a, b core.CustomFormat) bool {

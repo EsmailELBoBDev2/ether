@@ -632,7 +632,7 @@ func (v *validator) checkResolver(cfg config.Config) {
 		v.add("resolver.maxCandidates", "must be >= 0")
 	}
 	if n := cfg.Resolver.SameQualityAlternatives; n < 0 || n > core.MaxSameQualityAlternatives {
-		v.add("resolver.sameQualityAlternatives", fmt.Sprintf("must be between 0 and %d", core.MaxSameQualityAlternatives))
+		v.add("resolver.sameQualityAlternatives", "must be between 0 and %d", core.MaxSameQualityAlternatives)
 	}
 }
 

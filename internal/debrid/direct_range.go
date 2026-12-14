@@ -21,20 +21,19 @@ type directRange struct {
 	flights       map[int64]*blockFlight
 }
 
-func (s *httpSource) WithDirectRange(ctx context.Context, offset, length int64) context.Context {
+func (s *httpSource) WithDirectRange(ctx context.Context, offset, length int64) (context.Context, func()) {
 	f := s.f
 	if length <= 2<<20 || offset < 0 || offset >= f.size || f.isRateLimited() {
-		return ctx
+		return ctx, func() {}
 	}
 	if p, _ := f.payload(); p.PluginStream {
-		return ctx
+		return ctx, func() {}
 	}
 	end := offset + min(length, f.size-offset)
 	f.e.directRanges.Add(1)
-	context.AfterFunc(ctx, func() { f.e.directRanges.Add(-1) })
 	return context.WithValue(ctx, directRangeKey{}, &directRange{
 		end: (end-1)/f.e.block + 1,
-	})
+	}), func() { f.e.directRanges.Add(-1) }
 }
 
 // directCapacity uses the existing per-connection sample and the full

@@ -902,9 +902,11 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 	defer cancel()
 	if meter && core.DirectSeekReadFrom(ctx).Length > 0 {
 		if source, ok := g.src.(interface {
-			WithDirectRange(context.Context, int64, int64) context.Context
+			WithDirectRange(context.Context, int64, int64) (context.Context, func())
 		}); ok {
-			ctx = source.WithDirectRange(ctx, off, length)
+			var releaseRange func()
+			ctx, releaseRange = source.WithDirectRange(ctx, off, length)
+			defer releaseRange()
 		}
 	}
 	g.sess.mu.Lock()

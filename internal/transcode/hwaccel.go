@@ -173,7 +173,7 @@ func probeFeatures(ctx context.Context, r Runner, ffmpeg string, probeHardware b
 		return f, fmt.Errorf("transcode: ffmpeg encoders: %w", err)
 	}
 	f.encoders = enc
-	if f.hasEncoder("libx265") {
+	if probeHardware && f.hasEncoder("libx265") {
 		if help, helpErr := run("-h", "encoder=libx265"); helpErr == nil {
 			f.x265DolbyVisionOption = filterHasOption(help, "-dolbyvision")
 		}

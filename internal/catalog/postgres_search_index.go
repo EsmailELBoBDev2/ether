@@ -15,11 +15,11 @@ type postgresSearchIndex struct {
 }
 
 var postgresSearchIndexes = []postgresSearchIndex{
-	{"catalog_titles_unicode_trgm", "catalog_titles", `(ether_search_key(ether_search_lower(title)) %s, ether_search_key(ether_search_lower(original_title)) %s)`, ""},
-	{"catalog_alt_titles_unicode_trgm", "catalog_alt_titles", `(ether_search_key(ether_search_lower(title)) %s)`, ""},
-	{"catalog_person_names_unicode_trgm", "catalog_person_names", `(ether_search_key(search_terms) %s)`, " WHERE credits>0"},
-	{"catalog_franchises_unicode_trgm", "catalog_franchises", `(ether_search_key(ether_search_lower(name)) %s)`, " WHERE member_count>=2 AND name<>''"},
-	{"catalog_collections_unicode_trgm", "catalog_collections", `(ether_search_key(ether_search_lower(name)) %s)`, ""},
+	{"catalog_titles_unicode_trgm", "catalog_titles", `(ether_search_key(ether_search_lower(title)) %1$s, ether_search_key(ether_search_lower(original_title)) %1$s)`, ""},
+	{"catalog_alt_titles_unicode_trgm", "catalog_alt_titles", `(ether_search_key(ether_search_lower(title)) %1$s)`, ""},
+	{"catalog_person_names_unicode_trgm", "catalog_person_names", `(ether_search_key(search_terms) %1$s)`, " WHERE credits>0"},
+	{"catalog_franchises_unicode_trgm", "catalog_franchises", `(ether_search_key(ether_search_lower(name)) %1$s)`, " WHERE member_count>=2 AND name<>''"},
+	{"catalog_collections_unicode_trgm", "catalog_collections", `(ether_search_key(ether_search_lower(name)) %1$s)`, ""},
 }
 
 func init() {
@@ -35,22 +35,25 @@ BEGIN
  SELECT quote_ident(n.nspname)||'.gin_trgm_ops' INTO opclass
  FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm';
  IF opclass IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ` + index.table + `) THEN
-  EXECUTE format('CREATE INDEX ` + index.name + ` ON ` + index.table + ` USING gin ` + strings.ReplaceAll(index.keys+index.where, "'", "''") + `', opclass` + strings.Repeat(", opclass", strings.Count(index.keys, "%s")-1) + `);
+  EXECUTE format('CREATE INDEX ` + index.name + ` ON ` + index.table + ` USING gin ` + strings.ReplaceAll(index.keys+index.where, "'", "''") + `', opclass);
  END IF;
 END $$;`
 	}
 	store.RegisterDialect("catalog_unicode_fold", 2, store.Postgres, ddl)
 }
 
-func postgresTitleIndexesReady(ctx context.Context, db *sql.DB) bool {
+func postgresTitleFoldReady(ctx context.Context, db *sql.DB) bool {
 	var ready bool
-	_ = db.QueryRowContext(ctx, `SELECT COUNT(*)=2 FROM pg_index WHERE indisvalid AND indexrelid IN
-		(to_regclass('catalog_titles_unicode_trgm'),to_regclass('catalog_alt_titles_unicode_trgm'))`).Scan(&ready)
+	_ = db.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname='pg_trgm')
+		OR (SELECT COUNT(*)=2 FROM pg_index WHERE indisvalid AND indexrelid IN
+		(to_regclass('catalog_titles_unicode_trgm'),to_regclass('catalog_alt_titles_unicode_trgm')))`).Scan(&ready)
 	return ready
 }
 
-func (c *Catalog) runPostgresSearchIndexes(ctx context.Context) {
-	if store.DialectOf(c.db) != store.Postgres {
+// RunPostgresSearchIndexes runs on each search node. The database session
+// lock chooses one builder, and each node adopts the indexes when ready.
+func (c *Catalog) RunPostgresSearchIndexes(ctx context.Context) {
+	if store.DialectOf(c.db) != store.Postgres || c.pgSearchReady.Load() {
 		return
 	}
 	for ctx.Err() == nil {
@@ -85,7 +88,7 @@ func (c *Catalog) ensurePostgresSearchIndexes(ctx context.Context) (bool, error)
 	}
 	defer unlock()
 	for _, index := range postgresSearchIndexes {
-		def := index.table + ` USING gin ` + strings.ReplaceAll(index.keys, "%s", opclass) + index.where
+		def := index.table + ` USING gin ` + strings.ReplaceAll(index.keys, "%1$s", opclass) + index.where
 		if err := store.BuildPostgresIndex(ctx, c.db, index.name, def); err != nil {
 			return false, err
 		}

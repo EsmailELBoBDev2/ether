@@ -262,9 +262,6 @@ func (c *Catalog) RunFeatureWorkers(ctx context.Context) {
 }
 
 func (c *Catalog) startFeatureWorkers(ctx context.Context, workers *sync.WaitGroup) {
-	if store.DialectOf(c.db) == store.Postgres && !c.pgSearchReady.Load() {
-		workers.Go(func() { c.runPostgresSearchIndexes(ctx) })
-	}
 	workers.Go(func() {
 		if err := c.backfillChildRatings(ctx); err != nil && ctx.Err() == nil {
 			c.log.Warn("catalog: season and episode ratings", "err", err)

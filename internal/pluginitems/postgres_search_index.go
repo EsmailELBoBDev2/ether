@@ -31,8 +31,8 @@ CREATE TRIGGER plugin_item_search_title BEFORE INSERT OR UPDATE OF title ON plug
  FOR EACH ROW EXECUTE FUNCTION plugin_item_search_title();
 CREATE FUNCTION plugin_search_vector(text,tsvector) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
- SELECT native || ts_delete($2,tsvector_to_array(native))
- FROM (SELECT to_tsvector('simple',$1) AS native) v
+ SELECT CASE WHEN $2=''::tsvector THEN native ELSE native || ts_delete($2,tsvector_to_array(native)) END
+ FROM (SELECT to_tsvector('simple',normalize($1,NFC)) AS native) v
 $$;`)
 }
 
@@ -51,11 +51,15 @@ func postgresUnicodeLexemes(value string) string {
 		return ""
 	}
 	var out strings.Builder
-	words := strings.FieldsFunc(strings.ToLower(norm.NFC.String(value)), func(r rune) bool {
+	words := strings.FieldsFunc(norm.NFC.String(value), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 	for i, word := range words {
-		if store.IsASCII(word) || len(word) > 2046 {
+		if store.IsASCII(word) {
+			continue
+		}
+		word = strings.ToLower(word)
+		if len(word) > 2046 {
 			continue
 		}
 		if out.Len() > 0 {

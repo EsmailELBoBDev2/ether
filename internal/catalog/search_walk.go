@@ -43,16 +43,14 @@ type searchHit struct {
 
 func searchWalkCountQuery(d store.Dialect, adult, fts, query string, ftsArgs []any, denseLimit int, folded bool) (string, []any) {
 	if d == store.Postgres {
-		primary, alternate, filterArgs := postgresTitlePredicates("", query, folded)
-		alternateStart := len(filterArgs) / 3 * 2
+		primary, alternate, primaryArgs, alternateArgs := postgresTitlePredicates("", query, folded)
 		q := `SELECT COUNT(*) FROM (` +
 			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + primary + ` LIMIT ?)` +
 			` UNION ` +
 			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `) LIMIT ?)` +
 			` LIMIT ?) AS matches`
-		args := append([]any{}, filterArgs[:alternateStart]...)
-		args = append(args, denseLimit)
-		args = append(args, filterArgs[alternateStart:]...)
+		args := append(primaryArgs, denseLimit)
+		args = append(args, alternateArgs...)
 		return q, append(args, denseLimit, denseLimit)
 	}
 	args := make([]any, 0, len(ftsArgs)+1)
@@ -84,7 +82,11 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 	if unfiltered {
 		adult = ` AND adult=0`
 	}
-	if utf8.RuneCountInString(query) >= 3 && !strings.ContainsAny(query, `%_\`) {
+	indexed := utf8.RuneCountInString(query) >= 3 && !strings.ContainsAny(query, `%_\`)
+	if d == store.Postgres && folded {
+		indexed = postgresTitleHasTrigrams(query, true)
+	}
+	if indexed {
 		// Count matches through the trigram index, up to the threshold.
 		fts, args := c.titleMatch("", query)
 		countQ, countArgs := searchWalkCountQuery(d, adult, fts, query, args, searchDenseMatches, folded)

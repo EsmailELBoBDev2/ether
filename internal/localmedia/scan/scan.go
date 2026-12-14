@@ -51,6 +51,12 @@ func (k FileKey) ReplacedBy(other FileKey) bool {
 	return !k.IsZero() && !other.IsZero() && k != other
 }
 
+// SameIndexOnDifferentVolume must be paired with verified storage continuity
+// before the two keys can be treated as the same file.
+func (k FileKey) SameIndexOnDifferentVolume(other FileKey) bool {
+	return !k.IsZero() && !other.IsZero() && k.Index == other.Index && k.Volume != other.Volume
+}
+
 // FileVersion describes the filesystem evidence for a file's contents.
 type FileVersion struct {
 	Size    int64
@@ -100,6 +106,8 @@ type Entry struct {
 	// separated. It equals RelPath unless a name arrived in NFD form.
 	// Use it to open the file.
 	DiskRelPath string
+	// VerifiedRootVolume means Key.Volume was observed on the same root storage.
+	VerifiedRootVolume bool
 }
 
 // Op is what happened to an entry.
@@ -118,6 +126,8 @@ type Change struct {
 	Op          Op
 	Entry       Entry
 	FromRelPath string
+	// VolumeOnly changes the stored key without scheduling identification.
+	VolumeOnly bool
 }
 
 // RootStatus reports a root's health at scan start and finish.

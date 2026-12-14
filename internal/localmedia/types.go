@@ -59,6 +59,8 @@ type Entry struct {
 	DiskRelPath string
 	// Unreadable marks an entry the scanner could see but not read.
 	Unreadable bool
+	// Verified by the scanner against the root's stable storage identity.
+	verifiedRootVolume bool
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".

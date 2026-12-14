@@ -199,7 +199,7 @@ func scanEntryToLocal(e scan.Entry) Entry {
 	return Entry{
 		RootID: e.RootID, RelPath: e.RelPath, Size: e.Size, ModTime: e.ModTime,
 		Key: FileKey{Volume: e.Key.Volume, Index: e.Key.Index}, Kind: Kind(e.Kind),
-		DiskRelPath: e.DiskRelPath,
+		DiskRelPath: e.DiskRelPath, verifiedRootVolume: e.VerifiedRootVolume,
 	}
 }
 
@@ -376,7 +376,9 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		byRoot[id] = append(byRoot[id], Change{
 			Op: Op(c.Op), Entry: scanEntryToLocal(c.Entry), FromRelPath: c.FromRelPath,
 		})
-		a.r.noteChange(id, c)
+		if !c.VolumeOnly {
+			a.r.noteChange(id, c)
+		}
 	}
 	for _, id := range order {
 		if err := a.r.svc.ApplyChanges(ctx, id, byRoot[id]); err != nil {

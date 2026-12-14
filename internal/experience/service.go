@@ -3447,6 +3447,16 @@ func (s *Service) Similar(ctx context.Context, viewer *core.Viewer, device core.
 	if key.IsPluginKey() || s.IsLocalPersonalKey(key) {
 		return frontend.SearchPage{Page: core.Page{Items: []core.Title{}}, TotalExact: true, Continuation: frontend.ContinuationExhausted}, nil
 	}
+	ctx, cancel := core.WithDetailEnrichment(ctx)
+	defer cancel()
+	page, err := s.similarPage(ctx, v, key, q)
+	if ctx.Err() != nil {
+		return frontend.SearchPage{Page: core.Page{Items: []core.Title{}}, Continuation: frontend.ContinuationUnknown}, nil
+	}
+	return page, err
+}
+
+func (s *Service) similarPage(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery) (frontend.SearchPage, error) {
 	rank := s.similarWindow(ctx, v, q)
 	if rank != nil {
 		ctx = core.WithRankingCandidates(ctx, rank)

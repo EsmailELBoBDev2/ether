@@ -127,7 +127,8 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 		if a.catalog == nil || req.Item == 0 {
 			return nil, core.ErrNotFound
 		}
-		title, err := a.catalog.Get(ctx, req.Item)
+		ctx = core.WithLocalResponse(ctx)
+		title, err := a.catalog.CachedGet(ctx, req.Item)
 		if err != nil || title == nil || !visibility.Visible(ctx, req.Viewer, title) {
 			return nil, core.ErrNotFound
 		}

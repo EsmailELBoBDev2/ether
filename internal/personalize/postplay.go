@@ -38,6 +38,18 @@ const (
 
 // PostPlay implements core.PostPlayer.
 func (e *Engine) PostPlay(ctx context.Context, user *core.User, justWatched core.RatingKey, hc core.HubContext, limit int) ([]core.PostPlayPick, error) {
+	ctx, cancel := core.WithDetailEnrichment(ctx)
+	defer cancel()
+	picks, err := e.BuildPostPlay(ctx, user, justWatched, hc, limit)
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+	return picks, err
+}
+
+// BuildPostPlay lets playback prefetch fill the same queue on its own budget.
+// Both readers rank against installed models only.
+func (e *Engine) BuildPostPlay(ctx context.Context, user *core.User, justWatched core.RatingKey, hc core.HubContext, limit int) ([]core.PostPlayPick, error) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	if limit <= 0 {
 		limit = 12
@@ -49,24 +61,44 @@ func (e *Engine) PostPlay(ctx context.Context, user *core.User, justWatched core
 	if user != nil {
 		u = *user
 	}
+	m := e.readyViewerModel(&u)
 	tk := tasteKey(justWatched)
 	excluded, exclusionSig, err := e.exclusions(ctx, &u)
 	if err != nil {
 		return nil, err
 	}
-	ck := postplayKey{user: u.ID, key: tk, exclusions: exclusionSig}
+	var rules int64
+	if e.opts.CatalogRulesRevision != nil {
+		rules = e.opts.CatalogRulesRevision(&u)
+	}
+	ck := postplayKey{user: u.ID, key: tk, exclusions: exclusionSig, rules: rules}
 	hs := e.hookState()
 	hs.mu.Lock()
-	if ent := hs.postplay[ck]; ent != nil && ent.hour == hc.Now.Hour() && hc.Now.Sub(ent.at) < postplayTTL && len(ent.picks) >= limit {
-		picks := append([]core.PostPlayPick(nil), ent.picks[:limit]...)
+	if ent := hs.postplay[ck]; ent != nil && ent.hour == hc.Now.Hour() && hc.Now.Sub(ent.at) < postplayTTL && ent.limit >= limit {
+		picks := append([]core.PostPlayPick(nil), ent.picks[:min(limit, len(ent.picks))]...)
 		hs.mu.Unlock()
 		return picks, nil
 	}
 	hs.mu.Unlock()
 
-	picks, err := e.rankPostPlay(ctx, &u, justWatched, tk, hc, limit, excluded)
+	if m != nil && e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != exclusionSig {
+		m = nil
+	}
+	personal := m != nil
+	if m == nil {
+		m = e.readyGenericModel()
+	}
+	picks, err := e.rankPostPlay(ctx, &u, justWatched, tk, hc, limit, excluded, m)
 	if err != nil {
 		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A cold client's quality-based fallback should give way to a personal
+	// queue on the next read. Prefetch can still pin the queue it warmed.
+	if !personal && core.LocalResponse(ctx) {
+		return picks, nil
 	}
 	hs.mu.Lock()
 	if len(hs.postplay) >= postplayMaxCache {
@@ -79,18 +111,17 @@ func (e *Engine) PostPlay(ctx context.Context, user *core.User, justWatched core
 			hs.postplay = map[postplayKey]*postplayEntry{}
 		}
 	}
-	hs.postplay[ck] = &postplayEntry{picks: append([]core.PostPlayPick(nil), picks...), at: hc.Now, hour: hc.Now.Hour()}
+	hs.postplay[ck] = &postplayEntry{picks: append([]core.PostPlayPick(nil), picks...), at: hc.Now, hour: hc.Now.Hour(), limit: limit}
 	hs.mu.Unlock()
 	return picks, nil
 }
 
-func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched, tk core.RatingKey, hc core.HubContext, limit int, excluded excludedTitles) ([]core.PostPlayPick, error) {
+func (e *Engine) rankPostPlay(ctx context.Context, user *core.User, justWatched, tk core.RatingKey, hc core.HubContext, limit int, excluded excludedTitles, m *userModel) ([]core.PostPlayPick, error) {
 	ctx = core.WithCatalogViewer(core.WithLocalResponse(ctx), user)
 	src, err := recommend.RelatedTitle(ctx, e.catalog, tk)
 	if err != nil {
 		return nil, fmt.Errorf("postplay: just-watched title: %w", err)
 	}
-	m := e.modelFor(ctx, user, false)
 	var ts *Taste
 	if m != nil {
 		ts = m.taste

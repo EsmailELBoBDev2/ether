@@ -21,12 +21,14 @@ type postplayKey struct {
 	user       int64
 	key        core.RatingKey // taste key of the just-watched title
 	exclusions string
+	rules      int64
 }
 
 type postplayEntry struct {
 	picks []core.PostPlayPick
 	at    time.Time
 	hour  int // local hour the ranking was computed for
+	limit int
 }
 
 func (e *Engine) hookState() *hookState {

@@ -223,6 +223,11 @@ func (b *builder) list(name string, t core.MediaType, n int) []core.Title {
 		return pool[:min(len(pool), n):min(len(pool), n)]
 	}
 	return b.memoized(fmt.Sprintf("list:%s:%s:%d", name, t, n), func(ctx context.Context) ([]core.Title, error) {
+		if source, ok := b.e.catalog.(interface {
+			BuildList(context.Context, string, core.MediaType, int) ([]core.Title, error)
+		}); ok {
+			return source.BuildList(ctx, name, t, n)
+		}
 		return b.e.catalog.List(ctx, name, t, n)
 	})
 }

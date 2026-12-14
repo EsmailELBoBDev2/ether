@@ -590,19 +590,15 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 			}
 		}
 		if a.extras != nil {
+			extraCtx, cancel := core.WithDetailEnrichment(ctx)
 			var opts []extras.ListOption
 			if req.IncludeClientYouTube {
 				opts = append(opts, extras.IncludeClientYouTube)
 			}
-			clips, err := a.extras.List(ctx, title, device.Language, opts...)
-			if errors.Is(err, extras.ErrListBusy) {
-				return frontend.ItemDetail{}, core.JobsBusyFromPending(err.Error(), 1000)
-			}
-			if errors.Is(err, extras.ErrListUnavailable) {
-				return frontend.ItemDetail{}, frontend.ErrSourceUnavailable
-			}
+			clips, err := a.extras.List(extraCtx, title, device.Language, opts...)
+			cancel()
 			if err != nil {
-				return frontend.ItemDetail{}, err
+				a.log.Debug("extras list", "key", title.Key, "err", err)
 			}
 			for _, clip := range clips {
 				extra := frontendExtra(clip)

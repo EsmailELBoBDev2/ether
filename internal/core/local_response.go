@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 )
 
 type localResponseKey struct{}
@@ -24,6 +25,12 @@ func WithoutLocalResponse(ctx context.Context) context.Context {
 func LocalResponse(ctx context.Context) bool {
 	v, _ := ctx.Value(localResponseKey{}).(bool)
 	return v
+}
+
+// WithDetailEnrichment limits optional shelves and clips to a short local read.
+// A detail's cold provider allowance belongs to the title itself.
+func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(WithColdDetail(WithLocalResponse(ctx), 0), 40*time.Millisecond)
 }
 
 // WithColdDetail permits one bounded provider payload for this exact page's

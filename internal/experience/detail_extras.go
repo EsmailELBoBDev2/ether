@@ -14,6 +14,8 @@ func DetailExtras(ctx context.Context, source ExtrasSource, parent *core.Title, 
 	if source == nil || parent == nil || !source.Enabled() {
 		return nil, nil
 	}
+	ctx, cancel := core.WithDetailEnrichment(ctx)
+	defer cancel()
 	list, err := source.List(ctx, parent, language)
 	if err != nil {
 		return nil, err

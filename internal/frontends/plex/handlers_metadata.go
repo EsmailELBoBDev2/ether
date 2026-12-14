@@ -692,15 +692,12 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 
 	// Per-viewer decision header (#31); detail pages only, never lists.
 	s.decorateDetail(ctx, pr, t, &md)
-	start := time.Now()
 	s.projectDetailBlocks(ctx, pr, t, &md, memo, children, onDeck, related, extras, extraTypes)
 	if extras || related {
-		s.refreshDetailGUID(ctx, t, &md, start, extras)
+		s.refreshDetailGUID(ctx, t, &md, extras)
 	}
 	return md
 }
-
-const detailFirstOpenWait = 900 * time.Millisecond
 
 type boundedGUIDResolver interface {
 	ResolveBounded(context.Context, frontend.RatingKey, time.Duration) string
@@ -709,23 +706,24 @@ type boundedGUIDResolver interface {
 // refreshDetailGUID updates a detail response's primary guid (and hierarchy
 // guids) and provider credits (real 24-hex person tagKeys, fallback thumbs,
 // slug and age rating) when a verified plex:// identity became available
-// during the request or within the remaining first-open budget. Only called
+// during the request or within a short first-open allowance. Only called
 // for detail page opens (includeExtras=1 or includeRelated=1), never for bare
 // metadata/Play requests or batches.
-func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *model.Metadata, start time.Time, extras bool) {
+func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *model.Metadata, extras bool) {
 	guidSrc := s.libraryGUIDs()
 	if guidSrc == nil || t == nil || md == nil {
 		return
 	}
+	cold := frontend.ColdDetail(ctx, t.Key)
+	ctx, cancel := frontend.WithDetailEnrichment(ctx)
+	defer cancel()
 	if !strings.HasPrefix(md.GUID, "plex://") && !virtualPlexSeason(t) {
 		if g := guidSrc.Cached(ctx, t.Key); g != "" {
 			md.GUID = g
-		} else if extras && frontend.ColdDetail(ctx, t.Key) && (t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow) {
+		} else if extras && cold && (t.Type == frontend.TypeMovie || t.Type == frontend.TypeShow) {
 			if resolver, ok := guidSrc.(boundedGUIDResolver); ok {
-				if rem := detailFirstOpenWait - time.Since(start); rem > 0 {
-					if g := resolver.ResolveBounded(ctx, t.Key, rem); g != "" {
-						md.GUID = g
-					}
+				if g := resolver.ResolveBounded(ctx, t.Key, 0); g != "" {
+					md.GUID = g
 				}
 			}
 		}
@@ -734,8 +732,7 @@ func (s *Server) refreshDetailGUID(ctx context.Context, t *frontend.Title, md *m
 		if credSrc := s.libraryCredits(); credSrc != nil {
 			credits, ok := credSrc.CachedCredits(ctx, t.Key, md.GUID)
 			if !ok {
-				rem := detailFirstOpenWait - time.Since(start)
-				credits, ok = credSrc.ResolveCreditsBounded(ctx, t.Key, md.GUID, rem)
+				credits, ok = credSrc.ResolveCreditsBounded(ctx, t.Key, md.GUID, 0)
 			}
 			if ok {
 				s.applyDetailCredits(ctx, t, md, credits)
@@ -800,47 +797,42 @@ func (s *Server) projectDetailBlocks(ctx context.Context, pr *Request, t *fronte
 			}
 			if items := s.renderTitles(ctx, pr, []frontend.Title{*ep}, renderOpts{media: true, state: st}); len(items) > 0 {
 				if extras {
-					items[0].Extras = &model.Extras{}
-					for _, e := range s.extrasFor(ctx, pr, ep, extraTypes) {
-						items[0].Extras.Metadata = append(items[0].Extras.Metadata, s.extraMetadata(ctx, e, ep, true))
-					}
-					items[0].Extras.Size = len(items[0].Extras.Metadata)
+					items[0].Extras = s.projectDetailExtras(ctx, pr, ep, extraTypes)
 				}
 				md.OnDeck = &model.OnDeck{Metadata: items[0]}
 			}
 		}
 	}
-	if related && s.recommender() != nil {
-		// Related rows list other titles: the opened title's direct lookup
-		// must not waive browsing rules for them.
-		browseCtx := frontend.WithoutDirectLookup(ctx)
-		if hubs, err := s.detailRelated(browseCtx, pr).Rows(browseCtx, pr.User, t.Key, 12); err == nil {
-			md.Related = &model.Related{Hub: s.renderHubs(browseCtx, pr, hubs, hubCtx{related: t.Key})}
-		} else {
-			s.log.Debug("related hubs", "key", t.Key, "err", err)
-		}
-	}
 	if related {
-		if hub := s.artistMusicVideoHub(ctx, pr, t, 12); hub.Size > 0 {
-			if md.Related == nil {
-				md.Related = &model.Related{}
-			}
-			md.Related.Hub = append(md.Related.Hub, hub)
+		hubs := s.renderDetailRelated(ctx, pr, t.Key, t, 12)
+		if s.recommender() != nil || len(hubs) > 0 {
+			md.Related = &model.Related{Hub: hubs}
 		}
 	}
 	if extras {
-		list := s.extrasFor(ctx, pr, t, extraTypes)
-		ex := &model.Extras{}
-		for _, e := range list {
-			ex.Metadata = append(ex.Metadata, s.extraMetadata(ctx, e, t, true))
-		}
-		ex.Metadata = append(ex.Metadata, s.artistMusicVideos(ctx, pr, t, 0, 200, requestedExtraTypes(extraTypes)).Items...)
-		ex.Size = len(ex.Metadata)
+		ex := s.projectDetailExtras(ctx, pr, t, extraTypes)
 		md.Extras = ex
 		if len(ex.Metadata) > 0 {
 			md.PrimaryExtraKey = "/library/metadata/" + ex.Metadata[0].RatingKey
 		}
 	}
+}
+
+func (s *Server) projectDetailExtras(ctx context.Context, pr *Request, title *frontend.Title, extraTypes string) *model.Extras {
+	ctx, cancel := frontend.WithDetailEnrichment(ctx)
+	defer cancel()
+	result := &model.Extras{}
+	for _, e := range s.extrasFor(ctx, pr, title, extraTypes) {
+		if ctx.Err() != nil {
+			break
+		}
+		result.Metadata = append(result.Metadata, s.extraMetadata(ctx, e, title, true))
+	}
+	if ctx.Err() == nil && s.isExpKindKey(title.Key) {
+		result.Metadata = append(result.Metadata, s.artistMusicVideos(ctx, pr, title, 0, 200, requestedExtraTypes(extraTypes)).Items...)
+	}
+	result.Size = len(result.Metadata)
+	return result
 }
 
 // sameDayUnavailable is a local visibility lookup. Merely browsing must never

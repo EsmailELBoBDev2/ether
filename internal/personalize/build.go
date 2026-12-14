@@ -250,7 +250,7 @@ type pageFallbackObserverKey struct{}
 
 func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) (*userModel, *userModel) {
 	if user.ID <= 0 {
-		generic := e.modelFor(ctx, user, false)
+		generic := e.readyGenericModel()
 		return generic, generic
 	}
 	model, shared := e.pageModelFor(user, hc.Now, exclusions)
@@ -258,6 +258,40 @@ func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubC
 		pending.Store(true)
 	}
 	return model, shared
+}
+
+// readyViewerModel selects an installed model and triggers a single refresh
+// for cold or stale viewers. A pending correction makes the old model unusable.
+func (e *Engine) readyViewerModel(user *core.User) *userModel {
+	if user == nil || user.ID <= 0 {
+		return nil
+	}
+	var rules int64
+	if e.opts.CatalogRulesRevision != nil {
+		rules = e.opts.CatalogRulesRevision(user)
+	}
+	e.mu.Lock()
+	e.users[user.ID] = *user
+	m, pending := e.models[user.ID], e.flights[user.ID]
+	correction := pending != nil && pending.fresh
+	e.mu.Unlock()
+	if m != nil && (m.catalogRulesRevision != rules || correction) {
+		m = nil
+	}
+	if pending == nil && (m == nil || e.modelStale(m, e.now())) {
+		e.ensureModel(user.ID)
+	}
+	return m
+}
+
+func (e *Engine) readyGenericModel() *userModel {
+	e.mu.Lock()
+	m := e.models[genericID]
+	e.mu.Unlock()
+	if m == nil || e.modelStale(m, e.now()) {
+		e.ensureModel(genericID)
+	}
+	return m
 }
 
 func (e *Engine) pageTasteModel(ctx context.Context, user *core.User, hc core.HubContext) (*userModel, *userModel) {
@@ -348,10 +382,7 @@ func (e *Engine) pageListingRevision(at time.Time, m, shared *userModel) string 
 	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36) + "." + strconv.FormatUint(chart, 36)
 }
 
-// ModelReady reports whether a request can rank without waiting for a build.
-// A fresh viewer model or the generic model is enough. Plex still waits in
-// modelFor when neither exists; Jellyfin and Emby Next Up use this so a cold
-// start serves the un-personalized order instead.
+// ModelReady reports whether a request has a fresh viewer or generic model.
 func (e *Engine) ModelReady(userID int64) bool {
 	if e == nil {
 		return false

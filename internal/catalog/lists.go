@@ -965,12 +965,22 @@ func searchLiteralPostgresQuery(query, types, adult, pop, gateWhere string, gate
 
 // List returns curated and trending rows from a configured metadata source.
 func (c *Catalog) List(ctx context.Context, list string, t core.MediaType, limit int) ([]core.Title, error) {
+	return c.list(ctx, list, t, limit, false)
+}
+
+// BuildList gives model workers a bounded chance to use a newly refreshed
+// chart. The chart fill owns its deadline and can finish after a worker moves on.
+func (c *Catalog) BuildList(ctx context.Context, list string, t core.MediaType, limit int) ([]core.Title, error) {
+	return c.list(ctx, list, t, limit, true)
+}
+
+func (c *Catalog) list(ctx context.Context, list string, t core.MediaType, limit int, build bool) ([]core.Title, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 	tmdbReady := c.TMDBConfigured()
 	if tmdbReady && (list == "trending_day" || list == "trending_week") {
-		return c.trendingList(ctx, list, t, limit)
+		return c.readTrendingList(ctx, list, t, limit, build)
 	}
 	cacheKey := fmt.Sprint(tmdbReady, core.CatalogCandidates(ctx)) + list + "|" + string(t) + "|" + strconv.Itoa(limit) + fmt.Sprint("|viewer:", core.CatalogViewerID(ctx), "|revision:", c.ViewerRulesRevision(&core.User{ID: core.CatalogViewerID(ctx)}))
 	var sources []core.MetadataSource

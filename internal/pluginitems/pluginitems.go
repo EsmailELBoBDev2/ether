@@ -150,6 +150,13 @@ ALTER TABLE plugin_sync_state ADD COLUMN guard_json TEXT NOT NULL DEFAULT '';
 	store.Register("pluginitems", 19, `SELECT 1;`)
 	store.RegisterDialect("pluginitems", 19, store.Postgres, migration19PostgresDDL)
 
+	// Exact-match facet drivers use a compact hash key even when many
+	// distinct provider values share a long prefix. Keep the prefix index
+	// for range and alphabetical facet operations.
+	store.RegisterDialect("pluginitems", 56, store.Postgres, `
+CREATE INDEX plugin_item_fields_exact ON plugin_item_fields(field, (md5(v_text)), item_ref);
+`)
+
 	// Migration 8 (#623): restrict the numeric field lookup indexes to rows
 	// their queries read so text-heavy libraries do not store and maintain
 	// (field, 0, item_ref) entries for every text value. Both SQLite and

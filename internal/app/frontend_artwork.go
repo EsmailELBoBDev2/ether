@@ -191,7 +191,7 @@ func (a *App) readPluginArtworkURL(ctx context.Context, libraryID core.LibraryID
 	if err != nil || library.PluginID == "" {
 		return nil, "", core.ErrNotFound
 	}
-	scope, authorize, err := a.pluginsRT.mgr.ArtworkNetworkPolicy(ctx, library.PluginID)
+	scope, authorize, err := a.pluginsRT.mgr.ArtworkNetworkPolicy(ctx, library.PluginID, rawURL)
 	if err != nil {
 		return nil, "", err
 	}

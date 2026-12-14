@@ -1007,12 +1007,9 @@ func validatedPluginArtworkType(data []byte, contentType string) (string, error)
 	if contentType == "image/svg+xml" {
 		return contentType, validateSVG(data)
 	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	_, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return "", err
-	}
-	if !kitimages.WithinRasterBudget(cfg) {
-		return "", kitimages.ErrDimensions
 	}
 	return "image/" + format, nil
 }

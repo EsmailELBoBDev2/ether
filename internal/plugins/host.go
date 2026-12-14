@@ -319,9 +319,9 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 	return false
 }
 
-// ArtworkNetworkPolicy authorizes an item's remote artwork and supplies a
-// cache scope that changes when the plugin's network permissions change.
-func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID string) (string, func(context.Context, *url.URL) (context.Context, error), error) {
+// ArtworkNetworkPolicy keeps a published artwork URL on its public origin.
+// A different origin needs a network grant. The cache scope follows the grants.
+func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL string) (string, func(context.Context, *url.URL) (context.Context, error), error) {
 	h := &host{m: m, plugin: pluginID}
 	r, g, err := h.record(ctx)
 	if err != nil {
@@ -338,13 +338,20 @@ func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID string) (st
 		return "", nil, err
 	}
 	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
-		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil ||
-			!(networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u))) {
+		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil {
 			return ctx, ErrPermissionDenied
 		}
 		ctx = safefetch.WithoutMediaURLPolicy(ctx)
 		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
-		return safefetch.WithTrustedHosts(ctx, trusted), nil
+		if networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u)) {
+			return safefetch.WithTrustedHosts(ctx, trusted), nil
+		}
+		// Older items can name public art on a host outside permissions.network.
+		// Serve that stored origin with the public-only transport.
+		if safefetch.SameOrigin(artworkURL, u.String()) {
+			return safefetch.WithTrustedHosts(ctx, nil), nil
+		}
+		return ctx, ErrPermissionDenied
 	}, nil
 }
 

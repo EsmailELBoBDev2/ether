@@ -233,12 +233,13 @@ type App struct {
 	proxyNamed     bool
 	// seenFamilies records a client family policy once per process. Playback
 	// does not take a write lock to refresh last_seen.
-	seenFamilies  map[frontendFamilyKey]string
-	familyWrites  *store.Outbox[frontendFamilyKey, string]
-	familyMu      sync.Mutex
-	familyClosed  bool
-	db            *sql.DB
-	sqliteMonitor *store.SQLiteMonitor
+	seenFamilies      map[frontendFamilyKey]string
+	familyWrites      *store.Outbox[frontendFamilyKey, string]
+	familyMu          sync.Mutex
+	familyClosed      bool
+	homeArtworkWrites *store.Outbox[core.RatingKey, struct{}]
+	db                *sql.DB
+	sqliteMonitor     *store.SQLiteMonitor
 	// databaseURL is the cluster database, placed in join tokens
 	// (cluster_settings.go); empty on a standalone server.
 	databaseURL string
@@ -672,6 +673,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		phaseStart = time.Now()
 	}
 	a.closers = append(a.closers, func() { a.db.Close() })
+	a.initHomeArtworkWriter()
 	if dialect == store.SQLite {
 		monitor, stop := store.MonitorSQLite(filepath.Join(opts.DataDir, "ether.db"))
 		a.sqliteMonitor = monitor

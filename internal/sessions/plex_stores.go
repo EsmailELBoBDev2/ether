@@ -118,7 +118,11 @@ func (b *Broker) LifecycleGates() frontend.Lifecycle {
 }
 
 func (b *Broker) NewDecisionArms(ctx context.Context, db *sql.DB, now func() time.Time, node string, log *slog.Logger, wg *sync.WaitGroup) frontend.DecisionArms {
-	return NewDecisionArms(ctx, db, now, node, log, wg)
+	arms := NewDecisionArms(ctx, db, now, node, log, wg)
+	if db == b.deps.DB && b.sessionBarriers != nil {
+		arms.enableLocalPersistence()
+	}
+	return arms
 }
 
 func (b *Broker) NewStartGuard() frontend.StartGuard { return &StartGuard{} }

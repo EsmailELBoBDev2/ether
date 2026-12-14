@@ -279,7 +279,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		// report is the evidence of where this viewer actually got to.
 		offset = min(offset, s.lastKnownOffset(ctx, user.ID, tid, key))
 	}
-	ctx, watchResult, watchErr := s.timelineWatch(ctx, pr, key, offset, duration, state, queueItem, r)
+	ctx, watchResult, watchErr := s.timelineWatch(ctx, pr, key, offset, duration, state, queueItem, title, r)
 	if watchErr != nil {
 		s.writeErr(w, r, watchErr)
 		return
@@ -531,9 +531,19 @@ func (s *Server) scrobble(w http.ResponseWriter, r *http.Request, watched bool) 
 		ctx = frontend.WithHistoryTitle(ctx, title)
 		noExpandCtx = frontend.WithHistoryTitle(noExpandCtx, title)
 	}
+	if book, span, ok := s.spokenPartState(ctx, pr, title); ok {
+		if watched && !span.last {
+			// Clients may scrobble every completed track. Only the final
+			// track can mark the whole book watched.
+			writeStateMutationOK(w)
+			return
+		}
+		key, title = book.book.Key, book.book
+		ctx = frontend.WithHistoryTitle(ctx, title)
+	}
 	// Containers mark every episode.
 	keys := []frontend.RatingKey{key}
-	if key.Kind() == frontend.KindShow || key.Kind() == frontend.KindSeason || (s.isExpKindKey(key) && title != nil && (title.Type == frontend.TypeShow || title.Type == frontend.TypeSeason)) {
+	if key.Kind() == frontend.KindShow || key.Kind() == frontend.KindSeason || (s.isExpKindKey(key) && title != nil && !s.isSpokenAlbum(ctx, title) && (title.Type == frontend.TypeShow || title.Type == frontend.TypeSeason)) {
 		episodes, err := s.expandKey(noExpandCtx, pr, key)
 		if err != nil {
 			s.log.Warn("could not load episodes for watch state change", "key", key, "err", err)

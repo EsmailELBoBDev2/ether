@@ -157,6 +157,18 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if start == 0 && !shuffle && q.Get("type") != "video" && len(keys) > 1 &&
+		q.Get("resume") != "0" && q.Get("viewOffset") != "0" {
+		if path, err := uriPath(uri); err == nil {
+			key := keyFromPath(path)
+			if key.IsPluginKey() {
+				if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, key); err == nil {
+					start = s.spokenResumeKey(ctx, pr, book, keys)
+				}
+			}
+		}
+	}
+
 	startIdx := 0
 	if start != 0 {
 		startIdx = -1

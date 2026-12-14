@@ -27,6 +27,8 @@ func SetResumeAfter(seconds int) {
 
 // Writer binds a frontend-owned session cache to shared persistence.
 type Writer struct {
+	SpokenAudio        bool
+	SuppressCompletion bool
 	frontend.State
 	Store *Store
 	Now   func() time.Time
@@ -165,9 +167,15 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 	}
 	mode := ""
 	eligible := core.ResumeEligible(offset, duration, time.Duration(resumeAfterSeconds.Load())*time.Second, true)
-	if duration > 0 {
+	if s.SpokenAudio {
+		eligible = offset > 0
+	}
+	if duration > 0 || s.SpokenAudio {
 		threshold := time.Duration(duration.Milliseconds()*9/10) * time.Millisecond
-		nearEnd := offset >= threshold
+		if s.SpokenAudio {
+			threshold = duration - min(time.Second, duration/100)
+		}
+		nearEnd := duration > 0 && offset >= threshold && !s.SuppressCompletion
 		if !nearEnd {
 			play.complete = false
 			play.closed = false
@@ -176,6 +184,9 @@ func (s Writer) StoreTimeline(ctx context.Context, user int64, key frontend.Rati
 			}
 		}
 		crossing := nearEnd && previous > 0 && previous < threshold && !play.complete && !play.closed
+		if s.SpokenAudio && nearEnd && previous == 0 && cur.ViewOffset > 0 && cur.ViewOffset < threshold {
+			crossing = !play.complete && !play.closed
+		}
 		if crossing {
 			play.complete = true
 			play.progressed = true

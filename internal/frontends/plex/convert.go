@@ -2396,6 +2396,31 @@ func (s *Server) stateFor(ctx context.Context, pr *Request, ts []frontend.Title)
 			keys = append(keys, k)
 		}
 	}
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
+	var spoken map[frontend.RatingKey]struct {
+		book frontend.RatingKey
+		span spokenTrackSpan
+	}
+	for i := range ts {
+		if book, span, ok := s.spokenPartState(ctx, pr, &ts[i]); ok {
+			if spoken == nil {
+				spoken = make(map[frontend.RatingKey]struct {
+					book frontend.RatingKey
+					span spokenTrackSpan
+				})
+			}
+			spoken[ts[i].Key] = struct {
+				book frontend.RatingKey
+				span spokenTrackSpan
+			}{book.book.Key, span}
+			if !seen[book.book.Key] {
+				seen[book.book.Key] = true
+				keys = append(keys, book.book.Key)
+			}
+		}
+	}
 	st, err := reqmemo.Do(ctx, fmt.Sprintf("plex:state:%d:%v", pr.User.ID, keys), func() (map[frontend.RatingKey]frontend.WatchStatus, error) {
 		return s.state().GetMany(ctx, pr.User.ID, keys)
 	})
@@ -2406,6 +2431,19 @@ func (s *Server) stateFor(ctx context.Context, pr *Request, ts []frontend.Title)
 	copy := make(map[frontend.RatingKey]frontend.WatchStatus, len(st))
 	for key, value := range st {
 		copy[key] = value
+	}
+	for key, track := range spoken {
+		book := st[track.book]
+		if book.LastViewedAt.IsZero() || !st[key].LastViewedAt.Before(book.LastViewedAt) {
+			continue
+		}
+		status := st[key]
+		status.Key, status.LastViewedAt = key, book.LastViewedAt
+		status.ViewOffset, status.ViewCount = track.span.trackOffset(book.ViewOffset), book.ViewCount
+		if book.ViewCount == 0 && book.ViewOffset >= track.span.end {
+			status.ViewCount = 1
+		}
+		copy[key] = status
 	}
 	return copy
 }

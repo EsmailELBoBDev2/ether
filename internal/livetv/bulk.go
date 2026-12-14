@@ -190,15 +190,24 @@ func (s *Service) UpdateChannels(ctx context.Context, change ChannelBatch) (int,
 			return 0, err
 		}
 	}
+	var invalidated []string
+	if change.Group != nil || len(numbers) > 0 {
+		_, invalidated, err = s.reconcileInputMergesTx(ctx, tx)
+		if err != nil {
+			return 0, err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
-	// Favourites, grouping, renumbering and app visibility do not interrupt
-	// playback. Taking channels off air does.
+	// Taking a channel off air or changing its resolved feeds ends its
+	// active sessions. Metadata edits alone leave playback running.
 	if change.Enabled != nil && !*change.Enabled {
-		for _, id := range ids {
-			s.invalidate(id, "")
-		}
+		invalidated = append(invalidated, ids...)
+	}
+	slices.Sort(invalidated)
+	for _, id := range slices.Compact(invalidated) {
+		s.invalidate(id, "")
 	}
 	if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
 		return 0, err

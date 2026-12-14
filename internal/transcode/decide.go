@@ -696,18 +696,22 @@ func applyAudioLimits(d *core.Decision, a *core.StreamInfo, caps core.ClientCaps
 		if limit.Codec != "" && limit.Codec != "*" && limit.Codec != d.AudioCodec {
 			continue
 		}
-		switch {
-		case limit.Name == "audio.channels" && limit.Type == "upperBound":
-			if limit.Value < decisionAudioChannels(*d, a) {
-				d.AudioChannels = limit.Value
-			}
-		case limit.Name == "audio.bitrate" && limit.Type == "upperBound":
-			if d.AudioBitrateKbps == 0 || limit.Value < d.AudioBitrateKbps {
-				d.AudioBitrateKbps = limit.Value
-			}
+		if limit.Name == "audio.channels" && limit.Type == "upperBound" && limit.Value < decisionAudioChannels(*d, a) {
+			d.AudioChannels = limit.Value
 		}
 	}
+	d.AudioBitrateKbps = constrainedAudioBitrate(d.AudioCodec, d.AudioBitrateKbps, caps.AudioLimits)
 	d.AudioSampleRate = constrainedAudioRate(d.AudioCodec, d.AudioSampleRate, caps.AudioLimits)
+}
+
+func constrainedAudioBitrate(codec string, kbps int, limits []core.AudioLimit) int {
+	for _, limit := range limits {
+		if limit.Name == "audio.bitrate" && limit.Type == "upperBound" &&
+			(limit.Codec == "" || limit.Codec == "*" || limit.Codec == codec) && (kbps == 0 || limit.Value < kbps) {
+			kbps = limit.Value
+		}
+	}
+	return kbps
 }
 
 // BurnsSubtitle reports whether Decide burns sub into the video. Text

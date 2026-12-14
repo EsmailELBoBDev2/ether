@@ -14,21 +14,17 @@ func TestVelaAdaptiveFloorAudioAndBandwidth(t *testing.T) {
 		{Index: 1, Type: "audio", Codec: "aac", Channels: 2, BitrateKbps: 192, Default: true},
 		{Index: 2, Type: "audio", Codec: "flac", Channels: 6, SampleRate: 48000, BitrateKbps: 1500},
 	}}
-	caps := core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"flac", "aac"}}
+	caps := core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"flac", "aac"}, Remote: true}
 	copyDecision := core.Decision{Kind: core.DecisionRemux, VideoCopy: true, VideoCodec: "h264", AudioCopy: true,
 		AudioCodec: "flac", AudioStream: 2, SubtitleStream: -1, Container: ContainerFMP4}
-	base, ok := VelaAdaptiveBaseAudio(info, copyDecision, caps, 0, false)
-	if !ok || base.AudioCopy || base.AudioCodec != "aac" || base.AudioStream != 2 {
-		t.Fatalf("default top must convert the selected lossless track: %+v", base)
-	}
-	base, ok = VelaAdaptiveBaseAudio(info, copyDecision, caps, 0, true)
-	if !ok || !base.AudioCopy || base.AudioCodec != "flac" {
-		t.Fatalf("compatible top may preserve lossless audio: %+v", base)
+	base, ok := VelaAdaptiveBaseAudio(info, copyDecision, caps, 0)
+	if !ok || base.AudioCopy || base.AudioCodec != "aac" || base.AudioStream != 2 || base.AudioChannels != 2 || base.AudioBitrateKbps != 192 {
+		t.Fatalf("remote top must convert the selected lossless track to stereo: %+v", base)
 	}
 	lowSource := info
 	lowSource.Streams = slices.Clone(info.Streams)
 	lowSource.Streams[0].Width, lowSource.Streams[0].Height = 1280, 720
-	lowBase, ok := VelaAdaptiveBaseAudio(lowSource, copyDecision, caps, 0, true)
+	lowBase, ok := VelaAdaptiveBaseAudio(lowSource, copyDecision, caps, 0)
 	if !ok || lowBase.AudioCopy || lowBase.AudioCodec != "aac" || lowBase.AudioChannels != 2 ||
 		lowBase.AudioBitrateKbps != 160 {
 		t.Fatalf("low base must encode audio with the rung budget: %+v", lowBase)
@@ -72,6 +68,58 @@ func TestVelaAdaptiveFloorAudioAndBandwidth(t *testing.T) {
 		if slices.ContainsFunc(set, func(q core.QualityVariant) bool { return IsVelaAdaptiveFloor(q.Rung) || q.AdaptiveAudio }) {
 			t.Fatalf("Vela adaptive policy escaped its ladder: %+v", set)
 		}
+	}
+}
+
+func TestVelaAdaptiveMasterAudioFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, codec string
+		codecs              []string
+		remote              bool
+		cap, input, output  int
+		audio240, audio360  int
+	}{
+		{"local surround", "flac", "aac", []string{"flac", "eac3", "aac"}, false, 0, 8, 6, 160, 192},
+		{"local low cap", "truehd", "aac", []string{"truehd", "aac"}, false, 3000, 6, 2, 96, 128},
+		{"local high cap", "pcm_s24le", "aac", []string{"pcm_s24le", "aac"}, false, 3001, 6, 6, 160, 192},
+		{"local stereo", "aac", "aac", []string{"aac"}, false, 0, 2, 2, 96, 128},
+		{"local mono", "aac", "aac", []string{"aac"}, false, 0, 1, 2, 96, 128},
+		{"local E-AC-3 only", "eac3", "eac3", []string{"eac3"}, false, 0, 6, 6, 224, 224},
+		{"remote AC-3 only", "ac3", "ac3", []string{"ac3"}, true, 10000, 6, 2, 96, 128},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := core.MediaInfo{Streams: []core.StreamInfo{
+				{Index: 0, Type: "video", Codec: "h264", Width: 1920, Height: 1080, BitrateKbps: 8000},
+				{Index: 1, Type: "audio", Codec: tc.source, Channels: tc.input, SampleRate: 44100, BitrateKbps: 1500},
+			}}
+			caps := core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"h264"}, AudioCodecs: tc.codecs, Remote: tc.remote}
+			copyDecision := core.Decision{Kind: core.DecisionRemux, VideoCopy: true, VideoCodec: "h264", AudioCopy: true,
+				AudioCodec: tc.source, AudioStream: 1, SubtitleStream: -1, Container: ContainerFMP4}
+			base, ok := VelaAdaptiveBaseAudio(info, copyDecision, caps, tc.cap)
+			if !ok || base.AudioCopy || base.AudioCodec != tc.codec || base.AudioChannels != tc.output || base.AudioSampleRate != 48000 {
+				t.Fatalf("unexpected adaptive audio plan: %+v", base)
+			}
+			variants, _ := AdaptiveQualityVariants(info, base, caps, 0, 0, tc.cap, QualitySupport{})
+			for _, q := range variants {
+				if !adaptiveTracksMatch(qualityRung(info, q), rung{decision: base}) {
+					t.Fatalf("%s changed the planned audio format: %+v", q.Rung.ID, q.Decision)
+				}
+			}
+			for height, audio := range map[int]int{240: tc.audio240, 360: tc.audio360} {
+				i := slices.IndexFunc(variants, func(q core.QualityVariant) bool { return q.StepHeight == height })
+				if i < 0 {
+					t.Fatalf("missing %dp rendition", height)
+				}
+				q := variants[i]
+				if q.Decision.AudioBitrateKbps != audio || q.Rung.Bandwidth != peakKbps(q.Rung.VideoBitrate/1000+audio)*1000 {
+					t.Fatalf("unexpected %dp audio budget: %+v", height, q)
+				}
+				q.Decision.AudioChannels++
+				if adaptiveTracksMatch(qualityRung(info, q), rung{decision: base}) {
+					t.Fatalf("%s accepted a different channel layout", q.Rung.ID)
+				}
+			}
+		})
 	}
 }
 

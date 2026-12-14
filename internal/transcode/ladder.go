@@ -377,6 +377,9 @@ func (s *Session) SDRFallbackRung() (core.HLSRung, bool) {
 	}
 	for t, r := range rungs[1:] {
 		if r.ID == s.sdrFallback && r.DynamicRange == rangeSDR && r.Bandwidth > 0 && s.rungWithinAdaptiveCapLocked(t+1) {
+			if s.adaptiveHLS && !adaptiveTracksMatch(s.rungs[t+1], s.rungs[0]) {
+				continue
+			}
 			return r, true
 		}
 	}
@@ -484,17 +487,11 @@ func adaptiveTracksMatch(variant, primary rung) bool {
 	d, base := variant.decision, primary.decision
 	if d.Container != base.Container || d.AudioStream != base.AudioStream ||
 		!slices.Equal(d.AudioFilters, base.AudioFilters) || d.SubtitleStream != base.SubtitleStream ||
-		d.BurnSubtitles != base.BurnSubtitles {
+		d.BurnSubtitles != base.BurnSubtitles || d.AudioCodec != base.AudioCodec || d.AudioCopy != base.AudioCopy ||
+		d.AudioChannels != base.AudioChannels || d.AudioSampleRate != base.AudioSampleRate {
 		return false
 	}
-	// Vela's muxed variants carry their own audio headers and count audio
-	// in their own bandwidth budgets. The selected input track is shared.
-	if variant.adaptiveAudio && !d.AudioCopy {
-		return true
-	}
-	return d.AudioCodec == base.AudioCodec && d.AudioCopy == base.AudioCopy &&
-		d.AudioChannels == base.AudioChannels && d.AudioSampleRate == base.AudioSampleRate &&
-		d.AudioBitrateKbps == base.AudioBitrateKbps
+	return d.AudioBitrateKbps == base.AudioBitrateKbps || (variant.adaptiveAudio && !d.AudioCopy)
 }
 
 // Use the best eligible encode as the base before authoring a new encode clock.

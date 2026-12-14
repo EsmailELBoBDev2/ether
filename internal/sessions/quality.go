@@ -160,7 +160,7 @@ func (b *Broker) adaptiveSet(ps *core.PlaySession, s *brokerSession, dec core.De
 	base := b.adaptiveVideoDecision(ps, s, dec)
 	var shared bool
 	if s.public.Protocol == "vela" {
-		base, shared = transcode.VelaAdaptiveBaseAudio(ps.Info, base, s.caps, maxKbps, s.opts.PreserveLosslessAudio)
+		base, shared = transcode.VelaAdaptiveBaseAudio(ps.Info, base, s.caps, maxKbps)
 	} else {
 		base, shared = transcode.AdaptiveAudio(ps.Info, base, s.caps)
 	}

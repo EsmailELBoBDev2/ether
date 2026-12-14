@@ -12,7 +12,10 @@ import (
 // Planning must never probe hardware or start a process.
 type QualitySupport struct{ HEVC, ToneMap, DolbyVision5 bool }
 
-const velaAdaptiveFloorHeight = 240
+const (
+	velaAdaptiveFloorHeight   = 240
+	velaAdaptiveStereoCapKbps = 3000
+)
 
 // IsVelaAdaptiveFloor identifies the WAN fallback even for sources whose
 // aspect ratio produces a shorter picture than the 240p class.
@@ -97,72 +100,66 @@ func AdaptiveAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps
 	return base, true
 }
 
-// VelaAdaptiveBaseAudio keeps permitted lossless audio on a top video copy
-// that has room for it. A low base uses the same budget as a low rung.
-func VelaAdaptiveBaseAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxKbps int, preserveLossless bool) (core.Decision, bool) {
+// VelaAdaptiveBaseAudio chooses the codec, layout and sample rate shared by
+// every rendition in a Vela adaptive master.
+func VelaAdaptiveBaseAudio(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxKbps int) (core.Decision, bool) {
 	v, a := info.Video(), pickAudio(info, base.AudioStream)
 	if v == nil || a == nil {
 		return base, true
 	}
-	base.AudioStream = a.Index
-	video := videoBitrate(info, base)
-	height, budget := v.Height, video
-	if !base.VideoCopy {
-		_, height = decisionOutputSize(v, base)
-		if maxKbps > 0 {
-			budget = min(budget, qualityPeakVideoKbps(maxKbps, decisionAudioKbps(info, base)))
-		}
-	}
-	// An encoded base can be stepped down again during encoder admission.
-	if preserveLossless && base.VideoCopy && base.AudioCopy && losslessAudio(a) && height > 720 && budget >= 3000 {
-		return base, true
-	}
-	var output core.Decision
-	var ok bool
-	if height <= 720 || budget < 3000 {
-		output, ok = velaAdaptiveRungAudio(base, a, caps, height, budget)
-	} else {
-		output, ok = AdaptiveAudio(info, base, caps)
-	}
-	if ok && !output.VideoCopy {
-		output.BitrateKbps = video + decisionAudioKbps(info, output)
-	}
-	return output, ok
-}
-
-func velaAdaptiveRungAudio(d core.Decision, a *core.StreamInfo, caps core.ClientCaps, height, videoKbps int) (core.Decision, bool) {
-	if a == nil {
-		return d, true
-	}
-	low := height <= 720 || videoKbps < 3000
-	if !low && !d.AudioCopy {
-		switch d.AudioCodec {
-		case "aac", "ac3", "eac3", "opus", "mp3":
-			return d, true
-		}
-	}
 	if len(caps.TranscodeAudioCodecs) > 0 {
 		caps.AudioCodecs = caps.TranscodeAudioCodecs
 	}
-	if !caps.SupportsAudio("aac") {
-		// Some clients negotiate a compressed surround-only output.
-		// The 240p and 360p rungs require AAC and are unavailable there.
-		return d, height > 360 && !d.AudioCopy && (d.AudioCodec == "ac3" || d.AudioCodec == "eac3")
+	channels := 2
+	maxKbps = minPositive(maxKbps, caps.MaxBitrateKbps)
+	if a.Channels > 2 && !caps.Remote && (maxKbps == 0 || maxKbps > velaAdaptiveStereoCapKbps) {
+		channels = 6
 	}
-	d.Kind = core.DecisionTranscode
-	d.AudioStream, d.AudioCodec, d.AudioCopy = a.Index, "aac", false
-	d.AudioChannels, d.AudioSampleRate, d.AudioBitrateKbps = targetAudioChannels("aac", a), 48000, 0
-	if low {
-		d.AudioChannels, d.AudioBitrateKbps = 2, 160
-		switch {
-		case height <= velaAdaptiveFloorHeight:
-			d.AudioBitrateKbps = 96
-		case height <= 360:
-			d.AudioBitrateKbps = 128
+	base.AudioStream = a.Index
+	width, height := displaySize(v)
+	if !base.VideoCopy {
+		width, height = decisionOutputSize(v, base)
+	}
+	video := videoBitrate(info, base)
+	for _, codec := range []string{"aac", "eac3", "ac3"} {
+		if !caps.SupportsAudio(codec) || segmentedAudioRefused(caps, codec) {
+			continue
+		}
+		d := base
+		d.Kind, d.AudioCodec, d.AudioCopy = core.DecisionTranscode, codec, false
+		d.AudioChannels, d.AudioSampleRate, d.AudioBitrateKbps = channels, 48000, 0
+		applyAudioLimits(&d, a, caps)
+		if d.AudioSampleRate == noCompatibleAudioRate {
+			continue
+		}
+		if d.AudioChannels < 6 {
+			d.AudioChannels = min(d.AudioChannels, 2)
+		}
+		d.AudioBitrateKbps = velaAdaptiveAudioKbps(d, caps, max(height, width*9/16))
+		d.BitrateKbps = video + decisionAudioKbps(info, d)
+		return d, true
+	}
+	return base, false
+}
+
+func velaAdaptiveAudioKbps(d core.Decision, caps core.ClientCaps, height int) int {
+	stereo, surround := 192, 384
+	switch {
+	case height <= velaAdaptiveFloorHeight:
+		stereo, surround = 96, 160
+	case height <= 360:
+		stereo, surround = 128, 192
+	case height <= 720:
+		stereo, surround = 160, 256
+	}
+	kbps := stereo
+	if d.AudioChannels > 2 {
+		kbps = surround
+		if d.AudioCodec == "ac3" || d.AudioCodec == "eac3" {
+			kbps = max(kbps, 224)
 		}
 	}
-	applyAudioLimits(&d, a, caps)
-	return d, d.AudioSampleRate != noCompatibleAudioRate
+	return constrainedAudioBitrate(d.AudioCodec, kbps, caps.AudioLimits)
 }
 
 func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCaps, maxWidth, maxHeight, maxKbps int, support QualitySupport, adaptive, adaptiveAudio bool) ([]core.QualityVariant, []core.QualityLimitation) {
@@ -172,7 +169,6 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 	}
 	var out []core.QualityVariant
 	var limits []core.QualityLimitation
-	a := pickAudio(info, base.AudioStream)
 	codec := "h264"
 	sourceRange := encodedRange(v)
 	if support.HEVC && caps.SupportsVideo("hevc") &&
@@ -290,13 +286,8 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 			d.ToneMap = sourceRange != rangeSDR && dr == rangeSDR
 			d.StripDolbyVision = v.DolbyVision
 			d.ConvertDolbyVision = false
-			if adaptiveAudio {
-				var ok bool
-				d, ok = velaAdaptiveRungAudio(d, a, caps, h, videoKbps)
-				if !ok {
-					limits = append(limits, core.QualityLimitation{Height: step.height, Reason: "decoder_profile_limit"})
-					continue
-				}
+			if adaptiveAudio && !d.AudioCopy && d.AudioCodec != "" {
+				d.AudioBitrateKbps = velaAdaptiveAudioKbps(d, caps, step.height)
 			}
 			audio := decisionAudioKbps(info, d)
 			if adaptive && step.height == 360 && cappedAverage-audio >= minRungVideoKbps {

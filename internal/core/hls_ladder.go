@@ -85,8 +85,8 @@ type QualityVariant struct {
 	Rung       HLSRung
 	Decision   Decision
 	StepHeight int
-	// AdaptiveAudio lets this rendition encode the same input track with
-	// a different audio configuration on the shared timeline.
+	// AdaptiveAudio lets this rendition use a different audio bitrate on the
+	// shared timeline. It still uses the same codec, layout and sample rate.
 	AdaptiveAudio bool
 }
 

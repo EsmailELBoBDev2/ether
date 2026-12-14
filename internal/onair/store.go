@@ -23,7 +23,7 @@ func init() {
         INSERT INTO onair_settings(k,v) SELECT 'reel_bytes',CAST(COALESCE(SUM(size),0) AS TEXT) FROM onair_reel_sources;
         UPDATE onair_assets SET duration_ms=NULL WHERE kind IN ('video','audio','reel') AND duration_ms=0 AND stored<>'link';
     `)
-	store.Register("onair", 7, "")
+	store.Register("onair", 7, "SELECT 1;")
 	store.RegisterApply("onair", 7, migrateLookAssets)
 	store.Register("onair", 6, `DROP TABLE IF EXISTS onair_copy;`)
 	// Media facts live with the asset so every node sees them. duration_ms is

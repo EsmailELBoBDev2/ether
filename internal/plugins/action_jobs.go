@@ -41,7 +41,7 @@ type ActionJobStatus struct {
 	Label        string        `json:"label,omitempty"`
 	Kind         string        `json:"kind,omitempty"`
 	Code         string        `json:"code,omitempty"`
-	State        string        `json:"state"` // running, done, canceled, error
+	State        string        `json:"state"` // queued, running, done, canceled, error
 	Progress     string        `json:"progress,omitempty"`
 	Outcome      string        `json:"outcome,omitempty"`
 	Error        string        `json:"error,omitempty"`
@@ -429,6 +429,10 @@ func (m *Manager) dispatchViewerExpansions(pluginID string) {
 			continue
 		}
 		entry.job.mu.Lock()
+		if entry.job.status.State != "queued" || entry.ctx.Err() != nil {
+			entry.job.mu.Unlock()
+			continue
+		}
 		entry.job.status.State = "running"
 		entry.job.status.Started = time.Now().UTC()
 		entry.job.mu.Unlock()
@@ -552,6 +556,8 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			select {
 			case <-admittedViewer:
 			case <-waiting.Done():
+			}
+			if waiting.Err() != nil {
 				j.finish("canceled", "")
 				return
 			}

@@ -97,6 +97,10 @@ func contractOf(info core.MediaInfo, d core.Decision) (*videoContract, bool) {
 	if v == nil || v.Width <= 0 || v.Height <= 0 {
 		return nil, false
 	}
+	if d.VideoCopy && d.ConvertDolbyVision {
+		output := OutputDV81(v)
+		v = &output
+	}
 	src := pictureOf(v)
 	if d.VideoCopy {
 		depth := v.BitDepth
@@ -314,12 +318,22 @@ func adaptToContract(old core.Decision, oldInfo, newInfo core.MediaInfo, contain
 	if c == nil || newV == nil {
 		return d
 	}
+	if c.dv && c.dvProfile == 8 && c.dvCompat == 1 && old.ConvertDolbyVision && dv7Input(newV) {
+		output := OutputDV81(newV)
+		if c.copied && c.copies(&output) && !d.BurnSubtitles {
+			d.Kind, d.VideoCopy = core.DecisionRemux, true
+			d.VideoCodec, d.MaxHeight = newV.Codec, newV.Height
+			d.ToneMap, d.StripDolbyVision, d.ConvertDolbyVision = false, false, true
+			return d
+		}
+	}
 	if c.copied && c.copies(newV) && !d.BurnSubtitles {
 		d.Kind = core.DecisionRemux
 		d.VideoCopy = true
 		d.VideoCodec, d.MaxHeight = newV.Codec, newV.Height
 		d.ToneMap = false
 		d.StripDolbyVision = c.stripsDV(newV)
+		d.ConvertDolbyVision = false
 		return d
 	}
 	if d.VideoCopy {
@@ -332,6 +346,6 @@ func adaptToContract(old core.Decision, oldInfo, newInfo core.MediaInfo, contain
 		d.BitrateKbps = bitrateCeiling(c.height, c.codec)
 	}
 	d.ToneMap = c.tonemaps(newV)
-	d.StripDolbyVision = false
+	d.StripDolbyVision, d.ConvertDolbyVision = false, false
 	return d
 }

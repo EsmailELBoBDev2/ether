@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 type hardwareState struct {
 	ffmpeg                  string
 	ffprobe                 string
+	doviTool                string
 	version                 string
 	hw                      core.HWAccel
 	reason                  string
@@ -507,12 +509,14 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		feat.vaapiToneMap = newVAAPIToneMapper(decode, probeDetector, feat, hw, ffprobe, m.tempDir)
 	}
 
+	doviTool, _ := f.find("dovi_tool", "", filepath.Dir(ffmpeg))
 	st := &hardwareState{
-		ffmpeg:  ffmpeg,
-		ffprobe: ffprobe,
-		version: version,
-		hw:      hw,
-		feat:    feat,
+		doviTool: doviTool,
+		ffmpeg:   ffmpeg,
+		ffprobe:  ffprobe,
+		version:  version,
+		hw:       hw,
+		feat:     feat,
 	}
 	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
 		st.feat.vaapiMeasured = hw.Name == AccelVAAPI

@@ -196,6 +196,7 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 			d.H264Level, d.H264FrameRate = 0, 0
 			d.ToneMap = sourceRange != rangeSDR && dr == rangeSDR
 			d.StripDolbyVision = v.DolbyVision
+			d.ConvertDolbyVision = false
 			audio := decisionAudioKbps(info, d)
 			d.BitrateKbps = videoKbps + audio
 			peak := peakKbps(d.BitrateKbps)

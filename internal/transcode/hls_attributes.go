@@ -56,6 +56,10 @@ func HLSVariantAttributes(info core.MediaInfo, d core.Decision) string {
 	var codecs []string
 	videoRange, supplemental := "", ""
 	if v := info.Video(); v != nil {
+		if d.VideoCopy && d.ConvertDolbyVision {
+			output := OutputDV81(v)
+			v = &output
+		}
 		codec, profile, depth, height := v.Codec, v.Profile, v.BitDepth, v.Height
 		videoRange = "SDR"
 		if !d.VideoCopy {

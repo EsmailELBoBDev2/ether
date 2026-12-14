@@ -382,6 +382,10 @@ func plainVideoRangeType(stream *core.StreamInfo) (string, bool) {
 // stays unknown on the output and a playable title is refused.
 func stampEncodedVideoRange(s *core.StreamInfo, d core.Decision) {
 	if d.VideoCopy {
+		if d.ConvertDolbyVision {
+			*s = transcode.OutputDV81(s)
+			return
+		}
 		if !d.StripDolbyVision {
 			return
 		}
@@ -471,6 +475,16 @@ func applyProfileRangeCaps(caps core.ClientCaps) core.ClientCaps {
 		}
 		// ApplyConditions say when a codec profile applies (Wholphin lists
 		// the ranges it cannot play there), not which ranges are playable.
+	}
+	if !caps.DV81Declared && caps.Protocol != "vela" && !caps.ExplicitNoHDR && !caps.DolbyVisionBaseOnly && !(caps.DVProfilesExplicit && len(caps.DVProfiles) == 0) {
+		// Some clients send an allowed set in a NotEquals condition.
+		for _, codec := range caps.Profiles.Codecs {
+			for _, cond := range codec.Conditions {
+				if strings.EqualFold(cond.Property, "VideoRangeType") && strings.EqualFold(cond.Operator, "NotEquals") && strings.Contains(cond.Value, "|") && profileEqualsAny("DOVIWithHDR10", cond.Value) {
+					caps.DV81Declared = profileAllowsVideoRange(caps.Profiles, "DOVIWithHDR10")
+				}
+			}
+		}
 	}
 	if !listed && !caps.ExplicitNoHDR {
 		hasVideo := false
@@ -596,7 +610,12 @@ func noteProfileRange(caps *core.ClientCaps, cond core.ClientProfileCondition) b
 			if allowDV {
 				caps.DolbyVision = true
 			}
-		case "DOVIWITHHDR10", "DOVIWITHHLG", "DOVIWITHHDR10PLUS", "DOVIWITHELHDR10PLUS":
+		case "DOVIWITHHDR10", "DOVIWITHHDR10PLUS":
+			if allowDV && caps.Protocol != "vela" {
+				caps.DV81Declared = true
+			}
+			fallthrough
+		case "DOVIWITHHLG", "DOVIWITHELHDR10PLUS":
 			if allowHDR {
 				caps.HDR10 = true
 			}
@@ -1106,7 +1125,7 @@ func profileDeliveryAllowed(p *core.ClientCapabilityProfiles, d core.Decision, i
 				s.BitrateKbps = videoKbps
 				s.ReferenceFrames = nil
 				stampEncodedVideoRange(s, d)
-			} else if d.StripDolbyVision {
+			} else if d.StripDolbyVision || d.ConvertDolbyVision {
 				stampEncodedVideoRange(s, d)
 			}
 			if d.Container == transcode.ContainerFMP4 {
@@ -1490,6 +1509,9 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 			}
 			opts := req.Intent.Options
 			opts.DirectPlay = false
+			if candidate.Delivery == "dash" {
+				opts.Protocol = core.ProtocolDASH
+			}
 			if progressive {
 				opts.Protocol = core.ProtocolHTTP
 				switch {

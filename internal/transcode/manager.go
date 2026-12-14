@@ -797,9 +797,10 @@ func (m *Manager) policyFor(st *hardwareState) Policy {
 	// libx265 is too slow for real-time 4K/1080p transcodes on most CPUs,
 	// so only a hardware HEVC encoder makes HEVC (and kept HDR) a target.
 	return Policy{
-		RemoteMaxBitrateKbps: remote,
-		HEVCEncoder:          hevcHW,
-		HEVCHardware:         hevcHW,
+		RemoteMaxBitrateKbps:  remote,
+		HEVCEncoder:           hevcHW,
+		HEVCHardware:          hevcHW,
+		DolbyVisionConversion: st != nil && st.doviTool != "",
 	}
 }
 
@@ -1056,6 +1057,10 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	default:
 		return nil, fmt.Errorf("transcode: StartHLS: unknown decision kind %q", d.Kind)
 	}
+	if d.ConvertDolbyVision && (!d.VideoCopy || proto != core.ProtocolHLS || d.Container != ContainerFMP4 || hw.doviTool == "") {
+		d.StripDolbyVision = d.VideoCopy
+		d.ConvertDolbyVision = false
+	}
 	if proto == core.ProtocolDASH {
 		d = dashDecision(req.Info, d)
 	}
@@ -1194,6 +1199,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			replayProbe = replayOpeningProbe{}
 			healTimestamps = heal
 			d.Kind, d.VideoCopy, d.VideoCodec = core.DecisionTranscode, false, "h264"
+			d.ConvertDolbyVision = false
 			if heal {
 				d.Reason += "; sampled timestamp discontinuity; healing video clock"
 			} else {

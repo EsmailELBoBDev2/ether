@@ -110,7 +110,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		}
 		slots, err := s.versionSlots(ctx, req, limit, false)
 		search, complete := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
-		if complete && !search.incomplete {
+		if complete && search.completeForVersionSlots() {
 			slots = slices.DeleteFunc(slots, func(slot core.ReleaseVariant) bool {
 				return !slot.Auto && !slices.ContainsFunc(cached, func(v core.ReleaseVariant) bool { return v.ID == slot.ID })
 			})
@@ -149,7 +149,7 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 		versions = s.filterCachedLocalVariants(ctx, req, versions)
 		if core.ColdDetail(ctx, req.Title.Key) {
 			entry, found := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title)))
-			searchWarm := found && !entry.incomplete
+			searchWarm := found && entry.completeForVersionSlots()
 			if !fresh || len(versions) == 0 || versions[0].Release.ID == versions[0].ID {
 				// The already-cached search or a native local file can supply tracks
 				// before a background version snapshot exists. Plugin ranking remains
@@ -418,7 +418,7 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		key := searchCacheKey(search)
 		entry, ok := s.searchEntry(key)
 		var live []core.Release
-		if (!ok || entry.incomplete) && allowLive {
+		if (!ok || !entry.completeForVersionSlots()) && allowLive {
 			live = s.peekLiveSearch(key)
 			// The search publishes its cache entry before retiring the live
 			// search. Recheck after sampling live so that a refill finishing
@@ -427,12 +427,11 @@ func (s *Service) evalVersionSlots(ctx context.Context, req core.ResolveRequest,
 		}
 		if ok {
 			results = slices.Clone(entry.results)
-			searchWarm = !entry.incomplete
+			searchWarm = entry.completeForVersionSlots()
 			if searchWarm {
 				searchExpires = entry.expires
 				completeEmpty = len(entry.results) == 0
-			}
-			if entry.incomplete {
+			} else {
 				partialLive = true
 			}
 		}

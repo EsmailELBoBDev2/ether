@@ -158,7 +158,7 @@ func (s *Service) precheckVersionSlots(ctx context.Context, req core.ResolveRequ
 	key := searchCacheKey(s.titleSearchRequest(req.Title))
 	complete := func() bool {
 		entry, ok := s.searchEntry(key)
-		return ok && !entry.incomplete
+		return ok && entry.completeForVersionSlots()
 	}
 	filled := func(vs []core.ReleaseVariant) int {
 		n := 0

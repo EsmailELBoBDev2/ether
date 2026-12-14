@@ -62,7 +62,7 @@ func (s *Service) startSearchRefill(title *core.Title, req core.SearchRequest, p
 		return nil
 	}
 	entry, cached := s.searchEntryFor(req)
-	if cached && (!play || !entry.incomplete) {
+	if cached && (play && !entry.incomplete || !play && !entry.emptyFromSharedSearch()) {
 		return nil
 	}
 	if s.refills == nil {

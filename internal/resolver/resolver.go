@@ -290,6 +290,7 @@ type searchCacheEntry struct {
 	forgotten       bool
 	incomplete      bool
 	incompleteScope string
+	sharedSearch    bool
 	refreshed       time.Time
 	results         []core.Release
 	// private holds the private copies the search saw
@@ -304,6 +305,14 @@ type searchCacheEntry struct {
 	// without a request (core.NoteSearchGap): the earliest time one of
 	// them can be asked again, when the entry expires.
 	gapUntil time.Time
+}
+
+func (e searchCacheEntry) emptyFromSharedSearch() bool {
+	return e.sharedSearch && len(e.results) == 0
+}
+
+func (e searchCacheEntry) completeForVersionSlots() bool {
+	return !e.incomplete && !e.emptyFromSharedSearch()
 }
 
 // serves reports whether e answers req. Each part of the enrichment a
@@ -3026,6 +3035,10 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 	ls, _ := ctx.Value(liveSearchContextKey{}).(*liveSearch)
 	finishLive := func(results []core.Release) { s.finishLiveSearch(ls, results) }
 	early, _ := ctx.Value(searchPreparationKey{}).(*searchPreparation)
+	write, refill := ctx.Value(refillSearchContextKey{}).(*searchWrite)
+	if refill && ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
 	readCache := func() (searchCacheEntry, bool) {
 		if fresh {
 			return searchCacheEntry{}, false
@@ -3048,7 +3061,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		return cached
 	}
 	usableCache := func(entry searchCacheEntry, ok bool) bool {
-		if !ok {
+		if !ok || (refill && entry.emptyFromSharedSearch()) {
 			return false
 		}
 		if !entry.incomplete || core.CachedIndexerSearch(ctx) {
@@ -3084,11 +3097,13 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		results, err := s.indexer.Search(core.WithCachedIndexerSearch(searchCtx), req)
 		results = s.normalizeSearchResults(req, s.stripNativeLocalFiles(results))
 		incomplete, gapUntil := s.searchCoverage(coverage, results)
-		write, refill := ctx.Value(refillSearchContextKey{}).(*searchWrite)
 		// A refill can publish a complete cached answer, including an
 		// empty one. Source cache misses report a gap or an error and
 		// leave the configured version placeholders in place.
-		if len(results) == 0 && err == nil && (!refill || incomplete || ctx.Err() != nil) {
+		if refill && err == nil {
+			err = ctx.Err()
+		}
+		if len(results) == 0 && err == nil && (!refill || incomplete) {
 			err = core.ErrForegroundOnly
 		}
 		if incomplete || err != nil {
@@ -3313,6 +3328,9 @@ func (s *Service) searchCoverage(coverage *core.SearchCoverage, results []core.R
 
 // publishSearchAnswer records the shared fleet answer before waking followers.
 func (s *Service) publishSearchAnswer(ctx context.Context, ls *liveSearch, entry searchCacheEntry) {
+	// Play callers can reuse the shared answer. A picker refill must confirm
+	// an empty answer against its own query before removing configured slots.
+	entry.sharedSearch = ls.sharePlay
 	// A drawer's episode search can include rows derived from a season
 	// answer. Keep those results out of the per-episode cache.
 	if core.SeasonLookupFrom(ctx) == nil || entry.req.Type != core.TypeEpisode || entry.req.Episode <= 0 {
@@ -3337,6 +3355,11 @@ func (s *Service) storeSearchCacheEntry(entry searchCacheEntry, write *searchWri
 	}
 	now := s.now()
 	old := s.searchCache[key]
+	// A shared Play search can finish after the refill confirmed the empty answer.
+	if entry.emptyFromSharedSearch() && old.completeForVersionSlots() && len(old.results) == 0 && now.Before(old.expires) && old.serves(entry.req) {
+		s.mu.Unlock()
+		return
+	}
 	if entry.incomplete && (old.forgotten || (!old.incomplete && len(old.results) > 0 && now.Before(old.expires) && old.serves(entry.req))) {
 		s.mu.Unlock()
 		return

@@ -380,7 +380,7 @@ func (s *Service) WatchVersionSlots(
 	}
 
 	emitComplete := func() (bool, error) {
-		if entry, ok := s.searchEntry(key); ok && !entry.incomplete {
+		if entry, ok := s.searchEntry(key); ok && entry.completeForVersionSlots() {
 			return true, emitSlots(slices.Clone(entry.results), true)
 		}
 		return false, nil
@@ -393,7 +393,7 @@ func (s *Service) WatchVersionSlots(
 	emittedIncomplete := false
 	for ls == nil && waitForSearch != nil {
 		if !emittedIncomplete {
-			if entry, ok := s.searchEntry(key); ok && entry.incomplete {
+			if entry, ok := s.searchEntry(key); ok && !entry.completeForVersionSlots() {
 				if err := emitSlots(slices.Clone(entry.results), false); err != nil {
 					return err
 				}
@@ -428,8 +428,8 @@ func (s *Service) WatchVersionSlots(
 
 	if ls == nil {
 		if entry, ok := s.searchEntry(key); ok {
-			if !emittedIncomplete || !entry.incomplete {
-				return emitSlots(slices.Clone(entry.results), !entry.incomplete)
+			if complete := entry.completeForVersionSlots(); !emittedIncomplete || complete {
+				return emitSlots(slices.Clone(entry.results), complete)
 			}
 			return nil
 		}
@@ -442,7 +442,7 @@ func (s *Service) WatchVersionSlots(
 		snap, rev, done, ch := ls.snapshot()
 		if done {
 			if entry, ok := s.searchEntry(key); ok {
-				return emitSlots(slices.Clone(entry.results), !entry.incomplete)
+				return emitSlots(slices.Clone(entry.results), entry.completeForVersionSlots())
 			}
 			if !emitted || rev != lastRev {
 				return emitSlots(snap, false)

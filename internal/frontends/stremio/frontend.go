@@ -105,19 +105,19 @@ type instance struct {
 
 const catalogPageTTL = 15 * time.Second
 
-// catalogPages keeps one encoded catalog body per viewer and page freshness
+// catalogPages keeps authorized catalogue cards per viewer, device and page freshness
 // for up to catalogPageTTL. A catalogue, policy, or grant change drops it
 // immediately; the TTL ensures model builds and hourly rotations expire it.
-// The body is the response already authorized for that viewer.
+// Artwork is rendered separately for each request.
 type catalogPages struct {
 	mu      sync.Mutex
-	entries map[string]catalogPage
+	entries map[catalogQueryKey]catalogPage
 }
 
 type catalogPage struct {
 	fresh       frontend.PageFreshness
 	at          time.Time
-	body        []byte
+	cards       []catalogCard
 	impressions []frontend.NeutralImpression
 }
 

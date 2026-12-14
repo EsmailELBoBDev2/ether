@@ -1,11 +1,9 @@
 package stremio
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 
 	"net/http"
@@ -164,14 +162,19 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	extra := r.URL.Query()
 	if r.PathValue("extra") != "" {
 		parts := strings.SplitN(strings.Trim(r.URL.EscapedPath(), "/"), "/", 5)
-		if len(parts) != 5 || strings.Contains(parts[4], "/") || !strings.HasSuffix(r.PathValue("extra"), ".json") {
+		if len(parts) != 5 || strings.Contains(parts[4], "/") || !strings.HasSuffix(strings.TrimSuffix(r.PathValue("extra"), "/"), ".json") {
 			http.NotFound(w, r)
 			return
 		}
 		// Parse the escaped query segment, including literal punctuation in values.
 		raw := parts[4]
-		for _, suffix := range []string{".json", "%2Ejson", "%2ejson"} {
-			raw = strings.TrimSuffix(raw, suffix)
+		// Drop the five decoded suffix bytes without decoding any value.
+		for range ".json" {
+			if len(raw) >= 3 && raw[len(raw)-3] == '%' {
+				raw = raw[:len(raw)-3]
+			} else {
+				raw = raw[:len(raw)-1]
+			}
 		}
 		extra, err = url.ParseQuery(raw)
 		if err != nil {
@@ -194,15 +197,17 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		q.Filter.Genres = []string{genre}
 	}
 	device := deviceFor(credential)
-	fresh, cacheKey := i.catalogCacheKey(viewer, typ, catalogID, extra, q)
-	recorder, reportsRows := i.host.Experience.(frontend.DeliveredRowRecorder)
-	if page, ok := i.cachedCatalog(cacheKey, fresh); ok && collectionKey == 0 {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(page.body)
-		if reportsRows {
-			recorder.RecordDeliveredRows(viewer, page.impressions)
+	key := catalogQueryKey{viewerID: viewer.ID, deviceID: device.ID, typ: typ, id: catalogID,
+		skip: q.Offset, genre: extra.Get("genre"), search: extra.Get("search")}
+	var fresh frontend.PageFreshness
+	if i.host.PageFreshness != nil {
+		fresh = i.host.PageFreshness()
+	}
+	if collectionKey == 0 {
+		if page, ok := i.cachedCatalog(key, fresh); ok {
+			i.renderCatalog(w, r, credential, viewer, device, typ, page)
+			return
 		}
-		return
 	}
 	var titles []frontend.Title
 	var cards []catalogCard
@@ -249,9 +254,18 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if titles != nil {
-		cards, _ = i.catalogCards(r, viewer, titles)
+		cards, err = i.catalogCards(r, viewer, titles)
 	}
-	titles = make([]frontend.Title, 0, len(cards))
+	page := catalogPage{cards: cards, impressions: impressions}
+	if collectionKey == 0 && err == nil {
+		i.storeCatalog(key, fresh, page)
+	}
+	i.renderCatalog(w, r, credential, viewer, device, typ, page)
+}
+
+func (i *instance) renderCatalog(w http.ResponseWriter, r *http.Request, credential string, viewer *frontend.Viewer, device frontend.Device, typ string, page catalogPage) {
+	cards := page.cards
+	titles := make([]frontend.Title, 0, len(cards))
 	var previewItems []frontend.Title
 	for _, card := range cards {
 		titles = append(titles, card.title)
@@ -280,18 +294,9 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		metas = append(metas, meta)
 	}
-	var body bytes.Buffer
-	if err := json.NewEncoder(&body).Encode(map[string]any{"metas": metas}); err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if collectionKey == 0 {
-		i.storeCatalog(cacheKey, fresh, body.Bytes(), impressions)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(body.Bytes())
-	if reportsRows {
-		recorder.RecordDeliveredRows(viewer, impressions)
+	writeJSON(w, map[string]any{"metas": metas})
+	if recorder, ok := i.host.Experience.(frontend.DeliveredRowRecorder); ok && len(page.impressions) != 0 {
+		recorder.RecordDeliveredRows(viewer, page.impressions)
 	}
 }
 
@@ -572,22 +577,13 @@ func (i *instance) seriesCards(r *http.Request, viewer *frontend.Viewer, device 
 	return out, nil
 }
 
-func (i *instance) catalogCacheKey(viewer *frontend.Viewer, typ, catalogID string, extra url.Values, q frontend.ItemQuery) (frontend.PageFreshness, string) {
-	var fresh frontend.PageFreshness
-	if i.host.PageFreshness != nil {
-		fresh = i.host.PageFreshness()
-	}
-	genre := ""
-	if len(q.Filter.Genres) > 0 {
-		genre = q.Filter.Genres[0]
-	}
-	key := strings.Join([]string{
-		strconv.FormatInt(viewer.ID, 10), typ, catalogID, strconv.Itoa(q.Offset), genre, extra.Get("search"),
-	}, "|")
-	return fresh, key
+type catalogQueryKey struct {
+	viewerID                         int64
+	deviceID, typ, id, genre, search string
+	skip                             int
 }
 
-func (i *instance) cachedCatalog(key string, fresh frontend.PageFreshness) (catalogPage, bool) {
+func (i *instance) cachedCatalog(key catalogQueryKey, fresh frontend.PageFreshness) (catalogPage, bool) {
 	if i.host.PageFreshness == nil {
 		return catalogPage{}, false
 	}
@@ -603,7 +599,7 @@ func (i *instance) cachedCatalog(key string, fresh frontend.PageFreshness) (cata
 	return ent, true
 }
 
-func (i *instance) storeCatalog(key string, fresh frontend.PageFreshness, body []byte, impressions []frontend.NeutralImpression) {
+func (i *instance) storeCatalog(key catalogQueryKey, fresh frontend.PageFreshness, page catalogPage) {
 	if i.host.PageFreshness == nil {
 		return
 	}
@@ -611,7 +607,7 @@ func (i *instance) storeCatalog(key string, fresh frontend.PageFreshness, body [
 	i.pages.mu.Lock()
 	defer i.pages.mu.Unlock()
 	if i.pages.entries == nil {
-		i.pages.entries = map[string]catalogPage{}
+		i.pages.entries = map[catalogQueryKey]catalogPage{}
 	}
 	if len(i.pages.entries) >= 128 {
 		for k, ent := range i.pages.entries {
@@ -620,8 +616,9 @@ func (i *instance) storeCatalog(key string, fresh frontend.PageFreshness, body [
 			}
 		}
 		if len(i.pages.entries) >= 128 {
-			i.pages.entries = map[string]catalogPage{}
+			i.pages.entries = map[catalogQueryKey]catalogPage{}
 		}
 	}
-	i.pages.entries[key] = catalogPage{fresh: fresh, at: now, body: append([]byte(nil), body...), impressions: impressions}
+	page.fresh, page.at = fresh, now
+	i.pages.entries[key] = page
 }

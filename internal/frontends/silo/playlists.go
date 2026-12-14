@@ -3,6 +3,7 @@ package silo
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -52,16 +53,27 @@ func (i *instance) playlists(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	page, err := library.Playlists(r.Context(), viewer, frontend.PageQuery{Limit: 500})
+	offset, limit, revision, ok := playlistPageRequest(w, r, true)
+	if !ok {
+		return
+	}
+	page, err := library.Playlists(r.Context(), viewer, frontend.PageQuery{Offset: offset, Limit: limit})
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if revision != "" && revision != page.Revision {
+		http.Error(w, "Playlist list changed. Start again.", http.StatusBadRequest)
 		return
 	}
 	items := make([]any, 0, len(page.Items))
 	for _, playlist := range page.Items {
 		items = append(items, map[string]any{"id": ids.RatingKeyGUID(playlist.Key), "name": playlist.Title, "count": len(playlist.Items), "smart": playlist.Smart})
 	}
-	reply(w, http.StatusOK, map[string]any{"playlists": items})
+	reply(w, http.StatusOK, map[string]any{
+		"playlists": items,
+		"page":      playlistContinuation(offset, len(items), page.Total, page.Revision),
+	})
 }
 
 func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
@@ -84,16 +96,22 @@ func (i *instance) playlist(w http.ResponseWriter, r *http.Request) {
 		writePlaylistSummary(w, playlist)
 		return
 	}
-	page, err := library.Playlists(r.Context(), viewer, frontend.PageQuery{Limit: 500})
-	if err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	for _, playlist := range page.Items {
-		if playlist.Key == key {
-			writePlaylistSummary(w, &playlist)
+	for offset := 0; ; {
+		page, err := library.Playlists(r.Context(), viewer, frontend.PageQuery{Offset: offset, Limit: maxPlaylistPageSize})
+		if err != nil {
+			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		for _, playlist := range page.Items {
+			if playlist.Key == key {
+				writePlaylistSummary(w, &playlist)
+				return
+			}
+		}
+		if len(page.Items) == 0 || len(page.Items) >= page.Total-offset {
+			break
+		}
+		offset += len(page.Items)
 	}
 	http.NotFound(w, r)
 }
@@ -150,8 +168,12 @@ func (i *instance) playlistItems(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	offset, limit, _, ok := playlistPageRequest(w, r, false)
+	if !ok {
+		return
+	}
 	r = r.WithContext(frontend.WithRequestMemo(r.Context()))
-	page, err := i.host.Experience.Children(r.Context(), viewer, device(r), key, frontend.ItemQuery{Limit: 500})
+	page, err := i.host.Experience.Children(r.Context(), viewer, device(r), key, frontend.ItemQuery{Offset: offset, Limit: limit})
 	if err != nil {
 		writeSiloPlaylistError(w, err)
 		return
@@ -167,8 +189,13 @@ func (i *instance) playlistItems(w http.ResponseWriter, r *http.Request) {
 	}
 	artwork := i.playlistArtwork(r, token, page.Items)
 	items := make([]any, 0, len(page.Items))
-	for _, title := range page.Items {
+	for index, title := range page.Items {
 		item := i.titleDTO(r, title, states[title.Key])
+		if index < len(page.PlaylistStorageIDs) && page.PlaylistStorageIDs[index] > 0 {
+			item["entry_id"] = playlistEntryPrefix + strconv.FormatInt(page.PlaylistStorageIDs[index], 10)
+		} else if index < len(page.PlaylistOccurrences) {
+			item["entry_id"] = ids.RatingKeyGUID(title.Key) + "#" + strconv.Itoa(page.PlaylistOccurrences[index])
+		}
 		if signed, ok := artwork[title.Key]; ok {
 			i.paintCatalogArtwork(r, signed, item)
 			var backdrops []string
@@ -185,7 +212,47 @@ func (i *instance) playlistItems(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	reply(w, http.StatusOK, map[string]any{"items": items, "page": map[string]any{"has_more": page.Total > len(page.Items), "next_cursor": nil}})
+	reply(w, http.StatusOK, map[string]any{"items": items, "page": playlistContinuation(offset, len(items), page.Total, "")})
+}
+
+const maxPlaylistPageSize = 500
+
+func playlistPageRequest(w http.ResponseWriter, r *http.Request, withRevision bool) (offset, limit int, revision string, ok bool) {
+	query := r.URL.Query()
+	limit = maxPlaylistPageSize
+	if raw := query.Get("limit"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value <= 0 {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return 0, 0, "", false
+		}
+		limit = min(value, maxPlaylistPageSize)
+	}
+	if cursor := query.Get("cursor"); cursor != "" {
+		if withRevision {
+			cursor, revision, _ = strings.Cut(cursor, ".")
+		}
+		value, err := strconv.Atoi(cursor)
+		if err != nil || value < 0 || value > math.MaxInt-limit {
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return 0, 0, "", false
+		}
+		offset = value
+	}
+	return offset, limit, revision, true
+}
+
+func playlistContinuation(offset, count, total int, revision string) map[string]any {
+	page := map[string]any{"has_more": false, "next_cursor": nil}
+	if count > 0 && count < total-offset {
+		cursor := strconv.Itoa(offset + count)
+		if revision != "" {
+			cursor += "." + revision
+		}
+		page["has_more"] = true
+		page["next_cursor"] = cursor
+	}
+	return page
 }
 
 func (i *instance) playlistArtwork(r *http.Request, token string, titles []frontend.Title) map[frontend.RatingKey][]frontend.GrantedImage {

@@ -360,6 +360,8 @@ type Page struct {
 	Total int
 	// PlaylistOccurrences parallels Items for pages over a stored playlist.
 	PlaylistOccurrences []int
+	// PlaylistStorageIDs parallels Items. Zero means no persistent member ID.
+	PlaylistStorageIDs []int64
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool

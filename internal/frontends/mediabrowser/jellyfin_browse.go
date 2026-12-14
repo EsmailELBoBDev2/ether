@@ -304,6 +304,10 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 		}
 		setMissing(item, "AirDays", []string{})
 		setMissing(item, "MediaType", "Unknown")
+		// Library collages are built in the background. Keep the same
+		// nullable artwork fields while the parent image is unavailable.
+		setMissing(item, "ParentPrimaryImageItemId", nil)
+		setMissing(item, "ParentPrimaryImageTag", nil)
 		if title.Status != "" {
 			setMissing(item, "Status", jellyfinSeriesStatus(title.Status))
 		}

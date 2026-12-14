@@ -31,6 +31,11 @@ WITH s AS (
  JOIN auth_users b ON b.id=f.viewer_id
  WHERE f.access_hash=? AND f.device_id=? AND f.surface='vela' AND f.revoked=0 AND g.revoked=0
  AND f.absolute_expiry>? AND f.idle_expiry>? AND g.expires>? AND a.active=1 AND b.active=1
+ AND NOT EXISTS (
+  SELECT 1 FROM identity_refresh_families other
+  WHERE other.access_hash=f.access_hash AND other.surface=f.surface AND other.device_id=f.device_id
+  AND other.revoked=0 AND other.id<>f.id
+ )
 )
 SELECT u.id,u.username,u.title,p.password_hash,p.revision,s.active_id,s.anchor_id,s.family_id,s.session_id,s.generation,s.absolute_expiry
 FROM s JOIN auth_users u ON u.active=1 AND u.origin<>'dlna_guest'

@@ -17,6 +17,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
+const profileRevocationPoll = 2 * time.Second
+
 func (i *instance) profileIdentity() (frontend.ProfileSwitchIdentity, bool) {
 	id, ok := i.host.Identity.(frontend.ProfileSwitchIdentity)
 	return id, ok && id.ProfileSwitchingAvailable()
@@ -205,7 +207,7 @@ func (i *instance) watchProfileScope(parent context.Context, scope string, d fro
 		revoked, unwatch := i.watchProfileRevocation(scope)
 		defer unwatch()
 
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(profileRevocationPoll)
 		defer ticker.Stop()
 		for {
 			select {

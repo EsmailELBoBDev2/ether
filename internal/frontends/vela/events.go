@@ -28,7 +28,7 @@ func (i *instance) watchSession(viewer *frontend.Viewer, device frontend.Device,
 		interval := 15 * time.Second
 		_, profileSwitching := i.profileIdentity()
 		if profileSwitching {
-			interval = 2 * time.Second
+			interval = profileRevocationPoll
 		}
 		revoked, unwatch := i.watchProfileRevocation(scope)
 		defer unwatch()

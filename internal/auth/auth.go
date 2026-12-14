@@ -99,8 +99,8 @@ CREATE UNIQUE INDEX auth_users_one_owner ON auth_users(is_owner) WHERE is_owner=
 	// logical-restore history reads it from this SQL.
 	store.Register("auth", 9, `ALTER TABLE auth_users RENAME COLUMN allowed_sections TO allowed_libraries;`)
 	// v0.3.19: MediaBrowser IsHidden policy persists on the viewer row.
-	store.Register("auth", 11, `ALTER TABLE auth_users ADD COLUMN plex_home_pin INTEGER;`)
 	store.Register("auth", 10, `ALTER TABLE auth_users ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;`)
+	store.Register("auth", 11, `ALTER TABLE auth_users ADD COLUMN plex_home_pin INTEGER;`)
 
 }
 

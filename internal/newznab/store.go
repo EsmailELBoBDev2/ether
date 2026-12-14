@@ -367,6 +367,8 @@ func (c *Client) reserveRequest(ctx context.Context, kind string, timeout time.D
 	return reserveBudget(c, ctx, kind, timeout)
 }
 
+var errBudgetLeaseHeld = fmt.Errorf("%w: another request is holding the last budget slot", core.ErrIndexerHostBusy)
+
 // reserveBudget is the shared ceiling gate for backend and guarded HTTP
 // requests. It claims a slot atomically across nodes. Guarded HTTP returns
 // the slot if the request never went out.
@@ -451,15 +453,42 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		if _, _, held := refused(snap.withPending()); held {
 			// Another request holds the last slot. A cancellation or expired
 			// lease can free it before midnight.
-			return fmt.Errorf("indexer %q: %w", name, core.ErrIndexerHostBusy)
+			return fmt.Errorf("indexer %q: %w", name, errBudgetLeaseHeld)
 		}
 		return nil
 	}
 	var finish func(bool) (bool, error)
-	if c.db == nil {
-		finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
-	} else {
-		finish, err = c.reserveDBBudget(ctx, ep, day, kind, feed, timeout, check)
+	claimCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		claimCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	for delay := 10 * time.Millisecond; ; delay = min(2*delay, 250*time.Millisecond) {
+		if c.db == nil {
+			finish, err = c.reserveMemoryBudget(ep, day, kind, feed, timeout > 0, check)
+		} else {
+			finish, err = c.reserveDBBudget(claimCtx, ep, day, kind, feed, timeout, check)
+		}
+		if timeout <= 0 || !errors.Is(err, errBudgetLeaseHeld) {
+			break
+		}
+		// Keep the original availability receipt while waiting. The holder
+		// may return the slot, or spend it and make the refusal definitive.
+		timer := time.NewTimer(delay)
+		select {
+		case <-claimCtx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+		if claimCtx.Err() != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			break
+		}
+		at = c.now()
+		day = at.UTC().Format("2006-01-02")
 	}
 	if err != nil {
 		if !background && refusedBound.limit > 0 && errors.Is(err, core.ErrBudgetExhausted) {

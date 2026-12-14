@@ -46,6 +46,9 @@ func (e *Engine) segment(ctx context.Context, r *release, pf *postedFile, i int,
 		prio = core.PriorityPrefetch
 	}
 	seg, err := e.segmentRaw(ctx, r, pf, i, prio, fo)
+	if fo.onMissing != nil && isMissing(err) && ctx.Err() == nil {
+		fo.onMissing()
+	}
 	if fo.noRepair || !e.repairOptions().Enabled {
 		return seg, err
 	}

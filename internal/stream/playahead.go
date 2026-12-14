@@ -207,7 +207,7 @@ func (s *source) playAheadBatch() (again bool, err error) {
 			}
 		}
 	}()
-	err = s.e.prefetchRangeN(batchCtx, s.rel, s.plan, s.fo.cacheID, from, to-from, rangeOpts{parallel: parallel, meter: &s.meter, drain: true, failFast: true})
+	err = s.e.prefetchRangeN(batchCtx, s.rel, s.plan, s.fo.cacheID, from, to-from, s.playAheadFetchOpts(batchCtx, c, parallel))
 	cancel()
 	<-watched
 	if s.ctx.Err() != nil {
@@ -351,7 +351,7 @@ func (s *source) playAheadRun() (again bool, err error) {
 				defer cancel()
 				// failFast: a failure ends the chunk (and the run) at once,
 				// even with a stalled article after it in the chunk.
-				ferr := s.e.prefetchRangeN(chunkCtx, s.rel, s.plan, s.fo.cacheID, sp.from, sp.to-sp.from, rangeOpts{parallel: 1, meter: &s.meter, drain: true, failFast: true})
+				ferr := s.e.prefetchRangeN(chunkCtx, s.rel, s.plan, s.fo.cacheID, sp.from, sp.to-sp.from, s.playAheadFetchOpts(chunkCtx, c, 1))
 				mu.Lock()
 				inflight--
 				switch {
@@ -384,6 +384,13 @@ func (s *source) playAheadRun() (again bool, err error) {
 		if s.ctx.Err() != nil {
 			return false, s.ctx.Err()
 		}
+	}
+}
+
+func (s *source) playAheadFetchOpts(ctx context.Context, c *cursor, parallel int) rangeOpts {
+	return rangeOpts{
+		parallel: parallel, meter: &s.meter, drain: true, failFast: true,
+		missing: func(begin, end int64) { s.reportReadAheadGap(ctx, c, begin, end) },
 	}
 }
 

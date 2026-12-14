@@ -101,6 +101,7 @@ type fetchOpts struct {
 	burstUntil     time.Time
 	parallel       int                   // independent bulk-reader window concurrency
 	repairValid    func() bool           // readahead cursor still needs this work
+	onMissing      func()                // speculative caller found a gap, before repair
 	cacheID        string                // release ID for the disk cache; "" = don't use it
 	meter          *deliveryMeter        // the source this fetch delivers for; nil = none
 	afterJump      bool                  // let a forward jump bypass the stream wait on a raised flight

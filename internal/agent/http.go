@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/httpjson"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +11,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/httpjson"
 )
 
 // OwnerPrincipal is the console owner principal. The mount in
@@ -28,7 +29,7 @@ func consolePrincipal(r *http.Request) tools.Principal {
 
 // Handler returns the /api/agent subtree (prefix already stripped).
 func (s *Service) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := &route.Mux{}
 	mux.HandleFunc("POST /turn", s.handleTurn)
 	mux.HandleFunc("GET /threads", s.handleThreads)
 	mux.HandleFunc("GET /threads/{id}/messages", s.handleMessages)

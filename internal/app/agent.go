@@ -7,6 +7,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/agent"
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/httpjson"
 	"github.com/braedonsaunders/ether/internal/llm"
 )
@@ -41,15 +42,16 @@ func (a *App) agentHandlers(m map[string]http.Handler) {
 	if a.agentRT == nil || a.agentRT.svc == nil {
 		return
 	}
-	handler := a.agentRT.svc.Handler()
-	m["agent"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		access, _ := admin.RequestAccess(r.Context())
-		if !access.Owner && (r.Method != http.MethodGet || r.URL.Path != "/status") {
-			httpjson.Write(w, http.StatusForbidden, map[string]any{
-				"error": map[string]string{"message": "Sign in as the owner to use Ask Ether."},
-			})
-			return
-		}
-		handler.ServeHTTP(w, r)
+	m["agent"] = route.Wrap(a.agentRT.svc.Handler(), func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			access, _ := admin.RequestAccess(r.Context())
+			if !access.Owner && (r.Method != http.MethodGet || r.URL.Path != "/status") {
+				httpjson.Write(w, http.StatusForbidden, map[string]any{
+					"error": map[string]string{"message": "Sign in as the owner to use Ask Ether."},
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	})
 }

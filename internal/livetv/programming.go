@@ -106,12 +106,8 @@ func calendarBlocks(c Channel, day time.Time) []calendarBlock {
 
 // A cursor is local to one calendar slot and one source. The saved calendar
 // determines their identity even when weekday masks change the winning spans.
-type stripKey struct {
-	slot   int
-	source *ProgramSource
-}
-
-type stripPositions map[stripKey]*int
+// The slot and nested source path are stable within a programming revision.
+type stripPositions map[string]*int
 
 type stripSequence struct {
 	items    []Item
@@ -207,7 +203,7 @@ func mixProgramming(sources []ProgramSource, fallback []Item, c Channel, day tim
 			}
 			var position *int
 			if !civilDay(day, day.Location()).Before(stripStart(c, *s, slot.date, day.Location())) {
-				key := stripKey{slot.slot, s}
+				key := fmt.Sprintf("%d%s", slot.slot, childPath)
 				position = cursors[key]
 				if position == nil {
 					position = new(int)

@@ -115,15 +115,9 @@ func (h programmeHistory) ready(key core.RatingKey, at time.Time, gap time.Durat
 func scheduleCalendar(c Channel, from, until time.Time, loc *time.Location) []Programme {
 	period := channelRepeatPeriod(c, loc)
 	first := civilDay(from, loc)
-	anchor := firstRecurringStripDay(c, loc)
+	anchor := stripAnchor(c, loc, period)
 	if anchor.IsZero() {
 		return scheduleRepeatCalendar(c, from, until, loc, period)
-	}
-	// The cursor depends on the actual airings, including repeat limits and
-	// breaks. Replay saved programming on demand from the first strip's
-	// anchor. Use one continuous history so each window gets the same chain.
-	if period.days > 0 {
-		anchor = period.start(anchor)
 	}
 	start := broadcastDay(anchor, loc)
 	if !until.After(start) {
@@ -136,8 +130,24 @@ func scheduleCalendar(c Channel, from, until time.Time, loc *time.Location) []Pr
 			before.momentHistory = &momentHistory{last: map[string]time.Time{}}
 		}
 		out = scheduleRepeatCalendar(before, from, start, loc, period)
+		first = anchor
 	}
-	return scheduleDays(out, c, anchor, from, until, loc, programmeHistory{last: map[core.RatingKey]time.Time{}}, make(stripPositions))
+
+	checkpointDay := stripWeek(anchor, first)
+	var checkpoint stripCheckpoint
+	if c.stripPlan != nil {
+		checkpoint = c.stripPlan.weeks[checkpointDay.Unix()]
+	}
+	if checkpointDay.After(anchor) && checkpoint.Positions == nil {
+		// Raw callers can render newly anchored channels. Older windows must
+		// arrive with a checkpoint so a cold read never replays channel history.
+		if first.After(anchor.AddDate(0, 0, stripCheckpointDays)) {
+			return out
+		}
+		checkpointDay = anchor
+	}
+	history, positions := checkpoint.resume(&c)
+	return scheduleDays(out, c, checkpointDay, from, until, loc, history, positions)
 }
 
 func scheduleRepeatCalendar(c Channel, from, until time.Time, loc *time.Location, period repeatPeriod) []Programme {

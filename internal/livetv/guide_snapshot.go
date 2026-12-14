@@ -344,6 +344,7 @@ func (s *Service) warmSingleVirtualChannel(ctx context.Context, c Channel, epoch
 			if prior != nil {
 				updated := *prior
 				updated.channel = c
+				updated.channel.stripPlan = prior.channel.stripPlan
 				updated.playbackChannel = refreshSnapshotMetadata(prior.playbackChannel, c)
 				s.publishVirtualGuideEntry(ctx, c.ID, epoch, &updated)
 				if shareableGuide(c) {
@@ -396,6 +397,7 @@ func (s *Service) warmSingleVirtualChannel(ctx context.Context, c Channel, epoch
 		if prior != nil {
 			updated := *prior
 			updated.channel = c
+			updated.channel.stripPlan = prior.channel.stripPlan
 			updated.playbackChannel = refreshSnapshotMetadata(prior.playbackChannel, c)
 			s.publishVirtualGuideEntry(ctx, c.ID, epoch, &updated)
 			if shareableGuide(c) {
@@ -1037,6 +1039,26 @@ func (s *Service) buildVirtualSnapshot(ctx context.Context, c Channel, now time.
 			until = now.Add(28*24*time.Hour + time.Hour)
 		}
 		gated := s.guideChannel(ctx, c)
+		// Attaching immutable plans should not affect the decision to share
+		// the raw and graphics render.
+		hasGraphics := !reflect.DeepEqual(c, gated)
+		start, end, insert := guideScheduleBounds(gated, from, until)
+		var err error
+		if timeline || hasGraphics {
+			gated, err = s.channelStripPlan(ctx, gated, start, end, true)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !timeline {
+			c, err = s.channelStripPlan(ctx, c, from, until, true)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !timeline && !hasGraphics {
+			gated = c
+		}
 		entry := &virtualGuideSnapshot{channel: c, playbackChannel: gated, recipe: recipe, built: now, from: from, until: until, revision: revision}
 		rawChannel := c
 		if timeline {
@@ -1044,8 +1066,7 @@ func (s *Service) buildVirtualSnapshot(ctx context.Context, c Channel, now time.
 		}
 		raw := Schedule(rawChannel, from, until)
 		playback, guide := raw, raw
-		if !timeline && !reflect.DeepEqual(c, gated) {
-			start, end, insert := guideScheduleBounds(gated, from, until)
+		if !timeline && hasGraphics {
 			rundown := Schedule(gated, start, end)
 			playback = rundown
 			if !start.Equal(from) || !end.Equal(until) {

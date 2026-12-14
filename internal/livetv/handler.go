@@ -537,7 +537,8 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 			ownerResult(w, ps, e)
 			return
 		}
-		ownerResult(w, Schedule(s.graphicsChannel(c), from, until), nil)
+		ps, err := s.scheduleWithStrips(r.Context(), s.graphicsChannel(c), from, until)
+		ownerResult(w, ps, err)
 	})
 	return gzipResponses(r)
 }

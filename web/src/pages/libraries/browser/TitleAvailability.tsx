@@ -436,7 +436,7 @@ function Sources({
   return (
     <section className="catalog-sources" aria-label={t("What Ether would play")}>
       <header>
-        <div>
+        <div className="catalog-sources-heading">
           <h3>{t("What Ether would play")}</h3>
           <p>
             {rows.length
@@ -458,7 +458,7 @@ function Sources({
                 : t("No releases found on your indexers.")}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="catalog-sources-actions">
           <Button
             size="sm"
             variant="outline"

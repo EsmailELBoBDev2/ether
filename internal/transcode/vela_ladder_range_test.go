@@ -1,11 +1,71 @@
 package transcode
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+func TestVelaAdaptiveFloorAudioAndBandwidth(t *testing.T) {
+	info := core.MediaInfo{BitrateKbps: 50000, Streams: []core.StreamInfo{
+		{Index: 0, Type: "video", Codec: "h264", Width: 3840, Height: 2160, FrameRate: 24, BitrateKbps: 48000},
+		{Index: 1, Type: "audio", Codec: "aac", Channels: 2, BitrateKbps: 192, Default: true},
+		{Index: 2, Type: "audio", Codec: "flac", Channels: 6, SampleRate: 48000, BitrateKbps: 1500},
+	}}
+	caps := core.ClientCaps{Protocol: "vela", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"flac", "aac"}}
+	copy := core.Decision{Kind: core.DecisionRemux, VideoCopy: true, VideoCodec: "h264", AudioCopy: true,
+		AudioCodec: "flac", AudioStream: 2, SubtitleStream: -1, Container: ContainerFMP4}
+	base, ok := VelaAdaptiveBaseAudio(info, copy, caps, 0, false)
+	if !ok || base.AudioCopy || base.AudioCodec != "aac" || base.AudioStream != 2 {
+		t.Fatalf("default top must convert the selected lossless track: %+v", base)
+	}
+	base, ok = VelaAdaptiveBaseAudio(info, copy, caps, 0, true)
+	if !ok || !base.AudioCopy || base.AudioCodec != "flac" {
+		t.Fatalf("compatible top may preserve lossless audio: %+v", base)
+	}
+
+	variants, _ := AdaptiveQualityVariants(info, base, caps, 0, 0, 0, QualitySupport{})
+	for _, q := range variants {
+		if q.Decision.AudioCopy || q.Decision.AudioCodec != "aac" || q.Decision.AudioStream != 2 ||
+			!adaptiveTracksMatch(qualityRung(info, q), rung{decision: base}) {
+			t.Fatalf("adaptive rendition did not retain the encoded track: %+v", q)
+		}
+	}
+	for _, want := range []struct {
+		height, width, video, audio, peak int
+	}{{240, 426, 204, 96, 400}, {360, 640, 800, 128, 1113}, {480, 852, 1500, 160, 1992}, {720, 1280, 4000, 160, 4992}} {
+		i := slices.IndexFunc(variants, func(q core.QualityVariant) bool {
+			return q.StepHeight == want.height && q.Rung.VideoBitrate == want.video*1000
+		})
+		if i < 0 {
+			t.Fatalf("missing %dp at %d kbps", want.height, want.video)
+		}
+		q := variants[i]
+		if q.Rung.Height != want.height || q.Rung.Width != want.width || q.Decision.AudioChannels != 2 ||
+			q.Decision.AudioBitrateKbps != want.audio || q.Rung.AverageBandwidth != (want.video+want.audio)*1000 ||
+			q.Rung.Bandwidth != want.peak*1000 {
+			t.Fatalf("unexpected %dp rendition: %+v", want.height, q)
+		}
+	}
+	capped, _ := AdaptiveQualityVariants(info, base, caps, 0, 0, 400, QualitySupport{})
+	if len(capped) != 1 || !IsVelaAdaptiveFloor(capped[0].Rung) {
+		t.Fatalf("400 kbps cap should retain the 240p encode: %+v", capped)
+	}
+	rt := []rung{{decision: base}, qualityRung(info, capped[0])}
+	if got := adaptiveEncodedTop(info, rt, 400); got != 1 {
+		t.Fatalf("expected the 240p encode to replace an unverified copy clock, picked index %d", got)
+	}
+	fixed, _ := VelaQualityVariants(info, base, caps, 0, 0, 0, QualitySupport{})
+	caps.Protocol = "emby"
+	emby, _ := AdaptiveQualityVariants(info, base, caps, 0, 0, 0, QualitySupport{})
+	for _, set := range [][]core.QualityVariant{fixed, emby} {
+		if slices.ContainsFunc(set, func(q core.QualityVariant) bool { return IsVelaAdaptiveFloor(q.Rung) || q.AdaptiveAudio }) {
+			t.Fatalf("Vela adaptive policy escaped its ladder: %+v", set)
+		}
+	}
+}
 
 // The adaptive ladder follows the base decision's range: a Vela client that
 // declares no HDR (HDR10 off after its caps are built) gets a tone-mapped SDR

@@ -1209,6 +1209,13 @@ func constrainedH264(d core.Decision, info core.MediaInfo, caps core.ClientCaps,
 	return d, true
 }
 
+func (b *Broker) constrainProfileH264(d core.Decision, info core.MediaInfo, caps core.ClientCaps) (core.Decision, bool) {
+	if d.Kind == core.DecisionDirectPlay || d.VideoCopy || d.VideoCodec != "h264" {
+		return d, true
+	}
+	return constrainedH264(d, info, caps, caps.StartupAVC || b.h264EncoderVerified())
+}
+
 // h264EncoderVerified matches the manager's actual encoder-selection rule.
 // QSV, VAAPI and VideoToolbox remain unknown until their SPS is verified.
 func (b *Broker) h264EncoderVerified() bool {
@@ -1438,7 +1445,7 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		b.profileDiagnostic(ProfileNoDelivery)
 		return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: rejected}
 	}
-	if output, ok := constrainedH264(d, ps.Info, req.Caps, req.Caps.StartupAVC || b.h264EncoderVerified()); d.Kind != core.DecisionDirectPlay && ok && allowed(output) && (profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "hls") || profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "dash")) {
+	if output, ok := b.constrainProfileH264(d, ps.Info, req.Caps); d.Kind != core.DecisionDirectPlay && ok && allowed(output) && (profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "hls") || profileDeliveryAllowed(req.Caps.Profiles, output, ps.Info, "dash")) {
 		return output, nil
 	}
 	if d.Kind != core.DecisionDirectPlay {
@@ -1558,7 +1565,7 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 						return decision, false, false
 					}
 				}
-				decision, ok := constrainedH264(decision, ps.Info, caps, caps.StartupAVC || b.h264EncoderVerified())
+				decision, ok := b.constrainProfileH264(decision, ps.Info, caps)
 				if ok && profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
 					if req.Intent.Options.DirectPlay {
 						decision.Reason = strings.ReplaceAll(decision.Reason, "direct play not allowed by client", "direct play rejected by declared output profile")

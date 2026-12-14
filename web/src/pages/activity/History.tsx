@@ -46,18 +46,20 @@ export function ViewingFilters({
       role="group"
       aria-label={t("Filters")}
     >
-      <Select
-        aria-label={t("Period")}
-        className="h-8 w-40 text-sm"
-        value={value.days}
-        onChange={(e) => onChange({ ...value, days: e.target.value, year: "" })}
-      >
-        {[7, 30, 90, 365].map((n) => (
-          <option key={n} value={String(n)}>
-            {tn(n, "Last {count} day", "Last {count} days")}
-          </option>
-        ))}
-      </Select>
+      {!value.year && (
+        <Select
+          aria-label={t("Period")}
+          className="h-8 w-40 text-sm"
+          value={value.days}
+          onChange={(e) => onChange({ ...value, days: e.target.value })}
+        >
+          {[7, 30, 90, 365].map((n) => (
+            <option key={n} value={String(n)}>
+              {tn(n, "Last {count} day", "Last {count} days")}
+            </option>
+          ))}
+        </Select>
+      )}
       <Select
         aria-label={t("Viewer")}
         className="h-8 w-44 text-sm"

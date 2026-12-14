@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -39,6 +40,8 @@ func TestJellyfinSeriesEntryConformance(t *testing.T) {
 	show := frontend.Title{Key: core.ShowKey(42), Type: "show", Title: "Series", ChildCount: 1}
 	season := frontend.Title{Key: core.SeasonKey(42, 1), Type: "season", Title: "Season 1", ShowKey: show.Key, ParentKey: show.Key, Season: 1}
 	episode := frontend.Title{Key: core.EpisodeKey(42, 1, 1), Type: "episode", Title: "Episode 1", ShowKey: show.Key, ParentKey: season.Key, Season: 1, Episode: 1}
+	second := frontend.Title{Key: core.EpisodeKey(42, 1, 2), Type: "episode", Title: "Episode 2", ShowKey: show.Key, ParentKey: season.Key, Season: 1, Episode: 2}
+	upcoming := frontend.Title{Key: core.EpisodeKey(42, 1, 3), Type: "episode", Title: "Episode 3", ShowKey: show.Key, ParentKey: season.Key, Season: 1, Episode: 3, Released: time.Now().AddDate(0, 0, 3)}
 	similar := frontend.Title{Key: core.ShowKey(43), Type: "show", Title: "Related series"}
 	page := frontend.Page{Items: []frontend.Title{show}, Total: 1}
 	added := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -59,19 +62,26 @@ func TestJellyfinSeriesEntryConformance(t *testing.T) {
 				return frontend.ItemDetail{Title: show}, nil
 			case season.Key:
 				return frontend.ItemDetail{Title: season}, nil
+			case episode.Key:
+				return frontend.ItemDetail{Title: episode}, nil
 			default:
 				return frontend.ItemDetail{}, frontend.ErrNotFound
 			}
 		},
 		ChildrenFunc: func(_ context.Context, _ *frontend.Viewer, _ frontend.Device, key frontend.RatingKey, q frontend.ItemQuery) (frontend.Page, error) {
-			switch {
-			case key == show.Key && q.Season == nil:
-				return frontend.Page{Items: []frontend.Title{season}, Total: 1}, nil
-			case key == show.Key && *q.Season == season.Season:
-				return frontend.Page{Items: []frontend.Title{episode}, Total: 1}, nil
-			default:
+			if key == season.Key && q.Offset == 1 {
+				return frontend.Page{Items: []frontend.Title{second}, Total: 2}, nil
+			}
+			if key != show.Key {
 				return frontend.Page{}, nil
 			}
+			if len(q.Filter.ReleasedFilters) != 0 {
+				return frontend.Page{Items: []frontend.Title{upcoming}, Total: 1}, nil
+			}
+			if q.Recursive {
+				return frontend.Page{Items: []frontend.Title{episode, second}, Total: 2}, nil
+			}
+			return frontend.Page{Items: []frontend.Title{season}, Total: 1}, nil
 		},
 		SimilarFunc: func(context.Context, *frontend.Viewer, frontend.Device, frontend.RatingKey, frontend.ItemQuery) (frontend.SearchPage, error) {
 			return frontend.SearchPage{Page: frontend.Page{Items: []frontend.Title{similar}, Total: 1}}, nil
@@ -100,6 +110,12 @@ func TestJellyfinSeriesEntryConformance(t *testing.T) {
 	}
 	showID := ids.RatingKeyGUID(show.Key)
 	seasonID := ids.RatingKeyGUID(season.Key)
+	// The 0.20.2 client repeats Fields on its detail rows and follows
+	// Next Up with a season list starting immediately after that episode.
+	const detailRowFields = "CanDelete ChannelInfo Chapters ChildCount CumulativeRunTimeTicks " +
+		"DateCreated DisplayPreferencesId Genres ItemCounts MediaSourceCount MediaSources " +
+		"MediaStreams Overview Path PrimaryImageAspectRatio Taglines Trickplay"
+	rowFields := url.Values{"fields": strings.Fields(detailRowFields)}.Encode()
 	checkItem := func(t *testing.T, item map[string]any, id, kind, parent string, artwork bool) {
 		t.Helper()
 		state, hasState := item["UserData"].(map[string]any)
@@ -113,6 +129,9 @@ func TestJellyfinSeriesEntryConformance(t *testing.T) {
 				t.Fatalf("%s SeriesId = %v, want %s", kind, item["SeriesId"], showID)
 			}
 		}
+		if kind == "Episode" && item["SeasonId"] != seasonID {
+			t.Fatalf("Episode SeasonId = %v, want %s", item["SeasonId"], seasonID)
+		}
 		tag, hasTag := item["ParentPrimaryImageTag"]
 		imageID, hasID := item["ParentPrimaryImageItemId"]
 		if !hasTag || !hasID || artwork && (tag != "collage-secret" || imageID != parent) || !artwork && (tag != nil || imageID != nil) {
@@ -120,7 +139,13 @@ func TestJellyfinSeriesEntryConformance(t *testing.T) {
 		}
 	}
 
+	type rowResult struct {
+		Items            []map[string]any
+		TotalRecordCount *int
+		StartIndex       *int
+	}
 	var libraryDetail map[string]any
+	libraryRows := map[string]rowResult{}
 	for _, entry := range []struct {
 		name, path string
 		latest     bool
@@ -162,18 +187,29 @@ func TestJellyfinSeriesEntryConformance(t *testing.T) {
 			}
 			for _, row := range []struct {
 				path, id, kind, parent string
+				total, offset          int
 				artwork                bool
 			}{
-				{"/Shows/" + id + "/Seasons", seasonID, "Season", showID, false},
-				{"/Shows/" + id + "/Episodes?Season=1", ids.RatingKeyGUID(episode.Key), "Episode", seasonID, false},
-				{"/Items/" + id + "/Similar", ids.RatingKeyGUID(similar.Key), "Series", viewID, entry.artwork},
+				{"/Shows/NextUp?seriesId=" + id + "&enableTotalRecordCount=true&enableResumable=true&enableRewatching=false&" + rowFields, ids.RatingKeyGUID(episode.Key), "Episode", seasonID, 1, 0, false},
+				{"/Shows/" + id + "/Seasons?" + rowFields, seasonID, "Season", showID, 1, 0, false},
+				{"/Shows/Upcoming?parentId=" + id + "&" + rowFields, ids.RatingKeyGUID(upcoming.Key), "Episode", seasonID, 1, 0, false},
+				{"/Items/" + id + "/Similar?limit=20&" + rowFields, ids.RatingKeyGUID(similar.Key), "Series", viewID, 1, 0, entry.artwork},
+				{"/Items?startIndex=1&parentId=" + seasonID + "&enableTotalRecordCount=true&enableImages=true", ids.RatingKeyGUID(second.Key), "Episode", seasonID, 2, 1, false},
 			} {
-				var body struct{ Items []map[string]any }
+				var body rowResult
 				get(t, row.path, &body)
-				if len(body.Items) != 1 {
-					t.Fatalf("%s: expected one item, got %v", row.path, body.Items)
+				if len(body.Items) != 1 || body.TotalRecordCount == nil || *body.TotalRecordCount != row.total ||
+					body.StartIndex == nil || *body.StartIndex != row.offset {
+					t.Fatalf("%s: expected one item out of %d at offset %d, got %+v", row.path, row.total, row.offset, body)
 				}
-				checkItem(t, body.Items[0], row.id, row.kind, row.parent, row.artwork)
+				item := body.Items[0]
+				checkItem(t, item, row.id, row.kind, row.parent, row.artwork)
+				item["ParentPrimaryImageTag"], item["ParentPrimaryImageItemId"] = nil, nil
+				if reference, ok := libraryRows[row.path]; !ok {
+					libraryRows[row.path] = body
+				} else if !reflect.DeepEqual(reference, body) {
+					t.Fatalf("%s: row differs from the library entry: %v vs %v", row.path, body.Items, reference.Items)
+				}
 			}
 			for _, suffix := range []string{"/SpecialFeatures", "/LocalTrailers"} {
 				var extras []json.RawMessage

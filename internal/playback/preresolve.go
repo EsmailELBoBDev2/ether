@@ -74,7 +74,8 @@ type warmEntry struct {
 	openingTaken   bool
 	runtime        time.Duration // title runtime, for size rules without a probe
 	res            *core.Resolution
-	sourceReady    bool // mu; a warm source is resolved before its probe completes
+	opening        *core.Resolution // mu; the current candidate, published before opening
+	sourceReady    bool             // mu; a warm source is resolved before its probe completes
 	// sourced is closed when sourceReady is first set, so a play-intent
 	// wait can tell a source search from a probe of a
 	// known source (bounded wait). nil on entries made elsewhere.
@@ -1202,6 +1203,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if ctx.Err() != nil || e.openingAborted() {
 				return
 			}
+			if attempt > 0 {
+				m.mu.Lock()
+				e.opening = nil
+				m.mu.Unlock()
+			}
 			if res == nil {
 				fromResume = false
 				if len(tried) == 0 {
@@ -1277,6 +1283,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			}
 			if ctx.Err() != nil || e.openingAborted() {
 				return
+			}
+			if !detailOnly {
+				candidate := *res
+				m.mu.Lock()
+				e.opening = &candidate
+				m.mu.Unlock()
 			}
 			src, finish, err := m.openSource(openCtx, session.sources, res)
 			if err != nil {
@@ -2045,6 +2057,11 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	}
 	if race := warmRaceFrom(ctx); race != nil && race.entry == e {
 		m.mu.Unlock()
+		if race.resolution != nil && isAutoVersionSelector(prefer) &&
+			(!e.originalAudio || e.originalLanguage == strings.TrimSpace(originalLanguage)) &&
+			!m.releaseBlocked(ctx, race.resolution.Release.ID) {
+			return &warmEntry{res: race.resolution}
+		}
 		return nil
 	}
 	sameSelection := warmSelectionMatches(e, profile, caps)

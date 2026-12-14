@@ -1142,8 +1142,8 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 		// A detail lookup has a different allowance from a Play.
 		key += "/detail"
 	} else if core.IsPlaybackProbe(ctx) {
-		// A play-time metadata probe can race the delivery request.
-		// Keep its in-flight resolve independent of the delivery.
+		// A play-time metadata probe can share the indexer search with
+		// delivery while its release validation runs independently.
 		key += "/play-probe"
 	}
 	playback := playbackSearch(ctx)
@@ -3143,7 +3143,7 @@ func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fres
 		}
 		for {
 			var joined bool
-			ls, joined = s.startLiveSearch(req, share, shareKey)
+			ls, joined = s.startLiveSearch(req, share, shareKey, core.ExplicitPlay(ctx))
 			if !joined {
 				break
 			}

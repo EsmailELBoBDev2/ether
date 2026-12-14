@@ -199,7 +199,6 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		ForcedOverrideApplied bool                `json:"foa,omitempty"`
 		MobileAuto            bool                `json:"ma,omitempty"`
 		VideoOff              bool                `json:"vo,omitempty"`
-		PlaybackProbe         bool                `json:"probe,omitempty"`
 		ClientDeliveryBudget  int                 `json:"cdb,omitempty"`
 		PreferVideoCodec      string              `json:"pvc,omitempty"`
 		RecoveryMaxHeight     int                 `json:"rmh,omitempty"`
@@ -226,7 +225,6 @@ func (s *Service) playShareKey(ctx context.Context, req core.ResolveRequest, pro
 		ForcedOverrideApplied: req.Client.ForcedOverrideApplied,
 		MobileAuto:            mobileAuto(req.Client),
 		VideoOff:              videoOff,
-		PlaybackProbe:         core.IsPlaybackProbe(ctx),
 		ClientDeliveryBudget:  req.ClientDeliveryBudgetKbps,
 		PreferVideoCodec:      req.PreferVideoCodec,
 		RecoveryMaxHeight:     req.RecoveryMaxHeight,
@@ -768,6 +766,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	// Close still cancels and joins via bgCtx/bgWG.
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
+	searchCtx = ls.withPlayPriority(searchCtx)
 	searchCtx, round := p.watchSources(searchCtx)
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
@@ -886,6 +885,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Indexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, error) {
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
+	searchCtx = ls.withPlayPriority(searchCtx)
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
 		releases []core.Release

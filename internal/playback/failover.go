@@ -277,12 +277,17 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	}
 	// Re-rank cache hits before opening their payload. Keep the prepared
 	// source as a fallback if the better known release cannot be opened.
+	// A raced warm source already has a selection. Open it under Play's
+	// admission rules before asking the resolver for any replacements.
+	race := warmRaceFrom(ctx)
+	racedWarm := res != nil && !fromResume && (ctx.Value(warmOpenWinnerKey{}) != nil ||
+		race != nil && race.resolution != nil && race.resolution.Release.ID == res.Release.ID)
 	var preparedFallback *core.Resolution
 	var preparedFacts *probeCache
 	var preparedResume bool
 	var recheckLocalFallback bool
 	var preparedTried []string
-	slowPrepared := auto && res != nil && s.offlineOriginal == nil && !s.caps.Download &&
+	slowPrepared := auto && res != nil && !racedWarm && s.offlineOriginal == nil && !s.caps.Download &&
 		s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 		m.rememberedSourceSlow(s.ident.key, res.Release.ID) && !m.hasAuthoritativeAutoChoice(s, res.Release.ID)
 	if slowPrepared {
@@ -297,7 +302,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			preparedTried = append(preparedTried, id)
 		}
 	}
-	if auto && res != nil && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
+	if auto && res != nil && !racedWarm && resumeRelease == "" && s.offlineOriginal == nil && !core.DiscNavigation(ctx) &&
 		s.caps.BroadcastBitrateKbps == 0 && !m.ownerChoiceCovers(s, res.Release.ID) &&
 		(!s.caps.Download || m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: s.title, Client: s.caps, User: &s.user})) {
 		if checker, ok := m.deps.Resolver.(preparedAutoRechecker); ok && !s.isKind() {

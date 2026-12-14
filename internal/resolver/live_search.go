@@ -31,6 +31,8 @@ type liveSearch struct {
 	changed     chan struct{}
 	sharePlay   bool
 	shareKey    string
+	explicit    bool
+	markPlay    func()
 	started     time.Time
 	followers   int
 	leaderLeft  bool
@@ -130,6 +132,17 @@ func (ls *liveSearch) isCanceled() bool {
 	return canceled
 }
 
+func (ls *liveSearch) withPlayPriority(ctx context.Context) context.Context {
+	ctx, mark := core.WithExplicitPlayLatch(ctx)
+	ls.mu.Lock()
+	ls.markPlay = mark
+	if ls.explicit {
+		mark()
+	}
+	ls.mu.Unlock()
+	return ctx
+}
+
 // detachLeader records that the leader stopped waiting. When no follower is
 // still waiting and no caller has handed off early, it cancels the underlying
 // search and returns true so the leader can join its worker synchronously.
@@ -180,14 +193,14 @@ func (ls *liveSearch) snapshot() (results []core.Release, rev uint64, done bool,
 }
 
 func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
-	ls, _ := s.startLiveSearch(req, false, "")
+	ls, _ := s.startLiveSearch(req, false, "", false)
 	return ls
 }
 
 // startLiveSearch atomically joins or registers a search for ordinary Play.
 // Only callers with a matching shareKey join an in-flight Play search so a
 // leader's private profile fallback cutoff never truncates a stricter viewer.
-func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareKey string) (*liveSearch, bool) {
+func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareKey string, explicit bool) (*liveSearch, bool) {
 	key := searchCacheKey(req)
 	ls := &liveSearch{
 		key:       key,
@@ -196,6 +209,7 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareK
 		changed:   make(chan struct{}),
 		sharePlay: sharePlay,
 		shareKey:  shareKey,
+		explicit:  explicit,
 		started:   s.now(),
 	}
 	s.mu.Lock()
@@ -206,6 +220,12 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareK
 		done := prev.done
 		if sharePlay && prev.sharePlay && prev.shareKey == shareKey && compatible && !done && !prev.canceled {
 			prev.followers++
+			if explicit && !prev.explicit {
+				prev.explicit = true
+				if prev.markPlay != nil {
+					prev.markPlay()
+				}
+			}
 			prev.mu.Unlock()
 			s.liveMu.Unlock()
 			s.mu.Unlock()

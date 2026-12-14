@@ -19,8 +19,9 @@ const (
 )
 
 type warmPlayRace struct {
-	entry  *warmEntry
-	winner atomic.Uint32
+	entry      *warmEntry
+	resolution *core.Resolution
+	winner     atomic.Uint32
 }
 
 func warmRaceFrom(ctx context.Context) *warmPlayRace {
@@ -49,12 +50,12 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		s.caps.BroadcastReadyRelease != "" || s.offer.SameTier || !isAutoVersionSelector(s.prefer) {
 		return m.selectInitialSource(ctx, s, profile, admit)
 	}
-	id, entry := m.claimPendingWarm(s, profile)
+	id, entry, resolution := m.claimPendingWarm(s, profile)
 	if entry == nil {
 		return m.selectInitialSource(ctx, s, profile, admit)
 	}
 
-	race := &warmPlayRace{entry: entry}
+	race := &warmPlayRace{entry: entry, resolution: resolution}
 	cold, cancelCold := context.WithCancel(context.WithValue(ctx, warmPlayRaceKey{}, race))
 	defer cancelCold()
 	defer func() {
@@ -91,7 +92,7 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 	return g, err
 }
 
-func (m *Manager) claimPendingWarm(s *session, profile core.QualityProfile) (identity, *warmEntry) {
+func (m *Manager) claimPendingWarm(s *session, profile core.QualityProfile) (identity, *warmEntry, *core.Resolution) {
 	id := identity{userID: s.ident.userID, clientID: s.ident.clientID, key: s.ident.key, surface: s.ident.surface}
 	now := m.now()
 	m.mu.Lock()
@@ -101,17 +102,25 @@ func (m *Manager) claimPendingWarm(s *session, profile core.QualityProfile) (ide
 		id, entry = m.compatibleWarmLocked(id, profile, s.caps, now, true)
 	}
 	if entry == nil || !warmSelectionMatches(entry, profile, s.caps) {
-		return identity{}, nil
+		return identity{}, nil, nil
 	}
 	select {
 	case <-entry.done:
-		return identity{}, nil
+		return identity{}, nil, nil
 	default:
 	}
 	if !entry.claimOpening() {
-		return identity{}, nil
+		return identity{}, nil, nil
 	}
-	return id, entry
+	var resolution *core.Resolution
+	if entry.opening != nil {
+		snapshot := *entry.opening
+		if snapshot.ProfileIdentity == "" {
+			snapshot.ProfileIdentity = entry.profileKey
+		}
+		resolution = &snapshot
+	}
+	return id, entry, resolution
 }
 
 func (m *Manager) finishWarmRace(id identity, entry *warmEntry, playWon bool) {

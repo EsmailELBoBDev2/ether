@@ -626,6 +626,9 @@ func (s *Service) finishLinkJob(job *linkJob, ent linkEntry, problem string, err
 	if err == nil {
 		b, _ := json.Marshal(linkCacheMeta{DurationMS: ent.Duration.Milliseconds(), LastAiredUnix: ent.LastAired.Unix(), Title: ent.Title, Attribution: ent.Attribution})
 		_ = os.WriteFile(filepath.Join(s.linkDir(), job.key+".json"), b, 0o640)
+	} else {
+		// Finish logging before removing the active job and exposing the clip error.
+		s.linkFailLog.Fail(err, "source", job.source)
 	}
 	s.mu.Lock()
 	delete(s.linkJobs, job.key)
@@ -657,8 +660,6 @@ func (s *Service) finishLinkJob(job *linkJob, ent linkEntry, problem string, err
 	if err == nil {
 		s.linkFailLog.OK()
 		s.notifyReelsChanged(s.ctx)
-	} else {
-		s.linkFailLog.Fail(err, "source", job.source)
 	}
 }
 

@@ -258,6 +258,12 @@ func (g *writeGate) admitBackground(ctx context.Context) error {
 
 func (g *writeGate) endBackground() { <-g.bg }
 
+// ErrWriteGateBusy is the error of a write run under
+// WithoutSQLiteWriterWait while this process's other writer holds the
+// gate: the write did not queue. A write that queued and reached its
+// deadline matches it too, together with context.DeadlineExceeded.
+var ErrWriteGateBusy = errWriterWait
+
 type noSQLiteWriterWaitKey struct{}
 
 // WithoutSQLiteWriterWait makes this context fail immediately when this

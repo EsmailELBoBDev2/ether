@@ -280,6 +280,9 @@ func IsAutoVersionSelector(selector string) bool {
 	return core.IsAutoVersionSelector(selector)
 }
 
+// MoreVersionsSelector identifies the on-demand streaming choice.
+const MoreVersionsSelector = core.MoreVersionsSelector
+
 // VersionSlotLanguage returns the audio language a per-language
 // version slot was offered for, or "" for any other version.
 func VersionSlotLanguage(selector string) string {

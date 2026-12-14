@@ -2,7 +2,9 @@ package quality
 
 import (
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"strings"
 )
@@ -52,6 +54,12 @@ func StereoLayout(release core.Release, media core.MediaInfo) string {
 // WithStereoLabel includes the detected layout in a version label.
 func WithStereoLabel(label, layout string) string {
 	return releaseparse.WithStereoLabel(label, layout)
+}
+
+// MoreVersionsLabel names the on-demand streaming choice in the client's language.
+func MoreVersionsLabel(language string) string {
+	source := extend.T("More versions").Source
+	return (&rowtext.Message{Source: source}).Render(rowtext.Locale(language), source)
 }
 
 // VariantLabel is the shared picker label. Configured slots and resolver

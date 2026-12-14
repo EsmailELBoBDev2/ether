@@ -78,6 +78,12 @@ func (s *StepAside) Generation() uint64 {
 	return h.Rev*1099511628211 ^ rev
 }
 
+// HoldsTitle reports membership independently of request and viewer state.
+func (s *StepAside) HoldsTitle(t *core.Title) bool {
+	snap := s.snapshot()
+	return t != nil && snap != nil && snap.matchesRaw(t)
+}
+
 // HidesShow reports whether the viewer should see this show and its children.
 func (s *StepAside) HidesShow(ctx context.Context, show core.RatingKey) bool {
 	if core.DiscoveryRulesWaived(ctx) {

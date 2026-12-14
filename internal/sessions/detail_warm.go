@@ -216,6 +216,9 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 	if req.Intent.DeclaredCaps {
 		b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, declared)
 	}
+	if b.deps.VersionDiscoveryOnPlay != nil && b.deps.VersionDiscoveryOnPlay(ctx, req.Protocol, v, title) {
+		return false
+	}
 	caps := b.playCaps(v, req.Protocol, req.Device, declared)
 	if exact {
 		return b.precheckVersion(ctx, pre, v, title, req, caps)

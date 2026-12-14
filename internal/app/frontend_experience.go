@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/favorites"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/localmedia"
@@ -569,7 +570,12 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 						}
 					}
 				}
-				result.Versions = append(result.Versions, frontendVersion(title, version))
+				projected := frontendVersion(title, version)
+				if version.ID == core.MoreVersionsSelector {
+					projected.Name = quality.MoreVersionsLabel(device.Language)
+					projected.Display.Label = projected.Name
+				}
+				result.Versions = append(result.Versions, projected)
 				if version.Auto && !version.Info.Estimated {
 					result.Chapters = version.Info.Chapters
 				}

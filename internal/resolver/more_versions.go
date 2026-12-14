@@ -37,6 +37,9 @@ func (s *Service) withMoreVersions(ctx context.Context, req core.ResolveRequest,
 	if req.Title == nil || req.Client.Download || req.Client.BroadcastBitrateKbps > 0 {
 		return versions
 	}
+	if req.Title.ManualType != "" && req.Title.ManualSearch == "" {
+		return versions
+	}
 	kind := req.Title.Key.Kind()
 	if kind != core.KindMovie && kind != core.KindEpisode {
 		return versions
@@ -65,7 +68,7 @@ func (s *Service) withMoreVersions(ctx context.Context, req core.ResolveRequest,
 			return versions
 		}
 		local := s.moreVersionVariant(ctx, req, ranked[0].rel)
-		local.ID, local.Auto = auto.ID, true
+		local.ID, local.Auto = core.KindAutoVersionID, true
 		versions = slices.Clone(versions)
 		versions[0] = local
 		if concreteStreamingVariant(auto) {
@@ -80,7 +83,9 @@ func (s *Service) withMoreVersions(ctx context.Context, req core.ResolveRequest,
 	}
 	ctx = forVersionMenu(core.WithLocalResponse(ctx))
 	search := s.cachedSearchRequest(req.Title)
-	profile := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title))).profile
+	decision := decideProfile(s.qualityCfg(), req.Client, req.User, titleTarget(req.Title, s.membershipFor(ctx, req.Title)))
+	req.Client = decision.caps
+	profile := decision.profile
 	results, _ := s.peekSearchCache(searchCacheKey(search))
 	if len(results) > 0 && !usesPluginRanking(profile) {
 		ranked, _, err := s.rankCandidatesLocal(ctx, req, search, profile, streamingVersionReleases(results), nil, "", false)

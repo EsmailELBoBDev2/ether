@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -131,6 +132,28 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 	}
 	s.app.projectVersionAudio(ctx, req, variants)
 	return variants, err
+}
+
+func (s surfaceEditions) VersionDiscoveryOnPlay(ctx context.Context, viewer *core.Viewer, title *core.Title) bool {
+	if s.app == nil || title == nil {
+		return false
+	}
+	if s.app.newStepAsideFor(core.Protocol(s.surface)).HoldsTitle(title) {
+		return true
+	}
+	media := s.app.localMediaService()
+	if media == nil {
+		return false
+	}
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	switch title.Type {
+	case core.TypeMovie:
+		return media.HasLocalFile(ctx, localmedia.IdentityFromIDs(title.IDs, "movie"), -1, 0)
+	case core.TypeEpisode:
+		return media.HasLocalFile(ctx, localmedia.IdentityFromIDs(title.ShowIDs, "episode"), title.Season, title.Episode)
+	default:
+		return false
+	}
 }
 
 func (s surfaceEditions) RefillSearchCache(t *core.Title) <-chan struct{} {

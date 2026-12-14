@@ -378,19 +378,30 @@ func (s *Service) viewer(ctx context.Context, v *core.User) (*core.User, error) 
 	return active, nil
 }
 func (s *Service) visible(ctx context.Context, v *core.User, title *core.Title) bool {
+	ok, _ := s.visibleResult(ctx, v, title)
+	return ok
+}
+
+func (s *Service) visibleResult(ctx context.Context, v *core.User, title *core.Title) (bool, error) {
 	if title == nil || s.d.Visibility.SectionFor == nil {
-		return false
+		return false, nil
 	}
 	_, scoped := core.LibraryVisibilityScope(ctx)
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil && !scoped {
 		memo.Mu.Lock()
 		if seen, ok := memo.Visible[title.Key]; ok {
 			memo.Mu.Unlock()
-			return seen
+			return seen, nil
 		}
 		memo.Mu.Unlock()
 	}
-	seen := s.sectionOrFilterAllowed(ctx, v, title, s.d.Visibility.SectionFor) && withoutSectionCheck(s.d.Visibility).Visible(ctx, v, title)
+	seen, err := s.readSectionOrFilterAllowed(ctx, v, title, s.d.Visibility.SectionFor)
+	if err == nil && seen {
+		seen, err = withoutSectionCheck(s.d.Visibility).VisibleResult(ctx, v, title)
+	}
+	if err != nil {
+		return false, err
+	}
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil && !scoped {
 		memo.Mu.Lock()
 		if memo.Visible == nil {
@@ -399,7 +410,7 @@ func (s *Service) visible(ctx context.Context, v *core.User, title *core.Title) 
 		memo.Visible[title.Key] = seen
 		memo.Mu.Unlock()
 	}
-	return seen
+	return seen, nil
 }
 
 // visibleCandidates keeps search and related-page authorization in one batch.
@@ -480,10 +491,14 @@ func (s *Service) playable(ctx context.Context, v *core.User, key core.RatingKey
 	if t == nil || t.Key != key || s.d.Visibility.SectionFor == nil {
 		return nil, core.ErrNotFound
 	}
-	if !s.sectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor) {
+	allowed, err := s.readSectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, core.ErrNotFound
 	}
-	allowed, err := withoutSectionCheck(s.d.Visibility).PlayableResult(ctx, v, t)
+	allowed, err = withoutSectionCheck(s.d.Visibility).PlayableResult(ctx, v, t)
 	if err != nil {
 		return nil, err
 	}
@@ -515,14 +530,12 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 		return nil, core.ErrNotFound
 	}
 	visibility := withoutSectionCheck(s.d.Visibility)
-	if s.sectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor) {
-		allowed, err := visibility.VisibleResult(ctx, v, t)
-		if err != nil {
-			return nil, err
-		}
-		if allowed {
-			return t, nil
-		}
+	allowed, err := s.visibleResult(ctx, v, t)
+	if err != nil {
+		return nil, err
+	}
+	if allowed {
+		return t, nil
 	}
 	// Direct detail requests often carry only the title key. A downloaded
 	// title remains openable from an allowed Arr library when the general
@@ -536,8 +549,12 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 			return nil, err
 		}
 		if allowed {
+			libs, err := s.readFilterLibraries(ctx, v)
+			if err != nil {
+				return nil, err
+			}
 			var readErr error
-			for _, lib := range s.allowedFilterLibraries(ctx, v) {
+			for _, lib := range libs {
 				if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
 					member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key)
 					if err != nil && !errors.Is(err, core.ErrNotFound) {

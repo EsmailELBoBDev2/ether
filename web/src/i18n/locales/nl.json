@@ -5889,6 +5889,7 @@
   "m_0f68f2f7747a77": "Verzoeken van plug-ins en andere tools.",
   "m_0f6943f6dfb48f": "Succes",
   "m_0f69ae02712706": "Deze lijst is leeg.",
+  "m_0f69c939bbbe00": "Het voorbereiden van PostgreSQL duurde te lang. Sluit andere verbindingen die wijzigingen in de database blokkeren en probeer het opnieuw.",
   "m_0f6a07376d38a5": "Bestaande rij hierheen verplaatsen",
   "m_0f6b3baad0d39c": {
     "one": "{count} week",

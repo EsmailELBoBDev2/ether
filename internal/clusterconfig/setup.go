@@ -53,18 +53,19 @@ type setupNotice string
 func (notice setupNotice) Error() string { return string(notice) }
 
 var (
-	errSetupConnect     = setupNotice(extend.T("Ether could not reach PostgreSQL. Check the host, port, and database encryption settings from the machine running Ether.").Source)
-	errSetupAuth        = setupNotice(extend.T("PostgreSQL rejected the login. Check the database user and password.").Source)
-	errSetupDatabase    = setupNotice(extend.T("PostgreSQL could not find that database. Check the database name.").Source)
-	errSetupReadOnly    = setupNotice(extend.T("This PostgreSQL connection is read-only. Use the database server that accepts writes.").Source)
-	errSetupSchema      = setupNotice(extend.T("The PostgreSQL user cannot create tables in the selected schema. Give the database user permission to use and create in that schema.").Source)
-	errSetupExtension   = setupNotice(extend.T("Ether needs the pg_trgm extension. Ask your PostgreSQL administrator to install it in this database and make it visible to the database user.").Source)
-	errSetupMigration   = setupNotice(extend.T("Ether could not prepare the PostgreSQL database. Check the PostgreSQL logs for the failed update before trying again.").Source)
-	errSetupSource      = setupNotice(extend.T("Ether could not open its SQLite database to copy your data. Check the data folder and the Ether logs.").Source)
-	errSetupCopy        = setupNotice(extend.T("Ether could not copy your data to PostgreSQL. Check the Ether logs, then use a fresh empty database to try again.").Source)
-	errSetupCopyTimeout = setupNotice(extend.T("Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database.").Source)
-	errSetupSettings    = setupNotice(extend.T("Ether could not save the cluster settings. Check the Ether logs and the database connection before trying again.").Source)
-	errSetupSave        = setupNotice(extend.T("Ether could not save the PostgreSQL connection in its data folder. Check that the folder is writable and has free space.").Source)
+	errSetupConnect          = setupNotice(extend.T("Ether could not reach PostgreSQL. Check the host, port, and database encryption settings from the machine running Ether.").Source)
+	errSetupAuth             = setupNotice(extend.T("PostgreSQL rejected the login. Check the database user and password.").Source)
+	errSetupDatabase         = setupNotice(extend.T("PostgreSQL could not find that database. Check the database name.").Source)
+	errSetupReadOnly         = setupNotice(extend.T("This PostgreSQL connection is read-only. Use the database server that accepts writes.").Source)
+	errSetupSchema           = setupNotice(extend.T("The PostgreSQL user cannot create tables in the selected schema. Give the database user permission to use and create in that schema.").Source)
+	errSetupExtension        = setupNotice(extend.T("Ether needs the pg_trgm extension. Ask your PostgreSQL administrator to install it in this database and make it visible to the database user.").Source)
+	errSetupMigration        = setupNotice(extend.T("Ether could not prepare the PostgreSQL database. Check the PostgreSQL logs for the failed update before trying again.").Source)
+	errSetupMigrationTimeout = setupNotice(extend.T("Preparing PostgreSQL took too long. Close other connections that are blocking changes to the database, then try again.").Source)
+	errSetupSource           = setupNotice(extend.T("Ether could not open its SQLite database to copy your data. Check the data folder and the Ether logs.").Source)
+	errSetupCopy             = setupNotice(extend.T("Ether could not copy your data to PostgreSQL. Check the Ether logs, then use a fresh empty database to try again.").Source)
+	errSetupCopyTimeout      = setupNotice(extend.T("Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database.").Source)
+	errSetupSettings         = setupNotice(extend.T("Ether could not save the cluster settings. Check the Ether logs and the database connection before trying again.").Source)
+	errSetupSave             = setupNotice(extend.T("Ether could not save the PostgreSQL connection in its data folder. Check that the folder is writable and has free space.").Source)
 	// ErrSetupLocalRead reports unreadable settings or credentials before setup.
 	ErrSetupLocalRead = setupNotice(extend.T("Ether could not read the settings or credential key in its data folder. Check that both files are readable.").Source)
 )
@@ -83,12 +84,19 @@ func setupPostgresError(err, fallback error) error {
 		case "3D000":
 			return setupStage(errSetupDatabase, err)
 		case "42501":
-			if fallback == errSetupMigration {
+			if fallback == errSetupMigration && strings.Contains(pgErr.Message, "permission denied for schema") {
 				return setupStage(errSetupSchema, err)
+			}
+		case "55P03", "57014":
+			if fallback == errSetupMigration {
+				return setupStage(errSetupMigrationTimeout, err)
 			}
 		case "25006":
 			return setupStage(errSetupReadOnly, err)
 		}
+	}
+	if fallback == errSetupMigration && errors.Is(err, context.DeadlineExceeded) {
+		fallback = errSetupMigrationTimeout
 	}
 	var connectionError *pgconn.ConnectError
 	if errors.As(err, &connectionError) {
@@ -120,7 +128,7 @@ func CheckSetup(ctx context.Context, s SetupRequest) error {
 		return setupNotice(extend.T("Use PostgreSQL 14 or newer for this cluster.").Source)
 	}
 	var tables int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_catalog.pg_class WHERE relnamespace = to_regnamespace(current_schema()) AND relkind IN ('r', 'p', 'v', 'm', 'f', 'S')`).Scan(&tables); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')`).Scan(&tables); err != nil {
 		return setupNotice(extend.T("Ether could not inspect the PostgreSQL schema. Check the connection and permissions.").Source)
 	}
 	if s.Mode == "create" {
@@ -140,7 +148,8 @@ func checkCreatePermissions(ctx context.Context, db *sql.DB) error {
 	var writable, schema, extensionVisible, extensionInstallable bool
 	if err := db.QueryRowContext(ctx, `SELECT
 		current_setting('transaction_read_only') = 'off',
-		COALESCE(has_schema_privilege(current_schema(), 'USAGE') AND has_schema_privilege(current_schema(), 'CREATE'), false),
+		EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = current_schema()
+			AND has_schema_privilege(oid, 'USAGE') AND has_schema_privilege(oid, 'CREATE')),
 		EXISTS (SELECT 1 FROM pg_opclass WHERE opcname = 'gin_trgm_ops' AND pg_opclass_is_visible(oid)),
 		EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm' AND installed_version IS NULL)
 			AND has_database_privilege(current_database(), 'CREATE')`).Scan(

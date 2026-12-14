@@ -5896,6 +5896,7 @@
   "m_0f68f2f7747a77": "Requests from plugins and other tools.",
   "m_0f6943f6dfb48f": "Success",
   "m_0f69ae02712706": "This list is empty.",
+  "m_0f69c939bbbe00": "Preparing PostgreSQL took too long. Close other connections that are blocking changes to the database, then try again.",
   "m_0f6a07376d38a5": "Move the existing row here",
   "m_0f6b3baad0d39c": {
     "one": "{count} week",

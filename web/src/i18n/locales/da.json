@@ -5889,6 +5889,7 @@
   "m_0f68f2f7747a77": "Forespørgsler fra plugins og andre værktøjer.",
   "m_0f6943f6dfb48f": "Succes",
   "m_0f69ae02712706": "Denne liste er tom.",
+  "m_0f69c939bbbe00": "Klargøringen af PostgreSQL tog for lang tid. Luk andre forbindelser, som blokerer ændringer i databasen, og prøv igen.",
   "m_0f6a07376d38a5": "Flyt den eksisterende række hertil",
   "m_0f6b3baad0d39c": {
     "one": "{count} uge",

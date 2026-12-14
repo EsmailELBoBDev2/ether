@@ -77,7 +77,7 @@ func Init(ctx context.Context, o InitOptions) error {
 	}
 	defer pg.Close()
 	if v, err := NewShared(pg).SharedVersion(ctx); err != nil {
-		return err
+		return setupPostgresError(err, errSetupSettings)
 	} else if v != 0 {
 		return errors.New("the PostgreSQL database already holds an Ether cluster; add this server with `ether cluster join <token>` instead")
 	}
@@ -208,7 +208,7 @@ func Join(ctx context.Context, o JoinOptions) (JoinResult, error) {
 
 	db, err := openPostgres(ctx, url, log, nil)
 	if err != nil {
-		return res, err
+		return res, setupPostgresError(err, errSetupMigration)
 	}
 	defer db.Close()
 	doc, found, err := NewShared(db).LoadShared(ctx)

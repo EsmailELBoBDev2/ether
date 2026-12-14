@@ -6173,6 +6173,7 @@
   "m_0f68f2f7747a77": "Żądania z wtyczek i innych narzędzi.",
   "m_0f6943f6dfb48f": "Sukces",
   "m_0f69ae02712706": "Ta lista jest pusta.",
+  "m_0f69c939bbbe00": "Przygotowanie PostgreSQL trwało za długo. Zamknij inne połączenia, które blokują zmiany w bazie, i spróbuj ponownie.",
   "m_0f6a07376d38a5": "Przenieś tutaj istniejący wiersz",
   "m_0f6b3baad0d39c": {
     "few": "{count} tygodnie",

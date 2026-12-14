@@ -6173,6 +6173,7 @@
   "m_0f68f2f7747a77": "Požadavky od pluginů a dalších nástrojů.",
   "m_0f6943f6dfb48f": "Úspěch",
   "m_0f69ae02712706": "Tento seznam je prázdný.",
+  "m_0f69c939bbbe00": "Příprava PostgreSQL trvala příliš dlouho. Ukončete ostatní připojení, která blokují změny v databázi, a zkuste to znovu.",
   "m_0f6a07376d38a5": "Přesunout sem stávající řádek",
   "m_0f6b3baad0d39c": {
     "few": "{count} týdny",

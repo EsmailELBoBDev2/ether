@@ -6030,6 +6030,7 @@
   "m_0f68f2f7747a77": "Requêtes de plugins et d’autres outils.",
   "m_0f6943f6dfb48f": "Succès",
   "m_0f69ae02712706": "Cette liste est vide.",
+  "m_0f69c939bbbe00": "La préparation de PostgreSQL a pris trop de temps. Fermez les autres connexions qui bloquent les modifications de la base, puis réessayez.",
   "m_0f6a07376d38a5": "Déplacer la rangée existante ici",
   "m_0f6b3baad0d39c": {
     "many": "{count} de semaines",

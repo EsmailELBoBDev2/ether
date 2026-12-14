@@ -5889,6 +5889,7 @@
   "m_0f68f2f7747a77": "Anfragen von Plugins und anderen Tools.",
   "m_0f6943f6dfb48f": "Erfolg",
   "m_0f69ae02712706": "Diese Liste ist leer.",
+  "m_0f69c939bbbe00": "Die Vorbereitung von PostgreSQL dauerte zu lange. Schließe andere Verbindungen, die Änderungen an der Datenbank blockieren, und versuche es erneut.",
   "m_0f6a07376d38a5": "Vorhandene Reihe hierher verschieben",
   "m_0f6b3baad0d39c": {
     "one": "{count} Woche",

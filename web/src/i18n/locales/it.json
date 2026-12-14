@@ -6030,6 +6030,7 @@
   "m_0f68f2f7747a77": "Richieste da plugin e altri strumenti.",
   "m_0f6943f6dfb48f": "Successi",
   "m_0f69ae02712706": "Questo elenco è vuoto.",
+  "m_0f69c939bbbe00": "La preparazione di PostgreSQL ha richiesto troppo tempo. Chiudi le altre connessioni che bloccano le modifiche al database e riprova.",
   "m_0f6a07376d38a5": "Sposta qui la riga esistente",
   "m_0f6b3baad0d39c": {
     "many": "{count} settimane",

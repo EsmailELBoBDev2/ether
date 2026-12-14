@@ -5889,6 +5889,7 @@
   "m_0f68f2f7747a77": "Liitännäisten ja muiden työkalujen pyynnöt.",
   "m_0f6943f6dfb48f": "Onnistuminen",
   "m_0f69ae02712706": "Tämä luettelo on tyhjä.",
+  "m_0f69c939bbbe00": "PostgreSQL:n valmistelu kesti liian kauan. Sulje muut yhteydet, jotka estävät tietokannan muuttamisen, ja yritä uudelleen.",
   "m_0f6a07376d38a5": "Siirrä nykyinen rivi tähän",
   "m_0f6b3baad0d39c": {
     "one": "{count} viikko",

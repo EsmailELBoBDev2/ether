@@ -5889,6 +5889,7 @@
   "m_0f68f2f7747a77": "Anrop från plugin och andra verktyg.",
   "m_0f6943f6dfb48f": "Lyckade",
   "m_0f69ae02712706": "Den här listan är tom.",
+  "m_0f69c939bbbe00": "Förberedelsen av PostgreSQL tog för lång tid. Stäng andra anslutningar som blockerar ändringar i databasen och försök igen.",
   "m_0f6a07376d38a5": "Flytta den befintliga raden hit",
   "m_0f6b3baad0d39c": {
     "one": "{count} vecka",

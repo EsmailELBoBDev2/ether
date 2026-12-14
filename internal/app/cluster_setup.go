@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -263,6 +264,9 @@ func (s *clusterSetup) apply(ctx context.Context, dir string) error {
 	if err != nil && wroteSettings {
 		for name, b := range originals {
 			path := filepath.Join(dir, name)
+			if current, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(current, b) {
+				continue
+			}
 			if e := atomicfile.Write(path, b, 0600); e != nil {
 				return errors.New("cluster setup failed and local settings could not be restored; recover the automatic backup")
 			}

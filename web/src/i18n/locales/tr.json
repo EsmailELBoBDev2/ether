@@ -5880,6 +5880,7 @@
   "m_0f68f2f7747a77": "Eklentilerden ve diğer araçlardan gelen istekler.",
   "m_0f6943f6dfb48f": "Başarılı",
   "m_0f69ae02712706": "Bu liste boş.",
+  "m_0f69c939bbbe00": "PostgreSQL’in hazırlanması çok uzun sürdü. Veritabanındaki değişiklikleri engelleyen diğer bağlantıları kapatıp tekrar deneyin.",
   "m_0f6a07376d38a5": "Mevcut satırı buraya taşı",
   "m_0f6b3baad0d39c": {
     "one": "{count} hafta",

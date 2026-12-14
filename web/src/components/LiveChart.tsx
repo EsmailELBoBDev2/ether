@@ -2,13 +2,17 @@ import { cn, useElementSize } from "@braedonsaunders/appkit-ui";
 import { useId, useState, type PointerEvent } from "react";
 import { t } from "../i18n";
 
-export interface LiveSeries {
+interface SeriesStyle {
   key: string;
   label: string;
   /** Tailwind stroke/fill/background classes for this series' identity. */
   stroke: string;
   fill: string;
   swatch: string;
+}
+
+export interface LiveSeries extends SeriesStyle {
+  values: number[];
 }
 
 export interface LivePoint {
@@ -43,31 +47,7 @@ function lineSegments(points: LivePoint[], key: string, gapMs: number) {
 function niceMax(v: number): number {
   if (v <= 0) return 1;
   const p = 10 ** Math.floor(Math.log10(v));
-  const visible = visiblePoints(points, end);
-  const w = Math.max(1, Math.round(size.width));
-  const h = Math.max(1, Math.round(size.height));
-  const top =
-    max ??
-    niceMax(Math.max(0, ...visible.flatMap((p) => series.map((s) => p.values[s.key] ?? 0))) * 1.1);
-  const padT = 14;
-  const plotH = Math.max(1, h - padT - 1);
-  const x = (at: number) => ((at - (end - WINDOW_MS)) / WINDOW_MS) * w;
-  const y = (v: number) => padT + plotH - (Math.min(v, top) / top) * plotH;
-  // Allow sampling jitter while leaving a break for a missed interval.
-  const gapMs = intervalSeconds * 1_500;
-
-  const onMove = (e: PointerEvent<SVGSVGElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const pointerX = e.clientX - r.left;
-    const nearest = visible.reduce((best, point) =>
-      Math.abs(x(point.at) - pointerX) < Math.abs(x(best.at) - pointerX) ? point : best,
-    );
-    setHover(nearest.at);
-  };
-  const selected = visible.find((point) => point.at === hover);
-  const hx = selected ? x(selected.at) : 0;
-  const now = Date.now();
-
+  const n = v / p;
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
 }
 
@@ -87,21 +67,18 @@ function ago(at: number, now: number): string {
  * y-scale, an optional soft area for a single series, a recessive scale
  * line, and a crosshair tooltip with every series' value at that moment.
  */
+type ChartData =
+  | { series: LiveSeries[]; times: string[] }
+  | { series: SeriesStyle[]; points: LivePoint[]; end: number; intervalSeconds: number };
+
 export function LiveChart({
-  series,
-  points,
-  end,
-  intervalSeconds,
   max,
   format,
   area = false,
   ariaLabel,
   className,
-}: {
-  series: LiveSeries[];
-  points: LivePoint[];
-  end: number;
-  intervalSeconds: number;
+  ...data
+}: ChartData & {
   /** Fixed top of scale (100 for percentages); otherwise a nice max of the data. */
   max?: number;
   format: (v: number) => string;
@@ -112,29 +89,48 @@ export function LiveChart({
   const [ref, size] = useElementSize<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const clip = useId();
-  const n = Math.max(...series.map((s) => s.values.length), 0);
+  const { series } = data;
+  const count = "times" in data ? Math.max(0, ...data.series.map((s) => s.values.length)) : 0;
+  // Plugin widgets also accept indexed data with optional timestamp labels.
+  const visible =
+    "times" in data
+      ? Array.from({ length: count }, (_, at) => ({
+          at,
+          values: Object.fromEntries(data.series.map((s) => [s.key, s.values[at] ?? null])),
+        }))
+      : visiblePoints(data.points, data.end);
   const w = Math.max(1, Math.round(size.width));
   const h = Math.max(1, Math.round(size.height));
-  const top = max ?? niceMax(Math.max(0, ...series.flatMap((s) => s.values)) * 1.1);
+  const top =
+    max ??
+    niceMax(Math.max(0, ...visible.flatMap((p) => series.map((s) => p.values[s.key] ?? 0))) * 1.1);
   const padT = 14;
   const plotH = Math.max(1, h - padT - 1);
-  const x = (i: number) => (n <= 1 ? w : (i / (n - 1)) * w);
+  const x = (at: number) =>
+    ("times" in data ? at / Math.max(1, count - 1) : (at - (data.end - WINDOW_MS)) / WINDOW_MS) * w;
   const y = (v: number) => padT + plotH - (Math.min(v, top) / top) * plotH;
-  const path = (vals: number[]) =>
-    vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  // Allow sampling jitter while leaving a break for a missed interval.
+  const gapMs = "times" in data ? Infinity : data.intervalSeconds * 1_500;
 
   const onMove = (e: PointerEvent<SVGSVGElement>) => {
-    if (n < 2) return;
     const r = e.currentTarget.getBoundingClientRect();
-    const i = Math.round(((e.clientX - r.left) / r.width) * (n - 1));
-    setHover(Math.max(0, Math.min(n - 1, i)));
+    const pointerX = e.clientX - r.left;
+    const nearest = visible.reduce((best, point) =>
+      Math.abs(x(point.at) - pointerX) < Math.abs(x(best.at) - pointerX) ? point : best,
+    );
+    setHover(nearest.at);
   };
-  const hx = selected ? x(hover) : 0;
-  const now = Date.now();
+  const selected = visible.find((point) => point.at === hover);
+  const hx = selected ? x(selected.at) : 0;
+  const tooltipAt = selected
+    ? "times" in data
+      ? Date.parse(data.times[selected.at] ?? "")
+      : selected.at
+    : NaN;
 
   return (
     <div ref={ref} role="img" aria-label={ariaLabel} className={cn("relative min-h-0", className)}>
-      {visible.length > 0 && size.width > 0 ? (
+      {visible.length >= ("times" in data ? 2 : 1) && size.width > 0 ? (
         <svg
           width={w}
           height={h}
@@ -232,7 +228,9 @@ export function LiveChart({
             left: Math.min(Math.max(0, hx - 56), Math.max(0, w - 120)),
           }}
         >
-          <p className="text-fg-subtle">{ago(selected.at, now)}</p>
+          <p className="text-fg-subtle">
+            {Number.isFinite(tooltipAt) ? ago(tooltipAt, Date.now()) : null}
+          </p>
           {series.map((s) => (
             <p key={s.key} className="flex items-center justify-between gap-3 text-fg">
               <span className="flex items-center gap-1.5 text-fg-muted">

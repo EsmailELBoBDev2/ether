@@ -8,7 +8,7 @@ import { fixed, formatBytes, formatPercent, formatRate } from "../lib/format";
 import { useAsync, useInterval } from "../lib/hooks";
 import type { LoadSample, SystemLoad } from "../lib/types";
 import { Meter } from "./charts";
-import { LiveChart, type LivePoint, type LiveSeries } from "./LiveChart";
+import { LiveChart, type LivePoint } from "./LiveChart";
 
 /** How often the Overview refreshes load; the server samples every 2 s. */
 const LOAD_POLL_MS = 2_000;
@@ -163,7 +163,7 @@ function Vitals({ data }: { data: SystemLoad }) {
       !busiest || (adapter.util ?? -1) > (busiest.util ?? -1) ? adapter : busiest,
     undefined,
   );
-  const one = (key: string, label: string): LiveSeries[] => [{ key, label, ...PRIMARY }];
+  const one = (key: string, label: string) => [{ key, label, ...PRIMARY }];
   const rate = (value: number | null | undefined) => (value == null ? "—" : formatRate(value));
   const net: LiveSeries[] = [
     {

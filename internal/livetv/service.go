@@ -1493,28 +1493,38 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 	return context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: pol}), pol, nil
 }
 
-func (s *Service) allowedWithLookup(ctx context.Context, u *core.User, c Channel, p *Programme, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
+func (s *Service) channelPolicy(ctx context.Context, u *core.User, c Channel) (context.Context, Policy, bool) {
 	if u == nil || !c.Enabled || c.MergedInto != "" {
-		return false
+		return ctx, Policy{}, false
 	}
 	if app := core.LiveApp(ctx); app != "" && slices.Contains(c.HiddenApps, app) {
-		return false
+		return ctx, Policy{}, false
 	}
-	var pol Policy
-	var err error
-	ctx, pol, err = s.withPolicy(ctx, u)
+	ctx, pol, err := s.withPolicy(ctx, u)
 	if err != nil {
-		return false
+		return ctx, Policy{}, false
 	}
 	if !s.publishedTo(ctx, c) || s.sourcePaused(ctx, c) {
-		return false
+		return ctx, Policy{}, false
 	}
 	if c.Personal != nil && (s.o.Picker == nil || (pol.Personal != nil && pol.Personal.Enabled != nil && !*pol.Personal.Enabled)) {
-		return false
+		return ctx, Policy{}, false
 	}
 	if !u.IsOwner && !pol.Permits(c.ID, c.Private) {
+		return ctx, Policy{}, false
+	}
+	return ctx, pol, true
+}
+
+func (s *Service) allowedWithLookup(ctx context.Context, u *core.User, c Channel, p *Programme, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
+	ctx, pol, allowed := s.channelPolicy(ctx, u, c)
+	if !allowed {
 		return false
 	}
+	return s.allowedCurrentProgramme(ctx, u, c, p, pol, lookup, strict)
+}
+
+func (s *Service) allowedCurrentProgramme(ctx context.Context, u *core.User, c Channel, p *Programme, pol Policy, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
 	var rating string
 	if u.MaxContentRating != "" || pol.MaxRating != "" {
 		rating = s.channelContentRating(ctx, c, p)
@@ -1588,6 +1598,10 @@ func (s *Service) AllowedChannelCached(ctx context.Context, u *core.User, id str
 	if err != nil {
 		return err
 	}
+	ctx, pol, allowed := s.channelPolicy(ctx, u, c)
+	if !allowed {
+		return core.ErrNotFound
+	}
 	now := s.o.Now()
 	programmes, err := s.programmes(ctx, s.personalChannel(ctx, c, u), now, now.Add(time.Second))
 	if err != nil {
@@ -1597,7 +1611,7 @@ func (s *Service) AllowedChannelCached(ctx context.Context, u *core.User, id str
 	if len(programmes) > 0 {
 		current = &programmes[0]
 	}
-	if !s.allowedWithLookup(ctx, u, c, current, cached, true) {
+	if !s.allowedCurrentProgramme(ctx, u, c, current, pol, cached, true) {
 		return core.ErrNotFound
 	}
 	return nil

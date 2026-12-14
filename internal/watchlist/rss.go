@@ -806,10 +806,6 @@ type rssSnapshotCommit struct {
 	meta     rssMeta
 }
 
-func (s *Service) replaceHouseholdFeedSnapshot(ctx context.Context, source string, titles []core.Title) (int, error) {
-	return s.replaceHouseholdFeedSnapshotWithAuthors(ctx, source, titles, nil)
-}
-
 func (s *Service) replaceHouseholdFeedSnapshotWithAuthors(ctx context.Context, source string, titles []core.Title, byAuthor map[string][]core.Title) (int, error) {
 	return s.applyHouseholdFeedSnapshot(ctx, source, core.WatchlistSnapshot{Titles: titles, Complete: true}, byAuthor)
 }

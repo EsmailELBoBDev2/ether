@@ -66,17 +66,32 @@ INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
 INSERT INTO catalog_stats_tally(kind,browsable,home,year_pending,n)
  SELECT '` + statsCollectionsKind + `',0,-1,0,COUNT(*) FROM catalog_collections HAVING COUNT(*)>0;`
 
+// A check row moves its movie between unchecked and checked tally buckets.
+func statsHomeDelta(alias, sign string) string {
+	// LIMIT preserves the keyed lookup ahead of the cross join in SQLite.
+	return `INSERT INTO catalog_stats_tally_delta(kind,browsable,home,year_pending,d)
+ SELECT t.type,t.browsable,v.home,` + statsYearSQL("t.") + `,v.d FROM (SELECT key,type,browsable,adult,release_known,year_source FROM catalog_titles WHERE key=` + alias + `key LIMIT 1) t,
+ (SELECT ` + alias + `checked AS home,` + sign + ` AS d UNION ALL SELECT 0,-(` + sign + `)) v
+ WHERE ` + alias + `checked<>0 AND ` + statsHomeEligible("t.") + `;`
+}
+
+func init() {
+	const component = "catalog_stats_home_lookup"
+	store.RegisterAfter(component, "catalog")
+	store.Register(component, 1, `
+DROP TRIGGER catalog_stats_tally_home_insert;
+DROP TRIGGER catalog_stats_tally_home_delete;
+DROP TRIGGER catalog_stats_tally_home_update;
+CREATE TRIGGER catalog_stats_tally_home_insert AFTER INSERT ON catalog_home_release WHEN NEW.checked<>0 BEGIN `+statsHomeDelta("NEW.", "1")+` END;
+CREATE TRIGGER catalog_stats_tally_home_delete AFTER DELETE ON catalog_home_release WHEN OLD.checked<>0 BEGIN `+statsHomeDelta("OLD.", "-1")+` END;
+CREATE TRIGGER catalog_stats_tally_home_update AFTER UPDATE OF key,checked ON catalog_home_release
+WHEN OLD.key IS NOT NEW.key OR OLD.checked IS NOT NEW.checked BEGIN `+statsHomeDelta("OLD.", "-1")+statsHomeDelta("NEW.", "1")+` END;`)
+	store.RegisterDialect(component, 1, store.Postgres, "SELECT 1;")
+}
+
 func init() {
 	titleDelta := func(alias, sign string) string {
 		return `INSERT INTO catalog_stats_tally_delta(kind,browsable,home,year_pending,d) VALUES(` + alias + `type,` + alias + `browsable,` + statsHomeSQL(alias) + `,` + statsYearSQL(alias) + `,` + sign + `);`
-	}
-	// A check row moves its movie from home 0 (no row, or unchecked) to its
-	// checked state; sign -1 moves it back.
-	homeDelta := func(alias, sign string) string {
-		return `INSERT INTO catalog_stats_tally_delta(kind,browsable,home,year_pending,d)
- SELECT t.type,t.browsable,v.home,` + statsYearSQL("t.") + `,v.d FROM catalog_titles t,
- (SELECT ` + alias + `checked AS home,` + sign + ` AS d UNION ALL SELECT 0,-(` + sign + `)) v
- WHERE t.key=` + alias + `key AND ` + alias + `checked<>0 AND ` + statsHomeEligible("t.") + `;`
 	}
 	collectionDelta := func(sign string) string {
 		return `INSERT INTO catalog_stats_tally_delta(kind,browsable,home,year_pending,d) VALUES('` + statsCollectionsKind + `',0,-1,0,` + sign + `);`
@@ -90,10 +105,10 @@ CREATE TRIGGER catalog_stats_tally_title_insert AFTER INSERT ON catalog_titles B
 CREATE TRIGGER catalog_stats_tally_title_delete AFTER DELETE ON catalog_titles BEGIN `+titleDelta("OLD.", "-1")+` END;
 CREATE TRIGGER catalog_stats_tally_title_update AFTER UPDATE OF `+titleColumns+` ON catalog_titles
 WHEN `+titleChanged+` BEGIN `+titleDelta("OLD.", "-1")+` `+titleDelta("NEW.", "1")+` END;
-CREATE TRIGGER catalog_stats_tally_home_insert AFTER INSERT ON catalog_home_release WHEN NEW.checked<>0 BEGIN `+homeDelta("NEW.", "1")+` END;
-CREATE TRIGGER catalog_stats_tally_home_delete AFTER DELETE ON catalog_home_release WHEN OLD.checked<>0 BEGIN `+homeDelta("OLD.", "-1")+` END;
+CREATE TRIGGER catalog_stats_tally_home_insert AFTER INSERT ON catalog_home_release WHEN NEW.checked<>0 BEGIN `+statsHomeDelta("NEW.", "1")+` END;
+CREATE TRIGGER catalog_stats_tally_home_delete AFTER DELETE ON catalog_home_release WHEN OLD.checked<>0 BEGIN `+statsHomeDelta("OLD.", "-1")+` END;
 CREATE TRIGGER catalog_stats_tally_home_update AFTER UPDATE OF key,checked ON catalog_home_release
-WHEN `+homeChanged+` BEGIN `+homeDelta("OLD.", "-1")+` `+homeDelta("NEW.", "1")+` END;
+WHEN `+homeChanged+` BEGIN `+statsHomeDelta("OLD.", "-1")+` `+statsHomeDelta("NEW.", "1")+` END;
 CREATE TRIGGER catalog_stats_tally_collection_insert AFTER INSERT ON catalog_collections BEGIN `+collectionDelta("1")+` END;
 CREATE TRIGGER catalog_stats_tally_collection_delete AFTER DELETE ON catalog_collections BEGIN `+collectionDelta("-1")+` END;`)
 	// As for catalog_browse_tally's genres: a check-row trigger first takes
@@ -112,8 +127,8 @@ IF TG_OP<>'INSERT' THEN `+titleDelta("OLD.", "-1")+` END IF;
 IF TG_OP<>'DELETE' THEN `+titleDelta("NEW.", "1")+` END IF;
 RETURN NULL; END $$;
 CREATE FUNCTION catalog_stats_tally_home() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-IF TG_OP<>'INSERT' AND OLD.checked<>0 THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key FOR SHARE; `+homeDelta("OLD.", "-1")+` END IF;
-IF TG_OP<>'DELETE' AND NEW.checked<>0 THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key FOR SHARE; `+homeDelta("NEW.", "1")+` END IF;
+IF TG_OP<>'INSERT' AND OLD.checked<>0 THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key FOR SHARE; `+statsHomeDelta("OLD.", "-1")+` END IF;
+IF TG_OP<>'DELETE' AND NEW.checked<>0 THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key FOR SHARE; `+statsHomeDelta("NEW.", "1")+` END IF;
 RETURN NULL; END $$;
 CREATE FUNCTION catalog_stats_tally_collection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 IF TG_OP='INSERT' THEN `+collectionDelta("1")+` ELSE `+collectionDelta("-1")+` END IF;

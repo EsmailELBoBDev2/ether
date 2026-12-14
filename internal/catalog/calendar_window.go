@@ -232,7 +232,7 @@ func calendarProviderWindow(table, key string) string {
 		WHERE p.season>0 AND p.air_date<>'' AND p.air_date<? AND (p.air_date,p.` + key + `)>(?,?)
 		AND EXISTS (SELECT 1 FROM catalog_titles t WHERE t.key=p.` + key + ` AND t.adult=0 LIMIT 1 OFFSET 0)
 		ORDER BY p.air_date,p.` + key + ` LIMIT ?
-	) p CROSS JOIN catalog_titles t ON t.key=p.` + key + `
+	) p CROSS JOIN catalog_titles t WHERE t.key=p.` + key + `
 	ORDER BY p.air_date,p.` + key
 }
 

@@ -775,11 +775,6 @@ func (s *Service) loadMembersWithRefs(ctx context.Context, id int64) ([]core.Rat
 	return out, outRefs, unshared, nil
 }
 
-func (s *Service) loadMembersMany(ctx context.Context, ids []int64) (map[int64][]core.RatingKey, map[int64]map[core.RatingKey]bool, error) {
-	keysByID, _, unsharedByID, err := s.loadMembersManyWithRefs(ctx, ids)
-	return keysByID, unsharedByID, err
-}
-
 func (s *Service) loadMembersManyWithRefs(ctx context.Context, ids []int64) (map[int64][]core.RatingKey, map[int64][]string, map[int64]map[core.RatingKey]bool, error) {
 	keysByID := make(map[int64][]core.RatingKey, len(ids))
 	refsByID := make(map[int64][]string)

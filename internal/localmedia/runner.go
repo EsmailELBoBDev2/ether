@@ -1282,8 +1282,8 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 		out, saveErr := r.svc.persistProbe(ctx, f, nil)
 		if out.failureChanged {
 			r.mu.Lock()
-			if run := r.roots[root.ID].run; run != nil && run.newProbeFailures != nil {
-				run.newProbeFailures[f.ID] = true
+			if life := r.roots[root.ID]; life != nil && life.run != nil && life.run.newProbeFailures != nil {
+				life.run.newProbeFailures[f.ID] = true
 			}
 			r.mu.Unlock()
 			r.log.DebugContext(ctx, "local file probe failed", "root", root.ID, "file", f.RelPath, "err", err)

@@ -109,7 +109,7 @@ func (d *ASSDecoder) Line(line string) (Cue, bool) {
 	return cue, true
 }
 
-var assKaraokeOrDrawingMode = regexp.MustCompile("^(?:[kK][fto]?|p)\\d+\\s*$")
+var assKaraokeOrDrawingMode = regexp.MustCompile(`^(?:[kK][fto]?|p)\d+\s*$`)
 
 // Keep author overrides that are lost in WebVTT, including where in the
 // line they apply. Karaoke timing can vary between otherwise matching cues.

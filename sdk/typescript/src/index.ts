@@ -158,6 +158,7 @@ export {
   type LiveFeedProvider,
   type Matcher,
   type SetupTester,
+  type SetupPairingProvider,
 } from "./kinds.ts";
 export { archiveList, parseFeed, scrapeLinks, scrapeText, type ArchiveMember, type ParsedFeed } from "./kit.ts";
 export {

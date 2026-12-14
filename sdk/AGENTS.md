@@ -654,6 +654,15 @@ the plugin.
 - `appToken: "<adapter key>"` creates credentials for the chosen viewer using the
   plugin's declared frontend adapter. Ether shows the credentials and address in
   the step; it never writes the credentials into plugin settings.
+- `pairing: {start, poll}` shows a device code, a QR code and live status. Declare
+  two POST routes below `/ether/v1/setup/<step>/`. Start returns `code`,
+  `verificationUrl`, `expiresAt` and a private `handle`. Poll receives the handle
+  and returns `pending`, `paired`, `expired`, or `failed` in `status`. Return
+  `paired` after saving the connection. Ether saves the step's settings before
+  start, keeps the handle sealed, and completes the step when pairing succeeds.
+  Keep polls safe to repeat and let unused handles expire. Use a separate step
+  for an action, folder grant, app credentials, link, or test.
+  See the [SDK example](typescript/README.md#device-pairing-in-guided-setup).
 - `waitFor: true` needs a `test`. While the step is open and its inputs are saved,
   Ether calls the test every few seconds and offers **Check again**. Keep tests
   cheap and safe to repeat. A test's `detail` is shown on success and failure.

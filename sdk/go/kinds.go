@@ -988,6 +988,35 @@ type SetupTester interface {
 	TestSetup(ctx *Context, req SetupTestRequest) (SetupTestResult, error)
 }
 
+// SetupPairingProvider handles the pairing routes declared in setup steps.
+type SetupPairingProvider interface {
+	StartPairing(ctx *Context, req SetupPairingStartRequest) (SetupPairingChallenge, error)
+	PollPairing(ctx *Context, req SetupPairingPollRequest) (SetupPairingResult, error)
+}
+
+type SetupPairingStartRequest struct {
+	Step string `json:"step"`
+}
+
+type SetupPairingPollRequest struct {
+	Step   string `json:"step"`
+	Handle string `json:"handle"`
+}
+
+type SetupPairingChallenge struct {
+	Code            string `json:"code"`
+	VerificationURL string `json:"verificationUrl"`
+	ExpiresAt       string `json:"expiresAt"` // RFC 3339
+	Handle          string `json:"handle"`
+	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
+}
+
+type SetupPairingResult struct {
+	Status            string `json:"status"` // pending|paired|expired|failed
+	Detail            string `json:"detail,omitempty"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+}
+
 type kindHandlers struct {
 	catalog   map[string]CatalogProvider
 	resolve   map[string]KindResolver
@@ -996,6 +1025,7 @@ type kindHandlers struct {
 	liveFeeds map[string]LiveFeedProvider
 	frontend  map[string]FrontendAdapter
 	setup     SetupTester
+	pairing   SetupPairingProvider
 	// screen sources and actions by "<screen>/<name>" ("*" matches any screen).
 	screenSources map[string]ScreenSourceHandler
 	screenActions map[string]ScreenActionHandler
@@ -1029,6 +1059,9 @@ func (p *Plugin) OnFrontend(key string, a FrontendAdapter) { p.kinds().frontend[
 
 // OnSetupTest registers the handler for /ether/v1/setup/{step}/test.
 func (p *Plugin) OnSetupTest(t SetupTester) { p.kinds().setup = t }
+
+// OnSetupPairing registers the handler for declared setup pairing routes.
+func (p *Plugin) OnSetupPairing(provider SetupPairingProvider) { p.kinds().pairing = provider }
 
 // StreamURL mints a short-lived, scoped ticket for one of this plugin's own
 // kind items and returns the Ether stream URL to embed in a frontend adapter
@@ -1240,6 +1273,42 @@ func (p *Plugin) dispatchKinds(pctx *Context, method, path string, req RawReques
 			in.Step, _ = url.PathUnescape(parts[1])
 		}
 		res, err := p.kindHandlers.setup.TestSetup(pctx, in)
+		if err != nil {
+			return toRouteErrorResponse(err), true
+		}
+		return okJSON(res, http.StatusOK), true
+	case len(parts) == 3 && parts[0] == "setup" && method == http.MethodPost:
+		return p.dispatchSetupPairing(pctx, path, req.Body)
+	}
+	return RawResponse{}, false
+}
+
+func (p *Plugin) dispatchSetupPairing(ctx *Context, path string, body []byte) (RawResponse, bool) {
+	if p.manifest.Ether == nil || p.manifest.Ether.Contributes == nil || p.manifest.Ether.Contributes.Setup == nil {
+		return RawResponse{}, false
+	}
+	for _, step := range p.manifest.Ether.Contributes.Setup.Steps {
+		pairing := step.Pairing
+		if pairing == nil || (path != pairing.Start && path != pairing.Poll) {
+			continue
+		}
+		if p.kindHandlers == nil || p.kindHandlers.pairing == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "Setup pairing handler is not registered."), true
+		}
+		provider := p.kindHandlers.pairing
+		if path == pairing.Start {
+			res, err := provider.StartPairing(ctx, SetupPairingStartRequest{Step: step.Key})
+			if err != nil {
+				return toRouteErrorResponse(err), true
+			}
+			return okJSON(res, http.StatusOK), true
+		}
+		in := SetupPairingPollRequest{}
+		if err := json.Unmarshal(body, &in); err != nil {
+			return errorJSON(http.StatusBadRequest, "invalid_json", "Request body must be valid JSON."), true
+		}
+		in.Step = step.Key
+		res, err := provider.PollPairing(ctx, in)
 		if err != nil {
 			return toRouteErrorResponse(err), true
 		}

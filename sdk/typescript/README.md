@@ -119,6 +119,75 @@ and no plugin call happens while rendering.
 Tunnel mode currently makes one connection. Use a process supervisor to
 restart the sidecar after a disconnection.
 
+## Device pairing in guided setup
+
+Add a step like this to `ether.contributes.setup.steps`:
+
+```json
+{
+  "key": "pair-device",
+  "title": "Pair your device",
+  "body": "Connect a device to your account.",
+  "fields": [],
+  "test": "",
+  "required": true,
+  "pairing": {
+    "start": "/ether/v1/setup/pair-device/start",
+    "poll": "/ether/v1/setup/pair-device/poll"
+  }
+}
+```
+
+Both routes use POST and have distinct names underneath
+`/ether/v1/setup/<step>/`. The name `test` is reserved. Register a provider on
+the plugin instance. In this example, `device-auth.ts` implements the service's
+device authorization flow and saves the connected account.
+
+```ts
+import { beginDeviceAuth, checkDeviceAuth } from "./device-auth.ts";
+
+myPlugin.onSetupPairing({
+  async startPairing(_request, ctx) {
+    const flow = await beginDeviceAuth(ctx);
+    return {
+      code: flow.userCode,
+      verificationUrl: flow.verificationUrl,
+      expiresAt: flow.expiresAt.toISOString(),
+      intervalSeconds: flow.intervalSeconds,
+      handle: flow.deviceCode,
+    };
+  },
+  async pollPairing({ handle }, ctx) {
+    // Return "paired" only after saving the connection. Repeated polls
+    // for the same handle should return the same terminal status.
+    return await checkDeviceAuth(handle, ctx);
+  },
+});
+```
+
+Use `OnSetupPairing` in Go or `on_setup_pairing` in Python. Raw handlers receive
+`{step}` on start and `{step, handle}` on poll. Ether saves any fields collected
+by the step first. Read saved settings from the SDK context and read secrets
+through the usual host APIs.
+
+The challenge contains a display code (up to 128 bytes), an absolute HTTP(S)
+verification URL (up to 1,024 bytes, without embedded credentials), an RFC 3339
+expiry in the next 24 hours, and a private handle (up to 4,096 bytes). Use HTTPS
+for internet services. Ether shows the code and link to the owner and encodes
+the same link in the QR code. Only the plugin sees the original handle.
+
+Poll returns `{status, detail?, retryAfterSeconds?}`. Use `pending` while waiting,
+`paired` for success, `expired` for an expired code, or `failed` for a denial or
+other terminal failure. Keep optional owner-facing detail free of secrets and
+under 1,024 bytes. Ether waits five seconds between polls by default. Set
+`intervalSeconds` at start or return a longer `retryAfterSeconds` with `pending`
+to respect the provider's limit (whole seconds, up to 3,600). Ether backs off
+when a request fails and stops when the code expires or the owner leaves the
+step. The owner can request a fresh code after expiry or failure.
+
+Only `paired` completes the step automatically. The owner can still skip it.
+Use separate steps for tests, waits, actions, grants, app credentials, or links.
+
 ## Sidecars
 
 A sidecar is a remote plugin whose program runs on a machine you choose and

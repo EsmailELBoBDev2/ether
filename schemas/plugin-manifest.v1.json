@@ -2143,6 +2143,27 @@
                 },
                 "steps": {
                   "items": {
+                    "properties": {
+                      "pairing": {
+                        "additionalProperties": false,
+                        "description": "Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.",
+                        "properties": {
+                          "poll": {
+                            "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          },
+                          "start": {
+                            "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "start",
+                          "poll"
+                        ],
+                        "type": "object"
+                      }
+                    },
                     "type": "object"
                   },
                   "minItems": 1,

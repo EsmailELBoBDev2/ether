@@ -745,8 +745,15 @@ type SetupStep struct {
 	Optional      bool              `json:"optional,omitempty"`
 	Grant         string            `json:"grant,omitempty"`
 	AppToken      string            `json:"appToken,omitempty"`
+	Pairing       *SetupPairing     `json:"pairing,omitempty"`
 	Link          string            `json:"link,omitempty"`
 	LinkLabel     string            `json:"linkLabel,omitempty"`
+}
+
+// SetupPairing declares two distinct plugin routes under /ether/v1/setup/<step>/.
+type SetupPairing struct {
+	Start string `json:"start"`
+	Poll  string `json:"poll"`
 }
 
 // SourceMeta describes a stream source contribution.

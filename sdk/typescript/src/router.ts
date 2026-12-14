@@ -82,6 +82,7 @@ import {
   type KindResolver,
   type LiveFeedProvider,
   type SetupTester,
+  type SetupPairingProvider,
 } from "./kinds.ts";
 import {
   createHostedClient,
@@ -212,6 +213,7 @@ export interface PluginInstance<S = Record<string, unknown>> {
   /** Runs a manifest-declared screen action. */
   onScreenAction(screen: string, action: string, handler: import("./kinds.ts").ScreenActionHandler<S>): void;
   onSetupTest(tester: SetupTester<S>): void;
+  onSetupPairing(provider: SetupPairingProvider<S>): void;
 }
 
 function getHeader(
@@ -998,7 +1000,7 @@ export function plugin<S = Record<string, unknown>>(
     }
 
     if (path.startsWith("/ether/v1/")) {
-      return dispatchKinds(kindHandlers, req, ctx).then(
+      return dispatchKinds(kindHandlers, req, ctx, manifest.ether?.contributes?.setup?.steps).then(
         (r) => r ?? errorResponse(404, "not_found", `No route matched ${method} ${path}.`),
       );
     }
@@ -1083,6 +1085,7 @@ export function plugin<S = Record<string, unknown>>(
       (kindHandlers.screenActions ??= new Map()).set(`${screen}/${action}`, handler);
     },
     onSetupTest: (tester) => { kindHandlers.setup = tester; },
+    onSetupPairing: (provider) => { kindHandlers.pairing = provider; },
   };
 
   if (isHostedRuntime()) {

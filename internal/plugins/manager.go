@@ -848,6 +848,12 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	if privateSignIn && (ctx.Value(signInCallKey{}) != true || req.Method != http.MethodPost) {
 		return Response{}, ErrPermissionDenied
 	}
+	var sensitiveCallErr error
+	if privateSignIn {
+		sensitiveCallErr = ErrSignInUnavailable
+	} else if ctx.Value(setupPairingCallKey{}) == true {
+		sensitiveCallErr = ErrUnavailable
+	}
 	req.Headers = cloneHeaders(req.Headers)
 	if req.Path == "/ether/subtitles/download" {
 		var body struct {
@@ -924,7 +930,7 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	// Kind resolvers, title-detail lookups and Play cache hints may have a
 	// smaller caller budget than their route's normal slice. Keep scheduled
 	// route grants intact.
-	boundToCaller := privateSignIn || req.TitleDetail || isPendingResolverRoute(req.Path) || wasm.OptionalCallPath(req.Path) ||
+	boundToCaller := sensitiveCallErr != nil || req.TitleDetail || isPendingResolverRoute(req.Path) || wasm.OptionalCallPath(req.Path) ||
 		strings.HasPrefix(req.Path, "/ether/metadata/") || isSourceCallerBoundRoute(req.Path)
 	if cd, ok := ctx.Deadline(); ok && boundToCaller && !req.CacheHintSearch {
 		if left := cd.Sub(start); left > 0 {
@@ -946,8 +952,8 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	redact := func(value string) string { return m.RedactDiagnostic(ctx, pluginID, value) }
 	rt, epoch, err := m.runtimeForWithEpoch(ctx, r)
 	if err != nil {
-		if privateSignIn {
-			return Response{}, ErrSignInUnavailable
+		if sensitiveCallErr != nil {
+			return Response{}, sensitiveCallErr
 		}
 		if ctx.Err() != nil {
 			return Response{}, ctx.Err()
@@ -986,11 +992,11 @@ func (m *Manager) callOnce(ctx context.Context, pluginID string, req Request) (R
 	releaseClient := m.trackRemoteClientCall(r.Manifest, req.Path)
 	defer releaseClient()
 	resp, err := rt.Call(cctx, req)
-	if privateSignIn {
+	if sensitiveCallErr != nil {
 		// Plugins may echo input in a diagnostic. Keep only status and timing.
 		m.recordCall(ctx, CallRecord{Plugin: pluginID, Route: req.Path, Method: req.Method, Status: resp.Status, MS: m.now().Sub(start).Milliseconds()})
 		if err != nil || cctx.Err() != nil {
-			return Response{}, ErrSignInUnavailable
+			return Response{}, sensitiveCallErr
 		}
 		return Response{Status: resp.Status, Body: resp.Body}, nil
 	}

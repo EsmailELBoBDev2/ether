@@ -3846,6 +3846,27 @@ export function createFakeServer(opts: FakeOptions = {}) {
         });
       if (seg[2] === "settings") return json({ fieldErrors: null });
       if (seg[1] === "demo" && seg[2] && method === "POST") {
+        if (seg[2] === "pair-device" && seg[3] === "pairing") {
+          if (seg[4] === "start") {
+            const verificationUrl = "https://reader.example.com/pair";
+            const code = qrcode(0, "M");
+            code.addData(verificationUrl);
+            code.make();
+            return json({
+              code: "JK7M-PQ3R",
+              verificationUrl,
+              expiresInMs: 5 * 60 * 1000,
+              intervalSeconds: 5,
+              qr: code.createDataURL(5, 20),
+              ticket: String(Date.now()),
+            });
+          }
+          if (seg[4] === "poll") {
+            if (Date.now() - Number(b.ticket) < 30_000) return json({ status: "pending" });
+            bookSetupStatus.set(seg[2], { status: "ok" });
+            return json({ status: "paired" });
+          }
+        }
         if (seg[3] === "action" && seg[2] === "scan") {
           const detail = "The scan has started.";
           bookScanState = "running";

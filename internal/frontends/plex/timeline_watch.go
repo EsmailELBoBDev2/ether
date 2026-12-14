@@ -112,7 +112,8 @@ func (s *Server) storeOfflineTimeline(w http.ResponseWriter, r *http.Request, pr
 	}
 	result, err := st.ApplyOfflineProgress(ctx, pr.User.ID, key, frontend.OfflineProgress{
 		Position: offset, Duration: duration, Played: count > 0,
-		ObservedAt: observed, ReceivedAt: received,
+		ExplicitCompletion: title != nil && spokenAudioClass(title.MediaClass),
+		ObservedAt:         observed, ReceivedAt: received,
 	})
 	if err != nil {
 		s.writeErr(w, r, err)

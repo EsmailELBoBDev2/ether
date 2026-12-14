@@ -2469,20 +2469,22 @@ func (c *KindCatalog) MembersOf(ctx context.Context, lib core.Library, keys []co
 			lookup[i] = parent
 		}
 	}
-	if lookup == nil {
+	hasChapters := lookup != nil
+	if !hasChapters {
 		lookup = keys
 	}
 	if c.titlesInLibrary != nil {
 		members, err := c.titlesInLibrary(ctx, lib, lookup)
-		if err != nil {
-			return nil, err
+		if err != nil || !hasChapters {
+			return members, err
 		}
+		out := make(map[core.RatingKey]bool, len(keys))
 		for i, k := range keys {
-			if lookup[i] != k && members[lookup[i]] {
-				members[k] = true
+			if members[lookup[i]] {
+				out[k] = true
 			}
 		}
-		return members, nil
+		return out, nil
 	}
 	out := make(map[core.RatingKey]bool, len(keys))
 	for i, k := range keys {

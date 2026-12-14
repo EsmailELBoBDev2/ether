@@ -338,7 +338,7 @@ func extractUnquotedName(stripped string) (string, bool) {
 	if len(locs) == 0 {
 		return "", false
 	}
-	var fallback string
+	var fallback, executable string
 	for i := len(locs) - 1; i >= 0; i-- {
 		piece := strings.TrimSpace(cand[:locs[i][1]])
 		if piece == "" || strings.HasPrefix(piece, ".") {
@@ -351,9 +351,27 @@ func extractUnquotedName(stripped string) (string, bool) {
 		if fallback == "" {
 			fallback = cleaned
 		}
-		if Classify(cleaned).Kind != KindUnknown {
-			return cleaned, true
+		kind := Classify(cleaned).Kind
+		if executable != "" {
+			media := kind == KindVideo || kind == KindISO || kind.IsArchive() || IsNonVideoFile(cleaned)
+			if media && !releasename.IsExecutable(cleaned) {
+				return cleaned, true
+			}
+			continue
 		}
+		if kind == KindUnknown {
+			continue
+		}
+		if i > 0 && (kind == KindOther || kind == KindSplit) && releasename.IsExecutable(cleaned) {
+			// A whitespace-separated tail such as "- Visit Site.com" can look
+			// executable. Keep it only if no earlier match is a media filename.
+			executable = cleaned
+			continue
+		}
+		return cleaned, true
+	}
+	if executable != "" {
+		return executable, true
 	}
 	return fallback, false
 }

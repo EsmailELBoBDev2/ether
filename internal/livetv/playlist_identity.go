@@ -1,6 +1,9 @@
 package livetv
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strconv"
+)
 
 // A guide ID can describe more than one regional feed. Keep provider
 // fingerprints separately from the durable channel ID and owner edits.
@@ -13,18 +16,16 @@ type playlistIdentity struct {
 }
 
 func playlistIdentityOf(c Channel) *playlistIdentity {
-	identity := &playlistIdentity{
-		Family: stableID("guide", c.ProviderGuideID),
-	}
-	if c.ProviderGuideID == "" {
-		identity.Family = stableID("stream", c.StreamURL)
-	}
 	var headers map[string]string
 	for _, input := range c.StreamSources {
 		if c.ID == "" || input.ID == stableID(c.ID, "playlist") {
 			c.StreamURL, headers = input.URL, input.Headers
 			break
 		}
+	}
+	identity := &playlistIdentity{Family: stableID("guide", c.ProviderGuideID)}
+	if c.ProviderGuideID == "" {
+		identity.Family = stableID("stream", c.StreamURL)
 	}
 	if c.StreamURL != "" {
 		identity.Endpoint = stableID(identity.Family, c.StreamURL)
@@ -75,8 +76,12 @@ func matchPlaylistChannels(cs []Channel, old map[string]Channel, history map[str
 		id       string
 		repeated bool
 	}
-	matched := make(map[string]bool, len(cs))
+	matched := make([]bool, len(cs))
 	consumed := make(map[string]bool, len(previous))
+	families := make(map[string]int, len(previous))
+	for _, p := range previous {
+		families[p.Family]++
+	}
 	// Record includes input settings so identical rows fold while distinct
 	// feeds with the same metadata (or even URL) remain selectable.
 	keys := []func(*playlistIdentity) string{
@@ -84,7 +89,7 @@ func matchPlaylistChannels(cs []Channel, old map[string]Channel, history map[str
 		func(p *playlistIdentity) string { return p.Endpoint },
 		func(p *playlistIdentity) string { return p.Label },
 		func(p *playlistIdentity) string {
-			if !p.Variants {
+			if !p.Variants && families[p.Family] == 1 {
 				return p.Family
 			}
 			return ""
@@ -104,12 +109,22 @@ func matchPlaylistChannels(cs []Channel, old map[string]Channel, history map[str
 			c := &cs[i]
 			k := key(c.PlaylistIdentity)
 			m := byKey[k]
-			if k == "" || count[k] != 1 || m.id == "" || m.repeated || matched[c.ID] || consumed[m.id] {
+			if k == "" || count[k] != 1 || m.id == "" || m.repeated || matched[i] || consumed[m.id] {
 				continue
 			}
 			c.setPlaylistID(m.id)
 			c.PlaylistIdentity.Variants = c.PlaylistIdentity.Variants || previous[m.id].Variants
-			matched[c.ID], consumed[m.id] = true, true
+			matched[i], consumed[m.id] = true, true
 		}
+	}
+	for i := range cs {
+		c := &cs[i]
+		if matched[i] {
+			continue
+		}
+		for suffix := 0; previous[c.ID] != nil || consumed[c.ID]; suffix++ {
+			c.setPlaylistID(stableID(c.SourceID, "playlist-variant", c.PlaylistIdentity.Record, strconv.Itoa(suffix)))
+		}
+		consumed[c.ID] = true
 	}
 }

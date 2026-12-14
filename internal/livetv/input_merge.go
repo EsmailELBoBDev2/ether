@@ -748,6 +748,7 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]stri
 	}
 	c.Archive = nil
 	replaced := false
+	numberEdited := false
 	needReconcile := hasInputMergeRules(*c) || c.MergedInto != "" || hasMergedStreamSources(*c)
 	prevStreamURL := make(map[string]string, len(all)+1)
 	for i := range all {
@@ -779,6 +780,11 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]stri
 				}
 				c.ProviderNumber = all[i].ProviderNumber
 				c.PlaylistIdentity = all[i].PlaylistIdentity
+				c.NumberOrigin, c.OwnerNumber = all[i].NumberOrigin, all[i].OwnerNumber
+				numberEdited = c.Number != all[i].Number
+				if numberEdited {
+					c.OwnerNumber = c.Number != c.ProviderNumber
+				}
 				c.ProviderGuideID = all[i].ProviderGuideID
 				c.ProviderLogo = all[i].ProviderLogo
 			}
@@ -794,6 +800,11 @@ func (s *Service) saveChannelWithMerges(ctx context.Context, c *Channel) ([]stri
 	if c.SourceID != "" {
 		if err := s.lockSourceEdits(ctx, tx, []string{c.SourceID}); err != nil {
 			return nil, err
+		}
+		if numberEdited {
+			if err := writeNumberReservations(ctx, tx, []numberReservation{reserveChannelNumber(*c, s.o.Now())}); err != nil {
+				return nil, err
+			}
 		}
 	}
 

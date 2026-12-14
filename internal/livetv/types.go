@@ -165,7 +165,6 @@ type Channel struct {
 	sweepKey      string
 	numberMissing bool
 	playlistFresh bool
-	numberKept    bool   // lineup-unique import: provider number was free and is kept
 	Health        string `json:"health,omitempty"`
 	Transcode     bool   `json:"transcode"`           // IPTV: normalize codecs through the transcoder
 	Stability     string `json:"stability,omitempty"` // fastest, balanced, rocksolid; "" inherits the server preset
@@ -230,7 +229,9 @@ type Channel struct {
 	// import (Xtream num, M3U tvg-chno, or the position in the owner's group
 	// order). While Number still equals it the channel follows the
 	// provider's renumbering; an owner edit makes Number differ and sticks.
-	ProviderNumber string `json:"providerNumber,omitempty"`
+	ProviderNumber string       `json:"providerNumber,omitempty"`
+	NumberOrigin   numberOrigin `json:"numberOrigin,omitempty"`
+	OwnerNumber    bool         `json:"ownerNumber,omitempty"`
 
 	// ProviderGuideID is the guide id the source gave this channel at the last
 	// import (Xtream epg_channel_id, M3U tvg-id, or a plugin's guideId). While

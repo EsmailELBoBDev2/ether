@@ -243,7 +243,7 @@ export function CatalogueResults({
     "--catalogue-data-cols": [
       "minmax(10rem, 1.8fr)",
       showYear ? "4.5rem" : "",
-      showRating ? "4.5rem" : "",
+      showRating ? "5.5rem" : "",
       showRuntime ? "5.25rem" : "",
       showGenres ? "minmax(8rem, 1.2fr)" : "",
     ]

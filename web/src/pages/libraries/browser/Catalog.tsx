@@ -553,7 +553,7 @@ export function CatalogBrowser({
   const libraryToolbar = !!libraryScope?.id;
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
   const reverseSortLabel = t("Reverse sort direction");
-  const reverseSecondarySortLabel = `${t("Secondary sort")} · ${reverseSortLabel}`;
+  const reverseSecondarySortLabel = t("Reverse secondary sort");
   const viewTools = (
     <div className="catalog-tools catalog-view-tools">
       {watchlistPicker(libraryToolbar && list)}

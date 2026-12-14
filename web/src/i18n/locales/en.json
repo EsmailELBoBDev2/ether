@@ -43,7 +43,6 @@
   "m_001ef376a71b49": "Effective playback limits:",
   "m_00216dbe22a948": "Daily limit on school days",
   "m_00219957b88355": "Changed {row} for {viewer}",
-  "m_0021b5d91f6dfd": "The {filter} filter can’t be saved as a collection.",
   "m_0022c6a2f3b23b": "A new Ether release is published; one alert per version.",
   "m_0023a1b2b9e0f8": "About {available} available. Your recent streams use {typical}.",
   "m_00245741fd7b58": "Shown when bedtime stops playback. Leave empty for the default text.",
@@ -4756,7 +4755,6 @@
   "m_0c12bd690bab01": "Choose, order and schedule this tab's rows in Home Screens.",
   "m_0c12c5af9298a4": "Couldn't open Ask Ether",
   "m_0c156eb4a81318": "Fills the Read ahead while playing buffer and warms the next episode, using at most half of read-ahead per stream. Raise it to fill the buffer faster; lower it to leave bandwidth for other devices. Standard: 4.",
-  "m_0c17d3f7d08696": "These filter groups can’t be saved as a collection.",
   "m_0c1992eaad344e": "Publish release play outcomes to Flows",
   "m_0c1a45b014e99a": "Secure connections fall back to plain HTTP until a plex.direct certificate is issued.",
   "m_0c1aca17243b3d": "SDR",
@@ -9206,6 +9204,7 @@
   "m_1740501133cb56": "Cached results from {when}",
   "m_174052b5c3ac5b": "Popular titles streaming on Netflix in your region.",
   "m_174056f98b4abb": "Use this template",
+  "m_17407350c1a34d": "Reverse secondary sort",
   "m_17409f9c55f614": {
     "one": "{count} selected",
     "other": "{count} selected"

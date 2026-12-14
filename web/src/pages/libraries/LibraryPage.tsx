@@ -1,5 +1,5 @@
 import { Badge, Button, PageContainer, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
@@ -19,7 +19,7 @@ import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
 import { CatalogBrowser } from "./browser/Catalog";
-import { catalogFilterLabel } from "./browser/CatalogFilterBar";
+import { CatalogToolbarTooltip } from "./browser/CatalogToolbarTooltip";
 import { collectionSpecFromBrowse, hasActiveBrowseFilter } from "./browser/collectionFromBrowse";
 import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
@@ -432,28 +432,21 @@ function LibraryPageBody() {
                             </Link>
                           ) : null}
                           {save && "spec" in save ? (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() =>
-                                navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
-                                  state: { spec: save.spec },
-                                })
-                              }
-                            >
-                              <Plus size={14} /> {t("Save as collection")}
-                            </Button>
-                          ) : save ? (
-                            <Button size="sm" variant="outline" disabled>
-                              {save.reason === "unsupported-group"
-                                ? t("These filter groups can’t be saved as a collection.")
-                                : t("The {filter} filter can’t be saved as a collection.", {
-                                    filter:
-                                      save.field === "waiting"
-                                        ? t("Waiting for a release")
-                                        : catalogFilterLabel(save.field),
-                                  })}
-                            </Button>
+                            <CatalogToolbarTooltip label={t("Save as collection")}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="catalog-toolbar-icon px-2"
+                                aria-label={t("Save as collection")}
+                                onClick={() =>
+                                  navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                                    state: { spec: save.spec },
+                                  })
+                                }
+                              >
+                                <BookmarkPlus size={15} aria-hidden />
+                              </Button>
+                            </CatalogToolbarTooltip>
                           ) : null}
                         </>
                       );

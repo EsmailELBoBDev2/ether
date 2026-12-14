@@ -63,7 +63,7 @@ function costLabel(cost: Cost): string {
     case "hit":
       return `${t("API requests")} · ${formatNumber(cost.amount)}`;
     case "account_add":
-      return `${t("Added to download account")} · ${formatNumber(cost.amount)}`;
+      return `${t("Requests to add to download account")} · ${formatNumber(cost.amount)}`;
     case "debrid":
       return `${t("Download service requests")} · ${formatNumber(cost.amount)}`;
     default:

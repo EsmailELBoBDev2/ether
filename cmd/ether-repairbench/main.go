@@ -305,7 +305,8 @@ func inspectWithBudget(ctx context.Context, doc *nzb.NZB, fetch core.ArticleFetc
 	sampled := make(map[articleKey]cachedPart)
 	for _, a := range all[:s.PlannedReads] {
 		b, _, err := reader.BodyPart(ctx, a.seg.MessageID, a.file.Groups, core.PriorityPrefetch)
-		if experimentFailure(ctx, err, false) != "" {
+		damaged := errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrArticleCorrupt)
+		if !damaged && experimentFailure(ctx, err, false) != "" {
 			break
 		}
 		s.CompletedReads++

@@ -38,7 +38,7 @@ func (s *Set) protectedMain(id ID) (Main, bool) {
 }
 
 // FirstProtectedMain returns the first index in file-description order
-// whose Main packet protects a described file from the same recovery set.
+// whose Main packet names only described files from the same recovery set.
 func (s *Set) FirstProtectedMain() (Main, bool) {
 	described := make(map[fileKey]bool, len(s.Files))
 	for _, f := range s.Files {
@@ -51,10 +51,17 @@ func (s *Set) FirstProtectedMain() (Main, bool) {
 		}
 		checked[f.SetID] = true
 		if m, ok := s.protectedMain(f.SetID); ok {
+			valid := true
+			seen := make(map[ID]bool, len(m.Files))
 			for _, id := range m.Files {
-				if described[fileKey{f.SetID, id}] {
-					return m, true
+				if seen[id] || !described[fileKey{f.SetID, id}] {
+					valid = false
+					break
 				}
+				seen[id] = true
+			}
+			if valid {
+				return m, true
 			}
 		}
 	}

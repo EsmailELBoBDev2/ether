@@ -139,7 +139,12 @@ type personalSearchKey struct {
 	id   int64
 }
 
-type personalSearchBatch map[personalSearchKey][]any
+type personalSearchDocument struct {
+	library int64
+	title   string
+}
+
+type personalSearchBatch map[personalSearchKey]personalSearchDocument
 type personalSearchContext struct{}
 
 func (b personalSearchBatch) writeSearch(ctx context.Context, tx *sql.Tx, dialect store.Dialect) error {
@@ -166,8 +171,8 @@ func (b personalSearchBatch) writeSearch(ctx context.Context, tx *sql.Tx, dialec
 		args = args[:0]
 		return err
 	}
-	for _, doc := range b {
-		args = append(args, doc...)
+	for key, doc := range b {
+		args = append(args, personalSearchArgs(doc.library, key.kind, key.id, doc.title)...)
 		if len(args) == batchSize*12 {
 			if err := insert(); err != nil {
 				return err
@@ -178,11 +183,11 @@ func (b personalSearchBatch) writeSearch(ctx context.Context, tx *sql.Tx, dialec
 }
 
 func writePersonalSearch(ctx context.Context, tx *sql.Tx, library int64, kind int, id int64, title string) error {
-	args := personalSearchArgs(library, kind, id, title)
 	if batch, ok := ctx.Value(personalSearchContext{}).(personalSearchBatch); ok {
-		batch[personalSearchKey{kind, id}] = args
+		batch[personalSearchKey{kind, id}] = personalSearchDocument{library, title}
 		return nil
 	}
+	args := personalSearchArgs(library, kind, id, title)
 	_, err := tx.ExecContext(ctx, personalSearchInsert+personalSearchValues+personalSearchConflict, args...)
 	return err
 }

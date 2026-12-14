@@ -142,7 +142,9 @@ const personalPostgresEntries = `
 		SELECT DISTINCT library_id,parent_path,parent_path,1 FROM source
 		UNION ALL
 		SELECT a.library_id,a.parent_path,COALESCE(f.parent_path,''),0
-		FROM ancestors a LEFT JOIN local_personal_folders f ON f.library_id=a.library_id AND f.path=a.scope
+		FROM ancestors a LEFT JOIN LATERAL (
+			SELECT parent_path FROM local_personal_folders WHERE library_id=a.library_id AND path=a.scope OFFSET 0
+		) f ON true
 		WHERE a.scope<>''
 	)
 	SELECT s.library_id,a.scope,s.kind,s.entry_id,a.direct,s.title,s.mtime
@@ -169,17 +171,44 @@ const personalPostgresEntries = `
 	WHERE c.library_id=d.library_id AND c.scope=d.scope AND c.kind=d.kind AND c.direct=d.direct AND c.total=0;
 
 	DELETE FROM local_personal_entries e USING personal_scan_ids i
-	WHERE e.kind=i.kind AND e.entry_id=i.entry_id;
-	INSERT INTO local_personal_entries SELECT * FROM personal_scan_entries;
+	WHERE e.kind=i.kind AND e.entry_id=i.entry_id AND NOT EXISTS (
+		SELECT 1 FROM personal_scan_entries n WHERE n.kind=e.kind AND n.entry_id=e.entry_id AND n.scope=e.scope
+	);
+	INSERT INTO local_personal_entries SELECT * FROM personal_scan_entries
+	ON CONFLICT(kind,entry_id,scope) DO UPDATE SET
+		library_id=excluded.library_id,direct=excluded.direct,title=excluded.title,mtime=excluded.mtime
+	WHERE (local_personal_entries.library_id,local_personal_entries.direct,local_personal_entries.title,local_personal_entries.mtime)
+		IS DISTINCT FROM (excluded.library_id,excluded.direct,excluded.title,excluded.mtime);
 `
 
 func personalPostgresRankStage() string {
 	const staged = "INSERT INTO personal_scan_rank_rows"
 	primary := personalRankRowInsert(store.Postgres, "SELECT * FROM personal_scan_entries", true)
 	primary = strings.Replace(primary, "INSERT INTO local_personal_rank_rows", staged, 1)
-	secondary := secondaryRankRows(store.Postgres, "", true)
-	secondary = strings.Replace(secondary, "INSERT INTO local_personal_rank_rows", staged, 1)
-	secondary = strings.Replace(secondary, "FROM local_personal_entries e", "FROM personal_scan_entries e", 1)
+	// Keep the six secondary-sort lookups keyed to the staged entry even
+	// when the live tables are much larger than the batch.
+	from := fmt.Sprintf(`
+		FROM personal_scan_entries e
+		CROSS JOIN LATERAL (
+			SELECT key,sort_asc,sort_desc FROM local_personal_search WHERE key=%s OFFSET 0
+		) doc
+		LEFT JOIN LATERAL (
+			SELECT personal_runtime FROM local_files WHERE id=e.entry_id AND e.kind=1 OFFSET 0
+		) file ON true
+		LEFT JOIN LATERAL (
+			SELECT parent_path FROM local_personal WHERE file_id=e.entry_id AND e.kind=1 OFFSET 0
+		) p ON true
+		LEFT JOIN LATERAL (
+			SELECT parent_path FROM local_personal_folders WHERE id=e.entry_id AND e.kind=0 OFFSET 0
+		) f ON true
+		LEFT JOIN LATERAL (
+			SELECT id FROM local_personal_folders WHERE library_id=e.library_id
+				AND path=COALESCE(p.parent_path,f.parent_path) OFFSET 0
+		) parent ON true
+		LEFT JOIN LATERAL (
+			SELECT folded,fold_desc FROM local_personal_search WHERE key=parent.id+%d OFFSET 0
+		) parent_doc ON true`, personalRankRatingKey("e"), rankFolderBase)
+	secondary := secondaryRankProjection(store.Postgres, "personal_scan_rank_rows", from, "", true)
 	return primary + secondary + `
 		INSERT INTO personal_scan_rank_rows
 		SELECT 0,scope,kind,coverage,ordering,sort_key,entry_id,ranked FROM personal_scan_rank_rows
@@ -225,8 +254,10 @@ var personalPostgresRankPaths = `
 		UNION ALL
 		SELECT p.library_id,p.scope,p.kind,p.coverage,p.ordering,p.sort_key,p.entry_id,p.ranked,p.delta,
 			substr(p.sort_key,1,length(p.prefix)+1),p.prefix
-		FROM path p JOIN local_personal_rank_counts c ON ` + personalRankGroup("p", "c") + `
-			AND c.prefix=p.prefix AND c.split=1
+		FROM path p WHERE EXISTS (
+			SELECT 1 FROM local_personal_rank_counts c WHERE ` + personalRankGroup("p", "c") + `
+			AND c.prefix=p.prefix AND c.split=1 OFFSET 0
+		)
 	)
 	SELECT * FROM path;
 
@@ -284,21 +315,25 @@ func updatePersonalPostgresMembership(ctx context.Context, tx *sql.Tx, table, so
 	const qualifiedGroup = "r.library_id,r.scope,r.kind,r.coverage,r.ordering"
 	query := fmt.Sprintf(`
 		WITH RECURSIVE leaf_members AS (
-			SELECT %[2]s,r.sort_key,w.%[3]s AS user_id,substr(r.sort_key,1,length(s.prefix)+1) AS prefix
+			SELECT %[2]s,r.sort_key,m.user_id,substr(r.sort_key,1,length(s.prefix)+1) AS prefix
 			FROM personal_scan_rank_splits s CROSS JOIN LATERAL (
 				SELECT * FROM local_personal_rank_rows r
 				WHERE %[5]s AND r.ordering<>2 AND r.ranked=1
 				AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~' OFFSET 0
-			) r JOIN %[4]s w ON %[6]s
+			) r CROSS JOIN LATERAL (SELECT w.%[3]s AS user_id FROM %[4]s w WHERE %[6]s OFFSET 0) m
 		), children AS (
 			SELECT * FROM leaf_members
 			UNION ALL
 			SELECT c.library_id,c.scope,c.kind,c.coverage,c.ordering,c.sort_key,c.user_id,
 				substr(c.sort_key,1,length(c.prefix)+1)
-			FROM children c JOIN local_personal_rank_counts p ON %[7]s AND p.prefix=c.prefix AND p.split=1
+			FROM children c WHERE EXISTS (
+				SELECT 1 FROM local_personal_rank_counts p WHERE %[7]s AND p.prefix=c.prefix AND p.split=1 OFFSET 0
+			)
 		), delta AS MATERIALIZED (
-			SELECT %[2]s,r.prefix,w.%[3]s AS user_id,r.delta
-			FROM personal_scan_paths r JOIN %[4]s w ON %[6]s WHERE r.ordering<>2
+			SELECT %[2]s,r.prefix,m.user_id,r.delta
+			FROM personal_scan_paths r
+			CROSS JOIN LATERAL (SELECT w.%[3]s AS user_id FROM %[4]s w WHERE %[6]s OFFSET 0) m
+			WHERE r.ordering<>2
 			UNION ALL SELECT %[8]s,prefix,user_id,1 FROM children
 		), totals AS (
 			SELECT %[8]s,prefix,user_id,SUM(delta) AS total FROM delta

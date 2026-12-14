@@ -1152,7 +1152,7 @@ func (r *Runner) NotifyPlayed(fileID int64) {
 		if r.opts.OnPlayed != nil {
 			r.opts.OnPlayed(ctx, f)
 		}
-		if next, ok, err := r.svc.NextEpisodeFile(ctx, fileID); err == nil && ok {
+		if next, ok, err := r.svc.NextEpisodeFile(ctx, fileID); err == nil && ok && next.MatchSource != "arr" {
 			if err := r.EnsureProbed(ctx, next.ID); err != nil && ctx.Err() == nil {
 				r.log.Debug("next episode probe failed", "file", next.RelPath, "err", err)
 			}
@@ -1171,7 +1171,7 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := ParseProbe(f.Probe); ok || f.probeFailed {
+	if _, ok := ParseProbe(f.Probe); ok || (f.probeFailed && f.MatchSource != "arr") {
 		return nil
 	}
 	lock := r.rootLock(f.RootID)
@@ -1181,7 +1181,7 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := ParseProbe(f.Probe); ok || f.probeFailed {
+	if _, ok := ParseProbe(f.Probe); ok || (f.probeFailed && f.MatchSource != "arr") {
 		return nil
 	}
 	root, err := r.svc.GetRoot(ctx, f.RootID)

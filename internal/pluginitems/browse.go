@@ -1653,7 +1653,7 @@ func (s *Service) Facets(ctx context.Context, libraryID core.LibraryID, level, f
 			value = "search_label"
 		}
 		query = "SELECT " + value + " AS value, cnt FROM plugin_facet_number_count WHERE " +
-			numericTallyScope + " AND shift=0 AND cnt>0 ORDER BY cnt DESC, bucket ASC LIMIT ?"
+			numericTallyScope + " ORDER BY cnt DESC, bucket ASC LIMIT ?"
 		args = []any{int64(libraryID), level, kind, "", fetch}
 	} else {
 		query = `

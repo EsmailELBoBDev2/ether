@@ -23,17 +23,20 @@ const watchListingSQL = `COALESCE((SELECT CASE WHEN l.absorbed=w.updated THEN l.
 FROM (SELECT MAX(updated_at) AS updated FROM state_watch WHERE user_id=?) w
 LEFT JOIN state_watch_listing l ON l.user_id=?),0)`
 
-const watchlistRevisionSQL = `(SELECT COUNT(*) FROM watchlist_items WHERE user_id=?),
-COALESCE((SELECT MAX(added) FROM watchlist_items WHERE user_id=?),0),
-COALESCE((SELECT MAX(checked) FROM watchlist_items WHERE user_id=?),0)`
+const watchlistRevisionSQL = `COALESCE((SELECT revision FROM watchlist_revisions WHERE user_id=?),0)`
 
 type WatchlistRevision struct {
+	Revision              int64
 	Count, Added, Checked int64
 }
 
 func ReadWatchlistRevision(ctx context.Context, db *sql.DB, id int64) (WatchlistRevision, error) {
 	var rev WatchlistRevision
-	err := db.QueryRowContext(ctx, `SELECT `+watchlistRevisionSQL, id, id, id).Scan(&rev.Count, &rev.Added, &rev.Checked)
+	err := db.QueryRowContext(ctx, `SELECT `+watchlistRevisionSQL+`,
+COALESCE((SELECT item_count FROM watchlist_revisions WHERE user_id=?),0),
+COALESCE((SELECT MAX(added) FROM watchlist_items WHERE user_id=?),0),
+COALESCE((SELECT MAX(checked) FROM watchlist_items WHERE user_id=?),0)`, id, id, id, id).
+		Scan(&rev.Revision, &rev.Count, &rev.Added, &rev.Checked)
 	return rev, err
 }
 
@@ -53,7 +56,7 @@ func ReadHomeRevision(ctx context.Context, db *sql.DB, user *core.User) (HomeRev
 		return HomeRevision{}, sql.ErrNoRows
 	}
 	id := user.ID
-	var watch, listing, continueHidden, continueHiddenAt, playlists, playlistAt, watchlist, watchlistAt, watchlistChecked, favorites, exclusions, policy int64
+	var watch, listing, continueHidden, continueHiddenAt, playlists, playlistAt, watchlist, favorites, exclusions, policy int64
 	err := db.QueryRowContext(ctx, `SELECT
 `+watchRevisionSQL+`,
 `+watchListingSQL+`,
@@ -64,8 +67,8 @@ COALESCE((SELECT MAX(updated_at) FROM state_playlists WHERE user_id=?),0),
 `+watchlistRevisionSQL+`,
 COALESCE((SELECT updated_at FROM favorites_mirror WHERE viewer_id=?),0),
 COALESCE((SELECT revision FROM notinterested_revisions WHERE viewer_id=?),0),
-COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`, id, id, id, id, id, id, id, id, id, id, id, id).
-		Scan(&watch, &listing, &continueHidden, &continueHiddenAt, &playlists, &playlistAt, &watchlist, &watchlistAt, &watchlistChecked, &favorites, &exclusions, &policy)
+COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`, id, id, id, id, id, id, id, id, id, id).
+		Scan(&watch, &listing, &continueHidden, &continueHiddenAt, &playlists, &playlistAt, &watchlist, &favorites, &exclusions, &policy)
 	if err != nil {
 		return HomeRevision{}, err
 	}
@@ -73,7 +76,7 @@ COALESCE((SELECT generation FROM viewer_policy_epoch WHERE id=1),0)`, id, id, id
 	if err != nil {
 		return HomeRevision{}, err
 	}
-	rest := []int64{continueHidden, continueHiddenAt, playlists, playlistAt, watchlist, watchlistAt, watchlistChecked, favorites, exclusions, rules}
+	rest := []int64{continueHidden, continueHiddenAt, playlists, playlistAt, watchlist, favorites, exclusions, rules}
 	return HomeRevision{Viewer: joinRevision(watch, rest), Listing: joinRevision(listing, rest), Policy: policy}, nil
 }
 

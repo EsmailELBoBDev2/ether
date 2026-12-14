@@ -68,12 +68,17 @@ func (d RuntimeRowViews) rowViewRevision(ctx context.Context, user *core.User) (
 }
 func (d RuntimeRowViews) readRowViewRevision(ctx context.Context, user *core.User) (string, error) {
 	var layout string
-	var favorites, exclusions, rules, listCount, listAdded, listChecked int64
+	var favorites, exclusions, rules, watchlist int64
 	var watch WatchRevision
 	if d.PendingWatch != nil {
 		watch.Pending = d.PendingWatch(user.ID)
 	}
-	err := d.DB.QueryRowContext(ctx, `SELECT `+watchListingSQL+`, COALESCE((SELECT updated_at FROM favorites_mirror WHERE viewer_id=?),0), COALESCE((SELECT revision FROM notinterested_revisions WHERE viewer_id=?),0), COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0), `+watchlistRevisionSQL, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID).Scan(&watch.Persisted, &favorites, &exclusions, &rules, &listCount, &listAdded, &listChecked)
+	err := d.DB.QueryRowContext(ctx, `SELECT `+watchListingSQL+`,
+COALESCE((SELECT updated_at FROM favorites_mirror WHERE viewer_id=?),0),
+COALESCE((SELECT revision FROM notinterested_revisions WHERE viewer_id=?),0),
+COALESCE((SELECT revision FROM catalog_viewer_rules WHERE viewer_id=?),0),
+`+watchlistRevisionSQL, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID).
+		Scan(&watch.Persisted, &favorites, &exclusions, &rules, &watchlist)
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +102,7 @@ func (d RuntimeRowViews) readRowViewRevision(ctx context.Context, user *core.Use
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	b, err := json.Marshal([]any{user.ID, user.IsOwner, user.MaxContentRating, user.AllowedLibraries, layout, favorites, exclusions, rules, watch, listCount, listAdded, listChecked})
+	b, err := json.Marshal([]any{user.ID, user.IsOwner, user.MaxContentRating, user.AllowedLibraries, layout, favorites, exclusions, rules, watch, watchlist})
 	if err != nil {
 		return "", err
 	}

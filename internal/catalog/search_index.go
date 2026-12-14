@@ -230,8 +230,8 @@ func (c *Catalog) personPrefixSQL(terms namematch.Terms, limit int) (string, []a
 	}
 	expr := personPrefixExpression(terms, `"`, "*", " ", " OR ")
 	return `SELECT p.person_tmdb,p.name,p.credits FROM catalog_person_names_fts f
-		CROSS JOIN catalog_person_names p NOT INDEXED ON p.person_tmdb=f.rowid
-		WHERE catalog_person_names_fts MATCH ? AND p.credits>0 LIMIT ?`, []any{expr, limit}
+		CROSS JOIN catalog_person_names p NOT INDEXED
+		WHERE p.person_tmdb=f.rowid AND catalog_person_names_fts MATCH ? AND p.credits>0 LIMIT ?`, []any{expr, limit}
 }
 
 func personPrefixExpression(terms namematch.Terms, quote, prefix, and, or string) string {

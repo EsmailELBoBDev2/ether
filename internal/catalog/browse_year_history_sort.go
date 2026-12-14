@@ -42,8 +42,8 @@ func (c *Catalog) browseYearHistoryPage(ctx context.Context, q core.BrowseQuery,
 		bucketArgs := append(append([]any{}, args...), year)
 		undated := " FROM " + from + " WHERE " + bucket
 		if viewer > 0 {
-			history := " FROM state_watch w" + c.indexedBy("state_watch_last_viewed") +
-				" CROSS JOIN catalog_titles t ON t.key=w.rating_key WHERE w.user_id=? AND w.last_viewed_at>0 AND " + bucket
+			history := " FROM state_watch w" + c.indexedBy("state_watch_last_viewed") + c.orderedJoin() +
+				"catalog_titles t ON t.key=w.rating_key WHERE w.user_id=? AND w.last_viewed_at>0 AND " + bucket
 			historyArgs := append([]any{viewer}, bucketArgs...)
 			dated, skip, err := c.readYearHistorySegment(ctx, history, "w.last_viewed_at DESC, t.sort_title, t.key", historyArgs, true, offset, limit-len(items))
 			if err != nil {

@@ -15,6 +15,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 )
 
+const maxCatalogBrowseOffset = 4000
+
 func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
 	if err != nil || v == nil {
@@ -57,12 +59,12 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	seek, err := catalogInt(q, "seek", 0, 10_000_000)
+	seek, err := catalogInt(q, "seek", 0, maxCatalogWindowOffset)
 	if err != nil {
 		catalogValidation(w, r, "seek", err.Error())
 		return
 	}
-	queryLimit, err := catalogInt(q, "query_limit", 0, 10_000_000)
+	queryLimit, err := catalogInt(q, "query_limit", 0, maxCatalogWindowOffset)
 	if err != nil {
 		catalogValidation(w, r, "query_limit", err.Error())
 		return
@@ -95,23 +97,46 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			if !q.Has("seek") {
 				offset, window.After = cursor.Offset, cursor.After
 			}
-		} else if n, e := strconv.Atoi(raw); e == nil && n >= 0 && n <= 10_000_000 && r.Method == http.MethodGet && !q.Has("seek") {
+		} else if n, e := strconv.Atoi(raw); e == nil && n >= 0 && n <= maxCatalogWindowOffset && r.Method == http.MethodGet && !q.Has("seek") {
 			offset = n
 		} else {
 			invalidCatalogCursor(w)
 			return
 		}
 	}
-	if isCatchUpLibrary(q.Get("library_id")) {
-		i.catchUpCatalog(w, r, v, token, offset, limit)
+	if source == "section" && q.Get("section_id") == "" {
+		catalogValidation(w, r, "section_id", "A section id is required.")
+		return
+	}
+	if source == "person" && q.Get("person_id") == "" {
+		catalogValidation(w, r, "person_id", "A person id is required.")
+		return
+	}
+	if queryLimit > 0 {
+		limit = min(limit, max(0, queryLimit-offset))
+	}
+	if isCatchUpLibrary(q.Get("library_id")) && !(source == "section" && q.Get("scope") == "home") {
+		switch source {
+		case "", "query":
+		case "section":
+			if q.Get("section_id") != frontend.CatchUpLibraryID {
+				notFound(w)
+				return
+			}
+		default:
+			catalogUnsupported(w, "This catalog source is unavailable for Catch-up.")
+			return
+		}
+		if q.Get("person_id") != "" {
+			catalogUnsupported(w, "Person filtering is unavailable for Catch-up.")
+			return
+		}
+		window.Offset = offset
+		i.catchUpCatalog(w, r, v, token, window, limit, queryLimit, frontend.CatchUpSortFor(query.Sort, query.Desc))
 		return
 	}
 	if source == "section" {
-		if q.Get("section_id") == "" {
-			catalogValidation(w, r, "section_id", "A section id is required.")
-			return
-		}
-		i.sectionBrowse(w, r, offset, limit)
+		i.sectionBrowse(w, r, offset, limit, scope)
 		return
 	}
 	switch source {
@@ -131,22 +156,15 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		query.Filter.Group = &state
 	}
-	if queryLimit > 0 && offset >= queryLimit {
+	if limit == 0 {
 		reply(w, 200, map[string]any{"items": []any{}, "total": queryLimit, "total_exact": false, "window_cursor": catalogWindow{Scope: scope}.encode(), "page": map[string]any{"has_more": false}})
 		return
-	}
-	if queryLimit > 0 {
-		limit = min(limit, queryLimit-offset)
 	}
 	query.Offset, query.Limit = offset, limit
 	query.NoTotal = true
 	query.CheapTotal = q.Get("skip_total") != "true"
 	query.IndexedOnly = true
 	query.PluginScanLimit = 500
-	if source == "person" && q.Get("person_id") == "" {
-		catalogValidation(w, r, "person_id", "A person id is required.")
-		return
-	}
 	if personID := q.Get("person_id"); personID != "" {
 		if _, peErr := ids.ParseGUID(ids.Person, personID); peErr == nil {
 			reader, ok := i.host.Experience.(frontend.PeopleReader)
@@ -196,6 +214,8 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	var archive []frontend.CatchUpItem
 	exact := true
 	more := false
+	browseWindow := false
+	keyset := false
 	if term := q.Get("q"); term != "" && q.Get("library_id") == "" && query.Sort == "" && query.Filter.Group == nil && source != "favorites" && source != "watchlist" && source != "history" && q.Get("name_prefix") == "" && !q.Has("genre") && !q.Has("year_min") && !q.Has("year_max") && !q.Has("content_rating") {
 		// The global search window starts with matching Catch-up shows.
 		// Offset the regular search by the length of that bounded prefix.
@@ -254,7 +274,9 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			query.Sort = frontend.SortTitle
 		}
 		query.Limit++
-		if view != "" && !query.Recursive && query.UnservedTypes == nil {
+		browseWindow = true
+		keyset = view != "" && !query.Recursive && query.UnservedTypes == nil && frontend.IndexedSortSeekable(query.Sort)
+		if keyset {
 			query.After = window.After
 		}
 		var letterTotal int
@@ -269,7 +291,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 				query.Offset, query.CheapTotal = 0, false
 			}
 		}
-		if query.After == 0 && query.Offset > 4000 {
+		if query.After == 0 && query.Offset > maxCatalogBrowseOffset {
 			catalogUnsupported(w, "Deep catalog windows require a letter boundary or a continuation.")
 			return
 		}
@@ -338,11 +360,15 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	var next any
 	if more && len(items) > 0 {
 		continuation := catalogWindow{Scope: scope, Offset: offset + len(items)}
-		if q.Get("library_id") != "" && q.Get("library_id") != nowAvailableLibraryID && !query.Recursive && query.UnservedTypes == nil &&
-			frontend.IndexedSortSeekable(query.Sort) && len(page.Items) != 0 {
+		if keyset && len(page.Items) != 0 {
 			continuation.After = page.Items[len(page.Items)-1].Key
 		}
-		next = continuation.encode()
+		if continuation.Offset > maxCatalogWindowOffset || (browseWindow && continuation.After == 0 && continuation.Offset > maxCatalogBrowseOffset) {
+			// The provider has more rows beyond the window this request can reach.
+			exact = false
+		} else {
+			next = continuation.encode()
+		}
 	}
 	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": exact, "window_cursor": catalogWindow{Scope: scope}.encode(), "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
 }
@@ -401,7 +427,7 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 			reply(w, 200, map[string]any{"items": []any{}, "page": map[string]any{"has_more": false}})
 			return
 		}
-		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: parent, Recursive: episode, Offset: offset, Limit: limit})
+		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: parent, Recursive: episode, Offset: offset, Limit: limit, Sort: siloCatchUpSort(r)})
 		if ok {
 			reply(w, 200, map[string]any{"items": items, "page": catchUpNext(page, offset, encodeEpisodeCursor)})
 		}
@@ -684,7 +710,7 @@ func (i *instance) pageEditions(r *http.Request, v *frontend.Viewer, keys []fron
 // sectionBrowse serves a section's "Explore all" page: the items of that one
 // Home or library section, paged. The catalog used to ignore section_id and
 // answer with the whole catalogue (53,000 titles behind "On Now").
-func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, offset, limit int) {
+func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, offset, limit int, scope string) {
 	q := r.URL.Query()
 	sectionID := q.Get("section_id")
 	path := "/api/v2/home/sections"
@@ -741,9 +767,9 @@ func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, offset,
 	}
 	var next any
 	if end < len(items) {
-		next = strconv.Itoa(end)
+		next = catalogWindow{Scope: scope, Offset: end}.encode()
 	}
-	reply(w, 200, map[string]any{"items": items[start:end], "total": len(items), "total_exact": true, "window_cursor": "", "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
+	reply(w, 200, map[string]any{"items": items[start:end], "total": len(items), "total_exact": true, "window_cursor": catalogWindow{Scope: scope}.encode(), "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
 }
 
 type captureWriter struct {

@@ -21,7 +21,6 @@ func siloCatchUpSort(r *http.Request) frontend.CatchUpSort {
 }
 
 func (i *instance) catchUpPage(w http.ResponseWriter, r *http.Request, viewer *frontend.Viewer, token string, q frontend.CatchUpQuery) ([]any, frontend.CatchUpPage, bool) {
-	q.Sort = siloCatchUpSort(r)
 	q.Search = strings.TrimSpace(r.URL.Query().Get("q"))
 	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
 	if !ok {
@@ -309,7 +308,7 @@ func catchUpNext(page frontend.CatchUpPage, offset int, cursor func(int) string)
 	return out
 }
 
-func (i *instance) catchUpCatalog(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, offset, limit int) {
+func (i *instance) catchUpCatalog(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, window catalogWindow, limit, queryLimit int, sort frontend.CatchUpSort) {
 	lib, ok := i.host.LiveTV.(frontend.CatchUpLibrary)
 	if !ok {
 		notFound(w)
@@ -324,12 +323,30 @@ func (i *instance) catchUpCatalog(w http.ResponseWriter, r *http.Request, v *fro
 		notFound(w)
 		return
 	}
-	items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: frontend.CatchUpLibraryID, Offset: offset, Limit: limit})
+	start := catalogWindow{Scope: window.Scope}
+	if limit == 0 {
+		reply(w, 200, map[string]any{"items": []any{}, "total": queryLimit, "total_exact": false, "window_cursor": start.encode(), "page": map[string]any{"has_more": false}})
+		return
+	}
+	items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: frontend.CatchUpLibraryID, Offset: window.Offset, Limit: limit, Sort: sort})
 	if !ok {
 		return
 	}
-	next := catchUpNext(page, offset, strconv.Itoa)
-	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": siloCatchUpSort(r) != frontend.CatchUpSortRecent || !next["has_more"].(bool), "window_cursor": "", "page": next})
+	end := window.Offset + len(items)
+	exact := sort != frontend.CatchUpSortRecent || end >= page.Total
+	if queryLimit > 0 && page.Total >= queryLimit {
+		page.Total, exact = queryLimit, true
+	}
+	next := map[string]any{"has_more": false}
+	if len(items) > 0 && end < page.Total {
+		if end <= maxCatalogWindowOffset {
+			next["has_more"] = true
+			next["next_cursor"] = catalogWindow{Scope: window.Scope, Offset: end}.encode()
+		} else {
+			exact = false
+		}
+	}
+	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": exact, "window_cursor": start.encode(), "page": next})
 }
 
 func (i *instance) catchUpSections(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, layout bool, rowID string, limit int) {
@@ -357,7 +374,7 @@ func (i *instance) catchUpSections(w http.ResponseWriter, r *http.Request, v *fr
 		return
 	}
 	if !layout {
-		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: frontend.CatchUpLibraryID, Limit: limit})
+		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: frontend.CatchUpLibraryID, Limit: limit, Sort: siloCatchUpSort(r)})
 		if !ok {
 			return
 		}

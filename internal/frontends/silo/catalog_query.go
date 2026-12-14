@@ -446,6 +446,8 @@ func (r catalogRule) numberFilter() (frontend.Filter, error) {
 	return f, nil
 }
 
+const maxCatalogWindowOffset = 10_000_000
+
 type catalogWindow struct {
 	Scope  string
 	Offset int
@@ -482,6 +484,6 @@ func (c catalogWindow) encode() string {
 func decodeCatalogWindow(raw, scope string) (catalogWindow, bool) {
 	var c catalogWindow
 	data, err := base64.RawURLEncoding.DecodeString(raw)
-	ok := err == nil && len(data) <= 256 && json.Unmarshal(data, &c) == nil && c.Scope == scope && c.Offset >= 0 && c.Offset <= 10_000_000 && c.After >= 0
+	ok := err == nil && len(data) <= 256 && json.Unmarshal(data, &c) == nil && c.Scope == scope && c.Offset >= 0 && c.Offset <= maxCatalogWindowOffset && c.After >= 0
 	return c, ok
 }

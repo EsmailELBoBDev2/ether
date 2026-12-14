@@ -937,11 +937,18 @@ function SwitchCasesEditor({
         variant="outline"
         size="sm"
         onClick={() => {
-          let n = cases.length + 1;
-          while (cases.some((c) => c.key === `case_${n}`)) n += 1;
+          const key =
+            "case_" +
+            Array.from(crypto.getRandomValues(new Uint32Array(3)), (part) =>
+              part.toString(16).padStart(8, "0"),
+            ).join("");
           setCases([
             ...cases,
-            { key: `case_${n}`, label: t("Case {n}", { n }), condition: { op: "and", rules: [] } },
+            {
+              key,
+              label: t("Case {n}", { n: cases.length + 1 }),
+              condition: { op: "and", rules: [] },
+            },
           ]);
         }}
       >

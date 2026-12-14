@@ -56,6 +56,7 @@ import {
   handleToneColor,
   nodeKindLabel,
   outputHandlesForNode,
+  replaceGraphNode,
   summarizeNode,
   upstreamEventSchemas,
   wouldCreateCycle,
@@ -68,6 +69,12 @@ interface DraftSeed {
   name: string;
   description: string;
   graph: Graph;
+}
+
+interface FlowDraft extends DraftSeed {
+  enabled: boolean;
+  limits: Flow["limits"];
+  dirty: boolean;
 }
 
 interface View {
@@ -118,14 +125,17 @@ export function FlowEditorDrawer({
   const [createdLocalId, setCreatedLocalId] = useState<string | null>(null);
   const fetchId = flowId && flowId !== createdLocalId ? flowId : "";
   const loaded = useAsync(async () => (fetchId ? flowsApi.getFlow(fetchId) : null), [fetchId]);
-  const [name, setName] = useState("");
+  const [draft, setDraft] = useState<FlowDraft>({
+    name: "",
+    description: "",
+    enabled: true,
+    graph: { schemaVersion: 1, nodes: [], edges: [] },
+    limits: {},
+    dirty: false,
+  });
+  const { name, description, enabled, graph, limits, dirty } = draft;
   const loadedMatches = !flowId || loaded.data?.id === flowId || createdLocalId === flowId;
-  const [description, setDescription] = useState("");
-  const [enabled, setEnabled] = useState(true);
-  const [graph, setGraph] = useState<Graph>({ schemaVersion: 1, nodes: [], edges: [] });
-  const [limits, setLimits] = useState<Flow["limits"]>({});
   const [webhookUrl, setWebhookUrl] = useState<string | undefined>(undefined);
-  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
@@ -210,21 +220,25 @@ export function FlowEditorDrawer({
     if (loaded.error && fetchId) return;
     const flow = loaded.data;
     if (flow) {
-      setName(flow.name);
-      setDescription(flow.description ?? "");
-      setEnabled(flow.enabled);
-      setGraph(flow.graph);
-      setLimits(flow.limits ?? {});
+      setDraft({
+        name: flow.name,
+        description: flow.description ?? "",
+        enabled: flow.enabled,
+        graph: flow.graph,
+        limits: flow.limits ?? {},
+        dirty: false,
+      });
       setWebhookUrl(flow.webhookUrl);
       setSavedId(flow.id);
     } else if (!flowId) {
       if (seed) {
-        setName(seed.name);
-        setDescription(seed.description);
-        setGraph(autoLayoutGraph(seed.graph));
-        setDirty(true);
+        setDraft((current) => ({
+          ...current,
+          ...seed,
+          graph: autoLayoutGraph(seed.graph),
+          dirty: true,
+        }));
       } else {
-        setName(t("Untitled flow"));
         const trig: FlowNode = {
           id: newNodeId(),
           kind: "trigger.event",
@@ -232,17 +246,27 @@ export function FlowEditorDrawer({
           position: { x: 64, y: 160 },
           config: defaultConfigForNode("trigger.event"),
         };
-        setGraph({ schemaVersion: 1, nodes: [trig], edges: [] });
+        setDraft((current) => ({
+          ...current,
+          name: t("Untitled flow"),
+          graph: { schemaVersion: 1, nodes: [trig], edges: [] },
+        }));
       }
     }
     setReady(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded.loading, loaded.data, loaded.error, fetchId, ready]);
 
-  const touch = useCallback((next: Graph) => {
-    setGraph(next);
-    setDirty(true);
+  const editDraft = useCallback((change: (current: FlowDraft) => Partial<FlowDraft>) => {
+    setDraft((current) => ({ ...current, ...change(current), dirty: true }));
   }, []);
+
+  const touch = useCallback(
+    (change: (graph: Graph) => Graph) => {
+      editDraft((current) => ({ graph: change(current.graph) }));
+    },
+    [editDraft],
+  );
 
   // Live server-side validation, debounced.
   useEffect(() => {
@@ -251,7 +275,9 @@ export function FlowEditorDrawer({
     const timer = setTimeout(() => {
       flowsApi
         .validateGraph({ name, graph, limits }, ctrl.signal)
-        .then(setValidation)
+        .then((result) => {
+          if (!ctrl.signal.aborted) setValidation(result);
+        })
         .catch(() => undefined);
     }, 450);
     return () => {
@@ -346,26 +372,29 @@ export function FlowEditorDrawer({
               }
             : defaultConfigForNode(kind, actionType),
       };
-      touch({ ...graph, nodes: [...graph.nodes, node] });
+      touch((current) => ({ ...current, nodes: [...current.nodes, node] }));
       setSelectedNode(node.id);
       setSelectedEdge(null);
     },
-    [catalogue, graph, touch],
+    [catalogue, touch],
   );
 
   const deleteSelected = useCallback(() => {
     if (selectedEdge) {
-      touch({ ...graph, edges: graph.edges.filter((e) => e.id !== selectedEdge) });
+      touch((current) => ({
+        ...current,
+        edges: current.edges.filter((e) => e.id !== selectedEdge),
+      }));
       setSelectedEdge(null);
     } else if (selectedNode) {
-      touch({
-        ...graph,
-        nodes: graph.nodes.filter((n) => n.id !== selectedNode),
-        edges: graph.edges.filter((e) => e.source !== selectedNode && e.target !== selectedNode),
-      });
+      touch((current) => ({
+        ...current,
+        nodes: current.nodes.filter((n) => n.id !== selectedNode),
+        edges: current.edges.filter((e) => e.source !== selectedNode && e.target !== selectedNode),
+      }));
       setSelectedNode(null);
     }
-  }, [graph, selectedEdge, selectedNode, touch]);
+  }, [selectedEdge, selectedNode, touch]);
 
   // Global pointer handling for pan / node-drag / wire-drag.
   useEffect(() => {
@@ -381,7 +410,7 @@ export function FlowEditorDrawer({
       } else if (drag.mode === "node") {
         const dx = (e.clientX - drag.startX) / view.k;
         const dy = (e.clientY - drag.startY) / view.k;
-        setGraph((g) => ({
+        touch((g) => ({
           ...g,
           nodes: g.nodes.map((n) =>
             n.id === drag.id
@@ -395,7 +424,6 @@ export function FlowEditorDrawer({
               : n,
           ),
         }));
-        setDirty(true);
       } else if (drag.mode === "connect") {
         const p = toGraphCoords(e.clientX, e.clientY);
         setConnecting({ source: drag.source, handle: drag.handle, x: p.x, y: p.y });
@@ -410,7 +438,13 @@ export function FlowEditorDrawer({
           .elementFromPoint(e.clientX, e.clientY)
           ?.closest<HTMLElement>("[data-node-id]");
         const targetId = el?.dataset.nodeId;
-        if (targetId && targetId !== drag.source) {
+        const source = graph.nodes.find((n) => n.id === drag.source);
+        if (
+          targetId &&
+          targetId !== drag.source &&
+          source &&
+          outputHandlesForNode(source).some((handle) => handle.id === drag.handle)
+        ) {
           const target = graph.nodes.find((n) => n.id === targetId);
           if (target?.kind.startsWith("trigger.")) {
             toast.error(t("Triggers start a flow — nothing connects into one."));
@@ -432,7 +466,7 @@ export function FlowEditorDrawer({
               target: targetId,
               sourceHandle: drag.handle,
             };
-            touch({ ...graph, edges: [...graph.edges, edge] });
+            touch((current) => ({ ...current, edges: [...current.edges, edge] }));
           }
         }
       }
@@ -491,13 +525,12 @@ export function FlowEditorDrawer({
   }, []);
 
   const save = useCallback(async () => {
-    if (saving) return;
+    if (saving || !ready || !catalogue || (loaded.error && flowId)) return;
     setSaving(true);
     try {
       // Hidden params an action does not accept can't be fixed in the
       // inspector; drop them rather than fail the save on them.
-      const clean = catalogue ? pruneUnknownParams(graph, catalogue.actionsByType) : graph;
-      if (clean !== graph) setGraph(clean);
+      const clean = pruneUnknownParams(graph, catalogue.actionsByType);
       const payload = {
         name: name.trim() || t("Untitled flow"),
         description,
@@ -521,7 +554,10 @@ export function FlowEditorDrawer({
       if (wasNew) setCreatedLocalId(saved.id);
       setSavedId(saved.id);
       if (saved.webhookUrl) setWebhookUrl(saved.webhookUrl);
-      setDirty(false);
+      // Each edit replaces the draft. A response only acknowledges its own snapshot.
+      setDraft((current) =>
+        current === draft ? { ...current, graph: clean, dirty: false } : current,
+      );
       toast.success(t("Flow saved"));
       onSaved?.(saved, wasNew);
     } catch (e) {
@@ -534,11 +570,15 @@ export function FlowEditorDrawer({
   }, [
     catalogue,
     description,
+    draft,
     enabled,
+    flowId,
     graph,
     limits,
+    loaded.error,
     name,
     onSaved,
+    ready,
     savedId,
     saving,
     showSaveProblems,
@@ -675,6 +715,10 @@ export function FlowEditorDrawer({
         <div className="p-6">
           <ErrorPanel error={loaded.error} onRetry={() => void loaded.reload()} />
         </div>
+      ) : catalogueState.error && !catalogueState.loading ? (
+        <div className="p-6">
+          <ErrorPanel error={catalogueState.error} onRetry={() => void catalogueState.reload()} />
+        </div>
       ) : !ready || !catalogue ? (
         <div className="p-6">
           <LoadingRows rows={5} />
@@ -687,8 +731,8 @@ export function FlowEditorDrawer({
               aria-label={t("Flow name")}
               value={name}
               onChange={(e) => {
-                setName(e.target.value);
-                setDirty(true);
+                const name = e.target.value;
+                editDraft(() => ({ name }));
               }}
               className="h-9 w-64 max-w-[50vw] border-transparent bg-transparent text-base font-semibold shadow-none hover:border-border focus:border-border"
             />
@@ -697,8 +741,8 @@ export function FlowEditorDrawer({
                 aria-label={t("Flow enabled")}
                 checked={enabled}
                 onChange={(e) => {
-                  setEnabled(e.target.checked);
-                  setDirty(true);
+                  const enabled = e.target.checked;
+                  editDraft(() => ({ enabled }));
                 }}
               />
               {enabled ? t("On") : t("Off")}
@@ -1107,7 +1151,7 @@ export function FlowEditorDrawer({
                   size="sm"
                   aria-label={t("Tidy up")}
                   onClick={() => {
-                    touch(autoLayoutGraph(graph));
+                    touch(autoLayoutGraph);
                     requestAnimationFrame(fitView);
                   }}
                 >
@@ -1180,12 +1224,7 @@ export function FlowEditorDrawer({
                     fieldGroups={fieldGroups}
                     sample={sample}
                     scheduleError={scheduleIssue ? issueMessage(scheduleIssue) : undefined}
-                    onChange={(next) =>
-                      touch({
-                        ...graph,
-                        nodes: graph.nodes.map((n) => (n.id === next.id ? next : n)),
-                      })
-                    }
+                    onChange={(next) => touch((current) => replaceGraphNode(current, next))}
                   />
                 ) : (
                   <div className="space-y-4">
@@ -1196,8 +1235,8 @@ export function FlowEditorDrawer({
                         rows={3}
                         placeholder={t("A sentence future-you will thank you for.")}
                         onChange={(e) => {
-                          setDescription(e.target.value);
-                          setDirty(true);
+                          const description = e.target.value;
+                          editDraft(() => ({ description }));
                         }}
                       />
                     </Field>
@@ -1213,10 +1252,11 @@ export function FlowEditorDrawer({
                           min={1}
                           max={600}
                           step={1}
-                          onChange={(n) => {
-                            setLimits({ ...limits, rateLimitPerMin: n });
-                            setDirty(true);
-                          }}
+                          onChange={(n) =>
+                            editDraft((current) => ({
+                              limits: { ...current.limits, rateLimitPerMin: n },
+                            }))
+                          }
                           className="w-28"
                         />
                       </Field>
@@ -1227,10 +1267,9 @@ export function FlowEditorDrawer({
                           min={1}
                           max={250}
                           step={1}
-                          onChange={(n) => {
-                            setLimits({ ...limits, maxSteps: n });
-                            setDirty(true);
-                          }}
+                          onChange={(n) =>
+                            editDraft((current) => ({ limits: { ...current.limits, maxSteps: n } }))
+                          }
                           className="w-28"
                         />
                       </Field>
@@ -1240,10 +1279,11 @@ export function FlowEditorDrawer({
                           value={limits?.autoDisableAfter ?? 10}
                           min={1}
                           step={1}
-                          onChange={(n) => {
-                            setLimits({ ...limits, autoDisableAfter: n });
-                            setDirty(true);
-                          }}
+                          onChange={(n) =>
+                            editDraft((current) => ({
+                              limits: { ...current.limits, autoDisableAfter: n },
+                            }))
+                          }
                           className="w-28"
                         />
                       </Field>
@@ -1255,8 +1295,10 @@ export function FlowEditorDrawer({
                           aria-label={t("Ordered by correlation key")}
                           checked={Boolean(limits?.orderedByKey)}
                           onChange={(e) => {
-                            setLimits({ ...limits, orderedByKey: e.target.checked });
-                            setDirty(true);
+                            const orderedByKey = e.target.checked;
+                            editDraft((current) => ({
+                              limits: { ...current.limits, orderedByKey },
+                            }));
                           }}
                         />
                       </label>
@@ -1321,9 +1363,12 @@ export function FlowEditorDrawer({
             open={describeOpen}
             onClose={() => setDescribeOpen(false)}
             onDraft={(draft) => {
-              touch(autoLayoutGraph(draft.graph));
-              if (!name || name === t("Untitled flow")) setName(draft.name);
-              if (!description) setDescription(draft.description);
+              editDraft((current) => ({
+                graph: autoLayoutGraph(draft.graph),
+                name:
+                  !current.name || current.name === t("Untitled flow") ? draft.name : current.name,
+                description: current.description || draft.description,
+              }));
               setSelectedNode(null);
               requestAnimationFrame(fitView);
               toast.success(t("Draft on the canvas — review, test, then save."));

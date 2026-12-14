@@ -521,6 +521,25 @@ export function outputHandlesForNode(node: FlowNode): OutputHandleSpec[] {
   }
 }
 
+/** Update a node and remove only the wires whose output was deleted. */
+export function replaceGraphNode(graph: Graph, next: FlowNode): Graph {
+  const previous = graph.nodes.find((node) => node.id === next.id);
+  if (!previous) return graph;
+  const handles = new Set(outputHandlesForNode(next).map((handle) => handle.id));
+  const removed = new Set(
+    outputHandlesForNode(previous)
+      .map((handle) => handle.id)
+      .filter((id) => !handles.has(id)),
+  );
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => (node.id === next.id ? next : node)),
+    edges: graph.edges.filter(
+      (edge) => edge.source !== next.id || !removed.has(edge.sourceHandle ?? "next"),
+    ),
+  };
+}
+
 export function defaultHandleForNode(node: FlowNode): string {
   return outputHandlesForNode(node)[0]?.id ?? "next";
 }

@@ -129,7 +129,24 @@ describe("phone and tablet header", () => {
     expect(within(header).queryByRole("button", { name: /Sign out/ })).toBeNull();
   });
 
-  it("leaves the desktop header unchanged at 1280px", async () => {
+  it("opens search from an icon in the desktop header at 1100px", async () => {
+    setViewportWidth(1100);
+    renderApp("/", { bootstrap: { serverName: "Ether On Air Lab With a Long Name" } });
+
+    const header = (await screen.findAllByRole("banner"))[0]!;
+    const trigger = within(header).getByRole("button", { name: "Search Ether" });
+    expect(within(header).queryByPlaceholderText("Search or jump to…")).toBeNull();
+    fireEvent.focus(within(header).getByText("Ether On Air Lab With a Long Name").parentElement!);
+    await waitFor(() => {
+      expect(within(header).getAllByText("Ether On Air Lab With a Long Name")).toHaveLength(2);
+    });
+
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Search Ether" });
+    expect(within(dialog).getByPlaceholderText("Search or jump to…")).toBeInTheDocument();
+  });
+
+  it("keeps inline search in the wide desktop header at 1280px", async () => {
     setViewportWidth(1280);
     setToken("remote-owner-token");
     renderApp("/", {

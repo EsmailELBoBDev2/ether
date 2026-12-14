@@ -1,5 +1,6 @@
 import {
   GlobalSearch,
+  Tooltip,
   toast,
   type GlobalSearchGroup,
   type GlobalSearchResult,
@@ -371,18 +372,23 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
   if (compact) {
     return (
       <>
-        <button
-          ref={triggerRef}
-          type="button"
-          onClick={() => setDialogOpen(true)}
-          aria-label={t("Search Ether")}
-          aria-keyshortcuts="Meta+K"
-          aria-expanded={dialogOpen}
-          title={t("Search Ether")}
-          className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        <Tooltip
+          content={labels.ariaLabel}
+          className="top-full right-0 bottom-auto left-auto mt-2 mb-0 translate-x-0 lg:right-auto lg:left-0"
         >
-          <Search size={16} aria-hidden />
-        </button>
+          <button
+            ref={triggerRef}
+            type="button"
+            onClick={() => setDialogOpen(true)}
+            aria-label={labels.ariaLabel}
+            aria-keyshortcuts="Meta+K Control+K"
+            aria-haspopup="dialog"
+            aria-expanded={dialogOpen}
+            className="ether-command-search-trigger inline-flex size-9 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            <Search size={16} aria-hidden />
+          </button>
+        </Tooltip>
         {dialogOpen && typeof document !== "undefined"
           ? createPortal(
               <div className="fixed inset-0 z-[65] flex items-start justify-center p-3 pt-14">
@@ -425,7 +431,7 @@ export function CommandSearch({ compact = false }: { compact?: boolean } = {}) {
   return (
     <div
       ref={searchRoot}
-      className="w-full max-w-md"
+      className="ether-inline-command-search w-full max-w-md"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         const input = event.currentTarget.querySelector<HTMLInputElement>("input");

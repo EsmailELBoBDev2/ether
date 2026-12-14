@@ -48,6 +48,7 @@ func (s *Service) flushAnswerFiles(db *sql.DB, fills []answerFileWrite) {
 }
 
 type payloadWrite struct {
+	db                  *sql.DB
 	raw                 string
 	at                  int64
 	provider, torrentID string // a canceled trial only invalidates its own payload
@@ -83,6 +84,7 @@ func (w *verdictWriter) enqueuePayload(s *Service, key string, p payloadWrite) {
 	if w.payloads == nil {
 		w.payloads = make(map[string]*payloadWrite)
 	}
+	p.db = db
 	w.payloads[key] = &p
 	w.startLocked(s, db)
 }

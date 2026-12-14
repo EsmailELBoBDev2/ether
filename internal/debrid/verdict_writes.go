@@ -148,8 +148,15 @@ func (w *verdictWriter) run(s *Service, db *sql.DB) {
 		w.mu.Lock()
 		batch := w.pending
 		w.pending = nil
+		var payloadDB *sql.DB
 		payloads := make(map[string]*payloadWrite)
 		for key, p := range w.payloads {
+			if payloadDB == nil {
+				payloadDB = p.db
+			}
+			if p.db != payloadDB {
+				continue
+			}
 			payloads[key] = p
 			if len(payloads) == 8 {
 				break
@@ -179,7 +186,7 @@ func (w *verdictWriter) run(s *Service, db *sql.DB) {
 			defer cancel()
 			s.writeTorrentVerdicts(ctx, db, rows, true)
 		})
-		s.safelyFlush("payloads", func() { w.flushPayloads(s, db, payloads) })
+		s.safelyFlush("payloads", func() { w.flushPayloads(s, payloadDB, payloads) })
 		s.safelyFlush("pack files", func() { s.flushAnswerFiles(db, fills) })
 		for p := range paces {
 			s.safelyFlush("add pacing", func() {

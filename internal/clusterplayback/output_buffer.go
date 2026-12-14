@@ -27,7 +27,8 @@ import (
 type OutputBufferSnapshot struct {
 	Fence     placement.Fence
 	Retaining bool
-	Reason    string
+	Reason    string // Why retention is disabled.
+	LastError string // Most recent capture or publication failure.
 	Buffer    playbackbuffer.Snapshot
 }
 
@@ -48,6 +49,7 @@ type bufferedOutput struct {
 	headers      map[int64]http.Header // At most one entry per retained segment.
 	supersededAt int64                 // -1 until a fixed-grid replacement is committed (Runtime.mu).
 	reason       string
+	lastError    string
 	// unbuffered is set once a segment could not be retained and was delivered
 	// anyway: the viewer is past the restart watermark, so this session is no
 	// longer recoverable and later segments pass straight through.
@@ -127,10 +129,12 @@ func (r *Runtime) SnapshotOutput(id string) (OutputBufferSnapshot, error) {
 		return OutputBufferSnapshot{}, remotetranscode.ErrUnsupported
 	}
 	output.mu.Lock()
-	reason := output.reason
-	output.mu.Unlock()
+	defer output.mu.Unlock()
 	snapshot, err := r.o.OutputBuffer.Snapshot(id)
-	return OutputBufferSnapshot{Fence: output.route.Fence, Retaining: reason == "", Reason: reason, Buffer: snapshot}, err
+	return OutputBufferSnapshot{
+		Fence: output.route.Fence, Retaining: err == nil && !output.unbuffered,
+		Reason: output.reason, LastError: output.lastError, Buffer: snapshot,
+	}, err
 }
 
 // ReleaseOutput is explicit final-session disposal, not rolling eviction. The
@@ -219,15 +223,22 @@ func (s *bufferedSession) unbuffer(n int) bool {
 	defer s.mu.Unlock()
 	s.r.mu.Lock()
 	current := s.r.executions[s.route.Fence.Session]
-	active := current != nil && current.route == s.route && current.replacement == nil && !current.stopping
+	active := !s.r.closed && current != nil && current.route == s.route && current.replacement == nil && !current.stopping && !current.retired
 	s.r.mu.Unlock()
 	if !active {
 		return false
 	}
 	if !s.unbuffered {
 		s.unbuffered = true
-		if s.reason == "" {
-			s.reason = "segment retention unavailable; recovery disabled"
+		s.reason = "segment retention unavailable; recovery disabled"
+		store := s.r.o.OutputBuffer
+		if floor, err := store.Floor(s.route.Fence.Session); err == nil {
+			for sequence := range s.headers {
+				if sequence > floor {
+					_ = store.Delete(s.key(int(sequence)))
+					delete(s.headers, sequence)
+				}
+			}
 		}
 		slog.Warn("recovery buffer full, continuing without encoder recovery", "session", s.route.Fence.Session, "generation", s.route.Fence.Generation, "segment", n)
 	}
@@ -242,9 +253,7 @@ func (s *bufferedSession) isUnbuffered() bool {
 
 func (s *bufferedSession) degrade(reason string) {
 	s.mu.Lock()
-	if s.reason == "" {
-		s.reason = reason
-	}
+	s.lastError = reason
 	s.mu.Unlock()
 }
 
@@ -341,7 +350,7 @@ func (s *bufferedSession) serveSegment(w http.ResponseWriter, q *http.Request, n
 		return
 	}
 	err := s.r.o.OutputBuffer.Retain(q.Context(), key, playbackbuffer.MPEGTS, int64(len(capture.body)), bytes.NewReader(capture.body))
-	if errors.Is(err, playbackbuffer.ErrCapacity) && s.r.o.OutputBuffer.MakeRoom(key, int64(len(capture.body))) {
+	if errors.Is(err, playbackbuffer.ErrCapacity) && s.makeRoom(key, int64(len(capture.body))) {
 		err = s.r.o.OutputBuffer.Retain(q.Context(), key, playbackbuffer.MPEGTS, int64(len(capture.body)), bytes.NewReader(capture.body))
 	}
 	if errors.Is(err, playbackbuffer.ErrCapacity) {
@@ -378,9 +387,10 @@ func (s *bufferedSession) serveSegment(w http.ResponseWriter, q *http.Request, n
 	s.mu.Lock()
 	s.r.mu.Lock()
 	current := s.r.executions[s.route.Fence.Session]
-	active := current != nil && current.route == s.route && current.replacement == nil && !current.stopping
+	active := !s.r.closed && current != nil && current.route == s.route && current.replacement == nil && !current.stopping && !current.retired
 	s.r.mu.Unlock()
 	if !active {
+		_ = s.r.o.OutputBuffer.Delete(key)
 		s.mu.Unlock()
 		return
 	}
@@ -399,9 +409,42 @@ func (s *bufferedSession) serveSegment(w http.ResponseWriter, q *http.Request, n
 	}
 }
 
+func (s *bufferedSession) makeRoom(key playbackbuffer.Key, size int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	evicted, ok := s.r.o.OutputBuffer.MakeRoomWithEvictions(key, size)
+	for _, old := range evicted {
+		if old.Generation == key.Generation {
+			delete(s.headers, old.Sequence)
+			continue
+		}
+		// An earlier encoder can still own the headers for a published key.
+		s.r.mu.Lock()
+		var owner *bufferedSession
+		if x := s.r.executions[old.Session]; x != nil {
+			for _, previous := range x.previous {
+				if uint64(previous.route.Fence.Generation) == old.Generation {
+					owner = previous
+					break
+				}
+			}
+		}
+		s.r.mu.Unlock()
+		if owner != nil {
+			owner.mu.Lock()
+			delete(owner.headers, old.Sequence)
+			owner.mu.Unlock()
+		}
+	}
+	return ok
+}
+
 func (s *bufferedSession) publishStaged(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.unbuffered {
+		return ErrDenied
+	}
 	s.r.mu.Lock()
 	x := s.r.executions[s.route.Fence.Session]
 	active := x != nil && x.route == s.route && x.replacement == nil && !x.stopping && !x.retired
@@ -433,8 +476,8 @@ func (s *bufferedSession) publishStaged(ctx context.Context) error {
 			}
 		}
 	}
-	if err != nil && s.reason == "" {
-		s.reason = "contiguous publication unavailable"
+	if err != nil {
+		s.lastError = "contiguous publication unavailable"
 	}
 	return err
 }
@@ -451,13 +494,6 @@ func (s *bufferedSession) serveRetained(w http.ResponseWriter, q *http.Request, 
 			if s.publishStaged(q.Context()) == nil {
 				lease, err = s.r.o.OutputBuffer.Acquire(key)
 			}
-		}
-		if err != nil && !s.r.o.OutputBuffer.Has(key) {
-			// MakeRoom released these bytes behind the restart watermark.
-			s.mu.Lock()
-			delete(s.headers, int64(n))
-			s.mu.Unlock()
-			return false
 		}
 		if err == nil {
 			defer lease.Close()
@@ -485,6 +521,9 @@ func (s *bufferedSession) serveRetained(w http.ResponseWriter, q *http.Request, 
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.Copy(w, io.NewSectionReader(lease, 0, length))
 			return true
+		}
+		if s.isUnbuffered() || !s.r.o.OutputBuffer.Has(key) {
+			return false
 		}
 		// A staged but unpublished key cannot acknowledge successful delivery.
 		http.Error(w, "segment publication pending", http.StatusServiceUnavailable)
@@ -533,14 +572,14 @@ func (w *segmentCapture) WriteHeader(status int) {
 	if status != http.StatusOK || err != nil || contentType != "video/mp2t" || w.Header().Get("Content-Range") != "" {
 		w.failed = true
 	}
-	for _, directive := range strings.Split(w.Header().Get("Cache-Control"), ",") {
-		name := strings.TrimSpace(strings.SplitN(directive, "=", 2)[0])
-		// no-cache controls HTTP reuse, not this private immutable recovery
-		// log. Every replay rechecks current authority, and preserves the
-		// original client-facing cache policy. Explicit no-store still refuses
-		// retention of the representation.
-		if strings.EqualFold(name, "no-store") {
-			w.failed = true
+	// no-cache controls HTTP reuse. Immutable recovery replays recheck
+	// authority and preserve the original client-facing cache policy.
+	for _, value := range w.Header().Values("Cache-Control") {
+		for _, directive := range strings.Split(value, ",") {
+			name, _, _ := strings.Cut(directive, "=")
+			if strings.EqualFold(strings.TrimSpace(name), "no-store") {
+				w.failed = true
+			}
 		}
 	}
 	if status == http.StatusOK {

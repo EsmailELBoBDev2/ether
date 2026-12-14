@@ -423,14 +423,21 @@ func (l *Lease) Close() error {
 // as the transition boundary. It releases nothing and reports false when even
 // releasing every such segment would not make the reservation fit.
 func (s *Store) MakeRoom(k Key, n int64) bool {
+	_, ok := s.MakeRoomWithEvictions(k, n)
+	return ok
+}
+
+// MakeRoomWithEvictions also returns the keys whose bytes were released, so
+// callers can drop any metadata associated with them.
+func (s *Store) MakeRoomWithEvictions(k Key, n int64) ([]Key, bool) {
 	if n <= 0 || n > (int64(^uint64(0)>>1))/5 {
-		return false
+		return nil, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ss := s.sessions[k.Session]
 	if ss == nil {
-		return false
+		return nil, false
 	}
 	d := reservation(k, n)
 	var old []*entry
@@ -447,13 +454,15 @@ func (s *Store) MakeRoom(k Key, n int64) bool {
 		release++
 	}
 	if !fits(global, d, s.limits.Global) || !fits(local, d, s.limits.PerSession) {
-		return false
+		return nil, false
 	}
+	evicted := make([]Key, 0, release)
 	for _, e := range old[:release] {
+		evicted = append(evicted, e.meta.Key)
 		delete(ss.entries, e.meta.Key)
 	}
 	s.used, ss.used = global, local
-	return true
+	return evicted, true
 }
 
 // Has reports whether k still holds staged or published bytes.

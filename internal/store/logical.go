@@ -331,7 +331,50 @@ var ErrNotEmpty = errors.New("store: restore target database is not empty")
 // hold no rows in any table the dump contains. It runs in one transaction.
 // The target's triggers are suspended while rows are written; see
 // restore.go.
-func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) (err error) {
+func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) error {
+	return importLogical(ctx, db, r, nil)
+}
+
+// CopyProgress reports rows inserted in the current table and completed tables.
+type CopyProgress struct {
+	Tables, Total int
+	Rows          int64
+	Verifying     bool
+}
+
+// CopyLogical moves a consistent logical snapshot and verifies each copied
+// table inside the destination transaction before rebuilding derived data.
+func CopyLogical(ctx context.Context, src, dst *sql.DB, report func(CopyProgress)) error {
+	tables, err := listTables(ctx, src, DialectOf(src))
+	if err != nil {
+		return err
+	}
+	progress := CopyProgress{Total: len(tables)}
+	emit := func() {
+		if report != nil {
+			report(progress)
+		}
+	}
+	emit()
+	pr, pw := io.Pipe()
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = pw.CloseWithError(ExportLogical(ctx, src, pw))
+	}()
+	defer func() {
+		cancel()
+		_ = pr.Close()
+		<-done
+	}()
+	return importLogical(ctx, dst, pr, func(tables int, rows int64, verifying bool) {
+		progress.Tables, progress.Rows, progress.Verifying = tables, rows, verifying
+		emit()
+	})
+}
+
+func importLogical(ctx context.Context, db *sql.DB, r io.Reader, report func(int, int64, bool)) (err error) {
 	d := DialectOf(db)
 	dec := newLogicalDecoder(r)
 	h, err := dec.header()
@@ -351,11 +394,7 @@ func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		}
-	}()
+	defer tx.Rollback()
 	targetTables, err := listTables(ctx, tx, d)
 	if err != nil {
 		return err
@@ -388,6 +427,7 @@ func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) (err error) {
 	restored := map[string]bool{}
 	var tables int
 	var total int64
+	counts := map[string]int64{}
 	for {
 		head, end, err := dec.next()
 		if err != nil {
@@ -408,6 +448,9 @@ func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) (err error) {
 			}
 			tables++
 			total += n
+			if report != nil {
+				report(tables, 0, false)
+			}
 			continue
 		}
 		if !known[head.Table] {
@@ -460,12 +503,35 @@ func ImportLogical(ctx context.Context, db *sql.DB, r io.Reader) (err error) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+quoteIdent(head.Table)); err != nil {
 			return err
 		}
-		n, err := importRows(ctx, tx, dec, head, keptKinds, width, keep, d)
+		var onRows func(int64)
+		if report != nil {
+			onRows = func(rows int64) { report(tables, rows, false) }
+		}
+		n, err := importRows(ctx, tx, dec, head, keptKinds, width, keep, d, onRows)
 		if err != nil {
 			return fmt.Errorf("restore %s: %w", head.Table, err)
 		}
 		tables++
 		total += n
+		if report != nil {
+			counts[head.Table] = n
+			report(tables, 0, false)
+		}
+	}
+	if report != nil {
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			return err
+		}
+		report(tables, 0, true)
+		for table, expected := range counts {
+			var actual int64
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+quoteIdent(table)).Scan(&actual); err != nil {
+				return fmt.Errorf("verify %s: %w", table, err)
+			}
+			if actual != expected {
+				return fmt.Errorf("verify %s: got %d rows, expected %d", table, actual, expected)
+			}
+		}
 	}
 	if err := resumeTriggers(ctx, tx, d, suspended, restored); err != nil {
 		return err
@@ -564,7 +630,7 @@ const (
 // importRows inserts a table's rows in multi-row batches. One statement per
 // row costs a round trip and an executor start per row, which dominates a
 // restore of a large library.
-func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logicalTable, kinds []string, width int, keep []int, d Dialect) (int64, error) {
+func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logicalTable, kinds []string, width int, keep []int, d Dialect, onRows func(int64)) (int64, error) {
 	cols := len(head.Columns)
 	if cols == 0 {
 		return 0, errors.New("no restorable columns")
@@ -636,6 +702,9 @@ func importRows(ctx context.Context, tx *sql.Tx, dec *logicalDecoder, head *logi
 		if len(args) == batch*cols {
 			if err := flush(); err != nil {
 				return n, fmt.Errorf("rows up to %d: %w", n, err)
+			}
+			if onRows != nil {
+				onRows(n)
 			}
 		}
 	}
@@ -768,6 +837,7 @@ func ValidateLogical(r io.Reader) (LogicalHeader, error) {
 	seen := map[string]bool{}
 	var tables int
 	var total int64
+	counts := map[string]int64{}
 	for {
 		head, end, err := dec.next()
 		if err != nil {

@@ -177,11 +177,13 @@ func (b *builder) personal() bool {
 
 // ---- catalogue access (memoised; failures degrade to empty) -----------------
 
-func (b *builder) memoized(key string, fetch func() ([]core.Title, error)) []core.Title {
+func (b *builder) memoized(key string, fetch func(context.Context) ([]core.Title, error)) []core.Title {
 	if v, ok := b.memo[key]; ok {
 		return v
 	}
-	items, err := fetch()
+	ctx, cancel := context.WithTimeout(b.ctx, b.e.opts.SourceTimeout)
+	defer cancel()
+	items, err := fetch(ctx)
 	if err != nil {
 		b.sourceFailed = true
 		b.e.log.Debug("personalize: candidate source failed", "source", key, "err", err)
@@ -195,13 +197,13 @@ func (b *builder) similar(k core.RatingKey, n int) []core.Title {
 	if b.libraryWindows != nil {
 		return nil
 	}
-	return b.memoized(fmt.Sprintf("similar:%d:%d", k, n), func() ([]core.Title, error) {
+	return b.memoized(fmt.Sprintf("similar:%d:%d", k, n), func(ctx context.Context) ([]core.Title, error) {
 		if source, ok := b.e.catalog.(interface {
 			BuildSimilar(context.Context, core.RatingKey, int) ([]core.Title, error)
 		}); ok {
-			return source.BuildSimilar(b.ctx, k, n)
+			return source.BuildSimilar(ctx, k, n)
 		}
-		return b.e.catalog.Similar(b.ctx, k, n)
+		return b.e.catalog.Similar(ctx, k, n)
 	})
 }
 
@@ -220,8 +222,13 @@ func (b *builder) list(name string, t core.MediaType, n int) []core.Title {
 		// Existing generators append to the sources they receive.
 		return pool[:min(len(pool), n):min(len(pool), n)]
 	}
-	return b.memoized(fmt.Sprintf("list:%s:%s:%d", name, t, n), func() ([]core.Title, error) {
-		return b.e.catalog.List(b.ctx, name, t, n)
+	return b.memoized(fmt.Sprintf("list:%s:%s:%d", name, t, n), func(ctx context.Context) ([]core.Title, error) {
+		if source, ok := b.e.catalog.(interface {
+			BuildList(context.Context, string, core.MediaType, int) ([]core.Title, error)
+		}); ok {
+			return source.BuildList(ctx, name, t, n)
+		}
+		return b.e.catalog.List(ctx, name, t, n)
 	})
 }
 
@@ -280,7 +287,7 @@ func (b *builder) browse(q core.BrowseQuery) []core.Title {
 		n := min(len(pool), q.Limit)
 		return pool[:n:n]
 	}
-	return b.memoized(fmt.Sprintf("browse:%+v", q), func() ([]core.Title, error) {
+	return b.memoized(fmt.Sprintf("browse:%+v", q), func(ctx context.Context) ([]core.Title, error) {
 		key := b.sharedBrowseKey(q)
 		epoch, ok := b.policyEpoch()
 		now := time.Now()
@@ -289,7 +296,7 @@ func (b *builder) browse(q core.BrowseQuery) []core.Title {
 				return items, nil
 			}
 		}
-		page, err := b.e.catalog.Browse(b.ctx, q)
+		page, err := b.e.catalog.Browse(ctx, q)
 		if err == nil && key != "" && ok {
 			b.e.sharedBrowsePut(key, epoch, now, page.Items)
 		}

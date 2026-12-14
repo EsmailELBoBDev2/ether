@@ -798,8 +798,8 @@ func (s *Service) Resolve(ctx context.Context, k core.RatingKey) (string, error)
 }
 
 // ResolveBounded returns a cached verified plex:// GUID immediately, or waits
-// at most wait for one deduplicated detached resolution to finish. If wait
-// expires first, the lookup continues in the background within the service
+// at most wait for one deduplicated detached resolution to finish. With a
+// zero or expired wait, the lookup continues in the background within the service
 // lifecycle so subsequent opens hit the durable cache without blocking this
 // response beyond wait.
 func (s *Service) ResolveBounded(ctx context.Context, k core.RatingKey, wait time.Duration) string {
@@ -816,9 +816,6 @@ func (s *Service) ResolveBounded(ctx context.Context, k core.RatingKey, wait tim
 		if cached, ok := s.freshCached(ctx, k); ok {
 			return cached
 		}
-	}
-	if wait <= 0 {
-		return ""
 	}
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
@@ -846,7 +843,7 @@ func (s *Service) ResolveBounded(ctx context.Context, k core.RatingKey, wait tim
 		}()
 	}
 	s.mu.Unlock()
-	if f == nil {
+	if f == nil || wait <= 0 {
 		return ""
 	}
 	timer := time.NewTimer(wait)

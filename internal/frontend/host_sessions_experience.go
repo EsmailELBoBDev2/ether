@@ -1707,24 +1707,34 @@ func (a HomeAssembly[P]) Rows(hubs []core.Hub, includeContinue, promotedOnly, in
 // AssemblePostPlay retains next-up, personal picks and related row ordering.
 // Rendering runs at each original boundary, before fetching the next source.
 func AssemblePostPlay[P any](ctx context.Context, selection PostPlaySelection, viewer *core.User, key core.RatingKey, count int,
-	next func() (core.RatingKey, P, bool), picks func(PostPlayRow) (P, bool), render func(core.Hub) P) ([]P, error) {
+	next func() (core.RatingKey, P, bool), picks func(context.Context, PostPlayRow) (P, bool), render func(context.Context, core.Hub) (P, bool)) ([]P, error) {
 	var out []P
 	seen := map[core.RatingKey]bool{key: true}
 	if key, row, ok := next(); ok {
 		out = append(out, row)
 		seen[key] = true
 	}
+	ctx, cancel := core.WithDetailEnrichment(ctx)
+	defer cancel()
 	if row := selection.Row(ctx, viewer, count, seen); len(row.Items) > 0 {
-		if projected, ok := picks(row); ok {
+		if projected, ok := picks(ctx, row); ok && ctx.Err() == nil {
 			out = append(out, projected)
 		}
+	}
+	if ctx.Err() != nil {
+		return out, nil
 	}
 	related, err := selection.RelatedRows(ctx, viewer, count, seen)
 	if err != nil {
 		return out, err
 	}
 	for _, row := range related {
-		out = append(out, render(row))
+		if ctx.Err() != nil {
+			break
+		}
+		if projected, ok := render(ctx, row); ok && ctx.Err() == nil {
+			out = append(out, projected)
+		}
 	}
 	return out, nil
 }

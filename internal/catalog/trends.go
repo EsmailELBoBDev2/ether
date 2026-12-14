@@ -123,10 +123,10 @@ func (c *Catalog) refreshTrend(ctx context.Context, name string, typ core.MediaT
 		return trendSnapshot{items: items, fetched: at, attempted: at}, nil
 	})
 }
-func (c *Catalog) trendingList(ctx context.Context, name string, typ core.MediaType, limit int) ([]core.Title, error) {
+func (c *Catalog) readTrendingList(ctx context.Context, name string, typ core.MediaType, limit int, build bool) ([]core.Title, error) {
 	if typ == "" {
-		a, ea := c.trendingList(ctx, name, core.TypeMovie, limit)
-		b, eb := c.trendingList(ctx, name, core.TypeShow, limit)
+		a, ea := c.readTrendingList(ctx, name, core.TypeMovie, limit, build)
+		b, eb := c.readTrendingList(ctx, name, core.TypeShow, limit, build)
 		out := make([]core.Title, 0, len(a)+len(b))
 		for i := 0; i < len(a) || i < len(b); i++ {
 			if i < len(a) {
@@ -143,24 +143,34 @@ func (c *Catalog) trendingList(ctx context.Context, name string, typ core.MediaT
 	}
 	s := c.loadTrend(ctx, name, typ)
 	var err error
+	refreshKey := "chart:" + name + ":" + string(typ)
 	if s.fetched.IsZero() || c.now().Sub(s.fetched) > trendMaxAge {
-		if noReadWait(ctx) {
-			refreshKey := "chart:" + name + ":" + string(typ)
+		if build || noReadWait(ctx) {
 			if !c.refreshMissed(refreshKey) {
 				bgCtx := core.WithoutLocalResponse(WithReadWaitBudget(ctx, hydrateBudget))
-				_ = c.hydrate(bgCtx, refreshKey, 0, func(ctx context.Context) error {
-					_, err := c.refreshTrend(ctx, name, typ)
-					return err
+				var wait time.Duration
+				if build {
+					wait = hydrateBudget
+				}
+				value, refreshErr := c.hydrateValue(bgCtx, refreshKey, wait, func(ctx context.Context) (any, error) {
+					return c.refreshTrend(ctx, name, typ)
 				})
+				if build && refreshErr == nil {
+					s = value.(trendSnapshot)
+				} else if build {
+					return nil, refreshErr
+				}
 			}
-			return nil, nil
+			if build && (s.fetched.IsZero() || c.now().Sub(s.fetched) > trendMaxAge) {
+				return nil, errHydrating
+			}
+		} else {
+			s, err = c.refreshTrend(ctx, name, typ)
 		}
-		s, err = c.refreshTrend(ctx, name, typ)
 	} else if c.trendDue(s) {
 		bgCtx := core.WithoutLocalResponse(WithReadWaitBudget(ctx, hydrateBudget))
-		_ = c.hydrate(bgCtx, "chart:"+name+":"+string(typ), 0, func(ctx context.Context) error {
-			_, err := c.refreshTrend(ctx, name, typ)
-			return err
+		_, _ = c.hydrateValue(bgCtx, refreshKey, 0, func(ctx context.Context) (any, error) {
+			return c.refreshTrend(ctx, name, typ)
 		})
 	}
 	if err != nil && (s.fetched.IsZero() || c.now().Sub(s.fetched) > trendMaxAge) {

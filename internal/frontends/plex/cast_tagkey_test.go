@@ -148,7 +148,7 @@ func TestRoleShapeGoldenWithRealPlexTagKeys(t *testing.T) {
 	}
 }
 
-func TestDetailFirstOpenResolvesRealTagKeysAndCachesDurably(t *testing.T) {
+func TestDetailWarmsRealTagKeysAndCachesDurably(t *testing.T) {
 	const (
 		burbsHex  = "5d7768374de0ee001fccc04a"
 		burbsGUID = "plex://movie/" + burbsHex
@@ -183,8 +183,21 @@ func TestDetailFirstOpenResolvesRealTagKeysAndCachesDurably(t *testing.T) {
 	f.catalog.titles[burbs.Key] = burbs
 	f.srv.setPlexGUID(pg)
 
-	// First detail open fetches once within the bounded budget and emits real tagKeys.
-	rec1 := f.get(t, "/library/metadata/"+burbs.Key.String()+"?includeExtras=1", jsonAccept...)
+	path := "/library/metadata/" + burbs.Key.String() + "?includeExtras=1"
+	waitForCredits := func() *httptest.ResponseRecorder {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			rec := f.get(t, path, jsonAccept...)
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"tagKey":"`+hanksKey+`"`) || time.Now().After(deadline) {
+				return rec
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	// Detail schedules a refresh and later opens emit its real tagKeys.
+	rec1 := waitForCredits()
 	if rec1.Code != http.StatusOK || calls.Load() != 1 {
 		t.Fatalf("first open status=%d calls=%d", rec1.Code, calls.Load())
 	}
@@ -193,7 +206,7 @@ func TestDetailFirstOpenResolvesRealTagKeysAndCachesDurably(t *testing.T) {
 	}
 
 	// Second open hits durable DB cache without any upstream request.
-	rec2 := f.get(t, "/library/metadata/"+burbs.Key.String()+"?includeExtras=1", jsonAccept...)
+	rec2 := f.get(t, path, jsonAccept...)
 	if rec2.Code != http.StatusOK || calls.Load() != 1 || !strings.Contains(rec2.Body.String(), `"tagKey":"`+hanksKey+`"`) {
 		t.Fatalf("second open status=%d calls=%d", rec2.Code, calls.Load())
 	}
@@ -202,7 +215,7 @@ func TestDetailFirstOpenResolvesRealTagKeysAndCachesDurably(t *testing.T) {
 	if _, err := db.Exec(`UPDATE catalog_titles SET detail_at=2000 WHERE key=?`, int64(burbs.Key)); err != nil {
 		t.Fatal(err)
 	}
-	rec3 := f.get(t, "/library/metadata/"+burbs.Key.String()+"?includeExtras=1", jsonAccept...)
+	rec3 := waitForCredits()
 	if rec3.Code != http.StatusOK || calls.Load() != 2 || !strings.Contains(rec3.Body.String(), `"tagKey":"`+hanksKey+`"`) {
 		t.Fatalf("post-refresh open status=%d calls=%d", rec3.Code, calls.Load())
 	}

@@ -112,7 +112,15 @@ func (r *VariantIDs) IDFor(key core.RatingKey, releaseID string) int64 {
 // Chunks stay below both databases' bind limits, and unique constraints
 // arbitrate collisions and allocations made concurrently on other nodes.
 func (r *VariantIDs) IDsFor(ctx context.Context, refs []VariantRef) (map[VariantRef]int64, error) {
-	r.mu.Lock()
+	if core.DetailEnrichment(ctx) {
+		// A different request can hold the allocation lock through a DB write.
+		// An optional shelf can be omitted when the registry is busy.
+		if !r.mu.TryLock() {
+			return nil, core.ErrNotAvailable
+		}
+	} else {
+		r.mu.Lock()
+	}
 	defer r.mu.Unlock()
 	out := make(map[VariantRef]int64, len(refs))
 	if r.db == nil {

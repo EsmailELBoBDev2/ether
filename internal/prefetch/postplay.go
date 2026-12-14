@@ -363,7 +363,13 @@ func (p *Prefetcher) firePostPlay(ctx context.Context, s *ppSession) error {
 	if p.postPlayDuration(ctx, s, true) == 0 {
 		return errPostPlayDeferred
 	}
-	picks, err := p.deps.PostPlay.PostPlay(ctx, user, key, hc, 12)
+	load := p.deps.PostPlay.PostPlay
+	if builder, ok := p.deps.PostPlay.(interface {
+		BuildPostPlay(context.Context, *core.User, core.RatingKey, core.HubContext, int) ([]core.PostPlayPick, error)
+	}); ok {
+		load = builder.BuildPostPlay
+	}
+	picks, err := load(ctx, user, key, hc, 12)
 	if err != nil {
 		return fmt.Errorf("postplay picks for %s: %w", key, err)
 	}

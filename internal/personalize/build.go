@@ -21,20 +21,36 @@ import (
 
 // ---- model cache and background builds ------------------------------------------
 
-// request asks for a viewer's model to be (re)built in the background and
-// returns a handle that completes when it is.
+const modelRetryDelay = time.Minute
+
+var completedModelFlight = func() *flight {
+	done := make(chan struct{})
+	close(done)
+	return &flight{done: done}
+}()
+
+// request invalidates a viewer's model after its inputs change.
 func (e *Engine) request(userID int64) *flight {
 	return e.requestModel(userID, false)
 }
 
 func (e *Engine) requestModel(userID int64, fresh bool) *flight {
+	return e.queueModel(userID, fresh, true)
+}
+
+// ensureModel joins an existing build without asking it to run again.
+func (e *Engine) ensureModel(userID int64) *flight {
+	return e.queueModel(userID, false, false)
+}
+
+func (e *Engine) queueModel(userID int64, fresh, dirty bool) *flight {
 	e.mu.Lock()
 	if fresh && (e.flights[userID] == nil || !e.flights[userID].fresh) {
 		delete(e.pageModels, userID)
 	}
 	if f, ok := e.flights[userID]; ok {
 		f.fresh = f.fresh || fresh
-		if f.started {
+		if dirty && f.started {
 			// The running build may predate what triggered this request
 			// (a watch-state change): build again when it finishes.
 			f.again = true
@@ -42,14 +58,13 @@ func (e *Engine) requestModel(userID int64, fresh bool) *flight {
 		e.mu.Unlock()
 		return f
 	}
+	if e.closed || (!fresh && time.Now().Before(e.modelRetries[userID])) {
+		e.mu.Unlock()
+		return completedModelFlight
+	}
 	f := &flight{done: make(chan struct{}), fresh: fresh}
 	e.flights[userID] = f
-	closed := e.closed
 	e.mu.Unlock()
-	if closed {
-		e.finish(userID)
-		return f
-	}
 	select {
 	case e.queue <- userID:
 	default:
@@ -103,14 +118,22 @@ func (e *Engine) worker(ctx context.Context) {
 					f.started, f.again = true, false
 				}
 				e.mu.Unlock()
-				e.buildAndStore(ctx, id)
+				m, err := e.buildAndStore(ctx, id)
 				// Decide and retire the flight under one lock: a request
 				// that lands between the check and the retirement would
 				// otherwise set again on a flight about to close, and its
 				// rebuild would be lost.
 				e.mu.Lock()
 				f := e.flights[id]
-				again := f != nil && f.again && ctx.Err() == nil
+				again := f != nil && f.again && ctx.Err() == nil && err == nil
+				if err != nil || m.degraded {
+					if e.modelRetries == nil {
+						e.modelRetries = make(map[int64]time.Time)
+					}
+					e.modelRetries[id] = time.Now().Add(modelRetryDelay)
+				} else {
+					delete(e.modelRetries, id)
+				}
 				if !again {
 					delete(e.flights, id)
 				}
@@ -129,6 +152,7 @@ func (e *Engine) worker(ctx context.Context) {
 // buildAndStore builds a model and installs it unless a newer one landed
 // meanwhile.
 func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, error) {
+	start := time.Now()
 	bctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancel()
 	e.mu.Lock()
@@ -143,7 +167,8 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	m, err := e.buildModel(bctx, u, userID == genericID)
 	if err != nil {
 		if ctx.Err() == nil {
-			e.log.Warn("personalize: model build failed", "user", userID, "err", err)
+			e.log.Warn("personalize: model build failed", "user", userID, "err", err,
+				"elapsed", time.Since(start), "budget", e.opts.BuildTimeout, "build_deadline", errors.Is(bctx.Err(), context.DeadlineExceeded))
 		}
 		return nil, err
 	}
@@ -185,6 +210,14 @@ func (e *Engine) buildAndStore(ctx context.Context, userID int64) (*userModel, e
 	return m, nil
 }
 
+func (e *Engine) modelStale(m *userModel, now time.Time) bool {
+	ttl := e.opts.ModelTTL
+	if m.degraded {
+		ttl = min(ttl, modelRetryDelay)
+	}
+	return now.Sub(m.builtAt) > ttl
+}
+
 // RecommendationRevision identifies the installed candidate model without
 // requesting a build or consulting the catalog. A cold viewer follows the
 // generic model until their own model is published.
@@ -219,7 +252,7 @@ type pageFallbackObserverKey struct{}
 
 func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubContext, exclusions string) (*userModel, *userModel) {
 	if user.ID <= 0 {
-		generic := e.modelFor(ctx, user, false)
+		generic := e.readyGenericModel()
 		return generic, generic
 	}
 	model, shared := e.pageModelFor(user, hc.Now, exclusions)
@@ -227,6 +260,40 @@ func (e *Engine) modelForPage(ctx context.Context, user *core.User, hc core.HubC
 		pending.Store(true)
 	}
 	return model, shared
+}
+
+// readyViewerModel selects an installed model and triggers a single refresh
+// for cold or stale viewers. A pending correction makes the old model unusable.
+func (e *Engine) readyViewerModel(user *core.User) *userModel {
+	if user == nil || user.ID <= 0 {
+		return nil
+	}
+	var rules int64
+	if e.opts.CatalogRulesRevision != nil {
+		rules = e.opts.CatalogRulesRevision(user)
+	}
+	e.mu.Lock()
+	e.users[user.ID] = *user
+	m, pending := e.models[user.ID], e.flights[user.ID]
+	correction := pending != nil && pending.fresh
+	e.mu.Unlock()
+	if m != nil && (m.catalogRulesRevision != rules || correction) {
+		m = nil
+	}
+	if pending == nil && (m == nil || e.modelStale(m, e.now())) {
+		e.ensureModel(user.ID)
+	}
+	return m
+}
+
+func (e *Engine) readyGenericModel() *userModel {
+	e.mu.Lock()
+	m := e.models[genericID]
+	e.mu.Unlock()
+	if m == nil || e.modelStale(m, e.now()) {
+		e.ensureModel(genericID)
+	}
+	return m
 }
 
 func (e *Engine) pageTasteModel(ctx context.Context, user *core.User, hc core.HubContext) (*userModel, *userModel) {
@@ -268,11 +335,11 @@ func (e *Engine) pageModelFor(user *core.User, at time.Time, exclusions string) 
 		e.pageModels[user.ID] = pageModel{minute: minute, rules: rules, exclusions: exclusions, model: m, shared: shared}
 	}
 	e.mu.Unlock()
-	if pending == nil && (m == nil || m.generic || now.Sub(m.builtAt) > e.opts.ModelTTL) {
-		e.request(user.ID)
+	if pending == nil && (m == nil || m.generic || e.modelStale(m, now)) {
+		e.ensureModel(user.ID)
 	}
-	if m == nil {
-		e.request(genericID)
+	if shared == nil || e.modelStale(shared, now) {
+		e.ensureModel(genericID)
 	}
 	return m, shared
 }
@@ -317,10 +384,7 @@ func (e *Engine) pageListingRevision(at time.Time, m, shared *userModel) string 
 	return at.In(e.loc).Format("2006010215-0700") + "." + strconv.FormatUint(version, 36) + "." + strconv.FormatUint(chart, 36)
 }
 
-// ModelReady reports whether a request can rank without waiting for a build.
-// A fresh viewer model or the generic model is enough. Plex still waits in
-// modelFor when neither exists; Jellyfin and Emby Next Up use this so a cold
-// start serves the un-personalized order instead.
+// ModelReady reports whether a request has a fresh viewer or generic model.
 func (e *Engine) ModelReady(userID int64) bool {
 	if e == nil {
 		return false
@@ -346,12 +410,12 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 		// pre-warmed generic model instead of queuing a separate user 0 build.
 		e.mu.Lock()
 		g := e.models[genericID]
-		stale := g != nil && e.now().Sub(g.builtAt) > e.opts.ModelTTL
+		stale := g != nil && e.modelStale(g, e.now())
 		e.mu.Unlock()
 		if g != nil && !stale {
 			return g
 		}
-		gf := e.request(genericID)
+		gf := e.ensureModel(genericID)
 		if g != nil {
 			return g
 		}
@@ -424,12 +488,12 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 	if !revisionOK || (m != nil && e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != signature) {
 		m = nil
 	}
-	stale := m != nil && e.now().Sub(m.builtAt) > e.opts.ModelTTL
+	stale := m != nil && e.modelStale(m, e.now())
 	e.mu.Unlock()
 	if m != nil && !stale {
 		return m
 	}
-	f := e.request(user.ID)
+	f := e.ensureModel(user.ID)
 	if m != nil {
 		return m
 	}
@@ -455,7 +519,7 @@ func (e *Engine) modelFor(ctx context.Context, user *core.User, wait bool) *user
 	// the generic model; a later call returns whatever is already stored
 	// so a slow build cannot hold Home for a multiple of ColdWait. A fast
 	// build still unblocks that first caller through gf.done.
-	gf := e.request(genericID)
+	gf := e.ensureModel(genericID)
 	e.mu.Lock()
 	first := e.coldDeadline.IsZero()
 	if first {
@@ -556,7 +620,7 @@ func (e *Engine) refreshActive(ctx context.Context) {
 	var due []cand
 	for id := range e.users {
 		last := seen[id]
-		if m := e.models[id]; m != nil && now.Sub(m.builtAt) < e.opts.ModelTTL {
+		if m := e.models[id]; m != nil && !e.modelStale(m, now) {
 			continue
 		}
 		if last.IsZero() || now.Sub(last) > 30*24*time.Hour {
@@ -566,12 +630,12 @@ func (e *Engine) refreshActive(ctx context.Context) {
 	}
 	g := e.models[genericID]
 	e.mu.Unlock()
-	if g == nil || now.Sub(g.builtAt) > e.opts.ModelTTL {
-		e.request(genericID)
+	if g == nil || e.modelStale(g, now) {
+		e.ensureModel(genericID)
 	}
 	sort.Slice(due, func(i, j int) bool { return due[i].seen.After(due[j].seen) })
 	for _, c := range due {
-		e.request(c.id)
+		e.ensureModel(c.id)
 	}
 }
 
@@ -618,6 +682,9 @@ func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (
 	}
 	m := &userModel{catalogRulesRevision: ruleRevision, user: user, generic: generic, taste: b.taste, rows: rows, fatigue: fatigue, builtAt: start, preferenceRevision: preferenceRevision, preferenceSignature: preferenceSignature,
 		degraded: b.sourceFailed, crowd: b.crowd().features(), buzz: b.buzz().scores()}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	m.took = e.now().Sub(start)
 	return m, nil
 }

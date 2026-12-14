@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -245,11 +246,9 @@ func (a testExtrasServiceAdapter) List(ctx context.Context, parent *core.Title, 
 }
 func (a testExtrasServiceAdapter) PrewarmBytes() int64 { return a.s.PrewarmBytes() }
 
-// A cold detail page open (?includeExtras=1) must return both the verified
-// plex:// GUID (needed by Plex TV/mobile for Watchlist and Discover Cast) and
-// the Discover trailer + primaryExtraKey on the first open, and persist the
-// extras list durably across restarts.
-func TestFirstOpenDetailReturnsPlexGUIDAndExtras(t *testing.T) {
+// A slow Discover lookup must leave cold detail readable. The verified GUID
+// and playable trailer appear once the detached work is ready.
+func TestColdDetailRefreshesPlexGUIDAndExtras(t *testing.T) {
 	const (
 		hexID  = "5d7768265af944001f1f6976"
 		fcGUID = "plex://movie/" + hexID
@@ -259,18 +258,26 @@ func TestFirstOpenDetailReturnsPlexGUIDAndExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	var extrasCalls atomic.Int32
+	unblock := make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/library/metadata/matches", "/library/metadata/" + hexID:
 			io.WriteString(w, `{"MediaContainer":{"Metadata":[{"guid":"`+fcGUID+`","type":"movie","title":"Fjord Harbor","year":1999,"Guid":[{"id":"tmdb://550"}]}]}}`)
 		case "/library/metadata/" + hexID + "/extras":
 			extrasCalls.Add(1)
+			select {
+			case <-unblock:
+			case <-r.Context().Done():
+				return
+			}
 			io.WriteString(w, `{"MediaContainer":{"Metadata":[{"ratingKey":"ex1","title":"Official Trailer","subtype":"trailer","extraType":1,"Media":[{"container":"mp4","videoCodec":"h264","audioCodec":"aac","height":1080,"url":"https://cdn.example/trailer.mp4"}]}]}}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer upstream.Close()
+	defer release()
 
 	pg := plexguid.New(db, plexguid.Options{BaseURL: upstream.URL, Token: func() string { return "fixture" }})
 	defer pg.Close()
@@ -306,16 +313,41 @@ func TestFirstOpenDetailReturnsPlexGUIDAndExtras(t *testing.T) {
 	f.srv.setExtras(testExtrasServiceAdapter{ex1})
 	f.srv.setPlexGUID(pg)
 
-	rec := f.get(t, "/library/metadata/"+fightClub.Key.String()+"?includeExtras=1")
+	path := "/library/metadata/" + fightClub.Key.String() + "?includeExtras=1"
+	start := time.Now()
+	rec := f.get(t, path)
 	body := rec.Body.String()
 	if rec.Code != 200 {
 		t.Fatalf("first open HTTP %d: %s", rec.Code, body)
 	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond || strings.Contains(body, `subtype="trailer"`) {
+		t.Fatalf("cold open waited for the gated trailer: %v %s", elapsed, body)
+	}
+	release()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var stored int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM extras_lists WHERE parent_key=?`, int64(fightClub.Key)).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("detached extras did not reach the durable cache")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rec = f.get(t, path)
+	body = rec.Body.String()
+	if rec.Code != 200 {
+		t.Fatalf("warm open HTTP %d: %s", rec.Code, body)
+	}
 	if !strings.Contains(body, `guid="`+fcGUID+`"`) {
-		t.Fatalf("first open missing verified plex:// GUID: %s", body)
+		t.Fatalf("warm open missing verified plex:// GUID: %s", body)
 	}
 	if !strings.Contains(body, `primaryExtraKey="/library/metadata/`) || !strings.Contains(body, `subtype="trailer"`) {
-		t.Fatalf("first open missing trailer/primaryExtraKey: %s", body)
+		t.Fatalf("warm open missing trailer/primaryExtraKey: %s", body)
 	}
 	if extrasCalls.Load() != 1 {
 		t.Fatalf("extras upstream calls = %d, want 1", extrasCalls.Load())

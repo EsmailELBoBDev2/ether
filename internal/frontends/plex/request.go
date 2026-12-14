@@ -128,6 +128,15 @@ func withRequest(ctx context.Context, pr *Request) context.Context {
 	return context.WithValue(frontend.WithCatalogViewer(frontend.WithLiveApp(ctx, "plex"), pr.User), ctxKey{}, pr)
 }
 
+// Optional rows can encounter a version lookup error while drawing their
+// cards. Keep it away from the requested title's response status.
+func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request, context.CancelFunc) {
+	ctx, cancel := frontend.WithDetailEnrichment(ctx)
+	copy := *pr
+	copy.versionErr = nil
+	return withRequest(ctx, &copy), &copy, cancel
+}
+
 // plexParam reads an X-Plex-* value from the header or the query string.
 func plexParam(r *http.Request, name string) string {
 	if v := r.Header.Get(name); v != "" {

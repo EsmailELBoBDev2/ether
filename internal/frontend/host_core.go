@@ -273,6 +273,10 @@ func WithLocalResponse(ctx context.Context) context.Context {
 	return core.WithLocalResponse(ctx)
 }
 
+func WithDetailEnrichment(ctx context.Context) (context.Context, context.CancelFunc) {
+	return core.WithDetailEnrichment(ctx)
+}
+
 // WithoutLocalResponse clears LocalResponse on ctx while preserving deadlines,
 // cancellation and other request values.
 func WithoutLocalResponse(ctx context.Context) context.Context {

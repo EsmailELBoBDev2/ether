@@ -334,7 +334,7 @@ func (r *Recommender) Related(ctx context.Context, user *core.User, key core.Rat
 		if p.TMDB == 0 {
 			return
 		}
-		items := r.browseFor(ctx, user, core.BrowseQuery{Filter: core.Filter{Person: p.TMDB}, Sort: core.SortPopularity, Desc: true, Limit: limit})
+		items := r.browseFor(ctx, user, core.BrowseQuery{Filter: core.Filter{Person: p.TMDB}, Sort: core.SortPopularity, Desc: true, Limit: limit, NoTotal: true})
 		items = r.personalOrder(ctx, user, r.unwatchedOnly(ctx, user, items))
 		add(fmt.Sprintf("%s.by.actor.or.director.%d", prefix, p.TMDB), fmt.Sprintf("More %s %s", roleWord, p.Name),
 			"hub."+prefix+".by.actor.or.director", items, true)

@@ -309,21 +309,26 @@ func (s *Server) handleExtras(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mc := s.titleContainer(ctx, parent)
+	ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+	defer cancel()
 	extraTypes := r.URL.Query().Get("extraTypes")
 	clips := s.extrasFor(ctx, pr, parent, extraTypes)
 	offset, limit := pr.pageOf(0)
 	start := min(offset, len(clips))
 	end := start + min(limit, len(clips)-start)
 	for _, e := range clips[start:end] {
+		if ctx.Err() != nil {
+			break
+		}
 		mc.Metadata = append(mc.Metadata, s.extraMetadata(ctx, e, parent, true))
 	}
 	total := len(clips)
 	want := requestedExtraTypes(extraTypes)
-	if len(want) == 0 || want[musicVideoExtraType] || want[concertExtraType] {
+	if ctx.Err() == nil && (len(want) == 0 || want[musicVideoExtraType] || want[concertExtraType]) {
 		videoLimit := limit - (end - start)
 		page := s.artistMusicVideos(ctx, pr, parent, max(offset-len(clips), 0), max(videoLimit, 1), want)
 		total += page.Total
-		if videoLimit > 0 {
+		if videoLimit > 0 && pr.versionErr == nil {
 			mc.Metadata = append(mc.Metadata, page.Items...)
 		}
 	}

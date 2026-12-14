@@ -1391,12 +1391,17 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	var ranked bool
 	var total int
 	if (rawDir == "" || len(sections) > 0) && id != "" {
+		if q.Get("metadataID") != "" && rowHubID(id) != "tv.upnext" {
+			var cancel context.CancelFunc
+			ctx, pr, cancel = optionalDetailRequest(ctx, pr)
+			defer cancel()
+		}
 		hs, ok, err := s.findHub(ctx, pr, id, sections, q.Get("metadataID"), count)
 		if err != nil {
 			writePluginShelfError(w, err)
 			return
 		}
-		if ok {
+		if ok && ctx.Err() == nil {
 			hc := hubCtx{pageItems: true}
 			if len(sections) == 1 {
 				hc.section = sections[0]
@@ -1414,8 +1419,10 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 			if hs.uncacheablePluginShelf {
 				w.Header().Set("Cache-Control", "no-store")
 			}
-			total = prepared.total
-			mc.Metadata = mh.Metadata
+			if ctx.Err() == nil && pr.versionErr == nil {
+				total = prepared.total
+				mc.Metadata = mh.Metadata
+			}
 			ranked = mh.RankedTop10
 			if override, ok := s.hubPresentationFor(ctx, pr, hc.section, id); ok {
 				ranked = override.ranked
@@ -1572,14 +1579,18 @@ func (s *Server) findHub(ctx context.Context, pr *Request, id string, sections [
 	if s.recommender() == nil {
 		return hubSpec{}, false, nil
 	}
-	if k, err := frontend.ParseRatingKey(metadataID); err == nil && s.relatedSourceVisible(ctx, pr, k) {
-		if hubs, err := s.recommender().Related(ctx, pr.User, k, count); err == nil {
+	if k, err := frontend.ParseRatingKey(metadataID); err == nil {
+		if !s.relatedSourceVisible(ctx, pr, k) {
+			return hubSpec{}, false, nil
+		}
+		if hubs, err := s.detailRelated(ctx, pr).Rows(ctx, pr.User, k, count); err == nil {
 			for _, h := range hubs {
 				if h.ID == id {
 					return hubSpec{Hub: h}, true, nil
 				}
 			}
 		}
+		return hubSpec{}, false, nil
 	}
 	if hubs, err := s.recommendHome(ctx, pr, s.hubContext(pr, 0), count); len(sections) == 0 && err == nil {
 		for _, h := range hubs {
@@ -1727,6 +1738,34 @@ func (s *Server) detailRelated(ctx context.Context, pr *Request) frontend.Detail
 	}})
 }
 
+func (s *Server) renderDetailRelated(ctx context.Context, pr *Request, key frontend.RatingKey, title *frontend.Title, count int) []model.Hub {
+	if ctx.Err() != nil {
+		return nil
+	}
+	// The opened title's direct lookup must not waive browsing rules for its rows.
+	ctx, pr, cancel := optionalDetailRequest(frontend.WithoutDirectLookup(ctx), pr)
+	defer cancel()
+	var out []model.Hub
+	if s.recommender() != nil {
+		hubs, err := s.detailRelated(ctx, pr).Rows(ctx, pr.User, key, count)
+		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
+			s.log.Debug("related hubs", "key", key, "err", err)
+		}
+		if len(hubs) > 0 && ctx.Err() == nil {
+			out = s.renderHubs(ctx, pr, hubs, hubCtx{related: key})
+		}
+	}
+	if title != nil && s.isExpKindKey(key) && ctx.Err() == nil {
+		if hub := s.artistMusicVideoHub(ctx, pr, title, count); hub.Size > 0 {
+			out = append(out, hub)
+		}
+	}
+	if ctx.Err() != nil || pr.versionErr != nil {
+		return nil
+	}
+	return out
+}
+
 // handleMetadataHubs is /hubs/metadata/{key}[/related] and
 // /library/metadata/{key}/related.
 func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
@@ -1767,18 +1806,7 @@ func (s *Server) handleMetadataHubs(w http.ResponseWriter, r *http.Request) {
 			mc.LibrarySectionUUID = sec.UUID
 		}
 	}
-	if s.recommender() != nil {
-		hubs, err := s.detailRelated(ctx, pr).Rows(ctx, pr.User, k, countParam(r, 12))
-		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
-			s.log.Debug("related hubs", "key", k, "err", err)
-		}
-		mc.Hub = s.renderHubs(ctx, pr, hubs, hubCtx{related: k})
-	}
-	if lookupErr == nil {
-		if hub := s.artistMusicVideoHub(ctx, pr, title, countParam(r, 12)); hub.Size > 0 {
-			mc.Hub = append(mc.Hub, hub)
-		}
-	}
+	mc.Hub = s.renderDetailRelated(ctx, pr, k, title, countParam(r, 12))
 	mc.Size = len(mc.Hub)
 	s.write(w, r, mc)
 }
@@ -1839,8 +1867,17 @@ func (s *Server) handlePostplay(w http.ResponseWriter, r *http.Request) {
 				return 0, model.Hub{}, false
 			}
 			return hub.Items[0].Key, s.renderHub(ctx, pr, hub, hubCtx{related: k}), true
-		}, func(row frontend.PostPlayRow) (model.Hub, bool) { return s.postPlayHub(ctx, pr, k, row) },
-		func(hub frontend.Hub) model.Hub { return s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k}) })
+		}, func(ctx context.Context, row frontend.PostPlayRow) (model.Hub, bool) {
+			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+			defer cancel()
+			hub, ok := s.postPlayHub(ctx, pr, k, row)
+			return hub, ok && pr.versionErr == nil
+		}, func(ctx context.Context, hub frontend.Hub) (model.Hub, bool) {
+			ctx, pr, cancel := optionalDetailRequest(ctx, pr)
+			defer cancel()
+			projected := s.renderHub(ctx, pr, hubSpec{Hub: hub}, hubCtx{related: k})
+			return projected, pr.versionErr == nil
+		})
 	if err != nil {
 		s.log.Debug("postplay related hubs", "key", k, "err", err)
 	}

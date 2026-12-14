@@ -164,7 +164,7 @@ func (l *identityRejectionLogs) allow(release string, now time.Time) bool {
 	return true
 }
 
-// releaseIdentityRejection applies the same episode identity constraints to fresh,
+// releaseIdentityRejection applies the same identity constraints to fresh,
 // warmed, remembered and failover choices. Unknown filename metadata is not
 // proof of identity; it only permits the resolver/file selector to continue.
 func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release, title *core.Title) string {
@@ -178,6 +178,13 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	idMatch, idConflict := releaseparse.CompareTitleIDs(rel.ReportedTitleIDs(), expected)
 	if idConflict {
 		return "reported_title_id"
+	}
+	if title.Type == core.TypeMovie {
+		if checker, ok := m.deps.Resolver.(interface {
+			MovieReleaseTitleConflicts(context.Context, *core.Title, core.Release) bool
+		}); ok && checker.MovieReleaseTitleConflicts(ctx, title, rel) {
+			return "name_matches_another_movie"
+		}
 	}
 	if title.Type != core.TypeEpisode {
 		return ""

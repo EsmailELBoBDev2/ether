@@ -71,6 +71,8 @@ type Service struct {
 	episodeGateCutoff    time.Time
 	verdictMu            sync.Mutex
 	verdictQueue         verdictQueue // guarded by verdictMu
+	verdictCtx           context.Context
+	verdictStop          context.CancelFunc
 	visibilityMu         sync.Mutex
 	visibilityRevision   uint64
 	visibilityCache      map[string]visibilityEntry
@@ -146,6 +148,7 @@ func New(d Deps) (*Service, error) {
 	_ = d.DB.QueryRow(`SELECT cutoff_ts FROM availability_episode_gate WHERE id=1`).Scan(&cutoff)
 	s.episodeGateCutoff = time.Unix(cutoff, 0)
 	s.bgCtx, s.bgStop = context.WithCancel(context.Background())
+	s.verdictCtx, s.verdictStop = context.WithCancel(context.Background())
 	if rows, err := d.DB.Query(`SELECT 1 FROM availability_gate LIMIT 0`); err == nil {
 		rows.Close()
 		s.hasGateTable = true
@@ -187,7 +190,10 @@ func (s *Service) Close() {
 	s.closed = true
 	s.visibilityMu.Unlock()
 	s.bgStop()
+	timer := time.AfterFunc(5*time.Second, s.verdictStop)
 	s.bg.Wait()
+	timer.Stop()
+	s.verdictStop()
 }
 
 func (s *Service) encode(r core.Release) (string, error) {

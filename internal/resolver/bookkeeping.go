@@ -17,7 +17,12 @@ type bookkeepingContext struct {
 	values context.Context
 }
 
-func (c bookkeepingContext) Value(key any) any { return c.values.Value(key) }
+func (c bookkeepingContext) Value(key any) any {
+	if v := c.Context.Value(key); v != nil {
+		return v
+	}
+	return c.values.Value(key)
+}
 
 func (s *Service) observeSearchResults(ctx context.Context, title *core.Title, results []core.Release) {
 	if s.persistSearch != nil {

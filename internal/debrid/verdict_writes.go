@@ -57,12 +57,6 @@ func (s *Service) persistTorrentVerdicts(ctx context.Context, rows []torrentVerd
 	if w, ok := ctx.Value(verdictWritesKey{}).(*verdictWrites); ok {
 		w.mu.Lock()
 		if !w.closed {
-			if ctx.Err() != nil {
-				s.log.Warn("debrid queue closed with pending writes", "verdicts", len(w.pending), "payloads", len(w.payloads), "fileLists", len(w.files))
-				w.running = false
-				w.mu.Unlock()
-				return
-			}
 			batch := w.pending[s]
 			if batch == nil {
 				batch = make(map[string]torrentVerdict, len(rows))
@@ -166,6 +160,12 @@ func (w *verdictWriter) run(ctx context.Context, s *Service, db *sql.DB, done ch
 	defer close(done)
 	for {
 		w.mu.Lock()
+		if ctx.Err() != nil {
+			s.log.Warn("debrid queue closed with pending writes", "verdicts", len(w.pending), "payloads", len(w.payloads), "fileLists", len(w.files))
+			w.running = false
+			w.mu.Unlock()
+			return
+		}
 		batch := w.pending
 		w.pending = nil
 		var payloadDB *sql.DB

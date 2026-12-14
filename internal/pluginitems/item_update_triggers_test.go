@@ -55,19 +55,25 @@ WHERE item_ref=?`, ref); err != nil {
 		t.Fatalf("unchanged update affected %d rows, want only the source item", delta)
 	}
 
-	if _, err := tx.ExecContext(ctx, "UPDATE plugin_items SET year=2025 WHERE item_ref=?", ref); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE plugin_items SET year=2025,rating=7,released=1735689600 WHERE item_ref=?", ref); err != nil {
 		t.Fatal(err)
 	}
-	var collectionYear, playlistYear, facetCount int
+	var collectionYear, playlistYear, yearCount, dateCount, ratingCount int
 	if err := tx.QueryRowContext(ctx, `
 SELECT (SELECT year FROM plugin_collection_items WHERE collection_id=? AND item_ref=?),
        (SELECT year FROM plugin_playlist_order WHERE playlist_ref=? AND position=0),
        (SELECT cnt FROM plugin_facet_number_count
-        WHERE library_id=? AND level='series' AND kind='year' AND field='' AND bucket=2025)`,
-		collectionID, ref, playlist, libraryID).Scan(&collectionYear, &playlistYear, &facetCount); err != nil {
+        WHERE library_id=? AND level='series' AND kind='year' AND field='' AND bucket=2025),
+       (SELECT cnt FROM plugin_facet_number_count
+        WHERE library_id=? AND level='series' AND kind='released' AND field='' AND bucket=2025),
+       (SELECT cnt FROM plugin_facet_number_count
+        WHERE library_id=? AND level='series' AND kind='rating' AND field='' AND bucket=?)`,
+		collectionID, ref, playlist, libraryID, libraryID, libraryID, facetFloatKey(7)).
+		Scan(&collectionYear, &playlistYear, &yearCount, &dateCount, &ratingCount); err != nil {
 		t.Fatal(err)
 	}
-	if collectionYear != 2025 || playlistYear != 2025 || facetCount != 1 {
-		t.Fatalf("changed year did not propagate: collection=%d playlist=%d facet count=%d", collectionYear, playlistYear, facetCount)
+	if collectionYear != 2025 || playlistYear != 2025 || yearCount != 1 || dateCount != 1 || ratingCount != 1 {
+		t.Fatalf("combined change did not propagate: collection year=%d playlist year=%d counts year=%d date=%d rating=%d",
+			collectionYear, playlistYear, yearCount, dateCount, ratingCount)
 	}
 }

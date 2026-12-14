@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS plugin_collection_rank_builds(collection_id BIGINT PR
 	if splitUpdates {
 		rebuildColumns := "live,library_id,level,parent_ref,rating"
 		if admission {
-			rebuildColumns += ",rating_level"
+			rebuildColumns += ",rating_level,score_band"
 		}
 		rankUpdateEvent = "UPDATE OF " + rebuildColumns
 		rebuild := triggerColumnsChanged(false, rebuildColumns)

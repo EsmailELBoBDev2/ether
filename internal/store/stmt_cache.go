@@ -133,12 +133,6 @@ func (c *stmtConn) prepare(ctx context.Context, query string) (driver.Stmt, erro
 	return stmtHold{owner: c, query: query, inner: prepared}, nil
 }
 
-// release returns stmt to the cache. reused means it was taken from the
-// cache, so the connection's statement memory was measured with it in the
-// cache already: only a newly prepared statement adds memory, and only then
-// is the whole connection measured. SQLite measures by walking every
-// statement the connection holds, which made each query's release cost
-// grow with the cache.
 // Each hit buys a bounded amount of recency. A hot statement survives a
 // stream of one-offs, but a previously hot statement becomes a victim when
 // it has gone unused for long enough.
@@ -161,6 +155,12 @@ func (c *stmtConn) discardFree(query string, index int) {
 	}
 }
 
+// release returns stmt to the cache. reused means it was taken from the
+// cache, so the connection's statement memory was measured with it in the
+// cache already: only a newly prepared statement adds memory, and only then
+// is the whole connection measured. SQLite measures by walking every
+// statement the connection holds, which made each query's release cost
+// grow with the cache.
 func (c *stmtConn) release(query string, stmt driver.Stmt, reused bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

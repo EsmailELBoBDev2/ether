@@ -58,6 +58,14 @@ CREATE INDEX availability_gate_open_title ON availability_gate(rating_key) WHERE
 
 const playbackEvidenceReason = "Health check reused from playback resolution"
 
+// Search admissions are visible but still eligible for optional health checks.
+const searchEvidenceSource = ":search"
+
+const gateOpeningConflict = ` ON CONFLICT(policy,rating_key) DO UPDATE SET
+ closed=0,first_playable_at=CASE WHEN availability_gate.closed=1 THEN excluded.first_playable_at ELSE availability_gate.first_playable_at END,
+ source_id=excluded.source_id,updated_at=excluded.updated_at
+ WHERE availability_gate.closed=1 OR (availability_gate.source_id='` + searchEvidenceSource + `' AND excluded.source_id<>'` + searchEvidenceSource + `')`
+
 // computeGatePolicy hashes the profile, resolver, provider usability, and feed
 // source generations that govern whether an accepted release opens the gate.
 // Window lengths, poll budgets, and upcoming-movie flags are applied in SQL at
@@ -134,10 +142,12 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 	if !s.hasGateTable || policy == "" || key == 0 {
 		return nil
 	}
-	if err := s.recordPlayableEpisode(ctx, key, time.Unix(at, 0)); err != nil {
-		return err
+	if sourceID != searchEvidenceSource {
+		if err := s.recordPlayableEpisode(ctx, key, time.Unix(at, 0)); err != nil {
+			return err
+		}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,first_playable_at,source_id,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(policy,rating_key) DO UPDATE SET closed=0,first_playable_at=excluded.first_playable_at,source_id=excluded.source_id,updated_at=excluded.updated_at WHERE availability_gate.closed=1`,
+	res, err := s.db.ExecContext(ctx, `INSERT INTO availability_gate(policy,rating_key,first_playable_at,source_id,updated_at) VALUES(?,?,?,?,?)`+gateOpeningConflict,
 		policy, int64(key), at, sourceID, at)
 	if err != nil {
 		return err
@@ -237,7 +247,7 @@ func insertGateBatch(ctx context.Context, tx *sql.Tx, policy string, openings []
 			sb.WriteString("(?,?,?,?,?)")
 			args = append(args, policy, int64(op.key), nowTS, op.source, nowTS)
 		}
-		sb.WriteString(` ON CONFLICT(policy,rating_key) DO UPDATE SET closed=0,first_playable_at=excluded.first_playable_at,source_id=excluded.source_id,updated_at=excluded.updated_at WHERE availability_gate.closed=1`)
+		sb.WriteString(gateOpeningConflict)
 		res, err := tx.ExecContext(ctx, sb.String(), args...)
 		if err != nil {
 			return added, err
@@ -250,11 +260,19 @@ func insertGateBatch(ctx context.Context, tx *sql.Tx, policy string, openings []
 }
 
 func (s *Service) isGateOpen(ctx context.Context, policy string, key core.RatingKey) bool {
+	return s.isGateOpenFor(ctx, policy, key, false)
+}
+
+func (s *Service) isGateOpenFor(ctx context.Context, policy string, key core.RatingKey, requireCheck bool) bool {
 	if !s.hasGateTable || policy == "" || key == 0 {
 		return false
 	}
 	var ok bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=? AND closed=0)`, policy, int64(key)).Scan(&ok)
+	checked := ""
+	if requireCheck {
+		checked = " AND source_id<>'" + searchEvidenceSource + "'"
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM availability_gate WHERE policy=? AND rating_key=? AND closed=0`+checked+`)`, policy, int64(key)).Scan(&ok)
 	return err == nil && ok
 }
 

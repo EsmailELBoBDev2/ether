@@ -1908,10 +1908,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		results = nil
 	}
 	s.rememberReleases(t, results)
-	if s.searchObserved != nil {
-		observed := append([]core.Release(nil), results...)
-		s.persistBookkeeping(ctx, func(ctx context.Context) { s.searchObserved(ctx, t, observed) })
-	}
+	s.observeReleaseSearch(ctx, t, results)
 	results = append(results, novelReleases(results, previousResults)...)
 	if offer.ID != "" {
 		core.NotePrivate(ctx, []core.Release{offer})
@@ -1956,6 +1953,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		freshResults, _, freshErr := s.searchWithNumbering(searchCtx, &sreq, true)
 		if freshErr == nil && len(freshResults) > 0 {
 			s.rememberReleases(t, freshResults)
+			s.observeReleaseSearch(ctx, t, freshResults)
 			results = append(freshResults, novelReleases(freshResults, results)...)
 			core.NotePrivate(ctx, freshResults)
 			cands, clientRejected, err = s.rankCandidates(ctx, req, sreq, profile, results, &trace, pinID)
@@ -1997,6 +1995,7 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			results = append(results, extra...)
 			core.NotePrivate(ctx, extra)
 			s.rememberReleases(t, extra)
+			s.observeReleaseSearch(ctx, t, extra)
 			ranked, rejected, err := s.rankCandidates(ctx, req, sreq, profile, extra, &trace, pinID)
 			clientRejected = clientRejected || rejected
 			if autoVersion(early.req.Prefer) {

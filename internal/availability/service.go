@@ -577,6 +577,10 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	gateExclude := ""
 	if s.hasGateTable && gp != "" {
 		gateExclude = " AND NOT " + store.AvailabilityGateVisibleSQL("release.rating_key")
+		if cfg.Verify {
+			gateExclude = " AND NOT (EXISTS (SELECT 1 FROM availability_gate ago WHERE ago.rating_key=release.rating_key AND ago.closed=0 AND ago.source_id<>'" +
+				searchEvidenceSource + "' LIMIT 1 OFFSET 0) AND " + store.AvailabilityGateNotClosedSQL("release.rating_key") + ")"
+		}
 	}
 	if s.lastVerifyPolicy == policy {
 		var hasDue bool
@@ -676,14 +680,15 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 		fresh[k] = true
 	}
 	for _, q := range work {
-		if fresh[q.key] && (!s.hasGateTable || s.isGateOpen(parent, gp, q.key)) {
+		gateOpen := s.isGateOpenFor(parent, gp, q.key, cfg.Verify)
+		if fresh[q.key] && (!s.hasGateTable || gateOpen) {
 			_, e := s.db.ExecContext(parent, `UPDATE availability_releases SET next_check=?,policy=? WHERE rating_key=?`, now+int64((6*time.Hour).Seconds()), policy, q.key)
 			if e != nil {
 				return false, e
 			}
 			continue
 		}
-		if s.hasGateTable && s.isGateOpen(parent, gp, q.key) {
+		if gateOpen {
 			continue
 		}
 		f, ok := sources[q.source]

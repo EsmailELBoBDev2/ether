@@ -2,8 +2,10 @@ package resolver
 
 import (
 	"context"
+	"slices"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -19,6 +21,13 @@ type bookkeepingJob struct {
 // resolvers have no worker. Memory state is updated before enqueuing persistence.
 func (s *Service) persistBookkeeping(ctx context.Context, write func(context.Context)) {
 	s.enqueueBookkeeping(ctx, write, false)
+}
+
+func (s *Service) observeReleaseSearch(ctx context.Context, title *core.Title, releases []core.Release) {
+	if s.searchObserved != nil && len(releases) != 0 {
+		results := slices.Clone(releases)
+		s.persistBookkeeping(ctx, func(ctx context.Context) { s.searchObserved(ctx, title, results) })
+	}
 }
 
 // A full optional-bookkeeping queue must not discard the selected release.

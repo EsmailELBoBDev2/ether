@@ -1,25 +1,44 @@
 package availability
 
 import (
+	"cmp"
 	"context"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
-// RecordSearch retains descriptors from an actual search so background checks
-// and local candidate lookups can reuse them. It does not initiate searches,
-// grab media, claim health, or open availability_gate without verification.
+// RecordSearch retains descriptors for local reuse. An explicit search or a
+// cached answer to it can open the gate for a released title if a source
+// passes the owner's quality policy. Search evidence does not verify health.
 func (s *Service) RecordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
-	s.recordSearch(ctx, t, rs)
+	purpose := core.IndexerPurpose(ctx)
+	interactive := !core.UnattendedIndexerSearch(ctx) && (core.ExplicitPlay(ctx) ||
+		purpose == core.IndexerPurposePlayback || purpose == core.IndexerPurposeConsole || purpose == core.IndexerPurposeDetail)
+	s.recordSearch(ctx, t, rs, interactive)
 }
 
-func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release) {
-	if t == nil || !s.discoverySnapshot().evidenceEligible(*t) || !t.IsReleased(s.now()) {
+func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Release, interactive bool) {
+	if t == nil || len(rs) == 0 {
 		return
 	}
-	feeds := snapshotSources(s.d.Feeds.FeedSources())
-	policy := s.policy()
+	input := s.discoverySnapshot()
+	if !input.evidenceEligible(*t) || !t.IsReleased(input.now) {
+		return
+	}
+	kind := hiddenShows
+	if t.Type == core.TypeMovie {
+		kind = hiddenMovies
+	}
+	// Keep the premiere window on the same stronger evidence as the show
+	// gate. A search listing alone should not launch a brand-new series.
+	premiereWaiting := t.Type == core.TypeEpisode && t.Season == 1 && t.Episode == 1 && input.now.Sub(t.Released) < showEvidence
+	canOpen := interactive && s.hasGateTable && !t.Adult &&
+		(t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindEpisode) && input.needsEvidence(*t) && !premiereWaiting &&
+		input.availability.ModeFor(kind) == config.ModePlayable &&
+		!s.isGateOpen(ctx, input.gatePolicy, t.Key)
+	var candidates []feedPair
 	recorded := false
 	for _, r := range rs {
 		if ctx.Err() != nil {
@@ -28,17 +47,35 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 		if r.ID == "" {
 			continue
 		}
-		f := feeds.origin(r)
+		f := input.sources.origin(r)
 		if f.ID == "" {
-			if r.Indexer == "" || !feeds.canUseProbeOrigin(r) {
+			if r.Indexer == "" || !input.sources.canUseProbeOrigin(r) {
 				continue
 			}
 			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
 		}
-		if err := s.remember(ctx, f, *t, r, policy); err != nil {
-			return
+		if err := s.remember(ctx, f, *t, r, input.policy); err != nil {
+			break
 		}
 		recorded = true
+		r.Protocol = cmp.Or(r.Protocol, f.Protocol)
+		// A listing needs a serving path before it can count. A torrent
+		// or an unresolved stream still needs the existing playback or
+		// cache verification path.
+		if canOpen && r.Protocol != core.ProtocolTorrent && input.usable(r.Protocol) && !unverifiableHTTPStream(r, r.Protocol) {
+			if r.Info.Title == "" && r.Name != "" {
+				r.Info = releaseparse.Parse(r.Name)
+			}
+			candidates = append(candidates, feedPair{t: t, r: r})
+		}
+	}
+	for _, accepted := range s.judge(core.WithLocalResponse(ctx), candidates, true) {
+		if accepted {
+			if err := s.openGate(ctx, input.gatePolicy, t.Key, searchEvidenceSource, input.now.Unix()); err != nil {
+				s.log.Debug("availability search evidence could not be saved", "error", err)
+			}
+			break
+		}
 	}
 	if recorded {
 		select {
@@ -84,7 +121,7 @@ func (s *Service) seedCached(ctx context.Context) error {
 	// One local catalogue match pass, no search for the old library or missing items.
 	for i, r := range rs {
 		for _, t := range matches[i] {
-			s.recordSearch(ctx, &t, []core.Release{r})
+			s.recordSearch(ctx, &t, []core.Release{r}, false)
 		}
 	}
 	return ctx.Err()

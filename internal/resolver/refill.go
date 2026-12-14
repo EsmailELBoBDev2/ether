@@ -30,7 +30,14 @@ func (s *Service) RefillSearchCache(title *core.Title) <-chan struct{} {
 	if title == nil || title.Key.IsPluginKey() {
 		return nil
 	}
-	return s.startSearchRefill(title, s.cachedSearchRequest(title), core.IndexerPurposeDetail)
+	req := s.cachedSearchRequest(title)
+	if title.IsReleased(s.now()) {
+		if entry, ok := s.searchEntryFor(req); ok {
+			ctx := context.WithValue(s.bgCtx, requestBookkeepingKey{}, true)
+			s.observeReleaseSearch(core.WithIndexerPurpose(ctx, core.IndexerPurposeDetail), title, entry.results)
+		}
+	}
+	return s.startSearchRefill(title, req, core.IndexerPurposeDetail)
 }
 
 // RefillWarmupSearchCache recovers picker candidates for a remembered source.
@@ -70,7 +77,8 @@ func (s *Service) startSearchRefill(title *core.Title, req core.SearchRequest, p
 	}
 	done := make(chan struct{})
 	s.refills[key] = done
-	searchCtx := core.WithIndexerPurpose(s.bgCtx, purpose)
+	requestCtx := core.WithIndexerPurpose(s.bgCtx, purpose)
+	searchCtx := requestCtx
 	var write *searchWrite
 	if !play {
 		write = s.beginSearchWrite(req)
@@ -88,6 +96,14 @@ func (s *Service) startSearchRefill(title *core.Title, req core.SearchRequest, p
 		}
 		results, _, err := s.searchCached(ctx, req, play && cached)
 		if err == nil && len(results) > 0 {
+			if title.IsReleased(s.now()) && (play || purpose == core.IndexerPurposeDetail) {
+				// The refill was requested by Play or an open detail page.
+				// Keep its lookup cache-only where required, and record the
+				// answer with the intent that requested it.
+				observationCtx, cancelObservation := context.WithTimeout(requestCtx, 2*time.Second)
+				s.observeReleaseSearch(observationCtx, title, results)
+				cancelObservation()
+			}
 			s.warmReleaseTitlesForSearch(title, req, results)
 		}
 		s.bgMu.Lock()

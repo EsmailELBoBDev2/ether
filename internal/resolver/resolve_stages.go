@@ -118,6 +118,7 @@ func (s *Service) rescueCandidates(ctx context.Context, req core.ResolveRequest,
 		return nil, seen, false, nil
 	}
 	s.rememberReleases(req.Title, extra)
+	s.observeReleaseSearch(ctx, req.Title, extra)
 	candidates, rejected, err := s.rankCandidates(ctx, req, search, profile, extra, trace, pinID)
 	return candidates, append(seen, extra...), rejected, err
 }

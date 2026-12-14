@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -22,8 +21,8 @@ type FormatMatch struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Score int    `json:"score"`
-	// revision marks a format that recognises Repack/Proper release titles;
-	// the ranking then skips Ether's own built-in revision bonus.
+	// revision marks a scored match that depends on this release's revision
+	// tag. The ranking then skips Ether's built-in revision bonus.
 	revision bool
 }
 
@@ -47,9 +46,8 @@ type compiledFormat struct {
 }
 type FormatScorer struct {
 	formats []compiledFormat
-	// memo remembers which formats matched a release. A scorer is immutable
-	// and replaced whenever the custom-format config changes, so the memo
-	// never outlives the definitions it was computed from.
+	// The compiled formats are immutable. Config reload replaces the scorer
+	// and its memo together.
 	memo formatMemo
 }
 
@@ -322,57 +320,56 @@ func (s *FormatScorer) ScoreForProfile(r core.Release, scores map[string]int, t 
 	return s.scoreFormats(r, scores, originalLanguage(t))
 }
 
-// scoreFormats returns the score and matches for r. Which formats match
-// depends only on the release and the title's original language, never on the
-// profile's scores, so that part is memoized and the scores applied after.
+// scoreFormats memoizes matching formats and their revision candidates for r,
+// then applies the current profile's scores.
 func (s *FormatScorer) scoreFormats(r core.Release, scores map[string]int, original string) (int, []FormatMatch, error) {
+	if len(s.formats) == 0 {
+		return 0, nil, nil
+	}
 	key := formatMemoKey(r, original)
-	idx, ok := s.memo.get(key)
+	matched, ok := s.memo.get(key)
 	if !ok {
+		var cacheable bool
 		var err error
-		idx, err = s.matchFormats(r, original)
+		matched, cacheable, err = s.matchFormats(r, original)
 		if err != nil {
 			return 0, nil, err
 		}
-		s.memo.put(key, idx)
-	}
-	return s.applyScores(idx, scores, r)
-}
-
-func (s *FormatScorer) applyScores(idx []int, scores map[string]int, r core.Release) (int, []FormatMatch, error) {
-	total := 0
-	var matches []FormatMatch
-	type titlePair struct{ name, plain string }
-	titles := map[string]titlePair{}
-	for _, i := range idx {
-		f := s.formats[i]
-		score := scores[f.def.ID]
-		total += score
-		revision := false
-		if score != 0 && (r.Info.Proper || r.Info.Repack) && slices.ContainsFunc(f.specs, func(spec compiledSpec) bool {
-			return spec.implementation == "ReleaseTitleSpecification"
-		}) {
-			title, cached := titles[f.def.App]
-			if !cached {
-				name := titleInput(f.def.App, r).Name
-				title = titlePair{name: name, plain: stripRevisionTags(name)}
-				titles[f.def.App] = title
-			}
-			if title.plain != title.name {
-				match, err := matchTitleSpecs(f.specs, title.plain)
-				revision = err == nil && !match
-			}
+		if cacheable {
+			s.memo.put(key, matched)
 		}
-		matches = append(matches, FormatMatch{ID: f.def.ID, Name: f.def.Name, Score: score, revision: revision})
 	}
+	total, matches := s.applyScores(matched, scores)
 	return total, matches, nil
 }
 
-// matchFormats evaluates every format against r and lists the matching ones.
-func (s *FormatScorer) matchFormats(r core.Release, original string) ([]int, error) {
-	var matched []int
+func (s *FormatScorer) applyScores(matched []formatMemoMatch, scores map[string]int) (int, []FormatMatch) {
+	if len(matched) == 0 {
+		return 0, nil
+	}
+	total := 0
+	matches := make([]FormatMatch, len(matched))
+	for i, m := range matched {
+		f := s.formats[m.index]
+		score := scores[f.def.ID]
+		total += score
+		matches[i] = FormatMatch{
+			ID:       f.def.ID,
+			Name:     f.def.Name,
+			Score:    score,
+			revision: score != 0 && m.revisionCandidate,
+		}
+	}
+	return total, matches
+}
+
+// matchFormats returns the matches and whether every regex completed.
+func (s *FormatScorer) matchFormats(r core.Release, original string) ([]formatMemoMatch, bool, error) {
+	var matched []formatMemoMatch
+	cacheable := true
 	// Each app's release-title form, built once per app.
 	byApp := map[string]*core.Release{}
+	withoutRevision := map[string]string{}
 	for fi, f := range s.formats {
 		in := byApp[f.def.App]
 		if in == nil {
@@ -393,7 +390,7 @@ func (s *FormatScorer) matchFormats(r core.Release, original string) ([]int, err
 			}
 			match, err := specMatch(spec, *in, original)
 			if err != nil {
-				return nil, fmt.Errorf("custom format %q: %w", f.def.Name, errFormatTimeout)
+				return nil, false, fmt.Errorf("custom format %q: %w", f.def.Name, errFormatTimeout)
 			}
 			if spec.negate {
 				match = !match
@@ -412,9 +409,24 @@ func (s *FormatScorer) matchFormats(r core.Release, original string) ([]int, err
 		if !ok {
 			continue
 		}
-		matched = append(matched, fi)
+		m := formatMemoMatch{index: fi}
+		if (in.Info.Proper || in.Info.Repack) && groups["ReleaseTitleSpecification"] != nil {
+			plain, cached := withoutRevision[f.def.App]
+			if !cached {
+				plain = stripRevisionTags(in.Name)
+				withoutRevision[f.def.App] = plain
+			}
+			if plain != in.Name {
+				match, err := matchTitleSpecs(f.specs, plain)
+				// A failed revision check leaves the format match intact.
+				// Skip memoizing it so the next score can retry the check.
+				m.revisionCandidate = err == nil && !match
+				cacheable = cacheable && err == nil
+			}
+		}
+		matched = append(matched, m)
 	}
-	return matched, nil
+	return matched, cacheable, nil
 }
 
 // scoresRevision reports whether a profile scores a format that recognises

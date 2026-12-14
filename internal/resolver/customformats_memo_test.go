@@ -19,8 +19,8 @@ const memoFormats = `[
 {"name":"Big","specifications":[{"implementation":"SizeSpecification","fields":{"min":10,"max":0}}]},
 {"name":"Orig","specifications":[{"implementation":"LanguageSpecification","fields":{"value":-2}}]},
 {"name":"Jpn","specifications":[{"implementation":"LanguageSpecification","fields":{"value":8}}]},
-{"name":"SonarrTitle","app":"sonarr","specifications":[{"implementation":"ReleaseTitleSpecification","fields":{"value":"\\\\.mkv$"}}]},
-{"name":"RadarrTitle","app":"radarr","specifications":[{"implementation":"ReleaseTitleSpecification","fields":{"value":"A\\\\.Movie"}}]}
+{"name":"SonarrTitle","app":"sonarr","specifications":[{"implementation":"ReleaseTitleSpecification","fields":{"value":"-GRP[0-9]$"}}]},
+{"name":"RadarrTitle","app":"radarr","specifications":[{"implementation":"ReleaseTitleSpecification","fields":{"value":"A\\.Movie"}}]}
 ]`
 
 func memoReleases() []core.Release {
@@ -57,11 +57,12 @@ func memoScorer(t testing.TB) *FormatScorer {
 
 // reference scores without the memo.
 func (s *FormatScorer) scoreUncached(r core.Release, scores map[string]int, original string) (int, []FormatMatch, error) {
-	idx, err := s.matchFormats(r, original)
+	matched, _, err := s.matchFormats(r, original)
 	if err != nil {
 		return 0, nil, err
 	}
-	return s.applyScores(idx, scores, r)
+	total, matches := s.applyScores(matched, scores)
+	return total, matches, nil
 }
 
 func TestFormatMemoMatchesUncached(t *testing.T) {
@@ -96,6 +97,9 @@ func TestFormatMemoKeyDistinguishesInputs(t *testing.T) {
 		"edition": func(r *core.Release) string { r.Info.Edition = "e"; return "" },
 		"height":  func(r *core.Release) string { r.Info.Height = 1; return "" },
 		"source":  func(r *core.Release) string { r.Info.Source = core.SourceWEBDL; return "" },
+		"native":  func(r *core.Release) string { r.Info.NativeSource = core.NativeSourceTelesync; return "" },
+		"proper":  func(r *core.Release) string { r.Info.Proper = true; return "" },
+		"repack":  func(r *core.Release) string { r.Info.Repack = true; return "" },
 		"size":    func(r *core.Release) string { r.Size = 6; return "" },
 		"langs":   func(r *core.Release) string { r.Info.Languages = []string{"a", "b"}; return "" },
 		"lang2":   func(r *core.Release) string { r.Info.Languages = []string{"ab"}; return "" },
@@ -111,6 +115,97 @@ func TestFormatMemoKeyDistinguishesInputs(t *testing.T) {
 	}
 	if _, dup := seen[formatMemoKey(base, "x")]; dup {
 		t.Fatal("original not in key")
+	}
+}
+
+func TestFormatMemoAppliesRevisionPerProfile(t *testing.T) {
+	scorer, err := NewFormatScorer([]core.CustomFormat{
+		{ID: "scoped", Name: "Scoped revision", App: AppRadarr, Specifications: []core.FormatSpecification{{
+			Implementation: "ReleaseTitleSpecification",
+			Fields: map[string]json.RawMessage{
+				"value": json.RawMessage(`"^A\\.Movie\\.2020\\.REPACK\\.1080p\\.Atmos$"`),
+			},
+		}}},
+		{ID: "broad", Name: "Repack or Atmos", App: AppRadarr, Specifications: []core.FormatSpecification{{
+			Implementation: "ReleaseTitleSpecification",
+			Fields:         map[string]json.RawMessage{"value": json.RawMessage(`"repack|atmos"`)},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The scoped rule is missed by the representative titles used at compile
+	// time, while the broad rule matches this release even without REPACK.
+	if scorer.formats[0].revision || !scorer.formats[1].revision {
+		t.Fatal("expected the compile-time heuristics to differ from the release-specific checks")
+	}
+	r := core.Release{
+		Name: "Some.Movie.2020.REPACK.1080p.Atmos.mkv",
+		Info: core.ReleaseInfo{Title: "Some Movie"},
+	}
+	for _, tt := range []struct {
+		name           string
+		proper, repack bool
+		scores         map[string]int
+		wantRevision   bool
+	}{
+		{name: "unflagged", scores: map[string]int{"scoped": 5, "broad": 7}},
+		{name: "warm repack without scoped score", repack: true, scores: map[string]int{"broad": 7}},
+		{name: "scored repack", repack: true, scores: map[string]int{"scoped": -5, "broad": 7}, wantRevision: true},
+		{name: "zero-scored repack", repack: true, scores: map[string]int{"scoped": 0, "broad": 7}},
+		{name: "scored proper", proper: true, scores: map[string]int{"scoped": 5, "broad": 7}, wantRevision: true},
+		{name: "cached unflagged", scores: map[string]int{"scoped": 5, "broad": 7}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r.Info.Proper, r.Info.Repack = tt.proper, tt.repack
+			total, matches, err := scorer.ScoreForProfile(r, tt.scores, nil)
+			wantTotal := tt.scores["scoped"] + tt.scores["broad"]
+			if err != nil || total != wantTotal || len(matches) != 2 {
+				t.Fatalf("score %d, matches %+v, error %v; want score %d and two matches", total, matches, err, wantTotal)
+			}
+			if matches[0].ID != "scoped" || matches[0].revision != tt.wantRevision ||
+				matches[1].ID != "broad" || matches[1].revision {
+				t.Fatalf("matches %+v; want scoped revision %v and broad revision false", matches, tt.wantRevision)
+			}
+		})
+	}
+}
+
+func TestFormatMemoDistinguishesNativeSources(t *testing.T) {
+	for _, tt := range []struct {
+		app    string
+		source core.Source
+		native core.NativeSource
+	}{
+		{app: AppRadarr, source: core.SourceCam, native: core.NativeSourceTelesync},
+		{app: AppSonarr, source: core.SourceHDTV, native: core.NativeSourceRawTV},
+	} {
+		t.Run(tt.app, func(t *testing.T) {
+			scorer, err := NewFormatScorer([]core.CustomFormat{{
+				ID: "native", Name: "Native source", App: tt.app,
+				Specifications: []core.FormatSpecification{{
+					Implementation: "SourceSpecification",
+					Fields:         map[string]json.RawMessage{"value": json.RawMessage("2")},
+				}},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := core.Release{Name: "Some.Movie", Info: core.ReleaseInfo{Source: tt.source}}
+			scores := map[string]int{"native": 5}
+			for _, native := range []core.NativeSource{"", tt.native, "", tt.native} {
+				r.Info.NativeSource = native
+				wantScore, wantMatches := 0, 0
+				if native == tt.native {
+					wantScore, wantMatches = 5, 1
+				}
+				score, matches, err := scorer.ScoreForProfile(r, scores, nil)
+				if err != nil || score != wantScore || len(matches) != wantMatches {
+					t.Fatalf("native source %q: score %d, matches %+v, error %v; want score %d and %d matches",
+						native, score, matches, err, wantScore, wantMatches)
+				}
+			}
+		})
 	}
 }
 
@@ -134,10 +229,13 @@ func TestFormatMemoBoundedAndErrorsNotCached(t *testing.T) {
 			t.Fatal("memo exceeds bound")
 		}
 	}
+	if len(m.m) != 5 {
+		t.Fatalf("memo has %d entries after its second clear, want 5", len(m.m))
+	}
 	// matchFormats errors return before put; scoreFormats only stores on success.
 	s := memoScorer(t)
-	s.formats[0].specs[0].re.MatchTimeout = 1 // 1ns: certain timeout on a long name
-	long := core.Release{Name: string(make([]byte, 0)) + fmt.Sprintf("%0200000d", 7)}
+	s.formats[0].specs[0].re.MatchTimeout = 1 // 1 ns
+	long := core.Release{Name: fmt.Sprintf("%0200000d", 7)}
 	if _, _, err := s.scoreFormats(long, nil, ""); err == nil {
 		t.Skip("regex did not time out on this machine")
 	}

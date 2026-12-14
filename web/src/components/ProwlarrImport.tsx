@@ -12,7 +12,7 @@ import {
 import { useEffect, useState } from "react";
 import { useAppOptional } from "../app-context";
 import { t, tn } from "../i18n";
-import { apiFetch, errorMessage } from "../lib/api";
+import { ApiError, apiFetch, errorMessage } from "../lib/api";
 import { DailyLimitField } from "./DailyLimitField";
 import { Drawer } from "./Drawer";
 import { environmentLockNote, SchemaField } from "../pages/settings/SchemaForm";
@@ -166,6 +166,10 @@ function useProwlarrImport({
         onImported?.();
       }
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        toast.error(t("Prowlarr settings changed. Please try again."));
+        return;
+      }
       setStatus("unreachable");
       setKept(false);
       toast.error(errorMessage(e));

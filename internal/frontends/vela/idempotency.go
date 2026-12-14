@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/writequeue"
 )
 
 func init() {
@@ -283,7 +283,7 @@ type playbackReplayWrite struct {
 }
 
 func (i *instance) initPlaybackReplayWrites() {
-	i.playbackReplayWrites = store.NewOutbox(store.OutboxOptions[string, playbackReplayWrite]{
+	i.playbackReplayWrites = writequeue.New(writequeue.Options[string, playbackReplayWrite]{
 		Name: "Vela playback replays", Cap: 1024, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Apply: func(ctx context.Context, key string, w playbackReplayWrite) error {

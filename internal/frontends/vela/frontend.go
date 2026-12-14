@@ -30,8 +30,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/requestlog"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/writequeue"
 	"github.com/braedonsaunders/ether/internal/perftrace"
-	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/webclient"
 )
 
@@ -325,7 +325,7 @@ type instance struct {
 	replaySwept          atomic.Int64
 	replays              map[string]*replay
 	publicReplays        map[string]*replay
-	playbackReplayWrites *store.Outbox[string, playbackReplayWrite]
+	playbackReplayWrites *writequeue.Queue[string, playbackReplayWrite]
 	plexSelMu            sync.Mutex
 	plexSels             map[string]*plexSelection
 	aiMu                 sync.Mutex

@@ -907,6 +907,7 @@ func (s *Server) Close() error {
 
 		s.notifier.close()
 		s.wg.Wait()
+		s.drainShelves()
 		s.clearOwnDecisionArms()
 		if err := s.saveDownloads(); err != nil {
 			s.log.Warn("persist downloads on close", "err", err)

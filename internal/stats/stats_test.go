@@ -285,11 +285,10 @@ func TestHistoricalImportDoesNotChangeActivePlaybackStats(t *testing.T) {
 
 func TestObserveStateUsesLivePlayIndex(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.OpenMemory(ctx)
-	if err != nil {
-		t.Fatal(err)
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite query plan")
 	}
-	defer db.Close()
 	for _, q := range []struct {
 		sql  string
 		args []any

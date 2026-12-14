@@ -14,4 +14,7 @@ CREATE INDEX catalog_season_number_asc ON catalog_titles(season,key) WHERE type=
 CREATE INDEX catalog_season_number_desc ON catalog_titles(season DESC,key) WHERE type='season' AND adult=0;
 CREATE INDEX catalog_browse_mixed_year ON catalog_titles(type,adult,year,sort_title,key);
 `)
+	store.Register(component, 2, `
+CREATE INDEX catalog_titles_rating_key_page ON catalog_titles(type,key) WHERE adult=0;
+`)
 }

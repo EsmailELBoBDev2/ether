@@ -699,7 +699,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		bkey += "|list-display"
 	}
 	cursorPrefix := fmt.Sprintf("cursor:%s|%s|%v|%v|", ckey, q.Sort, q.Desc, q.SecondarySorts)
-	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || ((q.Sort == core.SortPopularity || q.Sort == core.SortKey) && !q.Desc))
+	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Sort == core.SortKey
+	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	scope := core.BrowseScope(ctx)
 	scopedWalk := scope != "" && keyOrder && !uncacheable
 	var walkKey episodeWalkKey
@@ -791,6 +792,12 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
 	var items []core.Title
 	switch {
+	case ratingKeyOrder:
+		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
+		if werr != nil {
+			return core.Page{}, werr
+		}
+		items, err = c.storedRatingKeyPage(ctx, "e", where, args, q.Desc, afterKey, offset, limit)
 	case resumable:
 		where, args, werr := c.storedEpisodesWhere(q.Filter)
 		if werr != nil {
@@ -914,7 +921,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		// The cursor is stored even when a write landed during the read:
 		// it only names where this sequential walk reached, and losing it
 		// to background writes would break the chain on a busy catalogue.
-		if !scopedWalk && keyOrder && len(items) > 0 {
+		if !scopedWalk && (keyOrder || ratingKeyOrder) && len(items) > 0 {
 			last := items[len(items)-1].Key
 			c.browseCache.Add(cursorPrefix+strconv.Itoa(offset+len(items)), cachedBrowse{
 				page: core.Page{Items: []core.Title{{Key: last}}}, gen: gen, minute: minBucket, at: time.Now(),
@@ -1009,6 +1016,24 @@ func storedChildOrder(alias string, q core.BrowseQuery) string {
 		dir = "DESC"
 	}
 	return col + " " + dir + browseSecondaryOrder(alias, q.Filter.Type, q.SecondarySorts)
+}
+
+func (c *Catalog) storedRatingKeyPage(ctx context.Context, alias, where string, args []any, desc bool, after core.RatingKey, offset, limit int) ([]core.Title, error) {
+	from := c.sortPageFrom(alias, "catalog_titles_rating_key_page")
+	if alias == "e" {
+		// The episode predicate already probes the parent by primary key.
+		from = "catalog_titles e" + c.indexedBy("catalog_titles_rating_key_page")
+	}
+	if after != 0 {
+		op := ">"
+		if desc {
+			op = "<"
+		}
+		where += " AND " + alias + ".key" + op + "?"
+		args = append(args, after)
+		offset = 0
+	}
+	return c.queryPagedTitles(ctx, ratingKeyPageSQL(alias, from, where, desc), append(args, limit, offset)...)
 }
 
 // storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)
@@ -1266,9 +1291,16 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		return core.Page{Items: items, Total: total}, nil
 	}
 
+	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Sort == core.SortKey
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	var items []core.Title
 	switch {
+	case ratingKeyOrder:
+		where, args, werr := c.storedSeasonsWhere(q.Filter, false)
+		if werr != nil {
+			return core.Page{}, werr
+		}
+		items, err = c.storedRatingKeyPage(ctx, "s", where, args, q.Desc, afterKey, offset, limit)
 	case q.Filter.Group != nil && watchedOnly(*q.Filter.Group):
 		plain := q.Filter
 		plain.Group = nil
@@ -1344,7 +1376,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			}
 			c.browseCache.Add(bkey, cachedBrowse{page: core.Page{Items: cachedItems, Total: total}, gen: gen, minute: minBucket})
 		}
-		if keyOrder && len(items) > 0 {
+		if (keyOrder || ratingKeyOrder) && len(items) > 0 {
 			last := items[len(items)-1].Key
 			c.browseCache.Add(cursorPrefix+strconv.Itoa(offset+len(items)), cachedBrowse{
 				page: core.Page{Items: []core.Title{{Key: last}}}, gen: gen, minute: minBucket, at: time.Now(),

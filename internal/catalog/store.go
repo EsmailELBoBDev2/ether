@@ -1045,21 +1045,17 @@ func (c *Catalog) UpsertCollectionTitlesAt(ctx context.Context, titles []core.Ti
 	}
 	titles = append([]core.Title(nil), titles...)
 	sort.Slice(titles, func(i, j int) bool { return titles[i].Key < titles[j].Key })
-	tx, err := c.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for _, t := range titles {
-		if err := upsertOne(ctx, tx, t, upsertOpts{browsable: t.IsReleased(now), preserveDetailed: true, postgres: store.DialectOf(c.db) == store.Postgres}, now.Unix()); err != nil {
+	if len(titles) > 1 {
+		if err := store.WaitWALBudget(ctx, c.db); err != nil {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
+	items := make([]upsertItem, len(titles))
+	for i, t := range titles {
+		items[i] = upsertItem{t: t, o: upsertOpts{browsable: t.IsReleased(now), preserveDetailed: true}}
 	}
-	c.writeGen.Add(1)
-	return nil
+	_, err := c.upsertTxAt(ctx, items, 0, now, true)
+	return err
 }
 
 // UpsertTitle stores a title (exported for tests/seeders and other components that
@@ -1079,6 +1075,11 @@ func (c *Catalog) UpsertTitle(ctx context.Context, t core.Title, browsable bool)
 // must not be repeated for every library row.
 func (c *Catalog) UpsertDetailedTitle(ctx context.Context, t core.Title) error {
 	return c.upsert(ctx, t, upsertOpts{browsable: true, detail: true})
+}
+
+// UpsertDetailedTitles stores fixture or import metadata in bounded batches.
+func (c *Catalog) UpsertDetailedTitles(ctx context.Context, titles []core.Title) error {
+	return c.upsertMany(ctx, titles, upsertOpts{browsable: true, detail: true})
 }
 
 func (c *Catalog) upsert(ctx context.Context, t core.Title, o upsertOpts) error {
@@ -1137,6 +1138,10 @@ func (c *Catalog) upsertItemsBudget(ctx context.Context, items []upsertItem, bud
 // upsertTx is upsertItemsBudget, reporting how long the transaction held
 // the writer (from admission to commit or rollback).
 func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.Duration, after ...func(context.Context, *sql.Tx) error) (time.Duration, error) {
+	return c.upsertTxAt(ctx, items, budget, c.now(), false, after...)
+}
+
+func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget time.Duration, at time.Time, collection bool, after ...func(context.Context, *sql.Tx) error) (time.Duration, error) {
 	if len(items) == 0 && len(after) == 0 {
 		return 0, nil
 	}
@@ -1149,7 +1154,7 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 	}
 	// Prepare inputs before writer admission. The transaction reads the
 	// current keys and keeps the row, facet and search-index updates atomic.
-	now := c.now().Unix()
+	now := at.Unix()
 	anyCredits := false
 	for i := range titles {
 		anyCredits = anyCredits || hasCredits(&titles[i])
@@ -1201,7 +1206,10 @@ func (c *Catalog) upsertTx(ctx context.Context, items []upsertItem, budget time.
 		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
 		for i, it := range items {
 			o := it.o
-			o.region, o.ratingCuts, o.stored, o.joins = region, &cuts, stored, joins
+			o.stored, o.joins = stored, joins
+			if !collection {
+				o.region, o.ratingCuts = region, &cuts
+			}
 			o.postgres = postgres
 			key := int64(it.t.Key)
 			existed, wasVisible := stored[key], visible[key]

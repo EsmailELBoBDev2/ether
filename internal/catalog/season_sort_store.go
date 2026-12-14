@@ -22,11 +22,16 @@ CREATE INDEX catalog_season_air_cursor ON catalog_titles(released_ts,key DESC) W
 // aired episodes. Date added uses the last aired episode regardless of adult
 // status, as in seasonAddedDateSQL.
 func seasonSortValues(asOf string) string {
-	return "season_added_ts=" + seasonAddedDateSQL("catalog_titles", asOf) + "," +
-		"season_premiere_ts=COALESCE(CASE WHEN catalog_titles.release_known=1 THEN catalog_titles.released_ts END," +
-		"(SELECT air_ep.released_ts" + seasonEpisodes("catalog_titles") +
-		" AND air_ep.adult=0 AND air_ep.release_known=1 AND air_ep.released_ts<=" + asOf +
-		" ORDER BY air_ep.released_ts LIMIT 1),0)"
+	added, premiere := seasonSortDates(asOf)
+	return "season_added_ts=" + added + ",season_premiere_ts=" + premiere
+}
+
+func seasonSortDates(asOf string) (added, premiere string) {
+	return seasonAddedDateSQL("catalog_titles", asOf),
+		"COALESCE(CASE WHEN catalog_titles.release_known=1 THEN catalog_titles.released_ts END," +
+			"(SELECT air_ep.released_ts" + seasonEpisodes("catalog_titles") +
+			" AND air_ep.adult=0 AND air_ep.release_known=1 AND air_ep.released_ts<=" + asOf +
+			" ORDER BY air_ep.released_ts LIMIT 1),0)"
 }
 
 func init() {
@@ -48,7 +53,7 @@ func init() {
 			return err
 		}, nil
 	})
-	sqliteTriggers := sqliteSeasonSortTriggers(seasonSortValues(sqliteNow), cols)
+	sqliteTriggers := sqliteSeasonSortTriggers(seasonSortValues(sqliteNow), cols, "")
 	store.Register(component, 1, seasonSortBackfill("INTEGER", sqliteNow)+sqliteTriggers)
 
 	// Version 2 added competing catalogue indexes on staging. Reserve that
@@ -86,14 +91,14 @@ CREATE TRIGGER catalog_season_sort_change AFTER INSERT OR DELETE OR UPDATE OF `+
 `)
 }
 
-func sqliteSeasonSortTriggers(values, cols string) string {
+func sqliteSeasonSortTriggers(values, cols, changed string) string {
 	refresh := func(row string) string {
 		// Resolve the season keys before the update. SQLite can use the
 		// existing show/season partial index for the lookup, including
 		// while the tier swap is rebuilding indexes under temporary names.
 		return "UPDATE catalog_titles SET " + values +
 			" WHERE key IN (SELECT key FROM catalog_titles WHERE type='season' AND show_key=" + row + ".show_key AND season=" + row +
-			".season) AND " + row + ".type IN ('season','episode');"
+			".season) AND " + row + ".type IN ('season','episode')" + changed + ";"
 	}
 	return "CREATE TRIGGER catalog_season_sort_insert AFTER INSERT ON catalog_titles WHEN NEW.type IN ('season','episode') BEGIN " +
 		refresh("NEW") + " END;" +

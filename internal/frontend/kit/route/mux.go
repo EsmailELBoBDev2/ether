@@ -56,3 +56,28 @@ func Registered(h http.Handler) ([]Route, bool) {
 	}
 	return nil, false
 }
+
+// Operations enumerates HTTP registrations for documentation. Unlike
+// Selected, it can look inside a router with an opaque authorization identity.
+// A leaf without enumerable methods retains its method-less registration.
+func Operations(h http.Handler) []Route {
+	switch h := h.(type) {
+	case wrapped:
+		return Operations(h.inner)
+	case *Switch:
+		var routes []Route
+		for _, branch := range h.branches {
+			if branch.pinned {
+				if inner := Operations(branch.handler); len(inner) > 0 {
+					routes = append(routes, inner...)
+					continue
+				}
+			}
+			routes = append(routes, branch.route)
+		}
+		return append(routes, Operations(h.next)...)
+	default:
+		routes, _ := Registered(h)
+		return routes
+	}
+}

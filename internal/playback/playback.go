@@ -2314,6 +2314,7 @@ func (m *Manager) setSurfacePrepared(id string, prepared bool) bool {
 	if prepared {
 		s.addonPlay.Cancel()
 		s.stoppedBySurface = true
+		s.cancelReadAheadPreparationLocked()
 		s.reserve.stop()
 	} else {
 		s.stoppedBySurface = false

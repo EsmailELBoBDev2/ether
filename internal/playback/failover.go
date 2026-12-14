@@ -1342,6 +1342,7 @@ const (
 	searchStallRecovery
 	searchSlowStartup
 	searchAutoLanguageFallback
+	searchReadAheadAlternate
 )
 
 // nextResolutionTracking returns the next release to try and appends any
@@ -1355,7 +1356,8 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 // resolver results when selected for opening. Resolver passes that only
 // discover candidates do not spend a candidate attempt.
 func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget) (*core.Resolution, error) {
-	knownOnly := mode == searchKnownAlternates
+	readAhead := mode == searchReadAheadAlternate
+	knownOnly := mode == searchKnownAlternates || readAhead
 	prefer, offer, exact := s.prefer, s.offer, s.exact
 	if ownerReleaseSwitch(ctx) {
 		prefer, offer, exact = "", core.VersionOffer{}, false
@@ -1465,7 +1467,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				}
 				fetchCooldown.Add(err)
 				fetchesSettled = fetchesSettled && settledCooldownCandidate(err)
-				if core.SourceRetryAt(err).IsZero() {
+				if !readAhead && core.SourceRetryAt(err).IsZero() {
 					m.log.Warn("alternate nzb fetch failed", "session", s.id, "release", alt.Name, "err", err)
 					m.recordTimeline(s, TimelineEvent{
 						Kind:    "candidate",
@@ -1480,7 +1482,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 					// A later resolve may answer ErrNotAvailable and hide this.
 					noteTransientSearch(ctx)
 				}
-				if isSlot && core.SourceRetryAt(err).IsZero() && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, core.ErrDebridThrottled) {
+				if !readAhead && isSlot && core.SourceRetryAt(err).IsZero() && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, core.ErrDebridThrottled) {
 					m.noteStaleRelease(s.ident.key, alt.ID, s.title, "", err.Error())
 				}
 				// A fresh Resolve must not retry a link that just failed.
@@ -1490,12 +1492,14 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				}
 				continue
 			}
-			m.recordTimeline(s, TimelineEvent{
-				Kind:    "resolve",
-				Level:   "info",
-				Message: "Selected alternate " + releaseLabel(alt),
-				Detail:  timelineCandidateDetail(alt, len(alternates)-i-1),
-			})
+			if !readAhead {
+				m.recordTimeline(s, TimelineEvent{
+					Kind:    "resolve",
+					Level:   "info",
+					Message: "Selected alternate " + releaseLabel(alt),
+					Detail:  timelineCandidateDetail(alt, len(alternates)-i-1),
+				})
+			}
 			return &core.Resolution{
 				VersionSelector: altSel,
 				QualityFallback: altFallback,
@@ -2627,6 +2631,8 @@ type failoverOpts struct {
 	startup        bool
 	stopOnFailure  bool
 	inputFailure   bool // recovery of an encoder input, by the reader or the encoder
+	missingArticle bool // a direct read reached a confirmed gap
+	repairDeadline bool // repair forecast predicts a gap the viewer will reach
 	strictDirect   bool // a different release needs a new direct-play decision
 	// stallRecovery: the trigger is a stalled media host, not bad data.
 	// When every alternate fails fast, the session may continue its
@@ -2981,6 +2987,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}()
 	}
 	var prepared *core.Resolution
+	if fo.repairDeadline || fo.missingArticle || (fo.inputFailure && errors.Is(sourceErr, core.ErrArticleMissing)) {
+		ctx = cur.withReadAheadAlternate(ctx)
+	}
 	if !fo.encoder && !fo.repeatedStalls {
 		prepared = cur.takeDamageResolution(tried)
 	}

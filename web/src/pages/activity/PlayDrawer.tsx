@@ -121,6 +121,15 @@ function timelineMessage(entry: TimelineEntry) {
   if (entry.kind === "version_copy") {
     return t("Picked copy unavailable; playing another copy of the same version");
   }
+  if (entry.kind === "read_ahead_gap") {
+    return t("Found a gap ahead. Looking for another copy.");
+  }
+  if (entry.kind === "read_ahead_backup") {
+    return t("Found another copy to try if playback needs it.");
+  }
+  if (entry.kind === "read_ahead_no_backup") {
+    return t("Could not prepare another copy in advance.");
+  }
   if (entry.kind === "audio_language_fallback") {
     const [wanted, subtitle] = (entry.detail ?? "").split("|");
     const audio = trackLanguageName(wanted ?? "");
@@ -135,6 +144,13 @@ function timelineMessage(entry: TimelineEntry) {
       : t("No release with {audio} audio found. Playing original audio.", { audio });
   }
   return entry.kind === "damage_concealed" ? t("Usenet data gap concealed") : entry.message;
+}
+
+function timelineDetail(entry: TimelineEntry) {
+  if (!entry.detail || entry.kind === "audio_language_fallback") return "";
+  return entry.kind === "read_ahead_gap"
+    ? t("Around {position} in the video", { position: entry.detail })
+    : qualityFallback(entry.detail);
 }
 
 function formatTimelineCopy(
@@ -153,10 +169,9 @@ function formatTimelineCopy(
   lines.push("");
   for (const e of timeline.entries) {
     const kind = e.type === "log" ? " (log)" : "";
-    const detail =
-      e.detail && e.kind !== "audio_language_fallback" ? ` — ${qualityFallback(e.detail)}` : "";
+    const detail = timelineDetail(e);
     lines.push(
-      `${formatTimelineOffset(e.offsetMs)} [${levelTag(e.level)}]${kind} ${timelineMessage(e)}${detail}`,
+      `${formatTimelineOffset(e.offsetMs)} [${levelTag(e.level)}]${kind} ${timelineMessage(e)}${detail ? ` — ${detail}` : ""}`,
     );
   }
   return lines.join("\n");
@@ -330,6 +345,7 @@ function TimelinePanel({
               >
                 {visibleEntries.map((entry) => {
                   const isLog = entry.type === "log";
+                  const detail = timelineDetail(entry);
                   return (
                     <li key={entry.seq} className="relative text-sm">
                       <span
@@ -355,10 +371,8 @@ function TimelinePanel({
                               {timelineMessage(entry)}
                             </span>
                           </div>
-                          {entry.detail && entry.kind !== "audio_language_fallback" ? (
-                            <p className="break-words font-mono text-xs text-fg-muted">
-                              {qualityFallback(entry.detail)}
-                            </p>
+                          {detail ? (
+                            <p className="break-words font-mono text-xs text-fg-muted">{detail}</p>
                           ) : null}
                         </div>
                       </div>

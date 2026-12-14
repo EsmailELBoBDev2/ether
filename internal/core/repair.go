@@ -14,6 +14,7 @@ type RepairEvent struct {
 	Attempt        uint64 // distinguishes concurrent readers repairing one article
 	Offset         int64
 	Approximate    bool
+	PreparingAhead bool   // this read-ahead miss already notified fallback preparation
 	Phase          string // missing, planning, repairing, repaired, failed, obsolete
 	Estimate       time.Duration
 	RemainingBytes int64

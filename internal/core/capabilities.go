@@ -71,6 +71,11 @@ type ViewReaderAt interface {
 // DamageReporter exposes the optional SetDamageHandler capability.
 type DamageReporter interface{ SetDamageHandler(func(int64, int64) bool) }
 
+// ReadAheadGapReporter reports the media offset of an article found missing
+// by playback read-ahead. The handler must return promptly and returns whether
+// advance fallback preparation is handling the gap.
+type ReadAheadGapReporter interface{ SetReadAheadGapHandler(func(offset int64) bool) }
+
 // DirectPlayRetrier exposes the optional RetryDirectPlay capability.
 type DirectPlayRetrier interface{ RetryDirectPlay() bool }
 

@@ -575,7 +575,10 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 				g.noteReadFailure(rerr)
 			}
 			at = g.directFailureTime(srcpos)
-			ng, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: reason, strictDirect: boundedDirect, quietFailure: usenetFull})
+			ng, err := m.failoverWith(ctx, s, g, at, failoverOpts{
+				reason: reason, strictDirect: boundedDirect, quietFailure: usenetFull,
+				missingArticle: errors.Is(rerr, core.ErrArticleMissing),
+			})
 			if errors.Is(err, errRequireRemux) {
 				return errEndResponse
 			}

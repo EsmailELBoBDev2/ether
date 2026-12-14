@@ -20,6 +20,9 @@ type damageState struct {
 	mu                                          sync.Mutex
 	preparing                                   bool
 	prepared                                    *core.Resolution
+	aheadPrepared                               *core.Resolution
+	aheadStarted                                bool               // protected by sess.mu
+	aheadCancel                                 context.CancelFunc // protected by sess.mu
 	burstStart, lastEnd, burstBytes, totalBytes int64
 	burstCount, totalCount                      int
 	burstConcealed                              bool
@@ -35,6 +38,9 @@ func (m *Manager) installDamageHandler(g *generation) {
 		}
 		if src, ok := g.src.(core.DamageReporter); ok {
 			src.SetDamageHandler(func(offset, length int64) bool { return m.noteDamage(g, offset, length) })
+		}
+		if src, ok := g.src.(core.ReadAheadGapReporter); ok && !g.sess.isKind() {
+			src.SetReadAheadGapHandler(func(offset int64) bool { return m.prepareReadAheadAlternate(g, offset) })
 		}
 	})
 }
@@ -168,7 +174,7 @@ func (m *Manager) prepareDamageAlternate(g *generation) {
 		if direct {
 			alternates = orderExactSizeFirst(alternates, g.res.Release)
 		}
-		res, err := m.nextResolutionTracking(ctx, s, &tried, nil, alternates, searchKnownAlternates)
+		res, err := m.nextResolutionTracking(g.withReadAheadAlternate(ctx), s, &tried, nil, alternates, searchKnownAlternates)
 		if err != nil || ctx.Err() != nil {
 			return
 		}

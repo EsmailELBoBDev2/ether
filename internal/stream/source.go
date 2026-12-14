@@ -852,6 +852,9 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 				fo.repairValid = func() bool {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
+				fo.onMissing = func() bool {
+					return s.reportReadAheadGap(s.ctx, c, inner, innerEnd)
+				}
 				_, err := s.e.segment(s.ctx, s.rel, pf, i, core.PriorityReadahead, fo)
 				if err != nil {
 					if c != nil && s.e.isProviderBackoff(err) {
@@ -930,6 +933,7 @@ type rangeOpts struct {
 	// articles finish (a stalled one could hold it indefinitely). The caller
 	// retries the range after backing off.
 	failFast bool
+	missing  func(begin, end int64) bool // affected media range in playback read-ahead
 }
 
 // prefetchRangeN is prefetchRange as o says.
@@ -951,10 +955,12 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 	type job struct {
 		pf *postedFile
 		i  int
+		pc piece
 	}
 	var jobs []job
 	hc, _ := e.cache.(hasCache)
-	for _, pc := range p.fetchPieces(offset, length) {
+	pieces, base := p.fetchPiecesAt(offset, length)
+	for _, pc := range pieces {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -966,7 +972,7 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 			if e.hot.has(segKey{rel.digest, pf.cacheSlot(i)}) && !fo.noHot {
 				continue
 			}
-			jobs = append(jobs, job{pf, i})
+			jobs = append(jobs, job{pf, i, pc})
 		}
 	}
 	rctx, stop := ctx, context.CancelFunc(func() {})
@@ -990,6 +996,24 @@ func (e *Engine) prefetchRangeN(ctx context.Context, rel *release, p *plan, rele
 		go func(j job) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			fo := fo
+			if o.missing != nil {
+				fo.onMissing = func() bool {
+					begin, end, _ := j.pf.rangeOf(j.i)
+					begin, end = max(begin, j.pc.off), min(end, j.pc.off+j.pc.n)
+					if begin >= end {
+						return false
+					}
+					begin, end = base+j.pc.bufOff+begin-j.pc.off, base+j.pc.bufOff+end-j.pc.off
+					if p.encrypted != nil {
+						// Missing ciphertext affects its block and the next block.
+						encOff := p.encrypted.Encryption.Offset
+						begin -= (begin + encOff) % 16
+						end += (16-(end+encOff)%16)%16 + 16
+					}
+					return o.missing(max(offset, begin), min(offset+length, end))
+				}
+			}
 			seg, err := e.segment(rctx, rel, j.pf, j.i, core.PriorityPrefetch, fo)
 			if err != nil {
 				mu.Lock()

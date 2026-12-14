@@ -585,6 +585,9 @@ func (s *session) invalidateDirectRetryLocked() {
 }
 
 func (s *session) setViewerStateLocked(state string, now time.Time) {
+	if state == "paused" || state == "stopped" {
+		s.cancelReadAheadPreparationLocked()
+	}
 	if state == "paused" {
 		if s.viewerState != "paused" || s.pausedAt.IsZero() {
 			s.pausedAt = now

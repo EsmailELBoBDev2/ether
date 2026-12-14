@@ -327,6 +327,7 @@ function resolveBuiltinSubparts(
         ratings: () => t("Ratings"),
         introdb: () => "TheIntroDB",
         remuxdb: () => "RemuxDB",
+        "api-tokens": () => t("API tokens"),
       });
       return serviceLabel ? [serviceLabel] : [];
     }

@@ -14,21 +14,20 @@ type Mux struct {
 	routes []Route
 }
 
+// Mount defers a request's route gate to the mounted router.
+func Mount(h http.Handler) http.Handler {
+	return mounted{h}
+}
+
+type mounted struct{ http.Handler }
+
 func (m *Mux) Handle(pattern string, handler http.Handler) {
-	m.handle(pattern, handler, false)
-}
-
-// HandleMount defers a request's route gate to the mounted router.
-func (m *Mux) HandleMount(pattern string, handler http.Handler) {
-	m.handle(pattern, handler, true)
-}
-
-func (m *Mux) handle(pattern string, handler http.Handler, mount bool) {
 	method, path, hasMethod := strings.Cut(pattern, " ")
 	if !hasMethod {
 		method, path = "*", pattern
 	}
 	rt := Route{Method: method, Pattern: path}
+	_, mount := handler.(mounted)
 	handler = decorate(rt, handler)
 	if !mount {
 		handler = gated(handler)
@@ -63,10 +62,39 @@ func GuardMux(m *http.ServeMux) http.Handler {
 // OpaqueChi returns Opaque(h) for a chi router and h otherwise. chi
 // records patterns without methods, so its subtree gets one identity.
 func OpaqueChi(h http.Handler) http.Handler {
-	if _, ok := h.(chi.Routes); ok {
-		return Opaque(h)
+	if router, ok := h.(chi.Routes); ok {
+		return OpaqueChiWith(router, h)
 	}
 	return h
+}
+
+// OpaqueChiWith retains the existing subtree identity for console requests
+// and uses the chi router's method and leaf pattern for a route gate. h may
+// wrap router for response handling but must serve the request unchanged.
+func OpaqueChiWith(router chi.Routes, h http.Handler) *Switch {
+	s := Opaque(h)
+	s.chiRouter = router
+	return s
+}
+
+func serveGatedChi(router chi.Routes, h http.Handler, w http.ResponseWriter, r *http.Request) {
+	if gate, ok := r.Context().Value(gateKey{}).(routeGate); ok {
+		path := r.URL.Path
+		if r.URL.RawPath != "" {
+			path = r.URL.RawPath
+		}
+		ctx := chi.NewRouteContext()
+		pattern := router.Find(ctx, r.Method, path)
+		rt := Route{}
+		if pattern != "" {
+			cur, _ := currentSelection(r)
+			rt = Route{Method: r.Method, Pattern: joinPattern(cur.prefix, pattern)}
+		}
+		if !gate(w, r, rt) {
+			return
+		}
+	}
+	h.ServeHTTP(w, r)
 }
 
 // Registered returns the inventory of a handler that exposes its registrations.

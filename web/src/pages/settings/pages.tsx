@@ -20,6 +20,7 @@ import { ConsolePortSection } from "./ConsolePortDrawer";
 import { OwnerContactSection } from "./OwnerContactDrawer";
 import { OutboundInternet } from "./OutboundInternet";
 import { ConnectedServices, integrationTabs } from "./ConnectedServices";
+import { OwnerAPITokens } from "./OwnerAPITokens";
 import * as S from "./schema";
 import type { FieldGroup } from "./SchemaForm";
 import { buildCannotCheckUpdates, UpdatesStatus } from "./sections";
@@ -113,8 +114,12 @@ const SKIP_DB: FieldGroup[] = localized(() => [
 ]);
 
 export function ServicesPage() {
+  const { boot } = useApp();
   const [enabledTabs, setTabs] = useState(() => integrationTabs({}));
   const tabs = [...enabledTabs, ...STREAMING_INTEGRATIONS];
+  if (boot.ownerApiTokens && boot.authenticated && !boot.admins) {
+    tabs.push({ key: "api-tokens", label: t("API tokens") });
+  }
   const [query, setQuery] = useState("");
   const tab = useRouteTab(tabs);
   return (
@@ -146,6 +151,7 @@ export function ServicesPage() {
       {tab === "skipdb" ? (
         <ConfigSection configKey="markers" groups={SKIP_DB} label={t("SkipDB")} />
       ) : null}
+      {tab === "api-tokens" ? <OwnerAPITokens /> : null}
       <ConnectedServices tab={tab} onEnabled={setTabs} query={query} />
     </DomainPage>
   );

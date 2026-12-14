@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/logotile"
 	"github.com/go-chi/chi/v5"
 )
@@ -535,7 +536,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 		}
 		ownerResult(w, Schedule(s.graphicsChannel(c), from, until), nil)
 	})
-	return gzipResponses(r)
+	return route.OpaqueChiWith(r, gzipResponses(r))
 }
 
 // guideChannelIDs reads the optional channels filter. The whole lineup stays

@@ -13,6 +13,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/identity"
 	"golang.org/x/net/http/httpguts"
 )
 

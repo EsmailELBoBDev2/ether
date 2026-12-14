@@ -62,7 +62,7 @@ func (a *App) extensionHandlers() map[string]http.Handler {
 		m["notifications"] = a.notifications.Handler()
 	}
 	if a.livetv != nil {
-		m["livetv"] = route.Opaque(a.livetv.Handler()) // chi behind gzip
+		m["livetv"] = a.livetv.Handler()
 	} else if !a.cfg.OperatorPolicy().Allows(operatorpolicy.LiveTV) {
 		m["livetv"] = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			a.cfg.OperatorPolicy().AdmitHTTP(w, operatorpolicy.LiveTV)

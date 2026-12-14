@@ -807,7 +807,7 @@ func (h *Handler) routes() *route.Mux {
 		handler = route.OpaqueChi(handler)
 		mounted := route.StripPrefix(prefix, ownerAPIMount(handler))
 		serve := h.requireAuth(mounted.ServeHTTP)
-		mux.HandleMount(prefix+"/", serve)
+		mux.Handle(prefix+"/", route.Mount(serve))
 		if path == "arr-integrations" {
 			mux.Handle("POST "+prefix+"/title", requireCSRF(func(w http.ResponseWriter, r *http.Request) {
 				if core.IsGrantCredential(tokenFromRequest(r)) {
@@ -821,13 +821,13 @@ func (h *Handler) routes() *route.Mux {
 		}
 		// Serve the subtree root directly. ServeMux's slash redirect otherwise
 		// loses the outer /ether prefix after the console strips it.
-		mux.HandleMount(prefix, h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle(prefix, route.Mount(h.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 			next := r.Clone(r.Context())
 			u := *r.URL
 			u.Path = prefix + "/"
 			next.URL = &u
 			mounted.ServeHTTP(w, next)
-		}))
+		})))
 	}
 	for path, handler := range h.deps.PublicExtensions {
 		prefix := "/api/" + path

@@ -28,10 +28,13 @@ export function moveKeyframe(layer: Layer, prop: keyof Layer, from: number, to: 
   const key = v.keys.find((k) => k[0] === from);
   if (!key) return layer;
   const at = Math.max(0, Math.min(30, to));
+  if (at === from) return layer;
+  const moved = [...key] as typeof key;
+  moved[0] = at;
   return {
     ...layer,
     [prop]: {
-      keys: [...v.keys.filter((k) => k[0] !== from && k[0] !== at), [at, key[1], key[2]]].sort(
+      keys: [...v.keys.filter((k) => k[0] !== from && k[0] !== at), moved].sort(
         (a, b) => Number(a[0]) - Number(b[0]),
       ),
     },

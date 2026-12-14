@@ -92,6 +92,18 @@ function lookReducer(state: LookState, action: LookAction): LookState {
   return { ...state, [action.type]: value };
 }
 
+function reconcileSave(submitted: Style, result: Style, draft: Style): Style {
+  if (draft === submitted) return result;
+  const fields = new Set([...Object.keys(submitted), ...Object.keys(draft)] as (keyof Style)[]);
+  return {
+    ...result,
+    ...Object.fromEntries(
+      [...fields].filter((key) => draft[key] !== submitted[key]).map((key) => [key, draft[key]]),
+    ),
+    id: result.id,
+  };
+}
+
 export function LookDrawer({
   look,
   onClose,
@@ -215,6 +227,7 @@ export function LookDrawer({
     lowerthird: t("Lower third"),
   };
   const gestureActive = useRef(false);
+  const savePending = useRef(false);
   const history = useRef<Style[]>([]),
     future = useRef<Style[]>([]),
     current = useRef(draft);
@@ -229,6 +242,7 @@ export function LookDrawer({
     const next = history.current.pop();
     if (next) {
       future.current.push(current.current);
+      current.current = next;
       setDraft(next);
     }
   };
@@ -236,6 +250,7 @@ export function LookDrawer({
     const next = future.current.pop();
     if (next) {
       history.current.push(current.current);
+      current.current = next;
       setDraft(next);
     }
   };
@@ -330,15 +345,25 @@ export function LookDrawer({
       onClose();
   };
   const save = async () => {
+    if (savePending.current) return;
+    savePending.current = true;
+    const submitted = current.current;
     setSaving(true);
     try {
-      const result = draft.id ? await studio.saveStyle(draft) : await studio.createStyle(draft);
-      setDraft(result);
+      const result = submitted.id
+        ? await studio.saveStyle(submitted)
+        : await studio.createStyle(submitted);
+      const rebase = (version: Style) => reconcileSave(submitted, result, version);
+      history.current = history.current.map(rebase);
+      future.current = future.current.map(rebase);
+      current.current = rebase(current.current);
+      setDraft(current.current);
       setSaved(result);
       onSaved(result);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t("Couldn’t save style"));
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   };
@@ -572,7 +597,6 @@ export function LookDrawer({
         </div>
       ) : tab !== "create" ? (
         <div
-          inert={saving}
           className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:grid lg:overflow-hidden"
           style={{
             gridTemplateColumns:

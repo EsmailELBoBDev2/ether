@@ -241,8 +241,8 @@ func (s *Service) PeekCachedReelClip(reelID, clipID string) (string, time.Durati
 	return ent.Path, ent.Duration, true
 }
 
-// CachedReelClip returns a resolved link clip's local normalized file path from
-// the in-memory LRU index and records its airing time. It never blocks or resolves.
+// CachedReelClip checks the file at open time and records use of linked media.
+// Schedule lookups use ReelClipPath and PeekCachedReelClip to stay in memory.
 func (s *Service) CachedReelClip(reelID, clipID string) (string, bool) {
 	meta, ok := s.lookupReelClipMeta(reelID, clipID)
 	if !ok {

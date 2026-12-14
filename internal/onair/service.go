@@ -66,7 +66,7 @@ type Options struct {
 	Render func(context.Context, scene.Document, raster.Bindings, string) error
 	// RenderFrame is an optional seam for testing live frame rasterization speed gates.
 	RenderFrame func(scene.Document, raster.Bindings, float64, int, int) *image.RGBA
-	// NormalizeClip is a seam for normalizing downloaded link media in offline tests.
+	// NormalizeClip substitutes reel media normalization in offline tests.
 	NormalizeClip func(ctx context.Context, reel Reel, src, out string) (time.Duration, error)
 	// ValidateURL, ArchiveOrigin, HTTPClient and Now are seams for offline unit tests.
 	ValidateURL   func(context.Context, string) error
@@ -1257,7 +1257,7 @@ func (s *Service) process(j renderJob) {
 // scene reports whether j renders a scene master, as opposed to a planning,
 // import or reel conversion job; only scene renders are retried by boundaries.
 func (j renderJob) scene() bool {
-	return j.prepare == nil && j.convert == nil && !j.download && j.link == nil
+	return j.prepare == nil && j.convert == nil && j.localClip == nil && !j.download
 }
 
 // failure is a render hash's retry backoff after an error.

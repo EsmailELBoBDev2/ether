@@ -16,6 +16,7 @@ import (
 )
 
 func init() {
+	store.Register("onair", 7, `CREATE INDEX onair_reel_clips_source ON onair_reel_clips(source_digest);`)
 	store.Register("onair", 6, `DROP TABLE IF EXISTS onair_copy;`)
 	// Media facts live with the asset so every node sees them. duration_ms is
 	// NULL until probed; 0 means the asset has no duration (or could not be read).

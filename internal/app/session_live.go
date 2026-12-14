@@ -150,7 +150,7 @@ func (l sessionLive) Serve(w http.ResponseWriter, r *http.Request, viewer *core.
 		ResponseWriter: w,
 		from:           []byte(sessionPrefix),
 		to:             []byte(base),
-		flatSegments:   strings.HasSuffix(base, "/segment/"),
+		flatSegments:   strings.HasSuffix(base, "/segment/") || strings.HasSuffix(base, "/"+frontend.SiloLiveRecoveryPrefix),
 		sessionPrefix:  sessionPrefix,
 		base:           base,
 	}

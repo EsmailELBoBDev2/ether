@@ -1774,7 +1774,7 @@ func (i *instance) replanSelection(w http.ResponseWriter, r *http.Request, b rep
 		projection["source"].(map[string]any)["source_origin"] = origin
 	}
 	document := siloPlanDocument(id, projection)
-	snap.format, snap.delivery = format, siloDelivery(format, false, plan.Decision)
+	snap.format, snap.delivery = format, siloDelivery(format, plan.Decision)
 	snap.body, snap.requireAuthored, snap.decision, snap.subtitle = document, authored, plan.Decision, subtitle
 	i.rememberPlan(id, snap)
 	reply(w, http.StatusOK, document)

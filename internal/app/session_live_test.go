@@ -115,8 +115,9 @@ func TestLiveAdapterRewritesNestedResourcesToLazyCapability(t *testing.T) {
 }
 
 type liveTestHLS struct {
-	id     string
-	closed bool
+	id       string
+	closed   bool
+	segments int
 }
 
 func (h *liveTestHLS) ID() string            { return h.id }
@@ -124,7 +125,10 @@ func (h *liveTestHLS) LastAccess() time.Time { return time.Time{} }
 func (h *liveTestHLS) Close() error          { h.closed = true; return nil }
 func (h *liveTestHLS) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n00000.ts\n")
+	_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n")
+	for n := range max(1, h.segments) {
+		_, _ = fmt.Fprintf(w, "#EXTINF:4,\n%05d.ts\n", n)
+	}
 }
 func (h *liveTestHLS) ServeSegment(w http.ResponseWriter, _ *http.Request, n int) {
 	w.Header().Set("Content-Type", "video/mp2t")
@@ -135,7 +139,8 @@ func (h *liveTestHLS) SwapInput(context.Context, string, core.MediaInfo, time.Du
 }
 
 type liveTestTranscoder struct {
-	probed *core.MediaInfo
+	probed         *core.MediaInfo
+	recoveryStarts chan core.Decision
 }
 
 func (t *liveTestTranscoder) Probe(_ context.Context, _ string) (*core.MediaInfo, error) {
@@ -145,10 +150,17 @@ func (t *liveTestTranscoder) Probe(_ context.Context, _ string) (*core.MediaInfo
 	}
 	return &core.MediaInfo{Container: "mpegts"}, nil
 }
-func (t *liveTestTranscoder) Decide(core.MediaInfo, core.ClientCaps, core.DecideOptions) core.Decision {
+func (t *liveTestTranscoder) Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions) core.Decision {
+	if opts.ForceAudioEncode {
+		return transcode.Decide(info, caps, opts, transcode.Policy{})
+	}
 	return core.Decision{Kind: core.DecisionRemux, Container: "mpegts", VideoCopy: true, AudioCopy: true, AudioStream: -1, SubtitleStream: -1}
 }
 func (t *liveTestTranscoder) StartHLS(_ context.Context, r core.HLSRequest) (core.HLSSession, error) {
+	if t.recoveryStarts != nil {
+		t.recoveryStarts <- r.Decision
+		return &liveTestHLS{id: r.SessionID, segments: 4}, nil
+	}
 	return &liveTestHLS{id: r.SessionID}, nil
 }
 func (t *liveTestTranscoder) Session(string) (core.HLSSession, bool) { return nil, false }
@@ -583,7 +595,13 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 		},
 	}
 	pb := &liveTestPlayback{info: virtualProbed}
-	tc := &liveTestTranscoder{}
+	tc := &liveTestTranscoder{
+		probed: &core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{
+			{Index: 0, Type: "video", Codec: "h264", Width: 1280, Height: 720, FrameRate: 30},
+			{Index: 1, Type: "audio", Codec: "aac", Channels: 2},
+		}},
+		recoveryStarts: make(chan core.Decision, 8),
+	}
 	db := store.OpenTest(t)
 	watch := state.New(db, state.Options{})
 	defer watch.Close(ctx)
@@ -735,7 +753,10 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 		if startW.Code != 201 {
 			t.Fatalf("%s start: %d %s", tcChan.ch.Kind, startW.Code, startW.Body.String())
 		}
-		var startDoc struct {
+		type playbackDocument struct {
+			Terminal struct {
+				Reason string `json:"reason"`
+			} `json:"terminal"`
 			Outcome      string `json:"outcome"`
 			SessionID    string `json:"session_id"`
 			PlaybackPlan struct {
@@ -751,6 +772,7 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 				} `json:"stream"`
 			} `json:"playback_plan"`
 		}
+		var startDoc playbackDocument
 		if err := json.Unmarshal(startW.Body.Bytes(), &startDoc); err != nil {
 			t.Fatal(err)
 		}
@@ -776,26 +798,65 @@ func TestSiloLiveTVSequenceIPTVVirtualAndReplan(t *testing.T) {
 			t.Fatalf("%s first segment (%s): %d %q", tcChan.ch.Kind, nextURI, segW.Code, segW.Body.String())
 		}
 
-		// Live failure recovery has no real alternative route yet, so it
-		// reports adaptation_unavailable instead of announcing a transcode
-		// that would replay the same playlist.
-		replan1Body := fmt.Sprintf(`{"installation_id":%q,"protocol_version":3,"operation":"failure_recovery","playback_attempt_id":"attempt-%s","replan_request_id":"replan-1","failed_plan_id":%q,"plan_attempt_id":"pa-1","plan_attempt_key":%q,"attempted_plan_keys":[%q],"attempt_count":1,"quality_preference":"auto","position_seconds":0}`,
-			capDoc.InstallationID, tcChan.ch.Kind, startDoc.PlaybackPlan.PlanID, startDoc.PlaybackPlan.PlanAttemptKey, startDoc.PlaybackPlan.PlanAttemptKey)
-		replan1W := request("POST", "/api/v2/playback/"+startDoc.SessionID+"/replan", replan1Body)
-		if replan1W.Code != 200 {
-			t.Fatalf("%s replan 1: %d %s", tcChan.ch.Kind, replan1W.Code, replan1W.Body.String())
+		replan := func(failed playbackDocument, attempt int) (playbackDocument, string, string) {
+			plan := failed.PlaybackPlan
+			body := fmt.Sprintf(`{"installation_id":%q,"protocol_version":3,"operation":"failure_recovery","playback_attempt_id":"attempt-%s","replan_request_id":"replan-%d","failed_plan_id":%q,"plan_attempt_id":"pa-%d","plan_attempt_key":%q,"attempted_plan_keys":[%q],"attempt_count":%d}`,
+				capDoc.InstallationID, tcChan.ch.Kind, attempt, plan.PlanID, attempt, plan.PlanAttemptKey, plan.PlanAttemptKey, attempt)
+			w := request("POST", "/api/v2/playback/"+failed.SessionID+"/replan", body)
+			var result playbackDocument
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+				t.Fatalf("%s replan %d: %d %s", tcChan.ch.Kind, attempt, w.Code, w.Body.String())
+			}
+			return result, body, w.Body.String()
 		}
-		var replan1Doc struct {
-			Outcome  string `json:"outcome"`
-			Terminal struct {
-				Reason string `json:"reason"`
-			} `json:"terminal"`
+
+		recovered, body, receipt := replan(startDoc, 1)
+		if tcChan.ch.Kind == "virtual" {
+			if startDoc.PlaybackPlan.Delivery != "server_transcode_hls" || recovered.Outcome != "adaptation_unavailable" || recovered.Terminal.Reason == "" {
+				t.Fatalf("virtual channel is already encoded: start=%s replan=%s", startW.Body.String(), receipt)
+			}
+			continue
 		}
-		if err := json.Unmarshal(replan1W.Body.Bytes(), &replan1Doc); err != nil {
+		plan := recovered.PlaybackPlan
+		if startDoc.PlaybackPlan.Delivery != "server_remux_hls" || recovered.Outcome != "playable" ||
+			plan.Delivery != "server_transcode_hls" || plan.PlanAttemptKey == "" ||
+			plan.PlanAttemptKey == startDoc.PlaybackPlan.PlanAttemptKey || plan.Stream.URL == startDoc.PlaybackPlan.Stream.URL ||
+			plan.EffectiveRecipe.VideoCodec != "h264" || plan.EffectiveRecipe.AudioCodec != "aac" {
+			t.Fatalf("IPTV recovery: start=%s replan=%s", startW.Body.String(), receipt)
+		}
+		if err := siloScopeAllows(startDoc.SessionID, plan.Stream.URL); err != nil {
 			t.Fatal(err)
 		}
-		if replan1Doc.Outcome != "adaptation_unavailable" || replan1Doc.Terminal.Reason == "" {
-			t.Fatalf("%s replan 1 expected adaptation_unavailable, got: %s", tcChan.ch.Kind, replan1W.Body.String())
+		duplicate := request("POST", "/api/v2/playback/"+startDoc.SessionID+"/replan", body)
+		if duplicate.Code != 200 || duplicate.Body.String() != receipt || len(tc.recoveryStarts) != 0 {
+			t.Fatalf("duplicate replan opened or replaced the pending route: %d %s", duplicate.Code, duplicate.Body.String())
+		}
+
+		converted := request("GET", plan.Stream.URL, "")
+		if converted.Code != 200 || !strings.Contains(converted.Body.String(), "#EXTM3U") || strings.Contains(converted.Body.String(), "upstream-token") {
+			t.Fatalf("recovery playlist: %d %s", converted.Code, converted.Body.String())
+		}
+		select {
+		case decision := <-tc.recoveryStarts:
+			if decision.VideoCopy || decision.AudioCopy || decision.VideoCodec != "h264" || decision.AudioCodec != "aac" {
+				t.Fatalf("recovery encoder decision: %+v", decision)
+			}
+		default:
+			t.Fatal("recovery playlist did not start the live encoder")
+		}
+		segmentURL := firstMediaURI(converted.Body.String())
+		if err := siloScopeAllows(startDoc.SessionID, segmentURL); err != nil {
+			t.Fatal(err)
+		}
+		if seg := request("GET", segmentURL, ""); seg.Code != 200 || !strings.HasPrefix(seg.Body.String(), "virtual-ts-segment-") {
+			t.Fatalf("recovery segment: %d %q", seg.Code, seg.Body.String())
+		}
+		if old := request("GET", startDoc.PlaybackPlan.Stream.URL, ""); old.Code != 404 {
+			t.Fatalf("retired live playlist: %d %s", old.Code, old.Body.String())
+		}
+		terminal, _, result := replan(recovered, 2)
+		if terminal.Outcome != "adaptation_unavailable" || terminal.Terminal.Reason == "" {
+			t.Fatalf("second failure must end recovery: %s", result)
 		}
 	}
 }

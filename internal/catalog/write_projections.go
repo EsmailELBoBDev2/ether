@@ -23,6 +23,16 @@ DROP TRIGGER catalog_episode_show_sort_insert;
 DROP TRIGGER catalog_episode_show_sort_reparent;
 `+sqliteEpisodeShowSortChildren(" AND "+sqliteBulkSeasonIdle))
 	store.RegisterDialect(component, 3, store.Postgres, "SELECT 1;")
+	store.Register(component, 4, `
+DROP TRIGGER catalog_show_episodes_insert;
+DROP TRIGGER catalog_show_episodes_delete;
+DROP TRIGGER catalog_show_episodes_update;
+DROP TRIGGER catalog_show_episode_ratings_insert;
+DROP TRIGGER catalog_show_episode_ratings_delete;
+DROP TRIGGER catalog_show_episode_ratings_update;
+`+sqliteShowEpisodeCountTriggers(" AND "+sqliteBulkSeasonIdle)+
+		sqliteShowEpisodeRatingTriggers(" AND "+sqliteBulkSeasonIdle))
+	store.RegisterDialect(component, 4, store.Postgres, "SELECT 1;")
 	store.RegisterLocalTable(sqliteBulkSeasonGuard)
 }
 

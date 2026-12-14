@@ -27,11 +27,17 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 	defer cancel()
 	now := c.now().Unix()
 	postgres := store.DialectOf(c.db) == store.Postgres
+	keys := make([]core.RatingKey, len(items))
+	for i, item := range items {
+		keys[i] = item.t.Key
+	}
+	membership, args := c.keyMembership("catalog_titles.key", false, keys)
 	// Each SQLite episode trigger normally rescans the season and its show.
 	// A cold season fill can update those projections once before committing.
 	bulkSeason := !postgres && !warmSnapshots && len(items) > 128
 	if bulkSeason {
 		season := items[0].t
+		bulkSeason = season.Type == core.TypeSeason && season.ShowKey != 0
 		for _, item := range items[1:] {
 			if item.t.Type != core.TypeEpisode || item.t.ShowKey != season.ShowKey || item.t.Season != season.Season {
 				bulkSeason = false
@@ -42,28 +48,29 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 	var showSort string
 	var fresh []int64
 	if bulkSeason {
+		// Rebuilding only this season and show is safe only if the keys
+		// already present belong to the same scope.
+		stored, sameScope, err := localSeasonStoredKeys(ctx, tx, membership, args, items[0].t)
+		if err != nil {
+			return err
+		}
+		bulkSeason = sameScope
+		if bulkSeason && c.ftsFold {
+			for _, key := range keys {
+				if !stored[key] {
+					fresh = append(fresh, int64(key))
+					stored[key] = true
+				}
+			}
+		}
+	}
+	if bulkSeason {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO "+sqliteBulkSeasonGuard+" (id) VALUES (1)"); err != nil {
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, "SELECT COALESCE((SELECT sort_title FROM catalog_titles WHERE key=? AND type='show'),'')",
 			items[0].t.ShowKey).Scan(&showSort); err != nil {
 			return err
-		}
-		if c.ftsFold {
-			titles := make([]core.Title, len(items))
-			for i, item := range items {
-				titles[i] = item.t
-			}
-			stored, err := storedKeys(ctx, tx, titles, nil)
-			if err != nil {
-				return err
-			}
-			for _, title := range titles {
-				if k := int64(title.Key); !stored[k] {
-					fresh = append(fresh, k)
-					stored[k] = true
-				}
-			}
 		}
 	}
 	fold := len(fresh) >= ftsFoldMin
@@ -112,21 +119,11 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 			return e
 		}
 	}
-	var compact string
-	if bulkSeason {
-		fields := make([]string, columns)
-		for i := range fields {
-			fields[i] = fmt.Sprintf("value ->> %d", i)
-		}
-		// JSONB keeps each row parsed while SQLite extracts its columns.
-		compact = template[:begin] + "\nSELECT " + strings.Join(fields, ",") +
-			" FROM jsonb_each(?) WHERE true ORDER BY key" + template[end:]
-	}
 	for _, g := range groups {
 		// ~45 parameters per row: 500 stays below both engines' bind limits.
 		for start := 0; start < len(g.rows); start += 500 {
 			part := g.rows[start:min(start+500, len(g.rows))]
-			if err := writeLocalTitleBatch(ctx, tx, template[:begin], template[end:], compact, columns, part, g.tail); err != nil {
+			if err := writeLocalTitleBatch(ctx, tx, template[:begin], template[end:], bulkSeason, columns, part, g.tail); err != nil {
 				return err
 			}
 		}
@@ -142,16 +139,13 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 			return err
 		}
 	}
-	keys := make([]core.RatingKey, len(items))
-	for i, item := range items {
-		keys[i] = item.t.Key
+	for _, item := range items {
 		if item.t.Type == core.TypeShow {
 			if err := updateReleaseNames(ctx, tx, int64(item.t.Key), item.t.Type); err != nil {
 				return err
 			}
 		}
 	}
-	membership, args := c.keyMembership("catalog_titles.key", false, keys)
 	released := map[core.RatingKey]time.Time{}
 	rows, err := tx.QueryContext(ctx, `UPDATE catalog_titles SET released_ts=(SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key),release_epoch=CASE WHEN (SELECT earliest_ts FROM catalog_episode_release WHERE key=catalog_titles.key)=0 THEN 1 ELSE 0 END,browsable=1 WHERE `+membership+` AND EXISTS(SELECT 1 FROM catalog_episode_release e WHERE e.key=catalog_titles.key AND (catalog_titles.release_known=0 OR e.earliest_ts<catalog_titles.released_ts)) RETURNING key,released_ts`, args...)
 	if err != nil {
@@ -179,6 +173,9 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE catalog_titles SET show_added_ts="+sqliteShowAddedDate(sqliteProjectionNow)+
 			" WHERE type='show' AND key=?", season.ShowKey); err != nil {
+			return err
+		}
+		if err := refreshLocalSeasonEpisodeCounts(ctx, tx, season.ShowKey); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+sqliteBulkSeasonGuard+" WHERE id=1"); err != nil {
@@ -229,17 +226,10 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 	return nil
 }
 
-func writeLocalTitleBatch(ctx context.Context, tx *sql.Tx, prefix, suffix, compact string, columns int, rows []preparedTitleUpsert, tail []any) error {
-	if compact != "" {
-		// SQLite otherwise compiles and binds tens of thousands of VALUES
-		// parameters for each cold season chunk. Keep the existing conflict
-		// rules while binding the ordered rows as one payload.
-		values := make([][]any, len(rows))
-		for i, row := range rows {
-			values[i] = row.args[:columns]
-		}
-		if payload, err := json.Marshal(values); err == nil {
-			_, err = tx.ExecContext(ctx, compact, append([]any{string(payload)}, tail...)...)
+func writeLocalTitleBatch(ctx context.Context, tx *sql.Tx, prefix, suffix string, bulkSeason bool, columns int, rows []preparedTitleUpsert, tail []any) error {
+	if bulkSeason && len(rows) > 1 {
+		if query, args, ok := compactLocalTitleBatch(columns, rows); ok {
+			_, err := tx.ExecContext(ctx, prefix+query+suffix, append(args, tail...)...)
 			return err
 		}
 	}
@@ -249,5 +239,82 @@ func writeLocalTitleBatch(ctx context.Context, tx *sql.Tx, prefix, suffix, compa
 	}
 	args = append(args, tail...)
 	_, err := tx.ExecContext(ctx, prefix+"\nVALUES "+valueRows(len(rows), columns)+suffix, args...)
+	return err
+}
+
+// A season's episode rows share most fields. Bind those values once and
+// encode only the varying fields. SQLite's JSON array lookup walks earlier
+// fields, so short arrays also cut the cost of each extraction.
+func compactLocalTitleBatch(columns int, rows []preparedTitleUpsert) (string, []any, bool) {
+	fields := make([]string, columns)
+	var shared []any
+	var varying []int
+	for col := range columns {
+		first := rows[0].args[col]
+		same := true
+		for _, row := range rows[1:] {
+			if row.args[col] != first {
+				same = false
+				break
+			}
+		}
+		if same {
+			fields[col] = "?"
+			shared = append(shared, first)
+		} else {
+			fields[col] = fmt.Sprintf("value ->> %d", len(varying))
+			varying = append(varying, col)
+		}
+	}
+	values := make([][]any, len(rows))
+	flat := make([]any, len(rows)*len(varying))
+	for i, row := range rows {
+		part := flat[i*len(varying) : (i+1)*len(varying)]
+		for j, col := range varying {
+			part[j] = row.args[col]
+		}
+		values[i] = part
+	}
+	payload, err := json.Marshal(values)
+	if err != nil {
+		return "", nil, false
+	}
+	query := "\nSELECT " + strings.Join(fields, ",") + " FROM jsonb_each(?) WHERE true ORDER BY key"
+	return query, append(shared, string(payload)), true
+}
+
+func localSeasonStoredKeys(ctx context.Context, tx *sql.Tx, membership string, args []any, season core.Title) (map[core.RatingKey]bool, bool, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT key,type,show_key,season FROM catalog_titles WHERE "+membership, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	stored := make(map[core.RatingKey]bool)
+	for rows.Next() {
+		var key, show core.RatingKey
+		var kind core.MediaType
+		var number int
+		if err := rows.Scan(&key, &kind, &show, &number); err != nil {
+			return nil, false, err
+		}
+		if show != season.ShowKey || number != season.Season ||
+			(key == season.Key && kind != core.TypeSeason) || (key != season.Key && kind != core.TypeEpisode) {
+			return nil, false, nil
+		}
+		stored[key] = true
+	}
+	return stored, true, rows.Err()
+}
+
+func refreshLocalSeasonEpisodeCounts(ctx context.Context, tx *sql.Tx, show core.RatingKey) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_show_episode_ratings WHERE show_key=?", show); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, insertEpisodeRatingsHistogram("catalog_titles e INDEXED BY catalog_titles_show", " AND e.show_key=?"), show); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO catalog_show_episodes(show_key,known)
+ SELECT ?,COALESCE(SUM(known),0) FROM catalog_show_episode_ratings WHERE show_key=?
+ ON CONFLICT(show_key) DO UPDATE SET known=excluded.known`, show, show)
 	return err
 }

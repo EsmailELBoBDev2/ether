@@ -19,24 +19,7 @@ func init() {
 CREATE TABLE catalog_show_episodes(show_key INTEGER PRIMARY KEY, known INTEGER NOT NULL);
 INSERT INTO catalog_show_episodes(show_key, known)
  SELECT show_key, COUNT(*) FROM catalog_titles WHERE type='episode' AND adult=0 AND released_ts<>0 AND show_key<>0 GROUP BY show_key;
-CREATE TRIGGER catalog_show_episodes_insert AFTER INSERT ON catalog_titles
-WHEN new.type='episode' AND new.adult=0 AND new.released_ts<>0 AND new.show_key<>0 BEGIN
- INSERT INTO catalog_show_episodes(show_key, known) VALUES (new.show_key, 1)
-  ON CONFLICT(show_key) DO UPDATE SET known=known+1;
-END;
-CREATE TRIGGER catalog_show_episodes_delete AFTER DELETE ON catalog_titles
-WHEN old.type='episode' AND old.adult=0 AND old.released_ts<>0 AND old.show_key<>0 BEGIN
- UPDATE catalog_show_episodes SET known=known-1 WHERE show_key=old.show_key;
-END;
-CREATE TRIGGER catalog_show_episodes_update AFTER UPDATE OF type, adult, released_ts, show_key ON catalog_titles
-WHEN (old.type='episode' AND old.adult=0 AND old.released_ts<>0 AND old.show_key<>0) IS NOT (new.type='episode' AND new.adult=0 AND new.released_ts<>0 AND new.show_key<>0)
- OR old.show_key IS NOT new.show_key BEGIN
- UPDATE catalog_show_episodes SET known=known-1
-  WHERE show_key=old.show_key AND old.type='episode' AND old.adult=0 AND old.released_ts<>0;
- INSERT INTO catalog_show_episodes(show_key, known)
-  SELECT new.show_key, 1 WHERE new.type='episode' AND new.adult=0 AND new.released_ts<>0 AND new.show_key<>0
-  ON CONFLICT(show_key) DO UPDATE SET known=known+1;
-END;`)
+`+sqliteShowEpisodeCountTriggers(""))
 	store.RegisterDialect("catalog", 24, store.Postgres, `
 CREATE TABLE catalog_show_episodes(show_key BIGINT PRIMARY KEY, known BIGINT NOT NULL);
 INSERT INTO catalog_show_episodes(show_key, known)
@@ -54,6 +37,28 @@ BEGIN
 END $$;
 CREATE TRIGGER catalog_show_episodes_count AFTER INSERT OR DELETE OR UPDATE OF type, adult, released_ts, show_key ON catalog_titles
  FOR EACH ROW EXECUTE FUNCTION catalog_show_episodes_count();`)
+}
+
+func sqliteShowEpisodeCountTriggers(guard string) string {
+	oldMember, newMember := episodeRatingsMember("old"), episodeRatingsMember("new")
+	return `CREATE TRIGGER catalog_show_episodes_insert AFTER INSERT ON catalog_titles
+WHEN ` + newMember + guard + ` BEGIN
+ INSERT INTO catalog_show_episodes(show_key, known) VALUES (new.show_key, 1)
+  ON CONFLICT(show_key) DO UPDATE SET known=known+1;
+END;
+CREATE TRIGGER catalog_show_episodes_delete AFTER DELETE ON catalog_titles
+WHEN ` + oldMember + ` BEGIN
+ UPDATE catalog_show_episodes SET known=known-1 WHERE show_key=old.show_key;
+END;
+CREATE TRIGGER catalog_show_episodes_update AFTER UPDATE OF type, adult, released_ts, show_key ON catalog_titles
+WHEN (` + oldMember + `) IS NOT (` + newMember + `)
+ OR old.show_key IS NOT new.show_key BEGIN
+ UPDATE catalog_show_episodes SET known=known-1
+  WHERE show_key=old.show_key AND old.type='episode' AND old.adult=0 AND old.released_ts<>0;
+ INSERT INTO catalog_show_episodes(show_key, known)
+  SELECT new.show_key, 1 WHERE ` + newMember + `
+  ON CONFLICT(show_key) DO UPDATE SET known=known+1;
+END;`
 }
 
 // countStoredEpisodesBySeries counts what StoredEpisodesByKey pages for a

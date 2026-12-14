@@ -41,17 +41,36 @@ type downloadOptions struct {
 }
 
 func (i *instance) preparedAvailable(v *frontend.Viewer) bool {
-	if i.prepared == nil || !i.prepared.available() {
+	return i.prepared != nil && i.prepared.available() && i.preparedPolicyAllows(v)
+}
+
+func (i *instance) preparedPolicyAllows(v *frontend.Viewer) bool {
+	cfg := i.host.HostConfig()
+	if cfg.Downloads.NoTranscode || cfg.Transcode.VideoTranscodingOff() || !cfg.OperatorPolicy().Allows(frontend.OperatorDownloads) {
 		return false
 	}
-	cfg := i.host.HostConfig()
-	if cfg.Downloads.NoTranscode || !cfg.OperatorPolicy().Allows(frontend.OperatorDownloads) {
+	if p, ok := i.host.ViewerPolicy.(interface{ VideoTranscodingDisabled(*core.User) bool }); ok && p.VideoTranscodingDisabled(v) {
 		return false
 	}
 	if p, ok := i.host.ViewerPolicy.(frontend.DownloadLimitPolicy); ok && p.DownloadAllowance(v).NoTranscode {
 		return false
 	}
 	return true
+}
+
+func (i *instance) downloadQualityLimits(v *frontend.Viewer, caps core.ClientCaps) core.ClientCaps {
+	cfg := i.host.HostConfig()
+	caps.MaxHeight = lowerDownloadHeight(caps.MaxHeight, cfg.Downloads.MaxHeight)
+	if p, ok := i.host.ViewerPolicy.(frontend.DownloadLimitPolicy); ok {
+		caps.MaxHeight = lowerDownloadHeight(caps.MaxHeight, p.DownloadAllowance(v).MaxHeight)
+	}
+	if p, ok := i.host.ViewerPolicy.(core.BitrateAccessPolicy); ok {
+		caps.MaxBitrateKbps = lowerDownloadHeight(caps.MaxBitrateKbps, p.BitrateLimit(v))
+	}
+	if caps.Remote {
+		caps.MaxBitrateKbps = lowerDownloadHeight(caps.MaxBitrateKbps, cfg.Transcode.RemoteMaxBitrateKbps)
+	}
+	return caps
 }
 
 func (i *instance) downloadError(w http.ResponseWriter, r *http.Request, status int, class, code string, after int) {
@@ -102,7 +121,8 @@ func (i *instance) projectDownloadOptions(w http.ResponseWriter, r *http.Request
 		allowance = p.DownloadAllowance(v)
 	}
 	cfg := i.host.HostConfig().Downloads
-	out.caps.MaxHeight = lowerDownloadHeight(lowerDownloadHeight(out.caps.MaxHeight, allowance.MaxHeight), cfg.MaxHeight)
+	out.caps.MaxHeight = lowerDownloadHeight(out.caps.MaxHeight, decl.Quality.MaxHeight)
+	out.caps = i.downloadQualityLimits(v, out.caps)
 	ctx := frontend.WithLocalResponse(frontend.WithColdDetail(r.Context(), k))
 	detail, err := i.downloadItem(ctx, frontend.ItemRequest{Viewer: v, Device: dev, Key: k})
 	if err != nil || detail.Title.Key != k || detail.Unavailable != nil ||
@@ -183,11 +203,13 @@ func (i *instance) projectDownloadOptions(w http.ResponseWriter, r *http.Request
 		out.Options = append(out.Options, downloadOption{ID: "original", Mode: "original", Estimate: info.Size})
 	}
 	if i.preparedAvailable(v) {
+		identityCaps := out.caps
+		identityCaps.ClientIP = ""
 		for _, q := range i.prepared.Encoder.ExplicitVariants(info, out.caps, out.offline) {
 			// Sign the recipe and the effective policy rather than storing
 			// offers in process memory. App and server restarts can reread it.
 			mac := hmac.New(sha256.New, i.nonceKey)
-			_, _ = mac.Write([]byte(hashJSON([]any{v.ID, policy["policyRevision"], dev.ID, k, out.VersionID, out.release, q.Rung, cfg, allowance, out.caps, out.offline})))
+			_, _ = mac.Write([]byte(hashJSON([]any{v.ID, policy["policyRevision"], dev.ID, k, out.VersionID, out.release, q.Rung, cfg, allowance, decl.Quality.SelectionKey, identityCaps, out.offline})))
 			option := downloadOption{
 				ID: hex.EncodeToString(mac.Sum(nil)), Mode: "convert", Width: q.Rung.Width,
 				Height: q.Rung.Height, VideoBitrate: q.Rung.VideoBitrate, VideoCodec: q.Rung.Codec,

@@ -82,3 +82,20 @@ func (n *Namespace) RemoveAlias(ctx context.Context, key string) (bool, error) {
 	}
 	return true, n.saveIndex()
 }
+
+// ProbeWritable checks that this process can create a staged file on the
+// configured volume. Run at initialization, never on a capability read.
+func (c *Cache) ProbeWritable() bool {
+	if !c.Writable() {
+		return false
+	}
+	if c.options.CheckVolume != nil && c.options.CheckVolume() != nil {
+		return false
+	}
+	f, err := os.CreateTemp(c.dir, ".write-check-")
+	if err != nil {
+		return false
+	}
+	closeErr := f.Close()
+	return os.Remove(f.Name()) == nil && closeErr == nil
+}

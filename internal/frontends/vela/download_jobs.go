@@ -22,9 +22,10 @@ type PreparedDownloads struct {
 	Pool       *blobcache.Cache
 	PoolReady  func() bool
 	Node       string
+	PoolID     string
 	SharedPool bool
 	Encoder    *transcode.DownloadRemuxer
-	Playback   core.Playback
+	WithSource func(context.Context, *core.Viewer, core.RatingKey, core.ClientCaps, string, string, *core.KindInput, func(*core.PlaySession, string, string) error) error
 	KindSource func(context.Context, *core.Viewer, core.RatingKey) (*core.KindInput, error)
 	Viewer     func(context.Context, int64) (*core.Viewer, error)
 	Forward    func(http.ResponseWriter, *http.Request, string) bool
@@ -46,7 +47,7 @@ func (p *preparedDownloads) available() bool {
 }
 
 func (i *instance) startPrepared(deps *PreparedDownloads) error {
-	if deps == nil || i.db == nil || deps.Pool == nil || deps.Encoder == nil || deps.Playback == nil {
+	if deps == nil || i.db == nil || deps.Pool == nil || deps.Encoder == nil || deps.WithSource == nil {
 		return nil
 	}
 	boot, err := mintReadTicketToken()
@@ -56,6 +57,7 @@ func (i *instance) startPrepared(deps *PreparedDownloads) error {
 	p := &preparedDownloads{PreparedDownloads: *deps, node: deps.Node, boot: boot, cancel: make(map[string]context.CancelFunc)}
 	i.prepared = p
 	i.maintainPrepared(i.ctx, true)
+	i.sweepPrepared(i.ctx)
 	p.wg.Go(func() {
 		timer := time.NewTicker(20 * time.Second)
 		defer timer.Stop()
@@ -171,7 +173,7 @@ func (i *instance) prepareDownload(w http.ResponseWriter, r *http.Request) {
 	j := preparedJob{ID: id, Viewer: v.ID, Device: dev.ID, Key: requestKey, Digest: digest,
 		Title: title, Node: p.node, Boot: p.boot, State: "queued", Created: now.UnixMilli(), Changed: now.UnixMilli(),
 		preparedPayload: preparedPayload{Version: options.VersionID, Release: options.release,
-			Name: options.title.Title, Recipe: selected.recipe, Estimate: selected.Estimate, Remote: options.caps.Remote}}
+			Name: options.title.Title, PoolID: p.PoolID, Recipe: selected.recipe, Estimate: selected.Estimate, Remote: options.caps.Remote, Delegated: v.Delegated}}
 	accepted, err := i.insertPrepared(ctx, j, v)
 	if errors.Is(err, errPreparedLimit) {
 		i.downloadError(w, r, 429, "policy", "download_limit", 0)
@@ -223,7 +225,15 @@ func (i *instance) preparedViewer(ctx context.Context, access ticketAccess, j pr
 		current = func() (*core.Viewer, error) { return i.prepared.Viewer(ctx, j.Viewer) }
 	}
 	v, err := current()
-	if err != nil || !i.preparedVisible(ctx, v, access.device, j.Title) || !i.preparedAvailable(v) {
+	if err != nil || v == nil {
+		return nil, errPreparedPolicy
+	}
+	if worker && j.Delegated {
+		who := *v
+		who.Delegated = true
+		v = &who
+	}
+	if !i.preparedVisible(ctx, v, access.device, j.Title) || !i.preparedPolicyAllows(v) || worker && !i.prepared.available() {
 		return nil, errPreparedPolicy
 	}
 	if p, ok := i.host.ViewerPolicy.(frontend.PlaybackConfirmationPolicy); ok {
@@ -232,11 +242,21 @@ func (i *instance) preparedViewer(ctx context.Context, access ticketAccess, j pr
 			return nil, errPreparedPolicy
 		}
 	}
-	limit := lowerDownloadHeight(caps.MaxHeight, i.host.HostConfig().Downloads.MaxHeight)
-	if p, ok := i.host.ViewerPolicy.(frontend.DownloadLimitPolicy); ok {
-		limit = lowerDownloadHeight(limit, p.DownloadAllowance(v).MaxHeight)
+	caps.Remote = j.Remote
+	if i.host.Capabilities != nil {
+		caps.Protocol = "vela"
+		caps.ClientID = frontend.PlaybackClientID("vela", access.device.ID)
+		caps.DeviceName, caps.Platform = access.device.DeviceName, access.device.Platform
+		applied := i.host.Capabilities.ApplyClientRules(i.host.HostConfig().Quality, caps, v, core.MediaAny)
+		caps.MaxHeight = lowerDownloadHeight(caps.MaxHeight, applied.MaxHeight)
+		if !applied.DefaultRemoteBitrate {
+			caps.MaxBitrateKbps = lowerDownloadHeight(caps.MaxBitrateKbps, applied.MaxBitrateKbps)
+		}
+		caps.NoVideoTranscode = caps.NoVideoTranscode || applied.NoVideoTranscode
 	}
-	if limit > 0 && j.Recipe.Rung.Height > limit {
+	caps = i.downloadQualityLimits(v, caps)
+	if caps.NoVideoTranscode || caps.MaxHeight > 0 && j.Recipe.Rung.Height > caps.MaxHeight ||
+		caps.MaxBitrateKbps > 0 && j.Recipe.Rung.Bandwidth > caps.MaxBitrateKbps*1000 {
 		return nil, errPreparedPolicy
 	}
 	blocked, err := i.host.OfflineDownloads.ReleaseBlocked(ctx, j.Release)

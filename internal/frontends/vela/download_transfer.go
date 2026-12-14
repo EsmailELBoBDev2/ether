@@ -63,8 +63,8 @@ func (i *instance) unsealPreparedTicket(r *http.Request) (preparedTicket, bool) 
 }
 
 func (i *instance) preparedCanReach(ctx context.Context, j preparedJob) bool {
-	if i.prepared.SharedPool || j.Node == i.prepared.node {
-		return i.prepared.PoolReady()
+	if j.Node == i.prepared.node || i.prepared.SharedPool && j.PoolID == i.prepared.PoolID {
+		return j.PoolID == i.prepared.PoolID && i.prepared.PoolReady()
 	}
 	return i.prepared.ReachNode != nil && i.prepared.ReachNode(ctx, j.Node)
 }
@@ -86,7 +86,7 @@ func (i *instance) servePrepared(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if j.Node != i.prepared.node && !i.prepared.SharedPool {
+	if j.Node != i.prepared.node && (!i.prepared.SharedPool || j.PoolID != i.prepared.PoolID) {
 		if ctx.Value(forwardedPreparedKey{}) == nil && i.prepared.Forward != nil && i.prepared.Forward(w, r, j.Node) {
 			return
 		}
@@ -100,7 +100,11 @@ func (i *instance) servePrepared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer i.downloads.closeSource(j.Viewer, nil)
-	f, err := i.preparedPool().Open(j.Artifact)
+	if j.PoolID != i.prepared.PoolID {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := i.preparedPool().OpenByKey(j.ID)
 	if err != nil {
 		http.NotFound(w, r)
 		return

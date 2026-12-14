@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/nodewire/outbound"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
+	"github.com/braedonsaunders/ether/internal/sessions"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"io"
 	"net/http"
@@ -24,14 +25,15 @@ func (a *App) velaPreparedDownloads(playback core.Playback) *vela.PreparedDownlo
 	if !ok || a.mediaFiles == nil || a.cache == nil {
 		return nil
 	}
+	writable := a.mediaFiles.ProbeWritable()
 	return &vela.PreparedDownloads{
 		Pool: a.mediaFiles, PoolReady: func() bool {
 			c := a.cfg.Read()
-			return c.OperatorPolicy().Allows(operatorpolicy.PersistentCache) && c.EffectiveCache().Mode != "off" &&
+			return writable && c.OperatorPolicy().Allows(operatorpolicy.PersistentCache) && c.EffectiveCache().Mode != "off" &&
 				a.cache.CheckVolume() == nil && a.mediaFiles.Writable()
 		},
-		Node: a.cacheNodeID(), SharedPool: a.cache.Shared(),
-		Encoder: remuxer, Playback: playback, KindSource: a.kindSourceFunc(),
+		Node: a.cacheNodeID(), PoolID: a.cache.MediaPoolID(), SharedPool: a.cache.Shared(),
+		Encoder: remuxer, WithSource: (sessions.DownloadJob{Playback: playback}).WithExactSource, KindSource: a.kindSourceFunc(),
 		Viewer: func(ctx context.Context, id int64) (*core.Viewer, error) {
 			return (surfaceIdentity{users: a.users}).ActiveUser(ctx, id)
 		},

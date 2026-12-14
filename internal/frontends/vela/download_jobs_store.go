@@ -46,10 +46,11 @@ type preparedJob struct {
 }
 
 type preparedPayload struct {
+	PoolID                              string
 	Version, Release, Fingerprint, Name string
 	Recipe                              core.QualityVariant
 	Estimate                            int64
-	Remote                              bool
+	Remote, Delegated                   bool
 	Progress                            *float64      `json:",omitempty"`
 	Artifact                            blobcache.Ref `json:",omitempty"`
 	Size                                int64         `json:",omitempty"`

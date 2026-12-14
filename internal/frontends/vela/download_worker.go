@@ -10,7 +10,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/blobcache"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/sessions"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -197,8 +196,7 @@ func (i *instance) encodePrepared(ctx context.Context, j *preparedJob, options d
 			return err
 		}
 	}
-	lease := sessions.DownloadJob{Playback: p.Playback}
-	return lease.WithExactSource(ctx, viewer, j.Title, options.caps, j.ID, j.Release, kind,
+	return p.WithSource(ctx, viewer, j.Title, options.caps, j.ID, j.Release, kind,
 		func(source *core.PlaySession, url, revision string) error {
 			var match *core.QualityVariant
 			variants := p.Encoder.ExplicitVariants(source.Info, options.caps, options.offline)
@@ -233,9 +231,9 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 	// file-size guard uses a smaller bound within this reservation.
 	maxBytes := int64(float64(recipe.Rung.Bandwidth)*info.Duration.Seconds()/8) + 8<<20
 	var out *core.MediaInfo
-	err = part.ExternalStage(maxBytes, maxBytes, func(path string) error {
+	phase := func(state string) error {
 		next := *j
-		next.State = "encoding"
+		next.State, next.Progress = state, nil
 		changed, err := i.writePrepared(ctx, i.db, next, j.State)
 		if err != nil {
 			return err
@@ -244,9 +242,13 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 			return context.Canceled
 		}
 		*j = next
+		return nil
+	}
+	err = part.ExternalStage(maxBytes, maxBytes, func(path string) error {
 		var previous time.Time
+		var err error
 		out, err = i.prepared.Encoder.ExplicitDownload(ctx, core.DownloadRemuxRequest{InputURL: input, Info: info,
-			ViewerID: j.Viewer, Caps: options.caps}, recipe, path, maxBytes, func(fraction float64) {
+			ViewerID: j.Viewer, Caps: options.caps}, recipe, path, maxBytes, phase, func(fraction float64) {
 			now := i.serverNow()
 			if now.Sub(previous) >= time.Second {
 				previous = now
@@ -260,14 +262,6 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 	if err != nil {
 		return err
 	}
-	next := *j
-	next.State, next.Progress = "finalizing", nil
-	if changed, err := i.writePrepared(ctx, i.db, next, j.State); err != nil {
-		return err
-	} else if !changed {
-		return context.Canceled
-	}
-	*j = next
 	if !options.offline.Supports(*out, -1) {
 		return core.ErrSourceChanged
 	}
@@ -300,7 +294,7 @@ func (i *instance) stagePrepared(ctx context.Context, j *preparedJob, options do
 	if expiry <= 0 {
 		expiry = 24 * time.Hour
 	}
-	next = *j
+	next := *j
 	next.State, next.Artifact, next.Size, next.Media = "ready", artifact.Ref, artifact.Size, out
 	next.Expires = i.serverNow().Add(expiry).UnixMilli()
 	next.ETag = `"sha256-` + digest + `"`
@@ -357,10 +351,8 @@ func (i *instance) checkPreparedFile(ctx context.Context, j preparedJob) prepare
 		return j
 	}
 	if i.prepared.PoolReady() {
-		f, err := i.preparedPool().Open(j.Artifact)
-		if err == nil {
-			_ = f.Close()
-		} else if errors.Is(err, blobcache.ErrNotFound) {
+		ref, exists := i.preparedPool().LookupKey(j.ID)
+		if !exists || ref != j.Artifact {
 			i.expirePreparedFile(ctx, &j)
 		}
 	}

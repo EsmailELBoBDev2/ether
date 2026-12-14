@@ -52,6 +52,9 @@ const (
 // own account has video transcoding switched off.
 func (s *Server) playbackMessageFor(pr *Request, err error) string {
 	if pr != nil {
+		if msg := frontend.PlaybackWithoutConversionMessage(err, pr.Language); msg != "" {
+			return msg
+		}
 		if _, msg, _ := frontend.PlaybackPending(err, pr.Language); msg != "" {
 			return msg
 		}
@@ -76,6 +79,9 @@ func (s *Server) playbackMessageFor(pr *Request, err error) string {
 }
 
 func playbackMessage(err error) string {
+	if msg := frontend.PlaybackWithoutConversionMessage(err); msg != "" {
+		return msg
+	}
 	if _, msg, _ := frontend.PlaybackPending(err); msg != "" {
 		return msg
 	}
@@ -278,6 +284,8 @@ type playRequest struct {
 	// mde: the client runs its own media decision engine (hasMDE=1, sent
 	// by current Plex Web, iOS and Apple TV apps).
 	mde bool
+	// The named client profile explicitly refuses conversion.
+	refuseConversion bool
 	// Preserve an explicit automatic-quality request across decision and start.
 	autoAdjustQuality bool
 	// ownerBitrateCap: the server's per-user bitrate access policy lowered
@@ -753,6 +761,10 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		}
 	}
 	caps := s.clientCapsForKey(capsPR, key)
+	// directPlay and directStream permit modes independently. The named
+	// profile's explicit conversion refusal is the copy-only constraint.
+	rule, _ := deviceProfile(capsPR)
+	caps.NoVideoTranscode = caps.NoVideoTranscode || rule.refuseConversion
 	if !(caps.DolbyVision && (caps.OwnerPlayback.DV || caps.OwnerPlayback.DVProfiles)) && s.dvBaseOnly(capsPR, key) {
 		caps.DolbyVisionBaseOnly = true // this start stalled in Dolby Vision
 	}
@@ -785,6 +797,7 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		}
 	}
 	p := playRequest{audioProcessing: parseAudioProcessing(q), client: requestClientFrom(capsPR), copyTimestamps: q.Get("copyts") == "1", key: key, collection: collection, caps: caps, sourceLimits: &sourceLimits, sessionID: sessionID, audioSel: -1, subSel: -1, protocol: q.Get("protocol"), mde: q.Get("hasMDE") == "1", partReleaseID: partReleaseID, requestedPart: requestedPart}
+	p.refuseConversion = rule.refuseConversion
 	// Plex for Roku sends hasMDE=1 on /decision only. A start that omits the
 	// parameter continues that decision in the same mode; otherwise it no
 	// longer matches the stored decision and re-plans with the legacy profile.
@@ -1268,6 +1281,9 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 			failureTitle = resultTitle
 		}
 		s.reportPlaybackFailure(ctx, pr, p, failureTitle, failureReason)
+		if p.refuseConversion {
+			resultErr = frontend.WithoutPlaybackConversion(resultErr)
+		}
 	}()
 	started := s.now()
 	requested := *p
@@ -1848,6 +1864,9 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 	if err != nil {
 		s.reportPlaybackFailure(ctx, pr, &p, t, err)
 		s.log.Debug("Plex source wait failed", "key", p.key, "session", p.sessionID, "endpoint", endpoint, "duration", time.Since(start), "err", err)
+		if p.refuseConversion {
+			err = frontend.WithoutPlaybackConversion(err)
+		}
 		return ctx, t, err
 	}
 	if source != nil {

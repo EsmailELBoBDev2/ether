@@ -7,6 +7,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 // ErrNotFound identifies an absent or inaccessible frontend resource.
@@ -132,6 +134,31 @@ func VideoTranscodingOffMessage(policy any, viewer *core.User) string {
 		return MsgViewerVideoTranscodingOff
 	}
 	return MsgVideoTranscodingOff
+}
+
+type requestConversionError struct{ error }
+
+func (e *requestConversionError) Unwrap() error { return e.error }
+
+// WithoutPlaybackConversion keeps the planning error for diagnostics while
+// marking it for the viewer message specific to a copy-only request.
+func WithoutPlaybackConversion(err error) error {
+	var incompatible *NoCompatiblePathError
+	var requiredAudio *RequiredAudioLanguageError
+	if errors.Is(err, ErrVideoTranscodingDisabled) ||
+		(errors.As(err, &incompatible) && !errors.As(err, &requiredAudio)) {
+		return &requestConversionError{err}
+	}
+	return err
+}
+
+func PlaybackWithoutConversionMessage(err error, languages ...string) string {
+	var refused *requestConversionError
+	if !errors.As(err, &refused) {
+		return ""
+	}
+	message := extend.T("No version can play on this device without being converted.").Source
+	return rowtext.Template(message).Render(rowtext.Locale(languages...), message)
 }
 
 // ErrInteractionReceipt is an invalid, stale or out-of-scope interaction handle.

@@ -454,6 +454,10 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 	if len(requests) > 0 && requests[0] != nil {
 		acceptLanguage = requestDevice(requests[0]).Language
 	}
+	if msg := frontend.PlaybackWithoutConversionMessage(err, acceptLanguage); msg != "" {
+		problemMessage(w, http.StatusUnprocessableEntity, "playback", "no_compatible_path", msg)
+		return
+	}
 	if code, status, msg := frontend.PlaybackSourceProblem(err, acceptLanguage); msg != "" {
 		class := "source"
 		if status == http.StatusTooManyRequests {

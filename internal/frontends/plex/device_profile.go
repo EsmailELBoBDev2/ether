@@ -622,7 +622,9 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	}
 	p.opts.DirectPlay = false
 	if rule.refuseConversion {
-		return &profileDecisionError{direct: reason, code: 0, message: reason}
+		return &frontend.NoCompatiblePathError{
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "direct", Reasons: []string{reason}}},
+		}
 	}
 	if target == nil {
 		return &profileDecisionError{direct: reason, code: 4005, message: "Cannot convert this item. No conversion profile found for protocol " + p.protocol + "."}

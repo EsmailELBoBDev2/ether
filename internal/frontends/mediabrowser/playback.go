@@ -171,6 +171,10 @@ func offerJellyfinStatic(source map[string]any, opts frontend.DecideOptions) {
 const msgVideoTranscodingOff = "This title needs a video transcode to play on this device, and video transcoding is turned off."
 
 func streamError(protocol frontend.Protocol, w http.ResponseWriter, err error, languages ...string) {
+	if msg := frontend.PlaybackWithoutConversionMessage(err, languages...); msg != "" {
+		http.Error(w, msg, http.StatusUnprocessableEntity)
+		return
+	}
 	if code, status, msg := frontend.PlaybackSourceProblem(err, languages...); msg != "" {
 		w.Header().Set("X-Ether-Media-Error", code)
 		w.Header().Set("Cache-Control", "no-store")
@@ -1950,7 +1954,9 @@ func (i *instance) playbackInfoError(w http.ResponseWriter, v *frontend.Viewer, 
 	body := map[string]any{"MediaSources": []any{}, "PlaySessionId": "", "ErrorCode": code}
 	var bedtime *frontend.ErrBedtime
 	var reqLang *frontend.RequiredAudioLanguageError
-	if _, _, msg := frontend.PlaybackSourceProblem(err, languages...); msg != "" {
+	if msg := frontend.PlaybackWithoutConversionMessage(err, languages...); msg != "" {
+		body["Message"] = msg
+	} else if _, _, msg := frontend.PlaybackSourceProblem(err, languages...); msg != "" {
 		if i.protocol == "jellyfin" {
 			msg = frontend.PlaybackSourceProblemText(err, languages...)
 		}

@@ -675,6 +675,10 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 	}
 	var failureTitle *core.Title
+	conversionForbidden := req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding
+	if conversionForbidden {
+		defer func() { planErr = frontend.WithoutPlaybackConversion(planErr) }()
+	}
 	if play {
 		defer func() {
 			failureReq := req
@@ -741,7 +745,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 	}
 	req.Caps = b.playCaps(v, req.Protocol, req.Device, req.Caps)
 	req.Caps = b.applyRuleLimits(ctx, req.Caps, &req.Intent.Options, v, nil)
-	if req.Item != 0 && req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding {
+	if req.Item != 0 && conversionForbidden {
 		// Carry the request limit into release ranking, preparation and source
 		// recovery without saving it as a device capability.
 		req.Caps.NoVideoTranscode = true
@@ -1203,7 +1207,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		if detail != nil && (errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrSourceChanged)) {
 			return frontend.PlayPlan{}, frontend.ErrSourceGone
 		}
-		if req.Intent.ExactVersion && !autoRelease && !discStart {
+		if req.Intent.ExactVersion && !autoRelease && !discStart && !(conversionForbidden && errors.Is(err, core.ErrVideoTranscodingDisabled)) {
 			err = exactVersionOpenError(err)
 		}
 		return frontend.PlayPlan{}, err

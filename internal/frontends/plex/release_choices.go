@@ -271,6 +271,9 @@ func isReleaseChoice(selector string) bool {
 }
 
 func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *frontend.Title, req frontend.ResolveRequest, versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
+	if len(versions) > 0 && versions[0].FixedLabel {
+		return versions
+	}
 	source, ok := s.svc().variants.(frontend.ReleaseChoiceSource)
 	if !ok || s.variantIDs == nil || !s.canChooseRelease(pr.User) || t.IsFutureRelease(s.now()) || !s.playableTitle(ctx, pr.User, t) {
 		return versions

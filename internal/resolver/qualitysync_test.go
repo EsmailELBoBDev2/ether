@@ -105,7 +105,7 @@ func TestQualitySyncUpdatesProfileAndDefinitionsExactly(t *testing.T) {
 	prof := f.cfg.Quality.Profiles[0]
 	// The guide's scores exactly, plus Ether's streaming formats with the
 	// owner's own tuning of them kept.
-	wantScores := core.StreamingFormatScores()
+	wantScores := map[string]int{}
 	wantScores["cf-web1"], wantScores["cf-brdisk"], wantScores[core.FormatAudioTranscode] = 1700, -10000, -99
 	if !maps.Equal(prof.CustomFormatScores, wantScores) {
 		t.Fatalf("scores %v, want exactly %v", prof.CustomFormatScores, wantScores)

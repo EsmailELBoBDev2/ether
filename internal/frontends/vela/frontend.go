@@ -825,7 +825,7 @@ func (i *instance) serve(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "request", "invalid_json")
 		return
 	}
-	if r.Pattern == "POST /vela/v0/titles/{id}/download" ||
+	if r.Pattern == "POST /vela/v0/profiles/switch" || r.Pattern == "POST /vela/v0/titles/{id}/download" ||
 		(r.Method == "POST" && (r.URL.Path == "/vela/v0/live/guide/window" || r.URL.Path == "/vela/v0/search")) {
 		// Bulk guide window is a pure read with optional idempotencyKey and
 		// ETag revalidation rather than a persisted mutation. So is a
@@ -1176,6 +1176,8 @@ func (i *instance) routes() {
 	for _, p := range []string{"sign-in", "plex", "plex/profile", plexProfileChallengeRoute, plexProfileEnrollRoute, "refresh", "web-code", "web-code/redeem", "device", "device/poll", "device/approve", "quick-connect", "quick-connect/poll", "quick-connect/approve"} {
 		i.route("POST", "/auth/"+p, i.auth)
 	}
+	i.route("GET", "/profiles", i.profiles)
+	i.route("POST", "/profiles/switch", i.switchProfile)
 	i.route("GET", "/bootstrap", i.bootstrap)
 	i.route("GET", "/calendar", i.calendar)
 	i.route("GET", "/rows", i.rows)
@@ -1452,6 +1454,9 @@ func (i *instance) requestCapabilitiesFor(r *http.Request, v *frontend.Viewer, p
 	if v != nil {
 		c["searchKinds"], _ = i.searchKinds(r, v)
 		if features, ok := c["features"].(object); ok {
+			if _, available := i.profileIdentity(); available {
+				features["profileSwitching"] = object{"available": true}
+			}
 			features["quickConnectApproval"] = object{"available": i.quickConnectApprovalAvailable(v)}
 			adaptive := i.proactiveFallbackAvailableFor(v)
 			features["proactiveFallback"] = object{"available": adaptive}

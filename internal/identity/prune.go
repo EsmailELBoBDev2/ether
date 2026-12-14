@@ -69,6 +69,18 @@ func (g *Grants) Prune(ctx context.Context) (int64, error) {
 		{`DELETE FROM identity_quickconnect WHERE code IN (SELECT code FROM identity_quickconnect WHERE expires<? AND replay_until<? ORDER BY expires LIMIT ?)`, []any{cutoff, cutoff}},
 		{`DELETE FROM identity_invites WHERE hash IN (SELECT hash FROM identity_invites WHERE expires<? ORDER BY expires LIMIT ?)`, []any{cutoff}},
 	}
+	steps = append(steps,
+		struct {
+			del  string
+			args []any
+		}{`DELETE FROM vela_profile_switch_replays WHERE (prior_hash,device_id,request_key) IN
+		(SELECT prior_hash,device_id,request_key FROM vela_profile_switch_replays WHERE expires<=? ORDER BY expires LIMIT ?)`, []any{now}},
+		struct {
+			del  string
+			args []any
+		}{`DELETE FROM vela_profile_pin_attempts WHERE bucket IN
+		(SELECT bucket FROM vela_profile_pin_attempts WHERE expires<=? ORDER BY expires LIMIT ?)`, []any{now}},
+	)
 	var total int64
 	for _, s := range steps {
 		n, err := store.PruneBatched(ctx, g.db, s.del, s.args...)

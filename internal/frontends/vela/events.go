@@ -25,7 +25,12 @@ func (i *instance) watchSession(viewer *frontend.Viewer, device frontend.Device,
 	}
 	go func() {
 		defer cancel()
-		ticker := time.NewTicker(15 * time.Second)
+		interval := 15 * time.Second
+		_, profileSwitching := i.profileIdentity()
+		if profileSwitching {
+			interval = 2 * time.Second
+		}
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
 		var liveEventC <-chan time.Time
@@ -111,6 +116,16 @@ func (i *instance) watchSession(viewer *frontend.Viewer, device frontend.Device,
 				}
 				_, err := resolver.GrantScopeCurrent(ctx, scope, device)
 				if err != nil && !errors.Is(err, frontend.ErrUnauthorized) && !errors.Is(err, frontend.ErrNotFound) {
+					continue
+				}
+				if err != nil && profileSwitching {
+					i.retireProfilePlayback(ctx, s)
+					s.mu.Lock()
+					ended := !s.ended.IsZero()
+					s.mu.Unlock()
+					if ended {
+						return
+					}
 					continue
 				}
 				if err != nil {

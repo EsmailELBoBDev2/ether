@@ -740,6 +740,7 @@ func (h *Handler) routes() *route.Mux {
 	api("GET /api/traces", h.handleTraces)
 	api("GET /api/disk", h.handleDisk)
 
+	h.profileGroupRoutes(api)
 	api("GET /api/users/{id}/identities", h.ownerIdentityManagement)
 	api("POST /api/users/{id}/password", h.ownerIdentityManagement)
 	api("GET /api/users/{id}/devices", h.ownerIdentityManagement)

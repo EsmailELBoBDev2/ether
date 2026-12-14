@@ -63,7 +63,7 @@ func Analyze(ctx context.Context, ffmpeg string, src io.Reader, timeout time.Dur
 func analyzeInput(ctx context.Context, ffmpeg, input, stream string, src io.Reader, timeout time.Duration) (Result, error) {
 	args := []string{"-hide_banner", "-nostdin", "-nostats", "-v", "info", "-threads", "1"}
 	if src == nil {
-		args = append(args, "-xerror")
+		args = append(args, "-xerror", "-filter_threads", "1")
 	}
 	args = append(args, "-i", input, "-map", stream, "-vn", "-sn", "-dn",
 		"-af", "ebur128=peak=true:framelog=info", "-f", "null", "-")

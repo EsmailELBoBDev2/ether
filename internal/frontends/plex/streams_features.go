@@ -207,6 +207,9 @@ func (s *Server) applyAudioProcessing(ctx context.Context, pr *Request, p *playR
 	}
 	filters, _ := prefs.AudioFilters(ctx, pr.User, info, frontend.TrackSelection{Audio: p.audioSel}, processing)
 	p.opts.AudioFilters = filters
+	p.opts.PreserveVideoForAudioFilters = (processing.Dialogue != nil && *processing.Dialogue) ||
+		(processing.Loudness != nil && *processing.Loudness) ||
+		(processing.VolumePercent > 0 && processing.VolumePercent != 100)
 }
 
 func (s *Server) rememberStreamRequest(r *http.Request, user *frontend.Viewer, key frontend.RatingKey) {

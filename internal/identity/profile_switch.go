@@ -110,13 +110,6 @@ func (g *Grants) SwitchProfile(ctx context.Context, req frontend.ProfileSwitchRe
 	if !g.ProfileSwitchingAvailable() || !ok || req.Device.ID == "" {
 		return result, core.ErrUnauthorized
 	}
-	// The prior bearer has 256 bits of entropy and never appears in the
-	// database. Its hash cannot be used to test guesses against the digest.
-	mac := hmac.New(sha256.New, []byte(req.Credential))
-	_, _ = mac.Write([]byte("vela-profile-switch\x00"))
-	_, _ = mac.Write(req.Body)
-	digest := hex.EncodeToString(mac.Sum(nil))
-
 	now := g.now().UnixMilli()
 	query := profileCandidates + ` AND u.id=? AND u.id<>s.active_id`
 	candidate, err := scanProfileCandidate(g.db.QueryRowContext(ctx, query, prior, req.Device.ID, now, now, now, req.TargetID))
@@ -168,7 +161,7 @@ func (g *Grants) SwitchProfile(ctx context.Context, req frontend.ProfileSwitchRe
 	}
 	defer tx.Rollback()
 	now = g.now().UnixMilli()
-	if replay, found, err := g.replayProfileSwitch(ctx, tx, prior, req.Device.ID, req.Key, digest, now); found || err != nil {
+	if replay, found, err := g.replayProfileSwitch(ctx, tx, prior, req.Device.ID, req.Key, req.Body, now); found || err != nil {
 		return replay, err
 	}
 	current, err := scanProfileCandidate(tx.QueryRowContext(ctx, query, prior, req.Device.ID, now, now, now, req.TargetID))
@@ -213,7 +206,11 @@ func (g *Grants) SwitchProfile(ctx context.Context, req frontend.ProfileSwitchRe
 		AccessToken: credentials.access, RefreshToken: credentials.refresh, ExpiresAt: time.UnixMilli(credentials.expires).UTC().Truncate(time.Second),
 		Viewer: viewerJSON, RetiredScope: current.family,
 	}
-	bytes, err := json.Marshal(result)
+	digestKey, err := randomCredential("pd_")
+	if err != nil {
+		return frontend.ProfileSwitchResult{}, err
+	}
+	bytes, err := json.Marshal(profileReplayPayload{Key: digestKey, Result: result})
 	if err != nil {
 		return frontend.ProfileSwitchResult{}, err
 	}
@@ -222,7 +219,7 @@ func (g *Grants) SwitchProfile(ctx context.Context, req frontend.ProfileSwitchRe
 		return frontend.ProfileSwitchResult{}, config.ErrSealedWithoutKey
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO vela_profile_switch_replays(prior_hash,device_id,request_key,request_digest,session_id,generation,access_hash,sealed_response,expires)
-	VALUES(?,?,?,?,?,?,?,?,?)`, prior, req.Device.ID, req.Key, digest, credentials.session, current.generation+1, credentials.hash, sealed, now+profileReplayLifetime.Milliseconds()); err != nil {
+	VALUES(?,?,?,?,?,?,?,?,?)`, prior, req.Device.ID, req.Key, profileRequestDigest(digestKey, req.Body), credentials.session, current.generation+1, credentials.hash, sealed, now+profileReplayLifetime.Milliseconds()); err != nil {
 		return frontend.ProfileSwitchResult{}, err
 	}
 	if err := g.commitProfiles(tx); err != nil {
@@ -233,7 +230,20 @@ func (g *Grants) SwitchProfile(ctx context.Context, req frontend.ProfileSwitchRe
 	return result, nil
 }
 
-func (g *Grants) replayProfileSwitch(ctx context.Context, tx *sql.Tx, prior, device, key, digest string, now int64) (frontend.ProfileSwitchResult, bool, error) {
+type profileReplayPayload struct {
+	Key    string                       `json:"key"`
+	Result frontend.ProfileSwitchResult `json:"result"`
+}
+
+// The replay MAC key lives only inside the sealed payload. Neither a database
+// reader nor someone holding the prior credential can verify PIN guesses.
+func profileRequestDigest(key string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	_, _ = mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (g *Grants) replayProfileSwitch(ctx context.Context, tx *sql.Tx, prior, device, key string, body []byte, now int64) (frontend.ProfileSwitchResult, bool, error) {
 	var result frontend.ProfileSwitchResult
 	var stored, sealed string
 	err := tx.QueryRowContext(ctx, `SELECT r.request_digest,r.sealed_response FROM vela_profile_switch_replays r
@@ -248,9 +258,6 @@ func (g *Grants) replayProfileSwitch(ctx context.Context, tx *sql.Tx, prior, dev
 	if err != nil {
 		return result, false, err
 	}
-	if !hmac.Equal([]byte(stored), []byte(digest)) {
-		return result, true, frontend.ErrProfileRequestConflict
-	}
 	plain, legacy, err := g.sealer.OpenField(sealed, "vela_profile_switch_replays", "sealed_response", prior, device, key)
 	if err != nil {
 		return result, true, err
@@ -258,8 +265,14 @@ func (g *Grants) replayProfileSwitch(ctx context.Context, tx *sql.Tx, prior, dev
 	if legacy {
 		return result, true, core.ErrUnauthorized
 	}
-	err = json.Unmarshal([]byte(plain), &result)
-	return result, true, err
+	var payload profileReplayPayload
+	if err := json.Unmarshal([]byte(plain), &payload); err != nil {
+		return result, true, err
+	}
+	if !hmac.Equal([]byte(stored), []byte(profileRequestDigest(payload.Key, body))) {
+		return result, true, frontend.ErrProfileRequestConflict
+	}
+	return payload.Result, true, nil
 }
 
 type profileCredentials struct {

@@ -102,10 +102,17 @@ func (m *Manager) openShared(ctx context.Context, res *core.Resolution) (core.Me
 		return m.openResolution(ctx, res)
 	}
 	key := res.Release.ID + "\x00" + nzbHash(res.NZB)
+	winner, _ := ctx.Value(warmOpenWinnerKey{}).(*sharedSource)
+	race := warmRaceFrom(ctx)
 	for {
 		m.sharedMu.Lock()
 		if m.shared == nil {
 			m.shared = map[string]*sharedHold{}
+		}
+		if winner != nil && winner.key == key && winner.hold.refs > 0 && !winner.hold.draining {
+			winner.hold.refs++
+			m.sharedMu.Unlock()
+			return &sharedSource{inner: winner.inner, hold: winner.hold, m: m, key: key}, nil
 		}
 		h := m.shared[key]
 		// A detached holder has not closed yet. Joining it would keep the
@@ -118,20 +125,30 @@ func (m *Manager) openShared(ctx context.Context, res *core.Resolution) (core.Me
 			m.sharedMu.Unlock()
 			return &sharedSource{inner: h.src, hold: h, m: m, key: key}, nil
 		}
+		var competing *sharedHold
 		if h != nil && !h.ready && h.opener.Err() == nil {
 			wait, opener := h.wait, h.opener
-			m.sharedMu.Unlock()
-			select {
-			case <-wait:
-				continue
-			case <-opener.Done():
-				continue
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			owner, _ := opener.Value(warmOpenOwnerKey{}).(*warmEntry)
+			if race != nil && owner == race.entry {
+				// Play needs its own open while this warm-up is blocked.
+				// Keep the existing placeholder for its other waiters.
+				competing = h
+			} else {
+				m.sharedMu.Unlock()
+				select {
+				case <-wait:
+					continue
+				case <-opener.Done():
+					continue
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
 		}
 		h = &sharedHold{wait: make(chan struct{}), refs: 1, opener: ctx}
-		m.shared[key] = h
+		if competing == nil {
+			m.shared[key] = h
+		}
 		m.sharedMu.Unlock()
 
 		src, err := m.openResolution(ctx, res)
@@ -160,6 +177,9 @@ func (m *Manager) openShared(ctx context.Context, res *core.Resolution) (core.Me
 				err = errors.New("playback: backend returned no source")
 			}
 			return nil, err
+		}
+		if current := m.shared[key]; competing != nil && (current == nil || current == competing && !current.ready) {
+			m.shared[key] = h
 		}
 		close(h.wait)
 		m.sharedMu.Unlock()

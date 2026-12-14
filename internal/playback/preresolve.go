@@ -78,9 +78,10 @@ type warmEntry struct {
 	// sourced is closed when sourceReady is first set, so a play-intent
 	// wait can tell a source search from a probe of a
 	// known source (bounded wait). nil on entries made elsewhere.
-	sourced  chan struct{}
-	sourceDo sync.Once
-	probe    *probeCache
+	sourced      chan struct{}
+	sourceDo     sync.Once
+	probe        *probeCache
+	activeSource *sharedSource // mu; held by the warm generation during handoff
 	// originalAudio is set when the warmed profile compares audio with
 	// the catalogue language. originalLanguage is the Title.Language
 	// that Resolve saw. A later catalogue correction must not reuse it.
@@ -1063,6 +1064,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			})
 		}
 		e.setCancel(cancel)
+		ctx = context.WithValue(ctx, warmOpenOwnerKey{}, e)
 		defer cancel()
 		if ctx.Err() != nil || e.openingAborted() {
 			return
@@ -1460,6 +1462,9 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				case <-m.ctx.Done():
 				}
 			}
+			m.mu.Lock()
+			e.activeSource = nil
+			m.mu.Unlock()
 		}()
 		fillCtx, cancelFills := context.WithDeadline(e.extrasOwner, e.extrasUntil)
 		defer cancelFills()
@@ -1486,7 +1491,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		// Publish the probe before optional window I/O. If the opening
 		// prefetch is still pending, Play can verify the first bytes itself.
 		m.mu.Lock()
+		if m.warm[id] != e || ctx.Err() != nil || e.openingAborted() {
+			m.mu.Unlock()
+			return
+		}
 		e.res, e.probe, e.runtime, e.detailOnly = res, facts, title.Runtime, detailOnly
+		e.activeSource, _ = generation.share.(*sharedSource)
 		if !usenetWarm(res) || prefetchBytes <= 0 || detailOnly {
 			e.markOpeningReady()
 		}
@@ -2023,6 +2033,10 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		m.mu.Unlock()
 		return nil
 	}
+	if race := warmRaceFrom(ctx); race != nil && race.entry == e {
+		m.mu.Unlock()
+		return nil
+	}
 	sameSelection := warmSelectionMatches(e, profile, caps)
 	if caps.Protocol == "jellyfin" && core.IsPlaybackDelivery(ctx) && !e.playProbe && !sameSelection {
 		m.mu.Unlock()
@@ -2038,9 +2052,14 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			m.mu.Unlock()
 			return nil
 		}
-		if !e.sourceReady && !e.playProbe && !core.ExplicitPlay(ctx) && !core.IsPlaybackDelivery(ctx) {
+		if isWarmPlay(ctx) {
+			// Foreground selection races the warm's publication separately.
+			m.mu.Unlock()
+			return nil
+		}
+		if !e.sourceReady && !e.playProbe {
 			// A passive decision can bypass a speculative lookup that has
-			// yet to find a source. A Play can take ownership of that lookup.
+			// yet to find a source.
 			if warmID == id && !e.isPromoted() {
 				m.removeWarmLocked(warmID)
 			}

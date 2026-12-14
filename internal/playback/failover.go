@@ -190,7 +190,7 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 	return m.selectInitial(ctx, s, profile, nil)
 }
 
-func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
+func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	// Health checks of this selection warm the open and probe of a release
 	// whose plan is ready while its sample still runs (early_warm.go).
@@ -232,14 +232,6 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 			})
 		}
 	}
-	ctx, finishTrials := debrid.TrackPlayTrials(ctx)
-	defer func() {
-		if selected == nil {
-			finishTrials(nil, nil)
-			return
-		}
-		finishTrials(selected.res.NZB, selected.src)
-	}()
 	if pref, _ := m.preferredRelease(s); true {
 		s.mu.Lock()
 		if s.preference != pref {
@@ -472,6 +464,13 @@ func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.Qu
 		}
 	}()
 	adoptInitial := func(g *generation, extraTried ...string) (*generation, error) {
+		if race := warmRaceFrom(ctx); race != nil {
+			race.winner.CompareAndSwap(warmRacePending, warmRacePlay)
+			if race.winner.Load() == warmRaceWarm {
+				m.dropGeneration(g)
+				return nil, context.Canceled
+			}
+		}
 		admitted := false
 		if s.offlineOriginal == nil && len(audioRejected) == 0 && g.releaseID() != resumeRelease {
 			if alt := m.preferVideoCopy(ctx, s, profile, g, tried); alt != nil {

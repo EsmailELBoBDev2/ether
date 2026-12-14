@@ -1,7 +1,6 @@
 package stremio
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 )
 
 func deviceFor(credential string) frontend.Device {
@@ -209,7 +208,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	var cards []catalogCard
 	var impressions []frontend.NeutralImpression
 	if purpose == frontend.RowRecentlyReleased {
-		q.Sort, q.Desc = core.SortReleased, true
+		q.Sort, q.Desc = frontend.SortReleased, true
 		cards, err = i.libraryPage(r, viewer, device, typ, descriptors, q)
 	} else if purpose != "" {
 		cards, impressions, err = i.homePage(r, viewer, device, typ, purpose, q)
@@ -321,33 +320,6 @@ func (i *instance) catalogCards(r *http.Request, viewer *frontend.Viewer, titles
 	return cards, err
 }
 
-// Each collector serves a single presentation type, so its IDs are unique
-// within that type. Skipped cards still participate in deduplication.
-type catalogCollector struct {
-	seen  map[string]bool
-	skip  int
-	limit int
-	cards []catalogCard
-}
-
-func newCatalogCollector(q frontend.ItemQuery) catalogCollector {
-	return catalogCollector{seen: make(map[string]bool), skip: q.Offset, limit: q.Limit}
-}
-
-func (c *catalogCollector) add(card catalogCard) bool {
-	if c.seen[card.id] {
-		return false
-	}
-	c.seen[card.id] = true
-	if len(c.seen) <= c.skip {
-		return false
-	}
-	c.cards = append(c.cards, card)
-	return true
-}
-
-func (c *catalogCollector) full() bool { return len(c.cards) == c.limit }
-
 const (
 	catalogWindow  = 100
 	maxCatalogSkip = 10000
@@ -356,67 +328,42 @@ const (
 	maxCatalogCandidates = 4 * (maxCatalogSkip + catalogWindow)
 )
 
-type libraryCursor struct {
-	id     string
-	offset int
-	cards  []catalogCard
-	done   bool
-}
-
 func (i *instance) libraryPage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, descriptors []catalogDescriptor, q frontend.ItemQuery) ([]catalogCard, error) {
-	var cursors []libraryCursor
+	var libraries []string
 	for _, descriptor := range descriptors {
 		if descriptor.typ == typ && descriptor.libraryID != "" {
-			cursors = append(cursors, libraryCursor{id: descriptor.libraryID})
+			libraries = append(libraries, descriptor.libraryID)
 		}
 	}
-	// Generic catalogues retain library order. Release pages merge the heads
-	// of sorted windows, advancing only the source whose head is consumed.
-	recent := q.Sort == core.SortReleased
+	var compare func(catalogCard, catalogCard) int
+	if q.Sort == frontend.SortReleased {
+		compare = func(a, b catalogCard) int { return frontend.CompareTitleRelease(a.title, b.title, true) }
+	}
 	query := q
 	query.NoTotal, query.SuppressExpand = true, true
 	ctx := frontend.WithStoredArtwork(r.Context())
-	collector := newCatalogCollector(q)
-	for prefix := 0; !collector.full(); {
-		best := -1
-		for n := prefix; n < len(cursors); n++ {
-			cursor := &cursors[n]
-			for len(cursor.cards) == 0 && !cursor.done && cursor.offset < maxCatalogCandidates {
-				query.Offset = cursor.offset
-				query.Limit = min(catalogWindow, maxCatalogCandidates-cursor.offset)
-				page, err := i.host.Experience.LibraryItems(ctx, viewer, device, cursor.id, query)
-				if err != nil {
-					return nil, err
-				}
-				cursor.offset += len(page.Items)
-				cursor.done = len(page.Items) < query.Limit || page.TotalExact && cursor.offset >= page.Total
-				cursor.cards, err = i.catalogCards(r, viewer, page.Items)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if len(cursor.cards) == 0 {
-				if !cursor.done {
-					return collector.cards, nil
-				}
-				continue
-			}
-			if !recent {
-				prefix, best = n, n
-				break
-			}
-			if best < 0 || core.CompareTitleRelease(cursor.cards[0].title, cursors[best].cards[0].title, true) < 0 {
-				best = n
-			}
-		}
-		if best < 0 {
-			break
-		}
-		cursor := &cursors[best]
-		collector.add(cursor.cards[0])
-		cursor.cards = cursor.cards[1:]
+	collector := paging.NewDistinctPage[string, catalogCard](q.Offset, q.Limit)
+	if collector.Full() {
+		return nil, nil
 	}
-	return collector.cards, nil
+	read := func(id string, offset, limit int) (paging.Window[catalogCard], error) {
+		query.Offset, query.Limit = offset, limit
+		page, err := i.host.Experience.LibraryItems(ctx, viewer, device, id, query)
+		if err != nil {
+			return paging.Window[catalogCard]{}, err
+		}
+		cards, err := i.catalogCards(r, viewer, page.Items)
+		scanned := len(page.Items)
+		done := scanned < limit || page.TotalExact && offset+scanned >= page.Total
+		return paging.Window[catalogCard]{Items: cards, Scanned: scanned, Done: done}, err
+	}
+	if err := paging.WalkWindows(libraries, catalogWindow, maxCatalogCandidates, read, compare, func(card catalogCard) bool {
+		collector.Add(card.id, card)
+		return !collector.Full()
+	}); err != nil {
+		return nil, err
+	}
+	return collector.Items, nil
 }
 
 func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device frontend.Device, typ string, purpose frontend.RowPurpose, q frontend.ItemQuery) ([]catalogCard, []frontend.NeutralImpression, error) {
@@ -426,11 +373,11 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 	}
 	previousSize := make(map[string]int)
 	for {
-		rows, err := i.homeRows(r.Context(), req)
+		rows, err := frontend.ReadRowSnapshot(r.Context(), i.host.Experience, req)
 		if err != nil {
 			return nil, nil, err
 		}
-		collector := newCatalogCollector(q)
+		collector := paging.NewDistinctPage[string, catalogCard](q.Offset, q.Limit)
 		var impressions []frontend.NeutralImpression
 		expand := false
 		rank := 0
@@ -452,10 +399,10 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 			impression := frontend.NeutralImpression{RowID: row.ID, Kind: row.Kind,
 				Title: row.Title, Purpose: row.Purpose, Rank: rank, Situation: row.Situation}
 			rank++
-			for start := 0; start < len(items) && !collector.full(); start += catalogWindow {
+			for start := 0; start < len(items) && !collector.Full(); start += catalogWindow {
 				window := items[start:min(start+catalogWindow, len(items))]
 				if typ == "series" {
-					window, err = i.seriesCards(r, viewer, device, window)
+					window, err = frontend.ProjectEpisodeShows(r.Context(), i.host.Experience, viewer, device, window)
 					if err != nil {
 						return nil, nil, err
 					}
@@ -472,10 +419,10 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 				}
 				for _, card := range cards {
 					card.preview = row.PreviewOnFocus
-					if collector.add(card) {
+					if collector.Add(card.id, card) {
 						impression.Items = append(impression.Items, card.title.Key)
 					}
-					if collector.full() {
+					if collector.Full() {
 						break
 					}
 				}
@@ -483,7 +430,7 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 			if len(impression.Items) != 0 {
 				impressions = append(impressions, impression)
 			}
-			if collector.full() {
+			if collector.Full() {
 				break
 			}
 			// A full prefix may have more even if the producer omitted More.
@@ -500,7 +447,7 @@ func (i *instance) homePage(r *http.Request, viewer *frontend.Viewer, device fro
 			}
 		}
 		if !expand {
-			return collector.cards, impressions, nil
+			return collector.Items, impressions, nil
 		}
 		req.Limit = min(req.Limit*2, maxCatalogCandidates)
 	}
@@ -525,73 +472,6 @@ func catalogRow(purpose frontend.RowPurpose, row frontend.Row) bool {
 		return false
 	}
 	return true
-}
-
-type rowSnapshot interface {
-	SnapshotRows(context.Context, frontend.RowRequest) ([]frontend.Row, error)
-}
-
-func (i *instance) homeRows(ctx context.Context, req frontend.RowRequest) ([]frontend.Row, error) {
-	if snap, ok := i.host.Experience.(rowSnapshot); ok {
-		return snap.SnapshotRows(ctx, req)
-	}
-	return i.host.Experience.Rows(ctx, req)
-}
-
-func (i *instance) seriesCards(r *http.Request, viewer *frontend.Viewer, device frontend.Device, items []frontend.Title) ([]frontend.Title, error) {
-	var need []frontend.RatingKey
-	requested := make(map[frontend.RatingKey]bool)
-	for _, title := range items {
-		if title.Type == "episode" && title.ShowKey != 0 &&
-			(title.ShowTitle == "" || title.ShowYear == 0 || title.ShowIDs.TMDB <= 0) && !requested[title.ShowKey] {
-			need = append(need, title.ShowKey)
-			requested[title.ShowKey] = true
-		}
-	}
-	parents := make(map[frontend.RatingKey]frontend.Title, len(need))
-	if len(need) != 0 {
-		ctx := frontend.WithNoContainerExpand(r.Context())
-		if batch, ok := i.host.Experience.(frontend.TitleBatchReader); ok {
-			shows, err := batch.BatchTitles(ctx, viewer, need)
-			if err != nil {
-				return nil, err
-			}
-			for _, show := range shows {
-				parents[show.Key] = show
-			}
-		} else {
-			for _, key := range need {
-				detail, err := i.host.Experience.Item(ctx, frontend.ItemRequest{Viewer: viewer, Device: device, Key: key})
-				if err == nil {
-					parents[key] = detail.Title
-				}
-			}
-		}
-	}
-	out := make([]frontend.Title, 0, len(items))
-	for _, title := range items {
-		if title.Type != "episode" || title.ShowKey == 0 {
-			out = append(out, title)
-			continue
-		}
-		show := parents[title.ShowKey]
-		if show.Type != frontend.TypeShow {
-			show = frontend.Title{Key: title.ShowKey, Type: frontend.TypeShow}
-		}
-		if show.IDs.TMDB == 0 {
-			show.IDs.TMDB = title.ShowIDs.TMDB
-		}
-		if show.Title == "" {
-			show.Title = title.ShowTitle
-		}
-		if show.Year == 0 {
-			show.Year = title.ShowYear
-		}
-		if show.Title != "" {
-			out = append(out, show)
-		}
-	}
-	return out, nil
 }
 
 type catalogQueryKey struct {

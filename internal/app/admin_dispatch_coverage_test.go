@@ -27,6 +27,8 @@ var adminDispatchHandlers = map[string]string{
 	"* /api/flows/":                                          "admin.flowsMethodNotAllowed.func1",
 	"POST /api/flows/validate":                               "admin.(*FlowsAPI).handleValidate",
 	"* /api/flows/validate":                                  "admin.flowsMethodNotAllowed.func1",
+	"POST /api/flows/template-preview":                       "admin.(*FlowsAPI).handleTemplatePreview",
+	"* /api/flows/template-preview":                          "admin.flowsMethodNotAllowed.func1",
 	"POST /api/flows/test":                                   "admin.(*FlowsAPI).handleTestDraft",
 	"* /api/flows/test":                                      "admin.flowsMethodNotAllowed.func1",
 	"POST /api/flows/describe":                               "admin.(*FlowsAPI).handleDescribeFlow",
@@ -257,10 +259,22 @@ func TestAdminDispatchCoverage(t *testing.T) {
 		{"GET", "/api/pages/collection", http.StatusNotFound},
 		{"POST", "/api/pages/collection/rows/preview", http.StatusNotFound},
 		{"POST", "/api/pages/home/rows/preview", http.StatusBadRequest}, // empty request reaches the preview handler
+		{"POST", "/api/flows/template-preview", http.StatusBadRequest},
+		{"GET", "/api/flows/template-preview", http.StatusMethodNotAllowed},
 	} {
 		if _, status := leaf(tc.method, tc.path); status != tc.want {
 			t.Errorf("%s %s: status %d, want %d", tc.method, tc.path, status, tc.want)
 		}
+	}
+	// The console must authenticate the preview request before it reaches Flows.
+	r := httptest.NewRequest(http.MethodPost, "http://localhost/ether/api/flows/template-preview", strings.NewReader(`{"template":"Hello"}`))
+	r.RemoteAddr = "127.0.0.1:1000"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Ether-Request", "1")
+	unauthenticated := httptest.NewRecorder()
+	a.Handler().ServeHTTP(unauthenticated, r)
+	if unauthenticated.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated template preview: status %d, want %d", unauthenticated.Code, http.StatusUnauthorized)
 	}
 
 	// Walk the console mounts and collect what the Switches can select.

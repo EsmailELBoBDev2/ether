@@ -5,6 +5,19 @@ import (
 	"time"
 )
 
+type rowSnapshotReader interface {
+	SnapshotRows(context.Context, RowRequest) ([]Row, error)
+}
+
+// ReadRowSnapshot reads authorized rows without issuing interaction receipts
+// when the host supports snapshots. Otherwise it uses the standard row read.
+func ReadRowSnapshot(ctx context.Context, experience Experience, req RowRequest) ([]Row, error) {
+	if reader, ok := experience.(rowSnapshotReader); ok {
+		return reader.SnapshotRows(ctx, req)
+	}
+	return experience.Rows(ctx, req)
+}
+
 // RowView identifies one server-owned, viewer/device/surface-scoped visit.
 // ID binds one immutable snapshot and changes on refresh.
 type RowView struct {

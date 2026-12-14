@@ -2,13 +2,22 @@ import {
   Badge,
   Button,
   Input,
+  Popover,
   SettingsSection,
   Spinner,
   Switch,
   cn,
   toast,
 } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, ArrowUpRight, HardDrive, Network, Settings2, Sparkles } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  ChevronDown,
+  HardDrive,
+  Network,
+  Settings2,
+  Sparkles,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
@@ -210,6 +219,61 @@ function DurationPicker({
         ]}
       />
     </span>
+  );
+}
+
+function ArtworkClearMenu({
+  artwork,
+  mediaBusy,
+  onClearMedia,
+}: {
+  artwork: ReturnType<typeof useArtworkStorage>;
+  mediaBusy: boolean;
+  onClearMedia: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      align="end"
+      className="w-52 p-1"
+      trigger={
+        <Button
+          variant="outline"
+          size="sm"
+          aria-expanded={open}
+          disabled={mediaBusy || artwork.busy}
+          onClick={() => setOpen(!open)}
+        >
+          {t("Clear cache")} <ChevronDown size={14} aria-hidden />
+        </Button>
+      }
+    >
+      <Button
+        variant="ghost"
+        className="w-full justify-start"
+        disabled={!artwork.storage.data?.workingBytes}
+        onClick={() => {
+          setOpen(false);
+          if (window.confirm(t("Clear working artwork? Kept images will stay."))) {
+            void artwork.change("/cache/artwork/clear-working", { method: "POST" });
+          }
+        }}
+      >
+        {t("Working artwork")}
+      </Button>
+      <Button
+        variant="ghost"
+        className="w-full justify-start"
+        onClick={() => {
+          setOpen(false);
+          void onClearMedia();
+        }}
+      >
+        {t("Playback cache")}
+      </Button>
+    </Popover>
   );
 }
 
@@ -417,14 +481,18 @@ export default function Cache() {
                 : t("NAS storage")
               : t("This node")}
           </Badge>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy !== null}
-            onClick={() => void clearAll()}
-          >
-            {t("Clear cache")}
-          </Button>
+          {tab === "artwork" ? (
+            <ArtworkClearMenu artwork={artwork} mediaBusy={busy !== null} onClearMedia={clearAll} />
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void clearAll()}
+            >
+              {t("Clear cache")}
+            </Button>
+          )}
           {policyEditable ? (
             <Button size="sm" onClick={() => setEditor("policy")}>
               <Settings2 size={14} /> {t("Edit policy")}
@@ -490,23 +558,6 @@ export default function Cache() {
               ? { ...tabDef, count: snap.releases.length }
               : tabDef,
           )}
-          actions={
-            tab === "artwork" ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-auto min-h-8 max-w-[50%] shrink-0 whitespace-normal py-1 text-center leading-tight"
-                disabled={artwork.busy || !artwork.storage.data?.workingBytes}
-                onClick={() => {
-                  if (window.confirm(t("Clear working artwork? Kept images will stay."))) {
-                    void artwork.change("/cache/artwork/clear-working", { method: "POST" });
-                  }
-                }}
-              >
-                {t("Clear working artwork")}
-              </Button>
-            ) : null
-          }
         />
       }
     >

@@ -394,6 +394,7 @@
   "m_0106e7584d1a87": "Załaduj modele ponownie",
   "m_010729f4f560e9": "Jakość do dodania",
   "m_010740ef679838": "Łączna liczba pozycji, które wtyczka może zapisać w swoich bibliotekach. Wyczyść pole, aby przywrócić wartość domyślną.",
+  "m_0107b1077779ba": "Pamięć podręczna odtwarzania",
   "m_0107b7faa9cac4": "Dostawca debrid",
   "m_0107e95646e3b4": {
     "few": "Usunąć {count} grupy?",
@@ -6977,7 +6978,6 @@
   "m_114c954c536493": "To osobny serwer. Nie zmienia istniejącego Plex Media Server ani osób, które go współdzielą.",
   "m_114cec006bf07c": "Zastąp {channel} lub {source} identyfikatorem z wcześniejszej odpowiedzi.",
   "m_114d097414ab86": "Harmonogram odświeżania",
-  "m_114d7029107786": "Usuń tymczasowe obrazy",
   "m_114e6559bd755a": "Plansza końca programu",
   "m_114e6c020136e6": "Jeszcze niewydane",
   "m_114e7770cf319a": "W toku",

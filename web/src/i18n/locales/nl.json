@@ -380,6 +380,7 @@
   "m_0106e7584d1a87": "Modellen opnieuw laden",
   "m_010729f4f560e9": "Kwaliteit om toe te voegen",
   "m_010740ef679838": "Totaal aantal items dat een plug-in in zijn bibliotheken kan opslaan. Maak het veld leeg om de standaard te herstellen.",
+  "m_0107b1077779ba": "Afspeelcache",
   "m_0107b7faa9cac4": "Debrid-provider",
   "m_0107e95646e3b4": {
     "one": "{count} groep verwijderen?",
@@ -6647,7 +6648,6 @@
   "m_114c954c536493": "Dit is een aparte server. Hij wijzigt geen bestaande Plex Media Server en niet de mensen die hem delen.",
   "m_114cec006bf07c": "Vervang {channel} of {source} door een id uit een eerder antwoord.",
   "m_114d097414ab86": "Vernieuwingsschema",
-  "m_114d7029107786": "Tijdelijke afbeeldingen wissen",
   "m_114e6559bd755a": "Einde-uitzending-kaart",
   "m_114e6c020136e6": "Nog niet uitgebracht",
   "m_114e7770cf319a": "Actief",

@@ -387,6 +387,7 @@
   "m_0106e7584d1a87": "Ricarica i modelli",
   "m_010729f4f560e9": "Qualità da aggiungere",
   "m_010740ef679838": "Numero totale di elementi che un plugin può salvare nelle sue librerie. Svuota il campo per ripristinare il valore predefinito.",
+  "m_0107b1077779ba": "Cache di riproduzione",
   "m_0107b7faa9cac4": "Provider debrid",
   "m_0107e95646e3b4": {
     "many": "Eliminare {count} gruppi?",
@@ -6811,7 +6812,6 @@
   "m_114c954c536493": "Questo è un server separato. Non modifica un Plex Media Server esistente né le persone che lo condividono.",
   "m_114cec006bf07c": "Sostituisci {channel} o {source} con un id di una risposta precedente.",
   "m_114d097414ab86": "Frequenza di aggiornamento",
-  "m_114d7029107786": "Cancella immagini temporanee",
   "m_114e6559bd755a": "Scheda di fine trasmissioni",
   "m_114e6c020136e6": "Non ancora uscito",
   "m_114e7770cf319a": "In esecuzione",

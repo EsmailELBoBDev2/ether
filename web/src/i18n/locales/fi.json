@@ -380,6 +380,7 @@
   "m_0106e7584d1a87": "Lataa mallit uudelleen",
   "m_010729f4f560e9": "Lisättävä laatu",
   "m_010740ef679838": "Kohteiden kokonaismäärä, jonka laajennus voi tallentaa kirjastoihinsa. Tyhjennä kenttä palauttaaksesi oletuksen.",
+  "m_0107b1077779ba": "Toiston välimuisti",
   "m_0107b7faa9cac4": "Debrid-palvelu",
   "m_0107e95646e3b4": {
     "one": "Poistetaanko {count} ryhmä?",
@@ -6647,7 +6648,6 @@
   "m_114c954c536493": "Tämä on erillinen palvelin. Se ei muuta olemassa olevaa Plex Media Serveriä eikä sen jakajia.",
   "m_114cec006bf07c": "Korvaa {channel} tai {source} aiemman vastauksen tunnuksella.",
   "m_114d097414ab86": "Päivitysaikataulu",
-  "m_114d7029107786": "Tyhjennä tilapäiset kuvat",
   "m_114e6559bd755a": "Lähetystauon kortti",
   "m_114e6c020136e6": "Ei vielä julkaistu",
   "m_114e7770cf319a": "Käynnissä",

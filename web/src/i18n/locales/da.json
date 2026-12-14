@@ -380,6 +380,7 @@
   "m_0106e7584d1a87": "Genindlæs modeller",
   "m_010729f4f560e9": "Kvalitet, der skal tilføjes",
   "m_010740ef679838": "Samlet antal elementer et plugin kan gemme på tværs af sine biblioteker. Ryd feltet for at gendanne standarden.",
+  "m_0107b1077779ba": "Afspilningscache",
   "m_0107b7faa9cac4": "Debrid-udbyder",
   "m_0107e95646e3b4": {
     "one": "Slet {count} gruppe?",
@@ -6647,7 +6648,6 @@
   "m_114c954c536493": "Dette er en separat server. Den ændrer ikke en eksisterende Plex Media Server eller de personer, der deler den.",
   "m_114cec006bf07c": "Erstat {channel} eller {source} med et id fra et tidligere svar.",
   "m_114d097414ab86": "Opdateringsplan",
-  "m_114d7029107786": "Ryd midlertidige billeder",
   "m_114e6559bd755a": "Sendepausekort",
   "m_114e6c020136e6": "Endnu ikke udgivet",
   "m_114e7770cf319a": "Kører",

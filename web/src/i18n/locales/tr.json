@@ -380,6 +380,7 @@
   "m_0106e7584d1a87": "Modelleri yeniden yükle",
   "m_010729f4f560e9": "Eklenecek kalite",
   "m_010740ef679838": "Bir eklentinin kitaplıklarında saklayabileceği toplam öğe sayısı. Varsayılana dönmek için alanı temizleyin.",
+  "m_0107b1077779ba": "Oynatma önbelleği",
   "m_0107b7faa9cac4": "Debrid sağlayıcı",
   "m_0107e95646e3b4": {
     "one": "{count} grup silinsin mi?",
@@ -6638,7 +6639,6 @@
   "m_114c954c536493": "Bu ayrı bir sunucudur. Mevcut bir Plex Media Server'ı veya onu paylaşan kişileri değiştirmez.",
   "m_114cec006bf07c": "{channel} veya {source} yerine önceki bir yanıttaki kimliği yazın.",
   "m_114d097414ab86": "Yenileme zamanlaması",
-  "m_114d7029107786": "Geçici görselleri sil",
   "m_114e6559bd755a": "Yayın sonu kartı",
   "m_114e6c020136e6": "Henüz yayınlanmadı",
   "m_114e7770cf319a": "Çalışıyor",

@@ -380,6 +380,7 @@
   "m_0106e7584d1a87": "Läs in modeller igen",
   "m_010729f4f560e9": "Kvalitet att lägga till",
   "m_010740ef679838": "Totalt antal objekt ett tillägg kan lagra i sina bibliotek. Töm fältet för att återställa standardvärdet.",
+  "m_0107b1077779ba": "Uppspelningscache",
   "m_0107b7faa9cac4": "Debrid-leverantör",
   "m_0107e95646e3b4": {
     "one": "Ta bort {count} grupp?",
@@ -6647,7 +6648,6 @@
   "m_114c954c536493": "Det här är en egen server. Den ändrar inte en befintlig Plex Media Server eller personerna som delar den.",
   "m_114cec006bf07c": "Ersätt {channel} eller {source} med ett id från ett tidigare svar.",
   "m_114d097414ab86": "Uppdateringsschema",
-  "m_114d7029107786": "Rensa tillfälliga bilder",
   "m_114e6559bd755a": "Sändningsuppehållskort",
   "m_114e6c020136e6": "Ännu inte släppt",
   "m_114e7770cf319a": "Körs",

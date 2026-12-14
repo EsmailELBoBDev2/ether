@@ -394,6 +394,7 @@
   "m_0106e7584d1a87": "Znovu načíst modely",
   "m_010729f4f560e9": "Kvalita k přidání",
   "m_010740ef679838": "Celkový počet položek, které plugin může uložit ve svých knihovnách. Vymazáním pole obnovíte výchozí hodnotu.",
+  "m_0107b1077779ba": "Mezipaměť přehrávání",
   "m_0107b7faa9cac4": "Poskytovatel debrid",
   "m_0107e95646e3b4": {
     "few": "Smazat {count} skupiny?",
@@ -6977,7 +6978,6 @@
   "m_114c954c536493": "Toto je samostatný server. Nemění stávající Plex Media Server ani lidi, kteří ho sdílejí.",
   "m_114cec006bf07c": "Nahraďte {channel} nebo {source} id z dřívější odpovědi.",
   "m_114d097414ab86": "Plán aktualizace",
-  "m_114d7029107786": "Smazat dočasné obrázky",
   "m_114e6559bd755a": "Karta konce vysílání",
   "m_114e6c020136e6": "Zatím nevydáno",
   "m_114e7770cf319a": "Běží",

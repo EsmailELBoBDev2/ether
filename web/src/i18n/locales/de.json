@@ -380,6 +380,7 @@
   "m_0106e7584d1a87": "Modelle neu laden",
   "m_010729f4f560e9": "Hinzuzufügende Qualität",
   "m_010740ef679838": "Gesamtzahl der Einträge, die ein Plugin über seine Bibliotheken speichern kann. Leere das Feld, um den Standard wiederherzustellen.",
+  "m_0107b1077779ba": "Wiedergabecache",
   "m_0107b7faa9cac4": "Debrid-Anbieter",
   "m_0107e95646e3b4": {
     "one": "{count} Gruppe löschen?",
@@ -6647,7 +6648,6 @@
   "m_114c954c536493": "Dies ist ein eigener Server. Er ändert keinen bestehenden Plex Media Server und nicht die Personen, die ihn teilen.",
   "m_114cec006bf07c": "Ersetze {channel} oder {source} durch eine ID aus einer früheren Antwort.",
   "m_114d097414ab86": "Aktualisierungsintervall",
-  "m_114d7029107786": "Temporäre Bilder löschen",
   "m_114e6559bd755a": "Sendeschluss-Karte",
   "m_114e6c020136e6": "Noch nicht veröffentlicht",
   "m_114e7770cf319a": "Läuft",

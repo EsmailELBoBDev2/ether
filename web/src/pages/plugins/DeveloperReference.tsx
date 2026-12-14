@@ -191,6 +191,32 @@ function Markdown({ text, anchorPrefix }: { text: string; anchorPrefix: string }
     </ReactMarkdown>
   );
 }
+
+function revealActiveTopic(nav: HTMLElement | null) {
+  const active = nav?.querySelector('[aria-current="page"]');
+  if (!nav || !active) return;
+
+  const navTop = nav.getBoundingClientRect().top;
+  const bounds = active.getBoundingClientRect();
+  const itemTop = bounds.top - navTop;
+  const height = nav.clientHeight;
+  if (itemTop >= 0 && bounds.bottom - navTop <= height) return;
+
+  const currentTop = nav.scrollTop;
+  const centeredTop = Math.min(
+    currentTop + itemTop - (height - bounds.height) / 2,
+    nav.scrollHeight - height,
+  );
+  // Start at a whole topic or group label so the previous line stays out of view.
+  let alignedTop = 0;
+  for (const row of nav.querySelectorAll("p, a")) {
+    const rowTop = currentTop + row.getBoundingClientRect().top - navTop;
+    if (rowTop > centeredTop) break;
+    alignedTop = rowTop;
+  }
+  nav.scrollTop = alignedTop;
+}
+
 export default function DeveloperReference() {
   const location = useLocation();
   const { topic = "getting-started" } = useParams();
@@ -278,7 +304,7 @@ export default function DeveloperReference() {
     return () => window.removeEventListener("keydown", key, true);
   }, [setParams]);
   useEffect(() => {
-    topics.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
+    revealActiveTopic(topics.current);
     if (article.current) article.current.scrollTop = 0;
   }, [topic]);
   useEffect(() => {
@@ -331,7 +357,7 @@ export default function DeveloperReference() {
         <nav
           ref={topics}
           aria-label={t("Topics")}
-          className="max-h-[40dvh] space-y-4 overflow-y-auto scroll-py-2 pb-2 pr-2 lg:max-h-none"
+          className="max-h-[40dvh] space-y-4 overflow-y-auto scroll-py-2 pb-16 pr-2 lg:max-h-none"
         >
           {[...new Set(guides.map((g) => g.group))].map((group) => (
             <div key={group}>

@@ -117,6 +117,7 @@ type runSpec struct {
 	AdaptiveHLS            bool
 	AdaptiveHEVCLevel      int
 	LowLatencyHEVC         bool
+	AdaptiveCopyAligned    bool // the shared segment starts are indexed source keyframes
 	AdaptiveCopyDecodeLead time.Duration
 	// Target, when set, is the static-header session's video contract
 	// every encode must deliver (contract.go).
@@ -823,6 +824,16 @@ func buildCodecArgs(s runSpec) []string {
 			} else if ps := s.rebuildParameterSets(); ps != "" {
 				args = append(args, "-bsf:v", ps)
 			}
+			if s.AdaptiveCopyAligned && s.Start > 0 && container == ContainerFMP4 && s.titleClock() {
+				// The demuxer may return the previous GOP even at an indexed cut.
+				// Drop it before muxing: audio already starts at Start, and a
+				// video-only fragment can flush moov before movenc has parsed
+				// an AC-3 or E-AC-3 packet. FFmpeg can then carry the stale video
+				// into the next fragment, too late for the collector to drop it.
+				// Allow a millisecond of index rounding and preserve the retained PTS.
+				cut := s.Start - time.Millisecond
+				args = appendVideoBSF(args, fmt.Sprintf("noise=amount=0:drop='lt(pts*tb,%.9f)'", cut.Seconds()))
+			}
 			if container == ContainerFMP4 && v.Codec != "hevc" {
 				tag := "0"
 				if v.Codec == "h264" {
@@ -849,7 +860,7 @@ func buildCodecArgs(s runSpec) []string {
 				args = append(args, "-bsf:v", "dump_extra=freq=keyframe")
 			}
 			if s.AdaptiveHEVCLevel > 0 && d.VideoCodec == "hevc" {
-				args = appendVideoClockBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
+				args = appendVideoBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
 			}
 			if len(s.KeyTimes) > 0 {
 				keys := make([]string, len(s.KeyTimes))
@@ -998,7 +1009,7 @@ func buildCodecArgs(s runSpec) []string {
 		lead = fastLead
 		// setts defaults its unspecified PTS expression to TS (the packet DTS).
 		// Shift only decode time; presentation time must retain source order.
-		args = appendVideoClockBSF(args, "setts=pts=PTS:dts=DTS-"+strconv.FormatFloat(fastLead.Seconds(), 'f', 9, 64)+"/TB")
+		args = appendVideoBSF(args, "setts=pts=PTS:dts=DTS-"+strconv.FormatFloat(fastLead.Seconds(), 'f', 9, 64)+"/TB")
 	}
 	lead = max(lead, hlsEncodedClockLead(s))
 	if s.ArchiveRetuned {
@@ -1292,7 +1303,7 @@ func hlsFastStartClock(s runSpec) time.Duration {
 	return time.Duration(math.Round(float64(delay) / fps * float64(time.Second)))
 }
 
-func appendVideoClockBSF(args []string, filter string) []string {
+func appendVideoBSF(args []string, filter string) []string {
 	for i := len(args) - 2; i >= 0; i-- {
 		if args[i] == "-bsf:v" {
 			args[i+1] += "," + filter

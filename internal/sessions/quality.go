@@ -79,7 +79,7 @@ func (b *Broker) qualityPlan(ctx context.Context, s *brokerSession, viewer *core
 	if !allowed || dec.Container == "mkv" {
 		return nil, nil, nil
 	}
-	variants, limits := b.qualityVariants(ps.Info, dec, s, s.caps, b.qualityBitrateCap(ctx, s, viewer, ps.Info.BitrateKbps), false)
+	variants, limits := b.qualityVariants(ps.Info, dec, s, s.caps, b.qualityBitrateCap(ctx, s, viewer, ps.Info.BitrateKbps), fixedQuality)
 	return variants, limits, nil
 }
 
@@ -158,11 +158,16 @@ func (b *Broker) adaptiveSet(ps *core.PlaySession, s *brokerSession, dec core.De
 		return dec, nil, nil, "local_video_copy"
 	}
 	base := b.adaptiveVideoDecision(ps, s, dec)
-	base, shared := transcode.AdaptiveAudio(ps.Info, base, s.caps)
+	var shared bool
+	if s.public.Protocol == "vela" {
+		base, shared = transcode.VelaAdaptiveBaseAudio(ps.Info, base, s.caps, maxKbps)
+	} else {
+		base, shared = transcode.AdaptiveAudio(ps.Info, base, s.caps)
+	}
 	if !shared || !profileDeliveryAllowed(s.caps.Profiles, base, ps.Info, "hls") {
 		return dec, nil, nil, "shared_audio_unavailable"
 	}
-	variants, limits := b.qualityVariants(ps.Info, base, s, s.caps, maxKbps, true)
+	variants, limits := b.qualityVariants(ps.Info, base, s, s.caps, maxKbps, adaptiveQuality)
 	return base, variants, limits, ""
 }
 
@@ -258,7 +263,16 @@ func (b *Broker) adaptiveVideoDecision(ps *core.PlaySession, s *brokerSession, d
 	return d
 }
 
-func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brokerSession, caps core.ClientCaps, kbps int, adaptive bool) ([]core.QualityVariant, []core.QualityLimitation) {
+type qualityMode uint8
+
+const (
+	fixedQuality qualityMode = iota
+	adaptiveQuality
+	adaptiveSDRQuality
+)
+
+func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brokerSession, caps core.ClientCaps, kbps int, mode qualityMode) ([]core.QualityVariant, []core.QualityLimitation) {
+	adaptive := mode == adaptiveQuality
 	width, height := s.opts.MaxWidth, stricterLimit(s.opts.MaxHeight, caps.MaxHeight)
 	if adaptive && dec.ToneMap {
 		height = stricterLimit(height, stricterLimit(s.opts.ToneMapMaxHeight, dec.MaxHeight))
@@ -274,8 +288,12 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 		support = provider.QualitySupport()
 	}
 	plan := transcode.VelaQualityVariants
-	if adaptive {
+	switch mode {
+	case adaptiveQuality:
+		caps.Protocol = core.Protocol(s.public.Protocol)
 		plan = transcode.AdaptiveQualityVariants
+	case adaptiveSDRQuality:
+		plan = transcode.VelaAdaptiveSDRVariants
 	}
 	variants, limits := plan(info, dec, caps, width, height, kbps, support)
 	out := variants[:0]
@@ -413,13 +431,17 @@ const (
 // declares HDR10, then fetches a PQ-only master and its media playlist and
 // never loads the init. AVPlayer needs an SDR variant to select there. The
 // rung is lazy like every quality rung: it encodes only if fetched.
-func (b *Broker) sdrFallbackVariant(info core.MediaInfo, dec core.Decision, s *brokerSession, kbps int) (core.QualityVariant, bool) {
+func (b *Broker) sdrFallbackVariant(info core.MediaInfo, dec core.Decision, s *brokerSession, kbps int, adaptive bool) (core.QualityVariant, bool) {
 	if s.public.Protocol != "vela" || s.live || !avPlayerPlatform(s.caps.Platform, s.public.Device.Platform) || !transcode.HDROutput(info, dec) {
 		return core.QualityVariant{}, false
 	}
 	caps := s.caps
 	caps.HDRFormats, caps.HDR10, caps.DolbyVision, caps.ExplicitNoHDR = nil, false, false, true
-	variants, _ := b.qualityVariants(info, dec, s, caps, kbps, false)
+	mode := fixedQuality
+	if adaptive {
+		mode = adaptiveSDRQuality
+	}
+	variants, _ := b.qualityVariants(info, dec, s, caps, kbps, mode)
 	best, found := core.QualityVariant{}, false
 	for _, q := range variants {
 		if q.Rung.DynamicRange != "sdr" || !q.Decision.ToneMap || q.Rung.Height > sdrFallbackMaxHeight || q.Rung.VideoBitrate > sdrFallbackMaxVideoKbps*1000 {
@@ -448,7 +470,7 @@ func (b *Broker) addSDRFallback(request *core.HLSRequest, info core.MediaInfo, d
 	if s.allowTranscoding != nil && !*s.allowTranscoding || b.videoOff(s.caps) {
 		return
 	}
-	q, ok := b.sdrFallbackVariant(info, dec, s, kbps)
+	q, ok := b.sdrFallbackVariant(info, dec, s, kbps, request.AdaptiveHLS)
 	if !ok {
 		return
 	}

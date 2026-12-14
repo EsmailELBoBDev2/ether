@@ -792,6 +792,29 @@ func TestFMP4CopyDelayedMoovAudioSeekArgs(t *testing.T) {
 	}
 }
 
+func TestAdaptiveFMP4CopyFiltersPrerollBeforeMuxing(t *testing.T) {
+	info := core.MediaInfo{Container: "mkv", Duration: 16 * time.Second, Streams: []core.StreamInfo{
+		{Index: 0, Type: "video", Codec: "h264", Width: 1920, Height: 1080, FrameRate: 24},
+		{Index: 1, Type: "audio", Codec: "truehd", Channels: 6, SampleRate: 48000},
+	}}
+	d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerFMP4, VideoCopy: true,
+		AudioStream: 1, AudioChannels: 2, AudioSampleRate: 48000, SubtitleStream: -1}
+	for _, codec := range []string{"eac3", "ac3", "aac"} {
+		t.Run(codec, func(t *testing.T) {
+			spec := baseSpec(info, d)
+			spec.Decision.AudioCodec = codec
+			spec.Protocol = core.ProtocolHLS
+			spec.Start, spec.StartSeg = 14*time.Second, 4
+			spec.CopyOrigin, spec.AdaptiveHLS, spec.AdaptiveCopyAligned = true, true, true
+			args := buildArgs(spec)
+			mustContain(t, args, "-ss 14.001", "-c:v copy", "-c:a "+codec+" -ac 2 -ar 48000",
+				"-bsf:v noise=amount=0:drop='lt(pts*tb,13.999000000)'", "-af atrim=start=14.000000000")
+			spec.AdaptiveCopyAligned = false
+			mustNotContain(t, buildArgs(spec), "-bsf:v noise=")
+		})
+	}
+}
+
 // An MPEG-TS seek lands after the keyframe opening the target's GOP, so an
 // encoded run seeks a GOP early and trims both streams at Start. Copies and
 // runs that already seek early keep their own seeks.

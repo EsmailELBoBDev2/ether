@@ -375,6 +375,7 @@ func (a scanSinkAdapter) Changes(ctx context.Context, batch []scan.Change) error
 		}
 		byRoot[id] = append(byRoot[id], Change{
 			Op: Op(c.Op), Entry: scanEntryToLocal(c.Entry), FromRelPath: c.FromRelPath,
+			volumeOnly: c.VolumeOnly,
 		})
 		if !c.VolumeOnly {
 			a.r.noteChange(id, c)

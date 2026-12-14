@@ -78,6 +78,7 @@ type Change struct {
 	Op          Op
 	Entry       Entry
 	FromRelPath string
+	volumeOnly  bool
 }
 
 // RootStatus is a scanner report about a root as a whole.

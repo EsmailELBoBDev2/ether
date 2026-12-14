@@ -623,6 +623,16 @@ func (s *Service) applyChangeTx(ctx context.Context, tx *sql.Tx, root Root, ch C
 		if err != nil {
 			return err
 		}
+		if ch.volumeOnly {
+			// Another node may have reconciled this path since the walk. A
+			// volume refresh only writes to the file version we observed.
+			volume, index := int64(e.Key.Volume), int64(e.Key.Index) //nolint:gosec // bit-pattern round trip
+			_, err := tx.ExecContext(ctx, `UPDATE local_files SET key_volume=?
+				WHERE root_id=? AND relpath=? AND disk_relpath=? AND size=? AND mtime=? AND kind=?
+				AND key_index=? AND key_volume<>0 AND key_volume<>? AND missing_since=0`,
+				volume, root.ID, rel, diskRel, e.Size, timeNano(e.ModTime), int(e.Kind), index, volume)
+			return err
+		}
 		f, ok, err := s.getFileByPathTx(ctx, tx, root.ID, rel)
 		if err != nil {
 			return err

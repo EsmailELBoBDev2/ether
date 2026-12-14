@@ -39,7 +39,20 @@ export type Summary = {
   dailyKinds?: { label: string; movieMs: number; episodeMs: number; liveMs?: number }[];
 };
 
+export type AttemptOutcome = {
+  state: "succeeded" | "failed" | "deferred" | "canceled" | "rejected" | "empty";
+  code?: string;
+  detail?: string;
+  stage?: string;
+  releaseDate?: string;
+  profile?: string;
+  retryAt?: string;
+  candidates?: number;
+  otherCopiesTried?: boolean;
+};
+
 export type Play = {
+  attemptOutcome?: AttemptOutcome;
   screen?: ScreenSize;
   id: string;
   releaseId?: string;

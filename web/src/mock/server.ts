@@ -5955,6 +5955,51 @@ export function createFakeServer(opts: FakeOptions = {}) {
       });
     }
 
+    if (
+      method === "GET" &&
+      seg[0] === "availability" &&
+      seg[1] === "title" &&
+      seg.length === 3 &&
+      q.get("view") === "spending"
+    ) {
+      const now = Math.floor(Date.now() / 1000);
+      return json({
+        more: false,
+        entries: [
+          {
+            id: "check-1",
+            started: now - 3800,
+            kind: "check",
+            source: "Example Indexer",
+            release: "The.Long.Night.2024.1080p.WEB-DL",
+            result: "verified",
+            costs: [
+              { resource: "check", amount: 1 },
+              { resource: "grab", amount: 1 },
+              { resource: "bytes", amount: 4_285_600 },
+            ],
+          },
+          {
+            id: "cache-1",
+            started: now - 7200,
+            kind: "cache",
+            shared: 3,
+            release: "The.Long.Night.2024.2160p.WEB-DL",
+            result: "uncached",
+            costs: [{ resource: "debrid", amount: 1, source: "Example Download Service" }],
+          },
+          {
+            id: "search-1",
+            started: now - 90_000,
+            kind: "search",
+            source: "Example Indexer",
+            result: "found",
+            costs: [{ resource: "hit", amount: 1 }],
+          },
+        ],
+      });
+    }
+
     // Static routes
     const administratorMember = ("/" + seg.join("/")).match(/^\/admins\/members\/(\d+)$/);
     if (administratorMember && (method === "PUT" || method === "DELETE")) {

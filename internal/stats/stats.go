@@ -20,6 +20,7 @@ import (
 	_ "github.com/braedonsaunders/ether/internal/catalog" // summary joins the catalogue
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/state"
@@ -791,16 +792,6 @@ func historyWindow(since, until time.Time, user int64) (string, []any) {
 	return where, args
 }
 
-func historyPredicate(d store.Dialect, since, until time.Time, user int64, query string) (string, []any) {
-	where, args := historyWindow(since, until, user)
-	if needle := strings.ToLower(strings.TrimSpace(query)); needle != "" {
-		const searchText = `(channel_number || ' ' || channel_name || ' ' || title || ' ' || username || ' ' || live_source_name || ' ' || live_login_label || ' ' || device || ' ' || platform || ' ' || decision)`
-		where += ` AND ` + store.FoldContainsExpr(d, searchText, needle, "?")
-		args = append(args, needle)
-	}
-	return where, args
-}
-
 type historyReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
@@ -844,9 +835,18 @@ type historyPage struct {
 	Totals historyTotals `json:"totals"`
 }
 
-func (s *Service) historyWithTotals(ctx context.Context, d store.Dialect, where string, args []any, limit int, searched bool) (historyPage, error) {
+func (s *Service) readHistory(ctx context.Context, since, until time.Time, user int64, query string, withTotals bool) (historyPage, error) {
+	const limit = 500
+	where, args := historyWindow(since, until, user)
+	query = strings.TrimSpace(query)
 	var page historyPage
-	// Both reads must see the same plays, including writes from live playback.
+	if query == "" && !withTotals {
+		rows, err := historyRows(ctx, s.db, where, args, limit)
+		return historyPage{Rows: rows}, err
+	}
+	// Resolving labels, reading rows, and counting totals must see the same
+	// plays, including concurrent writes and viewer renames.
+	d := store.DialectOf(s.db)
 	opts := &sql.TxOptions{ReadOnly: true}
 	if d == store.Postgres {
 		opts.Isolation = sql.LevelRepeatableRead
@@ -856,11 +856,23 @@ func (s *Service) historyWithTotals(ctx context.Context, d store.Dialect, where 
 		return page, err
 	}
 	defer tx.Rollback()
+	if query != "" {
+		needle := namematch.Fold(query)
+		if needle == "" || strings.ContainsRune(needle, 0) {
+			return historyPage{Rows: []Play{}}, nil
+		}
+		filter, searchArgs, err := historySearch(ctx, tx, d, needle)
+		if err != nil {
+			return page, err
+		}
+		where += ` AND ` + filter
+		args = append(args, searchArgs...)
+	}
 	page.Rows, err = historyRows(ctx, tx, where, args, limit)
-	if err != nil {
+	if err != nil || !withTotals {
 		return page, err
 	}
-	page.Totals, err = readHistoryTotals(ctx, tx, d, where, args, searched)
+	page.Totals, err = readHistoryTotals(ctx, tx, d, where, args, query != "")
 	return page, err
 }
 

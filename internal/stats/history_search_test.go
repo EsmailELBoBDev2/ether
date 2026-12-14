@@ -34,6 +34,7 @@ func TestHistorySearchBeforeLimit(t *testing.T) {
 	}{
 		{"/history", 500},
 		{"/history?q=%20%C3%89CLAIR%20", 1},
+		{"/history?q=eclair", 1},
 		{"/history?q=RIVERA&user=7", 1},
 		{"/history?q=Kitchen+iPad", 1},
 		{"/history?q=%25", 1},
@@ -82,5 +83,26 @@ func TestHistorySearchBeforeLimit(t *testing.T) {
 				t.Fatalf("got %d rows and %+v, want %d rows and %+v", len(page.Rows), page.Totals, tc.rows, tc.want)
 			}
 		})
+	}
+}
+
+func TestHistorySearchOverflowKeepsExactMatches(t *testing.T) {
+	db := store.OpenTest(t)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	start := now.Add(-time.Hour).Unix()
+	if _, err := db.Exec(`WITH RECURSIVE plays(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM plays WHERE n<501)
+		INSERT INTO stats_plays (id,user_id,rating_key,username,title,platform,device,decision,started,updated,watched_ms)
+		SELECT 'play-' || CAST(n AS TEXT),1,0,'Éclair','Éclair ' || CAST(n AS TEXT),'web','Browser','directplay',
+			CAST(? AS BIGINT)+n,CAST(? AS BIGINT)+n,1000 FROM plays`, start, start); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(db, Options{Now: func() time.Time { return now }})
+	page, err := svc.readHistory(t.Context(), now.AddDate(0, 0, -365), now, 0, "eclair", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := historyTotals{Plays: 501, UniqueViewers: 1, WatchedMS: 501000}
+	if len(page.Rows) != 500 || page.Totals != want {
+		t.Fatalf("got %d rows and %+v, want 500 rows and %+v", len(page.Rows), page.Totals, want)
 	}
 }

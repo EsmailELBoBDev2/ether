@@ -6,11 +6,9 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
-	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/usenet"
 )
 
@@ -86,23 +84,17 @@ func (s *Service) Handler() http.Handler {
 	m.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
 		since, until, user := s.period(r)
 		params := r.URL.Query()
-		d := store.DialectOf(s.db)
-		where, args := historyPredicate(d, since, until, user, params.Get("q"))
-		if params.Get("include") == "totals" {
-			page, err := s.historyWithTotals(r.Context(), d, where, args, 500, strings.TrimSpace(params.Get("q")) != "")
-			if err != nil {
-				fail(w, 500, "History unavailable")
-				return
-			}
-			reply(w, 200, page)
-			return
-		}
-		p, err := historyRows(r.Context(), s.db, where, args, 500)
+		withTotals := params.Get("include") == "totals"
+		page, err := s.readHistory(r.Context(), since, until, user, params.Get("q"), withTotals)
 		if err != nil {
 			fail(w, 500, "History unavailable")
 			return
 		}
-		reply(w, 200, p)
+		if withTotals {
+			reply(w, 200, page)
+			return
+		}
+		reply(w, 200, page.Rows)
 	})
 	m.HandleFunc("GET /plays/{id}", func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.PlayByID(r.Context(), r.PathValue("id"))

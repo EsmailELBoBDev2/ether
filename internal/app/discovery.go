@@ -408,7 +408,7 @@ func (a *App) overlayFacts(ctx context.Context, u *core.User, t *core.Title, sta
 	return f
 }
 func (a *App) discoveryHandlers(m map[string]http.Handler) {
-	discovery := route.NewSwitch(route.Segments, route.Opaque(a.watchlist.Router()))
+	discovery := route.NewSwitch(route.Segments, route.OpaqueChi(a.watchlist.Router()))
 	discovery.HandleFunc(http.MethodPost, "/translate", a.translateOverview)
 	m["discovery"] = discovery
 	m["discovery/ratings"] = a.ratings.Router(a.catalog)

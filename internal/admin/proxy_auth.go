@@ -13,6 +13,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/identity"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -127,6 +128,9 @@ func (h *Handler) admitProxyConsole(w http.ResponseWriter, r *http.Request) (*ht
 		}
 	}
 	if !required && p != nil && p.valid && apiAfterSetup {
+		if identity.IsOwnerAPICredential(tokenFromRequest(r)) {
+			return r, true // The owner API validates the credential before dispatch.
+		}
 		if owner, id := h.ownerAccess(r, tokenFromRequest(r)); owner {
 			return withAccess(r, Access{Owner: true, OwnerID: id, SetupComplete: true}), true
 		}

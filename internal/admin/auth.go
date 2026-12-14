@@ -195,6 +195,8 @@ type Access struct {
 	// Owner marks the server owner.
 	Owner   bool
 	OwnerID int64
+	// OwnerAPIScope is set only for scoped API credentials.
+	OwnerAPIScope string
 	// Admins marks an administrator; AdminsRole is what they may do.
 	AdministratorID int64
 	Admins          bool
@@ -250,7 +252,8 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	authRequired := h.setupClosed(r)
 	setupAccess := h.setupAccess(r, authRequired)
 	member, isAdmins := h.adminsAccess(r, token)
-	ownerOrSetup := h.isOwner(r, token) || setupAccess
+	owner, ownerID := h.ownerAccess(r, token)
+	ownerOrSetup := owner || setupAccess
 	authed := ownerOrSetup || isAdmins
 	var adminsInfo any
 	if isAdmins {
@@ -301,6 +304,9 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"debridKinds":         h.deps.Config.OperatorPolicy().DebridKinds(),
 		"debridDefaultUrls":   debridDefaultURLs,
 		"admins":              adminsInfo,
+	}
+	if owner && ownerID > 0 && cfg.SetupComplete && h.deps.IdentityGrants != nil {
+		payload["ownerApiTokens"] = true
 	}
 	if (authed || !authRequired) && h.deps.HasSeasons != nil && h.deps.HasSeasons(r.Context()) {
 		payload["hasSeasons"] = true

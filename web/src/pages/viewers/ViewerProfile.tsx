@@ -4,7 +4,7 @@ import { PluginView } from "../../viewspec/PluginView";
 import { SlotAnchor } from "../../components/SlotXray";
 import { textOf } from "../../lib/extend";
 import { usePageTitle } from "../../lib/document-title";
-import { PageSubtabs, PageTabBar } from "../../components/layout";
+import { PageSubtabs, PageTabBar, SubtabNav } from "../../components/layout";
 import { Badge, Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, CheckCircle2, Gauge, History } from "lucide-react";
 import { useCallback, useState } from "react";
@@ -35,6 +35,7 @@ import { XtreamLogins } from "../apps/XtreamLogins";
 import { ViewerWatchlist } from "./sections/ViewerWatchlist";
 import { TasteView } from "./TasteView";
 import { ViewerDashboard } from "./ViewerDashboard";
+import { CreateOwnerAPITokenButton, OwnerAPITokens } from "./OwnerAPITokens";
 import { ViewerAccess, ViewerAccountSync } from "./ViewerAccess";
 import { ViewerActions, TvCodeForm } from "./ViewerActions";
 import { ViewerDetailsDrawer } from "./ViewerDetailsDrawer";
@@ -92,7 +93,6 @@ export default function ViewerProfile() {
       }),
     }));
   const activeLogin = loginTabs.find(({ key }) => key === signIn);
-  const signInTab = activeLogin?.key ?? (signIn === "sync" ? "sync" : "access");
 
   const viewer = useAsync<ViewerDetail | null>(() => api.viewer(id), [id]);
   const taste = useAsync(() => api.taste(id), [id]);
@@ -103,6 +103,7 @@ export default function ViewerProfile() {
     viewer.setData((current) =>
       current?.id === id ? { ...current, profilePinRequired: required } : (current ?? null),
     );
+  const [tokenRevision, setTokenRevision] = useState(0);
   const loadFavorites = useCallback(
     () => apiFetch<{ enabled: boolean }>(`/viewers/${id}/favorites-mirror`),
     [id],
@@ -151,6 +152,18 @@ export default function ViewerProfile() {
 
   const v = viewer.data;
   const activeViewer = v && v.id === id ? v : null;
+  const boot = useAppOptional()?.boot;
+  const canManageTokens =
+    activeViewer?.isOwner && boot?.authenticated && boot.ownerApiTokens && !boot.admins;
+  const signInTab =
+    activeLogin?.key ??
+    (signIn === "sync" || (signIn === "api-tokens" && canManageTokens) ? signIn : "access");
+  const signInTabs = [
+    { key: "access", label: t("Access & devices") },
+    ...(canManageTokens ? [{ key: "api-tokens", label: t("API tokens") }] : []),
+    { key: "sync", label: t("Connected accounts") },
+    ...loginTabs,
+  ];
   const tabTitle = pluginTab
     ? textOf(pluginTab.label) || pluginTab.meta?.key || null
     : tab === "import"
@@ -172,7 +185,7 @@ export default function ViewerProfile() {
                     : null;
   const subTitle =
     tab === "sign-in"
-      ? (activeLogin?.label ?? (signInTab === "sync" ? t("Connected accounts") : null))
+      ? (signInTabs.find(({ key }) => key === signInTab && key !== "access")?.label ?? null)
       : tab === "lists" && listTab === "alerts"
         ? t("Alerts")
         : tab === "lists" && listTab === "hidden"
@@ -180,8 +193,6 @@ export default function ViewerProfile() {
           : null;
   usePageTitle(activeViewer ? [t("Viewers"), viewerName(activeViewer), tabTitle, subTitle] : null);
   const setTab = (next: string) => navigate(`/viewers/${id}/${next}`);
-  // Hooks run before the loading and error returns below.
-  const boot = useAppOptional()?.boot;
   const plexConnected = boot?.plexEnabled !== false;
 
   const refresh = async () => {
@@ -320,7 +331,7 @@ export default function ViewerProfile() {
         <ViewerPlayback key={`${id}:${settingsRev}`} viewer={v} />
       ) : tab === "sign-in" ? (
         <div className="space-y-6">
-          <PageSubtabs
+          <SubtabNav
             ariaLabel={t("Sign-in and devices sections")}
             active={signInTab}
             onSelect={(next) =>
@@ -333,16 +344,22 @@ export default function ViewerProfile() {
                 { preventScrollReset: true },
               )
             }
-            tabs={[
-              { key: "access", label: t("Access & devices") },
-              { key: "sync", label: t("Connected accounts") },
-              ...loginTabs,
-            ]}
+            tabs={signInTabs}
+            actions={
+              signInTab === "api-tokens" ? (
+                <CreateOwnerAPITokenButton
+                  key={id}
+                  onCreated={() => setTokenRevision((revision) => revision + 1)}
+                />
+              ) : null
+            }
           />
-          {loginApps.error ? (
+          {loginApps.error && signInTab !== "api-tokens" ? (
             <ErrorPanel error={loginApps.error} onRetry={() => void loginApps.reload()} />
           ) : null}
-          {signInTab === "sync" ? (
+          {signInTab === "api-tokens" ? (
+            <OwnerAPITokens key={id} revision={tokenRevision} />
+          ) : signInTab === "sync" ? (
             <ViewerAccountSync key={id} viewer={v} />
           ) : activeLogin ? (
             <XtreamLogins

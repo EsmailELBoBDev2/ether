@@ -27,6 +27,7 @@ import {
 import { matchesCatalogFilter } from "./catalogFilter";
 import { createOnAirMock } from "./onair";
 import { createVelaSkinsMock } from "./velaSkins";
+import type { OwnerAPIToken } from "../pages/viewers/OwnerAPITokens";
 /**
  * In-memory fake of the Ether admin API. Used by `vite --mode mock` and by the
  * tests; never shipped. It evaluates collection rules against a generated
@@ -753,6 +754,25 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const ownerAPITokens: OwnerAPIToken[] = [
+    {
+      id: "mock-status",
+      name: "Home dashboard",
+      scope: "read",
+      createdAt: Date.now() - 10 * dayMs,
+      lastUsed: Date.now() - 3600000,
+      expiresAt: Date.now() + 20 * dayMs,
+    },
+    {
+      id: "mock-sync",
+      name: "Nightly library refresh",
+      scope: "full",
+      createdAt: Date.now() - 3 * dayMs,
+      lastUsed: 0,
+      expiresAt: Date.now() + 27 * dayMs,
+    },
+  ];
   let portalLogin: { username: string; password: string } | undefined;
   let nextMediaServer = 4;
   let mediaServers = [
@@ -1302,6 +1322,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       authRequired: false,
       serverName: "Living Room Ether",
       signInMethods: ["local", "plex"],
+      ownerApiTokens: true,
       ...opts.bootstrap,
     } as Bootstrap,
     config: {
@@ -4861,6 +4882,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     const q = url.searchParams;
     const seg = p.split("/").filter(Boolean);
+    if (seg[0] === "owner-api-tokens") {
+      if (method === "GET") return json({ tokens: ownerAPITokens });
+      if (method === "POST") {
+        const input = body as Pick<OwnerAPIToken, "name" | "scope" | "expiresAt">;
+        const record = { ...input, id: crypto.randomUUID(), createdAt: Date.now(), lastUsed: 0 };
+        ownerAPITokens.unshift(record);
+        return json({ record, token: "eg1_owner.example-token-for-mock-preview" }, 201);
+      }
+      if (method === "DELETE") {
+        const index = ownerAPITokens.findIndex((token) => token.id === seg[1]);
+        if (index < 0) return json({ code: "owner_api_not_found" }, 404);
+        ownerAPITokens.splice(index, 1);
+        return new Response(null, { status: 204 });
+      }
+    }
     if (seg[0] === "posters" && seg[1] === "status")
       return json({
         uploaded: uploadedPosters,

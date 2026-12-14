@@ -227,6 +227,9 @@ WHERE table_schema = current_schema() AND table_name = 'cluster_nodes' AND colum
 // them with the console sign-ins and revokes them on sign-out everywhere,
 // so the console creates none until every live node has been updated.
 func (a *App) ownerAPIUnderstood(ctx context.Context) error {
+	if a.cluster == nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, leaseOpTimeout)
 	defer cancel()
 	nodes, err := a.cluster.AllNodes(ctx)

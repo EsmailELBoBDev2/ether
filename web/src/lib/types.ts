@@ -978,6 +978,7 @@ export interface SetupStatus {
 export interface Bootstrap {
   /** Set when a administrator (not the owner) is signed in. */
   admins?: AdminsSession | null;
+  ownerApiTokens?: boolean;
   capabilities?: Record<string, boolean>;
   locked?: string[];
   environmentLocks?: Record<string, string>;

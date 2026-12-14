@@ -303,8 +303,8 @@ func (h *Handler) flowsRoutes(mux *route.Mux, ownerRoutes []route.Route) []route
 	}
 	handler := api.Handler()
 	owner := h.requireAuth(route.StripPrefix("/api/flows", handler).ServeHTTP)
-	mux.Handle("/api/flows", owner)
-	mux.Handle("/api/flows/", owner)
+	mux.Handle("/api/flows", route.Mount(owner))
+	mux.Handle("/api/flows/", route.Mount(owner))
 	return appendMountedRoutes(ownerRoutes, "/api/flows", handler)
 }
 

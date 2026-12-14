@@ -547,7 +547,7 @@ func (s *Service) ownerHandler(logos channelLogoFetcher) http.Handler {
 		ps, err := s.scheduleWithStrips(r.Context(), s.graphicsChannel(c), from, until)
 		ownerResult(w, ps, err)
 	})
-	return route.Wrap(r, gzipResponses)
+	return route.Wrap(route.OpaqueChi(r), gzipResponses)
 }
 
 // guideChannelIDs reads the optional channels filter. The whole lineup stays

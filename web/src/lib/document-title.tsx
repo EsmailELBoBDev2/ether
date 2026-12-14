@@ -148,6 +148,8 @@ function resolveBuiltinSubparts(
       if (subtab) parts.push(subtab);
       if (section === "sign-in" && query.get("signin") === "sync") {
         parts.push(t("Connected accounts"));
+      } else if (section === "sign-in" && query.get("signin") === "api-tokens") {
+        parts.push(t("API tokens"));
       } else if (section === "lists") {
         const listTab = query.get("list");
         if (listTab === "alerts") parts.push(t("Alerts"));

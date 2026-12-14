@@ -143,6 +143,9 @@ func grantHash(credential string) (string, bool) {
 		return "", false
 	}
 	encoded := strings.TrimPrefix(credential, grantPrefix)
+	if IsOwnerAPICredential(credential) {
+		encoded = strings.TrimPrefix(credential, ownerAPIPrefix)
+	}
 	b, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil || len(b) != 32 || base64.RawURLEncoding.EncodeToString(b) != encoded {
 		return "", false

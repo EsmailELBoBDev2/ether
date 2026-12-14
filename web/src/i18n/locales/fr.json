@@ -1795,6 +1795,7 @@
     "one": "{count} téléchargement aujourd’hui · aucune limite quotidienne définie",
     "other": "{count} téléchargements aujourd’hui · aucune limite quotidienne définie"
   },
+  "m_046fc817423675": "Point de coupure",
   "m_046ff11d4cf9c4": "Gérer dans Applications",
   "m_0470673a4a1224": "Places de transcodage",
   "m_0472607d4b422e": "Actions pour {row}",

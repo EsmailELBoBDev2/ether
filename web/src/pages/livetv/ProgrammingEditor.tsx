@@ -286,14 +286,10 @@ export function ProgrammingEditor({
           {
             <WeekGrid
               blocks={blocks}
-              onChange={(next) => {
-                onChange({ blocks: next });
-                if (next.length > blocks.length)
-                  setEditing({
-                    kind: "block",
-                    index: next.length - 1,
-                    value: structuredClone(next[next.length - 1]!),
-                  });
+              onChange={(next) => onChange({ blocks: next })}
+              onAdd={(block) => {
+                setError("");
+                setEditing({ kind: "block", index: -1, value: { ...block, id: id() } });
               }}
               selected={editing?.kind === "block" ? editing.index : null}
               onSelect={(i) => {
@@ -1249,7 +1245,8 @@ function SmartFilter({
   onChange: (patch: Record<string, unknown>) => void;
 }) {
   const decade = typeof filter?.yearFrom === "number" ? String(filter.yearFrom) : "";
-  const keywords = Array.isArray(filter?.keywords) ? (filter.keywords as string[]).join(", ") : "";
+  const [keywordInput, setKeywordInput] = useState<string>();
+  const keywords = Array.isArray(filter?.keywords) ? filter.keywords.join(", ") : "";
   const minutes = (value: unknown) => {
     const n = Number(value);
     if (!n) return "";
@@ -1311,15 +1308,18 @@ function SmartFilter({
       >
         <Input
           id="smart-keyword"
-          value={keywords}
-          onChange={(e) =>
+          value={keywordInput ?? keywords}
+          onBlur={() => setKeywordInput(undefined)}
+          onChange={(e) => {
+            const raw = e.currentTarget.value;
+            setKeywordInput(raw);
             onChange({
-              keywords: e.currentTarget.value
+              keywords: raw
                 .split(",")
                 .map((s) => s.trim())
                 .filter(Boolean),
-            })
-          }
+            });
+          }}
           placeholder={t("space, heist")}
         />
       </Field>

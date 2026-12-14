@@ -1753,6 +1753,7 @@
     "one": "{count} nedladdning i dag · ingen daglig gräns satt",
     "other": "{count} nedladdningar i dag · ingen daglig gräns satt"
   },
+  "m_046fc817423675": "Pauspunkt",
   "m_046ff11d4cf9c4": "Hantera i Appar",
   "m_0470673a4a1224": "Omkodningsplatser",
   "m_0472607d4b422e": "Åtgärder för {row}",

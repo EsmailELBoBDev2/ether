@@ -761,48 +761,38 @@ func (i *instance) progress(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", 400)
 		return
 	}
+	hasSample := b.Sequence != 0 || b.Position != nil || b.Paused != nil
+	var sample frontend.ProgressSample
+	if hasSample || !stop {
+		if b.Sequence == 0 || b.Position == nil || b.Paused == nil || !frontend.ValidProgressPosition(*b.Position) {
+			http.Error(w, "Bad Request", 400)
+			return
+		}
+		sample = frontend.ProgressSample{InstallationID: b.InstallationID, Sequence: b.Sequence, PositionSeconds: *b.Position, Paused: *b.Paused, Stop: stop}
+	}
 	access := frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: "silo"}
 	sessionID := r.PathValue("session")
-	if info, ok := i.catchUpSession(r, v, sessionID); ok {
-		// The airing's watch state is saved after the tune is released or
-		// kept alive; it does not need the session.
-		if stop {
-			_ = i.host.LiveTV.Stop(r.Context(), sessionID, v)
-			i.catchUpProgress(r, v, info, b.Position, b.Paused, true)
-			reply(w, 200, map[string]any{"outcome": "stopped", "stop_id": b.StopID})
-		} else if b.Sequence == 0 || b.Position == nil || b.Paused == nil || *b.Position < 0 {
-			http.Error(w, "Bad Request", 400)
-		} else if archive, ok := i.host.LiveTV.(frontend.LiveCatchUp); ok {
-			if err := archive.TouchLiveSession(r.Context(), v, sessionID); err != nil {
-				i.playbackError(w, v, err, r.Header.Get("Accept-Language"))
-				return
-			}
-			i.catchUpProgress(r, v, info, b.Position, b.Paused, false)
-			reply(w, 200, map[string]any{"outcome": "applied", "accepted": map[string]any{"position": *b.Position, "sequence": b.Sequence, "is_paused": *b.Paused}})
-		}
-		return
-	}
-	hasSample := b.Sequence != 0 || b.Position != nil || b.Paused != nil
-	if !hasSample && stop {
+	var outcome frontend.ReportOutcome
+	if commands, info, release, found := i.lockCatchUpCommands(access, sessionID); found {
+		defer release()
+		outcome, err = i.reportCatchUp(r.Context(), access, sessionID, commands, info, sample, stop, b.StopID)
+	} else if !hasSample {
 		if err = i.host.Sessions.Stop(r.Context(), access, sessionID); err != nil {
 			http.Error(w, "Unavailable", 503)
 			return
 		}
-		reply(w, 200, map[string]any{"outcome": "stopped", "stop_id": b.StopID})
-		return
+		outcome = frontend.ReportApplied
+	} else if reporter, ok := i.host.Sessions.(frontend.SampleReporter); ok {
+		outcome, err = reporter.ReportSample(r.Context(), access, sessionID, sample)
+	} else {
+		err = frontend.ErrNotAvailable
 	}
-	if b.Sequence == 0 || b.Position == nil || b.Paused == nil || *b.Position < 0 || math.IsNaN(*b.Position) || math.IsInf(*b.Position, 0) || *b.Position > float64((1<<63-1)/int64(time.Second)) {
+	if errors.Is(err, frontend.ErrInvalidCatchUpRange) {
 		http.Error(w, "Bad Request", 400)
 		return
 	}
-	reporter, ok := i.host.Sessions.(frontend.SampleReporter)
-	if !ok {
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	outcome, err := reporter.ReportSample(r.Context(), access, sessionID, frontend.ProgressSample{InstallationID: b.InstallationID, Sequence: b.Sequence, PositionSeconds: *b.Position, Paused: *b.Paused, Stop: stop})
 	if err != nil {
-		playbackError(w, err)
+		i.playbackError(w, v, err, r.Header.Get("Accept-Language"))
 		return
 	}
 	if outcome == frontend.ReportConflict {
@@ -810,7 +800,7 @@ func (i *instance) progress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := map[string]any{"outcome": outcome}
-	if outcome == frontend.ReportApplied || outcome == frontend.ReportReplayed {
+	if hasSample && (outcome == frontend.ReportApplied || outcome == frontend.ReportReplayed) {
 		response["accepted"] = map[string]any{"position": *b.Position, "sequence": b.Sequence, "is_paused": *b.Paused}
 	}
 	if stop && (outcome == frontend.ReportApplied || outcome == frontend.ReportReplayed) {
@@ -1050,8 +1040,9 @@ func (i *instance) playbackReplan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("session")
-	if info, ok := i.catchUpSession(r, v, id); ok {
-		i.replanCatchUp(w, r, v, info, b)
+	if commands, info, release, found := i.lockCatchUpCommands(frontend.SessionAccess{Viewer: v, Device: device(r), Protocol: "silo"}, id); found {
+		defer release()
+		i.replanCatchUp(w, r, v, commands, info, b, raw)
 		return
 	}
 	if !i.ownsSession(r.Context(), v, device(r), id) {

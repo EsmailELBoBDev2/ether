@@ -120,6 +120,14 @@ func (h liveTVHost) catchUpInProgress(ctx context.Context, u *core.User, offset,
 // player stops there (a resumed play reports 0 before it seeks). Each write is
 // one statement, so concurrent reports cannot lose an update.
 func (h liveTVHost) CatchUpProgress(ctx context.Context, u *frontend.Viewer, id string, offset, duration time.Duration, st string, resumeAfter time.Duration) error {
+	return h.catchUpProgress(ctx, u, id, offset, duration, st, resumeAfter, false)
+}
+
+func (h liveTVHost) WriteCatchUpSample(ctx context.Context, u *frontend.Viewer, id string, offset time.Duration, st string) error {
+	return h.catchUpProgress(ctx, u, id, offset, 0, st, 0, true)
+}
+
+func (h liveTVHost) catchUpProgress(ctx context.Context, u *frontend.Viewer, id string, offset, duration time.Duration, st string, resumeAfter time.Duration, strict bool) error {
 	reported := h.s.clockNow()
 	ctx, cancel := catchUpWriteContext(ctx)
 	defer cancel()
@@ -138,7 +146,10 @@ func (h liveTVHost) CatchUpProgress(ctx context.Context, u *frontend.Viewer, id 
 		dur = duration
 	}
 	offset = max(offset, 0)
-	if dur > 0 && offset-dur > 2*time.Second {
+	if !frontend.CatchUpProgressInRange(offset, dur) {
+		if strict {
+			return frontend.ErrInvalidCatchUpRange
+		}
 		return nil
 	}
 	if dur > 0 {

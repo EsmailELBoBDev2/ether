@@ -91,3 +91,13 @@ func ArchiveFlags(days int, start, end, now time.Time) (catchUp, startOver bool)
 	}
 	return !end.After(now), end.After(now)
 }
+
+// CatchUpSampleWriter persists an airing sample and reports out-of-range
+// positions that legacy timelines intentionally ignore.
+type CatchUpSampleWriter interface {
+	WriteCatchUpSample(context.Context, *Viewer, string, time.Duration, string) error
+}
+
+func CatchUpProgressInRange(offset, duration time.Duration) bool {
+	return duration <= 0 || offset-duration <= 2*time.Second
+}

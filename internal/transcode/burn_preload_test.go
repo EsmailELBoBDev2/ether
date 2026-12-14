@@ -99,6 +99,11 @@ func TestBurnPreloadGraceOnlyBeforeFirstFrame(t *testing.T) {
 	if !stalledAfter(s, r) {
 		t.Fatal("run with frames kept the preload grace")
 	}
+	s, r, _ = burnWatchSession(t, true, true, 40*time.Second, 0)
+	r.produced = 1
+	if !stalledAfter(s, r) {
+		t.Fatal("run with a segment kept the preload grace")
+	}
 	s, r, _ = burnWatchSession(t, false, true, 40*time.Second, 0)
 	if !stalledAfter(s, r) {
 		t.Fatal("run without text burn got the preload grace")
@@ -107,16 +112,25 @@ func TestBurnPreloadGraceOnlyBeforeFirstFrame(t *testing.T) {
 
 func TestBurnPreloadHardwareStartupKeepsHW(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		burn    bool
-		flowing bool
-		failed  bool
-	}{{"burn flowing", true, true, false}, {"burn stopped", true, false, true}, {"no burn", false, true, true}} {
+		name         string
+		burn         bool
+		flowing      bool
+		disableStall bool
+		failed       bool
+	}{
+		{name: "burn flowing", burn: true, flowing: true},
+		{name: "burn flowing with stall detection disabled", burn: true, flowing: true, disableStall: true},
+		{name: "burn stopped", burn: true, failed: true},
+		{name: "no burn", flowing: true, failed: true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, r, _ := burnWatchSession(t, tc.burn, tc.flowing, 20*time.Second, 0)
 			s.proto = "dash"
 			s.m.opts.manifestWait = 10 * time.Second
 			s.m.opts.segmentTimeout = 10 * time.Second
+			if tc.disableStall {
+				s.m.opts.stallTimeout = 0
+			}
 			r.hw = true
 			var w runWatchdog
 			w.check(s, r)

@@ -195,8 +195,12 @@ func trackConsumedInput(input string, lease core.EncoderInputLease) consumedInpu
 	return consumedInput{lease: wrote}
 }
 
-func (in consumedInput) flowing(now time.Time, timeout time.Duration) bool {
-	return in.lease != nil && in.lease.EncoderInputWroteSince(now.Add(-timeout/2))
+func (in consumedInput) flowing(now, started time.Time, timeout time.Duration) bool {
+	since := now.Add(-timeout / 2)
+	if started.After(since) {
+		since = started
+	}
+	return in.lease != nil && in.lease.EncoderInputWroteSince(since)
 }
 
 func (in decodeInput) flowing(now time.Time, timeout time.Duration) bool {

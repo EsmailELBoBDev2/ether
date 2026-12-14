@@ -218,7 +218,7 @@ export default function Activity() {
                 <ActivitySearch
                   className="min-w-40 max-w-72 flex-[1_1_12rem]"
                   label={t("Search play history")}
-                  placeholder={t("Find a title, viewer or device…")}
+                  placeholder={t("Search plays")}
                   draftRef={searchDraft}
                 />
                 <ViewingFilters

@@ -40,7 +40,7 @@ export function ActivitySearch({
       <Input
         ref={input}
         type="search"
-        className="h-8 ps-9 pe-9 [&::-webkit-search-cancel-button]:hidden"
+        className={cn("h-8 ps-9 [&::-webkit-search-cancel-button]:hidden", draft ? "pe-9" : "pe-3")}
         aria-label={label}
         placeholder={placeholder}
         value={draft}

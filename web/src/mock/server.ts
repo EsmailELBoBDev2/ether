@@ -70,6 +70,7 @@ import type {
   EtherUser,
   JoinTokenInfo,
   LogEntry,
+  Indexer,
   IndexerOrder,
   PluginIndexerRow,
 } from "../lib/types";

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -75,6 +76,10 @@ func TestAbandonedBudgetLeaseExpiresWithoutReclaimingFreshPeer(t *testing.T) {
 	clock.add(defaultBudgetLeaseTimeout + budgetLeaseGrace - time.Minute)
 	m := NewManager(db, []config.Indexer{cfg}, opts)
 	defer m.Close()
+	var expired int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM newznab_budget_leases WHERE expires_at<=?`, clock.now().UnixNano()).Scan(&expired); err != nil || expired != 0 {
+		t.Fatalf("startup left %d expired leases: %v", expired, err)
+	}
 	current := m.Clients()[0]
 	if r, err := current.Remaining(ctx); err != nil || r.HitsUsed != 0 || r.HitsRemaining != 1 {
 		t.Fatalf("startup should recover only the expired slot: %+v, %v", r, err)

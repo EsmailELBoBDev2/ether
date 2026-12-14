@@ -228,8 +228,8 @@ func readBudgetSnapshotForDay(ctx context.Context, db budgetQueryer, ep quotaEnd
 }
 
 type budgetCeiling struct {
-	metric, column string
-	limit          int
+	metric string
+	limit  int
 }
 
 type budgetCeilings [3]budgetCeiling
@@ -240,9 +240,9 @@ func requestCeilings(kind string, limit, totalLimit, feedLimit int) budgetCeilin
 		column = "grabs"
 	}
 	return budgetCeilings{
-		{column, column, limit},
-		{"combined", "hits+grabs", totalLimit},
-		{"feed", "feed_hits", feedLimit},
+		{column, limit},
+		{"combined", totalLimit},
+		{"feed", feedLimit},
 	}
 }
 

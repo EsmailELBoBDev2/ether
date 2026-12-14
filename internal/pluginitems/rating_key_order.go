@@ -9,41 +9,65 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+const collectionRatingKeyVersion = 71
+
+func pluginRatingKeySQL(seq string) string {
+	return fmt.Sprintf("%d + %s", core.PluginKeyOffset, seq)
+}
+
+func collectionRatingKeySQL(partKey, sourceSeq string) string {
+	return "CASE WHEN " + partKey + ">0 THEN " + partKey + " ELSE " + pluginRatingKeySQL(sourceSeq) + " END"
+}
+
+func backfillCollectionRatingKeys(ctx context.Context, tx *sql.Tx) error {
+	const sourceSeq = `(SELECT i.seq FROM plugin_items i WHERE i.item_ref=r.source_ref)`
+	_, err := tx.ExecContext(ctx, `UPDATE plugin_collection_items AS r SET rating_key=COALESCE(`+
+		collectionRatingKeySQL("r.part_key", sourceSeq)+`,0)`)
+	return err
+}
+
 func init() {
-	const component = "pluginitems_rating_key_order"
-	store.RegisterAfter(component, "pluginitems")
-	// Ordinary items expose PluginKeyOffset+seq. A collection pick may
-	// instead expose its part's own rating key, so index the resolved key.
-	backfill := fmt.Sprintf(`UPDATE plugin_collection_items SET rating_key=CASE WHEN part_key>0 THEN part_key
-    ELSE COALESCE((SELECT %d+i.seq FROM plugin_items i WHERE i.item_ref=plugin_collection_items.source_ref),0) END;`, core.PluginKeyOffset)
-	schema := `
-CREATE INDEX plugin_items_library_seq ON plugin_items(library_id,seq);
-CREATE INDEX plugin_items_parent_seq ON plugin_items(library_id,parent_ref,seq);
-CREATE INDEX plugin_items_level_seq ON plugin_items(library_id,level,seq);
-ALTER TABLE plugin_collection_items ADD COLUMN rating_key BIGINT NOT NULL DEFAULT 0;
-` + backfill + `
-CREATE INDEX plugin_collection_rating_key_page ON plugin_collection_items(collection_id,library_id,rating_key) WHERE live=1;
-`
-	store.RegisterRestore(component, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		return func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, backfill)
-			return err
-		}, nil
+	// Keep the old migration receipt readable for databases and backups made
+	// with the preview branch. Version 71 owns the schema on both engines.
+	const legacyComponent = "pluginitems_rating_key_order"
+	store.RegisterAfter(legacyComponent, "pluginitems")
+	store.Register(legacyComponent, 1, "SELECT 1;")
+
+	store.Register("pluginitems", collectionRatingKeyVersion, "SELECT 1;")
+	store.RegisterSQLiteApply("pluginitems", collectionRatingKeyVersion, installCollectionRatingKeys(store.SQLite))
+	store.RegisterPostgresApply("pluginitems", collectionRatingKeyVersion, installCollectionRatingKeys(store.Postgres))
+	store.RegisterRestore(legacyComponent, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		return backfillCollectionRatingKeys, nil
 	})
-	// A picked item can disappear and later be synced with a new sequence.
-	refresh := fmt.Sprintf(`UPDATE plugin_collection_items SET rating_key=%d+NEW.seq WHERE source_ref=NEW.item_ref AND part_key=0;`, core.PluginKeyOffset)
-	store.Register(component, 1, schema+`
-CREATE TRIGGER plugin_collection_rating_key_insert AFTER INSERT ON plugin_items
-BEGIN `+refresh+` END;
-`)
-	store.RegisterDialect(component, 1, store.Postgres, schema+`
-CREATE FUNCTION plugin_sync_collection_rating_key() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    `+refresh+`
-    RETURN NULL;
-END;
-$$;
-CREATE TRIGGER plugin_collection_rating_key_insert AFTER INSERT ON plugin_items
-FOR EACH ROW EXECUTE FUNCTION plugin_sync_collection_rating_key();
-`)
+}
+
+func installCollectionRatingKeys(dialect store.Dialect) func(context.Context, *sql.Tx) error {
+	// A picked source can return with a new sequence. Set its key in the
+	// existing projection write that makes the pick live again.
+	update := collectionEntryUpdate(",\n    rating_key=" + collectionRatingKeySQL("part_key", "NEW.seq"))
+	triggers := `DROP TRIGGER IF EXISTS plugin_collection_rating_key_insert;` + sqlitePickedCollectionInsert(update)
+	if dialect == store.Postgres {
+		triggers = `
+DROP TRIGGER IF EXISTS plugin_collection_rating_key_insert ON plugin_items;
+DROP FUNCTION IF EXISTS plugin_sync_collection_rating_key();
+` + postgresCollectionEntrySync(update)
+	}
+	return func(ctx context.Context, tx *sql.Tx) error {
+		if !hasColumnTx(ctx, tx, dialect, "plugin_collection_items", "rating_key") {
+			if _, err := tx.ExecContext(ctx, `ALTER TABLE plugin_collection_items ADD COLUMN rating_key BIGINT NOT NULL DEFAULT 0`); err != nil {
+				return err
+			}
+			if err := backfillCollectionRatingKeys(ctx, tx); err != nil {
+				return err
+			}
+		}
+		const indexes = `
+CREATE INDEX IF NOT EXISTS plugin_items_library_seq ON plugin_items(library_id,seq);
+CREATE INDEX IF NOT EXISTS plugin_items_parent_seq ON plugin_items(library_id,parent_ref,seq);
+CREATE INDEX IF NOT EXISTS plugin_items_level_seq ON plugin_items(library_id,level,seq);
+CREATE INDEX IF NOT EXISTS plugin_collection_rating_key_page ON plugin_collection_items(collection_id,library_id,rating_key) WHERE live=1;
+`
+		_, err := tx.ExecContext(ctx, indexes+triggers)
+		return err
+	}
 }

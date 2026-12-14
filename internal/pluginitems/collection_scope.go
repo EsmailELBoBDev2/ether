@@ -221,11 +221,10 @@ func collectionEntryJoin(isPG bool, from string) string {
 const collectionPartKeySQL = "r.part_key"
 
 func memberKeySQL(collection bool) string {
-	key := fmt.Sprintf("%d + i.seq", core.PluginKeyOffset)
 	if collection {
-		return "CASE WHEN " + collectionPartKeySQL + ">0 THEN " + collectionPartKeySQL + " ELSE " + key + " END"
+		return collectionRatingKeySQL(collectionPartKeySQL, "i.seq")
 	}
-	return key
+	return pluginRatingKeySQL("i.seq")
 }
 
 // memberCursorRef matches the collection index tie-breaker. It is only

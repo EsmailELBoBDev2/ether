@@ -32,6 +32,8 @@ import (
 const Redacted = "••••"
 
 func init() {
+	store.Register("watchlist", 12, `CREATE INDEX watchlist_membership_order ON watchlist_items(user_id,added DESC,item_key,source);`)
+
 	store.Register("watchlist", 1, `
 CREATE TABLE watchlist_settings(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);
 CREATE TABLE watchlist_items(user_id INTEGER NOT NULL,item_key INTEGER NOT NULL,source TEXT NOT NULL,title TEXT NOT NULL,added INTEGER NOT NULL,checked INTEGER NOT NULL DEFAULT 0,available INTEGER NOT NULL DEFAULT 0,notified INTEGER NOT NULL DEFAULT 0,warmed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,item_key,source));

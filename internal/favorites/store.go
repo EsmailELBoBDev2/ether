@@ -272,10 +272,15 @@ func (s *Service) Has(ctx context.Context, viewer *core.User, subject Subject) (
 // primary-key prefix, and whether that is all of them. It is a filter's
 // candidate set: callers still apply visibility to what it names.
 func (s *Service) TitleKeys(ctx context.Context, viewer *core.User, limit int) ([]core.RatingKey, bool, error) {
-	if viewer == nil || viewer.ID <= 0 || limit <= 0 {
+	return s.TitleKeysPage(ctx, viewer, 0, limit)
+}
+
+// TitleKeysPage returns a window of title identities and whether it ends the list.
+func (s *Service) TitleKeysPage(ctx context.Context, viewer *core.User, offset, limit int) ([]core.RatingKey, bool, error) {
+	if viewer == nil || viewer.ID <= 0 || offset < 0 || limit <= 0 {
 		return nil, false, ErrForbidden
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT subject_id FROM favorites_items WHERE viewer_id=? AND kind=? LIMIT ?`, viewer.ID, string(KindTitle), limit+1)
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT subject_id FROM favorites_items WHERE viewer_id=? AND kind=? ORDER BY subject_id LIMIT ? OFFSET ?`, viewer.ID, string(KindTitle), limit+1, offset)
 	if err != nil {
 		return nil, false, err
 	}
@@ -286,9 +291,11 @@ func (s *Service) TitleKeys(ctx context.Context, viewer *core.User, limit int) (
 		if err := rows.Scan(&id); err != nil {
 			return nil, false, err
 		}
-		if key, err := core.ParseRatingKey(id); err == nil {
-			out = append(out, key)
+		key, err := core.ParseRatingKey(id)
+		if err != nil {
+			return nil, false, err
 		}
+		out = append(out, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err

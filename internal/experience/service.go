@@ -51,10 +51,14 @@ type ServiceDeps struct {
 	BuiltinNative       func(core.MediaType) string
 
 	// BeginPeopleRead supplies fresh, fenced policy facts for the optional People API.
-	BeginPeopleRead     func(context.Context, *core.User) (PeopleRead, error)
-	NotInterestedSource func(context.Context, *core.User) ([]frontend.NotInterestedEntry, error)
-	ByExternalID        func(context.Context, string, string) (*core.Title, error)
-	ResolveEpisode      func(context.Context, core.RatingKey, int, int) (core.RatingKey, error)
+	BeginPeopleRead       func(context.Context, *core.User) (PeopleRead, error)
+	FavoriteKeysPage      func(context.Context, *core.User, int, int) ([]core.RatingKey, bool, error)
+	WatchlistPage         func(context.Context, *core.User, int, int, string) (frontend.PersonalListPage, error)
+	NotInterestedKeysPage func(context.Context, *core.User, int, int) ([]core.RatingKey, bool, error)
+	NotInterestedEntry    func(context.Context, *core.User, core.RatingKey) (frontend.NotInterestedEntry, error)
+	NotInterestedSource   func(context.Context, *core.User) ([]frontend.NotInterestedEntry, error)
+	ByExternalID          func(context.Context, string, string) (*core.Title, error)
+	ResolveEpisode        func(context.Context, core.RatingKey, int, int) (core.RatingKey, error)
 	// KeysByProviderID resolves one external provider id ("tmdb", "imdb",
 	// "tvdb", case-insensitive) to candidate rating keys via indexed lookup,
 	// never scanning the catalogue.

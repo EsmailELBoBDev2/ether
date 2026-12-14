@@ -1880,6 +1880,9 @@ func (s *Service) NotInterestedItem(ctx context.Context, viewer *core.Viewer, _ 
 	if _, err = s.item(ctx, v, key); err != nil {
 		return frontend.NotInterestedEntry{}, err
 	}
+	if s.d.NotInterestedEntry != nil {
+		return s.d.NotInterestedEntry(ctx, v, key)
+	}
 	if s.d.NotInterestedSource == nil {
 		return frontend.NotInterestedEntry{}, core.ErrNotAvailable
 	}

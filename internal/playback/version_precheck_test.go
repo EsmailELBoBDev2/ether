@@ -132,23 +132,65 @@ func TestPickedVersionPrecheckMakesNoWarmEntryAndIsGated(t *testing.T) {
 	expectNoPrecheck(t, pre)
 }
 
-// A real Jellyfin Play (playback delivery) joins a detail warm-up that is
-// still running with Play's own selection inputs, as Emby, Plex and Vela do,
-// instead of resolving again beside it.
+type playRaceResolver struct {
+	core.Resolver
+	warmStarted chan struct{}
+	releaseWarm chan struct{}
+	playStarted chan struct{}
+	playStopped chan struct{}
+}
+
+func (r *playRaceResolver) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
+	if core.IndexerPurpose(ctx) == core.IndexerPurposeWarmup {
+		r.warmStarted <- struct{}{}
+		select {
+		case <-r.releaseWarm:
+			return r.Resolver.Resolve(ctx, req)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	r.playStarted <- struct{}{}
+	<-ctx.Done()
+	close(r.playStopped)
+	return nil, ctx.Err()
+}
+
 func TestJellyfinPlayJoinsRunningDetailWarm(t *testing.T) {
 	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
-	h.resolver.mu.Lock()
-	h.resolver.delay = 150 * time.Millisecond
-	h.resolver.mu.Unlock()
+	resolver := &playRaceResolver{
+		Resolver: h.resolver, warmStarted: make(chan struct{}, 1), releaseWarm: make(chan struct{}),
+		playStarted: make(chan struct{}, 1), playStopped: make(chan struct{}),
+	}
+	h.m.deps.Resolver = resolver
 	caps := defaultCaps("jf-join")
 	caps.Protocol = "jellyfin"
 	user := &core.User{ID: 44, Username: "jf"}
-	if !h.m.Prewarm(context.Background(), user, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if !h.m.Prewarm(ctx, user, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
 		t.Fatal("detail warm skipped")
 	}
-	ps, err := h.m.PrepareSurface(core.WithPlaybackDelivery(context.Background()), user, movieKey, caps, "", false)
-	if err != nil || ps.Resolution.Release.ID != "r1" {
+	select {
+	case <-resolver.warmStarted:
+	case <-ctx.Done():
+		t.Fatal("warm-up never started resolving")
+	}
+	go func() {
+		select {
+		case <-resolver.playStarted:
+			close(resolver.releaseWarm)
+		case <-ctx.Done():
+		}
+	}()
+	ps, err := h.m.PrepareSurface(core.WithPlaybackDelivery(ctx), user, movieKey, caps, "", false)
+	if err != nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
 		t.Fatalf("Play = %+v, %v", ps, err)
+	}
+	select {
+	case <-resolver.playStopped:
+	default:
+		t.Fatal("warm-up won without canceling Play's competing resolve")
 	}
 	if resolves, probes := counts(h); resolves != 1 || probes != 1 || h.engine.openCount() != 1 {
 		t.Fatalf("Jellyfin Play repeated warm work: resolves=%d probes=%d opens=%d", resolves, probes, h.engine.openCount())

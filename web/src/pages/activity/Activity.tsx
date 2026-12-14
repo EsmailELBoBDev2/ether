@@ -110,6 +110,34 @@ export default function Activity() {
       base="/activity"
       tabs={tabs.map((tab) => (tab.key === "now" && live ? { ...tab, count: live } : tab))}
       active={tab}
+      status={
+        tab === "now" ? (
+          <div className="space-y-2 empty:hidden">
+            {transcoder.data?.playbackError || transcoder.data?.notice ? (
+              transcoder.data.noticeInformational && !transcoder.data.playbackError ? (
+                <p className="text-sm text-fg-muted">{transcoder.data.notice}</p>
+              ) : (
+                <p role="alert" className="text-sm text-danger">
+                  {transcoder.data.playbackError || transcoder.data.notice}
+                </p>
+              )
+            ) : null}
+            {sessions.error && sessions.data && (
+              <p role="alert" className="text-sm text-danger">
+                {t("Activity could not be refreshed. Showing the previous sessions.")}
+              </p>
+            )}
+            {truncated && (
+              <p className="text-sm text-fg-muted">{t("Showing the first 200 assignments.")}</p>
+            )}
+            {uploadUsage ? (
+              <p className="break-words text-sm text-info">
+                {t("Limited by upload budget")} · {uploadUsage}
+              </p>
+            ) : null}
+          </div>
+        ) : null
+      }
       // Every tab keeps its filters here, so its four KPIs open the page at the same place.
       tabActions={
         tab === "now" ? (
@@ -127,31 +155,7 @@ export default function Activity() {
       }
     >
       {tab === "now" ? (
-        <>
-          {transcoder.data?.playbackError || transcoder.data?.notice ? (
-            transcoder.data.noticeInformational && !transcoder.data.playbackError ? (
-              <p className="text-sm text-fg-muted">{transcoder.data.notice}</p>
-            ) : (
-              <p role="alert" className="text-sm text-danger">
-                {transcoder.data.playbackError || transcoder.data.notice}
-              </p>
-            )
-          ) : null}
-          {sessions.error && sessions.data && (
-            <p role="alert" className="text-sm text-danger">
-              {t("Activity could not be refreshed. Showing the previous sessions.")}
-            </p>
-          )}
-          {truncated && (
-            <p className="text-sm text-fg-muted">{t("Showing the first 200 assignments.")}</p>
-          )}
-          {uploadUsage ? (
-            <p className="break-words text-sm text-info">
-              {t("Limited by upload budget")} · {uploadUsage}
-            </p>
-          ) : null}
-          <NowPlaying state={sessions} protocol={protocol} view={nowView} />
-        </>
+        <NowPlaying state={sessions} protocol={protocol} view={nowView} />
       ) : tab === "experience" ? (
         <Experience />
       ) : tab === "recommendations" ? (

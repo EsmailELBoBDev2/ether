@@ -205,24 +205,6 @@ function RecordingLists({
 
   return (
     <div className="mx-auto w-full max-w-[90rem] space-y-4 p-4 sm:p-6">
-      <div className="min-w-0 [&>div]:mb-0">
-        <SubtabNav
-          ariaLabel={t("Recordings")}
-          tabs={tabs}
-          active={tab}
-          onSelect={(key) => {
-            if (key === tab) return;
-            onEdit();
-            setParams((current) => {
-              const next = new URLSearchParams(current);
-              if (key === "upcoming") next.delete("tab");
-              else next.set("tab", key);
-              return next;
-            });
-          }}
-          className="flex-wrap"
-        />
-      </div>
       <div className="flex flex-wrap gap-x-6 gap-y-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
         <span className="inline-flex min-w-0 items-center gap-2">
           <Circle
@@ -254,6 +236,24 @@ function RecordingLists({
               : t("{used} used", { used: formatBytes(space.usedBytes) })}
           </span>
         )}
+      </div>
+      <div className="min-w-0 [&>div]:mb-0">
+        <SubtabNav
+          ariaLabel={t("Recordings")}
+          tabs={tabs}
+          active={tab}
+          onSelect={(key) => {
+            if (key === tab) return;
+            onEdit();
+            setParams((current) => {
+              const next = new URLSearchParams(current);
+              if (key === "upcoming") next.delete("tab");
+              else next.set("tab", key);
+              return next;
+            });
+          }}
+          className="flex-wrap"
+        />
       </div>
       {error ? (
         <ErrorPanel

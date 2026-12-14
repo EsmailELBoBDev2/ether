@@ -1,7 +1,7 @@
 import { screenLabel } from "../../lib/screen";
 import { configuredUploadBudgetLabel } from "./UploadBudget";
 import { formatBitrate } from "../../lib/format";
-import { Badge, Button, EmptyState, Select, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, Select, cn, toast } from "@braedonsaunders/appkit-ui";
 import {
   Cpu,
   Gauge,
@@ -62,12 +62,22 @@ function streamTimeLabel(elapsed: number | null, duration: number) {
 }
 
 /** One labelled fact on a stream card; hidden when there's nothing to say. */
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+function Fact({
+  label,
+  wrap = false,
+  children,
+}: {
+  label: string;
+  wrap?: boolean;
+  children: React.ReactNode;
+}) {
   if (children === null || children === undefined || children === "") return null;
   return (
     <div className="min-w-0">
       <dt className="text-[11px] font-medium uppercase tracking-wider text-fg-subtle">{label}</dt>
-      <dd className="mt-0.5 line-clamp-2 break-words text-sm text-fg">{children}</dd>
+      <dd className={cn("mt-0.5 break-words text-sm text-fg", !wrap && "line-clamp-2")}>
+        {children}
+      </dd>
     </div>
   );
 }
@@ -127,7 +137,7 @@ function StreamCard({
         if (isNestedControl(e.target)) return;
         onOpen();
       }}
-      className="cursor-pointer overflow-hidden rounded-2xl border border-border bg-surface shadow-xs transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
+      className="flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-xs transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
     >
       <div className="relative isolate">
         <Artwork
@@ -261,7 +271,7 @@ function StreamCard({
         <Fact label={t("Audio")}>
           <Flow from={s.sourceAudio} to={s.outputAudio} />
         </Fact>
-        <Fact label={t("Bitrate")}>
+        <Fact label={t("Bitrate")} wrap>
           <span className="tabular-nums">{rate}</span>
           {s.bitrateCapSource === "upload_budget" && s.bitrateCapKbps ? (
             <span className="block text-xs text-info">
@@ -283,7 +293,7 @@ function StreamCard({
       ) : null}
       {s.release ? (
         <p
-          className="truncate border-t border-border px-4 py-2 font-mono text-[11px] text-fg-subtle"
+          className="mt-auto truncate border-t border-border px-4 py-2 font-mono text-[11px] text-fg-subtle"
           title={s.release}
         >
           {s.release}

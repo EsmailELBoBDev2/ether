@@ -1222,6 +1222,9 @@ func (a *App) Run(ctx context.Context) error {
 	if next := startupNextStep(cfg, uiURL); next != "" {
 		a.log.Info(next)
 	}
+	if a.registrar != nil {
+		a.registrar.ListenerReady()
+	}
 	// Start plex.tv publication and connectivity checks only after the
 	// front-end sections are registered and the listener gate is open, so
 	// the first servers.xml carries the library list and plex.tv's inbound
@@ -1235,9 +1238,6 @@ func (a *App) Run(ctx context.Context) error {
 		} else if err := a.registrar.Start(ctx); err != nil {
 			a.log.Warn("plex.tv registrar", "err", err)
 		}
-	}
-	if a.registrar != nil {
-		a.registrar.ListenerReady()
 	}
 	a.emitServerStarted()
 	a.notifyLifecycle("server.started", "Ether is online", cfg.Server.FriendlyName+" is ready for connections.")

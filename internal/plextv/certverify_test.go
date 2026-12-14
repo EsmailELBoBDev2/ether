@@ -159,12 +159,18 @@ func TestRegistrarStartupHandshakeIsRecheckedNotReported(t *testing.T) {
 	})
 	cfg := testConfig()
 	cfg.Plex.CertHash = hash
-	r := &Registrar{o: RegistrarOptions{Config: &memConfig{cfg: cfg}, Certs: m, Now: time.Now, CertInterval: 7 * 24 * time.Hour}}
+	const tick = 15 * time.Second
+	r := &Registrar{o: RegistrarOptions{Config: &memConfig{cfg: cfg}, Certs: m, Now: func() time.Time { return now }, Tick: tick}}
 	r.refreshCertTrust(context.Background())
 	if got := m.Info(); got.Verified || got.VerifyReason != "" {
 		t.Fatalf("startup check reported %+v", got)
 	}
 	serving = true
+	r.refreshCertTrust(context.Background())
+	if got := m.Info(); got.Verified || got.VerifyReason != "" {
+		t.Fatalf("second caller repeated the startup check before the next tick: %+v", got)
+	}
+	now = now.Add(tick)
 	r.refreshCertTrust(context.Background())
 	if got := m.Info(); !got.Verified {
 		t.Fatalf("next tick did not clear the startup failure: %+v", got)
@@ -366,5 +372,49 @@ func TestRefreshCertTrustSkipsWhileAnotherRuns(t *testing.T) {
 	r.refreshCertTrust(context.Background())
 	if n := dials.Load(); n == 0 || !m.Info().Verified {
 		t.Fatalf("after release: dials=%d info=%+v", n, m.Info())
+	}
+}
+
+func TestRunCertTrustCancellationDoesNotRecordFailure(t *testing.T) {
+	now := time.Now()
+	const hash = "abc123def456abc123def456abc123de"
+	leaf, pair, roots := testPlexLeaf(t, hash, now, now.Add(time.Hour))
+	m := &CertManager{trustRoots: roots}
+	installLeaf(m, pair, leaf)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dials := 0
+	m.setTrustDial(func(ctx context.Context, _, _ string, _ *tls.Config) error {
+		dials++
+		cancel()
+		return ctx.Err()
+	})
+	cfg := testConfig()
+	cfg.Plex.CertHash = hash
+	r := &Registrar{o: RegistrarOptions{Config: &memConfig{cfg: cfg}, Certs: m, Now: time.Now, Tick: time.Hour}}
+	r.RunCertTrust(ctx)
+	if got := m.Info(); dials != 1 || got.Verified || got.VerifyReason != "" || m.trustPending(got.Fingerprint) || !r.trustAt.IsZero() {
+		t.Fatalf("canceled probe: dials=%d info=%+v checked=%v", dials, got, r.trustAt)
+	}
+}
+
+func TestRefreshCertTrustRechecksWhenSharedIdentityArrives(t *testing.T) {
+	now := time.Now()
+	const hash = "abc123def456abc123def456abc123de"
+	leaf, pair, roots := testPlexLeaf(t, hash, now, now.Add(time.Hour))
+	m := &CertManager{trustRoots: roots}
+	installLeaf(m, pair, leaf)
+	m.setTrustDial(func(context.Context, string, string, *tls.Config) error { return nil })
+	store := &memConfig{cfg: testConfig()}
+	store.cfg.Plex.CertHash = "ffffffffffffffffffffffffffffffff"
+	r := &Registrar{o: RegistrarOptions{Config: store, Certs: m, Now: func() time.Time { return now }}}
+	r.refreshCertTrust(context.Background())
+	if got := m.Info(); got.VerifyReason != CertReasonIdentity {
+		t.Fatalf("certificate with stale expected identity: %+v", got)
+	}
+	store.cfg.Plex.CertHash = hash
+	r.refreshCertTrust(context.Background())
+	if got := m.Info(); !got.Verified {
+		t.Fatalf("certificate with updated expected identity: %+v", got)
 	}
 }

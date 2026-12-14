@@ -1006,27 +1006,12 @@ func checkHostedRuntime(ctx context.Context, rep *Report, man plugins.Manifest, 
 }
 
 func loadOrCompileEntry(entry string, files map[string][]byte) (string, error) {
-	if b, ok := files[entry]; ok {
-		if isTSPath(entry) {
-			srcMap := collectSources(files)
-			js, _, diags := wasm.Compile(srcMap, entry)
-			if err := compileDiagsError(diags); err != nil {
-				return "", err
-			}
-			return string(js), nil
-		}
-		return string(b), nil
-	}
-	tsEntry := findTSEntry(files, entry)
-	if tsEntry == "" {
-		return "", fmt.Errorf("missing entry file %q", entry)
-	}
-	srcMap := collectSources(files)
-	js, _, diags := wasm.Compile(srcMap, tsEntry)
-	if err := compileDiagsError(diags); err != nil {
+	plan, err := planHostedBuild(entry, files)
+	if err != nil {
 		return "", err
 	}
-	return string(js), nil
+	js, _, err := plan.compile(files, "")
+	return string(js), err
 }
 
 type routeFixture struct {

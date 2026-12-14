@@ -122,7 +122,7 @@ func singleHLSParam(query url.Values, key string) string {
 }
 
 // Video aliases can resolve an authenticated or peer-bound session without a
-// redirect. Keep the broker's grant, item and peer checks on the internal hop.
+// redirect. Keep the broker's grant and item checks on the internal hop.
 func (i *instance) serveAliasVideoHLS(w http.ResponseWriter, r *http.Request, item, mediaPath string, vod bool) bool {
 	if item == "" || !strings.HasPrefix(strings.ToLower(r.URL.Path), "/videos/") {
 		return false
@@ -143,10 +143,8 @@ func (i *instance) serveAliasVideoHLS(w http.ResponseWriter, r *http.Request, it
 }
 
 func (i *instance) serveScopedVideoHLS(w http.ResponseWriter, r *http.Request, item, session, grant, resource string, query url.Values, legacy bool) {
-	// Carry the item and verified peer through the broker's media delivery hop.
+	// Carry the item through the broker's media delivery hop.
 	query.Set(frontend.MediaBrowserHLSItemParam, item)
-	peer, _ := frontend.ClientIP(i.identityContext(r))
-	query.Set(frontend.MediaBrowserHLSPeerParam, peer.Unmap().String())
 	forward := r.Clone(r.Context())
 	forward.URL.Path = "/sessions/media/" + session + "/" + grant + "/" + resource
 	forward.URL.RawPath = ""

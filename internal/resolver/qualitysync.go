@@ -146,16 +146,13 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 		return report, err
 	}
 	now := s.deps.Now().UTC()
-	fetchWarnings := len(report.Warnings)
+	var ambiguous bool
 	err := s.deps.Save(func(c *config.Config) error {
 		// Update may re-run this mutation against fresher settings.
 		report.ProfilesUpdated, report.FormatsAdded, report.FormatsUpdated, report.FormatsRemoved = 0, 0, 0, 0
-		report.Warnings = report.Warnings[:fetchWarnings]
-		matches, reserved, ambiguous := matchSyncProfiles(targets, c.Quality.Profiles)
+		matches, reserved, hasAmbiguousMatches := matchSyncProfiles(targets, c.Quality.Profiles)
+		ambiguous = hasAmbiguousMatches
 		incomplete := failed || ambiguous
-		if ambiguous {
-			report.Warnings = append(report.Warnings, "Some profiles changed names during sync and were kept as they were.")
-		}
 		desired := map[string]bool{}
 		for i, prof := range c.Quality.Profiles {
 			if prof.Import != nil && !reserved[i] {
@@ -188,7 +185,7 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 		}
 		if len(report.Warnings) > 0 {
 			c.Quality.Sync.LastError = strings.Join(report.Warnings, " ")
-		} else {
+		} else if !incomplete {
 			c.Quality.Sync.LastError = ""
 		}
 		return nil
@@ -200,6 +197,9 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 			return nil
 		})
 		return report, err
+	}
+	if ambiguous {
+		s.deps.Logger.Warn("quality profile sync skipped ambiguous renames")
 	}
 	return report, nil
 }

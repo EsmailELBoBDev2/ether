@@ -16,7 +16,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 func notFound(w http.ResponseWriter) {
@@ -310,7 +309,12 @@ func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !published {
-		if _, name := i.nowAvailableTitles(r, v); name != "" {
+		name, err := i.nowAvailableName(r, v)
+		if err != nil {
+			sectionReadError(w, err)
+			return
+		}
+		if name != "" {
 			items = append([]any{map[string]any{"id": nowAvailableLibraryID, "name": name, "type": "mixed", "sort_order": 0}}, items...)
 		}
 	}
@@ -424,19 +428,11 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 	if !layout && rowID == "" {
 		fetchLimit = limit
 	}
-	rows, partial, err := i.sectionRows(r, v, placement, native, fetchLimit)
+	projected, partial, err := i.readProjectedSections(r, v, placement, native, fetchLimit, rowID)
 	if err != nil {
 		i.logSectionError("rows", placement, native, "", err)
 		sectionReadError(w, err)
 		return
-	}
-	projected := projectSections(rows, native != "", rowtext.Locale(device(r).Language))
-	if rowID != "" {
-		projected = selectSection(projected, rowID)
-		if len(projected) == 0 {
-			notFound(w)
-			return
-		}
 	}
 	projected, views, viewsFailed := i.filterProjectedSections(r.Context(), v, projected)
 	if viewsFailed {
@@ -510,7 +506,7 @@ func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		} else {
-			items, e = i.sectionCards(r, v, credential, row)
+			items, e = i.sectionCards(r, v, credential, row, view == "")
 		}
 		if e != nil {
 			if r.Context().Err() != nil {
@@ -575,16 +571,30 @@ type siloSectionPage struct {
 	impressions []frontend.NeutralImpression
 }
 
+func validLiveChannelEntry(entry frontend.RowEntry) bool {
+	if entry.Kind != frontend.RowEntryLiveChannel || entry.LiveChannel == nil {
+		return false
+	}
+	_, err := ids.StringGUID(ids.Channel, entry.LiveChannel.ID)
+	return err == nil
+}
+
+func liveChannelEntries(row frontend.Row) []frontend.RowEntry {
+	entries := make([]frontend.RowEntry, 0, len(row.Entries))
+	for _, entry := range row.Entries {
+		if validLiveChannelEntry(entry) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
 func countLiveChannelCards(row frontend.Row) int {
 	n := 0
 	for _, entry := range row.Entries {
-		if entry.Kind != frontend.RowEntryLiveChannel || entry.LiveChannel == nil {
-			continue
+		if validLiveChannelEntry(entry) {
+			n++
 		}
-		if _, err := ids.StringGUID(ids.Channel, entry.LiveChannel.ID); err != nil {
-			continue
-		}
-		n++
 	}
 	return n
 }

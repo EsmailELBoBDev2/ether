@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -107,8 +106,26 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			catalogValidation(w, r, "section_id", "A section id is required.")
 			return
 		}
-		i.sectionBrowse(w, r, offset, limit)
+		if unsupportedRowFilters(q, query) {
+			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+			return
+		}
+		if window.After != 0 {
+			invalidCatalogCursor(w)
+			return
+		}
+		i.sectionBrowse(w, r, v, token, query, offset, limit, scope)
 		return
+	}
+	if q.Get("library_id") == nowAvailableLibraryID {
+		if window.After != 0 {
+			invalidCatalogCursor(w)
+			return
+		}
+		if (source != "" && source != "query") || unsupportedRowFilters(q, query) {
+			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+			return
+		}
 	}
 	switch source {
 	case "history":
@@ -229,19 +246,12 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		exact = result.TotalExact
 		more = more || offset+len(archive) < archiveCount
 	} else if q.Get("library_id") == nowAvailableLibraryID {
-		if query.Filter.Group != nil || q.Get("name_prefix") != "" || q.Get("q") != "" {
-			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+		page, more, err = i.nowAvailablePage(r, v, query, offset, limit)
+		if err != nil {
+			sectionReadError(w, err)
 			return
 		}
-		titles, _ := i.nowAvailableTitles(r, v)
-		total := len(titles)
-		start := min(offset, total)
-		end := total
-		if limit > 0 {
-			end = min(start+limit, total)
-		}
-		page = frontend.Page{Items: titles[start:end], Total: total}
-		more = end < total
+		exact = page.TotalExact
 	} else {
 		view := q.Get("library_id")
 		if view != "" {
@@ -337,16 +347,16 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	var next any
-	if more && len(items) > 0 {
-		continuation := catalogWindow{Scope: scope, Offset: offset + len(items)}
-		if q.Get("library_id") != "" && q.Get("library_id") != nowAvailableLibraryID && !query.Recursive && query.UnservedTypes == nil &&
-			frontend.IndexedSortSeekable(query.Sort) && len(page.Items) != 0 {
-			continuation.After = page.Items[len(page.Items)-1].Key
-		}
-		next = continuation.encode()
+	var after frontend.RatingKey
+	if q.Get("library_id") != "" && q.Get("library_id") != nowAvailableLibraryID && !query.Recursive && query.UnservedTypes == nil &&
+		frontend.IndexedSortSeekable(query.Sort) && len(page.Items) != 0 {
+		after = page.Items[len(page.Items)-1].Key
 	}
-	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": exact, "window_cursor": catalogWindow{Scope: scope}.encode(), "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
+	windowPage := pageWindow{offset: offset, consumed: len(items), total: page.Total, exact: exact, more: more}
+	if q.Get("library_id") == nowAvailableLibraryID {
+		windowPage.cap = maxCatalogRowItems
+	}
+	reply(w, 200, windowPage.catalogResponse(items, catalogWindow{Scope: scope}, after))
 }
 func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
@@ -696,69 +706,87 @@ func (i *instance) pageEditions(r *http.Request, v *frontend.Viewer, keys []fron
 	return versions, true
 }
 
-// sectionBrowse serves a section's "Explore all" page: the items of that one
-// Home or library section, paged. The catalog used to ignore section_id and
-// answer with the whole catalogue (53,000 titles behind "On Now").
-func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, offset, limit int) {
+// sectionBrowse serves the selected row's Explore all page.
+func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, query frontend.ItemQuery, offset, limit int, scope string) {
 	q := r.URL.Query()
-	sectionID := q.Get("section_id")
-	path := "/api/v2/home/sections"
-	library := q.Get("library_id")
-	if library != "" && q.Get("scope") != "home" {
-		path = "/api/v2/library/" + library + "/sections"
+	view := q.Get("library_id")
+	if q.Get("scope") == "home" {
+		view = ""
 	}
-	params := url.Values{"item_limit": {"100"}}
-	for _, key := range []string{"image_size", "backdrop_width", "poster_width", "logo_width", "still_width"} {
-		if value := q.Get(key); value != "" {
-			params.Set(key, value)
-		}
-	}
-	sub := r.Clone(r.Context())
-	u := *r.URL
-	u.Path, u.RawPath, u.RawQuery = path, "", params.Encode()
-	sub.URL = &u
-	sub.RequestURI = u.RequestURI()
-	if path != "/api/v2/home/sections" {
-		sub.SetPathValue("library", library)
-	}
-	capture := &captureWriter{header: http.Header{}, status: 200}
-	i.sections(capture, sub)
-	if capture.status != 200 {
-		http.Error(w, http.StatusText(capture.status), capture.status)
+	placement, native, err := i.sectionPlacement(r, v, view)
+	if err != nil {
+		sectionReadError(w, err)
 		return
 	}
-	var doc struct {
-		Sections []struct {
-			ID    string `json:"id"`
-			Items []any  `json:"items"`
-		} `json:"sections"`
+	var section projectedSection
+	membership, exact, err := readCatalogRowWindow(offset, limit, func(fetch int) ([]frontend.Title, bool, error) {
+		projected, partial, err := i.readProjectedSections(r, v, placement, native, fetch, q.Get("section_id"))
+		if err != nil {
+			return nil, false, err
+		}
+		if len(projected) == 0 {
+			if partial {
+				return nil, false, frontend.ErrNotAvailable
+			}
+			return nil, false, frontend.ErrNotFound
+		}
+		section = projected[0]
+		row := section.row
+		if section.collection || row.Purpose == frontend.RowLive {
+			return nil, !partial && catalogRowExact(row, section.count), nil
+		}
+		titles := rowTitles(row)
+		if row.RankedTop10 {
+			titles = titles[:min(10, len(titles))]
+		}
+		return titles, !partial && catalogRowExact(row, len(titles)), nil
+	}, query)
+	if err != nil {
+		sectionReadError(w, err)
+		return
 	}
-	if err := json.Unmarshal(capture.body.Bytes(), &doc); err != nil {
-		http.Error(w, "Unavailable", 503)
+	row := section.row
+	if (section.collection || row.Purpose == frontend.RowLive) && rowHasTitleFilters(query) {
+		catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
 		return
 	}
 	var items []any
-	found := false
-	for _, section := range doc.Sections {
-		if section.ID == sectionID {
-			items, found = section.Items, true
-			break
+	var total int
+	switch {
+	case section.collection:
+		// Collection sections expose cards in the separate collections field.
+		items = []any{}
+	case row.Purpose == frontend.RowLive:
+		row.Entries = liveChannelEntries(row)
+		total = len(row.Entries)
+		row.Entries = paging.Slice(row.Entries, offset, limit)
+		items = i.buildLiveChannelCards(row)
+		i.paintLiveCardArtwork(r, token, row, items)
+	default:
+		total = len(membership)
+		row = sectionTitleRow(row)
+		row.Items = paging.Slice(membership, offset, limit)
+		if len(row.Entries) != 0 {
+			entries := make([]frontend.RowEntry, 0, len(row.Items))
+			for _, entry := range row.Entries {
+				if rowTitleMatches(*entry.Title, query) {
+					entries = append(entries, entry)
+				}
+			}
+			row.Entries = paging.Slice(entries, offset, limit)
+		}
+		items, err = i.sectionCards(r, v, token, row, native == "")
+		if err != nil {
+			sectionReadError(w, err)
+			return
 		}
 	}
-	if !found {
-		notFound(w)
-		return
+	window := pageWindow{offset: offset, consumed: len(items), cap: maxCatalogRowItems, total: total, exact: exact, more: offset+len(items) < total}
+	initial := catalogWindow{Scope: scope}
+	reply(w, 200, window.catalogResponse(items, initial, 0))
+	if row.Purpose != frontend.RowLive && len(items) > 0 {
+		i.recordDeliveredRows(v, []frontend.NeutralImpression{deliveredSection(row, placement, row.Rank, len(items))})
 	}
-	start := min(offset, len(items))
-	end := len(items)
-	if limit > 0 {
-		end = min(start+limit, len(items))
-	}
-	var next any
-	if end < len(items) {
-		next = strconv.Itoa(end)
-	}
-	reply(w, 200, map[string]any{"items": items[start:end], "total": len(items), "total_exact": true, "window_cursor": "", "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
 }
 
 type captureWriter struct {

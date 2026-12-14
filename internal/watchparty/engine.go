@@ -1248,15 +1248,16 @@ func (e *Engine) removeQueueItemsLocked(ctx context.Context, r *room, removed fu
 			if err := e.visibleLocked(ctx, r, active.item); err != nil {
 				return err
 			}
+		} else {
+			// Address Stop to the occurrence that peers still have loaded.
+			e.issueLocked(r, "stop", 0, r.rate)
 		}
 	}
 	r.queue = slices.DeleteFunc(r.queue, removed)
 	r.sortedQueue = slices.DeleteFunc(r.sortedQueue, removed)
 	changed := r.active.id != active.id
 	r.selectOccurrence(active)
-	if len(r.queue) == 0 {
-		e.issueLocked(r, "stop", 0, r.rate)
-	} else if changed && r.phase == "playing" {
+	if changed && r.phase == "playing" {
 		e.beginWaitLocked(r, 0)
 	}
 	return nil

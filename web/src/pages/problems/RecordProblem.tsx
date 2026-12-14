@@ -391,7 +391,6 @@ export function RecordProblem({
                 </p>
                 <p>{t("Recording ends automatically after 60 minutes.")}</p>
                 {elapsed < 30 && <p>{t("Wait at least 30 seconds before finishing.")}</p>}
-                {!reproduced && <p>{t("Tick the box below to enable Finish.")}</p>}
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
@@ -461,11 +460,6 @@ export function RecordProblem({
             )}
             {canSeal && (
               <div className="space-y-2 text-sm">
-                <p>
-                  {t(
-                    "These choices control the ZIP. The summary lists the exact values before download.",
-                  )}
-                </p>
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"

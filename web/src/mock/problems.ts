@@ -1256,7 +1256,7 @@ export function createProblemsMock(
         return {
           status: 200,
           body: {
-            prompt: `Ether noticed a problem on my server. Explain in plain words what most likely went wrong and what I should do about it, step by step.\n\nProblem ${p.ref}: ${p.headline}\nWhat Ether says: ${p.summary}\nAffected: ${p.affected.viewers} viewers, ${p.affected.devices} devices, ${p.affected.plays} Plays.`,
+            prompt: `Ether noticed a problem on my server. Explain in plain words what the evidence suggests. Include steps only when they use confirmed controls in the Ether console. If the evidence points to a server problem I cannot fix in the console, explain what happened and leave out repair steps.\n\nProblem ${p.ref}: ${p.headline}\nWhat Ether says: ${p.summary}\nAffected: ${p.affected.viewers} viewers, ${p.affected.devices} devices, ${p.affected.plays} Plays.`,
           },
         };
       case "actions": {

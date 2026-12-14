@@ -244,7 +244,9 @@ export function ProblemList({
                         <span className="block truncate text-fg">{p.subject.name}</span>
                       ) : null}
                       {line ? (
-                        <span className="block truncate text-xs text-fg-muted">{line}</span>
+                        <span className="block whitespace-normal break-words text-xs text-fg-muted">
+                          {line}
+                        </span>
                       ) : null}
                     </span>
                   );

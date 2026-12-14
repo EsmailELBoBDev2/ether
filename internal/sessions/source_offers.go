@@ -108,6 +108,14 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 	}
 	kind, reference, revision := "version", normalizeVersionHandle(target.VersionHandle), ""
 	var item, expires int64
+	var lookup interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	} = tx
+	if s.localOffers() {
+		// A queued selector can commit after the offer's quota snapshot
+		// starts. Use the latest committed selector if it left the queue.
+		lookup = s.db
+	}
 	if target.DetailSource != "" {
 		kind, reference, revision = "detail", normalizeVersionHandle(target.DetailSource), target.ETag
 		if reference == "" || revision == "" || len(revision) > 512 || target.ListedRelease != "" {
@@ -117,9 +125,13 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 		if store.DialectOf(s.db) == store.Postgres {
 			query += ` FOR SHARE`
 		}
-		err := tx.QueryRowContext(ctx, query, reference, scope.Viewer.ID, string(s.protocol), scope.Device.ID, revision, now).Scan(&item, &expires)
-		if err != nil {
-			return offerSelector{}, 0, offerLookupError(err)
+		if p, pending := s.broker.pendingDetailSource(reference, scope.Viewer.ID, s.protocol, scope.Device.ID); pending && p.revision == revision && p.expires > now {
+			item, expires = int64(p.item), p.expires
+		} else {
+			err := lookup.QueryRowContext(ctx, query, reference, scope.Viewer.ID, string(s.protocol), scope.Device.ID, revision, now).Scan(&item, &expires)
+			if err != nil {
+				return offerSelector{}, 0, offerLookupError(err)
+			}
 		}
 	} else {
 		if reference == "" || target.ETag != "" {
@@ -133,7 +145,7 @@ func (s *sourceOffers) selector(ctx context.Context, tx *sql.Tx, scope frontend.
 			}
 		}
 		if !queued {
-			err := tx.QueryRowContext(ctx, `SELECT item_id,release_id FROM sessions_version_ids WHERE handle=? AND surface=?`, reference, string(s.protocol)).Scan(&item, &release)
+			err := lookup.QueryRowContext(ctx, `SELECT item_id,release_id FROM sessions_version_ids WHERE handle=? AND surface=?`, reference, string(s.protocol)).Scan(&item, &release)
 			if err != nil {
 				return offerSelector{}, 0, offerLookupError(err)
 			}

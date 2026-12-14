@@ -65,3 +65,4 @@
 - Plugins can add read-only details to a movie or show page in Vela, such as a parents' guide. Ether keeps those details cached and refreshes them in the background after a page is opened, so the page never waits for a plugin. (#1457, thanks EsmailELBoBDev2)
 - A plugin's integration now opens with its own description, the same way MDBList does, so an integration with no settings no longer opens to a bare switch. (#1478)
 - Local Folders shows what a scan is doing while it runs (walking, matching, or checking file details with a count) instead of the previous scan's time, and a folder's file and needs-a-look counts update as soon as matching finishes rather than after every file has been checked. (#1479, thanks drondeseries)
+- Live TV on Linux hardware decoding no longer runs a deinterlacer on progressive channels, and switches a channel to CPU decoding once if the hardware can't keep up, so audio stays clean on slower NAS GPUs. (#1470, thanks eddieaoneill-sketch)

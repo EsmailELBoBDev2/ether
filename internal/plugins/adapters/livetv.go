@@ -188,9 +188,6 @@ func (k *channelSourceKind) Fetch(ctx context.Context, s *livetv.Service, src *l
 
 		name := strings.TrimSpace(firstNonEmpty(raw.Name, raw.Title, rawID))
 		number := strings.TrimSpace(anyString(firstNonNil(raw.Number, raw.ChannelNumber)))
-		if number == "" {
-			number = strconv.Itoa(len(channels) + 1)
-		}
 		guideID := strings.TrimSpace(firstNonEmpty(raw.GuideID, raw.TvgID, rawID))
 		logo := strings.TrimSpace(firstNonEmpty(raw.Logo, raw.Poster, raw.Icon))
 		group := strings.TrimSpace(firstNonEmpty(raw.Group, raw.Category))
@@ -202,18 +199,19 @@ func (k *channelSourceKind) Fetch(ctx context.Context, s *livetv.Service, src *l
 		}
 
 		ch := livetv.Channel{
-			ID:            chID,
-			SourceID:      src.ID,
-			Name:          name,
-			Number:        number,
-			Kind:          "iptv",
-			Enabled:       true,
-			Logo:          logo,
-			Group:         group,
-			GuideID:       guideID,
-			Rating:        rating,
-			StreamURL:     streams[0].URL,
-			StreamSources: streams,
+			ID:             chID,
+			SourceID:       src.ID,
+			Name:           name,
+			Number:         number,
+			ProviderNumber: number,
+			Kind:           "iptv",
+			Enabled:        true,
+			Logo:           logo,
+			Group:          group,
+			GuideID:        guideID,
+			Rating:         rating,
+			StreamURL:      streams[0].URL,
+			StreamSources:  streams,
 		}
 		channels = append(channels, ch)
 

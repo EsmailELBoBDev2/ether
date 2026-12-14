@@ -242,34 +242,25 @@ func parseM3U(r io.Reader, sourceID string) ([]Channel, m3uStats, error) {
 		}
 		pending.StreamURL = line
 		pending.Archive = m3uChannelArchive(pendingArchive, line)
-		identity := pending.GuideID
-		if identity == "" {
-			identity = line
-		}
-		pending.ID = stableID(sourceID, identity)
-		if seen[pending.ID] {
-			pending.ID = stableID(sourceID, identity, pending.Name, pending.Number, pending.Group)
-			if seen[pending.ID] {
-				pending.ID = stableID(sourceID, identity, line)
-			}
-			if seen[pending.ID] {
-				pending = nil
-				continue
-			}
-		}
-		seen[pending.ID] = true
-		pending.StreamSources = []StreamSource{{ID: stableID(pending.ID, "playlist"), Name: "Imported stream", URL: line, Enabled: true, Headers: pendingHeaders}}
 		if pending.Name == "" {
 			pending.Name = pending.GuideID
 		}
 		if pending.Name == "" {
 			pending.Name = "Channel"
 		}
+		pending.StreamSources = []StreamSource{{Name: "Imported stream", URL: line, Enabled: true, Headers: pendingHeaders}}
+		pending.ProviderNumber = pending.Number
+		pending.PlaylistIdentity = playlistIdentityOf(*pending)
+		pending.playlistFresh = true
+		pending.setPlaylistID(stableID(sourceID, "playlist-entry", pending.PlaylistIdentity.Record))
+		if seen[pending.ID] {
+			pending = nil
+			continue
+		}
+		seen[pending.ID] = true
 		if pending.Number == "" {
 			pending.numberMissing = true
 			pending.Number = fmt.Sprint(len(out) + 1)
-		} else {
-			pending.ProviderNumber = pending.Number
 		}
 		out = append(out, *pending)
 		pending = nil
@@ -289,6 +280,7 @@ func parseM3U(r io.Reader, sourceID string) ([]Channel, m3uStats, error) {
 	if !header {
 		return nil, stats, fmt.Errorf("empty playlist")
 	}
+	markPlaylistVariants(out)
 	return out, stats, nil
 }
 

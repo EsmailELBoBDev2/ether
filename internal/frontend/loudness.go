@@ -39,6 +39,14 @@ const (
 // playing out (a crossfade) before the server retires its session.
 const QueuedHandover = 15 * time.Second
 
+// LoudnessSource is the byte-size key already used by video measurements.
+func LoudnessSource(size int64) string {
+	if size <= 0 {
+		return ""
+	}
+	return "size:" + strconv.FormatInt(size, 10)
+}
+
 // AudioSource identifies the copy opened for playback.
 type AudioSource struct {
 	Size      int64
@@ -57,8 +65,9 @@ func AudioSourceForMedia(info MediaInfo, releaseID string) AudioSource {
 
 // ID is the stored measurement key for this copy.
 func (s AudioSource) ID() string {
-	if s.Size <= 0 {
+	key := LoudnessSource(s.Size)
+	if key == "" {
 		return ""
 	}
-	return "size:" + strconv.FormatInt(s.Size, 10) + ":" + s.ReleaseID
+	return key + ":" + s.ReleaseID
 }

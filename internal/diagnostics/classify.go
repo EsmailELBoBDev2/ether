@@ -159,6 +159,9 @@ func PlaybackTrafficRoute(protocol, route string) string {
 		if strings.HasPrefix(p, "/items/") && strings.HasSuffix(p, "/playbackinfo") {
 			return "/Items/*/PlaybackInfo"
 		}
+		if p == "/livestreams/open" {
+			return "/LiveStreams/Open"
+		}
 		if strings.HasPrefix(p, "/videos/") {
 			return "/Videos/*"
 		}

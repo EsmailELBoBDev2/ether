@@ -526,7 +526,7 @@ export function RecordProblem({
                           )
                         ) : (
                           <>
-                            {g.collector}: {g.detail}
+                            {g.collector}: {supportEvidenceText(g.detail)}
                           </>
                         )}
                       </li>

@@ -640,7 +640,7 @@ func (r *Recorder) coverageLocked(c *capture) []Gap {
 		{Collector: "compose", Status: "unavailable", Detail: "VPS host Compose mappings are not visible from this process."},
 		{Collector: "dns", Status: "unavailable", Detail: "Remote DNS vantage is not observed."},
 		{Collector: "cluster", Status: "unavailable", Detail: "Other cluster nodes' events are not included."},
-		{Collector: "protocols", Status: "partial", Detail: "Response summaries for apps other than Plex require a signed-in device. Other playback requests can still be recorded with limited detail."},
+		{Collector: "protocols", Status: "partial", Detail: "Playback details may be limited when Ether cannot identify the device."},
 		{Collector: "artwork", Status: "partial", Detail: "Image requests without device headers are included as unattributed traffic only for the selected viewer. Unauthenticated requests without a device identity cannot be associated. Absence of image requests does not prove the client made none."},
 		{Collector: "playback", Status: "partial", Detail: "Authenticated playback requests without device headers are retained as unattributed traffic for the selected viewer, not proof of a specific device. Request-start observations do not prove a response completed. Raw credentials and arbitrary profile directives are omitted; derived capabilities and header/query presence are recorded. Legacy resolver traces are title-wide, not proof of this request; request-bound admission capabilities are recorded separately."},
 		{Collector: "query", Status: "omitted", Detail: "Unknown query parameter names and values are masked because they may contain credentials or addresses."},

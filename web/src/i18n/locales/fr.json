@@ -9198,6 +9198,7 @@
   "m_16baea1c0d758c": "Listes et alertes",
   "m_16bb42c944043e": "Port public",
   "m_16bb81e3f11e4e": "Dernière synchronisation {when}",
+  "m_16bc20afb489fb": "Si Ether ne peut pas reconnaître l’appareil, les informations sur la lecture peuvent être limitées.",
   "m_16bc6925f5b20f": "Réessaiera à la prochaine mise à jour",
   "m_16bc85e8ba7424": "Donnez le même nom aux comptes qui partagent un même stock d’articles. Quand l’un signale qu’un article manque, Ether ignore les autres.",
   "m_16bcbd3dc56e0e": "Les réglages de Prowlarr ont changé. Réessayez.",

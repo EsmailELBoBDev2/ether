@@ -8986,6 +8986,7 @@
   "m_16baea1c0d758c": "Listen & Benachrichtigungen",
   "m_16bb42c944043e": "Öffentlicher Port",
   "m_16bb81e3f11e4e": "Zuletzt synchronisiert {when}",
+  "m_16bc20afb489fb": "Wenn Ether das Gerät nicht erkennt, sind möglicherweise weniger Informationen zur Wiedergabe verfügbar.",
   "m_16bc6925f5b20f": "Versucht es beim nächsten Update erneut",
   "m_16bc85e8ba7424": "Gib Konten, die denselben Artikelspeicher nutzen, denselben Namen. Meldet eines, dass ein Artikel fehlt, überspringt Ether die anderen.",
   "m_16bcbd3dc56e0e": "Die Prowlarr-Einstellungen wurden geändert. Versuche es erneut.",

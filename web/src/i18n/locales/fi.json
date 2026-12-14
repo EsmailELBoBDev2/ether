@@ -8986,6 +8986,7 @@
   "m_16baea1c0d758c": "Listat ja ilmoitukset",
   "m_16bb42c944043e": "Julkinen portti",
   "m_16bb81e3f11e4e": "Synkronoitu viimeksi {when}",
+  "m_16bc20afb489fb": "Toistosta voi olla saatavilla vähemmän tietoja, jos Ether ei tunnista laitetta.",
   "m_16bc6925f5b20f": "Yrittää uudelleen seuraavassa päivityksessä",
   "m_16bc85e8ba7424": "Anna sama nimi tileille, jotka jakavat saman artikkelivaraston. Kun yksi ilmoittaa artikkelin puuttuvan, Ether ohittaa muut.",
   "m_16bcbd3dc56e0e": "Prowlarrin asetukset muuttuivat. Yritä uudelleen.",

@@ -8986,6 +8986,7 @@
   "m_16baea1c0d758c": "Lister og varsler",
   "m_16bb42c944043e": "Offentlig port",
   "m_16bb81e3f11e4e": "Sist synkronisert {when}",
+  "m_16bc20afb489fb": "Det kan være færre opplysninger om avspillingen hvis Ether ikke kjenner igjen enheten.",
   "m_16bc6925f5b20f": "Prøver igjen ved neste oppdatering",
   "m_16bc85e8ba7424": "Gi kontoer som deler ett artikkellager, samme navn. Når én melder at en artikkel mangler, hopper Ether over de andre.",
   "m_16bcbd3dc56e0e": "Innstillingene for Prowlarr er endret. Prøv igjen.",

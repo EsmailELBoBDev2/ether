@@ -9198,6 +9198,7 @@
   "m_16baea1c0d758c": "Listas e alertas",
   "m_16bb42c944043e": "Porta pública",
   "m_16bb81e3f11e4e": "Última sincronização {when}",
+  "m_16bc20afb489fb": "Se o Ether não conseguir identificar o dispositivo, pode haver menos informações sobre a reprodução.",
   "m_16bc6925f5b20f": "Vai tentar de novo na próxima atualização",
   "m_16bc85e8ba7424": "Dê o mesmo nome às contas que compartilham um mesmo armazenamento de artigos. Quando uma informa que um artigo está faltando, o Ether pula as outras.",
   "m_16bcbd3dc56e0e": "As configurações do Prowlarr mudaram. Tente novamente.",

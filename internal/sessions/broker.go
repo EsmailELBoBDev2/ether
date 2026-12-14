@@ -2969,6 +2969,12 @@ func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequ
 			cap, measured = link, true
 		}
 	}
+	// An inferred opening ceiling would replace a compatible Dolby Vision
+	// copy with an encode that cannot carry Dolby Vision metadata. Keep the
+	// copy unless a measured connection or a separate delivery policy limits it.
+	if !measured && transcode.OutputDynamicRange(info, dec) == "dv" {
+		return 0, 0, false
+	}
 	// The opening runs before this play can report goodput. With no recent
 	// sample, compare the copy peak with the normal UHD opening ceiling.
 	// Provider throughput and the file's average cannot establish link fit.

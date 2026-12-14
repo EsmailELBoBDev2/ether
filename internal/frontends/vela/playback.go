@@ -1132,7 +1132,8 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 		previousID, _ := s.plan["selectedSubtitleTrackId"].(string)
 		previousDelivery := subtitleDelivery(s.plan, previousID)
 		previousBitmap := previousDelivery["format"] == "pgs" || previousDelivery["format"] == "vobsub"
-		sidecarOnly := previousDelivery["kind"] != "burn-in" && (externalImage || (previousBitmap && sub != nil && *sub < 0))
+		turningOff := sub != nil && *sub < 0
+		sidecarOnly := previousDelivery["kind"] != "burn-in" && (externalImage || (turningOff && (previousBitmap || previousID == "")))
 		if audio == nil && (sidecarOnly || (localSubtitle && s.client.usesEmbeddedSubtitles(currentPath))) {
 			if s.plan["selectedSubtitleTrackId"] != subID {
 				s.plan["selectedSubtitleTrackId"] = subID
@@ -1690,6 +1691,11 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// A local player observation cannot remove pixels from an encoded stream.
+	// Keep the active burn-in selection until the tracks command replaces it.
+	if selected, _ := s.plan["selectedSubtitleTrackId"].(string); subtitleIndex != nil && subtitleID != selected && subtitleDelivery(s.plan, selected)["kind"] == "burn-in" {
+		subtitleIndex = nil
+	}
 	var clientError *struct{ Class, Message string }
 	if len(b.Error) > 0 {
 		if err := json.Unmarshal(b.Error, &clientError); err != nil ||
@@ -1721,6 +1727,12 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.Sequence <= s.sequence || !s.ended.IsZero() || s.stopping || s.goingLive {
+		send(w, 200, object{"accepted": true})
+		return
+	}
+	// A stream command can hold the owner gate while replacing a rendition.
+	// Leave the sequence untouched so a subsequent sample can report progress.
+	if errors.Is(err, frontend.ErrSessionBusy) && (b.State == "playing" || b.State == "buffering") {
 		send(w, 200, object{"accepted": true})
 		return
 	}
@@ -2130,7 +2142,11 @@ func sourceMIME(container string) string {
 
 func playbackTransport(plan frontend.PlayPlan, audioOnly bool, c client) (frontend.StreamFormat, string, string) {
 	supportsHLS := c.HLS || c.MSE
-	if supportsHLS && c.Features.AdaptiveHLS && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" {
+	// A negotiated Dolby Vision file already has a compatible decoder.
+	// Keep its original delivery and offer adaptive HLS separately.
+	video := plan.Media.Video()
+	directDV := plan.Decision.Kind == frontend.DecisionDirectPlay && video != nil && video.DolbyVision
+	if supportsHLS && c.Features.AdaptiveHLS && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" && !directDV {
 		return frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
 	}
 	if plan.Decision.Kind == frontend.DecisionDirectPlay {

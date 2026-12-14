@@ -107,7 +107,9 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 	type qualityStep struct{ height, video int }
 	sourceSize := false
 	steps := []qualityStep{{2160, 40000}, {1080, 20000}, {1080, 12000}, {1080, 8000}, {720, 6000}, {720, 4000}, {480, 1500}, {360, 800}}
-	if adaptive && codec == "hevc" && base.ToneMap {
+	// These presets start at AVC bitrates. Use HEVC budgets before
+	// rejecting rungs above the encoder's ceiling, including HDR output.
+	if adaptive && codec == "hevc" {
 		for n := range steps {
 			if steps[n].height >= 720 {
 				steps[n].video = min(steps[n].video*6/10, bitrateCeiling(steps[n].height, codec))

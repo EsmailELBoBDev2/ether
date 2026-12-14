@@ -54,12 +54,34 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		stop = r.proc
 		return
 	}
-	if timeout <= 0 || (s.liveInput && r.decodeCorruption == nil) || s.closed || s.cur != r || r.finished || r.stopped || r.stalled {
+	liveVideoCopy := s.liveInput && !s.archiveInput && r.spec.Decision.VideoCopy && r.spec.Info.Video() != nil
+	if timeout <= 0 || (s.liveInput && !liveVideoCopy && r.decodeCorruption == nil) || s.closed || s.cur != r || r.finished || r.stopped || r.stalled {
 		return
 	}
 	r.progressMu.Lock()
 	progress := r.progress
 	r.progressMu.Unlock()
+	if liveVideoCopy {
+		// Audio and muxer progress can continue while live video stops. Wait
+		// for a positive frame counter before using it as a video clock.
+		if w.at.IsZero() || r.paused || progress.Frame <= 0 || progress.Frame != w.frame {
+			w.at, w.frame = now, progress.Frame
+			return
+		}
+		if now.Sub(w.at) >= timeout {
+			select {
+			case <-r.proc.Done():
+				return
+			default:
+			}
+			err := fmt.Errorf("live video made no progress for %s", timeout)
+			r.stalled = true
+			s.log.Warn("stalled live video; reconnecting", "run", r.seq, "segment", r.next(), "timeout", timeout)
+			r.proc = failedProc{Process: r.proc, err: err}
+			stop = r.proc
+		}
+		return
+	}
 	// A subtitle request waiting on this run is a client waiting too.
 	waiting := decodeFlowing || len(s.inflight) > 0 || s.subtitleDemandLocked(r.track) >= r.next()
 	if w.at.IsZero() || !waiting || r.paused || progress.Frame > w.frame || (!decodeFlowing && progress.OutTime > w.out) || r.produced > w.segments {

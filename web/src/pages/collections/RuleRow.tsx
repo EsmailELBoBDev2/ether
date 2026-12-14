@@ -398,7 +398,7 @@ function ValueEditor({
       return (
         <Input
           value={String(rule.value ?? "")}
-          minLength={3}
+          minLength={rule.field === "seasonTitle" ? 1 : 3}
           maxLength={256}
           onChange={(event) => onChange({ ...rule, value: event.target.value })}
           aria-label={t("{label} value", { label })}

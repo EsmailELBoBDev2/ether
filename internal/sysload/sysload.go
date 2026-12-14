@@ -238,14 +238,12 @@ func (s *Sampler) maybeGPULocked(ctx context.Context, now time.Time) {
 		s.gpuBusy = false
 		s.gpuAttemptAt = s.opts.Now()
 		if err == nil && s.gpuDemandLocked(s.gpuAttemptAt) {
-			s.gpus = cloneGPUs(gpus)
+			s.gpus = slices.Clone(gpus)
+			s.gpuObservedAt = s.gpuAttemptAt
+			s.gpuLoad = Reading{}
 			for i := range s.gpus {
 				g := &s.gpus[i]
 				g.Util, g.Encoder, g.Decoder = availablePct(g.Util), availablePct(g.Encoder), availablePct(g.Decoder)
-			}
-			s.gpuObservedAt = s.gpuAttemptAt
-			s.gpuLoad = Reading{}
-			for _, g := range s.gpus {
 				if g.Util != nil && (s.gpuLoad.At.IsZero() || *g.Util > s.gpuLoad.Percent) {
 					s.gpuLoad = Reading{Percent: *g.Util, At: s.gpuObservedAt}
 				}

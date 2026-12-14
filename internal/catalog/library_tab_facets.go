@@ -309,7 +309,11 @@ func (c *Catalog) libraryFacetCollectionsSQL(
 		having := `HAVING ` + nameExpr + ` <> ''`
 		if rawQuery != "" {
 			if isPG {
-				having += ` AND namematch_fold(` + nameExpr + `) LIKE ? ESCAPE '\'`
+				fold := "catalog_fold_person_name"
+				if !store.IsASCII(rawQuery) {
+					fold = "namematch_fold"
+				}
+				having += ` AND ` + fold + `(` + nameExpr + `) LIKE ? ESCAPE '\'`
 				qArgs = append(qArgs, foldedLikeArg)
 			} else {
 				matchedIDs := c.foldedMatchingCollectionIDs(ctx, foldedQuery)
@@ -604,7 +608,7 @@ func (c *Catalog) LibraryFacetPeople(ctx context.Context, q core.CatalogFacetPeo
 	more := false
 
 	if len(terms.Split) > 0 {
-		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, terms, orderByCount, offset, limit, where, args)
+		out, more, err = c.libraryFacetPeopleSearch(ctx, facet, terms, !store.IsASCII(rawQuery), orderByCount, offset, limit, where, args)
 		if err != nil {
 			return core.CatalogFacetPeoplePage{}, err
 		}
@@ -652,6 +656,7 @@ func (c *Catalog) libraryFacetPeopleSearch(
 	ctx context.Context,
 	kind string,
 	terms namematch.Terms,
+	unicodeQuery bool,
 	orderByCount bool,
 	offset, limit int,
 	where string,
@@ -661,11 +666,12 @@ func (c *Catalog) libraryFacetPeopleSearch(
 	var nameArgs []any
 	if store.DialectOf(c.db) == store.Postgres {
 		var conds []string
+		folded := unicodeQuery && c.pgSearchReady.Load()
 		for _, tok := range terms.Split {
-			if c.pgSearchReady.Load() && utf8.RuneCountInString(tok) >= 3 {
+			if folded && utf8.RuneCountInString(tok) >= 3 {
 				conds = append(conds, `(ether_search_key(p.search_terms) LIKE ? AND strpos(namematch_fold(p.name),?)>0)`)
 				nameArgs = append(nameArgs, store.PostgresSearchPattern(tok), tok)
-			} else if c.pgSearchReady.Load() {
+			} else if folded {
 				expr := personPrefixExpression(namematch.Terms{Split: []string{tok}}, "'", ":*", " & ", " | ")
 				conds = append(conds, `(`+postgresPersonLexemes+` @@ CAST(? AS tsquery) AND namematch_fold(p.name) LIKE ? ESCAPE '\')`)
 				nameArgs = append(nameArgs, expr, escapeLike(tok)+"%")

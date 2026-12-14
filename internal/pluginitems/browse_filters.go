@@ -58,20 +58,23 @@ func buildSQLiteFTSMatch(tokens []string) string {
 	return strings.Join(parts, " AND ")
 }
 
-// buildPostgresTSQuery formats tokenized query terms into a PostgreSQL
-// tsquery literal without passing Go's case-folded tokens through the native parser.
-func buildPostgresTSQuery(tokens []string) string {
-	return postgresSearchTerms(tokens, "")
+// postgresTSQueryExpr keeps the native parser for ASCII. Unicode tokens
+// already folded by Go go directly to tsquery before PostgreSQL can split or
+// discard them under the C locale.
+func postgresTSQueryExpr(unicodeQuery bool) string {
+	if unicodeQuery {
+		return "CAST(? AS tsquery)"
+	}
+	return "to_tsquery('simple', ?)"
 }
 
-func buildPostgresTitleTSQuery(tokens []string) string {
-	return postgresSearchTerms(tokens, "A")
-}
-
-func postgresSearchTerms(tokens []string, weight string) string {
+func postgresSearchTerms(tokens []string, weight string, unicodeQuery bool) string {
 	parts := make([]string, 0, len(tokens))
 	for i, tok := range tokens {
-		term := "'" + tok + "'" // tokenizeSearchQuery admits only letters and digits.
+		term := tok
+		if unicodeQuery {
+			term = "'" + tok + "'" // tokenizeSearchQuery admits only letters and digits.
+		}
 		if searchTokenPrefix(tok, i, len(tokens)) {
 			term += ":*" + weight
 		} else if weight != "" {
@@ -278,8 +281,9 @@ func appendBrowseExcludeQuery(where *strings.Builder, args *[]any, excludeQuery 
 		return
 	}
 	if isPG {
-		where.WriteString(` AND NOT (i.search_tsv @@ CAST(? AS tsquery))`)
-		*args = append(*args, buildPostgresTSQuery(tokens))
+		unicodeQuery := !store.IsASCII(excludeQuery)
+		where.WriteString(` AND NOT (i.search_tsv @@ ` + postgresTSQueryExpr(unicodeQuery) + `)`)
+		*args = append(*args, postgresSearchTerms(tokens, "", unicodeQuery))
 		return
 	}
 	where.WriteString(` AND NOT EXISTS (SELECT 1 FROM plugin_item_fts ef WHERE ef.rowid = i.seq AND ef.plugin_item_fts MATCH ?)`)

@@ -9,7 +9,7 @@ import (
 )
 
 func TestTitleMatchPostgresUsesUnionForTrigrams(t *testing.T) {
-	cond, args := titleMatchForDialect(store.Postgres, "", "gilded", false)
+	cond, args := titleMatchForDialect(store.Postgres, "", "gilded", true)
 	if strings.Contains(cond, "EXISTS") {
 		t.Fatalf("postgres >=3 rune titleMatch fell back to OR EXISTS: %s", cond)
 	}
@@ -20,7 +20,7 @@ func TestTitleMatchPostgresUsesUnionForTrigrams(t *testing.T) {
 		t.Fatalf("got %d args, want 3", len(args))
 	}
 
-	shortCond, shortArgs := titleMatchForDialect(store.Postgres, "t.", "up", false)
+	shortCond, shortArgs := titleMatchForDialect(store.Postgres, "t.", "up", true)
 	if !strings.Contains(shortCond, "EXISTS") || len(shortArgs) != 3 {
 		t.Fatalf("postgres <3 rune titleMatch should keep EXISTS fallback: %s (%v)", shortCond, shortArgs)
 	}
@@ -28,7 +28,7 @@ func TestTitleMatchPostgresUsesUnionForTrigrams(t *testing.T) {
 
 func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
 	q, args := searchLiteralPostgresQuery("gilded", "'season','episode'", "adult=0 AND ", "popularity", " AND 1=?", []any{1}, 2022, 5, false, true)
-	if strings.Count(q, "UNION") != 1 || strings.Contains(q, "EXISTS") {
+	if strings.Count(q, "UNION") != 1 || strings.Contains(q, "EXISTS") || !strings.Contains(q, "ILIKE") {
 		t.Fatalf("unexpected postgres searchLiteral SQL: %s", q)
 	}
 	if strings.Count(q, "?") != len(args) {
@@ -41,7 +41,7 @@ func TestSearchLiteralPostgresQueryAndWalkCount(t *testing.T) {
 	}
 
 	cq, cargs := searchWalkCountQuery(store.Postgres, " AND adult=0", "", "love", nil, searchDenseMatches, true)
-	if strings.Count(cq, "UNION") != 1 || strings.Contains(cq, "EXISTS") {
+	if strings.Count(cq, "UNION") != 1 || strings.Contains(cq, "EXISTS") || !strings.Contains(cq, "ILIKE") {
 		t.Fatalf("unexpected postgres searchWalkCount SQL: %s", cq)
 	}
 	if strings.Count(cq, "?") != len(cargs) {
@@ -75,7 +75,7 @@ func TestPostgresUnicodeTitlePeopleAndFranchiseSearch(t *testing.T) {
 		}
 		c.pgSearchReady.Store(true)
 	}
-	for query, want := range map[string]int64{"été": 1, "новости": 2, "ελλαδα": 3, "É": 1} {
+	for query, want := range map[string]int64{"été": 1, "новости": 2, "ελλαδα": 3, "É": 1, "Second": 2} {
 		predicate, args := c.titleMatch("t.", query)
 		var got int64
 		err := c.db.QueryRowContext(ctx, `SELECT t.key FROM catalog_titles t WHERE `+predicate, args...).Scan(&got)
@@ -83,7 +83,7 @@ func TestPostgresUnicodeTitlePeopleAndFranchiseSearch(t *testing.T) {
 			t.Fatalf("title match %q = %d, %v, want %d", query, got, err, want)
 		}
 	}
-	people, _, err := c.libraryFacetPeopleSearch(ctx, "cast", namematch.Parse("рлов"), false, 0, 10, "t.type='movie'", nil)
+	people, _, err := c.libraryFacetPeopleSearch(ctx, "cast", namematch.Parse("рлов"), true, false, 0, 10, "t.type='movie'", nil)
 	if err != nil || len(people) != 1 || people[0].Name != "АННА ОРЛОВА" {
 		t.Fatalf("people infix = %+v, %v", people, err)
 	}

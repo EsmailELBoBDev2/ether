@@ -5,14 +5,17 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []string, limit int) (BrowsePage, error) {
-	tsQuery := buildPostgresTSQuery(tokens)
+	unicodeQuery := !store.IsASCII(q.Query)
+	queryExpr := postgresTSQueryExpr(unicodeQuery)
+	tsQuery := postgresSearchTerms(tokens, "", unicodeQuery)
 
 	var where strings.Builder
 	args := []any{int64(q.LibraryID), tsQuery}
-	where.WriteString(`i.library_id = ? AND i.search_tsv @@ CAST(? AS tsquery)`)
+	where.WriteString(`i.library_id = ? AND i.search_tsv @@ ` + queryExpr)
 	if len(q.Levels) > 0 {
 		placeholders := make([]string, len(q.Levels))
 		for idx, lv := range q.Levels {
@@ -70,9 +73,12 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 		return BrowsePage{}, err
 	}
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
-	const titleFold = `COALESCE(i.title_fold,ether_search_lower(normalize(i.title,NFC)))`
-	const exact = `(` + titleFold + ` = ? OR i.sort_title = ?)`
-	const prefix = `(` + titleFold + ` LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\')`
+	titleFold := "LOWER(i.title)"
+	if unicodeQuery {
+		titleFold = `COALESCE(i.title_fold,ether_search_lower(normalize(i.title,NFC)))`
+	}
+	exact := `(` + titleFold + ` = ? OR i.sort_title = ?)`
+	prefix := `(` + titleFold + ` LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\')`
 	relevanceSQL := `	CASE
 		WHEN ` + exact + ` THEN 0
 		WHEN ` + prefix + ` THEN 1
@@ -82,14 +88,14 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 		WHEN ` + exact + ` OR ` + prefix + ` THEN i.rating
 		ELSE 0
 	END DESC,
-	ts_rank(i.search_tsv, CAST(? AS tsquery)) DESC,
+	ts_rank(i.search_tsv, ` + queryExpr + `) DESC,
 	i.rating DESC,
 	i.sort_title ASC,
 	i.item_ref ASC`
 	relevanceArgs := []any{exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort, tsQuery}
 	var titleMatch, otherMatch string
 	if len(tokens) > 1 {
-		titleMatch = buildPostgresTitleTSQuery(tokens)
+		titleMatch = postgresSearchTerms(tokens, "A", unicodeQuery)
 		otherMatch = "(" + tsQuery + ") & !(" + titleMatch + ")"
 	}
 	return s.pageSearch(ctx, q, limit, order, from, where.String(), args, matchArg, titleMatch, otherMatch, relevanceSQL, relevanceArgs)

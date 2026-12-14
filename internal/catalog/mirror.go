@@ -38,7 +38,8 @@ func CanSaveTitleSearch(query string) bool {
 // predicate as Browse.
 func (m *Mirror) TitleSearchKeys(ctx context.Context, query string) (map[core.RatingKey]bool, error) {
 	d := store.DialectOf(m.db)
-	predicate, args := titleMatchForDialect(d, "t.", query, d == store.Postgres && postgresTitleFoldReady(ctx, m.db))
+	folded := d == store.Postgres && !store.IsASCII(query) && postgresTitleFoldReady(ctx, m.db)
+	predicate, args := titleMatchForDialect(d, "t.", query, folded)
 	rows, err := m.db.QueryContext(ctx, "SELECT t.key FROM catalog_titles t WHERE "+predicate, args...)
 	if err != nil {
 		return nil, err

@@ -178,12 +178,13 @@ LIMIT ?`, args...)
 		var where strings.Builder
 		where.WriteString(`i.library_id = ? AND f.field IN (` + strings.Join(placeholders, ",") + `) AND f.v_int <> 0 AND f.v_int > 0 AND f.v_text <> ''`)
 		d := store.DialectOf(s.db)
+		unicodeQuery := d == store.Postgres && !store.IsASCII(query)
 		exact := store.FoldEqSQL(d, "MIN(f.v_text)", exactNorm)
-		if d == store.Postgres {
+		if unicodeQuery {
 			exact = `ether_search_lower(normalize(MIN(f.v_text),NFC))=?`
 		}
 		for _, tok := range tokens {
-			if d == store.Postgres {
+			if unicodeQuery {
 				if folded := FoldFieldText(tok); len(folded) >= 2 {
 					where.WriteString(` AND ether_search_key(f.v_fold) LIKE ?`)
 					args = append(args, store.PostgresSearchPattern(folded))

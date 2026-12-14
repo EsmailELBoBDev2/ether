@@ -11,8 +11,8 @@ import (
 )
 
 // Title search uses a trigram index. SQLite maintains FTS5 with triggers.
-// PostgreSQL maintains GIN keys on the folded text, with the original indexes
-// available while the replacement keys build after an upgrade.
+// PostgreSQL uses the original GIN indexes for ASCII queries and folded GIN
+// keys for Unicode queries once those indexes are ready.
 func init() {
 	store.Register("catalog", 16, `
 CREATE VIRTUAL TABLE catalog_titles_fts USING fts5(title, original_title, content='catalog_titles', content_rowid='key', tokenize='trigram');
@@ -163,14 +163,16 @@ func titleMatchForDialect(d store.Dialect, alias, query string, postgresFold boo
 			return alias + `key IN (SELECT key FROM catalog_titles WHERE ` + primary + `
 				UNION SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `)`, append(primaryArgs, alternateArgs...)
 		}
-		return postgresTitleMatchRow(alias, query, postgresFold)
+		if postgresFold && !store.IsASCII(query) {
+			return postgresTitleMatchRow(alias, query, true)
+		}
 	}
 	op := store.Like(d)
 	return "(" + alias + "title " + op + ` ? ESCAPE '\' OR ` + alias + "original_title " + op + ` ? ESCAPE '\' OR EXISTS (SELECT 1 FROM catalog_alt_titles a WHERE a.key=` + alias + "key AND a.title " + op + ` ? ESCAPE '\'))`, []any{like, like, like}
 }
 
 func postgresTitleHasTrigrams(query string, folded bool) bool {
-	if folded {
+	if folded && !store.IsASCII(query) {
 		// Two UTF-8 bytes give four hex digits, even for a single non-ASCII rune.
 		return len(strings.ToLower(query)) >= 2
 	}
@@ -178,7 +180,7 @@ func postgresTitleHasTrigrams(query string, folded bool) bool {
 }
 
 func postgresTitlePredicates(alias, query string, folded bool) (primary, alternate string, primaryArgs, alternateArgs []any) {
-	if !folded {
+	if !folded || store.IsASCII(query) {
 		like := "%" + escapeLike(query) + "%"
 		return `(` + alias + `title ILIKE ? ESCAPE '\' OR ` + alias + `original_title ILIKE ? ESCAPE '\')`,
 			`a.title ILIKE ? ESCAPE '\'`, []any{like, like}, []any{like}

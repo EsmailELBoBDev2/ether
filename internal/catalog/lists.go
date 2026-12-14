@@ -888,7 +888,7 @@ func (c *Catalog) searchLiteral(ctx context.Context, query, types string, year, 
 	if memoRatings {
 		columns += ", " + storedEnforcementSQL("catalog_titles") + " AS _stored_enforcement"
 	}
-	folded := c.pgSearchReady.Load()
+	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	if store.DialectOf(c.db) == store.Postgres && !bounded && postgresTitleHasTrigrams(query, folded) {
 		q, args = searchLiteralPostgresQuery(query, types, adult, pop, gateWhere, gateArgs, year, n, memoRatings, folded)
 	} else {

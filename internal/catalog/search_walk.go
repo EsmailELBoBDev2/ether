@@ -71,11 +71,11 @@ func (c *Catalog) searchByPopularity(ctx context.Context, query string, n int, u
 	}
 	like := "%" + escapeLike(query) + "%"
 	d := store.DialectOf(c.db)
-	folded := c.pgSearchReady.Load()
+	folded := c.pgSearchReady.Load() && !store.IsASCII(query)
 	op := store.Like(d)
 	match := `(title ` + op + ` ? ESCAPE '\' OR original_title ` + op + ` ? ESCAPE '\' OR EXISTS (SELECT 1 FROM catalog_alt_titles a WHERE a.key=catalog_titles.key AND a.title ` + op + ` ? ESCAPE '\'))`
 	matchArgs := []any{like, like, like}
-	if d == store.Postgres {
+	if d == store.Postgres && folded {
 		match, matchArgs = postgresTitleMatchRow("catalog_titles.", query, folded)
 	}
 	adult := ""

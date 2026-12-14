@@ -392,7 +392,7 @@ func (c *Catalog) FranchisesSearch(ctx context.Context, query string, afterCount
 func (c *Catalog) franchiseNameMatch(query, like string) (string, []any) {
 	d := store.DialectOf(c.db)
 	const name = "COALESCE(NULLIF(f.name,''), cc.name, '')"
-	if d != store.Postgres || !c.pgSearchReady.Load() {
+	if d != store.Postgres || store.IsASCII(query) || !c.pgSearchReady.Load() {
 		return store.FoldLikeSQL(d, name, like), []any{like}
 	}
 	if len(query) < 2 {

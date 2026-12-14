@@ -47,6 +47,16 @@ func (f *remoteFile) directCapacity() (limit int, perConnection float64, bitrate
 	return min(configured, cap(f.conns), hostCap), perConnection, f.bitrateFloor.Load()
 }
 
+// DirectPlaybackCapacity reports the measured ceiling in bytes per second
+// for selecting a release on a later play.
+func (s *httpSource) DirectPlaybackCapacity() float64 {
+	if p, _ := s.f.payload(); p.PluginStream {
+		return 0
+	}
+	limit, perConnection, _ := s.f.directCapacity()
+	return float64(limit) * perConnection
+}
+
 func (r *directRange) fill(f *remoteFile, ctx context.Context, first, maxRun int64) {
 	if first < r.groupEnd || first >= r.end {
 		return

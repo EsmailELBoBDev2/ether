@@ -465,7 +465,17 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		s.speedMu.Lock()
 		rate, known := s.speed.rateWindow(now, minObservationWindow(m.opts.SpeedGrace))
 		s.speedMu.Unlock()
-		if media := mediaBps(g.infoSnapshot(), g.src.Size()); known && media > 0 {
+		media := mediaBps(g.infoSnapshot(), g.src.Size())
+		if source, ok := g.src.(interface{ DirectPlaybackCapacity() float64 }); ok {
+			// Even a healthy cache cannot sustain playback once the full
+			// connection budget delivers fewer bytes than the media needs.
+			if capacity := source.DirectPlaybackCapacity(); capacity > 0 && capacity < media {
+				if !known || capacity < rate {
+					rate, known = capacity, true
+				}
+			}
+		}
+		if known && media > 0 {
 			m.observeThroughput(s.ident.key, g.res.Release.Protocol, g.releaseID(), now, rate, media)
 		}
 	}

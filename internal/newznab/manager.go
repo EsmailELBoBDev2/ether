@@ -119,6 +119,17 @@ func NewManager(db *sql.DB, cfgs []config.Indexer, opts Options) *Manager {
 	if m.log == nil {
 		m.log = slog.Default()
 	}
+	if db != nil {
+		now := time.Now
+		if opts.Now != nil {
+			now = opts.Now
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := reapBudgetLeases(ctx, db, now()); err != nil {
+			m.log.Warn("could not clear expired indexer budget leases", "outcome", logredact.ErrorKind(err))
+		}
+	}
 	m.Reload(cfgs)
 	return m
 }

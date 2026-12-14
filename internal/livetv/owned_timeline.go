@@ -47,7 +47,11 @@ type ownedTimeline struct {
 	recoverySince  time.Time
 	recoveryFailed *TuneError // retained after the producer shuts down
 
+	passthroughOutputDeadline bool
+
 	mu                 sync.Mutex
+	changingProducer   bool
+	copyOutputDeadline bool
 	target             time.Duration // fixed at the first publication
 	windowSpan         time.Duration
 	dvrWindow          time.Duration
@@ -143,6 +147,7 @@ type ownedSegment struct {
 	span       int
 	start      time.Duration // exact cumulative session time, independent of PDT
 	dur        time.Duration
+	rebase     bool // locally remuxed after a passthrough handoff
 	disc       bool
 	pdt        time.Time
 	data       []byte
@@ -247,6 +252,27 @@ func (t *ownedTimeline) producerStarted(at time.Time) {
 	}
 }
 
+// Keep publishing queued media during a planned handoff. If the queue
+// runs out, cover the playlist's reload deadline until new media arrives.
+func (t *ownedTimeline) producerChanging() {
+	t.mu.Lock()
+	t.changingProducer = true
+	t.mu.Unlock()
+	t.warmSlate()
+}
+
+func (t *ownedTimeline) setCopyOutputDeadline(copyVideo bool) {
+	t.mu.Lock()
+	t.copyOutputDeadline = copyVideo
+	t.mu.Unlock()
+}
+
+func (t *ownedTimeline) endPassthroughDeadline() {
+	t.mu.Lock()
+	t.passthroughOutputDeadline = false
+	t.mu.Unlock()
+}
+
 // expectStart sets how many segments the first playlist should carry
 // (segs > 0) and raises the floor of the target duration (the source's own
 // target). Both are fixed once anything is published: the target duration
@@ -303,6 +329,7 @@ func (t *ownedTimeline) ingestBatch(segments []*ownedSegment) {
 	now := t.now()
 	t.lastIngestAt = now
 	t.inputFailed = false
+	t.changingProducer = false
 	if t.firstAt.IsZero() {
 		t.firstAt = now
 	}
@@ -578,7 +605,13 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 				quiet = liveInputOutage(health, t.target)
 			}
 		}
-		outputLate := t.guardOutputDeadline && (t.slating > 0 || now.Sub(t.lastAt) >= 5*t.target/4)
+		elapsed := now.Sub(t.lastAt)
+		outputLate := (t.guardOutputDeadline || t.changingProducer) && (t.slating > 0 || elapsed >= 5*t.target/4)
+		outputLate = outputLate || t.passthroughOutputDeadline && (t.slating > 0 || elapsed >= t.target+passthroughCutGrace)
+		// Copy cannot cut until another keyframe arrives. Transport health
+		// can stay green for the whole long GOP. Cover that wait from the
+		// last published cut, allowing a small poll/muxer scheduling margin.
+		outputLate = outputLate || t.copyOutputDeadline && (t.slating > 0 || elapsed >= t.target+250*time.Millisecond)
 		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break
@@ -676,6 +709,12 @@ func (t *ownedTimeline) liveSegmentCountLocked() int {
 	keep := ownedMinWindow
 	if t.target > 0 {
 		keep = max(keep, int(math.Ceil(float64(t.playlistWindow())/float64(t.target))))
+		// A splice can replace long copy cuts with shorter encoded cuts
+		// or slate. Keep enough actual media that sliding the playlist
+		// cannot leave less than three target durations (RFC 8216).
+		for keep < len(t.window) && t.elapsed-t.window[len(t.window)-keep].start < 3*t.target {
+			keep++
+		}
 	}
 	return keep
 }
@@ -745,7 +784,7 @@ func (seg ownedSegment) bytes() ([]byte, error) {
 // of the span moves with it, keeping its media continuous. A span that
 // cannot be measured, or a segment that cannot be moved, goes out as cut.
 func (t *ownedTimeline) rebaseLocked(seg *ownedSegment) {
-	if !t.rebaseMedia {
+	if !t.rebaseMedia && !seg.rebase {
 		return
 	}
 	if seg.disc || len(t.window) == 0 && len(t.history) == 0 {

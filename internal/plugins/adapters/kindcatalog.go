@@ -50,10 +50,11 @@ const (
 
 // KindCatalogDeps configures a KindCatalog adapter.
 type KindCatalogDeps struct {
-	Background      *lifecycle.Group
-	ScheduleNow     func() time.Time
-	TitleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
-	TitlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	Background       *lifecycle.Group
+	ScheduleNow      func() time.Time
+	CachedAudioProbe func(core.RatingKey) (core.MediaInfo, bool)
+	TitleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
+	TitlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	Manager           *plugins.Manager
 	Libraries         *libraries.Service
@@ -100,12 +101,13 @@ type liveSearchMemo struct {
 // experience.PluginLibraries so client surfaces read exclusively from the
 // local store on browse, detail, children and facet paths.
 type KindCatalog struct {
-	background      *lifecycle.Group
-	scheduleNow     func() time.Time
-	hostKindsMu     sync.RWMutex
-	hostKinds       map[string]*HostKind
-	titleInLibrary  func(context.Context, core.Library, core.RatingKey) (bool, error)
-	titlesInLibrary func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
+	background       *lifecycle.Group
+	scheduleNow      func() time.Time
+	cachedAudioProbe func(core.RatingKey) (core.MediaInfo, bool)
+	hostKindsMu      sync.RWMutex
+	hostKinds        map[string]*HostKind
+	titleInLibrary   func(context.Context, core.Library, core.RatingKey) (bool, error)
+	titlesInLibrary  func(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 
 	syncCtx           context.Context
 	mgr               *plugins.Manager
@@ -152,6 +154,7 @@ func AttachKindCatalog(syncCtx context.Context, deps KindCatalogDeps) *KindCatal
 	c := &KindCatalog{
 		background:        deps.Background,
 		scheduleNow:       deps.ScheduleNow,
+		cachedAudioProbe:  deps.CachedAudioProbe,
 		syncCtx:           syncCtx,
 		titleInLibrary:    deps.TitleInLibrary,
 		titlesInLibrary:   deps.TitlesInLibrary,
@@ -1083,6 +1086,18 @@ func (c *KindCatalog) Item(ctx context.Context, key core.RatingKey) (experience.
 	if c == nil || c.items == nil || c.libs == nil || !key.IsPluginKey() {
 		return experience.PluginItemView{}, core.ErrNotFound
 	}
+	if parentKey, index, ok := key.PluginChapter(); ok {
+		parent, err := c.Item(ctx, parentKey)
+		if err != nil {
+			return experience.PluginItemView{}, err
+		}
+		titles := chapterTracks(c.withCachedAudioChapters(parent.Title))
+		if index >= len(titles) {
+			return experience.PluginItemView{}, core.ErrNotFound
+		}
+		parent.Title, parent.Chapters = titles[index], nil
+		return parent, nil
+	}
 	if parentKey, partIdx, isPart := key.PluginPart(); isPart {
 		return c.syntheticPartItemView(ctx, parentKey, partIdx)
 	}
@@ -1258,6 +1273,7 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 		key       core.RatingKey
 		parentKey core.RatingKey
 		partIdx   int
+		chapter   bool
 	}
 	pivCache := c.pivMemo(ctx)
 	fetchKeys := make([]core.RatingKey, 0, len(keys))
@@ -1269,8 +1285,12 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 		if !k.IsPluginKey() {
 			continue
 		}
-		if parentKey, partIdx, isPart := k.PluginPart(); isPart {
-			partReqs = append(partReqs, partReq{key: k, parentKey: parentKey, partIdx: partIdx})
+		parentKey, partIdx, chapter := k.PluginChapter()
+		if !chapter {
+			parentKey, partIdx, _ = k.PluginPart()
+		}
+		if parentKey != 0 {
+			partReqs = append(partReqs, partReq{key: k, parentKey: parentKey, partIdx: partIdx, chapter: chapter})
 			partParents[parentKey] = true
 			if !seenFetch[parentKey] {
 				seenFetch[parentKey] = true
@@ -1285,6 +1305,9 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 				continue
 			}
 			if _, _, isPart := k.PluginPart(); isPart {
+				continue
+			}
+			if _, _, chapter := k.PluginChapter(); chapter {
 				continue
 			}
 			if !partParents[k] {
@@ -1306,6 +1329,9 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 				continue
 			}
 			if _, _, isPart := k.PluginPart(); isPart {
+				continue
+			}
+			if _, _, chapter := k.PluginChapter(); chapter {
 				continue
 			}
 			wantDirect[k] = true
@@ -1432,9 +1458,26 @@ func (c *KindCatalog) ItemsMany(ctx context.Context, keys []core.RatingKey) (map
 			pivCache.mu.Unlock()
 		}
 	}
+	chapterPages := make(map[core.RatingKey][]core.Title)
 	for _, pr := range partReqs {
 		pp, ok := parents[pr.parentKey]
-		if !ok || pr.partIdx < 0 || pr.partIdx >= len(pp.parts) {
+		if !ok {
+			continue
+		}
+		if pr.chapter {
+			titles, built := chapterPages[pr.parentKey]
+			if !built {
+				titles = chapterTracks(c.withCachedAudioChapters(pp.view.Title))
+				chapterPages[pr.parentKey] = titles
+			}
+			if pr.partIdx < len(titles) {
+				view := pp.view
+				view.Title, view.Chapters = titles[pr.partIdx], nil
+				out[pr.key] = view
+			}
+			continue
+		}
+		if pr.partIdx < 0 || pr.partIdx >= len(pp.parts) {
 			continue
 		}
 		partTitle, ok := buildSyntheticPartTitle(pp.view.Title, pp.parts[pr.partIdx])
@@ -1657,7 +1700,7 @@ func (c *KindCatalog) ChildrenFiltered(ctx context.Context, parent core.RatingKe
 // SkipChildren seeks in the ordered direct-child index. Recursive walks,
 // artist release groups and synthetic parts keep their existing paths.
 func (c *KindCatalog) SkipChildren(ctx context.Context, parent core.RatingKey, q frontend.ItemQuery, cursor string, n int) (string, int, bool, error) {
-	if c == nil || c.items == nil || c.libs == nil || !parent.IsPluginKey() || parent.IsPluginPartKey() || (strings.HasPrefix(cursor, "part:") || strings.HasPrefix(cursor, "stored-part:")) {
+	if c == nil || c.items == nil || c.libs == nil || !parent.IsPluginKey() || parent.IsPluginPartKey() || (strings.HasPrefix(cursor, "part:") || strings.HasPrefix(cursor, "stored-part:") || strings.HasPrefix(cursor, "chapter:")) {
 		return "", 0, false, nil
 	}
 	item, libID, err := c.items.GetByKey(ctx, parent)
@@ -1773,7 +1816,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 	if c == nil || c.items == nil || c.libs == nil || !parent.IsPluginKey() {
 		return experience.PluginBrowsePage{}, core.ErrNotFound
 	}
-	if parent.IsPluginPartKey() {
+	if _, _, chapter := parent.PluginChapter(); chapter || parent.IsPluginPartKey() {
 		return experience.PluginBrowsePage{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
 	parentItem, libID, err := c.items.GetByKey(ctx, parent)
@@ -1848,7 +1891,7 @@ func (c *KindCatalog) ChildrenQuery(ctx context.Context, parent core.RatingKey, 
 		}
 		return c.projectChildPage(ctx, rec, lib, page), nil
 	}
-	if !filtering && (strings.HasPrefix(cursor, "part:") || strings.HasPrefix(cursor, "stored-part:")) {
+	if !filtering && (strings.HasPrefix(cursor, "part:") || strings.HasPrefix(cursor, "stored-part:") || strings.HasPrefix(cursor, "chapter:")) {
 		return c.readChildParts(ctx, rec, lib, parentItem, q, cursor, limit)
 	}
 	policy, err := c.items.LibraryPolicy(ctx, lib)
@@ -1914,7 +1957,11 @@ func (c *KindCatalog) Ancestors(ctx context.Context, key core.RatingKey) ([]core
 	if c == nil || c.items == nil || c.libs == nil || !key.IsPluginKey() {
 		return nil, core.Library{}, core.ErrNotFound
 	}
-	if parentKey, _, isPart := key.PluginPart(); isPart {
+	parentKey, _, chapter := key.PluginChapter()
+	if !chapter {
+		parentKey, _, _ = key.PluginPart()
+	}
+	if parentKey != 0 {
 		anc, lib, err := c.Ancestors(ctx, parentKey)
 		if err != nil {
 			return nil, core.Library{}, err
@@ -2413,12 +2460,35 @@ func (c *KindCatalog) MembersOf(ctx context.Context, lib core.Library, keys []co
 	if c == nil || c.libs == nil || len(keys) == 0 {
 		return nil, nil
 	}
+	var lookup []core.RatingKey
+	for i, k := range keys {
+		if parent, _, ok := k.PluginChapter(); ok {
+			if lookup == nil {
+				lookup = slices.Clone(keys)
+			}
+			lookup[i] = parent
+		}
+	}
+	hasChapters := lookup != nil
+	if !hasChapters {
+		lookup = keys
+	}
 	if c.titlesInLibrary != nil {
-		return c.titlesInLibrary(ctx, lib, keys)
+		members, err := c.titlesInLibrary(ctx, lib, lookup)
+		if err != nil || !hasChapters {
+			return members, err
+		}
+		out := make(map[core.RatingKey]bool, len(keys))
+		for i, k := range keys {
+			if members[lookup[i]] {
+				out[k] = true
+			}
+		}
+		return out, nil
 	}
 	out := make(map[core.RatingKey]bool, len(keys))
-	for _, k := range keys {
-		ok, err := c.MemberOf(ctx, lib, k)
+	for i, k := range keys {
+		ok, err := c.MemberOf(ctx, lib, lookup[i])
 		if err != nil {
 			return nil, err
 		}
@@ -2840,6 +2910,11 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 				}
 			}
 		}
+		if (t.MediaClass == core.MediaClassAudiobook || t.MediaClass == core.MediaClassPodcast) && it.Playable && it.Unavailable == nil && partCounts[it.Ref] <= 1 && len(core.ExtractKindItemPartsFromItem(it)) <= 1 {
+			if chapters := core.ExtractKindItemChaptersFromItem(it); len(chapters) > 0 {
+				t.Audio = &core.TitleAudio{Chapters: chapters}
+			}
+		}
 		if nParts := partCounts[it.Ref]; nParts > 1 && t.ChildCount == 0 {
 			t.ChildCount = nParts
 			if t.LeafCount == 0 {
@@ -3209,13 +3284,8 @@ func ResolveKindMediaClass(decl plugins.MediaKindMeta, present core.Presentation
 
 func shouldSkipItemContinue(decl plugins.MediaKindMeta, present core.Presentations, levelKey string) bool {
 	levelClass, levelRole := pluginitems.ResolveMediaClassAndRole(levelKey, decl, present)
-	if levelClass == core.MediaClassMusic {
-		return true
-	}
-	if levelRole == core.MediaRoleTrack {
-		return true
-	}
-	return false
+	return levelClass == core.MediaClassMusic ||
+		(levelRole == core.MediaRoleTrack && levelClass != core.MediaClassAudiobook && levelClass != core.MediaClassPodcast)
 }
 
 // SkipResume reports whether playback progress for key must not persist a

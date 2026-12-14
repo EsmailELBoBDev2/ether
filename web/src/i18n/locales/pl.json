@@ -1680,12 +1680,6 @@
   "m_03facff8821157": "Szkło · oceny i szczegóły",
   "m_03fd1c3c824aaa": "(ukończono)",
   "m_03fd3266be460e": "Zbyt wiele prób wpisania kodu konfiguracji. Spróbuj ponownie za minutę.",
-  "m_03fde45b99597a": {
-    "few": "{name} · {count} żądania API dziennie",
-    "many": "{name} · {count} żądań API dziennie",
-    "one": "{name} · {count} żądanie API dziennie",
-    "other": "{name} · {count} żądania API dziennie"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Usuń przewodnik",
   "m_0400469a472c0a": "Pokazuje tylko napisy wymuszone dla obcojęzycznych fragmentów i napisów na ekranie.",
@@ -1883,12 +1877,6 @@
   "m_046ff11d4cf9c4": "Zarządzaj w Aplikacjach",
   "m_0470673a4a1224": "Miejsca transkodowania",
   "m_0472607d4b422e": "Działania dla {row}",
-  "m_04736065ec00ca": {
-    "few": "{count} żądania API dziennie",
-    "many": "{count} żądań API dziennie",
-    "one": "{count} żądanie API dziennie",
-    "other": "{count} żądania API dziennie"
-  },
   "m_0474439da93757": "Podgląd dźwięku",
   "m_0474b5fa45d5ae": "Usuń regułę",
   "m_0474e00de25f80": "Wybierz serial",
@@ -5730,6 +5718,7 @@
   "m_0df46e41d4aff6": "Synchronizowanie",
   "m_0df478c1032dd8": "Brak usuniętych tytułów",
   "m_0df503e1dca764": "HDR włączony",
+  "m_0df56f23dd531f": "Połączono. Ether wykorzystał dzienny limit. Wyszukiwanie zostanie wznowione o {time} lub po zwiększeniu limitu.",
   "m_0df5c8d4675089": "Listy i półki",
   "m_0df6f2ca1df188": "Wiadomości i publicystyka",
   "m_0df79ee8347c6b": "Importuj",
@@ -5737,6 +5726,12 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Wczytaj wcześniejsze wiadomości",
   "m_0dfb63226cb403": "Wpisz adres URL repozytorium GitHub.",
+  "m_0dfbce8e1b4eed": {
+    "few": "{count} żądania dziennie (wyszukiwania i pobrania)",
+    "many": "{count} żądań dziennie (wyszukiwania i pobrania)",
+    "one": "{count} żądanie dziennie (wyszukiwania i pobrania)",
+    "other": "{count} żądania dziennie (wyszukiwania i pobrania)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · co {interval}",
   "m_0dfd7278d1bf78": "Nagrywaj powtórki",
   "m_0dfd815b6d1546": "Nie udało się otworzyć odtwarzacza internetowego. Spróbuj ponownie.",
@@ -9051,6 +9046,7 @@
   "m_15d913be0d9980": "Nowości w tym tygodniu: {genre}",
   "m_15d9fc4b6908a8": "Przestano używać tego dostawcy, by najpierw próbować innych źródeł",
   "m_15da6d9c7b8503": "Grafiki tytułu",
+  "m_15db71b59bf5b7": "Żądania dziennie (wyszukiwania i pobrania)",
   "m_15dd82a81078a0": "Kopiuj od",
   "m_15e083b58f2dde": "nr {rank}",
   "m_15e2aed12f12b7": "Odcinki seriali",
@@ -9790,6 +9786,7 @@
     "other": "{count} zmiany formatu"
   },
   "m_178e82b68358b3": "kroki",
+  "m_178eb206a180dc": "Dziś wykorzystano {used} z {limit} zapytań (wyszukiwania i pobrania)",
   "m_17907beac3a219": "Dodaj konto debrid",
   "m_1790eb58064265": "Ścieżka w {app}",
   "m_1790f3628a5db7": "Ostatnie wywołania",
@@ -11961,7 +11958,6 @@
   "m_1cec0ac3097258": "Zapamiętuj pobrane dane",
   "m_1cec75f23a391a": "Utrzymuje znaczniki obejrzenia, pozycje wznowienia i oceny zgodne z własnym kontem Plex tego widza.",
   "m_1ced11ff881dec": "Nowy dostawca debrid",
-  "m_1ced277bc65233": "Żądania API dziennie",
   "m_1ced31a1380b66": "Powtarzaj",
   "m_1cee3449acf1f4": "Oprogramowanie",
   "m_1cefecb40c7755": "Nie udało się załadować listy: {error}. Wpisz wartości oddzielone przecinkami.",

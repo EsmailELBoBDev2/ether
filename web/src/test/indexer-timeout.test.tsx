@@ -158,13 +158,14 @@ describe("Indexer daily limit control and Prowlarr provenance", () => {
 
     // Override locally to a custom number; provenance updates to Set on this indexer.
     await chooseDailyLimit("Custom daily limit");
-    const numberInput = (await screen.findByLabelText("API requests per day")) as HTMLInputElement;
+    const dailyCapLabel = "Requests per day (searches and downloads)";
+    const numberInput = (await screen.findByLabelText(dailyCapLabel)) as HTMLInputElement;
     fireEvent.change(numberInput, { target: { value: "250" } });
     expect(screen.getByText("Set on this indexer (Prowlarr: Unlimited).")).toBeVisible();
 
     // Switch to Unknown (Ether assumes 1,000) and back to Unlimited, then save.
     await chooseDailyLimit("Unknown (Ether assumes 1,000)");
-    expect(screen.queryByLabelText("API requests per day")).toBeNull();
+    expect(screen.queryByLabelText(dailyCapLabel)).toBeNull();
     await chooseDailyLimit("Unlimited");
     fireEvent.click(screen.getByRole("button", { name: "Save indexer" }));
 

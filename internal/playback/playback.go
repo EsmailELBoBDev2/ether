@@ -340,6 +340,7 @@ type Manager struct {
 	byIdent        map[identity]*session
 	tokens         map[string]*generation
 	encoderInputs  map[string]*encoderInputScope
+	textBurnInputs map[string]*encoderInputScope
 	previewInputs  sync.Map // scoped extraction URLs, removed at process exit
 	flights        map[flightKey]*flight
 	pending        map[int64]int

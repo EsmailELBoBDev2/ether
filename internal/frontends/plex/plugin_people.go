@@ -514,6 +514,18 @@ func (s *Server) pluginPersonTitles(ctx context.Context, pr *Request, id int64, 
 	return out
 }
 
+func (s *Server) isMusicCover(ctx context.Context, t *frontend.Title, element string) bool {
+	if !t.Key.IsPluginKey() || (element != "thumb" && element != "poster" && element != "composite" && element != "squareArt") {
+		return false
+	}
+	switch s.plexTypeFor(ctx, t) {
+	case plexBaseArtist, plexBaseAlbum, plexBaseTrack, "playlist":
+		return true
+	default:
+		return t.MediaClass == frontend.MediaClassMusic
+	}
+}
+
 // servePluginItemImage serves item artwork (/library/metadata/{key}/{element})
 // for a plugin or personal item, routing through Artwork or channelLogos and
 // resizing when dimensions are requested.

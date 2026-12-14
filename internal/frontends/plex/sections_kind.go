@@ -36,6 +36,9 @@ type localPersonalKeyChecker interface {
 // local personal folders, and local personal videos when LocalPersonal is
 // active on Experience) rather than the built-in TMDB catalogue.
 func (s *Server) isExpKindKey(k frontend.RatingKey) bool {
+	if _, _, ok := k.PluginArtist(); ok {
+		return true
+	}
 	if k.IsPluginKey() {
 		return true
 	}
@@ -101,6 +104,8 @@ func (s *Server) publishedKindSections(ctx context.Context) []Section {
 			Mixed:              v.Type == "" && v.PluginID == "",
 			GeneratedCatalogue: v.GeneratedCatalogue,
 			PluginID:           v.PluginID,
+			SpokenAudio:        base == plexBaseArtist && spokenAudioClass(v.Media),
+			AuthorFacet:        spokenAuthorFacet(v),
 			KindKey:            v.KindKey,
 			Subset:             v.Subset,
 			PluginSorts:        pluginSorts,

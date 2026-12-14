@@ -942,6 +942,9 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	hlsOpts := opts
 	hlsOpts.Protocol = core.ProtocolHLS
 	hlsOpts.DirectPlay = false
+	if allowTranscoding != nil && !*allowTranscoding {
+		hlsOpts.PreserveLosslessAudio = true
+	}
 	forceEncode := caps.EffectiveAlwaysEncodeVideo()
 	if forceEncode {
 		hlsOpts.DirectStream = false
@@ -953,7 +956,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		if caps.Protocol == "vela" {
 			// The original-file player can declare codecs that its HLS
 			// player lacks. Rebuild against the actual HLS profile.
-			output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: "vela", Caps: caps,
+			output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: caps.Protocol, Caps: caps,
 				Intent: frontend.PlayIntent{Options: hlsOpts, AllowTranscoding: allowTranscoding}})
 			if err != nil {
 				return output, false
@@ -967,6 +970,25 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 		return dec, false
 	}
 	matched := profileDeliveryAllowed(caps.Profiles, dec, ps.Info, "hls")
+	if !matched && dec.AudioCopy && caps.Profiles != nil && profileStream(ps.Info, "audio", dec.AudioStream) != nil {
+		// A rejected copy may need an audio encode for the declared HLS target.
+		// Keep alternate transports out of the retry.
+		profile := *caps.Profiles
+		profile.Transcoding = slices.DeleteFunc(slices.Clone(profile.Transcoding), func(target core.ClientTranscodeProfile) bool {
+			return !strings.EqualFold(strings.TrimSpace(target.Delivery), core.ProtocolHLS) ||
+				target.MediaType != "" && !strings.EqualFold(target.MediaType, "video")
+		})
+		if len(profile.Transcoding) > 0 {
+			hlsCaps := caps
+			hlsCaps.Profiles = &profile
+			if output, err := b.decideProfile(ps, frontend.PlanRequest{Protocol: caps.Protocol, Caps: hlsCaps,
+				Intent: frontend.PlayIntent{Options: hlsOpts, AllowTranscoding: allowTranscoding}}); err == nil &&
+				(output.Kind == core.DecisionRemux || output.Kind == core.DecisionTranscode) &&
+				profileDeliveryAllowed(&profile, output, ps.Info, core.ProtocolHLS) {
+				dec, matched = output, true
+			}
+		}
+	}
 	if !matched || (!dec.AudioCopy && androidMediaBrowser(caps)) {
 		if fallback, ok := b.mediaBrowserFallback(ps, caps, hlsOpts, allowTranscoding, "hls"); ok {
 			return fallback, selectedBitmapDelivered(ps.Info, caps, hlsOpts, fallback)

@@ -19,7 +19,8 @@ func (c *Catalog) playedEpisodesFrom() string {
 		return ` FROM state_watch w` + postgresEpisodeKeyJoins("w.rating_key") + `
 		WHERE w.user_id=? AND w.view_count>0 AND `
 	}
-	return ` FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
+	// Keep the viewer's watch rows as SQLite's outer loop.
+	return ` FROM state_watch w CROSS JOIN catalog_titles e INNER JOIN catalog_titles t ON t.key=e.show_key
 		WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND `
 }
 

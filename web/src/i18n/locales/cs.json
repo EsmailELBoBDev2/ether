@@ -1680,12 +1680,6 @@
   "m_03facff8821157": "Sklo · skóre a podrobnosti",
   "m_03fd1c3c824aaa": "(dokončeno)",
   "m_03fd3266be460e": "Příliš mnoho pokusů o zadání kódu nastavení. Zkuste to znovu za minutu.",
-  "m_03fde45b99597a": {
-    "few": "{name} · {count} požadavky API denně",
-    "many": "{name} · {count} požadavku API denně",
-    "one": "{name} · {count} požadavek API denně",
-    "other": "{name} · {count} požadavků API denně"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Odebrat průvodce",
   "m_0400469a472c0a": "Zobrazí pouze vynucené titulky pro cizojazyčné pasáže a nápisy.",
@@ -1883,12 +1877,6 @@
   "m_046ff11d4cf9c4": "Spravovat v Aplikacích",
   "m_0470673a4a1224": "Místa pro překódování",
   "m_0472607d4b422e": "Akce pro {row}",
-  "m_04736065ec00ca": {
-    "few": "{count} požadavky API denně",
-    "many": "{count} požadavku API denně",
-    "one": "{count} požadavek API denně",
-    "other": "{count} požadavků API denně"
-  },
   "m_0474439da93757": "Náhled zvuku",
   "m_0474b5fa45d5ae": "Odebrat pravidlo",
   "m_0474e00de25f80": "Vyberte seriál",
@@ -5730,6 +5718,7 @@
   "m_0df46e41d4aff6": "Synchronizace",
   "m_0df478c1032dd8": "Žádné odebrané tituly",
   "m_0df503e1dca764": "HDR zapnuto",
+  "m_0df56f23dd531f": "Připojeno. Ether vyčerpal svůj denní limit. Vyhledávání se obnoví v {time} nebo po zvýšení limitu.",
   "m_0df5c8d4675089": "Seznamy a poličky",
   "m_0df6f2ca1df188": "Zpravodajství a publicistika",
   "m_0df79ee8347c6b": "Importovat",
@@ -5737,6 +5726,12 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Načíst starší zprávy",
   "m_0dfb63226cb403": "Zadejte adresu URL repozitáře GitHub.",
+  "m_0dfbce8e1b4eed": {
+    "few": "{count} požadavky denně (vyhledávání a stahování)",
+    "many": "{count} požadavku denně (vyhledávání a stahování)",
+    "one": "{count} požadavek denně (vyhledávání a stahování)",
+    "other": "{count} požadavků denně (vyhledávání a stahování)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · každých {interval}",
   "m_0dfd7278d1bf78": "Nahrávat reprízy",
   "m_0dfd815b6d1546": "Webový přehrávač se nepodařilo otevřít. Zkuste to znovu.",
@@ -9051,6 +9046,7 @@
   "m_15d913be0d9980": "Novinky tohoto týdne: {genre}",
   "m_15d9fc4b6908a8": "Přestal používat tohoto poskytovatele, aby se nejdřív zkoušely jiné zdroje",
   "m_15da6d9c7b8503": "Artwork titulu",
+  "m_15db71b59bf5b7": "Požadavků za den (vyhledávání a stahování)",
   "m_15dd82a81078a0": "Kopírovat od",
   "m_15e083b58f2dde": "č. {rank}",
   "m_15e2aed12f12b7": "Epizody seriálů",
@@ -9790,6 +9786,7 @@
     "other": "{count} změn formátu"
   },
   "m_178e82b68358b3": "kroky",
+  "m_178eb206a180dc": "Dnes využito {used} z {limit} požadavků (vyhledávání a stahování)",
   "m_17907beac3a219": "Přidat účet debrid",
   "m_1790eb58064265": "Cesta v {app}",
   "m_1790f3628a5db7": "Poslední volání",
@@ -11961,7 +11958,6 @@
   "m_1cec0ac3097258": "Pamatovat si stažená data",
   "m_1cec75f23a391a": "Udržuje značky zhlédnutí, pozice pro pokračování a hodnocení v souladu s vlastním účtem Plex tohoto diváka.",
   "m_1ced11ff881dec": "Nový poskytovatel debridu",
-  "m_1ced277bc65233": "Požadavků API za den",
   "m_1ced31a1380b66": "Opakovat",
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "Seznam se nepodařilo načíst: {error}. Zadejte hodnoty oddělené čárkami.",

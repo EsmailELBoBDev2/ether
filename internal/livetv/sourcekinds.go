@@ -79,7 +79,7 @@ type KindRegistry struct {
 	kinds           map[string]SourceKind
 	order           []string
 	streamAuthorize streamURLAuthorizer
-	streamOpener    func(ctx context.Context, c Channel, src StreamSource) (string, http.Header, error)
+	streamOpener    func(ctx context.Context, c Channel, src StreamSource) (OpenedStream, error)
 	streamExpander  func(ctx context.Context, s *Service, c Channel, src StreamSource) ([]StreamSource, map[string]Programme, *Programme, bool, error)
 }
 
@@ -202,7 +202,7 @@ func (s *Service) KindRegistry() *KindRegistry { return s.kindRegistry() }
 func (s *Service) Now() time.Time { return s.o.Now() }
 
 // SetStreamOpener installs a lazy stream resolver for plugin:// stream inputs.
-func (s *Service) SetStreamOpener(fn func(ctx context.Context, c Channel, src StreamSource) (string, http.Header, error)) {
+func (s *Service) SetStreamOpener(fn func(ctx context.Context, c Channel, src StreamSource) (OpenedStream, error)) {
 	r := s.kindRegistry()
 	r.mu.Lock()
 	r.streamOpener = fn

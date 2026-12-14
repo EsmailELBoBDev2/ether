@@ -28,26 +28,37 @@ export function SettingsRow({
   stacked,
   setting,
   forceVisible,
+  inlineTitle,
   ...props
-}: ComponentProps<typeof AppKitSettingsRow> & { setting?: string; forceVisible?: boolean }) {
+}: ComponentProps<typeof AppKitSettingsRow> & {
+  setting?: string;
+  forceVisible?: boolean;
+  inlineTitle?: boolean;
+}) {
   const inherited = useContext(SettingIdContext);
   const scope = useContext(SettingScopeContext);
   // A row with its own `setting` is not a schema field: no inherited scope.
   const rowScope = setting ? undefined : scope;
   const entry = explainEntry(setting ?? inherited, rowScope);
   const changed = useIsChanged(setting ?? inherited ?? "", rowScope);
+  const title =
+    entry || changed ? (
+      <>
+        {changed ? <ChangedDot /> : null}
+        {props.title}
+        {entry ? <ExplainInfoButton id={explainId(setting ?? inherited, rowScope)} /> : null}
+      </>
+    ) : (
+      props.title
+    );
   const row = (
     <AppKitSettingsRow
       {...props}
       title={
-        entry || changed ? (
-          <>
-            {changed ? <ChangedDot /> : null}
-            {props.title}
-            {entry ? <ExplainInfoButton id={explainId(setting ?? inherited, rowScope)} /> : null}
-          </>
+        inlineTitle ? (
+          <span className="inline-flex max-w-full items-center whitespace-nowrap">{title}</span>
         ) : (
-          props.title
+          title
         )
       }
       description={props.description || entry?.summary}

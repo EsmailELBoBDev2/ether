@@ -352,8 +352,9 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 	if w.skipResume && w.offline == nil {
 		session = listeningSession(w.origin)
 	}
+	explicitCompletion := w.offline != nil && w.offline.ExplicitCompletion
 	switch {
-	case (w.offline != nil && w.offline.Played) || ReachedWatchedThreshold(offset, cur.ws.Duration):
+	case (w.offline != nil && w.offline.Played) || !explicitCompletion && ReachedWatchedThreshold(offset, cur.ws.Duration):
 		completed = (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted)
 		if session != "" {
 			completed = countListeningCompletion(cur, session)
@@ -368,7 +369,7 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 	case !w.skipResume && w.keepsEarlyResume(offset, cur.ws.Duration, resumeAfter):
 		// Disc navigation can move the playhead into an early chapter
 		// without the viewer choosing to restart their library playback.
-	case notStartedWith(offset, cur.ws.Duration, resumeAfter):
+	case (!explicitCompletion || offset == 0) && notStartedWith(offset, cur.ws.Duration, resumeAfter):
 		// Not really started (or rewound to the beginning): no resume
 		// point. `counted` is left alone so scrubbing back and forth
 		// over the end of one viewing cannot inflate the view count.

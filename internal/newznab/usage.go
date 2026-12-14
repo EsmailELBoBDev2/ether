@@ -79,11 +79,12 @@ const (
 // route used by a manual indexer or capabilities test without exposing URLs,
 // API keys, cookies, or header values.
 type TestReport struct {
-	Profile     string `json:"profile,omitempty"`
-	RuleID      string `json:"ruleId,omitempty"`
-	UserAgent   string `json:"userAgent,omitempty"`
-	RequestType string `json:"requestType,omitempty"`
-	Route       string `json:"route,omitempty"`
+	Profile     string                `json:"profile,omitempty"`
+	RuleID      string                `json:"ruleId,omitempty"`
+	UserAgent   string                `json:"userAgent,omitempty"`
+	RequestType string                `json:"requestType,omitempty"`
+	Route       string                `json:"route,omitempty"`
+	Note        *core.IndexerTestNote `json:"note,omitempty"`
 }
 
 // IdentityRequestCount is one credential-free slice of an indexer's outbound
@@ -338,6 +339,7 @@ func capsPurpose(ctx context.Context) context.Context {
 // after the budget accepted the request and never fails it: the breakdown
 // is observability only.
 type requestUsageKey struct {
+	id         string
 	at         int64
 	day        string
 	purpose    string
@@ -346,12 +348,12 @@ type requestUsageKey struct {
 	grab       bool
 }
 
-func (c *Client) recordUsage(ctx context.Context, kind string) {
+func (c *Client) recordUsage(ctx context.Context, kind, id, day string, at time.Time) {
 	if c.db == nil {
 		return
 	}
 	key := requestUsageKey{
-		at: c.now().Unix(), day: c.today(), purpose: usagePurpose(ctx),
+		id: id, at: at.Unix(), day: day, purpose: usagePurpose(ctx),
 		kind: "search", background: backgroundSearch(ctx), grab: kind == "grab",
 	}
 	if _, wasBackground, caps := capsRequest(ctx); caps {
@@ -382,14 +384,14 @@ func (c *Client) writeUsage(ctx context.Context, key requestUsageKey, count int6
 	_, err := c.db.ExecContext(ctx,
 		`INSERT INTO newznab_request_usage(at,indexer_id,kind,background,count) VALUES(?,?,?,?,?)
 ON CONFLICT(at,indexer_id,kind,background) DO UPDATE SET count=newznab_request_usage.count+excluded.count`,
-		key.at, c.indexerID(), key.kind, store.BoolInt(key.background), count)
+		key.at, key.id, key.kind, store.BoolInt(key.background), count)
 	if err != nil && debuggate.Enabled(ctx, c.log) {
 		c.log.Debug("newznab: record rolling usage", "outcome", logredact.ErrorKind(err))
 	}
 	_, err = c.db.ExecContext(ctx,
 		`INSERT INTO newznab_usage(indexer_id, day, purpose, `+col+`) VALUES (?,?,?,?)
 ON CONFLICT(indexer_id, day, purpose) DO UPDATE SET `+col+`=newznab_usage.`+col+`+excluded.`+col,
-		c.indexerID(), key.day, key.purpose, count)
+		key.id, key.day, key.purpose, count)
 	if err != nil && debuggate.Enabled(ctx, c.log) {
 		c.log.Debug("newznab: record usage", "outcome", logredact.ErrorKind(err))
 	}
@@ -536,7 +538,7 @@ FROM newznab_request_usage WHERE at>? GROUP BY indexer_id`, t.Add(-24*time.Hour)
 		}); err != nil {
 			return rep, err
 		}
-		if err := scanRows(ctx, m.db, `SELECT indexer_id, day, hits, grabs FROM newznab_budget WHERE day>=?`, from, func(rows *sql.Rows) error {
+		if err := scanRows(ctx, m.db, `SELECT indexer_id, day, hits-pending_hits, grabs-pending_grabs FROM newznab_budget WHERE day>=?`, from, func(rows *sql.Rows) error {
 			var k key
 			var v [2]int64
 			if err := rows.Scan(&k.id, &k.day, &v[0], &v[1]); err != nil {

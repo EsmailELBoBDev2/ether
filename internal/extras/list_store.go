@@ -153,10 +153,12 @@ func (s *Service) saveListDB(ctx context.Context, cacheKey string, parentKey cor
 	}
 	payload, err := json.Marshal(stored)
 	if err != nil {
+		s.log.WarnContext(ctx, "Could not encode extras list for storage", "parentKey", parentKey, "err", err)
 		return
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		s.log.WarnContext(ctx, "Could not begin extras cache write", "parentKey", parentKey, "err", err)
 		return
 	}
 	defer tx.Rollback()
@@ -166,31 +168,43 @@ func (s *Service) saveListDB(ctx context.Context, cacheKey string, parentKey cor
 			 ON CONFLICT(cache_key) DO UPDATE SET parent_key=excluded.parent_key, payload=excluded.payload, updated_at=excluded.updated_at, expires_at=excluded.expires_at`,
 			cacheKey, int64(parentKey), string(payload), now.Unix(), expires.Unix(),
 		); err != nil {
+			s.log.WarnContext(ctx, "Could not save extras list", "parentKey", parentKey, "err", err)
 			return
 		}
 	}
+
+	dialect := store.DialectOf(s.db)
+	partialTrue, distinct, greatest := "1", "IS NOT", "max"
+	if dialect == store.Postgres {
+		partialTrue, distinct, greatest = "'true'", "IS DISTINCT FROM", "GREATEST"
+	}
+	// Complete items omit partial, so the comparison must also match NULL.
+	incomingPartial := store.JSONText(dialect, "excluded.payload", "partial") + " = " + partialTrue
+	storedComplete := store.JSONText(dialect, "extras_items.payload", "partial") + " " + distinct + " " + partialTrue
+	upsertItem := fmt.Sprintf(`INSERT INTO extras_items(extra_key, parent_key, payload, expires_at) VALUES(?,?,?,?)
+		 ON CONFLICT(extra_key) DO UPDATE SET
+		   payload=CASE WHEN %s AND %s AND extras_items.expires_at > ?
+		                THEN extras_items.payload ELSE excluded.payload END,
+		   expires_at=%s(extras_items.expires_at, excluded.expires_at)`, incomingPartial, storedComplete, greatest)
 	for _, item := range stored {
 		if item.Key == 0 || item.Source == SourceClientYouTube {
 			continue
 		}
 		itemJSON, err := json.Marshal(item)
 		if err != nil {
+			s.log.WarnContext(ctx, "Could not encode extra for storage", "parentKey", parentKey, "extraKey", item.Key, "err", err)
 			continue
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO extras_items(extra_key, parent_key, payload, expires_at) VALUES(?,?,?,?)
-			 ON CONFLICT(extra_key) DO UPDATE SET
-			   payload=CASE WHEN json_extract(excluded.payload, '$.partial') = 1
-			                     AND json_extract(extras_items.payload, '$.partial') IS NOT 1
-			                     AND extras_items.expires_at > ?
-			                THEN extras_items.payload ELSE excluded.payload END,
-			   expires_at=max(extras_items.expires_at, excluded.expires_at)`,
+		if _, err := tx.ExecContext(ctx, upsertItem,
 			int64(item.Key), int64(item.ParentKey), string(itemJSON), expires.Unix(), now.Unix(),
 		); err != nil {
+			s.log.WarnContext(ctx, "Could not save extra", "parentKey", parentKey, "extraKey", item.Key, "err", err)
 			return
 		}
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		s.log.WarnContext(ctx, "Could not commit extras cache write", "parentKey", parentKey, "err", err)
+	}
 }
 
 func (s *Service) lookupItemDB(key core.RatingKey) (Extra, bool) {

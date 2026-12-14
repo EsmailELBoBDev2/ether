@@ -1602,10 +1602,6 @@
   "m_03facff8821157": "Glass · scores & details",
   "m_03fd1c3c824aaa": "(complete)",
   "m_03fd3266be460e": "Too many setup code attempts. Try again in a minute.",
-  "m_03fde45b99597a": {
-    "one": "{name} · {count} API request a day",
-    "other": "{name} · {count} API requests a day"
-  },
   "m_03fe09a2e754ba": "Profile {profile}",
   "m_03fe99714e672d": "Remove guide",
   "m_0400469a472c0a": "Shows only forced subtitles for foreign-language parts and signs.",
@@ -1799,10 +1795,6 @@
   "m_046ff11d4cf9c4": "Manage in Apps",
   "m_0470673a4a1224": "Transcode slots",
   "m_0472607d4b422e": "Actions for {row}",
-  "m_04736065ec00ca": {
-    "one": "{count} API request a day",
-    "other": "{count} API requests a day"
-  },
   "m_0474439da93757": "Audio preview",
   "m_0474b5fa45d5ae": "Remove rule",
   "m_0474e00de25f80": "Select a show",
@@ -5479,6 +5471,7 @@
   "m_0df46e41d4aff6": "Syncing",
   "m_0df478c1032dd8": "No removed titles",
   "m_0df503e1dca764": "HDR on",
+  "m_0df56f23dd531f": "Connected. Ether has used up its daily cap. Searches resume at {time} or when you raise the cap.",
   "m_0df5c8d4675089": "Lists and shelves",
   "m_0df6f2ca1df188": "News & Current Affairs",
   "m_0df79ee8347c6b": "Import",
@@ -5486,6 +5479,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Load earlier messages",
   "m_0dfb63226cb403": "Enter a GitHub repository URL.",
+  "m_0dfbce8e1b4eed": {
+    "one": "{count} request a day (searches and downloads)",
+    "other": "{count} requests a day (searches and downloads)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · every {interval}",
   "m_0dfd7278d1bf78": "Record repeats",
   "m_0dfd815b6d1546": "Could not open the web player. Try again.",
@@ -8648,6 +8645,7 @@
   "m_15d913be0d9980": "New This Week in {genre}",
   "m_15d9fc4b6908a8": "Stopped using this provider so other sources are tried first",
   "m_15da6d9c7b8503": "Title artwork",
+  "m_15db71b59bf5b7": "Requests per day (searches and downloads)",
   "m_15dd82a81078a0": "Copy from",
   "m_15e083b58f2dde": "#{rank}",
   "m_15e2aed12f12b7": "TV episodes",
@@ -9352,6 +9350,7 @@
     "other": "{count} format changes"
   },
   "m_178e82b68358b3": "steps",
+  "m_178eb206a180dc": "{used} of {limit} requests used today (searches and downloads)",
   "m_17907beac3a219": "Add a debrid account",
   "m_1790eb58064265": "Path in {app}",
   "m_1790f3628a5db7": "Recent calls",
@@ -11443,7 +11442,6 @@
   "m_1cec0ac3097258": "Remember downloaded data",
   "m_1cec75f23a391a": "Keeps watched marks, resume positions and ratings in step with this viewer's own Plex account.",
   "m_1ced11ff881dec": "New debrid provider",
-  "m_1ced277bc65233": "API requests per day",
   "m_1ced31a1380b66": "Repeat",
   "m_1cee3449acf1f4": "Software",
   "m_1cefecb40c7755": "Couldn't load the list: {error}. Type values separated by commas.",

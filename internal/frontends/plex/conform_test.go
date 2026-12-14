@@ -129,7 +129,7 @@ func newConformanceFixture(t *testing.T) *fixture {
 			t.Fatal(err)
 		}
 		if row.title.Type == core.TypeEpisode {
-			if _, err := f.srv.runtimeDB().Exec(`INSERT OR REPLACE INTO plexguid_parentage(rating_key,parent_key,parent_guid) VALUES(?,?,?)`, int64(row.title.Key), int64(nineS1.Key), "plex://season/602e5e2194f08e002d001122"); err != nil {
+			if _, err := f.srv.runtimeDB().Exec(`INSERT INTO plexguid_parentage(rating_key,parent_key,parent_guid) VALUES(?,?,?) ON CONFLICT(rating_key) DO UPDATE SET parent_key=excluded.parent_key,parent_guid=excluded.parent_guid`, int64(row.title.Key), int64(nineS1.Key), "plex://season/602e5e2194f08e002d001122"); err != nil {
 				t.Fatal(err)
 			}
 		}

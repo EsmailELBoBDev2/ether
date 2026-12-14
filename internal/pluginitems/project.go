@@ -226,7 +226,7 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 				continue
 			}
 			switch a.Role {
-			case "poster":
+			case "", "poster":
 				if t.PosterPath == "" {
 					t.PosterPath = u
 				}

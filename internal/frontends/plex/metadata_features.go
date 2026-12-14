@@ -14,6 +14,9 @@ func (s *Server) metadataTitle(ctx context.Context, pr *Request, k frontend.Rati
 	if t, ok := shelfMember(ctx, k); ok {
 		return &t, nil
 	}
+	if _, _, ok := k.PluginArtist(); ok {
+		return s.spokenAuthorTitle(ctx, pr, k)
+	}
 	if s.isExpKindKey(k) {
 		return s.kindItem(ctx, pr, k)
 	}
@@ -118,7 +121,8 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 			if excludeVideo && ch.MediaClass == frontend.MediaClassVideo {
 				continue
 			}
-			if ch.Type != frontend.TypeShow && ch.Type != frontend.TypeSeason {
+			spokenAlbum := s.isSpokenAlbum(ctx, &ch)
+			if ch.Type != frontend.TypeShow && ch.Type != frontend.TypeSeason && !spokenAlbum {
 				out = append(out, ch)
 				if len(out) >= maxExpand {
 					out = out[:maxExpand]
@@ -130,7 +134,13 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 				continue
 			}
 			before := len(out)
-			sub, serr := s.kindChildren(walkCtx, pr, ch.Key)
+			var sub []frontend.Title
+			var serr error
+			if spokenAlbum {
+				sub, serr = s.kindChildrenForParent(walkCtx, pr, &ch)
+			} else {
+				sub, serr = s.kindChildren(walkCtx, pr, ch.Key)
+			}
 			if serr != nil {
 				continue
 			}

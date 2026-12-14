@@ -1602,10 +1602,6 @@
   "m_03facff8821157": "Glas · betyg och detaljer",
   "m_03fd1c3c824aaa": "(klar)",
   "m_03fd3266be460e": "För många försök med konfigurationskoden. Försök igen om en minut.",
-  "m_03fde45b99597a": {
-    "one": "{name} · {count} API-förfrågan om dagen",
-    "other": "{name} · {count} API-förfrågningar om dagen"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Ta bort guide",
   "m_0400469a472c0a": "Visar endast tvingade undertexter för främmandespråkiga delar och skyltar.",
@@ -1799,10 +1795,6 @@
   "m_046ff11d4cf9c4": "Hantera i Appar",
   "m_0470673a4a1224": "Omkodningsplatser",
   "m_0472607d4b422e": "Åtgärder för {row}",
-  "m_04736065ec00ca": {
-    "one": "{count} API-förfrågan per dag",
-    "other": "{count} API-förfrågningar per dag"
-  },
   "m_0474439da93757": "Ljudförhandsvisning",
   "m_0474b5fa45d5ae": "Ta bort regel",
   "m_0474e00de25f80": "Välj en serie",
@@ -5472,6 +5464,7 @@
   "m_0df46e41d4aff6": "Synkroniserar",
   "m_0df478c1032dd8": "Inga borttagna titlar",
   "m_0df503e1dca764": "HDR på",
+  "m_0df56f23dd531f": "Ansluten. Ether har nått sin dagliga gräns. Sökningarna återupptas kl. {time} eller när du höjer gränsen.",
   "m_0df5c8d4675089": "Listor och hyllor",
   "m_0df6f2ca1df188": "Nyheter och samhälle",
   "m_0df79ee8347c6b": "Importera",
@@ -5479,6 +5472,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Läs in tidigare meddelanden",
   "m_0dfb63226cb403": "Ange en GitHub-förråds-URL.",
+  "m_0dfbce8e1b4eed": {
+    "one": "{count} förfrågan per dag (sökningar och nedladdningar)",
+    "other": "{count} förfrågningar per dag (sökningar och nedladdningar)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · var {interval}",
   "m_0dfd7278d1bf78": "Spela in repriser",
   "m_0dfd815b6d1546": "Kunde inte öppna webbspelaren. Försök igen.",
@@ -8641,6 +8638,7 @@
   "m_15d913be0d9980": "Nytt den här veckan: {genre}",
   "m_15d9fc4b6908a8": "Slutade använda den här leverantören så att andra källor provas först",
   "m_15da6d9c7b8503": "Titelomslag",
+  "m_15db71b59bf5b7": "förfrågningar per dag (sökningar och nedladdningar)",
   "m_15dd82a81078a0": "Kopiera från",
   "m_15e083b58f2dde": "#{rank}",
   "m_15e2aed12f12b7": "TV-avsnitt",
@@ -9342,6 +9340,7 @@
     "other": "{count} formatbyten"
   },
   "m_178e82b68358b3": "steg",
+  "m_178eb206a180dc": "{used} av {limit} förfrågningar använda i dag (sökningar och nedladdningar)",
   "m_17907beac3a219": "Lägg till ett debrid-konto",
   "m_1790eb58064265": "Sökväg i {app}",
   "m_1790f3628a5db7": "Senaste anrop",
@@ -11428,7 +11427,6 @@
   "m_1cec0ac3097258": "Kom ihåg nedladdade data",
   "m_1cec75f23a391a": "Håller sedda-markeringar, återupptagningspositioner och betyg i takt med den här tittarens eget Plex-konto.",
   "m_1ced11ff881dec": "Ny debrid-leverantör",
-  "m_1ced277bc65233": "API-förfrågningar per dag",
   "m_1ced31a1380b66": "Upprepa",
   "m_1cee3449acf1f4": "Programvara",
   "m_1cefecb40c7755": "Det gick inte att läsa in listan: {error}. Skriv värden åtskilda med kommatecken.",

@@ -143,7 +143,7 @@ func (s *Server) sectionPrefs(sec Section) []model.Setting {
 	if s.extrasEnabled() {
 		cinemaTrailers = "true"
 	}
-	return []model.Setting{
+	settings := []model.Setting{
 		visibility,
 		set("enableCinemaTrailers", "Enable Cinema Trailers", "Allow Cinema Trailers to play before items in this library.", "bool", "true", cinemaTrailers, ""),
 		original,
@@ -151,6 +151,13 @@ func (s *Server) sectionPrefs(sec Section) []model.Setting {
 		collections,
 		set("enableCreditsMarkerGeneration", "Enable credits detection", "Detect credits and allow credits skipping for items in this library when enabled in server settings.", "bool", "true", "false", ""),
 	}
+	if sec.SpokenAudio {
+		// Plex music clients inspect this server preference before resuming.
+		progress := set("storeTrackOffset", "", "", "bool", "true", "true", "")
+		progress.Hidden = true
+		settings = append(settings, progress)
+	}
+	return settings
 }
 
 func sectionTypeTitle(sec Section) (typeTitle, all string) {
@@ -238,6 +245,9 @@ func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) {
 			Hidden:           model.Ptr(0),
 			Location:         []model.Location{{ID: sec.ID, Path: location}},
 		})
+		if sec.SpokenAudio {
+			mc.Directory[len(mc.Directory)-1].Extra = []model.Attr{model.A("storeTrackOffset", true)}
+		}
 	}
 	mc.Size = len(mc.Directory)
 	s.write(w, r, mc)

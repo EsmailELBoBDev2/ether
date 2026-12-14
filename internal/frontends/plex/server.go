@@ -44,11 +44,13 @@ type Identity struct {
 
 // Section is a library section exposed to clients.
 type Section struct {
-	ID       int
-	Type     frontend.MediaType // native base: movie, show, artist, photo
-	Title    string
-	UUID     string // stable; derived from the machine identifier when empty
-	Language string
+	SpokenAudio bool
+	AuthorFacet string
+	ID          int
+	Type        frontend.MediaType // native base: movie, show, artist, photo
+	Title       string
+	UUID        string // stable; derived from the machine identifier when empty
+	Language    string
 	// LibraryID is the stable integer identity in the libraries store.
 	LibraryID          frontend.LibraryID
 	Mixed              bool

@@ -1602,10 +1602,6 @@
   "m_03facff8821157": "Glass · vurderinger og detaljer",
   "m_03fd1c3c824aaa": "(fullført)",
   "m_03fd3266be460e": "For mange forsøk med oppsettskoden. Prøv igjen om ett minutt.",
-  "m_03fde45b99597a": {
-    "one": "{name} · {count} API-forespørsel om dagen",
-    "other": "{name} · {count} API-forespørsler om dagen"
-  },
   "m_03fe09a2e754ba": "Profil {profile}",
   "m_03fe99714e672d": "Fjern guide",
   "m_0400469a472c0a": "Viser kun tvungne undertekster for fremmedspråklige deler og skilt.",
@@ -1799,10 +1795,6 @@
   "m_046ff11d4cf9c4": "Administrer i Apper",
   "m_0470673a4a1224": "Transkodingsplasser",
   "m_0472607d4b422e": "Handlinger for {row}",
-  "m_04736065ec00ca": {
-    "one": "{count} API-forespørsel per dag",
-    "other": "{count} API-forespørsler per dag"
-  },
   "m_0474439da93757": "Lydforhåndsvisning",
   "m_0474b5fa45d5ae": "Fjern regel",
   "m_0474e00de25f80": "Velg en serie",
@@ -5472,6 +5464,7 @@
   "m_0df46e41d4aff6": "Synkroniserer",
   "m_0df478c1032dd8": "Ingen fjernede titler",
   "m_0df503e1dca764": "HDR på",
+  "m_0df56f23dd531f": "Tilkoblet. Ether har brukt opp dagsgrensen. Søk fortsetter kl. {time}, eller når du øker grensen.",
   "m_0df5c8d4675089": "Lister og hyller",
   "m_0df6f2ca1df188": "Nyheter og aktualitet",
   "m_0df79ee8347c6b": "Importer",
@@ -5479,6 +5472,10 @@
   "m_0df85d20403e86": "Dune",
   "m_0dfaa9d699def0": "Last inn tidligere meldinger",
   "m_0dfb63226cb403": "Skriv inn en GitHub-kildekode-URL.",
+  "m_0dfbce8e1b4eed": {
+    "one": "{count} forespørsel per dag (søk og nedlastinger)",
+    "other": "{count} forespørsler per dag (søk og nedlastinger)"
+  },
   "m_0dfcc1ac96b779": "{account} · {direction} · intervall: {interval}",
   "m_0dfd7278d1bf78": "Ta opp repriser",
   "m_0dfd815b6d1546": "Kunne ikke åpne nettspilleren. Prøv igjen.",
@@ -8641,6 +8638,7 @@
   "m_15d913be0d9980": "Nytt denne uka: {genre}",
   "m_15d9fc4b6908a8": "Sluttet å bruke denne leverandøren så andre kilder prøves først",
   "m_15da6d9c7b8503": "Tittelomslag",
+  "m_15db71b59bf5b7": "forespørsler per dag (søk og nedlastinger)",
   "m_15dd82a81078a0": "Kopier fra",
   "m_15e083b58f2dde": "nr. {rank}",
   "m_15e2aed12f12b7": "TV-episoder",
@@ -9342,6 +9340,7 @@
     "other": "{count} formatendringer"
   },
   "m_178e82b68358b3": "trinn",
+  "m_178eb206a180dc": "{used} av {limit} forespørsler brukt i dag (søk og nedlastinger)",
   "m_17907beac3a219": "Legg til en debrid-konto",
   "m_1790eb58064265": "Sti i {app}",
   "m_1790f3628a5db7": "Siste kall",
@@ -11428,7 +11427,6 @@
   "m_1cec0ac3097258": "Husk nedlastede data",
   "m_1cec75f23a391a": "Holder sett-markeringer, gjenopptaksposisjoner og vurderinger i takt med denne seerens egen Plex-konto.",
   "m_1ced11ff881dec": "Ny debrid-leverandør",
-  "m_1ced277bc65233": "API-forespørsler per dag",
   "m_1ced31a1380b66": "Gjenta",
   "m_1cee3449acf1f4": "Programvare",
   "m_1cefecb40c7755": "Kunne ikke laste listen: {error}. Skriv inn verdier atskilt med komma.",

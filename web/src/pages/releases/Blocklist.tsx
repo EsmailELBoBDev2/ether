@@ -9,7 +9,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { Ban, RefreshCw, Undo2 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ConfigSection } from "../../components/ConfigSection";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -66,7 +66,7 @@ export function BlocklistTab() {
   return (
     <section
       aria-label={t("Blocked releases")}
-      className="min-w-0 space-y-4 [&_th:nth-child(2)]:w-2/5"
+      className="min-w-0 space-y-4 [&_th:nth-child(2)]:w-2/5 lg:[&_th:nth-child(2)]:w-1/2"
     >
       <div className="flex items-center gap-2">
         <Input
@@ -146,9 +146,18 @@ export function BlocklistTab() {
                       preventScrollReset
                       onClick={(event) => event.stopPropagation()}
                       title={e.name || e.releaseId}
-                      className="block truncate font-mono text-xs text-fg hover:underline"
+                      className="block font-mono text-xs text-fg [overflow-wrap:anywhere] hover:underline"
                     >
-                      {e.name || e.releaseId}
+                      {(e.name || e.releaseId).split(/([._]+)/).map((part, index) =>
+                        index % 2 === 0 ? (
+                          part
+                        ) : (
+                          <Fragment key={index}>
+                            {part}
+                            <wbr />
+                          </Fragment>
+                        ),
+                      )}
                     </Link>
                     {e.indexer ? <span className="text-xs text-fg-muted">{e.indexer}</span> : null}
                   </span>

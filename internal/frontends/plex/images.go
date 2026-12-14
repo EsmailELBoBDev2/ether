@@ -190,20 +190,29 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, element, stamp string) {
 	r = r.WithContext(kitimages.TrackCachePolicy(r.Context()))
-	_, height := photoDimensions(r)
+	requestedWidth, height := photoDimensions(r)
 	width := photoSourceWidth(r, element == "art" || element == "background" || (element == "thumb" && key.Kind() == frontend.KindEpisode))
 	if r.URL.Query().Get("collectionCard") == "1" && key.Kind() == frontend.KindSmart {
 		s.serveCardArtwork(w, r, key, element, width)
 		return
 	}
 	if r.URL.Query().Has("ranked") {
-		if !plainRankedArtwork(FromContext(r.Context())) {
-			s.serveRankedArtwork(w, r, key)
+		w.Header().Add("Vary", "X-Plex-Product, X-Plex-Platform")
+		pr := FromContext(r.Context())
+		wide := r.URL.Query().Get("rankshape") == "wide" && rankedHeroArt(pr)
+		// An explicit image box overrides the shape on a previously issued URL.
+		if requestedWidth > 0 && height > 0 && requestedWidth != height {
+			wide = requestedWidth > height
+		}
+		plain := plainRankedArtwork(pr)
+		if !plain && s.serveRankedArtwork(w, r, key, requestedWidth, wide) {
 			return
 		}
-		w.Header().Add("Vary", "X-Plex-Product")
-		element, stamp = "thumb", ""
-		width = photoSourceWidth(r, false)
+		if element != "art" || !wide || plain {
+			element = "thumb"
+			width = photoSourceWidth(r, false)
+		}
+		stamp = ""
 		if original, err := url.Parse(r.URL.Query().Get("rv")); err == nil && original.Query().Has("collection") {
 			r = r.Clone(r.Context())
 			q := r.URL.Query()
@@ -219,6 +228,7 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 	}
 	catalog := &refreshingArtworkCatalog{Catalog: s.catalog(), key: key, element: element}
 	var pluginTitle *frontend.Title
+	musicCover := false
 	if s.isExpKindKey(key) {
 		pr := FromContext(r.Context())
 		title, err := s.kindItem(r.Context(), pr, key)
@@ -227,6 +237,10 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			return
 		}
 		pluginTitle = title
+		musicCover = s.isMusicCover(r.Context(), title, element)
+		if musicCover {
+			r = r.WithContext(context.WithValue(r.Context(), musicCoverPhotoKey{}, true))
+		}
 	}
 	if tag, ok := strings.CutPrefix(stamp, artworkChoicePrefix); ok && (element == "thumb" || element == "art") {
 		s.serveArtworkChoice(w, r, key, element, tag)
@@ -255,14 +269,16 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 			}
 			if data, ct, err := reader.OwnerArtwork(ctx, frontend.ArtworkRequest{Viewer: FromContext(r.Context()).User, Item: key}, kind); err == nil {
 				data, ct, err = s.transformPhoto(r, data, ct)
-				if err != nil {
+				if err == nil && len(data) != 0 {
+					w.Header().Add("Vary", "X-Plex-Product")
+					w.Header().Add("Vary", "X-Plex-Token")
+					writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
+					return
+				}
+				if !musicCover {
 					writeHTTPError(w, http.StatusBadGateway)
 					return
 				}
-				w.Header().Add("Vary", "X-Plex-Product")
-				w.Header().Add("Vary", "X-Plex-Token")
-				writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
-				return
 			}
 		}
 	}
@@ -274,6 +290,10 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		element = "thumb"
 	}
 	if pluginTitle != nil {
+		if musicCover {
+			s.serveMusicCover(w, r, pluginTitle, element, width)
+			return
+		}
 		s.servePluginItemImage(w, r, pluginTitle, element, width)
 		return
 	}

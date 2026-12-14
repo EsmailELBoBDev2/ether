@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -54,8 +55,7 @@ CREATE TRIGGER catalog_episode_show_sort_parent_update AFTER UPDATE OF sort_titl
  WHEN NEW.type='show' AND (OLD.sort_title<>NEW.sort_title OR OLD.type<>NEW.type)
  BEGIN `+refreshShow+` END;
 `)
-	store.RegisterDialect(component, 1, store.Postgres, episodeShowSortSchema+`
-CREATE FUNCTION catalog_episode_show_sort_child() RETURNS trigger LANGUAGE plpgsql AS $$
+	const pgChildFunction = `FUNCTION catalog_episode_show_sort_child() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.type='episode' THEN
   IF TG_OP='UPDATE' AND OLD.type=NEW.type AND OLD.show_key=NEW.show_key THEN RETURN NEW; END IF;
@@ -65,6 +65,8 @@ BEGIN
  END IF;
  RETURN NEW;
 END $$;
+`
+	store.RegisterDialect(component, 1, store.Postgres, episodeShowSortSchema+"CREATE "+pgChildFunction+`
 CREATE FUNCTION catalog_episode_show_sort_parent() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF NEW.type='show' THEN
@@ -78,6 +80,11 @@ CREATE TRIGGER catalog_episode_show_sort_child BEFORE INSERT OR UPDATE OF show_k
 CREATE TRIGGER catalog_episode_show_sort_parent AFTER INSERT OR UPDATE OF sort_title,type ON catalog_titles
  FOR EACH ROW EXECUTE FUNCTION catalog_episode_show_sort_parent();
 `)
+	// Episode writes also update the parent in catalog_refresh_show_added.
+	// Take that lock before writing an episode so concurrent inserts for
+	// one show cannot deadlock while upgrading their shared parent locks.
+	store.Register(component, 2, "SELECT 1;")
+	store.RegisterDialect(component, 2, store.Postgres, "CREATE OR REPLACE "+strings.Replace(pgChildFunction, "FOR SHARE", "FOR UPDATE", 1))
 }
 
 // RebuildEpisodeShowSort copies each series' sort title onto its episodes,

@@ -32,7 +32,7 @@ export function ActivityTable<T>(props: PagedTableProps<T>) {
         <TableRow noAnimate>
           <TableCell
             colSpan={props.columns.length}
-            className="py-8 text-center text-sm text-fg-muted wrap-anywhere"
+            className="py-8 text-center text-sm text-fg-muted hyphens-auto wrap-normal"
           >
             {props.empty}
           </TableCell>

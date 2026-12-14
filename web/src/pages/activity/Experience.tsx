@@ -161,7 +161,7 @@ export function Experience() {
             <MetricFacts m={h} wide />
           </DashboardPanel>
 
-          <div className="space-y-2 [&_th]:py-2 [&_th]:leading-tight [&_th]:whitespace-normal [&_th]:wrap-anywhere [&_th_button]:[text-align:inherit] [&_th_button_svg]:shrink-0 [&_td]:wrap-anywhere lg:[&_th]:px-2 lg:[&_td]:px-2">
+          <div className="space-y-2 [&_th]:py-2 [&_th]:leading-tight [&_th]:whitespace-normal [&_th]:hyphens-auto [&_th]:wrap-normal [&_th_button]:[text-align:inherit] [&_th_button_svg]:shrink-0 [&_td]:hyphens-auto [&_td]:wrap-normal lg:[&_th]:px-2 lg:[&_td]:px-2">
             <ActivitySearch
               className="w-full max-w-72"
               label={t("Search viewers")}

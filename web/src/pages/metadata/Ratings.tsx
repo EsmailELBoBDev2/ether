@@ -225,6 +225,7 @@ export function RatingSources({
   };
   const providerRow = (
     <SettingsRow
+      setting="ratings-provider"
       title={<label htmlFor="ratings-provider">{t("Provider")}</label>}
       description={t(
         "OMDb has IMDb, Rotten Tomatoes critics and Metacritic. MDBList adds audience and Letterboxd scores.",
@@ -261,6 +262,7 @@ export function RatingSources({
   );
   const keyRow = (
     <SettingsRow
+      setting="ratings-api-key"
       stacked
       title={<label htmlFor="ratings-key">{t("API key")}</label>}
       description={
@@ -299,6 +301,7 @@ export function RatingSources({
           {providerRow}
           {keyRow}
           <SettingsRow
+            setting="ratings-backup-provider"
             title={<label htmlFor="ratings-backup">{t("Backup ratings provider")}</label>}
             control={
               <div className="sm:w-72">
@@ -326,6 +329,7 @@ export function RatingSources({
           />
           {draft.backupProvider && (
             <SettingsRow
+              setting="ratings-backup-api-key"
               stacked
               title={<label htmlFor="ratings-backup-key">{t("Backup API key")}</label>}
               control={
@@ -374,6 +378,9 @@ export function RatingSources({
               ).map(([key, label, hint]) => (
                 <SettingsRow
                   key={key}
+                  setting={
+                    key === "critic" ? "ratings-plex-rating" : "ratings-plex-audience-rating"
+                  }
                   title={<label htmlFor={`ratings-${key}`}>{label}</label>}
                   description={hint}
                   control={
@@ -394,6 +401,7 @@ export function RatingSources({
                 />
               ))}
               <SettingsRow
+                setting="ratings-when-missing"
                 title={<label htmlFor="ratings-missing">{t("When a rating is missing")}</label>}
                 control={
                   <div className="w-full sm:w-72">
@@ -412,6 +420,7 @@ export function RatingSources({
                 }
               />
               <SettingsRow
+                setting="ratings-keep-scores-for"
                 title={<label htmlFor="ratings-cache">{t("Keep scores for")}</label>}
                 description={t("Hours before a title's scores are looked up again.")}
                 control={

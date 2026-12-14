@@ -4,7 +4,13 @@ import { PluginView } from "../../viewspec/PluginView";
 import { SlotAnchor } from "../../components/SlotXray";
 import { textOf } from "../../lib/extend";
 import { usePageTitle } from "../../lib/document-title";
-import { PageSubtabs, PageTabBar, SubtabNav } from "../../components/layout";
+import {
+  PageSubtabs,
+  PageTabBar,
+  SettingsViewBar,
+  SubtabNav,
+  SettingsViewProvider,
+} from "../../components/layout";
 import { Badge, Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, CheckCircle2, Gauge, History } from "lucide-react";
 import { useCallback, useState } from "react";
@@ -62,6 +68,14 @@ function asTab(raw: string | undefined): Tab | undefined {
 }
 
 export default function ViewerProfile() {
+  return (
+    <SettingsViewProvider>
+      <ViewerProfileBody />
+    </SettingsViewProvider>
+  );
+}
+
+function ViewerProfileBody() {
   const { id: raw, tab: routeTab } = useParams();
   const id = Number(raw);
   const slots = useSlots("viewer.tab");
@@ -288,27 +302,30 @@ export default function ViewerProfile() {
       }
       tabs={
         <SlotAnchor>
-          <PageTabBar
-            ariaLabel={t("Viewer sections")}
-            active={tab}
-            onSelect={setTab}
-            tabs={[
-              { key: "overview", label: t("Overview") },
-              { key: "home", label: t("Home") },
-              { key: "taste", label: t("Taste") },
-              { key: "activity", label: t("Recent activity") },
-              { key: "import", label: t("Import & export") },
-              { key: "playback", label: t("Audio & subtitles") },
-              { key: "limits", label: t("Limits") },
-              { key: "sign-in", label: t("Sign-in & devices") },
-              ...(serverAccess ? [{ key: "lists", label: t("Lists & alerts") }] : []),
-              // Plugin tabs follow Ether's own sections.
-              ...slots.map((d) => ({
-                key: `plugin:${d.owner}:${d.meta!.key}`,
-                label: textOf(d.label),
-              })),
-            ]}
-          />
+          <>
+            <PageTabBar
+              ariaLabel={t("Viewer sections")}
+              active={tab}
+              onSelect={setTab}
+              tabs={[
+                { key: "overview", label: t("Overview") },
+                { key: "home", label: t("Home") },
+                { key: "taste", label: t("Taste") },
+                { key: "activity", label: t("Recent activity") },
+                { key: "import", label: t("Import & export") },
+                { key: "playback", label: t("Audio & subtitles") },
+                { key: "limits", label: t("Limits") },
+                { key: "sign-in", label: t("Sign-in & devices") },
+                ...(serverAccess ? [{ key: "lists", label: t("Lists & alerts") }] : []),
+                // Plugin tabs follow Ether's own sections.
+                ...slots.map((d) => ({
+                  key: `plugin:${d.owner}:${d.meta!.key}`,
+                  label: textOf(d.label),
+                })),
+              ]}
+            />
+            <SettingsViewBar inline />
+          </>
         </SlotAnchor>
       }
       contentClassName={tab === "limits" ? "viewer-limits-content" : ""}

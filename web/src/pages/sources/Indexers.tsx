@@ -1032,8 +1032,14 @@ export function IndexerList({
             {builtin && siteTest.result ? <SiteTestResults result={siteTest.result} /> : null}
             {builtin ? (
               <SettingsSection title={t("Site")}>
-                <TextRow label={t("Name")} value={draft.name} onChange={(v) => set({ name: v })} />
                 <TextRow
+                  setting="indexer-name"
+                  label={t("Name")}
+                  value={draft.name}
+                  onChange={(v) => set({ name: v })}
+                />
+                <TextRow
+                  setting="indexer-site-address"
                   label={t("Site address")}
                   type="url"
                   value={draft.url}
@@ -1048,6 +1054,7 @@ export function IndexerList({
                 />
                 {draftDef ? <SiteDefinitionRow def={draftDef} /> : null}
                 <SettingsRow
+                  setting="indexer-protocol"
                   title={t("Protocol")}
                   description={
                     isTorrent(draft)
@@ -1059,8 +1066,14 @@ export function IndexerList({
               </SettingsSection>
             ) : stremio ? (
               <SettingsSection title={t("Addon")}>
-                <TextRow label={t("Name")} value={draft.name} onChange={(v) => set({ name: v })} />
                 <TextRow
+                  setting="indexer-name"
+                  label={t("Name")}
+                  value={draft.name}
+                  onChange={(v) => set({ name: v })}
+                />
+                <TextRow
+                  setting="indexer-addon-url"
                   label={t("Addon URL")}
                   type="url"
                   value={draft.url}
@@ -1072,6 +1085,7 @@ export function IndexerList({
                   onChange={(v) => set({ url: v })}
                 />
                 <BoolRow
+                  setting="indexer-addon-order"
                   label={t("Use the add-on's order")}
                   help={t(
                     "Keep this add-on's result order instead of re-ranking with the quality profile. Compatibility, language, reject and health rules still apply, and indexer order places this source among other indexers.",
@@ -1098,8 +1112,14 @@ export function IndexerList({
               </SettingsSection>
             ) : zilean ? (
               <SettingsSection title={t("Instance")}>
-                <TextRow label={t("Name")} value={draft.name} onChange={(v) => set({ name: v })} />
                 <TextRow
+                  setting="indexer-name"
+                  label={t("Name")}
+                  value={draft.name}
+                  onChange={(v) => set({ name: v })}
+                />
+                <TextRow
+                  setting="indexer-instance-url"
                   label={t("Instance URL")}
                   type="url"
                   value={draft.url}
@@ -1114,6 +1134,7 @@ export function IndexerList({
             ) : (
               <SettingsSection title={t("Connection")}>
                 <SettingsRow
+                  setting="indexer-protocol"
                   title={t("Protocol")}
                   description={
                     isTorrent(draft)
@@ -1130,8 +1151,14 @@ export function IndexerList({
                     />
                   }
                 />
-                <TextRow label={t("Name")} value={draft.name} onChange={(v) => set({ name: v })} />
                 <TextRow
+                  setting="indexer-name"
+                  label={t("Name")}
+                  value={draft.name}
+                  onChange={(v) => set({ name: v })}
+                />
+                <TextRow
+                  setting="indexer-url"
                   label={t("URL")}
                   type="url"
                   value={draft.url}
@@ -1140,7 +1167,7 @@ export function IndexerList({
                   error={errors.url}
                   onChange={(v) => set({ url: v })}
                 />
-                <SettingsRow stacked title={t("API key")}>
+                <SettingsRow setting="indexer-api-key" stacked title={t("API key")}>
                   <SecretInput
                     ariaLabel={t("API key")}
                     value={draft.apiKey}
@@ -1170,6 +1197,7 @@ export function IndexerList({
               reveal={fileLocked || Boolean(errors.id) || Boolean(errors.dailyLimit)}
             >
               <TextRow
+                setting="indexer-source-id"
                 label={t("Source ID")}
                 value={draft.id}
                 readOnly={!isNew}
@@ -1177,6 +1205,7 @@ export function IndexerList({
                 error={errors.id}
               />
               <NumRow
+                setting="indexer-priority"
                 label={t("Priority")}
                 value={draft.priority}
                 onChange={(priority) => set({ priority })}
@@ -1190,6 +1219,7 @@ export function IndexerList({
                   )}
                 >
                   <SettingsRow
+                    setting="indexer-language"
                     title={t("Language")}
                     description={t("Automatic uses the site's own language, when it declares one.")}
                     control={
@@ -1235,6 +1265,7 @@ export function IndexerList({
                 />
                 {stremio ? null : (
                   <NumRow
+                    setting="indexer-daily-grabs"
                     label={
                       isTorrent(draft) ? t("Torrent downloads per day") : t("NZB downloads per day")
                     }
@@ -1251,6 +1282,7 @@ export function IndexerList({
               {builtin || stremio ? null : (
                 <SettingsSection title={t("Timeouts")}>
                   <SettingsRow
+                    setting="indexer-request-timeout"
                     title={t("Request timeout (seconds)")}
                     description={
                       errors.timeoutSeconds ? (
@@ -1297,6 +1329,7 @@ export function IndexerList({
                     </p>
                   ) : null}
                   <SettingsRow
+                    setting="indexer-movie-categories"
                     stacked
                     title={t("Movie categories")}
                     description={t(
@@ -1313,6 +1346,7 @@ export function IndexerList({
                     />
                   </SettingsRow>
                   <SettingsRow
+                    setting="indexer-tv-categories"
                     stacked
                     title={t("TV categories")}
                     description={t("Empty uses the standard TV categories.")}
@@ -1433,6 +1467,7 @@ export function AddonStreamsSection() {
   return (
     <SettingsSection title={t("Add-on streams")}>
       <BoolRow
+        setting="addon-streams-open-links"
         label={t("Let availability checks open add-on streams")}
         value={draft}
         help={t(

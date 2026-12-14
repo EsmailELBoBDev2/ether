@@ -158,6 +158,7 @@ export function Backups() {
               {draft ? (
                 <>
                   <SettingsRow
+                    setting="back-up-every"
                     title={<label htmlFor="backup-interval">{t("Back up every")}</label>}
                     description={t("0 turns automatic backups off.")}
                     control={
@@ -177,6 +178,7 @@ export function Backups() {
                     }
                   />
                   <SettingsRow
+                    setting="snapshots-to-keep"
                     title={<label htmlFor="backup-retain">{t("Snapshots to keep")}</label>}
                     control={
                       <NumberInput
@@ -192,6 +194,7 @@ export function Backups() {
                     }
                   />
                   <SettingsRow
+                    setting="leave-out-live-tv-media"
                     title={t("Leave out Live TV media")}
                     description={t(
                       "Automatic backups skip this media. Manual snapshots include it.",
@@ -208,6 +211,7 @@ export function Backups() {
                   />
                   {clustered ? (
                     <SettingsRow
+                      setting="shared-backup-folder"
                       stacked
                       title={<label htmlFor="backup-shared-dir">{t("Shared backup folder")}</label>}
                       description={t(
@@ -251,6 +255,7 @@ export function Backups() {
                 </div>
               ) : null}
               <SettingsRow
+                setting="backup-password"
                 stacked
                 title={<label htmlFor="backup-password">{t("Backup password")}</label>}
                 description={t(

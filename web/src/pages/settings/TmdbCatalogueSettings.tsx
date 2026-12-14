@@ -339,6 +339,7 @@ export function TmdbCatalogueSettings({
       </SettingsSection>
       <SettingsSection title={t("Catalogue")}>
         <SettingsRow
+          setting="tmdb-full-resync"
           title={t("Full re-sync")}
           description={
             <SyncStatus

@@ -4,6 +4,7 @@ import { SubtabNav } from "../../components/layout";
 import { parseDuration, formatDuration, type DurationUnit } from "./duration";
 import { SettingAnchor } from "../../components/SettingFocus";
 import { SettingsRow } from "../../components/SettingsRow";
+import { explainEntry } from "../../lib/explain";
 import {
   Badge,
   Button,
@@ -26,6 +27,7 @@ import { api, errorMessage, isAbort } from "../../lib/api";
 import { textOf, useRegistry, type ExtendText } from "../../lib/extend";
 import { humanizeKey, isPlainObject } from "../../lib/format";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
+import { InsideMoreOptionsContext } from "../../lib/settings-view";
 import { REDACTED } from "../../lib/types";
 import { LANGUAGE_TAGS } from "../libraries/browser/CatalogPickers";
 
@@ -462,10 +464,17 @@ export function SchemaField(props: {
     const matches = condition.in
       ? condition.in.some((expected) => matchesSettingValue(actual, expected))
       : matchesSettingValue(actual, condition.equals);
-    if (!matches) return null;
+    if (!matches)
+      return (
+        <span
+          hidden
+          data-setting-unavailable={props.def.key}
+          data-setting-controller={condition.key}
+        />
+      );
   }
   return (
-    <SettingAnchor id={props.def.key}>
+    <SettingAnchor id={props.def.key} scope={scopeOfPath(props.path)}>
       {variable ? (
         <fieldset disabled aria-label={environmentLockNote(variable)}>
           <SchemaFieldBody
@@ -486,6 +495,11 @@ export function SchemaField(props: {
       )}
     </SettingAnchor>
   );
+}
+
+/** The config section a field edits: the first segment of its path ("server.port" -> "server"). */
+function scopeOfPath(path: string): string | undefined {
+  return path.split(".")[0] || undefined;
 }
 
 function SchemaFieldBody({
@@ -515,7 +529,7 @@ function SchemaFieldBody({
   const id = `f-${path.replace(/[^a-z0-9]+/gi, "-")}`;
   const description = (
     <>
-      {def.help}
+      {def.help ?? explainEntry(def.key, scopeOfPath(path))?.summary}
       {resolvedError ? (
         <span className="mt-1 block text-xs text-danger" role="alert">
           {resolvedError}
@@ -1595,7 +1609,11 @@ function MoreFields({
       >
         {t("More options")}
       </button>
-      {open ? children : null}
+      {open ? (
+        <InsideMoreOptionsContext.Provider value={true}>
+          {children}
+        </InsideMoreOptionsContext.Provider>
+      ) : null}
     </div>
   );
 }
@@ -1651,22 +1669,24 @@ export function CollapsibleGroup({
         />
       </button>
       {open ? (
-        <div className="divide-y divide-border border-t border-border">
-          {group.fields.map((f) => (
-            <SchemaField
-              key={f.key}
-              def={f}
-              formValues={value}
-              value={value[f.key]}
-              path={`${prefix}.${f.key}`}
-              error={errorForPath(errors, `${prefix}.${f.key}`)}
-              errors={errors}
-              loadOptions={loadOptions}
-              searchOptions={searchOptions}
-              onChange={(v) => onChange({ ...value, [f.key]: v })}
-            />
-          ))}
-        </div>
+        <InsideMoreOptionsContext.Provider value={true}>
+          <div className="divide-y divide-border border-t border-border">
+            {group.fields.map((f) => (
+              <SchemaField
+                key={f.key}
+                def={f}
+                formValues={value}
+                value={value[f.key]}
+                path={`${prefix}.${f.key}`}
+                error={errorForPath(errors, `${prefix}.${f.key}`)}
+                errors={errors}
+                loadOptions={loadOptions}
+                searchOptions={searchOptions}
+                onChange={(v) => onChange({ ...value, [f.key]: v })}
+              />
+            ))}
+          </div>
+        </InsideMoreOptionsContext.Provider>
       ) : null}
     </section>
   );

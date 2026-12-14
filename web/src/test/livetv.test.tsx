@@ -200,7 +200,8 @@ describe("Live TV studio", () => {
     expect(archived).toHaveAccessibleDescription("Catch-up: 7 days");
     expect(screen.getByRole("button", { name: "102 Retro TV" })).not.toHaveAccessibleDescription();
 
-    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Settings" }));
     const drawer = await screen.findByRole("dialog", { name: "Live TV settings" });
     const slider = await within(drawer).findByRole("slider", {
       name: "Rewind live TV up to 60 minutes",
@@ -275,8 +276,9 @@ describe("Live TV studio", () => {
     fireEvent.change(screen.getByRole("searchbox", { name: "Search channels" }), {
       target: { value: "" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Show" }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: /Favourites/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Favourites/ }));
     await waitFor(
       () => expect(within(lineup).queryByRole("button", { name: "1 Station 1" })).toBeNull(),
       WAIT,
@@ -1161,8 +1163,11 @@ it("bulk selects matching channels beyond the virtualised viewport without fetch
   renderLiveTV();
   await screen.findByRole("button", { name: "1 Paged 1" }, WAIT);
   expect(screen.getByText(/1 disabled/)).toBeInTheDocument();
-  const statusBar = screen.getByRole("radiogroup", { name: "Status" });
+  const filter = screen.getByRole("button", { name: "Filter" });
+  fireEvent.click(filter);
+  const statusBar = await screen.findByRole("radiogroup", { name: "Status" });
   fireEvent.click(within(statusBar).getByRole("radio", { name: /^Enabled/ }));
+  fireEvent.click(filter);
   fireEvent.click(screen.getByRole("checkbox", { name: "Select all matches" }));
   fireEvent.click(await screen.findByRole("button", { name: /^Favourite$/ }));
   await waitFor(() => expect(sent(calls, "PATCH", /\/livetv\/channels\/bulk$/)).toHaveLength(1));
@@ -1229,13 +1234,16 @@ it("organises per-app visibility, status filters and header guide-mapping link w
   );
   expect(within(topTabs).getByRole("tab", { name: "Guide" })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "Showing for" }));
+  const filter = screen.getByRole("button", { name: "Filter" });
+  fireEvent.click(filter);
+  fireEvent.click(await screen.findByRole("button", { name: "Showing for" }));
   const showingFor = await screen.findByRole("menu", { name: "Showing for" });
   expect(within(showingFor).getByRole("menuitemradio", { name: /Vela/ })).toBeInTheDocument();
   fireEvent.click(within(showingFor).getByRole("menuitemradio", { name: /^Plex/ }));
 
   const statusBar = screen.getByRole("radiogroup", { name: "Status" });
   fireEvent.click(within(statusBar).getByRole("radio", { name: /^Hidden from Plex/ }));
+  fireEvent.click(filter);
   expect(within(list).getByRole("button", { name: "102 ITV1" })).toBeInTheDocument();
   expect(within(list).queryByRole("button", { name: "101 BBC One" })).toBeNull();
 

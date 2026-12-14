@@ -975,7 +975,7 @@ function LiveTVBody() {
           onAddon={() => openNewSource("addon")}
         />
       )}
-      {settingsButton}
+      {activeTab !== "channels" || error ? settingsButton : null}
     </div>
   );
 
@@ -1199,6 +1199,7 @@ function LiveTVBody() {
                 scope={scope}
                 onScopeChange={setScope}
                 toolbarActions={actions}
+                onOpenSettings={() => setSettingsOpen(true)}
                 query={search}
                 filter={filter}
                 onFilterChange={setFilter}

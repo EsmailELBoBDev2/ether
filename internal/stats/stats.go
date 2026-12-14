@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/braedonsaunders/ether/internal/catalog" // summary joins the catalogue
@@ -157,6 +158,8 @@ type Service struct {
 	opts     Options
 	mu       sync.Mutex
 	previous map[string]usenet.ProviderStats
+	// Fold cache for labels first observed after the history dictionary migration.
+	historyLabelFolds atomic.Pointer[map[string]string]
 	// prevDebrid and prevStream are the last debrid samples (under mu).
 	prevDebrid map[string]DebridSample
 	prevStream StreamSample
@@ -866,45 +869,82 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		return page, err
 	}
 	defer tx.Rollback()
+	var filter historyFilter
 	if query != "" {
 		needle := namematch.Fold(query)
 		if needle == "" || strings.ContainsRune(needle, 0) {
 			return historyPage{Rows: []Play{}}, nil
 		}
-		filter, searchArgs, err := historySearch(ctx, tx, d, needle)
+		filter, err = s.historySearch(ctx, tx, d, needle)
 		if err != nil {
 			return page, err
 		}
-		where += ` AND ` + filter
-		args = append(args, searchArgs...)
 	}
-	page.Rows, err = historyRows(ctx, tx, where, args, limit)
+	listWhere, listArgs := where, args
+	if filter.clause != "" {
+		listWhere += ` AND ` + filter.listClause()
+		listArgs = append(slices.Clone(args), filter.args...)
+	}
+	page.Rows, err = historyRows(ctx, tx, listWhere, listArgs, limit)
 	if err != nil || !withTotals {
 		return page, err
 	}
-	page.Totals, err = readHistoryTotals(ctx, tx, d, where, args, query != "")
+	page.Totals, err = readHistoryTotals(ctx, tx, d, where, args, filter)
 	return page, err
 }
 
-func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, where string, args []any, searched bool) (historyTotals, error) {
+func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, where string, args []any, filter historyFilter) (historyTotals, error) {
 	var totals historyTotals
-	const perViewer = `SELECT user_id, COUNT(*) AS plays, SUM(watched_ms) AS watched, SUM(completed) AS completed FROM stats_plays`
-	prefix, recordedIndex, refusedIndex := "", "", ""
-	if d == store.SQLite && !searched {
-		// SQLite can stream each GROUP BY in index order instead of sorting all plays.
+	filteredWhere, filteredArgs := where, args
+	if filter.clause != "" {
+		filteredWhere += ` AND ` + filter.clause
+		filteredArgs = append(slices.Clone(args), filter.args...)
+	}
+	var groups string
+	var groupArgs []any
+	if filter.complementDimension != "" {
+		// A viewer with no remaining matches must also leave the viewer count.
+		// Subtract counts before rolling per-viewer groups up into the totals.
+		groups = historyViewerGroups(d, where, "", true) + ` UNION ALL ` + historyViewerGroups(d, filteredWhere, filter.complementDimension, false)
+		groupArgs = append(slices.Clone(args), args...)
+		groupArgs = append(groupArgs, filteredArgs...)
+		groupArgs = append(groupArgs, filteredArgs...)
+	} else {
+		groups = historyViewerGroups(d, filteredWhere, "", filter.clause == "")
+		groupArgs = append(slices.Clone(filteredArgs), filteredArgs...)
+	}
+	prefix := ""
+	if d == store.SQLite && (filter.clause == "" || filter.complementDimension != "") {
 		prefix = store.SQLiteOnly
+	}
+	err := tx.QueryRowContext(ctx, prefix+`WITH grouped AS (`+groups+`
+	), viewers AS (
+		SELECT SUM(plays) AS plays, SUM(watched) AS watched, SUM(completed) AS completed
+		FROM grouped GROUP BY user_id HAVING SUM(plays)>0
+	) SELECT CAST(COALESCE(SUM(plays),0) AS BIGINT), COUNT(*), CAST(COALESCE(SUM(watched),0) AS BIGINT),
+		CAST(COALESCE(SUM(completed),0) AS BIGINT) FROM viewers`, groupArgs...).Scan(
+		&totals.Plays, &totals.UniqueViewers, &totals.WatchedMS, &totals.Completed)
+	return totals, err
+}
+
+func historyViewerGroups(d store.Dialect, where, complementDimension string, unfiltered bool) string {
+	const counts = `SELECT user_id, COUNT(*) AS plays, SUM(watched_ms) AS watched, SUM(completed) AS completed FROM stats_plays`
+	const subtract = `SELECT user_id, -COUNT(*) AS plays, -SUM(watched_ms) AS watched, -SUM(completed) AS completed FROM stats_plays`
+	selectGroup, recordedIndex, refusedIndex := counts, "", ""
+	if complementDimension != "" {
+		selectGroup = subtract
+		if d == store.SQLite {
+			// Drive the complement from the selective dimension before grouping.
+			recordedIndex = ` INDEXED BY stats_history_search_` + complementDimension
+			refusedIndex = recordedIndex + `_refused`
+		}
+	} else if d == store.SQLite && unfiltered {
+		// Stream each GROUP BY in index order instead of sorting all plays.
 		recordedIndex = ` INDEXED BY stats_history_totals_by_viewer`
 		refusedIndex = ` INDEXED BY stats_history_refused_by_viewer`
 	}
-	err := tx.QueryRowContext(ctx, prefix+`WITH grouped AS (`+
-		perViewer+recordedIndex+` WHERE `+historyRecorded+` AND `+where+` GROUP BY user_id UNION ALL `+
-		perViewer+refusedIndex+` WHERE `+historyRefused+` AND `+where+` GROUP BY user_id
-	), viewers AS (
-		SELECT SUM(plays) AS plays, SUM(watched) AS watched, SUM(completed) AS completed FROM grouped GROUP BY user_id
-	) SELECT CAST(COALESCE(SUM(plays),0) AS BIGINT), COUNT(*), CAST(COALESCE(SUM(watched),0) AS BIGINT),
-		CAST(COALESCE(SUM(completed),0) AS BIGINT) FROM viewers`, append(slices.Clone(args), args...)...).Scan(
-		&totals.Plays, &totals.UniqueViewers, &totals.WatchedMS, &totals.Completed)
-	return totals, err
+	return selectGroup + recordedIndex + ` WHERE ` + historyRecorded + ` AND ` + where + ` GROUP BY user_id UNION ALL ` +
+		selectGroup + refusedIndex + ` WHERE ` + historyRefused + ` AND ` + where + ` GROUP BY user_id`
 }
 
 type Bucket struct {

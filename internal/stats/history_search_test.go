@@ -65,6 +65,7 @@ func TestHistorySearchBeforeLimit(t *testing.T) {
 		want  historyTotals
 	}{
 		{"", 500, historyTotals{Plays: 501, UniqueViewers: 2, WatchedMS: 501000, Completed: 1}},
+		{"&q=title", 500, historyTotals{Plays: 500, UniqueViewers: 1, WatchedMS: 500000}},
 		{"&q=rivera&user=7", 1, historyTotals{Plays: 1, UniqueViewers: 1, WatchedMS: 1000, Completed: 1}},
 		{"&q=rivera&user=8", 0, historyTotals{}},
 		{"&q=rivera&days=7", 0, historyTotals{}},
@@ -90,9 +91,10 @@ func TestHistorySearchOverflowKeepsExactMatches(t *testing.T) {
 	db := store.OpenTest(t)
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	start := now.Add(-time.Hour).Unix()
-	if _, err := db.Exec(`WITH RECURSIVE plays(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM plays WHERE n<501)
+	if _, err := db.Exec(`WITH RECURSIVE plays(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM plays WHERE n<1002)
 		INSERT INTO stats_plays (id,user_id,rating_key,username,title,platform,device,decision,started,updated,watched_ms)
-		SELECT 'play-' || CAST(n AS TEXT),1,0,'Éclair','Éclair ' || CAST(n AS TEXT),'web','Browser','directplay',
+		SELECT 'play-' || CAST(n AS TEXT),1,0,'Sam',
+			(CASE WHEN n<=501 THEN 'Éclair ' ELSE 'Other ' END) || CAST(n AS TEXT),'web','Browser','directplay',
 			CAST(? AS BIGINT)+n,CAST(? AS BIGINT)+n,1000 FROM plays`, start, start); err != nil {
 		t.Fatal(err)
 	}
@@ -104,5 +106,20 @@ func TestHistorySearchOverflowKeepsExactMatches(t *testing.T) {
 	want := historyTotals{Plays: 501, UniqueViewers: 1, WatchedMS: 501000}
 	if len(page.Rows) != 500 || page.Totals != want {
 		t.Fatalf("got %d rows and %+v, want 500 rows and %+v", len(page.Rows), page.Totals, want)
+	}
+	if _, err := db.Exec(`UPDATE stats_plays SET title='Changed' WHERE id='play-1'; DELETE FROM stats_plays WHERE id='play-2';`); err != nil {
+		t.Fatal(err)
+	}
+	page, err = svc.readHistory(t.Context(), now.AddDate(0, 0, -365), now, 0, "eclair", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = historyTotals{Plays: 499, UniqueViewers: 1, WatchedMS: 499000}
+	if len(page.Rows) != 499 || page.Totals != want {
+		t.Fatalf("after relabel and delete got %d rows and %+v, want 499 rows and %+v", len(page.Rows), page.Totals, want)
+	}
+	var retired int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM stats_history_labels WHERE dimension='title' AND label IN ('Éclair 1','Éclair 2')`).Scan(&retired); err != nil || retired != 0 {
+		t.Fatalf("retired label count = %d, err = %v", retired, err)
 	}
 }

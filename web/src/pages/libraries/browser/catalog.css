@@ -1335,6 +1335,27 @@ button.catalog-next:hover {
   align-items: center;
   margin-left: auto;
 }
+.catalog-query-unified .catalog-query-search {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.catalog-query-unified .catalog-unified-search {
+  flex: 1 1 8rem;
+  order: 0;
+}
+.catalog-query-unified .catalog-query-search > button {
+  order: 0;
+}
+.catalog-query-unified .catalog-header-actions {
+  display: contents;
+}
+.catalog-query-unified .catalog-tools {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.catalog-query-unified .catalog-header-actions > a {
+  white-space: nowrap;
+}
 .catalog-query-chips {
   display: flex;
   align-items: center;

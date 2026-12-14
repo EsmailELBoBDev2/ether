@@ -63,10 +63,7 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 		defer p.mu.Lock()
 		sqlitePlayback = store.DialectOf(p.answers.db) == store.SQLite && p.answers.queuePace != nil && !background &&
 			(core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback)
-		p.rdAdmissionMu.Lock()
-		state, err := readRDAddState(ctx, p.answers.db, p.identity)
-		p.mergePendingAdmissions(&state)
-		p.rdAdmissionMu.Unlock()
+		state, err := p.readAddAdmission(ctx)
 		if err != nil {
 			if store.IsDatabaseWriteContention(err) {
 				return time.Time{}, fmt.Errorf("%w: %w", core.ErrPreparing, err)
@@ -108,10 +105,28 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 	return next, err
 }
 
-func (p *accountPacer) reservePendingAdd(ctx context.Context, spacing time.Duration) (time.Time, error) {
+func (p *accountPacer) readAddAdmission(ctx context.Context) (rdAddState, error) {
+	conn, err := p.answers.db.Conn(ctx)
+	if err != nil {
+		return rdAddState{}, err
+	}
+	defer conn.Close()
 	p.rdAdmissionMu.Lock()
 	defer p.rdAdmissionMu.Unlock()
-	state, err := readRDAddState(ctx, p.answers.db, p.identity)
+	state, err := readRDAddState(ctx, conn, p.identity)
+	p.mergePendingAdmissions(&state)
+	return state, err
+}
+
+func (p *accountPacer) reservePendingAdd(ctx context.Context, spacing time.Duration) (time.Time, error) {
+	conn, err := p.answers.db.Conn(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer conn.Close()
+	p.rdAdmissionMu.Lock()
+	defer p.rdAdmissionMu.Unlock()
+	state, err := readRDAddState(ctx, conn, p.identity)
 	if err != nil {
 		return time.Time{}, err
 	}

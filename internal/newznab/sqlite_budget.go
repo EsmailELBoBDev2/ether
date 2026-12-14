@@ -50,9 +50,14 @@ func (b *sqliteBudgetWrites) addToSnapshot(indexer, day string, snap *budgetSnap
 }
 
 func (b *sqliteBudgetWrites) snapshot(ctx context.Context, db *sql.DB, ep quotaEndpoint, day string, now time.Time) (budgetSnapshot, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return budgetSnapshot{}, err
+	}
+	defer conn.Close()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	snap, err := readBudgetSnapshotForDay(ctx, db, ep, day, now)
+	snap, err := readBudgetSnapshotForDay(ctx, conn, ep, day, now)
 	if err == nil {
 		b.addToSnapshot(ep.id, day, &snap)
 	}
@@ -60,12 +65,17 @@ func (b *sqliteBudgetWrites) snapshot(ctx context.Context, db *sql.DB, ep quotaE
 }
 
 func (b *sqliteBudgetWrites) reserve(ctx context.Context, db *sql.DB, ep quotaEndpoint, day, kind string, feed bool, now time.Time, check func(budgetSnapshot) error) (func(bool) (bool, error), error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return nil, core.ErrPreparing
 	}
-	snap, err := readBudgetSnapshotForDay(ctx, db, ep, day, now)
+	snap, err := readBudgetSnapshotForDay(ctx, conn, ep, day, now)
 	if err != nil {
 		return nil, err
 	}

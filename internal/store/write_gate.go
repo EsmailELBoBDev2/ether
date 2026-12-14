@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,6 +132,10 @@ func IsDatabaseWriteContention(err error) bool {
 	}
 	switch e := err.(type) {
 	case interface{ Unwrap() []error }:
+		// The gate attaches its original deadline as a second cause.
+		if slices.Contains(e.Unwrap(), errWriterWait) {
+			return true
+		}
 		for _, cause := range e.Unwrap() {
 			if !IsDatabaseWriteContention(cause) {
 				return false

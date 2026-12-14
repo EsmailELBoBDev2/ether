@@ -88,31 +88,61 @@ func packHistoryTrace(raw []byte, tr Trace) string {
 }
 
 func compactStoredHistory(ctx context.Context, tx *sql.Tx) error {
-	// Walk only this table by primary key and rewrite one oversized row at
-	// a time. octet_length can inspect SQLite's text size without reading
-	// overflow pages. Released pages are available for ordinary reclamation.
+	// Scan only the history table. SQLite can evaluate octet_length from
+	// the record header. Batch the qualifying reads, then release the
+	// cursor before updating the same pages on the transaction's connection.
+	update, err := tx.PrepareContext(ctx, `UPDATE resolver_history SET trace=? WHERE id=?`)
+	if err != nil {
+		return err
+	}
+	defer update.Close()
+
 	var after int64 = -1 << 63
 	for {
-		var id int64
-		var raw string
-		err := tx.QueryRowContext(ctx, `SELECT id, trace FROM resolver_history
-			WHERE id>? AND octet_length(trace)>? ORDER BY id LIMIT 1`, after, historyTraceLimit).Scan(&id, &raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+		type traceRow struct {
+			id  int64
+			raw string
 		}
+		var batch []traceRow
+		rows, err := tx.QueryContext(ctx, `SELECT id, trace FROM resolver_history
+			WHERE id>? AND octet_length(trace)>? ORDER BY id LIMIT 16`, after, historyTraceLimit)
 		if err != nil {
 			return err
 		}
-		after = id
-		packed := store.PackJSONText([]byte(raw), historyTraceLimit, historyDecodedLimit)
-		if packed == "" {
-			var tr Trace
-			if json.Unmarshal([]byte(raw), &tr) == nil {
-				packed = packHistoryTrace(nil, tr)
+		for rows.Next() {
+			var row traceRow
+			if err := rows.Scan(&row.id, &row.raw); err != nil {
+				_ = rows.Close()
+				return err
 			}
+			batch = append(batch, row)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE resolver_history SET trace=? WHERE id=?`, packed, id); err != nil {
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
 			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		after = batch[len(batch)-1].id
+		for _, row := range batch {
+			raw := []byte(row.raw)
+			packed := store.PackJSONText(raw, historyTraceLimit, historyDecodedLimit)
+			if packed == "" {
+				var tr Trace
+				if json.Unmarshal(raw, &tr) == nil {
+					packed = packHistoryTrace(nil, tr)
+				}
+			}
+			if packed == "" {
+				continue
+			}
+			if _, err := update.ExecContext(ctx, packed, row.id); err != nil {
+				return err
+			}
 		}
 	}
 }

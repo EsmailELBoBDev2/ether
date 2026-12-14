@@ -115,7 +115,7 @@ export function PinnedTab() {
             <LoadingRows rows={3} />
           </div>
         ) : (
-          <div className="paged-table-results [&_th:nth-child(2)]:w-2/5 [&_th:nth-child(5)]:whitespace-nowrap lg:[&_th:nth-child(2)]:w-1/2">
+          <div className="paged-table-results [&_th:nth-child(2)]:w-1/3 [&_th:nth-child(5)]:whitespace-nowrap">
             <PagedTable<Pin>
               rows={state.data}
               rowKey={(p) => p.titleKey}
@@ -134,7 +134,7 @@ export function PinnedTab() {
                   search: (p) => `${p.titleName} ${p.release.name} ${p.note ?? ""}`,
                   sortValue: (p) => p.titleName,
                   cell: (p) => (
-                    <span className="block">
+                    <span className="block min-w-48">
                       <Link
                         to={releaseTitleHref(p.titleKey)}
                         className="font-medium text-fg hover:underline"

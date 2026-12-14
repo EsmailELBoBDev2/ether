@@ -952,7 +952,7 @@ func (s *resumeStore) readResumeNZB(ctx context.Context, rec *resumeRecord) ([]b
 		return nil, err
 	}
 	b, readErr := s.readNZB(rec.nzbHash)
-	if err := s.payload.release(context.Background(), owner); err != nil {
+	if err := s.payload.releaseOwned(context.Background(), owner, false, nil, true); err != nil {
 		s.payload.queueRelease(owner)
 	}
 	if readErr == nil {

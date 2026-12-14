@@ -2137,6 +2137,7 @@
   "m_057353c243b463": "Emby visar dina grupper som taggfilter i guiden.",
   "m_05736aca7cc909": "Den här filmen har inte kommit ut än, så det finns inget att spela upp. Ether börjar leta när den släpps.",
   "m_057393ecaa356e": "Synkad {when}",
+  "m_0573c0899e08d5": "Videon spelas upp i lägre kvalitet så att servern hinner med.",
   "m_0573f6461730ba": "Det angivna ljudet måste stämma med titlens originalspråk. Undertexter räknas inte, och ett filnamn ensamt kan inte användas för jämförelsen.",
   "m_05742455c0c8cd": "Bredare sökningar när den första sökningen inte hittade något spelbart.",
   "m_05742fcf9531fa": "Sessions-ID",
@@ -9403,6 +9404,7 @@
   "m_186091336ae522": "Visade titlar",
   "m_1860a857f2afd1": "Regelnamn",
   "m_1860d680a08bd8": "Detektiv- och mysteriefilmer med den mest aktiva publiken.",
+  "m_18620969bc7d7a": "Servern är för belastad för att spela upp den här videon utan avbrott.",
   "m_1862bf1d297fb6": "Tillagd av",
   "m_186308d867518a": "Hantera biblioteksåtkomst",
   "m_186329470860c8": {

@@ -2137,6 +2137,7 @@
   "m_057353c243b463": "Emby toont je groepen als tagfilters in de gids.",
   "m_05736aca7cc909": "Deze film is nog niet uit, dus er valt niets af te spelen. Ether begint te zoeken zodra hij uitkomt.",
   "m_057393ecaa356e": "Gesynchroniseerd {when}",
+  "m_0573c0899e08d5": "De video speelt af in lagere kwaliteit zodat de server het kan bijhouden.",
   "m_0573f6461730ba": "De opgegeven audio moet overeenkomen met de oorspronkelijke taal van deze titel. Ondertitels tellen niet mee, en een bestandsnaam alleen is niet genoeg voor de vergelijking.",
   "m_05742455c0c8cd": "Bredere zoekopdrachten als de eerste zoekopdracht niets afspeelbaars vond.",
   "m_05742fcf9531fa": "Sessie-ID",
@@ -9403,6 +9404,7 @@
   "m_186091336ae522": "Getoonde titels",
   "m_1860a857f2afd1": "Regelnaam",
   "m_1860d680a08bd8": "Detective- en mysteriefilms met het meest actieve publiek.",
+  "m_18620969bc7d7a": "De server is te druk om deze video vloeiend af te spelen.",
   "m_1862bf1d297fb6": "Toegevoegd door",
   "m_186308d867518a": "Bibliotheektoegang beheren",
   "m_186329470860c8": {

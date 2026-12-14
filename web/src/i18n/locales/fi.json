@@ -2137,6 +2137,7 @@
   "m_057353c243b463": "Emby näyttää ryhmäsi ohjelmaoppaan tunnistesuodattimina.",
   "m_05736aca7cc909": "Tätä elokuvaa ei ole vielä julkaistu, joten toistettavaa ei ole. Ether alkaa etsiä julkaisun ilmestyttyä.",
   "m_057393ecaa356e": "Synkronoitu {when}",
+  "m_0573c0899e08d5": "Videota toistetaan heikommalla laadulla, jotta palvelin pysyy mukana.",
   "m_0573f6461730ba": "Ilmoitetun äänen on vastattava tämän nimikkeen alkuperäiskieltä. Tekstitykset eivät kelpaa, eikä pelkkä tiedostonimi riitä vertailuun.",
   "m_05742455c0c8cd": "Laajemmat haut, kun ensimmäinen haku ei löytänyt mitään toistettavaa.",
   "m_05742fcf9531fa": "Istunnon tunnus",
@@ -9403,6 +9404,7 @@
   "m_186091336ae522": "Näytettävät nimikkeet",
   "m_1860a857f2afd1": "Säännön nimi",
   "m_1860d680a08bd8": "Etsivä- ja mysteerielokuvia aktiivisimman yleisön kanssa.",
+  "m_18620969bc7d7a": "Palvelin on liian kuormitettu toistamaan tätä videota sujuvasti.",
   "m_1862bf1d297fb6": "Lisännyt",
   "m_186308d867518a": "Hallitse kirjastojen käyttöoikeuksia",
   "m_186329470860c8": {

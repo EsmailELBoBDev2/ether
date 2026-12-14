@@ -2237,6 +2237,7 @@
   "m_057353c243b463": "Emby zobrazuje vaše skupiny jako filtry štítků v programu.",
   "m_05736aca7cc909": "Tento film ještě nevyšel, takže není co přehrát. Ether začne hledat, jakmile vyjde.",
   "m_057393ecaa356e": "Synchronizováno {when}",
+  "m_0573c0899e08d5": "Video se přehrává v nižší kvalitě, aby ho server stíhal zpracovat.",
   "m_0573f6461730ba": "Deklarovaný zvuk se musí shodovat s původním jazykem tohoto titulu. Titulky se nepočítají a samotný název souboru porovnání neumožní.",
   "m_05742455c0c8cd": "Širší vyhledávání, když první nenašlo nic přehratelného.",
   "m_05742fcf9531fa": "ID relace",
@@ -9867,6 +9868,7 @@
   "m_186091336ae522": "Zobrazené tituly",
   "m_1860a857f2afd1": "Název pravidla",
   "m_1860d680a08bd8": "Detektivní a mysteriózní filmy s nejaktivnějším publikem.",
+  "m_18620969bc7d7a": "Server je příliš vytížený na plynulé přehrávání tohoto videa.",
   "m_1862bf1d297fb6": "Přidal",
   "m_186308d867518a": "Spravovat přístup ke knihovnám",
   "m_186329470860c8": {

@@ -2140,6 +2140,7 @@
   "m_057353c243b463": "Emby shows your groups as guide tag filters.",
   "m_05736aca7cc909": "This movie is not out yet, so there is nothing to play. Ether starts looking once it is released.",
   "m_057393ecaa356e": "Synced {when}",
+  "m_0573c0899e08d5": "Playing at a lower quality so the server can keep up.",
   "m_0573f6461730ba": "Declared audio must match this title's original language. Subtitles do not count, and a filename alone cannot make the comparison.",
   "m_05742455c0c8cd": "Wider searches when the first search found nothing playable.",
   "m_05742fcf9531fa": "Session ID",
@@ -9413,6 +9414,7 @@
   "m_186091336ae522": "Titles shown",
   "m_1860a857f2afd1": "Rule name",
   "m_1860d680a08bd8": "Whodunits and mysteries with the most active audience.",
+  "m_18620969bc7d7a": "The server is too busy to play this video smoothly.",
   "m_1862bf1d297fb6": "Added by",
   "m_186308d867518a": "Manage Library Access",
   "m_186329470860c8": {

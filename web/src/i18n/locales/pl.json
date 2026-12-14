@@ -2237,6 +2237,7 @@
   "m_057353c243b463": "Emby pokazuje Twoje grupy jako filtry tagów w przewodniku.",
   "m_05736aca7cc909": "Ten film jeszcze nie miał premiery, więc nie ma czego odtwarzać. Ether zacznie szukać po premierze.",
   "m_057393ecaa356e": "Zsynchronizowano {when}",
+  "m_0573c0899e08d5": "Film jest odtwarzany w niższej jakości, aby serwer mógł nadążyć.",
   "m_0573f6461730ba": "Zadeklarowany dźwięk musi odpowiadać językowi oryginalnemu tego tytułu. Napisy się nie liczą, a sama nazwa pliku nie pozwala na porównanie.",
   "m_05742455c0c8cd": "Szersze wyszukiwania, gdy pierwsze nie znalazło nic do odtworzenia.",
   "m_05742fcf9531fa": "ID sesji",
@@ -9867,6 +9868,7 @@
   "m_186091336ae522": "Wyświetlane tytuły",
   "m_1860a857f2afd1": "Nazwa reguły",
   "m_1860d680a08bd8": "Filmy detektywistyczne i kryminalne z najaktywniejszą publicznością.",
+  "m_18620969bc7d7a": "Serwer jest zbyt obciążony, aby płynnie odtworzyć ten film.",
   "m_1862bf1d297fb6": "Dodane przez",
   "m_186308d867518a": "Zarządzaj dostępem do bibliotek",
   "m_186329470860c8": {

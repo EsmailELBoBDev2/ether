@@ -319,47 +319,75 @@ func numericFacetMemberTriggers(dialect store.Dialect, batch bool) string {
 		collectionDerivedTrigger(dialect, member, "DELETE", "subtract", subtractWhen, subtract)
 }
 
+func numericFacetSourceTrigger(pg, batch bool, name, table, op, condition, body string) string {
+	row := "NEW"
+	if op == "DELETE" {
+		row = "OLD"
+	}
+	condition, body = numericFacetBatchGuard(pg, batch, condition, numericFacetPendingRef(row), body)
+	ddl := dropNumericTrigger(pg, name, table)
+	when := ""
+	if condition != "" {
+		when = "WHEN (" + condition + ")"
+	}
+	if pg {
+		return ddl + fmt.Sprintf(`CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN %s RETURN NULL; END; $$;
+CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
+`, name, body, name, op, table, when, name)
+	}
+	return ddl + fmt.Sprintf("CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s END;\n", name, op, table, when, body)
+}
+
+const numericFacetMoveColumns = "item_ref,library_id,level,plugin_id,kind_key"
+const numericFacetOrderColumns = "added_at,released,year"
+const numericFacetRemoveItemMembers = "DELETE FROM plugin_facet_number_member WHERE item_ref=OLD.item_ref"
+
+func numericFacetItemOrderTrigger(pg, batch, includeReleaseSecond bool) string {
+	moved := triggerColumnsChanged(pg, numericFacetMoveColumns)
+	reordered := triggerColumnsChanged(pg, numericFacetOrderColumns)
+	ratingChanged := triggerColumnsChanged(pg, "rating")
+	memberScope := " AND kind<>'release-second'"
+	if includeReleaseSecond {
+		// The release-second bucket can stay the same when the item's year
+		// or added time changes. Refresh its stored item metadata in place.
+		memberScope = ""
+	}
+	return numericFacetSourceTrigger(pg, batch, "plugin_facet_number_item_update", "plugin_items",
+		"UPDATE OF "+numericFacetOrderColumns, "("+reordered+") AND NOT ("+moved+")",
+		numericFacetRemoveItemMembers+` AND field='' AND (
+					(kind='year' AND OLD.year<>NEW.year) OR
+					(kind='decade' AND (OLD.year/10<>NEW.year/10 OR NEW.year NOT BETWEEN 1000 AND 9999)) OR
+					(kind IN ('released','release-second') AND OLD.released<>NEW.released) OR
+					(kind='rating' AND `+ratingChanged+`));`+
+			numericFacetMemberInsert+numericItemSource(pg, "item_ref=NEW.item_ref")+
+			" ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;"+
+			"UPDATE plugin_facet_number_member SET released=NEW.released,added_at=NEW.added_at,year=NEW.year"+
+			" WHERE item_ref=NEW.item_ref"+memberScope+" AND"+
+			" (released<>NEW.released OR added_at<>NEW.added_at OR year<>NEW.year);")
+}
+
 func numericFacetTriggers(pg, batch bool, split ...bool) string {
 	splitUpdates := len(split) > 0 && split[0]
 	var ddl strings.Builder
 	add := func(name, table, op, condition, body string) {
-		row := "NEW"
-		if op == "DELETE" {
-			row = "OLD"
-		}
-		condition, body = numericFacetBatchGuard(pg, batch, condition, numericFacetPendingRef(row), body)
-		ddl.WriteString(dropNumericTrigger(pg, name, table))
-		when := ""
-		if condition != "" {
-			when = "WHEN (" + condition + ")"
-		}
-		if pg {
-			fmt.Fprintf(&ddl, `CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN %s RETURN NULL; END; $$;
-CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
-`, name, body, name, op, table, when, name)
-		} else {
-			fmt.Fprintf(&ddl, "CREATE TRIGGER %s AFTER %s ON %s %s BEGIN %s END;\n", name, op, table, when, body)
-		}
+		ddl.WriteString(numericFacetSourceTrigger(pg, batch, name, table, op, condition, body))
 	}
 	const item = "plugin_items"
 	const fields = "plugin_item_fields"
-	const remove = "DELETE FROM plugin_facet_number_member WHERE item_ref=OLD.item_ref"
 	const newItem = "item_ref=NEW.item_ref"
 	const newFields = "f.item_ref=NEW.item_ref"
 	add("plugin_facet_number_item_insert", item, "INSERT", "", numericFacetMemberInsert+numericItemSource(pg, newItem)+";"+
 		numericFacetMemberInsert+numericFieldSource(pg, newFields)+";")
-	add("plugin_facet_number_item_delete", item, "DELETE", "", remove+";")
+	add("plugin_facet_number_item_delete", item, "DELETE", "", numericFacetRemoveItemMembers+";")
 
 	// Scope moves replace memberships. Edits within one scope only change
 	// the counters for values that moved to another bucket.
-	const moveCols = "item_ref,library_id,level,plugin_id,kind_key"
-	const orderCols = "added_at,released,year"
-	moved := triggerColumnsChanged(pg, moveCols)
-	reordered := triggerColumnsChanged(pg, orderCols)
+	moved := triggerColumnsChanged(pg, numericFacetMoveColumns)
+	reordered := triggerColumnsChanged(pg, numericFacetOrderColumns)
 	ratingChanged := triggerColumnsChanged(pg, "rating")
-	add("plugin_facet_number_item_move", item, "UPDATE OF "+moveCols, moved,
-		remove+";"+numericFacetMemberInsert+numericItemSource(pg, newItem)+";"+
+	add("plugin_facet_number_item_move", item, "UPDATE OF "+numericFacetMoveColumns, moved,
+		numericFacetRemoveItemMembers+";"+numericFacetMemberInsert+numericItemSource(pg, newItem)+";"+
 			numericFacetMemberInsert+numericFieldSource(pg, newFields)+";")
 	if splitUpdates {
 		ddl.WriteString(dropNumericTrigger(false, "plugin_facet_number_item_update", item))
@@ -369,23 +397,13 @@ CREATE TRIGGER %s AFTER %s ON %s FOR EACH ROW %s EXECUTE FUNCTION %s();
 		}
 	} else {
 		add("plugin_facet_number_item_rating", item, "UPDATE OF rating", ratingChanged+" AND NOT ("+moved+" OR "+reordered+")",
-			remove+" AND field='' AND kind='rating';"+
+			numericFacetRemoveItemMembers+" AND field='' AND kind='rating';"+
 				numericFacetMemberInsert+"SELECT library_id,level,'rating','',ether_facet_float_key(rating),item_ref,released,added_at,year,"+numericEnvelopeSearchLabel+
 				" FROM plugin_items WHERE "+newItem+" AND rating>0;")
-		add("plugin_facet_number_item_update", item, "UPDATE OF "+orderCols, "("+reordered+") AND NOT ("+moved+")",
-			remove+` AND field='' AND (
-				(kind='year' AND OLD.year<>NEW.year) OR
-				(kind='decade' AND (OLD.year/10<>NEW.year/10 OR NEW.year NOT BETWEEN 1000 AND 9999)) OR
-				(kind IN ('released','release-second') AND OLD.released<>NEW.released) OR
-				(kind='rating' AND `+ratingChanged+`));`+
-				numericFacetMemberInsert+numericItemSource(pg, newItem)+
-				" ON CONFLICT(item_ref,field,kind,bucket) DO NOTHING;"+
-				"UPDATE plugin_facet_number_member SET released=NEW.released,added_at=NEW.added_at,year=NEW.year"+
-				" WHERE item_ref=NEW.item_ref AND kind<>'release-second' AND"+
-				" (released<>NEW.released OR added_at<>NEW.added_at OR year<>NEW.year);")
+		ddl.WriteString(numericFacetItemOrderTrigger(pg, batch, false))
 	}
 
-	const removeField = remove + " AND field=OLD.field"
+	const removeField = numericFacetRemoveItemMembers + " AND field=OLD.field"
 	removeNewField := strings.ReplaceAll(removeField, "OLD.", "NEW.")
 	insertField := numericFacetMemberInsert + numericFieldSource(pg, newFields+" AND f.field=NEW.field") + ";"
 	insertOldField := numericFacetMemberInsert + numericFieldSource(pg, "f.item_ref=OLD.item_ref AND f.field=OLD.field") + ";"

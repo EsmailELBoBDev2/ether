@@ -16,7 +16,8 @@ func init() {
 	store.Register("pluginitems", numericFacetPostgresBatchVersion, "SELECT 1;")
 	store.RegisterDialect("pluginitems", numericFacetPostgresBatchVersion, store.Postgres,
 		"LOCK TABLE plugin_items, plugin_item_fields IN SHARE ROW EXCLUSIVE MODE;\n"+
-			numericFacetPostgresBatchSchema()+numericFacetPostgresMemberTriggers()+numericFacetPostgresFieldInsert())
+			numericFacetPostgresBatchSchema()+numericFacetPostgresMemberTriggers()+numericFacetPostgresFieldInsert()+
+			numericFacetItemOrderTrigger(true, true, true))
 	store.RegisterLocalTable(numericFacetPendingTable)
 	store.RegisterLocalTable(numericFacetFlushTable)
 }

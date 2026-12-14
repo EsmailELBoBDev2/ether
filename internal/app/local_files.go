@@ -366,6 +366,13 @@ func (l lazyLocalRunner) runner() (*localmedia.Runner, error) {
 	return nil, core.ErrNotAvailable
 }
 
+func (l lazyLocalRunner) ScanProgress(rootID int64) *localmedia.ScanProgress {
+	if r, err := l.runner(); err == nil {
+		return r.ScanProgress(rootID)
+	}
+	return nil
+}
+
 func (l lazyLocalRunner) AddRoot(ref localmedia.RootRef) {
 	if r, err := l.runner(); err == nil {
 		r.AddRoot(ref)

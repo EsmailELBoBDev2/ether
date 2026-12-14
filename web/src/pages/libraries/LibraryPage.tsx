@@ -12,7 +12,7 @@ import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { api, ApiError, errorMessage } from "../../lib/api";
 import { usePageTitle } from "../../lib/document-title";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useInterval } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
 import { editCollectionHref, newCollectionHref } from "../collections/links";
 import { asObj } from "../settings/SchemaForm";
@@ -157,6 +157,13 @@ export function LibraryPage() {
     (signal) =>
       isLocalFolders && lib ? localFoldersApi.listRoots(lib.id, signal) : Promise.resolve([]),
     [isLocalFolders, lib?.id],
+  );
+  const viewingFolders = isLocalFolders && (!rawTab || rawTab === "folders");
+  useInterval(
+    () => {
+      if (!localRoots.loading) void localRoots.reload();
+    },
+    viewingFolders ? 1500 : null,
   );
   const activeTabLabel =
     rawTab === "needs-look"

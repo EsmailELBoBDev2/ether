@@ -77,7 +77,9 @@ func matchMovie(t *testing.T, svc *localmedia.Service, rootID int64, rel string,
 	if p.Kind == "" {
 		p.Kind = "movie"
 	}
-	p.Source = "arr"
+	if p.Source == "" {
+		p.Source = "arr"
+	}
 	p.Candidates = []localmedia.Candidate{{TMDB: 603, Title: "The Matrix", Year: 1999, Kind: "movie"}}
 	if err := svc.ApplyProposals(context.Background(), rootID, []localmedia.Proposal{p}); err != nil {
 		t.Fatal(err)
@@ -90,7 +92,9 @@ func TestProbeStoredOverridesReleaseAndNeedsProbeLifecycle(t *testing.T) {
 	rel := "The Matrix (1999)/The.Matrix.1999.1080p.mkv"
 	writeRel(t, dir, rel, strings.Repeat("x", 100))
 	addFile(t, svc, root.ID, rel, 100, localmedia.KindVideo)
-	matchMovie(t, svc, root.ID, rel, localmedia.Proposal{})
+	// Arr-identified files are never background probe candidates, so match
+	// this one from an NFO to exercise the probe lifecycle.
+	matchMovie(t, svc, root.ID, rel, localmedia.Proposal{Source: "nfo", Confidence: 1})
 	f := fileByRel(t, svc, root.ID, rel)
 
 	need, err := svc.FilesNeedingProbe(ctx, root.ID, 10)

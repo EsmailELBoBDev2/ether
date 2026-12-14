@@ -117,6 +117,57 @@ func writeBackdated(t *testing.T, root, rel, body string) string {
 	return p
 }
 
+func TestComputeArrDiscoverySamplesSmallSecondaryRoot(t *testing.T) {
+	ctx := context.Background()
+	a := arrRootsTestApp(t)
+	base := t.TempDir()
+	primary := filepath.Join(base, "primary")
+	secondary := filepath.Join(base, "secondary")
+	const body = "video"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/rootfolder" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]collections.ArrRootFolder{{ID: 1, Path: primary}, {ID: 2, Path: secondary}})
+	}))
+	defer server.Close()
+	row := config.ArrIntegration{ID: "sonarr-roots", Kind: "sonarr", URL: server.URL, APIKey: "k"}
+
+	// The first stored title alone exceeds the old 512-file budget.
+	item := collections.ArrItem{ID: 1, Path: filepath.Join(primary, "Show")}
+	for i := 1; i <= 513; i++ {
+		rel := fmt.Sprintf("Show/episode-%03d.mkv", i)
+		if i <= maxArrDiscoveryChecks {
+			writeBackdated(t, primary, rel, body)
+		}
+		item.EpisodePaths = append(item.EpisodePaths, collections.ArrEpisodePath{
+			Season: 1, Episode: i, Path: filepath.Join(primary, filepath.FromSlash(rel)), Size: int64(len(body)),
+		})
+	}
+	seedArrSnapshot(t, a, row, item, core.ShowKey(1001))
+	episode := writeBackdated(t, secondary, "Anime/episode-001.mkv", body)
+	seedArrSnapshot(t, a, row, collections.ArrItem{
+		ID: 2, Path: filepath.Join(secondary, "Anime"),
+		EpisodePaths: []collections.ArrEpisodePath{{Season: 1, Episode: 1, Path: episode, Size: int64(len(body))}},
+	}, core.ShowKey(1002))
+
+	disc, err := a.computeArrDiscovery(ctx, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disc.Unseen) != 0 || len(disc.Mappings) != 2 {
+		t.Fatalf("expected both Arr roots to be discovered: %+v", disc)
+	}
+	for i, root := range []string{primary, secondary} {
+		want := ArrPathMapping{ArrRoot: normalizeArrPath(root), EtherRoot: root}
+		if disc.Mappings[i] != want {
+			t.Fatalf("mapping %d = %+v, want %+v", i, disc.Mappings[i], want)
+		}
+	}
+}
+
 func TestDiscoverArrLocalRootsFakeArr(t *testing.T) {
 	ctx := context.Background()
 	a := arrRootsTestApp(t)

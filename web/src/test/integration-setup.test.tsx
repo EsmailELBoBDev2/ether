@@ -545,6 +545,7 @@ it("folds uncovered media kinds into a single-catalog-integration plugin card wh
 
   fireEvent.click(within(cloudCard).getByRole("link", { name: "Manage FizzWhirl Cloud" }));
   expect(await screen.findByRole("heading", { name: "FizzWhirl Cloud" })).toBeVisible();
+  expect(screen.getByText("Stream movies and shorts from FizzWhirl.")).toBeVisible();
   const section = screen.getByRole("heading", { name: "Catalogue" }).closest("section")!;
   expect(within(section).getByText("Movies: 40 · Shorts: 12")).toBeVisible();
   expect(within(section).getByText("Libraries")).toBeVisible();

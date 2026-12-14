@@ -723,6 +723,14 @@ func TestLocalFoldersClientsEndToEnd(t *testing.T) {
 	if _, err := runner.ScanRoot(ctx, strconv.FormatInt(arrLocalRoot.ID, 10)); err != nil {
 		t.Fatal(err)
 	}
+	// Arr files acquire their stored stream details through playback preparation.
+	arrFiles, err := svc.ListFilesInDir(ctx, arrLocalRoot.ID, "Inception (2010)")
+	if err != nil || len(arrFiles) != 1 {
+		t.Fatalf("Arr fixture files: %v, %v", arrFiles, err)
+	}
+	if err := runner.EnsureProbed(ctx, arrFiles[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	ingestProbeAllowed.Store(false)
 
 	// Verify personal posters cache has zero extracted JPEGs after ingest scan.

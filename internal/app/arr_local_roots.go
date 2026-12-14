@@ -66,25 +66,7 @@ const maxArrDiscoveryChecks = 8
 // size, and at least half of the sampled files present.
 func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []collections.ArrKnownFile, localRoots []string, stat arrStatSize) ArrRootDiscovery {
 	out := ArrRootDiscovery{ConnectionID: row.ID}
-	// Normalize and deduplicate Arr roots up front so Windows backslashes
-	// and trailing slashes match when grouping samples and mapping.
-	normRoots := make([]string, 0, len(arrRoots))
-	for _, root := range arrRoots {
-		norm := normalizeArrPath(root)
-		if norm == "" {
-			continue
-		}
-		dup := false
-		for _, have := range normRoots {
-			if sameArrPath(have, norm) {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			normRoots = append(normRoots, norm)
-		}
-	}
+	normRoots := normalizeArrRoots(arrRoots)
 	// Group sampled known files (with recorded sizes) by the deepest Arr
 	// root that contains them.
 	samples := map[string][]collections.ArrKnownFile{}
@@ -92,13 +74,7 @@ func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []c
 		if f.Size <= 0 {
 			continue
 		}
-		raw := slashArrPath(f.Path)
-		best := ""
-		for _, root := range normRoots {
-			if _, ok := relativeArrPath(root, raw); ok && len(root) > len(best) {
-				best = root
-			}
-		}
+		best := deepestArrRoot(normRoots, f.Path)
 		if best != "" && len(samples[best]) < maxArrDiscoveryChecks {
 			samples[best] = append(samples[best], f)
 		}
@@ -136,6 +112,42 @@ func DiscoverArrMappings(row config.ArrIntegration, arrRoots []string, known []c
 	sort.Slice(out.Mappings, func(i, j int) bool { return out.Mappings[i].ArrRoot < out.Mappings[j].ArrRoot })
 	sort.Strings(out.Unseen)
 	return out
+}
+
+// normalizeArrRoots deduplicates roots using the Arr path's own case rules.
+func normalizeArrRoots(roots []string) []string {
+	normalized := make([]string, 0, len(roots))
+	for _, root := range roots {
+		root = normalizeArrPath(root)
+		if root == "" {
+			continue
+		}
+		duplicate := false
+		for _, existing := range normalized {
+			if sameArrPath(existing, root) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			normalized = append(normalized, root)
+		}
+	}
+	return normalized
+}
+
+func deepestArrRoot(roots []string, filePath string) string {
+	raw := slashArrPath(filePath)
+	best := ""
+	for _, root := range roots {
+		if len(root) <= len(best) {
+			continue
+		}
+		if _, ok := relativeArrPath(root, raw); ok {
+			best = root
+		}
+	}
+	return best
 }
 
 // manualEtherRoot maps one Arr root through the owner's saved
@@ -275,9 +287,21 @@ func readableDir(path string) bool {
 	return err == nil || err == io.EOF
 }
 
-// storedArrKnownFiles samples known files from the stored snapshot
-// for one connection. It reads stored rows only; no Arr round trips.
-func (a *App) storedArrKnownFiles(ctx context.Context, row config.ArrIntegration, limit int) ([]collections.ArrKnownFile, error) {
+// storedArrKnownFiles samples up to maxArrDiscoveryChecks files with recorded
+// sizes per unmapped root. It makes one pass over the connection's snapshot
+// at most, including when an empty or sparse root cannot fill its quota.
+func (a *App) storedArrKnownFiles(ctx context.Context, row config.ArrIntegration, arrRoots []string) ([]collections.ArrKnownFile, error) {
+	roots := normalizeArrRoots(arrRoots)
+	remaining := make(map[string]int, len(roots))
+	for _, root := range roots {
+		if manualEtherRoot(row, root) == "" {
+			remaining[root] = maxArrDiscoveryChecks
+		}
+	}
+	if len(remaining) == 0 {
+		return nil, nil
+	}
+
 	source := core.CatalogueSourceStorageKey(core.ArrCatalogueSourcePrefix + row.ID)
 	rows, err := a.db.QueryContext(ctx, `SELECT data FROM arr_titles WHERE source_id=? AND arr_url=?`, source, row.URL)
 	if err != nil {
@@ -294,9 +318,26 @@ func (a *App) storedArrKnownFiles(ctx context.Context, row config.ArrIntegration
 		if json.Unmarshal([]byte(data), &item) != nil {
 			continue
 		}
-		out = append(out, item.KnownFiles()...)
-		if len(out) >= limit {
-			break
+		for _, file := range item.KnownFiles() {
+			if file.Size <= 0 {
+				continue
+			}
+			// Already satisfied and manual roots still own their files when
+			// nested inside an unmapped root.
+			root := deepestArrRoot(roots, file.Path)
+			left := remaining[root]
+			if left == 0 {
+				continue
+			}
+			out = append(out, file)
+			if left > 1 {
+				remaining[root] = left - 1
+				continue
+			}
+			delete(remaining, root)
+			if len(remaining) == 0 {
+				return out, rows.Err()
+			}
 		}
 	}
 	return out, rows.Err()
@@ -317,7 +358,7 @@ func (a *App) computeArrDiscovery(ctx context.Context, row config.ArrIntegration
 	for _, f := range folders {
 		arrRoots = append(arrRoots, f.Path)
 	}
-	known, err := a.storedArrKnownFiles(ctx, row, 512)
+	known, err := a.storedArrKnownFiles(ctx, row, arrRoots)
 	if err != nil {
 		return ArrRootDiscovery{}, err
 	}

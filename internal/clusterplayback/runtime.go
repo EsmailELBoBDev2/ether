@@ -69,6 +69,12 @@ type Options struct {
 	Capacity        int
 	ClockSkew       time.Duration
 	ClockBoundKnown bool
+	// FullServerOffload enables full-server video-only remote transcode offload
+	// (remux/copy/audio-only stays local, self-targeting is skipped, and an
+	// accepting node with free local capacity handles its own viewers locally).
+	FullServerOffload bool
+	LocalAccepting    func() bool
+	LocalBusy         func() bool
 }
 type Runtime struct {
 	displacedRetirementCursor maintenanceKey // guarded by control

@@ -849,6 +849,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 }
 
 func (a *App) build(ctx context.Context, cfg config.Config) error {
+	a.prepareAutoPrivateRuntime(ctx)
 	if err := a.buildPrivateCredentials(); err != nil {
 		return err
 	}
@@ -941,6 +942,10 @@ func (a *App) applyConfig(c config.Config) {
 	if a.deployment != nil && a.deployment.encoder != nil {
 		a.deployment.encoder.UpdateConfig(privateEncoderConfig(c, a.deployment.settings.Capacity))
 		a.deployment.encoder.SetPauseRetention(c.Server.PausedStreamRetention())
+	}
+	if a.deployment != nil && a.deployment.sharedEncoder != nil {
+		a.deployment.sharedEncoder.UpdateConfig(c)
+		a.wakePrivateReconcile()
 	}
 	a.trakt.UpdateConfig(c.Trakt)
 	a.subtitles.UpdateConfig(c.OpenSubtitles)

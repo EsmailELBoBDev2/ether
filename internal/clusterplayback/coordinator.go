@@ -133,6 +133,9 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	if !r.Supports(q) {
 		return nil, remotetranscode.ErrUnsupported
 	}
+	if !r.fullServerAllowsOffload(q) {
+		return nil, ErrNoEligibleTarget
+	}
 	if q.RecoveryStart != nil && (q.RecoveryStart.Audio == nil || q.RecoveryStart.Audio.SourceRevision != revision) {
 		// A transported expectation cannot substitute another immutable source.
 		// Actual same-lease AU validation and held output proof remain mandatory.
@@ -336,6 +339,9 @@ func (r *Runtime) placementCandidates(ctx context.Context) ([]placementCandidate
 }
 
 func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest, excluded map[string]bool, source nodewire.Identity, candidates []placementCandidate) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
+	if !r.fullServerAllowsOffload(q) {
+		return placement.Target{}, nil, remotetranscode.Capabilities{}, "", ErrNoEligibleTarget
+	}
 	var e error
 	failure := &SelectionError{}
 	var bestTarget placement.Target
@@ -346,7 +352,7 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 	chosen := false
 	for _, candidate := range candidates {
 		target, rolesJSON, scopesJSON := candidate.target, candidate.rolesJSON, candidate.scopesJSON
-		if excluded[target.NodeID] {
+		if excluded[target.NodeID] || (r.o.FullServerOffload && target.NodeID == r.o.Self.NodeID) {
 			continue
 		}
 		var roles config.NodeRoles
@@ -933,6 +939,9 @@ func (r *Runtime) verifyRetired(ctx context.Context, f placement.Fence) error {
 // frontend submits the bounded-copy request before the copy grid is authored,
 // so judging the raw request rejects every valid bounded copy.
 func (r *Runtime) Supports(q core.HLSRequest) bool {
+	if !r.fullServerSupportsRequest(q) {
+		return false
+	}
 	return supportedRequest(transcode.AuthorCopyTimeline(q), r.o.RemoteCapabilities)
 }
 func (r *Runtime) Allocated(id string) bool {

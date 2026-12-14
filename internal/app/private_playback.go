@@ -20,12 +20,29 @@ func (a *App) buildClusterPlayback(ctx context.Context, _ config.Config) error {
 	if p == nil {
 		return nil
 	}
+	failAuto := func(err error) error {
+		if p.sharedEncoder != nil {
+			_ = p.sharedEncoder.Close()
+			p.sharedEncoder = nil
+		}
+		if a.log != nil {
+			a.log.Warn("auto private playback unavailable; continuing with local transcoding", "err", err)
+		}
+		a.deployment = nil
+		return nil
+	}
 	verifier := clusterplayback.NewVerifier()
 	ledger, err := placement.New(a.db, placement.Options{AuthorityReady: a.privateClockReady, MaxSessions: p.settings.LedgerCapacity, MaxLease: 10 * time.Minute, LockTimeout: 3 * time.Second}, verifier)
 	if err != nil {
+		if p.autoManaged {
+			return failAuto(err)
+		}
 		return err
 	}
 	if err := ledger.EnsureLedgerQuota(ctx); err != nil {
+		if p.autoManaged {
+			return failAuto(err)
+		}
 		return err
 	}
 	self := a.cluster.Self()
@@ -55,7 +72,18 @@ func (a *App) buildClusterPlayback(ctx context.Context, _ config.Config) error {
 	capabilities.CopyTimeline = true
 	o.RemoteCapabilities, o.WorkerCapabilities = capabilities, capabilities
 	if p.settings.Roles.FullServer() {
-		o.Roles = config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleDelivery, config.RoleBackground}
+		roles := config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleDelivery, config.RoleBackground}
+		if a.transcoder != nil {
+			roles = config.NodeRoles{config.RoleServer, config.RoleSource, config.RoleTranscode, config.RoleDelivery, config.RoleBackground}
+			shared := newSharedRemoteEncoder(a)
+			p.sharedEncoder = shared
+			o.Encoder = shared
+			a.closers = append(a.closers, func() { _ = shared.Close() })
+		}
+		o.Roles = roles
+		o.FullServerOffload = true
+		o.LocalAccepting = a.localAcceptingRemoteTranscodes
+		o.LocalBusy = a.localVideoEncoderBusy
 		if local := a.activeTranscoder(); local != nil {
 			o.Decide = local.Decide
 			o.Hardware = local.HWAccel()
@@ -66,13 +94,20 @@ func (a *App) buildClusterPlayback(ctx context.Context, _ config.Config) error {
 	}
 	if p.settings.Roles.Has(config.RoleSource) {
 		if a.playback == nil || a.users == nil {
-			return errors.New("source role requires playback and viewer authority")
+			err := errors.New("source role requires playback and viewer authority")
+			if p.autoManaged {
+				return failAuto(err)
+			}
+			return err
 		}
 		o.SourcePolicy = a.privateSourcePolicy
 		o.Playback = a.playback
 		o.ActiveViewer = a.users.ActiveUser
 		o.SourceAccess, err = playback.NewSourceAccess(a.playback, 4096, 4096)
 		if err != nil {
+			if p.autoManaged {
+				return failAuto(err)
+			}
 			return err
 		}
 	}
@@ -95,15 +130,29 @@ func (a *App) buildClusterPlayback(ctx context.Context, _ config.Config) error {
 	}
 	runtime, err := clusterplayback.NewRuntime(o)
 	if err != nil {
+		if p.autoManaged {
+			return failAuto(err)
+		}
 		return err
 	}
 	if err := verifier.Bind(runtime); err != nil {
+		_ = runtime.Close()
+		if p.autoManaged {
+			return failAuto(err)
+		}
 		return err
 	}
 	p.playback = runtime
 	p.placement = ledger
 	a.closers = append(a.closers, func() { _ = runtime.Close() })
-	return a.buildSourceAdmin()
+	if err := a.buildSourceAdmin(); err != nil {
+		if p.autoManaged {
+			_ = runtime.Close()
+			return failAuto(err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (a *App) privateMemberRole(ctx context.Context, id nodewire.Identity, role config.NodeRole) error {
@@ -111,7 +160,7 @@ func (a *App) privateMemberRole(ctx context.Context, id nodewire.Identity, role 
 	if err != nil {
 		return err
 	}
-	if !n.Caps.Roles.Has(role) || role == config.RoleTranscode && (!n.Caps.Transcode || n.Caps.Roles.FullServer()) || !n.RemoteCompatible(1) {
+	if !n.Caps.Roles.Has(role) || role == config.RoleTranscode && !n.Caps.Transcode || !n.RemoteCompatible(1) {
 		return nodewire.ErrDenied
 	}
 	return nil
@@ -127,8 +176,18 @@ func (a *App) privateEligible(ctx context.Context, id nodewire.Identity, role co
 	if id.NodeID == a.cluster.Self().ID && !a.privateClockReady() {
 		return nodewire.ErrDenied
 	}
-	if n.Draining || id.NodeID == a.cluster.Self().ID && a.nodeDraining() || !n.Caps.Roles.Has(role) || role == config.RoleTranscode && (!n.Caps.Transcode || n.Caps.Roles.FullServer()) || !n.RemoteCompatible(1) {
+	if n.Draining || id.NodeID == a.cluster.Self().ID && a.nodeDraining() || !n.Caps.Roles.Has(role) || !n.RemoteCompatible(1) {
 		return nodewire.ErrDenied
+	}
+	if role == config.RoleTranscode {
+		if !n.Caps.Transcode {
+			return nodewire.ErrDenied
+		}
+		if n.Caps.Roles.FullServer() {
+			if !n.Caps.AcceptRemoteTranscodes || !n.Caps.HardwareEncoderWorking || n.Caps.VideoTranscoding == "off" {
+				return nodewire.ErrDenied
+			}
+		}
 	}
 	return nil
 }
@@ -163,6 +222,26 @@ func (a *App) reconcilePrivatePlacement(ctx context.Context, observation *privat
 		}
 		roles = config.NodeRoles{config.RoleTranscode}
 		scopes[config.RoleTranscode] = []string{scope}
+	} else if p.settings.Roles.FullServer() && a.transcoder != nil && a.cfg.Get().Transcode.AcceptRemoteTranscodes && !a.cfg.Get().Transcode.VideoTranscodingOff() && a.localHardwareEncoderWorking() && !a.nodeDraining() && p.playback.Ready() && p.quotaOpen.Load() && a.privateClockReady() {
+		scope := p.settings.ResourceScope
+		if scope == "" {
+			scope = "node:" + self.ID
+		}
+		poolCap := a.fullServerRemotePoolCapacity()
+		err := p.placement.SetPool(ctx, scope, config.RoleTranscode, poolCap)
+		if err == nil {
+			roles = config.NodeRoles{config.RoleTranscode}
+			scopes[config.RoleTranscode] = []string{scope}
+		} else if !errors.Is(err, placement.ErrCapacity) {
+			// ErrCapacity occurs transiently when local encodes rise above the
+			// remaining pool before preempted remote claims finish retiring; in
+			// that window we simply withdraw from placement_targets without
+			// degrading node readiness.
+			observation.reason, observation.at = readinessPool, time.Now()
+			observation.errorClass = privateReadinessError(err)
+			observation.deadline, _ = ctx.Deadline()
+			return err
+		}
 	}
 	err := p.placement.SetTarget(ctx, placement.Target{NodeID: self.ID, Boot: self.Incarnation}, roles, scopes)
 	observation.reason, observation.at = readinessTarget, time.Now()

@@ -71,6 +71,9 @@ func (a *App) privatePendingSnapshot(ctx context.Context) (drainBarrierSnapshot,
 	return st, nil
 }
 func (a *App) pollDrain(ctx context.Context) {
+	if a.deployment == nil || a.deployment.autoManaged {
+		return
+	}
 	req, err := clusterconfig.ReadDrainControl(a.opts.DataDir, clusterconfig.DrainRequestFile)
 	if err != nil || req.Boot != a.cluster.Self().Incarnation || req.Operation == "" || req.State != "requested" {
 		return
@@ -100,6 +103,9 @@ func (a *App) pollDrain(ctx context.Context) {
 // drainPrivate keeps membership, TLS, existing-media handlers and independent
 // Tick/cleanup alive. Deadline ends waiting, never proves ownership retirement.
 func (a *App) drainPrivate() {
+	if a.deployment == nil {
+		return
+	}
 	a.draining.Store(true)
 	a.emitClusterNodeDraining("shutdown")
 	if remote, ok := a.brokerPlayback.(interface{ SetDraining(bool) }); ok {
@@ -109,7 +115,11 @@ func (a *App) drainPrivate() {
 		a.playback.SetDraining(true)
 	}
 	a.stepDownForShutdown()
-	deadline := time.NewTimer(time.Duration(a.deployment.settings.DrainSeconds) * time.Second)
+	drainSeconds := a.deployment.settings.DrainSeconds
+	if a.deployment.autoManaged && drainSeconds <= 0 {
+		drainSeconds = 5
+	}
+	deadline := time.NewTimer(time.Duration(drainSeconds) * time.Second)
 	defer deadline.Stop()
 	expired := false
 	tick := time.NewTicker(200 * time.Millisecond)
@@ -123,6 +133,12 @@ func (a *App) drainPrivate() {
 		}
 		select {
 		case <-deadline.C:
+			if a.deployment.autoManaged {
+				if a.log != nil {
+					a.log.Warn("auto private runtime drain deadline reached; proceeding with shutdown")
+				}
+				return
+			}
 			if !expired {
 				a.log.Warn("private runtime drain deadline reached; keeping membership and cleanup alive with unresolved ownership")
 				expired = true

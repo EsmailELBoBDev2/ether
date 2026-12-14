@@ -6,6 +6,7 @@ import (
 	crand "crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"hash/fnv"
 	"io"
 	"log/slog"
@@ -173,39 +174,49 @@ func (v Visibility) titleScope(ctx context.Context, viewer *core.User, title *co
 
 // Playable checks inherited show policy without requiring discovery evidence.
 func (v Visibility) Playable(ctx context.Context, viewer *core.User, title *core.Title) bool {
-	ctx = core.WithCatalogViewer(ctx, viewer)
-	ctx, ok := v.titleScope(ctx, viewer, title)
-	if !ok || !TitleAllowedContext(ctx, v.Policy, viewer, title) {
-		return false
-	}
-	if title.ShowKey == 0 {
-		return true
-	}
-	if v.GetTitle == nil {
-		return false
-	}
-	show, err := v.GetTitle(ctx, title.ShowKey)
-	return err == nil && v.TitleAllowedContext(ctx, viewer, show)
+	ok, _ := v.PlayableResult(ctx, viewer, title)
+	return ok
+}
+
+// PlayableResult also reports an unavailable parent lookup.
+func (v Visibility) PlayableResult(ctx context.Context, viewer *core.User, title *core.Title) (bool, error) {
+	return v.titleVisible(ctx, viewer, title, false)
 }
 
 // Visible includes availability in addition to the playback policy.
 func (v Visibility) Visible(ctx context.Context, viewer *core.User, title *core.Title) bool {
+	ok, _ := v.VisibleResult(ctx, viewer, title)
+	return ok
+}
+
+// VisibleResult also reports an unavailable parent lookup.
+func (v Visibility) VisibleResult(ctx context.Context, viewer *core.User, title *core.Title) (bool, error) {
+	return v.titleVisible(ctx, viewer, title, true)
+}
+
+func (v Visibility) titleVisible(ctx context.Context, viewer *core.User, title *core.Title, checkAvailability bool) (bool, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
 	ctx, ok := v.titleScope(ctx, viewer, title)
 	if !ok || !TitleAllowedContext(ctx, v.Policy, viewer, title) {
-		return false
+		return false, nil
 	}
-	if len(v.Available(ctx, viewer, []core.Title{*title})) == 0 {
-		return false
+	if checkAvailability && len(v.Available(ctx, viewer, []core.Title{*title})) == 0 {
+		return false, nil
 	}
 	if title.ShowKey == 0 {
-		return true
+		return true, nil
 	}
 	if v.GetTitle == nil {
-		return false
+		return false, nil
 	}
 	show, err := v.GetTitle(ctx, title.ShowKey)
-	return err == nil && v.TitleAllowedContext(ctx, viewer, show)
+	if errors.Is(err, core.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return v.TitleAllowedContext(ctx, viewer, show), nil
 }
 
 // RowTitle checks policy for entries already selected from a trusted row.

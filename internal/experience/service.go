@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -52,10 +53,14 @@ type ServiceDeps struct {
 	BuiltinNative       func(core.MediaType) string
 
 	// BeginPeopleRead supplies fresh, fenced policy facts for the optional People API.
-	BeginPeopleRead     func(context.Context, *core.User) (PeopleRead, error)
-	NotInterestedSource func(context.Context, *core.User) ([]frontend.NotInterestedEntry, error)
-	ByExternalID        func(context.Context, string, string) (*core.Title, error)
-	ResolveEpisode      func(context.Context, core.RatingKey, int, int) (core.RatingKey, error)
+	BeginPeopleRead       func(context.Context, *core.User) (PeopleRead, error)
+	FavoriteKeysPage      func(context.Context, *core.User, int, int) ([]core.RatingKey, bool, error)
+	WatchlistPage         func(context.Context, *core.User, int, int, string) (frontend.PersonalListPage, error)
+	NotInterestedKeysPage func(context.Context, *core.User, int, int) ([]core.RatingKey, bool, error)
+	NotInterestedEntry    func(context.Context, *core.User, core.RatingKey) (frontend.NotInterestedEntry, error)
+	NotInterestedSource   func(context.Context, *core.User) ([]frontend.NotInterestedEntry, error)
+	ByExternalID          func(context.Context, string, string) (*core.Title, error)
+	ResolveEpisode        func(context.Context, core.RatingKey, int, int) (core.RatingKey, error)
 	// KeysByProviderID resolves one external provider id ("tmdb", "imdb",
 	// "tvdb", case-insensitive) to candidate rating keys via indexed lookup,
 	// never scanning the catalogue.
@@ -356,6 +361,9 @@ func (s *Service) viewer(ctx context.Context, v *core.User) (*core.User, error) 
 	active, err := reqmemo.Do(ctx, "experience:active:"+strconv.FormatInt(v.ID, 10), func() (*core.User, error) {
 		return s.d.Active(ctx, v.ID)
 	})
+	if err != nil && !errors.Is(err, core.ErrUnauthorized) && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if err != nil || active == nil || active.ID != v.ID {
 		return nil, core.ErrNotFound
 	}
@@ -371,19 +379,30 @@ func (s *Service) viewer(ctx context.Context, v *core.User) (*core.User, error) 
 	return active, nil
 }
 func (s *Service) visible(ctx context.Context, v *core.User, title *core.Title) bool {
+	ok, _ := s.visibleResult(ctx, v, title)
+	return ok
+}
+
+func (s *Service) visibleResult(ctx context.Context, v *core.User, title *core.Title) (bool, error) {
 	if title == nil || s.d.Visibility.SectionFor == nil {
-		return false
+		return false, nil
 	}
 	_, scoped := core.LibraryVisibilityScope(ctx)
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil && !scoped {
 		memo.Mu.Lock()
 		if seen, ok := memo.Visible[title.Key]; ok {
 			memo.Mu.Unlock()
-			return seen
+			return seen, nil
 		}
 		memo.Mu.Unlock()
 	}
-	seen := s.sectionOrFilterAllowed(ctx, v, title, s.d.Visibility.SectionFor) && withoutSectionCheck(s.d.Visibility).Visible(ctx, v, title)
+	seen, err := s.readSectionOrFilterAllowed(ctx, v, title, s.d.Visibility.SectionFor)
+	if err == nil && seen {
+		seen, err = withoutSectionCheck(s.d.Visibility).VisibleResult(ctx, v, title)
+	}
+	if err != nil {
+		return false, err
+	}
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil && !scoped {
 		memo.Mu.Lock()
 		if memo.Visible == nil {
@@ -392,7 +411,7 @@ func (s *Service) visible(ctx context.Context, v *core.User, title *core.Title) 
 		memo.Visible[title.Key] = seen
 		memo.Mu.Unlock()
 	}
-	return seen
+	return seen, nil
 }
 
 // visibleCandidates keeps search and related-page authorization in one batch.
@@ -452,22 +471,39 @@ func (s *Service) playable(ctx context.Context, v *core.User, key core.RatingKey
 	if key.IsPluginKey() {
 		piv, err := s.pluginItem(core.WithNoContainerExpand(ctx), v, key)
 		if err != nil {
-			return nil, core.ErrNotFound
+			return nil, err
 		}
 		return &piv.Title, nil
 	}
 	if s.IsLocalPersonalKey(key) {
 		item, err := s.localPersonalItem(ctx, v, key)
-		if err != nil || !item.Playable {
+		if err != nil {
+			return nil, err
+		}
+		if !item.Playable {
 			return nil, core.ErrNotFound
 		}
 		return &item.Title, nil
 	}
 	t, err := s.d.Get(ctx, v, key)
-	if err != nil || t == nil || t.Key != key || s.d.Visibility.SectionFor == nil {
+	if err != nil {
+		return nil, err
+	}
+	if t == nil || t.Key != key || s.d.Visibility.SectionFor == nil {
 		return nil, core.ErrNotFound
 	}
-	if !s.sectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor) || !withoutSectionCheck(s.d.Visibility).Playable(ctx, v, t) {
+	allowed, err := s.readSectionOrFilterAllowed(ctx, v, t, s.d.Visibility.SectionFor)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, core.ErrNotFound
+	}
+	allowed, err = withoutSectionCheck(s.d.Visibility).PlayableResult(ctx, v, t)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, core.ErrNotFound
 	}
 	return t, nil
@@ -476,22 +512,30 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 	if key.IsPluginKey() {
 		piv, err := s.pluginItem(core.WithNoContainerExpand(ctx), v, key)
 		if err != nil {
-			return nil, core.ErrNotFound
+			return nil, err
 		}
 		return &piv.Title, nil
 	}
 	if s.IsLocalPersonalKey(key) {
 		item, err := s.localPersonalItem(ctx, v, key)
 		if err != nil {
-			return nil, core.ErrNotFound
+			return nil, err
 		}
 		return &item.Title, nil
 	}
 	t, err := s.d.Get(ctx, v, key)
-	if err != nil || t == nil || t.Key != key {
+	if err != nil {
+		return nil, err
+	}
+	if t == nil || t.Key != key {
 		return nil, core.ErrNotFound
 	}
-	if s.visible(ctx, v, t) {
+	visibility := withoutSectionCheck(s.d.Visibility)
+	allowed, err := s.visibleResult(ctx, v, t)
+	if err != nil {
+		return nil, err
+	}
+	if allowed {
 		return t, nil
 	}
 	// Direct detail requests often carry only the title key. A downloaded
@@ -500,12 +544,30 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 	if s.d.StepAside != nil && len(s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), []core.Title{*t})) == 0 {
 		return nil, core.ErrNotFound
 	}
-	if s.d.PluginLibraries != nil && withoutSectionCheck(s.d.Visibility).Playable(ctx, v, t) {
-		for _, lib := range s.allowedFilterLibraries(ctx, v) {
-			if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
-				if member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key); err == nil && member {
-					return t, nil
+	if s.d.PluginLibraries != nil {
+		allowed, err := visibility.PlayableResult(ctx, v, t)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			libs, err := s.readFilterLibraries(ctx, v)
+			if err != nil {
+				return nil, err
+			}
+			var readErr error
+			for _, lib := range libs {
+				if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+					member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key)
+					if err != nil && !errors.Is(err, core.ErrNotFound) {
+						readErr = err
+					}
+					if err == nil && member {
+						return t, nil
+					}
 				}
+			}
+			if readErr != nil {
+				return nil, readErr
 			}
 		}
 	}
@@ -1434,6 +1496,7 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 	if len(keys) == 0 {
 		return nil, nil
 	}
+	storedOnly := core.LocalResponse(ctx) && s.d.CachedGetMany != nil
 	ctx = s.NoProviderWait(ctx)
 	v, err := s.viewer(ctx, viewer)
 	if err != nil {
@@ -1522,8 +1585,27 @@ func (s *Service) BatchTitles(ctx context.Context, viewer *core.Viewer, keys []c
 			}
 		}
 		for _, k := range missed {
-			if s.d.Get != nil {
-				if t, e := s.item(ctx, v, k); e == nil && t != nil {
+			if storedOnly && k.Kind() == core.KindSeason && s.d.CachedVirtualSeason != nil {
+				t, err := s.d.CachedVirtualSeason(ctx, v, k)
+				if err != nil && !errors.Is(err, core.ErrNotFound) {
+					return nil, err
+				}
+				if err == nil && t != nil && t.Key == k {
+					visible, err := s.visibleResult(ctx, v, t)
+					if err != nil {
+						return nil, err
+					}
+					if visible {
+						allowed[k] = *t
+					}
+				}
+			}
+			if !storedOnly && s.d.Get != nil {
+				t, err := s.item(ctx, v, k)
+				if err != nil && !errors.Is(err, core.ErrNotFound) {
+					return nil, err
+				}
+				if err == nil {
 					allowed[k] = *t
 					continue
 				}
@@ -1630,7 +1712,10 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 			}
 		}
 	}
-	sectionAllowed := s.sectionOrFilterAllowedBatchWithParents(ctx, v, titles, s.d.Visibility.SectionFor, readParents)
+	sectionAllowed, err := s.readSectionOrFilterAllowedBatch(ctx, v, titles, s.d.Visibility.SectionFor, readParents)
+	if err != nil {
+		return nil, err
+	}
 	candidates := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		title := titles[i]
@@ -1665,6 +1750,9 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 					break
 				}
 				show, e := s.d.Visibility.GetTitle(ctx, key)
+				if e != nil && !errors.Is(e, core.ErrNotFound) {
+					return nil, e
+				}
 				if e == nil && show != nil {
 					shows[key] = *show
 				}
@@ -2805,6 +2893,8 @@ func (s *Service) UserData(ctx context.Context, viewer *core.Viewer, keys []core
 			for _, key := range tmdbKeys {
 				if _, err := s.item(ctx, v, key); err == nil {
 					tmdbAllowed[key] = true
+				} else if !errors.Is(err, core.ErrNotFound) {
+					return nil, err
 				}
 			}
 		}
@@ -3247,7 +3337,7 @@ func (s *Service) SetNotInterested(ctx context.Context, v *core.Viewer, k core.R
 func (s *Service) SetFavorite(ctx context.Context, v *core.Viewer, k core.RatingKey, on bool) error {
 	return s.mutate(ctx, v, k, func(u *core.User) error {
 		if s.d.Favorites == nil {
-			return core.ErrNotFound
+			return core.ErrNotAvailable
 		}
 		_, err := s.d.Favorites(ctx, u, k, on)
 		return err

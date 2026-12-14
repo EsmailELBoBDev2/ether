@@ -1853,6 +1853,8 @@ func (s *Service) notInterested(ctx context.Context, v *core.User) ([]frontend.N
 	for _, entry := range entries {
 		if _, err := s.item(ctx, v, entry.Key); err == nil {
 			result = append(result, entry)
+		} else if !errors.Is(err, core.ErrNotFound) {
+			return nil, err
 		}
 	}
 	return result, nil
@@ -1877,9 +1879,15 @@ func (s *Service) NotInterestedItem(ctx context.Context, viewer *core.Viewer, _ 
 		return frontend.NotInterestedEntry{}, err
 	}
 	if _, err = s.item(ctx, v, key); err != nil {
-		return frontend.NotInterestedEntry{}, core.ErrNotFound
+		return frontend.NotInterestedEntry{}, err
 	}
-	entries, err := s.notInterested(ctx, v)
+	if s.d.NotInterestedEntry != nil {
+		return s.d.NotInterestedEntry(ctx, v, key)
+	}
+	if s.d.NotInterestedSource == nil {
+		return frontend.NotInterestedEntry{}, core.ErrNotAvailable
+	}
+	entries, err := s.d.NotInterestedSource(ctx, v)
 	if err != nil {
 		return frontend.NotInterestedEntry{}, err
 	}

@@ -573,10 +573,15 @@ func libraryIsRuleSubset(lib core.Library) bool {
 }
 
 func (s *Service) allowedFilterLibraries(ctx context.Context, v *core.User) []core.Library {
+	libs, _ := s.readFilterLibraries(ctx, v)
+	return libs
+}
+
+func (s *Service) readFilterLibraries(ctx context.Context, v *core.User) ([]core.Library, error) {
 	if s.d.PluginLibraries == nil || v == nil {
-		return nil
+		return nil, nil
 	}
-	libs, err := reqmemo.Do(ctx, "experience:filterlibs:"+strconv.FormatInt(v.ID, 10), func() ([]core.Library, error) {
+	return reqmemo.Do(ctx, "experience:filterlibs:"+strconv.FormatInt(v.ID, 10), func() ([]core.Library, error) {
 		all, err := s.d.PluginLibraries.Libraries(ctx)
 		if err != nil {
 			return nil, err
@@ -591,10 +596,6 @@ func (s *Service) allowedFilterLibraries(ctx context.Context, v *core.User) []co
 		}
 		return out, nil
 	})
-	if err != nil {
-		return nil
-	}
-	return libs
 }
 
 func withoutSectionCheck(vis Visibility) Visibility {
@@ -606,25 +607,38 @@ func withoutSectionCheck(vis Visibility) Visibility {
 // its canonical built-in library or an allowed, published filter library whose
 // saved predicate matches the title (or its parent show for seasons/episodes).
 func (s *Service) sectionOrFilterAllowed(ctx context.Context, v *core.User, title *core.Title, sectionFor func(core.MediaType) (int, bool)) bool {
+	ok, _ := s.readSectionOrFilterAllowed(ctx, v, title, sectionFor)
+	return ok
+}
+
+func (s *Service) readSectionOrFilterAllowed(ctx context.Context, v *core.User, title *core.Title, sectionFor func(core.MediaType) (int, bool)) (bool, error) {
 	if title == nil || sectionFor == nil {
-		return false
+		return false, nil
 	}
+	var readErr error
 	id, ok := sectionFor(title.Type)
 	if ok && SectionAllowed(v, id) {
 		if s.d.PluginLibraries == nil {
-			return true
+			return true, nil
 		}
 		// Ensure the canonical built-in library itself has not been hidden on this protocol.
-		if lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id)); err == nil {
+		lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id))
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			readErr = err
+		}
+		if err == nil {
 			_, _, pub := s.publishedLibrary(ctx, lib)
 			if pub && lib.Source == core.LibraryBuiltin {
-				return true
+				return true, nil
 			}
 		}
 	}
-	filterLibs := s.allowedFilterLibraries(ctx, v)
+	filterLibs, err := s.readFilterLibraries(ctx, v)
+	if err != nil {
+		return false, err
+	}
 	if len(filterLibs) == 0 {
-		return false
+		return false, readErr
 	}
 	// A published, unrestricted TMDB source includes remote search summaries
 	// as well as stored rows. Requiring a row here both hides those summaries
@@ -643,21 +657,24 @@ func (s *Service) sectionOrFilterAllowed(ctx context.Context, v *core.User, titl
 			continue
 		}
 		if len(lib.Sources) == 0 {
-			return true
+			return true, nil
 		}
 		for _, source := range lib.Sources {
 			if kind == core.TypeMovie && source == "tmdb-movies" || kind == core.TypeShow && source == "tmdb-tv" {
-				return true
+				return true, nil
 			}
 		}
 	}
 	target := title
 	if (title.Type == core.TypeSeason || title.Type == core.TypeEpisode) && title.ShowKey != 0 && s.d.CachedGet != nil {
-		if show, err := s.d.CachedGet(ctx, title.ShowKey); err == nil && show != nil {
-			target = show
-		} else {
-			return false
+		show, err := s.d.CachedGet(ctx, title.ShowKey)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return false, err
 		}
+		if err != nil || show == nil {
+			return false, readErr
+		}
+		target = show
 	}
 	for _, lib := range filterLibs {
 		wantType := filterMediaType(lib)
@@ -668,11 +685,11 @@ func (s *Service) sectionOrFilterAllowed(ctx context.Context, v *core.User, titl
 			// A collection's shared membership is a semi-join, one indexed
 			// read per collection library for the title's key.
 			ok, err := s.d.PluginLibraries.MemberOf(ctx, lib, target.Key)
-			if err != nil {
-				continue
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				readErr = err
 			}
-			if ok {
-				return true
+			if err == nil && ok {
+				return true, nil
 			}
 			continue
 		}
@@ -682,12 +699,15 @@ func (s *Service) sectionOrFilterAllowed(ctx context.Context, v *core.User, titl
 			membershipKey = title.Key
 		}
 		member, err := s.d.PluginLibraries.MemberOf(ctx, lib, membershipKey)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			readErr = err
+		}
 		if err == nil && member {
-			return true
+			return true, nil
 		}
 
 	}
-	return false
+	return false, readErr
 }
 
 // sectionOrFilterAllowedBatch is sectionOrFilterAllowed evaluated across a
@@ -698,9 +718,20 @@ func (s *Service) sectionOrFilterAllowedBatch(ctx context.Context, v *core.User,
 }
 
 func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v *core.User, titles []core.Title, sectionFor func(core.MediaType) (int, bool), readParents parentTitleReader) map[core.RatingKey]bool {
+	allowed, _ := s.readSectionOrFilterAllowedBatch(ctx, v, titles, sectionFor, readParents)
+	return allowed
+}
+
+func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.User, titles []core.Title, sectionFor func(core.MediaType) (int, bool), readParents parentTitleReader) (map[core.RatingKey]bool, error) {
 	allowed := make(map[core.RatingKey]bool, len(titles))
+	var readErr error
+	recordError := func(err error) {
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			readErr = err
+		}
+	}
 	if sectionFor == nil || len(titles) == 0 {
-		return allowed
+		return allowed, readErr
 	}
 	builtinOK := map[core.MediaType]bool{}
 	builtinChecked := map[core.MediaType]bool{}
@@ -717,7 +748,9 @@ func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v 
 			builtinOK[typ] = true
 			return true
 		}
-		if lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id)); err == nil {
+		lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id))
+		recordError(err)
+		if err == nil {
 			_, _, pub := s.publishedLibrary(ctx, lib)
 			if pub && lib.Source == core.LibraryBuiltin {
 				builtinOK[typ] = true
@@ -739,11 +772,12 @@ func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v 
 		}
 	}
 	if len(remaining) == 0 {
-		return allowed
+		return allowed, readErr
 	}
-	filterLibs := s.allowedFilterLibraries(ctx, v)
+	filterLibs, err := s.readFilterLibraries(ctx, v)
+	recordError(err)
 	if len(filterLibs) == 0 {
-		return allowed
+		return allowed, readErr
 	}
 	unrestrictedKind := map[core.MediaType]bool{}
 	for _, lib := range filterLibs {
@@ -787,23 +821,23 @@ func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v 
 		}
 	}
 	if len(needMember) == 0 {
-		return allowed
+		return allowed, readErr
 	}
 
 	shows := map[core.RatingKey]core.Title{}
 	if len(parentKeys) > 0 {
 		switch {
 		case readParents != nil:
-			if m, err := readParents(ctx, parentKeys); err == nil {
-				shows = m
-			}
+			shows, err = readParents(ctx, parentKeys)
+			recordError(err)
 		case s.d.CachedGetMany != nil:
-			if m, err := s.d.CachedGetMany(ctx, parentKeys); err == nil {
-				shows = m
-			}
+			shows, err = s.d.CachedGetMany(ctx, parentKeys)
+			recordError(err)
 		case s.d.CachedGet != nil:
 			for _, pk := range parentKeys {
-				if show, err := s.d.CachedGet(ctx, pk); err == nil && show != nil {
+				show, err := s.d.CachedGet(ctx, pk)
+				recordError(err)
+				if err == nil && show != nil {
 					shows[pk] = *show
 				}
 			}
@@ -855,23 +889,28 @@ func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v 
 			continue
 		}
 		var members map[core.RatingKey]bool
+		var membershipErr error
 		if hasBatcher {
-			if m, err := batcher.MembersOf(ctx, lib, unchecked); err == nil {
-				members = m
-			}
+			members, membershipErr = batcher.MembersOf(ctx, lib, unchecked)
 		} else if !core.IsBuiltinLibrary(lib.ID) && s.d.LibraryMembers != nil {
-			if m, _, ok, err := s.d.LibraryMembers(ctx, lib.ID, unchecked); err == nil && ok {
+			m, _, ok, err := s.d.LibraryMembers(ctx, lib.ID, unchecked)
+			membershipErr = err
+			if err == nil && ok {
 				members = m
 			}
 		}
-		if members == nil && s.d.PluginLibraries != nil {
+		if (members == nil || membershipErr != nil) && s.d.PluginLibraries != nil {
+			membershipErr = nil
 			members = make(map[core.RatingKey]bool, len(unchecked))
 			for _, k := range unchecked {
-				if ok, err := s.d.PluginLibraries.MemberOf(ctx, lib, k); err == nil && ok {
+				ok, err := s.d.PluginLibraries.MemberOf(ctx, lib, k)
+				recordError(err)
+				if err == nil && ok {
 					members[k] = true
 				}
 			}
 		}
+		recordError(membershipErr)
 		for _, ref := range refs {
 			mKey := ref.targetKey
 			if perChild {
@@ -882,7 +921,7 @@ func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v 
 			}
 		}
 	}
-	return allowed
+	return allowed, readErr
 }
 
 // movieSectionLibraries classifies how v may access movies via built-in or
@@ -931,7 +970,7 @@ func (s *Service) pluginItem(ctx context.Context, v *core.User, key core.RatingK
 	}
 	piv, err := s.d.PluginLibraries.Item(ctx, key)
 	if err != nil {
-		return PluginItemView{}, core.ErrNotFound
+		return PluginItemView{}, err
 	}
 	if !s.pluginItemAllowed(ctx, v, piv) {
 		return PluginItemView{}, core.ErrNotFound

@@ -106,7 +106,7 @@ func (s *Service) localPersonalItem(ctx context.Context, v *core.User, key core.
 	}
 	item, err := s.d.LocalPersonal.Item(ctx, v, key)
 	if err != nil {
-		return LocalPersonalItem{}, core.ErrNotFound
+		return LocalPersonalItem{}, err
 	}
 	if !s.localPersonalItemAllowed(ctx, v, item, nil) {
 		return LocalPersonalItem{}, core.ErrNotFound

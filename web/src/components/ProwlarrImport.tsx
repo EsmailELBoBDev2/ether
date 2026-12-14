@@ -103,9 +103,11 @@ function emptyState(): DrawerState {
 function useProwlarrImport({
   active = true,
   onImported,
+  onImporting,
 }: {
   active?: boolean;
-  onImported?: () => void;
+  onImported?: () => void | Promise<void>;
+  onImporting?: (busy: boolean) => void;
 }) {
   const [state, setState] = useState(emptyState);
   // Update the current snapshot synchronously so event handlers and async replies
@@ -185,6 +187,7 @@ function useProwlarrImport({
     if (commit && !canImport(snapshot)) return;
     update({ pending: commit ? "import" : "preview", ...(commit ? {} : { outcome: null }) });
     const isCurrent = () => !signal.aborted && current.current.draft === draft;
+    if (commit) onImporting?.(true);
     try {
       const r = await apiFetch<Result>("/playback/prowlarr", {
         method: "POST",
@@ -200,7 +203,7 @@ function useProwlarrImport({
       });
       if (commit && r.status !== "unreachable") {
         toast.success(t("Prowlarr indexers imported"));
-        onImported?.();
+        await onImported?.();
       }
     } catch (e) {
       if (!isCurrent()) return;
@@ -212,6 +215,7 @@ function useProwlarrImport({
       toast.error(errorMessage(e));
     } finally {
       if (isCurrent()) update({ pending: null });
+      if (commit) onImporting?.(false);
     }
   }
 
@@ -426,8 +430,14 @@ function ProwlarrResults({ s }: { s: ProwlarrState }) {
 }
 
 /** Preview and import the Usenet and torrent indexers a Prowlarr instance already manages. */
-export function ProwlarrImport({ onImported }: { onImported?: () => void }) {
-  const s = useProwlarrImport({ onImported });
+export function ProwlarrImport({
+  onImported,
+  onImporting,
+}: {
+  onImported?: () => void | Promise<void>;
+  onImporting?: (busy: boolean) => void;
+}) {
+  const s = useProwlarrImport({ onImported, onImporting });
   return (
     <div className="space-y-4">
       <ProwlarrFields s={s} />

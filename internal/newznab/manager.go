@@ -188,14 +188,6 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 // ApplyConfig reloads indexers and the search-cache TTL from a full
 // config snapshot; subscribe it to config.Store changes.
 func (m *Manager) ApplyConfig(cfg config.Config) {
-	indexers := append([]config.Indexer(nil), cfg.Indexers...)
-	if cfg.Prowlarr.Disabled {
-		for i := range indexers {
-			if IsProwlarrIndexer(indexers[i]) {
-				indexers[i].Enabled = false
-			}
-		}
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.opts.ClientIdentity = cfg.ClientIdentity
@@ -206,7 +198,7 @@ func (m *Manager) ApplyConfig(cfg config.Config) {
 			cl.SetCacheTTL(d)
 		}
 	}
-	m.reloadLocked(indexers)
+	m.reloadLocked(cfg.EffectiveIndexers())
 }
 
 // Clients returns the enabled and disabled clients in priority order.

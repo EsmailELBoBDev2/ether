@@ -458,6 +458,7 @@ export interface ConfigResponse {
 }
 
 export interface EtherConfig {
+  prowlarr?: { disabled?: boolean };
   frontends?: Record<
     string,
     {

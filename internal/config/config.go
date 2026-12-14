@@ -609,6 +609,24 @@ func (ix Indexer) IsTorrent() bool {
 	return ix.Protocol == "torrent" || ix.IsStremio() || ix.IsZilean() || ix.IsAddon()
 }
 
+// IsProwlarr recognizes current and legacy Prowlarr imports.
+func (ix Indexer) IsProwlarr() bool {
+	return ix.ProwlarrImport != nil || strings.HasPrefix(ix.ID, "prowlarr-")
+}
+
+// EffectiveIndexers applies integration availability without altering stored rows.
+func (c Config) EffectiveIndexers() []Indexer {
+	indexers := append([]Indexer(nil), c.Indexers...)
+	if c.Prowlarr.Disabled {
+		for i := range indexers {
+			if indexers[i].IsProwlarr() {
+				indexers[i].Enabled = false
+			}
+		}
+	}
+	return indexers
+}
+
 // IsStremio reports whether the indexer is a Stremio stream add-on.
 func (ix Indexer) IsStremio() bool { return ix.Kind == IndexerKindStremio }
 

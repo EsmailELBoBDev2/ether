@@ -65,7 +65,7 @@ func SetupStatus(cfg config.Config) (steps []SetupStep, complete bool) {
 		}
 	}
 	enabledIndexers, keylessSources := 0, 0
-	for _, ix := range cfg.Indexers {
+	for _, ix := range cfg.EffectiveIndexers() {
 		if !ix.Enabled {
 			continue
 		}

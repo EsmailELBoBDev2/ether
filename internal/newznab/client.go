@@ -319,7 +319,7 @@ func New(cfg config.Indexer, db *sql.DB, opts Options) *Client {
 // therefore proxies searches through a Prowlarr instance to an upstream
 // indexer.
 func IsProwlarrIndexer(cfg config.Indexer) bool {
-	return cfg.ProwlarrImport != nil || strings.HasPrefix(cfg.ID, "prowlarr-")
+	return cfg.IsProwlarr()
 }
 
 // clampedTimeoutDuration converts TimeoutSeconds to a bounded time.Duration,

@@ -276,6 +276,7 @@ type Engine struct {
 	users        map[int64]core.User
 	lastCtx      map[int64]core.HubContext
 	flights      map[int64]*flight
+	modelRetries map[int64]time.Time
 	debounce     map[int64]*time.Timer
 	version      uint64
 	// pages are the saved Recommendations pages (pages.go); saveMu
@@ -396,7 +397,7 @@ func New(opts Options) (*Engine, error) {
 	if opts.Events != nil {
 		e.unsub = opts.Events.Subscribe(e.onEvent)
 	}
-	e.request(genericID)
+	e.ensureModel(genericID)
 	if opts.RefreshEvery > 0 {
 		e.wg.Add(1)
 		go e.scheduler(e.ctx)
@@ -1274,9 +1275,9 @@ func (e *Engine) ScoreTitles(_ context.Context, user *core.User, titles []core.T
 	e.users[user.ID] = *user
 	m, pending := e.models[user.ID], e.flights[user.ID]
 	e.mu.Unlock()
-	if m == nil || e.now().Sub(m.builtAt) >= e.opts.ModelTTL {
+	if m == nil || e.modelStale(m, e.now()) {
 		if pending == nil {
-			e.request(user.ID)
+			e.ensureModel(user.ID)
 		}
 	}
 	if m == nil || m.taste == nil {

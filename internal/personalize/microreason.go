@@ -45,7 +45,7 @@ func (e *Engine) MicroReason(ctx context.Context, user *core.User, t *core.Title
 	e.mu.Unlock()
 	if ts == nil {
 		// Do not trigger a build for a cosmetic header; queue one.
-		e.request(user.ID)
+		e.ensureModel(user.ID)
 	}
 	if ts != nil && ts.Confidence >= matchConfidence {
 		fit, why := ts.Fit(t)

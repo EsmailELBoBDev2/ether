@@ -22,7 +22,7 @@ type lazyWrite struct {
 func persistQueuedLazy(ctx context.Context, _ string, w lazyWrite) error {
 	// Serving still rechecks the bound grant. Publication only records an
 	// already validated capability, with the exact lifetime it was issued.
-	return w.surface.persistLazy(ctx, w.token, w.reference, w.viewer, w.request, w.raw, w.at, w.expires, w.stable, w.activeReuse, true)
+	return w.surface.persistLazy(ctx, w.token, w.reference, w.viewer, w.request, w.raw, w.at, w.expires, w.stable, w.activeReuse, !w.stable)
 }
 
 func (s *lazyStreams) queuesLazy() bool {

@@ -369,6 +369,8 @@ type Broker struct {
 	sourceOfferWrites   *store.Outbox[string, sourceOfferWrite]
 	lazyFlightWrites    *store.Outbox[string, lazyFlightWrite]
 	localLazyFlights    map[string]capability.Header
+	xtreamWriteMu       sync.Mutex
+	xtreamWrites        *store.Outbox[xtreamLeaseKey, xtreamLeaseWrite]
 	deliveryOrder       uint64
 	holdMu              sync.Mutex
 	holds               map[string]*capabilityHold
@@ -451,6 +453,11 @@ func NewBroker(d BrokerDeps) (*Broker, error) {
 			b.lazyWrites = store.NewOutbox(store.OutboxOptions[string, lazyWrite]{
 				Name: "lazy playback tickets", Cap: maxLazyCapabilities, Timeout: time.Second,
 				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond, Apply: persistQueuedLazy,
+			})
+			b.xtreamWrites = store.NewOutbox(store.OutboxOptions[xtreamLeaseKey, xtreamLeaseWrite]{
+				Name: "Xtream playback connections", Cap: sessionBarrierLimit, Timeout: time.Second,
+				MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+				Apply: b.saveXtreamLease,
 			})
 			b.lazyFlightWrites = store.NewOutbox(store.OutboxOptions[string, lazyFlightWrite]{
 				Name: "lazy stream transfers", Cap: sessionBarrierLimit, Timeout: time.Second,
@@ -2957,7 +2964,7 @@ func (b *Broker) Close(ctx context.Context) {
 		drainCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		var drains sync.WaitGroup
 		for _, closeQueue := range []func(context.Context) error{
-			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites),
+			queueClose(b.deliveryWrites), queueClose(b.sessionBarriers), queueClose(b.lazyWrites), queueClose(b.versionWrites), queueClose(b.sourceOfferWrites), queueClose(b.lazyFlightWrites), queueClose(b.xtreamWrites),
 		} {
 			if closeQueue != nil {
 				drains.Go(func() {

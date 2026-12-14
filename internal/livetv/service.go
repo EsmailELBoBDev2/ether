@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -1097,23 +1098,8 @@ func validateChannel(c *Channel) error {
 		}
 	}
 	c.ShownApps = shown
-	if c.Look != nil {
-		if err := c.Look.Bug.Validate(); err != nil {
-			return err
-		}
-		if err := validateLookRundown(c.Look); err != nil {
-			return err
-		}
-	}
-	if c.Look != nil && c.Look.BreakPattern != nil {
-		if e := c.Look.BreakPattern.Validate(); e != nil {
-			return e
-		}
-		if c.Look.ReelID == "" {
-			return fmt.Errorf("commercial pods require a reel")
-		}
-		c.Look.BreakContent = "reel"
-		c.Look.Placement = "insert"
+	if err := validateChannelLook(c.Look); err != nil {
+		return err
 	}
 	if err := validatePersonal(*c); err != nil {
 		return err
@@ -1135,7 +1121,7 @@ func validateChannel(c *Channel) error {
 	c.Name = strings.TrimSpace(c.Name)
 	c.Number = strings.TrimSpace(c.Number)
 	c.Logo = strings.TrimSpace(c.Logo)
-	if c.Name == "" || c.Number == "" || len(c.Name) > 200 || len(c.Number) > 32 {
+	if c.Name == "" || c.Number == "" || utf8.RuneCountInString(c.Name) > 200 || len(c.Number) > 32 {
 		return fmt.Errorf("channel needs a name and number")
 	}
 	if c.Kind != "virtual" && c.Kind != "iptv" {
@@ -1268,6 +1254,15 @@ func (s *Service) DraftChannel(ctx context.Context, c Channel) (Channel, error) 
 }
 
 func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
+	return s.saveChannel(ctx, c, nil)
+}
+
+// SaveChannelRevision saves a reviewed edit. An empty revision requires a new ID.
+func (s *Service) SaveChannelRevision(ctx context.Context, c Channel, revision string) (Channel, error) {
+	return s.saveChannel(ctx, c, &revision)
+}
+
+func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) (Channel, error) {
 	if c.ID == "" {
 		c.ID = randomID()
 	}
@@ -1298,7 +1293,7 @@ func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
 	if err := validateChannel(&c); err != nil {
 		return c, err
 	}
-	invalidated, err := s.saveChannelWithMerges(ctx, &c)
+	invalidated, err := s.saveChannelWithMerges(ctx, &c, revision)
 	if err == nil {
 		if !c.Enabled {
 			s.cancelGraphics(c.ID)

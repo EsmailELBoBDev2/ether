@@ -29,9 +29,11 @@ func catalogueDeadline(surface string, next http.Handler, admission *semaphore.W
 			}
 			// Release when the handler actually exits, including after a timeout.
 			defer admission.Release(1)
-			r = r.WithContext(store.WithCatalogueRead(r.Context()))
-			perftrace.CataloguePhase(r.Context(), "handler")
 		}
+		if surface != "console" {
+			r = r.WithContext(store.WithCatalogueRead(r.Context()))
+		}
+		perftrace.CataloguePhase(r.Context(), "handler")
 		next.ServeHTTP(w, r)
 	})
 	bounded := http.TimeoutHandler(queued, budget, http.StatusText(http.StatusGatewayTimeout))
@@ -71,7 +73,7 @@ func catalogueDeadlineRoute(surface string, r *http.Request) bool {
 		path = strings.TrimPrefix(strings.ToLower(path), "/"+surface+"/")
 		path = strings.TrimPrefix(path, "/")
 		return path == "userviews" || path == "items" || path == "items/latest" ||
-			path == "items/resume" || path == "shows/nextup" ||
+			path == "items/resume" || path == "useritems/resume" || path == "shows/nextup" ||
 			(strings.HasPrefix(path, "shows/") && (strings.HasSuffix(path, "/seasons") || strings.HasSuffix(path, "/episodes"))) ||
 			(strings.HasPrefix(path, "users/") && (strings.HasSuffix(path, "/items") || strings.HasSuffix(path, "/views") ||
 				strings.HasSuffix(path, "/items/latest") || strings.HasSuffix(path, "/items/resume")))

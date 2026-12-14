@@ -32,6 +32,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/trakt"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/braedonsaunders/ether/internal/usenet"
+	"golang.org/x/sync/semaphore"
 )
 
 func (a *App) buildAdmin() http.Handler {
@@ -483,7 +484,9 @@ func (a *App) buildAdmin() http.Handler {
 		}
 	}
 	a.startCatalogStatus()
-	console := catalogueDeadline("console", sourceOwnerContext(h), a.catalogueAdmission)
+	// A preview can wait for a fresh personalization model. Reserve the
+	// client catalogue slots for interactive pages even while previews run.
+	console := catalogueDeadline("console", sourceOwnerContext(h), semaphore.NewWeighted(1))
 	if a.proxyAuth != nil {
 		return console
 	}

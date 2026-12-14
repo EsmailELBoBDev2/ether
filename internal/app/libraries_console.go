@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/frontendadapter"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Owner console API for Libraries (spec §11, slice H). Mounted as the
@@ -597,7 +598,7 @@ func (c *librariesConsole) browseTitles(ctx context.Context, lib core.Library, r
 	if q.Limit <= 0 {
 		q.Limit = 48
 	}
-	return c.app.collections.BrowseTitles(ctx, q)
+	return c.app.collections.BrowseTitles(store.WithCatalogueRead(ctx), q)
 }
 
 func (c *librariesConsole) library(w http.ResponseWriter, r *http.Request) (core.Library, bool) {
@@ -1370,6 +1371,7 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 }
 
 func (c *librariesConsole) handleFacets(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(store.WithCatalogueRead(r.Context()))
 	lib, ok := c.library(w, r)
 	if !ok {
 		return

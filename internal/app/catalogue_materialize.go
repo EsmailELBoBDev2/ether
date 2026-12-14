@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/plugins"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/stremio"
 )
 
@@ -460,7 +461,7 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 				result(nil)
 				continue
 			}
-			if !force && core.PublishedAvailability(ctx) {
+			if !force && (core.PublishedAvailability(ctx) || store.CatalogueRead(ctx)) {
 				// Browse the committed membership while the existing source
 				// loader refreshes it on the service's lifetime.
 				if _, queued := queuedRefreshes.LoadOrStore(id, struct{}{}); !queued {

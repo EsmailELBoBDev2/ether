@@ -1564,7 +1564,7 @@ func (c *Catalog) countBrowse(ctx context.Context, f core.Filter, ckey, where st
 		}
 		return c.readBrowseCount(ctx, f, read, where, args)
 	}
-	if core.PublishedAvailability(ctx) {
+	if core.PublishedAvailability(ctx) || store.CatalogueRead(ctx) {
 		return count(ctx)
 	}
 	return c.countReads.Do(ctx, read, count)
@@ -1576,7 +1576,7 @@ func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read brows
 		return 0, err
 	}
 	if !ok {
-		if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
+		if err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args...).Scan(&total); err != nil {
 			return 0, err
 		}
 	}
@@ -1700,6 +1700,10 @@ func (c *Catalog) FacetFilter(ctx context.Context, f core.Filter, facet string) 
 			})
 		}
 		return append([]core.FacetValue(nil), ent.vals...), nil
+	}
+	if store.CatalogueRead(ctx) {
+		vals, err := c.countFacet(ctx, f, facet)
+		return slices.Clone(vals), err
 	}
 	vals, err := c.facetReads.Do(ctx, browseCountRead{fkey, gen, minBucket}, func(ctx context.Context) ([]core.FacetValue, error) {
 		return c.countFacet(ctx, f, facet)
@@ -1838,7 +1842,7 @@ func (c *Catalog) countFacet(ctx context.Context, f core.Filter, facet string) (
 		return v, true, nil
 	}
 	if tallied == nil {
-		rows, err := c.db.QueryContext(ctx, q, args...)
+		rows, err := c.metadataReader(ctx).QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}

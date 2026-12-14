@@ -59,7 +59,7 @@ func analyzeTable(ctx context.Context, conn *sql.Conn, name string) (time.Durati
 		return 0, 0, ctx.Err()
 	}
 	if !errors.Is(err, errNotCopyable) {
-		storeLog().Warn("store: planner statistics copy failed; analysing in place", "table", name, "err", err)
+		return 0, 0, fmt.Errorf("copy planner statistics for %s: %w", name, err)
 	}
 	return analyzeFull(ctx, conn, name)
 }
@@ -219,9 +219,38 @@ func scratchAnalyze(ctx context.Context, path, table string, s tableSchema) (sta
 		`PRAGMA ignore_check_constraints=1`,
 		`PRAGMA analysis_limit=0`,
 		s.create,
-		`INSERT INTO main.` + quoteIdent(table) + `(` + cols + `) SELECT ` + cols + ` FROM src.` + quoteIdent(table),
-		`DETACH src`,
 	}
+	for _, q := range steps {
+		if _, err := c.ExecContext(ctx, q); err != nil {
+			return out, fmt.Errorf("%.60s: %w", q, err)
+		}
+	}
+	copyRows := `INSERT INTO main.` + quoteIdent(table) + `(` + cols + `) SELECT ` + cols + ` FROM src.` + quoteIdent(table)
+	if table == "catalog_titles" {
+		// End the source read snapshot between batches so catalogue imports
+		// and PASSIVE checkpoints can recycle the WAL during the copy.
+		const batch = 4096
+		var after int64
+		for query, args := copyRows+` ORDER BY key LIMIT ?`, []any{batch}; ; query, args = copyRows+` WHERE key>? ORDER BY key LIMIT ?`, []any{after, batch} {
+			res, err := c.ExecContext(ctx, query, args...)
+			if err != nil {
+				return out, fmt.Errorf("copy catalogue for planner statistics: %w", err)
+			}
+			count, err := res.RowsAffected()
+			if err != nil {
+				return out, err
+			}
+			if count < batch {
+				break
+			}
+			if err := c.QueryRowContext(ctx, `SELECT MAX(key) FROM main.catalog_titles`).Scan(&after); err != nil {
+				return out, err
+			}
+		}
+	} else if _, err := c.ExecContext(ctx, copyRows); err != nil {
+		return out, fmt.Errorf("copy %s for planner statistics: %w", table, err)
+	}
+	steps = []string{`DETACH src`}
 	steps = append(steps, s.indexes...)
 	steps = append(steps, `ANALYZE main.`+quoteIdent(table))
 	for _, q := range steps {

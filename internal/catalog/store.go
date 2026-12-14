@@ -1206,9 +1206,9 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		joins := &joinBatch{personFold: c.personFold && anyCredits, bulk: bulk, postgres: postgres}
 		for i, it := range items {
 			o := it.o
-			o.stored, o.joins = stored, joins
+			o.joins = joins
 			if !collection {
-				o.region, o.ratingCuts = region, &cuts
+				o.region, o.ratingCuts, o.stored = region, &cuts, stored
 			}
 			o.postgres = postgres
 			key := int64(it.t.Key)
@@ -1269,6 +1269,12 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	c.writeGen.Add(1)
 	c.noteSearchWrites(ctx, titles)
 	if len(fresh) > 0 {
+		const plannerGrowthBatch = 4096
+		added := uint64(len(fresh))
+		total := c.plannerStatsRows.Add(added)
+		if total/plannerGrowthBatch != (total-added)/plannerGrowthBatch {
+			c.wakePlannerStats()
+		}
 		c.notifyStatus(true)
 	}
 	return held, nil

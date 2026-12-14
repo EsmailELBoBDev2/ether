@@ -1,5 +1,5 @@
 import { SubtabNav } from "../../../components/layout";
-import { Button, EmptyState, Popover, Tooltip, toast } from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
   ChevronDown,
@@ -49,6 +49,7 @@ import {
 import "./catalog.css";
 import { useCatalogAISearch } from "./useCatalogAISearch";
 import { CatalogFilterBar, compileQuery, readQuery } from "./CatalogFilterBar";
+import { CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
 
 function AddToCollectionPicker({
   selected,
@@ -551,60 +552,66 @@ export function CatalogBrowser({
   };
   const libraryToolbar = !!libraryScope?.id;
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
+  const reverseSortLabel = t("Reverse sort direction");
+  const reverseSecondarySortLabel = `${t("Secondary sort")} · ${reverseSortLabel}`;
   const viewTools = (
-    <div className="catalog-tools">
+    <div className="catalog-tools catalog-view-tools">
       {watchlistPicker(libraryToolbar && list)}
-      <Tooltip
-        content={t("Find on TMDB")}
-        className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0 hidden"
-      >
+      <CatalogToolbarTooltip label={t("Find on TMDB")} className="catalog-compact-tooltip">
         <Button
           size="sm"
           variant="ghost"
-          className="catalog-compact-action"
+          className="catalog-compact-action catalog-find-title"
           aria-label={t("Find on TMDB")}
           onClick={() => setLookupOpen(true)}
         >
           <Search size={14} aria-hidden />
           <span>{t("Find on TMDB")}</span>
         </Button>
-      </Tooltip>
-      <Button
-        size="sm"
-        variant="ghost"
-        onClick={() => {
-          void results.reload();
-          void refreshHealth();
-        }}
-        disabled={busy}
-        aria-label={t("Reload catalog")}
-      >
-        <RefreshCw size={14} className={busy ? "animate-spin" : ""} />
-      </Button>
+      </CatalogToolbarTooltip>
+      <CatalogToolbarTooltip label={t("Reload catalog")}>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="catalog-toolbar-icon"
+          onClick={() => {
+            void results.reload();
+            void refreshHealth();
+          }}
+          disabled={busy}
+          aria-label={t("Reload catalog")}
+        >
+          <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
+        </Button>
+      </CatalogToolbarTooltip>
       <div className="catalog-view-toggle" role="group" aria-label={t("Catalog layout")}>
-        <Button
-          size="icon"
-          variant={!list ? "secondary" : "ghost"}
-          aria-label={t("Poster view")}
-          aria-pressed={!list}
-          onClick={() => update("view", "")}
-        >
-          <LayoutGrid size={15} />
-        </Button>
-        <Button
-          size="icon"
-          variant={list ? "secondary" : "ghost"}
-          aria-label={t("List view")}
-          aria-pressed={list}
-          onClick={() => update("view", "list")}
-        >
-          <List size={15} />
-        </Button>
+        <CatalogToolbarTooltip label={t("Poster view")}>
+          <Button
+            size="icon"
+            variant={!list ? "secondary" : "ghost"}
+            aria-label={t("Poster view")}
+            aria-pressed={!list}
+            onClick={() => update("view", "")}
+          >
+            <LayoutGrid size={15} aria-hidden />
+          </Button>
+        </CatalogToolbarTooltip>
+        <CatalogToolbarTooltip label={t("List view")}>
+          <Button
+            size="icon"
+            variant={list ? "secondary" : "ghost"}
+            aria-label={t("List view")}
+            aria-pressed={list}
+            onClick={() => update("view", "list")}
+          >
+            <List size={15} aria-hidden />
+          </Button>
+        </CatalogToolbarTooltip>
       </div>
     </div>
   );
   const sortTools = (
-    <div className="catalog-tools">
+    <div className="catalog-tools catalog-sort-tools">
       {aiResult?.busy ? (
         <Button variant="ghost" onClick={ai.stop}>
           {t("Stop")}
@@ -612,6 +619,7 @@ export function CatalogBrowser({
       ) : null}
       {collection || aiActive ? null : (
         <ToolbarPicker
+          className="catalog-sort-picker"
           ariaLabel={t("Sort titles")}
           value={sort}
           options={SORTS}
@@ -621,28 +629,39 @@ export function CatalogBrowser({
       {!collection && !aiActive ? (
         <>
           <ToolbarPicker
+            className="catalog-sort-picker"
             ariaLabel={t("Secondary sort")}
             value={params.get("secondarySort") || ""}
             onChange={(v) => update("secondarySort", v)}
             options={[{ value: "", label: t("Then by…") }, ...SORTS]}
           />
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label={t("Reverse sort direction")}
-            onClick={() => update("desc", desc ? "0" : "1")}
-          >
-            <ArrowRight size={14} className={desc ? "rotate-90" : "-rotate-90"} />
-          </Button>
-          {secondarySort ? (
+          <CatalogToolbarTooltip label={reverseSortLabel}>
             <Button
               size="sm"
               variant="ghost"
-              aria-label={`${t("Secondary sort")} · ${t("Reverse sort direction")}`}
-              onClick={() => update("secondaryDesc", secondaryDesc ? "0" : "1")}
+              className="catalog-toolbar-icon"
+              aria-label={reverseSortLabel}
+              onClick={() => update("desc", desc ? "0" : "1")}
             >
-              <ArrowRight size={14} className={secondaryDesc ? "rotate-90" : "-rotate-90"} />
+              <ArrowRight size={14} className={desc ? "rotate-90" : "-rotate-90"} aria-hidden />
             </Button>
+          </CatalogToolbarTooltip>
+          {secondarySort ? (
+            <CatalogToolbarTooltip label={reverseSecondarySortLabel}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="catalog-toolbar-icon"
+                aria-label={reverseSecondarySortLabel}
+                onClick={() => update("secondaryDesc", secondaryDesc ? "0" : "1")}
+              >
+                <ArrowRight
+                  size={14}
+                  className={secondaryDesc ? "rotate-90" : "-rotate-90"}
+                  aria-hidden
+                />
+              </Button>
+            </CatalogToolbarTooltip>
           ) : null}
         </>
       ) : null}
@@ -679,13 +698,10 @@ export function CatalogBrowser({
                 )
               : headerActions}
             {canAdd ? (
-              <Tooltip
-                content={t("Add title")}
-                className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0 hidden"
-              >
+              <CatalogToolbarTooltip label={t("Add title")} className="catalog-compact-tooltip">
                 <Button
                   size="sm"
-                  className="catalog-compact-action"
+                  className="catalog-compact-action catalog-list-action"
                   aria-label={t("Add title")}
                   onClick={() =>
                     setCreate({
@@ -698,7 +714,7 @@ export function CatalogBrowser({
                   <Plus size={15} aria-hidden />
                   <span>{t("Add title")}</span>
                 </Button>
-              </Tooltip>
+              </CatalogToolbarTooltip>
             ) : null}
             {libraryToolbar && !unmatched ? (
               <>

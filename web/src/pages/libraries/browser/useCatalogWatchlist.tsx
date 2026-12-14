@@ -27,6 +27,7 @@ function WatchlistViewerPicker({
         <Button
           size="sm"
           variant="outline"
+          className={compact ? "catalog-list-action" : undefined}
           aria-expanded={open}
           title={t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.")}
           onClick={() => setOpen(!open)}

@@ -50,7 +50,10 @@ func TestPlexAudiobookLeafCountsFollowTrackWatchState(t *testing.T) {
 				Runtime: time.Minute, Episode: i + 1}
 			if album.Key == book.Key {
 				key, ok = core.PluginChapterKey(album.Key, i)
-				track.AudioChapter = &core.Chapter{Start: time.Duration(i) * time.Minute, End: time.Duration(i+1) * time.Minute}
+				track.Audio = &core.TitleAudio{Chapter: &core.Chapter{
+					Start: time.Duration(i) * time.Minute,
+					End:   time.Duration(i+1) * time.Minute,
+				}}
 			}
 			if !ok {
 				t.Fatalf("could not build track key for %s at %d", album.Key, i)

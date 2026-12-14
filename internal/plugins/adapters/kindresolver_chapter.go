@@ -26,7 +26,7 @@ func (r *KindResolver) openChapter(ctx context.Context, key core.RatingKey, open
 		return nil, core.ErrNotAvailable
 	}
 	item, err := r.catalog.Item(ctx, key)
-	if err != nil || item.Title.AudioChapter == nil || !item.Playable {
+	if err != nil || item.Title.Audio == nil || item.Title.Audio.Chapter == nil || !item.Playable {
 		return nil, core.ErrNotFound
 	}
 	parent, err := open()
@@ -34,7 +34,7 @@ func (r *KindResolver) openChapter(ctx context.Context, key core.RatingKey, open
 		return nil, err
 	}
 	defer parent.Close()
-	marker := *item.Title.AudioChapter
+	marker := *item.Title.Audio.Chapter
 	if parent.Duration > 0 && marker.End > parent.Duration && marker.End-parent.Duration <= 2*time.Second {
 		marker.End = parent.Duration
 	}

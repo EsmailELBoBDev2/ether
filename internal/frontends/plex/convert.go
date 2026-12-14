@@ -692,7 +692,7 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 				if len(m.Chapter) == 0 && len(selectedChapterMedia.Chapters) > 0 {
 					addMediaChapters(t.Key, selectedChapterMedia, m)
 				}
-				if len(m.Chapter) == 0 && len(t.AudioChapters) > 0 {
+				if len(m.Chapter) == 0 {
 					addSpokenChapterMarkers(t, m)
 				}
 			}

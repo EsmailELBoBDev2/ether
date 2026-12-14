@@ -8,12 +8,16 @@ import (
 
 // Only chapter expansion and chapter-key lookup ask for cached probe facts.
 func (c *KindCatalog) withCachedAudioChapters(parent core.Title) core.Title {
-	if c.cachedAudioProbe == nil || len(parent.AudioChapters) > 0 || parent.ChildCount > 1 ||
+	if c.cachedAudioProbe == nil || parent.Audio != nil && len(parent.Audio.Chapters) > 0 || parent.ChildCount > 1 ||
 		parent.MediaClass != core.MediaClassAudiobook && parent.MediaClass != core.MediaClassPodcast {
 		return parent
 	}
 	if info, ok := c.cachedAudioProbe(parent.Key); ok && !info.Estimated && len(info.Chapters) > 0 {
-		parent.AudioChapters = info.Chapters
+		audio := core.TitleAudio{Chapters: info.Chapters}
+		if parent.Audio != nil {
+			audio.Chapter = parent.Audio.Chapter
+		}
+		parent.Audio = &audio
 		if info.Duration > 0 {
 			parent.Runtime = info.Duration
 		}
@@ -24,18 +28,19 @@ func (c *KindCatalog) withCachedAudioChapters(parent core.Title) core.Title {
 // chapterTracks only splits a single file when the declared chapter intervals
 // are usable. Otherwise its normal whole-file child retains the markers.
 func chapterTracks(parent core.Title) []core.Title {
-	if len(parent.AudioChapters) == 0 || parent.ChildCount > 1 {
+	if parent.Audio == nil || len(parent.Audio.Chapters) == 0 || parent.ChildCount > 1 {
 		return nil
 	}
-	if len(parent.AudioChapters) == 1 && parent.AudioChapters[0].End <= parent.AudioChapters[0].Start && parent.AudioChapters[0].Start == 0 {
+	chapters := parent.Audio.Chapters
+	if len(chapters) == 1 && chapters[0].End <= chapters[0].Start && chapters[0].Start == 0 {
 		return nil
 	}
 	var previous time.Duration
-	tracks := make([]core.Title, 0, len(parent.AudioChapters))
-	for i, marker := range parent.AudioChapters {
+	tracks := make([]core.Title, 0, len(chapters))
+	for i, marker := range chapters {
 		if marker.End <= marker.Start {
-			if i+1 < len(parent.AudioChapters) {
-				marker.End = parent.AudioChapters[i+1].Start
+			if i+1 < len(chapters) {
+				marker.End = chapters[i+1].Start
 			} else {
 				marker.End = parent.Runtime
 			}
@@ -61,7 +66,7 @@ func chapterTracks(parent core.Title) []core.Title {
 		t.ShowKey, t.ShowTitle = 0, ""
 		t.ItemIndex, t.Episode, t.Disc, t.Season = i+1, i+1, 1, 1
 		t.ChildCount, t.LeafCount = 0, 0
-		t.AudioChapter, t.AudioChapters = &marker, nil
+		t.Audio = &core.TitleAudio{Chapter: &marker}
 		tracks = append(tracks, t)
 		previous = marker.End
 	}

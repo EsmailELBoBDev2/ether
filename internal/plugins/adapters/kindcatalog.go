@@ -2911,7 +2911,9 @@ func (c *KindCatalog) projectItems(ctx context.Context, rec pluginitems.KindReco
 			}
 		}
 		if (t.MediaClass == core.MediaClassAudiobook || t.MediaClass == core.MediaClassPodcast) && it.Playable && it.Unavailable == nil && partCounts[it.Ref] <= 1 && len(core.ExtractKindItemPartsFromItem(it)) <= 1 {
-			t.AudioChapters = core.ExtractKindItemChaptersFromItem(it)
+			if chapters := core.ExtractKindItemChaptersFromItem(it); len(chapters) > 0 {
+				t.Audio = &core.TitleAudio{Chapters: chapters}
+			}
 		}
 		if nParts := partCounts[it.Ref]; nParts > 1 && t.ChildCount == 0 {
 			t.ChildCount = nParts

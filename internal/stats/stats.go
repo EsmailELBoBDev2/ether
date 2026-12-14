@@ -800,11 +800,21 @@ func historyRows(ctx context.Context, db historyReader, where string, args []any
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	selectPlay := `SELECT id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
-		` + historyFailedStart + `,` + measuredStartMS + `,` + deliveryKind + `,
-		release_id,release_name,screen_width,screen_height,quality_fallback,attempt_outcome FROM stats_plays WHERE `
-	rows, err := db.QueryContext(ctx, selectPlay+historyRecorded+` AND `+where+
-		` UNION ALL `+selectPlay+historyRefused+` AND `+where+` ORDER BY started DESC LIMIT ?`, append(append(slices.Clone(args), args...), limit)...)
+	const keys = `SELECT id,started FROM stats_plays WHERE `
+	const bound = ` ORDER BY started DESC LIMIT ?`
+	pageArgs := append(slices.Clone(args), limit)
+	pageArgs = append(pageArgs, args...)
+	pageArgs = append(pageArgs, limit, limit)
+	// Limit both populations before merging. The outer lookup only decodes
+	// the final page, and neither branch needs to sort an unfiltered window.
+	rows, err := db.QueryContext(ctx, `WITH page AS MATERIALIZED (
+		SELECT id,started FROM (`+keys+historyRecorded+` AND `+where+bound+`) recorded
+		UNION ALL
+		SELECT id,started FROM (`+keys+historyRefused+` AND `+where+bound+`) refused`+bound+`
+	) SELECT p.id,user_id,rating_key,username,title,channel_id,channel_name,channel_number,live_source_name,live_login_label,live_login_number,platform,device,decision,p.started,updated,ended,bytes,watched_ms,duration_ms,completed,failovers,error,client_ip,
+		`+historyFailedStart+`,`+measuredStartMS+`,`+deliveryKind+`,
+		release_id,release_name,screen_width,screen_height,quality_fallback,attempt_outcome
+	FROM page CROSS JOIN stats_plays p WHERE p.id=page.id ORDER BY page.started DESC`, pageArgs...)
 	if err != nil {
 		return nil, err
 	}

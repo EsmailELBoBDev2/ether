@@ -257,9 +257,13 @@ func (c *Client) recordIdentityRequest(ctx context.Context, id config.Identity, 
 		return
 	}
 	if obs != nil {
-		// Explicit connection tests return their diagnostics immediately.
-		c.writeIdentityUsage(key, 1)
-		return
+		// Explicit connection tests usually persist before returning.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := writeIdentityUsage(ctx, c.db, c.indexerID(), key, 1)
+		cancel()
+		if err == nil {
+			return
+		}
 	}
 	// Coalesce counts while a single writer per indexer drains the pending
 	// batch. The HTTP response and its search deadline never wait on SQLite.
@@ -268,8 +272,10 @@ func (c *Client) recordIdentityRequest(ctx context.Context, id config.Identity, 
 	if c.identityPending == nil {
 		c.identityPending = map[identityDayKey]int64{}
 	}
-	c.identityPending[key]++
-	c.startUsageWriterLocked()
+	if c.identityPending[key] != 0 || len(c.identityPending) < usageQueueLimit {
+		c.identityPending[key]++
+		c.startUsageWriterLocked()
+	}
 }
 
 func (c *Client) startUsageWriterLocked() {
@@ -307,16 +313,17 @@ func (c *Client) saveOptional(ctx context.Context, write func(context.Context)) 
 	})
 }
 
+const usageQueueLimit = 4096
+const usageBatchSize = 64
+
 func (c *Client) drainUsage() {
 	for {
 		c.identityMu.Lock()
-		batch := c.identityPending
-		c.identityPending = nil
-		usage := c.usagePending
-		c.usagePending = nil
+		identity := usageBatch(c.identityPending)
+		usage := usageBatch(c.usagePending)
 		jobs := c.usageJobs
 		c.usageJobs = nil
-		if len(batch) == 0 && len(usage) == 0 && len(jobs) == 0 {
+		if len(identity) == 0 && len(usage) == 0 && len(jobs) == 0 {
 			close(c.identityDone)
 			c.identityDone = nil
 			c.identityMu.Unlock()
@@ -326,27 +333,83 @@ func (c *Client) drainUsage() {
 		for _, job := range jobs {
 			job()
 		}
-		for key, count := range batch {
-			c.writeIdentityUsage(key, count)
+		if len(identity) == 0 && len(usage) == 0 {
+			continue
 		}
-		for key, count := range usage {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			c.writeUsage(ctx, key, count)
-			cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := c.flushUsage(ctx, identity, usage)
+		cancel()
+		if err != nil {
+			// Keep the failed counts in their original slots. New requests can
+			// still merge into them, even when the distinct-key limit is reached.
+			if debuggate.Enabled(context.Background(), c.log) {
+				c.log.Debug("newznab: retry usage write", "outcome", logredact.ErrorKind(err))
+			}
+			time.Sleep(time.Second)
+			continue
+		}
+		c.identityMu.Lock()
+		ackUsage(c.identityPending, identity)
+		ackUsage(c.usagePending, usage)
+		c.identityMu.Unlock()
+	}
+}
+
+func usageBatch[K comparable](pending map[K]int64) map[K]int64 {
+	batch := make(map[K]int64, min(len(pending), usageBatchSize))
+	for key, count := range pending {
+		batch[key] = count
+		if len(batch) == usageBatchSize {
+			break
+		}
+	}
+	return batch
+}
+
+func ackUsage[K comparable](pending, batch map[K]int64) {
+	for key, count := range batch {
+		if pending[key] == count {
+			delete(pending, key)
+		} else {
+			pending[key] -= count
 		}
 	}
 }
 
-func (c *Client) writeIdentityUsage(key identityDayKey, count int64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := c.db.ExecContext(ctx,
+func (c *Client) flushUsage(ctx context.Context, identity map[identityDayKey]int64, usage map[requestUsageKey]int64) error {
+	done, err := store.BackgroundWrite(ctx, c.db)
+	if err != nil {
+		return err
+	}
+	defer done()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for key, count := range identity {
+		if err := writeIdentityUsage(ctx, tx, c.indexerID(), key, count); err != nil {
+			return err
+		}
+	}
+	for key, count := range usage {
+		if err := writeUsage(ctx, tx, key, count); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type usageExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func writeIdentityUsage(ctx context.Context, exec usageExecutor, id string, key identityDayKey, count int64) error {
+	_, err := exec.ExecContext(ctx,
 		`INSERT INTO newznab_identity_usage(indexer_id, day, request_type, profile, route, count) VALUES (?,?,?,?,?,?)
 ON CONFLICT(indexer_id, day, request_type, profile, route) DO UPDATE SET count=newznab_identity_usage.count+excluded.count`,
-		c.indexerID(), key.day, key.reqType, key.profile, key.route, count)
-	if err != nil && debuggate.Enabled(ctx, c.log) {
-		c.log.Debug("newznab: record identity usage", "outcome", logredact.ErrorKind(err))
-	}
+		id, key.day, key.reqType, key.profile, key.route, count)
+	return err
 }
 
 // PurposeUnattributed labels budget hits older than purpose tracking (or
@@ -395,8 +458,12 @@ func (c *Client) recordUsage(ctx context.Context, kind, id, day string, at time.
 		key.kind = "grab"
 	}
 	if !playbackAccounting(ctx) {
-		c.writeUsage(context.WithoutCancel(ctx), key, 1)
-		return
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := c.flushUsage(wctx, nil, map[requestUsageKey]int64{key: 1})
+		cancel()
+		if err == nil {
+			return
+		}
 	}
 	// The quota reservation is already durable. Only the reporting
 	// counters can follow later, without holding up the outbound request.
@@ -405,29 +472,29 @@ func (c *Client) recordUsage(ctx context.Context, kind, id, day string, at time.
 	if c.usagePending == nil {
 		c.usagePending = make(map[requestUsageKey]int64)
 	}
-	c.usagePending[key]++
-	c.startUsageWriterLocked()
+	if c.usagePending[key] != 0 || len(c.usagePending) < usageQueueLimit {
+		c.usagePending[key]++
+		c.startUsageWriterLocked()
+	}
 }
 
-func (c *Client) writeUsage(ctx context.Context, key requestUsageKey, count int64) {
+func writeUsage(ctx context.Context, tx *sql.Tx, key requestUsageKey, count int64) error {
 	col := "hits"
 	if key.grab {
 		col = "grabs"
 	}
-	_, err := c.db.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO newznab_request_usage(at,indexer_id,kind,background,count) VALUES(?,?,?,?,?)
 ON CONFLICT(at,indexer_id,kind,background) DO UPDATE SET count=newznab_request_usage.count+excluded.count`,
 		key.at, key.id, key.kind, store.BoolInt(key.background), count)
-	if err != nil && debuggate.Enabled(ctx, c.log) {
-		c.log.Debug("newznab: record rolling usage", "outcome", logredact.ErrorKind(err))
+	if err != nil {
+		return err
 	}
-	_, err = c.db.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO newznab_usage(indexer_id, day, purpose, `+col+`) VALUES (?,?,?,?)
 ON CONFLICT(indexer_id, day, purpose) DO UPDATE SET `+col+`=newznab_usage.`+col+`+excluded.`+col,
 		key.id, key.day, key.purpose, count)
-	if err != nil && debuggate.Enabled(ctx, c.log) {
-		c.log.Debug("newznab: record usage", "outcome", logredact.ErrorKind(err))
-	}
+	return err
 }
 
 // TestIndexer records manual requests against the same account budget as searches.

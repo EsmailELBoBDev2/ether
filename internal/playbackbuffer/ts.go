@@ -191,7 +191,7 @@ func parseTS(b []byte) ([]TrackFacts, bool) {
 				typ := v[i]
 				id := binary.BigEndian.Uint16(v[i+1:i+3]) & 8191
 				n := int(binary.BigEndian.Uint16(v[i+3:i+5]) & 4095)
-				if (typ != 0x1b && typ != 0x0f) || tracks[id] != nil || i+5+n > end || id == 0 || int(id) == pmt {
+				if (typ != tsH264 && typ != tsAAC) || tracks[id] != nil || i+5+n > end || id == 0 || int(id) == pmt {
 					return nil, false
 				}
 				tracks[id] = &tsTrack{fact: TrackFacts{PID: id, StreamType: typ}}
@@ -327,7 +327,7 @@ func h264(t *tsTrack, b []byte) bool {
 		nal := b[a:end]
 		switch typ {
 		case 7, 8:
-			if len(nal) < 4 {
+			if len(nal) < 4 || len(nal) > 65535 {
 				return false
 			}
 			if t.count == 0 && !t.firstVCL {
@@ -338,7 +338,7 @@ func h264(t *tsTrack, b []byte) bool {
 				} else {
 					t.pps = true
 				}
-			} else {
+			} else if !hasH264ParameterSet(t.config, nal) {
 				return false
 			}
 		case 1, 5:
@@ -358,6 +358,21 @@ func h264(t *tsTrack, b []byte) bool {
 	}
 	return vcl
 }
+
+// Repeated SPS/PPS at later IDRs are normal. Match each against the
+// initial configuration without changing the first picture's independence or
+// the configuration fingerprint used across generations.
+func hasH264ParameterSet(config, nal []byte) bool {
+	for len(config) > 0 {
+		n := int(binary.BigEndian.Uint16(config[1:3]))
+		if bytes.Equal(config[3:3+n], nal) {
+			return true
+		}
+		config = config[3+n:]
+	}
+	return false
+}
+
 func adts(t *tsTrack, b []byte) bool {
 	frames := 0
 	for len(b) > 0 {

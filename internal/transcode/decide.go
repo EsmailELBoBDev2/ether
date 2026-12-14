@@ -1378,6 +1378,36 @@ func HLSVideoCopyOK(caps core.ClientCaps, codec string) bool {
 	return SegmentedVideoCopyOK(caps, codec) && !rokuRejectsHLSVideo(caps, codec)
 }
 
+// HLSOutputCodecs resolves the codecs emitted by the base HLS mux. Copied
+// tracks use their source codecs, and an absent track has an empty codec.
+func HLSOutputCodecs(q core.HLSRequest) (video, audio string) {
+	d := q.Decision
+	if v := q.Info.Video(); v != nil {
+		video = d.VideoCodec
+		if d.VideoCopy {
+			video = v.Codec
+		} else if video == "" {
+			video = "h264"
+		}
+	}
+	a := findStream(q.Info, d.AudioStream, "audio")
+	if d.AudioStream < 0 {
+		a = pickAudio(q.Info, -1)
+	}
+	if a != nil {
+		audio = d.AudioCodec
+		if d.AudioCopy {
+			audio = a.Codec
+		} else if audio == "" {
+			audio = "aac"
+		}
+	}
+	if len(q.Info.Streams) == 0 {
+		return d.VideoCodec, d.AudioCodec
+	}
+	return video, audio
+}
+
 // SegmentedAudioCopyOK reports whether codec may be copied into this
 // client's segmented output: its streaming target lists it, when it declares
 // one, the muxer supports it, and neither the client registry nor a

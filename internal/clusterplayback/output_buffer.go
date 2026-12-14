@@ -60,7 +60,7 @@ func (r *Runtime) newBufferedSession(route Route, q core.HLSRequest, s *remotetr
 	if r.automaticOutput && !encoderRecoverySupported(q, route.Encoder) {
 		return nil
 	}
-	if r.o.OutputBuffer == nil || s == nil || q.StartOffset != 0 || q.LiveInput || q.Decision.Container != "mpegts" || (q.Protocol != "" && q.Protocol != core.ProtocolHLS) || len(s.Rungs()) > 1 {
+	if r.o.OutputBuffer == nil || s == nil || q.StartOffset != 0 || q.LiveInput || q.Decision.Container != "mpegts" || (q.Protocol != "" && q.Protocol != core.ProtocolHLS) || len(s.Rungs()) > 1 || (!r.automaticOutput && !bufferRepresentationSupported(q)) {
 		return nil
 	}
 	state := playbackbuffer.State{Generation: uint64(route.Fence.Generation), PublishedFloor: -1}

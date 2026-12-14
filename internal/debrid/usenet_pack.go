@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releasename"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -332,7 +333,7 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 		}
 		selected = matches[0]
 	}
-	if releaseparse.IsExecutableRelease(selected.Name) {
+	if releasename.IsExecutable(selected.Name) {
 		return nil, core.ErrNotMediaFile
 	}
 

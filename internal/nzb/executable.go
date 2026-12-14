@@ -2,7 +2,7 @@ package nzb
 
 import (
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/releasename"
 )
 
 // ParseMedia parses an NZB for media planning before any payload is opened.
@@ -30,8 +30,8 @@ func (n *NZB) HasExecutablePayload() bool {
 		if size < largest {
 			continue
 		}
-		isExecutable := releaseparse.IsExecutableRelease(f.Name) ||
-			(f.SubjectName != "" && f.SubjectName != f.Name && releaseparse.IsExecutableRelease(f.SubjectName))
+		isExecutable := releasename.IsExecutable(f.Name) ||
+			(f.SubjectName != "" && f.SubjectName != f.Name && releasename.IsExecutable(f.SubjectName))
 		executable = isExecutable || size == largest && executable
 		largest = size
 	}

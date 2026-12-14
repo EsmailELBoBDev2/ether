@@ -10,7 +10,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/releasename"
 )
 
 // MaxArticleCheckSamples is the hard ceiling on articles sampled by one
@@ -77,7 +77,7 @@ func (e *Engine) CheckFileArticles(ctx context.Context, releaseID string, nzbDat
 		if pf == nil {
 			return core.UsenetCheckResult{}, core.ErrWrongContent
 		}
-		if releaseparse.IsExecutableRelease(pf.Name()) {
+		if releasename.IsExecutable(pf.Name()) {
 			return core.UsenetCheckResult{Reason: core.ReasonNotMediaFile}, nil
 		}
 		files = []*postedFile{pf}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
@@ -725,6 +726,9 @@ func (c *Client) torrentResponseError(ctx context.Context, resp *http.Response, 
 // ResolveTorrent implements the debrid indexer's torrent resolution by
 // routing to the release's originating indexer.
 func (m *Manager) ResolveTorrent(ctx context.Context, r core.Release) (core.Release, error) {
+	if releaseparse.HasExecutableName(r) {
+		return r, core.ErrNotMediaFile
+	}
 	if known, ok := knownTorrent(r); ok {
 		return known, nil
 	}

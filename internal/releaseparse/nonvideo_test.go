@@ -3,19 +3,21 @@ package releaseparse
 import (
 	"strings"
 	"testing"
+
+	"github.com/braedonsaunders/ether/internal/releasename"
 )
 
 func TestIsExecutableRelease(t *testing.T) {
 	for _, ext := range strings.Fields("exe scr bat cmd com msi lnk vbs js jar apk ps1 pif hta") {
-		for _, suffix := range []string{"", " [PASSWORD]", " (password protected)", "{{secret}}", ".par2", ".vol00+03.PAR2", ".001"} {
+		for _, suffix := range []string{"", " - [PASSWORD]", " (passworded)", " (password protected)", "{{secret}}", ".par2", ".vol00+03.PAR2", ".001", " (Vol 2)", " (1/2)"} {
 			name := "Artist.Album.2026.FLAC." + strings.ToUpper(ext) + suffix
-			if !IsExecutableRelease(name) {
+			if !releasename.IsExecutable(name) {
 				t.Errorf("executable name not rejected: %q", name)
 			}
 		}
 	}
 	for _, name := range []string{"Artist.Album.FLAC", "Artist.Com.Track.FLAC", "Band.Exe.Live.FLAC", "Film.2026.1080p.WEB-DL", "Book.EPUB", "Track Has an exe"} {
-		if IsExecutableRelease(name) {
+		if releasename.IsExecutable(name) {
 			t.Errorf("media name rejected: %q", name)
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -1497,6 +1498,9 @@ func (c *cacheCheckErrors) err() error {
 // download queued by QueueDownload (cached-only off) is the exception it
 // follows, by torrent id, until it plays: core.ErrDownloadQueued meanwhile.
 func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error) {
+	if releaseparse.HasExecutableName(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	start := time.Now()
 	var lookup, queued, accounts, save time.Duration
 	defer func() {
@@ -2247,6 +2251,9 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 // download started, and core.ErrDownloadRefused (or core.ErrDownloadLimit)
 // when no provider would take it. Background checks never start downloads.
 func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, error) {
+	if releaseparse.HasExecutableName(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	if rel.Private && !core.HasTorrentTrackers(rel.TorrentMagnet()) {
 		return nil, core.ErrPrivateUncached
 	}

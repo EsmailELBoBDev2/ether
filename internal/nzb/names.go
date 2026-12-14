@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/releasename"
 )
 
 // Kind classifies a posted file by its name.
@@ -196,7 +198,7 @@ func Classify(name string) FileInfo {
 		info.Kind = KindSubtitle
 	case imageExts[ext]:
 		info.Kind = KindImage
-	case otherExts[ext]:
+	case otherExts[ext] || releasename.IsExecutable(base):
 		info.Kind = KindOther
 	default:
 		info.Kind = KindUnknown

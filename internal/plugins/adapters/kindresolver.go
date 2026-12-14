@@ -39,6 +39,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
+	"github.com/braedonsaunders/ether/internal/releasename"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/safefetch"
@@ -2617,7 +2618,7 @@ func (r *KindResolver) ResolveSources(ctx context.Context, pluginID string, q co
 			}
 		}
 		if cand.PluginRelease != nil && cand.InfoHash == "" && cand.Magnet == "" && cand.TorrentURL == "" && cand.TorrentRef == "" && cand.NZBURL == "" && cand.NZBRef == "" {
-			if releaseparse.IsExecutableRelease(cand.Title) {
+			if releasename.IsExecutable(cand.Title) {
 				return nil, core.ErrNotMediaFile
 			}
 			cand.FileIndex = nil

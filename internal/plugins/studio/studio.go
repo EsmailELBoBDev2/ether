@@ -748,7 +748,7 @@ func (s *Studio) RunProject(ctx context.Context, id string, req RunRequest) (Run
 				"slow":      out.SlowCandidates,
 			})
 		}
-		return s.recordDevCall(projID, "POST", "hot:rank_key", status, ms, out.Units, facts, bodyBytes, errStr), nil
+		return s.recordDevCall(projID, "POST", "hot:rank_key", status, ms, out.Units, facts, bodyBytes, nil, errStr), nil
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
@@ -784,7 +784,10 @@ func (s *Studio) RunProject(ctx context.Context, id string, req RunRequest) (Run
 		Body:    req.Body,
 	})
 	ms := s.now().Sub(start).Milliseconds()
-	body := unwrapBody(resp.Body)
+	body := unwrapResponseBody(resp.Body)
+	if len(bytes.TrimSpace(body)) == 0 {
+		body = json.RawMessage("{}")
+	}
 	status := resp.Status
 	errStr := ""
 	if callErr != nil {
@@ -795,7 +798,7 @@ func (s *Studio) RunProject(ctx context.Context, id string, req RunRequest) (Run
 	} else if status == 0 {
 		status = http.StatusOK
 	}
-	return s.recordDevCall(projID, method, routePath, status, ms, outcome.Units, req.Body, body, errStr), nil
+	return s.recordDevCall(projID, method, routePath, status, ms, outcome.Units, req.Body, body, resp.Headers, errStr), nil
 }
 
 func (s *Studio) recordDevCall(
@@ -803,13 +806,14 @@ func (s *Studio) recordDevCall(
 	status int,
 	ms, units int64,
 	reqBody, respBody json.RawMessage,
+	headers map[string]string,
 	errStr string,
 ) RunResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.lookupLocked(projID)
 	if !ok {
-		return RunResponse{Status: status, Body: respBody, MS: ms, Units: units}
+		return RunResponse{Status: status, Headers: headers, Body: respBody, MS: ms, Units: units}
 	}
 	p.nextCallID++
 	call := plugins.CallRecord{
@@ -833,6 +837,7 @@ func (s *Studio) recordDevCall(
 	journal := append([]plugins.JournalEntry(nil), p.journal...)
 	return RunResponse{
 		Status:  status,
+		Headers: headers,
 		Body:    respBody,
 		MS:      ms,
 		Units:   units,
@@ -1693,23 +1698,6 @@ func (h *devHost) CallHost(ctx context.Context, name string, raw json.RawMessage
 		h.s.mu.Unlock()
 		return json.RawMessage("null"), nil
 	}
-}
-
-func unwrapBody(raw json.RawMessage) json.RawMessage {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return json.RawMessage("{}")
-	}
-	if strings.HasPrefix(trimmed, `"`) {
-		var s string
-		if json.Unmarshal(raw, &s) == nil {
-			sTrim := strings.TrimSpace(s)
-			if strings.HasPrefix(sTrim, "{") || strings.HasPrefix(sTrim, "[") {
-				return json.RawMessage(sTrim)
-			}
-		}
-	}
-	return raw
 }
 
 func resolveStringsInJSON(raw json.RawMessage, files map[string]string, locale string) json.RawMessage {

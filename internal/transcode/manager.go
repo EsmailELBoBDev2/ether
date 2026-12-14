@@ -2356,11 +2356,15 @@ func (m *Manager) ExtractSubtitle(ctx context.Context, inputURL string, streamIn
 // ExtractAuthoredSubtitle shares the full-track cache and admission budget
 // with WebVTT extraction, keeping the authored ASS bytes under a separate key.
 func (m *Manager) ExtractAuthoredSubtitle(ctx context.Context, index int, codec string, read func(context.Context) ([]byte, error)) ([]byte, error) {
+	return m.extractSubtitleArtifact(ctx, index, codec, "ass", read)
+}
+
+func (m *Manager) extractSubtitleArtifact(ctx context.Context, index int, codec, format string, read func(context.Context) ([]byte, error)) ([]byte, error) {
 	source, _ := ctx.Value(subtitleSourceKey{}).(string)
 	if source == "" {
 		return read(ctx)
 	}
-	return m.subtitles.extract(ctx, subtitleCacheKey(source, codec, index)+"\x00ass", func(ctx context.Context, buf *bytes.Buffer) error {
+	return m.subtitles.extract(ctx, subtitleCacheKey(source, codec, index)+"\x00"+format, func(ctx context.Context, buf *bytes.Buffer) error {
 		data, err := read(ctx)
 		if err == nil {
 			buf.Write(data)

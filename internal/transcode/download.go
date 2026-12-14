@@ -438,6 +438,16 @@ func (d *DownloadRemuxer) convertDownload(ctx context.Context, req core.Download
 	}
 	dec.Container = ContainerFMP4
 	spec := runSpec{Input: req.InputURL, Info: req.Info, Decision: dec, Accel: hw.hw, Features: hw.feat}
+	if spec.embeddedTextBurn() != nil {
+		dir, err := os.MkdirTemp(d.dir, "burn-")
+		if err != nil {
+			return "", 0, err
+		}
+		defer os.RemoveAll(dir)
+		if err := d.m.prepareTextBurn(ctx, &spec, hw.ffmpeg, dir, "", d.m.opts.stallTimeout); err != nil {
+			return "", 0, err
+		}
+	}
 	return d.runDownload(ctx, hw, req, progress, core.EstimateDownloadBytes(req.Info, core.DownloadOutputSize, dec.BitrateKbps), "convert", spec.hardwareLoad(),
 		func(part string, softwareDecode bool) []string {
 			request := spec

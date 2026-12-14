@@ -46,7 +46,7 @@ type runSpec struct {
 	// filter failed to start on this session's source record.
 	KeepSourceRecord    bool
 	TextSubtitlePaths   map[int]string
-	TextBurnInput       string // scoped loopback URL for the subtitles filter
+	TextBurnPath        string // standalone local track for the subtitles filter
 	SubtitleDir         string // session directory holding normalized external subtitles
 	SoftSubtitlePath    string
 	SoftSubtitleIndex   int
@@ -1691,22 +1691,6 @@ func matroskaSubtitleCodec(codec string) string {
 	}
 }
 
-// subtitleOrdinal is the position of a stream among the subtitle streams
-// (the si= option of the subtitles filter).
-func subtitleOrdinal(info core.MediaInfo, idx int) int {
-	n := 0
-	for _, s := range info.Streams {
-		if s.Type != "subtitle" || s.External {
-			continue
-		}
-		if s.Index == idx {
-			return n
-		}
-		n++
-	}
-	return 0
-}
-
 // picturePlan is the encoded picture planVideo derives from the source
 // and, when present, the static-header contract.
 type picturePlan struct {
@@ -2435,12 +2419,10 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		graph = fmt.Sprintf("%s%s[base];[0:%d]%s[sub];[base][sub]%s[vout]",
 			in, pre, sub.Index, subScale, overlay)
 	case burn && s.Features.hasFilter("subtitles"):
-		src := cmp.Or(s.TextBurnInput, s.Input)
-		opt := ""
+		// Capability planning can run before the local track has been staged.
+		src := cmp.Or(s.TextBurnPath, "track.ass")
 		if sub.External && sub.ExternalURL != "" {
 			src = sub.ExternalURL
-		} else {
-			opt = fmt.Sprintf(":si=%d", subtitleOrdinal(s.Info, sub.Index))
 		}
 		// The subtitles filter looks up cues by frame PTS. Without -copyts,
 		// input -ss resets that to 0, so a seeked run would burn the opening
@@ -2455,7 +2437,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		if shift {
 			chain = append(chain, "setpts=PTS+"+secs(s.Start)+"/TB")
 		}
-		chain = append(chain, fmt.Sprintf("subtitles=filename=%s%s", escapeFilterValue(src), opt))
+		chain = append(chain, "subtitles=filename="+escapeFilterValue(src))
 		if shift {
 			chain = append(chain, "setpts=PTS-STARTPTS")
 		}

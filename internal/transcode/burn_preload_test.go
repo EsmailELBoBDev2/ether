@@ -11,20 +11,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-func TestTextBurnFilterUsesScopedSource(t *testing.T) {
+func TestTextBurnFilterUsesStandaloneTrack(t *testing.T) {
 	info := mustParse(t, "mkv_pgs.json")
 	d := core.Decision{Kind: core.DecisionTranscode, Container: ContainerMatroska, VideoCodec: "h264", AudioStream: 1, AudioCopy: true, SubtitleStream: 5, BurnSubtitles: true}
 	spec := baseSpec(info, d)
-	spec.TextBurnInput = spec.Input + "?textBurn=subtitle-scope"
+	spec.TextBurnPath = "/tmp/sess/burn-track.srt"
 	args := buildArgs(spec)
 	if got := argValue(args, "-i"); got != spec.Input {
 		t.Fatal("main FFmpeg input changed")
 	}
-	if !strings.Contains(filterGraph(args), "subtitles=filename="+escapeFilterValue(spec.TextBurnInput)+":si=") {
-		t.Fatal("the subtitles filter did not get the scoped source")
-	}
-	if strings.Contains(spec.redactedEncoderArgs(args), "subtitle-scope") || strings.Contains(spec.redactTextBurnInput(filterGraph(args)), "subtitle-scope") {
-		t.Fatal("subtitle scope leaked into diagnostics")
+	graph := filterGraph(args)
+	if !strings.Contains(graph, "subtitles=filename="+escapeFilterValue(spec.TextBurnPath)) ||
+		strings.Contains(graph, spec.Input) || strings.Contains(graph, ":si=") {
+		t.Fatalf("the subtitles filter did not use only the standalone track: %s", graph)
 	}
 }
 

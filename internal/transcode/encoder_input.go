@@ -63,21 +63,13 @@ type scopedCommandError struct {
 func (e scopedCommandError) Error() string    { return e.message }
 func (e scopedCommandError) Unwrap() error    { return e.cause }
 func (e scopedCommandError) GoString() string { return e.message }
-func (s runSpec) redactTextBurnInput(line string) string {
-	if s.TextBurnInput == "" {
-		return line
-	}
-	line = strings.ReplaceAll(line, s.TextBurnInput, "[source]")
-	return strings.ReplaceAll(line, escapeFilterValue(s.TextBurnInput), "[source]")
-}
-
 func (s runSpec) redactedEncoderArgs(args []string) string {
-	return s.redactTextBurnInput(strings.Join(redactedRTXArgs(args), " "))
+	return strings.Join(redactedRTXArgs(args), " ")
 }
 
 func redactScopedCommandError(err error, spec runSpec) error {
 	if err == nil || len(spec.InputScopeHeaders) == 0 {
 		return err
 	}
-	return scopedCommandError{cause: err, message: redactRTXLine(spec.redactTextBurnInput(err.Error()), spec.Input, spec.commandHeaders())}
+	return scopedCommandError{cause: err, message: redactRTXLine(err.Error(), spec.Input, spec.commandHeaders())}
 }

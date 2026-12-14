@@ -35,9 +35,8 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	r.progressMu.Lock()
 	progress := r.progress
 	r.progressMu.Unlock()
-	// A text-burn run (libass "subtitles" filter) reads its whole subtitle
-	// track from the source before frame 0. While that input still delivers
-	// bytes, allow preloading for up to burnPreloadGrace.
+	// The subtitle track is staged before launch. Keep the startup grace
+	// for a text-burn encoder still consuming its input before frame 0.
 	readTimeout := timeout
 	if readTimeout <= 0 {
 		readTimeout = budget // DASH startup still runs with stall detection disabled.

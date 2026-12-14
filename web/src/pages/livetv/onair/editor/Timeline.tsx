@@ -41,7 +41,8 @@ export function Timeline(p: {
   onLoopChange?(v: boolean): void;
   rate?: number;
   onRateChange?(v: number): void;
-  onPreviewMixChange?(muted: string[], solo: string): void;
+  previewMix: { muted: string[]; solo: string };
+  onPreviewMixChange(muted: string[], solo: string): void;
   onTime(t: number): void;
   selected: string[];
   onSelect(ids: string[]): void;
@@ -53,9 +54,8 @@ export function Timeline(p: {
     [expanded, setExpanded] = useState<string[]>([]),
     [animateOpen, setAnimateOpen] = useState(false),
     [picker, setPicker] = useState(false),
-    [muted, setMuted] = useState<string[]>([]),
-    [solo, setSolo] = useState(""),
     [error, setError] = useState("");
+  const { muted, solo } = p.previewMix;
   const loop = p.loop ?? localLoop,
     half = p.rate !== undefined ? p.rate === 0.5 : localHalf;
   const edit = (id: string, fn: (l: Timed) => Layer) => {
@@ -542,14 +542,9 @@ export function Timeline(p: {
             const next = muted.includes(sound.id)
               ? muted.filter((id) => id !== sound.id)
               : [...muted, sound.id];
-            setMuted(next);
-            p.onPreviewMixChange?.(next, solo);
+            p.onPreviewMixChange(next, solo);
           }}
-          onSolo={() => {
-            const next = solo === sound.id ? "" : sound.id;
-            setSolo(next);
-            p.onPreviewMixChange?.(muted, next);
-          }}
+          onSolo={() => p.onPreviewMixChange(muted, solo === sound.id ? "" : sound.id)}
           onChange={(s) =>
             p.onChange({
               ...p.scene,

@@ -54,8 +54,9 @@ function scheduleTrack(
   buffer: AudioBuffer,
   time: number,
   rate: number,
+  mixLength: number,
 ) {
-  const length = Math.min(buffer.duration, sound.end ?? buffer.duration) - sound.start;
+  const length = Math.min(mixLength, buffer.duration - sound.start);
   const local = Math.max(0, time - sound.at);
   if (local >= length) return;
 
@@ -64,24 +65,39 @@ function scheduleTrack(
   source.buffer = buffer;
   source.playbackRate.value = rate;
   const when = context.currentTime + Math.max(0, sound.at - time) / rate;
-  const envelope = (at: number) =>
-    sound.volume *
-    Math.min(
-      1,
-      sound.fadeIn > 0 ? at / sound.fadeIn : 1,
-      sound.fadeOut > 0 ? (length - at) / sound.fadeOut : 1,
-    );
-  gain.gain.setValueAtTime(Math.max(0, envelope(local)), when);
-  const points = [sound.fadeIn, length - sound.fadeOut, length]
-    .filter((p) => p > local && p <= length)
-    .sort((a, b) => a - b);
-  points.forEach((p) =>
-    gain.gain.linearRampToValueAtTime(Math.max(0, envelope(p)), when + (p - local) / rate),
-  );
+  // Match MixFilter: fade out over the scene-bounded trim window. If the
+  // asset ends before that window, the source still stops at the asset's end.
+  const fadeOutAt = Math.max(0, mixLength - sound.fadeOut);
+  const fadeOutEnd = fadeOutAt + sound.fadeOut;
+  const envelope = (at: number) => {
+    const fadeIn = sound.fadeIn > 0 ? Math.min(1, at / sound.fadeIn) : 1;
+    const fadeOut =
+      sound.fadeOut > 0 ? Math.max(0, 1 - Math.max(0, at - fadeOutAt) / sound.fadeOut) : 1;
+    return sound.volume * fadeIn * fadeOut;
+  };
+  gain.gain.setValueAtTime(envelope(local), when);
+  const points = new Set([sound.fadeIn, fadeOutAt, fadeOutEnd, length]);
+
+  // Each fade alone is linear. Sample the product where both fades are moving.
+  const overlapStart = Math.max(local, fadeOutAt);
+  const overlapEnd = Math.min(length, sound.fadeIn, fadeOutEnd);
+  if (overlapEnd > overlapStart) {
+    const segments = 16;
+    for (let i = 1; i < segments; i++) {
+      points.add(overlapStart + ((overlapEnd - overlapStart) * i) / segments);
+    }
+  }
+  for (const point of [...points].sort((a, b) => a - b)) {
+    if (point > local && point <= length) {
+      gain.gain.linearRampToValueAtTime(envelope(point), when + (point - local) / rate);
+    }
+  }
 
   source.connect(gain);
   gain.connect(context.destination);
+  let ended = false;
   const disconnect = () => {
+    ended = true;
     source.disconnect();
     gain.disconnect();
   };
@@ -93,6 +109,7 @@ function scheduleTrack(
     throw error;
   }
   return () => {
+    if (ended) return;
     source.onended = null;
     source.stop();
     disconnect();
@@ -162,19 +179,22 @@ export function usePreviewAudio(
       const track: Track = { sound };
       preview.tracks.set(sound.id, track);
       const isCurrent = () => preview.tracks.get(sound.id) === track;
+      const mixLength = Math.min(duration - sound.at, (sound.end ?? Infinity) - sound.start);
       const start = async () => {
-        if (
-          !isCurrent() ||
-          playhead.current >= Math.min(duration, sound.at + (sound.end ?? Infinity) - sound.start)
-        ) {
-          return;
-        }
+        if (mixLength <= 0 || !isCurrent() || playhead.current >= sound.at + mixLength) return;
         const load = loadAsset(preview, sound.assetDigest);
         try {
           const buffer = await load.buffer;
           await preview.ready;
           if (!isCurrent()) return;
-          track.stop = scheduleTrack(preview.context, sound, buffer, playhead.current, rate);
+          track.stop = scheduleTrack(
+            preview.context,
+            sound,
+            buffer,
+            playhead.current,
+            rate,
+            mixLength,
+          );
         } catch {
           if (isCurrent() && load.retryAt !== undefined) {
             const delay = Math.max(0, load.retryAt - performance.now());

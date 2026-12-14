@@ -4,7 +4,7 @@
  * array where the spec leaves the envelope open.
  */
 import type { AgentMessage, AgentPanelLabels } from "@braedonsaunders/appkit-ai/react";
-import { t } from "../../i18n";
+import { getLocale, t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
 import { textOf, type Descriptor } from "../../lib/extend";
 
@@ -132,6 +132,7 @@ export async function decideAgentApproval(
 }> {
   return apiFetch(`/agent/approvals/${encodeURIComponent(approvalId)}`, {
     method: "POST",
+    headers: { "Accept-Language": getLocale() },
     body: JSON.stringify({ decision, note, context }),
   });
 }

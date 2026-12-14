@@ -17,7 +17,7 @@ import { Spinner, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
 import { History, Plug, Plus, Sparkles, Trash2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { t } from "../../i18n";
+import { getLocale, t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { formatDate } from "../../lib/format";
 import { apiStream, errorMessage } from "../../lib/api";
@@ -191,6 +191,7 @@ export function AskEther() {
       navigateArmedRef.current = true;
       const response = await apiStream("/agent/turn", {
         method: "POST",
+        headers: { "Accept-Language": getLocale() },
         signal,
         body: JSON.stringify({
           threadId: threadIdRef.current,

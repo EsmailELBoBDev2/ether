@@ -186,7 +186,10 @@ export default function AskEtherPanel({
   // The Drawer already renders the 'Ask Ether' title bar and options menu,
   // and AppKit's AgentPanel has no prop to omit its own <header>.
   return (
-    <div ref={panel} className="flex min-h-0 flex-1 flex-col [&>div>header]:hidden">
+    <div
+      ref={panel}
+      className="flex min-h-0 flex-1 flex-col [&>div>header]:hidden [&_section[aria-label]_dl_dd]:whitespace-pre-line"
+    >
       <AgentPanel
         enabled
         initialMessages={messages}

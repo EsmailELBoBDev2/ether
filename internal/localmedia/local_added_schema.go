@@ -104,6 +104,7 @@ func postgresLocalAddedTrigger(table, event, suffix, references, pairs string) s
 	// Take one lock per affected library for both file and membership
 	// changes, even when the statement touches thousands of titles. A
 	// separate statement sees the changes of a writer we waited for.
+	//
 	// The lateral aggregate lets PostgreSQL look up each affected title
 	// through local_files_title_key and returns NULL if its last file left.
 	return fmt.Sprintf(`CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -112,12 +113,12 @@ func postgresLocalAddedTrigger(table, event, suffix, references, pairs string) s
 				SELECT DISTINCT hashtextextended('ether.local-added:' || source_id, 0) AS lock_id FROM (%[5]s) p
 			) locks ORDER BY lock_id;
 			WITH dates AS (
-					SELECT p.source_id,p.key,d.added_at
-					FROM (%[5]s) p CROSS JOIN LATERAL (
-						SELECT MIN(NULLIF(f.created_at,0)) AS added_at
-						FROM local_files f JOIN local_roots r ON r.id=f.root_id
-						WHERE f.match_state='matched' AND f.title_key<>0 AND f.title_key=p.key AND r.library_id=p.library_id
-					) d
+				SELECT p.source_id,p.key,d.added_at
+				FROM (%[5]s) p CROSS JOIN LATERAL (
+					SELECT MIN(NULLIF(f.created_at,0)) AS added_at
+					FROM local_files f JOIN local_roots r ON r.id=f.root_id
+					WHERE f.match_state='matched' AND f.title_key<>0 AND f.title_key=p.key AND r.library_id=p.library_id
+				) d
 			)
 			UPDATE libraries_catalogue_members m SET local_added_at=d.added_at FROM dates d
 			WHERE m.source_id=d.source_id AND m.key=d.key AND m.local_added_at IS DISTINCT FROM d.added_at;

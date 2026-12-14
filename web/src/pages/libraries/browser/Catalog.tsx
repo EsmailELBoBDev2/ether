@@ -1,5 +1,5 @@
 import { SubtabNav } from "../../../components/layout";
-import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, Popover, Tooltip, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
   ChevronDown,
@@ -553,18 +553,22 @@ export function CatalogBrowser({
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
   const viewTools = (
     <div className="catalog-tools">
-      {watchlistPicker()}
-      <Button
-        size="sm"
-        variant="ghost"
-        className="catalog-compact-action"
-        aria-label={t("Find on TMDB")}
-        title={t("Find on TMDB")}
-        onClick={() => setLookupOpen(true)}
+      {watchlistPicker(libraryToolbar && list)}
+      <Tooltip
+        content={t("Find on TMDB")}
+        className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0 hidden"
       >
-        <Search size={14} aria-hidden />
-        <span>{t("Find on TMDB")}</span>
-      </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          className="catalog-compact-action"
+          aria-label={t("Find on TMDB")}
+          onClick={() => setLookupOpen(true)}
+        >
+          <Search size={14} aria-hidden />
+          <span>{t("Find on TMDB")}</span>
+        </Button>
+      </Tooltip>
       <Button
         size="sm"
         variant="ghost"
@@ -675,22 +679,26 @@ export function CatalogBrowser({
                 )
               : headerActions}
             {canAdd ? (
-              <Button
-                size="sm"
-                className="catalog-compact-action"
-                aria-label={t("Add title")}
-                title={t("Add title")}
-                onClick={() =>
-                  setCreate({
-                    libraryId: libraryScope?.id,
-                    libraryType: libraryScope?.type === "show" ? "show" : "movie",
-                    type: libraryScope?.type === "show" ? "show" : "movie",
-                  })
-                }
+              <Tooltip
+                content={t("Add title")}
+                className="catalog-compact-tooltip top-full bottom-auto mt-2 mb-0 hidden"
               >
-                <Plus size={15} aria-hidden />
-                <span>{t("Add title")}</span>
-              </Button>
+                <Button
+                  size="sm"
+                  className="catalog-compact-action"
+                  aria-label={t("Add title")}
+                  onClick={() =>
+                    setCreate({
+                      libraryId: libraryScope?.id,
+                      libraryType: libraryScope?.type === "show" ? "show" : "movie",
+                      type: libraryScope?.type === "show" ? "show" : "movie",
+                    })
+                  }
+                >
+                  <Plus size={15} aria-hidden />
+                  <span>{t("Add title")}</span>
+                </Button>
+              </Tooltip>
             ) : null}
             {libraryToolbar && !unmatched ? (
               <>

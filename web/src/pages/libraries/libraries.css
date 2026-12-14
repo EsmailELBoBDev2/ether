@@ -249,18 +249,24 @@
   min-width: min(12rem, 100%);
 }
 
-.library-catalog.is-list-view {
-  container: library-list / inline-size;
-}
-
 .library-catalog.is-list-view .catalog-query-unified .catalog-unified-search {
   gap: 4px;
   padding-inline: 8px;
 }
 
-@container library-list (width < 74rem) {
-  .catalog-query-unified .catalog-compact-action > span {
+@media (width >= 1200px) {
+  .library-catalog.is-list-view .catalog-query-unified .catalog-compact-action > svg {
     display: none;
+  }
+}
+
+@media (width < 1200px) {
+  .library-catalog.is-list-view .catalog-query-unified .catalog-compact-action > span {
+    display: none;
+  }
+
+  .library-catalog.is-list-view .catalog-query-unified .catalog-compact-tooltip {
+    display: block;
   }
 }
 

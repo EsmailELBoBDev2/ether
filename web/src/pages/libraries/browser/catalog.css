@@ -1326,7 +1326,8 @@ button.catalog-next:hover {
 }
 .catalog-query-unified .catalog-query-search > button,
 .catalog-query-unified .catalog-header-actions > button,
-.catalog-query-unified .catalog-tools > button {
+.catalog-query-unified .catalog-tools > button,
+.catalog-query-unified .catalog-compact-action {
   padding-inline: 8px;
 }
 .catalog-query-unified .catalog-header-actions > a {

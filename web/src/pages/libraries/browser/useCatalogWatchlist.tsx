@@ -9,10 +9,12 @@ function WatchlistViewerPicker({
   viewers,
   targets,
   onChange,
+  compact,
 }: {
   viewers: Awaited<ReturnType<typeof api.viewers>>;
   targets: number[];
   onChange: (ids: number[]) => void;
+  compact: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const active = viewers.filter((v) => v.accessStatus !== "inactive");
@@ -29,7 +31,7 @@ function WatchlistViewerPicker({
           title={t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.")}
           onClick={() => setOpen(!open)}
         >
-          {t("Watchlist viewers")} <ChevronDown size={14} />
+          {compact ? t("Viewers") : t("Watchlist viewers")} <ChevronDown size={14} />
         </Button>
       }
     >
@@ -106,8 +108,13 @@ export function useCatalogWatchlist(keys: string[]) {
       setWriting(false);
     }
   };
-  const watchlistPicker = () => (
-    <WatchlistViewerPicker viewers={viewers.data ?? []} targets={targets} onChange={setChosen} />
+  const watchlistPicker = (compact = false) => (
+    <WatchlistViewerPicker
+      viewers={viewers.data ?? []}
+      targets={targets}
+      onChange={setChosen}
+      compact={compact}
+    />
   );
   const watchButton = (key: string) => (
     <div className="catalog-watchlist-action">

@@ -162,6 +162,7 @@ type pmsPair struct {
 	inCursor          int64
 	inSkip            int
 	inBoundary        string
+	inclusiveHistory  bool // detected during the current pass
 	inBackfill        int
 	inBackfillRead    int
 	inBackfillTotal   int
@@ -383,8 +384,12 @@ func pmsHistoryIdentity(h pmsMetadata) string {
 // next page. If it moved, replay from the beginning of that second. The
 // caller still consumes at most one page of views per iteration.
 func (p *pmsPair) historyPage(ctx context.Context) ([]pmsMetadata, int, error) {
+	after := p.inCursor - 1
+	if p.inclusiveHistory {
+		after = p.inCursor
+	}
 	if p.inSkip > 0 && p.inBoundary != "" {
-		items, total, err := p.client.history(ctx, p.serverToken, p.accountID, p.inCursor-1, p.inSkip-1, pmsHistoryPage+1)
+		items, total, err := p.client.history(ctx, p.serverToken, p.accountID, after, p.inSkip-1, pmsHistoryPage+1)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -392,9 +397,19 @@ func (p *pmsPair) historyPage(ctx context.Context) ([]pmsMetadata, int, error) {
 			return items[1:], total, nil
 		}
 	}
+	items, total, err := p.client.history(ctx, p.serverToken, p.accountID, after, 0, pmsHistoryPage)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !p.inclusiveHistory && len(items) > 0 && int64(items[0].ViewedAt) == after {
+		// PMS included the lower bound. Query from the cursor itself to
+		// exclude the previous second, then recheck the saved boundary.
+		p.inclusiveHistory = true
+		return p.historyPage(ctx)
+	}
 	p.inBackfillRead = max(0, p.inBackfillRead-p.inSkip)
 	p.inSkip, p.inBoundary = 0, ""
-	return p.client.history(ctx, p.serverToken, p.accountID, p.inCursor-1, 0, pmsHistoryPage)
+	return items, total, nil
 }
 
 // pull imports the account's new PMS views after the cursor, oldest first.

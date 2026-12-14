@@ -49,9 +49,6 @@ const (
 	maxPausedStopMinutes = 24 * 60
 )
 
-// DefaultLimitWarnings are sent when a policy names none.
-var DefaultLimitWarnings = []LimitWarning{{Minutes: 10}, {Minutes: 5}, {Minutes: 1}}
-
 // HasWatchLimits reports whether p limits daily watch time or items in a row.
 func (p Policy) HasWatchLimits() bool {
 	return p.KidProfile && (p.DailyMinutesSchoolDay > 0 || p.DailyMinutesWeekend > 0 || p.EpisodesInARow > 0)
@@ -290,7 +287,17 @@ func (s *Service) RecordWatch(ctx context.Context, viewerID int64, p Policy, fro
 	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, fmt.Sprintf("watch-time/%d", viewerID)); err != nil {
 		return err
 	}
-	for _, span := range splitByDay(from, to, PolicyLocation(p)) {
+	sit, ok, err := readSitting(ctx, tx, viewerID)
+	if err != nil {
+		return err
+	}
+	// A viewer can stream on multiple nodes. Count only time beyond the
+	// previous observation so simultaneous streams use one watch-time budget.
+	unrecorded := from
+	if ok && sit.lastActive.After(unrecorded) {
+		unrecorded = sit.lastActive
+	}
+	for _, span := range splitByDay(unrecorded, to, PolicyLocation(p)) {
 		secs := int64(span.d.Round(time.Second) / time.Second)
 		if secs <= 0 {
 			continue
@@ -299,10 +306,6 @@ func (s *Service) RecordWatch(ctx context.Context, viewerID int64, p Policy, fro
 ON CONFLICT(user_id, day) DO UPDATE SET seconds=safety_watch_days.seconds+excluded.seconds`, viewerID, span.day, secs); err != nil {
 			return err
 		}
-	}
-	sit, ok, err := readSitting(ctx, tx, viewerID)
-	if err != nil {
-		return err
 	}
 	if !ok || from.Sub(sit.lastActive) >= SittingGap {
 		sit = sitting{startedAt: from}
@@ -373,7 +376,7 @@ func (s *Service) CheckWatchTime(ctx context.Context, u *core.User, p Policy, no
 	}
 	status, err := s.WatchStatus(ctx, u.ID, p, now)
 	if err != nil {
-		return nil
+		return err
 	}
 	loc := PolicyLocation(p)
 	if status.Exhausted {

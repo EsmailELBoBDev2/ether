@@ -598,7 +598,11 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 		if ep != nil {
 			p = ep
 			if !channelPINAllows(ctx, c, p) {
-				return SessionInfo{}, core.ErrLivePINRequired
+				pin, err = s.authorizeChannelPIN(ctx, c, p, u)
+				if err != nil {
+					return SessionInfo{}, err
+				}
+				ctx = context.WithValue(ctx, channelPINKey{}, pin)
 			}
 		}
 		tunedCh = c

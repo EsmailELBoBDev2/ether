@@ -1212,6 +1212,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
               profileEdits.get(id)?.name ?? VIEWERS.find((v) => v.id === id)?.title ?? String(id),
           }))
         : [],
+      parentChoices: VIEWERS.filter(
+        (v) => v.id !== id && !v.isOwner && !safetyPolicies.get(v.id)?.kidProfile,
+      ).map((v) => ({ id: v.id, name: v.title })),
       contentGuideAvailable: opts.household === "kid",
       ...(policy.kidProfile
         ? {

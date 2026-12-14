@@ -1,5 +1,6 @@
 import { Button, Select, Spinner, toast } from "@braedonsaunders/appkit-ui";
 import { useEffect, useState } from "react";
+import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { SubtabNav } from "../../components/layout";
 import { SettingsRow } from "../../components/SettingsRow";
@@ -7,7 +8,6 @@ import { t } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { canonicalRating, RATING_LEVELS } from "../../lib/contentRatings";
 import { useAsync } from "../../lib/hooks";
-import type { Viewer } from "../../lib/contract";
 import {
   BedtimeRows,
   ContentGuideRows,
@@ -34,22 +34,24 @@ export function ViewerKidControls({
   details,
   onChanged,
   onSaved,
+  formId,
+  onBusy,
 }: {
   id: number;
   rating: string;
   details: ViewerSafety;
   onChanged: (result: ViewerSafety) => void;
   onSaved: () => void;
+  formId: string;
+  onBusy: (busy: boolean) => void;
 }) {
   const p = useAsync(
     (signal) => apiFetch<SafetyPolicy>(`/safety/policies/${id}`, { signal }),
     [id],
   );
-  const viewers = useAsync((signal) => apiFetch<{ users: Viewer[] }>("/users", { signal }), []);
   const [draft, setDraft] = useState<SafetyPolicy>();
   const [ratingDraft, setRatingDraft] = useState(canonicalRating(rating));
   const [tab, setTab] = useState("time");
-  const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (p.data) setDraft(normalizePolicy(p.data));
   }, [p.data]);
@@ -58,7 +60,7 @@ export function ViewerKidControls({
   if (!draft) return <Spinner label={t("Loading")} />;
   const patch = (next: Partial<SafetyPolicy>) => setDraft({ ...draft, ...next });
   const save = async () => {
-    setBusy(true);
+    onBusy(true);
     try {
       await apiFetch(`/safety/policies/${id}`, { method: "PUT", body: JSON.stringify(draft) });
       if (ratingDraft !== canonicalRating(rating)) {
@@ -72,11 +74,18 @@ export function ViewerKidControls({
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
-      setBusy(false);
+      onBusy(false);
     }
   };
   return (
-    <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
+    <form
+      id={formId}
+      className="space-y-3 rounded-xl border border-border bg-surface p-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
       <h2 className="font-semibold">{t("Kid profile")}</h2>
       <SubtabNav
         ariaLabel={t("Kid profile")}
@@ -137,20 +146,12 @@ export function ViewerKidControls({
           viewerId={id}
           status={details.kids}
           parents={details.parents ?? []}
-          viewers={viewers.data?.users}
-          kids={new Set()}
+          choices={details.parentChoices ?? []}
           onChanged={onChanged}
         />
       )}
       {tab === "messages" && <LimitMessageRows policy={draft} onChange={patch} />}
-      {tab !== "parents" && (
-        <div className="flex justify-end">
-          <Button onClick={() => void save()} disabled={busy}>
-            {t("Save limits")}
-          </Button>
-        </div>
-      )}
-    </section>
+    </form>
   );
 }
 
@@ -158,9 +159,11 @@ export function KidProfileSwitch({
   id,
   details,
   onChanged,
+  onClose,
 }: {
   id: number;
   details: ViewerSafety;
+  onClose: () => void;
   onChanged: (result: ViewerSafety) => void;
 }) {
   const [age, setAge] = useState(details.kids.age || "family");
@@ -186,10 +189,34 @@ export function KidProfileSwitch({
     }
   };
   return (
-    <SettingsRow
-      title={t("Age group")}
-      control={
-        <div className="space-y-3">
+    <Drawer
+      open
+      title={t("Kid profile")}
+      onClose={onClose}
+      footer={
+        <div className="flex flex-wrap justify-end gap-2">
+          {enabled && (
+            <>
+              <Button variant="outline" disabled={busy} onClick={() => void save(false)}>
+                {t("Turn off kid profile")}
+              </Button>
+              <Button variant="outline" disabled={busy} onClick={() => void save(false, true)}>
+                {t("Turn off and clear default limits")}
+              </Button>
+            </>
+          )}
+          <Button
+            disabled={busy || (enabled && age === details.kids.age)}
+            onClick={() => void save(true)}
+          >
+            {enabled ? t("Save") : t("Mark as kid profile")}
+          </Button>
+        </div>
+      }
+    >
+      <SettingsRow
+        title={t("Age group")}
+        control={
           <Select
             aria-label={t("Age group")}
             value={age}
@@ -201,26 +228,8 @@ export function KidProfileSwitch({
               </option>
             ))}
           </Select>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              disabled={busy || (enabled && age === details.kids.age)}
-              onClick={() => void save(true)}
-            >
-              {enabled ? t("Save") : t("Mark as kid profile")}
-            </Button>
-            {enabled && (
-              <>
-                <Button variant="outline" disabled={busy} onClick={() => void save(false)}>
-                  {t("Turn off kid profile")}
-                </Button>
-                <Button variant="outline" disabled={busy} onClick={() => void save(false, true)}>
-                  {t("Turn off and clear default limits")}
-                </Button>
-              </>
-            )}
-          </div>
-        </div>
-      }
-    />
+        }
+      />
+    </Drawer>
   );
 }

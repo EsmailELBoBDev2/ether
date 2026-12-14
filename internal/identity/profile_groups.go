@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -249,7 +250,11 @@ func (g *Grants) commitProfileRevocations(tx *sql.Tx, scopes []string) error {
 }
 
 func (g *Grants) beginProfiles(ctx context.Context) (*sql.Tx, error) {
-	tx, err := g.db.BeginTx(ctx, nil)
+	return beginProfileMutation(ctx, g.db)
+}
+
+func beginProfileMutation(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -276,9 +281,9 @@ func (g *Grants) ProfilePINSet(ctx context.Context, viewer int64) (bool, error) 
 
 // CheckLivePIN uses the profile switcher's PIN and attempt budget. A setup
 // request can create a missing PIN, but cannot replace one another request set.
-func (g *Grants) CheckLivePIN(ctx context.Context, viewer int64, request core.LivePIN) error {
+func CheckLivePIN(ctx context.Context, db *sql.DB, viewer int64, request core.LivePIN) error {
 	var hash string
-	err := g.db.QueryRowContext(ctx, `SELECT password_hash FROM vela_profile_pins WHERE viewer_id=?`, viewer).Scan(&hash)
+	err := db.QueryRowContext(ctx, `SELECT password_hash FROM vela_profile_pins WHERE viewer_id=?`, viewer).Scan(&hash)
 	create := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !create {
 		return err
@@ -295,12 +300,12 @@ func (g *Grants) CheckLivePIN(ctx context.Context, viewer int64, request core.Li
 		return ctx.Err()
 	}
 	defer func() { <-loginKDFSlots }()
-	tx, err := g.beginProfiles(ctx)
+	tx, err := beginProfileMutation(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err := countProfileAttempts(ctx, tx, viewer, request.Device, g.now().UnixMilli()); err != nil {
+	if err := countProfileAttempts(ctx, tx, viewer, request.Device, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	if !validProfilePIN(request.PIN) {

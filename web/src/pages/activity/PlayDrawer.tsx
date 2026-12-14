@@ -497,6 +497,7 @@ export function PlayDrawer({
       <PlayerMessageDrawer
         open
         viewer={viewer}
+        stopOnly={live.protocol === "plex"}
         onClose={() => setMessageOpen(false)}
         onSend={(message, stop) => sendPlayerMessage(live.id, message, stop)}
       />
@@ -512,9 +513,9 @@ export function PlayDrawer({
       documentTitle={displayTitle}
       description={description}
       footer={
-        live && ["jellyfin", "emby", "vela", "silo"].includes(live.protocol) ? (
+        live && ["plex", "jellyfin", "emby", "vela", "silo"].includes(live.protocol) ? (
           <Button variant="outline" onClick={() => setMessageOpen(true)}>
-            {t("Send message")}
+            {live.protocol === "plex" ? t("Stop with this message") : t("Send message")}
           </Button>
         ) : undefined
       }

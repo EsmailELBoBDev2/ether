@@ -97,20 +97,6 @@ func (a *App) viewerRefs(ctx context.Context, ids []int64) []viewerRef {
 	return out
 }
 
-// parentLinks are a viewer's parents and the kids it is a parent of, for
-// the owner's viewer pages.
-func (a *App) parentLinks(ctx context.Context, viewerID int64) (parents, kids []viewerRef, err error) {
-	parentIDs, err := a.safety.ParentsOf(ctx, viewerID)
-	if err != nil {
-		return nil, nil, err
-	}
-	kidIDs, err := a.safety.KidsOf(ctx, viewerID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return a.viewerRefs(ctx, parentIDs), a.viewerRefs(ctx, kidIDs), nil
-}
-
 // parentKid is the kid parentID may manage now, with its policy: a linked
 // kid that is a Kids account, by a parent that is neither the owner nor a
 // Kids account. Anything else, a missing viewer included, is

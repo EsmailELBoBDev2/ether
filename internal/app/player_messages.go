@@ -46,7 +46,7 @@ func (a *App) stopThenMessage(ctx context.Context, playID string, viewerID, acto
 		a.alertViewer(viewerID, kind, text)
 	}
 	err := stop()
-	if text == "" || len(later) == 0 {
+	if err != nil || text == "" || len(later) == 0 {
 		return err
 	}
 	time.AfterFunc(stopMessageDelay, func() {
@@ -157,7 +157,8 @@ func (a *App) sendStreamMessage(ctx context.Context, actorID int64, s *core.Play
 	}
 	if plex {
 		out.Plex = 1
-	} else if shown {
+	}
+	if shown {
 		out.Shown = 1
 	}
 	return out

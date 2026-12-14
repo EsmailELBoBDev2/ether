@@ -1,5 +1,5 @@
 import { Button, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
@@ -38,6 +38,8 @@ export function ViewerDetailsDrawer({
   const kid = useViewerKid(id, !isOwner);
   const [action, setAction] = useState<"edit" | "history" | "kid">();
   const [clearing, setClearing] = useState(false);
+  const [savingLimits, setSavingLimits] = useState(false);
+  const limitsForm = useId();
   if (action === "edit") {
     return (
       <ProfileEditor
@@ -88,17 +90,16 @@ export function ViewerDetailsDrawer({
   }
   if (action === "kid" && kid.data) {
     return (
-      <Drawer open title={t("Kid profile")} onClose={() => setAction(undefined)}>
-        <KidProfileSwitch
-          id={id}
-          details={kid.data}
-          onChanged={(next) => {
-            kid.setData(next);
-            onChanged();
-            setAction(undefined);
-          }}
-        />
-      </Drawer>
+      <KidProfileSwitch
+        id={id}
+        details={kid.data}
+        onClose={() => setAction(undefined)}
+        onChanged={(next) => {
+          kid.setData(next);
+          onChanged();
+          setAction(undefined);
+        }}
+      />
     );
   }
 
@@ -123,6 +124,11 @@ export function ViewerDetailsDrawer({
                 : t("Mark as kid profile")}
             </Button>
           )}
+          {kid.data?.kids.state === "kids" && (
+            <Button form={limitsForm} type="submit" disabled={savingLimits} className="ml-auto">
+              {t("Save limits")}
+            </Button>
+          )}
         </div>
       }
     >
@@ -131,6 +137,8 @@ export function ViewerDetailsDrawer({
           <ViewerKidControls
             id={id}
             rating={rating}
+            formId={limitsForm}
+            onBusy={setSavingLimits}
             details={kid.data}
             onChanged={kid.setData}
             onSaved={() => {

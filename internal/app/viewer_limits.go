@@ -61,7 +61,8 @@ func (a *App) enforceViewerLimits(ctx context.Context, from, now time.Time) {
 		if s.ViewerState == "paused" && !s.PausedAt.IsZero() && now.After(s.PausedAt) {
 			pausedFor = now.Sub(s.PausedAt)
 		}
-		byViewer[s.UserID] = append(byViewer[s.UserID], safety.LimitStream{ID: s.ID, Key: key, Playing: core.SessionActiveStream(s), PausedFor: pausedFor})
+		playing := core.SessionActiveStream(s) && s.ViewerState != "paused"
+		byViewer[s.UserID] = append(byViewer[s.UserID], safety.LimitStream{ID: s.ID, Key: key, Playing: playing, PausedFor: pausedFor})
 	}
 	for viewerID, streams := range byViewer {
 		p := a.safety.Get(viewerID)

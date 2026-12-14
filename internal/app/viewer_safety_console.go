@@ -28,17 +28,14 @@ func safetyError(w http.ResponseWriter, status int, msg string) {
 	writeSafetyJSON(w, status, map[string]string{"error": msg})
 }
 
-// viewerSafetyDetail is the Limits page's view of one viewer.
+// viewerSafetyDetail is the profile drawer’s view of one viewer.
 type viewerSafetyDetail struct {
-	Kids    kidsStatus          `json:"kids"`
-	Watch   *safety.WatchStatus `json:"watch,omitempty"`
-	Changes []string            `json:"changes,omitempty"`
-	// Parents are the viewers linked as this viewer's parents; ParentOf
-	// the kids this viewer is a parent of. Links stay while a Kids account
-	// is off but grant nothing then.
-	Parents               []viewerRef `json:"parents"`
-	ParentOf              []viewerRef `json:"parentOf"`
-	ContentGuideAvailable bool        `json:"contentGuideAvailable"`
+	Kids                  kidsStatus          `json:"kids"`
+	Watch                 *safety.WatchStatus `json:"watch,omitempty"`
+	Changes               []string            `json:"changes,omitempty"`
+	Parents               []viewerRef         `json:"parents"`
+	ParentChoices         []viewerRef         `json:"parentChoices,omitempty"`
+	ContentGuideAvailable bool                `json:"contentGuideAvailable"`
 }
 
 func (a *App) contentGuidePluginAvailable(ctx context.Context) bool {
@@ -75,17 +72,27 @@ func (a *App) viewerSafetyHandler() http.Handler {
 			safetyError(w, http.StatusInternalServerError, "could not read the viewer's limits")
 			return
 		}
-		out := viewerSafetyDetail{Kids: kids, Changes: changes, Parents: []viewerRef{}, ParentOf: []viewerRef{}, ContentGuideAvailable: a.contentGuidePluginAvailable(r.Context())}
+		out := viewerSafetyDetail{Kids: kids, Changes: changes, Parents: []viewerRef{}, ContentGuideAvailable: a.contentGuidePluginAvailable(r.Context())}
 		if !u.IsOwner && p.KidProfile {
 			if watch, err := a.safety.WatchStatus(r.Context(), id, p, time.Now()); err == nil {
 				out.Watch = &watch
 			}
-			parents, kidsOf, err := a.parentLinks(r.Context(), id)
+			parents, err := a.safety.ParentsOf(r.Context(), id)
 			if err != nil {
 				safetyError(w, http.StatusInternalServerError, "could not read the viewer's parents")
 				return
 			}
-			out.Parents, out.ParentOf = parents, kidsOf
+			out.Parents = a.viewerRefs(r.Context(), parents)
+			viewers, err := a.users.Users(r.Context())
+			if err != nil {
+				safetyError(w, http.StatusInternalServerError, "could not read viewers")
+				return
+			}
+			for _, candidate := range viewers {
+				if candidate.ID != id && !candidate.IsOwner && !a.safety.Get(candidate.ID).KidProfile {
+					out.ParentChoices = append(out.ParentChoices, viewerRef{ID: candidate.ID, Name: viewerDisplayName(&candidate)})
+				}
+			}
 		}
 		writeSafetyJSON(w, http.StatusOK, out)
 	}
@@ -99,15 +106,8 @@ func (a *App) viewerSafetyHandler() http.Handler {
 		if !ok {
 			return
 		}
-		// enabled:false with undo:true also takes back the switch's other
-		// settings; without undo only the kids tag goes.
-		// age is the age group whose defaults fill in: preschool, family
-		// (the default) or teens. Empty keeps the viewer's current one.
-		// timeZone is the console's own zone (the owner's browser): a viewer
-		// without one takes it when the switch turns on, so bedtime and the
-		// daily reset follow the family's clock rather than a UTC server's.
-		// A viewer without a weekend choice gets its zone's country's
-		// weekend; undo takes that back while it is unchanged.
+		// A viewer without a time zone uses the console's zone for daily limits.
+		// The optional undo clears time limits that still match the kid defaults.
 		var body struct {
 			Enabled  bool   `json:"enabled"`
 			Undo     bool   `json:"undo"`

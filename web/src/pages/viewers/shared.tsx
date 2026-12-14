@@ -682,7 +682,7 @@ export type SafetyPolicy = {
   episodesInARow?: number;
   /** Stop what is playing at bedtime instead of letting it finish. */
   stopAtBedtime?: boolean;
-  /** Warnings before a limit stops playback; empty uses 10, 5 and 1 minutes. */
+  /** Opt-in warnings before a limit stops playback. */
   limitWarnings?: { minutes: number; text?: string }[];
   limitWarningsOff?: boolean;
   /** Final message when today's watch time stops playback; empty uses the default. */

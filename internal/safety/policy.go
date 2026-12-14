@@ -87,9 +87,7 @@ type Policy struct {
 	// StopAtBedtime ends what is playing when bedtime (or a closed allowed
 	// hour) starts, instead of letting the current item finish.
 	StopAtBedtime bool `json:"stopAtBedtime,omitempty"`
-	// LimitWarnings are the messages sent to a playing stream before a
-	// limit stops it. Empty uses DefaultLimitWarnings; LimitWarningsOff
-	// sends none.
+	// LimitWarnings are opt-in messages sent before a limit stops playback.
 	LimitWarnings    []LimitWarning `json:"limitWarnings,omitempty"`
 	LimitWarningsOff bool           `json:"limitWarningsOff,omitempty"`
 	// LimitStopMessage replaces the default text shown when the daily

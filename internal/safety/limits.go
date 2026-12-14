@@ -128,7 +128,7 @@ func warnFor(warnings []LimitWarning, left time.Duration) (LimitWarning, bool) {
 // returns the messages and stops due now for streams. Streams are u's
 // visible streams; at least one Playing stream counts watch time.
 func (s *Service) EnforceLimits(ctx context.Context, u *core.User, p Policy, streams []LimitStream, from, now time.Time) ([]LimitAction, error) {
-	if s == nil || u == nil || u.IsOwner || len(streams) == 0 {
+	if s == nil || u == nil || u.IsOwner || !p.KidProfile || len(streams) == 0 {
 		return nil, nil
 	}
 	var playing []core.RatingKey
@@ -141,14 +141,18 @@ func (s *Service) EnforceLimits(ctx context.Context, u *core.User, p Policy, str
 			}
 		}
 	}
-	if anyPlaying && from.Before(now) {
+	if p.HasWatchLimits() && anyPlaying && from.Before(now) {
 		if err := s.RecordWatch(ctx, u.ID, p, from, now, playing); err != nil {
 			return nil, err
 		}
 	}
-	status, err := s.WatchStatus(ctx, u.ID, p, now)
-	if err != nil {
-		return nil, err
+	var status WatchStatus
+	if p.HasWatchLimits() {
+		var err error
+		status, err = s.WatchStatus(ctx, u.ID, p, now)
+		if err != nil {
+			return nil, err
+		}
 	}
 	loc := PolicyLocation(p)
 	stopText := func(custom, def string) string {
@@ -231,7 +235,7 @@ func (s *Service) EnforceLimits(ctx context.Context, u *core.User, p Policy, str
 				warn(st, core.TimeLimitDailyWatch, notice, text, left, now.Add(left))
 			}
 		}
-		if p.EpisodesInARow > 0 && st.Key != 0 && len(status.items) == p.EpisodesInARow && status.items[p.EpisodesInARow-1] == st.Key && !p.LimitWarningsOff {
+		if p.EpisodesInARow > 0 && st.Key != 0 && len(status.items) == p.EpisodesInARow && status.items[p.EpisodesInARow-1] == st.Key && len(warnings) > 0 {
 			notice := "last:" + strconv.FormatInt(status.sittingFrom.Unix(), 10) + ":" + strconv.FormatInt(int64(st.Key), 10)
 			warn(st, core.TimeLimitItemsInARow, notice, defaultLastItem, time.Minute, time.Time{})
 		}

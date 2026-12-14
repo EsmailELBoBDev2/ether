@@ -24,7 +24,7 @@ func (s *State) ClearWatchHistory(ctx context.Context, id int64, clearRelated fu
 		`DELETE FROM state_watch_listing WHERE user_id=?`,
 		`DELETE FROM state_continue_hidden WHERE user_id=?`,
 		`DELETE FROM state_last_source WHERE user_id=?`,
-		`DELETE FROM state_sync_journal WHERE user_id=?`,
+		`DELETE FROM state_sync_journal WHERE user_id=? AND aspect IN ('watch','offset')`,
 		`UPDATE state_history_rank SET
 			lifetime_views=(SELECT COUNT(*) FROM state_lifetime_events l WHERE l.rating_key=state_history_rank.rating_key AND l.user_id<>target.id),
 			last_lifetime=COALESCE((SELECT MAX(viewed_at) FROM state_lifetime_events l WHERE l.rating_key=state_history_rank.rating_key AND l.user_id<>target.id),0)

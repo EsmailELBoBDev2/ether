@@ -3013,6 +3013,8 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 				c.ShownApps = previous.ShownApps
 				c.Favorite = previous.Favorite
 				c.Private = previous.Private
+				c.PINLocked = previous.PINLocked
+				c.PINLockedTitles = previous.PINLockedTitles
 				c.Rating = previous.Rating
 				if guidePinned(previous) {
 					c.GuideID = previous.GuideID

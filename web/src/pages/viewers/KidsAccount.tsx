@@ -49,19 +49,9 @@ export type ViewerSafety = {
   changes?: string[];
   /** Viewers linked as this Kids account's parents. */
   parents?: ViewerRef[];
-  /** Kids this viewer is a parent of. */
-  parentOf?: ViewerRef[];
+  parentChoices?: ViewerRef[];
   contentGuideAvailable?: boolean;
 };
-
-export type MessageResult = {
-  streams: number;
-  shown: number;
-  plex: number;
-  stopped: number;
-};
-
-export const MAX_PLAYER_MESSAGE = 4096;
 
 /** The Kids account switch's age groups: safety.KidsPreset's age bands. */
 export const KIDS_AGES = localized(
@@ -120,9 +110,6 @@ export function ContentGuideRows({
     <div className="border-y border-border bg-surface/30 px-3">
       <SettingsRow
         title={t("Parents Guide limits")}
-        description={t(
-          "Check cached category severities before playback. This works independently of the age rating limit.",
-        )}
         control={
           <Switch
             checked={enabled}
@@ -159,7 +146,6 @@ export function ContentGuideRows({
           ))}
           <SettingsRow
             title={t("No cached guide")}
-            description={t("A guide is cached when someone opens the title details.")}
             control={
               <Select
                 className="w-36"
@@ -178,7 +164,6 @@ export function ContentGuideRows({
         </>
       ) : null}
       <div className="flex items-center justify-between gap-3 border-t border-border px-3 py-2 text-xs text-fg-muted">
-        <span>{t("Powered by the installed Parents Guide plugin.")}</span>
         <Link
           className="shrink-0 text-accent hover:underline"
           to="/plugins/installed?plugin=community.parentsguide"
@@ -350,6 +335,7 @@ export function LimitMessageRows({
   onChange: (p: Partial<SafetyPolicy>) => void;
 }) {
   const warnings = policy.limitWarnings ?? [];
+  const warningsEnabled = !policy.limitWarningsOff && warnings.length > 0;
   const placeholders = { minutes: "{minutes}", time: "{time}" };
   const setWarning = (i: number, w: { minutes: number; text?: string }) =>
     onChange({ limitWarnings: warnings.map((x, j) => (j === i ? w : x)) });
@@ -367,13 +353,20 @@ export function LimitMessageRows({
         }
         control={
           <Switch
-            checked={!policy.limitWarningsOff}
-            onChange={(e) => onChange({ limitWarningsOff: !e.target.checked })}
+            checked={warningsEnabled}
+            onChange={(e) =>
+              onChange({
+                limitWarningsOff: !e.target.checked,
+                ...(e.target.checked && !warnings.length
+                  ? { limitWarnings: [10, 5, 1].map((minutes) => ({ minutes })) }
+                  : {}),
+              })
+            }
             aria-label={t("Warn before a limit stops playback")}
           />
         }
       />
-      {!policy.limitWarningsOff ? (
+      {warningsEnabled ? (
         <SettingsRow
           stacked
           title={t("Warnings")}
@@ -595,8 +588,6 @@ export function BedtimeRows({
 }
 
 /** A viewer the parent picker can list. */
-type ParentCandidate = { id: number; title?: string; username?: string; isOwner?: boolean };
-
 /**
  * The owner's parent picker on a Kids account: viewers who may change the
  * kid's watch time, bedtime and messages from their own account page. Not
@@ -607,16 +598,13 @@ export function ParentsRow({
   viewerId,
   status,
   parents,
-  viewers,
-  kids,
+  choices,
   onChanged,
 }: {
   viewerId: number;
   status: KidsStatus | undefined;
   parents: ViewerRef[];
-  viewers: ParentCandidate[] | undefined;
-  /** Viewer ids that are Kids accounts. */
-  kids: Set<number>;
+  choices: ViewerRef[];
   onChanged: (next: ViewerSafety) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -625,12 +613,11 @@ export function ParentsRow({
   const linked = new Set(parents.map((p) => p.id));
   // Parents are added one at a time: there is no "select all", so one click
   // never hands every viewer a kid's limits.
-  const candidates = (viewers ?? [])
-    .filter((v) => on && !linked.has(v.id) && !v.isOwner && v.id !== viewerId && !kids.has(v.id))
-    .map((v) => ({
-      value: String(v.id),
-      label: v.title || v.username || String(v.id),
-      hint: v.title && v.username && v.title !== v.username ? v.username : undefined,
+  const candidates = choices
+    .filter((v) => !linked.has(v.id))
+    .map((viewer) => ({
+      value: String(viewer.id),
+      label: viewer.name,
     }));
   const ids = parents.map((p) => String(p.id));
   const save = async (next: string[]) => {
@@ -691,18 +678,6 @@ export function ParentsRow({
       }
     />
   );
-}
-
-/** Toast where a message went; false when nothing was playing. */
-export function reportMessage(r: MessageResult, stop: boolean): boolean {
-  if (!r.streams) {
-    toast.error(t("Nothing is playing"));
-    return false;
-  }
-  if (stop) toast.success(r.stopped === 1 ? t("Stream stopped") : t("Streams stopped"));
-  else if (r.plex && !r.shown) toast.warning(t("Plex apps can't show messages."));
-  else toast.success(t("Message sent"));
-  return true;
 }
 
 async function grantBonus(viewerId: number, minutes: number): Promise<WatchStatus> {

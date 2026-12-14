@@ -53,7 +53,7 @@ func (s *Service) SetProfileDetails(ctx context.Context, id int64, name *string,
 
 func (s *Service) ProfilePhoto(ctx context.Context, id int64, tag string) ([]byte, error) {
 	var data []byte
-	err := s.db.QueryRowContext(ctx, `SELECT profile_photo FROM auth_users WHERE id=? AND profile_photo_tag<>'' AND profile_photo_tag=?`, id, tag).Scan(&data)
+	err := s.db.QueryRowContext(ctx, `SELECT profile_photo FROM auth_users WHERE id=? AND active=1 AND profile_photo_tag<>'' AND profile_photo_tag=?`, id, tag).Scan(&data)
 	if err == sql.ErrNoRows {
 		return nil, core.ErrNotFound
 	}

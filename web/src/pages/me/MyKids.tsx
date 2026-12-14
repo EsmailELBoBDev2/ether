@@ -1,7 +1,7 @@
 import { Badge, Button, Select, SettingsSection, toast } from "@braedonsaunders/appkit-ui";
 import { MessageSquare } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { PlayerMessageDrawer } from "../activity/PlayerMessage";
+import { PlayerMessageDrawer, reportMessage, type MessageResult } from "../activity/PlayerMessage";
 import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { RATING_LEVELS } from "../../lib/contentRatings";
@@ -13,11 +13,9 @@ import {
   BonusButtons,
   KIDS_AGES,
   LimitMessageRows,
-  reportMessage,
   WatchTimeRows,
   WeekendRow,
   watchSummary,
-  type MessageResult,
   type WatchStatus,
 } from "../viewers/KidsAccount";
 
@@ -286,6 +284,12 @@ function KidCard({
   const [messaging, setMessaging] = useState(false);
   const [editing, setEditing] = useState(false);
   const watch = kid.watch;
+  const canMessage = kid.playing.some(
+    (stream) =>
+      stream.app && ["jellyfin", "emby", "vela", "silo"].includes(stream.app.toLowerCase()),
+  );
+  const canStopWithMessage =
+    canMessage || kid.playing.some((stream) => stream.app?.toLowerCase() === "plex");
   const age = KIDS_AGES.find((a) => a.value === kid.age)?.label;
   const bonus = async (minutes: number) => {
     setBusy(true);
@@ -349,12 +353,10 @@ function KidCard({
       </div>
       <div className="flex flex-wrap gap-2">
         {watch?.limited ? <BonusButtons busy={busy} onBonus={(m) => void bonus(m)} /> : null}
-        {kid.playing.some(
-          (stream) =>
-            stream.app && ["jellyfin", "emby", "vela", "silo"].includes(stream.app.toLowerCase()),
-        ) && (
+        {canStopWithMessage && (
           <Button size="sm" variant="outline" onClick={() => setMessaging(true)}>
-            <MessageSquare size={13} /> {t("Send message")}
+            <MessageSquare size={13} />
+            {canMessage ? t("Send message") : t("Stop with this message")}
           </Button>
         )}
         <Button
@@ -375,6 +377,7 @@ function KidCard({
       <PlayerMessageDrawer
         open={messaging}
         viewer={kid.name}
+        stopOnly={!canMessage}
         onClose={() => setMessaging(false)}
         onSend={message}
       />
@@ -457,10 +460,7 @@ export function MyKids({ token }: { token: string }) {
   return (
     <div className="space-y-4">
       {selfGuide?.contentGuideAvailable ? (
-        <SettingsSection
-          title={t("My Parents Guide limits")}
-          description={t("Choose the content details that are acceptable for your account.")}
-        >
+        <SettingsSection title={t("My Parents Guide limits")}>
           <ContentGuideRows
             enabled={selfGuide.contentGuideEnabled}
             limits={selfGuide.contentGuideMax ?? {}}

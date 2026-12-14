@@ -229,6 +229,11 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		}
 	}
 
+	if sec.SpokenAudio && sec.AuthorFacet != "" && (t == plexBaseArtist) && sub == "all" {
+		s.writeSpokenAuthors(w, r, pr, sec)
+		return
+	}
+
 	br, title := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, r.URL.RawQuery, sub)
 	if title != "" {
 		mc.Title2 = title
@@ -595,8 +600,12 @@ func (s *Server) kindChildren(ctx context.Context, pr *Request, k frontend.Ratin
 // secondary branches (such as video concerts) are neither mixed nor counted
 // against the page budget.
 func (s *Server) kindChildrenForParent(ctx context.Context, pr *Request, parent *frontend.Title) ([]frontend.Title, error) {
+	if _, _, ok := parent.Key.PluginArtist(); ok {
+		_, page, err := s.spokenAuthorAlbums(ctx, pr, parent.Key, frontend.ItemQuery{Limit: maxExpand})
+		return page.Items, err
+	}
 	q := frontend.ItemQuery{}
-	if parent != nil && parent.Type == frontend.TypeShow && parent.PrimaryChildLevel != "" {
+	if parent.Type == frontend.TypeShow && parent.PrimaryChildLevel != "" {
 		q.Level = parent.PrimaryChildLevel
 	}
 	page, err := s.exp().Children(ctx, pr.User, plexDevice(pr), parent.Key, q)
@@ -696,6 +705,19 @@ func kindTypeForBase(base, projected string, t *frontend.Title) string {
 			// A flat playable album's own playable incarnation.
 			return plexBaseTrack
 		}
+		if t != nil && spokenAudioClass(t.MediaClass) {
+			switch t.MediaRole {
+			case frontend.MediaRoleArtist:
+				return plexBaseArtist
+			case frontend.MediaRolePart, frontend.MediaRoleTrack, frontend.MediaRoleEpisode:
+				return plexBaseTrack
+			case frontend.MediaRoleAudiobook, frontend.MediaRoleAlbum, frontend.MediaRoleBook:
+				return plexBaseAlbum
+			}
+			if projected == string(frontend.TypeMovie) || projected == string(frontend.TypeShow) && t.MBItemType == "MusicAlbum" {
+				return plexBaseAlbum
+			}
+		}
 		if t != nil && t.KindLevel != "" {
 			switch t.KindLevel {
 			case "artist", "album", "track":
@@ -747,6 +769,9 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	base, _ := s.kindSectionBaseForTitle(ctx, parent)
 	kids = filterKindChildren(parent, base, kids)
 	mc.ViewGroup = kindViewGroupForBase(base, parent.Type)
+	if s.isSpokenAlbum(ctx, parent) {
+		mc.ViewGroup = plexBaseTrack
+	}
 	mc.ViewMode = viewModeList
 	lo, hi := pr.window(len(kids))
 	page := kids[lo:hi]

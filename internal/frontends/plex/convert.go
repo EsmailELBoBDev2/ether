@@ -640,7 +640,10 @@ func (s *Server) metadataInto(ctx context.Context, pr *Request, t *frontend.Titl
 	// PMS sends Image (and, for movies and shows, UltraBlurColors) on
 	// every item, in listings and hubs as well as detail pages.
 	m.Image = s.imageTags(t, show, thumbStamp, artStamp)
-	if _, isTrack := t.MusicTrack(); isTrack && m.Thumb != "" {
+	if spokenAudioClass(t.MediaClass) && (m.Type == plexBaseAlbum || m.Type == plexBaseTrack) {
+		s.stampSpokenAudio(ctx, t, m)
+	}
+	if _, isTrack := t.MusicTrack(); (isTrack || spokenAudioClass(t.MediaClass) && m.Type == plexBaseTrack) && m.Thumb != "" {
 		m.Image = append([]model.Image{{Alt: t.Title, Type: "coverPoster", URL: m.Thumb}}, m.Image...)
 	}
 	if ultraBlurType(t.Type) {

@@ -133,6 +133,30 @@ func IsPluginPersonID(id int64) bool {
 	return id > PluginPersonIDBase && id < PluginPersonIDBase+PluginPersonIDSpan
 }
 
+// TMDB collection IDs are 32-bit. Reserve the high payload range for Plex's
+// virtual artists, using the existing indexed plugin-person ID as identity.
+// Libraries beyond the packed range use the same artist across visible sections.
+const spokenArtistBase int64 = 10_000_000_000_000
+
+func PluginArtistKey(lib LibraryID, person int64) RatingKey {
+	if !IsPluginPersonID(person) {
+		return 0
+	}
+	if lib >= 990 || lib < 0 {
+		lib = 0
+	}
+	return CollectionKey(spokenArtistBase + int64(lib)*PluginPersonIDSpan + person - PluginPersonIDBase)
+}
+
+func (key RatingKey) PluginArtist() (LibraryID, int64, bool) {
+	if key.Kind() != KindCollection || key.TMDB() < spokenArtistBase {
+		return 0, 0, false
+	}
+	slot := key.TMDB() - spokenArtistBase
+	person := PluginPersonIDBase + slot%PluginPersonIDSpan
+	return LibraryID(slot / PluginPersonIDSpan), person, IsPluginPersonID(person)
+}
+
 func MovieKey(tmdb int64) RatingKey    { return RatingKey(int64(KindMovie)*keyBase + tmdb) }
 func ShowKey(tmdb int64) RatingKey     { return RatingKey(int64(KindShow)*keyBase + tmdb) }
 func CollectionKey(id int64) RatingKey { return RatingKey(int64(KindCollection)*keyBase + id) }

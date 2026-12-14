@@ -802,7 +802,14 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	ctx = s.withSeriesRows(ctx, pr.User, titles)
 	byKey := make(map[frontend.RatingKey]*frontend.Title, len(titles))
 	for i := range titles {
-		byKey[titles[i].Key] = &titles[i]
+		t := &titles[i]
+		// A flat single-file album shares its key with the playable child.
+		// Queue rows must describe that child so music clients can open it.
+		if s.isSpokenAlbum(ctx, t) && t.ChildCount <= 1 && isPlayable(t.Type) {
+			t.SelfChild = true
+			t.ParentKey, t.ParentTitle = t.Key, t.Title
+		}
+		byKey[t.Key] = t
 	}
 	state := s.stateFor(ctx, pr, titles)
 

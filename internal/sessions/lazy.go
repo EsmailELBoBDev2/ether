@@ -146,8 +146,8 @@ func (s *lazyStreams) IssueLineup(ctx context.Context, credential string, req fr
 }
 
 func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req frontend.PlanRequest, stable bool, output *frontend.StreamRequest, lineup, activeReuse bool) (string, error) {
-	// A lazy stream opens when a player fetches it (a HEAD probe or a file
-	// copy fetches it too), never as a viewer's Play.
+	// Issuing a link does not start playback. Classify the eventual media
+	// request when it arrives, after validating the grant.
 	req.Intent.ViewerPlay = false
 	if req.Protocol != s.protocol || req.Device.ID == "" || req.Viewer == nil || req.Intent.Hints != nil || (!lineup && (req.Item == 0) == (req.Channel == "")) || (stable && req.Channel != "") {
 		return "", core.ErrUnauthorized
@@ -836,6 +836,11 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			planCtx = core.WithPlaybackDelivery(ctx)
 		}
+		// Only media GETs from player surfaces can start a Play here. This
+		// covers Stremio's native file and web HLS paths and MediaBrowser's
+		// lazy and static stream routes. Link issuance and HEAD are probes.
+		req.Intent.ViewerPlay = r.Method == http.MethodGet && req.Item != 0 &&
+			(s.protocol == "stremio" || s.protocol == "jellyfin" || s.protocol == "emby")
 		plan, err := s.broker.Plan(planCtx, req)
 		if err != nil {
 			s.writePlaybackError(w, r, err)

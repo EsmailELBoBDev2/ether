@@ -413,8 +413,9 @@ func (i *instance) reopenAnonymous(r *http.Request, peer netip.Addr, key fronten
 	viewer := entry.viewer
 	request := *entry.plan
 	request.Viewer = &viewer
+	request.Intent.ViewerPlay = r.Method == http.MethodGet
 	ctx := r.Context()
-	if r.Method == http.MethodGet {
+	if request.Intent.ViewerPlay {
 		ctx = frontend.WithPlaybackDelivery(ctx)
 	}
 	plan, err := i.host.Sessions.Plan(ctx, request)

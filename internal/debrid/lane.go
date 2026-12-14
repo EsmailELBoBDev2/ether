@@ -24,6 +24,11 @@ func laneOf(ctx context.Context) lane.Read {
 	return r
 }
 
+func explicitPlayLane(ctx context.Context) bool {
+	r := laneOf(ctx)
+	return r.Lane == lane.Play && r.Marks&lane.MarkExplicitPlay != 0
+}
+
 // addAllowed is mayTrialAdd at an add site, reported to the lane shadow.
 func addAllowed(ctx context.Context, site lane.Site, c lane.Class) bool {
 	allowed, live, asked := trialAdd(ctx)

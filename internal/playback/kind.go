@@ -93,14 +93,18 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 	if f == nil {
 		parent := context.WithoutCancel(ctx)
 		wctx, cancel := context.WithTimeout(parent, m.opts.PrepareTimeout)
+		wctx, markPlay := core.WithExplicitPlayLatch(wctx)
 		kindCopy := in
 		kindCopy.PreferSourceID = prefer
 		kindCopy.Exact = exact
 		kindCopy.DeferSupersession = deferSupersession
-		f = &flight{sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), cancel: cancel, kind: &kindCopy}
+		f = &flight{sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), cancel: cancel, kind: &kindCopy, play: markPlay}
 		m.flights[fk] = f
 		u := *user
 		go m.runFlight(wctx, f, fk, &u, caps)
+	}
+	if f.play != nil && core.ExplicitPlay(ctx) {
+		f.play()
 	}
 	f.waiters++
 	f.playRequest = true

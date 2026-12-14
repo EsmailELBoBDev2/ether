@@ -151,16 +151,20 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 	case errors.Is(err, core.ErrDownloadRefused):
 		p.ReasonCode, p.Reason = "download_refused", "The download service refused to start the download"
 	case errors.Is(err, core.ErrNotCached):
-		p.ReasonCode, p.Reason = "copy_not_ready", "The download service has no copy ready to play"
+		p.ReasonCode, p.Reason = "copy_not_ready", core.CopyNotReadyMessage
 	case errors.Is(err, core.ErrReleaseRejected) && errors.As(err, &ownerReason):
 		p.ReasonCode, p.Reason = "release_unavailable", cmp.Or(ownerReason.PlaybackOwnerReason(), core.ErrReleaseRejected.Error())
+	case errors.Is(err, core.ErrReleaseIdentity):
+		p.ReasonCode, p.Reason = "release_identity_rejected", core.CopyTitleMismatchMessage
+	case errors.Is(err, core.ErrWrongContent):
+		p.ReasonCode, p.Reason = "wrong_content", core.CopyTitleMismatchMessage
+	case errors.Is(err, core.ErrDebridAddPaced):
+		p.ReasonCode, p.Reason = "source_unavailable", core.CopyCheckTimeoutMessage
 	case errors.Is(err, core.ErrSourceUnavailable):
 		p.ReasonCode, p.Reason = "source_unavailable", "the media source is temporarily unavailable"
 		if errors.As(err, &ownerReason) {
 			p.Reason = cmp.Or(ownerReason.PlaybackOwnerReason(), p.Reason)
 		}
-	case errors.Is(err, core.ErrReleaseIdentity):
-		p.ReasonCode, p.Reason = "release_identity_rejected", "the selected version does not match this title"
 	case errors.Is(err, core.ErrNoCopyFound):
 		p.ReasonCode, p.Reason = "no_release", core.ErrNoCopyFound.Error()
 	case errors.As(err, &profile):

@@ -144,6 +144,15 @@ func (s *Server) writeStartErr(w http.ResponseWriter, r *http.Request, pr *Reque
 		s.writeStatus(w, r, http.StatusNotFound, s.decisionError(r.Context(), pr, nil, err, playRequest{}))
 		return
 	}
+	var uncached *frontend.UncachedError
+	if errors.As(err, &uncached) && !errors.Is(err, frontend.ErrDownloadRefused) {
+		// Decisions and timelines carry the cache-miss message. A media
+		// loader needs an empty response to end the attempt.
+		w.Header().Del("Retry-After")
+		w.Header().Set("Cache-Control", "no-store")
+		writePlaybackStatus(w, http.StatusNotFound)
+		return
+	}
 	// A failed NZB/media read already carries a decision and timeline message.
 	// Keep Plex's empty manifest response for those terminal reads.
 	mediaRejected := errors.Is(err, frontend.ErrReleaseRejected) && !errors.Is(err, frontend.ErrKindCandidatesRejected) &&
@@ -1632,7 +1641,11 @@ func onDemandSession(ps *frontend.PlaySession) bool {
 // handleDecision is /video/:/transcode/universal/decision.
 func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
 	requestCtx := r.Context()
-	ctx, cancel := context.WithTimeout(requestCtx, playbackAdmissionTimeout)
+	ctx := requestCtx
+	if r.Method == http.MethodGet {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	phase := "request"
@@ -4070,6 +4083,9 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	}
 	pluginMusic := s.isPluginMusicTitle(ctx, key, title)
 	fromStart := rangeFromStart(r)
+	if !download && r.Method == http.MethodGet {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, playbackAdmissionTimeout)
 	defer cancel()
 	preRelease := releaseID
@@ -4343,6 +4359,11 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 // Part acquisition failures distinguish an absent provider file from a failed
 // upstream transport; the conversion start routes retain their own contract.
 func (s *Server) writePartErr(w http.ResponseWriter, r *http.Request, pr *Request, err error) {
+	if errors.As(err, new(*frontend.UncachedError)) || onlyNotCached(err) || errors.Is(err, frontend.ErrDownloadRefused) ||
+		errors.Is(err, frontend.ErrDownloadLimit) || errors.Is(err, frontend.ErrNoSources) {
+		s.writeStartErr(w, r, pr, err)
+		return
+	}
 	if frontend.PlaybackSourceCoolingDown(err) || errors.Is(err, frontend.ErrVersionUnavailable) || errors.Is(err, frontend.ErrNotFound) || errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrUnauthorized) || errors.Is(err, frontend.ErrStreamLimit) || errors.Is(err, frontend.ErrPrepareSlow) || errors.Is(err, frontend.ErrPreparing) || errors.Is(err, frontend.ErrDownloadQueued) || errors.Is(err, frontend.ErrJobsBusy) || errors.Is(err, frontend.ErrArchiveUnstreamable) || errors.As(err, new(*frontend.IndexersPausedError)) {
 		s.writeStartErr(w, r, pr, err)
 		return

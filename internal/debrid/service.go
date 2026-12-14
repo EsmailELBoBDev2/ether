@@ -1527,7 +1527,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		return chooseReleaseFile(files, rel)
 	}
 	phase = time.Now()
-	queuedPayload, queuedErr, foundQueued := s.followQueued(ctx, rel, entries, base, choose)
+	queuedPayload, queuedErr, foundQueued := s.followQueued(withTrackerRedaction(ctx, magnet), rel, entries, base, choose)
 	queued = time.Since(phase)
 	if foundQueued {
 		return queuedPayload, queuedErr
@@ -1652,7 +1652,7 @@ func (s *Service) acquireReleaseOn(ctx context.Context, e *entry, rel core.Relea
 // Providers that support bulk cache checks are queried first so uncached
 // torrents are skipped without adding; providers without bulk checks check
 // cache via acquireOn (removing uncached torrents when RemoveUncached is on
-// and never adding private torrents unless already known cached). Returns
+// and requiring cache evidence for private torrents). Returns
 // core.ErrNotCached when no provider holds the torrent cached.
 func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]core.ReleaseFile, error) {
 	if s == nil {

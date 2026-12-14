@@ -309,7 +309,13 @@ func (s *Service) cachePreparedSources(title *core.Title, byID map[string]core.R
 	// A prepared .torrent can show that a release is private: it counts
 	// for this process and is kept with the title's cached results.
 	var private []string
-	for _, p := range byID {
+	for id, p := range byID {
+		// The bounded indexer descriptor cache keeps the original file.
+		// Search and console caches only need the magnet.
+		if len(p.TorrentData()) > 0 {
+			p.SetTorrentSource(p.TorrentMagnet(), nil)
+			byID[id] = p
+		}
 		if p.Private && p.InfoHash != "" {
 			private = append(private, strings.ToLower(p.InfoHash))
 		}

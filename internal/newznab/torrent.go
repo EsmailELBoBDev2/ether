@@ -510,9 +510,8 @@ func knownTorrent(r core.Release) (core.Release, bool) {
 }
 
 // ResolveTorrent fills a torrent release's InfoHash and MagnetURL by
-// downloading its .torrent link (counting as a grab) when the indexer only
-// supplied a download URL. Releases that already carry both are returned
-// unchanged without a request.
+// downloading its .torrent link (counting as a grab) when needed. A private
+// release with a download URL can retrieve the file even if it has a hash.
 func (c *Client) ResolveTorrent(ctx context.Context, r core.Release) (core.Release, error) {
 	out, _, err := c.resolveTorrentCached(ctx, r)
 	return out, err
@@ -531,12 +530,13 @@ func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out 
 	key := torrentDescriptorKey(c.Config(), r)
 	if cached, ok := c.torrents.get(key, c.now()); ok {
 		r.InfoHash, r.Private = cached.hash, r.Private || cached.private
-		r.TorrentFiles = cached.files
+		if len(cached.files) > 0 {
+			r.TorrentFiles = cached.files
+		}
 		r.TorrentSource = cached.source
-		if r.Private {
-			r.MagnetURL = BareMagnet(r.InfoHash)
-		} else {
-			r.MagnetURL = cached.magnet
+		r.MagnetURL = cached.magnet
+		if r.Private && !cached.private {
+			r.SetTorrentSource(r.TorrentMagnet(), r.TorrentData())
 		}
 		c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true})
 		return r, true, nil

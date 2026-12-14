@@ -142,6 +142,7 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 		code = strconv.Itoa(e.ErrorCode)
 	}
 	logProviderResponse(ctx, p.key, status, code, e.Error)
+	e.Error = cleanProviderDiagnostic(ctx, e.Error, p.key)
 	err = p.classify(status, e)
 	if status == http.StatusUnavailableForLegalReasons || errors.Is(err, ErrBlocked) {
 		if strings.HasPrefix(r.path, "/unrestrict/") || strings.HasPrefix(r.path, "/torrents/selectFiles/") {
@@ -154,7 +155,7 @@ func (p *realDebrid) request(ctx context.Context, r apiRequest, out any) error {
 
 // classify maps Real-Debrid error codes (documented on the API page).
 func (p *realDebrid) classify(status int, e rdError) error {
-	msg := cleanProviderDiagnostic(ctx, e.Error, p.key)
+	msg := cleanDiagnostic(e.Error, p.key)
 	if msg == "" {
 		msg = http.StatusText(status)
 	}

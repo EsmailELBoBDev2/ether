@@ -132,7 +132,7 @@ var ErrReleaseIdentity error = releaseIdentityError{}
 // so it wraps ErrNotAvailable and is not a permanent failure.
 var ErrNotCached = fmt.Errorf("not cached by any debrid provider: %w", ErrNotAvailable)
 
-// PrivateTorrentReason explains why an uncached private-tracker torrent is
+// PrivateTorrentReason explains why a private torrent without trackers is
 // skipped rather than added to or downloaded by a debrid service.
 const PrivateTorrentReason = "private tracker torrent: only an existing debrid cache is used"
 

@@ -46,6 +46,12 @@ func (r Release) TorrentData() []byte {
 	return nil
 }
 
+// HasTorrentDownloadSource reports whether a release has an announce magnet
+// or a locator that can be used to fetch its torrent descriptor.
+func (r Release) HasTorrentDownloadSource() bool {
+	return r.NZBURL != "" || r.TorrentRef != "" || HasTorrentTrackers(r.TorrentMagnet())
+}
+
 func HasTorrentTrackers(magnet string) bool {
 	u, err := url.Parse(magnet)
 	if err != nil || !strings.EqualFold(u.Scheme, "magnet") {

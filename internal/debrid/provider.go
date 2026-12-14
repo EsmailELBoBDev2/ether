@@ -413,7 +413,8 @@ var errAPIResponseTooLarge = errors.New("debrid: provider response exceeded its 
 
 // apiRequest is one provider API call.
 type apiRequest struct {
-	maxResponseBytes int64 // optional endpoint-specific response limit
+	maxResponseBytes int64              // optional endpoint-specific response limit
+	classify429      func([]byte) error // optional account quota errors that share HTTP 429 with API throttling
 	retryDelay       *time.Duration
 	reply            *apiReply // when set, receives the response status and headers
 	pace             *accountPacer
@@ -698,6 +699,13 @@ func call(ctx context.Context, hc *http.Client, base string, r apiRequest, auth 
 	delay := retryAfter(resp.Header.Get("Retry-After"))
 	if r.retryDelay != nil {
 		*r.retryDelay = delay
+	}
+	if resp.StatusCode == http.StatusTooManyRequests && r.classify429 != nil {
+		if body, err := io.ReadAll(io.LimitReader(resp.Body, 4096)); err == nil {
+			if quota := r.classify429(body); quota != nil {
+				return resp.StatusCode, nil, quota
+			}
+		}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable && delay > 0 &&
 		(pace == nil || pace.kind != config.DebridDebridge) {

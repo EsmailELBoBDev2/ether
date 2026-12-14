@@ -29,6 +29,7 @@ func (e *DebridKindPolicyError) Error() string {
 const (
 	DebridRealDebrid = "realdebrid"
 	DebridTorBox     = "torbox"
+	DebridTorrin     = "torrin"
 	DebridAllDebrid  = "alldebrid"
 	DebridPremiumize = "premiumize"
 	DebridDebridLink = "debridlink"
@@ -37,7 +38,7 @@ const (
 )
 
 // DebridKinds lists the supported debrid services.
-var DebridKinds = []string{DebridRealDebrid, DebridTorBox, DebridAllDebrid, DebridPremiumize, DebridDebridLink, DebridOffcloud, DebridDebridge}
+var DebridKinds = []string{DebridRealDebrid, DebridTorBox, DebridTorrin, DebridAllDebrid, DebridPremiumize, DebridDebridLink, DebridOffcloud, DebridDebridge}
 
 // debridKindAllowedFn is the operator-policy hook for debrid provider
 // kinds. Nil (the default) allows every registered kind. A policy layer

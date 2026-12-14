@@ -365,6 +365,10 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 	if len(scopes) == 0 && !sp.HasUnrestrictedRowContent() {
 		scopes = []string{sp.MediaType}
 	}
+	var sourcePlugin string
+	if src, ok := etherSource(sp); ok && (slices.Contains(scopes, MediaMovie) || slices.Contains(scopes, MediaShow)) {
+		sourcePlugin, _ = etherRowPlugin(src)
+	}
 	var libraries []string
 	for _, scope := range scopes {
 		if _, ok := core.ParseCollectionLibraryScope(scope); ok {
@@ -393,7 +397,10 @@ func (s *Service) FilterEtherRow(ctx context.Context, sp core.CollectionSpec, vi
 		}
 		if !sp.HasUnrestrictedRowContent() && !members[t.Key] {
 			kind := entry.effectiveKind()
-			if !slices.ContainsFunc(scopes, func(scope string) bool {
+			// Movie and show scopes still admit items from this row's own plugin.
+			plugin, _, _ := core.ParsePluginMediaType(string(kind))
+			ownPluginItem := sourcePlugin != "" && t.Key.IsPluginKey() && plugin == sourcePlugin
+			if !ownPluginItem && !slices.ContainsFunc(scopes, func(scope string) bool {
 				return core.MatchesCollectionContentKind(scope, t.Key, typ, kind)
 			}) {
 				continue

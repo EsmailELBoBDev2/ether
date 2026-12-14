@@ -88,7 +88,7 @@ func (s *Service) writeUpsertChunk(ctx context.Context, kind KindRecord, pluginI
 	if plan == nil || plan.result.added > 0 {
 		maxItems = s.MaxItemsFor(pluginID)
 	}
-	held, err := s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	held, err := s.runWriteChunk(ctx, len(chunk) > 1, func(ctx context.Context, tx *sql.Tx) error {
 		if err := lockFieldPresence(ctx, tx, store.DialectOf(s.db) == store.Postgres, kind.LibraryID); err != nil {
 			return err
 		}
@@ -385,12 +385,13 @@ func prepareUpsertChunk(ctx context.Context, q queryer, kind KindRecord, chunk [
 // Distinguish this deadline from the caller's when deciding whether to split.
 var errWriteChunkBudget = fmt.Errorf("%w", context.DeadlineExceeded)
 
-// runWriteChunk starts the budget after writer admission. The transaction's
-// context also covers SQLite's commit, including FTS flushes.
-func (s *Service) runWriteChunk(ctx context.Context, write func(context.Context, *sql.Tx) error) (time.Duration, error) {
+// runWriteChunk starts the budget after writer admission for batched writes.
+// The transaction's context also covers SQLite's commit, including FTS flushes.
+// A single item uses the caller's context because it cannot be split further.
+func (s *Service) runWriteChunk(ctx context.Context, budgeted bool, write func(context.Context, *sql.Tx) error) (time.Duration, error) {
 	workCtx := ctx
 	var cancel context.CancelCauseFunc
-	if store.DialectOf(s.db) == store.SQLite && !s.disableWriteChunkBudget {
+	if budgeted && store.DialectOf(s.db) == store.SQLite && !s.disableWriteChunkBudget {
 		workCtx, cancel = context.WithCancelCause(ctx)
 		defer cancel(nil)
 	}
@@ -426,11 +427,10 @@ func (s *Service) betweenWriteChunks(ctx context.Context) error {
 	return store.WaitWALBudget(ctx, s.db)
 }
 
-// writeChunks retries only transactions that rolled back on the local
-// budget. At one item, give transient I/O one retry before stopping.
+// writeChunks retries multi-item transactions that rolled back on the local
+// budget. A single item runs under the caller's context.
 func (s *Service) writeChunks(ctx context.Context, count int, write func(start, end int) (time.Duration, error)) error {
 	size := upsertChunkFirst
-	retriedSingle := false
 	for start := 0; start < count; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -439,13 +439,10 @@ func (s *Service) writeChunks(ctx context.Context, count int, write func(start, 
 		held, err := write(start, end)
 		if errors.Is(err, errWriteChunkBudget) && end-start > 1 {
 			size = (end - start) / 2
-		} else if errors.Is(err, errWriteChunkBudget) && !retriedSingle {
-			retriedSingle = true
 		} else if err != nil {
 			return err
 		} else {
 			size = nextUpsertChunkSize(end-start, held)
-			retriedSingle = false
 			start = end
 		}
 		if start < count {

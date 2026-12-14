@@ -121,7 +121,7 @@ FROM plugin_kinds WHERE plugin_id=? AND kind_key=? AND library_id=?`,
 		return false, err
 	}
 	done := len(batch) == 0
-	_, err = s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	_, err = s.runWriteChunk(ctx, len(batch) > 1, func(ctx context.Context, tx *sql.Tx) error {
 		if err := lockFieldPresence(ctx, tx, isPG, kind.LibraryID); err != nil {
 			return err
 		}

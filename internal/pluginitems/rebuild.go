@@ -143,7 +143,7 @@ func (s *Service) rebuildKind(ctx context.Context, rec KindRecord) (KindRecord, 
 	// cache in bounded writes as well, including records for empty facets.
 	for {
 		var deleted int64
-		_, err := s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := s.runWriteChunk(ctx, true, func(ctx context.Context, tx *sql.Tx) error {
 			res, err := tx.ExecContext(ctx, `
 DELETE FROM plugin_facet_expansions WHERE plugin_id = ? AND kind_key = ?
 AND (facet, value_key) IN (SELECT facet, value_key FROM plugin_facet_expansions

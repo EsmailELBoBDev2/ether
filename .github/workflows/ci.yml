@@ -159,7 +159,11 @@ jobs:
           - os: ubuntu-latest
             shard: app-migrations-personalize-viewer
           - os: ubuntu-latest
-            shard: app-3
+            shard: app-3-qr-sh
+          - os: ubuntu-latest
+            shard: app-3-si-sz
+          - os: ubuntu-latest
+            shard: app-3-tz
           - os: ubuntu-latest
             shard: transcode-matroska
           - os: ubuntu-latest
@@ -386,8 +390,16 @@ jobs:
             app-migrations-personalize-viewer)
               go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
               ;;
-            app-3)
-              go test -race -timeout 20m ./internal/app -run '^Test[^A-P]'
+            # The old app-3 shard reached the 20-minute cap. Split the S
+            # tests across runners as well to leave room for slow race runs.
+            app-3-qr-sh)
+              go test -race -timeout 20m ./internal/app -run '^Test([QR]|S[A-Ha-h])'
+              ;;
+            app-3-si-sz)
+              go test -race -timeout 20m ./internal/app -run '^TestS([^A-Ha-h]|$)'
+              ;;
+            app-3-tz)
+              go test -race -timeout 20m ./internal/app -run '^Test[^A-S]'
               ;;
             # The non-Matroska integration shard took 19m31s in run
             # 49096053303 and hit the 20-minute cap in run 49102723825.

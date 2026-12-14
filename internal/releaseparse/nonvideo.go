@@ -12,12 +12,11 @@ var (
 	reNonVideoYEncTail = regexp.MustCompile(`(?i)\s*(?:-\s*)?yenc\b.*$`)
 	reTrailingBracket  = regexp.MustCompile(`\s*\[[^\]]{1,24}\]\s*$`)
 	reBaitDoubleExt    = regexp.MustCompile(`(?i)\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|mts|webm|mpg|mpeg|vob|divx|flv|ogm|asf|3gp|iso|rar|zip|7z)\.(lnk|exe|scr|bat|msi|cmd|ps1|vbs|hta|pif)($|[^a-z0-9])`)
+	reExecutableTail   = regexp.MustCompile(`(?i)\.(exe|scr|bat|cmd|com|msi|lnk|vbs|js|jar|apk|ps1|pif|hta)` +
+		`(?:[ ._\t-]+(?:par2?|vol(?:ume)?[ ._-]*\d+(?:[+-]\d+)?|part[ ._-]*\d+|\d{3,4})` +
+		`|[ ._\t-]+(?:password(?:[ ._-]*protected|ed)?|pass|pwd)(?:\s*[:=]\s*\S+)?` +
+		`|\s*(?:\{\{[^{}]+\}\}|\((?:password|pass|pwd)\b[^()]*\)|\[(?:password|pass|pwd)\b[^\[\]]*\]))*$`)
 )
-
-var baitExts = map[string]bool{
-	"lnk": true, "exe": true, "scr": true, "bat": true, "msi": true,
-	"cmd": true, "ps1": true, "vbs": true, "hta": true, "pif": true,
-}
 
 var nonVideoFileExts = map[string]bool{
 	"epub": true, "mobi": true, "azw3": true, "cbz": true, "cbr": true, "pdf": true,
@@ -49,8 +48,14 @@ var nonVideoReleaseTokens = []string{
 	"M4B",
 }
 
-// IsBaitFile reports whether s names an executable or shortcut bait file
-// (.lnk, .exe, .scr, .bat, .msi, or double extensions like .mkv.lnk / .mp4.exe).
+// IsExecutableRelease reports whether a release ends in an executable or script
+// extension, optionally followed by password, repair, or volume information.
+// Keep the extension's dot: a word such as "Exe" in a title is not an extension.
+func IsExecutableRelease(s string) bool {
+	return strings.Contains(s, ".") && reExecutableTail.MatchString(cleanReleaseExtTarget(s))
+}
+
+// IsBaitFile also recognizes legacy video double extensions with extra tags.
 func IsBaitFile(s string) bool {
 	trimmed := cleanReleaseExtTarget(s)
 	if trimmed == "" {
@@ -59,8 +64,7 @@ func IsBaitFile(s string) bool {
 	if reBaitDoubleExt.MatchString(s) || reBaitDoubleExt.MatchString(trimmed) {
 		return true
 	}
-	ext := trailingExt(trimmed)
-	return baitExts[ext]
+	return reExecutableTail.MatchString(trimmed)
 }
 
 // IsVideoRelease reports whether name carries positive video release evidence

@@ -298,7 +298,7 @@ func TestQualitySyncDictionarry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Warnings) != 0 || report.ProfilesUpdated != 1 || report.FormatsAdded == 0 {
+	if !slices.Equal(report.Warnings, []string{"Profilarr: Left out SDTV: Ether has no equivalent for this quality."}) || report.ProfilesUpdated != 1 || report.FormatsAdded == 0 {
 		t.Fatalf("report %+v", report)
 	}
 	prof := f.cfg.Quality.Profiles[0]
@@ -328,8 +328,9 @@ func TestQualitySyncKeepsCustomProfilarrProvenance(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
 	})}})
+	wantWarnings := []string{"Custom: Left out SDTV: Ether has no equivalent for this quality."}
 	report, err := f.syncer.Sync(t.Context())
-	if err != nil || len(report.Warnings) != 0 || len(f.cfg.Resolver.CustomFormats) == 0 {
+	if err != nil || !slices.Equal(report.Warnings, wantWarnings) || len(f.cfg.Resolver.CustomFormats) == 0 {
 		t.Fatalf("sync report %+v, err=%v", report, err)
 	}
 	for _, format := range f.cfg.Resolver.CustomFormats {
@@ -338,7 +339,7 @@ func TestQualitySyncKeepsCustomProfilarrProvenance(t *testing.T) {
 		}
 	}
 	report, err = f.syncer.Sync(t.Context())
-	if err != nil || len(report.Warnings) != 0 || report.FormatsUpdated != 0 {
+	if err != nil || !slices.Equal(report.Warnings, wantWarnings) || report.FormatsUpdated != 0 {
 		t.Fatalf("repeat sync report %+v, err=%v", report, err)
 	}
 }

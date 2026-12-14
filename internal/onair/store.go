@@ -141,6 +141,19 @@ func (s *Service) Looks(ctx context.Context) ([]Look, error) {
 	return out, nil
 }
 func (s *Service) Look(ctx context.Context, id string) (Look, error) {
+	l, e := s.storedLook(ctx, id)
+	if e == nil && s.o.StyleChannels != nil {
+		usage, err := s.o.StyleChannels(ctx)
+		if err != nil {
+			return l, err
+		}
+		l.ChannelIDs = append([]string{}, usage[l.ID]...)
+		l.ChannelCount = len(l.ChannelIDs)
+	}
+	return l, e
+}
+
+func (s *Service) storedLook(ctx context.Context, id string) (Look, error) {
 	var b string
 	var l Look
 	e := s.db.QueryRowContext(ctx, "SELECT data FROM onair_looks WHERE id=?", id).Scan(&b)
@@ -150,14 +163,6 @@ func (s *Service) Look(ctx context.Context, id string) (Look, error) {
 	if e == nil {
 		e = json.Unmarshal([]byte(b), &l)
 		l.emptyCollections()
-	}
-	if e == nil && s.o.StyleChannels != nil {
-		usage, err := s.o.StyleChannels(ctx)
-		if err != nil {
-			return l, err
-		}
-		l.ChannelIDs = append([]string{}, usage[l.ID]...)
-		l.ChannelCount = len(l.ChannelIDs)
 	}
 	return l, e
 }
@@ -179,7 +184,7 @@ func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
 		l.ChannelIDs = []string{}
 	}
 	l.Render = nil
-	l.Pack = nil
+	l.Pack = nil // Owner edits turn a package style into a local style.
 	s.assetMu.Lock()
 	defer s.assetMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -187,7 +192,7 @@ func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
 		return l, err
 	}
 	defer tx.Rollback()
-	if err := writeLook(ctx, tx, l, ""); err != nil {
+	if err := writeLook(ctx, tx, l); err != nil {
 		return l, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -197,12 +202,16 @@ func (s *Service) saveLook(ctx context.Context, l Look) (Look, error) {
 	return l, nil
 }
 
-func writeLook(ctx context.Context, tx *sql.Tx, l Look, packID string) error {
+func writeLook(ctx context.Context, tx *sql.Tx, l Look) error {
 	b, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO onair_looks(id,data,updated_at,pack_id) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at,pack_id=COALESCE(NULLIF(excluded.pack_id,''),onair_looks.pack_id)", l.ID, string(b), time.Now().Unix(), packID); err != nil {
+	packID := ""
+	if l.Pack != nil {
+		packID = l.Pack.ID
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO onair_looks(id,data,updated_at,pack_id) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at,pack_id=excluded.pack_id", l.ID, string(b), time.Now().Unix(), packID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM onair_look_assets WHERE look_id=?", l.ID); err != nil {
@@ -227,6 +236,7 @@ func (s *Service) publishLook(l Look) {
 }
 
 func (s *Service) DeleteLook(ctx context.Context, id string) error {
+	s.assetMu.Lock()
 	_, e := s.db.ExecContext(ctx, "DELETE FROM onair_looks WHERE id=?", id)
 	if e == nil {
 		s.mu.Lock()
@@ -236,6 +246,7 @@ func (s *Service) DeleteLook(ctx context.Context, id string) error {
 		s.mu.Unlock()
 		s.WakeUpcoming()
 	}
+	s.assetMu.Unlock()
 	if e == nil && s.o.Changed != nil {
 		e = s.o.Changed(ctx)
 	}

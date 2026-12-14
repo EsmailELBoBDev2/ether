@@ -115,7 +115,6 @@ type Deps struct {
 	Busy                              func() bool
 	ReadRuntimeConfig                 func() config.Plugins
 	SaveRuntimeConfig                 func(string, config.PluginRuntimeLimits) error
-	ImportStylePack                   func(context.Context, string, map[string][]byte) error
 	StageStyleUpdate                  func(context.Context, string, map[string][]byte) (func(context.Context, *sql.Tx) error, func(), error)
 	OnAirContent                      *onair.PluginContentCache
 	DB                                *sql.DB

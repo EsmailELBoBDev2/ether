@@ -903,22 +903,13 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 	var writeStyle func(context.Context, *sql.Tx) error
 	var publishStyle func()
 	if man.RuntimeKind() == "data" {
-		if opts.fileUpdateDigest != "" {
-			if m.deps.StageStyleUpdate == nil {
-				return Record{}, fmt.Errorf("plugins: style import is unavailable")
-			}
-			var err error
-			writeStyle, publishStyle, err = m.deps.StageStyleUpdate(ctx, man.ID, p.files)
-			if err != nil {
-				return Record{}, err
-			}
-		} else {
-			if m.deps.ImportStylePack == nil {
-				return Record{}, fmt.Errorf("plugins: style import is unavailable")
-			}
-			if err := m.deps.ImportStylePack(ctx, man.ID, p.files); err != nil {
-				return Record{}, err
-			}
+		if m.deps.StageStyleUpdate == nil {
+			return Record{}, fmt.Errorf("plugins: style import is unavailable")
+		}
+		var err error
+		writeStyle, publishStyle, err = m.deps.StageStyleUpdate(ctx, man.ID, p.files)
+		if err != nil {
+			return Record{}, err
 		}
 	}
 	r := Record{

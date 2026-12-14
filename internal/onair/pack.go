@@ -10,9 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/plugins/pkgdigest"
-
-	"github.com/go-chi/chi/v5"
 	"io"
 	"net/http"
 	"path"
@@ -20,6 +17,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/plugins/pkgdigest"
+	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/go-chi/chi/v5"
 )
 
 const packLimit = 128 << 20
@@ -198,50 +199,6 @@ func decodeStylePack(raw []byte) (Look, []packAsset, map[string][]byte, error) {
 	return l, assets, files, nil
 }
 
-func (s *Service) importStylePack(ctx context.Context, raw []byte, packID string) (Look, error) {
-	l, assets, files, e := decodeStylePack(raw)
-	if e != nil {
-		return Look{}, e
-	}
-	for _, a := range assets {
-		if _, e = s.UploadAsset(ctx, a.Name, a.Kind, a.License, bytes.NewReader(files["assets/"+a.Digest])); e != nil {
-			return Look{}, e
-		}
-		_, _ = s.db.ExecContext(ctx, "UPDATE onair_assets SET source=?,attribution=? WHERE digest=?", a.Source, a.Attribution, a.Digest)
-	}
-	if packID != "" {
-		existing, err := s.Looks(ctx)
-		if err != nil {
-			return Look{}, err
-		}
-		for _, old := range existing {
-			if old.Pack != nil && old.Pack.ID == packID {
-				l.ID = old.ID
-				l.ChannelIDs = old.ChannelIDs
-				break
-			}
-		}
-	}
-	saved, err := s.SaveLook(ctx, l)
-	if err != nil {
-		return Look{}, err
-	}
-	if packID != "" {
-		saved.Pack = &Pack{ID: packID, Name: saved.Name}
-		b, err := json.Marshal(saved)
-		if err != nil {
-			return Look{}, err
-		}
-		if _, err = s.db.ExecContext(ctx, "UPDATE onair_looks SET data=?,pack_id=? WHERE id=?", string(b), packID, saved.ID); err != nil {
-			return Look{}, err
-		}
-		s.mu.Lock()
-		s.looks[saved.ID] = saved
-		s.mu.Unlock()
-	}
-	return saved, nil
-
-}
 func (s *Service) StudioRoutes(r chi.Router) {
 	r.Post("/draft", func(w http.ResponseWriter, r *http.Request) {
 		var v struct {
@@ -280,13 +237,25 @@ func (s *Service) StudioRoutes(r chi.Router) {
 	})
 }
 
-// ImportStyleFiles is the plugin install bridge for upload, URL and Marketplace.
+// ImportStyleFiles applies a style package within its own transaction.
 func (s *Service) ImportStyleFiles(ctx context.Context, packID string, files map[string][]byte) (Look, error) {
-	raw, err := zipStyleFiles(files)
+	stage, err := s.prepareStylePack(ctx, packID, files)
 	if err != nil {
 		return Look{}, err
 	}
-	return s.importStylePack(ctx, raw, packID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Look{}, err
+	}
+	defer tx.Rollback()
+	if err := stage.write(ctx, tx); err != nil {
+		return Look{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Look{}, err
+	}
+	stage.publish(ctx)
+	return stage.saved, nil
 }
 
 func zipStyleFiles(files map[string][]byte) ([]byte, error) {
@@ -307,82 +276,144 @@ func zipStyleFiles(files map[string][]byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// StageStyleUpdate prepares assets and returns the database write and the
-// publication callback. The plugin installer commits the look with its package.
+// StageStyleUpdate prepares assets and returns a writer and a post-commit
+// callback. The plugin installer commits the look with its package.
 func (s *Service) StageStyleUpdate(ctx context.Context, packID string, files map[string][]byte) (func(context.Context, *sql.Tx) error, func(), error) {
-	raw, err := zipStyleFiles(files)
+	stage, err := s.prepareStylePack(ctx, packID, files)
 	if err != nil {
 		return nil, nil, err
+	}
+	return stage.write, func() { stage.publish(ctx) }, nil
+}
+
+type preparedPackAsset struct {
+	meta packAsset
+	data []byte
+}
+
+type stagedStylePack struct {
+	service  *Service
+	look     Look
+	assets   []preparedPackAsset
+	saved    Look
+	inserted []preparedPackAsset
+}
+
+func (s *Service) prepareStylePack(ctx context.Context, packID string, files map[string][]byte) (*stagedStylePack, error) {
+	raw, err := zipStyleFiles(files)
+	if err != nil {
+		return nil, err
 	}
 	look, assets, decoded, err := decodeStylePack(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	type preparedAsset struct {
-		meta packAsset
-		data []byte
-	}
-	staged := make([]preparedAsset, 0, len(assets))
+	staged := make([]preparedPackAsset, 0, len(assets))
 	for _, a := range assets {
 		data, mime, err := s.validateAssetUpload(ctx, a.Kind, a.License, bytes.NewReader(decoded["assets/"+a.Digest]))
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		digest := sha256.Sum256(data)
 		a.Digest, a.MIME = hex.EncodeToString(digest[:]), mime
-		staged = append(staged, preparedAsset{a, data})
+		staged = append(staged, preparedPackAsset{a, data})
 	}
-	look.Pack = &Pack{ID: packID, Name: look.Name}
-	write := func(ctx context.Context, tx *sql.Tx) error {
+	// Use the same lock order when different packages share artwork.
+	sort.SliceStable(staged, func(i, j int) bool { return staged[i].meta.Digest < staged[j].meta.Digest })
+	if packID != "" {
+		look.Pack = &Pack{ID: packID, Name: look.Name}
+	}
+	return &stagedStylePack{service: s, look: look, assets: staged}, nil
+}
+
+func (p *stagedStylePack) write(ctx context.Context, tx *sql.Tx) error {
+	look := p.look
+	if look.Pack != nil {
+		dialect := store.DialectOf(p.service.db)
+		if err := store.LockKey(ctx, dialect, tx, "onair.style-pack:"+look.Pack.ID); err != nil {
+			return err
+		}
 		var previous string
-		err := tx.QueryRowContext(ctx, "SELECT data FROM onair_looks WHERE pack_id=?", packID).Scan(&previous)
+		err := tx.QueryRowContext(ctx, "SELECT id,data FROM onair_looks WHERE pack_id=? AND pack_id<>''"+store.ForUpdate(dialect), look.Pack.ID).Scan(&look.ID, &previous)
 		switch {
 		case err == nil:
-			var old Look
+			var old struct {
+				ChannelIDs   []string `json:"channelIds"`
+				ChannelCount int      `json:"channelCount"`
+			}
 			if err := json.Unmarshal([]byte(previous), &old); err != nil {
 				return err
 			}
-			look.ID, look.ChannelIDs = old.ID, old.ChannelIDs
-		case errors.Is(err, sql.ErrNoRows):
-			look.ID = newID()
-		default:
+			look.ChannelIDs, look.ChannelCount = old.ChannelIDs, old.ChannelCount
+		case !errors.Is(err, sql.ErrNoRows):
 			return err
 		}
-		for _, prepared := range staged {
-			a := prepared.meta
-			// Keep staged bytes in the transaction. The asset worker can
-			// move them to disk after commit.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO onair_assets(digest,kind,name,mime,size,license,content,created_at,stored,source,attribution)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO UPDATE SET source=excluded.source,attribution=excluded.attribution`,
-				a.Digest, a.Kind, a.Name, a.MIME, len(prepared.data), a.License, prepared.data, time.Now().Unix(), "db", a.Source, a.Attribution); err != nil {
-				return err
-			}
-		}
-		if err := validateLookWithAssets(ctx, tx, look); err != nil {
-			return err
-		}
-		return writeLook(ctx, tx, look, packID)
 	}
-	publish := func() {
-		ctx := context.WithoutCancel(ctx)
-		for _, prepared := range staged {
-			a := prepared.meta
-			path, err := s.assetPath(ctx, a.Digest)
-			if err != nil {
-				s.o.Logger.Warn("onair: load asset after updating style package", "asset", a.Digest, "err", err)
-				continue
-			}
-			s.recordFacts(ctx, Asset{Digest: a.Digest, Kind: a.Kind}, prepared.data, path)
+	if look.ID == "" {
+		look.ID = newID()
+	}
+	look.emptyCollections()
+
+	p.inserted = p.inserted[:0]
+	for _, prepared := range p.assets {
+		a := prepared.meta
+		// Store new bytes transactionally. The Library's existing credits,
+		// licence and media facts belong to the shared asset.
+		result, err := tx.ExecContext(ctx, `INSERT INTO onair_assets(digest,kind,name,mime,size,license,content,created_at,stored,source,attribution)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO NOTHING`,
+			a.Digest, a.Kind, a.Name, a.MIME, len(prepared.data), a.License, prepared.data, time.Now().Unix(), "db", a.Source, a.Attribution)
+		if err != nil {
+			return err
 		}
-		if len(staged) > 0 {
-			s.announceAssets(ctx)
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
 		}
+		if n != 0 {
+			p.inserted = append(p.inserted, prepared)
+		}
+	}
+	if err := validateLookWithAssets(ctx, tx, look); err != nil {
+		return err
+	}
+	if err := writeLook(ctx, tx, look); err != nil {
+		return err
+	}
+	p.saved = look
+	return nil
+}
+
+func (p *stagedStylePack) publish(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
+	s := p.service
+
+	// An owner save or a second package update can commit before this callback.
+	// Publish the current row while serializing with local edits and deletions.
+	s.assetMu.Lock()
+	look, err := s.storedLook(ctx, p.saved.ID)
+	if err == nil {
 		s.publishLook(look)
-		if s.o.Changed != nil {
-			if err := s.o.Changed(ctx); err != nil {
-				s.o.Logger.Warn("onair: notify after updating style package", "err", err)
-			}
+	}
+	s.assetMu.Unlock()
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		s.o.Logger.Warn("onair: publish style package", "style", p.saved.ID, "err", err)
+	}
+
+	for _, prepared := range p.inserted {
+		a := prepared.meta
+		path, err := s.assetPath(ctx, a.Digest)
+		if err != nil {
+			s.o.Logger.Warn("onair: load asset after updating style package", "asset", a.Digest, "err", err)
+			continue
+		}
+		s.recordFacts(ctx, Asset{Digest: a.Digest, Kind: a.Kind}, prepared.data, path)
+	}
+	if len(p.inserted) > 0 {
+		s.announceAssets(ctx)
+	}
+	if s.o.Changed != nil {
+		if err := s.o.Changed(ctx); err != nil {
+			s.o.Logger.Warn("onair: notify after updating style package", "err", err)
 		}
 	}
-	return write, publish, nil
 }

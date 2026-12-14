@@ -363,6 +363,7 @@ func probeVersionArgs(f File) []any {
 }
 
 type probeCompletion struct {
+	attempted      bool
 	storedID       int64
 	failureChanged bool
 }

@@ -1096,6 +1096,12 @@ func (r *Runner) claimProbePass(ctx context.Context, run *scanRunState) error {
 	return ctx.Err()
 }
 
+type backgroundProbe struct {
+	commitLock  *sync.Mutex
+	retryFailed bool
+	retryDir    string
+}
+
 // probeChanged reads eligible files in batches, bounded per device and
 // behind the playback gate. The scan lock is only needed to save each result.
 func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, retryDir string, newFailures map[int64]bool, pending map[string]bool, run *scanRunState) (bool, error) {
@@ -1111,7 +1117,7 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 		close(run.probeDone)
 		r.mu.Unlock()
 	}()
-	lock := r.rootLock(root.ID)
+	pass := backgroundProbe{commitLock: r.rootLock(root.ID), retryFailed: retryFailed, retryDir: retryDir}
 	var done, total int
 	links := sync.OnceValue(func() scan.LinkResolver { return r.svc.linkResolver(ctx, root) })
 	var after int64
@@ -1138,21 +1144,19 @@ func (r *Runner) probeChanged(ctx context.Context, root Root, retryFailed bool, 
 				return changed, err
 			}
 			after = f.ID
-			current := !newFailures[f.ID] && !pending[f.RelPath]
-			if current {
-				current, err = r.svc.isProbeCandidate(ctx, f, retryFailed, retryDir)
-				if err != nil {
-					return changed, err
-				}
-			}
-			if !current {
+			if newFailures[f.ID] || pending[f.RelPath] {
 				total = max(done, total-1)
 				r.setScanProgress(run, "probing", done, total)
 				continue
 			}
-			out, err := r.probeOne(ctx, root, f, links, lock)
+			out, err := r.probeOne(ctx, root, f, links, &pass)
 			if err != nil {
 				return changed, err
+			}
+			if !out.attempted {
+				total = max(done, total-1)
+				r.setScanProgress(run, "probing", done, total)
+				continue
 			}
 			_, err = r.completeProbe(ctx, root, out)
 			changed = changed || out.storedID != 0 || out.failureChanged
@@ -1250,10 +1254,13 @@ func (r *Runner) EnsureProbed(ctx context.Context, fileID int64) error {
 
 // A background probe takes the root lock only to commit. The device slot
 // must already be released, since matching can probe while holding the lock.
-func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() scan.LinkResolver, commitLock *sync.Mutex) (probeCompletion, error) {
-	probe, tried, probeErr := r.readProbe(ctx, root, f, links)
-	if !tried || ctx.Err() != nil {
-		return probeCompletion{}, ctx.Err()
+func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() scan.LinkResolver, pass *backgroundProbe) (probeCompletion, error) {
+	probe, tried, probeErr := r.readProbe(ctx, root, f, links, pass)
+	if !tried {
+		return probeCompletion{}, probeErr
+	}
+	if err := ctx.Err(); err != nil {
+		return probeCompletion{}, err
 	}
 	var raw json.RawMessage
 	if probeErr == nil {
@@ -1263,15 +1270,16 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 			return probeCompletion{}, err
 		}
 	}
-	if commitLock != nil {
-		commitLock.Lock()
+	if pass != nil {
+		pass.commitLock.Lock()
 	}
-	out, err := r.svc.persistProbe(ctx, f, raw, commitLock != nil)
-	if commitLock != nil {
-		commitLock.Unlock()
+	out, err := r.svc.persistProbe(ctx, f, raw, pass != nil)
+	if pass != nil {
+		pass.commitLock.Unlock()
 	}
+	out.attempted = true
 	if out.failureChanged && probeErr != nil {
-		if commitLock == nil {
+		if pass == nil {
 			r.mu.Lock()
 			if run := r.runs[root.ID]; run != nil && run.newProbeFailures != nil {
 				run.newProbeFailures[f.ID] = true
@@ -1286,14 +1294,8 @@ func (r *Runner) probeOne(ctx context.Context, root Root, f File, links func() s
 	return out, err
 }
 
-func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() scan.LinkResolver) (Probe, bool, error) {
+func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() scan.LinkResolver, pass *backgroundProbe) (Probe, bool, error) {
 	if !probeKindEligible(f.Kind) || !f.MissingSince.IsZero() || f.Unreadable {
-		return Probe{}, false, nil
-	}
-	// Disc folders probe at their main feature's first file; the
-	// stored size then describes the whole feature.
-	target, featureSize, ok := probeTarget(root, f, links())
-	if !ok {
 		return Probe{}, false, nil
 	}
 	sem := r.deviceSemaphore(root)
@@ -1313,6 +1315,18 @@ func (r *Runner) readProbe(ctx context.Context, root Root, f File, links func() 
 			case <-t.C:
 			}
 		}
+	}
+	if pass != nil {
+		eligible, err := r.svc.isProbeCandidate(ctx, f, pass.retryFailed, pass.retryDir)
+		if err != nil || !eligible {
+			return Probe{}, false, err
+		}
+	}
+	// Disc folders probe at their main feature's first file; the
+	// stored size then describes the whole feature.
+	target, featureSize, ok := probeTarget(root, f, links())
+	if !ok {
+		return Probe{}, false, nil
 	}
 	probe, err := r.opts.ProbeFile(ctx, target)
 	if featureSize > 0 {

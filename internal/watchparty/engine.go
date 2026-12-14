@@ -9,7 +9,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"math/rand/v2"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,10 +70,9 @@ type room struct {
 	activity               time.Time
 	phase, play            string
 	revision, generation   int64
-	item                   core.RatingKey
-	fileID, libraryID      string
+	active                 qitem
 	queue                  []qitem
-	index                  int
+	sortedQueue            []qitem
 	anchor                 time.Duration
 	anchorAt               time.Time
 	paused                 bool
@@ -84,8 +85,9 @@ type room struct {
 }
 
 type qitem struct {
-	item core.RatingKey
-	id   string
+	item              core.RatingKey
+	id                string
+	fileID, libraryID string
 }
 
 type member struct {
@@ -292,7 +294,7 @@ func (e *Engine) Join(ctx context.Context, actor frontend.PartyActor, req fronte
 		e.mu.Unlock()
 		return view, nil
 	}
-	item := r.item
+	item := r.active.item
 	e.mu.Unlock()
 	if item != 0 && e.opts.Allow != nil {
 		if err := e.opts.Allow(ctx, actor.Protocol, actor.Viewer, item); err != nil {
@@ -302,7 +304,7 @@ func (e *Engine) Join(ctx context.Context, actor frontend.PartyActor, req fronte
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.rooms[r.id] != r || r.item != item {
+	if e.rooms[r.id] != r || r.active.item != item {
 		return frontend.PartyView{}, frontend.ErrPartyConflict
 	}
 	if memberOf(r, actor) != nil {
@@ -350,17 +352,15 @@ func (e *Engine) Select(ctx context.Context, actor frontend.PartyActor, roomID, 
 	if !r.canQueue(m) {
 		return frontend.PartyView{}, frontend.ErrPartyForbidden
 	}
-	if r.item != pick.Item {
+	if r.active.item != pick.Item {
 		// Re-check under the lock in case membership changed after visible().
 		if err := e.visibleLocked(ctx, r, pick.Item); err != nil {
 			return frontend.PartyView{}, err
 		}
 	}
-	r.item = pick.Item
-	r.fileID, r.libraryID = pick.FileID, pick.LibraryID
-	r.queue = []qitem{{item: pick.Item, id: uuid.NewString()}}
-	r.index = 0
-	r.revision++
+	item := qitem{item: pick.Item, id: uuid.NewString(), fileID: pick.FileID, libraryID: pick.LibraryID}
+	r.setQueue([]qitem{item})
+	r.selectOccurrence(item)
 	r.generation++
 	r.updated = e.now()
 	if r.phase == "playing" {
@@ -382,16 +382,16 @@ func (e *Engine) Start(ctx context.Context, actor frontend.PartyActor, roomID, t
 		e.mu.Unlock()
 		return frontend.PartyView{}, frontend.ErrPartyForbidden
 	}
-	if r.item == 0 {
+	if r.active.item == 0 {
 		e.mu.Unlock()
 		return frontend.PartyView{}, frontend.ErrPartyForbidden
 	}
-	item := r.item
+	active := r.active
 	e.mu.Unlock()
-	if err := e.streamsFor(ctx, actor, item); err != nil {
+	if err := e.streamsFor(ctx, actor, active.item); err != nil {
 		return frontend.PartyView{}, err
 	}
-	if err := e.visible(ctx, roomID, item); err != nil {
+	if err := e.visible(ctx, roomID, active.item); err != nil {
 		return frontend.PartyView{}, err
 	}
 	e.mu.Lock()
@@ -400,10 +400,10 @@ func (e *Engine) Start(ctx context.Context, actor frontend.PartyActor, roomID, t
 	if err != nil {
 		return frontend.PartyView{}, err
 	}
-	if r.item != item {
+	if r.active.id != active.id {
 		return frontend.PartyView{}, frontend.ErrPartyConflict
 	}
-	e.markBlockedLocked(ctx, r, m, item)
+	e.markBlockedLocked(ctx, r, m, active.item)
 	e.beginWaitLocked(r, 0)
 	return e.viewLocked(r, m), nil
 }
@@ -505,7 +505,7 @@ func (e *Engine) Transport(ctx context.Context, actor frontend.PartyActor, roomI
 	}
 	switch in.Action {
 	case "play":
-		if r.item == 0 {
+		if r.active.item == 0 {
 			return frontend.ErrPartyForbidden
 		}
 		r.phase = "playing"
@@ -533,6 +533,9 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 	if r == nil || m == nil {
 		return frontend.ErrPartyNotFound
 	}
+	if (msg.Kind == "ready" || msg.Kind == "buffering") && !r.matchesOccurrence(msg.Playlist) {
+		return nil
+	}
 	r.activity = e.now()
 	if msg.Kind != "ping" {
 		m.connected = true
@@ -543,8 +546,8 @@ func (e *Engine) Report(ctx context.Context, actor frontend.PartyActor, msg fron
 		sent := e.now()
 		e.emit(m, frontend.PartyEvent{Type: "pong", ClientSent: msg.ClientSent, Received: received, Sent: sent})
 	case "attach":
-		if r.item != 0 && e.opts.Streams != nil {
-			if err := e.opts.Streams(ctx, m.protocol, m.viewer, m.device, r.item); err != nil {
+		if r.active.item != 0 && e.opts.Streams != nil {
+			if err := e.opts.Streams(ctx, m.protocol, m.viewer, m.device, r.active.item); err != nil {
 				if errors.Is(err, core.ErrStreamLimit) {
 					m.blocked = true
 					e.emit(m, frontend.PartyEvent{Type: "error", ErrorCode: "stream_limit", ErrorMessage: "This profile is already using its available streams."})
@@ -625,43 +628,39 @@ func (e *Engine) Queue(ctx context.Context, actor frontend.PartyActor, op fronte
 		e.deny(actor, "LibraryAccessDenied")
 		return frontend.ErrPartyForbidden
 	}
-	id := r.id
-	e.mu.Unlock()
+	defer e.mu.Unlock()
+	r.activity = e.now()
 	switch op.Kind {
 	case "replace":
 		if len(op.Items) == 0 || op.Position < 0 {
 			return frontend.ErrPartyForbidden
 		}
-		if _, err := e.Select(ctx, actor, id, "", frontend.PartyPick{Item: op.Items[0]}); err != nil {
-			return err
+		index := 0
+		if op.Index >= 0 && op.Index < len(op.Items) {
+			index = op.Index
 		}
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		r, m = e.roomOfLocked(actor)
-		if r == nil {
-			return frontend.ErrPartyNotFound
-		}
-		r.queue = nil
-		for _, item := range op.Items {
-			r.queue = append(r.queue, qitem{item: item, id: uuid.NewString()})
-		}
-		if op.Index >= 0 && op.Index < len(r.queue) {
-			r.index = op.Index
-			r.item = r.queue[r.index].item
-		}
-		if err := e.streamsForLocked(ctx, m, r.item); err != nil {
-			return err
-		}
-		e.markBlockedLocked(ctx, r, m, r.item)
-		e.beginWaitLocked(r, op.Position)
-		return nil
-	case "append", "item", "remove", "move", "next", "prev", "repeat", "shuffle":
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		r, m = e.roomOfLocked(actor)
-		if r == nil || m == nil || !r.canQueue(m) {
+		item := op.Items[index]
+		if item == 0 || op.Items[0] == 0 {
 			return frontend.ErrPartyForbidden
 		}
+		if err := e.visibleLocked(ctx, r, op.Items[0]); err != nil {
+			return err
+		}
+		if item != op.Items[0] {
+			if err := e.visibleLocked(ctx, r, item); err != nil {
+				return err
+			}
+		}
+		if err := e.streamsForLocked(ctx, m, item); err != nil {
+			return err
+		}
+		queue := newQueueItems(op.Items)
+		r.selectOccurrence(queue[index])
+		r.setQueue(queue)
+		e.markBlockedLocked(ctx, r, m, item)
+		e.beginWaitLocked(r, op.Position)
+		return nil
+	case "append", "item", "remove", "clear", "move", "next", "prev", "repeat", "shuffle":
 		return e.queueLocked(ctx, r, op)
 	default:
 		return frontend.ErrPartyForbidden
@@ -906,13 +905,8 @@ func (e *Engine) beginWaitLocked(r *room, pos time.Duration) {
 	r.anchorAt = e.now()
 	r.generation++
 	r.updated = e.now()
-	for _, m := range r.members {
-		if m.blocked {
-			continue
-		}
-		m.ready = false
-		m.buffering = false
-	}
+	r.last = nil
+	r.resetReadiness()
 	for _, m := range r.members {
 		if m.caps.GroupEvents {
 			e.emit(m, frontend.PartyEvent{Type: "group", View: e.viewLocked(r, m), GroupKind: "PlayQueue", Reason: "NewPlaylist"})
@@ -958,10 +952,7 @@ func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
 		r.anchor = 0
 		r.anchorAt = exec
 		pos = 0
-		for _, m := range r.members {
-			m.ready = false
-			m.buffering = false
-		}
+		r.resetReadiness()
 	}
 	r.generation++
 	r.updated = now
@@ -969,10 +960,7 @@ func (e *Engine) issueLocked(r *room, action string, pos time.Duration) {
 	cmd := frontend.PartyCommand{
 		ID: uuid.NewString(), Action: action, Position: pos,
 		ExecuteAt: exec, IssuedAt: now, Playback: r.play, SelectionRevision: r.revision,
-		Rate: r.rate,
-	}
-	if r.index >= 0 && r.index < len(r.queue) {
-		cmd.PlaylistItemID = r.queue[r.index].id
+		Rate: r.rate, PlaylistItemID: r.active.id,
 	}
 	stored := cmd
 	r.last = &stored
@@ -1050,6 +1038,55 @@ func (r *room) sharedControlsOnly() bool {
 	return true
 }
 
+func (r *room) selectOccurrence(item qitem) {
+	if r.active.id == item.id {
+		return
+	}
+	r.active = item
+	r.revision++
+	r.last = nil
+	r.resetReadiness()
+	for _, m := range r.members {
+		m.session = ""
+	}
+}
+
+func (r *room) resetReadiness() {
+	for _, m := range r.members {
+		m.ready = false
+		m.buffering = false
+	}
+}
+
+func (r *room) queueIndex(id string) int {
+	return slices.IndexFunc(r.queue, func(item qitem) bool { return item.id == id })
+}
+
+func (r *room) matchesOccurrence(id string) bool {
+	if id == "" || id == r.active.id {
+		return true
+	}
+	// SyncPlay clients may serialize an omitted Guid as the zero UUID.
+	parsed, err := uuid.Parse(id)
+	return err == nil && (parsed == uuid.Nil || parsed.String() == r.active.id)
+}
+
+func newQueueItems(items []core.RatingKey) []qitem {
+	queue := make([]qitem, len(items))
+	for i, item := range items {
+		queue[i] = qitem{item: item, id: uuid.NewString()}
+	}
+	return queue
+}
+
+func (r *room) setQueue(queue []qitem) {
+	r.queue = queue
+	if r.shuffle == "Shuffle" {
+		r.sortedQueue = slices.Clone(queue)
+		rand.Shuffle(len(queue), func(i, j int) { queue[i], queue[j] = queue[j], queue[i] })
+	}
+}
+
 func (e *Engine) queueLocked(ctx context.Context, r *room, op frontend.PartyQueue) error {
 	reason := "Queue"
 	switch op.Kind {
@@ -1058,51 +1095,54 @@ func (e *Engine) queueLocked(ctx context.Context, r *room, op frontend.PartyQueu
 			if err := e.visibleLocked(ctx, r, item); err != nil {
 				return err
 			}
-			r.queue = append(r.queue, qitem{item: item, id: uuid.NewString()})
 		}
-		reason = "Queue"
+		items := newQueueItems(op.Items)
+		r.queue = append(r.queue, items...)
+		if r.shuffle == "Shuffle" {
+			r.sortedQueue = append(r.sortedQueue, items...)
+		}
 	case "item":
-		for i, q := range r.queue {
-			if q.id == op.PlaylistItemID {
-				r.index = i
-				r.item = q.item
-				e.beginWaitLocked(r, 0)
-				return nil
-			}
+		index := r.queueIndex(op.PlaylistItemID)
+		if index < 0 {
+			return frontend.ErrPartyNotFound
 		}
-		return frontend.ErrPartyNotFound
-	case "remove":
-		next := r.queue[:0]
-		for _, q := range r.queue {
-			if q.id == op.PlaylistItemID {
-				continue
-			}
-			next = append(next, q)
+		item := r.queue[index]
+		if err := e.visibleLocked(ctx, r, item.item); err != nil {
+			return err
 		}
-		r.queue = next
-		if r.index >= len(r.queue) {
-			r.index = 0
-		}
+		r.selectOccurrence(item)
+		e.beginWaitLocked(r, 0)
+		return nil
+	case "remove", "clear":
 		if len(r.queue) == 0 {
-			r.item = 0
-			e.issueLocked(r, "stop", 0)
 			return nil
 		}
-		r.item = r.queue[r.index].item
+		removing := make(map[string]bool, len(op.PlaylistItemIDs)+1)
+		for _, id := range op.PlaylistItemIDs {
+			removing[id] = true
+		}
+		if op.PlaylistItemID != "" {
+			removing[op.PlaylistItemID] = true
+		}
+		previous := r.active.id
+		if err := e.removeQueueItemsLocked(ctx, r, func(item qitem) bool {
+			return op.Kind == "clear" || removing[item.id]
+		}); err != nil {
+			return err
+		}
+		if r.play == "waiting" && r.active.id != previous {
+			return nil
+		}
 		reason = "RemoveItems"
 	case "move":
-		from := -1
-		for i, q := range r.queue {
-			if q.id == op.PlaylistItemID {
-				from = i
-			}
-		}
+		from := r.queueIndex(op.PlaylistItemID)
 		if from < 0 || op.Index < 0 || op.Index >= len(r.queue) {
 			return frontend.ErrPartyForbidden
 		}
+		// Moving while shuffled edits only the shuffled order.
 		item := r.queue[from]
-		r.queue = append(r.queue[:from], r.queue[from+1:]...)
-		r.queue = append(r.queue[:op.Index], append([]qitem{item}, r.queue[op.Index:]...)...)
+		r.queue = slices.Delete(r.queue, from, from+1)
+		r.queue = slices.Insert(r.queue, op.Index, item)
 		reason = "MoveItem"
 	case "next", "prev":
 		if len(r.queue) == 0 {
@@ -1112,9 +1152,12 @@ func (e *Engine) queueLocked(ctx context.Context, r *room, op frontend.PartyQueu
 		if op.Kind == "prev" {
 			step = -1
 		}
-		next := r.index + step
-		if r.repeat == "RepeatOne" {
-			next = r.index
+		index := r.queueIndex(r.active.id)
+		next := index + step
+		if index < 0 {
+			next = 0
+		} else if r.repeat == "RepeatOne" {
+			next = index
 		} else if next < 0 || next >= len(r.queue) {
 			if r.repeat == "RepeatAll" {
 				next = (next + len(r.queue)) % len(r.queue)
@@ -1123,11 +1166,11 @@ func (e *Engine) queueLocked(ctx context.Context, r *room, op frontend.PartyQueu
 				return nil
 			}
 		}
-		r.index = next
-		r.item = r.queue[next].item
-		if err := e.visibleLocked(ctx, r, r.item); err != nil {
+		item := r.queue[next]
+		if err := e.visibleLocked(ctx, r, item.item); err != nil {
 			return err
 		}
+		r.selectOccurrence(item)
 		e.beginWaitLocked(r, 0)
 		return nil
 	case "repeat":
@@ -1140,14 +1183,12 @@ func (e *Engine) queueLocked(ctx context.Context, r *room, op frontend.PartyQueu
 		if op.Shuffle != "Sorted" && op.Shuffle != "Shuffle" {
 			return frontend.ErrPartyForbidden
 		}
-		r.shuffle = op.Shuffle
-		if op.Shuffle == "Shuffle" && len(r.queue) > 1 {
-			for i := len(r.queue) - 1; i > 0; i-- {
-				j := int(e.now().UnixNano() % int64(i+1))
-				if j < 0 {
-					j = -j
-				}
-				r.queue[i], r.queue[j] = r.queue[j], r.queue[i]
+		if r.shuffle != op.Shuffle {
+			r.shuffle = op.Shuffle
+			if r.shuffle == "Shuffle" {
+				r.setQueue(r.queue)
+			} else {
+				r.queue, r.sortedQueue = r.sortedQueue, nil
 			}
 		}
 		reason = "ShuffleMode"
@@ -1160,6 +1201,37 @@ func (e *Engine) queueLocked(ctx context.Context, r *room, op frontend.PartyQueu
 		} else {
 			e.emit(m, frontend.PartyEvent{Type: "snapshot", View: e.viewLocked(r, m)})
 		}
+	}
+	return nil
+}
+
+func (e *Engine) removeQueueItemsLocked(ctx context.Context, r *room, removed func(qitem) bool) error {
+	active := r.active
+	if active.id != "" && removed(active) {
+		// Continue with the next surviving occurrence, wrapping at the end.
+		index := r.queueIndex(active.id)
+		active = qitem{}
+		for offset := 1; offset < len(r.queue); offset++ {
+			item := r.queue[(index+offset)%len(r.queue)]
+			if !removed(item) {
+				active = item
+				break
+			}
+		}
+		if active.id != "" {
+			if err := e.visibleLocked(ctx, r, active.item); err != nil {
+				return err
+			}
+		}
+	}
+	r.queue = slices.DeleteFunc(r.queue, removed)
+	r.sortedQueue = slices.DeleteFunc(r.sortedQueue, removed)
+	changed := r.active.id != active.id
+	r.selectOccurrence(active)
+	if len(r.queue) == 0 {
+		e.issueLocked(r, "stop", 0)
+	} else if changed && r.phase == "playing" {
+		e.beginWaitLocked(r, 0)
 	}
 	return nil
 }
@@ -1325,8 +1397,12 @@ func (e *Engine) viewLocked(r *room, self *member) frontend.PartyView {
 		})
 	}
 	queue := make([]frontend.PartyQueueItem, 0, len(r.queue))
-	for _, q := range r.queue {
+	index := -1
+	for i, q := range r.queue {
 		queue = append(queue, frontend.PartyQueueItem{Item: q.item, ContentID: e.itemID(q.item), PlaylistItemID: q.id})
+		if q.id == r.active.id {
+			index = i
+		}
 	}
 	role := "guest"
 	canT, canM, ignore := false, false, false
@@ -1348,11 +1424,11 @@ func (e *Engine) viewLocked(r *room, self *member) frontend.PartyView {
 		RoomID: r.id, Code: code, JoinToken: invite, RoomToken: token,
 		InvitePath: invitePath, Name: r.name,
 		Phase: r.phase, Playback: r.play, SelectionMode: r.mode, GuestPolicy: r.policy, Role: role,
-		SelectionRevision: r.revision, Generation: r.generation, Item: r.item, ContentID: e.itemID(r.item),
-		FileID: r.fileID, LibraryID: r.libraryID, Paused: r.paused, Position: r.positionAt(now), AnchorPosition: r.anchor,
+		SelectionRevision: r.revision, Generation: r.generation, Item: r.active.item, ContentID: e.itemID(r.active.item),
+		FileID: r.active.fileID, LibraryID: r.active.libraryID, Paused: r.paused, Position: r.positionAt(now), AnchorPosition: r.anchor,
 		AnchorAt: r.anchorAt, Rate: r.rate, HostConnected: hostUp, CanTransport: canT, CanManage: canM,
 		IgnoreWait: ignore, AttachedSessionID: session, Members: members, Repeat: r.repeat, Shuffle: r.shuffle,
-		Queue: queue, QueueIndex: r.index, UpdatedAt: r.updated,
+		Queue: queue, QueueIndex: index, UpdatedAt: r.updated,
 	}
 }
 

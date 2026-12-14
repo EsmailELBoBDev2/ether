@@ -322,26 +322,16 @@ func (i *instance) syncRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
+	op := frontend.PartyQueue{Kind: "remove", PlaylistItemIDs: body.PlaylistItemIds}
 	if body.ClearPlaylist {
-		view, err := i.syncRoom(r, actor)
-		if err != nil {
-			i.syncError(w, err)
-			return
-		}
-		for _, item := range view.Queue {
-			if err := i.host.WatchParty.Queue(r.Context(), actor, frontend.PartyQueue{Kind: "remove", PlaylistItemID: item.PlaylistItemID}); err != nil {
-				i.syncError(w, err)
-				return
-			}
-		}
+		op.Kind = "clear"
+	} else if len(body.PlaylistItemIds) == 0 {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	for _, id := range body.PlaylistItemIds {
-		if err := i.host.WatchParty.Queue(r.Context(), actor, frontend.PartyQueue{Kind: "remove", PlaylistItemID: id}); err != nil {
-			i.syncError(w, err)
-			return
-		}
+	if err := i.host.WatchParty.Queue(r.Context(), actor, op); err != nil {
+		i.syncError(w, err)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

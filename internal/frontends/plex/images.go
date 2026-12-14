@@ -190,7 +190,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, element, stamp string) {
 	r = r.WithContext(kitimages.TrackCachePolicy(r.Context()))
-	_, height := photoDimensions(r)
+	requestedWidth, height := photoDimensions(r)
 	width := photoSourceWidth(r, element == "art" || element == "background" || (element == "thumb" && key.Kind() == frontend.KindEpisode))
 	if r.URL.Query().Get("collectionCard") == "1" && key.Kind() == frontend.KindSmart {
 		s.serveCardArtwork(w, r, key, element, width)
@@ -198,11 +198,21 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 	}
 	if r.URL.Query().Has("ranked") {
 		w.Header().Add("Vary", "X-Plex-Product, X-Plex-Platform")
-		if !plainRankedArtwork(FromContext(r.Context())) && s.serveRankedArtwork(w, r, key) {
+		pr := FromContext(r.Context())
+		wide := r.URL.Query().Get("rankshape") == "wide" && rankedHeroArt(pr)
+		// An explicit image box overrides the shape on a previously issued URL.
+		if requestedWidth > 0 && height > 0 && requestedWidth != height {
+			wide = requestedWidth > height
+		}
+		plain := plainRankedArtwork(pr)
+		if !plain && s.serveRankedArtwork(w, r, key, requestedWidth, wide) {
 			return
 		}
-		element, stamp = "thumb", ""
-		width = photoSourceWidth(r, false)
+		if element != "art" || !wide || plain {
+			element = "thumb"
+			width = photoSourceWidth(r, false)
+		}
+		stamp = ""
 		if original, err := url.Parse(r.URL.Query().Get("rv")); err == nil && original.Query().Has("collection") {
 			r = r.Clone(r.Context())
 			q := r.URL.Query()

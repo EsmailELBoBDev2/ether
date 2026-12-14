@@ -96,25 +96,17 @@ func plainRankedArtwork(pr *Request) bool {
 	return pr != nil && frontend.InfuseJellyfin(pr.Product)
 }
 
-// A valid ranked request can fall back to the ordinary authorized poster.
-func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey) bool {
+// A valid ranked request can fall back to ordinary authorized artwork.
+func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, requestedWidth int, wide bool) bool {
 	rank, err := strconv.Atoi(r.URL.Query().Get("ranked"))
 	shape := r.URL.Query().Get("rankshape")
 	if err != nil || rank < 1 || rank > frontend.RankedRowSize || (shape != "" && shape != "wide") || (key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow) {
 		writeHTTPError(w, 404)
 		return true
 	}
-	requestedWidth, requestedHeight := photoDimensions(r)
 	if requestedWidth > 4000 {
 		writeHTTPError(w, 404)
 		return true
-	}
-	// The image box is a direct signal of the requested shape. Honor it even
-	// for a previously issued URL, before minSize can center-crop the rank.
-	pr := FromContext(r.Context())
-	wide := shape == "wide" && rankedHeroArt(pr)
-	if requestedWidth > 0 && requestedHeight > 0 && requestedWidth != requestedHeight {
-		wide = requestedWidth > requestedHeight
 	}
 	width := min(4000, photoCanvasWidth(r, wide))
 	if width == 0 && !wide {
@@ -126,6 +118,7 @@ func (s *Server) serveRankedArtwork(w http.ResponseWriter, r *http.Request, key 
 		return false
 	}
 	overlays := discovery.Overlays
+	pr := FromContext(r.Context())
 	req := frontend.ArtworkRequest{Viewer: pr.User, Item: key, Device: frontend.Device{Language: pr.Language, Product: pr.Product, Platform: pr.Platform}}
 	images, complete, err := art.List(r.Context(), req)
 	if err != nil || !complete {

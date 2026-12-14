@@ -411,6 +411,40 @@ func TestRankedArtworkFallsBackToAuthorizedPoster(t *testing.T) {
 	}
 }
 
+func TestRankedWideArtworkFallsBackToAuthorizedBackdrop(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		overlays frontend.DiscoveryOverlays
+	}{
+		{name: "unavailable"},
+		{name: "render error", overlays: fakeCustomPosterOverlays{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture()
+			defer f.srv.Close()
+			f.srv.setDiscovery(&frontend.DiscoveryFeatures{Overlays: tc.overlays})
+			f.srv.bindHost(frontend.Host{Artwork: FrontendArtwork{Server: f.srv}})
+			path := "/library/metadata/" + fightClub.Key.String() + "/art"
+			for _, client := range []struct{ product, platform string }{
+				{"Plex Web", "Chrome"},
+				{"Plex for Apple TV", "tvOS"},
+			} {
+				plainURL, rankedURL := path, path+"?ranked=10&rankshape=wide"
+				if client.platform == "tvOS" {
+					const photo = "/photo/:/transcode?width=480&url="
+					plainURL, rankedURL = photo+url.QueryEscape(plainURL), photo+url.QueryEscape(rankedURL)
+				}
+				headers := []string{"X-Plex-Product", client.product, "X-Plex-Platform", client.platform}
+				plain := f.get(t, plainURL, headers...)
+				ranked := f.get(t, rankedURL, headers...)
+				if plain.Code != http.StatusOK || ranked.Code != http.StatusOK || !bytes.Equal(plain.Body.Bytes(), ranked.Body.Bytes()) {
+					t.Fatalf("%s plain backdrop fallback: plain status %d, ranked status %d", client.product, plain.Code, ranked.Code)
+				}
+			}
+		})
+	}
+}
+
 func TestNumberedOffClearsRankedArtworkOnShelfAndSeeAll(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()

@@ -4,19 +4,40 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/dburl"
-	"github.com/braedonsaunders/ether/internal/debuggate"
 	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/dburl"
+	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/jackc/pgx/v5"
 )
 
 // minServerVersion is PostgreSQL 14 (server_version_num).
 const minServerVersion = 140000
+
+const PostgresCatalogueCapacity = 4
+
+var postgresCatalogueReaders sync.Map // primary *sql.DB -> catalogue *sql.DB
+
+type catalogueReadKey struct{}
+
+// WithCatalogueRead puts eligible independent reads on the bounded catalogue pool.
+func WithCatalogueRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, catalogueReadKey{}, true)
+}
+
+func CatalogueReader(ctx context.Context, db *sql.DB) *sql.DB {
+	if enabled, _ := ctx.Value(catalogueReadKey{}).(bool); enabled {
+		if reader, ok := postgresCatalogueReaders.Load(db); ok {
+			return reader.(*sql.DB)
+		}
+	}
+	return db
+}
 
 // migrationLockKey is the first half of the two-key transaction advisory
 // lock taken while migrating ("Ethr"); the second half is a hash of the
@@ -70,14 +91,23 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	if cfg.RuntimeParams["application_name"] == "" {
 		cfg.RuntimeParams["application_name"] = "ether"
 	}
-	db := sql.OpenDB(newPGConnector(cfg, nil))
-	db.SetMaxOpenConns(16)
+	reader := sql.OpenDB(newPGConnector(cfg, nil))
+	reader.SetMaxOpenConns(PostgresCatalogueCapacity)
+	reader.SetMaxIdleConns(PostgresCatalogueCapacity)
+	reader.SetConnMaxIdleTime(5 * time.Minute)
+	var db *sql.DB
+	db = sql.OpenDB(newPGConnector(cfg, func() error {
+		postgresCatalogueReaders.Delete(db)
+		return reader.Close()
+	}))
+	db.SetMaxOpenConns(16 - PostgresCatalogueCapacity)
 	db.SetMaxIdleConns(8)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := preparePostgres(ctx, db, log.With("database", dburl.Redact(rawURL)), gate, progress); err != nil {
 		db.Close()
 		return nil, err
 	}
+	postgresCatalogueReaders.Store(db, reader)
 	return db, nil
 }
 

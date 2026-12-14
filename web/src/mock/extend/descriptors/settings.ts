@@ -678,6 +678,15 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
             },
             fields: [
               {
+                key: "oneVersionPerResolution",
+                label: { source: "One version per resolution" },
+                help: {
+                  source:
+                    "Show Auto and one copy at each available resolution. This takes the place of extra copies in the version menu.",
+                },
+                kind: "bool",
+              },
+              {
                 key: "sameQualityAlternatives",
                 label: {
                   source: "Same-quality versions to offer",
@@ -687,7 +696,7 @@ export const descriptors: Descriptor<SettingsSchemaMeta>[] = [
                 },
                 kind: "number",
                 min: 0,
-                max: 3,
+                max: 5,
                 step: 1,
               },
               {

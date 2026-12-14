@@ -449,11 +449,20 @@ export const PLAY_VERSIONS: FieldGroup[] = localized(() => [
     description: t("Extra copies of the same picture, after Auto."),
     fields: [
       {
+        key: "oneVersionPerResolution",
+        label: t("One version per resolution"),
+        kind: "bool",
+        help: t(
+          "Show Auto and one copy at each available resolution. This takes the place of extra copies in the version menu.",
+        ),
+      },
+      {
         key: "sameQualityAlternatives",
         label: t("Same-quality versions to offer"),
         kind: "number",
+        visibleWhen: { key: "oneVersionPerResolution", equals: false },
         min: 0,
-        max: 3,
+        max: 5,
         step: 1,
         help: t("Listed after Auto in the app's version menu."),
       },
@@ -461,6 +470,7 @@ export const PLAY_VERSIONS: FieldGroup[] = localized(() => [
         key: "alternativesPerResolution",
         label: t("Offer alternatives at every resolution"),
         kind: "bool",
+        visibleWhen: { key: "oneVersionPerResolution", equals: false },
         help: t(
           "Apply the alternatives count to each available resolution, up to seven versions total. Auto stays first; profile and device limits still apply.",
         ),

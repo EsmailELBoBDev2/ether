@@ -3940,6 +3940,7 @@
   "m_09ad3fecb5d6a6": "Stažení dnes",
   "m_09ad4113ba8bcb": "Nedávno zjištěno",
   "m_09b08aac4e75bf": "{duration} za noc",
+  "m_09b0d7a2abce8f": "Další verze",
   "m_09b145ec2aa816": "Zjištěné kapitoly",
   "m_09b48184df4110": "Minisérie pro vás",
   "m_09b4b90bca1cb7": "Přípona",
@@ -6275,6 +6276,7 @@
   "m_0f8d798a2e1e6b": "Nebyly nalezeny žádné shody",
   "m_0f8edfd5434ec0": "Možnosti se nepodařilo načíst: {error}",
   "m_0f90618417a9de": "Předehřívání a předběžné načítání",
+  "m_0f90d2841a41c9": "Jedna verze pro každé rozlišení",
   "m_0f9117ecd1e50e": {
     "few": "Zahrnuty {count} ručně vybrané kanály",
     "many": "Zahrnuto {count} ručně vybraného kanálu",
@@ -11219,6 +11221,7 @@
   "m_1badf2d75631ed": "Zahrnuto je vše ze zdrojů.",
   "m_1bae0313b27b44": "Tyto adresy používejte beze změn. Nahrazení názvu hostitele IP adresou způsobí neshodu názvu certifikátu. Uvedená adresa nepotvrzuje funkčnost vzdáleného přístupu.",
   "m_1baee3b85aee1d": "Ponechte 0 pro vestavěné chování.",
+  "m_1baefff12ea10a": "Zobrazí volbu Auto a jednu kopii v každém dostupném rozlišení. Tato volba nahradí další kopie v nabídce verzí.",
   "m_1bb017459816e7": "RSS seznamů k zhlédnutí přátel",
   "m_1bb01f194b811f": "Žádný programový průvodce na několik příštích hodin.",
   "m_1bb22174345ab2": "Z vašeho profilu mimo domov",

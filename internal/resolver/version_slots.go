@@ -50,6 +50,14 @@ func parseVersionSlot(id string) (versionSlot, bool) {
 	return v, e == nil && v.id() == id
 }
 
+func (v versionSlot) matchesResolution(info core.ReleaseInfo) bool {
+	tier := info.ResolutionTier()
+	if v.Height == 480 {
+		return tier > 0 && tier < 720
+	}
+	return tier == v.Height
+}
+
 func (v versionSlot) placeholderHeight(profile core.QualityProfile) int {
 	height := v.Height
 	if height == 0 {
@@ -65,13 +73,17 @@ func (v versionSlot) placeholderHeight(profile core.QualityProfile) int {
 // Cached release facts can label and order the choices for the requesting
 // device. Only the normal admission path opens a selected slot.
 func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, limit int, labels bool) (versions []core.ReleaseVariant, err error) {
-	if labels && req.ResumePlayback {
-		defer func() {
-			if err == nil {
-				s.presentResumeAuto(req, versions)
-			}
-		}()
-	}
+	defer func() {
+		if err != nil {
+			return
+		}
+		if labels && req.ResumePlayback {
+			s.presentResumeAuto(req, versions)
+		}
+		if !s.resolverCfg().OneVersionPerResolution {
+			versions = s.withMoreVersions(ctx, req, versions)
+		}
+	}()
 	ctx = catalog.WithEpisodeTitleReads(ctx)
 	ctx = withAlternateTVDBLookupBudget(ctx)
 	req = s.withClientDeliveryBudget(req)
@@ -210,7 +222,9 @@ func (s *Service) presentResumeAuto(req core.ResolveRequest, versions []core.Rel
 		} else {
 			auto.Info = estimateVariantInfo(req.Title, rel, nil)
 		}
-		auto.Label = releaseparse.WithStereoLabel(variantLabel(rel, "auto"), releaseparse.StereoLayout(rel, "", auto.Info))
+		if !auto.FixedLabel {
+			auto.Label = releaseparse.WithStereoLabel(variantLabel(rel, "auto"), releaseparse.StereoLayout(rel, "", auto.Info))
+		}
 	}
 	auto.Availability, auto.AvailabilityNote = core.VersionInstant, ""
 	auto.AutoSelectionReason = core.AutoResumeSource
@@ -500,6 +514,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 	slots, picks := s.menuSlotPicks(profile, req, limit, langVersions, candidates, auto, titleVC)
 	out := make([]core.ReleaseVariant, 0, len(slots))
 	wanted := wantedAudio(profile, req.User, s.catalogLanguage())
+	onePerResolution := s.resolverCfg().OneVersionPerResolution
 	for i, slot := range slots {
 		placeholder := i >= len(picks) || picks[i].ID == ""
 		if i != 0 && placeholder && searchWarm {
@@ -533,7 +548,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			if i == 0 {
 				kind = "auto"
 			}
-			label = releaseparse.WithStereoLabel(variantLabel(r, kind), releaseparse.StereoLayout(r, "", info))
+			if !onePerResolution {
+				label = releaseparse.WithStereoLabel(variantLabel(r, kind), releaseparse.StereoLayout(r, "", info))
+			}
 		} else if i == 0 {
 			// Cold Auto still needs the bootstrap tracks clients use before
 			// admission. They do not name any known audio language (#624).
@@ -550,7 +567,7 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			// over Auto. Keep the selector so an explicit pick can search.
 			info = core.MediaInfo{Estimated: true, Duration: req.Title.Runtime}
 		}
-		v := core.ReleaseVariant{ID: slot.id(), Label: label, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
+		v := core.ReleaseVariant{ID: slot.id(), Label: label, FixedLabel: onePerResolution, Auto: i == 0, Edition: r.Info.Edition, Release: r, Info: info}
 		if labels {
 			v.Remembered = i == 0 && autoRemembered
 			if i == 0 && !placeholder {
@@ -561,9 +578,11 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 		}
 		out = append(out, v)
 	}
-	out = dedupeVersionSlots(out)
+	if !onePerResolution {
+		out = dedupeVersionSlots(out)
+	}
 	out = s.includeVideoCopyVersion(ctx, req, candidates, out, wanted, limit)
-	if labels && req.Client.Protocol == "vela" && !req.Client.Download {
+	if !onePerResolution && labels && req.Client.Protocol == "vela" && !req.Client.Download {
 		seen := map[string]bool{}
 		added := 0
 		for _, candidate := range discCandidates {
@@ -585,7 +604,9 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 			}
 		}
 	}
-	out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
+	if !onePerResolution {
+		out = s.appendStereoVersions(ctx, req, out, stereoCandidates, wanted, searchWarm)
+	}
 	for i := range out {
 		v := &out[i]
 		v.AboveProfileLimit = !v.Auto && profile.MaxHeight > 0 && v.Release.Info.Height > profile.MaxHeight
@@ -639,7 +660,7 @@ func (s *Service) configuredSlots(profile core.QualityProfile, caps core.ClientC
 			add(versionSlot{Kind: "language", Language: lang})
 		}
 	}
-	if !cfg.AlternativesPerResolution && !perSource {
+	if !cfg.OneVersionPerResolution && !cfg.AlternativesPerResolution && !perSource {
 		addLanguages()
 		for n := 0; n < alts; n++ {
 			add(versionSlot{Kind: "alternative", Ordinal: n})
@@ -667,6 +688,12 @@ func (s *Service) configuredSlots(profile core.QualityProfile, caps core.ClientC
 		if h <= ceiling {
 			heights = append(heights, h)
 		}
+	}
+	if cfg.OneVersionPerResolution {
+		for _, h := range append(heights, 480) {
+			add(versionSlot{Kind: "resolution", Height: h})
+		}
+		return slots
 	}
 	if len(heights) == 0 {
 		heights = []int{min(480, ceiling)}
@@ -737,6 +764,15 @@ func slotLabel(v versionSlot) string {
 	switch v.Kind {
 	case "auto":
 		return "Auto"
+	case "resolution":
+		switch v.Height {
+		case 2160:
+			return "4K UHD"
+		case 480:
+			return "SD"
+		default:
+			return core.ResolutionLabel(0, v.Height)
+		}
 	case "alternative":
 		return fmt.Sprintf("Same-quality version %d", v.Ordinal+1)
 	case "distinct":
@@ -910,6 +946,14 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 		}
 		for _, c := range ranked {
 			r := c.rel
+			// Auto is a playback action. A resolution can show the same source.
+			if slot.Kind == "resolution" {
+				if slot.matchesResolution(r.Info) {
+					out[i] = r
+					return
+				}
+				continue
+			}
 			if used[r.ID] || (r.Size > 0 && sizes[r.Size]) {
 				continue
 			}
@@ -922,7 +966,7 @@ func (s *Service) slotPicks(slots []versionSlot, ranked []candidate, auto core.R
 			case "distinct":
 				match = !keys[variantKey(r.Info)]
 			case "tier":
-				match = r.Info.Height == slot.Height && (slot.Source == "" || sourceClass(r.Info.Source) == slot.Source)
+				match = r.Info.ResolutionTier() == core.ResolutionTier(0, slot.Height) && (slot.Source == "" || sourceClass(r.Info.Source) == slot.Source)
 			case "language":
 				match = languageCovered(s.releaseAudioLanguages(r, original), slot.Language)
 			}
@@ -1003,10 +1047,16 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 		slotPick = picks[selected]
 	}
 	switch slot.Kind {
+	case "stream":
+		return slotMatcher{
+			primary:    func(c candidate) bool { return !localVersionRelease(c.rel) },
+			sameHeight: func(candidate) bool { return false },
+			stepDown:   func(candidate) bool { return false },
+		}
 	case "language":
 		// Failover stays in the chosen language: every height carrying
 		// it is primary, in ranked order, and nothing steps outside it.
-		targetH := slotPick.Info.Height
+		targetH := slotPick.Info.ResolutionTier()
 		return slotMatcher{
 			targetH: targetH,
 			primary: func(c candidate) bool {
@@ -1015,23 +1065,31 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 			sameHeight: func(candidate) bool { return false },
 			stepDown:   func(candidate) bool { return false },
 		}
-	case "tier":
+	case "resolution":
 		return slotMatcher{
-			targetH: slot.Height,
+			targetH:    slot.Height,
+			primary:    func(c candidate) bool { return slot.matchesResolution(c.rel.Info) },
+			sameHeight: func(candidate) bool { return false },
+			stepDown:   func(candidate) bool { return false },
+		}
+	case "tier":
+		tier := core.ResolutionTier(0, slot.Height)
+		return slotMatcher{
+			targetH: tier,
 			primary: func(c candidate) bool {
-				return c.rel.Info.Height == slot.Height && (slot.Source == "" || sourceClass(c.rel.Info.Source) == slot.Source)
+				return c.rel.Info.ResolutionTier() == tier && (slot.Source == "" || sourceClass(c.rel.Info.Source) == slot.Source)
 			},
 			sameHeight: func(c candidate) bool {
-				return slot.Source != "" && c.rel.Info.Height == slot.Height && sourceClass(c.rel.Info.Source) != slot.Source
+				return slot.Source != "" && c.rel.Info.ResolutionTier() == tier && sourceClass(c.rel.Info.Source) != slot.Source
 			},
 			stepDown: func(c candidate) bool {
-				return c.rel.Info.Height < slot.Height
+				return c.rel.Info.ResolutionTier() < tier
 			},
 		}
 	case "alternative":
-		targetH := slotPick.Info.Height
+		targetH := slotPick.Info.ResolutionTier()
 		if targetH == 0 {
-			targetH = auto.Info.Height
+			targetH = auto.Info.ResolutionTier()
 		}
 		wantKey := ""
 		if slotPick.ID != "" {
@@ -1045,15 +1103,15 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 				return c.rel.ID != auto.ID && wantKey != "" && variantKey(c.rel.Info) == wantKey
 			},
 			sameHeight: func(c candidate) bool {
-				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.Height == targetH && variantKey(c.rel.Info) != wantKey
+				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.ResolutionTier() == targetH && variantKey(c.rel.Info) != wantKey
 			},
 			stepDown: func(c candidate) bool {
-				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.Height < targetH
+				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.ResolutionTier() < targetH
 			},
 		}
 	case "distinct":
 		if slotPick.ID != "" {
-			targetH := slotPick.Info.Height
+			targetH := slotPick.Info.ResolutionTier()
 			wantKey := variantKey(slotPick.Info)
 			return slotMatcher{
 				targetH: targetH,
@@ -1061,30 +1119,30 @@ func (s *Service) newSlotMatcher(slot versionSlot, selected int, picks []core.Re
 					return variantKey(c.rel.Info) == wantKey
 				},
 				sameHeight: func(c candidate) bool {
-					return targetH > 0 && c.rel.Info.Height == targetH && variantKey(c.rel.Info) != wantKey && c.rel.ID != auto.ID
+					return targetH > 0 && c.rel.Info.ResolutionTier() == targetH && variantKey(c.rel.Info) != wantKey && c.rel.ID != auto.ID
 				},
 				stepDown: func(c candidate) bool {
-					return targetH > 0 && c.rel.Info.Height < targetH
+					return targetH > 0 && c.rel.Info.ResolutionTier() < targetH
 				},
 			}
 		}
 		targetH := 0
 		for i := 0; i < selected && i < len(picks); i++ {
-			if picks[i].Info.Height > 0 && (targetH == 0 || picks[i].Info.Height < targetH) {
-				targetH = picks[i].Info.Height
+			if tier := picks[i].Info.ResolutionTier(); tier > 0 && (targetH == 0 || tier < targetH) {
+				targetH = tier
 			}
 		}
 		if targetH == 0 {
-			targetH = auto.Info.Height
+			targetH = auto.Info.ResolutionTier()
 		}
 		return slotMatcher{
 			targetH: targetH,
 			primary: func(candidate) bool { return false },
 			sameHeight: func(c candidate) bool {
-				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.Height == targetH
+				return c.rel.ID != auto.ID && targetH > 0 && c.rel.Info.ResolutionTier() == targetH
 			},
 			stepDown: func(c candidate) bool {
-				return c.rel.ID != auto.ID && (targetH == 0 || c.rel.Info.Height < targetH)
+				return c.rel.ID != auto.ID && (targetH == 0 || c.rel.Info.ResolutionTier() < targetH)
 			},
 		}
 	default:
@@ -1147,13 +1205,13 @@ func groupStepDownTiers(cands []candidate) [][]candidate {
 	}
 	ordered := slices.Clone(cands)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		return ordered[i].rel.Info.Height > ordered[j].rel.Info.Height
+		return ordered[i].rel.Info.ResolutionTier() > ordered[j].rel.Info.ResolutionTier()
 	})
 	var tiers [][]candidate
 	for i := 0; i < len(ordered); {
-		h := ordered[i].rel.Info.Height
+		h := ordered[i].rel.Info.ResolutionTier()
 		j := i + 1
-		for j < len(ordered) && ordered[j].rel.Info.Height == h {
+		for j < len(ordered) && ordered[j].rel.Info.ResolutionTier() == h {
 			j++
 		}
 		tiers = append(tiers, ordered[i:j])
@@ -1187,6 +1245,8 @@ func slotFallbackNote(slot versionSlot, targetHeight int, rel core.Release, trie
 	switch {
 	case slot.Kind == "language" && slot.Language != "":
 		wanted = releaseparse.LanguageDisplayName(slot.Language)
+	case slot.Kind == "resolution":
+		wanted = slotLabel(slot)
 	case slot.Kind == "tier" && slot.Height > 0:
 		wanted = fmt.Sprintf("%dp", slot.Height)
 		if slot.Source != "" {
@@ -1305,7 +1365,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	titleVC := s.viewerTitleChoiceForResolve(autoReq, nil)
 	showVC := s.viewerShowChoiceForResolve(autoReq)
 	slotProfile := p.profile
-	if s.resolverCfg().OfferHigherVersions && p.slot.Kind != "alternative" {
+	if s.resolverCfg().OfferHigherVersions && p.slot.Kind != "alternative" && p.slot.Kind != "stream" {
 		if relaxed, ok := relaxedVariantProfile(p.profile, p.req.Client); ok {
 			slotProfile = relaxed
 			if ranked, _, e := s.rankCandidatesLocal(ctx, autoReq, p.sreq, relaxed, results, p.trace, p.pinID, false); e == nil {
@@ -1330,7 +1390,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	}
 	// A named tier can be fulfilled by a matching release that the menu
 	// reserved for Auto. An ordinal still needs its own ranked pick.
-	allowFulfill := slotPick.ID != "" || p.slot.Kind == "language" ||
+	allowFulfill := slotPick.ID != "" || p.slot.Kind == "language" || p.slot.Kind == "stream" ||
 		(p.req.PreferredOnly && p.slot.Kind == "tier" && p.slot.Ordinal == 0)
 	matcher := s.newSlotMatcher(p.slot, p.selected, picks, auto, titleOriginalLanguage(t))
 	if shown.ID != "" {
@@ -1354,7 +1414,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 		equivalent := releasepolicy.NewVersionFallback(offer, want)
 		matchesSlot := matcher.primary
 		matcher.primary = func(c candidate) bool {
-			if p.slot.Kind == "tier" && p.slot.Source != "" && !matchesSlot(c) {
+			if (p.slot.Kind == "resolution" || (p.slot.Kind == "tier" && p.slot.Source != "")) && !matchesSlot(c) {
 				return false
 			}
 			probe, _ := s.probedMediaFor(c.rel)
@@ -1696,7 +1756,7 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	// Auto down to the sole fitting 1080p release), Auto itself is at the same
 	// tier — never higher — and serves as the final fallback.
 	if shown.ID == "" && p.slot.Kind == "alternative" && auto.ID != "" &&
-		(matcher.targetH == 0 || auto.Info.Height == matcher.targetH || (!p.req.PreferredOnly && auto.Info.Height < matcher.targetH)) && ctx.Err() == nil {
+		(matcher.targetH == 0 || auto.Info.ResolutionTier() == matcher.targetH || (!p.req.PreferredOnly && auto.Info.ResolutionTier() < matcher.targetH)) && ctx.Err() == nil {
 		for _, c := range pool {
 			if c.rel.ID == auto.ID {
 				if res, err := tryFallback([]candidate{c}); res != nil || ctx.Err() != nil {

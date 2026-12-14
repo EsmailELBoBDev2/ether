@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -186,6 +187,8 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
+	catalogueAdmission *semaphore.Weighted
+
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
 	background       appWork
@@ -658,6 +661,12 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		return nil, startFail(openFailure(err, dbCfg.IsPostgres()), fmt.Errorf("database: %w", err))
 	}
 	a.perf.db = a.db
+	if dialect == store.Postgres {
+		// Share FIFO admission across frontends, including the catalogue work
+		// that still needs the primary pool for authorization and writes.
+		a.catalogueAdmission = semaphore.NewWeighted(store.PostgresCatalogueCapacity)
+		a.perf.catalogueReadDB = store.CatalogueReader(store.WithCatalogueRead(ctx), a.db)
+	}
 	phaseStart := time.Now()
 	phase := func(name string) {
 		a.log.Info("startup phase", "phase", name, "duration", time.Since(phaseStart))

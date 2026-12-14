@@ -3755,6 +3755,7 @@
   "m_09ad3fecb5d6a6": "Nedladdningar i dag",
   "m_09ad4113ba8bcb": "Sedd nyligen",
   "m_09b08aac4e75bf": "{duration} per kväll",
+  "m_09b0d7a2abce8f": "Fler versioner",
   "m_09b145ec2aa816": "Identifierade kapitel",
   "m_09b48184df4110": "Miniserier för dig",
   "m_09b4b90bca1cb7": "Suffix",
@@ -5987,6 +5988,7 @@
   "m_0f8d798a2e1e6b": "Inga matchningar hittades",
   "m_0f8edfd5434ec0": "Kunde inte läsa in alternativen: {error}",
   "m_0f90618417a9de": "Uppvärmning och förhämtning",
+  "m_0f90d2841a41c9": "En version per upplösning",
   "m_0f9117ecd1e50e": {
     "one": "{count} handplockad kanal inkluderad",
     "other": "{count} handplockade kanaler inkluderade"
@@ -10702,6 +10704,7 @@
   "m_1badf2d75631ed": "Allt från källorna ingår.",
   "m_1bae0313b27b44": "Använd dessa adresser oförändrade. Om värdnamnet ersätts med en IP-adress matchar inte certifikatets namn. En visad adress bevisar inte att fjärråtkomst fungerar.",
   "m_1baee3b85aee1d": "Lämna på 0 för det inbyggda beteendet.",
+  "m_1baefff12ea10a": "Visa Auto och en kopia per tillgänglig upplösning. Detta ersätter de extra kopiorna i versionsmenyn.",
   "m_1bb017459816e7": "RSS för vänners bevakningslistor",
   "m_1bb01f194b811f": "Ingen tv-tablå för de närmaste timmarna.",
   "m_1bb22174345ab2": "Från din bortaprofil",

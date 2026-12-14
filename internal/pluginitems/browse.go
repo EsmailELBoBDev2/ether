@@ -3336,7 +3336,17 @@ func buildClauseDriverSQL(c browseFacetClause, isPG bool) (string, []any) {
 		args = append(args, c.key)
 		if isPG {
 			sqlBuf.WriteString(`SELECT DISTINCT f.item_ref FROM plugin_item_fields f WHERE f.field = ?`)
-			appendPGPrefixIn(&sqlBuf, &args, "f.v_text", c.vals)
+			hashes := make([]string, len(c.vals))
+			values := make([]string, len(c.vals))
+			for i, value := range c.vals {
+				hashes[i] = "md5(?)"
+				values[i] = "?"
+				args = append(args, value)
+			}
+			sqlBuf.WriteString(` AND md5(f.v_text) IN (` + strings.Join(hashes, ", ") + `) AND f.v_text IN (` + strings.Join(values, ", ") + `)`)
+			for _, value := range c.vals {
+				args = append(args, value)
+			}
 		} else if len(c.vals) == 1 {
 			args = append(args, c.vals[0])
 			sqlBuf.WriteString(`SELECT DISTINCT f.item_ref FROM plugin_item_fields f WHERE f.field = ? AND f.v_text = ?`)

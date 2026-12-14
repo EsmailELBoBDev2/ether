@@ -460,7 +460,7 @@ func (a *App) buildAdmin() http.Handler {
 		}
 	}
 	a.startCatalogStatus()
-	console := catalogueDeadline("console", sourceOwnerContext(h))
+	console := catalogueDeadline("console", sourceOwnerContext(h), a.catalogueAdmission)
 	if a.proxyAuth != nil {
 		return console
 	}

@@ -12,10 +12,12 @@ import (
 // extractions to keyframes.
 type TrickplaySource struct {
 	// Current fences publication after the owning source changes or disappears.
-	Current   func() bool `json:"-"`
-	ReleaseID string
-	InputURL  string
-	Info      MediaInfo
+	Current func() bool `json:"-"`
+	// LocalLifetime permits independent seeks through an open local source.
+	LocalLifetime context.Context `json:"-"`
+	ReleaseID     string
+	InputURL      string
+	Info          MediaInfo
 	// AvailableUntil is the playback position already read by the client.
 	// Generators must only fill intervals at or before this point and may
 	// advance it on later calls as playback progresses.

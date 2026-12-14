@@ -21,6 +21,11 @@ type LoudnessReader interface {
 	ForSource(ctx context.Context, key core.RatingKey, source string) (core.Loudness, bool)
 }
 
+// VideoLoudnessReader answers an already measured video audio stream.
+type VideoLoudnessReader interface {
+	VideoTrackLoudness(key core.RatingKey, source string, stream int) (core.Loudness, bool)
+}
+
 // Loudness re-exports core.Loudness for frontends.
 type Loudness = core.Loudness
 

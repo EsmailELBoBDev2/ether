@@ -22,7 +22,7 @@ var _ core.VariantResolver = (*Service)(nil)
 // distinct tiers and cuts.
 const (
 	maxVariants          = core.MaxVariants
-	maxAlternativesLimit = 3
+	maxAlternativesLimit = core.MaxSameQualityAlternatives
 	maxTierVariants      = 4 // Auto plus three tiers, the picker before alternatives
 )
 
@@ -33,18 +33,24 @@ const (
 // a later load shows versions.
 func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int) ([]core.ReleaseVariant, error) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
-	if core.LocalResponse(ctx) {
+	if core.LocalResponse(ctx) || s.resolverCfg().OneVersionPerResolution {
 		// Detail responses expose stable logical choices immediately. Only
 		// the background snapshot may attach policy-checked concrete sources;
 		// a cold snapshot must never make the client's version menu disappear.
 		return s.VersionSlots(ctx, req, max, true)
 	}
 	versions, err := s.variants(ctx, req, max)
+	if err == nil && len(versions) == 0 && req.StepAside {
+		return s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+	}
 	if err == nil {
 		versions = s.cacheDetailVariants(req, max, false, versions)
 		if req.ResumePlayback {
 			s.presentResumeAuto(req, versions)
 		}
+	}
+	if err == nil {
+		versions = s.withMoreVersions(ctx, req, versions)
 	}
 	return versions, err
 }
@@ -315,7 +321,7 @@ func relaxedVariantProfile(profile core.QualityProfile, caps core.ClientCaps) (c
 	return p, true
 }
 
-// sameQualityAlternatives is the owner's setting, clamped to 0..3.
+// sameQualityAlternatives is the owner's setting, clamped to the supported range.
 func (s *Service) sameQualityAlternatives() int {
 	n := s.resolverCfg().SameQualityAlternatives
 	if n < 0 {
@@ -371,7 +377,7 @@ func qualityTier(info core.ReleaseInfo) string {
 	case info.HDR10:
 		kind = "hdr"
 	}
-	return strconv.Itoa(info.Height) + "-" + kind
+	return strconv.Itoa(info.ResolutionTier()) + "-" + kind
 }
 
 func variantKey(info core.ReleaseInfo) string {
@@ -428,7 +434,7 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 	// 4K HDR / Dolby Vision, only when this client can direct-play it.
 	if canOffer4KHDR(caps, profile) {
 		for _, c := range pool {
-			if c.rel.Info.Height >= 2160 && (c.rel.Info.HDR10 || c.rel.Info.DolbyVision) && add(c.rel, "4k", false) {
+			if c.rel.Info.ResolutionTier() >= 2160 && (c.rel.Info.HDR10 || c.rel.Info.DolbyVision) && add(c.rel, "4k", false) {
 				break
 			}
 		}
@@ -563,16 +569,17 @@ func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (c
 	found := false
 	for _, c := range pool {
 		rel := c.rel
-		if used[rel.ID] || rel.Info.Height <= 0 || rel.Info.Height > target || rel.Info.Height < 720 {
+		tier := rel.Info.ResolutionTier()
+		if used[rel.ID] || tier > target || tier < 720 {
 			continue
 		}
 		if rel.Info.HDR10 || rel.Info.DolbyVision {
 			continue
 		}
 		sc := 0.0 // ties keep the pool's rank order
-		if rel.Info.Height == target {
+		if tier == target {
 			sc += 100
-		} else if rel.Info.Height == 720 {
+		} else if tier == 720 {
 			sc += 60
 		}
 		switch rel.Info.VideoCodec {

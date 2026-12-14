@@ -83,7 +83,7 @@ func builtinFormatMatches(rel core.Release, profile core.QualityProfile, caps co
 		}
 		// A 2160p remux is a UHD disc, which carries HDR10 even when the
 		// name does not say so.
-		if profile.AllowHDR && (info.HDR10 || info.DolbyVision || (info.Height >= 2160 && info.Source == core.SourceRemux)) {
+		if profile.AllowHDR && (info.HDR10 || info.DolbyVision || (info.ResolutionTier() == 2160 && info.Source == core.SourceRemux)) {
 			add(core.FormatHDR)
 		}
 	}

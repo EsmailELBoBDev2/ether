@@ -416,6 +416,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       searchCacheTtl: "6h0m0s",
       unavailableCooloff: "24h0m0s",
       maxCandidates: 3,
+      oneVersionPerResolution: false,
       sameQualityAlternatives: 1,
       offerHigherVersions: false,
       languageVersions: false,
@@ -2658,8 +2659,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   // ---- Cluster -----------------------------------------------------------------------
 
-  // Live-copy inventory of a freshly migrated queue/040-postgres-direct SQLite database.
-  const moveTableTotal = 546;
+  // Transferable tables in the v0.4 SQLite schema, measured after all migrations.
+  const moveTableTotal = 547;
   const moveCopyStarts = 1200;
   const moveVerifyStarts = 4300;
   let standalonePostgres = opts.databaseMove === "success" || opts.databaseMove === "standalone";

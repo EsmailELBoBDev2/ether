@@ -347,8 +347,11 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				// so a warm-up that needs a search can join the same work.
 				// Plugin items resolve through their plugin rather than the
 				// built-in catalogue search cache or detail prewarmer.
-				if !playProbed && !s.isExpKindKey(t.Key) {
-					if variants := s.svc().variants; pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key) && variants != nil {
+				variants := s.svc().variants
+				policy, _ := variants.(frontend.VersionDiscoveryPolicy)
+				pr.versionDiscoveryOnPlay = policy != nil && policy.VersionDiscoveryOnPlay(ctx, pr.User, t)
+				if !playProbed && !s.isExpKindKey(t.Key) && !pr.versionDiscoveryOnPlay {
+					if pr.User != nil && s.detailSearchAllowed(pr) && !s.detailBurst(pr, t.Key) && variants != nil {
 						// Repeated metadata fetches while the same page is being
 						// watched must not retry a failed search on every fetch.
 						watchKey := fmt.Sprintf("%d|%s|%d", pr.User.ID, pr.ClientID, t.Key)

@@ -101,7 +101,11 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 			offers.RememberVersionOffer(scope, handle, v)
 		}
 		source := i.versionMediaSourceDTO(handle, v)
-		source["Name"] = quality.DistinctVersionLabel(quality.VariantLabel(v), usedLabels)
+		label := quality.VariantLabel(v)
+		if v.ID == frontend.MoreVersionsSelector {
+			label = quality.MoreVersionsLabel(scope.Device.Language)
+		}
+		source["Name"] = quality.DistinctVersionLabel(label, usedLabels)
 		i.mediaSourceDialect(source)
 		i.jellyfinMediaSourceDTO(source, v.Info, false)
 		applyLanguageVersionAudioDefault(source, v.Info, v.ID)

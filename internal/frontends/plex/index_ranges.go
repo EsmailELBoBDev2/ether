@@ -150,6 +150,10 @@ func (s *Server) servePreviewIndex(w http.ResponseWriter, r *http.Request, key f
 			if !ok || len(jpeg) > previewIndexImageBytes {
 				if first == last {
 					if s.previewSource(r.Context(), ps, true, &at) {
+						if frame, ready := s.trickplayFrame(cacheKey, at); ready && len(frame) <= previewIndexImageBytes {
+							idx.frames[int(i)] = frame
+							continue
+						}
 						// A frame range may be an optional JPEG-size probe.
 						// A missing image must not invalidate the BIF offer.
 						w.Header().Set("Cache-Control", "no-store")

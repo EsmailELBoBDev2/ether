@@ -492,6 +492,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	}
 	r.control.listeners.log = a.log.With("component", "frontend-listeners")
 	r.control.listeners.perf = a.perf
+	r.control.listeners.catalogueAdmission = a.catalogueAdmission
 	r.control.listeners.trustedProxies = a.trustedProxyPrefixes
 	r.control.listeners.discovery = newSharedDiscovery(r.ctx)
 	r.control.listeners.discoveryEndpoint = r.discoveryEndpoint

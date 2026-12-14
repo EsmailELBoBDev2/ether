@@ -3755,6 +3755,7 @@
   "m_09ad3fecb5d6a6": "Downloads heute",
   "m_09ad4113ba8bcb": "Kürzlich gesehen",
   "m_09b08aac4e75bf": "{duration} pro Abend",
+  "m_09b0d7a2abce8f": "Weitere Versionen",
   "m_09b145ec2aa816": "Erkannte Kapitel",
   "m_09b48184df4110": "Miniserien für dich",
   "m_09b4b90bca1cb7": "Suffix",
@@ -5987,6 +5988,7 @@
   "m_0f8d798a2e1e6b": "Keine Treffer gefunden",
   "m_0f8edfd5434ec0": "Optionen konnten nicht geladen werden: {error}",
   "m_0f90618417a9de": "Vorwärmen und Prefetch",
+  "m_0f90d2841a41c9": "Eine Version pro Auflösung",
   "m_0f9117ecd1e50e": {
     "one": "{count} handverlesener Kanal enthalten",
     "other": "{count} handverlesene Kanäle enthalten"
@@ -10702,6 +10704,7 @@
   "m_1badf2d75631ed": "Alles aus den Quellen ist enthalten.",
   "m_1bae0313b27b44": "Verwenden Sie diese Adressen unverändert. Wenn Sie den Hostnamen durch eine IP-Adresse ersetzen, stimmt der Zertifikatsname nicht überein. Eine aufgeführte Adresse bestätigt nicht, dass der Fernzugriff funktioniert.",
   "m_1baee3b85aee1d": "Bei 0 lassen für das integrierte Verhalten.",
+  "m_1baefff12ea10a": "Zeigt Auto und je eine Kopie pro verfügbarer Auflösung. Diese Auswahl ersetzt zusätzliche Kopien im Versionsmenü.",
   "m_1bb017459816e7": "Merklisten-RSS von Freunden",
   "m_1bb01f194b811f": "Kein Programmführer für die nächsten Stunden.",
   "m_1bb22174345ab2": "Aus deinem Profil für unterwegs",

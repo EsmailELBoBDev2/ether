@@ -380,6 +380,9 @@ func (s *Service) includeVideoCopyVersion(ctx context.Context, req core.ResolveR
 			}
 		}
 	}
+	if versions[0].FixedLabel {
+		return versions
+	}
 	if !hasCopy {
 		if limit <= 0 || limit > core.MaxVariants {
 			limit = core.MaxVariants
@@ -434,8 +437,8 @@ func (s *Service) preferReadyVelaVideoCopy(ctx context.Context, req core.Resolve
 	var rest []candidate
 	for _, c := range cands {
 		if c.knownVideoCopy() && c.rel.Info.Edition == lead.rel.Info.Edition && c.bandwidth >= lead.bandwidth &&
-			(c.rel.Info.Height >= 720 || c.rel.Info.Height == lead.rel.Info.Height) &&
-			(videoOff || c.rel.Info.Height >= lead.rel.Info.Height) &&
+			(c.rel.Info.ResolutionTier() >= 720 || c.rel.Info.ResolutionTier() == lead.rel.Info.ResolutionTier()) &&
+			(videoOff || c.rel.Info.ResolutionTier() >= lead.rel.Info.ResolutionTier()) &&
 			sameDevicePreferenceBand(c, lead, true) && c.policy.Fallback <= lead.policy.Fallback &&
 			(!lead.localFirst || c.localFirst) &&
 			c.keys.sourceBand <= lead.keys.sourceBand &&

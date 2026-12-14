@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/kindstream"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -205,8 +207,9 @@ func (a *App) kindSourceFunc() func(context.Context, *core.Viewer, core.RatingKe
 		}
 		liveApp := core.LiveApp(ctx)
 		in := &core.KindInput{
-			Title:    &title,
-			SourceID: key.String(),
+			Title:       &title,
+			SourceID:    key.String(),
+			StoredMedia: resolver.StoredFileMedia(ctx, viewer, key),
 			AwaitSource: func(ctx context.Context) (context.Context, error) {
 				return resolver.AwaitKindSource(ctx, viewer, key, kindAccept)
 			},
@@ -278,6 +281,14 @@ func wrapKindMediaSource(media *frontend.KindMedia, releaseID string) core.Media
 		inner:     inner,
 		releaseID: releaseID,
 	}
+	localReader := media.ReaderAt
+	if wrapped, ok := localReader.(interface{ UnwrapByteSource() kindstream.ByteSource }); ok {
+		localReader = wrapped.UnwrapByteSource()
+	}
+	if local, ok := localReader.(kindFileIdentity); ok {
+		return &kindFileMediaSource{kindMediaSource: base, kindFileIdentity: local}
+	}
+
 	if avs, ok := inner.(core.ArchiveVolumeSource); ok {
 		arch := &kindMediaSourceArchive{kindMediaSource: base, avs: avs}
 		if sd, ok := inner.(core.SourceDeliveryReporter); ok {
@@ -307,6 +318,16 @@ func wrapKindMediaSource(media *frontend.KindMedia, releaseID string) core.Media
 	}
 }
 
+type kindFileIdentity interface {
+	LocalFile() *os.File
+	LocalFilePath() string
+}
+
+type kindFileMediaSource struct {
+	*kindMediaSource
+	kindFileIdentity
+}
+
 // kindMediaSource adapts a frontend.KindMedia (a byte-addressable plugin
 // stream) into a core.MediaSource so the playback session pipeline can probe
 // and encode it like any other source.
@@ -315,6 +336,8 @@ type kindMediaSource struct {
 	inner     any
 	releaseID string
 }
+
+func (k *kindMediaSource) StoredMedia() *core.MediaInfo { return k.media.StoredMedia }
 
 func (k *kindMediaSource) ReadAt(p []byte, off int64) (int, error) { return k.media.ReadAt(p, off) }
 func (k *kindMediaSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {

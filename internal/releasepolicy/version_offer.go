@@ -80,7 +80,7 @@ func versionVideoFacts(rel core.Release, info core.MediaInfo) (tier, band int, h
 			return core.ResolutionTier(video.Width, video.Height), core.ResolutionTier(0, video.Height), VideoDynamicRange(video)
 		}
 	}
-	tier = core.ResolutionTier(0, rel.Info.Height)
+	tier = rel.Info.ResolutionTier()
 	hdr = "sdr"
 	name := strings.ToUpper(rel.Name)
 	switch {

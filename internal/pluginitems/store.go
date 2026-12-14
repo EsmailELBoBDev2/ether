@@ -141,7 +141,7 @@ func scanItemRowExtra(sc rowScanner, extra ...any) (core.KindItem, core.LibraryI
 }
 
 func (s *Service) queryItems(ctx context.Context, query string, args []any, hydrateArt bool) ([]core.KindItem, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := store.CatalogueReader(ctx, s.db).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -3878,6 +3878,17 @@ func candidatesHoldSource(saved core.PlayableSource, cands []core.PlayableSource
 // ref and optional partIdx. If a negative cache entry is active, it returns
 // (nil, true, core.ErrNotAvailable).
 func (s *Service) GetPartCandidates(ctx context.Context, ref core.ItemRef, partIdx *int) ([]core.PlayableSource, bool, error) {
+	return s.partCandidates(ctx, ref, partIdx, false)
+}
+
+// GetPartCandidatesForMetadata includes expired positive cache entries. A
+// metadata reader may verify local file facts against them without reusing
+// the candidate for playback.
+func (s *Service) GetPartCandidatesForMetadata(ctx context.Context, ref core.ItemRef, partIdx *int) ([]core.PlayableSource, bool, error) {
+	return s.partCandidates(ctx, ref, partIdx, true)
+}
+
+func (s *Service) partCandidates(ctx context.Context, ref core.ItemRef, partIdx *int, allowExpired bool) ([]core.PlayableSource, bool, error) {
 	nowUnix := s.now().Unix()
 	var (
 		candidatesJSON string
@@ -3893,7 +3904,7 @@ func (s *Service) GetPartCandidates(ctx context.Context, ref core.ItemRef, partI
 		}
 		return nil, false, err
 	}
-	if expiresAt <= nowUnix || negative == firstTrackMiss {
+	if (expiresAt <= nowUnix && (!allowExpired || negative != 0)) || negative == firstTrackMiss {
 		return nil, false, nil
 	}
 	if negative != 0 {

@@ -61,20 +61,21 @@ func (p TrackPreferences) originalSeriesLanguage(ctx context.Context, key core.R
 
 // AudioFilters applies the viewer's rules for the selected stream's channel
 // count. Missing preferences return no filters; lookup failures are reported.
-func (p TrackPreferences) AudioFilters(ctx context.Context, viewer *core.User, info core.MediaInfo, selected TrackSelection) ([]string, error) {
+func (p TrackPreferences) AudioFilters(ctx context.Context, viewer *core.User, info core.MediaInfo, selected TrackSelection, processing ...frontend.AudioProcessing) ([]string, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
-	if p.Source == nil || viewer == nil {
-		return nil, nil
-	}
-	rules, err := p.Source.GetRules(ctx, viewer.ID)
-	if err != nil {
-		return nil, err
+	var rules trackprefs.Rules
+	var err error
+	if p.Source != nil && viewer != nil {
+		rules, err = p.Source.GetRules(ctx, viewer.ID)
 	}
 	channels := 0
 	if selected.Audio >= 0 && selected.Audio < len(info.Streams) {
 		channels = info.Streams[selected.Audio].Channels
 	}
-	return rules.AudioFilters(channels), nil
+	if len(processing) > 0 {
+		return rules.AudioFiltersForPlayback(channels, processing[0]), err
+	}
+	return rules.AudioFilters(channels), err
 }
 
 // TextForImageSubtitle is a text track that can stand in for the image

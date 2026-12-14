@@ -3847,6 +3847,7 @@
   "m_09ad3fecb5d6a6": "Téléchargements aujourd’hui",
   "m_09ad4113ba8bcb": "Vu récemment",
   "m_09b08aac4e75bf": "{duration} par soir",
+  "m_09b0d7a2abce8f": "Plus de versions",
   "m_09b145ec2aa816": "Chapitres détectés",
   "m_09b48184df4110": "Des mini-séries pour vous",
   "m_09b4b90bca1cb7": "Suffixe",
@@ -6130,6 +6131,7 @@
   "m_0f8d798a2e1e6b": "Aucune correspondance trouvée",
   "m_0f8edfd5434ec0": "Impossible de charger les choix : {error}",
   "m_0f90618417a9de": "Préparation et préchargement",
+  "m_0f90d2841a41c9": "Une version par résolution",
   "m_0f9117ecd1e50e": {
     "many": "{count} chaînes choisies manuellement incluses",
     "one": "{count} chaîne choisie manuellement incluse",
@@ -10955,6 +10957,7 @@
   "m_1badf2d75631ed": "Tout ce qui vient des sources est inclus.",
   "m_1bae0313b27b44": "Utilisez ces adresses sans les modifier. Remplacer le nom d’hôte par une adresse IP provoque une erreur de correspondance du nom du certificat. Une adresse affichée ne prouve pas que l’accès distant fonctionne.",
   "m_1baee3b85aee1d": "Laissez à 0 pour le comportement intégré.",
+  "m_1baefff12ea10a": "Affiche Auto et une copie par résolution disponible. Cette option remplace les copies supplémentaires dans le menu des versions.",
   "m_1bb017459816e7": "RSS des listes de suivi des amis",
   "m_1bb01f194b811f": "Aucun guide des programmes pour les prochaines heures.",
   "m_1bb22174345ab2": "Depuis votre profil hors de chez soi",

@@ -446,6 +446,7 @@ const listCast = 3
 const episodeAirStampSQL = "COALESCE(p.air_ts,CASE WHEN e.earliest_ts=t.released_ts THEN 0 ELSE t.released_ts END)"
 
 func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx map[core.RatingKey][]int, args []any, set factSet) error {
+	keys := args
 	ph, args := c.hydrationKeys(args)
 	// The first part names the columns the outer select reads.
 	var parts []string
@@ -456,23 +457,56 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 		}
 		parts = append(parts, `SELECT `+key+`, `+tag+`, `+a+`, `+b+`, `+c+`, `+d+`, `+e+`, `+f+`, `+g+`, `+extra+` FROM `+from)
 	}
+	pg := store.DialectOf(c.db) == store.Postgres
+	keyedParts := make(map[int][]any, 2)
+	// An array of keys supplies a single index condition, without turning
+	// the JSON values into a join that can scan an entire fact table.
+	keyedWhere := func(col string, keyList []core.RatingKey) string {
+		keyedParts[len(parts)] = []any{ratingKeyJSON(keyList)}
+		return col + " = ANY(ARRAY(SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))))"
+	}
+
 	if set&factEpisodeAirLoaded == 0 {
-		for i := range items {
-			if items[i].Type == core.TypeEpisode {
-				titles := "catalog_titles t"
-				if store.DialectOf(c.db) == store.SQLite {
-					// With JSON-bound keys SQLite can prefer a type index and
-					// walk every episode. key is the rowid (INTEGER PRIMARY KEY).
-					titles += " NOT INDEXED"
+		var episodes []core.RatingKey
+		if pg {
+			for _, arg := range keys {
+				key := core.RatingKey(arg.(int64))
+				if items[idx[key][0]].Type == core.TypeEpisode {
+					episodes = append(episodes, key)
 				}
-				part("t.key", "'episode_air'", "CAST("+episodeAirStampSQL+" AS TEXT)", "''", "''", "''", "''", "''", "''", "''",
-					titles+` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key WHERE t.type='episode' AND t.key IN (`+ph+`)`)
-				break
+			}
+		} else {
+			for i := range items {
+				if items[i].Type == core.TypeEpisode {
+					episodes = append(episodes, items[i].Key)
+					break
+				}
+			}
+		}
+		if len(episodes) > 0 {
+			joins := ` LEFT JOIN catalog_episode_provider_air p ON p.key=t.key LEFT JOIN catalog_episode_release e ON e.key=t.key`
+			stamp := "CAST(" + episodeAirStampSQL + " AS TEXT)"
+			if pg {
+				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
+					`catalog_titles t`+joins+` WHERE t.type='episode' AND `+keyedWhere("t.key", episodes))
+			} else {
+				// With JSON-bound keys SQLite can prefer a type index and
+				// walk every episode. key is the rowid (INTEGER PRIMARY KEY).
+				part("t.key", "'episode_air'", stamp, "''", "''", "''", "''", "''", "''", "''",
+					`catalog_titles t NOT INDEXED`+joins+` WHERE t.type='episode' AND t.key IN (`+ph+`)`)
 			}
 		}
 	}
 	if set&factTrailers != 0 {
-		part("key", "'trailer'", "name", "url", "''", "''", "''", "''", "''", "''", `catalog_remote_trailers WHERE key IN (`+ph+`)`)
+		from := `catalog_remote_trailers WHERE key IN (` + ph + `)`
+		if pg {
+			ratings := make([]core.RatingKey, len(keys))
+			for i, arg := range keys {
+				ratings[i] = core.RatingKey(arg.(int64))
+			}
+			from = `catalog_remote_trailers WHERE ` + keyedWhere("key", ratings)
+		}
+		part("key", "'trailer'", "name", "url", "''", "''", "''", "''", "''", "''", from)
 	}
 	array, tuple := "json_group_array", "json_array"
 	if store.DialectOf(c.db) == store.Postgres {
@@ -524,8 +558,12 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 	}
 	q := "SELECT key, tag, a, b, c, d, e, f, g, extra FROM (\n" + strings.Join(parts, "\nUNION ALL\n") + "\n) AS facts"
 	bound := make([]any, 0, len(args)*len(parts))
-	for range parts {
-		bound = append(bound, args...)
+	for i := range parts {
+		partArgs, keyed := keyedParts[i]
+		if !keyed {
+			partArgs = args
+		}
+		bound = append(bound, partArgs...)
 	}
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, bound...)
 	if err != nil {
@@ -1871,7 +1909,7 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		needAt = append(needAt, i)
 	}
 	rank := rankProjectionFrom(ctx)
-	listDisplay, _ := ctx.Value(listDisplayFactsKey{}).(bool)
+	displayFacts, listDisplay := ctx.Value(listDisplayFactsKey{}).(factSet)
 	partial := map[core.RatingKey]bool{}
 	if len(needAt) > 0 && rank != nil {
 		// A ranking window's titles: the projection, then in full each one
@@ -1901,7 +1939,7 @@ func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rows
 		}
 		facts := factsFull
 		if listDisplay {
-			facts = factsVisibility
+			facts = displayFacts
 		}
 		if err := c.hydrateTitleFacts(ctx, need, facts); err != nil {
 			return nil, err

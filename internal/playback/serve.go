@@ -1199,12 +1199,17 @@ func (m *Manager) serveLoopback(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			stop := context.AfterFunc(preview.ctx, cancel)
 			defer stop()
+			if preview.local {
+				ctx = context.WithValue(ctx, indexedPreviewReadKey{}, true)
+				_, rerr, werr := m.copyFrom(ctx, scopedReadBudgetWriter{Writer: w, job: preview}, g, start, length, count, true)
+				return errors.Join(rerr, werr)
+			}
 			if preview.subtitle {
 				if preview.transportSubtitle && length <= core.SubtitleWindowRangeSize {
 					ctx = core.WithSubtitleWindowRead(ctx)
 				}
 				began := time.Now()
-				n, rerr, werr := m.copyFrom(ctx, subtitleBudgetWriter{Writer: w, job: preview}, g, start, length, count, true)
+				n, rerr, werr := m.copyFrom(ctx, scopedReadBudgetWriter{Writer: w, job: preview}, g, start, length, count, true)
 				err := errors.Join(rerr, werr)
 				if m.opts.TracePlayback {
 					m.log.Info("subtitle window source range", "session", s.id, "offset", start, "length", length,

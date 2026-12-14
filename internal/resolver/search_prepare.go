@@ -97,7 +97,7 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 	}
 	unboundSlot := explicitSlot && preferredID == ""
 	slot, validSlot := parseVersionSlot(req.Prefer)
-	progressiveSlot := unboundSlot && validSlot && playbackSearch(ctx)
+	progressiveSlot := unboundSlot && validSlot && req.Prefer != core.MoreVersionsSelector && playbackSearch(ctx)
 	// The progressive search detaches from the caller's admission context.
 	// Keep cache-only preparation on that context so it cannot search live.
 	p := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,

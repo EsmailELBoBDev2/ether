@@ -3755,6 +3755,7 @@
   "m_09ad3fecb5d6a6": "Nedlastinger i dag",
   "m_09ad4113ba8bcb": "Sett nylig",
   "m_09b08aac4e75bf": "{duration} per kveld",
+  "m_09b0d7a2abce8f": "Flere versjoner",
   "m_09b145ec2aa816": "Oppdagede kapitler",
   "m_09b48184df4110": "Miniserier for deg",
   "m_09b4b90bca1cb7": "Suffiks",
@@ -5987,6 +5988,7 @@
   "m_0f8d798a2e1e6b": "Ingen treff funnet",
   "m_0f8edfd5434ec0": "Kunne ikke laste inn valgene: {error}",
   "m_0f90618417a9de": "Forvarming og forhåndshenting",
+  "m_0f90d2841a41c9": "Én versjon per oppløsning",
   "m_0f9117ecd1e50e": {
     "one": "{count} håndplukket kanal inkludert",
     "other": "{count} håndplukkede kanaler inkludert"
@@ -10702,6 +10704,7 @@
   "m_1badf2d75631ed": "Alt fra kildene er inkludert.",
   "m_1bae0313b27b44": "Bruk disse adressene uendret. Hvis vertsnavnet erstattes med en IP-adresse, samsvarer ikke sertifikatnavnet. En oppført adresse bekrefter ikke at ekstern tilgang fungerer.",
   "m_1baee3b85aee1d": "La stå på 0 for innebygd oppførsel.",
+  "m_1baefff12ea10a": "Vis Auto og én kopi i hver tilgjengelige oppløsning. Dette erstatter de ekstra kopiene i versjonsmenyen.",
   "m_1bb017459816e7": "RSS for venners se-lister",
   "m_1bb01f194b811f": "Ingen programguide for de neste timene.",
   "m_1bb22174345ab2": "Fra borteprofilen din",

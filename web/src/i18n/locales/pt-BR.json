@@ -3847,6 +3847,7 @@
   "m_09ad3fecb5d6a6": "Downloads hoje",
   "m_09ad4113ba8bcb": "Visto recentemente",
   "m_09b08aac4e75bf": "{duration} por noite",
+  "m_09b0d7a2abce8f": "Mais versões",
   "m_09b145ec2aa816": "Capítulos detectados",
   "m_09b48184df4110": "Minisséries para você",
   "m_09b4b90bca1cb7": "Sufixo",
@@ -6130,6 +6131,7 @@
   "m_0f8d798a2e1e6b": "Nenhuma correspondência encontrada",
   "m_0f8edfd5434ec0": "Não foi possível carregar as opções: {error}",
   "m_0f90618417a9de": "Aquecimento e pré-busca",
+  "m_0f90d2841a41c9": "Uma versão por resolução",
   "m_0f9117ecd1e50e": {
     "many": "{count} canais escolhidos manualmente incluídos",
     "one": "{count} canal escolhido manualmente incluído",
@@ -10959,6 +10961,7 @@
   "m_1badf2d75631ed": "Tudo das fontes está incluído.",
   "m_1bae0313b27b44": "Use estes endereços sem alterações. Substituir o nome do host por um endereço IP causa uma incompatibilidade com o nome do certificado. Um endereço listado não comprova que o acesso remoto funciona.",
   "m_1baee3b85aee1d": "Deixe em 0 para o comportamento integrado.",
+  "m_1baefff12ea10a": "Mostra Auto e uma cópia por resolução disponível. Esta opção substitui as cópias extras no menu de versões.",
   "m_1bb017459816e7": "RSS da lista para assistir dos amigos",
   "m_1bb01f194b811f": "Sem guia de programação para as próximas horas.",
   "m_1bb22174345ab2": "Do seu perfil fora de casa",

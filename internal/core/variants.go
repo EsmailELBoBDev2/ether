@@ -50,6 +50,8 @@ type ReleaseVariant struct {
 	// Label is the viewer-facing name, e.g. "4K Dolby Vision Remux" or
 	// "1080p WEB-DL (High Compatibility)".
 	Label string `json:"label"`
+	// FixedLabel keeps a configured menu name when release facts are refreshed.
+	FixedLabel bool `json:"fixedLabel,omitempty"`
 	// Edition is the cut, e.g. "Director's Cut", "Extended", "IMAX"; empty
 	// for the theatrical/unspecified cut.
 	Edition string `json:"edition,omitempty"`
@@ -105,6 +107,9 @@ func (v ReleaseVariant) DisplayBitrateKbps(runtime time.Duration) int {
 // and Plex front end share this bound for tier/cut selection and balanced
 // alternatives across resolutions.
 const MaxVariants = 7
+
+// MaxSameQualityAlternatives is the maximum value of the owner’s alternatives setting.
+const MaxSameQualityAlternatives = 5
 
 // VariantResolver lists distinct candidate releases of a title for a client,
 // best first, without health-checking every one of them. Implemented by

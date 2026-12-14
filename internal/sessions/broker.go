@@ -61,7 +61,8 @@ type BrokerDeps struct {
 	// LookupVersionRelease retrieves title-scoped metadata for a stored release.
 	LookupVersionRelease func(core.RatingKey, string) (core.Release, bool)
 	// ProjectVersionSlots reconstructs the cheap list projection on a play request.
-	ProjectVersionSlots func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
+	ProjectVersionSlots    func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
+	VersionDiscoveryOnPlay func(context.Context, frontend.Protocol, *core.Viewer, *core.Title) bool
 	// SelectScopedTracks receives the authenticated device as well. If present,
 	// it replaces SelectTracks and must preserve the unscoped behavior.
 	SelectScopedTracks func(context.Context, *core.Viewer, core.Device, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
@@ -2967,6 +2968,12 @@ func (b *Broker) clientOpeningBudget(ps *core.PlaySession, req frontend.PlanRequ
 		if link := estimate.ClientOpeningBudgetKbps(ps); link >= 1000 {
 			cap, measured = link, true
 		}
+	}
+	// An inferred opening ceiling would replace a compatible Dolby Vision
+	// copy with an encode that cannot carry Dolby Vision metadata. Keep the
+	// copy unless a measured connection or a separate delivery policy limits it.
+	if !measured && transcode.OutputDynamicRange(info, dec) == "dv" {
+		return 0, 0, false
 	}
 	// The opening runs before this play can report goodput. With no recent
 	// sample, compare the copy peak with the normal UHD opening ceiling.

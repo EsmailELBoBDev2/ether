@@ -155,7 +155,7 @@ func specMatch(s compiledSpec, r core.Release, original string) (bool, error) {
 	case "EditionSpecification":
 		return s.re.MatchString(r.Info.Edition)
 	case "ResolutionSpecification":
-		return r.Info.Height == int(value), nil
+		return r.Info.MatchesResolution(int(value)), nil
 	case "SourceSpecification":
 		if s.sonarr {
 			// Sonarr's source enum: Unknown=0, Television=1, TelevisionRaw=2,

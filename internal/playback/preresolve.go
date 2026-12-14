@@ -1110,8 +1110,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if caps.BroadcastBitrateKbps > 0 {
 				file := res.Release
 				file.Size, file.Info.FullSeason = info.Size, false
-				if video := info.Video(); video != nil && video.Height > file.Info.Height {
-					file.Info.Height = video.Height
+				if video := info.Video(); video != nil {
+					file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 				}
 				if !m.channelSourceAllowed(session, file) {
 					return false
@@ -1334,8 +1334,8 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 			if !pinned && caps.BroadcastBitrateKbps > 0 {
 				file := res.Release
 				file.Size, file.Info.FullSeason = generation.src.Size(), false
-				if video := generation.infoSnapshot().Video(); video != nil && video.Height > file.Info.Height {
-					file.Info.Height = video.Height
+				if video := generation.infoSnapshot().Video(); video != nil {
+					file.Info.Height = max(file.Info.Height, core.ResolutionTier(video.Width, video.Height))
 				}
 				if !m.channelSourceAllowed(session, file) {
 					m.dropGeneration(generation)

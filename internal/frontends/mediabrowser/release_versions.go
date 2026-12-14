@@ -46,11 +46,14 @@ const (
 // The resolver returns nil (nothing to wait for) when results are cached,
 // a search is cooling off, or both refill slots are busy. The caller can
 // reread the menu from cache if no wait was needed or the refill finished.
-func (i *instance) refillDetailSearch(r *http.Request, title frontend.Title) bool {
+func (i *instance) refillDetailSearch(r *http.Request, viewer *frontend.Viewer, title frontend.Title) bool {
 	if i.host.Editions == nil || r == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") {
 		return false
 	}
 	if !title.Released.IsZero() && title.Released.After(time.Now()) {
+		return false
+	}
+	if policy, ok := i.host.Editions.(frontend.VersionDiscoveryPolicy); ok && policy.VersionDiscoveryOnPlay(i.identityContext(r), viewer, &title) {
 		return false
 	}
 	t := title
@@ -203,6 +206,9 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 	}
 	source := i.versionMediaSourceDTO(handle, v)
 	source["Name"] = mediaSourceName(v)
+	if v.ID == frontend.MoreVersionsSelector {
+		source["Name"] = quality.MoreVersionsLabel(scope.Device.Language)
+	}
 	i.mediaSourceDialect(source)
 	if i.protocol == "emby" {
 		i.embyMediaSourceDTO(source, ids.RatingKeyGUID(key), v.Info)
@@ -606,7 +612,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	var defaultSource map[string]any
 	scope, scopeErr := i.versionScope(r, v)
 	if releaseID == "" && len(d.Versions) == 0 && scopeErr == nil {
-		i.refillDetailSearch(r, d.Title)
+		i.refillDetailSearch(r, v, d.Title)
 		defaultSource = i.defaultMediaSource(r, v, token, key)
 		if versionSources := i.releaseVersionSources(r, scope, key, d.Title, defaultSource); versionSources != nil {
 			return versionSources
@@ -614,7 +620,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	}
 	if releaseID == "" && scopeErr == nil && v != nil && scope.Device.ID != "" &&
 		len(d.Versions) > 0 && strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) &&
-		!frontend.DetailBurst(v.ID, scope.Device.ID, d.Title.Key) && i.refillDetailSearch(r, d.Title) &&
+		!frontend.DetailBurst(v.ID, scope.Device.ID, d.Title.Key) && i.refillDetailSearch(r, v, d.Title) &&
 		slices.ContainsFunc(d.Versions, func(version frontend.Version) bool {
 			return version.ReleaseID == "" || strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix)
 		}) {

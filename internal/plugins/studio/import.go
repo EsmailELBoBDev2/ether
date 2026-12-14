@@ -26,8 +26,8 @@ func (s *Studio) ImportPlugin(ctx context.Context, pluginID string) (*Project, e
 	if s.mgr == nil {
 		return nil, fmt.Errorf("studio: plugin manager is not configured")
 	}
-	if p := s.newestDraftFor(pluginID); p != nil {
-		return p, nil
+	if p, err := s.importDraft(pluginID); p != nil || err != nil {
+		return p, err
 	}
 	rec, err := s.mgr.Get(ctx, pluginID)
 	if err != nil {
@@ -56,19 +56,14 @@ func (s *Studio) ImportPlugin(ctx context.Context, pluginID string) (*Project, e
 	}
 }
 
-func (s *Studio) newestDraftFor(pluginID string) *Project {
+func (s *Studio) importDraft(pluginID string) (*Project, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var best *Project
-	for _, p := range s.projects {
-		if p.PluginID == pluginID && (best == nil || p.UpdatedAt.After(best.UpdatedAt)) {
-			best = p
-		}
+	p, err := s.draftForPluginLocked(pluginID)
+	if p == nil {
+		return nil, err
 	}
-	if best == nil {
-		return nil
-	}
-	return cloneProject(best)
+	return cloneProject(p), nil
 }
 
 func templateFor(m plugins.Manifest, addonOf string) string {
@@ -144,28 +139,10 @@ func (s *Studio) createFromFiles(ctx context.Context, name, pluginID, template, 
 			defaultPage = pages[0].Key
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.seq++
-	projID := pluginID
-	for s.projects[projID] != nil {
-		s.seq++
-		projID = fmt.Sprintf("%s-%d", pluginID, s.seq)
-	}
-	now := s.now()
-	p := &Project{
-		ID: projID, Template: template, Name: name, PluginID: pluginID, AddonOf: addonOf,
-		Installed: installed, Files: merged, Shadow: true, Settings: map[string]any{},
-		Diagnostics: comp.Diagnostics, DefaultPage: defaultPage, CreatedAt: now, UpdatedAt: now,
-		kv: map[string][]byte{}, calls: []plugins.CallRecord{}, logs: []string{},
-		journal: []plugins.JournalEntry{}, collections: map[string]json.RawMessage{},
-		watchState: map[string]bool{},
-	}
-	if err := s.persistLocked(ctx, p); err != nil {
-		return nil, err
-	}
-	s.setProjectLocked(p)
-	return cloneProject(p), nil
+	return s.createDraft(ctx, &Project{
+		Template: template, Name: name, PluginID: pluginID, AddonOf: addonOf,
+		Installed: installed, Files: merged, Diagnostics: comp.Diagnostics, DefaultPage: defaultPage,
+	})
 }
 
 // addonProjectFiles writes the native plugin equivalent of an add-on: its

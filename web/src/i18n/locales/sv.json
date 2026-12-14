@@ -3552,6 +3552,7 @@
   "m_093108a36cfeb1": "Utgåvetypen.",
   "m_0931cd10fc2286": "STARTTLS (vanligtvis 587)",
   "m_0931f6c8f585c5": "Nyckelord",
+  "m_0932b770d73de1": "Det gick inte att spara de här inställningarna.",
   "m_0933839a7171d6": "Senaste fel {when}",
   "m_0933f18fb2cb6b": {
     "one": "Det gick inte att importera {count} tittare från Plex",
@@ -5801,6 +5802,7 @@
   "m_0f32bc5a30458e": "Det här biblioteket har titlar som gränsen {rating} döljer",
   "m_0f3386bd810cf4": "Starta uppspelningen innan Usenet-kontrollen är klar",
   "m_0f364717d4ba79": "Ändringar som inte har sparats: {settings}",
+  "m_0f368e99ff729e": "Flera utkast använder detta tilläggs-ID. Öppna utkastet från listan i Studio.",
   "m_0f3772f9b14afa": "Finjustera",
   "m_0f3777a17b2bb3": "Bytte till konvertering med processorn så att uppspelningen fortsatte",
   "m_0f386fcfecaa27": "Ström för en kanal",
@@ -11616,6 +11618,7 @@
   "m_1e468132aa1882": "Diagram",
   "m_1e468806073018": "Inga enheter.",
   "m_1e468d2efbfa0c": "Förhandsvisa mallen {name}",
+  "m_1e47123020f03b": "Ett annat utkast använder redan detta tilläggs-ID.",
   "m_1e4771958aa129": "Tittarens startsida visar bara de rader du kryssar i.",
   "m_1e47ed296567ab": "Panelens adress (t.ex. {example}), eller klistra in en fullständig Xtream-länk för att fylla i din inloggning.",
   "m_1e47fcbd207e1f": "Källadress",

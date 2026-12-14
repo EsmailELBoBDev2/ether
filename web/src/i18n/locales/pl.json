@@ -3720,6 +3720,7 @@
   "m_093108a36cfeb1": "Typ wydania.",
   "m_0931cd10fc2286": "STARTTLS (zwykle 587)",
   "m_0931f6c8f585c5": "Słowo kluczowe",
+  "m_0932b770d73de1": "Nie udało się zapisać tych ustawień.",
   "m_0933839a7171d6": "Ostatni błąd {when}",
   "m_0933f18fb2cb6b": {
     "few": "Nie udało się zaimportować {count} widzów z Plex",
@@ -6083,6 +6084,7 @@
   "m_0f32bc5a30458e": "Ta biblioteka zawiera tytuły, które ukryje limit {rating}",
   "m_0f3386bd810cf4": "Rozpocznij odtwarzanie przed zakończeniem sprawdzania Usenetu",
   "m_0f364717d4ba79": "Niezapisane zmiany ustawienia: {settings}",
+  "m_0f368e99ff729e": "Kilka wersji roboczych używa tego identyfikatora wtyczki. Otwórz wersję roboczą z listy w Studio.",
   "m_0f3772f9b14afa": "Dostrój",
   "m_0f3777a17b2bb3": "Przełączono na konwersję przez procesor, by odtwarzanie trwało dalej",
   "m_0f386fcfecaa27": "Strumień jednego kanału",
@@ -12167,6 +12169,7 @@
   "m_1e468132aa1882": "Wykres",
   "m_1e468806073018": "Brak urządzeń.",
   "m_1e468d2efbfa0c": "Podgląd szablonu: {name}",
+  "m_1e47123020f03b": "Inna wersja robocza już używa tego identyfikatora wtyczki.",
   "m_1e4771958aa129": "Na stronie głównej pojawią się tylko zaznaczone wiersze.",
   "m_1e47ed296567ab": "Adres panelu (np. {example}) lub wklej pełny link Xtream, aby uzupełnić dane logowania.",
   "m_1e47fcbd207e1f": "Adres źródeł",

@@ -3552,6 +3552,7 @@
   "m_093108a36cfeb1": "Utgivelsestypen.",
   "m_0931cd10fc2286": "STARTTLS (vanligvis 587)",
   "m_0931f6c8f585c5": "Nøkkelord",
+  "m_0932b770d73de1": "Disse innstillingene kunne ikke lagres.",
   "m_0933839a7171d6": "Siste feil {when}",
   "m_0933f18fb2cb6b": {
     "one": "Kunne ikke importere {count} seer fra Plex",
@@ -5801,6 +5802,7 @@
   "m_0f32bc5a30458e": "Dette biblioteket har titler som grensen {rating} skjuler",
   "m_0f3386bd810cf4": "Start avspilling før Usenet-sjekken er ferdig",
   "m_0f364717d4ba79": "Endringer fra forhåndsinnstillingen er ikke lagret ennå: {settings}",
+  "m_0f368e99ff729e": "Flere utkast bruker denne programtillegg-ID-en. Åpne utkastet fra listen i Studio.",
   "m_0f3772f9b14afa": "Finjuster",
   "m_0f3777a17b2bb3": "Byttet til konvertering med prosessoren så avspillingen fortsatte",
   "m_0f386fcfecaa27": "Strøm for én kanal",
@@ -11616,6 +11618,7 @@
   "m_1e468132aa1882": "Diagram",
   "m_1e468806073018": "Ingen enheter.",
   "m_1e468d2efbfa0c": "Forhåndsvis malen {name}",
+  "m_1e47123020f03b": "Et annet utkast bruker allerede denne programtillegg-ID-en.",
   "m_1e4771958aa129": "På seerens startside vises bare radene du krysser av.",
   "m_1e47ed296567ab": "Paneladressen (f.eks. {example}), eller lim inn en fullstendig Xtream-lenke for å fylle ut påloggingen din.",
   "m_1e47fcbd207e1f": "Kildeadresse",

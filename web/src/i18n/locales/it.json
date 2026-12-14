@@ -3636,6 +3636,7 @@
   "m_093108a36cfeb1": "Il tipo di release.",
   "m_0931cd10fc2286": "STARTTLS (di solito 587)",
   "m_0931f6c8f585c5": "Parola chiave",
+  "m_0932b770d73de1": "Impossibile salvare queste impostazioni.",
   "m_0933839a7171d6": "Ultimo errore {when}",
   "m_0933f18fb2cb6b": {
     "many": "Importazione di {count} spettatori da Plex non riuscita",
@@ -5941,6 +5942,7 @@
   "m_0f32bc5a30458e": "Questa libreria contiene titoli che il limite {rating} nasconderà",
   "m_0f3386bd810cf4": "Avvia la riproduzione prima che finisca il controllo Usenet",
   "m_0f364717d4ba79": "Modifiche della preimpostazione non ancora salvate: {settings}",
+  "m_0f368e99ff729e": "Più bozze usano questo ID del plugin. Apri la bozza dall’elenco di Studio.",
   "m_0f3772f9b14afa": "Perfeziona",
   "m_0f3777a17b2bb3": "Passato alla conversione con il processore perché la riproduzione continuasse",
   "m_0f386fcfecaa27": "Flusso di un canale",
@@ -11890,6 +11892,7 @@
   "m_1e468132aa1882": "Grafico",
   "m_1e468806073018": "Nessun dispositivo.",
   "m_1e468d2efbfa0c": "Anteprima del modello {name}",
+  "m_1e47123020f03b": "Un’altra bozza usa già questo ID del plugin.",
   "m_1e4771958aa129": "La sua Home mostrerà solo le righe che selezioni.",
   "m_1e47ed296567ab": "L'indirizzo del pannello (ad es. {example}), oppure incolla un link Xtream completo per compilare i dati di accesso.",
   "m_1e47fcbd207e1f": "Indirizzo delle fonti",

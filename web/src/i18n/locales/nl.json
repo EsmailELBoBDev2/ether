@@ -3552,6 +3552,7 @@
   "m_093108a36cfeb1": "Het releasetype.",
   "m_0931cd10fc2286": "STARTTLS (meestal 587)",
   "m_0931f6c8f585c5": "Trefwoord",
+  "m_0932b770d73de1": "Deze instellingen konden niet worden opgeslagen.",
   "m_0933839a7171d6": "Laatste fout {when}",
   "m_0933f18fb2cb6b": {
     "one": "Importeren van {count} kijker uit Plex mislukt",
@@ -5801,6 +5802,7 @@
   "m_0f32bc5a30458e": "Deze bibliotheek heeft titels die verborgen worden door de limiet {rating}",
   "m_0f3386bd810cf4": "Begin met afspelen voordat de Usenet-controle klaar is",
   "m_0f364717d4ba79": "Voorinstellingswijzigingen nog niet opgeslagen: {settings}",
+  "m_0f368e99ff729e": "Meerdere concepten gebruiken deze plug-in-ID. Open het concept vanuit de lijst in Studio.",
   "m_0f3772f9b14afa": "Fijn afstemmen",
   "m_0f3777a17b2bb3": "Overgeschakeld naar omzetten via de processor zodat het afspelen doorging",
   "m_0f386fcfecaa27": "Stream van één zender",
@@ -11616,6 +11618,7 @@
   "m_1e468132aa1882": "Grafiek",
   "m_1e468806073018": "Geen apparaten.",
   "m_1e468d2efbfa0c": "Voorbeeld van sjabloon {name}",
+  "m_1e47123020f03b": "Een ander concept gebruikt deze plug-in-ID al.",
   "m_1e4771958aa129": "De startpagina toont alleen rijen die je aanvinkt.",
   "m_1e47ed296567ab": "Het paneeladres (bijv. {example}), of plak een volledige Xtream-link om je inloggegevens in te vullen.",
   "m_1e47fcbd207e1f": "Bronadres",

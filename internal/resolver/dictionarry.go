@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/httpclient"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	_ "modernc.org/sqlite"
 )
@@ -203,11 +204,17 @@ func (d *Dictionarry) importProfile(ctx context.Context, app, id string, saved b
 	}
 	outImp := imp
 	outImp.FormatIDs = maps.Clone(imp.FormatIDs)
+	outImp.formatScores = maps.Clone(imp.formatScores)
 	outImp.Skipped = slices.Clone(imp.Skipped)
 	outImp.Warnings = slices.Clone(imp.Warnings)
 	outImp.Profile.AllowedQualities = slices.Clone(imp.Profile.AllowedQualities)
 	outImp.Profile.QualityOrder = config.CloneQualityOrder(imp.Profile.QualityOrder)
 	outImp.Profile.CustomFormatScores = maps.Clone(imp.Profile.CustomFormatScores)
+	outImp.Profile.ReleaseRules = slices.Clone(imp.Profile.ReleaseRules)
+	for i := range outImp.Profile.ReleaseRules {
+		rule := &outImp.Profile.ReleaseRules[i]
+		rule.Conditions = slices.Clone(rule.Conditions)
+	}
 	if imp.Profile.MinCustomFormatScore != nil {
 		minScore := *imp.Profile.MinCustomFormatScore
 		outImp.Profile.MinCustomFormatScore = &minScore
@@ -799,18 +806,6 @@ func buildDictionarryImport(
 		formatItems[cfName] = formatIDs[cfName]
 	}
 
-	var lang string
-	var excludedLangs []string
-	for _, lr := range p.languages {
-		if lr.kind == "not" {
-			excludedLangs = append(excludedLangs, lr.name)
-			continue
-		}
-		if lang == "" {
-			lang = lr.name
-		}
-	}
-
 	payload := map[string]any{
 		"name":                  p.name,
 		"trash_id":              dictionarryPrefix(dbID, app) + id,
@@ -820,9 +815,6 @@ func buildDictionarryImport(
 		"minUpgradeFormatScore": p.incrementScore,
 		"items":                 items,
 		"formatItems":           formatItems,
-	}
-	if lang != "" && !strings.EqualFold(lang, "Unknown") {
-		payload["language"] = lang
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -835,9 +827,13 @@ func buildDictionarryImport(
 	imp.App = app
 	imp.Source, imp.ProfileID = ImportSourceDictionarry, id
 
-	if len(excludedLangs) > 0 {
-		imp.Warnings = append(imp.Warnings, fmt.Sprintf("Excluded language rules (%s) are handled by custom format scoring rather than a hard profile filter.", strings.Join(excludedLangs, ", ")))
+	imp.formatScores = make(map[string]int, len(scores))
+	for name, score := range scores {
+		if id := formatItems[name]; id != "" {
+			imp.formatScores[id] = score
+		}
 	}
+	applyDictionarryLanguages(&imp, p.languages)
 
 	// Allow HDR and Dolby Vision where Dictionarry's profile tags or format
 	// scores want them (1080p Quality HDR, the 2160p profiles). Codec and
@@ -853,6 +849,46 @@ func buildDictionarryImport(
 		imp.Profile.AllowDolbyVision = true
 	}
 	return imp, true
+}
+
+// Use the profile's direct audio setting for a single choice and release
+// rules for multiple requirements or exclusions.
+func applyDictionarryLanguages(imp *QualityImport, languages []dictionarryLangRule) {
+	positive := 0
+	for _, rule := range languages {
+		if rule.kind == "must" || rule.kind == "simple" {
+			positive++
+		}
+	}
+	for _, rule := range languages {
+		name := strings.ToLower(strings.TrimSpace(rule.name))
+		if positive == 1 && (rule.kind == "simple" || rule.kind == "must") &&
+			(name == core.ProfileLanguageAny || name == core.ProfileLanguageOriginal ||
+				knownLanguageName(name) && releaseparse.KnownLanguage(name)) {
+			imp.Profile.Language = name
+			continue
+		}
+		condition := core.ReleaseCondition{Field: "language", Operator: "equals", Value: name}
+		if name == core.ProfileLanguageOriginal {
+			condition.Field, condition.Value = "audio_matches_original", ""
+		}
+		action := ""
+		switch rule.kind {
+		case "must":
+			action = "require"
+		case "not":
+			action = "avoid"
+		}
+		if action == "" || len(imp.Profile.ReleaseRules) == 32 ||
+			(condition.Field == "language" && (!knownLanguageName(name) || !releaseparse.KnownLanguage(name))) {
+			imp.Warnings = append(imp.Warnings, fmt.Sprintf("Language rule left out (%s, %s).", rule.name, rule.kind))
+			continue
+		}
+		imp.Profile.ReleaseRules = append(imp.Profile.ReleaseRules, core.ReleaseRule{
+			ID:   "guide-language-" + action + "-" + hex.EncodeToString([]byte(rule.name)),
+			Name: rule.name, Action: action, Conditions: []core.ReleaseCondition{condition},
+		})
+	}
 }
 
 func dictionarryPrefix(dbID, app string) string {
@@ -992,10 +1028,9 @@ func extractDictionarryFormats(
 		fid := formatIDs[cfName]
 		scores := map[string]int{}
 		for _, profName := range slices.Sorted(maps.Keys(profileScores)) {
-			profMap := profileScores[profName]
-			if sc, ok := profMap[cfName]; ok {
+			if sc, ok := profileScores[profName][cfName]; ok {
 				scores[profName] = sc
-				if _, hasDef := scores["default"]; !hasDef {
+				if _, hasDefault := scores["default"]; !hasDefault {
 					scores["default"] = sc
 				}
 			}

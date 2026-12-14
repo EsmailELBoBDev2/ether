@@ -134,7 +134,11 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 	now := s.deps.Now().UTC()
 	err := s.deps.Save(func(c *config.Config) error {
 		// Update may re-run this mutation against fresher settings.
-		report.ProfilesUpdated, report.FormatsAdded, report.FormatsUpdated, report.FormatsRemoved = 0, 0, 0, 0
+		report.ProfilesUpdated = 0
+		before := make(map[string]core.CustomFormat, len(c.Resolver.CustomFormats))
+		for _, def := range c.Resolver.CustomFormats {
+			before[formatID(def)] = def
+		}
 		desired := map[string]bool{}
 		for _, prof := range c.Quality.Profiles {
 			if prof.Import != nil && prof.Import.NoSync {
@@ -149,13 +153,21 @@ func (s *QualitySyncer) Sync(ctx context.Context) (QualitySyncReport, error) {
 			}
 			s.apply(c, t.name, t.imp, t.plan, now, &report)
 		}
-		if failed {
-			// A failed or unusable profile still references its old formats;
-			// pruning against this partial desired set could delete them.
-			report.FormatsRemoved = 0
-		} else {
-			report.FormatsRemoved = pruneManagedFormats(c, desired)
+		// A failed or unusable profile still references its old formats.
+		if !failed {
+			pruneManagedFormats(c, desired)
 		}
+		report.FormatsAdded, report.FormatsUpdated = 0, 0
+		for _, def := range c.Resolver.CustomFormats {
+			id := formatID(def)
+			if previous, ok := before[id]; !ok {
+				report.FormatsAdded++
+			} else if !sameFormatDefinition(previous, def) {
+				report.FormatsUpdated++
+			}
+			delete(before, id)
+		}
+		report.FormatsRemoved = len(before)
 		if c.Quality.Sync.Enabled && c.Quality.Sync.Interval.D() <= 0 {
 			// A config that predates the interval keeps working on the
 			// documented once-a-day default.
@@ -383,12 +395,10 @@ func (s *QualitySyncer) apply(c *config.Config, name string, saved core.ProfileI
 		if at < 0 {
 			// No other profile lists the new format, so it scores 0 there.
 			c.Resolver.CustomFormats = append(c.Resolver.CustomFormats, def)
-			report.FormatsAdded++
 			continue
 		}
 		if c.Resolver.CustomFormats[at].ManagedBy != "" && !sameFormatDefinition(c.Resolver.CustomFormats[at], def) {
 			c.Resolver.CustomFormats[at] = def
-			report.FormatsUpdated++
 		}
 	}
 	if !sameProfileDefinition(cur, next) {

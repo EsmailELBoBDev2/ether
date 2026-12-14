@@ -28,6 +28,8 @@ const (
 type QualityImport struct {
 	Profile   core.QualityProfile `json:"profile"`
 	FormatIDs map[string]string   `json:"formatIds"`
+	// formatScores holds the guide profile's own scores, keyed by format ID.
+	formatScores map[string]int
 	// TrashID is the profile's TRaSH ID, which its default format groups
 	// are keyed by.
 	TrashID string `json:"trashId,omitempty"`
@@ -428,12 +430,10 @@ func PlanQualityImport(imp QualityImport, app string, found map[string]core.Cust
 			f.Status, f.Reason = FormatMissing, "Not found in TRaSH Guides"
 		}
 		if f.Status == FormatPresent || f.Status == FormatAdd || fetched {
-			if fetched {
-				if imp.Source == ImportSourceDictionarry {
-					f.Score = def.Scores[imp.Profile.Name]
-				} else {
-					f.Score = formatScore(def, imp.ScoreSet)
-				}
+			if score, ok := imp.formatScores[id]; ok {
+				f.Score = score
+			} else if fetched {
+				f.Score = formatScore(def, imp.ScoreSet)
 			} else {
 				f.Score = formatScore(have, imp.ScoreSet)
 			}

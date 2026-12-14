@@ -1365,7 +1365,11 @@ func (a *App) housekeeping(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = a.users.FlushSeen(context.Background())
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := a.users.FlushSeen(flushCtx); err != nil {
+				a.log.Debug("Plex activity flush deferred to shutdown", "err", err)
+			}
+			cancel()
 			return
 		case <-receiptTimer.C:
 			if a.support != nil {

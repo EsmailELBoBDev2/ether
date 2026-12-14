@@ -101,6 +101,7 @@ type verdictWriter struct {
 	closed   bool
 	done     chan struct{}
 	stop     context.CancelFunc
+	wg       sync.WaitGroup
 }
 
 func (w *verdictWriter) enqueue(s *Service, batch map[string]torrentVerdict) {
@@ -152,7 +153,7 @@ func (w *verdictWriter) startLocked(s *Service, db *sql.DB) {
 		ctx, stop := context.WithCancel(context.Background())
 		w.done = make(chan struct{})
 		w.stop = stop
-		go w.run(ctx, s, db, w.done)
+		w.wg.Go(func() { w.run(ctx, s, db, w.done) })
 	}
 }
 

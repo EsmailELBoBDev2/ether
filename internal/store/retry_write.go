@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // RetryWrite runs an idempotent background write until it succeeds, the
@@ -32,5 +34,20 @@ func RetryWrite(ctx context.Context, timeout time.Duration, apply func(context.C
 }
 
 func IsRetryableWrite(err error) bool {
-	return IsWriteContention(err) || IsUnavailable(err)
+	if IsWriteContention(err) || IsUnavailable(err) {
+		return true
+	}
+	var sqliteErr interface{ Code() int }
+	if errors.As(err, &sqliteErr) {
+		code := sqliteErr.Code() & 0xff
+		return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
+	}
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) {
+		switch pgErr.SQLState() {
+		case "40001", "40P01", "55P03":
+			return true
+		}
+	}
+	return false
 }

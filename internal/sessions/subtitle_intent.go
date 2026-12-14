@@ -3,6 +3,7 @@ package sessions
 import (
 	"context"
 	"database/sql"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -129,5 +130,35 @@ func (b *Broker) RecordAuthorizedSubtitleIntent(ctx context.Context, viewer int6
 	if b == nil || b.deps.DB == nil {
 		return nil
 	}
-	return NewSubtitleIntents(b.deps.DB).Record(ctx, viewer, key, manual)
+	if b.deliveryWrites == nil {
+		return NewSubtitleIntents(b.deps.DB).Record(ctx, viewer, key, manual)
+	}
+	if viewer <= 0 || !key.Valid() {
+		return core.ErrNotAvailable
+	}
+	b.subtitleIntentMu.Lock()
+	defer b.subtitleIntentMu.Unlock()
+	if !b.deliveryWrites.Enqueue(subtitleIntentKey(viewer, key), func(ctx context.Context) error {
+		return NewSubtitleIntents(b.deps.DB).Record(ctx, viewer, key, manual)
+	}) {
+		return core.ErrNotAvailable
+	}
+	return nil
+}
+
+func subtitleIntentKey(viewer int64, key core.RatingKey) string {
+	return "subtitle-intent/" + strconv.FormatInt(viewer, 10) + "/" + key.String()
+}
+
+// WithSubtitlePublication fences the same-node queued intent while the
+// existing database lock fences committed changes and changes from peers.
+func (b *Broker) WithSubtitlePublication(viewer int64, key core.RatingKey, publish func() error) error {
+	b.subtitleIntentMu.Lock()
+	defer b.subtitleIntentMu.Unlock()
+	if b.deliveryWrites != nil {
+		if _, pending := b.deliveryWrites.Pending(subtitleIntentKey(viewer, key)); pending {
+			return core.ErrSourceChanged
+		}
+	}
+	return publish()
 }

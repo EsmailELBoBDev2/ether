@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/safefetch"
+	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -264,7 +265,9 @@ func (s *Service) ingest(ctx context.Context, indexBytes, sigBytes []byte, check
 		return Index{}, err
 	}
 	now := s.now()
-	if err := s.cache.save(ctx, idx, indexBytes, strings.TrimSpace(string(sigBytes)), now, s.indexURL, s.pubKey); err != nil {
+	if err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+		return s.cache.save(attempt, idx, indexBytes, strings.TrimSpace(string(sigBytes)), now, s.indexURL, s.pubKey)
+	}); err != nil {
 		s.setErr(err)
 		return Index{}, err
 	}

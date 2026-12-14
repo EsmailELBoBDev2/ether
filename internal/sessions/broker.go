@@ -361,6 +361,7 @@ type Broker struct {
 	historyOpenWG       sync.WaitGroup
 	sessionBarriers     *store.Outbox[string, sessionBarrierWrite]
 	lazyWriteMu         sync.Mutex
+	subtitleIntentMu    sync.Mutex
 	lazyWrites          *store.Outbox[string, lazyWrite]
 	versionWrites       *store.Outbox[string, versionWrite]
 	deliveryWrites      *store.Outbox[string, func(context.Context) error]

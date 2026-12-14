@@ -92,7 +92,7 @@ func (c *Client) reserveDBBudget(ctx context.Context, ep quotaEndpoint, day, kin
 		// inherited by the background settlement retry.
 		billed, err := settle(context.Background(), 250*time.Millisecond)
 		if store.IsWriteContention(err) {
-			c.queueUsageJob(func() { _, _ = settle(context.Background(), 2*time.Second) })
+			c.queueUsageJob(func(ctx context.Context) error { _, err := settle(ctx, 2*time.Second); return err })
 		}
 		return billed, err
 	}, nil

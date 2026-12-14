@@ -525,8 +525,8 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		}
 		c.recordUsage(ctx, kind, ep.id, day, at)
 		if !background && !manual && c.events != nil {
-			warn := func() {
-				wctx, cancel := context.WithTimeout(context.Background(), learnedLimitsTimeout)
+			warn := func(ctx context.Context) error {
+				wctx, cancel := context.WithTimeout(ctx, learnedLimitsTimeout)
 				defer cancel()
 				if snap, err := c.budgetSnapshot(wctx, ep, at); err == nil {
 					for _, bound := range ceilings {
@@ -537,11 +537,12 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 						c.emitBudgetWarning(day, ceilings[0].metric, used, cap)
 					}
 				}
+				return nil
 			}
 			if playbackAccounting(ctx) {
 				c.queueUsageJob(warn)
 			} else {
-				warn()
+				_ = warn(context.Background())
 			}
 		}
 		return nil
@@ -793,14 +794,11 @@ func (c *Client) capsToDB(ctx context.Context, caps *Caps, endpoint string) {
 		return
 	}
 	id, at := c.indexerID(), c.now().Unix()
-	c.saveOptional(ctx, func(ctx context.Context) {
-		if _, err := c.db.ExecContext(ctx,
+	c.saveOptional(ctx, func(ctx context.Context) error {
+		_, err := c.db.ExecContext(ctx,
 			`INSERT INTO newznab_caps(indexer_id, caps, fetched_at, endpoint) VALUES (?,?,?,?)
 			 ON CONFLICT(indexer_id) DO UPDATE SET caps=excluded.caps, fetched_at=excluded.fetched_at, endpoint=excluded.endpoint
-			 WHERE newznab_caps.fetched_at <= excluded.fetched_at`, id, string(raw), at, endpoint); err != nil {
-			if debuggate.Enabled(ctx, c.log) {
-				c.log.Debug("newznab caps save failed", "outcome", logredact.ErrorKind(err))
-			}
-		}
+			 WHERE newznab_caps.fetched_at <= excluded.fetched_at`, id, string(raw), at, endpoint)
+		return err
 	})
 }

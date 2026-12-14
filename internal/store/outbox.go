@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"container/list"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -458,6 +459,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 
 		actx, cancel := context.WithTimeout(ctx, ob.o.Timeout)
 		err := ob.o.Apply(actx, key, val)
+		timedOut := errors.Is(actx.Err(), context.DeadlineExceeded)
 		cancel()
 		ob.mu.Lock()
 		e.applying = false
@@ -470,7 +472,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 			// final attempt rather than dropping it as rejected.
 			return result
 		}
-		if err != nil && (IsUnavailable(err) || IsDatabaseWriteContention(err) || ob.o.Retry != nil && ob.o.Retry(err)) {
+		if err != nil && (IsRetryableWrite(err) || timedOut && errors.Is(err, sql.ErrTxDone) || ob.o.Retry != nil && ob.o.Retry(err)) {
 			if ctx.Err() == nil && !IsDatabaseWriteContention(err) {
 				ob.avail.Fail(err)
 			}

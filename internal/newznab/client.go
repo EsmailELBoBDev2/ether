@@ -200,7 +200,9 @@ type Client struct {
 	identityMu      sync.Mutex
 	identityPending map[queuedIdentityKey]int64
 	usagePending    map[requestUsageKey]int64
-	usageJobs       []func()
+	usageJobs       []func(context.Context) error
+	usageClosed     bool
+	usageCancel     context.CancelFunc
 	identityDone    chan struct{}
 	rate            rateLimitState
 	apiLimit        apiLimitState
@@ -3669,11 +3671,7 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 			return nil, vault.ErrPayloadMissing
 		}
 		if c.cacheWriter != nil && playbackAccounting(ctx) {
-			c.queueUsageJob(func() {
-				tctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				_ = c.vault.Touch(tctx, key, true)
-			})
+			c.queueUsageJob(func(ctx context.Context) error { return c.vault.Touch(ctx, key, true) })
 		} else {
 			touchVaultForRead(ctx, c.vault, key)
 		}

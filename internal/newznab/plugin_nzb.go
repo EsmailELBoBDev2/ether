@@ -622,14 +622,17 @@ func (c *Client) rememberNZBRefusal(ctx context.Context, r core.Release, until t
 	now := c.now()
 	if c.db != nil {
 		indexer := c.indexerID()
-		c.saveOptional(ctx, func(ctx context.Context) {
+		c.saveOptional(ctx, func(ctx context.Context) error {
 			for _, id := range ids {
 				if id != "" {
-					_, _ = c.db.ExecContext(ctx, `INSERT INTO newznab_nzb_refusals(indexer_id, release_id, retry_at)
+					if _, err := c.db.ExecContext(ctx, `INSERT INTO newznab_nzb_refusals(indexer_id, release_id, retry_at)
 						VALUES (?,?,?) ON CONFLICT(indexer_id,release_id) DO UPDATE SET retry_at=excluded.retry_at
-						WHERE excluded.retry_at>newznab_nzb_refusals.retry_at`, indexer, id, deadlineSeconds(until))
+						WHERE excluded.retry_at>newznab_nzb_refusals.retry_at`, indexer, id, deadlineSeconds(until)); err != nil {
+						return err
+					}
 				}
 			}
+			return nil
 		})
 	}
 	c.nzbFlightMu.Lock()

@@ -3,6 +3,7 @@ package newznab
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ type sqliteBudgetWrites struct {
 	mu     sync.Mutex
 	counts map[sqliteBudgetKey]sqliteBudgetCount
 	idle   chan struct{}
+	stop   context.CancelFunc
 	closed bool
 }
 
@@ -105,32 +107,35 @@ func (b *sqliteBudgetWrites) reserve(ctx context.Context, db *sql.DB, ep quotaEn
 		}
 		if b.idle == nil && n.sent > 0 && !b.closed {
 			b.idle = make(chan struct{})
-			go b.drain(db)
+			ctx, stop := context.WithCancel(context.Background())
+			b.stop = stop
+			go b.drain(ctx, db)
 		}
 		return sent, nil
 	}, nil
 }
 
-func (b *sqliteBudgetWrites) drain(db *sql.DB) {
+func (b *sqliteBudgetWrites) drain(ctx context.Context, db *sql.DB) {
 	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := b.flush(ctx, db)
-		cancel()
+		err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+			return b.flush(attempt, db)
+		})
 		b.mu.Lock()
 		sent := false
 		for _, n := range b.counts {
 			sent = sent || n.sent > 0
 		}
-		if !sent || b.closed || err != nil && !store.IsWriteContention(err) {
+		if !sent || err != nil {
+			if err != nil {
+				slog.Warn("indexer budget charges still pending", "err", err)
+			}
 			close(b.idle)
 			b.idle = nil
 			b.mu.Unlock()
 			return
 		}
 		b.mu.Unlock()
-		if err != nil {
-			time.Sleep(100 * time.Millisecond)
-		}
+
 	}
 }
 
@@ -170,9 +175,17 @@ func (b *sqliteBudgetWrites) flush(ctx context.Context, db *sql.DB) error {
 func (b *sqliteBudgetWrites) close() {
 	b.mu.Lock()
 	b.closed = true
-	idle := b.idle
+	idle, stop := b.idle, b.stop
 	b.mu.Unlock()
 	if idle != nil {
-		<-idle
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-idle:
+		case <-timer.C:
+			stop()
+			<-idle
+		}
+		stop()
 	}
 }

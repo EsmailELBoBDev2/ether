@@ -34,6 +34,8 @@ type Manager struct {
 
 	mu             sync.RWMutex
 	clients        []*Client
+	retiringUsage  sync.WaitGroup
+	usageClosing   bool
 	searchTimingMu sync.RWMutex
 	searchTimings  []SearchTiming
 	timingHistory  map[string]*indexerTimingHistory
@@ -67,6 +69,18 @@ func (m *Manager) Close() {
 		cancel()
 	}
 	m.bgWG.Wait()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var usage sync.WaitGroup
+	m.mu.Lock()
+	m.usageClosing = true
+	clients := slices.Clone(m.clients)
+	m.mu.Unlock()
+	for _, client := range clients {
+		usage.Go(func() { client.closeUsage(ctx) })
+	}
+	usage.Wait()
+	m.retiringUsage.Wait()
+	cancel()
 	if m.opts.cacheWriter != nil {
 		m.opts.cacheWriter.close()
 	}
@@ -155,6 +169,9 @@ func (m *Manager) Reload(cfgs []config.Indexer) {
 }
 
 func (m *Manager) reloadLocked(cfgs []config.Indexer) {
+	if m.usageClosing {
+		return
+	}
 	old := map[string]*Client{}
 	for _, cl := range m.clients {
 		old[cl.indexerID()] = cl
@@ -169,6 +186,7 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 			id = cfg.Name
 		}
 		if cl, ok := old[id]; ok {
+			delete(old, id)
 			cl.setProwlarrURL(m.opts.ProwlarrURL)
 			cl.UpdateConfig(cfg)
 			cl.SetClientIdentity(m.opts.ClientIdentity)
@@ -182,6 +200,13 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 		return next[i].Config().Priority < next[j].Config().Priority
 	})
 	m.clients = next
+	for _, client := range old {
+		m.retiringUsage.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client.closeUsage(ctx)
+		})
+	}
 	keep := make(map[string]struct{}, len(next))
 	keepPace := make(map[string]struct{}, len(next))
 	for _, cl := range next {

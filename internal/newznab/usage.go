@@ -13,7 +13,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -275,19 +274,26 @@ func (c *Client) recordIdentityRequest(ctx context.Context, id config.Identity, 
 	// batch. The HTTP response and its search deadline never wait on SQLite.
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
+	if c.usageClosed {
+		return
+	}
 	if c.identityPending == nil {
 		c.identityPending = make(map[queuedIdentityKey]int64)
 	}
 	if c.identityPending[pending] != 0 || len(c.identityPending) < usageQueueLimit {
 		c.identityPending[pending]++
 		c.startUsageWriterLocked()
+	} else {
+		c.log.Warn("indexer identity count queue full", "capacity", usageQueueLimit)
 	}
 }
 
 func (c *Client) startUsageWriterLocked() {
 	if c.identityDone == nil {
 		c.identityDone = make(chan struct{})
-		go c.drainUsage()
+		ctx, cancel := context.WithCancel(context.Background())
+		c.usageCancel = cancel
+		go c.drainUsage(ctx)
 	}
 }
 
@@ -295,41 +301,62 @@ func playbackAccounting(ctx context.Context) bool {
 	return core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback
 }
 
-func (c *Client) queueUsageJob(job func()) {
+func (c *Client) queueUsageJob(job func(context.Context) error) {
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
-	if len(c.usageJobs) >= 64 {
-		// Bound deferred retries, cache fills and usage reporting during
-		// a database outage.
+	if c.usageClosed {
 		return
+	}
+	if len(c.usageJobs) >= 256 {
+		copy(c.usageJobs, c.usageJobs[1:])
+		c.usageJobs = c.usageJobs[:len(c.usageJobs)-1]
+		c.log.Warn("indexer usage work queue full; replaced an older write")
 	}
 	c.usageJobs = append(c.usageJobs, job)
 	c.startUsageWriterLocked()
 }
 
-func (c *Client) saveOptional(ctx context.Context, write func(context.Context)) {
+func (c *Client) saveOptional(ctx context.Context, write func(context.Context) error) {
 	if !playbackAccounting(ctx) {
-		write(ctx)
+		if err := write(ctx); err != nil {
+			c.log.Debug("indexer cache write unfinished", "outcome", logredact.ErrorKind(err))
+		}
 		return
 	}
-	c.queueUsageJob(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		write(ctx)
-	})
+	c.queueUsageJob(write)
+}
+
+func (c *Client) closeUsage(ctx context.Context) {
+	c.identityMu.Lock()
+	c.usageClosed = true
+	done, cancel := c.identityDone, c.usageCancel
+	c.identityMu.Unlock()
+	if done == nil {
+		return
+	}
+	defer cancel()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		cancel()
+		<-done
+	}
 }
 
 const usageQueueLimit = 4096
 const usageBatchSize = 64
 
-func (c *Client) drainUsage() {
+func (c *Client) drainUsage(ctx context.Context) {
 	for {
 		c.identityMu.Lock()
 		identity := usageBatch(c.identityPending)
 		usage := usageBatch(c.usagePending)
 		jobs := c.usageJobs
 		c.usageJobs = nil
-		if len(identity) == 0 && len(usage) == 0 && len(jobs) == 0 {
+		if ctx.Err() != nil || len(identity) == 0 && len(usage) == 0 && len(jobs) == 0 {
+			if ctx.Err() != nil {
+				c.log.Warn("indexer usage writes still pending at shutdown", "identities", len(c.identityPending), "usage", len(c.usagePending))
+			}
 			close(c.identityDone)
 			c.identityDone = nil
 			c.identityMu.Unlock()
@@ -337,30 +364,23 @@ func (c *Client) drainUsage() {
 		}
 		c.identityMu.Unlock()
 		for _, job := range jobs {
-			job()
+			if err := store.RetryWrite(ctx, time.Second, job); err != nil {
+				c.log.Warn("indexer usage work unfinished", "outcome", logredact.ErrorKind(err))
+			}
 		}
 		if len(identity) == 0 && len(usage) == 0 {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := c.flushUsage(ctx, identity, usage)
-		cancel()
+		err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+			return c.flushUsage(attempt, identity, usage)
+		})
 		if err != nil {
-			// Keep the failed counts in their original slots. New requests can
-			// still merge into them, even when the distinct-key limit is reached.
-			if debuggate.Enabled(context.Background(), c.log) {
-				c.log.Debug("newznab: retry usage write", "outcome", logredact.ErrorKind(err))
-			}
-			if err.Error() == "sql: database is closed" {
-				c.identityMu.Lock()
-				c.identityPending, c.usagePending, c.usageJobs = nil, nil, nil
-				close(c.identityDone)
-				c.identityDone = nil
-				c.identityMu.Unlock()
-				return
-			}
-			time.Sleep(time.Second)
-			continue
+			c.log.Warn("indexer usage counts unfinished", "outcome", logredact.ErrorKind(err))
+			c.identityMu.Lock()
+			close(c.identityDone)
+			c.identityDone = nil
+			c.identityMu.Unlock()
+			return
 		}
 		c.identityMu.Lock()
 		ackUsage(c.identityPending, identity)
@@ -483,12 +503,17 @@ func (c *Client) recordUsage(ctx context.Context, kind, id, day string, at time.
 	// counters can follow later, without holding up the outbound request.
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
+	if c.usageClosed {
+		return
+	}
 	if c.usagePending == nil {
 		c.usagePending = make(map[requestUsageKey]int64)
 	}
 	if c.usagePending[key] != 0 || len(c.usagePending) < usageQueueLimit {
 		c.usagePending[key]++
 		c.startUsageWriterLocked()
+	} else {
+		c.log.Warn("indexer request count queue full", "capacity", usageQueueLimit)
 	}
 }
 

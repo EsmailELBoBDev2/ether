@@ -26,7 +26,7 @@ import {
 import { matchesCatalogFilter } from "./catalogFilter";
 import { createOnAirMock } from "./onair";
 import { createVelaSkinsMock } from "./velaSkins";
-import type { OwnerAPIToken } from "../pages/settings/OwnerAPITokens";
+import type { OwnerAPIToken } from "../pages/viewers/OwnerAPITokens";
 /**
  * In-memory fake of the Ether admin API. Used by `vite --mode mock` and by the
  * tests; never shipped. It evaluates collection rules against a generated

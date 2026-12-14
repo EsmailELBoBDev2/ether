@@ -2,13 +2,13 @@
 
 ## Owner API tokens
 
-Sign in as the owner and open **Integrations → API tokens**. Choose **Create
-token**, give it a name, select an access level, and pick an expiry date. The
-console uses the end of that day in your local time zone. Copy the token from
-the drawer before closing it. Ether stores a hash and displays the secret only
-in the creation response. The list shows each active token's access level,
-expiry, and last authenticated use. Use **Revoke** beside a token to end its
-access immediately.
+Sign in as the owner and open **Your account → Sign-in & devices → API tokens**.
+Choose **Create token**, give it a name, select an access level, and pick an
+expiry date. The console uses the end of that day in your local time zone.
+Copy the token before closing the drawer. Ether stores a hash and displays the
+secret only in the creation response. The list shows each active token's access level,
+expiry, and last authenticated use. Open a token and choose **Revoke** in the
+drawer footer to end its access immediately.
 
 Send the token in `Authorization: Bearer <token>` or
 `X-Ether-Admin-Token: <token>`. Keep it in your script's secret storage and

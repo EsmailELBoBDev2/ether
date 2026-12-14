@@ -3,8 +3,13 @@ import {
   AlertDescription,
   Button,
   Input,
-  SettingsSection,
   Spinner,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   confirmDialog,
   toast,
 } from "@braedonsaunders/appkit-ui";
@@ -12,7 +17,6 @@ import { KeyRound, Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { CopyButton } from "../../components/CopyButton";
 import { Drawer } from "../../components/Drawer";
-import { SettingsRow } from "../../components/SettingsRow";
 import { t } from "../../i18n";
 import { ApiError, apiFetch } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
@@ -29,39 +33,34 @@ export type OwnerAPIToken = {
 
 const endpoint = "/owner-api-tokens";
 
-export function OwnerAPITokens() {
+function scopeLabel(scope: OwnerAPIToken["scope"]) {
+  return scope === "read" ? t("Read only") : t("Full access");
+}
+
+function tokenDate(time: number) {
+  return time ? formatDateTime(new Date(time)) : t("Never");
+}
+
+export function CreateOwnerAPITokenButton({ onCreated }: { onCreated: () => void }) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <Button type="button" size="sm" onClick={() => setOpen(true)}>
+        <Plus size={14} aria-hidden />
+        {t("Create token")}
+      </Button>
+      {open ? <CreateTokenDrawer onClose={() => setOpen(false)} onCreated={onCreated} /> : null}
+    </>
+  );
+}
+
+export function OwnerAPITokens({ revision }: { revision: number }) {
   const list = useAsync(
     (signal) => apiFetch<{ tokens: OwnerAPIToken[] }>(endpoint, { signal }),
-    [],
+    [revision],
   );
-  const [createOpen, setCreateOpen] = useState(false);
-  const [revoking, setRevoking] = useState(false);
-
-  async function revoke(token: OwnerAPIToken) {
-    setRevoking(true);
-    try {
-      if (
-        !(await confirmDialog({
-          title: t("Revoke this API token?"),
-          message: t("Tools using {name} will lose access right away.", { name: token.name }),
-          confirmLabel: t("Revoke"),
-          tone: "danger",
-        }))
-      )
-        return;
-      await apiFetch(`${endpoint}/${encodeURIComponent(token.id)}`, { method: "DELETE" });
-      toast.success(t("API token revoked"));
-      await list.reload();
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
-        await list.reload();
-      } else {
-        toast.error(t("Could not revoke the API token."));
-      }
-    } finally {
-      setRevoking(false);
-    }
-  }
+  const [selected, setSelected] = useState<OwnerAPIToken>();
 
   return (
     <>
@@ -73,78 +72,136 @@ export function OwnerAPITokens() {
           )}
         </AlertDescription>
       </Alert>
-      <SettingsSection>
-        <SettingsRow
-          title={<h2 className="font-semibold">{t("API tokens")}</h2>}
-          className="max-sm:flex-row max-sm:items-center"
-          control={
-            <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus size={14} aria-hidden />
-              {t("Create token")}
-            </Button>
-          }
-        />
-        {list.error ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
-            <p className="text-sm text-fg-muted" role="alert">
-              {t("Could not load API tokens.")}
-            </p>
-            <Button variant="outline" size="sm" onClick={() => void list.reload()}>
-              {t("Try again")}
-            </Button>
-          </div>
-        ) : null}
-        {!list.data && list.loading ? (
-          <div className="px-5 py-4">
-            <Spinner size={18} label={t("Loading API tokens")} />
-          </div>
-        ) : list.data?.tokens.length === 0 ? (
-          <p className="px-5 py-4 text-sm text-fg-muted">{t("No API tokens yet.")}</p>
-        ) : (
-          list.data?.tokens.map((token) => (
-            <SettingsRow
-              key={token.id}
-              title={token.name}
-              description={
-                <span className="flex flex-wrap gap-x-2 gap-y-0.5">
-                  <span>{token.scope === "read" ? t("Read only") : t("Full access")}</span>
-                  <span aria-hidden>·</span>
-                  <span>
-                    {t("Expires {time}", {
-                      time: token.expiresAt
-                        ? formatDateTime(new Date(token.expiresAt))
-                        : t("Never"),
-                    })}
-                  </span>
-                  <span aria-hidden>·</span>
-                  <span>
-                    {t("Last used {time}", {
-                      time: token.lastUsed ? formatDateTime(new Date(token.lastUsed)) : t("Never"),
-                    })}
-                  </span>
-                </span>
-              }
-              control={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={revoking}
-                  onClick={() => void revoke(token)}
-                >
-                  {t("Revoke")}
-                </Button>
-              }
-            />
-          ))
-        )}
-      </SettingsSection>
-      {createOpen ? (
-        <CreateTokenDrawer
-          onClose={() => setCreateOpen(false)}
-          onCreated={() => void list.reload()}
+      {list.error ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-fg-muted" role="alert">
+            {t("Could not load API tokens.")}
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void list.reload()}>
+            {t("Try again")}
+          </Button>
+        </div>
+      ) : null}
+      {!list.data && list.loading ? (
+        <Spinner size={18} label={t("Loading API tokens")} />
+      ) : list.data?.tokens.length === 0 ? (
+        <p className="text-sm text-fg-muted">{t("No API tokens yet.")}</p>
+      ) : list.data ? (
+        <Table aria-label={t("API tokens")}>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("Name")}</TableHead>
+              <TableHead>{t("Access level")}</TableHead>
+              <TableHead>{t("Expiry date")}</TableHead>
+              <TableHead>{t("Last used")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {list.data.tokens.map((token) => (
+              <TableRow
+                key={token.id}
+                tabIndex={0}
+                aria-haspopup="dialog"
+                className="cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                data-state={selected?.id === token.id ? "selected" : undefined}
+                onClick={() => setSelected(token)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    setSelected(token);
+                  }
+                }}
+              >
+                <TableCell className="font-medium">{token.name}</TableCell>
+                <TableCell>{scopeLabel(token.scope)}</TableCell>
+                <TableCell>{tokenDate(token.expiresAt)}</TableCell>
+                <TableCell>{tokenDate(token.lastUsed)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      ) : null}
+      {selected ? (
+        <TokenDrawer
+          token={selected}
+          onClose={() => setSelected(undefined)}
+          onRevoked={() => {
+            setSelected(undefined);
+            void list.reload();
+          }}
         />
       ) : null}
     </>
+  );
+}
+
+function TokenDrawer({
+  token,
+  onClose,
+  onRevoked,
+}: {
+  token: OwnerAPIToken;
+  onClose: () => void;
+  onRevoked: () => void;
+}) {
+  const [revoking, setRevoking] = useState(false);
+
+  async function revoke() {
+    setRevoking(true);
+    try {
+      const confirmed = await confirmDialog({
+        title: t("Revoke this API token?"),
+        message: t("Tools using {name} will lose access right away.", { name: token.name }),
+        confirmLabel: t("Revoke"),
+        tone: "danger",
+      });
+      if (!confirmed) return;
+      await apiFetch(`${endpoint}/${encodeURIComponent(token.id)}`, { method: "DELETE" });
+      toast.success(t("API token revoked"));
+      onRevoked();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        onRevoked();
+      } else {
+        toast.error(t("Could not revoke the API token."));
+      }
+    } finally {
+      setRevoking(false);
+    }
+  }
+
+  return (
+    <Drawer
+      open
+      title={token.name}
+      size="md"
+      onClose={() => {
+        if (!revoking) onClose();
+      }}
+      footer={
+        <div className="flex w-full justify-end gap-2">
+          <Button variant="outline" disabled={revoking} onClick={onClose}>
+            {t("Close")}
+          </Button>
+          <Button variant="destructive" disabled={revoking} onClick={() => void revoke()}>
+            {t("Revoke")}
+          </Button>
+        </div>
+      }
+    >
+      <dl className="divide-y divide-border text-sm">
+        {[
+          [t("Access level"), scopeLabel(token.scope)],
+          [t("Expiry date"), tokenDate(token.expiresAt)],
+          [t("Last used"), tokenDate(token.lastUsed)],
+        ].map(([label, value]) => (
+          <div key={label} className="flex justify-between gap-4 py-3">
+            <dt className="text-fg-muted">{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </Drawer>
   );
 }
 

@@ -393,10 +393,7 @@ func numericFacetTriggers(pg, batch bool, split ...bool) string {
 			numericFacetMemberInsert+numericFieldSource(pg, newFields)+";")
 	if splitUpdates {
 		ddl.WriteString(dropNumericTrigger(false, "plugin_facet_number_item_update", item))
-		for _, change := range sqliteNumericItemUpdates() {
-			add("plugin_facet_number_item_"+change.column, item, "UPDATE OF "+change.column,
-				triggerColumnsChanged(false, change.column)+" AND NOT ("+moved+")", change.body)
-		}
+		ddl.WriteString(sqliteNumericItemUpdateTriggers(batch))
 	} else {
 		add("plugin_facet_number_item_rating", item, "UPDATE OF rating", ratingChanged+" AND NOT ("+moved+" OR "+reordered+")",
 			numericFacetRemoveItemMembers+" AND field='' AND kind='rating';"+

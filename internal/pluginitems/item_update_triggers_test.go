@@ -111,6 +111,91 @@ TRUNCATE plugin_facet_number_member,plugin_facet_number_count,plugin_facet_numbe
 	}
 }
 
+func TestSQLiteReleaseSecondMembersMatchRebuildAfterUpgrade(t *testing.T) {
+	ctx := t.Context()
+	previous := store.WithMigrationCeiling(ctx, map[string]int{"pluginitems": numericFacetSQLiteReleaseRepairVersion - 1})
+	db, err := store.Open(previous, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s, err := New(ctx, db, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	const pluginID = "test.sqlite-release-metadata"
+	decl := sampleBookDecl()
+	if _, err := s.UpsertKind(ctx, pluginID, 86, decl, false); err != nil {
+		t.Fatal(err)
+	}
+	var items []core.KindItem
+	for _, id := range []string{"stale", "direct", "release", "batch-a", "batch-b"} {
+		items = append(items, core.KindItem{ID: id, Level: "series", Title: id, Year: 2024, Released: 1704067200})
+	}
+	if _, err := s.UpsertItems(ctx, pluginID, decl.Key, items); err != nil {
+		t.Fatal(err)
+	}
+	ref := func(id string) core.ItemRef { return core.NewItemRef(pluginID, decl.Key, id) }
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Recreate the stale metadata a pre-upgrade year and added-time edit left.
+	exec(`UPDATE plugin_items SET year=2025,added_at=2 WHERE item_ref=?`, ref("stale"))
+	exec(`UPDATE plugin_facet_number_member SET year=2024,added_at=1 WHERE item_ref=? AND kind='release-second'`, ref("stale"))
+	// Require the upgrade to install the fixed triggers on an existing schema.
+	exec(`DROP TRIGGER plugin_facet_number_item_year; DROP TRIGGER plugin_facet_number_item_added_at;`)
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
+	exec(`UPDATE plugin_items SET year=2025 WHERE item_ref=?`, ref("direct"))
+	exec(`UPDATE plugin_items SET added_at=3 WHERE item_ref=?`, ref("direct"))
+	// Move the exact timestamp within its existing calendar-year bucket.
+	exec(`UPDATE plugin_items SET released=released+1 WHERE item_ref=?`, ref("release"))
+	items[3].Year = 2026
+	items[4].Released = 0
+	if _, err := s.UpsertItems(ctx, pluginID, decl.Key, items[3:]); err != nil {
+		t.Fatal(err)
+	}
+
+	rebuild, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rebuild.Rollback()
+	if _, err := rebuild.ExecContext(ctx, `
+CREATE TEMP TABLE incremental_members AS SELECT * FROM plugin_facet_number_member;
+CREATE TEMP TABLE incremental_counts AS SELECT * FROM plugin_facet_number_count;
+DELETE FROM plugin_facet_number_member;
+DELETE FROM plugin_facet_number_count;
+DELETE FROM plugin_facet_number_block;
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err := backfillNumericFacets(ctx, rebuild, store.SQLite, "TRUE"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tables := range [][2]string{
+		{"incremental_members", "plugin_facet_number_member"},
+		{"incremental_counts", "plugin_facet_number_count"},
+	} {
+		incremental, rebuilt := tables[0], tables[1]
+		var different bool
+		if err := rebuild.QueryRowContext(ctx, `SELECT EXISTS (SELECT * FROM `+incremental+` EXCEPT SELECT * FROM `+rebuilt+`)
+			OR EXISTS (SELECT * FROM `+rebuilt+` EXCEPT SELECT * FROM `+incremental+`)`).Scan(&different); err != nil {
+			t.Fatal(err)
+		}
+		if different {
+			t.Errorf("%s differs from a fresh rebuild", incremental)
+		}
+	}
+}
+
 func TestSQLiteUnchangedItemSkipsFacetAndCollectionWrites(t *testing.T) {
 	ctx := t.Context()
 	s, db := openTestService(t, Options{})

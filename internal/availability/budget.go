@@ -48,12 +48,27 @@ func (s *Service) budgetContext(ctx context.Context, kind requestKind) context.C
 	// A single verification may need the indexer's alternate download path.
 	// Pace the first grab in that attempt and count every fallback toward
 	// the same daily ceiling.
+	op, _ := ctx.Value(titleSpendingKey{}).(*titleSpendingOperation)
 	var grabMu sync.Mutex
 	grabAdmitted := false
-	return core.WithQuotaBudget(ctx, func(ctx context.Context, resource, source string, n int64) error {
+	return core.WithQuotaBudget(ctx, func(ctx context.Context, resource, source string, n int64) (err error) {
 		if n < 0 {
 			s.settle(ctx, resource, -n)
+			if resource == "bytes" {
+				op.add(resource, source, n)
+			}
 			return nil
+		}
+		if op != nil {
+			defer func() {
+				if err != nil {
+					return
+				}
+				op.add(resource, source, n)
+				if resource != "bytes" {
+					core.BackgroundReceiptFrom(ctx).OnUnused(func() { op.add(resource, source, -n) })
+				}
+			}()
 		}
 		live := s.cfg().Availability
 		if s.d.Active != nil && s.d.Active() && !feed {

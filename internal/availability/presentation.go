@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -208,6 +209,17 @@ func (s *Service) Handler() http.Handler {
 		key, err := core.ParseRatingKey(r.PathValue("key"))
 		if err != nil {
 			http.Error(w, "no such title", http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("view") == "spending" {
+			before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+			v, err := s.titleSpending(r.Context(), key, before, r.URL.Query().Get("beforeId"))
+			if err != nil {
+				http.Error(w, "Spending history could not be loaded", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(v)
 			return
 		}
 		v, err := s.Explain(r.Context(), key)

@@ -272,9 +272,20 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 				}
 			}
 		}
-		bctx, cancel := context.WithTimeout(core.WithUnattendedSearch(core.WithIndexerSkip(s.budgetContext(ctx, titleSearch), skip)), probeSourceTimeout)
+		opCtx, op := s.startSpending(ctx, "search", f.Name)
+		bctx, cancel := context.WithTimeout(core.WithUnattendedSearch(core.WithIndexerSkip(s.budgetContext(opCtx, titleSearch), skip)), probeSourceTimeout)
 		releases, err := s.d.Search(bctx, req)
 		cancel()
+		result := "found"
+		switch {
+		case err != nil && len(releases) > 0:
+			result = "partial"
+		case err != nil:
+			result = spendingResult(err)
+		case len(releases) == 0:
+			result = "empty"
+		}
+		s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: t}, result: result}})
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -287,7 +298,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 			continue
 		}
 		asked++
-		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, releases)
+		verifiedHashes, definitiveCache := s.probeTorrentCache(ctx, t, releases)
 		foundCandidate := false
 		for _, r := range releases {
 			if r.Info.Title == "" && r.Name != "" {
@@ -355,7 +366,7 @@ func (s *Service) probeOneDue(ctx context.Context, t core.Title, anchorTS, windo
 	return s.saveTitleCheckDue(ctx, input.gatePolicy, t.Key, "none", "", 0, basePrio)
 }
 
-func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map[string]bool, bool) {
+func (s *Service) probeTorrentCache(ctx context.Context, title core.Title, rs []core.Release) (map[string]bool, bool) {
 	if s.d.CacheCheck == nil {
 		return nil, false
 	}
@@ -368,7 +379,8 @@ func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map
 	if len(hashes) == 0 {
 		return nil, false
 	}
-	bctx, cancel := context.WithTimeout(s.budgetContext(ctx, verifyCheck), 15*time.Second)
+	opCtx, op := s.startSpending(ctx, "cache", "")
+	bctx, cancel := context.WithTimeout(s.budgetContext(opCtx, verifyCheck), 15*time.Second)
 	cached, definitive := s.d.CacheCheck(bctx, hashes)
 	cancel()
 	verified := map[string]bool{}
@@ -378,6 +390,15 @@ func (s *Service) probeTorrentCache(ctx context.Context, rs []core.Release) (map
 			verified[strings.ToLower(h)] = true
 		}
 	}
+	var answers []spendingAnswer
+	for _, r := range rs {
+		if r.Protocol != core.ProtocolTorrent || r.InfoHash == "" {
+			continue
+		}
+		result := cacheSpendingResult(verified[strings.ToLower(r.InfoHash)], definitive)
+		answers = append(answers, spendingAnswer{target: spendingTarget{title: title, releaseName: r.Name}, result: result})
+	}
+	s.finishSpending(ctx, op, answers)
 	return verified, definitive
 }
 

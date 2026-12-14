@@ -660,6 +660,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 	retryWithoutGate := false
 	var eligible []queued
 	hashes := []string{}
+	cacheTargets := make(map[queued]spendingTarget)
 	fresh := map[core.RatingKey]bool{}
 	for _, k := range s.verifiedKeys(parent) {
 		fresh[k] = true
@@ -729,6 +730,7 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		eligible = append(eligible, q)
 		if protocol == core.ProtocolTorrent && r.InfoHash != "" {
 			hashes = append(hashes, r.InfoHash)
+			cacheTargets[q] = spendingTarget{title: *t, releaseName: r.Name}
 		}
 		if len(eligible) >= 24 {
 			break
@@ -745,9 +747,20 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 		if _, c := s.discoverySnap(); !s.checksEnabled(c) || (s.d.Active != nil && s.d.Active()) {
 			return false, nil
 		}
-		bctx, cancel := context.WithTimeout(s.budgetContext(parent, verifyCheck), 15*time.Second)
+		opCtx, op := s.startSpending(parent, "cache", "")
+		bctx, cancel := context.WithTimeout(s.budgetContext(opCtx, verifyCheck), 15*time.Second)
 		cached, definitive := s.d.CacheCheck(bctx, hashes)
 		cancel()
+		var answers []spendingAnswer
+		for _, q := range work {
+			target, ok := cacheTargets[q]
+			if ok {
+				r, _ := s.decode(q.raw)
+				answers = append(answers, spendingAnswer{target: target,
+					result: cacheSpendingResult(cached[r.InfoHash] || cached[strings.ToLower(r.InfoHash)], definitive)})
+			}
+		}
+		s.finishSpending(parent, op, answers)
 		paused := false
 		kept := work[:0]
 		for _, q := range work {
@@ -861,9 +874,14 @@ func (s *Service) verifyPass(parent context.Context) (bool, error) {
 					continue
 				}
 			}
-			ctx, stop := context.WithTimeout(s.budgetContext(parent, verifyCheck), 20*time.Second)
+			opCtx, op := s.startSpending(parent, "check", f.Name)
+			ctx, stop := context.WithTimeout(s.budgetContext(opCtx, verifyCheck), 20*time.Second)
 			e = s.d.Validator.VerifyFeedCandidate(ctx, t, r)
 			stop()
+			if metered && !errors.Is(e, core.ErrBudgetExhausted) {
+				op.add("check", "", 1)
+			}
+			s.finishSpending(parent, op, []spendingAnswer{{target: spendingTarget{title: *t, releaseName: r.Name}, result: spendingResult(e)}})
 			if parent.Err() != nil {
 				return false, parent.Err()
 			}

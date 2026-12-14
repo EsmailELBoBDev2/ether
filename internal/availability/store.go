@@ -315,6 +315,12 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 		}
 		total += n
 	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM availability_spending WHERE started<?`, s.now().Add(-spendingRetention).Unix())
+	if err != nil {
+		return total, err
+	}
+	n, _ := res.RowsAffected()
+	total += n
 	// First-look completion is durable. Pruning it would queue old titles again.
 	return total, nil
 }

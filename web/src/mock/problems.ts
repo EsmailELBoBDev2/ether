@@ -1,4 +1,4 @@
-import type { SupportFinish } from "../lib/api";
+import type { SupportCapture, SupportFinish } from "../lib/api";
 
 /**
  * Mock Problems endpoints (GET/POST /ether/api/problems…) with fixtures that
@@ -1309,7 +1309,7 @@ export function createProblemsMock(
     note?: string;
     device?: (typeof DEVICES)[number];
     discovery: (typeof DEVICES)[number][];
-    observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
+    observations: SupportCapture["observations"];
     hypotheses: { code: string; text: string; at?: string }[];
     coverage: { collector: string; status: string; detail: string }[];
     preview?: unknown;
@@ -1335,12 +1335,31 @@ export function createProblemsMock(
   const observe = (c: Capture) => {
     const seconds = (Date.now() - Date.parse(c.startedAt)) / 1000;
     const shown = Math.min(STEPS.length, 1 + Math.floor(seconds / 5));
-    c.observations = STEPS.slice(0, shown).map(([kind, , route], i) => ({
+    const recent = STEPS.slice(0, shown).map(([kind, , route], i) => ({
       at: new Date(Date.parse(c.startedAt) + i * 5000).toISOString(),
       kind,
       ...(route ? { route } : {}),
       ...(kind === "timeline.received" ? { count: 4 } : {}),
     }));
+    c.observations = [
+      {
+        at: new Date(Date.parse(c.startedAt) - 7000).toISOString(),
+        kind: "request.started",
+        route: c.deviceConfirmed
+          ? "/video/:/transcode/universal/start.m3u8"
+          : "/video/:/transcode/universal/*",
+        uncorrelated: !c.deviceConfirmed,
+        beforeRecording: true,
+      },
+      {
+        at: new Date(Date.parse(c.startedAt) - 5000).toISOString(),
+        kind: "server.signal",
+        code: "sqlite writer waited",
+        durationMs: 2100,
+        beforeRecording: true,
+      },
+      ...recent,
+    ];
     const playlist = c.observations.find((o) => o.kind === "stream.requested");
     c.hypotheses =
       playlist && !c.observations.some((o) => o.kind === "media.bytes")
@@ -1411,12 +1430,24 @@ export function createProblemsMock(
           text: "You started recording",
           ...(c.note ? { detail: { note: c.note } } : {}),
         },
-        ...c.observations.map((o, i) => ({
-          at: o.at,
-          kind: "event" as const,
-          text: `${STEPS[i]?.[1] ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
-          ...(o.route ? { detail: { route: o.route } } : {}),
-        })),
+        ...c.observations.map((o) => {
+          const detail: Record<string, string> = {};
+          if (o.route) detail.route = o.route;
+          if (o.beforeRecording) detail.beforeRecording = "true";
+          if (o.durationMs) detail.durationMs = String(o.durationMs);
+          const text =
+            o.kind === "request.started"
+              ? "Ether received a playback request"
+              : o.kind === "server.signal"
+                ? "Ether waited to write to the database"
+                : (STEPS.find(([kind]) => kind === o.kind)?.[1] ?? "The app made a request");
+          return {
+            at: o.at,
+            kind: "event" as const,
+            text: text + (o.count && o.count > 1 ? ` (${o.count} times)` : ""),
+            detail,
+          };
+        }),
         ...c.hypotheses.map((h) => ({
           at: h.at ?? at,
           kind: "event" as const,

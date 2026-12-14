@@ -553,6 +553,7 @@ func (r *Recorder) Expire() {
 
 func (r *Recorder) expireLocked() {
 	now := r.now()
+	r.history.expire(now)
 	for _, c := range r.captures {
 		if c.state == "recording" && !now.Before(c.deadline) {
 			r.finishLocked(c, c.deadline)

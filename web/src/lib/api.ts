@@ -121,6 +121,10 @@ export interface SupportCapture {
     status?: number;
     route?: string;
     uncorrelated?: boolean;
+    beforeRecording?: boolean;
+    code?: string;
+    durationMs?: number;
+    outcome?: string;
   }[];
   hypotheses: { code: string; text: string; at?: string }[];
   coverage: { collector: string; status: string; detail: string }[];

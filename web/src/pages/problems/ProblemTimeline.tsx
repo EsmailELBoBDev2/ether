@@ -13,7 +13,7 @@ import { Link } from "react-router-dom";
 import { getLocale, t, tn } from "../../i18n";
 import { problemReason, type ProblemLogLine, type TimelineEntry } from "../../lib/problems";
 
-import { supportEvidenceText } from "./supportEvidence";
+import { supportEvidenceText, supportOutcomeText } from "./supportEvidence";
 
 const KIND_ICON = {
   occurrence: { Icon: AlertTriangle, tone: "text-warning" },
@@ -102,11 +102,12 @@ function TimelineStep({
     message = t("Ether's database is on a shared folder");
   else if (entry.text === "The shared folder is no longer used for the database")
     message = t("The shared folder is no longer used for the database");
-  const detail = Object.entries(entry.detail ?? {}).filter(([key, value]) =>
-    reason
-      ? Boolean(value) && (key === "viewer" || key === "note")
-      : !playId || (key !== "playId" && key !== "sessionId"),
-  );
+  const beforeRecording = entry.detail?.beforeRecording === "true";
+  const detail = Object.entries(entry.detail ?? {}).filter(([key, value]) => {
+    if (key === "beforeRecording") return false;
+    if (reason) return Boolean(value) && (key === "viewer" || key === "note");
+    return !playId || (key !== "playId" && key !== "sessionId");
+  });
   return (
     <li className="relative text-sm" data-timeline-kind={entry.kind}>
       <span
@@ -119,6 +120,9 @@ function TimelineStep({
         <time className="block font-mono text-xs tabular-nums text-fg-subtle" dateTime={entry.at}>
           {when(entry.at, withDate)}
         </time>
+        {beforeRecording ? (
+          <p className="text-xs text-fg-muted">{t("Before recording started")}</p>
+        ) : null}
         <p className="text-pretty text-fg">
           {serverError && entry.kind === "occurrence"
             ? t("Ether logged this error again")
@@ -135,13 +139,29 @@ function TimelineStep({
         {detail.length ? (
           <dl className="grid grid-cols-[minmax(0,8rem)_1fr] gap-x-3 gap-y-0.5 text-xs">
             {detail.map(([key, value]) => {
-              const label = reason ? (key === "viewer" ? t("Viewer") : t("Note")) : key;
+              const label = reason
+                ? key === "viewer"
+                  ? t("Viewer")
+                  : t("Note")
+                : key === "durationMs"
+                  ? t("Duration")
+                  : key === "outcome"
+                    ? t("Result")
+                    : key === "status" && beforeRecording
+                      ? t("Status")
+                      : key;
               const unknownDevice = key === "device" && value === "Device not identified.";
               return (
                 <div key={key} className="contents">
                   <dt className="truncate text-fg-muted">{unknownDevice ? t("Device") : label}</dt>
                   <dd className="min-w-0 break-words text-fg">
-                    {unknownDevice ? t("Device not identified.") : value}
+                    {unknownDevice
+                      ? t("Device not identified.")
+                      : key === "durationMs"
+                        ? t("{value} ms", { value })
+                        : key === "outcome"
+                          ? supportOutcomeText(value)
+                          : value}
                   </dd>
                 </div>
               );

@@ -13,7 +13,7 @@ import {
   type SupportFinish,
 } from "../../lib/api";
 
-import { supportEvidenceText } from "./supportEvidence";
+import { supportEvidenceText, supportObservationText, supportOutcomeText } from "./supportEvidence";
 
 type ProblemCategory = "playback" | "picture" | "subtitles" | "library" | "other";
 
@@ -432,8 +432,14 @@ export function RecordProblem({
               <ul className="space-y-1 text-sm">
                 {(capture.observations ?? []).map((o, i) => (
                   <li key={`${o.at}-${o.kind}-${i}`}>
-                    {o.kind}
+                    {supportObservationText(o.kind, o.code)}
                     {o.count ? ` ×${o.count}` : ""} {o.route ?? ""}
+                    {o.beforeRecording ? ` · ${t("Before recording started")}` : ""}
+                    {o.beforeRecording && o.status ? ` · ${t("Status")} ${o.status}` : ""}
+                    {o.beforeRecording && o.durationMs
+                      ? ` · ${t("{value} ms", { value: o.durationMs })}`
+                      : ""}
+                    {o.outcome ? ` · ${supportOutcomeText(o.outcome)}` : ""}
                     {o.uncorrelated ? ` · ${t("Device not identified.")}` : ""}
                   </li>
                 ))}

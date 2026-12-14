@@ -316,10 +316,30 @@ func (a *App) recordedProblem(ctx context.Context, v diagnostics.CaptureView) (s
 		if o.Code != "" {
 			detail["code"] = o.Code
 		}
+		if o.BeforeRecording {
+			detail["beforeRecording"] = "true"
+		}
+		if o.BeforeRecording && o.DurationMS > 0 {
+			detail["durationMs"] = strconv.FormatInt(o.DurationMS, 10)
+		}
 		if o.Uncorrelated {
 			detail["device"] = "Device not identified."
 		}
 		text := recordedStep(o.Kind)
+		if o.Kind == diagnostics.KindServerSignal {
+			delete(detail, "code")
+			if o.Outcome != "" {
+				detail["outcome"] = o.Outcome
+			}
+			switch o.Code {
+			case "sqlite writer waited":
+				text = "Ether waited to write to the database"
+			case "store: slow query", "store: slow tx begin":
+				text = "The database was slow to respond"
+			case "stream release validation":
+				text = "Ether checked a copy for playback"
+			}
+		}
 		if o.Count > 1 {
 			text = fmt.Sprintf("%s (%d times)", text, o.Count)
 		}
@@ -369,6 +389,8 @@ func recordedStep(k diagnostics.Kind) string {
 		return "Ether decided how to play it"
 	case diagnostics.KindClientCapabilities:
 		return "The app said what it can play"
+	case diagnostics.KindRequestStarted:
+		return "Ether received a playback request"
 	}
 	return "The app made a request"
 }

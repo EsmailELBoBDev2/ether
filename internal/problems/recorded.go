@@ -10,7 +10,11 @@ import (
 )
 
 // TypeRecorded is a problem the owner captured with Record a problem.
-const TypeRecorded = "recorded"
+const (
+	TypeRecorded            = "recorded"
+	recordedProblemPrefix   = "prb_rec_"
+	maxRecordedEarlierSteps = 500
+)
 
 // Recorded is one finished recording.
 type Recorded struct {
@@ -24,7 +28,7 @@ type Recorded struct {
 	Device   *Ref
 	Started  time.Time
 	Finished time.Time
-	// Steps are what the device and Ether did while recording, oldest first.
+	// Steps include recent activity from before and during the recording.
 	Steps []TimelineEntry
 }
 
@@ -40,7 +44,7 @@ func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error)
 	if capture == "" {
 		return "", errors.New("recording has no id")
 	}
-	id := "prb_rec_" + clip(capture, 40)
+	id := recordedProblemPrefix + clip(capture, 40)
 	if rec.Finished.IsZero() {
 		rec.Finished = s.now()
 	}
@@ -58,10 +62,16 @@ func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error)
 	}
 	r.Headline = clip(specFor(TypeRecorded).headline(r).english, 300)
 
-	steps := rec.Steps
-	if room := MaxTimeline - 2; len(steps) > room {
-		steps = steps[len(steps)-room:]
+	var earlier, steps []TimelineEntry
+	for _, step := range rec.Steps {
+		if step.At.Before(rec.Started) {
+			earlier = append(earlier, step)
+		} else {
+			steps = append(steps, step)
+		}
 	}
+	earlier = earlier[max(0, len(earlier)-maxRecordedEarlierSteps):]
+	steps = steps[max(0, len(steps)-(MaxTimeline-2)):]
 	first := TimelineEntry{At: rec.Started, Kind: KindAction, Text: "You started recording"}
 	if note := strings.TrimSpace(rec.Note); note != "" {
 		first.Detail = map[string]string{"note": clip(Scrub(note), 500)}
@@ -90,7 +100,10 @@ func (s *Service) RecordOwner(ctx context.Context, rec Recorded) (string, error)
 	if err := s.insert(ctx, tx, r); err != nil {
 		return "", err
 	}
-	for _, st := range append(append([]TimelineEntry{first}, steps...), last) {
+	timeline := append([]TimelineEntry{first}, earlier...)
+	timeline = append(timeline, steps...)
+	timeline = append(timeline, last)
+	for _, st := range timeline {
 		st.Detail = scrubDetail(st.Detail)
 		if _, err := s.addStep(ctx, tx, id, st); err != nil {
 			return "", err

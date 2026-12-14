@@ -16,6 +16,8 @@ const (
 // Only fixed route shapes, allowlisted words, digests and measurements may
 // cross into this ring. In particular, there are no headers, query strings,
 // request/response samples, usernames or raw correlation keys here.
+// On 64-bit platforms the row is 248 bytes, plus at most 64 bytes of owned
+// string data. The rolling ring and both recording snapshots share strings.
 type historyEntry struct {
 	at           time.Time
 	device       [32]byte
@@ -47,6 +49,18 @@ func (h *requestHistory) append(e historyEntry) {
 	h.entries[h.next] = e
 	h.next = (h.next + 1) % len(h.entries)
 	h.count = min(h.count+1, len(h.entries))
+}
+
+func (h *requestHistory) expire(at time.Time) {
+	from := at.Add(-requestHistoryWindow)
+	for h.count > 0 {
+		i := (h.next - h.count + len(h.entries)) % len(h.entries)
+		if !h.entries[i].at.Before(from) {
+			break
+		}
+		h.entries[i] = historyEntry{}
+		h.count--
+	}
 }
 
 func (h *requestHistory) snapshot(at time.Time) []historyEntry {

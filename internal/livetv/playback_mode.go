@@ -25,10 +25,8 @@ func (s *Service) copyFirstAtTune(ctx context.Context, c Channel) bool {
 	id := c.SourceID
 	if normalizeStreamSources(&c) == nil {
 		for _, input := range c.StreamSources {
-			if input.Enabled && s.autoDonorActive(input.AutoFrom) {
-				if input.AuthSourceID != "" {
-					id = input.AuthSourceID
-				}
+			if input.Enabled {
+				id = streamSourceOwner(c, input)
 				break
 			}
 		}

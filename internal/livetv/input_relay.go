@@ -358,10 +358,7 @@ func (s *Service) grantInputForContext(ctx context.Context, ss *session, src Str
 		s.loginPool.mu.Unlock()
 	}
 	if ss.copyFirst && !g.finite {
-		// The upstream tier is shared. Relay decisions still enforce each
-		// viewer's codec and quality limits on the output.
-		g.variantCaps = core.ClientCaps{}
-		r.acquireCopyInputLocked(g, ss, src.URL)
+		r.acquireCopyInputLocked(g, ss, src.ID, src.URL)
 	}
 	accepted = true
 	r.grants[tokenKey(g.token)] = g
@@ -1462,7 +1459,7 @@ func (s *Service) relayFetchAs(ctx context.Context, cancel context.CancelFunc, g
 			return res, nil
 		})
 		if !errors.Is(err, errCopyObjectTooLarge) {
-			if err == nil {
+			if err == nil && g.policy.pluginID != "" {
 				if err = g.policy.checkRaw(ctx, res.Request.URL.String()); err != nil {
 					res.Body.Close()
 					return nil, err

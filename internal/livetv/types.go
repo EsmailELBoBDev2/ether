@@ -166,9 +166,9 @@ type Channel struct {
 	numberMissing bool
 	numberKept    bool         // lineup-unique import: provider number was free and is kept
 	Health        string       `json:"health,omitempty"`
-	Transcode     bool         `json:"transcode"` // IPTV: normalize codecs through the transcoder
-	PlaybackMode  PlaybackMode `json:"playbackMode,omitempty"`
-	Stability     string       `json:"stability,omitempty"` // fastest, balanced, rocksolid; "" inherits the server preset
+	Transcode     bool         `json:"transcode"`              // IPTV: normalize codecs through the transcoder
+	PlaybackMode  PlaybackMode `json:"playbackMode,omitempty"` // empty inherits the source setting
+	Stability     string       `json:"stability,omitempty"`    // fastest, balanced, rocksolid; "" inherits the server preset
 	ID            string       `json:"id"`
 	// Private channels are hidden from every viewer whose policy does not
 	// grant them: a restricted viewer needs it in Channels, an unrestricted
@@ -251,7 +251,7 @@ type Channel struct {
 	adult bool
 }
 type Source struct {
-	PlaybackMode    PlaybackMode `json:"playbackMode,omitempty"`
+	PlaybackMode    PlaybackMode `json:"playbackMode,omitempty"` // empty uses Automatic
 	ArchiveTimezone string       `json:"archiveTimezone,omitempty"`
 
 	UnratedRating string          `json:"unratedRating,omitempty"`

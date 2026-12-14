@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 const (
@@ -33,6 +35,7 @@ type sharedCopyInput struct {
 	refs     int // guarded by inputRelay.mu
 	failover atomic.Uint64
 	retired  chan struct{}
+	variant  core.ClientCaps // fixed by the first grant for this shared input
 
 	mu         sync.Mutex
 	paceDone   chan struct{}
@@ -54,8 +57,8 @@ type copyObject struct {
 	expires  time.Time
 }
 
-func (r *inputRelay) acquireCopyInputLocked(g *inputGrant, ss *session, raw string) {
-	key := copyInputKey{channel: g.histChannel, source: g.histSrc.ID, upstream: g.rootTapKey(raw, g.headers, g.mediaHeaders)}
+func (r *inputRelay) acquireCopyInputLocked(g *inputGrant, ss *session, sourceID, raw string) {
+	key := copyInputKey{channel: g.histChannel, source: sourceID, upstream: g.rootTapKey(raw, g.headers, g.mediaHeaders)}
 	if ss.info.Channel.Personal != nil {
 		key.viewer = ss.info.UserID
 	}
@@ -70,11 +73,17 @@ func (r *inputRelay) acquireCopyInputLocked(g *inputGrant, ss *session, raw stri
 				break
 			}
 		}
-		input = &sharedCopyInput{key: key, retired: make(chan struct{}), objects: make(map[copyObjectKey]*copyObject)}
+		input = &sharedCopyInput{
+			key: key, retired: make(chan struct{}), variant: g.variantCaps,
+			objects: make(map[copyObjectKey]*copyObject),
+		}
 		r.copyInputs[key] = input
 	}
 	input.refs++
 	g.copyInput = input
+	// Keep the first tune's upstream quality selection. Any downstream
+	// remux or compatibility conversion still uses the viewer's own caps.
+	g.variantCaps = input.variant
 	g.copyInputGeneration = input.failover.Load()
 }
 

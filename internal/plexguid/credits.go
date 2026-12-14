@@ -13,6 +13,8 @@ import (
 	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/plexprovider"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const (
@@ -21,10 +23,21 @@ const (
 	maxCreditFails          = 2048
 )
 
+type creditRevision struct {
+	key   core.RatingKey
+	guid  string
+	stamp int64
+}
+
 type creditFlight struct {
-	done chan struct{}
-	out  TitleCredits
-	ok   bool
+	done   chan struct{}
+	cancel context.CancelFunc
+	ok     bool
+}
+
+type creditFailure struct {
+	revision creditRevision
+	until    time.Time
 }
 
 // Credit is one person record returned by metadata.provider.plex.tv for a
@@ -380,13 +393,21 @@ func splitRoleParts(s string) []string {
 	return out
 }
 
-// catalogStamp returns max(detail_at, fetched_at) from catalog_titles for k.
-// Any catalogue refresh that updates detail_at or fetched_at advances this
-// stamp, automatically invalidating plexguid_title_credits for k.
-func (s *Service) catalogStamp(ctx context.Context, k core.RatingKey) int64 {
-	var stamp int64
-	_ = s.db.QueryRowContext(ctx, `SELECT CASE WHEN COALESCE(detail_at,0) > COALESCE(fetched_at,0) THEN COALESCE(detail_at,0) ELSE COALESCE(fetched_at,0) END FROM catalog_titles WHERE key=?`, int64(k)).Scan(&stamp)
-	return stamp
+// A catalogue refresh that advances either timestamp invalidates credits.
+const creditStamp = `CASE WHEN COALESCE(t.detail_at,0) > COALESCE(t.fetched_at,0) THEN COALESCE(t.detail_at,0) ELSE COALESCE(t.fetched_at,0) END`
+
+type creditRevisionReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func currentCreditRevision(ctx context.Context, db creditRevisionReader, k core.RatingKey, guid string) (creditRevision, error) {
+	revision := creditRevision{key: k, guid: guid}
+	err := db.QueryRowContext(ctx, `SELECT `+creditStamp+`
+		FROM (SELECT CAST(? AS BIGINT) AS rating_key) k
+		LEFT JOIN catalog_titles t ON t.key=k.rating_key
+		LEFT JOIN plexguid_mappings m ON m.rating_key=k.rating_key
+		WHERE m.guid IS NULL OR m.guid=?`, int64(k), guid).Scan(&revision.stamp)
+	return revision, err
 }
 
 // StoreCredits durably caches tc for (k, guid) stamped against the title's
@@ -398,15 +419,47 @@ func (s *Service) StoreCredits(ctx context.Context, k core.RatingKey, guid strin
 	if _, _, ok := validCreditsGUID(guid); !ok {
 		return nil
 	}
-	raw, err := json.Marshal(tc)
+	revision, err := currentCreditRevision(ctx, s.db, k, guid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	stamp := s.catalogStamp(ctx, k)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO plexguid_title_credits(rating_key,guid,catalog_stamp,fetched_at,payload) VALUES(?,?,?,?,?)
-		ON CONFLICT(rating_key) DO UPDATE SET guid=excluded.guid, catalog_stamp=excluded.catalog_stamp, fetched_at=excluded.fetched_at, payload=excluded.payload`,
-		int64(k), guid, stamp, time.Now().Unix(), string(raw))
+	_, err = s.storeCreditsAtRevision(ctx, revision, tc)
 	return err
+}
+
+func (s *Service) storeCreditsAtRevision(ctx context.Context, revision creditRevision, tc TitleCredits) (bool, error) {
+	raw, err := json.Marshal(tc)
+	if err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// Use the same lock as mapping updates, so a rematch and its cache
+	// invalidation cannot race with publication of the former GUID.
+	if err := store.LockKey(ctx, store.DialectOf(s.db), tx, "plexguid:"+revision.key.String()); err != nil {
+		return false, err
+	}
+	current, err := currentCreditRevision(ctx, tx, revision.key, revision.guid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || current != revision {
+		return false, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO plexguid_title_credits(rating_key,guid,catalog_stamp,fetched_at,payload) VALUES(?,?,?,?,?)
+		ON CONFLICT(rating_key) DO UPDATE SET guid=excluded.guid, catalog_stamp=excluded.catalog_stamp, fetched_at=excluded.fetched_at, payload=excluded.payload`,
+		int64(revision.key), revision.guid, revision.stamp, time.Now().Unix(), string(raw))
+	if err != nil {
+		return false, err
+	}
+	err = tx.Commit()
+	return err == nil, err
 }
 
 // CachedCredits returns the durably cached provider credits for (k, guid) if
@@ -426,7 +479,7 @@ func (s *Service) CachedCredits(ctx context.Context, k core.RatingKey, guid stri
 		payload    string
 	)
 	err := s.db.QueryRowContext(ctx, `SELECT c.guid, c.catalog_stamp,
-		CASE WHEN COALESCE(t.detail_at,0) > COALESCE(t.fetched_at,0) THEN COALESCE(t.detail_at,0) ELSE COALESCE(t.fetched_at,0) END,
+		`+creditStamp+`,
 		c.payload
 		FROM plexguid_title_credits c
 		LEFT JOIN catalog_titles t ON t.key = c.rating_key
@@ -483,7 +536,7 @@ func (s *Service) CachedCreditsMany(ctx context.Context, keys []core.RatingKey, 
 		}
 		in := strings.Join(ph, ",")
 		rows, err := s.db.QueryContext(ctx, `SELECT c.rating_key, c.guid, c.catalog_stamp,
-			CASE WHEN COALESCE(t.detail_at,0) > COALESCE(t.fetched_at,0) THEN COALESCE(t.detail_at,0) ELSE COALESCE(t.fetched_at,0) END,
+			`+creditStamp+`,
 			c.payload
 			FROM plexguid_title_credits c
 			LEFT JOIN catalog_titles t ON t.key = c.rating_key
@@ -537,6 +590,10 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 	if tc, hit := s.CachedCredits(ctx, k, guid); hit {
 		return tc, true
 	}
+	revision, err := currentCreditRevision(ctx, s.db, k, guid)
+	if err != nil {
+		return TitleCredits{}, false
+	}
 	if s.o.Token == nil || s.o.Token() == "" {
 		return TitleCredits{}, false
 	}
@@ -545,75 +602,91 @@ func (s *Service) ResolveCreditsBounded(ctx context.Context, k core.RatingKey, g
 		s.mu.Unlock()
 		return TitleCredits{}, false
 	}
-	if until, failed := s.creditFails[k]; failed && time.Now().Before(until) {
-		s.mu.Unlock()
-		return TitleCredits{}, false
+	if failure, failed := s.creditFails[k]; failed {
+		if failure.revision == revision && time.Now().Before(failure.until) {
+			s.mu.Unlock()
+			return TitleCredits{}, false
+		}
+		delete(s.creditFails, k)
 	}
-	f := s.creditFlights[k]
+	f := s.creditFlights[revision]
 	if f == nil && len(s.creditFlights) < maxBoundedCreditFlights {
 		if s.creditFlights == nil {
-			s.creditFlights = map[core.RatingKey]*creditFlight{}
+			s.creditFlights = map[creditRevision]*creditFlight{}
 		}
-		f = &creditFlight{done: make(chan struct{})}
-		s.creditFlights[k] = f
+		// When there's no mapping yet, a different GUID can still be requested.
+		// Stop the former lookup before it can replace the new result.
+		for prior, flight := range s.creditFlights {
+			if prior.key == k && prior.guid != guid {
+				flight.cancel()
+			}
+		}
+		bg, cancel := context.WithTimeout(s.ctx, bgLookupTimeout)
+		f = &creditFlight{done: make(chan struct{}), cancel: cancel}
+		s.creditFlights[revision] = f
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			bg, cancel := context.WithTimeout(s.ctx, bgLookupTimeout)
 			defer cancel()
-			tc, fetched := s.fetchAndStoreCredits(bg, k, kind, hex, guid)
-			f.out = tc
-			f.ok = fetched
-			s.mu.Lock()
-			delete(s.creditFlights, k)
-			if !fetched {
-				if s.creditFails == nil {
-					s.creditFails = map[core.RatingKey]time.Time{}
-				}
-				if len(s.creditFails) >= maxCreditFails {
-					s.creditFails = map[core.RatingKey]time.Time{}
-				}
-				s.creditFails[k] = time.Now().Add(creditFailCooldown)
-			} else {
-				delete(s.creditFails, k)
+			tc, fetched := s.fetchTitleCredits(bg, kind, hex, guid)
+			if fetched {
+				f.ok, _ = s.storeCreditsAtRevision(bg, revision, tc)
 			}
-			s.mu.Unlock()
+			shouldCoolDown := false
+			if !fetched && !errors.Is(bg.Err(), context.Canceled) {
+				// An upstream timeout also earns a cooldown. Check the
+				// revision with a live context after the lookup expires.
+				checkCtx, stop := context.WithTimeout(s.ctx, bgLookupTimeout)
+				latest, err := currentCreditRevision(checkCtx, s.db, k, guid)
+				stop()
+				shouldCoolDown = err == nil && latest == revision
+			}
+			s.mu.Lock()
+			delete(s.creditFlights, revision)
+			if shouldCoolDown && !errors.Is(bg.Err(), context.Canceled) {
+				if s.creditFails == nil || len(s.creditFails) >= maxCreditFails {
+					s.creditFails = map[core.RatingKey]creditFailure{}
+				}
+				s.creditFails[k] = creditFailure{revision: revision, until: time.Now().Add(creditFailCooldown)}
+			}
 			close(f.done)
+			s.mu.Unlock()
 		}()
 	}
 	s.mu.Unlock()
 	if f == nil || wait <= 0 {
 		return TitleCredits{}, false
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	select {
 	case <-f.done:
-		return f.out, f.ok
-	case <-timer.C:
+		if !f.ok {
+			return TitleCredits{}, false
+		}
+		if latest, err := currentCreditRevision(waitCtx, s.db, k, guid); err == nil && latest == revision {
+			return s.CachedCredits(waitCtx, k, guid)
+		}
 		return TitleCredits{}, false
-	case <-ctx.Done():
+	case <-waitCtx.Done():
 		return TitleCredits{}, false
 	}
 }
 
-func (s *Service) fetchAndStoreCredits(ctx context.Context, k core.RatingKey, kind, hex, guid string) (TitleCredits, bool) {
-	items, err := s.getItems(ctx, "/library/metadata/"+hex, url.Values{"includeGuids": {"1"}})
+func (s *Service) fetchTitleCredits(ctx context.Context, kind, hex, guid string) (TitleCredits, bool) {
+	items, total, err := s.getPage(ctx, "/library/metadata/"+hex, url.Values{"includeGuids": {"1"}})
 	if err != nil {
 		return TitleCredits{}, false
 	}
-	for _, it := range items {
-		if it.GUID != "" && it.GUID != guid {
-			continue
-		}
-		if it.Type != "" && it.Type != kind {
-			continue
-		}
-		tc := creditsFromProviderItem(it)
-		_ = s.StoreCredits(ctx, k, guid, tc)
-		return tc, true
+	item, selection := plexprovider.SelectTitle(items, total, guid, kind)
+	if selection != plexprovider.TitleExact && selection != plexprovider.TitleFallback {
+		return TitleCredits{}, false
 	}
-	return TitleCredits{}, false
+	return creditsFromProviderItem(item), true
+}
+
+func (it providerItem) ProviderIdentity() (string, string) {
+	return it.GUID, it.Type
 }
 
 // RecordPersonMappings merges the observations for each provider tag before

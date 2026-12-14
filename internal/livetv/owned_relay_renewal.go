@@ -128,25 +128,25 @@ func (s *Service) prepareRenewal(ctx context.Context, g *inputGrant, sniffed *ca
 		raw  string
 		last sourcePosition
 	}
-	rends := []rendition{{root, positions.video}}
+	renditions := []rendition{{root, positions.video}}
 	if cm.isMaster {
 		master := parseMasterPlaylist(cm.body, cm.base)
 		v, ok := pickVariant(master, g.variantCaps)
 		if !ok {
 			return errMasterSource
 		}
-		rends[0].raw = v.uri
+		renditions[0].raw = v.uri
 		for i, raw := range master.audioGroupURIs(v.audio, v.uri) {
 			var last sourcePosition
 			if i < len(positions.audio) {
 				last = positions.audio[i]
 			}
-			rends = append(trends, rendition{raw, last})
+			renditions = append(renditions, rendition{raw, last})
 		}
 	}
 
 	h := g.hlsState()
-	for _, r := range trends {
+	for _, r := range renditions {
 		var seed *cachedManifest
 		if !cm.isMaster {
 			seed = cm

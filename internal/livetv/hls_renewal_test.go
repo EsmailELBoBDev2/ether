@@ -3,8 +3,10 @@ package livetv
 import (
 	"context"
 	"crypto/sha256"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -42,6 +44,46 @@ func TestStreamRenewalExpiryAndDenial(t *testing.T) {
 	expires = now
 	if _, _, err := s.resolveStreamSource(context.Background(), Channel{}, &src); err == nil {
 		t.Fatal("accepted an expired stream URL")
+	}
+}
+
+type renewalTestOrigin string
+
+func (o renewalTestOrigin) label() string { return "renewal fixture" }
+
+func (o renewalTestOrigin) media(context.Context) ([]byte, *url.URL, error) {
+	return []byte(o), nil, nil
+}
+
+func (renewalTestOrigin) get(_ context.Context, uri string, _, _ int64) ([]byte, error) {
+	name, _, _ := strings.Cut(uri, "?")
+	return []byte(name), nil
+}
+
+func TestPassthroughRenewalKeepsItsPublishedSequence(t *testing.T) {
+	const header = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n"
+	const old = header + "#EXT-X-MEDIA-SEQUENCE:7\n#EXTINF:5,\ns7.ts?old\n#EXTINF:5,\ns8.ts?old\n#EXTINF:5,\ns9.ts?old\n"
+	const renewed = header + "#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:5,\ns8.ts?new\n#EXTINF:5,\ns9.ts?new\n#EXTINF:5,\ns10.ts?new\n"
+	ctx := t.Context()
+	log := slog.New(slog.DiscardHandler)
+	tl := newOwnedTimeline("renewal", log, nil, 0, nil)
+	in := newHLSIngest(tl, renewalTestOrigin(old), log, 0, 3)
+	in.passthrough, in.hashSource = true, true
+	if progress, err := in.step(ctx); err != nil || !progress {
+		t.Fatalf("initial ingest: progress=%t err=%v", progress, err)
+	}
+	in.renew(renewalTestOrigin(renewed))
+	if progress, err := in.step(ctx); err != nil || !progress {
+		t.Fatalf("renewed ingest: progress=%t err=%v", progress, err)
+	}
+	if len(tl.window) != 4 {
+		t.Fatalf("published %d segments, want 4", len(tl.window))
+	}
+	for i, name := range []string{"s7.ts", "s8.ts", "s9.ts", "s10.ts"} {
+		seg := tl.window[i]
+		if seg.seq != int64(i) || seg.disc || string(seg.data) != name {
+			t.Fatalf("segment %d = seq %d, disc %t, data %q", i, seg.seq, seg.disc, seg.data)
+		}
 	}
 }
 

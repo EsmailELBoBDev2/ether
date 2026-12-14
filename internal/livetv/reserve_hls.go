@@ -217,6 +217,20 @@ func (m *hlsMedia) window(floor int64) []byte {
 	return m.windowLimit(floor, 0)
 }
 
+func (m *hlsMedia) readerWindow(body []byte, floor int64, maxSegs int, renewed bool) []byte {
+	if out := m.windowLimit(floor, maxSegs); out != nil {
+		return out
+	}
+	if !renewed || len(m.segs) == 0 || floor <= m.segs[len(m.segs)-1].seq {
+		return body
+	}
+	// A lagging CDN response can be older than the window checked before
+	// launch. Return an empty live window instead of exposing the backlog.
+	target := max(1, m.target.Round(time.Second)/time.Second)
+	return []byte("#EXTM3U\n#EXT-X-TARGETDURATION:" + strconv.FormatInt(int64(target), 10) +
+		"\n#EXT-X-MEDIA-SEQUENCE:" + strconv.FormatInt(floor, 10) + "\n")
+}
+
 // windowLimit is window with an optional cap on the number of segments
 // emitted. When the tail is truncated, trailing partial-segment / preload
 // hints belonging to omitted segments are dropped too.
@@ -533,7 +547,8 @@ func (h *hlsInput) media(raw string, body []byte, base *url.URL) ([]byte, []Upst
 // rendering no reader sees.
 func (h *hlsInput) mediaFor(raw string, body []byte, base *url.URL, reader bool) ([]byte, []UpstreamEvent) {
 	m := parseHLSMedia(body, base)
-	if !m.live() {
+	renewed := h.g.renewalBacklog.Load()
+	if m.master || len(m.segs) == 0 || m.ended && !renewed {
 		return body, nil
 	}
 	now := time.Now()
@@ -586,9 +601,7 @@ func (h *hlsInput) mediaFor(raw string, body []byte, base *url.URL, reader bool)
 		return ended, events
 	}
 	if floor >= 0 {
-		if out := m.window(floor); out != nil {
-			return shiftMediaSequence(out, shift), events
-		}
+		body = m.readerWindow(body, floor, 0, renewed)
 	}
 	return shiftMediaSequence(body, shift), events
 }
@@ -1051,12 +1064,17 @@ func (h *hlsInput) applyDemuxedPair(
 	h.mu.Lock()
 	vl := h.ensureListLocked(vRaw)
 	al := h.ensureListLocked(aRaw)
+	if vEnd, aEnd := vl.renewalEnd.body, al.renewalEnd.body; vEnd != nil && aEnd != nil {
+		h.mu.Unlock()
+		return vEnd, aEnd, nil
+	}
 	h.recordListLocked(vl, vm, now)
 	h.recordListLocked(al, am, now)
 	h.rememberRenewalWindow(vl, vBody, vm)
 	h.rememberRenewalWindow(al, aBody, am)
 
 	reserve := h.g.reserve
+	minVideo, minAudio := vl.floor, al.floor
 	priorStream := func(l *hlsList) bool {
 		if !l.initialized || l.served < 0 || l.firstServed < 0 {
 			return false
@@ -1174,6 +1192,10 @@ func (h *hlsInput) applyDemuxedPair(
 		}
 	}
 	al.seqShift = 0
+	renewed := h.g.renewalBacklog.Load()
+	if renewed {
+		vl.floor, al.floor = max(vl.floor, minVideo), max(al.floor, minAudio)
+	}
 	if aligned && vl.floor >= 0 && al.floor >= 0 {
 		al.seqShift = vl.floor - al.floor
 	}
@@ -1213,14 +1235,10 @@ func (h *hlsInput) applyDemuxedPair(
 	}
 	vOut, aOut = vBody, aBody
 	if vFloor >= 0 {
-		if out := vm.windowLimit(vFloor, vMaxSegs); out != nil {
-			vOut = out
-		}
+		vOut = vm.readerWindow(vBody, vFloor, vMaxSegs, renewed)
 	}
 	if aFloor >= 0 {
-		if out := am.windowLimit(aFloor, aMaxSegs); out != nil {
-			aOut = out
-		}
+		aOut = am.readerWindow(aBody, aFloor, aMaxSegs, renewed)
 	}
 	if vEnded != nil {
 		vOut = vEnded

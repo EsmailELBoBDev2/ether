@@ -275,6 +275,7 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 	}
 	plan := transcode.VelaQualityVariants
 	if adaptive {
+		caps.Protocol = string(s.public.Protocol)
 		plan = transcode.AdaptiveQualityVariants
 	}
 	variants, limits := plan(info, dec, caps, width, height, kbps, support)

@@ -1754,6 +1754,13 @@ func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSe
 		case start == "low" && s.adaptiveHLS && len(rungs) > 1:
 			rungs = slices.Clone(rungs)
 			slices.SortStableFunc(rungs, func(a, b core.HLSRung) int {
+				// Keep the existing handoff opening when it still fits the cap.
+				if transcode.IsVelaAdaptiveFloor(a) != transcode.IsVelaAdaptiveFloor(b) {
+					if transcode.IsVelaAdaptiveFloor(a) {
+						return 1
+					}
+					return -1
+				}
 				return cmp.Compare(a.Bandwidth, b.Bandwidth)
 			})
 		case start == "opening" && s.adaptiveHLS && len(rungs) > 1:

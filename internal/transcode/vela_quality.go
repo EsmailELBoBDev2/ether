@@ -12,6 +12,14 @@ import (
 // Planning must never probe hardware or start a process.
 type QualitySupport struct{ HEVC, ToneMap, DolbyVision5 bool }
 
+const velaAdaptiveFloorHeight = 240
+
+// IsVelaAdaptiveFloor identifies the WAN fallback even for sources whose
+// aspect ratio produces a shorter picture than the 240p class.
+func IsVelaAdaptiveFloor(r core.HLSRung) bool {
+	return strings.HasPrefix(r.ID, "240p")
+}
+
 func (m *Manager) QualitySupport() QualitySupport {
 	return qualitySupportFor(m.hardware())
 }
@@ -114,6 +122,9 @@ func qualityVariants(info core.MediaInfo, base core.Decision, caps core.ClientCa
 	type qualityStep struct{ height, video int }
 	sourceSize := false
 	steps := []qualityStep{{2160, 40000}, {1080, 20000}, {1080, 12000}, {1080, 8000}, {720, 6000}, {720, 4000}, {480, 1500}, {360, 800}}
+	if adaptive && caps.Protocol == "vela" {
+		steps = append(steps, qualityStep{velaAdaptiveFloorHeight, 204})
+	}
 	// These presets start at AVC bitrates. Use HEVC budgets before
 	// rejecting rungs above the encoder's ceiling, including HDR output.
 	if adaptive && codec == "hevc" {

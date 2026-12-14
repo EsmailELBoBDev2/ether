@@ -455,7 +455,7 @@ func AdaptiveOpeningRungs(rungs []core.HLSRung) []core.HLSRung {
 	top := rungs[0]
 	lowest, opening := -1, -1
 	for i, r := range rungs {
-		if r.Bandwidth <= 0 || (top.DynamicRange != "" && top.DynamicRange != rangeSDR &&
+		if r.Bandwidth <= 0 || IsVelaAdaptiveFloor(r) || (top.DynamicRange != "" && top.DynamicRange != rangeSDR &&
 			(r.DynamicRange != top.DynamicRange || r.Codec != top.Codec)) {
 			continue
 		}

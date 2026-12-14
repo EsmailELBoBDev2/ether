@@ -1,6 +1,7 @@
 import { screenLabel } from "../../lib/screen";
 import { Badge, Select, cn } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, Clock, PlayCircle, Users } from "lucide-react";
+import type { ReactNode } from "react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Kpi, KpiRow } from "../../components/Kpi";
 import { LiveChannelArtwork } from "../../components/SessionArtwork";
@@ -145,12 +146,14 @@ function statusCell(p: Play) {
 
 /** Recorded plays for the selected period and viewer. */
 export function PlayHistory({
+  toolbar,
   history,
   query,
   totals,
   error,
   onRetry,
 }: {
+  toolbar: ReactNode;
   history: Play[] | undefined;
   query: string;
   totals: HistoryTotals | undefined;
@@ -162,6 +165,7 @@ export function PlayHistory({
   if (error && !history)
     return (
       <>
+        {toolbar}
         <ErrorPanel error={error} onRetry={onRetry} />
         {drawer}
       </>
@@ -201,6 +205,7 @@ export function PlayHistory({
           tone="success"
         />
       </KpiRow>
+      {toolbar}
       {!history ? (
         <LoadingRows rows={4} />
       ) : (

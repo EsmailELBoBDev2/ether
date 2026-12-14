@@ -213,30 +213,30 @@ export default function Activity() {
       ) : (
         <>
           {tab === "history" ? (
-            <>
-              <div className="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 py-1">
-                <ActivitySearch
-                  className="min-w-40 max-w-72 flex-[1_1_12rem]"
-                  label={t("Search play history")}
-                  placeholder={t("Search plays")}
-                  draftRef={searchDraft}
-                />
-                <ViewingFilters
-                  compact
-                  value={filter}
-                  onChange={changeFilter}
-                  viewers={viewers.data ?? []}
-                  years={years}
-                />
-              </div>
-              <PlayHistory
-                history={history.data?.rows}
-                query={historySearch}
-                totals={history.data?.totals}
-                error={history.error}
-                onRetry={history.reload}
-              />
-            </>
+            <PlayHistory
+              toolbar={
+                <div className="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 py-1">
+                  <ActivitySearch
+                    className="min-w-40 max-w-72 flex-[1_1_12rem]"
+                    label={t("Search play history")}
+                    placeholder={t("Search plays")}
+                    draftRef={searchDraft}
+                  />
+                  <ViewingFilters
+                    compact
+                    value={filter}
+                    onChange={changeFilter}
+                    viewers={viewers.data ?? []}
+                    years={years}
+                  />
+                </div>
+              }
+              history={history.data?.rows}
+              query={historySearch}
+              totals={history.data?.totals}
+              error={history.error}
+              onRetry={history.reload}
+            />
           ) : tab === "viewing" ? (
             <Viewing
               summary={summary.data}

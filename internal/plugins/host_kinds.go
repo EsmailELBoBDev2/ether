@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"regexp"
 	"slices"
 	"sort"
@@ -197,6 +198,32 @@ const (
 // ValidExternalID reports whether id is a legal plugin external id
 // (spec §2.2: no ':' or '/').
 func ValidExternalID(id string) bool { return core.ValidExternalID(id) }
+
+// KindChangesDeclined reports whether the optional changes feed asks for a full walk.
+func KindChangesDeclined(resp Response) bool {
+	return resp.Status == http.StatusNotImplemented ||
+		resp.Status == http.StatusNotFound && len(bytes.TrimSpace(resp.Body)) == 0
+}
+
+// DecodeKindResponse requires a JSON object, including for empty pages and pending replies.
+func DecodeKindResponse(raw json.RawMessage, dst any) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return ErrMalformedResponse
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+// NormalizeKindBrowseItem fills omitted browse context from the request.
+// Explicit values are preserved so callers can check for mismatches.
+func NormalizeKindBrowseItem(req core.KindBrowseRequest, item *core.KindItem) {
+	if item.Level == "" {
+		item.Level = req.Level
+	}
+	if item.ParentID == "" {
+		item.ParentID = req.ParentID
+	}
+}
 
 // CheckKindItem validates one item envelope against its kind
 // declaration: identity, level, the string caps and the hints shape.

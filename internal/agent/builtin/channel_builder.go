@@ -193,11 +193,12 @@ func channelBuilderTools(d Deps) []tools.Tool {
 		"id":   pString("Existing channel id; omit for a new channel", 128),
 		"name": pString("Channel name", 120), "number": pString("Channel number as a string, e.g. 101", 32),
 		"kind": pEnum("Channel kind", "virtual"), "enabled": pBool("Whether the channel is enabled"),
-		"mode":       pEnum("Programming order", "order", "shuffle", "random", "marathon", "newest"),
-		"items":      map[string]any{"type": "array", "maxItems": 200, "description": "Exact catalogue selections; when non-empty these replace collection/filter/sources", "items": itemSchema},
-		"collection": map[string]any{"type": "integer", "description": "Existing numeric collection key"},
-		"filter":     filterSchema,
-		"blocks":     map[string]any{"type": "array", "maxItems": 48, "items": blockSchema},
+		"mode":        pEnum("Programming order", "order", "shuffle", "random", "marathon", "newest"),
+		"marathonKey": map[string]any{"type": "integer", "minimum": 0, "description": "Series to play in a marathon. Use 0 to clear."},
+		"items":       map[string]any{"type": "array", "maxItems": 200, "description": "Exact catalogue selections; when non-empty these replace collection/filter/sources", "items": itemSchema},
+		"collection":  map[string]any{"type": "integer", "description": "Existing numeric collection key"},
+		"filter":      filterSchema,
+		"blocks":      map[string]any{"type": "array", "maxItems": 48, "items": blockSchema},
 	}}, "style": map[string]any{"type": "object", "additionalProperties": true}, "commercialLinks": map[string]any{"type": "array", "maxItems": 30, "items": pString("YouTube or Vimeo video URL", 2048)}}, "channel"), Execute: func(ctx context.Context, principal tools.Principal, in map[string]any) (tools.Result, error) {
 		w, ok := d.LiveTV.(channelLookWriter)
 		if !ok {
@@ -289,7 +290,7 @@ func channelBuilderTools(d Deps) []tools.Tool {
 			}
 			return tools.Result{}, err
 		}
-		if len(input.Items) > 0 || (len(input.Sources) > 0 && len(c.Sources) > 0) {
+		if len(input.Channel.Items) > 0 || (len(input.Channel.Sources) > 0 && len(c.Sources) > 0) {
 			if rejected, err := resolve(&c.Items, c.Sources, "channel"); rejected.Data != nil || err != nil {
 				return rejected, err
 			}

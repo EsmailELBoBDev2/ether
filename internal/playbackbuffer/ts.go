@@ -76,7 +76,7 @@ func parseTS(b []byte) ([]TrackFacts, bool, bool) {
 	var program uint16
 	pmt := -1
 	tracks := map[uint16]*tsTrack{}
-	cc := map[uint16]byte{}
+	continuity := map[uint16]mpegts.Continuity{}
 	var patBytes, pmtBytes []byte
 	for off := 0; off < len(b); off += mpegts.PacketSize {
 		p, ok := mpegts.DecodePacket(b[off:off+mpegts.PacketSize], 0xff)
@@ -87,11 +87,11 @@ func parseTS(b []byte) ([]TrackFacts, bool, bool) {
 		if pid == 8191 {
 			continue
 		}
-		prev, seen := cc[pid]
-		if !p.Continues(prev, seen, true) {
+		state := continuity[pid]
+		if !state.Observe(p, true) {
 			return nil, false, false
 		}
-		cc[pid] = p.CC
+		continuity[pid] = state
 		payload, start := p.Payload, p.Start
 		if len(payload) == 0 {
 			continue

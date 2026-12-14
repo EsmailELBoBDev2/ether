@@ -82,12 +82,26 @@ func DecodePacket(p []byte, allowedFlags byte) (Packet, bool) {
 	return v, stuffing(rest)
 }
 
-// Continues allows a mux reset only on the first packet of a PID when enabled.
-func (p Packet) Continues(previous byte, seen, allowInitialReset bool) bool {
-	if p.Flags&0x80 != 0 {
-		return allowInitialReset && !seen
+// Continuity tracks the counter and reset state of one PID.
+type Continuity struct {
+	cc                         byte
+	seen, awaitingFirstPayload bool
+}
+
+// Observe accepts a reset only on the first observed packet when enabled.
+// An initial adaptation-only reset can carry the first payload's counter.
+func (c *Continuity) Observe(p Packet, allowInitialReset bool) bool {
+	payload := len(p.Payload) > 0
+	reset := p.Flags&0x80 != 0
+	if reset && (!allowInitialReset || c.seen) {
+		return false
 	}
-	return !seen || p.CC == p.NextCC(previous)
+	if c.seen && p.CC != p.NextCC(c.cc) && !(c.awaitingFirstPayload && payload && p.CC == c.cc) {
+		return false
+	}
+	c.cc, c.seen = p.CC, true
+	c.awaitingFirstPayload = !payload && (reset || c.awaitingFirstPayload)
+	return true
 }
 
 func (p Packet) NextCC(previous byte) byte {

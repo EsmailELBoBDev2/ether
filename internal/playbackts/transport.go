@@ -9,9 +9,9 @@ import (
 )
 
 type pidState struct {
-	CC, LastPayloadCC byte
-	HasPayload        bool
-	Adaptation        byte
+	continuity    mpegts.Continuity
+	LastPayloadCC byte
+	HasPayload    bool
 }
 type accessUnit struct {
 	Hash          [32]byte
@@ -64,12 +64,10 @@ func parse(b []byte, limits Limits) (transport, error) {
 		if p.PID != 0 && (t.PAT == nil || p.PID != t.PMTPID) && t.Tracks[p.PID] == nil {
 			return fail()
 		}
-		old, seen := t.PIDs[p.PID]
-		if !p.Continues(old.CC, seen, false) {
+		old := t.PIDs[p.PID]
+		if !old.continuity.Observe(p, false) {
 			return fail()
 		}
-		old.CC = p.CC
-		old.Adaptation = p.Flags
 		if len(p.Payload) > 0 {
 			old.HasPayload = true
 			old.LastPayloadCC = p.CC

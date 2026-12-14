@@ -323,41 +323,40 @@ func TestCollectionBrowseSortAddedAndScopedEpisodes(t *testing.T) {
 
 	// Query plans for collection shows and episodes must drive from
 	// collections_members rather than scanning the full catalogue.
-	showWhere, showArgs, err := c.browseWhere(core.Filter{Type: core.TypeShow, KnownAddedDate: true, CollectionMembers: 7})
+	showFrom, showFilter, showFromArgs := c.collectionBrowseScope(core.Filter{Type: core.TypeShow, KnownAddedDate: true, CollectionMembers: 7})
+	showWhere, showArgs, err := c.browseWhere(showFilter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	epWhere, epArgs, err := c.storedEpisodesWhere(core.Filter{Type: core.TypeEpisode, KnownAddedDate: true, CollectionMembers: 7})
+	epFrom, epFilter, epFromArgs := c.storedEpisodePageScope(core.Filter{Type: core.TypeEpisode, KnownAddedDate: true, CollectionMembers: 7})
+	epWhere, epArgs, err := c.storedEpisodesWhere(epFilter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	epCrossArgs := append([]any{showKeyStart, showKeyEnd, episodeKeyStart, episodeKeyEnd}, epArgs...)
 	for _, tc := range []struct {
 		name string
 		sql  string
 		args []any
 	}{
-		{"collection shows", `SELECT t.key FROM catalog_titles t WHERE ` + showWhere + ` ORDER BY t.show_added_ts DESC, t.key ASC LIMIT 10`, showArgs},
-		{"collection episodes", `SELECT e.key FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND ` + epWhere + ` ORDER BY e.released_ts DESC, e.key ASC LIMIT 10`, epCrossArgs},
+		{"collection shows", `SELECT t.key FROM ` + showFrom + ` WHERE ` + showWhere + ` ORDER BY t.show_added_ts DESC, t.key ASC LIMIT 10`, append(showFromArgs, showArgs...)},
+		{"collection episodes", `SELECT e.key` + epFrom + epWhere + ` ORDER BY e.released_ts DESC, e.key ASC LIMIT 10`, append(epFromArgs, epArgs...)},
 	} {
-		rows, err := c.db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+tc.sql, tc.args...)
-		if err != nil {
-			t.Fatalf("%s explain: %v", tc.name, err)
-		}
-		var plan strings.Builder
-		for rows.Next() {
-			var id, parent, notused int
-			var detail string
-			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
-				t.Fatal(err)
+		plan := explainPlanLines(t, ctx, c, tc.sql, tc.args...)
+		keyedProbe := strings.Contains(plan, "LIST SUBQUERY") &&
+			(strings.Contains(plan, "SEARCH t USING INTEGER PRIMARY KEY") || strings.Contains(plan, "key=?"))
+		if store.DialectOf(c.db) == store.Postgres {
+			keyedProbe = false
+			episodeProbe := tc.name != "collection episodes"
+			for _, line := range strings.Split(plan, "\n") {
+				if strings.Contains(line, "Index Cond:") {
+					keyedProbe = keyedProbe || strings.Contains(line, "key = collections_members.key") || strings.Contains(line, "key = cm.key")
+					episodeProbe = episodeProbe || strings.Contains(line, "show_key = t.key")
+				}
 			}
-			plan.WriteString(detail)
-			plan.WriteByte('\n')
+			keyedProbe = keyedProbe && episodeProbe && !strings.Contains(plan, "Seq Scan on catalog_titles")
 		}
-		rows.Close()
-		text := plan.String()
-		if !strings.Contains(text, "collections_members") || !strings.Contains(text, "LIST SUBQUERY") || (!strings.Contains(text, "SEARCH t USING INTEGER PRIMARY KEY") && !strings.Contains(text, "key=?")) {
-			t.Fatalf("%s plan must drive from collections_members into keyed catalog_titles lookup:\n%s", tc.name, text)
+		if !strings.Contains(plan, "collections_members") || !keyedProbe {
+			t.Fatalf("%s plan must drive from collections_members into keyed catalog_titles lookup:\n%s", tc.name, plan)
 		}
 	}
 }

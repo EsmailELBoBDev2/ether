@@ -854,7 +854,13 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		sqlQ := `SELECT ` + prefixedCols("e") + ` FROM catalog_titles e` + c.episodeOrderIndex(q) + ` WHERE ` + where + ` ORDER BY ` + order + browseKeyOrder("e", q) + ` LIMIT ? OFFSET ?`
 		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{}, args...), limit, offset)...)
 	default:
-		where, args, werr := c.storedEpisodesWhere(q.Filter)
+		filter := q.Filter
+		from := ` FROM catalog_titles e` + c.arrIndexHint(filter) + ` JOIN catalog_titles t ON t.key=e.show_key WHERE `
+		var fromArgs []any
+		if smallScoped {
+			from, filter, fromArgs = c.storedEpisodePageScope(filter)
+		}
+		where, args, werr := c.storedEpisodesWhere(filter)
 		if werr != nil {
 			return core.Page{}, werr
 		}
@@ -863,14 +869,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			args = append([]any{int64(0)}, args...)
 		}
 		order := storedChildOrder("e", q)
-		from := ` FROM catalog_titles e` + c.arrIndexHint(q.Filter) + ` JOIN catalog_titles t ON t.key=e.show_key WHERE `
-		qargs := args
-		if smallScoped {
-			from = ` FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `
-			qargs = append([]any{showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)
-		}
 		sqlQ := `SELECT ` + prefixedCols("e") + from + where + ` ORDER BY ` + order + browseKeyOrder("e", q) + ` LIMIT ? OFFSET ?`
-		items, err = c.queryPagedTitles(ctx, sqlQ, append(append([]any{}, qargs...), limit, offset)...)
+		items, err = c.queryPagedTitles(ctx, sqlQ, append(append(fromArgs, args...), limit, offset)...)
 	}
 	if err != nil {
 		return core.Page{}, err
@@ -910,6 +910,18 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		c.rememberEpisodeWalk(walkKey, items)
 	}
 	return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, nil
+}
+
+func (c *Catalog) storedEpisodePageScope(f core.Filter) (from string, scope core.Filter, args []any) {
+	shows, scope, args := c.collectionBrowseScope(f)
+	if len(args) != 0 {
+		from = ` FROM ` + shows + ` CROSS JOIN LATERAL
+			(SELECT * FROM catalog_titles WHERE show_key=t.key AND key>? AND key<? OFFSET 0) e
+			WHERE t.key>? AND t.key<? AND `
+		return from, scope, append(args, episodeKeyStart, c.storedEpisodeKeyEnd(), showKeyStart, showKeyEnd)
+	}
+	from = ` FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `
+	return from, scope, []any{showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd()}
 }
 
 // episodeOrderIndex keeps SQLite on the requested order even when a

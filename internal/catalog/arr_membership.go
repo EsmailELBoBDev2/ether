@@ -24,11 +24,11 @@ func (c *Catalog) arrIndexHint(f core.Filter) string {
 	return ""
 }
 
-// arrKeysCondition supplies an independent set of keys to the title lookup.
-func (c *Catalog) arrKeysCondition(column, keys string) string {
+// keySubqueryCondition supplies an independent set of keys to the title lookup.
+func (c *Catalog) keySubqueryCondition(column, keys string) string {
 	if store.DialectOf(c.db) == store.Postgres {
 		// An uncorrelated array is an index condition on the title key.
-		// A semi-join can instead hash the Arr side and scan the catalogue.
+		// A semi-join can instead hash the keys and scan the catalogue.
 		return column + " = ANY(ARRAY(" + keys + "))"
 	}
 	return column + " IN (" + keys + ")"
@@ -100,7 +100,7 @@ func (c *Catalog) arrStoredChildCondition(alias string, f core.Filter, kind core
 	if f.IncludeKeys != nil {
 		return arrChildDownloaded(alias, "?", kind)
 	}
-	return c.arrKeysCondition(alias+".key", c.arrChildKeys(kind, false))
+	return c.keySubqueryCondition(alias+".key", c.arrChildKeys(kind, false))
 }
 
 // ArrLibraryDownloaded permits direct detail and playback for media in an
@@ -184,11 +184,11 @@ func (c *Catalog) ArrChildren(ctx context.Context, parent core.Title, recursive 
 	downloaded := make([]string, 0, len(sources))
 	for _, source := range sources {
 		if libID, ok := parseLocalLibrarySource(source); ok {
-			downloaded = append(downloaded, c.arrKeysCondition("t.key", c.localChildKeys(kind, true)))
+			downloaded = append(downloaded, c.keySubqueryCondition("t.key", c.localChildKeys(kind, true)))
 			args = append(args, libID, show)
 			continue
 		}
-		downloaded = append(downloaded, c.arrKeysCondition("t.key", c.arrChildKeys(kind, true)))
+		downloaded = append(downloaded, c.keySubqueryCondition("t.key", c.arrChildKeys(kind, true)))
 		args = append(args, source, show)
 	}
 	if len(downloaded) == 0 {

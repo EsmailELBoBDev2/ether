@@ -894,7 +894,9 @@ export default function Setup() {
   const tvdb = metadata.data?.find((source) => source.id === "tvdb");
   const tvdbConfigured = Boolean(tvdb?.configured || cfg?.catalog.tvdbKey?.trim());
   const effectiveIndexers = (cfg?.indexers ?? []).map((row) =>
-    cfg?.prowlarr?.disabled && row.prowlarrImport ? { ...row, enabled: false } : row,
+    cfg?.prowlarr?.disabled && (row.prowlarrImport || row.id.startsWith("prowlarr-"))
+      ? { ...row, enabled: false }
+      : row,
   );
   const savedRows = new Map((savedConfig.current?.indexers ?? []).map((row) => [row.id, row]));
   const savedIndexerURLs: Record<string, string> = {};

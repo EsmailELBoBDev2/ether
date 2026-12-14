@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -14,6 +13,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 )
+
+const maxCatalogBrowseOffset = 4000
 
 func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
@@ -37,9 +38,13 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		catalogValidation(w, r, "group", "Unknown catalog grouping.")
 		return
 	}
-	if q.Get("group") == "work" && q.Get("type") != "movie" && q.Get("type") != "series" && q.Get("type") != "video" {
-		catalogUnsupported(w, "Literary work grouping is unavailable.")
-		return
+	if q.Get("group") == "work" {
+		switch catalogMediaType(q.Get("type")) {
+		case "movie", "series", "video":
+		default:
+			catalogUnsupported(w, "Literary work grouping is unavailable.")
+			return
+		}
 	}
 	limit := 50
 	if q.Has("limit") {
@@ -53,12 +58,12 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	seek, err := catalogInt(q, "seek", 0, 10_000_000)
+	seek, err := catalogInt(q, "seek", 0, maxCatalogWindowOffset)
 	if err != nil {
 		catalogValidation(w, r, "seek", err.Error())
 		return
 	}
-	queryLimit, err := catalogInt(q, "query_limit", 0, 10_000_000)
+	queryLimit, err := catalogInt(q, "query_limit", 0, maxCatalogWindowOffset)
 	if err != nil {
 		catalogValidation(w, r, "query_limit", err.Error())
 		return
@@ -91,29 +96,64 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			if !q.Has("seek") {
 				offset, window.After = cursor.Offset, cursor.After
 			}
-		} else if n, e := strconv.Atoi(raw); e == nil && n >= 0 && n <= 10_000_000 && r.Method == http.MethodGet && !q.Has("seek") {
+		} else if n, e := strconv.Atoi(raw); e == nil && n >= 0 && n <= maxCatalogWindowOffset && r.Method == http.MethodGet && !q.Has("seek") {
 			offset = n
 		} else {
 			invalidCatalogCursor(w)
 			return
 		}
 	}
-	if isCatchUpLibrary(q.Get("library_id")) {
-		i.catchUpCatalog(w, r, v, token, offset, limit)
+	if source == "section" && q.Get("section_id") == "" {
+		catalogValidation(w, r, "section_id", "A section id is required.")
+		return
+	}
+	if source == "person" && q.Get("person_id") == "" {
+		catalogValidation(w, r, "person_id", "A person id is required.")
+		return
+	}
+	if queryLimit > 0 {
+		limit = min(limit, max(0, queryLimit-offset))
+	}
+	if isCatchUpLibrary(q.Get("library_id")) && !(source == "section" && q.Get("scope") == "home") {
+		switch source {
+		case "", "query":
+		case "section":
+			if q.Get("section_id") != frontend.CatchUpLibraryID {
+				notFound(w)
+				return
+			}
+		default:
+			catalogUnsupported(w, "This catalog source is unavailable for Catch-up.")
+			return
+		}
+		if q.Get("person_id") != "" {
+			catalogUnsupported(w, "Person filtering is unavailable for Catch-up.")
+			return
+		}
+		window.Offset = offset
+		i.catchUpCatalog(w, r, v, token, window, limit, queryLimit, frontend.CatchUpSortFor(query.Sort, query.Desc))
 		return
 	}
 	if source == "section" {
-		if q.Get("section_id") == "" {
-			catalogValidation(w, r, "section_id", "A section id is required.")
+		if unsupportedRowFilters(q, query) {
+			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
 			return
 		}
-		i.sectionBrowse(w, r, offset, limit)
+		if window.After != 0 {
+			invalidCatalogCursor(w)
+			return
+		}
+		i.sectionBrowse(w, r, v, token, query, offset, limit, scope)
 		return
 	}
-	switch source {
-	case "history":
-		if q.Get("sort") == "" {
-			query.Sort, query.Desc = frontend.SortPlayed, true
+	if q.Get("library_id") == nowAvailableLibraryID {
+		if window.After != 0 {
+			invalidCatalogCursor(w)
+			return
+		}
+		if (source != "" && source != "query") || unsupportedRowFilters(q, query) {
+			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+			return
 		}
 	}
 	switch source {
@@ -133,22 +173,15 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		query.Filter.Group = &state
 	}
-	if queryLimit > 0 && offset >= queryLimit {
+	if limit == 0 {
 		reply(w, 200, map[string]any{"items": []any{}, "total": queryLimit, "total_exact": false, "window_cursor": catalogWindow{Scope: scope}.encode(), "page": map[string]any{"has_more": false}})
 		return
-	}
-	if queryLimit > 0 {
-		limit = min(limit, queryLimit-offset)
 	}
 	query.Offset, query.Limit = offset, limit
 	query.NoTotal = true
 	query.CheapTotal = q.Get("skip_total") != "true"
 	query.IndexedOnly = true
 	query.PluginScanLimit = 500
-	if source == "person" && q.Get("person_id") == "" {
-		catalogValidation(w, r, "person_id", "A person id is required.")
-		return
-	}
 	if personID := q.Get("person_id"); personID != "" {
 		if _, peErr := ids.ParseGUID(ids.Person, personID); peErr == nil {
 			reader, ok := i.host.Experience.(frontend.PeopleReader)
@@ -198,6 +231,8 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	var archive []frontend.CatchUpItem
 	exact := true
 	more := false
+	browseWindow := false
+	keyset := false
 	if term := q.Get("q"); term != "" && q.Get("library_id") == "" && query.Sort == "" && query.Filter.Group == nil && source != "favorites" && source != "watchlist" && source != "history" && q.Get("name_prefix") == "" && !q.Has("genre") && !q.Has("year_min") && !q.Has("year_max") && !q.Has("content_rating") {
 		// The global search window starts with matching Catch-up shows.
 		// Offset the regular search by the length of that bounded prefix.
@@ -229,19 +264,12 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		exact = result.TotalExact
 		more = more || offset+len(archive) < archiveCount
 	} else if q.Get("library_id") == nowAvailableLibraryID {
-		if query.Filter.Group != nil || q.Get("name_prefix") != "" || q.Get("q") != "" {
-			catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
+		page, more, err = i.nowAvailablePage(r, v, query, offset, limit)
+		if err != nil {
+			sectionReadError(w, err)
 			return
 		}
-		titles, _ := i.nowAvailableTitles(r, v)
-		total := len(titles)
-		start := min(offset, total)
-		end := total
-		if limit > 0 {
-			end = min(start+limit, total)
-		}
-		page = frontend.Page{Items: titles[start:end], Total: total}
-		more = end < total
+		exact = page.TotalExact
 	} else {
 		view := q.Get("library_id")
 		if view != "" {
@@ -256,7 +284,9 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			query.Sort = frontend.SortTitle
 		}
 		query.Limit++
-		if view != "" && !query.Recursive && query.UnservedTypes == nil {
+		browseWindow = true
+		keyset = view != "" && !query.Recursive && query.UnservedTypes == nil && frontend.IndexedSortSeekable(query.Sort)
+		if keyset {
 			query.After = window.After
 		}
 		var letterTotal int
@@ -271,7 +301,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 				query.Offset, query.CheapTotal = 0, false
 			}
 		}
-		if query.After == 0 && query.Offset > 4000 {
+		if query.After == 0 && query.Offset > maxCatalogBrowseOffset {
 			catalogUnsupported(w, "Deep catalog windows require a letter boundary or a continuation.")
 			return
 		}
@@ -337,16 +367,21 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	var next any
-	if more && len(items) > 0 {
-		continuation := catalogWindow{Scope: scope, Offset: offset + len(items)}
-		if q.Get("library_id") != "" && q.Get("library_id") != nowAvailableLibraryID && !query.Recursive && query.UnservedTypes == nil &&
-			frontend.IndexedSortSeekable(query.Sort) && len(page.Items) != 0 {
-			continuation.After = page.Items[len(page.Items)-1].Key
-		}
-		next = continuation.encode()
+	var after frontend.RatingKey
+	if keyset && len(page.Items) != 0 {
+		after = page.Items[len(page.Items)-1].Key
 	}
-	reply(w, 200, map[string]any{"items": items, "total": page.Total, "total_exact": exact, "window_cursor": catalogWindow{Scope: scope}.encode(), "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
+	cap := maxCatalogWindowOffset + 1
+	if q.Get("library_id") == nowAvailableLibraryID {
+		cap = maxCatalogRowItems
+	} else if browseWindow && after == 0 {
+		cap = maxCatalogBrowseOffset + 1
+	}
+	if more && offset+len(items) >= cap {
+		exact = false
+	}
+	windowPage := pageWindow{offset: offset, consumed: len(items), cap: cap, total: page.Total, exact: exact, more: more}
+	reply(w, 200, windowPage.catalogResponse(items, catalogWindow{Scope: scope}, after))
 }
 func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
@@ -408,7 +443,7 @@ func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 		if unpaginated {
 			limit = -1
 		}
-		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: parent, Recursive: episode, Offset: offset, Limit: limit})
+		items, page, ok := i.catchUpPage(w, r, v, token, frontend.CatchUpQuery{Parent: parent, Recursive: episode, Offset: offset, Limit: limit, Sort: siloCatchUpSort(r)})
 		if ok {
 			reply(w, 200, childCollection(items, unpaginated, catchUpNext(page, offset, encodeEpisodeCursor)))
 		}
@@ -696,69 +731,87 @@ func (i *instance) pageEditions(r *http.Request, v *frontend.Viewer, keys []fron
 	return versions, true
 }
 
-// sectionBrowse serves a section's "Explore all" page: the items of that one
-// Home or library section, paged. The catalog used to ignore section_id and
-// answer with the whole catalogue (53,000 titles behind "On Now").
-func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, offset, limit int) {
+// sectionBrowse serves the selected row's Explore all page.
+func (i *instance) sectionBrowse(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, token string, query frontend.ItemQuery, offset, limit int, scope string) {
 	q := r.URL.Query()
-	sectionID := q.Get("section_id")
-	path := "/api/v2/home/sections"
-	library := q.Get("library_id")
-	if library != "" && q.Get("scope") != "home" {
-		path = "/api/v2/library/" + library + "/sections"
+	view := q.Get("library_id")
+	if q.Get("scope") == "home" {
+		view = ""
 	}
-	params := url.Values{"item_limit": {"100"}}
-	for _, key := range []string{"image_size", "backdrop_width", "poster_width", "logo_width", "still_width"} {
-		if value := q.Get(key); value != "" {
-			params.Set(key, value)
-		}
-	}
-	sub := r.Clone(r.Context())
-	u := *r.URL
-	u.Path, u.RawPath, u.RawQuery = path, "", params.Encode()
-	sub.URL = &u
-	sub.RequestURI = u.RequestURI()
-	if path != "/api/v2/home/sections" {
-		sub.SetPathValue("library", library)
-	}
-	capture := &captureWriter{header: http.Header{}, status: 200}
-	i.sections(capture, sub)
-	if capture.status != 200 {
-		http.Error(w, http.StatusText(capture.status), capture.status)
+	placement, native, err := i.sectionPlacement(r, v, view)
+	if err != nil {
+		sectionReadError(w, err)
 		return
 	}
-	var doc struct {
-		Sections []struct {
-			ID    string `json:"id"`
-			Items []any  `json:"items"`
-		} `json:"sections"`
+	var section projectedSection
+	membership, exact, err := readCatalogRowWindow(offset, limit, func(fetch int) ([]frontend.Title, bool, error) {
+		projected, partial, err := i.readProjectedSections(r, v, placement, native, fetch, q.Get("section_id"))
+		if err != nil {
+			return nil, false, err
+		}
+		if len(projected) == 0 {
+			if partial {
+				return nil, false, frontend.ErrNotAvailable
+			}
+			return nil, false, frontend.ErrNotFound
+		}
+		section = projected[0]
+		row := section.row
+		if section.collection || row.Purpose == frontend.RowLive {
+			return nil, !partial && catalogRowExact(row, section.count), nil
+		}
+		titles := rowTitles(row)
+		if row.RankedTop10 {
+			titles = titles[:min(10, len(titles))]
+		}
+		return titles, !partial && catalogRowExact(row, len(titles)), nil
+	}, query)
+	if err != nil {
+		sectionReadError(w, err)
+		return
 	}
-	if err := json.Unmarshal(capture.body.Bytes(), &doc); err != nil {
-		http.Error(w, "Unavailable", 503)
+	row := section.row
+	if (section.collection || row.Purpose == frontend.RowLive) && rowHasTitleFilters(query) {
+		catalogUnsupported(w, "Catalog overlays for this source are unavailable.")
 		return
 	}
 	var items []any
-	found := false
-	for _, section := range doc.Sections {
-		if section.ID == sectionID {
-			items, found = section.Items, true
-			break
+	var total int
+	switch {
+	case section.collection:
+		// Collection sections expose cards in the separate collections field.
+		items = []any{}
+	case row.Purpose == frontend.RowLive:
+		row.Entries = liveChannelEntries(row)
+		total = len(row.Entries)
+		row.Entries = paging.Slice(row.Entries, offset, limit)
+		items = i.buildLiveChannelCards(row)
+		i.paintLiveCardArtwork(r, token, row, items)
+	default:
+		total = len(membership)
+		row = sectionTitleRow(row)
+		row.Items = paging.Slice(membership, offset, limit)
+		if len(row.Entries) != 0 {
+			entries := make([]frontend.RowEntry, 0, len(row.Items))
+			for _, entry := range row.Entries {
+				if rowTitleMatches(*entry.Title, query) {
+					entries = append(entries, entry)
+				}
+			}
+			row.Entries = paging.Slice(entries, offset, limit)
+		}
+		items, err = i.sectionCards(r, v, token, row, native == "")
+		if err != nil {
+			sectionReadError(w, err)
+			return
 		}
 	}
-	if !found {
-		notFound(w)
-		return
+	window := pageWindow{offset: offset, consumed: len(items), cap: maxCatalogRowItems, total: total, exact: exact, more: offset+len(items) < total}
+	initial := catalogWindow{Scope: scope}
+	reply(w, 200, window.catalogResponse(items, initial, 0))
+	if row.Purpose != frontend.RowLive && len(items) > 0 {
+		i.recordDeliveredRows(v, []frontend.NeutralImpression{deliveredSection(row, placement, row.Rank, len(items))})
 	}
-	start := min(offset, len(items))
-	end := len(items)
-	if limit > 0 {
-		end = min(start+limit, len(items))
-	}
-	var next any
-	if end < len(items) {
-		next = strconv.Itoa(end)
-	}
-	reply(w, 200, map[string]any{"items": items[start:end], "total": len(items), "total_exact": true, "window_cursor": "", "page": map[string]any{"has_more": next != nil, "next_cursor": next}})
 }
 
 type captureWriter struct {

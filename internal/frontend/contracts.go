@@ -1096,6 +1096,8 @@ type PlaylistEntry struct {
 	EntryID   string
 	StorageID int64
 	Title     core.Title
+	// Occurrence is the zero-based position among visible entries of this title.
+	Occurrence int
 	// AddedAt is when the entry was added; zero when unknown.
 	AddedAt time.Time
 }

@@ -301,7 +301,7 @@ func (c *PaletteCache) saveSource(ctx context.Context, key core.RatingKey, path 
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO plex_ultrablur (key, backdrop, top_left, top_right, bottom_right, bottom_left, computed_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(key, backdrop) DO UPDATE SET top_left = excluded.top_left, top_right = excluded.top_right,
 			bottom_right = excluded.bottom_right, bottom_left = excluded.bottom_left, computed_at = excluded.computed_at`,
 		int64(key), path, u.TopLeft, u.TopRight, u.BottomRight, u.BottomLeft, c.now().UnixNano()); err != nil {

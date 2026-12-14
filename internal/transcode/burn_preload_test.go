@@ -1,7 +1,10 @@
 package transcode
 
 import (
+	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/subtitles"
 )
 
 func TestTextBurnFilterUsesStandaloneTrack(t *testing.T) {
@@ -26,6 +30,36 @@ func TestTextBurnFilterUsesStandaloneTrack(t *testing.T) {
 		!strings.Contains(graph, ":fontsdir="+escapeFilterValue(spec.TextBurnFonts)) ||
 		strings.Contains(graph, spec.Input) || strings.Contains(graph, ":si=") {
 		t.Fatalf("the subtitles filter did not use only the standalone track: %s", graph)
+	}
+}
+
+func TestPrepareTextBurnReusesAuthoredSubtitleCache(t *testing.T) {
+	m := &Manager{}
+	dir := t.TempDir()
+	input := filepath.Join(dir, "media.mkv")
+	file := testMKV(t, nil, nil)
+	if err := os.WriteFile(input, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const release = "release"
+	ctx := WithSubtitleSource(context.Background(), release)
+	subtitle := []byte(subtitles.ASSHeader + `Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\pos(1,2)}Title` + "\n")
+	if _, err := m.ExtractAuthoredSubtitle(ctx, 2, "ass", func(context.Context) ([]byte, error) {
+		return subtitle, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	info := core.MediaInfo{Container: ContainerMatroska, Streams: []core.StreamInfo{{Index: 0, Type: "video"}, {Index: 2, Type: "subtitle", Codec: "ass"}}}
+	spec := baseSpec(info, core.Decision{BurnSubtitles: true, SubtitleStream: 2})
+	spec.Input = input
+	// The Manager has no runner. Burn-in must share the authored cache and
+	// read only attachment metadata from the input.
+	if err := m.prepareTextBurn(ctx, &spec, "", dir, release, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(spec.TextBurnPath)
+	if err != nil || string(got) != string(subtitle) {
+		t.Fatalf("staged subtitle = %q, %v", got, err)
 	}
 }
 

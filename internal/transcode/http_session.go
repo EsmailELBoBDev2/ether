@@ -672,7 +672,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			s.log.Warn("http subtitles", "err", redactScopedCommandError(err, probe))
-			http.Error(w, "could not read subtitles", http.StatusServiceUnavailable)
+			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
 			return
 		}
 	}

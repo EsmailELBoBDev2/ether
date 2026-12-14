@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"cmp"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -2420,8 +2419,7 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		graph = fmt.Sprintf("%s%s[base];[0:%d]%s[sub];[base][sub]%s[vout]",
 			in, pre, sub.Index, subScale, overlay)
 	case burn && s.Features.hasFilter("subtitles"):
-		// Capability planning can run before the local track has been staged.
-		src := cmp.Or(s.TextBurnPath, "track.ass")
+		src := s.TextBurnPath
 		if sub.External && sub.ExternalURL != "" {
 			src = sub.ExternalURL
 		}

@@ -190,10 +190,11 @@ export default function AuditLog() {
         title={open ? entryLabel(open) : undefined}
         description={open ? categoryLabel(open.category) : undefined}
         documentTitle={open ? entryLabel(open) : undefined}
+        panelClassName="[&>header]:ps-[max(1.5rem,calc((100%-48rem)/2))]"
       >
         {open ? (
           <div className="mx-auto w-full max-w-3xl space-y-5">
-            <dl className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm">
+            <dl className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm sm:grid-cols-[minmax(0,8rem)_minmax(0,1fr)]">
               <dt className="text-fg-muted">{t("Time")}</dt>
               <dd>
                 <EntryTime entry={open} full />

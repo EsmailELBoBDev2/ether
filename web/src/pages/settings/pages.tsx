@@ -221,7 +221,7 @@ export function MaintenancePage() {
   const { boot } = useApp();
   const admins = boot.admins;
   const tabs = MAINTENANCE_TABS.filter(
-    (item) => item.key !== "updates" || boot.capabilities?.updates !== false,
+    (item) => !admins && (item.key !== "updates" || boot.capabilities?.updates !== false),
   );
   const tab = useRouteTab(tabs);
   return (

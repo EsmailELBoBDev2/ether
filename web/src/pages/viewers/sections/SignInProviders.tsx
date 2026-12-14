@@ -32,7 +32,8 @@ export function SignInProviders({ settings }: { settings: ReturnType<typeof useS
   const [draft, setDraft] = useState<Provider[]>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>();
-  if (settings.error) return <ErrorPanel error={settings.error} />;
+  if (settings.error)
+    return <ErrorPanel error={settings.error} onRetry={() => void settings.reload()} />;
   if (!settings.data) return null;
 
   const { plugins, viewers, roles, locked } = settings.data;

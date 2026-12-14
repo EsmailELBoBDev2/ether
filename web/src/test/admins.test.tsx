@@ -26,7 +26,8 @@ describe("admins sidebar", () => {
     const limited = session(["viewers.view", "logs.view"]);
     expect(adminsCanOpen(limited, ADMIN_ROUTES, "/")).toBe(true);
     expect(adminsCanOpen(limited, ADMIN_ROUTES, "/viewers")).toBe(true);
-    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/maintenance")).toBe(true);
+    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/problems")).toBe(true);
+    expect(adminsCanOpen(limited, ADMIN_ROUTES, "/maintenance")).toBe(false);
     expect(adminsCanOpen(limited, ADMIN_ROUTES, "/server")).toBe(false);
     expect(adminsCanOpen(limited, ADMIN_ROUTES, "/plugins")).toBe(false);
   });

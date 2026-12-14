@@ -76,10 +76,14 @@ func sqliteLocalAddedTriggers() string {
 func postgresLocalAddedTriggers() string {
 	const before = "OLD TABLE AS old_files"
 	const after = "NEW TABLE AS new_files"
-	const changed = `o.id IS NULL OR n.id IS NULL OR (o.root_id,o.title_key,o.match_state,o.created_at)
-		IS DISTINCT FROM (n.root_id,n.title_key,n.match_state,n.created_at)`
-	const edits = `SELECT o.root_id,o.title_key,o.match_state FROM old_files o LEFT JOIN new_files n USING (id) WHERE ` + changed + `
-		UNION ALL SELECT n.root_id,n.title_key,n.match_state FROM new_files n LEFT JOIN old_files o USING (id) WHERE ` + changed
+	// Each ID can appear once in each transition table. A file whose added-date
+	// inputs are unchanged contributes two identical rows and can be skipped.
+	// Grouping the two inputs avoids a nested-loop join between unindexed tables.
+	const edits = `SELECT root_id,title_key,match_state FROM (
+			SELECT id,root_id,title_key,match_state,created_at FROM old_files
+			UNION ALL
+			SELECT id,root_id,title_key,match_state,created_at FROM new_files
+		) versions GROUP BY id,root_id,title_key,match_state,created_at HAVING COUNT(*)=1`
 	schema := postgresLocalAddedTrigger("local_files", "INSERT", "insert", after, localAddedPairs("SELECT root_id,title_key,match_state FROM new_files"))
 	schema += postgresLocalAddedTrigger("local_files", "DELETE", "delete", before, localAddedPairs("SELECT root_id,title_key,match_state FROM old_files"))
 	schema += postgresLocalAddedTrigger("local_files", "UPDATE", "update", before+" "+after, localAddedPairs(edits))
@@ -100,16 +104,20 @@ func postgresLocalAddedTrigger(table, event, suffix, references, pairs string) s
 	// Take one lock per affected library for both file and membership
 	// changes, even when the statement touches thousands of titles. A
 	// separate statement sees the changes of a writer we waited for.
+	// The lateral aggregate lets PostgreSQL look up each affected title
+	// through local_files_title_key and returns NULL if its last file left.
 	return fmt.Sprintf(`CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
 			PERFORM pg_advisory_xact_lock(lock_id) FROM (
 				SELECT DISTINCT hashtextextended('ether.local-added:' || source_id, 0) AS lock_id FROM (%[5]s) p
 			) locks ORDER BY lock_id;
 			WITH dates AS (
-				SELECT p.source_id,p.key,MIN(NULLIF(f.created_at,0)) AS added_at
-				FROM (%[5]s) p LEFT JOIN (local_files f JOIN local_roots r ON r.id=f.root_id)
-					ON f.match_state='matched' AND f.title_key<>0 AND f.title_key=p.key AND r.library_id=p.library_id
-				GROUP BY p.source_id,p.key
+					SELECT p.source_id,p.key,d.added_at
+					FROM (%[5]s) p CROSS JOIN LATERAL (
+						SELECT MIN(NULLIF(f.created_at,0)) AS added_at
+						FROM local_files f JOIN local_roots r ON r.id=f.root_id
+						WHERE f.match_state='matched' AND f.title_key<>0 AND f.title_key=p.key AND r.library_id=p.library_id
+					) d
 			)
 			UPDATE libraries_catalogue_members m SET local_added_at=d.added_at FROM dates d
 			WHERE m.source_id=d.source_id AND m.key=d.key AND m.local_added_at IS DISTINCT FROM d.added_at;

@@ -214,12 +214,12 @@ func outcomeFromContext(ctx context.Context) *jobOutcome {
 }
 
 type job struct {
-	id        string // dedupe key
-	kind      string // next_episode | resume | keep_warm | postplay
-	titleKey  core.RatingKey
-	ttl       time.Duration
-	run       func(ctx context.Context) error
-	onSkipped func()
+	id       string // dedupe key
+	kind     string // next_episode | resume | keep_warm | postplay
+	titleKey core.RatingKey
+	ttl      time.Duration
+	postplay *ppSession
+	run      func(ctx context.Context) error
 }
 
 // Prefetcher is the background prefetch worker pool.
@@ -243,8 +243,9 @@ type Prefetcher struct {
 	idle    *sync.Cond
 
 	// Post-play sessions (postplay.go), keyed by user and title.
-	ppMu       sync.Mutex
-	ppSessions map[string]*ppSession
+	ppMu         sync.Mutex
+	ppGeneration uint64
+	ppSessions   map[string]*ppSession
 
 	jobs   chan job
 	warmC  chan struct{}
@@ -338,6 +339,9 @@ func (p *Prefetcher) Stats() Stats {
 // never blocks: past Cache.NextEpisodeAt of an episode it queues the next
 // episode's prefetch (once per user and episode).
 func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, duration time.Duration, state string) {
+	if user != nil && state == "stopped" {
+		p.dropPostPlaySession(user.ID, key)
+	}
 	if cfg := p.config(); cfg.DisableSpeculation || cfg.Mode == "off" {
 		return
 	}
@@ -354,8 +358,8 @@ func (p *Prefetcher) OnTimeline(user *core.User, key core.RatingKey, offset, dur
 	}
 	// Post-play hook queue (#30): movies and finales pre-buffer their
 	// #1 pick near the end. Runs before the episode-only path below.
-	if p.config().SpeculativeWarming != "off" {
-		p.onTimelinePostPlay(user, key, offset, duration, state)
+	if state != "stopped" {
+		p.onTimelinePostPlay(user, key, offset, duration)
 	}
 	if user == nil || key.Kind() != core.KindEpisode || state != "playing" || duration <= 0 || offset <= 0 {
 		return
@@ -413,7 +417,9 @@ func (p *Prefetcher) enqueue(j job) bool {
 	}
 	select {
 	case p.jobs <- j:
-		p.seen[j.id] = &entry{state: stateQueued, at: now, ttl: j.ttl}
+		if j.postplay == nil {
+			p.seen[j.id] = &entry{state: stateQueued, at: now, ttl: j.ttl}
+		}
 		p.pending++
 		p.mu.Unlock()
 		return true
@@ -466,10 +472,14 @@ func (p *Prefetcher) runJob(j job) {
 	if j.titleKey != 0 {
 		outcome.titleKey = j.titleKey.String()
 	}
-	ctx, cancel := context.WithTimeout(p.ctx, p.opts.JobTimeout)
+	parent := p.ctx
+	if j.postplay != nil {
+		parent = j.postplay.ctx
+	}
+	ctx, cancel := context.WithTimeout(parent, p.opts.JobTimeout)
 	var err error
-	enabled := p.jobEnabled(j.kind) && ctx.Err() == nil
-	if enabled {
+	// Session jobs settle their reservation even if canceled or disabled while queued.
+	if j.postplay != nil || (p.jobEnabled(j.kind) && ctx.Err() == nil) {
 		err = j.run(context.WithValue(core.WithUnattendedSearch(ctx), jobOutcomeKey{}, outcome))
 	}
 	cancel()
@@ -488,9 +498,6 @@ func (p *Prefetcher) runJob(j job) {
 	p.idle.Broadcast()
 	p.mu.Unlock()
 
-	if !enabled && j.onSkipped != nil {
-		j.onSkipped()
-	}
 	p.publishOutcome(outcome)
 	if dispatched := outcome.dispatched; dispatched != nil {
 		close(dispatched)
@@ -501,6 +508,14 @@ func (p *Prefetcher) finishLocked(outcome *jobOutcome) {
 	j := outcome.job
 
 	delete(p.active, outcome)
+	if j.postplay != nil {
+		if outcome.read.Err != nil {
+			p.stats.Failed++
+		} else if outcome.read.BytesRead > 0 {
+			p.stats.Completed++
+		}
+		return
+	}
 	switch {
 	case outcome.read.Err != nil:
 		p.seen[j.id] = &entry{state: stateFailed, at: p.now()}
@@ -545,7 +560,7 @@ func (p *Prefetcher) publishOutcome(outcome *jobOutcome) {
 	}
 }
 
-func (p *Prefetcher) scheduleWarm(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, opts core.PrewarmOptions) {
+func (p *Prefetcher) scheduleWarm(ctx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, opts core.PrewarmOptions) core.PrewarmAdmission {
 	out := outcomeFromContext(ctx)
 	reporter, reports := p.deps.Prewarmer.(core.ReportingPrewarmer)
 	if out == nil || !reports {
@@ -554,11 +569,14 @@ func (p *Prefetcher) scheduleWarm(ctx context.Context, user *core.User, key core
 			out.scheduled = scheduled
 			out.retryAfter = recheckInterval
 		}
-		return
+		if scheduled {
+			return core.PrewarmScheduled
+		}
+		return core.PrewarmDeferred
 	}
 
 	dispatched := make(chan struct{})
-	switch reporter.PrewarmWithOutcome(ctx, user, key, caps, opts, func(result core.PrefetchResult) {
+	admission := reporter.PrewarmWithOutcome(ctx, user, key, caps, opts, func(result core.PrefetchResult) {
 		// The queue worker publishes admission before this read can settle.
 		<-dispatched
 		out.scheduled = false
@@ -572,7 +590,8 @@ func (p *Prefetcher) scheduleWarm(ctx context.Context, user *core.User, key core
 		p.finishLocked(out)
 		p.mu.Unlock()
 		p.publishOutcome(out)
-	}) {
+	})
+	switch admission {
 	case core.PrewarmScheduled:
 		out.scheduled = true
 		out.dispatched = dispatched
@@ -581,6 +600,7 @@ func (p *Prefetcher) scheduleWarm(ctx context.Context, user *core.User, key core
 	case core.PrewarmDeferred:
 		out.retryAfter = recheckInterval
 	}
+	return admission
 }
 
 func (p *Prefetcher) readWarm(ctx context.Context, read func(context.Context) error) error {

@@ -17,10 +17,10 @@ together unless its handler explicitly supports a deeper merge.
 | Config fields | Read and write path |
 | --- | --- |
 | `server`, `plex` | `GET/PATCH /config/server`, `GET/PATCH /config/plex`. Changes to listeners may require a restart. Plex ownership and claiming use `/plex/pin`, `/plex/claim`, and the Plex sign-out action. |
-| `frontends`, `frontendPorts` | Use `/frontends` and `/frontends/{id}/settings` or `/enabled`. Listener changes are saved through the cluster and node settings flows. Frontend appearance and capability revision counters are server state. |
+| `frontends`, `frontendPorts` | Use `/frontends` and `/frontends/{id}/settings` or `/enabled`. A frontend's node-local port is read and saved with its frontend settings. Frontend appearance and capability revision counters are server state. |
 | `usenet`, `debrid`, `indexers`, `clientIdentity`, `indexerSites` | Use their `/config/{section}` endpoints. Tests, imports and source ordering have dedicated routes. `pluginIndexers` belongs to the unified `/indexer-order` operation. |
 | `prowlarr` | `GET/PATCH /config/prowlarr` reads and edits the saved settings. Use `GET/POST /playback/prowlarr` for status and discovery or import. |
-| `cache`, `sharedCache` | `GET/PATCH /config/cache` works with the effective policy and stores it in the right scope. The console uses the cache mount for cache and artwork operations. |
+| `cache`, `sharedCache` | `GET/PATCH /config/cache` works with the effective policy and stores it in the right scope. The console uses `/cache` for cache operations and `GET/PUT /cache/artwork` for the artwork budget. |
 | `posters`, `availability` | Use their `/config/{section}` endpoints. Dedicated artwork and availability operations expose status and perform maintenance. |
 | `catalog`, `resolver`, `quality` | Use their `/config/{section}` endpoints. Use the libraries, quality, and releases endpoints for library-scoped rules, previews and imports. |
 | `transcode`, `downloads`, `extras`, `markers`, `spike`, `remuxdb` | Use their `/config/{section}` endpoints. Hardware tests are separate from saving a preference. |
@@ -75,7 +75,9 @@ owns it.
 | `ETHER_TRAKT_CLIENT_ID`, `ETHER_TRAKT_CLIENT_SECRET`, `ETHER_SIMKL_CLIENT_ID`, `ETHER_SIMKL_CLIENT_SECRET` | `config/trakt` and `config/simkl`. Owner credentials use the same validation as Console writes. |
 | `ETHER_OPENSUBTITLES_API_KEY`, `ETHER_OPENSUBTITLES_USERNAME`, `ETHER_OPENSUBTITLES_PASSWORD`, `ETHER_SUBDL_API_KEY`, `ETHER_SUBSOURCE_API_KEY`, `ETHER_INTRODB_API_KEY`, `ETHER_SKIPDB_API_KEY` | `config/opensubtitles`, `config/subdl`, `config/subsource`, and `config/markers`. |
 | `ETHER_AI_BASE_URL`, `ETHER_AI_MODEL`, `ETHER_AI_API_KEY`, `ETHER_AI_API_KEY_FILE`, `ETHER_LLM_API_KEY`, `ETHER_LLM_SPEECH_API_KEY` | `config/llm` edits the saved provider and speech settings. The built-in AI defaults are applied through their existing default or lock rules. |
-| `ETHER_SIGN_IN_PROVIDERS`, `ETHER_VIEWER_TAGS`, `ETHER_PLUGIN_<ID>_<FIELD>` | The sign-in providers, viewer tag settings, and plugin settings have resource APIs. An operator-managed value retains its precedence. |
+| `ETHER_SIGN_IN_PROVIDERS` | `GET/PUT /viewers/sign-in-providers` shows the sign-in mapping and whether it is owned by the deployment. |
+| `ETHER_VIEWER_TAGS` | Startup applies these tag rules to viewers. Use `GET/PUT /safety/policies/{id}` for saved tag rules. |
+| `ETHER_PLUGIN_<ID>_<FIELD>` | An installed plugin's settings use its plugin resource endpoints. A deployment-provided field retains its precedence. |
 | `ETHER_ARTWORK_BUDGET_BYTES` | The cache artwork read/write API exposes the budget and its lock state. An operator-managed budget takes precedence. |
 | `ETHER_OTEL` | `config/telemetry` with a restart. The standard `OTEL_EXPORTER_OTLP_*` variables still configure the telemetry transport and any collector credentials. |
 | `ETHER_DATABASE_URL`, `ETHER_DATA_DIR`, `ETHER_CLIENTS_DIR`, `ETHER_DEPLOYMENT_FILE` | Host deployment inputs for storage, the clients directory, and node provisioning. Use database and node status for the resulting configuration. These variables have no direct API write. |

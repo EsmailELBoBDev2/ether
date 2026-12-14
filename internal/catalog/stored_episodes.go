@@ -1029,7 +1029,7 @@ func (c *Catalog) storedSeasonsWhere(f core.Filter, _ bool) (string, []any, erro
 		conds = []string{"s.type='season'", "s.adult=0", cond}
 		outArgs = localArgs
 	} else {
-		conds = []string{"s.type='season'", "s.adult=0", "(" + seasonDates("s", c.now().Unix()).listable + ")"}
+		conds = []string{"s.type='season'", "s.adult=0", "(" + c.seasonDates("s", c.now().Unix()).listable + ")"}
 	}
 	conds = append(conds, fmt.Sprintf("s.key>%d AND s.key<%d", seasonKeyStart, seasonKeyEnd))
 	cConds, cArgs := c.childFilterConds("s", f, childExclude)

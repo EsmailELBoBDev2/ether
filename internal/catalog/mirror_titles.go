@@ -284,7 +284,7 @@ func (m *Mirror) titles(ctx context.Context, keys []core.RatingKey, includeFutur
 		for _, t := range byKey {
 			counted = append(counted, t)
 		}
-		if err := applyAiredCounts(ctx, m.db, now, counted); err != nil {
+		if err := applyAiredCounts(ctx, m.db, now, counted, nil); err != nil {
 			return nil, err
 		}
 	}

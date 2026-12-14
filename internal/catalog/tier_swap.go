@@ -96,6 +96,7 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_titles_type_browse_sort":            true,
 		"catalog_titles_type_browse_count":           true,
 		"catalog_titles_show":                        true,
+		"catalog_titles_show_seasons":                true,
 		"catalog_titles_episode_aired":               true,
 		"catalog_titles_episode_counts":              true,
 		"catalog_titles_episode_name_asc":            true,

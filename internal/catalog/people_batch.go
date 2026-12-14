@@ -177,7 +177,7 @@ func (c *Catalog) cachedPeopleVisibility(ctx context.Context, keys []core.Rating
 			}
 		}
 		if len(seasons) > 0 {
-			if err := applyAiredCounts(ctx, c.db, now, seasons, c.WriteGeneration()); err != nil {
+			if err := applyAiredCounts(ctx, c.db, now, seasons, c.indexedBy, c.WriteGeneration()); err != nil {
 				return nil, err
 			}
 		}

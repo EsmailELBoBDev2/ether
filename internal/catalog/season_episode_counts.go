@@ -25,8 +25,6 @@ CREATE TABLE catalog_season_episode_counts(
 	known BIGINT NOT NULL,
 	PRIMARY KEY(show_key,season)
 );
-CREATE INDEX catalog_titles_season_known_release ON catalog_titles(show_key,season,released_ts)
-	WHERE type='episode' AND adult=0 AND release_known=1;
 `+fillSeasonEpisodeCounts+`
 CREATE FUNCTION catalog_update_season_episode_counts() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE

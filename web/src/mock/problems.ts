@@ -1428,7 +1428,7 @@ export function createProblemsMock(
   function seal(c: Capture) {
     c.coverage = [{ collector: "server", status: "complete", detail: "Server logs saved" }];
     c.preview = {
-      files: ["summary.txt", "server.log", "timeline.json"],
+      files: ["summary.json", "server.json", "events.jsonl", "logs/capture.log"],
       identity: {
         usernamesIncluded: c.flags.includeUsernames,
         addressesIncluded: c.flags.includeAddresses,

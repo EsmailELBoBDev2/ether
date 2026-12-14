@@ -189,7 +189,7 @@ export function ProblemList({
       ) : !items ? (
         <LoadingRows rows={6} />
       ) : (
-        <div className="[&_table]:min-w-[52rem] [&_table]:table-fixed [&_th:first-child]:w-10 [&_th:nth-child(3)]:w-56 [&_th:nth-child(4)]:w-32 [&_th:nth-child(5)]:w-32 [&_th:nth-child(6)]:w-24 [&_th:nth-child(7)]:w-28 [&_td:nth-child(2)]:max-w-0">
+        <div className="[&_div:has(>table)]:rounded-none [&_div:has(>table)]:border-0 [&_div:has(>table)]:bg-transparent [&_div:has(>table)]:shadow-none [&_table]:min-w-[52rem] [&_table]:table-fixed [&_th:first-child]:w-10 [&_th:nth-child(3)]:w-56 [&_th:nth-child(4)]:w-32 [&_th:nth-child(5)]:w-32 [&_th:nth-child(6)]:w-24 [&_th:nth-child(7)]:w-28 [&_td:nth-child(2)]:max-w-0">
           <PagedTable<ProblemSummary>
             rows={items}
             rowKey={(p) => p.id}

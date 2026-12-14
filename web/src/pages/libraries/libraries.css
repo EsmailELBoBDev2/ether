@@ -249,18 +249,19 @@
   min-width: min(12rem, 100%);
 }
 
+.library-catalog.is-list-view {
+  container: library-list / inline-size;
+}
+
 .library-catalog.is-list-view .catalog-query-unified .catalog-unified-search {
-  flex-basis: 6rem;
-  min-width: min(6rem, 100%);
   gap: 4px;
   padding-inline: 8px;
 }
 
-.library-catalog.is-list-view
-  .catalog-query-unified
-  .catalog-unified-search:has(input:not(:placeholder-shown)) {
-  flex-basis: 9rem;
-  min-width: min(9rem, 100%);
+@container library-list (width < 74rem) {
+  .catalog-query-unified .catalog-compact-action > span {
+    display: none;
+  }
 }
 
 .library-catalog .catalog-unified-search > input {

@@ -554,9 +554,16 @@ export function CatalogBrowser({
   const viewTools = (
     <div className="catalog-tools">
       {watchlistPicker()}
-      <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)}>
-        {!(libraryToolbar && list) && <Search size={14} aria-hidden />}
-        {t("Find on TMDB")}
+      <Button
+        size="sm"
+        variant="ghost"
+        className="catalog-compact-action"
+        aria-label={t("Find on TMDB")}
+        title={t("Find on TMDB")}
+        onClick={() => setLookupOpen(true)}
+      >
+        <Search size={14} aria-hidden />
+        <span>{t("Find on TMDB")}</span>
       </Button>
       <Button
         size="sm"
@@ -670,6 +677,9 @@ export function CatalogBrowser({
             {canAdd ? (
               <Button
                 size="sm"
+                className="catalog-compact-action"
+                aria-label={t("Add title")}
+                title={t("Add title")}
                 onClick={() =>
                   setCreate({
                     libraryId: libraryScope?.id,
@@ -678,8 +688,8 @@ export function CatalogBrowser({
                   })
                 }
               >
-                <Plus size={15} />
-                {t("Add title")}
+                <Plus size={15} aria-hidden />
+                <span>{t("Add title")}</span>
               </Button>
             ) : null}
             {libraryToolbar && !unmatched ? (

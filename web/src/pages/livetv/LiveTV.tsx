@@ -8,6 +8,7 @@ import {
   Button,
   Input,
   Popover,
+  Tooltip,
   cn,
   confirmDialog,
   toast,
@@ -29,7 +30,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { Workspace } from "../../components/workspace";
@@ -992,14 +992,21 @@ function LiveTVBody() {
       )}
       {channelTools ? (
         activeTab === "guide" || error ? (
-          <ActionMenu
-            variant="outline"
-            className="size-8 shrink-0"
-            scrollable
-            items={[
-              { key: "settings", label: t("Settings"), icon: Settings, onSelect: openSettings },
-            ]}
-          />
+          <Tooltip
+            content={t("Settings")}
+            className="top-full right-0 bottom-auto left-auto mt-2 mb-0 translate-x-0"
+          >
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-8 shrink-0"
+              aria-label={t("Settings")}
+              aria-haspopup="dialog"
+              onClick={openSettings}
+            >
+              <Settings size={16} aria-hidden />
+            </Button>
+          </Tooltip>
         ) : null
       ) : (
         settingsButton

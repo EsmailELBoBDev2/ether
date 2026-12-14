@@ -4,6 +4,7 @@ import {
   Checkbox,
   Popover,
   Switch,
+  Tooltip,
   cn,
   confirmDialog,
 } from "@braedonsaunders/appkit-ui";
@@ -1690,7 +1691,7 @@ export function ChannelsWorkspace({
           />
         </div>
         {toolbarActions}
-        {onOpenSettings || activeOwnerGroup ? (
+        {activeOwnerGroup ? (
           <ActionMenu
             variant="outline"
             className="size-8 shrink-0"
@@ -1706,18 +1707,30 @@ export function ChannelsWorkspace({
                     },
                   ]
                 : []),
-              ...(activeOwnerGroup
-                ? [
-                    {
-                      key: "edit-group",
-                      label: t("Edit group"),
-                      icon: Pencil,
-                      onSelect: () => setGroupDrawer({ open: true, group: activeOwnerGroup }),
-                    },
-                  ]
-                : []),
+              {
+                key: "edit-group",
+                label: t("Edit group"),
+                icon: Pencil,
+                onSelect: () => setGroupDrawer({ open: true, group: activeOwnerGroup }),
+              },
             ]}
           />
+        ) : onOpenSettings ? (
+          <Tooltip
+            content={t("Settings")}
+            className="top-full right-0 bottom-auto left-auto mt-2 mb-0 translate-x-0"
+          >
+            <Button
+              variant="outline"
+              size="icon"
+              className="size-8 shrink-0"
+              aria-label={t("Settings")}
+              aria-haspopup="dialog"
+              onClick={onOpenSettings}
+            >
+              <Settings size={16} aria-hidden />
+            </Button>
+          </Tooltip>
         ) : null}
       </div>
 

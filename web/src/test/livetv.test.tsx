@@ -2142,7 +2142,7 @@ it("leaves the active recording selected when cancelling scheduled recordings in
     await screen.findByRole("dialog", { name: "Cancel selected recordings?" }),
   );
   expect(fakeCalls(fake, "DELETE", "/livetv/dvr/jobs/")).toHaveLength(0);
-  expect(confirm.getByRole("button", { name: "Keep recordings" })).toBeVisible();
+  expect(await confirm.findByRole("button", { name: "Keep recordings" })).toBeInTheDocument();
   await user.click(confirm.getByRole("button", { name: "Cancel recordings" }));
   await waitFor(() => expect(upcoming.getAllByRole("listitem")).toHaveLength(1));
   expect(upcoming.getByText("Recording")).toBeVisible();

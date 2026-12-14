@@ -1,6 +1,7 @@
 package silo
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/braedonsaunders/ether/internal/frontend"

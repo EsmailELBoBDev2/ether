@@ -33,7 +33,7 @@ import (
 const Redacted = "••••"
 
 func init() {
-	store.Register("watchlist", 12, `CREATE INDEX watchlist_membership_order ON watchlist_items(user_id,added DESC,item_key,source);`)
+	store.Register("watchlist", 17, `CREATE INDEX watchlist_membership_order ON watchlist_items(user_id,added DESC,item_key,source);`)
 
 	store.Register("watchlist", 1, `
 CREATE TABLE watchlist_settings(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);

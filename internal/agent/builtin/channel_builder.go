@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -39,7 +40,7 @@ func resolveChannelItems(ctx context.Context, catalog CatalogService, selected [
 			}
 			return nil, fmt.Sprintf("%s could not use %q because its catalogue key no longer resolves; the draft was left unchanged", scope, label), nil
 		}
-		if supplied := strings.TrimSpace(item.Title); supplied != "" && !strings.EqualFold(supplied, strings.TrimSpace(title.Title)) {
+		if supplied := strings.TrimSpace(item.Title); supplied != "" && !strings.EqualFold(supplied, strings.TrimSpace(title.Title)) && supplied != truncate(title.Title, 200) {
 			return nil, fmt.Sprintf("%s could not use %q because catalogue key %d resolves to %q; the draft was left unchanged", scope, supplied, item.Key, title.Title), nil
 		}
 		if title.Runtime < time.Second {
@@ -59,12 +60,12 @@ func resolveChannelItems(ctx context.Context, catalog CatalogService, selected [
 }
 
 func validateChannelDraft(c livetv.Channel, links []string) error {
-	if c.Kind != "virtual" || strings.TrimSpace(c.Name) == "" || len(c.Name) > 120 || strings.TrimSpace(c.Number) == "" || len(c.Number) > 32 {
-		if strings.TrimSpace(c.Name) == "" || len(c.Name) > 120 {
+	if c.Kind != "virtual" || strings.TrimSpace(c.Name) == "" || utf8.RuneCountInString(c.Name) > 120 || strings.TrimSpace(c.Number) == "" || len(c.Number) > 32 {
+		if strings.TrimSpace(c.Name) == "" || utf8.RuneCountInString(c.Name) > 120 {
 			return tools.Userf("channel.name must contain 1–120 characters")
 		}
 		if strings.TrimSpace(c.Number) == "" || len(c.Number) > 32 {
-			return tools.Userf("channel.number must contain 1–32 characters (a string, for example \"101\")")
+			return tools.Userf("channel.number must fit in 32 bytes (a string, for example \"101\")")
 		}
 		return tools.Userf("channel.kind must be virtual")
 	}
@@ -108,7 +109,7 @@ func validateChannelDraft(c livetv.Channel, links []string) error {
 func channelBuilderTools(d Deps) []tools.Tool {
 	itemSchema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"key"}, "properties": map[string]any{
 		"key":   map[string]any{"type": "integer", "minimum": 1, "description": "Exact Ether key returned by catalog_search; never a TMDB/IMDb id or result position"},
-		"title": pString("Exact returned title (used to detect a mismatched key)", 200),
+		"title": pString("Optional title from catalog_search, used to check the key. Omit for a shortened title.", 201),
 	}}
 	filterSchema := map[string]any{"type": "object", "additionalProperties": true, "description": "Catalogue rules, e.g. {type:movie,genres:[Comedy],yearFrom:1980,yearTo:1989}"}
 	blockSchema := map[string]any{"type": "object", "additionalProperties": true, "properties": map[string]any{
@@ -117,7 +118,7 @@ func channelBuilderTools(d Deps) []tools.Tool {
 		"items":      map[string]any{"type": "array", "maxItems": 200, "description": "Exact catalogue selections; when non-empty these replace collection/filter/sources in this block", "items": itemSchema},
 		"collection": map[string]any{"type": "integer", "minimum": 1}, "filter": filterSchema,
 	}}
-	return []tools.Tool{tool(tools.Tool{Name: "livetv_channel_apply", OpenWorld: true, Title: "Apply channel", Description: `Propose creating or updating a virtual channel. Returns a reviewable before/after and never writes until owner approval. Submit channel programming fields (unrelated access and stream settings are preserved): id (empty for new), name, number, kind=virtual, enabled, items [{key,title}], collection, filter, sources, blocks [{name,start,end,days,items,mode,collection,filter,sources}], mode (order,shuffle,random,marathon,newest), timezone, look. Catalogue and collection keys must be JSON numbers, not strings. Copy each exact Ether key from catalog_search; never use a TMDB/IMDb id or a result position. Non-empty explicit items are authoritative and replace collection/filter/sources at the same channel or block scope. Filters use {type:"movie"|"show",genres:["Comedy"],yearFrom:1980,yearTo:1989,minVotes:100,minRating:6}. Prefer bounded collection/filter sources only when they express the requested set; enumerate exact search results for a finite named set that the filter cannot express. Ether resolves explicit keys and supplies canonical titles and runtimes. No theme or branding: omit style and channel.look; do not call look_draft. Optional style is a complete validated 9-role On Air look from look_draft (covering ident, upnext, tonight, break, back, offair, welcome, lowerthird, bug); complete all 9 roles before calling livetv_channel_apply. It is saved only on Apply. commercialLinks holds at most 30 HTTPS YouTube/Vimeo video links, downloaded only on Apply, each limited to 120 seconds. Use web_search to find links from search terms first. Preserve all unrelated fields on updates.`, InputSchema: schema(map[string]any{"editorChannel": map[string]any{"type": "object", "additionalProperties": true, "description": "Host-provided unsaved channel; never set this yourself"}, "expectedRevision": pString("Opaque revision for approval replay; omit on first proposal", 64), "channel": map[string]any{"type": "object", "description": "Channel programming. For a new channel provide name and number. Optional fields may be omitted; no theme means omit look and style.", "additionalProperties": true, "properties": map[string]any{
+	return []tools.Tool{tool(tools.Tool{Name: "livetv_channel_apply", OpenWorld: true, Title: "Apply channel", Description: `Propose creating or updating a virtual channel. Returns a reviewable before/after and never writes until owner approval. Submit channel programming fields (unrelated access and stream settings are preserved): id (empty for new), name, number, kind=virtual, enabled, items [{key,title}], collection, filter, sources, blocks [{name,start,end,days,items,mode,collection,filter,sources}], mode (order,shuffle,random,marathon,newest), timezone, look. Catalogue and collection keys must be JSON numbers, not strings. Copy the selection object for each title from catalog_search; never use a TMDB/IMDb id or a result position. Non-empty explicit items are authoritative and replace collection/filter/sources at the same channel or block scope. Filters use {type:"movie"|"show",genres:["Comedy"],yearFrom:1980,yearTo:1989,minVotes:100,minRating:6}. Prefer bounded collection/filter sources only when they express the requested set; enumerate exact search results for a finite named set that the filter cannot express. Ether resolves explicit keys and supplies canonical titles and runtimes. No theme or branding: omit style and channel.look; do not call look_draft. Optional style is a complete validated 9-role On Air look from look_draft (covering ident, upnext, tonight, break, back, offair, welcome, lowerthird, bug); complete all 9 roles before calling livetv_channel_apply. It is saved only on Apply. commercialLinks holds at most 30 HTTPS YouTube/Vimeo video links, downloaded only on Apply, each limited to 120 seconds. Use web_search to find links from search terms first. Preserve all unrelated fields on updates.`, InputSchema: schema(map[string]any{"editorChannel": map[string]any{"type": "object", "additionalProperties": true, "description": "Host-provided unsaved channel; never set this yourself"}, "expectedRevision": pString("Opaque revision for approval replay; omit on first proposal", 64), "channel": map[string]any{"type": "object", "description": "Channel programming. For a new channel provide name and number. Optional fields may be omitted; no theme means omit look and style.", "additionalProperties": true, "properties": map[string]any{
 		"id":   pString("Existing channel id; omit for a new channel", 128),
 		"name": pString("Channel name", 120), "number": pString("Channel number as a string, e.g. 101", 32),
 		"kind": pEnum("Channel kind", "virtual"), "enabled": pBool("Whether the channel is enabled"),

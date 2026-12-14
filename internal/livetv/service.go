@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -1109,7 +1110,7 @@ func validateChannel(c *Channel) error {
 	c.Name = strings.TrimSpace(c.Name)
 	c.Number = strings.TrimSpace(c.Number)
 	c.Logo = strings.TrimSpace(c.Logo)
-	if c.Name == "" || c.Number == "" || len(c.Name) > 200 || len(c.Number) > 32 {
+	if c.Name == "" || c.Number == "" || utf8.RuneCountInString(c.Name) > 200 || len(c.Number) > 32 {
 		return fmt.Errorf("channel needs a name and number")
 	}
 	if c.Kind != "virtual" && c.Kind != "iptv" {

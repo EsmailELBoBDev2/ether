@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -12,6 +13,7 @@ import (
 // Solo is the standalone runtime: the only member, always the leader, with
 // an in-process bus. It starts no goroutines.
 type Solo struct {
+	mu          sync.Mutex
 	local       Local
 	started     time.Time
 	incarnation string
@@ -34,10 +36,20 @@ func NewSolo(local Local, log *slog.Logger) *Solo {
 
 func (s *Solo) Mode() string { return ModeSolo }
 
+// SetName updates this node's display name in memory.
+func (s *Solo) SetName(name string) {
+	s.mu.Lock()
+	s.local.Identity.Name = name
+	s.mu.Unlock()
+}
+
 // Self describes this node; Addrs is read with a short timeout.
 func (s *Solo) Self() Node {
+	s.mu.Lock()
+	name := s.local.Identity.Name
+	s.mu.Unlock()
 	n := Node{
-		ID: s.local.Identity.NodeID, Name: s.local.Identity.Name, Version: s.local.Version,
+		ID: s.local.Identity.NodeID, Name: name, Version: s.local.Version,
 		Caps: s.local.caps(), Load: s.local.load(), StartedAt: s.started, LastSeen: time.Now(),
 		InternalAddress: s.local.internalAddress(), ProtocolVersion: s.local.protocol(), Incarnation: s.incarnation,
 		Leader: s.IsLeader(), Live: true, Draining: s.local.draining(), Migrations: s.local.Migrations,

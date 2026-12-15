@@ -102,14 +102,10 @@ func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	} else if p.settings.Roles.FullServer() {
 		a.addFullServerTranscodeDiagnostics(d)
 	}
-	if p.settings.Roles.Has("source") && a.fetcher != nil {
-		used, capacity := 0, 0
-		for _, provider := range a.fetcher.Stats() {
-			used += provider.ActiveConnections
-			capacity += provider.MaxConnections
-		}
-		d.SourceConnections, d.SourceConnectionCapacity = &used, &capacity
+	if p.settings.Roles.Has("source") {
+		a.addSourceDiagnostics(d)
 	}
+	a.attachSystemLoadDiagnostics(d)
 	return d
 }
 
@@ -148,6 +144,8 @@ func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 		}
 	}
 	a.addFullServerTranscodeDiagnostics(d)
+	a.addSourceDiagnostics(d)
+	a.attachSystemLoadDiagnostics(d)
 	return d
 }
 
@@ -185,6 +183,42 @@ func (a *App) addFullServerTranscodeDiagnostics(d *cluster.Diagnostics) {
 		d.RemoteTranscodes = &remote
 	}
 	d.Codecs = append([]string(nil), tc.HWAccel().Encoders...)
+}
+
+func (a *App) addSourceDiagnostics(d *cluster.Diagnostics) {
+	if a.fetcher == nil || d == nil {
+		return
+	}
+	used, capacity := 0, 0
+	for _, provider := range a.fetcher.Stats() {
+		used += provider.ActiveConnections
+		capacity += provider.MaxConnections
+	}
+	d.SourceConnections, d.SourceConnectionCapacity = &used, &capacity
+}
+
+func (a *App) attachSystemLoadDiagnostics(d *cluster.Diagnostics) {
+	if a.load == nil || d == nil {
+		return
+	}
+	snap := a.load.Snapshot()
+	if snap.Current != nil {
+		if snap.Current.CPUAt != nil {
+			cpu := snap.Current.CPU
+			d.CPUPercent = &cpu
+		}
+		if snap.Current.MemUsed > 0 || snap.Current.MemTotal > 0 || snap.MemTotal > 0 {
+			used := snap.Current.MemUsed
+			d.MemoryUsedBytes = &used
+		}
+	}
+	memTotal := snap.MemTotal
+	if memTotal == 0 && snap.Current != nil {
+		memTotal = snap.Current.MemTotal
+	}
+	if memTotal > 0 {
+		d.MemoryTotalBytes = &memTotal
+	}
 }
 
 // addClockDiagnostics attaches this node's clock sample. A clock outside the

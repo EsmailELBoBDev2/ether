@@ -84,9 +84,6 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 	}
 	view, isView, err := activityView(r)
 	jellyfinLatest := latest && i.protocol == "jellyfin"
-	if jellyfinLatest && i.host.Experience != nil {
-		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
-	}
 	if err != nil && jellyfinLatest {
 		parents := libraryParents(r)
 		if len(parents) == 1 {
@@ -187,6 +184,9 @@ func (i *instance) libraryActivity(w http.ResponseWriter, r *http.Request, lates
 	if !ok {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
+	}
+	if jellyfinLatest {
+		r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
 	}
 	count := offset + limit
 	var titles []frontend.Title

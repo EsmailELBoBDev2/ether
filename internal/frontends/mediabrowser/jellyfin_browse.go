@@ -739,7 +739,7 @@ func (i *instance) storedListTitle(r *http.Request, viewer *frontend.Viewer, key
 
 func (i *instance) showTitle(r *http.Request, viewer *frontend.Viewer, show frontend.RatingKey) string {
 	title, ok := i.storedListTitle(r, viewer, show)
-	if !ok || title.Title == "" || (title.Type != "" && title.Type != "show") || (title.Key != 0 && title.Key != parent) {
+	if !ok || title.Title == "" || (title.Type != "" && title.Type != "show") {
 		return ""
 	}
 	i.rememberSeriesStudio(r, show, title.Studios)
@@ -763,7 +763,7 @@ func (i *instance) nameChildSeries(r *http.Request, viewer *frontend.Viewer, par
 		return
 	}
 	title, ok := i.storedListTitle(r, viewer, parent)
-	if !ok || title.Title == "" || (title.Type != "" && title.Type != "show") {
+	if !ok || title.Title == "" || (title.Type != "" && title.Type != "show") || (title.Key != 0 && title.Key != parent) {
 		return
 	}
 	name := title.Title

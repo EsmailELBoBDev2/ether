@@ -128,6 +128,7 @@ func TestGatedEpisodesKeepsOnlyAiredEpisodesWaitingForEvidence(t *testing.T) {
 	aired := core.Title{Key: core.EpisodeKey(7, 1, 10), Type: core.TypeEpisode, Released: x.now.Add(-48 * time.Hour)}
 	future := core.Title{Key: core.EpisodeKey(7, 1, 11), Type: core.TypeEpisode, Released: x.now.Add(48 * time.Hour)}
 	items := []core.Title{aired, future}
+	x.cat.titles[aired.Key] = aired
 	if waiting := x.s.GatedEpisodes(t.Context(), items); len(waiting) != 1 || waiting[0].Key != aired.Key {
 		t.Fatalf("waiting episodes = %+v", waiting)
 	}

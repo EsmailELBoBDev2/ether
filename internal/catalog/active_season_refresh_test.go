@@ -14,11 +14,23 @@ import (
 
 type activeSeasonProvider struct {
 	TMDB
-	details *tmdb.SeasonDetails
-	calls   atomic.Int32
+	stale, details *tmdb.SeasonDetails
+	calls          atomic.Int32
+}
+
+func (p *activeSeasonProvider) TVDetails(_ context.Context, id int64) (*tmdb.TVDetails, error) {
+	return &tmdb.TVDetails{
+		TVShow: tmdb.TVShow{ID: id, Name: "Dragon Ball Super: Beerus", FirstAirDate: "2026-12-06"},
+		Status: "Returning Series", NumberOfSeasons: 1,
+		Seasons: []tmdb.SeasonSummary{tmdbSeasonSummary(p.stale)},
+	}, nil
 }
 
 func (p *activeSeasonProvider) SeasonDetails(context.Context, int64, int) (*tmdb.SeasonDetails, error) {
+	return p.stale, nil
+}
+
+func (p *activeSeasonProvider) SeasonDetailsFresh(context.Context, int64, int) (*tmdb.SeasonDetails, error) {
 	p.calls.Add(1)
 	return p.details, nil
 }
@@ -36,7 +48,7 @@ func TestOpenActiveShowOrSeasonRepairsAiredEpisodeGap(t *testing.T) {
 			}}
 			updated := stale
 			updated.Episodes = []tmdb.Episode{stale.Episodes[0], episode(10, "Gold 'F'", "2026-12-13"), stale.Episodes[1]}
-			provider := &activeSeasonProvider{details: &updated}
+			provider := &activeSeasonProvider{stale: &stale, details: &updated}
 			c, err := New(store.OpenTest(t), provider, config.Catalog{RefreshInterval: config.Duration(24 * time.Hour)}, nil, WithNow(func() time.Time { return now }))
 			if err != nil {
 				t.Fatal(err)

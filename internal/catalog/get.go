@@ -634,7 +634,15 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 				return err
 			}
 		}
-		details, err := c.tmdb().SeasonDetails(ctx, showID, season)
+		client := c.tmdb()
+		fetch := client.SeasonDetails
+		if fresh, ok := client.(interface {
+			SeasonDetailsFresh(context.Context, int64, int) (*tmdb.SeasonDetails, error)
+		}); ok && !missingOnly && activeSeason(show, season) {
+			// The transport cache can still hold the pre-air response.
+			fetch = fresh.SeasonDetailsFresh
+		}
+		details, err := fetch(ctx, showID, season)
 		if err != nil {
 			return err
 		}

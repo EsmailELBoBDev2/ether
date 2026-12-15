@@ -319,27 +319,24 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 	}
 	assertAllNameSort(db, "post-migrate")
 
-	// Also exercise multi-batch termination (partial final batch and exact multiple) in a rolled-back tx.
-	for _, batchSize := range []int{5, 4} {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort=''`); err != nil {
+	// Also exercise SQLite multi-batch termination (partial final batch and exact multiple) in a rolled-back tx.
+	if store.DialectOf(db) == store.SQLite {
+		for _, batchSize := range []int{5, 4} {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort=''`); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+			if err := backfillVaultNameSortSQLite(ctx, tx, batchSize); err != nil {
+				tx.Rollback()
+				t.Fatalf("batched backfill(batchSize=%d): %v", batchSize, err)
+			}
+			assertAllNameSort(tx, fmt.Sprintf("batchSize=%d", batchSize))
 			tx.Rollback()
-			t.Fatal(err)
 		}
-		if store.DialectOf(db) == store.Postgres {
-			err = backfillVaultNameSortPostgres(ctx, tx, batchSize)
-		} else {
-			err = backfillVaultNameSortSQLite(ctx, tx, batchSize)
-		}
-		if err != nil {
-			tx.Rollback()
-			t.Fatalf("batched backfill(batchSize=%d): %v", batchSize, err)
-		}
-		assertAllNameSort(tx, fmt.Sprintf("batchSize=%d", batchSize))
-		tx.Rollback()
 	}
 
 	// Lowercase Unicode search must match BOTH backfilled and newly written rows.

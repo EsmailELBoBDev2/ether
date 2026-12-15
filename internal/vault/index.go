@@ -29,61 +29,11 @@ var vaultListCommonIndexes = []string{
 	`CREATE INDEX vault_list_kind_health_last_used ON vault_releases(kind, health, last_used DESC, key DESC) WHERE dead=0`,
 }
 
-// backfillVaultNameSortPostgres populates stored name_sort in key-ranged batches
-// using ether_search_lower (which matches Go strings.ToLower on every Unicode
-// rune) instead of one full-table UPDATE rewrite.
-func backfillVaultNameSortPostgres(ctx context.Context, tx *sql.Tx, batchSize int) error {
-	var lastKey string
-	first := true
-	for {
-		var count int
-		var batchEnd sql.NullString
-		var err error
-		if first {
-			err = tx.QueryRowContext(ctx,
-				`SELECT COUNT(*), MAX(key) FROM (SELECT key FROM vault_releases ORDER BY key LIMIT ?) b`,
-				batchSize,
-			).Scan(&count, &batchEnd)
-		} else {
-			err = tx.QueryRowContext(ctx,
-				`SELECT COUNT(*), MAX(key) FROM (SELECT key FROM vault_releases WHERE key>? ORDER BY key LIMIT ?) b`,
-				lastKey, batchSize,
-			).Scan(&count, &batchEnd)
-		}
-		if err != nil {
-			return err
-		}
-		if count == 0 || !batchEnd.Valid {
-			break
-		}
-		if first {
-			_, err = tx.ExecContext(ctx,
-				`UPDATE vault_releases SET name_sort = ether_search_lower(name) WHERE key<=? AND name<>'' AND name_sort=''`,
-				batchEnd.String,
-			)
-		} else {
-			_, err = tx.ExecContext(ctx,
-				`UPDATE vault_releases SET name_sort = ether_search_lower(name) WHERE key>? AND key<=? AND name<>'' AND name_sort=''`,
-				lastKey, batchEnd.String,
-			)
-		}
-		if err != nil {
-			return err
-		}
-		first = false
-		lastKey = batchEnd.String
-		if count < batchSize {
-			break
-		}
-	}
-	return nil
-}
-
 func migrateVaultListPostgres(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE vault_releases ADD COLUMN name_sort TEXT COLLATE "C" NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
-	if err := backfillVaultNameSortPostgres(ctx, tx, 5000); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort = ether_search_lower(name) WHERE name <> '' AND name_sort = ''`); err != nil {
 		return err
 	}
 	for _, ddl := range vaultListCommonIndexes {

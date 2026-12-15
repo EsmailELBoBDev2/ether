@@ -15,7 +15,7 @@ func TestPlaybackBitrateLimitAcrossFrontends(t *testing.T) {
 	}}
 	for _, protocol := range []string{"plex", "jellyfin", "emby", "vela"} {
 		t.Run(protocol, func(t *testing.T) {
-			caps := core.ClientCaps{Protocol: protocol, MaxBitrateKbps: 8000}
+			caps := core.ClientCaps{Protocol: core.Protocol(protocol), MaxBitrateKbps: 8000}
 			opts := allow()
 			opts.AudioStream = 1
 			policy := Policy{RemoteMaxBitrateKbps: 2000}

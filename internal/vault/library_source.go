@@ -40,7 +40,7 @@ func librarySourceRebuild(where string) string {
 )
  SELECT 0,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE first_source=1
  UNION ALL
- SELECT 1,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE last_source=1)`
+ SELECT 1,kind_filter,health_filter,title_group,source_sort_key,key FROM ranked WHERE last_source=1) source_rows`
 }
 
 func init() {

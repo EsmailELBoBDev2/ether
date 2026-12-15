@@ -541,7 +541,7 @@ func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map
 
 func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingKey, visible func(*core.Title) bool) (map[core.RatingKey]core.Title, error) {
 	requested := keys
-	redirects, err := c.cachedTitleRedirects(ctx, keys)
+	redirects, err := c.ResolveTitleAliases(ctx, keys)
 	if err != nil {
 		return nil, err
 	}

@@ -44,6 +44,7 @@ type LibraryPageExclusions struct {
 
 // ServiceDeps contains trusted host dependencies, never provided by a frontend.
 type ServiceDeps struct {
+	ResolveTitleAliases func(context.Context, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
 	ResolveTitleAlias   func(context.Context, core.RatingKey) (core.RatingKey, error)
 	CollectionLayout    CollectionLayoutDesigner
 	WatchOrderEdge      func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
@@ -2883,6 +2884,36 @@ func (s *Service) UserData(ctx context.Context, viewer *core.Viewer, keys []core
 	if batched && frontend.RankedLibraryCards(ctx, v.ID, keys) {
 		return s.rankedLibraryCardUserData(ctx, v, facts, keys)
 	}
+	if s.d.ResolveTitleAliases != nil {
+		redirects, err := s.d.ResolveTitleAliases(ctx, keys)
+		if err != nil {
+			return nil, err
+		}
+		if len(redirects) != 0 {
+			resolved := slices.Clone(keys)
+			for i, key := range resolved {
+				if canonical := redirects[key]; canonical != 0 {
+					resolved[i] = canonical
+				}
+			}
+			data, err := s.userDataForKeys(ctx, v, resolved, facts, batched)
+			if err != nil {
+				return nil, err
+			}
+			result := make(map[core.RatingKey]core.WatchStatus, len(keys))
+			for i, key := range keys {
+				if status, ok := data[resolved[i]]; ok {
+					status.Key = key
+					result[key] = status
+				}
+			}
+			return result, nil
+		}
+	}
+	return s.userDataForKeys(ctx, v, keys, facts, batched)
+}
+
+func (s *Service) userDataForKeys(ctx context.Context, v *core.User, keys []core.RatingKey, facts pageUserData, batched bool) (map[core.RatingKey]core.WatchStatus, error) {
 	allowed, err := s.userDataAllowedKeys(ctx, v, keys)
 	if err != nil {
 		return nil, err

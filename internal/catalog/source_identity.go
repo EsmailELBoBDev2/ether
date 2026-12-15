@@ -438,8 +438,8 @@ func sourceAliasKey(ctx context.Context, db identityDB, key core.RatingKey) (cor
 	return canonical, err
 }
 
-// cachedTitleRedirects resolves a page of client-held keys without per-item reads.
-func (c *Catalog) cachedTitleRedirects(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.RatingKey, error) {
+// ResolveTitleAliases resolves a page of client-held keys without per-item reads.
+func (c *Catalog) ResolveTitleAliases(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.RatingKey, error) {
 	var allocated []any
 	for _, key := range keys {
 		if key.Allocated() {

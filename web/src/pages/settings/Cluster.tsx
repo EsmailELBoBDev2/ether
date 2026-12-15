@@ -1896,8 +1896,6 @@ function NodeCapacity({
         ? `${value(d.transcodes)} / ${value(d.transcodeCapacity)} · ${t("{count} remote", { count: remoteCount })}`
         : `${value(d.transcodes)} / ${value(d.transcodeCapacity)}`,
     ]);
-  else if (remoteCount > 0)
-    rows.push([t("Transcodes for other nodes"), t("{count} remote", { count: remoteCount })]);
   if (d?.sourceConnections !== undefined && d.sourceConnectionCapacity !== undefined)
     rows.push([
       `${t("Source connections")} · ${t("Usenet")}`,

@@ -46,9 +46,10 @@ func backfillKeyword(d store.Dialect) string {
 	keys := "SELECT k.key FROM catalog_keywords k WHERE LOWER(k.keyword)=NEW.keyword"
 	if d == store.SQLite {
 		raw := "k.keyword GLOB '" + store.SQLiteNonASCIIGlob + "'"
-		// Let each spelling source use its own existing keyword index.
-		keys += " UNION ALL SELECT k.key FROM catalog_keywords k WHERE k.keyword_fold IS NOT NULL AND k.keyword_fold=NEW.keyword" +
-			" UNION ALL SELECT k.key FROM catalog_keywords k WHERE k.keyword_fold IS NULL AND " + raw + " AND " +
+		// This trigger also runs during migrations, before the catalogue's
+		// optional Unicode shadow column is installed. Fold the raw spelling
+		// with the same built-in SQL used for subsequent keyword writes.
+		keys += " UNION ALL SELECT k.key FROM catalog_keywords k WHERE " + raw + " AND LOWER(k.keyword)<>NEW.keyword AND " +
 			keywordFold(d, "k.keyword") + "=NEW.keyword"
 	}
 	return insertKeywordMembers + "SELECT NEW.keyword," + memberKeywordFields +

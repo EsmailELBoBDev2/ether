@@ -109,8 +109,10 @@ func (p networkReadPlan) nextDraftKeywordKey(advance bool) string {
 			match + bound + " ORDER BY k.key LIMIT 1)"
 	}
 	plain := seek("catalog_keywords_console_lower", "LOWER(k.keyword)=b.keyword")
-	folded := seek("catalog_keywords_keyword_fold", "k.keyword_fold IS NOT NULL AND k.keyword_fold=b.keyword")
-	raw := seek("catalog_keywords_keyword_unfolded", "k.keyword_fold IS NULL AND k.keyword GLOB '"+
+	// The partial Unicode indexes are installed after startup. The
+	// predicates can use them when present without requiring them to open.
+	folded := seek("", "k.keyword_fold IS NOT NULL AND k.keyword_fold=b.keyword")
+	raw := seek("", "k.keyword_fold IS NULL AND k.keyword GLOB '"+
 		store.SQLiteNonASCIIGlob+"' AND unicode_lower(k.keyword)=b.keyword")
 	return "CASE b.mode WHEN 0 THEN " + plain + " WHEN 1 THEN " + folded + " ELSE " + raw + " END"
 }

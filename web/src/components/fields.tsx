@@ -92,8 +92,8 @@ export function NumberInput({
 /** Password field with the show/hide control inside the right edge. */
 export const PasswordInput = forwardRef<
   HTMLInputElement,
-  Omit<ComponentProps<typeof Input>, "type">
->(function PasswordInput({ className, disabled, ...rest }, ref) {
+  Omit<ComponentProps<typeof Input>, "type"> & { canReveal?: boolean }
+>(function PasswordInput({ className, disabled, canReveal = true, ...rest }, ref) {
   const [shown, setShown] = useState(false);
   return (
     <div className={cn("relative", className)}>
@@ -101,20 +101,22 @@ export const PasswordInput = forwardRef<
         ref={ref}
         {...rest}
         disabled={disabled}
-        type={shown ? "text" : "password"}
-        className="pr-10"
+        type={canReveal && shown ? "text" : "password"}
+        className={canReveal ? "pr-10" : undefined}
       />
-      <button
-        type="button"
-        disabled={disabled}
-        className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-fg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => setShown((s) => !s)}
-        aria-label={shown ? t("Hide password") : t("Show password")}
-        aria-pressed={shown}
-      >
-        {shown ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
-      </button>
+      {canReveal && (
+        <button
+          type="button"
+          disabled={disabled}
+          className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-fg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setShown((s) => !s)}
+          aria-label={shown ? t("Hide password") : t("Show password")}
+          aria-pressed={shown}
+        >
+          {shown ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
+        </button>
+      )}
     </div>
   );
 });
@@ -132,6 +134,7 @@ export function SecretInput({
   ariaLabel,
   invalid,
   disabled,
+  maskStored = false,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -140,12 +143,16 @@ export function SecretInput({
   ariaLabel?: string;
   invalid?: boolean;
   disabled?: boolean;
+  maskStored?: boolean;
 }) {
+  const [edit, setEdit] = useState<{ draft: string; stored: string } | null>(null);
+  const currentEdit = edit?.draft === value ? edit : null;
   const isStored =
-    value === REDACTED || value === "Saved" || /^https?:\/\/[^\s]+ \(saved\)$/.test(value);
+    !currentEdit &&
+    (value === REDACTED || value === "Saved" || /^https?:\/\/[^\s]+ \(saved\)$/.test(value));
   return (
     <div className="space-y-1">
-      {isStored ? (
+      {isStored && !maskStored ? (
         <Input
           id={id}
           aria-label={ariaLabel}
@@ -165,16 +172,25 @@ export function SecretInput({
           aria-label={ariaLabel}
           aria-invalid={invalid || undefined}
           disabled={disabled}
-          value={value}
-          placeholder={placeholder}
+          value={isStored ? "" : value}
+          placeholder={isStored ? "••••••••" : placeholder}
+          canReveal={!isStored}
           autoComplete="new-password"
           spellCheck={false}
-          onChange={(e) => onChange(e.currentTarget.value)}
+          onChange={(e) => {
+            const draft = e.currentTarget.value;
+            // Keep the original server marker if the replacement is erased.
+            const stored = isStored ? value : (currentEdit?.stored ?? "");
+            if (maskStored) setEdit(draft ? { draft, stored } : null);
+            onChange(draft || stored);
+          }}
         />
       )}
       {isStored && !disabled ? (
         <p className="text-xs text-fg-muted">
-          {t("Saved. Leave as is to keep it, or type a new value to replace it.")}
+          {maskStored
+            ? t("Saved. Type a new one to replace it.")
+            : t("Saved. Leave as is to keep it, or type a new value to replace it.")}
         </p>
       ) : null}
     </div>

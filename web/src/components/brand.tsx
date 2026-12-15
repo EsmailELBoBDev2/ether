@@ -125,10 +125,12 @@ export function BrandSplash({ ready }: { ready: boolean }) {
       aria-hidden
       data-brand-splash
     >
-      <div className="ether-splash-center">
-        <EtherLogo motion="intro" className="w-full" />
-        <div className="ether-splash-progress" />
-      </div>
+      {phase === "visible" && (
+        <div className="ether-splash-center">
+          <EtherLogo motion="intro" className="w-full" />
+          <div className="ether-splash-progress" />
+        </div>
+      )}
     </div>
   );
 }

@@ -104,11 +104,11 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	}
 	var known int
 	if len(vis) == 0 {
-		err = c.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(a.known),0) FROM catalog_titles t JOIN catalog_show_episodes a ON a.show_key=t.key WHERE `+where, args...).Scan(&known)
+		err = c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COALESCE(SUM(a.known),0) FROM catalog_titles t JOIN catalog_show_episodes a ON a.show_key=t.key WHERE `+where, args...).Scan(&known)
 	} else {
 		// The same conditions over each admitted series' histogram rows.
 		hist, histArgs := c.childVisibilityCondsOn(f.ChildVisibility, childCols{rating: "h.content_rating", rank: "h.rating_rank", collection: "h.collection_name"})
-		err = c.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(h.known),0) FROM catalog_titles t JOIN catalog_show_episode_ratings h ON h.show_key=t.key WHERE `+strings.Join(hist, " AND ")+` AND `+where,
+		err = c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COALESCE(SUM(h.known),0) FROM catalog_titles t JOIN catalog_show_episode_ratings h ON h.show_key=t.key WHERE `+strings.Join(hist, " AND ")+` AND `+where,
 			append(append([]any{}, histArgs...), args...)...).Scan(&known)
 	}
 	if err != nil {
@@ -128,7 +128,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	episodes := `EXISTS(SELECT 1 FROM catalog_titles t WHERE ` + probeCond + ` LIMIT 1 OFFSET 0)`
 	// Unaired episodes are few; catalog_titles_episode_release reads only them.
 	var unaired int
-	if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles e
+	if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles e
 		WHERE e.type='episode' AND e.release_known=1 AND e.released_ts>? AND e.adult=0 AND e.show_key<>0 AND `+episodes,
 		append([]any{c.now().Unix()}, episodeArgs...)...).Scan(&unaired); err != nil {
 		return 0, false, err
@@ -139,7 +139,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		vals = append(vals, c.now().Unix())
 		vals = append(vals, episodeArgs...)
 		q := `SELECT COUNT(*) FROM catalog_titles e WHERE ` + membership + ` AND e.type='episode' AND e.adult=0 AND e.release_known=1 AND e.released_ts<=? AND e.show_key<>0 AND ` + episodes
-		if err := c.db.QueryRowContext(ctx, q, vals...).Scan(&hidden); err != nil {
+		if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, q, vals...).Scan(&hidden); err != nil {
 			return 0, false, err
 		}
 	}
@@ -163,7 +163,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 			}
 		}
 		var unavailable int
-		if err := c.db.QueryRowContext(ctx, q, vals...).Scan(&unavailable); err != nil {
+		if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, q, vals...).Scan(&unavailable); err != nil {
 			return 0, false, err
 		}
 		hidden += unavailable
@@ -185,7 +185,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 			}
 		}
 		var unavailable int
-		if err := c.db.QueryRowContext(ctx, q, vals...).Scan(&unavailable); err != nil {
+		if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, q, vals...).Scan(&unavailable); err != nil {
 			return 0, false, err
 		}
 		hidden += unavailable

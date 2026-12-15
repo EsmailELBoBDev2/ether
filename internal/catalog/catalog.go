@@ -286,6 +286,7 @@ type Catalog struct {
 	db                       *sql.DB
 	metadataReadDB           *sql.DB
 	catalogueReadDB          *sql.DB
+	bulkCatalogueReadDB      *sql.DB
 	remote                   atomic.Pointer[tmdbRef]
 	configUpdateMu           sync.Mutex // serializes transitions without blocking config readers
 	cfgMu                    sync.RWMutex
@@ -377,6 +378,7 @@ type Catalog struct {
 	exportCache    map[exportCacheKey]cachedStoredTitle
 	countCache     map[string]cachedCount
 	countReads     flight.Group[browseCountRead, int]
+	bulkCountReads flight.Group[browseCountRead, int]
 	facetReads     flight.Group[browseCountRead, []core.FacetValue]
 	browseCache    *lru.Cache[string, cachedBrowse]
 	airedCache     *lru.Cache[airedCacheKey, airedShowSnapshot]
@@ -520,14 +522,31 @@ func WithCatalogueReader(db *sql.DB) Option {
 	return func(c *Catalog) { c.catalogueReadDB = db }
 }
 
+// WithBulkCatalogueReader isolates the readers used by broad interactive listings.
+func WithBulkCatalogueReader(db *sql.DB) Option {
+	return func(c *Catalog) { c.bulkCatalogueReadDB = db }
+}
+
 func (c *Catalog) metadataReader(ctx context.Context) *sql.DB {
-	if c.catalogueReadDB != nil && store.CatalogueRead(ctx) {
-		return c.catalogueReadDB
+	if reader := c.sqliteCatalogueReader(ctx); reader != c.db {
+		return reader
 	}
 	if _, bounded := ctx.Deadline(); c.metadataReadDB != nil && bounded && noReadWait(ctx) {
 		return c.metadataReadDB
 	}
 	return store.CatalogueReader(ctx, c.db)
+}
+
+// sqliteCatalogueReader keeps reads that normally use the primary pool in
+// the same SQLite lane as title hydration during interactive requests.
+func (c *Catalog) sqliteCatalogueReader(ctx context.Context) *sql.DB {
+	if c.bulkCatalogueReadDB != nil && store.BulkCatalogueRead(ctx) {
+		return c.bulkCatalogueReadDB
+	}
+	if c.catalogueReadDB != nil && store.CatalogueRead(ctx) {
+		return c.catalogueReadDB
+	}
+	return c.db
 }
 
 // LibraryPolicies holds the canonical Movies (id=1) and TV Shows (id=2)

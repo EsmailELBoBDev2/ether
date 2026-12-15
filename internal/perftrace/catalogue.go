@@ -34,17 +34,6 @@ func CataloguePhase(ctx context.Context, phase string) {
 	timing.phase, timing.started = phase, now
 }
 
-// CatalogueWait records a wait inside the current stage without changing
-// the stage reported for the response.
-func CatalogueWait(ctx context.Context, label string, elapsed time.Duration) {
-	timing, _ := ctx.Value(catalogueKey{}).(*CatalogueTiming)
-	if timing != nil {
-		timing.mu.Lock()
-		timing.spent[label] += elapsed
-		timing.mu.Unlock()
-	}
-}
-
 func (t *CatalogueTiming) Snapshot() (string, map[string]time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

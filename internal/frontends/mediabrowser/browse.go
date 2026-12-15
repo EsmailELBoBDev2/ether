@@ -1435,6 +1435,7 @@ func (i *instance) titleSearchHints(r *http.Request, titles []frontend.Title) []
 }
 
 func (i *instance) items(w http.ResponseWriter, r *http.Request) {
+	r = withBrowseMemo(r)
 	if terms := route.Query(r.URL.Query(), "searchTerm"); len(terms) == 1 && strings.TrimSpace(terms[0]) != "" {
 		// Send available image metadata without waiting for background hashing.
 		r = r.WithContext(frontend.WithoutSynchronousArtworkMetadata(r.Context()))

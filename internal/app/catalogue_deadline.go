@@ -17,20 +17,28 @@ const admissionResponseMargin = 250 * time.Millisecond
 
 // Only buffer finite catalogue responses. Playback, exports and event streams
 // need to keep writing as data arrives and have their own deadlines.
-func catalogueDeadline(surface string, next http.Handler, admission, sqliteAdmission *semaphore.Weighted) http.Handler {
+func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkAdmission *semaphore.Weighted) http.Handler {
 	budget := 15 * time.Second
 	if surface == "console" {
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
 	queued := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if admission != nil {
+		// Root Jellyfin listings can walk multiple libraries and hydrate each
+		// page. Keep that fan-out off the readers used by shelves and user lists.
+		bulk := sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items"
+		gate := admission
+		if bulk {
+			gate = sqliteBulkAdmission
+			r = r.WithContext(store.WithBulkCatalogueRead(r.Context()))
+		}
+		if gate != nil {
 			perftrace.CataloguePhase(r.Context(), "admission")
 			// Let queued requests use the catalogue deadline, with time
 			// left to write a response if the queue stays full.
 			deadline, _ := r.Context().Deadline()
 			wait, cancel := context.WithDeadline(r.Context(), deadline.Add(-admissionResponseMargin))
-			err := admission.Acquire(wait, 1)
+			err := gate.Acquire(wait, 1)
 			cancel()
 			if err != nil {
 				perftrace.CataloguePhase(r.Context(), "admission_timeout")
@@ -38,32 +46,12 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteAdmis
 				return
 			}
 			// Release when the handler actually exits, including after a timeout.
-			defer admission.Release(1)
+			defer gate.Release(1)
 		}
 		if surface != "console" {
 			r = r.WithContext(store.WithCatalogueRead(r.Context()))
 		}
 		perftrace.CataloguePhase(r.Context(), "handler")
-		if sqliteAdmission != nil {
-			requestCtx := r.Context()
-			deadline, _ := requestCtx.Deadline()
-			r = r.WithContext(store.WithCatalogueReadAdmission(requestCtx, func(ctx context.Context) (func(), error) {
-				if requestCtx.Err() != nil {
-					// Detached background work does not share request admission.
-					return nil, ctx.Err()
-				}
-				wait, cancel := context.WithDeadline(ctx, deadline.Add(-admissionResponseMargin))
-				defer cancel()
-				start := time.Now()
-				err := sqliteAdmission.Acquire(wait, 1)
-				perftrace.CatalogueWait(ctx, "admission", time.Since(start))
-				if err != nil {
-					perftrace.CataloguePhase(ctx, "admission_timeout")
-					return nil, err
-				}
-				return func() { sqliteAdmission.Release(1) }, nil
-			}))
-		}
 		next.ServeHTTP(w, r)
 	})
 	bounded := http.TimeoutHandler(queued, budget, http.StatusText(http.StatusGatewayTimeout))
@@ -100,8 +88,7 @@ func catalogueDeadlineRoute(surface string, r *http.Request) bool {
 			path == "/hubs" || strings.HasPrefix(path, "/hubs/") ||
 			(strings.HasPrefix(path, "/library/metadata/") && (strings.HasSuffix(path, "/children") || strings.HasSuffix(path, "/allLeaves")))
 	case "jellyfin", "emby":
-		path = strings.TrimPrefix(strings.ToLower(path), "/"+surface+"/")
-		path = strings.TrimPrefix(path, "/")
+		path = mediaBrowserCataloguePath(surface, path)
 		return path == "userviews" || path == "items" || path == "items/latest" ||
 			path == "items/resume" || path == "useritems/resume" || path == "shows/nextup" ||
 			(strings.HasPrefix(path, "shows/") && (strings.HasSuffix(path, "/seasons") || strings.HasSuffix(path, "/episodes"))) ||
@@ -125,4 +112,9 @@ func catalogueDeadlineRoute(surface string, r *http.Request) bool {
 		return strings.TrimPrefix(path, "/xtream") == "/player_api.php"
 	}
 	return false
+}
+
+func mediaBrowserCataloguePath(surface, path string) string {
+	path = strings.TrimPrefix(strings.ToLower(path), "/"+surface+"/")
+	return strings.TrimPrefix(path, "/")
 }

@@ -27,7 +27,7 @@ func seekColumn(q core.BrowseQuery) string {
 func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string, args []any, offset, limit int) ([]core.Title, error) {
 	col := seekColumn(q)
 	var value any
-	err := c.db.QueryRowContext(ctx, `SELECT `+col+` FROM catalog_titles t WHERE t.key=? AND `+where, append([]any{int64(q.AfterKey)}, args...)...).Scan(&value)
+	err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT `+col+` FROM catalog_titles t WHERE t.key=? AND `+where, append([]any{int64(q.AfterKey)}, args...)...).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && value == nil {
 		return nil, ErrSeekUnavailable
 	}
@@ -130,10 +130,10 @@ func (c *Catalog) CountWatched(ctx context.Context, f core.Filter, userID int64)
 	}
 	var n int
 	if f.Type == core.TypeMovie {
-		err = c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM state_watch w CROSS JOIN catalog_titles t WHERE w.user_id=? AND w.view_count>0 AND t.key=w.rating_key AND `+where, append([]any{userID}, args...)...).Scan(&n)
+		err = c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM state_watch w CROSS JOIN catalog_titles t WHERE w.user_id=? AND w.view_count>0 AND t.key=w.rating_key AND `+where, append([]any{userID}, args...)...).Scan(&n)
 		return n, err
 	}
 	wSQL, wArgs := c.watchedKeysForTypeSQL(f.Type, userID)
-	err = c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t WHERE t.key IN (`+wSQL+`) AND `+where, append(wArgs, args...)...).Scan(&n)
+	err = c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t WHERE t.key IN (`+wSQL+`) AND `+where, append(wArgs, args...)...).Scan(&n)
 	return n, err
 }

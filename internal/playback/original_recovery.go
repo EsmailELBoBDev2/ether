@@ -152,6 +152,8 @@ func (m *Manager) ReplaceLostOriginal(ctx context.Context, id, revision string, 
 	s.requiresRemux = false
 	s.directRestartAt = 0
 	s.directRestartBitrate = 0
+	s.directRestartReason = ""
+	s.directBitrateRestart.Store(false)
 	s.tried = append(tried, old.releaseID())
 	s.failovers++
 	s.mu.Unlock()

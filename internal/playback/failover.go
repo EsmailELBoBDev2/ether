@@ -3301,6 +3301,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if m.opts.MaxAttempts > 0 {
 		budget = &failoverBudget{remaining: m.opts.MaxAttempts}
 	}
+	searchCtx := ctx
+	if fo.down && !fo.startup && maxOutputBps > 0 {
+		// Reserve time to renegotiate or lower output if no alternate fits.
+		var stopSearch context.CancelFunc
+		searchCtx, stopSearch = context.WithTimeout(ctx, 12*time.Second)
+		defer stopSearch()
+	}
 	const maxStartupCandidates = 6
 	if g == nil && !direct && prepared == nil && !s.isKind() {
 		// Any healthy alternate continues an encoder session, so open
@@ -3325,7 +3332,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			raceAlternates = withoutTried(alternates, tried)
 			raceAlternates = raceAlternates[:min(len(raceAlternates), maxStartupCandidates)]
 		}
-		g, failed, lastErr = m.raceGenerations(ctx, s, tried, raceAlternates, fallback, width, accept, preferCopy, true, budget)
+		g, failed, lastErr = m.raceGenerations(searchCtx, s, tried, raceAlternates, fallback, width, accept, preferCopy, true, budget)
 		if transientDatabaseOpen(lastErr) {
 			return nil, preparingOpen(lastErr)
 		}
@@ -3362,7 +3369,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		var copySearchCancel context.CancelFunc
 		morePasses := 0
 		for attempt := 0; g == nil && !(fo.down && direct && !fo.startup && !s.canRestartDirectPlay()) && budget.available() && (!fo.startup || attempt < maxStartupCandidates); attempt++ {
-			attemptCtx := ctx
+			attemptCtx := searchCtx
 			if copySearchCtx != nil {
 				attemptCtx = copySearchCtx
 			}
@@ -3376,6 +3383,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					m.dropGeneration(fallbackGen)
 				}
 				return nil, ctx.Err()
+			}
+			if searchCtx.Err() != nil {
+				break
 			}
 			var (
 				res *core.Resolution
@@ -3408,6 +3418,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 				}
 				g, err = m.openGenerationRetryDatabase(attemptCtx, s, res, fallback)
 			}
+			if err == nil && fo.down {
+				err = acceptDown(attemptCtx, g)
+				if err != nil {
+					m.dropGeneration(g)
+					g = nil
+				}
+			}
 			if err == nil {
 				if perr := m.preflightSwap(attemptCtx, s, g); perr != nil {
 					m.dropGeneration(g)
@@ -3417,13 +3434,6 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if err == nil && fo.encoder && !copyCandidate(g) {
 				m.dropGeneration(g)
 				g, err = nil, errReplacementNeedsEncoding
-			}
-			if err == nil {
-				err = acceptDown(attemptCtx, g)
-				if err != nil {
-					m.dropGeneration(g)
-					g = nil
-				}
 			}
 			// Every newly opened file needs a fresh representation. Keep it
 			// available for a remux restart while applying the stall grace.
@@ -3451,7 +3461,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			if err == nil && preferCopy != nil && !preferCopy(g) {
 				if fallbackGen == nil {
 					fallbackGen = g
-					copySearchCtx, copySearchCancel = context.WithTimeout(ctx, 500*time.Millisecond)
+					copySearchCtx, copySearchCancel = context.WithTimeout(searchCtx, 500*time.Millisecond)
 				} else {
 					m.dropGeneration(g)
 				}

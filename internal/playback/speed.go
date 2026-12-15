@@ -840,7 +840,6 @@ func (m *Manager) reduceOutputBitrate(ctx context.Context, s *session, g *genera
 	s.mu.Unlock()
 	d.Reason = reason
 	m.SetDecision(s.id, d)
-	m.recordTimeline(s, TimelineEvent{Kind: "quality", Level: "warn", Message: "Quality switched", Detail: reason})
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)
 	m.log.Warn("no release fits source budget; reducing encoded output bitrate on the current source",
 		"session", s.id, "inputBps", int64(replacementBps(g, 0)), "outputBudgetKbps", limitKbps)
@@ -860,7 +859,7 @@ func directLinkLimit(media, source, client float64) int {
 // without reopening the input. The original byte-range URL is retired.
 func (m *Manager) restartDirectAtBitrate(s *session, g *generation, at time.Duration, limit int, reason string) bool {
 	info := g.infoSnapshot()
-	if !s.canRestartDirectPlay() || s.noVideoTranscodeActive() || limit <= 0 ||
+	if !s.canRestartDirectPlay() || m.sessionVideoOff(s) || limit <= 0 ||
 		float64(limit)*1000/8 >= replacementBps(g, 0) || info.Video() == nil {
 		return false
 	}
@@ -873,10 +872,14 @@ func (m *Manager) restartDirectAtBitrate(s *session, g *generation, at time.Dura
 	s.requiresRemux = true
 	s.directRestartAt = at
 	s.directRestartBitrate = limit
+	s.directRestartReason = reason
 	s.directBitrateRestart.Store(true)
 	s.downFailovers++
 	s.mu.Unlock()
-	m.recordTimeline(s, TimelineEvent{Kind: "quality", Level: "warn", Message: "Quality switched", Detail: reason})
+	m.recordTimeline(s, TimelineEvent{
+		Kind: "failover", Level: "warn", Failing: true,
+		Message: "Adapting down from " + releaseLabel(g.res.Release), Detail: reason,
+	})
 	m.emitEvent("downfailover", s, nil)
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)
 	return true

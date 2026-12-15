@@ -2732,6 +2732,9 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			}
 			s.cur.mu.Unlock()
 		}
+		if s.directRestartReason != "" && s.cur != nil && d.Kind == core.DecisionTranscode && d.EncodesVideo(s.cur.infoSnapshot()) {
+			d.Reason = s.directRestartReason
+		}
 		changed := s.decision != d.Kind || s.decisionReason != d.Reason
 		hasVideo := s.cur == nil || !s.cur.videoAbsent()
 		s.decision, s.explicit = d.Kind, true
@@ -2748,6 +2751,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			s.requiresRemux = false
 			s.directRestartAt = 0
 			s.directRestartBitrate = 0
+			s.directRestartReason = ""
 		}
 		s.mu.Unlock()
 		if first {

@@ -93,3 +93,14 @@ func TestSourceReserveBudgetUsesMeasuredRateAndInputBitrate(t *testing.T) {
 		t.Fatalf("unmeasured reserve = %d bytes", cold)
 	}
 }
+
+func TestDirectLinkLimitRequiresHealthySourceAndSlowWrites(t *testing.T) {
+	if got := directLinkLimit(10_000_000, 12_000_000, 2_000_000); got != 11_200 {
+		t.Fatalf("slow client limit = %d kbps", got)
+	}
+	for _, rates := range [][2]float64{{3_000_000, 2_000_000}, {12_000_000, 12_000_000}, {12_000_000, 0}} {
+		if got := directLinkLimit(10_000_000, rates[0], rates[1]); got != 0 {
+			t.Fatalf("source/client %v produced unexpected limit %d", rates, got)
+		}
+	}
+}

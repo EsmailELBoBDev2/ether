@@ -401,6 +401,7 @@ type session struct {
 	requiresRemux        bool
 	directRestartAt      time.Duration
 	directRestartBitrate int
+	directRestartReason  string
 	directBitrateRestart atomic.Bool
 	prefer               string             // release ID the viewer picked (PrepareVariant); read-only after creation
 	exact                bool               // exact selection must never switch releases

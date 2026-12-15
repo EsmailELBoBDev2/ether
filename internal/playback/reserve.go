@@ -54,6 +54,7 @@ func (w *swapLatencyWindow) target() time.Duration {
 
 type reserveState struct {
 	mu         sync.Mutex
+	from       time.Duration
 	until      time.Duration
 	generation *generation
 	running    bool
@@ -68,7 +69,7 @@ func (r *reserveState) stop() {
 	r.cancel = nil
 	r.generation = nil
 	r.running = false
-	r.until = 0
+	r.from, r.until = 0, 0
 	r.mu.Unlock()
 }
 
@@ -130,7 +131,9 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	})
 	deadline := 45 * time.Second
 	media := replacementBps(g, 0)
-	if _, reportsDelivery := g.src.(core.SourceDeliveryReporter); playbackPrefetch && reportsDelivery {
+	_, reportsDelivery := g.src.(core.SourceDeliveryReporter)
+	adaptiveReserve := playbackPrefetch && reportsDelivery
+	if adaptiveReserve {
 		evidence, active := m.speedEvidence(s, g, m.now())
 		if !active {
 			return
@@ -165,11 +168,13 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		r.mu.Unlock()
 		return
 	}
-	if r.generation == g && position >= r.until-reserve && position+30*time.Second <= r.until {
-		r.mu.Unlock()
-		return
+	from, refill := r.until-reserve, 30*time.Second
+	if adaptiveReserve {
+		from = r.from
+		refill = min(refill, (r.until-r.from)/2)
 	}
-	if r.running && r.generation == g && position >= r.until-reserve && position < r.until {
+	if r.generation == g && position >= from && position < r.until &&
+		(r.running || position+refill <= r.until) {
 		r.mu.Unlock()
 		return
 	}
@@ -178,7 +183,7 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	}
 	ctx, cancel := context.WithTimeout(core.WithWarmReadWindow(core.WithReadOrigin(g.ctx, "playback.reserve", "resume"), g.warmReads), deadline)
 	r.generation = g
-	r.until = until
+	r.from, r.until = position, until
 	r.running = true
 	r.cancel = cancel
 	r.mu.Unlock()

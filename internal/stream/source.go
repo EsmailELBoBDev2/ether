@@ -772,8 +772,10 @@ func (s *source) growAllPlayingWindows() {
 	if !hasCursors {
 		return
 	}
-	_, windowCap := s.windowBudget(0)
-	wantWindow := 5 * min(rate, windowCap/5)
+	partSize, windowCap := s.windowBudget(0)
+	// Keep the opening bitrate update's two-wave floor. Foreground reads
+	// then use deliveryWindow with their measured article throughput.
+	wantWindow := min(windowCap, max(5*min(rate, windowCap/5), 2*int64(s.raQueueLimit())*partSize))
 	grew := false
 	s.mu.Lock()
 	if !s.closed {

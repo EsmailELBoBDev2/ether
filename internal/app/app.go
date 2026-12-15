@@ -194,7 +194,8 @@ type App struct {
 
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
-	background       appWork
+	background       appWork // finite work observed by quiesce
+	workers          appWork // server lifetime work, joined at Close
 	mediaScan        mediaScanQueue
 	proxyAuth        *admin.ProxyAuth
 	adminRoutes      *admin.Handler
@@ -1032,7 +1033,7 @@ func (a *App) Config() *config.Store { return a.cfg }
 
 // Run serves until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
-	ctx, done, admitted := a.background.Enter(ctx)
+	ctx, done, admitted := a.workers.Enter(ctx)
 	if !admitted {
 		return context.Canceled
 	}
@@ -1482,7 +1483,14 @@ func (a *App) housekeeping(ctx context.Context) {
 // Close releases every component in reverse order of construction.
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
-		a.background.Close()
+		backgroundIdle := a.background.Stop()
+		workersIdle := a.workers.Stop()
+		if backgroundIdle != nil {
+			<-backgroundIdle
+		}
+		if workersIdle != nil {
+			<-workersIdle
+		}
 		if a.streamRT != nil {
 			a.streamRT.closeDashboard()
 		}

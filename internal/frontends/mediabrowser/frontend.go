@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/conformance"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/webclient"
 )
 
@@ -233,7 +234,7 @@ type instance struct {
 	life        context.Context
 	cancel      context.CancelFunc
 	workMu      sync.Mutex
-	work        sync.WaitGroup
+	work        lifecycle.Activity
 	host        frontend.Host
 	info        PublicInfo
 	router      *route.Router
@@ -338,8 +339,23 @@ func (i *instance) startBackground(run func(context.Context)) bool {
 	if i.life.Err() != nil {
 		return false
 	}
-	i.work.Go(func() { run(i.life) })
+	i.work.Add()
+	go func() {
+		defer i.work.Done()
+		run(i.life)
+	}()
 	return true
+}
+
+// BackgroundBusy includes delayed row credits before their worker starts.
+func (i *instance) BackgroundBusy() int {
+	i.personal.mu.Lock()
+	pending := len(i.personal.pending)
+	i.personal.mu.Unlock()
+	if i.work.Idle() != nil {
+		pending++
+	}
+	return pending
 }
 
 func (i *instance) Close(context.Context) error {
@@ -351,6 +367,8 @@ func (i *instance) Close(context.Context) error {
 		i.personal.issueTimer.Stop()
 	}
 	i.personal.mu.Unlock()
-	i.work.Wait()
+	if idle := i.work.Idle(); idle != nil {
+		<-idle
+	}
 	return nil
 }

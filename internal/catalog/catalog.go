@@ -15,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -324,7 +325,7 @@ type Catalog struct {
 
 	syncing      atomic.Bool
 	backgroundMu sync.Mutex
-	background   sync.WaitGroup
+	background   lifecycle.Activity
 	closed       bool // backgroundMu
 	retier       retierWorker
 	syncBatch    atomic.Int64 // adaptive sync write batch (sync.go nextSyncBatch)

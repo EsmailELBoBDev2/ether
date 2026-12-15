@@ -32,7 +32,7 @@ func (i *instance) listRequest(r *http.Request, l login, kind string) (listcache
 		return listcache.Request{}, false
 	}
 	fresh := i.host.PageFreshness()
-	state := listcache.State{Catalog: fresh.Catalog, At: i.exports.Now()}
+	state := listcache.State{Catalog: fresh.Catalog, At: i.exports.Now(), BrowseAt: i.host.BrowseClock()}
 	h := sha256.New()
 	fmt.Fprintf(h, "%d|%d|%d|%d|%d|%d|%d\n", fresh.Config, fresh.Accounts, fresh.Safety, fresh.Hidden, fresh.Images, fresh.Libraries, fresh.KindSync)
 	for _, v := range views {
@@ -52,10 +52,13 @@ func (i *instance) listRequest(r *http.Request, l login, kind string) (listcache
 	req, bl := r.Clone(context.Background()), l.detached()
 	out := listcache.Request{Slot: kind + "\x00" + cat + "\x00" + l.base + "\x00" + strconv.FormatInt(l.viewer.ID, 10), State: state, Owner: l.device.ID,
 		Build: func(ctx context.Context, e *listcache.Entry) error {
+			ctx, expiry, _ := i.host.TrackBrowseExpiry(ctx)
+			e.LimitExpiry(expiry.Until())
 			if renews {
 				bl.keep = e.KeepImages
 			}
 			_, err := i.writeList(req.WithContext(ctx), bl, kind, e)
+			e.LimitExpiry(expiry.Until())
 			return err
 		}}
 	if renews {

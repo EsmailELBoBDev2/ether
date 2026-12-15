@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 )
 
 func deviceFor(credential string) frontend.Device {
@@ -201,11 +202,15 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	if i.host.PageFreshness != nil {
 		fresh = i.host.PageFreshness()
 	}
+	var expiry *responseexpiry.Expiry
+	var cacheable bool
 	if collectionKey == 0 {
 		if page, ok := i.cachedCatalog(key, fresh); ok {
 			i.renderCatalog(w, r, credential, viewer, device, typ, page)
 			return
 		}
+		ctx, deadline, canCache := i.host.TrackBrowseExpiry(r.Context())
+		r, expiry, cacheable = r.WithContext(ctx), deadline, canCache
 	}
 	var titles []frontend.Title
 	var cards []catalogCard
@@ -259,7 +264,8 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	page := catalogPage{cards: cards, impressions: impressions}
-	if collectionKey == 0 {
+	if cacheable {
+		page.until = expiry.Until()
 		i.storeCatalog(key, fresh, page)
 	}
 	i.renderCatalog(w, r, credential, viewer, device, typ, page)
@@ -476,7 +482,7 @@ func (i *instance) cachedCatalog(key catalogQueryKey, fresh frontend.PageFreshne
 	i.pages.mu.Lock()
 	defer i.pages.mu.Unlock()
 	ent, ok := i.pages.entries[key]
-	if !ok || ent.fresh != fresh || time.Since(ent.at) >= catalogPageTTL {
+	if !ok || ent.fresh != fresh || time.Since(ent.at) >= catalogPageTTL || !responseexpiry.Valid(ent.until, i.host.BrowseClock()) {
 		if ok {
 			delete(i.pages.entries, key)
 		}
@@ -486,7 +492,7 @@ func (i *instance) cachedCatalog(key catalogQueryKey, fresh frontend.PageFreshne
 }
 
 func (i *instance) storeCatalog(key catalogQueryKey, fresh frontend.PageFreshness, page catalogPage) {
-	if i.host.PageFreshness == nil {
+	if i.host.PageFreshness == nil || !responseexpiry.Valid(page.until, i.host.BrowseClock()) {
 		return
 	}
 	now := time.Now()

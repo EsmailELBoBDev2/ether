@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
@@ -17,6 +18,42 @@ import (
 type buildCountingRecommender struct {
 	*fakeRecommender
 	n atomic.Int64
+}
+
+func TestHomeCacheRebuildsAtReleaseBoundary(t *testing.T) {
+	var clock atomic.Int64
+	clock.Store(time.Date(2026, 12, 14, 12, 0, 1, 0, time.UTC).Unix())
+	release := time.Unix(clock.Load()+5, 0)
+	var rec *buildCountingRecommender
+	f := newFixture(func(d *testServerDeps) {
+		rec = &buildCountingRecommender{fakeRecommender: d.Recommender.(*fakeRecommender)}
+		d.Recommender = rec
+		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+			return experience.HomeRevision{Viewer: "same"}, nil
+		}}
+		d.Deps.Host.Now = func() time.Time { return time.Unix(clock.Load(), 0) }
+		d.Deps.Host.BrowseBoundary = func(_ context.Context, now time.Time) (time.Time, error) {
+			if now.Before(release) {
+				return release, nil
+			}
+			return time.Time{}, nil
+		}
+	})
+	defer f.srv.Close()
+	check := func(want int64) {
+		t.Helper()
+		w := f.get(t, "/hubs/promoted?count=12", "Accept", "application/json", "X-Plex-Token", ownerToken,
+			"X-Plex-Client-Identifier", "release-tv", "X-Plex-Product", "Plex for Apple TV", "X-Plex-Platform", "tvOS")
+		if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, fmt.Sprintf("Trending build %d", want)) || rec.n.Load() != want {
+			t.Fatalf("status %d, builds %d, want %d, body %s", w.Code, rec.n.Load(), want, body)
+		}
+	}
+	check(1)
+	clock.Store(release.Unix() - 1)
+	check(1)
+	clock.Store(release.Unix())
+	check(2)
+	check(2)
 }
 
 func (c *buildCountingRecommender) HomeHubs(ctx context.Context, u *core.User, n int) ([]core.Hub, error) {

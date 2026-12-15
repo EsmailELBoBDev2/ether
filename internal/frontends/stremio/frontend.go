@@ -117,6 +117,7 @@ type catalogPages struct {
 type catalogPage struct {
 	fresh       frontend.PageFreshness
 	at          time.Time
+	until       time.Time
 	cards       []catalogCard
 	impressions []frontend.NeutralImpression
 }

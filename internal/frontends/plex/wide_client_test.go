@@ -26,13 +26,48 @@ func TestWideRowPreservesPortraitOnWebBundleClients(t *testing.T) {
 		},
 	})
 
+	// Decode only the fields this test reads. The plex model is written with
+	// plex tags, and encoding/json matches keys without case, so the "Rating"
+	// tag array would collide with the "rating" score.
+	type wireItem struct {
+		Thumb, Art string
+		Image      []model.Image
+	}
+	type wireMeta struct{ DisplayImage []model.DisplayImage }
+	toMetadata := func(items []wireItem) []model.Metadata {
+		out := make([]model.Metadata, 0, len(items))
+		for _, item := range items {
+			out = append(out, model.Metadata{Thumb: item.Thumb, Art: item.Art, Image: item.Image})
+		}
+		return out
+	}
+	toMeta := func(meta *wireMeta) *model.Meta {
+		if meta == nil {
+			return nil
+		}
+		return &model.Meta{DisplayImage: meta.DisplayImage}
+	}
 	decodeContainer := func(t *testing.T, body []byte) model.MediaContainer {
 		t.Helper()
-		var wire struct{ MediaContainer model.MediaContainer }
+		var wire struct {
+			MediaContainer struct {
+				Hub []struct {
+					Key, HubKey string
+					Meta        *wireMeta
+					Metadata    []wireItem
+				}
+				Meta     *wireMeta
+				Metadata []wireItem
+			}
+		}
 		if err := json.Unmarshal(body, &wire); err != nil {
 			t.Fatalf("decode response: %v: %s", err, string(body))
 		}
-		return wire.MediaContainer
+		mc := model.MediaContainer{Meta: toMeta(wire.MediaContainer.Meta), Metadata: toMetadata(wire.MediaContainer.Metadata)}
+		for _, hub := range wire.MediaContainer.Hub {
+			mc.Hub = append(mc.Hub, model.Hub{Key: hub.Key, HubKey: hub.HubKey, Meta: toMeta(hub.Meta), Metadata: toMetadata(hub.Metadata)})
+		}
+		return mc
 	}
 
 	assertPortrait := func(t *testing.T, label string, item model.Metadata, meta *model.Meta) {

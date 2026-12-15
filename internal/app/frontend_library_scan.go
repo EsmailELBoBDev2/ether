@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -123,7 +124,6 @@ func (a *App) scanMediaLibraries(ctx context.Context) {
 			a.logMediaScanError(ctx, err)
 		}
 	}
-
 }
 
 func (a *App) scanUpdatedMedia(ctx context.Context, paths []string) {
@@ -175,31 +175,77 @@ func (a *App) scanUpdatedMedia(ctx context.Context, paths []string) {
 }
 
 func (a *App) updatedArrIDs(ctx context.Context, source, url string, mappings []ArrPathMapping, paths []string) ([]int, error) {
-	pathExpr := store.JSONText(store.DialectOf(a.db), "data", "path")
-	rows, err := a.db.QueryContext(ctx, `SELECT arr_id,COALESCE(`+pathExpr+`,'') FROM arr_titles WHERE source_id=? AND arr_url=?`, source, url)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []int
-	for rows.Next() {
-		var id int
-		var folder string
-		if err := rows.Scan(&id, &folder); err != nil {
-			return nil, err
-		}
-		if !absoluteMediaPath(folder) {
-			continue
-		}
-		local := mappedMediaPath(mappings, folder)
-		for _, raw := range paths {
-			if mediaFolderContains(folder, raw) || local != "" && mediaFolderContains(local, raw) {
-				ids = append(ids, id)
+	// Look up the notified path and its ancestors. A notification naming a
+	// file can match its title folder, while a sibling or prefix cannot.
+	folders := make(map[string]struct{})
+	addAncestors := func(raw string) {
+		for folder := normalizeArrPath(raw); folder != "" && folder != "/"; {
+			folders[folder] = struct{}{}
+			slash := strings.LastIndexByte(folder, '/')
+			if slash <= 0 {
 				break
+			}
+			folder = folder[:slash]
+		}
+	}
+	for _, raw := range paths {
+		addAncestors(raw)
+		for _, m := range mappings {
+			if sameArrPath(m.EtherRoot, raw) {
+				addAncestors(m.ArrRoot)
+			} else if rel, ok := relativeArrPath(m.EtherRoot, raw); ok {
+				addAncestors(strings.TrimSuffix(normalizeArrPath(m.ArrRoot), "/") + "/" + rel)
 			}
 		}
 	}
-	return ids, rows.Err()
+	candidates := make([]string, 0, len(folders))
+	for folder := range folders {
+		candidates = append(candidates, folder)
+	}
+	dialect := store.DialectOf(a.db)
+	pathExpr := store.JSONText(dialect, "data", "path")
+	keyExpr := catalog.ArrTitleFolderSQL(dialect)
+	seen := make(map[int]bool)
+	var ids []int
+	for batch := range slices.Chunk(candidates, 200) {
+		args := make([]any, 0, len(batch)+2)
+		args = append(args, source, url)
+		for _, folder := range batch {
+			args = append(args, folder)
+		}
+		keys := strings.TrimSuffix(strings.Repeat("LOWER(CAST(? AS TEXT)),", len(batch)), ",")
+		rows, err := a.db.QueryContext(ctx, `SELECT arr_id,`+pathExpr+` FROM arr_titles
+			WHERE source_id=? AND arr_url=? AND `+keyExpr+` IN (`+keys+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id int
+			var folder string
+			if err := rows.Scan(&id, &folder); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if seen[id] || !absoluteMediaPath(folder) {
+				continue
+			}
+			local := mappedMediaPath(mappings, folder)
+			for _, raw := range paths {
+				if mediaFolderContains(folder, raw) || local != "" && mediaFolderContains(local, raw) {
+					seen[id] = true
+					ids = append(ids, id)
+					break
+				}
+			}
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func mediaFolderContains(folder, raw string) bool {

@@ -238,7 +238,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	more := false
 	browseWindow := false
 	keyset := false
-	if term := q.Get("q"); term != "" && q.Get("library_id") == "" && query.Sort == "" && query.Filter.Group == nil && source != "favorites" && source != "watchlist" && source != "history" && q.Get("name_prefix") == "" && !q.Has("genre") && !q.Has("year_min") && !q.Has("year_max") && !q.Has("content_rating") {
+	if term := q.Get("q"); term != "" && q.Get("library_id") != nowAvailableLibraryID && query.Sort == "" && query.Filter.Group == nil && source != "favorites" && source != "watchlist" && source != "history" && q.Get("name_prefix") == "" && !q.Has("genre") && !q.Has("year_min") && !q.Has("year_max") && !q.Has("content_rating") {
 		// The global search window starts with matching Catch-up shows.
 		// Offset the regular search by the length of that bounded prefix.
 		archiveCount := 0
@@ -253,9 +253,20 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 			query.Offset = max(0, offset-archiveCount)
 			query.Limit = max(1, limit-len(archive))
 		}
+		if lib := q.Get("library_id"); lib != "" {
+			// A search inside one library is ranked like the global one
+			// (best match first), scoped to that library, instead of a
+			// title-sorted browse that buries an exact match.
+			view, e := i.nativeID(r.Context(), "library", lib)
+			if e != nil {
+				notFound(w)
+				return
+			}
+			query.SearchView = view
+		}
 		result, e := i.host.Experience.Search(r.Context(), v, device(r), term, query)
 		if e != nil {
-			http.Error(w, "Unavailable", 503)
+			catalogReadError(w, e)
 			return
 		}
 		page = result.Page

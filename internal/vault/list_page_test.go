@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1464,6 +1465,95 @@ func TestListPageSourceCacheInvalidation(t *testing.T) {
 	arrPage, err = pl1.ListPage(ctx, arrQ)
 	if err != nil || len(arrPage.Entries) != 2 || arrPage.Entries[0].Key != kMid || arrPage.Entries[1].Key != kPending || arrPage.Entries[1].Source != "import:arr" {
 		t.Fatalf("post-RetainArrStream = (%+v, %v), want mid then retained", arrPage.Entries, err)
+	}
+	// No-op RetainArrStream (source already 'import:arr') and no-op MarkHealth must NOT bump vault_search_gen.
+	dbGenNoOp, _ := lib1.dbSearchGen(ctx)
+	tx, err = db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RetainArrStream(ctx, tx, kPending); err != nil {
+		tx.Rollback()
+		t.Fatalf("repeat RetainArrStream: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.MarkHealth(ctx, k3, HealthOK); err != nil {
+		t.Fatalf("no-op MarkHealth: %v", err)
+	}
+	if dbGenAfterNoOp, ok := lib1.dbSearchGen(ctx); !ok || dbGenAfterNoOp != dbGenNoOp {
+		t.Fatalf("no-op updates bumped vault_search_gen: before=%d after=%d ok=%v", dbGenNoOp, dbGenAfterNoOp, ok)
+	}
+	if isPG {
+		// On PostgreSQL, deferred constraint triggers bump vault_search_gen at most once per
+		// transaction at COMMIT and never deadlock concurrent multi-row writers.
+		kMulti1 := putNZB(s1, "mp1", "MultiTx.One.2025", ArrPendingSource)
+		kMulti2 := putNZB(s1, "mp2", "MultiTx.Two.2025", ArrPendingSource)
+		ordered := []Key{kMulti1, kMulti2}
+		slices.Sort(ordered)
+		dbGenMulti, _ := lib1.dbSearchGen(ctx)
+		tx, err = db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range ordered {
+			if err := RetainArrStream(ctx, tx, k); err != nil {
+				tx.Rollback()
+				t.Fatalf("multi RetainArrStream(%s): %v", k, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if dbGenAfterMulti, ok := lib1.dbSearchGen(ctx); !ok || dbGenAfterMulti != dbGenMulti+1 {
+			t.Fatalf("PG 2-row tx bumped vault_search_gen by %d, want 1", dbGenAfterMulti-dbGenMulti)
+		}
+		var wg sync.WaitGroup
+		errCh := make(chan error, 3)
+		for worker := 0; worker < 2; worker++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for iter := 0; iter < 20; iter++ {
+					wtx, err := db.BeginTx(ctx, nil)
+					if err != nil {
+						errCh <- err
+						return
+					}
+					for _, k := range ordered {
+						if _, err := wtx.ExecContext(ctx, `UPDATE vault_releases SET source=? WHERE key=?`, fmt.Sprintf("idx-w-%d", iter%2), k); err != nil {
+							wtx.Rollback()
+							errCh <- err
+							return
+						}
+					}
+					if err := wtx.Commit(); err != nil {
+						errCh <- err
+						return
+					}
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for iter := 0; iter < 20; iter++ {
+				h := HealthOK
+				if iter%2 == 1 {
+					h = HealthDead
+				}
+				if err := s2.MarkHealth(ctx, ordered[1], h); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}()
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			t.Fatalf("concurrent PG writers failed (deadlock?): %v", err)
+		}
 	}
 
 	// 3. Cross-instance writes (s2 on the same DB) invalidate s1 via DB generation without waiting for any TTL.

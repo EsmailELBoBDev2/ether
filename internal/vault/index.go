@@ -227,13 +227,27 @@ END;`)
 			vaultSearchGenSchema+`
 CREATE FUNCTION vault_bump_search_gen() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+ IF current_setting('vault.gen_bumped', true) = '1' THEN
+  RETURN NULL;
+ END IF;
+ PERFORM set_config('vault.gen_bumped', '1', true);
  UPDATE vault_search_gen SET gen=gen+1 WHERE id=1;
  RETURN NULL;
 END;
 $$;
-CREATE TRIGGER vault_releases_search_gen
- AFTER INSERT OR UPDATE OF name_sort, dead, kind, health, source OR DELETE ON vault_releases
- FOR EACH STATEMENT EXECUTE FUNCTION vault_bump_search_gen();`,
+CREATE CONSTRAINT TRIGGER vault_releases_search_gen_insert
+ AFTER INSERT ON vault_releases
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+ EXECUTE FUNCTION vault_bump_search_gen();
+CREATE CONSTRAINT TRIGGER vault_releases_search_gen_delete
+ AFTER DELETE ON vault_releases
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+ EXECUTE FUNCTION vault_bump_search_gen();
+CREATE CONSTRAINT TRIGGER vault_releases_search_gen_update
+ AFTER UPDATE OF name_sort, dead, kind, health, source ON vault_releases
+ DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+ WHEN (OLD.name_sort IS DISTINCT FROM NEW.name_sort OR OLD.dead IS DISTINCT FROM NEW.dead OR OLD.kind IS DISTINCT FROM NEW.kind OR OLD.health IS DISTINCT FROM NEW.health OR OLD.source IS DISTINCT FROM NEW.source)
+ EXECUTE FUNCTION vault_bump_search_gen();`,
 	)
 	store.RegisterLocalTable("vault_search_gen")
 	store.RegisterRestore("vault_search_gen", restoreVaultSearchGen, "vault_search_gen")

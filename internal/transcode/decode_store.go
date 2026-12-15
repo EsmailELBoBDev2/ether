@@ -60,11 +60,12 @@ func capabilityBinaryHash(path string) string {
 }
 
 // Version 4 retires all results written by the runtime-rejection logic.
+// Keep the measurement version independent of Ether releases and key formats.
 const decodeProbeVersion = 4
+const capabilityKeyFormat = "hardware"
 
 func (c *decodeProbeCache) storeKey(k decodeKey) string {
-	host, _ := os.Hostname()
-	key := []any{decodeProbeVersion, c.node, host, c.etherVersion, c.deviceIdentity,
+	key := []any{capabilityKeyFormat, decodeProbeVersion, c.node, c.deviceIdentity,
 		k.operation, k.variant, k.accel, k.device, k.codec, k.profile, k.pixel, k.depth}
 	if k.accel == AccelVAAPI && k.codec == "av1" && !c.encoders["libaom-av1"] && c.encoders["libsvtav1"] {
 		key = append(key, "libsvtav1")

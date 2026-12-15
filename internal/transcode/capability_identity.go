@@ -3,7 +3,6 @@ package transcode
 import (
 	"bytes"
 	"context"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -30,8 +29,7 @@ func capabilityDeviceIdentity(ctx context.Context, r Runner, ffmpeg string, hw c
 		}
 		device := vaapiDevice(hw)
 		if driver := capabilityVAAPIDriver(ctx, r, ffmpeg, device); driver != "" {
-			boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
-			return qsvDeviceDriverFingerprint(device) + ":" + driver + ":" + strings.TrimSpace(string(boot))
+			return qsvDeviceDriverFingerprint(device) + ":" + driver
 		}
 	case "windows":
 		out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",

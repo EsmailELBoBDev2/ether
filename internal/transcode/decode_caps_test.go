@@ -177,7 +177,7 @@ func TestDecodeCapabilityPersistenceAndRecovery(t *testing.T) {
 	workDir := t.TempDir()
 	newCache := func(r Runner) *decodeProbeCache {
 		c := newDecodeProbeCache(r, binary, "ffprobe", workDir, map[string]bool{"libx265": true})
-		c.db, c.now, c.node, c.etherVersion = db, func() time.Time { return now }, "node one", "0.3.30"
+		c.db, c.now, c.node = db, func() time.Time { return now }, "node one"
 		c.identity = func(context.Context) string { return "driver one" }
 		t.Cleanup(c.close)
 		return c
@@ -260,7 +260,6 @@ func TestDecodeCapabilityPersistenceAndRecovery(t *testing.T) {
 		change func(*decodeProbeCache)
 	}{
 		{"new node", func(c *decodeProbeCache) { c.node = "node two" }},
-		{"new release", func(c *decodeProbeCache) { c.etherVersion = "0.3.31" }},
 		{"new driver", func(c *decodeProbeCache) { c.identity = func(context.Context) string { return "driver two" } }},
 		{"new build", func(c *decodeProbeCache) {
 			c.ffmpeg = filepath.Join(workDir, "ffmpeg-two")

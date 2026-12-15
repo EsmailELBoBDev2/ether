@@ -84,7 +84,7 @@ type decodeProbeCache struct {
 	onChange             func()
 	build                string
 	buildOnce            sync.Once
-	node, etherVersion   string
+	node                 string
 	goos                 string
 	identity             func(context.Context) string
 	deviceIdentity       string

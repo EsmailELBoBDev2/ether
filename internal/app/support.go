@@ -18,6 +18,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/logfile"
+	"github.com/braedonsaunders/ether/internal/playback"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/speedtest"
 	"github.com/braedonsaunders/ether/internal/tmdb"
@@ -98,6 +99,28 @@ func (a *App) supportPlaybackDevices(ctx context.Context, since time.Time, limit
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (a *App) observeSupportPlayback(ev playback.Event) {
+	p := ev.Session
+	if a.support == nil || p == nil || p.Client.Protocol != "vela" || p.Client.NoPlaybackTelemetry || p.UserID == 0 {
+		return
+	}
+	kind := diagnostics.KindDevice
+	switch ev.Kind {
+	case "start":
+		kind = diagnostics.KindSourceChosen
+	case "stop":
+		// Keep a device whose playback outlasted the recent-device window.
+	default:
+		return
+	}
+	a.support.Observe(diagnostics.Event{
+		Time: ev.At, Kind: kind, Protocol: "vela", ViewerID: p.UserID, SessionKey: p.ID,
+		DeviceKey: cmp.Or(p.Client.ClientID, p.ClientID), DeviceName: cmp.Or(p.Client.DeviceName, p.Client.Device),
+		Product: p.Client.Product, Platform: p.Client.Platform, AppVersion: p.Client.Version,
+		Model: p.Client.Model, Decision: string(p.Decision), Title: p.TitleName, Username: p.Username,
+	})
 }
 
 func supportSecrets(cfg config.Config) []string {

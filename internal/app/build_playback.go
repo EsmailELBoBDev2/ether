@@ -173,6 +173,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		}
 	}
 	a.playback.Subscribe(func(ev playback.Event) {
+		a.observeSupportPlayback(ev)
 		a.onPlaybackSubtitleEvent(ev)
 		a.onPlaybackMarkerEvent(ev)
 		if ev.Kind == "stop" && ev.Session != nil && ev.Session.ID != "" && a.frontends != nil && a.frontends.broker != nil {
@@ -309,7 +310,13 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 			if started {
 				kind = diagnostics.KindEncoderStarted
 			}
-			a.support.Observe(diagnostics.Event{Kind: kind, SessionKey: sessionID, FFmpegExcerpt: excerpt})
+			event := diagnostics.Event{Kind: kind, SessionKey: sessionID, FFmpegExcerpt: excerpt}
+			if a.frontends != nil && a.frontends.broker != nil {
+				if p := a.frontends.broker.EncoderPlayback(sessionID); p != nil && p.Client.Protocol == "vela" {
+					event.DeviceKey, event.ViewerID = p.ClientID, p.UserID
+				}
+			}
+			a.support.Observe(event)
 		}), transcode.WithRunStartHandler(func(input string, from, to time.Duration) {
 			if a.playback != nil {
 				a.playback.WarmInput(input, from, to)

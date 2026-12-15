@@ -157,6 +157,8 @@ func PlaybackTrafficRoute(protocol, route string) string {
 		}
 	case "vela":
 		switch {
+		case strings.HasPrefix(p, "/sessions/media/"):
+			return "/sessions/media/*"
 		case p == "/vela/v0/playback":
 			return "/vela/v0/playback"
 		case strings.HasPrefix(p, "/vela/v0/sessions/"):

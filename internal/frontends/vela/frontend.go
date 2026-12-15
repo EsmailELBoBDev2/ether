@@ -384,7 +384,8 @@ func (i *instance) Handler() http.Handler {
 		return v, requestDevice(r)
 	}, func(path string) string { return diagnostics.PlaybackTrafficRoute("vela", path) }, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if diagnostics.PlaybackTrafficRoute("vela", r.URL.Path) != "" {
+		if r.Method != http.MethodOptions && strings.HasPrefix(r.URL.Path, "/vela/v0/") &&
+			diagnostics.PlaybackTrafficRoute("vela", r.URL.Path) != "" {
 			observed.ServeHTTP(w, r)
 			return
 		}
@@ -1564,11 +1565,15 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 	id, tail, ok := strings.Cut(rest, "/")
 	log := slog.Default()
 	var sessionID, clientID string
+	var viewerID int64
 	logEnabled := i.host.LogEnabled
 	if logEnabled == nil {
 		logEnabled = log.Enabled
 	}
-	if logEnabled(r.Context(), slog.LevelDebug) {
+	debug := logEnabled(r.Context(), slog.LevelDebug)
+	recording := i.host.Support != nil && i.host.Support.Recording()
+	if debug || recording {
+		requestContext := r.Context()
 		recorder := mediaRequestRecorders.Get().(*requestlog.Recorder)
 		recorder.ResponseWriter = w
 		w = recorder
@@ -1578,7 +1583,17 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 				*recorder = requestlog.Recorder{}
 				mediaRequestRecorders.Put(recorder)
 			}()
-			logMediaRequest(log, r, recorder, start, tail, sessionID, clientID)
+			if debug {
+				logMediaRequest(log, r, recorder, start, tail, sessionID, clientID)
+			}
+			if recording && clientID != "" && recorder.Status >= 200 && recorder.Status < 300 {
+				i.host.Support.Observe(diagnostics.Event{
+					Kind: diagnostics.KindRequest, Protocol: "vela", Route: "/sessions/media/*",
+					DeviceKey: frontend.PlaybackClientID("vela", clientID), SessionKey: sessionID, ViewerID: viewerID,
+					Method: r.Method, Status: recorder.Status, Bytes: recorder.Bytes, Duration: time.Since(start),
+					Cancelled: requestContext.Err() != nil,
+				})
+			}
 		}()
 	}
 	if grant, resource, found := strings.Cut(tail, "/"); found && strings.HasPrefix(resource, "disc/") {
@@ -1610,10 +1625,11 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewer, err := scopes.GrantScopeCurrent(r.Context(), scope, frontend.Device{ID: deviceID})
-	if err != nil {
+	if err != nil || viewer == nil {
 		http.NotFound(w, r)
 		return
 	}
+	viewerID = viewer.ID
 	ctx, cancel := i.watchProfileScope(r.Context(), scope, frontend.Device{ID: deviceID})
 	defer cancel()
 	r = r.WithContext(ctx)

@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/support"
 )
 
 type client struct {
@@ -403,6 +404,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		return
 	}
 	openedAt := time.Now()
+	support.BindSession(r, s.ID)
 	if b.ChannelID != "" && s.Media != nil && !s.Media.Estimated {
 		plan.Media = *s.Media
 	}
@@ -674,6 +676,7 @@ func (i *instance) session(w http.ResponseWriter, r *http.Request) (*frontend.Vi
 		problem(w, 404, "not-found", "session_not_found")
 		return nil, nil
 	}
+	support.BindSession(r, id)
 	s.noteActivity()
 	s.mu.Lock()
 	if s.id == "" {

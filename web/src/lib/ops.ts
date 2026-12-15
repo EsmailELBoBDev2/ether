@@ -46,7 +46,7 @@ export interface StartupStatus {
   elapsedSeconds: number;
   attempt?: number;
   retryAt?: string;
-  database?: { kind: "sqlite" | "postgres" };
+  database?: { kind: "sqlite" | "postgres"; host?: string };
   /** The error itself is the owner's: recoveryApi.details after signing in. */
   failure?: { code: StartupFailureCode; recoverable?: boolean };
   restoring?: string;

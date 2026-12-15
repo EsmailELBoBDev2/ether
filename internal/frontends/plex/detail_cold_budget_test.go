@@ -123,6 +123,7 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					}}
 				})
 				defer f.srv.Close()
+				firstSeasonList := seasonList
 				call := func(route string) *store.QueryStats {
 					ctx, stats := store.WithQueryStats(reqmemo.With(context.Background()))
 					r := httptest.NewRequest("GET", route, nil).WithContext(ctx)
@@ -138,6 +139,9 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 						if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 							t.Fatal(err)
 						}
+						if firstSeasonList && len(result.MediaContainer.Metadata) == 0 && w.Header().Get("Cache-Control") == "no-store" {
+							return nil
+						}
 						if got := len(result.MediaContainer.Metadata); got != seasonCount {
 							t.Fatalf("season list has %d seasons, want %d", got, seasonCount)
 						}
@@ -152,9 +156,6 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 							t.Fatalf("expected an All episodes entry, got %+v", result.MediaContainer.Directory)
 						}
 						wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40-2, 0)
-						if got := p.foreground.Load(); got != 1+int64(seasonCount) {
-							t.Fatalf("season list made %d foreground calls, want show details and %d season fills", got, seasonCount)
-						}
 					}
 					if explicitLeaves {
 						var result struct {
@@ -167,10 +168,21 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 					return stats
 				}
 				path := "/library/metadata/" + show.Key.String() + suffix
-				_ = call(path)
+				first := call(path)
 				if seasonList {
+					firstSeasonList = false
+					if first == nil {
+						c.WaitRefreshes()
+						_ = call(path)
+					} else if got := p.foreground.Load(); got != 1+int64(seasonCount) {
+						t.Fatalf("season list made %d foreground calls, want show details and %d season fills", got, seasonCount)
+					}
 					// The mirrored counts should require no more provider calls.
+					before := p.foreground.Load()
 					_ = call(path)
+					if got := p.foreground.Load(); got != before {
+						t.Fatalf("stored season list made %d foreground calls", got-before)
+					}
 					return
 				}
 				if !local || explicitLeaves {
@@ -291,12 +303,12 @@ func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	first := call(ctx)
-	if first.Code != http.StatusServiceUnavailable {
-		t.Fatalf("slow season fill responded %d, want 503: %s", first.Code, first.Body)
+	if first.Code != http.StatusOK || first.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("slow season fill responded %d, want 200 no-store: %s", first.Code, first.Body)
 	}
 	// Allow scheduler jitter around the caller's deadline.
 	if elapsed := time.Since(start); elapsed > budget+time.Second {
-		t.Fatalf("503 after %s, caller deadline was %s", elapsed, budget)
+		t.Fatalf("pending response after %s, caller deadline was %s", elapsed, budget)
 	}
 	if got := p.started.Load(); got == 0 || got >= seasonCount {
 		t.Fatalf("started %d of %d fills before the deadline, want some still queued", got, seasonCount)

@@ -262,13 +262,8 @@ func TestClaimHooksNeverWait(t *testing.T) {
 	}
 }
 
-// The SQL function runs inside the write statement, after the driver has
-// acquired the gate. Register it before any test connection is opened.
-type claimGateBarrier struct {
-	entered chan struct{}
-	release chan struct{}
-}
-
+// The SQL function signals entry into the statement after the driver acquires
+// the gate. The recursive query then keeps SQLite busy until it is interrupted.
 var claimGateBarriers sync.Map
 
 func init() {
@@ -277,15 +272,24 @@ func init() {
 		if !ok {
 			return nil, errors.New("missing claim gate barrier")
 		}
-		barrier := value.(claimGateBarrier)
-		close(barrier.entered)
-		<-barrier.release
-		return nil, errors.New("fixture interrupted the claim statement")
+		close(value.(chan struct{}))
+		return int64(0), nil
 	})
 }
 
 const slowClaimWrite = `INSERT INTO debrid_claims (claim_id, provider_id, provider_kind, account_fp, info_hash, purpose, state, sent_at)
-VALUES ('slow', 'p', 'k', 'h', 'trial', 'sent', ether_test_claim_gate(?))`
+VALUES ('slow', 'p', 'k', 'fp', 'h', 'trial', 'sent',
+    (WITH RECURSIVE spin(x) AS (SELECT ether_test_claim_gate(?) UNION ALL SELECT x FROM spin)
+     SELECT sum(x) FROM spin))`
+
+type claimDeadlineContext struct{ context.Context }
+
+func (c claimDeadlineContext) Err() error {
+	if context.Cause(c.Context) == context.DeadlineExceeded {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
 
 // gatedRD is a Real-Debrid service on a file-backed store, so its writes
 // go through the store's write gate and its add pacing is a database
@@ -326,14 +330,14 @@ func playRD(t *testing.T, svc *Service) {
 // A Play add marked as such (here an explicit Play) on Real-Debrid does not
 // wait behind a claim statement that holds the store's write gate: its add
 // pacing tries the gate without waiting and reserves in memory. The fixture
-// releases the claim statement only after the add completes.
+// expires the claim statement's deadline only after the add completes.
 func TestExplicitPlayAddDoesNotWaitBehindClaimStatement(t *testing.T) {
 	svc, db, f := gatedRD(t)
 	flushClaims(t, svc.claims)
 	svc.claims.mu.Lock()
-	svc.claims.timeout = time.Hour
+	svc.claims.timeout = claimWriteTimeout
 	svc.claims.mu.Unlock()
-	slow, release := startSlowClaim(t, svc, db)
+	slow, expire := startSlowClaim(t, svc, db)
 	ctx, cancel := context.WithTimeout(core.WithExplicitPlay(context.Background()), 30*time.Second) // a hang guard only
 	defer cancel()
 	rel := core.Release{ID: "movie", Name: "Movie.2024", Protocol: core.ProtocolTorrent, InfoHash: testHash}
@@ -346,9 +350,9 @@ func TestExplicitPlayAddDoesNotWaitBehindClaimStatement(t *testing.T) {
 	if !gateHeld(db) {
 		t.Fatal("the claim statement no longer holds the gate: the Play add may have waited for it")
 	}
-	release()
-	if err := slowClaimEnded(t, slow); err == nil {
-		t.Fatal("the slow claim statement completed instead of being stopped")
+	expire()
+	if err := slowClaimEnded(t, slow); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("claim statement returned %v, want deadline exceeded", err)
 	}
 }
 
@@ -362,17 +366,31 @@ func gateHeld(db *sql.DB) bool {
 // startSlowClaim waits for SQLite to enter a statement that holds the gate.
 func startSlowClaim(t *testing.T, svc *Service, db *sql.DB) (<-chan error, func()) {
 	t.Helper()
-	barrier := claimGateBarrier{entered: make(chan struct{}), release: make(chan struct{})}
-	release := sync.OnceFunc(func() { close(barrier.release) })
-	t.Cleanup(release)
+	entered := make(chan struct{})
+	expiration, expire := context.WithCancel(context.Background())
+	t.Cleanup(expire)
 	t.Cleanup(func() { claimGateBarriers.Delete(t.Name()) })
-	claimGateBarriers.Store(t.Name(), barrier)
+	claimGateBarriers.Store(t.Name(), entered)
 	done := make(chan error, 1)
-	svc.claims.enqueue(claimOp{kind: "test", query: slowClaimWrite, args: []any{t.Name()}, after: func(err error) { done <- err }})
+	svc.claims.enqueue(claimOp{
+		kind: "test", query: slowClaimWrite, args: []any{t.Name()},
+		after: func(err error) { done <- err },
+		withTimeout: func(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+			if timeout != claimWriteTimeout {
+				t.Errorf("claim statement got timeout %v, want %v", timeout, claimWriteTimeout)
+			}
+			ctx, cancel := context.WithCancelCause(parent)
+			stop := context.AfterFunc(expiration, func() { cancel(context.DeadlineExceeded) })
+			return claimDeadlineContext{ctx}, func() {
+				stop()
+				cancel(context.Canceled)
+			}
+		},
+	})
 	timer := time.NewTimer(30 * time.Second) // hang guard
 	defer timer.Stop()
 	select {
-	case <-barrier.entered:
+	case <-entered:
 	case err := <-done:
 		t.Fatalf("claim exited before reaching the gate: %v", err)
 	case <-timer.C:
@@ -381,7 +399,7 @@ func startSlowClaim(t *testing.T, svc *Service, db *sql.DB) (<-chan error, func(
 	if !gateHeld(db) {
 		t.Fatal("claim statement entered SQLite without the write gate")
 	}
-	return done, release
+	return done, expire
 }
 
 func slowClaimEnded(t *testing.T, done <-chan error) error {
@@ -395,8 +413,8 @@ func slowClaimEnded(t *testing.T, done <-chan error) error {
 	}
 }
 
-// Pin the production deadline and check that the write gate is released
-// after a failed claim statement, allowing both a transaction and Play to write.
+// Expire the production statement deadline while SQLite holds the gate.
+// SQLite must interrupt the query and release the gate so other writers can run.
 func TestClaimStatementHoldsWriteGateBriefly(t *testing.T) {
 	if claimWriteTimeout > 25*time.Millisecond*raceSlowdown {
 		t.Fatalf("claimWriteTimeout %v, want at most %v", claimWriteTimeout, 25*time.Millisecond*raceSlowdown)
@@ -412,11 +430,11 @@ func TestClaimStatementHoldsWriteGateBriefly(t *testing.T) {
 		svc.claims.mu.Unlock()
 		t.Fatalf("the service's writer got %v, want claimStatementTimeout %v", svc.claims.timeout, claimStatementTimeout)
 	}
-	svc.claims.timeout = time.Hour // the fixture controls statement failure
+	svc.claims.timeout = claimWriteTimeout
 	svc.claims.mu.Unlock()
-	slow, release := startSlowClaim(t, svc, db)
-	release()
-	tx, err := db.BeginTx(context.Background(), nil) // queues at the gate like the pacing transaction
+	slow, expire := startSlowClaim(t, svc, db)
+	expire()
+	tx, err := db.BeginTx(t.Context(), nil) // takes the gate like the pacing transaction
 	if err != nil {
 		t.Fatalf("a writer behind the claim statement: %v", err)
 	}
@@ -427,15 +445,15 @@ func TestClaimStatementHoldsWriteGateBriefly(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := slowClaimEnded(t, slow); err == nil {
-		t.Fatal("the slow claim statement completed instead of being interrupted")
+	if err := slowClaimEnded(t, slow); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("claim statement returned %v, want deadline exceeded", err)
 	}
 
-	slow, release = startSlowClaim(t, svc, db)
-	release()
+	slow, expire = startSlowClaim(t, svc, db)
+	expire()
 	playRD(t, svc)
-	if err := slowClaimEnded(t, slow); err == nil {
-		t.Fatal("the slow claim statement completed instead of being interrupted")
+	if err := slowClaimEnded(t, slow); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("claim statement returned %v, want deadline exceeded", err)
 	}
 	if f.adds != 1 {
 		t.Fatalf("adds %d", f.adds)

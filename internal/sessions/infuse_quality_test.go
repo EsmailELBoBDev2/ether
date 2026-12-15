@@ -150,8 +150,8 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 					t.Fatalf("expected scoped HLS conversion, got %+v", source)
 				}
 				hls := "/" + strings.TrimPrefix(source.TranscodingURL, "/")
-				if tc.playlistQuery != "" && (len(encoder.starts) != 1 || !encoder.starts[0].VideoCopy) {
-					t.Fatalf("expected a copy before the HLS client supplies dimensions, got %v", encoder.starts)
+				if tc.playlistQuery != "" && (len(encoder.starts) != 1 || !encoder.starts[0].VideoCopy || encoder.starts[0].Container != transcode.ContainerMPEGTS) {
+					t.Fatalf("expected a TS video copy before the HLS client supplies dimensions, got %v", encoder.starts)
 				}
 				for range 2 {
 					w = do(http.MethodGet, hls+tc.playlistQuery, "")
@@ -169,6 +169,9 @@ func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
 				decision := encoder.starts[len(encoder.starts)-1]
 				if decision.VideoCopy != tc.copyVideo || (tc.maxHeight > 0 && (decision.MaxHeight <= 0 || decision.MaxHeight > tc.maxHeight)) {
 					t.Fatalf("unexpected encoder decision %+v", decision)
+				}
+				if !tc.get && decision.Container != transcode.ContainerMPEGTS {
+					t.Fatalf("expected the POST profile's TS container, got %+v", decision)
 				}
 			})
 		}

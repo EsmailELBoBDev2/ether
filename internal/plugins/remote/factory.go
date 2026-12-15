@@ -688,6 +688,22 @@ func (a HostAdapter) StreamURLWithOptions(ctx context.Context, pluginID string, 
 	return u, mapHostErr(err)
 }
 
+func (a HostAdapter) ReportPlayback(ctx context.Context, pluginID, viewerToken string, report plugins.FrontendPlaybackReport) error {
+	if a.ResolveAdapterCallToken == nil || strings.TrimSpace(viewerToken) == "" {
+		return ErrPermissionDenied
+	}
+	info, ok := a.ResolveAdapterCallToken(pluginID, viewerToken)
+	if !ok || info.ViewerID <= 0 {
+		return ErrPermissionDenied
+	}
+	ctx = plugins.WithViewer(plugins.WithCallContext(ctx, info.Path, info.SearchQuery), info.ViewerID)
+	h, err := a.host(pluginID)
+	if err != nil {
+		return err
+	}
+	return mapHostErr(h.ReportPlayback(ctx, report))
+}
+
 func (a HostAdapter) Settings(ctx context.Context, pluginID string) (map[string]any, error) {
 	if a.SettingsWithSecrets != nil {
 		if _, err := a.host(pluginID); err != nil {

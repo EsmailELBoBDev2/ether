@@ -1643,6 +1643,8 @@ type Host interface {
 	StreamURL(ctx context.Context, itemRef string) (string, error)
 	StreamPartURL(ctx context.Context, itemRef string, partIndex *int) (string, error)
 	StreamURLWithOptions(ctx context.Context, itemRef string, opts StreamURLOptions) (string, error)
+	// ReportPlayback records the authenticated frontend adapter client's progress.
+	ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error
 
 	// FoldersRoots lists the live owner-picked absolute paths on non-client routes.
 	FoldersRoots(ctx context.Context) ([]string, error)
@@ -1756,11 +1758,23 @@ type AICompleteBackendRequest struct {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
+}
+
+// FrontendPlaybackReport describes a client's latest position on a stream URL
+// issued to the same adapter, viewer and item. Times are in milliseconds.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS *int64 `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
 }
 
 // StreamWaitPolicy opts a download ticket into holding the media response

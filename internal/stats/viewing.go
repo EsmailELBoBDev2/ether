@@ -2,6 +2,7 @@ package stats
 
 import (
 	"cmp"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -413,7 +414,8 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		v.problem = true
 	}
 	t := v.totals()
-	if !v.written && !v.problem && v.start.failure == "" && !v.watched && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
+	adapterDelivered := t.bytes > 0 && strings.HasPrefix(string(p.Client.Protocol), "plugin:")
+	if !adapterDelivered && !v.written && !v.problem && v.start.failure == "" && !v.watched && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
 		// A probe or an unread preparation: no history yet. The viewing is
 		// kept for the window so the open that plays continues it.
 		return playSnapshot{}, v.row, nil, false

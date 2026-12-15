@@ -166,6 +166,63 @@ func TestAdapterStreamURLOptionsSourceAndBoundedPartIndex(t *testing.T) {
 	if _, err := fn(ctx, pluginID, viewerID, multiRef, plugins.StreamURLOptions{PartIndex: &two, Source: "epub"}); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("out-of-range partIndex err = %v, want ErrNotFound", err)
 	}
+
+	t.Run("Playback report validates ticket scope and saves resume", func(t *testing.T) {
+		if a.playback == nil || a.state == nil || a.pluginsRT.adapterTickets == nil {
+			t.Skip("playback is unavailable in this fixture")
+		}
+		reportCtx := plugins.WithCallContext(ctx, "/ether/v1/frontend/feed/progress", "")
+		reportURL, err := a.adapterStreamURLOptions(a.pluginsRT.adapterTickets)(reportCtx, pluginID, viewerID, soloRef, plugins.StreamURLOptions{DeviceName: "Sample player"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := core.ParseItemRef(soloRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, _, err := a.pluginsRT.pluginitems.GetByRef(ctx, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewer, err := a.users.PolicyUser(ctx, viewerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token := reportURL[strings.LastIndex(reportURL, "/")+1:]
+		grant, err := a.pluginsRT.adapterTickets.Redeem(token)
+		if err != nil || grant.DeviceName != "Sample player" {
+			t.Fatalf("grant = %+v, err = %v", grant, err)
+		}
+		track := a.trackRawAdapterTicket(ctx, viewer, grant, token, nil, &frontend.KindMedia{Duration: 40 * time.Minute})
+		if track == nil {
+			t.Fatal("raw ticket was not trackable")
+		}
+		delivery := track()
+		if delivery == nil {
+			t.Fatal("raw session was not available")
+		}
+		delivery.Bytes(50)
+		delivery.Close()
+
+		position := int64(120000)
+		report := plugins.FrontendPlaybackReport{StreamURL: reportURL, ItemRef: multiRef, State: "paused", PositionMS: &position}
+		if err := a.reportAdapterPlayback(reportCtx, pluginID, viewerID, report); !errors.Is(err, plugins.ErrNotFound) {
+			t.Fatalf("report on a different item: %v", err)
+		}
+		report.ItemRef = soloRef
+		otherAdapter := plugins.WithCallContext(ctx, "/ether/v1/frontend/other/progress", "")
+		if err := a.reportAdapterPlayback(otherAdapter, pluginID, viewerID, report); !errors.Is(err, plugins.ErrNotFound) {
+			t.Fatalf("report from a different adapter: %v", err)
+		}
+		if err := a.reportAdapterPlayback(reportCtx, pluginID, viewerID, report); err != nil {
+			t.Fatal(err)
+		}
+		status, err := a.state.Get(ctx, viewerID, item.Key)
+		if err != nil || status.ViewOffset != 2*time.Minute {
+			t.Fatalf("resume = %+v, err = %v", status, err)
+		}
+	})
+
 }
 
 // Exercise the real controller, registry, listener owner and HTTP mux across

@@ -256,6 +256,11 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	rawTicket            bool // accounting for a raw ticket response that owns its own reader
+	adapterReported      bool
+	adapterDeviceName    string
+	adapterDuration      time.Duration
+	rawTicketDuration    time.Duration
 	profileAudioLanguage string
 	threeDMode           string // selected release profile at admission
 	mediaDeliveryReason  string
@@ -682,6 +687,10 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	caps := s.caps
+	if s.adapterReported {
+		caps.NoPlaybackTelemetry = false
+		caps.DeviceName = cmp.Or(s.adapterDeviceName, caps.DeviceName)
+	}
 	caps.NoVideoTranscode = s.noVideoTranscodeActive()
 	ps := &core.PlaySession{
 		PreparedOnly:      s.preparedOnly,
@@ -715,9 +724,12 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		offset := s.viewerPosition.Milliseconds()
 		ps.ViewOffset = &offset
 	}
+	if s.cur == nil && s.rawTicketDuration > 0 {
+		ps.Info.Duration = s.rawTicketDuration
+	}
 	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
 	ps.PlaybackInfoRead = s.playbackInfoRead
-	if !s.caps.NoPlaybackTelemetry {
+	if !caps.NoPlaybackTelemetry {
 		ps.Experience = s.exp.snapshot(now)
 	}
 	if s.user.Username == "" {
@@ -734,6 +746,9 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.SegmentStart = segmentStart(s.title, res.Release, g.src, ps.Info.Duration)
 		ps.Origin = sourceOrigin(g.src, res.Release)
 		ps.SourceIndexer = res.Release.Indexer
+	}
+	if s.adapterDuration > 0 && (ps.Info.Duration <= 0 || ps.Info.Estimated) {
+		ps.Info.Duration, ps.Info.Estimated = s.adapterDuration, false
 	}
 	return ps
 }

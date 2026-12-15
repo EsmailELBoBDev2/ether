@@ -2131,7 +2131,7 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 // sessionCountsForLimit reports whether s occupies a stream-limit slot under
 // the shared liveness rule and any surface-specific retention.
 func (m *Manager) sessionCountsForLimit(s *session, now time.Time) bool {
-	return m.sessionLiveness(s, now).CountsForLimit()
+	return s != nil && !s.rawTicket && m.sessionLiveness(s, now).CountsForLimit()
 }
 
 func sourceLiveness(s *session, l core.SessionLiveness, now time.Time) core.SessionLiveness {

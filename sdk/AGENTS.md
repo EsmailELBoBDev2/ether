@@ -900,6 +900,15 @@ only the matching `PlayableSource.id` without failing over to other sources (a
 plugin that ignores `source` still works because Ether selects the matching id
 or returns `409 no_source` if absent). Add `fallback: true` to treat the source as a preference. If it is missing or fails to open, Ether tries the remaining sources for the same part in their usual order.
 
+Pass `{deviceName: "Living room TV"}` when minting a stream URL to label the
+play in History. To save viewing time and resume, report the client's
+timeline from the same authenticated adapter using
+`ether.frontend.reportPlayback({streamUrl, itemRef, state, positionMs})`.
+Send the original ticket URL and report while playing and on pause or stop.
+The TypeScript SDK exposes `reportPlayback(ctx, report)`, Go exposes
+`ctx.ReportPlayback(report)`, and Python exposes `ctx.report_playback(report)`.
+See [Report adapter playback](../docs/plugin-kinds.md#report-adapter-playback).
+
 For an adapter download route, pass `{wait: {maxSeconds: 1200}}` to hold the
 media response while the plugin prepares the file. In Go, use
 `Wait: &etherplugin.StreamWaitPolicy{MaxSeconds: 1200}`. Use a positive integer.

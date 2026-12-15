@@ -505,6 +505,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			// Negotiate the real segmented container/codecs, rather than
 			// assuming a direct-file codec can be copied into MPEG-TS.
 			options := s.opts
+			options.ServerHLS = options.DirectPlay
 			options.DirectPlay = false
 			dec = b.deps.Transcoder.Decide(ps.Info, s.caps, options)
 		}
@@ -1044,6 +1045,7 @@ func (b *Broker) hlsOutputDecision(ps *core.PlaySession, caps core.ClientCaps, o
 	}
 	hlsOpts := opts
 	hlsOpts.Protocol = core.ProtocolHLS
+	hlsOpts.ServerHLS = opts.ServerHLS || opts.DirectPlay
 	hlsOpts.DirectPlay = false
 	if allowTranscoding != nil && !*allowTranscoding {
 		hlsOpts.PreserveLosslessAudio = true

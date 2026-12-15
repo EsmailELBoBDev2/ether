@@ -288,8 +288,10 @@ type DecideOptions struct {
 	// DisableDolbyVisionConversion retries an output profile that rejected an 8.1 remux.
 	DisableDolbyVisionConversion bool
 
-	DirectPlay     bool     // client allows direct play
-	DirectStream   bool     // client allows remux
+	DirectPlay   bool // client allows direct play
+	DirectStream bool // client allows remux
+	// ServerHLS records when Ether chooses HLS instead of the allowed original delivery.
+	ServerHLS      bool     `json:",omitempty"`
 	MaxBitrateKbps int      // client-requested cap (maxVideoBitrate)
 	MaxHeight      int      // from videoResolution
 	MaxWidth       int      // explicit output width ceiling

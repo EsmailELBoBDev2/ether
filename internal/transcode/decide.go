@@ -985,7 +985,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if v == nil && a != nil {
 		var why []string
 		if !opts.DirectPlay {
-			why = append(why, "direct play not allowed by client")
+			why = append(why, directPlayDisabledReason(opts))
 		}
 		if !containerOK {
 			why = append(why, fmt.Sprintf("container %s not supported", info.Container))
@@ -1092,7 +1092,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		why = append(why, hdr10BaseWhy)
 	}
 	if !opts.DirectPlay {
-		why = append(why, "direct play not allowed by client")
+		why = append(why, directPlayDisabledReason(opts))
 	}
 	if !containerOK {
 		why = append(why, fmt.Sprintf("container %s not supported", info.Container))
@@ -1167,7 +1167,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	if directOK {
 		return direct()
 	}
-	if !opts.DirectStream {
+	if !opts.DirectStream && !(opts.ServerHLS && caps.EffectiveAlwaysEncodeVideo()) {
 		why = append(why, "direct stream not allowed by client")
 	} else if v != nil && caps.EffectiveAlwaysEncodeVideo() {
 		why = append(why, "app compatibility override requires video encoding")
@@ -1318,6 +1318,13 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	d.Reason = strings.Join(parts, "; ")
 	return d
+}
+
+func directPlayDisabledReason(opts core.DecideOptions) string {
+	if opts.ServerHLS {
+		return "Ether chose HLS delivery"
+	}
+	return "direct play not allowed by client"
 }
 
 func channelLabel(a *core.StreamInfo) string {

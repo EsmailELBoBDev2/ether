@@ -55,6 +55,7 @@ func (b *Broker) planAlternatives(source *core.PlaySession, req frontend.PlanReq
 func (b *Broker) hlsPlanOutput(source *core.PlaySession, req frontend.PlanRequest, decision core.Decision) (bool, string) {
 	if decision.Reason == "original_runtime" {
 		req.Intent.OriginalPlayback = nil
+		req.Intent.Options.ServerHLS = req.Intent.Options.DirectPlay
 		req.Intent.Options.DirectPlay = false
 		var err error
 		decision, err = b.decideProfile(source, req)
@@ -65,6 +66,7 @@ func (b *Broker) hlsPlanOutput(source *core.PlaySession, req frontend.PlanReques
 	output, eligible := b.hlsOutputDecision(source, req.Caps, req.Intent.Options, req.Intent.AllowTranscoding, decision)
 	if !eligible && decision.Kind == core.DecisionDirectPlay {
 		req.Intent.OriginalPlayback = nil
+		req.Intent.Options.ServerHLS = req.Intent.Options.DirectPlay
 		req.Intent.Options.DirectPlay = false
 		if d, err := b.decideProfile(source, req); err == nil {
 			output, eligible = b.hlsOutputDecision(source, req.Caps, req.Intent.Options, req.Intent.AllowTranscoding, d)

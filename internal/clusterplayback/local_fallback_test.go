@@ -670,6 +670,8 @@ func TestAbandonForLocalFallbackRelinquishesOwnershipAndRetiresFence(t *testing.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		_ = h.front.Tick(ctx)
+		h.worker.Cleanup()
+		h.front.Cleanup()
 		rec, err := h.db.Lookup(ctx, q.SessionID)
 		if err != nil || rec.Retired {
 			return

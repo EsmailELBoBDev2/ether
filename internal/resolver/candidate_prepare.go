@@ -79,23 +79,24 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 		}
 		checkCtx, cancel := context.WithTimeout(parent, budget)
 		defer cancel()
-		var mv validation
+		var checked validation
 		if m.prepared != nil {
-			mv = m.prepared.wait(checkCtx)
+			checked = m.prepared.wait(checkCtx)
 		} else {
-			mv = s.validateOne(checkCtx, m.rel)
+			checked = s.validateOne(checkCtx, m.rel)
 		}
 		// Retire the losing open before publishing its result: a timeout must
 		// not let the next on-demand candidate start beside it.
 		cancel()
+		attempt := describeCandidateCheck(checkCtx, checked)
 		// A quota refusal did not check the media. Leave the health check slot
 		// available for the next copy or the next release.
-		if errors.Is(mv.err, core.ErrBudgetExhausted) && !mv.healthChecked {
+		if attempt.refundHealthSlot() {
 			if attempts, ok := parent.Value(healthAttemptsKey{}).(*atomic.Int64); ok {
 				attempts.Add(-1)
 			}
 		}
-		return mv
+		return attempt.validation
 	}
 
 	var v validation
@@ -362,7 +363,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	if reusedPrepared {
 		v.nzb = bytes.Clone(prepared.NZB)
 	} else {
-		v = s.grabCandidate(ctx, rel)
+		v = s.grabCandidate(ctx, rel).validation
 	}
 	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {
 		if exactCheck {
@@ -637,10 +638,10 @@ func (c *candidateChecks) close() {
 
 // grabCandidate returns the same timed attempt to both the optimistic and
 // health-checked source paths. Callers still own the deadline and retries.
-func (s *Service) grabCandidate(ctx context.Context, rel core.Release) validation {
+func (s *Service) grabCandidate(ctx context.Context, rel core.Release) sourceAttemptResult {
 	started := time.Now()
 	nzb, err := s.fetchPlaybackCandidate(ctx, rel)
-	return validation{rel: rel, nzb: nzb, err: err, fetchDuration: time.Since(started)}
+	return describeSourceAttempt(ctx, validation{rel: rel, nzb: nzb, err: err, fetchDuration: time.Since(started)})
 }
 
 func (s *Service) learnGrabbedContent(ctx context.Context, key core.RatingKey, rel core.Release, nzb []byte) (core.Release, []string) {

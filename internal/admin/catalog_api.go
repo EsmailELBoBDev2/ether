@@ -538,9 +538,10 @@ type titleDetail struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	} `json:"collection"`
-	EpisodeOrder     *TitleEpisodeOrder `json:"episodeOrder,omitempty"`
-	EpisodeNumbering *bool              `json:"episodeNumbering,omitempty"`
-	MusicTrack       *musicTrackDetail  `json:"musicTrack,omitempty"`
+	EpisodeOrder     *TitleEpisodeOrder  `json:"episodeOrder,omitempty"`
+	EpisodeNumbering *bool               `json:"episodeNumbering,omitempty"`
+	MusicTrack       *musicTrackDetail   `json:"musicTrack,omitempty"`
+	AudiobookPart    *core.AudiobookPart `json:"audiobookPart,omitempty"`
 
 	// Facts for the drawer's overview; dates are YYYY-MM-DD.
 	Tagline                string   `json:"tagline,omitempty"`
@@ -611,6 +612,9 @@ func (h *Handler) handleCatalogTitle(w http.ResponseWriter, r *http.Request) {
 	if key.IsPluginKey() {
 		episodeNumbering := t.HasEpisodeNumbering()
 		d.EpisodeNumbering = &episodeNumbering
+		if part, ok := t.AudiobookPart(); ok {
+			d.AudiobookPart = &part
+		}
 		if track, ok := t.MusicTrack(); ok && (t.MediaClass == core.MediaClassMusic || t.MediaClass == "") {
 			artist := track.Artist.Title
 			if artist == "" {

@@ -878,6 +878,7 @@ type Play struct {
 	ID              string              `json:"id"`
 	UserID          int64               `json:"userId"`
 	Key             int64               `json:"ratingKey"`
+	PluginItem      bool                `json:"pluginItem,omitempty"`
 	Username        string              `json:"username"`
 	Title           string              `json:"title"`
 	ChannelID       string              `json:"channelId,omitempty"`

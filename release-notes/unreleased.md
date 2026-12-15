@@ -32,6 +32,15 @@
 
 - Scrolling deep into very large TV libraries pages quickly in every sort, and sorting episodes by Date Played no longer takes tens of seconds per page on SQLite.
 - Pages for people from plugin libraries list their titles, and episode lists filtered by those people answer at once, thanks to @EsmailELBoBDev2 (#1517).
+- Sonarr and Radarr see each library's real folders and their Arr and Ether paths when they ask Jellyfin or Emby for media folders, so library refreshes reach the right place, thanks to @lordbeavis for the report (#1509).
+
+## Stremio
+
+- Discover shows a genre picker for Ether's catalogues, thanks to @EsmailELBoBDev2 (#1523).
+
+## Silo
+
+- Searching inside one library ranks results like the global search, and Catch-up says when it cannot apply a search or filter instead of ignoring it, thanks to @EsmailELBoBDev2 (#1527, #1528).
 
 ## Vela
 
@@ -52,6 +61,7 @@
 - Activity can send a message to a stream's player from the stream's ⋯ menu, thanks to @EsmailELBoBDev2 (#1418).
 - Overview's Now playing panel grows with its streams on narrower screens instead of scrolling inside itself, thanks to @machetie (#1541).
 - Playback › Devices lists Vela, so its video codecs can be changed from the console instead of the config file, thanks to @aZuiZui (#1316).
+- Plugins › Reference serves the owner API documentation for each token's scope, with the OpenAPI file in the page's ⋯ menu, thanks to @thedancingdeveloper for the proposal (#1226).
 
 ## Server
 

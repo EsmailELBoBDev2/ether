@@ -29,7 +29,6 @@ export function LibrarySourceRow({
   const descriptionId = useId();
   const disabled = "disabled" in control && control.disabled;
   const current = "current" in control && control.current;
-  const dimmed = muted ?? disabled;
   // Stretch the primary control across the row while keeping secondary controls independent.
   const props = {
     className: `block max-w-full break-words text-left font-medium focus-visible:outline-none after:absolute after:inset-0 after:z-10 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring/50 ${
@@ -38,17 +37,17 @@ export function LibrarySourceRow({
     "aria-describedby": description ? descriptionId : undefined,
     onClick: control.onClick,
   };
-  const label = <span className={dimmed ? "opacity-50" : undefined}>{title}</span>;
+  const label = <span className={muted ? "opacity-50" : undefined}>{title}</span>;
 
   return (
     <div
-      className={`relative flex w-full items-center gap-3 rounded-xl border p-4 text-left ${
+      className={`relative isolate flex w-full items-center gap-3 rounded-xl border p-4 text-left ${
         disabled ? "" : "hover:bg-surface-hover"
-      } ${current ? "border-primary bg-surface-hover" : "border-border"}`}
+      } ${current ? "border-primary bg-surface-hover" : "border-border"} ${disabled && muted === undefined ? "opacity-50" : ""}`}
       title={hint}
     >
       <span
-        className={`grid size-5 shrink-0 place-items-center ${dimmed ? "opacity-50" : ""}`}
+        className={`grid size-5 shrink-0 place-items-center ${muted ? "opacity-50" : ""}`}
         aria-hidden
       >
         {icon}

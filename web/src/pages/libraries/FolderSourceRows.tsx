@@ -168,77 +168,50 @@ export function FolderSourceRows({
         className={inSourcesTab ? "space-y-2" : "divide-y divide-border"}
       >
         {children}
-        {roots.data?.map((root) => (
-          <li
-            key={root.id}
-            className={
-              inSourcesTab
-                ? "flex items-start gap-2"
-                : "flex items-center justify-between gap-3 px-5 py-3"
-            }
-          >
-            <div className="flex min-w-0 flex-1 items-start gap-3">
-              {!inSourcesTab ? <Folder size={18} className="mt-0.5 shrink-0" aria-hidden /> : null}
-              <div className={inSourcesTab ? "min-w-0 flex-1 space-y-1" : "min-w-0 space-y-0.5"}>
-                {inSourcesTab ? (
-                  <LibrarySourceRow
-                    icon={<Folder size={18} />}
-                    title={<BreakablePath path={root.path} />}
-                    description=""
-                    onClick={() => setDrawer({ root, mode: "change" })}
-                  />
-                ) : (
-                  <p className="font-medium">
-                    <BreakablePath path={root.path} />
-                  </p>
-                )}
-                <div className="flex flex-wrap gap-x-3 text-sm text-fg-muted">
-                  <span title={root.online ? undefined : plainOfflineReason(root.offlineReason)}>
-                    {!root.online
-                      ? t("Offline")
-                      : scanning(root)
-                        ? (folderScanLabel(root) ?? t("Scanning…"))
-                        : t("Online")}
-                  </span>
-                  {root.online && !scanning(root) && folderScanLabel(root) ? (
-                    <span>{folderScanLabel(root)}</span>
-                  ) : null}
-                  {root.needsLookCount > 0 ? (
-                    <button
-                      type="button"
-                      className="text-link hover:underline"
-                      onClick={() => setDrawer({ root, mode: "unmatched" })}
-                    >
-                      {tn(
-                        root.needsLookCount,
-                        "{count} file not matched",
-                        "{count} files not matched",
-                        { count: formatNumber(root.needsLookCount, 0) },
-                      )}
-                    </button>
-                  ) : null}
-                  {root.unreadableCount > 0 ? (
-                    <span>
-                      {tn(
-                        root.unreadableCount,
-                        "{count} unreadable file",
-                        "{count} unreadable files",
-                        {
-                          count: formatNumber(root.unreadableCount, 0),
-                        },
-                      )}
-                    </span>
-                  ) : null}
-                </div>
-                {root.linkMount ? (
-                  <p className="text-sm text-fg-muted">
-                    <BreakablePath
-                      path={t("Links can point to {path}", { path: root.linkMount })}
-                    />
-                  </p>
-                ) : null}
-              </div>
-            </div>
+        {roots.data?.map((root) => {
+          const isScanning = scanning(root);
+          const scanLabel = folderScanLabel(root);
+          const offlineReason = root.online ? undefined : plainOfflineReason(root.offlineReason);
+          const changeFolder = () => setDrawer({ root, mode: "change" });
+          const status = (
+            <span className="flex flex-wrap items-baseline gap-x-3">
+              <span title={offlineReason}>
+                {!root.online
+                  ? t("Offline")
+                  : isScanning
+                    ? (scanLabel ?? t("Scanning…"))
+                    : t("Online")}
+              </span>
+              {root.online && !isScanning && scanLabel ? <span>{scanLabel}</span> : null}
+              {root.needsLookCount > 0 ? (
+                <button
+                  type="button"
+                  className={`text-link hover:underline ${inSourcesTab ? "relative z-20" : ""}`}
+                  onClick={() => setDrawer({ root, mode: "unmatched" })}
+                >
+                  {tn(
+                    root.needsLookCount,
+                    "{count} file not matched",
+                    "{count} files not matched",
+                    {
+                      count: formatNumber(root.needsLookCount, 0),
+                    },
+                  )}
+                </button>
+              ) : null}
+              {root.unreadableCount > 0 ? (
+                <span>
+                  {tn(root.unreadableCount, "{count} unreadable file", "{count} unreadable files", {
+                    count: formatNumber(root.unreadableCount, 0),
+                  })}
+                </span>
+              ) : null}
+            </span>
+          );
+          const linkMount = root.linkMount ? (
+            <BreakablePath path={t("Links can point to {path}", { path: root.linkMount })} />
+          ) : null;
+          const actions = (
             <Popover
               open={menuRoot === root.id}
               onOpenChange={(open) => setMenuRoot(open ? root.id : null)}
@@ -260,8 +233,8 @@ export function FolderSourceRows({
               <FolderActionsMenu root={root}>
                 <MenuItem
                   icon={<RefreshCw size={14} />}
-                  label={scanning(root) ? t("Scanning…") : t("Rescan")}
-                  disabled={busy === root.id || scanning(root)}
+                  label={isScanning ? t("Scanning…") : t("Rescan")}
+                  disabled={busy === root.id || isScanning}
                   onClick={() => {
                     setMenuRoot(null);
                     void mutate(root, () => localFoldersApi.rescanRoot(root.id));
@@ -272,7 +245,7 @@ export function FolderSourceRows({
                   label={t("Change folder")}
                   onClick={() => {
                     setMenuRoot(null);
-                    setDrawer({ root, mode: "change" });
+                    changeFolder();
                   }}
                 />
                 <MenuItem
@@ -295,8 +268,40 @@ export function FolderSourceRows({
                 />
               </FolderActionsMenu>
             </Popover>
-          </li>
-        ))}
+          );
+          return inSourcesTab ? (
+            <li key={root.id}>
+              <LibrarySourceRow
+                icon={<Folder size={18} />}
+                title={<BreakablePath path={root.path} />}
+                description={
+                  <>
+                    {status}
+                    {linkMount}
+                  </>
+                }
+                hint={offlineReason}
+                muted={!root.online}
+                onClick={changeFolder}
+                actions={actions}
+              />
+            </li>
+          ) : (
+            <li key={root.id} className="flex items-center justify-between gap-3 px-5 py-3">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <Folder size={18} className="mt-0.5 shrink-0" aria-hidden />
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-medium">
+                    <BreakablePath path={root.path} />
+                  </p>
+                  <div className="text-sm text-fg-muted">{status}</div>
+                  {linkMount ? <p className="text-sm text-fg-muted">{linkMount}</p> : null}
+                </div>
+              </div>
+              {actions}
+            </li>
+          );
+        })}
       </ul>
       {drawer ? (
         drawer.mode === "unmatched" ? (

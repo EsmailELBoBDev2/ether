@@ -152,6 +152,14 @@ export function LibrarySourcesTab({
                       : "/services/overview";
                 const label = source ? sourceLabel(source) : t("Source");
                 const unavailable = !source || source.enabled === false;
+                const details = iptv
+                  ? iptvStatusLabel(source, library.mediaType)
+                  : source
+                    ? pickerDescription(source, library.mediaType)
+                    : "";
+                const description = [unavailable ? t("Unavailable") : "", details]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
                   <li key={id}>
                     <LibrarySourceRow
@@ -163,13 +171,7 @@ export function LibrarySourcesTab({
                         )
                       }
                       title={label}
-                      description={
-                        unavailable
-                          ? t("Unavailable")
-                          : iptv
-                            ? iptvStatusLabel(source, library.mediaType)
-                            : pickerDescription(source, library.mediaType)
-                      }
+                      description={description}
                       disabled={busy}
                       muted={unavailable}
                       onClick={() => setEditor({ id })}

@@ -3,12 +3,16 @@ package localmedia_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	_ "github.com/braedonsaunders/ether/internal/libraries" // registers libraries_catalogue_members
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -299,5 +303,69 @@ func TestReappearClearsStrike(t *testing.T) {
 	f := onlyFile(t, svc, root.ID, "d")
 	if f.RelPath != "d/g.mkv" || f.Strikes != 0 || !f.MissingSince.IsZero() {
 		t.Fatalf("reappeared file: %+v", f)
+	}
+}
+
+func TestPlaybackRechecksReconnectedRoot(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		name := "cold"
+		if cached {
+			name = "cached"
+		}
+		t.Run(name, func(t *testing.T) {
+			now := testNow
+			_, svc := openSvcDB(t, localmedia.Options{Now: func() time.Time { return now }})
+			ctx := core.WithExplicitPlay(reqmemo.With(t.Context()))
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "library")
+			const film = "movie.mkv"
+			writeRel(t, dir, film, "film")
+			root, err := svc.CreateRoot(ctx, 7, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			addFile(t, svc, root.ID, film, 4, localmedia.KindVideo)
+			matchMovie(t, svc, root.ID, film, localmedia.Proposal{Confidence: 1})
+			search := core.SearchRequest{Type: core.TypeMovie, IDs: core.IDs{TMDB: 603}}
+			releases := svc.ReleasesForSearch(ctx, search)
+			if len(releases) != 1 {
+				t.Fatalf("initial releases = %v", releases)
+			}
+			pressPlay := func(ctx context.Context) bool {
+				if cached {
+					return svc.CheckPlaybackRelease(ctx, releases[0]) == nil
+				}
+				return svc.RecheckOfflineFileForSearch(ctx, search)
+			}
+
+			detached := filepath.Join(parent, "detached")
+			if err := os.Rename(dir, detached); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.ApplyRootStatus(ctx, localmedia.RootStatus{
+				RootID: strconv.FormatInt(root.ID, 10), Reason: "drive offline",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Seed the negative request memo in the cold path.
+			ctx = core.WithExplicitPlay(reqmemo.With(t.Context()))
+			if len(svc.ReleasesForSearch(ctx, search)) != 0 || pressPlay(ctx) {
+				t.Fatal("disconnected root allowed playback")
+			}
+			if err := os.Rename(detached, dir); err != nil {
+				t.Fatal(err)
+			}
+			if pressPlay(ctx) {
+				t.Fatal("second press bypassed the root's probe rate limit")
+			}
+
+			now = now.Add(4 * time.Second)
+			if !pressPlay(ctx) {
+				t.Fatal("Play did not rediscover the root after reconnection")
+			}
+			if online := svc.ReleasesForSearch(ctx, search); len(online) != 1 || online[0].ID != releases[0].ID {
+				t.Fatalf("recovered root did not yield the same release: %v", online)
+			}
+		})
 	}
 }

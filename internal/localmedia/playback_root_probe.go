@@ -92,7 +92,7 @@ func (s *Service) checkPlaybackRoot(ctx context.Context, rootID int64) bool {
 		return err == nil
 	}
 	status, online := scan.ProbeRoot(scan.Root{ID: strconv.FormatInt(rootID, 10), Path: root.Path}, scan.RootRecord{
-		Device: root.DeviceID, Network: root.Network, FileCount: root.FileCount, DirTimesUnreliable: root.DirTimesUnreliable,
+		Device: root.DeviceID, Network: root.Network, FileCount: max(1, root.FileCount), DirTimesUnreliable: root.DirTimesUnreliable,
 	})
 	if !online || ctx.Err() != nil {
 		return false

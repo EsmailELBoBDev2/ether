@@ -14,11 +14,6 @@
 
 ## Playback
 
-- Activity › History opens again on servers that were upgraded from v0.4.1 to a v0.4.2 beta on SQLite, instead of failing with "History unavailable"; opening History no longer writes to the database, and one unreadable row no longer fails the whole page, thanks to @roadhazard for the report and @thewikki for finding the cause (#1525, #1531).
-- Usenet playback reads ahead further and in parallel, sized to how fast articles actually arrive, so fast connections keep the picture fed and a single slow article no longer holds up the rest.
-- When a local drive is unplugged or offline, playback says so plainly, History shows the drive outage as the reason, and the drive is checked again as soon as someone presses Play.
-- History keeps every failed play with the real reason, including starts that stalled before the first picture, and no longer mixes failed attempts in with viewings that actually started.
-- Infuse gets the quality and source it asks for, and a source that failed to start on a device is avoided on that device's next automatic pick.
 - Copied Dolby audio stays in sync after a Windows Quick Sync restart with Fast Start on (#1485).
 - Pausing an HLS stream no longer keeps reading far ahead, while resuming still has what it needs, thanks to @needforseed1 (#1532).
 - Daily and nightly shows are matched by broadcast date, so the right night plays and dated episodes are found on their own; scripted shows keep their season and episode numbers.
@@ -38,19 +33,12 @@
 - IPTV channels whose video arrives late are detected correctly, and a failed preview says why, thanks to @needforseed1 (#1533).
 - Live TV SDR calibration is kept per piece of hardware and survives upgrades.
 
-## Downloads
-
-- Ether keeps a record of every title it holds for you, and background downloads give way to playback, so a download running at the same time does not hold up pressing Play, thanks to @natedoggio (#1508).
-- Arr downloads check pack files in parallel, can be retried after a failed import, and say when an NZB is missing too many pieces to repair. Current grab failures show in the console as dated warnings.
-
 ## Search
 
-- Searching for a person's IMDb or TMDB id or link finds their films and shows, and TVDB and anime database ids and links find the matching title (#1513).
 - Jellyfin, Emby and Plex wait up to a second for a fast plugin live search when nothing else matched, thanks to @EsmailELBoBDev2 (#1516).
 
 ## Plex
 
-- Season lists open quickly, with the right episode counts, on shows nobody has opened yet.
 - Home and library hubs refresh in the background behind a complete answer and only change when what a viewer can see changes, so they stay quick on large libraries.
 - Plex for Kodi (PM4K) pages through collections correctly and refreshes each section separately, thanks to @needforseed1 (#1536).
 - Plex for Android plays live streams as MPEG-TS segments, thanks to @needforseed1 (#1535).
@@ -65,8 +53,6 @@
 
 ## Jellyfin and Emby
 
-- Scrolling deep into very large TV libraries pages quickly in every sort, and sorting episodes by Date Played no longer takes tens of seconds per page on SQLite.
-- Pages for people from plugin libraries list their titles, and episode lists filtered by those people answer at once, thanks to @EsmailELBoBDev2 (#1517).
 - Sonarr and Radarr see each library's real folders and their Arr and Ether paths when they ask Jellyfin or Emby for media folders, so library refreshes reach the right place, thanks to @lordbeavis for the report (#1509).
 - Paging through a whole library no longer repeats or skips titles, and new releases appear the moment they become playable instead of after a cached page expires.
 - Plugin libraries show exact totals, apply viewer rules before paging, and sort Newest by stored release dates.
@@ -86,15 +72,10 @@
 
 ## Vela
 
-- Choosing a sort without a direction uses that sort's natural order: titles A to Z, and newest, highest rated and most popular first, thanks to @EsmailELBoBDev2 (#1526).
 - Scrolling to the end of a very long sorted list ends cleanly instead of failing on the next page, thanks to @EsmailELBoBDev2 (#1521).
 - Vela can create and delete live recording rules, and shows when a title's details are still loading.
 - Switchable profiles show their photos in Vela, thanks to @caseyrichards for the request (#1442).
 - Paging past 10,000 titles keeps working instead of refusing the next page, thanks to @kesurof for the report (#1545).
-
-## DLNA
-
-- TVs and players that ask for a sort order when browsing now see their folders instead of an empty list, thanks to @EsmailELBoBDev2 (#1524).
 
 ## Console
 
@@ -114,12 +95,10 @@
 - Release History says when a scheduled Live TV channel limit capped the quality, separately from client and profile limits.
 - Cache › Library shows one row per title with its releases in a drawer, and release health comes from real playback. Playback removes debrid items it added but did not play.
 - The audit log leaves out routine guide, playback and unchanged collection events, shows collection changes, and labels failed playback starts and server starts.
+- Title drawers keep their actions in the header and ⋯ menu, posters no longer carry their own watchlist buttons, tags show their contents with Edit tags in the ⋯ menu, and Poster Studio's tabs fit on one row.
 
 ## Server
 
-- Show episode counts stay exact for viewers with content restrictions, even after what they are allowed to see changes.
-- Ratings lookups stay within each provider's real daily limit, wait until the date the provider gives before trying again, and say in Maintenance whether a key was rejected, a daily limit was reached or a provider was briefly unavailable (#1304).
-- Posters and other artwork are no longer held up while the server is busy writing the catalogue, thanks to @EsmailELBoBDev2 (#1518).
 - Activity › History totals over long periods come from daily counts, so they load quickly no matter how many plays the server has.
 - On PostgreSQL, cast and crew names are kept searchable with far less work when titles are imported or updated.
 - Plex play queues no longer write to the database when nothing has expired, and "held writes written" is only logged after the database was really unreachable.

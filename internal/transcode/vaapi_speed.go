@@ -792,7 +792,7 @@ func (m *Manager) ladderToneSpeed(st *hardwareState, spec runSpec, key vaapiSpee
 			}
 		}
 		if !measured {
-			return 0
+			return unknownLadderSpeed
 		}
 	}
 	if vulkanOff && result.method.usesVulkan() {

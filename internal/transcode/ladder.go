@@ -462,10 +462,10 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 	}
 	videoOff := s.videoTranscodingOff()
 	capped := false
-	var lowestEncode core.HLSRung
+	var lowestEncode, unmeasured core.HLSRung
 	for t, r := range rungs {
 		d := s.rungs[t].decision
-		if !s.adaptiveRungAdmittedLocked(t) || !s.ladderSpeedAdmittedLocked(t) {
+		if !s.adaptiveRungAdmittedLocked(t) {
 			continue
 		}
 		if s.failedRungs[t] || r.Bandwidth <= 0 || (videoOff && d.EncodesVideo(s.info)) || (s.adaptiveExcludeCopy && d.VideoCopy) {
@@ -481,6 +481,18 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 				continue
 			}
 		}
+		speed := s.ladderRungSpeedLocked(t)
+		if speed < ladderAdmissionSpeed {
+			// With a cold calibration cache, keep one ordinary startup
+			// rendition available. Unknown routes cannot form a switching
+			// set, and a route with evidence of low speed cannot bootstrap.
+			if speed == unknownLadderSpeed && (unmeasured.Bandwidth == 0 ||
+				r.Width*r.Height < unmeasured.Width*unmeasured.Height ||
+				r.Width*r.Height == unmeasured.Width*unmeasured.Height && r.Bandwidth < unmeasured.Bandwidth) {
+				unmeasured = r
+			}
+			continue
+		}
 		if capKbps > 0 && r.Bandwidth/1000 > capKbps {
 			capped = true
 			if !d.VideoCopy && (lowestEncode.Bandwidth == 0 || r.Bandwidth < lowestEncode.Bandwidth) {
@@ -492,6 +504,9 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 		if reason != "" {
 			break
 		}
+	}
+	if len(out) == 0 && lowestEncode.Bandwidth == 0 && unmeasured.Bandwidth > 0 {
+		out = append(out, unmeasured)
 	}
 	if len(out) == 0 && lowestEncode.Bandwidth > 0 {
 		// Keep one playable encode when audio and video together exceed the
@@ -512,11 +527,10 @@ func (s *Session) adaptiveRungsWithinLocked(capKbps int) ([]core.HLSRung, string
 	}
 }
 
-// AdaptiveOpeningRungs puts the variant to prime first in the capped ladder,
+// AdaptiveOpeningRungs orders the rendition the client should request first,
 // whose first entry is the highest negotiated variant.
 // When an encode is required, same-range HDR starts use a smaller rendition
 // to reduce startup work while keeping the negotiated picture format.
-// Media3 chose the higher-bitrate 720p when both 720p variants were available.
 func AdaptiveOpeningRungs(rungs []core.HLSRung) []core.HLSRung {
 	if len(rungs) < 2 {
 		return rungs

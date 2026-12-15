@@ -14,6 +14,7 @@ const (
 	slowEncodeSpeed       = 0.95
 	ladderAdmissionSpeed  = 1.3
 	ladderWithdrawalSpeed = 1.1
+	unknownLadderSpeed    = -1
 )
 
 // A sample belongs to a specific encoding workload and the load observed while
@@ -213,12 +214,19 @@ func (r *run) trackEncodeSpeed(cmd Command) {
 // Evaluate the ordinary route for this particular rendition, rather than
 // inheriting the base's speed or height. Consult calibration without starting it.
 func (s *Session) ladderSpeedAdmittedLocked(track int) bool {
+	return s.ladderRungSpeedLocked(track) >= ladderAdmissionSpeed
+}
+
+func (s *Session) ladderRungSpeedLocked(track int) float64 {
 	d := s.rungs[track].decision
 	if !d.EncodesVideo(s.info) || s.m == nil || s.liveInput {
-		return true
+		return ladderAdmissionSpeed
 	}
 	if speed, measured := s.ladderSpeeds[s.videoTrackForRung(track)]; measured {
-		return speed >= ladderWithdrawalSpeed
+		if speed >= ladderWithdrawalSpeed {
+			return max(speed, ladderAdmissionSpeed)
+		}
+		return speed
 	}
 	if d, ok := s.capacityDecisions[s.videoTrackForRung(track)]; ok {
 		return s.ladderDecisionSpeedLocked(d)
@@ -229,7 +237,7 @@ func (s *Session) ladderSpeedAdmittedLocked(track int) bool {
 	return s.ladderDecisionSpeedLocked(d)
 }
 
-func (s *Session) ladderDecisionSpeedLocked(d core.Decision) bool {
+func (s *Session) ladderDecisionSpeedLocked(d core.Decision) float64 {
 	root := s.hardware()
 	spec := runSpec{Info: s.info, Decision: d, Protocol: s.proto, AdaptiveHLS: s.adaptiveHLS}
 	for _, device := range root.devices() {
@@ -238,19 +246,21 @@ func (s *Session) ladderDecisionSpeedLocked(d core.Decision) bool {
 			continue
 		}
 		if speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec)); speed > 0 {
-			return speed >= ladderAdmissionSpeed
+			return speed
 		}
 		if key, ok := vaapiToneKeyForState(device, spec); ok {
-			return s.m.ladderToneSpeed(device, spec, key, s.id) >= ladderAdmissionSpeed
+			return s.m.ladderToneSpeed(device, spec, key, s.id)
 		}
 		// Routes without calibration retain the existing graph-based estimate
 		// until progress gives a measurement.
-		return true
+		return ladderAdmissionSpeed
 	}
 	spec.Accel, spec.Features = core.HWAccel{Name: AccelNone}, s.featuresForLocked(root)
 	if s.m.opts.hardwareOnly || graphFailure(spec) != nil {
-		return false
+		return 0
 	}
-	speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec))
-	return speed == 0 || speed >= ladderAdmissionSpeed
+	if speed := s.m.measuredEncodeSpeed(spec, continuationCommand(spec)); speed > 0 {
+		return speed
+	}
+	return ladderAdmissionSpeed
 }

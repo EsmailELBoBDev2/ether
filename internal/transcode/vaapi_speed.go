@@ -733,7 +733,10 @@ func (r vaapiSpeedResult) realTime(vulkanOff bool) bool {
 	return r.cpu >= vaapiMinimumFactor || r.gpu >= vaapiMinimumFactor && (!vulkanOff || !r.method.usesVulkan())
 }
 
-const ReasonEncoderToneMapCapacity = "encoder_tonemap_capacity"
+const (
+	ReasonEncoderToneMapCapacity           = "encoder_tonemap_capacity"
+	ReasonEncoderToneMapCalibrationPending = "encoder_tonemap_calibration_pending"
+)
 
 // ErrVAAPIToneCapacity indicates that a measured tone-map path can keep up
 // on an idle host but cannot sustain real-time output under the current load.
@@ -943,6 +946,7 @@ func (m *Manager) recordVAAPIToneFor(st *hardwareState, d *VAAPIToneDecision, lo
 	st.vaapiSpeed.last = d
 	st.vaapiSpeed.mu.Unlock()
 	once.Do(func() {
+		// Output is the resolution class of this run, not the route's limit.
 		log.Info("hardware tone-map route", "accel", st.hw.Name, "route", d.Route, "gpuMethod", d.method,
 			"output", d.Output, "cpuFactor", d.CPU, "gpuFactor", d.GPU, "cpuHardwareScale", d.Route == "cpu" && d.cpuScale,
 			"calibrationPending", d.CPU == 0 && d.GPU == 0)

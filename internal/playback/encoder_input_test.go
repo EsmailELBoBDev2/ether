@@ -262,7 +262,9 @@ func TestScopedSubtitleInputDoesNotCountAsEncoderProgress(t *testing.T) {
 		h.m.serveLoopback(w, r)
 		return w.Code
 	}
-	since := time.Now()
+	// Windows clocks can tick coarser than one fetch, so a write in the same
+	// tick as a fresh time.Now() would not count as after it.
+	since := time.Now().Add(-time.Second)
 	if got := fetch(subtitleInput, g); got != http.StatusPartialContent {
 		t.Fatalf("subtitle read status=%d", got)
 	}

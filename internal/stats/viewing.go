@@ -324,6 +324,10 @@ func (f failedOpen) matches(other failedOpen) bool {
 			other.begin.Before(f.begin.Add(refusalWindow)) && f.begin.Before(other.begin.Add(refusalWindow)))
 }
 
+func cancellationMatchesRetry(request, canceledAt time.Time) bool {
+	return !request.Before(canceledAt) && request.Before(canceledAt.Add(refusalWindow))
+}
+
 func (v *viewing) endedPart(id string) bool {
 	for _, e := range v.endedIDs {
 		if e == id {
@@ -440,13 +444,26 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	cancelKey.canceled = true
 	cancel := vs.byKey[cancelKey]
 	if refusal && canceledBeforeDelivery(p, problem) {
-		vs.detachCanceledProbe(strings.TrimPrefix(p.ID, refusalRowPrefix))
+		sessionID := strings.TrimPrefix(p.ID, refusalRowPrefix)
+		if bound := vs.bySession[sessionID]; bound != nil && bound.live[sessionID].bytes > 0 {
+			return playSnapshot{}, "", nil, false
+		}
+		vs.detachCanceledProbe(sessionID)
+		retry := vs.byKey[k]
+		retryMatches := retry != nil && cancellationMatchesRetry(cmp.Or(retry.start.requestedAt, retry.started), at)
+		if retryMatches && retry.advancedPlayback() {
+			// An attempt event can arrive after the retry already played.
+			return playSnapshot{}, "", nil, false
+		}
 		// Cancellations have their own burst, even when an actual refusal
 		// is reported for the same title and device.
 		if cancel == nil || (p.ID != cancel.row && (at.Before(cancel.started) || !at.Before(cancel.started.Add(refusalWindow)))) {
 			vs.evict()
 			cancel = &viewing{row: p.ID, k: cancelKey, started: begin, last: at, recoverCancel: &cancellationRecovery{id: p.ID}}
 			vs.byKey[cancelKey] = cancel
+		}
+		if retryMatches {
+			retry.recoverCancel = cancel.recoverCancel
 		}
 		r := cancel.refusalRecord(p, at, problem)
 		r.cancellation = cancel.recoverCancel
@@ -523,7 +540,7 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	}
 	if cancel != nil {
 		request := cmp.Or(requestedAt(p), begin)
-		if !request.Before(cancel.last) && request.Before(cancel.last.Add(refusalWindow)) &&
+		if cancellationMatchesRetry(request, cancel.last) &&
 			!v.started.Before(cancel.started) {
 			v.recoverCancel = cancel.recoverCancel
 		}

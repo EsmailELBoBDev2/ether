@@ -157,6 +157,18 @@ func canceledBeforeDelivery(p core.PlaySession, problem string) bool {
 	return outcome.State == core.AttemptCanceled
 }
 
+func (s *Service) recordCancellation(ctx context.Context, p core.PlaySession, at time.Time) error {
+	if strings.HasPrefix(p.ClientID, "channel-input/") || strings.HasPrefix(p.Client.ClientID, "channel-input/") {
+		return nil
+	}
+	at = cmp.Or(at, s.opts.Now().UTC())
+	p.StartedAt = cmp.Or(requestedAt(p), p.StartedAt, at)
+	p.AttemptOutcome = core.AttemptOutcome{State: core.AttemptCanceled, Stage: "playback", Code: "canceled"}
+	elapsed := max(0, at.Sub(p.StartedAt).Milliseconds())
+	p.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: core.AppStoppedWaiting}
+	return s.recordRefusal(ctx, p, at, core.AppStoppedWaiting)
+}
+
 // Insert a hidden marker even if the cancellation's queued write has not
 // arrived yet. The shared primary key orders concurrent writes to that row.
 func markCancellationRecovered(ctx context.Context, tx *sql.Tx, r playSnapshot) error {

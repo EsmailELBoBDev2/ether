@@ -381,7 +381,9 @@ func (s *Service) ObservePlayback(ev playback.Event) {
 		ev.Session, problem = &snapshot, ev.ConsoleReason
 	}
 	var err error
-	if ev.Kind == "refusal" {
+	if ended && canceledBeforeDelivery(*ev.Session, problem) {
+		err = s.recordCancellation(ctx, *ev.Session, ev.At)
+	} else if ev.Kind == "refusal" {
 		err = s.recordRefusal(ctx, *ev.Session, ev.At, problem)
 	} else {
 		err = s.Record(ctx, ev.Session, ended, problem)
@@ -414,12 +416,7 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 	}
 	problem = clampTimelineText(problem)
 	if ended && canceledBeforeDelivery(*p, problem) {
-		attempt := *p
-		attempt.StartedAt = cmp.Or(requestedAt(attempt), attempt.StartedAt, s.opts.Now().UTC())
-		attempt.AttemptOutcome = core.AttemptOutcome{State: core.AttemptCanceled, Stage: "playback", Code: "canceled"}
-		elapsed := max(0, s.opts.Now().Sub(attempt.StartedAt).Milliseconds())
-		attempt.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: core.AppStoppedWaiting}
-		return s.recordRefusal(ctx, attempt, s.opts.Now().UTC(), core.AppStoppedWaiting)
+		return s.recordCancellation(ctx, *p, s.opts.Now().UTC())
 	}
 	if p.Experience != nil && p.Experience.AttemptMS != nil {
 		return s.writeAttempt(ctx, p, problem)

@@ -1452,7 +1452,7 @@ func (b *broadcast) step(now time.Time) bool {
 				source.refillInput()
 			}
 		}
-		if liveProgramme && !b.bursting && !introActive && !b.current.lastFrameAt.IsZero() {
+		if liveProgramme && !introActive && !b.current.lastFrameAt.IsZero() {
 			if decoder, ok := b.current.decoder.(*providerBroadcastDecoder); ok {
 				decoder.observeDecodeRate(time.Now(), b.format.FrameTime(int64(len(b.current.frames))))
 			}

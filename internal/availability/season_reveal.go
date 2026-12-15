@@ -430,7 +430,12 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey)
 		ereq := req
 		ereq.Episode = ep.Episode
 		ereq.EpisodeTitle = ep.Title
+		ereq.EpisodeOrder = ep.EpisodeOrder
 		ereq.Released = cmp.Or(ep.EpisodeAirDate, ep.Released)
+		ereq.Anime = ep.IsAnime()
+		if detector, ok := s.d.Validator.(interface{ EpisodeDateIdentified(*core.Title) bool }); ok {
+			ereq.Daily = detector.EpisodeDateIdentified(&ep)
+		}
 		opCtx, op := s.startSpending(sctx, "search", "")
 		ectx, stop := context.WithTimeout(opCtx, seasonRevealTimeout)
 		found, err := s.d.Search(ectx, ereq)

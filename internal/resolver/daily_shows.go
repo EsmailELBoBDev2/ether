@@ -30,6 +30,16 @@ func (c *dailyShowCache) known(req core.SearchRequest, now func() time.Time) boo
 	return ok && now().Before(expires)
 }
 
+// EpisodeDateIdentified reports whether title has a date-search hint from
+// catalogue metadata or recently observed search results.
+func (s *Service) EpisodeDateIdentified(title *core.Title) bool {
+	if title == nil {
+		return false
+	}
+	req := searchRequestFor(title)
+	return req.CanSearchByAirDate() && (req.Daily || s.dailyShows.known(req, s.now))
+}
+
 // hasBroadcastMetadata uses the series labels already carried by the episode.
 func hasBroadcastMetadata(t *core.Title) bool {
 	for _, labels := range [][]string{t.Genres, t.Keywords} {

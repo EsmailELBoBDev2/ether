@@ -528,6 +528,64 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 	}
 }
 
+func TestBroadcastPinAndSavedChoiceRejectWrongDate(t *testing.T) {
+	airDate := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	title := &core.Title{
+		Key: core.EpisodeKey(42, 28, 50), Type: core.TypeEpisode, ShowTitle: "Friday Night Showcase",
+		Season: 28, Episode: 50, Released: airDate,
+	}
+	// An older pin can have parsed numbers but no saved parsed date.
+	wrong := core.Release{
+		ID: "wrong-day", Name: "Friday.Night.Showcase.S28E50.2026-05-08.1080p",
+		Protocol: core.ProtocolUsenet, Info: core.ReleaseInfo{Title: title.ShowTitle, Seasons: []int{28}, Episodes: []int{50}},
+	}
+	idx := &identityTestIndexer{}
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{Now: func() time.Time { return airDate.Add(time.Hour) }})
+	if reason := s.rememberedChoiceRejectReason(wrong, searchRequestFor(title), nil); reason != "season/episode mismatch" {
+		t.Fatalf("saved choice rejection = %q", reason)
+	}
+	if _, err := s.Pin(t.Context(), title.Key, title.ShowTitle, wrong, ""); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Resolve(t.Context(), core.ResolveRequest{Title: title, Client: webCaps()})
+	var pinErr *core.PinnedReleaseError
+	if res != nil || !errors.As(err, &pinErr) || pinErr.Reason != "season/episode mismatch" || len(idx.grabs) != 0 {
+		t.Fatalf("wrong dated pin reached playback: res=%+v err=%v grabs=%v", res, err, idx.grabs)
+	}
+}
+
+type broadcastSearchIndexer struct {
+	fakeIndexer
+	queries []core.SearchRequest
+}
+
+func (i *broadcastSearchIndexer) Search(_ context.Context, req core.SearchRequest) ([]core.Release, error) {
+	i.queries = append(i.queries, req)
+	if req.Daily {
+		return []core.Release{{ID: "wanted", Name: "Friday.Night.Showcase.S28E48.2026-12-11.1080p", Protocol: core.ProtocolUsenet}}, nil
+	}
+	return []core.Release{{ID: "old", Name: "Friday.Night.Showcase.S28E50.2026-05-08.1080p", Protocol: core.ProtocolUsenet}}, nil
+}
+
+func TestNumberedSearchLearnsAndQueriesDateOnFirstDiscovery(t *testing.T) {
+	airDate := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	title := &core.Title{
+		Key: core.EpisodeKey(42, 28, 50), Type: core.TypeEpisode, ShowTitle: "Friday Night Showcase",
+		Season: 28, Episode: 50, Released: airDate,
+	}
+	idx := &broadcastSearchIndexer{}
+	s := New(idx, fakeHealth{}, nil, testCfg(), Options{Now: func() time.Time { return airDate.Add(time.Hour) }})
+	req := s.searchRequest(t.Context(), title)
+	rows, _, err := s.searchWithNumbering(t.Context(), &req, false)
+	if err != nil || len(idx.queries) != 2 || idx.queries[0].Daily || !idx.queries[1].Daily ||
+		idx.queries[1].EffectiveEpisodeOrder().Source != core.MetadataTMDB {
+		t.Fatalf("searches = %+v, err = %v", idx.queries, err)
+	}
+	if got := s.SearchEvidenceCandidate(t.Context(), title, rows); got < 0 || rows[got].ID != "wanted" {
+		t.Fatalf("availability evidence did not select the date match: index=%d rows=%+v", got, rows)
+	}
+}
+
 func TestBroadcastTargetKeepsReleaseNumberAsAlias(t *testing.T) {
 	title := &core.Title{
 		Type: core.TypeEpisode, ShowTitle: "Normal Show", Season: 2, Episode: 5,

@@ -171,7 +171,15 @@ func EpisodeMatchesAirDateString(parsed core.ReleaseInfo, airDate string) bool {
 // Packs and absolute/cour names retain their own numbering rules.
 func DailyEpisodeDate(info core.ReleaseInfo, req core.SearchRequest) (date time.Time, applies bool) {
 	if req.Type != core.TypeEpisode || req.Season <= 0 || req.Episode <= 0 || req.Anime ||
-		req.Released.IsZero() || info.FullSeason || info.Cour != 0 || len(info.AbsoluteEpisodes) != 0 ||
+		req.Released.IsZero() {
+		return time.Time{}, false
+	}
+	return SingleBroadcastDate(info)
+}
+
+// SingleBroadcastDate reads a date from a single broadcast release.
+func SingleBroadcastDate(info core.ReleaseInfo) (date time.Time, applies bool) {
+	if info.FullSeason || info.Cour != 0 || len(info.AbsoluteEpisodes) != 0 ||
 		len(info.Seasons) > 1 || len(info.Episodes) > 1 || info.AirDate == "" {
 		return time.Time{}, false
 	}
@@ -184,9 +192,8 @@ func DailyEpisodeDateMatches(date, released time.Time) bool {
 		return false
 	}
 	day := released.UTC()
-	return date.Format(time.DateOnly) == day.Format(time.DateOnly) ||
-		date.Format(time.DateOnly) == day.AddDate(0, 0, -1).Format(time.DateOnly) ||
-		date.Format(time.DateOnly) == day.AddDate(0, 0, 1).Format(time.DateOnly)
+	midnight := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+	return date.Sub(midnight).Abs() <= 24*time.Hour
 }
 
 // ReleaseBroadcastDate reads the date from a release name when an older saved

@@ -5167,7 +5167,9 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 		rel.Target = &target
 		return rel
 	}
-	if sreq.Type != core.TypeEpisode || sreq.Episode <= 0 || seasonSplitTarget(rel, sreq) {
+	date, dated := releaseparse.ReleaseBroadcastDate(rel, sreq)
+	dateMatch := dated && releaseparse.DailyEpisodeDateMatches(date, sreq.Released)
+	if sreq.Type != core.TypeEpisode || sreq.Episode <= 0 || (!dateMatch && seasonSplitTarget(rel, sreq)) {
 		return rel
 	}
 	targetSeason, targetEpisode := releaseNumbers(rel.Info, sreq)
@@ -5176,7 +5178,7 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	}
 	aliases := core.EpisodeAliases(sreq)
 	var broadcastDate string
-	if date, dated := releaseparse.ReleaseBroadcastDate(rel, sreq); dated && releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+	if dateMatch {
 		broadcastDate = date.Format(time.DateOnly)
 		if len(rel.Info.Seasons) == 1 && len(rel.Info.Episodes) == 1 {
 			number := core.EpisodeNumber{Season: rel.Info.Seasons[0], Episode: rel.Info.Episodes[0]}

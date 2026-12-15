@@ -507,6 +507,15 @@ func speculate(ctx context.Context, e *Engine, rel *release, p *plan, pcs []piec
 	return func() { cancel(); wg.Wait() }
 }
 
+// playbackTargetBytes caps five seconds of playback without rounding down the
+// cap or overflowing when the bitrate is large.
+func playbackTargetBytes(rate, limit int64) int64 {
+	if rate > limit/5 {
+		return limit
+	}
+	return 5 * rate
+}
+
 // Size the near window for three waves of articles or four seconds of
 // measured delivery, with the existing five-second playback target as a
 // floor when a bitrate is available.
@@ -519,7 +528,7 @@ func (s *source) deliveryWindow(partSize, cap int64, slots int) int64 {
 	// Per-fetch delivery includes pool wait, so this estimates usable
 	// throughput at the current speculative concurrency.
 	measured := int64(min(float64(cap), 4*s.meter.perFetchBps()*float64(slots)))
-	playback := 5 * min(s.playRate.Load(), cap/5)
+	playback := playbackTargetBytes(s.playRate.Load(), cap)
 	return max(articleBytes, measured, playback)
 }
 
@@ -775,7 +784,7 @@ func (s *source) growAllPlayingWindows() {
 	partSize, windowCap := s.windowBudget(0)
 	// Keep the opening bitrate update's two-wave floor. Foreground reads
 	// then use deliveryWindow with their measured article throughput.
-	wantWindow := min(windowCap, max(5*min(rate, windowCap/5), 2*int64(s.raQueueLimit())*partSize))
+	wantWindow := min(windowCap, max(playbackTargetBytes(rate, windowCap), 2*int64(s.raQueueLimit())*partSize))
 	grew := false
 	s.mu.Lock()
 	if !s.closed {

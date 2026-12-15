@@ -78,9 +78,8 @@ func (s *QueryStats) WaitTimes() QueryWaitTimes {
 // ReadRows holds a checked-out connection until the caller closes the rows.
 type ReadRows struct {
 	*sql.Rows
-	conn *sql.Conn
-	gate *CatalogueReadGate
-	bulk bool
+	conn    *sql.Conn
+	release func()
 }
 
 func (r *ReadRows) Close() error {
@@ -89,9 +88,9 @@ func (r *ReadRows) Close() error {
 		_ = r.conn.Close()
 		r.conn = nil
 	}
-	if r.gate != nil {
-		r.gate.release(r.bulk)
-		r.gate = nil
+	if r.release != nil {
+		r.release()
+		r.release = nil
 	}
 	return err
 }
@@ -119,20 +118,19 @@ func QueryRead(ctx context.Context, db Querier, query string, args ...any) (*Rea
 		}
 		return &ReadRows{Rows: rows}, nil
 	}
-	bulk := gate != nil && BulkCatalogueRead(ctx)
-	conn, err := scheduledReadConn(ctx, pool, gate, bulk)
+	conn, release, err := scheduledReadConn(ctx, pool, gate)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		_ = conn.Close()
-		if gate != nil {
-			gate.release(bulk)
+		if release != nil {
+			release()
 		}
 		return nil, err
 	}
-	return &ReadRows{Rows: rows, conn: conn, gate: gate, bulk: bulk}, nil
+	return &ReadRows{Rows: rows, conn: conn, release: release}, nil
 }
 
 // ScanRead measures checkout for a single-row query, like QueryRead does for rows.
@@ -142,30 +140,33 @@ func ScanRead(ctx context.Context, db Querier, query string, args []any, dest ..
 	if !pooled || gate == nil && recorderFrom(ctx) == nil {
 		return db.QueryRowContext(ctx, query, args...).Scan(dest...)
 	}
-	bulk := gate != nil && BulkCatalogueRead(ctx)
-	conn, err := scheduledReadConn(ctx, pool, gate, bulk)
+	conn, release, err := scheduledReadConn(ctx, pool, gate)
 	if err != nil {
 		return err
 	}
-	if gate != nil {
-		defer gate.release(bulk)
+	if release != nil {
+		defer release()
 	}
 	defer conn.Close()
 	return conn.QueryRowContext(ctx, query, args...).Scan(dest...)
 }
 
-func scheduledReadConn(ctx context.Context, db *sql.DB, gate *CatalogueReadGate, bulk bool) (*sql.Conn, error) {
+func scheduledReadConn(ctx context.Context, db *sql.DB, gate *CatalogueReadGate) (*sql.Conn, func(), error) {
 	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
 		defer finish()
 	}
+	var release func()
 	if gate != nil {
-		if err := gate.acquire(ctx, bulk); err != nil {
-			return nil, err
+		var err error
+		release, err = gate.acquireRead(ctx)
+		if err != nil {
+			return nil, nil, err
 		}
 	}
 	conn, err := db.Conn(ctx)
-	if err != nil && gate != nil {
-		gate.release(bulk)
+	if err != nil && release != nil {
+		release()
+		return nil, nil, err
 	}
-	return conn, err
+	return conn, release, err
 }

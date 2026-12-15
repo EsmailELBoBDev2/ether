@@ -49,6 +49,12 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 					r = r.WithContext(frontend.WithCataloguePageAssembly(ctx, begin))
 				}
 			}
+			ctx := r.Context()
+			if sqliteReadGate != nil && surface == "jellyfin" && jellyfinReadLeaseRoute(r.URL.Path) {
+				ctx, finish := sqliteReadGate.LeaseContext(ctx)
+				defer finish()
+				r = r.WithContext(frontend.WithCatalogueReadsFinish(ctx, finish))
+			}
 			perftrace.CataloguePhase(r.Context(), "handler")
 			next.ServeHTTP(w, r)
 		})
@@ -150,4 +156,10 @@ func catalogueDeadlineRoute(surface string, r *http.Request) bool {
 func mediaBrowserCataloguePath(surface, path string) string {
 	path = strings.TrimPrefix(strings.ToLower(path), "/"+surface+"/")
 	return strings.TrimPrefix(path, "/")
+}
+
+func jellyfinReadLeaseRoute(path string) bool {
+	path = mediaBrowserCataloguePath("jellyfin", path)
+	return path == "items/latest" || strings.HasPrefix(path, "users/") &&
+		(strings.HasSuffix(path, "/items") || strings.HasSuffix(path, "/items/latest"))
 }

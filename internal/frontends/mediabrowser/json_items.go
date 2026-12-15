@@ -72,6 +72,9 @@ func beginItemPage(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (i *instance) replyItems(w http.ResponseWriter, r *http.Request, v any) {
+	if r != nil {
+		frontend.FinishCatalogueReads(r.Context())
+	}
 	if !beginItemPage(w, r) {
 		return
 	}

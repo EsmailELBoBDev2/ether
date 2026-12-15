@@ -1219,12 +1219,6 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	}
 	items := make([]any, 0, len(titles))
 	r = i.withLibraryCardArtwork(r, v, "")
-	// The default batch signs the page and parents together. Keep parent
-	// grants separate for filtered or ranked pages.
-	if listImageKinds(r) != nil || len(rankedRowRanks(r)) > 0 {
-		perftrace.CataloguePhase(r.Context(), "parent_artwork")
-		i.prefetchParentArtwork(r, titles)
-	}
 	perftrace.CataloguePhase(r.Context(), "page_facts")
 	ratingFacts := i.pageRatingFacts(r, v, titles)
 	paths := i.virtualPaths(r, v, keys)
@@ -1238,6 +1232,12 @@ func (i *instance) renderTitlePage(r *http.Request, v *frontend.Viewer, titles [
 	}
 	i.primeTitleLibraries(r, v, titles)
 	i.prefetchGenreItems(r, v, titles)
+	// The default batch signs the page and parents together. Keep parent
+	// grants separate for filtered or ranked pages.
+	if listImageKinds(r) != nil || len(rankedRowRanks(r)) > 0 {
+		perftrace.CataloguePhase(r.Context(), "parent_artwork")
+		i.prefetchParentArtwork(r, titles)
+	}
 	var rankedEditions map[frontend.RatingKey][]jellyfinEdition
 	if len(rankedRowRanks(r)) > 0 {
 		rankedEditions = make(map[frontend.RatingKey][]jellyfinEdition, len(titles))

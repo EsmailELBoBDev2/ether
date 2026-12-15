@@ -57,7 +57,7 @@ func (c *Catalog) HasBrowsable(ctx context.Context, f core.Filter) (bool, error)
 		c.cacheMu.Unlock()
 		return total, nil
 	}
-	if core.PublishedAvailability(ctx) {
+	if core.PublishedAvailability(ctx) || store.HasCatalogueReadLease(ctx) {
 		n, err := count(ctx)
 		return n != 0, err
 	}

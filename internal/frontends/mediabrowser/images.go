@@ -418,6 +418,7 @@ func primaryGridImageTag(row map[string]any) string {
 }
 
 func (i *instance) signGridImageRows(r *http.Request, titles []frontend.Title, keys []frontend.RatingKey, kinds []string) map[frontend.RatingKey]map[string]any {
+	frontend.FinishCatalogueReads(r.Context())
 	out := make(map[frontend.RatingKey]map[string]any)
 	token := authhdr.MediaBrowserToken(r)
 	if len(titles) > 0 {

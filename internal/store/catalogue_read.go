@@ -9,6 +9,15 @@ import (
 
 type catalogueReadGateKey struct{}
 type bulkCatalogueReadKey struct{}
+type catalogueReadLeaseKey struct{}
+
+type catalogueReadClass uint8
+
+const (
+	interactiveRead catalogueReadClass = iota
+	finishingRead
+	bulkRead
+)
 
 // CatalogueReadGate orders checkouts on one SQLite catalogue pool. Waiting
 // bulk statements get a guaranteed share of released slots. Interactive
@@ -21,6 +30,7 @@ type CatalogueReadGate struct {
 	bulkShare   int
 	bulkLimit   int
 	interactive list.List
+	finishing   list.List
 	bulk        list.List
 }
 
@@ -29,9 +39,9 @@ func NewCatalogueReadGate(db *sql.DB) *CatalogueReadGate {
 	return &CatalogueReadGate{
 		db:   db,
 		free: capacity,
-		// At 16 readers, bulk gets six under contention and can borrow
-		// four more. Leave the other six available to interactive work.
-		bulkShare: max(1, 3*capacity/8),
+		// Root listings are about one in six requests. Reserve that share
+		// under contention and let bulk borrow only when interactive is idle.
+		bulkShare: max(1, capacity/6),
 		bulkLimit: max(1, 5*capacity/8),
 	}
 }
@@ -57,19 +67,24 @@ func catalogueReadGate(ctx context.Context, db *sql.DB) *CatalogueReadGate {
 	return nil
 }
 
-func (g *CatalogueReadGate) acquire(ctx context.Context, bulk bool) error {
+func (g *CatalogueReadGate) acquire(ctx context.Context, class catalogueReadClass) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	bulk := class == bulkRead
 	g.mu.Lock()
-	if g.free > 0 && (!bulk || g.bulkInUse < g.bulkLimit) {
+	canBorrow := g.bulkInUse < g.bulkLimit && g.interactive.Len() == 0 && g.finishing.Len() == 0
+	if g.free > 0 && (!bulk || g.bulkInUse < g.bulkShare || canBorrow) {
 		g.takeLocked(bulk)
 		g.mu.Unlock()
 		return nil
 	}
 	queue := &g.interactive
-	if bulk {
+	switch class {
+	case bulkRead:
 		queue = &g.bulk
+	case finishingRead:
+		queue = &g.finishing
 	}
 	ready := make(chan struct{})
 	waiter := queue.PushBack(ready)
@@ -112,7 +127,10 @@ func (g *CatalogueReadGate) releaseLocked(bulk bool) {
 	}
 	// Refill the bulk share first. Above it, offer each slot to interactive
 	// readers before letting bulk borrow it up to the limit.
-	queue := &g.interactive
+	queue := &g.finishing
+	if queue.Len() == 0 {
+		queue = &g.interactive
+	}
 	serveBulk := g.bulk.Len() > 0 && g.bulkInUse < g.bulkLimit &&
 		(g.bulkInUse < g.bulkShare || queue.Len() == 0)
 	if serveBulk {
@@ -122,4 +140,88 @@ func (g *CatalogueReadGate) releaseLocked(bulk bool) {
 		g.takeLocked(serveBulk)
 		close(queue.Remove(waiter).(chan struct{}))
 	}
+}
+
+// LeaseContext lets a request keep one interactive slot across its catalogue
+// statements. Physical connections are still checked out per statement.
+func (g *CatalogueReadGate) LeaseContext(ctx context.Context) (context.Context, func()) {
+	lease := &catalogueReadLease{gate: g}
+	stop := context.AfterFunc(ctx, lease.finish)
+	return context.WithValue(ctx, catalogueReadLeaseKey{}, lease), func() {
+		stop()
+		lease.finish()
+	}
+}
+
+// HasCatalogueReadLease reports whether the request uses a local reader
+// lease. Such reads must not join work waiting for another request's slot.
+func HasCatalogueReadLease(ctx context.Context) bool {
+	_, ok := ctx.Value(catalogueReadLeaseKey{}).(*catalogueReadLease)
+	return ok
+}
+
+type catalogueReadLease struct {
+	gate     *CatalogueReadGate
+	mu       sync.Mutex
+	held     bool
+	finished bool
+	active   int
+}
+
+func (l *catalogueReadLease) acquire(ctx context.Context) (func(), error) {
+	l.mu.Lock()
+	if l.finished {
+		l.mu.Unlock()
+		// Outgoing pages may still need artwork queries. Let them finish
+		// before admitting another full listing on the released slot.
+		return l.gate.acquireStatement(ctx, finishingRead)
+	}
+	defer l.mu.Unlock()
+	if !l.held {
+		if err := l.gate.acquire(ctx, interactiveRead); err != nil {
+			return nil, err
+		}
+		l.held = true
+	}
+	l.active++
+	return l.releaseRead, nil
+}
+
+func (l *catalogueReadLease) releaseRead() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.active--
+	l.releaseIfDone()
+}
+
+func (l *catalogueReadLease) finish() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.finished = true
+	l.releaseIfDone()
+}
+
+func (l *catalogueReadLease) releaseIfDone() {
+	if l.finished && l.active == 0 && l.held {
+		l.held = false
+		l.gate.release(false)
+	}
+}
+
+func (g *CatalogueReadGate) acquireRead(ctx context.Context) (func(), error) {
+	if lease, ok := ctx.Value(catalogueReadLeaseKey{}).(*catalogueReadLease); ok && lease.gate == g {
+		return lease.acquire(ctx)
+	}
+	class := interactiveRead
+	if BulkCatalogueRead(ctx) {
+		class = bulkRead
+	}
+	return g.acquireStatement(ctx, class)
+}
+
+func (g *CatalogueReadGate) acquireStatement(ctx context.Context, class catalogueReadClass) (func(), error) {
+	if err := g.acquire(ctx, class); err != nil {
+		return nil, err
+	}
+	return func() { g.release(class == bulkRead) }, nil
 }

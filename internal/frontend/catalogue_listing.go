@@ -17,3 +17,17 @@ func BeginCataloguePageAssembly(ctx context.Context) error {
 	}
 	return nil
 }
+
+type catalogueReadsFinishKey struct{}
+
+// WithCatalogueReadsFinish attaches the release for a request's read lease.
+func WithCatalogueReadsFinish(ctx context.Context, finish func()) context.Context {
+	return context.WithValue(ctx, catalogueReadsFinishKey{}, finish)
+}
+
+// FinishCatalogueReads releases the read lease before artwork and encoding.
+func FinishCatalogueReads(ctx context.Context) {
+	if finish, ok := ctx.Value(catalogueReadsFinishKey{}).(func()); ok {
+		finish()
+	}
+}

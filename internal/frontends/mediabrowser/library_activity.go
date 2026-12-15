@@ -388,12 +388,6 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 	}
 	perftrace.CataloguePhase(r.Context(), "activity_page_facts")
 	r = i.withLibraryCardArtwork(r, viewer, "")
-	perftrace.CataloguePhase(r.Context(), "activity_artwork")
-	images := i.gridListImages(r, titles)
-	if !latest && listImageKinds(r) != nil {
-		i.prefetchParentArtwork(r, titles)
-	}
-	perftrace.CataloguePhase(r.Context(), "activity_page_facts")
 	paths := i.virtualPaths(r, viewer, keys)
 	ratingFacts := i.pageRatingFacts(r, viewer, titles)
 	i.fillSeriesTitles(r, viewer, titles)
@@ -406,6 +400,11 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		r = i.withListedVersionPage(r, titles)
 	}
 	i.primeTitleLibraries(r, viewer, titles)
+	perftrace.CataloguePhase(r.Context(), "activity_artwork")
+	images := i.gridListImages(r, titles)
+	if !latest && listImageKinds(r) != nil {
+		i.prefetchParentArtwork(r, titles)
+	}
 	items := make([]any, 0, len(titles))
 	for _, title := range titles {
 		item := i.itemDTO(r, title, states[title.Key])

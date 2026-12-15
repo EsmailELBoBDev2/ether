@@ -450,11 +450,17 @@ func (p *searchPreparation) noteSourceAnswers(ctx context.Context, round *source
 	}
 	answers := make(map[string]discoveryAnswer, len(sources))
 	for id, src := range sources {
-		if src.partial || (src.status != core.IndexerStatusAnswered && src.status != core.IndexerStatusTimedOut) {
+		if src.status != core.IndexerStatusAnswered && src.status != core.IndexerStatusTimedOut {
 			continue
 		}
 		q, found := best[id]
-		sample := discoveryAnswer{at: src.at, results: src.results, best: q, hasCandidate: found}
+		partial := src.partial || cutoff
+		// A shortened answer can show what a source found, but says
+		// nothing about what it might find with a full search.
+		if partial && !found {
+			continue
+		}
+		sample := discoveryAnswer{at: src.at, results: src.results, best: q, hasCandidate: found, partial: partial}
 		if !firstUseful.IsZero() {
 			sample.lag = src.at.Sub(firstUseful)
 		}

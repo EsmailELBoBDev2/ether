@@ -30,22 +30,19 @@ type discoveryHistoryKey struct {
 }
 
 type discoveryQuality struct {
-	stereo           bool
-	position, height int
+	rank   qualityRank
+	height int
 }
 
 func discoveryQualityOf(c candidate) discoveryQuality {
-	return discoveryQuality{c.preferredStereo, c.keys.position, c.keys.height}
+	return discoveryQuality{rank: qualityRankOf(c), height: c.keys.height}
 }
 
 func (q discoveryQuality) compare(other discoveryQuality, heightBreaksTies bool) int {
-	if q.stereo != other.stereo {
-		return -comparePreferred(q.stereo, other.stereo)
+	if order := compareQualityRank(q.rank, other.rank); order != 0 {
+		return -order
 	}
-	if q.position != other.position {
-		return cmp.Compare(q.position, other.position)
-	}
-	if q.position == 0 || heightBreaksTies {
+	if q.rank.position == 0 || heightBreaksTies {
 		return cmp.Compare(q.height, other.height)
 	}
 	return 0
@@ -56,6 +53,7 @@ type discoveryAnswer struct {
 	results      int
 	best         discoveryQuality
 	hasCandidate bool
+	partial      bool
 	lag          time.Duration // time after the first source with a ranked release
 }
 
@@ -108,6 +106,9 @@ func (s *Service) discoverySourceMayImprove(query discoveryQueryKind, id string,
 		if answer.results > 0 && answer.hasCandidate && answer.best.compare(quality, lead.audioWithinQuality) > 0 {
 			return true
 		}
+		if answer.partial {
+			continue
+		}
 		samples++
 		if answer.lag > sourceLateMargin {
 			late++
@@ -132,8 +133,7 @@ func (p *searchPreparation) atDiscoveryQualityCeiling(lead candidate) bool {
 	for i, item := range p.profile.QualityOrder {
 		var highest int
 		for _, quality := range item.Qualities {
-			_, height, _ := strings.Cut(quality, "-")
-			h, err := strconv.Atoi(height)
+			h, err := strconv.Atoi(quality[strings.LastIndexByte(quality, '-')+1:])
 			if err != nil || h <= 0 {
 				return false
 			}
@@ -158,7 +158,8 @@ func (p *searchPreparation) discoveryHandoffReady(round *sourceRound, lead candi
 	}
 	if elapsed < discoveryWindow || window != rankedSourceGrace || lead.identityWeak || lead.audioUnverified ||
 		lead.bandwidth < 0 || lead.keys.sourceBand != 0 || lead.keys.addonOrder != 0 ||
-		!p.foregroundLeadEligible(lead, core.PlaybackAudioSearch(p.ctx)) {
+		core.IsSpeculative(p.ctx) || core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx) ||
+		!p.foregroundLeadReady(lead, core.PlaybackAudioSearch(p.ctx)) {
 		return false
 	}
 	if p.atDiscoveryQualityCeiling(lead) {

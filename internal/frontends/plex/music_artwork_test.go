@@ -148,6 +148,30 @@ func TestPlexDirectMusicCoverNormalizesForMobileAndTV(t *testing.T) {
 			path:    "/library/metadata/" + kindMusicArtist().Key.String() + "/thumb/1",
 			want:    "jpeg",
 		},
+		{
+			name:    "fire tv direct webp",
+			product: "Plex for Amazon FireTV",
+			path:    "/library/metadata/" + kindMusicArtist().Key.String() + "/thumb/1",
+			want:    "jpeg",
+		},
+		{
+			name:    "apple tv direct webp",
+			product: "Plex for Apple TV",
+			path:    "/library/metadata/" + kindMusicArtist().Key.String() + "/thumb/1",
+			want:    "jpeg",
+		},
+		{
+			name:    "plexamp direct gif alternate",
+			product: "Plexamp",
+			path:    "/library/metadata/" + kindMusicAlbum().Key.String() + "/thumb/1",
+			want:    "jpeg",
+		},
+		{
+			name:    "roku direct webp",
+			product: "Plex for Roku",
+			path:    "/library/metadata/" + kindMusicArtist().Key.String() + "/thumb/1",
+			want:    "jpeg",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

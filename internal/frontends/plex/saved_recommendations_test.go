@@ -172,23 +172,20 @@ func TestPlexWebSharedViewerSavedRecommendations(t *testing.T) {
 					return img.Type == "show" && img.ImageType == "coverArt"
 				})
 				switch client.name {
-				case "Plex Web", "desktop", "Windows", "Mac", "Samsung", "LG":
-					if hasCoverArtHint {
-						t.Errorf("HTML client received a coverArt hint it cannot render")
+				case "Apple TV":
+					if wide.Metadata[0].Thumb != wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") == "" {
+						t.Errorf("Apple TV landscape row lost its wide artwork: %+v", wide)
 					}
-					if wide.Metadata[0].Thumb == wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") != "" {
-						t.Errorf("HTML client should keep portrait poster on Wide row, got thumb=%q art=%q coverArt=%q",
-							wide.Metadata[0].Thumb, wide.Metadata[0].Art, imageURL(wide.Metadata[0], "coverArt"))
+					if !hasCoverArtHint {
+						t.Errorf("Apple TV did not receive the landscape display hint")
 					}
 				default:
-					if wide.Metadata[0].Thumb != wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") == "" {
-						t.Errorf("native landscape row lost its wide artwork: %+v", wide)
+					if hasCoverArtHint {
+						t.Errorf("%s received a coverArt hint it cannot render", client.name)
 					}
-					switch client.name {
-					case "iOS", "Apple TV", "Android", "Android TV", "Google TV", "Roku":
-						if !hasCoverArtHint {
-							t.Errorf("native client did not receive the landscape display hint")
-						}
+					if wide.Metadata[0].Thumb == wide.Metadata[0].Art || imageURL(wide.Metadata[0], "coverArt") != "" {
+						t.Errorf("%s should keep portrait poster on Wide row, got thumb=%q art=%q coverArt=%q",
+							client.name, wide.Metadata[0].Thumb, wide.Metadata[0].Art, imageURL(wide.Metadata[0], "coverArt"))
 					}
 				}
 			}

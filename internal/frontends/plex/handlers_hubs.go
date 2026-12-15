@@ -1284,7 +1284,7 @@ func (s *Server) handleContinueWatching(w http.ResponseWriter, r *http.Request) 
 	sec := Section{}
 	raw := s.homeContinueDirectory(r, pr)
 	q := r.URL.Query()
-	if (splitContinueHomeScope(pr, q) || !q.Has("contentDirectoryID")) && s.movedHomeContinue(ctx, pr) {
+	if homeContinueRequest(pr, q) && s.movedHomeContinue(ctx, pr) {
 		s.write(w, r, mc)
 		return
 	}

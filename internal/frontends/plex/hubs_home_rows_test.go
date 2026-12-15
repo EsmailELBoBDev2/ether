@@ -433,20 +433,33 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 		{"/hubs?excludeContinueWatching=1", []string{"home.trending"}},
 		{"/hubs/promoted?excludeContinueWatching=1", []string{"home.trending"}},
 	} {
-		res := f.get(t, test.path, iosHomeHeaders()...)
+		res := f.get(t, test.path, jsonAccept...)
 		if got := hubIDs(t, res.Body.Bytes()); !slices.Equal(got, test.want) {
 			t.Errorf("%s = %v, want %v", test.path, got, test.want)
 		}
 	}
 
-	// These TV apps assemble Home from the dedicated deck and promoted
-	// directory, even when the desired row is in a later slot.
+	// Designer Home clients (Plex Web, Desktop, mobile, Apple TV, Android TV,
+	// Fire TV) assemble Home from the dedicated Continue Watching deck and
+	// promoted directories. When Continue Watching is moved past slot #1,
+	// empty the dedicated deck and project it as an ordinary shelf in order.
 	const projection = "contentDirectoryID=1&excludeElements=Actor,Collection&excludeFields=file,tagline"
-	products := []string{"Plex for Android (TV)", "Plex for Amazon FireTV"}
+	products := []string{
+		"Plex Web",
+		"Plex Desktop",
+		"Plex for iOS",
+		"Plex for Android (Mobile)",
+		"Plex for Apple TV",
+		"Plex for Android (TV)",
+		"Plex for Amazon FireTV",
+	}
 	for _, product := range products {
 		headers := []string{"Accept", "application/json", "X-Plex-Product", product}
-		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?"+projection, headers...).Body.Bytes()); len(got) != 0 {
-			t.Errorf("%s returned a second Continue Watching deck: %v", product, got)
+		splitTV := plexSplitContinueTV(&Request{Product: product})
+		if splitTV {
+			if got := hubIDs(t, f.get(t, "/hubs/continueWatching?"+projection, headers...).Body.Bytes()); len(got) != 0 {
+				t.Errorf("%s returned a second Continue Watching deck: %v", product, got)
+			}
 		}
 		home := projection + "&pinnedContentDirectoryID=1,2&count=20"
 		if got := hubIDs(t, f.get(t, "/hubs/continueWatching?"+home, headers...).Body.Bytes()); len(got) != 0 {
@@ -467,9 +480,17 @@ func TestHomeExcludeContinueKeepsDesignerSlots(t *testing.T) {
 			row.Metadata[0].RatingKey != fightClub.Key.String() || row.Metadata[0].ViewOffset != resume.ViewOffset.Milliseconds() {
 			t.Fatalf("%s did not return the ordinary shelf with the expected resume card", product)
 		}
-		// lab.15 logged this pins-only Home form. A request without
-		// projection flags still needs the ordinary shelf and an empty deck.
-		for _, query := range []string{"?pinnedContentDirectoryID=1", "", "?contentDirectoryID=1&excludeContinueWatching=1"} {
+		queries := []string{
+			"?pinnedContentDirectoryID=1",
+			"",
+			"?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&excludeContinueWatching=1",
+			"?contentDirectoryID=1,2&excludeContinueWatching=1",
+		}
+		if splitTV {
+			// lab.15 logged this TV Home form without explicit pins.
+			queries = append(queries, "?contentDirectoryID=1&excludeContinueWatching=1")
+		}
+		for _, query := range queries {
 			if got := hubIDs(t, f.get(t, "/hubs/promoted"+query, headers...).Body.Bytes()); len(got) < 2 || got[1] != movedContinueHubID {
 				t.Errorf("%s promoted hubs %q = %v", product, query, got)
 			}

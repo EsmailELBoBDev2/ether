@@ -179,8 +179,18 @@ func splitContinueHomeScope(pr *Request, q url.Values) bool {
 		q.Get("excludeElements") != "" && slices.Contains(fields, "file") && slices.Contains(fields, "tagline")
 }
 
+// homeContinueRequest identifies Home Continue Watching requests rather than a
+// single-library Recommended tab refresh.
+func homeContinueRequest(pr *Request, q url.Values) bool {
+	rawDir := strings.TrimSpace(q.Get("contentDirectoryID"))
+	if rawDir == "" || q.Has("pinnedContentDirectoryID") || strings.Contains(rawDir, ",") {
+		return true
+	}
+	return splitContinueHomeScope(pr, q)
+}
+
 func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {
-	if !plexSplitContinueTV(pr) {
+	if !designerHomeClient(pr) {
 		return false
 	}
 	layout, ok := s.recommender().(frontend.HomeRowPositionReader)
@@ -474,7 +484,7 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			}
 		}
-		wideOK := supportsCoverArtDisplayImage(pr)
+		wideOK := rankedCoverArt(pr)
 		applyWideCollectionArt(pr, &h)
 		if !h.RankedTop10 && wideOK && (h.PreviewOnFocus || h.Layout == frontend.RowStyleWide) {
 			h.Metadata = append([]model.Metadata(nil), h.Metadata...)
@@ -674,10 +684,10 @@ func setCardImage(images []model.Image, image model.Image) []model.Image {
 }
 
 // applyWideCollectionArt swaps collection card thumbs to landscape art only
-// on clients that support wide coverArt cards; portrait-only clients keep the
-// collection's portrait poster.
+// on Plex clients that render typed coverArt wide cards (Apple TV); other Plex
+// apps keep the collection's portrait poster.
 func applyWideCollectionArt(pr *Request, h *model.Hub) {
-	if h.Type == "collection" && h.Layout == frontend.RowStyleWide && supportsCoverArtDisplayImage(pr) {
+	if h.Type == "collection" && h.Layout == frontend.RowStyleWide && rankedCoverArt(pr) {
 		h.Directory = slices.Clone(h.Directory)
 		for n := range h.Directory {
 			if h.Directory[n].Art != "" {
@@ -687,11 +697,11 @@ func applyWideCollectionArt(pr *Request, h *model.Hub) {
 	}
 }
 
-// wideDisplayImageMeta tells clients that can read coverArt to allocate a
-// landscape card. Clients with the plex-no-coverart-display-image quirk draw
-// portrait cards from thumb, so Wide rows leave their artwork portrait.
+// wideDisplayImageMeta tells clients that render typed coverArt (Apple TV) to
+// allocate a landscape card. Other Plex apps draw portrait cards from thumb, so
+// Wide rows leave their artwork portrait.
 func wideDisplayImageMeta(pr *Request, h model.Hub) *model.Meta {
-	if len(h.Metadata) == 0 || !supportsCoverArtDisplayImage(pr) {
+	if len(h.Metadata) == 0 || !rankedCoverArt(pr) {
 		return h.Meta
 	}
 	meta := model.Meta{}

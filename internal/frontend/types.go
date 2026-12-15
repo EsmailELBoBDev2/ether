@@ -90,6 +90,9 @@ type HomeSituation = core.HomeSituation
 // observe and render them through these aliases.
 type PlaySession = core.PlaySession
 
+// SessionLivenessStopped identifies a playback session that is no longer reusable.
+const SessionLivenessStopped = core.SessionLivenessStopped
+
 // PlaybackSourceRevision identifies the active source file for reuse of
 // derived media after the host admits another play.
 func PlaybackSourceRevision(s *PlaySession) string {

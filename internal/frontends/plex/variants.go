@@ -39,7 +39,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
@@ -678,7 +677,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 			return nil, frontend.ErrUnauthorized
 		}
 		ps, _ := s.playback().Session(prior.playID)
-		if ps != nil && ps.Liveness == core.SessionLivenessStopped {
+		if ps != nil && ps.Liveness == frontend.SessionLivenessStopped {
 			ps = nil
 		}
 		if ps == nil && prior.requested.sourceRelease != "" {

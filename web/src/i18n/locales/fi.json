@@ -9440,6 +9440,7 @@
   "m_179782cd126a7a": "Valitse, mihin tämän katsojan katselutila ja jatkamiskohdat synkronoidaan.",
   "m_1798257d73583a": "Kielet",
   "m_1798a87a17a5fa": "Kun kokoelmakortti avataan Velassa",
+  "m_17994e065ad9c1": "Anna kanavien nimet siinä järjestyksessä, jossa ne näytetään.",
   "m_179a6d1339fe62": "Tietokannan siirto pysähtyi",
   "m_179bf042c3e16c": {
     "one": "Kirjoitetaan {count} odottava päivitys",
@@ -11070,6 +11071,7 @@
   "m_1bb5fa24d90bf6": "Kopioi vaihtopolku",
   "m_1bb620beb9f423": "Ether ei saa yhteyttä jaettuun tietokantaansa. Muutokset pidetään tallessa ja tallennetaan, kun se palaa.",
   "m_1bb65e264e929e": "Tekstin kontrasti: {ratio}:1",
+  "m_1bb6991c29c70c": "Nousussa palvelussa {name}",
   "m_1bb6c9d6bac9a6": {
     "one": "{count} nimike joukossa",
     "other": "{count} nimikettä joukossa"

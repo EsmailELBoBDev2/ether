@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/admin"
 	"path/filepath"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -282,7 +282,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 				}
 				var filters []core.Filter
 				for _, lib := range libraries {
-					if lib.Hidden || lib.IsPluginBacked() || !frontend.SectionAllowed(u, int(lib.ID)) ||
+					if lib.Hidden || lib.RulesBroken || lib.IsPluginBacked() || !frontend.SectionAllowed(u, int(lib.ID)) ||
 						lib.MediaType != "" && lib.MediaType != core.TypeShow ||
 						lib.Source == core.LibraryCollection && lib.CollectionID == 0 {
 						continue
@@ -290,6 +290,11 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 					filters = append(filters, libraryScopeFilter(lib, base))
 				}
 				return filters, nil
+			}, func(key string, load func() (core.Title, error)) (core.Title, error) {
+				if a.personalize == nil {
+					return load()
+				}
+				return a.personalize.MemoNetworkPresence(key, load)
 			})
 			opts := append(a.collectionOptions(cfg), cardFilter, networks, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
 			var err error

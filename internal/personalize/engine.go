@@ -1071,6 +1071,7 @@ func limitPageCards(rows []core.HomeRow, requested, assembled int) []core.HomeRo
 // new model, layout, statistics snapshot, owner rows or Continue Watching
 // change produces a new key, so entries never need invalidating.
 type memoKey struct {
+	networkPresence   string
 	page              core.PageKey
 	user              int64
 	section           core.MediaType

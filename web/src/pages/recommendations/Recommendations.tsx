@@ -3150,7 +3150,12 @@ function PageEditor({
           {settingsBody}
           {pageKey === PAGE_HOME && settingsOpen ? (
             <SaveBarHost drawerFooter={{ target: settingsFooter, onClose: closeSettings }}>
-              <ConfigSection configKey="personalize" groups={HOME_BROWSING} label={t("Home")} />
+              <ConfigSection
+                configKey="personalize"
+                groups={HOME_BROWSING}
+                label={t("Home")}
+                onSaved={() => setPreviewRefresh((revision) => revision + 1)}
+              />
             </SaveBarHost>
           ) : null}
         </div>

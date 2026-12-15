@@ -9440,6 +9440,7 @@
   "m_179782cd126a7a": "Välj vart tittarens visningsstatus och återupptagningspunkter ska synkroniseras.",
   "m_1798257d73583a": "Språk",
   "m_1798a87a17a5fa": "När ett samlingskort öppnas i Vela",
+  "m_17994e065ad9c1": "Ange nätverkens namn i den ordning de ska visas.",
   "m_179a6d1339fe62": "Databasflytten stoppades",
   "m_179bf042c3e16c": {
     "one": "Skriver {count} väntande uppdatering",
@@ -11070,6 +11071,7 @@
   "m_1bb5fa24d90bf6": "Kopiera inbytessökväg",
   "m_1bb620beb9f423": "Ether når inte sin delade databas. Ändringar hålls kvar och sparas när den är tillbaka.",
   "m_1bb65e264e929e": "Textkontrast: {ratio}:1",
+  "m_1bb6991c29c70c": "Trendigt på {name}",
   "m_1bb6c9d6bac9a6": {
     "one": "{count} titel i gruppen",
     "other": "{count} titlar i gruppen"

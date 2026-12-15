@@ -102,6 +102,7 @@ type Service struct {
 	librarySections     func(context.Context) map[int]core.MediaType
 	homeNetworkNames    func() []string
 	homeNetworkFilters  func(context.Context, *core.User) ([]core.Filter, error)
+	homeNetworkMemo     func(string, func() (core.Title, error)) (core.Title, error)
 	cardFilter          func(context.Context, *core.User, core.MediaType) (core.Filter, bool, error)
 	kinds               *KindRegistry
 	rowPlugins          func(context.Context) (map[string]EtherRowPlugin, error)
@@ -1482,6 +1483,16 @@ func (s *Service) CheckMembers(ctx context.Context, user *core.User, key core.Ra
 			wantSet[k] = true
 			wantList = append(wantList, k)
 		}
+	}
+	if key.IsHomeNetwork() {
+		card, titles, err := s.networkWindow(ctx, user, key)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, title := range titles[:min(len(titles), scanLimit)] {
+			delete(wantSet, title.Key)
+		}
+		return &card, len(wantSet) == 0, nil
 	}
 	base, section := s.collectionSection(ctx, key)
 	if key.IsEphemeral() {

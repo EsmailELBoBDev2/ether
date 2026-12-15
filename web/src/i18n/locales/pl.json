@@ -9886,6 +9886,7 @@
   "m_179782cd126a7a": "Wybierz, dokąd synchronizować stan obejrzenia i pozycje wznowienia tego widza.",
   "m_1798257d73583a": "Języki",
   "m_1798a87a17a5fa": "Przy otwieraniu karty kolekcji w Vela",
+  "m_17994e065ad9c1": "Wpisz nazwy stacji w kolejności, w jakiej mają się pojawiać.",
   "m_179a6d1339fe62": "Przenoszenie bazy danych zostało zatrzymane",
   "m_179bf042c3e16c": {
     "few": "Zapisywanie {count} wstrzymanych aktualizacji",
@@ -11587,6 +11588,7 @@
   "m_1bb5fa24d90bf6": "Kopiuj ścieżkę wymiany",
   "m_1bb620beb9f423": "Ether nie może połączyć się ze swoją wspólną bazą danych. Zmiany są wstrzymane i zostaną zapisane, gdy wróci.",
   "m_1bb65e264e929e": "Kontrast tekstu: {ratio}:1",
+  "m_1bb6991c29c70c": "Na topie w {name}",
   "m_1bb6c9d6bac9a6": {
     "few": "{count} tytuły w zbiorze",
     "many": "{count} tytułów w zbiorze",

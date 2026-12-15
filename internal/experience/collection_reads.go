@@ -73,6 +73,16 @@ func (s *Service) readCollection(ctx context.Context, viewer *core.Viewer, key c
 			return c, nil
 		}
 	}
+	if key.IsHomeNetwork() && !personal {
+		cards, err := s.PageArtworkSmartCollections(frontend.WithCollectionCardArtwork(ctx), v, []core.RatingKey{key})
+		if err != nil {
+			return core.Collection{}, err
+		}
+		if card, found := cards[key]; found {
+			return card, nil
+		}
+		return core.Collection{}, core.ErrNotFound
+	}
 	src, ok := s.d.Collections.(collectionReadSource)
 	if !ok || key.Kind() != core.KindSmart || key.IsEphemeral() {
 		return core.Collection{}, core.ErrNotFound
@@ -94,6 +104,9 @@ func (s *Service) CollectionReadItems(ctx context.Context, viewer *core.Viewer, 
 		return frontend.CollectionCardPage{}, err
 	}
 	viewer = active
+	if key.IsHomeNetwork() && !personal {
+		return s.OpenCollectionCard(ctx, viewer, key, after, offset, limit)
+	}
 	ctx = core.WithCatalogViewer(s.NoProviderWait(ctx), viewer)
 	col, err := s.readCollection(ctx, viewer, key, personal, false)
 	if err != nil {

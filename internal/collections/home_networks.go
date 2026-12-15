@@ -42,9 +42,10 @@ type homeNetwork struct {
 	names []string
 }
 
-func WithHomeNetworkCollections(names func() []string, filters func(context.Context, *core.User) ([]core.Filter, error)) Option {
+func WithHomeNetworkCollections(names func() []string, filters func(context.Context, *core.User) ([]core.Filter, error),
+	memo func(string, func() (core.Title, error)) (core.Title, error)) Option {
 	return func(s *Service) {
-		s.homeNetworkNames, s.homeNetworkFilters = names, filters
+		s.homeNetworkNames, s.homeNetworkFilters, s.homeNetworkMemo = names, filters, memo
 	}
 }
 
@@ -89,6 +90,7 @@ func (s *Service) HomeNetworkKeys() []core.RatingKey {
 }
 
 type networkFacetSource interface {
+	HomeNetworkPresent(context.Context, core.Filter, string, func(string, func() (core.Title, error)) (core.Title, error)) (core.Title, error)
 	HomeNetworkFacet(context.Context, core.Filter, string, int) ([]core.Title, error)
 }
 
@@ -99,9 +101,12 @@ func (s *Service) networkFilters(ctx context.Context, u *core.User) ([]core.Filt
 }
 
 func (s *Service) networkCard(ctx context.Context, u *core.User, n homeNetwork) (*core.Collection, error) {
+	if u == nil {
+		return nil, nil
+	}
 	return reqmemo.Do(ctx, "home-network-card:"+strconv.FormatInt(u.ID, 10)+":"+n.card.Key.String(), func() (*core.Collection, error) {
 		source, ok := s.cat.(networkFacetSource)
-		if !ok || u == nil {
+		if !ok {
 			return nil, nil
 		}
 		filters, err := s.networkFilters(ctx, u)
@@ -110,11 +115,11 @@ func (s *Service) networkCard(ctx context.Context, u *core.User, n homeNetwork) 
 		}
 		for _, f := range filters {
 			for _, name := range n.names {
-				found, err := source.HomeNetworkFacet(ctx, f, name, 1)
+				found, err := source.HomeNetworkPresent(ctx, f, name, s.homeNetworkMemo)
 				if err != nil {
 					return nil, err
 				}
-				if len(found) != 0 {
+				if found.Key != 0 {
 					return &n.card, nil
 				}
 			}
@@ -128,6 +133,7 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 	if !ok || u == nil {
 		return core.Collection{}, nil, core.ErrNotFound
 	}
+	ctx = core.WithCatalogViewer(ctx, u)
 	for _, n := range s.homeNetworks() {
 		if n.card.Key != key {
 			continue
@@ -143,6 +149,17 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 				items, err := source.HomeNetworkFacet(ctx, f, name, networkTitleWindow)
 				if err != nil {
 					return core.Collection{}, nil, err
+				}
+				if len(items) == 0 {
+					// A sparse share can have visible titles outside both
+					// ranked cohorts. Keep the same presence proof as Home.
+					item, err := source.HomeNetworkPresent(ctx, f, name, s.homeNetworkMemo)
+					if err != nil {
+						return core.Collection{}, nil, err
+					}
+					if item.Key != 0 {
+						items = []core.Title{item}
+					}
 				}
 				for _, item := range items {
 					if !seen[item.Key] {

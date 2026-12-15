@@ -2863,11 +2863,8 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 	}
 	write := s.beginSearchWrite(req)
 	defer s.endSearchWrite(write)
-	key := searchCacheKey(req) + "|rescue"
-	if req.Daily {
-		key += "|daily:" + req.Released.UTC().Format(time.DateOnly)
-	}
 	primaryKey := searchCacheKey(req)
+	key := primaryKey + "|rescue"
 	s.mu.RLock()
 	e, ok := s.searchCache[key]
 	pe, primaryOK := s.searchCache[primaryKey]
@@ -2878,7 +2875,8 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 	if primaryOK {
 		prior = append(prior, pe.private...)
 	}
-	if !req.Fresh && ok && s.now().Before(e.expires) && e.serves(req) {
+	if !req.Fresh && ok && e.req.Daily == req.Daily && s.now().Before(e.expires) && e.serves(req) &&
+		(!req.Daily || releaseparse.DailyEpisodeDateMatches(e.req.Released.UTC(), req.Released)) {
 		results := append([]core.Release(nil), e.results...)
 		if rctx, gather, owner := core.WithSearchGather(ctx); owner {
 			core.NotePrivateHashes(rctx, prior)

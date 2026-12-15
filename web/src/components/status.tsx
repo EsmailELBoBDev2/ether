@@ -64,7 +64,7 @@ export function LevelBadge({ level, label }: { level: HealthLevel; label?: strin
             ? CircleSlash
             : HelpCircle;
   return (
-    <Badge variant={variant}>
+    <Badge variant={variant} className="shrink-0 whitespace-nowrap">
       <Icon size={12} aria-hidden /> {label ?? LEVEL_LABEL[level]}
     </Badge>
   );

@@ -172,11 +172,11 @@ export function DescribeWall({
             ))}
           </div>
           <div className="absolute inset-0 flex items-center justify-center p-3 sm:p-6">
-            <div className="stage-rise max-w-lg rounded-2xl border border-border bg-surface/90 p-4 text-center shadow-lg backdrop-blur sm:p-6">
-              <span className="mx-auto flex size-11 items-center justify-center rounded-full bg-primary/15 text-primary">
+            <div className="stage-rise max-w-lg rounded-2xl border border-border bg-surface/90 p-3.5 text-center shadow-lg backdrop-blur sm:p-6">
+              <span className="mx-auto flex size-9 items-center justify-center rounded-full bg-primary/15 text-primary sm:size-11">
                 <Sparkles size={20} aria-hidden />
               </span>
-              <h3 className="mt-3 text-lg font-semibold text-fg">
+              <h3 className="mt-2 text-base font-semibold text-fg sm:mt-3 sm:text-lg">
                 {building
                   ? t("Ether is looking through your catalogue…")
                   : t("What should this collection be?")}

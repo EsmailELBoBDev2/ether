@@ -64,7 +64,7 @@ export function PageBand({
     <header className="shrink-0 border-b border-border bg-surface">
       <div className={cn(pageGutters, "space-y-2")}>
         <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 sm:min-h-14 sm:gap-x-4 sm:py-3">
-          <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2">
+          <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2 sm:flex-[1_1_12rem]">
             {leading ? <div className="shrink-0">{leading}</div> : null}
             <div className="min-w-0 space-y-1">
               <h1 className="flex items-center gap-2 text-xl font-semibold text-fg sm:text-2xl">

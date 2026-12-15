@@ -504,7 +504,7 @@ export function DebridSources({
                       })}
                     </span>
                   ) : s?.lastError ? (
-                    <span className="block truncate text-danger" title={s.lastError}>
+                    <span className="block break-words text-danger sm:truncate" title={s.lastError}>
                       {s.lastError}
                     </span>
                   ) : null}

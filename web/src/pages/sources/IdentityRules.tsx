@@ -1058,7 +1058,10 @@ export function IdentityRulesCard({
             </Badge>
           </div>
           {defaultUserAgent ? (
-            <p className="truncate font-mono text-xs text-fg-subtle" title={defaultUserAgent}>
+            <p
+              className="break-all font-mono text-xs text-fg-subtle sm:truncate"
+              title={defaultUserAgent}
+            >
               {defaultUserAgent}
             </p>
           ) : null}

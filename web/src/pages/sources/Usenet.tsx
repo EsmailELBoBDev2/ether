@@ -637,7 +637,10 @@ export function UsenetProviders({
                       ) : null}
                       {!p.enabled ? <Badge variant="secondary">{t("Disabled")}</Badge> : null}
                       {stat ? (
-                        <Badge variant={stat.state === "ok" ? "success" : "warning"}>
+                        <Badge
+                          variant={stat.state === "ok" ? "success" : "warning"}
+                          className="shrink-0 whitespace-nowrap"
+                        >
                           {stat.state === "ok"
                             ? t("Connected")
                             : stat.state != null

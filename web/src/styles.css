@@ -162,6 +162,13 @@ body {
   position: relative;
 }
 
+/* Workspace and DomainPage outer wrappers only scroll below lg / on short
+ * windows; never reserve a desktop scrollbar gutter around PageBand. */
+.domain-page,
+.workspace-scroll-root {
+  scrollbar-gutter: auto;
+}
+
 /* Phones (< 1024px) and short/landscape windows scroll the page band and body
  * together as one scroll container so headers, status strips, and tabs never
  * squeeze the content into a tiny inner scroll window. Desktop (>= 1024px and
@@ -182,6 +189,14 @@ body {
 
   .panel-head {
     position: static;
+  }
+
+  .poster-card-title {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
   }
 }
 
@@ -212,9 +227,17 @@ body {
   }
 
   .ether-drawer-panel > header {
-    flex-wrap: wrap;
-    gap: 0.5rem 0.75rem;
+    gap: 0.75rem;
     padding: 0.75rem 1rem;
+  }
+
+  .ether-drawer-panel > header:has(> div:first-child > p) {
+    align-items: flex-start;
+  }
+
+  .ether-drawer-panel > header > div:first-child {
+    flex: 1 1 0%;
+    min-width: 0;
   }
 
   .ether-drawer-panel > header button,

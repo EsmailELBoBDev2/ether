@@ -309,15 +309,17 @@ export function HealthStrip({
         <li key={h.id}>
           <Link
             to={h.href}
-            className="flex h-full items-start gap-2 rounded-xl border border-border bg-surface px-3 py-2 transition-colors hover:bg-surface-hover sm:gap-3 sm:px-4 sm:py-3"
+            className="grid h-full grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 rounded-xl border border-border bg-surface px-2.5 py-2 transition-colors hover:bg-surface-hover sm:flex sm:gap-3 sm:px-4 sm:py-3"
           >
-            <StatusDot level={h.level} className="mt-1 sm:mt-1.5" />
-            <span className="min-w-0 flex-1">
-              <span className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5 text-sm font-medium text-fg sm:flex-nowrap sm:gap-2">
-                {h.label}
-                <LevelBadge level={h.level} label={h.statusLabel} />
+            <StatusDot level={h.level} className="mt-1.5" />
+            <span className="contents sm:block sm:min-w-0 sm:flex-1">
+              <span className="contents text-sm font-medium text-fg sm:flex sm:flex-nowrap sm:items-center sm:justify-between sm:gap-2">
+                <span className="text-sm font-medium text-fg sm:contents">{h.label}</span>
+                <span className="col-span-full sm:contents">
+                  <LevelBadge level={h.level} label={h.statusLabel} />
+                </span>
               </span>
-              <span className="mt-0.5 block text-xs leading-snug text-pretty text-fg-muted max-sm:line-clamp-2">
+              <span className="col-span-full block text-xs leading-snug text-pretty text-fg-muted sm:mt-0.5">
                 {h.summary}
               </span>
             </span>

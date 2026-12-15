@@ -97,7 +97,7 @@ export function CatalogueTab({
   const [shadow, setShadow] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<{ id: string; version?: string } | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<{ id: string; updated: boolean } | null>(null);
   const [installErr, setInstallErr] = useState<string | null>(null);
 
   const loadCatalogue = useCallback(async (quiet = false, signal?: AbortSignal) => {
@@ -279,7 +279,7 @@ export function CatalogueTab({
       }>(`/plugins/${encodeURIComponent(id)}/update/check`, { method: "POST" });
       if (!check.updateAvailable) {
         await loadCatalogue(true);
-        setUpdateStatus({ id });
+        setUpdateStatus({ id, updated: false });
         return;
       }
       if (
@@ -294,7 +294,7 @@ export function CatalogueTab({
       invalidateRegistry();
       onUpdated();
       await loadCatalogue(true);
-      setUpdateStatus({ id, version: check.version });
+      setUpdateStatus({ id, updated: true });
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -648,8 +648,8 @@ export function CatalogueTab({
                   ) : null}
                   <span role="status" className="text-xs text-fg-muted empty:sr-only">
                     {updateStatus?.id === selected.id
-                      ? updateStatus.version
-                        ? t("Updated to {version}", { version: updateStatus.version })
+                      ? updateStatus.updated
+                        ? t("Updated")
                         : t("{name} is up to date", { name: selected.name })
                       : null}
                   </span>

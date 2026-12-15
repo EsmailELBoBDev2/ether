@@ -3,6 +3,7 @@ package stream
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -72,6 +73,9 @@ func TestReadAheadProductionWindowUnaffectedByCacheCap(t *testing.T) {
 	src.mu.Unlock()
 	if window != 128<<20 {
 		t.Fatalf("production read-ahead shrank to%d", window)
+	}
+	if _, share := src.readAheadShare(time.Now()); share != 128<<20 {
+		t.Fatalf("lone reader can schedule %d bytes, want 128 MiB", share)
 	}
 }
 

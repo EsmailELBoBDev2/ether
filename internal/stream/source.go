@@ -534,6 +534,33 @@ func (s *source) windowBudget(n int64) (partSize, windowCap int64) {
 	return partSize, windowCap
 }
 
+// readAheadShare divides the speculative half of the hot buffer among active
+// cursors. It is evaluated independently of the desired window so a peer
+// joining can shrink scheduling without discarding the cursor's delivery
+// target. The other half remains available for foreground reads and work
+// already in flight.
+func (s *source) readAheadShare(now time.Time) (cutoff time.Time, limit int64) {
+	cutoff = now.Add(-activeStreamWindow)
+	var readers int64
+	s.e.sources.Range(func(k, _ any) bool {
+		src := k.(*source)
+		if src.lastRead.Load() <= cutoff.UnixNano() {
+			return true
+		}
+		src.mu.Lock()
+		if !src.closed {
+			for _, c := range src.cursors {
+				if c.used.After(cutoff) {
+					readers++
+				}
+			}
+		}
+		src.mu.Unlock()
+		return true
+	})
+	return cutoff, s.e.opts.HotBufferBytes / 2 / max(1, readers)
+}
+
 // isTailProbe reports whether a small read near the end of a large media file
 // looks like a container index probe (e.g. Matroska Cues or MP4 moov) rather
 // than sequential playback covered by an existing cursor. Skipping speculative
@@ -713,7 +740,12 @@ func (s *source) growDeliveryWindow(c *cursor, n int64) {
 	grew := false
 	s.mu.Lock()
 	wantWindow = min(wantWindow, c.windowCap)
-	if !s.closed && slices.Contains(s.cursors, c) && wantWindow > c.window {
+	// Keep the bounded opening window until bitrate or subsequent sequential
+	// reads arrive. A fast header fetch alone must not expand it into the
+	// tail-probe region before the demuxer has checked the container index.
+	opening := c.requestBegin == 0 && s.plan.size >= tailProbeMinSize &&
+		c.consumed < playMinConsumed && s.playRate.Load() == 0
+	if !s.closed && !opening && slices.Contains(s.cursors, c) && wantWindow > c.window {
 		c.window = wantWindow
 		grew = true
 	}
@@ -740,8 +772,8 @@ func (s *source) growAllPlayingWindows() {
 	if !hasCursors {
 		return
 	}
-	partSize, windowCap := s.windowBudget(0)
-	wantWindow := s.deliveryWindow(partSize, windowCap, s.raQueueLimit())
+	_, windowCap := s.windowBudget(0)
+	wantWindow := 5 * min(rate, windowCap/5)
 	grew := false
 	s.mu.Lock()
 	if !s.closed {
@@ -793,6 +825,7 @@ func (s *source) pumpReadAhead() {
 		// in-flight reads alone and service it when the new window is filled.
 		slices.SortStableFunc(cursors, func(a, b *cursor) int { return b.used.Compare(a.used) })
 		s.mu.Unlock()
+		cutoff, share := s.readAheadShare(time.Now())
 		for _, c := range cursors {
 			s.mu.Lock()
 			present := false
@@ -802,12 +835,12 @@ func (s *source) pumpReadAhead() {
 					break
 				}
 			}
-			if !present || s.closed || c.blocked || c.backoffBlocked || c.verifying {
+			if !present || s.closed || !c.used.After(cutoff) || c.blocked || c.backoffBlocked || c.verifying {
 				s.mu.Unlock()
 				continue
 			}
 			from := max(c.frontier, c.next)
-			to := min(c.next+c.window, s.plan.size)
+			to := min(c.next+min(c.window, share), s.plan.size)
 			if from >= to {
 				s.mu.Unlock()
 				continue
@@ -828,10 +861,11 @@ func (s *source) pumpReadAhead() {
 // readAheadFull checks that the current read has scheduled its whole near
 // window. The pump's provisional frontier does not count.
 func (s *source) readAheadFull(c *cursor, off int64) bool {
+	cutoff, share := s.readAheadShare(time.Now())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	end := min(c.next+c.window, s.plan.size)
-	return !s.closed && c.requestBegin == off && end > c.next &&
+	end := min(c.next+min(c.window, share), s.plan.size)
+	return !s.closed && c.used.After(cutoff) && c.requestBegin == off && end > c.next &&
 		!c.blocked && !c.backoffBlocked && !c.verifying &&
 		min(c.frontier, c.scheduled) >= end && slices.Contains(s.cursors, c)
 }

@@ -797,9 +797,11 @@ function LiveTVPlacement({
   const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
   if (!placement) return null;
-  const selected = draft ?? placement.nodeId;
   const workers = (status.nodes ?? []).filter((node) => node.caps.roles?.includes("livetv"));
+  if (!placement.nodeId && workers.length === 0) return null;
+  const selected = draft ?? placement.nodeId;
   const current = workers.find((node) => node.id === placement.nodeId);
+  const online = placement.available && !cached;
   const save = async () => {
     setSaving(true);
     try {
@@ -851,10 +853,12 @@ function LiveTVPlacement({
           <div>
             <dt className="sr-only">{t("Status")}</dt>
             <dd>
-              <Badge>{placement.available && !cached ? t("Online") : t("Unavailable")}</Badge>
+              <Badge variant={online ? undefined : "warning"}>
+                {online ? t("Online") : t("Unavailable")}
+              </Badge>
             </dd>
           </div>
-          {placement.available && !cached && (
+          {online && (
             <>
               <div>
                 <dt className="text-muted">{t("Active streams")}</dt>

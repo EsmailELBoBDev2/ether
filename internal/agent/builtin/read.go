@@ -22,6 +22,28 @@ const draftPreviewTitles = 12
 
 const pluginsUnavailable = "Plugins are not available yet. They arrive with the plugin host."
 
+func backupsTool(d Deps) tools.Tool {
+	return tool(tools.Tool{
+		Name: "backup_list", Title: "Backups", ReadOnly: true,
+		Description: "List saved backups, newest first, with their dates, sizes, locations and Ether versions when known.",
+		InputSchema: schema(pPage()),
+		Execute: func(ctx context.Context, _ tools.Principal, in map[string]any) (tools.Result, error) {
+			page, size, err := pageArgs(in)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			snapshots, err := d.ListBackups(ctx)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			entries, total := paged(snapshots, page, size)
+			result := pageMeta(page, size, total)
+			result["snapshots"] = entries
+			return tools.Result{Data: result}, nil
+		},
+	})
+}
+
 func auditLogTool(store *auditlog.Store) tools.Tool {
 	return tool(tools.Tool{
 		Name: "audit_log_list", Title: "Audit log", ReadOnly: true, OpenWorld: true,

@@ -971,13 +971,11 @@ func (s *Session) finish(r *run) {
 		seg := r.next()
 		s.lastFailStderr = tail(stderr, 1500)
 		s.lastFailureAt = now
-		if !copyOpeningFailed && !copyMuxFailed && !headerRecoveryFailed {
-			s.totalFailures++
-			if s.segFailures == nil {
-				s.segFailures = make(map[int]int)
-			}
-			s.segFailures[seg]++
+		s.totalFailures++
+		if s.segFailures == nil {
+			s.segFailures = make(map[int]int)
 		}
+		s.segFailures[seg]++
 		if s.clientGoneLocked(now) {
 			s.failErr = fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 300))
 			s.inputFailed = true
@@ -1177,6 +1175,9 @@ func (s *Session) finish(r *run) {
 	seg := r.next()
 	if s.totalFailures >= maxSessionFailures || s.segFailures[seg] >= maxSegmentFailures {
 		s.failErr = fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 300))
+		if copyMuxFailed {
+			s.failErr = &core.PlaybackFileError{Cause: s.failErr}
+		}
 		if s.totalFailures >= maxSessionFailures {
 			s.sessionExhausted = true
 		}
@@ -1382,19 +1383,36 @@ func (s *Session) notifyInputFailureLocked(r *run) {
 		}
 		s.failedInputs[s.input] = true
 	}
-	if !s.liveInput && !s.isDASH() && (s.m.opts.onInputFailure != nil || s.m.opts.onFailure != nil) {
-		s.inputRecoveryPending = true
-		s.broadcastLocked()
-	}
-
 	if h := s.m.opts.onInputFailure; h != nil {
 		at, input, ferr := s.segStart(r.next()), s.input, s.failErr
-		go h(s.id, input, at, ferr)
+		s.runInputFailureHandlerLocked(func() { h(s.id, input, at, ferr) })
 	} else if h := s.m.opts.onFailure; h != nil {
 		at := s.segStart(r.next())
 		ferr := s.failErr
-		go h(s.id, at, ferr)
+		s.runInputFailureHandlerLocked(func() { h(s.id, at, ferr) })
 	}
+}
+
+func (s *Session) runInputFailureHandlerLocked(handle func()) {
+	if s.liveInput || s.isDASH() {
+		go handle()
+		return
+	}
+	s.inputRecoveryHandlers++
+	s.inputRecoveryPending = true
+	s.broadcastLocked()
+	go func() {
+		handle()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.inputRecoveryHandlers--
+		// A replacement can fail while the original handler is still
+		// walking candidates. Keep waiting until that recovery also ends.
+		if s.inputRecoveryHandlers == 0 && s.inputRecoveryPending {
+			s.inputRecoveryPending = false
+			s.broadcastLocked()
+		}
+	}()
 }
 
 // recoverCopyLocked handles a fatal packet conversion in the MP4-to-Annex-B

@@ -176,6 +176,9 @@ type sessionInput struct {
 	inputHeaders           map[string]string
 	input                  string
 
+	inputRecoveryPending  bool // keep HLS headers attached until replacement output or recovery ends
+	inputRecoveryHandlers int  // callbacks walking candidates, possibly across successive failed inputs
+
 	info                 core.MediaInfo
 	decision             core.Decision
 	softwareDecode       bool // decoder failed; retain hardware encoder
@@ -192,7 +195,6 @@ type sessionInput struct {
 	inputDiscontinuities map[int]bool
 	noPause              bool // platform cannot suspend ffmpeg
 	startupFailed        bool
-	inputRecoveryPending bool            // keep HLS headers attached until a replacement publishes
 	inputFailed          bool            // exhausted this input; HTTP retries cannot restart it
 	failedInputs         map[string]bool // inputs that exhausted encoder failure; never swap back
 	lastFailStderr       string

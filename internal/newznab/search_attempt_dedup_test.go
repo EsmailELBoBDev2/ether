@@ -3,8 +3,10 @@ package newznab
 import (
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 func TestUniqueSearchAttemptsPreservesDifferentWireQueries(t *testing.T) {
@@ -16,5 +18,26 @@ func TestUniqueSearchAttemptsPreservesDifferentWireQueries(t *testing.T) {
 	if len(got) != 3 || got[0].Encode() != generic.Encode() ||
 		got[1].Encode() != tv.Encode() || got[2].Encode() != otherCat.Encode() {
 		t.Fatalf("distinct queries in original order: got %v", got)
+	}
+}
+
+func TestDailySearchAttempts(t *testing.T) {
+	req := core.SearchRequest{
+		Type: core.TypeEpisode, Title: "Friday Night Showcase", Season: 28, Episode: 50,
+		IDs: core.IDs{TVDB: 42}, Released: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+	}
+	got := dailySearchAttempts(req, nil)
+	if len(got) != 2 {
+		t.Fatalf("attempts = %v", got)
+	}
+	if got[0].Get("t") != "tvsearch" || got[0].Get("season") != "2026" || got[0].Get("ep") != "12/11" || got[0].Get("tvdbid") != "42" {
+		t.Errorf("structured query = %v", got[0])
+	}
+	if got[1].Get("t") != "search" || got[1].Get("q") != "Friday Night Showcase 2026.12.11" {
+		t.Errorf("text query = %v", got[1])
+	}
+	req.Anime = true
+	if got := dailySearchAttempts(req, nil); len(got) != 0 {
+		t.Errorf("anime query = %v", got)
 	}
 }

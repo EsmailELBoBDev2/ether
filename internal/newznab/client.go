@@ -2559,7 +2559,7 @@ func dailySearchAttempts(req core.SearchRequest, caps *Caps) []url.Values {
 		case len(titles) > 0 && caps.allowsTVParam("q"):
 			v.Set("q", titles[0])
 		}
-		if len(v) > 3 {
+		if v.Get("tvdbid") != "" || v.Get("tmdbid") != "" || v.Get("imdbid") != "" || v.Get("q") != "" {
 			v.Set("season", date.Format("2006"))
 			v.Set("ep", date.Format("01/02"))
 			out = append(out, v)
@@ -2823,6 +2823,9 @@ func (c *Client) SearchRescue(ctx context.Context, req core.SearchRequest) ([]co
 	var daily []url.Values
 	if !packsFirst {
 		daily = dailySearchAttempts(req, caps)
+		for _, query := range daily {
+			applyDefaultSearchCats(query, cfg, caps, true, catState.mode)
+		}
 		attempts = append(daily, attempts...)
 	}
 	routeSearchAttempts(attempts, cats, usesDefaultCat, catState.mode)

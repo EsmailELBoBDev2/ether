@@ -3718,7 +3718,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 			switch {
 			case namesake && in.identityEv == "" && episodeNamesakeConflict(rel, t, sreq):
 				in.identityReason = identityAmbiguousReason("conflicting namesake audio/region", sreq, identity.animeIdentifiesTarget(t, sreq), true)
-			case corroborated && releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year) == 0 && in.identityEv == "":
+			case corroborated && episodeSeriesYearFor(rel, t, sreq) == 0 && in.identityEv == "":
 				in.identityReason = identityAmbiguousReason("shared series title (name only)", sreq, identity.animeIdentifiesTarget(t, sreq), true)
 			}
 		}
@@ -3977,7 +3977,7 @@ func (s *Service) rankPass(ctx context.Context, env rankEnv, req core.ResolveReq
 		lowBitrate := bitrateScore(sizedForEpisode(rel), t) < 0
 		upscaled := upscales.isUpscale(rel, isAnime)
 		starved := lowBitrate || upscaled
-		yearGuessed := seriesYearGuessed(rel, sreq)
+		yearGuessed := seriesYearGuessed(rel, t, sreq)
 		facts := formatFacts{starved: starved, lowBitrate: lowBitrate, viewerLanguage: langMatch, originalLanguage: titleOriginalLanguage(t), viewerSubs: hasSubs, yearDiffers: yearGuessed, pastRetention: s.pastRetention(rel, now)}
 		sc, err := s.scoreRelease(rel, profile, req.Client, t, policyResult, facts)
 		if errors.Is(err, errFormatTimeout) {
@@ -4719,7 +4719,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			return "season/episode mismatch"
 		}
 		daily := dated && (sreq.Daily || len(rel.Info.Episodes) == 0)
-		releaseYear := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
+		releaseYear := episodeSeriesYearFor(rel, t, sreq)
 		if !releaseparse.SeriesYearMatches(releaseYear, sreq.Year) &&
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
 			return "series year mismatch"
@@ -5326,7 +5326,7 @@ func episodeIdentityEvidence(rel core.Release, req core.SearchRequest) bool {
 	if conflict {
 		return false
 	}
-	year := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
+	year := episodeSeriesYearFor(rel, nil, req)
 	return matched || (year > 0 && req.Year > 0 && releaseparse.SeriesYearMatches(year, req.Year)) ||
 		releaseparse.EpisodeTitleEvidence(rel.Name, req.EpisodeTitle) ||
 		releaseparse.EpisodeMatchesAirDate(rel.Info, req.Released)

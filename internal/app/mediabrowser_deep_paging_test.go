@@ -76,6 +76,37 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 			defer a.frontends.registry.Unmount(ctx, protocol)
 			handler := inst.Handler()
 
+			t.Run("plain root page", func(t *testing.T) {
+				token, err := grants.Issue(ctx, owner.ID, nil, string(protocol), core.Device{ID: "plain-episode-page"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				uid, _ := ids.GUID(ids.User, owner.ID)
+				for _, tc := range []struct {
+					path  string
+					total int
+				}{
+					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Limit=1", len(keys)},
+					{"/Items?IncludeItemTypes=Movie,Episode&Limit=1", len(keys)},
+					{"/Items?IncludeItemTypes=Episode&Limit=1&EnableTotalRecordCount=false", 0},
+				} {
+					r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+					r.RemoteAddr = "192.0.2.20:1234"
+					r.Header.Set("Authorization", `MediaBrowser Client="TV", DeviceId="plain-episode-page", Token="`+token+`"`)
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, r)
+					var page struct {
+						Items            []struct{ ID string }
+						TotalRecordCount int
+					}
+					if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil ||
+						len(page.Items) != 1 || page.Items[0].ID != ids.RatingKeyGUID(keys[0]) ||
+						page.TotalRecordCount != tc.total {
+						t.Fatalf("%s: HTTP %d, page %+v, want one episode and total %d", tc.path, w.Code, page, tc.total)
+					}
+				}
+			})
+
 			for _, tc := range []struct {
 				name, types, sort string
 				viewer            int64

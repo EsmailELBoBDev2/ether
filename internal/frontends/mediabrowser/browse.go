@@ -1636,13 +1636,13 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			q.Offset = min(queryNonnegativeInt(r, "StartIndex", 0), maxInt-maxPageSize)
 		}
 	}
-	// The experience layer reserves zero for internal unbounded reads.
-	// A count request needs only the total from a bounded first page.
 	// Explicit episode pages can return the requested window without a
 	// catalogue count when the client has opted out of TotalRecordCount.
 	if q.Limit > 0 && slices.Contains(q.Types, frontend.TypeEpisode) {
 		q.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
 	}
+	// The experience layer reserves zero for internal unbounded reads.
+	// A count request needs only the total from a bounded first page.
 	countOnly := q.Limit == 0
 	offset := q.Offset
 	if countOnly {
@@ -1718,6 +1718,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	}
 	if countOnly {
 		i.replyItems(w, r, i.queryResult([]any{}, page.Total, offset))
+		return
+	}
+	if q.NoTotal {
+		count := false
+		i.pageWithCount(w, r, v, page, q.Offset, 0, "", &count)
 		return
 	}
 	i.page(w, r, v, page, q.Offset)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -2610,6 +2611,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
 	ctx, pending := core.WithSearchPending(ctx)
+	externalID := catalog.IsExternalTitleSearch(query)
 	findCtx, cand := ctx, s.searchCandidates(ctx, v, q)
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(ctx, cand)
@@ -2630,7 +2632,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	)
 	go func() {
 		defer close(pluginDone)
-		if q.SearchView == "" {
+		if !externalID && q.SearchView == "" {
 			pluginHits, pluginBest, pluginErr = s.pluginSearchItems(ctx, v, query, q, window)
 		}
 	}()
@@ -2670,7 +2672,11 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	}
 	confident := pluginBest >= pluginNamedScore || namesTitle(query, items)
 	var aiItems []core.Title
-	if ds, ok := s.d.Search.Vibe.Source.(core.DescriptiveSearcher); ok && s.d.Protocol != "vela" && !unified {
+	if externalID {
+		if !core.SearchOfferWork(ctx) {
+			s.ensureSearchGate().supersede(ctx, v, query)
+		}
+	} else if ds, ok := s.d.Search.Vibe.Source.(core.DescriptiveSearcher); ok && s.d.Protocol != "vela" && !unified {
 		if confident || !IsDescriptiveQuery(query, items, ds.DescriptiveSearchAvailable()) || len(types) == 0 {
 			s.ensureSearchGate().supersede(ctx, v, query)
 		} else {

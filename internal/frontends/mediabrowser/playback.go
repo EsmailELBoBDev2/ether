@@ -700,6 +700,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	autoSwitchedRelease := ""
 	capability.Client.ExplicitMaxBitrate = body.ExplicitMaxBitrate || infuseCapped
+	if infuseCapped {
+		capability.Client.PreferredSourceHeight = opts.MaxHeight
+	}
 	planBase := frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Item: key, Channel: channel, Version: version, ResolvedRelease: resolvedRelease, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: intent}
 	planCtx := r.Context()
 	if playback && channel == "" {

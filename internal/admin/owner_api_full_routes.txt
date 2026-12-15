@@ -91,7 +91,6 @@ POST /api/libraries/{id}/tabs/preview
 POST /api/libraries/{$}
 POST /api/local-folders/files/{fileId}/unmatch
 GET /api/local-folders/folders
-POST /api/local-folders/libraries
 GET /api/local-folders/needs-look
 POST /api/local-folders/needs-look/{fileId}
 GET /api/local-folders/personal
@@ -99,6 +98,7 @@ POST /api/local-folders/preview
 GET /api/local-folders/roots
 POST /api/local-folders/roots
 POST /api/local-folders/roots/{id}/edit
+POST /api/local-folders/roots/{id}/link-mount
 POST /api/local-folders/roots/{id}/remove
 POST /api/local-folders/roots/{id}/rescan
 POST /api/metadata/manual-episodes/preview

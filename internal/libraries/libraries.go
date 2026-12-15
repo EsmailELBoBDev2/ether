@@ -321,14 +321,16 @@ func (s *Service) seedBuiltins(ctx context.Context) error {
 		id        core.LibraryID
 		key, name string
 		mediaType core.MediaType
+		source    string
 		sort      int
 	}{
-		{core.LibraryMovies, "movies", "Movies", core.TypeMovie, 1},
-		{core.LibraryShows, "shows", "TV Shows", core.TypeShow, 2},
+		{core.LibraryMovies, "movies", "Movies", core.TypeMovie, TMDBMoviesSource, 1},
+		{core.LibraryShows, "shows", "TV Shows", core.TypeShow, TMDBShowsSource, 2},
 	} {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO libraries(id, key, name, source, media_type, sort, created_at, updated_at)
-VALUES(?, ?, ?, 'builtin', ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-			int64(b.id), b.key, b.name, string(b.mediaType), b.sort, now, now); err != nil {
+		sources, _ := json.Marshal([]string{b.source})
+		if _, err := tx.ExecContext(ctx, `INSERT INTO libraries(id, key, name, source, media_type, sources, sort, created_at, updated_at)
+VALUES(?, ?, ?, 'builtin', ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+			int64(b.id), b.key, b.name, string(b.mediaType), string(sources), b.sort, now, now); err != nil {
 			return err
 		}
 	}

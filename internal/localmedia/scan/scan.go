@@ -254,6 +254,8 @@ type Scanner struct {
 	// still only stat; they never read files.
 	Full bool
 
+	// RegisteredPaths supplies current persisted targets independently of watchers.
+	RegisteredPaths func(context.Context) []string
 	// LinkPaths supplies the mount permissions for the root being scanned.
 	LinkPaths func(context.Context, Root) LinkPaths
 
@@ -433,8 +435,12 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		paths = s.LinkPaths(ctx, root)
 	}
 	roots := []string{root.Path}
-	for _, registered := range s.Roots() {
-		roots = append(roots, registered.Path)
+	if s.RegisteredPaths != nil {
+		roots = append(roots, s.RegisteredPaths(ctx)...)
+	} else {
+		for _, registered := range s.Roots() {
+			roots = append(roots, registered.Path)
+		}
 	}
 	run.links = NewLinkResolver(roots, paths)
 	run.sum.Status = status

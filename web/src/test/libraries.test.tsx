@@ -302,6 +302,7 @@ describe("Libraries workspace", () => {
     ).toBeInTheDocument();
     expect(within(screen.getByRole("dialog")).queryByRole("checkbox")).not.toBeInTheDocument();
     fireEvent.click(movies);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     fireEvent.click(screen.getByRole("button", { name: /Add rules/ }));
     fireEvent.change(await screen.findByLabelText("Library name"), {
       target: { value: "Weekend films" },
@@ -373,6 +374,8 @@ describe("Libraries workspace", () => {
       within(drawer).getByRole("button", { name: "Radarr — Home server" }),
     ).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole("button", { name: "Trakt list" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(drawer).getByRole("button", { name: /Everything from this source/ }));
     const url = "https://trakt.tv/users/demo/lists/weekend";
     fireEvent.change(await screen.findByRole("textbox", { name: "Trakt list URL" }), {
       target: { value: url },

@@ -124,7 +124,7 @@ func localLibraryMatchSQL(libraryScope string) string {
 			WHERE lr.library_id=l.id AND lf.match_state='matched' AND lf.title_key<>0 AND lf.title_key=t.show_key AND lfe.season=t.season AND lfe.episode=t.episode
 		))
 	)`
-	return "(SELECT 1 FROM libraries l WHERE l.deleted=0 AND l.source='local-folders'" + libraryScope + " AND " + matched + ")"
+	return "(SELECT 1 FROM libraries l WHERE l.deleted=0 AND EXISTS(SELECT 1 FROM local_roots lr WHERE lr.library_id=l.id)" + libraryScope + " AND " + matched + ")"
 }
 
 func (c *Catalog) localLibraryMatched(ctx context.Context, key core.RatingKey, libraryScope string, args []any) bool {

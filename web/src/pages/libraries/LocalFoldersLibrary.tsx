@@ -1,33 +1,17 @@
-import { Button, EmptyState, Input, Label, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
-import {
-  ArrowUp,
-  CheckCircle2,
-  ChevronRight,
-  Film,
-  Folder,
-  FolderOpen,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
-  Video,
-} from "lucide-react";
+import { Button, EmptyState, Input, Label, toast } from "@braedonsaunders/appkit-ui";
+import { ArrowUp, CheckCircle2, ChevronRight, Film, Folder, Search, Video } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { TitleSearch } from "../../components/pickers";
 import { PosterCard } from "../../components/Poster";
-import { LevelBadge } from "../../components/status";
 import { t, tn } from "../../i18n";
 import { ApiError, errorMessage } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
-import { formatBytes, formatDate, formatNumber, parseTime, relativeTime } from "../../lib/format";
+import { formatBytes, formatDate, formatNumber, parseTime } from "../../lib/format";
 import { useAsync } from "../../lib/hooks";
 import { titlePosterURL, useTitle } from "../../lib/titles";
-import { FolderPickerDrawer } from "./LocalFoldersDrawer";
 import {
   localFoldersApi,
-  plainOfflineReason,
   splitRelPath,
   type LocalCandidate,
   type LocalFolderRoot,
@@ -102,256 +86,21 @@ function CandidateGuessCard({
   );
 }
 
-function folderScanLabel(root: LocalFolderRoot): string {
-  const progress = root.progress;
-  if (progress?.phase === "walking") return t("Looking for files…");
-  if (progress?.phase === "matching" || progress?.phase === "probing") {
-    if (progress.total > 0) {
-      const counts = {
-        done: formatNumber(progress.done, 0),
-        total: formatNumber(progress.total, 0),
-      };
-      return progress.phase === "matching"
-        ? t("Matching titles · {done} / {total} folders", counts)
-        : t("Checking file details · {done} / {total}", counts);
-    }
-    return progress.phase === "matching" ? t("Matching titles…") : t("Checking file details…");
-  }
-  const finished = parseTime(root.lastScanFinished);
-  const started = parseTime(root.lastScanStarted);
-  // Older responses only have timestamps. A current response explicitly
-  // reports idle when a job ends, even if it was interrupted.
-  if (root.progress === undefined && started && (!finished || started > finished)) {
-    return t("Scanning…");
-  }
-  return finished ? t("Last scan {time}", { time: relativeTime(finished) }) : t("Not scanned yet");
-}
-
-/** Primary tab of a Local folders library: its folders as one list. */
-export function LocalFoldersTab({
-  libraryId,
-  roots,
-  loading,
-  error,
-  addingFolder,
-  onCloseAddFolder,
-  onOpenAddFolder,
-  onReload,
-}: {
-  libraryId: number;
-  roots: LocalFolderRoot[];
-  loading: boolean;
-  error: unknown;
-  addingFolder: boolean;
-  onCloseAddFolder: () => void;
-  onOpenAddFolder: () => void;
-  onReload: () => Promise<void>;
-}) {
-  const navigate = useNavigate();
-  const [busyId, setBusyId] = useState<number | null>(null);
-  const [editingRoot, setEditingRoot] = useState<LocalFolderRoot | null>(null);
-
-  const rescan = async (root: LocalFolderRoot) => {
-    setBusyId(root.id);
-    try {
-      await localFoldersApi.rescanRoot(root.id);
-      toast.success(t("Rescan started"));
-      await onReload();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const confirmRemove = async (root: LocalFolderRoot) => {
-    const ok = await confirmDialog({
-      title: t("Remove folder?"),
-      message: t("Remove {path} from this library? Your files on disk are never touched.", {
-        path: root.path,
-      }),
-      confirmLabel: t("Remove folder"),
-      cancelLabel: t("Cancel"),
-      tone: "danger",
-    });
-    if (!ok) return;
-    setBusyId(root.id);
-    try {
-      await localFoldersApi.removeRoot(root.id);
-      toast.success(t("Folder removed"));
-      await onReload();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  return (
-    <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-5xl px-4 pb-6 pt-4 sm:px-5 lg:px-7">
-        {error ? <ErrorPanel error={error} onRetry={() => void onReload()} /> : null}
-        {loading && roots.length === 0 ? <LoadingRows rows={3} /> : null}
-        {!loading && !error && roots.length === 0 ? (
-          <EmptyState
-            icon={<FolderOpen size={22} aria-hidden />}
-            title={t("No folders yet")}
-            action={
-              <Button size="sm" onClick={onOpenAddFolder}>
-                <Plus size={14} /> {t("Add folder")}
-              </Button>
-            }
-          />
-        ) : null}
-        {roots.length > 0 ? (
-          <ul
-            aria-label={t("Library folders")}
-            className="divide-y divide-border rounded-xl border border-border bg-surface"
-          >
-            {roots.map((root) => {
-              const rowBusy = busyId === root.id;
-              return (
-                <li
-                  key={root.id}
-                  className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5"
-                >
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      {root.online ? (
-                        <FolderOpen size={18} className="shrink-0 text-fg-muted" aria-hidden />
-                      ) : (
-                        <Folder size={18} className="shrink-0 text-warning" aria-hidden />
-                      )}
-                      <span className="break-all font-medium text-fg">{root.path}</span>
-                      <LevelBadge
-                        level={root.online ? "ok" : "warn"}
-                        label={root.online ? t("Online") : t("Offline")}
-                      />
-                    </div>
-                    {!root.online ? (
-                      <p className="text-sm text-warning">
-                        {plainOfflineReason(root.offlineReason)}
-                      </p>
-                    ) : null}
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
-                      <span className={root.progress ? "font-medium text-fg" : ""}>
-                        {folderScanLabel(root)}
-                      </span>
-                      <span aria-hidden>·</span>
-                      <span>
-                        {tn(root.fileCount, "{count} file", "{count} files", {
-                          count: formatNumber(root.fileCount, 0),
-                        })}
-                      </span>
-                      <span aria-hidden>·</span>
-                      {root.needsLookCount > 0 ? (
-                        <button
-                          type="button"
-                          onClick={() => navigate(`/libraries/${libraryId}/needs-look`)}
-                          className="font-medium text-primary hover:underline"
-                        >
-                          {tn(root.needsLookCount, "{count} needs a look", "{count} need a look", {
-                            count: formatNumber(root.needsLookCount, 0),
-                          })}
-                        </button>
-                      ) : (
-                        <span>
-                          {tn(0, "{count} needs a look", "{count} need a look", {
-                            count: formatNumber(0, 0),
-                          })}
-                        </span>
-                      )}
-                      <span aria-hidden>·</span>
-                      <span className={root.unreadableCount > 0 ? "font-medium text-warning" : ""}>
-                        {tn(
-                          root.unreadableCount,
-                          "{count} unreadable file",
-                          "{count} unreadable files",
-                          { count: formatNumber(root.unreadableCount, 0) },
-                        )}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={rowBusy}
-                      onClick={() => void rescan(root)}
-                    >
-                      <RefreshCw size={13} className={rowBusy ? "animate-spin" : ""} />
-                      {t("Rescan")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={rowBusy}
-                      onClick={() => setEditingRoot(root)}
-                    >
-                      {t("Change folder")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={rowBusy}
-                      className="text-danger hover:text-danger"
-                      onClick={() => void confirmRemove(root)}
-                    >
-                      <Trash2 size={13} />
-                      {t("Remove")}
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-      </div>
-
-      <FolderPickerDrawer
-        open={addingFolder}
-        title={t("Add folder")}
-        submitLabel={t("Add folder")}
-        onClose={onCloseAddFolder}
-        onSave={async (path) => {
-          const root = await localFoldersApi.createRoot(libraryId, path);
-          void localFoldersApi.rescanRoot(root.id).catch(() => {});
-          toast.success(t("Folder added"));
-          await onReload();
-        }}
-      />
-
-      <FolderPickerDrawer
-        open={editingRoot !== null}
-        title={t("Change folder")}
-        initialPath={editingRoot?.path ?? ""}
-        submitLabel={t("Save folder")}
-        onClose={() => setEditingRoot(null)}
-        onSave={async (path) => {
-          if (!editingRoot) return;
-          const updated = await localFoldersApi.editRoot(editingRoot.id, path);
-          void localFoldersApi.rescanRoot(updated.id).catch(() => {});
-          toast.success(t("Folder updated"));
-          await onReload();
-        }}
-      />
-    </div>
-  );
-}
-
 /** Sub-tab: files below the confidence bar that need one click from the owner. */
 export function LocalNeedsLookTab({
   libraryId,
   roots,
+  rootId,
   onResolved,
 }: {
   libraryId: number;
   roots: LocalFolderRoot[];
+  rootId?: number;
   onResolved: () => Promise<void>;
 }) {
   const queue = useAsync(
-    (signal) => localFoldersApi.needsLook(libraryId, 100, signal),
-    [libraryId],
+    (signal) => localFoldersApi.needsLook(libraryId, 100, signal, rootId),
+    [libraryId, rootId],
   );
   const [busyFileId, setBusyFileId] = useState<number | null>(null);
   const [searchingFileId, setSearchingFileId] = useState<number | null>(null);
@@ -446,7 +195,7 @@ export function LocalNeedsLookTab({
 
   return (
     <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-5xl px-4 pb-6 pt-4 sm:px-5 lg:px-7">
+      <div className="mx-auto max-w-5xl pb-6">
         {queue.error ? (
           <ErrorPanel error={queue.error} onRetry={() => void queue.reload()} />
         ) : null}
@@ -454,14 +203,11 @@ export function LocalNeedsLookTab({
         {!queue.loading && !queue.error && items.length === 0 ? (
           <EmptyState
             icon={<CheckCircle2 size={22} aria-hidden />}
-            title={t("Nothing needs a look")}
+            title={t("All files matched")}
           />
         ) : null}
         {items.length > 0 ? (
-          <ul
-            aria-label={t("Files needing a look")}
-            className="divide-y divide-border rounded-xl border border-border bg-surface"
-          >
+          <ul aria-label={t("Unmatched files")} className="divide-y divide-border">
             {items.map((item) => {
               const { folder, fileName } = splitRelPath(item.relPath);
               const root = rootById.get(item.rootId);
@@ -473,43 +219,48 @@ export function LocalNeedsLookTab({
               const edit = episodeEdits[item.fileId];
 
               return (
-                <li key={item.fileId} className="space-y-4 px-4 py-4 sm:px-5 sm:py-5">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="break-all font-medium text-fg">{fileName}</p>
-                      <p className="break-all text-xs text-fg-muted">
-                        {folderDisplay}
-                        {item.size > 0 ? ` · ${formatBytes(item.size)}` : ""}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant={searching ? "secondary" : "outline"}
-                        disabled={busy}
-                        onClick={() => setSearchingFileId(searching ? null : item.fileId)}
-                      >
-                        <Search size={13} />
-                        {t("Search for it")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => void resolve(item, { type: "personal" })}
-                      >
-                        <Video size={13} />
-                        {t("It's a home video")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => void resolve(item, { type: "ignored" })}
-                      >
-                        {t("Ignore")}
-                      </Button>
-                    </div>
+                <li key={item.fileId} className="space-y-3 py-4 first:pt-0">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="overflow-x-auto font-medium text-fg">
+                      {fileName.split(/(?<=[.\/\\])/u).map((part, index) => (
+                        <Fragment key={index}>
+                          {index > 0 ? <wbr /> : null}
+                          <span className="whitespace-nowrap">{part}</span>
+                        </Fragment>
+                      ))}
+                    </p>
+                    <p className="break-all text-xs text-fg-muted">
+                      {folderDisplay}
+                      {item.size > 0 ? ` · ${formatBytes(item.size)}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant={searching ? "secondary" : "outline"}
+                      disabled={busy}
+                      onClick={() => setSearchingFileId(searching ? null : item.fileId)}
+                    >
+                      <Search size={13} />
+                      {t("Search for it")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void resolve(item, { type: "personal" })}
+                    >
+                      <Video size={13} />
+                      {t("It's a home video")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => void resolve(item, { type: "ignored" })}
+                    >
+                      {t("Ignore")}
+                    </Button>
                   </div>
 
                   {edit ? (

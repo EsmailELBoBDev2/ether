@@ -100,6 +100,14 @@ func (c *librariesConsole) handleCatalogueSources(w http.ResponseWriter, r *http
 		}
 	}
 	out = append(out, libraryCatalogueSources(libs, picker)...)
+	if local := c.app.localMediaService(); local != nil {
+		if roots, err := local.ListRoots(r.Context(), 0); err == nil {
+			for _, root := range roots {
+				out = append(out, catalogueSource{ID: core.FolderSource(root.ID), Name: root.Path, Group: "folder",
+					MediaTypes: []string{"movie", "show", string(core.TypeHomeVideo)}, Enabled: true, Health: "ok", Libraries: []catalogueLibrary{}})
+			}
+		}
+	}
 	if c.app.pluginsRT != nil && c.app.pluginsRT.mgr != nil {
 		includeDisabled := r.URL.Query().Get("includeDisabled") == "true"
 		librarySources := r.URL.Query().Get("librarySources") == "true"

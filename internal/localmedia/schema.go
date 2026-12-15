@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "github.com/braedonsaunders/ether/internal/favorites"
+	_ "github.com/braedonsaunders/ether/internal/libraries"
 	_ "github.com/braedonsaunders/ether/internal/state" // Personal watch ranks share the watch-state transaction.
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -178,6 +179,27 @@ CREATE TABLE local_node_roots (
 	const rootFileKeyVolume = `ALTER TABLE local_roots ADD COLUMN file_key_volume BIGINT NOT NULL DEFAULT 0;`
 	store.Register("localmedia", 23, rootFileKeyVolume)
 	store.RegisterDialect("localmedia", 23, store.Postgres, rootFileKeyVolume)
+	// Version 24 is localAddedSchemaVersion in local_added_schema.go.
+	const v25 = `ALTER TABLE local_roots ADD COLUMN link_mount TEXT NOT NULL DEFAULT '';
+CREATE INDEX local_personal_library_file ON local_personal(library_id, file_id);
+CREATE INDEX local_files_root_match_kind ON local_files(root_id, match_kind) WHERE match_state='matched';`
+	store.Register("localmedia", 25, v25)
+	store.RegisterDialect("localmedia", 25, store.Postgres, v25)
+	store.Register("localmedia", 26, `UPDATE libraries SET source='catalogue', sources=COALESCE((
+  SELECT json_group_array(folder) FROM (
+   SELECT 'folder:' || CAST(r.id AS TEXT) AS folder FROM local_roots r WHERE r.library_id=libraries.id ORDER BY r.id
+  )
+ ), '[]') WHERE source='local-folders';
+ UPDATE libraries SET sources=CASE WHEN media_type='show' THEN '["tmdb-tv"]' ELSE '["tmdb-movies"]' END
+ WHERE source IN ('builtin','catalogue') AND media_type IN ('movie','show') AND sources='[]';
+ CREATE INDEX local_needs_look_by_root ON local_files(root_id, updated_at DESC, id) WHERE match_state='needs_look';`)
+	store.RegisterDialect("localmedia", 26, store.Postgres, `UPDATE libraries SET source='catalogue', sources=COALESCE((
+  SELECT CAST(json_agg('folder:' || CAST(r.id AS TEXT) ORDER BY r.id) AS TEXT)
+  FROM local_roots r WHERE r.library_id=libraries.id
+ ), '[]') WHERE source='local-folders';
+ UPDATE libraries SET sources=CASE WHEN media_type='show' THEN '["tmdb-tv"]' ELSE '["tmdb-movies"]' END
+ WHERE source IN ('builtin','catalogue') AND media_type IN ('movie','show') AND sources='[]';
+ CREATE INDEX local_needs_look_by_root ON local_files(root_id, updated_at DESC, id) WHERE match_state='needs_look';`)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

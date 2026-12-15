@@ -12,113 +12,63 @@ beforeAll(async () => {
 });
 
 describe("Local folders console UI", () => {
-  it("creates a multi-folder library with browsed, Windows, and UNC paths and live preview counts", async () => {
+  it("creates a library with TMDB and folders chosen in the same drawer", async () => {
     const { fake } = renderApp("/libraries", { latencyMs: 15 });
-
     fireEvent.click(await screen.findByRole("button", { name: "New library" }, wait));
-    const picker = await screen.findByRole("dialog", { name: "New library" });
-
-    // Local folders appears under "Included with Ether" with no duplicate plugin option
-    const localBtn = await within(picker).findByRole("button", { name: /Local folders/ });
-    expect(localBtn).toBeVisible();
-    fireEvent.click(localBtn);
-
-    const drawer = await screen.findByRole("dialog", { name: "New library" });
-    expect(within(drawer).getByLabelText("Library name")).toHaveValue("");
-    expect(within(drawer).getByRole("button", { name: "Create library" })).toBeDisabled();
-
-    // Open folder browser, navigate into /srv/media/Movies, go Up to /srv/media, and choose it
-    fireEvent.click(within(drawer).getByRole("button", { name: "Browse folders" }));
-    const browserDrawer = await screen.findByRole("dialog", { name: "Choose folder" });
-    const subfolders = await within(browserDrawer).findByRole("list", { name: "Subfolders" }, wait);
-    const browseInput = within(browserDrawer).getByRole("textbox", { name: "Go to folder path" });
-    fireEvent.click(within(subfolders).getByRole("button", { name: "Movies" }));
-    await settleUi(() => expect(browseInput).toHaveValue("/srv/media/Movies"));
-    fireEvent.click(within(browserDrawer).getByRole("button", { name: "Up" }));
-    await settleUi(() => expect(browseInput).toHaveValue("/srv/media"));
-    fireEvent.click(within(browserDrawer).getByRole("button", { name: "Choose this folder" }));
-
-    const backInDrawer = await screen.findByRole("dialog", { name: "New library" });
-    expect(within(backInDrawer).getByLabelText("Library name")).toHaveValue("media");
-
-    // Live preview summary shows exact counts + unreadable count
-    const preview = await within(backInDrawer).findByRole(
-      "status",
-      { name: "Folder preview" },
-      wait,
-    );
-    await settleUi(() => {
-      expect(preview).toHaveTextContent(
-        "1,243 movies · 310 shows · 14 need a look · 3 home videos",
+    const picker = within(await screen.findByRole("dialog", { name: "New library" }));
+    fireEvent.click(await picker.findByRole("button", { name: "TMDB Movies" }));
+    for (const path of ["/srv/media/Movies", "D:\\Media\\4K", "\\\\nas\\share\\Series"]) {
+      fireEvent.click(await picker.findByRole("button", { name: "Folder on this server" }));
+      await picker.findByRole("list", { name: "Subfolders" }, wait);
+      fireEvent.change(picker.getByRole("textbox", { name: "Go to folder path" }), {
+        target: { value: path },
+      });
+      fireEvent.click(picker.getByRole("button", { name: "Add folder" }));
+      expect(await picker.findByRole("button", { name: path })).toHaveAttribute(
+        "aria-current",
+        "true",
       );
-      expect(preview).toHaveTextContent("2 files could not be read");
+    }
+    fireEvent.click(picker.getByRole("button", { name: "Continue" }));
+    fireEvent.click(picker.getByRole("button", { name: /Everything from this source/ }));
+    fireEvent.change(await screen.findByLabelText("Library name"), {
+      target: { value: "Family Media" },
     });
-
-    // Type Windows and UNC paths directly for multi-folder selection
-    const pathInput = within(backInDrawer).getByRole("textbox", { name: "Folder path" });
-    fireEvent.change(pathInput, { target: { value: "D:\\Media\\4K" } });
-    fireEvent.click(within(backInDrawer).getByRole("button", { name: "Add" }));
-
-    fireEvent.change(pathInput, { target: { value: "\\\\nas\\share\\Series" } });
-    fireEvent.keyDown(pathInput, { key: "Enter" });
-
-    // Unreadable folder surfaces a plain error notice without blocking other folders
-    fireEvent.change(pathInput, { target: { value: "/mnt/restricted" } });
-    fireEvent.click(within(backInDrawer).getByRole("button", { name: "Add" }));
-
-    const selected = within(backInDrawer).getByRole("list", { name: "Selected folders" });
-    expect(within(selected).getByText("/srv/media")).toBeVisible();
-    expect(within(selected).getByText("D:\\Media\\4K")).toBeVisible();
-    expect(within(selected).getByText("\\\\nas\\share\\Series")).toBeVisible();
-
-    await settleUi(() => {
-      expect(preview).toHaveTextContent(/Can't read \/mnt\/restricted/i);
-    });
-
-    // Remove the unreadable folder before saving
-    fireEvent.click(within(selected).getByRole("button", { name: "Remove /mnt/restricted" }));
-
-    const nameInput = within(backInDrawer).getByLabelText("Library name");
-    fireEvent.change(nameInput, { target: { value: "Family Media" } });
-    fireEvent.click(within(backInDrawer).getByRole("button", { name: "Create library" }));
-
-    // Navigates to the newly created Local folders library page
+    fireEvent.click(screen.getByRole("button", { name: "Create library" }));
     expect(
       await screen.findByRole("heading", { name: "Family Media", level: 1 }, wait),
     ).toBeVisible();
-    expect(calls(fake, "POST", "/local-folders/libraries")).toHaveLength(1);
-    const rootCalls = calls(fake, "POST", "/local-folders/roots").filter(
-      (c) => c.path === "/local-folders/roots",
-    );
-    expect(rootCalls.map((c) => (c.body as { path: string }).path)).toEqual([
-      "/srv/media",
-      "D:\\Media\\4K",
-      "\\\\nas\\share\\Series",
-    ]);
+    expect(
+      calls(fake, "POST", "/libraries").find((call) => call.path === "/libraries")?.body,
+    ).toMatchObject({
+      sources: ["tmdb-movies"],
+      folderPaths: ["/srv/media/Movies", "D:\\Media\\4K", "\\\\nas\\share\\Series"],
+    });
   });
 
   it("renders online and offline folders in one list and handles rescan, change, and safe remove confirmation", async () => {
-    const { fake } = renderApp("/libraries/12");
+    const { fake } = renderApp("/libraries/1/settings");
 
-    expect(
-      await screen.findByRole("heading", { name: "Local Media", level: 1 }, wait),
-    ).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Movies", level: 1 }, wait)).toBeVisible();
 
-    const list = await screen.findByRole("list", { name: "Library folders" }, wait);
-    const rows = within(list).getAllByRole("listitem");
+    const list = await screen.findByRole("list", { name: "Library sources" }, wait);
+    await within(list).findByText("/mnt/usb-drive/Archive", {}, wait);
+    const rows = within(list).getAllByRole("listitem").slice(1);
     expect(rows).toHaveLength(2);
 
     // Online row
     expect(rows[0]).toHaveTextContent("/srv/media/Movies");
     expect(rows[0]).toHaveTextContent("Online");
-    expect(rows[0]).toHaveTextContent("1,252 files");
-    expect(rows[0]).toHaveTextContent("3 need a look");
+    expect(rows[0]).toHaveTextContent("3 files not matched");
     expect(rows[0]).toHaveTextContent("1 unreadable file");
 
     // Offline row with plain reason
     expect(rows[1]).toHaveTextContent("/mnt/usb-drive/Archive");
     expect(rows[1]).toHaveTextContent("Offline");
-    expect(rows[1]).toHaveTextContent("Folder is empty — was a drive unplugged?");
+    expect(within(rows[1]!).getByText("Offline")).toHaveAttribute(
+      "title",
+      "Folder is empty — was a drive unplugged?",
+    );
 
     // Rescan online folder
     fireEvent.click(within(rows[0]!).getByRole("button", { name: "Rescan" }));
@@ -127,7 +77,8 @@ describe("Local folders console UI", () => {
     });
 
     // Change offline folder path
-    fireEvent.click(within(rows[1]!).getByRole("button", { name: "Change folder" }));
+    fireEvent.click(within(rows[1]!).getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Change folder" }));
     const editDrawer = await screen.findByRole("dialog", { name: "Change folder" });
     const editPath = within(editDrawer).getByRole("textbox", { name: "Go to folder path" });
     await settleUi(() => {
@@ -140,33 +91,34 @@ describe("Local folders console UI", () => {
       expect(calls(fake, "POST", "/local-folders/roots/102/edit").at(-1)?.body).toEqual({
         path: "/srv/media/4K Archive",
       });
-      expect(screen.getByRole("list", { name: "Library folders" })).toHaveTextContent(
+      expect(screen.getByRole("list", { name: "Library sources" })).toHaveTextContent(
         "/srv/media/4K Archive",
       );
     });
 
     // Remove folder shows confirmation stating files on disk are never touched
-    const updatedRows = within(screen.getByRole("list", { name: "Library folders" })).getAllByRole(
+    const updatedRows = within(screen.getByRole("list", { name: "Library sources" })).getAllByRole(
       "listitem",
     );
-    fireEvent.click(within(updatedRows[1]!).getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(updatedRows[2]!).getByRole("button", { name: "More actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
 
-    expect(await screen.findByText("Remove folder?")).toBeInTheDocument();
-    expect(screen.getByText(/Your files on disk are never touched\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Stop using.*4K Archive/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove folder", hidden: true }));
 
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/roots/102/remove")).toHaveLength(1);
       expect(
-        within(screen.getByRole("list", { name: "Library folders" })).getAllByRole("listitem"),
-      ).toHaveLength(1);
+        within(screen.getByRole("list", { name: "Library sources" })).getAllByRole("listitem"),
+      ).toHaveLength(2);
     });
   });
 
-  it("resolves Needs a look files via one-click poster guess, catalogue search, and home video", async () => {
-    const { fake } = renderApp("/libraries/12/needs-look");
+  it("resolves Needs a look files via one-click poster guess, catalogue search, home video, and episode coordinates", async () => {
+    const { fake } = renderApp("/libraries/1/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "3 files not matched" }, wait));
 
-    const queue = await screen.findByRole("list", { name: "Files needing a look" }, wait);
+    const queue = await screen.findByRole("list", { name: "Unmatched files" }, wait);
     let items = within(queue).getAllByRole("listitem");
     expect(items).toHaveLength(4);
 
@@ -182,14 +134,12 @@ describe("Local folders console UI", () => {
         candidate: { tmdb: 593, title: "Solaris", year: 1972, kind: "movie" },
       });
       expect(
-        within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole("listitem"),
+        within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem"),
       ).toHaveLength(3);
     });
 
     // Second item: use "Search for it" with reused TitleSearch
-    items = within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole(
-      "listitem",
-    );
+    items = within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem");
     fireEvent.click(within(items[0]!).getByRole("button", { name: "Search for it" }));
     const searchInput = await within(items[0]!).findByPlaceholderText(
       "Search movies and TV shows…",
@@ -206,14 +156,12 @@ describe("Local folders console UI", () => {
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/needs-look/502")).toHaveLength(1);
       expect(
-        within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole("listitem"),
+        within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem"),
       ).toHaveLength(2);
     });
 
     // Third item: mark as "It's a home video"
-    items = within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole(
-      "listitem",
-    );
+    items = within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem");
     fireEvent.click(within(items[0]!).getByRole("button", { name: "It's a home video" }));
 
     await settleUi(() => {
@@ -221,14 +169,12 @@ describe("Local folders console UI", () => {
         kind: "personal",
       });
       expect(
-        within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole("listitem"),
+        within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem"),
       ).toHaveLength(1);
     });
 
     // Fourth item: no episode numbers in the name, so the server asks for them
-    items = within(screen.getByRole("list", { name: "Files needing a look" })).getAllByRole(
-      "listitem",
-    );
+    items = within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("The.Office.Pilot.mkv");
     fireEvent.click(within(items[0]!).getAllByRole("button", { name: /The Office/ })[0]!);
     const season = await within(items[0]!).findByLabelText("Season", {}, wait);
@@ -245,13 +191,14 @@ describe("Local folders console UI", () => {
       });
     });
 
-    expect(await screen.findByText("Nothing needs a look")).toBeVisible();
+    expect(await screen.findByText("All files matched")).toBeVisible();
   });
 
   it("supports ignoring a file in Needs a look", async () => {
-    const { fake } = renderApp("/libraries/12/needs-look");
+    const { fake } = renderApp("/libraries/1/settings");
+    fireEvent.click(await screen.findByRole("button", { name: "3 files not matched" }, wait));
 
-    const queue = await screen.findByRole("list", { name: "Files needing a look" }, wait);
+    const queue = await screen.findByRole("list", { name: "Unmatched files" }, wait);
     const first = within(queue).getAllByRole("listitem")[0]!;
     fireEvent.click(within(first).getByRole("button", { name: "Ignore" }));
 
@@ -263,7 +210,8 @@ describe("Local folders console UI", () => {
   });
 
   it("browses Home videos by folder in a single list with breadcrumbs", async () => {
-    renderApp("/libraries/12/personal");
+    renderApp("/libraries/1");
+    fireEvent.click(await screen.findByRole("button", { name: "Home videos" }, wait));
 
     const list = await screen.findByRole("list", { name: "Home videos" }, wait);
     expect(within(list).getByRole("button", { name: /2025 Summer Trip/ })).toBeVisible();
@@ -283,7 +231,7 @@ describe("Local folders console UI", () => {
   });
 
   it("simplifies Local folders library settings and removes plugin-era Local folders UI", async () => {
-    const { fake } = renderApp("/libraries/12/settings");
+    const { fake } = renderApp("/libraries/1/settings");
 
     const tplRes = await fake.fetch("http://localhost/ether/api/plugins/studio/templates");
     const tplJson = (await tplRes.json()) as { templates: { id: string }[] };
@@ -293,11 +241,14 @@ describe("Local folders console UI", () => {
     const mpJson = (await mpRes.json()) as { entries: { id: string }[] };
     expect((mpJson.entries ?? []).some((p) => p.id === "community.local.folders")).toBe(false);
 
-    expect(
-      await screen.findByRole("heading", { name: "Local Media", level: 1 }, wait),
-    ).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Movies", level: 1 }, wait)).toBeVisible();
     expect(await screen.findByRole("button", { name: "Delete" }, wait)).toBeVisible();
-    await settleUi(() => expect(screen.getAllByText("Folder offline")).toHaveLength(2));
-    expect(screen.queryByText(/Titles come from/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Titles come from" })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Browse",
+      "Rules",
+      "Tabs",
+      "Settings",
+    ]);
   });
 });

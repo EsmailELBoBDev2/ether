@@ -182,7 +182,7 @@ func (a *App) authorizePersonalLibrary(ctx context.Context, viewer *core.User, l
 	} else if err != nil {
 		return nil, core.Library{}, err
 	}
-	if lib.Hidden || lib.Source != core.LibraryLocalFolders {
+	if lib.Hidden || !lib.HasFolderSources() {
 		return nil, core.Library{}, core.ErrNotFound
 	}
 	if !experience.SectionAllowed(active, int(lib.ID)) {

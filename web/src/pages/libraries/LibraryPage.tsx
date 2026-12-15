@@ -1,5 +1,5 @@
 import { Badge, Button, PageContainer, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, BookmarkPlus, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, BookmarkPlus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
@@ -25,7 +25,7 @@ import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { LibrarySettings } from "./LibrarySettings";
 import { LibraryTabsSection } from "./LibraryTabsSection";
-import { LocalFoldersTab, LocalHomeVideosTab, LocalNeedsLookTab } from "./LocalFoldersLibrary";
+import { LocalHomeVideosTab } from "./LocalFoldersLibrary";
 import { localFoldersApi } from "./localFoldersApi";
 import { PluginBrowse } from "./PluginBrowse";
 import {
@@ -140,7 +140,7 @@ function LibraryRulesTab({
   );
 }
 
-/** One library: Browse · Rules · Tabs · Settings (or Folders · Needs a look · Home videos · Settings for local-folders). */
+/** One library: Browse · Rules · Tabs · Settings. */
 export function LibraryPage() {
   return (
     <SettingsViewProvider>
@@ -154,21 +154,32 @@ function LibraryPageBody() {
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
   const [params, setParams] = useSearchParams();
-  const [addingLocalFolder, setAddingLocalFolder] = useState(false);
+  const [showHomeVideos, setShowHomeVideos] = useState(false);
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
   const { locale } = useLocale();
   const library = useAsync((signal) => librariesApi.get(id, signal, locale), [id, locale]);
   const lib = library.data?.id === id ? library.data : null;
-  const localLibraryId = lib?.source === "local-folders" ? lib.id : undefined;
-  const isLocalFolders = localLibraryId !== undefined;
+  const homeVideos = lib?.mediaType === "home-video";
+  const hasFolderSources = Boolean(lib?.sources?.some((source) => source.startsWith("folder:")));
+  const folderOnly = Boolean(
+    lib &&
+    (hasFolderSources ||
+      (lib.source === "catalogue" && (!lib.mediaType || lib.mediaType === "home-video"))) &&
+    !(lib.sources ?? []).some((s) => !s.startsWith("folder:") && !s.startsWith("local:")),
+  );
+  const localLibraryId = hasFolderSources || folderOnly ? lib?.id : undefined;
+  const localRootsKey =
+    localLibraryId === undefined
+      ? undefined
+      : `${localLibraryId}:${(lib?.sources ?? []).filter((s) => s.startsWith("folder:")).join(",")}`;
   const localRoots = useAsync(
     (signal) =>
       localLibraryId === undefined
         ? Promise.resolve([])
         : localFoldersApi.listRoots(localLibraryId, signal),
     [],
-    localLibraryId?.toString(),
+    localRootsKey,
   );
   const localSourceIds = (lib?.sources ?? [])
     .filter((source) => /^local:[1-9]\d*$/.test(source))
@@ -189,21 +200,16 @@ function LibraryPageBody() {
     },
     [localSourceKey],
   );
-  const viewingFolderStatus =
-    isLocalFolders && (!rawTab || rawTab === "folders" || rawTab === "settings");
+  const viewingFolderStatus = localLibraryId !== undefined && rawTab === "settings";
   useInterval(localRoots.reloadIfIdle, viewingFolderStatus ? 1500 : null);
   const activeTabLabel =
-    rawTab === "needs-look"
-      ? t("Needs a look")
-      : rawTab === "personal"
-        ? t("Home videos")
-        : rawTab === "rules"
-          ? t("Rules")
-          : rawTab === "tabs" && !lib?.presentations.adapterOnly
-            ? t("Tabs")
-            : rawTab === "settings"
-              ? t("Settings")
-              : null;
+    rawTab === "rules"
+      ? t("Rules")
+      : rawTab === "tabs" && !lib?.presentations.adapterOnly
+        ? t("Tabs")
+        : rawTab === "settings"
+          ? t("Settings")
+          : null;
   usePageTitle(lib ? [t("Libraries"), lib.name, activeTabLabel] : null);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const pluginRunning = Boolean(lib?.source === "plugin" && lib.sync?.running);
@@ -262,44 +268,33 @@ function LibraryPageBody() {
   const roots = localRoots.data ?? [];
   const needsLookTotal = roots.reduce((sum, r) => sum + (r.needsLookCount || 0), 0);
   let localFolderStatus: ComponentProps<typeof LevelBadge> | undefined;
-  if (isLocalFolders && localRoots.error) {
+  if (localLibraryId !== undefined && localRoots.error) {
     localFolderStatus = { level: "unknown" };
-  } else if (isLocalFolders && localRoots.data) {
-    if (roots.length === 0) {
+  } else if (localLibraryId !== undefined && localRoots.data) {
+    if (folderOnly && roots.length === 0) {
       localFolderStatus = { level: "warn", label: t("No folders yet") };
     } else if (roots.some((root) => !root.online)) {
       localFolderStatus = { level: "warn", label: t("Folder offline") };
     } else if (needsLookTotal > 0 || roots.some((root) => root.unreadableCount > 0)) {
       localFolderStatus = { level: "warn" };
-    } else {
+    } else if (roots.length > 0) {
       localFolderStatus = { level: "ok" };
     }
   }
 
-  const tabs = isLocalFolders
-    ? [
-        { key: "folders", label: t("Folders") },
-        {
-          key: "needs-look",
-          label: t("Needs a look"),
-          count: needsLookTotal > 0 ? needsLookTotal : undefined,
-        },
-        { key: "personal", label: t("Home videos") },
-        { key: "settings", label: t("Settings") },
-      ]
-    : [
-        { key: "browse", label: t("Browse") },
-        { key: "rules", label: t("Rules") },
-        ...(!lib.presentations.adapterOnly ? [{ key: "tabs", label: t("Tabs") }] : []),
-        { key: "settings", label: t("Settings") },
-      ];
-  const defaultTab = isLocalFolders ? "folders" : "browse";
+  const tabs = [
+    { key: "browse", label: t("Browse") },
+    { key: "rules", label: t("Rules") },
+    ...(!lib.presentations.adapterOnly ? [{ key: "tabs", label: t("Tabs") }] : []),
+    { key: "settings", label: t("Settings") },
+  ];
+  const defaultTab = "browse";
   const tab = tabs.some((x) => x.key === rawTab) ? rawTab! : defaultTab;
   const catalogType = lib.mediaType || "";
   const syncGuard =
     lib.source === "plugin" && !lib.sync?.running ? resolveDeleteGuard(lib.sync) : null;
   const canSaveAsCollection =
-    tab === "browse" && !isLocalFolders && lib.source !== "plugin" && hasActiveBrowseFilter(params);
+    tab === "browse" && !homeVideos && lib.source !== "plugin" && hasActiveBrowseFilter(params);
 
   return (
     <>
@@ -313,15 +308,8 @@ function LibraryPageBody() {
         titleIcon={lib.logo ? <LibrarySourceIcon library={lib} size={24} /> : undefined}
         actions={
           <>
-            {isLocalFolders ? (
-              <>
-                {localFolderStatus ? <LevelBadge {...localFolderStatus} /> : null}
-                {tab === "folders" ? (
-                  <Button size="sm" onClick={() => setAddingLocalFolder(true)}>
-                    <Plus size={14} /> {t("Add folder")}
-                  </Button>
-                ) : null}
-              </>
+            {folderOnly && localFolderStatus ? (
+              <LevelBadge {...localFolderStatus} />
             ) : lib.source === "builtin" && catalogHealth ? (
               <LevelBadge
                 level={catalogHealth.level}
@@ -353,151 +341,130 @@ function LibraryPageBody() {
           </>
         }
       >
-        {isLocalFolders ? (
-          tab === "folders" ? (
-            <LocalFoldersTab
-              libraryId={lib.id}
-              roots={roots}
-              loading={localRoots.loading}
-              error={localRoots.error}
-              addingFolder={addingLocalFolder}
-              onCloseAddFolder={() => setAddingLocalFolder(false)}
-              onOpenAddFolder={() => setAddingLocalFolder(true)}
-              onReload={async () => {
-                await Promise.all([localRoots.reload(), library.reload()]);
-              }}
-            />
-          ) : tab === "needs-look" ? (
-            <LocalNeedsLookTab
-              libraryId={lib.id}
-              roots={roots}
-              onResolved={async () => {
-                await Promise.all([localRoots.reload(), library.reload()]);
-              }}
-            />
-          ) : tab === "personal" ? (
-            <LocalHomeVideosTab libraryId={lib.id} />
-          ) : (
-            <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
-              <div className="space-y-5 px-3 py-4">
-                <LibrarySettings
+        <div className="flex min-h-0 flex-1 flex-col">
+          <PageContainer key={tab} className="space-y-6">
+            {tab === "browse" && !homeVideos && hasFolderSources ? (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setShowHomeVideos(!showHomeVideos)}
+              >
+                {showHomeVideos ? t("Browse") : t("Home videos")}
+              </Button>
+            ) : null}
+            {tab === "browse" ? (
+              homeVideos || showHomeVideos ? (
+                <LocalHomeVideosTab libraryId={lib.id} />
+              ) : lib.pluginId && lib.kindKey ? (
+                <PluginBrowse
+                  embedded
+                  key={lib.id}
                   library={lib}
-                  localFolderStatus={localFolderStatus}
-                  onSaved={() => void library.reload()}
+                  notice={
+                    lib.sync?.running ? (
+                      <div
+                        role="status"
+                        className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-fg-muted"
+                      >
+                        <RefreshCw size={13} className="animate-spin text-fg" aria-hidden />
+                        <span>
+                          {formatSyncProgress(lib.sync, lib.storedItems ?? lib.itemCount ?? 0)}
+                        </span>
+                      </div>
+                    ) : syncGuard ? (
+                      <div className="mb-3">
+                        <DeleteGuardChoice
+                          guard={syncGuard}
+                          busyAction={syncBusy}
+                          onKeep={() => void runPluginSync("keep", { keepExisting: true })}
+                          onRemoveMissing={() =>
+                            void runPluginSync("force", {
+                              force: true,
+                              fullWalk: syncGuard.source === "walk",
+                            })
+                          }
+                        />
+                      </div>
+                    ) : null
+                  }
                 />
-              </div>
-            </div>
-          )
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <PageContainer key={tab} className="space-y-6">
-              {tab === "browse" ? (
-                lib.pluginId && lib.kindKey ? (
-                  <PluginBrowse
-                    embedded
-                    key={lib.id}
-                    library={lib}
-                    notice={
-                      lib.sync?.running ? (
-                        <div
-                          role="status"
-                          className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-fg-muted"
-                        >
-                          <RefreshCw size={13} className="animate-spin text-fg" aria-hidden />
-                          <span>
-                            {formatSyncProgress(lib.sync, lib.storedItems ?? lib.itemCount ?? 0)}
-                          </span>
-                        </div>
-                      ) : syncGuard ? (
-                        <div className="mb-3">
-                          <DeleteGuardChoice
-                            guard={syncGuard}
-                            busyAction={syncBusy}
-                            onKeep={() => void runPluginSync("keep", { keepExisting: true })}
-                            onRemoveMissing={() =>
-                              void runPluginSync("force", {
-                                force: true,
-                                fullWalk: syncGuard.source === "walk",
-                              })
-                            }
-                          />
-                        </div>
-                      ) : null
-                    }
-                  />
-                ) : (
-                  <CatalogBrowser
-                    embedded
-                    headerActions={(aiSpec) => {
-                      const save =
-                        canSaveAsCollection && aiSpec !== undefined
-                          ? collectionSpecFromBrowse(params, lib, aiSpec)
-                          : null;
-                      return (
-                        <>
-                          {lib.source === "collection" && lib.collectionId ? (
-                            <Link
-                              to={editCollectionHref(String(lib.collectionId))}
-                              className="text-sm text-link underline"
+              ) : (
+                <CatalogBrowser
+                  embedded
+                  headerActions={(aiSpec) => {
+                    const save =
+                      canSaveAsCollection && aiSpec !== undefined
+                        ? collectionSpecFromBrowse(params, lib, aiSpec)
+                        : null;
+                    return (
+                      <>
+                        {lib.source === "collection" && lib.collectionId ? (
+                          <Link
+                            to={editCollectionHref(String(lib.collectionId))}
+                            className="text-sm text-link underline"
+                          >
+                            {t("Edit collection")}
+                          </Link>
+                        ) : null}
+                        {save && "spec" in save ? (
+                          <CatalogToolbarTooltip label={t("Save as collection")}>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="catalog-toolbar-icon px-2"
+                              aria-label={t("Save as collection")}
+                              onClick={() =>
+                                navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                                  state: { spec: save.spec },
+                                })
+                              }
                             >
-                              {t("Edit collection")}
-                            </Link>
-                          ) : null}
-                          {save && "spec" in save ? (
-                            <CatalogToolbarTooltip label={t("Save as collection")}>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="catalog-toolbar-icon px-2"
-                                aria-label={t("Save as collection")}
-                                onClick={() =>
-                                  navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
-                                    state: { spec: save.spec },
-                                  })
-                                }
-                              >
-                                <BookmarkPlus size={15} aria-hidden />
-                              </Button>
-                            </CatalogToolbarTooltip>
-                          ) : null}
-                        </>
-                      );
-                    }}
-                    params={params}
-                    setParams={setParams}
-                    refreshHealth={refreshDashboard}
-                    libraryScope={{
-                      id: lib.id,
-                      type: catalogType,
-                      hasLocalFiles:
-                        localSourceIds.length > 0 &&
+                              <BookmarkPlus size={15} aria-hidden />
+                            </Button>
+                          </CatalogToolbarTooltip>
+                        ) : null}
+                      </>
+                    );
+                  }}
+                  params={params}
+                  setParams={setParams}
+                  refreshHealth={refreshDashboard}
+                  libraryScope={{
+                    id: lib.id,
+                    type: catalogType,
+                    hasLocalFiles:
+                      (hasFolderSources && roots.some((root) => root.fileCount > 0)) ||
+                      (localSourceIds.length > 0 &&
                         localBrowseSources.data?.key === localSourceKey &&
-                        localBrowseSources.data.hasFiles,
-                      collectionId: lib.source === "collection" ? lib.collectionId : undefined,
-                      arrSource:
-                        lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")
-                          ? lib.sources[0].slice(4)
-                          : undefined,
-                    }}
-                  />
-                )
-              ) : tab === "rules" ? (
-                <LibraryRulesTab
-                  library={lib}
-                  mediaType={catalogType === "show" ? "show" : "movie"}
-                  onSaved={async () => {
-                    await library.reload();
-                    void refreshDashboard();
+                        localBrowseSources.data.hasFiles),
+                    collectionId: lib.source === "collection" ? lib.collectionId : undefined,
+                    arrSource:
+                      lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")
+                        ? lib.sources[0].slice(4)
+                        : undefined,
                   }}
                 />
-              ) : tab === "tabs" ? (
-                <LibraryTabsSection library={lib} onChanged={() => void library.reload()} />
-              ) : (
-                <LibrarySettings library={lib} onSaved={() => void library.reload()} />
-              )}
-            </PageContainer>
-          </div>
-        )}
+              )
+            ) : tab === "rules" ? (
+              <LibraryRulesTab
+                library={lib}
+                mediaType={catalogType === "show" ? "show" : "movie"}
+                onSaved={async () => {
+                  await library.reload();
+                  void refreshDashboard();
+                }}
+              />
+            ) : tab === "tabs" ? (
+              <LibraryTabsSection library={lib} onChanged={() => void library.reload()} />
+            ) : (
+              <LibrarySettings
+                library={lib}
+                localFolderStatus={localFolderStatus}
+                onSaved={() => void Promise.all([library.reload(), localRoots.reload()])}
+              />
+            )}
+          </PageContainer>
+        </div>
       </Workspace>
     </>
   );

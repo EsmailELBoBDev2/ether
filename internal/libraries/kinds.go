@@ -15,6 +15,7 @@ func CatalogueKinds() []CatalogueKind {
 	return []CatalogueKind{
 		{Key: core.TypeMovie, Label: "Movies"},
 		{Key: core.TypeShow, Label: "TV shows"},
+		{Key: core.TypeHomeVideo, Label: "Home videos"},
 	}
 }
 

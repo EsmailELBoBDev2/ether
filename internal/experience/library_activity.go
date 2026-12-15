@@ -223,9 +223,9 @@ func (s *Service) latestFromLibrary(ctx context.Context, v *core.User, lib core.
 	}
 	baseFilter := s.libraryBrowseFilter(ctx, v, lib, core.Filter{
 		KnownAddedDate:  true,
-		SaferPlexRating: lib.Source == core.LibraryLocalFolders && core.PlexSaferRating(ctx),
+		SaferPlexRating: lib.FolderOnly() && core.PlexSaferRating(ctx),
 	})
-	if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+	if lib.ArrBacked() || lib.FolderOnly() {
 		ctx = core.WithLibraryVisibilityScope(ctx, baseFilter)
 	}
 	if mt == "" {
@@ -271,7 +271,7 @@ func (s *Service) latestFromMixedLibrary(ctx context.Context, v *core.User, lib 
 	wantMovies := unrestricted || containsMediaType(qTypes.Types, core.TypeMovie)
 	wantShows := (unrestricted && group) || containsMediaType(qTypes.Types, core.TypeShow)
 	wantEpisodes := (unrestricted && !group) || containsMediaType(qTypes.Types, core.TypeEpisode)
-	wantPersonal := scopedToLibrary && lib.Source == core.LibraryLocalFolders && s.d.LocalPersonal != nil &&
+	wantPersonal := scopedToLibrary && lib.HasFolderSources() && s.d.LocalPersonal != nil &&
 		(unrestricted || wantsPersonalUnservedType(qTypes.UnservedTypes) || (!qTypes.MediaBrowserTypes && containsMediaType(qTypes.Types, core.TypeMovie)))
 
 	var out []frontend.LatestItem
@@ -719,7 +719,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			return frontend.ActivityPage{TotalExact: true}, nil
 		}
 		lib = &Library{ID: int(storedLib.ID), Name: storedLib.Name, Type: mt, Virtual: true}
-		if storedLib.ArrBacked() || storedLib.Source == core.LibraryLocalFolders {
+		if storedLib.ArrBacked() || storedLib.FolderOnly() {
 			ctx = core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, v, storedLib, core.Filter{}))
 		}
 	} else {
@@ -921,7 +921,7 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			}
 			libraryID = int(lib.ID)
 			subset = libraryIsRuleSubset(lib)
-			childMembership = lib.ArrBacked() || lib.Source == core.LibraryLocalFolders
+			childMembership = lib.ArrBacked() || lib.FolderOnly()
 		} else {
 			lib, err := s.activityLibrary(v, viewID)
 			if err != nil {

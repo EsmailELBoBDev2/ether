@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -22,6 +23,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/frontendadapter"
@@ -205,7 +207,7 @@ func consoleKindPresentationInput(decl plugins.MediaKindMeta) libraries.KindPres
 }
 
 func (c *librariesConsole) resolveLibraryPresentations(ctx context.Context, lib core.Library, kind *plugins.MediaKindMeta) core.ResolvedPresentations {
-	if lib.Source == core.LibraryLocalFolders {
+	if lib.FolderOnly() && lib.MediaType == "" {
 		return libraries.ResolveLocalFoldersPresentations(lib.Present, lib.PresentOverrides)
 	}
 	if lib.IsPluginBacked() {
@@ -385,14 +387,22 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 				dto.Logo = c.app.pluginsRT.mgr.CatalogueIconURL(ctx, rec, lib.KindKey)
 			}
 		}
-	case lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection || lib.Source == core.LibraryLocalFolders:
+	case lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection:
 		scope := libraryScopeFilter(lib, core.Filter{})
-		if lib.Source == core.LibraryLocalFolders {
+		if lib.HasFolderSources() || lib.FolderOnly() {
 			if local := c.app.localMediaService(); local != nil {
 				if count, err := local.LibraryFileCount(ctx, lib.ID); err == nil {
 					dto.FileCount = &count
 				}
-				if !emptyByPolicy && c.app.catalog != nil && len(scope.ExtraRules) == 0 &&
+				if lib.MediaType == core.TypeHomeVideo {
+					if emptyByPolicy {
+						dto.setVisibleCount(0, false)
+					} else if count, err := local.CountPersonalItems(ctx, lib.ID); err == nil {
+						dto.setVisibleCount(count, false)
+					}
+					break
+				}
+				if lib.FolderOnly() && !emptyByPolicy && c.app.catalog != nil && len(scope.ExtraRules) == 0 &&
 					(scope.ExtraFallback == "" || scope.ExtraFallback == "show") &&
 					c.app.catalog.AllowsLocalTitleRanks(scope, core.CatalogViewerID(ctx)) {
 					if count, err := local.CountMatchedTitles(ctx, lib.ID, scope.Type); err == nil {
@@ -401,6 +411,9 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 					}
 				}
 			}
+		}
+		if lib.MediaType == core.TypeHomeVideo {
+			break
 		}
 		if emptyByPolicy {
 			dto.setVisibleCount(0, false)
@@ -448,17 +461,14 @@ func (dto *libraryDTO) setVisibleCount(n int, pending bool) {
 func libraryScopeFilter(lib core.Library, req core.Filter) core.Filter {
 	f := req
 	f.LocalOnly = true
-	f.CatalogueSources = lib.Sources
-	if lib.Source == core.LibraryLocalFolders {
-		f.CatalogueSources = []string{core.LocalCatalogueSource(lib.ID)}
-	}
-	if lib.Source == core.LibraryCatalog && !lib.ArrBacked() {
+	f.CatalogueSources = lib.BrowseSources()
+	if lib.Source == core.LibraryCatalog && !lib.ArrBacked() && !lib.FolderOnly() {
 		f.ManualLibraryID = lib.ID
 	}
 	if lib.MediaType != "" {
 		f.Type = lib.MediaType
 	}
-	if lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection || lib.Source == core.LibraryLocalFolders {
+	if lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection {
 		if lib.Source == core.LibraryCollection && lib.CollectionID > 0 {
 			// Exactly the collection's titles: a SQL semi-join, so the
 			// page reads one statement whatever the collection's size.
@@ -496,7 +506,7 @@ func libraryAccessFilter(lib core.Library) core.Filter {
 
 func libraryTitleAccessFilter(lib core.Library, key core.RatingKey) core.Filter {
 	f := libraryAccessFilter(lib)
-	if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+	if lib.ArrBacked() || lib.FolderOnly() {
 		switch key.Kind() {
 		case core.KindSeason:
 			f.Type = core.TypeSeason
@@ -512,7 +522,7 @@ func (a *App) titlesInLibrary(ctx context.Context, lib core.Library, keys []core
 	if lib.IsPluginBacked() {
 		return a.pluginTitlesInLibrary(ctx, lib, keys, true)
 	}
-	if !lib.ArrBacked() && lib.Source != core.LibraryLocalFolders {
+	if !lib.ArrBacked() && !lib.FolderOnly() {
 		return a.catalog.TitlesInFilter(ctx, libraryAccessFilter(lib), keys)
 	}
 	groups := map[core.KeyKind][]core.RatingKey{}
@@ -547,7 +557,7 @@ func (a *App) libraryRecommendationMembers(ctx context.Context, id core.LibraryI
 	if err != nil {
 		return nil, 0, false, err
 	}
-	if lib.Source != core.LibraryBuiltin && lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection && lib.Source != core.LibraryLocalFolders {
+	if lib.Source != core.LibraryBuiltin && lib.Source != core.LibraryCatalog && lib.Source != core.LibraryCollection {
 		return nil, 0, false, nil
 	}
 	if lib.Source == core.LibraryCollection && lib.CollectionID <= 0 {
@@ -556,7 +566,7 @@ func (a *App) libraryRecommendationMembers(ctx context.Context, id core.LibraryI
 	if core.IsBuiltinLibrary(lib.ID) && !core.HasLibraryScopedRules(lib.Rules) {
 		return nil, 0, false, nil
 	}
-	if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+	if lib.ArrBacked() || lib.FolderOnly() {
 		members, err := a.titlesInLibrary(ctx, lib, keys)
 		rev := lib.UpdatedAt.UnixNano()
 		if a.catalog != nil {
@@ -727,6 +737,7 @@ func (c *librariesConsole) handler() http.Handler {
 	mux.HandleFunc("POST /{$}", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Sources           []string                `json:"sources"`
+			FolderPaths       []string                `json:"folderPaths"`
 			MetadataSource    *string                 `json:"metadataSource"`
 			Name              string                  `json:"name"`
 			Rules             []core.LibraryExclusion `json:"rules"`
@@ -778,8 +789,32 @@ func (c *librariesConsole) handler() http.Handler {
 		}
 		var lib core.Library
 		var err error
+		var attach func(*sql.Tx, core.Library) ([]string, error)
+		var rootIDs []int64
+		if len(body.FolderPaths) > 0 {
+			local := c.app.localMediaService()
+			if local == nil || body.CollectionID > 0 {
+				libError(w, 400, "Could not add folders")
+				return
+			}
+			attach = func(tx *sql.Tx, lib core.Library) ([]string, error) {
+				var sources []string
+				var err error
+				rootIDs, sources, err = local.AddFolderSources(r.Context(), tx, lib.ID, body.FolderPaths)
+				if errors.Is(err, localmedia.ErrInvalid) {
+					err = libraries.ErrInvalid
+				}
+				return sources, err
+			}
+			if len(body.Sources) == 0 {
+				options = append(options, libraries.WithCatalogueSources([]string{}))
+			}
+		} else if media == core.TypeHomeVideo {
+			libError(w, 400, "Choose a folder")
+			return
+		}
 		var restore core.MediaType
-		if body.CollectionID == 0 && len(body.Rules) == 0 && strings.TrimSpace(body.Name) != "" &&
+		if attach == nil && body.CollectionID == 0 && len(body.Rules) == 0 && strings.TrimSpace(body.Name) != "" &&
 			body.CardShape == nil && body.Present == nil && body.Tabs == nil && body.MetadataSource == nil &&
 			(body.VisibilityDefault == "" || body.VisibilityDefault == "show") {
 			restore, err = c.builtinToRestore(r.Context(), body.Sources)
@@ -807,7 +842,7 @@ func (c *librariesConsole) handler() http.Handler {
 			}
 			lib, err = c.app.libraries.CreateCollection(r.Context(), body.Name, body.CollectionID, media, present, options...)
 		} else {
-			lib, err = c.app.libraries.Create(r.Context(), body.Name, body.MediaType, body.Rules, body.VisibilityDefault, present, options...)
+			lib, err = c.app.libraries.CreateWithSources(r.Context(), body.Name, body.MediaType, body.Rules, body.VisibilityDefault, present, attach, options...)
 		}
 		if err != nil {
 			if errors.Is(err, libraries.ErrSelfLibraryRule) {
@@ -817,6 +852,7 @@ func (c *librariesConsole) handler() http.Handler {
 			libError(w, libErrStatus(err), "Could not create the library")
 			return
 		}
+		c.app.kickLocalRoots(r.Context(), rootIDs)
 		if body.CardShape != nil {
 			if err = c.app.libraries.SetCardShape(r.Context(), lib.ID, *body.CardShape); err != nil {
 				_ = c.app.libraries.Delete(r.Context(), lib.ID)
@@ -860,6 +896,7 @@ func (c *librariesConsole) handler() http.Handler {
 		var body struct {
 			CollectionID      *int64                    `json:"collectionId"`
 			Sources           *[]string                 `json:"sources"`
+			FolderPaths       []string                  `json:"folderPaths"`
 			MetadataSource    *string                   `json:"metadataSource"`
 			Name              *string                   `json:"name"`
 			Hidden            *bool                     `json:"hidden"`
@@ -908,17 +945,35 @@ func (c *librariesConsole) handler() http.Handler {
 			}
 		}
 		if body.Sources != nil {
-			if slices.ContainsFunc(lib.Sources, core.IsArrCatalogueSource) || slices.ContainsFunc(*body.Sources, core.IsArrCatalogueSource) {
-				libError(w, 400, "This library keeps its original integration source")
-				return
-			}
 			if err := c.app.validateCatalogueSources(ctx, lib, *body.Sources); err != nil {
 				libError(w, 400, err.Error())
 				return
 			}
-			if err := svc.SetSources(ctx, lib.ID, *body.Sources); err != nil {
-				libError(w, 500, "Could not save sources")
+			var attach func(*sql.Tx) error
+			var rootIDs []int64
+			if len(body.FolderPaths) > 0 {
+				local := c.app.localMediaService()
+				if local == nil || c.app.validateFolderLibrary(ctx, lib.ID) != nil {
+					libError(w, 400, "Could not add folders")
+					return
+				}
+				attach = func(tx *sql.Tx) error {
+					var err error
+					rootIDs, _, err = local.AddFolderSources(ctx, tx, lib.ID, body.FolderPaths)
+					return err
+				}
+			}
+			if err := svc.EditSources(ctx, lib.ID, *body.Sources, attach); err != nil {
+				status := http.StatusInternalServerError
+				if errors.Is(err, localmedia.ErrInvalid) || errors.Is(err, libraries.ErrInvalid) {
+					status = http.StatusBadRequest
+				}
+				libError(w, status, "Could not save sources")
 				return
+			}
+			c.app.kickLocalRoots(ctx, rootIDs)
+			if c.app.catalog != nil {
+				c.app.catalog.CatalogueSourcesChanged()
 			}
 			if slices.ContainsFunc(*body.Sources, scheduledCatalogueSource) {
 				c.app.wakeCatalogueSync()
@@ -1866,6 +1921,9 @@ func (c *librariesConsole) handleSync(w http.ResponseWriter, r *http.Request) {
 		if len(lib.Sources) > 0 && c.app.catalog != nil {
 			var immediate []string
 			for _, id := range lib.Sources {
+				if core.IsFolderSource(id) {
+					continue
+				}
 				if scheduledCatalogueSource(id) {
 					if err := c.app.queueCatalogueSync(r.Context(), id); err != nil {
 						libError(w, 500, "Could not schedule a refresh")

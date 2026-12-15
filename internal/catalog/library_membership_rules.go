@@ -136,7 +136,7 @@ func (c *Catalog) reloadLibraryMembership(ctx context.Context, changedSource str
 		}
 	}
 	if changedSource == "" || core.IsLocalCatalogueSource(changedSource) {
-		localWhere := "l.deleted=0 AND l.source='local-folders'"
+		localWhere := "l.deleted=0 AND EXISTS(SELECT 1 FROM local_roots lr WHERE lr.library_id=l.id)"
 		var localArgs []any
 		if libID, ok := parseLocalLibrarySource(changedSource); ok {
 			localWhere += " AND l.id=?"
@@ -197,7 +197,7 @@ func (c *Catalog) bindLibraryMembership(id core.LibraryID, op string) (string, [
 		arrMember = "NOT " + arrMember
 		localMember = "NOT " + localMember
 	}
-	sqlCond := "EXISTS (SELECT 1 FROM libraries l WHERE l.id=? AND ((" + library + " AND " + arrMember + ") OR (l.deleted=0 AND l.source='local-folders' AND " + localMember + ")))"
+	sqlCond := "EXISTS (SELECT 1 FROM libraries l WHERE l.id=? AND ((" + library + " AND " + arrMember + ") OR (l.deleted=0 AND EXISTS(SELECT 1 FROM local_roots lr WHERE lr.library_id=l.id) AND " + localMember + ")))"
 	return sqlCond, []any{id, localSourceKey}, func(t *core.Title) bool {
 		sets := c.libraryMembership.snapshot.Load()
 		if sets == nil || t == nil {

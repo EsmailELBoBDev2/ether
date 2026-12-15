@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -195,7 +196,7 @@ func cloneRule(r core.LibraryExclusion) core.LibraryExclusion {
 
 func cloneLibrary(lib core.Library) core.Library {
 	lib.PresentOverrides.Adapters = maps.Clone(lib.PresentOverrides.Adapters)
-	lib.Sources = append([]string(nil), lib.Sources...)
+	lib.Sources = slices.Clone(lib.Sources)
 	if len(lib.Rules) > 0 {
 		rules := make([]core.LibraryExclusion, len(lib.Rules))
 		for i, r := range lib.Rules {
@@ -229,6 +230,11 @@ func (s *Service) ByKey(ctx context.Context, key string) (core.Library, error) {
 
 // Create saves a library with sources and visible visibility rules.
 func (s *Service) Create(ctx context.Context, name string, mediaType core.MediaType, rules []core.LibraryExclusion, fallback string, p core.Presentations, options ...CreateOption) (core.Library, error) {
+	return s.CreateWithSources(ctx, name, mediaType, rules, fallback, p, nil, options...)
+}
+
+// CreateWithSources commits the library and its newly declared sources together.
+func (s *Service) CreateWithSources(ctx context.Context, name string, mediaType core.MediaType, rules []core.LibraryExclusion, fallback string, p core.Presentations, attach func(*sql.Tx, core.Library) ([]string, error), options ...CreateOption) (core.Library, error) {
 	mediaType = core.MediaType(core.NormalizeRuleMediaType(string(mediaType)))
 	rules = core.NormalizeLibraryRules(rules)
 	name = strings.TrimSpace(name)
@@ -271,6 +277,12 @@ func (s *Service) Create(ctx context.Context, name string, mediaType core.MediaT
 	lib, err = s.insert(ctx, tx, lib)
 	if err != nil {
 		return core.Library{}, err
+	}
+	if attach != nil {
+		lib.Sources, err = attach(tx, lib)
+		if err != nil {
+			return core.Library{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return core.Library{}, err
@@ -371,7 +383,7 @@ func (s *Service) CreateLocalFolders(ctx context.Context, name string, p core.Pr
 		return core.Library{}, err
 	}
 	lib := core.Library{
-		ID: id, Key: key, Name: name, Source: core.LibraryLocalFolders,
+		ID: id, Key: key, Name: name, Source: core.LibraryCatalog, Sources: []string{},
 		Present: p, Sort: int(id),
 	}
 	for _, option := range options {
@@ -614,7 +626,7 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		return err
 	}
 	pinnedType := ""
-	if lib.IsPluginBacked() || lib.Source == core.LibraryLocalFolders {
+	if lib.IsPluginBacked() || lib.HasFolderSources() || lib.FolderOnly() {
 		pinnedType = "mixed"
 	}
 	switch {

@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/stremio"
@@ -145,14 +146,20 @@ func (a *App) resolveCatalogueSource(ctx context.Context, id string) (catalogueS
 	return ref, nil
 }
 func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, ids []string) error {
-	if len(ids) == 0 || len(ids) > 32 {
+	if (len(ids) == 0 && lib.Source != core.LibraryCatalog) || len(ids) > 32 {
 		return fmt.Errorf("choose between one and 32 catalogue sources")
 	}
 	if lib.Source == core.LibraryCollection {
 		return fmt.Errorf("change the collection source from library settings")
 	}
 	if lib.Source == core.LibraryBuiltin {
-		return fmt.Errorf("built-in catalogue sources cannot be changed")
+		fixed := libraries.TMDBMoviesSource
+		if lib.ID == core.LibraryShows {
+			fixed = libraries.TMDBShowsSource
+		}
+		if !slices.Contains(ids, fixed) {
+			return fmt.Errorf("keep the built-in catalogue source")
+		}
 	}
 	typ := lib.MediaType
 	seen := map[string]bool{}
@@ -161,8 +168,11 @@ func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, id
 			return fmt.Errorf("duplicate catalogue source")
 		}
 		seen[id] = true
-		if core.IsArrCatalogueSource(id) && (len(ids) != 1 || lib.Source != core.LibraryCatalog) {
-			return errors.New("Choose one Radarr or Sonarr source for this library")
+		if core.IsFolderSource(id) {
+			if lib.IsPluginBacked() || !slices.Contains(lib.Sources, id) {
+				return fmt.Errorf("choose a folder in this library")
+			}
+			continue
 		}
 		sourceType, err := a.catalogueSourceType(ctx, id)
 		if err != nil {
@@ -173,7 +183,7 @@ func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, id
 			if !named && (len(ids) != 1 || id != "plugin:"+lib.PluginID+":"+lib.KindKey) {
 				return fmt.Errorf("choose catalogue sources from this library's content kind")
 			}
-		} else if sourceType != string(typ) {
+		} else if typ != "" && sourceType != string(typ) {
 			return fmt.Errorf("choose sources with the same media type")
 		}
 	}

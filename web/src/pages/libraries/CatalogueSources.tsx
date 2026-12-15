@@ -29,15 +29,17 @@ export function AddStremioCatalogue({
 
 export function SourceIcon({ source, size = 18 }: { source: CatalogueSource; size?: number }) {
   const Icon =
-    source.group === "collection"
-      ? Layers
-      : source.group === "list"
-        ? ListVideo
-        : source.group === "plugin"
-          ? Plug
-          : source.mediaTypes[0] === "show"
-            ? Tv
-            : Film;
+    source.group === "folder"
+      ? Folder
+      : source.group === "collection"
+        ? Layers
+        : source.group === "list"
+          ? ListVideo
+          : source.group === "plugin"
+            ? Plug
+            : source.mediaTypes[0] === "show"
+              ? Tv
+              : Film;
   return (
     <PluginIcon
       src={source.logo}
@@ -50,7 +52,7 @@ export function SourceIcon({ source, size = 18 }: { source: CatalogueSource; siz
 
 export function LibrarySourceIcon({ library, size = 18 }: { library: Library; size?: number }) {
   const Icon =
-    library.source === "local-folders"
+    library.mediaType === "home-video" || library.sources?.some((id) => id.startsWith("folder:"))
       ? Folder
       : library.source === "plugin"
         ? Plug
@@ -86,7 +88,11 @@ export function sourceName(source: CatalogueSource) {
 }
 export function sourceLabel(source: CatalogueSource) {
   const name = sourceName(source);
-  return source.group === "builtin" || source.group === "arr" || source.selectable
+  return source.group === "builtin" ||
+    source.group === "folder" ||
+    source.group === "arr" ||
+    source.selectable ||
+    !source.owner
     ? name
     : source.group === "plugin" && source.owner.toLowerCase().includes(name.toLowerCase())
       ? source.owner

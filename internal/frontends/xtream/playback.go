@@ -73,7 +73,7 @@ func (i *instance) play(w http.ResponseWriter, r *http.Request, l login) {
 			return
 		}
 		detail, err := i.host.Experience.Item(ctx, frontend.ItemRequest{Viewer: l.viewer, Device: l.device, Key: frontend.RatingKey(key)})
-		if err != nil || kind == "movie" && detail.Title.Type != "movie" || kind == "series" && detail.Title.Type != "episode" {
+		if err != nil || kind == "movie" && detail.Title.Type != "movie" || kind == "series" && detail.Title.Type != "episode" && !frontend.RatingKey(key).IsLocalFileKey() {
 			http.NotFound(w, r)
 			return
 		}

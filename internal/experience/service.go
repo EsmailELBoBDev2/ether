@@ -556,7 +556,7 @@ func (s *Service) item(ctx context.Context, v *core.User, key core.RatingKey) (*
 			}
 			var readErr error
 			for _, lib := range libs {
-				if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+				if lib.ArrBacked() || lib.FolderOnly() {
 					member, err := s.d.PluginLibraries.MemberOf(ctx, lib, key)
 					if err != nil && !errors.Is(err, core.ErrNotFound) {
 						readErr = err
@@ -622,7 +622,7 @@ func (s *Service) LibraryCount(ctx context.Context, viewer *core.Viewer, viewID 
 		switch lib.Source {
 		case core.LibraryPlugin:
 			return s.d.PluginLibraries.Count(ctx, lib)
-		case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection, core.LibraryLocalFolders:
+		case core.LibraryBuiltin, core.LibraryCatalog, core.LibraryCollection:
 			page, err := s.LibraryItems(ctx, v, core.Device{}, viewID, frontend.ItemQuery{Limit: 1})
 			if err != nil {
 				return 0, err
@@ -776,7 +776,7 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			return core.Page{}, core.ErrNotFound
 		}
 		q.Filter = s.libraryBrowseFilter(ctx, v, lib, q.Filter)
-		if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
+		if lib.ArrBacked() || lib.FolderOnly() {
 			ctx = core.WithLibraryVisibilityScope(ctx, q.Filter)
 		}
 		library = &Library{ID: int(lib.ID), Name: lib.Name, Type: mt, Virtual: true}
@@ -1205,7 +1205,7 @@ func (s *Service) withArrLibraryScope(ctx context.Context, viewer *core.User, vi
 		return ctx
 	}
 	lib, err := s.d.PluginLibraries.Library(ctx, core.LibraryID(id))
-	if err != nil || lib.Hidden || (!lib.ArrBacked() && lib.Source != core.LibraryLocalFolders) {
+	if err != nil || lib.Hidden || (!lib.ArrBacked() && !lib.FolderOnly()) {
 		return ctx
 	}
 	return core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, viewer, lib, core.Filter{}))
@@ -3692,7 +3692,7 @@ func (s *Service) FacetsAtLevel(ctx context.Context, viewer *core.Viewer, device
 		switch lib.Source {
 		case core.LibraryPlugin:
 			return s.pluginLibraryFacetsAtLevel(ctx, viewer, lib, level, name)
-		case core.LibraryCatalog, core.LibraryCollection, core.LibraryLocalFolders:
+		case core.LibraryCatalog, core.LibraryCollection:
 			if out, ok, err := s.filterLibraryFacets(ctx, viewer, lib, name); err != nil || ok {
 				return out, err
 			}

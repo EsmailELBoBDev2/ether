@@ -29,7 +29,7 @@ func (i *instance) resolveCatalogID(r *http.Request, viewer *frontend.Viewer, de
 	}
 	if value, ok := strings.CutPrefix(raw, catalogKeyPrefix); ok {
 		key, err := frontend.ParseRatingKey(value)
-		if err != nil || key.Kind() != kind {
+		if err != nil || (key.Kind() != kind && !key.IsLocalFileKey()) {
 			return 0, ids.ErrInvalid
 		}
 		return key, nil

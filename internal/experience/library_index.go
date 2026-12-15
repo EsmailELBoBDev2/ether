@@ -458,10 +458,10 @@ func (s *Service) IndexedLibraryCount(ctx context.Context, viewer *core.Viewer, 
 			return 0, nil
 		}
 		target := &Library{ID: int(lib.ID), Name: lib.Name, Type: mt, Virtual: true}
-		switch lib.Source {
-		case core.LibraryPlugin:
+		switch {
+		case lib.Source == core.LibraryPlugin:
 			return s.d.PluginLibraries.Count(ctx, lib)
-		case core.LibraryLocalFolders:
+		case lib.FolderOnly():
 			total := 0
 			q := frontend.ItemQuery{Filter: s.libraryBrowseFilter(ctx, v, lib, core.Filter{}), Limit: 1}
 			catCtx := core.WithLibraryVisibilityScope(ctx, q.Filter)
@@ -478,7 +478,7 @@ func (s *Service) IndexedLibraryCount(ctx context.Context, viewer *core.Viewer, 
 				total += personalTotal
 			}
 			return total, nil
-		case core.LibraryBuiltin, core.LibraryCatalog:
+		case lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog:
 			q := frontend.ItemQuery{Filter: s.libraryBrowseFilter(ctx, v, lib, core.Filter{}), Limit: 1}
 			if page, ok, err := s.indexedLibraryPage(ctx, v, target, q); err != nil {
 				return 0, err
@@ -489,7 +489,7 @@ func (s *Service) IndexedLibraryCount(ctx context.Context, viewer *core.Viewer, 
 				return s.d.CountBrowsable(ctx, mt)
 			}
 			return 0, errors.New("experience: indexed library count unavailable")
-		case core.LibraryCollection:
+		case lib.Source == core.LibraryCollection:
 			q := frontend.ItemQuery{Filter: s.libraryBrowseFilter(ctx, v, lib, core.Filter{}), Limit: 1}
 			if page, ok, err := s.indexedLibraryPage(ctx, v, target, q); err != nil {
 				return 0, err

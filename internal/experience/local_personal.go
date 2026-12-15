@@ -49,7 +49,7 @@ type LocalPersonalItem struct {
 }
 
 // LocalPersonal supplies stored folder-tree browsing and detail projection for
-// personal items inside core.LibraryLocalFolders libraries. Implementations
+// personal items inside folder-sourced libraries. Implementations
 // must read SQLite rows only and never walk the filesystem or run ffprobe on a
 // client request path.
 type LocalPersonal interface {
@@ -75,7 +75,7 @@ func (s *Service) localPersonalLibraryAllowed(ctx context.Context, v *core.User,
 		return false
 	}
 	lib, err := s.d.PluginLibraries.Library(ctx, libID)
-	if err != nil || lib.Hidden || lib.Source != core.LibraryLocalFolders {
+	if err != nil || lib.Hidden || !lib.HasFolderSources() {
 		return false
 	}
 	_, _, published := s.publishedLibrary(ctx, lib)
@@ -190,7 +190,7 @@ func (s *Service) localPersonalChildren(ctx context.Context, v *core.User, key c
 			return core.Page{}, core.ErrNotFound
 		}
 	} else {
-		lib = core.Library{ID: item.Title.LibraryID, Source: core.LibraryLocalFolders}
+		lib = core.Library{ID: item.Title.LibraryID, Source: core.LibraryCatalog}
 	}
 	return s.pageAndFilterPersonal(ctx, v, lib, key, q)
 }
@@ -370,11 +370,18 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 }
 
 func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, device core.Device, viewID string, lib core.Library, q frontend.ItemQuery) (core.Page, bool, error) {
-	if lib.Source != core.LibraryLocalFolders || shouldSkipLocalPersonalMerge(ctx) || isCrossLibraryBrowse(ctx) {
+	if !lib.HasFolderSources() || shouldSkipLocalPersonalMerge(ctx) || isCrossLibraryBrowse(ctx) {
 		return core.Page{}, false, nil
 	}
 	if q.CollectionKey != 0 || wantsCataloguePerson(q.Filter) {
 		return core.Page{}, false, nil
+	}
+	if lib.MediaType == core.TypeHomeVideo {
+		if q.CatalogueOnly {
+			return core.Page{}, false, nil
+		}
+		page, err := s.pageAndFilterPersonal(ctx, v, lib, 0, q)
+		return page, true, err
 	}
 	if strings.EqualFold(q.Level, "folder") || strings.EqualFold(q.Level, "video") {
 		if q.CatalogueOnly {
@@ -401,13 +408,15 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 	if s.d.LocalPersonal == nil {
 		return core.Page{}, false, nil
 	}
-	if indexed, ok := s.d.LocalPersonal.(interface {
-		BrowseMixedTitleRank(context.Context, *core.User, core.Library, frontend.ItemQuery) (core.Page, bool, error)
-	}); ok {
-		ranked := q
-		ranked.CatalogueOnly = !includePersonalInMixed
-		if page, handled, err := indexed.BrowseMixedTitleRank(ctx, v, lib, ranked); handled || err != nil {
-			return page, handled, err
+	if lib.FolderOnly() {
+		if indexed, ok := s.d.LocalPersonal.(interface {
+			BrowseMixedTitleRank(context.Context, *core.User, core.Library, frontend.ItemQuery) (core.Page, bool, error)
+		}); ok {
+			ranked := q
+			ranked.CatalogueOnly = !includePersonalInMixed
+			if page, handled, err := indexed.BrowseMixedTitleRank(ctx, v, lib, ranked); handled || err != nil {
+				return page, handled, err
+			}
 		}
 	}
 	if !includePersonalInMixed {

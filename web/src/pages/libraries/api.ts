@@ -319,7 +319,7 @@ export interface CatalogueSource {
   id: string;
   name: string;
   owner: string;
-  group: "builtin" | "plugin" | "stremio" | "arr" | "list" | "collection";
+  group: "builtin" | "plugin" | "stremio" | "arr" | "list" | "collection" | "folder";
   descriptor?: SourceDescriptor;
   parameters?: Source;
   integrationId?: string;
@@ -518,6 +518,8 @@ export function libraryKindLabel(kind: LibraryKind): string {
       return t("Movies");
     case "TV shows":
       return t("TV shows");
+    case "Home videos":
+      return t("Home videos");
     default:
       return kind.label;
   }
@@ -608,6 +610,7 @@ export const librariesApi = {
     present?: Presentations,
     sources?: string[],
     metadataSource?: string,
+    folderPaths?: string[],
   ) =>
     apiFetch<Library>("/libraries", {
       method: "POST",
@@ -618,6 +621,7 @@ export const librariesApi = {
         visibilityDefault,
         sources,
         metadataSource,
+        folderPaths,
         ...(present ? { present } : {}),
       }),
     }),

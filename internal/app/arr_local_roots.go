@@ -828,7 +828,7 @@ func (a *App) ensureArrLocalRoot(ctx context.Context, svc *localmedia.Service, r
 	}
 	var libID core.LibraryID
 	for _, lib := range libs {
-		if lib.Source == core.LibraryLocalFolders && lib.Name == name {
+		if lib.FolderOnly() && lib.Name == name {
 			libID = lib.ID
 			break
 		}

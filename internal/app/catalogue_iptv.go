@@ -183,6 +183,7 @@ func (a *App) syncIPTVCatalogue(ctx context.Context, id, providerID string) erro
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	_ = rows.Close()
 
 	countRows, err := a.db.QueryContext(ctx, `
 		SELECT v.kind,
@@ -224,6 +225,7 @@ func (a *App) syncIPTVCatalogue(ctx context.Context, id, providerID string) erro
 	if err := countRows.Err(); err != nil {
 		return err
 	}
+	_ = countRows.Close()
 
 	refreshed := int64(0)
 	kindCountsJSON := ""

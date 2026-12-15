@@ -27,7 +27,7 @@ func seedLiveTVSource(t *testing.T, db *sql.DB, src livetv.Source) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT OR REPLACE INTO livetv_sources(id,data) VALUES(?,?)`, src.ID, raw); err != nil {
+	if _, err := db.Exec(`INSERT INTO livetv_sources(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, src.ID, string(raw)); err != nil {
 		t.Fatal(err)
 	}
 }

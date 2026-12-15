@@ -1053,17 +1053,14 @@ type VODSourceSummary struct {
 	Error    string
 }
 
-func (s *Service) readVODRefreshState(ctx context.Context, id string) (int64, string) {
-	var updated int64
-	var lastErr string
-	_ = s.o.DB.QueryRowContext(ctx, `SELECT refreshed, error FROM xtream_vod_refresh WHERE provider=?`, id).Scan(&updated, &lastErr)
-	return updated, lastErr
-}
-
 // VODSources returns Xtream IPTV sources configured with "Use for movies & shows".
 // Disabled providers are included only when includeDisabled is true.
 func (s *Service) VODSources(ctx context.Context, includeDisabled bool) ([]VODSourceSummary, error) {
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_sources ORDER BY id`)
+	rows, err := s.o.DB.QueryContext(ctx, `
+		SELECT s.data, COALESCE(r.refreshed, 0), COALESCE(r.error, '')
+		FROM livetv_sources s
+		LEFT JOIN xtream_vod_refresh r ON r.provider = s.id
+		ORDER BY s.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1071,7 +1068,9 @@ func (s *Service) VODSources(ctx context.Context, includeDisabled bool) ([]VODSo
 	var out []VODSourceSummary
 	for rows.Next() {
 		var b []byte
-		if err = rows.Scan(&b); err != nil {
+		var updated int64
+		var lastErr string
+		if err = rows.Scan(&b, &updated, &lastErr); err != nil {
 			return nil, err
 		}
 		v, _, err := s.decodeSource(b)
@@ -1084,7 +1083,6 @@ func (s *Service) VODSources(ctx context.Context, includeDisabled bool) ([]VODSo
 		if v.Disabled && !includeDisabled {
 			continue
 		}
-		updated, lastErr := s.readVODRefreshState(ctx, v.ID)
 		out = append(out, VODSourceSummary{
 			ID:       v.ID,
 			Name:     v.Name,
@@ -1102,7 +1100,13 @@ func (s *Service) VODSources(ctx context.Context, includeDisabled bool) ([]VODSo
 // not an Xtream connection.
 func (s *Service) VODSource(ctx context.Context, id string) (VODSourceSummary, bool, error) {
 	var b []byte
-	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_sources WHERE id=?`, id).Scan(&b)
+	var updated int64
+	var lastErr string
+	err := s.o.DB.QueryRowContext(ctx, `
+		SELECT s.data, COALESCE(r.refreshed, 0), COALESCE(r.error, '')
+		FROM livetv_sources s
+		LEFT JOIN xtream_vod_refresh r ON r.provider = s.id
+		WHERE s.id = ?`, id).Scan(&b, &updated, &lastErr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return VODSourceSummary{}, false, nil
 	}
@@ -1113,7 +1117,6 @@ func (s *Service) VODSource(ctx context.Context, id string) (VODSourceSummary, b
 	if err != nil || v.Auth == nil || v.Auth.Type != "xtream" {
 		return VODSourceSummary{}, false, nil
 	}
-	updated, lastErr := s.readVODRefreshState(ctx, v.ID)
 	return VODSourceSummary{
 		ID:       v.ID,
 		Name:     v.Name,

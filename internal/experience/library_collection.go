@@ -299,5 +299,19 @@ func (s *Service) ownedChildrenMayScope(ctx context.Context, v *core.User) bool 
 			}
 		}
 	}
-	return true
+	// Without a visible owned show library, the per-show resolver cannot
+	// select owned episode membership even if the built-in section is hidden.
+	libs, err := s.readFilterLibraries(ctx, v)
+	if err != nil {
+		return true
+	}
+	for _, lib := range libs {
+		if mt := filterMediaType(lib); mt != core.TypeShow && mt != "" {
+			continue
+		}
+		if lib.ArrBacked() || lib.FolderOnly() {
+			return true
+		}
+	}
+	return false
 }

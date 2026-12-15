@@ -538,6 +538,7 @@ type hubTitlePage struct {
 	slots    *slotMediaPage
 	resumes  map[frontend.RatingKey]bool
 	overlays bool
+	leaves   *hubLeafCounts
 }
 
 // paintHubPages batches only the selected pages. Shelf membership and
@@ -553,6 +554,7 @@ func (s *Server) paintHubPages(ctx context.Context, pr *Request, pages []hubRend
 	batch := hubTitlePage{slots: &slotMediaPage{}}
 	if len(all) > 0 {
 		ctx = s.withSeriesRows(ctx, pr.User, all)
+		batch.leaves = s.prefetchHubLeafCounts(ctx, pr, all)
 		s.preloadUltraBlur(ctx, all)
 		batch.state = s.stateFor(ctx, pr, all)
 		if pr.User != nil {

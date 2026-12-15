@@ -2454,51 +2454,49 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 		return
 	}
 	ts = canonical
-	var watched []frontend.RatingKey
-	var err error
-	if reader, ok := s.state().(watchedEpisodesOfReader); ok {
-		// Only the listed shows' history: a page never reads all of it.
-		seen := map[int64]bool{}
-		var shows []int64
-		for i := range ts {
-			tmdb := ts[i].IDs.TMDB
-			if ts[i].Type == frontend.TypeSeason {
-				tmdb = ts[i].ShowIDs.TMDB
-			}
-			if tmdb > 0 && !seen[tmdb] {
-				seen[tmdb] = true
-				shows = append(shows, tmdb)
-			}
+	page, _ := ctx.Value(hubTitlePageKey{}).(hubTitlePage)
+	batch := page.leaves
+	if _, scoped := frontend.LibraryVisibilityScope(ctx); scoped || storedOnly {
+		batch = nil
+	}
+	for _, t := range ts {
+		if t.Type == frontend.TypeSeason {
+			// A season row can use its own episode membership and layout.
+			batch = nil
+			break
 		}
-		watched, err = reader.WatchedEpisodesOf(ctx, pr.User.ID, shows)
-	} else if reader, ok := s.state().(watchedEpisodesReader); ok {
-		watched, err = reader.WatchedEpisodes(ctx, pr.User.ID)
+	}
+	var watchedByShow map[frontend.RatingKey][]frontend.RatingKey
+	if batch != nil {
+		watchedByShow = batch.watched
 	} else {
-		return
+		watchedByShow = s.listWatchedEpisodes(ctx, pr, ts)
 	}
-	if err != nil || len(watched) == 0 {
-		return
-	}
-	watchedByShow := make(map[frontend.RatingKey][]frontend.RatingKey)
-	for _, k := range watched {
-		if show := k.Parent().Parent(); show != 0 {
-			watchedByShow[show] = append(watchedByShow[show], k)
-		}
-	}
-	subset := make([]frontend.Title, 0)
-	for i := range ts {
-		if ts[i].Type != frontend.TypeShow && ts[i].Type != frontend.TypeSeason {
-			continue
-		}
-		if len(watchedByShow[titleShow(&ts[i])]) > 0 {
-			subset = append(subset, ts[i])
+	var subset []frontend.Title
+	for _, t := range ts {
+		if len(watchedByShow[titleShow(&t)]) > 0 {
+			subset = append(subset, t)
 		}
 	}
 	if len(subset) == 0 {
 		return
 	}
 	if !storedOnly {
-		memo, states := s.prefetchListEpisodes(ctx, pr, subset)
+		var memo showEpisodes
+		var states map[frontend.RatingKey]frontend.WatchStatus
+		if batch != nil {
+			// Fallback reads may add shows to the row's memo. Only shows
+			// covered by the original batch share its episode watch state.
+			memo = make(showEpisodes, len(subset))
+			for _, t := range subset {
+				if episodes, ok := batch.episodes[t.Key]; ok {
+					memo[t.Key] = episodes
+				}
+			}
+			states = batch.states
+		} else {
+			memo, states = s.prefetchListEpisodes(ctx, pr, subset)
+		}
 		s.applyLeafCountsWith(ctx, pr, items, subset, memo, states)
 	}
 	byKey := make(map[string]int, len(items))
@@ -2527,6 +2525,82 @@ func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items
 			items[i].ViewedLeafCount = model.Ptr(viewed)
 		}
 	}
+}
+
+type hubLeafCounts struct {
+	watched  map[frontend.RatingKey][]frontend.RatingKey
+	episodes showEpisodes
+	states   map[frontend.RatingKey]frontend.WatchStatus
+}
+
+func (s *Server) prefetchHubLeafCounts(ctx context.Context, pr *Request, titles []frontend.Title) *hubLeafCounts {
+	if pr.User == nil || s.state() == nil {
+		return nil
+	}
+	if _, scoped := frontend.LibraryVisibilityScope(ctx); scoped {
+		return nil
+	}
+	seen := make(map[frontend.RatingKey]bool)
+	var shows []frontend.Title
+	for _, t := range titles {
+		if t.Type == frontend.TypeShow && !t.Key.Allocated() && viewerEpisodeOrder(&t) && !seen[t.Key] {
+			shows = append(shows, t)
+			seen[t.Key] = true
+		}
+	}
+	if len(shows) == 0 {
+		return nil
+	}
+	watched := s.listWatchedEpisodes(ctx, pr, shows)
+	if watched == nil {
+		return nil
+	}
+	var subset []frontend.Title
+	for _, t := range shows {
+		if len(watched[t.Key]) > 0 {
+			subset = append(subset, t)
+		}
+	}
+	batch := &hubLeafCounts{watched: watched}
+	if len(subset) > 0 {
+		batch.episodes, batch.states = s.prefetchListEpisodes(ctx, pr, subset)
+	}
+	return batch
+}
+
+func (s *Server) listWatchedEpisodes(ctx context.Context, pr *Request, ts []frontend.Title) map[frontend.RatingKey][]frontend.RatingKey {
+	var watched []frontend.RatingKey
+	var err error
+	if reader, ok := s.state().(watchedEpisodesOfReader); ok {
+		// Only the listed shows' history: a page never reads all of it.
+		seen := map[int64]bool{}
+		var shows []int64
+		for i := range ts {
+			tmdb := ts[i].IDs.TMDB
+			if ts[i].Type == frontend.TypeSeason {
+				tmdb = ts[i].ShowIDs.TMDB
+			}
+			if tmdb > 0 && !seen[tmdb] {
+				seen[tmdb] = true
+				shows = append(shows, tmdb)
+			}
+		}
+		watched, err = reader.WatchedEpisodesOf(ctx, pr.User.ID, shows)
+	} else if reader, ok := s.state().(watchedEpisodesReader); ok {
+		watched, err = reader.WatchedEpisodes(ctx, pr.User.ID)
+	} else {
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	watchedByShow := make(map[frontend.RatingKey][]frontend.RatingKey)
+	for _, k := range watched {
+		if show := k.Parent().Parent(); show != 0 {
+			watchedByShow[show] = append(watchedByShow[show], k)
+		}
+	}
+	return watchedByShow
 }
 
 // applyProjectedListLeafCounts uses stored counts for the page's alternate

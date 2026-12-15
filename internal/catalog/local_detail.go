@@ -236,7 +236,7 @@ func (c *Catalog) refreshOpenSeason(ctx context.Context, key core.RatingKey) {
 		return
 	}
 	if show, err := c.StoredTitle(ctx, key.Parent()); err == nil {
-		_ = c.refreshSeason(ctx, key.TMDB(), show, key.Season(), 0, false)
+		_ = c.refreshSeason(ctx, key.TMDB(), show, key.Season(), 0, seasonRefreshOptions{})
 	}
 }
 

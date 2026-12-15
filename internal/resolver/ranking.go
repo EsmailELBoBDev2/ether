@@ -52,10 +52,10 @@ type rankKeys struct {
 	chapters    int
 }
 
-// A positive hint can break a quality tie. An explicit language preference
-// or evidence that a release lacks the requested audio still affects its rank.
+// Plex compares positive audio evidence only after picture quality.
+// An established language mismatch can still move a release into fallback.
 func (c candidate) audioEvidenceRank() core.AudioEvidence {
-	if c.audioEvidenceHint {
+	if c.audioWithinQuality {
 		return min(core.AudioUnknown, c.audioEvidence)
 	}
 	return c.audioEvidence
@@ -117,6 +117,9 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 		return a.seasonEvidence
 	}
 	if order := compareQualityRanks(a, b); order != 0 {
+		return order < 0
+	}
+	if order := compareAudioQualityHeight(a, b); order != 0 {
 		return order < 0
 	}
 	if a.rangeFit != b.rangeFit {
@@ -201,6 +204,15 @@ func compareQualityRanks(a, b candidate) int {
 		return cmp.Compare(b.keys.revision, a.keys.revision)
 	}
 	return cmp.Compare(b.cf, a.cf)
+}
+
+// Profiles can group several heights together, and unlisted qualities all
+// have position zero. Keep those different heights out of the same audio tie.
+func compareAudioQualityHeight(a, b candidate) int {
+	if a.audioWithinQuality && b.audioWithinQuality {
+		return cmp.Compare(b.rel.Info.ResolutionTier(), a.rel.Info.ResolutionTier())
+	}
+	return 0
 }
 
 func comparePreferred(a, b bool) int {

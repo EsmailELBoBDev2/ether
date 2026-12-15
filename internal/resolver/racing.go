@@ -18,7 +18,7 @@ import (
 type candidate struct {
 	cacheTier          int // local Usenet cache preference among eligible Auto choices
 	audioEvidence      core.AudioEvidence
-	audioEvidenceHint  bool
+	audioWithinQuality bool
 	media              core.MediaInfo
 	rangeFit           int
 	sourcePreferred    bool     // source routing deliberately selected this candidate as the leader
@@ -335,6 +335,9 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 		}
 		if x.keys.position == 0 && x.rel.Info.Height != y.rel.Info.Height {
 			return y.rel.Info.Height - x.rel.Info.Height
+		}
+		if order := compareAudioQualityHeight(x, y); order != 0 {
+			return order
 		}
 		if x.audioEvidence != y.audioEvidence {
 			return int(y.audioEvidence - x.audioEvidence)

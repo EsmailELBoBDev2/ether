@@ -53,12 +53,17 @@ func RegisterMixedPersonalRanks() {
 		})
 		store.Register("localmedia_mixed", 2, "SELECT 1;")
 		store.RegisterPostgresApply("localmedia_mixed", 2, func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, postgresMixedMembershipSchema())
+			_, err := tx.ExecContext(ctx, postgresMixedMembershipSchema(true))
 			return err
 		})
 		store.Register("localmedia_mixed", 3, "SELECT 1;")
 		store.RegisterPostgresApply("localmedia_mixed", 3, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, postgresMixedTitleFunctions())
+			return err
+		})
+		store.Register("localmedia_mixed", 4, "SELECT 1;")
+		store.RegisterPostgresApply("localmedia_mixed", 4, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, postgresMixedMembershipSchema(false))
 			return err
 		})
 		store.RegisterRestore("localmedia_mixed", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
@@ -95,6 +100,10 @@ func mixedRankReverseHex(dialect store.Dialect, expression string) string {
 }
 
 func mixedRankRows(dialect store.Dialect, members, filter string, ranked int) string {
+	return mixedRankRowsFrom(dialect, members+" m JOIN catalog_titles t ON t.key=m.key", filter, ranked)
+}
+
+func mixedRankRowsFrom(dialect store.Dialect, from, filter string, ranked int) string {
 	title := mixedRankHex(dialect, "CASE WHEN t.sort_title<>'' THEN t.sort_title ELSE LOWER(t.title) END")
 	key := "printf('%016x',t.key)"
 	if dialect == store.Postgres {
@@ -106,10 +115,10 @@ func mixedRankRows(dialect store.Dialect, members, filter string, ranked int) st
 		CASE WHEN d.descending=1 THEN '%[1]s' ELSE '%[2]s' END,
 		CASE WHEN t.type='movie' THEN 3 ELSE 4 END,1,2,
 		CASE WHEN d.descending=1 THEN %[3]s||'g' ELSE %[4]s||'!' END||%[5]s,t.key,%[6]d
-	FROM %[8]s m JOIN catalog_titles t ON t.key=m.key
+	FROM %[8]s
 	CROSS JOIN (SELECT 0 AS descending UNION ALL SELECT 1) d
 	WHERE m.source_id LIKE 'local:%%' AND t.type IN ('movie','show') AND t.adult=0 %[7]s
-	ON CONFLICT DO NOTHING;`, mixedNameDescScope, mixedNameScope, mixedRankReverseHex(dialect, title), title, key, ranked, filter, members)
+	ON CONFLICT DO NOTHING;`, mixedNameDescScope, mixedNameScope, mixedRankReverseHex(dialect, title), title, key, ranked, filter, from)
 }
 
 const catalogueMembersTable = "libraries_catalogue_members"

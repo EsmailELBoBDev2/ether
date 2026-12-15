@@ -17,7 +17,7 @@ func postgresMixedTitleFunctions() string {
 			BEGIN %s RETURN NULL; END; $$;`, add, removeMixedTitleRanks+";"+add)
 }
 
-func postgresMixedMembershipSchema() string {
+func postgresMixedMembershipSchema(installTriggers bool) string {
 	const changedMembers = "SELECT source_id,key FROM %s EXCEPT SELECT source_id,key FROM %s"
 	joined := "(" + fmt.Sprintf(changedMembers, "new_members", "old_members") + ")"
 	left := "(" + fmt.Sprintf(changedMembers, "old_members", "new_members") + ")"
@@ -30,32 +30,41 @@ func postgresMixedMembershipSchema() string {
 			) r
 		));`
 	}
-	add := func(members string) string { return mixedRankRows(store.Postgres, members, "", 0) }
+	add := func(members string) string {
+		return mixedRankRowsFrom(store.Postgres, members+` m CROSS JOIN LATERAL (
+			SELECT key,type,adult,sort_title,title FROM catalog_titles WHERE key=m.key OFFSET 0
+		) t`, "", 0)
+	}
 
-	return `
-		DROP TRIGGER libraries_catalogue_members_local_mixed ON libraries_catalogue_members;
-		DROP FUNCTION libraries_catalogue_members_local_mixed();
-		DROP TRIGGER libraries_catalogue_members_local_mixed_delete ON libraries_catalogue_members;
-		DROP FUNCTION libraries_catalogue_members_local_mixed_delete();
-	` + postgresMixedStatementTrigger(catalogueMembersTable, "INSERT", "local_mixed", "NEW TABLE AS new_members", add("new_members")) +
-		postgresMixedStatementTrigger(catalogueMembersTable, "DELETE", "local_mixed_delete", "OLD TABLE AS old_members", remove("old_members")) +
-		postgresMixedStatementTrigger(catalogueMembersTable, "UPDATE", "local_mixed_update", "OLD TABLE AS old_members NEW TABLE AS new_members",
+	var schema string
+	if installTriggers {
+		schema = `DROP TRIGGER libraries_catalogue_members_local_mixed ON libraries_catalogue_members;
+			DROP TRIGGER libraries_catalogue_members_local_mixed_delete ON libraries_catalogue_members;`
+	}
+	return schema + postgresMixedStatementTrigger(installTriggers, catalogueMembersTable, "INSERT", "local_mixed", "NEW TABLE AS new_members", add("new_members")) +
+		postgresMixedStatementTrigger(installTriggers, catalogueMembersTable, "DELETE", "local_mixed_delete", "OLD TABLE AS old_members", remove("old_members")) +
+		postgresMixedStatementTrigger(installTriggers, catalogueMembersTable, "UPDATE", "local_mixed_update", "OLD TABLE AS old_members NEW TABLE AS new_members",
 			// The added-time maintenance also writes this table. A date-only
 			// update needs no projection changes.
 			"IF NOT EXISTS ("+fmt.Sprintf(changedMembers, "new_members", "old_members")+") THEN RETURN NULL; END IF;"+
 				remove(left)+add(joined)) +
-		postgresMixedRankSchema()
+		postgresMixedRankSchema(installTriggers)
 }
 
-func postgresMixedStatementTrigger(table, event, suffix, references, body string) string {
-	return fmt.Sprintf(`
-		CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN %[5]s RETURN NULL; END; $$;
+func postgresMixedStatementTrigger(installTrigger bool, table, event, suffix, references, body string) string {
+	name := table + "_" + suffix
+	schema := fmt.Sprintf(`
+		CREATE OR REPLACE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN %s RETURN NULL; END; $$;`, name, body)
+	if !installTrigger {
+		return schema
+	}
+	return schema + fmt.Sprintf(`
 		CREATE TRIGGER %[1]s AFTER %[2]s ON %[3]s REFERENCING %[4]s
-		FOR EACH STATEMENT EXECUTE FUNCTION %[1]s();`, table+"_"+suffix, event, table, references, body)
+		FOR EACH STATEMENT EXECUTE FUNCTION %[1]s();`, name, event, table, references)
 }
 
-func postgresMixedRankSchema() string {
+func postgresMixedRankSchema(installTriggers bool) string {
 	// Mixed title orderings have no per-viewer tallies. Their count trees can
 	// accumulate a whole statement's changes before updating each prefix.
 	const replaceRowTriggers = `
@@ -100,9 +109,12 @@ func postgresMixedRankSchema() string {
 		DELETE FROM local_personal_rank_counts c USING (` + groupKeys(removed) + `) g
 		WHERE ` + personalRankGroup("c", "g") + ` AND c.total=0;
 	`
-	return replaceRowTriggers +
-		postgresMixedStatementTrigger(personalRankRows, "INSERT", "mixed_rank", "NEW TABLE AS new_ranks", insert) +
-		postgresMixedStatementTrigger(personalRankRows, "DELETE", "mixed_unrank", "OLD TABLE AS old_ranks", remove)
+	var schema string
+	if installTriggers {
+		schema = replaceRowTriggers
+	}
+	return schema + postgresMixedStatementTrigger(installTriggers, personalRankRows, "INSERT", "mixed_rank", "NEW TABLE AS new_ranks", insert) +
+		postgresMixedStatementTrigger(installTriggers, personalRankRows, "DELETE", "mixed_unrank", "OLD TABLE AS old_ranks", remove)
 }
 
 func postgresMixedRankAdd() string {

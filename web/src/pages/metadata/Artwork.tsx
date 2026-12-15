@@ -666,6 +666,21 @@ export function ArtworkSettings() {
       <MetadataWorkspace
         fullBleed
         actions={headerActions}
+        bottom={
+          <SaveBar
+            reserveSpace
+            dirty={dirty}
+            saving={saving}
+            error={error}
+            onSave={save}
+            onDiscard={() => {
+              reset();
+              history.clear();
+              setSelectedId(null);
+              setError(null);
+            }}
+          />
+        }
         main={
           <>
             {/* Mobile compact panel switcher */}
@@ -700,12 +715,7 @@ export function ArtworkSettings() {
             </div>
 
             {/* 3-Column Studio Body */}
-            <div
-              className={cn(
-                "flex min-h-0 flex-1 overflow-hidden",
-                dirty || Boolean(error) ? "pb-28 lg:pb-[88px]" : "",
-              )}
-            >
+            <div className="flex min-h-0 flex-1 overflow-hidden">
               {/* Left Rail: Add Palette & Layers */}
               <section
                 aria-label={t("Poster elements and layers")}
@@ -1125,19 +1135,6 @@ export function ArtworkSettings() {
         open={folderDrawerOpen}
         onClose={() => setFolderDrawerOpen(false)}
         onSaved={() => setNonce((n) => n + 1)}
-      />
-
-      <SaveBar
-        dirty={dirty}
-        saving={saving}
-        error={error}
-        onSave={save}
-        onDiscard={() => {
-          reset();
-          history.clear();
-          setSelectedId(null);
-          setError(null);
-        }}
       />
     </>
   );

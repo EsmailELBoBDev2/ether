@@ -58,7 +58,7 @@ describe("Collection Studio editor", () => {
         ).toBe(true),
       WAIT,
     );
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(
       () =>
         expect(
@@ -239,7 +239,7 @@ describe("Collection Studio editor", () => {
     await waitFor(() => expect(screen.getByLabelText("Rule 1 value")).toHaveValue(7));
 
     // Save creates the collection with the edited spec and app listings on.
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(
       () =>
         expect(
@@ -649,7 +649,7 @@ describe("Collection Studio gallery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Build with rules" }));
     fireEvent.click(screen.getByRole("button", { name: /Add source/ }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Hand-picked/ }, WAIT));
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText("Before you save", {}, WAIT)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Collection actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Discard unsaved changes" }, WAIT));

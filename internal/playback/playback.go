@@ -2242,6 +2242,7 @@ func (m *Manager) ObserveAudioShaping(id string, state core.AudioShapingState) {
 	if s := m.lookup(id); s != nil {
 		s.mu.Lock()
 		s.audioShaping = &state
+		s.observedAudioEffects |= state.Effects()
 		s.mu.Unlock()
 	}
 }

@@ -1859,6 +1859,11 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 	s.sequence = b.Sequence
 	s.observedSource = s.source
 	s.position = pos
+	previousShaping, _ := s.plan["audioShaping"].(*core.AudioShapingState)
+	shapingChanged := shaping != nil && (previousShaping == nil || *shaping != *previousShaping)
+	if shapingChanged {
+		s.plan["audioShaping"] = shaping
+	}
 	if b.State != s.observedState {
 		attrs := []any{"session", s.id, "state", b.State, "previous", s.observedState, "position", pos.Round(time.Millisecond)}
 		if !s.observedAt.IsZero() {
@@ -1912,7 +1917,7 @@ func (i *instance) observe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.updateServerHandoff()
-		clockOnly := !adapted && !tracksChanged && previousHandoff == s.plan["serverHandoff"] && (previous == state ||
+		clockOnly := !adapted && !tracksChanged && !shapingChanged && previousHandoff == s.plan["serverHandoff"] && (previous == state ||
 			((previous == "playing" || previous == "recovering") && (state == "playing" || state == "recovering")))
 		if clockOnly && time.Since(s.lastPlanEvent) < observationPlanInterval {
 			s.revisePlan()

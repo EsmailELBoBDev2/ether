@@ -717,6 +717,7 @@ func (s *Service) TouchLiveSession(ctx context.Context, u *core.User, id string)
 		ss.lastControl = s.clockNow()
 		if report := core.LiveAudioShaping(ctx); report != nil && (ss.audioShaping == nil || report.Sequence > ss.audioShaping.Sequence) {
 			ss.audioShaping = report
+			ss.observedAudioEffects |= report.State.Effects()
 		}
 		if archive != nil {
 			ss.last = ss.lastControl

@@ -330,6 +330,7 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 		applyPlayoutDecision(&p, decision)
 	}
 	if ss.audioShaping != nil {
+		p.ObservedAudioEffects = ss.observedAudioEffects
 		p.AudioShaping = &ss.audioShaping.State
 		p.AudioEffects |= p.AudioShaping.Effects()
 	}

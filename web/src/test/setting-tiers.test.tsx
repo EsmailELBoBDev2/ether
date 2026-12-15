@@ -61,9 +61,7 @@ describe("setting tiers", () => {
       ]),
     );
     await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent(
-        /Showing the essentials\. 13 more settings on this page\./,
-      ),
+      expect(screen.getByRole("button", { name: "Show all" })).toHaveTextContent("(13)"),
     );
     expect(screen.getByRole("button", { name: "Show all" })).toBeInTheDocument();
   });
@@ -72,7 +70,6 @@ describe("setting tiers", () => {
     renderApp("/cache/preloading");
     fireEvent.click(await screen.findByRole("button", { name: "Show all" }, WAIT));
     expect(await screen.findByRole("switch", { name: "Warm detail pages" }, WAIT)).toBeVisible();
-    expect(document.body).toHaveTextContent("Showing every setting on this page.");
     expect(hiddenKeys()).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Essentials only" }));
     await waitFor(() =>
@@ -206,7 +203,7 @@ describe("setting tiers without a page provider", () => {
       </MemoryRouter>,
     );
     await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent("Showing the essentials. 1 more"),
+      expect(screen.getByRole("button", { name: "Show all" })).toHaveTextContent("(1)"),
     );
     rerender(
       <MemoryRouter>
@@ -230,7 +227,7 @@ describe("setting tiers without a page provider", () => {
       </MemoryRouter>,
     );
     await waitFor(() =>
-      expect(screen.getByRole("status")).toHaveTextContent("Showing the essentials. 3 more"),
+      expect(screen.getByRole("button", { name: "Show all" })).toHaveTextContent("(3)"),
     );
   });
 });

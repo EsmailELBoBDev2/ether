@@ -13,7 +13,7 @@ import {
 } from "react";
 import { OverflowTabs } from "./OverflowTabs";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { t, tn } from "../i18n";
+import { t } from "../i18n";
 import { useFallbackDocumentTitle } from "../lib/document-title";
 import {
   PageRowsContext,
@@ -173,10 +173,9 @@ function rowOnScreen(el: Element | null): boolean {
 }
 
 /**
- * Under the tab bar: says when the page shows only its essentials, and offers
- * the rest. Rendered only while a row on the current tab is held back by its tier.
+ * Under the tab bar: controls how many settings the page shows. Rendered only while a row on the current tab is held back by its tier.
  * Rows inside a mounted but hidden container (an inactive sub-tab) are not counted.
- * `inline` drops the bar's own border and gutters for use inside a page band.
+ * `inline` drops the control group's gutters for use inside a page band.
  */
 export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
   const rows = useContext(PageRowsStateContext);
@@ -215,48 +214,40 @@ export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
   const buttonClass =
     "rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
   return (
-    <div className={cn("shrink-0 bg-bg-subtle", inline ? "rounded-md" : "border-b border-border")}>
-      <div
-        className={cn(
-          inline ? "px-3" : pageGutters,
-          "flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm",
-        )}
+    <div
+      role="group"
+      aria-label={t("Settings")}
+      className={cn(
+        !inline && pageGutters,
+        "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm",
+      )}
+    >
+      <button
+        type="button"
+        className={buttonClass}
+        onClick={() => {
+          if (everything) {
+            setShowAll(false);
+            setPageExpanded(pathname, false);
+          } else {
+            setPageExpanded(pathname, true);
+          }
+        }}
       >
-        <span role="status" aria-label={t("Settings")} className="text-fg">
-          {everything
-            ? t("Showing every setting on this page.")
-            : tn(
-                hiddenCount,
-                "Showing the essentials. {count} more setting on this page.",
-                "Showing the essentials. {count} more settings on this page.",
-              )}
-        </span>
-        <button
-          type="button"
-          className={buttonClass}
-          onClick={() => {
-            if (everything) {
-              setShowAll(false);
-              setPageExpanded(pathname, false);
-            } else {
-              setPageExpanded(pathname, true);
-            }
-          }}
-        >
-          {everything ? t("Essentials only") : t("Show all")}
-        </button>
-        {everything ? (
-          <label className="flex items-center gap-2 text-fg-muted">
-            <input
-              type="checkbox"
-              className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              checked={view.showAll}
-              onChange={(e) => setShowAll(e.currentTarget.checked)}
-            />
-            {t("Always show every setting")}
-          </label>
-        ) : null}
-      </div>
+        {everything ? t("Essentials only") : t("Show all")}
+        {!everything ? <span aria-hidden="true"> ({hiddenCount})</span> : null}
+      </button>
+      {everything ? (
+        <label className="flex items-center gap-2 text-fg-muted">
+          <input
+            type="checkbox"
+            className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            checked={view.showAll}
+            onChange={(e) => setShowAll(e.currentTarget.checked)}
+          />
+          {t("Always show every setting")}
+        </label>
+      ) : null}
     </div>
   );
 }

@@ -126,12 +126,16 @@ func (s *Server) metadataKeys(ctx, lookupParent context.Context, raw string) ([]
 	return keys, nil
 }
 
-// pendingDetailContainer is only used before any catalogue snapshot is
-// available. A client must retry instead of caching it as the season list.
-func pendingDetailContainer(w http.ResponseWriter) *model.MediaContainer {
+// markDetailPending preserves the available metadata and prevents the
+// response from being cached while catalogue hydration finishes.
+func markDetailPending(w http.ResponseWriter, mc *model.MediaContainer) {
 	w.Header().Set("Cache-Control", "no-store")
-	mc := libraryContainer()
 	mc.Nocache = model.Ptr(true)
+}
+
+func pendingDetailContainer(w http.ResponseWriter) *model.MediaContainer {
+	mc := libraryContainer()
+	markDetailPending(w, mc)
 	return mc
 }
 
@@ -208,7 +212,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(keys) > 1 {
-		mc, ok := s.handleMetadataBatch(ctx, r, pr, q, keys)
+		mc, ok := s.handleMetadataBatch(ctx, w, r, pr, q, keys)
 		if !ok {
 			s.writeErr(w, r, ctx.Err())
 			return
@@ -236,6 +240,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var mc *model.MediaContainer
+	pending := false
 	for _, k := range keys {
 		var md model.Metadata
 		switch k.Kind() {
@@ -307,7 +312,7 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if errors.Is(err, frontend.ErrDetailPending) {
-				mc = pendingDetailContainer(w)
+				pending = true
 				continue
 			}
 
@@ -441,6 +446,9 @@ func (s *Server) handleMetadata(w http.ResponseWriter, r *http.Request) {
 	if mc == nil {
 		mc = libraryContainer()
 	}
+	if pending {
+		markDetailPending(w, mc)
+	}
 	s.projectFileAvailability(r, mc)
 	mc.Size = len(mc.Metadata)
 	wide := q.Get(wideShelfParam) == "1"
@@ -480,7 +488,7 @@ func applyRelatedCountCap(md *model.Metadata, q url.Values) {
 // (such as HubKey expansions) with batched catalogue hydration, watch-state,
 // series visibility, GUID, artwork, and episode leaf-count queries instead of
 // N single-item detail round-trips. It returns ok=false only if ctx cancelled.
-func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *Request, q url.Values, keys []frontend.RatingKey) (*model.MediaContainer, bool) {
+func (s *Server) handleMetadataBatch(ctx context.Context, w http.ResponseWriter, r *http.Request, pr *Request, q url.Values, keys []frontend.RatingKey) (*model.MediaContainer, bool) {
 	if !reqmemo.Active(ctx) {
 		ctx = reqmemo.With(ctx)
 	}
@@ -518,6 +526,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 	slots := make([]batchSlot, 0, len(keys))
 	var checkSeries []frontend.Title
 	var mc *model.MediaContainer
+	pending := false
 	ensureContainer := func(kind frontend.MediaType, plain bool) {
 		if mc != nil {
 			return
@@ -572,6 +581,7 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 				return nil, false
 			}
 			if err != nil || t == nil {
+				pending = pending || errors.Is(err, frontend.ErrDetailPending)
 				continue
 			}
 			if !s.isExpKindKey(k) {
@@ -683,6 +693,9 @@ func (s *Server) handleMetadataBatch(ctx context.Context, r *http.Request, pr *R
 
 	if mc == nil {
 		mc = libraryContainer()
+	}
+	if pending {
+		markDetailPending(w, mc)
 	}
 	optionalCtx, cancel := frontend.WithDetailEnrichment(ctx)
 	defer cancel()
@@ -1055,7 +1068,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		s.handlePlaylistItems(w, r)
 		return
 	}
-	ctx = frontend.WithColdDetail(ctx, k)
+	ctx, pending := frontend.WithDetailPending(frontend.WithColdDetail(ctx, k), k)
 	parent, err := s.metadataTitle(ctx, pr, k)
 	watchlistParent := false
 	if err == nil && !s.isExpKindKey(k) && !s.visibleTitle(ctx, pr.User, parent) {
@@ -1095,6 +1108,15 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		s.writeErr(w, r, err)
 		return
+	}
+	if parent.Type == frontend.TypeShow && len(kids) == 0 {
+		if len(pending.Fields()) != 0 {
+			s.write(w, r, pendingDetailContainer(w))
+			return
+		}
+		// A show row can exist before its season summaries commit. Prevent
+		// an empty catalogue read from becoming the cached season list.
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	s.revealDetail(pr, parent)
 	mc := s.titleContainer(ctx, parent)

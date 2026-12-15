@@ -742,8 +742,11 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	played := group != nil && watchedOnly(*group)
 	unplayed := group != nil && unwatchedOnly(*group)
 	historySeek := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && (group == nil || unplayed)
+	// Legacy episode IndexNumber falls back to stored key order.
+	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
+	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	cursorable := !uncacheable
-	if (unplayed || played && !q.SortLastViewed && (q.Sort == "" || q.Sort == core.SortKey || q.Sort == core.SortIndex || q.Sort == core.SortPopularity && !q.Desc)) && len(q.SortTerms) == 0 && !hasCollectionMembers(q.Filter) && !c.hasLiveCollectionLabels(q.Filter) {
+	if (unplayed || played && (keyOrder || ratingKeyOrder)) && len(q.SortTerms) == 0 && !hasCollectionMembers(q.Filter) && !c.hasLiveCollectionLabels(q.Filter) {
 		// Watch-filtered results stay uncached. Their boundary can be reused
 		// as long as the viewer's committed watch rows have not changed.
 		var revision int64
@@ -759,9 +762,6 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			})
 		}
 	}
-	// Legacy episode IndexNumber falls back to stored key order.
-	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == core.SortKey || q.Sort == core.SortIndex)
-	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	scope := core.BrowseScope(ctx)
 	scopedWalk := scope != "" && keyOrder && !uncacheable
 	var walkKey episodeWalkKey

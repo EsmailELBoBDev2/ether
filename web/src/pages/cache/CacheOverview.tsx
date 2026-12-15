@@ -40,7 +40,7 @@ export function CacheOverview({
 }) {
   const vault = useAsync(
     (signal) =>
-      apiFetch<{ releases: number; bytes: number; capBytes: number; grabsAvoided: number }>(
+      apiFetch<{ releases: number; titles?: number; bytes: number; capBytes: number; grabsAvoided: number }>(
         "/cache/vault",
         { signal },
       ),
@@ -110,7 +110,7 @@ export function CacheOverview({
           ],
           [
             t("Release library"),
-            vault ? tn(vault.releases, "{count} release", "{count} releases") : "—",
+            vault ? tn(vault.titles ?? vault.releases, "{count} title", "{count} titles") : "—",
             !vault
               ? "—"
               : vault.capBytes > 0

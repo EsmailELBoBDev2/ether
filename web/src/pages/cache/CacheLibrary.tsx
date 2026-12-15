@@ -25,6 +25,8 @@ const base = "/cache/vault";
 type SourceKind = "indexer" | "removed" | "upload" | "import" | "legacy" | "";
 type Release = {
   key: string;
+  titleKey?: string;
+  title?: string;
   name: string;
   kind: string;
   size: number;
@@ -106,11 +108,12 @@ export function CacheLibrary({
   const compact = useMediaQuery("(max-width: 767px)");
   const query = useDebouncedValue(search, 200);
   const [pages, setPages] = useState<string[]>([""]);
+  const [releasePages, setReleasePages] = useState<string[]>([""]);
   const [row, setRow] = useState<Release | null>(null),
     [localImporting, setLocalImporting] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>(null),
-    [confirm, setConfirm] = useState(false);
+    [confirm, setConfirm] = useState("");
   const importing = importOpen ?? localImporting;
   const setImporting = (next: boolean) => {
     if (next) reset();
@@ -129,6 +132,7 @@ export function CacheLibrary({
         base +
           "/releases?" +
           new URLSearchParams({
+            group: "title",
             q: query,
             kind,
             health: status,
@@ -141,6 +145,26 @@ export function CacheLibrary({
       ),
     [query, kind, status, sort.key, sort.dir, pages],
   );
+  const releases = useAsync(
+    (signal) =>
+      row?.titleKey
+        ? apiFetch<Page>(
+            base + "/releases?" + new URLSearchParams({
+              title: row.titleKey,
+              cursor: releasePages.at(-1) ?? "",
+              limit: "25",
+            }),
+            { signal },
+          )
+        : Promise.resolve(null),
+    [row?.titleKey, releasePages],
+  );
+  function openTitle(r: Release) {
+    reset();
+    setReleasePages([""]);
+    setRow(r);
+  }
+
   const [path, setPath] = useState(""),
     [file, setFile] = useState<File | null>(null),
     [job, setJob] = useState("");
@@ -161,7 +185,7 @@ export function CacheLibrary({
 
   function reset() {
     setError(null);
-    setConfirm(false);
+    setConfirm("");
   }
 
   function toggleSort(key: SortKey) {
@@ -188,7 +212,7 @@ export function CacheLibrary({
     setPages([""]);
   }
 
-  async function act(action: "check" | "remove" | "import") {
+  async function act(action: "check" | "remove" | "import", release?: Release) {
     setBusy(true);
     setError(null);
     try {
@@ -200,16 +224,17 @@ export function CacheLibrary({
         }
         const result = await apiFetch<{ id: string }>(base + "/import", { method: "POST", body });
         setJob(result.id);
-      } else if (row) {
-        const url = base + "/" + encodeURIComponent(row.key);
+      } else if (release) {
+        const url = base + "/" + encodeURIComponent(release.key);
         if (action === "check") {
           const result = await apiFetch<{ health: string }>(url + "/check", { method: "POST" });
-          setRow({ ...row, health: result.health });
+          if (!row?.titleKey) setRow({ ...release, health: result.health });
         } else {
           await apiFetch(url, { method: "DELETE" });
-          setRow(null);
+          setConfirm("");
+          if (!row?.titleKey) setRow(null);
         }
-        await list.reload();
+        await Promise.all([list.reload(), releases.reload()]);
       }
     } catch (e) {
       setError(e);
@@ -219,7 +244,7 @@ export function CacheLibrary({
   }
 
   const columns: { key: SortKey; label: string }[] = [
-    { key: "name", label: t("Name") },
+    { key: "name", label: t("Title") },
     { key: "kind", label: t("Kind") },
     { key: "size", label: t("Size") },
     { key: "added", label: t("Added") },
@@ -420,16 +445,13 @@ export function CacheLibrary({
             {list.data.rows.map((r) => {
               const source = sourceLabel(r);
               return (
-                <li key={r.key}>
+                <li key={r.titleKey || r.key}>
                   <button
                     type="button"
                     className="block w-full space-y-1.5 p-4 text-left"
-                    onClick={() => {
-                      reset();
-                      setRow(r);
-                    }}
+                    onClick={() => openTitle(r)}
                   >
-                    <span className="block truncate font-medium">{r.name}</span>
+                    <span className="block truncate font-medium">{r.title || r.name}</span>
                     <span className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
                       <span>
                         {r.kind === "usenet" ? t("Usenet") : t("Torrent")} · {formatBytes(r.size)}
@@ -491,11 +513,8 @@ export function CacheLibrary({
             {list.data?.rows?.map((r) => (
               <TableRow
                 className="cursor-pointer"
-                key={r.key}
-                onClick={() => {
-                  reset();
-                  setRow(r);
-                }}
+                key={r.titleKey || r.key}
+                onClick={() => openTitle(r)}
               >
                 {fields(r).map(([h, v], i) => (
                   <TableCell key={h} className="whitespace-nowrap">
@@ -503,9 +522,9 @@ export function CacheLibrary({
                       <button
                         type="button"
                         className="max-w-96 truncate font-medium"
-                        title={r.name}
+                        title={r.title || r.name}
                       >
-                        {r.name}
+                        {r.title || r.name}
                       </button>
                     ) : (
                       v
@@ -545,40 +564,53 @@ export function CacheLibrary({
         onClose={() => {
           if (!busy) setRow(null);
         }}
-        title={row?.name}
-        footer={
-          row ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {row.kind !== "usenet" && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => (confirm ? void act("remove") : setConfirm(true))}
-                >
-                  {confirm ? t("Confirm removal") : t("Remove")}
-                </Button>
-              )}
-              <Button size="sm" disabled={busy} onClick={() => void act("check")}>
-                {t("Check now")}
-              </Button>
-            </div>
-          ) : undefined
-        }
+        title={row?.title || row?.name}
       >
         <div className="space-y-4">
-          {row &&
-            fields(row)
-              .slice(1)
-              .map(([k, v]) => (
-                <div
-                  key={k}
-                  className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-b border-border pb-2 text-sm"
-                >
-                  <span className="text-fg-muted">{k}</span>
-                  <span className="min-w-0 break-words">{v}</span>
-                </div>
-              ))}
+          {row?.titleKey && releases.loading ? (
+            <LoadingRows />
+          ) : releases.error && row?.titleKey ? (
+            <ErrorPanel error={releases.error} onRetry={releases.reload} />
+          ) : (
+            (row?.titleKey ? (releases.data?.rows ?? []) : row ? [row] : []).map((release) => (
+              <article key={release.key} className="rounded-lg border border-border">
+                <h3 className="break-words px-4 pt-4 text-sm font-medium">{release.name}</h3>
+                <dl className="space-y-2 p-4 text-sm">
+                  {fields(release).slice(1).map(([label, value]) => (
+                    <div key={label} className="flex flex-wrap justify-between gap-2">
+                      <dt className="text-fg-muted">{label}</dt>
+                      <dd className="min-w-0 break-words">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <footer className="flex flex-wrap justify-end gap-2 border-t border-border p-3">
+                  {release.kind !== "usenet" && (
+                    <Button variant="secondary" size="sm" disabled={busy}
+                      onClick={() => confirm === release.key
+                        ? void act("remove", release)
+                        : setConfirm(release.key)}>
+                      {confirm === release.key ? t("Confirm removal") : t("Remove")}
+                    </Button>
+                  )}
+                  <Button size="sm" disabled={busy} onClick={() => void act("check", release)}>
+                    {t("Check now")}
+                  </Button>
+                </footer>
+              </article>
+            ))
+          )}
+          {row?.titleKey && (releasePages.length > 1 || releases.data?.nextCursor) && (
+            <div className="flex justify-end gap-2">
+              <Button disabled={busy || releases.loading || releasePages.length === 1}
+                onClick={() => setReleasePages(releasePages.slice(0, -1))}>
+                {t("Previous")}
+              </Button>
+              <Button disabled={busy || releases.loading || !releases.data?.nextCursor}
+                onClick={() => setReleasePages([...releasePages, releases.data!.nextCursor!])}>
+                {t("Next")}
+              </Button>
+            </div>
+          )}
           <ErrorPanel error={error} />
         </div>
       </Drawer>

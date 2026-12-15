@@ -476,7 +476,7 @@ func (s *Server) encodeResponse(r *http.Request, v any) ([]byte, error) {
 			copy.Metadata = withoutRowEpisodeCounts(mc.Metadata)
 			mc, v = &copy, &copy
 		}
-		if len(mc.Metadata) > 0 && q.Get(wideShelfParam) == "1" && q.Get(rankedShelfParam) != "1" && !plainRankedArtwork(pr) {
+		if len(mc.Metadata) > 0 && q.Get(wideShelfParam) == "1" && q.Get(rankedShelfParam) != "1" && !plainRankedArtwork(pr) && supportsCoverArtDisplayImage(pr) {
 			// A hub's item links carry Wide through refresh and paging. Render
 			// only the response copy, leaving detail and shared artwork intact.
 			items := append([]model.Metadata(nil), mc.Metadata...)

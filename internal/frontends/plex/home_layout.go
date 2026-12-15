@@ -404,19 +404,12 @@ func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 	}
 	h.RankedTop10 = p.Numbered
 	h.Library = int64(p.Library)
+	h.ExplicitLibrary = p.ExplicitLibrary
 	h.Layout = p.Layout
 	// An inherited landscape card can also appear on a native hero row.
 	// Keep the hero when the owner hasn't picked a different row layout.
 	if p.Card == "landscape" && (h.Layout == frontend.RowStyleStandard || h.Layout == "" && h.Style != "hero") {
 		h.Layout = frontend.RowStyleWide
-	}
-	if h.Type == "collection" && h.Layout == frontend.RowStyleWide {
-		h.Directory = slices.Clone(h.Directory)
-		for n := range h.Directory {
-			if h.Directory[n].Art != "" {
-				h.Directory[n].Thumb = h.Directory[n].Art
-			}
-		}
 	}
 	switch h.Layout {
 	case "":
@@ -476,7 +469,9 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			}
 		}
-		if !h.RankedTop10 && (h.PreviewOnFocus || h.Layout == frontend.RowStyleWide) {
+		wideOK := supportsCoverArtDisplayImage(pr)
+		applyWideCollectionArt(pr, &h)
+		if !h.RankedTop10 && wideOK && (h.PreviewOnFocus || h.Layout == frontend.RowStyleWide) {
 			h.Metadata = append([]model.Metadata(nil), h.Metadata...)
 			landscapeMetadata(h.Metadata, h.Layout == frontend.RowStyleWide)
 		}
@@ -495,7 +490,7 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 			if !h.More {
 				h.TotalSize = model.Ptr(h.Size)
 			}
-		} else if h.Layout == frontend.RowStyleWide {
+		} else if h.Layout == frontend.RowStyleWide && wideOK {
 			h.Meta = wideDisplayImageMeta(pr, h)
 			if len(h.Metadata) > 0 {
 				markWideShelf(&h)
@@ -670,9 +665,23 @@ func setCardImage(images []model.Image, image model.Image) []model.Image {
 	return append(slices.Clip(images), image)
 }
 
+// applyWideCollectionArt swaps collection card thumbs to landscape art only
+// on clients that support wide coverArt cards; portrait-only clients keep the
+// collection's portrait poster.
+func applyWideCollectionArt(pr *Request, h *model.Hub) {
+	if h.Type == "collection" && h.Layout == frontend.RowStyleWide && supportsCoverArtDisplayImage(pr) {
+		h.Directory = slices.Clone(h.Directory)
+		for n := range h.Directory {
+			if h.Directory[n].Art != "" {
+				h.Directory[n].Thumb = h.Directory[n].Art
+			}
+		}
+	}
+}
+
 // wideDisplayImageMeta tells clients that can read coverArt to allocate a
-// landscape card. The Web/desktop normalization quirk drops coverArt, so
-// those clients keep the artwork fallback in thumb.
+// landscape card. Clients with the plex-no-coverart-display-image quirk draw
+// portrait cards from thumb, so Wide rows leave their artwork portrait.
 func wideDisplayImageMeta(pr *Request, h model.Hub) *model.Meta {
 	if len(h.Metadata) == 0 || !supportsCoverArtDisplayImage(pr) {
 		return h.Meta

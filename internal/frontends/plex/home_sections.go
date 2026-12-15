@@ -1236,7 +1236,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		allRows = s.arrangeScopedHomeRows(ctx, pr, allRows, layoutIDs, layoutTitles, rowSections, onlySection, excludeContinue, promoteContinue)
 		if pinnedLibraries != nil {
 			allRows = slices.DeleteFunc(allRows, func(row model.Hub) bool {
-				return row.Library != 0 && !pinnedLibraries[row.Library]
+				return row.Library != 0 && !row.ExplicitLibrary && !pinnedLibraries[row.Library]
 			})
 		}
 		if onlySection == 0 && !shelves {

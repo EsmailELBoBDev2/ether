@@ -19,6 +19,7 @@ CREATE TABLE network_index_members (
  key BIGINT NOT NULL, PRIMARY KEY(key,scope,studio)
 );
 CREATE INDEX network_index_release ON network_index_members(scope,studio,eligible,rating_rank,released_ts,key);
+CREATE INDEX network_index_bucket_key ON network_index_members(scope,studio,eligible,rating_rank,key,released_ts);
 CREATE INDEX network_index_score ON network_index_members(scope,studio,eligible,rating_rank,score,key);
 CREATE INDEX network_index_rank ON network_index_members(scope,studio,eligible,rating_rank,popularity DESC,released_ts DESC,key);
 CREATE TABLE network_index_counts (
@@ -40,8 +41,7 @@ func init() {
 			sql += sqliteKeywordFoldSchema()
 		}
 		return sql + projection + memberRows("", "") + ";" +
-			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER") +
-			addMemberKeywords(d, "network_index_members m")
+			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER")
 	}
 	store.Register(component, 1, initial(store.SQLite)+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+ruleFactTriggers(store.SQLite))
 	store.RegisterDialect(component, 1, store.Postgres,

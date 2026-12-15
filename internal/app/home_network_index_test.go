@@ -43,8 +43,10 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		}
 	}
 	const keywordCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_counts WHERE keyword=?"
+	const keywordLinks = "SELECT COUNT(*) FROM network_index_keyword_members WHERE keyword=?"
 	count(keywordCount, 1, "underwater")
 	count(keywordCount, 0, "unreferenced")
+	count(keywordLinks, 0, "unreferenced")
 	rule := func(field, op, value string) core.Filter {
 		return core.Filter{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-Y", ExtraFallback: "hide",
 			ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all",
@@ -86,6 +88,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	count(keywordCount, 0, "underwater")
 	exec("UPDATE libraries SET rules='[]', tabs='' WHERE id=1234")
 	count("SELECT COUNT(*) FROM network_index_keywords", 0)
+	count("SELECT COUNT(*) FROM network_index_keyword_members", 0)
 	count("SELECT COUNT(*) FROM network_index_rule_fields", 0)
 	count("SELECT COUNT(*) FROM network_index_rule_facts", 0)
 	check(draft, "Harbor TV", "harbor tv", harbor)
@@ -97,9 +100,11 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		unicodeRule := rule("keyword", "is", `"ñoño-kw"`)
 		check(unicodeRule, "Harbor TV", "harbor tv", harbor)
 		count(keywordCount, 0, "ñoño-kw")
+		count(keywordLinks, 0, "ñoño-kw")
 		const unicodeGroups = `[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"\u00a0ÑOÑO-KW\u00a0"}]}]`
 		exec("UPDATE libraries SET rules=? WHERE id=1234", unicodeGroups)
 		count(keywordCount, 1, "ñoño-kw")
+		count(keywordLinks, 1, "ñoño-kw")
 		exec("DELETE FROM catalog_keywords WHERE key=? AND keyword='ÑoÑo-kw'", harbor)
 		count(keywordCount, 1, "ñoño-kw")
 		check(unicodeRule, "Harbor TV", "harbor tv", harbor)

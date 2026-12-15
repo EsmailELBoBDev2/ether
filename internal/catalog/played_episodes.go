@@ -85,3 +85,35 @@ func (c *Catalog) playedEpisodesWhere(ctx context.Context, show core.Filter, sho
 	}
 	return where, args, nil
 }
+
+// Read played episodes from the viewer's completed rows for non-history
+// sorts too. Key order can seek directly on the completed-watch index.
+func (c *Catalog) playedEpisodeOrderPage(ctx context.Context, q core.BrowseQuery, after core.RatingKey, offset, limit int, byKey bool) ([]core.Title, error) {
+	filter := q.Filter
+	filter.Group = nil
+	where, args, err := c.playedEpisodesWhere(ctx, filter, 0)
+	if err != nil {
+		return nil, err
+	}
+	order := storedChildOrder("e", q) + browseKeyOrder("e", q)
+	if q.Sort == core.SortUpdated && filter.UpdatedAfter == 0 {
+		where = "e.fetched_at>=? AND " + where
+		args = append([]any{int64(0)}, args...)
+	}
+
+	lo, hi := episodeKeyStart, core.AllocatedEpisodeBase+core.AllocatedKeyMaxSeq
+	if byKey {
+		order = "w.rating_key ASC"
+		if q.Sort != "" && q.Desc {
+			order = "w.rating_key DESC"
+			if after != 0 {
+				hi, offset = int64(after), 0
+			}
+		} else if after != 0 {
+			lo, offset = int64(after), 0
+		}
+	}
+	where += " AND w.rating_key>? AND w.rating_key<?"
+	args = append(append([]any{q.Filter.Group.UserID}, args...), lo, hi, limit, offset)
+	return c.queryPagedTitles(ctx, "SELECT "+prefixedCols("e")+c.playedEpisodesFrom()+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", args...)
+}

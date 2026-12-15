@@ -85,12 +85,16 @@ func (s *Service) playedEpisodePage(ctx context.Context, v *core.User, library *
 	if s.d.ParentTitles == nil {
 		return core.Page{}, false, nil
 	}
-	total, err := d.Count(ctx, show, v.ID, showKey)
-	if err != nil {
-		return core.Page{}, false, err
+	total := maxPlayedEpisodeBatches * playedEpisodeBatch
+	if !q.NoTotal {
+		var err error
+		total, err = d.Count(ctx, show, v.ID, showKey)
+		if err != nil {
+			return core.Page{}, false, err
+		}
 	}
 	offset := max(q.Offset, 0)
-	if total == 0 || offset >= total {
+	if !q.NoTotal && (total == 0 || offset >= total) {
 		return core.Page{Items: []core.Title{}, Total: total}, true, nil
 	}
 	// The SQL already carries the viewer's exclusions, so the in-process
@@ -136,7 +140,11 @@ func (s *Service) playedEpisodePage(ctx context.Context, v *core.User, library *
 			break
 		}
 	}
-	return core.Page{Items: paging.Slice(kept, offset, q.Limit), Total: total}, true, nil
+	items := paging.Slice(kept, offset, q.Limit)
+	if q.NoTotal {
+		total = offset + len(items)
+	}
+	return core.Page{Items: items, Total: total}, true, nil
 }
 
 // playedEpisodeBatch is the played episodes read per step.

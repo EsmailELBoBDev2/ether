@@ -310,7 +310,7 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	searchTurns   core.SearchTurnTable
+	searchTurns   *core.SearchTurnTable
 	d             ServiceDeps
 	cursors       *episodeCursors
 	pluginCursors *pluginCursorCache
@@ -350,7 +350,7 @@ func NewService(d ServiceDeps) (*Service, error) {
 		gate = newDescriptiveGate()
 		d.Search.gate = gate
 	}
-	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}, nil
+	return &Service{searchTurns: &core.SearchTurnTable{}, d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}, nil
 }
 
 func (s *Service) libraries() []Library {

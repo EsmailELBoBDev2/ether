@@ -40,7 +40,7 @@ type searchTurn struct {
 }
 
 // SearchTurnTable tracks search turns for one server or service instance.
-// Its zero value is ready to use.
+// Its zero value is ready to use. A nil table leaves the context unchanged.
 type SearchTurnTable struct {
 	mu    sync.Mutex
 	turns map[searchTurnKey]*searchTurn
@@ -69,7 +69,7 @@ func (t *SearchTurnTable) EnterSearch(ctx context.Context, viewerID int64, clien
 // itself superseded at once (it answers empty) instead of superseding the
 // newer search.
 func (t *SearchTurnTable) EnterSearchGeneration(ctx context.Context, viewerID int64, client, query string, generation int64) (context.Context, func()) {
-	if viewerID == 0 || client == "" || ctx.Value(searchTurnCtxKey{}) != nil {
+	if t == nil || viewerID == 0 || client == "" || ctx.Value(searchTurnCtxKey{}) != nil {
 		return ctx, func() {}
 	}
 	return t.enter(ctx, searchTurnKey{viewer: viewerID, client: client}, normalizeSearchTurn(query), max(generation, 0), time.Now())

@@ -160,8 +160,8 @@ func (s *Service) fetchOptimisticUsenet(ctx context.Context, key core.RatingKey,
 			ct.Reason = core.ReasonNotMediaFile
 		}
 		ct.err = err
-		if permanentGrabFailure(err) {
-			s.recordFailedValidation(ctx, cand.rel, attempt)
+		if attempt.permanentGrab() {
+			s.recordFailedValidation(ctx, cand.rel, attempt.validation)
 		}
 		return cand, nil, err
 	}

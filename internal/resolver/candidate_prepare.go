@@ -362,7 +362,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	if reusedPrepared {
 		v.nzb = bytes.Clone(prepared.NZB)
 	} else {
-		v = s.grabCandidate(ctx, rel)
+		v = s.grabCandidate(ctx, rel).validation
 	}
 	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {
 		if exactCheck {
@@ -637,10 +637,10 @@ func (c *candidateChecks) close() {
 
 // grabCandidate returns the same timed attempt to both the optimistic and
 // health-checked source paths. Callers still own the deadline and retries.
-func (s *Service) grabCandidate(ctx context.Context, rel core.Release) validation {
+func (s *Service) grabCandidate(ctx context.Context, rel core.Release) sourceAttemptResult {
 	started := time.Now()
 	nzb, err := s.fetchPlaybackCandidate(ctx, rel)
-	return validation{rel: rel, nzb: nzb, err: err, fetchDuration: time.Since(started)}
+	return describeSourceAttempt(ctx, validation{rel: rel, nzb: nzb, err: err, fetchDuration: time.Since(started)})
 }
 
 func (s *Service) learnGrabbedContent(ctx context.Context, key core.RatingKey, rel core.Release, nzb []byte) (core.Release, []string) {

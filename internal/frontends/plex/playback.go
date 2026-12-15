@@ -314,6 +314,9 @@ type playRequest struct {
 	// set by prepare and zeroed by sameSettings.
 	variantRelease string
 	mediaID        int64
+	// A retry of an original-file delivery keeps its admitted source and Media.
+	directPlayFallback bool
+	fallbackEntry      *transcodeEntry
 	// subtitles is the client's subtitles= delivery mode (auto, burn,
 	// none, sidecar, embedded, segmented). It never changes which track
 	// is selected: PMS keeps the part's selected subtitle under every mode
@@ -445,6 +448,7 @@ func (p playRequest) normalizedSettings() playRequest {
 	p.listAllTracks = false
 	p.variantRelease = ""
 	p.mediaID = 0
+	p.fallbackEntry = nil
 	if p.requestedPart != 0 {
 		p.mediaIndex = 0
 	}
@@ -768,11 +772,24 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		pr.supportSession = sessionID
 	}
 	var entry *transcodeEntry
-	var hasEntry bool
+	var hasEntry, directPlayFallback bool
 	capsPR := pr
-	if !strings.HasSuffix(r.URL.Path, "/decision") {
-		if entry, hasEntry = s.sessionEntryForStart(pr, sessionID, key); hasEntry {
-			capsPR = mergeSessionProfile(pr, entry)
+	isDecision := strings.HasSuffix(r.URL.Path, "/decision")
+	rejectsOriginal := q.Get("directPlay") == "0" && q.Get("directStream") == "0"
+	if !isDecision || rejectsOriginal {
+		if prior, ok := s.sessionEntryForStart(pr, sessionID, key); ok {
+			profile := mergeSessionProfile(pr, prior)
+			sameAttempt := (pr.SessionID == "" || prior.playbackID == "" || pr.SessionID == prior.playbackID) &&
+				(prior.id == sessionID || (pr.SessionID != "" && pr.SessionID == prior.playbackID))
+			fallback := sameAttempt && plexAndroidTVClient(profile) && prior.info.Video() != nil &&
+				(prior.decision.Kind == frontend.DecisionDirectPlay || prior.requested.directPlayFallback)
+			if fallback && !isDecision && prior.requested.directPlayFallback && !q.Has("directPlay") && !q.Has("directStream") {
+				rejectsOriginal = true
+			}
+			if !isDecision || (fallback && rejectsOriginal) {
+				entry, hasEntry, capsPR = prior, true, profile
+				directPlayFallback = fallback && rejectsOriginal
+			}
 		}
 	}
 	caps := s.clientCapsForKey(capsPR, key)
@@ -874,6 +891,14 @@ func (s *Server) parsePlayRequest(r *http.Request) (playRequest, error) {
 		AudioStream:    -1,
 		SubtitleStream: -1,
 		Protocol:       p.protocol,
+	}
+	if directPlayFallback {
+		p.opts.DirectPlay, p.opts.DirectStream = false, false
+		p.fallbackEntry = entry
+		if entry.requested.directPlayFallback {
+			p.directPlayFallback = true
+			p.mediaIndex, p.partReleaseID, p.requestedPart = entry.requested.mediaIndex, entry.requested.partReleaseID, entry.requested.requestedPart
+		}
 	}
 	if vb, err := strconv.Atoi(q.Get("videoBitrate")); err == nil && vb > 0 && (p.opts.MaxBitrateKbps == 0 || vb < p.opts.MaxBitrateKbps) {
 		p.opts.MaxBitrateKbps = vb
@@ -1332,6 +1357,10 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	prepareStarted := time.Now()
 	started := s.now()
 	requested := *p
+	requested.fallbackEntry = nil
+	if p.fallbackEntry != nil {
+		pr = mergeSessionProfile(pr, p.fallbackEntry)
+	}
 	if s.playback() == nil {
 		return nil, nil, frontend.Decision{}, errors.New("playback not configured")
 	}
@@ -1582,6 +1611,14 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 				p.caps.TranscodeAudioCodecs = kept
 			}
 		}
+		if p.directPlayFallback {
+			// The player needs a converted delivery. A video copy can still
+			// meet its decoder, transport, subtitle and quality constraints.
+			p.opts.DirectStream = true
+			if p.fallbackEntry != nil && p.opts.AudioStream == p.fallbackEntry.decision.AudioStream {
+				p.opts.ForceAudioEncode = true
+			}
+		}
 		directPlayRequested := p.opts.DirectPlay
 		if err := s.applyDeviceProfile(pr, t, ps, p); err != nil {
 			return frontend.PlanAdmission{}, err
@@ -1631,6 +1668,9 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 	s.playbackOwners.Bind(pr.User.ID, pr.ClientID, p.key, pr.SessionID, ps.ID, true, s.now())
 	requested.sourceRevision = ps.OriginalRevision
 	requested.variantRelease = p.variantRelease
+	requested.directPlayFallback = p.directPlayFallback
+	requested.mediaIndex, requested.partReleaseID, requested.requestedPart = p.mediaIndex, p.partReleaseID, p.requestedPart
+	requested.mediaID = p.mediaID
 	if ps.Resolution != nil {
 		requested.sourceRelease = ps.Resolution.Release.ID
 	}
@@ -1874,6 +1914,11 @@ func (s *Server) awaitSource(ctx context.Context, r *http.Request, pr *Request) 
 	}
 	p, err := s.parsePlayRequest(r)
 	if err != nil || !isPlayableKey(p.key) {
+		return ctx, nil, nil
+	}
+	if p.fallbackEntry != nil {
+		// Admission can reuse the already-open source. Starting a provider
+		// flight here would resolve the fallback request's version instead.
 		return ctx, nil, nil
 	}
 	pw, canWait := s.playback().(frontend.PlaybackPrepareWithin)

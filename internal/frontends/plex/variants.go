@@ -672,6 +672,30 @@ func reserveMediaTitle(media *model.Media, used map[string]bool) {
 // preparePlayback prepares a play session, honouring a "Play Version"
 // pick when the playback manager supports it.
 func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playRequest) (*frontend.PlaySession, error) {
+	if prior := p.fallbackEntry; prior != nil {
+		ps, _ := s.playback().Session(prior.playID)
+		if ps == nil && prior.requested.sourceRelease != "" {
+			var err error
+			ps, err = s.prepareForRelease(p.sourceDecisionContext(ctx), pr.User, p.key, p.sourceSelectionCaps(), prior.requested.sourceRelease, true)
+			if err != nil && (ctx.Err() != nil || !versionSourceUnavailable(err)) {
+				return nil, err
+			}
+		}
+		p.directPlayFallback = ps != nil
+		if ps != nil {
+			bound := prior.requested
+			p.mediaIndex, p.partReleaseID, p.requestedPart = bound.mediaIndex, bound.partReleaseID, bound.requestedPart
+			p.variantRelease, p.mediaID = bound.variantRelease, bound.mediaID
+			if p.mediaID == 0 {
+				var err error
+				p.mediaID, err = s.admittedMedia(ctx, p)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return ps, nil
+		}
+	}
 	configured := false
 	source, hasSlots := s.svc().variants.(frontend.VersionSlots)
 	if hasSlots {

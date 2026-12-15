@@ -57,7 +57,13 @@ func (s *Server) admitStart(w http.ResponseWriter, r *http.Request) *http.Reques
 	if err != nil {
 		return r // the start's own parse answers 400
 	}
-	if selector := s.resolveVariantSelection(ctx, pr, &p); isReleaseChoice(selector) {
+	selector := ""
+	if p.fallbackEntry != nil {
+		selector = p.fallbackEntry.requested.variantRelease
+	} else {
+		selector = s.resolveVariantSelection(ctx, pr, &p)
+	}
+	if isReleaseChoice(selector) {
 		if !s.canChooseRelease(pr.User) {
 			writePlaybackStatus(w, http.StatusForbidden)
 			return nil

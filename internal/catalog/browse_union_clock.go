@@ -14,6 +14,7 @@ import (
 
 type titleUnionClock struct {
 	at         int64
+	native     []core.MediaType
 	membership titleUnionBoundaries
 	order      titleUnionBoundaries
 }
@@ -79,14 +80,6 @@ func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now
 	for _, f := range filters {
 		movie, show := f.Type != core.TypeShow, f.Type != core.TypeMovie
 		hasMovies, hasShows = hasMovies || movie, hasShows || show
-		if !ownedLibrarySource(f) || f.KnownAddedDate {
-			if movie {
-				clock.membership.releases("movie", ts, 0)
-			}
-			if show {
-				clock.membership.releases("show", ts, 0)
-			}
-		}
 		if show && (f.AddedAfter != 0 || f.AddedBefore != 0) {
 			clock.membership.releases("episode", ts, 0)
 		}
@@ -119,6 +112,12 @@ func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now
 		if len(f.EvidenceAudioLanguages) != 0 {
 			clock.membership.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_audio_langs WHERE policy=? AND verified_until>?", policy, ts)
 		}
+	}
+	if hasMovies {
+		clock.native = append(clock.native, core.TypeMovie)
+	}
+	if hasShows {
+		clock.native = append(clock.native, core.TypeShow)
 	}
 	if order == core.SortAdded && native.MembershipSQL != "" {
 		for _, source := range []struct {

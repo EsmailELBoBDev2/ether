@@ -269,7 +269,9 @@ func TestTitleRankProjectedViewerPolicy(t *testing.T) {
 func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 	ctx := context.Background()
 	s, db := openTestService(t, Options{DisableWriteChunkBudget: true})
-	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	premiere := now.Add(150 * time.Second)
+	c, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +302,7 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 		{ID: "comedy", Level: "film", Title: "Movie Morning", Year: 2004, Fields: map[string]json.RawMessage{
 			"genres": rawJSON(t, []string{"Comedy"}), "contentRating": rawJSON(t, "PG"), "studio": rawJSON(t, "Second Studio"),
 		}},
-		{ID: "drama", Level: "film", Title: "Afternoon", Year: 1998, Fields: map[string]json.RawMessage{
+		{ID: "drama", Level: "film", Title: "Afternoon", Year: 1998, Released: premiere.Unix(), Fields: map[string]json.RawMessage{
 			"genres": rawJSON(t, []string{"Drama"}), "contentRating": rawJSON(t, "PG"),
 		}},
 	}
@@ -396,4 +398,70 @@ func TestProjectedTitleFiltersApplyToPluginAndCollectionRanks(t *testing.T) {
 			}
 		})
 	}
+
+	// This viewer can see the plugin only through the saved collection.
+	// A premiere ends the upcoming exception, and the digital age cutoff
+	// subsequently admits the title again with no catalogue write.
+	req := core.WithCatalogViewer(ctx, &core.User{ID: 7})
+	const digitalAge = 120 * 24 * time.Hour
+	checkDigital := func(want int, cold bool) {
+		t.Helper()
+		traced, stats := store.WithQueryStats(req)
+		limited := policy
+		limited.Viewer = libraryfilter.PluginTitlePolicy{
+			RatingCap: "PG-13", DigitalOnly: true, AllowUpcoming: true,
+			Now: now.Unix(), ReleaseCutoff: now.Add(-digitalAge).Unix(),
+		}
+		picks, err := s.TitleBrowseRank(traced, BrowseQuery{LibraryID: libraryID, CollectionID: collectionID, AnyLevel: true}, core.SortTitle, nil, false, limited)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := c.BrowseCachedTitleUnion(traced, core.BrowseQuery{Sort: core.SortTitle, Limit: 10}, nil, picks)
+		if err != nil || page.Total != want || len(page.Items) != want {
+			t.Fatalf("at %s: got total %d and %d items, want %d, err %v", now, page.Total, len(page.Items), want, err)
+		}
+		var counted bool
+		for _, stmt := range stats.Statements() {
+			counted = counted || strings.Contains(stmt.SQL, " AS title_union_total")
+		}
+		if counted != cold {
+			t.Fatalf("at %s: count queried = %t, want %t", now, counted, cold)
+		}
+	}
+	checkDigital(1, true)
+	now = premiere.Add(-time.Second)
+	checkDigital(1, false)
+	now = premiere.Add(2 * time.Second)
+	checkDigital(0, true)
+	checkDigital(0, false)
+	now = premiere.Add(digitalAge + time.Second)
+	checkDigital(1, true)
+	checkDigital(1, false)
+
+	// A native premiere changes the root count even when the other
+	// candidates overlap across a plugin library and its collection.
+	movie := core.MovieKey(9200001)
+	release := now.Add(150 * time.Second)
+	if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,browsable,adult,released_ts)
+		VALUES(?,'movie',9200001,'Movie Premiere','movie premiere',1,0,?)`, movie, release.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	checkMixed := func(want int) {
+		t.Helper()
+		for _, viewer := range []*core.User{{ID: 1, IsOwner: true}, {ID: 7}} {
+			view := core.WithCatalogViewer(ctx, viewer)
+			filters := []core.Filter{{Type: core.TypeMovie}}
+			for _, limit := range []int{0, 10} {
+				page, err := c.BrowseCachedTitleUnion(view, core.BrowseQuery{Sort: core.SortTitle, Limit: limit}, filters, rank, picks)
+				if err != nil || page.Total != want || len(page.Items) != min(want, limit) {
+					t.Fatalf("viewer %d at %s limit %d: got total %d and %d items, want %d, err %v",
+						viewer.ID, now, limit, page.Total, len(page.Items), want, err)
+				}
+			}
+		}
+	}
+	checkMixed(3)
+	now = release.Add(2 * time.Second)
+	checkMixed(4)
+	checkMixed(4)
 }

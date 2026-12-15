@@ -115,14 +115,15 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Future titles can already be in the mirror. Only their release gate
-	// changes during this test.
-	for n, at := range []time.Time{now.Add(-time.Hour), release} {
-		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,browsable,adult,release_known,released_ts)
-			VALUES(?,'movie',?,'Movie','movie',1,0,1,?)`, core.MovieKey(int64(n+1)), n+1, at.Unix()); err != nil {
+	insertMovie := func(id int64, at time.Time) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,browsable,adult,released_ts)
+			VALUES(?,'movie',?,'Movie','movie',1,0,?)`, core.MovieKey(id), id, at.Unix()); err != nil {
 			t.Fatal(err)
 		}
 	}
+	insertMovie(1, now.Add(-time.Hour))
+	insertMovie(2, release)
 	check := func(want int, cold bool) {
 		t.Helper()
 		req, stats := store.WithQueryStats(ctx)
@@ -150,6 +151,15 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 	now = release.Add(time.Minute)
 	check(2, false)
 
+	// A future row can also appear after the scope was cached. Skip
+	// straight past its release so there was never a read of its pending
+	// date. The most recent crossed boundary must still invalidate it.
+	laterRelease := now.Add(3 * time.Minute)
+	insertMovie(5, laterRelease)
+	now = laterRelease.Add(2 * time.Second)
+	check(3, true)
+	check(3, false)
+
 	// An episode airing can move an existing show in DateCreated order
 	// while the membership count stays valid.
 	episodeAir := now.Add(5 * time.Minute)
@@ -162,8 +172,8 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 		{core.ShowKey(4), 0, core.TypeShow, now.Add(-time.Hour)},
 		{core.EpisodeKey(3, 1, 1), core.ShowKey(3), core.TypeEpisode, episodeAir},
 	} {
-		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,show_key,type,title,sort_title,browsable,adult,release_known,released_ts)
-			VALUES(?,?,?,'Series','series',1,0,1,?)`, row.key, row.show, row.typ, row.at.Unix()); err != nil {
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,show_key,type,title,sort_title,browsable,adult,released_ts)
+			VALUES(?,?,?,'Series','series',1,0,?)`, row.key, row.show, row.typ, row.at.Unix()); err != nil {
 			t.Fatal(err)
 		}
 	}

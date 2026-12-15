@@ -20,6 +20,7 @@ type titleUnionStamp struct {
 	catalogue uint64
 	viewer    int64
 	durable   string
+	release   int64
 }
 
 type titleUnionCountKey struct {
@@ -55,6 +56,27 @@ func (c *Catalog) titleUnionRevision(ctx context.Context, plan titleUnionPlan) (
 		values = append(values, "COALESCE((SELECT revision FROM plugin_collection_revisions WHERE collection_id=?),0)")
 		args = append(args, id)
 	}
+	// Probe both sides of the release boundary with the revision read. A
+	// pending date can appear after a scope was cached, and a request may
+	// first encounter it after it airs. Either edge changing invalidates
+	// the count, windows and pages without a periodic clock bucket.
+	releaseOffset := len(values)
+	for _, typ := range plan.clock.native {
+		values, args = appendTitleUnionReleaseEdges(values, args, "released_ts", "catalog_titles", "type", typ, plan.clock.at)
+	}
+	if plan.clock.at != 0 {
+		seen := make(map[core.LibraryID]bool)
+		for _, source := range plan.sources {
+			id := source.PluginLibrary
+			if id == 0 || seen[id] {
+				continue
+			}
+			seen[id] = true
+			// Collections read the release date from their source item.
+			// This probe also covers a library visible only through a pick.
+			values, args = appendTitleUnionReleaseEdges(values, args, "released", "plugin_items", "library_id", id, plan.clock.at)
+		}
+	}
 	revisions := make([]int64, len(values))
 	dest := make([]any, len(values))
 	for i := range revisions {
@@ -65,7 +87,20 @@ func (c *Catalog) titleUnionRevision(ctx context.Context, plan titleUnionPlan) (
 		return titleUnionStamp{}, false
 	}
 	stamp.durable = fmt.Sprint(revisions)
+	for i := releaseOffset; i < len(revisions); i += 2 {
+		if next := revisions[i]; next != 0 && (stamp.release == 0 || next < stamp.release) {
+			stamp.release = next
+		}
+	}
 	return stamp, true
+}
+
+func appendTitleUnionReleaseEdges(values []string, args []any, column, table, scope string, id any, now int64) ([]string, []any) {
+	from := " FROM " + table + " WHERE " + scope + "=? AND " + column
+	values = append(values,
+		"COALESCE((SELECT MIN("+column+")"+from+">?),0)",
+		"COALESCE((SELECT MAX("+column+")"+from+"<=?),0)")
+	return values, append(args, id, now, id, now)
 }
 
 func titleUnionScope(filters []string, ranks []core.TitleBrowseRank) (string, bool) {
@@ -211,7 +246,8 @@ func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, c
 		return
 	}
 	now := c.now().Unix()
-	if (countKey.gate != 0 && now >= countKey.gate) || (windowKey != nil && windowKey.gate != 0 && now >= windowKey.gate) {
+	if (countKey.stamp.release != 0 && now >= countKey.stamp.release) ||
+		(countKey.gate != 0 && now >= countKey.gate) || (windowKey != nil && windowKey.gate != 0 && now >= windowKey.gate) {
 		return
 	}
 	c.cacheMu.Lock()

@@ -64,12 +64,7 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 			return core.TitleBrowseRank{}, nil
 		}
 		if policy.Viewer.DigitalOnly && len(policy.LevelTypes[core.TypeMovie]) > 0 {
-			static := policy
-			static.Viewer.DigitalOnly = false
-			staticSQL, staticArgs := static.predicate(store.DialectOf(s.db), key, popularity, duration)
-			boundaryWhere := where + " AND (" + staticSQL + ")"
-			boundaryBind := append(append([]any(nil), args...), staticArgs...)
-			boundarySQL, boundaryArgs = pluginReleaseBoundary(from, boundaryWhere, boundaryBind, policy, boundarySQL, boundaryArgs)
+			boundarySQL, boundaryArgs = pluginReleaseBoundary(q.LibraryID, policy.Viewer, boundarySQL, boundaryArgs)
 		}
 		where += " AND (" + predicate + ")"
 		args = append(append([]any(nil), args...), bind...)
@@ -202,28 +197,15 @@ func titleRankWholeItemLevels(q BrowseQuery, where string, args []any, policies 
 	return where, args
 }
 
-func pluginReleaseBoundary(from, where string, bind []any, policy TitleRankPolicy, query string, args []any) (string, []any) {
-	v := policy.Viewer
-	levels := policy.LevelTypes[core.TypeMovie]
-	scope := " FROM " + from + " WHERE " + where + " AND i.released>0"
-	if !slices.Contains(levels, "") {
-		scope += " AND i.level IN (" + store.Placeholders(len(levels)) + ")"
-		for _, level := range levels {
-			bind = append(bind, level)
-		}
+func pluginReleaseBoundary(library core.LibraryID, policy libraryfilter.PluginTitlePolicy, previous string, args []any) (string, []any) {
+	// Use the source release index even for collection-only grants. The
+	// age cutoff is independent of the current share and title predicates.
+	boundary := "SELECT MIN(released)+? AS boundary FROM plugin_items WHERE library_id=? AND released>0 AND released>=?"
+	bind := []any{policy.Now - policy.ReleaseCutoff + 1, library, policy.ReleaseCutoff}
+	if previous == "" {
+		return boundary, bind
 	}
-	parts := []string{"SELECT MIN(i.released)+? AS boundary" + scope + " AND i.released>=?"}
-	bound := append([]any{v.Now - v.ReleaseCutoff + 1}, bind...)
-	bound = append(bound, v.ReleaseCutoff)
-	if v.AllowUpcoming {
-		parts = append(parts, "SELECT MIN(i.released) AS boundary"+scope+" AND i.released>?")
-		bound = append(append(bound, bind...), v.Now)
-	}
-	if query != "" {
-		parts = append(parts, "SELECT ("+query+") AS boundary")
-		bound = append(bound, args...)
-	}
-	return "SELECT MIN(boundary) FROM (" + strings.Join(parts, " UNION ALL ") + ") transitions", bound
+	return "SELECT MIN(boundary) FROM (" + boundary + " UNION ALL SELECT (" + previous + ") AS boundary) transitions", append(bind, args...)
 }
 
 // positiveRankField mirrors the first positive projected popularity or

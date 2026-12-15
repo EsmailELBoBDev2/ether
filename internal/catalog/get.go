@@ -576,8 +576,10 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	if lerr == nil && !mirrored {
 		mirrored, _ = c.seasonMirrored(ctx, showID, season, max(1, stored.t.ChildCount))
 	}
+	strict := scheduleRefresh(ctx)
+	opened := !strict && (core.ColdDetail(ctx, key) || core.ColdDetail(ctx, key.Parent()))
 	if !force && lerr == nil && mirrored && c.seasonFresh(stored, show) &&
-		(!activeSeason(show, season) || !c.activeSeasonDatesDue(ctx, key, stored.detailAt)) {
+		(!opened || !activeSeason(show, season) || !c.activeSeasonDatesDue(ctx, key, stored.detailAt)) {
 		return &stored.t, nil
 	}
 	if !c.TMDBConfigured() {
@@ -586,7 +588,6 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 		}
 		return &stored.t, nil
 	}
-	strict := scheduleRefresh(ctx)
 	if c.refreshMissed(seasonRefreshKey(showID, season)) {
 		if lerr != nil || strict {
 			return nil, core.ErrNotFound
@@ -622,6 +623,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 // reads, show-wide loads, and callers already waiting on this season.
 func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, wait time.Duration, missingOnly bool) error {
 	deadline, bounded := ctx.Deadline()
+	useFresh := !scheduleRefresh(ctx) && !missingOnly && activeSeason(show, season)
 	return c.hydrate(ctx, seasonRefreshKey(showID, season), wait, func(ctx context.Context) error {
 		if missingOnly {
 			if bounded {
@@ -638,7 +640,7 @@ func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Ti
 		fetch := client.SeasonDetails
 		if fresh, ok := client.(interface {
 			SeasonDetailsFresh(context.Context, int64, int) (*tmdb.SeasonDetails, error)
-		}); ok && !missingOnly && activeSeason(show, season) {
+		}); ok && useFresh {
 			// The transport cache can still hold the pre-air response.
 			fetch = fresh.SeasonDetailsFresh
 		}
@@ -1212,7 +1214,9 @@ const seasonLoads = 6
 // long-running show does not refetch every past season once its details go
 // stale. Fetches run concurrently.
 func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.Title) error {
-	complete := core.CompleteEpisodeList(ctx, core.ShowKey(showID))
+	showKey := core.ShowKey(showID)
+	complete := core.CompleteEpisodeList(ctx, showKey)
+	opened := complete || core.ColdDetail(ctx, showKey)
 	if complete {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, coldDetailWait)
@@ -1294,7 +1298,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		m, ok := have[s.Season]
 		r := records[s.Season]
 		switch {
-		case r.detailed && activeSeason(show, s.Season) && c.activeSeasonDue(r.detailAt, m.lastAired, m.lastScheduled):
+		case opened && r.detailed && activeSeason(show, s.Season) && c.activeSeasonDue(r.detailAt, m.lastAired, m.lastScheduled):
 		case complete && r.detailed && m.episodes >= r.episodes:
 			continue
 		case m.episodes < r.episodes:

@@ -911,6 +911,48 @@ describe("Release traces", () => {
       ).toBeInTheDocument();
     }
   });
+  it.each([
+    {
+      playback: 720,
+      bitrate: 3000,
+      source: 720,
+      reason: "quality rule",
+      sourceLabel: " · Quality rule ≤720",
+    },
+    { playback: 1080, bitrate: 6000, source: 2160, sourceLabel: "" },
+  ])(
+    "shows the configured profile and scheduled channel limits at $playback",
+    ({ playback, bitrate, source, reason, sourceLabel }) => {
+      const [trace] = normalizeTraces([
+        {
+          titleName: "Scheduled programme",
+          limits: {
+            profileMinHeight: 720,
+            profileMaxHeight: source,
+            profileConfiguredMinHeight: 720,
+            profileConfiguredMaxHeight: 2160,
+            sourceLimitReason: reason,
+            clientMaxHeight: playback,
+            clientMaxBitrateKbps: bitrate,
+            broadcastBitrateKbps: bitrate,
+            broadcastSourceMaxHeight: 1080,
+          },
+        },
+      ]);
+      render(<TraceDetail trace={trace!} />);
+      expect(
+        screen.getByText(
+          `Profile ≤2160 · Live TV playback limit ≤${playback} · Live TV source limit ≤1080${sourceLabel}`,
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          `Live TV playback limits: Profile: 720p–2160p · Resolution: ${playback}p · Bitrate: ${bitrate} kbps`,
+        ),
+      ).toBeInTheDocument();
+    },
+  );
+
   it("normalizes resolver traces using their JSON field names", () => {
     const t = normalizeTraces([
       {

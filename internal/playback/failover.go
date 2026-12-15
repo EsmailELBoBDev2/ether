@@ -196,7 +196,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	// Health checks of this selection warm the open and probe of a release
 	// whose plan is ready while its sample still runs (early_warm.go).
-	warmOpening := s.caps.Protocol == "vela" && core.ExplicitPlay(ctx) && !core.DiscNavigation(ctx)
+	warmOpening := shouldWarmOpening(ctx, s.caps)
 	ctx, warms := m.withEarlyWarms(ctx, warmOpening)
 	defer warms.close()
 	original := m.titleOriginalLanguage(s.title)

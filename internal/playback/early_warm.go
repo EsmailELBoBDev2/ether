@@ -30,7 +30,7 @@ const (
 	earlyWarmConcurrent = 2
 	earlyWarmTotal      = 6
 	// Match the normal FFmpeg input probe's byte budget. Only one candidate
-	// per Vela Play can pull these extra bytes before its verdict.
+	// per interactive Play can pull these extra bytes before its verdict.
 	earlyOpeningBytes = 5_000_000
 )
 
@@ -39,6 +39,12 @@ const (
 	earlyVerdictPassed
 	earlyVerdictFailed
 )
+
+// shouldWarmOpening reports whether an initial selection may prefetch the
+// opening bytes of one UHD Matroska candidate before its health verdict.
+func shouldWarmOpening(ctx context.Context, caps core.ClientCaps) bool {
+	return !caps.Download && !caps.OriginalDownload && caps.BroadcastBitrateKbps == 0 && core.ExplicitPlay(ctx) && !core.DiscNavigation(ctx)
+}
 
 type earlyWarm struct {
 	ref       string // logredact fingerprint of the release ID

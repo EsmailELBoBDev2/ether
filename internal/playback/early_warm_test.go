@@ -312,6 +312,29 @@ func TestEarlyOpeningPrefetchRunsOnceOnBackgroundLane(t *testing.T) {
 	}
 }
 
+func TestShouldWarmOpeningAcrossFrontends(t *testing.T) {
+	explicit := core.WithExplicitPlay(context.Background())
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		caps core.ClientCaps
+		want bool
+	}{
+		{name: "vela explicit", ctx: explicit, caps: core.ClientCaps{Protocol: "vela"}, want: true},
+		{name: "plex explicit", ctx: explicit, caps: core.ClientCaps{Protocol: "plex"}, want: true},
+		{name: "jellyfin explicit", ctx: explicit, caps: core.ClientCaps{Protocol: "jellyfin"}, want: true},
+		{name: "not explicit", ctx: context.Background(), caps: core.ClientCaps{Protocol: "plex"}, want: false},
+		{name: "download", ctx: explicit, caps: core.ClientCaps{Protocol: "plex", Download: true}, want: false},
+		{name: "original download", ctx: explicit, caps: core.ClientCaps{Protocol: "vela", OriginalDownload: true}, want: false},
+		{name: "broadcast", ctx: explicit, caps: core.ClientCaps{Protocol: "plex", BroadcastBitrateKbps: 8000}, want: false},
+		{name: "disc navigation", ctx: core.WithDiscNavigation(explicit), caps: core.ClientCaps{Protocol: "vela"}, want: false},
+	} {
+		if got := shouldWarmOpening(tc.ctx, tc.caps); got != tc.want {
+			t.Errorf("%s: shouldWarmOpening = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestEarlyWarmsBoundedAndClosed(t *testing.T) {
 	h := newHarness(t, nil, nil)
 	engine := &warmProbeEngine{fakeEngine: newFakeEngine(

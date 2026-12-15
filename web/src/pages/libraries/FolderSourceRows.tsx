@@ -1,6 +1,6 @@
 import { Button, Popover, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
 import { Ellipsis, Folder, FolderOpen, Link2, RefreshCw, Trash2 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { MenuItem } from "../plugins/MenuItem";
@@ -92,6 +92,19 @@ function FolderRootEditDrawer({
   );
 }
 
+const OpenFolderMenu = createContext<number | null>(null);
+
+function FolderActionsMenu({ root, children }: { root: LocalFolderRoot; children: ReactNode }) {
+  // The popover keeps its last children while animating out. Context still
+  // updates so a closing menu immediately stops accepting input.
+  const open = useContext(OpenFolderMenu) === root.id;
+  return (
+    <div role="menu" aria-label={root.path} aria-hidden={!open} inert={!open}>
+      {children}
+    </div>
+  );
+}
+
 export function FolderSourceRows({
   libraryId,
   sources,
@@ -143,7 +156,7 @@ export function FolderSourceRows({
     if (confirmed) await mutate(root, () => localFoldersApi.removeRoot(root.id));
   };
   return (
-    <>
+    <OpenFolderMenu.Provider value={menuRoot}>
       {roots.error ? <ErrorPanel error={roots.error} onRetry={() => void roots.reload()} /> : null}
       <ul aria-label={t("Library sources")} className="divide-y divide-border">
         {children}
@@ -220,7 +233,7 @@ export function FolderSourceRows({
                 </Button>
               }
             >
-              <div role="menu" aria-label={root.path}>
+              <FolderActionsMenu root={root}>
                 <MenuItem
                   icon={<RefreshCw size={14} />}
                   label={scanning(root) ? t("Scanning…") : t("Rescan")}
@@ -256,7 +269,7 @@ export function FolderSourceRows({
                     void remove(root);
                   }}
                 />
-              </div>
+              </FolderActionsMenu>
             </Popover>
           </li>
         ))}
@@ -293,6 +306,6 @@ export function FolderSourceRows({
           />
         )
       ) : null}
-    </>
+    </OpenFolderMenu.Provider>
   );
 }

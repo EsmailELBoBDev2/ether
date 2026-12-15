@@ -20,10 +20,13 @@ describe("Local folders console UI", () => {
     for (const path of ["/srv/media/Movies", "D:\\Media\\4K", "\\\\nas\\share\\Series"]) {
       fireEvent.click(await picker.findByRole("button", { name: "Folder on this server" }));
       await picker.findByRole("list", { name: "Subfolders" }, wait);
+      const addFolder = picker.getByRole("button", { name: "Add folder" });
+      // Reopening can show the previous listing before the new request finishes.
+      await settleUi(() => expect(addFolder).toBeEnabled());
       fireEvent.change(picker.getByRole("textbox", { name: "Go to folder path" }), {
         target: { value: path },
       });
-      fireEvent.click(picker.getByRole("button", { name: "Add folder" }));
+      fireEvent.click(addFolder);
       expect(await picker.findByRole("button", { name: path })).toHaveAttribute(
         "aria-current",
         "true",
@@ -150,6 +153,7 @@ describe("Local folders console UI", () => {
     fireEvent.click(within(rows[0]!).getByRole("button", { name: "More actions" }));
     expect(screen.getByRole("menuitem", { name: "Link folder…" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("menuitem", { name: "Rescan" }));
+    expect(screen.queryByRole("menuitem", { name: "Change folder" })).not.toBeInTheDocument();
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/roots/101/rescan")).toHaveLength(1);
     });

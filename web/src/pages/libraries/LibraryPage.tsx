@@ -136,14 +136,21 @@ function LibraryRulesTab({
             ? {
                 shown: showSpecials,
                 onChange: (shown) =>
-                  setDraft({ rules, visibilityDefault: fallback, showSpecials: shown }),
+                  setDraft({ ...stored, rules, visibilityDefault: fallback, showSpecials: shown }),
               }
             : undefined
         }
         onRules={(next, nextFallback) =>
-          setDraft({ rules: next, visibilityDefault: nextFallback ?? fallback, showSpecials })
+          setDraft({
+            ...stored,
+            rules: next,
+            visibilityDefault: nextFallback ?? fallback,
+            showSpecials,
+          })
         }
-        onFallback={(value) => setDraft({ rules, visibilityDefault: value, showSpecials })}
+        onFallback={(value) =>
+          setDraft({ ...stored, rules, visibilityDefault: value, showSpecials })
+        }
       />
       <SaveBar
         dirty={dirty || !!library.rulesBroken}

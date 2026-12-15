@@ -14,6 +14,19 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// WaitHLSHeaderRecovery lets the master route reuse the active encoder
+// instead of opening another source while its rendition is being replaced.
+func (s *Session) WaitHLSHeaderRecovery(ctx context.Context) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inputRecoveryPending {
+		return false, nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, s.mediaPublicationWaitLocked())
+	defer cancel()
+	return true, s.waitHLSHeaderRecoveryLocked(waitCtx)
+}
+
 // waitHLSHeaderRecoveryLocked waits with the caller's deadline and returns
 // with the session lock held, so publication cannot race another failed swap.
 func (s *Session) waitHLSHeaderRecoveryLocked(ctx context.Context) error {
@@ -68,12 +81,15 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		return err
 	}
 	s.mu.Lock()
-	waitCtx, cancel := context.WithTimeout(r.Context(), s.mediaPublicationWaitLocked())
-	defer cancel()
-	if err := s.waitHLSHeaderRecoveryLocked(waitCtx); err != nil {
-		s.mu.Unlock()
-		s.writeMediaWaitError(w, "playlist", 0, InitSegment, err)
-		return err
+	if s.inputRecoveryPending {
+		waitCtx, cancel := context.WithTimeout(r.Context(), s.mediaPublicationWaitLocked())
+		err := s.waitHLSHeaderRecoveryLocked(waitCtx)
+		cancel()
+		if err != nil {
+			s.mu.Unlock()
+			s.writeMediaWaitError(w, "playlist", 0, InitSegment, err)
+			return err
+		}
 	}
 	if s.closed {
 		s.mu.Unlock()

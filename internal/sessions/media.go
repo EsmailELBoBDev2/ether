@@ -1869,6 +1869,16 @@ func validRung(id string) bool {
 }
 
 func (b *Broker) serveMaster(w http.ResponseWriter, r *http.Request, s *brokerSession, hs core.HLSSession) {
+	if recovery, ok := hs.(interface {
+		WaitHLSHeaderRecovery(context.Context) (bool, error)
+	}); ok {
+		if _, err := recovery.WaitHLSHeaderRecovery(r.Context()); err != nil {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+			return
+		}
+	}
+
 	ps, ok := b.deps.Playback.Session(s.playID)
 	if !ok || ps == nil {
 		b.logMasterFailure(r, s.public.ID, "playback source unavailable")

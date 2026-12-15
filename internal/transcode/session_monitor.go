@@ -856,7 +856,7 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if s.adaptiveHLS && !s.isDASH() && !s.liveInput && r.track >= 0 && r.track < len(s.rungs) &&
-		r.produced == 0 && s.headerFallbackPending != s.input && r.spec.Decision.EncodesVideo(r.spec.Info) {
+		r.produced == 0 && s.headerFallbackPending == "" && r.spec.Decision.EncodesVideo(r.spec.Info) {
 		if err == nil {
 			err = errors.New("The encoder exited without writing a video segment.")
 			r.err = err
@@ -1720,6 +1720,11 @@ func deterministicHeaderFailure(stderr string) bool {
 
 func invalidMediaOpening(diagnostic string) bool {
 	text := strings.ToLower(diagnostic)
+	for _, transport := range []string{"http error", "server returned", "connection reset", "connection refused", "timed out", "input/output error"} {
+		if strings.Contains(text, transport) {
+			return false
+		}
+	}
 	return strings.Contains(text, "moov atom not found") ||
 		strings.Contains(text, "invalid data found when processing input") ||
 		strings.Contains(text, "ebml header parsing failed")

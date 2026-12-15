@@ -921,7 +921,7 @@ func (s *Session) restartLimit() int {
 // restarting it at n: wait when n is at or a little ahead of the encoder,
 // restart when n is behind the run's start, far ahead, or nothing runs.
 func (s *Session) needsRestartLocked(n int) bool {
-	if s.liveRecovering || s.headerRecovering || s.retryRecovering || s.skipProbing {
+	if s.liveRecovering || s.headerRecovering || s.retryRecovering || s.skipProbing || s.failedInputDrain != nil {
 		return false
 	}
 	if s.pendingRunCoversLocked(s.wantTrack, n) {
@@ -1217,7 +1217,7 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 		}
 		previousTrack := s.wantTrack
 		var dwell *time.Timer
-		if (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing {
+		if (s.cur == nil || s.cur.finished || s.cur.stopped || (selectTrack && s.cur.track != t)) && !restarted && !probe && !stale && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing && s.failedInputDrain == nil {
 			if selectTrack {
 				s.wantTrack = t
 			}
@@ -1249,7 +1249,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 					start = 0
 				}
 				if err := s.tryStartRunWithDemandLocked(waitCtx, start, s.failures > 0, "rendition init"); err != nil {
+					recovering := s.inputRecoveryPending
 					s.mu.Unlock()
+					if recovering {
+						continue
+					}
 					switch {
 					case waitCtx.Err() != nil:
 						s.writeMediaWaitError(w, "init", t, InitSegment, waitCtx.Err())

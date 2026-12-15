@@ -3535,7 +3535,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					budget.charge()
 				}
 				if err != nil {
-					if errors.Is(err, core.ErrMoreCandidates) && attemptCtx.Err() == nil && morePasses < maxFailoverMorePasses {
+					if errors.Is(err, core.ErrMoreCandidates) && attemptCtx.Err() == nil && (fo.fileRecovery || morePasses < maxFailoverMorePasses) {
 						morePasses++
 						alternates = nil
 						attempt--

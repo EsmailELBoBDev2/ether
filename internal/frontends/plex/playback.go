@@ -2786,6 +2786,31 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 		expected.sessionID = p.sessionID
 	}
 	settingsMatch := p.sameHLSStartSettings(expected, entry, startPR, reboundPrior)
+	if settingsMatch && !reboundPrior && entry != nil && entry.started && ps != nil &&
+		!entry.requested.restartEncoder && entry.offset == p.offset {
+		if existing, ok := s.plexHLSSession(p.sessionID); ok && existing != nil && !frontend.OutputStopped(existing) {
+			if recovery, ok := existing.(interface {
+				WaitHLSHeaderRecovery(context.Context) (bool, error)
+			}); ok {
+				if waited, err := recovery.WaitHLSHeaderRecovery(ctx); waited {
+					if err != nil {
+						w.Header().Set("Retry-After", "1")
+						writePlaybackStatus(w, http.StatusServiceUnavailable)
+						return
+					}
+					if current, ok := s.playback().Session(entry.playID); ok && current != nil {
+						ps = current
+					}
+					body := s.masterPlaylist(r, entry, existing, ps.Info, liveSessionDecision(existing, entry.decision))
+					unlockEncoder()
+					unlockOwner()
+					writeMasterPlaylist(w, r, body)
+					return
+				}
+			}
+		}
+	}
+
 	resolveOpenStarted := time.Now()
 	if !ok || ps == nil || !settingsMatch {
 		var diff []string

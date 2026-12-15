@@ -64,7 +64,8 @@ func TestSearchJoinsALiveLookupOnlyWhenEmpty(t *testing.T) {
 func TestSearchSupersededDuringLiveWaitDoesNotRetry(t *testing.T) {
 	const viewerID = 98765
 	const client = "live-wait-regression"
-	ctx, leave := core.EnterSearch(t.Context(), viewerID, client, "older query")
+	s := &Service{searchTurns: &core.SearchTurnTable{}, d: ServiceDeps{Protocol: "jellyfin"}}
+	ctx, leave := s.searchTurns.EnterSearch(t.Context(), viewerID, client, "older query")
 	defer leave()
 	firstPass := make(chan struct{})
 	finished := make(chan struct{})
@@ -78,11 +79,10 @@ func TestSearchSupersededDuringLiveWaitDoesNotRetry(t *testing.T) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
-		newer, leaveNewer := core.EnterSearch(t.Context(), viewerID, client, "newer query")
+		newer, leaveNewer := s.searchTurns.EnterSearch(t.Context(), viewerID, client, "newer query")
 		t.Cleanup(leaveNewer)
 		newTurn <- newer
 	}()
-	s := &Service{d: ServiceDeps{Protocol: "jellyfin"}}
 	calls := 0
 	_, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
 		calls++

@@ -2721,7 +2721,7 @@ func (s *Server) enterSearch(r *http.Request, query string) (*http.Request, func
 	ctx := s.searchRequestContext(r.Context())
 	leave := func() {}
 	if pr := FromContext(ctx); pr != nil && pr.User != nil {
-		ctx, leave = frontend.EnterSearch(ctx, pr.User.ID, s.searchClientID(pr), query)
+		ctx, leave = s.searchTurns.EnterSearch(ctx, pr.User.ID, s.searchClientID(pr), query)
 	}
 	return r.WithContext(ctx), leave
 }

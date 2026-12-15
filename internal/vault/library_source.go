@@ -102,6 +102,51 @@ CREATE TRIGGER vault_library_source_change AFTER INSERT OR UPDATE OR DELETE ON v
 	}, librarySourceTable)
 }
 
+// Re-rank each affected title once. In particular, a bulk import can add
+// thousands of releases to the same title in a single statement.
+func postgresLibrarySourceTriggers() string {
+	oldKey := strings.ReplaceAll(titleKeyExpression, "@", "o.")
+	newKey := strings.ReplaceAll(titleKeyExpression, "@", "n.")
+	oldGroups := "SELECT " + oldKey + " FROM old_releases AS o WHERE o.dead=0"
+	newGroups := "SELECT " + newKey + " FROM new_releases AS n WHERE n.dead=0"
+	match := `o.key=n.key AND (o.dead,o.kind,o.health,o.source,` + oldKey + `)
+  IS NOT DISTINCT FROM (n.dead,n.kind,n.health,n.source,` + newKey + `)`
+	updatedGroups := oldGroups + " AND NOT EXISTS (SELECT 1 FROM new_releases AS n WHERE " + match + ")" +
+		" UNION " + newGroups + " AND NOT EXISTS (SELECT 1 FROM old_releases AS o WHERE " + match + ")"
+	refresh := func(groups string) string {
+		return "DELETE FROM " + librarySourceTable + " WHERE title_group IN (" + groups + ");" +
+			librarySourceRebuild(" AND "+libraryTitleKey+" IN ("+groups+")") + ";"
+	}
+	return `
+DROP TRIGGER vault_library_source_change ON vault_releases;
+CREATE OR REPLACE FUNCTION vault_refresh_library_source() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF NOT EXISTS (` + updatedGroups + `) THEN RETURN NULL; END IF;
+ END IF;
+ -- Take the same lock as the stats and source-name writers before reading
+ -- the release groups, so their representatives include concurrent commits.
+ PERFORM id FROM vault_library_stats WHERE id=1 FOR UPDATE;
+ IF TG_OP='INSERT' THEN
+  ` + refresh(newGroups) + `
+ ELSIF TG_OP='DELETE' THEN
+  ` + refresh(oldGroups) + `
+ ELSE
+  ` + refresh(updatedGroups) + `
+ END IF;
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER vault_library_source_insert AFTER INSERT ON vault_releases
+ REFERENCING NEW TABLE AS new_releases FOR EACH STATEMENT EXECUTE FUNCTION vault_refresh_library_source();
+CREATE TRIGGER vault_library_source_delete AFTER DELETE ON vault_releases
+ REFERENCING OLD TABLE AS old_releases FOR EACH STATEMENT EXECUTE FUNCTION vault_refresh_library_source();
+CREATE TRIGGER vault_library_source_update AFTER UPDATE ON vault_releases
+ REFERENCING OLD TABLE AS old_releases NEW TABLE AS new_releases
+ FOR EACH STATEMENT EXECUTE FUNCTION vault_refresh_library_source();
+`
+}
+
 // SetLibrarySourceNames runs on source configuration writes. Renames only
 // rebuild titles that have releases from the changed sources.
 func (v *library) SetLibrarySourceNames(ctx context.Context, names map[string]string) error {

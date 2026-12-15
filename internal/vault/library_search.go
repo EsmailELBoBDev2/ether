@@ -66,20 +66,73 @@ $$;
 CREATE TRIGGER vault_library_search_change AFTER INSERT OR DELETE OR UPDATE OF dead,name_sort,title_key,library_name ON vault_releases
  FOR EACH ROW EXECUTE FUNCTION vault_refresh_library_search();
 `)
+	// Existing vaults already have their postings. Replace the maintenance
+	// triggers in place without rebuilding the derived tables.
+	store.Register("vault", 15, "SELECT 1;")
+	store.RegisterDialect("vault", 15, store.Postgres,
+		postgresLibrarySearchTriggers()+postgresLibrarySourceTriggers()+postgresLibraryStatsInsertTrigger())
 	store.RegisterLocalTable(librarySearchTable)
 	store.RegisterRestore("vault_library_search", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		lower := "lower"
+		rebuildSQL := rebuild("lower")
 		if store.RestoreDialect(ctx) == store.Postgres {
-			lower = "ether_search_lower"
+			rebuildSQL = postgresLibrarySearchInsert("SELECT " +
+				librarySearchFields("", "ether_search_lower") + " FROM vault_releases WHERE dead=0")
 		}
 		return func(ctx context.Context, tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+librarySearchTable); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, rebuild(lower))
+			_, err := tx.ExecContext(ctx, rebuildSQL)
 			return err
 		}, nil
 	}, librarySearchTable)
+}
+
+// Generate and deduplicate grams per release before inserting the statement's
+// postings. The series is bounded by that release's own character length.
+func postgresLibrarySearchInsert(fields string) string {
+	return `INSERT INTO vault_library_search_grams(gram,release_key)
+ SELECT grams.gram,fields.release_key
+ FROM (` + fields + `) AS fields(release_key,body)
+ CROSS JOIN LATERAL (
+  SELECT DISTINCT substr(fields.body,n,w) AS gram
+  FROM (VALUES (1),(2),(3)) AS widths(w)
+  CROSS JOIN LATERAL generate_series(1,length(fields.body)-w+1) AS positions(n)
+ ) AS grams;
+`
+}
+
+func postgresLibrarySearchTriggers() string {
+	remove := `DELETE FROM vault_library_search_grams AS g USING old_releases AS o WHERE g.release_key=o.key AND o.dead=0`
+	newFields := "SELECT " + librarySearchFields("n.", "ether_search_lower") + " FROM new_releases AS n"
+	// Compare by key so edits that leave every indexed field unchanged do
+	// not rewrite postings. A changed key is treated as a delete and insert.
+	match := `o.key=n.key AND (o.dead,o.name_sort,o.title_key,o.library_name)
+  IS NOT DISTINCT FROM (n.dead,n.name_sort,n.title_key,n.library_name)`
+	return `
+DROP TRIGGER vault_library_search_change ON vault_releases;
+DROP FUNCTION vault_refresh_library_search();
+CREATE FUNCTION vault_refresh_library_search() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='INSERT' THEN
+  ` + postgresLibrarySearchInsert(newFields+" WHERE n.dead=0") + `
+ ELSIF TG_OP='DELETE' THEN
+  ` + remove + `;
+ ELSE
+  ` + remove + ` AND NOT EXISTS (SELECT 1 FROM new_releases AS n WHERE ` + match + `);
+  ` + postgresLibrarySearchInsert(newFields+" WHERE n.dead=0 AND NOT EXISTS (SELECT 1 FROM old_releases AS o WHERE "+match+")") + `
+ END IF;
+ RETURN NULL;
+END;
+$$;
+CREATE TRIGGER vault_library_search_insert AFTER INSERT ON vault_releases
+ REFERENCING NEW TABLE AS new_releases FOR EACH STATEMENT EXECUTE FUNCTION vault_refresh_library_search();
+CREATE TRIGGER vault_library_search_delete AFTER DELETE ON vault_releases
+ REFERENCING OLD TABLE AS old_releases FOR EACH STATEMENT EXECUTE FUNCTION vault_refresh_library_search();
+CREATE TRIGGER vault_library_search_update AFTER UPDATE ON vault_releases
+ REFERENCING OLD TABLE AS old_releases NEW TABLE AS new_releases
+ FOR EACH STATEMENT EXECUTE FUNCTION vault_refresh_library_search();
+`
 }
 
 func librarySearchGrams(term string) []string {

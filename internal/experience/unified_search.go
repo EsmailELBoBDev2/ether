@@ -172,7 +172,7 @@ func (s *Service) UnifiedSearch(ctx context.Context, viewer *core.Viewer, device
 	}
 	if viewer != nil {
 		var leave func()
-		ctx, leave = core.EnterSearch(ctx, viewer.ID, core.SearchClientFrom(ctx), query)
+		ctx, leave = s.searchTurns.EnterSearch(ctx, viewer.ID, core.SearchClientFrom(ctx), query)
 		defer leave()
 	}
 	page, confident, err := s.search(ctx, viewer, device, query, q, true)

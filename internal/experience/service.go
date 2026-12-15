@@ -310,6 +310,7 @@ type ServiceDeps struct {
 }
 
 type Service struct {
+	searchTurns   *core.SearchTurnTable
 	d             ServiceDeps
 	cursors       *episodeCursors
 	pluginCursors *pluginCursorCache
@@ -349,7 +350,7 @@ func NewService(d ServiceDeps) (*Service, error) {
 		gate = newDescriptiveGate()
 		d.Search.gate = gate
 	}
-	return &Service{d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}, nil
+	return &Service{searchTurns: &core.SearchTurnTable{}, d: d, cursors: &episodeCursors{}, pluginCursors: newPluginCursorCache(), pluginCounts: &pluginCountCache{}, searchGate: gate}, nil
 }
 
 func (s *Service) libraries() []Library {
@@ -2693,7 +2694,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	}
 	// A newer query from this viewer's client (the next keystroke) cancels
 	// this search and drops the remote lookups only it still wanted.
-	ctx, leave := core.EnterSearch(ctx, v.ID, core.SearchClientFrom(ctx), query)
+	ctx, leave := s.searchTurns.EnterSearch(ctx, v.ID, core.SearchClientFrom(ctx), query)
 	defer leave()
 	defer func() {
 		if outErr != nil && core.SearchWasSuperseded(ctx) {

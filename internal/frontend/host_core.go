@@ -233,17 +233,8 @@ func SearchPendingFrom(ctx context.Context) *core.SearchPending {
 	return core.SearchPendingFrom(ctx)
 }
 
-// EnterSearch makes ctx the latest search of a viewer's client: a newer
-// query from the same client cancels it (core.EnterSearch).
-func EnterSearch(ctx context.Context, viewerID int64, client, query string) (context.Context, func()) {
-	return core.EnterSearch(ctx, viewerID, client, query)
-}
-
-// EnterSearchGeneration is EnterSearch for a client that numbers its
-// queries, so an older keystroke arriving late never supersedes a newer one.
-func EnterSearchGeneration(ctx context.Context, viewerID int64, client, query string, generation int64) (context.Context, func()) {
-	return core.EnterSearchGeneration(ctx, viewerID, client, query, generation)
-}
+// SearchTurnTable tracks pending searches for a frontend instance.
+type SearchTurnTable = core.SearchTurnTable
 
 func WithSearchTiming(ctx context.Context) context.Context       { return core.WithSearchTiming(ctx) }
 func MeasureSearch(ctx context.Context, stage string) func()     { return core.MeasureSearch(ctx, stage) }

@@ -468,6 +468,11 @@ function LibraryPageBody() {
                     refreshHealth={refreshDashboard}
                     libraryScope={{
                       id: lib.id,
+                      name: lib.name,
+                      acceptsPickedTitles:
+                        !lib.pluginId &&
+                        ((lib.source === "collection" && !!lib.collectionId) ||
+                          (lib.source === "catalogue" && lib.sources?.includes("manual"))),
                       type: catalogType,
                       hasLocalFiles:
                         localSourceIds.length > 0 &&

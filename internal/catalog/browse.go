@@ -1030,6 +1030,9 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		marks := make([]string, len(f.CatalogueSources))
 		for i, id := range f.CatalogueSources {
 			marks[i] = "?"
+			if id == string(core.MetadataManual) && f.ManualLibraryID != 0 {
+				id = core.ManualMembershipSource(f.ManualLibraryID)
+			}
 			args = append(args, core.CatalogueSourceStorageKey(id))
 		}
 		sourceMembers := " FROM libraries_catalogue_members lcm WHERE lcm.source_id IN (" + strings.Join(marks, ",") + ")"
@@ -1041,7 +1044,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 			// Probe the candidate's membership through (source_id, key).
 			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=t.key)"
 		}
-		if slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
+		if f.ManualLibraryID == 0 && slices.Contains(f.CatalogueSources, string(core.MetadataManual)) {
 			clause = "(" + clause + " OR t.manual_type<>'')"
 		} else if f.ManualLibraryID != 0 {
 			clause = "(" + clause + " OR t.manual_library=?)"

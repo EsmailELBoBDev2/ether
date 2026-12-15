@@ -37,6 +37,7 @@ import { newCollectionHref } from "../../collections/links";
 import { CreateTitleDrawer, type ManualTitleSeed } from "./CreateTitleDrawer";
 import { UnmatchedFiles } from "./UnmatchedFiles";
 import { useCatalogWatchlist } from "./useCatalogWatchlist";
+import { LibraryPicks } from "./LibraryPicks";
 import { TitleInspector } from "./TitleInspector";
 import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
 import { BulkTitleTags } from "./BulkTitleTags";
@@ -228,6 +229,8 @@ export function CatalogBrowser({
   libraryScope?: {
     id?: number;
     type: string;
+    name?: string;
+    acceptsPickedTitles?: boolean;
     arrSource?: string;
     hasLocalFiles?: boolean;
     collectionId?: number;
@@ -308,6 +311,7 @@ export function CatalogBrowser({
   const canBrowseUnmatched = canAdd && libraryScope?.hasLocalFiles === true;
   const unmatched = canBrowseUnmatched && params.get("unmatched") === "1";
   const [lookupOpen, setLookupOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
   // Router transitions can update the URL before the previous controls commit.
   // Merge rapid interactions into the latest requested state, not a stale render.
   const latestParams = useRef(params);
@@ -709,6 +713,11 @@ export function CatalogBrowser({
                     : null,
                 )
               : headerActions}
+            {libraryScope?.acceptsPickedTitles ? (
+              <Button size="sm" variant="outline" onClick={() => setPicking(true)}>
+                {t("Search and add titles")}
+              </Button>
+            ) : null}
             {canAdd ? (
               <CatalogToolbarAction
                 collapse="add"
@@ -987,6 +996,16 @@ export function CatalogBrowser({
           }}
         />
       </Drawer>
+      {picking && libraryScope?.id && libraryScope.name ? (
+        <LibraryPicks
+          target={{ id: libraryScope.id, name: libraryScope.name, mediaType: libraryScope.type }}
+          onClose={() => setPicking(false)}
+          onAdded={() => {
+            void browsed.reload();
+            void count.reload();
+          }}
+        />
+      ) : null}
       {selected ? (
         <TitleInspector
           key={selected}

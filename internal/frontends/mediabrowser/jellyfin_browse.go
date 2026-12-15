@@ -561,23 +561,42 @@ func (i *instance) writeBoxSets(w http.ResponseWriter, r *http.Request, viewer *
 		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
-	view := collectionView(r)
-	countOnly := q.Limit == 0
-	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{
-		ViewID: view, IndexedOnly: view != "", Query: q.Filter.Query,
-		Offset: q.Offset, Limit: q.Limit, CountOnly: countOnly, Order: boxSetOrder(r),
-	})
-	if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrNotFound) {
-		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
-		return
-	}
+	choices, err := i.libraryPickChoices(r, viewer)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if countOnly {
-		jsonReply(w, i.queryResult([]any{}, page.Total, q.Offset))
+	view := collectionView(r)
+	countOnly := q.Limit == 0
+	offset := max(0, q.Offset)
+	limit := q.Limit
+	if !countOnly && limit <= 0 {
+		limit = 50
+	}
+	var items []any
+	if !countOnly {
+		start, end := min(offset, len(choices)), min(offset+limit, len(choices))
+		items = make([]any, 0, end-start)
+		for _, choice := range choices[start:end] {
+			id, _ := ids.GUID(ids.View, int64(choice.LibraryID))
+			items = append(items, map[string]any{"Id": id, "Name": choice.Name, "Type": "BoxSet", "IsFolder": true})
+		}
+	}
+	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{
+		ViewID: view, IndexedOnly: view != "", Query: q.Filter.Query,
+		Offset: max(0, offset-len(choices)), Limit: collectionPickLimit(q.Limit, len(items)),
+		CountOnly: countOnly, Order: boxSetOrder(r),
+	})
+	if err != nil && !errors.Is(err, frontend.ErrNotAvailable) && !errors.Is(err, frontend.ErrNotFound) {
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
+	}
+	if countOnly {
+		jsonReply(w, i.queryResult([]any{}, page.Total+len(choices), q.Offset))
+		return
+	}
+	if len(items) > 0 && len(items) == limit {
+		page.Items = nil
 	}
 	r = withJellyfinListFiles(withBrowseMemo(r))
 	titles := make([]frontend.Title, 0, len(page.Items))
@@ -585,7 +604,6 @@ func (i *instance) writeBoxSets(w http.ResponseWriter, r *http.Request, viewer *
 		titles = append(titles, frontend.Title{Key: collection.Key, Type: "boxset"})
 	}
 	images := i.gridListImages(r, titles)
-	items := make([]any, 0, len(page.Items))
 	for _, collection := range page.Items {
 		dto := i.boxSetDTO(collection)
 		for key, value := range images[collection.Key] {
@@ -593,7 +611,7 @@ func (i *instance) writeBoxSets(w http.ResponseWriter, r *http.Request, viewer *
 		}
 		items = append(items, dto)
 	}
-	jsonReply(w, i.queryResult(items, page.Total, q.Offset))
+	jsonReply(w, i.queryResult(items, page.Total+len(choices), q.Offset))
 }
 
 func (i *instance) boxSetDTO(collection frontend.Collection) map[string]any {

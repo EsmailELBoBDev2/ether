@@ -465,11 +465,8 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 				return
 			}
 			if m.videoOff(s.caps) {
-				if dec, needs := m.sourceNeedsVideoTranscode(rctx, g.infoSnapshot(), s.caps); needs {
-					reason := core.ErrVideoTranscodingDisabled.Error()
-					if dec.Reason != "" {
-						reason += " (" + dec.Reason + ")"
-					}
+				if refusal := m.sourceCopyRejection(rctx, g.infoSnapshot(), g.res, s.caps); refusal != nil {
+					reason := refusal.Error()
 					m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
 					m.recordTimeline(s, TimelineEvent{
 						Kind:    "candidate",
@@ -478,11 +475,7 @@ func (m *Manager) raceInitialAlternates(openCtx context.Context, s *session, pro
 						Detail:  reason,
 					})
 					m.dropGeneration(g)
-					err := core.ErrVideoTranscodingDisabled
-					if dec.Reason != "" {
-						err = fmt.Errorf("%w (%s)", err, dec.Reason)
-					}
-					results <- initialRaceResult{alt: res.Release, err: err}
+					results <- initialRaceResult{alt: res.Release, err: refusal}
 					return
 				}
 			}

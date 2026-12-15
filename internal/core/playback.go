@@ -745,6 +745,9 @@ type sourceDecisionKey struct{}
 type SourceDecision struct {
 	Options DecideOptions
 	Decide  func(MediaInfo, *Resolution) Decision
+	// CheckVideoCopy admits probed candidates against the actual delivery
+	// request when video encoding is unavailable.
+	CheckVideoCopy func(context.Context, *PlaySession) error
 	// Compatibility uses the same delivery negotiation at the resolver's
 	// chosen source limits, independent of output presets.
 	Compatibility func(MediaInfo, *Resolution, ClientCaps) Decision

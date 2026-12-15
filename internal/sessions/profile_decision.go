@@ -69,16 +69,7 @@ func decisionEncodes(d core.Decision, info core.MediaInfo) bool {
 }
 
 func decisionEncodesVideo(d core.Decision, info core.MediaInfo) bool {
-	if info.Video() == nil {
-		return false
-	}
-	if d.Kind == core.DecisionTranscode {
-		return true
-	}
-	if d.Kind != core.DecisionRemux {
-		return false
-	}
-	return !d.VideoCopy
+	return (d.Kind == core.DecisionTranscode || d.Kind == core.DecisionRemux) && d.EncodesVideo(info)
 }
 
 func profileEqualsAny(value, want string) bool {
@@ -1386,7 +1377,9 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 		d, err = Decide(b.deps.Playback, b.deps.Transcoder, r)
 	}
 	if err == nil && !selectedBitmapDelivered(ps.Info, req.Caps, req.Intent.Options, d) {
-		return d, core.ErrNotAvailable
+		return d, &frontend.NoCompatiblePathError{
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "subtitles", Reasons: []string{"selected image subtitle requires conversion"}}},
+		}
 	}
 	if err == nil && d.Reason == "remux for failover safety: health unverified" && b.deps.Logger != nil {
 		b.deps.Logger.Debug(d.Reason, "session", ps.ID)
@@ -1574,6 +1567,20 @@ func (b *Broker) decideProfileOutput(ps *core.PlaySession, req frontend.PlanRequ
 				}
 				if err != nil || decision.Kind == core.DecisionDirectPlay || !allowed(decision) {
 					return decision, false, false
+				}
+				if decision.VideoCopy && !decision.StripDolbyVision &&
+					transcode.HasDV81HDR10Base(ps.Info.Video(), caps) &&
+					!profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
+					// The target can accept HDR10 even when its codec conditions
+					// reject intact Dolby Vision. Try the base at the same size.
+					baseRequest := request
+					baseRequest.Caps.DolbyVisionBaseOnly = true
+					baseRequest.Options.DisableDolbyVisionConversion = true
+					base, baseErr := Decide(b.deps.Playback, b.deps.Transcoder, baseRequest)
+					if baseErr == nil && base.VideoCopy && base.StripDolbyVision && allowed(base) &&
+						profileDeliveryAllowed(req.Caps.Profiles, base, ps.Info, candidate.Delivery) {
+						return base, true, true
+					}
 				}
 				if decision.ConvertDolbyVision && !profileDeliveryAllowed(req.Caps.Profiles, decision, ps.Info, candidate.Delivery) {
 					request.Options.DisableDolbyVisionConversion = true

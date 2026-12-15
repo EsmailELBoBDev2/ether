@@ -159,7 +159,7 @@ func sourceRequiresRemux(playback core.Playback, ps *core.PlaySession) bool {
 		return true
 	}
 	rr, ok := playback.(core.RemuxRequirer)
-	return ok && rr.RequiresRemux(ps.ID)
+	return ok && ps.ID != "" && rr.RequiresRemux(ps.ID)
 }
 
 // recordPlaybackDecision tells the playback manager which delivery was

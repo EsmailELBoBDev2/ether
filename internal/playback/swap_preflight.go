@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -59,20 +60,49 @@ func (m *Manager) probedNeedsVideoTranscode(info core.MediaInfo, caps core.Clien
 	if dec.Kind == "" || dec.Kind == core.DecisionDirectPlay {
 		return dec, false
 	}
-	if dec.VideoCopy && dec.Kind != core.DecisionTranscode {
+	if dec.VideoCopy {
 		return dec, false
 	}
 	return dec, true
 }
 
-func (m *Manager) sourceNeedsVideoTranscode(ctx context.Context, info core.MediaInfo, caps core.ClientCaps) (core.Decision, bool) {
+func (m *Manager) sourceCopyRejection(ctx context.Context, info core.MediaInfo, res *core.Resolution, caps core.ClientCaps) error {
+	selection, _ := core.PlaybackSourceDecision(ctx)
+	if !info.Estimated && info.Video() != nil && selection.CheckVideoCopy != nil {
+		ps := &core.PlaySession{Info: info, Resolution: res}
+		if res != nil {
+			ps.Screen = res.Screen
+		}
+		err := selection.CheckVideoCopy(ctx, ps)
+		var noPath *frontend.NoCompatiblePathError
+		if errors.Is(err, core.ErrVideoTranscodingDisabled) || errors.As(err, &noPath) {
+			return err
+		}
+		// The final plan owns transient failures, such as a failed read of
+		// track preferences. Those failures do not reject a release.
+		return nil
+	}
+	return m.sourceCopyHint(ctx, info, caps)
+}
+
+// sourceCopyHint is safe during reuse checks under the playback manager lock.
+func (m *Manager) sourceCopyHint(ctx context.Context, info core.MediaInfo, caps core.ClientCaps) error {
 	selection, _ := core.PlaybackSourceDecision(ctx)
 	if !info.Estimated && selection.DirectPlayCheck != nil {
 		if reason, checked := selection.DirectPlayCheck(info, caps); checked {
-			return core.Decision{Reason: reason}, reason != ""
+			if reason == "" {
+				return nil
+			}
+			return fmt.Errorf("%w (%s)", core.ErrVideoTranscodingDisabled, reason)
 		}
 	}
-	return m.probedNeedsVideoTranscode(info, caps)
+	if d, needs := m.probedNeedsVideoTranscode(info, caps); needs {
+		if d.Reason == "" {
+			return core.ErrVideoTranscodingDisabled
+		}
+		return fmt.Errorf("%w (%s)", core.ErrVideoTranscodingDisabled, d.Reason)
+	}
+	return nil
 }
 
 func (m *Manager) sessionNeedsVideoTranscode(ctx context.Context, s *session, g *generation, caps core.ClientCaps) bool {
@@ -80,7 +110,7 @@ func (m *Manager) sessionNeedsVideoTranscode(ctx context.Context, s *session, g 
 		return false
 	}
 	info := g.infoSnapshot()
-	if _, needs := m.sourceNeedsVideoTranscode(ctx, info, caps); needs {
+	if m.sourceCopyHint(ctx, info, caps) != nil {
 		return true
 	}
 	if info.Estimated || info.BitrateKbps <= 0 {

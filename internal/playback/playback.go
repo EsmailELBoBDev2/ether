@@ -428,6 +428,7 @@ type flightKey struct {
 	unattended        bool
 	noVideoTranscode  bool
 	clientCopyOnly    bool
+	checkVideoCopy    bool
 	fullKindProbe     bool
 	copyMaxHeight     int
 	copyMaxKbps       int
@@ -1192,8 +1193,13 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	recheckLocal := recordRefusal && !core.DiscNavigation(ctx) &&
 		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 		storedTitle != nil && m.mayHaveLocalFile(ctx, core.ResolveRequest{Title: storedTitle, Client: caps, User: user})
+	selection, _ := core.PlaybackSourceDecision(ctx)
+	var refusedSources map[*generation]bool
 	fits := func(s *session, prefer string) bool {
 		if !m.sessionFitsSelection(ctx, s, caps, prefer, exact) {
+			return false
+		}
+		if refusedSources[s.current()] {
 			return false
 		}
 		if !recheckLocal || exact || !isAutoVersionSelector(prefer) || s.id == reuseID ||
@@ -1356,6 +1362,25 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 				}
 				m.mu.Unlock()
 				m.stopReplaced(promotedReplaced)
+				// Track preferences and profile negotiation may take locks or
+				// read storage. Check warm sources outside the manager lock.
+				if selection.CheckVideoCopy != nil {
+					if g := s.current(); g != nil && g.res != nil {
+						if refusal := m.sourceCopyRejection(ctx, g.infoSnapshot(), g.res, caps); refusal != nil {
+							if refusedSources == nil {
+								refusedSources = make(map[*generation]bool)
+							}
+							refusedSources[g] = true
+							m.recordTimeline(s, TimelineEvent{
+								Kind:    "candidate",
+								Level:   "info",
+								Message: "Skipped candidate " + releaseLabel(g.res.Release),
+								Detail:  refusal.Error(),
+							})
+							continue
+						}
+					}
+				}
 				s.touch(now)
 				if play && s.id != reuseID {
 					s.mu.Lock()
@@ -1384,7 +1409,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	// Play must be able to resolve independently if the read found nothing.
 	detail := core.IndexerPurpose(ctx) == core.IndexerPurposeDetail
 	unattended := core.UnattendedIndexerSearch(ctx)
-	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, unattended: unattended, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx)}
+	fk := flightKey{id: id, reuseID: reuseID, prefer: prefer, exact: exact, deferSupersession: deferSupersession, detail: detail, unattended: unattended, offerID: offerID, offerAudio: offer.AudioLanguage, noVideoTranscode: caps.NoVideoTranscode, clientCopyOnly: core.ClientConversionDisabled(ctx), checkVideoCopy: selection.CheckVideoCopy != nil}
 	if fk.noVideoTranscode {
 		fk.copyMaxHeight, fk.copyMaxKbps = caps.MaxHeight, caps.MaxBitrateKbps
 	}

@@ -122,7 +122,7 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 	}
 	if res != nil && m.videoOff(s.caps) {
 		if cached != nil {
-			if _, needs := m.sourceNeedsVideoTranscode(ctx, cached.info, s.caps); needs {
+			if m.sourceCopyRejection(ctx, cached.info, res, s.caps) != nil {
 				return nil, nil, false
 			}
 		} else {
@@ -449,7 +449,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	rt := newRuntimeTracker(func(g *generation, res *core.Resolution) bool {
 		info := g.infoSnapshot()
 		if s.offlineOriginal == nil && m.videoOff(s.caps) {
-			if _, needs := m.sourceNeedsVideoTranscode(ctx, info, s.caps); needs {
+			if m.sourceCopyRejection(ctx, info, res, s.caps) != nil {
 				return false
 			}
 		}
@@ -1008,11 +1008,8 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			err = frontend.ErrTrackSourceUnavailable
 		}
 		if err == nil && s.offlineOriginal == nil && m.videoOff(s.caps) {
-			if dec, needs := m.sourceNeedsVideoTranscode(ctx, g.infoSnapshot(), s.caps); needs {
-				reason := core.ErrVideoTranscodingDisabled.Error()
-				if dec.Reason != "" {
-					reason += " (" + dec.Reason + ")"
-				}
+			if refusal := m.sourceCopyRejection(ctx, g.infoSnapshot(), res, s.caps); refusal != nil {
+				reason := refusal.Error()
 				m.log.Info("trying next candidate", "session", s.id, "release", res.Release.Name, "reason", reason)
 				m.recordTimeline(s, TimelineEvent{
 					Kind:    "candidate",
@@ -1021,10 +1018,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					Detail:  reason,
 				})
 				m.dropGeneration(g)
-				lastErr = core.ErrVideoTranscodingDisabled
-				if dec.Reason != "" {
-					lastErr = fmt.Errorf("%w (%s)", lastErr, dec.Reason)
-				}
+				lastErr = refusal
 				if pinned {
 					lastErr = pinnedOpenError(res.Release, lastErr)
 				}
@@ -1358,6 +1352,7 @@ func settledCooldownCandidate(err error) bool {
 
 func releasesFailed(n int, lastErr error, allUncached bool) error {
 	var reqLang *core.RequiredAudioLanguageError
+	var incompatible *frontend.NoCompatiblePathError
 	switch {
 	case errors.Is(lastErr, core.ErrPreparing):
 		return lastErr
@@ -1365,7 +1360,7 @@ func releasesFailed(n int, lastErr error, allUncached bool) error {
 		return fmt.Errorf("%w: %w", core.ErrPreparing, lastErr)
 	case !core.SourceRetryAt(lastErr).IsZero():
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)
-	case errors.Is(lastErr, core.ErrVideoTranscodingDisabled):
+	case errors.Is(lastErr, core.ErrVideoTranscodingDisabled), errors.As(lastErr, &incompatible):
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)
 	case errors.As(lastErr, &reqLang):
 		return fmt.Errorf("%d releases failed: %w", n, lastErr)

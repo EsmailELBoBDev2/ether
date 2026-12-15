@@ -105,6 +105,21 @@ func (b *Broker) withSourceDecision(ctx context.Context, req frontend.PlanReques
 	})
 }
 
+func (b *Broker) withVideoCopyAdmission(ctx context.Context, req frontend.PlanRequest, title *core.Title, cap clientCapPolicy) context.Context {
+	selection, _ := core.PlaybackSourceDecision(ctx)
+	candidate := copyRequest(req)
+	selection.CheckVideoCopy = func(ctx context.Context, ps *core.PlaySession) error {
+		request := copyRequest(candidate)
+		request.Caps.NoVideoTranscode = true
+		if err := b.selectPlanTracks(ctx, &request, title, ps); err != nil {
+			return err
+		}
+		_, _, err := b.admitWithClientCap(ps, &request, cap, b.admitPlanDecision)
+		return err
+	}
+	return core.WithSourceDecision(ctx, selection)
+}
+
 func (b *Broker) withOriginalSource(ctx context.Context, req frontend.PlanRequest) context.Context {
 	selection, ok := core.PlaybackSourceDecision(ctx)
 	if !ok {

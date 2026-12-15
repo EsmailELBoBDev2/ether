@@ -1425,8 +1425,8 @@ func hasHDR10Base(v *core.StreamInfo, caps core.ClientCaps) bool {
 		return false
 	}
 	// The profile 8.1 compatibility ID identifies the HDR10 base even if
-	// the Vela source probe did not report a transfer characteristic.
-	if caps.Protocol == "vela" && v.DolbyVisionProfile == 8 && v.DolbyVisionCompatibilityID == 1 {
+	// the source probe did not report a transfer characteristic.
+	if core.EffectiveDolbyVisionProfile(v) == 8 && v.DolbyVisionCompatibilityID == 1 {
 		switch v.ColorTransfer {
 		case "", "unknown", "unspecified", "smpte2084":
 			return v.DolbyVisionELPresent == nil || !*v.DolbyVisionELPresent
@@ -1450,6 +1450,12 @@ func hasHDR10Base(v *core.StreamInfo, caps core.ClientCaps) bool {
 			v.BitDepth == 10 && v.ColorPrimaries == "bt2020" && v.ColorSpace == "bt2020nc"
 	}
 	return false
+}
+
+// HasDV81HDR10Base reports whether a Dolby Vision 8.1 source can be
+// stripped for an HDR10 output, including probes without transfer metadata.
+func HasDV81HDR10Base(v *core.StreamInfo, caps core.ClientCaps) bool {
+	return hasHDR10Base(v, caps) && core.EffectiveDolbyVisionProfile(v) == 8 && v.DolbyVisionCompatibilityID == 1
 }
 
 // HasHDR10Base is hasHDR10Base for callers outside the package.

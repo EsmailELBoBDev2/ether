@@ -15,7 +15,9 @@ async function openSearch() {
   }
   fireEvent.click(control);
   const dialog = await screen.findByRole("dialog", { name });
-  return (await within(dialog).findByRole("combobox", { name })) as HTMLInputElement;
+  const input = (await within(dialog).findByRole("combobox", { name })) as HTMLInputElement;
+  fireEvent.focus(input);
+  return input;
 }
 
 describe("Command search: settings", () => {
@@ -36,6 +38,7 @@ describe("Command search: settings", () => {
   });
 
   it("puts matching Titles ahead of fuzzy Settings hits with poster thumbnails", async () => {
+    const poster = "https://image.tmdb.org/t/p/w92/submarine.jpg";
     renderAppWith("/", (_method, path) => {
       if (path === "/catalog/search") {
         return {
@@ -45,7 +48,7 @@ describe("Command search: settings", () => {
               title: "Submarine",
               type: "movie",
               year: 2010,
-              poster: "https://example.test/submarine.jpg",
+              poster,
             },
           ],
         };
@@ -58,10 +61,7 @@ describe("Command search: settings", () => {
     await waitFor(() => expect(within(listbox).getByText("Titles")).toBeInTheDocument());
     const options = within(listbox).getAllByRole("option");
     expect(options[0]?.textContent).toContain("Submarine");
-    expect(options[0]?.querySelector("img")).toHaveAttribute(
-      "src",
-      "https://example.test/submarine.jpg",
-    );
+    expect(options[0]?.querySelector("img")).toHaveAttribute("src", poster);
   });
 
   it("lists changed settings for the word 'changed' and marks them", async () => {

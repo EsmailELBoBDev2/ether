@@ -2509,7 +2509,14 @@ func (s *Service) Search(ctx context.Context, viewer *core.Viewer, device core.D
 // (UnifiedSearch) and reports whether the results hold a confident match:
 // a title, franchise or person the query names, in the catalogue or a
 // plugin library.
-func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery, unified bool) (outPage frontend.SearchPage, outConfident bool, outErr error) {
+func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery, unified bool) (frontend.SearchPage, bool, error) {
+	return s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
+		return s.searchOnce(ctx, viewer, device, query, q, unified)
+	})
+}
+
+// searchOnce is one pass of search.
+func (s *Service) searchOnce(ctx context.Context, viewer *core.Viewer, device core.Device, query string, q frontend.ItemQuery, unified bool) (outPage frontend.SearchPage, outConfident bool, outErr error) {
 	ctx = globalSearchMemo(core.WithCatalogViewer(core.WithExplicitSearch(s.NoProviderWait(ctx)), viewer))
 	if core.SearchClientFrom(ctx) == "" && device.ID != "" {
 		ctx = core.WithSearchClient(ctx, device.ID)
@@ -2625,7 +2632,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	}
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
-	ctx, pending := core.WithSearchPending(s.withLiveSearchWait(ctx))
+	ctx, pending := core.WithSearchPending(ctx)
 	findCtx, cand := ctx, s.searchCandidates(ctx, v, q)
 	if cand != nil {
 		findCtx = core.WithSearchCandidates(ctx, cand)

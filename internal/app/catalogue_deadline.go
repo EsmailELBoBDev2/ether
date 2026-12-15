@@ -17,28 +17,25 @@ const admissionResponseMargin = 250 * time.Millisecond
 
 // Only buffer finite catalogue responses. Playback, exports and event streams
 // need to keep writing as data arrives and have their own deadlines.
-func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkAdmission *semaphore.Weighted) http.Handler {
+func catalogueDeadline(surface string, next http.Handler, admission *semaphore.Weighted) http.Handler {
 	budget := 15 * time.Second
 	if surface == "console" {
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
 	queued := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Root Jellyfin listings can walk multiple libraries and hydrate each
-		// page. Keep that fan-out off the readers used by shelves and user lists.
-		bulk := sqliteBulkAdmission != nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items"
-		gate := admission
-		if bulk {
-			gate = sqliteBulkAdmission
+		// Only SQL checkout should occupy a SQLite reader slot. The root
+		// listing has its own pool, so its readers cannot queue ahead of shelves.
+		if admission == nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
 			r = r.WithContext(store.WithBulkCatalogueRead(r.Context()))
 		}
-		if gate != nil {
+		if admission != nil {
 			perftrace.CataloguePhase(r.Context(), "admission")
 			// Let queued requests use the catalogue deadline, with time
 			// left to write a response if the queue stays full.
 			deadline, _ := r.Context().Deadline()
 			wait, cancel := context.WithDeadline(r.Context(), deadline.Add(-admissionResponseMargin))
-			err := gate.Acquire(wait, 1)
+			err := admission.Acquire(wait, 1)
 			cancel()
 			if err != nil {
 				perftrace.CataloguePhase(r.Context(), "admission_timeout")
@@ -46,7 +43,7 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 				return
 			}
 			// Release when the handler actually exits, including after a timeout.
-			defer gate.Release(1)
+			defer admission.Release(1)
 		}
 		if surface != "console" {
 			r = r.WithContext(store.WithCatalogueRead(r.Context()))

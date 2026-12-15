@@ -14,6 +14,7 @@
 - History keeps every failed play with the real reason, including starts that stalled before the first picture, and no longer mixes failed attempts in with viewings that actually started.
 - Infuse gets the quality and source it asks for, and a source that failed to start on a device is avoided on that device's next automatic pick.
 - Copied Dolby audio stays in sync after a Windows Quick Sync restart with Fast Start on (#1485).
+- Pausing an HLS stream no longer keeps reading far ahead, while resuming still has what it needs, thanks to @needforseed1 (#1532).
 
 ## Downloads
 
@@ -27,12 +28,17 @@
 ## Plex
 
 - Season lists open quickly, with the right episode counts, on shows nobody has opened yet.
+- Home and library hubs refresh in the background behind a complete answer and only change when what a viewer can see changes, so they stay quick on large libraries.
+- Plex for Kodi (PM4K) pages through collections correctly and refreshes each section separately, thanks to @needforseed1 (#1536).
+- Plex for Android plays live streams as MPEG-TS segments, thanks to @needforseed1 (#1535).
 
 ## Jellyfin and Emby
 
 - Scrolling deep into very large TV libraries pages quickly in every sort, and sorting episodes by Date Played no longer takes tens of seconds per page on SQLite.
 - Pages for people from plugin libraries list their titles, and episode lists filtered by those people answer at once, thanks to @EsmailELBoBDev2 (#1517).
 - Sonarr and Radarr see each library's real folders and their Arr and Ether paths when they ask Jellyfin or Emby for media folders, so library refreshes reach the right place, thanks to @lordbeavis for the report (#1509).
+- Paging through a whole library no longer repeats or skips titles, and new releases appear the moment they become playable instead of after a cached page expires.
+- Plugin libraries show exact totals, apply viewer rules before paging, and sort Newest by stored release dates.
 
 ## Stremio
 

@@ -38,7 +38,7 @@ func (s *Session) measuredMatroskaAwaitOpeningLocked() bool {
 func (s *Session) measuredMatroskaPlaylistLocked() []byte {
 	var b bytes.Buffer
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", int(s.liveTarget/time.Second))
+	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", int64(math.Ceil(s.liveTarget.Seconds())))
 	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
 	if !s.measuredMKVFull {
 		b.WriteString("#EXT-X-PLAYLIST-TYPE:EVENT\n")
@@ -311,20 +311,17 @@ func (s *Session) publishMeasuredMatroska(r *run, path string, cut matroskaCut) 
 		return false, fmt.Errorf("transcode: invalid Matroska cut for segment %d", n)
 	}
 	if s.liveTarget == 0 {
-		// Allow variation in later GOP lengths without changing the target
-		// duration after a player has read the playlist.
 		target := 12 * time.Second
 		if s.androidMatroskaHLS && s.base == 0 && s.measuredMKVStartAt == 0 {
-			// Android keeps a live playlist on a reload cadence based on this
-			// value. Four seconds covers the normal MKV opening and steady cuts.
-			target = 4 * time.Second
+			// A later GOP in an uncued file can span the remaining title.
+			// Reserve that space before publishing the first cut so a long
+			// GOP can stay intact without rewriting TARGETDURATION.
+			target = max(target, s.info.Duration)
+			if s.info.Duration <= 0 || s.info.DurationEstimated {
+				target = time.Duration(math.MaxInt64)
+			}
 		}
-		s.liveTarget = time.Duration(math.Ceil(max(target, cut.end-cut.start).Seconds())) * time.Second
-	}
-	if s.androidMatroskaHLS && !s.measuredMKVFull && s.base == 0 && s.measuredMKVStartAt == 0 {
-		// An unindexed file may have a long GOP. Keep that source playable
-		// by publishing its real duration and increasing the target if needed.
-		s.liveTarget = max(s.liveTarget, time.Duration(math.Ceil((cut.end-cut.start).Seconds()))*time.Second)
+		s.liveTarget = max(target, cut.end-cut.start)
 	}
 	if err := s.validateLiveDurationLocked(n, cut.end-cut.start); err != nil {
 		return false, fmt.Errorf("transcode: Matroska cut is outside the playlist target: %w", err)

@@ -3,6 +3,7 @@ package stream
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -73,7 +74,11 @@ func (e *Engine) BeginNZBOpening(ctx context.Context, releaseID string) (context
 		})
 	}
 	ctx = context.WithValue(ctx, earlyNZBStatsKey{}, state)
+	var offered atomic.Int32
 	ctx = core.WithNZBSegmentObserver(ctx, func(id string, postedAt time.Time) {
+		if offered.Add(1) > int32(cap(opening)) {
+			return
+		}
 		select {
 		case opening <- article{id, postedAt}:
 		case <-work.Done():

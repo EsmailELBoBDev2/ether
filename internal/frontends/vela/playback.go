@@ -425,10 +425,17 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		}
 		return
 	}
+	stop := func() {
+		ctx := r.Context()
+		if clientCaps.GuidePreview && ctx.Err() != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			ctx = cleanupCtx
+		}
+		_ = i.host.Sessions.Stop(ctx, i.access(r, v), s.ID)
+	}
 	if clientCaps.GuidePreview && r.Context().Err() != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-		defer cancel()
-		_ = i.host.Sessions.Stop(cleanupCtx, i.access(r, v), s.ID)
+		stop()
 		return
 	}
 	openedAt := time.Now()
@@ -439,7 +446,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 	format, transport, mime := playbackTransport(plan, audioOnly, b.Client)
 	if format == "" {
-		_ = i.host.Sessions.Stop(r.Context(), i.access(r, v), s.ID)
+		stop()
 		problem(w, 422, "decoder", "unsupported_transport")
 		return
 	}
@@ -448,7 +455,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS,
 	})
 	if e != nil {
-		_ = i.host.Sessions.Stop(r.Context(), i.access(r, v), s.ID)
+		stop()
 		i.failFor(w, v, e, r)
 		return
 	}
@@ -625,6 +632,10 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	versionReady := time.Now()
 	i.refreshInitialTrickplay(r.Context(), i.access(r, v), s.ID, ps)
 	ps.updatePlaybackSource()
+	if clientCaps.GuidePreview && r.Context().Err() != nil {
+		stop()
+		return
+	}
 	i.registerPlaySession(ps)
 	send(w, 200, p)
 	projectedAt := time.Now()

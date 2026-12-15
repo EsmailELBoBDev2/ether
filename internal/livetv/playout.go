@@ -415,6 +415,7 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 	httpStream := ss.http
 	reserved := ss.reserved
 	ready, requested, delivered := ss.ready, ss.consumed, ss.firstMediaDelivered
+	clientCancelled := clientStopped || ss.clientMediaCancelled
 	bytesServed := ss.bytesServed
 	stopInfo := ss.info
 	stopSrc := ss.inputSource
@@ -457,11 +458,11 @@ func (ss *session) releaseClosedLocked(s *Service, expired, clientStopped bool) 
 	if owned != nil {
 		relayFailure = owned.tl.relayFailure()
 	}
-	if ready && !delivered && archive == nil && (clientStopped || ss.clientMediaCancelled) {
-		s.observePreviewCancellation(&snap)
-	} else if ready && relayFailure != nil {
+	if ready && relayFailure != nil {
 		s.sessionLog(ss).Warn("live relay recovery timed out", relayFailure.LogAttrs()...)
 		s.observeSession(&snap, true, relayFailure.Error())
+	} else if ready && !delivered && archive == nil && clientCancelled {
+		s.observePreviewCancellation(&snap)
 	} else if delivered {
 		s.observeSession(&snap, true, "")
 	} else if ready && archive != nil && !snap.Client.NoPlaybackTelemetry {

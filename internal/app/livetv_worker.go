@@ -210,6 +210,9 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 	defer tr.CloseIdleConnections()
 	timeout := 5 * time.Second
 	switch method {
+	case "allowed-channel":
+		// The cold guide wait alone can take up to five seconds.
+		timeout = 15 * time.Second
 	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import":
 		timeout = 90 * time.Second
 	}
@@ -280,10 +283,19 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 		}
 		value, err := a.liveTVControl(r.Context(), strings.TrimPrefix(path, "control/"), input)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(struct {
+		writeErr := json.NewEncoder(w).Encode(struct {
 			Value any
 			Error *liveTVWorkFailure
 		}{value, liveTVFailure(err)})
+		// The caller cannot stop a successful tune whose session ID never
+		// reached it. Release it here if the response was abandoned.
+		if err == nil && (writeErr != nil || r.Context().Err() != nil) {
+			if info, ok := value.(frontend.LiveTVSessionInfo); ok && info.ID != "" {
+				if strings.HasPrefix(path, "control/tune") {
+					_ = a.livetv.Stop(context.WithoutCancel(r.Context()), info.ID, &core.User{ID: input.ViewerID})
+				}
+			}
+		}
 	case path == "vod/search" && r.Method == http.MethodPost:
 		a.servePlacedVODSearch(w, r)
 	case path == "vod/media" && (r.Method == http.MethodGet || r.Method == http.MethodHead):

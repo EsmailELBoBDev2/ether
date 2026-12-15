@@ -179,11 +179,7 @@ func (s *Service) recordPreviewCancellation(ctx context.Context, p core.PlaySess
 	p.StartedAt = cmp.Or(p.StartedAt, at)
 	elapsed := max(0, at.Sub(p.StartedAt).Milliseconds())
 	p.Experience = &core.PlayExperience{AttemptMS: &elapsed}
-	snapshot := attemptSnapshot(p, at, "")
-	if ctx.Value(queuePlayObservation{}) != nil && s.playObservations != nil {
-		return s.enqueuePlayObservation(p.ID, snapshot, nil)
-	}
-	return s.writePlayRecord(ctx, snapshot)
+	return s.writePlayRecord(ctx, attemptSnapshot(p, at, ""))
 }
 
 // Insert a hidden marker even if the cancellation's queued write has not

@@ -109,6 +109,10 @@ func (b *Broker) beginGuidePreview(ctx context.Context, key string) (context.Con
 	ctx, cancel := context.WithCancel(ctx)
 	preview := &openingGuidePreview{cancel: cancel}
 	b.mu.Lock()
+	if ctx.Err() != nil {
+		b.mu.Unlock()
+		return ctx, cancel
+	}
 	if b.openingGuidePreviews == nil {
 		b.openingGuidePreviews = make(map[string]*openingGuidePreview)
 	}

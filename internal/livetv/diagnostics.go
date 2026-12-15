@@ -264,7 +264,7 @@ func (w *mediaObservation) Write(p []byte) (int, error) {
 		if w.continuous {
 			w.ss.last = obsNow
 			w.ss.mediaStarted = true
-			if !w.ss.firstMediaDelivered {
+			if !w.ss.closed && !w.ss.firstMediaDelivered {
 				w.ss.firstMediaDelivered = true
 				w.ss.firstDeliveredAt = obsNow
 				firstContinuous = true

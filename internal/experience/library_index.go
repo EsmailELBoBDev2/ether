@@ -235,20 +235,46 @@ func (s *Service) watchedTotal(ctx context.Context, v *core.User, filter core.Fi
 	return max(all.Total-played, 0), true, nil
 }
 
+// NewCollectionCardFilter builds the indexed viewer policy for collection
+// cards, including custom visibility rules for a single granted library.
+func NewCollectionCardFilter(
+	libraries func(context.Context) []core.Library,
+	exclusions func(context.Context, *core.User, core.MediaType) LibraryPageExclusions,
+) func(context.Context, *core.User, core.MediaType) (core.Filter, bool, error) {
+	return func(ctx context.Context, u *core.User, typ core.MediaType) (core.Filter, bool, error) {
+		base := core.Filter{Type: typ, LocalOnly: true}
+		if !u.IsOwner && len(u.AllowedLibraries) != 0 {
+			allowed := false
+			for _, lib := range libraries(ctx) {
+				kind := lib.ContentKind()
+				if !u.AllowsLibrary(lib.ID) || (kind == "" && lib.Source != core.LibraryLocalFolders) || (kind != "" && kind != typ) {
+					continue
+				}
+				allowed = true
+				if len(u.AllowedLibraries) == 1 && !core.IsBuiltinLibrary(lib.ID) && !lib.IsPluginBacked() {
+					base.ExtraRules = lib.Rules
+					base.ExtraFallback = lib.VisibilityDefault
+				}
+				break
+			}
+			if !allowed {
+				return core.Filter{}, false, nil
+			}
+		}
+		ex := exclusions(ctx, u, typ)
+		if ex.Err != nil {
+			return core.Filter{}, false, ex.Err
+		}
+		f, fits, none := viewerBrowseFilter(base, u, ex, typ)
+		return f, fits && !none, nil
+	}
+}
+
 // viewerBrowseFilter folds what the viewer may not see into filter for a
 // library of typ, so SQL pages and totals match the in-process checks:
 // hidden keys, blocked genres and keywords, the tightest rating cap and the
 // plex.tv share predicate. fits is false when the exclusions are too large
 // for one predicate; none reports that no title can match.
-// CollectionCardFilter applies the same SQL visibility rules as a library page.
-func CollectionCardFilter(u *core.User, ex LibraryPageExclusions, typ core.MediaType) (core.Filter, bool, error) {
-	if ex.Err != nil {
-		return core.Filter{}, false, ex.Err
-	}
-	f, fits, none := viewerBrowseFilter(core.Filter{Type: typ, LocalOnly: true}, u, ex, typ)
-	return f, fits && !none, nil
-}
-
 func viewerBrowseFilter(filter core.Filter, v *core.User, ex LibraryPageExclusions, typ core.MediaType) (out core.Filter, fits, none bool) {
 	if len(ex.Keys) > maxIndexedExclusionSet || len(ex.ExcludeGenres) > 64 || len(ex.ExcludeKeywords) > 64 {
 		return filter, false, false

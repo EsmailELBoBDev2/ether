@@ -1661,6 +1661,9 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 			return err
 		}
 	}
+	if err := saveTitledBackdrop(ctx, tx, t, o); err != nil {
+		return err
+	}
 	if o.releaseDates != nil && t.Type == core.TypeMovie {
 		if err := saveHomeReleases(ctx, tx, t, o.releaseDates, now); err != nil {
 			return err

@@ -1412,7 +1412,8 @@ function LookSection({
                 aria-checked={on}
                 onClick={() => {
                   // The row's usual look follows the source; the others are set.
-                  const clearBackdrop = k !== "landscape" ? { cleanBackdrop: undefined } : {};
+                  const clearBackdrop =
+                    k !== "landscape" && k !== "hero" ? { cleanBackdrop: undefined } : {};
                   if (k === usual) patch({ style: "", card: "", ...clearBackdrop });
                   else patch({ ...LOOK_VALUES[k], ...clearBackdrop });
                 }}
@@ -1446,10 +1447,12 @@ function LookSection({
           </p>
         ) : null}
       </div>
-      {!collectionCards && !listen && current === "landscape" ? (
+      {!collectionCards && !listen && (current === "landscape" || current === "hero") ? (
         <Line
           label={t("Card artwork")}
-          hint={t("Shows the title's logo on the backdrop, or its title when no logo exists.")}
+          hint={t(
+            "Uses existing titled artwork when available, otherwise adds the logo or title on the backdrop.",
+          )}
         >
           <Segmented
             ariaLabel={t("Card artwork")}
@@ -1457,7 +1460,7 @@ function LookSection({
             value={look.cleanBackdrop ? "clean" : "logo"}
             onChange={(v) => patch({ cleanBackdrop: v === "clean" || undefined })}
             options={[
-              { value: "logo", label: t("Backdrop + logo") },
+              { value: "logo", label: t("Titled artwork") },
               { value: "clean", label: t("Clean backdrop") },
             ]}
           />

@@ -464,6 +464,10 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 		if h.Layout == frontend.RowStyleHero && !h.RankedTop10 {
 			if painted, ok := paintHeroItems(h); ok {
 				h = painted
+				if !h.CleanBackdrop && pr != nil && pr.wideCardOverlays {
+					h.Metadata = append([]model.Metadata(nil), h.Metadata...)
+					heroCardMetadata(h.Metadata)
+				}
 			} else if len(h.Directory) == 0 || slices.ContainsFunc(h.Directory, func(card model.Directory) bool {
 				return card.Art == "" || card.Thumb == ""
 			}) {
@@ -743,8 +747,30 @@ func appendWideCardParam(raw string) string {
 	return u.String()
 }
 
+// heroCardMetadata appends wideCard=1 to movie and show hero backdrop URLs
+// (Art and Image[type="background"]) while leaving portrait poster fields
+// (Thumb and Image[type="coverPoster"]) intact.
+func heroCardMetadata(items []model.Metadata) {
+	for i := range items {
+		m := &items[i]
+		if m.Type != "movie" && m.Type != "show" {
+			continue
+		}
+		m.Art = appendWideCardParam(m.Art)
+		if len(m.Image) > 0 {
+			images := slices.Clone(m.Image)
+			for j := range images {
+				if images[j].Type == "background" {
+					images[j].URL = appendWideCardParam(images[j].URL)
+				}
+			}
+			m.Image = images
+		}
+	}
+}
+
 // wideCardMetadata appends wideCard=1 to movie and show landscape artwork URLs
-// so Wide cards serve server-composited backdrop+logo artwork.
+// so Wide cards serve titled landscape art or server-composited backdrop+logo artwork.
 func wideCardMetadata(items []model.Metadata) {
 	for i := range items {
 		m := &items[i]

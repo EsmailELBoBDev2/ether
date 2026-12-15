@@ -22,6 +22,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 	if a.Keep != nil && req.Viewer != nil && req.Item != 0 && a.Keep(ctx, req.Item) {
 		ctx = artwork.WithKeptArtwork(ctx)
 	}
+	viewerLang := req.Device.Language
 	if a.LandscapeThumb {
 		req.Device.Language = ""
 	}
@@ -68,42 +69,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		return nil, "", wcErr
 	}
 	if wideCard {
-		sourceWidth := artworkSourceWidth(transform)
-		if transform.Height > 0 && transform.Width == 0 {
-			sourceWidth = max(sourceWidth, (transform.Height*16+8)/9)
-		}
-		source := frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(max(960, sourceWidth))}
-		backdropBytes, ct, err := a.Read(ctx, req, wcBase, source)
-		if err != nil {
-			return nil, "", err
-		}
-		if a.Discovery == nil || a.Discovery.Overlays == nil {
-			return a.transform(ctx, img.Path, backdropBytes, ct, transform)
-		}
-		var logoBytes []byte
-		logoCtx := frontend.WithArtworkKinds(frontend.WithoutArtworkMetadata(ctx), map[string]bool{frontend.ImageLogo: true})
-		if entries, _, lerr := a.entries(logoCtx, req); lerr == nil {
-			for _, entry := range entries {
-				if entry.image.Kind != frontend.ImageLogo {
-					continue
-				}
-				if lb, _, rerr := a.readEntry(logoCtx, req, entry, 500); rerr == nil && len(lb) > 0 && len(lb) <= MaxImageBytes {
-					logoBytes = lb
-					break
-				}
-			}
-		}
-		var title string
-		if req.Item != 0 {
-			if t, terr := a.title(ctx, req.Item); terr == nil && t != nil {
-				title = t.Title
-			}
-		}
-		composited, outCT, err := a.Discovery.Overlays.WideCard(ctx, backdropBytes, logoBytes, title, sourceWidth)
-		if err != nil {
-			return nil, "", err
-		}
-		return a.transform(ctx, img.Path, composited, outCT, transform)
+		return a.readWideCard(ctx, req, wcBase, img, transform, viewerLang)
 	}
 	if strings.HasPrefix(img.Path, frontend.ViewerAvatarPrefix) {
 		if a.ViewerAvatar == nil {

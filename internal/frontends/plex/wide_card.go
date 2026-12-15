@@ -7,9 +7,10 @@ import (
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 )
 
-// serveWideCardArtwork composites a Wide shelf card (backdrop + clearLogo or
-// title typography fallback) using the shared discovery overlay service. A
-// false return lets serveItemImage fall back to the ordinary clean backdrop.
+// serveWideCardArtwork serves Wide shelf and Hero artwork through the shared
+// artwork service (existing viewer-language titled landscape art first, then
+// server-composited backdrop + clearLogo, then clean typography fallback).
+// A false return lets serveItemImage fall back to the ordinary clean backdrop.
 func (s *Server) serveWideCardArtwork(w http.ResponseWriter, r *http.Request, key frontend.RatingKey, requestedWidth int) bool {
 	if key.Kind() != frontend.KindMovie && key.Kind() != frontend.KindShow {
 		return false
@@ -38,44 +39,17 @@ func (s *Server) serveWideCardArtwork(w http.ResponseWriter, r *http.Request, ke
 	if err != nil || !complete {
 		return false
 	}
-	var backdropData []byte
+	var backdropImg frontend.Image
 	for _, img := range images {
-		if img.Kind != frontend.ImageBackdrop {
-			continue
-		}
-		data, _, err := art.Read(ctx, req, img, frontend.ArtworkTransform{Width: kitimages.PosterWidthBucket(max(960, width))})
-		if err != nil || len(data) == 0 {
-			continue
-		}
-		backdropData = data
-		break
-	}
-	if len(backdropData) == 0 {
-		return false
-	}
-	var logoData []byte
-	for _, img := range images {
-		if img.Kind != frontend.ImageLogo {
-			continue
-		}
-		data, _, err := art.Read(ctx, req, img, frontend.ArtworkTransform{})
-		if err == nil && len(data) > 0 {
-			logoData = data
+		if img.Kind == frontend.ImageBackdrop {
+			backdropImg = img
 			break
 		}
 	}
-	var titleStr string
-	if stored, ok := s.catalog().(frontend.StoredTitleLookup); ok {
-		if t, err := stored.StoredTitle(ctx, key); err == nil && t != nil {
-			titleStr = t.Title
-		}
+	if backdropImg.Path == "" {
+		return false
 	}
-	if titleStr == "" {
-		if t, err := s.artworkTitle(ctx, key); err == nil && t != nil {
-			titleStr = t.Title
-		}
-	}
-	data, ct, err := discovery.Overlays.WideCard(ctx, backdropData, logoData, titleStr, width)
+	data, ct, err := art.Read(ctx, req, frontend.WideCardArtwork(backdropImg), frontend.ArtworkTransform{Width: width})
 	if err != nil || len(data) == 0 {
 		return false
 	}
@@ -83,7 +57,7 @@ func (s *Server) serveWideCardArtwork(w http.ResponseWriter, r *http.Request, ke
 	if err != nil || len(data) == 0 {
 		return false
 	}
-	w.Header().Add("Vary", "X-Plex-Product, X-Plex-Platform, X-Plex-Token")
+	w.Header().Add("Vary", "X-Plex-Product, X-Plex-Platform, X-Plex-Token, X-Plex-Language, X-Plex-Accept-Language, Accept-Language")
 	writeArtworkBytes(w, r, data, ct, kitimages.Revalidate)
 	return true
 }

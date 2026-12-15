@@ -261,6 +261,11 @@ type Title struct {
 	StillPath    string `json:"stillPath,omitempty"` // episodes
 	LogoPath     string `json:"logoPath,omitempty"`
 	ThumbPath    string `json:"-"` // plugin item 16:9 thumb role when present
+	// TitledBackdropPath holds the best language-tagged landscape artwork path
+	// captured alongside title details, with TitledBackdropLanguage recording its
+	// ISO 639-1 tag.
+	TitledBackdropPath     string `json:"-"`
+	TitledBackdropLanguage string `json:"-"`
 
 	Cast      []Person `json:"cast,omitempty"`
 	Directors []Person `json:"directors,omitempty"`

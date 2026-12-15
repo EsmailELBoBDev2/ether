@@ -141,17 +141,19 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 	wideRow := core.Hub{ID: "row.wide", Title: "Wide Showcase", Type: core.TypeMovie, Items: []core.Title{fjord}, Promoted: true}
 	cleanRow := core.Hub{ID: "row.clean", Title: "Clean Showcase", Type: core.TypeMovie, Items: []core.Title{alpine}, Promoted: true}
 	heroRow := core.Hub{ID: "row.hero", Title: "Hero Showcase", Type: core.TypeMovie, Items: []core.Title{fjord}, Promoted: true}
+	heroCleanRow := core.Hub{ID: "row.hero.clean", Title: "Clean Hero", Type: core.TypeMovie, Items: []core.Title{alpine}, Promoted: true}
 	f.srv.setRecommender(presentLayout{
 		fakeRecommender: &fakeRecommender{
-			home:    []core.Hub{wideRow, cleanRow, heroRow},
-			section: map[core.MediaType][]core.Hub{core.TypeMovie: {wideRow, cleanRow, heroRow}},
+			home:    []core.Hub{wideRow, cleanRow, heroRow, heroCleanRow},
+			section: map[core.MediaType][]core.Hub{core.TypeMovie: {wideRow, cleanRow, heroRow, heroCleanRow}},
 		},
-		order: []string{wideRow.ID, cleanRow.ID, heroRow.ID},
+		order: []string{wideRow.ID, cleanRow.ID, heroRow.ID, heroCleanRow.ID},
 		stamp: "wide-card-layout",
 		present: map[string]core.RowPresentation{
-			wideRow.ID:  {Layout: core.RowStyleWide},
-			cleanRow.ID: {Layout: core.RowStyleWide, CleanBackdrop: true},
-			heroRow.ID:  {Layout: core.RowStyleHero},
+			wideRow.ID:      {Layout: core.RowStyleWide},
+			cleanRow.ID:     {Layout: core.RowStyleWide, CleanBackdrop: true},
+			heroRow.ID:      {Layout: core.RowStyleHero},
+			heroCleanRow.ID: {Layout: core.RowStyleHero, CleanBackdrop: true},
 		},
 	})
 
@@ -178,6 +180,31 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 		} {
 			if !strings.Contains(field.val, wantParam) {
 				t.Fatalf("%s: %s=%q, want %s", label, field.name, field.val, wantParam)
+			}
+		}
+	}
+
+	assertHeroWideBackdropOnly := func(t *testing.T, label string, item model.Metadata) {
+		t.Helper()
+		wantParam := wideCardImageParam + "=1"
+		for _, field := range []struct {
+			name, val string
+		}{
+			{"art", item.Art},
+			{"background", imageURL(item, "background")},
+		} {
+			if !strings.Contains(field.val, wantParam) {
+				t.Fatalf("%s: %s=%q, want %s", label, field.name, field.val, wantParam)
+			}
+		}
+		for _, field := range []struct {
+			name, val string
+		}{
+			{"thumb", item.Thumb},
+			{"coverPoster", imageURL(item, "coverPoster")},
+		} {
+			if strings.Contains(field.val, wantParam) {
+				t.Fatalf("%s: portrait %s=%q must not include %s", label, field.name, field.val, wantParam)
 			}
 		}
 	}
@@ -214,11 +241,11 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 				t.Fatalf("GET %s: status %d: %s", path, rec.Code, rec.Body.String())
 			}
 			mc := decode(t, rec.Body.Bytes())
-			if len(mc.Hub) != 3 {
-				t.Fatalf("GET %s: got %d hubs, want 3: %+v", path, len(mc.Hub), mc.Hub)
+			if len(mc.Hub) != 4 {
+				t.Fatalf("GET %s: got %d hubs, want 4: %+v", path, len(mc.Hub), mc.Hub)
 			}
 
-			gotWide, gotClean, gotHero := mc.Hub[0], mc.Hub[1], mc.Hub[2]
+			gotWide, gotClean, gotHero, gotHeroClean := mc.Hub[0], mc.Hub[1], mc.Hub[2], mc.Hub[3]
 			if !strings.HasPrefix(gotWide.HubIdentifier, wideRow.ID) || len(gotWide.Metadata) != 1 {
 				t.Fatalf("unexpected wide hub: %+v", gotWide)
 			}
@@ -241,7 +268,15 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 			if gotHero.Style != "hero" {
 				t.Fatalf("hero hub style=%q, want hero", gotHero.Style)
 			}
-			assertNoWideCard(t, path+" hero", gotHero.Metadata[0])
+			assertHeroWideBackdropOnly(t, path+" hero", gotHero.Metadata[0])
+
+			if !strings.HasPrefix(gotHeroClean.HubIdentifier, heroCleanRow.ID) || len(gotHeroClean.Metadata) != 1 {
+				t.Fatalf("unexpected clean hero hub: %+v", gotHeroClean)
+			}
+			if gotHeroClean.Style != "hero" {
+				t.Fatalf("clean hero hub style=%q, want hero", gotHeroClean.Style)
+			}
+			assertNoWideCard(t, path+" clean hero", gotHeroClean.Metadata[0])
 
 			// Refresh via HubKey preserves wideCard=1 for default Wide and omits it for etherClean=1.
 			wideRefresh := f.get(t, gotWide.HubKey, atvHeaders...)
@@ -266,21 +301,24 @@ func TestWideCardURLsAndCleanBackdropOptOut(t *testing.T) {
 		})
 	}
 
-	// Portrait-only web-bundle client (Plex Web) keeps Wide rows portrait with no wideCard=1.
+	// Portrait-only web-bundle client (Plex Web) keeps Wide rows portrait with no wideCard=1,
+	// while Hero rows use wideCard=1 on their hero backdrop unless CleanBackdrop is set.
 	webHeaders := []string{"Accept", "application/json", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome"}
 	webRec := f.get(t, "/hubs?excludeContinueWatching=1", webHeaders...)
 	if webRec.Code != http.StatusOK {
 		t.Fatalf("Plex Web /hubs: status %d: %s", webRec.Code, webRec.Body.String())
 	}
 	webMC := decode(t, webRec.Body.Bytes())
-	if len(webMC.Hub) != 3 {
-		t.Fatalf("Plex Web /hubs: got %d hubs, want 3", len(webMC.Hub))
+	if len(webMC.Hub) != 4 {
+		t.Fatalf("Plex Web /hubs: got %d hubs, want 4", len(webMC.Hub))
 	}
-	webWide := webMC.Hub[0]
+	webWide, webHero, webHeroClean := webMC.Hub[0], webMC.Hub[2], webMC.Hub[3]
 	if len(webWide.Metadata) != 1 || !strings.Contains(webWide.Metadata[0].Thumb, "/thumb/") || webWide.Metadata[0].Thumb == webWide.Metadata[0].Art {
 		t.Fatalf("Plex Web wide row expected portrait thumb, got %+v", webWide.Metadata)
 	}
 	assertNoWideCard(t, "Plex Web wide initial", webWide.Metadata[0])
+	assertHeroWideBackdropOnly(t, "Plex Web hero initial", webHero.Metadata[0])
+	assertNoWideCard(t, "Plex Web clean hero initial", webHeroClean.Metadata[0])
 }
 
 func TestServeWideCardArtworkDirectAndTranscode(t *testing.T) {
@@ -412,5 +450,67 @@ func TestServeWideCardArtworkDirectAndTranscode(t *testing.T) {
 	nilTranscode := f.get(t, transcodeURL, atvHeaders...)
 	if nilTranscode.Code != http.StatusOK || !bytes.Equal(nilTranscode.Body.Bytes(), cleanTranscode.Body.Bytes()) {
 		t.Fatalf("nil overlays fallback transcode: status=%d match=%t", nilTranscode.Code, bytes.Equal(nilTranscode.Body.Bytes(), cleanTranscode.Body.Bytes()))
+	}
+}
+
+func TestServeWideCardArtworkTier1TitledBackdrop(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+
+	fjord := core.Title{
+		Key:          core.MovieKey(91021),
+		Type:         core.TypeMovie,
+		Title:        "Fjord Harbor",
+		Year:         2024,
+		Released:     time.Date(2024, 5, 10, 0, 0, 0, 0, time.UTC),
+		PosterPath:   "/fjord-poster.jpg",
+		BackdropPath: "/fjord-backdrop.jpg",
+		LogoPath:     "/fjord-logo.png",
+		UpdatedAt:    time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+	}
+	f.catalog.titles[fjord.Key] = fjord
+
+	compositeJPEG := solidWideCardJPEG(t, 160, 90, color.RGBA{R: 12, G: 210, B: 245, A: 255})
+	overlays := &recordingWideCardOverlays{
+		out: compositeJPEG,
+		ct:  "image/jpeg",
+	}
+	f.srv.setDiscovery(&frontend.DiscoveryFeatures{Overlays: overlays})
+	f.srv.bindHost(frontend.Host{Artwork: FrontendArtwork{
+		Server: f.srv,
+		CachedVariants: func(title *frontend.Title, _ string) (*frontend.ArtworkImages, bool) {
+			if title == nil || title.Key != fjord.Key {
+				return nil, false
+			}
+			return &frontend.ArtworkImages{
+				Backdrops: []core.ArtworkImageFile{
+					{FilePath: "/fjord-backdrop.jpg", Width: 1920, Height: 1080, ISO639: ""},
+					{FilePath: "/fjord-titled-en.jpg", Width: 1920, Height: 1080, ISO639: "en", VoteAvg: 7.0},
+				},
+			}, true
+		},
+	}})
+
+	fjordWide := "/library/metadata/" + fjord.Key.String() + "/art/1700000000?wideCard=1"
+
+	// English viewer hits Tier 1 titled backdrop directly without calling Overlays.WideCard.
+	enRec := f.get(t, fjordWide, "X-Plex-Product", "Plex for Apple TV", "X-Plex-Platform", "tvOS", "X-Plex-Language", "en-US")
+	if enRec.Code != http.StatusOK || len(enRec.Body.Bytes()) == 0 {
+		t.Fatalf("en wideCard: status=%d len=%d", enRec.Code, enRec.Body.Len())
+	}
+	if bytes.Equal(enRec.Body.Bytes(), compositeJPEG) {
+		t.Fatal("en wideCard unexpectedly returned Tier 2 composite instead of Tier 1 titled backdrop")
+	}
+	if calls := overlays.recorded(); len(calls) != 0 {
+		t.Fatalf("Overlays.WideCard called %d times on Tier 1 hit, want 0", len(calls))
+	}
+
+	// French viewer has no French titled backdrop and falls back to Tier 2 composite.
+	frRec := f.get(t, fjordWide, "X-Plex-Product", "Plex for Apple TV", "X-Plex-Platform", "tvOS", "X-Plex-Language", "fr-CA")
+	if frRec.Code != http.StatusOK || !bytes.Equal(frRec.Body.Bytes(), compositeJPEG) {
+		t.Fatalf("fr wideCard fallback: status=%d match=%t", frRec.Code, bytes.Equal(frRec.Body.Bytes(), compositeJPEG))
+	}
+	if calls := overlays.recorded(); len(calls) != 1 {
+		t.Fatalf("Overlays.WideCard called %d times on fr fallback, want 1", len(calls))
 	}
 }

@@ -43,7 +43,7 @@ func (h *Handler) handleMeWatchTogether(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	u, err := h.resolveAppAddress(r.Context(), r, "jellyfin", "/jellyfin", false)
-	if err != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		writeJSON(w, 200, out)
 		return
 	}

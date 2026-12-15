@@ -29,6 +29,18 @@ describe("Cache management", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
+  it("shows and clears rendered posters from Cache artwork", async () => {
+    const { fake } = renderApp("/cache/artwork");
+    const artwork = await screen.findByRole("main", { name: "Artwork" }, WAIT);
+    expect(await within(artwork).findByText("Rendered posters", {}, WAIT)).toBeVisible();
+    expect(await within(artwork).findByText("20.0 MiB", {}, WAIT)).toBeVisible();
+    const clear = within(artwork).getByRole("button", { name: "Clear rendered posters" });
+    expect(clear).toBeEnabled();
+    fireEvent.click(clear);
+    expect(await within(artwork).findByText("0 B", {}, WAIT)).toBeVisible();
+    expect(calls(fake, "DELETE", "/discovery/overlays/cache")).toHaveLength(1);
+  });
+
   it("imports releases from a server folder and refreshes the release library", async () => {
     const { fake } = renderApp("/cache/library");
     fireEvent.click(await screen.findByRole("button", { name: "Import an existing setup" }, WAIT));

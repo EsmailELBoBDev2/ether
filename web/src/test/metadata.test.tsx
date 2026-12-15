@@ -184,7 +184,7 @@ describe("Metadata poster studio", () => {
     );
   });
 
-  it("keeps the header compact, clears the cache from Posters, and picks preview languages by name", async () => {
+  it("keeps the header compact and picks preview languages by name", async () => {
     const { fake } = renderAppWith("/metadata/artwork", (_method, path) =>
       path === "/collections/preview" ? { items: [ARTWORK_TITLES[0]!], total: 1 } : undefined,
     );
@@ -199,15 +199,9 @@ describe("Metadata poster studio", () => {
     );
     expect(within(header).queryByRole("region", { name: "Metadata status" })).toBeNull();
     expect(within(header).queryByText("Saved design")).toBeNull();
-    expect(within(header).queryByText("Rendered cache")).toBeNull();
-
-    expect(within(controls).getByText("Rendered cache")).toBeInTheDocument();
-    expect(await within(controls).findByText("20.0 MB", {}, WAIT)).toBeInTheDocument();
-    const clear = within(controls).getByRole("button", { name: "Clear rendered cache" });
-    expect(clear).toBeEnabled();
-    fireEvent.click(clear);
-    expect(await within(controls).findByText("0 B", {}, WAIT)).toBeInTheDocument();
-    expect(calls(fake, "DELETE", "/discovery/overlays/cache")).toHaveLength(1);
+    expect(screen.queryByText(/^(Rendered cache|Rendered posters)$/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Clear rendered/ })).toBeNull();
+    expect(calls(fake, "GET", "/discovery/overlays/cache")).toHaveLength(0);
 
     selectDeck("Artwork");
     const langButton = screen.getByRole("button", { name: "Preview language" });

@@ -1499,7 +1499,7 @@ func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, trie
 				(cfg.SourceAlwaysFirst || !knownOnly && !exact && isAutoVersionSelector(prefer)) {
 				continue
 			}
-			if alt.ID == "" || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
+			if alt.ID == "" || m.alternateUnreachable(alt) || !m.ownerPinAllows(s, alt.ID) || gate.blocks(alt.ID) || !m.channelSourceAllowed(s, alt) || m.titleReleaseRejected(ctx, s.ident.key, alt) || m.releaseNamesakeRejected(ctx, s, alt) || slices.Contains(exclude, alt.ID) || audioExcluded(audioRejected, alt) || !m.releaseMatchesTitle(ctx, alt, s.title) {
 				continue
 			}
 			if !budget.available() || (budget == nil && !m.attemptAllowed(fetched)) {
@@ -3050,6 +3050,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		ctx = context.WithValue(ctx, unreadableInputRecoveryKey{}, version)
 	}
+	refused := m.recordProviderRefusal(s, sourceErr)
 	if !replaceable {
 		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
@@ -3073,6 +3074,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return cur, nil
 		}
 		return nil, fmt.Errorf("%w: session %s gave up after %d failovers", core.ErrNotAvailable, s.id, failovers)
+	}
+	if refused {
+		ctx = context.WithValue(ctx, refusingSourceRecoveryKey{}, true)
 	}
 	if errors.Is(sourceErr, debrid.ErrRateLimited) {
 		fo.reason = "upstream rate limit: " + OwnerError(sourceErr)
@@ -3421,7 +3425,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			} else {
 				res = prepared
 				prepared = nil
-				if res == nil {
+				if res == nil || m.alternateUnreachable(res.Release) {
 					res, err = m.nextResolutionWithBudget(attemptCtx, s, &tried, nil, alternates, search, budget)
 				} else {
 					budget.charge()
@@ -3528,7 +3532,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		if copySearchCancel != nil {
 			copySearchCancel()
 		}
-		if g == nil && fo.stallRecovery && direct && !fo.encoder && !fo.down {
+		if g == nil && fo.stallRecovery && direct && !fo.encoder && !fo.down && !refused {
 			if fo.stillNeeded != nil && !fo.stillNeeded() {
 				// Progress during the candidate search already cleared the
 				// stall: leave recovery as it is without spending the grace,

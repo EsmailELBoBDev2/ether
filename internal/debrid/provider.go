@@ -205,6 +205,8 @@ type File struct {
 
 // AcquireRequest asks a provider to make a torrent available.
 type AcquireRequest struct {
+	mediaEngine       *Engine
+	mediaAccount      string
 	provider          Provider
 	reconcileTransfer bool // an unconfirmed transfer permits only a cache hit
 	InfoHash          string

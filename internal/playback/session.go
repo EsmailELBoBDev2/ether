@@ -889,7 +889,7 @@ func (g *generation) noteReadFailure(err error) bool {
 	// Keep the strongest evidence for recovery and slot cooldown decisions.
 	if g.readFailure == nil || errors.Is(err, core.ErrOriginalLost) ||
 		(!wasPermanent &&
-			(permanentSourceFailure(err) ||
+			(permanentSourceFailure(err) || errors.Is(err, debrid.ErrProviderMediaRefused) ||
 				(truncatedSourceFailure(err) && !truncatedSourceFailure(g.readFailure)) ||
 				(errors.Is(err, debrid.ErrRateLimited) && !truncatedSourceFailure(g.readFailure)))) {
 		g.readFailure = err

@@ -6704,6 +6704,7 @@
   "m_107b5e5136d1cb": "Denne proxyregel er låst.",
   "m_107bd1fdb525af": "Din top 10",
   "m_107c55bf7f5fde": "Farver genereret grafik. Automatisk matcher hovedplakaten.",
+  "m_107d174d8f2610": "{provider} afviser forbindelser fra denne server. Ether prøver igen kl. {time}",
   "m_107def225fc2ee": "Indtast et offentligt weblink.",
   "m_107e66090c813c": "Den adresse hører til en anden Plex Media Server. Tilføj den som en ny server i stedet.",
   "m_107f7994b96dc5": "Nye sæsoner af dine serier",

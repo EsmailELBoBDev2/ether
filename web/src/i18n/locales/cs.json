@@ -7018,6 +7018,7 @@
   "m_107b5e5136d1cb": "Toto pravidlo proxy je uzamčeno.",
   "m_107bd1fdb525af": "Top 10 pro vás",
   "m_107c55bf7f5fde": "Zabarvuje generovaný artwork. Automaticky se přizpůsobí hlavnímu plakátu.",
+  "m_107d174d8f2610": "{provider} odmítá připojení z tohoto serveru. Ether to zkusí znovu v {time}",
   "m_107def225fc2ee": "Zadejte veřejný webový odkaz.",
   "m_107e66090c813c": "Tato adresa patří jinému Plex Media Serveru. Přidejte ho raději jako nový server.",
   "m_107f7994b96dc5": "Nové řady vašich seriálů",

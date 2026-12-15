@@ -112,6 +112,16 @@ function levelTag(level: TimelineLevel): string {
 }
 
 function timelineMessage(entry: TimelineEntry) {
+  if (entry.kind === "provider_connection_refused") {
+    const detail = entry.detail ?? "";
+    const separator = detail.indexOf("|");
+    if (separator > 0) {
+      return t("{provider} is refusing connections from this server; Ether will retry at {time}", {
+        provider: detail.slice(separator + 1),
+        time: formatDateTime(detail.slice(0, separator)),
+      });
+    }
+  }
   if (entry.kind === "request" && entry.message === "Playback requested") {
     return t("Playback requested");
   }
@@ -150,7 +160,12 @@ function timelineMessage(entry: TimelineEntry) {
 }
 
 function timelineDetail(entry: TimelineEntry) {
-  if (!entry.detail || entry.kind === "audio_language_fallback") return "";
+  if (
+    !entry.detail ||
+    entry.kind === "audio_language_fallback" ||
+    entry.kind === "provider_connection_refused"
+  )
+    return "";
   return entry.kind === "read_ahead_gap"
     ? t("Around {position} in the video", { position: entry.detail })
     : qualityFallback(entry.detail);

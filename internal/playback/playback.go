@@ -76,7 +76,8 @@ type Deps struct {
 	// FetchNZB optionally downloads an alternate's NZB so failover can try
 	// Resolution.Alternates directly; without it failover asks the resolver
 	// again with the tried releases excluded.
-	FetchNZB func(ctx context.Context, r core.Release) ([]byte, error)
+	FetchNZB           func(ctx context.Context, r core.Release) ([]byte, error)
+	UnreachableRelease func(core.Release) error
 	// Aligner, when set, maps failover timestamps between releases by
 	// dialogue timing; it gets a short timeout and any miss falls back to
 	// duration-based AlignTime.

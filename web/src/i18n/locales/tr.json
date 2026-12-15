@@ -6695,6 +6695,7 @@
   "m_107b5e5136d1cb": "Bu proxy kuralı kilitli.",
   "m_107bd1fdb525af": "Sana özel ilk 10",
   "m_107c55bf7f5fde": "Oluşturulan görseli renklendirir. Otomatik, ilk posterle eşleşir.",
+  "m_107d174d8f2610": "{provider} bu sunucudan gelen bağlantıları reddediyor. Ether, {time} saatinde yeniden deneyecek",
   "m_107def225fc2ee": "Herkese açık bir web bağlantısı girin.",
   "m_107e66090c813c": "Bu adres farklı bir Plex Media Server. Bunun yerine yeni bir sunucu olarak ekleyin.",
   "m_107f7994b96dc5": "Dizilerinin yeni sezonları",

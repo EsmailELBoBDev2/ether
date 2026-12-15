@@ -6860,6 +6860,7 @@
   "m_107b5e5136d1cb": "Cette règle de proxy est verrouillée.",
   "m_107bd1fdb525af": "Votre top 10",
   "m_107c55bf7f5fde": "Teinte les illustrations générées. Automatique s’accorde à l’affiche principale.",
+  "m_107d174d8f2610": "{provider} refuse les connexions depuis ce serveur. Ether réessaiera à {time}",
   "m_107def225fc2ee": "Saisissez un lien web public.",
   "m_107e66090c813c": "Cette adresse correspond à un autre Plex Media Server. Ajoutez-le plutôt comme nouveau serveur.",
   "m_107f7994b96dc5": "Nouvelles saisons de vos séries",

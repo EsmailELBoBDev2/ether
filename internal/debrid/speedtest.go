@@ -168,6 +168,7 @@ func (e *Engine) SpeedTest(ctx context.Context, id string, playback bool, expect
 		req.Header.Del("Referer")
 		return nil
 	}
+	test = e.providerMediaContext(test, id, p.URL)
 	test = context.WithValue(test, speedDialKey{}, true)
 
 	var traceMu sync.Mutex

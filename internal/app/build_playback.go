@@ -75,7 +75,8 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		SelectProfile: func(caps core.ClientCaps, u *core.User, media string) core.QualityProfile {
 			return resolver.SelectProfileForMedia(a.cfg.Read().Quality, caps, u, media)
 		},
-		FetchNZB: playbackFetchNZB(a, dataDir),
+		FetchNZB:           playbackFetchNZB(a, dataDir),
+		UnreachableRelease: a.debrid.UnreachableRelease,
 		Aligner: func() core.TimelineAligner {
 			if a.subtitles == nil {
 				return nil

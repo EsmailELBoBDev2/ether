@@ -52,7 +52,10 @@ func RegisterMixedPersonalRanks() {
 			return migrateMixedPersonalRanks(ctx, tx, store.Postgres)
 		})
 		store.Register("localmedia_mixed", 2, "SELECT 1;")
-		store.RegisterDialect("localmedia_mixed", 2, store.Postgres, postgresMixedMembershipSchema())
+		store.RegisterPostgresApply("localmedia_mixed", 2, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, postgresMixedMembershipSchema())
+			return err
+		})
 		store.RegisterRestore("localmedia_mixed", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 			return func(ctx context.Context, tx *sql.Tx) error {
 				if store.RestoreSourceVersion(ctx, "localmedia_mixed") == 0 {

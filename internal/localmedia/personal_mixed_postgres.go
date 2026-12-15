@@ -77,12 +77,7 @@ func postgresMixedRankSchema() string {
 				WHERE ` + personalRankGroup("r", "n") + ` AND r.sort_key=n.sort_key OFFSET 0
 			) r
 		));
-	` + postgresMixedRankPaths(pending) + `
-		INSERT INTO local_personal_rank_counts(` + rankGroupColumns + `,prefix,parent,total,split)
-		SELECT d.*,0 FROM delta d
-		ON CONFLICT(` + rankGroupColumns + `,prefix)
-		DO UPDATE SET total=local_personal_rank_counts.total+excluded.total;
-	`
+	` + postgresMixedRankPaths(pending) + postgresMixedRankAdd()
 	remove := `
 		IF NOT EXISTS (` + removed + `) THEN RETURN NULL; END IF;
 		PERFORM c.library_id FROM local_personal_rank_counts c JOIN (` + groupKeys(removed) + `) g
@@ -94,15 +89,47 @@ func postgresMixedRankSchema() string {
 		DELETE FROM local_personal_rank_counts c USING (` + groupKeys(removed) + `) g
 		WHERE ` + personalRankGroup("c", "g") + ` AND c.total=0;
 	`
-	// A previously empty child can cross the split threshold in a single
-	// INSERT. The existing split trigger already handles growing children.
-	split := fmt.Sprintf(`
-		CREATE TRIGGER local_personal_rank_counts_mixed_insert_split AFTER INSERT ON local_personal_rank_counts
-		FOR EACH ROW WHEN (NEW.kind IN (3,4) AND NEW.ordering=2 AND NEW.total>%d AND NEW.split=0)
-		EXECUTE FUNCTION local_personal_rank_counts_split();`, personalRankSpan)
-	return replaceRowTriggers + split +
+	return replaceRowTriggers +
 		postgresMixedStatementTrigger(personalRankRows, "INSERT", "mixed_rank", "NEW TABLE AS new_ranks", insert) +
 		postgresMixedStatementTrigger(personalRankRows, "DELETE", "mixed_unrank", "OLD TABLE AS old_ranks", remove)
+}
+
+func postgresMixedRankAdd() string {
+	// A batch can overflow several levels at once. Count the children of
+	// each newly split leaf from its indexed range, descending only through
+	// children above the span. Existing paths stop at unsplit leaves, so
+	// the count upsert and descendant insert affect disjoint prefixes.
+	return fmt.Sprintf(`,
+		splits AS MATERIALIZED (
+			SELECT d.* FROM delta d LEFT JOIN local_personal_rank_counts c
+			ON %[1]s AND c.prefix=d.prefix
+			WHERE COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%[2]d
+		), tallied AS (
+			INSERT INTO local_personal_rank_counts(%[3]s,prefix,parent,total,split)
+			SELECT d.*,CASE WHEN s.prefix IS NULL THEN 0 ELSE 1 END
+			FROM delta d LEFT JOIN splits s ON %[4]s AND s.prefix=d.prefix
+			ON CONFLICT(%[3]s,prefix) DO UPDATE SET
+				total=local_personal_rank_counts.total+excluded.total,
+				split=GREATEST(local_personal_rank_counts.split,excluded.split)
+		), leaves AS (
+			SELECT s.library_id,s.scope,s.kind,s.coverage,s.ordering,r.sort_key,
+				substr(r.sort_key,1,length(s.prefix)+1) AS prefix,s.prefix AS parent
+			FROM splits s CROSS JOIN LATERAL (
+				SELECT r.sort_key FROM local_personal_rank_rows r WHERE %[5]s AND r.ranked=1
+				AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~' OFFSET 0
+			) r
+		), children AS (
+			SELECT l.*,COUNT(*) OVER (PARTITION BY %[3]s,prefix) AS total FROM leaves l
+			UNION ALL
+			SELECT c.library_id,c.scope,c.kind,c.coverage,c.ordering,c.sort_key,
+				substr(c.sort_key,1,length(c.prefix)+1),c.prefix,
+				COUNT(*) OVER (PARTITION BY %[3]s,substr(c.sort_key,1,length(c.prefix)+1))
+			FROM children c WHERE c.total>%[2]d
+		)
+		INSERT INTO local_personal_rank_counts(%[3]s,prefix,parent,total,split)
+		SELECT DISTINCT %[3]s,prefix,parent,total,CASE WHEN total>%[2]d THEN 1 ELSE 0 END
+		FROM children;`, personalRankGroup("c", "d"), personalRankSpan, rankGroupColumns,
+		personalRankGroup("d", "s"), personalRankGroup("r", "s"))
 }
 
 func postgresMixedRankPaths(rows string) string {

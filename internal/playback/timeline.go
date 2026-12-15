@@ -31,6 +31,19 @@ type TimelineEvent struct {
 // before the picture came up.
 const AppStoppedWaiting = core.AppStoppedWaiting
 
+func (m *Manager) recordProviderRefusal(s *session, err error) bool {
+	name, retry := debrid.ProviderMediaRefusal(err)
+	if retry.IsZero() {
+		return false
+	}
+	m.recordTimeline(s, TimelineEvent{
+		Kind: "provider_connection_refused", Level: "warn", Failing: true,
+		Message: OwnerError(err),
+		Detail:  retry.UTC().Format(time.RFC3339) + "|" + logredact.String(name),
+	})
+	return true
+}
+
 // OwnerError formats err as an owner-facing failure cause for stats, console
 // drawers, and notifications, scrubbed through logredact.String. Viewer-facing
 // protocol responses continue to classify errors via sentinel wrapping.

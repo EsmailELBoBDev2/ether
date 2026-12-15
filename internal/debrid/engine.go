@@ -411,7 +411,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
 	}
-	s.raCtx, s.raCancel = newProviderSeekEpoch(f.ctx)
+	s.raCtx, s.raCancel = newSeekEpoch(f.ctx)
 	if p.isCompressedZip() {
 		return &zipDeflateSource{
 			httpSource: s,
@@ -2992,6 +2992,9 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 	// The gate keeps calling this after admission. Bind it to the
 	// admission context so relinking can replace ctx without racing it.
 	priorityFor := func(admissionCtx context.Context) func() bool {
+		if route, _ := admissionCtx.Value(providerMediaKey{}).(mediaRoute); route.key != "" {
+			return func() bool { return providerPlayback(admissionCtx) }
+		}
 		return func() bool { return gateUrgent(admissionCtx) }
 	}
 	var pluginDemand bool
@@ -3264,7 +3267,7 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 				return r.resp, r.tm, nil
 			}
 			r.cancel()
-			if firstErr == nil {
+			if firstErr == nil || errors.Is(r.err, ErrProviderMediaRefused) {
 				firstErr = &r
 			}
 			if !hedged {
@@ -3916,10 +3919,11 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 		var oldRuns *seekRuns
 		seekEnded := false
 		if seek {
+			s.sustain.rampAt = f.e.now()
 			oldRuns, _ = s.raCtx.Value(seekRunsKey{}).(*seekRuns)
 			s.sustain.playhead = off
 			s.raCancel()
-			s.raCtx, s.raCancel = newProviderSeekEpoch(f.ctx)
+			s.raCtx, s.raCancel = newSeekEpoch(f.ctx)
 			f.beginUrgentSeek()
 			defer func() {
 				if !seekEnded {
@@ -4140,7 +4144,7 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 		return
 	}
 	s.mu.Lock()
-	ctx, closed, rate, measured := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured
+	ctx, closed, rate, measured, rampAt := s.raCtx, s.closed, s.sustain.rate, s.sustain.measured, s.sustain.rampAt
 	s.mu.Unlock()
 	if closed || ctx != epoch || ctx.Err() != nil {
 		return
@@ -4178,8 +4182,8 @@ func (s *httpSource) readAhead(caller, epoch context.Context, from int64) {
 			parallel = 2
 		}
 	}
-	if began, ok := epoch.Value(providerRampKey{}).(time.Time); ok {
-		parallel = min(parallel, 1+int(max(0, time.Since(began))/providerDialGap))
+	if !rampAt.IsZero() {
+		parallel = min(parallel, 1+int(max(0, f.e.now().Sub(rampAt))/providerDialGap))
 	}
 	if adaptive {
 		run = max(run, span)

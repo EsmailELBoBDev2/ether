@@ -3022,6 +3022,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		ctx = context.WithValue(ctx, unreadableInputRecoveryKey{}, version)
 	}
+	refused := m.recordProviderRefusal(s, sourceErr)
 	if !replaceable {
 		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
@@ -3046,10 +3047,8 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil, fmt.Errorf("%w: session %s gave up after %d failovers", core.ErrNotAvailable, s.id, failovers)
 	}
-	refused := errors.Is(sourceErr, debrid.ErrProviderMediaRefused)
 	if refused {
 		ctx = context.WithValue(ctx, refusingSourceRecoveryKey{}, true)
-		fo.reason = OwnerError(sourceErr)
 	}
 	if errors.Is(sourceErr, debrid.ErrRateLimited) {
 		fo.reason = "upstream rate limit: " + OwnerError(sourceErr)
@@ -3360,7 +3359,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			} else {
 				res = prepared
 				prepared = nil
-				if res == nil {
+				if res == nil || m.alternateUnreachable(res.Release) {
 					res, err = m.nextResolutionWithBudget(attemptCtx, s, &tried, nil, alternates, search, budget)
 				} else {
 					budget.charge()

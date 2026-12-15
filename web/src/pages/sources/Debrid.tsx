@@ -30,7 +30,7 @@ import { Section } from "../../components/layout";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { api, ApiError, newId } from "../../lib/api";
-import { fixed, formatBytes, formatNumber, relativeTime } from "../../lib/format";
+import { fixed, formatBytes, formatDateTime, formatNumber, relativeTime } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
 import type {
   DebridConfig,
@@ -496,6 +496,17 @@ export function DebridSources({
                   {[role(i), ...(s ? activity(s) : [])].join(" · ")}
                   {apiActivity(s?.api)}
                   {latency ? <span className="block tabular-nums">{latency}</span> : null}
+                  {s?.mediaRefusedUntil ? (
+                    <span className="block text-danger">
+                      {t(
+                        "{provider} is refusing connections from this server; Ether will retry at {time}",
+                        {
+                          provider: label,
+                          time: formatDateTime(s.mediaRefusedUntil),
+                        },
+                      )}
+                    </span>
+                  ) : null}
                   {retrySeconds > 0 ? (
                     <span className="block text-danger">
                       {t("{provider} asked Ether to slow down; retrying in {seconds}s", {

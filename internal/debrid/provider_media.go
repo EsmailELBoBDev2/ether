@@ -106,7 +106,7 @@ func providerPlayback(ctx context.Context) bool {
 		return true
 	}
 	mode, ok := ctx.Value(fetchModeKey{}).(fetchMode)
-	return ok && (mode == fetchUrgent || mode == fetchReadAhead)
+	return ok && (mode == fetchUrgent || mode == fetchReadAhead || mode == fetchMetadata)
 }
 
 func (b *providerMediaBudget) signalLocked() {
@@ -251,12 +251,6 @@ func (e *Engine) admitProviderRequest(ctx context.Context, urgent func() bool, s
 		return nil, err
 	}
 	return done, nil
-}
-
-type providerRampKey struct{}
-
-func newProviderSeekEpoch(ctx context.Context) (context.Context, context.CancelFunc) {
-	return newSeekEpoch(context.WithValue(ctx, providerRampKey{}, time.Now()))
 }
 
 // UnreachableRelease reports when none of the configured delivery services

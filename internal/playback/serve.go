@@ -548,6 +548,7 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			return rerr
 		case (usenetFull || recoverableSourceFailure(rerr)) && ctx.Err() == nil:
 			if freshCoordinates {
+				m.recordProviderRefusal(s, rerr)
 				m.emitSessionFailed(s, nil, "delivery", rerr)
 				return rerr
 			}

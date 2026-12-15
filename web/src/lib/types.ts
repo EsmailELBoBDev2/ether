@@ -383,6 +383,7 @@ export interface DebridProviderStatus {
   lastError?: string;
   backoffUntil?: string;
   rateLimitedUntil?: string;
+  mediaRefusedUntil?: string;
   api?: {
     attempts: number;
     endpoints: Record<string, number> | null;

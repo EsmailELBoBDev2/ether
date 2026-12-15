@@ -729,8 +729,9 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 		return model.Metadata{}
 	}
 	countCtx := ctx
-	if t.Type == frontend.TypeShow {
-		// A show header can use the mirrored counts while season details fill.
+	if t.Type == frontend.TypeShow && !onDeck {
+		// Count-only headers can use the mirror while it fills. An explicit
+		// On Deck request shares the episode read with the counts.
 		countCtx = frontend.WithLocalResponse(ctx)
 	}
 	s.applyLeafCounts(countCtx, pr, items, ts, memo)

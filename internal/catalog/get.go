@@ -603,7 +603,10 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	if force {
 		wait = hydrateBudget
 	}
-	if err := c.refreshSeason(ctx, showID, show, season, wait, false); err != nil {
+	// A cold fill may publish while this read is waiting to enter its
+	// season flight. Recheck the mirror inside the flight before fetching.
+	missingOnly := !force && !strict && (lerr != nil || !stored.detail || !mirrored)
+	if err := c.refreshSeason(ctx, showID, show, season, wait, missingOnly); err != nil {
 		if lerr == nil && !strict {
 			return &stored.t, nil
 		}

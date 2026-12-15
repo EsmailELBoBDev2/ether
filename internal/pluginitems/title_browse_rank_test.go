@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -113,4 +114,103 @@ func TestTitleBrowseRankPagesAcrossStores(t *testing.T) {
 	}
 	read(1598, 1600, false, pluginKey(2), pluginKey(1))
 	read(1598, 1600, true, pluginKey(2), pluginKey(1))
+}
+
+func TestTitleRankProjectedViewerPolicy(t *testing.T) {
+	ctx := context.Background()
+	pluginsStore, db := openTestService(t, Options{DisableWriteChunkBudget: true})
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+
+	const pluginID = "community.titlepolicy"
+	const libraryID core.LibraryID = 45
+	decl := plugins.MediaKindMeta{
+		Key: "film", Label: "Films",
+		Library: plugins.KindLibraryDecl{Name: "Films"},
+		Levels:  []plugins.KindLevel{{Key: "film", Label: "Film", Playable: true}},
+		Fields: []plugins.KindField{
+			{Key: "genre", Type: "strings", Label: "Genre"},
+			{Key: "contentRating", Type: "string", Label: "Rating"},
+		},
+		Sync: plugins.KindSyncDecl{Mode: plugins.KindSyncPull},
+	}
+	if _, err := pluginsStore.UpsertKind(ctx, pluginID, libraryID, decl, false); err != nil {
+		t.Fatal(err)
+	}
+	items := []core.KindItem{
+		{ID: "comedy", Level: "film", Title: "Last by name", Index: 1, Fields: map[string]json.RawMessage{
+			"genre": rawJSON(t, []string{"Comedy"}), "contentRating": rawJSON(t, "PG"),
+		}},
+		{ID: "drama", Level: "film", Title: "First by name", Index: 2, Fields: map[string]json.RawMessage{
+			"genre": rawJSON(t, []string{"Drama"}), "contentRating": rawJSON(t, "PG-13"),
+		}},
+		{ID: "horror", Level: "film", Title: "Horror", Index: 3, Fields: map[string]json.RawMessage{
+			"genre": rawJSON(t, []string{"Horror"}), "contentRating": rawJSON(t, "PG"),
+		}},
+		{ID: "unrated", Level: "film", Title: "Unrated", Index: 4},
+	}
+	if n, err := pluginsStore.UpsertItems(ctx, pluginID, decl.Key, items); err != nil || n != len(items) {
+		t.Fatalf("upserted %d of %d items: %v", n, len(items), err)
+	}
+	key := func(id string) core.RatingKey {
+		t.Helper()
+		ref := core.NewItemRef(pluginID, decl.Key, id)
+		rows, err := pluginsStore.GetByRefs(ctx, []core.ItemRef{ref})
+		if err != nil || rows[ref].Item.Key == 0 {
+			t.Fatalf("read %s: %v", id, err)
+		}
+		return rows[ref].Item.Key
+	}
+	comedy, drama := key("comedy"), key("drama")
+	rules, err := libraryfilter.CompilePolicy([]core.LibraryExclusion{{MediaType: "movie", Action: "hide", Match: "all",
+		Rules: []core.CollectionRule{{Field: "genre", Op: "is", Value: rawJSON(t, "Horror")}},
+	}}, "show")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(policy libraryfilter.PluginTitlePolicy, offset, limit, total int, want ...core.RatingKey) {
+		t.Helper()
+		req, stats := store.WithQueryStats(ctx)
+		rank, err := pluginsStore.TitleBrowseRank(req, BrowseQuery{LibraryID: libraryID, Level: "film"}, core.SortIndex, nil, false,
+			TitleRankPolicy{Viewer: policy, Decl: decl, LevelTypes: map[core.MediaType][]string{core.TypeMovie: {"film"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := c.BrowseTitleUnion(req, core.BrowseQuery{Sort: core.SortIndex, Offset: offset, Limit: limit}, nil, rank)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []core.RatingKey
+		for _, item := range page.Items {
+			got = append(got, item.Key)
+		}
+		if !page.TotalExact || page.Total != total || !slices.Equal(got, want) {
+			t.Fatalf("offset %d: keys=%v total=%d exact=%t, want %v and exact total %d", offset, got, page.Total, page.TotalExact, want, total)
+		}
+		if n := stats.Queries(); n > 2 {
+			t.Fatalf("offset %d: %d SQL queries, ceiling 2", offset, n)
+		}
+	}
+	viewer := libraryfilter.PluginTitlePolicy{Rules: rules, RatingCap: "PG-13"}
+	check(viewer, 0, 2, 2, comedy, drama)
+	check(viewer, 1, 1, 2, drama)
+	check(viewer, 0, 0, 2)
+	viewer.RatingCap = "G"
+	check(viewer, 0, 2, 0)
+
+	viewer.RatingCap = ""
+	viewer.Movie.ContentRatings = []string{"PG"}
+	check(viewer, 0, 2, 1, comedy)
+	viewer.UseOwnerTags = true
+	viewer.Movie.IncludeCollectionNames = []string{"shared"}
+	if _, err := db.ExecContext(ctx, "INSERT INTO catalog_owner_tags(key,tag) VALUES(?,?)", drama, "shared"); err != nil {
+		t.Fatal(err)
+	}
+	check(viewer, 0, 2, 0)
+	viewer.Movie.ContentRatings = []string{"PG-13"}
+	check(viewer, 0, 2, 1, drama)
 }

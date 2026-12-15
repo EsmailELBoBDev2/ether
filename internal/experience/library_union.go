@@ -109,7 +109,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	var pluginWindow []core.Title
 	pluginKeys := make(map[core.RatingKey]bool)
 	basePolicy, complete := s.rootPluginTitlePolicy(ctx, v, q, exclusions)
-	var fallbackPlugins []core.Library
+	var fallbackPlugins, rankedPlugins []core.Library
 	for _, lib := range plugins {
 		scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
 		if !canRankPlugins {
@@ -163,6 +163,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		}
 		if rank.SQL != "" {
 			pluginRanks = append(pluginRanks, rank)
+			rankedPlugins = append(rankedPlugins, lib)
 		}
 	}
 
@@ -170,7 +171,7 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 		// A fallback scope may overlap an indexed collection of the same
 		// kind. Use one cursor walk for each plugin scope in that request.
 		pluginRanks = nil
-		for _, lib := range plugins {
+		for _, lib := range append(rankedPlugins, fallbackPlugins...) {
 			scoped := s.sanitizePluginLibraryQuery(ctx, lib, q)
 			err := s.scanRootPluginTitlePages(ctx, v, lib, scoped, func(items []core.Title) error {
 				var err error

@@ -203,7 +203,7 @@ func (a *App) updatedArrIDs(ctx context.Context, source, url string, mappings []
 		candidates = append(candidates, folder)
 	}
 	dialect := store.DialectOf(a.db)
-	pathExpr := store.JSONText(dialect, "data", "path")
+	pathExpr := catalog.ArrTitlePathSQL(dialect)
 	keyExpr := catalog.ArrTitleFolderSQL(dialect)
 	seen := make(map[int]bool)
 	var ids []int

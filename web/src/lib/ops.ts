@@ -101,6 +101,127 @@ export const restartApi = {
 
 // ---- Guided restore ----------------------------------------------------------
 
+/** Whether a restore/upload error is specifically about the backup password. */
+export function isPasswordError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === "bad_password" ||
+      error.code === "password_required" ||
+      error.code === "weak_password")
+  );
+}
+
+/**
+ * Plain-language message for any restore, upload, or backup export failure.
+ * Never exposes raw server error strings such as "checksum mismatch".
+ */
+export function restoreErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 0 || error.code === "network") {
+      return t("Can't reach Ether. Check that the server is running and try again.");
+    }
+    switch (error.code) {
+      case "bad_password":
+        return t("That password didn't unlock this backup. Check the password and try again.");
+      case "password_required":
+        return t("Enter the password chosen when this backup was downloaded.");
+      case "weak_password":
+        return t("Choose a backup password of at least 12 characters.");
+      case "encrypted_required":
+      case "encrypted_only":
+        return t("Choose a backup downloaded from Ether (an .etherbackup file).");
+      case "corrupt":
+      case "invalid_backup":
+        return t("The backup file is damaged or incomplete.");
+      case "owner_required":
+      case "unauthorized":
+        return t("Sign in as the server owner to restore a backup.");
+      case "busy":
+        return t("Another restore is already in progress. Wait for it to finish and try again.");
+      case "restore_in_progress":
+        return t("A restore is already being applied. Wait for Ether to restart.");
+      case "not_found":
+        return t("That backup is no longer available on this server.");
+      case "on_other_node":
+        return t(
+          "That backup is stored on another node. Download or restore it from that node's admin page.",
+        );
+      case "guided_restore":
+        return t("This server is part of a cluster. Use the guided cluster restore steps instead.");
+      case "staged_expired":
+        return t("This prepared backup is no longer available. Choose the backup again.");
+      case "restart_unavailable":
+        return t(
+          "Ether can't restart itself on this server. Restart Ether manually to apply the backup.",
+        );
+      case "restart_failed":
+        return t(
+          "Ether couldn't restart to apply the backup. Try again or restart Ether manually.",
+        );
+      case "running":
+        return t("Ether is already running. Restore the backup from Maintenance in the console.");
+      case "starting":
+        return t("Ether is already starting again. Wait a moment and try again.");
+      case "csrf":
+      case "bad_json":
+        return t("The restore request wasn't accepted. Refresh the page and try again.");
+      case "report":
+        return t("Ether couldn't read the restore report.");
+      case "backups":
+        return t("Ether couldn't read the backups folder on this server.");
+      default: {
+        const msg = error.message.toLowerCase();
+        if (msg.includes("wrong password")) {
+          return t("That password didn't unlock this backup. Check the password and try again.");
+        }
+        if (
+          msg.includes("unsupported backup encryption") ||
+          msg.includes("unsupported backup manifest")
+        ) {
+          return t("This backup was created with a format this version of Ether doesn't support.");
+        }
+        if (msg.includes("no longer available") || msg.includes("no such prepared backup")) {
+          return t("This prepared backup is no longer available. Choose the backup again.");
+        }
+        if (msg.includes("no restore to undo")) {
+          return t("There is no recent restore to undo.");
+        }
+        if (msg.includes("credential key")) {
+          return t("This backup is missing the key needed to unlock its saved settings.");
+        }
+        if (msg.includes("too large")) {
+          return t("This backup is too large to process.");
+        }
+        if (
+          msg.includes("checksum") ||
+          msg.includes("corrupt") ||
+          msg.includes("damaged") ||
+          msg.includes("incomplete") ||
+          msg.includes("eof") ||
+          msg.includes("gzip") ||
+          msg.includes("tar") ||
+          msg.includes("manifest") ||
+          msg.includes("invalid") ||
+          msg.includes("unexpected") ||
+          msg.includes("truncat") ||
+          msg.includes("not an ether database") ||
+          msg.includes("integrity") ||
+          msg.includes("vault") ||
+          msg.includes("bundle") ||
+          msg.includes("media does not match") ||
+          msg.includes("has no database") ||
+          msg.includes("has no settings")
+        ) {
+          return t("The backup file is damaged or incomplete.");
+        }
+        return t("The backup couldn't be checked. Choose another backup or try again.");
+      }
+    }
+  }
+  if (error instanceof Error && error.message) return error.message;
+  return t("The backup couldn't be checked. Choose another backup or try again.");
+}
+
 /** A validated backup waiting in a staging folder. */
 export interface BackupMediaCoverage {
   onairSkipped?: boolean;

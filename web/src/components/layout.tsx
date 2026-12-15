@@ -11,6 +11,7 @@ import {
   type ComponentProps,
   type RefObject,
 } from "react";
+import { ActionMenu } from "./ActionMenu";
 import { OverflowTabs } from "./OverflowTabs";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { t, tn } from "../i18n";
@@ -172,13 +173,8 @@ function rowOnScreen(el: Element | null): boolean {
   return !el.parentElement?.closest("[hidden]");
 }
 
-/**
- * Under the tab bar: says when the page shows only its essentials, and offers
- * the rest. Rendered only while a row on the current tab is held back by its tier.
- * Rows inside a mounted but hidden container (an inactive sub-tab) are not counted.
- * `inline` drops the bar's own border and gutters for use inside a page band.
- */
-export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
+/** Shared state for the page's tiered settings disclosure (bar or toolbar menu). */
+function useSettingsViewState() {
   const rows = useContext(PageRowsStateContext);
   const view = useSettingsView();
   const { pathname } = useLocation();
@@ -206,12 +202,24 @@ export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
       }
     }
   });
-  if (counts.shown === 0) return null;
-  // Nothing to offer on a tab that was opened in full because it had no essentials.
-  if (autoExpanded.has(pathname) && view.expandedPages.has(pathname) && !view.showAll) return null;
   const everything = view.showAll || view.expandedPages.has(pathname);
   const hiddenCount = counts.hidden;
-  if (!everything && hiddenCount === 0) return null;
+  const visible =
+    counts.shown > 0 &&
+    !(autoExpanded.has(pathname) && view.expandedPages.has(pathname) && !view.showAll) &&
+    (everything || hiddenCount > 0);
+  return { view, pathname, everything, hiddenCount, visible };
+}
+
+/**
+ * Under the tab bar: says when the page shows only its essentials, and offers
+ * the rest. Rendered only while a row on the current tab is held back by its tier.
+ * Rows inside a mounted but hidden container (an inactive sub-tab) are not counted.
+ * `inline` drops the bar's own border and gutters for use inside a page band.
+ */
+export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
+  const { view, pathname, everything, hiddenCount, visible } = useSettingsViewState();
+  if (!visible) return null;
   const buttonClass =
     "rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
   return (
@@ -262,6 +270,49 @@ export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
 }
 
 /**
+ * Compact overflow menu in the page toolbar for revealing or hiding tiered
+ * settings without placing a full-width banner between the tabs and content.
+ */
+export function SettingsViewMenu() {
+  const { view, pathname, everything, hiddenCount, visible } = useSettingsViewState();
+  if (!visible) return null;
+  return (
+    <ActionMenu
+      variant="outline"
+      size="icon"
+      label={t("More settings")}
+      items={[
+        everything
+          ? {
+              key: "essentials",
+              label: t("Essentials only"),
+              onSelect: () => {
+                setShowAll(false);
+                setPageExpanded(pathname, false);
+              },
+            }
+          : {
+              key: "show-all",
+              label: tn(
+                hiddenCount,
+                "Show all settings ({count} more)",
+                "Show all settings ({count} more)",
+              ),
+              onSelect: () => setPageExpanded(pathname, true),
+            },
+        {
+          key: "always-show-all",
+          label: view.showAll
+            ? t("Stop always showing every setting")
+            : t("Always show every setting"),
+          onSelect: () => setShowAll(!view.showAll),
+        },
+      ]}
+    />
+  );
+}
+
+/**
  * One layout for every multi-section page: header, optional live status strip,
  * URL-backed tabs, then the active tab's content edited in place.
  */
@@ -278,6 +329,7 @@ export function DomainPage({
   children,
   className,
   fit = false,
+  settingsView = "bar",
 }: {
   title: string;
   description?: string;
@@ -301,6 +353,8 @@ export function DomainPage({
    * window scrolls rather than crushing them.
    */
   fit?: boolean;
+  /** Where to show the tiered-settings control: a banner or a toolbar `⋯` menu. */
+  settingsView?: "bar" | "menu";
 }) {
   const navigate = useNavigate();
   const body = useRef<HTMLDivElement>(null);
@@ -310,13 +364,22 @@ export function DomainPage({
       ? tabs.find((x) => x.key === activeKey)?.label
       : undefined;
   useFallbackDocumentTitle([title, activeTabLabel]);
+  const headerActions =
+    settingsView === "menu" ? (
+      <>
+        {actions}
+        <SettingsViewMenu />
+      </>
+    ) : (
+      actions
+    );
   return (
     <SettingsViewProvider>
       <PageShell className="domain-page">
         <PageBand
           title={title}
           subtitle={description}
-          actions={actions}
+          actions={headerActions}
           status={
             <>
               <SavedConfigWarnings />
@@ -337,7 +400,7 @@ export function DomainPage({
             ) : null
           }
         />
-        <SettingsViewBar />
+        {settingsView === "bar" ? <SettingsViewBar /> : null}
         <div
           ref={body}
           className="domain-page-scroll app-scroll flex min-h-0 flex-1 flex-col overflow-y-auto"

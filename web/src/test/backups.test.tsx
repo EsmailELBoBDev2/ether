@@ -119,19 +119,23 @@ describe("Backups & import", () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     render(<Backups />);
-    const download = await screen.findByRole("button", {
-      name: "Download ether-2026-10-18.tar.gz",
-    });
+    const snaps = screen.getByRole("region", { name: "Snapshots" });
+    const rowButton = await within(snaps).findByRole("button", { name: /2026/ });
+    fireEvent.click(rowButton);
+    const drawer = await screen.findByRole("dialog", { name: "Snapshot" });
+    expect(within(drawer).getByText("ether-2026-10-18.tar.gz")).toBeInTheDocument();
+    const download = within(drawer).getByRole("button", { name: "Download" });
+    const pw = within(drawer).getByLabelText("Backup password");
     expect(download).toBeEnabled();
     fireEvent.click(download);
-    expect(screen.getByLabelText("Backup password")).toHaveFocus();
-    expect(screen.getByRole("alert")).toHaveTextContent("At least 12 characters");
-    expect(screen.getByRole("alert")).toHaveTextContent("restoring one asks for it again");
+    expect(pw).toHaveFocus();
+    expect(within(drawer).getByRole("alert")).toHaveTextContent("At least 12 characters");
+    expect(within(drawer).getByRole("alert")).toHaveTextContent("restoring one asks for it again");
     expect(calls.some((c) => c.url.includes("/backups/export/"))).toBe(false);
-    fireEvent.change(screen.getByLabelText("Backup password"), { target: { value: "too short" } });
+    fireEvent.change(pw, { target: { value: "too short" } });
     fireEvent.click(download);
     expect(calls.some((c) => c.url.includes("/backups/export/"))).toBe(false);
-    fireEvent.change(screen.getByLabelText("Backup password"), {
+    fireEvent.change(pw, {
       target: { value: "correct horse battery" },
     });
     expect(download).toBeEnabled();

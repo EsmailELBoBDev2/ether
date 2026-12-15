@@ -1,6 +1,7 @@
 import {
   Alert,
   AlertDescription,
+  AlertTitle,
   Button,
   Card,
   Input,
@@ -13,6 +14,7 @@ import {
 import { Archive, FileUp, LifeBuoy, LogIn, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { EtherMark } from "../components/brand";
+import { Disclosure } from "../components/Disclosure";
 import { MutationError } from "../components/feedback";
 import { PasswordInput } from "../components/fields";
 import { DatabaseMoveProgress } from "../components/DatabaseMoveProgress";
@@ -29,15 +31,20 @@ import { usePageTitle } from "../lib/document-title";
 import { formatBytes, formatDateTime, relativeTime } from "../lib/format";
 import {
   isEncryptedBackup,
+  isPasswordError,
   recoveryApi,
+  restoreErrorMessage,
   type LocalBackup,
   type RecoveryAccess,
   type RecoveryBackups,
   type StartupStatus,
 } from "../lib/ops";
-import { phaseText } from "../lib/startup-text";
+import { phaseText, restoreRestartFailureReason } from "../lib/startup-text";
 
 const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
+
+type RestoreFailure =
+  { kind: "restart"; status: StartupStatus } | { kind: "request"; error: unknown };
 
 /**
  * The page a browser sees while Ether starts: waiting for its database,
@@ -49,6 +56,10 @@ export default function Startup({ onReady }: { onReady: () => void }) {
   const state = useServerReconnect({ baseline: null });
   const status = state.status;
   const [restoring, setRestoring] = useState(false);
+  const [restoreFailure, setRestoreFailure] = useState<RestoreFailure | null>(null);
+  useEffect(() => {
+    if (state.step === "done") setRestoreFailure(null);
+  }, [state.step]);
   useEffect(() => {
     if (state.step !== "done" || (restoring && status?.restoreFailed)) return;
     // A beat on "ready" so the hand-over reads as a transition, not a flash.
@@ -96,6 +107,20 @@ export default function Startup({ onReady }: { onReady: () => void }) {
       : failed
         ? t("Ether couldn't start")
         : phaseText(status).title;
+
+  const failureReason =
+    restoreFailure?.kind === "restart"
+      ? restoreRestartFailureReason(restoreFailure.status)
+      : restoreFailure?.kind === "request"
+        ? restoreErrorMessage(restoreFailure.error)
+        : undefined;
+  const failureNextStep =
+    restoreFailure?.kind === "request" && isPasswordError(restoreFailure.error)
+      ? t("Check the backup password and try again, or choose another backup below.")
+      : restoreFailure
+        ? t("Choose another backup below or upload a downloaded backup.")
+        : undefined;
+
   return (
     <main className="relative min-h-screen bg-bg-subtle">
       <div className="absolute right-4 top-4 flex items-center gap-1">
@@ -126,7 +151,15 @@ export default function Startup({ onReady }: { onReady: () => void }) {
               : t("The console opens by itself as soon as Ether is ready.")}
           </p>
         </div>
-        {restoring ? null : failed && status ? (
+        {restoring ? null : failed && status && restoreFailure ? (
+          <StartFailure
+            status={status}
+            detail={restoreFailure.kind === "restart" && recoverable ? detail : undefined}
+            title={t("The restore couldn't finish")}
+            body={failureReason}
+            nextStep={failureNextStep}
+          />
+        ) : failed && status ? (
           <StartFailure status={status} detail={recoverable ? detail : undefined} />
         ) : (
           <Card className="reveal p-5 shadow-lg sm:p-6">
@@ -152,6 +185,8 @@ export default function Startup({ onReady }: { onReady: () => void }) {
             status={status}
             restoring={restoring}
             setRestoring={setRestoring}
+            restoreError={restoreFailure?.kind === "request" ? restoreFailure.error : null}
+            onRestoreFailure={setRestoreFailure}
             onReady={onReady}
           />
         ) : null}
@@ -181,12 +216,16 @@ function Recovery({
   status,
   restoring,
   setRestoring,
+  restoreError,
+  onRestoreFailure,
   onReady,
 }: {
   token: string;
   status: StartupStatus | null;
   restoring: boolean;
   setRestoring: (active: boolean) => void;
+  restoreError: unknown;
+  onRestoreFailure: (failure: RestoreFailure | null) => void;
   onReady: () => void;
   onToken: (token: string) => void;
   onGranted: (granted: boolean) => void;
@@ -198,7 +237,6 @@ function Recovery({
     undo: RecoveryBackups["undo"];
   } | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [restoreError, setRestoreError] = useState<unknown>(null);
   const [action, setAction] = useState<string | null>(null);
   const [upload, setUpload] = useState<number | null>(null);
   const busy = action !== null;
@@ -213,11 +251,11 @@ function Recovery({
 
   useEffect(() => {
     if (!restartFailed || status?.phase !== "failed") return;
-    setRestoreError(new Error(t("Ether couldn't finish restoring this backup.")));
+    onRestoreFailure({ kind: "restart", status });
     setAction(null);
     setStarted(false);
     setRestoring(false);
-  }, [restartFailed, status?.phase, setRestoring]);
+  }, [restartFailed, status, setRestoring, onRestoreFailure]);
 
   useEffect(() => {
     recoveryApi.access().then((a) => {
@@ -237,14 +275,12 @@ function Recovery({
     setAction(choice);
     setRestoring(true);
     setBaseline(status?.started ?? null);
-    setRestoreError(null);
+    onRestoreFailure(null);
     try {
       await fn();
       setStarted(true);
     } catch (e) {
-      if (e instanceof ApiError && e.code === "bad_password")
-        setRestoreError(new Error(t("That password doesn't match this backup.")));
-      else setRestoreError(e);
+      onRestoreFailure({ kind: "request", error: e });
       setAction(null);
       setRestoring(false);
     } finally {
@@ -329,16 +365,20 @@ function Recovery({
       <div className="space-y-4 px-5 py-4">
         {restartFailed && status?.ready ? (
           <Alert variant="destructive" role="alert">
+            <AlertTitle>{t("The restore couldn't finish")}</AlertTitle>
             <AlertDescription>
-              {t("Ether couldn't finish restoring this backup.")}
-              <Button className="mt-2" size="sm" onClick={onReady}>
+              <span className="block">
+                {t(
+                  "The restored backup couldn't start, so Ether put your previous data back. Choose another backup below, upload a downloaded backup, or return to Ether.",
+                )}
+              </span>
+              <Button className="mt-3" size="sm" onClick={onReady}>
                 {t("Back to Ether")}
               </Button>
             </AlertDescription>
           </Alert>
         ) : null}
         <MutationError error={error} />
-        <MutationError error={restoreError} title={t("The restore couldn't finish")} />
         {!access ? (
           <div className="flex items-center gap-2 text-sm text-fg-muted" role="status">
             <Spinner size={14} label={t("Loading")} /> {t("Loading…")}
@@ -437,12 +477,9 @@ function Recovery({
                 )}
               </>
             )}
-            <details className="group rounded-lg border border-border px-3 py-2.5">
-              <summary className="cursor-pointer select-none text-sm font-medium text-fg">
-                {t("Upload a downloaded backup")}
-              </summary>
+            <Disclosure label={t("Upload a downloaded backup")} flush>
               <form
-                className="mt-3 space-y-3"
+                className="space-y-3"
                 onSubmit={(e) => {
                   e.preventDefault();
                   void restoreUpload();
@@ -468,6 +505,7 @@ function Recovery({
                     id="recovery-password"
                     autoComplete="off"
                     disabled={busy}
+                    aria-invalid={isPasswordError(restoreError) ? true : undefined}
                     value={password}
                     onChange={(e) => setPassword(e.currentTarget.value)}
                   />
@@ -478,7 +516,7 @@ function Recovery({
                   </Button>
                 )}
               </form>
-            </details>
+            </Disclosure>
           </>
         )}
       </div>

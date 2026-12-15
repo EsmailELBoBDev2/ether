@@ -378,9 +378,23 @@ export function DoneHero({ title, children }: { title: string; children?: ReactN
  * A failed start: what happened and what to do, and the technical detail
  * once the owner has signed in on the startup page.
  */
-export function StartFailure({ status, detail }: { status: StartupStatus; detail?: string }) {
+export function StartFailure({
+  status,
+  detail,
+  title: titleOverride,
+  body: bodyOverride,
+  nextStep,
+}: {
+  status: StartupStatus;
+  detail?: string;
+  title?: string;
+  body?: string;
+  nextStep?: string;
+}) {
   const now = useNow();
-  const { title, body } = failureText(status);
+  const defaults = failureText(status);
+  const title = titleOverride ?? defaults.title;
+  const body = bodyOverride ?? defaults.body;
   const retry = status.retryAt
     ? Math.max(0, Math.ceil((Date.parse(status.retryAt) - now) / 1000))
     : 0;
@@ -389,6 +403,7 @@ export function StartFailure({ status, detail }: { status: StartupStatus; detail
       <AlertTitle>{title}</AlertTitle>
       <AlertDescription>
         <span className="block">{body}</span>
+        {nextStep ? <span className="mt-1.5 block">{nextStep}</span> : null}
         {retry > 0 ? (
           <span className="mt-2 block text-xs opacity-90">
             {t("Ether tries again by itself in {time}.", { time: clock(retry) })}

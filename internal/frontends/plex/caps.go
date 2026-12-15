@@ -662,7 +662,7 @@ func applyProfileExtra(c *frontend.ClientCaps, extra string, decoders []string) 
 		if height := decoderCeiling(*c); wild.height > 0 && (height == 0 || wild.height < height) {
 			chosen = wild
 		} else if height > 0 {
-			chosen = heightBound{height: height, source: "video decoder limits"}
+			chosen = heightBound{height: height, source: "Plex decoder resolution or level"}
 		} else {
 			chosen = heightBound{}
 		}

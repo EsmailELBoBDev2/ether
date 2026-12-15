@@ -1619,14 +1619,13 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 				p.opts.ForceAudioEncode = true
 			}
 		}
-		directPlayRequested := p.opts.DirectPlay
-		if err := s.applyDeviceProfile(pr, t, ps, p); err != nil {
-			return frontend.PlanAdmission{}, err
-		}
 		if audio := selectedAudioStream(ps.Info, frontend.Decision{AudioStream: p.opts.AudioStream}); ps.Info.Video() != nil &&
 			audio != nil && googleTVNeedsDTSConversion(pr, p.caps, audio.Codec) {
 			p.opts.ForceAudioEncode = true
-			p.opts.DirectStream = p.opts.DirectStream || directPlayRequested
+			p.opts.DirectStream = p.opts.DirectStream || p.opts.DirectPlay
+		}
+		if err := s.applyDeviceProfile(pr, t, ps, p); err != nil {
+			return frontend.PlanAdmission{}, err
 		}
 		if p.protocol == frontend.ProtocolDASH && ps.Info.Video() != nil {
 			applyDASHAACChannelLimit(pr, &p.caps)
@@ -2172,7 +2171,7 @@ func (s *Server) decisionContainer(ctx context.Context, pr *Request, t *frontend
 	// For Android direct play, use PMS's single admitted Media. The full
 	// configured menu can put an unprobed slot ahead of the playing Part
 	// and expose its placeholder stream to the player's track picker.
-	if pr.configuredSlots && len(md.Media) > 0 && !androidProbedDirect {
+	if pr.configuredSlots && len(md.Media) > 0 && !androidProbedDirect && !p.directPlayFallback {
 		if frontend.IsAutoVersionSelector(p.variantRelease) {
 			// The detail menu appends exact releases after the configured
 			// slots. Omit that suffix from an Auto decision so quality

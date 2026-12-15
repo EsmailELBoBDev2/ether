@@ -39,6 +39,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
@@ -673,7 +674,13 @@ func reserveMediaTitle(media *model.Media, used map[string]bool) {
 // pick when the playback manager supports it.
 func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playRequest) (*frontend.PlaySession, error) {
 	if prior := p.fallbackEntry; prior != nil {
+		if isReleaseChoice(prior.requested.variantRelease) && !s.canChooseRelease(pr.User) {
+			return nil, frontend.ErrUnauthorized
+		}
 		ps, _ := s.playback().Session(prior.playID)
+		if ps != nil && ps.Liveness == core.SessionLivenessStopped {
+			ps = nil
+		}
 		if ps == nil && prior.requested.sourceRelease != "" {
 			var err error
 			ps, err = s.prepareForRelease(p.sourceDecisionContext(ctx), pr.User, p.key, p.sourceSelectionCaps(), prior.requested.sourceRelease, true)

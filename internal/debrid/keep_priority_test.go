@@ -284,3 +284,26 @@ func TestPlayProvisionPolls(t *testing.T) {
 		t.Fatalf("Play did not reuse the winner: polled=%t id=%q", polled, id)
 	}
 }
+
+func TestKeepRDMissEvent(t *testing.T) {
+	f := newLifecycle(t, "realdebrid", "failure")
+	s, _ := f.nodes(false)
+	if err := f.run(core.WithKeepAdd(t.Context()), s); err == nil || f.adds.Load() != 1 {
+		t.Fatalf("expected an unresolved add, got %v", err)
+	}
+	f.loseID(s)
+	f.clock.add(70 * time.Second)
+	f.state.Store("invisible")
+	play := core.WithExplicitPlay(t.Context())
+	err := f.run(play, s)
+	if !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("expected fallback, got %v", err)
+	}
+	bus, rec := events.NewTestBus(t)
+	reporter := &Service{opts: Options{Events: bus}}
+	reporter.emitAcquisitionFailures(play, keepRelease(), testHash, []acquisitionFailure{{s.active()[0], err}})
+	rec.Close()
+	if got := rec.OfType(events.EventProviderDebridFailed); len(got) != 0 {
+		t.Fatalf("unconfirmed add emitted %d provider failures", len(got))
+	}
+}

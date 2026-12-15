@@ -420,7 +420,7 @@ func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
 				id, err = provider.Find(ctx, o.hash)
 			}
 		}
-		if err != nil && !errors.Is(err, ErrUnsupported) && !errors.Is(err, core.ErrPreparing) {
+		if err != nil && !errors.Is(err, ErrUnsupported) && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, errRDAddUnconfirmed) {
 			return err
 		}
 		if id == "" || err != nil {

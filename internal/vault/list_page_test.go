@@ -137,9 +137,9 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 		}
 	}
 
-	// SortName asc uses UTF-8 byte order on folded name_sort (C / BINARY) identically on SQLite and Postgres.
+	// SortName asc uses UTF-8 byte order on accent-folded name_sort (C / BINARY) identically on SQLite and Postgres.
 	gotNameAsc := collectPages(ListQuery{Sort: SortName, Desc: false, Limit: 2})
-	wantNameOrder := []Key{kAlpha, kBeta, kUpload, kImport, kLegacy, kBlank, kGolf, kEclair}
+	wantNameOrder := []Key{kAlpha, kBeta, kUpload, kImport, kLegacy, kEclair, kBlank, kGolf}
 	for i, want := range wantNameOrder {
 		if gotNameAsc[i].Key != want {
 			t.Fatalf("SortName asc[%d] = %s (%q), want %s", i, gotNameAsc[i].Key, gotNameAsc[i].Name, want)
@@ -233,10 +233,12 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	backfillNames := []string{
+		"Amélie.Backfill.2024",
 		"Éclair.Backfill.2024",
 		"Über.Backfill.2023",
 		"Ångström.Backfill.2022",
 		"Alpha.Backfill.2021",
+		"Straße.Backfill.2021",
 		"ВОЙНА.Backfill.2020",
 		"Ωμέγα.Backfill.2019",
 	}
@@ -270,10 +272,12 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 
 	// Write matching live rows via the normal Put write path.
 	liveNames := []string{
+		"Amélie.Live.2025",
 		"Éclair.Live.2025",
 		"Über.Live.2025",
 		"Ångström.Live.2025",
 		"alpha.Live.2025",
+		"Straße.Live.2025",
 		"ВОЙНА.Live.2025",
 		"Ωμέγα.Live.2025",
 	}
@@ -321,7 +325,7 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 
 	// Also exercise SQLite multi-batch termination (partial final batch and exact multiple) in a rolled-back tx.
 	if store.DialectOf(db) == store.SQLite {
-		for _, batchSize := range []int{5, 4} {
+		for _, batchSize := range []int{5, 7} {
 			tx, err := db.BeginTx(ctx, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -339,16 +343,24 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 		}
 	}
 
-	// Lowercase Unicode search must match BOTH backfilled and newly written rows.
+	// Accent-insensitive and Unicode searches must match BOTH backfilled and newly written rows.
 	searches := []struct {
 		q    string
 		want []string
 	}{
+		{"amelie", []string{"Amélie.Backfill.2024", "Amélie.Live.2025"}},
+		{"Amélie", []string{"Amélie.Backfill.2024", "Amélie.Live.2025"}},
+		{"eclair", []string{"Éclair.Backfill.2024", "Éclair.Live.2025"}},
 		{"éclair", []string{"Éclair.Backfill.2024", "Éclair.Live.2025"}},
+		{"uber", []string{"Über.Backfill.2023", "Über.Live.2025"}},
 		{"über", []string{"Über.Backfill.2023", "Über.Live.2025"}},
+		{"angstrom", []string{"Ångström.Backfill.2022", "Ångström.Live.2025"}},
 		{"ångström", []string{"Ångström.Backfill.2022", "Ångström.Live.2025"}},
+		{"strasse", []string{"Straße.Backfill.2021", "Straße.Live.2025"}},
+		{"straße", []string{"Straße.Backfill.2021", "Straße.Live.2025"}},
 		{"alpha", []string{"Alpha.Backfill.2021", "alpha.Live.2025"}},
 		{"война", []string{"ВОЙНА.Backfill.2020", "ВОЙНА.Live.2025"}},
+		{"ωμεγα", []string{"Ωμέγα.Backfill.2019", "Ωμέγα.Live.2025"}},
 		{"ωμέγα", []string{"Ωμέγα.Backfill.2019", "Ωμέγα.Live.2025"}},
 	}
 	for _, tc := range searches {
@@ -365,30 +377,36 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 		}
 	}
 
-	// Legacy Lister.List and SortSource search must also match both backfilled and live rows.
-	legacyMatches, err := lister.List(ctx, "éclair", "", nil, 20, "")
-	if err != nil {
-		t.Fatalf("List(q=éclair): %v", err)
-	}
-	if len(legacyMatches) != 2 {
-		t.Fatalf("List(q=éclair) returned %d rows, want 2", len(legacyMatches))
-	}
-	srcMatches, err := pl.ListPage(ctx, ListQuery{Q: "éclair", Sort: SortSource, Desc: false, Limit: 20, SourceNames: map[string]string{"idx-a": "Indexer A"}})
-	if err != nil {
-		t.Fatalf("ListPage(sort=source, q=éclair): %v", err)
-	}
-	if len(srcMatches.Entries) != 2 {
-		t.Fatalf("ListPage(sort=source, q=éclair) returned %d rows, want 2", len(srcMatches.Entries))
+	// Legacy Lister.List and SortSource search must also match accent-insensitively on both backfilled and live rows.
+	for _, q := range []string{"amelie", "éclair"} {
+		legacyMatches, err := lister.List(ctx, q, "", nil, 20, "")
+		if err != nil {
+			t.Fatalf("List(q=%q): %v", q, err)
+		}
+		if len(legacyMatches) != 2 {
+			t.Fatalf("List(q=%q) returned %d rows, want 2", q, len(legacyMatches))
+		}
+		srcMatches, err := pl.ListPage(ctx, ListQuery{Q: q, Sort: SortSource, Desc: false, Limit: 20, SourceNames: map[string]string{"idx-a": "Indexer A"}})
+		if err != nil {
+			t.Fatalf("ListPage(sort=source, q=%q): %v", q, err)
+		}
+		if len(srcMatches.Entries) != 2 {
+			t.Fatalf("ListPage(sort=source, q=%q) returned %d rows, want 2", q, len(srcMatches.Entries))
+		}
 	}
 
 	// Full SortName pagination (asc & desc, limit=2) must interleave backfilled and live rows identically.
 	wantAsc := []string{
 		"Alpha.Backfill.2021",
 		"alpha.Live.2025",
+		"Amélie.Backfill.2024",
+		"Amélie.Live.2025",
 		"Ångström.Backfill.2022",
 		"Ångström.Live.2025",
 		"Éclair.Backfill.2024",
 		"Éclair.Live.2025",
+		"Straße.Backfill.2021",
+		"Straße.Live.2025",
 		"Über.Backfill.2023",
 		"Über.Live.2025",
 		"Ωμέγα.Backfill.2019",
@@ -523,8 +541,8 @@ func assertListPlan(t *testing.T, isPG bool, label, plan, wantIndex string, requ
 				t.Fatalf("%s used Postgres Sort node:\n%s", label, plan)
 			}
 		}
-		if strings.Contains(plan, "ether_search_lower") {
-			t.Fatalf("%s evaluated ether_search_lower per row instead of stored name_sort:\n%s", label, plan)
+		if strings.Contains(plan, "ether_search_lower") || strings.Contains(plan, "namematch_fold") {
+			t.Fatalf("%s evaluated a fold function per row instead of stored name_sort:\n%s", label, plan)
 		}
 		if !strings.Contains(plan, wantIndex) {
 			t.Fatalf("%s did not use index %s:\n%s", label, wantIndex, plan)

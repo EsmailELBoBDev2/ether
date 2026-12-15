@@ -614,6 +614,9 @@ describe("Cache management", () => {
       ]),
     );
 
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(within(heading).getByText("This node")).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Interstellar.2014.1080p.BluRay" }));
     const drawer = await screen.findByRole(
       "dialog",
@@ -622,8 +625,12 @@ describe("Cache management", () => {
     );
     expect(within(drawer).getByText("Removed indexer")).toBeInTheDocument();
     expect(within(drawer).queryByText("idx_removed_99")).not.toBeInTheDocument();
+    expect(within(drawer).queryByText(/Saved NZBs are kept/)).not.toBeInTheDocument();
+    const drawerFooter = drawer.querySelector("footer");
+    expect(drawerFooter).not.toBeNull();
+    expect(within(drawerFooter as HTMLElement).getByRole("button", { name: "Check now" })).toBeInTheDocument();
   });
-  it("switches Library rows to stacked cards with sort controls below 768px", async () => {
+  it("switches Library rows to stacked cards with a single Filter/Sort control below 768px", async () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
       matches: query === "(max-width: 767px)",
       media: query,
@@ -640,6 +647,7 @@ describe("Cache management", () => {
       await screen.findByText("Dune.Part.Two.2024.2160p.WEB-DL", {}, WAIT),
     ).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Import an existing setup" })).not.toBeInTheDocument();
 
     const cards = () => screen.getAllByRole("listitem");
     expect(cards()[0]).toHaveTextContent("Dune.Part.Two.2024.2160p.WEB-DL");
@@ -653,6 +661,7 @@ describe("Cache management", () => {
         calls(fake, "GET", "/cache/vault/releases").at(-1)?.path.split("?")[1] ?? "",
       );
 
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     await pickToolbarOption("Sort by", "Name");
     await waitFor(() => expect(lastParams().get("sort")).toBe("name"));
     expect(lastParams().get("dir")).toBe("asc");
@@ -662,6 +671,17 @@ describe("Cache management", () => {
     await waitFor(() => expect(lastParams().get("dir")).toBe("desc"));
     await waitFor(() => expect(cards()[0]).toHaveTextContent("Severance.S02E03.1080p.WEB-DL"));
 
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Import an existing setup" }, WAIT));
+    expect(
+      await screen.findByRole("dialog", { name: "Import an existing setup" }, WAIT),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Import an existing setup" })).not.toBeInTheDocument(),
+    );
+
     fireEvent.click(screen.getByText("Dune.Part.Two.2024.2160p.WEB-DL"));
     const drawer = await screen.findByRole(
       "dialog",
@@ -669,5 +689,9 @@ describe("Cache management", () => {
       WAIT,
     );
     expect(within(drawer).getByText("Indexer A")).toBeInTheDocument();
+    expect(within(drawer).queryByText(/Saved NZBs are kept/)).not.toBeInTheDocument();
+    const drawerFooter = drawer.querySelector("footer");
+    expect(drawerFooter).not.toBeNull();
+    expect(within(drawerFooter as HTMLElement).getByRole("button", { name: "Check now" })).toBeInTheDocument();
   });
 });

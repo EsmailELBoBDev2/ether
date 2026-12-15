@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
+	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -30,10 +31,20 @@ var vaultListCommonIndexes = []string{
 }
 
 func migrateVaultListPostgres(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, namematch.PostgresFoldFunction()); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE vault_releases ADD COLUMN name_sort TEXT COLLATE "C" NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort = ether_search_lower(name) WHERE name <> '' AND name_sort = ''`); err != nil {
+	// Pure 7-bit ASCII rows fold identically via translate('A..Z','a..z') and namematch.Fold;
+	// non-ASCII rows use namematch_fold(name), the exact SQL twin of namematch.Fold.
+	if _, err := tx.ExecContext(ctx, `UPDATE vault_releases
+		SET name_sort = CASE
+			WHEN octet_length(name) = length(name) THEN translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+			ELSE namematch_fold(name)
+		END
+		WHERE name <> '' AND name_sort = ''`); err != nil {
 		return err
 	}
 	for _, ddl := range vaultListCommonIndexes {
@@ -53,7 +64,7 @@ func migrateVaultListPostgres(ctx context.Context, tx *sql.Tx) error {
 }
 
 func backfillVaultNameSortSQLite(ctx context.Context, tx *sql.Tx, batchSize int) error {
-	// Pure 7-bit ASCII rows fold identically in SQLite C lower() and Go strings.ToLower.
+	// Pure 7-bit ASCII rows fold identically in SQLite C lower() and namematch.Fold.
 	if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort = lower(name) WHERE name NOT GLOB '`+store.SQLiteNonASCIIGlob+`'`); err != nil {
 		return err
 	}
@@ -189,7 +200,7 @@ CREATE INDEX vault_imdb ON vault_releases(imdb);
 }
 
 func foldNameSort(name string) string {
-	return strings.ToLower(name)
+	return namematch.Fold(name)
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"

@@ -186,17 +186,26 @@ func (c *Catalog) fillSeasonPage(ctx context.Context, key core.RatingKey) error 
 	if c.refreshMissed(refresh) {
 		return core.ErrNotAvailable
 	}
-	wait, cancel := context.WithTimeout(WithReadWaitBudget(ctx, coldDetailWait), coldDetailWait)
-	defer cancel()
-	err = c.hydrate(wait, refresh, coldDetailWait, func(bg context.Context) error {
-		bg, done := context.WithTimeout(bg, coldDetailWait)
-		defer done()
+	// An explicit season page needs the complete local mirror. Queue for a
+	// hydration slot and wait for publication within the request deadline.
+	// The shared worker has its own hydration limit.
+	h := c.startHydration(ctx, refresh, true, nil, func(bg context.Context) (any, error) {
 		ready, err := c.seasonPageReady(bg, key)
 		if ready || err != nil {
-			return err
+			return nil, err
 		}
-		return c.writeSeasonPage(bg, key)
+		return nil, c.writeSeasonPage(bg, key)
 	})
+	if h == nil {
+		err = errHydrating
+	} else {
+		select {
+		case <-h.done:
+			err = h.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	// A background refresh can race the deadline or finish with an error
 	// after publishing the data. Read the committed state before replying.
 	ready, readErr := c.seasonPageReady(ctx, key)
@@ -236,7 +245,9 @@ func (c *Catalog) writeSeasonPage(ctx context.Context, key core.RatingKey) error
 	if parent, e := c.StoredTitle(ctx, show.Key); e == nil {
 		show = *parent
 	}
-	d, e := c.tmdb().SeasonDetails(ctx, key.TMDB(), key.Season())
+	fetch, cancel := context.WithTimeout(ctx, coldDetailWait)
+	d, e := c.tmdb().SeasonDetails(fetch, key.TMDB(), key.Season())
+	cancel()
 	if e != nil {
 		return e
 	}

@@ -167,7 +167,7 @@ func TestPeoplePolicyFenceSerializesRemoteWriter(t *testing.T) {
 }
 
 func TestPeopleSnapshotPinsAlreadyRestrictedDurableViewer(t *testing.T) {
-	a := setupTestApp(t, true)
+	a := setupTestAppWith(t, true, Options{fixtureDisableAvailability: true})
 	ctx := context.Background()
 	if err := a.users.SetOwner(ctx, plextv.Account{ID: 42, Username: "owner"}, "owner-token"); err != nil {
 		t.Fatal(err)
@@ -181,9 +181,7 @@ func TestPeopleSnapshotPinsAlreadyRestrictedDurableViewer(t *testing.T) {
 	if err := a.catalog.UpsertTitle(ctx, title, false); err != nil {
 		t.Fatal(err)
 	}
-	availability := a.availability
-	a.availability = nil
-	t.Cleanup(func() { a.availability = availability })
+
 	exp, err := a.newSurfaceExperience("silo")
 	if err != nil {
 		t.Fatal(err)

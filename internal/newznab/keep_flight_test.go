@@ -2,10 +2,12 @@ package newznab
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -69,5 +71,75 @@ func TestKeepGrabYieldsToPlay(t *testing.T) {
 		if !started || play == f || play.err != nil || !play.cached {
 			t.Errorf("Play grab fallback=%v started=%v err=%v", fallback, started, play.err)
 		}
+	}
+}
+
+func TestKeepHostSlots(t *testing.T) {
+	const url = "https://indexer.example/search"
+	for _, ctx := range []context.Context{core.WithKeepAdd(t.Context()), withPaceGrab(core.WithKeepAdd(t.Context())), core.WithKeptBackground(t.Context())} {
+		for _, limit := range []int{1, 2} {
+			l := NewHostLimiter(limit)
+			if limit > 1 {
+				release, err := l.Acquire(ctx, url, "first")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			release, err := l.Acquire(ctx, url, "second")
+			if release != nil {
+				release()
+			}
+			if !errors.Is(err, core.ErrIndexerHostBusy) {
+				t.Errorf("limit %d: last slot available to Keep: %v", limit, err)
+			}
+			play, err := l.Acquire(core.WithExplicitPlay(ctx), url, "second")
+			if err != nil {
+				t.Fatal(err)
+			}
+			play()
+		}
+	}
+}
+
+func TestKeepGrabSessions(t *testing.T) {
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.Postgres {
+		t.Skip("PostgreSQL session locks")
+	}
+	c := New(testConfig(""), db, Options{Vault: &testVault{}})
+	ctx := core.WithKeepAdd(t.Context())
+	for _, id := range []string{"a", "b", "c"} {
+		unlock, err := c.lockNZBGrab(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+	}
+	unlock, err := c.lockNZBGrab(ctx, "d")
+	if unlock != nil {
+		unlock()
+	}
+	if !errors.Is(err, core.ErrIndexerHostBusy) {
+		t.Errorf("last session available to Keep: %v", err)
+	}
+	play, err := c.lockNZBGrab(core.WithExplicitPlay(ctx), "e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	play()
+}
+
+func TestKeepBreaker(t *testing.T) {
+	c := New(testConfig(""), nil, Options{})
+	ctx := core.WithKeepAdd(t.Context())
+	for range backgroundBreakerThreshold {
+		_, err := c.guardSearch(ctx, "", false, 0, func(context.Context) ([]core.Release, error) { return nil, core.ErrSourceUnavailable })
+		if !errors.Is(err, core.ErrSourceUnavailable) {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(c.searchPaused(ctx), ErrIndexerPaused) || c.searchPaused(core.WithExplicitPlay(ctx)) != nil || c.br.failures != 0 {
+		t.Error("Keep failures escaped the background breaker")
 	}
 }

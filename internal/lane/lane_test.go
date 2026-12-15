@@ -62,7 +62,7 @@ func TestOfFromMarkers(t *testing.T) {
 		{"explicit Play with keep mark", core.WithExplicitPlay(core.WithKeepAdd(purpose(base, core.IndexerPurposeConsole))), Play, true, false},
 		{"keep add under a background check", core.WithBackgroundBudget(core.WithKeepAdd(base), nopBudget), Background, false, false},
 		{"kept background", core.WithKeptBackground(base), BackgroundKept, false, false},
-		{"kept background, explicit play", core.WithKeptBackground(core.WithExplicitPlay(base)), BackgroundKept, false, false},
+		{"kept background, explicit play", core.WithKeptBackground(core.WithExplicitPlay(base)), Play, true, false},
 		{"analysis of a next episode", core.WithBackgroundAnalysis(nextEp(base, panicking)), Background, false, false},
 	} {
 		r := Of(tc.ctx)

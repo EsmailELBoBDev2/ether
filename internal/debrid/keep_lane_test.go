@@ -254,9 +254,11 @@ func TestKeepSingleSlotWait(t *testing.T) {
 	srv, requests, _ := countingRD(t)
 	s := keepTestService(t, srv.URL)
 	s.active()[0].sem.resize(1)
-	_, err := s.Acquire(core.WithKeepAdd(t.Context()), keepRelease())
-	if !errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrNotCached) || requests.Load() != 0 {
-		t.Fatal("expected a resumable wait before dispatch", err)
+	for _, ctx := range []context.Context{core.WithKeepAdd(t.Context()), core.WithKeptBackground(t.Context())} {
+		_, err := s.Acquire(ctx, keepRelease())
+		if !errors.Is(err, core.ErrWaitingForSlot) || !errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrNotCached) || requests.Load() != 0 {
+			t.Fatal("expected a resumable slot wait before dispatch", err)
+		}
 	}
 }
 
@@ -294,16 +296,17 @@ func TestKeepListBudgetIsUnknown(t *testing.T) {
 }
 
 func TestKeepRetrySlot(t *testing.T) {
-	p := &accountPacer{kind: "realdebrid", addSpacing: time.Hour}
-	ctx := core.WithKeepAdd(t.Context())
-	_, release, err := p.reserve(ctx, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
-	_, _, err = p.reserve(ctx, true)
-	if !errors.Is(err, core.ErrBudgetExhausted) || !core.SourceRetryAt(err).Equal(p.rdAdds.Admissions[0].Add(p.addSpacing)) {
-		t.Fatalf("missing retry slot: %v", err)
+	for _, ctx := range []context.Context{core.WithKeepAdd(t.Context()), core.WithKeptBackground(t.Context())} {
+		p := &accountPacer{kind: "realdebrid", addSpacing: time.Hour}
+		_, release, err := p.reserve(ctx, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		_, _, err = p.reserve(ctx, true)
+		if !errors.Is(err, core.ErrBudgetExhausted) || !core.SourceRetryAt(err).Equal(p.rdAdds.Admissions[0].Add(p.addSpacing)) {
+			t.Fatalf("missing retry slot: %v", err)
+		}
 	}
 }
 
@@ -325,7 +328,7 @@ func TestKeepSpeculativeGate(t *testing.T) {
 				ok, playing, asked := trialAdd(work)
 				read := laneOf(work).WithLive(playing, asked)
 				for class := lane.AddOnly; class < lane.Indexer; class++ {
-					if ok != (live && !background) || (lane.Decide(read, lane.Add, class) == lane.Yes) != ok {
+					if ok != (explicit || live && !background) || (lane.Decide(read, lane.Add, class) == lane.Yes) != ok {
 						t.Errorf("speculative add explicit=%v background=%v live=%v class=%v: %v", explicit, background, live, class, ok)
 					}
 				}
@@ -337,16 +340,56 @@ func TestKeepSpeculativeGate(t *testing.T) {
 func TestKeepAccountRotation(t *testing.T) {
 	cfg := config.DebridProvider{Kind: config.DebridRealDebrid, ID: "rd", APIKey: "first"}
 	a := Account{User: "member"}
-	first := a.KeepFingerprint(cfg)
-	unknown := Account{}.KeepFingerprint(cfg)
+	first := a.KeepFingerprint(cfg, nil)
+	unknown := Account{}.KeepFingerprint(cfg, nil)
 	cfg.APIKey = "second"
-	if first == "" || first != a.KeepFingerprint(cfg) {
+	if first == "" || first != a.KeepFingerprint(cfg, nil) {
 		t.Error("rotation changed account identity")
 	}
-	if first == (Account{User: "other"}).KeepFingerprint(cfg) {
+	if first == (Account{User: "other"}).KeepFingerprint(cfg, nil) {
 		t.Error("different account inherited history")
 	}
-	if unknown == "" || unknown == (Account{}).KeepFingerprint(cfg) {
-		t.Error("unidentified account inherited history")
+	if a.KeepFingerprint(cfg, ErrAuth) != "" || unknown != "" || (Account{}).KeepFingerprint(cfg, nil) != "" {
+		t.Error("missing identity must skip the read")
+	}
+}
+
+func TestKeepPrefix(t *testing.T) {
+	a := newRDAccount(t, 36007)
+	clk := &rdClock{at: time.Unix(1_800_000_000, 0)}
+	rd, _ := a.startWith(clk, nil)
+	hash := rdRowHash(36000)
+	// Play caches a bounded prefix and may proceed on a miss.
+	if id, err := rd.Find(core.WithExplicitPlay(t.Context()), hash); err != nil || id != "" {
+		t.Fatal(id, err)
+	}
+	ctx := core.WithKeepAdd(t.Context())
+	if _, err := rd.loadAll(ctx); !errors.Is(err, errRDListUnknown) {
+		t.Error("truncated inventory", err)
+	}
+	if id, err := rd.Find(ctx, hash); id != "" || !errors.Is(err, errRDListUnknown) {
+		t.Error("prefix miss", id, err)
+	}
+	if id, err := rd.findOther(ctx, hash, "stale", ErrGone); id != "" || !errors.Is(err, errRDListUnknown) {
+		t.Error("replacement miss", id, err)
+	}
+	if id, err := rd.Find(ctx, rdRowHash(5)); id != "R5" || err != nil {
+		t.Error("positive evidence", id, err)
+	}
+}
+
+func TestKeepExplicitTrial(t *testing.T) {
+	for _, mark := range []func(context.Context) context.Context{core.WithKeepAdd, core.WithKeptBackground} {
+		srv, _, _ := countingRD(t)
+		s := keepTestService(t, srv.URL)
+		ctx, finish := TrackPlayTrials(core.WithExplicitPlay(mark(t.Context())))
+		defer finish(nil, nil)
+		if _, err := s.Acquire(ctx, keepRelease()); err != nil {
+			t.Error(err)
+			continue
+		}
+		if len(ctx.Value(playTrialsKey{}).(*playTrials).adds) == 0 || s.active()[0].api.api.FirstPlays == 0 {
+			t.Error("explicit Play lost accounting or trial tracking")
+		}
 	}
 }

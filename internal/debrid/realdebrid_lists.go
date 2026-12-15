@@ -116,6 +116,15 @@ func (c *rdLists) known(now time.Time, hash string) (string, error) {
 	return "", errRDListUnknown
 }
 
+// Play can proceed after a bounded scan. Keep must never treat a miss
+// from that cached prefix as evidence that another add is safe.
+func (l *rdList) missError(ctx context.Context, id string) error {
+	if id == "" && l.more && core.KeepWork(ctx) {
+		return errRDListUnknown
+	}
+	return nil
+}
+
 // find looks in the recent page and, when the account holds more than it
 // showed, in the whole list, reading each when it is not fresh.
 func (c *rdLists) find(ctx context.Context, clock func() time.Time, hash string, recent, all func(context.Context) (rdList, error)) (string, error) {
@@ -133,8 +142,9 @@ func (c *rdLists) find(ctx context.Context, clock func() time.Time, hash string,
 			l, load = &c.full, all
 			if l.fresh(now) {
 				id := l.byHash[hash]
+				err := l.missError(ctx, id)
 				c.mu.Unlock()
-				return id, nil
+				return id, err
 			}
 			if l.flight == nil && now.Before(c.unsettledUntil) {
 				err := c.unsettled
@@ -169,8 +179,9 @@ func (c *rdLists) findSince(ctx context.Context, clock func() time.Time, hash st
 		l := &c.full
 		if l.fresh(now) && !l.at.Before(after) {
 			id := l.byHash[hash]
+			err := l.missError(ctx, id)
 			c.mu.Unlock()
-			return id, nil
+			return id, err
 		}
 		if l.flight == nil && now.Before(c.unsettledUntil) {
 			err := c.unsettled
@@ -206,8 +217,9 @@ func (c *rdLists) findOther(ctx context.Context, clock func() time.Time, hash, s
 			l, load = &c.full, all
 			if l.fresh(now) && !l.at.Before(now) {
 				id, inFull := l.other(hash, stale)
+				err = l.missError(ctx, id)
 				c.mu.Unlock()
-				return id, listed || inFull, nil
+				return id, listed || inFull, err
 			}
 			if l.flight == nil && now.Before(c.unsettledUntil) {
 				err := c.unsettled

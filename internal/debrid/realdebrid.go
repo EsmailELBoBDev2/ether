@@ -458,6 +458,9 @@ func (p *realDebrid) findOther(ctx context.Context, hash, stale string, cause er
 func (p *realDebrid) loadAll(ctx context.Context) (rdList, error) {
 	items, total, err := p.listPages(ctx, true)
 	if errors.Is(err, errRDListBudget) && len(items) > 0 {
+		if core.KeepWork(ctx) {
+			return rdList{}, errRDListUnknown
+		}
 		// Recent additions are the most likely duplicates. A match outside
 		// this prefix may be added again, but a large account can still play.
 		log := slog.Default()

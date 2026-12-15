@@ -508,6 +508,11 @@ func (s *Service) claimAdd(ctx context.Context, e *entry, hash string) (string, 
 			// Another node's add just found the torrent uncached.
 			return "", noop, fmt.Errorf("debrid: %s: %w", displayName(e.config()), errNotCachedElsewhere)
 		}
+		// Keep parks at the first contested claim. Its caller still owns
+		// the original slot and releases it on return.
+		if core.KeepWork(ctx) {
+			return "", noop, fmt.Errorf("%w: %w", errClaimBusy, core.ErrBudgetExhausted)
+		}
 		if !s.now().Before(deadline) {
 			return "", noop, errClaimBusy
 		}

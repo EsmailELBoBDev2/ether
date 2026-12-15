@@ -30,34 +30,36 @@ func (g *gatedIndexer) Search(ctx context.Context, req core.SearchRequest) ([]co
 // flight: the keep yields to anyone playing, so a Play must never wait
 // behind it, and a keep must not ride on a Play's priority.
 func TestKeepResolveDoesNotShareAPlaysFlight(t *testing.T) {
-	idx := &gatedIndexer{fakeIndexer: &fakeIndexer{releases: movieReleases()}, entered: make(chan core.SearchRequest, 4), gate: make(chan struct{})}
-	svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
-	t.Cleanup(func() { _ = svc.Close() })
-	guard, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	for _, mark := range []func(context.Context) context.Context{core.WithKeepAdd, core.WithKeptBackground} {
+		idx := &gatedIndexer{fakeIndexer: &fakeIndexer{releases: movieReleases()}, entered: make(chan core.SearchRequest, 4), gate: make(chan struct{})}
+		svc := New(idx, fakeHealth{}, nil, testCfg(), Options{})
+		t.Cleanup(func() { _ = svc.Close() })
+		guard, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 
-	keep := core.WithKeepAdd(core.WithIndexerPurpose(guard, core.IndexerPurposeConsole))
-	play := core.WithExplicitPlay(core.WithIndexerPurpose(guard, core.IndexerPurposePlayback))
-	req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
+		keep := mark(core.WithIndexerPurpose(guard, core.IndexerPurposeConsole))
+		play := core.WithExplicitPlay(core.WithIndexerPurpose(guard, core.IndexerPurposePlayback))
+		req := core.ResolveRequest{Title: matrixTitle(), Client: appleTVCaps()}
 
-	done := make(chan error, 2)
-	go func() { _, err := svc.Resolve(keep, req); done <- err }()
-	select {
-	case <-idx.entered:
-	case <-guard.Done():
-		t.Fatal("the keep never searched")
-	}
-	go func() { _, err := svc.Resolve(play, req); done <- err }()
-	select {
-	case <-idx.entered:
-		// The Play started its own work while the keep's is still held.
-	case <-guard.Done():
-		t.Fatal("the Play joined the keep's flight instead of starting its own")
-	}
-	close(idx.gate)
-	for range 2 {
-		if err := <-done; err != nil {
-			t.Fatalf("resolve: %v", err)
+		done := make(chan error, 2)
+		go func() { _, err := svc.Resolve(keep, req); done <- err }()
+		select {
+		case <-idx.entered:
+		case <-guard.Done():
+			t.Fatal("the keep never searched")
+		}
+		go func() { _, err := svc.Resolve(play, req); done <- err }()
+		select {
+		case <-idx.entered:
+			// The Play started its own work while the keep's is still held.
+		case <-guard.Done():
+			t.Fatal("the Play joined the keep's flight instead of starting its own")
+		}
+		close(idx.gate)
+		for range 2 {
+			if err := <-done; err != nil {
+				t.Fatalf("resolve: %v", err)
+			}
 		}
 	}
 }

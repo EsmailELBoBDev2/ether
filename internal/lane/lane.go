@@ -171,7 +171,8 @@ func Of(ctx context.Context) Read {
 
 // FromMarks derives the lane. The first matching rule wins:
 //
-//  1. kept-background work is background-kept;
+//  1. explicit playback with either keep mark is play, otherwise
+//     kept-background work is background-kept;
 //  2. a background check or analysis is background;
 //  3. a feed or availability purpose is background;
 //  4. speculative keep work is prepare, otherwise a keep add is ask
@@ -185,14 +186,14 @@ func Of(ctx context.Context) Read {
 func FromMarks(m Marks, p Purpose) Read {
 	r := Read{Purpose: p, Marks: m, Detail: p == PurposeDetail && m&(MarkUnattended|MarkSpeculative) == 0}
 	switch {
+	case m&MarkExplicitPlay != 0 && m&(MarkKeepAdd|MarkKeptBackground) != 0:
+		r.Lane, r.Marked = Play, true
 	case m&MarkKeptBackground != 0:
 		r.Lane = BackgroundKept
 	case m&(MarkBackgroundCheck|MarkAnalysis) != 0, p == PurposeFeed, p == PurposeAvailability:
 		r.Lane = Background
 	case m&MarkKeepAdd != 0 && m&MarkSpeculative != 0:
 		r.Lane = Prepare
-	case m&MarkKeepAdd != 0 && m&MarkExplicitPlay != 0:
-		r.Lane, r.Marked = Play, true
 	case m&MarkKeepAdd != 0:
 		r.Lane = Ask
 	case m&MarkNextEpisode != 0:

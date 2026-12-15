@@ -1151,7 +1151,9 @@ func (s *Service) Resolve(ctx context.Context, req core.ResolveRequest) (*core.R
 	if core.AutomaticVersion(ctx) {
 		key += "/automatic-version"
 	}
-	if core.KeepAdd(ctx) && !core.ExplicitPlay(ctx) {
+	if core.KeptBackground(ctx) && core.KeepWork(ctx) {
+		key += "/kept-background"
+	} else if core.KeepWork(ctx) {
 		// A Keep press yields to anyone playing; a Play must never wait
 		// behind it by joining its flight, nor hand it Play's priority.
 		key += "/keep"

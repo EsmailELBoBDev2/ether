@@ -148,9 +148,9 @@ func TestKeepMarkCells(t *testing.T) {
 		switch {
 		case background && keep.Lane != Background, !background && keep.Lane != Ask:
 			t.Errorf("keep add with purpose %s is lane %s", p, keep.Lane)
-		case !background && (explicit.Lane != Play || !explicit.Marked):
+		case explicit.Lane != Play || !explicit.Marked || keptExplicit.Lane != Play || !keptExplicit.Marked:
 			t.Errorf("explicit Play with keep mark, purpose %s, is lane %s marked %v, want a marked play", p, explicit.Lane, explicit.Marked)
-		case kept.Lane != BackgroundKept || keptExplicit.Lane != BackgroundKept:
+		case kept.Lane != BackgroundKept:
 			t.Errorf("kept-background with purpose %s is lane %s / %s", p, kept.Lane, keptExplicit.Lane)
 		}
 		if background {
@@ -176,7 +176,7 @@ func TestKeepMarkCells(t *testing.T) {
 	}
 	for c := range numClasses {
 		for _, a := range []Action{Add, Download} {
-			for _, r := range []Read{FromMarks(MarkKeptBackground, PurposeOther), FromMarks(MarkKeptBackground|MarkExplicitPlay, PurposePlayback)} {
+			for _, r := range []Read{FromMarks(MarkKeptBackground, PurposeOther), FromMarks(MarkKeptBackground|MarkKeepAdd, PurposePlayback)} {
 				if got := Decide(r.WithLive(true, true), a, c); got != No {
 					t.Errorf("kept-background %s on %s: %s, want no", a, c, got)
 				}

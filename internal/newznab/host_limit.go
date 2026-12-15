@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
@@ -40,8 +42,8 @@ type HostLimiter struct {
 }
 
 type hostGate struct {
-	sem        chan struct{}
-	background chan struct{}
+	sem        *semaphore.Weighted
+	background *semaphore.Weighted
 	indexers   map[string]struct{}
 	refs       int
 }
@@ -152,7 +154,7 @@ func (l *HostLimiter) Acquire(ctx context.Context, rawURL, indexerID string) (fu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	background := backgroundSearch(ctx)
+	background := backgroundFlight(ctx)
 	l.mu.Lock()
 	if l.hosts == nil {
 		l.hosts = make(map[string]*hostGate)
@@ -160,9 +162,9 @@ func (l *HostLimiter) Acquire(ctx context.Context, rawURL, indexerID string) (fu
 	g := l.hosts[key]
 	if g == nil {
 		g = &hostGate{
-			sem: make(chan struct{}, l.limit),
+			sem: semaphore.NewWeighted(int64(l.limit)),
 			// Background work alone cannot fill the final Play slot.
-			background: make(chan struct{}, max(1, l.limit-1)),
+			background: semaphore.NewWeighted(int64(max(1, l.limit-1))),
 			indexers:   make(map[string]struct{}),
 		}
 		l.hosts[key] = g
@@ -190,32 +192,46 @@ func (l *HostLimiter) Acquire(ctx context.Context, rawURL, indexerID string) (fu
 	}
 
 	if background {
-		select {
-		case g.background <- struct{}{}:
-		case <-ctx.Done():
+		if err := acquireSlot(ctx, g.background, 0); err != nil {
 			deref()
-			return nil, ctx.Err()
+			return nil, err
 		}
 	}
-	select {
-	case g.sem <- struct{}{}:
-		var once sync.Once
-		return func() {
-			once.Do(func() {
-				<-g.sem
-				if background {
-					<-g.background
-				}
-				deref()
-			})
-		}, nil
-	case <-ctx.Done():
+	if err := acquireSlot(ctx, g.sem, 1); err != nil {
 		if background {
-			<-g.background
+			g.background.Release(1)
 		}
 		deref()
-		return nil, ctx.Err()
+		return nil, err
 	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.sem.Release(1)
+			if background {
+				g.background.Release(1)
+			}
+			deref()
+		})
+	}, nil
+}
+
+// Check the reservation and take a slot atomically, even if a Play
+// arrives concurrently. Keep releases the spare before starting work.
+func acquireSlot(ctx context.Context, slots *semaphore.Weighted, reserved int64) error {
+	if !keepFlight(ctx) {
+		return slots.Acquire(ctx, 1)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !slots.TryAcquire(1 + reserved) {
+		return core.ErrIndexerHostBusy
+	}
+	if reserved > 0 {
+		slots.Release(reserved)
+	}
+	return nil
 }
 
 func hostKey(rawURL string) string {

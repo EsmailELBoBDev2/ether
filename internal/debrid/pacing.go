@@ -84,6 +84,9 @@ type pacedProvider interface {
 }
 
 func lowPriority(ctx context.Context) bool {
+	if core.KeepPlay(ctx) {
+		return false
+	}
 	previous, _ := core.NextEpisodePreparation(ctx)
 	return previous != 0 || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) || core.KeptBackground(ctx)
 }
@@ -167,7 +170,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 		if !add {
 			waiting -= p.spacingWaiters
 		}
-		if !next.IsZero() && core.KeepAdd(ctx) {
+		if !next.IsZero() && core.KeepWork(ctx) {
 			return 0, nil, &core.SourceCooldownError{Account: p.kind, Until: next, Cause: core.ErrBudgetExhausted}
 		}
 		if !next.IsZero() || waiting > 0 || p.foreground > 0 || p.clock().Before(p.until) {

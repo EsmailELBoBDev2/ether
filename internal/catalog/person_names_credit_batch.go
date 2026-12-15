@@ -59,4 +59,40 @@ CREATE TRIGGER catalog_person_names_credit_rename AFTER UPDATE OF name ON catalo
  FOR EACH ROW WHEN (NEW.person_tmdb>0 AND NEW.name<>'' AND OLD.name IS DISTINCT FROM NEW.name)
  EXECUTE FUNCTION catalog_person_names_credit_fn();
 `)
+	store.Register("catalog_space", 3, "SELECT 1;") // SQLite already separates counts from names.
+	store.RegisterDialect("catalog_space", 3, store.Postgres, `
+CREATE OR REPLACE FUNCTION catalog_person_names_credit_insert_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ -- Keep the last nonempty name in transition-table arrival order.
+ WITH arrived AS (
+  SELECT person_tmdb, name, row_number() OVER () AS position
+  FROM inserted_credits WHERE person_tmdb>0
+ ), counted AS MATERIALIZED (
+  SELECT person_tmdb, count(*) AS credits,
+   COALESCE((array_agg(name ORDER BY position DESC) FILTER (WHERE name<>''))[1], '') AS name
+  FROM arrived GROUP BY person_tmdb
+ ), existing AS MATERIALIZED (
+  SELECT c.person_tmdb, c.credits, c.name,
+   c.name<>'' AND c.name IS DISTINCT FROM p.name AS renamed
+  FROM counted c JOIN catalog_person_names p USING (person_tmdb)
+  ORDER BY c.person_tmdb FOR NO KEY UPDATE OF p
+ ), incremented AS (
+  UPDATE catalog_person_names p SET credits=p.credits+e.credits
+  FROM existing e WHERE p.person_tmdb=e.person_tmdb AND NOT e.renamed
+ ), renamed AS (
+  UPDATE catalog_person_names p SET credits=p.credits+e.credits, name=e.name
+  FROM existing e WHERE p.person_tmdb=e.person_tmdb AND e.renamed
+ )
+ -- Existing people are locked and classified once, so the two updates
+ -- touch disjoint rows. Only new people reach the insert. A concurrent
+ -- first credit can still win that insert, so keep the upsert fallback.
+ INSERT INTO catalog_person_names(person_tmdb, name, credits)
+ SELECT c.person_tmdb, c.name, c.credits
+ FROM counted c LEFT JOIN existing e USING (person_tmdb)
+ WHERE e.person_tmdb IS NULL ORDER BY c.person_tmdb
+ ON CONFLICT(person_tmdb) DO UPDATE SET credits=catalog_person_names.credits+EXCLUDED.credits,
+  name=COALESCE(NULLIF(EXCLUDED.name,''), catalog_person_names.name);
+ RETURN NULL;
+END $$;
+`)
 }

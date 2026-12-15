@@ -41,8 +41,15 @@ func (c *sqlitePoolConnector) Connect(ctx context.Context) (driver.Conn, error) 
 }
 
 func openSQLitePool(dsn string, connections int, pragmas ...string) *sql.DB {
+	return openSQLitePoolWithHeadroom(dsn, connections, 0, pragmas...)
+}
+
+// openSQLitePoolWithHeadroom lets headroom connections open beyond the idle
+// ones while the pool is busy. They close as soon as they are returned, so
+// the page-cache budget split across the idle connections still holds at rest.
+func openSQLitePoolWithHeadroom(dsn string, connections, headroom int, pragmas ...string) *sql.DB {
 	db := sql.OpenDB(&sqlitePoolConnector{dsn: dsn, pragmas: pragmas})
-	db.SetMaxOpenConns(connections)
+	db.SetMaxOpenConns(connections + headroom)
 	db.SetMaxIdleConns(connections)
 	db.SetConnMaxIdleTime(sqliteConnIdleTime)
 	return db

@@ -92,6 +92,28 @@ type Outbox[K comparable, V any] struct {
 	closeErr  error
 }
 
+// outboxWriters bounds how many outbox writes are at the database at once.
+// A write queued at the SQLite write gate keeps a pool connection while it
+// waits: behind a long catalogue chunk, dozens of outbox writes held most of
+// the pool and the reads beside them (artwork, search) waited for seconds.
+// The others wait here, without a connection, inside the same timeout, and
+// a write that times out here is contention like one at the gate.
+var outboxWriters = make(chan struct{}, 4)
+
+func (ob *Outbox[K, V]) apply(ctx context.Context, key K, v V) error {
+	select {
+	case outboxWriters <- struct{}{}:
+	default:
+		select {
+		case outboxWriters <- struct{}{}:
+		case <-ctx.Done():
+			return writerWaitError(ctx.Err())
+		}
+	}
+	defer func() { <-outboxWriters }()
+	return ob.o.Apply(ctx, key, v)
+}
+
 // Track completed writes while older direct attempts can still fail.
 type outboxDirect struct {
 	count     int
@@ -190,7 +212,7 @@ func (ob *Outbox[K, V]) Write(ctx context.Context, key K, v V) (queued bool, err
 	ob.mu.Unlock()
 
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ob.o.Timeout)
-	err = ob.o.Apply(actx, key, v)
+	err = ob.apply(actx, key, v)
 	cancel()
 	contention := IsDatabaseWriteContention(err)
 	unavailable := (IsUnavailable(err) || contention) && !closed
@@ -458,7 +480,7 @@ func (ob *Outbox[K, V]) flush(ctx context.Context, closing bool) (result outboxF
 		ob.discard(folded)
 
 		actx, cancel := context.WithTimeout(ctx, ob.o.Timeout)
-		err := ob.o.Apply(actx, key, val)
+		err := ob.apply(actx, key, val)
 		timedOut := errors.Is(actx.Err(), context.DeadlineExceeded)
 		cancel()
 		ob.mu.Lock()

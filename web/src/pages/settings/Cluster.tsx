@@ -2454,10 +2454,6 @@ function JoinTokenDetailDrawer({
       <div ref={focusBodyRef} tabIndex={-1} className="space-y-4 outline-none">
         <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
           <div className="min-w-0">
-            <dt className="text-xs text-fg-muted">{t("Status")}</dt>
-            <dd className="mt-0.5">{TOKEN_STATE[state].label}</dd>
-          </div>
-          <div className="min-w-0">
             <dt className="text-xs text-fg-muted">{t("Created")}</dt>
             <dd className="mt-0.5" title={formatDateTime(token.createdAt)}>
               {relativeTime(token.createdAt)}

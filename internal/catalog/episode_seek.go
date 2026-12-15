@@ -172,10 +172,9 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, jo
 		return nil, err
 	}
 	sqlite := store.DialectOf(c.db) == store.SQLite
-	const sqliteTitles = "catalog_titles e NOT INDEXED CROSS JOIN catalog_titles t NOT INDEXED ON t.key=e.show_key"
 	anchorFrom, anchorWhere, anchorArgs := "catalog_titles e", where, args
 	if sqlite {
-		anchorFrom, anchorWhere, anchorArgs = sqliteTitles, joinedWhere, joinedArgs
+		anchorFrom, anchorWhere, anchorArgs = sqliteEpisodeHistoryTitles, joinedWhere, joinedArgs
 	}
 	var viewed int64
 	var title string
@@ -200,7 +199,7 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, jo
 		if sqlite {
 			// Drive from the viewer/timestamp index and look up both
 			// catalogue rows by rowid using the cold page's predicates.
-			from = "state_watch w" + c.indexedBy(index) + " CROSS JOIN " + sqliteTitles
+			from = "state_watch w" + c.indexedBy(index) + " CROSS JOIN " + sqliteEpisodeHistoryTitles
 			watchWhere = "e.key=w.rating_key AND " + joinedWhere
 			watchArgs = joinedArgs
 		}

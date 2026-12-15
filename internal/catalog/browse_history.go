@@ -4,7 +4,10 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
+
+const sqliteEpisodeHistoryTitles = "catalog_titles e NOT INDEXED CROSS JOIN catalog_titles t NOT INDEXED ON t.key=e.show_key"
 
 // browseHistoryPage puts dated watch history first, followed by never-viewed
 // titles in catalogue order. The history index bounds the first walk to this
@@ -33,7 +36,16 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		if alias == "t" {
 			order += ", t.sort_title ASC"
 		}
-		order += ", " + alias + ".key ASC"
+		key := alias + ".key"
+		if alias == "e" && store.DialectOf(c.db) == store.SQLite {
+			// A cold jump past the watched run uses this join twice: once
+			// to read the page and once to locate the start of unplayed
+			// episodes. Keep both reads on episode and parent rowids.
+			historyJoin = " CROSS JOIN " + sqliteEpisodeHistoryTitles
+			historyLink = "e.key=w.rating_key"
+			key = "w.rating_key"
+		}
+		order += ", " + key + " ASC"
 		fromHistory := " FROM state_watch w" + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where
 		a := append([]any{q.SortViewerID}, args...)
 		if alias != "e" {

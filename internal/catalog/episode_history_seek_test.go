@@ -72,6 +72,7 @@ func TestSQLiteEpisodeHistorySeekUsesRowIDs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			seekFound := false
 			for _, stmt := range stats.Statements() {
 				if !strings.HasPrefix(stmt.SQL, "SELECT e.key, w.last_viewed_at FROM state_watch") || !strings.Contains(stmt.SQL, tc.predicate) {
 					continue
@@ -86,9 +87,34 @@ func TestSQLiteEpisodeHistorySeekUsesRowIDs(t *testing.T) {
 				if strings.Contains(plan, "TEMP B-TREE") {
 					t.Fatalf("history range should use index order: %s", plan)
 				}
+				seekFound = true
+				break
+			}
+			if !seekFound {
+				t.Fatal("continuation did not seek past the watch timestamp")
+			}
+
+			// Offset four has no cached boundary and starts exactly after the
+			// last watched episode. The COUNT determines the unplayed offset.
+			q.Offset, q.Limit = 4, 1
+			request, stats = store.WithQueryStats(ctx)
+			page, err = c.BrowseStoredEpisodes(request, q)
+			if err != nil || len(page.Items) != 1 || page.Items[0].Key != key(5) || page.Total != 5 {
+				t.Fatalf("cold jump to unplayed: %+v, %v", page, err)
+			}
+			for _, stmt := range stats.Statements() {
+				if !strings.HasPrefix(stmt.SQL, "SELECT COUNT(*) FROM state_watch w") {
+					continue
+				}
+				plan := explainPlanLines(t, ctx, c, stmt.SQL, append([]any{viewer}, joinedArgs...)...)
+				for _, want := range []string{"SEARCH w USING COVERING INDEX state_watch_last_viewed", "SEARCH e USING INTEGER PRIMARY KEY", "SEARCH t USING INTEGER PRIMARY KEY"} {
+					if !strings.Contains(plan, want) {
+						t.Fatalf("watch count is missing %q in plan: %s", want, plan)
+					}
+				}
 				return
 			}
-			t.Fatal("continuation did not seek past the watch timestamp")
+			t.Fatal("cold jump did not count the watched run")
 		})
 	}
 }

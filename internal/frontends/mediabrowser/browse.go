@@ -1638,6 +1638,11 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 	}
 	// The experience layer reserves zero for internal unbounded reads.
 	// A count request needs only the total from a bounded first page.
+	// Explicit episode pages can return the requested window without a
+	// catalogue count when the client has opted out of TotalRecordCount.
+	if q.Limit > 0 && slices.Contains(q.Types, frontend.TypeEpisode) {
+		q.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
+	}
 	countOnly := q.Limit == 0
 	offset := q.Offset
 	if countOnly {

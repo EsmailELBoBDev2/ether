@@ -26,13 +26,56 @@ func TestWideRowPreservesPortraitOnWebBundleClients(t *testing.T) {
 		},
 	})
 
-	decodeContainer := func(t *testing.T, body []byte) model.MediaContainer {
+	// Explicit JSON wire structs keep Plex's lowercase "rating" float and
+	// capitalized "Rating" array separate (model.Metadata uses `plex:` tags
+	// only, so Go's case-insensitive json.Unmarshal maps both onto Rating).
+	type wireMeta struct {
+		DisplayImage []model.DisplayImage `json:"DisplayImage"`
+	}
+	type wireItem struct {
+		Thumb          string            `json:"thumb"`
+		Art            string            `json:"art"`
+		Image          []model.Image     `json:"Image"`
+		Rating         *float64          `json:"rating"`
+		AudienceRating *float64          `json:"audienceRating"`
+		Ratings        []model.RatingTag `json:"Rating"`
+	}
+	type wireHub struct {
+		Key      string     `json:"key"`
+		HubKey   string     `json:"hubKey"`
+		Meta     *wireMeta  `json:"Meta"`
+		Metadata []wireItem `json:"Metadata"`
+	}
+	type wireContainer struct {
+		Meta     *wireMeta  `json:"Meta"`
+		Hub      []wireHub  `json:"Hub"`
+		Metadata []wireItem `json:"Metadata"`
+	}
+
+	decodeContainer := func(t *testing.T, body []byte) wireContainer {
 		t.Helper()
-		var wire struct{ MediaContainer model.MediaContainer }
+		var wire struct {
+			MediaContainer wireContainer `json:"MediaContainer"`
+		}
 		if err := json.Unmarshal(body, &wire); err != nil {
 			t.Fatalf("decode response: %v: %s", err, string(body))
 		}
 		return wire.MediaContainer
+	}
+
+	toMetadata := func(item wireItem) model.Metadata {
+		return model.Metadata{
+			Thumb: item.Thumb,
+			Art:   item.Art,
+			Image: item.Image,
+		}
+	}
+
+	toMeta := func(meta *wireMeta) *model.Meta {
+		if meta == nil {
+			return nil
+		}
+		return &model.Meta{DisplayImage: meta.DisplayImage}
 	}
 
 	assertPortrait := func(t *testing.T, label string, item model.Metadata, meta *model.Meta) {
@@ -125,9 +168,9 @@ func TestWideRowPreservesPortraitOnWebBundleClients(t *testing.T) {
 					t.Fatalf("%s: key=%q hubKey=%q wantWide=%t", path, hub.Key, hub.HubKey, client.wantWide)
 				}
 				if client.wantWide {
-					assertLandscape(t, path+" initial", hub.Metadata[0], hub.Meta)
+					assertLandscape(t, path+" initial", toMetadata(hub.Metadata[0]), toMeta(hub.Meta))
 				} else {
-					assertPortrait(t, path+" initial", hub.Metadata[0], hub.Meta)
+					assertPortrait(t, path+" initial", toMetadata(hub.Metadata[0]), toMeta(hub.Meta))
 				}
 
 				refresh := f.get(t, hub.HubKey, hdr...)
@@ -138,10 +181,13 @@ func TestWideRowPreservesPortraitOnWebBundleClients(t *testing.T) {
 				if len(rmc.Metadata) != 1 {
 					t.Fatalf("%s refresh: expected 1 item, got %+v", path, rmc.Metadata)
 				}
+				if rmc.Metadata[0].AudienceRating == nil || len(rmc.Metadata[0].Ratings) == 0 {
+					t.Fatalf("%s refresh: expected PMS scalar audienceRating and Rating array, got audienceRating=%v ratings=%+v", path, rmc.Metadata[0].AudienceRating, rmc.Metadata[0].Ratings)
+				}
 				if client.wantWide {
-					assertLandscape(t, path+" refresh", rmc.Metadata[0], rmc.Meta)
+					assertLandscape(t, path+" refresh", toMetadata(rmc.Metadata[0]), toMeta(rmc.Meta))
 				} else {
-					assertPortrait(t, path+" refresh", rmc.Metadata[0], rmc.Meta)
+					assertPortrait(t, path+" refresh", toMetadata(rmc.Metadata[0]), toMeta(rmc.Meta))
 					// Even if a stale link carries etherWide=1, a portrait-only
 					// client must still receive portrait artwork on refresh.
 					forced := f.get(t, wideShelfURL(hub.HubKey), hdr...)
@@ -152,7 +198,7 @@ func TestWideRowPreservesPortraitOnWebBundleClients(t *testing.T) {
 					if len(fmc.Metadata) != 1 {
 						t.Fatalf("%s forced wide refresh: expected 1 item, got %+v", path, fmc.Metadata)
 					}
-					assertPortrait(t, path+" forced etherWide refresh", fmc.Metadata[0], fmc.Meta)
+					assertPortrait(t, path+" forced etherWide refresh", toMetadata(fmc.Metadata[0]), toMeta(fmc.Meta))
 				}
 			}
 		})

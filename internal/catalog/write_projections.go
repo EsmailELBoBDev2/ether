@@ -33,6 +33,25 @@ DROP TRIGGER catalog_show_episode_ratings_update;
 `+sqliteShowEpisodeCountTriggers(" AND "+sqliteBulkSeasonIdle)+
 		sqliteShowEpisodeRatingTriggers(" AND "+sqliteBulkSeasonIdle))
 	store.RegisterDialect(component, 4, store.Postgres, "SELECT 1;")
+	store.Register(component, 5, "SELECT 1;") // SQLite already guards the write.
+	store.RegisterDialect(component, 5, store.Postgres, `
+CREATE OR REPLACE FUNCTION catalog_refresh_show_added(k BIGINT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+ -- Serialize with other episodes of the same show before reading its dates.
+ PERFORM 1 FROM catalog_titles WHERE key=k AND type='show' FOR UPDATE;
+ WITH refreshed AS MATERIALIZED (
+  SELECT t.key, COALESCE((
+   SELECT e.released_ts FROM catalog_titles e
+   WHERE e.type='episode' AND e.show_key=t.key AND e.release_known=1
+    AND e.released_ts<=EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)
+   ORDER BY e.released_ts DESC LIMIT 1
+  ), t.released_ts) AS added
+  FROM catalog_titles t WHERE t.type='show' AND t.key=k
+ )
+ UPDATE catalog_titles t SET show_added_ts=refreshed.added
+ FROM refreshed WHERE t.key=refreshed.key AND t.show_added_ts IS DISTINCT FROM refreshed.added;
+END $$;
+`)
 	store.RegisterLocalTable(sqliteBulkSeasonGuard)
 }
 

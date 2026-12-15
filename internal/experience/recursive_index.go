@@ -189,7 +189,9 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			if keyRanges && remainingLimit == 0 {
 				bq.Limit = 0
 			}
-			page, err := s.projectedSeasonPage(ctx, v, bq, check, ex.AvailabilityInSQL, library.Virtual)
+			page, err := frontend.PageFilteredChildren(ctx, bq, s.d.Browse, func(ctx context.Context, items []core.Title) ([]core.Title, error) {
+				return s.visibleEpisodes(ctx, v, items, check, ex.AvailabilityInSQL, library.Virtual)
+			})
 			if err != nil {
 				return core.Page{}, true, err
 			}
@@ -270,39 +272,6 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		offset = 0
 	}
 	return core.Page{Items: paging.Slice(items, offset, q.Limit), Total: total, TotalExact: exact}, true, nil
-}
-
-// projectedSeasonPage is used when the stored columns cannot express the
-// visible coordinates or title comparisons. Offset counts only admitted rows.
-// Keep one SQL batch and the requested window in memory while counting.
-func (s *Service) projectedSeasonPage(ctx context.Context, v *core.User, request core.BrowseQuery, check frontend.ItemQuery, availabilityInSQL, virtual bool) (core.Page, error) {
-	query := request
-	query.Offset, query.Limit, query.NoTotal = 0, storedEpisodeBatch, true
-	var result core.Page
-	for {
-		batch, err := s.d.Browse(ctx, query)
-		if err != nil {
-			return core.Page{}, err
-		}
-		kept, err := s.visibleEpisodes(ctx, v, batch.Items, check, availabilityInSQL, virtual)
-		if err != nil {
-			return core.Page{}, err
-		}
-		for _, child := range kept {
-			if result.Total >= request.Offset && len(result.Items) < request.Limit {
-				result.Items = append(result.Items, child)
-			}
-			result.Total++
-		}
-		if len(batch.Items) < query.Limit {
-			result.TotalExact = true
-			return result, nil
-		}
-		if request.NoTotal && len(result.Items) == request.Limit {
-			return result, nil
-		}
-		query.Offset += len(batch.Items)
-	}
 }
 
 func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, parent *core.Title, q frontend.ItemQuery) (core.Page, bool, error) {

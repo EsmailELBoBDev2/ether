@@ -455,6 +455,7 @@ func (a *App) onCollectionRebuilt(ev collections.RebuildEvent) {
 		Added:          ev.Added,
 		Removed:        ev.Removed,
 		DurationMS:     ev.DurationMS,
+		Unchanged:      ev.Added == 0 && ev.Removed == 0,
 	}, events.WithSource("collections"))
 }
 

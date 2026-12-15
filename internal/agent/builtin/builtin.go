@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/auditlog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/problems"
@@ -35,6 +36,7 @@ type Deps struct {
 	Playback               PlaybackService
 	Resolver               ResolverService
 	Logs                   LogService
+	AuditLog               *auditlog.Store
 	Catalog                CatalogService
 	Collections            CollectionService
 	DescribePageCollection func(ctx context.Context, query, mediaType string) (*core.CollectionSpec, error)
@@ -270,6 +272,9 @@ func All(d Deps) []tools.Tool {
 	}
 	out := []tools.Tool{}
 	out = append(out, readTools(d)...)
+	if d.AuditLog != nil {
+		out = append(out, auditLogTool(d.AuditLog))
+	}
 	out = append(out, qualityProfilesTool(d), qualityOrderTool(d))
 	out = append(out, qualityRulesTools(d)...)
 	out = append(out, writeTools(d)...)

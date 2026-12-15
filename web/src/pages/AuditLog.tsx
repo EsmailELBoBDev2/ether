@@ -24,6 +24,7 @@ import type { AuditLogEntry, AuditLogPage } from "../lib/types";
 import { useUrlSearchDraft } from "../lib/useUrlSearchDraft";
 
 const PAGE = 50;
+const COLLECTION_REBUILT = "library.collection.rebuilt";
 
 type AuditPageState = {
   key: string;
@@ -336,6 +337,29 @@ function EntryTime({ entry, full }: { entry: AuditLogEntry; full?: boolean }) {
 
 function entryLabel(entry: AuditLogEntry) {
   switch (entry.action) {
+    case "playback.session.stopped": {
+      const details = entry.details as { stopReason?: string } | null;
+      return details?.stopReason === "failed_start" ? t("Playback didn't start") : entry.label;
+    }
+    case "system.server.started":
+      return t("Server started");
+    case COLLECTION_REBUILT: {
+      const details = entry.details as {
+        added?: number;
+        removed?: number;
+        failed?: boolean;
+      } | null;
+      const name = entry.target || t("Collection");
+      if (details?.failed === true) return t("{name} rebuild failed", { name });
+      if (typeof details?.added === "number" && typeof details.removed === "number") {
+        return t("{name} rebuilt: {added} added, {removed} removed", {
+          name,
+          added: details.added.toLocaleString(getLocale()),
+          removed: details.removed.toLocaleString(getLocale()),
+        });
+      }
+      return entry.label;
+    }
     case "PUT viewers/directory-account":
       return t("Linked a directory account");
     case "DELETE viewers/directory-account":
@@ -362,7 +386,9 @@ function AuditRow({ entry, onOpen }: { entry: AuditLogEntry; onOpen: () => void 
         >
           {entryLabel(entry)}
         </button>
-        {entry.target ? <span className="break-words text-fg-muted"> · {entry.target}</span> : null}
+        {entry.target && entry.action !== COLLECTION_REBUILT ? (
+          <span className="break-words text-fg-muted"> · {entry.target}</span>
+        ) : null}
         {entry.category === "console" ? (
           <Badge variant={methodVariant(entry.action)} className="ml-2 align-middle">
             {entry.action.startsWith("DELETE ") ? t("Removed") : t("Changed")}

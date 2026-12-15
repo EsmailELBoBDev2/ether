@@ -114,7 +114,7 @@ func init() {
 func RegisterSystemSchemas(r *Registry) {
 	mustRegisterBuiltin[SystemServerStartedPayload](r, EventSchema{
 		Type:        EventSystemServerStarted,
-		Label:       "Server Started",
+		Label:       "Server started",
 		Description: "Ether completed startup and began serving traffic.",
 		LegacyNames: []string{"server.started"},
 		Sample: SystemServerStartedPayload{

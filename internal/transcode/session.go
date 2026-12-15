@@ -222,6 +222,7 @@ type sessionInput struct {
 	headerLastFailure     time.Time
 	headerRecovering      bool
 	headerFallbackPending string
+	copyHeaderRecovery    bool // keep UHD HEVC recovery on the normal hardware routes
 	headerRejected        map[string]bool
 
 	// contract is the delivered video a static-header session keeps

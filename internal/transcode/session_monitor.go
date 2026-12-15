@@ -1031,6 +1031,7 @@ func (s *Session) finish(r *run) {
 		}
 	}
 	if !s.liveInput && r.produced == 0 && (deterministicHeaderFailure(stderr) || s.headerFallbackPending == s.input) {
+		s.failErr = fmt.Errorf("ffmpeg header failed: %w: %s", err, tail(stderr, 500))
 		if s.recoverHeaderLocked(r) {
 			return
 		}
@@ -1039,7 +1040,6 @@ func (s *Session) finish(r *run) {
 		}
 		s.headerRejected[s.input] = true
 		s.headerFallbackPending = ""
-		s.failErr = fmt.Errorf("ffmpeg header failed: %w: %s", err, tail(stderr, 500))
 		s.notifyInputFailureLocked(r)
 		return
 	}
@@ -1111,7 +1111,9 @@ func (s *Session) finish(r *run) {
 		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
 		if err := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); err != nil {
 			s.failErr = err
-			if s.m.opts.hardwareOnly && errors.Is(err, errHardwareDevice) {
+			if errors.Is(err, errCopyRecoveryHardware) {
+				s.notifyInputFailureLocked(r)
+			} else if s.m.opts.hardwareOnly && errors.Is(err, errHardwareDevice) {
 				s.retireSessionAsync()
 			}
 		}
@@ -1624,6 +1626,8 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 	// Prevent requests from racing the delayed fallback and starting copies.
 	s.headerRecovering = true
 	s.headerFallbackPending = s.input
+	s.copyHeaderRecovery = true
+	headerErr := s.failErr
 	timer := time.NewTimer(s.headerRecoveryDelayLocked())
 	cancel := s.encoder.cancel
 	s.mu.Unlock()
@@ -1642,7 +1646,8 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 			s.headerRejected = make(map[string]bool)
 		}
 		s.headerRejected[s.input] = true
-		s.failErr = err
+		s.headerFallbackPending = ""
+		s.failErr = errors.Join(headerErr, err)
 		s.notifyInputFailureLocked(r)
 	}
 	return true

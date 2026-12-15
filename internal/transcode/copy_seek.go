@@ -331,6 +331,7 @@ func (m *Manager) continuousCopyOriginFor(ctx context.Context, ffprobe string, s
 		}
 		args = append(args, inputSafetyArgs(s.Input, false)...)
 		args = append(args, httpInputArgs(s.Input, false)...)
+		args = appendMP4SeekArgs(args, s)
 		args = appendInputHeaders(args, s.commandHeaders())
 		// A demuxer may seek earlier than from; allow one extra window so a
 		// later keyframe before the target is not accidentally omitted.

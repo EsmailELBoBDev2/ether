@@ -912,6 +912,17 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if toneMapQualityLift && !measuredRealTimeToneMap(hw, spec) && !autoQualityChanged(spec.Decision.Reason) {
 		return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy)
 	}
+	// Apply the guard after normal route selection so a compatible GPU can
+	// still recover the copy, including one on an alternate device. A busy
+	// or incompatible route must not silently turn into a software UHD encode.
+	if s.copyHeaderRecovery && spec.Decision.EncodesVideo(s.info) && spec.Decision.VideoCodec == "hevc" {
+		if _, hardware := spec.videoEncoder(); !hardware {
+			picture := planPicture(spec, s.info.Video(), "hevc")
+			if picture.w > 1920 || picture.h > 1080 {
+				return errCopyRecoveryHardware
+			}
+		}
+	}
 	if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(s.info) {
 		if _, hwEnc := spec.videoEncoder(); !hwEnc {
 			return fmt.Errorf("%w: hardware video encoder required: %w", errHardwareDevice, core.ErrNotAvailable)

@@ -16,15 +16,32 @@ import (
 )
 
 const (
-	maxAccountPause          = maxBackoff
-	blockedHashTTL           = 7 * 24 * time.Hour
-	defaultRDAddSpacing      = 20 * time.Second
+	maxAccountPause     = maxBackoff
+	blockedHashTTL      = 7 * 24 * time.Hour
+	defaultRDAddSpacing = 20 * time.Second
+	// rdAddDeclineRecentWindow ends a Real-Debrid add wait ladder that saw
+	// no refusal for this long: the next refusal starts again at the first
+	// wait.
 	rdAddDeclineRecentWindow = 2 * time.Hour
-	rdAddDeclineRecords      = 32
-	rdAddDeclineRecordsMax   = 256
+	// rdAddMarkNewDay is how long after the refusal that set a release's
+	// mark another refusal of it counts as a later day and lengthens it.
+	rdAddMarkNewDay = 12 * time.Hour
+	// rdAddMarkMemory is how long a release's refusal history is kept
+	// after the refusal that last set its mark: the longest mark plus a day.
+	rdAddMarkMemory = blockedHashTTL + 24*time.Hour
+	// rdAddMarkRecords bounds the per-account refusal history.
+	rdAddMarkRecords = 256
 )
 
-var defaultRDAddHoldSteps = [...]time.Duration{5 * time.Minute, 15 * time.Minute, time.Hour}
+// defaultRDAddHoldSteps are the waits after a Real-Debrid add refusal: the
+// first after a refusal with the account open, the next ones after each
+// refused first try once a wait ended. The last one repeats.
+var defaultRDAddHoldSteps = [...]time.Duration{2 * time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+// rdAddMarkTTLs are how long a release whose refusal started a wait is not
+// asked again: a few hours, then a day and a week when it is refused again
+// on later days.
+var rdAddMarkTTLs = [...]time.Duration{6 * time.Hour, 24 * time.Hour, blockedHashTTL}
 
 type accountPaces struct {
 	mu         sync.Mutex
@@ -70,6 +87,7 @@ type accountPacer struct {
 	identity, kind                                  string
 	label                                           atomic.Pointer[string]
 	now                                             func() time.Time
+	rdNow                                           func() time.Time // Real-Debrid add waits and marks; tests set it
 	answers                                         *answerStore
 	learned                                         *lru.Cache[answerKey, learnedAnswer]
 	acquiring                                       map[string]chan struct{}
@@ -121,7 +139,21 @@ func (p *accountPacer) clock() time.Time {
 	return p.now()
 }
 
-func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), error) {
+// Capture the account generations and priority at admission. A response can
+// arrive after another request started a wait or a warm-up became a Play.
+type admission struct {
+	generation uint64
+	waitUntil  time.Time
+	duringWait bool
+	background bool
+}
+
+func rdBackgroundLane(l lane.Lane) bool {
+	return l == lane.Background || l == lane.BackgroundKept || l == lane.Prepare
+}
+
+func (p *accountPacer) reserve(ctx context.Context, add bool) (admission, func(), error) {
+	var slot admission
 	// The lane is read before p.mu is taken and before lowPriority, and the
 	// shadow reports after p.mu is released: a Play promoting a warm-up while
 	// this call waits for the lock shows as a difference without the
@@ -130,10 +162,11 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 	defer func() { shadowWait(lane.SiteReserve, read, kindClass(p.kind), background) }()
 	p.mu.Lock()
 	background = lowPriority(ctx)
+	slot.background = background || rdBackgroundLane(read.Lane)
 	if background {
 		defer p.mu.Unlock()
 		if err := ctx.Err(); err != nil {
-			return 0, nil, err
+			return admission{}, nil, err
 		}
 		now := p.clock()
 		waiting := p.waiting
@@ -141,29 +174,30 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 			waiting -= p.spacingWaiters
 		}
 		if now.Before(p.until) {
-			return 0, nil, fmt.Errorf("%w: %w", p.throttleErrorAt(p.until), core.ErrBudgetExhausted)
+			return admission{}, nil, fmt.Errorf("%w: %w", p.throttleErrorAt(p.until), core.ErrBudgetExhausted)
 		}
 		if waiting > 0 || p.foreground > 0 || p.background > 0 {
-			return 0, nil, core.ErrBudgetExhausted
+			return admission{}, nil, core.ErrBudgetExhausted
 		}
 		p.background++
-		next, err := p.reserveSlot(ctx, time.Now(), add, true)
+		next, err := p.reserveSlot(ctx, time.Now(), add, true, &slot)
 		p.background--
 		if err != nil {
-			return 0, nil, err
+			return admission{}, nil, err
 		}
 		if err := ctx.Err(); err != nil {
-			return 0, nil, err
+			return admission{}, nil, err
 		}
 		waiting = p.waiting
 		if !add {
 			waiting -= p.spacingWaiters
 		}
 		if !next.IsZero() || waiting > 0 || p.foreground > 0 || p.clock().Before(p.until) {
-			return 0, nil, core.ErrBudgetExhausted
+			return admission{}, nil, core.ErrBudgetExhausted
 		}
 		p.background++
-		return p.generation, func() {
+		slot.generation = p.generation
+		return slot, func() {
 			p.mu.Lock()
 			p.background--
 			p.mu.Unlock()
@@ -176,29 +210,30 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 	}()
 	for {
 		if err := ctx.Err(); err != nil {
-			return 0, nil, err
+			return admission{}, nil, err
 		}
 		now := p.clock()
 		if now.Before(p.until) {
-			return 0, nil, p.throttleErrorAt(p.until)
+			return admission{}, nil, p.throttleErrorAt(p.until)
 		}
 		var deferred error
 		if add && p.pacesRDAdds() {
 			deferred = core.ErrDebridAddPaced
 		}
-		next, err := p.reserveSlot(ctx, time.Now(), add, false)
+		next, err := p.reserveSlot(ctx, time.Now(), add, false, &slot)
 		if err != nil {
-			return 0, nil, err
+			return admission{}, nil, err
 		}
 		if err := ctx.Err(); err != nil {
-			return 0, nil, err
+			return admission{}, nil, err
 		}
 		if p.clock().Before(p.until) {
 			continue
 		}
 		if next.IsZero() {
 			p.foreground++
-			return p.generation, func() {
+			slot.generation = p.generation
+			return slot, func() {
 				p.mu.Lock()
 				p.foreground--
 				p.mu.Unlock()
@@ -208,7 +243,7 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 			deferred = p.throttleErrorAt(time.Time{})
 		}
 		if deadline, ok := core.DebridPlaybackDeadline(ctx); ok && !next.Before(deadline) {
-			return 0, nil, deferred
+			return admission{}, nil, deferred
 		}
 		spacingWait := deferred == core.ErrDebridAddPaced
 		if spacingWait {
@@ -221,10 +256,10 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 			p.spacingWaiters--
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, deferred
+			return admission{}, nil, deferred
 		}
 		if err != nil {
-			return 0, nil, err
+			return admission{}, nil, err
 		}
 	}
 }
@@ -346,7 +381,8 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	if add && !addAllowed(ctx, lane.SitePacedAdd, kindClass(p.kind)) {
 		return zero, errBackgroundUndecided
 	}
-	generation, release, err := p.reserve(ctx, add)
+	slot, release, err := p.reserve(ctx, add)
+	r.slot = slot
 	if err != nil {
 		return zero, err
 	}
@@ -361,7 +397,7 @@ func pacedCall[T any](ctx context.Context, p *accountPacer, r apiRequest, add bo
 	if !errors.As(err, &httpLimit) {
 		p.noteLimit(false)
 	}
-	until, started := p.throttle(generation, delay)
+	until, started := p.throttle(slot.generation, delay)
 	release()
 	if !until.IsZero() && p.onPause != nil {
 		p.onPause(p, until, started)

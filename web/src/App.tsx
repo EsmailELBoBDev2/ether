@@ -1069,7 +1069,7 @@ export default function App() {
               </ExplainProvider>
               {location.pathname !== "/me" && animation ? <BrandSplash ready={ready} /> : null}
               <UpdateReady bootVersion={bootVersion} />
-              <Toaster richColors closeButton position="top-center" />
+              <Toaster richColors closeButton position="bottom-right" />
             </UiLinkProvider>
           </ThemeProvider>
         </DocumentTitleProvider>

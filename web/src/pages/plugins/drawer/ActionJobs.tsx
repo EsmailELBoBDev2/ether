@@ -121,7 +121,7 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                 {stoppedForUpdate ? (
                   <p className="text-xs text-fg-muted">
                     {job.resumesAfterUpdate
-                      ? t("Stopped for plugin update · resumes after the update")
+                      ? t("Stopped · resumes after the update")
                       : t("Stopped for plugin update")}
                   </p>
                 ) : job.failure ? (

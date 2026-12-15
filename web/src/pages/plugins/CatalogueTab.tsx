@@ -97,6 +97,7 @@ export function CatalogueTab({
   const [shadow, setShadow] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<{ id: string; version?: string } | null>(null);
   const [installErr, setInstallErr] = useState<string | null>(null);
 
   const loadCatalogue = useCallback(async (quiet = false, signal?: AbortSignal) => {
@@ -210,7 +211,14 @@ export function CatalogueTab({
     };
   }, [selected]);
 
+  useEffect(() => {
+    if (!updateStatus) return;
+    const timeout = window.setTimeout(() => setUpdateStatus(null), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [updateStatus]);
+
   const openEntry = (entry: CatalogueEntry) => {
+    setUpdateStatus(null);
     setSelected(entry);
     setViewers([]);
     setFolders([]);
@@ -260,6 +268,7 @@ export function CatalogueTab({
   const handleUpdate = async () => {
     if (!selected?.updateAvailable || updating) return;
     const { id, name } = selected;
+    setUpdateStatus(null);
     setUpdating(true);
     try {
       const check = await apiFetch<{
@@ -270,7 +279,7 @@ export function CatalogueTab({
       }>(`/plugins/${encodeURIComponent(id)}/update/check`, { method: "POST" });
       if (!check.updateAvailable) {
         await loadCatalogue(true);
-        toast.success(t("{name} is up to date", { name }));
+        setUpdateStatus({ id });
         return;
       }
       if (
@@ -285,7 +294,7 @@ export function CatalogueTab({
       invalidateRegistry();
       onUpdated();
       await loadCatalogue(true);
-      toast.success(t("Updated {name}", { name }));
+      setUpdateStatus({ id, version: check.version });
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -637,6 +646,13 @@ export function CatalogueTab({
                       v{selected.latestVersion}
                     </span>
                   ) : null}
+                  <span role="status" className="text-xs text-fg-muted empty:sr-only">
+                    {updateStatus?.id === selected.id
+                      ? updateStatus.version
+                        ? t("Updated to {version}", { version: updateStatus.version })
+                        : t("{name} is up to date", { name: selected.name })
+                      : null}
+                  </span>
                 </div>
                 <p className="mt-1 text-xs text-fg-muted">{selected.summary}</p>
                 {selected.description ? (

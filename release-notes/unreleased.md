@@ -33,6 +33,7 @@
 - Live streams start at a keyframe, viewers on the same channel no longer slow each other down, and live audio stays in sync, thanks to @needforseed1 (#1534).
 - IPTV channels whose video arrives late are detected correctly, and a failed preview says why, thanks to @needforseed1 (#1533).
 - Live TV SDR calibration is kept per piece of hardware and survives upgrades.
+- Previews a viewer abandons are no longer counted as failures, scheduled previews are checked on the node that runs Live TV, IPTV channels without listings show "No guide information" in Plex, and a provider refusing a channel shows a plain "channel unavailable" with the real reason in History.
 
 ## Search
 
@@ -101,6 +102,7 @@
 - Cache › Library shows one row per title with its releases in a drawer, and release health comes from real playback. Playback removes debrid items it added but did not play.
 - The audit log leaves out routine guide, playback and unchanged collection events, shows collection changes, and labels failed playback starts and server starts.
 - Title drawers keep their actions in the header and ⋯ menu, posters no longer carry their own watchlist buttons, tags show their contents with Edit tags in the ⋯ menu, and Poster Studio's tabs fit on one row.
+- Backups record the Ether version they came from, in the file name and in Backups, recovery, the owner API and MCP, and restoring a backup from a newer Ether warns first.
 
 ## Server
 

@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/go-chi/chi/v5"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/go-chi/chi/v5"
 )
 
 // Router must be owner authenticated. Previews pass through the same generator
@@ -23,6 +25,21 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 	r.Get("/presets", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, max-age=300")
 		reply(w, map[string]any{"presets": Presets()})
+	})
+	r.Get("/poster-sources", func(w http.ResponseWriter, r *http.Request) {
+		if s.o.PosterSources == nil {
+			http.Error(w, "Poster sources unavailable", 503)
+			return
+		}
+		reply(w, s.o.PosterSources(r.Context()))
+	})
+	r.Get("/rating-sources", func(w http.ResponseWriter, r *http.Request) {
+		sources, err := s.ratingSources(r.Context())
+		if err != nil {
+			http.Error(w, "Rating sources unavailable", 500)
+			return
+		}
+		reply(w, sources)
 	})
 	r.Get("/settings", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.Settings(r.Context())
@@ -211,7 +228,10 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 	r.Get("/explain/{key}", preview)
 	r.Get("/badge-sets", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		reply(w, map[string]any{"sets": s.PluginBadgeSets(r.Context())})
+		sets := slices.DeleteFunc(s.PluginBadgeSets(r.Context()), func(set PluginBadgeSet) bool {
+			return set.RatingMark != ""
+		})
+		reply(w, map[string]any{"sets": sets})
 	})
 	r.Get("/cache", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")

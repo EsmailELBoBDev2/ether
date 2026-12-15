@@ -384,6 +384,8 @@ const (
 
 // PosterBadgeSetMeta declares one poster overlay badge set contributed by a plugin (#594).
 type PosterBadgeSetMeta struct {
+	// RatingMark opts into poster ratings. Push a single value/scale label per title.
+	RatingMark  string `json:"ratingMark,omitempty"`
 	Key         string `json:"key"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`

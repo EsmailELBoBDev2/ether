@@ -77,6 +77,7 @@ export type Overlays = {
   quality: boolean;
   ratings: boolean;
   ratingStyle: "sources" | "combined";
+  ratingSources: string[] | null;
   details: boolean;
   personalize: boolean;
   localize: boolean;
@@ -114,6 +115,7 @@ export const normalizeOverlays = (s: Partial<Overlays>): Overlays => ({
   ...s,
   episodeBadges: s.episodeBadges ?? true,
   ageRating: s.ageRating ?? true,
+  ratingSources: Array.isArray(s.ratingSources) ? [...s.ratingSources] : null,
   ratingStyle: s.ratingStyle === "combined" ? "combined" : "sources",
   style: s.style || "glass",
   position: s.position || "bottom",

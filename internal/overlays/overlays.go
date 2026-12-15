@@ -44,6 +44,7 @@ type Settings struct {
 	Status            bool        `json:"status"`
 	Quality           bool        `json:"quality"`
 	Ratings           bool        `json:"ratings"`
+	RatingSources     []string    `json:"ratingSources"`
 	RatingStyle       string      `json:"ratingStyle"`
 	Details           bool        `json:"details"`
 	Personalize       bool        `json:"personalize"`
@@ -121,17 +122,20 @@ type Options struct {
 	MemoryCacheBytes int64
 	DiskCacheBytes   int64
 	// RenderConcurrency bounds CPU-heavy cold work (default 2, maximum 16).
-	RenderConcurrency int
-	Images            ImageSource
-	Allowed           func(*core.User, *core.Title) bool
-	Facts             func(context.Context, *core.User, *core.Title) Facts
-	FactsFor          func(context.Context, *core.User, *core.Title, bool, bool) Facts
-	PreparePage       func(context.Context, *core.User, []core.Title, bool, bool) context.Context
-	Ratings           *ratings.Service
-	Taste             func(context.Context, *core.User) []string
-	Now               func() time.Time
-	Variants          func(context.Context, *core.Title, string) (Artwork, error)
-	PluginBadges      func(context.Context) []PluginBadgeSet
+	RenderConcurrency  int
+	Images             ImageSource
+	Allowed            func(*core.User, *core.Title) bool
+	Facts              func(context.Context, *core.User, *core.Title) Facts
+	FactsFor           func(context.Context, *core.User, *core.Title, bool, bool) Facts
+	PreparePage        func(context.Context, *core.User, []core.Title, bool, bool) context.Context
+	PosterSources      func(context.Context) PosterSources
+	OwnerPosterVersion func(*core.Title) string
+	CatalogueRatings   func() bool
+	Ratings            *ratings.Service
+	Taste              func(context.Context, *core.User) []string
+	Now                func() time.Time
+	Variants           func(context.Context, *core.Title, string) (Artwork, error)
+	PluginBadges       func(context.Context) []PluginBadgeSet
 }
 type Service struct {
 	db         *sql.DB
@@ -519,6 +523,11 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
+	}
+	if s.o.OwnerPosterVersion != nil {
+		if stamp := s.o.OwnerPosterVersion(t); stamp != "" {
+			parts = append(parts, stamp)
+		}
 	}
 	raw, _ := json.Marshal(parts)
 	hash := sha256.Sum256(raw)

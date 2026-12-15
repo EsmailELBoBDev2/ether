@@ -1084,6 +1084,9 @@ func validateContributes(m Manifest, add func(string, string)) {
 	}
 	seenBadgeSets := map[string]bool{}
 	for i, pb := range c.PosterBadges {
+		if pb.RatingMark != "" && !ratingMarkRe.MatchString(pb.RatingMark) {
+			add(fmt.Sprintf("ether.contributes.posterBadges[%d].ratingMark", i), "must be a short source mark")
+		}
 		base := fmt.Sprintf("ether.contributes.posterBadges[%d]", i)
 		if !posterBadgeKeyRe.MatchString(pb.Key) || seenBadgeSets[pb.Key] {
 			add(base+".key", "must be a unique key matching ^[a-z][a-z0-9_]{0,31}$")

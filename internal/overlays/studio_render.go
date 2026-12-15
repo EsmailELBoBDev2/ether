@@ -629,8 +629,12 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 			bottomReserve = sc(70)
 		}
 	}
+	overflow, err := s.planRatingOverflow(w, &elements, cfg, scale)
+	if err != nil {
+		return err
+	}
 	if cfg.ArtworkMode == ArtworkModeTextless && len(logoBytes) > 0 {
-		paintClearlogo(dst, logoBytes, cfg.LogoSize, bottomReserve, scale)
+		paintClearlogo(dst, logoBytes, cfg.LogoSize, bottomReserve+len(overflow)*sc(25), scale)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -653,6 +657,21 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 
 	// 5. Bottom ratings & details zone (content rating omitted if already in top corner).
 	if cfg.Ratings || cfg.Details {
+		if len(overflow) > 0 {
+			face, err := s.renderFace(math.Max(12, 17*scale))
+			if err != nil {
+				return err
+			}
+			defer face.Close()
+			margin, rowH := sc(22), sc(25)
+			y := h - bottomReserve - len(overflow)*rowH
+			for _, line := range overflow {
+				rect := image.Rect(margin, y, w-margin, y+rowH)
+				rounded(dst, rect, sc(6), color.NRGBA{R: tint.R, G: tint.G, B: tint.B, A: 220})
+				drawLeftText(dst, face, line, margin+sc(10), rect, color.NRGBA{R: 248, G: 249, B: 251, A: 255})
+				y += rowH
+			}
+		}
 		switch cfg.RatingLayout {
 		case RatingLayoutFrostedBar:
 			return s.paintFrostedBar(dst, elements, cfg, tint, scoreColor, topPlan.showsAge, scale)
@@ -670,6 +689,48 @@ func (s *Service) paintStudio(ctx context.Context, dst *image.RGBA, elements Pos
 		}
 	}
 	return nil
+}
+
+// planRatingOverflow keeps long source lists readable in layouts with one
+// footer line. The last line shares the existing footer with title details.
+func (s *Service) planRatingOverflow(width int, elements *PosterElements, cfg Settings, scale float64) ([]string, error) {
+	if !cfg.Ratings || cfg.RatingSources == nil || len(elements.RatingLabels) < 2 {
+		return nil, nil
+	}
+	switch cfg.RatingLayout {
+	case RatingLayoutFrostedBar, RatingLayoutScoreBar, RatingLayoutMinimalist, RatingLayoutClean:
+	default:
+		return nil, nil
+	}
+	face, err := s.renderFace(math.Max(16, 25*scale))
+	if err != nil {
+		return nil, err
+	}
+	defer face.Close()
+
+	// Reserve space for the widest footer details (year, runtime and age).
+	last := len(elements.RatingLabels) - 1
+	for last > 0 && font.MeasureString(face, strings.Join(elements.RatingLabels[last-1:], " · ")).Ceil() <= width-int(185*scale) {
+		last--
+	}
+	if last == 0 {
+		return nil, nil
+	}
+	var rows []string
+	row := ""
+	for _, label := range elements.RatingLabels[:last] {
+		if row == "" {
+			row = label
+		} else if joined := row + " · " + label; font.MeasureString(face, joined).Ceil() <= width-int(64*scale) {
+			row = joined
+		} else {
+			rows = append(rows, row)
+			row = label
+		}
+	}
+	rows = append(rows, row)
+	elements.RatingLabels = elements.RatingLabels[last:]
+	return rows, nil
 }
 
 func paintStudioVignette(dst *image.RGBA, base color.NRGBA) {
@@ -1157,9 +1218,8 @@ func (s *Service) paintCleanRating(dst *image.RGBA, elements PosterElements, cfg
 	return nil
 }
 
-// studioPillRow plans a strictly single-row bottom strip of rating (and optional
-// detail) pills for cinema_glass and spotlight_solid so pills never stack into
-// multi-row walls covering the poster.
+// Studio pills keep the original single-row layout for legacy settings.
+// An explicit source list can wrap to keep every selected score visible.
 type studioPillItem struct {
 	text string
 	rect image.Rectangle
@@ -1194,7 +1254,7 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		baseFont = 12.5
 	}
 
-	// Try normal then progressively more compact single-row scales before dropping overflow pills.
+	// Try normal then progressively more compact scales to fit the pills.
 	var bestItems []studioPillItem
 	var bestFS float64
 	var bestPadX, bestMarker int
@@ -1218,8 +1278,12 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		for _, label := range labels {
 			pw := font.MeasureString(face, label).Ceil() + 2*padX + markerW
 			if x+pw > w-margin {
-				allFit = false
-				break
+				if cfg.RatingSources == nil || pw > maxRowW {
+					allFit = false
+					break
+				}
+				x = margin
+				y += pillH + gap
 			}
 			items = append(items, studioPillItem{
 				text: label,
@@ -1228,6 +1292,12 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 			x += pw + gap
 		}
 		face.Close()
+		// Lay out the explicit order from the top of the strip, then anchor
+		// the last row at the bottom of the poster.
+		offset := h - margin - pillH - y
+		for i := range items {
+			items[i].rect = items[i].rect.Add(image.Pt(0, offset))
+		}
 		if len(items) > len(bestItems) {
 			bestItems, bestFS, bestPadX, bestMarker = items, fs, padX, markerW
 		}

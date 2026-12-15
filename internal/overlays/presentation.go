@@ -57,14 +57,14 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 			f = s.o.Facts(ctx, u, t)
 		}
 	}
-	var scores []ratings.Badge
-	if cfg.Enabled && cfg.Ratings {
-		scores = s.posterRatings(ctx, t)
-	}
 	sets := s.PluginBadgeSets(ctx)
 	var pluginLabels map[string][]string
 	if cfg.Enabled && len(sets) > 0 {
 		pluginLabels = s.pluginBadgeLabelsForTitle(ctx, t, cfg, sets)
+	}
+	var scores []ratings.Badge
+	if cfg.Enabled && cfg.Ratings {
+		scores = s.posterRatings(ctx, t, cfg.RatingSources, sets, pluginLabels)
 	}
 	return posterPlan(t, cfg, s.o.Now(), f, scores, sets, pluginLabels, lang)
 }
@@ -218,6 +218,9 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	add("details", cfg.Details, details, "Year, runtime and content rating from the catalogue", "No catalogue details available")
 	var allPluginLabels []string
 	for _, ps := range pluginSets {
+		if ps.RatingMark != "" {
+			continue
+		}
 		layerKey := ps.LayerKey
 		if layerKey == "" {
 			layerKey = "plugin:" + ps.PluginID + ":" + ps.Key
@@ -272,7 +275,11 @@ func formatRatings(selected []ratings.Badge, cfg Settings) ([]string, string) {
 	}
 	scores := make([]string, 0, len(selected))
 	for _, b := range selected {
-		label := fmt.Sprintf("%s %.1f", strings.ToUpper(b.Source), b.Value)
+		name := strings.ToUpper(b.Source)
+		if cfg.RatingSources != nil {
+			name = ratingMark(b)
+		}
+		label := fmt.Sprintf("%s %.1f", name, b.Value)
 		if !cfg.HideDenominator {
 			label += fmt.Sprintf("/%.0f", b.Scale)
 		}
@@ -305,7 +312,7 @@ func formatStudioRatings(selected []ratings.Badge, cfg Settings) ([]string, stri
 // posterRatings honors the selected sources in slot order, rather than provider
 // response order. None disables a slot; a missing selected source only falls
 // back to the honestly labelled catalogue score when the owner permits it.
-func (s *Service) posterRatings(ctx context.Context, t *core.Title) []ratings.Badge {
+func (s *Service) posterRatings(ctx context.Context, t *core.Title, selected []string, sets []PluginBadgeSet, labels map[string][]string) []ratings.Badge {
 	catalogue := ratingkit.CatalogueBadge(t)
 	var cfg ratings.Settings
 	var badges []ratings.Badge
@@ -322,6 +329,13 @@ func (s *Service) posterRatings(ctx context.Context, t *core.Title) []ratings.Ba
 				return nil
 			}
 		}
+	}
+	if selected != nil {
+		badges = ratings.CanonicalBadges(badges)
+		if catalogue != nil {
+			badges = append([]ratings.Badge{*catalogue}, badges...)
+		}
+		return selectPosterRatings(selected, append(badges, pluginRatings(sets, labels)...))
 	}
 	if !cfg.Enabled {
 		if catalogue != nil {

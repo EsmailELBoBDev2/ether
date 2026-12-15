@@ -520,7 +520,7 @@ func studioRatingSourceName(source string) string {
 // 100-point scales render as integer percentages ("RT 94%"), while 10-point
 // and 5-point scales render compactly ("IMDb 7.2", "LB 4.1").
 func formatStudioRatingBadge(b ratings.Badge, hideDenom bool) string {
-	name := studioRatingSourceName(b.Source)
+	name := ratingMark(b)
 	if b.Scale == 100 {
 		return fmt.Sprintf("%s %.0f%%", name, math.Round(b.Value))
 	}

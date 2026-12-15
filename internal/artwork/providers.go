@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -33,6 +34,11 @@ func (im *Images) posterSettings() config.Posters {
 }
 func (im *Images) PosterVersion() string {
 	p := im.posterSettings()
+	if im.o.Posters != nil {
+		if settings := im.o.Posters(); len(settings.Order) > 0 {
+			return strconv.FormatUint(settings.Generation, 10)
+		}
+	}
 	if !p.Enabled {
 		return ""
 	}
@@ -50,7 +56,45 @@ func (im *Images) PosterGeneration() uint64 {
 // GetPoster never sends provider URLs to a client. Missing IDs, unsupported
 // title kinds and provider failures use the original catalogue artwork.
 func (im *Images) GetPoster(ctx context.Context, t *core.Title, fallback string, w int) ([]byte, string, error) {
-	p := im.posterSettings()
+	if im.o.Posters != nil && t != nil && (t.Type == core.TypeMovie || t.Type == core.TypeShow) {
+		cfg := im.o.Posters().Normalize()
+		if len(cfg.Order) > 0 {
+			bounded, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			accounts := cfg.Accounts.Entries()
+			for _, source := range cfg.Order {
+				if bounded.Err() != nil {
+					break
+				}
+				var data []byte
+				var ct string
+				var err error
+				if accounts[source] != nil {
+					cfg.Source = source
+					data, ct, err = im.readPosterAccount(bounded, cfg.Selected(), t, w)
+				} else if im.o.OtherPoster != nil {
+					data, ct, err = im.o.OtherPoster(bounded, source, t, fallback, w)
+				}
+				if err == nil && len(data) > 0 {
+					return data, ct, nil
+				}
+			}
+			data, ct, err := im.GetCatalogPoster(ctx, t, fallback, "", w)
+			if err != nil && im.o.GeneratedPoster != nil {
+				if generated, generatedType, genErr := im.o.GeneratedPoster(ctx, t, w); genErr == nil {
+					return generated, generatedType, nil
+				}
+			}
+			return data, ct, err
+		}
+	}
+	if data, ct, err := im.readPosterAccount(ctx, im.posterSettings(), t, w); err == nil {
+		return data, ct, nil
+	}
+	return im.GetCatalogPoster(ctx, t, fallback, "", w)
+}
+
+func (im *Images) readPosterAccount(ctx context.Context, p config.Posters, t *core.Title, w int) ([]byte, string, error) {
 	if p.Enabled && p.Validate() == nil {
 		if raw, ok := providerURL(p, t); ok {
 			original, err := im.providerOriginal(ctx, raw, p.Generation)
@@ -77,7 +121,7 @@ func (im *Images) GetPoster(ctx context.Context, t *core.Title, fallback string,
 			}
 		}
 	}
-	return im.GetCatalogPoster(ctx, t, fallback, "", w)
+	return nil, "", errProvider
 }
 
 func providerURL(p config.Posters, t *core.Title) (string, bool) {

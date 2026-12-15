@@ -62,6 +62,13 @@ func normalizeSettings(v Settings) Settings {
 }
 
 func validateSettings(v Settings) error {
+	seen := make(map[string]bool, len(v.RatingSources))
+	for _, id := range v.RatingSources {
+		if id == "" || len(id) > 256 || seen[id] {
+			return errors.New("choose distinct rating sources")
+		}
+		seen[id] = true
+	}
 	switch v.RatingStyle {
 	case "sources", "combined":
 	default:
@@ -155,7 +162,10 @@ func (s *Service) paintBadges(dst *image.RGBA, labels []string, cfg Settings) er
 	}
 	var badges []badge
 	x, row := margin, 0
-	for _, label := range labels[:min(len(labels), 6)] {
+	if cfg.RatingSources == nil {
+		labels = labels[:min(len(labels), 6)]
+	}
+	for _, label := range labels {
 		label = strings.Map(func(r rune) rune {
 			if r < 32 {
 				return -1
@@ -271,6 +281,15 @@ func (s *Service) SampleContext(ctx context.Context, cfg Settings) ([]byte, stri
 	fixture := core.Title{Type: core.TypeShow, Year: 2025, Runtime: 48 * time.Minute, ContentRating: "TV-14"}
 	facts := Facts{NewSeason: true, Width: 3840, Height: 2160, HDR: true}
 	scores := []ratings.Badge{{Source: "imdb", Value: 8.6, Scale: 10}}
+	if cfg.RatingSources != nil {
+		if registry, err := s.ratingSources(ctx); err == nil {
+			scores = nil
+			for _, source := range registry.Sources {
+				scores = append(scores, ratings.Badge{Source: source.ID, Mark: source.Mark, Value: 8.6, Scale: 10})
+			}
+			scores = selectPosterRatings(cfg.RatingSources, scores)
+		}
+	}
 	plan := posterPlan(&fixture, cfg, time.Time{}, facts, scores, nil, nil, "en-US")
 	if cfg.UsesStudioCompositor() {
 		if !plan.Elements.hasVisualContent(cfg, false) && len(plan.Labels) == 0 {

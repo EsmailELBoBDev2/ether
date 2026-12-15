@@ -391,9 +391,8 @@ func (s *Service) QueueRecord(ctx context.Context, p *core.PlaySession, ended bo
 }
 
 // Record observes a playback session and upserts the history row of the
-// viewing it belongs to (viewing.go): sessions of one viewer, client and
-// title within the play-session window share a row, and a row is written
-// only once media was delivered or the attempt failed. On a clustered node
+// viewing it belongs to (viewing.go). Related sessions can share a row,
+// which is written once media was delivered or the attempt failed. On a clustered node
 // a record the database cannot take is held and written when it is back.
 func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
 	if p == nil || p.ID == "" || (problem == "" && unreportedInfuseRead(p)) {

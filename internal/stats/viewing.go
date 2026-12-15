@@ -14,12 +14,15 @@ import (
 // probes, a decision and a start, and reopen after a seek, a track change
 // or a stalled read. Each of those may prepare its own playback session.
 // A viewing coalesces the sessions of one viewer, client and title that
-// open within viewingWindow of its last activity into a single row, and a
-// row is written only once the viewing has delivered media or failed.
+// open within viewingWindow of its last activity into a single row unless
+// a separate failed attempt breaks continuity. A row is written only once
+// the viewing has delivered media or failed.
 const (
 	// viewingWindow is the play-session window: a session that opens this
 	// soon after the viewing's last activity continues it.
 	viewingWindow = 5 * time.Minute
+	// Match the event bus retry window, anchored to the first failure.
+	refusalWindow = 45 * time.Second
 	// viewingMinBytes is delivered media that proves a viewing rather than a
 	// probe. Container probes read headers, cues and a few range bytes; a
 	// second of any real stream is larger.
@@ -41,6 +44,7 @@ type viewingKey struct {
 	archive  core.PlaybackArchive
 	mvGroup  string
 	mvTile   int
+	refusal  bool
 }
 
 func makeViewingKey(p core.PlaySession) viewingKey {
@@ -66,6 +70,11 @@ func makeViewingKey(p core.PlaySession) viewingKey {
 	} else if k.key == 0 {
 		k.channel = p.TitleName
 	}
+	return k
+}
+
+func refusalKey(k viewingKey) viewingKey {
+	k.refusal = true
 	return k
 }
 
@@ -201,7 +210,6 @@ type viewing struct {
 	start            viewingStart
 	problem          bool
 	written          bool
-	refusalOnly      bool
 	latest           playSnapshot
 	pendingStops     map[string]uint64
 	persistedVersion uint64
@@ -213,6 +221,30 @@ func (v *viewing) totals() viewingPart {
 		t = t.add(p)
 	}
 	return t
+}
+
+func (v *viewing) startedPlayback() bool {
+	return v.start.pictured || v.latest.watchedMS > 0
+}
+
+func sessionStartedPlayback(p core.PlaySession) bool {
+	return p.Watched > 0 || (p.Experience != nil && p.Experience.Pictured)
+}
+
+func failedBeforePlayback(p core.PlaySession, problem string) bool {
+	e := p.Experience
+	return !sessionStartedPlayback(p) &&
+		(problem != "" || (e != nil && e.StartFailure != "") || p.AttemptOutcome.State == core.AttemptFailed)
+}
+
+func continuesViewing(cur, burst *viewing, p core.PlaySession, begin time.Time, problem string) bool {
+	if cur == nil || begin.Before(cur.started.Add(-viewingWindow)) || begin.After(cur.last.Add(viewingWindow)) {
+		return false
+	}
+	if cur.startedPlayback() && failedBeforePlayback(p, problem) {
+		return false
+	}
+	return burst == nil || !cur.started.Before(burst.started) || begin.Before(burst.started)
 }
 
 func (v *viewing) endedPart(id string) bool {
@@ -252,7 +284,8 @@ func (vs *viewings) lookup(id string, live *core.PlaySession, now time.Time) (li
 	v := vs.bySession[id]
 	if v == nil && live != nil {
 		k := makeViewingKey(*live)
-		if cur := vs.byKey[k]; cur != nil && !cur.endedPart(id) && !now.After(cur.last.Add(viewingWindow)) {
+		if cur := vs.byKey[k]; cur != nil && !cur.endedPart(id) && !now.After(cur.last.Add(viewingWindow)) &&
+			continuesViewing(cur, vs.byKey[refusalKey(k)], *live, cmp.Or(live.StartedAt, now), "") {
 			v = cur
 		}
 	}
@@ -324,45 +357,56 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	v := vs.bySession[p.ID]
 	if v == nil {
 		k := makeViewingKey(p)
-		if cur := vs.byKey[k]; cur != nil {
-			if refusal {
-				// The event bus groups retries from the first failure.
-				// Keep that window separate from normal viewing continuity.
-				const refusalWindow = 45 * time.Second
-				if cur.refusalOnly && (p.ID == cur.row || !at.Before(cur.started) && at.Before(cur.started.Add(refusalWindow))) {
-					return cur.refusalRecord(p, at, problem), cur.row, nil, true
+		cur := vs.byKey[k]
+		rk := refusalKey(k)
+		burst := vs.byKey[rk]
+		if refusal {
+			// A session failure and an admission refusal can describe the
+			// same failed start. Enrich that row if playback never began.
+			if cur != nil && cur.latest.measure.startFailed == 1 && !cur.startedPlayback() &&
+				!at.Before(cur.started) && !begin.After(cur.last.Add(refusalWindow)) {
+				if !cur.start.noteFailure(problem, p.AttemptOutcome) {
+					return playSnapshot{}, cur.row, nil, false
 				}
-				if !cur.refusalOnly && cur.written {
-					if cur.latest.measure.startFailed == 1 && !cur.start.pictured &&
-						!at.Before(cur.started) && !begin.After(cur.last.Add(refusalWindow)) {
-						if !cur.start.noteFailure(problem, p.AttemptOutcome) {
-							return playSnapshot{}, cur.row, nil, false
-						}
-						cur.latest.problem, cur.latest.measure.startFailure = cur.start.failure, cur.start.failure
-						cur.latest.p.AttemptOutcome = cur.start.failureOutcome
-						return cur.latest, cur.row, nil, true
-					}
-					// A separate refusal must not detach an existing active viewing.
-					return attemptSnapshot(p, at, problem), p.ID, nil, true
-				}
+				vs.version++
+				cur.latest.version = vs.version
+				cur.latest.problem, cur.latest.measure.startFailure = cur.start.failure, cur.start.failure
+				cur.latest.p.AttemptOutcome = cur.start.failureOutcome
+				return cur.latest, cur.row, cur, true
 			}
-			if cur.endedPart(p.ID) {
-				return playSnapshot{}, cur.row, nil, false
+			if burst == nil || (p.ID != burst.row && (at.Before(burst.started) || !at.Before(burst.started.Add(refusalWindow)))) {
+				vs.evict()
+				burst = &viewing{row: p.ID, k: rk, started: begin, last: at}
+				vs.byKey[rk] = burst
 			}
-			if !refusal && !begin.Before(cur.started.Add(-viewingWindow)) && !begin.After(cur.last.Add(viewingWindow)) {
-				v = cur
+			return burst.refusalRecord(p, at, problem), burst.row, nil, true
+		}
+		if cur != nil && cur.endedPart(p.ID) {
+			return playSnapshot{}, cur.row, nil, false
+		}
+		if continuesViewing(cur, burst, p, begin, problem) {
+			if cur.startedPlayback() && !ended && !sessionStartedPlayback(p) {
+				// Wait to alias a new open until it delivers or stops. A
+				// startup error on that open needs its own row and timeline.
+				return playSnapshot{}, "", nil, false
 			}
+			v = cur
 		}
 		if v == nil {
-			if cur := vs.byKey[k]; cur != nil {
-				vs.forget(cur)
-			}
 			vs.evict()
-			v = &viewing{row: p.ID, k: k, started: begin, last: at, refusalOnly: refusal, live: map[string]viewingPart{}}
+			rowID := p.ID
+			started := begin
+			var start viewingStart
+			// A refusal can arrive before its matching failed session.
+			// Only a failed start may adopt the refusal's row.
+			if burst != nil && failedBeforePlayback(p, problem) &&
+				!begin.Before(burst.started.Add(-refusalWindow)) && !begin.After(burst.started.Add(refusalWindow)) {
+				rowID, started, start = burst.row, burst.started, burst.start
+				vs.forget(burst)
+			}
+			v = &viewing{row: rowID, k: k, started: started, last: at, start: start, live: map[string]viewingPart{}}
+			// Superseded live parts remain bound by session ID until they stop.
 			vs.byKey[k] = v
-		}
-		if refusal {
-			return v.refusalRecord(p, at, problem), v.row, nil, true
 		}
 		// A stop can be the first word of a session that started and ended
 		// between samples; it is folded in without being tracked as live.
@@ -415,13 +459,12 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 	}
 	t := v.totals()
 	adapterDelivered := t.bytes > 0 && strings.HasPrefix(string(p.Client.Protocol), "plugin:")
-	if !adapterDelivered && !v.written && !v.problem && v.start.failure == "" && !v.watched && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
+	if !adapterDelivered && !v.written && !v.problem && v.start.failure == "" && !v.watched && !v.startedPlayback() && t.bytes < viewingMinBytes && !(ended && p.PlaybackInfoRead) {
 		// A probe or an unread preparation: no history yet. The viewing is
 		// kept for the window so the open that plays continues it.
 		return playSnapshot{}, v.row, nil, false
 	}
 	v.written = true
-	v.refusalOnly = false
 
 	row := p
 	row.ID, row.UserID, row.Key, row.ClientID = v.row, v.k.user, v.k.key, v.k.client

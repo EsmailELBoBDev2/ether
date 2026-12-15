@@ -94,8 +94,8 @@ func attemptSnapshot(p core.PlaySession, at time.Time, problem string) playSnaps
 	}
 }
 
-// Refusals can arrive before or after the playback manager reports a
-// failed session. Give both paths the same viewing and ordered writer.
+// Refusals use their own retry burst unless they describe a failed start
+// already observed by the playback manager.
 func (s *Service) recordRefusal(ctx context.Context, p core.PlaySession, at time.Time, problem string) error {
 	if unreportedInfuseRead(&p) || p.Experience == nil || p.Experience.AttemptMS == nil {
 		return nil

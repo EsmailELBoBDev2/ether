@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -28,10 +29,11 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 	if err != nil {
 		return frontend.TypeAheadPage{}, err
 	}
+	externalID := catalog.IsExternalTitleSearch(query)
 	result := frontend.TypeAheadPage{
 		SearchPage: page,
 		Confident:  confident,
-		Exact:      namesExactTitle(query, page.Page.Items),
+		Exact:      namesExactTitle(query, page.Page.Items) || (externalID && len(page.Page.Items) > 0),
 	}
 	for _, title := range page.Page.Items {
 		result.Ranked = append(result.Ranked, title.Key)
@@ -43,6 +45,20 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 		result.Continuation = frontend.ContinuationMore
 	}
 	if offers == nil || result.Exact || core.IsShortSearch(query) {
+		return result, nil
+	}
+	if externalID {
+		if page.Pending {
+			result.Sources = []frontend.TypeAheadSource{{
+				ID: "metadata:tmdb", Kind: "metadata", Label: "More from TMDB",
+				Read: func(work context.Context) ([]core.Title, error) {
+					// Reapply the same viewer, library and filter rules as the
+					// initial read, with a provider budget only in this worker.
+					resolved, _, err := s.search(core.WithSearchOfferWork(work), v, core.Device{}, query, q, true)
+					return resolved.Page.Items, err
+				},
+			}}
+		}
 		return result, nil
 	}
 	for _, offer := range offers.Offers() {

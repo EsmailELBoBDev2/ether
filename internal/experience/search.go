@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 )
@@ -323,6 +324,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 		return nil, nil
 	}
 	ctx = s.withViewer(core.WithExplicitSearch(ctx), viewer)
+	externalID := catalog.IsExternalTitleSearch(query)
 	allowed := make(map[core.MediaType]bool, len(types))
 	for _, typ := range types {
 		allowed[typ] = true
@@ -334,7 +336,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 	if s.Unrestricted != nil && s.Unrestricted(viewer) {
 		var items []core.Title
 		var natural bool
-		if s.Natural != nil {
+		if !externalID && s.Natural != nil {
 			items, natural = s.Natural(fullSearch(ctx), viewer, query, limit)
 		}
 		if !natural {
@@ -345,7 +347,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 			}
 		}
 		filtered := s.filterCandidates(viewer, items, allowed, natural)
-		if !natural && s.PeopleTitles != nil {
+		if !externalID && !natural && s.PeopleTitles != nil {
 			pItems, pErr := s.peopleTitlesFor(ctx, viewer, query, types, want, filtered, false, allowed)
 			if pErr != nil && len(filtered) == 0 {
 				return nil, pErr
@@ -364,7 +366,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 	for {
 		var items []core.Title
 		var ok bool
-		if s.Natural != nil {
+		if !externalID && s.Natural != nil {
 			items, ok = s.Natural(fullSearch(ctx), viewer, query, fetch)
 		}
 		if !ok {
@@ -375,7 +377,7 @@ func (s Search) Find(ctx context.Context, viewer *core.User, query string, types
 			}
 		}
 		filtered := s.visibleCandidates(ctx, viewer, items, allowed)
-		if !ok && s.PeopleTitles != nil {
+		if !externalID && !ok && s.PeopleTitles != nil {
 			pItems, pErr := s.peopleTitlesFor(ctx, viewer, query, types, fetch, filtered, true, allowed)
 			if pErr != nil && len(filtered) == 0 {
 				return nil, pErr
@@ -443,6 +445,11 @@ func IsDescriptiveQuery(query string, keyword []core.Title, aiAvailable bool) bo
 // queries wait up to DescriptiveSearchWaitBound and lead with AI items.
 func (s Search) Resolve(ctx context.Context, viewer *core.User, query string, types []core.MediaType, limit int, collections bool) (SearchResults, error) {
 	ctx = core.WithCatalogViewer(ctx, viewer)
+	if catalog.IsExternalTitleSearch(query) {
+		s.flightGate().supersede(ctx, viewer, query)
+		items, err := s.Find(ctx, viewer, query, types, limit)
+		return SearchResults{Items: items}, err
+	}
 	if ds, ok := s.Vibe.Source.(core.DescriptiveSearcher); ok {
 		keyword, err := s.Find(ctx, viewer, query, types, limit)
 		if err != nil {
@@ -509,6 +516,10 @@ func (s Search) Keyword(ctx context.Context, viewer *core.User, query string, ty
 		return nil, err
 	}
 	keyword := s.filterCandidates(viewer, items, nil, false)
+	if catalog.IsExternalTitleSearch(query) {
+		s.flightGate().supersede(ctx, viewer, query)
+		return keyword, nil
+	}
 	if s.PeopleTitles != nil {
 		want := limit
 		if want <= 0 {

@@ -165,7 +165,7 @@ func (m *Manager) preflightSwap(ctx context.Context, s *session, g *generation) 
 		return nil
 	}
 	if err := c.CheckSwap(g.infoSnapshot()); err != nil {
-		if errors.Is(err, core.ErrVideoTranscodingDisabled) {
+		if errors.Is(err, core.ErrVideoTranscodingDisabled) || errors.Is(err, core.ErrReplacementNeedsHardware) {
 			return err
 		}
 		return fmt.Errorf("%w: %v", core.ErrNotAvailable, err)

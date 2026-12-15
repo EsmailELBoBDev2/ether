@@ -192,6 +192,7 @@ type sessionInput struct {
 	inputDiscontinuities map[int]bool
 	noPause              bool // platform cannot suspend ffmpeg
 	startupFailed        bool
+	inputRecoveryPending bool            // keep HLS headers attached until a replacement publishes
 	inputFailed          bool            // exhausted this input; HTTP retries cannot restart it
 	failedInputs         map[string]bool // inputs that exhausted encoder failure; never swap back
 	lastFailStderr       string
@@ -226,6 +227,7 @@ type sessionInput struct {
 	headerRecovering      bool
 	headerFallbackPending string
 	headerCopyDecision    *core.Decision // restore copy preference if its encode never starts
+	headerCopyFailure     error          // original copy error during the temporary encode
 	copyHeaderRecovery    bool           // keep UHD HEVC recovery on the normal hardware routes
 	headerRejected        map[string]bool
 
@@ -263,18 +265,18 @@ func (s *Session) videoTranscodingOff() bool {
 
 // sessionEncoding owns one aspect of the session. Fields are guarded by Session.mu.
 type sessionEncoding struct {
-	starting       <-chan struct{}
-	pendingStart   bool
-	pendingSegment int
-	pendingTrack   int
-	reaping        <-chan struct{} // previous encoder exit barrier; waited without mu
-	copyInputDrain <-chan struct{} // failed copy's scoped readers; waited before the next run
-	resumeAt       int             // segment to restart at after a throttle stop; -1 none
-	handoff        *run            // previous rendition, retained only until replacement publishes
-	handoffAt      time.Time
-	cur            *run
-	runSeq         int
-	endSeg         int // last segment of the input once a run hit EOF; -1 unknown
+	starting         <-chan struct{}
+	pendingStart     bool
+	pendingSegment   int
+	pendingTrack     int
+	reaping          <-chan struct{} // previous encoder exit barrier; waited without mu
+	failedInputDrain <-chan struct{} // failed run's scoped readers; waited before the next run
+	resumeAt         int             // segment to restart at after a throttle stop; -1 none
+	handoff          *run            // previous rendition, retained only until replacement publishes
+	handoffAt        time.Time
+	cur              *run
+	runSeq           int
+	endSeg           int // last segment of the input once a run hit EOF; -1 unknown
 	// lastReal is the last segment a run actually produced (not a GOP
 	// alias). emptyAt is the startSeg of the last run that published
 	// nothing. emptyRuns counts those in a row so a seek that lands on

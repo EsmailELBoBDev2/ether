@@ -612,6 +612,7 @@ func (s *Session) progressedLocked(r *run) {
 		s.failErr = nil
 		s.headerFallbackPending = ""
 		s.headerCopyDecision = nil
+		s.headerCopyFailure = nil
 	}
 	s.maybeGovernLocked()
 	s.chainOrHoldLocked(r)
@@ -820,6 +821,10 @@ func (s *Session) finish(r *run) {
 	defer s.mu.Unlock()
 	// watch calls finish only after Done closes, so Err cannot wait here.
 	err := redactScopedCommandError(r.proc.Err(), r.spec)
+	if err == nil && r.produced == 0 && s.cur == r && s.headerFallbackPending != "" && s.headerFallbackPending == s.input {
+		err = errors.New("The encoder exited without writing a video segment.")
+	}
+
 	if err != nil {
 		s.diagnosticLocked(core.HLSDiagnosticRecord{Resource: "encoder", Error: "encoder exited with an error"})
 	}
@@ -834,22 +839,9 @@ func (s *Session) finish(r *run) {
 	if s.closed || r.stopped {
 		return
 	}
-	if s.adaptiveHLS && !s.isDASH() && !s.liveInput && r.track >= 0 && r.track < len(s.rungs) &&
-		r.produced == 0 && r.spec.Decision.EncodesVideo(r.spec.Info) {
-		if err == nil {
-			err = errors.New("The encoder exited without writing a video segment.")
-			r.err = err
-		}
-		if s.recoverRungOpeningLocked(r, err) {
-			return
-		}
-	}
-	if s.cur != r {
-		return
-	}
-	if err != nil {
-		s.drainFailedCopyInputLocked(r)
-		if drained := s.copyInputDrain; drained != nil {
+	if err != nil && s.cur == r && s.handoff == nil {
+		s.drainFailedInputLocked()
+		if drained := s.failedInputDrain; drained != nil {
 			// Reopen the scoped input for recovery preflights only after
 			// the failed run's reads have actually returned.
 			canceled := s.encoder.cancel
@@ -864,10 +856,27 @@ func (s *Session) finish(r *run) {
 			if s.closed || r.stopped || s.cur != r {
 				return
 			}
-			s.resumeCopyInputLocked(drained)
+			s.resumeFailedInputLocked(drained)
 		}
 	}
-	if err != nil && outputWriteFailure(r.stderr.String()) {
+	if s.adaptiveHLS && !s.isDASH() && !s.liveInput && r.track >= 0 && r.track < len(s.rungs) &&
+		r.produced == 0 && s.headerFallbackPending == "" && r.spec.Decision.EncodesVideo(r.spec.Info) {
+		if err == nil {
+			err = errors.New("The encoder exited without writing a video segment.")
+			r.err = err
+		}
+		if s.recoverRungOpeningLocked(r, err) {
+			return
+		}
+	}
+	if s.cur != r {
+		return
+	}
+	stderr := r.stderr.String()
+	copyOpeningFailed := err != nil && !s.liveInput && r.produced == 0 && r.spec.Decision.VideoCopy && !r.stalled &&
+		!outputStorageFailure(stderr) && (deterministicHeaderFailure(stderr) || invalidMediaOpening(stderr))
+	copyMuxFailed := err != nil && !s.liveInput && r.spec.Decision.VideoCopy && !r.stalled && copyMuxInputFailure(stderr)
+	if err != nil && !copyOpeningFailed && !copyMuxFailed && outputWriteFailure(stderr) {
 		s.failErr = errors.New("The server could not write the stream.")
 		s.inputFailed = true
 		s.log.Warn("could not write stream output", "err", err, "stderr", tail(r.stderr.String(), 1500))
@@ -956,17 +965,19 @@ func (s *Session) finish(r *run) {
 		}
 		s.log.Info("ffmpeg run", "event", "stop", "reason", why, "run", r.seq, "segment", r.startSeg, "maxDone", r.maxDone, "planEnd", r.planEnd, "playhead", s.lastReq, "err", err)
 	}
+	headerRecoveryFailed := s.headerFallbackPending != "" && s.headerFallbackPending == s.input
 	if err != nil && !s.liveInput {
 		now := time.Now()
 		seg := r.next()
-		stderr := r.stderr.String()
 		s.lastFailStderr = tail(stderr, 1500)
 		s.lastFailureAt = now
-		s.totalFailures++
-		if s.segFailures == nil {
-			s.segFailures = make(map[int]int)
+		if !copyOpeningFailed && !copyMuxFailed && !headerRecoveryFailed {
+			s.totalFailures++
+			if s.segFailures == nil {
+				s.segFailures = make(map[int]int)
+			}
+			s.segFailures[seg]++
 		}
-		s.segFailures[seg]++
 		if s.clientGoneLocked(now) {
 			s.failErr = fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 300))
 			s.inputFailed = true
@@ -1111,7 +1122,6 @@ func (s *Session) finish(r *run) {
 		log.Info("ffmpeg finished", "lastSegment", s.endSeg)
 		return
 	}
-	stderr := r.stderr.String()
 	log.Warn("ffmpeg failed", "err", err, "segments", r.produced, "stderr", tail(stderr, 1500))
 	if s.cur != r {
 		return
@@ -1139,8 +1149,12 @@ func (s *Session) finish(r *run) {
 			return
 		}
 	}
-	if !s.liveInput && r.produced == 0 && (deterministicHeaderFailure(stderr) || s.headerFallbackPending == s.input) {
+	if !s.liveInput && r.produced == 0 && (copyOpeningFailed || deterministicHeaderFailure(stderr) || headerRecoveryFailed) {
 		s.failErr = fmt.Errorf("ffmpeg header failed: %w: %s", err, tail(stderr, 500))
+		if copyOpeningFailed {
+			s.copyHeaderRecovery = true
+			s.headerCopyFailure = &core.PlaybackFileError{Cause: s.failErr}
+		}
 		if s.recoverHeaderLocked(r) {
 			return
 		}
@@ -1148,10 +1162,18 @@ func (s *Session) finish(r *run) {
 			s.headerRejected = make(map[string]bool)
 		}
 		s.headerRejected[s.input] = true
+		if s.headerCopyFailure != nil {
+			if copyOpeningFailed {
+				s.failErr = s.headerCopyFailure
+			} else {
+				s.failErr = errors.Join(s.headerCopyFailure, s.failErr)
+			}
+		}
 		s.restoreHeaderCopyDecisionLocked()
 		s.notifyInputFailureLocked(r)
 		return
 	}
+
 	seg := r.next()
 	if s.totalFailures >= maxSessionFailures || s.segFailures[seg] >= maxSegmentFailures {
 		s.failErr = fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 300))
@@ -1233,6 +1255,13 @@ func (s *Session) finish(r *run) {
 	if s.recoverCopyLocked(r, stderr) {
 		return
 	}
+	if copyMuxFailed {
+		s.copyHeaderRecovery = true
+		s.failErr = &core.PlaybackFileError{Cause: fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 500))}
+		s.notifyInputFailureLocked(r)
+		return
+	}
+
 	if r.produced == 0 && !r.stalled {
 		s.failures++
 		s.failErr = fmt.Errorf("ffmpeg: %w: %s", err, tail(stderr, 300))
@@ -1344,7 +1373,8 @@ func (s *Session) notifyInputFailureLocked(r *run) {
 		return
 	}
 	s.inputFailed = true
-	if r.produced == 0 && !r.stalled && encoderStartupOutputError(r.stderr.String()) {
+	var fileFailure *core.PlaybackFileError
+	if r.produced == 0 && !r.stalled && !errors.As(s.failErr, &fileFailure) && encoderStartupOutputError(r.stderr.String()) {
 		s.failErr = fmt.Errorf("%w: %w", ErrStartupOutput, s.failErr)
 	} else if s.input != "" {
 		if s.failedInputs == nil {
@@ -1352,6 +1382,11 @@ func (s *Session) notifyInputFailureLocked(r *run) {
 		}
 		s.failedInputs[s.input] = true
 	}
+	if !s.liveInput && !s.isDASH() && (s.m.opts.onInputFailure != nil || s.m.opts.onFailure != nil) {
+		s.inputRecoveryPending = true
+		s.broadcastLocked()
+	}
+
 	if h := s.m.opts.onInputFailure; h != nil {
 		at, input, ferr := s.segStart(r.next()), s.input, s.failErr
 		go h(s.id, input, at, ferr)
@@ -1515,15 +1550,32 @@ func (s *Session) recoverLiveLocked(r *run, err error) {
 	}
 }
 
-// Match definitive output failures, since generic trailer and mux errors
-// can also be secondary to an encoder failing to produce any packets.
-func outputWriteFailure(stderr string) bool {
-	l := strings.ToLower(stderr)
+func outputStorageFailure(stderr string) bool {
+	text := strings.ToLower(stderr)
 	for _, reason := range []string{"no space left on device", "disk quota exceeded", "read-only file system", "file too large"} {
-		if strings.Contains(l, reason) {
+		if strings.Contains(text, reason) {
 			return true
 		}
 	}
+	return false
+}
+
+// A packet that the muxer rejects is a file failure only when FFmpeg also
+// identifies malformed input. Generic output write errors can belong to disk.
+func copyMuxInputFailure(stderr string) bool {
+	text := strings.ToLower(stderr)
+	return !outputStorageFailure(text) &&
+		(strings.Contains(text, "error muxing a packet") || strings.Contains(text, "av_interleaved_write_frame")) &&
+		(looksLikeCorruptInput(text, nil) || strings.Contains(text, "error applying bitstream filters"))
+}
+
+// Match definitive output failures, since generic trailer and mux errors
+// can also be secondary to an encoder failing to produce any packets.
+func outputWriteFailure(stderr string) bool {
+	if outputStorageFailure(stderr) {
+		return true
+	}
+	l := strings.ToLower(stderr)
 	for _, line := range strings.Split(l, "\n") {
 		if strings.Contains(line, "av_interleaved_write_frame") || strings.Contains(line, "error muxing a packet") ||
 			strings.Contains(line, "error writing output") || strings.Contains(line, "failed to open segment") {
@@ -1694,19 +1746,25 @@ func deterministicHeaderFailure(stderr string) bool {
 		strings.Contains(l, "could not write header") || strings.Contains(l, "error initializing output stream")
 }
 
+func invalidMediaOpening(diagnostic string) bool {
+	text := strings.ToLower(diagnostic)
+	for _, transport := range []string{"http error", "server returned", "connection reset", "connection refused", "timed out", "input/output error"} {
+		if strings.Contains(text, transport) {
+			return false
+		}
+	}
+	return strings.Contains(text, "moov atom not found") ||
+		strings.Contains(text, "invalid data found when processing input") ||
+		strings.Contains(text, "ebml header parsing failed")
+}
+
 // recoverHeaderLocked permits one copy-to-encode attempt per input and at
 // most eight failing header attempts per minute across all input swaps.
 func (s *Session) recoverHeaderLocked(r *run) bool {
 	if s.videoTranscodingOff() {
 		return false
 	}
-	if s.headerInputs == nil {
-		s.headerInputs = make(map[string]int)
-	}
-	s.headerInputs[s.input]++
-	s.headerLastFailure = time.Now()
-	allowed := s.headerRestarts.take(s.headerLastFailure, 8, time.Minute)
-	if !allowed || len(s.headerRestarts) >= 8 || s.headerInputs[s.input] > 1 || !r.spec.Decision.VideoCopy {
+	if !r.spec.Decision.VideoCopy {
 		return false
 	}
 	v := s.info.Video()
@@ -1721,6 +1779,15 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 	if encodedRange(v) == rangeDV {
 		return false
 	}
+	if s.headerInputs == nil {
+		s.headerInputs = make(map[string]int)
+	}
+	now := time.Now()
+	if s.headerInputs[s.input] > 0 || !s.headerRestarts.take(now, 8, time.Minute) {
+		return false
+	}
+	s.headerInputs[s.input]++
+	s.headerLastFailure = now
 	d := s.decision
 	d.Kind, d.VideoCopy, d.VideoCodec = core.DecisionTranscode, false, v.Codec
 	d.StripDolbyVision, d.ConvertDolbyVision = false, false
@@ -1741,6 +1808,9 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 	s.headerFallbackPending = s.input
 	s.copyHeaderRecovery = true
 	headerErr := s.failErr
+	if s.headerCopyFailure != nil {
+		headerErr = s.headerCopyFailure
+	}
 	timer := time.NewTimer(s.headerRecoveryDelayLocked())
 	cancel := s.encoder.cancel
 	s.mu.Unlock()
@@ -1767,14 +1837,15 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 }
 
 func (s *Session) failCopyRecoveryHardwareLocked(r *run, runErr, retryErr error) {
+	s.failErr = errors.Join(s.headerCopyFailure, fmt.Errorf("ffmpeg: %w: %s", runErr, tail(r.stderr.String(), 300)), retryErr)
 	s.restoreHeaderCopyDecisionLocked()
-	s.failErr = errors.Join(fmt.Errorf("ffmpeg: %w: %s", runErr, tail(r.stderr.String(), 300)), retryErr)
 	s.notifyInputFailureLocked(r)
 }
 
 // A failed encode has published no media. Route the next release using the
 // copy decision that the client accepted before this temporary encode.
 func (s *Session) restoreHeaderCopyDecisionLocked() {
+	s.headerCopyFailure = nil
 	s.headerFallbackPending = ""
 	if s.headerCopyDecision != nil {
 		s.decision = *s.headerCopyDecision

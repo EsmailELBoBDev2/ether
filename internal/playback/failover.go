@@ -1215,7 +1215,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		if core.SourceRetryAt(err).IsZero() {
 			m.log.Warn("release failed to open", "session", s.id, "release", res.Release.Name, "err", err)
 		}
-		if core.SourceRetryAt(err).IsZero() && isSlot && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
+		if core.SourceRetryAt(err).IsZero() && isSlot && !isPlaybackFileFailure(err) && !errors.Is(err, core.ErrLocalRootOffline) && !errors.Is(err, releasehealth.ErrBlocked) && !errors.Is(err, core.ErrVersionUnavailable) && !errors.Is(err, core.ErrReleaseIdentity) {
 			m.noteStaleRelease(s.ident.key, res.Release.ID, s.title, "", err.Error())
 		}
 		if !pinned && !errors.Is(err, core.ErrLocalRootOffline) && core.SourceRetryAt(err).IsZero() {
@@ -2046,6 +2046,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if used, _ := ctx.Value(usenetOpenKey{}).(*atomic.Bool); used != nil {
 		g.usenetUsed.Store(used.Load())
 	}
+	g.fileFailureKey = m.fileFailureKey(s, res, openedRevision)
 	g.ctx, g.cancel = context.WithCancel(m.ctx)
 	if core.IsBackgroundAnalysis(ctx) {
 		g.ctx = core.WithBackgroundAnalysis(g.ctx)
@@ -2053,6 +2054,13 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	m.mu.Lock()
 	m.tokens[s.id+"/"+g.token] = g
 	m.mu.Unlock()
+
+	if !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead {
+		if err := m.previousFileFailure(g.fileFailureKey); err != nil {
+			m.dropGeneration(g)
+			return nil, err
+		}
+	}
 
 	ctx = core.WithUsenetRead(ctx, func(context.Context) error {
 		g.usenetUsed.Store(true)
@@ -2126,6 +2134,10 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, failure
+	case isPlaybackFileFailure(perr) && ctx.Err() == nil && !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead:
+		m.rememberFileFailure(g, perr)
+		m.dropGeneration(g)
+		return nil, perr
 	case transientDatabaseOpen(perr):
 		m.dropGeneration(g)
 		return nil, preparingOpen(perr)
@@ -2911,7 +2923,11 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 	if g == nil || m.urlFor(g) != inputURL {
 		return nil // another reader already recovered this input
 	}
-	_, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true, preserveBuffer: true})
+	fo := failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true, preserveBuffer: true}
+	if reason := g.filePlaybackFailure.Load(); reason != nil {
+		fo.reason, fo.fileRecovery = *reason, true
+	}
+	_, err := m.failoverWith(ctx, s, g, at, fo)
 	return err
 }
 
@@ -2922,9 +2938,11 @@ func (m *Manager) NoteEncoderInputFailure(sessionID, inputURL string, failure er
 	if s == nil || failure == nil {
 		return
 	}
-	if g := s.current(); g == nil || m.urlFor(g) != inputURL {
+	g := s.current()
+	if g == nil || m.urlFor(g) != inputURL {
 		return
 	}
+	m.rememberFileFailure(g, failure)
 	m.recordTimeline(s, TimelineEvent{
 		Kind: "error", Level: "warn", Failing: true,
 		Message: "Playback failed", Detail: OwnerError(failure),
@@ -2948,6 +2966,7 @@ type failoverOpts struct {
 	sourceStarved   bool // sustained slow delivery with no buffered media
 	startup         bool
 	stopOnFailure   bool
+	fileRecovery    bool // a deterministic copy failure must walk the ranked candidates
 	inputFailure    bool // recovery of an encoder input, by the reader or the encoder
 	missingArticle  bool // a direct read reached a confirmed gap
 	repairDeadline  bool // repair forecast predicts a gap the viewer will reach
@@ -3043,7 +3062,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if !fo.startup && !beforePicture {
 		ctx = core.WithDebridActiveRecovery(ctx)
 	}
-	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
+	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.fileRecovery || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
 	// Keep the existing candidate order and parallel search for transport
@@ -3157,7 +3176,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		return nil, fmt.Errorf("%w: selected release cannot be replaced", core.ErrNotAvailable)
 	}
-	if failovers >= m.opts.MaxFailovers && !fo.ownerBlocked {
+	if failovers >= m.opts.MaxFailovers && !fo.ownerBlocked && !fo.fileRecovery {
 		if fo.stopOnFailure && !fo.startup && m.trySkipDamagedSegment(ctx, s, cur, at) {
 			return cur, nil
 		}
@@ -3186,7 +3205,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	}
 	// An unexplained encoder exit can be a truncated file. Only a known
 	// slowdown or provider outage gets the shorter slot cooldown.
-	if !fo.encoder && !fo.ownerBlocked && core.IsExplicitVersionSlotSelector(s.prefer) {
+	if !fo.encoder && !fo.ownerBlocked && !fo.fileRecovery && core.IsExplicitVersionSlotSelector(s.prefer) {
 		ttl := stalePreferTTL
 		slow := fo.down || fo.stallRecovery
 		if fo.stopOnFailure {
@@ -3410,7 +3429,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 	}
 	var budget *failoverBudget
-	if m.opts.MaxAttempts > 0 {
+	if m.opts.MaxAttempts > 0 && !fo.fileRecovery {
 		budget = &failoverBudget{remaining: m.opts.MaxAttempts}
 	}
 	searchCtx := ctx
@@ -3519,7 +3538,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 					budget.charge()
 				}
 				if err != nil {
-					if errors.Is(err, core.ErrMoreCandidates) && attemptCtx.Err() == nil && morePasses < maxFailoverMorePasses {
+					if errors.Is(err, core.ErrMoreCandidates) && attemptCtx.Err() == nil && (fo.fileRecovery || morePasses < maxFailoverMorePasses) {
 						morePasses++
 						alternates = nil
 						attempt--
@@ -3854,6 +3873,13 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		releaseClaim()
 		releaseClaim = nil
 		failedID := g.releaseID()
+		if isPlaybackFileFailure(err) {
+			m.rememberFileFailure(g, err)
+			m.recordTimeline(s, TimelineEvent{
+				Kind: "candidate", Level: "warn", Failing: true,
+				Message: "Candidate failed: " + releaseLabel(g.res.Release), Detail: OwnerError(err),
+			})
+		}
 		if permanentSourceFailure(g.sourceFailure()) {
 			m.forgetUnreadable(s, g, fo.reason)
 		}
@@ -3873,7 +3899,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		if fo.stopOnFailure {
 			lastErr = err
-			if ctx.Err() == nil && hlsSwapAttempt+1 < maxHLSSwapAttempts && !errors.Is(err, core.ErrEncoderExhausted) {
+			tryNext := fo.fileRecovery || hlsSwapAttempt+1 < maxHLSSwapAttempts ||
+				errors.Is(err, core.ErrReplacementNeedsHardware)
+			if ctx.Err() == nil && tryNext && !errors.Is(err, core.ErrEncoderExhausted) {
 				log.Warn("hls replacement failed; trying next release", "release", failedID, "err", err, "attempt", hlsSwapAttempt+1)
 				g = nil
 				remuxSwitch = false

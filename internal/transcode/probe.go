@@ -120,7 +120,12 @@ func probeOnceMode(ctx context.Context, r Runner, ffprobe, input string, a probe
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("transcode: ffprobe: %w: %s", err, probeErrorTail(stderr.String()))
+		diagnostic := probeErrorTail(stderr.String())
+		cause := fmt.Errorf("transcode: ffprobe: %w: %s", err, diagnostic)
+		if !live && invalidMediaOpening(diagnostic) {
+			return nil, &core.PlaybackFileError{Cause: cause}
+		}
+		return nil, cause
 	}
 	// ffprobe puts libavformat's bitrate estimate in format.duration, the
 	// same field it uses for a duration read from the media. The warning is

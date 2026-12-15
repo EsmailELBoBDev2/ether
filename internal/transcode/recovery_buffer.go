@@ -46,6 +46,10 @@ func (s *Session) WaitForReplacementOutput(ctx context.Context, input string) er
 		}
 		b := s.recoveryBufferLocked()
 		if b.ReadyUntil > max(b.Position, s.segStart(s.swapBoundary)) {
+			if s.inputRecoveryPending {
+				s.inputRecoveryPending = false
+				s.broadcastLocked()
+			}
 			s.mu.Unlock()
 			return nil
 		}

@@ -10,7 +10,7 @@ import (
 
 var (
 	errPlaybackStart        = errors.New("playback could not start: no playable source")
-	errCopyRecoveryHardware = errors.New("4K HEVC recovery needs an available hardware encoder")
+	errCopyRecoveryHardware = core.ErrReplacementNeedsHardware
 	errHardwareDevice       = errors.New("transcode: hardware device unavailable")
 	errInputExhausted       = errors.New("transcode: input failed after bounded retries")
 	errSessionExhausted     = fmt.Errorf("transcode: session failure limit reached: %w", core.ErrEncoderExhausted)

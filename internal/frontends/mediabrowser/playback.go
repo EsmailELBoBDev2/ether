@@ -797,7 +797,10 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if playback {
+		timings.decision = string(plan.Decision.Kind)
+		openStarted := time.Now()
 		session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
+		timings.open = time.Since(openStarted)
 		if err != nil {
 			if channel != "" {
 				i.liveTuneError(w, r, err)
@@ -821,6 +824,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 				i.host.Log.Warn("jellyfin static PlaybackInfo open", "err", err)
 			}
 		} else {
+			timings.session = session.ID
 			i.rememberAnonymousSession(r, v, session.ID, key, channel, dev, version, detailSource, sourceID, planBase)
 			if channel == "" {
 				// The preferred subtitle lookup runs beside the stream start;
@@ -863,6 +867,7 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			// Keep the entire title on the timeline even with StartTimeTicks.
 			fullTimeline := channel == "" && format == frontend.StreamHLS
 			output := plan.Decision
+			startStreamStarted := time.Now()
 			url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: format, Position: intent.Position, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS, StartedDecision: &output})
 			if err != nil && format == frontend.StreamHLS && staticPlayable {
 				url, err = i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamDirect, Position: intent.Position})
@@ -870,6 +875,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					format = frontend.StreamDirect
 				}
 			}
+			timings.startStream = time.Since(startStreamStarted)
+			timings.format = string(format)
 			if err != nil {
 				_ = i.host.Sessions.Stop(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
 				if !jellyfinStaticFallback(err) || !staticPlayable {
@@ -898,7 +905,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 					i.shapeLiveMediaSource(source, sourceID, channelName, session.ID, url, media, true)
 				} else if subtitleService := i.host.Sessions; subtitleService != nil {
 					subAccess := frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}
+					subStarted := time.Now()
 					frontend.AddStartupSubtitle(r.Context(), subtitleService, subAccess, session.ID, &plan)
+					timings.subtitle = time.Since(subStarted)
 					media.Streams = plan.Media.Streams
 					streams := i.mediaStreams(media.Streams)
 					type subSlot struct {
@@ -1170,21 +1179,38 @@ func (i *instance) liveStreamsOpen(w http.ResponseWriter, r *http.Request) {
 	allowed := true
 	opts := frontend.DecideOptions{DirectPlay: queryBool(r, "EnableDirectPlay", boolValue(body.EnableDirectPlay, true)), DirectStream: queryBool(r, "EnableDirectStream", boolValue(body.EnableDirectStream, true)), AudioStream: -1, SubtitleStream: -1}
 	intent := frontend.PlayIntent{Options: opts, AllowTranscoding: &allowed}
+	liveReqStarted := time.Now()
 	plan, err := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Viewer: v, Device: dev, Protocol: i.protocol, Channel: channel, Caps: capability.Client, Intent: intent})
 	if err != nil {
 		i.liveTuneError(w, r, err)
 		return
 	}
+	planDur := time.Since(liveReqStarted)
+	openStarted := time.Now()
 	session, err := i.host.Sessions.Open(r.Context(), frontend.OpenRequest{Protocol: i.protocol, PlanID: plan.ID, Viewer: v, Device: dev})
 	if err != nil {
 		i.liveTuneError(w, r, err)
 		return
 	}
+	openDur := time.Since(openStarted)
+	startHLSStarted := time.Now()
 	url, err := i.host.Sessions.StartStream(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID, frontend.StreamRequest{Format: frontend.StreamHLS})
 	if err != nil {
 		_ = i.host.Sessions.Stop(r.Context(), frontend.SessionAccess{Viewer: v, Device: dev, Protocol: i.protocol}, session.ID)
 		streamError(i.protocol, w, err, r.Header.Get("Accept-Language"))
 		return
+	}
+	startHLSDur := time.Since(startHLSStarted)
+	if i.host.Log != nil {
+		i.host.Log.Info("mediabrowser start stream timing",
+			"frontend", i.protocol,
+			"session", session.ID,
+			"format", string(frontend.StreamHLS),
+			"plan_ms", planDur.Milliseconds(),
+			"open_ms", openDur.Milliseconds(),
+			"start_hls_ms", startHLSDur.Milliseconds(),
+			"total_ms", time.Since(liveReqStarted).Milliseconds(),
+		)
 	}
 	var media frontend.MediaInfo
 	if session.Media != nil {

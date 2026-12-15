@@ -405,9 +405,9 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	width, height := caps.VideoSizeLimits(r.URL.Query())
 	width = caps.TighterVideoSize(caps.TighterVideoSize(width, body.MaxWidth), body.DeviceProfile.MaxWidth)
 	height = caps.TighterVideoSize(caps.TighterVideoSize(height, body.MaxHeight), body.DeviceProfile.MaxHeight)
-	infuseQuality := !catchUp && infuseVideoClient(i.protocol, dev.Client) &&
-		body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate &&
+	infusePlayback := !catchUp && infuseVideoClient(i.protocol, dev.Client) &&
 		queryBool(r, "IsPlayback", boolValue(body.IsPlayback, true))
+	infuseQuality := infusePlayback && body.DeviceProfile.MaxStreamingBitrate > 0 && body.DeviceProfile.MaxStreamingBitrate < infuseOriginalBitrate
 	var presetWidth, presetHeight int
 	if infuseQuality && width == 0 && height == 0 {
 		presetWidth, presetHeight = infusePresetSize(body.DeviceProfile.MaxStreamingBitrate)
@@ -565,7 +565,8 @@ func (i *instance) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	opts.QualityPinned = body.ExplicitMaxBitrate
+	opts.QualityPinned = body.ExplicitMaxBitrate ||
+		(infusePlayback && body.DeviceProfile.MaxStreamingBitrate >= infuseOriginalBitrate)
 	if channel == "" && !mbDeclaredNonVideo(playbackItem) {
 		opts.EncodeMaxWidth, opts.EncodeMaxHeight = width, height
 	}
@@ -2284,7 +2285,7 @@ func (i *instance) streamAlias(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		capability.Client.Screen = playbackScreen(r, dev.Client, dev.Platform, "", "")
-		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true}}}
+		request := frontend.PlanRequest{Viewer: viewer, Device: dev, Protocol: i.protocol, Item: key, Version: version, DetailSource: detailSource, ExpectedSourceETag: expectedETag, Caps: capability.Client, Intent: frontend.PlayIntent{ExactVersion: version != "", AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true, DirectStream: true, QualityPinned: infuseVideoClient(i.protocol, dev.Client)}}}
 		lazy.ServeAuthenticated(w, r, credential, request)
 		return
 	}

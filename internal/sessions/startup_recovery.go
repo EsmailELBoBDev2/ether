@@ -68,6 +68,13 @@ func (b *Broker) observeStartupVideoFailure(ctx context.Context, s *brokerSessio
 	if !explicit && (ps.Experience == nil || !ps.Experience.Requested || (ps.ViewOffset == nil && ps.BytesServed == 0)) {
 		return
 	}
+	// A stop, timeout, or narrower follow-up can come from a player prompt
+	// or cancellation. Only a failed server output is evidence for recovery.
+	hs, ok := b.transcodeSession(s.public.ID)
+	failed, reportsFailure := hs.(interface{ StartupOutputFailed() bool })
+	if !ok || !reportsFailure || !failed.StartupOutputFailed() {
+		return
+	}
 	codec, height := deliveredStartupVideo(ps, s.decision)
 	if codec != "" && height > 0 {
 		b.rememberStartupVideoFailure(ctx, s, startupFailurePrefix(s.public.Protocol, s.caps, ps), codec, height)
@@ -112,7 +119,7 @@ func (b *Broker) noteStartupVideoSuccess(ctx context.Context, s *brokerSession) 
 
 func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanRequest, ps *core.PlaySession, info core.MediaInfo, decision core.Decision) bool {
 	if req.Viewer == nil || req.Device.ID == "" || req.Item == 0 || req.Channel != "" ||
-		req.Intent.Estimate || req.Caps.StaticRead || !startupRecoverySurface(req.Protocol) {
+		req.Intent.Estimate || req.Intent.Options.QualityPinned || req.Caps.StaticRead || !startupRecoverySurface(req.Protocol) {
 		return false
 	}
 	codec, height := startupVideo(info, decision)
@@ -120,7 +127,7 @@ func (b *Broker) applyStartupRecovery(ctx context.Context, req *frontend.PlanReq
 		return false
 	}
 	key := deviceKey{viewer: req.Viewer.ID, protocol: req.Protocol, device: req.Device.ID}
-	failures := b.startupVideoFailures(ctx, key, startupFailurePrefix(req.Protocol, req.Caps, ps))
+	failures := b.startupVideoFailuresForVersion(ctx, key, startupFailurePrefix(req.Protocol, req.Caps, ps), req.Caps.Version)
 	if len(failures) == 0 {
 		return false
 	}

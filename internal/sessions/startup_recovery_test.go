@@ -59,7 +59,7 @@ func TestPlexFireTVStartupRecoveryUsesOnlyTheFailedSource(t *testing.T) {
 				}
 			}
 			key := deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}
-			if got := b.startupVideoFailures(ctx, key, ""); len(got) != 1 || got[startupAVCEncode] != 1080 {
+			if got := b.startupVideoFailuresForVersion(ctx, key, "", ""); len(got) != 1 || got[startupAVCEncode] != 1080 {
 				t.Fatalf("device-wide policy read scoped evidence: %v", got)
 			}
 		})
@@ -85,13 +85,13 @@ func TestPlexFireTVLoaderTransitionDoesNotRecordStartupFailure(t *testing.T) {
 	key := deviceKey{viewer: 7, protocol: "plex", device: device.ID}
 	prefix := startupFailurePrefix("plex", caps, ps)
 	b.noteClientStartupRetry(ctx, start, ps, binding.public.ID)
-	if got := b.startupVideoFailures(ctx, key, prefix); len(got) != 0 {
+	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
 		t.Fatalf("ordinary loader transition counted as a failure: %v", got)
 	}
 
 	binding.decision.Kind = core.DecisionDirectPlay
 	b.noteClientStartupRetry(ctx, start, ps, binding.public.ID)
-	if got := b.startupVideoFailures(ctx, key, prefix); got["h264"] != 1080 {
-		t.Fatalf("retry after serving a direct file lost its failure evidence: %v", got)
+	if got := b.startupVideoFailuresForVersion(ctx, key, prefix, ""); len(got) != 0 {
+		t.Fatalf("retry after serving a direct file recorded a failure without server evidence: %v", got)
 	}
 }

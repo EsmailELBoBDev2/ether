@@ -9,6 +9,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// StartupOutputFailed reports a failed server output while the session is
+// still active. Client disconnects and known input failures supply no evidence
+// about whether the chosen output works.
+func (s *Session) StartupOutputFailed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && !s.inputFailed && s.failErr != nil
+}
+
 func (s *Session) preparationLocked(stage string, track int) {
 	if !s.diagnosticsEnabled {
 		return

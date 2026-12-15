@@ -55,6 +55,17 @@ func TestNarrowsStartedDelivery(t *testing.T) {
 	}
 }
 
+type startupErrorSession struct{ core.HLSSession }
+
+func (startupErrorSession) StartupOutputFailed() bool { return true }
+
+type startupErrorTranscoder struct {
+	core.Transcoder
+	session core.HLSSession
+}
+
+func (t startupErrorTranscoder) Session(string) (core.HLSSession, bool) { return t.session, true }
+
 func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.T) {
 	ctx := t.Context()
 	viewer := &core.Viewer{ID: 7}
@@ -88,15 +99,16 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectStream: true, MaxBitrateKbps: 6000}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailures(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, ""); len(got) != 0 {
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); len(got) != 0 {
 			t.Fatalf("upload budget drop recorded failure: %v", got)
 		}
 
-		// A client-requested drop below the upload budget still counts.
+		// Simulate a server-observed failure before a client-requested retry.
+		b.deps.Transcoder = startupErrorTranscoder{session: startupErrorSession{}}
 		req.Caps.UploadBudgetCapKbps = 0
 		req.Intent.Options.MaxBitrateKbps = 4000
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailures(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, ""); got[startupAVCEncode] != 1080 {
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); got[startupAVCEncode] != 1080 {
 			t.Fatalf("client bitrate drop missed failure: %v", got)
 		}
 	})
@@ -113,8 +125,8 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: false, DirectStream: true, MaxBitrateKbps: 11000}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailures(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, ""); got["h264"] != 1080 {
-			t.Fatalf("direct play drop missed failure: %v", got)
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "plex", device: device.ID}, "", ""); len(got) != 0 {
+			t.Fatalf("direct play drop recorded a failure without server evidence: %v", got)
 		}
 	})
 
@@ -130,8 +142,8 @@ func TestNoteClientStartupRetryServerUploadBudgetAndDeliveryDecision(t *testing.
 			Intent: frontend.PlayIntent{Options: core.DecideOptions{DirectPlay: false, DirectStream: true}},
 		}
 		b.noteClientStartupRetry(ctx, req, ps, "sess-1")
-		if got := b.startupVideoFailures(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, ""); got["h264"] != 1080 {
-			t.Fatalf("StreamDirect fallback missed failure: %v", got)
+		if got := b.startupVideoFailuresForVersion(ctx, deviceKey{viewer: viewer.ID, protocol: "jellyfin", device: device.ID}, "", ""); len(got) != 0 {
+			t.Fatalf("StreamDirect fallback recorded a failure without server evidence: %v", got)
 		}
 	})
 }

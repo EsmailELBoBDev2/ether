@@ -1,0 +1,39 @@
+import type { ComponentType } from "react";
+
+export type StudioRect = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+export type StudioSelectionBox = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotate?: number;
+};
+
+export type StudioSnapGuides = {
+  x?: number;
+  y?: number;
+  xLabel?: string;
+  yLabel?: string;
+};
+
+export type ResizeSide = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+export type StudioLayerNode = {
+  id: string;
+  label: string;
+  kind: string;
+  icon?: ComponentType<{ size?: number; className?: string }>;
+  hidden?: boolean;
+  locked?: boolean;
+  canDelete?: boolean;
+  canDuplicate?: boolean;
+  canRename?: boolean;
+  subtitle?: string;
+  children?: StudioLayerNode[];
+};

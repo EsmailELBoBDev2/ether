@@ -5,8 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 	"github.com/braedonsaunders/ether/internal/store"
 	"golang.org/x/sync/semaphore"
@@ -20,19 +22,24 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
-	withDeadline := func(gate *semaphore.Weighted) http.Handler {
+	withDeadline := func(gate *semaphore.Weighted, listingOnly bool) http.Handler {
 		run := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Keep the slot until the handler exits, even if its response timed out.
 			if gate != nil {
-				defer gate.Release(1)
+				release := func() { gate.Release(1) }
+				if listingOnly {
+					release = sync.OnceFunc(release)
+					r = r.WithContext(frontend.WithCatalogueListingRelease(r.Context(), release))
+				}
+				// Early returns and timed-out handlers still release on exit.
+				defer release()
 			}
 			perftrace.CataloguePhase(r.Context(), "handler")
 			next.ServeHTTP(w, r)
 		})
 		return http.TimeoutHandler(run, budget, http.StatusText(http.StatusGatewayTimeout))
 	}
-	regular := withDeadline(admission)
-	bulk := withDeadline(sqliteBulkAdmission)
+	regular := withDeadline(admission, false)
+	bulk := withDeadline(sqliteBulkAdmission, true)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !catalogueDeadlineRoute(surface, r) {
 			next.ServeHTTP(w, r)

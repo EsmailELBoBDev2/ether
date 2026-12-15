@@ -95,7 +95,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		total := time.Since(started)
 		if !backgroundLog && debuggate.Enabled(ctx, e.log) {
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(releaseID), "healthy", healthy, "outcome", logredact.ErrorKind(err),
-				"total", total, "parse", trace.Parse, "plan", trace.Plan,
+				"total", total, "parse", trace.Parse, "plan", trace.Plan, "par2", trace.Par2,
 				"sample", trace.STAT, "body", trace.Body, "samples", trace.Samples,
 				"bodyProbes", trace.BodyProbes, "bodyOK", trace.BodyOK,
 				"statWall", trace.StatWall, "statConns", trace.StatConns, "statDepth", trace.StatDepth,
@@ -113,6 +113,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				"total_ms", total.Milliseconds(),
 				"parse_ms", trace.Parse.Milliseconds(),
 				"plan_ms", trace.Plan.Milliseconds(),
+				"par2_ms", trace.Par2.Milliseconds(),
 				"stat_ms", trace.STAT.Milliseconds(),
 				"body_ms", trace.Body.Milliseconds(),
 				"samples", trace.Samples,
@@ -217,13 +218,18 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		}
 	}
 
+	// Tag planning and PAR2 fetches with the release's stream key so parallel
+	// articles (e.g. archive heads or multi-article PAR2 indexes) benefit from
+	// overtaken straggler hedging, matching Engine.openRelease.
+	planCtx := core.WithStreamKey(sctx, rel)
+
 	// Read the PAR2 index (if small) alongside, so the first volume can be
 	// checked against it as soon as the plan is ready.
 	par2Done := make(chan struct{})
 	if idx := rel.par2IndexFile(); idx != nil {
 		go func() {
 			defer close(par2Done)
-			rel.loadPar2(sctx, healthPriority(sctx), fo, idx)
+			rel.loadPar2(planCtx, healthPriority(planCtx), fo, idx)
 		}()
 	} else {
 		close(par2Done)
@@ -237,15 +243,21 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	planCh := make(chan planned, 1)
 	go func() {
 		started := time.Now()
-		p, err := rel.ensurePlanWithCandidate(sctx, healthPriority(sctx), releaseID, startSample)
+		p, err := rel.ensurePlanWithCandidate(planCtx, healthPriority(planCtx), releaseID, startSample)
 		// Identification can reject before announcing any candidate. Always
 		// settle the sample channel so cancellation cleanup can join it.
 		startSample(nil)
 		planCh <- planned{p, err, time.Since(started)}
 	}()
+	type par2Result struct {
+		err     error
+		elapsed time.Duration
+	}
+	par2VerifyCh := make(chan par2Result, 1)
 	var ready planned
 	var res statResult
-	gotStats, gotPlan := false, false
+	gotStats, gotPlan, gotPar2 := false, false, false
+	par2VerifyStarted := false
 	defer func() {
 		cancelStats()
 		if !gotStats {
@@ -258,6 +270,9 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		if !gotPlan {
 			trace.Plan = (<-planCh).elapsed
 		}
+		if par2VerifyStarted && !gotPar2 {
+			trace.Par2 = (<-par2VerifyCh).elapsed
+		}
 		<-par2Done
 	}()
 	par2Fail := func(err error) {
@@ -265,7 +280,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			trace.FailReason = par2Reason(err)
 		}
 	}
-	for !gotStats || !gotPlan {
+	for !gotStats || !gotPlan || !gotPar2 {
 		select {
 		case <-ctx.Done():
 			cancelStats()
@@ -304,15 +319,49 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				par2Fail(ready.err)
 				return false, ready.err
 			}
-			// Beside the STAT/BODY probes still running: the first
-			// volume's head (fetched by the plan) against PAR2.
-			if err := rel.verifyPar2(ctx, ready.p, healthPriority(ctx), fo, true); err != nil {
-				par2Fail(err)
-				return false, err
+			if gotStats && sameFiles(res.files, ready.p.vols) && (res.out.err != nil || res.out.missing > 0) {
+				cancelStats()
+				if res.out.err != nil {
+					return false, res.out.err
+				}
+				core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
+				return false, fmt.Errorf("stream: sampled BODY or STAT unavailable: %w", core.ErrArticleMissing)
 			}
+			// Fire PlanReady immediately so early_warm (OpenForProbe + NativeProbe
+			// + MKV Cues + opening prefetch) overlaps with PAR2 download/verify
+			// as well as STAT/BODY sampling. If verifyPar2 later rejects the
+			// release, the deferred planVerdict cancels early_warm immediately.
 			if hook := core.PlanReady(ctx); hook != nil && planVerdict == nil && releaseID != "" &&
 				!core.IsBackgroundCheck(ctx) && ready.p.kind != kindArchiveRaw && ctx.Err() == nil {
 				planVerdict = hook(releaseID, nzbData, time.Since(checkStarted))
+			}
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			// Beside the STAT/BODY probes and early warm-up still running:
+			// verify the first volume's head (fetched by the plan) against PAR2.
+			if done, perr := ready.p.par2Verdict(); done {
+				gotPar2 = true
+				if perr != nil {
+					par2Fail(perr)
+					return false, perr
+				}
+			} else if rel.par2IndexFile() == nil && rel.par2Ready() == nil {
+				gotPar2 = true
+			} else {
+				par2VerifyStarted = true
+				go func(p *plan) {
+					started := time.Now()
+					perr := rel.verifyPar2(planCtx, p, healthPriority(planCtx), fo, true)
+					par2VerifyCh <- par2Result{err: perr, elapsed: time.Since(started)}
+				}(ready.p)
+			}
+		case pr := <-par2VerifyCh:
+			gotPar2 = true
+			trace.Par2 = pr.elapsed
+			if pr.err != nil {
+				par2Fail(pr.err)
+				return false, pr.err
 			}
 		}
 	}

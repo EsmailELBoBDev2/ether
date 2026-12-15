@@ -122,7 +122,7 @@ func (e *Engine) startStagedHealth(parent context.Context, st stagedStart) bool 
 		trace.Stage2Samples = out.total
 		if debuggate.Enabled(ctx, e.log) {
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(st.releaseID), "healthy", err == nil, "outcome", logredact.ErrorKind(err),
-				"total", st.verdict, "parse", trace.Parse, "plan", trace.Plan,
+				"total", st.verdict, "parse", trace.Parse, "plan", trace.Plan, "par2", trace.Par2,
 				"sample", trace.STAT, "body", trace.Body, "samples", trace.Samples+out.total,
 				"bodyProbes", trace.BodyProbes+out.bodyProbes, "bodyOK", trace.BodyOK+out.bodyOK,
 				"stage1_ms", trace.Stage1.Milliseconds(), "stage1_samples", trace.Stage1Samples,

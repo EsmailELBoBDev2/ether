@@ -77,7 +77,9 @@ function MetadataWorkspaceBody({
       main={main}
       children={
         fullWidth ? (
-          <div className="app-scroll min-h-0 flex-1 overflow-y-auto">{main}</div>
+          <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
+            {main}
+          </div>
         ) : undefined
       }
     />

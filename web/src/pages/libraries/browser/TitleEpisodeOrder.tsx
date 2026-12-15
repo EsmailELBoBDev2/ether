@@ -154,7 +154,7 @@ export function TitleEpisodeOrder({
           description={reason}
           onClose={busy ? () => {} : close}
           footer={
-            <div className="flex w-full justify-end gap-2">
+            <div className="flex w-full flex-wrap justify-end gap-2">
               <Button variant="ghost" disabled={busy} onClick={close}>
                 {t("Cancel")}
               </Button>

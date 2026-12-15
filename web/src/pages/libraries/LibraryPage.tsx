@@ -378,7 +378,7 @@ function LibraryPageBody() {
           ) : tab === "personal" ? (
             <LocalHomeVideosTab libraryId={lib.id} />
           ) : (
-            <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
+            <div className="workspace-scroll-pane app-scroll flex-1 lg:min-h-0 lg:overflow-y-auto">
               <div className="space-y-5 px-3 py-4">
                 <LibrarySettings
                   library={lib}
@@ -389,7 +389,7 @@ function LibraryPageBody() {
             </div>
           )
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="workspace-scroll-pane flex min-w-0 flex-1 flex-col lg:min-h-0">
             <PageContainer key={tab} className="space-y-6">
               {tab === "browse" ? (
                 lib.pluginId && lib.kindKey ? (
@@ -438,7 +438,7 @@ function LibraryPageBody() {
                           {lib.source === "collection" && lib.collectionId ? (
                             <Link
                               to={editCollectionHref(String(lib.collectionId))}
-                              className="text-sm text-link underline"
+                              className="text-sm text-link underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                             >
                               {t("Edit collection")}
                             </Link>

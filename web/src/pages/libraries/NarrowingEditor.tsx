@@ -30,7 +30,7 @@ export function NarrowingEditor({
       onClose={onClose}
       size="lg"
       footer={
-        <div className="flex justify-end gap-2">
+        <div className="flex w-full flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>
             {t("Cancel")}
           </Button>

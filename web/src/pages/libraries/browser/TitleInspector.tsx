@@ -550,7 +550,7 @@ function Overview({
           <Artwork
             src={title.poster}
             alt={t("{title} poster", { title: title.title })}
-            className="aspect-[2/3] w-28 shrink-0 rounded-lg shadow-xl"
+            className="aspect-[2/3] w-20 shrink-0 rounded-lg shadow-xl sm:w-28"
             eager
           />
           <div>

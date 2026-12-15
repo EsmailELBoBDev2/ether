@@ -133,7 +133,8 @@ export function ManualTitles() {
                       />
                       <div className="min-w-0 flex-1">
                         <button
-                          className="break-words text-left font-medium hover:underline"
+                          type="button"
+                          className="break-words text-left font-medium hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                           onClick={() => setOpen(title.key)}
                         >
                           {title.title}
@@ -176,7 +177,7 @@ export function ManualTitles() {
                             },
                           )}
                         </p>
-                        <div className="flex justify-end gap-2">
+                        <div className="flex flex-wrap justify-end gap-2">
                           <Button
                             size="sm"
                             variant="ghost"

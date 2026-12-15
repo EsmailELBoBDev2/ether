@@ -182,7 +182,10 @@
   display: flex;
   justify-content: flex-end;
 }
-@media (max-width: 640px) {
+@media (max-width: 767px) {
+  .catalogue-result-action button {
+    min-height: 2.5rem;
+  }
   .catalogue-result-options {
     flex-wrap: wrap;
   }

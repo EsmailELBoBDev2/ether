@@ -174,7 +174,7 @@ function AddToCollectionPicker({
               role="menuitem"
               disabled={saving}
               onClick={() => void pickCollection(choice)}
-              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 max-md:min-h-10"
             >
               <span className="min-w-0 flex-1 truncate font-medium">{choice.name}</span>
             </button>
@@ -186,7 +186,7 @@ function AddToCollectionPicker({
           role="menuitem"
           disabled={saving}
           onClick={createNew}
-          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm font-medium text-fg transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 max-md:min-h-10"
         >
           <Plus size={14} className="shrink-0 text-fg-muted" aria-hidden />
           <span className="min-w-0 flex-1 truncate">{t("New collection")}</span>

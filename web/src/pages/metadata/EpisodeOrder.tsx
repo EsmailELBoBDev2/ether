@@ -11,7 +11,7 @@ import { localized, t, tn } from "../../i18n";
 import { api, apiFetch, errorMessage } from "../../lib/api";
 import type { ShowOrderCard, TitleCard } from "../../lib/contract";
 import type { EtherUser } from "../../lib/types";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { metadataSources } from "../../lib/metadataSources";
 import { TitleInspector } from "../libraries/browser/TitleInspector";
 import { episodeOrderReason } from "../libraries/browser/TitleEpisodeOrder";
@@ -103,12 +103,18 @@ export function EpisodeOrders() {
                 }}
               >
                 <Input
+                  className="min-w-0 flex-1"
                   aria-label={t("Find a show")}
                   value={query}
                   onChange={(e) => setQuery(e.currentTarget.value)}
                   placeholder={t("Show title")}
                 />
-                <Button type="submit" variant="outline" disabled={busy || !query.trim()}>
+                <Button
+                  type="submit"
+                  variant="outline"
+                  className="shrink-0"
+                  disabled={busy || !query.trim()}
+                >
                   <Search size={14} /> {t("Search")}
                 </Button>
               </form>
@@ -153,7 +159,7 @@ export function EpisodeOrders() {
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1">
                             <Link
                               to={{ search: showPath(item.key).toString() }}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline max-md:min-h-10"
                               aria-label={t("Episode order for {title}", { title: item.title })}
                             >
                               {t("Episode order")} <ArrowRight size={12} aria-hidden />
@@ -162,7 +168,7 @@ export function EpisodeOrders() {
                               <button
                                 type="button"
                                 onClick={() => setShow(item)}
-                                className="text-xs text-fg-muted hover:underline"
+                                className="text-xs text-fg-muted hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                                 aria-label={
                                   item.year
                                     ? t("{title} ({year})", { title: item.title, year: item.year })
@@ -224,7 +230,6 @@ function ShowOrderDrawer({ show, onClose }: { show: TitleCard | null; onClose: (
       open={show !== null}
       onClose={onClose}
       title={show?.title ?? t("Episode order")}
-
       size="lg"
     >
       {!show ? null : groups.error ? (
@@ -288,7 +293,6 @@ function ShowOrderDrawer({ show, onClose }: { show: TitleCard | null; onClose: (
               })
             : t("Viewer order")
         }
-
         size="lg"
       >
         {show && viewer ? (
@@ -321,7 +325,7 @@ function ViewerOverrideRow({
   );
   const custom = pref.data ? !pref.data.inherited : null;
   return (
-    <li className="flex items-center justify-between gap-3 px-3 py-2">
+    <li className="flex items-center justify-between gap-3 px-3 py-2 max-sm:flex-wrap">
       <span className="min-w-0 truncate text-sm text-fg">{viewerLabel(user)}</span>
       <span className="flex shrink-0 items-center gap-2">
         {custom === null ? null : custom ? (
@@ -354,6 +358,7 @@ function OrderEditor({
   groups: Group[];
   onChanged: () => void;
 }) {
+  const compact = useMediaQuery("(max-width: 767px)");
   const path = `/metadata/shows/${showKey}/users/${viewerId}`;
   const saved = useAsync((signal) => apiFetch<Preference>(path, { signal }), [path]);
   const [pref, setPref] = useState<Preference>({ groupId: "", specials: "last" });
@@ -494,33 +499,60 @@ function OrderEditor({
         ) : null}
       </div>
       {episodes.length > 0 ? (
-        <div className="max-h-96 overflow-auto rounded-lg border border-border">
-          <table className="w-full text-left text-sm">
-            <thead className="sticky top-0 bg-bg-subtle text-xs text-fg-muted">
-              <tr>
-                <th className="px-3 py-2 font-medium">{t("Position")}</th>
-                <th className="px-3 py-2 font-medium">{t("Episode")}</th>
-                <th className="px-3 py-2 font-medium">{t("Original number")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {episodes.map((ep) => (
-                <tr className="border-t border-border" key={ep.key}>
-                  <td className="px-3 py-2">
-                    {ep.group} · {ep.index}
-                  </td>
-                  <td className="px-3 py-2">{ep.title}</td>
-                  <td className="px-3 py-2 tabular-nums">
-                    {t("S{season} E{episode}", {
-                      season: ep.canonicalSeason,
-                      episode: ep.canonicalEpisode,
-                    })}
-                  </td>
+        compact ? (
+          <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
+            {episodes.map((ep) => (
+              <li key={ep.key} className="space-y-1 p-3 text-sm">
+                <p className="font-medium text-fg [overflow-wrap:anywhere]">{ep.title}</p>
+                <dl className="grid grid-cols-2 gap-2 text-xs text-fg-muted">
+                  <div>
+                    <dt className="text-fg-subtle">{t("Position")}</dt>
+                    <dd className="text-fg">
+                      {ep.group} · {ep.index}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-fg-subtle">{t("Original number")}</dt>
+                    <dd className="tabular-nums text-fg">
+                      {t("S{season} E{episode}", {
+                        season: ep.canonicalSeason,
+                        episode: ep.canonicalEpisode,
+                      })}
+                    </dd>
+                  </div>
+                </dl>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="max-h-96 overflow-auto rounded-lg border border-border">
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 bg-bg-subtle text-xs text-fg-muted">
+                <tr>
+                  <th className="px-3 py-2 font-medium">{t("Position")}</th>
+                  <th className="px-3 py-2 font-medium">{t("Episode")}</th>
+                  <th className="px-3 py-2 font-medium">{t("Original number")}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {episodes.map((ep) => (
+                  <tr className="border-t border-border" key={ep.key}>
+                    <td className="px-3 py-2">
+                      {ep.group} · {ep.index}
+                    </td>
+                    <td className="px-3 py-2">{ep.title}</td>
+                    <td className="px-3 py-2 tabular-nums">
+                      {t("S{season} E{episode}", {
+                        season: ep.canonicalSeason,
+                        episode: ep.canonicalEpisode,
+                      })}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )
       ) : null}
     </div>
   );

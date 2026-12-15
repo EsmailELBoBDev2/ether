@@ -122,6 +122,7 @@ const MOCK_EQUIVALENTS: Record<string, string[]> = {
 const NOW = () => new Date();
 
 export interface FakeOptions {
+  viewerPortal?: boolean;
   watchTogether?: "open" | "empty" | "off";
   household?: string;
   ownerContact?: boolean;
@@ -1208,6 +1209,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
   });
   const qualityMock = createQualityMock();
   const reportedPlays = new Set<string>();
+  const revokedPortalDevices = new Set<string>();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
   const profileEdits = new Map<number, { name: string; photo: string }>();
   const clearedProfileHistory = new Set<number>();
@@ -4909,7 +4911,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     const profileMatch = /^\/users\/(\d+)\/(profile|history)$/.exec(p);
     if ((profileMatch?.[2] === "profile" || p === "/me/profile") && method === "PUT") {
-      const id = profileMatch ? Number(profileMatch[1]) : opts.household === "parent" ? 2 : 1;
+      const id = profileMatch
+        ? Number(profileMatch[1])
+        : opts.household === "parent" || opts.viewerPortal
+          ? 2
+          : 1;
       const previous = profileEdits.get(id);
       const input = body as { name?: string; avatar?: string; photo?: string };
       const name = input.name ?? previous?.name ?? VIEWERS.find((v) => v.id === id)?.title ?? "";
@@ -5791,8 +5797,62 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       return json(viewerContacts.get(id) ?? emptyContact);
     }
-    if ((opts.ownerContact || opts.viewerReports) && p === "/me" && method === "GET") {
-      return json({ id: 2, username: "sam", title: "Sam Rivera", needsSignInSetup: false });
+    if (
+      (opts.viewerPortal || opts.ownerContact || opts.viewerReports) &&
+      p === "/me" &&
+      method === "GET"
+    ) {
+      return json({
+        id: 2,
+        username: "sam",
+        title: profileEdits.get(2)?.name ?? "Sam Rivera",
+        needsSignInSetup: false,
+        hasSeasons: opts.viewerPortal,
+      });
+    }
+    if (opts.viewerPortal) {
+      switch (`${method} ${p}`) {
+        case "POST /login":
+        case "POST /me/login":
+          return json({ token: "mock-portal-viewer" });
+        case "GET /me/identities":
+          return json({
+            identities: [
+              { id: 1, provider: "local", display: "sam" },
+              { id: 2, provider: "plex", display: "samrivera" },
+            ],
+            hasPassword: true,
+          });
+        case "GET /me/devices":
+          return json({
+            devices: [
+              {
+                hash: "mock-tv",
+                surface: "Jellyfin",
+                client: "Living Room TV",
+                lastUsed: new Date(Date.now() - 86400000).toISOString(),
+              },
+            ].filter((d) => !revokedPortalDevices.has(d.hash)),
+          });
+        case "POST /me/devices/revoke": {
+          const hash = (body as { hash?: string } | null)?.hash;
+          if (hash) revokedPortalDevices.add(hash);
+          return json({ ok: true });
+        }
+        case "POST /me/trakt":
+          return json({ configured: true, connected: true, username: "samrivera" });
+        case "GET /me/season":
+          return json(null);
+        case "GET /me/season/prefs":
+          return json({
+            allOff: false,
+            off: [],
+            choices: [
+              { key: "seasons:birthdays", name: "Birthdays", active: false },
+              { key: "seasons:halloween", name: "Halloween", active: false },
+            ],
+          });
+      }
     }
     if (opts.viewerReports && p === "/me/reports") {
       if (method === "POST") {

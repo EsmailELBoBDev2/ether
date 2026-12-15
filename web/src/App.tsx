@@ -1017,7 +1017,6 @@ function Chrome({ children }: { children: ReactNode }) {
 const Me = lazy(() => import("./pages/me/Me"));
 
 function MeScreen() {
-  useRouteDocumentTitle({ matched: true, parts: [t("Approve a TV")] });
   return (
     <Suspense fallback={<PageFallback />}>
       <Me />
@@ -1027,6 +1026,7 @@ function MeScreen() {
 
 export default function App() {
   const location = useLocation();
+  const portal = /^\/me(?:\/(?:apps|account|help))?$/.test(location.pathname);
   const [ready, setReady] = useState(false);
   const [bootVersion, setBootVersion] = useState<string | null>(null);
   // Decided at page open from the last known server value, so the splash's
@@ -1063,11 +1063,9 @@ export default function App() {
           <ThemeProvider {...theme}>
             <UiLinkProvider link={RouterAnchor}>
               <ExplainProvider>
-                <Chrome>
-                  {location.pathname === "/me" ? <MeScreen /> : <Gate onReady={onReady} />}
-                </Chrome>
+                <Chrome>{portal ? <MeScreen /> : <Gate onReady={onReady} />}</Chrome>
               </ExplainProvider>
-              {location.pathname !== "/me" && animation ? <BrandSplash ready={ready} /> : null}
+              {!portal && animation ? <BrandSplash ready={ready} /> : null}
               <UpdateReady bootVersion={bootVersion} />
               <Toaster richColors closeButton position="bottom-right" />
             </UiLinkProvider>

@@ -9,6 +9,7 @@ import { createFakeServer } from "./server";
 export function installMockBackend(): void {
   // `?cluster` previews the owner UI as a node of a cluster.
   const params = new URLSearchParams(window.location.search);
+  const viewerPortal = params.has("viewerPortal");
   const clusterFollower = params.has("clusterFollower");
   const cluster = params.has("cluster") || clusterFollower;
   // `?startup=migrating` (or `failed:database_corrupt`, …) previews the
@@ -25,15 +26,16 @@ export function installMockBackend(): void {
   const watchTogether =
     rooms === "open" || rooms === "empty" || rooms === "off" ? rooms : undefined;
   const fake = createFakeServer({
-    watchTogether,
+    watchTogether: watchTogether ?? (viewerPortal ? "open" : undefined),
     recording: recording === "finished" || recording === "expired" ? recording : undefined,
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
     household: params.get("household") ?? undefined,
     arrDemo: params.has("arrDemo"),
-    ownerContact: params.has("ownerContact"),
+    viewerPortal,
+    ownerContact: viewerPortal || params.has("ownerContact"),
     sharedDatabaseFolder: params.has("sharedDatabaseFolder"),
-    viewerReports: params.has("viewerReports"),
+    viewerReports: viewerPortal || params.has("viewerReports"),
     bootstrap: params.has("ownerSignIn")
       ? {
           authenticated: false,

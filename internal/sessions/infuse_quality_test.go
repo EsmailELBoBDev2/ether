@@ -1,0 +1,171 @@
+package sessions
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/caps"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
+	"github.com/braedonsaunders/ether/internal/frontends/mediabrowser"
+	"github.com/braedonsaunders/ether/internal/transcode"
+)
+
+type qualityFixturePlayback struct {
+	*consumerHLSPlayback
+	info core.MediaInfo
+}
+
+func (p *qualityFixturePlayback) PrepareSurface(ctx context.Context, v *core.User, k core.RatingKey, c core.ClientCaps, release string, exact bool) (*core.PlaySession, error) {
+	ps, err := p.consumerHLSPlayback.PrepareSurface(ctx, v, k, c, release, exact)
+	if err == nil {
+		ps.Info = p.info
+	}
+	return ps, err
+}
+
+type qualityFixtureTranscoder struct {
+	*fakeMediaTranscoder
+	starts []core.Decision
+}
+
+func (*qualityFixtureTranscoder) Decide(info core.MediaInfo, client core.ClientCaps, opts core.DecideOptions) core.Decision {
+	return transcode.Decide(info, client, opts, transcode.Policy{})
+}
+
+func (t *qualityFixtureTranscoder) StartHLS(ctx context.Context, req core.HLSRequest) (core.HLSSession, error) {
+	t.starts = append(t.starts, req.Decision)
+	return t.fakeMediaTranscoder.StartHLS(ctx, req)
+}
+
+func TestInfuseCappedPlaybackInfoDelivery(t *testing.T) {
+	for _, front := range []frontend.Frontend{mediabrowser.Jellyfin{MachineID: "test"}, mediabrowser.Emby{MachineID: "test"}} {
+		for _, tc := range []struct {
+			name, product, query, body, playlistQuery string
+			width, height, bitrate, maxHeight         int
+			direct, copyVideo                         bool
+		}{
+			{name: "fits", query: "?MaxStreamingBitrate=6000000", width: 1920, height: 698, bitrate: 2600, copyVideo: true},
+			{name: "over bitrate", query: "?MaxStreamingBitrate=6000000", width: 1920, height: 698, bitrate: 9000},
+			{name: "1080p preset with bitrate only", query: "?MaxStreamingBitrate=6000000", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
+			{name: "body height", body: `"MaxStreamingBitrate":"8000000","MaxHeight":"1080",`, width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
+			{name: "query width", query: "?MaxStreamingBitrate=8000000&maxWidth=1920", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
+			{name: "playlist dimensions", query: "?MaxStreamingBitrate=8000000", playlistQuery: "&MaxWidth=1920&MaxHeight=1080", width: 3840, height: 2160, bitrate: 2600, maxHeight: 1080},
+			{name: "original", width: 1920, height: 1080, bitrate: 2600, direct: true},
+			{name: "other client", product: "Neutral Player", query: "?MaxStreamingBitrate=6000000&MaxHeight=720", width: 1920, height: 1080, bitrate: 2600, direct: true},
+		} {
+			t.Run(string(front.Describe().ID)+"/"+tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				protocol := front.Describe().ID
+				active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
+				lookup := func(_ context.Context, _ *core.Viewer, _ core.Device, k core.RatingKey) (*core.Title, error) {
+					return &core.Title{Key: k, Type: "movie"}, nil
+				}
+				pb := &qualityFixturePlayback{
+					consumerHLSPlayback: &consumerHLSPlayback{
+						fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 2},
+						source:       &revisionSource{Reader: bytes.NewReader(nil), id: "local:neutral", name: "sample.mp4", size: 100},
+					},
+					info: core.MediaInfo{Container: "mp4", Duration: time.Minute, BitrateKbps: tc.bitrate, Streams: []core.StreamInfo{
+						{Type: "video", Codec: "hevc", Width: tc.width, Height: tc.height, BitrateKbps: tc.bitrate - 128},
+						{Type: "audio", Codec: "aac", Index: 1, Channels: 2, BitrateKbps: 128},
+					}},
+				}
+				encoder := &qualityFixtureTranscoder{fakeMediaTranscoder: &fakeMediaTranscoder{sessions: map[string]*fakeMediaSession{}}}
+				bus := NewEventBus(nil, active)
+				defer bus.Close()
+				broker, err := NewBroker(BrokerDeps{
+					SurfacePolicy: testSessionPolicy, Lookup: lookup, MediaLookup: lookup,
+					Events: bus, Playback: pb, Transcoder: encoder, ActiveViewer: active, Progress: &fakeProgress{},
+					CanPlay: func(*core.Viewer, bool, time.Time) bool { return true }, BitrateLimit: func(*core.Viewer) int { return 0 },
+					OnTimeline: func(*core.Viewer, core.RatingKey, time.Duration, time.Duration, string) {},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer broker.Close(context.Background())
+				inst, err := front.Mount(ctx, frontend.Host{
+					Sessions: BindSurface(broker, protocol),
+					Identity: frontendtest.Identity{ResolveFunc: func(ctx context.Context, _ string) (*core.Viewer, error) { return active(ctx, 1) }},
+					Capabilities: frontendtest.Capabilities{BuildFunc: func(ctx context.Context, req frontend.CapabilityRequest) (frontend.CapabilityResult, error) {
+						client, err := (caps.Builder{}).Build(ctx, req.Device, req.Profile, nil, req.UserAgent)
+						return frontend.CapabilityResult{Client: client}, err
+					}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer inst.Close(context.Background())
+				product := tc.product
+				if product == "" {
+					product = "Infuse-Direct"
+				}
+				do := func(method, path, body string) *httptest.ResponseRecorder {
+					t.Helper()
+					req := httptest.NewRequest(method, path, strings.NewReader(body))
+					req.Header.Set("Authorization", `MediaBrowser Client="`+product+`", Device="Tablet", DeviceId="neutral-device", Version="8.5.12", Token="fixture"`)
+					w := httptest.NewRecorder()
+					inst.Handler().ServeHTTP(w, req)
+					return w
+				}
+				item := ids.RatingKeyGUID(core.MovieKey(5))
+				body := `{"IsPlayback":true,` + tc.body + `"DeviceProfile":{"MaxStreamingBitrate":200000000,"MaxStaticBitrate":200000000,
+					"DirectPlayProfiles":[{"Type":"Video","Container":"mp4","VideoCodec":"hevc","AudioCodec":"aac"}],
+					"TranscodingProfiles":[{"Type":"Video","Context":"Streaming","Protocol":"hls","Container":"ts","VideoCodec":"hevc,h264","AudioCodec":"aac"}]}}`
+				w := do(http.MethodPost, "/Items/"+item+"/PlaybackInfo"+tc.query, body)
+				var result struct {
+					MediaSources []struct {
+						SupportsDirectPlay     bool
+						SupportsDirectStream   bool
+						SupportsTranscoding    bool
+						TranscodingURL         string `json:"TranscodingUrl"`
+						TranscodingSubProtocol string
+					}
+				}
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.MediaSources) != 1 {
+					t.Fatalf("PlaybackInfo %d %s", w.Code, w.Body.String())
+				}
+				source := result.MediaSources[0]
+				if tc.direct {
+					if !source.SupportsDirectPlay || source.TranscodingURL != "" || len(encoder.starts) != 0 {
+						t.Fatalf("expected original playback, got %+v and %v", source, encoder.starts)
+					}
+					return
+				}
+				if source.SupportsDirectPlay || source.SupportsDirectStream || !source.SupportsTranscoding ||
+					source.TranscodingSubProtocol != "hls" || !strings.Contains(source.TranscodingURL, "/master.m3u8?") {
+					t.Fatalf("expected scoped HLS conversion, got %+v", source)
+				}
+				hls := "/" + strings.TrimPrefix(source.TranscodingURL, "/")
+				if tc.playlistQuery != "" && (len(encoder.starts) != 1 || !encoder.starts[0].VideoCopy) {
+					t.Fatalf("expected a copy before the HLS client supplies dimensions, got %v", encoder.starts)
+				}
+				for range 2 {
+					w = do(http.MethodGet, hls+tc.playlistQuery, "")
+					if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "#EXTM3U") {
+						t.Fatalf("master playlist %d %s", w.Code, w.Body.String())
+					}
+				}
+				wantStarts := 1
+				if tc.playlistQuery != "" {
+					wantStarts = 2
+				}
+				if len(encoder.starts) != wantStarts {
+					t.Fatalf("started %d outputs, want %d", len(encoder.starts), wantStarts)
+				}
+				decision := encoder.starts[len(encoder.starts)-1]
+				if decision.VideoCopy != tc.copyVideo || (tc.maxHeight > 0 && (decision.MaxHeight <= 0 || decision.MaxHeight > tc.maxHeight)) {
+					t.Fatalf("unexpected encoder decision %+v", decision)
+				}
+			})
+		}
+	}
+}

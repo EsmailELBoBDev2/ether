@@ -446,7 +446,8 @@ func (m *Manager) cachedProbeByKeys(ctx context.Context, keys []string) (core.Me
 	m.releaseProbeMu.RUnlock()
 
 	if len(missing) != 0 && m.deps.DB != nil {
-		probes, err := m.loadReleaseProbeKeys(ctx, missing)
+		generation := releaseProbePublication.generation.Load()
+		probes, err := m.readReleaseProbeKeys(ctx, missing, generation)
 		if err == nil {
 			for _, key := range missing {
 				if info := probes[key]; len(info.Streams) != 0 {
@@ -597,11 +598,30 @@ func (m *Manager) withPreloadedReleaseProbes(ctx context.Context, pool []core.Re
 		return ctx
 	}
 	generation := releaseProbePublication.generation.Load()
-	probes, err := m.loadReleaseProbeKeys(ctx, keys)
+	probes, err := m.readReleaseProbeKeys(ctx, keys, generation)
 	if err != nil {
 		return ctx
 	}
 	return context.WithValue(ctx, preloadedReleaseProbesKey{}, preloadedReleaseProbes{generation: generation, facts: probes})
+}
+
+// readReleaseProbeKeys fills the hot cache with the facts a request needs.
+func (m *Manager) readReleaseProbeKeys(ctx context.Context, keys []string, generation uint64) (map[string]core.MediaInfo, error) {
+	probes, err := m.loadReleaseProbeKeys(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	m.releaseProbeMu.Lock()
+	defer m.releaseProbeMu.Unlock()
+	if generation == releaseProbePublication.generation.Load() {
+		for _, key := range keys {
+			facts := probes[key]
+			if _, resident := m.recentReleaseProbeLocked(key); !resident && len(facts.Streams) != 0 {
+				m.cacheReleaseProbeLocked(key, facts)
+			}
+		}
+	}
+	return probes, nil
 }
 
 func (m *Manager) loadReleaseProbeKeys(ctx context.Context, keys []string) (map[string]core.MediaInfo, error) {

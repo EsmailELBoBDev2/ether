@@ -1577,7 +1577,14 @@ func (i *instance) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch b.Direction {
-	case "", "asc":
+	case "":
+		// Without a direction each sort reads its natural way: titles and
+		// index from the start, dates, ratings and popularity best first.
+		switch iq.Sort {
+		case frontend.SortReleased, frontend.SortAdded, frontend.SortRating, frontend.SortPopularity, frontend.SortYear:
+			iq.Desc = true
+		}
+	case "asc":
 	case "desc":
 		iq.Desc = true
 	default:

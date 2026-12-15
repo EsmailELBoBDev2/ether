@@ -173,12 +173,11 @@ type knownState struct {
 
 // entry is one configured provider with its breaker and counters.
 type entry struct {
-	cfg          atomic.Pointer[config.DebridProvider]
-	p            Provider
-	api          *accountPacer
-	pluginHashes *accountPacer
-	err          error // construction error (missing key, unknown kind)
-	sem          *limiter
+	cfg atomic.Pointer[config.DebridProvider]
+	p   Provider
+	api *accountPacer
+	err error // construction error (missing key, unknown kind)
+	sem *limiter
 
 	mu              sync.Mutex
 	failures        int
@@ -198,9 +197,6 @@ type entry struct {
 
 func newEntry(cfg config.DebridProvider, slots int) *entry {
 	e := &entry{sem: newLimiter(slots)}
-	if strings.HasPrefix(cfg.Kind, "plugin:") {
-		e.pluginHashes = &accountPacer{kind: cfg.Kind}
-	}
 	e.cfg.Store(&cfg)
 	return e
 }
@@ -2569,13 +2565,6 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			return Payload{}, core.ErrNotCached
 		}
 	}
-	if torrentID == "" && e.pluginHashes != nil {
-		remembered = e.pluginHashes.answer(ctx, answerKey{hash: hash}, e.pluginHashes.clock())
-		torrentID = remembered.torrentID
-	}
-	if remembered.verdict == answerPending && torrentID == remembered.torrentID && torrentID != "" {
-		ctx = context.WithValue(ctx, pendingItemKey{}, torrentID)
-	}
 	if torrentID == "" && !remembered.needsReconciliation() {
 		if fast, ok := e.p.(knownTorrentFinder); ok {
 			// Atomic cached-only providers need no account listing before
@@ -2668,7 +2657,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
 	if s.db != nil && s.clusterNode() != nil {
-		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash})
+		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx) && (isDebridge || e.config().Kind == config.DebridPremiumize)})
 	}
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
@@ -2693,6 +2682,12 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		defer release()
 		torrentID = id
 		req.TorrentID = id
+	} else if !cacheOnlyBackground {
+		release, err := s.claimReuse(ctx, e, hash)
+		if err != nil {
+			return Payload{}, err
+		}
+		defer release()
 	}
 	claimDuration = time.Since(claimStarted)
 	readyStarted := time.Now()
@@ -2726,11 +2721,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		var err error
 		_, isTorrin := e.p.(*torrin)
 		switch {
-		case e.pluginHashes != nil:
-			acq, err = e.pluginHashes.acquireUnderHash(ctx, req, acquireProvider)
-		case e.api != nil && (isDebridge || isTorrin):
+		case e.api != nil && isTorrin:
 			acq, err = e.api.acquireUnderHash(ctx, req, acquireProvider)
-		case e.api != nil && !trialAdd:
+		case e.api != nil && !trialAdd && !isDebridge:
 			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, acquireProvider)
 		default:
 			acq, err = acquireProvider(ctx, req)
@@ -3108,6 +3101,19 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 	timeout := providerOpTimeout
 	if e.config().Kind == config.DebridDebridge {
 		timeout = debridgeStreamTimeout
+		if s.db != nil && s.clusterNode() != nil {
+			hash := p.InfoHash
+			if hash == "" {
+				hash = p.TorrentID
+			}
+			ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx)})
+			release, err := s.claimReuse(ctx, e, hash)
+			if err != nil {
+				e.release()
+				return p, err
+			}
+			defer release()
+		}
 	}
 	lctx, cancel := context.WithTimeout(ctx, timeout)
 	lctx = context.WithValue(lctx, diagnosticKey{}, providerDiagnostic{s.log, displayName(e.config()), p.Release, p.InfoHash})

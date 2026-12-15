@@ -281,7 +281,7 @@ func (p *torrin) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 	var err error
 	if req.TorrentID == "" {
 		job, added, err = p.submit(ctx, req)
-		keepAddResult(ctx, job.ID, err)
+		keepAddRejected(ctx, err)
 		if err == nil && job.ready() && len(job.Streams) == 0 {
 			// An upload can return a completed existing job without signing it.
 			job, err = p.job(ctx, job.ID)
@@ -302,10 +302,6 @@ func (p *torrin) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 			p.list.remember(req.InfoHash, job.ID)
 		} else if errors.Is(err, ErrGone) {
 			p.list.forget(job.ID)
-		} else if keepItemGone(ctx, job.ID, job.Status) {
-			// A terminal job can also report a plan limit or a generic error.
-			p.list.forget(job.ID)
-			terminalItem(ctx, job.ID)
 		}
 		return nil, err
 	}

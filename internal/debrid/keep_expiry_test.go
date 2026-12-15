@@ -78,7 +78,6 @@ func TestKeepDefinitiveAnswer(t *testing.T) {
 				if err := guardDispatch(ctx); err != nil {
 					t.Fatal(err)
 				}
-				keepAddResult(ctx, "id", nil)
 				if !r.cleanupAdded(ctx, reasonFailedTrial, true, "id", func(context.Context, string) error { return nil }) {
 					t.Fatal("cleanup failed")
 				}

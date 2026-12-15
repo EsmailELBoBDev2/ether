@@ -44,12 +44,10 @@ func (s *Service) Prune(ctx context.Context) (int64, error) {
 		return 0, nil
 	}
 	for _, e := range s.active() {
-		for _, p := range []*accountPacer{e.api, e.pluginHashes} {
-			if p != nil {
-				p.mu.Lock()
-				p.pruneKeepSends(p.clock())
-				p.mu.Unlock()
-			}
+		if p := e.api; p != nil {
+			p.mu.Lock()
+			p.pruneKeepSends(p.clock())
+			p.mu.Unlock()
 		}
 	}
 	if s.db == nil {

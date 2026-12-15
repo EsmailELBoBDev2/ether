@@ -599,7 +599,7 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 			}
 		} else {
 			if err != nil {
-				keepAddResult(ctx, "", err)
+				keepAddRejected(ctx, err)
 				att.fail(err)
 				return nil, err
 			}
@@ -640,7 +640,6 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 				return nil, errors.New("torbox: createtorrent returned no torrent id")
 			}
 		}
-		keepAddResult(ctx, id, nil)
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, created, id, p.Remove) }
 	var t *tbTorrent
@@ -651,14 +650,10 @@ func (p *torBox) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, er
 			if errors.Is(err, ErrGone) {
 				p.forgetKnown(id)
 			}
-			if !added || !errors.Is(err, ErrGone) || polls+1 == p.opts.ReadyPolls && core.KeepWork(ctx) {
+			if !added || !errors.Is(err, ErrGone) {
 				return nil, err
 			}
 		} else {
-			if keepItemGone(ctx, id, t.DownloadState) {
-				p.forgetKnown(id)
-				return nil, ErrGone
-			}
 			created = created || added && !vetoed && t.createdSince(createdBy)
 			// Only the item the add answered with proves anything about this
 			// add: a listing of another id records no proof.

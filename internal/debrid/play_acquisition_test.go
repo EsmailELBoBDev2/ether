@@ -34,7 +34,7 @@ func TestPlayClaimError(t *testing.T) {
 }
 
 func TestPlayParallelAcquisition(t *testing.T) {
-	for _, kind := range []string{"plugin:example", config.DebridDebridge, config.DebridTorrin} {
+	for _, kind := range []string{config.DebridDebridge, config.DebridTorrin} {
 		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := &accountPacer{kind: kind}

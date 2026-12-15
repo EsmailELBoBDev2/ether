@@ -316,7 +316,7 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		att := req.claims.begin()
 		data, err := p.do(att.bind(ctx), apiRequest{method: http.MethodPost, path: "/cloud"}, map[string]string{"url": req.Magnet})
 		if err != nil {
-			keepAddResult(ctx, "", err)
+			keepAddRejected(ctx, err)
 			att.fail(err)
 			return nil, err
 		}
@@ -331,7 +331,6 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		// Whether an add of a held hash answers with the existing request
 		// is not known here, so the answer proves nothing about who made it.
 		att.ack(claimAnswer{itemID: id, itemKind: itemTorrent})
-		keepAddResult(ctx, id, nil)
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	for polls := 0; state != "downloaded" && polls < p.opts.ReadyPolls; polls++ {
@@ -344,9 +343,7 @@ func (p *offcloud) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		if state == "downloaded" {
 			break
 		}
-		if state == "error" || state == "canceled" || keepItemGone(ctx, id, state) {
-			terminalItem(ctx, id)
-			p.list.forget(id)
+		if state == "error" || state == "canceled" {
 			logProviderResponse(ctx, p.key, http.StatusOK, state, "cloud download "+state)
 			cleanup(reasonFailedTrial)
 			return nil, fmt.Errorf("offcloud: cloud download %s: %w", state, core.ErrNotCached)

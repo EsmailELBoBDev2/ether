@@ -326,10 +326,10 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		} else if err != nil {
 			att.fail(err)
 			if hashOnly && (dlCode(err) == "badArguments" || errors.Is(err, ErrAddRefused)) {
-				keepAddResult(ctx, "", core.ErrNotCached)
+				keepAddRejected(ctx, core.ErrNotCached)
 				return nil, fmt.Errorf("debrid-link: hash not cached: %w", core.ErrNotCached)
 			}
-			keepAddResult(ctx, "", err)
+			keepAddRejected(ctx, err)
 			return nil, err
 		} else {
 			var out dlTorrent
@@ -344,7 +344,6 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				t = &out
 			}
 		}
-		keepAddResult(ctx, id, nil)
 	}
 	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	var chosen File
@@ -357,7 +356,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 					p.list.forget(id)
 					p.forgetKnown(id)
 				}
-				if !added || !errors.Is(err, ErrGone) || polls+1 == p.opts.ReadyPolls && core.KeepWork(ctx) {
+				if !added || !errors.Is(err, ErrGone) {
 					return nil, err
 				}
 			}

@@ -761,11 +761,10 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 						evidence: map[string]string{"answer": answer}})
 				}
 			default:
-				keepAddResult(ctx, "", err)
+				keepAddRejected(ctx, err)
 				att.fail(err)
 				return nil, err
 			}
-			keepAddResult(ctx, id, nil)
 		}
 	}
 	defer func() {
@@ -779,7 +778,7 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		return removed
 	}
 	defer func() {
-		if err != nil && added && !removed && !core.KeepWork(ctx) && pendingTorrent(err) == "" && !errors.Is(err, ErrBlockedHash) {
+		if err != nil && added && !removed && pendingTorrent(err) == "" && !errors.Is(err, ErrBlockedHash) {
 			p.pace.writeAnswer(ctx, key, learnedAnswer{verdict: answerPending, torrentID: id}, p.opts.Now())
 		}
 	}()
@@ -799,10 +798,6 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		return nil, fmt.Errorf("%w: %w", errRDHashChanged, ErrGone)
 	}
 	if req.Private && !core.HasTorrentTrackers(req.Magnet) && info.Status != "downloaded" {
-		if rdFailed(info.Status) || keepItemGone(ctx, id, info.Status) {
-			p.list.forget(id)
-			terminalItem(ctx, id)
-		}
 		return nil, core.ErrPrivateUncached
 	}
 	var chosen File
@@ -841,11 +836,9 @@ func (p *realDebrid) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 			}
 		}
 	}
-	switch {
-	case info.Status == "downloaded":
-	case rdFailed(info.Status) || keepItemGone(ctx, id, info.Status):
-		p.list.forget(id)
-		terminalItem(ctx, id)
+	switch info.Status {
+	case "downloaded":
+	case "magnet_error", "error", "virus", "dead":
 		logProviderResponse(ctx, p.key, http.StatusOK, info.Status, "torrent ended in "+info.Status)
 		cleanup(reasonFailedTrial)
 		return nil, fmt.Errorf("real-debrid: torrent %s: %w", info.Status, core.ErrNotCached)

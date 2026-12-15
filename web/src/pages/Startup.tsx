@@ -32,11 +32,13 @@ import { formatBytes, formatDateTime, relativeTime } from "../lib/format";
 import {
   isEncryptedBackup,
   isPasswordError,
+  newerBackupWarning,
   recoveryApi,
   restoreErrorMessage,
   type LocalBackup,
   type RecoveryAccess,
   type RecoveryBackups,
+  type StagedBackup,
   type StartupStatus,
 } from "../lib/ops";
 import { phaseText, restoreRestartFailureReason } from "../lib/startup-text";
@@ -299,15 +301,19 @@ function Recovery({
     recoveryApi.backups(token).then(setData, setError);
   }, [allowed, token]);
 
-  const run = async (choice: string, fn: () => Promise<unknown>) => {
+  const run = async (choice: string, fn: () => Promise<boolean>) => {
     if (busy) return;
     setAction(choice);
     setRestoring(true);
     setBaseline(status?.started ?? null);
     onRestoreFailure(null);
     try {
-      await fn();
-      setStarted(true);
+      if (await fn()) {
+        setStarted(true);
+      } else {
+        setAction(null);
+        setRestoring(false);
+      }
     } catch (e) {
       onRestoreFailure({ kind: "request", error: e });
       setAction(null);
@@ -328,17 +334,34 @@ function Recovery({
       </div>
     ) : null;
 
-  const restoreSnapshot = async (b: LocalBackup) => {
+  const confirmRestore = async (backup: StagedBackup) => {
+    const message = t(
+      "Ether puts the backup from {date} in place and starts again. The current data is kept in a rollback folder.",
+      { date: formatDateTime(backup.created) },
+    );
+    const warning = newerBackupWarning(backup);
     const ok = await confirmDialog({
       title: t("Restore this backup?"),
-      message: t(
-        "Ether puts the backup from {date} in place and starts again. The current data is kept in a rollback folder.",
-        { date: formatDateTime(b.created) },
+      message: warning ? (
+        <>
+          {message}
+          <p className="mt-2 font-medium">{warning}</p>
+        </>
+      ) : (
+        message
       ),
       confirmLabel: t("Restore and start"),
     });
-    if (ok) await run(b.name, () => recoveryApi.restoreSnapshot(b.name, token));
+    if (!ok) {
+      await recoveryApi.discard(backup.id, token).catch(() => undefined);
+      return false;
+    }
+    await recoveryApi.apply(backup.id, token);
+    return true;
   };
+
+  const restoreSnapshot = (b: LocalBackup) =>
+    run(b.name, async () => confirmRestore(await recoveryApi.stageSnapshot(b.name, token)));
 
   const undo = async () => {
     const ok = await confirmDialog({
@@ -348,16 +371,20 @@ function Recovery({
       ),
       confirmLabel: t("Undo and start"),
     });
-    if (ok) await run("undo", () => recoveryApi.undo(token));
+    if (ok)
+      await run("undo", async () => {
+        await recoveryApi.undo(token);
+        return true;
+      });
   };
 
   const restoreUpload = () =>
     run("upload", async () => {
-      if (!file) return;
+      if (!file) return false;
       if (!(await isEncryptedBackup(file)))
         throw new Error(t("Choose a backup downloaded from Ether (an .etherbackup file)."));
       setUpload(0);
-      await recoveryApi.restoreUpload(file, password, token, setUpload);
+      return confirmRestore(await recoveryApi.stageUpload(file, password, token, setUpload));
     });
 
   const methods: { value: Method; label: string }[] = access
@@ -476,7 +503,12 @@ function Recovery({
                       <li key={b.name} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
                         <Archive size={16} className="shrink-0 text-fg-subtle" aria-hidden />
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-medium text-fg">{formatDateTime(b.created)}</p>
+                          <p className="text-sm font-medium text-fg">
+                            {formatDateTime(b.created)}
+                            {b.etherVersion
+                              ? ` · ${t("Ether {version}", { version: b.etherVersion })}`
+                              : null}
+                          </p>
                           <p className="text-xs text-fg-muted">
                             {i === 0 ? (
                               <span className="font-medium text-success">{t("Newest")} · </span>

@@ -35,6 +35,7 @@ type Schedule = {
   skipOnAirMedia?: boolean;
 };
 type Snapshot = {
+  etherVersion?: string;
   name: string;
   size: number;
   created: string;
@@ -332,7 +333,7 @@ export function Backups() {
                         key: "created",
                         header: t("Created"),
                         mobileRole: "primary",
-                        search: (s) => s.name,
+                        search: (s) => [s.name, s.etherVersion].filter(Boolean).join(" "),
                         sortValue: (s) => s.created,
                         cell: (s) => (
                           <button
@@ -344,6 +345,9 @@ export function Backups() {
                             }}
                           >
                             {formatDateTime(s.created)}
+                            {s.etherVersion
+                              ? ` · ${t("Ether {version}", { version: s.etherVersion })}`
+                              : null}
                           </button>
                         ),
                       },
@@ -446,6 +450,7 @@ export function Backups() {
             <BackupCard
               title={activeSnapshot.name}
               created={activeSnapshot.created}
+              etherVersion={activeSnapshot.etherVersion}
               size={activeSnapshot.size}
               location={snapshotLocation(activeSnapshot) || undefined}
             />

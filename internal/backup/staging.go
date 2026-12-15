@@ -82,7 +82,7 @@ func StageUpload(ctx context.Context, dataDir string, r io.Reader, password, sou
 	if err != nil {
 		return Staged{}, err
 	}
-	return describeStaged(ctx, dataDir, filepath.Base(dest), "upload", source)
+	return describeCheckedStaged(ctx, dataDir, filepath.Base(dest), "upload", source)
 }
 
 // StageSnapshot validates a bundle kept on this server into a staging
@@ -123,11 +123,11 @@ func stageFile(ctx context.Context, dataDir, path string) (Staged, error) {
 	if err := RestoreBundle(ctx, f, dest); err != nil {
 		return Staged{}, err
 	}
-	return describeStaged(ctx, dataDir, filepath.Base(dest), "snapshot", filepath.Base(path))
+	return describeCheckedStaged(ctx, dataDir, filepath.Base(dest), "snapshot", filepath.Base(path))
 }
 
 // describeStaged summarises a staging folder from its manifest.
-func describeStaged(ctx context.Context, dataDir, id, kind, source string) (Staged, error) {
+func describeStaged(dataDir, id, kind, source string) (Staged, error) {
 	dir := filepath.Join(dataDir, id)
 	raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
@@ -141,8 +141,24 @@ func describeStaged(ctx context.Context, dataDir, id, kind, source string) (Stag
 		ID: id, Kind: kind, Source: source, Created: m.Created, Logical: m.Dialect != "", Path: dir,
 		EtherVersion: m.EtherVersion, OnAirSkipped: m.OnAirSkipped, OnAirMissing: m.OnAirMissing,
 	}
-	dbPath := filepath.Join(dir, dbEntry(m.Dialect))
-	migrations, err := stagedMigrations(ctx, dbPath, st.Logical)
+	if fi, ok := statOK(filepath.Join(dir, dbEntry(m.Dialect))); ok {
+		st.Size = fi.Size()
+	}
+	// Remember where the bundle came from for the confirmation and report.
+	_ = writeJSON(filepath.Join(dir, "staged.json"), st)
+	return st, nil
+}
+
+func describeCheckedStaged(ctx context.Context, dataDir, id, kind, source string) (Staged, error) {
+	st, err := describeStaged(dataDir, id, kind, source)
+	if err != nil {
+		return Staged{}, err
+	}
+	entry := "ether.db"
+	if st.Logical {
+		entry = LogicalDumpFile
+	}
+	migrations, err := stagedMigrations(ctx, filepath.Join(st.Path, entry), st.Logical)
 	if err != nil {
 		_ = DiscardStaged(dataDir, id)
 		return Staged{}, err
@@ -154,11 +170,6 @@ func describeStaged(ctx context.Context, dataDir, id, kind, source string) (Stag
 			break
 		}
 	}
-	if fi, ok := statOK(dbPath); ok {
-		st.Size = fi.Size()
-	}
-	// Remember where the bundle came from for the confirmation and report.
-	_ = writeJSON(filepath.Join(dir, "staged.json"), st)
 	return st, nil
 }
 

@@ -35,6 +35,7 @@ import { formatBytes, formatDateTime, relativeTime } from "../../lib/format";
 import {
   isEncryptedBackup,
   isPasswordError,
+  newerBackupWarning,
   restoreApi,
   restoreErrorMessage,
   type RestoreReport,
@@ -61,6 +62,7 @@ type Stage =
 export function BackupCard({
   title,
   created,
+  etherVersion,
   size,
   logical,
   location,
@@ -68,6 +70,7 @@ export function BackupCard({
 }: {
   title: string;
   created?: string;
+  etherVersion?: string;
   size?: number;
   logical?: boolean;
   location?: string;
@@ -91,6 +94,7 @@ export function BackupCard({
               date: formatDateTime(created),
               ago: relativeTime(new Date(created)),
             })}
+            {etherVersion ? ` · ${t("Ether {version}", { version: etherVersion })}` : null}
           </p>
         ) : null}
         {size || logical || location ? (
@@ -366,10 +370,12 @@ export function RestoreDrawer({
               title={stage.staged?.source || t("Uploaded backup")}
               created={stage.staged?.created}
               size={stage.staged?.size}
+              etherVersion={stage.staged?.etherVersion}
               logical={stage.staged?.logical}
             />
           )}
           {stage.staged ? <BackupMediaWarning {...stage.staged} /> : null}
+          {stage.staged ? <BackupCompatibilityText backup={stage.staged} /> : null}
           <section aria-labelledby="restore-what" className="space-y-3">
             <h3 id="restore-what" className="text-sm font-medium text-fg">
               {t("What happens")}
@@ -549,6 +555,11 @@ function ReportSummary({ report }: { report: RestoreReport }) {
   );
 }
 
+function BackupCompatibilityText({ backup }: { backup: StagedBackup }) {
+  const warning = newerBackupWarning(backup);
+  return warning ? <p className="text-sm font-medium text-warning">{warning}</p> : null;
+}
+
 function GuidedRestore({
   staged,
   standalonePostgres,
@@ -563,9 +574,11 @@ function GuidedRestore({
         title={staged.source || t("Uploaded backup")}
         created={staged.created}
         size={staged.size}
+        etherVersion={staged.etherVersion}
         logical={staged.logical}
       />
       <BackupMediaWarning {...staged} />
+      <BackupCompatibilityText backup={staged} />
       {standalonePostgres ? (
         <div className="space-y-4 text-sm text-fg-muted">
           <Alert variant="info">

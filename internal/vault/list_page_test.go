@@ -225,7 +225,7 @@ func TestListPageSortsAndPaginatesAllColumns(t *testing.T) {
 
 func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 	ctx := t.Context()
-	// Open at migration ceiling vault/8 so pre-existing rows exist before migration 9 runs.
+	// Open at migration ceiling vault/8 so pre-existing rows exist before migrations 9 & 10 run.
 	db, err := store.OpenMemory(store.WithMigrationCeiling(ctx, map[string]int{"vault": 8}))
 	if err != nil {
 		t.Fatalf("open pre-v9 test db: %v", err)
@@ -254,9 +254,9 @@ func TestListPageNonASCIIBackfillMatchesWritePath(t *testing.T) {
 		}
 	}
 
-	// Apply migration 9 (batched backfill on both SQLite and Postgres).
+	// Apply migrations 9 (name_sort backfill + B-tree indexes) and 10 (trigram search indexes).
 	if err := store.Migrate(ctx, db); err != nil {
-		t.Fatalf("migrate to v9: %v", err)
+		t.Fatalf("migrate to latest: %v", err)
 	}
 
 	s, err := Open(ctx, Options{
@@ -483,7 +483,7 @@ func compareInt64(a, b int64) int {
 	}
 }
 
-func explainListPlan(t *testing.T, ctx context.Context, db *sql.DB, query string, args ...any) string {
+func explainListPlanWithSeqScan(t *testing.T, ctx context.Context, db *sql.DB, seqScan bool, query string, args ...any) string {
 	t.Helper()
 	if store.DialectOf(db) == store.Postgres {
 		tx, err := db.BeginTx(ctx, nil)
@@ -491,7 +491,11 @@ func explainListPlan(t *testing.T, ctx context.Context, db *sql.DB, query string
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		mode := "off"
+		if seqScan {
+			mode = "on"
+		}
+		if _, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan = "+mode); err != nil {
 			t.Fatal(err)
 		}
 		rows, err := tx.QueryContext(ctx, "EXPLAIN "+query, args...)
@@ -532,6 +536,11 @@ func explainListPlan(t *testing.T, ctx context.Context, db *sql.DB, query string
 	return strings.Join(details, " | ")
 }
 
+func explainListPlan(t *testing.T, ctx context.Context, db *sql.DB, query string, args ...any) string {
+	t.Helper()
+	return explainListPlanWithSeqScan(t, ctx, db, false, query, args...)
+}
+
 func assertListPlan(t *testing.T, isPG bool, label, plan, wantIndex string, requireSeek bool) {
 	t.Helper()
 	if isPG {
@@ -568,6 +577,30 @@ func assertListPlan(t *testing.T, isPG bool, label, plan, wantIndex string, requ
 	}
 }
 
+func sampleListCursor(t *testing.T, sortBy ListSort, desc bool) string {
+	t.Helper()
+	c := listCursor{Sort: sortBy, Desc: desc, Key: "deadbeef00000000000000000000000000000000"}
+	switch sortBy {
+	case SortLastUsed, SortAdded:
+		c.Int = 1_700_000_000
+	case SortSize:
+		c.Int = 1024
+	case SortUses:
+		c.Int = 5
+	case SortHealth:
+		c.Int = int64(HealthOK)
+	case SortKind:
+		c.Str = string(KindUsenet)
+	case SortName:
+		c.Str = "middle.release.2024"
+	}
+	tok, err := encodeListCursor(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
 func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
@@ -577,30 +610,6 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 	}
 	lib := s.(*library)
 	isPG := store.DialectOf(db) == store.Postgres
-
-	sampleCursor := func(sortBy ListSort, desc bool) string {
-		t.Helper()
-		c := listCursor{Sort: sortBy, Desc: desc, Key: "deadbeef00000000000000000000000000000000"}
-		switch sortBy {
-		case SortLastUsed, SortAdded:
-			c.Int = 1_700_000_000
-		case SortSize:
-			c.Int = 1024
-		case SortUses:
-			c.Int = 5
-		case SortHealth:
-			c.Int = int64(HealthOK)
-		case SortKind:
-			c.Str = string(KindUsenet)
-		case SortName:
-			c.Str = "middle.release.2024"
-		}
-		tok, err := encodeListCursor(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tok
-	}
 
 	indexedSorts := []struct {
 		sort  ListSort
@@ -615,7 +624,9 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 		{SortHealth, "vault_list_health"},
 	}
 
-	searchQueries := []string{"", "éclair"}
+	// Empty q and short (<3 char) exact-fallback queries walk the sort indexes without temp sort.
+	// 3+ char trigram-indexed plans (with seqscan enabled) are verified in TestListPageSearchTrigramPlansWithSeqScanEnabled.
+	searchQueries := []string{"", "é"}
 
 	for _, tc := range indexedSorts {
 		for _, searchQ := range searchQueries {
@@ -623,7 +634,7 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 				for _, withCursor := range []bool{false, true} {
 					cur := ""
 					if withCursor {
-						cur = sampleCursor(tc.sort, desc)
+						cur = sampleListCursor(t, tc.sort, desc)
 					}
 					query, args, _, _, err := lib.buildListPageQuery(ListQuery{
 						Q:      searchQ,
@@ -643,7 +654,7 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 		}
 	}
 
-	// SortSource: loose index skip-scan for distinct sources + per-source bucket walk (with and without q).
+	// SortSource: loose index skip-scan for distinct sources + per-source bucket walk (with and without short q).
 	firstPlan := explainListPlan(t, ctx, db, distinctSourceFirstSQL)
 	assertListPlan(t, isPG, "SortSource distinctSources first", firstPlan, "vault_list_source", false)
 	nextPlan := explainListPlan(t, ctx, db, distinctSourceNextSQL, "idx-a")
@@ -664,7 +675,7 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 		}
 	}
 
-	// Filtered lastUsed sorts (kind, health, kind+health, with and without q) must use composite indexes without temp sort.
+	// Filtered lastUsed sorts (kind, health, kind+health, with and without short q) must use composite indexes without temp sort.
 	okHealth := HealthOK
 	filteredCases := []struct {
 		name   string
@@ -682,7 +693,7 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 				for _, withCursor := range []bool{false, true} {
 					cur := ""
 					if withCursor {
-						cur = sampleCursor(SortLastUsed, desc)
+						cur = sampleListCursor(t, SortLastUsed, desc)
 					}
 					query, args, _, _, err := lib.buildListPageQuery(ListQuery{
 						Q:      searchQ,
@@ -701,6 +712,325 @@ func TestListPageUsesIndexesWithoutTempSort(t *testing.T) {
 					assertListPlan(t, isPG, label, plan, fc.index, true)
 				}
 			}
+		}
+	}
+}
+
+func assertTrigramSearchPlan(t *testing.T, isPG bool, label, plan string) {
+	t.Helper()
+	if isPG {
+		if strings.Contains(plan, "Seq Scan") {
+			t.Fatalf("%s fell back to Postgres Seq Scan with seqscan enabled:\n%s", label, plan)
+		}
+		if strings.Contains(plan, "ether_search_lower") {
+			t.Fatalf("%s evaluated ether_search_lower per row:\n%s", label, plan)
+		}
+		if !strings.Contains(plan, "vault_list_name_trgm") {
+			t.Fatalf("%s did not use pg_trgm index vault_list_name_trgm:\n%s", label, plan)
+		}
+		return
+	}
+	if !strings.Contains(plan, "VIRTUAL TABLE INDEX") {
+		t.Fatalf("%s did not use SQLite FTS5 trigram index: %s", label, plan)
+	}
+	if !strings.Contains(plan, "SEARCH vault_releases USING INTEGER PRIMARY KEY (rowid=?)") {
+		t.Fatalf("%s did not probe vault_releases by rowid from FTS5: %s", label, plan)
+	}
+	if strings.Contains(plan, "SCAN vault_releases ") {
+		t.Fatalf("%s scanned vault_releases instead of driving from FTS5: %s", label, plan)
+	}
+}
+
+func TestListPageSearchTrigramPlansWithSeqScanEnabled(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	base := time.Unix(1_700_000_000, 0)
+	s, err := Open(ctx, Options{
+		Dir: t.TempDir(),
+		DB:  db,
+		Now: func() time.Time { return base },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := s.(*library)
+	pl := s.(PageLister)
+	lister := s.(Lister)
+	isPG := store.DialectOf(db) == store.Postgres
+
+	// Seed 4,000 evenly distributed filler rows so Postgres with enable_seqscan = on
+	// and SQLite both have realistic table/index statistics.
+	const fillerCount = 4000
+	sources := []string{"idx-a", "idx-b", "idx-c", "idx-d"}
+	kinds := []Kind{KindUsenet, KindTorrent}
+	healths := []Health{HealthUnknown, HealthOK, HealthDead}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO vault_releases(key,kind,name,name_sort,title_key,tmdb,year,season,episode,size,segments,pack,off,len,crc,holders,source,added,last_used,uses,health,private,profile_fp,info)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	startTS := base.Unix() - (fillerCount/2)*60
+	for i := 0; i < fillerCount; i++ {
+		k := Key(fmt.Sprintf("%064x", i+1))
+		name := fmt.Sprintf("%c.Item.%05d.Series.1080p", 'A'+rune(i%26), i)
+		ts := startTS + int64(i)*60
+		if _, err := stmt.ExecContext(ctx,
+			k, kinds[i%len(kinds)], name, foldNameSort(name), "title", 0, 2024, 0, 0,
+			int64(i+1), 1, "p0", 0, 10, 1, "n1", sources[i%len(sources)], ts, ts, i%12, healths[i%len(healths)], 0, "", "{}",
+		); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			t.Fatalf("seed filler %d: %v", i, err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert rare target rows through the live Put write path (exercises FTS5 triggers + PG GIN maintenance).
+	targets := []struct {
+		tag  string
+		name string
+	}{
+		{"zxq1", "ZxqNeedle.Alpha.2025"},
+		{"zxq2", "ZxqNeedle.Beta.2024"},
+		{"eclair", "Éclair.Rare_Tag.2025"},
+		{"short", "Q9.Short_Hit.100%.2025"},
+		{"cyrillic", "ВОЙНА.Rare.2025"},
+		{"greek", "Ωμέγα.Rare.2025"},
+	}
+	targetKeys := make(map[string]Key, len(targets))
+	for _, tc := range targets {
+		doc := strings.Replace(fixture, "aa@a", tc.tag+"@a", 1)
+		k, err := s.Put(ctx, PutRequest{
+			NZB:     []byte(doc),
+			Source:  "idx-a",
+			Release: core.Release{ID: "rel-" + tc.tag, IndexerID: "idx-a", Name: tc.name, Size: 2048},
+		})
+		if err != nil {
+			t.Fatalf("Put(%q): %v", tc.name, err)
+		}
+		targetKeys[tc.tag] = k
+	}
+
+	if _, err := db.ExecContext(ctx, `ANALYZE vault_releases`); err != nil {
+		t.Fatalf("ANALYZE vault_releases: %v", err)
+	}
+
+	pgHasTrgm := false
+	if isPG {
+		var err error
+		pgHasTrgm, err = store.PostgresIndexValid(ctx, db, "vault_list_name_trgm")
+		if err != nil {
+			t.Fatalf("check vault_list_name_trgm: %v", err)
+		}
+	}
+
+	indexedSorts := []struct {
+		sort  ListSort
+		index string
+	}{
+		{SortLastUsed, "vault_list_last_used"},
+		{SortAdded, "vault_list_added"},
+		{SortSize, "vault_list_size"},
+		{SortName, "vault_list_name"},
+		{SortUses, "vault_list_uses"},
+		{SortKind, "vault_list_kind"},
+		{SortHealth, "vault_list_health"},
+	}
+
+	// 1. 3+ char search queries MUST use the trigram index with seqscan enabled.
+	if !isPG || pgHasTrgm {
+		trigramQueries := []string{"zxqneedle", "éclair", "rare_tag"}
+		if !isPG {
+			trigramQueries = append(trigramQueries, "война", "ωμέγα")
+		}
+		for _, searchQ := range trigramQueries {
+			for _, tc := range indexedSorts {
+				for _, desc := range []bool{true, false} {
+					for _, withCursor := range []bool{false, true} {
+						cur := ""
+						if withCursor {
+							cur = sampleListCursor(t, tc.sort, desc)
+						}
+						query, args, _, _, err := lib.buildListPageQuery(ListQuery{
+							Q:      searchQ,
+							Sort:   tc.sort,
+							Desc:   desc,
+							Limit:  50,
+							Cursor: cur,
+						})
+						if err != nil {
+							t.Fatalf("buildListPageQuery(%s, q=%q): %v", tc.sort, searchQ, err)
+						}
+						plan := explainListPlanWithSeqScan(t, ctx, db, true, query, args...)
+						label := fmt.Sprintf("trigram sort=%s q=%q desc=%v cursor=%v", tc.sort, searchQ, desc, withCursor)
+						assertTrigramSearchPlan(t, isPG, label, plan)
+					}
+				}
+			}
+			for _, desc := range []bool{false, true} {
+				for _, afterKey := range []Key{"", "deadbeef00000000000000000000000000000000"} {
+					query, args := lib.buildSourceBucketQuery("idx-a", afterKey, ListQuery{
+						Q:     searchQ,
+						Sort:  SortSource,
+						Desc:  desc,
+						Limit: 50,
+					}, 51)
+					plan := explainListPlanWithSeqScan(t, ctx, db, true, query, args...)
+					label := fmt.Sprintf("trigram sort=source q=%q desc=%v afterKey=%v", searchQ, desc, afterKey != "")
+					assertTrigramSearchPlan(t, isPG, label, plan)
+				}
+			}
+			listSQL, listArgs := lib.buildListQuery(searchQ, "", nil, 50, "")
+			listPlan := explainListPlanWithSeqScan(t, ctx, db, true, listSQL, listArgs...)
+			assertTrigramSearchPlan(t, isPG, fmt.Sprintf("trigram List q=%q", searchQ), listPlan)
+		}
+	}
+
+	// 2. Short (<3 char) and wildcard-only-short queries MUST use the exact fallback (never FTS5 on SQLite).
+	if !isPG {
+		for _, shortQ := range []string{"q9", "é", "a_b"} {
+			for _, tc := range indexedSorts {
+				query, args, _, _, err := lib.buildListPageQuery(ListQuery{
+					Q:     shortQ,
+					Sort:  tc.sort,
+					Desc:  true,
+					Limit: 50,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan := explainListPlanWithSeqScan(t, ctx, db, true, query, args...)
+				if strings.Contains(plan, "vault_releases_fts") || strings.Contains(plan, "VIRTUAL TABLE") {
+					t.Fatalf("short q=%q sort=%s unexpectedly used FTS5: %s", shortQ, tc.sort, plan)
+				}
+				assertListPlan(t, false, fmt.Sprintf("short q=%q sort=%s", shortQ, tc.sort), plan, tc.index, false)
+			}
+		}
+	}
+
+	// 3. Functional correctness across 3+ char, short (<3 char), Unicode, literal wildcard, and paginated searches.
+	cases := []struct {
+		q    string
+		want []string
+	}{
+		{"zxqneedle", []string{"ZxqNeedle.Alpha.2025", "ZxqNeedle.Beta.2024"}},
+		{"ZXQNEEDLE", []string{"ZxqNeedle.Alpha.2025", "ZxqNeedle.Beta.2024"}},
+		{"éclair", []string{"Éclair.Rare_Tag.2025"}},
+		{"rare_tag", []string{"Éclair.Rare_Tag.2025"}},
+		{"rarextag", nil},
+		{"100%", []string{"Q9.Short_Hit.100%.2025"}},
+		{"q9", []string{"Q9.Short_Hit.100%.2025"}},
+		{"война", []string{"ВОЙНА.Rare.2025"}},
+		{"ωμέγα", []string{"Ωμέγα.Rare.2025"}},
+	}
+	for _, tc := range cases {
+		res, err := pl.ListPage(ctx, ListQuery{Q: tc.q, Sort: SortName, Desc: false, Limit: 20})
+		if err != nil {
+			t.Fatalf("ListPage(q=%q): %v", tc.q, err)
+		}
+		var got []string
+		for _, e := range res.Entries {
+			got = append(got, e.Name)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("ListPage(q=%q) = %v, want %v", tc.q, got, tc.want)
+		}
+		legacy, err := lister.List(ctx, tc.q, "", nil, 20, "")
+		if err != nil {
+			t.Fatalf("List(q=%q): %v", tc.q, err)
+		}
+		if len(legacy) != len(tc.want) {
+			t.Fatalf("List(q=%q) returned %d rows, want %d", tc.q, len(legacy), len(tc.want))
+		}
+	}
+
+	// Paginate 2 matches with Limit=1 to verify cursor seeking combined with trigram search.
+	page1, err := pl.ListPage(ctx, ListQuery{Q: "zxqneedle", Sort: SortName, Desc: false, Limit: 1})
+	if err != nil || len(page1.Entries) != 1 || page1.Entries[0].Name != "ZxqNeedle.Alpha.2025" || page1.NextCursor == "" {
+		t.Fatalf("paginated trigram page1 = (%+v, %v)", page1, err)
+	}
+	page2, err := pl.ListPage(ctx, ListQuery{Q: "zxqneedle", Sort: SortName, Desc: false, Limit: 1, Cursor: page1.NextCursor})
+	if err != nil || len(page2.Entries) != 1 || page2.Entries[0].Name != "ZxqNeedle.Beta.2024" || page2.NextCursor != "" {
+		t.Fatalf("paginated trigram page2 = (%+v, %v)", page2, err)
+	}
+
+	// 4. Verify PostgreSQL fallback when vault_list_name_trgm is absent (e.g. server without pg_trgm).
+	if isPG && pgHasTrgm {
+		dropTx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dropTx.ExecContext(ctx, `DROP INDEX vault_list_name_trgm`); err != nil {
+			dropTx.Rollback()
+			t.Fatal(err)
+		}
+		query, args, _, _, err := lib.buildListPageQuery(ListQuery{Q: "zxqneedle", Sort: SortName, Desc: false, Limit: 10})
+		if err != nil {
+			dropTx.Rollback()
+			t.Fatal(err)
+		}
+		rows, err := dropTx.QueryContext(ctx, query, args...)
+		if err != nil {
+			dropTx.Rollback()
+			t.Fatalf("pg fallback query without vault_list_name_trgm: %v", err)
+		}
+		var names []string
+		for rows.Next() {
+			row, err := scanPageRow(rows)
+			if err != nil {
+				rows.Close()
+				dropTx.Rollback()
+				t.Fatal(err)
+			}
+			names = append(names, row.entry.Name)
+		}
+		rows.Close()
+		dropTx.Rollback()
+		want := []string{"ZxqNeedle.Alpha.2025", "ZxqNeedle.Beta.2024"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("pg fallback without trigram index = %v, want %v", names, want)
+		}
+	}
+
+	// 5. Verify UPDATE trigger keeps FTS5 / GIN in sync on OwnerMatch rename, plus SQLite FTS5 integrity-check.
+	doc := strings.Replace(fixture, "aa@a", "zxq1@a", 1)
+	if _, err := s.Put(ctx, PutRequest{
+		NZB:        []byte(doc),
+		Source:     "idx-a",
+		OwnerMatch: true,
+		Release:    core.Release{ID: "rel-zxq1", IndexerID: "idx-a", Name: "ZxqRenamed.Alpha.2025", Size: 2048},
+	}); err != nil {
+		t.Fatalf("rename Put: %v", err)
+	}
+	resOld, err := pl.ListPage(ctx, ListQuery{Q: "zxqneedle", Sort: SortName, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resOld.Entries) != 1 || resOld.Entries[0].Key != targetKeys["zxq2"] {
+		t.Fatalf("after rename, q=zxqneedle returned %+v, want only zxq2", resOld.Entries)
+	}
+	resNew, err := pl.ListPage(ctx, ListQuery{Q: "zxqrenamed", Sort: SortName, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resNew.Entries) != 1 || resNew.Entries[0].Key != targetKeys["zxq1"] {
+		t.Fatalf("after rename, q=zxqrenamed returned %+v, want zxq1", resNew.Entries)
+	}
+	if !isPG {
+		if _, err := db.ExecContext(ctx, `INSERT INTO vault_releases_fts(vault_releases_fts) VALUES('integrity-check')`); err != nil {
+			t.Fatalf("vault_releases_fts integrity-check failed: %v", err)
 		}
 	}
 }

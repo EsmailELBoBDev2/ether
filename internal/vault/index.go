@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
@@ -197,10 +198,88 @@ CREATE INDEX vault_imdb ON vault_releases(imdb);
 	store.Register("vault", 9, `SELECT 1;`)
 	store.RegisterSQLiteApply("vault", 9, migrateVaultListSQLite)
 	store.RegisterPostgresApply("vault", 9, migrateVaultListPostgres)
+	store.Register("vault", 10, `
+CREATE VIRTUAL TABLE vault_releases_fts USING fts5(name_sort, content='vault_releases', tokenize='trigram');
+INSERT INTO vault_releases_fts(vault_releases_fts) VALUES('rebuild');
+CREATE TRIGGER vault_releases_fts_insert AFTER INSERT ON vault_releases BEGIN
+ INSERT INTO vault_releases_fts(rowid, name_sort) VALUES (new.rowid, new.name_sort);
+END;
+CREATE TRIGGER vault_releases_fts_delete AFTER DELETE ON vault_releases BEGIN
+ INSERT INTO vault_releases_fts(vault_releases_fts, rowid, name_sort) VALUES ('delete', old.rowid, old.name_sort);
+END;
+CREATE TRIGGER vault_releases_fts_update AFTER UPDATE OF name_sort ON vault_releases WHEN old.name_sort IS NOT new.name_sort BEGIN
+ INSERT INTO vault_releases_fts(vault_releases_fts, rowid, name_sort) VALUES ('delete', old.rowid, old.name_sort);
+ INSERT INTO vault_releases_fts(rowid, name_sort) VALUES (new.rowid, new.name_sort);
+END;`)
+	store.RegisterDialect("vault", 10, store.Postgres, store.PostgresTrigramDDL(
+		`CREATE INDEX IF NOT EXISTS vault_list_name_trgm ON vault_releases USING gin (name_sort %1$s) WHERE dead=0`,
+	))
 }
 
 func foldNameSort(name string) string {
 	return namematch.Fold(name)
+}
+
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// hasTrigramRun reports whether s contains at least one contiguous run of 3 or
+// more runes free of SQL LIKE wildcards ('%' and '_').
+func hasTrigramRun(s string) bool {
+	run := 0
+	for _, r := range s {
+		if r == '%' || r == '_' {
+			run = 0
+			continue
+		}
+		run++
+		if run >= 3 {
+			return true
+		}
+	}
+	return false
+}
+
+// nameSearchClause builds the FROM table expression and WHERE predicate(s) for
+// a case-insensitive substring filter q over vault_releases.name_sort.
+//
+// On SQLite, any q with a 3+ rune non-wildcard run drives from the FTS5 trigram
+// virtual table (vault_releases_fts) via CROSS JOIN so rare queries stay
+// O(matches) rather than scanning the whole vault; shorter queries fall back to
+// an exact LIKE over name_sort.
+//
+// On PostgreSQL, plain LIKE (whose default escape character is '\') binds
+// directly to the partial pg_trgm GIN index vault_list_name_trgm for 3+ char
+// queries when pg_trgm is installed, and falls back transparently to exact
+// name_sort LIKE for shorter queries or servers without pg_trgm.
+func (v *library) nameSearchClause(q string) (fromSQL string, whereParts []string, args []any, useFTS bool) {
+	if q == "" {
+		return "vault_releases", nil, nil, false
+	}
+	folded := foldNameSort(q)
+	if store.DialectOf(v.DB) == store.SQLite {
+		if !strings.ContainsAny(folded, `%_`) && utf8.RuneCountInString(folded) >= 3 {
+			return "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
+				[]string{"f.name_sort LIKE ?"},
+				[]any{"%" + folded + "%"},
+				true
+		}
+		if hasTrigramRun(folded) {
+			return "vault_releases_fts f CROSS JOIN vault_releases ON vault_releases.rowid=f.rowid",
+				[]string{"f.name_sort LIKE ?", `vault_releases.name_sort LIKE ? ESCAPE '\'`},
+				[]any{"%" + folded + "%", "%" + escapeLike(folded) + "%"},
+				true
+		}
+		return "vault_releases",
+			[]string{`name_sort LIKE ? ESCAPE '\'`},
+			[]any{"%" + escapeLike(folded) + "%"},
+			false
+	}
+	return "vault_releases",
+		[]string{"name_sort LIKE ?"},
+		[]any{"%" + escapeLike(folded) + "%"},
+		false
 }
 
 const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"
@@ -333,25 +412,30 @@ func (v *library) Search(ctx context.Context, r core.SearchRequest) ([]Entry, er
 	}
 	return v.entries(ctx, q+" ORDER BY last_used DESC,key", a...)
 }
-func (v *library) List(ctx context.Context, q string, k Kind, h *Health, limit int, cursor string) ([]Entry, error) {
-	where := "key>?"
-	a := []any{cursor}
-	if q != "" {
-		where += " AND name_sort LIKE ?"
-		a = append(a, "%"+foldNameSort(q)+"%")
-	}
+
+func (v *library) buildListQuery(q string, k Kind, h *Health, limit int, cursor string) (string, []any) {
+	fromSQL, qWhere, qArgs, _ := v.nameSearchClause(q)
+	where := append([]string{"dead=0", "key>?"}, qWhere...)
+	a := append([]any{cursor}, qArgs...)
 	if k != "" {
-		where += " AND kind=?"
+		where = append(where, "kind=?")
 		a = append(a, k)
 	}
 	if h != nil {
-		where += " AND health=?"
+		where = append(where, "health=?")
 		a = append(a, *h)
 	}
 	if limit <= 0 {
 		limit = 100
 	}
-	return v.entries(ctx, where+" ORDER BY key LIMIT ?", append(a, limit)...)
+	query := "SELECT " + columns + " FROM " + fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY key LIMIT ?"
+	a = append(a, limit)
+	return query, a
+}
+
+func (v *library) List(ctx context.Context, q string, k Kind, h *Health, limit int, cursor string) ([]Entry, error) {
+	query, args := v.buildListQuery(q, k, h, limit, cursor)
+	return v.queryEntries(ctx, query, args...)
 }
 
 type listCursor struct {
@@ -434,12 +518,13 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 	if q.Desc {
 		dirSQL, cmpOp = "DESC", "<"
 	}
-	where := []string{"dead=0"}
-	var args []any
-	if q.Q != "" {
-		where = append(where, "name_sort LIKE ?")
-		args = append(args, "%"+foldNameSort(q.Q)+"%")
+	fromSQL, qWhere, qArgs, useFTS := v.nameSearchClause(q.Q)
+	nameSortCol := "name_sort"
+	if useFTS {
+		nameSortCol = "vault_releases.name_sort"
 	}
+	where := append([]string{"dead=0"}, qWhere...)
+	args := append([]any(nil), qArgs...)
 	if q.Kind != "" {
 		where = append(where, "kind=?")
 		args = append(args, q.Kind)
@@ -488,14 +573,14 @@ func (v *library) buildListPageQuery(q ListQuery) (string, []any, ListSort, int,
 			args = append(args, cur.Str, cur.Key)
 		}
 	case SortName:
-		selectCols = columns + ",name_sort"
-		orderExpr = "name_sort"
+		selectCols = columns + "," + nameSortCol
+		orderExpr = nameSortCol
 		if cur != nil {
-			where = append(where, "(name_sort, key) "+cmpOp+" (?, ?)")
+			where = append(where, "("+nameSortCol+", key) "+cmpOp+" (?, ?)")
 			args = append(args, cur.Str, cur.Key)
 		}
 	}
-	query := "SELECT " + selectCols + " FROM vault_releases WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderExpr + " " + dirSQL + ", key " + dirSQL + " LIMIT ?"
+	query := "SELECT " + selectCols + " FROM " + fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + orderExpr + " " + dirSQL + ", key " + dirSQL + " LIMIT ?"
 	args = append(args, limit+1)
 	return query, args, sortBy, limit, nil
 }
@@ -557,16 +642,15 @@ func (v *library) buildSourceBucketQuery(src string, afterKey Key, q ListQuery, 
 	if q.Desc {
 		dirSQL, cmpOp = "DESC", "<"
 	}
+	fromSQL, qWhere, qArgs, _ := v.nameSearchClause(q.Q)
 	where := []string{"dead=0", "source=?"}
 	args := []any{src}
 	if afterKey != "" {
 		where = append(where, "key"+cmpOp+"?")
 		args = append(args, afterKey)
 	}
-	if q.Q != "" {
-		where = append(where, "name_sort LIKE ?")
-		args = append(args, "%"+foldNameSort(q.Q)+"%")
-	}
+	where = append(where, qWhere...)
+	args = append(args, qArgs...)
 	if q.Kind != "" {
 		where = append(where, "kind=?")
 		args = append(args, q.Kind)
@@ -575,7 +659,7 @@ func (v *library) buildSourceBucketQuery(src string, afterKey Key, q ListQuery, 
 		where = append(where, "health=?")
 		args = append(args, *q.Health)
 	}
-	query := "SELECT " + columns + " FROM vault_releases WHERE " + strings.Join(where, " AND ") + " ORDER BY key " + dirSQL + " LIMIT ?"
+	query := "SELECT " + columns + " FROM " + fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY key " + dirSQL + " LIMIT ?"
 	args = append(args, limit)
 	return query, args
 }

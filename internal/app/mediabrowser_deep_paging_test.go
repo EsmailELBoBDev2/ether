@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
@@ -52,40 +53,14 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 	const seriesCount, seasonCount, episodeCount = 465, 4, 6
 	const perSeries = seasonCount * episodeCount
 	const titleSplit = 417 * perSeries // The page at 10000 crosses this boundary.
-	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	titles := make([]core.Title, 0, seriesCount*(1+seasonCount+perSeries))
+	seedDeepEpisodePaging(t, a, seriesCount, seasonCount, episodeCount, titleSplit/perSeries)
 	keys := make([]core.RatingKey, 0, seriesCount*perSeries)
 	for series := int64(1); series <= seriesCount; series++ {
-		show := core.ShowKey(series)
-		rating := "TV-G"
-		name := "Fixture episode A"
-		if series > titleSplit/perSeries {
-			name = "Fixture episode B"
-		}
-		if series == 1 {
-			rating = "TV-MA"
-		}
-		titles = append(titles, core.Title{
-			Key: show, Type: core.TypeShow, IDs: core.IDs{TMDB: series}, Title: "Fixture series",
-			ContentRating: rating, Released: released, LastAirDate: released, ChildCount: seasonCount, LeafCount: perSeries,
-		})
 		for season := 1; season <= seasonCount; season++ {
-			titles = append(titles, core.Title{
-				Key: core.SeasonKey(series, season), Type: core.TypeSeason, ShowKey: show,
-				Title: "Fixture season", Season: season, ChildCount: episodeCount, Released: released,
-			})
 			for episode := 1; episode <= episodeCount; episode++ {
-				key := core.EpisodeKey(series, season, episode)
-				keys = append(keys, key)
-				titles = append(titles, core.Title{
-					Key: key, Type: core.TypeEpisode, ShowKey: show, Title: name,
-					Season: season, Episode: episode, Released: released, ContentRating: rating,
-				})
+				keys = append(keys, core.EpisodeKey(series, season, episode))
 			}
 		}
-	}
-	if err := a.catalog.UpsertDetailedTitles(ctx, titles); err != nil {
-		t.Fatal(err)
 	}
 
 	reversedKeys := slices.Clone(keys)
@@ -131,6 +106,60 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// Seed the catalogue once for all protocol, viewer, and sort subtests.
+// Use set-based inserts in one transaction. The schema triggers maintain the
+// episode and rating counts without the production metadata upsert work.
+func seedDeepEpisodePaging(t *testing.T, a *App, series, seasons, episodes, split int) {
+	t.Helper()
+	ctx := t.Context()
+	released := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	stamp := time.Now().Unix()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	const sequence = `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) `
+	seed := []struct {
+		sql  string
+		args []any
+	}{
+		{sequence + `
+INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,year,released_ts,last_air_ts,
+ content_rating,enforcement_rating,content_rating_rank,child_count,leaf_count,browsable,detail,detail_at,added_at,fetched_at)
+SELECT ?+i,'show',i,'Fixture series','fixture series',2020,?,?,
+ CASE WHEN i=1 THEN 'TV-MA' ELSE 'TV-G' END, CASE WHEN i=1 THEN 'TV-MA' ELSE 'TV-G' END,
+ CASE WHEN i=1 THEN ? ELSE ? END,?,?,1,1,?,?,? FROM n`,
+			[]any{series, core.ShowKey(0), released, released,
+				int(contentrating.EnforceLevelOf("TV-MA")), int(contentrating.EnforceLevelOf("TV-G")),
+				seasons, seasons * episodes, stamp, stamp, stamp}},
+		{sequence + `
+INSERT INTO catalog_titles(key,type,show_key,show_tmdb,show_title,title,sort_title,season,year,released_ts,
+ child_count,browsable,detail,detail_at,added_at,fetched_at)
+SELECT ?+t.tmdb_id*10000+n.i,'season',t.key,t.tmdb_id,t.title,'Fixture season','fixture season',n.i,2020,t.released_ts,
+ ?,1,1,?,?,? FROM catalog_titles t CROSS JOIN n WHERE t.type='show'`,
+			[]any{seasons, core.SeasonKey(0, 0), episodes, stamp, stamp, stamp}},
+		{sequence + `
+INSERT INTO catalog_titles(key,type,show_key,show_tmdb,show_title,season_title,title,sort_title,season,episode,
+ year,released_ts,content_rating,enforcement_rating,content_rating_rank,browsable,detail,detail_at,added_at,fetched_at)
+SELECT ?+s.show_tmdb*10000000+s.season*10000+n.i,'episode',s.show_key,s.show_tmdb,s.show_title,s.title,
+ CASE WHEN s.show_tmdb<=? THEN 'Fixture episode A' ELSE 'Fixture episode B' END,
+ CASE WHEN s.show_tmdb<=? THEN 'fixture episode a' ELSE 'fixture episode b' END,
+ s.season,n.i,2020,s.released_ts,t.content_rating,t.enforcement_rating,t.content_rating_rank,1,1,?,?,?
+FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key CROSS JOIN n WHERE s.type='season'`,
+			[]any{episodes, core.EpisodeKey(0, 0, 0), split, split, stamp, stamp, stamp}},
+	}
+	for _, step := range seed {
+		if _, err := tx.ExecContext(ctx, step.sql, step.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 }
 

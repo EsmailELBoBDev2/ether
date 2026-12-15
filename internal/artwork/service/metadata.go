@@ -699,7 +699,7 @@ func (q *MetadataQueue) compute(ctx context.Context, job artworkMetadataJob) art
 	metadata.usedAt = time.Now().Unix()
 	result.metadata = metadata
 	result.write = result.persist
-	result.clearRetry = prior.until != 0
+	result.clearRetry = prior.failures != 0
 	return result
 }
 

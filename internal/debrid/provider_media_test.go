@@ -18,6 +18,11 @@ func TestProviderMediaRefusalStopsOtherEdgesAndProbesOnce(t *testing.T) {
 	e := &Engine{providerMedia: newProviderMediaBudget(), log: log, now: func() time.Time { return now }}
 	route := mediaRoute{"test-service", "Test service"}
 	ctx := context.WithValue(t.Context(), providerMediaKey{}, route)
+	// The dialer has already seen both delivery edges.
+	e.providerMedia.states[route.key] = &providerDialState{
+		edges:   map[string]time.Time{"edge-a:443": now, "edge-b:443": now},
+		refused: make(map[string]time.Time),
+	}
 	var calls atomic.Int32
 	started := make(chan struct{})
 	unblock := make(chan struct{})

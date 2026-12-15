@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,8 +51,8 @@ type providerDialState struct {
 	open, waitingPlayback int
 	next                  time.Time
 	nextIdleSweep         time.Time
-	failedAddr            string
-	failedAt              time.Time
+	edges                 map[string]time.Time
+	refused               map[string]time.Time
 	retryAt               time.Time
 	backoff               time.Duration
 	probing               bool
@@ -134,9 +135,11 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 		b.mu.Lock()
 		s := b.states[route.key]
 		if s == nil {
-			s = &providerDialState{}
+			s = &providerDialState{edges: make(map[string]time.Time), refused: make(map[string]time.Time)}
 			b.states[route.key] = s
 		}
+		edge := strings.ToLower(safefetch.OriginalDialAddress(ctx, addr))
+		proxied := safefetch.UsesProxy(ctx)
 		playback := providerPlayback(ctx)
 		if playback {
 			s.waitingPlayback++
@@ -163,10 +166,13 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 				s.probing = recovery
 				s.open++
 				s.next = time.Now().Add(providerDialGap)
+				if !proxied {
+					s.edges[edge] = e.now()
+				}
 				b.mu.Unlock()
 
 				conn, err := next(ctx, network, addr)
-				e.finishProviderDial(ctx, s, route, addr, recovery, err)
+				e.finishProviderDial(ctx, s, route, edge, recovery, proxied, err)
 				release := func() {
 					b.mu.Lock()
 					s.open--
@@ -212,39 +218,97 @@ func (e *Engine) wrapProviderDial(next dialFunc) dialFunc {
 	}
 }
 
-func (e *Engine) finishProviderDial(ctx context.Context, s *providerDialState, route mediaRoute, addr string, recovery bool, err error) {
+func (e *Engine) finishProviderDial(ctx context.Context, s *providerDialState, route mediaRoute, edge string, recovery, proxied bool, err error) {
 	b := e.providerMedia
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	defer b.signalLocked()
 	if recovery {
-		s.probing = false
+		defer func() { s.probing = false }()
 	}
 	if err == nil {
-		if recovery || s.retryAt.IsZero() {
-			s.retryAt, s.backoff, s.failedAddr = time.Time{}, 0, ""
-		}
+		s.retryAt, s.backoff = time.Time{}, 0
+		clear(s.refused)
 		return
 	}
-	if ctx.Err() != nil || safefetch.UsesProxy(ctx) {
+	if ctx.Err() != nil || proxied {
 		return
 	}
-	now := e.now()
-	refused := isConnRefused(err) || isConnReset(err)
-	if !recovery {
-		if !refused || !s.retryAt.IsZero() {
-			return
-		}
-		// One bad edge still gets normal edge rotation. A second distinct
-		// endpoint refusing TCP without an intervening success trips the circuit.
-		if s.failedAddr == "" || now.Sub(s.failedAt) > providerRefusalWindow || addr == s.failedAddr {
-			s.failedAddr, s.failedAt = addr, now
-			return
-		}
+	if recovery {
+		// A failed half-open dial resumes ordinary edge rotation. A new
+		// cooldown requires fresh refusals from the full inventory.
+		s.retryAt = time.Time{}
+	}
+	if !isConnRefused(err) || !s.retryAt.IsZero() {
+		return
+	}
+	s.refused[edge] = e.now()
+
+	// The ledger includes candidates we have not dialed yet. Read it
+	// outside the dial lock and recheck evidence after a concurrent dial.
+	b.mu.Unlock()
+	known := e.knownProviderEdges(ctx, route, edge)
+	b.mu.Lock()
+	if ctx.Err() != nil || !s.retryAt.IsZero() || !s.allEdgesRefused(known, e.now()) {
+		return
 	}
 	s.backoff = min(providerMaxBackoff, max(providerFirstBackoff, 2*s.backoff))
-	s.retryAt = now.Add(s.backoff)
+	s.retryAt = e.now().Add(s.backoff)
 	e.log.Warn("media provider is refusing connections from this server", "provider", route.name, "retryAt", s.retryAt)
+}
+
+func (s *providerDialState) allEdgesRefused(known []string, now time.Time) bool {
+	for edge, seen := range s.edges {
+		if now.Sub(seen) > recentEdgeTTL {
+			delete(s.edges, edge)
+		}
+	}
+	for edge, at := range s.refused {
+		if now.Sub(at) > providerRefusalWindow {
+			delete(s.refused, edge)
+		}
+	}
+	if len(s.refused) == 0 {
+		return false
+	}
+	for edge := range s.edges {
+		if _, ok := s.refused[edge]; !ok {
+			return false
+		}
+	}
+	for _, edge := range known {
+		if _, ok := s.refused[edge]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) knownProviderEdges(ctx context.Context, route mediaRoute, dialed string) []string {
+	if e.svc == nil {
+		return nil
+	}
+	// The ledger stores URL authorities. Use the dial's scheme for the
+	// authorities that omit a port.
+	scheme := "https://"
+	if _, port, _ := net.SplitHostPort(dialed); port == "80" {
+		scheme = "http://"
+	}
+	var edges []string
+	for _, account := range e.svc.active() {
+		id := account.config().ID
+		if e.mediaRoute(id).key != route.key {
+			continue
+		}
+		hosts := e.recent.freshest(id, "", nil, e.now())
+		hosts = append(hosts, e.svc.knownCDNHosts(ctx, id)...)
+		for _, host := range hosts {
+			if addr := dialAddr(scheme + host); addr != "" {
+				edges = append(edges, strings.ToLower(addr))
+			}
+		}
+	}
+	return edges
 }
 
 func (e *Engine) admitProviderRequest(ctx context.Context, urgent func() bool, stop context.CancelFunc) (func(), error) {

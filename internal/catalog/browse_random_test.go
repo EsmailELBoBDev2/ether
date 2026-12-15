@@ -74,3 +74,46 @@ func TestBrowsePlainRandomShufflesTheWholeLibrary(t *testing.T) {
 		t.Fatal("Random returned the most popular titles in order")
 	}
 }
+
+func TestBrowsePlainRandomUsesStoredChildShuffle(t *testing.T) {
+	ctx := context.Background()
+	c := newChunkTestCatalog(t)
+	released := time.Unix(1_600_000_000, 0)
+	show := core.Title{Key: core.ShowKey(77), Type: core.TypeShow, Title: "Show", Released: released, IDs: core.IDs{TMDB: 77}}
+	if err := c.UpsertDetailedTitle(ctx, show); err != nil {
+		t.Fatal(err)
+	}
+	const count = 12
+	for n := 1; n <= count; n++ {
+		children := []core.Title{
+			{Key: core.SeasonKey(77, n), Type: core.TypeSeason, ShowKey: show.Key, Season: n, Title: "Season", Released: released},
+			{Key: core.EpisodeKey(77, n, 1), Type: core.TypeEpisode, ShowKey: show.Key, Season: n, Episode: 1, Title: "Episode", Released: released},
+		}
+		for _, child := range children {
+			if err := c.UpsertTitle(ctx, child, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, typ := range []core.MediaType{core.TypeEpisode, core.TypeSeason} {
+		t.Run(string(typ), func(t *testing.T) {
+			ctx := core.WithBrowseScope(ctx, "random-children-"+string(typ))
+			query := core.BrowseQuery{Filter: core.Filter{Type: typ}, Limit: count, NoTotal: true}
+			plain, err := c.Browse(ctx, query)
+			if err != nil || len(plain.Items) != count {
+				t.Fatalf("plain browse: %d children, %v", len(plain.Items), err)
+			}
+			query.Sort = core.SortRandom
+			for range 8 {
+				random, err := c.Browse(ctx, query)
+				if err != nil || len(random.Items) != count {
+					t.Fatalf("random browse: %d children, %v", len(random.Items), err)
+				}
+				if !slices.EqualFunc(plain.Items, random.Items, func(a, b core.Title) bool { return a.Key == b.Key }) {
+					return
+				}
+			}
+			t.Fatal("Random kept the default child order")
+		})
+	}
+}

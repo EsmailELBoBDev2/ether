@@ -3,6 +3,7 @@ import { Ellipsis, ExternalLink, Layers, Plus, RefreshCw, Trash2 } from "lucide-
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
+import { ExplainInfoButton } from "../../components/Explain";
 import { ErrorPanel, LoadingRows, MutationError } from "../../components/feedback";
 import { t } from "../../i18n";
 import type { Source } from "../../lib/contract";
@@ -121,7 +122,7 @@ export function LibrarySourcesTab({
           onChanged={() => void onSaved()}
         >
           {fromCollection ? (
-            <li>
+            <li className="flex items-center gap-2" data-setting="library-collection-source">
               {collection ? (
                 <LibraryCollectionSourceRow collection={collection} onClick={() => setEditor({})} />
               ) : (
@@ -132,6 +133,7 @@ export function LibrarySourcesTab({
                   onClick={() => setEditor({})}
                 />
               )}
+              <ExplainInfoButton id="library-collection-source" />
             </li>
           ) : (
             ids

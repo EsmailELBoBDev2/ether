@@ -63,20 +63,26 @@ func presenceTitleTriggers(d store.Dialect) string {
 }
 
 func init() {
-	const table = "network_index_presence_epoch"
-	store.RegisterLocalTable(table)
-	store.RegisterLocalTable("network_index_presence_pending")
-	store.RegisterRestore(table, func(ctx context.Context, tx *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
-		var before int64
-		if err := tx.QueryRowContext(ctx, "SELECT generation FROM "+table+" WHERE id=1").Scan(&before); err != nil {
-			return nil, err
+	const epoch = "network_index_presence_epoch"
+	const pending = "network_index_presence_pending"
+	store.RegisterLocalTable(epoch)
+	store.RegisterLocalTable(pending)
+	// Run after the network projections are rebuilt. SQLite's projection
+	// triggers already advance the epoch for the rows they write.
+	store.RegisterRestore("network_index_zzzzz_presence", func(ctx context.Context, _ *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
+		if store.RestoreDialect(ctx) != store.Postgres {
+			return nil, nil
 		}
 		return func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, "INSERT INTO "+table+"(id,generation) VALUES(1,?) ON CONFLICT(id) DO UPDATE"+
-				" SET generation=CASE WHEN "+table+".generation>=excluded.generation THEN "+table+".generation+1 ELSE excluded.generation END", before+1)
+			// Bulk load and rebuild suspend the PostgreSQL triggers that
+			// would mark these writes. Use the same transaction-level mark.
+			_, err := tx.ExecContext(ctx, `SELECT network_presence_changed()
+				WHERE EXISTS (SELECT 1 FROM network_index_members)
+				   OR EXISTS (SELECT 1 FROM network_index_rule_fields)
+				   OR EXISTS (SELECT 1 FROM catalog_keywords)`)
 			return err
 		}, nil
-	}, table)
+	}, epoch, pending)
 }
 
 func sqliteKeywordPresenceTriggers() string {

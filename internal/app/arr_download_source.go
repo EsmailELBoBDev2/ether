@@ -282,7 +282,7 @@ func checkArrUsenetFiles(ctx context.Context, data []byte, files []arrdownload.F
 			case errors.Is(err, core.ErrArticleMissing), errors.Is(err, archive.ErrMissingVolume):
 				return arrReadError{"The NZB is missing playable Usenet articles", err}
 			case err != nil || !healthy:
-				return arrReadError{"Ether could not check a video file in the NZB", err}
+				return arrReadError{"Ether could not check a video file in the download", err}
 			default:
 				return nil
 			}

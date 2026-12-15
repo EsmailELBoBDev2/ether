@@ -1039,6 +1039,19 @@ function ArrConnectionStatus({ connection: row }: { connection: Connection }) {
   );
 }
 
+function downloadErrorText(message: string): string {
+  switch (message) {
+    case "Ether ran out of time checking the download. Try again.":
+      return t("Ether ran out of time checking the download. Try again.");
+    case "Ether could not check a video file in the download":
+      return t("Ether could not check a video file in the download");
+    case "The download has too many missing pieces":
+      return t("The download has too many missing pieces");
+    default:
+      return message;
+  }
+}
+
 function DownloadClientStatus({ status }: { status: Connection["downloadStatus"] }) {
   return (
     <p className="text-sm text-fg-muted" role="status">
@@ -1046,7 +1059,7 @@ function DownloadClientStatus({ status }: { status: Connection["downloadStatus"]
       {status?.lastGrab
         ? ` · ${t("Last grab {time}", { time: new Date(status.lastGrab * 1000).toLocaleString() })}`
         : null}
-      {status?.lastError ? ` · ${t("Last error")} — ${status.lastError}` : null}
+      {status?.lastError ? ` · ${t("Last error")} — ${downloadErrorText(status.lastError)}` : null}
     </p>
   );
 }

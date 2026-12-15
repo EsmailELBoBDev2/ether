@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // browseHistoryPage puts dated watch history first, followed by never-viewed
@@ -37,7 +38,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		fromHistory := " FROM state_watch w" + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where
 		a := append([]any{q.SortViewerID}, args...)
 		if alias != "e" {
-			if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*)"+fromHistory, a...).Scan(&count); err != nil {
+			if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), "SELECT COUNT(*)"+fromHistory, a, &count); err != nil {
 				return nil, err
 			}
 		}
@@ -53,7 +54,7 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 			if alias == "e" {
 				count = offset + len(items)
 				if offset > 0 && len(items) == 0 {
-					if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, "SELECT COUNT(*)"+fromHistory, a...).Scan(&count); err != nil {
+					if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), "SELECT COUNT(*)"+fromHistory, a, &count); err != nil {
 						return nil, err
 					}
 				}

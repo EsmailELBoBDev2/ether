@@ -17,25 +17,30 @@ const admissionResponseMargin = 250 * time.Millisecond
 
 // Only buffer finite catalogue responses. Playback, exports and event streams
 // need to keep writing as data arrives and have their own deadlines.
-func catalogueDeadline(surface string, next http.Handler, admission *semaphore.Weighted) http.Handler {
+func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkAdmission *semaphore.Weighted, sqliteReadGate *store.CatalogueReadGate) http.Handler {
 	budget := 15 * time.Second
 	if surface == "console" {
 		// The preview may wait for the viewer's first personalization model.
 		budget = 45 * time.Second
 	}
 	queued := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Only SQL checkout should occupy a SQLite reader slot. The root
-		// listing has its own pool, so its readers cannot queue ahead of shelves.
-		if admission == nil && surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
-			r = r.WithContext(store.WithBulkCatalogueRead(r.Context()))
+		gate := admission
+		if sqliteReadGate != nil {
+			r = r.WithContext(sqliteReadGate.Context(r.Context()))
+			if surface == "jellyfin" && mediaBrowserCataloguePath(surface, r.URL.Path) == "items" {
+				// Bound concurrent listing handlers for their non-catalogue
+				// work. SQL checkouts share the interactive pool.
+				gate = sqliteBulkAdmission
+				r = r.WithContext(store.WithBulkCatalogueRead(r.Context()))
+			}
 		}
-		if admission != nil {
+		if gate != nil {
 			perftrace.CataloguePhase(r.Context(), "admission")
 			// Let queued requests use the catalogue deadline, with time
 			// left to write a response if the queue stays full.
 			deadline, _ := r.Context().Deadline()
 			wait, cancel := context.WithDeadline(r.Context(), deadline.Add(-admissionResponseMargin))
-			err := admission.Acquire(wait, 1)
+			err := gate.Acquire(wait, 1)
 			cancel()
 			if err != nil {
 				perftrace.CataloguePhase(r.Context(), "admission_timeout")
@@ -43,7 +48,7 @@ func catalogueDeadline(surface string, next http.Handler, admission *semaphore.W
 				return
 			}
 			// Release when the handler actually exits, including after a timeout.
-			defer admission.Release(1)
+			defer gate.Release(1)
 		}
 		if surface != "console" {
 			r = r.WithContext(store.WithCatalogueRead(r.Context()))

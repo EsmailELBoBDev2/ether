@@ -513,7 +513,7 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 		}
 		var watched int
 		wSQL, wArgs := c.watchedKeysForTypeSQL(all.Type, g.UserID)
-		if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t WHERE t.key IN (`+wSQL+`) AND `+allWhere, append(wArgs, allArgs...)...).Scan(&watched); err != nil {
+		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles t WHERE t.key IN (`+wSQL+`) AND `+allWhere, append(wArgs, allArgs...), &watched); err != nil {
 			return 0, false, err
 		}
 		return total - watched, true, nil
@@ -549,7 +549,7 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 				allArgs = append(allArgs, keyArgs...)
 				allArgs = append(allArgs, baseArgs...)
 				allArgs = append(allArgs, hiddenArgs...)
-				if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t WHERE t.key IN (`+keySQL+`) AND (`+baseWhere+`) AND (`+hiddenSQL+`)`, allArgs...).Scan(&hidden); err != nil {
+				if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles t WHERE t.key IN (`+keySQL+`) AND (`+baseWhere+`) AND (`+hiddenSQL+`)`, allArgs, &hidden); err != nil {
 					return 0, false, err
 				}
 				return baseTotal - hidden, true, nil
@@ -573,7 +573,7 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 		// listing counts it once. A substring matching several names is
 		// counted directly (rare next to an exact studio name).
 		var names int
-		if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+s.studioNames+`) AS studio_names`, s.studioNamesArgs...).Scan(&names); err != nil {
+		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM (`+s.studioNames+`) AS studio_names`, s.studioNamesArgs, &names); err != nil {
 			return 0, false, err
 		}
 		if names > 1 {

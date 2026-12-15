@@ -304,7 +304,7 @@ func (c *Catalog) CachedDiscoveryEpisodes(ctx context.Context, shows []core.Rati
 		for i, k := range batch {
 			args[i] = k
 		}
-		rows, err := c.metadataReader(ctx).QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND season>0 AND show_key IN (`+placeholders(len(batch))+`)`, args...)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND season>0 AND show_key IN (`+placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}

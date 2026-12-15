@@ -98,14 +98,14 @@ func (c *Catalog) orderManifest(ctx context.Context, show core.RatingKey, order 
 
 func readOrderManifest(ctx context.Context, db identityQueryDB, show core.RatingKey, order core.EpisodeOrder) ([]orderSeason, int64, error) {
 	var fetched int64
-	err := db.QueryRowContext(ctx, `SELECT fetched_at FROM catalog_order_manifest WHERE show_key=? AND provider=? AND order_kind=?`, show, order.Source, order.Kind).Scan(&fetched)
+	err := store.ScanRead(ctx, db, `SELECT fetched_at FROM catalog_order_manifest WHERE show_key=? AND provider=? AND order_kind=?`, []any{show, order.Source, order.Kind}, &fetched)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, nil
 	}
 	if err != nil {
 		return nil, 0, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT s.season,s.season_key,s.title,s.summary,s.poster,s.air_date,s.episode_count,s.fetched_at,s.provider_id,COALESCE(t.manual_artwork,0) FROM catalog_order_seasons s LEFT JOIN catalog_titles t ON t.key=s.season_key WHERE s.show_key=? AND s.provider=? AND s.order_kind=? ORDER BY s.season`, show, order.Source, order.Kind)
+	rows, err := store.QueryRead(ctx, db, `SELECT s.season,s.season_key,s.title,s.summary,s.poster,s.air_date,s.episode_count,s.fetched_at,s.provider_id,COALESCE(t.manual_artwork,0) FROM catalog_order_seasons s LEFT JOIN catalog_titles t ON t.key=s.season_key WHERE s.show_key=? AND s.provider=? AND s.order_kind=? ORDER BY s.season`, show, order.Source, order.Kind)
 	if err != nil {
 		return nil, 0, err
 	}

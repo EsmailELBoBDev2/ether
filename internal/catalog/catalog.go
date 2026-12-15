@@ -286,7 +286,6 @@ type Catalog struct {
 	db                       *sql.DB
 	metadataReadDB           *sql.DB
 	catalogueReadDB          *sql.DB
-	bulkCatalogueReadDB      *sql.DB
 	remote                   atomic.Pointer[tmdbRef]
 	configUpdateMu           sync.Mutex // serializes transitions without blocking config readers
 	cfgMu                    sync.RWMutex
@@ -522,11 +521,6 @@ func WithCatalogueReader(db *sql.DB) Option {
 	return func(c *Catalog) { c.catalogueReadDB = db }
 }
 
-// WithBulkCatalogueReader isolates the readers used by broad interactive listings.
-func WithBulkCatalogueReader(db *sql.DB) Option {
-	return func(c *Catalog) { c.bulkCatalogueReadDB = db }
-}
-
 func (c *Catalog) metadataReader(ctx context.Context) *sql.DB {
 	if reader := c.sqliteCatalogueReader(ctx); reader != c.db {
 		return reader
@@ -538,11 +532,8 @@ func (c *Catalog) metadataReader(ctx context.Context) *sql.DB {
 }
 
 // sqliteCatalogueReader keeps reads that normally use the primary pool in
-// the same SQLite lane as title hydration during interactive requests.
+// the same SQLite pool as title hydration during interactive requests.
 func (c *Catalog) sqliteCatalogueReader(ctx context.Context) *sql.DB {
-	if c.bulkCatalogueReadDB != nil && store.BulkCatalogueRead(ctx) {
-		return c.bulkCatalogueReadDB
-	}
 	if c.catalogueReadDB != nil && store.CatalogueRead(ctx) {
 		return c.catalogueReadDB
 	}

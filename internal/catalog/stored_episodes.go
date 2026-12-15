@@ -534,7 +534,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 				return 0, err
 			}
 			var total int
-			err = c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*)`+resumableEpisodesFrom+where, append([]any{uid}, args...)...).Scan(&total)
+			err = store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*)`+resumableEpisodesFrom+where, append([]any{uid}, args...), &total)
 			return total, err
 		}
 		if watchedOnly(*g) {
@@ -660,10 +660,10 @@ func (c *Catalog) EpisodesUnranked(ctx context.Context) (bool, error) {
 	// term (type='episode' alone does not imply the IN list). Without it
 	// each subquery read every episode: 3 to 12 s on a 540k-title library.
 	var ranked bool
-	err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COALESCE((SELECT MIN(popularity) FROM catalog_titles WHERE type='episode' AND browsable=0 AND `+childPopPartial+`),0)<>0
+	err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COALESCE((SELECT MIN(popularity) FROM catalog_titles WHERE type='episode' AND browsable=0 AND `+childPopPartial+`),0)<>0
 		OR COALESCE((SELECT MAX(popularity) FROM catalog_titles WHERE type='episode' AND browsable=0 AND `+childPopPartial+`),0)<>0
 		OR COALESCE((SELECT MIN(popularity) FROM catalog_titles WHERE type='episode' AND browsable=1 AND `+childPopPartial+`),0)<>0
-		OR COALESCE((SELECT MAX(popularity) FROM catalog_titles WHERE type='episode' AND browsable=1 AND `+childPopPartial+`),0)<>0`).Scan(&ranked)
+		OR COALESCE((SELECT MAX(popularity) FROM catalog_titles WHERE type='episode' AND browsable=1 AND `+childPopPartial+`),0)<>0`, nil, &ranked)
 	return !ranked, err
 }
 
@@ -1205,7 +1205,7 @@ func (c *Catalog) countPlayedSeasons(ctx context.Context, show core.Filter, user
 	wSQL, wArgs := c.watchedSeasonKeysSQL(userID)
 	a := append(append([]any{}, wArgs...), args...)
 	var total int
-	if err := c.sqliteCatalogueReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key IN (`+wSQL+`) AND `+where, a...).Scan(&total); err != nil {
+	if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key IN (`+wSQL+`) AND `+where, a, &total); err != nil {
 		return 0, err
 	}
 	return total, nil

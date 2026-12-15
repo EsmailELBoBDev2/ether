@@ -44,7 +44,7 @@ func (c *Catalog) cachedAiredEpisodes(ctx context.Context, show core.RatingKey, 
 	}
 	var total int
 	if count {
-		if err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+where, args...).Scan(&total); err != nil {
+		if err := store.ScanRead(ctx, c.metadataReader(ctx), `SELECT COUNT(*) FROM `+from+` WHERE `+where, args, &total); err != nil {
 			return core.Page{}, err
 		}
 	}
@@ -96,7 +96,7 @@ func (c *Catalog) CachedAiredEpisodesMany(ctx context.Context, shows []core.Rati
 		for _, show := range part {
 			args = append(args, int64(show))
 		}
-		rows, err := c.metadataReader(ctx).QueryContext(ctx, `SELECT t.show_key, COUNT(*) FROM `+from+` WHERE `+where+` AND t.show_key IN (`+placeholders(len(part))+`) GROUP BY t.show_key`, args...)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT t.show_key, COUNT(*) FROM `+from+` WHERE `+where+` AND t.show_key IN (`+placeholders(len(part))+`) GROUP BY t.show_key`, args...)
 		if err != nil {
 			return nil, err
 		}

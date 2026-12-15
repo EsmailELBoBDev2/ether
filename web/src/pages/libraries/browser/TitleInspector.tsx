@@ -67,6 +67,7 @@ export function TitleInspector({
   onLibraryChange,
   onMatch,
   manualSeed,
+  initialEditTitle,
   openEpisodeOrder = false,
   openAvailability = false,
   initialEpisodeKey = null,
@@ -81,6 +82,7 @@ export function TitleInspector({
   memberAction?: ReactNode;
   onLibraryChange?: () => void;
   onMatch?: (key: string) => void;
+  initialEditTitle?: string;
   openEpisodeOrder?: boolean;
   openAvailability?: boolean;
   initialEpisodeKey?: string | null;
@@ -126,7 +128,9 @@ export function TitleInspector({
   );
   const spendingPage = spending.data?.entries?.length ? spending.data : undefined;
   const [editFooter, setEditFooter] = useState<HTMLDivElement | null>(null);
-  const [editing, setEditing] = useState<{ key: string; title: string }>();
+  const [editing, setEditing] = useState<{ key: string; title: string }>(() =>
+    initialEditTitle === undefined ? undefined : { key: titleKey, title: initialEditTitle },
+  );
   const [addingNzb, setAddingNzb] = useState<{ target?: AddNzbTarget } | null>(null);
   const [episodeMenuOpen, setEpisodeMenuOpen] = useState(false);
   const [episodeRevision, setEpisodeRevision] = useState(0);

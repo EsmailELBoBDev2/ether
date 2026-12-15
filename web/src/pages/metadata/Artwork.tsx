@@ -288,6 +288,16 @@ export function ArtworkSettings() {
       ? explanation.data?.report
       : null;
 
+  const titleOptions = useMemo(() => {
+    const map = new Map<string, TitleCard>();
+    if (title) map.set(title.key, title);
+    for (const card of samples.data ?? []) map.set(card.key, card);
+    return [...map.values()].map((c) => ({
+      value: c.key,
+      label: c.year ? `${c.title} (${c.year})` : c.title,
+    }));
+  }, [title, samples.data]);
+
   if (doc.error) {
     return (
       <MetadataWorkspace
@@ -419,16 +429,6 @@ export function ArtworkSettings() {
       onSelect: () => setDraft(applyPresetById(draft, STUDIO_PRESETS[0]!.id)),
     },
   ];
-
-  const titleOptions = useMemo(() => {
-    const map = new Map<string, TitleCard>();
-    if (title) map.set(title.key, title);
-    for (const card of samples.data ?? []) map.set(card.key, card);
-    return [...map.values()].map((c) => ({
-      value: c.key,
-      label: c.year ? `${c.title} (${c.year})` : c.title,
-    }));
-  }, [title, samples.data]);
 
   const layerFor = (key: string) =>
     explanationData?.layers.find((l) => l.key === key && l.state !== "off");

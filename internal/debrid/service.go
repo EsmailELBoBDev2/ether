@@ -1096,8 +1096,14 @@ func (s *Service) ApplyHints(ctx context.Context, rels []core.Release) {
 // Limit concurrent reads and how long selection can wait for them. Real-Debrid
 // also bounds its shared paginated refresh. A single account needs no preflight.
 func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash string) map[*entry]string {
+	if len(entries) < 2 {
+		return nil
+	}
+	return s.lookupAccountTorrents(ctx, entries, hash)
+}
 
-	if len(entries) < 2 || hash == "" {
+func (s *Service) lookupAccountTorrents(ctx context.Context, entries []*entry, hash string) map[*entry]string {
+	if len(entries) == 0 || hash == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)

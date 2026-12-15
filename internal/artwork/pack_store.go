@@ -120,11 +120,16 @@ func (v *packStore) run(ctx context.Context, legacy string) {
 			}
 		}
 		// Before maintain, so a promotion still waiting here is written
-		// before eviction looks at working entries.
-		v.flushKeeps(ctx)
+		// before eviction looks at working entries. A failed flush put its
+		// keys back, so this pass evicts nothing that may still be kept.
+		kept := v.flushKeeps(ctx)
 		v.flushTouches(ctx)
 		v.updateBudget(ctx)
-		if err := v.maintain(ctx); err != nil && ctx.Err() == nil {
+		if kept != nil {
+			if ctx.Err() == nil {
+				v.log.Debug("artwork vault maintenance deferred: kept promotions not written", "error", kept)
+			}
+		} else if err := v.maintain(ctx); err != nil && ctx.Err() == nil {
 			v.log.Warn("artwork vault maintenance failed", "error", err)
 		}
 		select {
@@ -133,9 +138,14 @@ func (v *packStore) run(ctx context.Context, legacy string) {
 		case <-ticker.C:
 		}
 	}
-	// Promotions queued after the last pass still belong in the index.
+	// Promotions queued after the last pass still belong in the index. The
+	// writer finishes first, so this flush neither competes with it for the
+	// SQLite writer nor runs ahead of entries it is still committing.
+	<-writerDone
 	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	v.flushKeeps(flushCtx)
+	if err := v.flushKeeps(flushCtx); err != nil {
+		v.log.Debug("could not keep artwork at shutdown", "error", err)
+	}
 	cancel()
 }
 
@@ -516,38 +526,56 @@ func (v *packStore) flushTouches(ctx context.Context) {
 // A request never waits on the SQLite writer to keep an image: behind a
 // long catalogue write chunk that wait held each Plex poster for seconds and
 // the request's pool connection with it.
-func (v *packStore) flushKeeps(ctx context.Context) {
+//
+// A batch that fails (shutdown, or a write-gate timeout during a long
+// writer burst) puts its keys and every unwritten one back on the queue and
+// returns the error, so the caller can hold off eviction for that pass.
+func (v *packStore) flushKeeps(ctx context.Context) error {
 	seen := make(map[string]bool)
+	var keys []string
 	for range cap(v.keeps) {
 		select {
 		case key := <-v.keeps:
-			seen[key] = true
+			if !seen[key] {
+				seen[key] = true
+				keys = append(keys, key)
+			}
 			continue
 		default:
 		}
 		break
 	}
-	args := make([]any, 0, 201)
-	for key := range seen {
-		if len(args) == 0 {
-			args = append(args, v.node)
-		}
-		args = append(args, key)
-		if len(args) == cap(args) {
-			v.keepBatch(ctx, args)
-			args = args[:0]
+	const batch = 200
+	for start := 0; start < len(keys); start += batch {
+		part := keys[start:min(start+batch, len(keys))]
+		if err := v.keepBatch(ctx, part); err != nil {
+			v.requeueKeeps(keys[start:])
+			return err
 		}
 	}
-	if len(args) != 0 {
-		v.keepBatch(ctx, args)
-	}
+	return nil
 }
 
-func (v *packStore) keepBatch(ctx context.Context, args []any) {
+func (v *packStore) keepBatch(ctx context.Context, keys []string) error {
+	args := make([]any, 0, len(keys)+1)
+	args = append(args, v.node)
+	for _, key := range keys {
+		args = append(args, key)
+	}
 	_, err := v.db.ExecContext(ctx, `UPDATE artwork_entries SET kept=1 WHERE node=? AND kept=0 AND key IN (`+
-		strings.TrimSuffix(strings.Repeat("?,", len(args)-1), ",")+")", args...)
-	if err != nil && ctx.Err() == nil {
-		v.log.Debug("could not keep artwork", "error", err)
+		strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")+")", args...)
+	return err
+}
+
+// requeueKeeps puts unwritten promotions back without blocking; a full
+// queue drops the rest, and the next request for those images asks again.
+func (v *packStore) requeueKeeps(keys []string) {
+	for _, key := range keys {
+		select {
+		case v.keeps <- key:
+		default:
+			return
+		}
 	}
 }
 

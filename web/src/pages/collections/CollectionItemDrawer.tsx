@@ -93,17 +93,9 @@ function CollectionTitleInspector({
       onMatch={setTitleKey}
       onClose={onClose}
       onLibraryChange={onLibraryChange}
-      watchlistAction={
-        memberAction ? (
-          <>
-            {watchButton(titleKey)}
-            {memberAction}
-          </>
-        ) : (
-          watchButton(titleKey)
-        )
-      }
-      watchlistViewers={watchlistPicker()}
+      watchlistAction={watchButton(titleKey, true)}
+      memberAction={memberAction}
+      watchlistViewers={watchlistPicker(false, "drawer")}
     />
   );
 }

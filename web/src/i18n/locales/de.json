@@ -5646,6 +5646,7 @@
   "m_0dde045fd6e927": "Wegweisende Dramaserien.",
   "m_0ddea15925f578": "War #{previous}.",
   "m_0de03683c24947": "Geben Sie vollständige http://- oder https://-Server-URLs durch Kommas getrennt ein.",
+  "m_0de3a819ff17b3": "Tags bearbeiten",
   "m_0de47c9c2db4b9": "Namen, die in diesem Netz bleiben",
   "m_0de4bfec9b4424": "Debrid ist verbunden, aber es ist noch keine Torrent-Quelle eingerichtet. {action}",
   "m_0de637cc6a2731": "Erstellt und aktualisiert Sammlungen",
@@ -8768,6 +8769,7 @@
   "m_156df5ad93cf47": "Aufnahmeregel bearbeiten",
   "m_156e27aec151a5": "Quelle hinzufügen",
   "m_156f27fd5c7f1a": "Wie Apps außerhalb deines Zuhauses diesen Server erreichen.",
+  "m_156f36bd0e7922": "Keine Tags",
   "m_156ffd14ee987a": "Noch keine Kontaktdaten.",
   "m_1570a07ed7a20f": {
     "one": "{count} verworfen",

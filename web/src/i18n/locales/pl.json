@@ -5910,6 +5910,7 @@
   "m_0dde045fd6e927": "Uznany, wpływowy serial telewizyjny.",
   "m_0ddea15925f578": "Poprzednio #{previous}.",
   "m_0de03683c24947": "Wpisz pełne adresy URL serwera http:// lub https://, oddzielone przecinkami.",
+  "m_0de3a819ff17b3": "Edytuj znaczniki",
   "m_0de47c9c2db4b9": "Nazwy, które zostają w tej sieci",
   "m_0de4bfec9b4424": "Debrid jest połączony, ale nie ustawiono jeszcze źródła torrentów. {action}",
   "m_0de637cc6a2731": "Tworzy i aktualizuje kolekcje",
@@ -9186,6 +9187,7 @@
   "m_156df5ad93cf47": "Edytuj regułę nagrywania",
   "m_156e27aec151a5": "Dodaj źródło",
   "m_156f27fd5c7f1a": "Jak aplikacje spoza domu łączą się z tym serwerem.",
+  "m_156f36bd0e7922": "Brak znaczników",
   "m_156ffd14ee987a": "Brak danych kontaktowych.",
   "m_1570a07ed7a20f": {
     "few": "{count} porzucone",

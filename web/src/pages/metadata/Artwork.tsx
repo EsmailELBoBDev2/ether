@@ -3,6 +3,7 @@ import {
   Button,
   Checkbox,
   SearchSelect,
+  Select,
   Spinner,
   Switch,
   cn,
@@ -465,7 +466,27 @@ export function ArtworkSettings() {
               />
             </div>
 
-            <div className="metadata-deck-pills" role="tablist" aria-label={t("Studio sections")}>
+            <div className="md:hidden">
+              <Select
+                aria-label={t("Studio sections")}
+                searchable={false}
+                value={section}
+                onChange={(event) => setSection(event.target.value as StudioSection)}
+              >
+                {DECK_SECTIONS.map((tab) => (
+                  <option key={tab.key} value={tab.key}>
+                    {tab.key === "rules" && draft.rules.length
+                      ? `${tab.label} · ${draft.rules.length}`
+                      : tab.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div
+              className="metadata-deck-pills max-md:!hidden"
+              role="tablist"
+              aria-label={t("Studio sections")}
+            >
               {DECK_SECTIONS.map((tab) => {
                 const active = section === tab.key;
                 const count =

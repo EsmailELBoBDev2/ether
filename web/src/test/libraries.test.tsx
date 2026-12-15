@@ -252,7 +252,7 @@ describe("Libraries workspace", () => {
     expect(
       within(selection).getByRole("menuitem", { name: "Add to Watchlist" }),
     ).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Add to Watchlist" }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Add to Watchlist" })).toBeNull();
     fireEvent.click(within(selection).getByRole("menuitem", { name: "Add to collection" }));
 
     const menu = await screen.findByRole("menu", { name: "Add to collection" });

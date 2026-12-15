@@ -30,13 +30,20 @@ export function WarmingControls({ titleKey }: { titleKey: string }) {
   const pinned = data?.titles.some((x) => x.key === Number(titleKey)) ?? false;
   const problem =
     state.error || error ? (
-      <ErrorPanel error={error ?? state.error} onRetry={() => void state.reload()} />
+      <ErrorPanel
+        error={error ?? state.error}
+        onRetry={() => {
+          setError(null);
+          void state.reload();
+        }}
+      />
     ) : null;
   return (
     <>
       <Button
         size="sm"
-        variant={pinned ? "default" : "outline"}
+        variant="ghost"
+        className="justify-start"
         aria-pressed={pinned}
         disabled={!data || busy}
         onClick={() => void save({ key: Number(titleKey), pinned: !pinned })}

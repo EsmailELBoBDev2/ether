@@ -5646,6 +5646,7 @@
   "m_0dde045fd6e927": "Hyllad, inflytelserik tv-dramaserie.",
   "m_0ddea15925f578": "Var #{previous}.",
   "m_0de03683c24947": "Ange fullständiga server-URL:er med http:// eller https://, separerade med kommatecken.",
+  "m_0de3a819ff17b3": "Redigera taggar",
   "m_0de47c9c2db4b9": "Namn som stannar på det här nätverket",
   "m_0de4bfec9b4424": "Debrid är anslutet, men ingen torrentkälla är inställd ännu. {action}",
   "m_0de637cc6a2731": "Skapar och uppdaterar samlingar",
@@ -8768,6 +8769,7 @@
   "m_156df5ad93cf47": "Redigera inspelningsregel",
   "m_156e27aec151a5": "Lägg till en källa",
   "m_156f27fd5c7f1a": "Hur appar utanför ditt hem når den här servern.",
+  "m_156f36bd0e7922": "Inga taggar",
   "m_156ffd14ee987a": "Inga kontaktuppgifter än.",
   "m_1570a07ed7a20f": {
     "one": "{count} avvisad",

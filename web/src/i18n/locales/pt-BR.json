@@ -5777,6 +5777,7 @@
   "m_0dde045fd6e927": "Série dramática de TV aclamada e influente.",
   "m_0ddea15925f578": "Antes #{previous}.",
   "m_0de03683c24947": "Insira URLs completas do servidor com http:// ou https://, separadas por vírgulas.",
+  "m_0de3a819ff17b3": "Editar tags",
   "m_0de47c9c2db4b9": "Nomes que ficam nesta rede",
   "m_0de4bfec9b4424": "O debrid está conectado, mas ainda não há uma fonte de torrent. {action}",
   "m_0de637cc6a2731": "Cria e atualiza coleções",
@@ -8976,6 +8977,7 @@
   "m_156df5ad93cf47": "Editar regra de gravação",
   "m_156e27aec151a5": "Adicionar uma fonte",
   "m_156f27fd5c7f1a": "Como os apps fora da sua casa chegam a este servidor.",
+  "m_156f36bd0e7922": "Sem tags",
   "m_156ffd14ee987a": "Ainda não há dados de contato.",
   "m_1570a07ed7a20f": {
     "many": "{count} descartados",

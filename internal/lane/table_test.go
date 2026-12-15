@@ -136,22 +136,22 @@ func TestPinnedCells(t *testing.T) {
 }
 
 // TestKeepMarkCells pins the two keep marks: a keep add is the ask lane
-// with ask's add cells, and yields where ask waits until a Play joins it;
+// with ask's add cells, and yields where ask waits unless explicitly marked Play;
 // kept-background work is background-kept and adds nothing anywhere.
 func TestKeepMarkCells(t *testing.T) {
 	for p := range numPurposes {
 		keep := FromMarks(MarkKeepAdd, p)
-		joined := FromMarks(MarkKeepAdd|MarkExplicitPlay, p)
+		explicit := FromMarks(MarkKeepAdd|MarkExplicitPlay, p)
 		kept := FromMarks(MarkKeptBackground, p)
-		keptJoined := FromMarks(MarkKeptBackground|MarkExplicitPlay|MarkKeepAdd, p)
+		keptExplicit := FromMarks(MarkKeptBackground|MarkExplicitPlay|MarkKeepAdd, p)
 		background := p == PurposeFeed || p == PurposeAvailability
 		switch {
 		case background && keep.Lane != Background, !background && keep.Lane != Ask:
 			t.Errorf("keep add with purpose %s is lane %s", p, keep.Lane)
-		case !background && (joined.Lane != Play || !joined.Marked):
-			t.Errorf("keep add a Play joined, purpose %s, is lane %s marked %v, want a marked play", p, joined.Lane, joined.Marked)
-		case kept.Lane != BackgroundKept || keptJoined.Lane != BackgroundKept:
-			t.Errorf("kept-background with purpose %s is lane %s / %s", p, kept.Lane, keptJoined.Lane)
+		case !background && (explicit.Lane != Play || !explicit.Marked):
+			t.Errorf("explicit Play with keep mark, purpose %s, is lane %s marked %v, want a marked play", p, explicit.Lane, explicit.Marked)
+		case kept.Lane != BackgroundKept || keptExplicit.Lane != BackgroundKept:
+			t.Errorf("kept-background with purpose %s is lane %s / %s", p, kept.Lane, keptExplicit.Lane)
 		}
 		if background {
 			continue
@@ -160,8 +160,8 @@ func TestKeepMarkCells(t *testing.T) {
 			if got := Decide(keep, a, AddOnly); got != Yields {
 				t.Errorf("keep add %s with purpose %s: %s, want yields", a, p, got)
 			}
-			if got := Decide(joined, a, AddOnly); got != Waits {
-				t.Errorf("keep add a Play joined, %s with purpose %s: %s, want waits", a, p, got)
+			if got := Decide(explicit, a, AddOnly); got != Waits {
+				t.Errorf("explicit Play with keep mark, %s with purpose %s: %s, want waits", a, p, got)
 			}
 			plain := FromMarks(0, PurposeConsole)
 			if got := Decide(plain, a, AddOnly); got != Waits {

@@ -174,7 +174,8 @@ func Of(ctx context.Context) Read {
 //  1. kept-background work is background-kept;
 //  2. a background check or analysis is background;
 //  3. a feed or availability purpose is background;
-//  4. a keep add is ask, or play once a Play joined it (explicit Play);
+//  4. speculative keep work is prepare, otherwise a keep add is ask
+//     or play with an explicit Play mark;
 //  5. next-episode preparation is prepare (adds only while the previous
 //     episode plays: the site's Live);
 //  6. unattended work is background;
@@ -188,6 +189,8 @@ func FromMarks(m Marks, p Purpose) Read {
 		r.Lane = BackgroundKept
 	case m&(MarkBackgroundCheck|MarkAnalysis) != 0, p == PurposeFeed, p == PurposeAvailability:
 		r.Lane = Background
+	case m&MarkKeepAdd != 0 && m&MarkSpeculative != 0:
+		r.Lane = Prepare
 	case m&MarkKeepAdd != 0 && m&MarkExplicitPlay != 0:
 		r.Lane, r.Marked = Play, true
 	case m&MarkKeepAdd != 0:

@@ -88,7 +88,7 @@ func lowPriority(ctx context.Context) bool {
 	return previous != 0 || core.IsSpeculative(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || isAnalysisRead(ctx) || core.KeptBackground(ctx)
 }
 
-// yieldsToPlay is lowPriority, or a keep add no Play has joined: an owner's
+// yieldsToPlay is lowPriority, or a keep add without explicit Play: an owner's
 // Keep press may add, but it queues behind anyone playing on the account
 // rather than beside them. A refusal for it is a wait (ErrBudgetExhausted),
 // never a reason to skip the release.
@@ -166,6 +166,9 @@ func (p *accountPacer) reserve(ctx context.Context, add bool) (uint64, func(), e
 		waiting = p.waiting
 		if !add {
 			waiting -= p.spacingWaiters
+		}
+		if !next.IsZero() && core.KeepAdd(ctx) {
+			return 0, nil, &core.SourceCooldownError{Account: p.kind, Until: next, Cause: core.ErrBudgetExhausted}
 		}
 		if !next.IsZero() || waiting > 0 || p.foreground > 0 || p.clock().Before(p.until) {
 			return 0, nil, core.ErrBudgetExhausted

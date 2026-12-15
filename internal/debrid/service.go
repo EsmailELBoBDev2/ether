@@ -517,11 +517,15 @@ func (e *entry) acquire(ctx context.Context) error {
 		}
 	}
 	_, paced := e.p.(pacedProvider)
-	if paced && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
+	if (paced || core.KeepAdd(ctx) || core.KeptBackground(ctx)) && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !e.sem.tryAcquire(1) {
+			// Even a one-slot share must return a visible wait to the job.
+			if core.KeepAdd(ctx) {
+				return core.ErrBudgetExhausted
+			}
 			return errBackgroundUndecided
 		}
 		return nil
@@ -1576,7 +1580,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		p, err := s.acquireReleaseOn(playCtx, e, rel, base, choose, len(held) > 1)
 		err = e.withCooldown(err)
 		if err == nil {
-			if e.api != nil && !lowPriority(ctx) {
+			if e.api != nil && !core.KeepAdd(ctx) && !lowPriority(ctx) {
 				e.api.mu.Lock()
 				e.api.api.FirstPlays++
 				e.api.api.FirstPlayCalls += play.calls.Load()
@@ -2726,7 +2730,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !acq.maybeHeld && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && !download && !core.KeepAdd(ctx) && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}

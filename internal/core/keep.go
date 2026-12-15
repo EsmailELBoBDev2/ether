@@ -8,7 +8,7 @@ type keepAddKey struct{}
 // that may add a release to a provider account ahead of any Play, so the
 // title is ready when someone presses Play. It runs in the ask lane and
 // yields to anyone playing at the indexer pacer, the account semaphore and
-// the account pacer. Work a Play joined (ExplicitPlay) runs as Play.
+// the account pacer. An explicit Play mark takes playback priority.
 func WithKeepAdd(ctx context.Context) context.Context {
 	return context.WithValue(ctx, keepAddKey{}, true)
 }

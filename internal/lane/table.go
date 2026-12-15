@@ -138,7 +138,7 @@ func (c Cell) resolve(r Read) Cell {
 	return c
 }
 
-// keepYields is a keep add no Play has joined: it queues behind anyone
+// keepYields is a keep add without explicit Play: it queues behind anyone
 // playing instead of waiting beside them.
 func keepYields(m Marks) bool {
 	return m&MarkKeepAdd != 0 && m&MarkExplicitPlay == 0

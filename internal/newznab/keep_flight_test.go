@@ -10,24 +10,33 @@ import (
 )
 
 func TestKeepSearchDoesNotDelayPlay(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		g := searchFlights{followAdmitted: true}
-		gate := make(chan struct{})
-		keep := core.WithKeepAdd(core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole))
-		go func() {
-			g.run(keep, "query", nil, func(context.Context) ([]core.Release, error) { <-gate; return nil, core.ErrBudgetExhausted })
-		}()
-		synctest.Wait()
-		ran := false
-		go func() {
-			g.run(core.WithExplicitPlay(t.Context()), "query", nil, func(context.Context) ([]core.Release, error) { ran = true; return nil, nil })
-		}()
-		synctest.Wait()
-		if !ran {
-			t.Error("Play joined a queued keep search")
-		}
-		close(gate)
-	})
+	for _, fallback := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			g := searchFlights{followAdmitted: true}
+			gate := make(chan struct{})
+			keep := core.WithKeepAdd(core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole))
+			go func() {
+				g.run(keep, "query", nil, func(ctx context.Context) ([]core.Release, error) {
+					// The first request was admitted but its fallback still needs a turn.
+					if fallback {
+						noteSearchAdmitted(ctx)
+					}
+					<-gate
+					return nil, core.ErrBudgetExhausted
+				})
+			}()
+			synctest.Wait()
+			ran := false
+			go func() {
+				g.run(core.WithExplicitPlay(t.Context()), "query", nil, func(context.Context) ([]core.Release, error) { ran = true; return nil, nil })
+			}()
+			synctest.Wait()
+			if !ran {
+				t.Errorf("Play waited for keep search, fallback=%v", fallback)
+			}
+			close(gate)
+		})
+	}
 }
 
 type queuedKeepVault struct {
@@ -43,18 +52,22 @@ func (v *queuedKeepVault) ByAlias(ctx context.Context, source, id string) (vault
 }
 
 func TestKeepGrabYieldsToPlay(t *testing.T) {
-	v := &queuedKeepVault{gate: make(chan struct{})}
-	r := core.Release{ID: "release", IndexerID: "idx1"}
-	if _, err := v.Put(t.Context(), vault.PutRequest{Release: r, NZB: []byte("<nzb/>")}); err != nil {
-		t.Fatal(err)
-	}
-	c := New(testConfig(""), nil, Options{Vault: v})
-	f, _ := c.joinNZBFlight(core.WithKeepAdd(t.Context()), r.ID, r)
-	play, started := c.joinNZBFlight(core.WithExplicitPlay(t.Context()), r.ID, r)
-	close(v.gate)
-	<-f.done
-	<-play.done
-	if !started || !f.superseded || play.err != nil || !play.cached {
-		t.Errorf("Play failed to take over queued grab: started=%v superseded=%v err=%v", started, f.superseded, play.err)
+	for _, fallback := range []bool{false, true} {
+		v := &queuedKeepVault{gate: make(chan struct{})}
+		r := core.Release{ID: "release", IndexerID: "idx1"}
+		if _, err := v.Put(t.Context(), vault.PutRequest{Release: r, NZB: []byte("<nzb/>")}); err != nil {
+			t.Fatal(err)
+		}
+		c := New(testConfig(""), nil, Options{Vault: v})
+		f, _ := c.joinNZBFlight(core.WithKeepAdd(t.Context()), r.ID, r)
+		// Model a grab between the first connection and its fallback turn.
+		f.sent.Store(fallback)
+		play, started := c.joinNZBFlight(core.WithExplicitPlay(t.Context()), r.ID, r)
+		close(v.gate)
+		<-f.done
+		<-play.done
+		if !started || play == f || play.err != nil || !play.cached {
+			t.Errorf("Play grab fallback=%v started=%v err=%v", fallback, started, play.err)
+		}
 	}
 }

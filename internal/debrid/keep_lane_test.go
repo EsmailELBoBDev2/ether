@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lane"
 )
 
 // countingRD is the Real-Debrid fake with every request and every add
@@ -77,22 +78,22 @@ func TestKeepAddWaitingBehindPlaySendsNothing(t *testing.T) {
 	}
 }
 
-// The same keep add, once a Play joined it, is the Play: it does not yield.
-func TestKeepAddJoinedByPlayDoesNotYield(t *testing.T) {
+// An explicit Play takes priority over the keep mark.
+func TestKeepWithExplicitPlayDoesNotYield(t *testing.T) {
 	srv, _, adds := countingRD(t)
 	s := keepTestService(t, srv.URL)
-	joined := core.WithExplicitPlay(core.WithKeepAdd(t.Context()))
+	explicit := core.WithExplicitPlay(core.WithKeepAdd(t.Context()))
 
 	_, release, err := s.active()[0].api.reserve(core.WithExplicitPlay(t.Context()), true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	if _, err := s.Acquire(joined, keepRelease()); err != nil {
-		t.Fatalf("a Play that joined a keep add: %v", err)
+	if _, err := s.Acquire(explicit, keepRelease()); err != nil {
+		t.Fatalf("an explicit Play with the keep mark: %v", err)
 	}
 	if adds.Load() != 1 {
-		t.Fatalf("a Play that joined a keep add made %d adds, want 1", adds.Load())
+		t.Fatalf("an explicit Play with the keep mark made %d adds, want 1", adds.Load())
 	}
 }
 
@@ -119,7 +120,7 @@ func TestYieldsToPlay(t *testing.T) {
 		{"play", core.WithExplicitPlay(base), false},
 		{"console", core.WithIndexerPurpose(base, core.IndexerPurposeConsole), false},
 		{"keep add", core.WithKeepAdd(base), true},
-		{"keep add a Play joined", core.WithExplicitPlay(core.WithKeepAdd(base)), false},
+		{"keep with explicit Play", core.WithExplicitPlay(core.WithKeepAdd(base)), false},
 		{"kept background", core.WithKeptBackground(base), true},
 		{"background check", core.WithBackgroundBudget(base, nil), true},
 	} {
@@ -206,5 +207,146 @@ func TestKeepListYieldIsPrivate(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestKeepSemaphore(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		p    Provider
+	}{
+		{"realdebrid", &realDebrid{}}, {"torbox", &torBox{}}, {"premiumize", &premiumize{}}, {"debridge", &debridge{}}, {"plugin:example", &fakeProvider{}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			e := &entry{p: tc.p, sem: newLimiter(2)}
+			e.cfg.Store(&config.DebridProvider{Kind: tc.kind})
+			play := core.WithExplicitPlay(t.Context())
+			if err := e.acquire(play); err != nil {
+				t.Fatal(err)
+			}
+			keep := core.WithKeepAdd(t.Context())
+			wait := func() {
+				t.Helper()
+				if err := e.acquire(keep); !errors.Is(err, core.ErrBudgetExhausted) {
+					if err == nil {
+						e.release()
+					}
+					t.Error("last slot was not reserved", err)
+				}
+			}
+			wait()
+			e.release()
+			if err := e.acquire(keep); err != nil {
+				t.Fatal(err)
+			}
+			e.release()
+			e.sem.resize(1)
+			wait()
+			if err := e.acquire(play); err != nil {
+				t.Fatal(err)
+			}
+			e.release()
+		})
+	}
+}
+
+func TestKeepSingleSlotWait(t *testing.T) {
+	srv, requests, _ := countingRD(t)
+	s := keepTestService(t, srv.URL)
+	s.active()[0].sem.resize(1)
+	_, err := s.Acquire(core.WithKeepAdd(t.Context()), keepRelease())
+	if !errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrNotCached) || requests.Load() != 0 {
+		t.Fatal("expected a resumable wait before dispatch", err)
+	}
+}
+
+func TestKeepIsNotPlayTrial(t *testing.T) {
+	srv, _, _ := countingRD(t)
+	s := keepTestService(t, srv.URL)
+	ctx, finish := TrackPlayTrials(core.WithKeepAdd(t.Context()))
+	defer finish(nil, nil)
+	if _, err := s.Acquire(ctx, keepRelease()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctx.Value(playTrialsKey{}).(*playTrials).adds) != 0 {
+		t.Error("keep add subject to playback cleanup")
+	}
+	if stats := s.active()[0].api.api; stats.FirstPlays != 0 || stats.FirstPlayCalls != 0 {
+		t.Error("keep counted as playback")
+	}
+}
+
+func TestKeepListBudgetIsUnknown(t *testing.T) {
+	p := newRDAccount(t, 0).start()
+	_, release, err := p.pace.reserve(core.WithExplicitPlay(t.Context()), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx := core.WithKeepAdd(t.Context())
+	_, first := p.Find(ctx, testHash)
+	_, second := p.findOther(ctx, testHash, "stale", ErrGone)
+	for _, err := range []error{first, second} {
+		if !errors.Is(err, core.ErrBudgetExhausted) || !errors.Is(err, errRDListUnknown) {
+			t.Errorf("expected resumable unknown: %v", err)
+		}
+	}
+}
+
+func TestKeepRetrySlot(t *testing.T) {
+	p := &accountPacer{kind: "realdebrid", addSpacing: time.Hour}
+	ctx := core.WithKeepAdd(t.Context())
+	_, release, err := p.reserve(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	_, _, err = p.reserve(ctx, true)
+	if !errors.Is(err, core.ErrBudgetExhausted) || !core.SourceRetryAt(err).Equal(p.rdAdds.Admissions[0].Add(p.addSpacing)) {
+		t.Fatalf("missing retry slot: %v", err)
+	}
+}
+
+func TestKeepSpeculativeGate(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		for _, background := range []bool{false, true} {
+			ctx, _ := core.WithSpeculative(core.WithKeepAdd(t.Context()))
+			if explicit {
+				ctx = core.WithExplicitPlay(ctx)
+			}
+			if background {
+				ctx = core.WithKeptBackground(ctx)
+			}
+			for _, live := range []bool{false, true} {
+				work := ctx
+				if live {
+					work = core.WithNextEpisodePreparation(ctx, 1, func() bool { return true })
+				}
+				ok, playing, asked := trialAdd(work)
+				read := laneOf(work).WithLive(playing, asked)
+				for class := lane.AddOnly; class < lane.Indexer; class++ {
+					if ok != (live && !background) || (lane.Decide(read, lane.Add, class) == lane.Yes) != ok {
+						t.Errorf("speculative add explicit=%v background=%v live=%v class=%v: %v", explicit, background, live, class, ok)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestKeepAccountRotation(t *testing.T) {
+	cfg := config.DebridProvider{Kind: config.DebridRealDebrid, ID: "rd", APIKey: "first"}
+	a := Account{User: "member"}
+	first := a.KeepFingerprint(cfg)
+	unknown := Account{}.KeepFingerprint(cfg)
+	cfg.APIKey = "second"
+	if first == "" || first != a.KeepFingerprint(cfg) {
+		t.Error("rotation changed account identity")
+	}
+	if first == (Account{User: "other"}).KeepFingerprint(cfg) {
+		t.Error("different account inherited history")
+	}
+	if unknown == "" || unknown == (Account{}).KeepFingerprint(cfg) {
+		t.Error("unidentified account inherited history")
 	}
 }

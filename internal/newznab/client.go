@@ -256,6 +256,7 @@ type Client struct {
 // and err are set. waiters counts callers that joined it (tests); readers
 // counts those still to take the result. Both are guarded by nzbFlightMu.
 type nzbFlight struct {
+	key        string
 	done       chan struct{}
 	body       []byte
 	err        error
@@ -2901,7 +2902,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		case <-f.done:
 		case <-ctx.Done():
 			// An abandoned plugin grab can still reach the vault for its retry.
-			c.leaveNZB(flightKey, f)
+			c.leaveNZB(f.key, f)
 			return nil, leader, ctx.Err()
 		}
 		body := c.takeNZB(f)
@@ -2981,6 +2982,10 @@ func (c *Client) leaveNZB(id string, f *nzbFlight) {
 // cancellation. Plugin grabs can finish after the last caller leaves.
 // Every fetch is bounded by nzbFlightTimeout.
 func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (*nzbFlight, bool) {
+	// The same key scopes the cross-node grab lock.
+	if keepFlight(ctx) {
+		id = "keep\x00" + id
+	}
 	c.nzbFlightMu.Lock()
 	defer c.nzbFlightMu.Unlock()
 	if f, ok := c.nzbFlights[id]; ok {
@@ -3004,7 +3009,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 		c.nzbFlights = map[string]*nzbFlight{}
 	}
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nzbFlightTimeout)
-	f := &nzbFlight{done: make(chan struct{}), background: backgroundFlight(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
+	f := &nzbFlight{key: id, done: make(chan struct{}), background: backgroundFlight(ctx), keep: isPluginNZB(ctx), waiters: 1, readers: 1, cancel: cancel}
 	c.nzbFlights[id] = f
 	flightHold := vault.Hold(c.vault, c.nzbHoldIDs(r)...)
 	go func() {

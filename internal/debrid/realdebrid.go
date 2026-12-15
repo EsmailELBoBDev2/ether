@@ -409,7 +409,7 @@ func rdTotalCount(header http.Header) (int, bool) {
 // budget, playback can use a miss from a bounded scan. Low-priority work
 // that cannot add only uses positively known matches or complete lists.
 func (p *realDebrid) Find(ctx context.Context, hash string) (string, error) {
-	if lowPriority(ctx) {
+	if yieldsToPlay(ctx) {
 		id, err := p.list.known(p.opts.Now(), hash)
 		if err == nil || !listReadAllowed(ctx, lane.SiteRDFind) {
 			return id, err
@@ -444,7 +444,7 @@ func (p *realDebrid) findOther(ctx context.Context, hash, stale string, cause er
 	}
 	id, listed, err := p.list.findOther(ctx, p.opts.Now, hash, stale, p.loadRecent, p.loadAll)
 	switch {
-	case err != nil && lowPriority(ctx) && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errListUnsettled) || errors.Is(err, errRDListBudget) || ctx.Err() != nil):
+	case err != nil && yieldsToPlay(ctx) && (errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, errListUnsettled) || errors.Is(err, errRDListBudget) || ctx.Err() != nil):
 		return "", fmt.Errorf("%w: %w", errRDListUnknown, err)
 	case err != nil:
 		return "", err

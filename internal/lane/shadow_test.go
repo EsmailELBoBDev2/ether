@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math/bits"
 	"strings"
 	"sync"
 	"testing"
@@ -169,8 +170,8 @@ func TestKeyFieldsDoNotOverlap(t *testing.T) {
 	allMarks := Marks(1<<numMarks - 1)
 	fields := map[string]uint64{
 		"unmarked": packKey(true, 0, Read{}, 0, 0, 0, 0),
-		"table":    packKey(false, 0, Read{}, 0, 0, 0, numCells-1|1<<(keyCellBits-1)),
-		"today":    packKey(false, 0, Read{}, 0, 0, numCells-1|1<<(keyCellBits-1), 0),
+		"table":    packKey(false, 0, Read{}, 0, 0, 0, 1<<keyCellBits-1),
+		"today":    packKey(false, 0, Read{}, 0, 0, 1<<keyCellBits-1, 0),
 		"class":    packKey(false, 0, Read{}, 0, Class(1<<keyClassBits-1), 0, 0),
 		"purpose":  packKey(false, 0, Read{Purpose: Purpose(1<<keyPurposeBits - 1)}, 0, 0, 0, 0),
 		"marks":    packKey(false, 0, Read{Marks: allMarks}, 0, 0, 0, 0),
@@ -182,18 +183,16 @@ func TestKeyFieldsDoNotOverlap(t *testing.T) {
 	if zero != 1<<63 {
 		t.Fatalf("empty key %#x, want only bit 63", zero)
 	}
+	widths := map[string]int{"unmarked": 1, "table": keyCellBits, "today": keyCellBits, "class": keyClassBits, "purpose": keyPurposeBits, "marks": int(numMarks), "lane": keyLaneBits, "site": keySiteBits, "action": keyActionBits, "flags": keyFlagCount}
 	owner := map[int]string{}
 	for name, k := range fields {
-		bits := k &^ zero
-		if bits == 0 {
-			t.Errorf("%s sets no bit", name)
+		// A field hitting the marker loses a bit when the marker is removed.
+		if got := bits.OnesCount64(k &^ zero); got != widths[name] {
+			t.Errorf("%s sets %d distinct data bits, want %d", name, got, widths[name])
 		}
 		for b := range 64 {
-			if bits&(1<<b) == 0 {
+			if (k&^zero)&(1<<b) == 0 {
 				continue
-			}
-			if b == 63 {
-				t.Errorf("%s reaches bit 63", name)
 			}
 			if other, ok := owner[b]; ok {
 				t.Errorf("bit %d is shared by %s and %s", b, other, name)

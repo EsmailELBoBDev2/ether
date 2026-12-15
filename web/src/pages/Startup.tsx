@@ -126,22 +126,7 @@ export default function Startup({ onReady }: { onReady: () => void }) {
 
   return (
     <main className="relative min-h-screen bg-bg-subtle">
-      <div className="absolute right-4 top-4 flex items-center gap-1">
-        <ThemeToggle
-          collapsed
-          labels={{
-            label: t("Theme"),
-            light: t("Light"),
-            dark: t("Dark"),
-            system: t("System"),
-            current: (mode) =>
-              t("Theme: {mode}", {
-                mode: mode === "light" ? t("Light") : mode === "dark" ? t("Dark") : t("System"),
-              }),
-          }}
-        />
-        <LanguagePicker side="bottom" className="h-8 px-2 text-xs max-md:min-h-10" />
-      </div>
+      <StartupAppearance />
       <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center px-4 py-16">
         <div className="reveal mb-6 flex flex-col items-center text-center">
           <EtherMark size={48} motion={failed || state.step === "done" ? "static" : "loop"} />
@@ -203,15 +188,33 @@ export default function Startup({ onReady }: { onReady: () => void }) {
   );
 }
 
+function StartupAppearance() {
+  return (
+    <div className="absolute right-4 top-4 flex items-center gap-1">
+      <ThemeToggle
+        collapsed
+        labels={{
+          label: t("Theme"),
+          light: t("Light"),
+          dark: t("Dark"),
+          system: t("System"),
+          current: (mode) =>
+            t("Theme: {mode}", {
+              mode: mode === "light" ? t("Light") : mode === "dark" ? t("Dark") : t("System"),
+            }),
+        }}
+      />
+      <LanguagePicker side="bottom" className="h-8 px-2 text-xs max-md:min-h-10" />
+    </div>
+  );
+}
+
 export function DatabaseUnavailable({ host }: { host?: string }) {
   const title = t("Ether can't reach its database");
   usePageTitle([title]);
   return (
     <main className="relative grid min-h-screen place-items-center bg-bg-subtle px-4 py-16">
-      <LanguagePicker
-        side="bottom"
-        className="absolute right-4 top-4 h-8 px-2 text-xs max-md:min-h-10"
-      />
+      <StartupAppearance />
       <div className="flex w-full max-w-lg flex-col items-center gap-3 text-center" role="status">
         <EtherMark size={48} motion="static" />
         <h1 className="mt-2 text-xl font-semibold tracking-tight text-fg">{title}</h1>

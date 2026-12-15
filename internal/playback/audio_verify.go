@@ -145,6 +145,31 @@ func (m *Manager) audioSearchAlternates(search *core.AudioSearch, wanted []strin
 	return slices.Concat(tiers[core.AudioConfirmed], tiers[core.AudioNamed], tiers[core.AudioMultilingual], tiers[core.AudioUnknown])
 }
 
+// Plex can start a playable Auto source with its existing audio tracks when
+// the language preference came from the catalogue locale. An explicit
+// viewer or profile preference still gets the normal alternate search.
+func (m *Manager) keepPlexCatalogAudioFallback(ctx context.Context, s *session, profile core.QualityProfile, g *generation, info core.MediaInfo) bool {
+	if s.caps.Protocol != "plex" || s.caps.Download || !isWarmPlay(ctx) {
+		return false
+	}
+	selection, ok := core.PlaybackSourceDecision(ctx)
+	if !ok || !selection.Options.DirectPlay {
+		return false
+	}
+	if _, _, catalogDefault := m.baseWantedAudioLanguages(s, profile); !catalogDefault {
+		return false
+	}
+	if selection.DirectPlayCheck != nil {
+		if reason, checked := selection.DirectPlayCheck(info, s.caps); checked {
+			return reason == ""
+		}
+	}
+	if selection.Decide != nil {
+		return selection.Decide(info, g.res).Kind == core.DecisionDirectPlay
+	}
+	return m.deps.Transcoder != nil && m.deps.Transcoder.Decide(info, s.caps, selection.Options).Kind == core.DecisionDirectPlay
+}
+
 func (m *Manager) selectAudioFallback(ctx context.Context, s *session, g *generation, wanted string) {
 	tracks := &core.AudioFallbackTracks{Audio: -1, Subtitle: -1}
 	info := g.infoSnapshot()

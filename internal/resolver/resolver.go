@@ -1338,6 +1338,8 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			"title_key", t.Key,
 			"speculative", trace.Speculative,
 			"failover", hasExclude,
+			"excluded_ids", len(req.Exclude),
+			"excluded_content", len(req.ExcludeReleases),
 			"has_preference", req.Prefer != "",
 			"preferred_only", req.PreferredOnly,
 		)

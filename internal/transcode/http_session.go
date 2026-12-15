@@ -746,16 +746,20 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
 			hardwareInit.device = hardwareInit.device || spec.usesHardwarePipeline()
-			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, &lineWriter{fn: func(line string) {
+			stderrLines := &lineWriter{fn: func(line string) {
 				stderr.add(line)
 				if hwDecode {
 					corruption.observe(redactRTXLine(line, spec.Input, spec.commandHeaders()))
 				}
-			}})}
+			}}
+			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, stderrLines)}
 			// Progressive encodes use normal priority. The output pipe
 			// backpressures them when the client has enough media.
 			cmd.hardwareLoad, cmd.hardwareDevice, cmd.hardwareTry = spec.hardwareLoad(), spec.Accel.Device, true
-			cmd.hardwareRejectedParameters = func() bool { return safeHardwareParameterRetry(spec, stderr.String()) }
+			cmd.hardwareRejectedParameters = func() bool {
+				stderrLines.Flush()
+				return skipHardwareCooldown(spec, stderr.String())
+			}
 			cmd.Background = !spec.LiveInput && !spec.Decision.EncodesVideo(spec.Info)
 			return startHardwareCommand(r.Context(), s.m.runner, cmd)
 		}

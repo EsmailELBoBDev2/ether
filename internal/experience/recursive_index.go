@@ -22,9 +22,9 @@ func indexedEpisodeQuery(q frontend.ItemQuery) bool {
 		}
 	}
 	switch q.Sort {
-	case core.SortContentRating:
-		return true
 	case "", core.SortKey, core.SortEpisodeSequence, core.SortPopularity, core.SortAdded, core.SortReleased, core.SortTitle, core.SortPlayed, core.SortLastViewed, core.SortUpdated:
+		return true
+	case core.SortContentRating:
 		return true
 	}
 	return false

@@ -2046,6 +2046,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	if used, _ := ctx.Value(usenetOpenKey{}).(*atomic.Bool); used != nil {
 		g.usenetUsed.Store(used.Load())
 	}
+	g.fileFailureKey = m.fileFailureKey(s, res, openedRevision)
 	g.ctx, g.cancel = context.WithCancel(m.ctx)
 	if core.IsBackgroundAnalysis(ctx) {
 		g.ctx = core.WithBackgroundAnalysis(g.ctx)
@@ -2053,6 +2054,13 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	m.mu.Lock()
 	m.tokens[s.id+"/"+g.token] = g
 	m.mu.Unlock()
+
+	if !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead {
+		if err := m.previousFileFailure(g.fileFailureKey); err != nil {
+			m.dropGeneration(g)
+			return nil, err
+		}
+	}
 
 	ctx = core.WithUsenetRead(ctx, func(context.Context) error {
 		g.usenetUsed.Store(true)
@@ -2115,6 +2123,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	probeDuration := time.Since(probeStarted)
 	m.noteLiveProbe(ctx, s.id, res, prober, perr == nil && info != nil, probeStarted, probeDuration)
 	var mi core.MediaInfo
+	var fileFailure *core.PlaybackFileError
 	switch {
 	case g.sourceFailure() != nil || g.articleMissing.Load():
 		failure := g.sourceFailure()
@@ -2126,6 +2135,10 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 			m.markBad(res.Release.ID, "invalid source while probing")
 		}
 		return nil, failure
+	case errors.As(perr, &fileFailure) && ctx.Err() == nil && !s.ident.discNavigation && !s.caps.Download && !s.caps.StaticRead:
+		m.rememberFileFailure(g, perr)
+		m.dropGeneration(g)
+		return nil, perr
 	case transientDatabaseOpen(perr):
 		m.dropGeneration(g)
 		return nil, preparingOpen(perr)
@@ -2922,9 +2935,11 @@ func (m *Manager) NoteEncoderInputFailure(sessionID, inputURL string, failure er
 	if s == nil || failure == nil {
 		return
 	}
-	if g := s.current(); g == nil || m.urlFor(g) != inputURL {
+	g := s.current()
+	if g == nil || m.urlFor(g) != inputURL {
 		return
 	}
+	m.rememberFileFailure(g, failure)
 	m.recordTimeline(s, TimelineEvent{
 		Kind: "error", Level: "warn", Failing: true,
 		Message: "Playback failed", Detail: OwnerError(failure),
@@ -3854,6 +3869,14 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		releaseClaim()
 		releaseClaim = nil
 		failedID := g.releaseID()
+		var fileFailure *core.PlaybackFileError
+		if errors.As(err, &fileFailure) {
+			m.rememberFileFailure(g, err)
+			m.recordTimeline(s, TimelineEvent{
+				Kind: "candidate", Level: "warn", Failing: true,
+				Message: "Candidate failed: " + releaseLabel(g.res.Release), Detail: OwnerError(err),
+			})
+		}
 		if permanentSourceFailure(g.sourceFailure()) {
 			m.forgetUnreadable(s, g, fo.reason)
 		}

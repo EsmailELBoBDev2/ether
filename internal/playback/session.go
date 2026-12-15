@@ -37,6 +37,7 @@ type identity struct {
 // generation is one opened source of a session. A failover creates a new
 // generation; the old one is retired and closed once in-flight reads end.
 type generation struct {
+	fileFailureKey       string
 	restartAudioStream   *int // selected on an unpublished down-failover generation
 	usenetUsed           atomic.Bool
 	usenetReadUntil      atomic.Int64

@@ -68,10 +68,6 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		s.mu.Unlock()
 		return errSessionExhausted
 	}
-	if len(s.headerRestarts) >= 8 && time.Since(s.headerLastFailure) < time.Minute {
-		s.mu.Unlock()
-		return fmt.Errorf("transcode: header restart limit reached")
-	}
 	retryAt := time.Time{}
 	if !s.headerLastFailure.IsZero() {
 		retryAt = s.headerLastFailure.Add(s.headerRecoveryDelayLocked())
@@ -242,6 +238,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	s.headerRecovering = false
 	s.headerFallbackPending = ""
 	s.headerCopyDecision = nil
+	s.headerCopyFailure = nil
 	s.retryRecovering = false
 	s.retryGen++
 	if !preserve {

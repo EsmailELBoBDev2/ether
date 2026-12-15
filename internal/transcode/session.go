@@ -226,6 +226,7 @@ type sessionInput struct {
 	headerRecovering      bool
 	headerFallbackPending string
 	headerCopyDecision    *core.Decision // restore copy preference if its encode never starts
+	headerCopyFailure     error          // original copy error during the temporary encode
 	copyHeaderRecovery    bool           // keep UHD HEVC recovery on the normal hardware routes
 	headerRejected        map[string]bool
 

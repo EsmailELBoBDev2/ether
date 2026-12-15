@@ -145,6 +145,7 @@ type Deps struct {
 
 // Options tune the manager. Zero values take the defaults noted.
 type Options struct {
+	EtherVersion string // deterministic media failures are specific to this build
 	// SessionSurface maps adapter identities to their session namespace.
 	SessionSurface func(string) string
 	// DataDir is where NZBs of resumable releases are kept (DataDir/playback/nzb).
@@ -297,6 +298,7 @@ type Manager struct {
 	deliveryMu        sync.Mutex
 	deliveryHosts     map[string]redirectHost
 	identityLogs      identityRejectionLogs
+	fileFailures      map[string]string
 	openFailures      map[core.RatingKey]map[string]bool
 	subtitleScheduled map[string]bool
 	subtitleRunning   bool

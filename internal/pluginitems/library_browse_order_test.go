@@ -134,7 +134,7 @@ VALUES ('pk:test:clip:a', 1, 'test', 'clip', 91, 'a', 'clip', 'A', 'a', 100, 0, 
 	if _, err := tx.ExecContext(ctx, "UPDATE plugin_items SET released=400 WHERE library_id=91 AND seq=2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := commitCatalogueWrite(ctx, tx); err != nil {
+	if err := s.commitCatalogueWrite(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	home, _, err := s.PluginBrowseReleaseBoundary(ctx, 91, time.Unix(301, 0), time.Time{})

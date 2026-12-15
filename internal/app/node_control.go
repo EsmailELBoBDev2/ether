@@ -30,9 +30,47 @@ type nodeControlTarget struct{ a *App }
 
 func (t nodeControlTarget) Observe() (nodecontrol.Observed, []nodecontrol.Capability) {
 	a := t.a
+	cfg := a.cfg.Get()
+	fullServer := cfg.Server.NodeRoles.FullServer()
+	workingHW := a.transcoder != nil && a.transcoder.WorkingHardwareEncoder()
+	accepting := cfg.Transcode.AcceptRemoteTranscodes
+	locked := a.cfg.Locked("transcode.acceptRemoteTranscodes")
+	loopbackBlocked := a.autoPrivateLoopbackBlocked(*cfg)
+	portUnreachable := a.autoPrivatePortUnreachable()
+	acceptCap := nodecontrol.Capability{Key: "acceptRemoteTranscodes", Scope: "node"}
+	switch {
+	case !fullServer:
+		acceptCap.Supported = false
+		acceptCap.Reason = "specialist_node"
+	case locked && accepting && loopbackBlocked:
+		acceptCap.Supported = false
+		acceptCap.Reason = "loopback_bind_requires_internal_address"
+	case locked && accepting && portUnreachable:
+		acceptCap.Supported = false
+		acceptCap.Reason = "private_port_unreachable"
+	case locked:
+		acceptCap.Supported = false
+		acceptCap.Reason = "env_locked"
+	case loopbackBlocked && !accepting:
+		acceptCap.Supported = false
+		acceptCap.Reason = "loopback_bind_requires_internal_address"
+	case loopbackBlocked && accepting:
+		acceptCap.Supported = true
+		acceptCap.Reason = "loopback_bind_requires_internal_address"
+	case !workingHW && !accepting:
+		acceptCap.Supported = false
+		acceptCap.Reason = "hardware_encoder_required"
+	case portUnreachable:
+		acceptCap.Supported = true
+		acceptCap.Reason = "private_port_unreachable"
+	default:
+		acceptCap.Supported = true
+		acceptCap.Reason = "live_transcode_pool"
+	}
 	caps := []nodecontrol.Capability{
 		{Key: "weight", Scope: "node", Supported: true, Reason: "live_budget_weight"},
 		{Key: "draining", Scope: "node", Reason: "ownership_interlock_required"},
+		acceptCap,
 		{Key: "maxStreams", Scope: "fleet", Reason: "fleet_setting"},
 		{Key: "defaultStreamLimit", Scope: "fleet", Reason: "fleet_setting"},
 		{Key: "videoTranscoding", Scope: "node", Reason: "not_allowlisted"},
@@ -41,14 +79,19 @@ func (t nodeControlTarget) Observe() (nodecontrol.Observed, []nodecontrol.Capabi
 		{Key: "roles", Scope: "node", Reason: "role_lifecycle_unavailable"},
 		{Key: "pause", Scope: "node", Reason: "no_safe_setter"},
 	}
-	if a.deployment != nil {
+	if a.deployment != nil && !a.deployment.autoManaged {
 		for i := range caps {
 			if caps[i].Key == "maxTranscodes" {
 				caps[i].Reason = "restart_required"
 			}
 		}
 	}
-	return nodecontrol.Observed{Weight: a.cfg.Get().Server.ClusterWeight, Draining: a.nodeDraining()}, caps
+	return nodecontrol.Observed{
+		Weight:                 cfg.Server.ClusterWeight,
+		Draining:               a.nodeDraining(),
+		AcceptRemoteTranscodes: accepting,
+		HardwareEncoderWorking: workingHW,
+	}, caps
 }
 func (t nodeControlTarget) Apply(ctx context.Context, p nodecontrol.Patch) string {
 	a := t.a
@@ -60,19 +103,49 @@ func (t nodeControlTarget) Apply(ctx context.Context, p nodecontrol.Patch) strin
 	if p.Draining != nil {
 		return "ownership_interlock_required"
 	}
-	if p.Weight != nil {
-		if *p.Weight < 1 || *p.Weight > 100 {
-			return "invalid_weight"
+	if p.Weight != nil && (*p.Weight < 1 || *p.Weight > 100) {
+		return "invalid_weight"
+	}
+	if p.AcceptRemoteTranscodes != nil {
+		cfg := a.cfg.Get()
+		if !cfg.Server.NodeRoles.FullServer() {
+			return "specialist_node"
 		}
+		if a.cfg.Locked("transcode.acceptRemoteTranscodes") {
+			return "env_locked"
+		}
+		if *p.AcceptRemoteTranscodes && a.autoPrivateLoopbackBlocked(*cfg) {
+			return "loopback_bind_requires_internal_address"
+		}
+		if *p.AcceptRemoteTranscodes && (a.transcoder == nil || !a.transcoder.WorkingHardwareEncoder()) {
+			return "hardware_encoder_required"
+		}
+	}
+	if p.Weight != nil {
 		if err := a.cfg.Update(func(c *config.Config) error { c.Server.ClusterWeight = *p.Weight; return nil }); err != nil {
+			return "save_failed"
+		}
+	}
+	if p.AcceptRemoteTranscodes != nil {
+		if err := a.cfg.Update(func(c *config.Config) error {
+			c.Transcode.AcceptRemoteTranscodes = *p.AcceptRemoteTranscodes
+			return nil
+		}); err != nil {
 			return "save_failed"
 		}
 	}
 	if pg, ok := a.cluster.(*cluster.Postgres); ok {
 		pg.Beat()
 	}
+	if p.AcceptRemoteTranscodes != nil {
+		a.publishPrivateOffloadState()
+	}
+	a.wakePrivateReconcile()
 	obs, _ := t.Observe()
 	if p.Weight != nil && obs.Weight != *p.Weight {
+		return "observation_mismatch"
+	}
+	if p.AcceptRemoteTranscodes != nil && obs.AcceptRemoteTranscodes != *p.AcceptRemoteTranscodes {
 		return "observation_mismatch"
 	}
 	return ""

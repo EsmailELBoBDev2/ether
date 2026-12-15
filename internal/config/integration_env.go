@@ -16,6 +16,12 @@ const PlexLANViewerEnv = "ETHER_PLEX_LAN_VIEWER_ID"
 const PlexClaimEnv = "ETHER_PLEX_CLAIM"
 const OwnerContactEnv = "ETHER_OWNER_CONTACT"
 
+// AcceptRemoteTranscodesEnv fixes transcode.acceptRemoteTranscodes (true or false).
+const AcceptRemoteTranscodesEnv = "ETHER_ACCEPT_REMOTE_TRANSCODES"
+
+// PrivatePortEnv fixes server.privatePort (0 for automatic, or 1-65535).
+const PrivatePortEnv = "ETHER_PRIVATE_PORT"
+
 // UsenetServeArticlePrefixEnv fixes usenet.serveArticlePrefix (true or false).
 const UsenetServeArticlePrefixEnv = "ETHER_USENET_SERVE_ARTICLE_PREFIX"
 
@@ -94,6 +100,15 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 			return nil, err
 		}
 	}
+	if raw := strings.TrimSpace(os.Getenv(PrivatePortEnv)); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 0 || port > 65535 {
+			return nil, fmt.Errorf("%s: want 0 or a port between 1 and 65535", PrivatePortEnv)
+		}
+		if err := add("server.privatePort", PrivatePortEnv, port); err != nil {
+			return nil, err
+		}
+	}
 	for path, variable := range map[string]string{
 		"updates.maintenanceStart": "ETHER_MAINTENANCE_START",
 		"updates.maintenanceEnd":   "ETHER_MAINTENANCE_END",
@@ -131,6 +146,7 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 	}
 	for _, setting := range []struct{ path, variable string }{
 		{"transcode.seekPreviews", "ETHER_SEEK_PREVIEWS"},
+		{"transcode.acceptRemoteTranscodes", AcceptRemoteTranscodesEnv},
 		{"resolver.oneVersionPerResolution", "ETHER_ONE_VERSION_PER_RESOLUTION"},
 		{"usenet.stagedHealth", "ETHER_USENET_STAGED_HEALTH"},
 		{"plex.showUnwatchedEpisodeCounts", "ETHER_PLEX_SHOW_UNWATCHED_EPISODE_COUNTS"},
@@ -303,6 +319,19 @@ func integrationEnvironmentLocks() (map[string]settingLock, error) {
 		}
 	}
 	return locks, nil
+}
+
+// Locked reports whether path is locked by operator policy or an environment variable.
+func (s *Store) Locked(path string) bool {
+	if s == nil {
+		return false
+	}
+	for _, lock := range s.settingLocks {
+		if lock.path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // EnvironmentLock names the variable responsible for a setting, when present.

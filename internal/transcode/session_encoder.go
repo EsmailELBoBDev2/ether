@@ -805,6 +805,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.Features.softwareToneMapOnly = true
 		}
 	}
+	if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(s.info) {
+		if _, hwEnc := spec.videoEncoder(); !hwEnc {
+			return fmt.Errorf("%w: hardware video encoder required: %w", errHardwareDevice, core.ErrNotAvailable)
+		}
+	}
 	if autoQuality && spec.Decision.EncodesVideo(s.info) && !spec.usesHardwarePipeline() &&
 		autoQualityChanged(spec.Decision.Reason) {
 		// A software downshift can also skip rungs that this encoder has
@@ -1259,8 +1264,18 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		if err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
 			switch {
-			case spec.hardwareReservation != nil && errors.Is(err, errHardwareCoolingDown):
-				hardwareRecovery = true
+			case errors.Is(err, errHardwareCoolingDown):
+				if s.m.recordHardwareFailure(spec.Accel) {
+					go s.m.notifyChange()
+				}
+				if spec.hardwareReservation != nil {
+					hardwareRecovery = true
+				} else {
+					if busy == nil {
+						busy = make(map[hardwareRoute]bool)
+					}
+					busy[routeFor(spec.Accel)] = true
+				}
 			case errors.Is(err, errHardwareCapacity), errors.Is(err, ErrVAAPIToneCapacity):
 				if spec.hardwareReservation != nil {
 					if capacityBusy == nil {
@@ -1274,7 +1289,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 					busy[routeFor(spec.Accel)] = true
 				}
 			case launchAttempted:
-				s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+				s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
 			default:
 				s.noteEncoder(false, spec, args)
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
@@ -1329,6 +1344,11 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	startLog := runLog
 	if identity, ok := proc.(core.ProcessIdentity); ok {
 		startLog = startLog.With("pid", identity.PID())
+	}
+	if spec.usesHardwarePipeline() {
+		if s.m.recordHardwareSuccess(spec.Accel) {
+			go s.m.notifyChange()
+		}
 	}
 	s.cur = r
 	started = true

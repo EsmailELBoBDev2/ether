@@ -2,6 +2,7 @@ package localmedia_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -387,5 +388,72 @@ func TestOpenSTRMAndRemoveRootCleansImportedMatches(t *testing.T) {
 	}
 	if got, err := svc.ImportedMatches(ctx, root.ID); err != nil || len(got) != 0 {
 		t.Fatalf("imported matches leaked after RemoveRoot: %+v %v", got, err)
+	}
+}
+
+func TestLocalSourcesReadAtContext(t *testing.T) {
+	ctx := context.Background()
+	svc, root, dir := newDiskSvc(t)
+
+	// Single-file local source implements core.ContextReaderAt and exposes a
+	// stable SourceRevision even though os.OpenRoot produces a relative File.Name().
+	singleRel := "Solo/Solo.2024.1080p.mkv"
+	writeRel(t, dir, singleRel, "hello-local-offload")
+	addFile(t, svc, root.ID, singleRel, 19, localmedia.KindVideo)
+	matchMovie(t, svc, root.ID, singleRel, localmedia.Proposal{})
+	sf := fileByRel(t, svc, root.ID, singleRel)
+	singleSrc, err := svc.OpenSourceGUID(ctx, sf.ReleaseGUID(), localmedia.ReleaseIDFor(sf.ReleaseGUID()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = singleSrc.Close() }()
+
+	singleCR, ok := singleSrc.(core.ContextReaderAt)
+	if !ok {
+		t.Fatalf("single local source %T does not implement core.ContextReaderAt", singleSrc)
+	}
+	buf := make([]byte, 5)
+	if n, err := singleCR.ReadAtContext(ctx, buf, 6); err != nil || n != 5 || string(buf) != "local" {
+		t.Fatalf("single ReadAtContext = (%d, %q, %v), want (5, %q, nil)", n, buf, err, "local")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if n, err := singleCR.ReadAtContext(canceled, buf, 0); !errors.Is(err, context.Canceled) || n != 0 {
+		t.Fatalf("single canceled ReadAtContext = (%d, %v), want (0, context.Canceled)", n, err)
+	}
+	rev := core.SourceRevision(&core.PlaySession{Key: core.MovieKey(603), Source: singleSrc})
+	if rev == "" {
+		t.Fatal("single local source returned empty SourceRevision")
+	}
+
+	// Multi-file stacked source implements core.ContextReaderAt across part boundaries.
+	cd1 := "Stacked/Movie.cd1.mkv"
+	cd2 := "Stacked/Movie.cd2.mkv"
+	writeRel(t, dir, cd1, "0123456789")
+	writeRel(t, dir, cd2, "ABCDEFGHIJ")
+	addFile(t, svc, root.ID, cd1, 10, localmedia.KindVideo)
+	addFile(t, svc, root.ID, cd2, 10, localmedia.KindVideo)
+	matchMovie(t, svc, root.ID, cd1, localmedia.Proposal{Parts: []string{cd1, cd2}})
+	mf := fileByRel(t, svc, root.ID, cd1)
+	multiSrc, err := svc.OpenSource(ctx, mf.ID, "rel-stacked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = multiSrc.Close() }()
+
+	multiCR, ok := multiSrc.(core.ContextReaderAt)
+	if !ok {
+		t.Fatalf("multi local source %T does not implement core.ContextReaderAt", multiSrc)
+	}
+	span := make([]byte, 6)
+	if n, err := multiCR.ReadAtContext(ctx, span, 8); err != nil || n != 6 || string(span) != "89ABCD" {
+		t.Fatalf("multi ReadAtContext = (%d, %q, %v), want (6, %q, nil)", n, span, err, "89ABCD")
+	}
+	if n, err := multiCR.ReadAtContext(canceled, span, 8); !errors.Is(err, context.Canceled) || n != 0 {
+		t.Fatalf("multi canceled ReadAtContext = (%d, %v), want (0, context.Canceled)", n, err)
+	}
+	// Canceled reads must not mark the local root offline.
+	if health, err := svc.Health(ctx, 0); err != nil || len(health) != 1 || !health[0].Online {
+		t.Fatalf("canceled ReadAtContext marked root offline: %+v %v", health, err)
 	}
 }

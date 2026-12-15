@@ -50,6 +50,11 @@ func (b *Broker) stopBeforeStream(ctx context.Context, id string, req frontend.S
 	return b.retireVersionPrimary(wait, id)
 }
 
+// MintEncoderInput reserves a local encoder input lease for playID.
+func (b *Broker) MintEncoderInput(ctx context.Context, playID string) (core.EncoderInputLease, error) {
+	return b.mintEncoderInput(ctx, playID)
+}
+
 func (b *Broker) mintEncoderInput(ctx context.Context, playID string) (core.EncoderInputLease, error) {
 	inputs, ok := b.deps.Playback.(core.PlaybackEncoderInputs)
 	if !ok {
@@ -611,7 +616,14 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			CheckDistributedHLSSource(int64, string, string, core.HLSRequest) error
 		}); ok {
 			if err := checker.CheckDistributedHLSSource(viewer.ID, s.playID, revision, request); err != nil {
-				return "", err
+				if b.canFallbackLocally() && ctx.Err() == nil {
+					if b.deps.Logger != nil {
+						b.deps.Logger.Warn("remote transcode source check failed; falling back to local transcoder", "session", id, "err", err)
+					}
+					distributed = false
+				} else {
+					return "", err
+				}
 			}
 		}
 	}
@@ -635,8 +647,22 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			startCtx = context.WithoutCancel(ctx)
 		}
 		hs, err = remote.StartDistributedHLS(startCtx, viewer.ID, s.playID, revision, request)
-	} else {
-		if remote != nil && remote.Allocated(id) {
+		if (err != nil || hs == nil) && b.canFallbackLocally() && ctx.Err() == nil {
+			if b.deps.Logger != nil {
+				b.deps.Logger.Warn("remote transcode start failed; falling back to local transcoder", "session", id, "err", err)
+			}
+			if fb, ok := remote.(distributedLocalFallback); ok {
+				fb.AbandonForLocalFallback(id)
+			}
+			distributed = false
+			hs, err = nil, nil
+		}
+	}
+	if !distributed {
+		if ownsDistributed(remote, id) {
+			return "", core.ErrNotAvailable
+		}
+		if b.deps.Transcoder == nil {
 			return "", core.ErrNotAvailable
 		}
 		// The distributed and native RTX encoders do not expose the text

@@ -27,6 +27,7 @@ import {
   Input,
   PagedTable,
   SettingsSection,
+  Switch,
   Textarea,
   toast,
 } from "@braedonsaunders/appkit-ui";
@@ -46,6 +47,7 @@ import { databaseApi } from "../../lib/database";
 import { fixed, formatDateTime, parseTime, relativeTime } from "../../lib/format";
 import { useAsync, useInterval, type AsyncState } from "../../lib/hooks";
 import type {
+  ClusterConsole,
   ClusterNode,
   ClusterControl,
   ClusterSettings,
@@ -80,6 +82,41 @@ export function useClustered(): boolean {
 
 function nodeName(n: ClusterNode): string {
   return n.name || t("Unnamed node");
+}
+
+function nodeNameById(status: ClusterStatus, id?: string): string {
+  if (!id) return t("Unknown");
+  const match = status.nodes?.find((n) => n.id === id);
+  if (match) return nodeName(match);
+  if (status.self?.id === id) return nodeName(status.self);
+  return t("Previous node");
+}
+
+/** A full-server node has no restricted roles or includes both server and transcode roles. */
+export function isFullServerNode(n: ClusterNode): boolean {
+  const roles = n.caps?.roles;
+  return !roles?.length || (roles.includes("server") && roles.includes("transcode"));
+}
+
+function remoteAssignmentsForNode(
+  console: ClusterConsole | null | undefined,
+  nodeId: string,
+): ClusterConsole["assignments"] {
+  return (console?.assignments ?? []).filter(
+    (a) => a.encoderNodeId === nodeId && a.sourceNodeId !== nodeId,
+  );
+}
+
+function remoteTranscodeCount(
+  node: ClusterNode,
+  cached: boolean,
+  console: ClusterConsole | null | undefined,
+): number {
+  const fromConsole = remoteAssignmentsForNode(console, node.id).length;
+  const d = node.caps?.diagnostics;
+  const diagFresh = !cached && nodeStatusFresh(node) && !!d && runtimeFresh(d.sampledAt);
+  const fromDiag = diagFresh && d?.remoteTranscodes ? d.remoteTranscodes : 0;
+  return Math.max(fromConsole, fromDiag);
 }
 
 /** Configured roles decide applicability; capability decides encoder availability. */
@@ -298,10 +335,16 @@ function ClusterOverviewBody() {
     async (signal) => (clustered ? api.clusterSettings(signal) : null),
     [clustered],
   );
+  const clusterConsole = useAsync(
+    async (signal) => (clustered ? api.clusterConsole(signal).catch(() => null) : null),
+    [clustered],
+  );
   useInterval(() => {
     void status.reload();
-    if (clustered) void settings.reload();
-    else void setup.reload();
+    if (clustered) {
+      void settings.reload();
+      void clusterConsole.reload();
+    } else void setup.reload();
   }, CLUSTER_POLL_MS);
 
   if (status.error && !status.data)
@@ -360,7 +403,7 @@ function ClusterOverviewBody() {
         )}
       >
         {tab === "overview" ? (
-          <FleetOverview status={s} cached={cached} />
+          <FleetOverview status={s} cached={cached} console={clusterConsole.data} />
         ) : tab === "recovery" ? (
           <ClusterRecovery status={s} />
         ) : (
@@ -370,6 +413,7 @@ function ClusterOverviewBody() {
                 <Nodes
                   status={s}
                   cached={cached}
+                  console={clusterConsole.data}
                   onChanged={() => void status.reload()}
                   onAdd={() => setAddingNode(true)}
                 />
@@ -493,7 +537,15 @@ export function nodeHealthItem(
   };
 }
 
-function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: boolean }) {
+function FleetOverview({
+  status: s,
+  cached,
+  console,
+}: {
+  status: ClusterStatus;
+  cached: boolean;
+  console?: ClusterConsole | null;
+}) {
   const [panel, setPanel] = useState("nodes");
   const nodes = sortNodes(s.nodes ?? []);
   const fresh = !cached && runtimeFresh(s.health?.lastHeartbeat ?? "");
@@ -602,32 +654,56 @@ function FleetOverview({ status: s, cached }: { status: ClusterStatus; cached: b
                 <article key={n.id} className="rounded-lg border border-border px-3 py-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong className="break-words text-sm">{nodeName(n)}</strong>
-                    <Badge variant={n.draining ? "warning" : "outline"}>
-                      {nodeRoles(n).join(" · ")}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {n.caps?.acceptRemoteTranscodes && n.caps.hardwareEncoderWorking ? (
+                        <Badge variant="outline">{t("Accepting transcodes")}</Badge>
+                      ) : null}
+                      <Badge variant={n.draining ? "warning" : "outline"}>
+                        {nodeRoles(n).join(" · ")}
+                      </Badge>
+                    </div>
                   </div>
                   <div className="mt-2">
                     <NodePlainStatus status={s} node={n} cached={cached} />
                   </div>
-                  {!cached && n.caps?.diagnostics && runtimeFresh(n.caps.diagnostics.sampledAt) ? (
-                    <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-fg-muted">
-                      {n.caps.diagnostics.transcodes !== undefined &&
-                      n.caps.diagnostics.transcodeCapacity !== undefined ? (
-                        <span>
-                          {t("Transcode slots")}: {n.caps.diagnostics.transcodes} /{" "}
-                          {n.caps.diagnostics.transcodeCapacity}
-                        </span>
-                      ) : null}
-                      {n.caps.diagnostics.sourceConnections !== undefined &&
-                      n.caps.diagnostics.sourceConnectionCapacity !== undefined ? (
-                        <span>
-                          {t("Source connections")} · {t("Usenet")}:{" "}
-                          {n.caps.diagnostics.sourceConnections} /{" "}
-                          {n.caps.diagnostics.sourceConnectionCapacity}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
+                  {(() => {
+                    const freshDiag =
+                      !cached &&
+                      !!n.caps?.diagnostics &&
+                      runtimeFresh(n.caps.diagnostics.sampledAt);
+                    const remoteCount = remoteTranscodeCount(n, cached, console);
+                    const hasTranscodes =
+                      freshDiag &&
+                      n.caps.diagnostics!.transcodes !== undefined &&
+                      n.caps.diagnostics!.transcodeCapacity !== undefined;
+                    const hasSources =
+                      freshDiag &&
+                      n.caps.diagnostics!.sourceConnections !== undefined &&
+                      n.caps.diagnostics!.sourceConnectionCapacity !== undefined;
+                    if (!hasTranscodes && !hasSources && remoteCount === 0) return null;
+                    return (
+                      <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-fg-muted">
+                        {hasTranscodes ? (
+                          <span>
+                            {t("Transcode slots")}: {n.caps.diagnostics!.transcodes} /{" "}
+                            {n.caps.diagnostics!.transcodeCapacity}
+                            {remoteCount > 0
+                              ? ` · ${t("{count} remote", { count: remoteCount })}`
+                              : ""}
+                          </span>
+                        ) : remoteCount > 0 ? (
+                          <span>{t("{count} remote", { count: remoteCount })}</span>
+                        ) : null}
+                        {hasSources ? (
+                          <span>
+                            {t("Source connections")} · {t("Usenet")}:{" "}
+                            {n.caps.diagnostics!.sourceConnections} /{" "}
+                            {n.caps.diagnostics!.sourceConnectionCapacity}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })()}
                   {preview ? (
                     <dl className="mt-2 grid grid-cols-4 gap-2 text-[11px] sm:text-xs">
                       {[
@@ -832,12 +908,14 @@ export function managerURL(n: ClusterNode): string | null {
 
 function Nodes({
   status,
+  console,
   onChanged,
   onAdd,
   cached,
 }: {
   status: ClusterStatus;
   cached: boolean;
+  console?: ClusterConsole | null;
   onChanged: () => void;
   onAdd: () => void;
 }) {
@@ -948,12 +1026,25 @@ function Nodes({
             {
               key: "transcode",
               header: t("Transcoding"),
-              cell: (n) => (
-                <span className="text-fg-muted">
-                  <span className="block text-xs sm:hidden">{t("Transcoding")}</span>
-                  {transcodeLabel(n)}
-                </span>
-              ),
+              cell: (n) => {
+                const remoteCount = remoteTranscodeCount(n, cached, console);
+                return (
+                  <div className="text-fg-muted">
+                    <span className="block text-xs sm:hidden">{t("Transcoding")}</span>
+                    <span>{transcodeLabel(n)}</span>
+                    {n.caps?.acceptRemoteTranscodes && n.caps.hardwareEncoderWorking ? (
+                      <div className="mt-1">
+                        <Badge variant="outline">{t("Accepting transcodes")}</Badge>
+                      </div>
+                    ) : null}
+                    {remoteCount > 0 ? (
+                      <span className="block text-xs">
+                        {t("{count} remote", { count: remoteCount })}
+                      </span>
+                    ) : null}
+                  </div>
+                );
+              },
             },
             {
               key: "weight",
@@ -992,6 +1083,7 @@ function Nodes({
           status={status}
           node={status.nodes?.find((n) => n.id === manage.id) ?? manage}
           cached={cached}
+          console={console}
           area={picked ? undefined : area}
           onClose={() => setManage(null)}
           onChanged={onChanged}
@@ -1005,6 +1097,7 @@ function NodeDrawer({
   status,
   node,
   cached,
+  console,
   area,
   onClose,
   onChanged,
@@ -1012,11 +1105,13 @@ function NodeDrawer({
   status: ClusterStatus;
   node: ClusterNode;
   cached: boolean;
+  console?: ClusterConsole | null;
   area?: NodeArea;
   onClose: () => void;
   onChanged: () => void;
 }) {
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
+  const remoteEncodes = remoteAssignmentsForNode(console, node.id);
   const scrolled = useRef<string | null>(null);
   useEffect(() => {
     if (!area) return;
@@ -1042,9 +1137,45 @@ function NodeDrawer({
       <SaveBarHost drawerFooter={{ target: footer, onClose }}>
         <div className="space-y-5">
           <div id="cluster-node-status" className="scroll-mt-4 space-y-3">
-            <NodePlainStatus status={status} node={node} cached={cached} />
-            <NodeCapacity node={node} cached={cached} />
+            <div className="flex flex-wrap items-start gap-2">
+              <NodePlainStatus status={status} node={node} cached={cached} />
+              {node.caps?.acceptRemoteTranscodes && node.caps.hardwareEncoderWorking ? (
+                <Badge variant="outline">{t("Accepting transcodes")}</Badge>
+              ) : null}
+            </div>
+            <NodeCapacity node={node} cached={cached} console={console} />
           </div>
+          {remoteEncodes.length > 0 ? (
+            <SettingsSection title={t("Transcodes for other nodes")}>
+              <ul className="divide-y divide-border">
+                {remoteEncodes.map((a) => {
+                  const source = nodeNameById(status, a.sourceNodeId);
+                  const subtitle = [a.playback?.viewer, t("From {node}", { node: source })]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const codec = [a.playback?.video, a.encoder].filter(Boolean).join(" · ");
+                  return (
+                    <li
+                      key={`${a.sessionId}-${a.generation}`}
+                      className="flex items-start justify-between gap-3 px-4 py-3 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-fg">
+                          {a.playback?.title || a.sessionId}
+                        </p>
+                        <p className="text-xs text-fg-muted">{subtitle}</p>
+                      </div>
+                      {codec ? (
+                        <Badge variant="outline" className="shrink-0">
+                          {codec}
+                        </Badge>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </SettingsSection>
+          ) : null}
           <div id="cluster-node-roles" className="scroll-mt-4">
             <SettingsSection title={t("Configured roles")}>
               <SettingsRow title={nodeRoles(node).join(", ")} />
@@ -1135,12 +1266,25 @@ function NodeControls({
   const pending =
     c?.state === "pending" ||
     (!!c && c.requestedVersion > c.appliedVersion && c.state !== "failed");
+  const isFullServer = isFullServerNode(node);
+  const workingHW = c?.observed.hardwareEncoderWorking ?? node.caps.hardwareEncoderWorking ?? false;
+  const acceptingRemote =
+    c?.observed.acceptRemoteTranscodes ?? node.caps.acceptRemoteTranscodes ?? false;
+  const acceptCap = c?.capabilities.find((x) => x.key === "acceptRemoteTranscodes");
+  const envLocked = acceptCap?.reason === "env_locked";
+  const loopbackBlocked = acceptCap?.reason === "loopback_bind_requires_internal_address";
+  const portUnreachable = acceptCap?.reason === "private_port_unreachable";
+  const showAcceptSwitch = isFullServer && (workingHW || acceptingRemote);
   const can = (key: string) =>
     fresh &&
     !busy &&
     !pending &&
     c?.capabilities.some((x) => x.key === key && x.scope === "node" && x.supported);
-  const save = async (patch: { weight?: number; draining?: boolean }) => {
+  const save = async (patch: {
+    weight?: number;
+    draining?: boolean;
+    acceptRemoteTranscodes?: boolean;
+  }) => {
     if (!c || !controlFresh(c, node) || pending) return;
     setBusy(true);
     setError("");
@@ -1266,6 +1410,30 @@ function NodeControls({
               </div>
             );
           })}
+          {showAcceptSwitch ? (
+            <SettingsRow
+              title={t("Accept transcodes from other nodes")}
+              description={
+                envLocked
+                  ? t("Set by environment")
+                  : loopbackBlocked
+                    ? t("This node listens on loopback only. Set an internal address to accept transcodes from other nodes.")
+                    : portUnreachable
+                      ? t("Other nodes can't reach this node's transcode port")
+                      : !workingHW
+                        ? t("Hardware encoder unavailable")
+                        : t("Let other nodes send video conversions here when this node has room.")
+              }
+              control={
+                <Switch
+                  aria-label={t("Accept transcodes from other nodes")}
+                  checked={acceptingRemote}
+                  disabled={!can("acceptRemoteTranscodes") || envLocked}
+                  onChange={(e) => void save({ acceptRemoteTranscodes: e.currentTarget.checked })}
+                />
+              }
+            />
+          ) : null}
         </div>
       </div>
     </SettingsSection>
@@ -1703,9 +1871,18 @@ function readinessReason(reason: string): string {
       return t("Runtime unavailable");
   }
 }
-function NodeCapacity({ node, cached }: { node: ClusterNode; cached: boolean }) {
+function NodeCapacity({
+  node,
+  cached,
+  console,
+}: {
+  node: ClusterNode;
+  cached: boolean;
+  console?: ClusterConsole | null;
+}) {
   const d = node.caps?.diagnostics;
   const fresh = !cached && nodeStatusFresh(node) && !!d && runtimeFresh(d.sampledAt);
+  const remoteCount = remoteTranscodeCount(node, cached, console);
   const value = (n: number | undefined) =>
     fresh && n !== undefined ? n.toLocaleString() : t("Unknown");
   const rows: [string, string][] = [];
@@ -1719,7 +1896,12 @@ function NodeCapacity({ node, cached }: { node: ClusterNode; cached: boolean }) 
         : t("Stale status"),
     ]);
   if (d?.transcodes !== undefined && d.transcodeCapacity !== undefined)
-    rows.push([t("Transcode slots"), `${value(d.transcodes)} / ${value(d.transcodeCapacity)}`]);
+    rows.push([
+      t("Transcode slots"),
+      remoteCount > 0
+        ? `${value(d.transcodes)} / ${value(d.transcodeCapacity)} · ${t("{count} remote", { count: remoteCount })}`
+        : `${value(d.transcodes)} / ${value(d.transcodeCapacity)}`,
+    ]);
   if (d?.sourceConnections !== undefined && d.sourceConnectionCapacity !== undefined)
     rows.push([
       `${t("Source connections")} · ${t("Usenet")}`,

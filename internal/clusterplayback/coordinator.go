@@ -40,6 +40,12 @@ type execution struct {
 	obsoleteOutput                int64     // prior route still owns the session's local buffer slot
 	outputReleased                bool      // ReleaseOutput succeeded after durable retirement
 	forgetAt                      time.Time // forgetTerminal grace deadline
+	localFallback                 core.HLSSession
+	localFallbackFrom             int
+	localFallbackClosed           bool
+	abandonedForLocal             bool
+	localRecoverDone              chan struct{}
+	encoderRecoverDone            chan struct{}
 }
 
 func (x *execution) hasOutput() bool { return x.output != nil || x.obsoleteOutput != 0 }
@@ -120,7 +126,11 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	}
 	q = cloneAdmissionRequest(q)
 	q = transcode.AuthorCopyTimeline(q)
-	if r.o.AuthorRamp != nil {
+	// Full-server offload targets hardware workers, whose private contract
+	// rejects the libx264-only fast-start ramp (distributed_support.go). Defer
+	// ramp authoring until target selection for full servers so hardware workers
+	// stay on the steady contract while specialist libx264 workers keep ramps.
+	if r.o.AuthorRamp != nil && !r.o.FullServerOffload {
 		q = r.o.AuthorRamp(q)
 	}
 	if !matchesCopyTimeline(prepared, q) {
@@ -132,6 +142,9 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	}
 	if !r.Supports(q) {
 		return nil, remotetranscode.ErrUnsupported
+	}
+	if !r.fullServerAllowsOffload(q) {
+		return nil, ErrNoEligibleTarget
 	}
 	if q.RecoveryStart != nil && (q.RecoveryStart.Audio == nil || q.RecoveryStart.Audio.SourceRevision != revision) {
 		// A transported expectation cannot substitute another immutable source.
@@ -201,9 +214,20 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	}
 	// The authored namespace survives encoder recovery, but never a new start.
 	q.MediaGeneration = operation[:32]
+	baseQ := cloneAdmissionRequest(q)
 	request := placement.Request{Session: q.SessionID, Operation: operation, ExpectedGeneration: expected, Controller: placement.Controller{ID: r.o.Self.NodeID, Boot: r.o.Self.Boot}, Target: target, Role: config.RoleTranscode, Claims: claims, Lease: 2 * time.Minute}
 	var rec placement.Record
-	e = r.retryTargetCapacity(ctx, q, prepared.Owner, "", target, claims, capabilities, encoder, func(t placement.Target, c []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
+	e = r.retryTargetCapacity(ctx, baseQ, prepared.Owner, "", target, claims, capabilities, encoder, func(t placement.Target, c []placement.Claim, caps remotetranscode.Capabilities, chosenEncoder string) error {
+		effectiveQ := cloneAdmissionRequest(baseQ)
+		if r.o.FullServerOffload && chosenEncoder == "cpu" && r.o.AuthorRamp != nil && effectiveQ.Ramp == (core.HLSRamp{}) {
+			ramped := r.o.AuthorRamp(cloneAdmissionRequest(effectiveQ))
+			if ramped.Ramp.Segments > 0 && supportedRequest(ramped, caps) {
+				if _, hwEnc, rampErr := r.workerCapabilities(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: t.NodeID, Boot: t.Boot}, ramped); rampErr == nil && hwEnc == "" {
+					effectiveQ = ramped
+				}
+			}
+		}
+		q = effectiveQ
 		target, capabilities, encoder = t, caps, chosenEncoder
 		request.Target, request.Claims = t, c
 		r.mu.Lock()
@@ -285,6 +309,9 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 		r.Stop(q.SessionID)
 		return nil, ErrPending
 	}
+	if r.o.OnTranscodeNodeChanged != nil {
+		r.o.OnTranscodeNodeChanged(rt.PlayID, rt.Fence.Session, rt.Fence.Target.NodeID)
+	}
 	if output := r.newBufferedSession(rt, q, x.session); output != nil {
 		r.mu.Lock()
 		x.output = output
@@ -295,7 +322,7 @@ func (r *Runtime) StartPreparedHLS(ctx context.Context, viewer int64, prepared P
 	if encoderRecoverySupported(q, rt.Encoder) {
 		slog.Warn("encoder recovery unavailable", "session", rt.Fence.Session, "generation", rt.Fence.Generation, "detector", "output-buffer-unavailable", "rungs", len(x.session.Rungs()), "protocol", q.Protocol)
 	}
-	return &controlledSession{Session: x.session, r: r}, nil
+	return &controlledSession{Session: x.session, r: r, sessionID: rt.Fence.Session}, nil
 }
 func (r *Runtime) selectTarget(ctx context.Context, q core.HLSRequest, source nodewire.Identity) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
 	return r.selectTargetExcept(ctx, q, "", source)
@@ -336,6 +363,9 @@ func (r *Runtime) placementCandidates(ctx context.Context) ([]placementCandidate
 }
 
 func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest, excluded map[string]bool, source nodewire.Identity, candidates []placementCandidate) (placement.Target, []placement.Claim, remotetranscode.Capabilities, string, error) {
+	if !r.fullServerAllowsOffload(q) {
+		return placement.Target{}, nil, remotetranscode.Capabilities{}, "", ErrNoEligibleTarget
+	}
 	var e error
 	failure := &SelectionError{}
 	var bestTarget placement.Target
@@ -346,7 +376,7 @@ func (r *Runtime) selectTargetCandidates(ctx context.Context, q core.HLSRequest,
 	chosen := false
 	for _, candidate := range candidates {
 		target, rolesJSON, scopesJSON := candidate.target, candidate.rolesJSON, candidate.scopesJSON
-		if excluded[target.NodeID] {
+		if excluded[target.NodeID] || (r.o.FullServerOffload && target.NodeID == r.o.Self.NodeID) {
 			continue
 		}
 		var roles config.NodeRoles
@@ -452,14 +482,27 @@ func (r *Runtime) Session(id string) (core.HLSSession, bool) {
 	x := r.executions[id]
 	var a *remotetranscode.Adapter
 	var output *bufferedSession
-	active := x != nil && !x.stopping && !x.retired && !r.closed
+	var localFallback core.HLSSession
+	var abandoned bool
+	active := x != nil && !x.stopping && !x.retired && !x.abandonedForLocal && !r.closed
 	if x != nil {
 		a = x.adapter
 		output = x.output
+		localFallback = x.localFallback
+		abandoned = x.abandonedForLocal
 	}
 	r.mu.Unlock()
+	if abandoned {
+		return nil, false
+	}
 	if x != nil && !active {
 		return nil, false
+	}
+	if localFallback != nil {
+		if output != nil {
+			return r.recoveryDelivery(output), true
+		}
+		return &controlledSession{r: r, sessionID: id}, true
 	}
 	if a == nil {
 		if x != nil && !active {
@@ -483,7 +526,7 @@ func (r *Runtime) Session(id string) (core.HLSSession, bool) {
 		return r.recoveryDelivery(output), true
 	}
 	if ok {
-		return &controlledSession{Session: session.(*remotetranscode.Session), r: r}, true
+		return &controlledSession{Session: session.(*remotetranscode.Session), r: r, sessionID: id}, true
 	}
 	return session, ok
 }
@@ -491,7 +534,7 @@ func (r *Runtime) EncoderRetirement(id string) (core.EncoderRetirement, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	x := r.executions[id]
-	if x == nil || x.retired {
+	if x == nil || x.retired || x.abandonedForLocal {
 		return nil, false
 	}
 	return executionRetirement{r: r, id: id, x: x}, true
@@ -563,12 +606,21 @@ func (r *Runtime) stop(ctx context.Context, id string) {
 }
 
 func (r *Runtime) stopLocal(id string) {
+	var local core.HLSSession
 	r.mu.Lock()
 	x := r.executions[id]
 	if x != nil {
 		x.stopping = true
+		if x.localFallback != nil && !x.localFallbackClosed {
+			x.localFallbackClosed = true
+			local = x.localFallback
+		}
 	}
 	r.mu.Unlock()
+	if local != nil {
+		retireLocalFallbackSession(local)
+		r.finishLocalFallbackRetirement(id, local)
+	}
 }
 
 // Tick owns only bounded control work; Cleanup runs separately. A lost renewal
@@ -614,7 +666,9 @@ func (r *Runtime) Tick(ctx context.Context) error {
 				_ = r.closeRetiredOutput(x.route.Fence.Session, x.route.Fence)
 			}
 			if x.replacement != nil || r.hasUnretiredDisplaced(x) {
-				if !r.reconcileStaleExecution(ctx, x) {
+				if x.localFallback != nil {
+					r.reconcileLocalFallbackFailed(ctx, x)
+				} else if !r.reconcileStaleExecution(ctx, x) {
 					r.reconcileDisplaced(ctx, x)
 				}
 			}
@@ -622,6 +676,12 @@ func (r *Runtime) Tick(ctx context.Context) error {
 		}
 		if x.obsoleteOutput != 0 {
 			r.releaseObsoleteOutput(ctx, x)
+		}
+		if x.localFallback != nil {
+			if err := r.tickLocalFallback(ctx, x); err != nil {
+				result = err
+			}
+			continue
 		}
 		if x.reserved && !r.ownsExecution(ctx, x) {
 			if r.reconcileStaleExecution(ctx, x) || !x.stopping {
@@ -695,7 +755,7 @@ func (r *Runtime) Tick(ctx context.Context) error {
 		// Remux (and a session that gave up buffering) has no recovery probe.
 		// Without status reconciliation an encoder closed by its idle reaper
 		// leaves a durable claim charged forever.
-		if !x.stopping && x.session != nil && (x.output == nil || x.output.isUnbuffered()) {
+		if !x.stopping && x.session != nil && (x.output == nil || x.output.isUnbuffered()) && (r.o.LocalRecovery == nil || x.initial == nil) {
 			c, cancel := context.WithTimeout(ctx, r.o.EncoderRPCDeadline)
 			err := x.session.Reconcile(c)
 			cancel()
@@ -713,12 +773,21 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			continue
 		}
 		if x.stopping {
+			if x.localRecoverDone != nil {
+				result = ErrPending
+				continue
+			}
 			if e := r.retire(ctx, x); e != nil {
 				result = e
 			} else {
 				r.mu.Lock()
 				current := r.executions[x.route.Fence.Session]
 				if current != nil && current.route == x.route {
+					if current.localRecoverDone != nil {
+						r.mu.Unlock()
+						result = ErrPending
+						continue
+					}
 					if !current.retired {
 						current.retired = true
 						if current.done != nil {
@@ -781,6 +850,14 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			}
 			if probeErr != nil {
 				result = probeErr
+				continue
+			}
+		} else if r.o.LocalRecovery != nil && x.localFallback == nil && x.initial != nil {
+			handled, probeErr := r.probeUnbufferedForLocalRecovery(ctx, x)
+			if probeErr != nil {
+				result = probeErr
+			}
+			if handled {
 				continue
 			}
 		}
@@ -901,8 +978,12 @@ func (r *Runtime) verifyRetired(ctx context.Context, f placement.Fence) error {
 		for _, old := range x.failed {
 			if old.route.Fence == f {
 				session := old.session
+				localFallback := x.localFallback != nil
 				r.mu.Unlock()
 				if session != nil && session.EncoderErr() == nil {
+					return nil
+				}
+				if localFallback && r.retiredWorkerBoot(ctx, f) == nil {
 					return nil
 				}
 				return ErrPending
@@ -933,6 +1014,9 @@ func (r *Runtime) verifyRetired(ctx context.Context, f placement.Fence) error {
 // frontend submits the bounded-copy request before the copy grid is authored,
 // so judging the raw request rejects every valid bounded copy.
 func (r *Runtime) Supports(q core.HLSRequest) bool {
+	if !r.fullServerSupportsRequest(q) {
+		return false
+	}
 	return supportedRequest(transcode.AuthorCopyTimeline(q), r.o.RemoteCapabilities)
 }
 func (r *Runtime) Allocated(id string) bool {

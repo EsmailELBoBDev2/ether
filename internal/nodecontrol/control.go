@@ -16,8 +16,9 @@ const Topic = "nodecontrol.changed"
 const Freshness = 30 * time.Second
 
 type Patch struct {
-	Weight   *int  `json:"weight,omitempty"`
-	Draining *bool `json:"draining,omitempty"`
+	Weight                 *int  `json:"weight,omitempty"`
+	Draining               *bool `json:"draining,omitempty"`
+	AcceptRemoteTranscodes *bool `json:"acceptRemoteTranscodes,omitempty"`
 }
 type Request struct {
 	RequestID       string `json:"requestId"`
@@ -32,8 +33,10 @@ type Capability struct {
 	Reason    string `json:"reason"`
 }
 type Observed struct {
-	Weight   int  `json:"weight"`
-	Draining bool `json:"draining"`
+	Weight                 int  `json:"weight"`
+	Draining               bool `json:"draining"`
+	AcceptRemoteTranscodes bool `json:"acceptRemoteTranscodes,omitempty"`
+	HardwareEncoderWorking bool `json:"hardwareEncoderWorking,omitempty"`
 }
 type Control struct {
 	NodeID           string       `json:"nodeId"`
@@ -79,7 +82,7 @@ func (s *Service) Get(ctx context.Context, node, boot string) (Control, error) {
 	return d.Control, err
 }
 func (s *Service) Submit(ctx context.Context, node string, r Request) (Control, error) {
-	if node == "" || len(node) > 128 || r.Boot == "" || len(r.Boot) > 128 || r.RequestID == "" || len(r.RequestID) > 128 || r.ExpectedVersion < 0 || (r.Patch.Weight == nil && r.Patch.Draining == nil) || (r.Patch.Weight != nil && (*r.Patch.Weight < 1 || *r.Patch.Weight > 100)) {
+	if node == "" || len(node) > 128 || r.Boot == "" || len(r.Boot) > 128 || r.RequestID == "" || len(r.RequestID) > 128 || r.ExpectedVersion < 0 || (r.Patch.Weight == nil && r.Patch.Draining == nil && r.Patch.AcceptRemoteTranscodes == nil) || (r.Patch.Weight != nil && (*r.Patch.Weight < 1 || *r.Patch.Weight > 100)) {
 		return Control{}, ErrInvalid
 	}
 	payload, _ := json.Marshal(r)
@@ -100,7 +103,11 @@ func (s *Service) Submit(ctx context.Context, node string, r Request) (Control, 
 	if d.State == "pending" || d.RequestedVersion != r.ExpectedVersion || time.Since(d.UpdatedAt) > Freshness || time.Until(d.UpdatedAt) > 5*time.Second {
 		return Control{}, clusterconfig.ErrNodeControlConflict
 	}
-	for key, present := range map[string]bool{"weight": r.Patch.Weight != nil, "draining": r.Patch.Draining != nil} {
+	for key, present := range map[string]bool{
+		"weight":                 r.Patch.Weight != nil,
+		"draining":               r.Patch.Draining != nil,
+		"acceptRemoteTranscodes": r.Patch.AcceptRemoteTranscodes != nil,
+	} {
 		if !present {
 			continue
 		}

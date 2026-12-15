@@ -649,11 +649,27 @@ type cachedMediaSource struct {
 	releaseID string
 }
 
+var (
+	_ core.MediaSource     = (*cachedMediaSource)(nil)
+	_ core.ContextReaderAt = (*cachedMediaSource)(nil)
+)
+
 func (c *cachedMediaSource) ReadAt(p []byte, off int64) (int, error) { return c.src.ReadAt(p, off) }
-func (c *cachedMediaSource) Size() int64                             { return c.src.Size() }
-func (c *cachedMediaSource) Name() string                            { return c.name }
-func (c *cachedMediaSource) ReleaseID() string                       { return c.releaseID }
-func (c *cachedMediaSource) Close() error                            { return c.src.Close() }
+func (c *cachedMediaSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	if cr, ok := c.src.(core.ContextReaderAt); ok {
+		return cr.ReadAtContext(ctx, p, off)
+	}
+	return c.src.ReadAt(p, off)
+}
+func (c *cachedMediaSource) Size() int64       { return c.src.Size() }
+func (c *cachedMediaSource) Name() string      { return c.name }
+func (c *cachedMediaSource) ReleaseID() string { return c.releaseID }
+func (c *cachedMediaSource) Close() error      { return c.src.Close() }
 
 // extractCompressedZipMember decodes a single compressed (deflate) member
 // streamed from inside a provider's server-side ZIP archive into deps.Cache

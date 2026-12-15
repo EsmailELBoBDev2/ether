@@ -43,7 +43,7 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	}
 	server := a.cfg.Get().Server
 	local := cluster.Local{Identity: id, Version: a.opts.Version, Addrs: a.nodeAddrs, Caps: a.nodeCaps, Load: a.nodeLoad,
-		Roles: slices.Clone(server.NodeRoles), InternalAddress: server.InternalAddress,
+		Roles: slices.Clone(server.NodeRoles), InternalAddress: server.InternalAddress, InternalAddressFunc: a.privateInternalAddress,
 		// ProtocolVersion stays zero until a compatible private service is
 		// registered and usable; an address alone is not remote capability.
 		Protocol: a.privateProtocol,
@@ -180,18 +180,26 @@ func (a *App) nodeAddrs(ctx context.Context) []string {
 
 func (a *App) nodeCaps() cluster.Caps {
 	cfg := a.cfg.Get()
-	caps := cluster.Caps{Weight: cfg.Server.ClusterWeight, EgressIP: a.egress.get()}
+	caps := cluster.Caps{
+		Weight:                 cfg.Server.ClusterWeight,
+		EgressIP:               a.egress.get(),
+		AcceptRemoteTranscodes: cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg),
+	}
 	if cfg.Transcode.VideoTranscodingOff() {
 		caps.VideoTranscoding = "off"
 	}
 	if a.transcoder != nil {
 		caps.Transcode, caps.HWAccel = true, a.transcoder.HWAccel().Name
 		caps.HardwareDevices = a.transcoder.HardwareDevices()
+		caps.HardwareEncoderWorking = a.transcoder.WorkingHardwareEncoder()
 	}
 	if a.deployment != nil && a.deployment.encoder != nil {
 		caps.Transcode = true
 		caps.HWAccel = a.deployment.encoder.HWAccel().Name
 		caps.HardwareDevices = a.deployment.encoder.HardwareDevices()
+		if a.transcoder == nil {
+			caps.HardwareEncoderWorking = a.deployment.encoder.WorkingHardwareEncoder()
+		}
 	}
 	caps.Diagnostics = a.nodeDiagnostics()
 	if a.onair != nil {

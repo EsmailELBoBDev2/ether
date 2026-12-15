@@ -242,7 +242,7 @@ func NewPostgres(o Options) (*Postgres, error) {
 	p.self = Node{
 		ID: o.Local.Identity.NodeID, Name: o.Local.Identity.Name, Version: o.Local.Version,
 		StartedAt: o.Now(), Live: true,
-		Caps: p.local.caps(), InternalAddress: p.local.InternalAddress,
+		Caps: p.local.caps(), InternalAddress: p.local.internalAddress(),
 		ProtocolVersion: p.local.protocol(), Incarnation: p.inc,
 	}
 	p.clock.known = o.ClockBoundKnown
@@ -260,6 +260,7 @@ func (p *Postgres) Self() Node {
 	n.Addrs = slices.Clone(n.Addrs)
 	n.Caps.Roles = slices.Clone(n.Caps.Roles)
 	p.mu.Unlock()
+	n.InternalAddress = p.local.internalAddress()
 	n.ProtocolVersion = p.local.protocol()
 	n.Leader = p.IsLeader()
 	return n
@@ -716,6 +717,7 @@ func (p *Postgres) beatClaim(ctx context.Context, claim *nodeClaim) error {
 	if addrs == nil || !p.local.serverEligible() {
 		addrs = []string{}
 	}
+	internalAddr := p.local.internalAddress()
 	protocol := p.local.protocol()
 	caps, load, draining := p.local.caps(), p.local.load(), p.local.draining()
 	addrsJSON, _ := json.Marshal(addrs)
@@ -746,7 +748,7 @@ func (p *Postgres) beatClaim(ctx context.Context, claim *nodeClaim) error {
 draining=?, migrations=?, internal_address=?, protocol_version=?
 WHERE id=? AND incarnation=? RETURNING last_seen`,
 			p.local.Identity.Name, p.local.Version, string(addrsJSON), string(capsJSON), load,
-			started.UnixMilli(), drainFlag, migJSON, p.local.InternalAddress, protocol, id, p.inc).Scan(&seenMS)
+			started.UnixMilli(), drainFlag, migJSON, internalAddr, protocol, id, p.inc).Scan(&seenMS)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -769,7 +771,7 @@ WHERE id=? AND incarnation=? RETURNING last_seen`,
 		query := `INSERT INTO cluster_nodes(id,name,version,addrs,caps,active_sessions,started_at,last_seen,incarnation,draining,migrations,internal_address,protocol_version)
 VALUES(?,?,?,?,?,?,?,` + clockSQL + `,?,?,?,?,?)
 ON CONFLICT(id) DO NOTHING`
-		args := []any{id, p.local.Identity.Name, p.local.Version, string(addrsJSON), string(capsJSON), load, started.UnixMilli(), p.inc, drainFlag, migJSON, p.local.InternalAddress, protocol}
+		args := []any{id, p.local.Identity.Name, p.local.Version, string(addrsJSON), string(capsJSON), load, started.UnixMilli(), p.inc, drainFlag, migJSON, internalAddr, protocol}
 		if claim != nil && claim.exists {
 			query = `INSERT INTO cluster_nodes(id,name,version,addrs,caps,active_sessions,started_at,last_seen,incarnation,draining,migrations,internal_address,protocol_version)
 VALUES(?,?,?,?,?,?,?,` + clockSQL + `,?,?,?,?,?)
@@ -793,6 +795,7 @@ WHERE cluster_nodes.incarnation=? AND cluster_nodes.last_seen=?`
 	}
 	p.mu.Lock()
 	p.self.Addrs, p.self.Caps, p.self.Load, p.self.LastSeen = addrs, caps, load, time.UnixMilli(seenMS)
+	p.self.InternalAddress = internalAddr
 	p.self.Draining, p.self.Migrations = draining, p.local.Migrations
 	announce := !joined || !slices.Equal(addrs, p.beatAddrs) || draining != p.beatDraining
 	p.joined, p.beatAddrs, p.lastBeatOK, p.beatDraining = true, addrs, now, draining
@@ -981,6 +984,27 @@ func (p *Postgres) checkClock(ctx context.Context) {
 	p.logClockStep(step)
 	if previous != status.Ready {
 		p.log.Warn("cluster: clock admission changed", "ready", status.Ready, "reason", status.Reason, "skew", status.ClockSkew, "uncertainty", status.Uncertainty, "bound", status.Bound)
+	}
+}
+
+// SetClockBound updates the pairwise clock bound at runtime when an auto-managed
+// full server enters or leaves remote transcode offload. When enabling a known
+// bound, it runs up to two immediate clock samples against PostgreSQL so
+// ClockReady can become true without waiting for two heartbeat intervals.
+func (p *Postgres) SetClockBound(ctx context.Context, bound time.Duration, known bool) {
+	if !p.clock.setBound(bound, known) {
+		return
+	}
+	if known && bound > 0 {
+		for i := 0; i < 2; i++ {
+			if ctx.Err() != nil {
+				return
+			}
+			p.checkClock(ctx)
+			if p.ClockReady() {
+				return
+			}
+		}
 	}
 }
 

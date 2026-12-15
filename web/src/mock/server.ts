@@ -2836,6 +2836,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         caps: {
           transcode: true,
           hwAccel: "videotoolbox",
+          hardwareEncoderWorking: true,
+          acceptRemoteTranscodes: false,
           weight: state.config.server.clusterWeight || 1,
           egressIp: "203.0.113.7",
         },
@@ -2852,6 +2854,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           roles: ["transcode", "delivery"],
           transcode: true,
           hwAccel: "nvenc",
+          hardwareEncoderWorking: true,
           weight: 2,
           egressIp: "198.51.100.20",
         },
@@ -5199,9 +5202,24 @@ export function createFakeServer(opts: FakeOptions = {}) {
             appliedVersion: 0,
             state: "idle",
             updatedAt: new Date().toISOString(),
-            observed: { weight: node.caps.weight || 1, draining: !!node.draining },
+            observed: {
+              weight: node.caps.weight || 1,
+              draining: !!node.draining,
+              acceptRemoteTranscodes: !!node.caps.acceptRemoteTranscodes,
+              hardwareEncoderWorking: !!node.caps.hardwareEncoderWorking,
+            },
             capabilities: [
               { key: "weight", scope: "node", supported: true, reason: "" },
+              {
+                key: "acceptRemoteTranscodes",
+                scope: "node",
+                supported:
+                  (!node.caps.roles?.length ||
+                    (node.caps.roles.includes("server") &&
+                      node.caps.roles.includes("transcode"))) &&
+                  (!!node.caps.hardwareEncoderWorking || !!node.caps.acceptRemoteTranscodes),
+                reason: "",
+              },
               ...["draining", "pause", "roles"].map((key) => ({
                 key,
                 scope: "node" as const,
@@ -8187,6 +8205,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json(databaseAttempt, 202);
       case "GET /cluster":
         return json(clusterStatus());
+      case "GET /cluster/console":
+        return json({
+          sampledAt: new Date().toISOString(),
+          truncated: false,
+          assignments: [],
+          events: [],
+        });
       case "GET /cluster/setup":
         return json({
           available: true,

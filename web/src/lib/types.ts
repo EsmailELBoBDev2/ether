@@ -478,6 +478,7 @@ export interface EtherConfig {
     port: number;
     consolePort?: number;
     disableConsoleOnMainPort?: boolean;
+    privatePort?: number;
     bindAddress: string;
     friendlyName: string;
     contact?: ContactFields;
@@ -1338,6 +1339,8 @@ export interface ClusterNode {
     transcode: boolean;
     videoTranscoding?: string;
     hwAccel?: string;
+    acceptRemoteTranscodes?: boolean;
+    hardwareEncoderWorking?: boolean;
     weight?: number;
     egressIp?: string;
   };
@@ -1688,14 +1691,19 @@ export interface ClusterControl {
   requestId?: string;
   errorCode?: string;
   updatedAt: string;
-  observed: { weight: number; draining: boolean };
+  observed: {
+    weight: number;
+    draining: boolean;
+    acceptRemoteTranscodes?: boolean;
+    hardwareEncoderWorking?: boolean;
+  };
   capabilities: { key: string; scope: "node" | "fleet"; supported: boolean; reason: string }[];
 }
 export interface ClusterControlRequest {
   requestId: string;
   boot: string;
   expectedVersion: number;
-  patch: { weight?: number; draining?: boolean };
+  patch: { weight?: number; draining?: boolean; acceptRemoteTranscodes?: boolean };
 }
 
 /** Read-only refusal evidence; there is no role mutation executor. */
@@ -1741,6 +1749,7 @@ export interface ClusterDiagnostics {
   readinessReason?: string;
   transcodeCapacity?: number;
   transcodes?: number;
+  remoteTranscodes?: number;
   sourceConnections?: number;
   sourceConnectionCapacity?: number;
   deliveryBytesPerSecond?: number;

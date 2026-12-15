@@ -72,8 +72,11 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		Allowed: func(ctx context.Context, u *core.User, subject favorites.Subject) bool {
 			return a.favoriteAllowed(ctx, u, subject, visibility)
 		},
-		AllowedTitles: func(ctx context.Context, u *core.User, keys []core.RatingKey) (bool, error) {
+		AllTitlesAllowed: func(ctx context.Context, u *core.User, keys []core.RatingKey) (bool, error) {
 			return a.favoriteTitlesCached(ctx, u, keys, visibility)
+		},
+		AllowedTitles: func(ctx context.Context, u *core.User, keys []core.RatingKey) map[core.RatingKey]bool {
+			return a.favoriteListTitleKeys(ctx, u, keys, visibility)
 		},
 		PreloadTitles: a.catalog.PreloadStored,
 		TitleRole:     a.favoriteTitleRole,

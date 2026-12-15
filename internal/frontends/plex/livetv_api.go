@@ -12,6 +12,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -679,7 +680,9 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 		until = time.Unix(n, 0)
 	}
 	gridKey := strings.Join(q["channelGridKey"], ",")
-	if id := chi.URLParam(r, "programme"); id != "" {
+	programmeID := chi.URLParam(r, "programme")
+	detailID, noGuideDetail := strings.CutPrefix(programmeID, noGuideProgrammePrefix)
+	if id := detailID; id != "" {
 		dash := strings.LastIndexByte(id, '-')
 		if dash <= 0 {
 			return nil, frontend.ErrNotFound
@@ -693,6 +696,12 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 		gridKey = id[:dash]
 		from = time.UnixMilli(ms)
 		until = from.Add(time.Second)
+		if noGuideDetail {
+			if !from.Equal(from.UTC().Truncate(24 * time.Hour)) {
+				return nil, frontend.ErrNotFound
+			}
+			until = from.Add(24 * time.Hour)
+		}
 	}
 	if !until.After(from) || until.Sub(from) > 7*24*time.Hour {
 		return nil, fmt.Errorf("%w: window", errLiveBadRequest)
@@ -736,6 +745,16 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 			byID[c.ID] = c
 		}
 	}
+	// Native clients need an on-air metadata item to offer playback controls
+	// even when an IPTV channel has no listings. Keep these guide entries out
+	// of the programme capture used for real-airing operations.
+	if programmeID == "" || noGuideDetail {
+		fallback, err := s.liveNoGuideProgrammes(r, ps, byID, from, until)
+		if err != nil {
+			return nil, err
+		}
+		ps = append(slices.Clone(ps), fallback...)
+	}
 	r = s.withProgrammeGuideLogos(r, ps, byID)
 	out := []model.Metadata{}
 	now := s.now()
@@ -746,12 +765,53 @@ func (s *Server) liveGuideMetadataCapture(r *http.Request, captured *[]frontend.
 		c := byID[p.ChannelID]
 		md := s.liveProgrammeMetadata(c, p, liveProgrammeOnAir(p, now), s.liveGuideLogo(r, c))
 		out = append(out, md)
-		if captured != nil {
+		if captured != nil && !strings.HasPrefix(p.ID, noGuideProgrammePrefix) {
 			*captured = append(*captured, p)
 		}
 	}
 	return out, nil
 }
+
+const noGuideProgrammePrefix = "no-guide-"
+
+func (s *Server) liveNoGuideProgrammes(r *http.Request, programmes []frontend.LiveTVProgramme, channels map[string]frontend.LiveTVChannel, from, until time.Time) ([]frontend.LiveTVProgramme, error) {
+	withGuide := make(map[string]bool, len(channels))
+	for _, programme := range programmes {
+		withGuide[programme.ChannelID] = true
+	}
+	ids := make([]string, 0, len(channels))
+	for id, channel := range channels {
+		if channel.Kind == "iptv" && channel.Enabled && !withGuide[id] {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	pr := FromContext(r.Context())
+	permitted, err := s.svc().liveTV.PermittedChannels(r.Context(), pr.User, ids)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(ids)
+	label := frontend.LiveTVNoGuideMessage(pr.Language)
+	out := make([]frontend.LiveTVProgramme, 0, len(permitted))
+	for _, id := range ids {
+		channel, ok := permitted[id]
+		if !ok {
+			continue
+		}
+		for day := from.UTC().Truncate(24 * time.Hour); day.Before(until); day = day.Add(24 * time.Hour) {
+			out = append(out, frontend.LiveTVProgramme{
+				ID:        fmt.Sprintf("%s%s-%d", noGuideProgrammePrefix, id, day.UnixMilli()),
+				ChannelID: id, Start: day, End: day.Add(24 * time.Hour),
+				Item: frontend.LiveTVItem{Title: label, ShowTitle: channel.Name, Summary: label},
+			})
+		}
+	}
+	return out, nil
+}
+
 func (s *Server) handleLiveGuide(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	md, err := s.liveGuideMetadata(r)
@@ -1320,6 +1380,8 @@ func (s *Server) liveSubscriptionFor(r *http.Request, info frontend.LiveTVSessio
 	timeline := md
 	if info.Programme != nil {
 		timeline = s.liveProgrammeMetadata(info.Channel, *info.Programme, true, logo)
+	} else if info.Channel.Kind == "iptv" {
+		timeline.Summary = frontend.LiveTVNoGuideMessage(FromContext(r.Context()).Language)
 	}
 	op := liveOperation{Key: "/media/grabbers/operations/" + info.ID, ID: info.ID, Subscription: info.ID, Provider: frontend.LiveTVProvider, Status: "inprogress", Rolling: true, Metadata: md}
 	return liveSubscription{Key: info.ID, Type: 12, Title: info.Channel.Name, Operation: &op, Timeline: &liveTimeline{Metadata: []model.Metadata{timeline}}}

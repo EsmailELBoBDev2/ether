@@ -169,6 +169,7 @@ type playbackRequest struct {
 	VersionID       string
 	IdempotencyKey  string
 	LiveMode        string
+	GuidePreview    bool `json:"guidePreview,omitempty"`
 	Client          client
 	PositionSeconds *float64
 	AllowTranscode  *bool
@@ -301,6 +302,10 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 		fail(w, e, r)
 		return
 	}
+	// Released Vela guide clients identify their tune with a tune-* key.
+	// The resulting session can still be promoted to full-screen playback.
+	declared.Client.GuidePreview = b.ChannelID != "" && mvTarget == nil &&
+		!b.catchUpTarget.specified() && (b.GuidePreview || strings.HasPrefix(b.IdempotencyKey, "tune-"))
 	if b.catchUpTarget.specified() {
 		req, ok := b.catchUpTarget.selection(b.ChannelID)
 		if !ok {
@@ -362,10 +367,24 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if b.ChannelID != "" && frontend.DiagnoseLiveTV("tune", e).Code == "live_tv_worker_unavailable" {
+			i.liveTuneProblem(w, r, e)
+			return
+		}
 		i.failFor(w, v, e, r)
 		return
 	}
 	i.finishPlayback(w, r, v, scope, item, b, declared.Client, plan, options, subtitleSet, pos, mvTarget)
+}
+
+func (i *instance) liveTuneProblem(w http.ResponseWriter, r *http.Request, err error) {
+	languages := []string{requestDevice(r).Language, r.Header.Get("Accept-Language")}
+	detail := frontend.DiagnoseLiveTV("tune", err, languages...)
+	if detail.UpstreamStatus >= 300 || detail.Code == "source_cooldown" {
+		problemMessage(w, http.StatusConflict, "source", "channel_unavailable", frontend.LiveTVChannelUnavailableMessage(languages...))
+		return
+	}
+	problemMessage(w, http.StatusServiceUnavailable, "source", detail.Code, detail.Message)
 }
 
 func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, scope string, item frontend.RatingKey, b playbackRequest, clientCaps frontend.ClientCaps, plan frontend.PlayPlan, options frontend.DecideOptions, subtitleSet bool, pos time.Duration, mvTarget *frontend.MultiviewTarget) {
@@ -396,11 +415,27 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 				i.failFor(w, v, e, r)
 				return
 			}
-			detail := frontend.DiagnoseLiveTV("tune", e, r.Header.Get("Accept-Language"))
-			send(w, 503, object{"error": object{"class": "source", "code": detail.Code, "message": detail.Message, "retry": object{"allowed": false}}})
+			if _, _, seconds := frontend.PlaybackPending(e, requestDevice(r).Language); seconds > 0 {
+				i.failFor(w, v, e, r)
+				return
+			}
+			i.liveTuneProblem(w, r, e)
 		} else {
 			i.failFor(w, v, e, r)
 		}
+		return
+	}
+	stop := func() {
+		ctx := r.Context()
+		if clientCaps.GuidePreview && ctx.Err() != nil {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			ctx = cleanupCtx
+		}
+		_ = i.host.Sessions.Stop(ctx, i.access(r, v), s.ID)
+	}
+	if clientCaps.GuidePreview && r.Context().Err() != nil {
+		stop()
 		return
 	}
 	openedAt := time.Now()
@@ -411,7 +446,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
 	format, transport, mime := playbackTransport(plan, audioOnly, b.Client)
 	if format == "" {
-		_ = i.host.Sessions.Stop(r.Context(), i.access(r, v), s.ID)
+		stop()
 		problem(w, 422, "decoder", "unsupported_transport")
 		return
 	}
@@ -420,7 +455,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		Continuous: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS,
 	})
 	if e != nil {
-		_ = i.host.Sessions.Stop(r.Context(), i.access(r, v), s.ID)
+		stop()
 		i.failFor(w, v, e, r)
 		return
 	}
@@ -597,6 +632,10 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 	versionReady := time.Now()
 	i.refreshInitialTrickplay(r.Context(), i.access(r, v), s.ID, ps)
 	ps.updatePlaybackSource()
+	if clientCaps.GuidePreview && r.Context().Err() != nil {
+		stop()
+		return
+	}
 	i.registerPlaySession(ps)
 	send(w, 200, p)
 	projectedAt := time.Now()

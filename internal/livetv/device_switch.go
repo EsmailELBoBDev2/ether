@@ -10,13 +10,15 @@ import (
 
 type deviceSwitchKey struct{}
 
+var errDeviceSwitchSuperseded = errors.New("live tune superseded")
+
 type deviceSwitch struct {
 	s              *Service
 	id             string
 	userID         int64
 	caps           core.ClientCaps
 	callerHandover bool
-	cancel         context.CancelFunc
+	cancel         context.CancelCauseFunc
 	previous       map[string]bool
 	yielded        atomic.Bool
 }
@@ -27,13 +29,13 @@ func switchConflicts(oldUser int64, old core.ClientCaps, userID int64, caps core
 }
 
 func (s *Service) beginDeviceSwitch(ctx context.Context, userID int64, caps core.ClientCaps, id string) (context.Context, *deviceSwitch) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancelCause(ctx)
 	tx := &deviceSwitch{s: s, id: id, userID: userID, caps: caps, callerHandover: core.LiveHandover(ctx), cancel: cancel}
 	if caps.ClientID != "" {
 		s.mu.Lock()
 		for oldID, old := range s.deviceSwitches {
 			if switchConflicts(old.userID, old.caps, userID, caps) {
-				old.cancel()
+				old.cancel(errDeviceSwitchSuperseded)
 				delete(s.deviceSwitches, oldID)
 			}
 		}
@@ -47,7 +49,7 @@ func (s *Service) beginDeviceSwitch(ctx context.Context, userID int64, caps core
 }
 
 func (tx *deviceSwitch) abort() {
-	tx.cancel()
+	tx.cancel(nil)
 	tx.s.mu.Lock()
 	delete(tx.s.deviceSwitches, tx.id)
 	tx.s.mu.Unlock()
@@ -192,7 +194,7 @@ func (tx *deviceSwitch) commit(ctx context.Context, ss *session, archive *catchU
 func (tx *deviceSwitch) closePrevious(replaced []*session) {
 	for _, old := range replaced {
 		tx.s.sessionLog(old).Info("live session superseded", "replacement_session", tx.id)
-		old.close(tx.s)
+		old.closeWithReason(tx.s, false, true)
 	}
 	if len(replaced) != 0 {
 		tx.s.notifySessionsChanged()

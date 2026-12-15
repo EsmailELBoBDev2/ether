@@ -430,6 +430,9 @@ func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, p
 		return nil
 	}
 	problem = clampTimelineText(problem)
+	if ended && p.AttemptOutcome.Code == core.LivePreviewCanceled {
+		return s.recordPreviewCancellation(ctx, *p)
+	}
 	if ended && canceledBeforeDelivery(*p, problem) {
 		return s.recordCancellation(ctx, *p, s.opts.Now().UTC())
 	}

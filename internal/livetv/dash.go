@@ -226,7 +226,7 @@ func (s *Service) serveOwnedDASHPart(w http.ResponseWriter, r *http.Request, ss 
 	if r.Method != http.MethodHead {
 		s.touchMedia(ss)
 	}
-	observed := s.observeMedia(w, ss)
+	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	observed.Header().Set("Content-Type", tracks[rep].Kind+"/mp4")
 	observed.Header().Set("Cache-Control", "no-store")
@@ -359,7 +359,7 @@ func (s *Service) ServeDASHPart(w http.ResponseWriter, r *http.Request, id strin
 			if r.Method != http.MethodHead {
 				s.touchMedia(ss)
 			}
-			observed := s.observeMedia(w, ss)
+			observed := s.observeRequestedMedia(w, r, ss)
 			defer observed.done()
 			dash.ServeMedia(observed, r, rep, n)
 		}
@@ -383,7 +383,7 @@ func (s *Service) ServeDASHPart(w http.ResponseWriter, r *http.Request, id strin
 	if init {
 		ds.ServeInit(w, r, rep)
 	} else {
-		observed := s.observeMedia(w, ss)
+		observed := s.observeRequestedMedia(w, r, ss)
 		defer observed.done()
 		ds.ServeMedia(observed, r, rep, n)
 	}

@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"math"
@@ -13,6 +14,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
+
+var errBroadcastFirstMediaPending = fmt.Errorf("broadcast still waiting for first media: %w", core.ErrNotAvailable)
 
 // awaitBroadcastCushion waits for playable media before returning a tune URL.
 // Handovers can gather a larger buffer while the previous rendition plays.
@@ -43,10 +46,14 @@ func awaitBroadcastCushion(ctx context.Context, lease *broadcastLease, firstPlay
 		}
 		firstWait, cancel := context.WithTimeout(ctx, firstLimit)
 		latest, err = index.Wait(firstWait, -1)
+		waitErr := firstWait.Err()
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if errors.Is(waitErr, context.DeadlineExceeded) {
+				return errBroadcastFirstMediaPending
 			}
 			return core.ErrNotAvailable
 		}
@@ -469,7 +476,7 @@ func (s *Service) serveBroadcastFMP4(w http.ResponseWriter, r *http.Request, ss 
 		return
 	}
 	s.touchMedia(ss)
-	observed := s.observeMedia(w, ss)
+	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	index.ServeFMP4(observed, r, seq)
 }
@@ -489,7 +496,7 @@ func (s *Service) serveBroadcastTS(w http.ResponseWriter, r *http.Request, ss *s
 		return
 	}
 	s.touchMedia(ss)
-	observed := s.observeMedia(w, ss)
+	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	index.ServeTS(observed, r, seq)
 }
@@ -558,7 +565,7 @@ func (s *Service) serveBroadcastDASHPart(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	s.touchMedia(ss)
-	observed := s.observeMedia(w, ss)
+	observed := s.observeRequestedMedia(w, r, ss)
 	defer observed.done()
 	if separate {
 		tracks.ServeDASHTrack(observed, r, rep, seq, false)

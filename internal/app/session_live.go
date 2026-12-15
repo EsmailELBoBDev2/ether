@@ -28,6 +28,12 @@ func (l sessionLive) Allowed(ctx context.Context, viewer *core.Viewer, id string
 	if l.app != nil && !l.app.cfg.Read().LiveTV.AppsOffered() {
 		return core.ErrNotAvailable
 	}
+	if l.app.liveTVRemote() {
+		in := liveTVWorkFor(ctx, viewer)
+		in.ID = id
+		_, err := callLiveTVWorker[any](ctx, l.app, "allowed-channel", in)
+		return err
+	}
 	return l.service.AllowedChannelCached(ctx, viewer, id, l.cached)
 }
 func (l sessionLive) AllowedSession(ctx context.Context, viewer *core.Viewer, id, sessionID string) error {
@@ -119,6 +125,7 @@ func (l sessionLive) TuneMedia(ctx context.Context, viewer *core.Viewer, id stri
 	if l.app.liveTVRemote() {
 		in := liveTVWorkFor(ctx, viewer)
 		in.ID, in.Caps, in.Session = id, liveTVClientCaps(caps), clientSession
+		in.DeferPlaylist = caps.DeferLivePlaylist
 		out, err := callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, l.app, "tune", in)
 		return out.ID, out.MediaInfo, err
 	}

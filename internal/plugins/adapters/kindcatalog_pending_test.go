@@ -24,15 +24,14 @@ func TestLiveSearchReportsNoPendingWithoutAnAvailableSlot(t *testing.T) {
 	}
 }
 
-// Jellyfin, Emby and Plex never re-ask a pending search, so a fast plugin
-// live search is waited for within the plugin's budget; without the flag
-// (Vela, DLNA) the search still answers from the local store at once, and a
-// cancelled request never waits.
-func TestLiveSearchWaitsForAFastPluginWhenTheClientCannotReAsk(t *testing.T) {
+// A detached live search never waits inside the plugin call: it answers
+// from the local store at once and records the running lookup, so a client
+// that cannot re-ask (WaitLive) may join it when its answer is empty, and a
+// cancelled wait ends at once.
+func TestDetachedLiveSearchRecordsTheLookupWithoutWaiting(t *testing.T) {
 	rec := pluginitems.KindRecord{PluginID: "fixture", KindKey: "adult"}
 	plan := pluginitems.SearchQuery{Query: "367470", Limit: 25}
 	key := liveSearchKey{pluginID: rec.PluginID, kindKey: rec.KindKey, query: "367470", limit: 25}
-	want := []core.ItemRef{"scene_1"}
 	inflight := func(after time.Duration) (*KindCatalog, *liveSearchCall) {
 		call := &liveSearchCall{done: make(chan struct{}), running: make(chan struct{}), started: time.Now()}
 		close(call.running)
@@ -44,32 +43,34 @@ func TestLiveSearchWaitsForAFastPluginWhenTheClientCannotReAsk(t *testing.T) {
 		}
 		go func() {
 			time.Sleep(after)
-			call.refs = want
+			call.refs = []core.ItemRef{"scene_1"}
 			close(call.done)
 		}()
 		return c, call
 	}
 
-	c, _ := inflight(50 * time.Millisecond)
-	ctx, pending := core.WithSearchPending(core.WithSearchWaitsForLive(t.Context()))
-	if refs := c.runLiveSearch(ctx, rec, plan); len(refs) != 1 || pending.Pending() {
-		t.Fatalf("waiting client got refs=%v pending=%v", refs, pending.Pending())
-	}
-
-	c, call := inflight(50 * time.Millisecond)
-	ctx, pending = core.WithSearchPending(t.Context())
+	c, call := inflight(100 * time.Millisecond)
+	ctx, pending := core.WithSearchPending(t.Context())
+	start := time.Now()
 	if refs := c.runLiveSearch(ctx, rec, plan); len(refs) != 0 || !pending.Pending() {
-		t.Fatalf("re-asking client waited: refs=%v pending=%v", refs, pending.Pending())
+		t.Fatalf("detached search: refs=%v pending=%v", refs, pending.Pending())
+	}
+	if waited := time.Since(start); waited > 50*time.Millisecond {
+		t.Fatalf("detached search waited %v inside the plugin call", waited)
+	}
+	if !pending.WaitLive(t.Context(), time.Second) {
+		t.Fatal("WaitLive did not join the running lookup")
 	}
 	<-call.done
 
 	c, call = inflight(time.Second)
-	cancelled, cancel := context.WithCancel(core.WithSearchWaitsForLive(t.Context()))
+	ctx, pending = core.WithSearchPending(t.Context())
+	c.runLiveSearch(ctx, rec, plan)
+	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	ctx, _ = core.WithSearchPending(cancelled)
-	start := time.Now()
-	if refs := c.runLiveSearch(ctx, rec, plan); len(refs) != 0 || time.Since(start) > 500*time.Millisecond {
-		t.Fatalf("cancelled search waited %v for refs=%v", time.Since(start), refs)
+	start = time.Now()
+	if pending.WaitLive(cancelled, time.Second) || time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("cancelled wait took %v", time.Since(start))
 	}
 	<-call.done
 }

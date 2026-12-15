@@ -2541,6 +2541,14 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 			outPage, outConfident, outErr = frontend.SearchPage{Page: core.Page{Items: []core.Title{}}, Continuation: frontend.ContinuationExhausted}, false, nil
 		}
 	}()
+	return s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
+		return s.searchOnce(ctx, v, query, q, unified)
+	})
+}
+
+// searchOnce reads one pass within the caller's search turn.
+func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q frontend.ItemQuery, unified bool) (frontend.SearchPage, bool, error) {
+	var err error
 	if !s.requestedTypesServable(ctx, v, q) {
 		return searchWindowPage(query, nil, q, false, true), false, nil
 	}
@@ -2637,7 +2645,7 @@ func (s *Service) search(ctx context.Context, viewer *core.Viewer, device core.D
 	}
 	// The window is ranked and filtered here, so the catalogue returns it
 	// as rows with the facts the filters read; only the page is read in full.
-	ctx, pending := core.WithSearchPending(s.withLiveSearchWait(ctx))
+	ctx, pending := core.WithSearchPending(ctx)
 	externalID := catalog.IsExternalTitleSearch(query)
 	personID := catalog.IsPersonIDSearch(query)
 	if personID {

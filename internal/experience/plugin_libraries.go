@@ -1539,7 +1539,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				}
 			}
 		}
-		page, _, err := s.searchPluginLibraryPage(ctx, v, lib, query, q)
+		page, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
+			return s.searchPluginLibraryPage(ctx, v, lib, query, q)
+		})
 		return page.Page, err
 	}
 
@@ -1959,23 +1961,44 @@ func (s *Service) pluginChildren(ctx context.Context, v *core.User, parent core.
 	return slicePluginTitles(all, q)
 }
 
-// withLiveSearchWait lets a search wait briefly for a fast plugin live
-// search when its client cannot re-ask: only Vela (state/retry) and DLNA read
-// SearchPage.Pending, so Jellyfin, Emby and Plex show the first answer as
-// final and a plugin that answered in under a second was missing from it.
-func (s *Service) withLiveSearchWait(ctx context.Context) context.Context {
+// liveSearchClientWait caps how long after a plugin live search started a
+// client that cannot re-ask still waits for it.
+const liveSearchClientWait = time.Second
+
+// searchJoiningLive runs a search for a client that cannot re-ask a pending
+// answer. Only Vela (state/retry) and DLNA read SearchPage.Pending, so
+// Jellyfin, Emby and Plex show the first answer as final, and a plugin that
+// answers in under a second was missing from it. The fast local pass
+// answers first; only when it found nothing at all, and a plugin live search
+// (never an AI search) is still running, does it wait for that lookup (at
+// most liveSearchClientWait after it started, ending early on a newer
+// keystroke or cancellation) and read the search once more.
+func (s *Service) searchJoiningLive(ctx context.Context, run func(context.Context) (frontend.SearchPage, bool, error)) (frontend.SearchPage, bool, error) {
 	switch s.d.Protocol {
 	case "jellyfin", "emby", "plex":
-		return core.WithSearchWaitsForLive(ctx)
+	default:
+		return run(ctx)
 	}
-	return ctx
+	if core.SearchPendingFrom(ctx) != nil {
+		// An outer search already owns the wait.
+		return run(ctx)
+	}
+	first, pending := core.WithSearchPending(ctx)
+	page, confident, err := run(first)
+	if err != nil || len(page.Page.Items) > 0 || !pending.Pending() {
+		return page, confident, err
+	}
+	if !pending.WaitLive(ctx, liveSearchClientWait) || ctx.Err() != nil {
+		return page, confident, err
+	}
+	return run(ctx)
 }
 
 func (s *Service) searchPluginLibraryPage(ctx context.Context, v *core.User, lib core.Library, query string, q frontend.ItemQuery) (frontend.SearchPage, bool, error) {
 	if s.pluginTitlesHidden(v) {
 		return searchWindowPage(query, nil, q, false, true), false, nil
 	}
-	ctx, pending := core.WithSearchPending(s.withLiveSearchWait(ctx))
+	ctx, pending := core.WithSearchPending(ctx)
 	subQ := q
 	subQ.Filter.Query = ""
 	subQ.Offset, subQ.Limit = 0, pluginSearchWindow

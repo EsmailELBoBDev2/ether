@@ -320,6 +320,8 @@ func (s *Service) sessionSnapshotLockedWithUsage(ss *session, now time.Time, usa
 		p.Archive = archiveIdentity(archive.info)
 		p.Info.Duration = archive.info.End.Sub(archive.info.Start)
 		p.Watched, p.PlayedTo = ss.archiveProgress.watched, ss.archiveProgress.reached
+	} else if ss.broadcast != nil && ss.broadcast.attached != nil {
+		p.AudioEffects |= ss.broadcast.attached.audioEffects
 	} else if ss.dash == nil && ss.owned != nil && ss.owned.relay != nil {
 		relay := ss.owned.relay
 		relay.mu.Lock()
@@ -1405,7 +1407,8 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	c := ss.info.Channel
 	c.StreamURL = ss.inputURL
 	analyze := len(ss.caps.VideoCodecs) > 0 || len(ss.caps.AudioCodecs) > 0 || ss.caps.ProbeLiveWithoutCodecs || (ss.caps.MultiviewGroup != "" && ss.caps.MaxHeight > 0) || broadcastUsesFMP4(ss.caps)
-	probe := analyze || c.Transcode || ss.copyFirst || ss.caps.ProbeLiveInput
+	shapeAudio := ss.caps.LiveAudioProcessing.RequestsFilters()
+	probe := analyze || c.Transcode || ss.copyFirst || ss.caps.ProbeLiveInput || shapeAudio
 	// A cold tune overlaps codec analysis with the prefix read. When a
 	// previous tune supplied facts, verify them while the relay starts.
 	facts := s.lastTuneFacts(ss)
@@ -1421,7 +1424,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	}
 	isHLS := strings.HasPrefix(strings.TrimSpace(string(prefix)), "#EXTM3U") || strings.Contains(strings.ToLower(ctype), "mpegurl")
 	var info *core.MediaInfo
-	if isHLS && !c.Transcode && !ss.copyFirst {
+	if isHLS && !c.Transcode && !ss.copyFirst && !shapeAudio {
 		if s.transcoder() != nil && probe {
 			probeWaitCtx := probeCtx
 			var waitCancel context.CancelFunc

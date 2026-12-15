@@ -81,16 +81,17 @@ type broadcastPlanner interface {
 	plans(time.Time) (broadcastPlan, *broadcastPlan)
 }
 type broadcastRendition struct {
-	startSeq   int64
-	origin     time.Time
-	originErr  error
-	originDone chan struct{}
-	height     int
-	id         string
-	encoder    transcode.ContinuousEncoder
-	queue      *broadcastFrameQueue
-	cancel     context.CancelFunc
-	viewers    int
+	audioEffects core.AudioEffects
+	startSeq     int64
+	origin       time.Time
+	originErr    error
+	originDone   chan struct{}
+	height       int
+	id           string
+	encoder      transcode.ContinuousEncoder
+	queue        *broadcastFrameQueue
+	cancel       context.CancelFunc
+	viewers      int
 	// started is set on the first tick queued to this rendition; see
 	// tickCycle for why that tick must be in phase with tick zero.
 	started bool
@@ -584,7 +585,7 @@ func (b *broadcast) attachRendition(ctx context.Context, id string, decision cor
 		}
 		return nil, false, context.Canceled
 	}
-	r := &broadcastRendition{startSeq: startSeq, originDone: make(chan struct{}), height: decision.MaxHeight, id: id, encoder: encoder, queue: newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen), cancel: cancel, viewers: 1}
+	r := &broadcastRendition{audioEffects: decision.AppliedAudioEffects(), startSeq: startSeq, originDone: make(chan struct{}), height: decision.MaxHeight, id: id, encoder: encoder, queue: newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen), cancel: cancel, viewers: 1}
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()

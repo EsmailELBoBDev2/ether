@@ -309,6 +309,10 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 	// The resulting session can still be promoted to full-screen playback.
 	declared.Client.GuidePreview = b.ChannelID != "" && mvTarget == nil &&
 		!b.catchUpTarget.specified() && (b.GuidePreview || strings.HasPrefix(b.IdempotencyKey, "tune-"))
+	options.AudioProcessing = b.AudioShaping.processing(b.Client.Features.AudioShaping)
+	if b.ChannelID != "" {
+		declared.Client.LiveAudioProcessing = options.AudioProcessing
+	}
 	if b.catchUpTarget.specified() {
 		req, ok := b.catchUpTarget.selection(b.ChannelID)
 		if !ok {
@@ -361,7 +365,6 @@ func (i *instance) playback(w http.ResponseWriter, r *http.Request) {
 				"handler_to_admission_ms", now.Sub(handlerAt).Milliseconds())
 		}
 	}
-	options.AudioProcessing = b.AudioShaping.processing(b.Client.Features.AudioShaping)
 	plan, e := i.host.Sessions.Plan(r.Context(), frontend.PlanRequest{Protocol: "vela", Viewer: v, Device: requestDevice(r), Item: item, Channel: b.ChannelID, Multiview: mvTarget, Version: b.VersionID, Caps: declared.Client, Intent: frontend.PlayIntent{Options: options, AudioSet: audioSet, SubtitleSet: subtitleSet, Position: pos, ExactVersion: b.VersionID != "", AllowVersionFallback: true, KeepVersion: b.VersionID != "", AllowTranscoding: b.AllowTranscode, DeclaredCaps: true, OriginalPlayback: b.Client.OriginalPlayback, Queued: b.Queued && b.TitleID != "", ViewerPlay: true, AdaptiveHLS: b.Client.Features.AdaptiveHLS}})
 	if e != nil {
 		e = i.host.UnreleasedPlaybackError(r.Context(), frontend.ItemRequest{Viewer: v, Device: requestDevice(r), Key: item}, i.serverNow(), e)

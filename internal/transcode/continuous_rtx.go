@@ -242,6 +242,9 @@ func (m *Manager) continuousRTXMuxArgsFor(st *hardwareState, r EncoderRequest, p
 		"-c:v", "copy", "-bsf:v", "dump_extra", "-flags", "+global_header+cgop",
 		"-c:a", "aac", "-b:a", fmt.Sprintf("%dk", plan.audioKbps), "-ar", "48000", "-ac", "2",
 	)
+	if len(r.Decision.AudioFilters) != 0 {
+		args = append(args, "-af", strings.Join(r.Decision.AudioFilters, ","))
+	}
 	return append(args, continuousTeeArgs(r, base, startSeq, tsOffsetTick)...)
 }
 

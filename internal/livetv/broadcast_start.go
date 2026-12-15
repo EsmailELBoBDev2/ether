@@ -717,7 +717,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 	outputCaps.VideoCodecs = []string{"h264"}
 	outputCaps.AudioCodecs = []string{"aac"}
 	outputCaps.MaxHeight = outputHeight
-	decision := s.transcoder().Decide(sourceInfo, outputCaps, core.DecideOptions{AudioStream: 1, SubtitleStream: -1})
+	decision := s.transcoder().Decide(sourceInfo, outputCaps, core.DecideOptions{AudioStream: 1, SubtitleStream: -1, AudioFilters: liveAudioFilters(caps, 2)})
 	decision.Kind = core.DecisionTranscode
 	decision.VideoCopy = false
 	decision.AudioCopy = false
@@ -791,6 +791,9 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		return b, nil
 	}
 	id := "channel-" + c.ID + "-" + strconv.Itoa(outputHeight) + "-" + strconv.Itoa(bitrate)
+	if effects := decision.AppliedAudioEffects(); effects != 0 {
+		id += "-audio-" + strconv.Itoa(int(effects))
+	}
 	if c.Personal != nil {
 		id += "-viewer-" + strconv.FormatInt(user.ID, 10)
 	}

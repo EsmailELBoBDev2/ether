@@ -5,9 +5,17 @@ import { renderApp } from "./harness";
 import { renderAppWith } from "./routes";
 
 async function openSearch() {
-  const input = (await screen.findByLabelText("Search Ether")) as HTMLInputElement;
-  fireEvent.focus(input);
-  return input;
+  const name = "Search Ether";
+  const control = await waitFor(
+    () => screen.queryByRole("combobox", { name }) ?? screen.getByRole("button", { name }),
+  );
+  if (control instanceof HTMLInputElement) {
+    fireEvent.focus(control);
+    return control;
+  }
+  fireEvent.click(control);
+  const dialog = await screen.findByRole("dialog", { name });
+  return (await within(dialog).findByRole("combobox", { name })) as HTMLInputElement;
 }
 
 describe("Command search: settings", () => {

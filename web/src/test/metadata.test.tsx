@@ -16,6 +16,10 @@ function selectDeck(name: string) {
   fireEvent.click(within(deck).getByRole("tab", { name }));
 }
 
+function ratingsControls() {
+  return within(screen.getByRole("heading", { name: "Ratings & footer" }).closest("fieldset")!);
+}
+
 const ARTWORK_TITLES = [
   {
     key: "1000000000000001",
@@ -325,8 +329,9 @@ describe("Metadata poster studio", () => {
       await screen.findByRole("button", { name: /Frosted Bar \+ Notch/ }, { timeout: 4000 }),
     );
     selectDeck("Ratings");
-    expect(await screen.findByText("TMDB 8.3/10")).toBeInTheDocument();
-    expect(await screen.findByText("2024 · 120m")).toBeInTheDocument();
+    const ratings = ratingsControls();
+    expect(await ratings.findByText("TMDB 8.3/10")).toBeInTheDocument();
+    expect(await ratings.findByText("2024 · 120m")).toBeInTheDocument();
     expect(screen.getByLabelText("Title details")).toBeChecked();
 
     selectDeck("Badges");
@@ -348,11 +353,12 @@ describe("Metadata poster studio", () => {
     selectDeck("Ratings");
     const ratingStyle = screen.getByRole("button", { name: "Rating style" });
     expect(ratingStyle).toHaveTextContent("Each source");
-    expect(await screen.findByText("TMDB 8.6/10", {}, WAIT)).toBeInTheDocument();
+    const ratings = ratingsControls();
+    expect(await ratings.findByText("TMDB 8.6/10", {}, WAIT)).toBeInTheDocument();
 
     await choose("Rating style", "One combined score");
     expect(ratingStyle).toHaveTextContent("One combined score");
-    expect(await screen.findByText("8.6", {}, WAIT)).toBeInTheDocument();
+    expect(await ratings.findByText("8.6", {}, WAIT)).toBeInTheDocument();
     await waitFor(() => {
       const img = screen.getByRole("img", { name: "Catalogue Movie Your design" });
       const settings = JSON.parse(

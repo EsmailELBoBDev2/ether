@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -36,7 +37,11 @@ func (s *Session) WaitForReplacementOutput(ctx context.Context, input string) er
 			return core.ErrReplacementSuperseded
 		}
 		if s.inputFailed {
+			cause := s.failErr
 			s.mu.Unlock()
+			if cause != nil {
+				return fmt.Errorf("transcode: replacement input failed: %w", cause)
+			}
 			return errors.New("transcode: replacement input failed")
 		}
 		b := s.recoveryBufferLocked()

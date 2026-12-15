@@ -89,6 +89,15 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		http.NotFound(w, r)
 		return
 	}
+	advertised := t < len(s.advertisedEnds) && n < s.advertisedEnds[t]
+	writeStartError := func(err error) {
+		status, _, _ := mediaStartErrorResponse(err)
+		if advertised && status == http.StatusBadGateway {
+			s.writeMediaWaitError(w, "segment", t, n, err)
+			return
+		}
+		s.writeMediaStartError(w, "segment", t, n, err)
+	}
 	pull := pullRequest{at: requested, seek: s.recoverySeekAt, input: s.input, epoch: s.clientPullEpoch}
 	readyAtRequest := s.done[t][n]
 	// An EVENT client can prefetch a little past the measured prefix while
@@ -197,13 +206,13 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		s.mu.Lock()
 		if s.startupFailed {
 			s.mu.Unlock()
-			s.writeMediaStartError(w, "segment", t, n, errPlaybackStart)
+			writeStartError(errPlaybackStart)
 			return
 		}
 		if s.closed {
 			s.mu.Unlock()
-			if waitingRun != 0 || superseded {
-				s.writeMediaStartError(w, "segment", t, n, errStartSuperseded)
+			if advertised || waitingRun != 0 || superseded {
+				writeStartError(errStartSuperseded)
 			} else {
 				http.Error(w, "session closed", http.StatusGone)
 			}
@@ -311,19 +320,36 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		waitTail := availability == segmentFinalizing
 		if stale && !waitTail && !s.replacementCoversSegmentLocked(t, dependency) {
 			s.mu.Unlock()
-			s.writeMediaStartError(w, "segment", t, n, errStartSuperseded)
+			writeStartError(errStartSuperseded)
 			return
 		}
 
 		if errors.Is(s.failErr, errHardwareDevice) || errors.Is(s.failErr, errNoContinuation) {
 			err := s.failErr
 			s.mu.Unlock()
-			s.writeMediaStartError(w, "segment", t, n, err)
+			writeStartError(err)
 			return
 		}
 		if s.inputFailed {
+			changed := s.changed
+			failure := s.failErr
+			recovering := advertised && !s.sessionExhausted &&
+				(s.m.opts.onInputFailure != nil || s.m.opts.onFailure != nil)
 			s.mu.Unlock()
-			s.writeMediaStartError(w, "segment", t, n, errInputExhausted)
+			if recovering {
+				// The source swap owns the encoder. Keep the outstanding
+				// request attached to this segment through the handoff.
+				select {
+				case <-changed:
+				case <-waitCtx.Done():
+				}
+				continue
+			}
+			if advertised && failure != nil {
+				s.writeMediaWaitError(w, "segment", t, n, failure)
+			} else {
+				writeStartError(errInputExhausted)
+			}
 			return
 		}
 		if s.endSeg >= 0 && n > s.endSeg && (s.total == 0 || n >= s.total) {
@@ -383,7 +409,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			if s.emptyRuns >= emptyRestartCap && seekSegment >= s.emptyAt && (s.lastReal < 0 || seekSegment > s.lastReal) && !s.segmentPublishedLocked(t, seekSegment) {
 				s.mu.Unlock()
 				s.log.Warn("segment unavailable after empty restarts", "segment", n, "lastReal", s.lastReal, "emptyAt", s.emptyAt)
-				http.Error(w, "segment unavailable", http.StatusBadGateway)
+				writeStartError(errInputExhausted)
 				return
 			}
 			if left := s.rungDwellLocked(s.adaptiveHLS || r.Header.Get("Range") == "", n); left > 0 {
@@ -400,7 +426,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 					err := s.failErr
 					s.mu.Unlock()
 					s.log.Warn("segment unavailable after restarts", "segment", n, "err", err)
-					http.Error(w, "segment unavailable", http.StatusBadGateway)
+					writeStartError(errInputExhausted)
 					return
 				}
 				restarts++
@@ -422,7 +448,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 						superseded = true
 						continue
 					default:
-						s.writeMediaStartError(w, "segment", t, n, err)
+						writeStartError(err)
 					}
 					return
 				}
@@ -482,6 +508,9 @@ func (s *Session) writeMediaWaitError(w http.ResponseWriter, resource string, tr
 	status := http.StatusServiceUnavailable
 	if s.isDASH() && errors.Is(err, context.DeadlineExceeded) {
 		status = http.StatusGatewayTimeout
+	}
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "1")
 	}
 	http.Error(w, http.StatusText(status), status)
 }

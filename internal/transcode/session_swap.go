@@ -182,6 +182,13 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 		return ErrVideoTranscodingDisabled
 	}
 	s.discardSuffixLocked(seg, "input swap")
+	s.playlist = nil
+	if inputURL != previousInput && seg > 0 && !s.liveInput && s.container == ContainerMPEGTS {
+		if s.inputDiscontinuities == nil {
+			s.inputDiscontinuities = make(map[int]bool)
+		}
+		s.inputDiscontinuities[seg] = true
+	}
 	if next.Kind != s.decision.Kind || next.VideoCopy != s.decision.VideoCopy || next.AudioCopy != s.decision.AudioCopy {
 		s.log.Info("failover changes decision", "from", s.decision.Kind, "to", next.Kind, "reason", next.Reason)
 	}
@@ -234,6 +241,7 @@ func (s *Session) swapInput(ctx context.Context, inputURL string, info core.Medi
 	s.inputFailed = false
 	s.headerRecovering = false
 	s.headerFallbackPending = ""
+	s.headerCopyDecision = nil
 	s.retryRecovering = false
 	s.retryGen++
 	if !preserve {
@@ -379,6 +387,11 @@ func (s *Session) reduceOutputBitrate(ctx context.Context, input string, limitKb
 func (s *Session) discardSuffixLocked(boundary int, reason string) {
 	s.stopRunForLocked(reason)
 	clear(s.tailRepairEnd)
+	for n := range s.inputDiscontinuities {
+		if n >= boundary {
+			delete(s.inputDiscontinuities, n)
+		}
+	}
 	for t, done := range s.done {
 		for n := range done {
 			if n >= boundary {

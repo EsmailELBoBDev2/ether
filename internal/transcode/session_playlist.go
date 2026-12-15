@@ -76,6 +76,7 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		body = bytes.Replace(body, []byte("#EXT-X-MEDIA-SEQUENCE:"), []byte("#EXT-X-ALLOW-CACHE:NO\n#EXT-X-MEDIA-SEQUENCE:"), 1)
 	}
 	if r.Method == http.MethodGet {
+		s.noteAdvertisedSegmentsLocked(0, body)
 		s.noteStartupManifestLocked("hls", started, len(body))
 	}
 	s.mu.Unlock()
@@ -86,6 +87,16 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 	}
 	_, _ = w.Write(body)
 	return nil
+}
+
+func (s *Session) noteAdvertisedSegmentsLocked(track int, body []byte) {
+	if s.liveInput && !s.measuredArchive {
+		return // a sliding live playlist does not start at segment zero
+	}
+	for len(s.advertisedEnds) <= track {
+		s.advertisedEnds = append(s.advertisedEnds, 0)
+	}
+	s.advertisedEnds[track] = max(s.advertisedEnds[track], bytes.Count(body, []byte("#EXTINF:")))
 }
 
 func (s *Session) span() time.Duration {
@@ -298,7 +309,7 @@ func (s *Session) rampTranscodesLocked() bool {
 // TS discontinuities appear at the same media sequence on every rung so
 // the discontinuity sequence still locates the same media after a switch.
 func (s *Session) discontBeforeLocked(t, n int) bool {
-	if s.fmp4Inits[clockScope{t, n}].reset || s.rtxDiscontinuities[n] || s.liveDiscontinuities[n] || (t == 0 && s.copyDiscontinuities[n]) {
+	if s.inputDiscontinuities[n] || s.fmp4Inits[clockScope{t, n}].reset || s.rtxDiscontinuities[n] || s.liveDiscontinuities[n] || (t == 0 && s.copyDiscontinuities[n]) {
 		return true
 	}
 	if s.plan == nil || n <= 0 || (t != 0 && s.container != ContainerMPEGTS) {

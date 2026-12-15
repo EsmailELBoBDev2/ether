@@ -611,6 +611,7 @@ func (s *Session) progressedLocked(r *run) {
 		s.damagedStreak = 0
 		s.failErr = nil
 		s.headerFallbackPending = ""
+		s.headerCopyDecision = nil
 	}
 	s.maybeGovernLocked()
 	s.chainOrHoldLocked(r)
@@ -876,6 +877,10 @@ func (s *Session) finish(r *run) {
 			s.emitTranscodeFallback(r.spec.Accel.Name, "libx264", "hardware device failed")
 		}
 		if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware device fallback"); retryErr != nil {
+			if errors.Is(retryErr, errCopyRecoveryHardware) {
+				s.failCopyRecoveryHardwareLocked(r, err, retryErr)
+				return
+			}
 			s.reportGraphLocked(retryErr)
 			if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
 				s.failErr = retryErr
@@ -886,7 +891,11 @@ func (s *Session) finish(r *run) {
 	}
 	if r.decodeFallback != "" {
 		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, r.decodeFallback); retryErr != nil {
-			s.failErr = retryErr
+			if errors.Is(retryErr, errCopyRecoveryHardware) {
+				s.failCopyRecoveryHardwareLocked(r, err, retryErr)
+			} else {
+				s.failErr = retryErr
+			}
 		}
 		return
 	}
@@ -1098,7 +1107,18 @@ func (s *Session) finish(r *run) {
 		}
 		return
 	}
+	// An MP4 can demux successfully yet run out of analysis before a
+	// mapped stream supplies the packet data required by the output header.
+	// Retry the original copy at the same segment with the full probe budget.
+	if !s.liveInput && r.produced == 0 && !r.spec.BigProbe && r.spec.Decision.VideoCopy &&
+		isMP4Container(r.spec.Info.Container) && !outputWriteFailure(stderr) &&
+		(deterministicHeaderFailure(stderr) || strings.Contains(strings.ToLower(stderr), "moov atom not found")) {
+		if retryErr := s.startRunForLocked(r.startSeg, true, "MP4 copy header probe"); retryErr == nil {
+			return
+		}
+	}
 	if !s.liveInput && r.produced == 0 && (deterministicHeaderFailure(stderr) || s.headerFallbackPending == s.input) {
+		s.failErr = fmt.Errorf("ffmpeg header failed: %w: %s", err, tail(stderr, 500))
 		if s.recoverHeaderLocked(r) {
 			return
 		}
@@ -1106,8 +1126,7 @@ func (s *Session) finish(r *run) {
 			s.headerRejected = make(map[string]bool)
 		}
 		s.headerRejected[s.input] = true
-		s.headerFallbackPending = ""
-		s.failErr = fmt.Errorf("ffmpeg header failed: %w: %s", err, tail(stderr, 500))
+		s.restoreHeaderCopyDecisionLocked()
 		s.notifyInputFailureLocked(r)
 		return
 	}
@@ -1177,10 +1196,14 @@ func (s *Session) finish(r *run) {
 		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware encoder failed")
 		next := r.next()
 		log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next)
-		if err := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); err != nil {
-			s.failErr = err
-			if s.m.opts.hardwareOnly && errors.Is(err, errHardwareDevice) {
-				s.retireSessionAsync()
+		if retryErr := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); retryErr != nil {
+			if errors.Is(retryErr, errCopyRecoveryHardware) {
+				s.failCopyRecoveryHardwareLocked(r, err, retryErr)
+			} else {
+				s.failErr = retryErr
+				if s.m.opts.hardwareOnly && errors.Is(retryErr, errHardwareDevice) {
+					s.retireSessionAsync()
+				}
 			}
 		}
 		return
@@ -1683,6 +1706,8 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 		d.BitrateKbps = bitrateCeiling(v.Height, v.Codec)
 	}
 	d.Reason += "; video copy header failed; encoding video"
+	copyDecision := s.decision
+	s.headerCopyDecision = &copyDecision
 	s.decision = d
 	if len(s.rungs) > 0 {
 		s.rungs[0].decision = d
@@ -1692,6 +1717,8 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 	// Prevent requests from racing the delayed fallback and starting copies.
 	s.headerRecovering = true
 	s.headerFallbackPending = s.input
+	s.copyHeaderRecovery = true
+	headerErr := s.failErr
 	timer := time.NewTimer(s.headerRecoveryDelayLocked())
 	cancel := s.encoder.cancel
 	s.mu.Unlock()
@@ -1710,10 +1737,31 @@ func (s *Session) recoverHeaderLocked(r *run) bool {
 			s.headerRejected = make(map[string]bool)
 		}
 		s.headerRejected[s.input] = true
-		s.failErr = err
+		s.restoreHeaderCopyDecisionLocked()
+		s.failErr = errors.Join(headerErr, err)
 		s.notifyInputFailureLocked(r)
 	}
 	return true
+}
+
+func (s *Session) failCopyRecoveryHardwareLocked(r *run, runErr, retryErr error) {
+	s.restoreHeaderCopyDecisionLocked()
+	s.failErr = errors.Join(fmt.Errorf("ffmpeg: %w: %s", runErr, tail(r.stderr.String(), 300)), retryErr)
+	s.notifyInputFailureLocked(r)
+}
+
+// A failed encode has published no media. Route the next release using the
+// copy decision that the client accepted before this temporary encode.
+func (s *Session) restoreHeaderCopyDecisionLocked() {
+	s.headerFallbackPending = ""
+	if s.headerCopyDecision != nil {
+		s.decision = *s.headerCopyDecision
+		if len(s.rungs) > 0 {
+			s.rungs[0].decision = s.decision
+		}
+		s.headerCopyDecision = nil
+		s.playlist = nil
+	}
 }
 
 // headerRecoveryBase is the production headerRecoveryDelayLocked unit.

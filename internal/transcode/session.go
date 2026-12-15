@@ -176,42 +176,43 @@ type sessionInput struct {
 	inputHeaders           map[string]string
 	input                  string
 
-	info                core.MediaInfo
-	decision            core.Decision
-	softwareDecode      bool // decoder failed; retain hardware encoder
-	forceCPU            bool
-	gpuFailover         hardwareFailover
-	managedContinuation bool
-	continuation        *hardwareReservation
-	capacityDecisions   map[int]core.Decision
-	toneMapRunHeight    int
-	sourceLimitKbps     int // capped encode on the existing input after a source downshift
-	sourceLimitPicture  *videoContract
-	copyFallback        bool // copied video failed its packet conversion; encode this session
-	copyDiscontinuities map[int]bool
-	noPause             bool // platform cannot suspend ffmpeg
-	startupFailed       bool
-	inputFailed         bool            // exhausted this input; HTTP retries cannot restart it
-	failedInputs        map[string]bool // inputs that exhausted encoder failure; never swap back
-	lastFailStderr      string
-	totalFailures       int          // lifetime failed ffmpeg runs in this session (hard cap; survives swaps)
-	segFailures         map[int]int  // failed ffmpeg runs per segment across this session
-	skippedSegs         map[int]bool // damaged segments aliased and skipped
-	damagedSkips        int          // total damaged segments skipped in this session
-	damagedStreak       int          // consecutive damaged segments skipped without new output
-	lastFailureAt       time.Time
-	retryRecovering     bool   // sleeping in failure backoff; blocks concurrent restarts
-	retryGen            uint64 // invalidates stale backoff goroutines on swap
-	skipProbing         bool   // SkipDamagedSegment is probing the segment past a damaged range
-	sessionExhausted    bool   // hard cap or client-gone ended failure recovery
-	stallRestarts       []time.Time
-	liveRestarts        restartBudget
-	liveFailures        int
-	liveRecovering      bool
-	liveDiscontinuities map[int]bool
-	liveTarget          time.Duration                 // fixed before the first live or measured archive playlist
-	liveRejected        map[string]bool               // sources that exceeded this session target
-	liveDurations       map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
+	info                 core.MediaInfo
+	decision             core.Decision
+	softwareDecode       bool // decoder failed; retain hardware encoder
+	forceCPU             bool
+	gpuFailover          hardwareFailover
+	managedContinuation  bool
+	continuation         *hardwareReservation
+	capacityDecisions    map[int]core.Decision
+	toneMapRunHeight     int
+	sourceLimitKbps      int // capped encode on the existing input after a source downshift
+	sourceLimitPicture   *videoContract
+	copyFallback         bool // copied video failed its packet conversion; encode this session
+	copyDiscontinuities  map[int]bool
+	inputDiscontinuities map[int]bool
+	noPause              bool // platform cannot suspend ffmpeg
+	startupFailed        bool
+	inputFailed          bool            // exhausted this input; HTTP retries cannot restart it
+	failedInputs         map[string]bool // inputs that exhausted encoder failure; never swap back
+	lastFailStderr       string
+	totalFailures        int          // lifetime failed ffmpeg runs in this session (hard cap; survives swaps)
+	segFailures          map[int]int  // failed ffmpeg runs per segment across this session
+	skippedSegs          map[int]bool // damaged segments aliased and skipped
+	damagedSkips         int          // total damaged segments skipped in this session
+	damagedStreak        int          // consecutive damaged segments skipped without new output
+	lastFailureAt        time.Time
+	retryRecovering      bool   // sleeping in failure backoff; blocks concurrent restarts
+	retryGen             uint64 // invalidates stale backoff goroutines on swap
+	skipProbing          bool   // SkipDamagedSegment is probing the segment past a damaged range
+	sessionExhausted     bool   // hard cap or client-gone ended failure recovery
+	stallRestarts        []time.Time
+	liveRestarts         restartBudget
+	liveFailures         int
+	liveRecovering       bool
+	liveDiscontinuities  map[int]bool
+	liveTarget           time.Duration                 // fixed before the first live or measured archive playlist
+	liveRejected         map[string]bool               // sources that exceeded this session target
+	liveDurations        map[int]map[int]time.Duration // live: each published segment's real length (session_playlist.go)
 
 	qualityPinned        bool
 	autoEncodeQuality    bool
@@ -224,6 +225,8 @@ type sessionInput struct {
 	headerLastFailure     time.Time
 	headerRecovering      bool
 	headerFallbackPending string
+	headerCopyDecision    *core.Decision // restore copy preference if its encode never starts
+	copyHeaderRecovery    bool           // keep UHD HEVC recovery on the normal hardware routes
 	headerRejected        map[string]bool
 
 	// contract is the delivered video a static-header session keeps
@@ -319,13 +322,14 @@ type sessionDelivery struct {
 	// of the request that last moved the encoder. A request that arrived
 	// before that move is one the player abandoned by seeking: it must not
 	// drag the encoder back to its old position.
-	reqSeq   uint64
-	movedBy  uint64
-	initFile string
-	changed  chan struct{}
-	playlist []byte
-	listed   []int      // unknown duration: per-track listed prefix; never shrinks
-	dash     *dashState // DASH sessions only
+	reqSeq         uint64
+	movedBy        uint64
+	initFile       string
+	changed        chan struct{}
+	playlist       []byte
+	advertisedEnds []int      // per-track end of the VOD segment numbers sent to clients
+	listed         []int      // unknown duration: per-track listed prefix; never shrinks
+	dash           *dashState // DASH sessions only
 	// fmp4VideoTrack is the video track id and media timescale from the
 	// published init segment, so an empty in-GOP alias fragment carries a
 	// well-formed traf/tfdt (emptyFMP4) and advances the player's clock.

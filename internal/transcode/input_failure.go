@@ -9,14 +9,15 @@ import (
 )
 
 var (
-	errPlaybackStart    = errors.New("playback could not start: no playable source")
-	errHardwareDevice   = errors.New("transcode: hardware device unavailable")
-	errInputExhausted   = errors.New("transcode: input failed after bounded retries")
-	errSessionExhausted = fmt.Errorf("transcode: session failure limit reached: %w", core.ErrEncoderExhausted)
-	errSegmentExhausted = fmt.Errorf("transcode: segment failure limit reached: %w", core.ErrEncoderExhausted)
-	errSessionStopped   = fmt.Errorf("transcode: session stopped: %w", core.ErrEncoderExhausted)
-	errStartSuperseded  = errors.New("transcode: encoder start superseded")
-	errStartInterrupted = errors.New("transcode: encoder start interrupted by retirement")
+	errPlaybackStart        = errors.New("playback could not start: no playable source")
+	errCopyRecoveryHardware = errors.New("4K HEVC recovery needs an available hardware encoder")
+	errHardwareDevice       = errors.New("transcode: hardware device unavailable")
+	errInputExhausted       = errors.New("transcode: input failed after bounded retries")
+	errSessionExhausted     = fmt.Errorf("transcode: session failure limit reached: %w", core.ErrEncoderExhausted)
+	errSegmentExhausted     = fmt.Errorf("transcode: segment failure limit reached: %w", core.ErrEncoderExhausted)
+	errSessionStopped       = fmt.Errorf("transcode: session stopped: %w", core.ErrEncoderExhausted)
+	errStartSuperseded      = errors.New("transcode: encoder start superseded")
+	errStartInterrupted     = errors.New("transcode: encoder start interrupted by retirement")
 )
 
 // ErrStartupOutput identifies a failure opening or running the encoder or

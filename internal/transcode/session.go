@@ -57,7 +57,6 @@ type Session struct {
 	// Explicit quality sessions retire the old run before starting a rung.
 	serialRungs             bool
 	adaptiveHLS             bool
-	adaptiveAdmissionHeight int
 	adaptiveOpeningWarm     bool
 	adaptiveOpeningWarmSeq  int
 	failedRungRoutes        map[int]map[hardwareRoute]bool

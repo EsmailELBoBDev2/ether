@@ -575,27 +575,34 @@ func (s *Session) adaptiveBaseSizeLocked() (width, height int) {
 	return width, height
 }
 
-// Recheck the final mux decision against the admitted route. The explicit
-// quality menu can still offer variants that require a fresh encoder decision.
+// Each variant has its own encoder decision. The base's selected size and
+// the tone-map speed estimate describe startup quality, not what another
+// rendition's graph can produce.
 func (s *Session) adaptiveRungAdmittedLocked(t int) bool {
 	r := s.rungs[t]
 	if t == 0 || r.decision.VideoCopy {
 		return true
 	}
-	ceiling := s.adaptiveAdmissionHeight
 	if d, ok := s.capacityDecisions[t]; ok {
 		_, h := decisionOutputSize(s.info.Video(), d)
-		ceiling = minPositive(ceiling, h)
+		if h > 0 && r.height > h {
+			return false // This track has itself downshifted.
+		}
 	}
-	_, baseHeight := s.adaptiveBaseSizeLocked()
-	if _, downshifted := s.capacityDecisions[0]; downshifted || s.rungs[0].decision.ToneMap {
-		ceiling = minPositive(ceiling, baseHeight)
+	if !r.decision.ToneMap || s.m == nil {
+		return true
 	}
-	if r.decision.ToneMap && s.m != nil {
-		h, _ := toneMapHeightCap(s.hardware(), s.info, r.decision)
-		ceiling = minPositive(ceiling, h)
+
+	st := s.hardware()
+	spec := runSpec{Info: s.info, Decision: r.decision, Protocol: core.ProtocolHLS, AdaptiveHLS: s.adaptiveHLS}
+	for _, device := range st.devices() {
+		spec.Accel, spec.Features = device.hw, s.featuresForLocked(device)
+		if (!s.m.opts.hardwareOnly || spec.usesHW()) && graphFailure(spec) == nil {
+			return true
+		}
 	}
-	return ceiling <= 0 || r.height <= ceiling
+	spec.Accel, spec.Features = core.HWAccel{Name: AccelNone}, s.featuresForLocked(st)
+	return !s.m.opts.hardwareOnly && graphFailure(spec) == nil
 }
 
 func (s *Session) rungWithinAdaptiveCapLocked(t int) bool {

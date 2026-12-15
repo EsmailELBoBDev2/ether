@@ -910,7 +910,7 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 		d.ReasonCode = ReasonEncoderToneMapCapacity
 		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map output limited by server encoder capacity", 1)
 	case d.ToneMap && calibrationPending:
-		d.ReasonCode = "encoder_tonemap_calibration_pending"
+		d.ReasonCode = ReasonEncoderToneMapCalibrationPending
 		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map speed at higher quality has not been confirmed yet", 1)
 	}
 	if d.ToneMap && calibrationPending && uncapped.VideoCodec == d.VideoCodec && uncapped.MaxHeight > d.MaxHeight {
@@ -1490,7 +1490,6 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	autoQuality := !req.QualityPinned && !req.ArchiveInput && req.Resume == nil && req.RecoveryStart == nil
 	var continuation *hardwareReservation
 	var qualityReason string
-	adaptiveAdmissionHeight := 0
 	if encodeVOD && (managedContinuation || autoQuality) {
 		picked := continuationSpec
 		var err error
@@ -1514,14 +1513,8 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		continuation = picked.hardwareReservation
 		defer func() { continuation.release() }()
 		if picked.Decision.MaxHeight != d.MaxHeight {
-			previousHeight := rungs[0].height
 			d = picked.Decision
 			rungs[0] = buildRungs(req.Info, d, adaptiveSettings{})[0]
-			if req.AdaptiveHLS && rungs[0].height < previousHeight {
-				// The alternate rungs were planned before encoder admission.
-				// Keep their fixed-quality IDs and cap the switching set.
-				adaptiveAdmissionHeight = rungs[0].height
-			}
 			if basePeak > 0 {
 				rungs[0].peakKbps = min(rungs[0].peakKbps, basePeak)
 			}
@@ -1936,7 +1929,6 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		openingNote:             opened,
 		serialRungs:             req.QualityRungs || req.AdaptiveHLS,
 		adaptiveHLS:             req.AdaptiveHLS,
-		adaptiveAdmissionHeight: adaptiveAdmissionHeight,
 		coldSourceOpening:       coldOpening,
 		adaptiveUnavailable:     req.AdaptiveUnavailable,
 		sdrFallback:             req.SDRFallbackRungID,

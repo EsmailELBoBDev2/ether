@@ -198,7 +198,11 @@ func (i *instance) resolveItemFacetFilters(r *http.Request, q *frontend.ItemQuer
 			continue
 		}
 		for _, value := range route.Query(r.URL.Query(), field.name) {
-			for _, id := range strings.Split(value, ",") {
+			ids := strings.Split(value, ",")
+			if field.name == "StudioIds" || field.name == "PersonIds" {
+				ids = splitFacetList(value)
+			}
+			for _, id := range ids {
 				id = strings.TrimSpace(id)
 				if id == "" {
 					continue
@@ -409,26 +413,32 @@ func favoritesRequested(r *http.Request) bool {
 	return filter != nil && *filter
 }
 
-// addStudios narrows f to titles from any of studios (Jellyfin ORs
-// StudioIds and Studios). One studio keeps the indexed single-studio path.
+// splitFacetList preserves commas in names when the pipe delimiter is used.
+func splitFacetList(value string) []string {
+	if strings.Contains(value, "|") {
+		return strings.Split(value, "|")
+	}
+	return strings.Split(value, ",")
+}
+
+// addStudios unions names and resolved IDs, keeping the indexed path for a single studio.
 func addStudios(f *frontend.Filter, studios []string) {
-	if f.Studio != "" && !slices.Contains(studios, f.Studio) {
-		studios = append([]string{f.Studio}, studios...)
-	}
-	switch len(studios) {
-	case 0:
+	if len(studios) == 0 {
 		return
+	}
+	all := slices.Clone(f.Studios)
+	if f.Studio != "" {
+		all = append(all, f.Studio)
+	}
+	for _, studio := range studios {
+		if studio != "" && !slices.Contains(all, studio) {
+			all = append(all, studio)
+		}
+	}
+	switch len(all) {
 	case 1:
-		f.Studio = studios[0]
-		return
+		f.Studio, f.Studios = all[0], nil
+	default:
+		f.Studio, f.Studios = "", all
 	}
-	f.Studio = ""
-	anyOf := frontend.FilterGroup{Operator: "or"}
-	for _, name := range studios {
-		anyOf.Children = append(anyOf.Children, frontend.FilterGroup{Filter: &frontend.Filter{StudioFilters: []frontend.StringFilter{{Op: "==", Value: name}}}})
-	}
-	if f.Group != nil {
-		anyOf = frontend.FilterGroup{Operator: "and", Children: []frontend.FilterGroup{*f.Group, anyOf}}
-	}
-	f.Group = &anyOf
 }

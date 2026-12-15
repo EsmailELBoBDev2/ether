@@ -102,6 +102,14 @@ func (c *Catalog) studioNamesLike(like, value string) (string, []any) {
 // or more than one (which the tally cannot express). It mirrors browseWhere's
 // studio block so the tally membership equals the listing's predicate.
 func (c *Catalog) positiveStudioNames(f core.Filter) (string, []any, bool) {
+	if len(f.Studios) > 0 {
+		folded := make([]string, len(f.Studios))
+		for i, name := range f.Studios {
+			folded[i] = strings.ToLower(name)
+		}
+		pred, args := store.FoldShadowInSQL(store.DialectOf(c.db), "n.studio", "n.studio_fold", folded)
+		return `SELECT n.studio FROM catalog_studio_names n WHERE n.titles>0 AND ` + pred, args, true
+	}
 	if len(f.StudioFilters) == 0 {
 		if f.Studio == "" {
 			return "", nil, false

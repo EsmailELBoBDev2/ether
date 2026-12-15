@@ -269,6 +269,7 @@ type Filter struct {
 	Person             int64          `json:"person,omitempty"` // cast or crew TMDB id
 	Credits            []CreditFilter `json:"credits,omitempty"`
 	Studio             string         `json:"studio,omitempty"`
+	Studios            []string       `json:"studios,omitempty"` // Match any of these studio names.
 	StudioFilters      []StringFilter `json:"studioFilters,omitempty"`
 	FirstCharacter     string         `json:"firstCharacter,omitempty"`
 	// NameStartsWith, NameStartsWithOrGreater and NameLessThan are

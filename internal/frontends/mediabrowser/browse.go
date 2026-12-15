@@ -1059,7 +1059,7 @@ sortKeys:
 	var studios []string
 	for _, value := range route.Query(r.URL.Query(), "Studios") {
 		// Comma-joined from most apps; the API documents pipe-delimited.
-		for _, name := range strings.FieldsFunc(value, func(c rune) bool { return c == ',' || c == '|' }) {
+		for _, name := range splitFacetList(value) {
 			if name = strings.TrimSpace(name); name != "" && !slices.Contains(studios, name) {
 				studios = append(studios, name)
 			}

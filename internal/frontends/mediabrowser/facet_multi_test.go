@@ -16,13 +16,13 @@ func TestMultipleStudiosAndPeopleMatchEither(t *testing.T) {
 	resolve := func(kind, id string) (frontend.FacetValue, error) {
 		return frontend.FacetValue{Key: id}, nil
 	}
-	r := httptest.NewRequest(http.MethodGet, "/Items?StudioIds=Northlight,Sunbeam&PersonIds=287,301", nil)
+	r := httptest.NewRequest(http.MethodGet, "/Items?Studios=Northlight%7CWarner+Bros.%2C+Inc.&StudioIds=Northlight%7CSunbeam&PersonIds=287%7C301", nil)
 	var q frontend.ItemQuery
 	if err := (&instance{}).resolveItemFacetFilters(r, &q, false, resolve); err != nil {
 		t.Fatal(err)
 	}
-	if q.Filter.Studio != "" || q.Filter.Group == nil || q.Filter.Group.Operator != "or" || len(q.Filter.Group.Children) != 2 {
-		t.Fatalf("studios: studio %q group %+v", q.Filter.Studio, q.Filter.Group)
+	if q.Filter.Studio != "" || q.Filter.Group != nil || !slices.Equal(q.Filter.Studios, []string{"Northlight", "Warner Bros., Inc.", "Sunbeam"}) {
+		t.Fatalf("studios: studio %q studios %+v", q.Filter.Studio, q.Filter.Studios)
 	}
 	if q.Filter.Person != 0 || len(q.Filter.Credits) != 1 || !slices.Equal(q.Filter.Credits[0].People, []int64{287, 301}) {
 		t.Fatalf("people: person %d credits %+v", q.Filter.Person, q.Filter.Credits)
@@ -51,8 +51,8 @@ func TestMultipleStudiosAndPeopleMatchEither(t *testing.T) {
 func TestStudiosByNameMatchAny(t *testing.T) {
 	for _, raw := range []string{"Northlight,Sunbeam", "Northlight%7CSunbeam"} {
 		q := itemQuery(httptest.NewRequest(http.MethodGet, "/Items?Studios="+raw, nil))
-		if q.Filter.Studio != "" || q.Filter.Group == nil || len(q.Filter.Group.Children) != 2 {
-			t.Fatalf("Studios=%s: studio %q group %+v", raw, q.Filter.Studio, q.Filter.Group)
+		if q.Filter.Studio != "" || q.Filter.Group != nil || !slices.Equal(q.Filter.Studios, []string{"Northlight", "Sunbeam"}) {
+			t.Fatalf("Studios=%s: studio %q studios %+v", raw, q.Filter.Studio, q.Filter.Studios)
 		}
 	}
 	if q := itemQuery(httptest.NewRequest(http.MethodGet, "/Items?Studios=Northlight", nil)); q.Filter.Studio != "Northlight" || q.Filter.Group != nil {

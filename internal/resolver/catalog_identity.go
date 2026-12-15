@@ -384,7 +384,11 @@ func (f localIdentity) otherEpisode(rel core.Release, t *core.Title, req core.Se
 	if date, reason := releaseparse.BroadcastMatch(rel, req); !date.IsZero() {
 		return reason
 	}
-	if releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, req.Season, req.Episode) {
+	exact := releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, req.Season, req.Episode)
+	if req.EpisodeCrosswalk != nil {
+		exact = len(rel.Info.Episodes) == 1 && crosswalkEpisodeMatches(rel, req)
+	}
+	if exact {
 		if releaseparse.EpisodeSubtitleConflict(rel.Name, t, func() map[core.RatingKey][]string { return f.StoredTitles }) {
 			return "episode title mismatch"
 		}

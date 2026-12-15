@@ -172,6 +172,9 @@ func numberOf(ep core.EpisodeDetail) core.EpisodeNumber {
 }
 
 func buildReleaseCrosswalk(shown, aired []core.EpisodeDetail, inferAbsolute bool) releaseCrosswalk {
+	if len(shown) == 0 || len(aired) == 0 {
+		return releaseCrosswalk{}
+	}
 	walk := releaseCrosswalk{Different: len(shown) != len(aired)}
 	for _, ep := range aired {
 		walk.SceneEpisodes = append(walk.SceneEpisodes, crosswalkEpisode{Number: numberOf(ep), Title: ep.Title, Date: ep.AirDate})
@@ -372,8 +375,7 @@ func (walk releaseCrosswalk) numbering(req core.SearchRequest) core.ReleaseNumbe
 	}
 	for _, n := range coordinates {
 		rules.Possible = append(rules.Possible, n)
-		if target.Scene.Episode > 0 &&
-			(n == target.Scene || !sceneNumbers[n]) && (n == target.Number || !displayNumbers[n]) {
+		if (n == target.Scene || !sceneNumbers[n]) && (n == target.Number || !displayNumbers[n]) {
 			rules.Safe = append(rules.Safe, n)
 		}
 		if n == target.Scene && n == target.Number ||

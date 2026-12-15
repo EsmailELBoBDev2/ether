@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/livetv"
-	"github.com/braedonsaunders/ether/internal/store"
 )
 
 type catalogueKindCounts struct {
@@ -36,16 +36,6 @@ func parseCatalogueKindCounts(raw string) (map[string]catalogueKindCounts, int) 
 		totalUnmatched += entry.Unmatched
 	}
 	return counts, totalUnmatched
-}
-
-func iptvNotProviderAdultSQL(d store.Dialect) string {
-	var extracted string
-	if d == store.Postgres {
-		extracted = `v.data::jsonb->>'is_adult'`
-	} else {
-		extracted = `CAST(json_extract(v.data,'$.is_adult') AS TEXT)`
-	}
-	return `v.is_adult = 0 AND CASE WHEN v.data LIKE '{%' THEN TRIM(LOWER(COALESCE(` + extracted + `,''))) ELSE '' END NOT IN ('1','true','yes','on')`
 }
 
 func (a *App) iptvVODSources(ctx context.Context, includeDisabled bool) ([]livetv.VODSourceSummary, error) {
@@ -172,79 +162,28 @@ func (a *App) syncIPTVCatalogue(ctx context.Context, id, providerID string) erro
 		return errors.New(reason)
 	}
 
-	notAdult := iptvNotProviderAdultSQL(store.DialectOf(a.db))
-	rows, err := a.db.QueryContext(ctx, `
-		SELECT DISTINCT t.key, t.type
-		FROM xtream_vod v
-		JOIN catalog_titles t
-		  ON t.tmdb_id = v.tmdb
-		 AND t.type = CASE v.kind WHEN 'series' THEN 'show' ELSE 'movie' END
-		WHERE v.provider = ? AND v.tmdb > 0 AND t.adult = 0 AND `+notAdult, providerID)
+	matches, err := catalog.MatchIPTVCatalogue(ctx, a.db, providerID)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	var keys []core.RatingKey
-	matchedTitlesByKind := map[string]int{"movie": 0, "show": 0}
-	for rows.Next() {
-		var key core.RatingKey
-		var mediaType string
-		if err := rows.Scan(&key, &mediaType); err != nil {
-			return err
-		}
-		if key == 0 {
-			continue
-		}
-		keys = append(keys, key)
-		matchedTitlesByKind[mediaType]++
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_ = rows.Close()
-
-	countRows, err := a.db.QueryContext(ctx, `
-		SELECT v.kind,
-		       COUNT(*) AS total,
-		       COALESCE(SUM(CASE WHEN `+notAdult+` AND v.tmdb > 0 AND EXISTS (
-		           SELECT 1 FROM catalog_titles t
-		           WHERE t.tmdb_id = v.tmdb
-		             AND t.type = CASE v.kind WHEN 'series' THEN 'show' ELSE 'movie' END
-		             AND t.adult = 0
-		       ) THEN 1 ELSE 0 END), 0) AS matched_entries
-		FROM xtream_vod v
-		WHERE v.provider = ?
-		GROUP BY v.kind`, providerID)
-	if err != nil {
-		return err
-	}
-	defer countRows.Close()
+	keys := matches.Keys
 	kindCounts := map[string]catalogueKindCounts{
-		"movie": {Titles: matchedTitlesByKind["movie"]},
-		"show":  {Titles: matchedTitlesByKind["show"]},
+		"movie": {Titles: matches.TitlesByType["movie"]},
+		"show":  {Titles: matches.TitlesByType["show"]},
 	}
 	totalListed := 0
-	for countRows.Next() {
-		var rawKind string
-		var total, matchedEntries int
-		if err := countRows.Scan(&rawKind, &total, &matchedEntries); err != nil {
-			return err
-		}
+	for _, count := range matches.Kinds {
 		mediaType := "movie"
-		if rawKind == "series" {
+		if count.Kind == "series" {
 			mediaType = "show"
 		}
 		entry := kindCounts[mediaType]
-		entry.Listed += total
-		entry.Matched += matchedEntries
-		entry.Unmatched += total - matchedEntries
+		entry.Listed += count.Listed
+		entry.Matched += count.Matched
+		entry.Unmatched += count.Listed - count.Matched
 		kindCounts[mediaType] = entry
-		totalListed += total
+		totalListed += count.Listed
 	}
-	if err := countRows.Err(); err != nil {
-		return err
-	}
-	_ = countRows.Close()
 
 	refreshed := int64(0)
 	kindCountsJSON := ""

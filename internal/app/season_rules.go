@@ -141,10 +141,10 @@ func (a *App) withoutHiddenSeasons(ctx context.Context, items []core.Title) []co
 			}
 		}
 		key := item.Key
-		if show == 0 && (key.Kind() == core.KindEpisode || key.Kind() == core.KindSeason) {
+		if show == 0 && !key.Allocated() && (key.Kind() == core.KindEpisode || key.Kind() == core.KindSeason) {
 			show = core.ShowKey(key.TMDB())
 		}
-		canonicalSpecial := key.Kind() == core.KindEpisode && key.Season() == 0
+		canonicalSpecial := !key.Allocated() && key.Kind() == core.KindEpisode && key.Season() == 0
 		var hidden bool
 		if len(sets) == 1 && !sets[0].filter.HasSeasonRules() {
 			hidden = !sets[0].lib.ShowSpecials && isSpecialSeason(item.Season, name, canonicalSpecial)

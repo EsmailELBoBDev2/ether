@@ -25,12 +25,17 @@ func TestWithoutHiddenSeasonsHidesSpecials(t *testing.T) {
 		{Type: core.TypeSeason, ShowKey: show, Season: 1, Title: "Season 1"},
 		{Type: core.TypeSeason, ShowKey: show, Season: 2, Title: ""},
 	}
+	regularEpisode, _ := core.AllocatedKey(core.KindEpisode, 42)
 	episodes := []core.Title{
 		{Type: core.TypeEpisode, ShowKey: show, Season: 0, Episode: 1},
-		{Type: core.TypeEpisode, ShowKey: show, Season: 1, Episode: 1, SeasonTitle: "Season 1"},
+		{Key: regularEpisode, Type: core.TypeEpisode, ShowKey: show, Season: 1, Episode: 1, SeasonTitle: "Season 1"},
 	}
 	if got := a.withoutHiddenSeasons(ctx, seasons); len(got) != 2 {
 		t.Fatalf("with default settings: %d seasons, want 2", len(got))
+	}
+
+	if got := a.withoutHiddenSeasons(ctx, episodes); len(got) != 1 || got[0].Key != regularEpisode {
+		t.Fatalf("with default settings: want allocated regular episode, got %+v", got)
 	}
 
 	rule := core.LibraryExclusion{Name: "Hide specials", Action: "hide", MediaType: core.RuleMediaSeason, Match: "any", Rules: []core.CollectionRule{

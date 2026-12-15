@@ -10,9 +10,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// 61 through 63 belong to numeric facets. Migrations are tracked by
-// component and version, so this also upgrades databases with 70 applied.
-const titleRankProjectionVersion = 64
+// Numeric facet upgrades and collection rating keys occupy versions 61–71.
+const titleRankProjectionVersion = 72
 
 func init() {
 	store.Register("pluginitems", titleRankProjectionVersion, "SELECT 1;")

@@ -562,6 +562,61 @@ func (s *Service) Resolve(ctx context.Context, id string) error {
 	return s.setStatus(ctx, id, StatusResolved, "owner", "Marked fixed")
 }
 
+// ResolveAll marks every open problem that matches q fixed by the owner, as
+// Resolve would one at a time, and returns how many it resolved. A burst of
+// problems (after a power cut, say) is cleared in one go, so it sends no
+// "Fixed" notification per problem; the console and the flows still see each
+// one resolve.
+func (s *Service) ResolveAll(ctx context.Context, q Query) (int, error) {
+	q.Status, q.Cursor, q.Limit = StatusOpen, "", 200
+	var ids []string
+	for {
+		page, err := s.List(ctx, q)
+		if err != nil {
+			return 0, err
+		}
+		for _, p := range page.Items {
+			ids = append(ids, p.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		q.Cursor = page.NextCursor
+	}
+	resolved := 0
+	var failed error
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			failed = ctx.Err()
+			break
+		}
+		s.recordMu.Lock()
+		r, err := s.changeStatusAt(ctx, id, StatusResolved, "owner", KindAction, "Marked fixed", s.now(), nil)
+		s.recordMu.Unlock()
+		if err != nil {
+			// The problem changed or went away since it was listed; the
+			// rest still resolve.
+			if !errors.Is(err, ErrNotFound) {
+				failed = err
+			}
+			continue
+		}
+		if r == nil {
+			continue
+		}
+		resolved++
+		s.endFocus(r)
+		if r.storedStatus == StatusOpen {
+			s.publish(events.EventSystemProblemResolved, r)
+		}
+	}
+	if resolved > 0 {
+		s.refreshBadge(ctx)
+		s.changed()
+	}
+	return resolved, failed
+}
+
 // Reopen reopens a resolved or muted problem.
 func (s *Service) Reopen(ctx context.Context, id string) error {
 	r, err := s.get(ctx, s.db, id)

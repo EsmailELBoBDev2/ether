@@ -5,8 +5,10 @@ import {
   Input,
   PagedTable,
   SearchSelect,
+  confirmDialog,
+  toast,
 } from "@braedonsaunders/appkit-ui";
-import { CheckCircle2, History, Search } from "lucide-react";
+import { CheckCheck, CheckCircle2, History, Search } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -23,6 +25,7 @@ import {
   STATUS_LABEL,
   problemHeadline,
   problemsApi,
+  refreshProblemSummary,
   severityLevel,
   useProblemsChanged,
   type ProblemArea,
@@ -77,6 +80,7 @@ export function ProblemList({
   const [cursor, setCursor] = useState<string | undefined>();
   const [error, setError] = useState<unknown>(null);
   const [more, setMore] = useState(false);
+  const [resolvingAll, setResolvingAll] = useState(false);
   const [openId, setOpenId] = useProblemParam();
 
   const request = useRef<AbortController | null>(null);
@@ -138,6 +142,33 @@ export function ProblemList({
     }
   };
 
+  const resolveAll = async () => {
+    const filtered = Boolean(params.q || params.severity || params.area);
+    if (
+      !(await confirmDialog({
+        title: filtered ? t("Resolve the matching problems?") : t("Resolve all open problems?"),
+        message: t("They move to Resolved. If one happens again, Ether reopens it."),
+        confirmLabel: t("Resolve all"),
+      }))
+    )
+      return;
+    setResolvingAll(true);
+    try {
+      const r = await problemsApi.resolveAll({
+        q: params.q,
+        severity: params.severity,
+        area: params.area,
+      });
+      toast.success(tn(r.resolved, "{count} problem resolved", "{count} problems resolved"));
+    } catch (e) {
+      toast.error(t("That didn't work"), { description: errorMessage(e) });
+    } finally {
+      setResolvingAll(false);
+      void load();
+      void refreshProblemSummary();
+    }
+  };
+
   const locale = useLocale();
   const filterOptions = useMemo(() => {
     const present = new Set(areas);
@@ -170,7 +201,18 @@ export function ProblemList({
             aria-label={t("Search problems")}
           />
         </div>
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          {status === "open" && canChange && items && items.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9"
+              disabled={resolvingAll}
+              onClick={() => void resolveAll()}
+            >
+              <CheckCheck size={14} /> {t("Resolve all")}
+            </Button>
+          ) : null}
           <SearchSelect
             {...searchSelectLabels()}
             ariaLabel={t("Filter")}

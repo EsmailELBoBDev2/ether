@@ -39,6 +39,13 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/problems/summary":
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, s.Summary(ctx))
+	case "/api/problems/resolve-all":
+		q := r.URL.Query()
+		n, err := s.ResolveAll(ctx, Query{Q: q.Get("q"), Type: q.Get("type"), Severity: q.Get("severity"), Area: q.Get("area")})
+		if s.fail(w, err) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"resolved": n})
 	case "/api/problems/{id}":
 		p, err := s.Get(ctx, id)
 		if s.fail(w, err) {

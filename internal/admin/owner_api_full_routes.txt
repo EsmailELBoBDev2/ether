@@ -357,6 +357,7 @@ GET /api/llm/providers
 GET /api/maintenance
 POST /api/maintenance/{task}
 GET /api/problems
+POST /api/problems/resolve-all
 GET /api/problems/summary
 GET /api/problems/{id}
 POST /api/problems/{id}/mute

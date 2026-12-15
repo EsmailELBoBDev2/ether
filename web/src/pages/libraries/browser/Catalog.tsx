@@ -548,8 +548,11 @@ export function CatalogBrowser({
   const totalExact =
     aiActive || collection || currentCount?.totalExact || browsed.data?.totalExact !== false;
   const items = results.data?.items ?? [];
+  const libraryToolbar = !!libraryScope?.id;
   const [visibleKeys, setVisibleKeys] = useState<string[]>([]);
-  const keys = Array.from(new Set([...visibleKeys, ...(selected ? [selected] : [])]));
+  const keys = Array.from(
+    new Set([...(libraryToolbar ? [] : visibleKeys), ...(selected ? [selected] : [])]),
+  );
   const {
     viewers,
     error: watchlistError,
@@ -570,7 +573,6 @@ export function CatalogBrowser({
     latestParams.current = next;
     setParams(next);
   };
-  const libraryToolbar = !!libraryScope?.id;
   const adaptiveToolbar = embedded && libraryToolbar && !isPhone;
   const compactMobileToolbar = isPhone && libraryToolbar && !unmatched;
   const addTitle = () => {
@@ -1206,11 +1208,11 @@ export function CatalogBrowser({
                   });
               }}
               onInspect={(key) => update("title", key)}
-              renderAction={libraryToolbar && list ? undefined : watchButton}
+              renderAction={libraryToolbar ? undefined : watchButton}
               toolbarTarget={compactMobileToolbar ? null : selectionToolbar}
               hideIdleSelect={libraryToolbar && !compactMobileToolbar}
               selectionControlRef={selectionControlRef}
-              onVisibleKeys={setVisibleKeys}
+              onVisibleKeys={libraryToolbar ? undefined : setVisibleKeys}
               onBulkWatchlist={addBulkWatchlist}
               renderSelectionAction={
                 !collection

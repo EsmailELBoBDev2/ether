@@ -9,15 +9,15 @@ type Source struct {
 
 var posterSources = []struct {
 	Source
-	omdb, mdblist bool
+	catalogue, omdb, mdblist bool
 }{
-	{Source{"tmdb", "TMDB", "TMDB"}, false, true},
-	{Source{"imdb", "IMDb", "IMDb"}, true, true},
-	{Source{"tomatoes", "Rotten Tomatoes critics", "RT"}, true, true},
-	{Source{"popcorn", "Rotten Tomatoes audience", "RT Audience"}, false, true},
-	{Source{"metacritic", "Metacritic", "MC"}, true, true},
-	{Source{"trakt", "Trakt", "Trakt"}, false, true},
-	{Source{"letterboxd", "Letterboxd", "LB"}, false, true},
+	{Source{"tmdb", "TMDB", "TMDB"}, true, false, true},
+	{Source{"imdb", "IMDb", "IMDb"}, false, true, true},
+	{Source{"tomatoes", "Rotten Tomatoes critics", "RT"}, false, true, true},
+	{Source{"popcorn", "Rotten Tomatoes audience", "RT Audience"}, false, false, true},
+	{Source{"metacritic", "Metacritic", "MC"}, false, true, true},
+	{Source{"trakt", "Trakt", "Trakt"}, false, false, true},
+	{Source{"letterboxd", "Letterboxd", "LB"}, false, false, true},
 }
 
 func PosterSources(cfg Settings, catalogue bool) []Source {
@@ -26,8 +26,8 @@ func PosterSources(cfg Settings, catalogue bool) []Source {
 	mdblist := cfg.Enabled && ((cfg.Provider == "mdblist" && cfg.APIKey != "") ||
 		(cfg.BackupProvider == "mdblist" && cfg.BackupAPIKey != ""))
 	out := make([]Source, 0, len(posterSources))
-	for i, src := range posterSources {
-		if (i == 0 && catalogue) || (omdb && src.omdb) || (mdblist && src.mdblist) {
+	for _, src := range posterSources {
+		if (src.catalogue && catalogue) || (omdb && src.omdb) || (mdblist && src.mdblist) {
 			out = append(out, src.Source)
 		}
 	}
@@ -38,6 +38,15 @@ func PosterMark(id string) string {
 	for _, src := range posterSources {
 		if src.ID == id {
 			return src.Mark
+		}
+	}
+	return ""
+}
+
+func CataloguePosterSource() string {
+	for _, src := range posterSources {
+		if src.catalogue {
+			return src.ID
 		}
 	}
 	return ""

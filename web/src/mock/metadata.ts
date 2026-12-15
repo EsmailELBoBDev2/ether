@@ -5,9 +5,30 @@ import {
   type Overlays,
 } from "../pages/metadata/model";
 
+import type { PosterProviderConfig } from "../lib/types";
+import type { PosterSourceRegistry } from "../pages/metadata/PosterProviders";
+import type { RatingSourceRegistry } from "../pages/metadata/RatingBadgeSources";
+
+const mockRatings = [
+  { id: "tmdb", label: "TMDB", mark: "TMDB", value: 8.6, scale: 10 },
+  { id: "imdb", label: "IMDb", mark: "IMDb", value: 8.8, scale: 10 },
+  { id: "tomatoes", label: "Rotten Tomatoes critics", mark: "RT", value: 93, scale: 100 },
+  { id: "popcorn", label: "Rotten Tomatoes audience", mark: "RT Audience", value: 91, scale: 100 },
+  { id: "metacritic", label: "Metacritic", mark: "MC", value: 89, scale: 100 },
+  { id: "trakt", label: "Trakt", mark: "Trakt", value: 86, scale: 100 },
+  { id: "letterboxd", label: "Letterboxd", mark: "LB", value: 4.2, scale: 5 },
+  { id: "plugin:film-society:score", label: "Film Society", mark: "FS", value: 8.4, scale: 10 },
+];
+
 /** Offline editing fixtures. Production previews always use the Go renderer. */
-export function createMetadataMock() {
-  let overlays = normalizeOverlays({ enabled: true, quality: true, ratings: true, size: "small" });
+export function createMetadataMock(posters: () => PosterProviderConfig | undefined) {
+  let overlays = normalizeOverlays({
+    enabled: true,
+    quality: true,
+    ratings: true,
+    size: "small",
+    ratingSources: ["tomatoes", "imdb", "plugin:film-society:score"],
+  });
   let cache: OverlayCacheStats = {
     memoryHits: 142,
     diskHits: 38,
@@ -25,13 +46,13 @@ export function createMetadataMock() {
     inFlight: 0,
   };
   let ratings = {
-    enabled: false,
-    provider: "omdb",
-    apiKey: "",
-    backupProvider: "",
-    backupApiKey: "",
+    enabled: true,
+    provider: "mdblist",
+    apiKey: "[configured]",
+    backupProvider: "omdb",
+    backupApiKey: "[configured]",
     critic: "tomatoes",
-    audience: "imdb",
+    audience: "popcorn",
     missing: "tmdb",
     cacheHours: 168,
   };
@@ -47,6 +68,55 @@ export function createMetadataMock() {
         status,
         headers: { "Content-Type": "application/json" },
       });
+    const ratingSources = () =>
+      mockRatings.filter(
+        ({ id }) =>
+          id === "tmdb" ||
+          id.startsWith("plugin:") ||
+          (ratings.enabled &&
+            [
+              ratings.apiKey && ratings.provider,
+              ratings.backupApiKey && ratings.backupProvider,
+            ].some(
+              (provider) =>
+                provider === "mdblist" ||
+                (provider === "omdb" && ["imdb", "tomatoes", "metacritic"].includes(id)),
+            )),
+      );
+    const defaultOrder = ratings.enabled
+      ? [...new Set([ratings.critic, ratings.audience])]
+      : ["tmdb"];
+    if (path === "/discovery/overlays/rating-sources") {
+      return json({ sources: ratingSources(), defaultOrder } satisfies RatingSourceRegistry);
+    }
+    if (path === "/discovery/overlays/poster-sources") {
+      const cfg = posters();
+      const source = (id: string, label: string, configured: boolean, search = label) => ({
+        id,
+        label,
+        configured,
+        setup: `/services/overview?search=${encodeURIComponent(search)}`,
+      });
+      return json({
+        order: cfg?.order ?? ["owner", "rpdb", "tmdb"],
+        sources: [
+          source("tmdb", "TMDB", true),
+          source("tvdb", "TheTVDB", false),
+          source(
+            "owner",
+            "Your posters",
+            cfg?.ownerEnabled !== false && !!cfg?.assetFolder,
+            "PosterFlow",
+          ),
+          source("postersplus", "PostersPlus", !!cfg?.accounts?.postersplus?.enabled),
+          source("xrdb", "XRDB", !!cfg?.accounts?.xrdb?.enabled),
+          source("betterposters", "BetterPosters", !!cfg?.accounts?.betterposters?.enabled),
+          source("rpdb", "RPDB", !!cfg?.accounts?.rpdb?.enabled),
+          source("custom", "Custom posters", !!cfg?.accounts?.custom?.enabled),
+          source("plugin:film-society", "Film Society", true),
+        ],
+      } satisfies PosterSourceRegistry);
+    }
     if (path === "/discovery/overlays/settings") {
       if (method === "PUT") overlays = normalizeOverlays(body as Overlays);
       return json(overlays);
@@ -128,16 +198,28 @@ export function createMetadataMock() {
       const s = normalizeOverlays(JSON.parse(query.get("settings") || "{}"));
       const sample = path === "/discovery/overlays/sample";
       const landscape = query.get("aspect") === "landscape";
-      const ratingSource = sample ? "IMDB" : "TMDB";
-      const ratingLabel =
-        s.ratingStyle === "combined"
-          ? "8.6"
-          : `${ratingSource} 8.6${s.hideDenominator ? "" : "/10"}`;
+      const available = ratingSources();
+      const selected = (s.ratingSources ?? defaultOrder).flatMap((id) =>
+        available.filter((source) => source.id === id),
+      );
+      const ratingLabels =
+        s.ratingStyle === "combined" && selected.length
+          ? [
+              (
+                selected.reduce((sum, score) => sum + (score.value / score.scale) * 10, 0) /
+                selected.length
+              ).toFixed(1),
+            ]
+          : selected.map(({ mark, value, scale }) =>
+              scale === 100
+                ? `${mark} ${value}%`
+                : `${mark} ${value}${s.hideDenominator ? "" : `/${scale}`}`,
+            );
       const labels = s.enabled
         ? [
             s.status && "NEW SEASON",
             s.quality && sample && "4K · HDR",
-            s.ratings && ratingLabel,
+            ...(s.ratings ? ratingLabels : []),
             s.details && (sample ? "2025 · 48m · TV-14" : "2025 · 120m"),
           ].filter(Boolean)
         : [];
@@ -150,7 +232,7 @@ export function createMetadataMock() {
         );
       }
       const fontSize = s.size === "small" ? 15 : s.size === "large" ? 22 : 18;
-      const y = s.position === "top" ? 28 : 678 - (labels.length > 2 ? 47 : 0);
+      const y = s.position === "top" ? 28 : 678 - (Math.ceil(labels.length / 2) - 1) * 47;
       const badges = labels
         .map(
           (label, i) =>

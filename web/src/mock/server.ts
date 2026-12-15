@@ -3126,7 +3126,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     };
   }
 
-  const metadata = createMetadataMock();
+  const metadata = createMetadataMock(() => state.config.posters);
   const plexWatch = new Map<
     number,
     {

@@ -2,19 +2,25 @@ package overlays
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/ratings"
 )
 
-func (s *Service) ratingSources(ctx context.Context) ([]ratings.Source, error) {
+type ratingSourceRegistry struct {
+	Sources      []ratings.Source `json:"sources"`
+	DefaultOrder []string         `json:"defaultOrder"`
+}
+
+func (s *Service) ratingSources(ctx context.Context) (ratingSourceRegistry, error) {
 	var cfg ratings.Settings
 	if s.o.Ratings != nil {
 		var err error
 		cfg, err = s.o.Ratings.Settings(ctx)
 		if err != nil {
-			return nil, err
+			return ratingSourceRegistry{}, err
 		}
 	}
 	sources := ratings.PosterSources(cfg, s.o.CatalogueRatings == nil || s.o.CatalogueRatings())
@@ -23,7 +29,24 @@ func (s *Service) ratingSources(ctx context.Context) ([]ratings.Source, error) {
 			sources = append(sources, ratings.Source{ID: set.LayerKey, Label: set.Label, Mark: set.RatingMark})
 		}
 	}
-	return sources, nil
+	out := ratingSourceRegistry{Sources: sources, DefaultOrder: []string{}}
+	catalogue := ratings.CataloguePosterSource()
+	slots := []string{""}
+	if cfg.Enabled {
+		slots = []string{cfg.Critic, cfg.Audience}
+	}
+	for _, id := range slots {
+		if id == "" {
+			id = catalogue
+		}
+		for _, source := range sources {
+			if source.ID == id && !slices.Contains(out.DefaultOrder, id) {
+				out.DefaultOrder = append(out.DefaultOrder, id)
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func selectPosterRatings(ids []string, badges []ratings.Badge) []ratings.Badge {

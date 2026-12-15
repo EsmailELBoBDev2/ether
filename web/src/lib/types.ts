@@ -418,6 +418,7 @@ export interface DebridProviderStatus {
 }
 
 export interface PosterProviderConfig {
+  order?: string[];
   assetFolder?: string;
   ownerEnabled?: boolean;
   version?: number;

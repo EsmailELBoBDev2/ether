@@ -41,13 +41,14 @@ func (a *App) posterSources(ctx context.Context) overlays.PosterSources {
 		ownerConfigured = count > 0
 	}
 	if !ownerConfigured {
-		_ = a.db.QueryRowContext(ctx, "SELECT 1 FROM catalog_manual_artwork WHERE kind=? LIMIT 1", frontend.ImagePoster).Scan(&ownerConfigured)
+		var found int
+		ownerConfigured = a.db.QueryRowContext(ctx, "SELECT 1 FROM catalog_manual_artwork WHERE kind=? LIMIT 1", frontend.ImagePoster).Scan(&found) == nil
 	}
 	add("owner", "Your posters", "PosterFlow", ownerConfigured && (p.OwnerEnabled == nil || *p.OwnerEnabled))
 	accounts := p.Accounts.Entries()
 	for _, provider := range []struct{ id, name string }{
 		{"postersplus", "PostersPlus"}, {"xrdb", "XRDB"}, {"betterposters", "BetterPosters"},
-		{"rpdb", "Rating Poster Database"}, {"custom", "Custom posters"},
+		{"rpdb", "RPDB"}, {"custom", "Custom posters"},
 	} {
 		add(provider.id, provider.name, provider.name, accounts[provider.id].Enabled)
 	}

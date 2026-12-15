@@ -65,6 +65,7 @@ import {
 } from "./model";
 import { PosterCanvas, type PreviewMode } from "./PosterCanvas";
 import { PosterFolder } from "./PosterFolder";
+import { RatingBadgeSources } from "./RatingBadgeSources";
 import { PosterProviders } from "./PosterProviders";
 import { StyleRuleDrawer, ruleDisplayName, ruleSummary } from "./StyleRuleDrawer";
 
@@ -708,6 +709,11 @@ export function ArtworkSettings() {
                 </div>
                 {draft.ratings ? (
                   <>
+                    <RatingBadgeSources
+                      order={draft.ratingSources}
+                      disabled={appearanceDisabled}
+                      onChange={(ratingSources) => set({ ratingSources })}
+                    />
                     <div className="metadata-field">
                       <label htmlFor="overlay-rating-layout">{t("Ratings display")}</label>
                       <SearchSelect

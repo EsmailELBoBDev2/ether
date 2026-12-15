@@ -227,7 +227,7 @@ export function RatingSources({
   };
   const providerRow = (
     <SettingsRow
-      forceVisible
+      forceVisible={!keysOnly}
       setting="ratings-provider"
       title={<label htmlFor="ratings-provider">{t("Provider")}</label>}
       description={t(
@@ -265,7 +265,7 @@ export function RatingSources({
   );
   const keyRow = (
     <SettingsRow
-      forceVisible
+      forceVisible={!keysOnly}
       setting="ratings-api-key"
       stacked
       title={<label htmlFor="ratings-key">{t("API key")}</label>}
@@ -305,7 +305,7 @@ export function RatingSources({
           {providerRow}
           {keyRow}
           <SettingsRow
-            forceVisible
+            forceVisible={!keysOnly}
             setting="ratings-backup-provider"
             title={<label htmlFor="ratings-backup">{t("Backup ratings provider")}</label>}
             control={
@@ -334,7 +334,7 @@ export function RatingSources({
           />
           {draft.backupProvider && (
             <SettingsRow
-              forceVisible
+              forceVisible={!keysOnly}
               setting="ratings-backup-api-key"
               stacked
               title={<label htmlFor="ratings-backup-key">{t("Backup API key")}</label>}
@@ -401,7 +401,7 @@ export function RatingSources({
                 ] as const
               ).map(([key, label, hint]) => (
                 <SettingsRow
-                  forceVisible
+                  forceVisible={!keysOnly}
                   key={key}
                   setting={
                     key === "critic" ? "ratings-plex-rating" : "ratings-plex-audience-rating"
@@ -426,7 +426,7 @@ export function RatingSources({
                 />
               ))}
               <SettingsRow
-                forceVisible
+                forceVisible={!keysOnly}
                 setting="ratings-when-missing"
                 title={<label htmlFor="ratings-missing">{t("When a rating is missing")}</label>}
                 control={
@@ -446,7 +446,7 @@ export function RatingSources({
                 }
               />
               <SettingsRow
-                forceVisible
+                forceVisible={!keysOnly}
                 setting="ratings-keep-scores-for"
                 title={<label htmlFor="ratings-cache">{t("Keep scores for")}</label>}
                 description={t("Hours before a title's scores are looked up again.")}

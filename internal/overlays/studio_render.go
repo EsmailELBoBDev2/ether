@@ -1218,8 +1218,12 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 		for _, label := range labels {
 			pw := font.MeasureString(face, label).Ceil() + 2*padX + markerW
 			if x+pw > w-margin {
-				allFit = false
-				break
+				if cfg.RatingSources == nil || pw > maxRowW {
+					allFit = false
+					break
+				}
+				x = margin
+				y += pillH + gap
 			}
 			items = append(items, studioPillItem{
 				text: label,
@@ -1228,6 +1232,12 @@ func (s *Service) planStudioPillRow(w, h int, elements PosterElements, cfg Setti
 			x += pw + gap
 		}
 		face.Close()
+		// Lay out the explicit order from the top of the strip, then anchor
+		// the last row at the bottom of the poster.
+		offset := h - margin - pillH - y
+		for i := range items {
+			items[i].rect = items[i].rect.Add(image.Pt(0, offset))
+		}
 		if len(items) > len(bestItems) {
 			bestItems, bestFS, bestPadX, bestMarker = items, fs, padX, markerW
 		}

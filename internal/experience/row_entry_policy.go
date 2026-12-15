@@ -56,6 +56,8 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 	// together and place conflicting facts for a key in separate batch rounds.
 	byKey := map[core.RatingKey][][]*core.Title{}
 	var batches [][]core.Title
+	var scopedTitles []core.Title
+	scoped := p.Visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(u)
 	checkedCols := map[core.RatingKey]bool{}
 	checkedPls := map[core.RatingKey]bool{}
 	addCol := func(k core.RatingKey) {
@@ -69,6 +71,10 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 		for _, e := range row.Entries {
 			switch e.Kind {
 			case frontend.RowEntryTitle:
+				if scoped && e.Title != nil {
+					scopedTitles = append(scopedTitles, *e.Title)
+					continue
+				}
 				if e.Title == nil || e.Watchlist {
 					continue
 				}
@@ -102,6 +108,9 @@ func (p RowEntryPolicy) PrepareRows(ctx context.Context, u *core.User, rows []fr
 				}
 			}
 		}
+	}
+	if scoped {
+		ctx = p.Visibility.PrepareTitleScope(ctx, u, scopedTitles)
 	}
 	proof := rowEntryBatchProof{viewer: u}
 	if len(batches) > 0 {

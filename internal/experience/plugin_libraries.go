@@ -613,6 +613,8 @@ func (s *Service) readFilterLibraries(ctx context.Context, v *core.User) ([]core
 
 func withoutSectionCheck(vis Visibility) Visibility {
 	vis.SectionFor = nil
+	vis.TitleScope = nil
+	vis.PrepareTitleScope = nil
 	return vis
 }
 
@@ -736,6 +738,10 @@ func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v 
 }
 
 func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.User, titles []core.Title, sectionFor func(core.MediaType) (int, bool), readParents parentTitleReader) (map[core.RatingKey]bool, error) {
+	return s.readLibraryAdmissionBatch(ctx, v, titles, sectionFor, readParents, nil)
+}
+
+func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, titles []core.Title, sectionFor func(core.MediaType) (int, bool), readParents parentTitleReader, admit func(core.RatingKey, core.Library)) (map[core.RatingKey]bool, error) {
 	allowed := make(map[core.RatingKey]bool, len(titles))
 	var readErr error
 	recordError := func(err error) {
@@ -747,6 +753,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 		return allowed, readErr
 	}
 	builtinOK := map[core.MediaType]bool{}
+	builtinLibraries := map[core.MediaType]core.Library{}
 	builtinChecked := map[core.MediaType]bool{}
 	checkBuiltin := func(typ core.MediaType) bool {
 		if builtinChecked[typ] {
@@ -767,6 +774,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 			_, _, pub := s.publishedLibrary(ctx, lib)
 			if pub && lib.Source == core.LibraryBuiltin {
 				builtinOK[typ] = true
+				builtinLibraries[typ] = lib
 				return true
 			}
 		}
@@ -775,11 +783,14 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 
 	var remaining []int
 	for i := range titles {
-		if titles[i].Key.IsPluginKey() || s.IsLocalPersonalKey(titles[i].Key) {
+		if titles[i].Key.IsPluginKey() || titles[i].Key.IsLocalPersonalKey() {
 			continue
 		}
 		if checkBuiltin(titles[i].Type) {
 			allowed[titles[i].Key] = true
+			if admit != nil {
+				admit(titles[i].Key, builtinLibraries[titles[i].Type])
+			}
 		} else {
 			remaining = append(remaining, i)
 		}
@@ -792,7 +803,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 	if len(filterLibs) == 0 {
 		return allowed, readErr
 	}
-	unrestrictedKind := map[core.MediaType]bool{}
+	unrestrictedKind := map[core.MediaType]core.Library{}
 	for _, lib := range filterLibs {
 		rules := lib.Rules
 		if core.IsBuiltinLibrary(lib.ID) {
@@ -803,12 +814,12 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 		}
 		kind := filterMediaType(lib)
 		if len(lib.Sources) == 0 {
-			unrestrictedKind[kind] = true
+			unrestrictedKind[kind] = lib
 			continue
 		}
 		for _, source := range lib.Sources {
 			if kind == core.TypeMovie && source == "tmdb-movies" || kind == core.TypeShow && source == "tmdb-tv" {
-				unrestrictedKind[kind] = true
+				unrestrictedKind[kind] = lib
 				break
 			}
 		}
@@ -823,8 +834,11 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 		if kind == core.TypeEpisode || kind == core.TypeSeason {
 			kind = core.TypeShow
 		}
-		if unrestrictedKind[kind] {
+		if lib, unrestricted := unrestrictedKind[kind]; unrestricted {
 			allowed[t.Key] = true
+			if admit != nil {
+				admit(t.Key, lib)
+			}
 			continue
 		}
 		needMember = append(needMember, idx)
@@ -912,7 +926,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 				members = m
 			}
 		}
-		if (members == nil || membershipErr != nil) && s.d.PluginLibraries != nil {
+		if admit == nil && (members == nil || membershipErr != nil) && s.d.PluginLibraries != nil {
 			membershipErr = nil
 			members = make(map[core.RatingKey]bool, len(unchecked))
 			for _, k := range unchecked {
@@ -924,6 +938,9 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 			}
 		}
 		recordError(membershipErr)
+		if membershipErr != nil {
+			continue
+		}
 		for _, ref := range refs {
 			mKey := ref.targetKey
 			if perChild {
@@ -931,6 +948,9 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 			}
 			if !allowed[ref.titleKey] && (wantType == "" || ref.targetType == wantType) && members[mKey] {
 				allowed[ref.titleKey] = true
+				if admit != nil {
+					admit(ref.titleKey, lib)
+				}
 			}
 		}
 	}

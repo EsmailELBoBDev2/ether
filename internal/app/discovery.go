@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/discovery"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/langfeat"
@@ -22,6 +23,16 @@ import (
 	"time"
 	"unicode"
 )
+
+func discoveryLibraryAllowed(vis experience.Visibility) func(context.Context, *core.User, []core.Title) map[core.RatingKey]bool {
+	return func(ctx context.Context, u *core.User, titles []core.Title) map[core.RatingKey]bool {
+		allowed := make(map[core.RatingKey]bool)
+		for _, title := range vis.TitlesAllowedContext(ctx, u, titles) {
+			allowed[title.Key] = true
+		}
+		return allowed
+	}
+}
 
 func (a *App) buildDiscovery() {
 	a.ratings = ratings.New(a.db, ratings.Options{Sealer: a.cfg, Certification: a.catalog.ApplyProviderCertification, Unrated: a.catalog.UnratedTitles})
@@ -157,6 +168,16 @@ func (a *App) buildDiscovery() {
 	a.discoveryPersonal.HomeLayout = a.personalize
 	a.discoveryPersonal.NotInterested = a.notInterestedSignals
 	a.discoveryPersonal.AllowedFacts = a.safety.TitleFacts
+	a.discoveryPersonal.LibraryAllowed = func(ctx context.Context, u *core.User, titles []core.Title) map[core.RatingKey]bool {
+		protocol := core.Protocol(core.LiveApp(ctx))
+		if protocol == "" {
+			protocol = designerProtocol
+		}
+		vis := frontend.Visibility{Policy: surfaceViewerPolicy{app: a}}
+		deps := a.experienceLibraryDeps(protocol)
+		deps.Visibility = vis
+		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
+	}
 	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), Images: a.images, Allowed: a.safety.Allowed, Ratings: a.ratings, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, Variants: a.artworkVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
 		p, err := a.personalize.Taste(ctx, u)
 		if err != nil {

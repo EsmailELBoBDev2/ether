@@ -36,6 +36,7 @@ type Continue struct {
 	// (absent keys have none); it must agree with NextEpisode.
 	NextEpisodes       func(context.Context, []core.RatingKey) (map[core.RatingKey]*core.Title, error)
 	Visible            func(context.Context, *core.User, *core.Title) bool
+	PrepareVisibility  func(context.Context, *core.User, []core.Title) context.Context
 	PreloadRatings     func(context.Context, *core.User, []core.Title) context.Context
 	SameDayUnavailable func(context.Context, *core.Title) bool
 	GetTitles          func(context.Context, []core.RatingKey) []core.Title
@@ -164,6 +165,9 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 		if c.PreloadRatings != nil {
 			ctx = c.PreloadRatings(ctx, viewer, episodes)
 		}
+		if c.PrepareVisibility != nil {
+			ctx = c.PrepareVisibility(ctx, viewer, episodes)
+		}
 		for _, item := range deck {
 			ep, states := &item.episode, item.state
 			if !c.Visible(ctx, viewer, ep) || c.SameDayUnavailable(ctx, ep) {
@@ -230,6 +234,16 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 			nextStatesRead = true
 		}
 	}
+	firstCtx := ctx
+	if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) {
+		titles := make([]core.Title, 0, len(firstNext))
+		for _, next := range firstNext {
+			if next != nil {
+				titles = append(titles, *next)
+			}
+		}
+		firstCtx = c.PrepareVisibility(ctx, viewer, titles)
+	}
 	for _, h := range recent {
 		if ctx.Err() != nil {
 			break
@@ -249,17 +263,24 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 				}
 			}
 		}
+		orderedCtx := ctx
+		if c.PrepareVisibility != nil && frontend.LibraryRestricted(viewer) && len(ordered) > 0 {
+			orderedCtx = c.PrepareVisibility(ctx, viewer, ordered[:min(32, len(ordered))])
+		}
 		for n := 0; n < 32; n++ {
 			var next *core.Title
 			var nextErr error
+			visibleCtx := ctx
 			if grouped[show] {
 				if n >= len(ordered) {
 					break
 				}
 				next = &ordered[n]
+				visibleCtx = orderedCtx
 			} else {
 				if n == 0 && (firstNextRead || firstNext[current] != nil) {
 					next = firstNext[current]
+					visibleCtx = firstCtx
 				} else {
 					next, nextErr = c.NextEpisode(ctx, current)
 				}
@@ -274,7 +295,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 			if !next.Released.IsZero() && next.Released.After(c.Now()) {
 				break
 			}
-			if !c.Visible(ctx, viewer, next) || c.SameDayUnavailable(ctx, next) {
+			if !c.Visible(visibleCtx, viewer, next) || c.SameDayUnavailable(ctx, next) {
 				break
 			}
 			st, ok := nextStates[next.Key]
@@ -439,6 +460,9 @@ func (c Continue) resumeBatch(ctx context.Context, viewer *core.User, state map[
 	if !unrestricted && c.PreloadRatings != nil {
 		ctx = c.PreloadRatings(ctx, viewer, candidates)
 	}
+	if !unrestricted && c.PrepareVisibility != nil {
+		ctx = c.PrepareVisibility(ctx, viewer, candidates)
+	}
 	// Visibility checks the episode's parent. Preload all parents once, just
 	// as appendNext does for completed episodes, before checking candidates.
 	if c.PrefetchTitles != nil {
@@ -522,6 +546,9 @@ func (c Continue) finishCandidates(ctx context.Context, viewer *core.User, t cor
 	}
 	if !unrestricted && c.PreloadRatings != nil {
 		ctx = c.PreloadRatings(ctx, viewer, titles)
+	}
+	if !unrestricted && c.PrepareVisibility != nil {
+		ctx = c.PrepareVisibility(ctx, viewer, titles)
 	}
 	out := titles[:0]
 	for _, ti := range titles {

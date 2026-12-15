@@ -121,6 +121,9 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 		if stepAside != nil && stepAside.Active() {
 			ranker.fallback = visibility.Visible
 		}
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(req.Viewer) {
+			ctx = personalize.WithCandidateTitlePreparation(ctx, visibility.PrepareTitleScope)
+		}
 		composer := experience.CandidateComposer{Ranker: ranker, Resume: appResumeCandidates{a, libraries, visibility}, Libraries: libraries, Visibility: visibility, Restricted: a.safety.Restricted}
 		return composer.Rows(ctx, req, sit)
 	case frontend.PlacementDetail:
@@ -246,6 +249,8 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		policy = a.safety
 	}
 	visibility := experienceVisibility(policy, cachedGet, filter, sessions, libraries)
+	visibility.TitleScope = surfaceVis.TitleScope
+	visibility.PrepareTitleScope = surfaceVis.PrepareTitleScope
 	visibility.JudgedOnFacts = surfaceVis.JudgedOnFacts
 	if surfaceVis.FilterAvailable == nil && a.availability != nil {
 		visibility.JudgedOnFacts = a.availability.JudgedOnFacts
@@ -336,11 +341,14 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 				source = a.resolver
 			}
 			return experience.SameDayUnavailable(ctx, title, now(), filter, source)
-		}, SectionAllowed: func(u *core.User, kind core.MediaType) bool {
+		}, PrepareVisibility: visibility.PrepareTitleScope,
+		OnError: onError,
+	}
+	if visibility.TitleScope == nil {
+		c.SectionAllowed = func(u *core.User, kind core.MediaType) bool {
 			id, ok := visibility.SectionFor(kind)
 			return !ok || experience.SectionAllowed(u, id)
-		},
-		OnError: onError,
+		}
 	}
 	if a.favorites != nil {
 		c.FavoriteShowsFor = a.favorites.HasTitles

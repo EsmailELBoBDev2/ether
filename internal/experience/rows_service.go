@@ -372,6 +372,9 @@ func (s *RowsService) appendHomeFallback(ctx context.Context, req frontend.RowRe
 	if err != nil {
 		return nil, err
 	}
+	if s.d.PrepareRows != nil && s.d.Visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(req.Viewer) {
+		ctx = s.d.PrepareRows(ctx, req.Viewer, fallback)
+	}
 	for _, row := range filterOfferedRows(fallback, s.d.RowOffered) {
 		if !s.d.AllowRow(ctx, req.Viewer, row) {
 			continue

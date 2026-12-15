@@ -20,6 +20,7 @@ type RowInteractionPolicy struct {
 	Visibility           Visibility
 	Get                  func(context.Context, core.RatingKey) (*core.Title, error)
 	// GetMany supplies the same stored catalogue shows used by AllowEntry.
+	GetScopeTitles      func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	GetMany             func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	AllowEntry          func(context.Context, *core.User, string, string) bool
 	CollectionMembers   func(context.Context, *core.User, core.RatingKey, []core.NeutralEntryRef) bool
@@ -90,7 +91,8 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 		return ctx
 	}
 	seenImp := map[*core.NeutralImpression]bool{}
-	var colKeys, plKeys, cardKeys []core.RatingKey
+	var colKeys, plKeys, cardKeys, scopedKeys []core.RatingKey
+	scoped := p.Visibility.PrepareTitleScope != nil && p.GetScopeTitles != nil && frontend.LibraryRestricted(u)
 	var channelIDs []string
 	showsByView := map[string]map[core.RatingKey]bool{}
 	checkedCols := map[core.RatingKey]bool{}
@@ -108,6 +110,9 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 			continue
 		}
 		seenImp[imp] = true
+		if scoped && imp.Item != 0 {
+			scopedKeys = append(scopedKeys, imp.Item)
+		}
 		if imp.Collection != 0 {
 			addCol(imp.Collection)
 			if _, ok := want[imp.Collection]; !ok {
@@ -119,7 +124,12 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 		for _, entry := range imp.Entries {
 			switch frontend.RowEntryKind(entry.Kind) {
 			case frontend.RowEntryTitle:
-				if p.GetMany != nil && p.Visibility.TitleScope == nil && imp.Placement == string(frontend.PlacementLibrary) && !entry.Watchlist {
+				if scoped {
+					if key, err := core.ParseRatingKey(entry.ID); err == nil {
+						scopedKeys = append(scopedKeys, key)
+					}
+				}
+				if p.GetMany != nil && (p.Visibility.TitleScope == nil || p.Visibility.PrepareTitleScope != nil && !frontend.LibraryRestricted(u)) && imp.Placement == string(frontend.PlacementLibrary) && !entry.Watchlist {
 					if key, err := core.ParseRatingKey(entry.ID); err == nil && key.Kind() == core.KindShow && !key.Allocated() {
 						if showsByView[imp.ViewID] == nil {
 							showsByView[imp.ViewID] = map[core.RatingKey]bool{}
@@ -140,6 +150,14 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 				}
 			}
 		}
+	}
+	if len(scopedKeys) > 0 {
+		titles, _ := p.GetScopeTitles(core.WithCatalogViewer(ctx, u), scopedKeys)
+		items := make([]core.Title, 0, len(titles))
+		for _, title := range titles {
+			items = append(items, title)
+		}
+		ctx = p.Visibility.PrepareTitleScope(ctx, u, items)
 	}
 	pf := rowInteractionPrefetch{viewer: u}
 	if len(showsByView) != 0 {

@@ -459,7 +459,8 @@ type Policy struct {
 type Options struct {
 	// WorkAllowed gates the local Live TV worker. Shared lineup reads remain
 	// available on the serving node when media processing is placed elsewhere.
-	WorkAllowed func() bool
+	WorkAllowed     func() bool
+	PlacedVODSearch func(context.Context, core.SearchRequest, func([]core.Release)) ([]core.Release, error)
 
 	CheckProfilePIN func(context.Context, int64, core.LivePIN) error
 	OperatorPolicy  operatorpolicy.Policy

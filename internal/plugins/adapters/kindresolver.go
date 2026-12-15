@@ -3098,7 +3098,11 @@ func (r *KindResolver) kindstreamDeps(ctx context.Context, rec pluginitems.KindR
 		RangeBasicAuth:      r.rangeBasicAuth(rec.PluginID, true),
 		OpenFile: func(ctx context.Context, src core.PlayableSource) (kindstream.ByteSource, error) {
 			if hk := r.catalog.lookupHostKind(rec.PluginID, rec.KindKey); hk != nil {
-				return openHostFile(hk, src)
+				file, err := openHostFile(hk, src)
+				if err != nil && hk.OpenPlacedFile != nil {
+					return hk.OpenPlacedFile(ctx, src)
+				}
+				return file, err
 			}
 			s := &StreamSources{mgr: r.mgr}
 			resolved, _, err := s.validateLocalFile(ctx, rec.PluginID, src.Path)

@@ -144,7 +144,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		// Claims are still written; they name no installation.
 		log.Warn("debrid: installation id unavailable", "err", installErr)
 	}
-	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
+	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, OpenPlacedProvider: a.openPlacedVOD, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
 		if a.livetv == nil {
 			return nil, core.ErrSourceUnavailable
 		}

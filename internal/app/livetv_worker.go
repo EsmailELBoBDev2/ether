@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/livetv"
+	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/nodewire/outbound"
 )
@@ -43,6 +44,8 @@ type liveTVWorkRequest struct {
 	CatchUp   frontend.CatchUpRequest
 	Access    frontend.SessionAccess
 	Offset    time.Duration
+	Recording frontend.LiveRecordingOptions
+	Series    bool
 	Direct    *frontend.DirectLiveTarget
 }
 
@@ -116,6 +119,11 @@ var liveTVWorkErrors = map[string]error{
 	"pin-required":   core.ErrLivePINRequired,
 	"pin-incorrect":  core.ErrLivePINIncorrect,
 	"catch-up-range": frontend.ErrInvalidCatchUpRange,
+	"dvr-off":        frontend.ErrLiveRecordingOff,
+	"dvr-denied":     frontend.ErrLiveRecordingNotAllowed,
+	"dvr-busy":       frontend.ErrLiveRecordingBusy,
+	"dvr-elsewhere":  frontend.ErrLiveRecordingElsewhere,
+	"dvr-invalid":    frontend.ErrLiveRecordingInvalid,
 }
 
 type liveTVWorkFailure struct {
@@ -161,7 +169,12 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 		return out, err
 	}
 	defer tr.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	timeout := 5 * time.Second
+	switch method {
+	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once":
+		timeout = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	body, err := json.Marshal(input)
 	if err != nil {
@@ -215,6 +228,12 @@ func (a *App) receiveLiveTVWorker(w http.ResponseWriter, r *http.Request, peer n
 			Value any
 			Error *liveTVWorkFailure
 		}{value, liveTVFailure(err)})
+	case path == "vod/search" && r.Method == http.MethodPost:
+		a.servePlacedVODSearch(w, r)
+	case path == "vod/media" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		a.servePlacedVOD(w, r)
+	case strings.HasPrefix(path, "recording/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		a.servePlacedRecording(w, r, strings.TrimPrefix(path, "recording/"))
 	case strings.HasPrefix(path, "owner/livetv/"):
 		http.StripPrefix(liveTVWorkerPath+"owner/livetv", a.liveTVOwnerHandler).ServeHTTP(w, r)
 	case strings.HasPrefix(path, "owner/onair/"):
@@ -263,6 +282,8 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		return l.LiveWindow(ctx, in.ID)
 	case "encoded":
 		return l.LiveVideoEncoded(in.ID)
+	case "owner-stop":
+		return nil, h.Stop(ctx, in.ID, &core.User{IsOwner: true})
 	case "activity":
 		h.NoteClientActivity()
 		return nil, nil
@@ -297,6 +318,32 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 			return nil, core.ErrNotFound
 		}
 		return info, nil
+	case "dvr-once":
+		job, err := a.livetv.DVRRecordProgramme(ctx, u, in.ID)
+		return liveRecording(job), liveRecordError(err)
+	case "dvr-series":
+		rule, err := a.livetv.DVRRecordSeries(ctx, u, in.ID)
+		return liveRecordingRule(rule), liveRecordError(err)
+	case "dvr-cancel":
+		_, err := a.livetv.DVRCancelJob(ctx, u, in.ID)
+		return nil, liveRecordError(err)
+	case "dvr-delete":
+		return nil, liveRecordError(a.livetv.DVRDeleteRule(ctx, u, in.ID))
+	case "dvr-create":
+		if in.Series {
+			rule, created, err := a.livetv.DVRCreateSeries(ctx, u, in.ID, in.Recording)
+			return liveTVRecordingResult{Rule: liveRecordingRule(rule), Created: created}, liveRecordError(err)
+		}
+		job, created, err := a.livetv.DVRCreateOnce(ctx, u, in.ID, in.Recording)
+		return liveTVRecordingResult{Recording: liveRecording(job), Created: created}, liveRecordError(err)
+	case "dvr-update":
+		err := a.livetv.DVRUpdateSubscription(ctx, u, in.ID, in.Series, in.Recording)
+		if errors.Is(err, dvr.ErrRunning) {
+			return nil, frontend.ErrLiveRecordingBusy
+		}
+		return nil, liveRecordError(err)
+	case "dvr-replan":
+		return nil, liveRecordError(a.livetv.DVRReplan(ctx, u))
 	case "read-catch-up":
 		in.Access.Viewer = u
 		info, ok := h.(frontend.CatchUpSessionReader).LibraryCatchUpSession(in.Access, in.ID)
@@ -391,6 +438,7 @@ func (a *App) relayLiveTV(w http.ResponseWriter, r *http.Request, path, rawPath 
 		Transport: tr,
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme, p.Out.URL.Host = endpoint.Scheme, endpoint.Host
+			p.Out.Host = endpoint.Host
 			p.Out.URL.Path, p.Out.URL.RawPath = path, rawPath
 			p.Out.URL.RawQuery = p.In.URL.RawQuery
 			p.Out.Header.Del(liveTVRequestHeader)

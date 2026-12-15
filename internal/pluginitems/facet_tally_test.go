@@ -502,7 +502,16 @@ func TestMigration17BackfillFromPre17Schema(t *testing.T) {
 	}
 
 	// Restore the pre-17 schema used by this fixture.
+	titleGenreRollback := `
+DROP TRIGGER IF EXISTS plugin_title_genres_insert;
+DROP TRIGGER IF EXISTS plugin_title_genres_update;
+DROP TRIGGER IF EXISTS plugin_title_genres_delete;
+`
 	if store.DialectOf(db) == store.Postgres {
+		titleGenreRollback = `
+DROP TRIGGER IF EXISTS plugin_title_genres_sync ON plugin_items;
+DROP FUNCTION IF EXISTS plugin_sync_title_genres();
+`
 		if _, err := db.ExecContext(ctx, `
 DROP TRIGGER plugin_item_search_title ON plugin_items;
 ALTER TABLE plugin_items DROP COLUMN title_fold;
@@ -511,6 +520,9 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 `); err != nil {
 			t.Fatalf("rollback PostgreSQL Unicode search schema: %v", err)
 		}
+	}
+	if _, err := db.ExecContext(ctx, titleGenreRollback); err != nil {
+		t.Fatalf("rollback title genre triggers: %v", err)
 	}
 	for _, stmt := range []string{
 		`DROP TABLE IF EXISTS plugin_item_person_tally`,
@@ -546,9 +558,6 @@ DROP FUNCTION plugin_search_vector(text, tsvector);
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_level`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_field`,
 		`ALTER TABLE plugin_kinds DROP COLUMN person_tally_id`,
-		`DROP TRIGGER IF EXISTS plugin_title_genres_insert`,
-		`DROP TRIGGER IF EXISTS plugin_title_genres_update`,
-		`DROP TRIGGER IF EXISTS plugin_title_genres_delete`,
 		`DROP TABLE IF EXISTS plugin_title_genres`,
 		fmt.Sprintf(`DELETE FROM schema_migrations WHERE component = 'pluginitems' AND version >= 17 AND version NOT IN (%d, %d, %d)`, numericFacetMigrationVersion, numericFacetBatchMigrationVersion, numericFacetGuardMigrationVersion),
 	} {

@@ -578,9 +578,11 @@ func (i *instance) mediaFolders(w http.ResponseWriter, r *http.Request) {
 		mediaBrowserProblem(w, r, http.StatusServiceUnavailable, "Libraries are unavailable.")
 		return
 	}
+	locations := i.libraryLocations(r)
 	items := make([]any, 0, len(views))
 	for _, view := range views {
 		if folder, ok := i.collectionFolder(r, viewer, view); ok {
+			folder["Locations"] = viewLocations(locations, view)
 			items = append(items, folder)
 		}
 	}

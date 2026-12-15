@@ -1217,6 +1217,7 @@ func (i *instance) virtualFolders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	locations := i.libraryLocations(r)
 	result := make([]any, 0, len(views))
 	for _, view := range views {
 		viewNum, err := ids.ParseDecimal(view.ID)
@@ -1234,8 +1235,8 @@ func (i *instance) virtualFolders(w http.ResponseWriter, r *http.Request) {
 			// The library view's collage is that folder, so its item id is the view GUID.
 			entry["PrimaryImageItemId"] = viewID
 		}
-		if i.protocol == "jellyfin" && view.Virtual {
-			entry["Locations"] = []string{}
+		if paths := viewLocations(locations, view); len(paths) > 0 || i.protocol == "jellyfin" && view.Virtual {
+			entry["Locations"] = paths
 		}
 		if ct := mediaBrowserCollectionType(view); ct != "" {
 			entry["CollectionType"] = i.collectionTypeDTO(ct)

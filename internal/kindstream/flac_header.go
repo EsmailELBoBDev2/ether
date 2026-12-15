@@ -1,0 +1,77 @@
+package kindstream
+
+import (
+	"encoding/binary"
+	"math"
+	"strconv"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
+
+// verifiedFLAC uses the range open's existing prefix. Require declared facts
+// and a self-contained header so the normal probe can handle unusual metadata
+// (including cue sheets), missing facts and mismatches.
+func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaInfo {
+	if normalizeMIME(src.MIME) != "audio/flac" || src.SizeApproximate ||
+		src.Size <= 0 || src.Size != size || !isFinitePositive(src.DurationSec) {
+		return nil
+	}
+	if len(head) < 42 || string(head[:4]) != "fLaC" ||
+		head[4]&0x7f != 0 || head[5] != 0 || head[6] != 0 || head[7] != 34 {
+		return nil
+	}
+	packed := binary.BigEndian.Uint64(head[18:26])
+	rate := int(packed >> 44)
+	channels := int(packed>>41&7) + 1
+	depth := int(packed>>36&31) + 1
+	samples := int64(packed & ((1 << 36) - 1))
+	if rate == 0 || rate > 655350 || depth < 4 || samples == 0 {
+		return nil
+	}
+	seconds := float64(samples) / float64(rate)
+	// Plugins may round a duration to the nearest second. Publish the sample
+	// count's duration even when the hint matches within that rounding.
+	if math.Abs(seconds-src.DurationSec) > 0.5 {
+		return nil
+	}
+	last, off := head[4]&0x80 != 0, 42
+	for !last {
+		if off+4 > len(head) {
+			return nil
+		}
+		switch head[off] & 0x7f {
+		case 1, 2, 3, 4, 6: // padding, application, seek table, comments, picture
+		default:
+			return nil
+		}
+		last = head[off]&0x80 != 0
+		length := int(head[off+1])<<16 | int(head[off+2])<<8 | int(head[off+3])
+		off += 4 + length
+		// A final block may extend past the sniff prefix. No other
+		// metadata can follow it, but there must still be audio bytes.
+		if int64(off) >= size {
+			return nil
+		}
+	}
+	if int64(off) >= size {
+		return nil
+	}
+	bitrate := float64(size) * 8 / seconds / 1000
+	if bitrate < 1 || bitrate >= float64(math.MaxInt) {
+		return nil
+	}
+	return &core.MediaInfo{
+		Container:      "flac",
+		Size:           size,
+		FileSize:       size,
+		Duration:       time.Duration(seconds * float64(time.Second)),
+		BitrateKbps:    int(bitrate),
+		ChaptersProbed: true,
+		Streams: []core.StreamInfo{{
+			Type: "audio", Codec: "flac", CodecLongName: "FLAC (Free Lossless Audio Codec)",
+			Channels: channels, SampleRate: rate, BitDepth: depth, BitsPerRawSample: &depth,
+			TimeBase: "1/" + strconv.Itoa(rate),
+		}},
+	}
+}

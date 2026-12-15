@@ -446,3 +446,20 @@ func TestClaimStaleSweepByNode(t *testing.T) {
 		t.Fatalf("states %v", got)
 	}
 }
+
+// PostgreSQL has no single-writer gate to hold open, so production writers on
+// PostgreSQL get claimPostgresWriteTimeout while SQLite stays capped at
+// claimWriteTimeout.
+func TestClaimWriterTimeoutByDialect(t *testing.T) {
+	db := store.OpenTest(t)
+	want := claimWriteTimeout
+	if store.DialectOf(db) == store.Postgres {
+		want = claimPostgresWriteTimeout
+	}
+	if got := claimWriterTimeout(db, claimStatementTimeoutDefault); got != want {
+		t.Fatalf("dialect %v: timeout %v, want %v", store.DialectOf(db), got, want)
+	}
+	if got := claimWriterTimeout(db, claimStatementTimeout); got != claimStatementTimeout {
+		t.Fatalf("dialect %v: test timeout %v, want %v", store.DialectOf(db), got, claimStatementTimeout)
+	}
+}

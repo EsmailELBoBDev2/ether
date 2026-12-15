@@ -173,6 +173,11 @@ const (
 	// dropped one: counted, and its row is at best unclear. A race-detector
 	// build runs SQLite about ten times slower and scales it to match.
 	claimWriteTimeout = 25 * time.Millisecond * raceSlowdown
+	// claimPostgresWriteTimeout bounds one statement on PostgreSQL, where
+	// there is no process-wide single-writer gate to hold open and a
+	// networked round-trip, cold connection, or prune batch can take longer
+	// than claimWriteTimeout.
+	claimPostgresWriteTimeout = 2 * time.Second
 	// claimGateBackoff and claimGateBackoffMax pace the retries of a
 	// statement that found the write gate held: the gate's holders keep it
 	// for milliseconds, so the first retry is soon and the pause doubles up
@@ -229,15 +234,22 @@ type claimWriter struct {
 	beforeWrite func(ctx context.Context) bool
 	// onEnqueue, when set by a test, runs after a statement is queued.
 	onEnqueue func()
-	// timeout bounds one statement once it holds the gate:
-	// claimStatementTimeout when the writer was made.
+	// timeout bounds one statement: claimStatementTimeout on SQLite, or at
+	// least claimPostgresWriteTimeout on PostgreSQL.
 	timeout time.Duration
 }
 
-// claimStatementTimeout is the statement deadline newClaimWriter gives a
-// writer: claimWriteTimeout. Tests that count rows raise it, so that a
-// slow test machine loses no statement to the deadline.
+// claimStatementTimeout is the SQLite statement deadline newClaimWriter gives
+// a writer: claimWriteTimeout. Tests that count rows raise it, so that a slow
+// test machine loses no statement to the deadline.
 var claimStatementTimeout = claimWriteTimeout
+
+func claimWriterTimeout(db *sql.DB, base time.Duration) time.Duration {
+	if store.DialectOf(db) == store.Postgres && base < claimPostgresWriteTimeout {
+		return claimPostgresWriteTimeout
+	}
+	return base
+}
 
 type claimOp struct {
 	kind  string // what the statement does, for the drop counters
@@ -259,7 +271,7 @@ func newClaimWriter(db *sql.DB, log *slog.Logger) *claimWriter {
 		return nil
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &claimWriter{db: db, log: log, ctx: ctx, stop: stop, timeout: claimStatementTimeout}
+	return &claimWriter{db: db, log: log, ctx: ctx, stop: stop, timeout: claimWriterTimeout(db, claimStatementTimeout)}
 }
 
 // enqueue adds op to the queue and returns at once; it never waits for
@@ -359,8 +371,8 @@ func (w *claimWriter) run() {
 // gate: when another writer holds it, the statement stays at the head of
 // this queue and is tried again after a pause, so the claims record never
 // waits ahead of anyone. Once it holds the gate the statement has the
-// writer's timeout (claimWriteTimeout outside tests). Shutdown ends the
-// retries (errClaimAbandoned).
+// writer's timeout (claimWriteTimeout on SQLite, claimPostgresWriteTimeout
+// on PostgreSQL, outside tests). Shutdown ends the retries (errClaimAbandoned).
 func (w *claimWriter) exec(op claimOp) (sql.Result, error) {
 	pause := claimGateBackoff
 	for {

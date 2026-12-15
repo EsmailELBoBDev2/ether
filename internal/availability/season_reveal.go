@@ -505,7 +505,7 @@ func candidateMayMatchEpisode(r core.Release, ep core.Title) bool {
 
 func datedEpisodeCandidate(rel core.Release, ep core.Title) (matches, daily bool) {
 	released := cmp.Or(ep.EpisodeAirDate, ep.Released)
-	date, daily := releaseparse.DailyEpisodeDate(rel.Info, core.SearchRequest{
+	date, daily := releaseparse.ReleaseBroadcastDate(rel, core.SearchRequest{
 		Type: ep.Type, Season: ep.Season, Episode: ep.Episode, Released: released, Anime: ep.IsAnime(),
 	})
 	return daily && releaseparse.DailyEpisodeDateMatches(date, released), daily

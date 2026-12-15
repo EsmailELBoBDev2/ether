@@ -1696,6 +1696,30 @@ func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
 	if err := v.update(ctx, k, "health=?,health_at=?", h, v.Now().Unix()); err != nil {
 		return err
 	}
+	v.healthChanged(ctx, k, h)
+	return nil
+}
+
+func (v *library) MarkHealthIfUnchanged(ctx context.Context, observed Entry, h Health) (bool, error) {
+	var healthAt int64
+	if !observed.HealthAt.IsZero() {
+		healthAt = observed.HealthAt.Unix()
+	}
+	result, err := v.DB.ExecContext(ctx, `UPDATE vault_releases SET health=?,health_at=?
+		WHERE key=? AND dead=0 AND health=? AND health_at=?`,
+		h, v.Now().Unix(), observed.Key, observed.Health, healthAt)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	v.healthChanged(ctx, observed.Key, h)
+	return true, nil
+}
+
+func (v *library) healthChanged(ctx context.Context, k Key, h Health) {
 	v.invalidateSearchProbeCache()
 	if h == HealthDead && v.Events != nil {
 		var kind, titleKey, releaseName string
@@ -1710,7 +1734,6 @@ func (v *library) MarkHealth(ctx context.Context, k Key, h Health) error {
 			Reason:      "health_check_failed",
 		}, events.WithCorrelation(events.Correlation{TitleID: titleKey}))
 	}
-	return nil
 }
 func (v *library) MarkChosen(ctx context.Context, k Key, fp string) error {
 	return v.update(ctx, k, "profile_fp=?", fp)

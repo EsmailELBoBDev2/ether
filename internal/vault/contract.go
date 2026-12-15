@@ -217,6 +217,12 @@ type Store interface {
 	Stats(ctx context.Context) (Stats, error)
 }
 
+// ObservedHealthWriter updates health only if it still matches the entry
+// read before verification. A superseded observation is a successful no-op.
+type ObservedHealthWriter interface {
+	MarkHealthIfUnchanged(ctx context.Context, observed Entry, health Health) (bool, error)
+}
+
 // ReleaseFor turns an index row into a resolver candidate.
 func ReleaseFor(e Entry) core.Release {
 	r := core.Release{

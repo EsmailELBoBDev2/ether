@@ -3039,7 +3039,7 @@ func (s *Service) finishSearch(ctx context.Context, req core.SearchRequest, resu
 func (s *Service) searchCached(ctx context.Context, req core.SearchRequest, fresh bool) (results []core.Release, cached bool, err error) {
 	req.Daily = req.Daily || s.dailyShows.known(req, s.now)
 	defer func() {
-		if err == nil {
+		if err == nil && !cached {
 			s.dailyShows.observe(req, results, s.now)
 		}
 	}()

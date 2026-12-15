@@ -555,3 +555,36 @@ func TestNoteChooserKeepsStrictPinAttribution(t *testing.T) {
 		t.Fatalf("chooser = %q, chosen version = %q", tr.Chooser, tr.ChosenVersion)
 	}
 }
+
+func TestDailyShowSearchLearnsFromMajorityOfSameShowReleases(t *testing.T) {
+	clock := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	req := core.SearchRequest{
+		Type: core.TypeEpisode, ArrTitleKey: core.ShowKey(42), Title: "Friday Night Showcase",
+		Season: 28, Episode: 50, Released: clock,
+	}
+	var cache dailyShowCache
+	dateOne := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E19.2026-05-08.1080p"})
+	dateTwo := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E17.2026-04-24.1080p"})
+	numbered := withParsed(core.Release{Name: "Friday.Night.Showcase.S28E50.1080p"})
+	unrelated := withParsed(core.Release{Name: "Unrelated.Series.2026-12-11.1080p"})
+	cache.observe(req, []core.Release{dateOne, dateOne, numbered, unrelated}, now)
+	if cache.known(req, now) {
+		t.Fatal("duplicate or unrelated dates established a daily naming pattern")
+	}
+	cache.observe(req, []core.Release{dateOne, dateTwo, numbered}, now)
+	next := req
+	next.Episode++
+	next.Released = next.Released.AddDate(0, 0, 7)
+	if !cache.known(next, now) {
+		t.Fatal("the next episode did not inherit the series' daily naming pattern")
+	}
+	next.ArrTitleKey = core.ShowKey(43)
+	if cache.known(next, now) {
+		t.Fatal("daily search hint leaked to another series")
+	}
+	clock = clock.Add(dailyShowTTL)
+	if cache.known(req, now) {
+		t.Fatal("old naming evidence did not expire")
+	}
+}

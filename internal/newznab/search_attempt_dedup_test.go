@@ -41,3 +41,27 @@ func TestDailySearchAttempts(t *testing.T) {
 		t.Errorf("anime query = %v", got)
 	}
 }
+
+func TestKnownDailyPrimaryUsesEachIndexersSupportedDateSearch(t *testing.T) {
+	req := core.SearchRequest{
+		Type: core.TypeEpisode, Title: "Friday Night Showcase", Season: 28, Episode: 50, Daily: true,
+		IDs: core.IDs{TVDB: 42}, Released: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
+	}
+	client := New(config.Indexer{URL: "https://example.invalid/api"}, nil, Options{})
+	caps := &Caps{TVAvail: true, TVParams: []string{"tvdbid", "season", "ep"}}
+	primary := client.primarySearchAttempts(req, caps, searchCatDefault)
+	if len(primary) != 2 || primary[0].Get("season") != "2026" || primary[0].Get("ep") != "12/11" ||
+		primary[1].Get("q") != "Friday Night Showcase 2026.12.11" {
+		t.Fatalf("date-first queries = %v", primary)
+	}
+	primary = client.primarySearchAttempts(req, &Caps{TVDisabled: true}, searchCatDefault)
+	if len(primary) != 1 || primary[0].Get("q") != "Friday Night Showcase 2026.12.11" {
+		t.Fatalf("text-only date query = %v", primary)
+	}
+	for _, query := range client.rescueAttempts(req, caps, false) {
+		if query.Get("season") == "28" && query.Get("ep") == "50" && query.Get("tvdbid") == "42" {
+			return
+		}
+	}
+	t.Fatal("numbered identifier query did not survive in rescue")
+}

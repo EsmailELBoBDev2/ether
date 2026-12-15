@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,16 @@ func TestCustomLibraryHistoryOnClientSurfaces(t *testing.T) {
 	next := seed(77242, "Animation", false)
 	otherResume := seed(77243, "Drama", true)
 	otherNext := seed(77244, "Drama", false)
-	if err := a.state.Flush(ctx); err != nil {
+	flushCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for pending := a.state.PendingWatchWrites(); pending > 0; pending = a.state.PendingWatchWrites() {
+		select {
+		case <-flushCtx.Done():
+			t.Fatalf("watch writes did not drain: %d pending", pending)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := a.state.Flush(flushCtx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.db.ExecContext(ctx, `UPDATE state_watch SET last_viewed_at=? WHERE user_id=? AND rating_key IN (?,?)`,
@@ -120,13 +130,17 @@ func TestCustomLibraryHistoryOnClientSurfaces(t *testing.T) {
 					device := core.Device{ID: "custom-library-history", Product: "TV"}
 					for _, rowCase := range []struct {
 						purpose frontend.RowPurpose
-						want    core.RatingKey
-					}{{frontend.RowContinue, resume.first}, {frontend.RowNextUp, next.second}, {"", 0}} {
+						want    []core.RatingKey
+					}{
+						{frontend.RowContinue, []core.RatingKey{next.second, resume.first}},
+						{frontend.RowNextUp, []core.RatingKey{next.second}},
+						{"", nil},
+					} {
 						rows, err := exp.Rows(ctx, frontend.RowRequest{Viewer: viewer, Device: device, Placement: frontend.PlacementHome, Purpose: rowCase.purpose, Limit: 12})
 						if err != nil {
 							t.Fatal(err)
 						}
-						var titles []core.Title
+						var keys []core.RatingKey
 						for _, row := range rows {
 							for _, item := range row.Entries {
 								if item.Title == nil {
@@ -135,11 +149,11 @@ func TestCustomLibraryHistoryOnClientSurfaces(t *testing.T) {
 								if denied[item.Title.Key] {
 									t.Fatalf("Home row %s exposed %s", row.ID, item.Title.Key)
 								}
-								titles = append(titles, *item.Title)
+								keys = append(keys, item.Title.Key)
 							}
 						}
-						if rowCase.want != 0 {
-							assertOnly(t, titles, rowCase.want)
+						if rowCase.want != nil && !slices.Equal(keys, rowCase.want) {
+							t.Fatalf("Home row %s got %v, want %v", rowCase.purpose, keys, rowCase.want)
 						}
 					}
 					resumed, err := exp.(frontend.LibraryActivity).Resume(ctx, viewer, device, "", nil, 0, 12, false)

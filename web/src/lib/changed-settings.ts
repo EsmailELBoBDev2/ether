@@ -3,9 +3,9 @@ import { api } from "./api";
 import { explainEntry, explainId, explainIds, splitExplainId } from "./explain";
 
 /**
- * Which settings differ from the server's built-in defaults. A setting is
- * comparable when its explain entry has `config` path(s); the live config and
- * `GET /api/config/defaults` are shared by all rows and refreshed after a config save.
+ * Which settings differ from the server's defaults. A setting is comparable
+ * when its explain entry has `config` path(s). The server returns the live
+ * config and its comparison baseline together, and saves refresh both.
  */
 
 function isEmpty(v: unknown): boolean {
@@ -67,17 +67,13 @@ interface Loaded {
 
 let loaded: Loaded | null = null;
 let request: Promise<Loaded> | null = null;
-let defaultsRequest: ReturnType<typeof api.getConfigDefaults> | null = null;
 const listeners = new Set<() => void>();
 
 export function loadChangedSettings(): Promise<Loaded> {
   if (request) return request;
-  defaultsRequest ??= api.getConfigDefaults().catch((error: unknown) => {
-    defaultsRequest = null;
-    throw error;
-  });
-  const pending: Promise<Loaded> = Promise.all([api.getConfig(), defaultsRequest])
-    .then(([config, defaults]) => {
+  const pending: Promise<Loaded> = api
+    .getConfigComparison()
+    .then(({ config, defaults }) => {
       const changed = new Set<string>();
       for (const id of explainIds()) {
         const { scope, key } = splitExplainId(id);
@@ -106,7 +102,6 @@ export function refreshChangedSettings() {
 export function resetChangedSettings() {
   loaded = null;
   request = null;
-  defaultsRequest = null;
   for (const l of listeners) l();
 }
 

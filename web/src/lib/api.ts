@@ -583,6 +583,8 @@ export const api = {
   // ---- Config ---------------------------------------------------------------
   getConfig: async () => (await apiFetch<ConfigResponse>("/config")).config,
   getConfigDefaults: async () => (await apiFetch<ConfigResponse>("/config/defaults")).config,
+  getConfigComparison: () =>
+    apiFetch<{ config: EtherConfig; defaults: EtherConfig }>("/config?include=defaults"),
   getConfigResponse: (includeStreamLimit: boolean) =>
     apiFetch<ConfigResponse>(includeStreamLimit ? "/config?include=streamLimit" : "/config"),
   putConfig: async (config: EtherConfig) =>

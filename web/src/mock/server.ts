@@ -6867,6 +6867,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "GET /config/defaults":
         return json(configDefaults);
       case "GET /config": {
+        if (q.getAll("include").includes("defaults")) {
+          return json({
+            config: state.config,
+            defaults: {
+              ...configDefaults.config,
+              server: {
+                ...configDefaults.config.server,
+                machineIdentifier: state.config.server.machineIdentifier,
+              },
+              plex: {
+                ...configDefaults.config.plex,
+                clientIdentifier: state.config.plex.clientIdentifier,
+              },
+            },
+          });
+        }
         if (q.get("include") !== "streamLimit") return json({ config: state.config });
         const usenetConnections = (state.config.usenet.providers ?? [])
           .filter((provider) => provider.enabled && !provider.backfill)

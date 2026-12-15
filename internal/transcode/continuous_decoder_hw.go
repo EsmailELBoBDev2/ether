@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/lru"
 )
 
 const liveCPUDeinterlace = "bwdif=mode=send_field:deint=interlaced"
@@ -91,62 +90,6 @@ func liveScan(v *core.StreamInfo) string {
 		return "progressive"
 	}
 	return ""
-}
-
-const (
-	slowLiveDecodeReason = "Live video decoding could not keep up"
-	slowLiveDecodeTTL    = 30 * time.Minute
-)
-
-type liveDecodeSpeedKey struct {
-	hardware      *hardwareState // a new detection can retry the device
-	source        decodeKey
-	route, scan   string
-	width, height int
-	output        RawFormat
-}
-
-func liveSpeedKey(st *hardwareState, r DecoderRequest, route string) liveDecodeSpeedKey {
-	v := r.InputVideo
-	if v == nil || v.Codec == "" || v.Width <= 0 || v.Height <= 0 {
-		return liveDecodeSpeedKey{}
-	}
-	scan := liveScan(v)
-	if scan == "" {
-		return liveDecodeSpeedKey{}
-	}
-	return liveDecodeSpeedKey{hardware: st, source: sourceDecodeKey(st.hw, v), route: route, scan: scan,
-		width: v.Width, height: v.Height, output: r.Format}
-}
-
-type liveDecodeSpeeds struct {
-	mu   sync.Mutex
-	slow *lru.Cache[liveDecodeSpeedKey, time.Time]
-}
-
-func (s *liveDecodeSpeeds) wasSlow(key liveDecodeSpeedKey) bool {
-	if key.hardware == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.slow == nil {
-		return false
-	}
-	until, ok := s.slow.Get(key)
-	return ok && time.Now().Before(until)
-}
-
-func (s *liveDecodeSpeeds) remember(key liveDecodeSpeedKey) {
-	if key.hardware == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.slow == nil {
-		s.slow = lru.New(lru.Options[liveDecodeSpeedKey, time.Time]{MaxEntries: 128})
-	}
-	s.slow.Add(key, time.Now().Add(slowLiveDecodeTTL))
 }
 
 func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route string) liveDecodeGraph {

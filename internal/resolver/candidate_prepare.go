@@ -475,7 +475,11 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				}
 			}
 			if !reusedVerdict {
-				healthCtx, cancelHealth := withForegroundHealthDeadline(ctx)
+				minimum := minForegroundHealthCheck
+				if ctx.Value(usenetPlayBudgetKey{}) != nil && !pinned && s.canStartUsenetBeforeFullHealth(ctx, rel) {
+					minimum = max(minUsenetHealthAfterGrab, minimum-v.fetchDuration)
+				}
+				healthCtx, cancelHealth := withHealthDeadline(ctx, minimum)
 				var evidence *core.ReleaseEvidence
 				healthKeys := s.releaseHealth.KeysForObservation(rel)
 				if s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) && s.releaseHealth.Observing() {

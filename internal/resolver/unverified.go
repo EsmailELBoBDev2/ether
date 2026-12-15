@@ -27,6 +27,11 @@ const unverifiedReason = "played unverified after health checks timed out"
 // consumed playStartDeadline.
 const minForegroundHealthCheck = 3 * time.Second
 
+// A foreground NZB can already warm its provider and STAT opening articles
+// during the grab. After a slow grab, reserve time for the confirmed layout
+// and remaining sample without starting a fresh three-second floor.
+const minUsenetHealthAfterGrab = time.Second
+
 // unverifiedPool collects, for one Resolve call, the candidates whose NZB
 // was fetched but whose health check timed out. A congested provider can
 // time out every check while it is still serving articles; when nothing
@@ -44,6 +49,7 @@ type unverifiedPool struct {
 	playDeadline time.Time      // zero for speculative/background resolves
 }
 
+type usenetPlayBudgetKey struct{}
 type unverifiedPoolKey struct{}
 type manualHealthFallbackKey struct{}
 
@@ -200,12 +206,16 @@ func supersedesTimeout(c CandidateTrace) bool {
 // candidate still gets a fair chance to verify after slow discovery).
 // Never extends an earlier parent deadline.
 func withForegroundHealthDeadline(ctx context.Context) (context.Context, context.CancelFunc) {
+	return withHealthDeadline(ctx, minForegroundHealthCheck)
+}
+
+func withHealthDeadline(ctx context.Context, minimum time.Duration) (context.Context, context.CancelFunc) {
 	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
 	if p == nil || p.playDeadline.IsZero() {
 		return ctx, func() {}
 	}
 	cutoff := p.playDeadline
-	if floor := time.Now().Add(minForegroundHealthCheck); cutoff.Before(floor) {
+	if floor := time.Now().Add(minimum); cutoff.Before(floor) {
 		cutoff = floor
 	}
 	if parent, ok := ctx.Deadline(); ok && !parent.After(cutoff) {

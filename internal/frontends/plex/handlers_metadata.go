@@ -724,7 +724,7 @@ func (s *Server) detail(ctx context.Context, pr *Request, t *frontend.Title, chi
 	s.rememberTitle(t)
 	memo := showEpisodes{}
 	ts := []frontend.Title{*t}
-	items := s.renderTitles(ctx, pr, ts, renderOpts{detail: true, media: true, skipLeafCounts: true})
+	items := s.renderTitles(ctx, pr, ts, renderOpts{detail: true, media: true})
 	if len(items) == 0 {
 		return model.Metadata{}
 	}

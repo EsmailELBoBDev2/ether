@@ -266,7 +266,7 @@ func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, s
 	own := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
 	day := date.Format(time.DateOnly)
 	exact := day == req.Released.UTC().Format(time.DateOnly)
-	if numbered && len(info.Seasons) == 0 {
+	if numbered && !numberMatches && len(info.Seasons) == 0 {
 		// A bare number can be cumulative. Use a known absolute count, or
 		// an exact date when a later season has no catalogue count.
 		if req.AbsoluteEpisode > 0 {

@@ -23,6 +23,9 @@ func (a *App) buildPrivateEncoder(cfg config.Config) error {
 	}
 	p.encoder = manager
 	if a.cfg != nil {
+		if a.cluster != nil {
+			a.cfg.SetNotifier(a.cluster)
+		}
 		capacity := p.settings.Capacity
 		a.cfg.Subscribe(func(c config.Config) {
 			manager.UpdateConfig(privateEncoderConfig(c, capacity))

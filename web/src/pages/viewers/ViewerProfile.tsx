@@ -208,6 +208,7 @@ function ViewerProfileBody() {
   usePageTitle(activeViewer ? [t("Viewers"), viewerName(activeViewer), tabTitle, subTitle] : null);
   const setTab = (next: string) => navigate(`/viewers/${id}/${next}`);
   const plexConnected = boot?.plexEnabled !== false;
+  const isPhone = useMediaQuery("(max-width: 767px)");
 
   const refresh = async () => {
     setRefreshing(true);
@@ -277,13 +278,8 @@ function ViewerProfileBody() {
       }
       actions={
         <>
-          {v.profilePinRequired !== undefined && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="hidden md:inline-flex"
-              onClick={() => setDetailsViewer(id)}
-            >
+          {!isPhone && v.profilePinRequired !== undefined && (
+            <Button size="sm" variant="outline" onClick={() => setDetailsViewer(id)}>
               {t("Details")}
             </Button>
           )}
@@ -299,7 +295,7 @@ function ViewerProfileBody() {
             rebuilding={refreshing}
             onPreviewHome={() => setTab("home")}
             onOpenDetails={() => setDetailsViewer(id)}
-            showDetailsInMenu={v.profilePinRequired !== undefined}
+            showDetailsInMenu={isPhone && v.profilePinRequired !== undefined}
           />
         </>
       }

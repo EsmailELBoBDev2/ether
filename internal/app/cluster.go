@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -18,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/onair"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/updater"
 )
 
 // Cluster membership as seen by the plex.tv publisher.
@@ -43,7 +46,7 @@ func (a *App) buildCluster(dialect store.Dialect) error {
 	}
 	server := a.cfg.Get().Server
 	local := cluster.Local{Identity: id, Version: a.opts.Version, Addrs: a.nodeAddrs, Caps: a.nodeCaps, Load: a.nodeLoad,
-		Roles: slices.Clone(server.NodeRoles), InternalAddress: server.InternalAddress,
+		Roles: slices.Clone(server.NodeRoles), InternalAddress: server.InternalAddress, InternalAddressFunc: a.privateInternalAddress,
 		// ProtocolVersion stays zero until a compatible private service is
 		// registered and usable; an address alone is not remote capability.
 		Protocol: a.privateProtocol,
@@ -180,18 +183,26 @@ func (a *App) nodeAddrs(ctx context.Context) []string {
 
 func (a *App) nodeCaps() cluster.Caps {
 	cfg := a.cfg.Get()
-	caps := cluster.Caps{Diagnostics: a.nodeDiagnostics(), Weight: cfg.Server.ClusterWeight, EgressIP: a.egress.get()}
+	caps := cluster.Caps{
+		Weight:                 cfg.Server.ClusterWeight,
+		EgressIP:               a.egress.get(),
+		AcceptRemoteTranscodes: cfg.Transcode.AcceptRemoteTranscodes && !a.autoPrivateLoopbackBlocked(*cfg),
+	}
 	if cfg.Transcode.VideoTranscodingOff() {
 		caps.VideoTranscoding = "off"
 	}
 	if a.transcoder != nil {
 		caps.Transcode, caps.HWAccel = true, a.transcoder.HWAccel().Name
 		caps.HardwareDevices = a.transcoder.HardwareDevices()
+		caps.HardwareEncoderWorking = a.transcoder.WorkingHardwareEncoder()
 	}
 	if a.deployment != nil && a.deployment.encoder != nil {
 		caps.Transcode = true
 		caps.HWAccel = a.deployment.encoder.HWAccel().Name
 		caps.HardwareDevices = a.deployment.encoder.HardwareDevices()
+		if a.transcoder == nil {
+			caps.HardwareEncoderWorking = a.deployment.encoder.WorkingHardwareEncoder()
+		}
 	}
 	caps.Diagnostics = a.nodeDiagnostics()
 	if a.onair != nil {
@@ -201,6 +212,9 @@ func (a *App) nodeCaps() cluster.Caps {
 }
 
 func (a *App) nodeLoad() int {
+	if a.brokerPlayback != nil {
+		return len(a.brokerPlayback.Sessions())
+	}
 	if a.playback == nil {
 		return 0
 	}
@@ -327,15 +341,18 @@ func (a *App) sampleHealth(ctx context.Context) {
 
 // clusterStatus is GET /ether/api/cluster/.
 type clusterStatus struct {
-	SelfRuntime *selfRuntimeStatus `json:"selfRuntime,omitempty"`
-	Engine      string             `json:"engine,omitempty"`
-	Mode        string             `json:"mode"`
-	Self        cluster.Node       `json:"self"`
-	Leader      string             `json:"leader,omitempty"` // leader node ID, when known
-	Epoch       int64              `json:"epoch"`            // this node's leader epoch (0 unless leading)
-	Nodes       []cluster.Node     `json:"nodes"`            // every recorded node, with liveness
-	Health      *cluster.Health    `json:"health,omitempty"`
-	Error       string             `json:"error,omitempty"`
+	SelfRuntime         *selfRuntimeStatus `json:"selfRuntime,omitempty"`
+	Engine              string             `json:"engine,omitempty"`
+	Mode                string             `json:"mode"`
+	Self                cluster.Node       `json:"self"`
+	Leader              string             `json:"leader,omitempty"` // leader node ID, when known
+	Epoch               int64              `json:"epoch"`            // this node's leader epoch (0 unless leading)
+	Nodes               []cluster.Node     `json:"nodes"`            // every recorded node, with liveness
+	Health              *cluster.Health    `json:"health,omitempty"`
+	Error               string             `json:"error,omitempty"`
+	DeploymentManaged   bool               `json:"deploymentManaged,omitempty"`
+	SelfUpdateSupported bool               `json:"selfUpdateSupported,omitempty"`
+	Upgrade             *UpgradeSummary    `json:"upgrade,omitempty"`
 	// Warnings are cluster conditions the owner should act on.
 	Warnings []string `json:"warnings,omitempty"`
 	// Database is this node's shared-database connectivity (clustered
@@ -349,14 +366,16 @@ func (a *App) clusterHandler() http.Handler {
 		st := clusterStatus{Mode: a.cluster.Mode(), Engine: a.dbConfig.Driver, Self: a.cluster.Self(), Epoch: a.cluster.Epoch()}
 		st.Self.Draining = a.nodeDraining()
 		st.SelfRuntime = a.selfRuntimeSnapshot(st.Self)
+		st.DeploymentManaged = a.deployment != nil && !a.deployment.autoManaged
+		st.SelfUpdateSupported = a.updates != nil && a.updates.mgr != nil && a.updates.mgr.Status().Capability == updater.CapabilitySelfApply
 		if a.cfg != nil {
 			st.Self.Caps.Weight = a.cfg.Get().Server.ClusterWeight
 		}
 		// Bounded so the page still answers (with the database state)
 		// while the database is unreachable.
 		nctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
 		nodes, err := a.cluster.AllNodes(nctx)
-		cancel()
 		if err != nil {
 			st.Error = err.Error()
 		}
@@ -368,6 +387,12 @@ func (a *App) clusterHandler() http.Handler {
 			if n.Leader {
 				st.Leader = n.ID
 			}
+		}
+		if a.clustered() && a.db != nil {
+			holder, _ := (&cluster.UpdateLease{DB: a.db, NodeID: st.Self.ID}).Holder(nctx)
+			unknown, _ := store.UnknownApplied(nctx, a.db)
+			summary := ClusterUpgradeSummary(st.Nodes, holder, len(unknown) > 0)
+			st.Upgrade = &summary
 		}
 		if w := egressWarning(st.Nodes); w != "" {
 			st.Warnings = append(st.Warnings, w)
@@ -391,6 +416,7 @@ func (a *App) clusterHandler() http.Handler {
 	})
 	mux.Handle("GET /console", a.clusterConsoleHandler())
 	mux.Handle("/node", a.clusterManageHandler())
+	mux.Handle("DELETE /nodes/{id}", a.removeOfflineNodeHandler())
 	mux.Handle("GET /nodes/{id}/control", a.nodeControlHandler())
 	mux.Handle("GET /nodes/{id}/role-preflight", a.nodeRolePreflightHandler())
 	mux.Handle("POST /nodes/{id}/control", a.nodeControlHandler())
@@ -402,6 +428,56 @@ func (a *App) clusterHandler() http.Handler {
 	mux.Handle("/join-tokens", settings)
 	mux.Handle("/join-tokens/", settings)
 	return mux
+}
+
+func (a *App) removeOfflineNodeHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		fail := func(status int, code string) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code}})
+		}
+		if access, ok := admin.RequestAccess(r.Context()); !ok || !access.Owner {
+			fail(http.StatusUnauthorized, "owner_required")
+			return
+		}
+		if !a.clustered() || a.cfg == nil || !a.cfg.Get().SetupComplete {
+			fail(http.StatusConflict, "not_clustered")
+			return
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		if id == "" || len(id) > 128 {
+			fail(http.StatusBadRequest, "target_required")
+			return
+		}
+		if id == a.cluster.Self().ID {
+			fail(http.StatusConflict, "cannot_remove_self")
+			return
+		}
+		remover, ok := a.cluster.(interface {
+			RemoveOfflineNode(context.Context, string) error
+		})
+		if !ok {
+			fail(http.StatusServiceUnavailable, "membership_unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		err := remover.RemoveOfflineNode(ctx, id)
+		if err != nil {
+			switch {
+			case errors.Is(err, cluster.ErrNodeStillLive):
+				fail(http.StatusConflict, "node_still_live")
+			case errors.Is(err, cluster.ErrNodeNotFound):
+				fail(http.StatusNotFound, "node_not_found")
+			default:
+				fail(http.StatusServiceUnavailable, "membership_unavailable")
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 }
 
 // clusterLoginLock serialises indexer-site logins across nodes, so one

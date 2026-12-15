@@ -180,8 +180,10 @@ export function HealthDrawer({
 }
 
 function HealthDetail({ h, fix, onFollow }: { h: HealthItem; fix: boolean; onFollow: () => void }) {
+  const statusText = h.statusLabel ?? LEVEL_LABEL[h.level];
+  const summary = h.summary && h.summary !== statusText ? h.summary : "";
   // Some items repeat their summary or note as a detail line; say it once.
-  const details = h.details.filter((line) => line !== h.summary && line !== h.note);
+  const details = h.details.filter((line) => line !== summary && line !== h.note);
   return (
     <li>
       <Link
@@ -195,7 +197,9 @@ function HealthDetail({ h, fix, onFollow }: { h: HealthItem; fix: boolean; onFol
             {h.label}
             <LevelBadge level={h.level} label={h.statusLabel} />
           </span>
-          <span className="block text-pretty text-sm text-fg-muted">{h.summary}</span>
+          {summary ? (
+            <span className="block text-pretty text-sm text-fg-muted">{summary}</span>
+          ) : null}
           {h.fill !== undefined ? (
             <span className="mt-1.5 block max-w-xs">
               <Meter

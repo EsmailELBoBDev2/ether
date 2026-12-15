@@ -15,6 +15,7 @@ import { OverflowTabs } from "./OverflowTabs";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { t, tn } from "../i18n";
 import { useFallbackDocumentTitle } from "../lib/document-title";
+import { useMediaQuery } from "../lib/hooks";
 import {
   PageRowsContext,
   setPageExpanded,
@@ -95,7 +96,7 @@ export function PageBand({
 /** The primary tab row, shared by scrolling pages and fixed workspaces. */
 export function PageTabBar({
   actions,
-  overflow = true,
+  overflow,
   scrollRoot,
   onSelect,
   ...props
@@ -104,12 +105,14 @@ export function PageTabBar({
   overflow?: boolean;
   scrollRoot?: RefObject<HTMLElement | null>;
 }) {
+  const isCompact = useMediaQuery("(max-width: 1023px)");
+  const useOverflow = overflow ?? isCompact;
   const root = useRef<HTMLDivElement>(null);
   const select = (key: string) => keepScroll(scrollRoot ?? root, () => onSelect(key));
   return (
     <div ref={root} className="page-tabs flex flex-wrap items-end gap-x-4 gap-y-2">
       <div className="min-w-[min(100%,14rem)] flex-1">
-        {overflow ? (
+        {useOverflow ? (
           <OverflowTabs {...props} onSelect={select} />
         ) : (
           <AppKitSubtabNav {...props} tabs={[...props.tabs]} onSelect={select} />

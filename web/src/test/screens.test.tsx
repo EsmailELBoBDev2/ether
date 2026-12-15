@@ -236,7 +236,8 @@ describe("Overview", () => {
     });
     const attention = await screen.findByRole("region", { name: "Needs attention" }, WAIT);
     expect(within(attention).getByText("Every provider refused the login")).toBeInTheDocument();
-    expect(within(attention).getByRole("link", { name: "Fix" })).toHaveAttribute(
+    expect(within(attention).queryByRole("link", { name: "Fix" })).toBeNull();
+    expect(within(attention).getByRole("link", { name: "Usenet" })).toHaveAttribute(
       "href",
       "/sources/usenet",
     );

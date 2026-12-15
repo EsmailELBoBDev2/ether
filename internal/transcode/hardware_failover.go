@@ -38,6 +38,15 @@ func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
 	f.from, f.reason = hw, reason
 }
 
+// rejectFor excludes hw for this session and records the runtime failure on m,
+// notifying capability listeners immediately if WorkingHardwareEncoder flipped.
+func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string) {
+	f.reject(hw, reason)
+	if m != nil && m.recordHardwareFailure(hw) {
+		go m.notifyChange()
+	}
+}
+
 func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected core.HWAccel, encoder string) {
 	from, reason := f.from, f.reason
 	f.from, f.reason = core.HWAccel{}, ""

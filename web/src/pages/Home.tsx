@@ -476,7 +476,6 @@ export function HealthPanel({
 }) {
   const problems = healthProblems(items);
   const rest = items.filter((h) => !problems.includes(h));
-  const severe = problems.some((h) => h.level === "error");
   return (
     <DashboardPanel
       title={t("Health")}
@@ -495,10 +494,7 @@ export function HealthPanel({
             <section
               role="region"
               aria-label={t("Needs attention")}
-              className={cn(
-                "mb-1.5 rounded-lg p-1",
-                severe ? "bg-danger-subtle" : "bg-warning-subtle",
-              )}
+              className={rest.length ? "mb-1.5 border-b border-border pb-1.5" : undefined}
             >
               <ul className="space-y-0.5">
                 {problems.map((h) => (
@@ -539,11 +535,11 @@ const LEVEL_TONE: Record<HealthItem["level"], string> = {
  * why. The whole row leads to the page that manages it.
  */
 function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
-  const explain = fix || (h.level !== "ok" && h.level !== "off");
+  const statusText = h.statusLabel ?? LEVEL_TEXT[h.level];
+  const summary = h.summary && h.summary !== statusText ? h.summary : "";
+  const explain = (fix || (h.level !== "ok" && h.level !== "off")) && Boolean(summary);
   const showDetails = h.id === "artwork";
-  const more = showDetails
-    ? ""
-    : [explain ? "" : h.summary, ...h.details].filter(Boolean).join("\n");
+  const more = showDetails ? "" : [explain ? "" : summary, ...h.details].filter(Boolean).join("\n");
   return (
     <li
       className="relative rounded-md px-2 py-1 hover:bg-surface-hover max-md:py-2"
@@ -553,7 +549,7 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
         <StatusDot level={h.level} pulse={fix} />
         <Link
           to={h.href}
-          className="shrink-0 text-sm font-medium text-fg after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
+          className="min-w-0 text-sm font-medium text-fg after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
         >
           {h.label}
         </Link>
@@ -565,22 +561,13 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
             />
           ) : null}
         </span>
-        {fix ? (
-          <Link
-            to={h.href}
-            className="relative z-10 shrink-0 text-xs font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
-          >
-            {t("Fix")}
-          </Link>
-        ) : (
-          <span className={cn("shrink-0 text-xs font-medium", LEVEL_TONE[h.level])}>
-            {h.statusLabel ?? LEVEL_TEXT[h.level]}
-          </span>
-        )}
+        <span className={cn("shrink-0 text-xs font-medium", LEVEL_TONE[h.level])}>
+          {statusText}
+        </span>
       </span>
       {explain ? (
         <span className="block text-pretty pl-5 text-xs text-fg-muted [overflow-wrap:anywhere]">
-          {h.summary}
+          {summary}
         </span>
       ) : null}
       {showDetails &&

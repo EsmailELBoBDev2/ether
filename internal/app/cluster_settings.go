@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/braedonsaunders/ether/internal/cluster"
 	"github.com/braedonsaunders/ether/internal/clusterconfig"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -70,6 +71,19 @@ func (a *App) connectClusterHooks() {
 	a.cfg.SetNotifier(a.cluster)
 	a.certs.SetEventBus(a.cluster)
 	a.certs.SetRenewalAllowed(a.cluster.IsLeader)
+	if pg, ok := a.cluster.(*cluster.Postgres); ok {
+		notify := func() {
+			pg.Beat()
+			a.wakePrivateReconcile()
+		}
+		if a.transcoder != nil {
+			a.transcoder.OnChange(notify)
+			a.transcoder.OnSlotChange(notify)
+		}
+		if a.deployment != nil && a.deployment.encoder != nil {
+			a.deployment.encoder.OnChange(notify)
+		}
+	}
 	// In-memory caches follow writes made by other nodes.
 	bus := a.clusterNode()
 	a.users.SetBus(bus)

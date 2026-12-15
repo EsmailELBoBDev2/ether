@@ -89,7 +89,7 @@ export function Drawer({
           bodyClassName ?? "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5",
         )}
         panelClassName={cn(
-          "ether-drawer-panel [&>footer:empty]:hidden [&>footer:has(>div:only-child:empty)]:hidden",
+          "ether-drawer-panel focus:outline-none [&>footer:empty]:hidden [&>footer:has(>div:only-child:empty)]:hidden",
           panelClassName,
         )}
         title={<RecordTitle>{title ?? t("Editor")}</RecordTitle>}

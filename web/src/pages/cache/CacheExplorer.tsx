@@ -13,6 +13,7 @@ import {
 import { ChevronLeft, ChevronRight, File, Film, Pin, Search } from "lucide-react";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { Drawer } from "../../components/Drawer";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { getLocale, localized, t, tn } from "../../i18n";
 import { formatBytes, formatPercent } from "../../lib/format";
@@ -123,20 +124,28 @@ function LibraryFileRow({
   compact,
   busy,
   onClearFile,
+  onSelectFile,
 }: {
   file: LibraryFile;
   compact: boolean;
   busy: boolean;
   onClearFile: ClearFile;
+  onSelectFile?: (file: LibraryFile) => void;
 }) {
   const title = file.name || file.ref;
   const library = file.library || file.libraryKey;
   const identity = (
     <div className="min-w-0">
-      <p className="truncate text-sm font-medium" title={title}>
+      <p
+        className="text-sm font-medium max-md:whitespace-normal max-md:break-words md:truncate"
+        title={title}
+      >
         {title}
       </p>
-      <p className="truncate text-xs text-fg-subtle" title={library}>
+      <p
+        className="text-xs text-fg-subtle max-md:whitespace-normal max-md:break-words md:truncate"
+        title={library}
+      >
         {library}
       </p>
     </div>
@@ -159,21 +168,30 @@ function LibraryFileRow({
   );
   if (compact)
     return (
-      <div role="listitem" className="space-y-2 p-4">
+      <div
+        role="listitem"
+        tabIndex={0}
+        className="cursor-pointer space-y-2 p-4 transition-colors hover:bg-bg-subtle/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        onClick={() => onSelectFile?.(file)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelectFile?.(file);
+          }
+        }}
+      >
         {identity}
         <div className="flex items-center justify-between text-xs">
           <span className="font-medium tabular-nums">{formatBytes(file.size)}</span>
           <span className="text-fg-muted">{dateLabel(file.lastOpen)}</span>
         </div>
-        <div className="flex items-center justify-between">
-          <div className="flex flex-wrap gap-1">
-            {states.map((state) => (
-              <Badge key={state} variant="secondary">
-                {state}
-              </Badge>
-            ))}
-          </div>
-          {action}
+        <div className="flex flex-wrap gap-1">
+          {states.map((state) => (
+            <Badge key={state} variant="secondary">
+              {state}
+            </Badge>
+          ))}
         </div>
       </div>
     );
@@ -224,6 +242,7 @@ export function CacheExplorer({
   const isNarrow = useMediaQuery("(max-width: 639px)");
   const compact = isPhone || isNarrow;
   const selectedId = params.get("release");
+  const [selectedFile, setSelectedFile] = useState<LibraryFile | null>(null);
 
   const openRelease = (id: string | null) =>
     setParams(
@@ -317,6 +336,7 @@ export function CacheExplorer({
                         compact={compact}
                         busy={busy}
                         onClearFile={onClearFile}
+                        onSelectFile={setSelectedFile}
                       />
                     );
                   const r = entry.release;
@@ -382,54 +402,15 @@ export function CacheExplorer({
                           </div>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <div className="flex flex-wrap gap-1">
+                      {pills.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
                           {pills.map((pill) => (
                             <Badge key={pill.label} variant={pill.active ? "default" : "secondary"}>
                               {pill.label}
                             </Badge>
                           ))}
                         </div>
-                        <div
-                          className="ml-auto flex flex-wrap items-center gap-1"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={
-                              r.Pins?.includes("owner")
-                                ? t("Unpin {title}", { title: name })
-                                : t("Pin {title}", { title: name })
-                            }
-                            disabled={busy}
-                            onClick={() => onPin(r.ReleaseID, !r.Pins?.includes("owner"))}
-                          >
-                            <Pin
-                              size={14}
-                              className={
-                                r.Pins?.includes("owner") ? "fill-primary text-primary" : ""
-                              }
-                            />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => void onClear(r.ReleaseID, name, false)}
-                          >
-                            {t("Clear")}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => void onClear(r.ReleaseID, name, true)}
-                          >
-                            {t("Clear & block")}
-                          </Button>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
@@ -666,6 +647,66 @@ export function CacheExplorer({
         onPin={onPin}
         onClear={onClear}
       />
+      <Drawer
+        open={selectedFile !== null}
+        onClose={() => setSelectedFile(null)}
+        size="sm"
+        title={selectedFile ? selectedFile.name || selectedFile.ref : undefined}
+        description={selectedFile ? selectedFile.library || selectedFile.libraryKey : undefined}
+        footer={
+          selectedFile ? (
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy || selectedFile.inUse || selectedFile.retained}
+                onClick={() => {
+                  const file = selectedFile;
+                  onClearFile(file.libraryKey, file.ref, file.name || file.ref);
+                  setSelectedFile(null);
+                }}
+              >
+                {t("Clear")}
+              </Button>
+            </div>
+          ) : undefined
+        }
+      >
+        {selectedFile ? (
+          <dl className="divide-y divide-border text-sm">
+            <div className="flex items-center justify-between gap-4 py-2.5">
+              <dt className="text-fg-muted">{t("Library")}</dt>
+              <dd className="min-w-0 break-words text-right text-fg">
+                {selectedFile.library || selectedFile.libraryKey}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-2.5">
+              <dt className="text-fg-muted">{t("Size")}</dt>
+              <dd className="tabular-nums text-fg">{formatBytes(selectedFile.size)}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-2.5">
+              <dt className="text-fg-muted">{t("Last used")}</dt>
+              <dd className="text-fg">{dateLabel(selectedFile.lastOpen)}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-4 py-2.5">
+              <dt className="text-fg-muted">{t("Status")}</dt>
+              <dd className="flex flex-wrap justify-end gap-1">
+                {(selectedFile.retained || selectedFile.inUse
+                  ? [
+                      ...(selectedFile.retained ? [t("Kept for the library")] : []),
+                      ...(selectedFile.inUse ? [t("In use")] : []),
+                    ]
+                  : [t("Reclaimable")]
+                ).map((state) => (
+                  <Badge key={state} variant="secondary">
+                    {state}
+                  </Badge>
+                ))}
+              </dd>
+            </div>
+          </dl>
+        ) : null}
+      </Drawer>
     </>
   );
 }

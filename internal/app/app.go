@@ -263,7 +263,9 @@ type App struct {
 	dbAvail *store.Availability
 	// draining is set while this node drains before installing an update
 	// (heartbeated; see rolling.go).
-	draining atomic.Bool
+	drainMu     sync.Mutex
+	draining    atomic.Bool
+	drainOwners atomic.Uint32
 	// serving is set once the public listener serves requests and cleared
 	// when Run returns. A full server without a deployment file reports
 	// cluster readiness from it (see fullServerDiagnostics).
@@ -503,12 +505,15 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	started := false
 	defer func() {
 		if !started {
+			a.rollbackPendingRoleChange(err)
 			a.Close()
 			// A restore applied at this start that cannot start puts the
 			// original files back now, with the reason.
 			if a.rollbackUnconfirmed(err) {
 				err = fmt.Errorf("%w: %w", errRestoreRolledBack, err)
 			}
+		} else {
+			a.confirmPendingRoleChange()
 		}
 		if a.built != nil {
 			close(a.built)
@@ -607,6 +612,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		dbCfg = cfg.Database
 	}
 	a.dbConfig = dbCfg
+	a.prepareAutoSpecialistRuntime(cfg, dbCfg)
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
 	}
@@ -633,11 +639,13 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	// retrying cannot fix (bad password, missing database, invalid URL)
 	// still fail at once.
 	var gate store.MigrationGate
+	var selfID string
 	if dbCfg.Clustered() {
 		id, err := cluster.LoadIdentity(opts.DataDir)
 		if err != nil {
 			return nil, fmt.Errorf("cluster: %w", err)
 		}
+		selfID = id.NodeID
 		gate = startupMigrationsGate(id.NodeID, cfg.Database.DeferMigrations, clusterLiveAfter, time.Now)
 	}
 	dbCtx, dbCancel := ctx, func() {}
@@ -653,7 +661,13 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		OnRetry: func(attempt int, wait time.Duration, err error) {
 			if errors.Is(err, store.ErrMigrationDeferred) {
 				a.tracker.Waiting(startup.PhaseWaitingCluster, attempt, wait, err)
-				a.log.Warn("database: waiting before migrating the shared schema", "attempt", attempt, "retry", wait, "reason", err)
+				if dbCfg.Clustered() {
+					a.renewDeferredUpdateLease(dbCtx, dbCfg.URL, selfID, a.opts.Version, err)
+				}
+				a.log.Warn("database: waiting before migrating the shared schema",
+					"attempt", attempt, "retry", wait,
+					"blockingNodes", strings.Join(blockingNodesFromMigrationErr(err), ", "),
+					"reason", err)
 				return
 			}
 			a.tracker.Waiting(startup.PhaseWaitingDatabase, attempt, wait, err)
@@ -758,25 +772,27 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.Close()
 		return nil, startFail(startup.FailCredentialKey, err)
 	}
-	if err := a.migrateCredentialBlobs(ctx); err != nil {
-		a.Close()
-		return nil, fmt.Errorf("convert credential blobs: %w", err)
-	}
-	if a.clustered() {
-		if err := a.attachCluster(ctx, dbCfg.URL); err != nil {
-			a.Close()
-			return nil, err
+	if err := a.withStartupMigrationLock(ctx, func() error {
+		if err := a.migrateCredentialBlobs(ctx); err != nil {
+			return fmt.Errorf("convert credential blobs: %w", err)
+		}
+		if a.clustered() {
+			if err := a.attachCluster(ctx, dbCfg.URL); err != nil {
+				return err
+			}
+			cfg = a.cfg.Read()
+		}
+		if err := a.migrateAppOverrides(); err != nil {
+			return fmt.Errorf("migrate app overrides: %w", err)
 		}
 		cfg = a.cfg.Read()
-	}
-	if err := a.migrateAppOverrides(); err != nil {
+		if err := a.libraries.MigrateConfigRules(ctx, cfg.Catalog.Exclusions, cfg.Catalog.VisibilityDefault); err != nil {
+			return fmt.Errorf("libraries: migrate config rules: %w", err)
+		}
+		return nil
+	}); err != nil {
 		a.Close()
-		return nil, fmt.Errorf("migrate app overrides: %w", err)
-	}
-	cfg = a.cfg.Read()
-	if err := a.libraries.MigrateConfigRules(ctx, cfg.Catalog.Exclusions, cfg.Catalog.VisibilityDefault); err != nil {
-		a.Close()
-		return nil, fmt.Errorf("libraries: migrate config rules: %w", err)
+		return nil, err
 	}
 	// Recheck after the shared settings overlay and override migration, before
 	// constructing services. Role/address settings remain node-local.
@@ -795,6 +811,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	}
 	if a.deployment != nil && !cfg.Server.NodeRoles.FullServer() {
 		if cfg.Server.NodeRoles.Has(config.RoleServer) {
+			if a.deployment.autoManaged {
+				if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
+					return nil, err
+				}
+			}
 			if err := a.buildServerRole(ctx, cfg); err != nil {
 				return nil, err
 			}
@@ -806,6 +827,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 			return a, nil
 		}
 		if cfg.Server.NodeRoles.Has(config.RoleDelivery) {
+			if a.deployment.autoManaged {
+				if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
+					return nil, err
+				}
+			}
 			if err := a.buildDeliveryRole(ctx, cfg); err != nil {
 				return nil, err
 			}
@@ -822,11 +848,17 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 				return nil, err
 			}
 		}
-		if err := a.buildPrivateCredentials(); err != nil {
-			return nil, err
-		}
-		if err := a.buildClusterPlayback(ctx, cfg); err != nil {
-			return nil, err
+		if a.deployment.autoManaged {
+			if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := a.buildPrivateCredentials(); err != nil {
+				return nil, err
+			}
+			if err := a.buildClusterPlayback(ctx, cfg); err != nil {
+				return nil, err
+			}
 		}
 		started = true
 		return a, nil
@@ -849,6 +881,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 }
 
 func (a *App) build(ctx context.Context, cfg config.Config) error {
+	a.prepareAutoPrivateRuntime(ctx)
 	if err := a.buildPrivateCredentials(); err != nil {
 		return err
 	}
@@ -872,7 +905,9 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	if a.safety, err = safety.New(ctx, a.db); err != nil {
 		return fmt.Errorf("safety: %w", err)
 	}
-	if err := a.migrateQualityRules(ctx); err != nil {
+	if err := a.withStartupMigrationLock(ctx, func() error {
+		return a.migrateQualityRules(ctx)
+	}); err != nil {
 		return err
 	}
 	cfg = a.cfg.Read()
@@ -942,6 +977,10 @@ func (a *App) applyConfig(c config.Config) {
 		a.deployment.encoder.UpdateConfig(privateEncoderConfig(c, a.deployment.settings.Capacity))
 		a.deployment.encoder.SetPauseRetention(c.Server.PausedStreamRetention())
 	}
+	if a.deployment != nil && a.deployment.sharedEncoder != nil {
+		a.deployment.sharedEncoder.UpdateConfig(c)
+		a.wakePrivateReconcile()
+	}
 	a.trakt.UpdateConfig(c.Trakt)
 	a.subtitles.UpdateConfig(c.OpenSubtitles)
 	a.subtitles.UpdateSubDL(c.SubDL)
@@ -1009,6 +1048,9 @@ func (a *App) Run(ctx context.Context) error {
 		if roles := a.cfg.Get().Server.NodeRoles; roles.Has(config.RoleServer) || roles.Has(config.RoleDelivery) {
 			return a.runPublicRole(ctx)
 		}
+		if a.deployment.autoManaged {
+			return a.runAutoSpecialist(ctx)
+		}
 		return a.runSpecialist(ctx)
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -1026,7 +1068,7 @@ func (a *App) Run(ctx context.Context) error {
 		return err
 	}
 	a.claimFromEnvironment(ctx)
-	stopPrivate, err := a.startPrivate(ctx)
+	stopPrivate, err := a.startPrivateRuntime(ctx)
 	if err != nil {
 		return err
 	}
@@ -1039,7 +1081,9 @@ func (a *App) Run(ctx context.Context) error {
 		a.log.Warn("startup maintenance hold", "err", holdErr)
 		endHold = func() {}
 	}
-	if err := a.migrateCredentials(ctx); err != nil {
+	if err := a.withStartupMigrationLock(ctx, func() error {
+		return a.migrateCredentials(ctx)
+	}); err != nil {
 		endHold()
 		return fmt.Errorf("convert stored credentials: %w", err)
 	}
@@ -1374,15 +1418,19 @@ func (a *App) housekeeping(ctx context.Context) {
 	if a.cluster.IsLeader() {
 		a.refreshCompatibility(ctx)
 	}
-	_ = a.playback.ReconcilePins(ctx)
+	if a.playback != nil {
+		_ = a.playback.ReconcilePins(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := a.users.FlushSeen(flushCtx); err != nil {
-				a.log.Debug("Plex activity flush deferred to shutdown", "err", err)
+			if a.users != nil {
+				flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				if err := a.users.FlushSeen(flushCtx); err != nil {
+					a.log.Debug("Plex activity flush deferred to shutdown", "err", err)
+				}
+				cancel()
 			}
-			cancel()
 			return
 		case <-receiptTimer.C:
 			if a.support != nil {
@@ -1412,8 +1460,12 @@ func (a *App) housekeeping(ctx context.Context) {
 				lastCompat = time.Now()
 				a.refreshCompatibility(ctx)
 			}
-			_ = a.playback.ReconcilePins(ctx)
-			_ = a.users.FlushSeen(ctx)
+			if a.playback != nil {
+				_ = a.playback.ReconcilePins(ctx)
+			}
+			if a.users != nil {
+				_ = a.users.FlushSeen(ctx)
+			}
 		}
 	}
 }

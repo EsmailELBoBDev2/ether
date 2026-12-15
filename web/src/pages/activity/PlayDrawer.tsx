@@ -836,6 +836,11 @@ export function PlayDrawer({
                   </span>
                 ) : null}
               </Detail>
+              {(!live || !live.cluster) && (p?.transcodeNodeName || p?.transcodeNodeId) ? (
+                <Detail label={t("Transcoding node")}>
+                  {p.transcodeNodeName || p.transcodeNodeId}
+                </Detail>
+              ) : null}
               {live?.bitrateCapSource === "upload_budget" && live.bitrateCapKbps ? (
                 <Detail label={t("Bitrate cap")}>
                   <span>{configuredUploadBudgetLabel(live.bitrateCapKbps)}</span>

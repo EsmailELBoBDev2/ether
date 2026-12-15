@@ -2729,6 +2729,7 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			// Direct play copies existing streams by definition; callers may
 			// pass a zero-value Decision beyond the kind.
 			s.decisionVideoCopy, s.decisionAudioCopy = hasVideo, true
+			s.transcodeNodeID = ""
 		}
 		if d.Kind == core.DecisionRemux || d.Kind == core.DecisionTranscode {
 			s.requiresRemux = false
@@ -2747,6 +2748,28 @@ func (m *Manager) SetDecision(id string, d core.Decision) {
 			}
 		}
 		m.noteDecisionTimeline(s, d)
+		m.emitEvent("update", s, nil)
+	}
+}
+
+// SetTranscodeNode records the cluster node performing transcoding for a live
+// session and emits an update event so snapshots, cluster live sessions, and
+// stats_plays reflect the active transcoding node immediately when a transcode
+// starts or moves on mid-stream recovery.
+func (m *Manager) SetTranscodeNode(playID, nodeID string) {
+	if m == nil || playID == "" {
+		return
+	}
+	s := m.lookup(playID)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	changed := s.transcodeNodeID != nodeID
+	s.transcodeNodeID = nodeID
+	s.mu.Unlock()
+	if changed {
+		m.reg.poke()
 		m.emitEvent("update", s, nil)
 	}
 }

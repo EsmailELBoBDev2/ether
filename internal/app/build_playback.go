@@ -25,7 +25,8 @@ import (
 
 func (a *App) transcodeCPUPercent() float64 {
 	if a.load != nil {
-		return a.load.CPUPercent()
+		cpu, _ := a.load.CurrentLoad()
+		return cpu.Percent
 	}
 	return 0
 }
@@ -47,16 +48,20 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 	// Playback and prefetch.
 	a.playback, err = playback.New(playback.Deps{
 		AwaitingDigitalRelease: a.awaitingDigitalRelease,
-		OpenResolution:         a.openVaultResolution,
-		CheckResolution:        a.checkReleaseResolution,
-		AddonSecrets:           a.deliveryProtectedAddonData,
-		AugmentMedia:           a.enrichSubtitles,
+		QueueVideoLoudness: func(input core.VideoLoudnessInput) {
+			a.loudness.VideoCompleted(input)
+		},
+		OpenResolution:  a.openVaultResolution,
+		CheckResolution: a.checkReleaseResolution,
+		AddonSecrets:    a.deliveryProtectedAddonData,
+		AugmentMedia:    a.enrichSubtitles,
 		NativeProbe: func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
 			return transcode.ProbeSource(ctx, src, src.Size())
 		},
 		NativeTrailer: func(ctx context.Context, src core.MediaSource, info *core.MediaInfo) bool {
 			return transcode.ProbeTrailer(ctx, src, src.Size(), info)
 		},
+		ReadMatroskaTracks:     transcode.ReadMatroskaTracks,
 		Resolver:               a.resolver,
 		Engine:                 playbackEngine(a),
 		Transcoder:             tc,
@@ -312,10 +317,14 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 			}
 			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			log.Warn("recovering failed encoder input", "session", id, "at", at, "err", failure)
+			log.Warn("recovering failed encoder run", "session", id, "at", at, "err", failure)
 			var recoverErr error
 			if a.frontends != nil && a.frontends.broker != nil && a.frontends.broker.HasBinding(id) {
-				recoverErr = a.frontends.broker.Recover(rctx, id, input, at)
+				broker := a.frontends.broker
+				if errors.Is(failure, transcode.ErrStartupOutput) {
+					broker.NoteEncoderStartupFailure(rctx, id, input)
+				}
+				recoverErr = broker.Recover(rctx, id, input, at)
 			}
 			if recoverErr != nil {
 				log.Warn("encoder recovery exhausted", "session", id, "err", recoverErr)

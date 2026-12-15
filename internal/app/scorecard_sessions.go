@@ -211,6 +211,13 @@ func (s scorecardSessionWrapper) ReportProgress(ctx context.Context, a frontend.
 	}
 	return core.ErrNotAvailable
 }
+func (s scorecardSessionWrapper) RetireProfilePlayback(ctx context.Context, access frontend.SessionAccess, id string) error {
+	if retire, ok := s.embeddedScorecardSessions.(frontend.ProfilePlaybackRetirer); ok {
+		return retire.RetireProfilePlayback(ctx, access, id)
+	}
+	return core.ErrNotAvailable
+}
+
 func (s scorecardSessionWrapper) StopPlayback(ctx context.Context, playID string) bool {
 	if rt := s.runtime(); rt != nil {
 		return rt.StopPlayback(ctx, playID)
@@ -225,6 +232,13 @@ func (s scorecardSessionWrapper) StopProtocol(ctx context.Context, protocol fron
 	}
 	return core.ErrNotAvailable
 }
+func (s scorecardSessionWrapper) BeginAuthorizedSubtitleDownload(ctx context.Context, viewer int64, key core.RatingKey) (frontend.CommitSubtitleDownload, error) {
+	if rt, ok := s.embeddedScorecardSessions.(frontend.SubtitleDownloadIntent); ok {
+		return rt.BeginAuthorizedSubtitleDownload(ctx, viewer, key)
+	}
+	return nil, core.ErrNotAvailable
+}
+
 func (s scorecardSessionWrapper) RecordAuthorizedSubtitleIntent(ctx context.Context, viewer int64, key core.RatingKey, manual bool) error {
 	if rt := s.runtime(); rt != nil {
 		return rt.RecordAuthorizedSubtitleIntent(ctx, viewer, key, manual)

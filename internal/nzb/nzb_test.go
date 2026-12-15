@@ -354,6 +354,16 @@ func TestNameFromSubjectRealWorldUnquoted(t *testing.T) {
 			subject: `Concert Recording 2019.mkv - Visit Site.com yEnc (1/50)`,
 			want:    "Concert Recording 2019.mkv",
 		},
+		{
+			name:    "trailing executable token does not override audio extension",
+			subject: `Artist - Track Name.flac - See Sample.js yEnc (1/50)`,
+			want:    "Artist - Track Name.flac",
+		},
+		{
+			name:    "unquoted executable retains its double extension",
+			subject: `Concert Recording 2019.mkv.exe yEnc (1/50)`,
+			want:    "Concert Recording 2019.mkv.exe",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -571,7 +581,7 @@ func TestGroupSetsZSplit(t *testing.T) {
 // part00 set's reposted duplicate into another volume's slot.
 func TestGroupSetsIsRepeatable(t *testing.T) {
 	files := []*File{
-		fileNamed("m.part00.rar", 50), // loses to the larger repost below
+		fileNamed("m.part00.rar", 50), // retained as a separate candidate
 		fileNamed("m.part00.rar", 100),
 		fileNamed("m.part01.rar", 100),
 		fileNamed("m.part02.rar", 100),
@@ -579,7 +589,7 @@ func TestGroupSetsIsRepeatable(t *testing.T) {
 	}
 	order := func() []*File {
 		sets := GroupSets(files)
-		if len(sets) != 1 || !sets[0].Complete() {
+		if len(sets) != 2 || !sets[0].Complete() {
 			t.Fatalf("sets = %+v", sets)
 		}
 		return sets[0].Volumes
@@ -683,8 +693,8 @@ func TestRejectsHostilePartCounts(t *testing.T) {
 		`<nzb><file subject='"x.mkv" yEnc (1/999999)'><segments><segment bytes="100" number="1">a</segment></segments></file></nzb>`,
 		`<nzb><file subject='"x.mkv"'><segments><segment bytes="100" number="999999">a</segment></segments></file></nzb>`,
 	} {
-		if _, err := Parse([]byte(doc)); err == nil {
-			t.Fatal("accepted hostile sparse file")
+		if _, err := Parse([]byte(doc)); !errors.Is(err, ErrTooManyMissingPieces) || !errors.Is(err, ErrInvalid) {
+			t.Fatalf("expected sparse part-count rejection, got %v", err)
 		}
 	}
 }

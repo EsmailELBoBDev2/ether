@@ -51,8 +51,11 @@ type SyncRunResult struct {
 }
 
 type syncWorker struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel          context.CancelFunc
+	done            chan struct{}
+	reindexDeclHash string
+	reindexLibrary  core.LibraryID
+	reindexContext  context.Context
 }
 
 type syncProgress struct {
@@ -407,7 +410,7 @@ func (s *Service) SyncKind(ctx context.Context, pluginID, kindKey string, opts S
 		if nextCursor == "" {
 			nextCursor = state.Cursor
 		}
-		_, syncErr = s.runWriteChunk(runCtx, func(ctx context.Context, tx *sql.Tx) error {
+		_, syncErr = s.runWriteChunk(runCtx, false, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
 			totalAfter, err = countKindItems(ctx, tx, pluginID, kindKey)
 			if err != nil {
@@ -660,7 +663,7 @@ func (s *Service) syncViaChanges(ctx context.Context, caller Caller, rec KindRec
 			}
 			// Advance only after every upsert committed. An interruption before
 			// this write replays the page through the idempotent upsert path.
-			_, err := s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := s.runWriteChunk(ctx, false, func(ctx context.Context, tx *sql.Tx) error {
 				_, err := tx.ExecContext(ctx, "UPDATE plugin_sync_state SET cursor=? WHERE plugin_id=? AND kind_key=?", page.NextCursor, rec.PluginID, rec.KindKey)
 				return err
 			})
@@ -1133,7 +1136,7 @@ func (s *Service) writeMissedWalks(ctx context.Context, pluginID, kindKey string
 			args = append(args, string(core.NewItemRef(pluginID, kindKey, id)))
 		}
 		query := update + ` AND item_ref IN (` + store.Placeholders(end-start) + `)`
-		return s.runWriteChunk(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return s.runWriteChunk(ctx, end-start > 1, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, query, args...)
 			return err
 		})
@@ -1272,13 +1275,9 @@ func (s *Service) walkBrowseTreeStream(ctx context.Context, caller Caller, rec K
 				if r.err != nil {
 					return nil, maxRetry, r.err
 				}
+				req := core.KindBrowseRequest{ParentID: tasks[r.idx].parentExtID, Level: nextLevel}
 				for j := range r.items {
-					if r.items[j].ParentID == "" {
-						r.items[j].ParentID = tasks[r.idx].parentExtID
-					}
-					if r.items[j].Level == "" {
-						r.items[j].Level = nextLevel
-					}
+					plugins.NormalizeKindBrowseItem(req, &r.items[j])
 				}
 				if collectAll {
 					allItems = append(allItems, r.items...)
@@ -1349,12 +1348,7 @@ func (s *Service) fetchAllBrowsePagesStream(ctx context.Context, caller Caller, 
 			return nil, maxRetry, errors.New("The plugin has more library pages than Ether can check in one scan.")
 		}
 		for i := range page.Items {
-			if page.Items[i].Level == "" {
-				page.Items[i].Level = level
-			}
-			if page.Items[i].ParentID == "" && parentID != "" {
-				page.Items[i].ParentID = parentID
-			}
+			plugins.NormalizeKindBrowseItem(req, &page.Items[i])
 		}
 		if onPage != nil && len(page.Items) > 0 {
 			if err := onPage(page.Items); err != nil {
@@ -1398,10 +1392,10 @@ func (s *Service) callSyncRoute(ctx context.Context, caller Caller, pluginID, ki
 	check := func(raw json.RawMessage) error {
 		checked = true
 		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || len(raw) > MaxBrowseBodyBytes || raw[0] != '{' {
+		if len(raw) > MaxBrowseBodyBytes {
 			return plugins.ErrMalformedResponse
 		}
-		return json.Unmarshal(raw, page)
+		return plugins.DecodeKindResponse(raw, page)
 	}
 	resp, err := caller.Call(plugins.WithBackgroundCall(ctx), pluginID, plugins.Request{
 		PluginID:      pluginID,
@@ -1421,8 +1415,7 @@ func (s *Service) callSyncRoute(ctx context.Context, caller Caller, pluginID, ki
 	}
 	// An optional changes feed can declare itself unavailable. A 404 with a
 	// reason is a failed feed, so its diagnostic must reach the owner.
-	if route == "changes" && (resp.Status == http.StatusNotImplemented ||
-		resp.Status == http.StatusNotFound && len(bytes.TrimSpace(resp.Body)) == 0) {
+	if route == "changes" && plugins.KindChangesDeclined(resp) {
 		return true, 0, nil
 	}
 	failure := resp.Failure
@@ -1651,6 +1644,9 @@ func (s *Service) Close() {
 	}
 	if s.playlistIndexDone != nil {
 		<-s.playlistIndexDone
+	}
+	if s.searchUpgradeDone != nil {
+		<-s.searchUpgradeDone
 	}
 	s.workersMu.Lock()
 	var toWait []*syncWorker

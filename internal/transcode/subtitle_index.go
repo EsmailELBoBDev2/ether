@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"io"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/container/ebml"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
 	"github.com/braedonsaunders/ether/internal/subtitles"
@@ -93,56 +93,15 @@ type indexedLine struct {
 // the Matroska index and returns it as WebVTT. codec is the probed codec of
 // that stream; a track that does not match it is not read.
 func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, streamIndex int, codec string) ([]byte, error) {
-	if size <= 0 || streamIndex < 0 || !IsTextSubtitle(codec) {
-		return nil, errNoSubtitleIndex
-	}
-	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
+	track, cues, err := readIndexedTextTrack(ctx, src, size, streamIndex, codec, false)
 	if err != nil {
 		return nil, err
 	}
-	s, segStart, segEnd := layout.source, layout.segmentStart, layout.segmentEnd
-	tracks, cues, targets, scale := layout.tracks, layout.cues, layout.targets, layout.scale
-	track, frame, err := indexedSubtitleTrack(tracks, streamIndex, codec)
-	if err != nil {
-		return nil, err
-	}
-	lines, err := indexedLines(cues, track.number)
-	if err != nil {
-		return nil, err
-	}
-	// mkvmerge records each track's block count in its statistics tags. An
-	// index that lists fewer blocks than the track holds would drop lines.
-	if off, ok := targets[mkvTags]; ok {
-		id, start, stop, err := s.header(off, segEnd)
-		if err != nil {
-			return nil, fmt.Errorf("read subtitle statistics header: %w", err)
-		}
-		if id != mkvTags || stop-start > nativeElementLimit {
-			return nil, errNoSubtitleIndex
-		}
-		tags, err := s.read(start, int(stop-start))
-		if err != nil {
-			return nil, fmt.Errorf("read subtitle statistics: %w", err)
-		}
-		if frames, ok := trackFrameCount(tags, track.uid); ok && frames != uint64(len(lines)) {
-			return nil, errNoSubtitleIndex
-		}
-	}
-	r := &blockReader{ctx: ctx, src: src, size: size, head: s.head, segStart: segStart, track: track.number, frame: frame}
-	// Block reads share the budget already charged for header and index reads.
-	out, err := r.readAll(lines, int64(s.left), subtitleIndexDecodedBytes)
-	if err != nil {
-		return nil, err
-	}
-	cuesOut := make([]subtitles.Cue, 0, len(out))
 	ass := isASSCodecID(track.codecID)
+	cuesOut := cues[:0]
 	cleanedBytes := 0
-	for i, line := range lines {
-		text, ok := out[i], out[i] != nil
-		if !ok {
-			continue
-		}
-		body := strings.ReplaceAll(string(text), "\r\n", "\n")
+	for _, cue := range cues {
+		body := strings.ReplaceAll(cue.Text, "\r\n", "\n")
 		if ass {
 			body = assDialogueText(body)
 		} else {
@@ -156,25 +115,72 @@ func indexedSubtitleVTT(ctx context.Context, src io.ReaderAt, size int64, stream
 		if cleanedBytes > subtitleIndexDecodedBytes {
 			return nil, errNoSubtitleIndex
 		}
+		cue.Text = body
+		cuesOut = append(cuesOut, cue)
+	}
+	if len(cuesOut) == 0 {
+		return nil, errNoSubtitleIndex
+	}
+	vtt, ok := subtext.RenderVTTBounded(cuesOut, subtitleEntryMax)
+	if !ok {
+		return nil, errNoSubtitleIndex
+	}
+	return []byte(vtt), nil
+}
+
+// readIndexedTextTrack keeps authored packet text so the same range reader
+// can feed client WebVTT and burn-in without losing ASS overrides or SRT tags.
+func readIndexedTextTrack(ctx context.Context, src io.ReaderAt, size int64, streamIndex int, codec string, strict bool) (mkvTrack, []subtitles.Cue, error) {
+	if size <= 0 || streamIndex < 0 || !IsTextSubtitle(codec) {
+		return mkvTrack{}, nil, errNoSubtitleIndex
+	}
+	layout, err := readSubtitleIndex(ctx, src, size, subtitleIndexMaxCues)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	s, segStart := layout.source, layout.segmentStart
+	tracks, cues, scale := layout.tracks, layout.cues, layout.scale
+	track, frame, err := indexedSubtitleTrack(tracks, streamIndex, codec)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	lines, err := indexedLines(cues, track.number)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	verdict, err := layout.subtitleIndexVerdict(track.uid, len(lines))
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	if verdict.Fallback != ebml.SubtitleIndexUsable {
+		return mkvTrack{}, nil, errNoSubtitleIndex
+	}
+	r := &blockReader{ctx: ctx, src: src, size: size, head: s.head, segStart: segStart, track: track.number, frame: frame}
+	// Block reads share the budget already charged for header and index reads.
+	out, err := r.readAll(lines, int64(s.left), subtitleIndexDecodedBytes)
+	if err != nil {
+		return mkvTrack{}, nil, err
+	}
+	cuesOut := make([]subtitles.Cue, 0, len(out))
+	for i, line := range lines {
+		if out[i] == nil {
+			continue
+		}
 		start := time.Duration(line.at * scale)
 		dur := time.Duration(r.durations[i] * scale)
 		if dur <= 0 {
 			dur = time.Duration(line.duration * scale)
 		}
 		if dur <= 0 {
+			if strict {
+				return mkvTrack{}, nil, errNoSubtitleIndex
+			}
 			dur = 2 * time.Second
 		}
-		cuesOut = append(cuesOut, subtitles.Cue{Start: start, End: start + dur, Text: body})
-	}
-	if len(cuesOut) == 0 {
-		return nil, errNoSubtitleIndex
+		cuesOut = append(cuesOut, subtitles.Cue{Start: start, End: start + dur, Text: string(out[i])})
 	}
 	sort.SliceStable(cuesOut, func(i, j int) bool { return cuesOut[i].Start < cuesOut[j].Start })
-	vtt, ok := subtext.RenderVTTBounded(cuesOut, subtitleEntryMax)
-	if !ok {
-		return nil, errNoSubtitleIndex
-	}
-	return []byte(vtt), nil
+	return track, cuesOut, nil
 }
 
 type subtitleIndexLayout struct {
@@ -255,6 +261,8 @@ func readSubtitleLayout(ctx context.Context, src io.ReaderAt, size int64, cueLim
 			if tracks, err = load(start, stop, nativeElementLimit); err != nil {
 				return subtitleIndexLayout{}, err
 			}
+		case mkvTags:
+			targets[mkvTags] = off
 		case mkvCues:
 			if cues, err = load(start, stop, int64(cueLimit)); err != nil {
 				return subtitleIndexLayout{}, err
@@ -772,52 +780,21 @@ func assDialogueText(event string) string {
 	return subtitles.ASSDialogueText(fields[8], true)
 }
 
-// trackFrameCount is the NUMBER_OF_FRAMES statistics tag of the track with
-// uid.
-func trackFrameCount(tags []byte, uid uint64) (uint64, bool) {
-	list, ok := mkvNodes(tags)
-	if !ok || uid == 0 {
-		return 0, false
-	}
-	for _, tag := range list {
-		if tag.id != mkvTag {
-			continue
+func (layout subtitleIndexLayout) subtitleIndexVerdict(uid uint64, indexed int) (ebml.SubtitleIndexVerdict, error) {
+	var tags []byte
+	if off, ok := layout.targets[mkvTags]; ok {
+		s := layout.source
+		id, start, stop, err := s.header(off, layout.segmentEnd)
+		if err != nil {
+			return ebml.SubtitleIndexVerdict{}, fmt.Errorf("read subtitle statistics header: %w", err)
 		}
-		fields, ok := mkvNodes(tag.body)
-		if !ok {
-			continue
+		if id != mkvTags || stop-start > ebml.MatroskaTagsMaxSize {
+			return ebml.SubtitleIndexVerdict{}, errNoSubtitleIndex
 		}
-		target := false
-		var frames string
-		for _, f := range fields {
-			switch f.id {
-			case mkvTargets:
-				ts, _ := mkvNodes(f.body)
-				for _, t := range ts {
-					if t.id == mkvTagTrackUID && mkvUint(t.body) == uid {
-						target = true
-					}
-				}
-			case mkvSimpleTag:
-				st, _ := mkvNodes(f.body)
-				var name, value string
-				for _, x := range st {
-					switch x.id {
-					case mkvTagName:
-						name = string(x.body)
-					case mkvTagString:
-						value = string(x.body)
-					}
-				}
-				if name == "NUMBER_OF_FRAMES" {
-					frames = value
-				}
-			}
-		}
-		if target && frames != "" {
-			n, err := strconv.ParseUint(strings.TrimSpace(frames), 10, 64)
-			return n, err == nil
+		tags, err = s.read(start, int(stop-start))
+		if err != nil {
+			return ebml.SubtitleIndexVerdict{}, fmt.Errorf("read subtitle statistics: %w", err)
 		}
 	}
-	return 0, false
+	return ebml.CheckSubtitleIndex(ebml.TrackFrameCounts(tags), uid, indexed), nil
 }

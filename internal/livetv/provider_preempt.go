@@ -25,14 +25,19 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 		return err
 	}
 	account := providerSourceID(c, src)
-	if s.recorder != nil && s.recorder.yieldSession(ctx, 0, map[string]bool{account: true}) {
-		s.preemptIdleProvider(account, c.ID)
-		if err = admit(ctx); !errors.Is(err, ErrProviderBusy) {
-			return err
-		}
-	}
 	entry, lookupErr := s.sourceEntry(ctx, account)
-	if s.preemptIdleProvider(account, c.ID) && ctx.Err() == nil {
+	if account != "" {
+		defer s.inputRelay.taps.preferViewer(account)()
+	}
+	tx, _ := ctx.Value(deviceSwitchKey{}).(*deviceSwitch)
+	if tx != nil && account != "" && tx.dropPrevious(ctx, account) {
+		err = admit(ctx)
+	}
+	if errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.preemptIdleProvider(account, c.ID) {
+		err = admit(ctx)
+	}
+	if errors.Is(err, ErrProviderBusy) && account != "" && lookupErr == nil && tx != nil &&
+		tx.yieldRecording(ctx, viewerCapacity{account: account, entry: entry}) {
 		err = admit(ctx)
 	}
 	if errors.Is(err, ErrProviderBusy) && lookupErr == nil && entry.slotWait > 0 {

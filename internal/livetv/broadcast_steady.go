@@ -156,9 +156,9 @@ func steadyRefusal(info *core.MediaInfo) (string, string) {
 // refused, or refused only because capacity was short at the time.
 func (s *Service) steadyAllowed(ss *session) bool {
 	ss.mu.Lock()
-	c, refused := ss.info.Channel, ss.steadyRefused
+	c, refused, copyFirst := ss.info.Channel, ss.steadyRefused, ss.copyFirst
 	ss.mu.Unlock()
-	if !s.useBroadcast(c) || c.Kind != "iptv" {
+	if copyFirst || !s.useBroadcast(c) || c.Kind != "iptv" {
 		return false
 	}
 	switch refused {
@@ -545,7 +545,7 @@ func (s *Service) cachedInputFormat(ss *session) string {
 
 // reserveDirectViewer moves a tune Steady refused from the channel output's
 // shared stream budget to its own viewer reservation, as any direct session.
-func (s *Service) reserveDirectViewer(u *core.User, caps core.ClientCaps, ss *session) error {
+func (s *Service) reserveDirectViewer(ctx context.Context, u *core.User, caps core.ClientCaps, ss *session) error {
 	limiter, ok := s.o.Playback.(channelLimiter)
 	if !ok {
 		return nil
@@ -557,7 +557,9 @@ func (s *Service) reserveDirectViewer(u *core.User, caps core.ClientCaps, ss *se
 		return nil
 	}
 	limiter.EndChannel(ss.info.ID)
-	if err := limiter.BeginChannel(u, caps, ss.info.ID); err != nil {
+	reserve := func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }
+	tx, _ := ctx.Value(deviceSwitchKey{}).(*deviceSwitch)
+	if err := tx.reserve(ctx, reserve); err != nil {
 		ss.mu.Lock()
 		ss.reserved = false
 		ss.mu.Unlock()

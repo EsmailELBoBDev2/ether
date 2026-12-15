@@ -175,8 +175,16 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			defer span.End()
 		}
 		ctx, stats := store.WithQueryStats(spanCtx)
+		p.mu.Lock()
+		tracing := p.encoder != nil
+		settleTrace := p.settleTrace
+		asyncTrace := p.asyncTrace
+		p.mu.Unlock()
 		if tag := r.Header.Get(PerfTagHeader); tag != "" {
 			ctx = context.WithValue(ctx, perfRequestTag{}, tag)
+			if tracing && settleTrace != nil {
+				stats.TrackAllStatements()
+			}
 		}
 		ctx = catalog.WithReadWaitBudget(ctx, requestProviderWait)
 		if perfTestRequest != nil {
@@ -189,16 +197,16 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		var outcome catalogueOutcome
 		var catalogueTiming *perftrace.CatalogueTiming
 		if catalogueDeadlineRoute(surface, r) {
+			stats.TrackOpenStatements()
 			ctx = context.WithValue(ctx, catalogueOutcomeKey{}, &outcome)
 			ctx, catalogueTiming = perftrace.WithCatalogueTiming(ctx)
+		} else if surface == "plex" && r.Method == http.MethodGet {
+			if id, ok := strings.CutPrefix(r.URL.Path, "/library/metadata/"); ok && id != "" && !strings.Contains(strings.TrimSuffix(id, "/"), "/") {
+				stats.TrackOpenStatements()
+			}
 		}
 		recorder := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		w = recorder
-		p.mu.Lock()
-		tracing := p.encoder != nil
-		settleTrace := p.settleTrace
-		asyncTrace := p.asyncTrace
-		p.mu.Unlock()
 		var details perftrace.Request
 		if tracing {
 			ctx = perftrace.WithRequest(ctx, &details)
@@ -235,6 +243,8 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 		reason := outcome.reason
 		if status == http.StatusServiceUnavailable && reason == "" {
 			switch {
+			case phase == "admission_timeout":
+				reason = "catalogue_busy"
 			case recorder.Header().Get("X-Ether-Media-Error") == "version_preparing":
 				reason = "version_preparing"
 			case errors.Is(ctx.Err(), context.Canceled):
@@ -323,7 +333,8 @@ func finishServerSpan(ctx context.Context, span trace.Span, surface, method stri
 	}
 	perfServerDurationOnce.Do(func() {
 		h, err := telemetry.Meter("ether").Float64Histogram("ether.http.server.duration",
-			metric.WithUnit("s"), metric.WithDescription("Server-side duration of an HTTP request."))
+			metric.WithUnit("s"), metric.WithDescription("Server-side duration of an HTTP request."),
+			metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1, perfSlowRequest.Seconds(), 2.5, 5, 10, 30, 60))
 		if err == nil {
 			perfServerDuration = h
 		}
@@ -379,6 +390,8 @@ func statusClass(status int) string {
 		return "4xx"
 	case status >= http.StatusMultipleChoices:
 		return "3xx"
+	case status >= http.StatusContinue && status < http.StatusOK:
+		return "1xx"
 	default:
 		return "2xx"
 	}
@@ -625,5 +638,9 @@ func summarizeStatement(st store.StatementStat) string {
 	if len(sql) > 160 {
 		sql = textclip.Bytes(sql, 160) + "…"
 	}
-	return sql + " ×" + strconv.FormatInt(st.Count, 10) + " rows=" + strconv.FormatInt(st.Rows, 10) + " " + st.Time.Round(time.Millisecond).String()
+	summary := sql + " ×" + strconv.FormatInt(st.Count, 10) + " rows=" + strconv.FormatInt(st.Rows, 10) + " " + st.Time.Round(time.Millisecond).String()
+	if st.Open != 0 {
+		summary += " in progress"
+	}
+	return summary
 }

@@ -24,6 +24,11 @@ func laneOf(ctx context.Context) lane.Read {
 	return r
 }
 
+func explicitPlayLane(ctx context.Context) bool {
+	r := laneOf(ctx)
+	return r.Lane == lane.Play && r.Marks&lane.MarkExplicitPlay != 0
+}
+
 // addAllowed is mayTrialAdd at an add site, reported to the lane shadow.
 func addAllowed(ctx context.Context, site lane.Site, c lane.Class) bool {
 	allowed, live, asked := trialAdd(ctx)
@@ -39,7 +44,7 @@ func listReadAllowed(ctx context.Context, site lane.Site) bool {
 	return allowed
 }
 
-// fullListRead is !lowPriority(ctx) || mayTrialAdd(ctx), reported.
+// fullListRead is true when the request is foreground or has trial-add permission.
 func fullListRead(ctx context.Context, site lane.Site) bool {
 	if !lowPriority(ctx) {
 		lane.Shadow(site, laneOf(ctx), lane.ListRead, lane.AddOnly, lane.Yes)
@@ -48,9 +53,9 @@ func fullListRead(ctx context.Context, site lane.Site) bool {
 	return listReadAllowed(ctx, site)
 }
 
-// yields is lowPriority at a site that decides whether a caller waits.
+// yields is yieldsToPlay at a site that decides whether a caller waits.
 func yields(ctx context.Context, site lane.Site, c lane.Class) bool {
-	low := lowPriority(ctx)
+	low := yieldsToPlay(ctx)
 	shadowWait(site, laneOf(ctx), c, low)
 	return low
 }
@@ -74,7 +79,7 @@ func kindClass(kind string) lane.Class {
 	switch kind {
 	case config.DebridRealDebrid, config.DebridAllDebrid, config.DebridDebridLink:
 		return lane.AddOnly
-	case config.DebridTorBox, config.DebridOffcloud:
+	case config.DebridTorBox, config.DebridTorrin, config.DebridOffcloud:
 		return lane.CacheChecked
 	case config.DebridPremiumize:
 		return lane.NoItem
@@ -93,7 +98,7 @@ func (e *entry) laneClass() lane.Class { return kindClass(e.config().Kind) }
 // gates. Each provider has its own add path.
 func addClass(path string) lane.Class {
 	switch path {
-	case "/torrents/createtorrent", "/cloud":
+	case "/torrents/createtorrent", torrinJobsPath, torrinUploadPath, "/cloud":
 		return lane.CacheChecked
 	case "/transfer/create":
 		return lane.NoItem
@@ -125,11 +130,16 @@ func onDemandOpen(ctx context.Context, rel core.Release) (bool, lane.Read) {
 	return allowed, r
 }
 
-// searchHintsAllowed reports the search-time cache-hint ask; a charged ask
-// is the quota budget's grant.
-func searchHintsAllowed(ctx context.Context, ask, charged bool) bool {
+// searchHintsRead is the search-time cache-hint gate's view of the request.
+func searchHintsRead(ctx context.Context) lane.Read {
 	r := laneOf(ctx)
-	r.Granted = ask && charged
-	lane.Shadow(lane.SiteHintsSearch, r, lane.SearchHints, lane.PluginProvider, lane.Bool(ask))
-	return ask
+	r.CachedOnly = core.CachedIndexerSearch(ctx) || isAnalysisRead(ctx)
+	return r
+}
+
+func searchHintsAllowed(ctx context.Context) bool {
+	r := searchHintsRead(ctx)
+	decision := lane.Decide(r, lane.SearchHints, lane.PluginProvider)
+	lane.Shadow(lane.SiteHintsSearch, r, lane.SearchHints, lane.PluginProvider, decision)
+	return decision == lane.Yes
 }

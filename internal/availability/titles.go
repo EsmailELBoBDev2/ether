@@ -26,6 +26,7 @@ type NewRelease struct {
 }
 
 func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
+	ctx = WithDiscoveryMemo(ctx)
 	input := s.snapshotFor(ctx)
 	cfg := input.availability
 	movies, _, err := s.recent(ctx, hiddenMovies, input)
@@ -64,7 +65,7 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 	evidence := s.evidenceSources(ctx, movies)
 	out := make([]NewRelease, 0, len(movies))
 	for _, t := range movies {
-		if !evidenceWindow(t, s.now(), cfg) || !t.IsReleased(s.now()) {
+		if !evidenceWindow(t, input.now, cfg) || !t.IsReleased(input.now) {
 			continue
 		}
 		row := NewRelease{Key: t.Key.String(), Title: t.Title, Year: t.Year, Poster: posterURL(t.PosterPath), Theatrical: t.Released.Unix()}
@@ -73,15 +74,16 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		}
 		check, _ := s.titleCheck(ctx, t.Key)
 		state := check.state
-		if !check.next.IsZero() && check.state != "" {
-			row.NextCheck = check.next.Unix()
-		}
 		row.Reason = check.reason
 		src := evidence[t.Key]
 		switch {
+		case visible[t.Key] && src == searchEvidenceSource:
+			row.Code = "search"
 		case visible[t.Key] && src != "":
 			row.Code = "playable"
 			row.Source = src
+		case visible[t.Key] && input.usesReleaseDate(t.Type):
+			row.Code = "release_date"
 		case visible[t.Key]:
 			row.Code = "playable"
 			row.Source = "date"
@@ -90,7 +92,7 @@ func (s *Service) NewReleases(ctx context.Context) ([]NewRelease, error) {
 		case theatrical[t.Key]:
 			row.Code = "theatrical"
 		default:
-			row.Code = "searching"
+			row.Code = "waiting"
 		}
 		out = append(out, row)
 	}

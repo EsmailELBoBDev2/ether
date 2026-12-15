@@ -154,7 +154,7 @@ func (s *Session) ServeManifest(w http.ResponseWriter, r *http.Request) {
 			idle := (s.cur == nil || s.cur.finished) && !s.pendingStart && !s.headerRecovering && !s.retryRecovering && !s.skipProbing
 			if idle && !restarted && !complete && (len(s.rungs) <= 1 || s.info.Duration <= 0 || s.liveInput) {
 				restarted = true
-				if err := s.startRunForLocked(s.lastReq, s.failures > 0, "dash manifest"); err == nil {
+				if err := s.startRunForContextLocked(r.Context(), s.lastReq, s.failures > 0, "dash manifest"); err == nil {
 					idle = false
 				}
 			}
@@ -323,7 +323,7 @@ func (s *Session) collectDASH(r *run, exited bool) {
 	eof := !skip && exited && !stopped && r.proc.Err() == nil
 	publishCap := -1
 	if !exited && !s.archiveInput && s.cur == r && s.m != nil && (s.m.opts.maxAhead > 0 || s.speculative) && s.info.Duration > 0 && s.segDur > 0 {
-		publishCap = s.lastReq + s.aheadLimit() + 1
+		publishCap = s.encoderPlayheadLocked() + s.aheadLimit() + 1
 		if publishCap < r.startSeg {
 			publishCap = r.startSeg
 		}

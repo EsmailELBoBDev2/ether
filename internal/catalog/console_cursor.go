@@ -55,10 +55,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 	} else if q.AfterKey != 0 {
 		columns := make([]string, len(specs))
 		for i, s := range specs {
-			columns[i] = sortColumn("t", s.Sort)
-			if i == 0 && s.Sort == core.SortAdded {
-				columns[i] = "CASE WHEN t.type='show' THEN t.show_added_ts ELSE t.released_ts END"
-			}
+			columns[i] = browseSortColumn("t", q.Filter.Type, s.Sort)
 		}
 		after = make([]any, len(columns))
 		dest := make([]any, len(columns))
@@ -85,10 +82,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 		columns := make([]string, len(specs))
 		orders := make([]string, len(specs))
 		for i, s := range specs {
-			columns[i] = sortColumn("t", s.Sort)
-			if i == 0 && s.Sort == core.SortAdded && typ == core.TypeShow {
-				columns[i] = "t.show_added_ts"
-			}
+			columns[i] = browseSortColumn("t", typ, s.Sort)
 			dir := "ASC"
 			if s.Desc {
 				dir = "DESC"
@@ -100,10 +94,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 			if rankOnly(where) {
 				from, columns[0] = "catalog_rank t", "t.rk"
 			} else {
-				from, columns[0] = "catalog_rank r CROSS JOIN catalog_titles t ON t.key=r.key", "r.rk"
-				if store.DialectOf(c.db) == store.Postgres {
-					from = "catalog_rank r JOIN catalog_titles t ON t.key=r.key"
-				}
+				from, columns[0] = "catalog_rank r"+c.orderedJoin()+"catalog_titles t ON t.key=r.key", "r.rk"
 				where += " AND r.type='" + string(typ) + "' AND r.browsable=1 AND r.adult=0"
 			}
 			orders[0] = columns[0] + " ASC"
@@ -186,7 +177,7 @@ func (c *Catalog) consoleCursorPage(ctx context.Context, q core.BrowseQuery) (co
 		items = []core.Title{}
 	}
 	if q.Sort == core.SortAdded {
-		if err := applyAirAddedTimes(ctx, c.db, items, c.now()); err != nil {
+		if err := c.applyAirAddedTimes(ctx, items, c.now()); err != nil {
 			return core.Page{}, err
 		}
 	}

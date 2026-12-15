@@ -61,22 +61,94 @@ func (s *Server) pageUsesSuggestionSlots(ctx context.Context, pr *Request, secti
 }
 
 func capHubCards(row model.Hub, count int) model.Hub {
-	if len(row.Metadata) <= count {
+	total := len(row.Metadata) + len(row.Directory)
+	if total <= count {
 		return row
 	}
-	if !row.More {
-		row.TotalSize = model.Ptr(len(row.Metadata))
+	if row.TotalSize == nil && !row.More {
+		row.TotalSize = model.Ptr(total)
 	}
-	last := 0
-	row, _ = keepHubMetadata(row, func(model.Metadata) bool {
-		last++
-		return last <= count
-	})
+	if len(row.Metadata) > count {
+		detailKey := row.HubKey
+		last := 0
+		row, _ = keepHubMetadata(row, func(model.Metadata) bool {
+			last++
+			return last <= count
+		})
+		if !strings.HasPrefix(detailKey, "/library/metadata/") {
+			row.HubKey = detailKey
+		} else if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
+			row.HubKey = pageableHubKey(row.HubKey, row.Key)
+		}
+	}
+	directories := count - len(row.Metadata)
+	if len(row.Directory) > directories && row.Type == "collection" && row.Key == "" {
+		row.Key = collectionCardPageKey(rowHubID(row.HubIdentifier))
+		row.HubKey = row.Key
+	}
+	row.Directory = row.Directory[:directories]
+	row.Size = count
 	row.More = true
-	if row.HubKey != "" && !strings.Contains(row.HubKey, "?") {
-		row.HubKey = pageableHubKey(row.HubKey, row.Key)
-	}
 	return row
+}
+
+type homeHubSelection struct {
+	identifiers   map[string]bool
+	onlyTransient bool
+}
+
+func selectHomeHubs(q url.Values) homeHubSelection {
+	selection := homeHubSelection{onlyTransient: q.Get("onlyTransient") == "1"}
+	if ids := q["identifier"]; len(ids) > 0 {
+		selection.identifiers = make(map[string]bool)
+		for _, value := range ids {
+			for _, id := range strings.Split(value, ",") {
+				selection.identifiers[id] = true
+			}
+		}
+	}
+	return selection
+}
+
+func (s homeHubSelection) keep(id string, aliases ...string) bool {
+	if s.onlyTransient && !transientHomeHub(id) && !slices.ContainsFunc(aliases, transientHomeHub) {
+		return false
+	}
+	if s.identifiers == nil || homeHubSelected(s.identifiers, id) {
+		return true
+	}
+	return slices.ContainsFunc(aliases, func(alias string) bool {
+		return alias != "" && s.identifiers[alias]
+	})
+}
+
+// Transient Plex rows track additions to the library or playback state.
+// Match producer identities so scoped and client-specific projections agree.
+func transientHomeHub(id string) bool {
+	id = rowHubID(id)
+	switch id {
+	case "home.continue", "home.ondeck", movedContinueHubID, "continueWatching", "tv.upnext", "catchup.recentlyaired":
+		return true
+	}
+	kind, _, _ := strings.Cut(producerStem(id), ".")
+	return kind == "recentlyadded" || kind == "inprogress" || kind == "recentlyviewed"
+}
+
+func finalizeHomeHubs(pr *Request, mc *model.MediaContainer, count int, keep func(model.Hub) bool) {
+	if keep != nil {
+		mc.Hub = slices.DeleteFunc(mc.Hub, func(row model.Hub) bool { return !keep(row) })
+	}
+	for i, row := range mc.Hub {
+		mc.Hub[i] = capHubCards(row, count)
+	}
+	if pr.HasPage {
+		total := len(mc.Hub)
+		lo, hi := pr.window(total)
+		mc.TotalSize = model.Ptr(total)
+		mc.Offset = model.Ptr(lo)
+		mc.Hub = mc.Hub[lo:hi]
+	}
+	mc.Size = len(mc.Hub)
 }
 
 // plexSplitContinueTV identifies the official TV apps observed assembling
@@ -331,20 +403,14 @@ func presentHub(h model.Hub, row frontend.NeutralHomeRow) model.Hub {
 		h.HubKey = shelfPresentationValue(h.HubKey, rankedShelfParam, "0")
 	}
 	h.RankedTop10 = p.Numbered
+	h.CleanBackdrop = p.CleanBackdrop
 	h.Library = int64(p.Library)
+	h.ExplicitLibrary = p.ExplicitLibrary
 	h.Layout = p.Layout
 	// An inherited landscape card can also appear on a native hero row.
 	// Keep the hero when the owner hasn't picked a different row layout.
 	if p.Card == "landscape" && (h.Layout == frontend.RowStyleStandard || h.Layout == "" && h.Style != "hero") {
 		h.Layout = frontend.RowStyleWide
-	}
-	if h.Type == "collection" && h.Layout == frontend.RowStyleWide {
-		h.Directory = slices.Clone(h.Directory)
-		for n := range h.Directory {
-			if h.Directory[n].Art != "" {
-				h.Directory[n].Thumb = h.Directory[n].Art
-			}
-		}
 	}
 	switch h.Layout {
 	case "":
@@ -398,31 +464,41 @@ func stableHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 		if h.Layout == frontend.RowStyleHero && !h.RankedTop10 {
 			if painted, ok := paintHeroItems(h); ok {
 				h = painted
+				if !h.CleanBackdrop && pr != nil && pr.wideCardOverlays {
+					h.Metadata = append([]model.Metadata(nil), h.Metadata...)
+					heroCardMetadata(h.Metadata)
+				}
 			} else if len(h.Directory) == 0 || slices.ContainsFunc(h.Directory, func(card model.Directory) bool {
 				return card.Art == "" || card.Thumb == ""
 			}) {
 				h.Style = "shelf"
 			}
 		}
-		if !h.RankedTop10 && (h.PreviewOnFocus || h.Layout == frontend.RowStyleWide) {
+		wideOK := supportsCoverArtDisplayImage(pr)
+		applyWideCollectionArt(pr, &h)
+		if !h.RankedTop10 && wideOK && (h.PreviewOnFocus || h.Layout == frontend.RowStyleWide) {
 			h.Metadata = append([]model.Metadata(nil), h.Metadata...)
 			landscapeMetadata(h.Metadata, h.Layout == frontend.RowStyleWide)
+			if h.Layout == frontend.RowStyleWide && !h.CleanBackdrop && pr != nil && pr.wideCardOverlays {
+				wideCardMetadata(h.Metadata)
+			}
 		}
 		if h.RankedTop10 {
 			h = capHubCards(h, frontend.RankedRowSize)
 			h.Metadata = slices.Clone(h.Metadata)
-			wide := h.Layout == frontend.RowStyleWide || h.Layout == frontend.RowStyleHero || strings.EqualFold(h.Style, "hero")
+			wide := h.Layout == frontend.RowStyleHero && strings.EqualFold(h.Style, "hero") && rankedHeroArt(pr) ||
+				h.Layout == frontend.RowStyleWide && rankedCoverArt(pr)
 			if plainRankedArtwork(pr) {
 				h.Style = "shelf"
 			} else if rankedMetadataOffset(pr, h.Metadata, 0, wide) {
-				h.Meta = rankedDisplayImageMeta(pr, h.Metadata)
-				markRankedShelf(&h, wide && rankedLandscapeCards(pr))
+				h.Meta = rankedDisplayImageMeta(pr, h.Metadata, wide)
+				markRankedShelf(&h, wide)
 			}
 			h.Size = len(h.Metadata)
 			if !h.More {
 				h.TotalSize = model.Ptr(h.Size)
 			}
-		} else if h.Layout == frontend.RowStyleWide {
+		} else if h.Layout == frontend.RowStyleWide && wideOK {
 			h.Meta = wideDisplayImageMeta(pr, h)
 			if len(h.Metadata) > 0 {
 				markWideShelf(&h)
@@ -537,13 +613,13 @@ func scopedHomeStyle(row model.Hub) model.Hub {
 
 // heroReadyHomeHubs applies Home's default spotlight to rows without an
 // owner-selected layout. Explicit looks have already been painted.
-func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
+func heroReadyHomeHubs(rows []model.Hub) []model.Hub {
 	out := make([]model.Hub, 0, len(rows))
 	lead := true
 	for _, h := range rows {
 		if h.Type == "collection" && len(h.Directory) > 0 && h.Layout != frontend.RowStyleHero {
 			h.Style = "shelf"
-		} else if h.Layout != "" || h.RankedTop10 && (plainRankedArtwork(pr) || !rankedLandscapeCards(pr)) {
+		} else if h.Layout != "" || h.RankedTop10 {
 			lead = false
 		} else if lead || strings.EqualFold(h.Style, "hero") {
 			lead = false
@@ -555,15 +631,6 @@ func heroReadyHomeHubs(pr *Request, rows []model.Hub) []model.Hub {
 				h.Style = "shelf"
 			} else {
 				h.Style = "hero"
-				if h.RankedTop10 {
-					for i := range h.Metadata {
-						m := &h.Metadata[i]
-						if landscape := imageURL(*m, "coverArt"); landscape != "" {
-							paintRankedLandscape(m, landscape)
-						}
-					}
-					markRankedShelf(&h, true)
-				}
 			}
 		}
 		out = append(out, h)
@@ -606,9 +673,23 @@ func setCardImage(images []model.Image, image model.Image) []model.Image {
 	return append(slices.Clip(images), image)
 }
 
+// applyWideCollectionArt swaps collection card thumbs to landscape art only
+// on clients that support wide coverArt cards; portrait-only clients keep the
+// collection's portrait poster.
+func applyWideCollectionArt(pr *Request, h *model.Hub) {
+	if h.Type == "collection" && h.Layout == frontend.RowStyleWide && supportsCoverArtDisplayImage(pr) {
+		h.Directory = slices.Clone(h.Directory)
+		for n := range h.Directory {
+			if h.Directory[n].Art != "" {
+				h.Directory[n].Thumb = h.Directory[n].Art
+			}
+		}
+	}
+}
+
 // wideDisplayImageMeta tells clients that can read coverArt to allocate a
-// landscape card. The Web/desktop normalization quirk drops coverArt, so
-// those clients keep the artwork fallback in thumb.
+// landscape card. Clients with the plex-no-coverart-display-image quirk draw
+// portrait cards from thumb, so Wide rows leave their artwork portrait.
 func wideDisplayImageMeta(pr *Request, h model.Hub) *model.Meta {
 	if len(h.Metadata) == 0 || !supportsCoverArtDisplayImage(pr) {
 		return h.Meta
@@ -637,11 +718,87 @@ func wideDisplayImageMeta(pr *Request, h model.Hub) *model.Meta {
 
 // wideShelfParam carries the row's presentation into requests for its
 // items, whose metadata container has no Hub or Layout field.
-const wideShelfParam = "etherWide"
+const (
+	wideShelfParam          = "etherWide"
+	cleanBackdropShelfParam = "etherClean"
+	wideCardImageParam      = "wideCard"
+)
+
+func (s *Server) wideCardOverlaysAvailable() bool {
+	d := s.discovery()
+	return d != nil && d.Overlays != nil
+}
+
+func appendWideCardParam(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "/library/metadata/") {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	if q.Has("ranked") || q.Has(wideCardImageParam) {
+		return raw
+	}
+	q.Set(wideCardImageParam, "1")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// heroCardMetadata appends wideCard=1 to movie and show hero backdrop URLs
+// (Art and Image[type="background"]) while leaving portrait poster fields
+// (Thumb and Image[type="coverPoster"]) intact.
+func heroCardMetadata(items []model.Metadata) {
+	for i := range items {
+		m := &items[i]
+		if m.Type != "movie" && m.Type != "show" {
+			continue
+		}
+		m.Art = appendWideCardParam(m.Art)
+		if len(m.Image) > 0 {
+			images := slices.Clone(m.Image)
+			for j := range images {
+				if images[j].Type == "background" {
+					images[j].URL = appendWideCardParam(images[j].URL)
+				}
+			}
+			m.Image = images
+		}
+	}
+}
+
+// wideCardMetadata appends wideCard=1 to movie and show landscape artwork URLs
+// so Wide cards serve titled landscape art or server-composited backdrop+logo artwork.
+func wideCardMetadata(items []model.Metadata) {
+	for i := range items {
+		m := &items[i]
+		if m.Type != "movie" && m.Type != "show" {
+			continue
+		}
+		m.Thumb = appendWideCardParam(m.Thumb)
+		m.Art = appendWideCardParam(m.Art)
+		if len(m.Image) > 0 {
+			images := slices.Clone(m.Image)
+			for j := range images {
+				switch images[j].Type {
+				case "coverPoster", "background", "coverArt":
+					images[j].URL = appendWideCardParam(images[j].URL)
+				}
+			}
+			m.Image = images
+		}
+	}
+}
 
 func markWideShelf(h *model.Hub) {
 	h.Key = wideShelfURL(h.Key)
 	h.HubKey = wideShelfURL(h.HubKey)
+	if h.CleanBackdrop && !h.RankedTop10 {
+		h.Key = shelfPresentationURL(h.Key, cleanBackdropShelfParam)
+		h.HubKey = shelfPresentationURL(h.HubKey, cleanBackdropShelfParam)
+	}
 }
 
 func wideShelfURL(raw string) string {

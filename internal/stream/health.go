@@ -61,8 +61,18 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	checkStarted := time.Now()
 	var planVerdict func(bool, time.Duration)
 	defer func() {
-		if planVerdict != nil {
-			planVerdict(healthy && err == nil, time.Since(checkStarted))
+		if planVerdict == nil {
+			return
+		}
+		if healthy && err == nil {
+			planVerdict(true, time.Since(checkStarted))
+			return
+		}
+		// Preserve early-warmed open/probe across a health-check timeout so a
+		// lastResort promotion can reuse it instead of re-opening from scratch;
+		// selectInitialSource's defer closes any unused warm handle on return.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			planVerdict(false, time.Since(checkStarted))
 		}
 	}()
 	defer func() {
@@ -82,9 +92,10 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		e.healthMu.Lock()
 		e.healthTrace = trace
 		e.healthMu.Unlock()
+		total := time.Since(started)
 		if !backgroundLog && debuggate.Enabled(ctx, e.log) {
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(releaseID), "healthy", healthy, "outcome", logredact.ErrorKind(err),
-				"total", time.Since(started), "parse", trace.Parse, "plan", trace.Plan,
+				"total", total, "parse", trace.Parse, "plan", trace.Plan, "par2", trace.Par2,
 				"sample", trace.STAT, "body", trace.Body, "samples", trace.Samples,
 				"bodyProbes", trace.BodyProbes, "bodyOK", trace.BodyOK,
 				"statWall", trace.StatWall, "statConns", trace.StatConns, "statDepth", trace.StatDepth,
@@ -93,6 +104,23 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				"stage1_ms", trace.Stage1.Milliseconds(), "stage1_samples", trace.Stage1Samples,
 				"stage2_samples", trace.Stage2Samples,
 				"background", trace.Background, "quick_recheck", trace.Quick)
+		}
+		if !backgroundLog && (total >= time.Second || errors.Is(err, context.DeadlineExceeded)) {
+			e.log.Info("release health slow",
+				"release_ref", logredact.Fingerprint(releaseID),
+				"healthy", healthy,
+				"outcome", logredact.ErrorKind(err),
+				"total_ms", total.Milliseconds(),
+				"parse_ms", trace.Parse.Milliseconds(),
+				"plan_ms", trace.Plan.Milliseconds(),
+				"par2_ms", trace.Par2.Milliseconds(),
+				"stat_ms", trace.STAT.Milliseconds(),
+				"body_ms", trace.Body.Milliseconds(),
+				"samples", trace.Samples,
+				"body_probes", trace.BodyProbes,
+				"stat_conns", trace.StatConns,
+				"stage1_ms", trace.Stage1.Milliseconds(),
+				"stage2_samples", trace.Stage2Samples)
 		}
 	}()
 	if err := e.ctx.Err(); err != nil {
@@ -190,13 +218,18 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		}
 	}
 
+	// Tag planning and PAR2 fetches with the release's stream key so parallel
+	// articles (e.g. archive heads or multi-article PAR2 indexes) benefit from
+	// overtaken straggler hedging, matching Engine.openRelease.
+	planCtx := core.WithStreamKey(sctx, rel)
+
 	// Read the PAR2 index (if small) alongside, so the first volume can be
 	// checked against it as soon as the plan is ready.
 	par2Done := make(chan struct{})
 	if idx := rel.par2IndexFile(); idx != nil {
 		go func() {
 			defer close(par2Done)
-			rel.loadPar2(sctx, healthPriority(sctx), fo, idx)
+			rel.loadPar2(planCtx, healthPriority(planCtx), fo, idx)
 		}()
 	} else {
 		close(par2Done)
@@ -210,15 +243,21 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	planCh := make(chan planned, 1)
 	go func() {
 		started := time.Now()
-		p, err := rel.ensurePlanWithCandidate(sctx, healthPriority(sctx), releaseID, startSample)
+		p, err := rel.ensurePlanWithCandidate(planCtx, healthPriority(planCtx), releaseID, startSample)
 		// Identification can reject before announcing any candidate. Always
 		// settle the sample channel so cancellation cleanup can join it.
 		startSample(nil)
 		planCh <- planned{p, err, time.Since(started)}
 	}()
+	type par2Result struct {
+		err     error
+		elapsed time.Duration
+	}
+	par2VerifyCh := make(chan par2Result, 1)
 	var ready planned
 	var res statResult
-	gotStats, gotPlan := false, false
+	gotStats, gotPlan, gotPar2 := false, false, false
+	par2VerifyStarted := false
 	defer func() {
 		cancelStats()
 		if !gotStats {
@@ -231,6 +270,9 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		if !gotPlan {
 			trace.Plan = (<-planCh).elapsed
 		}
+		if par2VerifyStarted && !gotPar2 {
+			trace.Par2 = (<-par2VerifyCh).elapsed
+		}
 		<-par2Done
 	}()
 	par2Fail := func(err error) {
@@ -238,7 +280,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 			trace.FailReason = par2Reason(err)
 		}
 	}
-	for !gotStats || !gotPlan {
+	for !gotStats || !gotPlan || !gotPar2 {
 		select {
 		case <-ctx.Done():
 			cancelStats()
@@ -277,15 +319,49 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				par2Fail(ready.err)
 				return false, ready.err
 			}
-			// Beside the STAT/BODY probes still running: the first
-			// volume's head (fetched by the plan) against PAR2.
-			if err := rel.verifyPar2(ctx, ready.p, healthPriority(ctx), fo, true); err != nil {
-				par2Fail(err)
-				return false, err
+			if gotStats && sameFiles(res.files, ready.p.vols) && (res.out.err != nil || res.out.missing > 0) {
+				cancelStats()
+				if res.out.err != nil {
+					return false, res.out.err
+				}
+				core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
+				return false, fmt.Errorf("stream: sampled BODY or STAT unavailable: %w", core.ErrArticleMissing)
 			}
+			// Fire PlanReady immediately so early_warm (OpenForProbe + NativeProbe
+			// + MKV Cues + opening prefetch) overlaps with PAR2 download/verify
+			// as well as STAT/BODY sampling. If verifyPar2 later rejects the
+			// release, the deferred planVerdict cancels early_warm immediately.
 			if hook := core.PlanReady(ctx); hook != nil && planVerdict == nil && releaseID != "" &&
 				!core.IsBackgroundCheck(ctx) && ready.p.kind != kindArchiveRaw && ctx.Err() == nil {
 				planVerdict = hook(releaseID, nzbData, time.Since(checkStarted))
+			}
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+			// Beside the STAT/BODY probes and early warm-up still running:
+			// verify the first volume's head (fetched by the plan) against PAR2.
+			if done, perr := ready.p.par2Verdict(); done {
+				gotPar2 = true
+				if perr != nil {
+					par2Fail(perr)
+					return false, perr
+				}
+			} else if rel.par2IndexFile() == nil && rel.par2Ready() == nil {
+				gotPar2 = true
+			} else {
+				par2VerifyStarted = true
+				go func(p *plan) {
+					started := time.Now()
+					perr := rel.verifyPar2(planCtx, p, healthPriority(planCtx), fo, true)
+					par2VerifyCh <- par2Result{err: perr, elapsed: time.Since(started)}
+				}(ready.p)
+			}
+		case pr := <-par2VerifyCh:
+			gotPar2 = true
+			trace.Par2 = pr.elapsed
+			if pr.err != nil {
+				par2Fail(pr.err)
+				return false, pr.err
 			}
 		}
 	}
@@ -387,6 +463,12 @@ const (
 	healthHeadScaleStart   = 3072
 	healthSpreadStep       = 256
 	healthMaxSpreadSamples = 256
+	// healthMaxVolumeFiles caps per-volume endpoint STATs (2 per volume, at
+	// most 128 STATs) so 500-volume RAR releases cannot add unbounded STAT
+	// traffic on top of the spread and head samples. Archives up to this size
+	// sample every volume's first and last article; larger archives stratify
+	// evenly across volumes while always covering the first and last volume.
+	healthMaxVolumeFiles = 64
 )
 
 // scaledHeadSlots scales the leading head window with total article count so
@@ -458,15 +540,34 @@ func withVolumeSamplesBounded(refs []slotRef, files []*postedFile, maxSamples in
 	if maxSamples > 0 && len(refs) >= maxSamples {
 		return refs
 	}
+	nonEmpty := make([]*postedFile, 0, len(files))
+	for _, pf := range files {
+		if pf.numSlots() > 0 {
+			nonEmpty = append(nonEmpty, pf)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return refs
+	}
+	picked := nonEmpty
+	if len(nonEmpty) > healthMaxVolumeFiles {
+		picked = make([]*postedFile, 0, healthMaxVolumeFiles)
+		prev := -1
+		for j := 0; j < healthMaxVolumeFiles; j++ {
+			idx := int((int64(j)*int64(len(nonEmpty)-1) + int64(healthMaxVolumeFiles-1)/2) / int64(healthMaxVolumeFiles-1))
+			if idx == prev {
+				continue
+			}
+			prev = idx
+			picked = append(picked, nonEmpty[idx])
+		}
+	}
 	seen := make(map[slotRef]bool, len(refs))
 	for _, ref := range refs {
 		seen[ref] = true
 	}
-	for _, pf := range files {
+	for _, pf := range picked {
 		n := pf.numSlots()
-		if n == 0 {
-			continue
-		}
 		for _, slot := range []int{0, n - 1} {
 			ref := slotRef{pf, slot}
 			if !seen[ref] {
@@ -649,7 +750,12 @@ func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []hea
 // every provider tier ends the check immediately.
 func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []healthProbe, repairs ...func(slotRef) bool) (out sampleOutcome) {
 	out.total = len(plan)
+	if err := parent.Err(); err != nil {
+		out.err = err
+		return out
+	}
 	if len(plan) == 0 {
+		out.err = core.ErrSourceUnavailable
 		return out
 	}
 	// The fetcher reports how the STAT sample ran (connections, depth,
@@ -708,10 +814,12 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				events <- event{body: true, ref: ref, missing: isMissing(err), id: id, err: err, dur: time.Since(started)}
 			}(ref, id, full)
 		default:
-			statIDs = append(statIDs, id)
-			if _, exists := statRefs[id]; !exists {
-				statRefs[id] = ref
+			if _, exists := statRefs[id]; exists {
+				out.total-- // STAT observes each message ID once.
+				continue
 			}
+			statIDs = append(statIDs, id)
+			statRefs[id] = ref
 		}
 	}
 	if streamer, ok := e.fetcher.(statStreamer); ok && len(statIDs) > 0 {
@@ -759,7 +867,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 	needStat := len(statIDs)
 	statReceived, decided := 0, 0
 	var statErr error
-	for decided < len(plan) {
+	for decided < out.total {
 		select {
 		case <-parent.Done():
 			out.err = parent.Err()
@@ -773,9 +881,6 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				continue
 			}
 			decided++
-			if ev.missing || ev.err == nil {
-				out.checked++
-			}
 			if ev.body {
 				out.bodyDuration = max(out.bodyDuration, ev.dur)
 				if ev.err == nil && !ev.missing {
@@ -794,6 +899,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			if missingPrimary && ref.pf != nil && len(ref.pf.alternates(ref.slot)) > 0 {
 				present, err := e.alternatePresent(ctx, ref, ev.body)
 				if present {
+					out.checked++
 					continue
 				}
 				if parent.Err() != nil {
@@ -806,12 +912,16 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			}
 			if (missingPrimary || repairErasure(ev.err)) && len(repairs) > 0 && e.repairOptions().Enabled {
 				if ref.pf != nil && repairs[0](ref) {
+					out.checked++
 					continue
 				}
 				if parent.Err() != nil {
 					out.err = parent.Err()
 					return out
 				}
+			}
+			if ev.missing || ev.err == nil {
+				out.checked++
 			}
 			if ev.missing {
 				out.err = nil // a confirmed miss takes precedence over another sample's timeout
@@ -820,7 +930,7 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 				if ref.pf != nil && len(ref.pf.alternates(ref.slot)) == 0 {
 					out.absentID = ev.id
 				}
-				out.failFast = decided < len(plan)
+				out.failFast = decided < out.total
 				kind := "STAT"
 				if ev.body {
 					kind = "BODY"
@@ -846,8 +956,13 @@ func (e *Engine) checkProbes(parent context.Context, postedAt time.Time, plan []
 			}
 		}
 	}
-	if statErr != nil && parent.Err() == nil {
+	switch {
+	case parent.Err() != nil:
+		out.err = parent.Err()
+	case statErr != nil:
 		out.err = statErr
+	case out.err == nil && core.ArticleSampleVerdict(parent, out.total, out.checked, out.missing) == "inconclusive":
+		out.err = core.ErrSourceUnavailable
 	}
 	return out
 }

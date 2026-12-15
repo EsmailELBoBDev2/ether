@@ -268,6 +268,7 @@ type HealthDecl struct {
 type ScheduleEntry struct {
 	Every string `json:"every"`
 	Call  string `json:"call"`
+	Name  string `json:"name,omitempty"` // optional display name or $t: key
 }
 
 // Permissions is what a plugin asks for; anything not declared is denied
@@ -1375,8 +1376,15 @@ type SetupStep struct {
 	Optional      bool              `json:"optional,omitempty"`
 	Grant         string            `json:"grant,omitempty"`
 	AppToken      string            `json:"appToken,omitempty"`
+	Pairing       *SetupPairing     `json:"pairing,omitempty"`
 	Link          string            `json:"link,omitempty"`
 	LinkLabel     string            `json:"linkLabel,omitempty"`
+}
+
+// SetupPairing declares the two plugin routes for a device pairing step.
+type SetupPairing struct {
+	Start string `json:"start"` // POST returns a SetupPairingChallenge.
+	Poll  string `json:"poll"`  // POST returns a SetupPairingResult.
 }
 
 // Request is one HTTP-shaped call from Ether to a plugin (SPEC §5.1.2).
@@ -1635,6 +1643,8 @@ type Host interface {
 	StreamURL(ctx context.Context, itemRef string) (string, error)
 	StreamPartURL(ctx context.Context, itemRef string, partIndex *int) (string, error)
 	StreamURLWithOptions(ctx context.Context, itemRef string, opts StreamURLOptions) (string, error)
+	// ReportPlayback records the authenticated frontend adapter client's progress.
+	ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error
 
 	// FoldersRoots lists the live owner-picked absolute paths on non-client routes.
 	FoldersRoots(ctx context.Context) ([]string, error)
@@ -1748,11 +1758,23 @@ type AICompleteBackendRequest struct {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
+}
+
+// FrontendPlaybackReport describes a client's latest position on a stream URL
+// issued to the same adapter, viewer and item. Times are in milliseconds.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS *int64 `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
 }
 
 // StreamWaitPolicy opts a download ticket into holding the media response
@@ -1980,8 +2002,9 @@ var (
 	ErrUnsupportedBody = errors.New("plugins: request body cannot be delivered to the plugin")
 	ErrJobsBusy        = core.ErrJobsBusy
 
-	ErrDigestMismatch = errors.New("plugins: artifact digest does not match")
-	ErrRevoked        = errors.New("plugins: plugin was revoked")
+	ErrDigestMismatch           = errors.New("plugins: artifact digest does not match")
+	ErrCatalogueVersionNotFound = errors.New("catalogue: version not found")
+	ErrRevoked                  = errors.New("plugins: plugin was revoked")
 )
 
 // RateLimitError reports a rate-limited host call together with when the

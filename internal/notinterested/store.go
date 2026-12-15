@@ -190,6 +190,60 @@ func (s *Service) HasMany(ctx context.Context, v *core.User, keys []core.RatingK
 	return out, nil
 }
 
+// EntriesPage reads saved identities for callers that apply current title policy.
+func (s *Service) EntriesPage(ctx context.Context, viewer *core.User, offset, limit int) ([]Entry, bool, error) {
+	active, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT title_key,added_at FROM notinterested_titles WHERE viewer_id=? ORDER BY added_at DESC,title_key ASC LIMIT ? OFFSET ?`, active.ID, limit+1, offset)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var entries []Entry
+	for rows.Next() {
+		entry, err := scanEntry(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if len(entries) > limit {
+		return entries[:limit], true, nil
+	}
+	return entries, false, nil
+}
+
+// Entry reads one saved identity for a caller that has authorized the title.
+func (s *Service) Entry(ctx context.Context, viewer *core.User, key core.RatingKey) (Entry, error) {
+	active, err := s.viewer(ctx, viewer)
+	if err != nil {
+		return Entry{}, err
+	}
+	entry, err := scanEntry(s.o.DB.QueryRowContext(ctx, `SELECT title_key,added_at FROM notinterested_titles WHERE viewer_id=? AND title_key=?`, active.ID, key.String()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Entry{}, core.ErrNotFound
+	}
+	return entry, err
+}
+
+func scanEntry(row interface{ Scan(...any) error }) (Entry, error) {
+	var raw string
+	var added int64
+	if err := row.Scan(&raw, &added); err != nil {
+		return Entry{}, err
+	}
+	key, err := core.ParseRatingKey(raw)
+	if err != nil {
+		return Entry{}, err
+	}
+	return Entry{Key: key, AddedAt: time.Unix(0, added).UTC()}, nil
+}
+
 // List filters before applying limit; hidden titles never appear in the undo UI.
 // A nonpositive limit returns all permitted entries.
 func (s *Service) List(ctx context.Context, v *core.User, limit int) ([]Entry, error) {

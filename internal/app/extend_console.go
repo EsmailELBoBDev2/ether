@@ -123,7 +123,7 @@ func consolePages() []consolePage {
 		{id: "sources", label: T("Sources"), icon: "Network", order: 10, meta: extend.PageMeta{
 			Route: "/sources", NavGroup: extend.NavGroupStreaming, InNav: true,
 			Sections: []extend.PageSection{
-				section("debrid", T("Debrid"), T("real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud torrent cached")),
+				section("debrid", T("Debrid"), extend.T("real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent cached")),
 				section("usenet", T("Usenet"), T("nntp backfill connections")),
 				section("iptv", T("IPTV"), T("m3u xmltv playlist")),
 				section("indexers", T("Indexers"), T("newznab torznab torrent built-in sites definitions cardigann flaresolverr prowlarr stremio addon budget api")),
@@ -269,7 +269,7 @@ func consoleCommands() []extend.Descriptor {
 		{id: "add-usenet-provider", label: T("Add a Usenet provider"), order: 30, meta: extend.CommandMeta{
 			Route: "/sources/usenet", Keywords: T("nntp")}},
 		{id: "add-debrid-provider", label: T("Add a debrid provider"), order: 40, meta: extend.CommandMeta{
-			Route: "/sources/debrid", Keywords: T("real-debrid torbox alldebrid premiumize debrid-link debridlink offcloud torrent")}},
+			Route: "/sources/debrid", Keywords: extend.T("real-debrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud torrent")}},
 		{id: "new-collection", label: T("New collection"), order: 50, meta: extend.CommandMeta{
 			Route: "/collections/new", Keywords: T("create")}},
 		{id: "new-notification-channel", label: T("New notification channel"), order: 60, meta: extend.CommandMeta{

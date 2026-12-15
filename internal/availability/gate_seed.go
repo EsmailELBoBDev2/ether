@@ -32,8 +32,8 @@ type gateSeedState struct {
 // checks the database or waits for a batch.
 func (s *Service) requestGateSeed(input discoverySnapshot) bool {
 	if !s.d.Async || !s.hasGateTable || input.gatePolicy == "" ||
-		(input.availability.ModeFor(hiddenShows) != config.ModePlayable &&
-			(input.availability.ModeFor(hiddenMovies) != config.ModePlayable || input.availability.DisableMovieEvidenceGate)) {
+		(!input.tvFeed || input.availability.ModeFor(hiddenShows) != config.ModePlayable) &&
+			(!input.movieFeed || input.availability.ModeFor(hiddenMovies) != config.ModePlayable || input.availability.DisableMovieEvidenceGate) {
 		return false
 	}
 	policy := input.gatePolicy
@@ -91,10 +91,7 @@ func (s *Service) seedGatePolicy(ctx context.Context, input discoverySnapshot) (
 
 	start := time.Now()
 	s.log.Info("availability gate seeding started", "scanned", scanned, "admitted", admitted)
-	feeds := make(map[string]core.ReleaseFeed, len(input.feeds))
-	for _, feed := range input.feeds {
-		feeds[feed.ID] = feed
-	}
+	feeds := input.sources.byID
 	ctx = offRequest(ctx)
 	for batch := 1; ; batch++ {
 		if err := ctx.Err(); err != nil {
@@ -159,8 +156,8 @@ func (s *Service) seedGatePolicy(ctx context.Context, input discoverySnapshot) (
 
 func (s *Service) gateSeedKeys(ctx context.Context, input discoverySnapshot, cursor core.RatingKey) ([]core.RatingKey, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT rating_key FROM availability_releases
- WHERE rating_key>? AND last_seen>=? AND state='verified'
- ORDER BY rating_key LIMIT ?`, int64(cursor), input.retentionCutoff().Unix(), gateSeedBatch)
+ WHERE rating_key>? AND last_seen>=? AND (state='verified' OR (check_result='verified' AND check_at>?))
+ ORDER BY rating_key LIMIT ?`, int64(cursor), input.retentionCutoff().Unix(), input.now.Add(-positiveCheckAge).Unix(), gateSeedBatch)
 	if err != nil {
 		return nil, err
 	}

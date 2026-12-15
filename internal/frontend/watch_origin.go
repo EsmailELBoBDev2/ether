@@ -13,6 +13,7 @@ type WatchOrigin struct {
 	// TimelinePositionOmitted means the client sent a state without a playhead.
 	TimelinePositionOmitted bool
 	HistoryTitle            *Title
+	AudioSource             AudioSource
 	Surface                 Protocol
 	SessionID, ClientID     string
 	DeviceID                int64
@@ -143,6 +144,9 @@ type PlaybackObserver interface {
 // OfflineProgress is a sessionless playback observation. The caller supplies
 // the request receive time so the device's clock cannot advance server state.
 type OfflineProgress struct {
+	// ExplicitCompletion keeps a partial chapter position out of the
+	// video completion heuristic. Only Played can finish the book.
+	ExplicitCompletion     bool
 	Position, Duration     time.Duration
 	ObservedAt, ReceivedAt time.Time
 	Played                 bool

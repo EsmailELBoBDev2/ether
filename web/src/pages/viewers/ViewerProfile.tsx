@@ -1,12 +1,18 @@
 import { ConsoleAvatar } from "../../components/ConsoleImage";
-import { useSlots, PluginActionMenu } from "../../viewspec/slots/Slots";
+import { useSlots } from "../../viewspec/slots/Slots";
 import { PluginView } from "../../viewspec/PluginView";
 import { SlotAnchor } from "../../components/SlotXray";
 import { textOf } from "../../lib/extend";
 import { usePageTitle } from "../../lib/document-title";
-import { PageSubtabs, PageTabBar } from "../../components/layout";
-import { Badge, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, CheckCircle2, Gauge, History } from "lucide-react";
+import {
+  PageSubtabs,
+  PageTabBar,
+  SettingsViewBar,
+  SubtabNav,
+  SettingsViewProvider,
+} from "../../components/layout";
+import { Badge, Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { ArrowLeft, CheckCircle2, History } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
@@ -35,8 +41,11 @@ import { XtreamLogins } from "../apps/XtreamLogins";
 import { ViewerWatchlist } from "./sections/ViewerWatchlist";
 import { TasteView } from "./TasteView";
 import { ViewerDashboard } from "./ViewerDashboard";
+import { CreateOwnerAPITokenButton, OwnerAPITokens } from "./OwnerAPITokens";
 import { ViewerAccess, ViewerAccountSync } from "./ViewerAccess";
 import { ViewerActions, TvCodeForm } from "./ViewerActions";
+import { ViewerDetailsDrawer } from "./ViewerDetailsDrawer";
+import { ViewerProfilePIN } from "./ViewerProfilePIN";
 import { ViewerPlayback } from "./ViewerPlayback";
 import { ViewerStatus, viewerLifecycle, viewerStatus } from "./ViewerStatus";
 
@@ -59,6 +68,14 @@ function asTab(raw: string | undefined): Tab | undefined {
 }
 
 export default function ViewerProfile() {
+  return (
+    <SettingsViewProvider>
+      <ViewerProfileBody />
+    </SettingsViewProvider>
+  );
+}
+
+function ViewerProfileBody() {
   const { id: raw, tab: routeTab } = useParams();
   const id = Number(raw);
   const slots = useSlots("viewer.tab");
@@ -90,12 +107,17 @@ export default function ViewerProfile() {
       }),
     }));
   const activeLogin = loginTabs.find(({ key }) => key === signIn);
-  const signInTab = activeLogin?.key ?? (signIn === "sync" ? "sync" : "access");
 
   const viewer = useAsync<ViewerDetail | null>(() => api.viewer(id), [id]);
   const taste = useAsync(() => api.taste(id), [id]);
   const [refreshing, setRefreshing] = useState(false);
   const [settingsRev, setSettingsRev] = useState(0);
+  const [detailsViewer, setDetailsViewer] = useState<number>();
+  const setProfilePINRequired = (required: boolean) =>
+    viewer.setData((current) =>
+      current?.id === id ? { ...current, profilePinRequired: required } : (current ?? null),
+    );
+  const [tokenRevision, setTokenRevision] = useState(0);
   const loadFavorites = useCallback(
     () => apiFetch<{ enabled: boolean }>(`/viewers/${id}/favorites-mirror`),
     [id],
@@ -144,6 +166,18 @@ export default function ViewerProfile() {
 
   const v = viewer.data;
   const activeViewer = v && v.id === id ? v : null;
+  const boot = useAppOptional()?.boot;
+  const canManageTokens =
+    activeViewer?.isOwner && boot?.authenticated && boot.ownerApiTokens && !boot.admins;
+  const signInTab =
+    activeLogin?.key ??
+    (signIn === "sync" || (signIn === "api-tokens" && canManageTokens) ? signIn : "access");
+  const signInTabs = [
+    { key: "access", label: t("Access & devices") },
+    ...(canManageTokens ? [{ key: "api-tokens", label: t("API tokens") }] : []),
+    { key: "sync", label: t("Connected accounts") },
+    ...loginTabs,
+  ];
   const tabTitle = pluginTab
     ? textOf(pluginTab.label) || pluginTab.meta?.key || null
     : tab === "import"
@@ -165,7 +199,7 @@ export default function ViewerProfile() {
                     : null;
   const subTitle =
     tab === "sign-in"
-      ? (activeLogin?.label ?? (signInTab === "sync" ? t("Connected accounts") : null))
+      ? (signInTabs.find(({ key }) => key === signInTab && key !== "access")?.label ?? null)
       : tab === "lists" && listTab === "alerts"
         ? t("Alerts")
         : tab === "lists" && listTab === "hidden"
@@ -173,8 +207,6 @@ export default function ViewerProfile() {
           : null;
   usePageTitle(activeViewer ? [t("Viewers"), viewerName(activeViewer), tabTitle, subTitle] : null);
   const setTab = (next: string) => navigate(`/viewers/${id}/${next}`);
-  // Hooks run before the loading and error returns below.
-  const boot = useAppOptional()?.boot;
   const plexConnected = boot?.plexEnabled !== false;
 
   const refresh = async () => {
@@ -243,49 +275,54 @@ export default function ViewerProfile() {
           )}
         </>
       }
-      status={<ExperienceLink viewer={v} />}
       actions={
         <>
-          <PluginActionMenu
-            slot="actionMenu.viewer"
-            recordId={String(id)}
-            onRefresh={() => void viewer.reload()}
-          />
+          {v.profilePinRequired !== undefined && (
+            <Button size="sm" variant="outline" onClick={() => setDetailsViewer(id)}>
+              {t("Details")}
+            </Button>
+          )}
           <ViewerActions
+            key={v.id}
             viewer={v}
             onChange={() => {
               void viewer.reload();
               setSettingsRev((n) => n + 1);
             }}
+            onPluginRefresh={() => void viewer.reload()}
             onRebuild={() => void refresh()}
             rebuilding={refreshing}
             onPreviewHome={() => setTab("home")}
+            onOpenDetails={() => setDetailsViewer(id)}
           />
         </>
       }
       tabs={
         <SlotAnchor>
-          <PageTabBar
-            ariaLabel={t("Viewer sections")}
-            active={tab}
-            onSelect={setTab}
-            tabs={[
-              { key: "overview", label: t("Overview") },
-              { key: "home", label: t("Home") },
-              { key: "taste", label: t("Taste") },
-              { key: "activity", label: t("Recent activity") },
-              { key: "import", label: t("Import & export") },
-              { key: "playback", label: t("Audio & subtitles") },
-              { key: "limits", label: t("Limits") },
-              { key: "sign-in", label: t("Sign-in & devices") },
-              ...(serverAccess ? [{ key: "lists", label: t("Lists & alerts") }] : []),
-              // Plugin tabs follow Ether's own sections.
-              ...slots.map((d) => ({
-                key: `plugin:${d.owner}:${d.meta!.key}`,
-                label: textOf(d.label),
-              })),
-            ]}
-          />
+          <>
+            <PageTabBar
+              ariaLabel={t("Viewer sections")}
+              active={tab}
+              onSelect={setTab}
+              tabs={[
+                { key: "overview", label: t("Overview") },
+                { key: "home", label: t("Home") },
+                { key: "taste", label: t("Taste") },
+                { key: "activity", label: t("Recent activity") },
+                { key: "import", label: t("Import & export") },
+                { key: "playback", label: t("Audio & subtitles") },
+                { key: "limits", label: t("Limits") },
+                { key: "sign-in", label: t("Sign-in & devices") },
+                ...(serverAccess ? [{ key: "lists", label: t("Lists & alerts") }] : []),
+                // Plugin tabs follow Ether's own sections.
+                ...slots.map((d) => ({
+                  key: `plugin:${d.owner}:${d.meta!.key}`,
+                  label: textOf(d.label),
+                })),
+              ]}
+            />
+            <SettingsViewBar inline />
+          </>
         </SlotAnchor>
       }
       contentClassName={tab === "limits" ? "viewer-limits-content" : ""}
@@ -297,18 +334,14 @@ export default function ViewerProfile() {
           params={{ recordType: "viewer", recordId: String(id) }}
         />
       ) : tab === "overview" ? (
-        <ViewerDashboard
-          viewer={v}
-          taste={taste.data}
-          showContact={Boolean(boot && !boot.admins)}
-        />
+        <ViewerDashboard viewer={v} taste={taste.data} />
       ) : tab === "limits" ? (
         <ViewerAccess key={`${id}:${settingsRev}`} viewer={v} />
       ) : tab === "playback" ? (
         <ViewerPlayback key={`${id}:${settingsRev}`} viewer={v} />
       ) : tab === "sign-in" ? (
         <div className="space-y-6">
-          <PageSubtabs
+          <SubtabNav
             ariaLabel={t("Sign-in and devices sections")}
             active={signInTab}
             onSelect={(next) =>
@@ -321,16 +354,22 @@ export default function ViewerProfile() {
                 { preventScrollReset: true },
               )
             }
-            tabs={[
-              { key: "access", label: t("Access & devices") },
-              { key: "sync", label: t("Connected accounts") },
-              ...loginTabs,
-            ]}
+            tabs={signInTabs}
+            actions={
+              signInTab === "api-tokens" ? (
+                <CreateOwnerAPITokenButton
+                  key={id}
+                  onCreated={() => setTokenRevision((revision) => revision + 1)}
+                />
+              ) : null
+            }
           />
-          {loginApps.error ? (
+          {loginApps.error && signInTab !== "api-tokens" ? (
             <ErrorPanel error={loginApps.error} onRetry={() => void loginApps.reload()} />
           ) : null}
-          {signInTab === "sync" ? (
+          {signInTab === "api-tokens" ? (
+            <OwnerAPITokens key={id} revision={tokenRevision} />
+          ) : signInTab === "sync" ? (
             <ViewerAccountSync key={id} viewer={v} />
           ) : activeLogin ? (
             <XtreamLogins
@@ -340,23 +379,33 @@ export default function ViewerProfile() {
               title={activeLogin.label}
             />
           ) : (
-            <SignInMethods
-              base={`/users/${id}`}
-              token={getToken()}
-              owner
-              self={v.isOwner}
-              quickConnect={
-                <section className="rounded-xl border border-border bg-surface p-5 space-y-4">
-                  <h2 className="font-semibold">{t("Approve a TV code")}</h2>
-                  <TvCodeForm key={id} viewer={v} />
-                </section>
-              }
-              beforeDevices={
-                serverAccess ? (
-                  <ConnectApps base={`/viewers/${id}`} token={getToken()} manageLogins />
-                ) : null
-              }
-            />
+            <>
+              <SignInMethods
+                base={`/users/${id}`}
+                token={getToken()}
+                owner
+                self={v.isOwner}
+                quickConnect={
+                  <section className="rounded-xl border border-border bg-surface p-5 space-y-4">
+                    <h2 className="font-semibold">{t("Approve a TV code")}</h2>
+                    <TvCodeForm key={id} viewer={v} />
+                  </section>
+                }
+                beforeDevices={
+                  serverAccess ? (
+                    <ConnectApps base={`/viewers/${id}`} token={getToken()} manageLogins />
+                  ) : null
+                }
+              />
+              {v.profilePinRequired !== undefined && (
+                <ViewerProfilePIN
+                  key={id}
+                  id={id}
+                  pinRequired={v.profilePinRequired}
+                  onChange={setProfilePINRequired}
+                />
+              )}
+            </>
           )}
         </div>
       ) : tab === "home" ? (
@@ -411,6 +460,23 @@ export default function ViewerProfile() {
           ) : null}
         </div>
       )}
+      {detailsViewer === id && v.profilePinRequired !== undefined && (
+        <ViewerDetailsDrawer
+          key={id}
+          id={id}
+          name={name}
+          isOwner={v.isOwner}
+          photo={v.thumb}
+          rating={v.ageLimit ?? ""}
+          onChanged={async () => {
+            await viewer.reload();
+            setSettingsRev((n) => n + 1);
+          }}
+          pinRequired={v.profilePinRequired}
+          onPINChange={setProfilePINRequired}
+          onClose={() => setDetailsViewer(undefined)}
+        />
+      )}
     </Workspace>
   );
 }
@@ -422,18 +488,6 @@ function BackLink() {
       className="inline-flex items-center gap-1 text-sm text-fg-muted hover:text-fg"
     >
       <ArrowLeft size={14} /> {t("Viewers")}
-    </Link>
-  );
-}
-
-/** Deep link to this viewer's drawer in Activity › Experience. */
-function ExperienceLink({ viewer }: { viewer: ViewerDetail }) {
-  return (
-    <Link
-      to={`/activity/experience?viewer=${viewer.id}`}
-      className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-    >
-      <Gauge size={14} /> {t("See this viewer's experience")}
     </Link>
   );
 }

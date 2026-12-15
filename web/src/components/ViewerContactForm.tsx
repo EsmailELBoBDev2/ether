@@ -3,6 +3,7 @@ import { useId, useState, type FormEvent } from "react";
 import { t } from "../i18n";
 import { contactFieldMessage, viewerContactKeys, type ViewerContact } from "../lib/contact";
 import { isPlainObject } from "../lib/format";
+import { Drawer } from "./Drawer";
 
 const NOTE_MAX = 280;
 
@@ -24,12 +25,12 @@ export function ViewerContactForm({
   initial,
   save,
   onSaved,
-  onCancel,
+  drawer,
 }: {
   initial: ViewerContact;
   save: (value: ViewerContact) => Promise<ViewerContact>;
   onSaved?: (value: ViewerContact) => void;
-  onCancel?: () => void;
+  drawer?: { title: string; onClose: () => void };
 }) {
   const id = useId();
   const [stored, setStored] = useState(initial);
@@ -99,8 +100,27 @@ export function ViewerContactForm({
   };
   const noteError = refused.includes("note") ? contactFieldMessage("note") : undefined;
 
-  return (
-    <form className="space-y-4" noValidate onSubmit={(e) => void submit(e)}>
+  const feedback = (
+    <>
+      {saved ? (
+        <p role="status" className="text-sm text-fg-muted">
+          {t("Saved")}
+        </p>
+      ) : null}
+      {failed ? (
+        <p role="alert" className="text-sm text-danger">
+          {t("The request could not be completed. Try again.")}
+        </p>
+      ) : null}
+    </>
+  );
+  const saveButton = (
+    <Button type="submit" form={id} disabled={busy || !dirty}>
+      {busy ? t("Saving…") : t("Save")}
+    </Button>
+  );
+  const form = (
+    <form id={id} className="space-y-4" noValidate onSubmit={(e) => void submit(e)}>
       <div className="grid gap-4 sm:grid-cols-2">
         {field("email", t("Email"), "name@example.com", "email")}
         {field("discord", "Discord", "")}
@@ -130,26 +150,35 @@ export function ViewerContactForm({
             })}
         </p>
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-3">
-        {saved ? (
-          <p role="status" className="text-sm text-fg-muted">
-            {t("Saved")}
-          </p>
-        ) : null}
-        {failed ? (
-          <p role="alert" className="text-sm text-danger">
-            {t("The request could not be completed. Try again.")}
-          </p>
-        ) : null}
-        {onCancel ? (
-          <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>
+      {drawer ? (
+        feedback
+      ) : (
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {feedback}
+          {saveButton}
+        </div>
+      )}
+    </form>
+  );
+  return drawer ? (
+    <Drawer
+      open
+      title={drawer.title}
+      onClose={() => {
+        if (!busy) drawer.onClose();
+      }}
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          <Button type="button" variant="outline" disabled={busy} onClick={drawer.onClose}>
             {t("Cancel")}
           </Button>
-        ) : null}
-        <Button type="submit" disabled={busy || !dirty}>
-          {busy ? t("Saving…") : t("Save")}
-        </Button>
-      </div>
-    </form>
+          {saveButton}
+        </div>
+      }
+    >
+      {form}
+    </Drawer>
+  ) : (
+    form
   );
 }

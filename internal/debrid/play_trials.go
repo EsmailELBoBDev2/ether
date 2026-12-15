@@ -119,6 +119,7 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) {
 	}
 	defer e.release()
 	if mayRemove := s.mayRemove(p.Provider); mayRemove != nil && !mayRemove(ctx, p.TorrentID) {
+		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, vetoInUse, false)
 		return
 	}
 	s.playTrialsMu.Lock()
@@ -132,9 +133,11 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) {
 	s.observe(e, err)
 	if err != nil && !errors.Is(err, ErrGone) {
 		s.log.Debug("debrid: rejected Play trial retained", "provider", p.Provider)
+		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, "", false)
 		return
 	}
 	removed = true
+	s.claimRemoval(e, p.TorrentID, reasonReadyLoser, "", true)
 	if e.api != nil {
 		key := answerKey{hash: p.InfoHash}
 		if a := e.api.answer(ctx, key, e.api.now()); a.torrentID == p.TorrentID {
@@ -144,12 +147,6 @@ func (t *playTrial) finish(ctx context.Context, winner Payload) {
 	if s.db != nil {
 		_, _ = s.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id = '' WHERE provider_id = ? AND info_hash = ? AND torrent_id = ?`,
 			p.Provider, p.InfoHash, p.TorrentID)
-		var raw string
-		if err := s.db.QueryRowContext(ctx, "SELECT payload FROM debrid_payloads WHERE release_key = ?", p.Key).Scan(&raw); err == nil {
-			stored, err := DecodePayload([]byte(raw))
-			if err == nil && stored.Provider == p.Provider && stored.TorrentID == p.TorrentID {
-				_, _ = s.db.ExecContext(ctx, "DELETE FROM debrid_payloads WHERE release_key = ? AND payload = ?", p.Key, raw)
-			}
-		}
+		s.verdictWriter.enqueuePayload(s, p.Key, payloadWrite{provider: p.Provider, torrentID: p.TorrentID})
 	}
 }

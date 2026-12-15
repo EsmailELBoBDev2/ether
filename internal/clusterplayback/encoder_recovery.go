@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/placement"
+	"github.com/braedonsaunders/ether/internal/playbackbuffer"
 	"github.com/braedonsaunders/ether/internal/remotetranscode"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
@@ -57,9 +58,17 @@ func (r *Runtime) probeEncoder(ctx context.Context, x *execution) (string, error
 	return "status-failure", err
 }
 
+func bufferRepresentationSupported(q core.HLSRequest) bool {
+	video, audio := transcode.HLSOutputCodecs(q)
+	return playbackbuffer.SupportsMPEGTSCodecs(video, audio)
+}
+
 // encoderRecoverySupported is shared with dead-boot retirement: lack of spare
 // capacity or a temporary RPC failure must not turn a recoverable plan terminal.
 func encoderRecoverySupported(q core.HLSRequest, encoder string) bool {
+	if !bufferRepresentationSupported(q) {
+		return false
+	}
 	if q.Decision.VideoCopy {
 		return transcode.ValidCopyTimeline(q)
 	}
@@ -94,14 +103,35 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	if !r.clockReady() {
 		return ErrDenied
 	}
+	release, already, err := r.acquireEncoderRecoveryLock(ctx, old.route.Fence.Session)
+	if err != nil {
+		return err
+	}
+	if already {
+		return nil
+	}
+	defer release()
+
 	coordinator, err := r.CurrentCoordinator(ctx, old.route.Fence.Session)
 	if err != nil || coordinator.Identity != r.o.Self || coordinator.Epoch > 0 && !coordinator.Deadline.After(time.Now().Add(r.o.ClockSkew)) {
 		return ErrDenied
 	}
 	r.mu.Lock()
 	x := r.executions[old.route.Fence.Session]
-	if x == nil || x.route != old.route || x.stopping || x.retired || x.initial == nil || x.output == nil {
+	if x == nil || x.stopping || x.retired || x.initial == nil || x.output == nil {
 		r.mu.Unlock()
+		return ErrPending
+	}
+	if x.localFallback != nil {
+		r.mu.Unlock()
+		return nil
+	}
+	if x.route != old.route {
+		recovered := x.route.Fence.Generation > old.route.Fence.Generation
+		r.mu.Unlock()
+		if recovered {
+			return nil
+		}
 		return ErrPending
 	}
 	if x.replacement != nil {
@@ -116,6 +146,9 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	}
 	q := cloneAdmissionRequest(x.initial.request)
 	if !encoderRecoverySupported(q, old.route.Encoder) {
+		if r.o.LocalRecovery != nil {
+			return r.recoverUnbufferedLocally(ctx, x)
+		}
 		return remotetranscode.ErrUnsupported
 	}
 	next := int(snapshot.State.PublishedFloor + 1)
@@ -123,6 +156,9 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	slog.Info("encoder recovery watermark", "session", old.route.Fence.Session, "generation", old.route.Fence.Generation, "published_floor", snapshot.State.PublishedFloor, "resume_first_segment", next)
 	target, claims, caps, encoder, err := r.selectTargetExcept(ctx, q, old.route.Fence.Target.NodeID, old.route.Source)
 	if err != nil {
+		if r.o.LocalRecovery != nil {
+			return r.recoverEncoderLocally(ctx, x, next)
+		}
 		return err
 	}
 	op, err := randomToken()
@@ -142,11 +178,15 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	// Serialize publication and its watermark with the durable decision. Any
 	// request already fetching the former generation must recheck before writing.
 	x.output.mu.Lock()
-	defer x.output.mu.Unlock()
 	if x.output.unbuffered {
+		x.output.mu.Unlock()
+		if r.o.LocalRecovery != nil {
+			return r.recoverUnbufferedLocally(ctx, x)
+		}
 		// A segment past the watermark was delivered unretained.
 		return remotetranscode.ErrUnsupported
 	}
+	defer x.output.mu.Unlock()
 	snapshot, err = r.o.OutputBuffer.Snapshot(old.route.Fence.Session)
 	if err != nil {
 		return err
@@ -172,6 +212,7 @@ func (r *Runtime) finishSupersession(ctx context.Context, x *execution) error {
 	r.mu.Lock()
 	replacement := x.replacement
 	old := x.route
+	output := x.output
 	r.mu.Unlock()
 	if replacement == nil {
 		return nil
@@ -296,7 +337,9 @@ func (r *Runtime) finishSupersession(ctx context.Context, x *execution) error {
 	}
 	r.routeChanged(ctx, route.Fence.Session)
 	if snapshot.State.Generation != uint64(route.Fence.Generation) {
-		err = r.o.OutputBuffer.AdvanceGeneration(old.Fence.Session, snapshot.State, uint64(route.Fence.Generation))
+		var removed []playbackbuffer.Key
+		removed, err = r.o.OutputBuffer.AdvanceGeneration(old.Fence.Session, snapshot.State, uint64(route.Fence.Generation))
+		output.headers.remove(removed)
 	}
 	if err != nil {
 		return err
@@ -380,7 +423,7 @@ func (r *Runtime) startReplacement(ctx context.Context, x *execution) error {
 		return err
 	}
 	r.mu.Lock()
-	output := r.bufferedHandle(route, next.session, &bufferedOutput{headers: make(map[int64]http.Header), supersededAt: -1})
+	output := r.bufferedHandle(route, next.session, &bufferedOutput{headers: x.output.headers, supersededAt: -1})
 	x.previous = append(x.previous, x.output)
 	x.epoch = next.epoch
 	x.route = route
@@ -397,6 +440,9 @@ func (r *Runtime) startReplacement(ctx context.Context, x *execution) error {
 	if stopped {
 		r.Stop(route.Fence.Session)
 		return ErrPending
+	}
+	if r.o.OnTranscodeNodeChanged != nil {
+		r.o.OnTranscodeNodeChanged(route.PlayID, route.Fence.Session, route.Fence.Target.NodeID)
 	}
 	return nil
 }
@@ -545,40 +591,21 @@ func (r *Runtime) retiredWorkerBoot(ctx context.Context, f placement.Fence) erro
 	return r.o.MemberRole(ctx, nodewire.Identity{Cluster: r.o.Self.Cluster, NodeID: f.Target.NodeID, Boot: boot}, config.RoleTranscode)
 }
 func (r *Runtime) reconcileBootRetirements(ctx context.Context) error {
-	rows, err := r.o.DB.QueryContext(ctx, `SELECT record FROM placement_displaced ORDER BY session,generation LIMIT ?`, r.o.HistoryCapacity)
-	if err != nil {
-		return err
+	displacedErr := r.sweepBootRetirements(ctx, retireDisplacedBoot, &r.displacedRetirementCursor, r.reconcileDisplacedBootRetirement)
+	return errors.Join(displacedErr, r.reconcileOrdinaryBootRetirements(ctx))
+}
+
+func (r *Runtime) reconcileDisplacedBootRetirement(ctx context.Context, candidate maintenanceCandidate) error {
+	raw := candidate.displacedRecord
+	var record placement.Record
+	if len(raw) > 16384 || json.Unmarshal([]byte(raw), &record) != nil {
+		return ErrDenied
 	}
-	var records []placement.Record
-	for rows.Next() {
-		var raw string
-		var record placement.Record
-		if err = rows.Scan(&raw); err != nil {
-			break
-		}
-		if len(raw) > 16384 || json.Unmarshal([]byte(raw), &record) != nil {
-			err = ErrDenied
-			break
-		}
-		records = append(records, record)
+	if r.retiredWorkerBoot(ctx, record.Fence) == nil {
+		return r.o.Placement.RetireDisplaced(ctx, record.Fence, "clusterplayback/authenticated-new-boot")
 	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, record := range records {
-		if r.retiredWorkerBoot(ctx, record.Fence) == nil {
-			if err = r.o.Placement.RetireDisplaced(ctx, record.Fence, "clusterplayback/authenticated-new-boot"); err != nil {
-				return err
-			}
-		} else {
-			// Durable displaced fences survive loss of a coordinator's local
-			// session pointers and retirement of the current generation.
-			_ = r.attachDisplacedRetirement(ctx, record)
-		}
-	}
-	return r.reconcileOrdinaryBootRetirements(ctx)
+	// Durable displaced fences survive loss of a coordinator's local
+	// session pointers and retirement of the current generation.
+	_ = r.attachDisplacedRetirement(ctx, record)
+	return nil
 }

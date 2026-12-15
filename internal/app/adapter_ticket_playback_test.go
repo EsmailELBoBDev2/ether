@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -99,29 +100,35 @@ func TestAdapterTicketRangeFailover(t *testing.T) {
 					return nil, core.ErrNotAvailable
 				},
 				PrepareTicket: func(ctx context.Context, v *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string) (*frontendadapter.PreparedTicket, error) {
-					return a.prepareAdapterTicketRange(ctx, v, grant.Adapter, token, -1, accept, in)
+					return a.prepareAdapterTicketRange(ctx, v, grant.Adapter, token, -1, accept, in, "")
 				},
 			})
 			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-			if rec.Code != http.StatusOK || !bytes.HasPrefix(rec.Body.Bytes(), bytes.Repeat([]byte("A"), failAt)) {
-				t.Fatalf("source A prefix missing, status=%d bytes=%d", rec.Code, rec.Body.Len())
+			func() {
+				// A direct handler call has no net/http transport to catch the abort.
+				defer func() {
+					if got := recover(); got != http.ErrAbortHandler {
+						t.Fatalf("interrupted ticket response returned %v, want ErrAbortHandler", got)
+					}
+				}()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			}()
+			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), bytes.Repeat([]byte("A"), failAt)) {
+				t.Fatalf("want only the source A prefix, status=%d bytes=%d", rec.Code, rec.Body.Len())
 			}
-			if container == "mpegts" {
-				if !bytes.Equal(rec.Body.Bytes()[failAt:], bytes.Repeat([]byte("B"), size-failAt)) {
-					t.Fatalf("source B did not complete the response, bytes=%d", rec.Body.Len())
-				}
-				return
+			sessions := mgr.Sessions()
+			if len(sessions) != 1 {
+				t.Fatalf("got %d sessions after failover, want 1", len(sessions))
 			}
-			if rec.Body.Len() != failAt {
-				t.Fatalf("MKV response mixed source bytes, bytes=%d", rec.Body.Len())
+			if ps := sessions[0]; ps.Resolution == nil || ps.Resolution.Release.ID != "B" || ps.Failovers != 1 || !ps.RequiresRemux {
+				t.Fatalf("want source B and a new playback decision after one failover, got %+v", ps)
 			}
 			retry := httptest.NewRequest(http.MethodGet, path, nil)
-			retry.Header.Set("Range", "bytes=169200-")
+			retry.Header.Set("Range", fmt.Sprintf("bytes=%d-", failAt))
 			next := httptest.NewRecorder()
 			h.ServeHTTP(next, retry)
 			if next.Code != http.StatusConflict {
-				t.Fatalf("stale MKV range returned %d, want 409", next.Code)
+				t.Fatalf("stale ticket range returned %d, want 409", next.Code)
 			}
 		})
 	}
@@ -165,7 +172,7 @@ func TestAdapterTicketSeekAfterTTL(t *testing.T) {
 			return nil, core.ErrNotAvailable
 		},
 		PrepareTicket: func(ctx context.Context, v *core.Viewer, grant frontendadapter.StreamGrant, token string, accept []string) (*frontendadapter.PreparedTicket, error) {
-			return a.prepareAdapterTicketRange(ctx, v, grant.Adapter, token, -1, accept, in)
+			return a.prepareAdapterTicketRange(ctx, v, grant.Adapter, token, -1, accept, in, "")
 		},
 	})
 	request := func(url, byteRange string) *httptest.ResponseRecorder {

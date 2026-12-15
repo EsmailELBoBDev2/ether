@@ -61,7 +61,7 @@ func TestDVRLibraryItems(t *testing.T) {
 		{ID: "a", Status: dvr.JobCompleted, Path: "/r/a.ts", DurationMS: 60000, Programme: dvr.Programme{Title: "Show", EpisodeTitle: "Pilot", Season: 1, Episode: 1, Start: at, Rating: "TV-G"}},
 		{ID: "b", Status: dvr.JobPartial, Path: "/r/b.ts", Programme: dvr.Programme{Title: "show!", Season: 1, Episode: 2, Start: at}},
 		{ID: "c", Status: dvr.JobCompleted, Path: "/r/c.ts", Programme: dvr.Programme{Title: "News", Start: at}},
-		{ID: "d", Status: dvr.JobCompleted, Path: "/r/d.ts", Programme: dvr.Programme{Title: "Film", MediaType: "movie", Start: at, Rating: "G"}},
+		{ID: "d", Status: dvr.JobCompleted, Path: "/r/d.ts", SizeBytes: 9, DurationMS: 60000, Programme: dvr.Programme{Title: "Film", MediaType: "movie", Start: at, Rating: "G"}},
 		{ID: "e", Status: dvr.JobRecording, Path: "/r/e.ts", Programme: dvr.Programme{Title: "Live", Start: at}},
 		{ID: "f", Status: dvr.JobCompleted, Path: "/r/f.ts", Programme: dvr.Programme{Title: "Ghosts", ShowGUID: "ghosts-uk", Season: 1, Episode: 1, Start: at}},
 		{ID: "g", Status: dvr.JobCompleted, Path: "/r/g.ts", Programme: dvr.Programme{Title: "Ghosts", ShowGUID: "ghosts-us", Season: 1, Episode: 1, Start: at}},
@@ -123,7 +123,7 @@ func TestPlexPlayQueueForDVRRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	tv, _ := dvrLibraryItems([]dvr.Recording{{
-		ID: "queue", Status: dvr.JobCompleted, Path: path, DurationMS: 60000,
+		ID: "queue", Status: dvr.JobCompleted, Path: path, SizeBytes: 9, DurationMS: 60000,
 		Programme: dvr.Programme{Title: "Show", EpisodeTitle: "Recorded episode", Season: 1, Episode: 1, Start: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
 	}})
 	if _, err := rt.pluginitems.UpsertItems(ctx, dvrLibraryPlugin, kind.Key, tv); err != nil {

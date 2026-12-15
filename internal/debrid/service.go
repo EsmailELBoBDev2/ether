@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/retryafter"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -83,6 +84,9 @@ type Options struct {
 	OnChange func()
 	// Events receives non-blocking provider.* domain events when set.
 	Events *events.Bus
+	// InstallID names this installation on the add claims it writes
+	// (LoadInstallID); "" writes claims that name none.
+	InstallID string
 }
 
 // Service holds the configured debrid providers and applies priority,
@@ -111,6 +115,10 @@ type Service struct {
 	// hintsReadHook, when set by a test, runs once the hint ask's account
 	// reads are done.
 	hintsReadHook func()
+	// claims writes the add claims (claims.go); nil without a database.
+	claims *claimWriter
+	// claimsStart is when this run started, for the stale-row sweep.
+	claimsStart time.Time
 
 	cdnEdges knownCDNEdges
 
@@ -124,9 +132,10 @@ type Service struct {
 	payloadMetaMu sync.RWMutex
 	payloadMeta   map[string]CachedFileMeta // payloadKey or bt:<hash> -> already-fetched file metadata
 
-	queuedMu     sync.Mutex
-	queued       map[string]queuedDownload // queueKey -> the download sent for that title
-	queuedByHash map[string]string         // lowercase info hash -> queueKey (O(1) sibling lookup)
+	queuedMu          sync.Mutex
+	queued            map[string]queuedDownload // queueKey -> the download sent for that title
+	queuedByHash      map[string]string         // lowercase info hash -> queueKey (O(1) sibling lookup)
+	queueCountVersion uint64                    // orders account counts observed by overlapping queue requests
 
 	direct directClients // direct HTTP streams (direct.go)
 
@@ -361,8 +370,15 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 		opts.ProviderOptions.Now = opts.Now
 	}
 	s := &Service{opts: opts, log: opts.Logger, db: opts.DB, now: opts.Now, known: map[string]knownState{}, payloadMeta: map[string]CachedFileMeta{}}
-	s.opts.ProviderOptions.paces = &accountPaces{onPause: s.publishAccountPause, onAddPause: s.notifyChange, share: s.slotsFor, answers: &answerStore{db: opts.DB}}
+	s.opts.ProviderOptions.paces = &accountPaces{onPause: s.publishAccountPause, onAddPause: s.notifyChange, share: s.slotsFor, answers: &answerStore{
+		db:         opts.DB,
+		queueFiles: func(fill answerFileWrite) { s.verdictWriter.enqueueAnswerFiles(s, fill) },
+		queuePace:  func(p *accountPacer) { s.verdictWriter.enqueuePace(s, p) },
+	}}
 	s.direct.guard = opts.DirectGuard
+	s.claims = newClaimWriter(opts.DB, opts.Logger)
+	s.claimsStart = opts.Now()
+	s.claims.markStale(opts.InstallID, "", s.claimsStart)
 	s.UpdateConfig(cfg)
 	s.preloadPayloadMeta()
 	return s
@@ -403,7 +419,7 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
-				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
+				e.api.configureRDAddPace(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), s.realDebridHintedAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
 			next = append(next, e)
 			continue
@@ -422,7 +438,7 @@ func (s *Service) UpdateConfig(cfg config.Debrid) {
 				e.api.setLabel(displayName(pc))
 			}
 			if pc.Kind == config.DebridRealDebrid && e.api != nil {
-				e.api.configureRDAdds(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
+				e.api.configureRDAddPace(s.realDebridAddSpacing(cfg.RealDebridAddSpacingSeconds), s.realDebridHintedAddSpacing(cfg.RealDebridAddSpacingSeconds), nil)
 			}
 		}
 		next = append(next, e)
@@ -448,6 +464,17 @@ func (s *Service) realDebridAddSpacing(seconds int) time.Duration {
 		return defaultRDAddSpacing
 	}
 	return time.Duration(min(seconds, 300)) * time.Second
+}
+
+// realDebridHintedAddSpacing is the spacing of cached-hint adds: the shorter
+// cached pace while the owner keeps the default spacing, else the owner's
+// spacing for every add.
+func (s *Service) realDebridHintedAddSpacing(seconds int) time.Duration {
+	spacing := s.realDebridAddSpacing(seconds)
+	if seconds > 0 || s.opts.ProviderOptions.RealDebridAddSpacing > 0 {
+		return spacing
+	}
+	return min(spacing, rdCachedAddSpacing)
 }
 
 // Config returns the current debrid section.
@@ -512,11 +539,15 @@ func (e *entry) acquire(ctx context.Context) error {
 		}
 	}
 	_, paced := e.p.(pacedProvider)
-	if paced && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
+	if (paced || core.KeepAdd(ctx) || core.KeptBackground(ctx)) && yields(ctx, lane.SiteEntryAcquire, e.laneClass()) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !e.sem.tryAcquire(1) {
+			// Even a one-slot share must return a visible wait to the job.
+			if core.KeepWork(ctx) {
+				return core.ErrWaitingForSlot
+			}
 			return errBackgroundUndecided
 		}
 		return nil
@@ -582,7 +613,7 @@ func (e *entry) observeTransition(now time.Time, err error) (ev *backoffEvent, p
 		}
 		return nil, prevState, 0
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, core.ErrDebridAddPaced) || errors.Is(err, errListNotCounted) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrForegroundOnly) || errors.Is(err, core.ErrBudgetExhausted) || errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, core.ErrDebridAddPaced) || errors.Is(err, errListNotCounted) || errors.Is(err, core.ErrPreparing) || store.IsDatabaseWriteContention(err) {
 		return nil, prevState, 0
 	}
 	e.stats.Failures++
@@ -740,14 +771,38 @@ func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond)
 // setKnown remembers a provider's answer for a hash and tells the other
 // cluster nodes to re-read it.
 func (s *Service) setKnown(ctx context.Context, providerID, hash, torrentID string, cached bool) {
+	if g := clusterGuard(ctx); g != nil && g.token != "" {
+		// Never enqueue a tokenless verdict after a takeover.
+		res, err := g.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id=CASE WHEN ?='' THEN torrent_id ELSE ? END,cached=?,checked_at=?
+WHERE provider_id=? AND info_hash=? AND claimed_by IN (?,?)`, torrentID, torrentID, boolInt(cached), s.now().Unix(), providerID, hash, g.token, "sent/"+g.token)
+		if err != nil {
+			return
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return
+		}
+		v := s.rememberVerdict(providerID, hash, cached, false, -1)
+		s.notifyKnown(v.key())
+		return
+	}
 	v := s.rememberVerdict(providerID, hash, cached, false, -1)
 	if _, deferred := ctx.Value(verdictWritesKey{}).(*verdictWrites); deferred && torrentID == "" && !cached {
 		s.persistTorrentVerdicts(ctx, []torrentVerdict{v})
 		return
 	}
-	if s.db != nil {
-		_, err := s.db.ExecContext(ctx, torrentVerdictInsert+`(?, ?, ?, ?, ?)`+torrentVerdictUpdate,
+	if db := s.db; db != nil {
+		sqlitePlayback := store.DialectOf(db) == store.SQLite &&
+			(core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback)
+		if sqlitePlayback {
+			ctx = store.WithoutSQLiteWriterWait(ctx)
+		}
+		_, err := db.ExecContext(ctx, torrentVerdictInsert+`(?, ?, ?, ?, ?)`+torrentVerdictUpdate,
 			v.providerID, v.hash, torrentID, v.cached, v.at.Unix())
+		if sqlitePlayback && store.IsDatabaseWriteContention(err) {
+			v.torrentID = torrentID
+			s.verdictWriter.enqueue(s, map[string]torrentVerdict{v.key(): v})
+			return
+		}
 		if err != nil {
 			s.log.Debug("debrid: record torrent", "err", err)
 		}
@@ -1067,8 +1122,9 @@ func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash st
 
 // markedFirst puts holding accounts first in priority order. For the rest,
 // positive release markers and live hints move accounts ahead of plain
-// priority unless the provider reported a cache miss.
-func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Release) ([]*entry, map[*entry]string) {
+// priority unless the provider reported a cache miss. marked holds those
+// accounts so Acquire can pass the same hint to the add pacer.
+func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Release) (ordered []*entry, held map[*entry]string, marked map[*entry]bool) {
 	torrents := s.accountTorrents(ctx, entries, rel.InfoHash)
 	hash := strings.ToLower(rel.InfoHash)
 	now := s.now()
@@ -1087,17 +1143,21 @@ func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Re
 		s.knownMu.Unlock()
 		return ok && k.hint && k.cached && now.Before(k.until)
 	}
-	var held, marked, rest []*entry
+	var holding, hintedFirst, rest []*entry
 	for _, e := range entries {
 		if torrents[e] != "" {
-			held = append(held, e)
+			holding = append(holding, e)
 		} else if hinted(e) && !s.knownUncachedForRelease(ctx, e, rel) {
-			marked = append(marked, e)
+			hintedFirst = append(hintedFirst, e)
+			if marked == nil {
+				marked = map[*entry]bool{}
+			}
+			marked[e] = true
 		} else {
 			rest = append(rest, e)
 		}
 	}
-	return append(append(held, marked...), rest...), torrents
+	return append(append(holding, hintedFirst...), rest...), torrents, marked
 }
 
 // holdingFirst preserves plain priority within both groups.
@@ -1423,13 +1483,20 @@ func (s *Service) storedPayload(ctx context.Context, key string) (Payload, bool)
 	}
 	var raw string
 	var at int64
-	if err := s.db.QueryRowContext(ctx, `SELECT payload, updated_at FROM debrid_payloads WHERE release_key = ?`, key).Scan(&raw, &at); err != nil {
-		return Payload{}, false
+	if pending, ok := s.verdictWriter.payload(key); ok && pending.raw != "" {
+		raw, at = pending.raw, pending.at
+	} else {
+		if err := s.db.QueryRowContext(ctx, `SELECT payload, updated_at FROM debrid_payloads WHERE release_key = ?`, key).Scan(&raw, &at); err != nil {
+			return Payload{}, false
+		}
 	}
 	if s.now().Sub(time.Unix(at, 0)) > s.opts.PayloadTTL {
 		return Payload{}, false
 	}
 	p, err := DecodePayload([]byte(raw))
+	if pending, ok := s.verdictWriter.payload(key); ok && pending.removes(p) {
+		return Payload{}, false
+	}
 	if err == nil && p.Private && p.InfoHash != "" {
 		// A stored private descriptor counts after a restart.
 		core.NotePrivateHashes(ctx, []string{p.InfoHash})
@@ -1444,11 +1511,9 @@ func (s *Service) savePayload(ctx context.Context, p Payload) {
 	if s.db == nil || p.Key == "" {
 		return
 	}
-	_, err := s.db.ExecContext(context.WithoutCancel(ctx), `INSERT INTO debrid_payloads (release_key, payload, updated_at) VALUES (?, ?, ?)
-ON CONFLICT (release_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
-		p.Key, string(p.Encode()), now.Unix())
-	if err != nil {
-		s.log.Debug("debrid: save payload", "err", err)
+	raw := p.Encode()
+	if len(raw) <= maxStoredPayloadBytes {
+		s.verdictWriter.enqueuePayload(s, p.Key, payloadWrite{raw: string(raw), at: now.Unix()})
 	}
 }
 
@@ -1496,6 +1561,9 @@ func (c *cacheCheckErrors) err() error {
 // download queued by QueueDownload (cached-only off) is the exception it
 // follows, by torrent id, until it plays: core.ErrDownloadQueued meanwhile.
 func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error) {
+	if releaseparse.HasExecutableName(rel) {
+		return nil, core.ErrNotMediaFile
+	}
 	start := time.Now()
 	var lookup, queued, accounts, save time.Duration
 	defer func() {
@@ -1506,7 +1574,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	if len(entries) == 0 {
 		return nil, ErrNoProvider
 	}
-	hash := strings.ToLower(rel.InfoHash)
+	hash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
 	if hash == "" {
 		return nil, fmt.Errorf("debrid: torrent %q has no info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
@@ -1517,17 +1585,17 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	if ok {
 		return reused.Encode(), nil
 	}
-	magnet := rel.MagnetURL
-	if rel.Private || magnet == "" {
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
 		magnet = bareMagnet(hash)
 	}
-	base := Payload{Key: key, ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Target: rel.Target, Release: rel.Name}
+	base := Payload{Key: key, ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Target: rel.Target, Release: rel.Name}
 	choose := func(files []File) (File, error) {
 		s.recordTorrentFiles(ctx, rel, files)
 		return chooseReleaseFile(files, rel)
 	}
 	phase = time.Now()
-	queuedPayload, queuedErr, foundQueued := s.followQueued(ctx, rel, entries, base, choose)
+	queuedPayload, queuedErr, foundQueued := s.followQueued(withTrackerRedaction(ctx, magnet), rel, entries, base, choose)
 	queued = time.Since(phase)
 	if foundQueued {
 		return queuedPayload, queuedErr
@@ -1536,7 +1604,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	var failedAccounts []acquisitionFailure
 	addDeferred := false
 	phase = time.Now()
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ordered, held, marked := s.markedFirst(ctx, entries, rel)
 	accounts = time.Since(phase)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
@@ -1553,10 +1621,10 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		started := s.now()
 		play := &apiPlayCalls{account: e.api}
 		playCtx := context.WithValue(ctx, apiPlayKey{}, play)
-		p, err := s.acquireReleaseOn(playCtx, e, rel, base, choose, len(held) > 1)
+		p, err := s.acquireReleaseOn(hintedAdd(playCtx, marked[e]), e, rel, base, choose, len(held) > 1)
 		err = e.withCooldown(err)
 		if err == nil {
-			if e.api != nil && !lowPriority(ctx) {
+			if e.api != nil && !yieldsToPlay(ctx) {
 				e.api.mu.Lock()
 				e.api.api.FirstPlays++
 				e.api.api.FirstPlayCalls += play.calls.Load()
@@ -1596,7 +1664,7 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	}
 	joined := checks.err()
 	if joined == nil {
-		if rel.Private {
+		if rel.Private && !core.HasTorrentTrackers(rel.TorrentMagnet()) {
 			return nil, core.ErrPrivateUncached
 		}
 		return nil, fmt.Errorf("%q: %w", rel.Name, core.ErrNotCached)
@@ -1652,7 +1720,7 @@ func (s *Service) acquireReleaseOn(ctx context.Context, e *entry, rel core.Relea
 // Providers that support bulk cache checks are queried first so uncached
 // torrents are skipped without adding; providers without bulk checks check
 // cache via acquireOn (removing uncached torrents when RemoveUncached is on
-// and never adding private torrents unless already known cached). Returns
+// and requiring cache evidence for private torrents). Returns
 // core.ErrNotCached when no provider holds the torrent cached.
 func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]core.ReleaseFile, error) {
 	if s == nil {
@@ -1671,18 +1739,19 @@ func (s *Service) ListReleaseFiles(ctx context.Context, rel core.Release) ([]cor
 	if hash == "" {
 		return nil, fmt.Errorf("debrid: torrent %q has no info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
-	magnet := rel.MagnetURL
-	if rel.Private || magnet == "" {
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
 		magnet = bareMagnet(hash)
 	}
 	// Populate knownFor via bulk cache checks on providers that support them
 	// (no-op for hashes already known and for providers without bulk checks).
 	s.CheckCached(ctx, []string{hash})
 
-	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Release: rel.Name, Target: &core.ReleaseTarget{AllowNonVideo: true}}
+	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name, Target: &core.ReleaseTarget{AllowNonVideo: true}}
 	var checks cacheCheckErrors
 	rel.InfoHash = hash
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ctx = context.WithValue(ctx, rdInspectionKey{}, true)
+	ordered, held, _ := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
 			continue
@@ -1829,13 +1898,14 @@ func (s *Service) CachedPackMatcher(ctx context.Context, rel core.Release) (func
 	if hash == "" {
 		return nil, true
 	}
-	magnet := rel.MagnetURL
-	if rel.Private || magnet == "" {
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
 		magnet = bareMagnet(hash)
 	}
-	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Private: rel.Private, Release: rel.Name}
+	base := Payload{ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Release: rel.Name}
 	definitive := true
-	ordered, held := s.markedFirst(ctx, entries, rel)
+	ctx = context.WithValue(ctx, rdInspectionKey{}, true)
+	ordered, held, _ := s.markedFirst(ctx, entries, rel)
 	for _, e := range ordered {
 		if !canCheckAccount(ctx, e, held) {
 			continue
@@ -1900,14 +1970,15 @@ const maxQueued = 10_000
 const scopedQueuePrefix = "client-launch|"
 
 type queuedDownload struct {
-	hash, provider  string
-	providerName    string // display name, for messages
-	torrent         string // the provider's torrent id once added
-	queuedID        string // provider queue id when queued behind active slots (TorBox)
-	queuedHash      string // hash reported by the provider's queued reply, if any
-	activeDownloads int    // active downloads ahead of this queued item, when known
-	release         string // release name, for messages and logs
-	at              time.Time
+	hash, provider     string
+	providerName       string // display name, for messages
+	torrent            string // the provider's torrent id once added
+	queuedID           string // provider queue id when queued behind active slots (TorBox)
+	queuedHash         string // hash reported by the provider's queued reply, if any
+	activeDownloads    *int   // nil when the provider did not report an active count
+	activeCountVersion uint64
+	release            string // release name, for messages and logs
+	at                 time.Time
 }
 
 // queueKey identifies what a release is for (a movie, or one episode), so
@@ -1916,28 +1987,81 @@ func queueKey(rel core.Release) string {
 	if rel.ScopedQueueKey != "" {
 		return scopedQueuePrefix + rel.ScopedQueueKey
 	}
+	if rel.QueueTitleKey != 0 {
+		return fmt.Sprintf("title|%d", rel.QueueTitleKey)
+	}
+
 	ids := rel.TitleIDs
-	se := ""
+	info := rel.Info
+	title, year := info.Title, info.Year
+	kind, coordinates := "movie", ""
+	switch {
+	case info.FullSeason || len(info.Seasons) > 0 || len(info.Episodes) > 0 ||
+		len(info.AbsoluteEpisodes) > 0 || info.AirDate != "":
+		kind = "series"
+		coordinates = fmt.Sprintf("|s%ve%va%v", queueNumbers(info.Seasons), queueNumbers(info.Episodes), queueNumbers(info.AbsoluteEpisodes))
+		if info.FullSeason {
+			coordinates += "|pack"
+		}
+		if info.CourRelative {
+			coordinates += fmt.Sprintf("|cour%d", info.Cour)
+		}
+		if len(info.Episodes) == 0 && len(info.AbsoluteEpisodes) == 0 && info.AirDate != "" {
+			coordinates += "|date|" + info.AirDate
+		}
+	}
 	if t := rel.Target; t != nil {
 		if t.ExpectedIDs != (core.IDs{}) {
 			ids = t.ExpectedIDs
 		}
-		se = fmt.Sprintf("|s%de%d", t.Season, t.Episode)
+		switch {
+		case t.CanonicalEpisode > 0:
+			kind, coordinates = "series", fmt.Sprintf("|s[%d]e[%d]a[]", t.CanonicalSeason, t.CanonicalEpisode)
+		case t.Episode > 0:
+			kind, coordinates = "series", fmt.Sprintf("|s[%d]e[%d]a[]", t.Season, t.Episode)
+		case t.AbsoluteEpisode > 0:
+			kind, coordinates = "series", fmt.Sprintf("|s[]e[]a[%d]", t.AbsoluteEpisode)
+		case t.MovieYear > 0 || len(t.MovieTitles) > 0:
+			kind, coordinates = "movie", ""
+			if t.MovieYear > 0 {
+				year = t.MovieYear
+			}
+			for _, name := range t.MovieTitles {
+				if strings.TrimSpace(name) != "" {
+					title = name
+					break
+				}
+			}
+		}
+		if kind == "series" && t.ShowYear > 0 {
+			year = t.ShowYear
+		}
 	}
-	if ids != (core.IDs{}) {
-		return fmt.Sprintf("%d|%s|%d%s", ids.TMDB, ids.IMDB, ids.TVDB, se)
+	switch imdb := strings.ToLower(strings.TrimSpace(ids.IMDB)); {
+	case ids.TMDB > 0:
+		return fmt.Sprintf("%s|tmdb|%d%s", kind, ids.TMDB, coordinates)
+	case imdb != "":
+		return kind + "|imdb|" + imdb + coordinates
+	case ids.TVDB > 0:
+		return fmt.Sprintf("%s|tvdb|%d%s", kind, ids.TVDB, coordinates)
 	}
-	if t := strings.ToLower(strings.TrimSpace(rel.Info.Title)); t != "" {
-		return fmt.Sprintf("%s|%v|%v%s", t, rel.Info.Seasons, rel.Info.Episodes, se)
+	if name := strings.ToLower(strings.Join(strings.Fields(title), " ")); name != "" {
+		return fmt.Sprintf("%s|name|%q|%d%s", kind, name, year, coordinates)
 	}
-	return "hash|" + strings.ToLower(rel.InfoHash) // nothing says what it is for
+	return "hash|" + strings.ToLower(strings.TrimSpace(rel.InfoHash))
 }
 
-func queuedDownloadError(relName, provider string, activeDownloads int) error {
-	if provider != "" && activeDownloads > 0 {
+func queueNumbers(numbers []int) []int {
+	sorted := slices.Clone(numbers)
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
+}
+
+func queuedDownloadError(relName, provider string, activeDownloads *int) error {
+	if provider != "" && activeDownloads != nil && *activeDownloads > 0 {
 		return fmt.Errorf("%q on %s: %w", relName, provider, &core.DownloadQueuedError{
 			Provider:        provider,
-			ActiveDownloads: activeDownloads,
+			ActiveDownloads: *activeDownloads,
 			Err:             core.ErrDownloadQueued,
 		})
 	}
@@ -1947,71 +2071,95 @@ func queuedDownloadError(relName, provider string, activeDownloads int) error {
 	return fmt.Errorf("%q: %w", relName, core.ErrDownloadQueued)
 }
 
-func (s *Service) setQueuedLocked(key string, q queuedDownload) {
-	if s.queued == nil || len(s.queued) >= maxQueued {
+func (s *Service) setQueuedLocked(key string, q queuedDownload) bool {
+	if s.queued == nil {
 		s.queued = map[string]queuedDownload{}
 		s.queuedByHash = map[string]string{}
 	}
-	if s.queuedByHash == nil {
-		s.queuedByHash = map[string]string{}
+	if _, exists := s.queued[key]; !exists && len(s.queued) >= maxQueued {
+		// At capacity, reclaim expired entries before dropping any live ones.
+		// An add in flight or a scoped launch still needs its reservation.
+		now := s.now()
+		var oldestKey string
+		var oldest time.Time
+		for k, cur := range s.queued {
+			if now.Sub(cur.at) >= queuedTTL {
+				s.deleteQueuedLocked(k, cur.hash)
+			} else if cur.provider != "" && !strings.HasPrefix(k, scopedQueuePrefix) &&
+				(oldestKey == "" || cur.at.Before(oldest) || cur.at.Equal(oldest) && k < oldestKey) {
+				oldestKey, oldest = k, cur.at
+			}
+		}
+		if len(s.queued) >= maxQueued {
+			if oldestKey == "" {
+				return false
+			}
+			s.deleteQueuedLocked(oldestKey, s.queued[oldestKey].hash)
+		}
 	}
-	if old, ok := s.queued[key]; ok && old.hash != "" && old.hash != q.hash && s.queuedByHash[old.hash] == key {
-		delete(s.queuedByHash, old.hash)
+	if old, ok := s.queued[key]; ok && old.hash != q.hash {
+		s.deleteQueuedLocked(key, old.hash)
 	}
 	s.queued[key] = q
 	if q.hash != "" {
 		s.queuedByHash[q.hash] = key
 	}
+	return true
+}
+
+func (s *Service) deleteQueuedLocked(key, hash string) {
+	delete(s.queued, key)
+	if s.queuedByHash[hash] == key {
+		delete(s.queuedByHash, hash)
+	}
 }
 
 func (s *Service) updateQueued(key string, q queuedDownload) {
 	s.queuedMu.Lock()
-	if cur, ok := s.queued[key]; ok && cur.hash == q.hash {
-		s.queued[key] = q
-		if q.hash != "" && s.queuedByHash != nil {
-			s.queuedByHash[q.hash] = key
+	if cur, ok := s.queued[key]; ok && cur.hash == q.hash && cur.at == q.at {
+		if q.activeDownloads != nil && q.activeDownloads != cur.activeDownloads {
+			s.queueCountVersion++
+			q.activeCountVersion = s.queueCountVersion
 		}
+		s.queued[key] = q
 	}
 	s.queuedMu.Unlock()
 }
 
-// queuedFor returns the title's (or matching info hash's) live queued download.
+// queuedFor returns the matching info hash's live download, or the title's
+// download if none matches the hash.
 func (s *Service) queuedFor(rel core.Release) (string, queuedDownload, bool) {
 	s.queuedMu.Lock()
 	defer s.queuedMu.Unlock()
-	now := s.now()
-	key := queueKey(rel)
-	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
-		return key, q, true
-	}
-	if hash := strings.ToLower(strings.TrimSpace(rel.InfoHash)); hash != "" {
+	return s.queuedForLocked(queueKey(rel), strings.ToLower(strings.TrimSpace(rel.InfoHash)), s.now())
+}
+
+func (s *Service) queuedForLocked(key, hash string, now time.Time) (string, queuedDownload, bool) {
+	if hash != "" {
 		if hkey, ok := s.queuedByHash[hash]; ok {
 			if q, ok := s.queued[hkey]; ok && q.hash == hash && now.Sub(q.at) < queuedTTL {
 				return hkey, q, true
 			}
 		}
 	}
+	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
+		return key, q, true
+	}
 	return "", queuedDownload{}, false
 }
 
-func (s *Service) forgetQueuedKey(key, hash string) {
+func (s *Service) forgetQueuedKey(key string, q queuedDownload) {
 	s.queuedMu.Lock()
-	if q, ok := s.queued[key]; ok && q.hash == hash {
-		delete(s.queued, key)
-		if s.queuedByHash[hash] == key {
-			delete(s.queuedByHash, hash)
-		}
+	if cur, ok := s.queued[key]; ok && cur.hash == q.hash && cur.at == q.at {
+		s.deleteQueuedLocked(key, q.hash)
 	}
 	s.queuedMu.Unlock()
-}
-
-func (s *Service) forgetQueued(rel core.Release, hash string) {
-	s.forgetQueuedKey(queueKey(rel), hash)
 }
 
 func (s *Service) queuedStats(now time.Time) (counts map[string]int, behind map[string]int) {
 	s.queuedMu.Lock()
 	defer s.queuedMu.Unlock()
+	var versions map[string]uint64
 	for _, q := range s.queued {
 		if q.provider == "" || now.Sub(q.at) >= queuedTTL {
 			continue
@@ -2020,13 +2168,13 @@ func (s *Service) queuedStats(now time.Time) (counts map[string]int, behind map[
 			counts = map[string]int{}
 		}
 		counts[q.provider]++
-		if q.queuedID != "" && q.activeDownloads > 0 {
+		if q.queuedID != "" && q.activeDownloads != nil && q.activeCountVersion > versions[q.provider] {
 			if behind == nil {
 				behind = map[string]int{}
+				versions = map[string]uint64{}
 			}
-			if q.activeDownloads > behind[q.provider] {
-				behind[q.provider] = q.activeDownloads
-			}
+			versions[q.provider] = q.activeCountVersion
+			behind[q.provider] = *q.activeDownloads
 		}
 	}
 	return counts, behind
@@ -2088,7 +2236,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 					return nil, err, true
 				}
 				if errors.Is(err, ErrAuth) {
-					s.forgetQueuedKey(key, q.hash)
+					s.forgetQueuedKey(key, q)
 					return nil, nil, false
 				}
 				// Transient lookup failure: keep remembering the queued item
@@ -2097,12 +2245,12 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 			case st.TorrentID != "":
 				q.torrent = st.TorrentID
 				q.queuedID = ""
-				q.activeDownloads = 0
+				q.activeDownloads = nil
 				s.updateQueued(key, q)
 				s.setKnown(ctx, e.config().ID, q.hash, st.TorrentID, false)
 			case st.StillQueued:
 				changed := false
-				if st.ActiveDownloads > 0 && st.ActiveDownloads != q.activeDownloads {
+				if st.ActiveDownloads != nil {
 					q.activeDownloads = st.ActiveDownloads
 					changed = true
 				}
@@ -2116,7 +2264,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 				return nil, queuedDownloadError(rel.Name, displayName(e.config()), q.activeDownloads), true
 			default:
 				// Gone from both the torrent list and the queued list.
-				s.forgetQueuedKey(key, q.hash)
+				s.forgetQueuedKey(key, q)
 				return nil, nil, false
 			}
 		}
@@ -2129,7 +2277,7 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 	switch {
 	case err == nil:
 		s.savePayload(ctx, p)
-		s.forgetQueuedKey(key, q.hash)
+		s.forgetQueuedKey(key, q)
 		s.log.Info("queued debrid download is ready", "release", rel.Name, "provider", displayName(e.config()), "file", p.Name())
 		wait := s.now().Sub(q.at)
 		if wait <= 0 {
@@ -2147,14 +2295,14 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 		if tid := pendingTorrent(err); tid != "" && q.torrent == "" {
 			q.torrent = tid
 			q.queuedID = ""
-			q.activeDownloads = 0
+			q.activeDownloads = nil
 			s.updateQueued(key, q)
 		}
 		return nil, queuedDownloadError(rel.Name, displayName(e.config()), q.activeDownloads), true
 	}
 	// Removed from the account, refused, or the provider failed: the
 	// download no longer stands; the release is checked like any other.
-	s.forgetQueuedKey(key, q.hash)
+	s.forgetQueuedKey(key, q)
 	return nil, nil, false
 }
 
@@ -2168,13 +2316,16 @@ func (s *Service) followQueued(ctx context.Context, rel core.Release, entries []
 // download started, and core.ErrDownloadRefused (or core.ErrDownloadLimit)
 // when no provider would take it. Background checks never start downloads.
 func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, error) {
-	if rel.Private {
+	if releaseparse.HasExecutableName(rel) {
+		return nil, core.ErrNotMediaFile
+	}
+	if rel.Private && !core.HasTorrentTrackers(rel.TorrentMagnet()) {
 		return nil, core.ErrPrivateUncached
 	}
 	if s.Config().CachedOnly || !shadowed(ctx, lane.SiteQueue, lane.Download, lane.CacheChecked, !core.IsBackgroundCheck(ctx)) {
 		return nil, fmt.Errorf("%q: %w", rel.Name, core.ErrNotCached)
 	}
-	hash := strings.ToLower(rel.InfoHash)
+	hash := strings.ToLower(strings.TrimSpace(rel.InfoHash))
 	if hash == "" || rel.Protocol != core.ProtocolTorrent {
 		return nil, fmt.Errorf("debrid: %q is not a torrent with an info hash: %w", rel.Name, core.ErrReleaseRejected)
 	}
@@ -2191,7 +2342,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	key := queueKey(rel)
 	now := s.now()
 	s.queuedMu.Lock()
-	if q, ok := s.queued[key]; ok && now.Sub(q.at) < queuedTTL {
+	if _, q, ok := s.queuedForLocked(key, hash, now); ok {
 		s.queuedMu.Unlock()
 		if q.provider == "" {
 			return nil, &core.PreparingError{RetryAfter: time.Second, Err: core.ErrDownloadWaiting}
@@ -2200,12 +2351,6 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 			return s.Acquire(ctx, rel) // follow it
 		}
 		return nil, queuedDownloadError(q.release, q.providerName, q.activeDownloads)
-	}
-	if hkey, ok := s.queuedByHash[hash]; ok {
-		if q, ok := s.queued[hkey]; ok && q.hash == hash && q.provider != "" && now.Sub(q.at) < queuedTTL {
-			s.queuedMu.Unlock()
-			return s.Acquire(ctx, rel) // follow the already-queued hash
-		}
 	}
 	if rel.ScopedQueueKey != "" {
 		// The scoped launch budget is shared across providers and viewers.
@@ -2219,14 +2364,18 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 	}
 	// Claimed before the provider call, so concurrent plays of the title
 	// do not add it twice.
-	s.setQueuedLocked(key, queuedDownload{hash: hash, release: rel.Name, at: now})
+	claim := queuedDownload{hash: hash, release: rel.Name, at: now}
+	admitted := s.setQueuedLocked(key, claim)
 	s.queuedMu.Unlock()
-
-	magnet := rel.MagnetURL
-	if magnet == "" {
-		magnet = "magnet:?xt=urn:btih:" + hash
+	if !admitted {
+		return nil, &core.PreparingError{RetryAfter: time.Second, Err: core.ErrDownloadWaiting}
 	}
-	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, Target: rel.Target, Release: rel.Name}
+
+	magnet := rel.TorrentMagnet()
+	if magnet == "" {
+		magnet = bareMagnet(hash)
+	}
+	base := Payload{Key: payloadKey(rel), ReleaseID: rel.ID, InfoHash: hash, Magnet: magnet, torrentData: rel.TorrentData(), Private: rel.Private, Target: rel.Target, Release: rel.Name}
 	choose := func(files []File) (File, error) {
 		s.recordTorrentFiles(ctx, rel, files)
 		return chooseReleaseFile(files, rel)
@@ -2253,14 +2402,14 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		p, err := s.acquireOn(ctx, e, base, choose, true, len(held) > 1)
 		err = e.withCooldown(err)
 		if err == nil {
-			s.forgetQueued(rel, hash)
+			s.forgetQueuedKey(key, claim)
 			s.savePayload(ctx, p)
 			s.log.Info("debrid release ready", "release", rel.Name, "provider", displayName(e.config()), "file", p.Name())
 			s.emitDebridCached(e, rel, hash, p.Size, s.now().Sub(started))
 			return p.Encode(), nil
 		}
 		if ctx.Err() != nil {
-			s.forgetQueued(rel, hash)
+			s.forgetQueuedKey(key, claim)
 			if errors.Is(err, core.ErrDebridThrottled) {
 				return nil, err
 			}
@@ -2295,14 +2444,16 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 				qd.queuedHash = qp.hash
 				qd.activeDownloads = qp.activeDownloads
 			}
-			s.queuedMu.Lock()
-			s.setQueuedLocked(key, qd)
-			s.queuedMu.Unlock()
-			s.log.Info("sent uncached torrent to download", "release", rel.Name, "provider", displayName(e.config()), "queued_id", qd.queuedID, "active_downloads", qd.activeDownloads)
+			s.updateQueued(key, qd)
+			activeDownloads := 0
+			if qd.activeDownloads != nil {
+				activeDownloads = *qd.activeDownloads
+			}
+			s.log.Info("sent uncached torrent to download", "release", rel.Name, "provider", displayName(e.config()), "queued_id", qd.queuedID, "active_downloads", activeDownloads)
 			return nil, queuedDownloadError(rel.Name, displayName(e.config()), qd.activeDownloads)
 		}
 		if errors.Is(err, core.ErrReleaseRejected) {
-			s.forgetQueued(rel, hash)
+			s.forgetQueuedKey(key, claim)
 			s.emitDebridFailed(e, rel, hash, err, false)
 			return nil, err
 		}
@@ -2313,7 +2464,7 @@ func (s *Service) QueueDownload(ctx context.Context, rel core.Release) ([]byte, 
 		errs = append(errs, fmt.Errorf("%s: %w", displayName(e.config()), err))
 		failedAccounts = append(failedAccounts, acquisitionFailure{e, err})
 	}
-	s.forgetQueued(rel, hash)
+	s.forgetQueuedKey(key, claim)
 	if len(errs) == 0 && lookupDeferred != nil {
 		return nil, lookupDeferred
 	}
@@ -2380,6 +2531,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ctx = context.WithValue(ctx, diagnosticKey{}, providerDiagnostic{s.log, displayName(e.config()), base.Release, base.InfoHash})
+	ctx = withTrackerRedaction(ctx, base.Magnet)
 	cfg := s.Config()
 	hash := base.InfoHash
 	_, trialAdd := e.p.(pacedProvider)
@@ -2392,9 +2544,6 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 	}
 
-	if base.Private {
-		download = false
-	}
 	started := s.now()
 	findStarted := time.Now()
 	torrentID := base.TorrentID
@@ -2429,6 +2578,8 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			}
 		} else if id, err := e.p.Find(ctx, hash); err == nil {
 			torrentID = id
+		} else if errors.Is(err, core.ErrBudgetExhausted) {
+			return Payload{}, err
 		} else if !errors.Is(err, ErrUnsupported) {
 			observe(err)
 			// Real-Debrid has no atomic cached-only API. If the account
@@ -2482,7 +2633,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		cachedOnly = core.IsBackgroundCheck(ctx)
 		lane.Shadow(lane.SiteAcquireCachedOnly, laneOf(ctx), lane.Download, e.laneClass(), lane.Bool(!cachedOnly))
 	}
-	req := AcquireRequest{InfoHash: hash, Magnet: base.Magnet, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
+	req := AcquireRequest{provider: e.p, InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
 	if base.Private {
 		var perr error
@@ -2497,6 +2648,18 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 			return Payload{}, perr
 		}
 		torrentID = req.TorrentID
+	}
+	// The claim record of this acquisition's adds (claims.go): it records
+	// only, and never delays or refuses an add.
+	// A private release is a download only when its prepared request is
+	// not cached-only (it carries its trackers).
+	claimDownload := download && !req.CachedOnly
+	if !base.Private {
+		claimDownload = download
+	}
+	req.claims = s.claimScope(e, hash, claimDownload, !claimDownload || req.CachedOnly)
+	if s.db != nil && s.clusterNode() != nil {
+		ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx) && (isDebridge || e.config().Kind == config.DebridPremiumize)})
 	}
 	findDuration = time.Since(findStarted)
 	claimStarted := time.Now()
@@ -2521,6 +2684,12 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		defer release()
 		torrentID = id
 		req.TorrentID = id
+	} else if !cacheOnlyBackground {
+		release, err := s.claimReuse(ctx, e, hash)
+		if err != nil {
+			return Payload{}, err
+		}
+		defer release()
 	}
 	claimDuration = time.Since(claimStarted)
 	readyStarted := time.Now()
@@ -2537,16 +2706,38 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 				return nil, err
 			}
 		}
+		acquireProvider := e.p.Acquire
+		if strings.HasPrefix(e.config().Kind, "plugin:") {
+			// Plugins dispatch outside call. Check ownership inside the
+			// hash lock, after adopting any existing account item.
+			acquireProvider = func(ctx context.Context, r AcquireRequest) (*Acquired, error) {
+				if r.TorrentID == "" {
+					if err := guardDispatch(ctx); err != nil {
+						return nil, err
+					}
+				}
+				return e.p.Acquire(ctx, r)
+			}
+		}
 		var acq *Acquired
 		var err error
-		if e.api != nil && !trialAdd && !isDebridge {
-			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, e.p.Acquire)
-		} else {
-			acq, err = e.p.Acquire(ctx, req)
+		_, isTorrin := e.p.(*torrin)
+		switch {
+		case e.api != nil && isTorrin:
+			acq, err = e.api.acquireUnderHash(ctx, req, acquireProvider)
+		case e.api != nil && !trialAdd && !isDebridge:
+			acq, err = e.api.acquireRemembered(ctx, req, e.api.now, acquireProvider)
+		default:
+			acq, err = acquireProvider(ctx, req)
+		}
+		scrubProviderError(ctx, &err, e.config().APIKey)
+		req.claims.settle(acq, err)
+		if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
+			return nil, core.ErrBudgetExhausted
 		}
 		var slate *debridgeSlateError
 		if !errors.As(err, &slate) {
-			err = wrapPrivateNotCached(req.Private, err)
+			err = wrapPrivateNotCached(req.Private && !core.HasTorrentTrackers(req.Magnet), err)
 		}
 		switch {
 		case errors.Is(err, ErrAddRefused):
@@ -2567,6 +2758,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		// One still downloading (pending) stays as it is.
 		req.TorrentID = ""
 		req.privateChecked = false
+		req.claims.setSite("readd")
 		id, release, cerr := s.reclaimOrFind(ctx, e, hash, torrentID, err)
 		if cerr == nil {
 			defer release()
@@ -2622,13 +2814,14 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 	}
 	p := base
+	p.torrentData = nil
 	providerConfig := e.config()
 	p.Provider, p.Kind = providerConfig.ID, providerConfig.Kind
 	if p.IsPluginProvider() {
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !acq.maybeHeld && !download && !lowPriority(ctx) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && !download && !yieldsToPlay(ctx) && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}
@@ -2665,6 +2858,9 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	}
 	if p.Size <= 0 {
 		return Payload{}, fmt.Errorf("debrid: %s reported no size for %s: %w", displayName(e.config()), p.Name(), errNoVideo)
+	}
+	if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
+		return Payload{}, core.ErrBudgetExhausted
 	}
 	e.count(func(st *ProviderStats) { st.Cached++ })
 	if !dl.noCache {
@@ -2907,11 +3103,26 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 	timeout := providerOpTimeout
 	if e.config().Kind == config.DebridDebridge {
 		timeout = debridgeStreamTimeout
+		if s.db != nil && s.clusterNode() != nil {
+			hash := p.InfoHash
+			if hash == "" {
+				hash = p.TorrentID
+			}
+			ctx = context.WithValue(ctx, keepGuardKey{}, &keepGuard{db: s.db, provider: e.config().ID, hash: hash, provision: core.KeepWork(ctx)})
+			release, err := s.claimReuse(ctx, e, hash)
+			if err != nil {
+				e.release()
+				return p, err
+			}
+			defer release()
+		}
 	}
 	lctx, cancel := context.WithTimeout(ctx, timeout)
 	lctx = context.WithValue(lctx, diagnosticKey{}, providerDiagnostic{s.log, displayName(e.config()), p.Release, p.InfoHash})
+	lctx = withTrackerRedaction(lctx, p.Magnet)
 	start := s.now()
 	dl, err := e.link(lctx, p.handle())
+	scrubProviderError(lctx, &err, e.config().APIKey)
 	if err == nil || ctx.Err() == nil { // the caller's budget is not a provider failure
 		s.observe(e, err)
 	}
@@ -2946,13 +3157,18 @@ func (s *Service) relink(ctx context.Context, e *entry, p Payload) (Payload, err
 func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID string, remove bool, mayRemove func(context.Context, string) bool) {
 	s.rememberBlocked(e, hash)
 	if remove && torrentID != "" {
+		removed, veto := false, ""
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		if mayRemove == nil || mayRemove(rctx, torrentID) {
 			if err := e.p.Remove(rctx, torrentID); err == nil {
+				removed = true
 				s.forgetTorrent(rctx, e.config().ID, hash)
 			}
+		} else {
+			veto = vetoInUse
 		}
 		cancel()
+		s.claimRemoval(e, torrentID, reasonBlockedLink, veto, removed)
 	}
 	s.log.Info("debrid provider blocks file", "provider", displayName(e.config()), "hash", hash)
 }

@@ -160,6 +160,7 @@ type FilterGroup = core.FilterGroup
 type StringFilter = core.StringFilter
 type SortOrder = core.SortOrder
 type SortSpec = core.SortSpec
+type BrowseSortTerm = core.BrowseSortTerm
 type HistoryEntry = core.HistoryEntry
 type HistoryQuery = core.HistoryQuery
 type HistoryCursor = core.HistoryCursor
@@ -168,17 +169,23 @@ type WatchPage = core.WatchPage
 type TitleFacts = core.TitleFacts
 
 const (
-	SortAdded      = core.SortAdded
-	SortDuration   = core.SortDuration
-	SortPopularity = core.SortPopularity
-	SortPlayed     = core.SortPlayed
-	SortLastViewed = core.SortLastViewed
-	SortRating     = core.SortRating
-	SortReleased   = core.SortReleased
-	SortTitle      = core.SortTitle
-	SortIndex      = core.SortIndex
-	SortUpdated    = core.SortUpdated
-	SortYear       = core.SortYear
+	SortAdded              = core.SortAdded
+	SortDuration           = core.SortDuration
+	SortPopularity         = core.SortPopularity
+	SortKey                = core.SortKey
+	SortPlayed             = core.SortPlayed
+	SortLastViewed         = core.SortLastViewed
+	SortPlaylistMediaCount = core.SortPlaylistMediaCount
+	SortPlaylistViewCount  = core.SortPlaylistViewCount
+	SortRating             = core.SortRating
+	SortReleased           = core.SortReleased
+	SortTitle              = core.SortTitle
+	SortPlayCount          = core.SortPlayCount
+	SortAlbumCount         = core.SortAlbumCount
+	SortIndex              = core.SortIndex
+	SortRandom             = core.SortRandom
+	SortUpdated            = core.SortUpdated
+	SortYear               = core.SortYear
 )
 
 // Catalogue key kinds and constructors stay owned by core. Adapters compare
@@ -258,3 +265,8 @@ type HLSPreparationEvent = core.HLSPreparationEvent
 
 // VersionIneligibleError reports a terminal client delivery refusal for a version.
 type VersionIneligibleError = core.VersionIneligibleError
+
+// OutputGeometry returns the encoded square-pixel size at the height cap.
+func OutputGeometry(video *StreamInfo, maxHeight int) (int, int) {
+	return core.VideoOutputGeometry(video, maxHeight)
+}

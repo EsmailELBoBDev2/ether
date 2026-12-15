@@ -19,7 +19,7 @@ import (
 const (
 	// listRowLimit is how many titles a plugin list row keeps.
 	listRowLimit = 100
-	// listRowRetry is how long a failed read waits before the next try.
+	// listRowRetry is how long an incomplete or failed read waits before the next try.
 	listRowRetry = 5 * time.Minute
 	// listRowMax bounds the lists kept (distinct sources and parameters).
 	listRowMax = 256
@@ -97,7 +97,7 @@ func (s *Service) pluginListRow(ctx context.Context, user *core.User, id string)
 		c.entries[sig] = e
 	}
 	e.usedAt = now
-	stale := e.builtAt.IsZero() || now.Sub(e.builtAt) >= ttl
+	stale := !e.failedAt.IsZero() || e.builtAt.IsZero() || now.Sub(e.builtAt) >= ttl
 	if stale && !e.building && now.Sub(e.failedAt) >= listRowRetry {
 		sp := s.pluginListSpec(kind, kindID, params)
 		e.building = s.background.Start(func(ctx context.Context) { s.readPluginList(ctx, sig, sp) })
@@ -121,9 +121,7 @@ func (s *Service) pluginListRow(ctx context.Context, user *core.User, id string)
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	count := len(keys)
-	page, dropped := rowPageKeys(keys, media)
-	items, err := s.mirror.Titles(ctx, page)
+	items, scoped, more, err := layoutRowTitles(ctx, keys, media, s.mirror.Titles)
 	if err != nil {
 		return nil, err
 	}
@@ -131,14 +129,14 @@ func (s *Service) pluginListRow(ctx context.Context, user *core.User, id string)
 	if title == "" {
 		title = kindID
 	}
-	hub := core.Hub{ID: sig, Title: title, Style: "shelf", Promoted: true, Items: items, More: dropped || count > len(items), Context: "hub.home.collection"}
+	hub := core.Hub{ID: sig, Title: title, Style: "shelf", Promoted: true, Items: items, More: more, Context: "hub.home.collection"}
 	switch media {
 	case MediaMovie:
 		hub.Type = core.TypeMovie
 	case MediaShow:
 		hub.Type = core.TypeShow
 	}
-	return &core.CollectionRow{Hub: hub, CollectionID: sig}, nil
+	return &core.CollectionRow{Hub: hub, CollectionID: sig, Scoped: scoped}, nil
 }
 
 // readPluginList reads one list in the background and keeps its titles.
@@ -162,18 +160,24 @@ func (s *Service) readPluginList(parent context.Context, sig string, sp core.Col
 	}
 	e.building = false
 	kept := len(e.keys)
-	if err != nil || (len(keys) == 0 && (res.incomplete || kept > 0)) {
-		e.failedAt = s.now()
+	now := s.now()
+	if err != nil || res.incomplete || len(keys) == 0 && kept > 0 {
+		e.failedAt = now
+	} else {
+		e.failedAt = time.Time{}
+		e.builtAt = now
+	}
+	if err != nil || len(keys) == 0 && kept > 0 || res.incomplete && (len(keys) == 0 || !e.builtAt.IsZero()) {
 		c.mu.Unlock()
 		if err != nil {
 			s.log.Warn("collections: plugin list row", "source", sig, "err", err)
 		} else {
-			s.log.Warn("collections: plugin list row returned no items; keeping previous titles", "source", sig, "incomplete", res.incomplete, "kept", kept)
+			s.log.Warn("collections: plugin list row refresh did not replace previous titles", "source", sig, "incomplete", res.incomplete, "kept", kept)
 		}
 		return
 	}
 	changed := !slices.Equal(e.keys, keys) || (len(keys) > 0 && e.media != sp.MediaType)
-	e.keys, e.media, e.builtAt = keys, sp.MediaType, s.now()
+	e.keys, e.media = keys, sp.MediaType
 	c.mu.Unlock()
 	if changed {
 		s.notifyBuilt()

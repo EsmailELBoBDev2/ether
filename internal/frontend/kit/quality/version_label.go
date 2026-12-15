@@ -2,7 +2,9 @@ package quality
 
 import (
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"strings"
 )
@@ -54,9 +56,18 @@ func WithStereoLabel(label, layout string) string {
 	return releaseparse.WithStereoLabel(label, layout)
 }
 
+// MoreVersionsLabel names the on-demand streaming choice in the client's language.
+func MoreVersionsLabel(language string) string {
+	source := extend.T("More versions").Source
+	return (&rowtext.Message{Source: source}).Render(rowtext.Locale(language), source)
+}
+
 // VariantLabel is the shared picker label. Configured slots and resolver
 // offers already have labels, including labels for sources not yet found.
 func VariantLabel(v core.ReleaseVariant) string {
+	if v.FixedLabel {
+		return v.Label
+	}
 	if v.Label == "" && (v.Release.Info.Height > 0 || !v.Info.Estimated && v.Info.Video() != nil) {
 		media := v.Info
 		if media.Estimated {
@@ -71,6 +82,9 @@ func VariantLabel(v core.ReleaseVariant) string {
 // VerifiedVariantLabel accepts an offered label when it matches structured
 // release or probe facts. Legacy labels can contain provider or uploader text.
 func VerifiedVariantLabel(v core.ReleaseVariant) string {
+	if v.FixedLabel {
+		return v.Label
+	}
 	if v.Label == "" || v.DiscFormat != "" {
 		return ""
 	}
@@ -85,7 +99,7 @@ func VerifiedVariantLabel(v core.ReleaseVariant) string {
 
 // VariantDisplay keeps known source facts separate from playback estimates.
 func VariantDisplay(v core.ReleaseVariant, movie bool) frontend.VersionDisplay {
-	out := frontend.VersionDisplay{Label: VariantLabel(v), Size: v.Info.FileSize}
+	out := frontend.VersionDisplay{Label: VariantLabel(v), FileLabel: FileVersionLabel(v), Size: v.Info.FileSize}
 	if out.Size <= 0 && !v.Info.Estimated {
 		out.Size = v.Info.Size
 	}

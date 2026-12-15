@@ -7,15 +7,26 @@ import (
 
 type synchronousArtworkMetadataKey struct{}
 
+type synchronousArtworkMetadata struct {
+	deadline     time.Time
+	blurHashOnly bool
+}
+
 // WithSynchronousArtworkMetadata lets a caller wait briefly for hashing that
 // is already in flight. Stored rows are joined without this budget. The page
 // cache clears it before filling a page, so a browse never holds the cache
 // open for a hash.
 func WithSynchronousArtworkMetadata(ctx context.Context, budget time.Duration) context.Context {
+	return withSynchronousArtworkMetadata(ctx, budget, false)
+}
+
+func withSynchronousArtworkMetadata(ctx context.Context, budget time.Duration, blurHashOnly bool) context.Context {
 	if ctx == nil || budget <= 0 {
 		return ctx
 	}
-	return context.WithValue(ctx, synchronousArtworkMetadataKey{}, time.Now().Add(budget))
+	return context.WithValue(ctx, synchronousArtworkMetadataKey{}, synchronousArtworkMetadata{
+		deadline: time.Now().Add(budget), blurHashOnly: blurHashOnly,
+	})
 }
 
 // WithoutSynchronousArtworkMetadata drops an in-flight artwork wait so a
@@ -33,8 +44,20 @@ func SynchronousArtworkDeadline(ctx context.Context) (time.Time, bool) {
 	if ctx == nil {
 		return time.Time{}, false
 	}
-	deadline, ok := ctx.Value(synchronousArtworkMetadataKey{}).(time.Time)
-	return deadline, ok
+	wait, ok := ctx.Value(synchronousArtworkMetadataKey{}).(synchronousArtworkMetadata)
+	return wait.deadline, ok
+}
+
+// WithSynchronousArtworkBlurHash gives callers that only use BlurHash a shared
+// deadline. Missing ThumbHashes can still be computed in the background.
+func WithSynchronousArtworkBlurHash(ctx context.Context, budget time.Duration) context.Context {
+	return withSynchronousArtworkMetadata(ctx, budget, true)
+}
+
+// SynchronousArtworkBlurHashOnly reports whether the caller only needs BlurHash.
+func SynchronousArtworkBlurHashOnly(ctx context.Context) bool {
+	wait, _ := ctx.Value(synchronousArtworkMetadataKey{}).(synchronousArtworkMetadata)
+	return wait.blurHashOnly
 }
 
 type noArtworkMetadataKey struct{}
@@ -56,6 +79,28 @@ func ArtworkMetadataWanted(ctx context.Context) bool {
 	}
 	skip, _ := ctx.Value(noArtworkMetadataKey{}).(bool)
 	return !skip
+}
+
+type noGeneratedArtworkKey struct{}
+
+// WithoutGeneratedArtwork suppresses generated fallback posters during an
+// artwork read so callers can prefer real artwork from related items (for
+// example an artist's top album cover) before falling back to a placeholder.
+func WithoutGeneratedArtwork(ctx context.Context) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, noGeneratedArtworkKey{}, true)
+}
+
+// GeneratedArtworkSuppressed reports whether generated fallback posters are
+// suppressed for this read.
+func GeneratedArtworkSuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skip, _ := ctx.Value(noGeneratedArtworkKey{}).(bool)
+	return skip
 }
 
 type artworkKindsKey struct{}

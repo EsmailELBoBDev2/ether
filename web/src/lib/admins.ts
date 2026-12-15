@@ -93,7 +93,7 @@ export function adminsCanOpen(
   return catalog.some(
     (g) =>
       g.permissions.some((p) => held.has(p)) &&
-      // A parent page opens when any area under it does (Maintenance for
+      // A parent page opens when any area under it does (Problems for
       // someone who may read the logs).
       g.routes.some((r) => href === r || href.startsWith(r + "/") || r.startsWith(href + "/")),
   );
@@ -132,7 +132,7 @@ export const ADMIN_ROUTES: AdminsGroup[] = [
   {
     key: "logs",
     permissions: ["logs.view"],
-    routes: ["/problems/logs", "/maintenance/audit-log"],
+    routes: ["/problems/logs", "/problems/audit-log"],
   },
   { key: "admins", permissions: ["admins.manage"], routes: ["/viewers/admins"] },
 ];

@@ -50,6 +50,8 @@ type features struct {
 	scaleVTFormat bool
 	// vppQSVTonemap is true when -h filter=vpp_qsv advertises the tonemap option.
 	vppQSVTonemap bool
+	// x265DolbyVisionOption lets a base-layer encode disable automatic RPU coding.
+	x265DolbyVisionOption bool
 	// Jellyfin patches the segment muxer's origin and first-entry duration.
 	jellyfinSegmentClock bool
 	inputThreadQueue     bool
@@ -171,6 +173,11 @@ func probeFeatures(ctx context.Context, r Runner, ffmpeg string, probeHardware b
 		return f, fmt.Errorf("transcode: ffmpeg encoders: %w", err)
 	}
 	f.encoders = enc
+	if probeHardware && f.hasEncoder("libx265") {
+		if help, helpErr := run("-h", "encoder=libx265"); helpErr == nil {
+			f.x265DolbyVisionOption = filterHasOption(help, "-dolbyvision")
+		}
+	}
 	if probeHardware {
 		if hw, hwErr := probeList(run, "-hwaccels", parseHWAccels); hwErr != nil {
 			f.probeDetail = hwErr.Error()
@@ -266,6 +273,28 @@ var accelCandidates = []accelCandidate{
 	{name: AccelQSV, h264: "h264_qsv", hevc: "hevc_qsv", platform: []string{"linux", "windows"}},
 	{name: AccelVAAPI, h264: "h264_vaapi", hevc: "hevc_vaapi", platform: []string{"linux"}},
 	{name: AccelAMF, h264: "h264_amf", hevc: "hevc_amf", av1: "av1_amf", platform: []string{"windows"}},
+}
+
+var softwareAccelModes = []string{AccelNone, "cpu", "software"}
+
+// AccelModes returns the configuration choices across all platforms.
+// Device detection determines which hardware choices are available locally.
+func AccelModes() []string {
+	modes := append([]string{"auto"}, softwareAccelModes...)
+	for _, candidate := range accelCandidates {
+		modes = append(modes, candidate.name)
+	}
+	return modes
+}
+
+// IsHardwareAccel reports whether mode explicitly selects a hardware encoder family.
+func IsHardwareAccel(mode string) bool {
+	for _, candidate := range accelCandidates {
+		if candidate.name == mode {
+			return true
+		}
+	}
+	return false
 }
 
 func nvencDevice(hw core.HWAccel) string {
@@ -479,7 +508,7 @@ func (d hwDetector) detectDevices(ctx context.Context, mode, vaapiDevice string,
 	if mode == "" {
 		mode = "auto"
 	}
-	if mode == AccelNone || mode == "cpu" || mode == "software" {
+	if slices.Contains(softwareAccelModes, mode) {
 		d.log.Info("hardware acceleration disabled by config")
 		return cpu, "Hardware acceleration is turned off in settings."
 	}

@@ -1,17 +1,16 @@
 import { Badge, Button, PageContainer, toast } from "@braedonsaunders/appkit-ui";
-import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, BookmarkPlus, Plus, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
-import { PageTabBar } from "../../components/layout";
+import { PageTabBar, SettingsViewBar, SettingsViewProvider } from "../../components/layout";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { LevelBadge } from "../../components/status";
 import { Workspace } from "../../components/workspace";
 import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { api, ApiError, errorMessage } from "../../lib/api";
-import type { CollectionSpec } from "../../lib/contract";
 import { usePageTitle } from "../../lib/document-title";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { isRuleComplete } from "../../lib/rules";
@@ -20,6 +19,7 @@ import { asObj } from "../settings/SchemaForm";
 import { librariesApi, type Library, type LibrarySyncRequest } from "./api";
 import { LibrarySourceIcon } from "./CatalogueSources";
 import { CatalogBrowser } from "./browser/Catalog";
+import { CatalogToolbarTooltip } from "./browser/CatalogToolbarTooltip";
 import { collectionSpecFromBrowse, hasActiveBrowseFilter } from "./browser/collectionFromBrowse";
 import { LibraryVisibilityWarning } from "./LibraryVisibilityWarning";
 import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
@@ -142,30 +142,56 @@ function LibraryRulesTab({
 
 /** One library: Browse · Rules · Tabs · Settings (or Folders · Needs a look · Home videos · Settings for local-folders). */
 export function LibraryPage() {
+  return (
+    <SettingsViewProvider>
+      <LibraryPageBody />
+    </SettingsViewProvider>
+  );
+}
+
+function LibraryPageBody() {
   const { id: rawId, tab: rawTab } = useParams();
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
   const [params, setParams] = useSearchParams();
-  const [aiSpec, setAISpec] = useState<CollectionSpec | null>(null);
   const [addingLocalFolder, setAddingLocalFolder] = useState(false);
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
   const { locale } = useLocale();
   const library = useAsync((signal) => librariesApi.get(id, signal, locale), [id, locale]);
   const lib = library.data?.id === id ? library.data : null;
-  const isLocalFolders = lib?.source === "local-folders";
+  const localLibraryId = lib?.source === "local-folders" ? lib.id : undefined;
+  const isLocalFolders = localLibraryId !== undefined;
   const localRoots = useAsync(
     (signal) =>
-      isLocalFolders && lib ? localFoldersApi.listRoots(lib.id, signal) : Promise.resolve([]),
-    [isLocalFolders, lib?.id],
+      localLibraryId === undefined
+        ? Promise.resolve([])
+        : localFoldersApi.listRoots(localLibraryId, signal),
+    [],
+    localLibraryId?.toString(),
   );
-  const viewingFolders = isLocalFolders && (!rawTab || rawTab === "folders");
-  useInterval(
-    () => {
-      if (!localRoots.loading) void localRoots.reload();
+  const localSourceIds = (lib?.sources ?? [])
+    .filter((source) => /^local:[1-9]\d*$/.test(source))
+    .map((source) => Number(source.slice("local:".length)));
+  const localSourceKey = `${lib?.id}:${localSourceIds.join(",")}`;
+  const localBrowseSources = useAsync(
+    async (signal) => {
+      const roots = await Promise.allSettled(
+        localSourceIds.map((sourceId) => localFoldersApi.listRoots(sourceId, signal)),
+      );
+      return {
+        key: localSourceKey,
+        hasFiles: roots.some(
+          (result) =>
+            result.status === "fulfilled" && result.value.some((root) => root.fileCount > 0),
+        ),
+      };
     },
-    viewingFolders ? 1500 : null,
+    [localSourceKey],
   );
+  const viewingFolderStatus =
+    isLocalFolders && (!rawTab || rawTab === "folders" || rawTab === "settings");
+  useInterval(localRoots.reloadIfIdle, viewingFolderStatus ? 1500 : null);
   const activeTabLabel =
     rawTab === "needs-look"
       ? t("Needs a look")
@@ -235,7 +261,20 @@ export function LibraryPage() {
 
   const roots = localRoots.data ?? [];
   const needsLookTotal = roots.reduce((sum, r) => sum + (r.needsLookCount || 0), 0);
-  const anyRootOffline = roots.some((r) => !r.online);
+  let localFolderStatus: ComponentProps<typeof LevelBadge> | undefined;
+  if (isLocalFolders && localRoots.error) {
+    localFolderStatus = { level: "unknown" };
+  } else if (isLocalFolders && localRoots.data) {
+    if (roots.length === 0) {
+      localFolderStatus = { level: "warn", label: t("No folders yet") };
+    } else if (roots.some((root) => !root.online)) {
+      localFolderStatus = { level: "warn", label: t("Folder offline") };
+    } else if (needsLookTotal > 0 || roots.some((root) => root.unreadableCount > 0)) {
+      localFolderStatus = { level: "warn" };
+    } else {
+      localFolderStatus = { level: "ok" };
+    }
+  }
 
   const tabs = isLocalFolders
     ? [
@@ -276,12 +315,7 @@ export function LibraryPage() {
           <>
             {isLocalFolders ? (
               <>
-                {roots.length > 0 ? (
-                  <LevelBadge
-                    level={anyRootOffline ? "warn" : "ok"}
-                    label={anyRootOffline ? t("Folder offline") : t("Online")}
-                  />
-                ) : null}
+                {localFolderStatus ? <LevelBadge {...localFolderStatus} /> : null}
                 {tab === "folders" ? (
                   <Button size="sm" onClick={() => setAddingLocalFolder(true)}>
                     <Plus size={14} /> {t("Add folder")}
@@ -306,14 +340,17 @@ export function LibraryPage() {
           </>
         }
         tabs={
-          <PageTabBar
-            ariaLabel={t("Library sections")}
-            active={tab}
-            onSelect={(key) =>
-              navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`)
-            }
-            tabs={tabs}
-          />
+          <>
+            <PageTabBar
+              ariaLabel={t("Library sections")}
+              active={tab}
+              onSelect={(key) =>
+                navigate(key === defaultTab ? `/libraries/${id}` : `/libraries/${id}/${key}`)
+              }
+              tabs={tabs}
+            />
+            <SettingsViewBar inline />
+          </>
         }
       >
         {isLocalFolders ? (
@@ -343,7 +380,11 @@ export function LibraryPage() {
           ) : (
             <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
               <div className="space-y-5 px-3 py-4">
-                <LibrarySettings library={lib} onSaved={() => void library.reload()} />
+                <LibrarySettings
+                  library={lib}
+                  localFolderStatus={localFolderStatus}
+                  onSaved={() => void library.reload()}
+                />
               </div>
             </div>
           )
@@ -387,38 +428,51 @@ export function LibraryPage() {
                 ) : (
                   <CatalogBrowser
                     embedded
-                    headerActions={
-                      <>
-                        {lib.source === "collection" && lib.collectionId ? (
-                          <Link
-                            to={editCollectionHref(String(lib.collectionId))}
-                            className="text-sm text-link underline"
-                          >
-                            {t("Edit collection")}
-                          </Link>
-                        ) : null}
-                        {canSaveAsCollection ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
-                                state: { spec: collectionSpecFromBrowse(params, lib, aiSpec) },
-                              })
-                            }
-                          >
-                            <Plus size={14} /> {t("Save as collection")}
-                          </Button>
-                        ) : null}
-                      </>
-                    }
+                    headerActions={(aiSpec) => {
+                      const save =
+                        canSaveAsCollection && aiSpec !== undefined
+                          ? collectionSpecFromBrowse(params, lib, aiSpec)
+                          : null;
+                      return (
+                        <>
+                          {lib.source === "collection" && lib.collectionId ? (
+                            <Link
+                              to={editCollectionHref(String(lib.collectionId))}
+                              className="text-sm text-link underline"
+                            >
+                              {t("Edit collection")}
+                            </Link>
+                          ) : null}
+                          {save && "spec" in save ? (
+                            <CatalogToolbarTooltip label={t("Save as collection")}>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="catalog-toolbar-icon px-2"
+                                aria-label={t("Save as collection")}
+                                onClick={() =>
+                                  navigate(newCollectionHref({ fromLibrary: String(lib.id) }), {
+                                    state: { spec: save.spec },
+                                  })
+                                }
+                              >
+                                <BookmarkPlus size={15} aria-hidden />
+                              </Button>
+                            </CatalogToolbarTooltip>
+                          ) : null}
+                        </>
+                      );
+                    }}
                     params={params}
                     setParams={setParams}
                     refreshHealth={refreshDashboard}
-                    onAISpec={setAISpec}
                     libraryScope={{
                       id: lib.id,
                       type: catalogType,
+                      hasLocalFiles:
+                        localSourceIds.length > 0 &&
+                        localBrowseSources.data?.key === localSourceKey &&
+                        localBrowseSources.data.hasFiles,
                       collectionId: lib.source === "collection" ? lib.collectionId : undefined,
                       arrSource:
                         lib.sources?.length === 1 && lib.sources[0]?.startsWith("arr:")

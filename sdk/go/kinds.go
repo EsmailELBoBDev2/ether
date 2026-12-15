@@ -582,6 +582,18 @@ type HTTPBasicAuth struct {
 	PasswordSecret  string `json:"passwordSecret"`
 }
 
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+
 // PlayableSource is one candidate way to acquire an item's bytes. URL may
 // carry {itemIndex}, {pageNumber}, {byteStart}, {byteEnd} and {byteRange}
 // placeholders that Ether substitutes.
@@ -604,8 +616,9 @@ type PlayableSource struct {
 	Size int64 `json:"size,omitempty"`
 	// SizeApproximate marks Size as an approximate hint (for example from a
 	// Usenet release_files estimate) rather than an exact byte count.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification
 	// when DurationSec > 0: Ether reads the container duration (reusing the
 	// durable release_probes cache) and refuses the source as wrong content
@@ -727,11 +740,12 @@ func (r KindResolveRequest) HostRefused() []string {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
 }
 
 // StreamWaitPolicy opts a download ticket into holding the media response
@@ -988,6 +1002,35 @@ type SetupTester interface {
 	TestSetup(ctx *Context, req SetupTestRequest) (SetupTestResult, error)
 }
 
+// SetupPairingProvider handles the pairing routes declared in setup steps.
+type SetupPairingProvider interface {
+	StartPairing(ctx *Context, req SetupPairingStartRequest) (SetupPairingChallenge, error)
+	PollPairing(ctx *Context, req SetupPairingPollRequest) (SetupPairingResult, error)
+}
+
+type SetupPairingStartRequest struct {
+	Step string `json:"step"`
+}
+
+type SetupPairingPollRequest struct {
+	Step   string `json:"step"`
+	Handle string `json:"handle"`
+}
+
+type SetupPairingChallenge struct {
+	Code            string `json:"code"`
+	VerificationURL string `json:"verificationUrl"`
+	ExpiresAt       string `json:"expiresAt"` // RFC 3339
+	Handle          string `json:"handle"`
+	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
+}
+
+type SetupPairingResult struct {
+	Status            string `json:"status"` // pending|paired|expired|failed
+	Detail            string `json:"detail,omitempty"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+}
+
 type kindHandlers struct {
 	catalog   map[string]CatalogProvider
 	resolve   map[string]KindResolver
@@ -996,6 +1039,7 @@ type kindHandlers struct {
 	liveFeeds map[string]LiveFeedProvider
 	frontend  map[string]FrontendAdapter
 	setup     SetupTester
+	pairing   SetupPairingProvider
 	// screen sources and actions by "<screen>/<name>" ("*" matches any screen).
 	screenSources map[string]ScreenSourceHandler
 	screenActions map[string]ScreenActionHandler
@@ -1029,6 +1073,9 @@ func (p *Plugin) OnFrontend(key string, a FrontendAdapter) { p.kinds().frontend[
 
 // OnSetupTest registers the handler for /ether/v1/setup/{step}/test.
 func (p *Plugin) OnSetupTest(t SetupTester) { p.kinds().setup = t }
+
+// OnSetupPairing registers the handler for declared setup pairing routes.
+func (p *Plugin) OnSetupPairing(provider SetupPairingProvider) { p.kinds().pairing = provider }
 
 // StreamURL mints a short-lived, scoped ticket for one of this plugin's own
 // kind items and returns the Ether stream URL to embed in a frontend adapter
@@ -1095,6 +1142,9 @@ func (c *Context) StreamURLWithOptions(itemRef string, opts StreamURLOptions) (s
 	}
 	if opts.Wait != nil {
 		return "", errors.New("stream url: host does not support preparation waits")
+	}
+	if opts.DeviceName != "" {
+		return "", errors.New("stream url: host does not support device names")
 	}
 	if opts.PartIndex != nil {
 		if ph, ok := c.Ether.(PartStreamHost); ok {
@@ -1240,6 +1290,42 @@ func (p *Plugin) dispatchKinds(pctx *Context, method, path string, req RawReques
 			in.Step, _ = url.PathUnescape(parts[1])
 		}
 		res, err := p.kindHandlers.setup.TestSetup(pctx, in)
+		if err != nil {
+			return toRouteErrorResponse(err), true
+		}
+		return okJSON(res, http.StatusOK), true
+	case len(parts) == 3 && parts[0] == "setup" && method == http.MethodPost:
+		return p.dispatchSetupPairing(pctx, path, req.Body)
+	}
+	return RawResponse{}, false
+}
+
+func (p *Plugin) dispatchSetupPairing(ctx *Context, path string, body []byte) (RawResponse, bool) {
+	if p.manifest.Ether == nil || p.manifest.Ether.Contributes == nil || p.manifest.Ether.Contributes.Setup == nil {
+		return RawResponse{}, false
+	}
+	for _, step := range p.manifest.Ether.Contributes.Setup.Steps {
+		pairing := step.Pairing
+		if pairing == nil || (path != pairing.Start && path != pairing.Poll) {
+			continue
+		}
+		if p.kindHandlers == nil || p.kindHandlers.pairing == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "Setup pairing handler is not registered."), true
+		}
+		provider := p.kindHandlers.pairing
+		if path == pairing.Start {
+			res, err := provider.StartPairing(ctx, SetupPairingStartRequest{Step: step.Key})
+			if err != nil {
+				return toRouteErrorResponse(err), true
+			}
+			return okJSON(res, http.StatusOK), true
+		}
+		in := SetupPairingPollRequest{}
+		if err := json.Unmarshal(body, &in); err != nil {
+			return errorJSON(http.StatusBadRequest, "invalid_json", "Request body must be valid JSON."), true
+		}
+		in.Step = step.Key
+		res, err := provider.PollPairing(ctx, in)
 		if err != nil {
 			return toRouteErrorResponse(err), true
 		}
@@ -1597,4 +1683,30 @@ func encodeQuery(query map[string]string) string {
 		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(query[k]))
 	}
 	return strings.Join(parts, "&")
+}
+
+// FrontendPlaybackReport reports a client position in milliseconds on a
+// stream URL issued to the same viewer, adapter and item.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS int64  `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+}
+
+// ReportPlayback submits the client's timeline from an authenticated adapter request.
+func (c *Context) ReportPlayback(report FrontendPlaybackReport) error {
+	host, ok := c.Ether.(interface {
+		ReportPlayback(context.Context, FrontendPlaybackReport) error
+	})
+	if !ok {
+		return errors.New("playback reports are unavailable")
+	}
+	token := c.viewerToken()
+	if token == "" {
+		return errors.New("playback report needs an authenticated adapter request")
+	}
+	return host.ReportPlayback(WithViewerToken(c.Context, token), report)
 }

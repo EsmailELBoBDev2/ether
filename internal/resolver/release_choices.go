@@ -32,6 +32,7 @@ func (s *Service) ReleaseChoices(ctx context.Context, req core.ResolveRequest, l
 			sreq = query
 			results = append(fresh, novelReleases(fresh, results)...)
 		}
+		s.observeReleaseSearch(context.WithValue(ctx, requestBookkeepingKey{}, true), t, results)
 	}
 	results = s.withVaultVersionSources(ctx, t, results)
 	if pin, ok := s.PinFor(t.Key); ok {

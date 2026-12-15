@@ -115,7 +115,8 @@ func TestLifecycleAndNewsletterDoNotWaitForOrJoinDigest(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != "server.started" {
 		t.Fatalf("%+v", got)
 	}
-	if deliveryDue(c, Event{Kind: "newsletter.weekly"}, time.Unix(1, 0)).Unix() != 1 {
+	newsletter := Event{Kind: "newsletter.weekly"}
+	if planDelivery(c, newsletter, emittedDeliveryOptions(newsletter), time.Unix(1, 0)).due.Unix() != 1 {
 		t.Fatal("newsletter was delayed")
 	}
 }

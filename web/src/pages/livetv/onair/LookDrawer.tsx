@@ -77,7 +77,7 @@ type LookState = {
   useChannels: string[];
   sequence: boolean;
   muted: boolean;
-  mix: { muted: string[]; solo: string };
+  mix: { sceneId: string; muted: string[]; solo: string };
 };
 type LookAction = {
   [K in keyof LookState]: { type: K; value: SetStateAction<LookState[K]> };
@@ -90,6 +90,18 @@ function lookReducer(state: LookState, action: LookAction): LookState {
         )(state[action.type])
       : action.value;
   return { ...state, [action.type]: value };
+}
+
+function reconcileSave(submitted: Style, result: Style, draft: Style): Style {
+  if (draft === submitted) return result;
+  const fields = new Set([...Object.keys(submitted), ...Object.keys(draft)] as (keyof Style)[]);
+  return {
+    ...result,
+    ...Object.fromEntries(
+      [...fields].filter((key) => draft[key] !== submitted[key]).map((key) => [key, draft[key]]),
+    ),
+    id: result.id,
+  };
 }
 
 export function LookDrawer({
@@ -130,7 +142,7 @@ export function LookDrawer({
     useChannels: look.channelIds,
     sequence: false,
     muted: true,
-    mix: { muted: [], solo: "" },
+    mix: { sceneId: "", muted: [], solo: "" },
   }));
   const {
     draft,
@@ -215,11 +227,12 @@ export function LookDrawer({
     lowerthird: t("Lower third"),
   };
   const gestureActive = useRef(false);
+  const savePending = useRef(false);
   const history = useRef<Style[]>([]),
     future = useRef<Style[]>([]),
     current = useRef(draft);
-  current.current = draft;
   const change = (next: Style) => {
+    if (current.current !== draft) next = reconcileSave(draft, current.current, next);
     if (!gestureActive.current) history.current.push(current.current);
     future.current = [];
     current.current = next;
@@ -229,6 +242,7 @@ export function LookDrawer({
     const next = history.current.pop();
     if (next) {
       future.current.push(current.current);
+      current.current = next;
       setDraft(next);
     }
   };
@@ -236,6 +250,7 @@ export function LookDrawer({
     const next = future.current.pop();
     if (next) {
       history.current.push(current.current);
+      current.current = next;
       setDraft(next);
     }
   };
@@ -247,26 +262,38 @@ export function LookDrawer({
   const preview = usePreviewBindings(channel, at, viewer, scene?.role ?? "ident");
   const bound = preview.bindings;
   const bindings = useMemo(() => styleBindings(draft, bound), [draft, bound]);
+  const previewMix = useMemo(() => {
+    const id = scene?.id ?? "";
+    if (mix.sceneId !== id) return { sceneId: id, muted: [], solo: "" };
+    const soundIds = new Set(scene?.sounds.map((sound) => sound.id));
+    const muted = mix.muted.filter((id) => soundIds.has(id));
+    const solo = soundIds.has(mix.solo) ? mix.solo : "";
+    return muted.length === mix.muted.length && solo === mix.solo ? mix : { ...mix, muted, solo };
+  }, [scene?.id, scene?.sounds, mix]);
+  useEffect(() => {
+    if (previewMix !== mix) setMix(previewMix);
+  }, [previewMix, mix]);
   const audioScene = useMemo(
     () =>
       scene
         ? {
             ...scene,
             sounds: scene.sounds.filter(
-              (s) => !mix.muted.includes(s.id) && (!mix.solo || mix.solo === s.id),
+              (s) =>
+                !previewMix.muted.includes(s.id) && (!previewMix.solo || previewMix.solo === s.id),
             ),
           }
         : undefined,
-    [scene, mix],
+    [scene, previewMix],
   );
-  usePreviewAudio(audioScene, clock.time, clock.playing, muted);
+  usePreviewAudio(audioScene, clock, muted);
   const playScene = () => {
     clock.seek(0);
     setMuted(false);
     clock.setPlaying(true);
   };
   const updateScene = (next: StyleScene) =>
-    change({ ...draft, scenes: draft.scenes.map((s) => (s.id === next.id ? next : s)) });
+    change({ ...draft, scenes: current.current.scenes.map((s) => (s.id === next.id ? next : s)) });
   const dirty = !draft.id || JSON.stringify(draft) !== JSON.stringify(saved);
   useUnsavedGuard(dirty);
   useEffect(
@@ -330,15 +357,25 @@ export function LookDrawer({
       onClose();
   };
   const save = async () => {
+    if (savePending.current) return;
+    savePending.current = true;
+    const submitted = current.current;
     setSaving(true);
     try {
-      const result = draft.id ? await studio.saveStyle(draft) : await studio.createStyle(draft);
-      setDraft(result);
+      const result = submitted.id
+        ? await studio.saveStyle(submitted)
+        : await studio.createStyle(submitted);
+      const rebase = (version: Style) => reconcileSave(submitted, result, version);
+      history.current = history.current.map(rebase);
+      future.current = future.current.map(rebase);
+      current.current = rebase(current.current);
+      setDraft(current.current);
       setSaved(result);
       onSaved(result);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t("Couldn’t save style"));
     } finally {
+      savePending.current = false;
       setSaving(false);
     }
   };
@@ -572,7 +609,6 @@ export function LookDrawer({
         </div>
       ) : tab !== "create" ? (
         <div
-          inert={saving}
           className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:grid lg:overflow-hidden"
           style={{
             gridTemplateColumns:
@@ -873,6 +909,7 @@ export function LookDrawer({
                     <div className="h-full overflow-auto px-3">
                       <Timeline
                         scene={scene}
+                        bindings={bindings}
                         duration={scene.document.duration}
                         time={clock.time}
                         playing={clock.playing}
@@ -888,7 +925,10 @@ export function LookDrawer({
                         selected={selected}
                         onSelect={setSelected}
                         onChange={updateScene}
-                        onPreviewMixChange={(muted, solo) => setMix({ muted, solo })}
+                        previewMix={previewMix}
+                        onPreviewMixChange={(muted, solo) =>
+                          setMix({ sceneId: scene.id, muted, solo })
+                        }
                       />
                     </div>
                   </div>

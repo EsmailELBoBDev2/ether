@@ -233,16 +233,28 @@ func (c *Catalog) ViewerRules(id int64) ViewerRules {
 	}
 	return out
 }
+
+// ValidateViewerRules applies the same checks as PutViewerRules to a draft.
+func (c *Catalog) ValidateViewerRules(p ViewerRules) error {
+	_, err := c.prepareViewerRules(p)
+	return err
+}
+
+func (c *Catalog) prepareViewerRules(p ViewerRules) (ViewerRules, error) {
+	p.Broken = false
+	p.Exclusions = core.NormalizeLibraryRules(p.Exclusions)
+	_, err := c.compileViewerRules(p, c.LibraryPolicies())
+	return p, err
+}
+
 func (c *Catalog) PutViewerRules(ctx context.Context, id int64, p ViewerRules) error {
 	c.configUpdateMu.Lock()
 	defer c.configUpdateMu.Unlock()
 	if id <= 0 {
 		return fmt.Errorf("invalid viewer")
 	}
-	p.Broken = false
-	p.Exclusions = core.NormalizeLibraryRules(p.Exclusions)
-	pol := c.LibraryPolicies()
-	if _, err := c.compileViewerRules(p, pol); err != nil {
+	p, err := c.prepareViewerRules(p)
+	if err != nil {
 		return err
 	}
 	raw, err := json.Marshal(p)

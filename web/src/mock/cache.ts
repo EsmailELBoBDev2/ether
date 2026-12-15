@@ -37,6 +37,16 @@ export function createCacheMock(
       lastOpen: new Date().toISOString(),
       inUse: true,
     },
+    {
+      libraryKey: "pk-demo-recordings",
+      library: "Recordings",
+      ref: "blob:" + "c".repeat(64),
+      name: "Library-backup.iso",
+      size: 4 * GiB,
+      lastOpen: new Date(Date.now() - 7200000).toISOString(),
+      inUse: false,
+      retained: true,
+    },
   ];
   const releases: CacheSnapshot["releases"] = [
     {
@@ -289,9 +299,9 @@ export function createCacheMock(
           budget: cfg.cache.budgetBytes,
           memory: { requestedBytes, limitBytes, usedBytes: Math.floor(limitBytes / 3) },
           directory: cfg.cache.dir,
-          protectedBytes: releases
-            .filter((r) => r.Pins?.length)
-            .reduce((sum, r) => sum + r.Bytes, 0),
+          protectedBytes:
+            releases.filter((r) => r.Pins?.length).reduce((sum, r) => sum + r.Bytes, 0) +
+            files.filter((file) => file.inUse || file.retained).reduce((sum, f) => sum + f.size, 0),
           releases,
           preload: {
             state: "ready",
@@ -413,6 +423,8 @@ export function createCacheMock(
         (file) => file.libraryKey === target.libraryKey && file.ref === target.ref,
       );
       if (index < 0) return { status: 404, body: null };
+      if (files[index]!.retained)
+        return { status: 409, body: { error: { code: "cache_file_retained" } } };
       if (files[index]!.inUse)
         return { status: 409, body: { error: { code: "cache_file_in_use" } } };
       files.splice(index, 1);

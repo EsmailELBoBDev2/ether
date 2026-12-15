@@ -149,16 +149,16 @@ func TestPluginPlaylistExpansionCountsAuthorizedChildrenAcrossPages(t *testing.T
 		LibraryPresentation: func(_ core.Presentations, mt core.MediaType) (core.MediaType, string, bool) { return mt, "video", true },
 	}}
 	v := &core.User{ID: 1, AllowedLibraries: []core.LibraryID{9}}
-	got, err := s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key}, 2)
+	got, _, err := s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key}, 2, 0)
 	if err != nil || !slices.Equal(got, []core.RatingKey{first.Key, second.Key}) {
 		t.Fatalf("expanded: %v, %v", got, err)
 	}
-	got, err = s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key}, 1)
+	got, _, err = s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key}, 1, 0)
 	if got != nil || !errors.Is(err, frontend.ErrPlaylistTooLarge) {
 		t.Fatalf("overflow: %v, %v", got, err)
 	}
 	libs.scanOverhead = frontend.PlaylistChildScanLimit / 2
-	got, err = s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key, show.Key}, 4)
+	got, _, err = s.expandPlaylistKeys(ctx, v, []core.RatingKey{show.Key, show.Key}, 4, 0)
 	if got != nil || !errors.Is(err, frontend.ErrPlaylistTooLarge) {
 		t.Fatalf("shared scan overflow: %v, %v", got, err)
 	}

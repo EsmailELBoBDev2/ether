@@ -17,6 +17,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
 
@@ -44,10 +45,16 @@ func NormalizeInfoHash(s string) string {
 	return ""
 }
 
+// IsMagnetLink reports whether a download link uses the magnet URI scheme.
+func IsMagnetLink(link string) bool {
+	scheme, _, ok := strings.Cut(link, ":")
+	return ok && strings.EqualFold(scheme, "magnet")
+}
+
 // InfoHashFromMagnet extracts the v1 info hash from a magnet URI's
 // xt=urn:btih: parameter; "" when absent.
 func InfoHashFromMagnet(magnet string) string {
-	if !strings.HasPrefix(strings.ToLower(magnet), "magnet:") {
+	if !IsMagnetLink(magnet) {
 		return ""
 	}
 	values := MagnetValues(magnet)
@@ -488,35 +495,36 @@ func (d *bdecoder) skip(depth int) error {
 
 // knownTorrent completes a release that already identifies its torrent.
 func knownTorrent(r core.Release) (core.Release, bool) {
-	if h := NormalizeInfoHash(r.InfoHash); h != "" {
-		r.InfoHash = h
-		if r.Private {
-			r.MagnetURL = BareMagnet(h)
-		} else if r.MagnetURL == "" {
-			r.MagnetURL = MagnetFor(h, r.Name, nil)
-		}
-		return r, true
+	h := NormalizeInfoHash(r.InfoHash)
+	if h == "" {
+		h = InfoHashFromMagnet(r.TorrentMagnet())
 	}
-	if h := InfoHashFromMagnet(r.MagnetURL); h != "" {
-		r.InfoHash = h
-		if r.Private {
-			r.MagnetURL = BareMagnet(h)
-		}
-		return r, true
+	if h == "" {
+		return r, false
 	}
-	return r, false
+	r.InfoHash = h
+	if r.MagnetURL == "" || r.Private {
+		magnet := r.TorrentMagnet()
+		if magnet == "" {
+			magnet = MagnetFor(h, r.Name, nil)
+		}
+		r.SetTorrentSource(magnet, r.TorrentData())
+	}
+	return r, true
 }
 
 // ResolveTorrent fills a torrent release's InfoHash and MagnetURL by
 // downloading its .torrent link (counting as a grab) when the indexer only
-// supplied a download URL. Releases that already carry both are returned
-// unchanged without a request.
+// supplied a download URL.
 func (c *Client) ResolveTorrent(ctx context.Context, r core.Release) (core.Release, error) {
 	out, _, err := c.resolveTorrentCached(ctx, r)
 	return out, err
 }
 
 func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out core.Release, cached bool, err error) {
+	if releaseparse.HasExecutableName(r) {
+		return r, false, core.ErrNotMediaFile
+	}
 	defer func() {
 		if err == nil {
 			// A .torrent can show that a release is private.
@@ -527,13 +535,15 @@ func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out 
 		return known, true, nil
 	}
 	key := torrentDescriptorKey(c.Config(), r)
-	if hash, magnet, priv, files, ok := c.torrents.get(key, c.now()); ok {
-		r.InfoHash, r.MagnetURL, r.Private = hash, magnet, r.Private || priv
-		if len(files) > 0 {
-			r.TorrentFiles = files
+	if cached, ok := c.torrents.get(key, c.now()); ok {
+		r.InfoHash, r.Private = cached.hash, r.Private || cached.private
+		if len(cached.files) > 0 {
+			r.TorrentFiles = cached.files
 		}
-		if r.Private {
-			r.MagnetURL = BareMagnet(r.InfoHash)
+		r.UseTorrentSource(cached.source)
+		r.MagnetURL = cached.magnet
+		if r.Private && !cached.private {
+			r.SetTorrentSource(r.TorrentMagnet(), r.TorrentData())
 		}
 		c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true})
 		return r, true, nil
@@ -544,7 +554,7 @@ func (c *Client) resolveTorrentCached(ctx context.Context, r core.Release) (out 
 	started := time.Now()
 	out, reserved, err := c.resolveTorrent(ctx, r)
 	if err == nil && out.InfoHash != "" {
-		c.torrents.put(key, out.InfoHash, out.MagnetURL, out.Private, out.TorrentFiles, c.now())
+		c.torrents.put(key, out, c.now())
 	}
 	c.emitGrab(ctx, started, reserved, err, false)
 	return out, false, err
@@ -637,40 +647,34 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	if hc.Timeout == 0 {
 		hc.Timeout = defaultHTTPTimeout
 	}
-	if err := c.reserve(hctx, "grab"); err != nil {
-		return r, false, err
-	}
-	resp, err := hc.Do(req)
+	resp, sent, err := c.budgetedDo(&hc, req, "grab")
 	if resp != nil && resp.StatusCode/100 == 3 && strings.HasPrefix(strings.ToLower(resp.Header.Get("Location")), "magnet:") {
 		redirected = true
 	}
-	defer c.recordIdentityRequest(hctx, id, RequestTypeTorrentGrab, c.classifyRoute(initialURL, redirected))
+	if sent {
+		defer c.recordIdentityRequest(hctx, id, RequestTypeTorrentGrab, c.classifyRoute(initialURL, redirected))
+	}
 	if err != nil {
 		// url.Error embeds the URL, which can carry the indexer API key.
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return r, true, fmt.Errorf("newznab: download torrent for %q: %w", r.Name, err)
+		return r, sent, fmt.Errorf("newznab: download torrent for %q: %w", r.Name, err)
 	}
 	defer resp.Body.Close()
 	if loc := resp.Header.Get("Location"); resp.StatusCode/100 == 3 && strings.HasPrefix(strings.ToLower(loc), "magnet:") {
 		if h := InfoHashFromMagnet(loc); h != "" {
 			r.InfoHash = h
-			if r.Private {
-				r.MagnetURL = BareMagnet(h)
-			} else {
-				r.MagnetURL = loc
-			}
+			r.SetTorrentSource(loc, nil)
 			return r, true, nil
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q redirected to a magnet without an info hash: %w", r.Name, core.ErrReleaseRejected)
 	}
-	retryAfter := c.observeRateHeaders(hctx, resp)
+	recordHTTPStatus(hctx, resp.StatusCode)
+	retryAfter, applyHint := c.responseRateHeaders(hctx, resp)
 	if rateLimitedHTTP(resp, c.now()) {
-		// Honor the throttle like API requests do, so the next play does
-		// not immediately hit the throttled indexer again.
-		return r, true, c.recordRateLimit(hctx, retryAfter, rateLimitResponse(resp, c.now()))
+		return r, true, c.throttleResponse(hctx, resp, retryAfter)
 	}
 	decoded, derr := decodeBody(resp)
 	if derr != nil {
@@ -688,12 +692,9 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 	}
 	if trimmed := bytes.TrimSpace(body); bytes.HasPrefix(bytes.ToLower(trimmed), []byte("magnet:")) {
 		if h := InfoHashFromMagnet(string(trimmed)); h != "" {
+			applyHint()
 			r.InfoHash = h
-			if r.Private {
-				r.MagnetURL = BareMagnet(h)
-			} else {
-				r.MagnetURL = string(trimmed)
-			}
+			r.SetTorrentSource(string(trimmed), nil)
 			return r, true, nil
 		}
 	}
@@ -704,33 +705,23 @@ func (c *Client) resolveTorrent(ctx context.Context, r core.Release) (core.Relea
 		}
 		return r, true, fmt.Errorf("newznab: torrent %q: %w", r.Name, err)
 	}
+	applyHint()
 	r.InfoHash = meta.InfoHash
 	r.Private = r.Private || meta.Private
 	r.TorrentFiles = meta.Files
-	if r.Private {
-		r.MagnetURL = BareMagnet(meta.InfoHash)
-		return r, true, nil
-	}
 	name := meta.Name
 	if name == "" {
 		name = r.Name
 	}
-	r.MagnetURL = MagnetFor(meta.InfoHash, name, meta.Trackers)
+	r.SetTorrentSource(MagnetFor(meta.InfoHash, name, meta.Trackers), body)
 	return r, true, nil
 }
 
 func (c *Client) torrentResponseError(ctx context.Context, resp *http.Response, body []byte, retryAfter string) error {
-	if _, err := parseFeed(body, c.Name()); err != nil {
-		var ae *APIError
-		if errors.As(err, &ae) {
-			if ae.Budget {
-				return c.recordRateLimit(ctx, retryAfter, ae)
-			}
-			return ae
-		}
-	}
-	if resp.StatusCode != http.StatusOK {
-		return apiError(resp.StatusCode, resp.Status)
+	_, err := parseFeed(body, c.Name())
+	var api *APIError
+	if resp.StatusCode != http.StatusOK || errors.As(err, &api) {
+		return c.responseRefusal(ctx, resp, retryAfter, err)
 	}
 	return nil
 }
@@ -738,6 +729,9 @@ func (c *Client) torrentResponseError(ctx context.Context, resp *http.Response, 
 // ResolveTorrent implements the debrid indexer's torrent resolution by
 // routing to the release's originating indexer.
 func (m *Manager) ResolveTorrent(ctx context.Context, r core.Release) (core.Release, error) {
+	if releaseparse.HasExecutableName(r) {
+		return r, core.ErrNotMediaFile
+	}
 	if known, ok := knownTorrent(r); ok {
 		return known, nil
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 type hardwareState struct {
 	ffmpeg                  string
 	ffprobe                 string
+	doviTool                string
 	version                 string
 	hw                      core.HWAccel
 	reason                  string
@@ -206,8 +208,8 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 				m.detecting.Store(false)
 			}
 			m.mu.Unlock()
-			if notify && m.opts.onChange != nil {
-				m.opts.onChange()
+			if notify {
+				m.notifyChange()
 			}
 			continue
 		}
@@ -224,6 +226,8 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			m.detecting.Store(false)
 			if next.detectErr == "" {
 				m.graphErr = ""
+				clear(m.hwFailed)
+				m.stopCooldownTimerLocked()
 			}
 			if old != nil && old != emptyHardwareState && old != next {
 				if m.sessionsIdleLocked() {
@@ -254,9 +258,8 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		for _, device := range next.devices() {
 			m.prepareLiveSDR(device, liveSDRCtx)
 		}
-		if m.opts.onChange != nil {
-			m.opts.onChange()
-		}
+		m.syncHardwareHealth()
+		m.notifyChange()
 	}
 }
 
@@ -439,6 +442,7 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 	if len(inventory) == 0 {
 		inventory = []core.HWAccel{hw}
 	}
+	doviTool, _ := f.find("dovi_tool", "", filepath.Dir(ffmpeg))
 	var states []*hardwareState
 	for _, device := range inventory {
 		var previous *hardwareState
@@ -450,7 +454,9 @@ func (m *Manager) detectHardware(ctx context.Context, cfg config.Transcode, prev
 				}
 			}
 		}
-		states = append(states, m.makeHardwareState(ctx, detector, ffprobe, version, feat, device, previous, initial, forceDecode))
+		state := m.makeHardwareState(ctx, detector, ffprobe, version, feat, device, previous, initial, forceDecode)
+		state.doviTool = doviTool
+		states = append(states, state)
 		if ctx.Err() != nil {
 			for _, state := range states {
 				state.close()
@@ -482,7 +488,7 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		decode = newDecodeProbeCache(m.runner, ffmpeg, ffprobe, m.tempDir, feat.encoders)
 		decode.db, decode.log = m.opts.decodeDB, m.log
 		decode.now, decode.goos = m.opts.now, detector.goos
-		decode.onChange = m.opts.onChange
+		decode.onChange = m.notifyChange
 		decode.node, decode.etherVersion = m.opts.capabilityNode, m.opts.capabilityVersion
 		hwSnap := hw
 		if m.opts.capabilityVersion != "" {

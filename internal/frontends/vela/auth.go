@@ -122,6 +122,10 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 			fail(w, err, r)
 			return
 		}
+		if !i.profileCredentialCanSignIn(r, access) {
+			profileProblem(w, r, frontend.ErrHouseholdProfileIneligible)
+			return
+		}
 		if d.ID != requestDevice(r).ID || !i.trustedSecureOrigin(r, b.TargetOrigin) {
 			problem(w, 400, "request", "invalid_target_origin")
 			return
@@ -176,6 +180,10 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 		_, access, err := i.viewer(r)
 		if err != nil {
 			fail(w, err, r)
+			return
+		}
+		if !i.profileCredentialCanSignIn(r, access) {
+			profileProblem(w, r, frontend.ErrHouseholdProfileIneligible)
 			return
 		}
 		if d.ID != requestDevice(r).ID {
@@ -296,12 +304,12 @@ func (i *instance) auth(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(out.Body.Bytes(), &tokens)
 		send(w, 200, object{"status": "approved", "tokens": tokens})
 	case "device/approve", "quick-connect/approve":
-		v, _, e := i.viewer(r)
+		v, access, e := i.viewer(r)
 		if e != nil {
 			fail(w, e, r)
 			return
 		}
-		if v.ID <= 0 || v.Delegated {
+		if v.ID <= 0 || v.Delegated || !i.profileCredentialCanSignIn(r, access) {
 			problem(w, http.StatusForbidden, "policy", "approval_not_allowed")
 			return
 		}

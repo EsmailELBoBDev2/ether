@@ -33,8 +33,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/datafs"
 )
 
 // FileKey is a stable file identity: dev+inode on unix, volume serial +
@@ -53,6 +51,12 @@ func (k FileKey) ReplacedBy(other FileKey) bool {
 	return !k.IsZero() && !other.IsZero() && k != other
 }
 
+// SameIndexOnDifferentVolume must be paired with verified storage continuity
+// before the two keys can be treated as the same file.
+func (k FileKey) SameIndexOnDifferentVolume(other FileKey) bool {
+	return !k.IsZero() && !other.IsZero() && k.Index == other.Index && k.Volume != other.Volume
+}
+
 // FileVersion describes the filesystem evidence for a file's contents.
 type FileVersion struct {
 	Size    int64
@@ -64,6 +68,15 @@ type FileVersion struct {
 // An unknown identity falls back to size and modification time.
 func (v FileVersion) Changed(other FileVersion) bool {
 	return v.Size != other.Size || !v.ModTime.Equal(other.ModTime) || v.Key.ReplacedBy(other.Key)
+}
+
+// ObserveFileVersion reads the same size, mtime and file key used by scans.
+func ObserveFileVersion(path string) (FileVersion, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return FileVersion{}, err
+	}
+	return FileVersion{Size: info.Size(), ModTime: info.ModTime(), Key: fileKeyOf(path, info)}, nil
 }
 
 // Kind classifies an entry by extension or disc-folder shape.
@@ -93,6 +106,8 @@ type Entry struct {
 	// separated. It equals RelPath unless a name arrived in NFD form.
 	// Use it to open the file.
 	DiskRelPath string
+	// VerifiedRootVolume means Key.Volume was observed on the same root storage.
+	VerifiedRootVolume bool
 }
 
 // Op is what happened to an entry.
@@ -111,6 +126,8 @@ type Change struct {
 	Op          Op
 	Entry       Entry
 	FromRelPath string
+	// VolumeOnly changes the stored key without scheduling identification.
+	VolumeOnly bool
 }
 
 // RootStatus reports a root's health at scan start and finish.
@@ -120,6 +137,12 @@ type RootStatus struct {
 	Reason  string
 	Device  string
 	Network bool
+	// PreviousDevice is the legacy identity this check verified for replacement.
+	PreviousDevice string
+	// FileKeyVolume is the current OS volume number for a stable mount or UUID.
+	FileKeyVolume uint64
+	// SameStorage records continuity with the stored root identity.
+	SameStorage bool
 	// DirTimesUnreliable is set when a full walk found changes inside a
 	// directory whose fingerprint had not moved (some FUSE, mergerfs,
 	// rclone and SMB mounts). The caller should persist it; that root is
@@ -145,6 +168,7 @@ type DirFingerprint struct {
 type RootRecord struct {
 	// Device is the recorded device identity, or "" on first scan.
 	Device             string
+	Network            bool
 	FileCount          int64
 	DirTimesUnreliable bool
 }
@@ -295,6 +319,18 @@ func (s *Scanner) SetRoot(r Root) {
 	s.roots = append(s.roots, r)
 }
 
+// RemoveRoot forgets a deleted binding.
+func (s *Scanner) RemoveRoot(id string) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+	for i, root := range s.roots {
+		if root.ID == id {
+			s.roots = append(s.roots[:i], s.roots[i+1:]...)
+			return
+		}
+	}
+}
+
 func (s *Scanner) root(id string) (Root, bool) {
 	s.rootsMu.RLock()
 	defer s.rootsMu.RUnlock()
@@ -366,7 +402,6 @@ type scanRun struct {
 	pendingInDir int
 	moves        *moveBuffer
 	now          time.Time
-	emitErr      error
 	offline      bool
 	ignoreStack  []cachedIgnore
 	links        LinkResolver
@@ -467,17 +502,20 @@ func (run *scanRun) checkOffline() (bool, error) {
 	}
 	rec := run.rec
 	haveRec := run.haveRec
-	if !haveRec && run.device != "" {
+	if run.device != "" {
 		rec.Device = run.device
+		rec.Network = run.sum.Status.Network
 		haveRec = true
 	}
 	st, online := run.s.rootOnline(run.root, rec, haveRec)
 	if online && run.device != "" && st.Device != run.device {
+		// A successful legacy upgrade is only safe at the start of a walk.
 		st.Online = false
-		st.Reason = "the folder is on a different device than before"
+		st.Reason = differentDevice
 		online = false
 	}
 	if online {
+		run.sum.Status.FileKeyVolume = st.FileKeyVolume
 		return false, nil
 	}
 	run.offline = true
@@ -490,8 +528,14 @@ func (run *scanRun) checkOffline() (bool, error) {
 	return true, nil
 }
 
-// rootOnline applies the offline rules. It never guesses: uncertainty
-// means offline, and an offline root loses nothing.
+// ProbeRoot verifies the directory and stored mount identity without scanning
+// its files or reporting a scanner status.
+func ProbeRoot(root Root, record RootRecord) (RootStatus, bool) {
+	return (&Scanner{}).rootOnline(root, record, true)
+}
+
+// rootOnline validates the same storage at scan start and before files
+// can be marked missing. An offline root loses nothing.
 func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatus, bool) {
 	st := RootStatus{RootID: root.ID}
 	info, err := os.Stat(root.Path)
@@ -504,8 +548,13 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		st.Reason = "the folder cannot be read"
 		return st, false
 	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !info.IsDir() {
+		st.Reason = "the folder cannot be read"
+		return st, false
+	}
 	names, rerr := f.Readdirnames(1)
-	_ = f.Close()
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
 		st.Reason = "the folder cannot be read"
 		return st, false
@@ -514,13 +563,14 @@ func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatu
 		st.Reason = "the folder is empty but held files before"
 		return st, false
 	}
-	st.Device = deviceID(root.Path, info)
-	if haveRec && rec.Device != "" && rec.Device != st.Device {
-		st.Reason = "the folder is on a different device than before"
+	observed := storageFor(f)
+	if reason := s.checkStorage(root, f, info, len(names), rec, observed, &st); reason != "" {
+		st.Reason = reason
 		return st, false
 	}
-	if di, err := datafs.Inspect(root.Path); err == nil {
-		st.Network = di.Class == datafs.Network
+	if strings.HasPrefix(st.Device, "mount:") || strings.HasPrefix(st.Device, "uuid:") {
+		st.FileKeyVolume = fileKeyOf(root.Path, info).Volume
+		st.SameStorage = rec.Device == st.Device || st.PreviousDevice != ""
 	}
 	st.Online = true
 	st.DirTimesUnreliable = rec.DirTimesUnreliable
@@ -633,7 +683,9 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 	if run.offline {
 		return run.sum, nil
 	}
-	if run.moves.hasMissing() {
+	// Previously struck files may be confirmed even when this walk
+	// found no new missing files. Recheck the mount in both cases.
+	if run.moves.hasMissing() || run.haveRec || run.device != "" {
 		if offline, oerr := run.checkOffline(); oerr != nil {
 			return run.sum, oerr
 		} else if offline {

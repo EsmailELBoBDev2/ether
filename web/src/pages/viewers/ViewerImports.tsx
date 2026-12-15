@@ -34,7 +34,13 @@ type Plan = {
   id: string;
   imported: boolean;
   items: { title: string; key: number; views: number; rating: number; offsetMs: number }[];
-  lists: { name: string; kind: string; keys: number[] }[];
+  lists: {
+    name: string;
+    kind: string;
+    keys: number[];
+    unmatched?: number;
+    clear?: boolean;
+  }[];
   warnings: string[];
 };
 type PreviewStatus = {
@@ -80,12 +86,22 @@ function ImportReview({
   busy: boolean;
   onImport: () => void;
 }) {
+  const listNotices = plan.lists.flatMap(({ name, unmatched, clear }) => {
+    if (unmatched)
+      return [
+        t("{name} was skipped ({count} titles without a match).", { name, count: unmatched }),
+      ];
+    if (clear && !plan.imported) return [t("Import will remove all titles from {name}.", { name })];
+    return [];
+  });
+  const warnings = [...listNotices, ...plan.warnings];
+  const listCount = plan.lists.filter((list) => !list.unmatched).length;
   return (
     <Section
       id={id}
       title={plan.imported ? t("Imported") : t("Review import")}
       description={`${tn(plan.items.length, "{count} watch record", "{count} watch records")} · ${tn(
-        plan.lists.length,
+        listCount,
         "{count} playlist or collection",
         "{count} playlists and collections",
       )}`}
@@ -95,9 +111,9 @@ function ImportReview({
         </Button>
       }
     >
-      {plan.warnings.length > 0 ? (
+      {warnings.length > 0 ? (
         <ul className="max-h-52 list-disc space-y-1 overflow-auto pl-5 text-sm text-warning">
-          {plan.warnings.map((w, i) => (
+          {warnings.map((w, i) => (
             <li key={i}>{w}</li>
           ))}
         </ul>
@@ -260,6 +276,7 @@ function PlexImport({ viewer, username }: { viewer: number; username: string }) 
         }
       >
         <SettingsRow
+          setting="viewer-import-plex-server"
           stacked
           title={<label htmlFor="plex-import-server">{t("Server")}</label>}
           description={
@@ -288,6 +305,7 @@ function PlexImport({ viewer, username }: { viewer: number; username: string }) 
           </Select>
         </SettingsRow>
         <SettingsRow
+          setting="viewer-import-plex-token"
           stacked
           title={<label htmlFor="plex-import-token">{t("Source viewer’s Plex token")}</label>}
           description={t(
@@ -373,6 +391,7 @@ function CsvTools({ viewer }: { viewer: number }) {
         }
       >
         <SettingsRow
+          setting="viewer-import-csv-service"
           title={t("Service")}
           control={
             <div className="w-48">
@@ -387,6 +406,7 @@ function CsvTools({ viewer }: { viewer: number }) {
           }
         />
         <SettingsRow
+          setting="viewer-import-csv-contents"
           title={t("Contents")}
           control={
             <div className="w-48">

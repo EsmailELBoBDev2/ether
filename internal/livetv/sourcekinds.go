@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 )
 
@@ -77,7 +79,7 @@ type KindRegistry struct {
 	kinds           map[string]SourceKind
 	order           []string
 	streamAuthorize streamURLAuthorizer
-	streamOpener    func(ctx context.Context, c Channel, src StreamSource) (string, http.Header, error)
+	streamOpener    func(ctx context.Context, c Channel, src StreamSource) (OpenedStream, error)
 	streamExpander  func(ctx context.Context, s *Service, c Channel, src StreamSource) ([]StreamSource, map[string]Programme, *Programme, bool, error)
 }
 
@@ -200,7 +202,7 @@ func (s *Service) KindRegistry() *KindRegistry { return s.kindRegistry() }
 func (s *Service) Now() time.Time { return s.o.Now() }
 
 // SetStreamOpener installs a lazy stream resolver for plugin:// stream inputs.
-func (s *Service) SetStreamOpener(fn func(ctx context.Context, c Channel, src StreamSource) (string, http.Header, error)) {
+func (s *Service) SetStreamOpener(fn func(ctx context.Context, c Channel, src StreamSource) (OpenedStream, error)) {
 	r := s.kindRegistry()
 	r.mu.Lock()
 	r.streamOpener = fn
@@ -458,15 +460,29 @@ func fetchSourceGuide(ctx context.Context, s *Service, src *Source, cs []Channel
 			mergeXMLGuide(&g, part)
 			loaded++
 		}
-		if loaded > 0 {
-			src.PlaylistGuide = true
-		} else if lastErr != nil {
-			if old, e := s.storedSourceByID(ctx, src.ID); e == nil && old.PlaylistGuide {
+		if lastErr != nil {
+			// The stored guide is a union with no per-feed provenance.
+			// Keep the last complete import when any advertised feed fails.
+			old, e := s.storedSourceByID(ctx, src.ID)
+			if e != nil && !errors.Is(e, core.ErrNotFound) {
+				return XMLGuide{}, e
+			}
+			if old.PlaylistGuide {
 				return XMLGuide{}, fmt.Errorf("guide: %w", lastErr)
 			}
 		}
+		src.PlaylistGuide = loaded > 0
 	}
 	g.Programmes = dedupeProgrammes(g.Programmes)
+	// Resolve only after merging all feeds so a spelling in a second feed
+	// can make a case-insensitive match ambiguous.
+	g.canonicalIDs = make(xmltvGuideIDs, len(g.Channels))
+	for id := range g.Channels {
+		g.canonicalIDs.add(id)
+	}
+	for _, p := range g.Programmes {
+		g.canonicalIDs.add(p.ChannelID)
+	}
 	if src.Guide != "" || src.GuideURL != "" || src.PlaylistGuide {
 		if progress != nil {
 			progress.setProgrammes(len(g.Programmes))

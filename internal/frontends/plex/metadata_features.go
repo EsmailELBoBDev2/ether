@@ -14,6 +14,9 @@ func (s *Server) metadataTitle(ctx context.Context, pr *Request, k frontend.Rati
 	if t, ok := shelfMember(ctx, k); ok {
 		return &t, nil
 	}
+	if _, _, ok := k.PluginArtist(); ok {
+		return s.spokenAuthorTitle(ctx, pr, k)
+	}
 	if s.isExpKindKey(k) {
 		return s.kindItem(ctx, pr, k)
 	}
@@ -118,7 +121,8 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 			if excludeVideo && ch.MediaClass == frontend.MediaClassVideo {
 				continue
 			}
-			if ch.Type != frontend.TypeShow && ch.Type != frontend.TypeSeason {
+			spokenAlbum := s.isSpokenAlbum(ctx, &ch)
+			if ch.Type != frontend.TypeShow && ch.Type != frontend.TypeSeason && !spokenAlbum {
 				out = append(out, ch)
 				if len(out) >= maxExpand {
 					out = out[:maxExpand]
@@ -130,7 +134,13 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 				continue
 			}
 			before := len(out)
-			sub, serr := s.kindChildren(walkCtx, pr, ch.Key)
+			var sub []frontend.Title
+			var serr error
+			if spokenAlbum {
+				sub, serr = s.kindChildrenForParent(walkCtx, pr, &ch)
+			} else {
+				sub, serr = s.kindChildren(walkCtx, pr, ch.Key)
+			}
 			if serr != nil {
 				continue
 			}
@@ -217,6 +227,26 @@ func (s *Server) presentedSeasons(ctx context.Context, pr *Request, show fronten
 		out[n] = append(out[n], e)
 	}
 	return out
+}
+
+type seasonLeafCount struct{ aired, played int }
+
+// showSeasonLeafCounts counts aired, visible episodes using the viewer's
+// season layout and the same watch-state snapshot for every season.
+func (s *Server) showSeasonLeafCounts(ctx context.Context, pr *Request, show frontend.RatingKey, episodes []frontend.Title) map[int]seasonLeafCount {
+	episodes = s.visibleTitles(ctx, pr.User, episodes)
+	states := s.stateFor(ctx, pr, episodes)
+	counts := map[int]seasonLeafCount{}
+	for season, episodes := range s.presentedSeasons(ctx, pr, show, episodes) {
+		count := seasonLeafCount{aired: len(episodes)}
+		for _, ep := range episodes {
+			if states[ep.Key].ViewCount > 0 {
+				count.played++
+			}
+		}
+		counts[season] = count
+	}
+	return counts
 }
 
 // episodeOrderView is a list's episode-order presentation, resolved before

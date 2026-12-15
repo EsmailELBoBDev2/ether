@@ -1,17 +1,28 @@
-import { Badge, Button, buttonVariants, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import {
+  Badge,
+  Button,
+  Popover,
+  buttonVariants,
+  cn,
+  confirmDialog,
+  toast,
+} from "@braedonsaunders/appkit-ui";
 import {
   BellOff,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
+  Link2,
+  MoreHorizontal,
   RotateCcw,
   Sparkles,
   Wrench,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useApp } from "../../app-context";
-import { CopyButton } from "../../components/CopyButton";
+import { copyText } from "../../components/CopyButton";
 import { Drawer } from "../../components/Drawer";
 import { askEther } from "../../components/agent/ask";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -85,15 +96,35 @@ export function ProblemDrawer({
     if (id) void problem.reload();
   });
   const p = problem.data && problem.data.id === id ? problem.data : null;
+  const error = p?.error;
   const [busy, setBusy] = useState("");
+  const [actionsFor, setActionsFor] = useState<string | null>(null);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const focusFirstAction = useCallback((panel: HTMLDivElement | null) => {
+    panel?.querySelector<HTMLElement>("button:not([disabled]), a")?.focus({ preventScroll: true });
+  }, []);
 
-  const run = async (key: string, task: () => Promise<unknown>, done: string) => {
+  function closeActions() {
+    setActionsFor(null);
+    actionsTrigger.current?.focus();
+  }
+
+  const currentId = useRef(id);
+  currentId.current = id;
+
+  const run = async (key: string, task: () => Promise<Pick<Problem, "status">>, done: string) => {
     setBusy(key);
     try {
-      await task();
+      const updated = await task();
+      const ended =
+        key === "resolve" || key === "mute" || (p?.status === "open" && updated.status !== "open");
       toast.success(done);
-      await Promise.all([problem.reload(), refreshProblemSummary()]);
+      if (currentId.current === id) {
+        if (ended) onClose();
+        else void problem.reload();
+      }
       onChanged();
+      void refreshProblemSummary();
     } catch (e) {
       toast.error(t("That didn't work"), { description: errorMessage(e) });
     } finally {
@@ -156,15 +187,22 @@ export function ProblemDrawer({
     await run(`fix:${fix.href}`, () => problemsApi.runFix(fix), t("Done"));
   };
 
-  const fixButton = (fix: ProblemFix, primary: boolean) =>
+  const actionClass = "h-auto min-h-8 w-full justify-start whitespace-normal text-start";
+  const actionLinkClass = cn(buttonVariants({ variant: "ghost", size: "sm" }), actionClass);
+
+  const fixButton = (fix: ProblemFix) =>
     fix.kind === "action" ? (
       canChange ? (
         <Button
           key={`${fix.kind}:${fix.href}`}
           size="sm"
-          variant={primary ? "default" : "outline"}
+          variant="ghost"
+          className={actionClass}
           disabled={Boolean(busy)}
-          onClick={() => void runFix(fix)}
+          onClick={() => {
+            closeActions();
+            void runFix(fix);
+          }}
         >
           <Wrench size={14} /> {problemLine(fix)}
         </Button>
@@ -175,7 +213,8 @@ export function ProblemDrawer({
         href={fix.href}
         target="_blank"
         rel="noreferrer"
-        className={buttonVariants({ size: "sm", variant: primary ? "default" : "outline" })}
+        className={actionLinkClass}
+        onClick={closeActions}
       >
         <ExternalLink size={14} /> {problemLine(fix)}
       </a>
@@ -183,9 +222,10 @@ export function ProblemDrawer({
       <Link
         key={`${fix.kind}:${fix.href}`}
         to={fix.href}
-        className={buttonVariants({ size: "sm", variant: primary ? "default" : "outline" })}
+        className={actionLinkClass}
+        onClick={closeActions}
       >
-        {problemLine(fix)}
+        <Link2 size={14} className="shrink-0" aria-hidden /> {problemLine(fix)}
       </Link>
     );
 
@@ -194,27 +234,23 @@ export function ProblemDrawer({
   return (
     <Drawer
       open={id != null}
-      onClose={onClose}
+      onClose={() => {
+        setActionsFor(null);
+        onClose();
+      }}
       size="lg"
       title={title}
       documentTitle={headline}
       footer={
         p ? (
-          <div className="flex w-full flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy === "bundle"}
-              onClick={() => void download(p)}
-            >
-              <Download size={14} /> {t("Download for support")}
-            </Button>
+          <>
             {canChange ? (
-              <div className="ml-auto flex flex-wrap items-center gap-2">
+              <>
                 {p.status !== "muted" && p.type !== "recorded" ? (
                   <Button
                     variant="ghost"
                     size="sm"
+                    className="h-auto min-h-8 whitespace-normal"
                     disabled={Boolean(busy)}
                     onClick={() => void mute(p)}
                   >
@@ -224,6 +260,7 @@ export function ProblemDrawer({
                 {p.status === "open" ? (
                   <Button
                     size="sm"
+                    className="h-auto min-h-8 whitespace-normal"
                     disabled={Boolean(busy)}
                     onClick={() =>
                       void run(
@@ -240,8 +277,8 @@ export function ProblemDrawer({
                   </Button>
                 ) : (
                   <Button
-                    variant="outline"
                     size="sm"
+                    className="h-auto min-h-8 whitespace-normal"
                     disabled={Boolean(busy)}
                     onClick={() =>
                       void run("reopen", () => problemsApi.reopen(p.id), t("Reopened"))
@@ -250,9 +287,75 @@ export function ProblemDrawer({
                     <RotateCcw size={14} /> {t("Reopen")}
                   </Button>
                 )}
-              </div>
+              </>
             ) : null}
-          </div>
+            <Popover
+              open={actionsFor === p.id}
+              onOpenChange={(open) => (open ? setActionsFor(p.id) : closeActions())}
+              align="end"
+              side="top"
+              className="max-h-[calc(100dvh-5rem)] w-max max-w-[min(22rem,calc(100vw-3rem))] overflow-y-auto p-1"
+              trigger={
+                <Button
+                  ref={actionsTrigger}
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  aria-label={t("More actions")}
+                  aria-haspopup="dialog"
+                  aria-expanded={actionsFor === p.id}
+                  onClick={() => (actionsFor === p.id ? closeActions() : setActionsFor(p.id))}
+                >
+                  <MoreHorizontal size={16} aria-hidden />
+                </Button>
+              }
+            >
+              <div ref={focusFirstAction}>
+                {owner ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={actionClass}
+                    disabled={busy === "ask"}
+                    onClick={() => {
+                      closeActions();
+                      void ask(p);
+                    }}
+                  >
+                    <Sparkles size={14} /> {t("Ask Ether")}
+                  </Button>
+                ) : null}
+                {error ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={actionClass}
+                    aria-label={t("Copy the error")}
+                    onClick={() => {
+                      closeActions();
+                      void copyText(error);
+                    }}
+                  >
+                    <Copy size={14} /> {t("Copy")}
+                  </Button>
+                ) : null}
+                {p.fixes.map(fixButton)}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={actionClass}
+                  disabled={busy === "bundle"}
+                  onClick={() => {
+                    closeActions();
+                    void download(p);
+                  }}
+                >
+                  <Download size={14} /> {t("Download for support")}
+                </Button>
+              </div>
+            </Popover>
+          </>
         ) : undefined
       }
     >
@@ -289,16 +392,6 @@ export function ProblemDrawer({
             <p className="text-pretty text-sm text-fg">
               {problemText(p.summaryKey, p.summaryParams, p.summary)}
             </p>
-            {owner ? (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy === "ask"}
-                onClick={() => void ask(p)}
-              >
-                <Sparkles size={14} /> {t("Ask Ether")}
-              </Button>
-            ) : null}
           </Block>
 
           {p.error ? (
@@ -309,7 +402,6 @@ export function ProblemDrawer({
               >
                 {p.error}
               </pre>
-              <CopyButton value={p.error} label={t("Copy the error")} />
             </Block>
           ) : null}
 
@@ -325,14 +417,6 @@ export function ProblemDrawer({
                   </li>
                 ))}
               </ul>
-            </Block>
-          ) : null}
-
-          {p.fixes.length ? (
-            <Block title={t("How to fix it")}>
-              <div className="flex flex-wrap gap-2">
-                {p.fixes.map((fix, i) => fixButton(fix, i === 0))}
-              </div>
             </Block>
           ) : null}
 
@@ -360,7 +444,7 @@ function Affected({ problem }: { problem: Problem }) {
     ) : null;
   return (
     <Block title={t("Who was affected")}>
-      <dl className="divide-y divide-border-subtle rounded-lg border border-border px-3.5">
+      <dl className="divide-y divide-border-subtle">
         {row(
           t("Viewers"),
           viewers.map((v) => v.name),
@@ -376,7 +460,9 @@ function Affected({ problem }: { problem: Problem }) {
         {plays ? (
           <div className="grid grid-cols-[7rem_1fr] gap-3 py-1.5 text-sm">
             <dt className="text-fg-muted">{t("Plays")}</dt>
-            <dd className="text-fg">{tn(plays, "{count} Play", "{count} Plays")}</dd>
+            <dd className="whitespace-nowrap text-fg">
+              {tn(plays, "{count} Play", "{count} Plays")}
+            </dd>
           </div>
         ) : null}
       </dl>
@@ -395,13 +481,13 @@ function Related({
   if (!problems.length) return null;
   return (
     <Block title={t("Related problems")}>
-      <ul className="divide-y divide-border-subtle rounded-lg border border-border">
+      <ul className="divide-y divide-border-subtle">
         {problems.map((r) => (
           <li key={r.id}>
             <button
               type="button"
               onClick={() => onOpen(r.id)}
-              className="flex w-full items-center gap-3 px-3.5 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="flex w-full items-center gap-3 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <StatusDot level={severityLevel(r.severity)} />
               {r.ref ? (

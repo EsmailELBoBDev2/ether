@@ -13,7 +13,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -79,11 +78,12 @@ const (
 // route used by a manual indexer or capabilities test without exposing URLs,
 // API keys, cookies, or header values.
 type TestReport struct {
-	Profile     string `json:"profile,omitempty"`
-	RuleID      string `json:"ruleId,omitempty"`
-	UserAgent   string `json:"userAgent,omitempty"`
-	RequestType string `json:"requestType,omitempty"`
-	Route       string `json:"route,omitempty"`
+	Profile     string                `json:"profile,omitempty"`
+	RuleID      string                `json:"ruleId,omitempty"`
+	UserAgent   string                `json:"userAgent,omitempty"`
+	RequestType string                `json:"requestType,omitempty"`
+	Route       string                `json:"route,omitempty"`
+	Note        *core.IndexerTestNote `json:"note,omitempty"`
 }
 
 // IdentityRequestCount is one credential-free slice of an indexer's outbound
@@ -104,6 +104,11 @@ type identityReqKey struct {
 type identityDayKey struct {
 	day string
 	identityReqKey
+}
+
+type queuedIdentityKey struct {
+	id string
+	identityDayKey
 }
 
 type identityRequestTypeCtxKey struct{}
@@ -207,7 +212,7 @@ func (c *Client) isProwlarr() bool {
 	cfg := c.cfg
 	purl := c.prowlarrURL
 	c.cfgMu.RUnlock()
-	if isProwlarrIndexer(cfg) {
+	if IsProwlarrIndexer(cfg) {
 		return true
 	}
 	return purl != "" && cfg.URL != "" && safefetch.SameOrigin(purl, cfg.URL)
@@ -255,64 +260,190 @@ func (c *Client) recordIdentityRequest(ctx context.Context, id config.Identity, 
 		c.budgetMu.Unlock()
 		return
 	}
+	pending := queuedIdentityKey{c.indexerID(), key}
 	if obs != nil {
-		// Explicit connection tests return their diagnostics immediately.
-		c.writeIdentityUsage(key, 1)
-		return
+		// Explicit connection tests usually persist before returning.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := writeIdentityUsage(ctx, c.db, pending.id, key, 1)
+		cancel()
+		if err == nil {
+			return
+		}
 	}
 	// Coalesce counts while a single writer per indexer drains the pending
 	// batch. The HTTP response and its search deadline never wait on SQLite.
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
-	if c.identityPending == nil {
-		c.identityPending = map[identityDayKey]int64{}
+	if c.usageClosed {
+		return
 	}
-	c.identityPending[key]++
-	c.startUsageWriterLocked()
+	if c.identityPending == nil {
+		c.identityPending = make(map[queuedIdentityKey]int64)
+	}
+	if c.identityPending[pending] != 0 || len(c.identityPending) < usageQueueLimit {
+		c.identityPending[pending]++
+		c.startUsageWriterLocked()
+	} else {
+		c.log.Warn("indexer identity count queue full", "capacity", usageQueueLimit)
+	}
 }
 
 func (c *Client) startUsageWriterLocked() {
 	if c.identityDone == nil {
 		c.identityDone = make(chan struct{})
-		go c.drainUsage()
+		ctx, cancel := context.WithCancel(context.Background())
+		c.usageCancel = cancel
+		go c.drainUsage(ctx)
 	}
 }
 
-func (c *Client) drainUsage() {
+func playbackAccounting(ctx context.Context) bool {
+	return core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback
+}
+
+func (c *Client) queueUsageJob(job func(context.Context) error) {
+	c.identityMu.Lock()
+	defer c.identityMu.Unlock()
+	if c.usageClosed {
+		return
+	}
+	if len(c.usageJobs) >= 256 {
+		copy(c.usageJobs, c.usageJobs[1:])
+		c.usageJobs = c.usageJobs[:len(c.usageJobs)-1]
+		c.log.Warn("indexer usage work queue full; replaced an older write")
+	}
+	c.usageJobs = append(c.usageJobs, job)
+	c.startUsageWriterLocked()
+}
+
+func (c *Client) saveOptional(ctx context.Context, write func(context.Context) error) {
+	if !playbackAccounting(ctx) {
+		if err := write(ctx); err != nil {
+			c.log.Debug("indexer cache write unfinished", "outcome", logredact.ErrorKind(err))
+		}
+		return
+	}
+	c.queueUsageJob(write)
+}
+
+func (c *Client) closeUsage(ctx context.Context) {
+	c.identityMu.Lock()
+	c.usageClosed = true
+	done, cancel := c.identityDone, c.usageCancel
+	c.identityMu.Unlock()
+	if done == nil {
+		return
+	}
+	defer cancel()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		cancel()
+		<-done
+	}
+}
+
+const usageQueueLimit = 4096
+const usageBatchSize = 64
+
+func (c *Client) drainUsage(ctx context.Context) {
 	for {
 		c.identityMu.Lock()
-		batch := c.identityPending
-		c.identityPending = nil
-		usage := c.usagePending
-		c.usagePending = nil
-		if len(batch) == 0 && len(usage) == 0 {
+		identity := usageBatch(c.identityPending)
+		usage := usageBatch(c.usagePending)
+		jobs := c.usageJobs
+		c.usageJobs = nil
+		if ctx.Err() != nil || len(identity) == 0 && len(usage) == 0 && len(jobs) == 0 {
+			if ctx.Err() != nil {
+				c.log.Warn("indexer usage writes still pending at shutdown", "identities", len(c.identityPending), "usage", len(c.usagePending))
+			}
 			close(c.identityDone)
 			c.identityDone = nil
 			c.identityMu.Unlock()
 			return
 		}
 		c.identityMu.Unlock()
-		for key, count := range batch {
-			c.writeIdentityUsage(key, count)
+		for _, job := range jobs {
+			if err := store.RetryWrite(ctx, time.Second, job); err != nil {
+				c.log.Warn("indexer usage work unfinished", "outcome", logredact.ErrorKind(err))
+			}
 		}
-		for key, count := range usage {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			c.writeUsage(ctx, key, count)
-			cancel()
+		if len(identity) == 0 && len(usage) == 0 {
+			continue
+		}
+		err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+			return c.flushUsage(attempt, identity, usage)
+		})
+		if err != nil {
+			c.log.Warn("indexer usage counts unfinished", "outcome", logredact.ErrorKind(err))
+			c.identityMu.Lock()
+			close(c.identityDone)
+			c.identityDone = nil
+			c.identityMu.Unlock()
+			return
+		}
+		c.identityMu.Lock()
+		ackUsage(c.identityPending, identity)
+		ackUsage(c.usagePending, usage)
+		c.identityMu.Unlock()
+	}
+}
+
+func usageBatch[K comparable](pending map[K]int64) map[K]int64 {
+	batch := make(map[K]int64, min(len(pending), usageBatchSize))
+	for key, count := range pending {
+		batch[key] = count
+		if len(batch) == usageBatchSize {
+			break
+		}
+	}
+	return batch
+}
+
+func ackUsage[K comparable](pending, batch map[K]int64) {
+	for key, count := range batch {
+		if pending[key] == count {
+			delete(pending, key)
+		} else {
+			pending[key] -= count
 		}
 	}
 }
 
-func (c *Client) writeIdentityUsage(key identityDayKey, count int64) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := c.db.ExecContext(ctx,
+func (c *Client) flushUsage(ctx context.Context, identity map[queuedIdentityKey]int64, usage map[requestUsageKey]int64) error {
+	done, err := store.BackgroundWrite(ctx, c.db)
+	if err != nil {
+		return err
+	}
+	defer done()
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for key, count := range identity {
+		if err := writeIdentityUsage(ctx, tx, key.id, key.identityDayKey, count); err != nil {
+			return err
+		}
+	}
+	for key, count := range usage {
+		if err := writeUsage(ctx, tx, key, count); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type usageExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func writeIdentityUsage(ctx context.Context, exec usageExecutor, id string, key identityDayKey, count int64) error {
+	_, err := exec.ExecContext(ctx,
 		`INSERT INTO newznab_identity_usage(indexer_id, day, request_type, profile, route, count) VALUES (?,?,?,?,?,?)
 ON CONFLICT(indexer_id, day, request_type, profile, route) DO UPDATE SET count=newznab_identity_usage.count+excluded.count`,
-		c.indexerID(), key.day, key.reqType, key.profile, key.route, count)
-	if err != nil && debuggate.Enabled(ctx, c.log) {
-		c.log.Debug("newznab: record identity usage", "outcome", logredact.ErrorKind(err))
-	}
+		id, key.day, key.reqType, key.profile, key.route, count)
+	return err
 }
 
 // PurposeUnattributed labels budget hits older than purpose tracking (or
@@ -338,6 +469,7 @@ func capsPurpose(ctx context.Context) context.Context {
 // after the budget accepted the request and never fails it: the breakdown
 // is observability only.
 type requestUsageKey struct {
+	id         string
 	at         int64
 	day        string
 	purpose    string
@@ -346,12 +478,12 @@ type requestUsageKey struct {
 	grab       bool
 }
 
-func (c *Client) recordUsage(ctx context.Context, kind string) {
+func (c *Client) recordUsage(ctx context.Context, kind, id, day string, at time.Time) {
 	if c.db == nil {
 		return
 	}
 	key := requestUsageKey{
-		at: c.now().Unix(), day: c.today(), purpose: usagePurpose(ctx),
+		id: id, at: at.Unix(), day: day, purpose: usagePurpose(ctx),
 		kind: "search", background: backgroundSearch(ctx), grab: kind == "grab",
 	}
 	if _, wasBackground, caps := capsRequest(ctx); caps {
@@ -359,40 +491,49 @@ func (c *Client) recordUsage(ctx context.Context, kind string) {
 	} else if key.grab {
 		key.kind = "grab"
 	}
-	if !core.IsPlaybackDelivery(ctx) {
-		c.writeUsage(context.WithoutCancel(ctx), key, 1)
-		return
+	if !playbackAccounting(ctx) {
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := c.flushUsage(wctx, nil, map[requestUsageKey]int64{key: 1})
+		cancel()
+		if err == nil {
+			return
+		}
 	}
 	// The quota reservation is already durable. Only the reporting
 	// counters can follow later, without holding up the outbound request.
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
+	if c.usageClosed {
+		return
+	}
 	if c.usagePending == nil {
 		c.usagePending = make(map[requestUsageKey]int64)
 	}
-	c.usagePending[key]++
-	c.startUsageWriterLocked()
+	if c.usagePending[key] != 0 || len(c.usagePending) < usageQueueLimit {
+		c.usagePending[key]++
+		c.startUsageWriterLocked()
+	} else {
+		c.log.Warn("indexer request count queue full", "capacity", usageQueueLimit)
+	}
 }
 
-func (c *Client) writeUsage(ctx context.Context, key requestUsageKey, count int64) {
+func writeUsage(ctx context.Context, tx *sql.Tx, key requestUsageKey, count int64) error {
 	col := "hits"
 	if key.grab {
 		col = "grabs"
 	}
-	_, err := c.db.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO newznab_request_usage(at,indexer_id,kind,background,count) VALUES(?,?,?,?,?)
 ON CONFLICT(at,indexer_id,kind,background) DO UPDATE SET count=newznab_request_usage.count+excluded.count`,
-		key.at, c.indexerID(), key.kind, store.BoolInt(key.background), count)
-	if err != nil && debuggate.Enabled(ctx, c.log) {
-		c.log.Debug("newznab: record rolling usage", "outcome", logredact.ErrorKind(err))
+		key.at, key.id, key.kind, store.BoolInt(key.background), count)
+	if err != nil {
+		return err
 	}
-	_, err = c.db.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO newznab_usage(indexer_id, day, purpose, `+col+`) VALUES (?,?,?,?)
 ON CONFLICT(indexer_id, day, purpose) DO UPDATE SET `+col+`=newznab_usage.`+col+`+excluded.`+col,
-		c.indexerID(), key.day, key.purpose, count)
-	if err != nil && debuggate.Enabled(ctx, c.log) {
-		c.log.Debug("newznab: record usage", "outcome", logredact.ErrorKind(err))
-	}
+		key.id, key.day, key.purpose, count)
+	return err
 }
 
 // TestIndexer records manual requests against the same account budget as searches.
@@ -536,7 +677,7 @@ FROM newznab_request_usage WHERE at>? GROUP BY indexer_id`, t.Add(-24*time.Hour)
 		}); err != nil {
 			return rep, err
 		}
-		if err := scanRows(ctx, m.db, `SELECT indexer_id, day, hits, grabs FROM newznab_budget WHERE day>=?`, from, func(rows *sql.Rows) error {
+		if err := scanRows(ctx, m.db, `SELECT indexer_id, day, hits-pending_hits, grabs-pending_grabs FROM newznab_budget WHERE day>=?`, from, func(rows *sql.Rows) error {
 			var k key
 			var v [2]int64
 			if err := rows.Scan(&k.id, &k.day, &v[0], &v[1]); err != nil {
@@ -630,7 +771,7 @@ FROM newznab_request_usage WHERE at>? GROUP BY indexer_id`, t.Add(-24*time.Hour)
 			Days:              []UsageDay{},
 		}
 		if until, err := cl.rateLimitUntil(ctx); err == nil && clNow.Before(until) {
-			u.RetryAt = until.Unix()
+			u.RetryAt = deadlineSeconds(until)
 		}
 		u.Health = indexerHealth(u.Enabled, u.MissingDefinition, u.PausedUntil, u.RetryAt, clNow.Unix())
 		today, week, month := map[string][2]int64{}, map[string][2]int64{}, map[string][2]int64{}

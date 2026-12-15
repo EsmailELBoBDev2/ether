@@ -11,6 +11,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -187,7 +188,8 @@ func preferredContentKey(keys []string) string {
 func (s *Service) learnReleaseContent(ctx context.Context, key core.RatingKey, rel core.Release, payload []byte) (core.Release, []string) {
 	rel = s.learnPinnedReleaseFile(ctx, key, rel, payload)
 	origPre := rel.PreFetchContentID()
-	cid, poster, uploadDate, totalBytes := nzb.InspectContent(payload)
+	cid, poster, uploadDate, totalBytes, executable := nzb.InspectMediaContent(payload)
+	rel.ExecutablePayload = rel.ExecutablePayload || executable
 	if cid != "" {
 		rel.ContentID = cid
 	}
@@ -258,11 +260,11 @@ func (s *Service) learnReleaseContent(ctx context.Context, key core.RatingKey, r
 
 		if s.db != nil && ctx.Value(speculativeHealthKey{}) == nil {
 			relID, cVal, pVal := rel.ID, scopedCID, bestPre
-			s.persistBookkeeping(ctx, func(ctx context.Context) {
+			s.persistWrite(ctx, func(ctx context.Context) error {
 				if s.db == nil {
-					return
+					return nil
 				}
-				_, _ = s.db.ExecContext(ctx,
+				_, err := s.db.ExecContext(ctx,
 					`INSERT INTO resolver_content_links(release_id, content_id, prefetch_id, updated_at)
 					 VALUES (?, ?, ?, ?)
 					 ON CONFLICT(release_id) DO UPDATE SET
@@ -270,6 +272,7 @@ func (s *Service) learnReleaseContent(ctx context.Context, key core.RatingKey, r
 					   prefetch_id=CASE WHEN excluded.prefetch_id<>'' THEN excluded.prefetch_id ELSE resolver_content_links.prefetch_id END,
 					   updated_at=excluded.updated_at`,
 					relID, cVal, pVal, now.Unix())
+				return err
 			})
 		}
 	}
@@ -372,8 +375,32 @@ func (s *Service) markBadContentLocked(keys []string, mark badMark) {
 }
 
 func (s *Service) isBadRelease(rel core.Release, extraKeys ...string) bool {
+	if s.ExecutableRelease(rel) {
+		return true
+	}
 	_, ok := s.badReasonRelease(rel, extraKeys...)
 	return ok
+}
+
+// ExecutableRelease is shared by ranking and plugin search. The name rule also
+// applies when the plugin host is running without a resolver service.
+func (s *Service) ExecutableRelease(rel core.Release) bool {
+	if rel.ExecutablePayload || releaseparse.HasExecutableName(rel) {
+		return true
+	}
+	if s == nil || protocolOf(rel) != core.ProtocolUsenet {
+		return false
+	}
+	now := s.now()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	link := s.contentByRelease[rel.ID]
+	for _, key := range [...]string{rel.ID, rel.ScopedContentID(rel.ContentID), link.contentID} {
+		if m, ok := s.failedGrabs[key]; ok && m.reason == core.ReasonNotMediaFile && m.live(now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) badReasonRelease(rel core.Release, extraKeys ...string) (string, bool) {
@@ -502,18 +529,20 @@ func (s *Service) noteFailedGrab(ctx context.Context, keys []string, reason stri
 	if len(saved) == 0 || s.db == nil || ctx.Value(speculativeHealthKey{}) != nil {
 		return
 	}
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
 		if s.db == nil {
-			return
+			return nil
 		}
 		for _, k := range saved {
 			if _, err := s.db.ExecContext(ctx,
 				`INSERT INTO resolver_failed_grabs(content_id, reason, updated_at) VALUES (?, ?, ?)
 				 ON CONFLICT(content_id) DO UPDATE SET reason=excluded.reason, updated_at=excluded.updated_at`,
-				k, reason, now.Unix()); err == nil {
-				s.notify("grabfail:" + k)
+				k, reason, now.Unix()); err != nil {
+				return err
 			}
+			s.notify("grabfail:" + k)
 		}
+		return nil
 	})
 }
 
@@ -571,6 +600,13 @@ func (s *Service) recentlyFailedRelease(rel core.Release, extraKeys ...string) b
 // the short in-memory health skip map and durable cross-indexer failed-grab
 // memory. Callers pass a non-speculative Resolve context.
 func (s *Service) recordFailedValidation(ctx context.Context, rel core.Release, v validation) {
+	if errors.Is(v.err, core.ErrNotMediaFile) {
+		if v.rel.ID != "" {
+			rel = v.rel
+		}
+		s.rememberExecutableRelease(ctx, rel)
+		return
+	}
 	if s == nil || ctx.Value(speculativeHealthKey{}) != nil || core.IsOwnerPinnedRelease(ctx, rel.ID) {
 		return
 	}
@@ -602,6 +638,23 @@ func (s *Service) recordFailedValidation(ctx context.Context, rel core.Release, 
 			s.noteFailedGrab(ctx, contentKeys, reason)
 		}
 	}
+}
+
+func (s *Service) rememberExecutableRelease(ctx context.Context, rel core.Release) {
+	if s == nil || protocolOf(rel) != core.ProtocolUsenet || releaseparse.HasExecutableName(rel) {
+		return
+	}
+	// A poster, size, and upload day can match unrelated media. Use the release
+	// ID and actual message-ID content identity for this verdict.
+	keys := appendUniqueKey(nil, rel.ID)
+	if rel.Target == nil || (rel.Target.FileIndex == nil && rel.Target.ExactFile == "" && rel.Target.MemberIndex == nil && rel.Target.Member == "") {
+		for _, key := range s.releaseContentKeys(rel) {
+			if strings.HasPrefix(key, nzb.ContentIDPrefix) {
+				keys = appendUniqueKey(keys, key)
+			}
+		}
+	}
+	s.noteFailedGrab(ctx, keys, core.ReasonNotMediaFile)
 }
 
 func (s *Service) reloadFailedGrab(ctx context.Context, id string) {

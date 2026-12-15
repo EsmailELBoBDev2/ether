@@ -149,11 +149,13 @@ type LogLine struct {
 
 // TimelineEntry is one step in a problem's history.
 type TimelineEntry struct {
-	At     time.Time         `json:"at"`
-	Kind   string            `json:"kind"`
-	Text   string            `json:"text"`
-	Detail map[string]string `json:"detail,omitempty"`
-	Logs   []LogLine         `json:"logs,omitempty"`
+	At      time.Time         `json:"at"`
+	Kind    string            `json:"kind"`
+	Text    string            `json:"text"`
+	TextKey string            `json:"textKey,omitempty"`
+	Count   int               `json:"count,omitempty"`
+	Detail  map[string]string `json:"detail,omitempty"`
+	Logs    []LogLine         `json:"logs,omitempty"`
 }
 
 // Problem is the full drawer view of one problem.
@@ -180,6 +182,7 @@ type Counts struct {
 
 // Page is one page of the list.
 type Page struct {
+	Areas      []string  `json:"areas"`
 	Items      []Summary `json:"items"`
 	NextCursor string    `json:"nextCursor,omitempty"`
 	Counts     Counts    `json:"counts"`
@@ -237,7 +240,7 @@ type Service struct {
 
 	mu           sync.Mutex
 	mutes        map[string]bool
-	pending      map[string][]time.Time
+	pending      map[string]pendingSignals
 	playFailures map[string]Occurrence
 	focus        map[string]focusState
 
@@ -268,7 +271,7 @@ func New(opts Options) *Service {
 	}
 	s := &Service{
 		opts: opts, db: opts.DB, log: opts.Logger, now: opts.Now,
-		mutes: map[string]bool{}, pending: map[string][]time.Time{}, playFailures: map[string]Occurrence{}, focus: map[string]focusState{},
+		mutes: map[string]bool{}, pending: map[string]pendingSignals{}, playFailures: map[string]Occurrence{}, focus: map[string]focusState{},
 		snapshots: make(chan snapshotJob, 64),
 	}
 	s.badge.Store(&Badge{})

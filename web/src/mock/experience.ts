@@ -402,6 +402,14 @@ export function createExperienceMock(
   function historyPlay(p: MockPlay) {
     return {
       ...publicPlay(p),
+      deliveryKind:
+        p.decision === "copy"
+          ? p.userId % 2 === 0
+            ? "audio-transcode"
+            : "direct-stream"
+          : p.decision === "directplay"
+            ? "direct-play"
+            : p.decision,
       userId: p.userId,
       username: p.username,
       ratingKey: 0,
@@ -410,6 +418,9 @@ export function createExperienceMock(
       bytes: p.bytes,
       completed: p.completed,
       failedStart: p.failed,
+      ...(p.id === "failed-start" && !sourceCooldown
+        ? { attemptOutcome: { state: "empty", code: "no_release", candidates: 148 } }
+        : {}),
       failovers: p.failovers,
       ...(screenFitDemo && p === samplePlay
         ? { device: "MacBook Pro", platform: "Chrome", screen: { width: 2560, height: 1440 } }
@@ -529,6 +540,25 @@ export function createExperienceMock(
             },
             {
               seq: 3,
+              atMs: startedMs + 12200,
+              offsetMs: 12200,
+              type: "event",
+              kind: "read_ahead_gap",
+              level: "warn",
+              message: "Found a gap ahead. Looking for another copy.",
+              detail: "0:24",
+            },
+            {
+              seq: 4,
+              atMs: startedMs + 14100,
+              offsetMs: 14100,
+              type: "event",
+              kind: "read_ahead_backup",
+              level: "info",
+              message: "Found another copy to try if playback needs it.",
+            },
+            {
+              seq: 5,
               atMs: startedMs + offsetMs,
               offsetMs,
               type: "event",
@@ -548,21 +578,64 @@ export function createExperienceMock(
         ? { status: 200, body: { ...historyPlay(p), chapterCount: p.uhd ? 12 : 0 } }
         : { status: 404, body: { error: { code: "stats", message: "Play not found" } } };
     }
+    if (seg[0] === "stats" && seg[1] === "history" && q.get("include") === "year-range") {
+      const oldest = Math.min(...plays.map((p) => p.started));
+      return {
+        status: 200,
+        body: {
+          currentYear: new Date(nowMs).getUTCFullYear(),
+          oldestYear: new Date(oldest * 1000).getUTCFullYear(),
+        },
+      };
+    }
     if (seg[0] === "stats" && (seg[1] === "history" || seg[1] === "summary")) {
       const days = Number(q.get("days")) || 30;
       const user = Number(q.get("user")) || 0;
-      const rows = window(days).filter((p) => !user || p.userId === user);
+      const year = Number(q.get("year"));
+      const period = year
+        ? plays.filter((p) => new Date(p.started * 1000).getUTCFullYear() === year)
+        : window(days);
+      const rows = period.filter((p) => !user || p.userId === user);
       if (seg[1] === "history") {
-        return { status: 200, body: rows.slice(0, 500).map(historyPlay) };
+        const query = q.get("q")?.trim().toLowerCase();
+        const history = rows.map(historyPlay);
+        const matches = query
+          ? history.filter((p) =>
+              [p.title, p.username, p.device, p.platform, p.decision]
+                .join(" ")
+                .toLowerCase()
+                .includes(query),
+            )
+          : history;
+        const limited = matches.slice(0, 500);
+        if (q.get("include") !== "totals") return { status: 200, body: limited };
+        return {
+          status: 200,
+          body: {
+            rows: limited,
+            totals: {
+              plays: matches.length,
+              uniqueViewers: new Set(matches.map((p) => p.userId)).size,
+              watchedMs: matches.reduce((sum, p) => sum + p.watchedMs, 0),
+              completed: matches.filter((p) => p.completed).length,
+            },
+          },
+        };
       }
-      const group = (key: (p: MockPlay) => string) => {
+      const group = (key: (p: MockPlay) => string, label?: (p: MockPlay) => string) => {
         const m = new Map<
           string,
-          { label: string; plays: number; watchedMs: number; bytes: number }
+          { key?: string; label: string; plays: number; watchedMs: number; bytes: number }
         >();
         for (const p of rows) {
           const k = key(p);
-          const b = m.get(k) ?? { label: k, plays: 0, watchedMs: 0, bytes: 0 };
+          const b = m.get(k) ?? {
+            key: label ? k : undefined,
+            label: label?.(p) ?? k,
+            plays: 0,
+            watchedMs: 0,
+            bytes: 0,
+          };
           b.plays++;
           b.watchedMs += p.watchedMs;
           b.bytes += p.bytes;
@@ -570,10 +643,15 @@ export function createExperienceMock(
         }
         return [...m.values()];
       };
+      const users = group(
+        (p) => String(p.userId),
+        (p) => p.username,
+      ).sort((a, b) => b.plays - a.plays);
       return {
         status: 200,
         body: {
           plays: rows.length,
+          uniqueViewers: users.length,
           watchedMs: rows.reduce((n, p) => n + p.watchedMs, 0),
           bytes: rows.reduce((n, p) => n + p.bytes, 0),
           completed: rows.filter((p) => p.completed).length,
@@ -585,7 +663,7 @@ export function createExperienceMock(
           ).sort((a, b) => a.label.localeCompare(b.label)),
           platforms: group((p) => p.platform).sort((a, b) => b.plays - a.plays),
           titles: group((p) => p.title).sort((a, b) => b.plays - a.plays),
-          users: group((p) => `${p.username} (${p.userId})`).sort((a, b) => b.plays - a.plays),
+          users: users.slice(0, 366),
         },
       };
     }

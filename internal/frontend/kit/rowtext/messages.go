@@ -4,6 +4,14 @@ import "github.com/braedonsaunders/ether/internal/extend"
 
 // Declare the row copy in the shared console catalogue.
 var messages = [...]extend.Text{
+	extend.T("No copy is ready to play."),
+	extend.T("No matching copy was found."),
+	extend.T("A copy couldn't be checked in time."),
+	extend.T("Sign in again."),
+	extend.T("Enter this profile’s PIN."),
+	extend.T("That PIN is incorrect."),
+	extend.T("Start a new request."),
+	extend.T("Try again in {seconds} seconds."),
 	extend.T("Christmas Movies"),
 	extend.T("New Year's Eve"),
 	extend.T("Halloween"),

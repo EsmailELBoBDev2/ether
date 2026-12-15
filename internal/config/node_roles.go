@@ -22,7 +22,9 @@ const (
 )
 
 // NodeRoles combine responsibilities. Empty preserves the historical full
-// server, including all five roles. Roles do not change provider budget weights.
+// server, including all five roles. Provider budgets divide by role: Usenet
+// connections and Debrid concurrency divide across live nodes with RoleSource,
+// and TMDB rate limits divide across live nodes with RoleServer.
 // Treat configured slices as immutable snapshots for a process lifetime.
 type NodeRoles []NodeRole
 
@@ -99,7 +101,7 @@ func (s Server) ValidateNodeSettings(database Database) error {
 	if err := ValidateInternalAddress(s.InternalAddress); err != nil {
 		return err
 	}
-	if !s.NodeRoles.FullServer() && !database.IsPostgres() {
+	if !s.NodeRoles.FullServer() && !database.Clustered() {
 		return errors.New("specialist node roles require PostgreSQL")
 	}
 	return nil

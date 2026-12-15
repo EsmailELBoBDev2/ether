@@ -57,7 +57,7 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 		if e.Health == vault.HealthDead {
 			continue
 		}
-		releases = append(releases, vaultSearchRelease(e, search))
+		releases = append(releases, vaultSearchRelease(e))
 		fingerprints[e.Key] = e.ProfileFP
 	}
 	core.NotePrivate(ctx, releases) // the library's private copies count after a restart
@@ -133,7 +133,7 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	tr.Winner = ranked[pickIdx].rel.ID
 	if counter, ok := s.vault.(vault.SearchCounter); ok {
 		key := vault.KeyOf(ranked[pickIdx].rel)
-		s.persistBookkeeping(ctx, func(ctx context.Context) { _ = counter.SearchAvoided(ctx, key) })
+		s.persistWrite(ctx, func(ctx context.Context) error { return counter.SearchAvoided(ctx, key) })
 	}
 	tr.Discovery = append(tr.Discovery, DiscoveryTrace{Path: "vault", Count: len(releases)})
 	// Keep only current-profile, cutoff-reaching vault entries as failover
@@ -153,15 +153,11 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	return nil, s.resolution(req.Title.Key, qualifying, 0, payload, tr), false, nil
 }
 
-func vaultSearchRelease(e vault.Entry, search core.SearchRequest) core.Release {
+func vaultSearchRelease(e vault.Entry) core.Release {
 	r := vault.ReleaseFor(e)
 	if e.OwnerMatch {
 		r.OwnerMatch = true
-		if search.IDs != (core.IDs{}) {
-			r.TitleIDs = search.IDs
-		} else if e.TMDB != 0 {
-			r.TitleIDs = core.IDs{TMDB: int64(e.TMDB)}
-		}
+		r.TitleIDs = e.Binding.IDs
 	}
 	r.Private = e.Private
 	r.PubDate = time.Time{}
@@ -182,7 +178,7 @@ func (s *Service) withVaultVersionSources(ctx context.Context, title *core.Title
 	var stored []core.Release
 	for _, e := range entries {
 		if e.Kind == vault.KindUsenet && e.Health == vault.HealthOK {
-			stored = append(stored, vaultSearchRelease(e, search))
+			stored = append(stored, vaultSearchRelease(e))
 		}
 	}
 	if len(stored) == 0 {
@@ -222,36 +218,42 @@ func (s *Service) verifyVault(ctx context.Context, key vault.Key) error {
 		return err
 	}
 	if !healthy {
-		s.vault.MarkHealth(ctx, key, vault.HealthDead)
+		s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.MarkHealth(ctx, key, vault.HealthDead) })
 		return core.ErrReleaseRejected
 	}
-	s.vault.MarkHealth(ctx, key, vault.HealthOK)
+	s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.MarkHealth(ctx, key, vault.HealthOK) })
 	return nil
 }
 
-func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, payload []byte) {
+func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, payload []byte) error {
 	key := vault.KeyOf(r)
 	if key != "" {
 		if r.Protocol == core.ProtocolTorrent {
-			s.vault.Touch(ctx, key, true)
+			if err := s.vault.Touch(ctx, key, true); err != nil {
+				return err
+			}
 		} // Newznab counts Usenet reads at fetch.
 	} else if r.Protocol == core.ProtocolTorrent {
 		var files []vault.TorrentFile
 		if p, err := debrid.DecodePayload(payload); err == nil {
 			r.InfoHash = cmp.Or(p.InfoHash, r.InfoHash)
-			r.MagnetURL = cmp.Or(p.Magnet, r.MagnetURL)
 			r.Private = r.Private || p.Private
+			if r.Private {
+				r.SetTorrentSource("", nil)
+			} else {
+				r.MagnetURL = cmp.Or(p.Magnet, r.MagnetURL)
+			}
 			if p.Path != "" {
 				files = []vault.TorrentFile{{Path: p.Path, Size: p.Size}}
 			}
 		}
 		put := vault.TorrentRecord(r, files, nil)
 		if put.Torrent == nil || put.Torrent.InfoHash == "" {
-			return
+			return nil
 		}
 		put.ProfileFP = fp
-		s.vault.Put(ctx, put)
-		return
+		_, err := s.vault.Put(ctx, put)
+		return err
 	} else {
 		var found bool
 		id := r.ID
@@ -266,14 +268,15 @@ func (s *Service) recordChoice(ctx context.Context, r core.Release, fp string, p
 			key, found, _ = s.vault.ByAlias(ctx, vault.LegacyAliasIndexer, id)
 		}
 		if !found {
-			return
+			return nil
 		}
 	}
 	if fp != "" {
 		if writer, ok := s.vault.(vault.Chooser); ok {
-			writer.MarkChosen(ctx, key, fp)
+			return writer.MarkChosen(ctx, key, fp)
 		}
 	}
+	return nil
 }
 
 func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
@@ -282,7 +285,8 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 		return
 	}
 	releases := make([]core.Release, 0, len(page))
-	for _, h := range page {
+	positions := make([]int, 0, len(page))
+	for i, h := range page {
 		if !h.Played || h.ReleaseID == "" {
 			continue
 		}
@@ -291,6 +295,7 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 			r.Target = &core.ReleaseTarget{PackID: h.packID}
 		}
 		releases = append(releases, r)
+		positions = append(positions, i)
 	}
 	if len(releases) == 0 {
 		return
@@ -299,7 +304,7 @@ func (s *Service) markKept(ctx context.Context, page []HistoryRecord) {
 	if err != nil {
 		return
 	}
-	for i := range page {
-		page[i].Kept = page[i].Played && kept[page[i].ReleaseID]
+	for i, pos := range positions {
+		page[pos].Kept = kept[i]
 	}
 }

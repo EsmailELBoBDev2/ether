@@ -69,8 +69,7 @@ import type {
   IndexerPreviewRequest,
   LLMModel,
   LLMProvider,
-  LogEntry,
-  LogFacets,
+  LogSnapshot,
   AuditLogPage,
   QualityAnswer,
   QualityDevices,
@@ -90,7 +89,7 @@ import type {
   UpdateStatus,
   UsenetProvider,
 } from "./types";
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 
 export interface SupportDevice {
   id: string;
@@ -115,8 +114,20 @@ export interface SupportCapture {
   note?: string;
   device?: SupportDevice;
   discovery?: SupportDevice[];
-  observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
-  hypotheses: { code: string; text: string }[];
+  observations: {
+    at: string;
+    kind: string;
+    textKey?: string;
+    count?: number;
+    status?: number;
+    route?: string;
+    uncorrelated?: boolean;
+    beforeRecording?: boolean;
+    code?: string;
+    durationMs?: number;
+    outcome?: string;
+  }[];
+  hypotheses: { code: string; text: string; at?: string }[];
   coverage: { collector: string; status: string; detail: string }[];
   preview?: {
     files?: string[];
@@ -214,6 +225,7 @@ export class ApiError extends Error {
   status: number;
   code: string;
   fields?: FieldError[];
+  configSaveFailure = false;
   phase?: string;
   /** The parsed error response, for endpoints that explain more (e.g. flow validation). */
   body?: unknown;
@@ -361,6 +373,7 @@ export async function apiFetch<T>(
       /^(PUT|PATCH)$/.test(init.method ?? "") &&
       /^\/config(?:\/|$)/.test(path)
     ) {
+      error.configSaveFailure = true;
       window.dispatchEvent(new CustomEvent(CONFIG_SAVE_FAILURE, { detail: error }));
     }
     throw error;
@@ -491,6 +504,25 @@ export interface SignInLockout {
 
 export type TestFn = () => Promise<TestResult>;
 
+function withIndexerTestNote<T extends IndexerTestResult>(res: T): T {
+  if (!res.ok || !res.note) return res;
+  const time = new Intl.DateTimeFormat(getLocale(), {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  }).format(new Date(res.note.dailyCapResetAt * 1000));
+  return {
+    ...res,
+    message: t(
+      "Connected. Ether has used up its daily cap. Searches resume at {time} or when you raise the cap.",
+      { time },
+    ),
+  };
+}
+
 export const api = {
   // ---- Bootstrap, sign-in, setup -----------------------------------------
   redeemSetupCode: (code: string) => post<{ ok: boolean }>("/setup/code", { code }),
@@ -546,6 +578,7 @@ export const api = {
 
   // ---- Config ---------------------------------------------------------------
   getConfig: async () => (await apiFetch<ConfigResponse>("/config")).config,
+  getConfigDefaults: async () => (await apiFetch<ConfigResponse>("/config/defaults")).config,
   getConfigResponse: (includeStreamLimit: boolean) =>
     apiFetch<ConfigResponse>(includeStreamLimit ? "/config?include=streamLimit" : "/config"),
   putConfig: async (config: EtherConfig) =>
@@ -607,7 +640,8 @@ export const api = {
   testUsenet: (p: UsenetProvider) => post<TestResult>("/test/usenet", p),
   setupPreset: (id: string) =>
     apiFetch<{ name: string; url: string }>(`/setup/presets/${encodeURIComponent(id)}`),
-  testIndexer: (ix: Indexer) => post<IndexerTestResult>("/test/indexer", ix),
+  testIndexer: (ix: Indexer) =>
+    post<IndexerTestResult>("/test/indexer", ix).then(withIndexerTestNote),
   /** The one indexer search order: owner indexers and plugin sources together. */
   indexerOrder: (signal?: AbortSignal) => apiFetch<IndexerOrder>("/indexer-order", { signal }),
   saveIndexerOrder: (order: string[]) => put<IndexerOrder>("/indexer-order", { order }),
@@ -616,7 +650,7 @@ export const api = {
     post<IdentityTestResult>("/test/indexer-identity", {
       indexerId,
       ...(rules ? { rules } : {}),
-    }),
+    }).then(withIndexerTestNote),
   testDebrid: (p: DebridProvider) => post<TestResult>("/test/debrid", p),
   testTVDB: (key: string) => post<TestResult>("/test/tvdb", { key }),
   testTMDB: (key: string) => post<TestResult>("/test/tmdb", { key }),
@@ -700,11 +734,8 @@ export const api = {
     q?: string;
     category?: string;
     component?: string;
-  }) =>
-    apiFetch<LogFacets & { entries: LogEntry[]; total: number; components?: string[] }>(
-      `/logs${qs(params)}`,
-    ),
-  clearLogs: () => apiFetch<{ ok: boolean }>("/logs", { method: "DELETE" }),
+  }) => apiFetch<LogSnapshot>(`/logs${qs(params)}`),
+  clearLogs: () => apiFetch<{ ok: boolean; oldestId?: number }>("/logs", { method: "DELETE" }),
   admins: () => apiFetch<AdminsState>("/admins"),
   saveAdminsRole: (role: Partial<AdminsRole>) =>
     role.id
@@ -716,13 +747,17 @@ export const api = {
     put<{ ok: boolean }>(`/admins/members/${userId}`, { roleId }),
   removeAdminsMember: (userId: number) =>
     apiFetch<{ ok: boolean }>(`/admins/members/${userId}`, { method: "DELETE" }),
-  auditlog: (params: {
-    q?: string;
-    /** Comma-separated categories; empty keeps all. */
-    category?: string;
-    before?: number;
-    limit?: number;
-  }) => apiFetch<AuditLogPage>(`/audit-log${qs(params)}`),
+  auditlog: (
+    params: {
+      q?: string;
+      /** Comma-separated categories; empty keeps all. */
+      category?: string;
+      before?: number;
+      cursor?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ) => apiFetch<AuditLogPage>(`/audit-log${qs(params)}`, { signal }),
   supportDevices: () => apiFetch<{ devices: SupportDevice[] }>("/support/devices"),
   supportStart: (body: SupportStart) => post<SupportCapture>("/support/captures", body),
   supportGet: (id: string) =>
@@ -764,9 +799,9 @@ export const api = {
     post<{ state: string }>("/cluster/setup/apply", request),
   updateClusterNode: (body: { weight?: number; draining?: boolean }) =>
     send<{ weight: number; draining: boolean }>("PATCH", "/cluster/node", body),
-  clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal) =>
+  clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal, roles?: string) =>
     apiFetch<ClusterRolePreflight>(
-      `/cluster/nodes/${encodeURIComponent(id)}/role-preflight?boot=${encodeURIComponent(boot)}`,
+      `/cluster/nodes/${encodeURIComponent(id)}/role-preflight${qs({ boot, roles })}`,
       { signal },
     ),
   clusterControl: (id: string, boot: string, signal?: AbortSignal) =>
@@ -776,6 +811,8 @@ export const api = {
     ),
   updateClusterControl: (id: string, request: ClusterControlRequest) =>
     post<ClusterControl>(`/cluster/nodes/${encodeURIComponent(id)}/control`, request),
+  removeClusterNode: (id: string) =>
+    apiFetch<null>(`/cluster/nodes/${encodeURIComponent(id)}`, { method: "DELETE" }),
   clusterConsole: (signal?: AbortSignal) =>
     apiFetch<import("./types").ClusterConsole>("/cluster/console", { signal }),
   clusterStatus: (signal?: AbortSignal) => apiFetch<ClusterStatus>("/cluster/", { signal }),
@@ -1051,6 +1088,8 @@ export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 401) return t("Your session has expired. Sign in again.");
     if (err.code === "collection_favorite_sign_in") return t("Sign in to save favorites.");
+    if (err.code === "ambiguous_profile")
+      return t("More than one guide profile matches. Choose the profile again.");
     if (err.code === "invalid_favorite")
       return t("Choose whether to save this collection as a favorite.");
     if (err.code === "cache_file_retained")
@@ -1062,9 +1101,18 @@ export function errorMessage(err: unknown): string {
     if (err.code === "self_library_rule") return t("A library cannot use itself in a rule.");
     if (err.code === "plugin_review_changed")
       return t("Review this plugin again before installing it.");
+    if (err.code === "marketplace_file_update")
+      return t(
+        "This plugin was installed from the Marketplace. To use this file, remove the plugin first, then install the file.",
+      );
     if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");
+    if (err.code === "node_still_live")
+      return t("This node is still online. Stop it before removing it from the cluster.");
+    if (err.code === "cannot_remove_self")
+      return t("You cannot remove the node you are currently connected to.");
+    if (err.code === "node_not_found") return t("This node has already been removed.");
     return err.message;
   }
   if (err instanceof Error) return err.message;
@@ -1077,4 +1125,6 @@ export interface MaintenanceTask {
   nextRun?: string;
   running: boolean;
   failure?: string;
+  failureCode?: string;
+  failureProvider?: string;
 }

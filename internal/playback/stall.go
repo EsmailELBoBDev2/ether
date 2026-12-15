@@ -20,25 +20,21 @@ type stallWriter struct {
 	ctx     context.Context
 	mu      sync.Mutex
 	writing bool
-	failed  bool
+	status  int
 }
 
-// newStallWriter wraps w; timeout <= 0 returns w unchanged.
-func newStallWriter(w http.ResponseWriter, timeout time.Duration) http.ResponseWriter {
-	if timeout <= 0 {
-		return w
-	}
+func newStallWriter(w http.ResponseWriter, timeout time.Duration) *stallWriter {
 	return &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), timeout: timeout}
 }
 
-// newSessionRangeWriter gives the entire range the lifetime of its session
-// while allowing a direct range to survive a compatible generation change.
-func newSessionRangeWriter(w http.ResponseWriter, request, session context.Context, timeout time.Duration) (http.ResponseWriter, context.Context, func()) {
+// newSessionRangeWriter gives the entire range the lifetime of its session.
+func newSessionRangeWriter(w http.ResponseWriter, request, session context.Context, timeout time.Duration) (*stallWriter, context.Context, func()) {
+	sw := newStallWriter(w, timeout)
 	if session == nil {
-		return newStallWriter(w, timeout), request, func() {}
+		return sw, request, func() {}
 	}
 	ctx, cancel := context.WithCancel(request)
-	sw := &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w), timeout: timeout, ctx: ctx}
+	sw.ctx = ctx
 	done := make(chan struct{})
 	stop := context.AfterFunc(session, func() {
 		cancel()
@@ -64,7 +60,9 @@ func newSessionRangeWriter(w http.ResponseWriter, request, session context.Conte
 
 func (w *stallWriter) WriteHeader(status int) {
 	w.mu.Lock()
-	w.failed = status >= http.StatusBadRequest
+	if w.status == 0 {
+		w.status = status
+	}
 	w.mu.Unlock()
 	w.ResponseWriter.WriteHeader(status)
 }
@@ -72,13 +70,14 @@ func (w *stallWriter) WriteHeader(status int) {
 func (w *stallWriter) arm() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.failed && w.ctx != nil && w.ctx.Err() != nil {
+	failed := w.status >= http.StatusBadRequest
+	if !failed && w.ctx != nil && w.ctx.Err() != nil {
 		return w.ctx.Err()
 	}
 	if w.timeout > 0 {
 		_ = w.rc.SetWriteDeadline(time.Now().Add(w.timeout))
 	}
-	w.writing = !w.failed
+	w.writing = !failed
 	return nil
 }
 

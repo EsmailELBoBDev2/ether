@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releasename"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -166,7 +167,7 @@ func PackEpisodeNZB(data []byte, r core.Release) ([]byte, error) {
 	if r.Info.FullSeason || r.Target == nil || r.Target.AllowNonVideo || r.Target.Episode <= 0 {
 		return EpisodeNZB(data, r.Target)
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +210,7 @@ func EpisodeNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 		return nonVideoNZB(data, t)
 	}
 	if t != nil && t.Episode <= 0 && (len(t.MovieTitles) > 0 || len(t.WantedLanguages) > 0) {
-		doc, err := nzb.Parse(data)
+		doc, err := nzb.ParseMedia(data)
 		if err != nil {
 			return nil, err
 		}
@@ -230,7 +231,7 @@ func EpisodeNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 	if t == nil || t.Episode <= 0 {
 		return data, nil
 	}
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}
@@ -302,11 +303,11 @@ func episodeNZBDoc(doc *nzb.NZB, t *core.ReleaseTarget) ([]byte, error) {
 // exactFileNZB narrows an NZB to one explicitly selected file — by NZB
 // document index (FileIndex, the order a release_files listing returns) or
 // by name (ExactFile, full name or unique basename) — plus its archive set
-// when the file is one volume of one, and its PAR2 index. This is how a
+// when the file is one volume of one, its PAR2 index and recovery volumes. This is how a
 // plugin's file choice is honoured on Usenet as ChooseFile honours it on
 // debrid.
 func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +324,7 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 	} else {
 		var matches []*nzb.File
 		for _, f := range doc.Files {
-			if exactNZBFileMatches(f, t.ExactFile) {
+			if !f.RepairOnly && exactNZBFileMatches(f, t.ExactFile) {
 				matches = append(matches, f)
 			}
 		}
@@ -331,6 +332,13 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 			return nil, fmt.Errorf("usenet file %q matched %d files: %w", t.ExactFile, len(matches), core.ErrWrongContent)
 		}
 		selected = matches[0]
+	}
+	if releasename.IsExecutableFile(selected.Name) {
+		return nil, core.ErrNotMediaFile
+	}
+
+	if selected.RepairOnly {
+		return nil, fmt.Errorf("usenet file %q is reserved for repair: %w", selected.Name, core.ErrWrongContent)
 	}
 
 	// Serve loose posted files as raw bytes. For archive files, keep and
@@ -386,9 +394,21 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 	if pw := strings.TrimSpace(t.ArchivePassword); pw != "" && doc.Password() == "" {
 		extra["password"] = pw
 	}
-	out, ok := doc.SubsetMeta(func(f *nzb.File) bool {
-		return keep[f] || own[f] || (!ownIndex && f == packIndex)
-	}, extra)
+	// Keep the original selection's cache slots stable. Recovery volumes
+	// go after all formerly selected files, regardless of their source order.
+	var selectedFiles, recovery []*nzb.File
+	for _, f := range doc.Files {
+		switch {
+		case keep[f] || own[f] || (!ownIndex && f == packIndex):
+			selectedFiles = append(selectedFiles, f)
+		case f.Info.Kind == nzb.KindPar2 && nzb.IsPar2Volume(f.Name):
+			volume := *f
+			volume.RepairOnly = true
+			recovery = append(recovery, &volume)
+		}
+	}
+	doc.Files = append(selectedFiles, recovery...)
+	out, ok := doc.SubsetMeta(func(*nzb.File) bool { return true }, extra)
 	if !ok {
 		return nil, fmt.Errorf("usenet release has no file %q: %w", t.ExactFile, core.ErrWrongContent)
 	}
@@ -399,7 +419,7 @@ func exactFileNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
 // engine selects the requested non-video member or media-MIME file (loose or
 // archived) instead of running video-only heuristics.
 func nonVideoNZB(data []byte, t *core.ReleaseTarget) ([]byte, error) {
-	doc, err := nzb.Parse(data)
+	doc, err := nzb.ParseMedia(data)
 	if err != nil {
 		return nil, err
 	}

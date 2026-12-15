@@ -28,10 +28,12 @@ describe("Problems", () => {
     const drawer = within(await screen.findByRole("dialog", { name: TV }, WAIT));
     expect(await drawer.findByText(/never began/, {}, WAIT)).toBeVisible();
     expect(drawer.getByText("Tried other matching copies before giving up")).toBeVisible();
-    expect(drawer.getByRole("link", { name: "Check your sources" })).toHaveAttribute(
+    fireEvent.click(drawer.getByRole("button", { name: "More actions" }));
+    expect(await screen.findByRole("link", { name: "Check your sources" })).toHaveAttribute(
       "href",
       "/sources",
     );
+    fireEvent.click(drawer.getByRole("button", { name: "More actions" }));
     expect(drawer.getByText("Sam, Alex")).toBeInTheDocument();
     const timeline = within(drawer.getByRole("list", { name: "Timeline" }));
     expect(drawer.queryByText("usenet: article not found")).toBeNull();
@@ -43,7 +45,10 @@ describe("Problems", () => {
       () => expect(calls(fake, "POST", "/problems/prb_tv_never_started/resolve")).toHaveLength(1),
       WAIT,
     );
-    expect(await drawer.findByRole("button", { name: "Reopen" }, WAIT)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: TV })).not.toBeInTheDocument();
+      expect(screen.queryByText(TV)).not.toBeInTheDocument();
+    }, WAIT);
   });
 
   it("shows the reference, returns, raw error, related problems and asks Ether", async () => {
@@ -52,7 +57,10 @@ describe("Problems", () => {
     const drawer = within(await screen.findByRole("dialog", { name: TV }, WAIT));
     expect(await drawer.findByText("Came back 2 times", {}, WAIT)).toBeVisible();
     expect(drawer.getAllByText(/^P-\d+$/)[0]).toBeVisible();
-    expect(drawer.getByRole("button", { name: "Copy the error" })).toBeVisible();
+    fireEvent.click(drawer.getByRole("button", { name: "More actions" }));
+    const copy = await screen.findByRole("button", { name: "Copy the error" }, WAIT);
+    await waitFor(() => expect(copy).toBeVisible(), WAIT);
+    const actions = within(copy.closest('[role="dialog"]')!);
     expect(drawer.getAllByRole("link", { name: /Open this play/ })[0]).toHaveAttribute(
       "href",
       "/activity/history?play=play_tv_arrival_1",
@@ -66,7 +74,7 @@ describe("Problems", () => {
         { once: true },
       ),
     );
-    fireEvent.click(drawer.getByRole("button", { name: "Ask Ether" }));
+    fireEvent.click(actions.getByRole("button", { name: "Ask Ether" }));
     expect(await asked).toContain("Living Room TV");
   });
 

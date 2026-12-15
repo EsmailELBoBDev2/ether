@@ -8,6 +8,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/uploadbudget"
 )
 
 func validPlexTranscodeID(id string) bool {
@@ -46,6 +47,17 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 		return frontend.PlayPlan{}, err
 	}
 	req.Viewer = confirmed
+	if b.deps.ContentGuideDecision != nil {
+		title := &core.Title{Key: req.Item}
+		if b.deps.Lookup != nil {
+			if found, lookupErr := b.deps.Lookup(ctx, req.Viewer, req.Device, req.Item); lookupErr == nil && found != nil {
+				title = found
+			}
+		}
+		if err := b.deps.ContentGuideDecision(ctx, req.Viewer, title); err != nil {
+			return frontend.PlayPlan{}, err
+		}
+	}
 	if !b.reservePlan(req.Viewer.ID) {
 		req.Caps.Protocol = req.Protocol
 		b.recordPlanLimit(ctx, req.Viewer, &core.Title{Key: req.Item}, req.Caps, requested)
@@ -96,7 +108,13 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 		}
 	}
 	budgetCapKbps := caps.UploadBudgetCapKbps
-	if caps.Remote && b.deps.RemoteUploadCap != nil {
+	var uploadReservation *uploadbudget.Reservation
+	defer func() {
+		if planErr != nil {
+			uploadReservation.Release()
+		}
+	}()
+	if caps.Remote {
 		existing := limit
 		if caps.MaxBitrateKbps > 0 && (existing == 0 || caps.MaxBitrateKbps < existing) {
 			existing = caps.MaxBitrateKbps
@@ -105,7 +123,9 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 			existing = opts.MaxBitrateKbps
 		}
 		allowTC := req.Channel != "" || !b.videoOff(caps)
-		if capKbps, fromBudget := b.deps.RemoteUploadCap(ctx, ps.ID, caps, allowTC, existing, media.BitrateKbps); fromBudget && capKbps > 0 {
+		capKbps, fromBudget, reservation := b.planUploadCap(ctx, ps.ID, caps, allowTC, existing, media.BitrateKbps, true)
+		uploadReservation = reservation
+		if fromBudget && capKbps > 0 {
 			budgetCapKbps = capKbps
 			caps.UploadBudgetCapKbps = capKbps
 			if limit == 0 || capKbps < limit {
@@ -143,8 +163,8 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 	recovery := req
 	recovery.Caps, recovery.Intent.Options = caps, opts
 	b.noteClientStartupRetry(ctx, recovery, ps, req.Intent.ClientSessionID)
-	if b.applyStartupRecovery(ctx, &recovery, media, directFileDecision(media, opts)) ||
-		b.applyStartupRecovery(ctx, &recovery, media, dec) {
+	if b.applyStartupRecovery(ctx, &recovery, ps, media, directFileDecision(media, opts)) ||
+		b.applyStartupRecovery(ctx, &recovery, ps, media, dec) {
 		dec, err = b.decideProfile(ps, recovery)
 		if err != nil {
 			return frontend.PlayPlan{}, err
@@ -157,6 +177,11 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 			Cause:         core.ErrVideoTranscodingDisabled,
 		}
 	}
+	if req.Intent.AllowTranscoding != nil && !*req.Intent.AllowTranscoding && decisionEncodes(dec, media) {
+		return frontend.PlayPlan{}, &frontend.NoCompatiblePathError{
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "conversion", Reasons: []string{outputRejection(dec, media, req.Intent.AllowTranscoding)}}},
+		}
+	}
 	req.Caps = caps
 	req.Intent.Options = opts
 	req.Intent.PreferRemux = preferRemux
@@ -166,7 +191,8 @@ func (b *Broker) planPlexAdmission(ctx context.Context, req frontend.PlanRequest
 		b.mu.Unlock()
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
-	b.plans[id] = brokerPlan{versionAdmission: versionAdmission{caps: caps, opts: opts}, request: req, source: ps, decision: dec, created: b.deps.Now(), etag: etag, external: true}
+	uploadReservation.Update(plannedUploadDemand(media, dec), "", planLifetime)
+	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: versionAdmission{caps: caps, opts: opts}, request: req, source: ps, decision: dec, created: b.deps.Now(), etag: etag, external: true}
 	stored = true
 	b.mu.Unlock()
 	return frontend.PlayPlan{ID: id, Media: publicMedia(media), Decision: dec, VideoTranscodingOff: videoOff, ETag: etag}, nil
@@ -209,6 +235,9 @@ func (b *Broker) reusePlexSession(_ context.Context, v *core.Viewer, req fronten
 		b.mu.Unlock()
 		return frontend.Session{}, true, core.ErrNotAvailable
 	}
+	current.uploadReservation.Release()
+	current.uploadReservation = p.uploadReservation
+	current.uploadReservation.Update(plannedUploadDemand(ps.Info, p.decision), ps.ID, planLifetime)
 	current.playID = ps.ID
 	playerChanged := current.playbackID != p.request.Intent.PlaybackID
 	restarted := stopID != ps.ID || playerChanged || current.decision.Kind != p.decision.Kind
@@ -401,8 +430,11 @@ func (b *Broker) dropPlexPlan(id string) {
 		delete(b.plans, id)
 	}
 	b.mu.Unlock()
-	if ok && plan.source != nil {
-		b.releasePlanSource(plan.source.ID, plan.pinned)
+	if ok {
+		plan.uploadReservation.Release()
+		if plan.source != nil {
+			b.releasePlanSource(plan.source.ID, plan.pinned)
+		}
 	}
 }
 

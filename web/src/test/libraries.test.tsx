@@ -205,6 +205,14 @@ describe("Libraries workspace", () => {
     });
   });
 
+  it("omits the save action for a one-letter Library search", async () => {
+    renderApp("/libraries/1?view=list&q=s");
+    const search = await screen.findByRole("textbox", { name: "Find a title" }, { timeout: 15000 });
+    expect(search).toHaveValue("s");
+    expect(screen.queryByRole("button", { name: "Save as collection" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/can’t be saved as a collection/)).not.toBeInTheDocument();
+  });
+
   it("adds selected browse titles to a hand-picked collection and shows a toast", async () => {
     const { fake } = renderApp("/libraries/1", {}, (server) => {
       server.state.collections.push({
@@ -236,10 +244,13 @@ describe("Libraries workspace", () => {
     fireEvent.click(checkboxes[0]!);
     fireEvent.click(checkboxes[1]!);
 
-    const selectionBar = within(selectLoaded.parentElement!);
-    expect(selectionBar.getByRole("button", { name: "Add to Watchlist" })).toBeInTheDocument();
-    const addToCollection = selectionBar.getByRole("button", { name: "Add to collection" });
-    fireEvent.click(addToCollection);
+    fireEvent.click(screen.getByRole("button", { name: "2 selected" }));
+    const selection = await screen.findByRole("menu", { name: "2 selected" });
+    expect(
+      within(selection).getByRole("menuitem", { name: "Add to Watchlist" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Add to Watchlist" }).length).toBeGreaterThan(0);
+    fireEvent.click(within(selection).getByRole("menuitem", { name: "Add to collection" }));
 
     const menu = await screen.findByRole("menu", { name: "Add to collection" });
     expect(within(menu).getByRole("menuitem", { name: "My Watch Picks" })).toBeInTheDocument();
@@ -260,7 +271,7 @@ describe("Libraries workspace", () => {
       expect(keys.length).toBe(3);
     });
     expect(await screen.findByText("Added to My Watch Picks")).toBeInTheDocument();
-    expect(selectionBar.queryByRole("button", { name: "Clear selection" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "2 selected" })).not.toBeInTheDocument();
   });
 
   it("deletes the built-in Movies library like any other library", async () => {

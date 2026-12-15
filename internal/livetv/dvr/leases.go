@@ -29,10 +29,13 @@ func (s *Store) ClaimLease(ctx context.Context, jobID, holder string, duration t
 		return Lease{}, err
 	}
 	lease := Lease{JobID: jobID, Holder: holder, Generation: newID()}
-	now := s.now()
+	now, err := store.ClockMillis(ctx, store.DialectOf(s.db), tx)
+	if err != nil {
+		return Lease{}, err
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO livetv_dvr_leases(job_id,holder,until_ms,generation) VALUES(?,?,?,?)
 ON CONFLICT(job_id) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,generation=excluded.generation
-WHERE livetv_dvr_leases.until_ms<=?`, jobID, holder, now.Add(duration).UnixMilli(), lease.Generation, now.UnixMilli())
+WHERE livetv_dvr_leases.until_ms<=?`, jobID, holder, now+duration.Milliseconds(), lease.Generation, now)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -67,7 +70,7 @@ type LeaseTx struct {
 }
 
 func (t LeaseTx) UpdateJob(j *Job) error {
-	return updateJob(t.ctx, t.tx, t.now, j, false, "")
+	return updateJob(t.ctx, t.tx, t.now, j, "", "")
 }
 
 func (t LeaseTx) SaveRecording(r *Recording) error {
@@ -90,6 +93,9 @@ func (s *Store) WithLease(ctx context.Context, lease Lease, renew time.Duration,
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.lockJobLease(ctx, tx, lease.JobID); err != nil {
+		return err
+	}
 	var until int64
 	q := `UPDATE livetv_dvr_leases SET until_ms=until_ms
 WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
@@ -104,17 +110,20 @@ WHERE job_id=? AND holder=? AND generation=? RETURNING until_ms`
 		return err
 	}
 	// Sample after locking: a lease may expire while waiting for the row.
-	now := s.now()
-	if until <= now.UnixMilli() {
+	now, err := store.ClockMillis(ctx, store.DialectOf(s.db), tx)
+	if err != nil {
+		return err
+	}
+	if until <= now {
 		return ErrLeaseLost
 	}
 	if renew > 0 {
 		if _, err := tx.ExecContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=? WHERE job_id=?`,
-			now.Add(renew).UnixMilli(), lease.JobID); err != nil {
+			now+renew.Milliseconds(), lease.JobID); err != nil {
 			return err
 		}
 	}
-	if err := fn(LeaseTx{tx: tx, ctx: ctx, now: now}); err != nil {
+	if err := fn(LeaseTx{tx: tx, ctx: ctx, now: s.now()}); err != nil {
 		return err
 	}
 	return tx.Commit()

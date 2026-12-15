@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/usenet"
 )
@@ -57,14 +58,58 @@ func (s *Service) Handler() http.Handler {
 		}
 		reply(w, 200, map[string]bool{"ok": true})
 	})
-	m.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
-		since, until, user := s.period(r)
-		p, err := s.History(r.Context(), since, until, user, 500)
+	m.HandleFunc("POST /sessions/{id}/message", func(w http.ResponseWriter, r *http.Request) {
+		if s.opts.MessageSession == nil {
+			fail(w, 503, "Messages unavailable")
+			return
+		}
+		var body struct {
+			Message string `json:"message"`
+			Stop    bool   `json:"stop"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body) != nil {
+			fail(w, 400, "Invalid message")
+			return
+		}
+		result, ok, err := s.opts.MessageSession(r.Context(), r.PathValue("id"), body.Message, body.Stop)
 		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if !ok {
+			fail(w, 404, "Session not found")
+			return
+		}
+		reply(w, 200, result)
+	})
+	m.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
+		params := r.URL.Query()
+		if params.Get("include") == "year-range" {
+			span, err := s.historyRange(r.Context())
+			if err != nil {
+				s.opts.Logger.WarnContext(r.Context(), "read history year range", "err", err)
+				fail(w, 500, "History unavailable")
+				return
+			}
+			reply(w, 200, span)
+			return
+		}
+		since, until, user := s.period(r)
+		withTotals := params.Get("include") == "totals"
+		page, err := s.readHistory(r.Context(), since, until, user, params.Get("q"), withTotals)
+		if err != nil {
+			s.opts.Logger.WarnContext(r.Context(), "read playback history", "err", err)
 			fail(w, 500, "History unavailable")
 			return
 		}
-		reply(w, 200, p)
+		for i := range page.Rows {
+			page.Rows[i].PluginItem = core.RatingKey(page.Rows[i].Key).IsPluginKey()
+		}
+		if withTotals {
+			reply(w, 200, page)
+			return
+		}
+		reply(w, 200, page.Rows)
 	})
 	m.HandleFunc("GET /plays/{id}", func(w http.ResponseWriter, r *http.Request) {
 		p, err := s.PlayByID(r.Context(), r.PathValue("id"))
@@ -132,7 +177,7 @@ func (s *Service) Handler() http.Handler {
 func (s *Service) period(r *http.Request) (time.Time, time.Time, int64) {
 	now := s.opts.Now().UTC()
 	since, until := s.daysWindow(30)
-	if year, err := strconv.Atoi(r.URL.Query().Get("year")); err == nil && year >= 2000 && year <= now.Year() {
+	if year, err := strconv.Atoi(r.URL.Query().Get("year")); err == nil && year >= firstHistoryYear && year <= now.Year() {
 		since = time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC)
 		until = since.AddDate(1, 0, 0)
 	} else if days, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil && days > 0 && days <= 3660 {

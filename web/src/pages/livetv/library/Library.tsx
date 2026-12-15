@@ -1,6 +1,6 @@
 import { useAppOptional } from "../../../app-context";
 import { useEffect, useId, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams, type NavigateOptions } from "react-router-dom";
 import { Button, Checkbox, Input, cn, confirmDialog } from "@braedonsaunders/appkit-ui";
 import {
   AudioLines,
@@ -27,6 +27,7 @@ import {
   errorMessage,
 } from "../../../lib/api";
 import { formatBytes } from "../../../lib/format";
+import { useUrlSearchDraft } from "../../../lib/useUrlSearchDraft";
 import { studio, type LibraryAsset, type AssetKind } from "../onair/studio-model";
 import { onair } from "../onair/model";
 import { LinkImport } from "../onair/LinkImport";
@@ -450,11 +451,13 @@ export function LibraryGrid({
   allowed = kinds,
   onPick,
   filters = true,
+  toolbarActions,
 }: {
   allowed?: AssetKind[];
   onPick?: (a: LibraryAsset) => void;
   /** The Live TV page shows kind and search in its lineup panel instead. */
   filters?: boolean;
+  toolbarActions?: React.ReactNode;
 }) {
   const [params, setParams] = useSearchParams();
   const uploadInput = useRef<HTMLInputElement>(null);
@@ -488,13 +491,16 @@ export function LibraryGrid({
   const kind = params.get("kind") ?? "",
     query = params.get("q") ?? "",
     sort = params.get("sort") ?? "newest";
-  const change = (key: string, value: string) =>
+  const change = (key: string, value: string, options?: NavigateOptions) =>
     setParams((p) => {
       const next = new URLSearchParams(p);
       if (value) next.set(key, value);
       else next.delete(key);
       return next;
-    });
+    }, options);
+  const [searchDraft, setSearchDraft] = useUrlSearchDraft(query, (value, options) =>
+    change("q", value, options),
+  );
   const reload = async () => {
     try {
       const library: GridAsset[] = await studio.library();
@@ -692,9 +698,9 @@ export function LibraryGrid({
       }}
     >
       <div className="flex flex-wrap items-center gap-2.5">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-xl font-semibold">{t("Your station’s creative library")}</h2>
-        </div>
+        <h2 className={toolbarActions ? "sr-only" : "min-w-0 flex-1 text-xl font-semibold"}>
+          {t("Your station’s creative library")}
+        </h2>
         {!filters ? sortPicker : null}
         <label className="inline-flex h-8 cursor-pointer items-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-fg transition-colors hover:bg-surface-hover focus-within:ring-2 focus-within:ring-primary">
           {t("Upload files")}
@@ -712,14 +718,15 @@ export function LibraryGrid({
           />
         </label>
         <LinkImport onImported={reload} />
+        {toolbarActions}
       </div>
       {filters ? (
         <div className="flex items-center gap-2">
           <Input
             aria-label={t("Search Library")}
             placeholder={t("Search Library")}
-            value={query}
-            onChange={(e) => change("q", e.target.value)}
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.currentTarget.value)}
             className="min-w-40 flex-1 sm:max-w-sm"
           />
           <span className="flex-1" />
@@ -1362,8 +1369,8 @@ function AssetDrawer({
     </Drawer>
   );
 }
-export default function Library() {
-  return <LibraryGrid filters={false} />;
+export default function Library({ toolbarActions }: { toolbarActions?: React.ReactNode }) {
+  return <LibraryGrid filters={false} toolbarActions={toolbarActions} />;
 }
 
 /** Live TV lineup panel for the Library tab: kinds with counts, URL-backed like the grid. */

@@ -118,9 +118,9 @@ func writePageError(w http.ResponseWriter, err error) {
 	}
 }
 
-// pageSummaries lists Home and every rows tab of every library, in
+// PageSummaries lists Home and every rows tab of every library, in
 // library and tab order.
-func pageSummaries(ctx context.Context, e RecommendationPages) ([]core.PageSummary, error) {
+func PageSummaries(ctx context.Context, e RecommendationPages) ([]core.PageSummary, error) {
 	home, err := e.PageDocument(ctx, core.PageHome)
 	if err != nil {
 		return nil, err
@@ -163,7 +163,7 @@ func (h *Handler) handleListPages(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := pageSummaries(r.Context(), e)
+	out, err := PageSummaries(r.Context(), e)
 	if err != nil {
 		writePageError(w, err)
 		return
@@ -172,6 +172,10 @@ func (h *Handler) handleListPages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) writePageDocument(w http.ResponseWriter, r *http.Request, e RecommendationPages, key core.PageKey) {
+	h.writePageDocumentAt(w, r, e, key, nil)
+}
+
+func (h *Handler) writePageDocumentAt(w http.ResponseWriter, r *http.Request, e RecommendationPages, key core.PageKey, saved *core.RowPage) {
 	doc, err := e.PageDocument(r.Context(), key)
 	if err != nil {
 		writePageError(w, err)
@@ -180,6 +184,9 @@ func (h *Handler) writePageDocument(w http.ResponseWriter, r *http.Request, e Re
 	if _, _, ok := key.Library(); ok && doc.Library == nil {
 		writeError(w, http.StatusNotFound, "not_found", "no such library")
 		return
+	}
+	if saved != nil {
+		doc.Page, doc.Saved = *saved, true
 	}
 	h.nameViewerChanges(r.Context(), doc.ViewersWithChanges)
 	w.Header().Set("ETag", strconv.FormatInt(doc.Page.Revision, 10))
@@ -244,6 +251,7 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.Key, p.Revision = key, rev
+	var saved core.RowPage
 	if r.URL.Query().Has("variant") {
 		viewer, parseErr := strconv.ParseInt(r.URL.Query().Get("variant"), 10, 64)
 		if parseErr != nil || viewer < 0 {
@@ -253,18 +261,19 @@ func (h *Handler) handlePutPage(w http.ResponseWriter, r *http.Request) {
 		if scoped, ok := e.(interface {
 			SavePageVariant(context.Context, core.RowPage, int64) (core.RowPage, error)
 		}); ok {
-			_, err = scoped.SavePageVariant(r.Context(), p, viewer)
+			saved, err = scoped.SavePageVariant(r.Context(), p, viewer)
 		} else {
 			err = core.ErrNotAvailable
 		}
 	} else {
-		_, err = e.SavePage(r.Context(), p)
+		saved, err = e.SavePage(r.Context(), p)
 	}
 	if err != nil {
 		writePageError(w, err)
 		return
 	}
-	h.writePageDocument(w, r, e, key)
+	setAuditNote(r, string(key), map[string]any{"viewerId": r.URL.Query().Get("variant")})
+	h.writePageDocumentAt(w, r, e, key, &saved)
 }
 
 func (h *Handler) handleResetPage(w http.ResponseWriter, r *http.Request) {
@@ -276,10 +285,25 @@ func (h *Handler) handleResetPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := e.ResetPage(r.Context(), key); err != nil {
+	var err error
+	if match := r.Header.Get("If-Match"); match != "" {
+		rev, parseErr := strconv.ParseInt(match, 10, 64)
+		scoped, supported := e.(interface {
+			ResetPageAt(context.Context, core.PageKey, int64) error
+		})
+		if parseErr != nil || rev < 0 || !supported {
+			writeError(w, http.StatusPreconditionFailed, "precondition_failed", "The page revision could not be checked.")
+			return
+		}
+		err = scoped.ResetPageAt(r.Context(), key, rev)
+	} else {
+		err = e.ResetPage(r.Context(), key)
+	}
+	if err != nil {
 		writePageError(w, err)
 		return
 	}
+	setAuditNote(r, string(key), nil)
 	h.writePageDocument(w, r, e, key)
 }
 
@@ -451,7 +475,7 @@ func (h *Handler) handleCollectionUsage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	names := map[core.PageKey]string{}
-	if sums, err := pageSummaries(r.Context(), e); err == nil {
+	if sums, err := PageSummaries(r.Context(), e); err == nil {
 		for _, s := range sums {
 			names[s.Key] = s.Name
 		}

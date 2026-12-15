@@ -35,8 +35,8 @@ func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (c
 		return core.Page{}, err
 	}
 	q.Filter = c.withStepAside(ctx, q.Filter)
-	if q.Filter.Type == core.TypeEpisode && c.app != nil && c.app.episodeorder != nil {
-		if uid := core.CatalogViewerID(ctx); uid > 0 {
+	if q.Filter.Type == core.TypeEpisode {
+		if uid := core.CatalogViewerID(ctx); uid > 0 && c.app != nil && c.app.episodeorder != nil {
 			hidden, err := c.app.episodeorder.HiddenSpecials(ctx, &core.User{ID: uid})
 			if err != nil {
 				return core.Page{}, err
@@ -80,6 +80,25 @@ func (c *availabilityCatalog) Children(ctx context.Context, k core.RatingKey) ([
 	}
 	return c.stepAside.FilterTV(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }
+
+func (c *availabilityCatalog) GatedEpisodes(ctx context.Context, episodes []core.Title) []core.Title {
+	available := c.availability.FilterDiscovery(core.WithPublishedAvailability(ctx), episodes)
+	if len(available) == len(episodes) {
+		return nil
+	}
+	seen := make(map[core.RatingKey]bool, len(available))
+	for _, ep := range available {
+		seen[ep.Key] = true
+	}
+	var waiting []core.Title
+	for _, ep := range episodes {
+		if !seen[ep.Key] {
+			waiting = append(waiting, ep)
+		}
+	}
+	return c.stepAside.FilterTV(ctx, c.Catalog.FilterVisibility(ctx, waiting))
+}
+
 func (c *availabilityCatalog) Grandchildren(ctx context.Context, k core.RatingKey) ([]core.Title, error) {
 	ts, e := c.Catalog.Grandchildren(ctx, k)
 	if e != nil {

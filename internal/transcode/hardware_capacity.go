@@ -177,6 +177,19 @@ type hardwareReservation struct {
 	route     hardwareRoute
 }
 
+func (g *hardwareCapacity) otherLoad(device string, held *hardwareReservation) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state := g.devices[device]
+	if state == nil {
+		return 0
+	}
+	if held != nil && held.gate == g && held.state == state && (!held.released || held.borrowed) {
+		return state.used - held.weight
+	}
+	return state.used
+}
+
 func (g *hardwareCapacity) available(c Command) bool {
 	available, _ := g.availability(c)
 	return available
@@ -511,6 +524,14 @@ func (m *Manager) hasHardwareFallbackCPU() bool {
 
 // The existing bounded QSV rate-control and software-decode retries handle
 // unsupported parameters, before a hardware encoder has produced frames.
+// skipHardwareCooldown reports whether a non-zero exit from a hardware ffmpeg
+// run should skip pausing the GPU gate. Parameter/decode retries and
+// non-encoder/source failures (e.g. upstream network resets) retry on hardware
+// immediately without cooling down the device or dropping the node from the pool.
+func skipHardwareCooldown(s runSpec, stderr string) bool {
+	return safeHardwareParameterRetry(s, stderr) || !looksLikeEncoderFailure(stderr, s)
+}
+
 func safeHardwareParameterRetry(s runSpec, stderr string) bool {
 	lower := strings.ToLower(stderr)
 	if strings.Contains(lower, "-110") || strings.Contains(lower, "timed out") {

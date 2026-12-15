@@ -51,6 +51,18 @@ func (i *instance) listScope(r *http.Request, viewer *frontend.Viewer) (frontend
 	return memo.scope, memo.ok
 }
 
+func (i *instance) withListedVersionPage(r *http.Request, titles []frontend.Title) *http.Request {
+	if i.protocol != "jellyfin" || !fieldSet(r)["mediasources"] {
+		return r
+	}
+	if batch, ok := i.host.Editions.(interface {
+		WithListedVersionPage(context.Context, []frontend.Title) context.Context
+	}); ok {
+		return r.WithContext(batch.WithListedVersionPage(r.Context(), titles))
+	}
+	return r
+}
+
 // listedVersionSources returns the configured slots after Auto as list-row
 // MediaSources, or nil when the menu is Auto alone. auto is the row's
 // existing source; it is renamed for the picker only when slots follow it.
@@ -84,6 +96,11 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 	}
 	out := make([]any, 0, len(versions)-1)
 	usedLabels := map[string]bool{versions[0].Label: true}
+	primary := versions[0]
+	if primary.Auto {
+		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.Info)
+	}
+	usedFiles := versionDisplayFiles(title, auto)
 	for _, v := range versions {
 		if v.Auto || v.ID == "" {
 			continue
@@ -101,20 +118,27 @@ func (i *instance) listedVersionSources(r *http.Request, viewer *frontend.Viewer
 			offers.RememberVersionOffer(scope, handle, v)
 		}
 		source := i.versionMediaSourceDTO(handle, v)
-		source["Name"] = quality.DistinctVersionLabel(quality.VariantLabel(v), usedLabels)
+		label := quality.VariantLabel(v)
+		if label == "" {
+			label = mediaSourceName(v)
+		} else {
+			label = versionPickerCodec(v, label)
+		}
+		if v.ID == frontend.MoreVersionsSelector {
+			label = quality.MoreVersionsLabel(scope.Device.Language)
+		}
+		source["Name"] = quality.DistinctVersionLabel(label, usedLabels)
 		i.mediaSourceDialect(source)
 		i.jellyfinMediaSourceDTO(source, v.Info, false)
 		applyLanguageVersionAudioDefault(source, v.Info, v.ID)
 		jellyfinMediaSourceShape(source, title.Title)
 		delete(source, "Chapters")
+		versionDisplayFile(source, title, quality.FileVersionLabel(v), v.Info, usedFiles)
 		i.completeFileSource(r, source, title, "")
 		out = append(out, source)
 	}
-	if primary := versions[0]; primary.Auto {
-		i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(title.Key), primary.Info)
-		if len(out) > 0 && primary.Label != "" {
-			auto["Name"] = primary.Label
-		}
+	if len(out) > 0 && primary.Auto && primary.Label != "" {
+		auto["Name"] = primary.Label
 	}
 	if len(out) == 0 {
 		return nil

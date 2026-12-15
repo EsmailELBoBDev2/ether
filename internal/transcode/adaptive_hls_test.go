@@ -100,6 +100,15 @@ func testAdaptiveHLSCopySwitchClock(t *testing.T, codec, audio, videoRange, chan
 			if got := s.AdaptiveRungs(); len(got) != 1 || got[0].ID != lower.Rung.ID {
 				t.Fatalf("peak cap did not exclude base: %+v", got)
 			}
+			s.adaptiveMaxKbps--
+			if got := s.AdaptiveRungs(); len(got) != 1 || got[0].ID != lower.Rung.ID || got[0].Bandwidth != rungs[1].Bandwidth {
+				t.Fatalf("cap below the ladder lost the lowest encode or changed its declared peak: %+v", got)
+			}
+			w := httptest.NewRecorder()
+			s.ServeRungPlaylist(w, httptest.NewRequest(http.MethodGet, "/", nil), lower.Rung.ID)
+			if w.Code != http.StatusOK {
+				t.Fatalf("above-cap fallback playlist returned %d", w.Code)
+			}
 			s.adaptiveMaxKbps = 0
 			durations := func(id string) []string {
 				w := httptest.NewRecorder()

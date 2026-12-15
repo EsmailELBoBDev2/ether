@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -287,17 +286,21 @@ func (i *instance) writePersonItem(w http.ResponseWriter, r *http.Request, v *fr
 // item. Jellyfin Web (itemsByName.js) and Emby build a person's Movies and
 // Shows sections only when these counts are set, then list each with
 // IncludeItemTypes and PersonIds; the counts come from that same query so a
-// shown section is never empty. Plugin people (authors, narrators) have no
-// catalogue credits.
+// shown section is never empty. Plugin people count too: a plugin library
+// that lists its titles as movies (a performer's scenes) needs the Movies
+// section, and an author or narrator simply has no movie or show to count.
 func (i *instance) addPersonWorkCounts(r *http.Request, v *frontend.Viewer, person frontend.PersonDetail, dto map[string]any) {
-	if r == nil || person.TMDB <= 0 || frontend.IsPluginPersonID(person.TMDB) || person.KnownFor == "MusicArtist" {
+	if r == nil || person.TMDB <= 0 || person.KnownFor == "MusicArtist" {
 		return
 	}
 	for _, c := range []struct {
 		typ   frontend.MediaType
 		field string
 	}{{frontend.TypeMovie, "MovieCount"}, {frontend.TypeShow, "SeriesCount"}} {
-		q := frontend.ItemQuery{Limit: 1, Types: []frontend.MediaType{c.typ}}
+		// MediaBrowserTypes keeps books and audiobooks (which plugins project
+		// as movie or show types) out of these counts, and SuppressExpand
+		// keeps counting from starting a remote person expansion.
+		q := frontend.ItemQuery{Limit: 1, Types: []frontend.MediaType{c.typ}, MediaBrowserTypes: true, SuppressExpand: true}
 		q.Filter.Person = person.TMDB
 		page, err := i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
 		if err != nil || page.Total <= 0 {
@@ -344,36 +347,19 @@ func (i *instance) peopleQuery(r *http.Request, v *frontend.Viewer, term string,
 	return q
 }
 
-func (i *instance) personSearchHints(r *http.Request, v *frontend.Viewer, term string, offset, limit int) ([]any, int, error) {
-	reader, ok := i.host.Experience.(frontend.PeopleReader)
-	if !ok {
-		return nil, 0, nil
-	}
-	term = strings.TrimSpace(term)
-	if term == "" || len([]rune(term)) > 200 {
-		return []any{}, 0, nil
-	}
-	offset = max(offset, 0)
-	if limit <= 0 {
-		limit = 50
-	}
-	people, err := reader.People(r.Context(), v, device(r), i.peopleQuery(r, v, term, min(offset+limit, 100)))
-	if err != nil {
-		return nil, 0, err
-	}
-	page := paging.Slice(people, offset, limit)
-	grants, _ := i.issuePersonGrants(r, page)
-	hints := make([]any, 0, len(page))
-	for n, person := range page {
-		// Jellyfin's Kotlin SDK decodes SearchHint.Id / ItemId as UUID.
-		if i.protocol == "jellyfin" && !guidLike(person.ID) {
+func (i *instance) renderSearchPeople(r *http.Request, people []frontend.PersonDetail, hints bool) []any {
+	grants, imgs := i.issuePersonGrants(r, people)
+	items := make([]any, 0, len(people))
+	for n, person := range people {
+		if !hints {
+			items = append(items, i.personItemDTO(person, grants[n], imgs[n], false))
 			continue
 		}
 		hint := map[string]any{"Id": person.ID, "ItemId": person.ID, "Name": person.Name, "Type": "Person", "IsFolder": false}
 		if grants[n] != "" {
 			hint["PrimaryImageTag"] = grants[n]
 		}
-		hints = append(hints, hint)
+		items = append(items, hint)
 	}
-	return hints, len(people), nil
+	return items
 }

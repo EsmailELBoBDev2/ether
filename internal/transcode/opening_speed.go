@@ -49,26 +49,26 @@ func (c *openingSpeeds) record(key openingSpeedKey, at time.Time, elapsed time.D
 	c.samples.Add(key, openingSpeedSample{at: at, elapsed: elapsed})
 }
 
-func (c *openingSpeeds) withinBudget(key openingSpeedKey, budget time.Duration) bool {
+func (c *openingSpeeds) recent(key openingSpeedKey) time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.samples == nil {
-		return false
+		return 0
 	}
 	sample, ok := c.samples.Get(key)
-	return ok && time.Since(sample.at) <= openingSpeedLifetime && sample.elapsed > 0 && sample.elapsed <= budget
+	if !ok || time.Since(sample.at) > openingSpeedLifetime {
+		return 0
+	}
+	return sample.elapsed
 }
 
-func (s *Session) uhdOpeningSpeedKey(spec runSpec, hw *hardwareState, duration time.Duration) openingSpeedKey {
+func (s *Session) hdrBurnInOpeningSpeedKey(spec runSpec, hw *hardwareState, duration time.Duration) openingSpeedKey {
 	d := spec.Decision
 	if s.openingSource == "" || duration <= 0 || d.VideoCopy || d.VideoCodec != "hevc" ||
 		!d.BurnSubtitles || enhancementSelected(d) || OutputDynamicRange(spec.Info, d) != rangeHDR10 {
 		return openingSpeedKey{}
 	}
 	picture := planPicture(spec, spec.Info.Video(), d.VideoCodec)
-	if picture.w < 3800 && picture.h < 2160 {
-		return openingSpeedKey{}
-	}
 	encoder, _ := spec.videoEncoder()
 	if encoder == "" || encoder == "libx264" {
 		return openingSpeedKey{}
@@ -84,10 +84,10 @@ func (s *Session) uhdOpeningSpeedKey(spec runSpec, hw *hardwareState, duration t
 	}
 }
 
-func (s *Session) canPrimeUHDLocked(candidate core.HLSRung) bool {
+func (s *Session) canPrimeMeasuredHDRLocked(candidate core.HLSRung) bool {
 	if s.m == nil || s.openingSource == "" || s.plan == nil || s.forceCPU || s.speculative || s.archiveInput ||
 		s.plan.ModeAt(s.startupSegment) != ModeTranscode || candidate.VideoCopy ||
-		candidate.DynamicRange != rangeHDR10 || (candidate.Width < 3800 && candidate.Height < 2160) {
+		candidate.DynamicRange != rangeHDR10 {
 		return false
 	}
 	track := s.rungTrack(candidate.ID)
@@ -95,15 +95,16 @@ func (s *Session) canPrimeUHDLocked(candidate core.HLSRung) bool {
 		return false
 	}
 	hw := s.hardware()
-	decision := s.trackDecisionLocked(track)
+	plan := s.trackRatePlanLocked(track, s.decision, s.budgetCapKbps, s.budgetRung, steadyTrackPlan)
+	s.boundHLSRateLocked(track, &plan.runPlan)
 	spec := runSpec{
-		Info: s.info, Decision: decision, Accel: hw.hw, Start: s.segStart(s.startupSegment),
+		Info: s.info, Decision: plan.decision, Accel: hw.hw, Start: s.segStart(s.startupSegment),
 		Features: s.featuresForLocked(hw), SoftwareDecode: s.softwareDecode,
 		AdaptiveHEVCLevel: s.rungs[track].hevcLevel,
-		Rate:              boundedHLSRate(s.info, decision, s.vbvRateLocked(track), s.rungPeakKbpsLocked(track), s.hlsPeakWindowLocked()),
+		Rate:              plan.rate,
 	}
 	s.m.guardDecode(&spec, s.releaseID)
-	key := s.uhdOpeningSpeedKey(spec, hw, s.plan.Dur(s.startupSegment))
+	key := s.hdrBurnInOpeningSpeedKey(spec, hw, s.plan.Dur(s.startupSegment))
 	if key.source == "" {
 		return false
 	}
@@ -113,5 +114,12 @@ func (s *Session) canPrimeUHDLocked(candidate core.HLSRung) bool {
 	if key.buffered {
 		budget = cachedOpeningEncodeBudget
 	}
-	return s.m.openingSpeeds.withinBudget(key, budget)
+	elapsed := s.m.openingSpeeds.recent(key)
+	qualified := elapsed > 0 && elapsed <= budget
+	if s.log != nil {
+		s.log.Debug("HDR burn-in opening speed", "rendition", candidate.ID, "width", key.width, "height", key.height,
+			"encoder", key.encoder, "cached_input", key.buffered, "sample_found", elapsed > 0,
+			"sample_ms", elapsed.Milliseconds(), "budget_ms", budget.Milliseconds(), "qualified", qualified)
+	}
+	return qualified
 }

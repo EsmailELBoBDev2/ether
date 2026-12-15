@@ -41,6 +41,7 @@ import {
   Tv,
   Users,
   Workflow,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   forwardRef,
@@ -72,6 +73,8 @@ import { t, tn } from "./i18n";
 import { I18nProvider, LanguagePicker } from "./i18n/react";
 import { Brand, BrandSplash, EtherMark } from "./components/brand";
 import { CommandSearch } from "./components/CommandSearch";
+import { HeaderServerName } from "./components/HeaderServerName";
+import { ExplainProvider } from "./components/Explain";
 import { WatchButton } from "./components/WatchButton";
 import { AskEther } from "./components/agent/AskEther";
 import { Drawer } from "./components/Drawer";
@@ -189,6 +192,7 @@ const NAV_ICONS = {
   CircleAlert,
   LifeBuoy,
   Workflow,
+  SlidersHorizontal,
 } as const;
 
 function navIcon(icon: string | undefined): ReactNode {
@@ -488,13 +492,18 @@ const BUILTIN_PAGES: Record<
   }
 > = {
   overview: { element: <Home /> },
-  activity: { element: <Activity />, suffix: "/:tab?" },
+  activity: {
+    element: <Activity />,
+    suffix: "/:tab?",
+    extra: [{ suffix: "/audit-log", element: <AuditLogRedirect /> }],
+  },
   viewers: {
     element: <ViewersList />,
     extra: [
+      { suffix: "/groups", element: <ViewersList tab="groups" /> },
       { suffix: "/access", element: <ViewersList tab="access" /> },
       { suffix: "/watchlists", element: <ViewersList tab="watchlists" /> },
-      { suffix: "/personal-touches", element: <ViewersList tab="personal-touches" /> },
+      { suffix: "/personal-touches", element: <Navigate to="/playback/extras" replace /> },
       { suffix: "/security", element: <ViewersList tab="security" /> },
       { suffix: "/admins/:tab?", element: <ViewersList tab="admins" /> },
       { suffix: "/:id/:tab?", element: <ViewerById /> },
@@ -525,7 +534,11 @@ const BUILTIN_PAGES: Record<
   apps: { element: <Apps />, suffix: "/:tab?/:section?" },
   integrations: { element: <ServicesPage />, suffix: "/:tab?" },
   cluster: { element: <ClusterPage /> },
-  maintenance: { element: <MaintenancePage />, suffix: "/:tab?/:backupTab?" },
+  maintenance: {
+    element: <MaintenancePage />,
+    suffix: "/:tab?/:backupTab?",
+    extra: [{ suffix: "/audit-log", element: <AuditLogRedirect /> }],
+  },
   problems: { element: <Problems />, suffix: "/:tab?" },
 };
 
@@ -545,6 +558,7 @@ function Shell() {
   const location = useLocation();
   const isDesktop = useMediaQuery("(min-width: 1024px)");
   const wideSearch = useMediaQuery("(min-width: 640px)");
+  const wideDesktopSearch = useMediaQuery("(min-width: 1200px)");
   const firstRunSetupRef = useRef(false);
   const shellRef = useRef<HTMLDivElement>(null);
   useSidebarToggleName(shellRef);
@@ -651,7 +665,7 @@ function Shell() {
         headerMiddle={
           wideSearch ? (
             boot.admins ? null : (
-              <CommandSearch />
+              <CommandSearch compact={isDesktop && !wideDesktopSearch} />
             )
           ) : hideSetupNav ? (
             <span
@@ -674,14 +688,8 @@ function Shell() {
         }
         header={
           isDesktop ? (
-            <>
-              <span
-                className="inline-flex h-9 min-w-0 max-w-[9rem] items-center gap-1.5 rounded-md px-2.5 text-sm text-fg-muted sm:max-w-[14rem]"
-                title={serverName}
-              >
-                <Server size={15} className="shrink-0" aria-hidden />
-                <span className="hidden truncate sm:inline">{serverName}</span>
-              </span>
+            <div className="ether-desktop-header flex min-w-0 items-center gap-1">
+              <HeaderServerName name={serverName} />
               <HealthIndicator />
               {!boot.admins && <UpdateIndicator />}
               {!boot.admins && <WatchButton showSetupLink />}
@@ -702,7 +710,7 @@ function Shell() {
                   <LogOut size={15} /> <span className="hidden sm:inline">{t("Sign out")}</span>
                 </Button>
               ) : null}
-            </>
+            </div>
           ) : (
             <>
               {wideSearch ? (
@@ -848,6 +856,7 @@ function Shell() {
                     )),
                   ];
                 })}
+              <Route path="/settings" element={<Navigate to="/" replace />} />
               <Route path="/catalog" element={<CatalogRedirect />} />
               <Route
                 path="*"
@@ -867,6 +876,11 @@ function Shell() {
       </AppShell>
     </div>
   );
+}
+
+function AuditLogRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: "/problems/audit-log", search }} replace />;
 }
 
 /** Viewer profiles are numeric ids. Anything else is the people list. */
@@ -1048,9 +1062,11 @@ export default function App() {
         <DocumentTitleProvider>
           <ThemeProvider {...theme}>
             <UiLinkProvider link={RouterAnchor}>
-              <Chrome>
-                {location.pathname === "/me" ? <MeScreen /> : <Gate onReady={onReady} />}
-              </Chrome>
+              <ExplainProvider>
+                <Chrome>
+                  {location.pathname === "/me" ? <MeScreen /> : <Gate onReady={onReady} />}
+                </Chrome>
+              </ExplainProvider>
               {location.pathname !== "/me" && animation ? <BrandSplash ready={ready} /> : null}
               <UpdateReady bootVersion={bootVersion} />
               <Toaster richColors closeButton position="bottom-right" />

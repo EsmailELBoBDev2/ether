@@ -24,9 +24,10 @@ type ValidationIssue struct {
 
 // ValidationResult aggregates every error and non-fatal warning for a graph.
 type ValidationResult struct {
-	Valid    bool              `json:"valid"`
-	Errors   []ValidationIssue `json:"errors,omitempty"`
-	Warnings []ValidationIssue `json:"warnings,omitempty"`
+	Valid        bool                 `json:"valid"`
+	Errors       []ValidationIssue    `json:"errors,omitempty"`
+	Warnings     []ValidationIssue    `json:"warnings,omitempty"`
+	ScheduleNext map[string]time.Time `json:"scheduleNext,omitempty"`
 }
 
 // Error summarizes the first validation error, or empty when Valid.
@@ -43,13 +44,14 @@ func (r ValidationResult) Error() string {
 
 // ValidateOptions injects live registries and optional overrides into validation.
 type ValidateOptions struct {
-	Events   *events.Registry
-	Actions  ActionRegistry
-	Triggers TriggerRegistry
-	MaxNodes int
-	MaxEdges int
-	MaxBytes int
-	Now      time.Time
+	Events           *events.Registry
+	Actions          ActionRegistry
+	Triggers         TriggerRegistry
+	MaxNodes         int
+	MaxEdges         int
+	MaxBytes         int
+	Now              time.Time
+	PreviewSchedules bool
 }
 
 var nodeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$`)
@@ -71,29 +73,36 @@ func ValidateFlow(f Flow, opts ValidateOptions) ValidationResult {
 			Message: "flow name must be at most 120 characters",
 		})
 	}
-	if f.Limits.RateLimitPerMin < 0 || f.Limits.RateLimitPerMin > HardRateLimitPerMin {
-		res.Errors = append(res.Errors, ValidationIssue{
+	res.Errors = append(res.Errors, ValidateFlowLimits(f.Limits)...)
+	res.Valid = len(res.Errors) == 0
+	return res
+}
+
+// ValidateFlowLimits checks limits supplied with either a saved flow or a draft run.
+func ValidateFlowLimits(limits FlowLimits) []ValidationIssue {
+	var issues []ValidationIssue
+	if limits.RateLimitPerMin < 0 || limits.RateLimitPerMin > HardRateLimitPerMin {
+		issues = append(issues, ValidationIssue{
 			Code:    "invalid_limit",
 			Path:    "limits.rateLimitPerMin",
 			Message: fmt.Sprintf("rateLimitPerMin must be between 0 and %d", HardRateLimitPerMin),
 		})
 	}
-	if f.Limits.MaxSteps < 0 || f.Limits.MaxSteps > HardMaxSteps {
-		res.Errors = append(res.Errors, ValidationIssue{
+	if limits.MaxSteps < 0 || limits.MaxSteps > HardMaxSteps {
+		issues = append(issues, ValidationIssue{
 			Code:    "invalid_limit",
 			Path:    "limits.maxSteps",
 			Message: fmt.Sprintf("maxSteps must be between 0 and %d", HardMaxSteps),
 		})
 	}
-	if f.Limits.Concurrency < 0 || f.Limits.Concurrency > HardConcurrency {
-		res.Errors = append(res.Errors, ValidationIssue{
+	if limits.Concurrency < 0 || limits.Concurrency > HardConcurrency {
+		issues = append(issues, ValidationIssue{
 			Code:    "invalid_limit",
 			Path:    "limits.concurrency",
 			Message: fmt.Sprintf("concurrency must be between 0 and %d", HardConcurrency),
 		})
 	}
-	res.Valid = len(res.Errors) == 0
-	return res
+	return issues
 }
 
 // ValidateGraph statically checks structure, cycles, node configs, handles,
@@ -207,8 +216,14 @@ func ValidateGraph(g Graph, opts ValidateOptions) ValidationResult {
 			}
 
 		case NodeTriggerSchedule:
-			_, scheduleValidation := scheduleNodeNext(n, i, opts.Now, true)
+			next, scheduleValidation := scheduleNodeNext(n, i, opts.Now, true)
 			res.Errors = append(res.Errors, scheduleValidation.Errors...)
+			if opts.PreviewSchedules && scheduleValidation.Valid {
+				if res.ScheduleNext == nil {
+					res.ScheduleNext = make(map[string]time.Time)
+				}
+				res.ScheduleNext[n.ID] = next
+			}
 
 		case NodeTriggerWebhook:
 			cfg, err := DecodeConfig[WebhookTriggerConfig](n)

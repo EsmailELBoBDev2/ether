@@ -171,22 +171,20 @@ func (i *instance) serveVideoDownload(w http.ResponseWriter, r *http.Request, ct
 		unlock = releaseGate
 		defer unlock()
 	}
-	reserved, served := false, false
+	var booking frontend.DownloadBooking
+	served := false
 	if policy != nil {
 		info := runtime.Playback().Estimate(ctx, &title, client)
-		estimate := downloadSize(info)
-		if client.MaxBitrateKbps > 0 && info.Duration > 0 && (info.BitrateKbps == 0 || client.MaxBitrateKbps < info.BitrateKbps) {
-			estimate = int64(client.MaxBitrateKbps) * 1000 / 8 * int64(info.Duration.Seconds())
-		}
+		estimate := frontend.EstimateDownloadBytes(info, frontend.DownloadSourceSize, 0)
 		decision := policy.AdmitDownload(ctx, viewer, title.Key, estimate)
 		if !decision.Allowed {
 			writeDownloadLimit(w, decision)
 			return
 		}
-		reserved = decision.Reserved
+		booking = decision.Booking
 		defer func() {
-			if reserved && !served {
-				policy.ReleaseDownloadReservation(context.WithoutCancel(ctx), viewer, title.Key)
+			if booking.ID != "" && !served {
+				policy.ReleaseDownloadReservation(context.WithoutCancel(ctx), viewer, title.Key, booking)
 			}
 		}()
 	}
@@ -201,13 +199,13 @@ func (i *instance) serveVideoDownload(w http.ResponseWriter, r *http.Request, ct
 		streamError(i.protocol, w, frontend.ErrNotAvailable, r.Header.Get("Accept-Language"))
 		return
 	}
+	size := mediaSourceSize(source.Info)
 	if policy != nil {
-		size := mediaSourceSize(source.Info)
 		if source.Source != nil && source.Source.Size() > 0 {
 			size = source.Source.Size()
 		}
 		if size > 0 {
-			if decision := policy.ReconcileDownloadBytes(ctx, viewer, title.Key, size); !decision.Allowed {
+			if decision := policy.ReconcileDownloadBytes(ctx, viewer, title.Key, booking, size); !decision.Allowed {
 				writeDownloadLimit(w, decision)
 				return
 			}
@@ -220,6 +218,9 @@ func (i *instance) serveVideoDownload(w http.ResponseWriter, r *http.Request, ct
 	// The provider owns that header after a redirect. Keep the download on
 	// Ether so it also retains the admitted download's byte-range behavior.
 	frontend.NoteMediaRelay(runtime.Playback(), source.ID, "downloads need Ether to name the saved file")
+	if policy != nil {
+		policy.RecordDownloadBytes(context.WithoutCancel(ctx), viewer, title.Key, booking, size)
+	}
 	served = true
 	unlock()
 	runtime.ServePartSource(w, r, source.ID)
@@ -272,16 +273,6 @@ func (i *instance) headVideoDownload(w http.ResponseWriter, r *http.Request, vie
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-}
-
-func downloadSize(info frontend.MediaInfo) int64 {
-	if info.Size > 0 {
-		return info.Size
-	}
-	if info.BitrateKbps > 0 && info.Duration > 0 {
-		return int64(info.BitrateKbps) * 1000 / 8 * int64(info.Duration.Seconds())
-	}
-	return 0
 }
 
 func videoDownloadFilename(title frontend.Title, source *frontend.PlaySession) string {

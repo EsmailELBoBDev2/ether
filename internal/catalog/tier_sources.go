@@ -55,6 +55,7 @@ var tierTouchSources = []touchSource{
 	{table: "catalog_manual_artwork", column: "key", tierA: true},
 	{table: "catalog_manual_sources", column: "key", tierA: true},
 	{table: "state_watch", column: "rating_key", tierA: true},
+	{table: "vela_download_jobs", column: "title", tierA: true},
 	{table: "state_history", column: "rating_key", tierA: true},
 	{table: "state_history_events", column: "rating_key"},
 	{table: "state_lifetime_events", column: "rating_key"},
@@ -65,16 +66,22 @@ var tierTouchSources = []touchSource{
 	{table: "personalize_discovery_hidden", column: "item_key", tierA: true},
 	{table: "state_last_source", column: "rating_key", tierA: true},
 	{table: "watchlist_items", column: "item_key", tierA: true},
+	{table: "watchlist_trakt_writes", column: "item_key", tierA: true},
 	{table: "watchlist_rss_authors", column: "item_key", tierA: true},
 	{table: "watchlist_warm_intents", column: "item_key", tierA: true},
 	{table: "watchlist_episodes", column: "item_key", tierA: true},
 	{table: "watchlist_episodes", column: "episode_key", tierA: true},
 	{table: "watchlist_episodes_alerts", column: "episode_key"},
+	{table: "watchlist_title_alerts", column: "item_key"},
 	{table: "favorites_items", column: "subject_id", form: touchKeyText, tierA: true},
 	{table: "notinterested_titles", column: "title_key", form: touchKeyText, tierA: true},
 	{table: "state_playlist_items", column: "rating_key", tierA: true},
 	{table: "state_playlists", column: "smart_uri", form: touchScan},
 	{table: "collections_members", column: "key", tierA: true},
+	// Titles the owner asked to keep ready, and the titles their chosen
+	// releases are bound to (an episode of a kept show).
+	{table: "keep_titles", column: "title_key", tierA: true},
+	{table: "keep_bindings", column: "title_key", tierA: true},
 	{table: "arr_titles", column: "key", tierA: true},
 	{table: "local_files", column: "title_key", tierA: true, where: "match_state='matched'"},
 	// Imported folder overrides store a bare TMDB id.
@@ -109,11 +116,14 @@ var tierTouchSources = []touchSource{
 	{table: "personalize_item_impressions", column: "item_key"},
 	{table: "personalize_recommendation_entries", column: "item_key"},
 	{table: "personalize_recommendation_titles", column: "item_key"},
+	{table: "personalize_recommendation_observations", column: "item_key"},
 	{table: "personalize_serve_items", column: "item_key"},
 	{table: "personalize_serve_items", column: "taste_key"},
 	{table: "stats_plays", column: "rating_key"},
 	{table: "notify_playback_failure", column: "title_key", form: touchKeyText},
 	{table: "prerolls_plays", column: "rating_key"},
+	{table: "prerolls_seen_titles", column: "rating_key"},
+	{table: "preroll_attempts", column: "feature_key"},
 	{table: "resolver_history", column: "rating_key"},
 	{table: "state_sync_journal", column: "rating_key"},
 	{table: "state_sync_lock", column: "rating_key"},
@@ -181,15 +191,28 @@ var tierTouchSources = []touchSource{
 // the titles behind them would keep every title an Xtream client ever
 // listed, which is the whole mirror.
 var tierUntouchedTables = []string{
-	"arr_downloaded_", // Rebuilt from arr_titles, which already pins the parent keys.
+	"catalog_person_search_fold", // Unicode mapping, independent of titles.
+	"arr_downloaded_",            // Rebuilt from arr_titles, which already pins the parent keys.
 	// Pending favourite-episode alert totals carry their own show and episode
 	// text, so delivering them never reads the catalogue row.
 	"favorite_episode_outbox",
-	"maintenance_task",      // Maintenance task scheduling and status.
+	"maintenance_task", // Maintenance task scheduling and status.
+	// Sealed playback reservations name a session and generation, never a title.
+	"clusterplayback_unpublished",
+	"plexwatch_pms_export_clock",
 	"transcode_decode_caps", // Device capabilities hold no title references.
-	"state_watch_listing",   // Per-viewer Home revision clock: timestamps only, no titles.
-	"loudness_",             // Measured loudness, rebuilt on the next play-through.
-	"personalize_meta",      // One-time migration markers, no titles.
+	// Jobs reference a permanent keep_bindings row, already a touch
+	// source. Other keep metadata carries no title keys.
+	"keep_reasons", "keep_holds", "keep_routes", "keep_account_reads", "keep_jobs",
+	// Per-viewer Home generations hold no title references.
+	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
+	// Per-viewer counters track changes to watchlist_items, which holds the title keys.
+	"watchlist_revisions",
+	"loudness_",        // Measured loudness, rebuilt on the next play-through.
+	"personalize_meta", // One-time migration markers, no titles.
+	// Revision and sequencing rows scoped to a viewer, or aggregated globally.
+	"favorites_kind_revisions", "watchlist_snapshot_order", "personalize_ranker_outcomes",
+	"prerolls_cleanup", // Pending storage cleanup by pre-roll clip ID and sequence.
 	// Release identity memory (blocklist links, failed grabs) names releases, not titles.
 	"resolver_content_links",
 	"resolver_failed_grabs",
@@ -218,7 +241,9 @@ var tierUntouchedTables = []string{
 	// Admins roles name people and permissions, never titles.
 	"admin_roles", "admin_members",
 	// A viewer's remembered version choice is re-made if the title returns.
-	"resolver_viewer_choices", "resolver_bad_release_cleanup",
+	"resolver_viewer_choices",
+	// Release switch jobs are transient. Title block jobs cascade from their block.
+	"resolver_bad_release_cleanup", "resolver_title_block_switches",
 	// Health generations fence verdicts for release and content IDs.
 	"resolver_verification_generation",
 	// Preferred pins upkeep results are keyed by torrent hash, not title,
@@ -232,7 +257,7 @@ var tierUntouchedTables = []string{
 	"markers_cache", "markers_plugin_cache", "markers_breaks_", "ratings_cache", "ratings_settings",
 	"plexmeta_titles", "plexguid_", "resolver_availability", "resolver_hardsub", "resolver_reputation",
 	"resolver_chapter_files", "resolver_release_titles", "resolver_seadex", "resolver_source_wait", "resolver_seadex_keys", "resolver_subtitle_checks", "resolver_verified", "collections_air_dates", "collections_external",
-	"collections_names", "collections_meta", "release_observations", "release_probes", "vault_tracks", "availability_",
+	"collections_names", "collections_meta", "release_observations", "release_probes", "release_indexes", "vault_tracks", "availability_",
 	"cachefill_shared", "plex_ultrablur", "plex_shelf_generations", "onair_", "xtream_vod", "xtream_vod_refresh", "experience_row_",
 	"mediabrowser_personal_home", "segcache_", "debrid_", "newznab_", "cardigann_",
 	// DVR rules, jobs and recordings name channels and guide programmes,
@@ -240,19 +265,26 @@ var tierUntouchedTables = []string{
 	"livetv_dvr_",
 	"livetv_programmes", "livetv_guide_", "livetv_group_", "livetv_owner_groups", "livetv_search_", "livetv_numbers", "livetv_sources", "livetv_policies",
 	"livetv_channel_epoch", "livetv_plex_guide_gate", "livetv_source_history", "livetv_login_", "artwork_image_",
+	// Channel asset digests and derived schedule checkpoints do not keep catalogue titles.
+	"livetv_channel_assets", "livetv_strip_checkpoints",
 	"subtitles_auto_attempts", "subtitles_auto_provider_pause",
 	// Libraries hold owner filter definitions and plugin-owned items; a
 	// plugin match naming a removed title is promoted again on open.
 	"libraries", "libraries_", "plugin_", "plugins_setup", "plugins_schedule_runs",
 	// Id mappings (see above).
 	"frontend_compact_ids", "frontend_compact_id_counters", "silo_source_offer_ids", "frontend_client_families", "frontend_clients_seen",
-	// Encrypted idempotency responses and installed Vela skins hold no title references.
-	"vela_replays", "vela_skins",
+	// Vela replay data, installed skins and the download admission lock hold no title references.
+	"vela_replays", "vela_skins", "vela_download_admission",
+	// Profile preferences, credentials and group membership name viewers only.
+	"vela_profile_groups", "vela_profile_group_members", "vela_profile_pins",
+	"vela_profile_sessions", "vela_profile_switch_replays", "vela_profile_pin_attempts",
 	// Accounts, identity, sessions and devices.
 	"auth_", "identity_", "mcp_oauth_", "capability_", "credentials_format", "safety_policies",
+	"safety_parents", "safety_parent_groups", "safety_watch_days", "safety_watch_sittings",
+	"safety_limit_notices", // Delivery records keyed by session and notice.
 	// Download quota ledger: counts a viewer's downloads per day; a removed
 	// title only frees a quota entry and is never a reason to keep it.
-	"safety_download_usage",
+	"safety_download_usage", "safety_prepared_download_reservations", "safety_download_bookings",
 	// Offline download grants pin a file for one device's transfer; a removed
 	// title only ends the grant.
 	"safety_offline_download_grants",
@@ -260,12 +292,13 @@ var tierUntouchedTables = []string{
 	"collections_plugin_members", // durable plugin references, with no catalogue tier key
 	// Arr download jobs store release files. Connections, categories and
 	// webhook registrations store integration state.
-	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_download_streams", "arr_webhooks", "arr_local_roots",
+	"arr_download_categories", "arr_download_connections", "arr_download_jobs", "arr_download_streams", "arr_webhooks", "arr_local_roots", "arr_node_roots",
 	// Local candidates are rebuildable suggestions. The other local tables
 	// here record paths, file details, personal labels or scan bookkeeping.
 	"local_candidates", "local_dirs", "local_file_episodes", "local_file_parts", "local_import_state",
+	"local_node_roots", // Physical mount observations and scan epochs are node-local.
 	"local_personal", "local_personal_counts", "local_personal_entries", "local_personal_folders",
-	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars",
+	"local_personal_rank_counts", "local_personal_rank_favorite", "local_personal_rank_rows", "local_personal_rank_watch", "local_personal_scan_rank_guard", "local_personal_search", "local_personal_search_fts", "local_personal_search_fts_", "local_roots", "local_seq", "local_sidecars", "local_sidecar_ids",
 	// Expiring audio fallback verdicts are rebuilt on playback.
 	"playback_audio_fallback",
 	// Derived indexes of title references in collections_specs, already a touch source.
@@ -295,6 +328,7 @@ var tierUntouchedTables = []string{
 	"backup_", "notify_channels", "notify_once", "notify_push_keys", "notify_settings", "overlays_settings",
 	"prerolls", "prerolls_settings", "stats_costs", "stats_device_registry", "stats_device_registry_counter", "stats_indexer_days",
 	"stats_debrid_days", "stats_stream_days",
+	"stats_history_labels", // Activity search labels are derived from stats_plays, which already pins titles.
 	"stats_newsletter_", "stats_provider_days", "stats_play_timeline", "plugins_artifacts", "plugins_calls", "plugins_catalogue_",
 	"plugins_remote_hashes", "plugins_remote_hash_budget", "plugins_hash_cache", "plugins_kv_usage", "plugins_event_log", "plugins_grants", "plugins_health", "plugins_installed", "plugins_logs",
 	"plugins_proposals", "season_viewer_prefs", "plugins_settings", "plugins_derived_secrets", "agent_approvals", "agent_audit", "agent_secret_requests",

@@ -1,5 +1,5 @@
 import { Badge, Button, Input, Select, Switch, toast } from "@braedonsaunders/appkit-ui";
-import { Plus } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
@@ -9,7 +9,7 @@ import { IntegrationTab } from "../../components/IntegrationTab";
 import { ContentIntegrationCards, type ContentService } from "./ContentIntegrations";
 import { IntegrationAppCard } from "../../components/IntegrationAppCard";
 import { IntegrationSetupFooter } from "../../components/IntegrationSetupFooter";
-import { t, tn } from "../../i18n";
+import { getLocale, t, tn } from "../../i18n";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { usePublicUrlEnvironment } from "../apps/AwayFromHome";
@@ -19,6 +19,10 @@ interface DownloadClientSettings {
   etherUrl: string;
   completedPath: string;
   remotePath: string;
+}
+interface MountPair {
+  arrPath: string;
+  etherPath: string;
 }
 interface Connection {
   id: string;
@@ -30,8 +34,7 @@ interface Connection {
   webhookBaseUrl?: string;
   arrPath?: string;
   etherPath?: string;
-  arrMountPath?: string;
-  etherMountPath?: string;
+  mountPairs?: MountPair[];
   folderError?: string;
   rootFolder?: string;
   qualityProfileId?: number;
@@ -48,6 +51,11 @@ interface Connection {
   downloadStatus?: {
     registered: boolean;
     lastGrab?: number;
+    lastSuccessfulGrabAt?: number;
+    lastGrabErrorAt?: number;
+    grabError?: string;
+    grabErrorAction?: "retry" | "failed_history";
+    registrationError?: string;
     lastError?: string;
     etherUrl?: string;
     folderPath?: string;
@@ -68,7 +76,7 @@ type ArrDraft = Omit<
   | "downloadClient"
   | "managedBy"
   | "defaultCompletedFolder"
-> & { downloadClient: DownloadClientSettings };
+> & { downloadClient: DownloadClientSettings; mountPairs: MountPair[] };
 
 const endpoint = "/arr-integrations";
 const brands = { radarr: "Radarr", sonarr: "Sonarr" } as const;
@@ -201,11 +209,16 @@ export function ArrIntegrations({
       </>
     );
   }
+  const downloadWarning = rowsOf(tab).some(
+    (row) => !row.disabled && hasCurrentGrabError(row.downloadStatus),
+  );
   return (
     <IntegrationTab
       id={tab}
       name={brands[tab]}
       enabled={!!enabled[tab]}
+      statusVariant={downloadWarning ? "warning" : undefined}
+      statusLabel={downloadWarning ? t("Needs attention") : undefined}
       onToggle={(next) => void toggle(tab, next)}
       disabled={busy || isLocked(tab)}
       toggleHelp={isLocked(tab) ? t("From the server configuration") : undefined}
@@ -246,8 +259,7 @@ function connectionDraft(kind: ArrKind, connection?: Connection): ArrDraft {
     webhookBaseUrl: connection?.webhookBaseUrl,
     arrPath: connection?.arrPath,
     etherPath: connection?.etherPath,
-    arrMountPath: connection?.arrMountPath,
-    etherMountPath: connection?.etherMountPath,
+    mountPairs: connection?.mountPairs ?? [],
     rootFolder: connection?.rootFolder,
     qualityProfileId: connection?.qualityProfileId,
     tagIds: connection?.tagIds,
@@ -429,8 +441,10 @@ function ArrConnectionEditor({
           onToggle={(handleDownloads) => setDraft((prev) => ({ ...prev, handleDownloads }))}
           onChange={updateDownload}
         />
-      ) : connection?.downloadStatus?.registered || connection?.downloadStatus?.lastError ? (
-        <DownloadClientStatus status={connection.downloadStatus} />
+      ) : downloadStatus?.registered ||
+        downloadStatus?.lastError ||
+        hasCurrentGrabError(downloadStatus) ? (
+        <DownloadClientStatus status={downloadStatus} kind={kind} />
       ) : null}
       <TestButton
         state={test}
@@ -548,6 +562,12 @@ function ArrPathFields({
 }) {
   const fieldId = useId();
   const webhookUrl = draft.webhookBaseUrl || publicUrl;
+  const updateMount = (index: number, field: keyof MountPair, value: string) =>
+    update({
+      mountPairs: draft.mountPairs.map((pair, i) =>
+        i === index ? { ...pair, [field]: value } : pair,
+      ),
+    });
   const webhookField = (
     <Field label={t("Ether URL for live updates")} htmlFor={`${fieldId}-webhook`}>
       <Input
@@ -580,29 +600,58 @@ function ArrPathFields({
           />
         </Field>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field
-          label={t("Mount path in {app}", { app: brands[draft.kind] })}
-          htmlFor={`${fieldId}-arr-mount`}
+      {draft.mountPairs.map((pair, i) => (
+        <div key={i} className="flex items-end gap-2">
+          <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
+            <Field
+              label={t("Mount path in {app}", { app: brands[draft.kind] })}
+              htmlFor={`${fieldId}-arr-mount-${i}`}
+            >
+              <Input
+                id={`${fieldId}-arr-mount-${i}`}
+                value={pair.arrPath}
+                disabled={disabled}
+                onChange={(e) => updateMount(i, "arrPath", e.target.value)}
+                placeholder="/mnt/zurg"
+              />
+            </Field>
+            <Field label={t("Mount path in Ether")} htmlFor={`${fieldId}-ether-mount-${i}`}>
+              <Input
+                id={`${fieldId}-ether-mount-${i}`}
+                value={pair.etherPath}
+                disabled={disabled}
+                onChange={(e) => updateMount(i, "etherPath", e.target.value)}
+                placeholder="/mnt/zurg"
+              />
+            </Field>
+          </div>
+          {readOnly ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={t("Remove folder")}
+              disabled={disabled}
+              onClick={() => update({ mountPairs: draft.mountPairs.filter((_, j) => j !== i) })}
+            >
+              <Trash2 size={14} />
+            </Button>
+          )}
+        </div>
+      ))}
+      {readOnly ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          onClick={() =>
+            update({ mountPairs: [...draft.mountPairs, { arrPath: "", etherPath: "" }] })
+          }
         >
-          <Input
-            id={`${fieldId}-arr-mount`}
-            value={draft.arrMountPath ?? ""}
-            disabled={disabled}
-            onChange={(e) => update({ arrMountPath: e.target.value })}
-            placeholder="/mnt/zurg"
-          />
-        </Field>
-        <Field label={t("Mount path in Ether")} htmlFor={`${fieldId}-ether-mount`}>
-          <Input
-            id={`${fieldId}-ether-mount`}
-            value={draft.etherMountPath ?? ""}
-            disabled={disabled}
-            onChange={(e) => update({ etherMountPath: e.target.value })}
-            placeholder="/mnt/zurg"
-          />
-        </Field>
-      </div>
+          <Plus size={14} /> {t("Add folder")}
+        </Button>
+      )}
       {draft.mode === "full" ? (
         webhookUrl ? (
           <ArrOverride
@@ -853,7 +902,7 @@ function DownloadClientFields({
           onChange={(e) => onToggle(e.currentTarget.checked)}
         />
       </div>
-      {connection ? <DownloadClientStatus status={status} /> : null}
+      {connection ? <DownloadClientStatus status={status} kind={kind} /> : null}
       {enabled ? (
         <>
           <ArrOverride
@@ -1002,14 +1051,80 @@ function ArrConnectionStatus({ connection: row }: { connection: Connection }) {
   );
 }
 
-function DownloadClientStatus({ status }: { status: Connection["downloadStatus"] }) {
+function downloadErrorText(message: string, hasNextStep = false): string {
+  switch (message) {
+    case "Ether ran out of time checking the download.":
+      return t("Ether ran out of time checking the download.");
+    case "Ether ran out of time checking the download. Try again.":
+      return hasNextStep
+        ? t("Ether ran out of time checking the download.")
+        : t("Ether ran out of time checking the download. Try again.");
+    case "Ether could not check a video file in the download":
+      return t("Ether could not check a video file in the download");
+    case "The download has too many missing pieces":
+      return t("The download has too many missing pieces");
+    default:
+      return message;
+  }
+}
+
+function hasCurrentGrabError(status: Connection["downloadStatus"]): boolean {
+  return !!status?.grabError && (status.lastGrabErrorAt ?? 0) > (status.lastSuccessfulGrabAt ?? 0);
+}
+
+function formatDownloadTime(time: number): string {
+  return new Date(time).toLocaleString(getLocale(), {
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function DownloadClientStatus({
+  status,
+  kind,
+}: {
+  status: Connection["downloadStatus"];
+  kind: ArrKind;
+}) {
+  const lastGrab = status?.lastSuccessfulGrabAt
+    ? status.lastSuccessfulGrabAt / 1000
+    : !status?.lastGrabErrorAt && status?.lastGrab
+      ? status.lastGrab * 1000
+      : undefined;
+  const registrationError =
+    status?.registrationError ?? (status?.lastGrabErrorAt ? undefined : status?.lastError);
+  const warning =
+    hasCurrentGrabError(status) && status?.lastGrabErrorAt && status.grabError
+      ? t("Last error {time}: {error}", {
+          time: formatDownloadTime(status.lastGrabErrorAt / 1000),
+          error: downloadErrorText(status.grabError, true),
+        })
+      : null;
+  const app = brands[kind];
+  const nextStep = warning
+    ? status?.grabErrorAction === "failed_history"
+      ? t("{app} can try another release.", { app })
+      : status?.grabErrorAction === "retry"
+        ? t("Ether will check again if {app} retries.", { app })
+        : t("Try another release in {app}.", { app })
+    : null;
   return (
-    <p className="text-sm text-fg-muted" role="status">
-      {status?.registered ? t("Download client registered") : t("Download client not registered")}
-      {status?.lastGrab
-        ? ` · ${t("Last grab {time}", { time: new Date(status.lastGrab * 1000).toLocaleString() })}`
-        : null}
-      {status?.lastError ? ` · ${t("Last error")} — ${status.lastError}` : null}
-    </p>
+    <div className="space-y-1 text-sm [overflow-wrap:anywhere]" role="status">
+      <p className="text-fg-muted">
+        {status?.registered ? t("Download client registered") : t("Download client not registered")}
+        {lastGrab ? ` · ${t("Last grab {time}", { time: formatDownloadTime(lastGrab) })}` : null}
+        {registrationError
+          ? ` · ${t("Last error")} — ${downloadErrorText(registrationError)}`
+          : null}
+      </p>
+      {warning ? (
+        <div className="text-warning">
+          <p>{warning}</p>
+          <p>{nextStep}</p>
+        </div>
+      ) : null}
+    </div>
   );
 }

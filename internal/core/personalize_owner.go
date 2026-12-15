@@ -87,6 +87,9 @@ type HomeRow struct {
 	RowID string `json:"rowId,omitempty"`
 	// Library is the library of a one-row-per-library row.
 	Library LibraryID `json:"library,omitempty"`
+	// ExplicitLibrary reports whether the row's page rule explicitly selected
+	// its libraries rather than fanning out across all libraries.
+	ExplicitLibrary bool `json:"-"`
 	// Layer says whose placement applied: everyone, viewer or ether.
 	Layer string `json:"layer,omitempty"`
 	// Mode is the effective placement (pinned, show, auto) of a page row.
@@ -152,6 +155,8 @@ type RankerInsight struct {
 	// trained on.
 	Examples  int `json:"examples"`
 	Positives int `json:"positives"`
+	// CurrentOutcomes counts labelled impressions still available for training.
+	CurrentOutcomes int `json:"currentOutcomes"`
 	// AUC of the learned model and of the hand-tuned baseline on held-out
 	// impressions (0.5 = chance). Zero when there is not enough data.
 	AUC         float64 `json:"auc"`

@@ -355,6 +355,7 @@ export function DebridSources({
     setError(null);
     try {
       await commit(list, index < providers.length ? t("Provider saved") : t("Provider added"));
+      if (savedProvider?.apiKey !== draft.apiKey) speedTest.forget();
       setEditing(null);
     } catch (e) {
       setError(e);
@@ -405,7 +406,18 @@ export function DebridSources({
   }
 
   const savedProvider = editing ? providers.find((p) => p.id === editing.draft.id) : undefined;
-  const speedTest = useProviderSpeed("debrid", savedProvider?.id);
+  const speedTest = useProviderSpeed(
+    "debrid",
+    savedProvider?.id,
+    JSON.stringify([
+      savedProvider?.id,
+      savedProvider?.kind,
+      savedProvider?.baseUrl,
+      savedProvider?.enabled,
+      debrid?.maxConnections,
+      debrid?.chunkBytes,
+    ]),
+  );
 
   if (config.error) return <ErrorPanel error={config.error} onRetry={() => void config.reload()} />;
   if (!cfg || !debrid) return <LoadingRows rows={3} />;
@@ -674,6 +686,7 @@ export function DebridSources({
         {draft ? (
           <SettingsSection title={t("Account")}>
             <TextRow
+              setting="debrid-source-id"
               label={t("Source ID")}
               value={draft.id}
               readOnly={!isNew}
@@ -681,12 +694,14 @@ export function DebridSources({
               error={errors.id}
             />
             <NumRow
+              setting="debrid-priority"
               label={t("Priority")}
               value={draft.priority}
               onChange={(priority) => set({ priority })}
               help={t("Lower numbers are tried first.")}
             />
             <NumRow
+              setting="debrid-capacity"
               label={t("Account capacity")}
               unit="Mbps"
               min={0}
@@ -695,6 +710,7 @@ export function DebridSources({
               help={t("0 measures account capacity automatically.")}
             />
             <TextRow
+              setting="debrid-name"
               label={t("Name")}
               value={draft.name}
               placeholder={debridKindLabel(kinds, draft.kind)}

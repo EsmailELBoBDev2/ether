@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debuggate"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/logredact"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -34,6 +35,8 @@ type Manager struct {
 
 	mu             sync.RWMutex
 	clients        []*Client
+	retiringUsage  sync.WaitGroup
+	usageClosing   bool
 	searchTimingMu sync.RWMutex
 	searchTimings  []SearchTiming
 	timingHistory  map[string]*indexerTimingHistory
@@ -67,6 +70,21 @@ func (m *Manager) Close() {
 		cancel()
 	}
 	m.bgWG.Wait()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	var usage sync.WaitGroup
+	m.mu.Lock()
+	m.usageClosing = true
+	clients := slices.Clone(m.clients)
+	m.mu.Unlock()
+	for _, client := range clients {
+		usage.Go(func() { client.closeUsage(ctx) })
+	}
+	usage.Wait()
+	m.retiringUsage.Wait()
+	cancel()
+	if m.opts.cacheWriter != nil {
+		m.opts.cacheWriter.close()
+	}
 }
 
 // SearchTiming records the most recent aggregate search's per-indexer cost.
@@ -114,10 +132,24 @@ func NewManager(db *sql.DB, cfgs []config.Indexer, opts Options) *Manager {
 	if opts.HostLimiter == nil {
 		opts.HostLimiter = NewHostLimiter(opts.MaxPerHost)
 	}
+	if db != nil {
+		opts.cacheWriter = &searchCacheWriter{db: db}
+	}
 	m := &Manager{db: db, opts: opts, par: opts.MaxParallel, hosts: opts.HostLimiter}
 	m.log = opts.Logger
 	if m.log == nil {
 		m.log = slog.Default()
+	}
+	if db != nil {
+		now := time.Now
+		if opts.Now != nil {
+			now = opts.Now
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := reapBudgetLeases(ctx, db, now()); err != nil {
+			m.log.Warn("could not clear expired indexer budget leases", "outcome", logredact.ErrorKind(err))
+		}
 	}
 	m.Reload(cfgs)
 	return m
@@ -138,6 +170,9 @@ func (m *Manager) Reload(cfgs []config.Indexer) {
 }
 
 func (m *Manager) reloadLocked(cfgs []config.Indexer) {
+	if m.usageClosing {
+		return
+	}
 	old := map[string]*Client{}
 	for _, cl := range m.clients {
 		old[cl.indexerID()] = cl
@@ -152,6 +187,7 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 			id = cfg.Name
 		}
 		if cl, ok := old[id]; ok {
+			delete(old, id)
 			cl.setProwlarrURL(m.opts.ProwlarrURL)
 			cl.UpdateConfig(cfg)
 			cl.SetClientIdentity(m.opts.ClientIdentity)
@@ -165,6 +201,13 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 		return next[i].Config().Priority < next[j].Config().Priority
 	})
 	m.clients = next
+	for _, client := range old {
+		m.retiringUsage.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			client.closeUsage(ctx)
+		})
+	}
 	keep := make(map[string]struct{}, len(next))
 	keepPace := make(map[string]struct{}, len(next))
 	for _, cl := range next {
@@ -188,14 +231,6 @@ func (m *Manager) reloadLocked(cfgs []config.Indexer) {
 // ApplyConfig reloads indexers and the search-cache TTL from a full
 // config snapshot; subscribe it to config.Store changes.
 func (m *Manager) ApplyConfig(cfg config.Config) {
-	indexers := append([]config.Indexer(nil), cfg.Indexers...)
-	if cfg.Prowlarr.Disabled {
-		for i := range indexers {
-			if indexers[i].ProwlarrImport != nil {
-				indexers[i].Enabled = false
-			}
-		}
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.opts.ClientIdentity = cfg.ClientIdentity
@@ -206,7 +241,7 @@ func (m *Manager) ApplyConfig(cfg config.Config) {
 			cl.SetCacheTTL(d)
 		}
 	}
-	m.reloadLocked(indexers)
+	m.reloadLocked(cfg.EffectiveIndexers())
 }
 
 // Clients returns the enabled and disabled clients in priority order.
@@ -282,7 +317,7 @@ func (m *Manager) SearchRescue(ctx context.Context, req core.SearchRequest) ([]c
 // Speculative work never fans out into one: under the rescue label it would
 // escape the speculative share, so it sends nothing.
 func (m *Manager) SearchRescueWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
-	if !shadowed(ctx, lane.SiteRescueManager, lane.Rescue, !core.SpeculativeIndexerWork(ctx)) {
+	if !rescueAllowed(ctx, lane.SiteRescueManager) {
 		return nil, nil
 	}
 	ctx = core.WithIndexerPurpose(ctx, core.IndexerPurposeRescue)
@@ -442,7 +477,7 @@ func skipIndexerForRequest(ctx context.Context, req core.SearchRequest, cfg conf
 // the slowest indexer is done.
 func (m *Manager) SearchWith(ctx context.Context, req core.SearchRequest, arrived func([]core.Release)) ([]core.Release, error) {
 	clients := m.Clients()
-	ctx = m.reuseWarmSearch(ctx, req, clients)
+	m.logSearchAdmission(ctx)
 	type slot struct {
 		results  []core.Release
 		err      error
@@ -661,6 +696,9 @@ func (m *Manager) RefreshAddonStream(ctx context.Context, ref core.AddonStreamRe
 // Events are emitted by the client at the point of cache hit, budget refusal
 // or HTTP download.
 func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) {
+	if r.ExecutablePayload || releaseparse.HasExecutableName(r) {
+		return nil, core.ErrNotMediaFile
+	}
 	// A library release is answered from the vault, never an indexer.
 	if key := vault.KeyOf(r); key != "" {
 		if m.opts.Vault == nil {
@@ -672,6 +710,9 @@ func (m *Manager) FetchNZB(ctx context.Context, r core.Release) ([]byte, error) 
 		}
 		if rec.Kind != vault.KindUsenet || len(rec.XML) == 0 {
 			return nil, vault.ErrPayloadMissing
+		}
+		if rec.NZB.HasExecutablePayload() {
+			return nil, core.ErrNotMediaFile
 		}
 		touchVaultForRead(ctx, m.opts.Vault, key)
 		return rec.XML, nil

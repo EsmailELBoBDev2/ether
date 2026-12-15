@@ -38,6 +38,15 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	if spec.LiveInput && v.MalformedHEVC && !spec.vaapiLiveOpening() {
 		spec.SoftwareDecode = true
 	}
+	if spec.SoftwareDecode || spec.Accel.Name != AccelVAAPI {
+		return
+	}
+	// The VCN 3 decoder can hang on a UHD Main10 VOD opening even at
+	// offset zero. Pick software decode before FFmpeg submits frames.
+	if !spec.LiveInput && isUHDMain10HEVC(v) && amdVAAPIMain10Unsafe(vaapiDevice(spec.Accel)) {
+		spec.SoftwareDecode = true
+		return
+	}
 	if spec.Start <= 0 || (NormalizeCodec(v.Codec) != "hevc" && v.Codec != "h264") {
 		return
 	}
@@ -46,9 +55,6 @@ func (m *Manager) guardDecode(spec *runSpec, release string) {
 	// would discard inter frames for the whole run, so decode these restarts
 	// in software. Indexed containers and other accelerators rely on the
 	// corruption and stall watchdog instead, so resumes keep hardware decode.
-	if spec.Accel.Name != AccelVAAPI {
-		return
-	}
 	switch NormalizeContainer(strings.ToLower(spec.Info.Container)) {
 	case "mpegts", "m2ts", "ts", "mpeg", "hevc", "h264", "hls":
 		spec.SoftwareDecode = true
@@ -179,6 +185,28 @@ func trackDecodeInput(input string, lease core.EncoderInputLease) decodeInput {
 	}
 	stat, err := os.Stat(input)
 	return decodeInput{local: err == nil && stat.Mode().IsRegular()}
+}
+
+// consumedInput tracks completed source writes only: a text-burn preload
+// counts as alive while the encoder keeps reading, never on a held write.
+type consumedInput struct {
+	lease interface{ EncoderInputWroteSince(time.Time) bool }
+}
+
+func trackConsumedInput(input string, lease core.EncoderInputLease) consumedInput {
+	if !isNetworkURL(input) {
+		return consumedInput{}
+	}
+	wrote, _ := lease.(interface{ EncoderInputWroteSince(time.Time) bool })
+	return consumedInput{lease: wrote}
+}
+
+func (in consumedInput) flowing(now, started time.Time, timeout time.Duration) bool {
+	since := now.Add(-timeout / 2)
+	if started.After(since) {
+		since = started
+	}
+	return in.lease != nil && in.lease.EncoderInputWroteSince(since)
 }
 
 func (in decodeInput) flowing(now time.Time, timeout time.Duration) bool {

@@ -40,7 +40,7 @@ func TestTallyOnlyFacetReads(t *testing.T) {
 	// Titles released after the cutoff are re-checked on every read.
 	if _, err := c.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<?)
 		INSERT INTO catalog_titles(key,type,title,sort_title,released_ts,browsable)
-		SELECT ?+i,'movie','Beta','beta',1800000000,1 FROM n`, tallyOnlyBudget+2, int64(core.MovieKey(0))); err != nil {
+		SELECT CAST(? AS BIGINT)+i,'movie','Beta','beta',1800000000,1 FROM n`, tallyOnlyBudget+2, int64(core.MovieKey(0))); err != nil {
 		t.Fatal(err)
 	}
 	c.writeGen.Add(1)

@@ -167,6 +167,7 @@ func (f Frontend) Mount(ctx context.Context, host frontend.Host) (frontend.Insta
 	}
 	if !boundAtCreate {
 		srv.bindHost(host)
+		srv.startUnauthorizedSummary()
 	}
 	srv.resumeDownloads()
 
@@ -226,6 +227,9 @@ func (i *plexInstance) Status(ctx context.Context) frontend.Status {
 }
 func (i *plexInstance) Close(ctx context.Context) error {
 	i.closeOnce.Do(func() {
+		if i.server != nil {
+			i.server.unauthorized.Swap(nil).Close()
+		}
 		if i.unsubscribe != nil {
 			i.unsubscribe()
 		}

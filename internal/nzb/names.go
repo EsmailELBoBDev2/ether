@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/braedonsaunders/ether/internal/releasename"
 )
 
 // Kind classifies a posted file by its name.
@@ -33,6 +35,12 @@ func (k Kind) String() string {
 		return kindNames[k]
 	}
 	return "kind(" + strconv.Itoa(int(k)) + ")"
+}
+
+// IsPayload reports whether this kind can be downloaded as a posted
+// file. Repair volumes are metadata; unknown kinds may be obfuscated data.
+func (k Kind) IsPayload() bool {
+	return k != KindPar2
 }
 
 // IsArchive reports whether the kind is a volume of a multi-file set.
@@ -190,7 +198,7 @@ func Classify(name string) FileInfo {
 		info.Kind = KindSubtitle
 	case imageExts[ext]:
 		info.Kind = KindImage
-	case otherExts[ext]:
+	case otherExts[ext] || releasename.IsExecutableFile(base):
 		info.Kind = KindOther
 	default:
 		info.Kind = KindUnknown
@@ -330,7 +338,7 @@ func extractUnquotedName(stripped string) (string, bool) {
 	if len(locs) == 0 {
 		return "", false
 	}
-	var fallback string
+	var fallback, executable string
 	for i := len(locs) - 1; i >= 0; i-- {
 		piece := strings.TrimSpace(cand[:locs[i][1]])
 		if piece == "" || strings.HasPrefix(piece, ".") {
@@ -343,9 +351,27 @@ func extractUnquotedName(stripped string) (string, bool) {
 		if fallback == "" {
 			fallback = cleaned
 		}
-		if Classify(cleaned).Kind != KindUnknown {
-			return cleaned, true
+		kind := Classify(cleaned).Kind
+		if executable != "" {
+			media := kind == KindVideo || kind == KindISO || kind.IsArchive() || IsNonVideoFile(cleaned)
+			if media && !releasename.IsExecutableFile(cleaned) {
+				return cleaned, true
+			}
+			continue
 		}
+		if kind == KindUnknown {
+			continue
+		}
+		if i > 0 && (kind == KindOther || kind == KindSplit) && releasename.IsExecutableFile(cleaned) {
+			// A whitespace-separated tail such as "- Visit Site.com" can look
+			// executable. Keep it only if no earlier match is a media filename.
+			executable = cleaned
+			continue
+		}
+		return cleaned, true
+	}
+	if executable != "" {
+		return executable, true
 	}
 	return fallback, false
 }

@@ -69,8 +69,18 @@ type Options struct {
 	Capacity        int
 	ClockSkew       time.Duration
 	ClockBoundKnown bool
+	// FullServerOffload enables full-server video-only remote transcode offload
+	// (remux/copy/audio-only stays local, self-targeting is skipped, and an
+	// accepting node with free local capacity handles its own viewers locally).
+	FullServerOffload      bool
+	LocalAccepting         func() bool
+	LocalBusy              func() bool
+	LocalRecovery          LocalRecovery
+	OnTranscodeNodeChanged func(playID, sessionID, nodeID string)
 }
 type Runtime struct {
+	displacedRetirementCursor maintenanceKey // guarded by control
+
 	mediaSessions        map[string]*mediaReplica
 	neutralControl       func(context.Context, frontend.SessionAccess, string, string, frontend.Timeline, frontend.StreamRequest) (string, error)
 	mediaBrowserDelivery http.Handler
@@ -87,6 +97,10 @@ type Runtime struct {
 	adapterDelivery   http.Handler
 	remotePlayback    *RemotePlayback
 	control           sync.Mutex
+	coordinationSweep sync.Mutex
+	leaseCursor       maintenanceKey // guarded by coordinationSweep
+	attachmentCursor  maintenanceKey // guarded by control
+	retirementCursor  maintenanceKey // guarded by control
 	preparations      map[string]*preparation
 	delivery          func(http.ResponseWriter, *http.Request, string)
 	workerStarting    int

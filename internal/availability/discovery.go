@@ -55,6 +55,13 @@ func initialEpisodeGateCutoff(now time.Time) time.Time {
 }
 
 func (input discoverySnapshot) needsEvidence(t core.Title) bool {
+	if t.Type == core.TypeShow && input.usesReleaseDate(core.TypeEpisode) {
+		return t.Key.Kind() == core.KindShow && t.ManualType == ""
+	}
+	return !input.usesReleaseDate(t.Type) && input.evidenceEligible(t)
+}
+
+func (input discoverySnapshot) evidenceEligible(t core.Title) bool {
 	if t.Type == core.TypeEpisode && !input.episodeGateCutoff.IsZero() {
 		return input.availability.ModeFor(hiddenShows) == config.ModePlayable &&
 			t.ManualType == "" && t.Key.Kind() != core.KindLocal && t.Released.After(input.episodeGateCutoff)
@@ -67,7 +74,7 @@ func (input discoverySnapshot) needsEvidence(t core.Title) bool {
 // clock the request's later FilterDiscovery calls use.
 func (s *Service) EpisodesSettledBefore(ctx context.Context) time.Time {
 	snap := s.snapshotFor(ctx)
-	if snap.availability.ModeFor(hiddenShows) != config.ModePlayable {
+	if snap.usesReleaseDate(core.TypeEpisode) || snap.availability.ModeFor(hiddenShows) != config.ModePlayable {
 		return snap.now
 	}
 	return snap.episodeGateCutoff
@@ -145,10 +152,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 				s.provisionalGateKeys(ctx, ungated, input, acceptable)
 			}
 		} else if len(ungated) > 0 {
-			feeds := make(map[string]core.ReleaseFeed, len(input.feeds))
-			for _, f := range input.feeds {
-				feeds[f.ID] = f
-			}
+			feeds := input.sources.byID
 			_ = s.reopenRetainedGates(ctx, ungated, feeds, input, acceptable)
 			for k := range ungated {
 				if acceptable[k] {
@@ -177,10 +181,7 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 // filterLegacyReleaseEvidence supports read-only databases opened before the
 // availability_gate migration without issuing writes.
 func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.Title, titles map[core.RatingKey]*core.Title, keys []core.RatingKey, input discoverySnapshot) []core.Title {
-	feeds := map[string]core.ReleaseFeed{}
-	for _, f := range input.feeds {
-		feeds[f.ID] = f
-	}
+	feeds := input.sources.byID
 	acceptable := map[core.RatingKey]bool{}
 	if input.availability.DigitalDateEvidence || input.availability.ModeFor(hiddenMovies) == config.ModeDigital {
 		s.acceptDigitalReleases(ctx, keys, input.now, input.availability.HomeReleaseOffsetDays, acceptable)
@@ -242,7 +243,7 @@ func (s *Service) filterLegacyReleaseEvidence(ctx context.Context, items []core.
 // Viewer browse/rows/search evaluate availability_gate directly in SQL.
 func (s *Service) HiddenMovies(ctx context.Context) []core.RatingKey {
 	input := s.snapshotFor(ctx)
-	if input.availability.DisableMovieEvidenceGate || input.availability.ModeFor(hiddenMovies) == config.ModeImmediate {
+	if input.usesReleaseDate(core.TypeMovie) || input.availability.DisableMovieEvidenceGate || input.availability.ModeFor(hiddenMovies) == config.ModeImmediate {
 		return nil
 	}
 	return s.hidden(ctx, hiddenMovies, input)
@@ -313,10 +314,13 @@ func (s *Service) recent(ctx context.Context, kind string, input discoverySnapsh
 }
 
 func hiddenKey(kind string, input discoverySnapshot) string {
-	return fmt.Sprintf("%s:%s:%+v:%+v:%t", kind, input.policy, input.availability, input.feeds, input.showUpcomingMovies)
+	return fmt.Sprintf("%s:%s:%+v:%+v:%t", kind, input.policy, input.availability, input.sources.all, input.showUpcomingMovies)
 }
 
 func (s *Service) hidden(ctx context.Context, kind string, input discoverySnapshot) []core.RatingKey {
+	if input.usesReleaseDate(core.MediaType(kind)) {
+		return nil
+	}
 	items, ok, err := s.recent(ctx, kind, input)
 	if err != nil || !ok || len(items) == 0 {
 		return nil

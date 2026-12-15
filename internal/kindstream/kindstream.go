@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	mimepkg "mime"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -940,7 +943,11 @@ func openRangeSource(ctx context.Context, src core.PlayableSource, digests expec
 		}
 		hr.mime = resolvedMIME
 		key := downloadCacheKey(src.URL, deps.ItemIndex)
-		return applyDigests(ctx, hr, digests, src.MaxBytes, key, deps)
+		bs, err := applyDigests(ctx, hr, digests, src.MaxBytes, key, deps)
+		if err != nil || bs != hr {
+			return bs, err
+		}
+		return startRangeAudio(ctx, hr, src), nil
 	}
 
 	var noRange *noRangeSupportError
@@ -971,24 +978,18 @@ func downloadFromNoRangeResponse(
 	}
 
 	combined := io.MultiReader(bytes.NewReader(noRange.head), noRange.resp.Body)
-	if limit > 0 {
-		combined = &limitEnforcingReader{r: combined, max: limit}
-	}
-
-	cacheKey := digests.cacheKey(downloadCacheKey(rawURL, deps.ItemIndex))
 	if deps.Cache != nil {
-		expectedSize := int64(-1)
-		if noRange.size > 0 {
-			expectedSize = noRange.size
+		var cacheKey string
+		if req := noRange.resp.Request; req != nil && req.URL != nil && responseMatchesHeaders(noRange.resp, req.Header) &&
+			(deps.HTTP == nil || deps.HTTP.Jar == nil) {
+			key := downloadRepresentationKey("range", req.URL.String(), deps.ItemIndex, req.Header, nil, nil)
+			cacheKey = digests.cacheKey(key)
 		}
-		ref, err := digests.put(ctx, deps.Cache, cacheKey, combined, expectedSize, resolvedMIME)
+		ref, err := cacheDownload(ctx, deps.Cache, cacheKey, combined, limit, noRange.size, digests, resolvedMIME)
 		if err != nil {
-			if errors.Is(err, blobcache.ErrTooLarge) {
-				return nil, fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
-			}
 			return nil, err
 		}
-		cached, err := deps.Cache.Open(ref)
+		cached, err := openCachedDownload(deps.Cache, ref, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -1003,37 +1004,48 @@ func downloadFromNoRangeResponse(
 }
 
 func openDownloadSource(ctx context.Context, src core.PlayableSource, digests expectedDigests, deps Deps) (ByteSource, error) {
+	bs, _, err := materializeDownload(ctx, src, digests, deps, false)
+	return bs, err
+}
+
+// A fresh download still lands in the content-addressed cache. It bypasses
+// URL aliases so a caller can select from the current volume's bytes.
+func materializeDownload(ctx context.Context, src core.PlayableSource, digests expectedDigests, deps Deps, fresh bool) (ByteSource, blobcache.Ref, error) {
 	limit := effectiveDownloadMaxBytes(src.MaxBytes, deps)
 	if limit > 0 && src.Size > limit {
-		return nil, fmt.Errorf("%w: declared size %d exceeds limit %d", ErrSizeLimitExceeded, src.Size, limit)
+		return nil, "", fmt.Errorf("%w: declared size %d exceeds limit %d", ErrSizeLimitExceeded, src.Size, limit)
 	}
 
 	tmpl, err := ParseURLTemplate(src.URL, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	redirectPatterns, err := validateRedirectHeaderPatterns(src.KeepHeadersOnRedirect, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	targetURL, err := tmpl.Expand(TemplateVars{ItemIndex: deps.ItemIndex}, deps.AllowHost)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	hdrs, err := ExpandHeaders(ctx, src.Headers, deps.Secret)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	secretKeys := secretHeaderNames(src.Headers)
+	slices.Sort(secretKeys)
 
-	cacheKey := digests.cacheKey(downloadCacheKey(targetURL, deps.ItemIndex))
+	headers := make(http.Header, len(hdrs))
+	for _, k := range slices.Sorted(maps.Keys(hdrs)) {
+		headers.Set(k, hdrs[k])
+	}
+	baseClient := deps.HTTP
+	if baseClient == nil {
+		baseClient = defaultStreamingHTTPClient()
+	}
 	name := defaultNameFromURL(targetURL)
 
 	fetchStream := func(ctx context.Context) (*http.Response, error) {
-		baseClient := deps.HTTP
-		if baseClient == nil {
-			baseClient = defaultStreamingHTTPClient()
-		}
 		backoff := deps.Backoff
 		if backoff == nil || backoff.tracker == nil {
 			backoff = defaultBackoff
@@ -1042,9 +1054,7 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 		if err != nil {
 			return nil, err
 		}
-		for k, v := range hdrs {
-			req.Header.Set(k, v)
-		}
+		req.Header = headers.Clone()
 		client := wrapRedirectClient(baseClient, req.URL, req.Header, secretKeys, redirectPatterns, deps.AllowHost, deps.AuthorizeURL)
 		if err := authorizeRequest(req, deps.AuthorizeURL); err != nil {
 			return nil, err
@@ -1072,62 +1082,146 @@ func openDownloadSource(ctx context.Context, src core.PlayableSource, digests ex
 	}
 
 	if deps.Cache != nil {
-		ref, err := deps.Cache.SingleFlightPut(ctx, cacheKey, func(ctx context.Context) (blobcache.Ref, error) {
-			resp, err := fetchStream(ctx)
-			if err != nil {
-				return "", err
-			}
+		store := func(ctx context.Context, resp *http.Response, key string) (blobcache.Ref, error) {
 			defer resp.Body.Close()
-
-			expectedSize := int64(-1)
-			if src.Size > 0 && !src.SizeApproximate {
-				expectedSize = src.Size
-			} else if resp.ContentLength > 0 {
-				expectedSize = resp.ContentLength
-			}
-			if limit > 0 && expectedSize > limit {
-				return "", fmt.Errorf("%w: Content-Length %d exceeds limit %d", ErrSizeLimitExceeded, expectedSize, limit)
-			}
-
-			var r io.Reader = resp.Body
-			if limit > 0 {
-				r = &limitEnforcingReader{r: resp.Body, max: limit}
-			}
-			ref, err := digests.put(ctx, deps.Cache, cacheKey, r, expectedSize, src.MIME)
+			expectedSize, err := downloadResponseSize(resp, src)
 			if err != nil {
-				if errors.Is(err, blobcache.ErrTooLarge) {
-					return "", fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
-				}
 				return "", err
 			}
-			return ref, nil
-		})
-		if err != nil {
-			return nil, err
+			return cacheDownload(ctx, deps.Cache, key, resp.Body, limit, expectedSize, digests, src.MIME)
 		}
-		cached, err := deps.Cache.Open(ref)
-		if err != nil {
-			return nil, err
+
+		var ref blobcache.Ref
+		if !fresh && baseClient.Jar == nil {
+			cacheKey := digests.cacheKey(downloadRepresentationKey("download", targetURL, deps.ItemIndex, headers, secretKeys, src.KeepHeadersOnRedirect))
+			var privateResponse *http.Response
+			ref, err = deps.Cache.SingleFlightPutWithScope(ctx, cacheKey, strconv.FormatInt(limit, 10), func(ctx context.Context) (blobcache.Ref, error) {
+				resp, err := fetchStream(ctx)
+				if err != nil {
+					return "", err
+				}
+				if !responseMatchesHeaders(resp, headers) {
+					privateResponse = resp
+					return "", errUnkeyedDownload
+				}
+				return store(ctx, resp, cacheKey)
+			})
+			if errors.Is(err, errUnkeyedDownload) {
+				// The flight leader keeps its response. Waiters fetch their own.
+				if privateResponse == nil {
+					privateResponse, err = fetchStream(ctx)
+				}
+				if privateResponse != nil {
+					ref, err = store(ctx, privateResponse, "")
+				}
+			}
+		} else {
+			var resp *http.Response
+			resp, err = fetchStream(ctx)
+			if err == nil {
+				ref, err = store(ctx, resp, "")
+			}
 		}
-		return finalizeSourceMIME(&renamedByteSource{
+		if err != nil {
+			return nil, "", err
+		}
+		cached, err := openCachedDownload(deps.Cache, ref, limit)
+		if err != nil {
+			return nil, "", err
+		}
+		bs, err := finalizeSourceMIME(&renamedByteSource{
 			ByteSource: cached,
 			name:       name,
 			mime:       src.MIME,
 		}, src.MIME, name)
+		return bs, ref, err
 	}
 
 	resp, err := fetchStream(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
-	expectedSize := int64(0)
-	if src.Size > 0 && !src.SizeApproximate {
-		expectedSize = src.Size
-	} else if resp.ContentLength > 0 {
-		expectedSize = resp.ContentLength
+	expectedSize, err := downloadResponseSize(resp, src)
+	if err != nil {
+		return nil, "", err
 	}
-	return readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+	bs, err := readIntoMemoryByteSource(resp.Body, limit, expectedSize, digests, name, src.MIME)
+	return bs, "", err
+}
+
+// Version the alias so entries created before response validation and header
+// binding are never reused. Keep credentials and secret values out of the alias.
+func downloadRepresentationKey(pattern, rawURL string, itemIndex int, headers http.Header, secretKeys, redirectPatterns []string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %d %q %q %q", pattern, rawURL, itemIndex, headers, secretKeys, redirectPatterns))
+	return "download-v2-" + hex.EncodeToString(sum[:])
+}
+
+var errUnkeyedDownload = errors.New("kindstream: download needs its own request")
+
+// A varying header must be explicit in the cache identity and still have that
+// value after redirects. Headers supplied implicitly by the client or transport
+// cannot reliably identify a response.
+func responseMatchesHeaders(resp *http.Response, headers http.Header) bool {
+	for _, vary := range resp.Header.Values("Vary") {
+		for name := range strings.SplitSeq(vary, ",") {
+			name = http.CanonicalHeaderKey(strings.TrimSpace(name))
+			if name == "" {
+				continue
+			}
+			values, known := headers[name]
+			if name == "*" || !known || resp.Request == nil || !slices.Equal(values, resp.Request.Header[name]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// A whole-file GET can only use a partial response if it covers every byte.
+func downloadResponseSize(resp *http.Response, src core.PlayableSource) (int64, error) {
+	var knownSize int64
+	if !src.SizeApproximate {
+		knownSize = src.Size
+	}
+	plan, err := planHTTPResponse(resp, knownSize, 0, 0, completeResponse)
+	if err != nil {
+		if resp.ContentLength == 0 {
+			return 0, errEmptyDownload
+		}
+		return 0, errors.New("kindstream: download is incomplete")
+	}
+	return plan.length, nil
+}
+
+func cacheDownload(ctx context.Context, cache *blobcache.Namespace, key string, r io.Reader, limit, size int64, digests expectedDigests, mime string) (blobcache.Ref, error) {
+	if limit > 0 && size > limit {
+		return "", fmt.Errorf("%w: source size %d exceeds limit %d", ErrSizeLimitExceeded, size, limit)
+	}
+	if size <= 0 {
+		size = -1
+	}
+	ref, err := digests.put(ctx, cache, key, &downloadBodyReader{limitEnforcingReader: limitEnforcingReader{r: r, max: limit}}, size, mime)
+	if errors.Is(err, blobcache.ErrTooLarge) {
+		return "", fmt.Errorf("%w: %v", ErrSizeLimitExceeded, err)
+	}
+	return ref, err
+}
+
+func openCachedDownload(cache *blobcache.Namespace, ref blobcache.Ref, limit int64) (ByteSource, error) {
+	cached, err := cache.Open(ref)
+	if err != nil {
+		return nil, err
+	}
+	if cached.Size() <= 0 {
+		_ = cached.Close()
+		return nil, errEmptyDownload
+	}
+	if limit > 0 && cached.Size() > limit {
+		_ = cached.Close()
+		return nil, fmt.Errorf("%w: source size %d exceeds limit %d", ErrSizeLimitExceeded, cached.Size(), limit)
+	}
+	return cached, nil
 }
 
 // DirectSource represents a validated "direct" core.PlayableSource. Callers that
@@ -1146,6 +1240,9 @@ type DirectSource struct {
 
 	mu       sync.Mutex
 	delegate ByteSource
+	opening  chan struct{}
+	cancel   context.CancelFunc
+	closed   bool
 }
 
 // DirectURL returns the validated, template-expanded target URL for a 307 redirect.
@@ -1211,41 +1308,101 @@ func openDirectSource(ctx context.Context, src core.PlayableSource, deps Deps) (
 	}, nil
 }
 
-func (d *DirectSource) ensureDelegate() (ByteSource, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.delegate != nil {
-		return d.delegate, nil
+func (d *DirectSource) ensureDelegate(ctx context.Context) (ByteSource, error) {
+	for {
+		d.mu.Lock()
+		if d.closed {
+			d.mu.Unlock()
+			return nil, io.ErrClosedPipe
+		}
+		if err := ctx.Err(); err != nil {
+			d.mu.Unlock()
+			return nil, err
+		}
+		if d.delegate != nil {
+			bs := d.delegate
+			d.mu.Unlock()
+			return bs, nil
+		}
+		if opening := d.opening; opening != nil {
+			d.mu.Unlock()
+			select {
+			case <-opening:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+
+		openCtx, cancel := context.WithTimeout(ctx, defaultHTTPTimeout)
+		d.opening = make(chan struct{})
+		d.cancel = cancel
+		d.mu.Unlock()
+
+		bs, err := d.openDelegate(openCtx)
+		if err == nil {
+			err = openCtx.Err()
+		}
+		cancel()
+
+		d.mu.Lock()
+		if d.closed {
+			err = io.ErrClosedPipe
+		} else {
+			close(d.opening)
+			d.opening = nil
+			d.cancel = nil
+			if err == nil {
+				err = ctx.Err()
+			}
+			if err == nil {
+				d.delegate = bs
+			}
+		}
+		d.mu.Unlock()
+		if err != nil && bs != nil {
+			_ = bs.Close()
+			bs = nil
+		}
+		return bs, err
 	}
+}
+
+func (d *DirectSource) openDelegate(ctx context.Context) (ByteSource, error) {
 	cp := d.src
 	cp.Pattern = PatternRange
-	openCtx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
-	defer cancel()
 	digests, err := digestsOf(cp)
 	if err != nil {
 		return nil, err
 	}
-	bs, err := openRangeSource(openCtx, cp, digests, d.deps)
-	if err != nil {
-		return nil, err
-	}
-	d.delegate = bs
-	return bs, nil
+	return openRangeSource(ctx, cp, digests, d.deps)
 }
 
 func (d *DirectSource) ReadAt(p []byte, off int64) (int, error) {
-	bs, err := d.ensureDelegate()
+	return d.ReadAtContext(d.ctx, p, off)
+}
+
+func (d *DirectSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	bs, err := d.ensureDelegate(ctx)
 	if err != nil {
+		return 0, err
+	}
+	if cr, ok := bs.(core.ContextReaderAt); ok {
+		return cr.ReadAtContext(ctx, p, off)
+	}
+	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	return bs.ReadAt(p, off)
 }
 
-func (d *DirectSource) Size() int64 {
+func (d *DirectSource) Size() int64 { return d.sizeContext(d.ctx) }
+
+func (d *DirectSource) sizeContext(ctx context.Context) int64 {
 	if d.src.Size > 0 && !d.src.SizeApproximate {
 		return d.src.Size
 	}
-	if bs, err := d.ensureDelegate(); err == nil {
+	if bs, err := d.ensureDelegate(ctx); err == nil {
 		return bs.Size()
 	}
 	return 0
@@ -1256,8 +1413,15 @@ func (d *DirectSource) MIME() string { return d.mime }
 
 func (d *DirectSource) Close() error {
 	d.mu.Lock()
+	d.closed = true
 	del := d.delegate
 	d.delegate = nil
+	if d.opening != nil {
+		d.cancel()
+		close(d.opening)
+		d.opening = nil
+		d.cancel = nil
+	}
 	d.mu.Unlock()
 	if del != nil {
 		return del.Close()
@@ -1512,13 +1676,7 @@ func openContainerOverVolumes(
 		}
 		password = pw
 	}
-	bufVols := make([]archive.Volume, len(vols))
-	for i, v := range vols {
-		bufVols[i] = archive.Volume{
-			R:    newSeqBufferedReaderAt(ctx, v.R, v.Size),
-			Size: v.Size,
-		}
-	}
+	bufVols := bufferArchiveVolumes(ctx, vols)
 	format, err := detectContainerFormat(bufVols[0], formatHint)
 	if err != nil {
 		closeAll()
@@ -1529,59 +1687,17 @@ func openContainerOverVolumes(
 		closeAll()
 		return nil, wrapArchiveUnstreamable(err)
 	}
-	selected, nonDirIdx, err := selectArchiveMemberForMIME(members, memberName, memberIdx, track, declaredMIME)
+	selected, nonDirIdx, err := selectArchiveMemberForMIME(members, zipEntries, memberName, memberIdx, track, declaredMIME)
 	if err != nil {
 		closeAll()
 		return nil, err
 	}
-	// The archive directory already knows the member's size: a declared
-	// size that disagrees rejects the wrong member before any data reads.
-	if err := digests.checkSize(selected.Size); err != nil {
+	record, err := selectedArchiveRecord(format, selected, nonDirIdx, zipEntries)
+	if err != nil {
 		closeAll()
 		return nil, err
 	}
-	streamErr := selected.Streamable()
-	if streamErr == nil {
-		if format == archive.FormatZIP && len(selected.Extents) == 0 && selected.Size > 0 {
-			resolved, rerr := resolveZIPMemberAt(bufVols, zipEntries, nonDirIdx)
-			if rerr != nil {
-				closeAll()
-				return nil, wrapArchiveUnstreamable(rerr)
-			}
-			selected = resolved
-		}
-		mr, err := archive.NewMemberReader(selected, vols)
-		if err != nil {
-			closeAll()
-			return nil, wrapArchiveUnstreamable(err)
-		}
-		head, err := readMemberHead(mr, selected.Size)
-		if err != nil {
-			closeAll()
-			return nil, err
-		}
-		resolvedMIME, merr := verifyAndResolveMIME(head, declaredMIME, selected.Name)
-		if merr != nil {
-			closeAll()
-			return nil, merr
-		}
-		memberSrc := &containerMemberSource{
-			r:       mr,
-			size:    selected.Size,
-			name:    memberDisplayName(selected.Name),
-			mime:    resolvedMIME,
-			closers: closers,
-		}
-		keySum := sha256.Sum256([]byte(cacheSeed + "|" + selected.Name))
-		memberKey := "relmember-" + hex.EncodeToString(keySum[:12]) + "-" + memberSrc.name
-		return applyDigests(ctx, memberSrc, digests, maxBytes, memberKey, deps)
-	}
-	if errors.Is(streamErr, archive.ErrCompressed) || errors.Is(streamErr, archive.ErrSolid) {
-		defer closeAll()
-		return extractFromOpenVolumes(ctx, vols, cacheSeed, format, memberName, selected, nonDirIdx, declaredMIME, maxBytes, digests, deps)
-	}
-	closeAll()
-	return nil, wrapArchiveUnstreamable(streamErr)
+	return openResolvedMember(ctx, vols, bufVols, closers, record, extractionOrigin{key: cacheSeed}, declaredMIME, maxBytes, digests, deps)
 }
 
 // ---------------------------------------------------------------------------
@@ -1845,7 +1961,13 @@ func Handler(src ByteSource) http.Handler {
 			m = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", m)
-		sr := io.NewSectionReader(ReadAhead(r.Context(), src, src.Size()), 0, src.Size())
+		var size int64
+		if direct, ok := AsDirectSource(src); ok {
+			size = direct.sizeContext(r.Context())
+		} else {
+			size = src.Size()
+		}
+		sr := io.NewSectionReader(ReadAhead(r.Context(), src, size), 0, size)
 		http.ServeContent(w, r, src.Name(), time.Time{}, sr)
 	})
 }
@@ -1901,9 +2023,18 @@ type byteSourceMediaAdapter struct {
 
 func (a *byteSourceMediaAdapter) ReleaseID() string { return a.releaseID }
 
+func (a *byteSourceMediaAdapter) VerifiedPluginAudio() *core.MediaInfo {
+	return VerifiedPluginAudio(a.ByteSource)
+}
+
 func (a *byteSourceMediaAdapter) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
 	if cr, ok := a.ByteSource.(core.ContextReaderAt); ok {
 		return cr.ReadAtContext(ctx, p, off)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 	}
 	return a.ByteSource.ReadAt(p, off)
 }
@@ -1975,17 +2106,32 @@ func (l *limitEnforcingReader) Read(p []byte) (int, error) {
 	n, err := l.r.Read(p)
 	if n > 0 {
 		l.read += int64(n)
-		if l.read > l.max {
+		if l.max > 0 && l.read > l.max {
 			return n, fmt.Errorf("%w: stream exceeded %d bytes", ErrSizeLimitExceeded, l.max)
 		}
 	}
 	return n, err
 }
 
-func readIntoMemoryByteSource(r io.Reader, limit, expectedSize int64, digests expectedDigests, name, declaredMIME string) (ByteSource, error) {
-	if limit > 0 {
-		r = &limitEnforcingReader{r: r, max: limit}
+var errEmptyDownload = errors.New("kindstream: download is empty")
+
+type downloadBodyReader struct {
+	limitEnforcingReader
+}
+
+func (r *downloadBodyReader) Read(p []byte) (int, error) {
+	n, err := r.limitEnforcingReader.Read(p)
+	if err == io.EOF && r.read == 0 {
+		return n, errEmptyDownload
 	}
+	return n, err
+}
+
+func readIntoMemoryByteSource(r io.Reader, limit, expectedSize int64, digests expectedDigests, name, declaredMIME string) (ByteSource, error) {
+	if limit > 0 && expectedSize > limit {
+		return nil, fmt.Errorf("%w: source size %d exceeds limit %d", ErrSizeLimitExceeded, expectedSize, limit)
+	}
+	r = &downloadBodyReader{limitEnforcingReader: limitEnforcingReader{r: r, max: limit}}
 	if digests.size <= 0 {
 		digests.size = expectedSize
 	}

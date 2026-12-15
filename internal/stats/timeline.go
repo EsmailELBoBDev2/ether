@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -585,11 +586,7 @@ func (s *Service) aliasTimelineSession(from, into string) {
 	if sink != nil {
 		sink.AliasSession(from, into)
 	}
-	s.ensureTimelineWorker()
-	select {
-	case s.timelineCh <- timelineCmd{aliasFrom: from, aliasInto: into}:
-	default:
-	}
+	s.enqueueTimeline(timelineCmd{aliasFrom: from, aliasInto: into})
 }
 
 func (s *Service) enqueueTimelineWrite(w TimelineWrite) {
@@ -599,72 +596,111 @@ func (s *Service) enqueueTimelineWrite(w TimelineWrite) {
 	if w.At.IsZero() {
 		w.At = s.opts.Now()
 	}
-	s.ensureTimelineWorker()
-	select {
-	case s.timelineCh <- timelineCmd{write: &w}:
-	default:
-		// Never block the playback or logging hot path if the queue is full.
-	}
+	s.enqueueTimeline(timelineCmd{write: &w})
 }
 
-func (s *Service) ensureTimelineWorker() {
-	s.timelineOnce.Do(func() {
+func (s *Service) enqueueTimeline(cmd timelineCmd) {
+	s.timelineMu.Lock()
+	defer s.timelineMu.Unlock()
+	if s.timelineClosed {
+		return
+	}
+	if s.timelineCh == nil {
 		s.timelineCh = make(chan timelineCmd, timelineQueueSize)
-		s.timelineStop = make(chan struct{})
 		s.timelineDone = make(chan struct{})
-		go s.runTimelineWriter()
-	})
+		ctx, cancel := context.WithCancel(context.Background())
+		s.timelineCancel = cancel
+		go s.runTimelineWriter(ctx)
+	}
+	select {
+	case s.timelineCh <- cmd:
+	default:
+		select {
+		case oldest := <-s.timelineCh:
+			// Delay an outstanding flush until this newer entry lands, too.
+			cmd.flush = oldest.flush
+			s.timelineDropped++
+			if s.timelineDropped == 1 || s.timelineDropped%1024 == 0 {
+				s.opts.Logger.Warn("playback timeline queue full; replaced an older entry", "dropped", s.timelineDropped)
+			}
+		default:
+		}
+		s.timelineCh <- cmd
+	}
 }
 
 // FlushTimeline waits for queued timeline entries to be committed.
 func (s *Service) FlushTimeline(ctx context.Context) error {
-	s.timelineMu.Lock()
-	started := s.timelineDone != nil
-	s.timelineMu.Unlock()
-	if !started && s.timelineCh == nil {
-		return nil
-	}
-	if s.timelineCh == nil {
-		return nil
-	}
-	done := make(chan struct{})
-	select {
-	case s.timelineCh <- timelineCmd{flush: done}:
-	case <-s.timelineDone:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	select {
-	case <-done:
-		return nil
-	case <-s.timelineDone:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	flush := make(chan struct{})
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		s.timelineMu.Lock()
+		done := s.timelineDone
+		ch := s.timelineCh
+		if s.timelineClosed {
+			ch = nil
+		}
+		if ch == nil {
+			s.timelineMu.Unlock()
+			if done == nil {
+				return nil
+			}
+			select {
+			case <-done:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		select {
+		case ch <- timelineCmd{flush: flush}:
+			s.timelineMu.Unlock()
+			select {
+			case <-flush:
+				return nil
+			case <-done:
+				return ctx.Err()
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		default:
+			s.timelineMu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
 	}
 }
 
 func (s *Service) closeTimeline(ctx context.Context) error {
-	if s.timelineStop == nil {
+	s.timelineMu.Lock()
+	if !s.timelineClosed && s.timelineCh != nil {
+		close(s.timelineCh)
+	}
+	s.timelineClosed = true
+	done, cancel := s.timelineDone, s.timelineCancel
+	s.timelineMu.Unlock()
+	if done == nil {
 		return nil
 	}
-	_ = s.FlushTimeline(ctx)
-	s.timelineStopOnce.Do(func() { close(s.timelineStop) })
+	defer cancel()
 	select {
-	case <-s.timelineDone:
+	case <-done:
 		return nil
 	case <-ctx.Done():
+		cancel()
+		<-done
 		return ctx.Err()
 	}
 }
 
-func (s *Service) runTimelineWriter() {
+func (s *Service) runTimelineWriter(ctx context.Context) {
 	defer close(s.timelineDone)
 	seqByPlay := make(map[string]int64)
 	aliases := make(map[string]string)
-	var held []TimelineWrite
-
 	canonical := func(id string) string {
 		for range 4 {
 			next, ok := aliases[id]
@@ -675,140 +711,82 @@ func (s *Service) runTimelineWriter() {
 		}
 		return id
 	}
-
-	var batch []TimelineWrite
-	var flushes []chan struct{}
+	batch := make([]TimelineWrite, 0, timelineBatchMax)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+			err := s.writeTimelineBatch(attempt, batch, seqByPlay, canonical)
+			if err != nil {
+				// The transaction rolled back across all of the batch's plays.
+				for _, w := range batch {
+					delete(seqByPlay, canonical(w.PlayID))
+				}
+			}
+			return err
+		})
+		if err != nil {
+			s.opts.Logger.Warn("playback timeline batch unfinished", "entries", len(batch), "err", err)
+		}
+		clear(batch)
+		batch = batch[:0]
+	}
+	timer := time.NewTimer(timelineBatchWindow)
+	timer.Stop()
+	defer timer.Stop()
+	var tick <-chan time.Time
 	flushNow := func() {
-		if len(held) > 0 && !s.opts.Availability.Down() {
-			batch = append(held, batch...)
-			held = nil
-		}
-		if len(batch) > 0 {
-			if s.opts.Availability.Down() {
-				held = append(held, batch...)
-				if len(held) > 512 {
-					held = slices.Clone(held[len(held)-512:])
-				}
-			} else {
-				wctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				if err := s.writeTimelineBatch(wctx, batch, seqByPlay, canonical); err != nil {
-					s.opts.Logger.Debug("write playback timeline", "err", err)
-				}
-				cancel()
-			}
-			batch = batch[:0]
-		}
-		for _, ch := range flushes {
-			close(ch)
-		}
-		flushes = flushes[:0]
+		timer.Stop()
+		tick = nil
+		flush()
 	}
-
-	applyAlias := func(from, into string) {
-		if from == "" || into == "" || from == into {
-			return
-		}
-		into = canonical(into)
-		if from == into {
-			return
-		}
-		aliases[from] = into
-		if len(aliases) > maxSessionAliases {
-			for k := range aliases {
-				if k != from {
-					delete(aliases, k)
-					break
-				}
-			}
-		}
-		for i := range batch {
-			if batch[i].PlayID == from {
-				batch[i].PlayID = into
-			}
-		}
-		for i := range held {
-			if held[i].PlayID == from {
-				held[i].PlayID = into
-			}
-		}
-		if !s.opts.Availability.Down() {
-			wctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = s.rekeyTimelineRows(wctx, from, into, seqByPlay)
-			cancel()
-		}
-	}
-
-	var timer *time.Timer
-	var timerC <-chan time.Time
-	stopTimer := func() {
-		if timer != nil {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timerC = nil
-		}
-	}
-	armTimer := func() {
-		if timerC != nil {
-			return
-		}
-		if timer == nil {
-			timer = time.NewTimer(timelineBatchWindow)
-		} else {
-			timer.Reset(timelineBatchWindow)
-		}
-		timerC = timer.C
-	}
-
-	for {
+	for ctx.Err() == nil {
 		select {
-		case cmd := <-s.timelineCh:
-			if cmd.aliasFrom != "" {
-				applyAlias(cmd.aliasFrom, cmd.aliasInto)
+		case cmd, ok := <-s.timelineCh:
+			if !ok {
+				flushNow()
+				return
+			}
+			if from, into := cmd.aliasFrom, canonical(cmd.aliasInto); from != "" && from != into {
+				flushNow()
+				aliases[from] = into
+				if len(aliases) > maxSessionAliases {
+					for k := range aliases {
+						if k != from {
+							delete(aliases, k)
+							break
+						}
+					}
+				}
+				err := store.RetryWrite(ctx, time.Second, func(attempt context.Context) error {
+					err := s.rekeyTimelineRows(attempt, from, into, seqByPlay)
+					if err != nil {
+						delete(seqByPlay, from)
+						delete(seqByPlay, into)
+					}
+					return err
+				})
+				if err != nil {
+					s.opts.Logger.Warn("playback timeline alias unfinished", "err", err)
+				}
 			}
 			if cmd.write != nil {
-				w := *cmd.write
-				w.PlayID = canonical(w.PlayID)
-				batch = append(batch, w)
-				if len(batch) >= timelineBatchMax {
-					stopTimer()
-					flushNow()
-				} else {
-					armTimer()
-				}
+				batch = append(batch, *cmd.write)
+			}
+			if len(batch) >= timelineBatchMax || cmd.flush != nil {
+				flushNow()
+			} else if len(batch) > 0 && tick == nil {
+				timer.Reset(timelineBatchWindow)
+				tick = timer.C
 			}
 			if cmd.flush != nil {
-				flushes = append(flushes, cmd.flush)
-				stopTimer()
-				flushNow()
+				close(cmd.flush)
 			}
-		case <-timerC:
-			timerC = nil
+		case <-tick:
 			flushNow()
-		case <-s.timelineStop:
-			stopTimer()
-			for {
-				select {
-				case cmd := <-s.timelineCh:
-					if cmd.aliasFrom != "" {
-						applyAlias(cmd.aliasFrom, cmd.aliasInto)
-					}
-					if cmd.write != nil {
-						w := *cmd.write
-						w.PlayID = canonical(w.PlayID)
-						batch = append(batch, w)
-					}
-					if cmd.flush != nil {
-						flushes = append(flushes, cmd.flush)
-					}
-				default:
-					flushNow()
-					return
-				}
-			}
+		case <-ctx.Done():
+			s.opts.Logger.Warn("playback timeline closed with pending writes", "entries", len(batch)+len(s.timelineCh))
 		}
 	}
 }
@@ -831,6 +809,51 @@ func (s *Service) nextTimelineSeq(ctx context.Context, tx *sql.Tx, seqByPlay map
 	return maxSeq, nil
 }
 
+func (s *Service) insertTimelineRow(
+	ctx context.Context,
+	tx *sql.Tx,
+	seqByPlay map[string]int64,
+	playID string,
+	atMS int64,
+	entryType, kind, level, msg, detail string,
+) (int64, error) {
+	cur, err := s.nextTimelineSeq(ctx, tx, seqByPlay, playID)
+	if err != nil {
+		return 0, err
+	}
+	const maxConflictRetries = 8
+	for attempt := 0; attempt < maxConflictRetries; attempt++ {
+		cur++
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(play_id,seq) DO NOTHING`,
+			playID, cur, atMS, entryType, kind, level, msg, detail,
+		)
+		if err != nil {
+			delete(seqByPlay, playID)
+			return 0, err
+		}
+		if n, rerr := res.RowsAffected(); rerr != nil || n > 0 {
+			seqByPlay[playID] = cur
+			return cur, nil
+		}
+		// Another cluster node or concurrent writer claimed this seq in a shared
+		// database; refresh MAX(seq) and advance instead of aborting the batch.
+		var maxSeq int64
+		if err := tx.QueryRowContext(ctx, `SELECT CAST(COALESCE(MAX(seq),0) AS BIGINT) FROM stats_play_timeline WHERE play_id=?`, playID).Scan(&maxSeq); err != nil {
+			delete(seqByPlay, playID)
+			return 0, err
+		}
+		if maxSeq > cur {
+			cur = maxSeq
+		}
+	}
+	delete(seqByPlay, playID)
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn("playback timeline entry skipped after sequence conflicts", "play_id", playID, "seq", cur, "attempts", maxConflictRetries)
+	}
+	return cur, nil
+}
+
 func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite, seqByPlay map[string]int64, canonical func(string) string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -844,24 +867,15 @@ func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite,
 		if playID == "" {
 			continue
 		}
-		cur, err := s.nextTimelineSeq(ctx, tx, seqByPlay, playID)
-		if err != nil {
-			return err
-		}
-		cur++
-		seqByPlay[playID] = cur
-		touched[playID] = cur
 		entryType := w.Type
 		if entryType != "event" && entryType != "log" {
 			entryType = "event"
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES(?,?,?,?,?,?,?,?)`,
-			playID, cur, w.At.UnixMilli(), entryType, w.Kind, normalizeTimelineLevel(w.Level), clampTimelineText(w.Message), clampTimelineText(w.Detail),
-		); err != nil {
-			delete(seqByPlay, playID)
+		cur, err := s.insertTimelineRow(ctx, tx, seqByPlay, playID, w.At.UnixMilli(), entryType, w.Kind, normalizeTimelineLevel(w.Level), clampTimelineText(w.Message), clampTimelineText(w.Detail))
+		if err != nil {
 			return err
 		}
+		touched[playID] = cur
 	}
 	for playID, maxSeq := range touched {
 		if maxSeq > TimelineCap {
@@ -914,21 +928,13 @@ func (s *Service) rekeyTimelineRows(ctx context.Context, from, into string, seqB
 	}
 	delete(seqByPlay, from)
 
-	cur, err := s.nextTimelineSeq(ctx, tx, seqByPlay, into)
-	if err != nil {
-		return err
-	}
+	var cur int64
 	for _, r := range moved {
-		cur++
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES(?,?,?,?,?,?,?,?)`,
-			into, cur, r.atMS, r.entryType, r.kind, r.level, r.msg, r.detail,
-		); err != nil {
-			delete(seqByPlay, into)
+		cur, err = s.insertTimelineRow(ctx, tx, seqByPlay, into, r.atMS, r.entryType, r.kind, r.level, r.msg, r.detail)
+		if err != nil {
 			return err
 		}
 	}
-	seqByPlay[into] = cur
 	if cur > TimelineCap {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM stats_play_timeline WHERE play_id=? AND seq>? AND seq<=?`,
@@ -958,26 +964,46 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 		rowID = lv.row
 	}
 
+	var pending playSnapshot
+	var hasPending bool
+	if s.playObservations != nil {
+		if entry, ok := s.playObservations.Pending(rowID); ok {
+			pending, hasPending = entry.snapshot, s.playStillPending(entry)
+		}
+	}
+
 	var (
 		startedSec, endedSec                    int64
 		errText                                 string
 		attemptMS                               sql.NullInt64
 		measured, played, pictured, startFailed int
-		foundRow                                bool
+		foundRow, deliveredAdapter              bool
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT started,ended,error,measured,played,pictured,start_failed,attempt_ms FROM stats_plays WHERE id=?`,
+		`SELECT started,ended,error,measured,played,pictured,start_failed,attempt_ms,`+adapterDelivery+` FROM stats_plays WHERE id=?`,
 		rowID,
-	).Scan(&startedSec, &endedSec, &errText, &measured, &played, &pictured, &startFailed, &attemptMS)
+	).Scan(&startedSec, &endedSec, &errText, &measured, &played, &pictured, &startFailed, &attemptMS, &deliveredAdapter)
 	switch {
 	case err == nil:
 		foundRow = true
 	case errors.Is(err, sql.ErrNoRows):
-		if !isLive || live == nil {
+		if !hasPending && (!isLive || live == nil) {
 			return nil, nil
 		}
 	default:
 		return nil, err
+	}
+
+	if hasPending {
+		p := pending.historyPlay()
+		startedSec, endedSec = p.Started, p.Ended
+		deliveredAdapter = p.Bytes > 0 && strings.HasPrefix(string(pending.p.Client.Protocol), "plugin:")
+		errText = cmp.Or(p.Error, errText)
+		measured, played, pictured, startFailed = store.BoolInt(!pending.measure.unmeasured), pending.measure.played, pending.measure.pictured, pending.measure.startFailed
+		if p := pending.p.Experience; p != nil && p.AttemptMS != nil {
+			attemptMS = sql.NullInt64{Int64: *p.AttemptMS, Valid: true}
+		}
+		foundRow = true
 	}
 
 	out := &PlayTimeline{
@@ -987,7 +1013,7 @@ func (s *Service) PlayTimeline(ctx context.Context, id string) (*PlayTimeline, e
 	if foundRow {
 		out.StartedMS = startedSec * 1000
 		out.Error = clampTimelineText(errText)
-		measuredFailed := measured == 1 && played == 1 && endedSec > 0 && (pictured == 0 || startFailed != 0)
+		measuredFailed := !deliveredAdapter && measured == 1 && played == 1 && endedSec > 0 && (pictured == 0 || startFailed != 0)
 		out.Failed = !isLive && (out.Error != "" || measuredFailed)
 	} else if isLive && live != nil {
 		start := live.StartedAt

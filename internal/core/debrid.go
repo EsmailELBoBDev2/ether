@@ -30,6 +30,8 @@ const (
 // ReleaseTarget is the episode or movie wanted from a multi-file release such
 // as a season pack or dual-language movie pack.
 type ReleaseTarget struct {
+	// BroadcastDate is the exact catalogue date matched by a dated release.
+	BroadcastDate string `json:"broadcastDate,omitempty"`
 	// CanonicalSeason/CanonicalEpisode retain TMDB identity when Season/Episode
 	// select a file using the owner's alternate release numbering.
 	CanonicalSeason  int `json:"canonicalSeason,omitempty"`
@@ -109,6 +111,12 @@ type ReleaseTarget struct {
 // failure or proof that the torrent is unusable for another title.
 var ErrWrongContent = fmt.Errorf("release contains different content: %w", ErrNotAvailable)
 
+const (
+	CopyNotReadyMessage      = "No copy is ready to play."
+	CopyTitleMismatchMessage = "No matching copy was found."
+	CopyCheckTimeoutMessage  = "A copy couldn't be checked in time."
+)
+
 const TrackNotInReleaseMessage = "This release doesn't contain the track"
 
 // ErrTrackNotInRelease preserves the request-specific rejection and identifies
@@ -132,7 +140,7 @@ var ErrReleaseIdentity error = releaseIdentityError{}
 // so it wraps ErrNotAvailable and is not a permanent failure.
 var ErrNotCached = fmt.Errorf("not cached by any debrid provider: %w", ErrNotAvailable)
 
-// PrivateTorrentReason explains why an uncached private-tracker torrent is
+// PrivateTorrentReason explains why a private torrent without trackers is
 // skipped rather than added to or downloaded by a debrid service.
 const PrivateTorrentReason = "private tracker torrent: only an existing debrid cache is used"
 
@@ -147,7 +155,12 @@ var ErrPrivateUncached error = privateUncachedError{}
 
 // ErrDebridAddPaced reports that Ether deferred an add before calling the provider.
 // It carries no information about whether the release is cached or accepted.
-var ErrDebridAddPaced = fmt.Errorf("debrid add deferred by Ether's account spacing: %w", ErrSourceUnavailable)
+var ErrDebridAddPaced error = debridAddPacedError{}
+
+type debridAddPacedError struct{}
+
+func (debridAddPacedError) Error() string { return CopyCheckTimeoutMessage }
+func (debridAddPacedError) Unwrap() error { return ErrSourceUnavailable }
 
 // ErrDownloadWaiting reports that a known uncached release is waiting to be
 // submitted. A later Play retry can submit it when an add slot opens.
@@ -263,6 +276,11 @@ const (
 
 func (e *UncachedError) Error() string { return e.Err.Error() }
 func (e *UncachedError) Unwrap() error { return e.Err }
+
+// LocalRootOfflineMessage is the owner-facing reason for a local mount outage.
+const LocalRootOfflineMessage = "The folder or drive holding this file is offline"
+
+var ErrLocalRootOffline = fmt.Errorf("%s: %w", LocalRootOfflineMessage, ErrNotAvailable)
 
 // ErrNoSources reports that there is nothing to search: no enabled indexer
 // at all. A configuration problem, not proof a title has no release, so

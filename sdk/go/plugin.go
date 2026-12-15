@@ -99,6 +99,7 @@ type Routes struct {
 	OpenStream            func(ctx *Context, req OpenStreamRequest) (OpenStreamResponse, error)
 	FileCoverage          func(ctx *Context, req FileCoverageRequest) (FileCoverageResponse, error)
 	SourceSearch          func(ctx *Context, req SourceSearchRequest) (SourceSearchResponse, error)
+	SourceNZB             func(ctx *Context, req SourceNZBRequest) (string, error)
 	ReleaseFiles          func(ctx *Context, req ReleaseFilesRequest) (ReleaseFilesResponse, error)
 	Subtitles             func(ctx *Context, req SubtitlesRequest) (SubtitlesResponse, error)
 	SubtitleDownload      func(ctx *Context, req SubtitleDownloadRequest) (SubtitleDownloadResponse, error)
@@ -664,6 +665,21 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 			res.Streams = []StreamItem{}
 		}
 		return okJSON(res, http.StatusOK)
+	}
+
+	if method == http.MethodGet && strings.HasPrefix(path, "/ether/nzb/") {
+		if p.routes.SourceNZB == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "The plugin does not supply NZB files by ID.")
+		}
+		id, _ := url.PathUnescape(strings.TrimPrefix(path, "/ether/nzb/"))
+		xml, err := p.routes.SourceNZB(pctx, SourceNZBRequest{ID: id})
+		if err != nil {
+			return toRouteErrorResponse(err)
+		}
+		res := okJSON(xml, http.StatusOK)
+		res.Headers["Content-Type"] = "application/x-nzb"
+		res.BinaryBody = []byte(xml)
+		return res
 	}
 
 	if method == http.MethodGet && strings.HasPrefix(path, "/ether/files/") {

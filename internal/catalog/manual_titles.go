@@ -189,7 +189,7 @@ func (c *Catalog) CreateManualTitle(ctx context.Context, in ManualTitleInput, pr
 	if t.Type == core.TypeShow {
 		c.hasEpisodeLayouts.Store(true)
 	}
-	c.noteSearchWrites([]core.Title{t})
+	c.noteSearchWrites(ctx, []core.Title{t})
 	return &t, nil
 }
 

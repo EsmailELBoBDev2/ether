@@ -4,9 +4,11 @@ import { SubtabNav } from "../../components/layout";
 import { parseDuration, formatDuration, type DurationUnit } from "./duration";
 import { SettingAnchor } from "../../components/SettingFocus";
 import { SettingsRow } from "../../components/SettingsRow";
+import { explainEntry } from "../../lib/explain";
 import {
   Badge,
   Button,
+  cn,
   Input,
   Select,
   MultiSelect,
@@ -26,6 +28,7 @@ import { api, errorMessage, isAbort } from "../../lib/api";
 import { textOf, useRegistry, type ExtendText } from "../../lib/extend";
 import { humanizeKey, isPlainObject } from "../../lib/format";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
+import { InsideMoreOptionsContext } from "../../lib/settings-view";
 import { REDACTED } from "../../lib/types";
 import { LANGUAGE_TAGS } from "../libraries/browser/CatalogPickers";
 
@@ -462,15 +465,22 @@ export function SchemaField(props: {
     const matches = condition.in
       ? condition.in.some((expected) => matchesSettingValue(actual, expected))
       : matchesSettingValue(actual, condition.equals);
-    if (!matches) return null;
+    if (!matches)
+      return (
+        <span
+          hidden
+          data-setting-unavailable={props.def.key}
+          data-setting-controller={condition.key}
+        />
+      );
   }
   return (
-    <SettingAnchor id={props.def.key}>
+    <SettingAnchor id={props.def.key} scope={scopeOfPath(props.path)}>
       {variable ? (
         <fieldset disabled aria-label={environmentLockNote(variable)}>
           <SchemaFieldBody
             {...props}
-            def={props.def.kind === "secret" ? { ...props.def, kind: "readonly" } : props.def}
+            value={props.def.kind === "secret" && props.value ? REDACTED : props.value}
             disabled
             onChange={() => {}}
           />
@@ -486,6 +496,11 @@ export function SchemaField(props: {
       )}
     </SettingAnchor>
   );
+}
+
+/** The config section a field edits: the first segment of its path ("server.port" -> "server"). */
+function scopeOfPath(path: string): string | undefined {
+  return path.split(".")[0] || undefined;
 }
 
 function SchemaFieldBody({
@@ -515,7 +530,7 @@ function SchemaFieldBody({
   const id = `f-${path.replace(/[^a-z0-9]+/gi, "-")}`;
   const description = (
     <>
-      {def.help}
+      {def.help ?? explainEntry(def.key, scopeOfPath(path))?.summary}
       {resolvedError ? (
         <span className="mt-1 block text-xs text-danger" role="alert">
           {resolvedError}
@@ -799,23 +814,6 @@ function SchemaFieldBody({
           />
         </SettingsRow>
       );
-    case "secret":
-      return (
-        <SettingsRow
-          stacked
-          title={<label htmlFor={id}>{def.label}</label>}
-          description={description}
-        >
-          <SecretInput
-            id={id}
-            ariaLabel={def.label}
-            value={String(value ?? "")}
-            onChange={onChange}
-            placeholder={def.placeholder}
-            invalid={Boolean(resolvedError)}
-          />
-        </SettingsRow>
-      );
     case "duration":
       return (
         <SettingsRow
@@ -846,36 +844,42 @@ function SchemaFieldBody({
           }
         />
       );
-    default: {
-      const input = (
-        <Input
-          id={id}
-          aria-label={def.label}
-          aria-invalid={resolvedError ? true : undefined}
-          value={String(value ?? "")}
-          placeholder={def.placeholder}
-          disabled={isDisabled}
-          onChange={(e) => onChange(e.currentTarget.value)}
-          className={def.wide ? undefined : "sm:w-72"}
-          spellCheck={false}
-        />
-      );
-      return def.wide ? (
+    case "secret":
+    case "text": {
+      const stacked = def.wide ?? def.kind === "secret";
+      const input =
+        def.kind === "secret" ? (
+          <SecretInput
+            maskStored
+            id={id}
+            ariaLabel={def.label}
+            value={String(value ?? "")}
+            onChange={onChange}
+            placeholder={def.placeholder}
+            invalid={Boolean(resolvedError)}
+            disabled={isDisabled}
+          />
+        ) : (
+          <Input
+            id={id}
+            aria-label={def.label}
+            aria-invalid={resolvedError ? true : undefined}
+            value={String(value ?? "")}
+            placeholder={def.placeholder}
+            disabled={isDisabled}
+            onChange={(e) => onChange(e.currentTarget.value)}
+            spellCheck={false}
+          />
+        );
+      return (
         <SettingsRow
-          stacked
-          className={rowClassName}
+          stacked={stacked}
+          className={cn(rowClassName, def.wide === false && "max-sm:flex-col max-sm:items-stretch")}
           title={<label htmlFor={id}>{def.label}</label>}
           description={description}
         >
-          {input}
+          {stacked ? input : <div className="sm:w-72">{input}</div>}
         </SettingsRow>
-      ) : (
-        <SettingsRow
-          className={rowClassName}
-          title={<label htmlFor={id}>{def.label}</label>}
-          description={description}
-          control={input}
-        />
       );
     }
   }
@@ -1595,7 +1599,11 @@ function MoreFields({
       >
         {t("More options")}
       </button>
-      {open ? children : null}
+      {open ? (
+        <InsideMoreOptionsContext.Provider value={true}>
+          {children}
+        </InsideMoreOptionsContext.Provider>
+      ) : null}
     </div>
   );
 }
@@ -1651,22 +1659,24 @@ export function CollapsibleGroup({
         />
       </button>
       {open ? (
-        <div className="divide-y divide-border border-t border-border">
-          {group.fields.map((f) => (
-            <SchemaField
-              key={f.key}
-              def={f}
-              formValues={value}
-              value={value[f.key]}
-              path={`${prefix}.${f.key}`}
-              error={errorForPath(errors, `${prefix}.${f.key}`)}
-              errors={errors}
-              loadOptions={loadOptions}
-              searchOptions={searchOptions}
-              onChange={(v) => onChange({ ...value, [f.key]: v })}
-            />
-          ))}
-        </div>
+        <InsideMoreOptionsContext.Provider value={true}>
+          <div className="divide-y divide-border border-t border-border">
+            {group.fields.map((f) => (
+              <SchemaField
+                key={f.key}
+                def={f}
+                formValues={value}
+                value={value[f.key]}
+                path={`${prefix}.${f.key}`}
+                error={errorForPath(errors, `${prefix}.${f.key}`)}
+                errors={errors}
+                loadOptions={loadOptions}
+                searchOptions={searchOptions}
+                onChange={(v) => onChange({ ...value, [f.key]: v })}
+              />
+            ))}
+          </div>
+        </InsideMoreOptionsContext.Provider>
       ) : null}
     </section>
   );

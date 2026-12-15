@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"strings"
 
+	"github.com/braedonsaunders/ether/internal/namematch"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -140,7 +141,7 @@ func foldPersonNames(ctx context.Context, tx *sql.Tx, credits []personCredit) er
 	for _, p := range people {
 		name, had := existing[p]
 		if !had {
-			inserted = append(inserted, p, last[p], count[p], store.FoldColumnValue(last[p]))
+			inserted = append(inserted, p, last[p], count[p], store.FoldColumnValue(last[p]), namematch.Parse(last[p]).IndexText())
 			fresh = append(fresh, p)
 			continue
 		}
@@ -151,7 +152,7 @@ func foldPersonNames(ctx context.Context, tx *sql.Tx, credits []personCredit) er
 	}
 	for start := 0; start < len(inserted); start += 400 {
 		part := inserted[start:min(start+400, len(inserted))]
-		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names(person_tmdb, name, credits, name_fold) VALUES `+valueRows(len(part)/4, 4), part...); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names(person_tmdb, name, credits, name_fold, search_terms) VALUES `+valueRows(len(part)/5, 5), part...); err != nil {
 			return err
 		}
 	}
@@ -172,7 +173,7 @@ func foldPersonNames(ctx context.Context, tx *sql.Tx, credits []personCredit) er
 	}
 	for start := 0; start < len(fresh); start += 500 {
 		part := fresh[start:min(start+500, len(fresh))]
-		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names_fts(rowid, name) SELECT person_tmdb, name FROM catalog_person_names WHERE person_tmdb IN (`+placeholders(len(part))+`)`, part...); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_person_names_fts(rowid, search_terms) SELECT person_tmdb, search_terms FROM catalog_person_names WHERE person_tmdb IN (`+placeholders(len(part))+`)`, part...); err != nil {
 			return err
 		}
 	}

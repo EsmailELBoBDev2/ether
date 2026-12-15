@@ -29,6 +29,9 @@ type ConsoleCatalog interface {
 type ConsoleDeps struct {
 	Catalog         ConsoleCatalog
 	BlockBadRelease func(context.Context, BlockRequest, string) (BlockEntry, error)
+	// TitleBlockSwitchNodes lists the playback nodes to notify after a title block.
+	TitleBlockSwitchNodes  func(context.Context) ([]string, error)
+	WakeTitleBlockSwitches func()
 	// Invalidate drops anything prepared for a title (playback's
 	// pre-resolved warm entries) so the next play honours a change.
 	Invalidate func(core.RatingKey)
@@ -114,8 +117,10 @@ func (s *Service) ConsoleHandler(deps ConsoleDeps) http.Handler {
 		consoleError(w, http.StatusNotFound, "not_found", "no such release console endpoint")
 	})
 	// Indexer requests the owner starts here are console searches.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mux.ServeHTTP(w, r.WithContext(core.WithIndexerPurpose(r.Context(), core.IndexerPurposeConsole)))
+	return route.Wrap(mux, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(core.WithIndexerPurpose(r.Context(), core.IndexerPurposeConsole)))
+		})
 	})
 }
 

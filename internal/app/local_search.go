@@ -3,9 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -15,24 +15,24 @@ import (
 )
 
 // localTMDBSearch is the real identify.Searcher over Ether's TMDB
-// client, plus the season/episode existence checker that breaks
-// same-name show ties. The TMDB client is rate-limited and response-
-// cached already; the maps here keep a whole library scan to one
-// search per distinct title, one details read per candidate title
-// (shared later with materialisation through the client's cache),
-// and one season read per show and season.
-//
-// With no TMDB key, Search answers "no candidates" and the checker
-// answers "unknown": files take the tag and NFO paths, and the rest
-// go to Needs a look. Nothing fails hard and nothing is searched for
-// Arr-managed files, which never reach the identifier's search.
+// client, plus the season/episode checker that breaks same-name show ties.
 type localTMDBSearch struct {
 	client *tmdb.Client
+}
 
-	mu       sync.Mutex
-	queries  map[string][]identify.Candidate
+type localSearchScopeKey struct{}
+
+type localSearchScope struct {
+	layout   localEpisodeLookup
 	enriched map[enrichKey]enrichment
-	seasons  map[seasonKey]map[int]bool // a stored empty set: season known absent
+	seasons  map[seasonKey]*tmdb.SeasonDetails
+}
+
+func beginLocalSearchScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, localSearchScopeKey{}, &localSearchScope{
+		enriched: make(map[enrichKey]enrichment),
+		seasons:  make(map[seasonKey]*tmdb.SeasonDetails),
+	})
 }
 
 type enrichKey struct {
@@ -58,12 +58,7 @@ const (
 )
 
 func newLocalTMDBSearch(client *tmdb.Client) *localTMDBSearch {
-	return &localTMDBSearch{
-		client:   client,
-		queries:  map[string][]identify.Candidate{},
-		enriched: map[enrichKey]enrichment{},
-		seasons:  map[seasonKey]map[int]bool{},
-	}
+	return &localTMDBSearch{client: client}
 }
 
 func (s *localTMDBSearch) available() bool { return s != nil && s.client != nil && s.client.HasKey() }
@@ -76,57 +71,41 @@ func (s *localTMDBSearch) Search(ctx context.Context, query string, year int, ki
 	if !s.available() || strings.TrimSpace(query) == "" {
 		return nil, nil
 	}
-	key := kind + "|" + strconv.Itoa(year) + "|" + strings.ToLower(strings.Join(strings.Fields(query), " "))
-	s.mu.Lock()
-	if cached, ok := s.queries[key]; ok {
-		s.mu.Unlock()
-		return append([]identify.Candidate(nil), cached...), nil
-	}
-	s.mu.Unlock()
-
 	var out []identify.Candidate
 	seen := map[int64]bool{}
-	add := func(c identify.Candidate) {
-		if c.IDs.TMDB > 0 && !seen[c.IDs.TMDB] {
-			seen[c.IDs.TMDB] = true
-			out = append(out, c)
-		}
-	}
+	score := func(c identify.Candidate) float64 { return identify.TitleScore(query, year, kind, c) }
 	years := []int{year}
 	if year > 0 {
 		years = append(years, 0)
 	}
 	for _, y := range years {
-		if len(out) >= 3 && y == 0 {
-			break
-		}
 		cands, err := s.searchYear(ctx, query, y, kind)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, err
 			}
-			break // TMDB trouble: what we have is what scoring gets
+			continue
 		}
-		for _, c := range cands {
-			add(c)
+		credible := false
+		for i, c := range cands {
+			if c.IDs.TMDB <= 0 || seen[c.IDs.TMDB] {
+				continue
+			}
+			seen[c.IDs.TMDB] = true
+			if i < localSearchEnrich {
+				s.enrich(ctx, &c)
+			}
+			out = append(out, c)
+			credible = credible || (c.Year == year && score(c) >= identify.ConfidenceBar)
+		}
+		if credible {
+			break
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
 	if len(out) > localSearchCap {
 		out = out[:localSearchCap]
 	}
-	for i := range out {
-		if i >= localSearchEnrich {
-			break
-		}
-		s.enrich(ctx, &out[i])
-	}
-
-	s.mu.Lock()
-	if len(s.queries) >= localSearchCacheMax {
-		s.queries = map[string][]identify.Candidate{}
-	}
-	s.queries[key] = append([]identify.Candidate(nil), out...)
-	s.mu.Unlock()
 	return out, nil
 }
 
@@ -178,17 +157,21 @@ func tmdbYear(date string) int {
 // Failures just leave the search result as it was.
 func (s *localTMDBSearch) enrich(ctx context.Context, c *identify.Candidate) {
 	key := enrichKey{tmdb: c.IDs.TMDB, tv: c.Kind == "tv"}
-	s.mu.Lock()
-	e, ok := s.enriched[key]
-	s.mu.Unlock()
+	scope, _ := ctx.Value(localSearchScopeKey{}).(*localSearchScope)
+	var e enrichment
+	var ok bool
+	if scope != nil {
+		e, ok = scope.enriched[key]
+	}
 	if !ok {
-		e = s.fetchEnrichment(ctx, key)
-		s.mu.Lock()
-		if len(s.enriched) >= localSearchCacheMax {
-			s.enriched = map[enrichKey]enrichment{}
+		var err error
+		e, err = s.fetchEnrichment(ctx, key)
+		if err == nil && scope != nil {
+			if len(scope.enriched) >= localSearchCacheMax {
+				clear(scope.enriched)
+			}
+			scope.enriched[key] = e
 		}
-		s.enriched[key] = e
-		s.mu.Unlock()
 	}
 	c.AltTitles = append(c.AltTitles, e.altTitles...)
 	if c.IDs.IMDB == "" {
@@ -199,7 +182,7 @@ func (s *localTMDBSearch) enrich(ctx context.Context, c *identify.Candidate) {
 	}
 }
 
-func (s *localTMDBSearch) fetchEnrichment(ctx context.Context, key enrichKey) enrichment {
+func (s *localTMDBSearch) fetchEnrichment(ctx context.Context, key enrichKey) (enrichment, error) {
 	var out enrichment
 	collect := func(titles *tmdb.AltTitles, translations *tmdb.Translations) {
 		seen := map[string]bool{}
@@ -231,17 +214,17 @@ func (s *localTMDBSearch) fetchEnrichment(ctx context.Context, key enrichKey) en
 	if key.tv {
 		d, err := s.client.TVDetails(ctx, key.tmdb)
 		if err != nil {
-			return out
+			return out, err
 		}
 		collect(d.AlternativeTitles, d.Translations)
 		if d.ExternalIDs != nil {
 			out.imdb, out.tvdb = d.ExternalIDs.IMDBID, d.ExternalIDs.TVDBID
 		}
-		return out
+		return out, nil
 	}
 	d, err := s.client.MovieDetails(ctx, key.tmdb)
 	if err != nil {
-		return out
+		return out, err
 	}
 	collect(d.AlternativeTitles, d.Translations)
 	out.imdb = d.IMDBID
@@ -251,7 +234,7 @@ func (s *localTMDBSearch) fetchEnrichment(ctx context.Context, key enrichKey) en
 		}
 		out.tvdb = d.ExternalIDs.TVDBID
 	}
-	return out
+	return out, nil
 }
 
 // EpisodeExists implements identify.EpisodeChecker over TMDB season
@@ -261,32 +244,40 @@ func (s *localTMDBSearch) EpisodeExists(ctx context.Context, ids identify.IDs, s
 	if !s.available() || ids.TMDB <= 0 || season < 0 {
 		return false, false
 	}
-	key := seasonKey{tmdb: ids.TMDB, season: season}
-	s.mu.Lock()
-	eps, ok := s.seasons[key]
-	s.mu.Unlock()
-	if !ok {
-		d, err := s.client.SeasonDetails(ctx, ids.TMDB, season)
-		if err != nil {
-			if errors.Is(err, core.ErrNotFound) {
-				eps = map[int]bool{}
-			} else {
-				return false, false
-			}
-		} else {
-			eps = make(map[int]bool, len(d.Episodes))
-			for _, ep := range d.Episodes {
-				eps[ep.EpisodeNumber] = true
-			}
-		}
-		s.mu.Lock()
-		if len(s.seasons) >= localSearchCacheMax {
-			s.seasons = map[seasonKey]map[int]bool{}
-		}
-		s.seasons[key] = eps
-		s.mu.Unlock()
+	d, err := s.seasonDetails(ctx, ids.TMDB, season)
+	if err != nil {
+		return false, errors.Is(err, core.ErrNotFound)
 	}
-	return eps[episode], true
+	for _, ep := range d.Episodes {
+		if ep.EpisodeNumber == episode {
+			return true, true
+		}
+	}
+	return false, d.Episodes != nil
+}
+
+func (s *localTMDBSearch) seasonDetails(ctx context.Context, id int64, season int) (*tmdb.SeasonDetails, error) {
+	key := seasonKey{tmdb: id, season: season}
+	scope, _ := ctx.Value(localSearchScopeKey{}).(*localSearchScope)
+	if scope != nil {
+		if d, ok := scope.seasons[key]; ok {
+			if d == nil {
+				return nil, core.ErrNotFound
+			}
+			return d, nil
+		}
+	}
+	d, err := s.client.SeasonDetails(ctx, id, season)
+	if scope != nil && ((err == nil && d.Episodes != nil) || errors.Is(err, core.ErrNotFound)) {
+		if len(scope.seasons) >= localSearchCacheMax {
+			clear(scope.seasons)
+		}
+		if err != nil {
+			d = nil
+		}
+		scope.seasons[key] = d
+	}
+	return d, err
 }
 
 // ExpectedRuntime reads the known runtime for an automatic folder match.
@@ -305,7 +296,7 @@ func (s *localTMDBSearch) ExpectedRuntime(ctx context.Context, p localmedia.Prop
 	if p.Season < 0 || len(p.Episodes) == 0 {
 		return 0
 	}
-	d, err := s.client.SeasonDetails(ctx, id, p.Season)
+	d, err := s.seasonDetails(ctx, id, p.Season)
 	if err != nil {
 		return 0
 	}

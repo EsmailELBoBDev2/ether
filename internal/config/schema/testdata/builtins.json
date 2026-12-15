@@ -61,6 +61,19 @@
             },
             {
               "help": {
+                "source": "Fixed port for cluster transcode offload. 0 picks a port automatically."
+              },
+              "key": "privatePort",
+              "kind": "number",
+              "label": {
+                "source": "Cluster transcode port"
+              },
+              "max": 65535,
+              "min": 0,
+              "step": 1
+            },
+            {
+              "help": {
                 "source": "Generated on first run; never changes."
               },
               "key": "machineIdentifier",
@@ -632,6 +645,16 @@
           "fields": [
             {
               "help": {
+                "source": "Show Auto and one copy at each available resolution. This takes the place of extra copies in the version menu."
+              },
+              "key": "oneVersionPerResolution",
+              "kind": "bool",
+              "label": {
+                "source": "One version per resolution"
+              }
+            },
+            {
+              "help": {
                 "source": "Listed after Auto in the app's version menu."
               },
               "key": "sameQualityAlternatives",
@@ -639,7 +662,7 @@
               "label": {
                 "source": "Same-quality versions to offer"
               },
-              "max": 3,
+              "max": 5,
               "min": 0,
               "step": 1
             },
@@ -2002,6 +2025,19 @@
               "label": {
                 "source": "Listen address"
               }
+            },
+            {
+              "help": {
+                "source": "Fixed port for cluster transcode offload. 0 picks a port automatically."
+              },
+              "key": "privatePort",
+              "kind": "number",
+              "label": {
+                "source": "Cluster transcode port"
+              },
+              "max": 65535,
+              "min": 0,
+              "step": 1
             },
             {
               "help": {

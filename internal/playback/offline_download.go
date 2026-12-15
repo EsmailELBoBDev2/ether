@@ -2,6 +2,9 @@ package playback
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -95,12 +98,12 @@ func (m *Manager) OpenOriginalDownload(ctx context.Context, viewer *core.Viewer,
 	info.Keyframes, info.KeyframesSource, info.CopyTimeline = nil, "", nil
 	// Warm playback probes may carry another session's subtitle selections.
 	info.Streams = slices.DeleteFunc(info.Streams, func(st core.StreamInfo) bool { return st.External })
-	releaseName := ""
+	var releaseName, releaseGUID string
 	if g.res != nil {
-		releaseName = g.res.Release.Name
+		releaseName, releaseGUID = g.res.Release.Name, g.res.Release.GUID
 	}
 	media := &frontend.OfflineDownloadSource{
-		ReaderAt: g.src, Closer: offlineGeneration{m, g}, ReleaseName: releaseName,
+		ReaderAt: g.src, Closer: offlineGeneration{m, g}, ReleaseName: releaseName, ReleaseGUID: releaseGUID,
 		Release: g.releaseID(), Name: name, Size: size, Media: info,
 		MIME:       contentTypeForInfo(info, name, sourceMIME(g.src)),
 		ETag:       rangefile.StrongETag(g.releaseID()+"\x00"+revision, size, time.Time{}),
@@ -153,7 +156,7 @@ func (m *Manager) serveDownloadRange(w http.ResponseWriter, r *http.Request, s *
 	s.mu.Lock()
 	g := s.cur
 	unchanged := g == s.virtualGen
-	etag, modified := s.etag, s.modTime
+	modified := s.modTime
 	s.mu.Unlock()
 	if !unchanged {
 		w.WriteHeader(http.StatusConflict)
@@ -168,8 +171,10 @@ func (m *Manager) serveDownloadRange(w http.ResponseWriter, r *http.Request, s *
 	defer endRange()
 	r = r.WithContext(ctx)
 	name, size := g.src.Name(), g.src.Size()
+	// Download retries can reopen the selected release in a new session.
+	sum := sha1.Sum(fmt.Appendf(nil, "%s:%d", g.releaseID(), size))
 	w.Header().Set("Content-Type", contentTypeForInfo(g.infoSnapshot(), name, sourceMIME(g.src)))
-	w.Header().Set("ETag", etag)
+	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:10])+`"`)
 	w = frontend.MeterMediaResponse(w, func(n int) {
 		s.bytes.Add(int64(n))
 		s.recordMediaBytes(n, m.now())

@@ -1,3 +1,4 @@
+import type { DatabaseAttempt } from "../lib/database";
 import type { ViewerContact } from "../lib/contact";
 import qrcode from "qrcode-generator";
 import { ADMIN_ROUTES, type AdminsMember, type AdminsRole } from "../lib/admins";
@@ -26,6 +27,7 @@ import {
 import { matchesCatalogFilter } from "./catalogFilter";
 import { createOnAirMock } from "./onair";
 import { createVelaSkinsMock } from "./velaSkins";
+import type { OwnerAPIToken } from "../pages/viewers/OwnerAPITokens";
 /**
  * In-memory fake of the Ether admin API. Used by `vite --mode mock` and by the
  * tests; never shipped. It evaluates collection rules against a generated
@@ -68,6 +70,7 @@ import type {
   EtherUser,
   JoinTokenInfo,
   LogEntry,
+  Indexer,
   IndexerOrder,
   PluginIndexerRow,
 } from "../lib/types";
@@ -90,7 +93,7 @@ import {
 import { createMetadataMock } from "./metadata";
 import { createExperienceMock, mockViewerConnectionFallback } from "./experience";
 import { createMaintenance } from "./maintenance";
-import { createProblemsMock } from "./problems";
+import { createProblemsMock, windowsMappedCacheError } from "./problems";
 import { createOpsMock, UNREACHABLE } from "./ops";
 import { createReleaseConsoleMock } from "./releases";
 import { createQualityMock } from "./quality";
@@ -100,6 +103,7 @@ import { createCacheMock } from "./cache";
 import { createCalendarMock } from "./calendar";
 import { createFlowsMock } from "./flows";
 import { createLiveTVMock } from "./livetv";
+import configDefaults from "../test/fixtures/config-defaults.json";
 import { createExtendMock } from "./extend";
 import { bookSetupCopy, bookSetupSteps } from "./plugin-setup";
 import { createLocalFoldersMock } from "./localFolders";
@@ -118,6 +122,8 @@ const MOCK_EQUIVALENTS: Record<string, string[]> = {
 const NOW = () => new Date();
 
 export interface FakeOptions {
+  watchTogether?: "open" | "empty" | "off";
+  household?: string;
   ownerContact?: boolean;
   arrDemo?: boolean;
   manualTitles?: boolean;
@@ -145,6 +151,7 @@ export interface FakeOptions {
   cluster?: boolean;
   clusterFollower?: boolean;
   clusterSetupFailed?: boolean;
+  databaseMove?: string;
   /** Pin the server in a startup state (see mock/ops.ts), e.g. "migrating" or "failed:database_corrupt". */
   startup?: string;
   /** Milliseconds per step of a simulated restart or restore. */
@@ -153,6 +160,9 @@ export interface FakeOptions {
   viewers?: number;
   /** The cache storage changed and needs a restart. */
   cacheRestart?: boolean;
+  windowsCache?: boolean;
+  nasError?: string;
+  cacheFolderFallback?: boolean;
   /** Report a damaged SQLite database in the health checklist. */
   damagedDatabase?: boolean;
   /** Start with a restore report ("restored", "failed") or a scheduled restore ("pending"). */
@@ -166,6 +176,7 @@ export interface FakeOptions {
   /** Include a remote stream capped by the shared upload budget (browser mock preview). */
   screenFitDemo?: boolean;
   remoteBudgetDemo?: boolean;
+  encodeSpeedDemo?: boolean;
   pausedSessionDemo?: boolean;
   viewerConnectionDemo?: boolean;
   liveProviderDemo?: boolean;
@@ -414,6 +425,7 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
       searchCacheTtl: "6h0m0s",
       unavailableCooloff: "24h0m0s",
       maxCandidates: 3,
+      oneVersionPerResolution: false,
       sameQualityAlternatives: 1,
       offerHigherVersions: false,
       languageVersions: false,
@@ -532,6 +544,9 @@ function defaultConfig(remoteBudgetDemo = false): EtherConfig {
     subdl: { enabled: false, apiKey: "" },
     subsource: { enabled: false, apiKey: "" },
     llm: { enabled: true, provider: "ollama", baseUrl: "", apiKey: "", model: "llama3" },
+    database: {
+      deferMigrations: false,
+    },
     updates: {
       enabled: true,
       channel: "stable",
@@ -748,6 +763,25 @@ function durationMs(w: string): number {
 }
 
 export function createFakeServer(opts: FakeOptions = {}) {
+  const dayMs = 24 * 60 * 60 * 1000;
+  const ownerAPITokens: OwnerAPIToken[] = [
+    {
+      id: "mock-status",
+      name: "Home dashboard",
+      scope: "read",
+      createdAt: Date.now() - 10 * dayMs,
+      lastUsed: Date.now() - 3600000,
+      expiresAt: Date.now() + 20 * dayMs,
+    },
+    {
+      id: "mock-sync",
+      name: "Nightly library refresh",
+      scope: "full",
+      createdAt: Date.now() - 3 * dayMs,
+      lastUsed: 0,
+      expiresAt: Date.now() + 27 * dayMs,
+    },
+  ];
   let portalLogin: { username: string; password: string } | undefined;
   let nextMediaServer = 4;
   let mediaServers = [
@@ -978,6 +1012,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     high: popularity[Math.floor(((popularity.length - 1) * 9) / 10)] ?? 0,
   };
   const byKey = new Map(catalog.map((t) => [t.key, t]));
+  const spendingNow = Math.floor(Date.now() / 1000);
+  const singlePageSpendingKey = catalog.find((title) => title.title !== "Midnight Verdict")?.key;
   const collectionBooks: FakeTitle[] = [
     {
       key: "8000000001000001",
@@ -1165,6 +1201,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     empty: opts.problemsEmpty,
     recording: opts.recording,
     sharedDatabaseFolder: opts.sharedDatabaseFolder,
+    cacheFolderFallback: opts.cacheFolderFallback,
     viewerReports: opts.viewerReports,
     sourceCooldown: opts.sourceCooldown,
     consolidated: opts.problemsConsolidated,
@@ -1172,6 +1209,72 @@ export function createFakeServer(opts: FakeOptions = {}) {
   const qualityMock = createQualityMock();
   const reportedPlays = new Set<string>();
   const safetyPolicies = new Map<number, Record<string, unknown>>();
+  const profileEdits = new Map<number, { name: string; photo: string }>();
+  const clearedProfileHistory = new Set<number>();
+  const householdParents = new Map<number, number[]>();
+  const householdParentGroups = new Map<number, string[]>();
+  const householdBonus = new Map<number, number>();
+  const householdPolicy = {
+    kidProfile: true,
+    kidsAge: "family",
+    dailyMinutesSchoolDay: 60,
+    dailyMinutesWeekend: 90,
+    episodesInARow: 3,
+    bedtime: {
+      time: "20:30",
+      weekendTime: "21:30",
+      wakeTime: "06:00",
+      timezone: "America/Toronto",
+    },
+    stopAtBedtime: true,
+    timezone: "America/Toronto",
+  };
+  if (["kid", "limit", "parent"].includes(opts.household ?? "")) {
+    safetyPolicies.set(3, householdPolicy);
+    householdParents.set(3, [2]);
+    householdParentGroups.set(3, ["group-2"]);
+  }
+  function householdDetail(id: number) {
+    const policy = safetyPolicies.get(id) ?? {};
+    const bonusMinutes = householdBonus.get(id) ?? 0;
+    const limitMinutes = Number(policy.dailyMinutesSchoolDay ?? 0);
+    const usedSeconds = (opts.household === "limit" ? limitMinutes : 28) * 60;
+    const resets = new Date();
+    resets.setHours(24, 0, 0, 0);
+    return {
+      kids: { state: policy.kidProfile ? "kids" : "off", age: policy.kidsAge ?? "family" },
+      parents: policy.kidProfile
+        ? (householdParents.get(id) ?? []).map((id) => ({
+            id,
+            name:
+              profileEdits.get(id)?.name ?? VIEWERS.find((v) => v.id === id)?.title ?? String(id),
+          }))
+        : [],
+      parentGroupIds: householdParentGroups.get(id) ?? [],
+      parentChoices: VIEWERS.filter(
+        (v) => v.id !== id && !v.isOwner && !safetyPolicies.get(v.id)?.kidProfile,
+      ).map((v) => ({ id: v.id, name: v.title })),
+      contentGuideAvailable: opts.household === "kid",
+      ...(policy.kidProfile
+        ? {
+            watch: {
+              day: NOW().toISOString().slice(0, 10),
+              timezone: "America/Toronto",
+              resetsAt: resets.toISOString(),
+              limitMinutes,
+              bonusMinutes,
+              usedSeconds,
+              leftSeconds: Math.max(0, (limitMinutes + bonusMinutes) * 60 - usedSeconds),
+              limited: limitMinutes > 0,
+              exhausted: limitMinutes > 0 && usedSeconds >= (limitMinutes + bonusMinutes) * 60,
+              episodesInARow: policy.episodesInARow ?? 0,
+              sittingItems: 1,
+              inARowReached: false,
+            },
+          }
+        : {}),
+    };
+  }
   const simklAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
   const mdblistAccounts = new Map<number, { connected: boolean; lastSync?: string }>();
   const traktAccounts = new Map<number, Omit<TraktStatus, "configured">>();
@@ -1297,6 +1400,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       authRequired: false,
       serverName: "Living Room Ether",
       signInMethods: ["local", "plex"],
+      ownerApiTokens: true,
       ...opts.bootstrap,
     } as Bootstrap,
     config: {
@@ -1481,7 +1585,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
             remote: true,
           },
         ]
-      : [{ name: stamp(2), size: 4_200_000, created: ago(2) }];
+      : [
+          {
+            name: stamp(2),
+            size: 222_034 + 65_564, // Archive and one vault companion pack.
+            created: ago(2),
+          },
+        ];
     state.joinTokens = state.clustered
       ? [
           {
@@ -1704,7 +1814,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
     });
   }
 
-  const levels = ["debug", "info", "info", "info", "warn", "error"];
+  const logSeverity: Record<string, number> = { DEBUG: -4, INFO: 0, WARN: 4, ERROR: 8 };
+  const levels = ["DEBUG", "INFO", "INFO", "INFO", "WARN", "ERROR"];
   const logExamples = [
     { category: "server", component: "ether", message: "server status checked" },
     { category: "apps", component: "plex", message: "served hubs" },
@@ -1713,12 +1824,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     { category: "sources", component: "resolver", message: "indexer budget low" },
     { category: "playback", component: "stream", message: "segment fetch failed" },
   ];
+  let lastLogId = 0;
   for (let i = 0; i < 80; i++) {
     const example = logExamples[i % logExamples.length]!;
     state.logs.push({
-      id: i + 1,
+      id: ++lastLogId,
       time: new Date(Date.now() - (80 - i) * 45000).toISOString(),
-      level: levels[i % levels.length]!.toUpperCase(),
+      level: levels[i % levels.length]!,
+      severity: logSeverity[levels[i % levels.length]!],
       category: example.category,
       message: example.message,
       attrs: { component: example.component, user: "owner" },
@@ -1825,7 +1938,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "latestEpisode":
         return t.type === "show" && t.latestEpisode ? [t.latestEpisode] : [];
       case "addedAt":
+      case "etherAdded":
         return [t.addedAt.slice(0, 10)];
+      case "displayAddedAt":
+        return [t.type === "show" ? t.latestEpisode || t.released : t.released];
       case "watchProvider":
         return t.providers;
       case "collection":
@@ -1852,6 +1968,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   function matches(t: FakeTitle, r: Rule): boolean {
+    if (r.field === "titleText")
+      return typeof r.value === "string" && t.title.toLowerCase().includes(r.value.toLowerCase());
     if (r.field === "library") {
       if (r.value !== 10 || !arrDemoTitle) return false;
       return (t.key === arrDemoTitle.key) === (r.op === "is");
@@ -2127,6 +2245,15 @@ export function createFakeServer(opts: FakeOptions = {}) {
           allowed: true,
         },
         {
+          kind: "torrin",
+          defaultBaseUrl: "https://api.torrin.app",
+          label: "Torrin",
+          tokenUrl: "https://torrin.app/app/settings",
+          blurb: "Stream torrents Torrin already has.",
+          capabilities: { bulkCacheCheck: true, torrentList: true },
+          allowed: true,
+        },
+        {
           kind: "alldebrid",
           defaultBaseUrl: "https://api.alldebrid.com",
           label: "AllDebrid",
@@ -2183,7 +2310,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         linkRefreshes: 3,
         errors: 0,
       },
-      providers: providers.map((p, i) => {
+      providers: providers.map((p) => {
         const base = {
           id: p.id,
           name: p.name,
@@ -2192,27 +2319,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
           priority: p.priority,
           accountSlots: 6,
           slots: state.clustered ? 2 : 6,
+          requests: 0,
+          failures: 0,
+          cached: 0,
+          notCached: 0,
+          reused: 0,
+          latency: {
+            resolveMs: 0,
+            linkMs: 0,
+            connectMs: 0,
+            ttfbMs: 0,
+            throughputBps: 0,
+            samples: 0,
+          },
         };
-        const idle = {
-          resolveMs: 0,
-          linkMs: 0,
-          connectMs: 0,
-          ttfbMs: 0,
-          throughputBps: 0,
-          samples: 0,
-        };
-        if (!p.enabled || !p.apiKey)
-          return {
-            ...base,
-            state: "disabled",
-            requests: 0,
-            failures: 0,
-            cached: 0,
-            notCached: 0,
-            reused: 0,
-            latency: idle,
-          };
-        if (i === 0)
+        if (!p.enabled || !p.apiKey) return { ...base, state: "disabled" };
+        if (p.id === "rd-1")
           return {
             ...base,
             state: "ok",
@@ -2245,20 +2367,20 @@ export function createFakeServer(opts: FakeOptions = {}) {
             },
             lastSuccess: new Date(Date.now() - 4 * 60_000).toISOString(),
           };
-        return {
-          ...base,
-          state: "backoff",
-          lastError: "rate limited by the service; retrying shortly",
-          backoffUntil: new Date(Date.now() + 5 * 60_000).toISOString(),
-          requests: 9,
-          failures: 3,
-          cached: 2,
-          notCached: 4,
-          linksRefreshed: 0,
-          reused: 0,
-          latency: idle,
-          lastSuccess: new Date(Date.now() - 3 * 3600_000).toISOString(),
-        };
+        if (p.id === "tb-1")
+          return {
+            ...base,
+            state: "backoff",
+            lastError: "rate limited by the service; retrying shortly",
+            backoffUntil: new Date(Date.now() + 5 * 60_000).toISOString(),
+            requests: 9,
+            failures: 3,
+            cached: 2,
+            notCached: 4,
+            linksRefreshed: 0,
+            lastSuccess: new Date(Date.now() - 3 * 3600_000).toISOString(),
+          };
+        return { ...base, state: "ok" };
       }),
     };
   }
@@ -2312,7 +2434,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       },
       ip: "198.51.100.24",
       Decision: "transcode",
-      decisionReason: overrideKbps ? "upload budget 8.0 Mbps (configured)" : "",
+      decisionReason: opts.encodeSpeedDemo
+        ? "Playing at a lower quality so the server can keep up."
+        : overrideKbps
+          ? "upload budget 8.0 Mbps (configured)"
+          : "",
       decisionVideoCopy: false,
       decisionAudioCopy: false,
       bitrateKbps: 8000,
@@ -2438,6 +2564,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           },
         },
         indexers: (state.config.indexers ?? []).map((ix, i) => ({
+          id: ix.id,
           indexer: ix.name,
           day: new Date().toISOString().slice(0, 10),
           hitsUsed: 6 + i * 15,
@@ -2537,7 +2664,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
                 ...(opts.screenFitDemo ? { screen: { width: 2560, height: 1440 } } : {}),
                 Username: "Sam Rivera",
                 Client: {
-                  product: "Plex for Apple TV",
+                  product: opts.household ? "Jellyfin" : "Plex for Apple TV",
+                  protocol: opts.household ? "jellyfin" : "plex",
                   deviceName: "Living Room",
                   platform: "tvOS",
                   remote: false,
@@ -2581,7 +2709,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
               },
               ...(opts.pausedSessionDemo && opts.viewerConnectionDemo
                 ? [{ ...remoteSession, ...pausedSession }]
-                : opts.remoteBudgetDemo
+                : opts.remoteBudgetDemo || opts.encodeSpeedDemo
                   ? [remoteSession]
                   : []),
             ],
@@ -2656,29 +2784,97 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
   // ---- Cluster -----------------------------------------------------------------------
 
+  // Transferable tables in the v0.4 SQLite schema, measured after all migrations.
+  const moveTableTotal = 547;
+  const moveCopyStarts = 1200;
+  const moveVerifyStarts = 4300;
+  let standalonePostgres = opts.databaseMove === "success" || opts.databaseMove === "standalone";
+  let databaseAttempt: DatabaseAttempt =
+    opts.databaseMove === "progress"
+      ? {
+          kind: "move",
+          state: "running",
+          stage: "copy",
+          tables: Math.floor(moveTableTotal * 0.625),
+          total: moveTableTotal,
+          rows: 48500,
+        }
+      : opts.databaseMove === "failure"
+        ? {
+            kind: "move",
+            state: "failed",
+            stage: "copy",
+            message:
+              "The connection to PostgreSQL dropped while copying. Check the connection and use a fresh empty database to try again.",
+          }
+        : opts.databaseMove === "success"
+          ? { kind: "move", state: "complete", stage: "restart" }
+          : { state: "idle" };
+  let mockMoveStarted = 0;
   let clusterSetupState = opts.clusterSetupFailed ? "failed" : "idle";
   let nodePaused = false;
+  let mockLeaderId: string | undefined;
+  const removedClusterNodes = new Set<string>();
+  const nodeOverrides = new Map<
+    string,
+    {
+      name?: string;
+      roles?: string[];
+      weight?: number;
+      draining?: boolean;
+      acceptRemoteTranscodes?: boolean;
+      updateState?: string;
+    }
+  >();
   const nodeControls = new Map<
     string,
     { control: ClusterControl; patch?: ClusterControlRequest["patch"]; due?: number }
   >();
   function clusterNodes(): ClusterNode[] {
     const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
-    const node = (n: Partial<ClusterNode> & { id: string; name: string }): ClusterNode => ({
-      incarnation: `boot-${n.id}`,
-      version: state.boot.version,
-      addrs: [`http://${n.id}.test:32400`],
-      caps: { transcode: true, hwAccel: "videotoolbox", egressIp: "203.0.113.7" },
-      load: 0,
-      startedAt: ago(86400),
-      lastSeen: ago(3),
-      leader: false,
-      live: true,
-      ...n,
-    });
+    const nowIso = new Date().toISOString();
+    const node = (n: Partial<ClusterNode> & { id: string; name: string }): ClusterNode => {
+      const ov = nodeOverrides.get(n.id);
+      const base: ClusterNode = {
+        incarnation: `boot-${n.id}`,
+        version: state.boot.version,
+        addrs: [`http://${n.id}.test:32400`],
+        caps: { transcode: true, hwAccel: "videotoolbox", egressIp: "203.0.113.7" },
+        load: 0,
+        startedAt: ago(86400),
+        lastSeen: ago(3),
+        leader: false,
+        live: true,
+        ...n,
+      };
+      const draining = ov?.draining ?? base.draining;
+      const roles = ov?.roles !== undefined ? ov.roles : base.caps.roles;
+      const weight = ov?.weight ?? base.caps.weight;
+      const acceptRemoteTranscodes = ov?.acceptRemoteTranscodes ?? base.caps.acceptRemoteTranscodes;
+      const leader = mockLeaderId ? base.id === mockLeaderId : base.leader;
+      return {
+        ...base,
+        name: ov?.name ?? base.name,
+        leader,
+        draining,
+        caps: {
+          ...base.caps,
+          roles,
+          weight,
+          acceptRemoteTranscodes,
+          diagnostics: base.caps.diagnostics
+            ? {
+                ...base.caps.diagnostics,
+                draining: !!draining,
+                acceptingNew: !draining,
+              }
+            : undefined,
+        },
+      };
+    };
     if (!state.clustered)
       return [node({ id: "n-solo", name: state.boot.serverName, leader: true, load: 1 })];
-    return [
+    const all: ClusterNode[] = [
       node({
         id: "n-den",
         name: "den",
@@ -2688,8 +2884,32 @@ export function createFakeServer(opts: FakeOptions = {}) {
         caps: {
           transcode: true,
           hwAccel: "videotoolbox",
+          hardwareDevices: [
+            {
+              name: "videotoolbox",
+              device: "Apple M5 Max",
+              encoder: "VideoToolbox",
+              encoders: ["h264_videotoolbox", "hevc_videotoolbox"],
+              available: true,
+            },
+          ],
+          hardwareEncoderWorking: true,
+          acceptRemoteTranscodes: false,
           weight: state.config.server.clusterWeight || 1,
           egressIp: "203.0.113.7",
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: !nodePaused,
+            draining: nodePaused,
+            cpuPercent: 18,
+            memoryUsedBytes: Math.round(1.4 * 1024 ** 3),
+            memoryTotalBytes: 64 * 1024 ** 3,
+            transcodes: 1,
+            transcodeCapacity: 4,
+            sourceConnections: 4,
+            sourceConnectionCapacity: 20,
+          },
         },
       }),
       ...(opts.clusterFollower
@@ -2701,24 +2921,72 @@ export function createFakeServer(opts: FakeOptions = {}) {
         draining: true,
         load: 2,
         caps: {
-          roles: ["transcode", "delivery"],
           transcode: true,
           hwAccel: "nvenc",
+          hardwareDevices: [
+            {
+              name: "nvenc",
+              device: "RTX 4080",
+              encoder: "NVENC",
+              encoders: ["h264_nvenc", "hevc_nvenc"],
+              available: true,
+            },
+          ],
+          hardwareEncoderWorking: true,
           weight: 2,
           egressIp: "198.51.100.20",
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: false,
+            draining: true,
+            cpuPercent: 42,
+            memoryUsedBytes: Math.round(6.2 * 1024 ** 3),
+            memoryTotalBytes: 32 * 1024 ** 3,
+            transcodes: 2,
+            transcodeCapacity: 6,
+          },
         },
       }),
       node({
         id: "n-source",
         name: "source-02",
         load: 3,
-        caps: { roles: ["source"], transcode: false, weight: 2 },
+        caps: {
+          roles: ["source"],
+          transcode: false,
+          weight: 2,
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: true,
+            draining: false,
+            cpuPercent: 12,
+            memoryUsedBytes: Math.round(2.1 * 1024 ** 3),
+            memoryTotalBytes: 16 * 1024 ** 3,
+            sourceConnections: 8,
+            sourceConnectionCapacity: 30,
+          },
+        },
       }),
       node({
         id: "n-edge",
         name: "edge-01",
         load: 4,
-        caps: { roles: ["delivery"], transcode: false, weight: 1 },
+        caps: {
+          roles: ["delivery"],
+          transcode: false,
+          weight: 1,
+          diagnostics: {
+            sampledAt: nowIso,
+            readyExisting: true,
+            acceptingNew: true,
+            draining: false,
+            cpuPercent: 9,
+            memoryUsedBytes: Math.round(1.2 * 1024 ** 3),
+            memoryTotalBytes: 8 * 1024 ** 3,
+          },
+        },
       }),
       node({
         id: "n-garage",
@@ -2729,11 +2997,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
         caps: { transcode: true, egressIp: "198.51.100.20" },
       }),
     ];
+    return all.filter((n) => !removedClusterNodes.has(n.id));
   }
 
   function clusterStatus(): ClusterStatus {
     const nodes = clusterNodes();
-    const self = nodes[opts.clusterFollower ? 1 : 0]!;
+    const self = nodes[opts.clusterFollower ? 1 : 0] ?? nodes[0]!;
+    const leader = nodes.find((n) => n.leader)?.id ?? nodes[0]!.id;
     // Mirrors internal/app egressWarning: live nodes reaching out from several IPs.
     const byIP = new Map<string, string[]>();
     for (const n of nodes)
@@ -2750,6 +3020,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
               )}); a debrid account can be limited when it is used from more than one address`,
           ]
         : undefined;
+    const versions: Record<string, string[]> = {};
+    for (const n of nodes) {
+      if (!n.live) continue;
+      versions[n.version] = [...(versions[n.version] ?? []), n.name];
+    }
+    const versionKeys = Object.keys(versions).sort();
+    const latestVersion = versionKeys[versionKeys.length - 1] ?? self.version;
+    const behindNodes = nodes
+      .filter((n) => n.live && n.version !== latestVersion)
+      .map((n) => n.name);
+    const selfDraining = Boolean(self.draining);
     return {
       mockConsole: {
         // Explicit synthetic diagnostic evidence, independent of heartbeat liveness.
@@ -2784,15 +3065,25 @@ export function createFakeServer(opts: FakeOptions = {}) {
         protocol: 1,
         started: true,
         readyExisting: true,
-        acceptingNew: !nodePaused,
-        draining: nodePaused,
+        acceptingNew: !selfDraining,
+        draining: selfDraining,
       },
       warnings,
       mode: state.clustered ? "postgres" : "solo",
+      engine: state.clustered || standalonePostgres ? "postgres" : "sqlite",
       self,
-      leader: nodes[0]!.id,
+      leader,
       epoch: state.clustered ? 4 : 1,
       nodes,
+      deploymentManaged: false,
+      selfUpdateSupported: true,
+      upgrade: {
+        latestVersion,
+        skewed: versionKeys.length > 1,
+        versions,
+        behindNodes,
+        schemaAhead: false,
+      },
       ...(state.clustered
         ? {
             health: {
@@ -3006,6 +3297,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
     downloadStatus?: {
       registered: boolean;
       lastGrab?: number;
+      lastSuccessfulGrabAt?: number;
+      lastGrabErrorAt?: number;
+      grabError?: string;
+      grabErrorAction?: "retry" | "failed_history";
       etherUrl?: string;
       folderPath?: string;
       folderState?: "visible" | "missing";
@@ -3016,8 +3311,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
     webhookBaseUrl?: string;
     arrPath?: string;
     etherPath?: string;
-    arrMountPath?: string;
-    etherMountPath?: string;
+    mountPairs?: { arrPath: string; etherPath: string }[];
     folderError?: string;
     rootFolder?: string;
     qualityProfileId?: number;
@@ -3036,7 +3330,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       defaultCompletedFolder: "/data/arr-completed",
       downloadStatus: {
         registered: true,
-        lastGrab: 1796317200,
+        lastGrab: Date.parse("2026-12-15T00:05:00Z") / 1000,
+        lastSuccessfulGrabAt: 1796317200 * 1_000_000,
+        lastGrabErrorAt: Date.parse("2026-12-15T00:05:00Z") * 1000,
+        grabError: "The download has too many missing pieces",
+        grabErrorAction: "failed_history",
         etherUrl: "http://ether.example:32400",
         folderPath: "/downloads/ether",
         folderState: "visible",
@@ -3046,8 +3344,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
-      arrMountPath: "/debrid",
-      etherMountPath: "/mnt/zurg",
+      mountPairs: [{ arrPath: "/debrid", etherPath: "/mnt/zurg" }],
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -3071,8 +3368,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       webhookBaseUrl: "https://ether.example",
       arrPath: "/media",
       etherPath: "/mnt/media",
-      arrMountPath: "/debrid",
-      etherMountPath: "/mnt/zurg",
+      mountPairs: [{ arrPath: "/debrid", etherPath: "/mnt/zurg" }],
       rootFolder: "/media",
       qualityProfileId: 1,
     },
@@ -3672,7 +3968,16 @@ export function createFakeServer(opts: FakeOptions = {}) {
   }
 
   let mockRetier: { scanned: number; total: number } | undefined;
-  const mockCatalogSync = { running: false, titlesSeen: 0, failed: false, finished: false };
+  const mockCatalogSync = {
+    attemptId: "",
+    running: false,
+    titlesSeen: 0,
+    failed: false,
+    finished: false,
+    lastProgressAt: "",
+    phase: "",
+    result: "",
+  };
 
   function hydrateLib(lib: Record<string, unknown>) {
     if (lib.id === 9) {
@@ -3804,6 +4109,27 @@ export function createFakeServer(opts: FakeOptions = {}) {
         });
       if (seg[2] === "settings") return json({ fieldErrors: null });
       if (seg[1] === "demo" && seg[2] && method === "POST") {
+        if (seg[2] === "pair-device" && seg[3] === "pairing") {
+          if (seg[4] === "start") {
+            const verificationUrl = "https://reader.example.com/pair";
+            const code = qrcode(0, "M");
+            code.addData(verificationUrl);
+            code.make();
+            return json({
+              code: "JK7M-PQ3R",
+              verificationUrl,
+              expiresInMs: 5 * 60 * 1000,
+              intervalSeconds: 5,
+              qr: code.createDataURL(5, 20),
+              ticket: String(Date.now()),
+            });
+          }
+          if (seg[4] === "poll") {
+            if (Date.now() - Number(b.ticket) < 30_000) return json({ status: "pending" });
+            bookSetupStatus.set(seg[2], { status: "ok" });
+            return json({ status: "paired" });
+          }
+        }
         if (seg[3] === "action" && seg[2] === "scan") {
           const detail = "The scan has started.";
           bookScanState = "running";
@@ -3952,8 +4278,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           webhookBaseUrl: String(b.webhookBaseUrl ?? ""),
           arrPath: String(b.arrPath ?? ""),
           etherPath: String(b.etherPath ?? ""),
-          arrMountPath: String(b.arrMountPath ?? ""),
-          etherMountPath: String(b.etherMountPath ?? ""),
+          mountPairs: Array.isArray(b.mountPairs)
+            ? b.mountPairs.filter((pair) => pair.arrPath.trim() || pair.etherPath.trim())
+            : [],
           rootFolder: String(b.rootFolder ?? ""),
           qualityProfileId: Number(b.qualityProfileId ?? 0),
           tagIds: Array.isArray(b.tagIds) ? b.tagIds.map(Number) : [],
@@ -4515,9 +4842,214 @@ export function createFakeServer(opts: FakeOptions = {}) {
     return err(404, "not_found", "not found");
   }
 
+  let nextViewerGroup = 3;
+  const viewerGroups = [
+    {
+      id: "group-1",
+      name: "Downstairs",
+      viewerIds: [2, 3],
+      revision: 1,
+      updatedAt: Date.now() - 86400_000,
+    },
+    {
+      id: "group-2",
+      name: "Weekend movies",
+      viewerIds: [2],
+      revision: 1,
+      updatedAt: Date.now() - 3 * 86400_000,
+    },
+  ];
+  const profilePINs = new Set([3]);
+
   let uploadedPosters = 24;
   async function handle(method: string, url: URL, body: unknown): Promise<Response> {
     const p = url.pathname.replace(/^\/ether\/api/, "");
+    const groupMatch = /^\/viewer-groups(?:\/([^/]+))?$/.exec(p);
+    if (groupMatch) {
+      if (method === "GET") {
+        const parentOf = (groupId: string) =>
+          [...householdParentGroups]
+            .filter(
+              ([id, groups]) => safetyPolicies.get(id)?.kidProfile && groups.includes(groupId),
+            )
+            .map(([id]) => id);
+        return json({
+          groups: viewerGroups.map((group) => ({ ...group, parentOf: parentOf(group.id) })),
+        });
+      }
+      const index = viewerGroups.findIndex((group) => group.id === groupMatch[1]);
+      const existing = viewerGroups[index];
+      if (method === "DELETE" && existing) {
+        viewerGroups.splice(index, 1);
+        for (const [id, groups] of householdParentGroups) {
+          householdParentGroups.set(
+            id,
+            groups.filter((group) => group !== existing.id),
+          );
+        }
+        return json({ deleted: true });
+      }
+      if (method === "POST" || method === "PUT") {
+        const input = body as { name: string; viewerIds: number[]; revision?: number };
+        if (method === "PUT" && (!existing || input.revision !== existing.revision))
+          return err(409, "revision_conflict", "This group changed. Open it again.");
+        if (input.viewerIds.some((id) => (id === 1 || id === 3) && !profilePINs.has(id)))
+          return err(409, "pin_required_for_group", "Set a PIN before adding this profile.");
+        const saved = {
+          id: existing?.id ?? `group-${nextViewerGroup++}`,
+          name: input.name.trim(),
+          viewerIds: input.viewerIds,
+          revision: (existing?.revision ?? 0) + 1,
+          updatedAt: Date.now(),
+        };
+        if (existing) viewerGroups[index] = saved;
+        else viewerGroups.push(saved);
+        return json(saved, existing ? 200 : 201);
+      }
+    }
+    const profileMatch = /^\/users\/(\d+)\/(profile|history)$/.exec(p);
+    if ((profileMatch?.[2] === "profile" || p === "/me/profile") && method === "PUT") {
+      const id = profileMatch ? Number(profileMatch[1]) : opts.household === "parent" ? 2 : 1;
+      const previous = profileEdits.get(id);
+      const input = body as { name?: string; avatar?: string; photo?: string };
+      const name = input.name ?? previous?.name ?? VIEWERS.find((v) => v.id === id)?.title ?? "";
+      const photo = input.avatar
+        ? avatarFor(input.avatar)
+        : input.photo
+          ? `data:image/png;base64,${input.photo}`
+          : input.photo === ""
+            ? ""
+            : (previous?.photo ?? avatarFor(name));
+      const result = { name, photo };
+      profileEdits.set(id, result);
+      return json(result);
+    }
+    if (profileMatch?.[2] === "history" && method === "DELETE") {
+      clearedProfileHistory.add(Number(profileMatch[1]));
+      return json({ cleared: true });
+    }
+    if (/^\/stats\/sessions\/[^/]+\/message$/.test(p) && method === "POST") {
+      return json({
+        streams: 1,
+        shown: 1,
+        plex: 0,
+        stopped: Number(!!(body as { stop?: boolean }).stop),
+      });
+    }
+    if (p === "/me/kids" && method === "GET" && opts.household === "parent") {
+      return json({
+        kids: [
+          {
+            id: 3,
+            name: "The Kids",
+            age: "family",
+            rating: "PG",
+            watch: householdDetail(3).watch,
+            playing: [
+              { title: "The Red Turtle", state: "playing", app: "jellyfin", device: "Living Room" },
+            ],
+          },
+        ],
+      });
+    }
+    if (opts.household === "parent" && p.startsWith("/me/kids/3/")) {
+      if (p.endsWith("/policy")) {
+        if (method === "PUT")
+          safetyPolicies.set(3, { ...safetyPolicies.get(3), ...(body as object) });
+        return json({
+          id: 3,
+          name: "The Kids",
+          policy: { ...safetyPolicies.get(3), maxContentRating: "PG" },
+          timezone: "America/Toronto",
+        });
+      }
+      if (p.endsWith("/bonus")) {
+        householdBonus.set(
+          3,
+          (householdBonus.get(3) ?? 0) + Number((body as { minutes: number }).minutes),
+        );
+        return json(householdDetail(3).watch);
+      }
+      if (p.endsWith("/message"))
+        return json({
+          streams: 1,
+          shown: 1,
+          plex: 0,
+          stopped: Number(!!(body as { stop?: boolean }).stop),
+        });
+    }
+    const kidMatch = /^\/safety\/viewers\/(\d+)(?:\/(kids|parents|bonus))?$/.exec(p);
+    if (kidMatch) {
+      const id = Number(kidMatch[1]);
+      if (method === "POST" && kidMatch[2] === "kids") {
+        const input = body as { enabled: boolean; age: string };
+        safetyPolicies.set(id, {
+          ...safetyPolicies.get(id),
+          ...(input.enabled ? householdPolicy : {}),
+          kidProfile: input.enabled,
+          kidsAge: input.age,
+        });
+        const user = state.users.find((user) => user.id === id);
+        if (user && input.enabled)
+          user.maxContentRating =
+            input.age === "teens" ? "PG-13" : input.age === "preschool" ? "G" : "PG";
+      }
+      if (method === "PUT" && kidMatch[2] === "parents") {
+        const { parents, groupIds } = body as { parents: number[]; groupIds?: string[] };
+        householdParents.set(id, parents);
+        if (groupIds) householdParentGroups.set(id, groupIds);
+      }
+      if (method === "POST" && kidMatch[2] === "bonus") {
+        householdBonus.set(
+          id,
+          (householdBonus.get(id) ?? 0) + Number((body as { minutes: number }).minutes),
+        );
+        return json(householdDetail(id).watch);
+      }
+      return json(householdDetail(id));
+    }
+    const profilePINMatch = /^\/users\/(\d+)\/profile-pin$/.exec(p);
+    if (profilePINMatch && method === "PUT") {
+      const id = Number(profilePINMatch[1]);
+      const { pin } = body as { pin: string | null };
+      if (
+        pin === null &&
+        (id === 1 || id === 3) &&
+        viewerGroups.some((group) => group.viewerIds.includes(id))
+      )
+        return err(409, "pin_required_for_group", "Set a PIN before adding this profile.");
+      if (pin === null) profilePINs.delete(id);
+      else profilePINs.add(id);
+      return json({ pinRequired: pin !== null });
+    }
+
+    if (method === "GET" && p === "/openapi.json") {
+      const paths = {
+        config: ["get", "put"],
+        "config/{section}": ["get", "patch", "put"],
+        dashboard: ["get"],
+        frontends: ["get"],
+        "openapi.json": ["get"],
+        "plugins/": ["get"],
+        "plugins/studio/projects": ["get", "post"],
+        "setup/status": ["get"],
+      };
+      return json({
+        openapi: "3.1.0",
+        info: { title: "Ether Owner API", version: "mock" },
+        paths: Object.fromEntries(
+          Object.entries(paths).map(([path, methods]) => [
+            `/ether/api/${path}`,
+            Object.fromEntries(
+              methods.map((method) => [
+                method,
+                { responses: { "2XX": { description: "Success" } } },
+              ]),
+            ),
+          ]),
+        ),
+      });
+    }
     if (method === "POST" && p === "/image/remote") {
       return new Response(
         '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="96"><rect width="64" height="96" fill="#52525b"/></svg>',
@@ -4704,6 +5236,21 @@ export function createFakeServer(opts: FakeOptions = {}) {
     }
     const q = url.searchParams;
     const seg = p.split("/").filter(Boolean);
+    if (seg[0] === "owner-api-tokens") {
+      if (method === "GET") return json({ tokens: ownerAPITokens });
+      if (method === "POST") {
+        const input = body as Pick<OwnerAPIToken, "name" | "scope" | "expiresAt">;
+        const record = { ...input, id: crypto.randomUUID(), createdAt: Date.now(), lastUsed: 0 };
+        ownerAPITokens.unshift(record);
+        return json({ record, token: "eg1_owner.example-token-for-mock-preview" }, 201);
+      }
+      if (method === "DELETE") {
+        const index = ownerAPITokens.findIndex((token) => token.id === seg[1]);
+        if (index < 0) return json({ code: "owner_api_not_found" }, 404);
+        ownerAPITokens.splice(index, 1);
+        return new Response(null, { status: 204 });
+      }
+    }
     if (seg[0] === "posters" && seg[1] === "status")
       return json({
         uploaded: uploadedPosters,
@@ -4755,43 +5302,57 @@ export function createFakeServer(opts: FakeOptions = {}) {
     ) {
       return mockLibraries(method, seg, url, body);
     }
+    if (seg[0] === "cluster" && seg[1] === "nodes" && seg[2] && !seg[3] && method === "DELETE") {
+      const nodes = clusterNodes();
+      const node = nodes.find((n) => n.id === seg[2]);
+      if (!node) return err(404, "node_not_found", "Node not found");
+      const selfNode = nodes[opts.clusterFollower ? 1 : 0] ?? nodes[0];
+      if (selfNode && node.id === selfNode.id)
+        return err(409, "cannot_remove_self", "Cannot remove this node");
+      if (node.live) return err(409, "node_still_live", "Node is still live");
+      removedClusterNodes.add(node.id);
+      nodeControls.delete(node.id);
+      return new Response(null, { status: 204 });
+    }
     if (seg[0] === "cluster" && seg[1] === "nodes" && seg[3] === "role-preflight") {
-      const node = clusterNodes().find((n) => n.id === seg[2]);
+      const nodes = clusterNodes();
+      const node = nodes.find((n) => n.id === seg[2]);
       if (!node || q.get("boot") !== node.incarnation)
         return err(409, "stale_boot", "Refresh the node");
+      const requestedRole = q.get("roles") ?? "";
+      const reasons: string[] = [];
+      if (!node.live) reasons.push("not_live");
+      const isServing = (n: ClusterNode) =>
+        !n.caps.roles?.length || n.caps.roles.includes("server");
+      const liveServingOthers = nodes.filter((n) => n.id !== node.id && n.live && isServing(n));
+      if (
+        requestedRole &&
+        requestedRole !== "full" &&
+        requestedRole !== "server" &&
+        isServing(node) &&
+        liveServingOthers.length === 0
+      ) {
+        reasons.push("last_serving_node");
+      }
       return json({
         nodeId: node.id,
         boot: node.incarnation,
         observedAt: new Date().toISOString(),
         membershipSampledAt: node.lastSeen,
-        eligible: false,
-        executor: "none",
-        reasons: [
-          "executor_unavailable",
-          "runtime_guard_not_verified",
-          "ownership_retirement_unknown",
-          "active_sessions_unknown",
-          ...(node.leader ? ["last_full_server", "leader_handoff_unverified"] : []),
-        ],
-        safety: {
-          membership: "observed",
-          ownershipRetirement: "unknown",
-          activeSessions: "unknown",
-          restart: "unsupported",
-        },
-        guidance: {
-          scope: "deployment_pool",
-          deploymentOwnership: "unknown",
-          verifiedAgainst: ["packaging/helm/ether/values.yaml"],
-          exampleValues: "pools:\n  full:\n    replicas: 2",
-          impact: "",
-          execution: "",
-        },
+        eligible: reasons.length === 0,
+        executor: node.live ? "nodecontrol" : "none",
+        restartSupported: node.live,
+        reasons,
       });
     }
     if (seg[0] === "cluster" && seg[1] === "nodes" && seg[3] === "control") {
-      const node = clusterNodes().find((n) => n.id === seg[2]);
+      const nodes = clusterNodes();
+      const node = nodes.find((n) => n.id === seg[2]);
       if (!node) return err(404, "unavailable", "Unknown node");
+      const liveCount = nodes.filter((n) => n.live).length;
+      const isFull =
+        !node.caps.roles?.length ||
+        (node.caps.roles.includes("server") && node.caps.roles.includes("transcode"));
       let saved = nodeControls.get(node.id);
       if (!saved) {
         saved = {
@@ -4802,15 +5363,49 @@ export function createFakeServer(opts: FakeOptions = {}) {
             appliedVersion: 0,
             state: "idle",
             updatedAt: new Date().toISOString(),
-            observed: { weight: node.caps.weight || 1, draining: !!node.draining },
+            observed: {
+              weight: node.caps.weight || 1,
+              draining: !!node.draining,
+              acceptRemoteTranscodes: !!node.caps.acceptRemoteTranscodes,
+              hardwareEncoderWorking: !!node.caps.hardwareEncoderWorking,
+              name: node.name,
+              roles: node.caps.roles ? [...node.caps.roles] : [],
+              drainingReason: node.draining ? "manual_maintenance" : "",
+              roleRestartPending: false,
+              selfUpdateSupported: true,
+              updateState: "idle",
+            },
             capabilities: [
-              { key: "weight", scope: "node", supported: true, reason: "" },
-              ...["draining", "pause", "roles"].map((key) => ({
-                key,
-                scope: "node" as const,
-                supported: false,
-                reason: "ownership_interlock_required",
-              })),
+              { key: "weight", scope: "node", supported: node.live, reason: "" },
+              {
+                key: "draining",
+                scope: "node",
+                supported: node.live,
+                reason: node.live ? "manual_maintenance" : "not_live",
+              },
+              {
+                key: "acceptRemoteTranscodes",
+                scope: "node",
+                supported:
+                  node.live &&
+                  isFull &&
+                  (!!node.caps.hardwareEncoderWorking || !!node.caps.acceptRemoteTranscodes),
+                reason: "",
+              },
+              { key: "name", scope: "node", supported: node.live, reason: "" },
+              {
+                key: "stepDown",
+                scope: "node",
+                supported: node.live && node.leader && liveCount > 1,
+                reason: "",
+              },
+              {
+                key: "roles",
+                scope: "node",
+                supported: node.live,
+                reason: node.live ? "auto_cluster_role" : "not_live",
+              },
+              { key: "triggerUpdate", scope: "node", supported: node.live, reason: "" },
               ...["maxStreams", "defaultStreamLimit"].map((key) => ({
                 key,
                 scope: "fleet" as const,
@@ -4835,7 +5430,39 @@ export function createFakeServer(opts: FakeOptions = {}) {
         nodeControls.set(node.id, saved);
       }
       if (saved.due && Date.now() >= saved.due && node.live) {
-        Object.assign(saved.control.observed, saved.patch);
+        const patch = saved.patch ?? {};
+        const ov = { ...(nodeOverrides.get(node.id) ?? {}) };
+        if (patch.weight !== undefined) {
+          saved.control.observed.weight = patch.weight;
+          ov.weight = patch.weight;
+          if (node.id === "n-den") state.config.server.clusterWeight = patch.weight;
+        }
+        if (patch.draining !== undefined) {
+          saved.control.observed.draining = patch.draining;
+          saved.control.observed.drainingReason = patch.draining ? "manual_maintenance" : "";
+          ov.draining = patch.draining;
+          if (node.id === "n-den") nodePaused = patch.draining;
+        }
+        if (patch.acceptRemoteTranscodes !== undefined) {
+          saved.control.observed.acceptRemoteTranscodes = patch.acceptRemoteTranscodes;
+          ov.acceptRemoteTranscodes = patch.acceptRemoteTranscodes;
+        }
+        if (patch.name !== undefined) {
+          saved.control.observed.name = patch.name;
+          ov.name = patch.name;
+        }
+        if (patch.roles !== undefined) {
+          saved.control.observed.roles = [...patch.roles];
+          ov.roles = [...patch.roles];
+        }
+        if (patch.stepDown) {
+          const nextLeader = nodes.find((n) => n.id !== node.id && n.live);
+          if (nextLeader) mockLeaderId = nextLeader.id;
+        }
+        if (patch.triggerUpdate) {
+          saved.control.observed.updateState = "idle";
+        }
+        nodeOverrides.set(node.id, ov);
         saved.control.appliedVersion = saved.control.requestedVersion;
         saved.control.state = "applied";
         saved.due = undefined;
@@ -4854,7 +5481,6 @@ export function createFakeServer(opts: FakeOptions = {}) {
           saved.control.state === "pending"
         )
           return err(409, "conflict", "Refresh the node");
-        if (request.patch.draining !== undefined) return err(422, "unsupported", "No safe setter");
         saved.control.requestedVersion++;
         saved.control.state = "pending";
         saved.control.requestId = request.requestId;
@@ -5015,7 +5641,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       if (seg[3] === "catalog" && seg[4] && (method === "PUT" || method === "DELETE")) {
         watchlistChanges.set(`${viewer}:${decodeURIComponent(seg[4])}`, method === "PUT");
-        return json({ traktFailed: false });
+        return json({ traktFailed: false, traktPending: false });
       }
       return json([]);
     }
@@ -5126,6 +5752,22 @@ export function createFakeServer(opts: FakeOptions = {}) {
 
     if (p === "/me/owner-contact" && method === "GET") {
       return json({ contact: state.config.server.contact ?? {} });
+    }
+    if (p === "/me/watch-together" && method === "GET" && opts.watchTogether) {
+      const jellyfin = state.config.frontends?.jellyfin;
+      if (!jellyfin?.enabled) return json({ available: false, rooms: [] });
+      return json({
+        available: true,
+        webUrl: `${jellyfin.publishedAddresses?.[0] ?? "http://ether.local/jellyfin"}/web/`,
+        rooms:
+          opts.watchTogether === "open"
+            ? [
+                { name: "Friday movie night", state: "playing", members: 4 },
+                { name: "After dinner", state: "paused", members: 2 },
+                { name: "Weekend watch", state: "waiting", members: 1 },
+              ]
+            : [],
+      });
     }
     if (opts.ownerContact && p === "/me/invite/redeem" && method === "POST") {
       if ((body as { secret?: string }).secret === "mock-secret") {
@@ -5955,6 +6597,59 @@ export function createFakeServer(opts: FakeOptions = {}) {
       });
     }
 
+    if (
+      method === "GET" &&
+      seg[0] === "availability" &&
+      seg[1] === "title" &&
+      seg.length === 3 &&
+      q.get("view") === "spending"
+    ) {
+      const title = byKey.get(decodeURIComponent(seg[2]!));
+      const paged = title?.title === "Midnight Verdict";
+      if (!title || (!paged && title.key !== singlePageSpendingKey)) {
+        return json({ entries: [], more: false });
+      }
+      const release = title.title.replaceAll(" ", ".");
+      const entries = [
+        {
+          id: "check-1",
+          started: spendingNow - 3800,
+          kind: "check",
+          source: "Example Indexer",
+          release: `${release}.1080p.WEB-DL`,
+          result: "verified",
+          costs: [
+            { resource: "check", amount: 1 },
+            { resource: "grab", amount: 1 },
+            { resource: "bytes", amount: 4_285_600 },
+          ],
+        },
+        {
+          id: "cache-1",
+          started: spendingNow - 7200,
+          kind: "cache",
+          shared: 3,
+          release: `${release}.2160p.WEB-DL`,
+          result: "uncached",
+          costs: [{ resource: "debrid", amount: 1, source: "Example Download Service" }],
+        },
+        {
+          id: "search-1",
+          started: spendingNow - 90_000,
+          kind: "search",
+          source: "Example Indexer",
+          result: "found",
+          costs: [{ resource: "hit", amount: 1 }],
+        },
+      ];
+      const before = q.get("before");
+      const remaining = before
+        ? entries.filter((entry) => entry.started < Number(before))
+        : entries;
+      const limit = paged ? 2 : entries.length;
+      return json({ entries: remaining.slice(0, limit), more: remaining.length > limit });
+    }
+
     // Static routes
     const administratorMember = ("/" + seg.join("/")).match(/^\/admins\/members\/(\d+)$/);
     if (administratorMember && (method === "PUT" || method === "DELETE")) {
@@ -5989,8 +6684,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
             title: "Waiting Movie",
             year: 2026,
             theatrical: 1_761_000_000,
-            code: "searching",
-            nextCheck: Math.floor(Date.now() / 1000) + 7200,
+            code: "waiting",
           },
           {
             key: "3",
@@ -6170,6 +6864,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "PUT /stats/costs":
         saveCost(body as { kind: string; id: string; monthly: number; currency: string });
         return json({ ok: true });
+      case "GET /config/defaults":
+        return json(configDefaults);
       case "GET /config": {
         if (q.get("include") !== "streamLimit") return json({ config: state.config });
         const usenetConnections = (state.config.usenet.providers ?? [])
@@ -6898,7 +7594,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json({ ok: Boolean(key && key !== "••••") || configured, durationMs: 73 });
       }
       case "POST /test/indexer": {
-        const ix = (body ?? {}) as { id?: string; url?: string; kind?: string };
+        const ix = (body ?? {}) as Partial<Indexer>;
         const durationMs = 40 + (hash(ix.id || route) % 200);
         if (ix.kind === "stremio" || ix.kind === "cardigann") {
           return json({ ok: true, durationMs });
@@ -6928,6 +7624,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
             matched = r;
           }
         }
+        const usage = indexerUsage(state.config.indexers).indexers.find((row) => row.id === ix.id);
+        const cap = ix.unlimitedDailyLimit ? 0 : (ix.dailyLimit ?? 0);
+        const note =
+          usage && cap > 0 && usage.today.hits + usage.today.grabs >= cap
+            ? { dailyCapResetAt: usage.resetAt }
+            : undefined;
         return json({
           ok: true,
           durationMs,
@@ -6935,6 +7637,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ruleId: matched?.id || undefined,
           requestType: "test",
           route: (ix.id ?? "").startsWith("prowlarr-") ? "prowlarr" : "direct",
+          note,
         });
       }
       case "POST /test/usenet":
@@ -7651,12 +8354,80 @@ export function createFakeServer(opts: FakeOptions = {}) {
               return { ...u, lifecycle: { ...lifecycle, paused: state.pausedViewers.has(u.id) } };
             }),
         });
+      case "GET /database": {
+        if (mockMoveStarted && databaseAttempt.state === "running") {
+          const elapsed = Date.now() - mockMoveStarted;
+          if (elapsed >= 7000) {
+            standalonePostgres = true;
+            databaseAttempt = {
+              kind: "move",
+              state: "complete",
+              stage: "restart",
+              tables: moveTableTotal,
+              total: moveTableTotal,
+            };
+          } else if (elapsed >= 5500) {
+            databaseAttempt = {
+              kind: "move",
+              state: "running",
+              stage: "restart",
+              tables: moveTableTotal,
+              total: moveTableTotal,
+            };
+          } else if (elapsed >= moveVerifyStarts) {
+            databaseAttempt = {
+              kind: "move",
+              state: "running",
+              stage: "verify",
+              tables: moveTableTotal,
+              total: moveTableTotal,
+            };
+          } else if (elapsed >= moveCopyStarts) {
+            databaseAttempt = {
+              kind: "move",
+              state: "running",
+              stage: "copy",
+              tables: Math.floor(
+                ((elapsed - moveCopyStarts) * moveTableTotal) / (moveVerifyStarts - moveCopyStarts),
+              ),
+              total: moveTableTotal,
+            };
+          }
+        }
+        const postgres = standalonePostgres || state.clustered;
+        return json({
+          engine: postgres ? "postgres" : "sqlite",
+          sizeBytes: postgres ? 2_900_000_000 : 2_600_000_000,
+          health: opts.damagedDatabase ? "degraded" : "ok",
+          moveAvailable: !postgres,
+          move: databaseAttempt,
+        });
+      }
+      case "POST /database/check":
+        return json({ ok: true });
+      case "POST /database/move":
+        mockMoveStarted = Date.now();
+        databaseAttempt = { kind: "move", state: "running", stage: "backup" };
+        return json(databaseAttempt, 202);
+      case "POST /database/promote":
+        state.clustered = true;
+        standalonePostgres = false;
+        databaseAttempt = { kind: "promote", state: "complete", stage: "restart" };
+        return json(databaseAttempt, 202);
       case "GET /cluster":
         return json(clusterStatus());
+      case "GET /cluster/console":
+        return json({
+          sampledAt: new Date().toISOString(),
+          truncated: false,
+          assignments: [],
+          events: [],
+        });
       case "GET /cluster/setup":
         return json({
           available: true,
           state: clusterSetupState,
+          canPromote: standalonePostgres,
           message:
             clusterSetupState === "failed"
               ? "Copying data to PostgreSQL took too long. Check for slow storage or another connection blocking writes, then try with a fresh empty database."
@@ -7764,8 +8535,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       }
       case "GET /logs":
       case "GET /logs/stream": {
-        const lvl = q.get("level") ?? "";
-        const order = ["debug", "info", "warn", "error"];
+        const lvl = q.get("level")?.toUpperCase();
         const needle = (q.get("q") ?? "").trim().toLowerCase();
         const values = (key: string) =>
           q.getAll(key).flatMap((value) =>
@@ -7778,7 +8548,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const components = values("component");
         const matching = state.logs.filter(
           (e) =>
-            (!lvl || order.indexOf(e.level.toLowerCase()) >= order.indexOf(lvl)) &&
+            (!lvl ||
+              (e.severity ?? logSeverity[e.level.toUpperCase()] ?? 0) >= (logSeverity[lvl] ?? 0)) &&
             (!needle ||
               e.message.toLowerCase().includes(needle) ||
               Object.entries(e.attrs ?? {}).some(([key, value]) =>
@@ -7801,6 +8572,8 @@ export function createFakeServer(opts: FakeOptions = {}) {
         const result = {
           entries: entries.slice(-Number(q.get("limit") ?? 1000)),
           total: state.logs.length,
+          oldestId: state.logs[0]?.id ?? lastLogId + 1,
+          newestId: state.logs.at(-1)?.id ?? lastLogId,
           components: [...new Set(state.logs.flatMap((e) => e.attrs?.component || []))].sort(),
           categoryCounts,
           componentCounts,
@@ -7813,8 +8586,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
         return json(result);
       }
       case "DELETE /logs":
+        lastLogId = Math.max(lastLogId, state.logs.at(-1)?.id ?? 0);
         state.logs = [];
-        return json({ ok: true });
+        return json({ ok: true, oldestId: lastLogId + 1 });
       case "GET /admins":
         return json({
           roles: administratorRoles.map((role) => ({
@@ -8319,9 +9093,12 @@ export function createFakeServer(opts: FakeOptions = {}) {
         }
         if (mockCatalogSync.running) {
           mockCatalogSync.titlesSeen += 8400;
+          mockCatalogSync.lastProgressAt = new Date().toISOString();
           if (mockCatalogSync.titlesSeen >= 135000) {
             mockCatalogSync.running = false;
             mockCatalogSync.finished = true;
+            mockCatalogSync.phase = "saving";
+            mockCatalogSync.result = "completed";
           }
         }
         return json({
@@ -8334,7 +9111,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       case "POST /catalog/sync":
         if (mockCatalogSync.running)
           return err(409, "catalog_sync_running", "Sync already running");
-        Object.assign(mockCatalogSync, { running: true, titlesSeen: 0, finished: false });
+        Object.assign(mockCatalogSync, {
+          attemptId: crypto.randomUUID(),
+          running: true,
+          titlesSeen: 0,
+          finished: false,
+          phase: "movie/fill",
+          result: "",
+        });
         return new Response(null, { status: 202 });
       case "POST /catalog/retier":
         return new Response(null, { status: 202 });
@@ -8646,8 +9430,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
                   : (v.accessStatus ?? "active");
               return {
                 ...v,
+                title: profileEdits.get(v.id)?.name ?? v.title,
+                kidProfile: safetyPolicies.get(v.id)?.kidProfile === true,
                 accessStatus,
-                thumb: avatarFor(v.title),
+                thumb: profileEdits.get(v.id)?.photo ?? avatarFor(v.title),
                 lastActive: new Date(Date.now() - (i * 7 + 1) * 3600_000).toISOString(),
                 lifecycle,
               };
@@ -9074,6 +9860,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
       return json({
         ...card(t),
         releaseDate: t.released,
+        isReleased: t.released ? Date.parse(t.released) <= Date.now() : Boolean(t.manualType),
         episodeOrder: t.type === "show" ? episodeOrder(t.key) : undefined,
         tmdbId: t.manualType ? undefined : Number(t.key) % 1e15,
         cast: t.people.map((id) => PEOPLE.find((p) => p.id === id)).filter(Boolean),
@@ -9269,11 +10056,17 @@ export function createFakeServer(opts: FakeOptions = {}) {
             : (v.accessStatus ?? "active");
         return json({
           ...v,
+          title: profileEdits.get(id)?.name ?? v.title,
+          kidProfile: safetyPolicies.get(id)?.kidProfile === true,
+          ageLimit: state.users.find((user) => user.id === id)?.maxContentRating || v.ageLimit,
           accessStatus,
-          thumb: avatarFor(v.title),
+          thumb: profileEdits.get(id)?.photo ?? avatarFor(v.title),
           lastActive: new Date(Date.now() - 3600_000).toISOString(),
           lifecycle,
-          recent,
+          ...(v.lifecycle?.source === "dlnaGuest"
+            ? {}
+            : { profilePinRequired: profilePINs.has(id) }),
+          recent: clearedProfileHistory.has(id) ? [] : recent,
         });
       }
       if (seg[2] === "taste" && !seg[3] && method === "GET") return json(taste(id));
@@ -9676,6 +10469,44 @@ export function createFakeServer(opts: FakeOptions = {}) {
         !Array.isArray(body)
           ? { ...(prev as Record<string, unknown>), ...(body as Record<string, unknown>) }
           : body;
+      if (key === "cache" && (value as EtherConfig["cache"]).nasShare) {
+        const cache = value as EtherConfig["cache"];
+        const message =
+          opts.nasError === "password"
+            ? "The NAS rejected that username or password."
+            : opts.nasError === "unreachable"
+              ? "Can't reach the NAS at nas."
+              : "";
+        if (message) {
+          return json(
+            {
+              error: {
+                code: "validation",
+                message: "configuration is invalid",
+                fields: [{ field: "cache.nasShare", message }],
+              },
+            },
+            400,
+          );
+        }
+        if (cache.password) cache.password = "••••";
+      }
+      if (
+        key === "cache" &&
+        opts.windowsCache &&
+        /^[zZ]:/.test((value as EtherConfig["cache"]).dir)
+      ) {
+        return json(
+          {
+            error: {
+              code: "validation",
+              message: "configuration is invalid",
+              fields: [{ field: "cache.dir", message: windowsMappedCacheError }],
+            },
+          },
+          400,
+        );
+      }
       if (
         key === "plex" &&
         body !== null &&
@@ -9810,7 +10641,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
       if (method === "POST" && sub === "link/plex")
         return json({ handle: "link1", code: "ABCD", authUrl: "https://plex.example/auth" });
       if (method === "POST" && sub === "link/plex/link1") return json({ done: true });
-      if (method === "GET" && sub === "") return json({ id: 1, username: "alice", title: "Alice" });
+      if (method === "GET" && sub === "") {
+        const id = opts.household === "parent" ? 2 : 1;
+        return json({
+          id,
+          username: "alice",
+          title: profileEdits.get(id)?.name ?? (id === 2 ? "Sam Rivera" : "Alice"),
+        });
+      }
       if (method === "POST" && sub === "quickconnect") {
         const code = String((body as { code?: string } | null)?.code ?? "");
         if (code === "EXPIRED") return err(400, "expired", "code expired");
@@ -10049,6 +10887,7 @@ function mockSystemLoad(now: number): SystemLoad {
     return {
       at: new Date(t).toISOString(),
       cpu: wave(t, 90_000, 8, 42),
+      memTotal: 24 * 2 ** 30,
       memUsed: wave(t, 240_000, 9.1, 10.4) * 2 ** 30,
       netRxBps: wave(t, 60_000, 1.5e6, 9e6),
       netTxBps: wave(t, 75_000, 0.8e6, 4.5e6),

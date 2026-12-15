@@ -30,6 +30,12 @@ type CatalogSchedule interface {
 	ScheduledEpisodes(context.Context, RatingKey) ([]Title, error)
 }
 
+// GatedEpisodeCatalog identifies aired episodes that can be shown as metadata
+// while they wait for release evidence. Callers still authorize the viewer.
+type GatedEpisodeCatalog interface {
+	GatedEpisodes(context.Context, []Title) []Title
+}
+
 // CachedTitleSource is the optional capability reading titles already in
 // the local cache, without discovery.
 type CachedTitleSource interface {
@@ -86,6 +92,19 @@ type LibraryDiscoveryVisibilityCatalog interface {
 // SearchListDetailsCatalog enriches search results with list-level details in batch.
 type SearchListDetailsCatalog interface {
 	SearchListDetails(context.Context, []Title) ([]Title, error)
+}
+
+// LocalSearchMembershipCatalog finds indexed title matches in the requested
+// local catalogue sources. Callers must apply viewer and library policy
+// before exposing the titles.
+type LocalSearchMembershipCatalog interface {
+	LocalSearchMemberships(context.Context, string, []string, int) (map[string]map[RatingKey]float64, error)
+}
+
+// LocalFileAddedTimesCatalog reads file-added timestamps for title keys
+// within the requested local library.
+type LocalFileAddedTimesCatalog interface {
+	LocalFileAddedTimes(context.Context, LibraryID, []RatingKey) (map[RatingKey]int64, error)
 }
 
 // PeopleTitlesCatalog resolves titles credited to people matching query for a viewer.

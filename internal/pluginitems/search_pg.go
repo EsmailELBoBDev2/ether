@@ -5,14 +5,17 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []string, limit int) (BrowsePage, error) {
-	tsQuery := buildPostgresTSQuery(tokens)
+	unicodeQuery := !store.IsASCII(q.Query)
+	queryExpr := postgresTSQueryExpr(unicodeQuery)
+	tsQuery := postgresSearchTerms(tokens, "", unicodeQuery)
 
 	var where strings.Builder
 	args := []any{int64(q.LibraryID), tsQuery}
-	where.WriteString(`i.library_id = ? AND i.search_tsv @@ to_tsquery('simple', ?)`)
+	where.WriteString(`i.library_id = ? AND i.search_tsv @@ ` + queryExpr)
 	if len(q.Levels) > 0 {
 		placeholders := make([]string, len(q.Levels))
 		for idx, lv := range q.Levels {
@@ -45,6 +48,7 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 	if viewerID <= 0 {
 		viewerID = core.CatalogViewerID(ctx)
 	}
+	appendWatchedFilter(&where, &args, q.Watched, viewerID, false)
 	if err := s.appendVisibilityForViewer(ctx, &where, &args, q.LibraryID, q.Policy, q.Hidden, viewerID); err != nil {
 		return BrowsePage{}, err
 	}
@@ -64,44 +68,35 @@ func (s *Service) searchPostgres(ctx context.Context, q SearchQuery, tokens []st
 		matchArg++
 	}
 
+	order, err := s.resolveSearchOrder(ctx, q, viewerID)
+	if err != nil {
+		return BrowsePage{}, err
+	}
 	exactTitle, exactSort, prefixTitle, prefixSort := searchTitleTierArgs(q.Query)
-	querySQL := `SELECT ` + prefixedItemCols("i.") + `
-FROM ` + from + `
-WHERE ` + where.String() + `
-ORDER BY
-	CASE
-		WHEN LOWER(i.title) = ? OR i.sort_title = ? THEN 0
-		WHEN LOWER(i.title) LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\' THEN 1
+	titleFold := "LOWER(i.title)"
+	if unicodeQuery {
+		titleFold = `COALESCE(i.title_fold,ether_search_lower(normalize(i.title,NFC)))`
+	}
+	exact := `(` + titleFold + ` = ? OR i.sort_title = ?)`
+	prefix := `(` + titleFold + ` LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\')`
+	relevanceSQL := `	CASE
+		WHEN ` + exact + ` THEN 0
+		WHEN ` + prefix + ` THEN 1
 		ELSE 2
 	END ASC,
 	CASE
-		WHEN LOWER(i.title) = ? OR i.sort_title = ? OR LOWER(i.title) LIKE ? ESCAPE '\' OR i.sort_title LIKE ? ESCAPE '\' THEN i.rating
+		WHEN ` + exact + ` OR ` + prefix + ` THEN i.rating
 		ELSE 0
 	END DESC,
-	ts_rank(i.search_tsv, to_tsquery('simple', ?)) DESC,
+	ts_rank(i.search_tsv, ` + queryExpr + `) DESC,
 	i.rating DESC,
 	i.sort_title ASC,
-	i.item_ref ASC
-LIMIT ?`
-	qArgs := append(append([]any(nil), args...), exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort, tsQuery, limit+1)
-	var titleMatch string
+	i.item_ref ASC`
+	relevanceArgs := []any{exactTitle, exactSort, prefixTitle, prefixSort, exactTitle, exactSort, prefixTitle, prefixSort, tsQuery}
+	var titleMatch, otherMatch string
 	if len(tokens) > 1 {
-		titleMatch = buildPostgresTitleTSQuery(tokens)
+		titleMatch = postgresSearchTerms(tokens, "A", unicodeQuery)
+		otherMatch = "(" + tsQuery + ") & !(" + titleMatch + ")"
 	}
-	items, err := s.searchItemWindow(ctx, querySQL, qArgs, matchArg, titleMatch, limit)
-	if err != nil {
-		return BrowsePage{}, err
-	}
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
-	}
-
-	total, totalExact, err := s.resolveSearchTotal(ctx, q,
-		`SELECT COUNT(*) FROM `+from+` WHERE `+where.String(),
-		where.String(), args, hasMore, len(items))
-	if err != nil {
-		return BrowsePage{}, err
-	}
-	return BrowsePage{Items: items, Total: total, TotalExact: totalExact && q.CollectionID == 0}, nil
+	return s.pageSearch(ctx, q, limit, order, from, where.String(), args, matchArg, titleMatch, otherMatch, relevanceSQL, relevanceArgs)
 }

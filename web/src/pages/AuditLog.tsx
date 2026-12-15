@@ -2,8 +2,7 @@ import {
   Badge,
   Button,
   EmptyState,
-  ListNavProvider,
-  SearchInput,
+  Input,
   Table,
   TableBody,
   TableCell,
@@ -11,17 +10,25 @@ import {
   TableHeader,
   TableRow,
 } from "@braedonsaunders/appkit-ui";
-import { RefreshCw, ShieldCheck } from "lucide-react";
+import { RefreshCw, Search, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { Drawer } from "../components/Drawer";
 import { ToolbarMultiPicker } from "../components/ToolbarPicker";
 import { ErrorPanel, LoadingRows } from "../components/feedback";
 import { getLocale, t, tn } from "../i18n";
 import { api } from "../lib/api";
 import type { AuditLogEntry, AuditLogPage } from "../lib/types";
+import { useUrlSearchDraft } from "../lib/useUrlSearchDraft";
 
 const PAGE = 50;
+
+type AuditPageState = {
+  key: string;
+  page: AuditLogPage | null;
+  pending: boolean;
+  error: unknown;
+};
 
 /** The name a category goes by in the filter; unknown ones show as stored. */
 export function categoryLabel(category: string): string {
@@ -60,73 +67,103 @@ function methodVariant(action: string): "destructive" | "warning" | "info" | "se
  * stored, and event payloads have their secret fields masked.
  */
 export default function AuditLog() {
-  const { pathname, search } = useLocation();
-  const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const query = params.get("q")?.trim() ?? "";
+  const [params, setParams] = useSearchParams();
+  const urlQuery = params.get("q") ?? "";
+  const query = urlQuery.trim();
+  const [searchDraft, setSearchDraft] = useUrlSearchDraft(
+    urlQuery,
+    (value, options) => {
+      const next = new URLSearchParams(params);
+      next.delete("page");
+      if (value) next.set("q", value);
+      else next.delete("q");
+      setParams(next, options);
+    },
+    250,
+  );
   const [categories, setCategories] = useState<string[]>([]);
   const category = categories.join(",");
-  const [page, setPage] = useState<AuditLogPage | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const key = JSON.stringify([query, category]);
+  const [state, setState] = useState<AuditPageState | null>(null);
+  const [categoryOptions, setCategoryOptions] = useState<AuditLogPage["categories"]>([]);
   const [open, setOpen] = useState<AuditLogEntry | null>(null);
-  const request = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const active = state?.key === key ? state : null;
+  const page = active?.page;
+  const error = active?.error;
+  const hasMore = Boolean(page?.nextCursor || page?.next);
 
-  const load = useCallback(async () => {
-    const id = ++request.current;
-    try {
-      const next = await api.auditlog({ q: query, category, limit: PAGE });
-      if (id !== request.current) return;
-      setPage(next);
-      setError(null);
-    } catch (e) {
-      if (id === request.current) setError(e);
-    }
-  }, [query, category]);
+  const load = useCallback(
+    async (appendTo: AuditLogPage | null = null) => {
+      if (appendTo && request.current) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      setState({ key, page: appendTo, pending: true, error: null });
+      try {
+        const cursor = appendTo?.nextCursor;
+        const before = cursor ? undefined : appendTo?.next;
+        const next = await api.auditlog(
+          { q: query, category, cursor, before, limit: PAGE },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const page = appendTo ? { ...next, entries: [...appendTo.entries, ...next.entries] } : next;
+        setState({ key, page, pending: false, error: null });
+        setCategoryOptions(next.categories);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setState({ key, page: appendTo, pending: false, error });
+      } finally {
+        if (request.current === controller) request.current = null;
+      }
+    },
+    [key, query, category],
+  );
 
   useEffect(() => {
     void load();
+    return () => request.current?.abort();
   }, [load]);
 
-  const more = async () => {
-    if (!page?.next) return;
-    const id = request.current;
-    setLoadingMore(true);
-    try {
-      const next = await api.auditlog({ q: query, category, before: page.next, limit: PAGE });
-      if (id !== request.current) return;
-      setPage({ ...next, entries: [...page.entries, ...next.entries] });
-    } catch (e) {
-      setError(e);
-    } finally {
-      setLoadingMore(false);
-    }
+  const more = () => {
+    if (page && hasMore && !active?.pending) void load(page);
   };
 
   return (
-    <section aria-label={t("Audit log")} className="space-y-4">
-      <div className="flex items-center gap-2">
-        <ListNavProvider
-          value={{
-            pathname,
-            search: search.slice(1),
-            replace: (href) => navigate(href, { replace: true, preventScrollReset: true }),
-            push: (href) => navigate(href, { preventScrollReset: true }),
-          }}
-        >
-          <SearchInput
-            className="relative min-w-0 flex-1 sm:max-w-sm"
-            placeholder={t("Search the audit log…")}
-            searchLabel={t("Search the audit log")}
-            clearLabel={t("Clear search")}
+    <section aria-label={t("Audit log")} className="mx-auto w-full max-w-7xl space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-40 flex-1 sm:max-w-sm">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-2 text-fg-subtle"
+            size={16}
+            aria-hidden
           />
-        </ListNavProvider>
+          <Input
+            type="search"
+            className="h-8 pl-9 pr-9 [&::-webkit-search-cancel-button]:hidden"
+            placeholder={t("Search the audit log…")}
+            aria-label={t("Search the audit log")}
+            value={searchDraft}
+            onChange={(event) => setSearchDraft(event.currentTarget.value)}
+          />
+          {searchDraft && (
+            <button
+              type="button"
+              className="absolute right-2.5 top-2 text-fg-subtle hover:text-fg-muted"
+              aria-label={t("Clear search")}
+              onClick={() => setSearchDraft("")}
+            >
+              <X size={16} aria-hidden />
+            </button>
+          )}
+        </div>
         <div className="ms-auto flex shrink-0 items-center gap-2">
           <ToolbarMultiPicker
             label={t("Category")}
             value={categories}
             onChange={setCategories}
-            options={(page?.categories ?? []).map((c) => ({
+            options={categoryOptions.map((c) => ({
               value: c.category,
               label: categoryLabel(c.category),
               meta: (
@@ -149,10 +186,12 @@ export default function AuditLog() {
         </div>
       </div>
 
-      {error ? (
-        <ErrorPanel error={error} onRetry={() => void load()} />
-      ) : !page ? (
-        <LoadingRows rows={6} />
+      {!page ? (
+        error ? (
+          <ErrorPanel error={error} onRetry={() => void load()} />
+        ) : (
+          <LoadingRows rows={6} />
+        )
       ) : page.entries.length === 0 ? (
         <EmptyState icon={<ShieldCheck />} title={t("Nothing in the audit log matches")} />
       ) : (
@@ -173,9 +212,11 @@ export default function AuditLog() {
         </Table>
       )}
 
-      {page?.next ? (
+      {page && error ? <ErrorPanel error={error} /> : null}
+
+      {hasMore ? (
         <div className="flex justify-center">
-          <Button variant="outline" size="sm" disabled={loadingMore} onClick={() => void more()}>
+          <Button variant="outline" size="sm" disabled={active?.pending} onClick={more}>
             {t("Load more")}
           </Button>
         </div>
@@ -190,10 +231,11 @@ export default function AuditLog() {
         title={open ? entryLabel(open) : undefined}
         description={open ? categoryLabel(open.category) : undefined}
         documentTitle={open ? entryLabel(open) : undefined}
+        panelClassName="[&>header]:ps-[max(1.5rem,calc((100%-48rem)/2))]"
       >
         {open ? (
-          <div className="space-y-4">
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
+          <div className="mx-auto w-full max-w-3xl space-y-5">
+            <dl className="grid grid-cols-[minmax(0,6rem)_minmax(0,1fr)] gap-x-4 gap-y-3 text-sm sm:grid-cols-[minmax(0,8rem)_minmax(0,1fr)]">
               <dt className="text-fg-muted">{t("Time")}</dt>
               <dd>
                 <EntryTime entry={open} full />
@@ -222,7 +264,7 @@ export default function AuditLog() {
             {open.details ? (
               <section className="space-y-2">
                 <h3 className="text-sm font-medium">{t("Details")}</h3>
-                <pre className="overflow-auto rounded-md bg-bg-subtle p-3 font-mono text-xs text-fg">
+                <pre className="rounded-md bg-bg-subtle p-4 font-mono text-xs wrap-anywhere whitespace-pre-wrap text-fg">
                   {JSON.stringify(open.details, null, 2)}
                 </pre>
               </section>

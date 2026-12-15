@@ -48,32 +48,61 @@ export function AppProvider({
   const [dashboardError, setDashboardError] = useState<unknown>(null);
   const [live, setLive] = useState(0);
   const inflight = useRef(false);
+  const refreshQueued = useRef(false);
+  const publication = useRef(0);
+  const snapshot = useRef<DashboardData | null>(null);
+
+  const publishDashboard = useCallback((data: DashboardData) => {
+    const previous = snapshot.current;
+    if (
+      data.dashboardGeneration &&
+      data.dashboardGeneration === previous?.dashboardGeneration &&
+      (data.dashboardRevision ?? 0) < (previous.dashboardRevision ?? 0)
+    ) {
+      return false;
+    }
+    snapshot.current = data;
+    setDashboard(data);
+    setDashboardError(null);
+    return true;
+  }, []);
 
   const refreshDashboard = useCallback(async () => {
     if (inflight.current) return;
     inflight.current = true;
     try {
-      setDashboard(await api.dashboard());
-      setDashboardError(null);
-    } catch (e) {
-      setDashboardError(e);
+      do {
+        refreshQueued.current = false;
+        const generation = publication.current;
+        try {
+          const data = await api.dashboard();
+          if (generation === publication.current) publishDashboard(data);
+        } catch (e) {
+          if (generation === publication.current) setDashboardError(e);
+        }
+      } while (refreshQueued.current);
     } finally {
+      // This request still owns the slot even if a push superseded its result.
       inflight.current = false;
     }
-  }, []);
+  }, [publishDashboard]);
 
   useEffect(() => {
     void refreshDashboard();
   }, [refreshDashboard]);
-  // Push updates arrive over the console stream; polling is only the safety
-  // net. A pushed payload replaces state directly, so a change lands within
-  // a second instead of waiting for the next tick.
+  useStreamEvent("stream.reset", () => {
+    publication.current += 1;
+    if (inflight.current) {
+      refreshQueued.current = true;
+    } else {
+      void refreshDashboard();
+    }
+  });
   useStreamEvent<DashboardData>("dashboard", (event) => {
     const data = event.data;
     if (data && typeof data === "object" && "sections" in data && "names" in data) {
-      inflight.current = false;
-      setDashboard(data);
-      setDashboardError(null);
+      if (!publishDashboard(data)) return;
+      publication.current += 1;
       if (
         (typeof data.setupComplete === "boolean" && data.setupComplete !== boot.setupComplete) ||
         (typeof data.serverName === "string" && data.serverName !== boot.serverName)

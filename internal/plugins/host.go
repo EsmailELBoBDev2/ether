@@ -319,6 +319,51 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 	return false
 }
 
+// ArtworkNetworkPolicy authorizes artwork fetches and their redirects for a
+// plugin. Granted hosts use the plugin's trusted local/operator transport;
+// public artwork origins and public CDN redirects (for example Cover Art
+// Archive -> archive.org -> *.archive.org or Deezer API -> dzcdn.net) use the
+// public-only transport so private/local hosts always require an explicit grant.
+func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL string) (string, func(context.Context, *url.URL) (context.Context, error), error) {
+	h := &host{m: m, plugin: pluginID}
+	r, g, err := h.record(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if r.Shadow || g.revoked("network") {
+		return "", nil, ErrPermissionDenied
+	}
+	var network []string
+	var operator bool
+	var trusted []string
+	if r.Manifest.Ether != nil {
+		network = r.Manifest.Ether.Permissions.Network
+		operator = DeclaresOperatorHosts(r.Manifest)
+		trusted = trustedFetchHosts(r.Manifest, g)
+	}
+	scope, err := json.Marshal([][]string{{pluginID}, network, g.LocalHosts, g.OperatorHosts})
+	if err != nil {
+		return "", nil, err
+	}
+	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
+		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil {
+			return ctx, ErrPermissionDenied
+		}
+		ctx = safefetch.WithoutMediaURLPolicy(ctx)
+		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+		if networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u)) {
+			return safefetch.WithTrustedHosts(ctx, trusted), nil
+		}
+		// Ungranted local/LAN/IP hosts are refused immediately; public artwork
+		// origins and public CDN redirects use the public-only transport, which
+		// still blocks private and non-public IPs at DNS and dial time.
+		if IsLocalNetworkHost(u.Hostname()) {
+			return ctx, ErrPermissionDenied
+		}
+		return safefetch.WithTrustedHosts(ctx, nil), nil
+	}, nil
+}
+
 type liveStreamNetworkError struct {
 	Host string
 }

@@ -38,6 +38,15 @@ func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
 	f.from, f.reason = hw, reason
 }
 
+// rejectFor excludes hw for this session and records the runtime failure on m,
+// notifying capability listeners immediately if WorkingHardwareEncoder flipped.
+func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string) {
+	f.reject(hw, reason)
+	if m != nil && m.recordHardwareFailure(hw) {
+		go m.notifyChange()
+	}
+}
+
 func (f *hardwareFailover) emit(m *Manager, session string, preferred, selected core.HWAccel, encoder string) {
 	from, reason := f.from, f.reason
 	f.from, f.reason = core.HWAccel{}, ""
@@ -94,10 +103,10 @@ func (m *Manager) hardwareAvailable(c Command) bool {
 }
 
 func (m *Manager) selectRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState)) (*hardwareState, runSpec) {
-	return m.pickRunHardware(root, original, failed, session, prepare, nil)
+	return m.pickRunHardware(root, original, failed, session, prepare, nil, nil)
 }
 
-func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool) (*hardwareState, runSpec) {
+func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed map[hardwareRoute]bool, session string, prepare func(*runSpec, *hardwareState), contended *bool, allow func(runSpec, Command) bool) (*hardwareState, runSpec) {
 	if !original.Decision.EncodesVideo(original.Info) {
 		return root, original
 	}
@@ -187,14 +196,21 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 			available = m.hardwareAvailable(cmd)
 		}
 		if available {
-			return st, spec
+			if allow == nil || allow(spec, cmd) {
+				return st, spec
+			}
+			skip(st, "measured speed below real time")
+			continue
 		}
 		skip(st, "device is busy or cooling down")
 		if !spec.startupAVCHybrid() && st == root && cmd.hardwareLoad.amdUHDDecode {
 			cmd.hardwareLoad.amdUHDDecode = false
 			spec.SoftwareDecode = true
 			if m.hardwareAvailable(cmd) && graphFailure(spec) == nil {
-				hybrid = &spec
+				cmd = continuationCommand(spec)
+				if allow == nil || allow(spec, cmd) {
+					hybrid = &spec
+				}
 			}
 		}
 	}

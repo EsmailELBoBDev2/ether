@@ -44,6 +44,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/wasm"
 	"github.com/braedonsaunders/ether/internal/screens"
 	"github.com/braedonsaunders/ether/internal/state"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // pluginRuntime is the plugin host and its adapters.
@@ -171,8 +172,8 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 					}
 				}
 				if a.load != nil {
-					s := a.load.Snapshot()
-					if s.Current != nil && (s.Current.CPU > 85 || (s.Current.GPU != nil && *s.Current.GPU > 85)) {
+					cpu, gpu := a.load.CurrentLoad()
+					if cpu.Above(85) || gpu.Above(85) {
 						return true
 					}
 				}
@@ -182,13 +183,6 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			return busyValue
 		},
 		OnAirContent: a.pluginContent,
-		ImportStylePack: func(ctx context.Context, id string, files map[string][]byte) error {
-			if a.onair == nil {
-				return fmt.Errorf("On Air is unavailable")
-			}
-			_, err := a.onair.ImportStyleFiles(ctx, id, files)
-			return err
-		},
 		StageStyleUpdate: func(ctx context.Context, id string, files map[string][]byte) (func(context.Context, *sql.Tx) error, func(), error) {
 			if a.onair == nil {
 				return nil, nil, fmt.Errorf("On Air is unavailable")
@@ -471,7 +465,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		}
 		return out, nil
 	})
-	mgr.OnRemove(func(ctx context.Context, id string) {
+	mgr.OnUninstall(func(ctx context.Context, id string) {
 		if err := a.collections.RemoveEtherRowPlugin(ctx, id); err != nil {
 			a.log.Warn("collections: remove plugin row collections", "err", err)
 		}
@@ -528,8 +522,9 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	blobs := a.mediaFiles
 
 	kindCatalog := adapters.AttachKindCatalog(runCtx, adapters.KindCatalogDeps{
-		Background:  &a.background,
-		ScheduleNow: schedules.localNow,
+		Background:       &a.background,
+		ScheduleNow:      schedules.localNow,
+		CachedAudioProbe: a.playback.CachedItemProbe,
 		TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
 			if lib.IsPluginBacked() {
 				members, err := a.pluginTitlesInLibrary(ctx, lib, []core.RatingKey{key}, true)
@@ -601,8 +596,16 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 			_, err := a.pluginPlayableTitle(ctx, kindCatalog, viewer, key)
 			return err
 		},
-		ProbeCache:    a.playback,
-		ProbeStream:   probeStream,
+		ProbeCache:  a.playback,
+		ProbeStream: probeStream,
+		FFmpegPath: func() string {
+			if a.transcoder != nil {
+				return a.transcoder.FFmpegPath()
+			}
+			cfg := a.cfg.Read().Transcode
+			path, _, _ := transcode.FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+			return path
+		},
 		Logger:        a.log.With("component", "kind-resolver"),
 		PreparingWait: adapters.DefaultKindPreparingWait,
 	})
@@ -662,6 +665,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		StreamURL:        a.adapterStreamURL(adapterTickets),
 		StreamPartURL:    a.adapterStreamPartURL(adapterTickets),
 		StreamURLOptions: a.adapterStreamURLOptions(adapterTickets),
+		ReportPlayback:   a.reportAdapterPlayback,
 		MediaProbe:       kindResolver.ProbeMedia,
 	})
 	mgr.SetKindViewerState(adapterViewerState{app: a})
@@ -752,7 +756,7 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 	})
 	// Removing a plugin removes the drafts it was installed from.
 	if studioSvc != nil {
-		mgr.OnRemove(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
+		mgr.OnUninstall(func(ctx context.Context, id string) { studioSvc.ForgetPlugin(ctx, id) })
 	}
 
 	// Event sources (SPEC §5.7): playback, watch state and notifications.
@@ -890,14 +894,15 @@ func (a *App) pluginHandlers(m map[string]http.Handler) {
 		}
 		m["plugins"] = h
 		if a.pluginsRT.subtitleProbe != nil {
-			tests := a.pluginsRT.subtitleProbe.Handler()
-			m["plugin-tests"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				access, ok := admin.RequestAccess(r.Context())
-				if !ok || !access.Owner {
-					http.Error(w, "owner authentication required", http.StatusUnauthorized)
-					return
-				}
-				tests.ServeHTTP(w, r)
+			m["plugin-tests"] = route.Wrap(a.pluginsRT.subtitleProbe.Handler(), func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					access, ok := admin.RequestAccess(r.Context())
+					if !ok || !access.Owner {
+						http.Error(w, "owner authentication required", http.StatusUnauthorized)
+						return
+					}
+					next.ServeHTTP(w, r)
+				})
 			})
 		}
 	}

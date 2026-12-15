@@ -38,6 +38,10 @@ type playlistQueueWindowReader interface {
 	QueueWindow(context.Context, int64, frontend.RatingKey, frontend.RatingKey, int) (*frontend.Playlist, int, int, error)
 }
 
+type playlistQueueShuffleReader interface {
+	ShuffleQueueWindow(context.Context, int64, frontend.RatingKey, frontend.RatingKey, uint64, int) (*frontend.Playlist, []int, int, error)
+}
+
 func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	// URI expansion and visibility reads also repeat viewer and show facts.
 	r = r.WithContext(reqmemo.With(r.Context()))
@@ -74,6 +78,8 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	var plKey frontend.RatingKey
 	var plTitle string
 	var playlistBefore, playlistAfter int
+	var shuffleSeed uint64
+	var shuffleOrder []int
 	uri := q.Get("uri")
 	playlistID := q.Get("playlistID")
 	if playlistID == "" && uri != "" {
@@ -91,7 +97,17 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var pl *frontend.Playlist
-		if load, ok := s.playlists().(playlistQueueWindowReader); ok && k.Kind() == frontend.KindPlaylist {
+		if shuffle && k.Kind() == frontend.KindPlaylist {
+			shuffleSeed = rand.Uint64()
+			if load, ok := s.playlists().(playlistQueueShuffleReader); ok {
+				pl, shuffleOrder, playlistAfter, err = load.ShuffleQueueWindow(ctx, pr.User.ID, k, start, shuffleSeed, maxExpand)
+			} else {
+				pl, err = s.queuePlaylist(ctx, pr, k)
+				if err == nil && pl.SmartURI == "" {
+					pl, shuffleOrder, playlistAfter, err = frontend.ShufflePlaylistWindow(pl, start, shuffleSeed, maxExpand)
+				}
+			}
+		} else if load, ok := s.playlists().(playlistQueueWindowReader); ok && k.Kind() == frontend.KindPlaylist {
 			pl, playlistBefore, playlistAfter, err = load.QueueWindow(ctx, pr.User.ID, k, start, maxExpand)
 		} else {
 			pl, err = s.queuePlaylist(ctx, pr, k)
@@ -139,6 +155,22 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeHTTPError(w, http.StatusBadRequest)
 		return
+	}
+
+	if q.Get("type") != "video" && len(keys) > 0 {
+		if path, err := uriPath(uri); err == nil {
+			key := keyFromPath(path)
+			if key.IsPluginKey() && (start == 0 || start == key) {
+				if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, key); err == nil && s.isSpokenAlbum(ctx, book) {
+					start = keys[0]
+					if !shuffle && q.Get("resume") != "0" && q.Get("viewOffset") != "0" {
+						if resumed := s.spokenResumeKey(ctx, pr, book, keys); resumed != 0 {
+							start = resumed
+						}
+					}
+				}
+			}
+		}
 	}
 
 	startIdx := 0
@@ -236,7 +268,9 @@ func (s *Server) handlePlayQueueCreate(w http.ResponseWriter, r *http.Request) {
 		if prefixAt >= 0 {
 			p.Selected = prefixAt // playback starts with the first trailer
 		}
-		if shuffle && len(p.Items) > 0 {
+		if len(shuffleOrder) > 1 {
+			p.StartPlaylistShuffle(shuffleSeed, shuffleOrder)
+		} else if shuffle && len(p.Items) > 0 {
 			// Creation chooses a new starting item. The shared shuffle keeps
 			// the selection fixed for shuffling an already playing queue.
 			p.Selected = rand.IntN(len(p.Items))
@@ -412,6 +446,20 @@ func (s *Server) expandQueueURIAt(ctx context.Context, pr *Request, uri string, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if continuous && len(keys) == 1 && keys[0].IsPluginKey() {
+		if track, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, keys[0]); err == nil &&
+			track != nil && spokenAudioClass(track.MediaClass) && track.ParentKey != 0 && track.ParentKey != track.Key {
+			if book, err := s.kindItem(frontend.WithNoContainerExpand(ctx), pr, track.ParentKey); err == nil && s.isSpokenAlbum(ctx, book) {
+				if chapters, err := s.expandKey(ctx, pr, book.Key); err == nil {
+					for i, key := range chapters {
+						if key == track.Key {
+							return chapters[i:], nil
+						}
+					}
+				}
+			}
+		}
 	}
 	if !continuous || len(keys) != 1 || keys[0].Kind() != frontend.KindEpisode {
 		return keys, nil
@@ -646,7 +694,7 @@ func (s *Server) handlePlayQueueMutate(op string) http.HandlerFunc {
 				p.Selected = 0
 				p.BaseOffset = 0
 				p.TailCount = 0
-				p.Original, p.Shuffled = nil, false
+				p.Original, p.Shuffled, p.ShuffleSeed = nil, false, 0
 				p.ReanchorAdded()
 				p.Version++
 			case "remove":
@@ -784,7 +832,14 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	ctx = s.withSeriesRows(ctx, pr.User, titles)
 	byKey := make(map[frontend.RatingKey]*frontend.Title, len(titles))
 	for i := range titles {
-		byKey[titles[i].Key] = &titles[i]
+		t := &titles[i]
+		// A flat single-file album shares its key with the playable child.
+		// Queue rows must describe that child so music clients can open it.
+		if s.isSpokenAlbum(ctx, t) && t.ChildCount <= 1 && isPlayable(t.Type) {
+			t.SelfChild = true
+			t.ParentKey, t.ParentTitle = t.Key, t.Title
+		}
+		byKey[t.Key] = t
 	}
 	state := s.stateFor(ctx, pr, titles)
 
@@ -810,7 +865,11 @@ func (s *Server) writePlayQueue(w http.ResponseWriter, r *http.Request, pq playQ
 	// A plugin item is prepared by its own resolver when the client asks for
 	// the playback decision; the catalogue warm-up below does not apply to it.
 	if targetTitle, ok := byKey[targetItem.Key]; ok && !s.isExpKindKey(targetItem.Key) && !pr.queueSourceFailed {
-		if !(playIntent && s.probePlayIntent(ctx, pr, targetTitle, targetItem.ID)) {
+		probeCtx := ctx
+		if r.Method == http.MethodPost || q.Get("own") == "1" {
+			probeCtx = frontend.WithExplicitPlay(ctx)
+		}
+		if !(playIntent && s.probePlayIntent(probeCtx, pr, targetTitle, targetItem.ID)) {
 			if pr != nil && pr.detailWaitUntil.IsZero() {
 				startDetailPageWait(pr)
 			}

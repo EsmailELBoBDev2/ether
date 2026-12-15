@@ -62,7 +62,7 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		body = s.archivePlaylistLocked()
 	} else if growing && s.archiveInput && s.plan != nil {
 		listed := s.listedLocked(0)
-		body = planPlaylist(s.plan, s.container, s.segName, s.playlistBoundaryLocked(0), true, listed == s.total, listed, false)
+		body = planPlaylist(s.plan, s.plan.TargetDuration(), s.container, s.segName, s.playlistBoundaryLocked(0), true, listed == s.total, listed, false)
 	} else {
 		body = s.renderPlaylistLocked(0)
 	}
@@ -129,14 +129,29 @@ func (s *Session) renderPlaylistLocked(t int) []byte {
 	if s.total > 0 {
 		if t == 0 {
 			if s.playlist == nil {
-				s.playlist = planPlaylist(s.plan, s.container, s.segName, boundary, false, true, 0, independent)
+				s.playlist = planPlaylist(s.plan, s.vodTargetDurationLocked(), s.container, s.segName, boundary, false, true, 0, independent)
 			}
 			return s.playlist
 		}
-		return planPlaylist(s.plan, s.container, s.segName, boundary, false, true, 0, independent)
+		return planPlaylist(s.plan, s.vodTargetDurationLocked(), s.container, s.segName, boundary, false, true, 0, independent)
 	}
 	// Unknown duration: list the contiguous completed prefix.
-	return planPlaylist(s.plan, s.container, s.segName, boundary, true, s.endSeg >= 0, s.listedLocked(t), independent)
+	return planPlaylist(s.plan, s.plan.TargetDuration(), s.container, s.segName, boundary, true, s.endSeg >= 0, s.listedLocked(t), independent)
+}
+
+func (s *Session) vodTargetDurationLocked() time.Duration {
+	if s.vodTarget != 0 {
+		return s.vodTarget
+	}
+	target := s.plan.TargetDuration()
+	if s.adaptiveHLS && len(s.rungs) > 1 && s.container == ContainerFMP4 {
+		// AVPlayer can cancel a request with no data after one target duration.
+		// Allow time for a cold encoder even for init and byte-range requests,
+		// where HTTP must wait for the published file before sending a body.
+		target = max(target, 10*time.Second)
+	}
+	s.vodTarget = target
+	return target
 }
 
 func (s *Session) playlistBoundaryLocked(t int) playlistBoundary {
@@ -185,6 +200,11 @@ func (s *Session) livePlaylistLocked(t int) []byte {
 		return nil
 	}
 	target := s.liveTarget
+	if s.retainsOwnedFMP4CopyCuts() {
+		for n := first; n < listed; n++ {
+			target = max(target, time.Duration(math.Ceil(s.liveDurationLocked(t, n).Seconds()))*time.Second)
+		}
+	}
 	var b bytes.Buffer
 	version := 3
 	if hasInitSegment(s.container) {
@@ -301,13 +321,18 @@ type runPlan struct {
 	mode      SegMode
 	planEnd   int // exclusive; -1 = to the end (or unknown)
 	rate      rateControl
+	budgeted  bool
 }
 
 // runPlanLocked resolves the plan at seg into a run: decision (primary
 // decision, fast-start or clamp variant, or the wanted rung's), segment
 // length for ffmpeg's muxer and the segment where the mode changes.
 func (s *Session) runPlanLocked(seg int) runPlan {
-	rp := runPlan{decision: s.trackDecisionLocked(s.wantTrack), hlsDur: s.segDur, planEnd: -1, rate: s.vbvRateLocked(s.wantTrack)}
+	return s.trackRatePlanLocked(s.wantTrack, s.decision, s.budgetCapKbps, s.budgetRung, seg).runPlan
+}
+
+func (s *Session) segmentRunPlanLocked(seg, requestedTrack, resolvedTrack int, decision core.Decision, capped bool) runPlan {
+	rp := runPlan{decision: decision, hlsDur: s.segDur, planEnd: -1}
 	if s.sourceLimitKbps > 0 && s.info.Video() != nil {
 		rp.decision = sourceLimitedDecision(rp.decision, s.info, s.sourceLimitPicture)
 		rp.mode = ModeTranscode
@@ -323,7 +348,7 @@ func (s *Session) runPlanLocked(seg int) runPlan {
 		return rp
 	}
 
-	if s.wantTrack != 0 {
+	if requestedTrack != 0 {
 		// The media playlist already commits every rendition to the base clock.
 		// A lower rung must cut the same 2s startup slots before the 4s steady
 		// slots, rather than labelling four seconds of media as a two-second slot.
@@ -337,7 +362,7 @@ func (s *Session) runPlanLocked(seg int) runPlan {
 	}
 	rp.mode = s.plan.ModeAt(seg)
 	rp.planEnd = s.plan.NextChange(seg)
-	if rp.mode == ModeCopy && s.budgetCapKbps > 0 && s.container == ContainerMPEGTS && s.budgetRung > 0 {
+	if rp.mode == ModeCopy && resolvedTrack != requestedTrack {
 		rp.mode = ModeTranscode
 	}
 	switch rp.mode {
@@ -345,12 +370,18 @@ func (s *Session) runPlanLocked(seg int) runPlan {
 		rp.fastStart = true
 		rp.hlsDur = s.plan.Dur(seg)
 		if s.rampTranscodesLocked() {
-			rp.decision = fastStartDecision(s.decision, s.info, s.adapt)
-			rp.rate = rateControl{}
+			if rp.decision.VideoCopy {
+				rp.decision = fastStartDecision(rp.decision, s.info, s.adapt)
+			} else {
+				rp.decision.MaxHeight = minPositive(rp.decision.MaxHeight, s.adapt.FastStartMaxHeight)
+			}
 		}
 	case ModeClamp:
-		rp.decision = clampDecision(s.decision, s.info, s.plan.ClampKbps(seg))
-		rp.rate = rateControl{}
+		kbps := s.plan.ClampKbps(seg)
+		if capped && rp.decision.EncodesVideo(s.info) {
+			kbps = minPositive(kbps, rp.decision.BitrateKbps)
+		}
+		rp.decision = clampDecision(rp.decision, s.info, kbps)
 	}
 	// An in-session seek restart of a transcode (the playlist, and so the
 	// segment lengths, are already fixed) still gets a fast start: the
@@ -388,65 +419,89 @@ func (s *Session) fastStartChangesLocked(d core.Decision) bool {
 	return fastStartChangesEncoder(encoder)
 }
 
-// trackDecisionLocked is the steady decision of track t: an HLS rung's
-// own decision, or for DASH the decision of the rung behind video
-// track t.
+// trackRatePlan is the steady encode for a requested track. capKbps is
+// the total allowance after accounting for the encoder's minimum.
+type trackRatePlan struct {
+	track   int
+	capKbps int
+	runPlan
+}
+
+// steadyTrackPlan requests the rendition's steady decision without a segment variant.
+const steadyTrackPlan = -1
+
 func (s *Session) trackDecisionLocked(t int) core.Decision {
-	if s.isDASH() {
-		if r := rungForDashTrack(t); r >= 0 && r < len(s.rungs) {
-			return s.rungs[r].decision
-		}
-		return s.decision
-	}
-	if t >= 0 && t < len(s.rungs) {
-		return s.applyBudgetDecisionLocked(t, s.rungs[t].decision)
-	}
 	return s.applyBudgetDecisionLocked(t, s.decision)
 }
 
-// vbvRateLocked is track t's VBV rate plan for a new run. A DASH track is
-// not a rung index (track 1 is audio); map it like trackDecisionLocked.
-func (s *Session) vbvRateLocked(t int) rateControl {
+func (s *Session) applyBudgetDecisionLocked(t int, fallback core.Decision) core.Decision {
+	return s.trackRatePlanLocked(t, fallback, s.budgetCapKbps, s.budgetRung, steadyTrackPlan).decision
+}
+
+func (s *Session) trackRatePlanLocked(t int, fallback core.Decision, capKbps, budgetRung, seg int) trackRatePlan {
+	track := t
 	if s.isDASH() {
-		t = rungForDashTrack(t)
+		track, capKbps = rungForDashTrack(t), 0
+	} else if capKbps > 0 && s.container == ContainerMPEGTS && budgetRung > t && budgetRung < len(s.rungs) {
+		track = budgetRung
 	}
-	if !s.adapt.VBV || t < 0 || t >= len(s.rungs) {
-		return rateControl{}
+
+	plan := trackRatePlan{track: track, capKbps: capKbps, runPlan: runPlan{decision: fallback}}
+	var target, peak int
+	if track >= 0 && track < len(s.rungs) {
+		r := s.rungs[track]
+		plan.decision, target, peak = r.decision, r.avgKbps, r.peakKbps
 	}
-	r := s.rungs[t]
-	if !s.isDASH() && s.budgetCapKbps > 0 && s.container == ContainerMPEGTS && s.budgetRung > t && s.budgetRung < len(s.rungs) {
-		r = s.rungs[s.budgetRung]
+	stepped := capKbps > 0 && track != t
+	allowVBV := true
+	if seg >= 0 {
+		videoCopy := plan.decision.VideoCopy
+		plan.runPlan = s.segmentRunPlanLocked(seg, t, track, plan.decision, capKbps > 0)
+		allowVBV = plan.mode != ModeClamp && !(plan.mode == ModeFastStart && videoCopy && !plan.decision.VideoCopy)
 	}
-	if r.decision.VideoCopy || r.peakKbps <= 0 {
-		return rateControl{}
-	}
-	maxrate := r.peakKbps
-	target := r.avgKbps
-	if !s.isDASH() && s.budgetCapKbps > 0 {
-		if target == 0 || s.budgetCapKbps < target {
-			target = s.budgetCapKbps
+	if capKbps > 0 {
+		d := &plan.decision
+		limited := stepped
+		if d.EncodesVideo(s.info) {
+			plan.budgeted = true
+			audio := decisionAudioKbps(s.info, *d)
+			minimum := core.MinUploadBudgetKbps + audio
+			plan.capKbps = max(capKbps, minimum)
+			bitrate := max(minimum, minPositive(d.BitrateKbps, plan.capKbps))
+			if d.BitrateKbps != bitrate {
+				d.BitrateKbps = bitrate
+				limited = true
+			}
+			target = videoBitrate(s.info, *d)
+			if peak > 0 {
+				peak = min(peak, peakKbps(plan.capKbps)) - audio
+			}
 		}
-		if budgetPeak := peakKbps(s.budgetCapKbps); budgetPeak > 0 && budgetPeak < maxrate {
-			maxrate = budgetPeak
+		if limited {
+			d.Reason = core.UploadBudgetReason(plan.capKbps)
 		}
+	}
+	if !allowVBV || !s.adapt.VBV || plan.decision.VideoCopy || peak <= 0 {
+		return plan
 	}
 	if gp := s.goodput.Kbps(); gp > 0 {
 		// Leave a modest delivery margin while allowing the reservoir to
 		// spend bits on complex scenes.
-		cap := gp * 9 / 10
-		if cap > 0 && cap < maxrate {
-			maxrate = cap
+		if limit := gp * 9 / 10; limit > 0 {
+			peak = min(peak, limit)
 		}
 	}
-	if maxrate < 300 {
-		maxrate = 300
-	}
+	peak = max(peak, core.MinUploadBudgetKbps)
 	seconds := s.adapt.VBVBufSeconds
 	if seconds <= 0 {
 		seconds = 8
 	}
-	return rateControl{Quality: true, MaxrateKbps: maxrate,
-		BufsizeKbps: maxrate * seconds, TargetKbps: target}
+	if capKbps > 0 {
+		target = min(target, peak)
+	}
+	plan.rate = rateControl{Quality: true, MaxrateKbps: peak,
+		BufsizeKbps: peak * seconds, TargetKbps: target}
+	return plan
 }
 
 // maybeGovernLocked re-plans upcoming copy segments as clamped transcodes
@@ -478,6 +533,10 @@ func (s *Session) maybeGovernLocked() {
 	if margin < 1 {
 		margin = 1.25
 	}
+	clamp := max(300, goodput*8/10)
+	if decisionAudioKbps(s.info, s.decision)+minRungVideoKbps > clamp {
+		return
+	}
 	for n := s.lastReq + 1; n <= s.lastReq+maxSegs; n++ {
 		if s.plan.ModeAt(n) != ModeCopy || s.plan.ClampKbps(n) != 0 {
 			continue
@@ -496,10 +555,6 @@ func (s *Session) maybeGovernLocked() {
 		}
 		// Clamp total output below observed goodput; clampDecision retains
 		// the source resolution and audio selection.
-		clamp := goodput * 8 / 10
-		if clamp < 300 {
-			clamp = 300
-		}
 		s.plan.SetClamp(n, clamp)
 		s.playlist = nil
 		// Stop the active primary copy run at the new boundary. The run's
@@ -599,10 +654,19 @@ func (e *liveTargetError) Error() string {
 
 func (s *Session) validateLiveDurationLocked(n int, d time.Duration) error {
 	s.establishLiveTargetLocked(d)
+	if d > 0 && s.retainsOwnedFMP4CopyCuts() {
+		// The owned timeline enforces its own fixed target. It needs the
+		// original fragment to re-encode a cut that no longer fits.
+		return nil
+	}
 	// EXTINF is printed to six decimal places; compare that same value using
 	// RFC 8216 nearest-integer rounding, including the half-second boundary.
 	if d <= 0 || math.Round(math.Round(d.Seconds()*1e6)/1e6) > s.liveTarget.Seconds() {
 		return &liveTargetError{n, d, s.liveTarget}
 	}
 	return nil
+}
+
+func (s *Session) retainsOwnedFMP4CopyCuts() bool {
+	return s.ownedRelay && s.container == ContainerFMP4 && s.decision.VideoCopy
 }

@@ -10,6 +10,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
+	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
+	"github.com/braedonsaunders/ether/internal/namematch"
 )
 
 // canSeePluginTitle reports whether u may see a projected plugin or personal
@@ -83,7 +85,7 @@ func (s *Server) searchPluginTitles(ctx context.Context, pr *Request, query stri
 				continue
 			}
 			if t.SearchScore <= 0 {
-				t.SearchScore = fallbackPluginSearchScore(t.Title, query)
+				t.SearchScore = fallbackTitleSearchScore(t.Title, query)
 			}
 			if idx, dup := seen[t.Key]; dup {
 				if t.SearchScore > out[idx].SearchScore {
@@ -104,7 +106,7 @@ func (s *Server) searchPluginTitles(ctx context.Context, pr *Request, query stri
 	return out
 }
 
-func fallbackPluginSearchScore(title, query string) float64 {
+func fallbackTitleSearchScore(title, query string) float64 {
 	qFold := searchFoldName(query)
 	tFold := searchFoldName(title)
 	switch {
@@ -211,17 +213,22 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 	if err != nil || len(people) == 0 {
 		return out
 	}
-	var pluginCands []frontend.PersonDetail
+	nameQuery := namematch.Parse(query)
+	type scoredPerson struct {
+		frontend.PersonDetail
+		score float64
+	}
+	var pluginCands []scoredPerson
 	for _, p := range people {
 		if frontend.IsPluginPersonID(p.TMDB) && p.Name != "" {
-			pluginCands = append(pluginCands, p)
+			pluginCands = append(pluginCands, scoredPerson{PersonDetail: p, score: personSearchScore(nameQuery, namematch.Parse(p.Name))})
 		}
 	}
 	if len(pluginCands) == 0 {
 		return out
 	}
 	sort.SliceStable(pluginCands, func(i, j int) bool {
-		return personSearchScore(query, pluginCands[i].Name) > personSearchScore(query, pluginCands[j].Name)
+		return pluginCands[i].score > pluginCands[j].score
 	})
 
 	creditLimit := max(limit*3, 30)
@@ -323,7 +330,7 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 				if len(out.actors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.actors = append(out.actors, personSearchDirectory(h.sec, person, "actor", h.count, h.thumbKey, inHub, ""))
-					out.actorScores = append(out.actorScores, personSearchScore(query, cand.Name))
+					out.actorScores = append(out.actorScores, cand.score)
 				} else {
 					out.actorsMore = true
 				}
@@ -332,7 +339,7 @@ func (s *Server) searchPluginPeople(ctx context.Context, pr *Request, query stri
 				if len(out.directors) < limit {
 					person := frontend.Person{TMDB: cand.TMDB, Name: cand.Name, ThumbPath: h.thumbPath}
 					out.directors = append(out.directors, personSearchDirectory(h.sec, person, "director", h.count, h.thumbKey, inHub, ""))
-					out.directorScores = append(out.directorScores, personSearchScore(query, cand.Name))
+					out.directorScores = append(out.directorScores, cand.score)
 				} else {
 					out.directorsMore = true
 				}
@@ -373,28 +380,10 @@ func mergePeopleSearchResults(base, extra peopleSearchResult, limit int) peopleS
 	if base.titles == nil {
 		base.titles = map[frontend.MediaType][]reasonedTitle{}
 	}
-	for _, i := range RangeSlice(len(extra.actors)) {
-		if limit <= 0 || len(base.actors) < limit {
-			base.actors = append(base.actors, extra.actors[i])
-			base.actorScores = append(base.actorScores, extra.actorScores[i])
-		} else {
-			base.actorsMore = true
-		}
-	}
-	if extra.actorsMore {
-		base.actorsMore = true
-	}
-	for _, i := range RangeSlice(len(extra.directors)) {
-		if limit <= 0 || len(base.directors) < limit {
-			base.directors = append(base.directors, extra.directors[i])
-			base.directorScores = append(base.directorScores, extra.directorScores[i])
-		} else {
-			base.directorsMore = true
-		}
-	}
-	if extra.directorsMore {
-		base.directorsMore = true
-	}
+	base.actors, base.actorScores, base.actorsMore = mergePersonDirectories(
+		base.actors, extra.actors, base.actorScores, extra.actorScores, limit, base.actorsMore || extra.actorsMore)
+	base.directors, base.directorScores, base.directorsMore = mergePersonDirectories(
+		base.directors, extra.directors, base.directorScores, extra.directorScores, limit, base.directorsMore || extra.directorsMore)
 	for typ, rts := range extra.titles {
 		seen := make(map[frontend.RatingKey]bool, len(base.titles[typ]))
 		for _, rt := range base.titles[typ] {
@@ -410,12 +399,13 @@ func mergePeopleSearchResults(base, extra peopleSearchResult, limit int) peopleS
 	return base
 }
 
-func RangeSlice(n int) []int {
-	out := make([]int, n)
-	for i := range out {
-		out[i] = i
+func mergePersonDirectories(base, extra []model.Directory, baseScores, extraScores []float64, limit int, more bool) ([]model.Directory, []float64, bool) {
+	dirs := append(base, extra...)
+	scores := rankDirectories(dirs, append(baseScores, extraScores...))
+	if limit > 0 && len(dirs) > limit {
+		return dirs[:limit], scores[:limit], true
 	}
-	return out
+	return dirs, scores, more
 }
 
 // resolvePluginPerson resolves /library/people/{id} when {id} is a deterministic
@@ -524,6 +514,18 @@ func (s *Server) pluginPersonTitles(ctx context.Context, pr *Request, id int64, 
 	return out
 }
 
+func (s *Server) isMusicCover(ctx context.Context, t *frontend.Title, element string) bool {
+	if !t.Key.IsPluginKey() || (element != "thumb" && element != "poster" && element != "composite" && element != "squareArt") {
+		return false
+	}
+	switch s.plexTypeFor(ctx, t) {
+	case plexBaseArtist, plexBaseAlbum, plexBaseTrack, "playlist":
+		return true
+	default:
+		return t.MediaClass == frontend.MediaClassMusic
+	}
+}
+
 // servePluginItemImage serves item artwork (/library/metadata/{key}/{element})
 // for a plugin or personal item, routing through Artwork or channelLogos and
 // resizing when dimensions are requested.
@@ -532,16 +534,22 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t 
 	key := t.Key
 	if art := s.getHost().Artwork; art != nil {
 		req := frontend.ArtworkRequest{
-			Viewer: pr.User,
-			Device: plexDevice(pr),
-			Item:   key,
+			Viewer:        pr.User,
+			Device:        plexDevice(pr),
+			Item:          key,
+			PluginNetwork: key.IsPluginKey(),
 		}
 		if images, _, err := art.List(r.Context(), req); err == nil {
-			if chosen, ok := pickPluginArtwork(images, t.Type, element); ok {
-				tr := frontend.ArtworkTransform{Width: width}
-				if data, ct, err := art.Read(r.Context(), req, chosen, tr); err == nil && len(data) > 0 {
-					s.writePluginImageBytes(w, r, data, ct)
-					return
+			tr := frontend.ArtworkTransform{Width: width}
+			for _, kind := range pluginArtworkKinds(t.Type, element) {
+				for _, img := range images {
+					if img.Kind != kind || img.Path == "" {
+						continue
+					}
+					if data, ct, err := art.Read(r.Context(), req, img, tr); err == nil && len(data) > 0 {
+						s.writePluginImageBytes(w, r, data, ct)
+						return
+					}
 				}
 			}
 		}
@@ -552,16 +560,19 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t 
 		if s.serveGeneratedPoster(w, r, key, element, width, catalog) {
 			return
 		}
+		w.Header().Set("Cache-Control", "private, no-store")
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	if strings.HasPrefix(rawURL, "https://") || strings.HasPrefix(rawURL, "http://") {
 		if s.channelLogos == nil {
+			w.Header().Set("Cache-Control", "private, no-store")
 			writeHTTPError(w, http.StatusBadGateway)
 			return
 		}
 		data, ct, err := s.channelLogos.GetUntrustedURL(r.Context(), rawURL)
 		if err != nil || len(data) == 0 {
+			w.Header().Set("Cache-Control", "private, no-store")
 			writeHTTPError(w, http.StatusBadGateway)
 			return
 		}
@@ -571,39 +582,29 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t 
 	s.serveRemoteImage(w, r, s.svc().imageURL(rawURL, tmdbSize(width)))
 }
 
-func pickPluginArtwork(images []frontend.Image, typ frontend.MediaType, element string) (frontend.Image, bool) {
-	var want []string
+func pluginArtworkKinds(typ frontend.MediaType, element string) []string {
 	switch element {
 	case "art", "background":
-		want = []string{frontend.ImageBackdrop}
-	case "clearLogo":
-		want = []string{frontend.ImageLogo}
+		return []string{frontend.ImageBackdrop}
+	case "clearLogo", "logo":
+		return []string{frontend.ImageLogo}
 	case "banner":
-		want = []string{frontend.ImageBanner}
+		return []string{frontend.ImageBanner}
 	case "thumb", "poster":
 		if typ == frontend.TypeEpisode && element == "thumb" {
-			want = []string{frontend.ImageThumb, frontend.ImagePoster}
-		} else {
-			want = []string{frontend.ImagePoster, frontend.ImageThumb}
+			return []string{frontend.ImageThumb, frontend.ImagePoster}
 		}
+		return []string{frontend.ImagePoster, frontend.ImageThumb}
 	default:
-		return frontend.Image{}, false
+		return nil
 	}
-	for _, kind := range want {
-		for _, img := range images {
-			if img.Kind == kind && img.Path != "" {
-				return img, true
-			}
-		}
-	}
-	return frontend.Image{}, false
 }
 
 func pluginTitleElementPath(t *frontend.Title, element string) string {
 	switch element {
 	case "art", "background":
 		return t.BackdropPath
-	case "clearLogo":
+	case "clearLogo", "logo":
 		return t.LogoPath
 	case "thumb", "poster":
 		if t.Type == frontend.TypeEpisode && element == "thumb" && t.StillPath != "" {
@@ -611,6 +612,9 @@ func pluginTitleElementPath(t *frontend.Title, element string) string {
 		}
 		if t.PosterPath != "" {
 			return t.PosterPath
+		}
+		if t.ThumbPath != "" {
+			return t.ThumbPath
 		}
 		return t.StillPath
 	default:

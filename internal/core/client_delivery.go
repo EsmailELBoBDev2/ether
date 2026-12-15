@@ -28,6 +28,10 @@ const (
 	AutoEncoderDisabled    AutoSelectionReason = "encoder_disabled"
 )
 
+// MinUploadBudgetKbps is the minimum video bitrate under an upload budget.
+// The total encoder allowance also includes the selected audio track.
+const MinUploadBudgetKbps = 300
+
 // UploadBudgetReason identifies the configured per-stream allowance.
 func UploadBudgetReason(kbps int) string {
 	return fmt.Sprintf("upload budget %.1f Mbps (configured)", float64(kbps)/1000)

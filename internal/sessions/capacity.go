@@ -105,16 +105,35 @@ func (b *Broker) withSourceDecision(ctx context.Context, req frontend.PlanReques
 	})
 }
 
+func (b *Broker) withOriginalSource(ctx context.Context, req frontend.PlanRequest) context.Context {
+	selection, ok := core.PlaybackSourceDecision(ctx)
+	if !ok {
+		selection.Options = req.Intent.Options
+	}
+	selection.DirectPlayCheck = func(info core.MediaInfo, caps core.ClientCaps) (string, bool) {
+		request := req
+		request.Caps = caps
+		if err := bindSourceTracks(&request.Intent, info); err != nil {
+			return "", false
+		}
+		// Release estimates are only hints for ranking. Source preflight
+		// and delivery both require the actual probed tracks.
+		info.Estimated = false
+		return "", b.allowsOriginalRuntime(info, request, velaImageSubtitleSeparate(info, request))
+	}
+	return core.WithSourceDecision(ctx, selection)
+}
+
 func (b *Broker) recordPlanLimit(ctx context.Context, viewer *core.Viewer, title *core.Title, caps core.ClientCaps, started time.Time) {
 	b.recordAdmissionAttempt(ctx, viewer, title, caps, started, fmt.Errorf("%w: too many playback requests in progress", core.ErrStreamLimit))
 }
 
 func (b *Broker) recordAdmissionAttempt(ctx context.Context, viewer *core.Viewer, title *core.Title, caps core.ClientCaps, started time.Time, err error) {
 	if recorder, ok := b.deps.Playback.(interface {
-		NoteRefusedAttempt(context.Context, *core.User, *core.Title, core.ClientCaps, time.Time, string)
+		NoteRefusedAttempt(context.Context, *core.User, *core.Title, core.ClientCaps, time.Time, error, string)
 	}); ok {
 		if reason := admissionRefusalReason(err); reason != "" {
-			recorder.NoteRefusedAttempt(ctx, viewer, title, caps, started, reason)
+			recorder.NoteRefusedAttempt(ctx, viewer, title, caps, started, err, reason)
 		}
 	}
 }

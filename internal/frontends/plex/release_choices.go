@@ -271,6 +271,9 @@ func isReleaseChoice(selector string) bool {
 }
 
 func (s *Server) appendReleaseChoices(ctx context.Context, pr *Request, t *frontend.Title, req frontend.ResolveRequest, versions []frontend.ReleaseVariant) []frontend.ReleaseVariant {
+	if len(versions) > 0 && versions[0].FixedLabel {
+		return versions
+	}
 	source, ok := s.svc().variants.(frontend.ReleaseChoiceSource)
 	if !ok || s.variantIDs == nil || !s.canChooseRelease(pr.User) || t.IsFutureRelease(s.now()) || !s.playableTitle(ctx, pr.User, t) {
 		return versions
@@ -332,7 +335,10 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 	if err := source.CheckReleaseChoice(ctx, req, release, frontend.MediaInfo{}); err != nil {
 		return nil, err
 	}
-	ctx = frontend.WithExactReleaseChoice(frontend.WithExplicitPlay(ctx), release)
+	if !frontend.IsPlaybackProbe(ctx) {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
+	ctx = frontend.WithExactReleaseChoice(ctx, release)
 	// Payload fetches, archive validation and provider queues can all
 	// outlast the app's wait. Keep preparing the exact release for a retry.
 	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, releaseChoiceWait)

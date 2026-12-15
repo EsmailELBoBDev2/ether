@@ -10,8 +10,10 @@ import {
 } from "@braedonsaunders/appkit-ui";
 import {
   ChevronDown,
+  Contact,
   Copy,
   ExternalLink,
+  Gauge,
   KeyRound,
   LayoutTemplate,
   Link2,
@@ -20,13 +22,13 @@ import {
   PauseCircle,
   PlayCircle,
   RefreshCw,
+  Shield,
   Trash2,
   Tv,
 } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
-import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { PasswordInput } from "../../components/fields";
@@ -34,9 +36,12 @@ import { viewerName } from "../../components/pickers";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { t, tn } from "../../i18n";
 import { api, ApiError, apiFetch, errorMessage } from "../../lib/api";
-import type { Viewer } from "../../lib/contract";
+import type { Viewer, ViewerDetail } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
+import { PluginActionMenu } from "../../viewspec/slots/Slots";
 import { MIN_LOCAL_PASSWORD } from "../me/SignInMethods";
+import { ViewerContactDrawer } from "./ViewerContact";
+import { KidProfileSwitch } from "./ViewerKidControls";
 import { PLEX_ACCESS_URL, viewerLifecycle } from "./ViewerStatus";
 
 import {
@@ -45,33 +50,55 @@ import {
   type DirectoryAccountStatus,
 } from "./DirectoryAccountDrawer";
 
-type Panel = "invite" | "password" | "tvcode" | "copy" | "merge" | "remove" | "directory" | null;
+type Panel =
+  | "invite"
+  | "password"
+  | "tvcode"
+  | "copy"
+  | "merge"
+  | "remove"
+  | "directory"
+  | "contact"
+  | "kid"
+  | null;
 
 /**
- * The viewer page's one Actions menu: Home, sign-in help, access and removal.
+ * The viewer page's Actions menu for profile, Home, sign-in and access.
  * What shows follows the viewer's lifecycle — Plex viewers can be paused and
  * resumed in Ether, while removal and merging remain managed on plex.tv.
  */
 export function ViewerActions({
   viewer,
   onChange,
+  onPluginRefresh,
   onRebuild,
   rebuilding,
   onPreviewHome,
+  onOpenDetails,
 }: {
-  viewer: Viewer;
+  viewer: ViewerDetail;
   onChange: () => void;
+  onPluginRefresh: () => void;
   onRebuild: () => void;
   rebuilding: boolean;
   onPreviewHome: () => void;
+  onOpenDetails: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>(null);
+  const navigate = useNavigate();
   const id = viewer.id;
   const name = viewerName(viewer);
   const life = viewerLifecycle(viewer);
   const plexManaged = life.managedBy === "plex";
 
-  const administrator = !!useAppOptional()?.boot.admins;
+  const boot = useAppOptional()?.boot;
+  const administrator = !!boot?.admins;
+  const canSeeContact = Boolean(boot && !administrator && !viewer.isOwner);
+  const canMarkKid =
+    !administrator &&
+    !viewer.isOwner &&
+    !viewer.kidProfile &&
+    viewer.profilePinRequired !== undefined;
   const directory = useAsync(
     (signal) =>
       !administrator && !viewer.isOwner && !plexManaged
@@ -162,6 +189,35 @@ export function ViewerActions({
       icon: LayoutTemplate,
       onSelect: onPreviewHome,
     },
+    {
+      key: "experience",
+      label: t("See this viewer's experience"),
+      icon: Gauge,
+      onSelect: () => navigate(`/activity/experience?viewer=${id}`),
+    },
+    ...(canSeeContact || canMarkKid
+      ? [{ key: "sep-profile", separator: true } satisfies ContextMenuEntry]
+      : []),
+    ...(canSeeContact
+      ? [
+          {
+            key: "contact",
+            label: t("Contact"),
+            icon: Contact,
+            onSelect: () => setPanel("contact"),
+          } satisfies ContextMenuEntry,
+        ]
+      : []),
+    ...(canMarkKid
+      ? [
+          {
+            key: "kid",
+            label: t("Mark as kid profile"),
+            icon: Shield,
+            onSelect: () => setPanel("kid"),
+          } satisfies ContextMenuEntry,
+        ]
+      : []),
     { key: "sep-signin", separator: true },
     ...(!plexManaged && !viewer.isOwner
       ? [
@@ -273,9 +329,33 @@ export function ViewerActions({
 
   return (
     <>
-      <ActionMenu items={items} variant="outline" size="sm" label={t("Actions")}>
+      <PluginActionMenu
+        slot="actionMenu.viewer"
+        recordId={String(id)}
+        items={items}
+        onRefresh={onPluginRefresh}
+        variant="outline"
+        size="sm"
+        label={t("Actions")}
+        scrollable
+        separatePluginActions
+      >
         {t("Actions")} <ChevronDown size={14} />
-      </ActionMenu>
+      </PluginActionMenu>
+      {panel === "contact" && canSeeContact && (
+        <ViewerContactDrawer viewerId={id} viewerName={name} onClose={() => setPanel(null)} />
+      )}
+      {panel === "kid" && canMarkKid && (
+        <KidProfileSwitch
+          id={id}
+          onClose={() => setPanel(null)}
+          onChanged={() => {
+            setPanel(null);
+            onChange();
+            onOpenDetails();
+          }}
+        />
+      )}
       {panel === "directory" && directory.data && (
         <DirectoryAccountDrawer
           key={id}

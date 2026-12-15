@@ -5,7 +5,12 @@ import type { QualityProfile, ResolverTrace, ReleasePreferenceResult } from "./t
 
 /** Release console API (/ether/api/releases): search, pins, blocklist, history. */
 
+export const NOT_MEDIA_FILE_REASON = "Not a media file";
+
 export function releaseReasonLabel(reason: string): string {
+  if (reason === NOT_MEDIA_FILE_REASON) {
+    return t("Not a media file");
+  }
   if (reason === "skipped: Always Usenet only uses Usenet") {
     return t("skipped: Always Usenet only uses Usenet");
   }
@@ -16,6 +21,11 @@ export function releaseReasonLabel(reason: string): string {
     return t("Choose this 3D copy in Play Version.");
   }
   return reason;
+}
+
+export function guideImportWarning(warning: string): string {
+  const rule = /^Language rule left out \((.*)\)\.$/s.exec(warning)?.[1];
+  return rule ? t("Language rule left out ({rule}).", { rule }) : warning;
 }
 
 export interface ReleaseInfo {
@@ -41,6 +51,7 @@ export interface ReleaseInfo {
 }
 
 export interface Release {
+  indexerId?: string;
   id: string;
   guid?: string;
   indexer: string;
@@ -72,8 +83,7 @@ export interface HealthResult {
   healthy: boolean;
   reason?: string;
   duration?: number;
-  /** "check" (an owner check), "verified" (passed during playback) or "blocked". */
-  source: "check" | "verified" | "blocked";
+  source: "check" | "verified" | "blocked" | "rejected";
   blocked?: boolean;
 }
 
@@ -130,6 +140,7 @@ export interface ConsoleSearch {
   titleName: string;
   profile: string;
   cached: boolean;
+  indexerStatus?: "failed" | "partial";
   searchedAt: string;
   duration: number;
   winner?: string;
@@ -182,6 +193,7 @@ export interface BlockEntry {
   reason: string;
   source: "auto" | "owner";
   manual: boolean;
+  health?: HealthResult;
   createdAt: string;
   updatedAt: string;
 }

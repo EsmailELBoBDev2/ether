@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
 var (
@@ -58,6 +59,8 @@ type Entry struct {
 	DiskRelPath string
 	// Unreadable marks an entry the scanner could see but not read.
 	Unreadable bool
+	// Verified by the scanner against the root's stable storage identity.
+	verifiedRootVolume bool
 }
 
 // Op is what happened to an entry. Missing is one strike, never "deleted".
@@ -75,6 +78,7 @@ type Change struct {
 	Op          Op
 	Entry       Entry
 	FromRelPath string
+	volumeOnly  bool
 }
 
 // RootStatus is a scanner report about a root as a whole.
@@ -84,6 +88,12 @@ type RootStatus struct {
 	Reason  string // plain words when offline ("folder missing", "drive offline")
 	Device  string
 	Network bool
+	// PreviousDevice is the verified legacy device allowed to be replaced.
+	PreviousDevice string
+	// FileKeyVolume is the OS volume number of the stable root device.
+	FileKeyVolume uint64
+	// SameStorage records continuity with the stored root identity.
+	SameStorage bool
 	// DirTimesUnreliable means directory mtimes cannot be trusted here.
 	DirTimesUnreliable bool
 	// Watching: filesystem events drive rescans. Polling: the caller must
@@ -139,16 +149,17 @@ type Sidecar struct {
 
 // Proposal is the identifier's answer for one video (or disc) entry.
 type Proposal struct {
-	RelPath    string
-	Kind       string // "movie", "episode", "extra", "personal"
-	Candidates []Candidate
-	Confidence float64
-	Source     string // "arr", "tag", "nfo", "parse+search"
-	Season     int
-	Episodes   []int
-	Absolute   []int
-	AirDate    string
-	Edition    string
+	RelPath     string
+	Kind        string // "movie", "episode", "extra", "personal"
+	Candidates  []Candidate
+	Confidence  float64
+	Source      string // "arr", "tag", "nfo", "parse+search"
+	Season      int
+	Episodes    []int
+	Coordinates []EpisodeRef // resolved coordinates, possibly across seasons
+	Absolute    []int
+	AirDate     string
+	Edition     string
 	// VersionGroup groups copies of the same movie (4K and 1080p share one).
 	VersionGroup string
 	ExtraType    string // trailer/featurette/...
@@ -158,9 +169,13 @@ type Proposal struct {
 	PersonalPath []string // folder chain kept for personal items
 	// NeedsLook forces Needs a look even at a high Confidence (a tie
 	// the identifier could not break with evidence).
-	NeedsLook       bool
-	runtimeReviewed bool
-	arrEvidence     string
+	NeedsLook                            bool
+	runtimeReviewed                      bool
+	arrEvidence                          string
+	matchEvidence                        string
+	retryMatch                           bool
+	companionsOnly                       bool
+	scannedID, scannedMtime, scannedSize int64
 }
 
 // Scanner runs roots. It mirrors internal/localmedia/scan.Scanner's
@@ -199,6 +214,7 @@ const (
 
 // Root is one owner folder under a Local folders library.
 type Root struct {
+	generation         int64
 	ID                 int64          `json:"id"`
 	LibraryID          core.LibraryID `json:"libraryId"`
 	Path               string         `json:"path"` // as entered by the owner
@@ -306,17 +322,23 @@ type NeedsLookItem struct {
 
 // PersonalItem is an unmatched file browsed by its folder chain.
 type PersonalItem struct {
-	FileID         int64          `json:"fileId"`
-	RootID         int64          `json:"rootId"`
-	LibraryID      core.LibraryID `json:"libraryId"`
-	ParentFolderID int64          `json:"parentFolderId,omitempty"`
-	ParentPath     string         `json:"parentPath,omitempty"`
-	RelPath        string         `json:"relPath"`
-	FolderChain    []string       `json:"folderChain"`
-	Title          string         `json:"title"`
-	Size           int64          `json:"size"`
-	ModTime        time.Time      `json:"modTime,omitempty"`
-	Duration       time.Duration  `json:"duration,omitempty"`
+	FileID         int64            `json:"fileId"`
+	RootID         int64            `json:"rootId"`
+	LibraryID      core.LibraryID   `json:"libraryId"`
+	ParentFolderID int64            `json:"parentFolderId,omitempty"`
+	ParentPath     string           `json:"parentPath,omitempty"`
+	RelPath        string           `json:"relPath"`
+	FolderChain    []string         `json:"folderChain"`
+	Title          string           `json:"title"`
+	Size           int64            `json:"size"`
+	ModTime        time.Time        `json:"modTime,omitempty"`
+	Duration       time.Duration    `json:"duration,omitempty"`
+	Version        scan.FileVersion `json:"-"`
+}
+
+// Version returns the scanner's evidence for this stored file.
+func (f File) Version() scan.FileVersion {
+	return scan.FileVersion{Size: f.Size, ModTime: f.ModTime, Key: scan.FileKey(f.Key)}
 }
 
 // PersonalFolder is one virtual folder node in a library's personal-items tree.

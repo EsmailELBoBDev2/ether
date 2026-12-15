@@ -7,6 +7,23 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
+// LIMIT keeps PostgreSQL's lookups correlated with the viewer's rows.
+// PostgreSQL can reorder ordinary joins and walk the catalogue first.
+func postgresEpisodeKeyJoins(keyExpr string) string {
+	return ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=` + keyExpr + ` LIMIT 1) e
+		CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=e.show_key LIMIT 1) t`
+}
+
+func (c *Catalog) playedEpisodesFrom() string {
+	if store.DialectOf(c.db) == store.Postgres {
+		return ` FROM state_watch w` + postgresEpisodeKeyJoins("w.rating_key") + `
+		WHERE w.user_id=? AND w.view_count>0 AND `
+	}
+	// Keep the viewer's watch rows as SQLite's outer loop.
+	return ` FROM state_watch w CROSS JOIN catalog_titles e INNER JOIN catalog_titles t ON t.key=e.show_key
+		WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND `
+}
+
 // PlayedEpisodesByLastViewed pages a viewer's played episodes, most recently
 // played first (or least recently first), whose series and episode pass the
 // browse filter show. It joins the viewer's watch rows to the catalogue so
@@ -27,8 +44,7 @@ func (c *Catalog) PlayedEpisodesByLastViewed(ctx context.Context, show core.Filt
 	if desc {
 		order = "w.last_viewed_at DESC"
 	}
-	q := `SELECT ` + prefixedCols("e") + `, w.last_viewed_at FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
-		WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND ` + where + `
+	q := `SELECT ` + prefixedCols("e") + `, w.last_viewed_at` + c.playedEpisodesFrom() + where + `
 		ORDER BY ` + order + `, e.key ASC LIMIT ? OFFSET ?`
 	a := append([]any{userID}, args...)
 	a = append(a, limit, max(offset, 0))
@@ -48,13 +64,7 @@ func (c *Catalog) CountPlayedEpisodes(ctx context.Context, show core.Filter, use
 	}
 	var total int
 	a := append([]any{userID}, args...)
-	conn, err := store.ReadConn(ctx, c.metadataReader(ctx))
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
-	err = conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM state_watch w CROSS JOIN catalog_titles e JOIN catalog_titles t ON t.key=e.show_key
-		WHERE w.user_id=? AND w.view_count>0 AND e.key=w.rating_key AND `+where, a...).Scan(&total)
+	err = store.ScanRead(ctx, c.metadataReader(ctx), `SELECT COUNT(*)`+c.playedEpisodesFrom()+where, a, &total)
 	return total, err
 }
 

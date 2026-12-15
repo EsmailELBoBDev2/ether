@@ -31,6 +31,8 @@ type liveSearch struct {
 	changed     chan struct{}
 	sharePlay   bool
 	shareKey    string
+	explicit    bool
+	markPlay    func()
 	started     time.Time
 	followers   int
 	leaderLeft  bool
@@ -102,14 +104,6 @@ func (ls *liveSearch) add(s *Service, batch []core.Release) {
 	ls.mu.Unlock()
 }
 
-// retarget sets the request arriving batches are normalized for, before
-// the search that feeds ls starts.
-func (ls *liveSearch) retarget(req core.SearchRequest) {
-	ls.mu.Lock()
-	ls.req = req
-	ls.mu.Unlock()
-}
-
 func (ls *liveSearch) startedAt() time.Time {
 	ls.mu.Lock()
 	started := ls.started
@@ -136,6 +130,17 @@ func (ls *liveSearch) isCanceled() bool {
 	canceled := ls.canceled
 	ls.mu.Unlock()
 	return canceled
+}
+
+func (ls *liveSearch) withPlayPriority(ctx context.Context) context.Context {
+	ctx, mark := core.WithExplicitPlayLatch(ctx)
+	ls.mu.Lock()
+	ls.markPlay = mark
+	if ls.explicit {
+		mark()
+	}
+	ls.mu.Unlock()
+	return ctx
 }
 
 // detachLeader records that the leader stopped waiting. When no follower is
@@ -188,14 +193,14 @@ func (ls *liveSearch) snapshot() (results []core.Release, rev uint64, done bool,
 }
 
 func (s *Service) beginLiveSearch(req core.SearchRequest) *liveSearch {
-	ls, _ := s.startLiveSearch(req, false, "")
+	ls, _ := s.startLiveSearch(req, false, "", false)
 	return ls
 }
 
 // startLiveSearch atomically joins or registers a search for ordinary Play.
 // Only callers with a matching shareKey join an in-flight Play search so a
 // leader's private profile fallback cutoff never truncates a stricter viewer.
-func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareKey string) (*liveSearch, bool) {
+func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareKey string, explicit bool) (*liveSearch, bool) {
 	key := searchCacheKey(req)
 	ls := &liveSearch{
 		key:       key,
@@ -204,6 +209,7 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareK
 		changed:   make(chan struct{}),
 		sharePlay: sharePlay,
 		shareKey:  shareKey,
+		explicit:  explicit,
 		started:   s.now(),
 	}
 	s.mu.Lock()
@@ -214,6 +220,12 @@ func (s *Service) startLiveSearch(req core.SearchRequest, sharePlay bool, shareK
 		done := prev.done
 		if sharePlay && prev.sharePlay && prev.shareKey == shareKey && compatible && !done && !prev.canceled {
 			prev.followers++
+			if explicit && !prev.explicit {
+				prev.explicit = true
+				if prev.markPlay != nil {
+					prev.markPlay()
+				}
+			}
 			prev.mu.Unlock()
 			s.liveMu.Unlock()
 			s.mu.Unlock()
@@ -356,32 +368,35 @@ func (s *Service) WatchVersionSlots(
 	}
 	key := searchCacheKey(s.titleSearchRequest(req.Title))
 
-	emitSlots := func(results []core.Release, searchWarm bool) {
+	emitSlots := func(results []core.Release, searchWarm bool) error {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
-		if vs, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm); err == nil && len(vs) > 0 {
+		vs, err := s.versionSlotsWithResults(ctx, req, limit, true, results, searchWarm)
+		if err == nil && len(vs) > 0 {
 			emit(vs)
 		}
+		return err
 	}
 
-	emitComplete := func() bool {
-		if entry, ok := s.searchEntry(key); ok && !entry.incomplete {
-			emitSlots(slices.Clone(entry.results), true)
-			return true
+	emitComplete := func() (bool, error) {
+		if entry, ok := s.searchEntry(key); ok && entry.completeForVersionSlots() {
+			return true, emitSlots(slices.Clone(entry.results), true)
 		}
-		return false
+		return false, nil
 	}
-	if emitComplete() {
-		return nil
+	if complete, err := emitComplete(); complete {
+		return err
 	}
 
 	ls := s.activeLiveSearch(key)
 	emittedIncomplete := false
 	for ls == nil && waitForSearch != nil {
 		if !emittedIncomplete {
-			if entry, ok := s.searchEntry(key); ok && entry.incomplete {
-				emitSlots(slices.Clone(entry.results), false)
+			if entry, ok := s.searchEntry(key); ok && !entry.completeForVersionSlots() {
+				if err := emitSlots(slices.Clone(entry.results), false); err != nil {
+					return err
+				}
 				emittedIncomplete = true
 			}
 		}
@@ -391,14 +406,14 @@ func (s *Service) WatchVersionSlots(
 			break
 		}
 		// Recheck after registering to close the cache publication race.
-		if emitComplete() {
+		if complete, err := emitComplete(); complete {
 			s.removeLiveWaiter(key, w)
-			return nil
+			return err
 		}
 		select {
 		case <-w:
-			if emitComplete() {
-				return nil
+			if complete, err := emitComplete(); complete {
+				return err
 			}
 			ls = s.activeLiveSearch(key)
 		case <-waitForSearch:
@@ -413,13 +428,12 @@ func (s *Service) WatchVersionSlots(
 
 	if ls == nil {
 		if entry, ok := s.searchEntry(key); ok {
-			if !emittedIncomplete || !entry.incomplete {
-				emitSlots(slices.Clone(entry.results), !entry.incomplete)
+			if complete := entry.completeForVersionSlots(); !emittedIncomplete || complete {
+				return emitSlots(slices.Clone(entry.results), complete)
 			}
 			return nil
 		}
-		emitSlots(nil, false)
-		return nil
+		return emitSlots(nil, false)
 	}
 
 	var lastRev uint64
@@ -428,18 +442,19 @@ func (s *Service) WatchVersionSlots(
 		snap, rev, done, ch := ls.snapshot()
 		if done {
 			if entry, ok := s.searchEntry(key); ok {
-				emitSlots(slices.Clone(entry.results), !entry.incomplete)
-				return nil
+				return emitSlots(slices.Clone(entry.results), entry.completeForVersionSlots())
 			}
 			if !emitted || rev != lastRev {
-				emitSlots(snap, false)
+				return emitSlots(snap, false)
 			}
 			return nil
 		}
 		if len(snap) > 0 && (!emitted || rev != lastRev) {
 			lastRev = rev
 			emitted = true
-			emitSlots(snap, false)
+			if err := emitSlots(snap, false); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ch:

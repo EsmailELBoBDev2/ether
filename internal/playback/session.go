@@ -50,6 +50,7 @@ type generation struct {
 	backgroundRequests   atomic.Int64
 	indexedMu            sync.Mutex
 	indexedHeader        []byte
+	zeroSeekCluster      int64
 	observation          core.PlaybackSourceObservation
 	reads                pendingSourceReads
 	trialSourceBps       float64      // recorded by candidate admission before selection
@@ -66,6 +67,7 @@ type generation struct {
 	finishSource         func(error)
 	res                  *core.Resolution
 	info                 core.MediaInfo
+	pluginAudioHeader    bool // prepared from verified audio headers for original-file delivery
 	audioFallback        *core.AudioFallbackTracks
 	tmap                 TimeMap
 
@@ -73,11 +75,12 @@ type generation struct {
 	// read (or given up on); the prewarm path waits for it, Play does not.
 	// ctx is cancelled on retire so a background index fill stops with
 	// the generation instead of holding its source open.
-	indexReady chan struct{}
-	indexOnce  sync.Once
-	fills      sync.WaitGroup
-	ctx        context.Context
-	cancel     context.CancelFunc
+	indexReady    chan struct{}
+	indexOnce     sync.Once
+	resumeWriteMu sync.Mutex // serializes the initial resume write with the late index write
+	fills         sync.WaitGroup
+	ctx           context.Context
+	cancel        context.CancelFunc
 
 	downloadFailure sync.Once // marks the release unhealthy once per generation
 	deferredHealth  sync.Once
@@ -91,14 +94,15 @@ type generation struct {
 	retryEpoch             uint64
 	retryPending           bool
 
-	mu             sync.Mutex
-	needIndex      bool
-	needTrailer    bool
-	needTrackProbe bool
-	warmTrackProbe context.Context
-	refs           int
-	retired        bool
-	closed         bool
+	mu              sync.Mutex
+	needIndex       bool
+	needTrailer     bool
+	needTrackProbe  bool
+	needOpeningWarm bool
+	warmTrackProbe  context.Context
+	refs            int
+	retired         bool
+	closed          bool
 }
 
 // acquire takes a read reference; false once the generation is retired.
@@ -252,6 +256,11 @@ func (g *generation) releaseID() string {
 
 // session is the internal, mutable form of a core.PlaySession.
 type session struct {
+	rawTicket            bool // accounting for a raw ticket response that owns its own reader
+	adapterReported      bool
+	adapterDeviceName    string
+	adapterDuration      time.Duration
+	rawTicketDuration    time.Duration
 	profileAudioLanguage string
 	threeDMode           string // selected release profile at admission
 	mediaDeliveryReason  string
@@ -319,9 +328,8 @@ type session struct {
 	kindOpenCandidate func(ctx context.Context, exclude []string) (core.MediaSource, core.Release, error)
 	kindSourceID      string
 
-	// virtual is the byte/time layout of the first generation: the file the
-	// client was told about. Direct-play byte offsets are always in these
-	// coordinates, even after a failover swapped the underlying release.
+	// virtual is the byte/time layout of the first generation, fixed for
+	// the lifetime of the original direct-play URL.
 	virtual     TimeMap
 	etag        string
 	modTime     time.Time
@@ -390,6 +398,7 @@ type session struct {
 	// merely a new request. Guarded by mu; see takeStallContinue.
 	stallContinues   int
 	requiresRemux    bool
+	directRestartAt  time.Duration
 	prefer           string             // release ID the viewer picked (PrepareVariant); read-only after creation
 	exact            bool               // exact selection must never switch releases
 	binding          core.SourceBinding // why an exact session holds its release: which failures may still replace it
@@ -403,6 +412,7 @@ type session struct {
 	decision         core.DecisionKind
 	decisionReason   string
 	deliveryDecision *core.Decision
+	transcodeNodeID  string
 
 	// Encoded responses are metered at the client-facing writer.
 	encodedOutput bool
@@ -428,6 +438,9 @@ type session struct {
 	// Speed-coupled down-failover state (guarded by speedMu).
 	speedMu           sync.Mutex
 	speedSeekAt       time.Time
+	speedEpoch        uint64
+	lastSlowRead      time.Time
+	slowBlockedSince  time.Time
 	speed             speedTracker
 	delivery          deliveryTracker
 	genSince          time.Time     // when the current generation started serving
@@ -536,7 +549,8 @@ func (s *session) adopt(g *generation) {
 	s.container = info.Container
 	s.name = g.src.Name()
 	s.contentType = contentTypeForInfo(info, s.name, sourceMIME(g.src))
-	sum := sha1.Sum(fmt.Appendf(nil, "%s:%d", g.releaseID(), s.virtual.Size))
+	// Bind ranges to this opening without exposing its loopback token.
+	sum := sha1.Sum([]byte(g.token))
 	s.etag = `"` + hex.EncodeToString(sum[:10]) + `"`
 	s.modTime = g.res.Release.PubDate
 	if s.modTime.IsZero() {
@@ -584,6 +598,15 @@ func (s *session) invalidateDirectRetryLocked() {
 }
 
 func (s *session) setViewerStateLocked(state string, now time.Time) {
+	if state == "paused" || state == "stopped" {
+		s.cancelReadAheadPreparationLocked()
+	}
+	if state != s.viewerState && (state == "paused" || state == "stopped" || s.viewerState == "paused" || s.viewerState == "stopped") {
+		s.speedMu.Lock()
+		s.gracePeakBuffer = 0
+		s.resetSpeedEvidenceLocked()
+		s.speedMu.Unlock()
+	}
 	if state == "paused" {
 		if s.viewerState != "paused" || s.pausedAt.IsZero() {
 			s.pausedAt = now
@@ -660,21 +683,14 @@ func (s *session) markDirectPlay() bool {
 	return first
 }
 
-// toSource maps a virtual (client-facing) offset into generation g.
-func (s *session) toSource(g *generation, v int64) int64 {
-	s.mu.Lock()
-	virtual := s.virtual
-	s.mu.Unlock()
-	if g.n == 0 {
-		return v
-	}
-	return MapOffset(v, virtual, g.timeMapSnapshot())
-}
-
 func (s *session) snapshot(now time.Time) *core.PlaySession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	caps := s.caps
+	if s.adapterReported {
+		caps.NoPlaybackTelemetry = false
+		caps.DeviceName = cmp.Or(s.adapterDeviceName, caps.DeviceName)
+	}
 	caps.NoVideoTranscode = s.noVideoTranscodeActive()
 	ps := &core.PlaySession{
 		PreparedOnly:      s.preparedOnly,
@@ -694,6 +710,7 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		DecisionReason:    s.decisionReason,
 		DecisionVideoCopy: s.decisionVideoCopy,
 		DecisionAudioCopy: s.decisionAudioCopy,
+		TranscodeNodeID:   s.transcodeNodeID,
 		BytesServed:       s.mediaBytes.Load(),
 		SpeedBps:          s.rate.rate(now),
 		LastActive:        s.lastActive,
@@ -701,14 +718,18 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		Failovers:         s.failovers,
 		DownFailovers:     s.downFailovers,
 		RequiresRemux:     s.requiresRemux,
+		DirectRestartAt:   s.directRestartAt,
 	}
 	if !s.viewerAt.IsZero() {
 		offset := s.viewerPosition.Milliseconds()
 		ps.ViewOffset = &offset
 	}
+	if s.cur == nil && s.rawTicketDuration > 0 {
+		ps.Info.Duration = s.rawTicketDuration
+	}
 	ps.Watched, ps.PlayedTo = s.viewing.watched, s.viewing.reached
 	ps.PlaybackInfoRead = s.playbackInfoRead
-	if !s.caps.NoPlaybackTelemetry {
+	if !caps.NoPlaybackTelemetry {
 		ps.Experience = s.exp.snapshot(now)
 	}
 	if s.user.Username == "" {
@@ -725,6 +746,9 @@ func (s *session) snapshot(now time.Time) *core.PlaySession {
 		ps.SegmentStart = segmentStart(s.title, res.Release, g.src, ps.Info.Duration)
 		ps.Origin = sourceOrigin(g.src, res.Release)
 		ps.SourceIndexer = res.Release.Indexer
+	}
+	if s.adapterDuration > 0 && (ps.Info.Duration <= 0 || ps.Info.Estimated) {
+		ps.Info.Duration, ps.Info.Estimated = s.adapterDuration, false
 	}
 	return ps
 }
@@ -770,7 +794,7 @@ func displayTitle(t *core.Title) string {
 		}
 		return t.Title
 	}
-	if t.Type == core.TypeEpisode {
+	if t.HasEpisodeNumbering() {
 		show := t.ShowTitle
 		if show == "" {
 			show = "?"

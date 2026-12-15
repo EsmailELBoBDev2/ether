@@ -2,9 +2,6 @@ package catalog
 
 import (
 	"database/sql"
-	"encoding/binary"
-	"encoding/hex"
-	"hash/fnv"
 	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -35,6 +32,18 @@ func ratingKeyMembership(db *sql.DB, col string, not bool, keys []core.RatingKey
 		}
 		return col + op + "(" + placeholders(len(keys)) + ")", args
 	}
+	args := []any{ratingKeyJSON(keys)}
+	if store.DialectOf(db) == store.Postgres {
+		return col + op + "(SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON)))", args
+	}
+	return col + op + "(SELECT value FROM json_each(?))", args
+}
+
+// pgKeySource drives indexed lookups from the request's keys. A correlated
+// lookup with OFFSET 0 keeps PostgreSQL from switching to a catalogue scan.
+const pgKeySource = "(SELECT DISTINCT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))) AS keys"
+
+func ratingKeyJSON(keys []core.RatingKey) string {
 	b := make([]byte, 0, len(keys)*18+2)
 	b = append(b, '[')
 	for i, k := range keys {
@@ -44,21 +53,7 @@ func ratingKeyMembership(db *sql.DB, col string, not bool, keys []core.RatingKey
 		b = strconv.AppendInt(b, int64(k), 10)
 	}
 	b = append(b, ']')
-	if store.DialectOf(db) == store.Postgres {
-		return col + op + "(SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON)))", []any{string(b)}
-	}
-	return col + op + "(SELECT value FROM json_each(?))", []any{string(b)}
-}
-
-// keySetDigest identifies a key set for cache keys without formatting it.
-func keySetDigest(keys []core.RatingKey) string {
-	h := fnv.New128a()
-	var buf [8]byte
-	for _, k := range keys {
-		binary.LittleEndian.PutUint64(buf[:], uint64(k))
-		h.Write(buf[:])
-	}
-	return strconv.Itoa(len(keys)) + ":" + hex.EncodeToString(h.Sum(nil))
+	return string(b)
 }
 
 func (c *Catalog) stepAsideCondition(column string, f core.Filter) (string, []any) {

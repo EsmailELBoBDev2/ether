@@ -213,9 +213,9 @@ func TestWeeklyNewsletterOptInAndDurableLedger(t *testing.T) {
 	defer db.Close()
 	now := time.Date(2026, 10, 19, 8, 0, 0, 0, time.UTC)
 	calls := 0
-	s := New(db, Options{Now: func() time.Time { return now }, Newsletter: func(ctx context.Context, html string) error {
+	s := New(db, Options{Now: func() time.Time { return now }, Newsletter: func(ctx context.Context, report NewsletterReport) error {
 		calls++
-		if !strings.Contains(html, "Your Ether week") {
+		if !strings.Contains(report.HTML, "Your Ether week") {
 			t.Error("not HTML report")
 		}
 		return nil
@@ -241,7 +241,7 @@ func TestWeeklyNewsletterOptInAndDurableLedger(t *testing.T) {
 	if calls != 1 || err != nil || settings.LastStatus != "queued" || settings.NextDue <= now.Unix() {
 		t.Fatalf("calls %d settings %+v err %v", calls, settings, err)
 	}
-	s2 := New(db, Options{Now: func() time.Time { return now }, Newsletter: func(context.Context, string) error { calls++; return nil }})
+	s2 := New(db, Options{Now: func() time.Time { return now }, Newsletter: func(context.Context, NewsletterReport) error { calls++; return nil }})
 	if err := s2.MaybeNewsletter(ctx); err != nil || calls != 1 {
 		t.Fatalf("repeated after restart: %d %v", calls, err)
 	}
@@ -285,11 +285,10 @@ func TestHistoricalImportDoesNotChangeActivePlaybackStats(t *testing.T) {
 
 func TestObserveStateUsesLivePlayIndex(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.OpenMemory(ctx)
-	if err != nil {
-		t.Fatal(err)
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite query plan")
 	}
-	defer db.Close()
 	for _, q := range []struct {
 		sql  string
 		args []any

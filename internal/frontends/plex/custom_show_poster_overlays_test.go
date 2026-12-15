@@ -19,6 +19,14 @@ func (fakeCustomPosterOverlays) Ranked(context.Context, []byte, int, bool, ...in
 	return nil, "", frontend.ErrNotFound
 }
 
+func (fakeCustomPosterOverlays) RankedPoster(context.Context, []byte, int, int) ([]byte, string, error) {
+	return nil, "", frontend.ErrNotFound
+}
+
+func (fakeCustomPosterOverlays) WideCard(_ context.Context, backdrop, _ []byte, _ string, _ ...int) ([]byte, string, error) {
+	return backdrop, "image/jpeg", nil
+}
+
 func (fakeCustomPosterOverlays) Paths(context.Context, *core.User, *core.Title, string) (string, string) {
 	return "", ""
 }

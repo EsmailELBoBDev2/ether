@@ -32,7 +32,7 @@ import {
 } from "../../lib/extend";
 import { withRuleScores } from "../../lib/qualityRanking";
 import type { QualityProfile, ReleaseCondition, ReleaseRule } from "../../lib/types";
-import type { ConsoleRelease } from "../../lib/releases";
+import { NOT_MEDIA_FILE_REASON, releaseReasonLabel, type ConsoleRelease } from "../../lib/releases";
 import { TitlePicker } from "./TitlePicker";
 
 /**
@@ -1033,19 +1033,29 @@ export function RulePreview({ profile }: { profile: QualityProfile }) {
               </span>
               <Badge
                 variant={
-                  row.rejected ? "warning" : row.preferences?.fallback ? "secondary" : "success"
+                  row.reason === NOT_MEDIA_FILE_REASON
+                    ? "destructive"
+                    : row.rejected
+                      ? "warning"
+                      : row.preferences?.fallback
+                        ? "secondary"
+                        : "success"
                 }
               >
-                {row.rejected
-                  ? row.preferences?.unknown
-                    ? t("Needs verification")
-                    : t("Excluded")
-                  : row.preferences?.fallback
-                    ? t("Fallback")
-                    : t("Matches")}
+                {row.reason === NOT_MEDIA_FILE_REASON
+                  ? t("Rejected")
+                  : row.rejected
+                    ? row.preferences?.unknown
+                      ? t("Needs verification")
+                      : t("Excluded")
+                    : row.preferences?.fallback
+                      ? t("Fallback")
+                      : t("Matches")}
               </Badge>
             </div>
-            {row.reason && <p className="mb-1 text-xs text-danger">{row.reason}</p>}
+            {row.reason && (
+              <p className="mb-1 text-xs text-danger">{releaseReasonLabel(row.reason)}</p>
+            )}
             {row.preferences?.explanations.map((e) => (
               <p key={e.id} className="text-xs text-fg-muted">
                 <span className="font-medium">{e.name}</span>

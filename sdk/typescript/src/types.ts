@@ -228,6 +228,8 @@ export interface HealthDecl {
 export interface ScheduleEntry {
   every: string;
   call: string;
+  /** Optional display name or $t: key. */
+  name?: string;
 }
 
 export interface ViewerPermissions {
@@ -1171,8 +1173,15 @@ export interface SetupStep {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
+  pairing?: SetupPairing;
   link?: string;
   linkLabel?: string;
+}
+
+/** Two distinct plugin routes under /ether/v1/setup/<step>/. */
+export interface SetupPairing {
+  start: string;
+  poll: string;
 }
 
 export interface SetupMeta {
@@ -1556,6 +1565,18 @@ export interface HTTPBasicAuth {
   passwordSecret: string;
 }
 
+/** Optional audio facts Ether checks against the opened file before using them for direct play. */
+export interface PlayableAudioFacts {
+  container?: string;
+  codec?: string;
+  /** Average bitrate for the whole file, in kilobits per second. */
+  bitrateKbps?: number;
+  /** Samples per second (Hz). */
+  sampleRate?: number;
+  bitDepth?: number;
+  channels?: number;
+}
+
 export interface PlayableSource {
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
@@ -1577,6 +1598,7 @@ export interface PlayableSource {
   /** True when size is an approximate hint (e.g. from Usenet release_files) rather than an exact byte count. */
   sizeApproximate?: boolean;
   durationSec?: number;
+  mediaFacts?: PlayableAudioFacts;
   /**
    * Opts into open-time container duration verification when `durationSec > 0`:
    * Ether reads the container duration (reusing the durable `release_probes`
@@ -1659,7 +1681,17 @@ export interface KindResolveRequest {
 }
 
 /** Options for minting a scoped frontend adapter stream URL (#576, #661, #772). */
+export interface FrontendPlaybackReport {
+  streamUrl: string;
+  itemRef: string;
+  state: "playing" | "paused" | "stopped";
+  positionMs: number;
+  durationMs?: number;
+  deviceName?: string;
+}
+
 export interface StreamUrlOptions {
+  deviceName?: string;
   /** Try the remaining sources for this part if the named source fails. */
   fallback?: boolean;
   partIndex?: number;
@@ -1744,6 +1776,30 @@ export interface SetupTestResult {
   ok: boolean;
   detail?: string;
   fields?: Record<string, string>;
+}
+
+export interface SetupPairingStartRequest {
+  step: string;
+}
+
+export interface SetupPairingPollRequest extends SetupPairingStartRequest {
+  handle: string;
+}
+
+export interface SetupPairingChallenge {
+  code: string;
+  verificationUrl: string;
+  /** RFC 3339 timestamp. */
+  expiresAt: string;
+  /** Opaque plugin value sent back to the poll route. */
+  handle: string;
+  intervalSeconds?: number;
+}
+
+export interface SetupPairingResult {
+  status: "pending" | "paired" | "expired" | "failed";
+  detail?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface EtherManifestBlock {
@@ -1849,6 +1905,14 @@ export interface StreamEtherExt {
   languages?: string[];
   lazy?: boolean;
   file?: string;
+  /** Category search only. Stable ID for GET /ether/nzb/{id}. Set one of nzb, nzbXml or nzbRef. */
+  nzb?: string;
+  /** Category search only. Inline NZB document as XML text. */
+  nzbXml?: string;
+  /** Category search only. Permanent NZB vault reference returned by nzb_request. */
+  nzbRef?: string;
+  /** Optional archive password for the supplied NZB. */
+  password?: string;
 }
 
 export interface StreamItem {
@@ -1856,7 +1920,10 @@ export interface StreamItem {
   title?: string;
   description?: string;
   url?: string;
+  /** For Live TV, RFC 3339 time when the URL expires. Ether can reopen the stream before then. */
+  expiresAt?: string;
   infoHash?: string;
+  nzbUrl?: string;
   fileIdx?: number;
   ytId?: string;
   externalUrl?: string;
@@ -1902,8 +1969,13 @@ export interface SourceSearchRequest {
   purpose?: string;
 }
 
-/** Answers in the stream route's shape: lazy streams (`ether.lazy`, `ether.id`, `ether.releaseName`), a file inside an owner-granted folder (`ether.file`, needs `folders: read`), or torrents (`infoHash`). */
+/** Answers with lazy streams, owner-granted files, torrents or Usenet releases. */
 export type SourceSearchResponse = StreamResponse;
+
+/** GET /ether/nzb/{id} for an NZB a category search supplied by route ID. Return the XML document as text. */
+export interface SourceNZBRequest {
+  id: string;
+}
 
 /** GET /ether/files/{id} for a lazy release a search answered. */
 export interface ReleaseFilesRequest {

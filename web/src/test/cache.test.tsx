@@ -82,12 +82,61 @@ describe("Cache management", () => {
     const { fake } = renderApp("/cache", { cluster: true });
     fireEvent.click(await screen.findByRole("button", { name: "Edit policy" }, WAIT));
     fireEvent.click(screen.getByRole("radio", { name: /Shared NAS/ }));
-    fireEvent.change(screen.getByLabelText("NAS mount path on this node"), {
+    fireEvent.change(screen.getByLabelText("Share"), {
       target: { value: "/mnt/ether-cache" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
     await waitFor(() => expect(fake.state.config.cache.storage).toBe("shared"));
     expect(fake.state.config.cache.dir).toBe("/mnt/ether-cache");
+  });
+  it("shows a cache folder validation error beside the input without a generic banner", async () => {
+    renderApp("/cache", { windowsCache: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit policy" }, WAIT));
+    const dialog = screen.getByRole("dialog", { name: "Edit cache policy" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Shared NAS/ }));
+    const folder = within(dialog).getByLabelText("Share");
+    fireEvent.change(folder, { target: { value: "Z:\\" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save policy" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Ether runs as a Windows service and can't see mapped drives.",
+    );
+    expect(folder).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).queryByText("Something went wrong")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("configuration is invalid")).not.toBeInTheDocument();
+  });
+  it("saves SMB NAS share with optional credentials and surfaces rejected sign-in inline", async () => {
+    const { fake } = renderApp("/cache");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit policy" }, WAIT));
+    const dialog = screen.getByRole("dialog", { name: "Edit cache policy" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Shared NAS/ }));
+    fireEvent.change(within(dialog).getByLabelText("Share"), {
+      target: { value: "smb://nas.local/media/ether-cache" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Username (optional)"), {
+      target: { value: "ether" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Password (optional)"), {
+      target: { value: "s3cr3t" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save policy" }));
+    await waitFor(() =>
+      expect(fake.state.config.cache.nasShare).toBe("smb://nas.local/media/ether-cache"),
+    );
+    expect(fake.state.config.cache.username).toBe("ether");
+    expect(fake.state.config.cache.password).toBe("••••");
+  });
+  it("shows rejected NAS credentials beside the share input", async () => {
+    renderApp("/cache", { nasError: "password" });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit policy" }, WAIT));
+    const dialog = screen.getByRole("dialog", { name: "Edit cache policy" });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Shared NAS/ }));
+    const share = within(dialog).getByLabelText("Share");
+    fireEvent.change(share, { target: { value: "smb://nas/share/ether-cache" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save policy" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "The NAS rejected that username or password.",
+    );
+    expect(share).toHaveAttribute("aria-invalid", "true");
   });
   it("allows NAS storage on a standalone server without cluster setup", async () => {
     const { fake } = renderApp("/cache");
@@ -95,8 +144,10 @@ describe("Cache management", () => {
     const nas = screen.getByRole("radio", { name: /Shared NAS/ });
     expect(nas).toBeEnabled();
     fireEvent.click(nas);
-    expect(screen.getByText(/No cluster is required/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("NAS mount path on this node"), {
+    expect(
+      screen.getByText("Enter a NAS share or choose a folder you already mounted."),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Share"), {
       target: { value: "/Volumes/media/ether-cache" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
@@ -136,6 +187,8 @@ describe("Cache management", () => {
     expect(await screen.findByText("Archive-one.iso", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByText("Arrival")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Clear Archive-two.iso" })).toBeDisabled();
+    expect(screen.getByText(/Kept for the library/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear Library-backup.iso" })).toBeDisabled();
     await pickToolbarOption("Filter cached media", "Library files");
     expect(screen.queryByText("Arrival")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Search cached media"), {
@@ -144,6 +197,7 @@ describe("Cache management", () => {
     expect(screen.getByText("Archive-one.iso")).toBeInTheDocument();
     await pickToolbarOption("Filter cached media", "Reclaimable");
     expect(screen.queryByText("Archive-two.iso")).not.toBeInTheDocument();
+    expect(screen.queryByText("Library-backup.iso")).not.toBeInTheDocument();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "Clear Archive-one.iso" }));
     await waitFor(() => expect(screen.queryByText("Archive-one.iso")).not.toBeInTheDocument());

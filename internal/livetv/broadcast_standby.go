@@ -119,6 +119,11 @@ func (d *standbyDecoder) StarvingErrors() (time.Duration, bool) {
 	return 0, false
 }
 
+func (d *standbyDecoder) RetrySlowLiveVideo() bool {
+	source, ok := d.sb.decoder.(slowLiveVideoRetrier)
+	return ok && source.RetrySlowLiveVideo()
+}
+
 func (d *standbyDecoder) Diagnostics() string {
 	if source, ok := d.sb.decoder.(interface{ Diagnostics() string }); ok {
 		return "standby " + source.Diagnostics()
@@ -141,10 +146,11 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		case <-tick.C:
 		}
 		now := time.Now()
+		renewAt := p.s.o.Now()
 		p.mu.Lock()
 		a, sb := p.attempt, p.standby
 		p.mu.Unlock()
-		if sb != nil && sb.failed.Load() {
+		if sb != nil && (sb.failed.Load() || p.s.healthGrant(sb.link.ss).needsStreamRenewal(renewAt)) {
 			p.mu.Lock()
 			if p.standby == sb {
 				p.standby = nil
@@ -171,6 +177,22 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				}
 			}
 			continue
+		}
+		if p.s.healthGrant(a.link.ss).needsStreamRenewal(renewAt) {
+			p.mu.Lock()
+			retry := p.retry
+			if p.attempt == a && p.stalledAttempt == nil && retry != nil {
+				p.attempt = nil
+				p.ladder.next, p.ladder.liveEdge = a.src.ID, false
+			} else {
+				retry = nil
+			}
+			p.mu.Unlock()
+			if retry != nil {
+				p.logger().Info("live input renewing plugin stream", "input", a.src.ID)
+				retry()
+				continue
+			}
 		}
 		h, healthy := p.s.inputHealth(a.link.ss)
 		sinceDecoded := a.decoder.sinceDecoded(now)

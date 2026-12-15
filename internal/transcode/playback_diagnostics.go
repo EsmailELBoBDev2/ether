@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -8,6 +9,14 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
+
+// StartupOutputFailed reports a classified encoder or muxer startup failure.
+// The classification survives the terminal playback failure signal.
+func (s *Session) StartupOutputFailed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return errors.Is(s.failErr, ErrStartupOutput)
+}
 
 func (s *Session) preparationLocked(stage string, track int) {
 	if !s.diagnosticsEnabled {
@@ -41,7 +50,19 @@ func (s *Session) diagnosticLocked(r core.HLSDiagnosticRecord) {
 func (s *Session) PlaybackDiagnostics() core.HLSPlaybackDiagnostics {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return core.HLSPlaybackDiagnostics{Events: append([]core.HLSPreparationEvent{}, s.preparation...), Records: append([]core.HLSDiagnosticRecord{}, s.diagnosticRecords...)}
+	records := make([]core.HLSDiagnosticRecord, 0, len(s.diagnosticRecords)+1)
+	if s.diagnosticsEnabled && s.adaptiveHLS && s.adaptiveUnavailable == "" && len(s.rungs) > 0 {
+		d := s.rungs[0].decision
+		if !d.AudioCopy && d.AudioCodec != "" && d.AudioChannels > 0 {
+			// Keep the planned format visible before any init is fetched and
+			// after the recent resource records roll over.
+			records = append(records, core.HLSDiagnosticRecord{
+				At: s.created.UTC(), Resource: "adaptive-audio", AudioCodec: d.AudioCodec,
+				AudioChannels: d.AudioChannels, AudioSampleRate: decisionAudioRate(d),
+			})
+		}
+	}
+	return core.HLSPlaybackDiagnostics{Events: append([]core.HLSPreparationEvent{}, s.preparation...), Records: append(records, s.diagnosticRecords...)}
 }
 
 func (s *Session) noteOutputCodecsLocked(t int, file string) {
@@ -84,6 +105,24 @@ func (s *Session) noteOutputCodecsLocked(t int, file string) {
 	if len(codecs) > 0 {
 		s.outputCodecs[t] = strings.Join(codecs, ",")
 		s.outputInit[t] = file
+	}
+}
+
+func (s *Session) noteProfile7HDR10CodecsLocked(t int) {
+	if !s.adaptiveHLS || t < 0 || t >= len(s.rungs) || s.initFileLocked(t) != "" ||
+		!profile7HDR10Encode(s.info, s.rungs[t].decision) {
+		return
+	}
+	// The opening route may differ from the encoder chosen during ladder
+	// planning. Use the first published init for this rendition's declaration.
+	// A subsequent restart may retain that init, so keep the declaration stable.
+	video, audio, hasAudio := strings.Cut(s.outputCodecs[t], ",")
+	if !strings.HasPrefix(video, "hvc1.2.") {
+		return
+	}
+	s.rungs[t].codecs = video
+	if hasAudio {
+		s.rungs[t].codecs += "," + hlsAudioCodecs(audio)
 	}
 }
 

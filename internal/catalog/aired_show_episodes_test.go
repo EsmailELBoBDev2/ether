@@ -44,10 +44,10 @@ func TestAiredShowEpisodes(t *testing.T) {
 	// S02E02 airs. Another server holding S02E02 cannot complete that copy.
 	copies := make(map[core.RatingKey]map[int64]core.StepAsideShowCopy)
 	for _, ep := range wantEarly[1:] {
-		core.AddStepAsideEpisode(copies, 1, showKey, ep, false)
+		core.AddStepAsideEpisode(copies, 1, showKey, ep)
 	}
 	newEpisode := core.EpisodeKey(700, 2, 2)
-	core.AddStepAsideEpisode(copies, 2, showKey, newEpisode, false)
+	core.AddStepAsideEpisode(copies, 2, showKey, newEpisode)
 	held := core.StepAsideHeld{Rev: 1, Shows: []core.RatingKey{showKey}, ShowCopies: copies}
 	var index core.StepAsideTVIndex
 	checkHidden := func(want bool) {
@@ -80,7 +80,7 @@ func TestAiredShowEpisodes(t *testing.T) {
 	checkHidden(false)
 	copies = make(map[core.RatingKey]map[int64]core.StepAsideShowCopy)
 	for _, ep := range wantLate[1:] {
-		core.AddStepAsideEpisode(copies, 1, showKey, ep, false)
+		core.AddStepAsideEpisode(copies, 1, showKey, ep)
 	}
 	held.Rev++
 	held.ShowCopies = copies

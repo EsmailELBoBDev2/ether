@@ -779,6 +779,7 @@ func (cr *chunkRun) resetFMP4Init(r *run) {
 	cr.vBad = false
 	if r != nil && (r.edits == nil || !r.edits.published) {
 		r.edits = nil
+		r.hevcInBand = hevcInBandTrack{}
 	}
 }
 
@@ -1513,6 +1514,12 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			s.log.Warn("assemble HLS segment", "run", r.seq, "segment", o.n, "err", err)
 			continue
 		}
+		if r.spec.Decision.VideoCopy && r.spec.Decision.ConvertDolbyVision {
+			if err := s.convertDVSegment(r, file); err != nil {
+				s.failChunkRun(r, cr, file, err)
+				return
+			}
+		}
 		if cr.tsBoundary != nil {
 			s.mu.Lock()
 			track := r.track
@@ -1574,7 +1581,7 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			// repeated GOP would run its clock backwards. An empty Cluster
 			// keeps the segment and the stream valid; a request that does
 			// not continue the stream (a seek) is served the GOP instead
-			// (Session.decodableMKVLocked).
+			// (Session.segmentFilesLocked).
 			if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 				continue
 			}
@@ -1583,7 +1590,7 @@ func (s *Session) collectChunks(r *run, exited bool) {
 			// feed fragments into one continuous ISO BMFF stream: repeating
 			// the covering GOP's backward tfdt stalls playback in a resync
 			// loop. Serve an empty fragment in order and the covering GOP
-			// on a seek (Session.decodableMKVLocked).
+			// on a seek (Session.segmentFilesLocked).
 			if os.WriteFile(dst, s.emptyFragmentLocked(t, n), 0o644) != nil {
 				continue
 			}

@@ -1,6 +1,7 @@
 package auditlog
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -78,8 +79,10 @@ func EventEntry(ev events.Envelope, registry *events.Registry) (Entry, bool) {
 		return Entry{}, false
 	}
 	var payload map[string]any
-	if len(ev.Payload) > 0 {
-		_ = json.Unmarshal(ev.Payload, &payload)
+	if json.Valid(ev.Payload) {
+		decoder := json.NewDecoder(bytes.NewReader(ev.Payload))
+		decoder.UseNumber()
+		_ = decoder.Decode(&payload)
 	}
 	entry := Entry{
 		At:       ev.OccurredAt,
@@ -117,7 +120,7 @@ func EventEntry(ev events.Envelope, registry *events.Registry) (Entry, bool) {
 				continue
 			}
 			switch v := value.(type) {
-			case bool, float64:
+			case bool, json.Number:
 				safe[f.Name] = v
 			case string:
 				switch f.Name {

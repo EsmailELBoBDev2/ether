@@ -162,6 +162,7 @@ export function GuideGrid({
   bulkActions,
   toolbarStart,
   toolbarFilters,
+  toolbarActions,
 }: {
   /** Sparse by design: only rows near the viewport have been fetched. */
   channels: (Channel | undefined)[];
@@ -201,6 +202,7 @@ export function GuideGrid({
   toolbarStart?: ReactNode;
   /** Filters shown before the time controls in the full-width toolbar. */
   toolbarFilters?: ReactNode;
+  toolbarActions?: ReactNode;
 }) {
   const lineup = head !== undefined;
   const compactMedia = useMediaQuery("(max-width: 639px)");
@@ -636,6 +638,7 @@ export function GuideGrid({
                   {full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 </Button>
               </div>
+              {!full ? toolbarActions : null}
             </div>
           )}
         </div>

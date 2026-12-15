@@ -140,12 +140,6 @@ type personalIdentityCache struct {
 // the save runs anyway.
 const personalSaveDeferLimit = 10 * time.Second
 
-// rowSnapshotter is the authorized home without minting receipts. Silo uses
-// the same split so a shelf read is not an impression.
-type rowSnapshotter interface {
-	SnapshotRows(context.Context, frontend.RowRequest) ([]frontend.Row, error)
-}
-
 var personalWarmDevice = frontend.Device{ID: "ether-personal-home-web", Client: "Ether", Platform: "Web"}
 
 type policyGeneration interface {
@@ -317,6 +311,9 @@ type storedPersonalShelf struct {
 	Purpose        frontend.RowPurpose `json:"purpose,omitempty"`
 	RankedTop10    bool                `json:"rankedTop10,omitempty"`
 	PreviewOnFocus bool                `json:"previewOnFocus,omitempty"`
+	Layout         string              `json:"layout,omitempty"`
+	Card           string              `json:"card,omitempty"`
+	CleanBackdrop  bool                `json:"cleanBackdrop,omitempty"`
 	Number         int64               `json:"number"`
 	WireID         string              `json:"wireID"`
 	Name           string              `json:"name"`
@@ -327,7 +324,21 @@ type storedPersonalShelf struct {
 func encodeShelves(in []personalShelf) ([]byte, error) {
 	out := make([]storedPersonalShelf, len(in))
 	for i, shelf := range in {
-		out[i] = storedPersonalShelf{TitleMessage: shelf.row.TitleMessage, Purpose: shelf.row.Purpose, PreviewOnFocus: shelf.row.PreviewOnFocus, RankedTop10: shelf.row.RankedTop10, Number: shelf.number, WireID: shelf.wireID, Name: shelf.name, Kind: shelf.kind, Count: shelf.count}
+		present := shelf.row.Layout.Present
+		out[i] = storedPersonalShelf{
+			TitleMessage:   shelf.row.TitleMessage,
+			Purpose:        shelf.row.Purpose,
+			PreviewOnFocus: shelf.row.PreviewOnFocus,
+			RankedTop10:    shelf.row.RankedTop10,
+			Layout:         present.Layout,
+			Card:           present.Card,
+			CleanBackdrop:  present.CleanBackdrop,
+			Number:         shelf.number,
+			WireID:         shelf.wireID,
+			Name:           shelf.name,
+			Kind:           shelf.kind,
+			Count:          shelf.count,
+		}
 	}
 	return json.Marshal(out)
 }
@@ -342,7 +353,24 @@ func decodeShelves(body []byte) ([]personalShelf, error) {
 		if shelf.WireID == "" || shelf.Name == "" {
 			continue
 		}
-		out = append(out, personalShelf{number: shelf.Number, wireID: shelf.WireID, name: shelf.Name, kind: shelf.Kind, count: shelf.Count, placement: frontend.PlacementHome, row: frontend.Row{TitleMessage: shelf.TitleMessage, Purpose: shelf.Purpose, PreviewOnFocus: shelf.PreviewOnFocus, RankedTop10: shelf.RankedTop10}})
+		row := frontend.Row{
+			TitleMessage:   shelf.TitleMessage,
+			Purpose:        shelf.Purpose,
+			PreviewOnFocus: shelf.PreviewOnFocus,
+			RankedTop10:    shelf.RankedTop10,
+		}
+		row.Layout.Present.Layout = shelf.Layout
+		row.Layout.Present.Card = shelf.Card
+		row.Layout.Present.CleanBackdrop = shelf.CleanBackdrop
+		out = append(out, personalShelf{
+			number:    shelf.Number,
+			wireID:    shelf.WireID,
+			name:      shelf.Name,
+			kind:      shelf.Kind,
+			count:     shelf.Count,
+			placement: frontend.PlacementHome,
+			row:       row,
+		})
 	}
 	return out, nil
 }
@@ -637,6 +665,9 @@ func (i *instance) writePersonalPlaylists(w http.ResponseWriter, r *http.Request
 	if q.Limit > 0 {
 		end = start + min(q.Limit, total-start)
 	}
+	if !beginItemPage(w, r) {
+		return
+	}
 	titles := make([]frontend.Title, 0, end-start)
 	for _, playlist := range playlists[start:end] {
 		titles = append(titles, frontend.Title{Key: playlist.Key})
@@ -828,7 +859,19 @@ func (i *instance) personalFolder(r *http.Request, v *frontend.Viewer, shelf per
 }
 
 func (i *instance) prependPersonalViews(r *http.Request, v *frontend.Viewer, items []any) []any {
-	shelves := i.personalViewShelves(r, i.loadedPersonalShelves(r.Context(), v, device(r)))
+	ctx, dev := r.Context(), device(r)
+	key := personalCacheKey(string(i.protocol), v, dev, i.personalConfig())
+	gen := i.policyGeneration(ctx)
+	i.personal.mu.Lock()
+	slot, ok := i.personal.items[key]
+	i.personal.mu.Unlock()
+	// The view list needs folder names and counts, which the identity cache
+	// already holds. A first request without fresh identities still loads Home.
+	shelves := slot.shelves
+	if !ok || slot.gen != gen || time.Since(slot.at) >= personalIdentityTTL {
+		shelves = i.loadedPersonalShelves(ctx, v, dev)
+	}
+	shelves = i.personalViewShelves(r, shelves)
 	if len(shelves) == 0 {
 		return items
 	}
@@ -921,12 +964,9 @@ func titleTypeMatches(typ frontend.MediaType, types []frontend.MediaType) bool {
 }
 
 func (i *instance) personalHomeRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device) ([]frontend.Row, error) {
-	ctx = i.host.Experience.NoProviderWait(ctx)
+	ctx = frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(ctx))
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementHome, Limit: personalRowFetch}
-	if snap, ok := i.host.Experience.(rowSnapshotter); ok {
-		return snap.SnapshotRows(ctx, req)
-	}
-	return i.host.Experience.Rows(ctx, req)
+	return frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 }
 
 func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, dev frontend.Device, viewID string) (rows []frontend.Row, plugin bool, err error) {
@@ -937,11 +977,7 @@ func (i *instance) personalLibraryRows(ctx context.Context, v *frontend.Viewer, 
 		}
 	}
 	req := frontend.RowRequest{Viewer: v, Device: dev, Placement: frontend.PlacementLibrary, ViewID: viewID, Limit: personalRowFetch}
-	if snap, ok := i.host.Experience.(rowSnapshotter); ok {
-		rows, err = snap.SnapshotRows(ctx, req)
-	} else {
-		rows, err = i.host.Experience.Rows(ctx, req)
-	}
+	rows, err = frontend.ReadRowSnapshot(ctx, i.host.Experience, req)
 	return rows, false, err
 }
 
@@ -1104,7 +1140,7 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 		i.replyItems(w, r, i.queryResult([]any{}, 0, offset))
 		return
 	}
-	if err := i.resolveItemFacetFilters(r, &q, func(kind, id string) (frontend.FacetValue, error) {
+	if err := i.resolveItemFacetFilters(r, &q, true, func(kind, id string) (frontend.FacetValue, error) {
 		return i.resolvePersonalFacet(r, v, shelf, kind, id)
 	}); err != nil {
 		i.replyItems(w, r, i.queryResult([]any{}, 0, q.Offset))
@@ -1121,6 +1157,9 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 	page, total, err := i.personalTitlePage(r, v, shelf, q)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !beginItemPage(w, r) {
 		return
 	}
 	i.notePersonalDelivery(r, v, shelf, page)
@@ -1176,14 +1215,6 @@ func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request,
 	r = i.withLibraryCardArtwork(withRowCardArtwork(r, shelf.row), v, shelf.viewID)
 	r = withRowCounts(r, shelf.row)
 	i.writeListedTitles(w, withRankedRow(r, shelf.row.RankedTop10, page, offset), v, page, nil, total, true, offset, latest)
-}
-
-func (i *instance) personalViewOrderWithViews(r *http.Request, v *frontend.Viewer, views []frontend.View) []string {
-	shelves := i.personalViewShelves(r, i.personalShelves(r, v))
-	if len(shelves) == 0 || i.host.Experience == nil {
-		return nil
-	}
-	return personalViewOrder(shelves, libraryViewIDs(views))
 }
 
 func personalViewOrder(shelves []personalShelf, libraries []string) []string {
@@ -1288,13 +1319,6 @@ func (i *instance) redundantSubsetLatestExcludes(r *http.Request, v *frontend.Vi
 	if v == nil || i.host.Experience == nil {
 		return nil
 	}
-	if views == nil {
-		var err error
-		views, err = i.host.Experience.Views(r.Context(), v)
-		if err != nil {
-			return nil
-		}
-	}
 	redundant := i.redundantSubsetViews(r, v, views, hidePlayed)
 	if len(redundant) == 0 {
 		return nil
@@ -1335,166 +1359,74 @@ func (i *instance) storedUserConfig(r *http.Request, v *frontend.Viewer) (map[st
 	return object, true
 }
 
+// effectiveViewOrder preserves an explicit order (including an empty one),
+// while absent order uses the current personal shelves and library defaults.
+func (i *instance) effectiveViewOrder(shelves []personalShelf, libraries []string, saved []any, designer bool) []string {
+	if designer || saved == nil {
+		if !designer && (len(shelves) == 0 || i.host.Experience == nil) {
+			return []string{}
+		}
+		return personalViewOrder(shelves, libraries)
+	}
+	order := personalViewOrder(shelves, nil)
+	for _, value := range saved {
+		id, ok := value.(string)
+		if !ok {
+			continue
+		}
+		n, err := ids.ParseGUID(ids.View, id)
+		if err == nil && ids.PersonalView(n) {
+			continue
+		}
+		if i.protocol == "jellyfin" && len(uuidStrings([]any{id})) == 0 {
+			continue
+		}
+		order = append(order, id)
+	}
+	return order
+}
+
 func (i *instance) applyOrderedViews(r *http.Request, v *frontend.Viewer, configuration map[string]any) {
-	stored, hasStored := i.storedUserConfig(r, v)
+	stored, _ := i.storedUserConfig(r, v)
 	for _, key := range []string{"LatestItemsExcludes", "MyMediaExcludes", "HidePlayedInLatest"} {
 		value, exists := stored[key]
 		if !exists {
 			continue
 		}
 		if list, ok := value.([]any); ok && i.protocol == "jellyfin" {
-			// jellyfin-sdk-kotlin reads these as UUID lists; one id it
-			// cannot parse fails the whole user response.
+			// jellyfin-sdk-kotlin rejects the entire response on an invalid UUID.
 			value = uuidStrings(list)
 		}
 		configuration[key] = value
 	}
-	if i.hasDesignerHome() && v != nil && i.host.Experience != nil {
-		views, _ := i.host.Experience.Views(r.Context(), v)
-		libraries := libraryViewIDs(views)
-		shelves := i.personalShelvesWithWait(r, v, personalConfigurationWait)
-		configuration["OrderedViews"] = personalViewOrder(i.personalViewShelves(r, shelves), libraries)
+
+	designer := i.hasDesignerHome() && v != nil && i.host.Experience != nil
+	var shelves []personalShelf
+	if designer {
+		shelves = i.personalShelvesWithWait(r, v, personalConfigurationWait)
+	} else {
+		shelves = i.personalShelves(r, v)
+	}
+	viewShelves := i.personalViewShelves(r, shelves)
+	saved, _ := stored["OrderedViews"].([]any)
+	_, hasExcludes := stored["LatestItemsExcludes"]
+	var views []frontend.View
+	if v != nil && i.host.Experience != nil && (designer || (saved == nil && len(viewShelves) > 0) || !hasExcludes) {
+		views, _ = i.host.Experience.Views(r.Context(), v)
+	}
+	libraries := libraryViewIDs(views)
+	configuration["OrderedViews"] = i.effectiveViewOrder(viewShelves, libraries, saved, designer)
+	if designer {
 		// Native activity rows have no personal folders, but still belong to Home.
 		if len(shelves) > 0 {
 			configuration["LatestItemsExcludes"] = libraries
 		}
-		return
-	}
-	if hasStored {
-		if values, ok := stored["OrderedViews"].([]any); ok {
-			order := make([]string, 0, len(values))
-			for _, shelf := range i.personalViewShelves(r, i.personalShelves(r, v)) {
-				order = append(order, shelf.wireID)
-			}
-			for _, value := range values {
-				id, ok := value.(string)
-				if !ok {
-					continue
-				}
-				n, err := ids.ParseGUID(ids.View, id)
-				if err == nil && ids.PersonalView(n) {
-					continue
-				}
-				if i.protocol == "jellyfin" && len(uuidStrings([]any{id})) == 0 {
-					continue
-				}
-				order = append(order, id)
-			}
-			configuration["OrderedViews"] = order
-		}
-		if _, hasExcludes := stored["LatestItemsExcludes"]; !hasExcludes {
-			hidePlayed := true
-			if hp, ok := stored["HidePlayedInLatest"].(bool); ok {
-				hidePlayed = hp
-			}
-			if excludes := i.redundantSubsetLatestExcludes(r, v, nil, hidePlayed); len(excludes) > 0 {
-				configuration["LatestItemsExcludes"] = excludes
-			}
-		}
-		return
-	}
-	var views []frontend.View
-	if i.host.Experience != nil && v != nil {
-		views, _ = i.host.Experience.Views(r.Context(), v)
-	}
-	if order := i.personalViewOrderWithViews(r, v, views); len(order) > 0 {
-		configuration["OrderedViews"] = order
-	}
-	if excludes := i.redundantSubsetLatestExcludes(r, v, views, true); len(excludes) > 0 {
-		configuration["LatestItemsExcludes"] = excludes
-	}
-}
-
-func (i *instance) saveUserConfiguration(w http.ResponseWriter, r *http.Request) {
-	v, _, err := i.viewer(r)
-	if err != nil || v == nil {
-		if errors.Is(err, errViewerScope) {
-			http.Error(w, "Forbidden", http.StatusForbidden)
-			return
-		}
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var object map[string]any
-	if decode(r, &object) != nil || object == nil {
-		http.Error(w, "Bad Request", http.StatusBadRequest)
-		return
-	}
-	_, hasMode := object["SubtitleMode"]
-	_, hasLanguage := object["SubtitleLanguagePreference"]
-	home := false
-	for _, key := range []string{"OrderedViews", "LatestItemsExcludes", "MyMediaExcludes", "HidePlayedInLatest"} {
-		if _, ok := object[key]; ok {
-			home = true
-			break
+	} else if !hasExcludes {
+		hidePlayed, ok := stored["HidePlayedInLatest"].(bool)
+		if excludes := i.redundantSubsetLatestExcludes(r, v, views, !ok || hidePlayed); len(excludes) > 0 {
+			configuration["LatestItemsExcludes"] = excludes
 		}
 	}
-	if home && i.host.Preferences == nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if hasMode || hasLanguage {
-		if err = i.saveSubtitleConfiguration(r, v, object); err != nil {
-			if errors.Is(err, errBadSubtitle) {
-				http.Error(w, "Bad Request", http.StatusBadRequest)
-				return
-			}
-			http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-			return
-		}
-	}
-	kept := map[string]any{}
-	if stored, ok := i.storedUserConfig(r, v); ok {
-		for key, value := range stored {
-			kept[key] = value
-		}
-	}
-	for _, key := range []string{"OrderedViews", "LatestItemsExcludes", "MyMediaExcludes"} {
-		value, exists := object[key]
-		if !exists {
-			continue
-		}
-		if !stringList(value) {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		kept[key] = value
-	}
-	if value, exists := object["HidePlayedInLatest"]; exists {
-		if _, ok := value.(bool); !ok {
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-		kept["HidePlayedInLatest"] = value
-	}
-	if !home {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	body, err := json.Marshal(kept)
-	if err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if err = i.host.Preferences.Put(r.Context(), v, userConfigClient, userConfigKey, body); err != nil {
-		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func stringList(value any) bool {
-	list, ok := value.([]any)
-	if !ok {
-		return false
-	}
-	for _, item := range list {
-		text, ok := item.(string)
-		if !ok || len(text) > 128 {
-			return false
-		}
-	}
-	return true
 }
 
 func (i *instance) applyHomeSectionDefaults(r *http.Request, v *frontend.Viewer, id string, object map[string]any) {
@@ -1583,6 +1515,9 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		jsonReply(w, []any{})
 		return
 	}
+	// Recommendation ranking consumes the published gate. Feed reconciliation
+	// belongs to the availability worker, even on the first read for a viewer.
+	r = r.WithContext(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(r.Context())))
 	rows, plugin, err := i.personalLibraryRows(r.Context(), v, device(r), viewID)
 	if errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, []any{})
@@ -1618,7 +1553,8 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 			titles = titles[:itemLimit]
 		}
 		selected = append(selected, category{shelf, titles})
-		if !shelf.row.RankedTop10 {
+		isWide := shelf.row.Layout.Present.Layout == frontend.RowStyleWide && !shelf.row.Layout.Present.CleanBackdrop && !shelf.row.RankedTop10 && supportsCardArtwork(r)
+		if !shelf.row.RankedTop10 && !isWide {
 			unranked = append(unranked, titles...)
 		}
 		for _, title := range titles {
@@ -1637,6 +1573,7 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		jsonReply(w, []any{})
 		return
 	}
+	r = r.WithContext(i.host.WithReleaseSummaryPage(r.Context(), allTitles, time.Now()))
 	states, err := i.host.Experience.UserData(r.Context(), v, keys)
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
@@ -1661,11 +1598,13 @@ func (i *instance) recommendations(w http.ResponseWriter, r *http.Request, want 
 		shelf, titles := category.shelf, category.titles
 		i.notePersonalDelivery(r, v, shelf, titles)
 		items := make([]any, 0, len(titles))
+		cardRequest := withRowCardArtwork(r, shelf.row)
 		images := unrankedImages
 		if shelf.row.RankedTop10 {
 			images = i.gridImagesFor(withRankedRow(r, true, titles, 0), titles)
+		} else if wideCardRow(cardRequest) {
+			images = i.gridImagesFor(cardRequest, titles)
 		}
-		cardRequest := withRowCardArtwork(r, shelf.row)
 		rowRequest := withRowCounts(r, shelf.row)
 		for _, title := range titles {
 			item := i.itemDTO(r, title, states[title.Key])

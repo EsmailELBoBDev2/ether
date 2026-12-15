@@ -7,8 +7,10 @@ import (
 )
 
 // StartSegmentedHLS is the shared universal encoder seam after the Plex adapter has
-// performed its existing acceptance, policy, selection and grant checks. Errors
-// never authorize caller fallback or a second encoder.
+// performed its existing acceptance, policy, selection and grant checks. On specialist
+// servers (Transcoder == nil), errors never authorize caller fallback or a second encoder.
+// On full-server nodes (Transcoder != nil), remote start failures cleanly abandon remote
+// ownership and fall back to the local transcoder.
 func (b *Broker) StartSegmentedHLS(ctx context.Context, viewer *core.User, playID, publicID string, q core.HLSRequest) (core.HLSSession, error) {
 	if q.SessionID != publicID || playID == "" || !validPlexTranscodeID(publicID) {
 		return nil, core.ErrUnauthorized
@@ -47,13 +49,32 @@ func (b *Broker) StartSegmentedHLS(ctx context.Context, viewer *core.User, playI
 		if len(q.TextSubtitleStreams) == 0 && remote.Supports(q) {
 			revision := sourceRevision(ps)
 			if revision == "" {
-				return nil, core.ErrSourceChanged
+				if b.canFallbackLocally() && ctx.Err() == nil {
+					if b.deps.Logger != nil {
+						b.deps.Logger.Warn("remote transcode source revision unavailable; falling back to local transcoder", "session", publicID)
+					}
+				} else {
+					return nil, core.ErrSourceChanged
+				}
+			} else {
+				hs, err := remote.StartDistributedHLS(context.WithoutCancel(ctx), v.ID, playID, revision, q)
+				if err == nil && hs != nil {
+					return hs, nil
+				}
+				if b.canFallbackLocally() && ctx.Err() == nil {
+					if b.deps.Logger != nil {
+						b.deps.Logger.Warn("remote transcode start failed; falling back to local transcoder", "session", publicID, "err", err)
+					}
+					if fb, ok := remote.(distributedLocalFallback); ok {
+						fb.AbandonForLocalFallback(publicID)
+					}
+				} else {
+					b.recordEncoderFailure(playID, err)
+					return hs, err
+				}
 			}
-			hs, err := remote.StartDistributedHLS(context.WithoutCancel(ctx), v.ID, playID, revision, q)
-			b.recordEncoderFailure(playID, err)
-			return hs, err
 		}
-		if remote.Allocated(publicID) {
+		if ownsDistributed(remote, publicID) {
 			return nil, core.ErrNotAvailable
 		}
 	}
@@ -85,7 +106,7 @@ func (b *Broker) StartSegmentedHLS(ctx context.Context, viewer *core.User, playI
 // SegmentedHLSSession reports ownership independently of current availability. A nil
 // session with true means retained remote responsibility, never local fallback.
 func (b *Broker) SegmentedHLSSession(id string) (core.HLSSession, bool) {
-	if remote := b.deps.DistributedHLS; remote != nil && remote.Allocated(id) {
+	if remote := b.deps.DistributedHLS; ownsDistributed(remote, id) {
 		session, _ := remote.Session(id)
 		return session, true
 	}
@@ -99,7 +120,7 @@ func (b *Broker) SegmentedHLSSession(id string) (core.HLSSession, bool) {
 // Remote ownership includes uncertain start/stop phases; true reports ownership,
 // not proof that an asynchronous remote retirement has completed.
 func (b *Broker) StopSegmentedHLS(id string) bool {
-	if remote := b.deps.DistributedHLS; remote != nil && remote.Allocated(id) {
+	if remote := b.deps.DistributedHLS; ownsDistributed(remote, id) {
 		remote.Stop(id)
 		return true
 	}
@@ -138,11 +159,11 @@ func (b *Broker) ForwardGrantMedia(w http.ResponseWriter, r *http.Request, id st
 // PlexHLSDistributed reports allocation before protocol code reads any binding
 // or source snapshot. Local sessions retain their original publication path.
 func (b *Broker) PlexHLSDistributed(id string) bool {
-	return b.deps.DistributedHLS != nil && b.deps.DistributedHLS.Allocated(id)
+	return ownsDistributed(b.deps.DistributedHLS, id)
 }
 
 func (b *Broker) SavePlexBinding(ctx context.Context, id string, raw []byte) error {
-	if b.deps.DistributedHLS == nil || !b.deps.DistributedHLS.Allocated(id) {
+	if !ownsDistributed(b.deps.DistributedHLS, id) {
 		return nil
 	}
 	if remote, ok := b.deps.DistributedHLS.(interface {

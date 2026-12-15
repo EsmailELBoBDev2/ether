@@ -66,11 +66,11 @@ func (c *Catalog) jumpCorrectionInputs(shape tallyShape, f core.Filter) (string,
  jump_recheck AS MATERIALIZED (SELECT DISTINCT key FROM jump_inputs WHERE (SELECT ready FROM jump_ready))`, append(args, tallyOnlyBudget), true
 }
 
-func (c *Catalog) jumpTitleLookup(input string) string {
+func (c *Catalog) jumpTitleLookup(input, where string) string {
 	if store.DialectOf(c.db) == store.Postgres {
-		return input + ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=r.key LIMIT 1) t`
+		return input + ` CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=r.key LIMIT 1) t WHERE ` + where
 	}
-	return input + ` CROSS JOIN catalog_titles t ON t.key=r.key`
+	return input + ` CROSS JOIN catalog_titles t WHERE t.key=r.key AND ` + where
 }
 
 func (c *Catalog) jumpTallyCTEs(shape tallyShape, where string, whereArgs []any) (string, []any) {
@@ -107,7 +107,7 @@ func (c *Catalog) jumpTallyCTEs(shape tallyShape, where string, whereArgs []any)
 	}
 	query += `
  UNION ALL SELECT ` + bucket + `, (CASE WHEN ` + where + ` THEN 1 ELSE 0 END) - (CASE WHEN ` + member + ` THEN 1 ELSE 0 END)
- FROM ` + c.jumpTitleLookup("jump_recheck r") + ` WHERE (SELECT exact FROM jump_exact)
+ FROM ` + c.jumpTitleLookup("jump_recheck r", "(SELECT exact FROM jump_exact)") + `
  ) s GROUP BY value HAVING SUM(n)>0
  )`
 	args = append(args, whereArgs...)
@@ -178,7 +178,8 @@ func (c *Catalog) browseJumpPage(ctx context.Context, q core.BrowseQuery) (core.
 		args = append(args, boundArgs...)
 		args = append(args, window)
 	}
-	streams = append(streams, `SELECT t.key,t.sort_title FROM `+c.jumpTitleLookup("jump_recheck r")+` WHERE t.browsable<>1 AND t.adult=0`+bound+` AND t.type IN (`+placeholders(len(shape.types))+`)`)
+	streams = append(streams, `SELECT t.key,t.sort_title FROM `+c.jumpTitleLookup("jump_recheck r",
+		`t.browsable<>1 AND t.adult=0`+bound+` AND t.type IN (`+placeholders(len(shape.types))+`)`))
 	args = append(args, boundArgs...)
 	for _, typ := range shape.types {
 		args = append(args, typ)
@@ -186,7 +187,7 @@ func (c *Catalog) browseJumpPage(ctx context.Context, q core.BrowseQuery) (core.
 	query := `WITH ` + inputs + `, ` + tally + `, jump_window AS MATERIALIZED (
  SELECT key,sort_title FROM (` + strings.Join(streams, ` UNION ALL `) + `) candidates ORDER BY sort_title,key LIMIT ?
  ), jump_page AS (
- SELECT r.key,r.sort_title FROM ` + c.jumpTitleLookup("jump_window r") + ` WHERE (SELECT ready FROM jump_ready) AND (` + where + `)
+ SELECT r.key,r.sort_title FROM ` + c.jumpTitleLookup("jump_window r", `(SELECT ready FROM jump_ready) AND (`+where+`)`) + `
  ORDER BY r.sort_title,r.key LIMIT ? OFFSET ?
  ) SELECT ready, exact, (SELECT CAST(COALESCE(SUM(n),0) AS BIGINT) FROM jump_counts),
  (SELECT COUNT(*)<? FROM jump_window), key FROM jump_ready CROSS JOIN jump_exact

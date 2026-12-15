@@ -46,11 +46,14 @@ const (
 // The resolver returns nil (nothing to wait for) when results are cached,
 // a search is cooling off, or both refill slots are busy. The caller can
 // reread the menu from cache if no wait was needed or the refill finished.
-func (i *instance) refillDetailSearch(r *http.Request, title frontend.Title) bool {
+func (i *instance) refillDetailSearch(r *http.Request, viewer *frontend.Viewer, title frontend.Title) bool {
 	if i.host.Editions == nil || r == nil || title.Key.IsPluginKey() || title.Key.IsLocalPersonalKey() || (title.Type != "movie" && title.Type != "episode") {
 		return false
 	}
 	if !title.Released.IsZero() && title.Released.After(time.Now()) {
+		return false
+	}
+	if policy, ok := i.host.Editions.(frontend.VersionDiscoveryPolicy); ok && policy.VersionDiscoveryOnPlay(i.identityContext(r), viewer, &title) {
 		return false
 	}
 	t := title
@@ -81,7 +84,7 @@ const autoVersionName = "Auto"
 // Legacy sources without a label are described by their release facts.
 func mediaSourceName(v frontend.ReleaseVariant) string {
 	if label := quality.VerifiedVariantLabel(v); label != "" {
-		return label
+		return versionPickerCodec(v, label)
 	}
 	info := v.Release.Info
 	video := []string{}
@@ -101,7 +104,7 @@ func mediaSourceName(v frontend.ReleaseVariant) string {
 	if source := frontend.SourceLabel(info.Source); source != "" && disc == "" {
 		video = append(video, source)
 	}
-	if codec := videoCodecLabel(info.VideoCodec); codec != "" {
+	if codec := quality.FileVideoCodecLabel(v); codec != "" {
 		video = append(video, codec)
 	}
 	if info.DolbyVision {
@@ -142,20 +145,13 @@ func plannedMediaSourceName(plan frontend.PlayPlan) string {
 	return quality.VersionLabelFromMedia(release, plan.Media)
 }
 
-func videoCodecLabel(codec string) string {
-	switch strings.ToLower(strings.TrimSpace(codec)) {
-	case "hevc", "h265", "h.265", "x265":
-		return "HEVC"
-	case "h264", "h.264", "avc", "x264":
-		return "H.264"
-	case "av1":
-		return "AV1"
-	case "vc1":
-		return "VC-1"
-	case "mpeg2", "mpeg2video":
-		return "MPEG-2"
+// versionPickerCodec keeps the resolver's label and supplies the same codec
+// shown in the display filename, when the picker label does not have it.
+func versionPickerCodec(v frontend.ReleaseVariant, label string) string {
+	if codec := quality.FileVideoCodecLabel(v); !v.FixedLabel && codec != "" && !strings.Contains(label, codec) {
+		return label + " · " + codec
 	}
-	return ""
+	return label
 }
 
 // releaseVariants reads the ranked releases for one title, including a
@@ -203,6 +199,9 @@ func (i *instance) releaseVersionSourceWithHandle(r *http.Request, scope fronten
 	}
 	source := i.versionMediaSourceDTO(handle, v)
 	source["Name"] = mediaSourceName(v)
+	if v.ID == frontend.MoreVersionsSelector {
+		source["Name"] = quality.MoreVersionsLabel(scope.Device.Language)
+	}
 	i.mediaSourceDialect(source)
 	if i.protocol == "emby" {
 		i.embyMediaSourceDTO(source, ids.RatingKeyGUID(key), v.Info)
@@ -267,7 +266,7 @@ func (i *instance) releaseVersionSources(r *http.Request, scope frontend.Version
 			addChapters(auto, info)
 		}
 	}
-	return i.releaseVersionSourcesFor(r, scope, key, title.Language, variants, auto)
+	return i.releaseVersionSourcesWith(r, scope, key, title, variants, auto, nil)
 }
 
 // applyVersionMediaFacts fills an Auto source from its version, preferring
@@ -308,17 +307,9 @@ func hasMediaStreams(source map[string]any) bool {
 	return false
 }
 
-// releaseVersionSourcesFor is releaseVersionSources with an already-resolved
-// variant list, so PlaybackInfo does not resolve it twice.
-func (i *instance) releaseVersionSourcesFor(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, original string, variants []frontend.ReleaseVariant, auto map[string]any) []any {
-	return i.releaseVersionSourcesWith(r, scope, key, original, variants, auto, nil)
-}
-
-// releaseVersionSourcesWith is releaseVersionSourcesFor using what
-// prefetchReleaseMenu already read for the same variants (nil reads it all
-// here). A handle batch that failed ahead of time is issued again here, so
-// the list matches one built without the prefetch.
-func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, original string, variants []frontend.ReleaseVariant, auto map[string]any, prefetch *releaseMenuPrefetch) []any {
+// releaseVersionSourcesWith renders a resolved version menu. PlaybackInfo can
+// pass prefetched handles and track choices to avoid doing those reads twice.
+func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.VersionScope, key frontend.RatingKey, title frontend.Title, variants []frontend.ReleaseVariant, auto map[string]any, prefetch *releaseMenuPrefetch) []any {
 	if len(variants) < 2 {
 		return nil
 	}
@@ -340,7 +331,7 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 				i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(key), v.Info)
 				if !hadProbedStreams && auto["SupportsProbing"] == true {
 					if c := choice(n); c == nil {
-						i.viewerStreamDefaults(r, scope.Viewer, key, original, auto, v.Info)
+						i.viewerStreamDefaults(r, scope.Viewer, key, title.Language, auto, v.Info)
 					} else if c.ok {
 						i.applyViewerStreams(auto, v.Info, c.selection)
 					}
@@ -366,6 +357,7 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 		}
 	}
 	offered := 0
+	usedFiles := versionDisplayFiles(title, auto)
 	usedLabels := map[string]bool{autoVersionName: true}
 	for n, v := range variants {
 		if v.Auto {
@@ -376,14 +368,19 @@ func (i *instance) releaseVersionSourcesWith(r *http.Request, scope frontend.Ver
 			ok     bool
 		)
 		if batched != nil {
-			source, ok = i.releaseVersionSourceWithHandle(r, scope, key, original, v, batched[v.Release.ID], choice(n))
+			source, ok = i.releaseVersionSourceWithHandle(r, scope, key, title.Language, v, batched[v.Release.ID], choice(n))
 		} else {
-			source, ok = i.releaseVersionSource(r, scope, key, original, v, choice(n))
+			source, ok = i.releaseVersionSource(r, scope, key, title.Language, v, choice(n))
 		}
 		if !ok {
 			continue
 		}
 		source["Name"] = quality.DistinctVersionLabel(source["Name"].(string), usedLabels)
+		fileMedia := v.Info
+		if fileMedia.Container == "" {
+			fileMedia.Container = v.Release.Info.Container
+		}
+		versionDisplayFile(source, title, quality.FileVersionLabel(v), fileMedia, usedFiles)
 		out = append(out, source)
 		offered++
 	}
@@ -597,6 +594,13 @@ func (i *instance) selectedVersionSource(r *http.Request, v *frontend.Viewer, ti
 	return i.mediaSourceDTO(handle, frontend.MediaInfo{Estimated: true})
 }
 
+func detailVersionSelector(version frontend.Version) string {
+	if version.ReleaseID != "" && !frontend.IsAutoVersionSelector(version.ID) {
+		return version.ReleaseID
+	}
+	return version.ID
+}
+
 // detailSources builds the MediaSources list for a single item page. With an
 // explicit release or existing editions it keeps the historical shape; with
 // neither, and when the ranked release variants are available, it lists Auto
@@ -605,8 +609,13 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	sources := make([]any, 0, len(d.Versions))
 	var defaultSource map[string]any
 	scope, scopeErr := i.versionScope(r, v)
+	if releaseID == "" && scopeErr == nil && i.host.Editions != nil &&
+		(key.Kind() == frontend.KindMovie || key.Kind() == frontend.KindEpisode) &&
+		(len(d.Versions) == 0 || strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix)) {
+		noteChangingVersionMenu(r)
+	}
 	if releaseID == "" && len(d.Versions) == 0 && scopeErr == nil {
-		i.refillDetailSearch(r, d.Title)
+		i.refillDetailSearch(r, v, d.Title)
 		defaultSource = i.defaultMediaSource(r, v, token, key)
 		if versionSources := i.releaseVersionSources(r, scope, key, d.Title, defaultSource); versionSources != nil {
 			return versionSources
@@ -614,7 +623,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	}
 	if releaseID == "" && scopeErr == nil && v != nil && scope.Device.ID != "" &&
 		len(d.Versions) > 0 && strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) &&
-		!frontend.DetailBurst(v.ID, scope.Device.ID, d.Title.Key) && i.refillDetailSearch(r, d.Title) &&
+		!frontend.DetailBurst(v.ID, scope.Device.ID, d.Title.Key) && i.refillDetailSearch(r, v, d.Title) &&
 		slices.ContainsFunc(d.Versions, func(version frontend.Version) bool {
 			return version.ReleaseID == "" || strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix)
 		}) {
@@ -622,8 +631,37 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		// can fill the slots while unfilled slots keep their selectors.
 		ctx := frontend.WithColdDetail(i.identityContext(r), key)
 		refreshed, err := i.host.Experience.Item(ctx, frontend.ItemRequest{Viewer: v, Device: scope.Device, Key: key})
-		if err == nil && len(refreshed.Versions) > 0 {
-			d.Versions = refreshed.Versions
+		if err == nil {
+			if len(refreshed.Versions) >= len(d.Versions) {
+				d.Versions = refreshed.Versions
+			} else {
+				// Fill the existing slots even when this read found too few
+				// sources to replace the menu in full.
+				d.Versions = slices.Clone(d.Versions)
+				for _, version := range refreshed.Versions {
+					if version.ReleaseID == "" || strings.HasPrefix(version.ReleaseID, frontend.VersionSelectorPrefix) {
+						continue
+					}
+					if n := slices.IndexFunc(d.Versions, func(old frontend.Version) bool { return old.ID == version.ID }); n >= 0 {
+						d.Versions[n] = version
+					}
+				}
+			}
+		}
+	}
+	// The authorized item projection already chose these sources. Issuing
+	// them through a second menu read can miss a fresh search or use different
+	// client capabilities and silently omit the selected versions.
+	var projectedHandles map[string]string
+	if projected, ok := i.host.VersionHandles.(frontend.ProjectedVersionHandles); ok &&
+		releaseID == "" && scopeErr == nil && len(d.Versions) > 0 &&
+		strings.HasPrefix(d.Versions[0].ID, frontend.VersionSelectorPrefix) && !frontend.QuietIdentity(i.identityContext(r)) {
+		selectors := make([]string, 0, len(d.Versions)-1)
+		for _, version := range d.Versions[1:] {
+			selectors = append(selectors, detailVersionSelector(version))
+		}
+		if len(selectors) > 0 {
+			projectedHandles, _ = projected.IssueProjectedVersions(i.identityContext(r), scope, key, selectors)
 		}
 	}
 	needDefault := scopeErr != nil || len(d.Versions) == 0
@@ -632,6 +670,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 	// add that same source a second time.
 	autoListed := false
 	usedLabels := map[string]bool{autoVersionName: true}
+	var usedFiles map[string]bool
 	for n, version := range d.Versions {
 		if releaseID != "" && version.ID != releaseID && version.ReleaseID != releaseID {
 			continue
@@ -642,6 +681,7 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 			auto := i.defaultMediaSource(r, v, token, key)
 			hadProbedStreams := auto["SupportsProbing"] == true
 			i.applyVersionMediaFacts(auto, ids.RatingKeyGUID(d.Title.Key), version.Media)
+			usedFiles = versionDisplayFiles(d.Title, auto)
 			name := version.Name
 			if name == "" {
 				name = autoVersionName
@@ -663,18 +703,24 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		}
 		// A row describing a concrete file must keep that file when opened.
 		// A cold slot has no release yet and can still discover its first copy.
-		selector := version.ID
-		if version.ReleaseID != "" && !frontend.IsAutoVersionSelector(version.ID) {
-			selector = version.ReleaseID
+		selector := detailVersionSelector(version)
+		handle := projectedHandles[selector]
+		if handle == "" {
+			handle = i.detailVersionHandle(r, scope, key, selector)
+		} else {
+			i.listed.remember(scope, handle, key)
 		}
-		handle := i.detailVersionHandle(r, scope, key, selector)
 		if handle == "" {
 			needDefault = true
 			continue
 		}
-		if selector == version.ID && frontend.VersionSlotLanguage(selector) != "" {
+		if projectedHandles[selector] != "" || (selector == version.ID && frontend.VersionSlotLanguage(selector) != "") {
 			if offers, ok := i.host.VersionHandles.(frontend.VersionOfferRecorder); ok {
-				offers.RememberVersionOffer(scope, handle, frontend.ReleaseVariant{ID: selector, Label: version.Name, Info: version.Media})
+				variant := frontend.ReleaseVariant{ID: version.ID, Label: version.Name, Info: version.Media}
+				if selector != version.ID || !frontend.IsExplicitVersionSlotSelector(selector) {
+					variant.Release.ID = selector
+				}
+				offers.RememberVersionOffer(scope, handle, variant)
 			}
 		}
 		source := i.mediaSourceDTO(handle, version.Media)
@@ -687,6 +733,11 @@ func (i *instance) detailSources(r *http.Request, v *frontend.Viewer, token stri
 		plan := frontend.PlanRequest{Viewer: v, Device: scope.Device, Protocol: i.protocol, Item: key, Version: handle, Caps: scope.Caps, Intent: frontend.PlayIntent{Estimate: true, ExactVersion: true, AllowVersionFallback: true, KeepVersion: true, Options: frontend.DecideOptions{DirectPlay: true}}}
 		if path := i.lazySourceURL(r, token, plan); path != "" {
 			source["Path"] = path
+		}
+		if len(sources) == 0 {
+			usedFiles = versionDisplayFiles(d.Title, source)
+		} else {
+			versionDisplayFile(source, d.Title, quality.VersionFileLabel(version), version.Media, usedFiles)
 		}
 		if i.protocol == "jellyfin" {
 			offerJellyfinStatic(source, frontend.DecideOptions{DirectPlay: true, DirectStream: true})

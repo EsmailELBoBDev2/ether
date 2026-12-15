@@ -39,7 +39,9 @@ type Occurrence struct {
 	// Scopes turn on extra detail logging for a repeated problem.
 	Scopes []string
 	// Count is how many signals this occurrence stands for (thresholds).
-	Count int
+	Count     int
+	threshold int
+	window    time.Duration
 	// Tally adds to the problem's running count of repeats (server errors
 	// read from the log, counted per scan).
 	Tally int
@@ -263,6 +265,20 @@ var rules = map[string]rule{
 		}
 		o := Occurrence{Type: TypeProviderQuota, Subject: s, Detail: p.detail("kind", "metric", "used", "limit"), Facts: map[string]string{"kind": p.str("kind"), "metric": p.str("metric")}, Correlate: []string{s.Name}}
 		o.Text = fmt.Sprintf("%s ran out of its allowance", s.Name)
+		return o, true
+	}},
+	events.EventProviderPlaybackTimeout: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {
+		playID := ev.Correlation.PlayID
+		if playID == "" {
+			return Occurrence{}, false
+		}
+		s := providerSubject(p)
+		o := Occurrence{Type: TypeProviderPlaybackTimeout, Subject: s, Play: true,
+			Detail: map[string]string{"playId": playID}, Correlate: []string{s.ID, s.Name, playID}}
+		if ev.Correlation.TitleID != "" {
+			o.Title = &TitleRef{Key: ev.Correlation.TitleID, Title: cmp.Or(p.str("titleName"), ev.Correlation.TitleID)}
+		}
+		o.Text = fmt.Sprintf("%s took too long to respond during playback", s.Name)
 		return o, true
 	}},
 	events.EventProviderConnectionsSaturated: {build: func(ev events.Envelope, p payload) (Occurrence, bool) {

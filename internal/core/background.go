@@ -35,6 +35,20 @@ type BackgroundBudget func(ctx context.Context, resource, source string, amount 
 type backgroundBudgetKey struct{}
 type quotaBudgetKey struct{}
 
+type backgroundSpendObserverKey struct{}
+
+// WithBackgroundSpendObserver observes work attributed to one background
+// operation, independently of the allowances that admit it.
+func WithBackgroundSpendObserver(ctx context.Context, observe func(resource, source string, amount int64)) context.Context {
+	return context.WithValue(ctx, backgroundSpendObserverKey{}, observe)
+}
+
+func RecordBackgroundSpend(ctx context.Context, resource, source string, amount int64) {
+	if observe, ok := ctx.Value(backgroundSpendObserverKey{}).(func(string, string, int64)); ok && amount > 0 {
+		observe(resource, source, amount)
+	}
+}
+
 func WithBackgroundBudget(ctx context.Context, budget BackgroundBudget) context.Context {
 	return context.WithValue(context.WithValue(ctx, backgroundBudgetKey{}, budget), quotaBudgetKey{}, false)
 }
@@ -55,7 +69,12 @@ func HasQuotaBudget(ctx context.Context) bool {
 func IsBackgroundCheck(ctx context.Context) bool { return ctx.Value(backgroundBudgetKey{}) != nil }
 func SpendBackground(ctx context.Context, resource, source string, amount int64) error {
 	if b, ok := ctx.Value(backgroundBudgetKey{}).(BackgroundBudget); ok {
-		return b(ctx, resource, source, amount)
+		if err := b(ctx, resource, source, amount); err != nil {
+			return err
+		}
+	}
+	if resource == "bytes" {
+		RecordBackgroundSpend(ctx, resource, source, amount)
 	}
 	return nil
 }
@@ -81,16 +100,23 @@ func SettleBackground(ctx context.Context, resource, source string, reserved, us
 // settle runs at most once, and even when ctx is cancelled.
 func ReserveBackground(ctx context.Context, resource, source string, reserved int64) (settle func(used int64), err error) {
 	b, ok := ctx.Value(backgroundBudgetKey{}).(BackgroundBudget)
-	if !ok || b == nil {
+	rctx := ctx
+	if ok && b != nil {
+		rctx = context.WithValue(ctx, backgroundReceiptKey{}, &BackgroundReceipt{})
+		if err := b(rctx, resource, source, reserved); err != nil {
+			return nil, err
+		}
+	} else if resource != "bytes" || ctx.Value(backgroundSpendObserverKey{}) == nil {
 		return func(int64) {}, nil
-	}
-	rctx := context.WithValue(ctx, backgroundReceiptKey{}, &BackgroundReceipt{})
-	if err := b(rctx, resource, source, reserved); err != nil {
-		return nil, err
 	}
 	var once sync.Once
 	return func(used int64) {
-		once.Do(func() { SettleBackground(rctx, resource, source, reserved, used) })
+		once.Do(func() {
+			SettleBackground(rctx, resource, source, reserved, used)
+			if resource == "bytes" {
+				RecordBackgroundSpend(ctx, resource, source, min(reserved, used))
+			}
+		})
 	}, nil
 }
 
@@ -129,7 +155,7 @@ func (r *BackgroundReceipt) Charged(day, bucket string, n int64) {
 
 // Refund takes up to n units back from the charge on bucket and reports
 // the day to return them to. ok is false when no charge on bucket was
-// noted; the caller then settles as it would without a receipt.
+// noted.
 func (r *BackgroundReceipt) Refund(bucket string, n int64) (day string, units int64, ok bool) {
 	if r == nil {
 		return "", 0, false
@@ -171,13 +197,14 @@ func (r *BackgroundReceipt) TakeUnused() []func() {
 
 // ReleaseFeed describes an indexer's recent-release discovery capability.
 type ReleaseFeed struct {
-	Categories []int  `json:"categories,omitempty"` // local filter when a feed ignores category queries
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Generation string `json:"-"`
-	Protocol   string `json:"protocol"`
-	Supported  bool   `json:"supported"`
-	Reason     string `json:"reason,omitempty"`
+	Categories []int       `json:"categories,omitempty"` // local filter when a feed ignores category queries
+	MediaTypes []MediaType `json:"-"`                    // kinds the configured feed categories cover
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Generation string      `json:"-"`
+	Protocol   string      `json:"protocol"`
+	Supported  bool        `json:"supported"`
+	Reason     string      `json:"reason,omitempty"`
 	// DailyLimit is the indexer's own cap. Zero means unspecified or unlimited.
 	DailyLimit          int  `json:"dailyLimit,omitempty"`
 	UnlimitedDailyLimit bool `json:"unlimitedDailyLimit,omitempty"`
@@ -214,6 +241,9 @@ func MeteredUsenetBody(ctx context.Context) bool { return ctx.Value(meteredUsene
 // belongs to the engine, without tying that worker to one waiter's cancellation.
 // A quota-bearing budget (WithQuotaBudget) stays one.
 func InheritBackground(dst, src context.Context) context.Context {
+	if observe, ok := src.Value(backgroundSpendObserverKey{}).(func(string, string, int64)); ok {
+		dst = WithBackgroundSpendObserver(dst, observe)
+	}
 	if b, ok := src.Value(backgroundBudgetKey{}).(BackgroundBudget); ok {
 		if HasQuotaBudget(src) {
 			dst = WithQuotaBudget(dst, b)

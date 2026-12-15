@@ -3,15 +3,25 @@ import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
   ChevronDown,
+  FolderPlus,
   LayoutGrid,
-  Plus,
   List,
+  ListMinus,
+  LoaderCircle,
+  Plus,
   RefreshCw,
   Search,
-  LoaderCircle,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Link, useNavigate, type NavigateOptions } from "react-router-dom";
 import { useApp } from "../../../app-context";
 import { Drawer } from "../../../components/Drawer";
 import { TitleSearch } from "../../../components/pickers";
@@ -30,6 +40,7 @@ import { useCatalogWatchlist } from "./useCatalogWatchlist";
 import { TitleInspector } from "./TitleInspector";
 import { CatalogueResults, type CatalogueCard } from "./CatalogueResults";
 import { BulkTitleTags } from "./BulkTitleTags";
+import { SelectionAction } from "./SelectionAction";
 import {
   appendHandPickedTitles,
   canTakeHandPickedTitles,
@@ -38,21 +49,31 @@ import {
 import "./catalog.css";
 import { useCatalogAISearch } from "./useCatalogAISearch";
 import { CatalogFilterBar, compileQuery, readQuery } from "./CatalogFilterBar";
+import { CatalogToolbarAction, CatalogToolbarTooltip } from "./CatalogToolbarTooltip";
 
 function AddToCollectionPicker({
   selected,
   libraryScope,
   disabled,
   onAdded,
+  menu,
 }: {
   selected: CatalogueCard[];
   libraryScope?: { id?: number; type: string };
   disabled?: boolean;
   onAdded: () => void;
+  menu: boolean;
 }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const focusPicker = useCallback(
+    (panel: HTMLDivElement | null) => {
+      if (menu) panel?.focus({ preventScroll: true });
+    },
+    [menu],
+  );
   const collections = useAsync(
     () => (open ? api.collections() : Promise.resolve<CollectionSpec[] | null>(null)),
     [open],
@@ -110,24 +131,37 @@ function AddToCollectionPicker({
         if ((disabled || saving) && next) return;
         setOpen(next);
       }}
-      align="start"
+      align={menu ? "end" : "start"}
       side="bottom"
       className="w-64 max-w-[calc(100vw-1rem)] p-1"
       trigger={
-        <Button
-          size="sm"
-          variant="outline"
+        <SelectionAction
+          ref={trigger}
+          menu={menu}
           disabled={disabled || saving}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen((prev) => !prev)}
         >
+          {menu && <FolderPlus size={14} className="shrink-0" aria-hidden />}
           {t("Add to collection")}
-          <ChevronDown size={13} className="shrink-0 text-fg-subtle" aria-hidden />
-        </Button>
+          <ChevronDown size={13} className="ms-auto shrink-0 text-fg-subtle" aria-hidden />
+        </SelectionAction>
       }
     >
-      <div role="menu" aria-label={t("Add to collection")} className="max-h-72 overflow-y-auto">
+      <div
+        ref={focusPicker}
+        role="menu"
+        aria-label={t("Add to collection")}
+        tabIndex={menu ? -1 : undefined}
+        className="max-h-72 overflow-y-auto"
+        onKeyDown={(event) => {
+          if (!menu || event.key !== "Escape") return;
+          event.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+        }}
+      >
         {collections.loading && !collections.data ? (
           <p className="px-2.5 py-2 text-xs text-fg-muted">{t("Loading…")}</p>
         ) : collections.error ? (
@@ -185,25 +219,24 @@ export function CatalogBrowser({
   embedded = false,
   headerActions,
   libraryScope,
-  onAISpec,
 }: {
   embedded?: boolean;
   heading?: string;
-  headerActions?: ReactNode;
+  headerActions?: ReactNode | ((aiSpec: CollectionSpec | null | undefined) => ReactNode);
   ruleFilter?: { ruleVisibility: string; rules: string; ruleFallback: string };
   /** Pin the browser to one library: its id, media type, plus its saved filter ANDed in. */
   libraryScope?: {
     id?: number;
     type: string;
     arrSource?: string;
+    hasLocalFiles?: boolean;
     collectionId?: number;
     filter?: Record<string, unknown>;
   };
   /** Browse one collection's titles, in its own order, instead of the catalogue. */
   collection?: CollectionSpec;
-  onAISpec?: (spec: CollectionSpec | null) => void;
   params: URLSearchParams;
-  setParams: (p: URLSearchParams, options?: { replace?: boolean }) => void;
+  setParams: (p: URLSearchParams, options?: NavigateOptions) => void;
   refreshHealth: () => Promise<void>;
 }) {
   const { dashboard } = useApp();
@@ -270,9 +303,10 @@ export function CatalogBrowser({
     : undefined;
   const [create, setCreate] = useState<ManualTitleSeed>();
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
-  const unmatched = params.get("unmatched") === "1";
   const canAdd =
     !!libraryScope?.id && (libraryScope.type === "movie" || libraryScope.type === "show");
+  const canBrowseUnmatched = canAdd && libraryScope?.hasLocalFiles === true;
+  const unmatched = canBrowseUnmatched && params.get("unmatched") === "1";
   const [lookupOpen, setLookupOpen] = useState(false);
   // Router transitions can update the URL before the previous controls commit.
   // Merge rapid interactions into the latest requested state, not a stale render.
@@ -444,12 +478,19 @@ export function CatalogBrowser({
   const regularBusy =
     regularResults.loading || query !== debouncedQuery || advancedRaw !== advanced;
   const ai = useCatalogAISearch(cursorIdentity, query, type);
+  const requestedAIQuery = useRef<string | null>(null);
+  const startAISearch = (text: string) => {
+    if (text === query) void ai.start();
+    else requestedAIQuery.current = text;
+  };
   const aiResult = !collection ? ai.result : null;
   const aiActive = !!aiResult;
   useEffect(() => {
-    onAISpec?.(aiResult?.spec ?? null);
-  }, [aiResult?.spec, onAISpec]);
-  useEffect(() => {
+    if (requestedAIQuery.current === query) {
+      requestedAIQuery.current = null;
+      void ai.start();
+      return;
+    }
     if (
       !collection &&
       ai.enabled &&
@@ -519,36 +560,180 @@ export function CatalogBrowser({
     latestParams.current = next;
     setParams(next);
   };
+  const libraryToolbar = !!libraryScope?.id;
+  const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
+  const reverseSortLabel = t("Reverse sort direction");
+  const reverseSecondarySortLabel = t("Reverse secondary sort");
+  const viewTools = (
+    <div className="catalog-tools catalog-view-tools">
+      {watchlistPicker(libraryToolbar && list)}
+      <CatalogToolbarAction
+        collapse="find"
+        variant="ghost"
+        className="catalog-find-title"
+        label={t("Find on TMDB")}
+        icon={<Search size={14} />}
+        onClick={() => setLookupOpen(true)}
+      >
+        <Search size={14} />
+        {t("Find on TMDB")}
+      </CatalogToolbarAction>
+      <div className="catalog-view-actions">
+        <CatalogToolbarTooltip label={t("Reload catalog")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="catalog-toolbar-icon"
+            onClick={() => {
+              void results.reload();
+              void refreshHealth();
+            }}
+            disabled={busy}
+            aria-label={t("Reload catalog")}
+          >
+            <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
+          </Button>
+        </CatalogToolbarTooltip>
+        <div className="catalog-view-toggle" role="group" aria-label={t("Catalog layout")}>
+          <CatalogToolbarTooltip label={t("Poster view")}>
+            <Button
+              size="icon"
+              variant={!list ? "secondary" : "ghost"}
+              aria-label={t("Poster view")}
+              aria-pressed={!list}
+              onClick={() => update("view", "")}
+            >
+              <LayoutGrid size={15} aria-hidden />
+            </Button>
+          </CatalogToolbarTooltip>
+          <CatalogToolbarTooltip label={t("List view")}>
+            <Button
+              size="icon"
+              variant={list ? "secondary" : "ghost"}
+              aria-label={t("List view")}
+              aria-pressed={list}
+              onClick={() => update("view", "list")}
+            >
+              <List size={15} aria-hidden />
+            </Button>
+          </CatalogToolbarTooltip>
+        </div>
+      </div>
+    </div>
+  );
+  const sortTools = (
+    <div className="catalog-tools catalog-sort-tools">
+      {aiResult?.busy ? (
+        <Button variant="ghost" onClick={ai.stop}>
+          {t("Stop")}
+        </Button>
+      ) : null}
+      {collection || aiActive ? null : (
+        <ToolbarPicker
+          className="catalog-sort-picker"
+          ariaLabel={t("Sort titles")}
+          value={sort}
+          options={SORTS}
+          onChange={(v) => update("sort", v)}
+        />
+      )}
+      {!collection && !aiActive ? (
+        <>
+          <ToolbarPicker
+            className="catalog-sort-picker"
+            ariaLabel={t("Secondary sort")}
+            value={params.get("secondarySort") || ""}
+            onChange={(v) => update("secondarySort", v)}
+            options={[{ value: "", label: t("Then by…") }, ...SORTS]}
+          />
+          <CatalogToolbarTooltip label={reverseSortLabel}>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="catalog-toolbar-icon"
+              aria-label={reverseSortLabel}
+              onClick={() => update("desc", desc ? "0" : "1")}
+            >
+              <ArrowRight size={14} className={desc ? "rotate-90" : "-rotate-90"} aria-hidden />
+            </Button>
+          </CatalogToolbarTooltip>
+          {secondarySort ? (
+            <CatalogToolbarTooltip label={reverseSecondarySortLabel}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="catalog-toolbar-icon"
+                aria-label={reverseSecondarySortLabel}
+                onClick={() => update("secondaryDesc", secondaryDesc ? "0" : "1")}
+              >
+                <ArrowRight
+                  size={14}
+                  className={secondaryDesc ? "rotate-90" : "-rotate-90"}
+                  aria-hidden
+                />
+              </Button>
+            </CatalogToolbarTooltip>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
   return (
-    <div className={embedded ? "library-catalog" : "catalog-scroll app-scroll"}>
+    <div
+      className={
+        embedded ? `library-catalog${list ? " is-list-view" : ""}` : "catalog-scroll app-scroll"
+      }
+    >
       <CatalogFilterBar
+        unified={libraryToolbar}
+        adaptiveToolbar={embedded && libraryToolbar && list}
         leading={heading ? <h1 className="catalog-page-title">{heading}</h1> : undefined}
         actions={
           <>
-            {headerActions}
+            {canBrowseUnmatched ? (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-pressed={unmatched}
+                onClick={() => update("unmatched", unmatched ? "" : "1")}
+              >
+                {t("Unmatched files")}
+              </Button>
+            ) : null}
+            {typeof headerActions === "function"
+              ? headerActions(
+                  aiResult
+                    ? aiResult.preview && !aiResult.busy
+                      ? aiResult.spec
+                      : undefined
+                    : null,
+                )
+              : headerActions}
             {canAdd ? (
+              <CatalogToolbarAction
+                collapse="add"
+                label={t("Add title")}
+                icon={<Plus size={15} />}
+                onClick={() =>
+                  setCreate({
+                    libraryId: libraryScope?.id,
+                    libraryType: libraryScope?.type === "show" ? "show" : "movie",
+                    type: libraryScope?.type === "show" ? "show" : "movie",
+                  })
+                }
+              >
+                <Plus size={15} />
+                {t("Add title")}
+              </CatalogToolbarAction>
+            ) : null}
+            {libraryToolbar && !unmatched ? (
               <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-pressed={unmatched}
-                  onClick={() => update("unmatched", unmatched ? "" : "1")}
-                >
-                  {t("Unmatched files")}
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    setCreate({
-                      libraryId: libraryScope?.id,
-                      libraryType: libraryScope?.type === "show" ? "show" : "movie",
-                      type: libraryScope?.type === "show" ? "show" : "movie",
-                    })
-                  }
-                >
-                  <Plus size={15} />
-                  {t("Add title")}
-                </Button>
+                {viewTools}
+                {sortTools}
+                <div
+                  ref={setSelectionToolbar}
+                  className={list ? "catalog-toolbar-selection ms-auto" : undefined}
+                />
               </>
             ) : null}
           </>
@@ -558,10 +743,11 @@ export function CatalogBrowser({
         collection={!!collection}
         aiEnabled={!collection && ai.enabled}
         aiBusy={aiResult?.busy}
-        onAISearch={() => void ai.start()}
-        onChange={(next) => {
+        onAISearch={startAISearch}
+        onChange={(next, options) => {
+          if (requestedAIQuery.current !== next.get("q")) requestedAIQuery.current = null;
           latestParams.current = next;
-          setParams(next);
+          setParams(next, options);
         }}
       />
       {canAdd && unmatched ? (
@@ -585,61 +771,23 @@ export function CatalogBrowser({
           />
         </div>
       ) : null}
-      <div className="catalog-toolbar" style={unmatched ? { display: "none" } : undefined}>
-        {libraryScope ? (
-          <span />
-        ) : (
-          <SubtabNav
-            ariaLabel={t("Catalog media type")}
-            active={type || "all"}
-            onSelect={(v) => update("type", v === "all" ? "" : v)}
-            tabs={[
-              { key: "all", label: t("All titles") },
-              { key: "movie", label: t("Movies") },
-              { key: "show", label: t("TV shows") },
-            ]}
-          />
-        )}
-        <div className="catalog-tools">
-          {watchlistPicker()}
-          <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)}>
-            <Search size={14} />
-            {t("Find on TMDB")}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              void results.reload();
-              void refreshHealth();
-            }}
-            disabled={busy}
-            aria-label={t("Reload catalog")}
-          >
-            <RefreshCw size={14} className={busy ? "animate-spin" : ""} />
-          </Button>
-          <div className="catalog-view-toggle" role="group" aria-label={t("Catalog layout")}>
-            <Button
-              size="icon"
-              variant={!list ? "secondary" : "ghost"}
-              aria-label={t("Poster view")}
-              aria-pressed={!list}
-              onClick={() => update("view", "")}
-            >
-              <LayoutGrid size={15} />
-            </Button>
-            <Button
-              size="icon"
-              variant={list ? "secondary" : "ghost"}
-              aria-label={t("List view")}
-              aria-pressed={list}
-              onClick={() => update("view", "list")}
-            >
-              <List size={15} />
-            </Button>
-          </div>
+      {!libraryToolbar && !unmatched ? (
+        <div className="catalog-toolbar">
+          {!libraryScope ? (
+            <SubtabNav
+              ariaLabel={t("Catalog media type")}
+              active={type || "all"}
+              onSelect={(v) => update("type", v === "all" ? "" : v)}
+              tabs={[
+                { key: "all", label: t("All titles") },
+                { key: "movie", label: t("Movies") },
+                { key: "show", label: t("TV shows") },
+              ]}
+            />
+          ) : null}
+          {viewTools}
         </div>
-      </div>
+      ) : null}
       <div className="catalog-content" style={unmatched ? { display: "none" } : undefined}>
         <section className="catalog-results" aria-label={t("Catalog titles")} aria-busy={busy}>
           {watchlistError ? <p role="alert">{t("Watchlist status could not be loaded.")}</p> : null}
@@ -677,52 +825,7 @@ export function CatalogBrowser({
                         : tn(total, "{count} title", "{count} titles")}
               </p>
             </div>
-            <div className="catalog-tools">
-              {aiResult?.busy ? (
-                <Button variant="ghost" onClick={ai.stop}>
-                  {t("Stop")}
-                </Button>
-              ) : null}
-              {collection || aiActive ? null : (
-                <ToolbarPicker
-                  ariaLabel={t("Sort titles")}
-                  value={sort}
-                  options={SORTS}
-                  onChange={(v) => update("sort", v)}
-                />
-              )}
-              {!collection && !aiActive ? (
-                <>
-                  <ToolbarPicker
-                    ariaLabel={t("Secondary sort")}
-                    value={params.get("secondarySort") || ""}
-                    onChange={(v) => update("secondarySort", v)}
-                    options={[{ value: "", label: t("Then by…") }, ...SORTS]}
-                  />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={t("Reverse sort direction")}
-                    onClick={() => update("desc", desc ? "0" : "1")}
-                  >
-                    <ArrowRight size={14} className={desc ? "rotate-90" : "-rotate-90"} />
-                  </Button>
-                  {secondarySort ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={`${t("Secondary sort")} · ${t("Reverse sort direction")}`}
-                      onClick={() => update("secondaryDesc", secondaryDesc ? "0" : "1")}
-                    >
-                      <ArrowRight
-                        size={14}
-                        className={secondaryDesc ? "rotate-90" : "-rotate-90"}
-                      />
-                    </Button>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
+            {!libraryToolbar && sortTools}
           </div>
           {metadataMissing && !collection ? (
             <p className="mb-3 text-sm text-fg-muted">
@@ -801,23 +904,24 @@ export function CatalogBrowser({
                   });
               }}
               onInspect={(key) => update("title", key)}
-              renderAction={watchButton}
+              renderAction={libraryToolbar && list ? undefined : watchButton}
+              toolbarTarget={selectionToolbar}
               onVisibleKeys={setVisibleKeys}
               onBulkWatchlist={addBulkWatchlist}
               renderSelectionAction={
                 !collection
-                  ? (selectedItems, clear, isBusy) => (
+                  ? (selectedItems, clear, isBusy, menu) => (
                       <>
                         <AddToCollectionPicker
                           selected={selectedItems}
                           libraryScope={libraryScope}
                           disabled={isBusy || removingMembers}
                           onAdded={clear}
+                          menu={menu}
                         />
                         {libraryScope?.collectionId ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
+                          <SelectionAction
+                            menu={menu}
                             disabled={isBusy || removingMembers || selectedItems.length > 2000}
                             onClick={() =>
                               void removeMembers(
@@ -826,12 +930,14 @@ export function CatalogBrowser({
                               )
                             }
                           >
+                            {menu && <ListMinus size={14} className="shrink-0" aria-hidden />}
                             {t("Remove from this library")}
-                          </Button>
+                          </SelectionAction>
                         ) : null}
                         <BulkTitleTags
                           keys={selectedItems.map((item) => item.key)}
                           disabled={isBusy || removingMembers || selectedItems.length > 5000}
+                          menu={menu}
                           onChanged={() => {
                             clear();
                             void browsed.reload();

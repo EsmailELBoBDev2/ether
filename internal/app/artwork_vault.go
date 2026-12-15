@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/store"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -69,6 +71,14 @@ func (a *App) keepArtwork(ctx context.Context, key core.RatingKey) bool {
 	if key.Kind() == core.KindEpisode {
 		parent = key.Parent().Parent()
 	}
+	if q := a.homeArtworkWrites; q != nil {
+		if _, found := q.Pending(key); found {
+			return true
+		}
+		if _, found := q.Pending(parent); found {
+			return true
+		}
+	}
 	var shown bool
 	if err := a.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artwork_home_titles WHERE key IN (?,?))`, key, parent).Scan(&shown); err == nil && shown {
 		return true
@@ -81,8 +91,8 @@ func (a *App) keepArtwork(ctx context.Context, key core.RatingKey) bool {
 
 // rememberHomeArtwork records source membership only. The image itself is
 // fetched when a client asks for it.
-func (a *App) rememberHomeArtwork(ctx context.Context, rows []frontend.Row) {
-	if a.images == nil || a.db == nil {
+func (a *App) rememberHomeArtwork(_ context.Context, rows []frontend.Row) {
+	if a.images == nil || a.homeArtworkWrites == nil {
 		return
 	}
 	keys := make(map[core.RatingKey]struct{})
@@ -96,25 +106,27 @@ func (a *App) rememberHomeArtwork(ctx context.Context, rows []frontend.Row) {
 			}
 		}
 	}
-	args := make([]any, 0, 200)
-	write := func() {
-		_, err := a.db.ExecContext(ctx, `INSERT INTO artwork_home_titles(key) VALUES `+
-			strings.TrimSuffix(strings.Repeat("(?),", len(args)), ",")+" ON CONFLICT(key) DO NOTHING", args...)
-		if err != nil && ctx.Err() == nil {
-			a.log.Debug("could not remember Home artwork", "error", err)
-		}
-	}
 	for key := range keys {
-		if key == 0 {
-			continue
-		}
-		args = append(args, key)
-		if len(args) == cap(args) {
-			write()
-			args = args[:0]
+		if key != 0 {
+			a.homeArtworkWrites.Enqueue(key, struct{}{})
 		}
 	}
-	if len(args) != 0 {
-		write()
-	}
+}
+
+func (a *App) initHomeArtworkWriter() {
+	a.homeArtworkWrites = store.NewOutbox(store.OutboxOptions[core.RatingKey, struct{}]{
+		Name: "Home artwork membership", Logger: a.log, Cap: 8192, Timeout: time.Second,
+		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+		Apply: func(ctx context.Context, key core.RatingKey, _ struct{}) error {
+			_, err := a.db.ExecContext(ctx, `INSERT INTO artwork_home_titles(key) VALUES(?) ON CONFLICT(key) DO NOTHING`, key)
+			return err
+		},
+	})
+	a.closers = append(a.closers, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := a.homeArtworkWrites.Close(ctx); err != nil {
+			a.log.Warn("Home artwork writes still pending at shutdown", "err", err)
+		}
+	})
 }

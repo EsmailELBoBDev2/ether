@@ -192,7 +192,7 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 		sel, found = s.loadSelection(p.Title, lang, p.Release, p.Preferences)
 	}
 	if found && selectionSatisfies(sel, p.Preferences) {
-		return attach(sidecarStream(0, lang, sel))
+		return attach(sidecarStream(0, sel.languageOr(lang), sel))
 	}
 	lookupSum := sha256.Sum256([]byte(cacheRelease + "\x00" + prefSig(p.Preferences)))
 	lookupKey := hex.EncodeToString(lookupSum[:16])
@@ -242,7 +242,7 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 		finish("cancelled")
 		return core.ErrSourceChanged
 	}
-	id := cacheID(p.Title, lang, chosen.FileID)
+	id := cacheID(p.Title, chosen.languageMatch.actual, chosen.FileID)
 	if !s.cached(id, "srt") || !s.cached(id, "vtt") {
 		ok, err = budget.Spend(ctx, attempt, s.now(), chosen.ProviderID == "opensubtitles")
 		if err != nil || !ok {
@@ -262,7 +262,7 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 			return err
 		}
 	}
-	sel = selection{ProviderTitle: chosen.Provider, ID: id, FileID: chosen.FileID, Language: lang, Release: chosen.Release, At: s.now().UTC(), Forced: chosen.Forced, SDH: chosen.HearingImp, Preference: prefSig(p.Preferences)}
+	sel = selection{ProviderTitle: chosen.Provider, ID: id, FileID: chosen.FileID, Language: chosen.languageMatch.actual, LookupLanguage: lang, Release: chosen.Release, At: s.now().UTC(), Forced: chosen.Forced, SDH: chosen.HearingImp, Preference: prefSig(p.Preferences)}
 	path := s.indexPath(p.Title, lang, cacheRelease, p.Preferences)
 	if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		finish("error")
@@ -276,7 +276,7 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 		finish("error")
 		return err
 	}
-	if err = attach(sidecarStream(0, lang, sel)); err != nil {
+	if err = attach(sidecarStream(0, sel.languageOr(lang), sel)); err != nil {
 		finish("cancelled")
 		return err
 	}
@@ -284,27 +284,37 @@ func (s *Service) runAutomaticLanguage(ctx context.Context, budget *AutomaticBud
 	return nil
 }
 
-// The list is already ranked by the provider search. Keep its first eligible
-// fallback while looking for an exact release anywhere in the list.
+// Search ranks the list by hash, release and language. Keep its first
+// eligible fallback while looking for a matching hash or exact release.
 func automaticCandidate(release, lang string, prefs Preferences, candidates []Candidate) (*Candidate, bool) {
-	var nearest *Candidate
+	var nearest, exact *Candidate
 	clean := cleanReleaseName(release)
 	words := tokens(clean)
 	for i := range candidates {
 		c := &candidates[i]
-		if c.AITranslated || langtag.MatchTier(lang, c.Language) == 0 || !selectionSatisfies(selection{Forced: c.Forced, SDH: c.HearingImp}, prefs) {
+		if c.languageMatch.tier == 0 {
+			c.languageMatch = matchProviderLanguage(searchLanguages(lang), c.Language)
+		}
+		if c.AITranslated || c.languageMatch.tier == 0 || !selectionSatisfies(selection{Forced: c.Forced, SDH: c.HearingImp}, prefs) {
 			continue
 		}
+		if c.HashMatch {
+			return c, false
+		}
 		names := append([]string{c.Release, c.FileName}, c.Releases...)
-		if c.HashMatch || slices.ContainsFunc(names, func(name string) bool {
+		if slices.ContainsFunc(names, func(name string) bool {
 			name = cleanReleaseName(name)
 			return name == clean || (len(words) > 0 && maps.Equal(words, tokens(name)))
 		}) {
-			return c, false
-		}
-		if nearest == nil && sameEdition(release, *c) {
+			if exact == nil || c.languageMatch.compare(exact.languageMatch) < 0 {
+				exact = c
+			}
+		} else if nearest == nil && sameEdition(release, *c) {
 			nearest = c
 		}
+	}
+	if exact != nil {
+		return exact, false
 	}
 	return nearest, nearest != nil
 }

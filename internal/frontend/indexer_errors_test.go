@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/rowtext"
 )
 
 func TestViewerPlaybackErrorsKeepDiagnosticsPrivate(t *testing.T) {
@@ -21,14 +22,17 @@ func TestViewerPlaybackErrorsKeepDiagnosticsPrivate(t *testing.T) {
 		err     error
 		status  int
 		version bool
+		message string
 	}{
-		{&core.IndexerBudgetError{Names: []string{"PrivateSource"}, Cause: core.ErrBudgetExhausted}, 429, false},
-		{&core.IndexersPausedError{Names: []string{"PrivateSource"}}, 503, false},
-		{&core.DebridThrottleError{Provider: "PrivateSource"}, 429, false},
-		{&core.PinnedReleaseError{Release: "PrivateSource", Reason: "private diagnostics"}, 422, true},
-		{&core.PickedVersionError{Uncached: true}, 409, true},
-		{core.ErrReleaseIdentity, 422, true},
-		{core.ErrKindCandidatesRejected, 422, false},
+		{err: &core.IndexerBudgetError{Names: []string{"PrivateSource"}, Cause: core.ErrBudgetExhausted}, status: 429},
+		{err: &core.IndexersPausedError{Names: []string{"PrivateSource"}}, status: 503},
+		{err: &core.DebridThrottleError{Provider: "PrivateSource"}, status: 429},
+		{err: &core.PinnedReleaseError{Release: "PrivateSource", Reason: "private diagnostics"}, status: 422, version: true},
+		{err: &core.PickedVersionError{Uncached: true}, status: 409, version: true},
+		{err: core.ErrReleaseIdentity, status: 422, message: core.CopyTitleMismatchMessage},
+		{err: &core.UncachedError{Err: core.ErrNotCached}, status: 404, message: core.CopyNotReadyMessage},
+		{err: core.ErrDebridAddPaced, status: 503, message: core.CopyCheckTimeoutMessage},
+		{err: core.ErrKindCandidatesRejected, status: 422},
 	}
 	for i, locale := range languages {
 		code, status, message := PlaybackSourceProblem(&core.ServerStreamLimitError{Limit: 10, UsenetConnectionsPerStream: 30}, locale)
@@ -40,6 +44,9 @@ func TestViewerPlaybackErrorsKeepDiagnosticsPrivate(t *testing.T) {
 			expected := viewerPlaybackText[i].unavailable
 			if tc.version {
 				expected = viewerPlaybackText[i].version
+			}
+			if tc.message != "" {
+				expected = rowtext.Label(tc.message).Render(locale, tc.message)
 			}
 			if status != tc.status || got != expected {
 				t.Errorf("%s %T: got %d %q, want %d %q", locale, tc.err, status, got, tc.status, expected)

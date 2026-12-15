@@ -255,11 +255,81 @@ Use optional `ether.contributes.setup.intro` and `ether.contributes.setup.closin
 | `grant: "folders"` | Shows the folder picker. Requires `ether.permissions.folders: "read"`. |
 | `action: "/ether/action/<key>"` | Posts an empty object when the owner presses Run. Return `detail` or `toast` for feedback, or `job` to show background progress. An action-only step completes when the action succeeds or the job starts. |
 | `appToken: "<adapter key>"` | Creates an app sign-in for the chosen viewer and a declared frontend adapter. Shows the address and credentials once without putting them in plugin settings. |
+| `pairing: {start, poll}` | Shows a device code and QR code. Checks progress and completes the step after the device pairs. |
 | `waitFor: true` | Runs the required `test` periodically while the step is open and its inputs are saved, and offers Check again. |
 | `link: "/sources"` | Opens a console route. Browser Back reopens the same step and runs the required `test`. |
 | `optional: true` | Marks the step optional without blocking content libraries. |
 
 `/ether/v1/setup/{step}/test` receives `{step, fields}` and returns `{ok, detail, fields?}`. Keep tests cheap and safe to repeat. The test detail is shown on both success and failure. Never include secrets in responses. Required steps gate content-library sync and visibility until passed or owner-skipped. See the generated SetupStep and settings accessors for exact shapes.
+
+## Device pairing in guided setup
+
+Add a step like this to `ether.contributes.setup.steps`:
+
+```json
+{
+  "key": "pair-device",
+  "title": "Pair your device",
+  "body": "Connect a device to your account.",
+  "fields": [],
+  "test": "",
+  "required": true,
+  "pairing": {
+    "start": "/ether/v1/setup/pair-device/start",
+    "poll": "/ether/v1/setup/pair-device/poll"
+  }
+}
+```
+
+Both routes use POST and have distinct names underneath
+`/ether/v1/setup/<step>/`. The name `test` is reserved. Register a provider on
+the plugin instance. In this example, `device-auth.ts` implements the service's
+device authorization flow and saves the connected account.
+
+```ts
+import { beginDeviceAuth, checkDeviceAuth } from "./device-auth.ts";
+
+myPlugin.onSetupPairing({
+  async startPairing(_request, ctx) {
+    const flow = await beginDeviceAuth(ctx);
+    return {
+      code: flow.userCode,
+      verificationUrl: flow.verificationUrl,
+      expiresAt: flow.expiresAt.toISOString(),
+      intervalSeconds: flow.intervalSeconds,
+      handle: flow.deviceCode,
+    };
+  },
+  async pollPairing({ handle }, ctx) {
+    // Return "paired" only after saving the connection. Repeated polls
+    // for the same handle should return the same terminal status.
+    return await checkDeviceAuth(handle, ctx);
+  },
+});
+```
+
+Use `OnSetupPairing` in Go or `on_setup_pairing` in Python. Raw handlers receive
+`{step}` on start and `{step, handle}` on poll. Ether saves any fields collected
+by the step first. Read saved settings from the SDK context and read secrets
+through the usual host APIs.
+
+The challenge contains a display code (up to 128 bytes), an absolute HTTP(S)
+verification URL (up to 1,024 bytes, without embedded credentials), an RFC 3339
+expiry in the next 24 hours, and a private handle (up to 4,096 bytes). Use HTTPS
+for internet services. Ether shows the code and link to the owner and encodes
+the same link in the QR code. Only the plugin sees the original handle.
+
+Poll returns `{status, detail?, retryAfterSeconds?}`. Use `pending` while waiting,
+`paired` for success, `expired` for an expired code, or `failed` for a denial or
+other terminal failure. Keep optional owner-facing detail free of secrets and
+under 1,024 bytes. Ether waits five seconds between polls by default. Set
+`intervalSeconds` at start or return a longer `retryAfterSeconds` with `pending`
+to respect the provider's limit (whole seconds, up to 3,600). Ether backs off
+when a request fails and stops when the code expires or the owner leaves the
+step. The owner can request a fresh code after expiry or failure.
+
+Only `paired` completes the step automatically. The owner can still skip it.
+Use separate steps for tests, waits, actions, grants, app credentials, or links.
 
 ## Events & Flows
 
@@ -495,6 +565,38 @@ The declarations and implementations below specify arguments, return types, defa
 ### Request an NZB
 
 Use `sources.resolve({kind: "nzb_request", nzbRef})` with an opaque indexer search reference, or supply `nzbIdentity: {indexerId, guid}`. The single candidate contains a parsed `files` list, `fileCount`, and a permanent vault `nzbRef` for a playback source’s `release.nzbRef`. Ether uses the vault before spending any indexer grab. Search mirrors stable references in the deprecated fields as `ether-nzb:<nzbRef>` and `ether-torrent:<torrentRef>` for older plugins. Direct plugin HTTP calls to configured indexers are refused. Background requests require the `+check` grant and use its daily allowance.
+### Supply an NZB from a search
+
+Declare `contributes.source.search` with the categories you answer. For a category-only plugin, omit the `stream` resource, `types`, and `source.season` to skip title lookups.
+
+Give each result an `ether.releaseName` and one of these fields:
+
+- `ether.nzbXml` supplies the NZB document as UTF-8 text.
+- `ether.nzb` supplies a stable ID. Ether asks `GET /ether/nzb/{id}` for the XML when it needs the document.
+- `ether.nzbRef` reuses a permanent vault reference returned by `nzb_request`.
+
+Add `ether.password` if the archive requires one. Ether saves the NZB and uses the owner's Usenet provider for file listings, availability checks and playback.
+
+```ts
+// Inside your TypeScript SDK plugin's routes.
+sourceSearch({ query }) {
+  return {
+    streams: findReleases(query).map((release) => ({
+      ether: {
+        releaseName: release.name,
+        nzb: release.id,
+        password: release.archivePassword,
+      },
+    })),
+  };
+},
+sourceNZB({ id }) {
+  return buildNZB(id); // Return the XML document as a string.
+},
+```
+
+Use your catalogue for `findReleases` and your NZB builder for `buildNZB`. The handler is `SourceNZB` in Go and `source_nzb` in Python. An HTTP or tunnel plugin can return the XML body directly. Use IDs of up to 512 letters, digits, dots, underscores, hyphens or tildes, excluding `.` and `..`. Use a new ID if the NZB or its password changes. Each NZB can be up to 8 MiB, within the runtime's response limit.
+
 
 ## Library blob cache
 
@@ -846,7 +948,7 @@ an account's remembered answer.
 ```
 
 The request lists at most the 12 torrents preparation looks at. For each hash,
-`providerKinds` names the enabled debrid services (`realdebrid`, `torbox`,
+`providerKinds` names the enabled debrid services (`realdebrid`, `torbox`, `torrin`,
 `alldebrid`, `premiumize`, `debridlink`, `offcloud`, or `plugin:<id>` for a
 plugin provider) with an account that has no answer of its own for that hash,
 neither a recent check nor an answer the account remembers from an add;
@@ -1500,6 +1602,17 @@ out-of-range index, a digest, size, or duration mismatch), the fallback
 that played is not saved as the item's resolution, so the next play
 resolves again.
 
+A resolve source can include optional `mediaFacts` for an audio file. Use
+`container` and `codec` for the format names (for example `flac` for both),
+`bitrateKbps` for the whole-file average in kilobits per second, `sampleRate`
+in Hz, `bitDepth` in bits, and `channels` for the channel count. Supply the
+file's exact `size` and its `durationSec` alongside these fields. For native
+FLAC range sources, `mime: "audio/flac"` also identifies the container and
+codec. Ether can use the checked FLAC header to start original-file playback
+in Vela. Unsupported formats, incomplete headers, conversion, and optional
+audio facts that disagree with the header use normal probing. The usual
+exact-size, digest, and opt-in duration rejection rules still apply.
+
 To verify a file's running time on open (for example when picking one
 file out of a multi-file pack by name where a trailer or bonus clip
 could share tokens with the episode), set both `durationSec` and
@@ -1822,9 +1935,8 @@ Neither is ever cached on debrid, so skip `debrid_check` and
 
 ### Source plugins that answer category searches
 
-A `stream_source` plugin is asked by title id (`/stream/{type}/{id}.json`). To
-also answer the category searches content kinds make (Music searches
-`category: "3000"`, Books `"7000"`), it declares them:
+A `stream_source` plugin can answer the category searches content kinds make
+(Music searches `category: "3000"`, Books `"7000"`) by declaring them:
 
 ```json
 "contributes": {
@@ -1834,6 +1946,12 @@ also answer the category searches content kinds make (Music searches
   }
 }
 ```
+
+A category-only plugin can omit the manifest's `stream` resource, `types` and
+`source.season`. Ether calls its category search and skips title lookups.
+Declare the `stream` resource if your plugin also answers by title ID
+(`/stream/{type}/{id}.json`). Existing implicit title lookups with declared
+types or season support still work.
 
 On Ether-started hosted stream or category searches, SDK route contexts may
 carry `searchPurpose` (`SearchPurpose` in Go). Values are `playback`, `detail`,
@@ -1889,6 +2007,53 @@ every other add-on keeps refusing scoped searches:
 
 A `pluginRelease` handed back by a caller is honoured only for an enabled
 plugin that declares `source.search`.
+
+#### Supply an NZB from a category search
+
+Give the result a name in `ether.releaseName` and choose one way to supply its NZB:
+
+| Field | Value |
+| --- | --- |
+| `ether.nzbXml` | The NZB XML as UTF-8 text. Ether stores it with the search result. |
+| `ether.nzb` | A stable ID for the NZB. Ether calls `GET /ether/nzb/{id}` through the plugin runtime the first time it needs the document. |
+| `ether.nzbRef` | A permanent vault reference returned by `nzb_request`. Ether uses the existing vault entry. |
+
+Use a different ID when the NZB or its password changes. IDs use up to 512
+letters, digits, dots, underscores, hyphens or tildes, and cannot be `.` or
+`..`. The route has a 10 second deadline, further bounded by the caller. In an
+HTTP or tunnel plugin, return status 200 with the XML as the response body.
+When writing a raw hosted handler, put the XML string in the response
+envelope's `body`. With the SDKs, return the XML from `sourceNZB` (TypeScript),
+`SourceNZB` (Go), or `source_nzb` (Python). Use the route for results whose
+combined documents would make a search response too large. A supplied NZB is
+limited to 8 MiB and the whole response still has the runtime's normal size
+limit.
+
+```ts
+// Inside your SDK plugin's routes. Look up releases in your own catalogue.
+sourceSearch({ query }) {
+  return {
+    streams: findReleases(query).map((release) => ({
+      ether: {
+        releaseName: release.name,
+        size: release.size,
+        nzb: release.id,
+        password: release.archivePassword,
+      },
+    })),
+  };
+},
+sourceNZB({ id }) {
+  return buildNZB(id);
+},
+```
+
+Set `ether.password` only when you have the archive password (up to 4 KiB).
+Ether stores it like the password metadata in any indexer NZB. Search results
+returned to callers contain an opaque `nzbRef`. Use the usual `release_files`,
+`usenet_check`, and release playback with the owner's Usenet provider. Ether
+reuses the saved document for those operations and can ask the source again if
+its vault copy is missing. Existing `nzbUrl` answers continue to work.
 
 ### Source plugins that answer a whole season
 
@@ -2077,13 +2242,13 @@ part:
 - **Per-part, per-source, and absolute stream URLs** let frontend adapters and
   multi-file or native clients fetch a specific file, pin a resolver
   `PlayableSource.id`, or embed an absolute URL (`<origin>/<mount>/.ether-media/{ticket}`):
-  - Mint a scoped ticket URL with `ether.frontend.streamURL(itemRef, { partIndex?, source?, fallback?, absolute?, wait? }).url`
+  - Mint a scoped ticket URL with `ether.frontend.streamURL(itemRef, { partIndex?, source?, fallback?, absolute?, wait?, deviceName? }).url`
     (hosted JS; the positional `ether.frontend.streamURL(itemRef, partIndex).url` form still works),
-    `streamUrl(ctx, itemRef, { partIndex?, source?, fallback?, absolute?, wait? })` (TypeScript SDK; positional `partIndex` also works),
-    `ctx.StreamURLWithOptions(itemRef, StreamURLOptions{PartIndex, Source, Fallback, Absolute, Wait})` /
+    `streamUrl(ctx, itemRef, { partIndex?, source?, fallback?, absolute?, wait?, deviceName? })` (TypeScript SDK; positional `partIndex` also works),
+    `ctx.StreamURLWithOptions(itemRef, StreamURLOptions{PartIndex, Source, Fallback, Absolute, Wait, DeviceName})` /
     `ctx.StreamPartURL(itemRef, partIndex)` (Go SDK), or
-    `ctx.stream_url(item_ref, part_index=..., source=..., fallback=True, absolute=...)` (Python SDK) — backed by
-    `POST /ether/plugin-host/frontend/stream-url` with `{"viewerId", "itemRef", "partIndex"?, "source"?, "fallback"?, "absolute"?, "wait": {"maxSeconds": 1200}?}`
+    `ctx.stream_url(item_ref, part_index=..., source=..., fallback=True, absolute=..., device_name=...)` (Python SDK) — backed by
+    `POST /ether/plugin-host/frontend/stream-url` with `{"viewerId", "itemRef", "partIndex"?, "source"?, "fallback"?, "absolute"?, "wait": {"maxSeconds": 1200}?, "deviceName"?}`
     (forwarding `X-Ether-Viewer-Token` from remote adapters so Ether can resolve the active request origin and adapter key).
   - Set `wait: {maxSeconds: 1200}` on tickets minted by download routes whose
     clients need one response. Ether accepts positive whole seconds and caps
@@ -2123,6 +2288,46 @@ part:
     `404 item_not_found`, and a `?part=N` that disagrees with a part-scoped
     ticket answers `404 ticket_invalid`. `source` is bound strictly in the
     ticket grant and cannot be supplied or overridden by query parameters.
+
+### Report adapter playback
+
+Pass `deviceName` to `frontend.streamURL` to label the play in History. Ether
+counts the bytes it sends on the ticket, including strict-source streams and
+tickets with a preparation wait. Viewing time is available once the adapter
+reports the client's playback.
+
+From the adapter route that receives a client timeline, send the original
+ticket URL and item reference from the play:
+
+```js
+ether.frontend.reportPlayback({
+  streamUrl: playUrl,
+  itemRef,
+  state: "playing",
+  positionMs: 12500,
+  deviceName: "Living room TV"
+});
+```
+
+Use `playing`, `paused`, or `stopped` with a non-negative position in whole
+milliseconds. Report when playback starts, periodically while playing, and
+on pause and stop. History measures watch time from successive reports, and
+Ether uses the same reports for resume and completion. You can send a
+positive `durationMs` if the client knows the duration and Ether could not
+determine it. A supplied `deviceName` updates the label on the play.
+
+The call requires `frontend_adapter` and a viewer-authenticated request on
+the adapter that issued the ticket. Ether checks that the viewer and item
+match the ticket and that the viewer still has access to the item. The
+ticket must be live and have a playback session. A raw ticket gets a session
+when it first sends bytes, so a report arriving earlier can be retried
+after delivery starts.
+
+Use `reportPlayback(ctx, report)` in TypeScript,
+`ctx.ReportPlayback(etherplugin.FrontendPlaybackReport{...})` in Go, or
+`ctx.report_playback(report)` in Python. Remote callbacks send the same JSON
+to `POST /ether/plugin-host/frontend/report-playback` with the
+request-scoped `X-Ether-Viewer-Token`. A successful callback returns `{}`.
 
 Watch state and progress are keyed per playable leaf. For paged
 media, store progress against the leaf the viewer is on (its index
@@ -3836,7 +4041,8 @@ type KindItem struct {
 	ETag    string   `json:"etag,omitempty"`
 
 	// LastViewedSortAt is the viewer-specific browse sort key in Unix nanoseconds.
-	LastViewedSortAt int64 `json:"-"`
+	LastViewedSortAt int64  `json:"-"`
+	TrackOrder       string `json:"-"`
 }
 ``````
 
@@ -5185,6 +5391,34 @@ type HTTPBasicAuth struct {
 }
 ``````
 
+## Source: internal/core/kinditem.go#PlayableAudioFacts.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `container` | `string` | may be omitted (see validation for conditions) |  |
+| `codec` | `string` | may be omitted (see validation for conditions) |  |
+| `bitrateKbps` | `int` | may be omitted (see validation for conditions) | Average bitrate for the whole file, in kilobits per second. |
+| `sampleRate` | `int` | may be omitted (see validation for conditions) | Samples per second (Hz). |
+| `bitDepth` | `int` | may be omitted (see validation for conditions) |  |
+| `channels` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/core/kinditem.go#PlayableAudioFacts
+
+``````
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+``````
+
 ## Source: internal/core/kinditem.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -5200,6 +5434,7 @@ type HTTPBasicAuth struct {
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `sizeApproximate` | `bool` | may be omitted (see validation for conditions) | SizeApproximate marks Size as an approximate hint (for example from a Usenet release_files estimate) rather than an exact byte count: kindstream applies a tolerance band instead of failing on exact byte inequality, while exact sizes (false/omitted) remain strict. |
 | `durationSec` | `float64` | may be omitted (see validation for conditions) |  |
+| `mediaFacts` | `*PlayableAudioFacts` | may be omitted (see validation for conditions) |  |
 | `durationToleranceSec` | `float64` | may be omitted (see validation for conditions) | DurationToleranceSec opts into open-time container duration verification: when both DurationSec and DurationToleranceSec are positive, Ether reads the container duration (reusing the durable release_probes cache when available) and refuses the source as wrong content (core.ErrWrongContent / kindstream.ErrPluginAnswer) when the observed duration differs from DurationSec by more than DurationToleranceSec seconds, so the next candidate is tried. Omitted or zero leaves DurationSec as estimated metadata only. |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
 | `headers` | `map[string]string` | may be omitted (see validation for conditions) |  |
@@ -5245,8 +5480,9 @@ type PlayableSource struct {
 	// Usenet release_files estimate) rather than an exact byte count:
 	// kindstream applies a tolerance band instead of failing on exact byte
 	// inequality, while exact sizes (false/omitted) remain strict.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification:
 	// when both DurationSec and DurationToleranceSec are positive, Ether reads
 	// the container duration (reusing the durable release_probes cache when
@@ -6493,7 +6729,8 @@ const (
 	ActionJobTotal               = 12 * time.Hour
 	ActionJobAttempts            = 1000000
 	ActionJobConcurrency         = 2
-	interactiveExpandConcurrency = 4
+	interactiveExpandConcurrency = 2
+	maxQueuedViewerExpansions    = 64
 	ResolverJobConcurrency       = 4
 	actionJobMinDelay            = 100 * time.Millisecond
 	viewJobStepLimit             = time.Minute
@@ -6501,6 +6738,12 @@ const (
 	jobHistoryLimit              = 16
 	jobLabelLimit                = 1024
 )
+``````
+
+## Source: internal/plugins/action_jobs.go#pluginUpdateJobCode
+
+``````
+const pluginUpdateJobCode = "stopped_for_plugin_update"
 ``````
 
 ## Source: internal/plugins/action_jobs.go#ActionJobStatus.fields.md
@@ -6511,7 +6754,7 @@ const (
 | `label` | `string` | may be omitted (see validation for conditions) |  |
 | `kind` | `string` | may be omitted (see validation for conditions) |  |
 | `code` | `string` | may be omitted (see validation for conditions) |  |
-| `state` | `string` | emitted (validation may require a value) | running, done, canceled, error |
+| `state` | `string` | emitted (validation may require a value) | queued, running, done, canceled, error |
 | `progress` | `string` | may be omitted (see validation for conditions) |  |
 | `outcome` | `string` | may be omitted (see validation for conditions) |  |
 | `error` | `string` | may be omitted (see validation for conditions) |  |
@@ -6521,6 +6764,7 @@ const (
 | `finished` | `time.Time` | may be omitted (see validation for conditions) |  |
 | `totalLimitMs` | `int64` | emitted (validation may require a value) |  |
 | `attemptLimit` | `int` | emitted (validation may require a value) |  |
+| `resumesAfterUpdate` | `bool` | may be omitted (see validation for conditions) |  |
 
 
 ## Source: internal/plugins/action_jobs.go#ActionJobStatus
@@ -6529,20 +6773,22 @@ const (
 // ActionJobStatus is a bounded, in-memory snapshot. Checkpoints belong in plugin
 // KV when they must survive a server restart; tokens are only passed between calls.
 type ActionJobStatus struct {
-	Path         string        `json:"path"`
-	Label        string        `json:"label,omitempty"`
-	Kind         string        `json:"kind,omitempty"`
-	Code         string        `json:"code,omitempty"`
-	State        string        `json:"state"` // running, done, canceled, error
-	Progress     string        `json:"progress,omitempty"`
-	Outcome      string        `json:"outcome,omitempty"`
-	Error        string        `json:"error,omitempty"`
-	Failure      *RouteFailure `json:"failure,omitempty"`
-	Attempts     int           `json:"attempts"`
-	Started      time.Time     `json:"started"`
-	Finished     time.Time     `json:"finished,omitzero"`
-	TotalLimitMS int64         `json:"totalLimitMs"`
-	AttemptLimit int           `json:"attemptLimit"`
+	Path               string        `json:"path"`
+	Label              string        `json:"label,omitempty"`
+	Kind               string        `json:"kind,omitempty"`
+	Code               string        `json:"code,omitempty"`
+	State              string        `json:"state"` // queued, running, done, canceled, error
+	Progress           string        `json:"progress,omitempty"`
+	Outcome            string        `json:"outcome,omitempty"`
+	Error              string        `json:"error,omitempty"`
+	Failure            *RouteFailure `json:"failure,omitempty"`
+	Attempts           int           `json:"attempts"`
+	Started            time.Time     `json:"started"`
+	Finished           time.Time     `json:"finished,omitzero"`
+	TotalLimitMS       int64         `json:"totalLimitMs"`
+	AttemptLimit       int           `json:"attemptLimit"`
+	ResumesAfterUpdate bool          `json:"resumesAfterUpdate,omitempty"`
+	scheduleCall       string
 }
 ``````
 
@@ -6579,6 +6825,9 @@ func (j *actionJob) snapshot() ActionJobStatus { j.mu.Lock(); defer j.mu.Unlock(
 func (j *actionJob) finish(state, reason string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.status.Code == pluginUpdateJobCode {
+		state, reason = "canceled", ""
+	}
 	j.status.State, j.status.Error = state, reason
 	j.status.Finished = time.Now().UTC()
 }
@@ -6640,6 +6889,9 @@ func (h *HostJobHandle) Finish(state, code, outcome, errMsg string, failure *Rou
 		errMsg = textclip.Bytes(errMsg, 1024)
 	}
 	h.job.mu.Lock()
+	if h.job.status.Code == pluginUpdateJobCode {
+		state, code, outcome, errMsg, failure = "canceled", pluginUpdateJobCode, "", "", nil
+	}
 	h.job.status.State = state
 	h.job.status.Code = code
 	h.job.status.Outcome = outcome
@@ -6722,7 +6974,7 @@ func (m *Manager) pruneJobHistory(pluginID, key, path string) {
 			return true
 		}
 		count++
-		if s.State == "running" {
+		if s.State == "running" || s.State == "queued" {
 			return true
 		}
 		current := candidate{key: ks, started: s.Started}
@@ -6812,7 +7064,7 @@ func (m *Manager) UpdateHostJob(pluginID, dedupKey, state, code, outcome, errMsg
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.status.State == "running" {
+	if j.status.State == "running" || j.status.Code == pluginUpdateJobCode {
 		return
 	}
 	j.status.State = state
@@ -6938,9 +7190,29 @@ func (m *Manager) IsExpandJobRunning(pluginID, dedupKey string) bool {
 	}
 	key := pluginID + "|expand|" + dedupKey
 	if v, ok := m.jobs.Load(key); ok {
-		return v.(*actionJob).snapshot().State == "running"
+		state := v.(*actionJob).snapshot().State
+		return state == "running" || state == "queued"
 	}
 	return false
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.WaitForExpandJob
+
+``````
+// WaitForExpandJob waits for the current expansion job, including its
+// completion callback. It returns immediately if no job has been registered.
+func (m *Manager) WaitForExpandJob(ctx context.Context, pluginID, dedupKey string) error {
+	v, ok := m.jobs.Load(pluginID + "|expand|" + dedupKey)
+	if !ok {
+		return nil
+	}
+	select {
+	case <-v.(*actionJob).done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 ``````
 
@@ -6992,7 +7264,7 @@ func (m *Manager) JoinExpandJob(pluginID, dedupKey string, interactive bool) boo
 func (m *Manager) joinExpandJob(key string, interactive bool) bool {
 	if old, ok := m.jobs.Load(key); ok {
 		job := old.(*actionJob)
-		if job.snapshot().State == "running" {
+		if state := job.snapshot().State; state == "running" || state == "queued" {
 			if interactive {
 				job.interactive.Store(true)
 			}
@@ -7003,12 +7275,76 @@ func (m *Manager) joinExpandJob(key string, interactive bool) bool {
 }
 ``````
 
+## Source: internal/plugins/action_jobs.go#queuedViewerExpansion.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/action_jobs.go#queuedViewerExpansion
+
+``````
+type queuedViewerExpansion struct {
+	job      *actionJob
+	admitted chan struct{}
+	ctx      context.Context
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.dispatchViewerExpansions
+
+``````
+// dispatchViewerExpansions admits waiting opens in arrival order under jobsMu.
+func (m *Manager) dispatchViewerExpansions(pluginID string) {
+	queue := m.viewerExpansions[pluginID]
+	if len(queue) == 0 {
+		return
+	}
+	active := 0
+	prefix := pluginID + "|expand|"
+	m.jobs.Range(func(k, v any) bool {
+		job := v.(*actionJob)
+		if strings.HasPrefix(k.(string), prefix) && job.viewerExpansion && job.snapshot().State == "running" {
+			active++
+		}
+		return true
+	})
+	remaining := queue[:0]
+	for _, entry := range queue {
+		if entry.ctx.Err() != nil {
+			continue
+		}
+		if active >= interactiveExpandConcurrency {
+			remaining = append(remaining, entry)
+			continue
+		}
+		entry.job.mu.Lock()
+		if entry.job.status.State != "queued" || entry.ctx.Err() != nil {
+			entry.job.mu.Unlock()
+			continue
+		}
+		entry.job.status.State = "running"
+		entry.job.status.Started = time.Now().UTC()
+		entry.job.mu.Unlock()
+		close(entry.admitted)
+		active++
+	}
+	clear(queue[len(remaining):])
+	if len(remaining) == 0 {
+		delete(m.viewerExpansions, pluginID)
+	} else {
+		m.viewerExpansions[pluginID] = remaining
+	}
+}
+``````
+
 ## Source: internal/plugins/action_jobs.go#*Manager.signalExpandCapacity
 
 ``````
 func (m *Manager) signalExpandCapacity(pluginID string) {
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
+	m.dispatchViewerExpansions(pluginID)
 	if changed := m.expandCapacity[pluginID]; changed != nil {
 		delete(m.expandCapacity, pluginID)
 		close(changed)
@@ -7035,7 +7371,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	}
 	resolverPrefix := pluginID + "|resolver|"
 	hostPrefix := pluginID + "|host|"
-	var activeAction, activeViewer int
+	var activeAction int
 	var viewerDemand bool
 	m.jobs.Range(func(k, v any) bool {
 		ks := k.(string)
@@ -7049,14 +7385,12 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 		if strings.HasPrefix(ks, expandPrefix) && job.interactive.Load() {
 			viewerDemand = true
 		}
-		if job.viewerExpansion {
-			activeViewer++
-		} else {
+		if !job.viewerExpansion {
 			activeAction++
 		}
 		return true
 	})
-	if interactive && activeViewer >= interactiveExpandConcurrency {
+	if interactive && len(m.viewerExpansions[pluginID]) >= maxQueuedViewerExpansions {
 		return false, ErrJobsBusy
 	}
 	if !interactive && (viewerDemand || activeAction >= ActionJobConcurrency) {
@@ -7083,7 +7417,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 	if !admitted {
 		return false, context.Canceled
 	}
-	ctx, cancel := context.WithTimeout(parent, ceilings.deadline)
+	waiting, cancel := context.WithCancel(parent)
 	j := &actionJob{
 		viewerExpansion: interactive,
 		cancel:          cancel,
@@ -7097,12 +7431,37 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 		},
 	}
 	j.interactive.Store(interactive)
+	var admittedViewer chan struct{}
+	if interactive {
+		j.status.State = "queued"
+		admittedViewer = make(chan struct{})
+		if m.viewerExpansions == nil {
+			m.viewerExpansions = make(map[string][]queuedViewerExpansion)
+		}
+		m.viewerExpansions[pluginID] = append(m.viewerExpansions[pluginID], queuedViewerExpansion{j, admittedViewer, waiting})
+	}
 	m.jobs.Store(key, j)
+	m.dispatchViewerExpansions(pluginID)
 	go func() {
 		defer done()
 		defer m.signalExpandCapacity(pluginID)
 		defer cancel()
 		defer close(j.done)
+		if afterFinish != nil {
+			defer afterFinish()
+		}
+		if admittedViewer != nil {
+			select {
+			case <-admittedViewer:
+			case <-waiting.Done():
+			}
+			if waiting.Err() != nil {
+				j.finish("canceled", "")
+				return
+			}
+		}
+		ctx, stop := context.WithTimeout(waiting, ceilings.deadline)
+		defer stop()
 		err := fn(ctx, &ExpandJobRunner{m: m, pluginID: pluginID, job: j})
 		if err != nil {
 			state := "error"
@@ -7115,7 +7474,7 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			reason := m.store.redactKnown(context.Background(), pluginID, err.Error())
 			j.finish(state, reason)
 			m.log.Warn("plugins: expand job", "plugin", pluginID, "job", routePath, "err", reason)
-			if state == "error" {
+			if j.snapshot().State == "error" {
 				durMS := max(time.Since(started).Milliseconds(), int64(0))
 				m.emitBusEvent(events.EventPluginJobFailed, pluginID, events.PluginJobFailedPayload{
 					PluginID:   pluginID,
@@ -7128,9 +7487,6 @@ func (m *Manager) StartExpandJobPriority(pluginID, routePath, dedupKey string, i
 			}
 		} else {
 			j.finish("done", "")
-		}
-		if afterFinish != nil {
-			afterFinish()
 		}
 	}()
 	return true, nil
@@ -7238,6 +7594,9 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 	}
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
+	if _, stable := m.RuntimeEpoch(pluginID); !stable {
+		return nil, ErrBusy
+	}
 	if old, ok := m.jobs.Load(key); ok && old.(*actionJob).snapshot().State == "running" {
 		job := old.(*actionJob)
 		foreground := job.interactive.Load() || job.viewDemand.Load()
@@ -7302,6 +7661,14 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 		})
 		m.log.Warn("plugins: resolver job refused", "plugin", pluginID, "job", path, "err", msg)
 		return nil, &core.JobsBusyError{Message: msg}
+	}
+	if old, ok := m.jobs.Load(key); ok {
+		status := old.(*actionJob).snapshot()
+		if status.Code == pluginUpdateJobCode {
+			// Preserve the stopped run when the replacement reuses its dedup key.
+			m.jobs.Store(fmt.Sprintf("%s|history|%d", key, status.Started.UnixNano()), old)
+			m.jobs.Delete(key)
+		}
 	}
 	m.pruneJobHistory(pluginID, key, path)
 	parent, done, admitted := m.deps.Background.Enter(context.Background())
@@ -7397,7 +7764,7 @@ func (m *Manager) startJob(pluginID string, body, initial json.RawMessage, suffi
 			reason := m.store.redactKnown(context.Background(), pluginID, err.Error())
 			j.finish(state, reason)
 			m.log.Warn("plugins: action job", "plugin", pluginID, "job", path, "err", reason)
-			if state == "error" {
+			if j.snapshot().State == "error" {
 				kind := "action"
 				if isResolver {
 					kind = "resolver"
@@ -7583,29 +7950,95 @@ func formatJobHTTPError(status int, body json.RawMessage, redact func(string) st
 
 ``````
 func (m *Manager) cancelActionJobs(id string) {
+	m.stopActionJobs(id, nil)
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.stopActionJobs
+
+``````
+// stopActionJobs cancels this runtime's work. A committed update supplies the
+// replacement record so only schedules still available after the update are retried.
+func (m *Manager) stopActionJobs(id string, replacement *Record) []string {
+	updating := replacement != nil
+	recurring := map[string]bool{}
+	if updating {
+		if replacement.Enabled && replacement.Manifest.Ether != nil && m.mayRunJobs(*replacement) {
+			for _, entry := range replacement.Manifest.Ether.Schedule {
+				if entry.Call != "/ether/feeds" {
+					recurring[entry.Call] = true
+				}
+			}
+		}
+		m.jobsMu.Lock()
+		defer m.jobsMu.Unlock()
+	}
 	var flights []*scheduleFlight
+	var retry []string
+	restarts := map[*actionJob]bool{}
 	m.mu.Lock()
 	for k, f := range m.scheduleInFlight {
 		if id == "" || strings.HasPrefix(k, id+"|") {
 			flights = append(flights, f)
-			delete(m.scheduleInFlight, k)
+			if updating {
+				if recurring[strings.TrimPrefix(k, id+"|")] {
+					retry = append(retry, k)
+				}
+			} else {
+				delete(m.scheduleInFlight, k)
+			}
 		}
 	}
-	for k := range m.scheduleJobs {
+	for k, j := range m.scheduleJobs {
 		if id == "" || strings.HasPrefix(k, id+"|") {
-			delete(m.scheduleJobs, k)
+			if !updating || j.snapshot().State != "running" {
+				delete(m.scheduleJobs, k)
+			} else if recurring[strings.TrimPrefix(k, id+"|")] {
+				retry = append(retry, k)
+				restarts[j] = true
+			}
 		}
 	}
 	m.mu.Unlock()
-	for _, f := range flights {
-		f.cancel()
-	}
 	m.jobs.Range(func(k, v any) bool {
 		if id == "" || strings.HasPrefix(k.(string), id+"|") {
-			v.(*actionJob).cancel()
+			j := v.(*actionJob)
+			if updating {
+				j.mu.Lock()
+				var retryPath string
+				if j.status.Code != frontendPreparationWaitCode &&
+					(j.status.State == "running" || j.status.State == "queued") {
+					j.status.Code = pluginUpdateJobCode
+					if recurring[j.status.Path] {
+						retryPath = j.status.Path
+					}
+					j.status.ResumesAfterUpdate = restarts[j] || retryPath != ""
+				}
+				j.mu.Unlock()
+				if retryPath != "" {
+					retry = append(retry, id+"|"+retryPath)
+				}
+			}
+			j.cancel()
 		}
 		return true
 	})
+	for _, f := range flights {
+		f.cancel()
+	}
+	return retry
+}
+``````
+
+## Source: internal/plugins/action_jobs.go#*Manager.requeueScheduledJobs
+
+``````
+func (m *Manager) requeueScheduledJobs(keys []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, key := range keys {
+		m.nextRun[key] = time.Time{}
+	}
 }
 ``````
 
@@ -7614,9 +8047,16 @@ func (m *Manager) cancelActionJobs(id string) {
 ``````
 func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, err := m.Get(r.Context(), id); err != nil {
+	record, err := m.Get(r.Context(), id)
+	if err != nil {
 		m.fail(w, err)
 		return
+	}
+	names := map[string]string{}
+	if record.Manifest.Ether != nil {
+		for _, entry := range record.Manifest.Ether.Schedule {
+			names[entry.Call] = entry.Name
+		}
 	}
 	jobs := []ActionJobStatus{}
 	resolveLabel := sync.OnceValue(func() func(string) (string, bool) {
@@ -7628,8 +8068,24 @@ func (m *Manager) handleActionJobs(w http.ResponseWriter, r *http.Request) {
 			if s.Code == frontendPreparationWaitCode {
 				s.Label = frontend.PluginPreparationLabel(r.Header.Get("Accept-Language"))
 			} else {
-				if strings.HasPrefix(s.Label, "$t:") {
-					s.Label = ResolveTextValue(s.Label, s.Path, resolveLabel())
+				name := names[s.scheduleCall]
+				if name == "" {
+					name = names[s.Path]
+				}
+				if name == "" {
+					name = s.Label
+				}
+				route := strings.TrimPrefix(strings.TrimPrefix(s.Path, "/ether/job/"), "/ether/")
+				fallback := strings.Join(strings.FieldsFunc(route, func(r rune) bool {
+					return r == '-' || r == '_' || r == '/'
+				}), " ")
+				if initial, size := utf8.DecodeRuneInString(fallback); size > 0 {
+					fallback = string(unicode.ToUpper(initial)) + fallback[size:]
+				}
+				if strings.HasPrefix(name, "$t:") {
+					s.Label = ResolveTextValue(name, fallback, resolveLabel())
+				} else {
+					s.Label = ResolveTextValue(name, fallback, nil)
 				}
 				s.Label = truncate(m.store.redactKnown(r.Context(), id, s.Label), jobLabelLimit)
 			}
@@ -8103,6 +8559,7 @@ type HealthDecl struct {
 |---|---|---|---|
 | `every` | `string` | emitted (validation may require a value) |  |
 | `call` | `string` | emitted (validation may require a value) |  |
+| `name` | `string` | may be omitted (see validation for conditions) | optional display name or $t: key |
 
 
 ## Source: internal/plugins/contract.go#ScheduleEntry
@@ -8112,6 +8569,7 @@ type HealthDecl struct {
 type ScheduleEntry struct {
 	Every string `json:"every"`
 	Call  string `json:"call"`
+	Name  string `json:"name,omitempty"` // optional display name or $t: key
 }
 ``````
 
@@ -10201,6 +10659,7 @@ type SetupMeta struct {
 | `optional` | `bool` | may be omitted (see validation for conditions) |  |
 | `grant` | `string` | may be omitted (see validation for conditions) |  |
 | `appToken` | `string` | may be omitted (see validation for conditions) |  |
+| `pairing` | `*SetupPairing` | may be omitted (see validation for conditions) |  |
 | `link` | `string` | may be omitted (see validation for conditions) |  |
 | `linkLabel` | `string` | may be omitted (see validation for conditions) |  |
 
@@ -10230,8 +10689,27 @@ type SetupStep struct {
 	Optional      bool              `json:"optional,omitempty"`
 	Grant         string            `json:"grant,omitempty"`
 	AppToken      string            `json:"appToken,omitempty"`
+	Pairing       *SetupPairing     `json:"pairing,omitempty"`
 	Link          string            `json:"link,omitempty"`
 	LinkLabel     string            `json:"linkLabel,omitempty"`
+}
+``````
+
+## Source: internal/plugins/contract.go#SetupPairing.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `start` | `string` | emitted (validation may require a value) | POST returns a SetupPairingChallenge. |
+| `poll` | `string` | emitted (validation may require a value) | POST returns a SetupPairingResult. |
+
+
+## Source: internal/plugins/contract.go#SetupPairing
+
+``````
+// SetupPairing declares the two plugin routes for a device pairing step.
+type SetupPairing struct {
+	Start string `json:"start"` // POST returns a SetupPairingChallenge.
+	Poll  string `json:"poll"`  // POST returns a SetupPairingResult.
 }
 ``````
 
@@ -10643,6 +11121,8 @@ type Host interface {
 	StreamURL(ctx context.Context, itemRef string) (string, error)
 	StreamPartURL(ctx context.Context, itemRef string, partIndex *int) (string, error)
 	StreamURLWithOptions(ctx context.Context, itemRef string, opts StreamURLOptions) (string, error)
+	// ReportPlayback records the authenticated frontend adapter client's progress.
+	ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error
 
 	// FoldersRoots lists the live owner-picked absolute paths on non-client routes.
 	FoldersRoots(ctx context.Context) ([]string, error)
@@ -10806,6 +11286,7 @@ type AICompleteBackendRequest struct {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
 | `fallback` | `bool` | may be omitted (see validation for conditions) | Try remaining sources when the named source cannot open. |
 | `partIndex` | `*int` | may be omitted (see validation for conditions) |  |
 | `source` | `string` | may be omitted (see validation for conditions) |  |
@@ -10821,11 +11302,39 @@ type AICompleteBackendRequest struct {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
+}
+``````
+
+## Source: internal/plugins/contract.go#FrontendPlaybackReport.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `streamUrl` | `string` | emitted (validation may require a value) |  |
+| `itemRef` | `string` | emitted (validation may require a value) |  |
+| `state` | `string` | emitted (validation may require a value) |  |
+| `positionMs` | `*int64` | emitted (validation may require a value) |  |
+| `durationMs` | `int64` | may be omitted (see validation for conditions) |  |
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/contract.go#FrontendPlaybackReport
+
+``````
+// FrontendPlaybackReport describes a client's latest position on a stream URL
+// issued to the same adapter, viewer and item. Times are in milliseconds.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS *int64 `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
 }
 ``````
 
@@ -11332,8 +11841,9 @@ var (
 	ErrUnsupportedBody = errors.New("plugins: request body cannot be delivered to the plugin")
 	ErrJobsBusy        = core.ErrJobsBusy
 
-	ErrDigestMismatch = errors.New("plugins: artifact digest does not match")
-	ErrRevoked        = errors.New("plugins: plugin was revoked")
+	ErrDigestMismatch           = errors.New("plugins: artifact digest does not match")
+	ErrCatalogueVersionNotFound = errors.New("catalogue: version not found")
+	ErrRevoked                  = errors.New("plugins: plugin was revoked")
 )
 ``````
 
@@ -12905,6 +13415,9 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	if m.scheduleInFlight[key] == flight {
 		delete(m.scheduleInFlight, key)
 		if started != nil {
+			started.mu.Lock()
+			started.status.scheduleCall = callPath
+			started.mu.Unlock()
 			if m.scheduleJobs == nil {
 				m.scheduleJobs = map[string]*actionJob{}
 			}
@@ -12924,7 +13437,7 @@ func (m *Manager) runScheduledCall(ctx context.Context, flight *scheduleFlight, 
 	switch {
 	case err != nil && ctx.Err() == nil:
 		jobErr = m.store.redactKnown(context.Background(), pluginID, err.Error())
-	case startErr != nil:
+	case startErr != nil && ctx.Err() == nil && !errors.Is(startErr, ErrBusy):
 		jobErr = m.store.redactKnown(context.Background(), pluginID, startErr.Error())
 	case err == nil && resp.Status >= 400:
 		redact := func(s string) string {
@@ -13037,7 +13550,9 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 	for i, r := range recs {
 		if migrated, ok := m.retryPluginSettings(retryCtx, r.ID, true); ok {
 			r = migrated
-			m.syncDescriptors(ctx, r)
+			if err := m.reconcileInstalled(ctx, refreshInstalled(false, []string{r.ID})); err != nil {
+				m.log.Warn("plugins: refresh recovered plugin", "plugin", r.ID, "err", err)
+			}
 		}
 		recs[i] = m.effectiveRecord(r)
 	}
@@ -13107,7 +13622,7 @@ func (m *Manager) runOnce(ctx context.Context, lastHealth map[string]time.Time) 
 				m.mu.Unlock()
 				return
 			}
-			if m.scheduleBusyLocked(r.ID, job.Call) {
+			if m.runtimeReplacing[r.ID] || m.scheduleBusyLocked(r.ID, job.Call) {
 				m.mu.Unlock()
 				continue
 			}
@@ -14536,6 +15051,55 @@ func (m *Manager) AllowNetworkHost(ctx context.Context, pluginID, hostName strin
 	}
 	h.noteDenied("network")
 	return false
+}
+``````
+
+## Source: internal/plugins/host.go#*Manager.ArtworkNetworkPolicy
+
+``````
+// ArtworkNetworkPolicy authorizes artwork fetches and their redirects for a
+// plugin. Granted hosts use the plugin's trusted local/operator transport;
+// public artwork origins and public CDN redirects (for example Cover Art
+// Archive -> archive.org -> *.archive.org or Deezer API -> dzcdn.net) use the
+// public-only transport so private/local hosts always require an explicit grant.
+func (m *Manager) ArtworkNetworkPolicy(ctx context.Context, pluginID, artworkURL string) (string, func(context.Context, *url.URL) (context.Context, error), error) {
+	h := &host{m: m, plugin: pluginID}
+	r, g, err := h.record(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if r.Shadow || g.revoked("network") {
+		return "", nil, ErrPermissionDenied
+	}
+	var network []string
+	var operator bool
+	var trusted []string
+	if r.Manifest.Ether != nil {
+		network = r.Manifest.Ether.Permissions.Network
+		operator = DeclaresOperatorHosts(r.Manifest)
+		trusted = trustedFetchHosts(r.Manifest, g)
+	}
+	scope, err := json.Marshal([][]string{{pluginID}, network, g.LocalHosts, g.OperatorHosts})
+	if err != nil {
+		return "", nil, err
+	}
+	return string(scope), func(ctx context.Context, u *url.URL) (context.Context, error) {
+		if u == nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || m.CheckIndexerNetwork(u.Hostname()) != nil {
+			return ctx, ErrPermissionDenied
+		}
+		ctx = safefetch.WithoutMediaURLPolicy(ctx)
+		ctx = safefetch.WithTrustedOriginFor(ctx, "", u.String())
+		if networkAllowedURL(network, u) || g.allowsLocalURL(u) || (operator && g.allowsOperatorURL(u)) {
+			return safefetch.WithTrustedHosts(ctx, trusted), nil
+		}
+		// Ungranted local/LAN/IP hosts are refused immediately; public artwork
+		// origins and public CDN redirects use the public-only transport, which
+		// still blocks private and non-public IPs at DNS and dial time.
+		if IsLocalNetworkHost(u.Hostname()) {
+			return ctx, ErrPermissionDenied
+		}
+		return safefetch.WithTrustedHosts(ctx, nil), nil
+	}, nil
 }
 ``````
 
@@ -18341,7 +18905,7 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 		return FetchCacheResult{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if !fetchCacheBodyStatus(resp.StatusCode) {
 		return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxBytes {
@@ -18359,6 +18923,15 @@ func (h *host) HTTPFetchToCache(ctx context.Context, req FetchCacheRequest) (Fet
 		return FetchCacheResult{}, wrapFetchCacheError(fetchCtx, req.URL, err)
 	}
 	return FetchCacheResult{Blob: ref, Size: reader.size, CRC32: fmt.Sprintf("%08x", crc.Sum32()), MD5: fmt.Sprintf("%x", m.Sum(nil)), SHA1: fmt.Sprintf("%x", s.Sum(nil)), Status: resp.StatusCode}, nil
+}
+``````
+
+## Source: internal/plugins/host_data.go#fetchCacheBodyStatus
+
+``````
+func fetchCacheBodyStatus(status int) bool {
+	return status >= 200 && status < 300 &&
+		status != http.StatusAccepted && status != http.StatusNoContent && status != http.StatusResetContent
 }
 ``````
 
@@ -18397,7 +18970,7 @@ func parseContentRange(raw string) (parsedContentRange, bool) {
 	}
 	start, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
 	end, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
-	if err1 != nil || err2 != nil || start < 0 || end < start {
+	if err1 != nil || err2 != nil || start < 0 || end < start || end == math.MaxInt64 {
 		return parsedContentRange{}, false
 	}
 	totalPart = strings.TrimSpace(totalPart)
@@ -18520,33 +19093,14 @@ func isCompressedResponse(resp *http.Response) bool {
 ## Source: internal/plugins/host_data.go#partialMetaFromResponse
 
 ``````
-func partialMetaFromResponse(hdr http.Header, expectedTotal int64, compressed bool) blobcache.PartialMeta {
-	if compressed {
-		return blobcache.PartialMeta{ContentLength: expectedTotal}
+func partialMetaFromResponse(resp *http.Response, expectedTotal int64) blobcache.PartialMeta {
+	meta := blobcache.PartialMeta{ContentLength: expectedTotal}
+	if !isCompressedResponse(resp) {
+		meta.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
+		meta.LastModified = strings.TrimSpace(resp.Header.Get("Last-Modified"))
+		meta.RangeSource = fetchCacheRangeSource(resp)
 	}
-	return blobcache.PartialMeta{
-		ETag:          strings.TrimSpace(hdr.Get("ETag")),
-		LastModified:  strings.TrimSpace(hdr.Get("Last-Modified")),
-		ContentLength: expectedTotal,
-	}
-}
-``````
-
-## Source: internal/plugins/host_data.go#mergePartialMeta
-
-``````
-func mergePartialMeta(saved blobcache.PartialMeta, hdr http.Header, expectedTotal int64) blobcache.PartialMeta {
-	out := saved
-	if out.ETag == "" {
-		out.ETag = strings.TrimSpace(hdr.Get("ETag"))
-	}
-	if out.LastModified == "" {
-		out.LastModified = strings.TrimSpace(hdr.Get("Last-Modified"))
-	}
-	if expectedTotal >= 0 {
-		out.ContentLength = expectedTotal
-	}
-	return out
+	return meta
 }
 ``````
 
@@ -18679,91 +19233,65 @@ func (h *host) httpFetchToCacheResumable(
 				_ = resp.Body.Close()
 				return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache HTTP %d", resp.StatusCode)
 			}
-			cr, ok := parseContentRange(resp.Header.Get("Content-Range"))
-			chunkExpected := cr.end - cr.start + 1
-			valid := ok &&
-				cr.start == cached &&
-				!isCompressedResponse(resp) &&
-				validatorsMatch(meta, resp.Header) &&
-				(resp.ContentLength < 0 || resp.ContentLength == chunkExpected) &&
-				(meta.ContentLength < 0 || cr.total < 0 || cr.total == meta.ContentLength)
-			if !valid {
+			span, valid := validateFetchCacheRange(resp, meta, cached, false)
+			if !valid || span.total < 0 {
 				_ = resp.Body.Close()
 				_ = partial.Discard()
 				if !restarted {
+					// Restart with a full GET when identity or total size cannot be confirmed.
 					restarted = true
 					useParallel = false
 					continue
 				}
-				return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache resume validator or Content-Range mismatch")
+				return FetchCacheResult{}, errInvalidCacheRange
 			}
 
-			expectedTotal := cr.total
-			if expectedTotal < 0 && meta.ContentLength >= 0 {
-				expectedTotal = meta.ContentLength
-			}
-			if (expectedTotal >= 0 && expectedTotal > maxBytes) || cached+chunkExpected > maxBytes {
+			if span.total > maxBytes {
 				_ = resp.Body.Close()
 				_ = partial.Discard()
-				over := max(expectedTotal, cached+chunkExpected)
-				return FetchCacheResult{}, fetchSizeLimitError(over, fetchLimit, cacheQuota)
+				return FetchCacheResult{}, fetchSizeLimitError(span.total, fetchLimit, cacheQuota)
 			}
 
-			if err := partial.SetMeta(mergePartialMeta(meta, resp.Header, expectedTotal)); err != nil {
+			nextMeta := partialMetaFromResponse(resp, span.total)
+			if span.source == meta.RangeSource {
+				if meta.ETag != "" {
+					nextMeta.ETag = meta.ETag
+				}
+				if meta.LastModified != "" {
+					nextMeta.LastModified = meta.LastModified
+				}
+			}
+			if err := partial.SetMeta(nextMeta); err != nil {
 				_ = resp.Body.Close()
 				return FetchCacheResult{}, err
 			}
-			reserveTotal := expectedTotal
-			if reserveTotal < 0 {
-				reserveTotal = cached + chunkExpected
-			}
-			if reserveTotal > cached {
-				if err := partial.Reserve(reserveTotal); err != nil {
-					_ = resp.Body.Close()
-					if errors.Is(err, blobcache.ErrTooLarge) && !errors.Is(err, blobcache.ErrQuotaFull) {
-						_ = partial.Discard()
-					} else {
-						_ = partial.Sync()
-					}
-					return FetchCacheResult{}, wrapFetchCacheError(fetchCtx, req.URL, err)
+			if err := partial.Reserve(span.total); err != nil {
+				_ = resp.Body.Close()
+				if errors.Is(err, blobcache.ErrTooLarge) && !errors.Is(err, blobcache.ErrQuotaFull) {
+					_ = partial.Discard()
+				} else {
+					_ = partial.Sync()
 				}
+				return FetchCacheResult{}, wrapFetchCacheError(fetchCtx, req.URL, err)
 			}
 
-			reader := &boundedDataReader{ctx: fetchCtx, r: resp.Body, left: maxBytes - cached}
-			_, copyErr := io.CopyBuffer(partial, reader, buf)
-			totalTransferred += reader.size
+			transferred, copyErr := copyFetchCacheRange(fetchCtx, partial, resp.Body, span.end-cached, buf)
+			totalTransferred += transferred
 			_ = resp.Body.Close()
 			if copyErr != nil {
-				if errors.Is(copyErr, errDataExceedsSizeLimit) || (errors.Is(copyErr, blobcache.ErrTooLarge) && !errors.Is(copyErr, blobcache.ErrQuotaFull)) {
+				if errors.Is(copyErr, errInvalidCacheRange) ||
+					(errors.Is(copyErr, blobcache.ErrTooLarge) && !errors.Is(copyErr, blobcache.ErrQuotaFull)) {
 					_ = partial.Discard()
-					if errors.Is(copyErr, errDataExceedsSizeLimit) && cached+reader.size > cacheQuota {
-						return FetchCacheResult{}, fetchSizeLimitError(cached+reader.size, fetchLimit, cacheQuota)
-					}
-					return FetchCacheResult{}, wrapFetchCacheError(fetchCtx, req.URL, copyErr)
+				} else {
+					_ = partial.Sync()
 				}
-				_ = partial.Sync()
 				return FetchCacheResult{}, wrapFetchCacheError(fetchCtx, req.URL, copyErr)
 			}
 
-			if reader.size < chunkExpected {
+			if !span.complete() {
 				_ = partial.Sync()
-				return FetchCacheResult{}, io.ErrUnexpectedEOF
-			}
-			if reader.size > chunkExpected {
-				_ = partial.Discard()
-				return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache range response exceeded Content-Range length")
-			}
-			if expectedTotal >= 0 && partial.Size() < expectedTotal {
-				_ = partial.Sync()
-				if reader.size > 0 {
-					// Server capped this 206 response below EOF; continue with next range.
-					continue
-				}
-				return FetchCacheResult{}, io.ErrUnexpectedEOF
-			}
-			if expectedTotal >= 0 && partial.Size() > expectedTotal {
-				_ = partial.Discard()
-				return FetchCacheResult{}, fmt.Errorf("plugins: fetchToCache exceeded expected content length")
+				// The server capped this response below EOF. Continue with the next range.
+				continue
 			}
 
 			committed, cerr := partial.Commit(fetchCtx, req.Name)
@@ -18785,7 +19313,7 @@ func (h *host) httpFetchToCacheResumable(
 			}, nil
 		}
 
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if !fetchCacheBodyStatus(resp.StatusCode) {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 				_ = partial.Discard()
@@ -18803,10 +19331,9 @@ func (h *host) httpFetchToCacheResumable(
 		}
 
 		compressed := isCompressedResponse(resp)
-		newMeta := partialMetaFromResponse(resp.Header, expectedTotal, compressed)
+		newMeta := partialMetaFromResponse(resp, expectedTotal)
 		parts := cacheRangeParts(connections, expectedTotal)
 		if ((useParallel && parts > 1) || len(meta.RangeProgress) != 0) && !sentRange && canFetchCacheRanges(resp, newMeta) {
-			newMeta.RangeSource = fetchCacheRangeSource(resp)
 			if matchesFetchCacheRanges(meta, newMeta, resp.Header) {
 				result, transferred, err := h.fetchCacheRanges(fetchCtx, req, attemptReq, partial, newMeta,
 					connections, parts, resp, cancelAttempt)
@@ -18818,7 +19345,6 @@ func (h *host) httpFetchToCacheResumable(
 				useParallel = false
 				continue
 			}
-			newMeta.RangeSource = ""
 		}
 		if err := partial.Reset(newMeta); err != nil {
 			_ = resp.Body.Close()
@@ -20595,31 +21121,34 @@ func BuildPluginEventSchemas(pluginID string, man Manifest, resolve func(raw, fa
 	if len(decls) == 0 {
 		return nil
 	}
-	if resolve == nil {
-		resolve = func(raw, fallback string) string {
-			if strings.TrimSpace(raw) == "" {
-				return fallback
-			}
-			return raw
-		}
-	}
 	out := make([]events.EventSchema, 0, len(decls))
-	for _, pe := range decls {
-		ver := pe.Version
-		if ver <= 0 {
-			ver = 1
-		}
-		out = append(out, events.EventSchema{
-			Type:        events.PluginEventType(pluginID, pe.Key),
-			Version:     ver,
-			Domain:      events.PluginPrefix + pluginID,
-			Label:       resolve(pe.Label, pe.Key),
-			Description: resolve(pe.Description, ""),
-			Owner:       pluginID,
-			Fields:      convertEventFields(pe.Fields, resolve),
-		})
+	for _, decl := range decls {
+		out = append(out, pluginEventSchema(pluginID, decl, resolve))
 	}
 	return out
+}
+``````
+
+## Source: internal/plugins/host_flows.go#pluginEventSchema
+
+``````
+func pluginEventSchema(pluginID string, decl PublishedEventMeta, resolve func(raw, fallback string) string) events.EventSchema {
+	if resolve == nil {
+		resolve = defaultCopyResolver
+	}
+	version := decl.Version
+	if version <= 0 {
+		version = 1
+	}
+	return events.EventSchema{
+		Type:        events.PluginEventType(pluginID, decl.Key),
+		Version:     version,
+		Domain:      events.PluginPrefix + pluginID,
+		Label:       resolve(decl.Label, decl.Key),
+		Description: resolve(decl.Description, ""),
+		Owner:       pluginID,
+		Fields:      convertEventFields(decl.Fields, resolve),
+	}
 }
 ``````
 
@@ -20720,22 +21249,7 @@ func ValidatePublishEventCall(man Manifest, key string, payload json.RawMessage)
 	if !idRe.MatchString(pid) {
 		pid = "dev.example.plugin"
 	}
-	ver := decl.Version
-	if ver <= 0 {
-		ver = 1
-	}
-	schema := events.EventSchema{
-		Type:        events.PluginEventType(pid, decl.Key),
-		Version:     ver,
-		Domain:      events.PluginPrefix + pid,
-		Label:       decl.Label,
-		Description: decl.Description,
-		Owner:       pid,
-		Fields:      convertEventFields(decl.Fields, nil),
-	}
-	if strings.TrimSpace(schema.Label) == "" {
-		schema.Label = decl.Key
-	}
+	schema := pluginEventSchema(pid, *decl, nil)
 	reg := events.NewRegistry()
 	if err := reg.Register(schema); err != nil {
 		return PublishedEventMeta{}, events.EventSchema{}, &ValidationError{Fields: []FieldError{{
@@ -21235,6 +21749,7 @@ type KindBackends struct {
 	// §6.5). The backend re-checks item ownership and library visibility.
 	StreamURL        func(ctx context.Context, pluginID string, viewerID int64, itemRef string) (string, error)
 	StreamPartURL    func(ctx context.Context, pluginID string, viewerID int64, itemRef string, partIndex *int) (string, error)
+	ReportPlayback   func(ctx context.Context, pluginID string, viewerID int64, report FrontendPlaybackReport) error
 	StreamURLOptions func(ctx context.Context, pluginID string, viewerID int64, itemRef string, opts StreamURLOptions) (string, error)
 	// MediaProbe reads container metadata for a PlayableSource (#712).
 	MediaProbe func(ctx context.Context, pluginID string, src core.PlayableSource) (core.MediaProbeResult, error)
@@ -21273,6 +21788,7 @@ func (m *Manager) SetKindBackends(b KindBackends) {
 	m.deps.Backends.CachePartial = b.CachePartial
 	m.deps.Backends.StreamURL = b.StreamURL
 	m.deps.Backends.StreamPartURL = b.StreamPartURL
+	m.deps.Backends.ReportPlayback = b.ReportPlayback
 	m.deps.Backends.StreamURLOptions = b.StreamURLOptions
 	m.deps.Backends.MediaProbe = b.MediaProbe
 	m.mu.Unlock()
@@ -21312,6 +21828,7 @@ func (m *Manager) kindBackends() KindBackends {
 		CachePartial:               m.deps.Backends.CachePartial,
 		StreamURL:                  m.deps.Backends.StreamURL,
 		StreamPartURL:              m.deps.Backends.StreamPartURL,
+		ReportPlayback:             m.deps.Backends.ReportPlayback,
 		StreamURLOptions:           m.deps.Backends.StreamURLOptions,
 		MediaProbe:                 m.deps.Backends.MediaProbe,
 	}
@@ -21347,6 +21864,44 @@ const (
 // ValidExternalID reports whether id is a legal plugin external id
 // (spec §2.2: no ':' or '/').
 func ValidExternalID(id string) bool { return core.ValidExternalID(id) }
+``````
+
+## Source: internal/plugins/host_kinds.go#KindChangesDeclined
+
+``````
+// KindChangesDeclined reports whether the optional changes feed asks for a full walk.
+func KindChangesDeclined(resp Response) bool {
+	return resp.Status == http.StatusNotImplemented ||
+		resp.Status == http.StatusNotFound && len(bytes.TrimSpace(resp.Body)) == 0
+}
+``````
+
+## Source: internal/plugins/host_kinds.go#DecodeKindResponse
+
+``````
+// DecodeKindResponse requires a JSON object, including for empty pages and pending replies.
+func DecodeKindResponse(raw json.RawMessage, dst any) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return ErrMalformedResponse
+	}
+	return json.Unmarshal(raw, dst)
+}
+``````
+
+## Source: internal/plugins/host_kinds.go#NormalizeKindBrowseItem
+
+``````
+// NormalizeKindBrowseItem fills omitted browse context from the request.
+// Explicit values are preserved so callers can check for mismatches.
+func NormalizeKindBrowseItem(req core.KindBrowseRequest, item *core.KindItem) {
+	if item.Level == "" {
+		item.Level = req.Level
+	}
+	if item.ParentID == "" {
+		item.ParentID = req.ParentID
+	}
+}
 ``````
 
 ## Source: internal/plugins/host_kinds.go#MaxKindItemMembers
@@ -22856,11 +23411,15 @@ func (h *host) StreamURLWithOptions(ctx context.Context, itemRef string, opts St
 	if err := validateStreamSourceID(opts.Source); err != nil {
 		return "", err
 	}
+	if err := validatePlaybackDeviceName(opts.DeviceName); err != nil {
+		return "", err
+	}
+	opts.DeviceName = strings.TrimSpace(opts.DeviceName)
 	backends := h.m.kindBackends()
 	if backends.StreamURLOptions != nil {
 		return backends.StreamURLOptions(ctx, h.plugin, viewerID, itemRef, opts)
 	}
-	if opts.Source != "" || opts.Absolute || opts.Wait != nil {
+	if opts.Source != "" || opts.Absolute || opts.Wait != nil || opts.DeviceName != "" {
 		return "", ErrUnavailable
 	}
 	if backends.StreamPartURL != nil {
@@ -22878,6 +23437,48 @@ func (h *host) StreamURLWithOptions(ctx context.Context, itemRef string, opts St
 		sep = "&"
 	}
 	return u + sep + "part=" + strconv.Itoa(*opts.PartIndex), nil
+}
+``````
+
+## Source: internal/plugins/host_kinds.go#validatePlaybackDeviceName
+
+``````
+func validatePlaybackDeviceName(name string) error {
+	if len(name) > 256 || strings.ContainsFunc(name, unicode.IsControl) {
+		return &ValidationError{Fields: []FieldError{{Field: "deviceName", Message: "Use a device name of up to 256 bytes without control characters"}}}
+	}
+	return nil
+}
+``````
+
+## Source: internal/plugins/host_kinds.go#*host.ReportPlayback
+
+``````
+func (h *host) ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error {
+	rec, _, err := h.record(ctx)
+	if err != nil {
+		return err
+	}
+	viewer, ok := ViewerFromContext(ctx)
+	if !ok || viewer <= 0 || !isFrontendAdapterRoute(callPathFromContext(ctx)) || !rec.Manifest.HasCapability(CapFrontendAdapter) {
+		h.noteDenied(string(CapFrontendAdapter))
+		return ErrPermissionDenied
+	}
+	const maxMS = (1<<63 - 1) / int64(time.Millisecond)
+	if report.PositionMS == nil || *report.PositionMS < 0 || *report.PositionMS > maxMS ||
+		report.DurationMS < 0 || report.DurationMS > maxMS || report.StreamURL == "" || len(report.StreamURL) > 8192 ||
+		strings.TrimSpace(report.ItemRef) == "" || (report.State != "playing" && report.State != "paused" && report.State != "stopped") {
+		return &ValidationError{Fields: []FieldError{{Field: "report", Message: "Provide a stream URL, item, playback state and position in milliseconds"}}}
+	}
+	if err := validatePlaybackDeviceName(report.DeviceName); err != nil {
+		return err
+	}
+	report.DeviceName = strings.TrimSpace(report.DeviceName)
+	backend := h.m.kindBackends().ReportPlayback
+	if backend == nil {
+		return ErrUnavailable
+	}
+	return backend(ctx, h.plugin, viewer, report)
 }
 ``````
 
@@ -24252,6 +24853,20 @@ func (m *Manager) warmAsync(pluginID string) {
 }
 ``````
 
+## Source: internal/plugins/hosted.go#DecodeKVValue
+
+``````
+// DecodeKVValue converts a kv.put argument to its stored string. JSON null
+// decodes to the empty string, and other non-string values keep their JSON text.
+func DecodeKVValue(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return string(raw)
+	}
+	return value
+}
+``````
+
 ## Source: internal/plugins/hosted.go#hostBridge.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -24345,9 +24960,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 	case "kv.put":
 		var value string
 		if len(args) > 1 {
-			if err := json.Unmarshal(args[1], &value); err != nil {
-				value = string(args[1]) // non-string values are stored as JSON text
-			}
+			value = DecodeKVValue(args[1])
 		}
 		return result(nil, b.h.KVPut(ctx, str(0), []byte(value)))
 	case "kv.delete":
@@ -24543,7 +25156,7 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 					dec := json.NewDecoder(bytes.NewReader(rawArg))
 					dec.DisallowUnknownFields()
 					if err := dec.Decode(&opts); err != nil {
-						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL options must be { partIndex?, source?, fallback?, absolute?, wait? }"}
+						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL options must be { partIndex?, source?, fallback?, absolute?, wait?, deviceName? }"}
 					}
 					if opts.PartIndex != nil && *opts.PartIndex < 0 {
 						return nil, &wasm.Fault{Code: "bad_arguments", Message: "frontend.streamURL partIndex must be a non-negative integer"}
@@ -24568,6 +25181,12 @@ func (b hostBridge) CallHost(ctx context.Context, name string, raw json.RawMessa
 			return nil, mapHostError(err)
 		}
 		return result(map[string]any{"url": u}, nil)
+	case "frontend.reportPlayback":
+		var report FrontendPlaybackReport
+		if len(args) != 1 || json.Unmarshal(args[0], &report) != nil {
+			return nil, &wasm.Fault{Code: "bad_arguments", Message: "Provide a playback report"}
+		}
+		return result(struct{}{}, b.h.ReportPlayback(ctx, report))
 	case "sources.resolve":
 		var q core.SourceQuery
 		if len(args) > 0 {
@@ -24870,20 +25489,34 @@ func Check(ctx context.Context, pkg *Package) (rep Report) {
 		return rep
 	}
 
+	stringsByLocale := checkPackageFiles(ctx, &rep, man, pkg.Files)
+	checkMediaKinds(&rep, man)
+
+	// 5. Runtime checks (hosted WASM/JS/TS or remote with local entry).
+	if man.Ether.Runtime.Kind == "hosted" {
+		checkHostedRuntime(ctx, &rep, man, pkg.Files, stringsByLocale)
+	}
+
+	return rep
+}
+``````
+
+## Source: internal/plugins/kit/check.go#checkPackageFiles
+
+``````
+// checkPackageFiles validates manifest assets against the files that will ship.
+func checkPackageFiles(ctx context.Context, rep *Report, man plugins.Manifest, files map[string][]byte) map[string]map[string]string {
 	// 2. Resolve and lint strings across every shipped locale, plus $t: references.
-	stringsByLocale := checkStringsAndCopy(&rep, man, pkg.Files)
+	stringsByLocale := checkStringsAndCopy(rep, man, files)
 
 	// 3. Resolve and lint settings schema, including $t: references in every locale.
-	checkSettingsSchema(&rep, man, pkg.Files, stringsByLocale)
-
-	// 3a. Content-kind conformance notes beyond Validate (spec §9.4).
-	checkMediaKinds(&rep, man)
+	checkSettingsSchema(rep, man, files, stringsByLocale)
 
 	// 3b. Screen and surface documents compile exactly as install compiles
 	// them (limits, sources, no URLs, Vela's document schema).
 	if plugins.ScreensUseDocuments(man) {
 		english := func(k string) (string, bool) { t, ok := stringsByLocale["en"][k]; return t, ok }
-		if _, err := plugins.CompileScreenDocuments(man, pkg.Files, english); err != nil {
+		if _, err := plugins.CompileScreenDocuments(man, files, english); err != nil {
 			var ve *plugins.ValidationError
 			if errors.As(err, &ve) {
 				for _, fe := range ve.Fields {
@@ -24896,15 +25529,22 @@ func Check(ctx context.Context, pkg *Package) (rep Report) {
 	}
 
 	// 4. Validate SVG icon if present (rasterize and check legibility on light and dark).
-	checkIcon(&rep, ctx, man, pkg.Files)
-	checkAdapterIcons(&rep, ctx, man, pkg.Files)
+	checkIcon(rep, ctx, man, files)
+	checkAdapterIcons(rep, ctx, man, files)
 
-	// 5. Runtime checks (hosted WASM/JS/TS or remote with local entry).
-	if man.Ether.Runtime.Kind == "hosted" {
-		checkHostedRuntime(ctx, &rep, man, pkg.Files, stringsByLocale)
+	return stringsByLocale
+}
+``````
+
+## Source: internal/plugins/kit/check.go#stringsFilePath
+
+``````
+func stringsFilePath(raw json.RawMessage) string {
+	var filePath string
+	if json.Unmarshal(raw, &filePath) != nil {
+		return ""
 	}
-
-	return rep
+	return filePath
 }
 ``````
 
@@ -24941,9 +25581,8 @@ func checkStringsAndCopy(rep *Report, man plugins.Manifest, files map[string][]b
 
 	for _, loc := range locs {
 		raw := e.Strings[loc]
-		var filePath string
 		var doc map[string]string
-		if json.Unmarshal(raw, &filePath) == nil && filePath != "" {
+		if filePath := stringsFilePath(raw); filePath != "" {
 			if isUnsafePath(filePath) {
 				rep.addErr("strings", "ether.strings."+loc, "file path must stay inside the package")
 				continue
@@ -25892,27 +26531,12 @@ func checkHostedRuntime(ctx context.Context, rep *Report, man plugins.Manifest, 
 
 ``````
 func loadOrCompileEntry(entry string, files map[string][]byte) (string, error) {
-	if b, ok := files[entry]; ok {
-		if isTSPath(entry) {
-			srcMap := collectSources(files)
-			js, _, diags := wasm.Compile(srcMap, entry)
-			if err := compileDiagsError(diags); err != nil {
-				return "", err
-			}
-			return string(js), nil
-		}
-		return string(b), nil
-	}
-	tsEntry := findTSEntry(files, entry)
-	if tsEntry == "" {
-		return "", fmt.Errorf("missing entry file %q", entry)
-	}
-	srcMap := collectSources(files)
-	js, _, diags := wasm.Compile(srcMap, tsEntry)
-	if err := compileDiagsError(diags); err != nil {
+	plan, err := planHostedBuild(entry, files, "")
+	if err != nil {
 		return "", err
 	}
-	return string(js), nil
+	js, _, err := plan.compile(files, "")
+	return string(js), err
 }
 ``````
 
@@ -27139,83 +27763,124 @@ var knownURLPlaceholders = map[string]bool{
 ## Source: internal/plugins/kit/kinds_check.go#CheckKindProvider
 
 ``````
-// CheckKindProvider runs a declared kind's provider through the
-// scripted conformance calls (§9.4): browse must paginate and finish,
-// pages must fit the limit, detail must round-trip, a declared live
-// search must answer, /changes may decline (404/501 = re-walk), and a
-// resolver's sources must use known patterns and URL placeholders.
-// It never touches the network itself; call is the caller's transport.
+// CheckKindProvider samples a provider's browse, detail, search, changes and
+// resolve routes (§9.4). It never touches the network itself.
 func CheckKindProvider(ctx context.Context, decl plugins.MediaKindMeta, hasResolver bool, call KindCaller) []Issue {
+	const limit = 3
+	const rootPageBudget = 32
+	const childPageBudget = 32
+
 	var out []Issue
+	kindPath := "/ether/v1/kinds/" + decl.Key
 	add := func(field, msg string) { out = append(out, Issue{Rule: "kinds", Field: field, Message: msg}) }
-	post := func(path string, body any, v any) (int, bool) {
+	post := func(route, subject string, body, dst any) bool {
+		path := kindPath + "/" + route
 		raw, err := json.Marshal(body)
 		if err != nil {
-			add(path, err.Error())
-			return 0, false
+			add(path, subject+" could not be sent")
+			return false
 		}
 		resp, err := call(ctx, plugins.Request{Method: http.MethodPost, Path: path, Body: raw})
+		if err == nil && route == "changes" && plugins.KindChangesDeclined(resp) {
+			return false
+		}
+		if resp.Status != 0 && (resp.Status < 200 || resp.Status >= 300) {
+			add(path, fmt.Sprintf("%s returned HTTP %d", subject, resp.Status))
+			return false
+		}
 		if err != nil {
-			add(path, "call failed: "+err.Error())
-			return 0, false
+			add(path, subject+" failed: "+err.Error())
+			return false
 		}
-		if resp.Status >= 200 && resp.Status < 300 && v != nil && len(resp.Body) > 0 {
-			if err := json.Unmarshal(resp.Body, v); err != nil {
-				add(path, "response is not the expected JSON: "+err.Error())
-				return resp.Status, false
-			}
+		if resp.Status == 0 {
+			add(path, subject+" returned no HTTP status")
+			return false
 		}
-		return resp.Status, true
+		// HTTP 202 can signal that playback is being prepared without a body.
+		if route == "resolve" && resp.Status == http.StatusAccepted && len(resp.Body) == 0 {
+			return true
+		}
+		if plugins.DecodeKindResponse(resp.Body, dst) != nil {
+			add(path, fmt.Sprintf("%s returned HTTP %d without the expected JSON object", subject, resp.Status))
+			return false
+		}
+		return true
 	}
-	kindPath := "/ether/v1/kinds/" + decl.Key
 
-	// Browse the root level with a small limit until the cursors run out.
-	const limit = 3
-	seenCursors := map[string]bool{}
-	var roots []core.KindItem
-	cursor := ""
-	for pages := 0; pages < 20; pages++ {
-		var page core.KindPage
-		status, ok := post(kindPath+"/browse", core.KindBrowseRequest{Level: levelKey(decl, 0), Cursor: cursor, Limit: limit}, &page)
-		if !ok {
-			return out
+	browsePath := kindPath + "/browse"
+	walk := func(req core.KindBrowseRequest, remaining *int) ([]core.KindItem, bool) {
+		subject := fmt.Sprintf("Browse for level %q", req.Level)
+		if req.ParentID != "" {
+			subject += fmt.Sprintf(" under item %q", req.ParentID)
 		}
-		if status < 200 || status >= 300 {
-			add(kindPath+"/browse", fmt.Sprintf("browse answered status %d", status))
-			return out
+		seenCursors := map[string]bool{}
+		firstPage := map[string]int{}
+		repeatedItem := false
+		var items []core.KindItem
+		for pageNum := 1; *remaining > 0; pageNum++ {
+			*remaining = *remaining - 1
+			pageSubject := fmt.Sprintf("%s, page %d", subject, pageNum)
+			var page core.KindPage
+			if !post("browse", pageSubject, req, &page) {
+				return items, false
+			}
+			for i := range page.Items {
+				it := &page.Items[i]
+				plugins.NormalizeKindBrowseItem(req, it)
+				if it.Level != req.Level {
+					add(browsePath, fmt.Sprintf("%s returned item %q with level %q", pageSubject, it.ID, it.Level))
+				}
+				if it.ParentID != req.ParentID {
+					add(browsePath, fmt.Sprintf("%s returned item %q with parent %q", pageSubject, it.ID, it.ParentID))
+				}
+				if first := firstPage[it.ID]; first == 0 {
+					firstPage[it.ID] = pageNum
+				} else if it.ID != "" && first != pageNum && !repeatedItem {
+					add(browsePath, fmt.Sprintf("%s repeated item %q from page %d", pageSubject, it.ID, first))
+					repeatedItem = true
+				}
+			}
+			for _, issue := range ValidateKindPage(decl, page, req.Limit) {
+				issue.Field = browsePath + " " + issue.Field
+				issue.Message = pageSubject + ": " + issue.Message
+				out = append(out, issue)
+			}
+			items = append(items, page.Items[:min(req.Limit, len(page.Items))]...)
+			next := page.NextCursor
+			if next == "" {
+				return items, true
+			}
+			if seenCursors[next] {
+				add(browsePath, pageSubject+" returned a cursor already used in this browse")
+				return items, false
+			}
+			seenCursors[next] = true
+			req.Cursor = next
 		}
-		out = append(out, ValidateKindPage(decl, page, limit)...)
-		roots = append(roots, page.Items...)
-		if page.NextCursor == "" {
-			break
-		}
-		if seenCursors[page.NextCursor] {
-			add(kindPath+"/browse", "browse cursor repeats, so the walk never finishes")
-			return out
-		}
-		seenCursors[page.NextCursor] = true
-		cursor = page.NextCursor
-		if pages == 19 {
-			add(kindPath+"/browse", "browse still paginating after 20 pages at the root level")
-		}
+		out = append(out, Issue{Rule: "kinds-coverage", Field: browsePath, Message: subject + " has more pages than fit in this check"})
+		return items, false
 	}
+
+	rootPages := rootPageBudget
+	roots, complete := walk(core.KindBrowseRequest{Level: levelKey(decl, 0), Limit: limit}, &rootPages)
 	if len(roots) == 0 {
-		add(kindPath+"/browse", "provider returned no root items; the conformance run needs at least one")
+		if complete {
+			add(browsePath, "The provider returned no root items. Add at least one item to run this check.")
+		}
 		return out
 	}
 	first := roots[0]
 
-	// Detail of the first root.
 	var detail core.KindItem
-	if status, ok := post(kindPath+"/items/"+first.ID, map[string]any{}, &detail); ok {
-		if status < 200 || status >= 300 {
-			add(kindPath+"/items", fmt.Sprintf("detail answered status %d", status))
-		} else if detail.ID != first.ID {
-			add(kindPath+"/items", "detail returned a different item id than requested")
+	detailRoute := "items/" + first.ID
+	if post(detailRoute, fmt.Sprintf("Details for item %q", first.ID), struct{}{}, &detail) {
+		if detail.ID != first.ID {
+			add(kindPath+"/"+detailRoute, fmt.Sprintf("Details for item %q returned a different item ID %q", first.ID, detail.ID))
+		} else if msg := plugins.CheckKindItem(decl, detail); msg != "" {
+			add(kindPath+"/"+detailRoute, fmt.Sprintf("Details for item %q: %s", first.ID, msg))
 		}
 	}
 
-	// Declared live search must answer (§15.4); undeclared search may 501.
 	if decl.Browse.LiveSearch {
 		word := strings.Fields(first.Title)
 		query := ""
@@ -27223,43 +27888,58 @@ func CheckKindProvider(ctx context.Context, decl plugins.MediaKindMeta, hasResol
 			query = word[0]
 		}
 		var page core.KindPage
-		if status, ok := post(kindPath+"/search", core.KindBrowseRequest{Query: query, Limit: limit}, &page); ok && (status < 200 || status >= 300) {
-			add(kindPath+"/search", fmt.Sprintf("browse.liveSearch is set but search answered status %d", status))
-		} else if ok {
+		if post("search", "Live search", core.KindBrowseRequest{Query: query, Limit: limit}, &page) {
 			out = append(out, ValidateKindPage(decl, page, limit)...)
 		}
 	}
 
-	// Changes may decline; if it answers, its upserts must validate.
 	var changes core.KindChangePage
-	if status, ok := post(kindPath+"/changes", map[string]any{"cursor": "", "limit": 500}, &changes); ok && status >= 200 && status < 300 {
+	if post("changes", "Changes feed", map[string]any{"cursor": "", "limit": 500}, &changes) {
 		out = append(out, ValidateKindPage(decl, core.KindPage{Items: changes.Upserts}, 0)...)
 	}
 
-	// Resolve the first playable item seen, walking down the declared
-	// levels through the first item of each level until one is playable.
-	playable := findPlayable(roots)
-	parent := first
-	for depth := 1; playable == nil && depth < len(decl.Levels); depth++ {
-		var page core.KindPage
-		status, ok := post(kindPath+"/browse", core.KindBrowseRequest{ParentID: parent.ID, Level: levelKey(decl, depth), Limit: limit}, &page)
-		if !ok || status < 200 || status >= 300 || len(page.Items) == 0 {
-			break
+	// Follow the declared parent relationships and try siblings when the
+	// first branch is empty. All child walks share a separate page budget.
+	childLevels := make(map[string][]string)
+	for _, level := range decl.Levels {
+		if parent := decl.LevelParent(level.Key); parent != "" {
+			childLevels[parent] = append(childLevels[parent], level.Key)
 		}
-		out = append(out, ValidateKindPage(decl, page, limit)...)
-		playable = findPlayable(page.Items)
-		parent = page.Items[0]
+	}
+	childPages := childPageBudget
+	childCoverageIncomplete := false
+	var samplePlayable func([]core.KindItem, string) *core.KindItem
+	samplePlayable = func(items []core.KindItem, level string) *core.KindItem {
+		if playable := findPlayable(items); playable != nil {
+			return playable
+		}
+		for _, parent := range items {
+			if !plugins.ValidExternalID(parent.ID) {
+				continue
+			}
+			for _, childLevel := range childLevels[level] {
+				if childPages == 0 {
+					childCoverageIncomplete = true
+					return nil
+				}
+				children, _ := walk(core.KindBrowseRequest{ParentID: parent.ID, Level: childLevel, Limit: limit}, &childPages)
+				if playable := samplePlayable(children, childLevel); playable != nil {
+					return playable
+				}
+			}
+		}
+		return nil
+	}
+	playable := samplePlayable(roots, levelKey(decl, 0))
+	if childCoverageIncomplete {
+		out = append(out, Issue{Rule: "kinds-coverage", Field: browsePath, Message: "Some items' children did not fit in this check"})
 	}
 	if hasResolver {
 		if playable == nil {
-			add(kindPath+"/resolve", "no playable item found in the browsed sample to resolve")
+			out = append(out, Issue{Rule: "kinds-sample", Field: browsePath, Message: "The browse sample had no playable item, so playback could not be checked"})
 		} else {
 			var res core.KindResolveResponse
-			body := core.KindResolveRequest{Item: *playable}
-			if status, ok := post(kindPath+"/resolve", body, &res); ok {
-				if status < 200 || status >= 300 {
-					add(kindPath+"/resolve", fmt.Sprintf("resolve answered status %d", status))
-				}
+			if post("resolve", fmt.Sprintf("Playback for item %q", playable.ID), core.KindResolveRequest{Item: *playable}, &res) {
 				for i, src := range res.Sources {
 					out = append(out, checkPlayableSource(kindPath, i, src)...)
 				}
@@ -27300,18 +27980,22 @@ func findPlayable(items []core.KindItem) *core.KindItem {
 func checkPlayableSource(kindPath string, i int, src core.PlayableSource) []Issue {
 	var out []Issue
 	field := fmt.Sprintf("%s/resolve sources[%d]", kindPath, i)
-	switch src.Pattern {
-	case "range", "download", "direct":
+	switch strings.ToLower(strings.TrimSpace(src.Pattern)) {
+	case kindstream.PatternRange, kindstream.PatternDownload, kindstream.PatternDirect:
 		if src.URL == "" && src.BlobRef == "" {
 			out = append(out, Issue{Rule: "kinds", Field: field, Message: "pattern " + src.Pattern + " needs a url or blobRef"})
 		}
-	case "container":
+	case kindstream.PatternFile:
+		if strings.TrimSpace(src.Path) == "" {
+			out = append(out, Issue{Rule: "kinds", Field: field, Message: "file playback needs a file path"})
+		}
+	case kindstream.PatternContainer:
 		if src.Container == nil || len(src.Container.Volumes) == 0 {
 			out = append(out, Issue{Rule: "kinds", Field: field, Message: "container pattern needs container volumes"})
 		} else if src.Container.Member == "" && src.Container.MemberIndex == nil {
 			out = append(out, Issue{Rule: "kinds", Field: field, Message: "container pattern needs a member name or memberIndex"})
 		}
-	case "release":
+	case kindstream.PatternRelease:
 		if src.Release == nil {
 			out = append(out, Issue{Rule: "kinds", Field: field, Message: "release pattern needs a release hint"})
 		}
@@ -27614,26 +28298,19 @@ func LoadDir(dir string) (*Package, error) {
 		return &Package{ManifestRaw: manRaw, Files: files, Dir: dir}, err
 	}
 	pkg := &Package{ManifestRaw: manRaw, Manifest: man, Files: files, Dir: dir}
-	if man.Ether != nil && man.Ether.Runtime.Kind == "hosted" && isTSPath(man.Ether.Runtime.Entry) {
-		entry := man.Ether.Runtime.Entry
-		if isUnsafePath(entry) {
-			return nil, fmt.Errorf("kit: unsafe entry %q", entry)
-		}
-		result := api.Build(api.BuildOptions{AbsWorkingDir: mustAbs(dir), EntryPoints: []string{entry}, Bundle: true, Write: false, Format: api.FormatIIFE, GlobalName: "__plugin", Platform: api.PlatformNeutral, Target: api.ES2020, LogLevel: api.LogLevelSilent})
-		if len(result.Errors) != 0 {
-			return nil, fmt.Errorf("kit: bundle: %s", result.Errors[0].Text)
-		}
-		manRaw, err = withEntry(manRaw, bundleEntry)
+	if man.Ether != nil && man.Ether.Runtime.Kind == "hosted" && wasm.IsTypeScript(man.Ether.Runtime.Entry) {
+		plan, err := planHostedBuild(man.Ether.Runtime.Entry, files, dir)
 		if err != nil {
 			return nil, err
 		}
-		man, err = plugins.ParseManifest(manRaw)
+		if err := plan.writeBundle(manRaw, files, files, dir); err != nil {
+			return nil, err
+		}
+		pkg.ManifestRaw = files["manifest.json"]
+		pkg.Manifest, err = plugins.ParseManifest(pkg.ManifestRaw)
 		if err != nil {
 			return nil, err
 		}
-		files[bundleEntry] = result.OutputFiles[0].Contents
-		files["manifest.json"] = manRaw
-		pkg.ManifestRaw, pkg.Manifest = manRaw, man
 	}
 	return pkg, nil
 }
@@ -27712,52 +28389,56 @@ func Pack(pkg *Package) ([]byte, error) {
 	if err := man.Validate(); err != nil {
 		return nil, err
 	}
+	required := map[string]bool{}
+	if man.Ether != nil {
+		required[man.Ether.Runtime.Entry] = true
+		required[man.Ether.Runtime.Module] = true
+		for _, raw := range man.Ether.Strings {
+			if name := stringsFilePath(raw); name != "" {
+				required[name] = true
+			}
+		}
+	}
+
 	outFiles := map[string][]byte{}
-	for k, v := range pkg.Files {
-		if k == "digest" || strings.HasPrefix(k, "tests/") || strings.HasSuffix(k, ".test.js") || strings.HasSuffix(k, ".test.ts") {
+	for name, data := range pkg.Files {
+		if name == "digest" {
 			continue
 		}
-		outFiles[k] = v
+		if !required[name] && (strings.HasPrefix(name, "tests/") || strings.HasSuffix(name, ".test.js") || strings.HasSuffix(name, ".test.ts")) {
+			continue
+		}
+		outFiles[name] = data
 	}
 	outFiles["manifest.json"] = pkg.ManifestRaw
 
-	if man.Ether != nil && man.Ether.Runtime.Kind == "hosted" && man.Ether.Runtime.Entry != "" {
-		entry := man.Ether.Runtime.Entry
-		if _, hasEntry := outFiles[entry]; !hasEntry {
-			// Look for a TypeScript source that compiles to entry (e.g. src/index.ts -> dist/plugin.js).
-			tsEntry := findTSEntry(pkg.Files, entry)
-			if tsEntry == "" {
-				return nil, fmt.Errorf("kit: pack: entry %q not found and no TypeScript source found", entry)
+	if man.Ether != nil {
+		decl := man.Ether.Runtime
+		if decl.Kind == "hosted" {
+			switch {
+			case decl.Module != "":
+				if _, ok := outFiles[decl.Module]; !ok {
+					return nil, fmt.Errorf("kit: pack: ether.runtime.module: missing WASM module %q", decl.Module)
+				}
+			case decl.Entry != "":
+				plan, err := planHostedBuild(decl.Entry, pkg.Files, "")
+				if err != nil {
+					return nil, fmt.Errorf("kit: pack: ether.runtime.entry: %w", err)
+				}
+				if plan.source != "" {
+					if err := plan.writeBundle(pkg.ManifestRaw, pkg.Files, outFiles, ""); err != nil {
+						return nil, err
+					}
+				}
+				if _, ok := outFiles[plan.output]; !ok {
+					return nil, fmt.Errorf("kit: pack: ether.runtime.entry: missing entry file %q", plan.output)
+				}
 			}
-			srcMap := collectSources(pkg.Files)
-			js, smap, diags := wasm.Compile(srcMap, tsEntry)
-			if err := compileDiagsError(diags); err != nil {
-				return nil, err
-			}
-			outFiles[entry] = js
-			if len(smap) > 0 {
-				outFiles[entry+".map"] = smap
-			}
-		} else if isTSPath(entry) {
-			// The bundle goes to a .js entry and the manifest follows it,
-			// keeping the source beside it. Left at the .ts path, the host
-			// would compile the bundle again and its exports would vanish
-			// inside the second wrapper.
-			srcMap := collectSources(pkg.Files)
-			js, smap, diags := wasm.Compile(srcMap, entry)
-			if err := compileDiagsError(diags); err != nil {
-				return nil, err
-			}
-			manRaw, err := withEntry(pkg.ManifestRaw, bundleEntry)
-			if err != nil {
-				return nil, err
-			}
-			outFiles["manifest.json"] = manRaw
-			outFiles[bundleEntry] = js
-			delete(outFiles, bundleEntry+".map")
-			if len(smap) > 0 {
-				outFiles[bundleEntry+".map"] = smap
-			}
+		}
+		var report Report
+		checkPackageFiles(context.Background(), &report, man, outFiles)
+		if len(report.Errors) > 0 {
+			return nil, fmt.Errorf("kit: pack: %s", report.Errors[0].String())
 		}
 	}
 
@@ -27816,12 +28497,92 @@ func withEntry(manRaw []byte, entry string) ([]byte, error) {
 }
 ``````
 
-## Source: internal/plugins/kit/kit.go#isTSPath
+## Source: internal/plugins/kit/kit.go#hostedBuildPlan.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/kit/kit.go#hostedBuildPlan
 
 ``````
-func isTSPath(p string) bool {
-	ext := strings.ToLower(path.Ext(p))
-	return ext == ".ts" || ext == ".tsx" || ext == ".mts"
+type hostedBuildPlan struct {
+	entry  string // The manifest entry before bundling.
+	source string // Empty when the entry is already runnable.
+	output string // The entry the host will load after bundling.
+}
+``````
+
+## Source: internal/plugins/kit/kit.go#planHostedBuild
+
+``````
+func planHostedBuild(entry string, files map[string][]byte, dir string) (hostedBuildPlan, error) {
+	plan := hostedBuildPlan{entry: entry, output: entry}
+	if isUnsafePath(entry) {
+		return plan, fmt.Errorf("unsafe entry %q", entry)
+	}
+	// Let esbuild resolve explicitly named directory entries just as it does
+	// their imports. Only in-memory packages need to find the source in Files.
+	if _, exists := files[entry]; exists || dir != "" {
+		if wasm.IsTypeScript(entry) {
+			plan.source = entry
+		}
+	} else {
+		plan.source = findTSEntry(files, entry)
+		if plan.source == "" {
+			return plan, fmt.Errorf("missing entry file %q and no TypeScript source found", entry)
+		}
+	}
+	// The host compiles TypeScript entries. Give it a JavaScript path for
+	// an already compiled bundle, including when the source was a fallback.
+	if wasm.IsTypeScript(entry) {
+		plan.output = bundleEntry
+	}
+	return plan, nil
+}
+``````
+
+## Source: internal/plugins/kit/kit.go#hostedBuildPlan.compile
+
+``````
+func (plan hostedBuildPlan) compile(files map[string][]byte, dir string) ([]byte, []byte, error) {
+	if plan.source == "" {
+		return files[plan.entry], nil, nil
+	}
+	if dir != "" {
+		// Directory projects can use local esbuild resolution and tsconfig.
+		result := api.Build(api.BuildOptions{AbsWorkingDir: mustAbs(dir), EntryPoints: []string{plan.source}, Bundle: true, Write: false, Format: api.FormatIIFE, GlobalName: "__plugin", Platform: api.PlatformNeutral, Target: api.ES2020, LogLevel: api.LogLevelSilent})
+		if len(result.Errors) != 0 {
+			return nil, nil, fmt.Errorf("kit: bundle: %s", result.Errors[0].Text)
+		}
+		return result.OutputFiles[0].Contents, nil, nil
+	}
+	js, sourceMap, diagnostics := wasm.Compile(collectSources(files), plan.source)
+	return js, sourceMap, compileDiagsError(diagnostics)
+}
+``````
+
+## Source: internal/plugins/kit/kit.go#hostedBuildPlan.writeBundle
+
+``````
+func (plan hostedBuildPlan) writeBundle(manRaw []byte, files, outFiles map[string][]byte, dir string) error {
+	js, sourceMap, err := plan.compile(files, dir)
+	if err != nil {
+		return err
+	}
+	if plan.output != plan.entry {
+		manRaw, err = withEntry(manRaw, plan.output)
+		if err != nil {
+			return err
+		}
+	}
+	outFiles["manifest.json"] = manRaw
+	outFiles[plan.output] = js
+	delete(outFiles, plan.output+".map")
+	if len(sourceMap) > 0 {
+		outFiles[plan.output+".map"] = sourceMap
+	}
+	return nil
 }
 ``````
 
@@ -27852,7 +28613,7 @@ func collectSources(files map[string][]byte) map[string]string {
 	out := map[string]string{}
 	for k, v := range files {
 		ext := strings.ToLower(path.Ext(k))
-		if ext == ".ts" || ext == ".tsx" || ext == ".mts" || ext == ".js" || ext == ".json" {
+		if wasm.IsTypeScript(k) || ext == ".js" || ext == ".json" {
 			out[k] = string(v)
 		}
 	}
@@ -33277,6 +34038,7 @@ func NewHostHandler(opts HostOptions) *HostHandler {
 	mux.HandleFunc("GET /ether/plugin-host/cache/{blobRef...}", h.cacheOpen)
 	mux.HandleFunc("DELETE /ether/plugin-host/cache/{blobRef...}", h.cacheDelete)
 	mux.HandleFunc("POST /ether/plugin-host/frontend/stream-url", h.frontendStreamURL)
+	mux.HandleFunc("POST /ether/plugin-host/frontend/report-playback", h.frontendReportPlayback)
 	mux.HandleFunc("POST /ether/plugin-host/frontend/pairing/{operation}", h.frontendPairing)
 	mux.HandleFunc("GET /ether/plugin-host/settings", h.settings)
 	mux.HandleFunc("GET /ether/plugin-host/limits", h.runtimeLimits)
@@ -33994,13 +34756,14 @@ func streamViewerToken(ctx context.Context) string {
 // for absolute stream URLs (#772).
 func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ViewerID  int64                     `json:"viewerId"`
-		ItemRef   string                    `json:"itemRef"`
-		PartIndex *int                      `json:"partIndex,omitempty"`
-		Source    string                    `json:"source,omitempty"`
-		Fallback  bool                      `json:"fallback,omitempty"`
-		Absolute  bool                      `json:"absolute,omitempty"`
-		Wait      *plugins.StreamWaitPolicy `json:"wait,omitempty"`
+		DeviceName string                    `json:"deviceName,omitempty"`
+		ViewerID   int64                     `json:"viewerId"`
+		ItemRef    string                    `json:"itemRef"`
+		PartIndex  *int                      `json:"partIndex,omitempty"`
+		Source     string                    `json:"source,omitempty"`
+		Fallback   bool                      `json:"fallback,omitempty"`
+		Absolute   bool                      `json:"absolute,omitempty"`
+		Wait       *plugins.StreamWaitPolicy `json:"wait,omitempty"`
 	}
 	if !h.decode(w, r, maxHostBodyBytes, &body) {
 		return
@@ -34026,7 +34789,7 @@ func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) 
 		u   string
 		err error
 	)
-	if body.Source != "" || body.Absolute || body.Wait != nil {
+	if body.Source != "" || body.Absolute || body.Wait != nil || body.DeviceName != "" {
 		oh, ok := h.host.(interface {
 			StreamURLWithOptions(ctx context.Context, pluginID string, viewerID int64, itemRef string, opts plugins.StreamURLOptions) (string, error)
 		})
@@ -34035,11 +34798,12 @@ func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		u, err = oh.StreamURLWithOptions(ctx, pluginIDOf(r), body.ViewerID, body.ItemRef, plugins.StreamURLOptions{
-			PartIndex: body.PartIndex,
-			Source:    body.Source,
-			Fallback:  body.Fallback,
-			Absolute:  body.Absolute,
-			Wait:      body.Wait,
+			PartIndex:  body.PartIndex,
+			Source:     body.Source,
+			Fallback:   body.Fallback,
+			Absolute:   body.Absolute,
+			Wait:       body.Wait,
+			DeviceName: body.DeviceName,
 		})
 	} else if body.PartIndex != nil {
 		if oh, ok := h.host.(interface {
@@ -34067,6 +34831,27 @@ func (h *HostHandler) frontendStreamURL(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": u})
+}
+``````
+
+## Source: internal/plugins/remote/host.go#*HostHandler.frontendReportPlayback
+
+``````
+func (h *HostHandler) frontendReportPlayback(w http.ResponseWriter, r *http.Request) {
+	var report plugins.FrontendPlaybackReport
+	if !h.decode(w, r, maxHostBodyBytes, &report) {
+		return
+	}
+	host, ok := h.host.(interface {
+		ReportPlayback(context.Context, string, string, plugins.FrontendPlaybackReport) error
+	})
+	if !ok {
+		writeHostError(w, http.StatusServiceUnavailable, "unavailable", "Playback reports are unavailable")
+		return
+	}
+	if h.finishErr(w, host.ReportPlayback(r.Context(), pluginIDOf(r), r.Header.Get(HeaderViewerToken), report)) {
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
 }
 ``````
 
@@ -35269,7 +36054,7 @@ func (m *Manager) handleRuntimeLimits(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		m.broadcast(r.Context())
+		m.broadcast(r.Context(), plugin)
 	}
 	cfg := m.runtimeConfig()
 	out := struct {
@@ -35666,6 +36451,20 @@ func validateSetup(e *EtherBlock, add func(string, string), label func(string, s
 		}) {
 			add(base+".appToken", "must name a frontend adapter that uses an app sign-in")
 		}
+		if s.Pairing != nil {
+			if !validSetupPairingRoute(s.Key, s.Pairing.Start) {
+				add(base+".pairing.start", "must be a route under /ether/v1/setup/<step>/")
+			}
+			if !validSetupPairingRoute(s.Key, s.Pairing.Poll) || s.Pairing.Poll == s.Pairing.Start {
+				add(base+".pairing.poll", "must be a different route under /ether/v1/setup/<step>/")
+			}
+			if s.Test != "" || s.WaitFor || s.Action != "" || s.Grant != "" || s.AppToken != "" || s.Link != "" {
+				add(base+".pairing", "cannot be combined with a test, waitFor, action, grant, appToken, or link")
+			}
+			if e.Runtime.Kind == "data" {
+				add(base+".pairing", "requires a plugin runtime that handles requests")
+			}
+		}
 	}
 }
 ``````
@@ -35902,7 +36701,7 @@ func (m *Manager) RunSetupAction(ctx context.Context, pluginID, stepKey, locale 
 	} else if reply.Job != "" {
 		return result, fmt.Errorf("the plugin returned an invalid job")
 	}
-	if step.Test == "" && step.Grant == "" && step.AppToken == "" {
+	if step.Test == "" && step.Grant == "" && step.AppToken == "" && step.Pairing == nil {
 		if err := m.recordSetupResult(ctx, record, stepKey, SetupOK, result.Detail); err != nil {
 			return result, err
 		}
@@ -35918,8 +36717,7 @@ func (m *Manager) recordSetupResult(ctx context.Context, record Record, stepKey,
 	if err := m.store.putSetupState(ctx, record.ID, stepKey, status, detail); err != nil {
 		return err
 	}
-	m.syncDescriptors(ctx, record)
-	m.broadcast(ctx)
+	m.broadcast(ctx, record.ID)
 	return nil
 }
 ``````
@@ -35954,6 +36752,9 @@ func (m *Manager) TestSetupStep(ctx context.Context, pluginID, stepKey string) (
 	step, ok := setupStepOf(r, stepKey)
 	if !ok {
 		return SetupTestResult{}, fmt.Errorf("%w: plugin has no setup step %q", ErrUnavailable, stepKey)
+	}
+	if step.Pairing != nil {
+		return SetupTestResult{}, fmt.Errorf("%w: this step completes when the device pairs", ErrUnavailable)
 	}
 	if step.Test == "" {
 		res := SetupTestResult{OK: true}
@@ -36034,8 +36835,260 @@ func (m *Manager) SkipSetupStep(ctx context.Context, pluginID, stepKey string) e
 	if err := m.store.putSetupState(ctx, pluginID, stepKey, SetupSkipped, ""); err != nil {
 		return err
 	}
-	m.syncDescriptors(ctx, r)
-	m.broadcast(ctx)
+	m.broadcast(ctx, pluginID)
+	return nil
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingChallenge.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `code` | `string` | emitted (validation may require a value) |  |
+| `verificationUrl` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `time.Time` | emitted (validation may require a value) |  |
+| `handle` | `string` | emitted (validation may require a value) | Plugin-only value returned to pairing.poll. |
+| `intervalSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingChallenge
+
+``````
+// SetupPairingChallenge is the plugin's reply to POST pairing.start.
+type SetupPairingChallenge struct {
+	Code            string    `json:"code"`
+	VerificationURL string    `json:"verificationUrl"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	Handle          string    `json:"handle"` // Plugin-only value returned to pairing.poll.
+	IntervalSeconds int       `json:"intervalSeconds,omitempty"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingResult.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `status` | `string` | emitted (validation may require a value) | pending\|paired\|expired\|failed |
+| `detail` | `string` | may be omitted (see validation for conditions) |  |
+| `retryAfterSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingResult
+
+``````
+// SetupPairingResult is the plugin's reply to POST pairing.poll.
+type SetupPairingResult struct {
+	Status            string `json:"status"` // pending|paired|expired|failed
+	Detail            string `json:"detail,omitempty"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingSession.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `code` | `string` | emitted (validation may require a value) |  |
+| `verificationUrl` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `time.Time` | emitted (validation may require a value) |  |
+| `expiresInMs` | `int64` | emitted (validation may require a value) |  |
+| `intervalSeconds` | `int` | may be omitted (see validation for conditions) |  |
+| `qr` | `string` | emitted (validation may require a value) |  |
+| `ticket` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#SetupPairingSession
+
+``````
+// SetupPairingSession is the public challenge plus Ether's sealed poll ticket.
+type SetupPairingSession struct {
+	Code            string    `json:"code"`
+	VerificationURL string    `json:"verificationUrl"`
+	ExpiresAt       time.Time `json:"expiresAt"`
+	ExpiresInMs     int64     `json:"expiresInMs"`
+	IntervalSeconds int       `json:"intervalSeconds,omitempty"`
+	QR              string    `json:"qr"`
+	Ticket          string    `json:"ticket"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#setupPairingTicket.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `handle` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `time.Time` | emitted (validation may require a value) |  |
+
+
+## Source: internal/plugins/setup_pairing.go#setupPairingTicket
+
+``````
+type setupPairingTicket struct {
+	Handle    string    `json:"handle"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#setupPairingCallKey.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+
+
+## Source: internal/plugins/setup_pairing.go#setupPairingCallKey
+
+``````
+type setupPairingCallKey struct{}
+``````
+
+## Source: internal/plugins/setup_pairing.go#validSetupPairingRoute
+
+``````
+func validSetupPairingRoute(step, route string) bool {
+	tail, ok := strings.CutPrefix(route, "/ether/v1/setup/"+step+"/")
+	return ok && keyRe.MatchString(tail) && tail != "test"
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#setupPairingContext
+
+``````
+func setupPairingContext(record Record, step SetupStep) []string {
+	return []string{"plugins_setup", "pairing", record.ID, record.Version,
+		record.InstalledAt.Format(time.RFC3339Nano), step.Key, step.Pairing.Start, step.Pairing.Poll}
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.setupPairingStep
+
+``````
+func (m *Manager) setupPairingStep(ctx context.Context, plugin, key string) (Record, SetupStep, error) {
+	record, err := m.Get(ctx, plugin)
+	if err != nil {
+		return Record{}, SetupStep{}, err
+	}
+	step, ok := setupStepOf(record, key)
+	if !ok || step.Pairing == nil || !record.Enabled || m.store.sealer == nil {
+		return Record{}, SetupStep{}, fmt.Errorf("%w: device pairing is unavailable", ErrUnavailable)
+	}
+	return record, step, nil
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.StartSetupPairing
+
+``````
+func (m *Manager) StartSetupPairing(ctx context.Context, plugin, key, locale string) (SetupPairingSession, error) {
+	var session SetupPairingSession
+	record, step, err := m.setupPairingStep(ctx, plugin, key)
+	if err != nil {
+		return session, err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var challenge SetupPairingChallenge
+	if err := m.callSetupPairing(callCtx, plugin, locale, step.Pairing.Start, map[string]string{"step": key}, &challenge); err != nil {
+		return session, err
+	}
+	target, err := url.Parse(challenge.VerificationURL)
+	if err != nil || len(challenge.VerificationURL) > 1024 ||
+		strings.ContainsAny(challenge.VerificationURL, "\\") || strings.ContainsFunc(challenge.VerificationURL, unicode.IsSpace) ||
+		(target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.User != nil {
+		return session, fmt.Errorf("invalid pairing verification URL")
+	}
+	code := strings.TrimSpace(challenge.Code)
+	remaining := challenge.ExpiresAt.Sub(m.store.now())
+	if len(code) == 0 || len(code) > 128 || strings.ContainsFunc(code, unicode.IsControl) ||
+		strings.TrimSpace(challenge.Handle) == "" || len(challenge.Handle) > 4096 ||
+		remaining <= 0 || remaining > 24*time.Hour ||
+		challenge.IntervalSeconds < 0 || challenge.IntervalSeconds > 3600 {
+		return session, fmt.Errorf("invalid pairing challenge")
+	}
+	png, err := qrcode.Encode(target.String(), qrcode.Medium, 256)
+	if err != nil {
+		return session, err
+	}
+	payload, err := json.Marshal(setupPairingTicket{Handle: challenge.Handle, ExpiresAt: challenge.ExpiresAt})
+	if err != nil {
+		return session, err
+	}
+	ticket, err := m.store.sealer.SealField(string(payload), setupPairingContext(record, step)...)
+	if err != nil {
+		return session, err
+	}
+	return SetupPairingSession{
+		Code:            code,
+		VerificationURL: target.String(),
+		ExpiresAt:       challenge.ExpiresAt,
+		ExpiresInMs:     challenge.ExpiresAt.Sub(m.store.now()).Milliseconds(),
+		IntervalSeconds: challenge.IntervalSeconds,
+		QR:              "data:image/png;base64," + base64.StdEncoding.EncodeToString(png),
+		Ticket:          ticket,
+	}, nil
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.PollSetupPairing
+
+``````
+func (m *Manager) PollSetupPairing(ctx context.Context, plugin, key, locale, ticket string) (SetupPairingResult, error) {
+	var result SetupPairingResult
+	record, step, err := m.setupPairingStep(ctx, plugin, key)
+	if err != nil {
+		return result, err
+	}
+	expired := SetupPairingResult{Status: "expired"}
+	if len(ticket) > 32768 || !config.IsSealed(ticket) {
+		return expired, nil
+	}
+	plain, legacy, err := m.store.sealer.OpenField(ticket, setupPairingContext(record, step)...)
+	var payload setupPairingTicket
+	if err != nil || legacy || json.Unmarshal([]byte(plain), &payload) != nil || !payload.ExpiresAt.After(m.store.now()) {
+		return expired, nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, min(20*time.Second, payload.ExpiresAt.Sub(m.store.now())))
+	defer cancel()
+	err = m.callSetupPairing(callCtx, plugin, locale, step.Pairing.Poll, map[string]string{
+		"step": key, "handle": payload.Handle,
+	}, &result)
+	if !payload.ExpiresAt.After(m.store.now()) {
+		return expired, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	switch result.Status {
+	case "pending", "paired", "expired", "failed":
+	default:
+		return result, fmt.Errorf("invalid pairing status")
+	}
+	if result.RetryAfterSeconds < 0 || result.RetryAfterSeconds > 3600 || len(result.Detail) > 1024 {
+		return result, fmt.Errorf("invalid pairing status detail or delay")
+	}
+	result.Detail = m.store.redactKnown(ctx, plugin, strings.ReplaceAll(result.Detail, payload.Handle, "[redacted]"))
+	if result.Status == "paired" {
+		err = m.recordSetupResult(ctx, record, key, SetupOK, result.Detail)
+	}
+	return result, err
+}
+``````
+
+## Source: internal/plugins/setup_pairing.go#*Manager.callSetupPairing
+
+``````
+func (m *Manager) callSetupPairing(ctx context.Context, plugin, locale, path string, fields map[string]string, result any) error {
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, setupPairingCallKey{}, true)
+	response, err := m.Call(ctx, plugin, Request{Method: "POST", Path: path, Locale: locale, Body: body})
+	if err != nil {
+		return err
+	}
+	if response.Status < 200 || response.Status >= 300 || json.Unmarshal(response.Body, result) != nil {
+		return fmt.Errorf("invalid pairing reply")
+	}
 	return nil
 }
 ``````
@@ -38228,7 +39281,7 @@ func ensureUICap(etherObj map[string]any) {
 // Administrative actions, setup, catalogue sync and background jobs use
 // owner-granted limits.
 func ViewerRequestPath(path string) bool {
-	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
+	for _, prefix := range []string{"/stream/", "/catalog/", "/meta/", "/subtitles/", "/ether/open", "/ether/search", "/ether/files/", "/ether/nzb/", "/ether/metadata/", "/ether/subtitles/", "/ether/markers", "/ether/debrid/hints"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -38263,11 +39316,11 @@ const CacheHintSearchDeadline = 2 * time.Second
 ## Source: internal/plugins/wasm/background.go#IsSourceSearchPath
 
 ``````
-// IsSourceSearchPath identifies a stream_source plugin's category search
-// (/ether/search) and release file listing (/ether/files/{id}) routes (#792).
+// IsSourceSearchPath identifies a stream_source plugin's category search,
+// release file listing and NZB retrieval routes.
 func IsSourceSearchPath(path string) bool {
 	p, _, _ := strings.Cut(path, "?")
-	return p == "/ether/search" || strings.HasPrefix(p, "/ether/files/")
+	return p == "/ether/search" || strings.HasPrefix(p, "/ether/files/") || strings.HasPrefix(p, "/ether/nzb/")
 }
 ``````
 
@@ -38429,7 +39482,7 @@ func DeadlineFor(path string) time.Duration {
 	case strings.HasPrefix(p, "/ether/open"), strings.HasPrefix(p, "/stream/"):
 		return 3 * time.Second
 	case IsSourceSearchPath(p):
-		// A category search or file listing asks the plugin's own tracker
+		// A category search, file listing or NZB retrieval may ask the plugin's tracker
 		// or engine live; the caller's search deadline still bounds it.
 		return 10 * time.Second
 	case strings.HasPrefix(p, "/ether/tool"):
@@ -38841,6 +39894,7 @@ globalThis.ether = (() => {
              delete: (blobRef) => call("cache.delete", [blobRef]) },
     archive: { list: (blobRef) => call("archive.list", [blobRef]), open: (blobRef, member, range) => call("archive.open", [blobRef, member, range]), read: (blobRef, reads) => call("archive.read", [blobRef, reads]), extract: (blobRef, member, opts) => call("archive.extract", opts == null ? [blobRef, member] : [blobRef, member, opts]) },
     frontend: {
+        reportPlayback: (report) => call("frontend.reportPlayback", [report]),
         streamURL: (itemRef, opts) => call("frontend.streamURL", opts == null ? [itemRef] : [itemRef, opts]),
         quickConnect: {
             initiate: (device) => call("frontend.quickConnect.initiate", [device]),
@@ -40268,7 +41322,7 @@ var DefaultCosts = map[string]int64{
 	"kinds.upsert": 50, "kinds.delete": 50, "kinds.items": 20, "kinds.visible": 15, "kinds.browse": 20,
 	"kinds.get": 15, "kinds.state": 15, "kinds.favorite": 20, "kinds.played": 20, "kinds.rate": 20, "kinds.favorites": 20,
 	"kinds.playlists": 20, "kinds.playlist": 20, "kinds.playlistCreate": 50, "kinds.playlistUpdate": 50, "kinds.playlistDelete": 20, "kinds.expand": 50, "kinds.search": 50,
-	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5,
+	"sources.resolve": 100, "cache.put": 50, "cache.open": 20, "cache.delete": 10, "frontend.streamURL": 5, "frontend.reportPlayback": 5,
 	"frontend.quickConnect.initiate": 20, "frontend.quickConnect.poll": 20, "frontend.exchangeCode": 20,
 	"folders.matchNFO": 20, "folders.frame": 20, "folders.hashStart": 20, "folders.hashPoll": 20, "folders.hashCancel": 20, "folders.hash": 20, "folders.roots": 20, "folders.list": 20, "folders.stat": 20, "events.publish": 20, "notify.owner": 20, "settings.get": 5, "calendar.active": 1,
 	"ai.complete": 200, "media.probe": 100, "screens.invalidate": 10, "screens.putRecords": 20,
@@ -42560,6 +43614,9 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.contributes.setup.closing` | `string` | false | {"description":"Markdown shown after all steps pass or are skipped. Supports $t: strings.","maxLength":300} |
 | `ether.contributes.setup.intro` | `string` | false | {"description":"Markdown shown before the steps. Supports $t: strings.","maxLength":300} |
 | `ether.contributes.setup.steps` | `array` | true | {"minItems":1} |
+| `ether.contributes.setup.steps[].pairing` | `object` | false | {"additionalProperties":false,"description":"Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.","required":["start","poll"]} |
+| `ether.contributes.setup.steps[].pairing.poll` | `string` | true | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
+| `ether.contributes.setup.steps[].pairing.start` | `string` | true | {"pattern":"^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
 | `ether.contributes.slots` | `array` | false | {} |
 | `ether.contributes.slots[].action` | `string` | false | {"pattern":"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"} |
 | `ether.contributes.slots[].key` | `string` | true | {} |
@@ -42619,7 +43676,7 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
 | `ether.runtime.limits.poolSize` | `integer` | false | {"default":2,"description":"Hosted WASM instance pool size; default 2, clamped to the owner ceiling (default 4, raisable up to 16). With poolSize \u003e= 3 at least one instance is reserved exclusively for playback resolves and background jobs hold at most poolSize - 2; with poolSize == 2 background jobs and frontend adapters share at most one instance so resolves and health checks keep one free.","minimum":0} |
 | `ether.runtime.limits.unitBudget` | `integer` | false | {"default":1152921504606847000,"minimum":0} |
 | `ether.runtime.module` | `string` | false | {"description":"WASM file. Hosted only."} |
-| `ether.schedule` | `any` | false | {"anyOf":[{"type":"string"},{"items":{"properties":{"call":{"pattern":"^/","type":"string"},"every":{"description":"Go duration, at least 15m.","type":"string"}},"required":["every","call"],"type":"object"},"type":"array"}]} |
+| `ether.schedule` | `any` | false | {"anyOf":[{"type":"string"},{"items":{"properties":{"call":{"pattern":"^/","type":"string"},"every":{"description":"Go duration, at least 15m.","type":"string"},"name":{"description":"Optional display name or $t: key.","type":"string"}},"required":["every","call"],"type":"object"},"type":"array"}]} |
 | `ether.search` | `object` | false | {"additionalProperties":false,"description":"Global search participation. The default is enabled.","oneOf":[{"required":["global"]},{"required":["globalSetting"]}]} |
 | `ether.search.global` | `boolean` | false | {"description":"Include the plugin catalogue in global search."} |
 | `ether.search.globalSetting` | `string` | false | {"description":"Key of a plugin boolean setting that controls global search participation.","minLength":1} |
@@ -44782,6 +45839,27 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                 },
                 "steps": {
                   "items": {
+                    "properties": {
+                      "pairing": {
+                        "additionalProperties": false,
+                        "description": "Shows a code and QR code and polls until the device pairs. Both routes belong to this setup step.",
+                        "properties": {
+                          "poll": {
+                            "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          },
+                          "start": {
+                            "pattern": "^/ether/v1/setup/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "start",
+                          "poll"
+                        ],
+                        "type": "object"
+                      }
+                    },
                     "type": "object"
                   },
                   "minItems": 1,
@@ -45189,6 +46267,10 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
                   },
                   "every": {
                     "description": "Go duration, at least 15m.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Optional display name or $t: key.",
                     "type": "string"
                   }
                 },
@@ -46039,6 +47121,19 @@ func (p *Plugin) CallDetailed(ctx context.Context, req Request) (resp Response, 
           "minimum": 0,
           "description": "Expected running time in seconds. Estimated metadata only unless durationToleranceSec is also positive."
         },
+        "mediaFacts": {
+          "type": "object",
+          "description": "Optional audio facts checked against the opened file before use for direct play.",
+          "additionalProperties": false,
+          "properties": {
+            "container": { "type": "string" },
+            "codec": { "type": "string" },
+            "bitrateKbps": { "type": "integer", "minimum": 0, "description": "Average bitrate for the whole file, in kilobits per second." },
+            "sampleRate": { "type": "integer", "minimum": 0, "description": "Samples per second (Hz)." },
+            "bitDepth": { "type": "integer", "minimum": 0 },
+            "channels": { "type": "integer", "minimum": 0 }
+          }
+        },
         "durationToleranceSec": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -46578,7 +47673,7 @@ than billed as guest wall time):
 | Route group | Effective deadline | Effective unit budget |
 |---|---|---|
 | `/stream/*`, `/ether/open*` | 3 s (60 s for Stremio add-on `/stream/*`) | 30,000 units (600,000 for Stremio `/stream/*`) |
-| `/ether/search`, `/ether/files/*` (source category search) | 10 s | 100,000 units |
+| `/ether/search`, `/ether/files/*`, `/ether/nzb/*` (source category search and release lookup) | 10 s | 100,000 units |
 | `/subtitles/*`, `/ether/subtitles/*` | 5 s (10 s for Stremio add-ons) | 50,000 units (100,000 for Stremio) |
 | `/ether/v1/kinds/*/resolve` | 12 s | 120,000 units |
 | `/ether/v1/kinds/*/live/resolve`, `/ether/v1/kinds/*/match` | 5 s | 50,000 units |
@@ -46686,6 +47781,13 @@ To serve Music or Books searches too, declare
 the host the opened URL lives on in `permissions.network`. See
 "Source plugins that answer category searches" in docs/plugin-kinds.md.
 
+For Usenet releases, a category search can supply `ether.nzbXml` (inline XML),
+`ether.nzb` (an ID served by `sourceNZB` / `SourceNZB` / `source_nzb`), or
+`ether.nzbRef` (a permanent reference from `nzb_request`). Give the result an
+`ether.releaseName` and, if needed, an `ether.password` for its archive. Ether
+stores the NZB and uses the owner's Usenet provider for checks and playback.
+See [the NZB example](../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
+
 If the file is already on disk in a folder the owner granted you, skip the
 lazy round trip: with `folders:read`, answer the same searches with
 `ether: {file: "<path inside a granted folder>", releaseName, size?,
@@ -46774,6 +47876,15 @@ the plugin.
 - `appToken: "<adapter key>"` creates credentials for the chosen viewer using the
   plugin's declared frontend adapter. Ether shows the credentials and address in
   the step; it never writes the credentials into plugin settings.
+- `pairing: {start, poll}` shows a device code, a QR code and live status. Declare
+  two POST routes below `/ether/v1/setup/<step>/`. Start returns `code`,
+  `verificationUrl`, `expiresAt` and a private `handle`. Poll receives the handle
+  and returns `pending`, `paired`, `expired`, or `failed` in `status`. Return
+  `paired` after saving the connection. Ether saves the step's settings before
+  start, keeps the handle sealed, and completes the step when pairing succeeds.
+  Keep polls safe to repeat and let unused handles expire. Use a separate step
+  for an action, folder grant, app credentials, link, or test.
+  See the [SDK example](typescript/README.md#device-pairing-in-guided-setup).
 - `waitFor: true` needs a `test`. While the step is open and its inputs are saved,
   Ether calls the test every few seconds and offers **Check again**. Keep tests
   cheap and safe to repeat. A test's `detail` is shown on success and failure.
@@ -47010,6 +48121,15 @@ ticket grant, Ether passes `KindResolveRequest.source` to `/resolve` and opens
 only the matching `PlayableSource.id` without failing over to other sources (a
 plugin that ignores `source` still works because Ether selects the matching id
 or returns `409 no_source` if absent). Add `fallback: true` to treat the source as a preference. If it is missing or fails to open, Ether tries the remaining sources for the same part in their usual order.
+
+Pass `{deviceName: "Living room TV"}` when minting a stream URL to label the
+play in History. To save viewing time and resume, report the client's
+timeline from the same authenticated adapter using
+`ether.frontend.reportPlayback({streamUrl, itemRef, state, positionMs})`.
+Send the original ticket URL and report while playing and on pause or stop.
+The TypeScript SDK exposes `reportPlayback(ctx, report)`, Go exposes
+`ctx.ReportPlayback(report)`, and Python exposes `ctx.report_playback(report)`.
+See [Report adapter playback](../docs/plugin-kinds.md#report-adapter-playback).
 
 For an adapter download route, pass `{wait: {maxSeconds: 1200}}` to hold the
 media response while the plugin prepares the file. In Go, use
@@ -54578,7 +55698,7 @@ Pluto determines the actual lineup from the server's public IP; the region setti
 
 ``````
 {
-  "id": "tv.ether.examples.pluto", "version": "1.0.4", "name": "Pluto TV", "description": "Live channels and guide from Pluto TV.",
+  "id": "tv.ether.examples.pluto", "version": "1.0.5", "name": "Pluto TV", "description": "Live channels and guide from Pluto TV.",
   "types": ["tv"], "resources": ["stream"],
   "ether": {
     "protocol": 1, "kind": "livetv_source", "capabilities": ["livetv_channels"],
@@ -54597,11 +55717,13 @@ Pluto determines the actual lineup from the server's public IP; the region setti
 ``````
 import {
   plugin,
+  decodeText,
   type Manifest,
   type HostFetchResponse,
   type PluginContext,
   type EtherHost,
 } from "../../typescript/src/index.ts";
+import { decodeBase64 } from "../../typescript/src/host.ts";
 import manifest from "./manifest.json" with { type: "json" };
 
 type Settings = { region: string };
@@ -54733,7 +55855,29 @@ function fetchGuideSlice(
   }
 }
 
-function streamURL(ctx: PluginContext<Settings>, id: string): string {
+function sessionExpiry(token: string): string {
+  // Give anonymous stitcher sessions a bounded lifetime even when the boot
+  // response uses an opaque token. A JWT may give us an earlier deadline.
+  let deadline = Date.now() + 30 * 60_000;
+  const payload = token.split(".")[1];
+  if (payload) {
+    try {
+      const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+      const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+      const { exp } = JSON.parse(decodeText(decodeBase64(padded)));
+      if (typeof exp === "number" && Number.isFinite(exp) && exp > 0)
+        deadline = Math.min(deadline, exp * 1000);
+    } catch {
+      // The token is only a playback credential. Its claims are hints for renewal.
+    }
+  }
+  return new Date(deadline).toISOString();
+}
+
+function openStream(
+  ctx: PluginContext<Settings>,
+  id: string,
+): { url: string; expiresAt: string } {
   const client = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(
     /[xy]/g,
     (c) => {
@@ -54756,7 +55900,10 @@ function streamURL(ctx: PluginContext<Settings>, id: string): string {
   const base = boot.servers?.stitcher || "";
   if (!boot.sessionToken || !/^https:\/\/[a-z0-9.-]+\.pluto\.tv$/i.test(base))
     throw new Error("Pluto TV session response is invalid");
-  return `${base}/v2/stitch/hls/channel/${encodeURIComponent(id)}/master.m3u8?jwt=${encodeURIComponent(boot.sessionToken)}&masterJWTPassthrough=true${boot.stitcherParams ? "&" + boot.stitcherParams : ""}`;
+  return {
+    url: `${base}/v2/stitch/hls/channel/${encodeURIComponent(id)}/master.m3u8?jwt=${encodeURIComponent(boot.sessionToken)}&masterJWTPassthrough=true${boot.stitcherParams ? "&" + boot.stitcherParams : ""}`,
+    expiresAt: sessionExpiry(boot.sessionToken),
+  };
 }
 
 export function createPlugin(host?: EtherHost) {
@@ -54833,8 +55980,10 @@ export function createPlugin(host?: EtherHost) {
       },
       stream(req, ctx) {
         const channel = getChannels(ctx).find((c) => c._id === req.id);
-        const url = channel ? streamURL(ctx, channel._id) : undefined;
-        return { streams: url ? [{ name: channel!.name, url }] : [] };
+        if (!channel) return { streams: [] };
+        return {
+          streams: [{ name: channel.name, ...openStream(ctx, channel._id) }],
+        };
       },
       test(ctx) {
         return { ok: getChannels(ctx).length > 0 };
@@ -60475,6 +61624,14 @@ Go authoring package (`github.com/braedonsaunders/ether/sdk/go`) for Ether Plugi
    Compile a standard Go binary and call `p.Serve(ctx, etherplugin.ServeOptions{})` (or mount `p` as an `http.Handler`). Host calls go over HTTP to `/ether/plugin-host/*` authenticated with `X-Ether-Plugin-Credential`.
 2. **Hosted WebAssembly guest**: not yet supported. Go 1.27.3 `GOOS=wasip1 GOARCH=wasm` emits `wasi_snapshot_preview1` imports (including `proc_exit`, `clock_time_get`, and `fd_write`), which the runtime forbids. TinyGo is not installed here, so a compatible TinyGo build has not been verified. Use a sidecar until a guest is built and tested against Ether's raw WASM ABI.
 
+## Usenet category searches
+
+Return a `SourceSearchResponse` with a `StreamEtherExt` per result. Set
+`ReleaseName` and one of `NZBXML` (inline XML), `NZBRef` (a permanent vault
+reference), or `NZB` (an ID). For IDs, set `Routes.SourceNZB` to return the
+XML document for `SourceNZBRequest.ID`. Set `Password` when the archive needs
+one. See [the category search example](../../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
+
 ## Usage
 
 ```go
@@ -63265,6 +64422,9 @@ func (c *RemoteHostClient) StreamURLWithOptions(ctx context.Context, viewerID in
 		return "", fmt.Errorf("stream url: source must not be blank")
 	}
 	payload := map[string]any{"viewerId": viewerID, "itemRef": itemRef}
+	if opts.DeviceName != "" {
+		payload["deviceName"] = opts.DeviceName
+	}
 	if opts.PartIndex != nil {
 		payload["partIndex"] = *opts.PartIndex
 	}
@@ -63332,6 +64492,20 @@ func (*RemoteHostClient) FoldersHashPoll(context.Context, string) (FolderHashJob
 ``````
 func (*RemoteHostClient) FoldersHashCancel(context.Context, string) (FolderHashJob, error) {
 	return FolderHashJob{}, fmt.Errorf("folders.hash requires the hosted runtime")
+}
+``````
+
+## Source: sdk/go/host.go#*RemoteHostClient.ReportPlayback
+
+``````
+// ReportPlayback sends a viewer-scoped adapter timeline report.
+func (c *RemoteHostClient) ReportPlayback(ctx context.Context, report FrontendPlaybackReport) error {
+	token, ok := ViewerTokenFromContext(ctx)
+	if !ok || token == "" {
+		return errors.New("playback report needs an authenticated adapter request")
+	}
+	_, err := c.callJSONWithHeaders(ctx, http.MethodPost, "/ether/plugin-host/frontend/report-playback", map[string]string{HeaderViewerToken: token}, report, nil, false)
+	return err
 }
 ``````
 
@@ -64539,6 +65713,34 @@ type HTTPBasicAuth struct {
 }
 ``````
 
+## Source: sdk/go/kinds.go#PlayableAudioFacts.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `container` | `string` | may be omitted (see validation for conditions) |  |
+| `codec` | `string` | may be omitted (see validation for conditions) |  |
+| `bitrateKbps` | `int` | may be omitted (see validation for conditions) | Average bitrate for the whole file, in kilobits per second. |
+| `sampleRate` | `int` | may be omitted (see validation for conditions) | Samples per second (Hz). |
+| `bitDepth` | `int` | may be omitted (see validation for conditions) |  |
+| `channels` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#PlayableAudioFacts
+
+``````
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+``````
+
 ## Source: sdk/go/kinds.go#PlayableSource.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -64554,6 +65756,7 @@ type HTTPBasicAuth struct {
 | `size` | `int64` | may be omitted (see validation for conditions) |  |
 | `sizeApproximate` | `bool` | may be omitted (see validation for conditions) | SizeApproximate marks Size as an approximate hint (for example from a Usenet release_files estimate) rather than an exact byte count. |
 | `durationSec` | `float64` | may be omitted (see validation for conditions) |  |
+| `mediaFacts` | `*PlayableAudioFacts` | may be omitted (see validation for conditions) |  |
 | `durationToleranceSec` | `float64` | may be omitted (see validation for conditions) | DurationToleranceSec opts into open-time container duration verification when DurationSec > 0: Ether reads the container duration (reusing the durable release_probes cache) and refuses the source as wrong content when the observed duration differs from DurationSec by more than this tolerance, trying the next candidate and flagging the plugin answer. |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
 | `headers` | `map[string]string` | may be omitted (see validation for conditions) |  |
@@ -64597,8 +65800,9 @@ type PlayableSource struct {
 	Size int64 `json:"size,omitempty"`
 	// SizeApproximate marks Size as an approximate hint (for example from a
 	// Usenet release_files estimate) rather than an exact byte count.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification
 	// when DurationSec > 0: Ether reads the container duration (reusing the
 	// durable release_probes cache) and refuses the source as wrong content
@@ -64821,6 +66025,7 @@ func (r KindResolveRequest) HostRefused() []string {
 
 | Field | Go type | Wire presence | Description |
 |---|---|---|---|
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
 | `fallback` | `bool` | may be omitted (see validation for conditions) | Try remaining sources when the named source cannot open. |
 | `partIndex` | `*int` | may be omitted (see validation for conditions) |  |
 | `source` | `string` | may be omitted (see validation for conditions) |  |
@@ -64836,11 +66041,12 @@ func (r KindResolveRequest) HostRefused() []string {
 // optionally asks Ether to return an absolute URL using the client-visible
 // request origin or the adapter's first published address (#772).
 type StreamURLOptions struct {
-	Fallback  bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
-	PartIndex *int              `json:"partIndex,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	Absolute  bool              `json:"absolute,omitempty"`
-	Wait      *StreamWaitPolicy `json:"wait,omitempty"`
+	DeviceName string            `json:"deviceName,omitempty"`
+	Fallback   bool              `json:"fallback,omitempty"` // Try remaining sources when the named source cannot open.
+	PartIndex  *int              `json:"partIndex,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Absolute   bool              `json:"absolute,omitempty"`
+	Wait       *StreamWaitPolicy `json:"wait,omitempty"`
 }
 ``````
 
@@ -65443,6 +66649,90 @@ type SetupTester interface {
 }
 ``````
 
+## Source: sdk/go/kinds.go#SetupPairingProvider
+
+``````
+// SetupPairingProvider handles the pairing routes declared in setup steps.
+type SetupPairingProvider interface {
+	StartPairing(ctx *Context, req SetupPairingStartRequest) (SetupPairingChallenge, error)
+	PollPairing(ctx *Context, req SetupPairingPollRequest) (SetupPairingResult, error)
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingStartRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `step` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingStartRequest
+
+``````
+type SetupPairingStartRequest struct {
+	Step string `json:"step"`
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingPollRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `step` | `string` | emitted (validation may require a value) |  |
+| `handle` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingPollRequest
+
+``````
+type SetupPairingPollRequest struct {
+	Step   string `json:"step"`
+	Handle string `json:"handle"`
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingChallenge.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `code` | `string` | emitted (validation may require a value) |  |
+| `verificationUrl` | `string` | emitted (validation may require a value) |  |
+| `expiresAt` | `string` | emitted (validation may require a value) | RFC 3339 |
+| `handle` | `string` | emitted (validation may require a value) |  |
+| `intervalSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingChallenge
+
+``````
+type SetupPairingChallenge struct {
+	Code            string `json:"code"`
+	VerificationURL string `json:"verificationUrl"`
+	ExpiresAt       string `json:"expiresAt"` // RFC 3339
+	Handle          string `json:"handle"`
+	IntervalSeconds int    `json:"intervalSeconds,omitempty"`
+}
+``````
+
+## Source: sdk/go/kinds.go#SetupPairingResult.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `status` | `string` | emitted (validation may require a value) | pending\|paired\|expired\|failed |
+| `detail` | `string` | may be omitted (see validation for conditions) |  |
+| `retryAfterSeconds` | `int` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#SetupPairingResult
+
+``````
+type SetupPairingResult struct {
+	Status            string `json:"status"` // pending|paired|expired|failed
+	Detail            string `json:"detail,omitempty"`
+	RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+}
+``````
+
 ## Source: sdk/go/kinds.go#kindHandlers.fields.md
 
 | Field | Go type | Wire presence | Description |
@@ -65460,6 +66750,7 @@ type kindHandlers struct {
 	liveFeeds map[string]LiveFeedProvider
 	frontend  map[string]FrontendAdapter
 	setup     SetupTester
+	pairing   SetupPairingProvider
 	// screen sources and actions by "<screen>/<name>" ("*" matches any screen).
 	screenSources map[string]ScreenSourceHandler
 	screenActions map[string]ScreenActionHandler
@@ -65521,6 +66812,13 @@ func (p *Plugin) OnFrontend(key string, a FrontendAdapter) { p.kinds().frontend[
 ``````
 // OnSetupTest registers the handler for /ether/v1/setup/{step}/test.
 func (p *Plugin) OnSetupTest(t SetupTester) { p.kinds().setup = t }
+``````
+
+## Source: sdk/go/kinds.go#*Plugin.OnSetupPairing
+
+``````
+// OnSetupPairing registers the handler for declared setup pairing routes.
+func (p *Plugin) OnSetupPairing(provider SetupPairingProvider) { p.kinds().pairing = provider }
 ``````
 
 ## Source: sdk/go/kinds.go#*Context.StreamURL
@@ -65599,6 +66897,9 @@ func (c *Context) StreamURLWithOptions(itemRef string, opts StreamURLOptions) (s
 	}
 	if opts.Wait != nil {
 		return "", errors.New("stream url: host does not support preparation waits")
+	}
+	if opts.DeviceName != "" {
+		return "", errors.New("stream url: host does not support device names")
 	}
 	if opts.PartIndex != nil {
 		if ph, ok := c.Ether.(PartStreamHost); ok {
@@ -65768,6 +67069,46 @@ func (p *Plugin) dispatchKinds(pctx *Context, method, path string, req RawReques
 			in.Step, _ = url.PathUnescape(parts[1])
 		}
 		res, err := p.kindHandlers.setup.TestSetup(pctx, in)
+		if err != nil {
+			return toRouteErrorResponse(err), true
+		}
+		return okJSON(res, http.StatusOK), true
+	case len(parts) == 3 && parts[0] == "setup" && method == http.MethodPost:
+		return p.dispatchSetupPairing(pctx, path, req.Body)
+	}
+	return RawResponse{}, false
+}
+``````
+
+## Source: sdk/go/kinds.go#*Plugin.dispatchSetupPairing
+
+``````
+func (p *Plugin) dispatchSetupPairing(ctx *Context, path string, body []byte) (RawResponse, bool) {
+	if p.manifest.Ether == nil || p.manifest.Ether.Contributes == nil || p.manifest.Ether.Contributes.Setup == nil {
+		return RawResponse{}, false
+	}
+	for _, step := range p.manifest.Ether.Contributes.Setup.Steps {
+		pairing := step.Pairing
+		if pairing == nil || (path != pairing.Start && path != pairing.Poll) {
+			continue
+		}
+		if p.kindHandlers == nil || p.kindHandlers.pairing == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "Setup pairing handler is not registered."), true
+		}
+		provider := p.kindHandlers.pairing
+		if path == pairing.Start {
+			res, err := provider.StartPairing(ctx, SetupPairingStartRequest{Step: step.Key})
+			if err != nil {
+				return toRouteErrorResponse(err), true
+			}
+			return okJSON(res, http.StatusOK), true
+		}
+		in := SetupPairingPollRequest{}
+		if err := json.Unmarshal(body, &in); err != nil {
+			return errorJSON(http.StatusBadRequest, "invalid_json", "Request body must be valid JSON."), true
+		}
+		in.Step = step.Key
+		res, err := provider.PollPairing(ctx, in)
 		if err != nil {
 			return toRouteErrorResponse(err), true
 		}
@@ -66181,6 +67522,52 @@ func encodeQuery(query map[string]string) string {
 		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(query[k]))
 	}
 	return strings.Join(parts, "&")
+}
+``````
+
+## Source: sdk/go/kinds.go#FrontendPlaybackReport.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `streamUrl` | `string` | emitted (validation may require a value) |  |
+| `itemRef` | `string` | emitted (validation may require a value) |  |
+| `state` | `string` | emitted (validation may require a value) |  |
+| `positionMs` | `int64` | emitted (validation may require a value) |  |
+| `durationMs` | `int64` | may be omitted (see validation for conditions) |  |
+| `deviceName` | `string` | may be omitted (see validation for conditions) |  |
+
+
+## Source: sdk/go/kinds.go#FrontendPlaybackReport
+
+``````
+// FrontendPlaybackReport reports a client position in milliseconds on a
+// stream URL issued to the same viewer, adapter and item.
+type FrontendPlaybackReport struct {
+	StreamURL  string `json:"streamUrl"`
+	ItemRef    string `json:"itemRef"`
+	State      string `json:"state"`
+	PositionMS int64  `json:"positionMs"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	DeviceName string `json:"deviceName,omitempty"`
+}
+``````
+
+## Source: sdk/go/kinds.go#*Context.ReportPlayback
+
+``````
+// ReportPlayback submits the client's timeline from an authenticated adapter request.
+func (c *Context) ReportPlayback(report FrontendPlaybackReport) error {
+	host, ok := c.Ether.(interface {
+		ReportPlayback(context.Context, FrontendPlaybackReport) error
+	})
+	if !ok {
+		return errors.New("playback reports are unavailable")
+	}
+	token := c.viewerToken()
+	if token == "" {
+		return errors.New("playback report needs an authenticated adapter request")
+	}
+	return host.ReportPlayback(WithViewerToken(c.Context, token), report)
 }
 ``````
 
@@ -68248,6 +69635,7 @@ type Routes struct {
 	OpenStream            func(ctx *Context, req OpenStreamRequest) (OpenStreamResponse, error)
 	FileCoverage          func(ctx *Context, req FileCoverageRequest) (FileCoverageResponse, error)
 	SourceSearch          func(ctx *Context, req SourceSearchRequest) (SourceSearchResponse, error)
+	SourceNZB             func(ctx *Context, req SourceNZBRequest) (string, error)
 	ReleaseFiles          func(ctx *Context, req ReleaseFilesRequest) (ReleaseFilesResponse, error)
 	Subtitles             func(ctx *Context, req SubtitlesRequest) (SubtitlesResponse, error)
 	SubtitleDownload      func(ctx *Context, req SubtitleDownloadRequest) (SubtitleDownloadResponse, error)
@@ -68903,6 +70291,21 @@ func (p *Plugin) Dispatch(ctx context.Context, req RawRequest) RawResponse {
 			res.Streams = []StreamItem{}
 		}
 		return okJSON(res, http.StatusOK)
+	}
+
+	if method == http.MethodGet && strings.HasPrefix(path, "/ether/nzb/") {
+		if p.routes.SourceNZB == nil {
+			return errorJSON(http.StatusNotFound, "not_found", "The plugin does not supply NZB files by ID.")
+		}
+		id, _ := url.PathUnescape(strings.TrimPrefix(path, "/ether/nzb/"))
+		xml, err := p.routes.SourceNZB(pctx, SourceNZBRequest{ID: id})
+		if err != nil {
+			return toRouteErrorResponse(err)
+		}
+		res := okJSON(xml, http.StatusOK)
+		res.Headers["Content-Type"] = "application/x-nzb"
+		res.BinaryBody = []byte(xml)
+		return res
 	}
 
 	if method == http.MethodGet && strings.HasPrefix(path, "/ether/files/") {
@@ -72755,6 +74158,7 @@ type SetupMeta struct {
 | `optional` | `bool` | may be omitted (see validation for conditions) |  |
 | `grant` | `string` | may be omitted (see validation for conditions) |  |
 | `appToken` | `string` | may be omitted (see validation for conditions) |  |
+| `pairing` | `*SetupPairing` | may be omitted (see validation for conditions) |  |
 | `link` | `string` | may be omitted (see validation for conditions) |  |
 | `linkLabel` | `string` | may be omitted (see validation for conditions) |  |
 
@@ -72782,8 +74186,27 @@ type SetupStep struct {
 	Optional      bool              `json:"optional,omitempty"`
 	Grant         string            `json:"grant,omitempty"`
 	AppToken      string            `json:"appToken,omitempty"`
+	Pairing       *SetupPairing     `json:"pairing,omitempty"`
 	Link          string            `json:"link,omitempty"`
 	LinkLabel     string            `json:"linkLabel,omitempty"`
+}
+``````
+
+## Source: sdk/go/types.go#SetupPairing.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `start` | `string` | emitted (validation may require a value) |  |
+| `poll` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#SetupPairing
+
+``````
+// SetupPairing declares two distinct plugin routes under /ether/v1/setup/<step>/.
+type SetupPairing struct {
+	Start string `json:"start"`
+	Poll  string `json:"poll"`
 }
 ``````
 
@@ -73586,6 +75009,10 @@ type MetaResponse struct {
 | `languages` | `[]string` | may be omitted (see validation for conditions) |  |
 | `lazy` | `bool` | may be omitted (see validation for conditions) |  |
 | `file` | `string` | may be omitted (see validation for conditions) |  |
+| `nzb` | `string` | may be omitted (see validation for conditions) | Category search can supply one NZB by route ID, inline XML or permanent vault reference. |
+| `nzbXml` | `string` | may be omitted (see validation for conditions) |  |
+| `nzbRef` | `string` | may be omitted (see validation for conditions) |  |
+| `password` | `string` | may be omitted (see validation for conditions) | Password is the optional archive password for the supplied NZB. |
 
 
 ## Source: sdk/go/types.go#StreamEtherExt
@@ -73599,6 +75026,12 @@ type StreamEtherExt struct {
 	Languages   []string `json:"languages,omitempty"`
 	Lazy        bool     `json:"lazy,omitempty"`
 	File        string   `json:"file,omitempty"`
+	// Category search can supply one NZB by route ID, inline XML or permanent vault reference.
+	NZB    string `json:"nzb,omitempty"`
+	NZBXML string `json:"nzbXml,omitempty"`
+	NZBRef string `json:"nzbRef,omitempty"`
+	// Password is the optional archive password for the supplied NZB.
+	Password string `json:"password,omitempty"`
 }
 ``````
 
@@ -73610,7 +75043,9 @@ type StreamEtherExt struct {
 | `title` | `string` | may be omitted (see validation for conditions) |  |
 | `description` | `string` | may be omitted (see validation for conditions) |  |
 | `url` | `string` | may be omitted (see validation for conditions) |  |
+| `expiresAt` | `string` | may be omitted (see validation for conditions) | For Live TV, RFC 3339 expiry of the URL. Ether can reopen the stream before then. |
 | `infoHash` | `string` | may be omitted (see validation for conditions) |  |
+| `nzbUrl` | `string` | may be omitted (see validation for conditions) |  |
 | `fileIdx` | `*int` | may be omitted (see validation for conditions) |  |
 | `ytId` | `string` | may be omitted (see validation for conditions) |  |
 | `externalUrl` | `string` | may be omitted (see validation for conditions) |  |
@@ -73622,11 +75057,14 @@ type StreamEtherExt struct {
 ``````
 // StreamItem is one playable candidate returned by a Stream route handler.
 type StreamItem struct {
-	Name        string          `json:"name,omitempty"`
-	Title       string          `json:"title,omitempty"`
-	Description string          `json:"description,omitempty"`
-	URL         string          `json:"url,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
+	// For Live TV, RFC 3339 expiry of the URL. Ether can reopen the stream before then.
+	ExpiresAt   string          `json:"expiresAt,omitempty"`
 	InfoHash    string          `json:"infoHash,omitempty"`
+	NZBURL      string          `json:"nzbUrl,omitempty"`
 	FileIdx     *int            `json:"fileIdx,omitempty"`
 	YtID        string          `json:"ytId,omitempty"`
 	ExternalURL string          `json:"externalUrl,omitempty"`
@@ -73770,8 +75208,26 @@ type SourceSearchRequest struct {
 // Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, as a
 // file inside an owner-granted folder (Ether.File, needs folders: read)
 // that Ether lists and opens itself, or as torrents (InfoHash) Ether opens
-// through debrid.
+// through debrid. Usenet releases use NZBURL or a supplied NZB in Ether
+// and are opened by Ether through the owner's Usenet provider.
 type SourceSearchResponse = StreamResponse
+``````
+
+## Source: sdk/go/types.go#SourceNZBRequest.fields.md
+
+| Field | Go type | Wire presence | Description |
+|---|---|---|---|
+| `id` | `string` | emitted (validation may require a value) |  |
+
+
+## Source: sdk/go/types.go#SourceNZBRequest
+
+``````
+// SourceNZBRequest names an NZB a category search supplied by route ID
+// (GET /ether/nzb/{id}). Answer with the XML document as text.
+type SourceNZBRequest struct {
+	ID string `json:"id"`
+}
 ``````
 
 ## Source: sdk/go/types.go#ReleaseFilesRequest.fields.md
@@ -75678,6 +77134,13 @@ viewer browse/search/resolve/playback calls retain tight time and compute budget
 Remote Python processes manage their own CPU/memory. See the TypeScript SDK
 README for route classification, policy APIs and complete job behavior.
 
+## Usenet category searches
+
+For a category search that supplies an NZB, use `ether.nzbXml` for inline XML,
+`ether.nzbRef` for a permanent vault reference, or `ether.nzb` for an ID your
+`source_nzb({"id": ...}, ctx)` handler serves as XML text. The result can also
+carry `ether.password` for its archive. See [the category search example](../../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
+
 
 ## Source: sdk/python/ether_plugin.py
 
@@ -75781,6 +77244,13 @@ class _SetupStepRequired(TypedDict):
     key: str
 
 
+class SetupPairing(TypedDict):
+    """Two distinct plugin routes under /ether/v1/setup/<step>/."""
+
+    start: str
+    poll: str
+
+
 class SetupStep(_SetupStepRequired, total=False):
     label: str
     hint: str
@@ -75799,6 +77269,7 @@ class SetupStep(_SetupStepRequired, total=False):
     optional: bool
     grant: Literal["folders"]
     appToken: str
+    pairing: SetupPairing
     link: str
     linkLabel: str
 
@@ -77040,6 +78511,7 @@ class _FrontendClient:
         absolute: bool = False,
         viewer_token: Optional[str] = None,
         fallback: bool = False,
+        device_name: Optional[str] = None,
     ) -> str:
         checked = _check_part_index(part_index)
         checked_source = _check_stream_source(source)
@@ -77056,6 +78528,8 @@ class _FrontendClient:
                 payload["fallback"] = True
         if absolute:
             payload["absolute"] = True
+        if device_name is not None:
+            payload["deviceName"] = device_name
         tok = (
             viewer_token
             if viewer_token is not None
@@ -77075,6 +78549,22 @@ class _FrontendClient:
                 payload,
             )
         return str((result or {}).get("url") or "")
+
+
+    def report_playback(self, report: Dict[str, Any], viewer_token: Optional[str] = None) -> None:
+        tok = (
+            viewer_token
+            if viewer_token is not None
+            else (self._default_viewer_token() if self._default_viewer_token else "")
+        ).strip()
+        if not tok:
+            raise RuntimeError("playback report needs an authenticated adapter request")
+        self._call(
+            "POST",
+            "/ether/plugin-host/frontend/report-playback",
+            report,
+            extra_headers={HEADER_VIEWER_TOKEN: tok},
+        )
 
 
 class RemoteHostClient:
@@ -77299,6 +78789,7 @@ class PluginContext:
         source: Optional[str] = None,
         absolute: bool = False,
         fallback: bool = False,
+        device_name: Optional[str] = None,
     ) -> str:
         """Mint a scoped Ether stream URL for one of this plugin's own kind
         items (spec §6.5), optionally scoped to a zero-based part (#576), a
@@ -77328,6 +78819,8 @@ class PluginContext:
                 kwargs["fallback"] = True
         if absolute:
             kwargs["absolute"] = True
+        if device_name is not None:
+            kwargs["device_name"] = device_name
         if kwargs:
             return self.ether.frontend.stream_url(
                 viewer_id, str(item_ref), checked, **kwargs
@@ -77335,6 +78828,13 @@ class PluginContext:
         if checked is None:
             return self.ether.frontend.stream_url(viewer_id, str(item_ref))
         return self.ether.frontend.stream_url(viewer_id, str(item_ref), checked)
+
+
+    def report_playback(self, report: Dict[str, Any]) -> None:
+        """Report state and position for a stream URL issued to this viewer."""
+        if self.ether is None:
+            raise RuntimeError("playback reports are unavailable")
+        self.ether.frontend.report_playback(report, viewer_token=self._viewer_token())
 
     def _viewer_token(self) -> str:
         raw = _get_header(self.headers, HEADER_VIEWER_TOKEN)
@@ -77770,6 +79270,13 @@ class PluginInstance:
                 res = {**res, "streams": []}
             return _ok_response(res)
 
+        if method == "GET" and path.startswith("/ether/nzb/"):
+            fn = self.routes.get("source_nzb") or self.routes.get("sourceNZB")
+            if not fn:
+                return _error_response(404, "not_found", "The plugin does not supply NZB files by ID.")
+            xml = fn({"id": urllib.parse.unquote(path[len("/ether/nzb/") :])}, ctx)
+            return _ok_response(xml, {"Content-Type": "application/x-nzb"})
+
         if method == "GET" and path.startswith("/ether/files/"):
             fn = self.routes.get("release_files") or self.routes.get("releaseFiles")
             if not fn:
@@ -78103,6 +79610,9 @@ class PluginInstance:
     def on_setup_test(self, tester: Any) -> None:
         self._setup_tester = tester
 
+    def on_setup_pairing(self, provider: SetupPairingProvider) -> None:
+        self._setup_pairing_provider = provider
+
     def on_screen_source(self, screen: str, route: str, handler: Callable[..., Any]) -> None:
         """Answer a document's ``plugin`` source; ``screen`` may be ``"*"``.
 
@@ -78135,6 +79645,7 @@ class PluginInstance:
     onLive = on_live
     onFrontend = on_frontend
     onSetupTest = on_setup_test
+    onSetupPairing = on_setup_pairing
     onScreenSource = on_screen_source
     onScreenAction = on_screen_action
 
@@ -78234,6 +79745,21 @@ class PluginInstance:
                 return _error_response(404, "not_found", "Setup test handler is not registered.")
             body.setdefault("step", parts[1])
             return _ok_response(tester.test_setup(ctx, body))
+
+        if method == "POST" and len(parts) == 3 and parts[0] == "setup":
+            setup = (self.manifest.get("ether") or {}).get("contributes", {}).get("setup", {})
+            for step in setup.get("steps", []):
+                pairing = step.get("pairing") or {}
+                if step.get("key") != parts[1] or path not in (pairing.get("start"), pairing.get("poll")):
+                    continue
+                provider = getattr(self, "_setup_pairing_provider", None)
+                if provider is None:
+                    return _error_response(404, "not_found", "Setup pairing handler is not registered.")
+                if path == pairing.get("start"):
+                    return _ok_response(provider.start_pairing(ctx, {"step": parts[1]}))
+                if not isinstance(body.get("handle"), str):
+                    return _error_response(400, "invalid_handle", "A pairing handle is required.")
+                return _ok_response(provider.poll_pairing(ctx, {"step": parts[1], "handle": body["handle"]}))
 
         if len(parts) < 3 or parts[0] != "kinds":
             return None
@@ -78940,6 +80466,7 @@ class MockHostClient:
         self.last_stream_url_source: Optional[str] = None
         self.last_stream_url_fallback: bool = False
         self.last_stream_url_absolute: bool = False
+        self.last_stream_url_device_name: Optional[str] = None
         self.stream_origin: str = "http://ether.test"
         self.http_handler: Callable[[Dict[str, Any]], Dict[str, Any]] = lambda req: {
             "status": 200,
@@ -79003,6 +80530,7 @@ class MockHostClient:
             source: Optional[str] = None,
             absolute: bool = False,
             fallback: bool = False,
+            device_name: Optional[str] = None,
         ) -> str:
             checked = _check_part_index(part_index)
             checked_source = _check_stream_source(source)
@@ -79015,6 +80543,7 @@ class MockHostClient:
             self._p.last_stream_url_source = checked_source
             self._p.last_stream_url_fallback = fallback
             self._p.last_stream_url_absolute = absolute
+            self._p.last_stream_url_device_name = device_name
             base = f"/ether/v1/kind-media/mock-{int(viewer_id)}"
             rel = base if checked is None else f"{base}?part={checked}"
             if absolute:
@@ -80370,6 +81899,17 @@ class HTTPBasicAuth(TypedDict):
     passwordSecret: str
 
 
+class PlayableAudioFacts(TypedDict, total=False):
+    """Optional audio facts Ether checks against the file before direct play."""
+
+    container: str
+    codec: str
+    bitrateKbps: int
+    sampleRate: int
+    bitDepth: int
+    channels: int
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -80390,6 +81930,7 @@ class PlayableSource(TypedDict, total=False):
     size: int
     sizeApproximate: bool
     durationSec: float
+    mediaFacts: PlayableAudioFacts
     durationToleranceSec: float
     url: str
     headers: Dict[str, str]
@@ -80545,6 +82086,44 @@ class SetupTester:
         raise NotImplementedError
 
 
+class SetupPairingStartRequest(TypedDict):
+    step: str
+
+
+class SetupPairingPollRequest(SetupPairingStartRequest):
+    handle: str
+
+
+class _SetupPairingChallengeRequired(TypedDict):
+    code: str
+    verificationUrl: str
+    expiresAt: str
+    handle: str
+
+
+class SetupPairingChallenge(_SetupPairingChallengeRequired, total=False):
+    intervalSeconds: int
+
+
+class _SetupPairingResultRequired(TypedDict):
+    status: Literal["pending", "paired", "expired", "failed"]
+
+
+class SetupPairingResult(_SetupPairingResultRequired, total=False):
+    detail: str
+    retryAfterSeconds: int
+
+
+class SetupPairingProvider:
+    """Answer the pairing routes declared in guided setup steps."""
+
+    def start_pairing(self, ctx: PluginContext, req: SetupPairingStartRequest) -> SetupPairingChallenge:
+        raise NotImplementedError
+
+    def poll_pairing(self, ctx: PluginContext, req: SetupPairingPollRequest) -> SetupPairingResult:
+        raise NotImplementedError
+
+
 # Spec-name aliases.
 Matcher = KindMatcher
 
@@ -80569,12 +82148,13 @@ def stream_url(
     source: Optional[str] = None,
     absolute: bool = False,
     fallback: bool = False,
+    device_name: Optional[str] = None,
 ) -> str:
     """Mint an Ether stream URL for one of this plugin's own kind items
     (spec §6.5), optionally pinned to a zero-based part (#576), a resolver
     PlayableSource.id (#661), and/or resolved to an absolute URL (#772). Kept
     as a thin wrapper over PluginContext.stream_url."""
-    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute, fallback=fallback)
+    return ctx.stream_url(item_ref, part_index=part_index, source=source, absolute=absolute, fallback=fallback, device_name=device_name)
 
 
 def kinds_visible(
@@ -81179,6 +82759,7 @@ export default hello;
 - `meta` (`GET /meta/{type}/{id}.json`)
 - `stream` (`GET /stream/{type}/{id}[/{extra}].json`) and `openStream` (`GET /ether/open/{streamId}[?file=&fileIndex=]`, also `POST /ether/stream/open`)
 - `sourceSearch` (`GET /ether/search`, for a `contributes.source.search` declaration) and `releaseFiles` (`GET /ether/files/{id}`)
+- `sourceNZB` (`GET /ether/nzb/{id}`) returns XML text for a category search answer with `ether.nzb`. A search can also return `ether.nzbXml` or a permanent `ether.nzbRef`, plus an optional `ether.password`. See [the category search example](../../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 - `subtitles` (`GET /subtitles/{type}/{id}[/{extra}].json`, requires `X-Ether-Pick` header)
 - `markers` (`GET /ether/markers/{type}/{id}.json`)
 - `debridCacheHints` (`POST /ether/debrid/hints`, capability `debrid_cache_hints` on Play or `debrid_cache_hints_search` at search time: which listed torrents a debrid service holds; see `docs/plugin-debrid.md`)
@@ -81220,6 +82801,75 @@ and no plugin call happens while rendering.
 
 Tunnel mode currently makes one connection. Use a process supervisor to
 restart the sidecar after a disconnection.
+
+## Device pairing in guided setup
+
+Add a step like this to `ether.contributes.setup.steps`:
+
+```json
+{
+  "key": "pair-device",
+  "title": "Pair your device",
+  "body": "Connect a device to your account.",
+  "fields": [],
+  "test": "",
+  "required": true,
+  "pairing": {
+    "start": "/ether/v1/setup/pair-device/start",
+    "poll": "/ether/v1/setup/pair-device/poll"
+  }
+}
+```
+
+Both routes use POST and have distinct names underneath
+`/ether/v1/setup/<step>/`. The name `test` is reserved. Register a provider on
+the plugin instance. In this example, `device-auth.ts` implements the service's
+device authorization flow and saves the connected account.
+
+```ts
+import { beginDeviceAuth, checkDeviceAuth } from "./device-auth.ts";
+
+myPlugin.onSetupPairing({
+  async startPairing(_request, ctx) {
+    const flow = await beginDeviceAuth(ctx);
+    return {
+      code: flow.userCode,
+      verificationUrl: flow.verificationUrl,
+      expiresAt: flow.expiresAt.toISOString(),
+      intervalSeconds: flow.intervalSeconds,
+      handle: flow.deviceCode,
+    };
+  },
+  async pollPairing({ handle }, ctx) {
+    // Return "paired" only after saving the connection. Repeated polls
+    // for the same handle should return the same terminal status.
+    return await checkDeviceAuth(handle, ctx);
+  },
+});
+```
+
+Use `OnSetupPairing` in Go or `on_setup_pairing` in Python. Raw handlers receive
+`{step}` on start and `{step, handle}` on poll. Ether saves any fields collected
+by the step first. Read saved settings from the SDK context and read secrets
+through the usual host APIs.
+
+The challenge contains a display code (up to 128 bytes), an absolute HTTP(S)
+verification URL (up to 1,024 bytes, without embedded credentials), an RFC 3339
+expiry in the next 24 hours, and a private handle (up to 4,096 bytes). Use HTTPS
+for internet services. Ether shows the code and link to the owner and encodes
+the same link in the QR code. Only the plugin sees the original handle.
+
+Poll returns `{status, detail?, retryAfterSeconds?}`. Use `pending` while waiting,
+`paired` for success, `expired` for an expired code, or `failed` for a denial or
+other terminal failure. Keep optional owner-facing detail free of secrets and
+under 1,024 bytes. Ether waits five seconds between polls by default. Set
+`intervalSeconds` at start or return a longer `retryAfterSeconds` with `pending`
+to respect the provider's limit (whole seconds, up to 3,600). Ether backs off
+when a request fails and stops when the code expires or the owner leaves the
+step. The owner can request a fresh code after expiry or failure.
+
+Only `paired` completes the step automatically. The owner can still skip it.
+Use separate steps for tests, waits, actions, grants, app credentials, or links.
 
 ## Sidecars
 
@@ -81624,6 +83274,12 @@ export function normalizeStreamUrlOptions(
     throw new Error("stream url: absolute must be a boolean");
   }
   const out: import("./types.ts").StreamUrlOptions = {};
+  if (partIndexOrOpts.deviceName !== undefined) {
+    if (typeof partIndexOrOpts.deviceName !== "string") {
+      throw new Error("stream url: deviceName must be a string");
+    }
+    out.deviceName = partIndexOrOpts.deviceName;
+  }
   if (partIndexOrOpts.partIndex !== undefined) out.partIndex = partIndexOrOpts.partIndex;
   if (partIndexOrOpts.source) out.source = partIndexOrOpts.source;
   if (partIndexOrOpts.fallback) out.fallback = true;
@@ -82067,6 +83723,7 @@ export interface EtherHost {
       poll(secret: string): MaybePromise<import("./types.ts").FrontendPairingPoll>;
     };
     exchangeCode?(code: string): MaybePromise<import("./types.ts").FrontendPairingGrant>;
+    reportPlayback?(report: import("./types.ts").FrontendPlaybackReport): MaybePromise<void>;
     streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): MaybePromise<string>;
   };
   log(level: string, message: string, attrs?: Record<string, unknown>): MaybePromise<void>;
@@ -82160,6 +83817,7 @@ interface GlobalEtherBindings {
       browse: (kind: string, query?: import("./types.ts").KindBrowseQuery) => import("./types.ts").KindPage;
     };
     frontend: {
+      reportPlayback: (report: import("./types.ts").FrontendPlaybackReport) => void;
       streamURL: (itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions) => { url: string };
     };
   };
@@ -82549,13 +84207,16 @@ export function createHostedClient(): EtherHost {
         poll: (secret) => callHost("frontend.quickConnect.poll", [secret]),
       },
       exchangeCode: (code) => callHost("frontend.exchangeCode", [code]),
+      reportPlayback(report) {
+        callHost("frontend.reportPlayback", [report]);
+      },
       streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): string {
         // The hosted binding is viewer-scoped by Ether already; the viewerId
         // argument is accepted for parity with the remote client.
         void viewerId;
         const opts = normalizeStreamUrlOptions(partIndexOrOpts);
         let args: unknown[];
-        if (opts.source !== undefined || opts.absolute || opts.wait) {
+        if (opts.source !== undefined || opts.absolute || opts.wait || opts.deviceName !== undefined) {
           args = [itemRef, opts];
         } else if (opts.partIndex !== undefined) {
           args = [itemRef, opts.partIndex];
@@ -82970,6 +84631,13 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
         poll: async (secret) => (await callJson<import("./types.ts").FrontendPairingPoll>("POST", "/ether/plugin-host/frontend/pairing/frontend.quickConnect.poll", secret))!,
       },
       exchangeCode: async (code) => (await callJson<import("./types.ts").FrontendPairingGrant>("POST", "/ether/plugin-host/frontend/pairing/frontend.exchangeCode", code))!,
+      async reportPlayback(report) {
+        const token = (opts.viewerToken ?? "").trim();
+        if (!token) throw new Error("playback report needs an authenticated adapter request");
+        await callJson("POST", "/ether/plugin-host/frontend/report-playback", report, false, {
+          [HEADER_VIEWER_TOKEN]: token,
+        });
+      },
       async streamUrl(viewerId: number, itemRef: string, partIndexOrOpts?: number | import("./types.ts").StreamUrlOptions): Promise<string> {
         const streamOpts = normalizeStreamUrlOptions(partIndexOrOpts);
         const tok = (opts.viewerToken ?? "").trim();
@@ -82984,6 +84652,7 @@ export function createRemoteHostClient(opts: RemoteHostOptions = {}): EtherHost 
             ...(streamOpts.fallback ? { fallback: true } : {}),
             ...(streamOpts.absolute ? { absolute: true } : {}),
             ...(streamOpts.wait ? { wait: streamOpts.wait } : {}),
+            ...(streamOpts.deviceName === undefined ? {} : { deviceName: streamOpts.deviceName }),
           },
           false,
           tok ? { [HEADER_VIEWER_TOKEN]: tok } : undefined,
@@ -83458,6 +85127,7 @@ export {
   candidateRef,
   requestNzb,
   streamUrl,
+  reportPlayback,
   kindsVisible,
   kindsBrowse,
   type CatalogProvider,
@@ -83468,6 +85138,7 @@ export {
   type LiveFeedProvider,
   type Matcher,
   type SetupTester,
+  type SetupPairingProvider,
 } from "./kinds.ts";
 export { archiveList, parseFeed, scrapeLinks, scrapeText, type ArchiveMember, type ParsedFeed } from "./kit.ts";
 export {
@@ -83533,6 +85204,11 @@ import type {
   RawResponse,
   SetupTestRequest,
   SetupTestResult,
+  SetupPairingChallenge,
+  SetupPairingPollRequest,
+  SetupPairingResult,
+  SetupPairingStartRequest,
+  SetupStep,
   SourceCandidate,
   StreamUrlOptions,
 } from "./types.ts";
@@ -83600,6 +85276,11 @@ export interface SetupTester<S = Record<string, unknown>> {
   testSetup(req: SetupTestRequest, ctx: PluginContext<S>): MaybePromise<SetupTestResult>;
 }
 
+export interface SetupPairingProvider<S = Record<string, unknown>> {
+  startPairing(req: SetupPairingStartRequest, ctx: PluginContext<S>): MaybePromise<SetupPairingChallenge>;
+  pollPairing(req: SetupPairingPollRequest, ctx: PluginContext<S>): MaybePromise<SetupPairingResult>;
+}
+
 /** Request an indexer NZB through Ether and get its file list and vault reference. */
 export async function requestNzb<S = Record<string, unknown>>(
   ctx: PluginContext<S>,
@@ -83645,12 +85326,21 @@ export async function streamUrl<S = Record<string, unknown>>(
   if (!Number.isFinite(viewerId) || viewerId <= 0) {
     throw new Error("stream url: no authenticated viewer on this request");
   }
-  if (opts.source !== undefined || opts.absolute || opts.wait) {
+  if (opts.source !== undefined || opts.absolute || opts.wait || opts.deviceName !== undefined) {
     return ctx.ether.frontend.streamUrl(viewerId, itemRef, opts);
   }
   return opts.partIndex === undefined
     ? ctx.ether.frontend.streamUrl(viewerId, itemRef)
     : ctx.ether.frontend.streamUrl(viewerId, itemRef, opts.partIndex);
+}
+
+/** Submit progress from an authenticated frontend adapter request. */
+export async function reportPlayback<S>(
+  ctx: PluginContext<S>,
+  report: import("./types.ts").FrontendPlaybackReport,
+): Promise<void> {
+  if (!ctx.ether?.frontend?.reportPlayback) throw new Error("playback reports are unavailable");
+  await ctx.ether.frontend.reportPlayback(report);
 }
 
 function readViewerToken<S>(ctx: PluginContext<S>): string {
@@ -83717,6 +85407,7 @@ export interface KindHandlers<S = Record<string, unknown>> {
   screenSources?: Map<string, ScreenSourceHandler<S>>;
   screenActions?: Map<string, ScreenActionHandler<S>>;
   setup?: SetupTester<S>;
+  pairing?: SetupPairingProvider<S>;
 }
 
 /** What Ether sends a screen source: the document's arguments with their holes filled. */
@@ -83860,6 +85551,7 @@ export async function dispatchKinds<S = Record<string, unknown>>(
   handlers: KindHandlers<S>,
   req: RawRequest,
   ctx: PluginContext<S>,
+  setupSteps?: SetupStep[],
 ): Promise<RawResponse | null> {
   const method = (req.method || "GET").toUpperCase();
   const path = (req.path || "/").split("?")[0] ?? "/";
@@ -83926,6 +85618,17 @@ export async function dispatchKinds<S = Record<string, unknown>>(
     if (!handlers.setup) return err(404, "not_found", "Setup test handler is not registered.");
     const input = { step: String(body.step || parts[1]), fields: body.fields as Record<string, unknown> | undefined };
     return ok(await handlers.setup.testSetup(input, ctx));
+  }
+  if (method === "POST" && parts.length === 3 && parts[0] === "setup") {
+    const step = setupSteps?.find((step) => step.key === parts[1]);
+    if (step?.pairing && (path === step.pairing.start || path === step.pairing.poll)) {
+      if (!handlers.pairing) return err(404, "not_found", "Setup pairing handler is not registered.");
+      if (path === step.pairing.start) {
+        return ok(await handlers.pairing.startPairing({ step: step.key }, ctx));
+      }
+      if (typeof body.handle !== "string") return err(400, "invalid_handle", "A pairing handle is required.");
+      return ok(await handlers.pairing.pollPairing({ step: step.key, handle: body.handle }, ctx));
+    }
   }
 
   if (parts.length === 4 && (parts[0] === "screens" || parts[0] === "surfaces") && (parts[2] === "sources" || parts[2] === "actions")) {
@@ -84482,6 +86185,7 @@ import type {
   FileCoverageRequest,
   FileCoverageResponse,
   SearchPurpose,
+  SourceNZBRequest,
   SourceSearchRequest,
   SourceSearchResponse,
   RankKeyFn,
@@ -84508,6 +86212,7 @@ import {
   type KindResolver,
   type LiveFeedProvider,
   type SetupTester,
+  type SetupPairingProvider,
 } from "./kinds.ts";
 import {
   createHostedClient,
@@ -84581,6 +86286,7 @@ export interface PluginRoutes<S = Record<string, unknown>> {
   openStream?: (req: OpenStreamRequest, ctx: PluginContext<S>) => MaybePromise<OpenStreamResponse>;
   fileCoverage?: (req: FileCoverageRequest, ctx: PluginContext<S>) => MaybePromise<FileCoverageResponse>;
   sourceSearch?: (req: SourceSearchRequest, ctx: PluginContext<S>) => MaybePromise<SourceSearchResponse>;
+  sourceNZB?: (req: SourceNZBRequest, ctx: PluginContext<S>) => MaybePromise<string>;
   releaseFiles?: (req: ReleaseFilesRequest, ctx: PluginContext<S>) => MaybePromise<ReleaseFilesResponse>;
   subtitles?: (req: SubtitlesRequest, ctx: PluginContext<S>) => MaybePromise<SubtitlesResponse>;
   subtitlesDownload?: (req: { id: string; lang: string; format: string }, ctx: PluginContext<S>) => MaybePromise<{ format: string; encoding: "utf8" | "base64"; data: string }>;
@@ -84637,6 +86343,7 @@ export interface PluginInstance<S = Record<string, unknown>> {
   /** Runs a manifest-declared screen action. */
   onScreenAction(screen: string, action: string, handler: import("./kinds.ts").ScreenActionHandler<S>): void;
   onSetupTest(tester: SetupTester<S>): void;
+  onSetupPairing(provider: SetupPairingProvider<S>): void;
 }
 
 function getHeader(
@@ -84974,18 +86681,17 @@ export function plugin<S = Record<string, unknown>>(
       if (Object.keys(decoded.errors).length > 0) {
         return okResponse({ errors: decoded.errors });
       }
-      if (routes.configure) {
-        const nextCtx: PluginContext<S> = { ...ctx, settings: decoded.settings };
-        return mapResult(routes.configure(decoded.settings, nextCtx), (res) => {
-          const errors = res?.errors ?? {};
-          if (Object.keys(errors).length === 0) {
-            currentSettings = decoded.settings;
-          }
-          return okResponse({ errors });
-        });
-      }
-      currentSettings = decoded.settings;
-      return okResponse({ errors: {} });
+      const accept = (result?: ConfigureResponse | void): RawResponse => {
+        const errors = result?.errors ?? {};
+        if (Object.keys(errors).length === 0) {
+          currentSettings = decoded.settings;
+        }
+        return okResponse({ errors });
+      };
+      if (!routes.configure) return accept();
+
+      const nextCtx: PluginContext<S> = { ...ctx, settings: decoded.settings };
+      return mapResult(routes.configure(decoded.settings, nextCtx), accept);
     }
 
     if (method === "POST" && path === "/ether/subtitles/download") {
@@ -85049,6 +86755,20 @@ export function plugin<S = Record<string, unknown>>(
         return errorResponse(404, "not_found", "Source search handler is not registered.");
       }
       return mapResult(routes.sourceSearch(sourceSearchRequest(query), ctx));
+    }
+
+    if (method === "GET" && path.startsWith("/ether/nzb/")) {
+      if (!routes.sourceNZB) {
+        return errorResponse(
+          404,
+          "not_found",
+          "The plugin does not supply NZB files by ID.",
+        );
+      }
+      const id = decodeURIComponent(path.slice("/ether/nzb/".length));
+      return mapResult(routes.sourceNZB({ id }, ctx), (xml) =>
+        okResponse(xml, { "Content-Type": "application/x-nzb" }),
+      );
     }
 
     if (method === "GET" && path.startsWith("/ether/files/")) {
@@ -85410,7 +87130,7 @@ export function plugin<S = Record<string, unknown>>(
     }
 
     if (path.startsWith("/ether/v1/")) {
-      return dispatchKinds(kindHandlers, req, ctx).then(
+      return dispatchKinds(kindHandlers, req, ctx, manifest.ether?.contributes?.setup?.steps).then(
         (r) => r ?? errorResponse(404, "not_found", `No route matched ${method} ${path}.`),
       );
     }
@@ -85495,6 +87215,7 @@ export function plugin<S = Record<string, unknown>>(
       (kindHandlers.screenActions ??= new Map()).set(`${screen}/${action}`, handler);
     },
     onSetupTest: (tester) => { kindHandlers.setup = tester; },
+    onSetupPairing: (provider) => { kindHandlers.pairing = provider; },
   };
 
   if (isHostedRuntime()) {
@@ -86119,50 +87840,69 @@ export interface DecodedSettings<S> {
   errors: Record<string, string>;
 }
 
+function fieldKey(obj: Record<string, unknown>): string {
+  for (const key of ["key", "name", "id", "field"]) {
+    const value = obj[key];
+    if (typeof value === "string" && value) return value;
+  }
+  return "";
+}
+
+function settingField(key: string, obj: Record<string, unknown>): SettingField {
+  return {
+    key,
+    kind: obj.kind as SettingField["kind"],
+    label: typeof obj.label === "string" ? obj.label : undefined,
+    hint: typeof obj.hint === "string" ? obj.hint : undefined,
+    required: obj.required === true,
+    default: obj.default,
+    min: typeof obj.min === "number" ? obj.min : undefined,
+    max: typeof obj.max === "number" ? obj.max : undefined,
+  };
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function visitFields(
+  schema: unknown,
+  visit: (field: SettingField, definition: Record<string, unknown>) => void,
+): void {
+  if (!record(schema)) return;
+  const leaf = (key: string, obj: Record<string, unknown>) => {
+    if (
+      key &&
+      typeof obj.kind === "string" &&
+      obj.kind &&
+      obj.kind !== "group"
+    ) {
+      visit(settingField(key, obj), obj);
+    }
+  };
+  for (const container of ["fields", "groups"]) {
+    const entries = schema[container];
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!record(entry)) continue;
+      if (container === "fields") leaf(fieldKey(entry), entry);
+      visitFields(entry, visit);
+    }
+  }
+  if (record(schema.properties)) {
+    for (const [key, field] of Object.entries(schema.properties)) {
+      if (record(field)) leaf(key, field);
+    }
+  }
+}
+
 /** Collects all leaf setting fields from a SettingsSchema. */
 export function collectSettingFields(
   schema: SettingsSchema | Record<string, unknown> | undefined,
 ): SettingField[] {
-  if (!schema || typeof schema !== "object") return [];
-  const out: SettingField[] = [];
-  const walk = (node: unknown): void => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
-    }
-    const obj = node as Record<string, unknown>;
-    const key =
-      typeof obj.key === "string"
-        ? obj.key
-        : typeof obj.name === "string"
-          ? obj.name
-          : typeof obj.id === "string"
-            ? obj.id
-            : typeof obj.field === "string"
-              ? obj.field
-              : "";
-    const kind = typeof obj.kind === "string" ? obj.kind : "";
-    if (key && kind && kind !== "group") {
-      out.push({
-        key,
-        kind: kind as SettingField["kind"],
-        label: typeof obj.label === "string" ? obj.label : undefined,
-        hint: typeof obj.hint === "string" ? obj.hint : undefined,
-        required: obj.required === true,
-        default: obj.default,
-        min: typeof obj.min === "number" ? obj.min : undefined,
-        max: typeof obj.max === "number" ? obj.max : undefined,
-      });
-    }
-    for (const [k, v] of Object.entries(obj)) {
-      // A rows field's columns describe each row, not top-level settings.
-      if (k === "columns" || (k === "visibleWhen" && kind)) continue;
-      if (v && typeof v === "object") walk(v);
-    }
-  };
-  walk(schema);
-  return out;
+  const fields: SettingField[] = [];
+  visitFields(schema, (field) => fields.push(field));
+  return fields;
 }
 
 /** Lints a settings schema for forbidden kinds and copy-rule violations (SPEC §5.5). */
@@ -86224,103 +87964,138 @@ export function decodeSettings<S = Record<string, unknown>>(
   incoming: Record<string, unknown> | undefined,
   defaults?: Partial<S>,
 ): DecodedSettings<S> {
-  const fields = collectSettingFields(schema);
   const result: Record<string, unknown> = {
     ...(defaults as Record<string, unknown> | undefined),
   };
   const errors: Record<string, string> = {};
 
-  for (const field of fields) {
+  visitFields(schema, (field) => {
     if (field.default !== undefined && result[field.key] === undefined) {
       result[field.key] = field.default;
     }
-  }
+  });
+  const settings = { ...result, ...incoming };
+  visitFields(schema, (field, definition) => {
+    normalizeSetting(settings, field, definition, `/${field.key}`, errors);
+  });
+  return { settings: settings as S, errors };
+}
 
-  if (incoming && typeof incoming === "object") {
-    for (const [k, v] of Object.entries(incoming)) {
-      result[k] = v;
-    }
+function exceedsTextLimit(text: string): boolean {
+  // Count UTF-8 bytes without relying on TextEncoder, which is absent in QuickJS.
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+    if (bytes > 64 * 1024) return true;
   }
+  return false;
+}
 
-  for (const field of fields) {
-    const val = result[field.key];
-    const ptr = `/${field.key}`;
-    if (field.required && (val === undefined || val === null || val === "")) {
-      errors[ptr] = "is required";
-      continue;
+function normalizeSetting(
+  values: Record<string, unknown>,
+  field: SettingField,
+  definition: Record<string, unknown>,
+  ptr: string,
+  errors: Record<string, string>,
+): void {
+  const val = values[field.key];
+  if (val === undefined || val === null || val === "") {
+    if (field.required) errors[ptr] = "is required";
+    return;
+  }
+  switch (field.kind) {
+    case "number":
+    case "bytes":
+    case "viewer": {
+      let num = NaN;
+      try {
+        if (!record(val)) num = Number(val);
+      } catch {
+        // An object inside an array can prevent JavaScript from coercing it.
+      }
+      if (!Number.isFinite(num)) {
+        errors[ptr] = "must be a number";
+      } else {
+        values[field.key] = num;
+        if (field.min !== undefined && num < field.min) {
+          errors[ptr] = `must be at least ${field.min}`;
+        } else if (field.max !== undefined && num > field.max) {
+          errors[ptr] = `must be at most ${field.max}`;
+        }
+      }
+      break;
     }
-    if (val === undefined || val === null || val === "") {
-      continue;
-    }
-    switch (field.kind) {
-      case "number":
-      case "bytes":
-      case "viewer": {
-        const num = typeof val === "number" ? val : Number(val);
-        if (!Number.isFinite(num)) {
-          errors[ptr] = "must be a number";
-        } else {
-          if (field.min !== undefined && num < field.min) {
-            errors[ptr] = `must be at least ${field.min}`;
+    case "bool":
+      if (typeof val !== "boolean") errors[ptr] = "must be true or false";
+      break;
+    case "list":
+    case "multiSelect":
+    case "orderedList":
+      if (!Array.isArray(val)) errors[ptr] = "must be a list";
+      break;
+    case "url":
+      if (
+        typeof val !== "string" ||
+        (!val.startsWith("http://") && !val.startsWith("https://"))
+      ) {
+        errors[ptr] = "must be an http or https URL";
+      }
+      break;
+    case "text":
+    case "language":
+    case "textarea":
+      if (typeof val !== "string") errors[ptr] = "must be text";
+      else if (exceedsTextLimit(val)) errors[ptr] = "is longer than 64 KB";
+      break;
+    case "secret":
+      if (typeof val !== "string") errors[ptr] = "must be text";
+      break;
+    case "color":
+      if (
+        typeof val !== "string" ||
+        val.length !== 7 ||
+        !/^#[0-9a-fA-F]{6}$/.test(val)
+      ) {
+        errors[ptr] = "must be a colour like #e3424f";
+      }
+      break;
+    case "rows": {
+      if (!Array.isArray(val)) {
+        errors[ptr] = "must be a list of rows";
+      } else if (val.length > 200) {
+        errors[ptr] = "has too many rows";
+      } else if (!val.every(record)) {
+        errors[ptr] = "must be a list of rows";
+      } else {
+        const columns = Array.isArray(definition.columns)
+          ? definition.columns
+          : [];
+        values[field.key] = val.map((value, i) => {
+          const row = { ...value };
+          for (const col of columns) {
+            if (
+              !record(col) ||
+              typeof col.kind !== "string" ||
+              col.kind === "group"
+            )
+              continue;
+            const name = fieldKey(col);
+            if (name)
+              normalizeSetting(
+                row,
+                settingField(name, col),
+                col,
+                `${ptr}/${i}/${name}`,
+                errors,
+              );
           }
-          if (field.max !== undefined && num > field.max) {
-            errors[ptr] = `must be at most ${field.max}`;
-          }
-          result[field.key] = num;
-        }
-        break;
+          return row;
+        });
       }
-      case "bool": {
-        if (typeof val !== "boolean") {
-          errors[ptr] = "must be true or false";
-        }
-        break;
-      }
-      case "list":
-      case "multiSelect":
-      case "orderedList": {
-        if (!Array.isArray(val)) {
-          errors[ptr] = "must be a list";
-        }
-        break;
-      }
-      case "url": {
-        if (
-          typeof val !== "string" ||
-          (!val.startsWith("http://") && !val.startsWith("https://"))
-        ) {
-          errors[ptr] = "must be an http or https URL";
-        }
-        break;
-      }
-      case "textarea": {
-        if (typeof val !== "string") errors[ptr] = "must be text";
-        break;
-      }
-      case "color": {
-        if (typeof val !== "string" || !/^#[0-9a-fA-F]{6}$/.test(val)) {
-          errors[ptr] = "must be a colour like #e3424f";
-        }
-        break;
-      }
-      case "rows": {
-        if (
-          !Array.isArray(val) ||
-          val.some((r) => !r || typeof r !== "object" || Array.isArray(r))
-        ) {
-          errors[ptr] = "must be a list of rows";
-        }
-        break;
-      }
-      default:
-        break;
+      break;
     }
   }
-
-  return {
-    settings: result as S,
-    errors,
-  };
 }
 
 ``````
@@ -86907,6 +88682,8 @@ export interface HealthDecl {
 export interface ScheduleEntry {
   every: string;
   call: string;
+  /** Optional display name or $t: key. */
+  name?: string;
 }
 
 export interface ViewerPermissions {
@@ -87850,8 +89627,15 @@ export interface SetupStep {
   optional?: boolean;
   grant?: "folders";
   appToken?: string;
+  pairing?: SetupPairing;
   link?: string;
   linkLabel?: string;
+}
+
+/** Two distinct plugin routes under /ether/v1/setup/<step>/. */
+export interface SetupPairing {
+  start: string;
+  poll: string;
 }
 
 export interface SetupMeta {
@@ -88235,6 +90019,18 @@ export interface HTTPBasicAuth {
   passwordSecret: string;
 }
 
+/** Optional audio facts Ether checks against the opened file before using them for direct play. */
+export interface PlayableAudioFacts {
+  container?: string;
+  codec?: string;
+  /** Average bitrate for the whole file, in kilobits per second. */
+  bitrateKbps?: number;
+  /** Samples per second (Hz). */
+  sampleRate?: number;
+  bitDepth?: number;
+  channels?: number;
+}
+
 export interface PlayableSource {
   httpBasicAuth?: HTTPBasicAuth;
   /** Parallel range reads (1–6). Defaults to one, or two for authenticated shares. */
@@ -88256,6 +90052,7 @@ export interface PlayableSource {
   /** True when size is an approximate hint (e.g. from Usenet release_files) rather than an exact byte count. */
   sizeApproximate?: boolean;
   durationSec?: number;
+  mediaFacts?: PlayableAudioFacts;
   /**
    * Opts into open-time container duration verification when `durationSec > 0`:
    * Ether reads the container duration (reusing the durable `release_probes`
@@ -88338,7 +90135,17 @@ export interface KindResolveRequest {
 }
 
 /** Options for minting a scoped frontend adapter stream URL (#576, #661, #772). */
+export interface FrontendPlaybackReport {
+  streamUrl: string;
+  itemRef: string;
+  state: "playing" | "paused" | "stopped";
+  positionMs: number;
+  durationMs?: number;
+  deviceName?: string;
+}
+
 export interface StreamUrlOptions {
+  deviceName?: string;
   /** Try the remaining sources for this part if the named source fails. */
   fallback?: boolean;
   partIndex?: number;
@@ -88423,6 +90230,30 @@ export interface SetupTestResult {
   ok: boolean;
   detail?: string;
   fields?: Record<string, string>;
+}
+
+export interface SetupPairingStartRequest {
+  step: string;
+}
+
+export interface SetupPairingPollRequest extends SetupPairingStartRequest {
+  handle: string;
+}
+
+export interface SetupPairingChallenge {
+  code: string;
+  verificationUrl: string;
+  /** RFC 3339 timestamp. */
+  expiresAt: string;
+  /** Opaque plugin value sent back to the poll route. */
+  handle: string;
+  intervalSeconds?: number;
+}
+
+export interface SetupPairingResult {
+  status: "pending" | "paired" | "expired" | "failed";
+  detail?: string;
+  retryAfterSeconds?: number;
 }
 
 export interface EtherManifestBlock {
@@ -88528,6 +90359,14 @@ export interface StreamEtherExt {
   languages?: string[];
   lazy?: boolean;
   file?: string;
+  /** Category search only. Stable ID for GET /ether/nzb/{id}. Set one of nzb, nzbXml or nzbRef. */
+  nzb?: string;
+  /** Category search only. Inline NZB document as XML text. */
+  nzbXml?: string;
+  /** Category search only. Permanent NZB vault reference returned by nzb_request. */
+  nzbRef?: string;
+  /** Optional archive password for the supplied NZB. */
+  password?: string;
 }
 
 export interface StreamItem {
@@ -88535,7 +90374,10 @@ export interface StreamItem {
   title?: string;
   description?: string;
   url?: string;
+  /** For Live TV, RFC 3339 time when the URL expires. Ether can reopen the stream before then. */
+  expiresAt?: string;
   infoHash?: string;
+  nzbUrl?: string;
   fileIdx?: number;
   ytId?: string;
   externalUrl?: string;
@@ -88581,8 +90423,13 @@ export interface SourceSearchRequest {
   purpose?: string;
 }
 
-/** Answers in the stream route's shape: lazy streams (`ether.lazy`, `ether.id`, `ether.releaseName`), a file inside an owner-granted folder (`ether.file`, needs `folders: read`), or torrents (`infoHash`). */
+/** Answers with lazy streams, owner-granted files, torrents or Usenet releases. */
 export type SourceSearchResponse = StreamResponse;
+
+/** GET /ether/nzb/{id} for an NZB a category search supplied by route ID. Return the XML document as text. */
+export interface SourceNZBRequest {
+  id: string;
+}
 
 /** GET /ether/files/{id} for a lazy release a search answered. */
 export interface ReleaseFilesRequest {

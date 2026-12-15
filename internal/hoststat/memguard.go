@@ -56,16 +56,18 @@ func guardDecision(prev, cur gcSample, limit, ceiling int64) (next int64, thrash
 	return min(next, ceiling), true
 }
 
-// memoryCeiling is the most the guard may raise an automatic limit to:
-// the same reserved limit in a container, else RAM less the OS reserve.
+// memoryCeiling is the tightest known guard bound after reserves.
 func memoryCeiling(cgroupLimit, physicalRAM uint64, swap swapAvailability) int64 {
+	var container, host uint64
 	if cgroupLimit > 0 && cgroupLimit < unlimitedSentinel {
-		return containerMemoryLimit(cgroupLimit, swap)
+		container = uint64(containerMemoryLimit(cgroupLimit, swap))
 	}
 	if physicalRAM > ramReserve {
-		return int64(physicalRAM - ramReserve)
+		host = physicalRAM - ramReserve
+	} else {
+		host = physicalRAM
 	}
-	return 0
+	return int64(smallerMemoryBound(container, host))
 }
 
 var optionalMemoryPressure atomic.Bool

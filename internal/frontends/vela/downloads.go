@@ -55,9 +55,10 @@ type downloadGrant struct {
 }
 
 type downloadCapability struct {
-	Enabled        bool `json:"enabled"`
-	MaxPerDay      *int `json:"maxPerDay,omitempty"`
-	RemainingToday *int `json:"remainingToday,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	MaxPerDay      *int   `json:"maxPerDay,omitempty"`
+	RemainingToday *int   `json:"remainingToday,omitempty"`
+	Transcoded     object `json:"transcoded,omitempty"`
 }
 
 // The registry charge includes pending opens and expired tickets with active
@@ -71,10 +72,11 @@ type downloadTickets struct {
 }
 
 type downloadTicket struct {
-	access    ticketAccess
-	source    *frontend.OfflineDownloadSource
-	filename  string
-	sidecars  map[string]string
+	access   ticketAccess
+	source   *frontend.OfflineDownloadSource
+	filename string
+	sidecars map[string]string
+
 	expiresAt time.Time
 	timer     *time.Timer
 	readers   int
@@ -94,6 +96,9 @@ func (i *instance) downloadsFeature(ctx context.Context, v *frontend.Viewer) dow
 	quota, enabled := i.downloadPolicy(v)
 	out := downloadCapability{Enabled: enabled}
 	if enabled {
+		if i.preparedAvailable(v) {
+			out.Transcoded = object{"available": true}
+		}
 		if limit, remaining, ok := quota.RemainingDailyDownloads(ctx, v); ok {
 			out.MaxPerDay, out.RemainingToday = &limit, &remaining
 		}
@@ -580,6 +585,10 @@ func (i *instance) downloadAccessible(ctx context.Context, access ticketAccess) 
 }
 
 func (i *instance) downloadFile(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.PathValue("ticket"), preparedTicketPrefix) {
+		i.servePrepared(w, r)
+		return
+	}
 	ticket := i.acquireDownload(w, r)
 	if ticket == nil {
 		return
@@ -590,7 +599,9 @@ func (i *instance) downloadFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", source.ETag)
 	w.Header().Set("Content-Type", source.MIME)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ticket.filename}))
-	r = r.WithContext(frontend.WithDownloadRange(r.Context()))
+	ctx, cancel := i.watchProfileScope(r.Context(), ticket.access.scope, ticket.access.device)
+	defer cancel()
+	r = r.WithContext(frontend.WithDownloadRange(ctx))
 	rangefile.ServeChecked(w, r, ticket.filename, "", source.Size, time.Time{}, source.ReaderAt, source.ReadFailed)
 }
 

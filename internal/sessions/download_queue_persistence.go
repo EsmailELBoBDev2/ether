@@ -29,6 +29,7 @@ type savedDownload struct {
 	Duration                          time.Duration
 	Bandwidth                         int
 	Burn                              bool
+	Booking                           core.DownloadBooking
 }
 type savedDownloadQueue struct {
 	ID, UserID int64
@@ -81,7 +82,7 @@ func (p DownloadQueuePersistence) Save() error {
 		}
 		sq := savedDownloadQueue{ID: q.ID, UserID: q.UserID, ClientID: q.ClientID}
 		for _, it := range q.Items {
-			sq.Items = append(sq.Items, savedDownload{ID: it.ID, Key: it.Key, Title: it.Title, Caps: it.Caps, Status: it.Status, Error: it.Error, Path: it.Path, Video: it.VideoCodec, Audio: it.AudioCodec, Size: it.Size, Ready: it.ReadyAt, Duration: it.Duration, Bandwidth: it.Bandwidth, Burn: it.Burn})
+			sq.Items = append(sq.Items, savedDownload{ID: it.ID, Key: it.Key, Title: it.Title, Caps: it.Caps, Status: it.Status, Error: it.Error, Path: it.Path, Video: it.VideoCodec, Audio: it.AudioCodec, Size: it.Size, Ready: it.ReadyAt, Duration: it.Duration, Bandwidth: it.Bandwidth, Burn: it.Burn, Booking: it.Booking})
 		}
 		snap.Queues = append(snap.Queues, sq)
 	}
@@ -125,13 +126,16 @@ func (p DownloadQueuePersistence) Load(ctx context.Context) {
 		}
 		q := &DownloadQueue{ID: sq.ID, UserID: sq.UserID, ClientID: sq.ClientID}
 		for _, si := range sq.Items {
-			it := &DownloadItem{ID: si.ID, QueueID: q.ID, Key: si.Key, Title: si.Title, Caps: si.Caps, User: u, Status: si.Status, Error: si.Error, Path: si.Path, Size: si.Size, ReadyAt: si.Ready, VideoCodec: si.Video, AudioCodec: si.Audio, Duration: si.Duration, Bandwidth: si.Bandwidth, Burn: si.Burn}
+			it := &DownloadItem{ID: si.ID, QueueID: q.ID, Key: si.Key, Title: si.Title, Caps: si.Caps, User: u, Status: si.Status, Error: si.Error, Path: si.Path, Size: si.Size, ReadyAt: si.Ready, VideoCodec: si.Video, AudioCodec: si.Audio, Duration: si.Duration, Bandwidth: si.Bandwidth, Burn: si.Burn, Booking: si.Booking}
 			switch it.Status {
 			case downloadDeciding, downloadWaiting, downloadProcessing:
 				it.Status = downloadDeciding
 			}
 			if it.Status == downloadAvailable {
-				if _, err := os.Stat(it.Path); err != nil {
+				if info, err := os.Lstat(it.Path); err != nil || !info.Mode().IsRegular() || it.Size <= 0 || info.Size() != it.Size {
+					if it.Path != "" && p.Artifacts != nil {
+						p.Artifacts.ReleaseDownload(it.Path)
+					}
 					it.Status = downloadExpired
 					it.Path = ""
 					it.Size = 0

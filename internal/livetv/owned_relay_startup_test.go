@@ -60,6 +60,23 @@ func TestEndedRelayReopensProviderPlaylist(t *testing.T) {
 	}
 }
 
+func TestHLSCopyReservesProviderCadenceBeforeFirstPlaylist(t *testing.T) {
+	cut := 4 * time.Second
+	health := UpstreamHealth{Kind: "hls", copyCadence: 5 * time.Second, copyTypicalCadence: 5 * time.Second}
+	tl := newOwnedTimeline("hls-copy", slog.New(slog.DiscardHandler), func() time.Time { return time.Unix(1_000_000, 0) }, 0, nil)
+	tl.expectStart(1, hlsCopyTarget(health, cut))
+	tl.ingest(&ownedSegment{dur: cut, ext: "m4s"})
+	if got := tl.targetDuration(); got != 6*time.Second {
+		t.Fatalf("target = %v, want 6s for a nominal five-second GOP", got)
+	}
+	if _, fits := tl.fitRelayCut(5048*time.Millisecond, 0); !fits {
+		t.Fatal("ordinary muxer rounding would trigger a producer change")
+	}
+	if _, fits := tl.fitRelayCut(7*time.Second, 0); fits {
+		t.Fatal("accepted a cut that exceeds the published target")
+	}
+}
+
 func TestVelaRelayWaitsForOpeningMedia(t *testing.T) {
 	for _, videoCopy := range []bool{true, false} {
 		t.Run(fmt.Sprintf("copy=%t", videoCopy), func(t *testing.T) {

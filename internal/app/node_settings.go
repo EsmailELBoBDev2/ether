@@ -20,18 +20,24 @@ func validateNodeSettings(server config.Server, database config.Database) error 
 	return nil
 }
 
-// Deployment is mandatory for isolated roles; plain config edits never bypass
-// the historical fail-closed guard or create an unauthenticated private service.
+// A private deployment runtime is mandatory for isolated specialist roles —
+// either an explicit ETHER_DEPLOYMENT_FILE or an auto-managed runtime prepared
+// for a clustered PostgreSQL database. Standalone databases, background-only
+// roles, and unsupported multi-role subsets always stay fail-closed rejected.
 func (a *App) validateRuntimeSettings(server config.Server, database config.Database) error {
 	if a.deployment != nil && specialistSingletonRole(server.NodeRoles) {
+		if a.deployment.autoManaged && !database.Clustered() {
+			return validateNodeSettings(server, database)
+		}
 		return server.ValidateNodeSettings(database)
 	}
 	return validateNodeSettings(server, database)
 }
 
-// Kubernetes/compose deployments run each specialist as exactly one role
-// (server, source, transcode or delivery). Background-only and combined
-// subsets have no complete construction/route contract and stay refused.
+// Both explicit deployments and auto-managed PostgreSQL clusters run each
+// specialist as exactly one role (server, source, transcode or delivery).
+// Background-only and combined subsets have no complete construction/route
+// contract and stay refused.
 func specialistSingletonRole(roles config.NodeRoles) bool {
 	if len(roles) != 1 {
 		return false

@@ -3,6 +3,7 @@ package mediabrowser
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/braedonsaunders/ether/internal/conform/openapi/spectest"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -73,7 +74,7 @@ func TestLiveTVUsesViewerScopedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := spectest.Document(t, "jellyfin")
-	paths := []string{"/LiveTv/Channels", "/LiveTv/Programs?ChannelIds=" + id + "&MinStartDate=" + url.QueryEscape(start.Format(time.RFC3339)) + "&MaxStartDate=" + url.QueryEscape(start.Add(time.Hour).Format(time.RFC3339))}
+	paths := []string{"/LiveTv/Channels?AddCurrentProgram=false", "/LiveTv/Programs?ChannelIds=" + id + "&MinStartDate=" + url.QueryEscape(start.Format(time.RFC3339)) + "&MaxStartDate=" + url.QueryEscape(start.Add(time.Hour).Format(time.RFC3339))}
 	for _, path := range paths {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", path, nil)
@@ -514,6 +515,54 @@ func TestLiveTVDiscoveryRequiresViewerVisibility(t *testing.T) {
 				(path == "/LiveTv/Info" && !strings.Contains(body, `"EnabledUsers":[]`)) {
 				t.Fatalf("%s %s advertised Live TV to the viewer: %d %s", front.Describe().ID, path, w.Code, body)
 			}
+		}
+	}
+}
+
+// Before the first tune, Jellyfin Android TV 0.20.1 fills its entire channel
+// array with null UUIDs. Both requests must use the first 50 visible channels.
+func TestAndroidTV0201FirstTuneGuideReplay(t *testing.T) {
+	now := time.Date(2026, 12, 13, 10, 30, 0, 0, time.UTC)
+	var channels []frontend.LiveChannel
+	for n := 1; n <= 51; n++ {
+		channels = append(channels, frontend.LiveChannel{ID: fmt.Sprintf("channel-%d", n)})
+	}
+	live := frontendtest.LiveTV{
+		ChannelsFunc: func(context.Context, *frontend.Viewer) ([]frontend.LiveChannel, error) {
+			return channels, nil
+		},
+		GuideFunc: func(_ context.Context, _ *frontend.Viewer, q frontend.LiveGuideQuery) ([]frontend.LiveProgramme, error) {
+			if len(q.Channels) != 50 || q.Channels[0] != "channel-1" || q.Channels[49] != "channel-50" || !q.SkipImages {
+				t.Fatalf("unexpected guide query: %+v", q)
+			}
+			start := q.From.Add(time.Hour)
+			return []frontend.LiveProgramme{{
+				ID: "first-tune", ChannelID: "channel-50", Title: "First tune",
+				Start: start, End: start.Add(time.Hour),
+			}}, nil
+		},
+	}
+	inst, err := (Jellyfin{MachineID: "test"}).Mount(context.Background(), frontend.Host{
+		Now: func() time.Time { return now },
+		Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+			return &frontend.Viewer{ID: 1}, nil
+		}},
+		LiveTV: live,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, day := range []string{"2026-12-13", "2026-12-14"} {
+		path := "/LiveTv/Programs?" + strings.Repeat("channelIds=null&", 50) +
+			"maxStartDate=" + day + "T14%3A36%3A59-05%3A00&minEndDate=" + day +
+			"T05%3A30%3A00-05%3A00&sortBy=StartDate&enableImages=false&enableTotalRecordCount=true"
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("X-Emby-Token", "grant")
+		w := httptest.NewRecorder()
+		inst.Handler().ServeHTTP(w, r)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"Name":"First tune"`) ||
+			!strings.Contains(w.Body.String(), `"TotalRecordCount":1`) {
+			t.Fatalf("%s: %d %s", day, w.Code, w.Body.String())
 		}
 	}
 }

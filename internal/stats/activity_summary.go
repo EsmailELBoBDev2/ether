@@ -43,8 +43,8 @@ func (s *Service) activitySummary(ctx context.Context, out *Summary, where strin
 	}
 
 	rows, err = s.db.QueryContext(ctx, `SELECT `+day+`,
- CAST(SUM(CASE WHEN decision='directplay' OR (decision='copy' AND COALESCE(audio_copy,1)=1) THEN 1 ELSE 0 END) AS BIGINT),
- CAST(SUM(CASE WHEN decision='transcode' OR (decision='copy' AND audio_copy=0) THEN 1 ELSE 0 END) AS BIGINT),
+ CAST(SUM(CASE WHEN `+deliveryKind+` IN ('direct-play','direct-stream') THEN 1 ELSE 0 END) AS BIGINT),
+ CAST(SUM(CASE WHEN `+deliveryKind+` IN ('transcode','audio-transcode') THEN 1 ELSE 0 END) AS BIGINT),
  CAST(SUM(bytes) AS BIGINT)`+where+` GROUP BY 1 ORDER BY 1`, args...)
 	if err != nil {
 		return err
@@ -65,29 +65,12 @@ func (s *Service) activitySummary(ctx context.Context, out *Summary, where strin
 		return err
 	}
 
-	// Group edges at the same second so a stream ending at a new
-	// stream's start never adds to the concurrency peak.
-	nowTime := time.Now()
-	if s.opts.Now != nil {
-		nowTime = s.opts.Now()
-	}
-	now, until := nowTime.Unix(), out.Until.Unix()
-	period := fmt.Sprintf(`SELECT started,CASE WHEN ended=0 THEN %d WHEN ended>%d THEN %d ELSE ended END AS finish`,
-		min(now, until), until, until) + where
-	return s.db.QueryRowContext(ctx, `WITH period AS (`+period+`),
- edges AS (
-   SELECT started AS at,1 AS delta FROM period WHERE finish>started
-   UNION ALL
-   SELECT finish AS at,-1 AS delta FROM period WHERE finish>started
- ), counts AS (
-   SELECT SUM(SUM(delta)) OVER (ORDER BY at) AS active FROM edges GROUP BY at
- )
- SELECT CAST(COALESCE(MAX(active),0) AS BIGINT) FROM counts`, args...).Scan(&out.PeakStreams)
+	return nil
 }
 
 // catalogSummary starts with the indexed period of plays and joins catalogue
 // primary keys; old copy rows have no audio flag and count as direct stream.
-func (s *Service) catalogSummary(ctx context.Context, out *Summary, args []any) error {
+func (s *Service) catalogSummary(ctx context.Context, out *Summary, user int64) error {
 	// CROSS JOIN keeps SQLite's loop order anchored to the selected plays.
 	// Otherwise its episode-type index can lead it to scan the entire episode
 	// catalogue and then rescan plays for every episode, even for an empty day.
@@ -98,7 +81,8 @@ func (s *Service) catalogSummary(ctx context.Context, out *Summary, args []any) 
 		// index is still an episode scan for every selected play.
 		period += `NOT INDEXED `
 	}
-	const filter = ` WHERE t.key=p.rating_key AND p.channel_id='' AND p.started>=? AND p.started<? AND (?=0 OR p.user_id=?) AND (p.bytes>0 OR p.watched_ms>0) `
+	window, args := reportPredicate(out.Since, out.Until, user, "p.")
+	filter := ` WHERE t.key=p.rating_key AND p.channel_id='' AND ` + window
 	queries := []struct {
 		query string
 		dst   *[]Bucket

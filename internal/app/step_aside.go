@@ -43,6 +43,9 @@ func (a *App) plexStepAsideHeld() core.StepAsideHeld {
 // mediaServerFilter uses indexed membership with only the viewer's in-progress
 // titles as arguments, regardless of the connected servers' library sizes.
 func (a *App) mediaServerFilter(ctx context.Context, f core.Filter, stepAside *experience.StepAside, protocol core.Protocol) core.Filter {
+	if core.DiscoveryRulesWaived(ctx) {
+		return f
+	}
 	if rev := a.mediaServers.IndexRevision(); rev != 0 && stepAside.Active() {
 		f.StepAsideProtocol, f.StepAsideRevision = protocol, rev
 		f.StepAsideKeepKeys = stepAside.ProgressKeys(ctx, core.CatalogViewerID(ctx))

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -47,6 +48,7 @@ type Source struct {
 	ImageURL         core.ImageURLFunc
 	Palettes         *PaletteCache
 	Now              func() time.Time
+	DefaultLanguage  func() string
 	Variants         func(*core.Title, string) (*frontend.ArtworkImages, bool)
 	CachedVariants   func(*core.Title, string) (*frontend.ArtworkImages, bool)
 	Metadata         func(context.Context, frontend.ArtworkRequest, frontend.Image) frontend.Image
@@ -58,9 +60,10 @@ type Source struct {
 	LibraryLiveThumb func(context.Context, *core.Viewer, string, string) (string, error)
 	// PluginImage authorizes a plugin-named image (frontend.PluginImagePrefix)
 	// for viewer and returns the upstream URL to fetch.
-	PluginImage  func(context.Context, *core.Viewer, string, string) (string, error)
-	ViewerAvatar func(context.Context, *core.Viewer) ([]byte, string, error)
-	URLImages    interface {
+	PluginImage      func(context.Context, *core.Viewer, string, string) (string, error)
+	ViewerAvatar     func(context.Context, *core.Viewer) ([]byte, string, error)
+	PluginArtworkURL func(context.Context, core.LibraryID, string) ([]byte, string, error)
+	URLImages        interface {
 		GetUntrustedURL(context.Context, string) ([]byte, string, error)
 	}
 	Raster   frontend.SVGRasterizer
@@ -177,6 +180,7 @@ type frontendArtworkEntry struct {
 	discoveryKind                 string
 	discovery                     bool
 	remotePath                    string
+	pluginLibrary                 core.LibraryID
 	immutable                     bool
 	channel                       *livetv.Channel
 	programmePath, programmeTitle string
@@ -432,18 +436,40 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 				continue
 			}
 			path, _, _ := s.ArtPath(ctx, req, "art")
+			if validRemoteArtwork(selected.BackdropPath) {
+				path = selected.BackdropPath
+			}
 			var width, height int
 			if title != nil && a.CachedVariants != nil {
 				if variants, ready := a.CachedVariants(title, req.Device.Language); ready && variants != nil {
-					for _, file := range variants.Backdrops {
+					pref := selection.New(req.Device.Language, title.Language)
+					pin := ""
+					if selected.BackdropPinned {
+						pin = path
+					}
+					if !validRemoteArtwork(path) {
+						path = ""
+					}
+					path, _ = selection.Pick(pref, variants.Backdrops, pin, path, func(file core.ArtworkImageFile) (string, string, int) {
 						if !validRemoteArtwork(file.FilePath) || file.Width <= file.Height {
-							continue
+							return "", "", 0
 						}
-						if !validRemoteArtwork(path) || file.FilePath == path || (file.ISO639 != "" && file.ISO639 == title.Language) {
-							path, width, height = file.FilePath, file.Width, file.Height
-						}
-						if file.ISO639 != "" && file.ISO639 == title.Language {
+						return file.FilePath, file.ISO639, 0
+					})
+					for _, file := range variants.Backdrops {
+						if file.FilePath == path {
+							width, height = file.Width, file.Height
 							break
+						}
+					}
+					// Retain a usable landscape even if every candidate is in
+					// a different language and the title has no backdrop.
+					if path == "" {
+						for _, file := range variants.Backdrops {
+							if validRemoteArtwork(file.FilePath) && file.Width > file.Height {
+								path, width, height = file.FilePath, file.Width, file.Height
+								break
+							}
 						}
 					}
 				}
@@ -492,7 +518,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 			continue
 		}
 		if (err != nil || path == "") && !generated {
-			if p, ok := a.generatedPoster(title, virtualSeason, item.kind); ok {
+			if p, ok := a.generatedPoster(ctx, title, virtualSeason, item.kind); ok {
 				add(item.kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
 			}
 			continue
@@ -639,7 +665,7 @@ func (a Source) personalEntries(ctx context.Context, req frontend.ArtworkRequest
 		if a.LandscapeThumb && item.kind == frontend.ImageThumb {
 			continue
 		}
-		if p, ok := a.generatedPoster(title, nil, item.kind); ok {
+		if p, ok := a.generatedPoster(ctx, title, nil, item.kind); ok {
 			add(item.kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
 		}
 	}
@@ -700,9 +726,12 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 			Width:   entry.image.Width,
 			Height:  entry.image.Height,
 		}
+		entry.pluginLibrary = title.LibraryID
 		entries = append(entries, entry)
 	}
 	emittedPrimary := make(map[string]string, 6)
+	seenPoster := make(map[string]bool, 4)
+	var deferredGenerated []string
 	for _, item := range []struct{ kind, element string }{
 		{frontend.ImagePoster, "poster"},
 		{frontend.ImageThumb, "thumb"},
@@ -748,7 +777,7 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 			if title.LandscapeCard && frontend.ArtworkKindWanted(ctx, frontend.ImageThumb) {
 				path = raw.Path
 			} else {
-				path = firstNonEmptyPath(raw.Path, title.PosterPath, byKind[frontend.ImageThumb].Path, title.StillPath)
+				path = firstNonEmptyPath(raw.Path, title.PosterPath, byKind[frontend.ImageThumb].Path, title.ThumbPath, title.StillPath)
 				if raw.Path == "" {
 					raw = byKind[frontend.ImageThumb]
 				}
@@ -761,12 +790,12 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 					raw = byKind[frontend.ImageBackdrop]
 				}
 			} else if title.Type == core.TypeEpisode {
-				path = firstNonEmptyPath(raw.Path, title.StillPath, byKind[frontend.ImagePoster].Path, title.PosterPath)
+				path = firstNonEmptyPath(raw.Path, title.StillPath, title.ThumbPath, byKind[frontend.ImagePoster].Path, title.PosterPath)
 				if raw.Path == "" {
 					raw = byKind[frontend.ImagePoster]
 				}
 			} else {
-				path = firstNonEmptyPath(raw.Path, byKind[frontend.ImagePoster].Path, title.PosterPath)
+				path = firstNonEmptyPath(raw.Path, title.ThumbPath, byKind[frontend.ImagePoster].Path, title.PosterPath)
 				if raw.Path == "" {
 					raw = byKind[frontend.ImagePoster]
 				}
@@ -782,12 +811,13 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 			path = raw.Path
 		}
 		if path == "" {
-			if p, ok := a.generatedPoster(title, nil, item.kind); ok {
-				add(item.kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
-			}
+			deferredGenerated = append(deferredGenerated, item.kind)
 			continue
 		}
 		emittedPrimary[item.kind] = path
+		if item.kind == frontend.ImagePoster {
+			seenPoster[path] = true
+		}
 		add(item.kind, "plugin\x00"+item.element+"\x00"+path, frontendArtworkEntry{
 			image:      frontend.Image{Width: raw.Width, Height: raw.Height},
 			remotePath: path,
@@ -813,10 +843,32 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 		if emittedPrimary[kind] == p {
 			continue
 		}
+		if kind == frontend.ImagePoster {
+			seenPoster[p] = true
+		}
 		add(kind, "plugin-extra\x00"+kind+"\x00"+p, frontendArtworkEntry{
 			image:      frontend.Image{Width: img.Width, Height: img.Height},
 			remotePath: p,
 		})
+	}
+	// On-demand Cover Art Archive fallbacks are emitted only when serving
+	// plugin artwork (never on background metadata sweeps) and always after
+	// any stored plugin artwork, but before generated placeholder posters.
+	if req.PluginNetwork {
+		for _, caaURL := range title.CoverArtArchiveURLs() {
+			if seenPoster[caaURL] {
+				continue
+			}
+			seenPoster[caaURL] = true
+			add(frontend.ImagePoster, "plugin-caa\x00"+caaURL, frontendArtworkEntry{
+				remotePath: caaURL,
+			})
+		}
+	}
+	for _, kind := range deferredGenerated {
+		if p, ok := a.generatedPoster(ctx, title, nil, kind); ok {
+			add(kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
+		}
 	}
 	for _, portrait := range creditedPortraits(*title) {
 		add(frontend.ImagePerson, portrait.source, frontendArtworkEntry{
@@ -1116,8 +1168,8 @@ func (a Source) List(ctx context.Context, req frontend.ArtworkRequest) ([]fronte
 
 var _ frontend.Artwork = Source{}
 
-func (a Source) generatedPoster(t, virtualSeason *core.Title, kind string) (artwork.TitlePoster, bool) {
-	if a.Generated == nil || virtualSeason != nil || (kind != frontend.ImagePoster && kind != frontend.ImageThumb) {
+func (a Source) generatedPoster(ctx context.Context, t, virtualSeason *core.Title, kind string) (artwork.TitlePoster, bool) {
+	if a.Generated == nil || frontend.GeneratedArtworkSuppressed(ctx) || virtualSeason != nil || (kind != frontend.ImagePoster && kind != frontend.ImageThumb) {
 		return artwork.TitlePoster{}, false
 	}
 	return artwork.ForTitle(t)

@@ -31,35 +31,64 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	budget := min(s.m.opts.manifestWait, s.m.opts.segmentTimeout) / 2
 	timeout := s.m.opts.stallTimeout
 	now := time.Now()
+	age := now.Sub(r.started)
+	r.progressMu.Lock()
+	progress := r.progress
+	r.progressMu.Unlock()
+	// The subtitle track is staged before launch. Keep the startup grace
+	// for a text-burn encoder still consuming its input before frame 0.
+	readTimeout := timeout
+	if readTimeout <= 0 {
+		readTimeout = budget // DASH startup still runs with stall detection disabled.
+	}
+	burnPreload := r.textBurn && readTimeout > 0 && progress.Frame == 0 && r.produced == 0 &&
+		age < burnPreloadGrace && r.burnInput.flowing(now, r.started, readTimeout)
 	decodeFlowing := r.decodeCorruption != nil && timeout > 0 && r.decodeInput.flowing(now, timeout)
-	if s.isDASH() && !s.liveInput && !s.closed && s.cur == r && !r.finished && !r.stopped && !r.stalled && !r.paused && r.hw && !s.forceCPU && !s.inputFailed && r.produced == 0 && budget > 0 && time.Since(r.started) >= budget {
+	if s.isDASH() && !s.liveInput && !s.closed && s.cur == r && !r.finished && !r.stopped && !r.stalled && !r.paused && r.hw && !s.forceCPU && !s.inputFailed && r.produced == 0 && !burnPreload && budget > 0 && age >= budget {
 		select {
 		case <-r.proc.Done():
 			return
 		default:
 		}
 		err := fmt.Errorf("transcode: hardware DASH startup exceeded %s", budget)
-		r.progressMu.Lock()
-		frames := r.progress.Frame
-		r.progressMu.Unlock()
 		coolDownHardwareProcess(r.proc)
-		if frames == 0 && decodeFlowing && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
+		if progress.Frame == 0 && decodeFlowing && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
 			stop = r.proc
 			return
 		}
 		r.hardwareFailure = err.Error()
 		r.stalled = true
+		s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware DASH startup timed out")
 		s.log.Warn("hardware encoder failed; retrying", "run", r.seq, "segment", r.startSeg)
 		r.proc = failedProc{Process: r.proc, err: err}
 		stop = r.proc
 		return
 	}
-	if timeout <= 0 || (s.liveInput && r.decodeCorruption == nil) || s.closed || s.cur != r || r.finished || r.stopped || r.stalled {
+	liveVideoCopy := s.liveInput && !s.archiveInput && r.spec.Decision.VideoCopy && r.spec.Info.Video() != nil
+	if timeout <= 0 || (s.liveInput && !liveVideoCopy && r.decodeCorruption == nil) || s.closed || s.cur != r || r.finished || r.stopped || r.stalled {
 		return
 	}
-	r.progressMu.Lock()
-	progress := r.progress
-	r.progressMu.Unlock()
+	if liveVideoCopy {
+		// Audio and muxer progress can continue while live video stops. Wait
+		// for a positive frame counter before using it as a video clock.
+		if w.at.IsZero() || r.paused || progress.Frame <= 0 || progress.Frame != w.frame {
+			w.at, w.frame = now, progress.Frame
+			return
+		}
+		if now.Sub(w.at) >= timeout {
+			select {
+			case <-r.proc.Done():
+				return
+			default:
+			}
+			err := fmt.Errorf("live video made no progress for %s", timeout)
+			r.stalled = true
+			s.log.Warn("stalled live video; reconnecting", "run", r.seq, "segment", r.next(), "timeout", timeout)
+			r.proc = failedProc{Process: r.proc, err: err}
+			stop = r.proc
+		}
+		return
+	}
 	// A subtitle request waiting on this run is a client waiting too.
 	waiting := decodeFlowing || len(s.inflight) > 0 || s.subtitleDemandLocked(r.track) >= r.next()
 	if w.at.IsZero() || !waiting || r.paused || progress.Frame > w.frame || (!decodeFlowing && progress.OutTime > w.out) || r.produced > w.segments {
@@ -69,7 +98,7 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		w.segments = r.produced
 		return
 	}
-	if now.Sub(w.at) < timeout {
+	if burnPreload || now.Sub(w.at) < timeout {
 		return
 	}
 	select {
@@ -108,3 +137,7 @@ func (s *Session) takeStallRetry(now time.Time) bool {
 	s.stallRestarts = append(kept, now)
 	return true
 }
+
+// burnPreloadGrace caps how long a text-burn run may stay frameless while its
+// input is still being read.
+const burnPreloadGrace = 4 * time.Minute

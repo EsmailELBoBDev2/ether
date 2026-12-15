@@ -2,6 +2,9 @@ package identify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -186,16 +189,16 @@ func (ix *index) collectItems() []item {
 		case KindDisc:
 			add("disc\x00"+e.RelPath, e, 0, true, false)
 		case KindVideo, KindStrm:
-			stem := stemOf(baseOf(e.RelPath))
-			base, num, isPart := splitPart(stem)
-			if isPart && base != "" {
-				add("part\x00"+dirOf(e.RelPath)+"\x00"+strings.ToLower(base), e, num, false, true)
+			if key, num, ok := StackPart(e.RelPath); ok {
+				add("part\x00"+key, e, num, false, true)
 			} else {
 				add("one\x00"+e.RelPath, e, 0, false, false)
 			}
 		}
 	}
-	canStack := func(parts []partEntry) bool {
+	// Keep candidate groups with gaps or mixed kinds together so playback can
+	// withhold them until all parts are available.
+	canGroup := func(parts []partEntry) bool {
 		if len(parts) < 2 || parts[0].num != 1 {
 			return false
 		}
@@ -224,7 +227,7 @@ func (ix *index) collectItems() []item {
 			return g.parts[i].rel < g.parts[j].rel
 		})
 		if g.isPart && len(g.parts) > 1 {
-			if !canStack(g.parts) {
+			if !canGroup(g.parts) {
 				for _, p := range g.parts {
 					items = append(items, item{rel: p.rel, disc: g.disc, modTime: p.mt})
 				}
@@ -403,14 +406,36 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	p.Edition = parsed.Edition
 	p.Sidecars = ix.sidecarsFor(rel)
 
+	refresh := func(ids IDs, nfo nfoData, role string) bool {
+		if ix.opts.RefreshMatch == nil {
+			return true
+		}
+		data, _ := json.Marshal(struct {
+			Name        parsedName
+			IDs         IDs
+			NFO         nfoData
+			Role, Owner string
+		}{parsed, ids, nfo, role, p.ExtraOf})
+		p.MatchEvidence = fmt.Sprintf("%x", sha256.Sum256(data))
+		p.CompanionsOnly = !ix.opts.RefreshMatch(rel, p.MatchEvidence, p.ArrEvidence)
+		return !p.CompanionsOnly
+	}
+	arrMatch := func(arr ArrInfo) Proposal {
+		p.ArrEvidence = arr.Evidence()
+		if !refresh(IDs{}, nfoData{}, "") {
+			return p
+		}
+		return ix.arrProposal(p, arr, parsed, fc)
+	}
+
 	// 1. Arr: authoritative. Checked before extras and name-based rules so
 	// an Arr-managed film (e.g. "The Interview") is never misclassified.
 	if arr, ok := ix.opts.Arr[rel]; ok {
-		return ix.arrProposal(p, arr, parsed, fc), nil
+		return arrMatch(arr), nil
 	}
 	for _, part := range it.parts {
 		if arr, ok := ix.opts.Arr[part]; ok {
-			return ix.arrProposal(p, arr, parsed, fc), nil
+			return arrMatch(arr), nil
 		}
 	}
 
@@ -426,8 +451,11 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 		// folder, so extras are shared across editions of the title.
 		p.ExtraOf = fc.titleFolder
 		p.Confidence = 1
+		refresh(IDs{}, nfoData{}, extraType)
 		return p, nil
 	}
+
+	p.NeedsLook = parsed.InvalidEpisodeRange
 
 	// Kind from signals gathered so far.
 	if parsed.IsTV {
@@ -444,6 +472,9 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 		ids.merge(parseIDTags(fc.dirComps[i]))
 	}
 	if !ids.empty() {
+		if !refresh(ids, nfoData{}, "") {
+			return p, nil
+		}
 		p.Candidates = []Candidate{{IDs: ids, Title: parsed.Title, Year: parsed.Year, Kind: searchKind(parsed), Score: 1}}
 		p.Confidence, p.Source = 1, "tag"
 		ix.finishEpisodeNumbers(&p, parsed, ids)
@@ -452,11 +483,15 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	}
 
 	// 3. NFO.
-	if nd, ok := ix.nfoFor(it, fc, parsed); ok && nd.HasIDs {
+	nd, foundNFO := ix.nfoFor(it, fc, parsed)
+	if !refresh(IDs{}, nd, "") {
+		return p, nil
+	}
+	if foundNFO && nd.HasIDs {
 		if nd.Season >= 0 {
 			p.Season = nd.Season
 		}
-		if nd.Episode >= 0 && len(p.Episodes) == 0 {
+		if nd.Episode >= 0 && len(p.Episodes) == 0 && !parsed.InvalidEpisodeRange {
 			p.Episodes = []int{nd.Episode}
 			p.Kind = KindEpisode
 		}
@@ -477,7 +512,12 @@ func (ix *index) identifyItem(ctx context.Context, it item) (Proposal, error) {
 	// 4. Parse + scored search.
 	cands, err := ix.search(ctx, parsed)
 	if err != nil {
-		return Proposal{}, err
+		if ix.opts.OnMatchError == nil || ctx.Err() != nil {
+			return Proposal{}, err
+		}
+		ix.opts.OnMatchError(rel, err)
+		p.CompanionsOnly, p.RetryMatch = true, true
+		return p, nil
 	}
 	p.Candidates = cands
 	p.Source = "parse+search"
@@ -564,6 +604,9 @@ func (ix *index) arrProposal(p Proposal, info ArrInfo, parsed parsedName, fc fol
 			p.AirDate = arr.AirDate
 		}
 		ix.finishEpisodeNumbers(&p, parsed, arr.IDs)
+		if parsed.InvalidEpisodeRange && len(p.Episodes) == 0 && len(arr.Absolute) == 0 && arr.AirDate == "" {
+			p.NeedsLook = true
+		}
 	}
 	if !arr.IDs.empty() {
 		ck := "movie"
@@ -638,6 +681,7 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 			return nfoData{}, false
 		}
 		d := parseNFO(data)
+		d.Revision = fmt.Sprintf("%x", sha256.Sum256(data))
 		ix.nfoCache[rel] = d
 		return d, true
 	}
@@ -658,6 +702,7 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 		if rel, ok := find(dir, stemOf(baseOf(it.rel))+".nfo"); ok {
 			if d, ok := read(rel); ok && d.Root == "episodedetails" {
 				out.Season, out.Episode, out.Aired = d.Season, d.Episode, d.Aired
+				out.Revision = d.Revision
 				found = true
 			}
 		}
@@ -667,6 +712,7 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 			if rel, ok := find(d, "tvshow.nfo"); ok {
 				if nd, ok := read(rel); ok {
 					out.IDs.merge(nd.IDs)
+					out.Revision += nd.Revision
 					out.HasIDs = !out.IDs.empty()
 					found = true
 					break
@@ -692,4 +738,10 @@ func (ix *index) nfoFor(it item, fc folderContext, parsed parsedName) (nfoData, 
 		}
 	}
 	return nfoData{}, false
+}
+
+// TitleFolder returns the relative title folder according to the scanner's
+// season and extras directory conventions. A flat file returns an empty path.
+func TitleFolder(rel string) string {
+	return contextFor(rel, false).titleFolder
 }

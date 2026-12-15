@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -24,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/localmedia/scan"
 )
 
 var (
@@ -75,8 +77,17 @@ func personalFolderTitle(folder localmedia.PersonalFolder) core.Title {
 	return t
 }
 
+func personalPosterRevision(version scan.FileVersion) string {
+	key := version.Key
+	if key.IsZero() {
+		key = scan.FileKey{}
+	}
+	digest := sha256.Sum256(fmt.Appendf(nil, "%d/%d/%d/%d", version.Size, version.ModTime.UnixNano(), key.Volume, key.Index))
+	return fmt.Sprintf("%x", digest[:12])
+}
+
 func personalItemTitle(item localmedia.PersonalItem) core.Title {
-	stamp := fmt.Sprintf("%s%d/%d", frontend.PersonalPosterPrefix, item.FileID, item.ModTime.UnixNano())
+	stamp := fmt.Sprintf("%s%d/%s", frontend.PersonalPosterPrefix, item.FileID, personalPosterRevision(item.Version))
 	t := core.Title{
 		Key:        core.LocalKey(item.FileID),
 		Type:       core.TypeMovie,
@@ -309,8 +320,8 @@ func (a *App) readPersonalPoster(ctx context.Context, viewer *core.User, fileID 
 
 	var cacheDir, cachePath string
 	if a.opts.DataDir != "" {
-		cacheDir = filepath.Join(a.opts.DataDir, "cache", "personal-posters")
-		cachePath = filepath.Join(cacheDir, fmt.Sprintf("%d-%d.jpg", item.FileID, item.ModTime.UnixNano()))
+		cacheDir = filepath.Join(a.localCacheRoot(), "personal-posters")
+		cachePath = filepath.Join(cacheDir, fmt.Sprintf("%d-%s.jpg", item.FileID, personalPosterRevision(item.Version)))
 		if data, err := artwork.ReadCachedJPEG(cachePath); err == nil && len(data) > 0 {
 			return data, "image/jpeg", nil
 		}
@@ -324,19 +335,19 @@ func (a *App) readPersonalPoster(ctx context.Context, viewer *core.User, fileID 
 
 	kitimages.MarkNoStore(ctx)
 	if cachePath != "" {
-		a.kickPersonalPosterExtract(active, item.FileID, item.Duration, cacheDir, cachePath)
+		a.kickPersonalPosterExtract(active, item, cacheDir, cachePath)
 	}
 	return personalPosterPlaceholderJPEG(), "image/jpeg", nil
 }
 
-func (a *App) kickPersonalPosterExtract(viewer *core.User, fileID int64, duration time.Duration, cacheDir, cachePath string) {
+func (a *App) kickPersonalPosterExtract(viewer *core.User, item localmedia.PersonalItem, cacheDir, cachePath string) {
 	if _, loaded := personalPosterInFlight.LoadOrStore(cachePath, struct{}{}); loaded {
 		return
 	}
 	viewerCopy := *viewer
 	if !a.background.Start(func(bgCtx context.Context) {
 		defer personalPosterInFlight.Delete(cachePath)
-		a.extractPersonalPoster(bgCtx, &viewerCopy, fileID, duration, cacheDir, cachePath)
+		a.extractPersonalPoster(bgCtx, &viewerCopy, item, cacheDir, cachePath)
 	}) {
 		personalPosterInFlight.Delete(cachePath)
 	}
@@ -357,7 +368,7 @@ func (a *App) personalPosterFFmpegPath() string {
 	return p
 }
 
-func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, fileID int64, duration time.Duration, cacheDir, cachePath string) {
+func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, item localmedia.PersonalItem, cacheDir, cachePath string) {
 	if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 {
 		return
 	}
@@ -370,13 +381,17 @@ func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, file
 		return
 	}
 	vctx := core.WithCatalogViewer(ctx, viewer)
-	f, err := svc.OpenFile(vctx, fileID)
+	f, err := svc.OpenFile(vctx, item.FileID)
 	if err != nil {
 		return
 	}
 	_ = f.Close()
-	fullPath, _, _, err := svc.AbsolutePath(vctx, fileID)
-	if err != nil || fullPath == "" {
+	fullPath, root, file, err := svc.AbsolutePath(vctx, item.FileID)
+	if err != nil || file.MatchState != localmedia.StatePersonal || file.Unreadable || personalPosterRevision(file.Version()) != personalPosterRevision(item.Version) {
+		return
+	}
+	observed, err := scan.ObserveFileVersion(fullPath)
+	if err != nil || item.Version.Changed(observed) {
 		return
 	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
@@ -391,14 +406,24 @@ func (a *App) extractPersonalPoster(ctx context.Context, viewer *core.User, file
 	defer func() { _ = os.Remove(tmpPath) }()
 
 	seek := time.Duration(0)
-	if duration > 0 {
-		seek = min(duration/10, 5*time.Second)
+	if item.Duration > 0 {
+		seek = min(item.Duration/10, 5*time.Second)
 	}
 	if !runPersonalPosterFFmpeg(ctx, ffmpegPath, fullPath, tmpPath, seek) && seek > 0 {
 		if !runPersonalPosterFFmpeg(ctx, ffmpegPath, fullPath, tmpPath, 0) {
 			return
 		}
 	} else if st, err := os.Stat(tmpPath); err != nil || st.Size() == 0 {
+		return
+	}
+	currentPath, currentRoot, current, err := svc.AbsolutePath(vctx, item.FileID)
+	if err != nil || currentPath != fullPath || currentRoot.ID != root.ID || currentRoot.DeviceID != root.DeviceID ||
+		current.MatchState != localmedia.StatePersonal || current.Unreadable ||
+		personalPosterRevision(current.Version()) != personalPosterRevision(item.Version) {
+		return
+	}
+	after, err := scan.ObserveFileVersion(currentPath)
+	if err != nil || observed.Changed(after) {
 		return
 	}
 	_ = artwork.PublishCachedJPEG(tmpPath, cachePath)

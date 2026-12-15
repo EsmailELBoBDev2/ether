@@ -4,6 +4,7 @@
  * the tests; never shipped.
  */
 import {
+  NOT_MEDIA_FILE_REASON,
   normalizeInfoHash,
   type BlockEntry,
   type ChildTitle,
@@ -28,6 +29,28 @@ const fail = (status: number, code: string, message: string): Reply => ({
 
 const PROFILES = ["4K", "1080p", "720p"];
 const MAX_NZB_UPLOAD_BYTES = 64 * 1024 * 1024;
+
+// Mock counterpart to releasename.IsExecutable for the release-name preview.
+const executableVolume = String.raw`(?:par2?|vol(?:ume)?[ ._-]*\d+(?:[+-]\d+)?|part[ ._-]*\d+|\d{3,4})`;
+const executableFilename = new RegExp(
+  String.raw`\.(exe|scr|bat|cmd|com|msi|lnk|vbs|js|jar|apk|ps1|pif|hta)` +
+    String.raw`(?:[ ._\t-]+${executableVolume}|\s*\((?:${executableVolume}|\d+/\d+)\)` +
+    String.raw`|[ ._\t-]+(?:password(?:[ ._-]*protected|ed)?|pass|pwd)(?:\s*[:=]\s*\S+)?` +
+    String.raw`|\s*(?:\{\{[^{}]+\}\}|\((?:password(?:ed)?|pass|pwd)\b[^()]*\)|\[[^\]]+\]))*$`,
+  "i",
+);
+
+const mediaExtension =
+  /\.(?:mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|mts|webm|mpg|mpeg|vob|divx|flv|ogm|asf|3gp|iso|rar|zip|7z|flac|mp3|m4a|m4b|aac|ogg|opus|wav|epub|mobi|azw3|cbz|cbr|pdf)$/i;
+
+function isExecutableReleaseName(name: string): boolean {
+  const clean = name.trim().replace(/[ ._'"-]+$/, "");
+  const match = executableFilename.exec(clean);
+  return Boolean(
+    match &&
+    (!/^(com|js|bat|jar)$/i.test(match[1]!) || mediaExtension.test(clean.slice(0, match.index))),
+  );
+}
 
 interface Variant {
   suffix: string;
@@ -153,11 +176,12 @@ function draftMatch(
 }
 
 function judgeDraft(name: string, index: number, rules: RuleDraft[]): ConsoleRelease {
+  const executable = isExecutableReleaseName(name);
   const explanations = [];
   let rejected = false;
   let unknown = false;
   let fallback = 0;
-  for (const rule of rules) {
+  for (const rule of executable ? [] : rules) {
     if (rule.disabled) continue;
     const conds = rule.conditions ?? [];
     let state: "match" | "miss" | "unknown" = rule.match === "any" ? "miss" : "match";
@@ -199,12 +223,16 @@ function judgeDraft(name: string, index: number, rules: RuleDraft[]): ConsoleRel
     },
     score: 0,
     formatScore: 0,
-    rejected,
-    reason: rejected
-      ? explanations.find((e) => e.outcome === "exclude" || e.outcome === "unknown")?.name
-      : undefined,
-    rank: rejected ? 0 : 1,
-    preferences: { rejected, unknown, fallback, preferences: [], explanations },
+    rejected: executable || rejected,
+    reason: executable
+      ? NOT_MEDIA_FILE_REASON
+      : rejected
+        ? explanations.find((e) => e.outcome === "exclude" || e.outcome === "unknown")?.name
+        : undefined,
+    rank: executable || rejected ? 0 : 1,
+    preferences: executable
+      ? undefined
+      : { rejected, unknown, fallback, preferences: [], explanations },
   };
 }
 
@@ -446,6 +474,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
       (info.dolbyVision ? 10 : 0) +
       (rel.indexer === "Library" ? 10 : 0) +
       Math.min(9, Math.log10((rel.grabs ?? 0) + 1) * 3);
+    if (isExecutableReleaseName(rel.name)) return { reason: NOT_MEDIA_FILE_REASON, score };
     if (blocks.has(rel.id)) return { reason: "marked bad", score };
     if (info.stereo3d) return { reason: "3D copies require Play Version", score };
     if (info.source === "cam") return { reason: "cam not allowed", score };
@@ -455,6 +484,31 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
     if (profile === "download" && info.audioCodec === "dtshd")
       return { reason: "size too large for runtime", score };
     return { score };
+  }
+
+  function releaseHealth(id: string): HealthResult | undefined {
+    const check = checks.get(id);
+    if (check) return check;
+    const rel = releases.get(id)?.rel;
+    if (rel && isExecutableReleaseName(rel.name)) {
+      return {
+        releaseId: id,
+        checkedAt: "",
+        healthy: false,
+        source: "rejected",
+        reason: NOT_MEDIA_FILE_REASON,
+      };
+    }
+    const blocked = blocks.get(id);
+    if (blocked) {
+      return {
+        releaseId: id,
+        checkedAt: "",
+        healthy: false,
+        source: "blocked",
+        reason: blocked.reason,
+      };
+    }
   }
 
   function search(key: string, profile: string): Reply {
@@ -474,8 +528,10 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
       const j = judge(rel, name === "download" ? "1080p" : name);
       const pinned = rel.id === pinUsable;
       const titleBlocked = scoped?.has(rel.id);
-      const rejected = Boolean(titleBlocked) || (!pinned && Boolean(j.reason));
-      const check = checks.get(rel.id);
+      const rejected =
+        j.reason === NOT_MEDIA_FILE_REASON ||
+        Boolean(titleBlocked) ||
+        (!pinned && Boolean(j.reason || blocks.has(rel.id)));
       return {
         release: { ...rel, score: j.score },
         score: j.score,
@@ -487,9 +543,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
         blocked: blocks.has(rel.id),
         titleBlocked,
         blockReason: blocks.get(rel.id)?.reason,
-        health: blocks.has(rel.id)
-          ? { releaseId: rel.id, checkedAt: "", healthy: false, source: "blocked" as const }
-          : (check ?? null),
+        health: releaseHealth(rel.id) ?? null,
       };
     });
     const accepted = rows
@@ -573,16 +627,18 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
       for (const rel of allRels) {
         const j = judge(rel, name === "download" ? "1080p" : name);
         const pinned = rel.id === pin?.release.id;
-        const rejected = !pinned && Boolean(j.reason);
-        if (rejected && !pinned) continue;
+        const executable = j.reason === NOT_MEDIA_FILE_REASON;
+        const rejected = executable || (!pinned && Boolean(j.reason));
+        if (rejected && !executable) continue;
         rows.push({
           release: { ...rel, score: j.score },
           score: j.score,
           formatScore: rel.info.atmos ? 25 : 0,
           rejected,
-          reason: rejected ? "marked bad" : undefined,
+          reason: rejected ? j.reason : undefined,
           pinned,
           blocked: blocks.has(rel.id),
+          health: releaseHealth(rel.id) ?? null,
         });
       }
       rows.sort(
@@ -590,7 +646,8 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
           Number(b.release.id === pinUsable) - Number(a.release.id === pinUsable) ||
           b.score - a.score,
       );
-      rows.forEach((r, rankIdx) => {
+      const accepted = rows.filter((row) => !row.rejected);
+      accepted.forEach((r, rankIdx) => {
         r.rank = rankIdx + 1;
         r.winner = rankIdx === 0;
       });
@@ -602,7 +659,7 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
         season: s,
         episode: epNum,
         title: `Chapter ${epNum}`,
-        winner: rows[0]?.release.id,
+        winner: accepted[0]?.release.id,
         pin,
         releases: rows,
       };
@@ -765,7 +822,16 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
         });
       }
       if (i === 1) block(rels[1]!.id, "health: missing articles", false);
-      if (i === 2) block(rels[2]!.id, "Wrong audio language", true);
+      if (i === 2) {
+        const releaseId = rels[2]!.id;
+        checks.set(releaseId, {
+          releaseId,
+          checkedAt: new Date(Date.now() - 3600000).toISOString(),
+          healthy: true,
+          source: "check",
+        });
+        block(releaseId, "Wrong audio language", true);
+      }
       const winner = i === 0 ? rels[2]! : rels[1]!;
       const qualityFallback = i === 4;
       const reused = i === 2;
@@ -928,6 +994,9 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
             "unknown_release",
             "release is not among recent search results; search again",
           );
+        const health = releaseHealth(known.rel.id);
+        if (health?.source === "rejected")
+          return ok({ ...health, checkedAt: new Date().toISOString() });
         const unavailable = Boolean(known.rel.infoHash?.startsWith("dead"));
         const healthy = !unavailable && !/YTS/.test(known.rel.name);
         const res: HealthResult = {
@@ -1075,7 +1144,8 @@ export function createReleaseConsoleMock(catalog: FakeTitle[], screenFitDemo = f
               (!q.get("key") || e.titleKey === q.get("key")) &&
               (!needle || `${e.name ?? ""} ${e.titleName ?? ""}`.toLowerCase().includes(needle)),
           )
-          .sort((a, b2) => b2.updatedAt.localeCompare(a.updatedAt));
+          .sort((a, b2) => b2.updatedAt.localeCompare(a.updatedAt))
+          .map((entry) => ({ ...entry, health: releaseHealth(entry.releaseId) }));
         return ok({ items, total: items.length });
       }
       case "POST /bad-release":

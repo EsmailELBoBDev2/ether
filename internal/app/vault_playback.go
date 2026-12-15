@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
 	"github.com/braedonsaunders/ether/internal/stream"
@@ -88,6 +89,12 @@ func (a *App) vaultStreamOptions(cfg config.Config) stream.Options {
 
 func (a *App) checkReleaseResolution(ctx context.Context, res *core.Resolution) error {
 	r := res.Release
+	if strings.HasPrefix(r.GUID, localmedia.GUIDPrefix) {
+		if svc := a.localMediaService(); svc != nil {
+			return svc.CheckPlaybackRelease(ctx, r)
+		}
+		return core.ErrSourceUnavailable
+	}
 	if core.IsOwnerPinnedRelease(ctx, r.ID) || a.releaseHealth == nil || (r.Protocol != "" && r.Protocol != core.ProtocolUsenet) || debrid.IsPayload(res.NZB) {
 		return nil
 	}
@@ -110,13 +117,17 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 			var evidence *core.ReleaseEvidence
 			ctx, evidence = core.WithReleaseEvidence(ctx)
 			defer func() {
-				a.releaseHealth.Observe(ctx, r, nil, observationData, evidence, resultErr, src != nil, true, !res.HealthVerified || resultErr != nil)
+				a.releaseHealth.ObserveOpen(ctx, r, observationData, evidence, resultErr, src != nil, res.HealthVerified, res.StagedHealth)
 			}()
 		}
 	}
 	backend := playbackEngine(a)
 	fallback := func() (core.MediaSource, error) {
+		observationData = res.NZB
 		src, err := backend.Open(ctx, res.Release.ID, res.NZB)
+		if errors.Is(err, localmedia.ErrRootOffline) {
+			return src, core.ErrLocalRootOffline
+		}
 		if err != nil {
 			return src, err
 		}
@@ -192,9 +203,18 @@ func (a *App) openVaultResolution(ctx context.Context, res *core.Resolution) (sr
 		}
 		if bytes.Equal(target, rec.XML) {
 			target = nil // a pack with one playable unit stays whole
+		} else {
+			selected := *res
+			selected.NZB = target
+			if err := a.checkReleaseResolution(ctx, &selected); err != nil {
+				return nil, err
+			}
 		}
 	} else if !bytes.Equal(res.NZB, rec.XML) {
 		target = res.NZB
+	}
+	if len(target) > 0 {
+		observationData = target
 	}
 	src, err = a.engine.OpenRecordAlias(ctx, r.ID, vaultStreamPrefix+string(key), &copyRec, target)
 	if errors.Is(err, stream.ErrInvalidNZB) && len(target) > 0 {

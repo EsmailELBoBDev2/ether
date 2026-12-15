@@ -146,8 +146,8 @@ func (s *lazyStreams) IssueLineup(ctx context.Context, credential string, req fr
 }
 
 func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req frontend.PlanRequest, stable bool, output *frontend.StreamRequest, lineup, activeReuse bool) (string, error) {
-	// A lazy stream opens when a player fetches it (a HEAD probe or a file
-	// copy fetches it too), never as a viewer's Play.
+	// Issuing a link does not start playback. Classify the eventual media
+	// request when it arrives, after validating the grant.
 	req.Intent.ViewerPlay = false
 	if req.Protocol != s.protocol || req.Device.ID == "" || req.Viewer == nil || req.Intent.Hints != nil || (!lineup && (req.Item == 0) == (req.Channel == "")) || (stable && req.Channel != "") {
 		return "", core.ErrUnauthorized
@@ -243,7 +243,12 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 		}
 		return "/sessions/lazy/" + ticket + "/file", nil
 	}
-	if err := s.persistLazy(ctx, token, ref, viewer.ID, req, string(data), now, expires, stable, activeReuse, false); err != nil {
+	if s.queuesLazy() {
+		err = s.queueLazy(ctx, lazyWrite{surface: s, token: token, reference: ref, viewer: viewer.ID, request: req, raw: string(data), at: now, expires: expires, stable: stable, activeReuse: activeReuse})
+	} else {
+		err = s.persistLazy(ctx, token, ref, viewer.ID, req, string(data), now, expires, stable, activeReuse, false, "")
+	}
+	if err != nil {
 		return "", err
 	}
 	if stable {
@@ -267,7 +272,7 @@ func (s *lazyStreams) issueOutput(ctx context.Context, credential string, req fr
 }
 
 // persistLazy reserves capability capacity on issuance or first redemption.
-func (s *lazyStreams) persistLazy(ctx context.Context, token, ref string, viewerID int64, req frontend.PlanRequest, data string, now, expires time.Time, stable, activeReuse, redeem bool) error {
+func (s *lazyStreams) persistLazy(ctx context.Context, token, ref string, viewerID int64, req frontend.PlanRequest, data string, now, expires time.Time, stable, activeReuse, redeem bool, retireHash string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -297,6 +302,17 @@ func (s *lazyStreams) persistLazy(ctx context.Context, token, ref string, viewer
 	}
 	if present == 0 {
 		header := capability.Header{HeaderScope: capability.HeaderScope{Namespace: "lazy-stream", ViewerID: viewerID, Surface: string(s.protocol)}, Digest: lazyHash(token), ExpiresMillis: expires.UnixMilli()}
+		if retireHash != "" {
+			unlock, idle := s.broker.lockIdleWebDAV(retireHash)
+			if !idle {
+				return context.DeadlineExceeded
+			}
+			defer unlock()
+			defer tx.Rollback()
+			if err := retireWebDAVCapability(ctx, tx, header.HeaderScope, retireHash); err != nil {
+				return err
+			}
+		}
 		if s.protocol == "webdav" {
 			// The domain quota counts all surfaces together. Check it before
 			// inserting, since a PostgreSQL trigger error aborts the transaction.
@@ -543,7 +559,15 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	redeem := false
 	ticketed := s.directTickets != nil && !lineup && tail == "file" && strings.HasPrefix(token, lazyDirectPrefix)
-	if ticketed {
+	var queued lazyWrite
+	var pending bool
+	if s.broker.lazyWrites != nil {
+		queued, pending = s.broker.lazyWrites.Pending(hash)
+		pending = pending && queued.surface.protocol == s.protocol && s.broker.deps.Now().Before(queued.expires)
+	}
+	if pending {
+		viewerID, reference, raw, expires = queued.viewer, queued.reference, queued.raw, queued.expires.UnixMilli()
+	} else if ticketed {
 		ticket, openErr := s.openDirectTicket(token)
 		if openErr == nil {
 			viewerID, reference, raw, expires = ticket.Viewer, ticket.Reference, string(ticket.Request), ticket.Expires
@@ -717,7 +741,12 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		if err := s.persistLazy(ctx, token, reference, viewerID, req, raw, now, time.UnixMilli(expires), false, false, true); err != nil {
+		if s.queuesLazy() {
+			err = s.queueLazy(ctx, lazyWrite{surface: s, token: token, reference: reference, viewer: viewerID, request: req, raw: raw, at: now, expires: time.UnixMilli(expires)})
+		} else {
+			err = s.persistLazy(ctx, token, reference, viewerID, req, raw, now, time.UnixMilli(expires), false, false, true, "")
+		}
+		if err != nil {
 			markViewerCapacity(w, err)
 			http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 			return
@@ -752,6 +781,10 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { unlock() }()
+	if s.protocol == "webdav" && s.pendingWebDAVRetirement(hash) {
+		http.NotFound(w, r)
+		return
+	}
 	if s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
 		http.NotFound(w, r)
 		return
@@ -836,6 +869,11 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			planCtx = core.WithPlaybackDelivery(ctx)
 		}
+		// Only media GETs from player surfaces can start a Play here. This
+		// covers Stremio's native file and web HLS paths and MediaBrowser's
+		// lazy and static stream routes. Link issuance and HEAD are probes.
+		req.Intent.ViewerPlay = r.Method == http.MethodGet && req.Item != 0 &&
+			(s.protocol == "stremio" || s.protocol == "jellyfin" || s.protocol == "emby")
 		plan, err := s.broker.Plan(planCtx, req)
 		if err != nil {
 			s.writePlaybackError(w, r, err)
@@ -898,7 +936,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	renewBinding := s.renewActiveBinding
-	if format == frontend.StreamHLS {
+	if format == frontend.StreamHLS || s.queuesLazy() {
 		renewBinding = s.renewBindingIfDue
 	}
 	renew := func(ctx context.Context) error {
@@ -916,10 +954,6 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if reserved {
-		s.broker.releaseLazyCleanup()
-		reserved = false
-	}
 	if fileHead && !req.Caps.StaticRead {
 		s.serveFileHead(w, r, path)
 		return
@@ -930,6 +964,9 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	unregister, ok := s.broker.registerLazyTransfer(binding, id, cancelStream)
 	if !ok {
 		cancelStream()
+		if opened && s.discardOpened(ctx, access, id) {
+			reserved = false // retry worker owns the reservation
+		}
 		http.NotFound(w, r)
 		return
 	}
@@ -944,13 +981,22 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	endFlight, flightErr := s.broker.beginLazyFlight(ctx, id, s.db, sourceHeader, targetHeader)
 	if flightErr != nil {
 		cancelStream()
-		if !errors.Is(flightErr, errTransferCommitUnknown) && s.broker.deps.OnEventError != nil {
-			s.broker.deps.OnEventError(flightErr)
+		if !errors.Is(flightErr, errTransferCommitUnknown) {
+			if opened && s.discardOpened(ctx, access, id) {
+				reserved = false // retry worker owns the reservation
+			}
+			if s.broker.deps.OnEventError != nil {
+				s.broker.deps.OnEventError(flightErr)
+			}
 		}
 		http.Error(w, "playback unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	defer endFlight()
+	if reserved {
+		s.broker.releaseLazyCleanup()
+		reserved = false
+	}
 	done := make(chan struct{})
 	heartbeatOwned = false
 	go func() {
@@ -1238,6 +1284,31 @@ func (s *lazyStreams) renewActiveBinding(ctx context.Context, hash, binding, ref
 	if !until.After(now) {
 		return core.ErrUnauthorized
 	}
+	if s.queuesLazy() {
+		if pending, ok := s.broker.lazyWrites.Pending(hash); ok && pending.reference == reference && pending.viewer == viewerID {
+			// The pending admission already carries its full initial lifetime.
+			return nil
+		}
+		var current bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM capability_headers WHERE namespace='lazy-stream' AND digest=? AND viewer_id=? AND surface=? AND expires>?)`,
+			hash, viewerID, string(s.protocol), now.UnixMilli()).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return core.ErrUnauthorized
+		}
+		if !s.broker.deliveryWrites.Enqueue("lazy-renew/"+hash, func(ctx context.Context) error {
+			return s.persistActiveBinding(ctx, hash, binding, reference, viewerID, sessionID, now, until)
+		}) {
+			return core.ErrNotAvailable
+		}
+		s.cacheBindingRenewal(binding, sessionID, now, until, false)
+		return nil
+	}
+	return s.persistActiveBinding(ctx, hash, binding, reference, viewerID, sessionID, now, until)
+}
+
+func (s *lazyStreams) persistActiveBinding(ctx context.Context, hash, binding, reference string, viewerID int64, sessionID string, now, until time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1259,14 +1330,23 @@ func (s *lazyStreams) renewActiveBinding(ctx context.Context, hash, binding, ref
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.cacheBindingRenewal(binding, sessionID, now, until, true)
+	return nil
+}
+
+func (s *lazyStreams) cacheBindingRenewal(binding, sessionID string, now, until time.Time, saved bool) {
 	s.broker.mu.Lock()
+	defer s.broker.mu.Unlock()
 	if entry, ok := s.broker.lazySessions[binding]; ok && entry.id == sessionID {
-		entry.expires = until.UnixMilli()
-		entry.renewAfter = now.Add(min(time.Minute, until.Sub(now)/3))
+		if saved {
+			entry.expires = max(entry.expires, until.UnixMilli())
+		}
+		next := now.Add(min(time.Minute, until.Sub(now)/3))
+		if next.After(entry.renewAfter) {
+			entry.renewAfter = next
+		}
 		s.broker.lazySessions[binding] = entry
 	}
-	s.broker.mu.Unlock()
-	return nil
 }
 
 func (s *lazyStreams) bindingRenewalDue(binding, id string) bool {

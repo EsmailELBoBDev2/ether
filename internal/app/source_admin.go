@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 	"time"
@@ -73,14 +75,13 @@ func (a *App) verifySourceOwner(ctx context.Context, credential string) error {
 	return nil
 }
 
-func (a *App) buildSourceAdmin() error {
-	p := a.deployment
-	if p == nil || !p.settings.Roles.Has(config.RoleSource) {
-		return nil
+func (a *App) newSourceAdminHandler(p *deploymentRuntime, guard *nodewire.Guard) (http.Handler, error) {
+	if p == nil || !p.settings.Roles.Has(config.RoleSource) || guard == nil {
+		return nil, nil
 	}
 	self := a.cluster.Self()
 	local := nodewire.Identity{Cluster: a.cfg.Get().Server.MachineIdentifier, NodeID: self.ID, Boot: self.Incarnation}
-	handler, err := sourceadmin.NewHandler(sourceadmin.Options{Guard: p.guard, Local: local, Timeout: 20 * time.Second, VerifyOwner: a.verifySourceOwner, Authorize: func(ctx context.Context, caller, owner nodewire.Identity, q sourceadmin.Request) error {
+	return sourceadmin.NewHandler(sourceadmin.Options{Guard: guard, Local: local, Timeout: 20 * time.Second, VerifyOwner: a.verifySourceOwner, Authorize: func(ctx context.Context, caller, owner nodewire.Identity, q sourceadmin.Request) error {
 		if owner != local || a.privateMemberRole(ctx, caller, config.RoleServer) != nil || a.privateMemberRole(ctx, owner, config.RoleSource) != nil {
 			return sourceadmin.ErrDenied
 		}
@@ -91,10 +92,20 @@ func (a *App) buildSourceAdmin() error {
 		}
 		return a.authorizeSourceResource(q)
 	}, Services: a.sourceAdminServices()})
+}
+
+func (a *App) buildSourceAdmin() error {
+	p := a.deployment
+	if p == nil || !p.settings.Roles.Has(config.RoleSource) {
+		return nil
+	}
+	handler, err := a.newSourceAdminHandler(p, p.getGuard())
 	if err != nil {
 		return err
 	}
+	p.mu.Lock()
 	p.sourceAdmin = handler
+	p.mu.Unlock()
 	return nil
 }
 func (a *App) authorizeSourceResource(q sourceadmin.Request) error {
@@ -139,6 +150,58 @@ func sourceState(state string) sourceadmin.Status {
 		return sourceadmin.Unknown
 	}
 }
+
+// Legacy indexers can lack configured IDs. Match their unique names without
+// sending display labels or endpoint-derived names over the private wire.
+func legacyIndexerNameKey(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
+}
+
+func indexerStatusLabels(configured []config.Indexer) (byID, byLegacyKey map[string]string) {
+	byID = make(map[string]string, len(configured))
+	byLegacyKey = make(map[string]string)
+	nameCounts := make(map[string]int, len(configured))
+	for _, ix := range configured {
+		nameCounts[ix.Name]++
+		if ix.ID != "" {
+			label := ix.Name
+			if label == "" {
+				label = ix.ID
+			}
+			byID[ix.ID] = label
+		}
+	}
+	for _, ix := range configured {
+		if ix.ID == "" && ix.Name != "" && nameCounts[ix.Name] == 1 {
+			byLegacyKey[legacyIndexerNameKey(ix.Name)] = ix.Name
+		}
+	}
+	return byID, byLegacyKey
+}
+
+func indexerSnapshot(configured []config.Indexer, remaining []core.IndexerStatus, limit int) []sourceadmin.Indexer {
+	byID, byLegacyKey := indexerStatusLabels(configured)
+	var out []sourceadmin.Indexer
+	for _, ix := range remaining {
+		if len(out) == limit {
+			break
+		}
+		var legacyKey string
+		if ix.ID == "" {
+			legacyKey = legacyIndexerNameKey(ix.Indexer)
+			if _, ok := byLegacyKey[legacyKey]; !ok {
+				continue
+			}
+		} else if _, ok := byID[ix.ID]; !ok {
+			continue
+		}
+		ix.Indexer = ""
+		out = append(out, sourceadmin.Indexer{IndexerStatus: ix, LegacyNameKey: legacyKey})
+	}
+	return out
+}
+
 func (a *App) sourceAdminServices() sourceadmin.Services {
 	s := sourceadmin.Services{}
 	if a.fetcher != nil && a.indexers != nil && a.cache != nil && a.engine != nil {
@@ -157,14 +220,7 @@ func (a *App) sourceAdminServices() sourceadmin.Services {
 			if err != nil {
 				return d, err
 			}
-			for _, ix := range remaining {
-				for slot, v := range cfg.Indexers {
-					if (ix.Indexer == v.ID || v.ID == "" && ix.Indexer == v.Name) && len(d.Indexers) < limit {
-						d.Indexers = append(d.Indexers, sourceadmin.Indexer{Slot: slot, HitsUsed: ix.HitsUsed, HitsRemaining: ix.HitsRemaining, GrabsUsed: ix.GrabsUsed, GrabsRemaining: ix.GrabsRemaining, RetryAt: ix.RetryAt, PausedUntil: ix.PausedUntil, MissingDefinition: ix.MissingDefinition, Enabled: ix.Enabled, Torrent: ix.Torrent})
-						break
-					}
-				}
-			}
+			d.Indexers = indexerSnapshot(cfg.Indexers, remaining, limit)
 			used, budget := a.cache.Usage()
 			stats := a.engine.Stats()
 			d.Cache = &sourceadmin.Cache{Used: used, Budget: budget, Hits: stats.CacheHits, HotBytes: stats.HotBytes}
@@ -298,6 +354,10 @@ func (a *App) callSourceAdmin(ctx context.Context, q sourceadmin.Request) (sourc
 	if p == nil {
 		return sourceadmin.Response{}, sourceadmin.ErrUnsupported
 	}
+	guard := p.getGuard()
+	if guard == nil {
+		return sourceadmin.Response{}, sourceadmin.ErrUnavailable
+	}
 	credential, _ := ctx.Value(sourceOwnerKey{}).(sourceOwnerCredential)
 	if credential.value == "" {
 		return sourceadmin.Response{}, sourceadmin.ErrDenied
@@ -326,7 +386,7 @@ func (a *App) callSourceAdmin(ctx context.Context, q sourceadmin.Request) (sourc
 	if err != nil {
 		return sourceadmin.Response{}, err
 	}
-	client, err := sourceadmin.NewClient(sourceadmin.ClientOptions{Guard: p.guard, Peer: peer, Endpoint: endpoint, Timeout: 20 * time.Second, Authorize: func(ctx context.Context, id nodewire.Identity, _ sourceadmin.Request) error {
+	client, err := sourceadmin.NewClient(sourceadmin.ClientOptions{Guard: guard, Peer: peer, Endpoint: endpoint, Timeout: 20 * time.Second, Authorize: func(ctx context.Context, id nodewire.Identity, _ sourceadmin.Request) error {
 		self := a.cluster.Self()
 		if a.privateMemberRole(ctx, nodewire.Identity{Cluster: peer.Cluster, NodeID: self.ID, Boot: self.Incarnation}, config.RoleServer) != nil {
 			return sourceadmin.ErrDenied

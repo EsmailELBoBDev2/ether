@@ -163,12 +163,21 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 		m.Tagline = localized.Tagline
 	}
 	if d.OverviewTranslate != nil && pr.Language != "" {
-		if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, allowTranslation); ok {
-			if summary != "" {
-				m.Summary = summary
-			}
-			if tagline != "" {
-				m.Tagline = tagline
+		description := t
+		if localized != nil {
+			description = localized
+		}
+		lang := frontend.NormalizeLanguage(pr.Language)
+		summaryLocalized := lang != "" && lang == frontend.NormalizeLanguage(description.SummaryLanguage)
+		taglineLocalized := lang != "" && lang == frontend.NormalizeLanguage(description.TaglineLanguage)
+		if (!summaryLocalized && t.Summary != "") || (!taglineLocalized && t.Tagline != "") {
+			if summary, tagline, ok := d.OverviewTranslate(ctx, t, pr.Language, allowTranslation); ok {
+				if summary != "" && !summaryLocalized {
+					m.Summary = summary
+				}
+				if tagline != "" && !taglineLocalized {
+					m.Tagline = tagline
+				}
 			}
 		}
 	}
@@ -416,6 +425,14 @@ func (s *Server) serveDiscoveryPoster(w http.ResponseWriter, r *http.Request, k 
 		return
 	}
 	width, height := photoDimensions(r)
+	if kind == "poster" && t.Type != frontend.TypeEpisode {
+		if width > 0 || height > 0 {
+			// The photo transform owns the final fit. Give it the catalogue
+			// source instead of a JPEG already scaled to the render bucket.
+			ctx = kitimages.WithRasterFit(ctx)
+		}
+		r = r.WithContext(context.WithValue(ctx, posterPhotoKey{}, discoveryPosterPhoto))
+	}
 	var data []byte
 	var ct string
 	if kind == "backdrop" && (width > 1280 || width == 0 && height > 0) {

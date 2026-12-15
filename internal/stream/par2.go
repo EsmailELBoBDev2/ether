@@ -36,14 +36,17 @@ const (
 	maxPar2Parts = 16
 )
 
-// par2State is a release's PAR2 index, loaded at most once per index file.
+// par2State keeps independent outcomes for the bounded set of files tried.
 type par2State struct {
-	mu      sync.Mutex
-	done    bool
-	set     *par2.Set
-	file    *postedFile // the file the settled attempt read
-	wait    chan struct{}
-	skipped bool // an oversize index was noted
+	mu       sync.Mutex
+	set      *par2.Set // index published for ordinary naming and verification
+	attempts map[*postedFile]par2Attempt
+	skipped  bool
+}
+
+type par2Attempt struct {
+	set  *par2.Set
+	wait chan struct{}
 }
 
 // par2IndexFile returns the release's PAR2 index file if it exists and is
@@ -96,34 +99,50 @@ func (r *release) par2Ready() *par2.Set {
 // returns nil when the file is unusable. A settled result is kept; a load
 // cut short by ctx or a transient fetch error is retried by the next caller.
 func (r *release) loadPar2(ctx context.Context, prio core.Priority, fo fetchOpts, pf *postedFile) *par2.Set {
+	set := r.loadPar2Candidate(ctx, prio, fo, pf)
+	if set != nil {
+		r.p2.mu.Lock()
+		r.p2.set = set
+		r.p2.mu.Unlock()
+	}
+	return set
+}
+
+func (r *release) loadPar2Candidate(ctx context.Context, prio core.Priority, fo fetchOpts, pf *postedFile) *par2.Set {
 	if pf == nil {
 		return nil
 	}
 	for {
 		r.p2.mu.Lock()
-		if r.p2.done && (r.p2.set != nil || r.p2.file == pf) {
-			s := r.p2.set
+		if attempt, ok := r.p2.attempts[pf]; ok {
 			r.p2.mu.Unlock()
-			return s
-		}
-		if ch := r.p2.wait; ch != nil {
-			r.p2.mu.Unlock()
+			if attempt.wait == nil {
+				return attempt.set
+			}
 			select {
-			case <-ch:
+			case <-attempt.wait:
 				continue
 			case <-ctx.Done():
 				return nil
 			}
 		}
+		if ctx.Err() != nil {
+			r.p2.mu.Unlock()
+			return nil
+		}
 		ch := make(chan struct{})
-		r.p2.wait = ch
+		if r.p2.attempts == nil {
+			r.p2.attempts = make(map[*postedFile]par2Attempt)
+		}
+		r.p2.attempts[pf] = par2Attempt{wait: ch}
 		r.p2.mu.Unlock()
 
 		set, final := r.fetchPar2(ctx, prio, fo, pf)
 		r.p2.mu.Lock()
-		r.p2.wait = nil
 		if final {
-			r.p2.done, r.p2.set, r.p2.file = true, set, pf
+			r.p2.attempts[pf] = par2Attempt{set: set}
+		} else {
+			delete(r.p2.attempts, pf)
 		}
 		close(ch)
 		r.p2.mu.Unlock()
@@ -135,29 +154,60 @@ func (r *release) loadPar2(ctx context.Context, prio core.Priority, fo fetchOpts
 // buffer and segment cache) and parses what arrived.
 func (r *release) fetchPar2(ctx context.Context, prio core.Priority, fo fetchOpts, pf *postedFile) (*par2.Set, bool) {
 	n := pf.numSlots()
+	fo.noRepair = true
+	if core.StreamKey(ctx) == nil {
+		ctx = core.WithStreamKey(ctx, r)
+	}
 	segs := make([]*segData, n)
 	errs := make([]error, n)
-	b := &builder{e: r.e, rel: r, prio: prio, fo: fo}
-	_ = b.parallel(ctx, n, func(ctx context.Context, i int) error {
-		segs[i], errs[i] = r.e.segment(ctx, r, pf, i, prio, fo)
-		return nil // a lost article only loses the packets it held
-	})
+	switch {
+	case n == 1:
+		segs[0], errs[0] = r.e.segment(ctx, r, pf, 0, prio, fo)
+	case n > 1:
+		b := &builder{e: r.e, rel: r, prio: prio, fo: fo}
+		_ = b.parallel(ctx, n, func(ctx context.Context, i int) error {
+			segs[i], errs[i] = r.e.segment(ctx, r, pf, i, prio, fo)
+			return nil // a lost article only loses the packets it held
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, false
 	}
 	final := true
 	var data []byte
-	for i, s := range segs {
-		if errs[i] != nil || s == nil {
-			if !isMissing(errs[i]) {
+	if n == 1 {
+		if errs[0] != nil || segs[0] == nil {
+			if !isMissing(errs[0]) {
 				final = false
 			}
-			continue
+		} else if len(segs[0].data) <= 2*maxPar2Bytes {
+			data = segs[0].data
 		}
-		if len(data)+len(s.data) > 2*maxPar2Bytes {
-			break
+	} else if n > 1 {
+		total := 0
+		limit := n
+		for i, s := range segs {
+			if errs[i] != nil || s == nil {
+				if !isMissing(errs[i]) {
+					final = false
+				}
+				continue
+			}
+			if total+len(s.data) > 2*maxPar2Bytes {
+				limit = i
+				break
+			}
+			total += len(s.data)
 		}
-		data = append(data, s.data...)
+		if total > 0 {
+			data = make([]byte, 0, total)
+			for i := 0; i < limit; i++ {
+				if errs[i] != nil || segs[i] == nil {
+					continue
+				}
+				data = append(data, segs[i].data...)
+			}
+		}
 	}
 	set, err := par2.ParseContext(ctx, data)
 	if ctx.Err() != nil {

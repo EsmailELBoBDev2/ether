@@ -39,6 +39,7 @@ const (
 	TypePluginHealth         = "plugin.health"
 	TypePluginJob            = "plugin.job"
 	TypeBackupFailed         = "backup.failed"
+	TypeCacheFolder          = "cache.folder_unavailable"
 	TypeCacheFull            = "cache.full"
 	TypeDBSharedFolder       = "system.database_shared_folder"
 	TypeDiskLow              = "system.disk_low"
@@ -54,6 +55,8 @@ const (
 	TypeProviderThrottled    = "provider.throttled"
 	TypeViewerRelease        = "viewer.release_report"
 	TypeReleasesRejected     = "playback.releases_rejected"
+
+	TypeProviderPlaybackTimeout = "provider.playback_timeout"
 )
 
 // Fix action names, run by POST /api/problems/{id}/actions/{action}.
@@ -152,6 +155,8 @@ var (
 	metadataHeadline        = defN("library.metadata.headline", "{name} couldn't fill in details for {count} title", "{name} couldn't fill in details for {count} titles")
 	pluginJobSummary        = def("plugin.job.summary", "The {name} plugin's task “{job}” failed more than once.")
 	pluginJobSummaryBare    = def("plugin.job.summary_no_job", "A background task of the {name} plugin failed more than once.")
+	cacheFolderSummary      = def("cache.folder_unavailable.summary", "Ether is using its default cache folder because it couldn't open {name}. {reason}")
+	cacheFolderSummaryOff   = def("cache.folder_unavailable.summary_off", "Ether is running without a disk cache because it couldn't open {name}. {reason}")
 	dbFolderSummary         = def("system.database_shared_folder.summary", "The shared folder ({name}) can interrupt library updates. Move Ether's data folder to a local disk for reliable storage.")
 	dockerDBFolderSummary   = def("system.database_shared_folder.summary_docker", "The shared folder ({name}) can interrupt library updates. Move /config to a named Docker volume for reliable storage.")
 	diskSummary             = def("system.disk_low.summary", "{name} is {percent}% full. When it fills up, Ether can't save settings, backups or video.")
@@ -388,6 +393,12 @@ var catalog = map[string]spec{
 		alreadyDone: []template{doneOtherProviders},
 		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
 	},
+	TypeProviderPlaybackTimeout: {severity: Warning, quiet: 5 * time.Minute,
+		headline:    fixed(def("provider.playback_timeout.headline", "{name} took too long to respond")),
+		summary:     fixed(def("provider.playback_timeout.summary", "Ether waited too long for video from {name}. This can pause playback.")),
+		alreadyDone: []template{def("provider.playback_timeout.done.recorded", "Recorded the delay")},
+		fixes:       []fixSpec{link(fixProviderSettings, providerHref)},
+	},
 	TypeProviderSaturated: {severity: Warning, quiet: 6 * time.Hour,
 		headline:    fixed(def("provider.saturated.headline", "{name} ran out of connections")),
 		summary:     withFact(saturatedSummary, saturatedSummaryBare, "max", "max"),
@@ -490,6 +501,17 @@ var catalog = map[string]spec{
 		summary:     fixed(def("cache.full.summary", "The space set aside for the cache is used up, so Ether has to throw away older video to make room. Starting titles may be slower.")),
 		alreadyDone: []template{def("cache.full.done.oldest", "Removed the oldest cached video first")},
 		fixes:       []fixSpec{link(fixCacheSize, "/cache")},
+	},
+	TypeCacheFolder: {severity: Warning,
+		headline: fixed(def("cache.folder_unavailable.headline", "Ether couldn't open the cache folder")),
+		summary: func(r *record) text {
+			if r.Facts["passThrough"] == "true" {
+				return cacheFolderSummaryOff.with("name", r.Subject.Name, "reason", r.Facts["reason"])
+			}
+			return cacheFolderSummary.with("name", r.Subject.Name, "reason", r.Facts["reason"])
+		},
+		alreadyDone: []template{def("cache.folder_unavailable.done.fallback", "Kept Ether running with a local fallback.")},
+		fixes:       []fixSpec{link(def("cache.folder_unavailable.fix.settings", "Open Cache settings"), "/cache")},
 	},
 	TypeDBSharedFolder: {severity: Warning,
 		headline: fixed(def("system.database_shared_folder.headline", "Ether's database is on a shared folder")),

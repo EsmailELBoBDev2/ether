@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/frontendadapter"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // Owner console API for Libraries (spec §11, slice H). Mounted as the
@@ -171,6 +172,7 @@ type libraryDTO struct {
 	NoVisibleTitles   bool                        `json:"noVisibleTitles,omitempty"`
 	VisibilityPending bool                        `json:"visibilityPending,omitempty"`
 	ItemCount         *int                        `json:"itemCount,omitempty"`
+	FileCount         *int                        `json:"fileCount,omitempty"`
 	ContainerCount    *int                        `json:"containerCount,omitempty"`
 	StoredItems       *int                        `json:"storedItems,omitempty"`
 	PluginItems       *int                        `json:"pluginItems,omitempty"`
@@ -384,6 +386,22 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 			}
 		}
 	case lib.Source == core.LibraryBuiltin || lib.Source == core.LibraryCatalog || lib.Source == core.LibraryCollection || lib.Source == core.LibraryLocalFolders:
+		scope := libraryScopeFilter(lib, core.Filter{})
+		if lib.Source == core.LibraryLocalFolders {
+			if local := c.app.localMediaService(); local != nil {
+				if count, err := local.LibraryFileCount(ctx, lib.ID); err == nil {
+					dto.FileCount = &count
+				}
+				if !emptyByPolicy && c.app.catalog != nil && len(scope.ExtraRules) == 0 &&
+					(scope.ExtraFallback == "" || scope.ExtraFallback == "show") &&
+					c.app.catalog.AllowsLocalTitleRanks(scope, core.CatalogViewerID(ctx)) {
+					if count, err := local.CountMatchedTitles(ctx, lib.ID, scope.Type); err == nil {
+						dto.setVisibleCount(count, false)
+						break
+					}
+				}
+			}
+		}
 		if emptyByPolicy {
 			dto.setVisibleCount(0, false)
 			break
@@ -394,7 +412,7 @@ func (c *librariesConsole) decorateLocalized(ctx context.Context, lib core.Libra
 		if c.app.catalog == nil {
 			break
 		}
-		if n, pending, err := c.app.catalog.ConsoleCount(ctx, libraryScopeFilter(lib, core.Filter{})); err != nil {
+		if n, pending, err := c.app.catalog.ConsoleCount(ctx, scope); err != nil {
 			if c.app.log != nil {
 				c.app.log.Warn("libraries: library could not be counted", "id", int64(lib.ID), "source", lib.Source, "err", err)
 			}
@@ -597,7 +615,7 @@ func (c *librariesConsole) browseTitles(ctx context.Context, lib core.Library, r
 	if q.Limit <= 0 {
 		q.Limit = 48
 	}
-	return c.app.collections.BrowseTitles(ctx, q)
+	return c.app.collections.BrowseTitles(store.WithCatalogueRead(ctx), q)
 }
 
 func (c *librariesConsole) library(w http.ResponseWriter, r *http.Request) (core.Library, bool) {
@@ -1370,6 +1388,7 @@ func (c *librariesConsole) handleCollectionSources(w http.ResponseWriter, r *htt
 }
 
 func (c *librariesConsole) handleFacets(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(store.WithCatalogueRead(r.Context()))
 	lib, ok := c.library(w, r)
 	if !ok {
 		return
@@ -2414,6 +2433,36 @@ func (c *librariesConsole) setupHandler() http.Handler {
 				result.Detail = "The action did not work"
 			}
 			libError(w, http.StatusBadRequest, result.Detail)
+			return
+		}
+		libJSON(w, http.StatusOK, result)
+	})
+	mux.HandleFunc("POST /{plugin}/{step}/pairing/start", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		session, err := c.app.pluginsRT.mgr.StartSetupPairing(r.Context(), r.PathValue("plugin"), r.PathValue("step"), r.URL.Query().Get("locale"))
+		if err != nil {
+			libError(w, http.StatusBadGateway, "Could not get a pairing code")
+			return
+		}
+		libJSON(w, http.StatusOK, session)
+	})
+	mux.HandleFunc("POST /{plugin}/{step}/pairing/poll", func(w http.ResponseWriter, r *http.Request) {
+		if !guard(w) {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		var body struct {
+			Ticket string `json:"ticket"`
+		}
+		if !decodeLibBody(w, r, &body) {
+			return
+		}
+		result, err := c.app.pluginsRT.mgr.PollSetupPairing(r.Context(), r.PathValue("plugin"), r.PathValue("step"), r.URL.Query().Get("locale"), body.Ticket)
+		if err != nil {
+			libError(w, http.StatusBadGateway, "Could not check pairing")
 			return
 		}
 		libJSON(w, http.StatusOK, result)

@@ -217,7 +217,8 @@ func LocalityReason(ipStr string, remote bool, home ...string) string {
 	return fmt.Sprintf("Home network (source %s)", ip)
 }
 
-func peerAddr(r *http.Request) (netip.Addr, bool) {
+// PeerAddr returns the direct connecting IP without consulting forwarding headers.
+func PeerAddr(r *http.Request) (netip.Addr, bool) {
 	if r == nil {
 		return netip.Addr{}, false
 	}
@@ -250,7 +251,7 @@ func isTrustedAddr(ip netip.Addr, trusted []netip.Prefix) bool {
 // TrustedPeer reports whether r's direct connecting peer is loopback or within
 // one of the explicitly trusted proxy prefixes.
 func TrustedPeer(r *http.Request, trusted ...netip.Prefix) bool {
-	peer, ok := peerAddr(r)
+	peer, ok := PeerAddr(r)
 	return ok && isTrustedAddr(peer, trusted)
 }
 
@@ -259,7 +260,7 @@ func TrustedPeer(r *http.Request, trusted ...netip.Prefix) bool {
 // Malformed chains and untrusted local forwarders have no resolved client
 // address. A public hop cannot be hidden by a preceding private address.
 func ClientNet(r *http.Request, trusted ...netip.Prefix) (netip.Addr, bool) {
-	peer, ok := peerAddr(r)
+	peer, ok := PeerAddr(r)
 	if !ok {
 		return netip.Addr{}, false
 	}

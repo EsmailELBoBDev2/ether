@@ -60,6 +60,13 @@ ALTER TABLE trakt_progress_item ADD COLUMN match_attempted BIGINT NOT NULL DEFAU
 CREATE INDEX trakt_progress_match_queue ON trakt_progress_item(user_id, section, match_attempted, event_at, trakt_id)
   WHERE rating_key=0 AND match_data<>'';
 `)
+	store.Register("trakt", 8, `
+ALTER TABLE trakt_progress_item ADD COLUMN provider_fingerprint TEXT NOT NULL DEFAULT '';
+ALTER TABLE trakt_progress_item ADD COLUMN binding_rekeyed INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX trakt_progress_pending ON trakt_progress_item(user_id, section, match_attempted, event_at, trakt_id)
+  WHERE match_data<>'';
+CREATE INDEX trakt_progress_binding ON trakt_progress_item(rating_key,user_id);
+`)
 	store.RegisterViewerTable("trakt", "trakt_progress_cursor", "user_id", store.ViewerMergeDrop)
 	store.RegisterViewerTable("trakt", "trakt_progress_item", "user_id", store.ViewerMergeDrop)
 	store.RegisterViewerTable("trakt", "trakt_progress_echo", "user_id", store.ViewerMergeDrop)

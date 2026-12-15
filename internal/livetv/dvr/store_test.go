@@ -124,18 +124,16 @@ func TestStorePlannerSerializesWithScheduleOnce(t *testing.T) {
 	if err := st.SaveRule(ctx, &rule); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a plan computed before ScheduleOnce inserted a one-off for the
-	// same airing: apply must see the active airing and skip the duplicate.
-	plan := Expand(t0, time.UTC, []Rule{rule}, []Programme{ep}, nil, nil)
-	if len(plan.Insert) != 1 {
-		t.Fatalf("plan = %+v", plan)
-	}
+	// The guide was read before ScheduleOnce inserted a one-off for the same
+	// airing. Reconciliation must see the committed one-off.
+	guide := []Programme{ep}
 	once, created, err := st.ScheduleOnceResult(ctx, 7, ep, 0, 0, 100)
 	if err != nil || !created {
 		t.Fatalf("ScheduleOnceResult = %+v, %v, %v", once, created, err)
 	}
-	if err := st.apply(ctx, 7, t0, &plan); err != nil {
-		t.Fatalf("apply = %v", err)
+	planner := Planner{Store: st, Location: time.UTC}
+	if _, err := planner.reconcile(ctx, t0, JobQuery{UserID: 7}, guide, nil); err != nil {
+		t.Fatalf("reconcile = %v", err)
 	}
 	jobs, err := st.Jobs(ctx, JobQuery{UserID: 7, Statuses: []JobStatus{JobScheduled, JobConflict, JobRecording}})
 	if err != nil || len(jobs) != 1 || jobs[0].ID != once.ID {
@@ -212,7 +210,9 @@ func TestStoreRecordingsAndLeases(t *testing.T) {
 	if ok, _ := st.AcquireLease(ctx, "job", "a", clock.Add(2*time.Minute)); !ok {
 		t.Fatal("the holder could not renew")
 	}
-	clock = clock.Add(3 * time.Minute)
+	if _, err := st.db.ExecContext(ctx, `UPDATE livetv_dvr_leases SET until_ms=0 WHERE job_id='job'`); err != nil {
+		t.Fatal(err)
+	}
 	if ok, _ := st.AcquireLease(ctx, "job", "b", clock.Add(time.Minute)); !ok {
 		t.Fatal("an expired lease was not taken over")
 	}

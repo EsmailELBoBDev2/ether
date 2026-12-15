@@ -244,7 +244,10 @@ func (v *VM) part(local, chapter int) Part {
 
 func (v *VM) titlePart(vts, local, chapter int) Part {
 	if set := v.disc.TitleSets[vts]; set != nil {
-		return index(index(set.Parts, local), chapter)
+		part := index(index(set.Parts, local), chapter)
+		if pgc, _ := set.partEntry(part); pgc != nil {
+			return part
+		}
 	}
 	return Part{}
 }
@@ -778,18 +781,36 @@ func (v *VM) State() Presentation {
 		s.Title, s.Chapter = int(v.sprm[4]), int(v.sprm[7])
 		t := index(v.disc.Titles, s.Title)
 		s.Chapters = int(t.Chapters)
-		s.TitlePosition = s.PGCPosition
-		parts := index(v.disc.TitleSets[v.vts].Parts, t.Number)
-		seen := make(map[int]bool)
-		for _, part := range parts {
-			if part.PGC == v.pgc {
-				break
-			}
-			if chain := index(v.disc.TitleSets[v.vts].Chains, part.PGC); chain != nil && !seen[part.PGC] {
-				s.TitlePosition += chain.Duration
-				seen[part.PGC] = true
-			}
-		}
+		s.TitlePosition = v.titlePosition(t.Number, s.PGCPosition)
 	}
 	return s
+}
+
+func (v *VM) titlePosition(local int, pgcPosition time.Duration) time.Duration {
+	number := v.cell
+	// Alternate angles share the title position of the block's first cell.
+	for number > 1 {
+		cell := v.current.Cells[number-1]
+		if !cell.angleBlock() || cell.blockMode() == 1 || !v.current.Cells[number-2].angleBlock() {
+			break
+		}
+		number--
+	}
+	var end time.Duration
+	inChain := false
+	for cell := range titleCells(v.disc.TitleSets[v.vts], local) {
+		if cell.pgc == v.pgc {
+			inChain = true
+			if cell.number >= number {
+				return cell.start
+			}
+		} else if inChain {
+			return end
+		}
+		end = cell.start + cell.Duration
+	}
+	if inChain {
+		return end
+	}
+	return end + pgcPosition
 }

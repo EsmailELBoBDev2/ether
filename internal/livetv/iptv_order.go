@@ -46,7 +46,7 @@ func (s *Service) OrderIPTVChannels(ctx context.Context, rows []frontend.LiveCha
 	for i, row := range rows {
 		key := primaryIPTVGroup(row)
 		if (key.provider != "" || key.ungroupedKind == "iptv") && channels[i].SourceID != "" {
-			ref := OwnerGroupSource{SourceID: channels[i].SourceID, Name: normGroup(key.provider)}
+			ref := providerGroupKey(channels[i].SourceID, key.provider)
 			if !slices.Contains(visible[ref], key) {
 				visible[ref] = append(visible[ref], key)
 			}
@@ -60,7 +60,7 @@ func (s *Service) OrderIPTVChannels(ctx context.Context, rows []frontend.LiveCha
 		}
 		for _, src := range sources {
 			add := func(name string) {
-				for _, key := range visible[OwnerGroupSource{SourceID: src.ID, Name: normGroup(name)}] {
+				for _, key := range visible[providerGroupKey(src.ID, name)] {
 					if _, exists := ranks[key]; !exists {
 						ranks[key] = next
 						next++

@@ -32,6 +32,12 @@ func (s *Service) RekeyTitle(ctx context.Context, tx *sql.Tx, ranges []core.Titl
 		if _, err := tx.ExecContext(ctx, `UPDATE availability_releases AS old SET rating_key=rating_key+? WHERE old.rating_key BETWEEN ? AND ?`, r.Delta, r.First, r.Last); err != nil {
 			return fmt.Errorf("title match: availability_releases: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE availability_spending SET rating_key=rating_key+? WHERE rating_key BETWEEN ? AND ?`, r.Delta, r.First, r.Last); err != nil {
+			return fmt.Errorf("title match: availability spending: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE availability_spending SET show_key=show_key+? WHERE show_key BETWEEN ? AND ?`, r.Delta, r.First, r.Last); err != nil {
+			return fmt.Errorf("title match: availability spending parent: %w", err)
+		}
 		// Preserve a confirmed admission when its new key has a closure
 		// for the same policy.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM availability_gate AS dest WHERE dest.rating_key BETWEEN ? AND ? AND dest.closed=1 AND EXISTS (

@@ -15,7 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 )
 
@@ -206,36 +206,13 @@ func (i *instance) presentJellyfinFile(r *http.Request, item, source map[string]
 		return
 	}
 	path, _ := item["Path"].(string)
-	i.completeFileSource(r, source, title, path)
-	if path == "" {
+	filePath := defaultFilePath(source, title.Key, path)
+	i.completeFileSource(r, source, title, filePath)
+	if item["Id"] == source["Id"] && filePath == "" {
 		item["Path"] = source["Path"]
 	}
 	item["Container"] = source["Container"]
 	source["VideoType"] = "VideoFile"
-}
-
-func jellyfinLibraryPath(title frontend.Title, container string) string {
-	ext := container
-	if ext == "" || strings.ContainsAny(ext, `/\.`) {
-		ext = "mkv"
-	}
-	switch title.Type {
-	case "movie":
-		name := libpath.Safe(title.Title)
-		if title.Year > 0 {
-			name = fmt.Sprintf("%s (%d)", name, title.Year)
-		}
-		return "/Movies/" + name + "/" + name + "." + ext
-	case "episode":
-		show := libpath.Safe(title.ShowTitle)
-		if title.ShowTitle == "" {
-			show = "Show"
-		}
-		file := fmt.Sprintf("%s - S%02dE%02d.%s", show, title.Season, title.Episode, ext)
-		return "/TV/" + show + "/" + fmt.Sprintf("Season %02d", title.Season) + "/" + file
-	default:
-		return ""
-	}
 }
 
 func jellyfinMediaSourceShape(source map[string]any, name string) {
@@ -276,7 +253,12 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 		if sources, ok := item["MediaSources"].([]any); ok {
 			path, _ := item["Path"].(string)
 			for _, raw := range sources {
-				i.completeFileSource(r, raw.(map[string]any), title, path)
+				source := raw.(map[string]any)
+				filePath := defaultFilePath(source, title.Key, path)
+				i.completeFileSource(r, source, title, filePath)
+				if item["Id"] == source["Id"] && filePath == "" {
+					item["Path"] = source["Path"]
+				}
 			}
 		}
 		if i.protocol == "emby" {
@@ -304,6 +286,10 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 		}
 		setMissing(item, "AirDays", []string{})
 		setMissing(item, "MediaType", "Unknown")
+		// Library collages are built in the background. Keep the same
+		// nullable artwork fields while the parent image is unavailable.
+		setMissing(item, "ParentPrimaryImageItemId", nil)
+		setMissing(item, "ParentPrimaryImageTag", nil)
 		if title.Status != "" {
 			setMissing(item, "Status", jellyfinSeriesStatus(title.Status))
 		}
@@ -575,13 +561,25 @@ func (i *instance) writeBoxSets(w http.ResponseWriter, r *http.Request, viewer *
 		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
-	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{ViewID: collectionView(r), IndexedOnly: collectionView(r) != "", Query: q.Filter.Query, Offset: q.Offset, Limit: q.Limit, Order: boxSetOrder(r)})
+	view := collectionView(r)
+	countOnly := q.Limit == 0
+	page, err := i.host.Experience.Collections(r.Context(), viewer, device(r), frontend.CollectionQuery{
+		ViewID: view, IndexedOnly: view != "", Query: q.Filter.Query,
+		Offset: q.Offset, Limit: q.Limit, CountOnly: countOnly, Order: boxSetOrder(r),
+	})
 	if errors.Is(err, frontend.ErrNotAvailable) || errors.Is(err, frontend.ErrNotFound) {
 		jsonReply(w, i.queryResult([]any{}, 0, q.Offset))
 		return
 	}
 	if err != nil {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !beginItemPage(w, r) {
+		return
+	}
+	if countOnly {
+		jsonReply(w, i.queryResult([]any{}, page.Total, q.Offset))
 		return
 	}
 	r = withJellyfinListFiles(withBrowseMemo(r))
@@ -767,17 +765,11 @@ func (i *instance) nameChildSeries(r *http.Request, viewer *frontend.Viewer, par
 	if !missing {
 		return
 	}
-	detail, err := i.host.Experience.Item(r.Context(), frontend.ItemRequest{Viewer: viewer, Device: device(r), Key: parent})
-	if err != nil || detail.Title.Title == "" {
+	title, ok := i.storedListTitle(r, viewer, parent)
+	if !ok || title.Title == "" || (title.Type != "" && title.Type != "show") || (title.Key != 0 && title.Key != parent) {
 		return
 	}
-	if detail.Title.Type != "" && detail.Title.Type != "show" {
-		return
-	}
-	if detail.Title.Key != 0 && detail.Title.Key != parent {
-		return
-	}
-	name := detail.Title.Title
+	name := title.Title
 	for n := range page.Items {
 		if page.Items[n].ShowTitle == "" && (page.Items[n].Type == "season" || page.Items[n].Type == "episode") {
 			page.Items[n].ShowTitle = name
@@ -793,31 +785,30 @@ func (i *instance) nameChildSeries(r *http.Request, viewer *frontend.Viewer, par
 // empty. For episodes with an independent key, a canonical parent season
 // also identifies the show and season.
 func attachParentIdentity(m map[string]any, t frontend.Title) {
-	if mbDeclaredNonVideo(t) {
-		// A declared music/book/photo item names its immediate parent in
-		// the kind's hierarchy (track -> album -> artist), never a series
-		// or season. Jellyfin reads a track's album from Album/AlbumId.
-		if t.ParentKey != 0 {
-			parentID := ids.RatingKeyGUID(t.ParentKey)
-			m["ParentId"] = parentID
-			if t.MBItemType == "Audio" {
-				m["AlbumId"] = parentID
-				if t.ParentTitle != "" {
-					m["Album"] = t.ParentTitle
-				}
+	if track, ok := t.MusicTrack(); ok {
+		if track.Album.Key != 0 {
+			parentID := ids.RatingKeyGUID(track.Album.Key)
+			m["ParentId"], m["AlbumId"] = parentID, parentID
+			if track.Album.Title != "" {
+				m["Album"] = track.Album.Title
 			}
+		} else if t.ParentKey != 0 {
+			m["ParentId"] = ids.RatingKeyGUID(t.ParentKey)
+		}
+		if track.Position > 0 {
+			m["IndexNumber"] = track.Position
+		}
+		if track.Disc > 0 {
+			m["ParentIndexNumber"] = track.Disc
+		}
+		return
+	}
+	if mbDeclaredNonVideo(t) {
+		if t.ParentKey != 0 {
+			m["ParentId"] = ids.RatingKeyGUID(t.ParentKey)
 		}
 		if t.ItemIndex > 0 {
 			m["IndexNumber"] = t.ItemIndex
-		}
-		if t.MBItemType == "Audio" {
-			disc := t.Disc
-			if disc <= 0 && t.ItemIndex > 0 {
-				disc = 1
-			}
-			if disc > 0 {
-				m["ParentIndexNumber"] = disc
-			}
 		}
 		return
 	}
@@ -1223,6 +1214,7 @@ func (i *instance) virtualFolders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	locations := i.libraryLocations(r)
 	result := make([]any, 0, len(views))
 	for _, view := range views {
 		viewNum, err := ids.ParseDecimal(view.ID)
@@ -1240,8 +1232,8 @@ func (i *instance) virtualFolders(w http.ResponseWriter, r *http.Request) {
 			// The library view's collage is that folder, so its item id is the view GUID.
 			entry["PrimaryImageItemId"] = viewID
 		}
-		if i.protocol == "jellyfin" && view.Virtual {
-			entry["Locations"] = []string{}
+		if paths := viewLocations(locations, view); len(paths) > 0 || view.Virtual {
+			entry["Locations"] = paths
 		}
 		if ct := mediaBrowserCollectionType(view); ct != "" {
 			entry["CollectionType"] = i.collectionTypeDTO(ct)
@@ -1317,7 +1309,7 @@ type jellyfinEdition struct {
 // the title id. Several copies become separate items, matching a library that
 // stores each file as its own item. Emby and Jellyfin both embed these on a
 // list row when the request asks for MediaSources.
-func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, title frontend.Title) []jellyfinEdition {
+func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, title frontend.Title, authorizedPath string) []jellyfinEdition {
 	if i == nil || i.host.Editions == nil || viewer == nil || r == nil {
 		return nil
 	}
@@ -1341,6 +1333,8 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 	var scope frontend.VersionScope
 	var scopeErr error
 	scoped := false
+	usedLabels := make(map[string]bool, len(versions))
+	usedFiles := make(map[string]bool, len(versions))
 	for _, version := range versions {
 		if version.Media.Estimated || version.Media.Size <= 0 || version.ID == "" {
 			continue
@@ -1361,6 +1355,19 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 			id = handle
 		}
 		source := i.mediaSourceDTO(id, version.Media)
+		if len(versions) > 1 {
+			name := version.Name
+			if name == "" {
+				name = quality.VersionFileLabel(version)
+			}
+			if name == "" {
+				name = title.Title
+			}
+			source["Name"] = quality.DistinctVersionLabel(name, usedLabels)
+			if authorizedPath == "" {
+				versionDisplayFile(source, title, quality.VersionFileLabel(version), version.Media, usedFiles)
+			}
+		}
 		if i.protocol == "emby" {
 			i.versionSourceFacts(source, version)
 			i.embyMediaSourceDTO(source, ids.RatingKeyGUID(title.Key), version.Media)
@@ -1378,16 +1385,6 @@ func (i *instance) jellyfinEditions(r *http.Request, viewer *frontend.Viewer, ti
 		out = append(out, jellyfinEdition{handle: id, source: source, media: version.Media})
 	}
 	return out
-}
-
-func setSourcePath(source map[string]any, itemPath string) {
-	if source == nil || itemPath == "" {
-		return
-	}
-	if _, ok := source["Path"]; ok {
-		return
-	}
-	source["Path"] = itemPath
 }
 
 func applyJellyfinEditionFacts(item map[string]any, media frontend.MediaInfo) {
@@ -1521,6 +1518,9 @@ func (i *instance) attachParentArtwork(r *http.Request, viewer *frontend.Viewer,
 
 // parentShowKey resolves the series relationship for season and episode rows.
 func parentShowKey(title frontend.Title) frontend.RatingKey {
+	if _, track := title.MusicTrack(); track {
+		return 0
+	}
 	if title.ShowKey != 0 {
 		return title.ShowKey
 	}

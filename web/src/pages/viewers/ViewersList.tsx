@@ -1,10 +1,8 @@
 import { ConsoleAvatar } from "../../components/ConsoleImage";
-import { ConfigSection } from "../../components/ConfigSection";
-import { PERSONAL_TOUCHES } from "../settings/schema";
 import { Button, EmptyState, PagedTable, Skeleton, toast } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { MonitorSmartphone, Plus, RefreshCw, Users } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import { useAppOptional } from "../../app-context";
 import { ErrorPanel } from "../../components/feedback";
 import { DomainPage } from "../../components/layout";
@@ -23,10 +21,11 @@ import {
 import { useAsync } from "../../lib/hooks";
 import type { EtherUser } from "../../lib/types";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
-import { isActiveViewer, isPlexSource, LifecycleBadges, lifecycleOf } from "./lifecycle";
+import { isActiveViewer, isPlexSource, KidBadge, LifecycleBadges, lifecycleOf } from "./lifecycle";
+import { ViewerGroups } from "./ViewerGroups";
 import { AddViewerDrawer } from "./ManageViewers";
 import { ImportPlexViewersDrawer } from "./ImportPlexViewersDrawer";
-import { SignInProviders } from "./sections/SignInProviders";
+import { SignInProviders, useSignInProviders } from "./sections/SignInProviders";
 import { SignInLockouts } from "./sections/SignInLockouts";
 import Admins from "./Administrators";
 import { WatchlistAlerts } from "./sections/WatchlistDefaults";
@@ -39,15 +38,16 @@ const TABS = localized(
   () =>
     [
       { key: "people", label: t("People") },
+      { key: "groups", label: t("Groups") },
       { key: "access", label: t("Access") },
       { key: "watchlists", label: t("Watchlists") },
-      { key: "personal-touches", label: t("Personal touches") },
       { key: "security", label: t("Security") },
       { key: "admins", label: t("Administrators") },
     ] as const,
 );
 
 type ViewersTab = (typeof TABS)[number]["key"];
+const tabHref = (key: string) => (key === "people" ? "/viewers" : `/viewers/${key}`);
 
 export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
   const app = useAppOptional();
@@ -55,16 +55,17 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
   const canSyncPlex =
     app?.boot.plexEnabled !== false && isPlainObject(remote) && remote.claimed === true;
   const admins = app?.boot.admins;
-  // Sign-in lockouts stay with the owner; the admins tab needs admins.manage.
-  const tabs = TABS.filter(
-    (item) =>
-      !admins ||
-      (item.key !== "security" &&
-        item.key !== "access" &&
-        (item.key !== "admins" ||
-          admins.role.fullAccess ||
-          admins.role.permissions.includes("admins.manage"))),
-  );
+  const signInProviders = useSignInProviders(!admins);
+  const access = signInProviders.data;
+  const hasAccess = !admins && Boolean(access?.plugins.length || access?.providers?.length);
+  const tabs = TABS.filter((item) => {
+    if (item.key === "access") return hasAccess;
+    if (item.key === "groups" || item.key === "security") return !admins;
+    if (item.key === "admins") {
+      return !admins || admins.role.fullAccess || admins.role.permissions.includes("admins.manage");
+    }
+    return true;
+  });
   const [adding, setAdding] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -82,13 +83,26 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
       setSyncing(false);
     }
   };
+  if (tab === "groups") {
+    return admins ? (
+      <Navigate to="/viewers" replace />
+    ) : (
+      <ViewerGroups tabs={tabs} tabHref={tabHref} />
+    );
+  }
+  if (
+    tab === "access" &&
+    (admins || (!hasAccess && !signInProviders.loading && !signInProviders.error))
+  ) {
+    return <Navigate to="/viewers" replace />;
+  }
   return (
     <DomainPage
       title={t("Viewers")}
       base="/viewers"
       tabs={tabs}
-      active={tab}
-      tabHref={(key) => (key === "people" ? "/viewers" : `/viewers/${key}`)}
+      active={tab === "access" && !hasAccess ? "people" : tab}
+      tabHref={tabHref}
     >
       {tab === "people" && (
         <>
@@ -131,15 +145,8 @@ export default function ViewersList({ tab = "people" }: { tab?: ViewersTab }) {
           />
         </>
       )}
-      {tab === "access" && !admins && <SignInProviders />}
+      {tab === "access" && <SignInProviders settings={signInProviders} />}
       {tab === "watchlists" && <WatchlistAlerts />}
-      {tab === "personal-touches" && (
-        <ConfigSection
-          configKey="personalize"
-          groups={PERSONAL_TOUCHES}
-          label={t("Personal touches")}
-        />
-      )}
       {tab === "security" && <SignInLockouts />}
       {tab === "admins" && <Admins />}
     </DomainPage>
@@ -257,7 +264,7 @@ function People({ actions }: { actions: ReactNode }) {
                     <ConsoleAvatar src={v.thumb} name={viewerName(v)} size={34} />
                     <span className="min-w-0">
                       <span className="flex flex-wrap items-center gap-1.5 font-medium text-fg">
-                        {v.isOwner ? t("You") : viewerName(v)}{" "}
+                        {v.isOwner ? t("You") : viewerName(v)} {v.kidProfile && <KidBadge />}
                         <LifecycleBadges viewer={v} plexConnected={plexConnected} />
                       </span>
                       <span className="block text-xs text-fg-muted">

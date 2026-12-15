@@ -21,10 +21,15 @@ export function installMockBackend(): void {
   setMockAgentPace(Number(params.get("agentPace") ?? 70));
   const llmHealth = params.get("llmHealth");
   const recording = params.get("recording");
+  const rooms = params.get("watchTogether");
+  const watchTogether =
+    rooms === "open" || rooms === "empty" || rooms === "off" ? rooms : undefined;
   const fake = createFakeServer({
+    watchTogether,
     recording: recording === "finished" || recording === "expired" ? recording : undefined,
     llmHealth: llmHealth === "healthy" || llmHealth === "failing" ? llmHealth : undefined,
     latencyMs: 120,
+    household: params.get("household") ?? undefined,
     arrDemo: params.has("arrDemo"),
     ownerContact: params.has("ownerContact"),
     sharedDatabaseFolder: params.has("sharedDatabaseFolder"),
@@ -66,16 +71,21 @@ export function installMockBackend(): void {
     householdAudio: true,
     liveProviderDemo: params.get("sessions") === "live",
     screenFitDemo: params.get("mock") === "screen-fit",
-    remoteBudgetDemo: params.get("sessions") !== "single",
+    remoteBudgetDemo: !["single", "encode-speed"].includes(params.get("sessions") ?? ""),
+    encodeSpeedDemo: params.get("sessions") === "encode-speed",
     viewerConnectionDemo: params.getAll("sessions").includes("viewer-connection"),
     pausedSessionDemo: params.getAll("sessions").includes("paused"),
     cluster,
     clusterFollower,
+    databaseMove: params.get("databaseMove") ?? undefined,
     clusterSetupFailed: params.get("clusterSetup") === "failed",
     startup: params.get("startup") ?? undefined,
     viewers: Number(params.get("viewers") ?? 0),
     opsPace: params.has("opsPace") ? Number(params.get("opsPace")) : undefined,
     damagedDatabase: params.has("damaged"),
+    cacheFolderFallback: params.has("cacheFolderFallback"),
+    windowsCache: params.has("windowsCache"),
+    nasError: params.get("nasError") ?? undefined,
     cacheRestart: params.has("cacheRestart"),
     restore: params.get("restore") ?? undefined,
     prerolls: params.has("prerolls"),
@@ -259,6 +269,7 @@ export function installMockBackend(): void {
       .map((s) => s.trim())
       .filter(Boolean),
   );
+  if (watchTogether === "off") offApps.add("jellyfin");
   fake.state.config.frontends = Object.fromEntries(
     [
       "plex",
@@ -273,6 +284,12 @@ export function installMockBackend(): void {
       "plugin:ether.music:subsonic",
     ].map((id) => [id, { enabled: !offApps.has(id) }]),
   );
+  if (watchTogether) {
+    fake.state.config.frontends.jellyfin = {
+      enabled: !offApps.has("jellyfin"),
+      publishedAddresses: [new URL("/jellyfin", window.location.origin).href],
+    };
+  }
   if (params.get("catalogKey") === "missing") fake.state.config.catalog.tmdbKey = "";
   // Deterministic account workspaces for owner-console visual review.
   if (params.get("integrations") === "all") {
@@ -458,13 +475,6 @@ export function installMockBackend(): void {
               ],
         );
       }
-      if (path.endsWith("/logs/stream"))
-        return new Response(
-          "event: snapshot\ndata: " +
-            JSON.stringify({ entries: fake.state.logs, total: fake.state.logs.length }) +
-            "\n\n",
-          { headers: { "Content-Type": "text/event-stream" } },
-        );
       if (path.endsWith("/poster-folders"))
         return json({
           breadcrumbs: [{ name: "Posters", path: "/media/posters" }],

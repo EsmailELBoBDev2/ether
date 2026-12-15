@@ -210,7 +210,7 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 	}
 	s.shelfMu.Unlock()
 	if persist && ctx.Err() == nil {
-		s.stageShelf(ctx, shelfWrite{generation: generation, scope: g.scope, path: g.path, keys: g.keys, expires: now.Add(shelfRetention).Unix()})
+		s.stageShelf(ctx, shelfWrite{generation: generation, scope: g.scope, path: g.path, keys: g.keys, expires: now.Add(shelfRetention).Unix(), at: now})
 	}
 
 	return g.items, generation, nil

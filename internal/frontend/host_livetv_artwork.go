@@ -47,6 +47,11 @@ type ArtworkImageCache interface {
 	IsNotFound(err error) bool
 }
 
+// CatalogPosterCache reads automatic title posters at the requested size.
+type CatalogPosterCache interface {
+	GetCatalogPoster(ctx context.Context, title *Title, path, language string, width int) ([]byte, string, error)
+}
+
 // ArtworkSizeBuckets rounds a requested image size to the sizes the image
 // store keeps, so nearby requests share one stored variant.
 type ArtworkSizeBuckets interface {
@@ -94,7 +99,9 @@ type ArtworkSourceConfig struct {
 	ImageURL         ImageURLFunc
 	Palettes         ArtworkPaletteCache
 	Now              func() time.Time
+	DefaultLanguage  func() string
 	Variants         func(*Title, string) (*ArtworkImages, bool)
+	CachedVariants   func(*Title, string) (*ArtworkImages, bool)
 	Metadata         func(context.Context, ArtworkRequest, Image) Image
 	PluginItem       func(context.Context, *Viewer, Device, RatingKey) (*Title, []Image, error)
 	VirtualSeason    func(context.Context, *User, RatingKey) (*Title, error)
@@ -191,6 +198,21 @@ func RenderTitlePoster(ctx context.Context, generated TitlePosterRenderer, t *Ti
 	if !ok {
 		return nil, "", false, nil
 	}
+	p.Width = width
+	data, ct, err := generated.Title(ctx, p)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return data, ct, true, nil
+}
+
+// RenderMusicFallbackPoster renders a square fallback poster for a music
+// artist, album, or track that has no real artwork anywhere.
+func RenderMusicFallbackPoster(ctx context.Context, generated TitlePosterRenderer, t *Title, fallbackKind string, width int) ([]byte, string, bool, error) {
+	if generated == nil || t == nil {
+		return nil, "", false, nil
+	}
+	p := artwork.ForMusicFallback(t, fallbackKind)
 	p.Width = width
 	data, ct, err := generated.Title(ctx, p)
 	if err != nil {

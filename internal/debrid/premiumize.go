@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -54,10 +55,13 @@ type pmStatus struct {
 }
 
 func (p *premiumize) do(ctx context.Context, r apiRequest, out any) (retErr error) {
-	defer scrubProviderError(&retErr, p.key)
+	defer scrubProviderError(ctx, &retErr, p.key)
 	var retryDelay time.Duration
 	r.pace, r.retryDelay = p.api, &retryDelay
-	if r.method == http.MethodGet {
+	var auth func(*http.Request)
+	if r.body != nil {
+		auth = func(req *http.Request) { req.Header.Set("Authorization", "Bearer "+p.key) }
+	} else if r.method == http.MethodGet {
 		if r.query == nil {
 			r.query = url.Values{}
 		}
@@ -68,7 +72,7 @@ func (p *premiumize) do(ctx context.Context, r apiRequest, out any) (retErr erro
 		}
 		r.form.Set("apikey", p.key)
 	}
-	status, body, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, nil)
+	status, body, err := call(ctx, p.opts.HTTPClient, p.opts.BaseURL, r, auth)
 	if err != nil {
 		if status != 0 {
 			logProviderHTTPError(ctx, p.key, status, body)
@@ -145,6 +149,7 @@ func (p *premiumize) directdl(ctx context.Context, magnet string) ([]File, error
 }
 
 func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)
@@ -157,15 +162,31 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 		return nil, err
 	}
 	hit, known := cached[strings.ToLower(req.InfoHash)]
+	if req.reconcileTransfer && !hit {
+		return nil, errKeepUnconfirmed
+	}
 	if !known && req.CachedOnly {
 		return nil, ErrTransient
 	}
 	if !hit {
 		if !req.CachedOnly {
 			// Queue a cloud download for later; playback never waits for it.
-			if err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/transfer/create", form: url.Values{"src": {req.Magnet}}}, nil); err != nil {
+			// The transfer id is kept only on the claim: Acquire works from
+			// the cache check and directdl, never from a transfer.
+			var out struct {
+				ID json.RawMessage `json:"id"` // any JSON value: never fails the decode
+			}
+			add := apiRequest{method: http.MethodPost, path: "/transfer/create", form: url.Values{"src": {req.Magnet}}}
+			if len(req.torrentData) > 0 {
+				add = torrentUpload("/transfer/create", "src", req.torrentData)
+			}
+			att := req.claims.begin()
+			if err := p.do(att.bind(ctx), add, &out); err != nil {
+				keepAddRejected(ctx, err)
+				att.fail(err)
 				return nil, fmt.Errorf("premiumize: create transfer: %w", err)
 			}
+			att.ack(claimAnswer{itemKind: itemTransfer, altID: rawID(out.ID)})
 			return nil, &untrackedPending{err: fmt.Errorf("premiumize: %w", core.ErrNotCached)}
 		}
 		return nil, fmt.Errorf("premiumize: %w", core.ErrNotCached)
@@ -182,6 +203,7 @@ func (p *premiumize) Acquire(ctx context.Context, req AcquireRequest) (*Acquired
 }
 
 func (p *premiumize) Link(ctx context.Context, h Handle) (DirectLink, error) {
+	ctx = withTrackerRedaction(ctx, h.Magnet)
 	var herr error
 	h, herr = prepareHandle(h)
 	if herr != nil {
@@ -219,4 +241,17 @@ func (p *premiumize) Account(ctx context.Context) (Account, error) {
 		a.Expires = time.Unix(out.PremiumUntil, 0)
 	}
 	return a, nil
+}
+
+// rawID is a JSON string or number as text; "" for null or anything else.
+func rawID(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		return n.String()
+	}
+	return ""
 }

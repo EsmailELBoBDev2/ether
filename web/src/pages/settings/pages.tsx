@@ -1,7 +1,7 @@
 import { Button, Input, SettingsSection, buttonVariants, toast } from "@braedonsaunders/appkit-ui";
 import { Search } from "lucide-react";
 import { useCallback, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { ConfigSection } from "../../components/ConfigSection";
 import { DomainPage, useRouteTab } from "../../components/layout";
@@ -12,7 +12,7 @@ import { api, apiFetch } from "../../lib/api";
 import { useAsync } from "../../lib/hooks";
 import { ServerAddressPanel, type HubFrontendInfo } from "../apps/ConnectionHub";
 import type { UpdateStatus } from "../../lib/types";
-import AuditLog from "../AuditLog";
+import { DatabaseSettings } from "./Database";
 import { MaintenanceSchedule } from "./MaintenanceSchedule";
 import { Backups } from "./Backups";
 import { ClusterOverview, useClustered } from "./Cluster";
@@ -156,12 +156,13 @@ const MAINTENANCE_TABS = localized(
     [
       { key: "schedule", label: t("Schedule") },
       { key: "backups", label: t("Backups") },
+      { key: "database", label: t("Database") },
       { key: "updates", label: t("Updates") },
-      { key: "audit-log", label: t("Audit log") },
     ] as const,
 );
 
 function UpdatesTab() {
+  const clustered = useClustered();
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   const [savedRevision, setSavedRevision] = useState(0);
   const [params, setParams] = useSearchParams();
@@ -194,41 +195,70 @@ function UpdatesTab() {
       }))
     : S.UPDATES;
   return (
-    <ConfigSection
-      configKey="updates"
-      endpoint="updates"
-      groups={groups}
-      label={t("Updates")}
-      onSaved={() => setSavedRevision((revision) => revision + 1)}
-      fieldHelp={(field, _response, draft) =>
-        field.key === "autoUpdate" && draft.channel === "beta"
-          ? t("Beta updates can install at any time, once nobody is watching.")
-          : "help" in field
-            ? field.help
-            : undefined
-      }
-      before={() => (
-        <UpdatesStatus
-          savedRevision={savedRevision}
-          onStatus={setStatus}
-          openAvailableNotes={openAvailableNotes}
-          onCloseAvailableNotes={closeAvailableNotes}
-        />
-      )}
-    />
+    <>
+      <ConfigSection
+        configKey="updates"
+        endpoint="updates"
+        groups={groups}
+        label={t("Updates")}
+        onSaved={() => setSavedRevision((revision) => revision + 1)}
+        fieldHelp={(field, _response, draft) =>
+          field.key === "autoUpdate" && draft.channel === "beta"
+            ? t("Beta updates can install at any time, once nobody is watching.")
+            : "help" in field
+              ? field.help
+              : undefined
+        }
+        before={() => (
+          <UpdatesStatus
+            savedRevision={savedRevision}
+            onStatus={setStatus}
+            openAvailableNotes={openAvailableNotes}
+            onCloseAvailableNotes={closeAvailableNotes}
+          />
+        )}
+      />
+      {clustered ? (
+        <>
+          <ConfigSection
+            configKey="updates"
+            endpoint="updates"
+            groups={S.CLUSTER_UPDATES}
+            label={t("Rolling updates")}
+          />
+          <ConfigSection
+            configKey="database"
+            endpoint="database"
+            groups={S.CLUSTER_DATABASE_UPDATES}
+            label={t("Database migrations")}
+          />
+        </>
+      ) : null}
+    </>
   );
 }
 
 export function MaintenancePage() {
   const { boot } = useApp();
   const admins = boot.admins;
-  const canReadLogs = admins?.role.fullAccess || admins?.role.permissions.includes("logs.view");
   const tabs = MAINTENANCE_TABS.filter(
-    (item) =>
-      (item.key !== "updates" || boot.capabilities?.updates !== false) &&
-      (!admins || (canReadLogs && item.key === "audit-log")),
+    (item) => item.key !== "updates" || boot.capabilities?.updates !== false,
   );
   const tab = useRouteTab(tabs);
+  if (
+    admins &&
+    !admins.role.fullAccess &&
+    !admins.role.permissions.some(
+      (permission) => permission === "server.view" || permission === "server.manage",
+    )
+  ) {
+    return (
+      <Navigate
+        to={admins.role.permissions.includes("logs.view") ? "/problems/audit-log" : "/"}
+        replace
+      />
+    );
+  }
   return (
     <DomainPage
       title={t("Maintenance")}
@@ -239,8 +269,8 @@ export function MaintenancePage() {
     >
       {tab === "schedule" ? <MaintenanceSchedule /> : null}
       {tab === "backups" ? <Backups /> : null}
+      {tab === "database" ? <DatabaseSettings /> : null}
       {tab === "updates" ? <UpdatesTab /> : null}
-      {tab === "audit-log" ? <AuditLog /> : null}
     </DomainPage>
   );
 }

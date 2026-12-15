@@ -18,7 +18,13 @@ func (c *KindCatalog) readChildParts(ctx context.Context, rec pluginitems.KindRe
 	parent := c.projectItems(ctx, rec, lib, []core.KindItem{item})[0]
 	prefix := "part:"
 	var titles []core.Title
-	if !strings.HasPrefix(cursor, "stored-part:") {
+	if q.SplitAudioChapters && (cursor == "" || strings.HasPrefix(cursor, "chapter:")) {
+		titles = chapterTracks(c.withCachedAudioChapters(parent))
+		if len(titles) > 0 {
+			prefix = "chapter:"
+		}
+	}
+	if len(titles) == 0 && !strings.HasPrefix(cursor, "stored-part:") && !strings.HasPrefix(cursor, "chapter:") {
 		if parts := syntheticAudiobookParts(item, parent); len(parts) > 1 {
 			for _, part := range parts {
 				if title, ok := buildSyntheticPartTitle(parent, part); ok {
@@ -115,7 +121,7 @@ func (c *KindCatalog) readRecursiveChildren(ctx context.Context, rec pluginitems
 	kindMedia := ResolveKindMediaClass(rec.Decl, lib.Present)
 	parentMedia := rec.Decl.EffectiveLevelMedia(parent.Level, kindMedia)
 	page := pluginitems.BrowsePage{}
-	query.Levels, query.Sort, query.NoTotal = nil, "index", true
+	query.Levels, query.Sort, query.NoTotal = nil, kindBrowseSort(rec, lib, core.SortIndex, false), true
 	for len(position.Frames) > 0 {
 		frame := &position.Frames[len(position.Frames)-1]
 		if frame.Done {
@@ -135,7 +141,7 @@ func (c *KindCatalog) readRecursiveChildren(ctx context.Context, rec pluginitems
 		budget -= max(1, len(children.Items))
 		frame.Done = len(children.Items) == 0
 		for i, item := range children.Items {
-			frame.Cursor = pluginitems.ChildIndexCursor(item)
+			frame.Cursor = pluginitems.ChildIndexCursor(item, query.Sort)
 			frame.Done = i == len(children.Items)-1 && children.NextCursor == ""
 			matchingMedia := targetLevels != nil || rec.Decl.EffectiveLevelMedia(item.Level, kindMedia) == parentMedia
 			container := rec.Decl.HasChildLevels(item.Level) && (!item.Playable || q.ChildScanLimit > 0)

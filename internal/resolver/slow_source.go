@@ -156,7 +156,7 @@ func (s *Service) recordSourceOutcomes(ctx context.Context, outcomes []sourceOut
 	if len(changed) == 0 || s.db == nil {
 		return
 	}
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
 		now := s.now().Unix()
 		for _, id := range changed {
 			// Write the current state, so a reordered write is never stale.
@@ -171,9 +171,10 @@ func (s *Service) recordSourceOutcomes(ctx context.Context, outcomes []sourceOut
 					id, st.streak, store.BoolInt(st.notWaited), now)
 			}
 			if err != nil {
-				s.logger().Debug("resolver source wait not saved", "err", err)
+				return err
 			}
 		}
+		return nil
 	})
 }
 

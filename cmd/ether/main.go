@@ -129,8 +129,8 @@ func logLevelFor(flagLevel, dataDir string) slog.Level {
 	level := slog.LevelInfo
 	if flagLevel != "" {
 		_ = level.UnmarshalText([]byte(strings.ToUpper(flagLevel)))
-	} else if envLevel := strings.TrimSpace(os.Getenv("ETHER_LOG_LEVEL")); envLevel != "" {
-		_ = level.UnmarshalText([]byte(strings.ToUpper(envLevel)))
+	} else if envLevel, set := config.EnvLogLevel(); set {
+		level = envLevel
 	} else if cfg, err := config.Read(dataDir); err == nil {
 		_ = level.UnmarshalText([]byte(strings.ToUpper(cfg.Server.LogLevel)))
 	}
@@ -165,7 +165,7 @@ func setupLogging(dataDir string, level slog.Leveler) *slog.Logger {
 		logger.Warn("crash log unavailable", "err", err)
 	}
 	if cl.Changed {
-		logger.Warn("ether crashed during a previous run; see the crash log", "path", cl.Path)
+		logger.Warn("ether crashed during a previous run; see the crash log", "path", cl.PreviousTracePath)
 	}
 	return logger
 }

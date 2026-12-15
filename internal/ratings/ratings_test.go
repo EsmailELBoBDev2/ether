@@ -75,6 +75,7 @@ func TestCacheTTLKeysAndRedaction(t *testing.T) {
 	for n := range titles {
 		titles[n] = core.Title{Key: core.MovieKey(int64(n + 1))}
 	}
+	titles[0] = *title
 	measured, stats := store.WithQueryStats(ctx)
 	page, e := s.CachedMany(measured, titles)
 	if e != nil || len(page[title.Key]) != 1 || stats.Queries() > 10 || calls != 1 {
@@ -178,11 +179,15 @@ func TestCertificationHandOffAndBackfill(t *testing.T) {
 }
 
 func TestOMDbRefusalPausesBackfillWithoutAdvancingCursor(t *testing.T) {
-	if _, _, err := parseOMDb([]byte(`{"Response":"False","Error":"Request limit reached!"}`)); !errors.Is(err, errProviderRefused) {
-		t.Fatalf("expected errProviderRefused for OMDb 200 quota error, got %v", err)
-	}
-	if _, _, err := parseOMDb([]byte(`{"Response":"False","Error":"Invalid API key!"}`)); !errors.Is(err, errProviderRefused) {
-		t.Fatalf("expected errProviderRefused for OMDb 200 key error, got %v", err)
+	for body, code := range map[string]ProviderErrorCode{
+		`{"Response":"False","Error":"Request limit reached!"}`: ProviderDailyLimit,
+		`{"Response":"False","Error":"Invalid API key!"}`:       ProviderKeyRejected,
+	} {
+		_, _, err := parseOMDb([]byte(body))
+		var failure *ProviderError
+		if !errors.As(err, &failure) || failure.Code != code {
+			t.Fatalf("expected %s for %s, got %v", code, body, err)
+		}
 	}
 
 	ctx := context.Background()
@@ -204,10 +209,11 @@ func TestOMDbRefusalPausesBackfillWithoutAdvancingCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.qmu.Lock()
-	s.pausedUntil = now.Add(time.Hour)
+	pause := &ProviderError{Provider: "omdb", Code: ProviderSlowDown, RetryAt: now.Add(time.Hour)}
+	s.cooldown["omdb"] = pause
 	s.qmu.Unlock()
-	s.Backfill(ctx)
-	if scanned != 0 || s.backfillAfter != 0 {
-		t.Fatalf("paused Backfill scanned=%d cursor=%d, want 0/0", scanned, s.backfillAfter)
+	err = s.RefreshMissing(ctx)
+	if !errors.Is(err, pause) || scanned != 1 || s.backfillAfter != 0 {
+		t.Fatalf("paused backfill err=%v scanned=%d cursor=%d, want provider cooldown and 1/0", err, scanned, s.backfillAfter)
 	}
 }

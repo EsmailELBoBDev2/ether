@@ -14,9 +14,30 @@ type ConsoleRequest struct {
 	// "/api/plugins/").
 	Pattern string
 	// Path is the request path, starting at /api/.
-	Path    string
-	Status  int
-	ActorID int64
+	Path      string
+	Status    int
+	ActorID   int64
+	Operation ConsoleOperation
+}
+
+// ConsoleOperation is the intent declared when registering a console route.
+type ConsoleOperation uint8
+
+const (
+	ConsoleDefault ConsoleOperation = iota
+	ConsoleMutation
+	ConsoleDiagnostic
+	ConsolePreview
+)
+
+// IsConsoleChangeMethod reports whether a method can make an owner change.
+func IsConsoleChangeMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 // readLike are the last path segments of POST routes that only read or try
@@ -34,9 +55,7 @@ var skipPrefixes = []string{"/api/auth/", "/api/me/", "/api/audit-log", "/api/se
 // ConsoleEntry turns an owner request into a log entry. It reports false for
 // reads, failed requests and plumbing.
 func ConsoleEntry(req ConsoleRequest) (Entry, bool) {
-	switch req.Method {
-	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-	default:
+	if !IsConsoleChangeMethod(req.Method) || req.Operation == ConsoleDiagnostic || req.Operation == ConsolePreview {
 		return Entry{}, false
 	}
 	if req.Status >= 400 || !strings.HasPrefix(req.Path, "/api/") {
@@ -60,7 +79,7 @@ func ConsoleEntry(req ConsoleRequest) (Entry, bool) {
 			resource = append(resource, seg)
 		}
 	}
-	if len(resource) > 0 && req.Method == http.MethodPost && readLike[resource[len(resource)-1]] {
+	if req.Operation == ConsoleDefault && len(resource) > 0 && req.Method == http.MethodPost && readLike[resource[len(resource)-1]] {
 		return Entry{}, false
 	}
 	label := humanize(resource)

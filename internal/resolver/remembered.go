@@ -67,6 +67,9 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 	if checkIdentityMetadata(rel, t, candidateReq, s.catalogLanguage(), func(y int) bool { return s.seriesYearAccepted(t.ShowKey, y) }, s.metadataTitleMatches(rel, req), nil, anime) != "" {
 		return false
 	}
+	if check := s.movieTitleCheck(ctx, t, candidateReq); check != nil && check(rel) {
+		return false
+	}
 	if req.Type == core.TypeEpisode && (identity.shared(req) || s.hasSeriesNamesake(ctx, t, req)) {
 		evidence := identity.evidence(rel, t, candidateReq)
 		// Old indexer IDs may have been copied from the query. Contradictory
@@ -80,5 +83,5 @@ func (s *Service) RememberedReleaseAllowed(ctx context.Context, t *core.Title, r
 }
 
 func episodeNamesakeConflict(rel core.Release, t *core.Title, req core.SearchRequest) bool {
-	return episodeRegionConflict(rel, t) && releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year) == 0 && !releaseparse.EpisodeTitleEvidence(rel.Name, req.EpisodeTitle) && !releaseparse.EpisodeMatchesAirDate(rel.Info, req.Released)
+	return episodeRegionConflict(rel, t) && episodeSeriesYearFor(rel, t, req) == 0 && !releaseparse.EpisodeTitleEvidence(rel.Name, req.EpisodeTitle) && !releaseparse.EpisodeMatchesAirDate(rel.Info, req.Released)
 }

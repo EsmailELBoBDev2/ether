@@ -100,7 +100,7 @@ type dlTorrent struct {
 }
 
 func (p *debridLink) do(ctx context.Context, r apiRequest) (_ json.RawMessage, retErr error) {
-	defer scrubProviderError(&retErr, p.key)
+	defer scrubProviderError(ctx, &retErr, p.key)
 	return pacedCall(ctx, p.pace, r, r.path == "/seedbox/add", func(ctx context.Context, r apiRequest) (json.RawMessage, error) {
 		return p.request(ctx, r)
 	})
@@ -125,8 +125,8 @@ func (p *debridLink) request(ctx context.Context, r apiRequest) (json.RawMessage
 		return nil, derr
 	}
 	logProviderResponse(ctx, p.key, status, env.Error, env.Desc)
-	env.Desc = cleanDiagnostic(env.Desc, p.key)
-	env.Error = cleanDiagnostic(env.Error, p.key)
+	env.Desc = cleanProviderDiagnostic(ctx, env.Desc, p.key)
+	env.Error = cleanProviderDiagnostic(ctx, env.Error, p.key)
 	err = p.classify(status, env)
 	if status == http.StatusUnavailableForLegalReasons || errors.Is(err, ErrBlocked) {
 		if r.path == "/seedbox/add" || env.Error == "infringingTorrent" {
@@ -280,10 +280,12 @@ func dlFileByID(t *dlTorrent, id string) *dlFile {
 }
 
 func (p *debridLink) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	req.provider = p
 	return p.pace.acquireRemembered(ctx, req, p.opts.Now, p.acquire)
 }
 
 func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquired, err error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var perr error
 		req, perr = prepareAcquire(ctx, p, req, false)
@@ -298,12 +300,23 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		if req.CachedOnly && reInfoHash.MatchString(req.InfoHash) {
 			src, hashOnly = strings.ToLower(req.InfoHash), true
 		}
-		data, err := p.do(ctx, apiRequest{method: http.MethodPost, path: "/seedbox/add", form: url.Values{"url": {src}}})
+		add := apiRequest{method: http.MethodPost, path: "/seedbox/add", form: url.Values{"url": {src}}}
+		if !hashOnly && len(req.torrentData) > 0 {
+			add = torrentUpload("/seedbox/add", "file", req.torrentData)
+		}
+		att := req.claims.begin()
+		data, err := p.do(att.bind(ctx), add)
 		if errors.Is(err, errDuplicateTorrent) {
 			// The account already holds this hash (added by another app
 			// or node). Only this collision needs a fresh account-wide
 			// hash lookup; never delete the existing item.
 			id, err = p.findFresh(ctx, req.InfoHash)
+			if id != "" && err == nil {
+				att.ack(claimAnswer{itemID: id, itemKind: itemTorrent, origin: originReconciled, proof: proofWeak,
+					evidence: map[string]string{"answer": "duplicate"}})
+			} else {
+				att.fail(errDuplicateTorrent)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -311,9 +324,12 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				return nil, fmt.Errorf("debrid-link: duplicate torrent not listed: %w", core.ErrSourceUnavailable)
 			}
 		} else if err != nil {
+			att.fail(err)
 			if hashOnly && (dlCode(err) == "badArguments" || errors.Is(err, ErrAddRefused)) {
+				keepAddRejected(ctx, core.ErrNotCached)
 				return nil, fmt.Errorf("debrid-link: hash not cached: %w", core.ErrNotCached)
 			}
+			keepAddRejected(ctx, err)
 			return nil, err
 		} else {
 			var out dlTorrent
@@ -321,12 +337,15 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 				return nil, errors.New("debrid-link: add returned no torrent id")
 			}
 			id, added = out.ID, true
+			// Whether an add of a held hash answers with the existing id is
+			// not known here, so the answer proves nothing about who made it.
+			att.ack(claimAnswer{itemID: id, itemKind: itemTorrent})
 			if !out.IsZip && len(out.Files) > 0 {
 				t = &out
 			}
 		}
 	}
-	cleanup := func() bool { return req.cleanupAdded(ctx, added, id, p.Remove) }
+	cleanup := func(reason claimReason) bool { return req.cleanupAdded(ctx, reason, added, id, p.Remove) }
 	var chosen File
 	ready := false
 	for polls := 0; polls < p.opts.ReadyPolls; polls++ {
@@ -347,7 +366,7 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 		if t != nil && len(t.Files) > 0 && !t.IsZip {
 			var err error
 			if chosen, err = req.Choose(dlFiles(t)); err != nil {
-				cleanup()
+				cleanup(reasonFailedTrial)
 				return nil, err
 			}
 			if f := dlFileByID(t, chosen.ID); f != nil && f.DownloadPercent >= 100 && f.DownloadURL != "" {
@@ -361,11 +380,11 @@ func (p *debridLink) acquire(ctx context.Context, req AcquireRequest) (_ *Acquir
 	}
 	if !ready {
 		if t != nil && t.IsZip && dlComplete(t) {
-			cleanup()
+			cleanup(reasonFailedTrial)
 			return nil, fmt.Errorf("debrid-link: torrent cached as zipped archive: %w", errProviderZipped)
 		}
 		err := fmt.Errorf("debrid-link: torrent is not ready: %w", core.ErrNotCached)
-		if req.CachedOnly && cleanup() {
+		if req.CachedOnly && cleanup(reasonUncachedTrial) {
 			return nil, err
 		}
 		return nil, pending(id, err)

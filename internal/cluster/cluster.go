@@ -72,6 +72,12 @@ type Caps struct {
 	// empty or "none" for software only.
 	HWAccel         string         `json:"hwAccel,omitempty"`
 	HardwareDevices []core.HWAccel `json:"hardwareDevices,omitempty"`
+	// AcceptRemoteTranscodes reports whether this full-server node is opted in
+	// to accept video transcodes from other cluster nodes.
+	AcceptRemoteTranscodes bool `json:"acceptRemoteTranscodes,omitempty"`
+	// HardwareEncoderWorking reports whether this node currently has a detected,
+	// working hardware encoder available for video transcoding.
+	HardwareEncoderWorking bool `json:"hardwareEncoderWorking,omitempty"`
 	// Weight is the node's share weight for account-wide budgets such as
 	// Usenet connections (config server.clusterWeight; 0 means 1).
 	Weight int `json:"weight,omitempty"`
@@ -175,9 +181,10 @@ type Cluster interface {
 type Local struct {
 	// Roles is an immutable process snapshot, authoritative for both election
 	// and heartbeated Caps.Roles. Caps callbacks cannot override it.
-	Roles           config.NodeRoles
-	InternalAddress string
-	ProtocolVersion uint32
+	Roles               config.NodeRoles
+	InternalAddress     string
+	InternalAddressFunc func() string
+	ProtocolVersion     uint32
 	// Protocol reports currently usable private services; called outside runtime locks.
 	// Nil preserves the fixed ProtocolVersion behavior.
 	Protocol func() uint32
@@ -193,6 +200,15 @@ type Local struct {
 	// (store.KnownMigrations), heartbeated for the schema compatibility
 	// check.
 	Migrations map[string]int
+}
+
+func (l Local) internalAddress() string {
+	if l.InternalAddressFunc != nil {
+		if addr := l.InternalAddressFunc(); addr != "" {
+			return addr
+		}
+	}
+	return l.InternalAddress
 }
 
 func (l Local) protocol() uint32 {
@@ -262,6 +278,17 @@ func (n Node) ServerEligible() bool {
 // drain state and operation-specific capabilities before dispatching any work.
 func (n Node) RemoteCompatible(version uint32) bool {
 	return version != 0 && n.ProtocolVersion == version
+}
+
+// RemoteCompatibleRange reports whether this node's nonzero private wire
+// version falls within the inclusive [minVersion, maxVersion] range. Future
+// private wire upgrades must accept an N/N-1 window during rolling upgrades so
+// upgraded and not-yet-upgraded nodes can continue interoperating until the
+// rollout completes. Callers must still check authenticated identity,
+// incarnation, role, freshness, drain state and operation-specific capabilities
+// before dispatching any work.
+func (n Node) RemoteCompatibleRange(minVersion, maxVersion uint32) bool {
+	return minVersion != 0 && maxVersion >= minVersion && n.ProtocolVersion >= minVersion && n.ProtocolVersion <= maxVersion
 }
 
 func (l Local) serverEligible() bool {

@@ -65,6 +65,8 @@ type HLSRequest struct {
 
 	// PMSDASH selects the single-video PMS manifest and five-second grid for Plex TV apps.
 	PMSDASH bool
+	// QualityPinned preserves the viewer's chosen video quality during encoder selection.
+	QualityPinned bool `json:",omitempty"`
 	// DASHOriginalQuality keeps an original-quality copy on its negotiated video track.
 	DASHOriginalQuality bool
 
@@ -145,6 +147,10 @@ type HLSRequest struct {
 	LiveInput bool
 	// OwnedRelay enables in-process opening diagnostics for the Live TV relay.
 	OwnedRelay bool `json:"-"`
+	// RelayCopyChunks allows a private fMP4 copy cut to be read while it is written.
+	RelayCopyChunks bool `json:"-"`
+	// RelayCutEncode starts a low-latency encode on the retained copy output.
+	RelayCutEncode bool `json:"-"`
 	// LiveKeyframeInput identifies a trusted relay input aligned to a video keyframe.
 	LiveKeyframeInput bool `json:"-"`
 	// LiveKeyframeOpening opts an owned MPEG-TS relay into short initial cuts at keyframes.
@@ -261,6 +267,17 @@ type SubtitleExtractor interface {
 
 // DecideOptions are per-request choices from the Plex decision request.
 type DecideOptions struct {
+	// QualityPinned preserves the per-play quality during encoder selection.
+	QualityPinned bool `json:",omitempty"`
+	// UserSelectedQuality marks a client request known to come from its quality menu.
+	UserSelectedQuality bool `json:",omitempty"`
+	// AllowStreamSizeLimit carries the quality intent of an Infuse preset
+	// to later playlist requests that supply explicit dimensions.
+	AllowStreamSizeLimit bool `json:",omitempty"`
+	// EncodeMaxWidth and EncodeMaxHeight bound an already necessary video
+	// encode. They leave the original and video copy eligible.
+	EncodeMaxWidth  int `json:",omitempty"`
+	EncodeMaxHeight int `json:",omitempty"`
 	// ScreenMaxHeight limits the output of an already necessary video encode.
 	ScreenMaxHeight int
 	// ToneMap limits apply only to HDR-to-SDR video conversion, never direct
@@ -268,17 +285,24 @@ type DecideOptions struct {
 	ToneMapMaxHeight, ToneMapMaxBitrateKbps int
 	// DisableVideoTranscode prevents optional enhancement from promoting direct playback.
 	DisableVideoTranscode bool
+	// DisableDolbyVisionConversion retries an output profile that rejected an 8.1 remux.
+	DisableDolbyVisionConversion bool
 
-	DirectPlay       bool     // client allows direct play
-	DirectStream     bool     // client allows remux
-	MaxBitrateKbps   int      // client-requested cap (maxVideoBitrate)
-	MaxHeight        int      // from videoResolution
-	MaxWidth         int      // explicit output width ceiling
-	AudioStream      int      // selected stream index, -1 default
-	SubtitleStream   int      // -1 none
-	AudioFilters     []string // trusted owner/viewer audio processing; forces audio encoding
-	ForceAudioEncode bool     // a copied track failed the negotiated output profile
-	BurnSubtitles    bool
+	DirectPlay     bool     // client allows direct play
+	DirectStream   bool     // client allows remux
+	MaxBitrateKbps int      // client-requested cap (maxVideoBitrate)
+	MaxHeight      int      // from videoResolution
+	MaxWidth       int      // explicit output width ceiling
+	AudioStream    int      // selected stream index, -1 default
+	SubtitleStream int      // -1 none
+	AudioFilters   []string // trusted owner/viewer audio processing; forces audio encoding
+	// PreserveVideoForAudioFilters skips optional audio processing if it
+	// would turn a playable video copy into a video encode.
+	PreserveVideoForAudioFilters bool
+	// PreserveLosslessAudio skips optional audio encoding when conversion is off.
+	PreserveLosslessAudio bool
+	ForceAudioEncode      bool // a copied track failed the negotiated output profile
+	BurnSubtitles         bool
 	// BurnTextSubtitles lets BurnSubtitles burn a text track too. Set for
 	// a client that draws no soft text track in this playback (Plex Web
 	// asking to burn an ASS track). Additive.
@@ -306,8 +330,16 @@ type PlaybackSourceDisplay struct {
 	SourceOrigin string `json:"sourceOrigin,omitempty"`
 }
 
+type PlaybackArchive struct {
+	ChannelID, ProgrammeID string
+	Start, End             time.Time
+}
+
 type PlaySession struct {
-	Screen ScreenSize `json:"screen,omitzero"`
+	// Archive identifies a finite Live TV airing or an explicit archive range.
+	Archive        *PlaybackArchive `json:"-"`
+	AttemptOutcome AttemptOutcome   `json:"attemptOutcome,omitzero"`
+	Screen         ScreenSize       `json:"screen,omitzero"`
 	// ActivitySourceID tells the owner projection which play owns encoder demand.
 	ActivitySourceID string `json:"-"`
 
@@ -317,8 +349,15 @@ type PlaySession struct {
 	// OriginalRevision is the revision a replanned native file URL must name.
 	OriginalRevision string `json:"-"`
 
-	Encoder       *EncoderStatus `json:"encoder,omitempty"`
-	PlaybackGroup string         `json:"playbackGroup,omitempty"`
+	// DirectRestartAt is the replacement source's media time for a remux
+	// restart when the player does not supply its own position.
+	DirectRestartAt time.Duration `json:"-"`
+
+	Encoder *EncoderStatus `json:"encoder,omitempty"`
+	// TranscodeNodeID identifies the cluster node performing transcoding for
+	// this play (empty for direct play or standalone servers).
+	TranscodeNodeID string `json:"transcodeNodeId,omitempty"`
+	PlaybackGroup   string `json:"playbackGroup,omitempty"`
 	// DeliveryEncoderIDs associate local Live TV encoders with their viewer.
 	DeliveryEncoderIDs []string `json:"-"`
 	// PreparedOnly marks a source reserved for planning but not opened by a
@@ -364,6 +403,8 @@ type PlaySession struct {
 	Liveness SessionLivenessState `json:"liveness,omitempty"`
 	// ViewerState is the last client timeline state: playing, paused, or stopped.
 	ViewerState string `json:"viewerState,omitempty"`
+	// PausedAt is when the client paused; zero unless ViewerState is paused.
+	PausedAt time.Time `json:"pausedAt,omitzero"`
 	// ViewOffset is the client's last reported playhead in milliseconds.
 	// Nil means no timeline has arrived; source bytes do not imply progress.
 	ViewOffset *int64 `json:"viewOffset,omitempty"`
@@ -511,6 +552,8 @@ type PlayExperience struct {
 	StartPaused time.Duration `json:"startPaused,omitempty"`
 	// StartFailure is the reported reason an attempt failed before its first picture.
 	StartFailure string `json:"startFailure,omitempty"`
+	// StartupStalled records playing reports that stayed at the starting position.
+	StartupStalled bool `json:"startupStalled,omitempty"`
 	// BufferEvents counts mid-play stalls after the first picture; Buffering
 	// is their total length (startup excluded).
 	BufferEvents int           `json:"bufferEvents"`
@@ -525,6 +568,8 @@ type EncoderStatus struct {
 	PlayerPosition *time.Duration `json:"playerPosition,omitempty"`
 	Runway         *time.Duration `json:"runway,omitempty"`
 	Decision       Decision       `json:"decision"`
+	// OutputBitrateKbps includes the active encoder's video target and audio.
+	OutputBitrateKbps int `json:"-"`
 	// Rung is the ABR rung the active run encodes ("" or "base" for the
 	// session's primary decision).
 	Rung               string        `json:"rung,omitempty"`
@@ -699,6 +744,10 @@ type SourceDecision struct {
 	// VideoCompatible checks declared decoder restrictions that apply to
 	// both native and remuxed video, using media metadata alone.
 	VideoCompatible func(MediaInfo, ClientCaps) bool
+	// DirectPlayCheck evaluates a frontend's original-file path. An unchecked
+	// result leaves normal delivery negotiation in charge. A checked result
+	// either admits the file as-is or gives the reason the app cannot play it.
+	DirectPlayCheck func(MediaInfo, ClientCaps) (reason string, checked bool)
 }
 
 // WithSourceDecision carries the playback request's output permissions
@@ -710,4 +759,16 @@ func WithSourceDecision(ctx context.Context, selection SourceDecision) context.C
 func PlaybackSourceDecision(ctx context.Context) (SourceDecision, bool) {
 	selection, ok := ctx.Value(sourceDecisionKey{}).(SourceDecision)
 	return selection, ok
+}
+
+type clientConversionDisabledKey struct{}
+
+// WithClientConversionDisabled records the request's conversion restriction
+// independently of server and viewer policy, including during preparation.
+func WithClientConversionDisabled(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientConversionDisabledKey{}, true)
+}
+
+func ClientConversionDisabled(ctx context.Context) bool {
+	return ctx.Value(clientConversionDisabledKey{}) == true
 }

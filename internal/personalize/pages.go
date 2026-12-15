@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -115,6 +116,27 @@ func (s *sqlStore) savePage(ctx context.Context, p core.RowPage) error {
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO personalize_pages(page, document, revision) VALUES(?,?,?)
 ON CONFLICT(page) DO UPDATE SET document=excluded.document, revision=excluded.revision`, string(p.Key), string(b), p.Revision)
+	return err
+}
+
+func (s *sqlStore) savePageAtRevision(ctx context.Context, p core.RowPage, previous int64) error {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	var res sql.Result
+	if previous == 0 {
+		res, err = s.db.ExecContext(ctx, `INSERT INTO personalize_pages(page, document, revision) VALUES(?,?,?) ON CONFLICT(page) DO NOTHING`, string(p.Key), string(b), p.Revision)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE personalize_pages SET document=?, revision=? WHERE page=? AND revision=?`, string(b), p.Revision, string(p.Key), previous)
+	}
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return ErrPageConflict
+	}
 	return err
 }
 
@@ -247,12 +269,15 @@ func (e *Engine) savePage(ctx context.Context, p core.RowPage, scope *int64) (co
 			}
 		}
 	}
-	if _, err := e.bindEtherCollections(ctx, &p); err != nil {
+	if err := e.rebindEtherOptionEdits(ctx, &p, cur, false); err != nil {
 		return p, err
 	}
-	p.Revision++
+	if _, err := e.bindEtherCollections(reqmemo.With(ctx), &p); err != nil {
+		return p, err
+	}
+	p.Revision = cur.Revision + 1
 	p.UpdatedAt = e.now()
-	if err := e.store.savePage(ctx, p); err != nil {
+	if err := e.store.savePageAtRevision(ctx, p, cur.Revision); err != nil {
 		return p, err
 	}
 	e.mu.Lock()
@@ -448,8 +473,23 @@ func mergePageVariant(cur, draft core.RowPage, viewer int64) (core.RowPage, erro
 
 // ResetPage deletes a saved page; the seeded default applies again.
 func (e *Engine) ResetPage(ctx context.Context, key core.PageKey) error {
+	return e.resetPage(ctx, key, nil)
+}
+
+// ResetPageAt only clears the revision the owner reviewed.
+func (e *Engine) ResetPageAt(ctx context.Context, key core.PageKey, revision int64) error {
+	return e.resetPage(ctx, key, &revision)
+}
+
+func (e *Engine) resetPage(ctx context.Context, key core.PageKey, revision *int64) error {
 	e.saveMu.Lock()
 	defer e.saveMu.Unlock()
+	if revision != nil {
+		page, _ := e.Page(ctx, key)
+		if page.Revision != *revision {
+			return ErrPageConflict
+		}
+	}
 	if err := e.store.deletePage(ctx, key); err != nil {
 		return err
 	}
@@ -514,6 +554,24 @@ func (e *Engine) OfferOnce(ctx context.Context, key core.PageKey, offerID string
 	p.Rows = append(p.Rows, row)
 	_, err := e.SavePage(ctx, p)
 	return err == nil, err
+}
+
+// PreparePageDraft validates the same viewer scope the console will save,
+// without saving rows or binding collections.
+func (e *Engine) PreparePageDraft(ctx context.Context, p core.RowPage, viewer int64) (core.RowPage, error) {
+	current, saved := e.Page(ctx, p.Key)
+	if viewer > 0 {
+		if !saved {
+			current = e.editableDefaultPage(ctx, current)
+		}
+		var err error
+		p, err = mergePageVariant(current, p, viewer)
+		if err != nil {
+			return p, err
+		}
+	}
+	hideNewSharedRows(current, &p)
+	return e.NormalizePage(ctx, p)
 }
 
 // NormalizePage validates a page against the row sources and assigns ids.

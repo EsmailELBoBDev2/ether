@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 )
 
@@ -21,6 +22,7 @@ func Builtins() []Builtin {
 				{Key: "port", Label: extend.T("Port"), Kind: KindNumber, Help: extend.T("Plex apps expect 32400. A restart is needed after changing it."), Min: F(1), Max: F(65535), Step: F(1)},
 			}, More: []Field{
 				{Key: "bindAddress", Label: extend.T("Listen address"), Kind: KindText, Help: extend.T("0.0.0.0 listens on every network interface.")},
+				{Key: "privatePort", Label: extend.T("Cluster transcode port"), Kind: KindNumber, Help: extend.T("Fixed port for cluster transcode offload. 0 picks a port automatically."), Min: F(0), Max: F(65535), Step: F(1)},
 				{Key: "machineIdentifier", Label: extend.T("Machine identifier"), Kind: KindReadonly, Help: extend.T("Generated on first run; never changes.")},
 				{Key: "webFrameOrigins", Label: extend.T("Sites that may embed this page"), Kind: KindList, Help: extend.T("Exact addresses allowed to frame the owner page. Empty means nowhere."), Placeholder: "https://home.example.com"},
 				{Key: "homeNetworks", Label: extend.T("Home networks"), Kind: KindList, Help: extend.T("Enter your home’s public IP address, exact subnet, or dynamic DNS name. After an address change, playback may count as away until DNS updates."), Placeholder: "203.0.113.10, 2001:db8:1::/56, home.example.com"},
@@ -92,7 +94,8 @@ func Builtins() []Builtin {
 		// PLAY_VERSIONS
 		{ID: "playVersions", ConfigKey: "resolver", Label: extend.T("Versions in the app"), Schema: Schema{Groups: []Group{
 			{Title: extend.T("Versions in the app"), Description: extend.T("Extra copies of the same picture, after Auto."), Fields: []Field{
-				{Key: "sameQualityAlternatives", Label: extend.T("Same-quality versions to offer"), Kind: KindNumber, Help: extend.T("Listed after Auto in the app's version menu."), Min: F(0), Max: F(3), Step: F(1)},
+				{Key: "oneVersionPerResolution", Label: extend.T("One version per resolution"), Kind: KindBool, Help: extend.T("Show Auto and one copy at each available resolution. This takes the place of extra copies in the version menu.")},
+				{Key: "sameQualityAlternatives", Label: extend.T("Same-quality versions to offer"), Kind: KindNumber, Help: extend.T("Listed after Auto in the app's version menu."), Min: F(0), Max: F(core.MaxSameQualityAlternatives), Step: F(1)},
 				{Key: "alternativesPerResolution", Label: extend.T("Offer alternatives at every resolution"), Kind: KindBool, Help: extend.T("Apply the alternatives count to each available resolution, up to seven versions total. Auto stays first; profile and device limits still apply.")},
 				{Key: "alternativesPerSource", Label: extend.T("Offer each source at every resolution"), Kind: KindBool, Help: extend.T("Keep one WEB-DL, Blu-ray and Remux choice at each resolution in Play Version when available. Auto still follows your profile.")},
 				{Key: "languageVersions", Label: extend.T("Offer a version in each audio language"), Kind: KindBool, Help: extend.T("After Auto, the version menu adds the best copy it can find in each of the viewer's other audio languages, up to three. Auto does not change.")},
@@ -259,6 +262,7 @@ func Builtins() []Builtin {
 				{Key: "port", Label: extend.T("Port"), Kind: KindNumber, Help: extend.T("Plex apps expect 32400. A restart is needed after changing it."), Min: F(1), Max: F(65535), Step: F(1)},
 			}, More: []Field{
 				{Key: "bindAddress", Label: extend.T("Listen address"), Kind: KindText, Help: extend.T("0.0.0.0 listens on every network interface.")},
+				{Key: "privatePort", Label: extend.T("Cluster transcode port"), Kind: KindNumber, Help: extend.T("Fixed port for cluster transcode offload. 0 picks a port automatically."), Min: F(0), Max: F(65535), Step: F(1)},
 				{Key: "machineIdentifier", Label: extend.T("Machine identifier"), Kind: KindReadonly, Help: extend.T("Generated on first run; never changes.")},
 				{Key: "homeNetworks", Label: extend.T("Home networks"), Kind: KindList, Help: extend.T("Enter your home’s public IP address, exact subnet, or dynamic DNS name. After an address change, playback may count as away until DNS updates."), Placeholder: "203.0.113.10, 2001:db8:1::/56, home.example.com"},
 				{Key: "trustedProxyCIDRs", Label: extend.T("Trusted reverse proxies"), Kind: KindList, Help: extend.T("IP addresses, CIDR ranges or host names of reverse proxies on other machines (such as Caddy or Nginx) whose forwarded client IP headers Ether should trust. A Docker container name such as nginx-proxy-manager also works and keeps working when the container gets a new address. Proxies on this computer are already trusted."), Placeholder: "192.168.1.5, 10.0.0.0/8"},

@@ -20,12 +20,13 @@ func (a *App) buildInsights() {
 	ownerSession := func(id string) (*core.PlaySession, bool) {
 		return (ownerPlayback{Playback: a.playback, app: a}).Session(id)
 	}
-	a.stats = stats.New(a.db, stats.Options{DeliveredVOD: a.personalize.ObserveDeliveredPlay, NodeID: a.clusterNodeID(), Now: parityClock(), Availability: a.dbAvail, Playback: a.playback, Session: ownerSession, LocalityReason: a.playbackLocalityReason, LiveSessions: func() []*core.PlaySession {
+	nodeNames := &clusterNodeNameCache{}
+	a.stats = stats.New(a.db, stats.Options{AsyncObservations: true, DeliveredVOD: a.personalize.ObserveDeliveredPlay, NodeID: a.clusterNodeID(), NodeName: func(nodeID string) string { return nodeNames.lookup(a, nodeID) }, Now: parityClock(), Availability: a.dbAvail, Playback: a.playback, Session: ownerSession, LocalityReason: a.playbackLocalityReason, LiveSessions: func() []*core.PlaySession {
 		if a.livetv == nil {
 			return nil
 		}
 		return a.livetv.ViewingSessions()
-	}, SessionExists: func(id string) bool { _, ok := ownerSession(id); return ok }, Providers: a.fetcher.Stats, Indexers: a.indexers.Remaining, Logger: a.log.With("component", "stats"), StopSession: a.stopOwnerSession, MetadataType: func(key core.RatingKey) int {
+	}, SessionExists: func(id string) bool { _, ok := ownerSession(id); return ok }, Providers: a.fetcher.Stats, Indexers: a.indexers.Remaining, Logger: a.log.With("component", "stats"), StopSession: a.stopOwnerSession, MessageSession: a.consoleMessageSession, MetadataType: func(key core.RatingKey) int {
 		if a.catalog == nil {
 			return 0
 		}
@@ -77,10 +78,9 @@ func (a *App) buildInsights() {
 		}
 		e := a.media.Stats()
 		return stats.StreamSample{MemoryHits: e.MemoryHits, DiskHits: e.DiskHits, BlocksFetched: e.BlocksFetched, BytesFetched: e.BytesFetched, Hedges: e.Hedges, HedgeWins: e.HedgeWins, LinkRefreshes: e.LinkRefreshes, Errors: e.Errors}, true
-	}, Newsletter: func(ctx context.Context, html string) error {
-		now := time.Now().UTC()
-		html = problems.AppendWeekly(html, a.problemsService().WeeklySection(ctx, now.Add(-7*24*time.Hour)))
-		a.emitDigestScheduled("weekly", now.Add(-7*24*time.Hour), now, 0, 0)
+	}, Newsletter: func(ctx context.Context, report stats.NewsletterReport) error {
+		html := problems.AppendWeekly(report.HTML, a.problemsService().WeeklySection(ctx, report.Since))
+		a.emitDigestScheduled("weekly", report.Since, report.Until, int(report.Completed), report.UniqueViewers)
 		return a.notifications.Emit(ctx, notify.Event{Kind: "newsletter.weekly", Title: "Your week on Ether", Message: "Weekly viewing summary", HTML: html})
 	}})
 	if a.playLogs != nil {
@@ -91,7 +91,7 @@ func (a *App) buildInsights() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := a.stats.Close(ctx); err != nil {
-			a.log.Warn("stats: play records lost at shutdown", "err", err)
+			a.log.Warn("stats: writes still pending at shutdown", "err", err)
 		}
 		a.stats.WaitForShutdown()
 	})

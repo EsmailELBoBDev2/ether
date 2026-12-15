@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/placement"
 )
@@ -46,7 +47,7 @@ func (p *deploymentRuntime) quotaStatus() *placement.QuotaStatus {
 // keeps each metric's original At/State; response time never refreshes its age.
 func (a *App) selfRuntimeSnapshot(self cluster.Node) *selfRuntimeStatus {
 	p := a.deployment
-	if p == nil || self.ID == "" || self.Incarnation == "" {
+	if p == nil || p.autoManaged || self.ID == "" || self.Incarnation == "" {
 		return nil
 	}
 	st := &selfRuntimeStatus{NodeID: self.ID, Boot: self.Incarnation, RuntimeSampledAt: time.Now().UTC(), Protocol: p.protocol.Load(), Started: p.started.Load(), ReadyExisting: p.ready.Load(), AcceptingNew: a.privateAdmissionReady(), Draining: a.nodeDraining()}
@@ -54,8 +55,8 @@ func (a *App) selfRuntimeSnapshot(self cluster.Node) *selfRuntimeStatus {
 		copy := *q
 		st.Quota = &copy
 	}
-	if p.telemetry != nil {
-		resources := p.telemetry.Snapshot()
+	if tel := p.getTelemetry(); tel != nil {
+		resources := tel.Snapshot()
 		st.Resources = &resources
 	}
 	return st
@@ -77,7 +78,7 @@ func (a *App) privateAdmissionReason() string {
 // Diagnostics uses local observations only, without membership callbacks.
 func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 	p := a.deployment
-	if p == nil {
+	if p == nil || p.autoManaged {
 		if !a.clustered() {
 			return nil
 		}
@@ -93,35 +94,36 @@ func (a *App) nodeDiagnostics() *cluster.Diagnostics {
 		d.TranscodeCapacity = &capacity
 		if p.encoder != nil {
 			used := p.encoder.EncodingCount()
+			remote := used
 			d.Transcodes = &used
-			d.Codecs = append([]string(nil), p.encoder.HWAccel().Encoders...)
+			d.RemoteTranscodes = &remote
 			d.Codecs = append([]string(nil), p.encoder.HWAccel().Encoders...)
 		}
+	} else if p.settings.Roles.FullServer() {
+		a.addFullServerTranscodeDiagnostics(d)
 	}
-	if p.settings.Roles.Has("source") && a.fetcher != nil {
-		used, capacity := 0, 0
-		for _, provider := range a.fetcher.Stats() {
-			used += provider.ActiveConnections
-			capacity += provider.MaxConnections
-		}
-		d.SourceConnections, d.SourceConnectionCapacity = &used, &capacity
+	if p.settings.Roles.Has("source") {
+		a.addSourceDiagnostics(d)
 	}
+	a.attachSystemLoadDiagnostics(d)
 	return d
 }
 
 // fullServerClockSkewWarn matches SKEW_WARN_NS in the cluster console.
-// Full servers without a deployment file have no configured pairwise placement
-// clock bound (ClockBoundKnown is false, so ClockStatus.Ready is always false);
-// warn on measured skew beyond this threshold without relaxing placement fences.
+// Full servers without an active private offload runtime have no pairwise
+// placement clock bound (Bound is 0 and ClockBoundKnown is false), so they
+// warn only when measured skew exceeds this threshold. When auto-managed
+// transcode offload is active, the node enables a 2 s pairwise bound and
+// enforces ClockReady until offload deactivates.
 const fullServerClockSkewWarn = 2 * time.Second
 
 // fullServerDiagnostics is readiness for a cluster node started without a
 // deployment file: the Docker, desktop and binary installs that join with a
-// token. They have no private playback runtime, so readiness is the public
-// listener itself: it serves existing streams once it is open, and takes new
-// ones unless the node drains or its clock is too far off the database's.
-// Without this the console has nothing to show for these nodes and reports
-// "Playback readiness is not reported" for every one of them.
+// token. Readiness is the public listener itself: it serves existing streams
+// once it is open, and takes new ones unless the node drains or its clock is
+// too far off the database's. Without this the console has nothing to show for
+// these nodes and reports "Playback readiness is not reported" for every one
+// of them.
 func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 	serving := a.serving.Load()
 	draining := a.nodeDraining()
@@ -132,7 +134,7 @@ func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 			d.Clock = &sample
 		}
 		if sample.Bound > 0 {
-			if !sample.Ready {
+			if !sample.SampledAt.IsZero() && !sample.Ready {
 				d.AcceptingNew = false
 				d.ReadinessReason = "clock_skew"
 			}
@@ -141,7 +143,82 @@ func (a *App) fullServerDiagnostics() *cluster.Diagnostics {
 			d.ReadinessReason = "clock_skew"
 		}
 	}
+	a.addFullServerTranscodeDiagnostics(d)
+	a.addSourceDiagnostics(d)
+	a.attachSystemLoadDiagnostics(d)
 	return d
+}
+
+type diagnosticsTranscoder interface {
+	EncodingCount() int
+	HWAccel() core.HWAccel
+}
+
+func (a *App) diagnosticsTranscoder() diagnosticsTranscoder {
+	if a.transcoder != nil {
+		return a.transcoder
+	}
+	if tc, ok := any(a.opts.FixtureTranscoder).(diagnosticsTranscoder); ok && tc != nil {
+		return tc
+	}
+	return nil
+}
+
+func (a *App) addFullServerTranscodeDiagnostics(d *cluster.Diagnostics) {
+	tc := a.diagnosticsTranscoder()
+	if tc == nil {
+		return
+	}
+	var capacity int
+	if a.cfg != nil {
+		capacity = a.cfg.Read().Transcode.MaxTranscodes
+	} else if lim, ok := any(tc).(interface{ VideoEncoderLimit() int }); ok {
+		capacity = lim.VideoEncoderLimit()
+	}
+	d.TranscodeCapacity = &capacity
+	used := tc.EncodingCount()
+	d.Transcodes = &used
+	if rc, ok := any(tc).(interface{ RemoteEncodingCount() int }); ok {
+		remote := rc.RemoteEncodingCount()
+		d.RemoteTranscodes = &remote
+	}
+	d.Codecs = append([]string(nil), tc.HWAccel().Encoders...)
+}
+
+func (a *App) addSourceDiagnostics(d *cluster.Diagnostics) {
+	if a.fetcher == nil || d == nil {
+		return
+	}
+	used, capacity := 0, 0
+	for _, provider := range a.fetcher.Stats() {
+		used += provider.ActiveConnections
+		capacity += provider.MaxConnections
+	}
+	d.SourceConnections, d.SourceConnectionCapacity = &used, &capacity
+}
+
+func (a *App) attachSystemLoadDiagnostics(d *cluster.Diagnostics) {
+	if a.load == nil || d == nil {
+		return
+	}
+	snap := a.load.Snapshot()
+	if snap.Current != nil {
+		if snap.Current.CPUAt != nil {
+			cpu := snap.Current.CPU
+			d.CPUPercent = &cpu
+		}
+		if snap.Current.MemUsed > 0 || snap.Current.MemTotal > 0 || snap.MemTotal > 0 {
+			used := snap.Current.MemUsed
+			d.MemoryUsedBytes = &used
+		}
+	}
+	memTotal := snap.MemTotal
+	if memTotal == 0 && snap.Current != nil {
+		memTotal = snap.Current.MemTotal
+	}
+	if memTotal > 0 {
+		d.MemoryTotalBytes = &memTotal
+	}
 }
 
 // addClockDiagnostics attaches this node's clock sample. A clock outside the

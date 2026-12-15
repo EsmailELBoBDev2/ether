@@ -2,12 +2,20 @@ package catalog
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
+
+func init() {
+	store.RegisterAfter("catalog_air_date_lookup", "catalog")
+	store.Register("catalog_air_date_lookup", 1, `CREATE INDEX catalog_titles_show_last_air ON catalog_titles(last_air_ts, key)
+		WHERE type='show' AND adult=0 AND last_air_ts<>0;`)
+}
 
 // AirDates returns dates from locally mirrored regular episodes, excluding future air dates.
 // For premieres, the highest numbered season with an aired episode must have an aired episode one.
@@ -85,6 +93,30 @@ func (q AirDateQuery) MatchTimestamp(ts int64) bool {
 // latest aired regular episode (Premiere=false) or latest aired regular season
 // premiere (Premiere=true) falls within q.
 func (m *Mirror) MatchingAirDateShows(ctx context.Context, q AirDateQuery) (map[core.RatingKey]bool, error) {
+	query, args := matchingAirDateShowsQuery(q, store.DialectOf(m.db))
+	out := make(map[core.RatingKey]bool)
+	if query == "" {
+		return out, nil
+	}
+	rows, err := m.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		out[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func matchingAirDateShowsQuery(q AirDateQuery, dialect store.Dialect) (string, []any) {
 	u := q.Now.UTC()
 	todayStart := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).Unix()
 	cutoff := time.Date(u.Year(), u.Month(), u.Day()+1, 0, 0, 0, 0, time.UTC).Unix()
@@ -93,7 +125,7 @@ func (m *Mirror) MatchingAirDateShows(ctx context.Context, q AirDateQuery) (map[
 		effectiveHi = q.Hi
 	}
 	if q.HasLo && q.Lo > effectiveHi {
-		return map[core.RatingKey]bool{}, nil
+		return "", nil
 	}
 
 	var query string
@@ -137,17 +169,24 @@ func (m *Mirror) MatchingAirDateShows(ctx context.Context, q AirDateQuery) (map[
 			args = append(args, effectiveHi)
 		}
 	} else {
+		// Keep the exclusions on per-show indexes. SQLite's unary plus
+		// avoids a second global date walk. PostgreSQL's OFFSET fences
+		// the correlated probes from a catalogue-wide hash anti-join.
+		datePrefix, fence := "+", ""
+		if dialect == store.Postgres {
+			datePrefix, fence = "", " LIMIT 1 OFFSET 0"
+		}
 		var candBranches []string
 		if q.HasLo {
 			candBranches = append(candBranches,
 				`SELECT show_key, season FROM catalog_titles WHERE type = 'season' AND release_known = 1 AND adult = 0 AND season > 0 AND child_count > 0 AND released_ts >= ? AND released_ts <= ?`,
-				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts >= ? AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND sn.released_ts < ?)`,
+				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts >= ? AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND `+datePrefix+`sn.released_ts < ?`+fence+`)`,
 			)
 			args = append(args, q.Lo, effectiveHi, q.Lo, effectiveHi, cutoff)
 		} else {
 			candBranches = append(candBranches,
 				`SELECT show_key, season FROM catalog_titles WHERE type = 'season' AND release_known = 1 AND adult = 0 AND season > 0 AND child_count > 0 AND released_ts <= ?`,
-				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND sn.released_ts < ?)`,
+				`SELECT e.show_key, e.season FROM catalog_titles e WHERE e.type = 'episode' AND e.release_known = 1 AND e.season > 0 AND e.episode = 1 AND e.released_ts <= ? AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = e.show_key AND sn.season = e.season AND sn.child_count > 0 AND sn.release_known = 1 AND `+datePrefix+`sn.released_ts < ?`+fence+`)`,
 			)
 			args = append(args, effectiveHi, effectiveHi, cutoff)
 		}
@@ -155,12 +194,12 @@ func (m *Mirror) MatchingAirDateShows(ctx context.Context, q AirDateQuery) (map[
 			WHERE NOT EXISTS (
 				SELECT 1 FROM catalog_titles s2
 				WHERE s2.type = 'season' AND s2.show_key = cand.show_key AND s2.season > cand.season
-					AND s2.child_count > 0 AND s2.release_known = 1 AND s2.released_ts < ?
+					AND s2.child_count > 0 AND s2.release_known = 1 AND ` + datePrefix + `s2.released_ts < ?` + fence + `
 			)
 			AND NOT EXISTS (
 				SELECT 1 FROM catalog_titles e2
 				WHERE e2.type = 'episode' AND e2.show_key = cand.show_key AND e2.season > cand.season
-					AND e2.episode > 0 AND e2.release_known = 1 AND e2.released_ts < ?
+					AND e2.episode > 0 AND e2.release_known = 1 AND e2.released_ts < ?` + fence + `
 			)`
 		args = append(args, cutoff, cutoff)
 		if !q.HasHi || q.Hi >= todayStart {
@@ -168,37 +207,21 @@ func (m *Mirror) MatchingAirDateShows(ctx context.Context, q AirDateQuery) (map[
 				query += ` UNION SELECT s.key AS show_key FROM catalog_titles s
 					WHERE s.type = 'show' AND s.adult = 0 AND s.detail = 0 AND s.release_known = 1
 						AND s.released_ts >= ? AND s.released_ts < ?
-						AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = s.key)
-						AND NOT EXISTS (SELECT 1 FROM catalog_titles ep WHERE ep.type = 'episode' AND ep.show_key = s.key AND ep.release_known = 1)`
+						AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = s.key LIMIT 1 OFFSET 0)
+						AND NOT EXISTS (SELECT 1 FROM catalog_titles ep WHERE ep.type = 'episode' AND ep.show_key = s.key AND ep.release_known = 1 LIMIT 1 OFFSET 0)`
 				args = append(args, q.Lo, cutoff)
 			} else {
 				query += ` UNION SELECT s.key AS show_key FROM catalog_titles s
 					WHERE s.type = 'show' AND s.adult = 0 AND s.detail = 0 AND s.release_known = 1
 						AND s.released_ts < ?
-						AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = s.key)
-						AND NOT EXISTS (SELECT 1 FROM catalog_titles ep WHERE ep.type = 'episode' AND ep.show_key = s.key AND ep.release_known = 1)`
+						AND NOT EXISTS (SELECT 1 FROM catalog_titles sn WHERE sn.type = 'season' AND sn.show_key = s.key LIMIT 1 OFFSET 0)
+						AND NOT EXISTS (SELECT 1 FROM catalog_titles ep WHERE ep.type = 'episode' AND ep.show_key = s.key AND ep.release_known = 1 LIMIT 1 OFFSET 0)`
 				args = append(args, cutoff)
 			}
 		}
 	}
 
-	rows, err := m.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make(map[core.RatingKey]bool)
-	for rows.Next() {
-		var key core.RatingKey
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		out[key] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return query, args
 }
 
 // ShowsWithStoredAirDates reports which of keys already carry stored air-date
@@ -332,4 +355,28 @@ func (m *Mirror) ShowAirDates(ctx context.Context, keys []core.RatingKey, now ti
 		rows.Close()
 	}
 	return out, nil
+}
+
+// EpisodeNumbersByAirDate returns the mirrored episode numbers in the
+// requested order. It never refreshes metadata.
+func (c *Catalog) EpisodeNumbersByAirDate(ctx context.Context, show core.RatingKey, order core.EpisodeOrder) (map[string][]core.EpisodeNumber, error) {
+	key := fmt.Sprintf("catalog:broadcast-layout:%p:%d:%v", c, show, order)
+	return reqmemo.Do(ctx, key, func() (map[string][]core.EpisodeNumber, error) {
+		t, err := c.storedTitle(ctx, show)
+		if err != nil {
+			return nil, err
+		}
+		layout, _, err := c.readEpisodeLayout(ctx, t, order.Normalized())
+		if err != nil {
+			return nil, err
+		}
+		numbers := make(map[string][]core.EpisodeNumber)
+		for _, ep := range layout.Episodes {
+			if ep.Season > 0 && ep.Episode > 0 && !ep.AirDate.IsZero() {
+				day := ep.AirDate.UTC().Format(time.DateOnly)
+				numbers[day] = append(numbers[day], core.EpisodeNumber{Season: ep.Season, Episode: ep.Episode})
+			}
+		}
+		return numbers, nil
+	})
 }

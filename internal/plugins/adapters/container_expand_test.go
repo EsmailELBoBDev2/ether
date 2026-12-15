@@ -196,6 +196,29 @@ func openContainerExpandEnv(t *testing.T) *containerExpandEnv {
 	}
 }
 
+func testContainerExpandWithSynctest(t *testing.T, run func(*testing.T, *containerExpandEnv)) {
+	t.Helper()
+	env := openContainerExpandEnv(t)
+	postgres := store.DialectOf(env.db) == store.Postgres
+	if postgres {
+		// The pool can open more connections inside the bubble. An idle
+		// connection's pgx timers must never be reset by the outside cleaner.
+		env.db.SetConnMaxIdleTime(0)
+		env.db.SetConnMaxLifetime(0)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if postgres {
+			// Close connections opened in the bubble before the outer fixture cleanup.
+			defer func() {
+				if err := env.db.Close(); err != nil {
+					t.Errorf("close PostgreSQL test database: %v", err)
+				}
+			}()
+		}
+		run(t, env)
+	})
+}
+
 func newContainerExpandHarnessWithEnv(t *testing.T, env *containerExpandEnv, pluginID string, ttlHours int, now func() time.Time) (*containerExpandHarness, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -296,7 +319,7 @@ func (h *containerExpandHarness) mustItem(t *testing.T, extID string) core.KindI
 	return it
 }
 
-func TestExactArtistSearchKeepsStoredDiscographyWhileExpansionRuns(t *testing.T) {
+func TestExactArtistSearchKeepsStoredDiscographyWithoutExpanding(t *testing.T) {
 	h := newContainerExpandHarness(t, "community.example.search.local", 24, nil)
 	ctx := t.Context()
 	rec, err := h.items.GetKind(ctx, h.plugin, "music")
@@ -329,15 +352,12 @@ func TestExactArtistSearchKeepsStoredDiscographyWhileExpansionRuns(t *testing.T)
 	if err != nil || searchErr != nil || len(titles) != 2 || titles[1].Title != "Stored Album" {
 		t.Fatalf("local artist search = %+v, %v, context %v", titles, err, searchErr)
 	}
-	// The expansion is detached from the request. Give its worker time to
-	// reach the plugin even when the local search used most of its budget.
-	background, cancelBackground := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelBackground()
 	select {
 	case <-started:
-	case <-background.Done():
-		t.Fatal("artist expansion did not start in the background")
+		t.Fatal("search started an expansion for an unopened artist")
+	case <-time.After(100 * time.Millisecond):
 	}
+
 }
 
 func TestContainerExpandOnOpen(t *testing.T) {
@@ -1037,8 +1057,7 @@ func TestContainerExpandOnOpen(t *testing.T) {
 	})
 
 	t.Run("self-refresh with different parentId preserves stored parent and keeps children", func(t *testing.T) {
-		env := openContainerExpandEnv(t)
-		synctest.Test(t, func(t *testing.T) {
+		testContainerExpandWithSynctest(t, func(t *testing.T, env *containerExpandEnv) {
 			h, cleanup := newContainerExpandHarnessWithEnv(t, env, "community.example.w320.parent-mismatch", 24, time.Now)
 			defer func() {
 				cleanup()
@@ -1158,8 +1177,7 @@ func TestContainerExpandOnOpen(t *testing.T) {
 	})
 
 	t.Run("failed expansion backs off across opens and single-flights across detail and children", func(t *testing.T) {
-		env := openContainerExpandEnv(t)
-		synctest.Test(t, func(t *testing.T) {
+		testContainerExpandWithSynctest(t, func(t *testing.T, env *containerExpandEnv) {
 			h, cleanup := newContainerExpandHarnessWithEnv(t, env, "community.example.w320.backoff", 24, time.Now)
 			defer func() {
 				cleanup()
@@ -1531,7 +1549,7 @@ func TestPlexAudioPlayQueueExpandsNeverOpenedArtist(t *testing.T) {
 func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	h := newContainerExpandHarness(t, "community.example.deferred", 24, nil)
 	ctx := context.Background()
-	// Named searches schedule background fills only on live-search kinds.
+	// Keep live search enabled while explicit opens exercise viewer admission.
 	rec, err := h.items.GetKind(ctx, h.plugin, "music")
 	if err != nil {
 		t.Fatal(err)
@@ -1604,10 +1622,22 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 		t.Fatal("fill did not return Pending while the plugin was still working")
 	}
 
-	searchCtx := core.WithLocalResponse(ctx)
-	items, err := h.kc.Search(searchCtx, h.lib, queued.Title, frontend.ItemQuery{}, 20)
-	if err != nil || !slices.ContainsFunc(items, func(item core.Title) bool { return item.Key == queued.Key }) {
-		t.Fatalf("search did not find the queued artist: %v, %v", items, err)
+	releaseSecondViewer := make(chan struct{})
+	defer close(releaseSecondViewer)
+	if started, err := h.mgr.StartExpandJobPriority(h.plugin, "/test", "viewer-two", true,
+		func(ctx context.Context, _ *plugins.ExpandJobRunner) error {
+			select {
+			case <-releaseSecondViewer:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}, nil); err != nil || !started {
+		t.Fatalf("fill second viewer slot: %v, %v", started, err)
+	}
+	pending, err := h.kc.FillChildren(ctx, h.lib, queued.ID)
+	if err != nil || !pending {
+		t.Fatalf("queued fill returned pending=%v, err=%v", pending, err)
 	}
 	select {
 	case <-queuedStarted:
@@ -1615,12 +1645,8 @@ func TestDeferredContainerExpansionStartsWhenSlotFrees(t *testing.T) {
 	default:
 	}
 	releaseOne.Do(func() { close(holdOne) })
-	deadline := time.Now().Add(time.Second)
-	for h.mgr.IsExpandJobRunning(h.plugin, "one") {
-		if time.Now().After(deadline) {
-			t.Fatal("first slot did not free")
-		}
-		time.Sleep(time.Millisecond)
+	if err := h.mgr.WaitForExpandJob(ctx, h.plugin, "one"); err != nil {
+		t.Fatal(err)
 	}
 	releaseActive.Do(func() { close(activeRelease) })
 	select {

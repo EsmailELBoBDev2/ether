@@ -230,10 +230,14 @@ func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload 
 // VerifyPlaybackResolution admits payloads acquired outside normal ranked
 // validation, including optimistic starts and direct failover alternates.
 func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolution) error {
+	ctx = context.WithValue(ctx, requestBookkeepingKey{}, true)
 	if res.HealthVerified || s.health == nil {
 		return nil
 	}
 	id := res.Release.ID
+	if s.ExecutableRelease(res.Release) {
+		return core.ErrNotMediaFile
+	}
 	bad := s.isBadRelease(res.Release) || s.recentlyFailedRelease(res.Release)
 	if !core.IsOwnerPinnedRelease(ctx, id) {
 		if bad {
@@ -257,7 +261,7 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		if protocolOf(res.Release) == core.ProtocolUsenet && ctx.Err() == nil &&
 			!core.IsSpeculative(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) &&
 			!core.IsOwnerPinnedRelease(ctx, id) && ctx.Value(speculativeHealthKey{}) == nil &&
-			(errors.Is(err, stream.ErrIncomplete) || errors.Is(err, core.ErrArticleMissing)) {
+			(errors.Is(err, stream.ErrIncomplete) || errors.Is(err, core.ErrArticleMissing) || errors.Is(err, core.ErrNotMediaFile)) {
 			s.recordUsenetVerdict(res.Release, res.NZB, false, err.Error())
 			s.recordFailedValidation(ctx, res.Release, validation{err: err, healthChecked: true})
 		}
@@ -356,12 +360,12 @@ func (s *Service) markVerifiedSnapshot(ctx context.Context, keys []string, snaps
 		if s.db == nil {
 			continue
 		}
-		s.persistBookkeeping(ctx, func(ctx context.Context) {
+		s.persistWrite(ctx, func(ctx context.Context) error {
 			s.mu.RLock()
 			current := s.verificationScopes[scope] == generation && s.verificationRevoking[scope] == 0
 			s.mu.RUnlock()
 			if !current {
-				return
+				return nil
 			}
 			// The peer may have revoked this scope without its hint reaching
 			// us yet. Readers also join on generation, covering a PostgreSQL
@@ -380,6 +384,7 @@ WHERE resolver_verified.generation <= excluded.generation`, key, now.Unix(), gen
 					s.mu.Unlock()
 				}
 			}
+			return err
 		})
 	}
 }

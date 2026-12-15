@@ -58,7 +58,7 @@ func (s *Service) resolveAllocatedChild(ctx context.Context, key core.RatingKey)
 	if hex == "" {
 		return "", nil
 	}
-	children, err := s.getChildren(ctx, hex)
+	children, err := s.getChildren(ctx, hex, parent, parentGUID)
 	if err != nil {
 		return "", err
 	}

@@ -111,6 +111,11 @@ jobs:
             echo "::error::Write $notes with the major changes and upgrade notes before tagging."
             exit 1
           fi
+          bytes=$(wc -c < "$notes")
+          if [ "$bytes" -gt 65536 ]; then
+            echo "::error::$notes is ${bytes} bytes and exceeds the 65536-byte limit. Trim it before tagging."
+            exit 1
+          fi
       # Ether downloads the optional Blu-ray Java runtime from the URLs baked
       # into internal/disc/bdj/manifest.json. They must already be public on
       # the channels release with the pinned bytes: a draft release's assets
@@ -166,7 +171,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           # No cache in release builds. v4 caches only when cache: is set;
@@ -212,7 +217,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
@@ -275,7 +280,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           package-manager-cache: false
@@ -673,11 +678,14 @@ jobs:
           commit=$(git rev-parse HEAD)
           for arch in amd64 arm64; do
             docker buildx imagetools create --tag "$image:$VERSION-$arch" "$image:candidate-$commit-$arch"
+            # beta follows the newest release of any kind, so :beta users get stables too.
+            docker buildx imagetools create --tag "$image:beta-$arch" "$image:candidate-$commit-$arch"
             if [ "$CHANNEL" = stable ]; then
               docker buildx imagetools create --tag "$image:latest-$arch" "$image:candidate-$commit-$arch"
             fi
           done
           docker buildx imagetools create --tag "$image:$VERSION" "$image:candidate-$commit"
+          docker buildx imagetools create --tag "$image:beta" "$image:candidate-$commit"
           if [ "$CHANNEL" = stable ]; then
             docker buildx imagetools create --tag "$image:latest" "$image:candidate-$commit"
           fi

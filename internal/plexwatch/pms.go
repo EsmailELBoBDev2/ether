@@ -26,7 +26,7 @@ import (
 // The owner adds servers and maps each PMS account to one Ether viewer.
 // Nothing is guessed from names. Reads are incremental: PMS watch history
 // after a stored cursor, and Ether's watch rows after a stored
-// (updated_at, rating_key) cursor on the state_watch_updated index. No
+// commit sequence on the state_watch_pms_export index. No
 // request path lists a whole PMS library or Ether's catalogue.
 //
 // Echo safety rests on plexwatch_pms_sent, one row per server, viewer and
@@ -881,13 +881,14 @@ func (s *Servers) MapAccount(ctx context.Context, id, accountID int64, in PMSMap
 			return PMSServer{}, err
 		}
 	}
-	// A direction switched on starts at now. Ether rows are read from now on;
+	// A direction switched on starts at the current export sequence;
 	// PMS history is read from a few minutes back to absorb clock skew.
 	gainSend := in.Direction&pmsSend != 0 && cur.direction&pmsSend == 0
 	gainRecv := in.Direction&pmsReceive != 0 && cur.direction&pmsReceive == 0
 	keepSend := in.Direction&pmsSend != 0
 	keepRecv := in.Direction&pmsReceive != 0
 	_, err = tx.ExecContext(ctx, `UPDATE plexwatch_pms_viewer SET account_name=?,owner=?,token=?,direction=?,interval_min=?,
+		out_seq=CASE WHEN ?<>0 THEN (SELECT seq FROM plexwatch_pms_export_clock WHERE id=1) ELSE out_seq END,
 		out_cursor=CASE WHEN ?<>0 THEN ? ELSE out_cursor END,
 		out_key=CASE WHEN ?<>0 THEN 0 ELSE out_key END,
 		out_baseline=CASE WHEN ?<>0 THEN ? ELSE out_baseline END,
@@ -900,7 +901,7 @@ func (s *Servers) MapAccount(ctx context.Context, id, accountID int64, in PMSMap
 		problem=CASE WHEN ?=0 THEN '' ELSE problem END
 		WHERE server_id=? AND account_id=?`,
 		acct.Name, store.BoolInt(owner), sealed, in.Direction, in.Interval,
-		gainSend, nowNS, gainSend, gainSend, nowNS,
+		gainSend, gainSend, nowNS, gainSend, gainSend, nowNS,
 		gainRecv, now.Add(-5*time.Minute).Unix(), gainRecv, gainRecv,
 		keepRecv, keepSend,
 		gainSend || gainRecv, nowNS, in.Direction,

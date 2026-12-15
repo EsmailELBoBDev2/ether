@@ -97,7 +97,7 @@ func newSearchPreparation(ctx context.Context, s *Service, req core.ResolveReque
 	}
 	unboundSlot := explicitSlot && preferredID == ""
 	slot, validSlot := parseVersionSlot(req.Prefer)
-	progressiveSlot := unboundSlot && validSlot && playbackSearch(ctx)
+	progressiveSlot := unboundSlot && validSlot && req.Prefer != core.MoreVersionsSelector && playbackSearch(ctx)
 	// The progressive search detaches from the caller's admission context.
 	// Keep cache-only preparation on that context so it cannot search live.
 	p := &searchPreparation{ctx: ctx, svc: s, req: req, search: search, profile: profile,
@@ -766,6 +766,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 	// Close still cancels and joins via bgCtx/bgWG.
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
+	searchCtx = ls.withPlayPriority(searchCtx)
 	searchCtx, round := p.watchSources(searchCtx)
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
@@ -884,6 +885,7 @@ func (p *searchPreparation) searchLive(ctx context.Context, indexer core.Streami
 func (p *searchPreparation) searchShared(ctx context.Context, indexer core.Indexer, req core.SearchRequest, ls *liveSearch) ([]core.Release, error) {
 	parent := debrid.CarryVerdictWrites(p.svc.bgCtx, ctx)
 	searchCtx, cancel := context.WithCancel(core.CarryOwnSourceRequests(core.CarrySearchGather(core.CarrySearchLog(core.CarrySearchCoverage(core.InheritIndexerPurpose(parent, ctx), ctx), ctx), ctx), ctx))
+	searchCtx = ls.withPlayPriority(searchCtx)
 	coverage := core.SearchCoverageFrom(ctx)
 	type answer struct {
 		releases []core.Release
@@ -1006,104 +1008,6 @@ func (p *searchPreparation) followPlaySearch(ls *liveSearch, results []core.Rele
 	p.live = ls
 	p.partial.Store(true)
 	return &searchCacheEntry{results: results, incomplete: true}
-}
-
-// wait lets source preparation validate candidates as they arrive. The
-// refill publishes the completed search cache independently.
-func (refill searchRefill) wait(ctx context.Context, req core.SearchRequest, p *searchPreparation, bound <-chan time.Time) ([]core.Release, bool, error) {
-	var ticks <-chan time.Time
-	if p != nil && !p.disabled {
-		ticker := time.NewTicker(25 * time.Millisecond)
-		defer ticker.Stop()
-		ticks = ticker.C
-	}
-	var rev uint64
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, false, ctx.Err()
-		case <-refill.done:
-			return nil, true, nil
-		case <-bound:
-			return nil, false, nil
-		case <-ticks:
-			ls := refill.live
-			ls.mu.Lock()
-			if ls.rev != rev && (searchCacheEntry{req: ls.req}).serves(req) {
-				rev = ls.rev
-				batch := append([]core.Release(nil), ls.all...)
-				ls.mu.Unlock()
-				if len(batch) > 0 {
-					p.arrived(batch)
-				}
-			} else {
-				ls.mu.Unlock()
-			}
-			ready := p.readyResults()
-			if len(ready) == 0 {
-				// As in searchLive: past playStartDeadline, Play takes what
-				// the refill has streamed rather than waiting it out and
-				// then searching again.
-				ready = p.overdueResults(ctx)
-			}
-			if len(ready) > 0 {
-				p.live = ls
-				p.partial.Store(true)
-				return ready, false, nil
-			}
-		}
-	}
-}
-
-// feedFrom hands the early checks the rows a running fresh detail search
-// (refill) has found and finds, while Play's own search runs. Play does not
-// wait on it. The returned stop ends the feed and waits for it.
-func (p *searchPreparation) feedFrom(s *Service, refill searchRefill, req core.SearchRequest) (stop func()) {
-	p.mu.Lock()
-	disabled := p.disabled
-	p.mu.Unlock()
-	ls := refill.live
-	if disabled || ls == nil {
-		return func() {}
-	}
-	quit, exited := make(chan struct{}), make(chan struct{})
-	age := int64(0)
-	if started := ls.startedAt(); !started.IsZero() {
-		age = max(0, s.now().Sub(started).Milliseconds())
-	}
-	s.logger().Info("play feeding detail search rows", "detail_age_ms", age)
-	go func() {
-		defer close(exited)
-		var rev uint64
-		for {
-			ls.mu.Lock()
-			serves := (searchCacheEntry{req: ls.req}).serves(req)
-			var batch []core.Release
-			if serves && ls.rev != rev && len(ls.all) > 0 {
-				batch = append([]core.Release(nil), ls.all...)
-			}
-			rev = ls.rev
-			done, changed := ls.done, ls.changed
-			ls.mu.Unlock()
-			if len(batch) > 0 {
-				p.arrived(batch)
-			}
-			if done || !serves {
-				return
-			}
-			select {
-			case <-changed:
-			case <-quit:
-				return
-			case <-p.ctx.Done():
-				return
-			}
-		}
-	}()
-	return func() {
-		close(quit)
-		<-exited
-	}
 }
 
 // nextResults follows the same search after its initial snapshot failed.

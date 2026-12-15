@@ -9,13 +9,14 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/uploadbudget"
 )
 
 // planKind resolves a plugin kind item into a plan through the shared
 // KindPlayback pipeline (spec §15.1). It mirrors the catalogue tail of Plan:
 // resolve version handle, reserve, gate, prepare, validate exact version,
 // decide, store.
-func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time, play bool, failureTitle **core.Title) (frontend.PlayPlan, error) {
+func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core.Viewer, clientCap clientCapPolicy, requested time.Time, play bool, failureTitle **core.Title, uploadReservation *uploadbudget.Reservation) (frontend.PlayPlan, error) {
 	ctx = core.WithSearchClient(ctx, req.Caps.ClientID)
 	b.stampViewerTranscoding(v, &req.Caps)
 	in, err := b.deps.KindSource(ctx, v, req.Item)
@@ -197,6 +198,10 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		previous, existed = kindPlayback.SessionForKind(v.ID, req.Caps.ClientID, req.Item)
 	}
 
+	if req.Protocol == "vela" && req.Intent.Options.DirectPlay && !req.Intent.Queued &&
+		!req.Intent.AudioSet && !req.Intent.SubtitleSet && req.Intent.AudioOrdinal == nil && req.Intent.SubtitleOrdinal == nil {
+		ctx = b.withKindAudioDecision(ctx, req, v, in.Title, clientCap)
+	}
 	ps, err := kindPlayback.PrepareKind(ctx, v, *in, req.Caps)
 	if err != nil {
 		if prepareExact {
@@ -232,18 +237,8 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		return frontend.PlayPlan{}, err
 	}
 
-	if b.deps.SelectScopedTracks != nil || b.deps.SelectTracks != nil {
-		var selected core.DecideOptions
-		var terr error
-		if b.deps.SelectScopedTracks != nil {
-			selected, terr = b.deps.SelectScopedTracks(ctx, v, req.Device, in.Title, ps.Info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
-		} else {
-			selected, terr = b.deps.SelectTracks(ctx, v, in.Title, ps.Info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
-		}
-		if terr != nil {
-			return frontend.PlayPlan{}, terr
-		}
-		req.Intent.Options = selected
+	if err := b.selectKindTracks(ctx, &req, v, in.Title, ps.Info); err != nil {
+		return frontend.PlayPlan{}, err
 	}
 	dec, originalChoice, err := b.admitWithClientCap(ps, &req, clientCap, b.startupAdmission(ctx))
 	if err != nil {
@@ -269,7 +264,8 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		b.mu.Unlock()
 		return frontend.PlayPlan{}, core.ErrNotAvailable
 	}
-	b.plans[id] = brokerPlan{versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, versionHandle: versionHandle, pinned: pinned, clientCap: clientCap}
+	uploadReservation.Update(plannedUploadDemand(ps.Info, dec), "", planLifetime)
+	b.plans[id] = brokerPlan{uploadReservation: uploadReservation, versionAdmission: admission, request: req, source: ps, decision: dec, created: b.deps.Now(), requested: requested, etag: etag, exactRelease: exactRelease, versionHandle: versionHandle, pinned: pinned, clientCap: clientCap}
 	stored = true
 	b.mu.Unlock()
 	direct, remux, transcoding := b.planAlternatives(ps, req)
@@ -280,4 +276,47 @@ func (b *Broker) planKind(ctx context.Context, req frontend.PlanRequest, v *core
 		relID = ps.Resolution.Release.ID
 	}
 	return frontend.PlayPlan{ID: id, Media: publicMedia(ps.Info), Decision: dec, SelectedSubtitle: sideSubtitleStream(ps, req, dec), DirectPlay: direct, DirectStream: remux, Transcoding: transcoding, VideoTranscodingOff: req.Channel == "" && b.videoOff(req.Caps), HLS: hls, HLSContainer: hlsContainer, HTTP: httpOK, HTTPContainer: httpContainer, ETag: etag, VersionHandle: versionHandle, ReleaseID: relID, ReleaseName: frontend.PlayingReleaseName(ps), SourceOrigin: frontend.PlayingSourceOrigin(ps), OriginalOverClientCap: originalChoice}, nil
+}
+
+// Use the same track rules and delivery admission as the real plan before
+// accepting the range header as sufficient for original-file playback.
+func (b *Broker) withKindAudioDecision(ctx context.Context, req frontend.PlanRequest, viewer *core.Viewer, title *core.Title, clientCap clientCapPolicy) context.Context {
+	return core.WithSourceDecision(ctx, core.SourceDecision{
+		Options: req.Intent.Options,
+		Decide: func(info core.MediaInfo, res *core.Resolution) core.Decision {
+			if info.Estimated || len(info.Streams) != 1 || !info.AudioOnly() {
+				return core.Decision{}
+			}
+			candidate := copyRequest(req)
+			if err := b.selectKindTracks(ctx, &candidate, viewer, title, info); err != nil {
+				return core.Decision{}
+			}
+			ps := &core.PlaySession{Info: info, Resolution: res}
+			dec, _, err := b.admitWithClientCap(ps, &candidate, clientCap, b.startupAdmission(ctx))
+			if err != nil || (dec.Reason == "original_runtime" &&
+				!candidate.Intent.OriginalPlayback.SupportsAudio(info.Streams[0].Codec)) {
+				return core.Decision{}
+			}
+			return dec
+		},
+	})
+}
+
+func (b *Broker) selectKindTracks(ctx context.Context, req *frontend.PlanRequest, viewer *core.Viewer, title *core.Title, info core.MediaInfo) error {
+	var (
+		selected core.DecideOptions
+		err      error
+	)
+	switch {
+	case b.deps.SelectScopedTracks != nil:
+		selected, err = b.deps.SelectScopedTracks(ctx, viewer, req.Device, title, info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
+	case b.deps.SelectTracks != nil:
+		selected, err = b.deps.SelectTracks(ctx, viewer, title, info, req.Intent.Options, req.Intent.AudioSet, req.Intent.SubtitleSet)
+	default:
+		return nil
+	}
+	if err == nil {
+		req.Intent.Options = selected
+	}
+	return err
 }

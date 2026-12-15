@@ -26,6 +26,8 @@ type EpisodeLayout struct {
 type ReleaseNumbering struct {
 	Aliases     []EpisodeNumber
 	PackTargets []EpisodeNumber
+	// PackTargetsKnown preserves a scene conflict even when no alias survives.
+	PackTargetsKnown bool
 	// Explicit reports an owner-chosen episode ordering ("group" mode) that
 	// should be queried alongside canonical numbering on the initial pass.
 	Explicit bool
@@ -57,6 +59,7 @@ func EpisodeAliases(req SearchRequest) []EpisodeNumber {
 // AliasSearchRequest changes the query's numbers while retaining series IDs.
 func AliasSearchRequest(req SearchRequest, n EpisodeNumber) SearchRequest {
 	req.Season, req.Episode = n.Season, n.Episode
+	req.Daily = false
 	req.AltSeason, req.AltEpisode = 0, 0
 	req.ReleaseAliases, req.ReleasePackTargets = nil, nil
 	req.ReleaseAliasesOnly, req.ReleaseNumberingKnown = false, false

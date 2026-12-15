@@ -336,7 +336,7 @@ func (i *instance) catchUpProgress(r *http.Request, v *frontend.Viewer, body tim
 	if stopped {
 		state = "stopped"
 	}
-	err = watch.CatchUpProgress(r.Context(), v, body.ItemId, time.Duration(ticks)*100, time.Duration(runtime)*100, state)
+	err = watch.CatchUpProgress(frontend.WithCatchUpProgressSession(r.Context(), body.PlaySessionId), v, body.ItemId, time.Duration(ticks)*100, time.Duration(runtime)*100, state)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) && i.host.Log != nil {
 		i.host.Log.Warn("catch-up progress not saved", "frontend", i.protocol, "err", err)
 	}

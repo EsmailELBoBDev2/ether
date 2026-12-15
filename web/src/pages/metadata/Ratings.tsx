@@ -7,7 +7,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { RefreshCw, X } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Artwork } from "../../components/Artwork";
 import { ErrorPanel, MutationError } from "../../components/feedback";
 import { NumberInput, PasswordInput } from "../../components/fields";
@@ -127,6 +127,7 @@ export function RatingSources({
   draftRef.current = draft;
   const providerDraftKeys = useRef<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [savedRevision, setSavedRevision] = useState(0);
   const [error, setError] = useState<unknown>(null);
 
   // The metadata page shares its workspace with Artwork and Episode order.
@@ -182,6 +183,7 @@ export function RatingSources({
         } else {
           doc.setData(next);
         }
+        setSavedRevision((revision) => revision + 1);
         toast.success(t("Rating sources saved"));
       } catch (e) {
         setError(e);
@@ -223,6 +225,7 @@ export function RatingSources({
   };
   const providerRow = (
     <SettingsRow
+      setting="ratings-provider"
       title={<label htmlFor="ratings-provider">{t("Provider")}</label>}
       description={t(
         "OMDb has IMDb, Rotten Tomatoes critics and Metacritic. MDBList adds audience and Letterboxd scores.",
@@ -259,6 +262,7 @@ export function RatingSources({
   );
   const keyRow = (
     <SettingsRow
+      setting="ratings-api-key"
       stacked
       title={<label htmlFor="ratings-key">{t("API key")}</label>}
       description={
@@ -297,6 +301,7 @@ export function RatingSources({
           {providerRow}
           {keyRow}
           <SettingsRow
+            setting="ratings-backup-provider"
             title={<label htmlFor="ratings-backup">{t("Backup ratings provider")}</label>}
             control={
               <div className="sm:w-72">
@@ -324,6 +329,7 @@ export function RatingSources({
           />
           {draft.backupProvider && (
             <SettingsRow
+              setting="ratings-backup-api-key"
               stacked
               title={<label htmlFor="ratings-backup-key">{t("Backup API key")}</label>}
               control={
@@ -372,6 +378,9 @@ export function RatingSources({
               ).map(([key, label, hint]) => (
                 <SettingsRow
                   key={key}
+                  setting={
+                    key === "critic" ? "ratings-plex-rating" : "ratings-plex-audience-rating"
+                  }
                   title={<label htmlFor={`ratings-${key}`}>{label}</label>}
                   description={hint}
                   control={
@@ -392,6 +401,7 @@ export function RatingSources({
                 />
               ))}
               <SettingsRow
+                setting="ratings-when-missing"
                 title={<label htmlFor="ratings-missing">{t("When a rating is missing")}</label>}
                 control={
                   <div className="w-full sm:w-72">
@@ -410,6 +420,7 @@ export function RatingSources({
                 }
               />
               <SettingsRow
+                setting="ratings-keep-scores-for"
                 title={<label htmlFor="ratings-cache">{t("Keep scores for")}</label>}
                 description={t("Hours before a title's scores are looked up again.")}
                 control={
@@ -432,6 +443,7 @@ export function RatingSources({
             <BadgePreview
               enabled={Boolean((controlled ? saved : doc.data)?.enabled)}
               dirty={dirty}
+              sourcesKey={JSON.stringify([savedRevision, controlled ? saved : doc.data])}
             />
             <Section title={t("Available scores")}>
               <table className="metadata-table">
@@ -469,23 +481,42 @@ export function RatingSources({
 }
 
 /** Look up one title's badges with the saved sources. */
-function BadgePreview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) {
+function BadgePreview({
+  enabled,
+  dirty,
+  sourcesKey,
+}: {
+  enabled: boolean;
+  dirty: boolean;
+  sourcesKey: string;
+}) {
   const [title, setTitle] = useState<TitleCard | null>(null);
   const [badges, setBadges] = useState<RatingBadge[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    setBadges(null);
+    setBusy(false);
+    return () => {
+      generation.current++;
+    };
+  }, [sourcesKey]);
+
   const refresh = async (card: TitleCard) => {
+    const request = ++generation.current;
     setBusy(true);
     try {
-      setBadges(
-        await apiFetch<RatingBadge[]>(`/discovery/ratings/refresh/${card.key}`, {
-          method: "POST",
-          body: "{}",
-        }),
-      );
+      const result = await apiFetch<RatingBadge[]>(`/discovery/ratings/refresh/${card.key}`, {
+        method: "POST",
+        body: "{}",
+      });
+      if (request === generation.current) setBadges(result);
     } catch (e) {
-      toast.error(t("Couldn't look up ratings"), { description: errorMessage(e) });
+      if (request === generation.current) {
+        toast.error(t("Couldn't look up ratings"), { description: errorMessage(e) });
+      }
     } finally {
-      setBusy(false);
+      if (request === generation.current) setBusy(false);
     }
   };
   return (
@@ -511,8 +542,10 @@ function BadgePreview({ enabled, dirty }: { enabled: boolean; dirty: boolean }) 
               className="size-8"
               aria-label={t("Choose another title")}
               onClick={() => {
+                generation.current++;
                 setTitle(null);
                 setBadges(null);
+                setBusy(false);
               }}
             >
               <X size={14} />

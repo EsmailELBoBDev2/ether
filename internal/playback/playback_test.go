@@ -23,6 +23,18 @@ import (
 // ---------------------------------------------------------------------------
 // Estimate
 
+func TestCacheTitleForAudiobookPart(t *testing.T) {
+	part := core.Title{
+		Key: core.PluginKey(3), Type: core.TypeEpisode, Title: "The Abbey",
+		MediaClass: core.MediaClassAudiobook, MediaRole: core.MediaRolePart,
+		ParentTitle: "Northanger Abbey", Season: 1, Episode: 3,
+		MediaCredits: []core.MediaCredit{{Name: "Jane Austen", Role: "author"}},
+	}
+	if got, want := cacheTitle(part), "Jane Austen · Northanger Abbey · Part 3"; got != want {
+		t.Errorf("cacheTitle() = %q, want %q", got, want)
+	}
+}
+
 func TestEstimate(t *testing.T) {
 	q := config.DefaultQuality()
 	p4k, p1080, p720 := q.Profiles[0], q.Profiles[1], q.Profiles[2]
@@ -751,7 +763,7 @@ func TestDirectPlayRejectsDifferentSizeReplacement(t *testing.T) {
 	}
 }
 
-func TestFailoverMidResponseSplicesTS(t *testing.T) {
+func TestFailoverMidResponseRequiresRestartForTS(t *testing.T) {
 	const sizeA, sizeB = 188 * 1000, 188 * 3000
 	a := &fakeRelease{ID: "A", Name: "A.ts", Size: sizeA, Duration: 50 * time.Second, FailFrom: 188*500 + 17, FailTo: 188 * 600}
 	b := &fakeRelease{ID: "B", Name: "B.ts", Size: sizeB, Duration: 50 * time.Second}
@@ -760,20 +772,22 @@ func TestFailoverMidResponseSplicesTS(t *testing.T) {
 	srv := directPlayServer(t, h.m, ps.ID)
 
 	resp, body, err := get(t, srv.URL, nil)
-	if err != nil || resp.StatusCode != 200 || len(body) != sizeA {
-		t.Fatalf("splice: %d %v len=%d", resp.StatusCode, err, len(body))
+	if err == nil || resp.StatusCode != http.StatusOK || int64(len(body)) != a.FailFrom {
+		t.Fatalf("TS transfer did not end at the read failure: %d %v len=%d", resp.StatusCode, err, len(body))
 	}
-	if !bytes.Equal(body[:a.FailFrom], expected("A", 0, a.FailFrom)) {
+	if !bytes.Equal(body, expected("A", 0, a.FailFrom)) {
 		t.Fatal("prefix not from A")
 	}
-	newOff := alignPacket(a.FailFrom*sizeB/sizeA, tsPacket)
-	rest := int64(sizeA) - a.FailFrom
-	if !bytes.Equal(body[a.FailFrom:], expected("B", newOff, rest)) {
-		t.Fatal("suffix not spliced from B at the aligned mapped offset")
+	if st, _ := h.m.Session(ps.ID); st.DirectRestartAt != 25*time.Second {
+		t.Fatalf("TS restart time = %v, want 25s at the last complete packet", st.DirectRestartAt)
+	}
+	retry, _, err := get(t, srv.URL, map[string]string{"Range": "bytes=110000-110999", "If-Range": resp.Header.Get("ETag")})
+	if err != nil || retry.StatusCode != http.StatusConflict || retry.Header.Get("ETag") != "" {
+		t.Fatalf("stale TS range: status=%d ETag=%q err=%v", retry.StatusCode, retry.Header.Get("ETag"), err)
 	}
 }
 
-func TestFailoverMidResponseSplicesBDAVOnPacketBoundary(t *testing.T) {
+func TestFailoverMidResponseRequiresRestartForBDAV(t *testing.T) {
 	const sizeA, sizeB = 192 * 1000, 192 * 3000
 	a := &fakeRelease{ID: "A", Name: "A.m2ts", Size: sizeA, Duration: 50 * time.Second, FailFrom: 192*500 + 17, FailTo: 192 * 600}
 	b := &fakeRelease{ID: "B", Name: "B.m2ts", Size: sizeB, Duration: 50 * time.Second}
@@ -781,16 +795,16 @@ func TestFailoverMidResponseSplicesBDAVOnPacketBoundary(t *testing.T) {
 	ps := h.prepare(owner, movieKey, "c1")
 	srv := directPlayServer(t, h.m, ps.ID)
 
-	resp, body, err := get(t, srv.URL, nil)
-	if err != nil || resp.StatusCode != 200 || len(body) != sizeA {
-		t.Fatalf("splice: %d %v len=%d", resp.StatusCode, err, len(body))
+	start := a.FailFrom - 8*bdavPacket + 1
+	resp, body, err := get(t, srv.URL, map[string]string{"Range": fmt.Sprintf("bytes=%d-", start)})
+	if err == nil || resp.StatusCode != http.StatusPartialContent || int64(len(body)) != a.FailFrom-start {
+		t.Fatalf("BDAV transfer did not end at the read failure: %d %v len=%d", resp.StatusCode, err, len(body))
 	}
-	newOff := alignPacket(a.FailFrom*sizeB/sizeA, bdavPacket)
-	if newOff%192 != 0 || newOff%188 == 0 {
-		t.Fatalf("test offset %d does not distinguish packet sizes", newOff)
+	if !bytes.Equal(body, expected("A", start, a.FailFrom-start)) {
+		t.Fatal("BDAV prefix not from A")
 	}
-	if !bytes.Equal(body[a.FailFrom:], expected("B", newOff, int64(sizeA)-a.FailFrom)) {
-		t.Fatal("suffix not spliced from B at a 192-byte packet boundary")
+	if !h.m.RequiresRemux(ps.ID) {
+		t.Fatal("BDAV replacement did not require a fresh playback decision")
 	}
 }
 

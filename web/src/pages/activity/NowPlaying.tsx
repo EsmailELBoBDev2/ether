@@ -1,7 +1,7 @@
 import { screenLabel } from "../../lib/screen";
 import { configuredUploadBudgetLabel } from "./UploadBudget";
 import { formatBitrate } from "../../lib/format";
-import { Badge, Button, EmptyState, Select, toast } from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, Select, cn, toast } from "@braedonsaunders/appkit-ui";
 import {
   Cpu,
   Gauge,
@@ -38,8 +38,8 @@ import { qualityFallback, viewerConnectionFallback } from "../../lib/quality-fal
 import { useLiveSessionProgress } from "../../lib/sessions";
 import { useTitle } from "../../lib/titles";
 import { decisionReasonLabel, networkReasonLabel } from "./types";
-import { BadRelease } from "./BadRelease";
 import { LiveProvider } from "./LiveProvider";
+import { activityMediaSubtitle } from "./experience-format";
 import { clockOf, Flow, PlayDrawer, progressLabel, usePlayParam } from "./PlayDrawer";
 
 /** Mbps, the unit Activity uses everywhere. */
@@ -62,12 +62,22 @@ function streamTimeLabel(elapsed: number | null, duration: number) {
 }
 
 /** One labelled fact on a stream card; hidden when there's nothing to say. */
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+function Fact({
+  label,
+  wrap = false,
+  children,
+}: {
+  label: string;
+  wrap?: boolean;
+  children: React.ReactNode;
+}) {
   if (children === null || children === undefined || children === "") return null;
   return (
     <div className="min-w-0">
       <dt className="text-[11px] font-medium uppercase tracking-wider text-fg-subtle">{label}</dt>
-      <dd className="mt-0.5 line-clamp-2 break-words text-sm text-fg">{children}</dd>
+      <dd className={cn("mt-0.5 break-words text-sm text-fg", !wrap && "line-clamp-2")}>
+        {children}
+      </dd>
     </div>
   );
 }
@@ -108,18 +118,14 @@ function StreamCard({
 }) {
   const title = useTitle(s.ratingKey ? String(s.ratingKey) : s.key || undefined);
   const converting = isTranscoding(s);
+  const networkLocation = s.remote ? t("Away") : t("Home");
   const networkReason = networkReasonLabel(s.networkReason);
   const connection = viewerConnectionFallback(s.qualityFallback);
   const decisionReason =
     connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
-  const subtitle =
-    title?.type === "episode" && title.showTitle
-      ? `${title.showTitle} · ${t("S{season} E{episode}", { season: title.season ?? 0, episode: title.episode ?? 0 })}`
-      : title?.year
-        ? String(title.year)
-        : "";
+  const subtitle = activityMediaSubtitle(title);
   const rate = mbpsOf((s.bitrateKbps ?? 0) * 1000);
   return (
     <article
@@ -127,18 +133,20 @@ function StreamCard({
         if (isNestedControl(e.target)) return;
         onOpen();
       }}
-      className="cursor-pointer overflow-hidden rounded-2xl border border-border bg-surface shadow-xs transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
+      className="min-w-0 cursor-pointer overflow-hidden rounded-2xl border border-border bg-surface shadow-xs transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60 xl:row-span-2 xl:grid xl:grid-rows-subgrid xl:gap-y-0"
     >
-      <div className="relative isolate">
-        <Artwork
-          src={title?.backdrop || title?.poster}
-          alt=""
-          title=""
-          className="absolute inset-0 -z-10 size-full"
-          imgClassName="size-full object-cover"
-        />
+      <div className="relative isolate bg-black">
+        {title?.backdrop ? (
+          <Artwork
+            src={title.backdrop}
+            alt=""
+            title=""
+            className="absolute inset-0 -z-10 bg-transparent"
+            imgClassName="size-full object-contain object-right"
+          />
+        ) : null}
         <div className="absolute inset-0 -z-10 bg-gradient-to-t from-black/90 via-black/55 to-black/20" />
-        <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-end gap-x-3.5 gap-y-3 p-4 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-4">
+        <div className="grid h-full grid-cols-[4.5rem_minmax(0,1fr)] grid-rows-[1fr_auto] items-end gap-x-3.5 gap-y-3 p-4 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-4">
           <SessionArtwork
             s={s}
             poster={title?.poster}
@@ -162,6 +170,11 @@ function StreamCard({
                 <Badge variant="warning">
                   {tn(s.failovers, "{count} failover", "{count} failovers")}
                 </Badge>
+              ) : null}
+              {decisionReason ? (
+                <span className="min-w-0 flex-1 basis-40 break-words text-xs text-on-scrim/85">
+                  {decisionReason}
+                </span>
               ) : null}
             </div>
             <div className="min-w-0">
@@ -196,13 +209,6 @@ function StreamCard({
             )}
           </div>
           <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-white/15 pt-2.5">
-            {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
-              <BadRelease
-                titleKey={String(s.ratingKey)}
-                releaseId={s.releaseId}
-                releaseName={s.release}
-              />
-            ) : null}
             <Button
               variant="outline"
               size="sm"
@@ -219,76 +225,74 @@ function StreamCard({
           </div>
         </div>
       </div>
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 p-4 sm:grid-cols-3">
-        <Fact label={t("Viewer")}>
-          <span className="inline-flex min-w-0 items-center gap-2">
-            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary-subtle text-[10px] font-semibold uppercase text-primary">
-              {s.user.slice(0, 1)}
+      <div className="flex min-w-0 flex-col">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 p-4 sm:grid-cols-3">
+          <Fact label={t("Viewer")}>
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary-subtle text-[10px] font-semibold uppercase text-primary">
+                {s.user.slice(0, 1)}
+              </span>
+              <span className="truncate">{s.user}</span>
             </span>
-            <span className="truncate">{s.user}</span>
-          </span>
-        </Fact>
-        <Fact label={t("Device")}>
-          {s.device}
-          {s.product && s.product !== s.device ? (
-            <span className="text-fg-muted"> · {s.product}</span>
-          ) : null}
-        </Fact>
-        <Fact label={t("Network")}>
-          <span
-            className="inline-flex min-w-0 items-center gap-1.5"
-            title={networkReason || undefined}
+          </Fact>
+          <Fact label={t("Device")}>
+            {s.device}
+            {s.product && s.product !== s.device ? (
+              <span className="text-fg-muted"> · {s.product}</span>
+            ) : null}
+          </Fact>
+          <Fact label={t("Network")}>
+            <span
+              className="flex min-w-0 items-center gap-1.5"
+              title={s.ip ? `${networkLocation} · ${s.ip}` : networkLocation}
+            >
+              {s.remote ? (
+                <Globe size={13} className="shrink-0 text-info" />
+              ) : (
+                <Home size={13} className="shrink-0 text-success" />
+              )}
+              <span className="min-w-0 truncate">
+                {networkLocation}
+                {s.ip ? <span className="font-mono text-xs text-fg-muted"> · {s.ip}</span> : null}
+              </span>
+            </span>
+            {networkReason ? (
+              <span className="block truncate text-xs text-fg-muted" title={networkReason}>
+                {networkReason}
+              </span>
+            ) : null}
+          </Fact>
+          <Fact label={t("Video")}>
+            <Flow from={s.sourceVideo} to={s.outputVideo} />
+          </Fact>
+          <Fact label={t("Audio")}>
+            <Flow from={s.sourceAudio} to={s.outputAudio} />
+          </Fact>
+          <Fact label={t("Bitrate")}>
+            <span className="tabular-nums">{rate}</span>
+            {s.bitrateCapSource === "upload_budget" && s.bitrateCapKbps ? (
+              <span className="block text-xs text-info">
+                {configuredUploadBudgetLabel(s.bitrateCapKbps)}
+              </span>
+            ) : null}
+          </Fact>
+          <Fact label={t("Subtitles")}>{s.subtitle || null}</Fact>
+          <Fact label={t("Source")}>{playbackOriginLabel(s.origin) || null}</Fact>
+          <Fact label={t("App")}>{s.protocol}</Fact>
+          <Fact label={t("Screen")}>
+            {s.screen ? `${s.screen.width}×${s.screen.height}` : null}
+          </Fact>
+        </dl>
+        <ClusterDetails s={s} />
+        {s.release ? (
+          <p
+            className="mt-auto truncate border-t border-border px-4 py-2 font-mono text-[11px] text-fg-subtle"
+            title={s.release}
           >
-            {s.remote ? (
-              <Globe size={13} className="shrink-0 text-info" />
-            ) : (
-              <Home size={13} className="shrink-0 text-success" />
-            )}
-            <span className="truncate">
-              {s.remote ? t("Away") : t("Home")}
-              {s.ip ? <span className="font-mono text-xs text-fg-muted"> · {s.ip}</span> : null}
-            </span>
-          </span>
-          {networkReason ? (
-            <span className="block truncate text-xs text-fg-muted" title={networkReason}>
-              {networkReason}
-            </span>
-          ) : null}
-        </Fact>
-        <Fact label={t("Video")}>
-          <Flow from={s.sourceVideo} to={s.outputVideo} />
-        </Fact>
-        <Fact label={t("Audio")}>
-          <Flow from={s.sourceAudio} to={s.outputAudio} />
-        </Fact>
-        <Fact label={t("Bitrate")}>
-          <span className="tabular-nums">{rate}</span>
-          {s.bitrateCapSource === "upload_budget" && s.bitrateCapKbps ? (
-            <span className="block text-xs text-info">
-              {configuredUploadBudgetLabel(s.bitrateCapKbps)}
-            </span>
-          ) : null}
-        </Fact>
-        <Fact label={t("Subtitles")}>{s.subtitle || null}</Fact>
-        <Fact label={t("Source")}>{playbackOriginLabel(s.origin) || null}</Fact>
-        <Fact label={t("App")}>{s.protocol}</Fact>
-        <Fact label={t("Screen")}>{s.screen ? `${s.screen.width}×${s.screen.height}` : null}</Fact>
-      </dl>
-      <ClusterDetails s={s} />
-      {decisionReason ? (
-        <p className="border-t border-border px-4 py-2.5 text-xs text-fg-muted">
-          <Cpu size={12} className="mr-1.5 inline text-warning" aria-hidden />
-          {decisionReason}
-        </p>
-      ) : null}
-      {s.release ? (
-        <p
-          className="truncate border-t border-border px-4 py-2 font-mono text-[11px] text-fg-subtle"
-          title={s.release}
-        >
-          {s.release}
-        </p>
-      ) : null}
+            {s.release}
+          </p>
+        ) : null}
+      </div>
     </article>
   );
 }
@@ -314,12 +318,7 @@ function StreamRow({
     connection || (s.decision === "directplay" ? "" : decisionReasonLabel(s.decisionReason));
   const elapsed = s.progress !== null && s.durationMs ? s.progress * s.durationMs : null;
   const displayTitle = title?.title || s.title;
-  const subtitle =
-    title?.type === "episode" && title.showTitle
-      ? `${title.showTitle} · ${t("S{season} E{episode}", { season: title.season ?? 0, episode: title.episode ?? 0 })}`
-      : title?.year
-        ? String(title.year)
-        : "";
+  const subtitle = activityMediaSubtitle(title);
   return (
     <li
       onClick={(e) => {
@@ -469,13 +468,6 @@ function StreamRow({
           )}
         </div>
         <div className="col-span-full flex flex-wrap justify-end gap-2 border-t border-border/60 pt-3 sm:col-span-1 sm:col-start-3 sm:row-start-1 sm:border-t-0 sm:pt-0 lg:col-auto lg:row-auto">
-          {!s.isLive && s.releaseId && s.ratingKey > 0 ? (
-            <BadRelease
-              titleKey={String(s.ratingKey)}
-              releaseId={s.releaseId}
-              releaseName={s.release}
-            />
-          ) : null}
           <Button
             variant="outline"
             size="sm"

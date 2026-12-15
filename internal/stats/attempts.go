@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -20,7 +23,9 @@ func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope
 	if err != nil || failure.SessionID != "" || failure.PlayID != "" || failure.Viewer.ID == 0 {
 		return
 	}
-	problem := clampTimelineText(cmp.Or(failure.Reason, failure.Error))
+	outcome := events.PlaybackHistoryOutcome(failure.AttemptOutcome(), failure.ConsoleReason)
+	problem := clampTimelineText(cmp.Or(failure.ConsoleReason, failure.Reason, failure.Error))
+	problem = preferPlaybackCause(problem, clampTimelineText(outcome.Detail))
 	if problem == "" {
 		return
 	}
@@ -36,12 +41,13 @@ func (s *Service) ObservePlaybackFailure(ctx context.Context, ev events.Envelope
 			ClientID: failure.Client.ID, Device: failure.Client.Name, Product: failure.Client.Product,
 			Platform: failure.Client.Platform, Protocol: core.Protocol(failure.Client.Protocol),
 		},
-		StartedAt: ev.OccurredAt.Add(-time.Duration(elapsed) * time.Millisecond), LastActive: ev.OccurredAt,
+		AttemptOutcome: outcome,
+		StartedAt:      ev.OccurredAt.Add(-time.Duration(elapsed) * time.Millisecond), LastActive: ev.OccurredAt,
 		Experience: &core.PlayExperience{AttemptMS: &elapsed, StartFailure: problem},
 	}
 	// A burst of client retries shares an ID. Older events still use their own ID.
 	p.ID = refusalRowPrefix + cmp.Or(ev.Meta.PlaybackAttemptID, ev.ID)
-	if err := s.recordRefusal(ctx, *p, ev.OccurredAt, problem); err != nil {
+	if err := s.recordRefusal(context.WithValue(ctx, queuePlayObservation{}, true), *p, ev.OccurredAt, problem); err != nil {
 		s.opts.Logger.Warn("record failed playback attempt", "err", err)
 	}
 }
@@ -82,18 +88,18 @@ func attemptSnapshot(p core.PlaySession, at time.Time, problem string) playSnaps
 	return playSnapshot{
 		p: core.PlaySession{
 			ID: p.ID, UserID: p.UserID, Key: p.Key, Username: p.Username, TitleName: p.TitleName,
-			StartedAt: p.StartedAt, Experience: &experience,
+			StartedAt: p.StartedAt, Experience: &experience, AttemptOutcome: p.AttemptOutcome,
 			Client: core.ClientCaps{
 				Device: p.Client.Device, DeviceName: p.Client.DeviceName, Platform: p.Client.Platform,
-				ClientIP: p.Client.ClientIP, Remote: p.Client.Remote,
+				ClientIP: p.Client.ClientIP, Remote: p.Client.Remote, Protocol: p.Client.Protocol,
 			},
 		},
 		at: at, ended: true, problem: problem,
 	}
 }
 
-// Refusals can arrive before or after the playback manager reports a
-// failed session. Give both paths the same viewing and ordered writer.
+// Refusals use their own retry burst unless they describe a failed start
+// already observed by the playback manager.
 func (s *Service) recordRefusal(ctx context.Context, p core.PlaySession, at time.Time, problem string) error {
 	if unreportedInfuseRead(&p) || p.Experience == nil || p.Experience.AttemptMS == nil {
 		return nil
@@ -111,20 +117,93 @@ func (s *Service) recordRefusal(ctx context.Context, p core.PlaySession, at time
 }
 
 func (s *Service) recordAttempt(ctx context.Context, r playSnapshot, start time.Time, device, problem string) error {
-	if start.Unix() < s.opts.Now().Add(-attemptRetention).Unix() {
+	if start.Unix() < r.at.Add(-attemptRetention).Unix() {
 		return nil
 	}
 	p := &r.p
 	problem = cmp.Or(problem, clampTimelineText(p.Experience.StartFailure))
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stats_plays
-		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,error,start_failed,remote,client_ip,attempt_ms)
-		VALUES(?,?,?,?,?,?,?,'',?,?,?,?,1,?,?,?)
+		(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,error,start_failed,remote,client_ip,attempt_ms,attempt_outcome,client_protocol)
+		VALUES(?,?,?,?,?,?,?,'',?,?,?,?,1,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET rating_key=excluded.rating_key,username=excluded.username,title=excluded.title,
 		platform=excluded.platform,device=excluded.device,started=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.started ELSE excluded.started END,updated=excluded.updated,
-		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,
+		ended=excluded.ended,error=excluded.error,remote=excluded.remote,client_ip=excluded.client_ip,attempt_outcome=excluded.attempt_outcome,client_protocol=COALESCE(NULLIF(excluded.client_protocol,''),stats_plays.client_protocol),
 		attempt_ms=CASE WHEN stats_plays.updated=excluded.updated AND excluded.attempt_ms=0 THEN stats_plays.attempt_ms ELSE excluded.attempt_ms END
-		WHERE stats_plays.attempt_ms IS NOT NULL AND stats_plays.updated<=excluded.updated`,
+		WHERE stats_plays.recovered_cancel=0 AND stats_plays.attempt_ms IS NOT NULL AND stats_plays.updated<=excluded.updated`,
 		p.ID, p.UserID, int64(p.Key), p.Username, p.TitleName, p.Client.Platform, device,
-		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS)
+		start.Unix(), r.at.Unix(), r.at.Unix(), problem, store.BoolInt(p.Client.Remote), nullIP(p.Client.ClientIP), *p.Experience.AttemptMS, encodeAttemptOutcome(p.AttemptOutcome, problem, false, true), p.Client.Protocol)
 	return err
+}
+
+const (
+	stalledPictureCode   = "picture_stalled_at_start"
+	stalledPictureReason = "The picture never moved past the start"
+)
+
+type cancellationRecovery struct {
+	id   string
+	done atomic.Bool
+}
+
+func canceledBeforeDelivery(p core.PlaySession, problem string) bool {
+	if p.BytesServed != 0 || sessionStartedPlayback(p) {
+		return false
+	}
+	outcome := p.AttemptOutcome
+	if outcome.Code != "" {
+		return outcome.Code == "canceled"
+	}
+	if reason := startFailureReason(p, problem); reason != "" {
+		return reason == core.AppStoppedWaiting
+	}
+	return outcome.State == core.AttemptCanceled
+}
+
+func (s *Service) recordCancellation(ctx context.Context, p core.PlaySession, at time.Time) error {
+	if strings.HasPrefix(p.ClientID, "channel-input/") || strings.HasPrefix(p.Client.ClientID, "channel-input/") {
+		return nil
+	}
+	at = cmp.Or(at, s.opts.Now().UTC())
+	p.StartedAt = cmp.Or(requestedAt(p), p.StartedAt, at)
+	p.AttemptOutcome = core.AttemptOutcome{State: core.AttemptCanceled, Stage: "playback", Code: "canceled"}
+	elapsed := max(0, at.Sub(p.StartedAt).Milliseconds())
+	p.Experience = &core.PlayExperience{AttemptMS: &elapsed, StartFailure: core.AppStoppedWaiting}
+	return s.recordRefusal(ctx, p, at, core.AppStoppedWaiting)
+}
+
+// Insert a hidden marker even if the cancellation's queued write has not
+// arrived yet. The shared primary key orders concurrent writes to that row.
+func markCancellationRecovered(ctx context.Context, tx *sql.Tx, r playSnapshot) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,ended,recovered_cancel)
+		VALUES(?,?,?,'','','','','',?,?,?,1)
+		ON CONFLICT(id) DO UPDATE SET recovered_cancel=1,attempt_ms=NULL,error='',start_failed=0,attempt_outcome=''`,
+		r.recoverCancel.id, r.p.UserID, int64(r.p.Key), r.at.Unix(), r.at.Unix(), r.at.Unix())
+	return err
+}
+
+func encodeAttemptOutcome(o core.AttemptOutcome, problem string, played, ended bool) string {
+	if o.IsZero() {
+		switch {
+		case problem == core.AppStoppedWaiting:
+			o = core.AttemptOutcome{State: core.AttemptCanceled, Stage: "playback", Code: "canceled"}
+		case problem != "":
+			o = core.AttemptOutcome{State: core.AttemptFailed, Stage: "playback", Detail: problem}
+		case played:
+			o = core.AttemptOutcome{State: core.AttemptSucceeded, Stage: "playback"}
+		case ended:
+			o = core.AttemptOutcome{State: core.AttemptFailed, Stage: "playback", Code: "left_before_picture"}
+		default:
+			o = core.AttemptOutcome{State: core.AttemptPending, Stage: "playback"}
+		}
+	}
+	raw, _ := json.Marshal(o)
+	return string(raw)
+}
+
+func decodeAttemptOutcome(raw string) core.AttemptOutcome {
+	var outcome core.AttemptOutcome
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &outcome)
+	}
+	return outcome
 }

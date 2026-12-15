@@ -333,3 +333,57 @@ func TestDisplayTitleForPluginMedia(t *testing.T) {
 		})
 	}
 }
+
+type verifiedKindAudio struct {
+	*kindSource
+	info *core.MediaInfo
+}
+
+func (s *verifiedKindAudio) VerifiedPluginAudio() *core.MediaInfo {
+	if s.info == nil {
+		return nil
+	}
+	info := core.CloneMediaInfo(*s.info)
+	return &info
+}
+
+func TestKindPluginAudioProbesWhenConversionIsNeeded(t *testing.T) {
+	rel := mkv("kind-audio", 2<<20, 30*time.Second)
+	rel.Name = "Plugin.Track.flac"
+	h := newHarness(t, []*fakeRelease{rel}, nil)
+	in := kindInput(rel)
+	info := core.MediaInfo{
+		Size: rel.Size, Container: "flac", Duration: rel.Duration,
+		Streams: []core.StreamInfo{{Type: "audio", Codec: "flac", SampleRate: 96000, BitDepth: 24, Channels: 2}},
+	}
+	in.Open = func(context.Context) (core.MediaSource, error) {
+		return &verifiedKindAudio{kindSource: &kindSource{rel: rel}, info: &info}, nil
+	}
+	caps := defaultCaps("plugin-audio")
+	caps.Protocol = "vela"
+	request := func(kind core.DecisionKind) context.Context {
+		return core.WithSourceDecision(t.Context(), core.SourceDecision{
+			Options: core.DecideOptions{DirectPlay: true, AudioStream: -1, SubtitleStream: -1},
+			Decide:  func(core.MediaInfo, *core.Resolution) core.Decision { return core.Decision{Kind: kind} },
+		})
+	}
+	probes := func() int {
+		h.tr.mu.Lock()
+		defer h.tr.mu.Unlock()
+		return h.tr.probes
+	}
+
+	ps, err := h.m.PrepareKind(request(core.DecisionDirectPlay), owner, in, caps)
+	if err != nil || ps.Info.Duration != rel.Duration || !ps.Info.AudioOnly() {
+		t.Fatalf("direct audio preparation: session=%+v err=%v", ps, err)
+	}
+	if got := probes(); got != 0 {
+		t.Fatalf("direct play ran %d full probes", got)
+	}
+	if _, err := h.m.PrepareKind(request(core.DecisionTranscode), owner, in, caps); err != nil {
+		t.Fatal(err)
+	}
+	if got := probes(); got != 1 {
+		t.Fatalf("conversion ran %d full probes, want 1", got)
+	}
+}

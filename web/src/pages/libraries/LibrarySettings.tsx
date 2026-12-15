@@ -12,7 +12,7 @@ import {
   toast,
 } from "@braedonsaunders/appkit-ui";
 import { ArrowRight, Globe, Home, Pencil, Plug, Plus, RefreshCw } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ComponentProps } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { SettingsRow } from "../../components/SettingsRow";
@@ -201,6 +201,7 @@ function CardShapeRow({
 
   return (
     <SettingsRow
+      setting="library-card-shape"
       title={t("Card shape")}
 
       control={
@@ -260,6 +261,7 @@ function PresentationsEditor({
     >
       {setupBlocked && library.pluginId ? (
         <SettingsRow
+          setting="library-plugin-setup"
           title={t("Plugin setup")}
           control={
             <Link
@@ -272,6 +274,7 @@ function PresentationsEditor({
         />
       ) : null}
       <SettingsRow
+        setting="library-kind"
         title={t("Kind")}
         control={<span className="text-sm font-medium text-fg">{libraryKindValue(library)}</span>}
       />
@@ -300,6 +303,7 @@ function PresentationsEditor({
         })}
       {library.source === "plugin" ? (
         <SettingsRow
+          setting="library-own-app-only"
           title={t("Only in its own app")}
           description={
             adapterOnly
@@ -569,7 +573,15 @@ function LibraryReleasesSection({ library }: { library: Library }) {
   );
 }
 
-export function LibrarySettings({ library, onSaved }: { library: Library; onSaved: () => void }) {
+export function LibrarySettings({
+  library,
+  localFolderStatus,
+  onSaved,
+}: {
+  library: Library;
+  localFolderStatus?: ComponentProps<typeof LevelBadge>;
+  onSaved: () => void;
+}) {
   const navigate = useNavigate();
   const { health } = useApp();
   const collectionSources = useAsync(
@@ -649,6 +661,14 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
       : library.source === "plugin"
         ? catalogueHealth
         : health.find((item) => item.id === "catalog")?.level;
+  const summaryBadge =
+    library.source === "local-folders"
+      ? localFolderStatus
+      : summaryHealth && summaryHealth !== "unknown"
+        ? { level: summaryHealth, label: guard ? t("Needs review") : undefined }
+        : undefined;
+  const summaryBusy =
+    library.source !== "local-folders" && (library.sync?.running || loadInProgress);
   const save = async () => {
     setSaving(true);
     setError(null);
@@ -721,6 +741,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
             >
               {library.source === "collection" ? (
                 <SettingsRow
+                  setting="library-collection-source"
                   title={t("Collection")}
                   description={
                     collectionSources.data?.find((c) => c.id === draft.collectionId)?.name ??
@@ -735,6 +756,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               ) : null}
               {library.source !== "plugin" ? (
                 <SettingsRow
+                  setting="library-details-from"
                   title={t("Details from")}
 
                   control={
@@ -751,6 +773,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
           ) : null}
           <SettingsSection title={t("Basics")}>
             <SettingsRow
+              setting="library-name"
               title={t("Name")}
               control={
                 <Input
@@ -768,6 +791,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               />
             ) : null}
             <SettingsRow
+              setting="library-hide-from-apps"
               title={t("Hide from apps")}
               description={t("The library stays in this console but disappears from every app.")}
               control={
@@ -779,6 +803,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               }
             />
             <SettingsRow
+              setting="library-sharing"
               title={t("Sharing")}
               control={
                 <Link className={buttonVariants({ variant: "outline", size: "sm" })} to="/viewers">
@@ -826,6 +851,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
           library.source === "local-folders" ? (
             <SettingsSection title={t("Remove")}>
               <SettingsRow
+                setting="library-delete"
                 title={t("Delete this library")}
                 description={t("Media and watch history are kept.")}
                 control={
@@ -864,6 +890,11 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               {hierarchy ?? tn(library.itemCount, "{count} title", "{count} titles")}
             </p>
           ) : null}
+          {library.source === "local-folders" && library.fileCount !== undefined ? (
+            <p className="mt-1 text-xs text-fg-muted">
+              {tn(library.fileCount, "{count} file", "{count} files")}
+            </p>
+          ) : null}
           {!hierarchy &&
           library.source === "plugin" &&
           typeof (library.storedItems ?? library.itemCount) === "number" &&
@@ -876,7 +907,7 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
               )}
             </p>
           ) : null}
-          {library.sync?.running || loadInProgress ? (
+          {summaryBusy ? (
             <div className="mt-3">
               <Badge variant="secondary" className="gap-1">
                 <RefreshCw size={11} className="animate-spin" aria-hidden />
@@ -887,9 +918,9 @@ export function LibrarySettings({ library, onSaved }: { library: Library; onSave
                     : t("Syncing")}
               </Badge>
             </div>
-          ) : summaryHealth && summaryHealth !== "unknown" ? (
+          ) : summaryBadge ? (
             <div className="mt-3">
-              <LevelBadge label={guard ? t("Needs review") : undefined} level={summaryHealth} />
+              <LevelBadge {...summaryBadge} />
             </div>
           ) : null}
           <p className="mt-4 text-sm text-fg-muted">
@@ -977,6 +1008,7 @@ function PluginLibrarySyncSection({
   return (
     <SettingsSection title={t("Library sync")}>
       <SettingsRow
+        setting="library-sync"
         title={library.kind?.label ?? library.name}
         description={
           <div className="space-y-1">

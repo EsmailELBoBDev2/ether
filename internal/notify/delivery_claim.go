@@ -60,42 +60,42 @@ func (s *Service) recordDelivery(ctx context.Context, c Channel, e Event) (int64
 	return id, tx.Commit()
 }
 
-func (s *Service) claimDelivery(ctx context.Context, c Channel) ([]int64, []Event, error) {
+func (s *Service) claimDelivery(ctx context.Context, c Channel) (deliveryPayload, error) {
 	tx, now, err := s.reserveDelivery(ctx, c)
 	if tx == nil {
-		return nil, nil, err
+		return deliveryPayload{}, err
 	}
 	defer tx.Rollback()
-	var immediate int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_queue WHERE channel=? AND status='pending' AND immediate=1 AND due<=?`, c.ID, now).Scan(&immediate); err != nil {
-		return nil, nil, err
+	var immediate bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notify_queue WHERE channel=? AND status='pending' AND immediate=1 AND due<=?)`, c.ID, now).Scan(&immediate); err != nil {
+		return deliveryPayload{}, err
 	}
 	limit := 1
-	if c.DigestMinutes > 0 && immediate == 0 {
+	if c.DigestMinutes > 0 && !immediate {
 		limit = 100
 	}
 	query := `SELECT id,event FROM notify_queue WHERE channel=? AND status='pending' AND due<=? ORDER BY id LIMIT ?`
 	args := []any{c.ID, now, limit}
-	if immediate > 0 {
+	if immediate {
 		query = `SELECT id,event FROM notify_queue WHERE channel=? AND status='pending' AND immediate=1 AND due<=? ORDER BY id LIMIT ?`
 	} else if c.DigestMinutes > 0 {
 		// A digest window opens with its first event: once that event
 		// is due, everything queued behind it goes in the same message.
 		// Selecting only due rows would send each event on its own as
 		// it individually came due, so nothing was ever batched.
-		var due int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_queue WHERE channel=? AND status='pending' AND immediate=0 AND due<=?`, c.ID, now).Scan(&due); err != nil {
-			return nil, nil, err
+		var due bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notify_queue WHERE channel=? AND status='pending' AND immediate=0 AND due<=?)`, c.ID, now).Scan(&due); err != nil {
+			return deliveryPayload{}, err
 		}
-		if due == 0 {
-			return nil, nil, nil
+		if !due {
+			return deliveryPayload{}, nil
 		}
 		query = `SELECT id,event FROM notify_queue WHERE channel=? AND status='pending' AND immediate=0 ORDER BY id LIMIT ?`
 		args = []any{c.ID, limit}
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, nil, err
+		return deliveryPayload{}, err
 	}
 	candidates := []int64{}
 	pending := []Event{}
@@ -105,7 +105,7 @@ func (s *Service) claimDelivery(ctx context.Context, c Channel) ([]int64, []Even
 		var raw string
 		if err := rows.Scan(&id, &raw); err != nil {
 			rows.Close()
-			return nil, nil, err
+			return deliveryPayload{}, err
 		}
 		var e Event
 		if json.Unmarshal([]byte(raw), &e) == nil {
@@ -118,30 +118,33 @@ func (s *Service) claimDelivery(ctx context.Context, c Channel) ([]int64, []Even
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, nil, err
+		return deliveryPayload{}, err
 	}
 	for _, id := range malformed {
 		if _, err := tx.ExecContext(ctx, `UPDATE notify_queue SET status='failed',error='Invalid notification data' WHERE id=? AND status='pending'`, id); err != nil {
-			return nil, nil, err
+			return deliveryPayload{}, err
 		}
 	}
 
-	for _, id := range candidates {
+	kind, _ := s.kinds.Get(c.Kind)
+	event, count := renderDelivery(kind, pending)
+	members := candidates[:count]
+	for _, id := range members {
 		res, err := tx.ExecContext(ctx, `UPDATE notify_queue SET status='sending',attempted=?,claimed_by=?,claimed_at=?,attempt_id=? WHERE id=? AND status='pending'`,
-			now, s.opts.NodeID, now, candidates[0], id)
+			now, s.opts.NodeID, now, members[0], id)
 		if err != nil {
-			return nil, nil, err
+			return deliveryPayload{}, err
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return nil, nil, err
+			return deliveryPayload{}, err
 		}
 		if n != 1 {
-			return nil, nil, errors.New("notification queue changed during claim")
+			return deliveryPayload{}, errors.New("notification queue changed during claim")
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, nil, err
+		return deliveryPayload{}, err
 	}
-	return candidates, pending, nil
+	return deliveryPayload{event: event, ids: members}, nil
 }

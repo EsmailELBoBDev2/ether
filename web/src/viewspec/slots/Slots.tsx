@@ -1,5 +1,5 @@
 import { Badge, toast, type ContextMenuEntry } from "@braedonsaunders/appkit-ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { useNavigate } from "react-router-dom";
 import { ActionMenu } from "../../components/ActionMenu";
 import { Drawer } from "../../components/Drawer";
@@ -109,13 +109,14 @@ export function PluginActionMenu({
   slot,
   recordId,
   items = [],
-  label,
+  separatePluginActions,
   onRefresh,
-}: {
+  ...menuProps
+}: Omit<ComponentProps<typeof ActionMenu>, "items"> & {
   slot: `actionMenu.${"title" | "viewer" | "collection" | "release"}`;
   recordId: string;
   items?: ContextMenuEntry[];
-  label?: string;
+  separatePluginActions?: boolean;
   onRefresh?: () => void;
 }) {
   const slots = useSlots(slot);
@@ -185,12 +186,16 @@ export function PluginActionMenu({
       label: textOf(d.label),
       onSelect: () => void act(d.owner, d.meta!.action!),
     }));
+  const separator: ContextMenuEntry[] =
+    separatePluginActions && items.length && entries.length
+      ? [{ key: "sep-plugin-actions", separator: true }]
+      : [];
   if (!items.length && !entries.length && !proposal && !drawer) return null;
   return (
     <>
       <SlotAnchor className="inline-block">
         {items.length || entries.length ? (
-          <ActionMenu items={[...items, ...entries]} label={label} />
+          <ActionMenu {...menuProps} items={[...items, ...separator, ...entries]} />
         ) : null}
       </SlotAnchor>
       <Drawer open={!!proposal} onClose={() => setProposal(null)} title={t("Needs your approval")}>

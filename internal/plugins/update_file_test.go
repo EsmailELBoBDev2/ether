@@ -9,7 +9,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func buildTestEtherPkg(t *testing.T, id, version string, network []string) []byte {
@@ -149,13 +152,26 @@ func TestUpdateFromPackageInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.store.db.ExecContext(ctx, `CREATE TRIGGER fail_file_update BEFORE UPDATE ON plugins_installed
-		WHEN NEW.manifest <> OLD.manifest BEGIN SELECT RAISE(ABORT, 'failed to save plugin'); END`); err != nil {
+	db := m.store.db
+	createTrigger := `CREATE TRIGGER fail_file_update BEFORE UPDATE ON plugins_installed
+		WHEN NEW.manifest <> OLD.manifest BEGIN SELECT RAISE(ABORT, 'failed to save plugin'); END`
+	dropTrigger := `DROP TRIGGER fail_file_update`
+	if store.DialectOf(db) == store.Postgres {
+		if _, err := db.ExecContext(ctx, `CREATE FUNCTION fail_file_update_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'failed to save plugin'; END;
+		$$`); err != nil {
+			t.Fatal(err)
+		}
+		createTrigger = `CREATE TRIGGER fail_file_update BEFORE UPDATE ON plugins_installed
+			FOR EACH ROW WHEN (NEW.manifest <> OLD.manifest) EXECUTE FUNCTION fail_file_update_fn()`
+		dropTrigger += ` ON plugins_installed`
+	}
+	if _, err := db.ExecContext(ctx, createTrigger); err != nil {
 		t.Fatal(err)
 	}
 	replacement := buildTestEtherPkg(t, id, "1.1.0", []string{})
-	if _, err := m.UpdateFromPackage(ctx, id, replacement, InstallOptions{}); err == nil {
-		t.Fatal("expected failed update")
+	if _, err := m.UpdateFromPackage(ctx, id, replacement, InstallOptions{}); err == nil || !strings.Contains(err.Error(), "failed to save plugin") {
+		t.Fatalf("expected the trigger to reject the update, got %v", err)
 	}
 	if got, _ := m.store.file(ctx, id, current.Version, "manifest.json"); !bytes.Equal(got, current.ManifestRaw) {
 		t.Fatal("failed install replaced the active bundle")
@@ -163,7 +179,7 @@ func TestUpdateFromPackageInPlace(t *testing.T) {
 	if got, err := m.runtimeFor(ctx, current); err != nil || got != runtime {
 		t.Fatalf("failed install displaced the active runtime: %v", err)
 	}
-	if _, err := m.store.db.ExecContext(ctx, `DROP TRIGGER fail_file_update`); err != nil {
+	if _, err := db.ExecContext(ctx, dropTrigger); err != nil {
 		t.Fatal(err)
 	}
 
@@ -202,7 +218,10 @@ type fileUpdateCatalogue struct {
 	artifact CatalogueArtifact
 }
 
-func (c fileUpdateCatalogue) Resolve(context.Context, string, string) (CatalogueArtifact, error) {
+func (c fileUpdateCatalogue) Resolve(_ context.Context, _ string, version string) (CatalogueArtifact, error) {
+	if version != "" && version != c.artifact.Version {
+		return CatalogueArtifact{}, ErrCatalogueVersionNotFound
+	}
 	return c.artifact, nil
 }
 
@@ -226,8 +245,12 @@ func TestFileUpdateKeepsCatalogueVerification(t *testing.T) {
 	cat.artifact.Version, cat.artifact.SHA256 = "1.1.0", digestOf(v2)
 	m.SetCatalogue(cat)
 	other := buildTestEtherPkg(t, id, "1.1.0", []string{"example.com"})
-	if _, err := m.UpdateFromPackage(ctx, id, other, InstallOptions{}); !errors.Is(err, ErrDigestMismatch) {
-		t.Fatalf("expected digest mismatch, got %v", err)
+	if _, err := m.UpdateFromPackage(ctx, id, other, InstallOptions{}); !errors.Is(err, ErrMarketplaceFileUpdate) {
+		t.Fatalf("expected Marketplace file update refusal, got %v", err)
+	}
+	unlisted := buildTestEtherPkg(t, id, "1.2.0", nil)
+	if _, err := m.UpdateFromPackage(ctx, id, unlisted, InstallOptions{}); !errors.Is(err, ErrMarketplaceFileUpdate) {
+		t.Fatalf("expected Marketplace refusal for an unlisted version, got %v", err)
 	}
 	r, err := m.UpdateFromPackage(ctx, id, v2, InstallOptions{})
 	if err != nil || !r.Verified || r.SourceKind != "catalogue" || r.Version != "1.1.0" {

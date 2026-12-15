@@ -72,9 +72,9 @@ func (s *Service) nativeLocalFilesFor(ctx context.Context, req core.ResolveReque
 		ctx = core.WithCatalogViewer(ctx, req.User)
 	}
 	sreq := s.cachedSearchRequest(req.Title)
-	if !s.mayHaveLocalFileFor(ctx, sreq) {
-		return nil
-	}
+	// The native lookup already scopes and validates its matches. The broader
+	// presence check also reads folder plugin grants, which cannot supply a
+	// native release and would repeat for every title on a shelf.
 	rels := s.localFilesFor(ctx, sreq)
 	if len(rels) == 0 {
 		return nil

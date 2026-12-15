@@ -28,7 +28,7 @@ import { Field, Segmented } from "../../components/fields";
 import { errorMessage, isAbort } from "../../lib/api";
 import type { CollectionSpec } from "../../lib/contract";
 import type { EtherUser } from "../../lib/types";
-import { localized, t, tn, tx } from "../../i18n";
+import { getLocale, localized, t, tn, tx } from "../../i18n";
 import { relativeTime } from "../../lib/format";
 import { useDebouncedValue } from "../../lib/hooks";
 import { ChannelApps } from "./ChannelApps";
@@ -36,7 +36,9 @@ import { ChannelLogo } from "./ChannelLogo";
 import { MapGuideButton } from "./GuideData";
 import { LivePreview } from "./LivePreview";
 import { STABILITY } from "./stability";
+import { PlaybackModeField } from "./PlaybackModeField";
 import { ScheduleTimeline, type TimelineElement } from "./ScheduleTimeline";
+import { timeLabel } from "./schedule-layout";
 import { Drawer } from "../../components/Drawer";
 import { MatchRuleRows, extractRuleErrors } from "./OwnerGroupDrawer";
 import {
@@ -189,7 +191,9 @@ export function ChannelStudio({
   const virtual = c.kind === "virtual";
   const [tab, setTab] = useState(virtual ? "programming" : "stream");
   const [watching, setWatching] = useState(false);
-  const [selectedElement, setSelectedElement] = useState<TimelineElement | null>(null);
+  const [selectedElement, setSelectedElement] = useState<
+    (TimelineElement & { timezone: string }) | null
+  >(null);
   const [editRequest, setEditRequest] = useState<
     { start?: number; blockId?: string; pinId?: string } | undefined
   >();
@@ -250,6 +254,7 @@ export function ChannelStudio({
   }, [previewKey, horizon]);
 
   const [viewer, setViewer] = useState(String(users[0]?.id ?? "1"));
+  const timelineViewer = c.personal ? viewer : undefined;
   useEffect(() => {
     if (!c.personal || !c.id) {
       setRundown(null);
@@ -283,6 +288,12 @@ export function ChannelStudio({
   const windowUntil = virtual ? now + horizon * 24 * 60 * MINUTE : now + 8 * 60 * MINUTE;
   const hue = hueOf(c.id || c.name || "new");
   const source = sources.find((s) => s.id === c.sourceId);
+  const preferredInput = c.streamSources
+    ?.filter((input) => input.enabled)
+    .sort((a, b) => a.priority - b.priority)[0];
+  const playbackSource = preferredInput?.authSourceId
+    ? sources.find((s) => s.id === preferredInput.authSourceId)
+    : source;
 
   const tabs = virtual
     ? [
@@ -471,7 +482,10 @@ export function ChannelStudio({
                   <span className="text-xs text-fg-muted">{t("Preview as")}</span>
                   <ToolbarPicker
                     value={viewer}
-                    onChange={setViewer}
+                    onChange={(value) => {
+                      setViewer(value);
+                      setSelectedElement(null);
+                    }}
                     ariaLabel={t("Preview as")}
                     searchable
                     searchPlaceholder={t("Find a viewer…")}
@@ -507,9 +521,10 @@ export function ChannelStudio({
             </div>
             <ScheduleTimeline
               channelId={c.id}
+              viewer={timelineViewer}
               range={{ from: windowFrom, to: windowUntil }}
               selectedId={selectedElement?.id}
-              onSelect={setSelectedElement}
+              onSelect={(element, timezone) => setSelectedElement({ ...element, timezone })}
               onAdd={({ start, blockId }) => {
                 setEditRequest({ start, blockId });
                 setTab("programming");
@@ -529,10 +544,10 @@ export function ChannelStudio({
           <div className="space-y-4">
             <p className="text-sm text-fg-muted">{selectedElement.subtitle}</p>
             <Field label={t("Start time")}>
-              <p>{clock(new Date(selectedElement.start))}</p>
+              <p>{timeLabel(selectedElement.start, selectedElement.timezone, getLocale())}</p>
             </Field>
             <Field label={t("End time")}>
-              <p>{clock(new Date(selectedElement.end))}</p>
+              <p>{timeLabel(selectedElement.end, selectedElement.timezone, getLocale())}</p>
             </Field>
             <Field label={t("Rule")}>
               <p className="text-sm">{selectedElement.rule}</p>
@@ -558,7 +573,7 @@ export function ChannelStudio({
           </div>
         </Drawer>
       )}
-      <div className="sticky top-0 z-20 border-b border-border bg-bg/95 px-4 backdrop-blur sm:px-6">
+      <div className="sticky top-0 z-20 border-b border-border bg-bg px-4 sm:px-6">
         <SubtabNav ariaLabel={t("Channel settings")} active={tab} onSelect={setTab} tabs={tabs} />
       </div>
 
@@ -587,6 +602,7 @@ export function ChannelStudio({
           c.id ? (
             <ScheduleTimeline
               channelId={c.id}
+              viewer={timelineViewer}
               range={{ from: windowFrom, to: now + 7 * 24 * 60 * MINUTE }}
               loadMore
             />
@@ -597,7 +613,7 @@ export function ChannelStudio({
           )
         ) : null}
         {tab === "stream" && !virtual ? (
-          <section className="max-w-2xl space-y-4">
+          <section className="min-w-0 space-y-4">
             <StreamSources channel={c} sources={sources} onChange={set} />
             <MergeMatchingFeeds channel={c} sources={sources} onChange={set} />
             <Field label={t("Group")} htmlFor="ch-group">
@@ -607,7 +623,7 @@ export function ChannelStudio({
                 onChange={(e) => set({ group: e.currentTarget.value })}
               />
             </Field>
-            <label className="flex items-start gap-3 rounded-xl border border-border bg-surface p-3">
+            <label className="flex items-start gap-3 border-y border-border py-3">
               <Switch
                 checked={c.transcode || false}
                 onChange={(e) => set({ transcode: e.currentTarget.checked })}
@@ -624,6 +640,13 @@ export function ChannelStudio({
                 </span>
               </span>
             </label>
+            <PlaybackModeField
+              value={c.playbackMode ?? ""}
+              inherited={playbackSource?.playbackMode ?? "automatic"}
+              onChange={(playbackMode: NonNullable<Channel["playbackMode"]>) =>
+                set({ playbackMode })
+              }
+            />
             <Field
               label={t("Stream stability")}
               htmlFor="ch-stability"
@@ -1232,21 +1255,11 @@ function MergeMatchingFeeds({
   };
 
   return (
-    <section
-      className="space-y-3 rounded-xl border border-border bg-surface p-4"
-      aria-labelledby={headingId}
-    >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-0.5">
-          <h3 id={headingId} className="text-sm font-semibold text-fg">
-            {t("Merge matching feeds")}
-          </h3>
-          <p className="text-xs text-fg-muted">
-            {t(
-              "Attach matching streams across your IPTV providers as automatic failover inputs, ordered by provider priority and stream quality.",
-            )}
-          </p>
-        </div>
+    <section className="space-y-3 border-y border-border py-3" aria-labelledby={headingId}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id={headingId} className="me-auto text-sm font-semibold text-fg">
+          {t("Merge matching feeds")}
+        </h3>
         {rules.length > 0 ? (
           <Segmented
             ariaLabel={t("Match mode")}
@@ -1259,6 +1272,9 @@ function MergeMatchingFeeds({
             ]}
           />
         ) : null}
+        <Button type="button" variant="outline" size="sm" onClick={addRule}>
+          <Plus size={14} /> {t("Add rule")}
+        </Button>
       </div>
 
       <MatchRuleRows
@@ -1266,12 +1282,11 @@ function MergeMatchingFeeds({
         ruleErrors={ruleErrors}
         onUpdate={updateRule}
         onRemove={removeRule}
-        onAdd={addRule}
         regexPlaceholder="^(?:US\s*\|\s*)?ESPN\b"
       />
 
       {rules.length > 0 ? (
-        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-bg-subtle/40 p-2.5">
+        <label className="flex cursor-pointer items-start gap-3 py-2">
           <Switch
             checked={hideDuplicates}
             onChange={(e) => setMerge(rules, match, e.currentTarget.checked)}
@@ -1306,7 +1321,7 @@ function MergeMatchingFeeds({
           </div>
 
           {preview && preview.inputs.length > 0 ? (
-            <ol className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-bg-subtle/30">
+            <ol className="divide-y divide-border">
               {preview.inputs.map((item, idx) => {
                 const roleLabel = !item.included
                   ? t("Skipped")

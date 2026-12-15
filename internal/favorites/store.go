@@ -45,10 +45,11 @@ type Entry struct {
 // Options requires Marked to use the same DB as DB, so playlist creation and
 // favorite mutations share one transaction. Callbacks must recheck current access.
 type Options struct {
-	DB            *sql.DB
-	Active        func(context.Context, int64) (*core.User, error)
-	Allowed       func(context.Context, *core.User, Subject) bool
-	AllowedTitles func(context.Context, *core.User, []core.RatingKey) (bool, error)
+	DB               *sql.DB
+	Active           func(context.Context, int64) (*core.User, error)
+	Allowed          func(context.Context, *core.User, Subject) bool
+	AllTitlesAllowed func(context.Context, *core.User, []core.RatingKey) (bool, error)
+	AllowedTitles    func(context.Context, *core.User, []core.RatingKey) map[core.RatingKey]bool
 	// PreloadTitles, when set, reads in batches the titles a loop of
 	// Allowed calls is about to check one at a time, so a list of favorites
 	// costs a few statements instead of several per title.
@@ -123,6 +124,15 @@ func valid(s Subject) bool {
 	}
 	return true
 }
+func canonicalSubject(subject Subject) Subject {
+	if subject.Kind == KindTitle {
+		if key, err := core.ParseRatingKey(subject.ID); err == nil {
+			subject.ID = key.String()
+		}
+	}
+	return subject
+}
+
 func (s *Service) authorize(ctx context.Context, viewer *core.User, subject Subject) error {
 	if viewer == nil || viewer.ID <= 0 || !valid(subject) {
 		return ErrForbidden
@@ -154,6 +164,10 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 	seen := make(map[Subject]bool, len(subjects))
 	unique := make([]Subject, 0, len(subjects))
 	for _, subject := range subjects {
+		if !valid(subject) {
+			return nil, ErrForbidden
+		}
+		subject = canonicalSubject(subject)
 		if seen[subject] {
 			continue
 		}
@@ -216,6 +230,8 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 		}
 	}
 	changed := make([]Subject, 0, len(unique))
+	revised := make(map[Kind]bool)
+	roleRepaired := false
 	for _, subject := range unique {
 		var result sql.Result
 		if on {
@@ -235,20 +251,32 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 		}
 		if n > 0 {
 			changed = append(changed, subject)
+			revised[subject.Kind] = true
+		} else if on && roles[subject] != "" {
+			res, err := tx.ExecContext(ctx, `UPDATE favorites_items SET role=?
+				WHERE viewer_id=? AND kind='title' AND subject_id=? AND role=''`, roles[subject], viewer.ID, subject.ID)
+			if err != nil {
+				return nil, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+			roleRepaired = roleRepaired || n > 0
 		}
 	}
 	if on && maxItems > 0 && len(changed) > 0 && count+len(changed) > maxItems {
 		return nil, core.ErrPlaylistTooLarge
 	}
-	if len(changed) > 0 {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO favorites_mirror(viewer_id,disabled,updated_at) VALUES(?,0,?) ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`, viewer.ID, s.o.Now().UnixNano()); err != nil {
+	for kind := range revised {
+		if err := advanceRevision(ctx, tx, viewer.ID, kind, s.o.Now()); err != nil {
 			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	if len(changed) > 0 {
+	if len(changed) > 0 || roleRepaired {
 		s.gen.Add(1)
 	}
 	for _, subject := range changed {
@@ -257,6 +285,10 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 	return changed, nil
 }
 func (s *Service) Has(ctx context.Context, viewer *core.User, subject Subject) (bool, error) {
+	if !valid(subject) {
+		return false, ErrForbidden
+	}
+	subject = canonicalSubject(subject)
 	if err := s.authorize(ctx, viewer, subject); err != nil {
 		return false, err
 	}
@@ -272,10 +304,15 @@ func (s *Service) Has(ctx context.Context, viewer *core.User, subject Subject) (
 // primary-key prefix, and whether that is all of them. It is a filter's
 // candidate set: callers still apply visibility to what it names.
 func (s *Service) TitleKeys(ctx context.Context, viewer *core.User, limit int) ([]core.RatingKey, bool, error) {
-	if viewer == nil || viewer.ID <= 0 || limit <= 0 {
+	return s.TitleKeysPage(ctx, viewer, 0, limit)
+}
+
+// TitleKeysPage returns a window of title identities and whether it ends the list.
+func (s *Service) TitleKeysPage(ctx context.Context, viewer *core.User, offset, limit int) ([]core.RatingKey, bool, error) {
+	if viewer == nil || viewer.ID <= 0 || offset < 0 || limit <= 0 {
 		return nil, false, ErrForbidden
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT subject_id FROM favorites_items WHERE viewer_id=? AND kind=? LIMIT ?`, viewer.ID, string(KindTitle), limit+1)
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT subject_id FROM favorites_items WHERE viewer_id=? AND kind=? ORDER BY subject_id LIMIT ? OFFSET ?`, viewer.ID, string(KindTitle), limit+1, offset)
 	if err != nil {
 		return nil, false, err
 	}
@@ -286,9 +323,11 @@ func (s *Service) TitleKeys(ctx context.Context, viewer *core.User, limit int) (
 		if err := rows.Scan(&id); err != nil {
 			return nil, false, err
 		}
-		if key, err := core.ParseRatingKey(id); err == nil {
-			out = append(out, key)
+		key, err := core.ParseRatingKey(id)
+		if err != nil {
+			return nil, false, err
 		}
+		out = append(out, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
@@ -317,8 +356,8 @@ func (s *Service) HasTitles(ctx context.Context, viewer *core.User, keys []core.
 			return nil, ErrForbidden
 		}
 	}
-	if s.o.AllowedTitles != nil {
-		allowed, err := s.o.AllowedTitles(ctx, active, keys)
+	if s.o.AllTitlesAllowed != nil {
+		allowed, err := s.o.AllTitlesAllowed(ctx, active, keys)
 		if err != nil {
 			return nil, err
 		}
@@ -395,7 +434,20 @@ func (s *Service) List(ctx context.Context, viewer *core.User, kind Kind, limit 
 	if err != nil {
 		return nil, err
 	}
-	if kind == KindTitle {
+	allowed := s.o.Allowed
+	if kind == KindTitle && s.o.AllowedTitles != nil {
+		keys := make([]core.RatingKey, 0, len(candidates))
+		for _, entry := range candidates {
+			if key, err := core.ParseRatingKey(entry.Subject.ID); err == nil {
+				keys = append(keys, key)
+			}
+		}
+		permitted := s.o.AllowedTitles(ctx, active, keys)
+		allowed = func(_ context.Context, _ *core.User, subject Subject) bool {
+			key, err := core.ParseRatingKey(subject.ID)
+			return err == nil && permitted[key]
+		}
+	} else if kind == KindTitle {
 		ids := make([]string, 0, len(candidates))
 		for _, entry := range candidates {
 			if limit > 0 && len(ids) >= limit {
@@ -407,7 +459,7 @@ func (s *Service) List(ctx context.Context, viewer *core.User, kind Kind, limit 
 	}
 	out := make([]Entry, 0, len(candidates))
 	for _, entry := range candidates {
-		if s.o.Allowed(ctx, active, entry.Subject) {
+		if allowed(ctx, active, entry.Subject) {
 			out = append(out, entry)
 			if limit > 0 && len(out) >= limit {
 				break
@@ -497,7 +549,7 @@ func (s *Service) removeTitleAt(ctx context.Context, viewer *core.User, expected
 			return err
 		}
 		if n > 0 {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO favorites_mirror(viewer_id,disabled,updated_at) VALUES(?,0,?) ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`, viewer.ID, s.o.Now().UnixNano()); err != nil {
+			if err = advanceRevision(ctx, tx, viewer.ID, KindTitle, s.o.Now()); err != nil {
 				tx.Rollback()
 				return err
 			}
@@ -680,7 +732,7 @@ func (s *Service) moveTitle(ctx context.Context, viewer *core.User, expected cor
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO favorites_mirror(viewer_id,disabled,updated_at) VALUES(?,0,?) ON CONFLICT(viewer_id) DO UPDATE SET updated_at=CASE WHEN excluded.updated_at>favorites_mirror.updated_at THEN excluded.updated_at ELSE favorites_mirror.updated_at+1 END`, viewer.ID, s.o.Now().UnixNano()); err != nil {
+	if err = advanceRevision(ctx, tx, viewer.ID, KindTitle, s.o.Now()); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

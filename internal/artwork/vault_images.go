@@ -89,8 +89,21 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 		return im.getImmutableURL(ctx, size+path, im.o.HTTPClient, im.o.ImageURL(path, size))
 	}
 	cacheOnly := CachedArtworkOnly(ctx)
-	if data, ct, err := readSource(cacheOnly, sourceSize); err == nil {
+
+	resolve := func(data []byte, ct string) ([]byte, string, error) {
+		pixels := rasterWidth(data)
+		if (role == "poster" || role == "thumb") && sourceSize != "original" && n > 0 &&
+			pixels > 0 && pixels < n && !im.cachedArtworkOnly(ctx) {
+			if original, originalType, err := readSource(ctx, "original"); err == nil && rasterWidth(original) > pixels {
+				data, ct = original, originalType
+			} else if err != nil {
+				kitimages.MarkNoStore(ctx)
+			}
+		}
 		return fitTMDBSource(ctx, im, data, ct, size, n)
+	}
+	if data, ct, err := readSource(cacheOnly, sourceSize); err == nil {
+		return resolve(data, ct)
 	}
 	var legacy []byte
 	var legacyType string
@@ -125,7 +138,7 @@ func (im *Images) master(ctx context.Context, path, size string) ([]byte, string
 	if err != nil {
 		return nil, "", err
 	}
-	return fitTMDBSource(ctx, im, data, ct, size, n)
+	return resolve(data, ct)
 }
 
 // Imported artwork has provenance under its CDN key. Probe these entries
@@ -192,9 +205,11 @@ func (im *Images) recordVaultUse(ctx context.Context, key string) {
 		if im.vault.queue.promote(hash) {
 			return
 		}
-		err := im.vault.promote(ctx, hash)
-		if err != nil {
-			im.log.Debug("could not keep artwork", "error", err)
+		// The vault loop writes it with its next pass; a full queue drops it
+		// and the next request for this image asks again.
+		select {
+		case im.vault.keeps <- hash:
+		default:
 		}
 		return
 	}

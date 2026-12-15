@@ -52,6 +52,7 @@ type Request struct {
 	// so listing rows skip building it.
 	excludeMedia               bool
 	hideUnwatchedEpisodeCounts bool
+	wideCardOverlays           bool
 	RemoteIP                   netip.Addr
 	Remote                     bool // not on a private/loopback network
 	Secure                     bool // TLS directly or https via a trusted proxy
@@ -64,6 +65,8 @@ type Request struct {
 	detailRefill          <-chan struct{}
 	detailTracksKnown     bool
 	detailWaitUntil       time.Time // shared Android TV detail probe/version wait budget
+
+	versionDiscoveryOnPlay bool
 	// Set on play-intent metadata/playQueue reads (Plezy and Bedrock) so
 	// VersionSlots for that title reads concrete search/probe state instead of
 	// falling back to cold placeholders.
@@ -86,6 +89,7 @@ type Request struct {
 	versionFlowKey  frontend.RatingKey // selected pre-play/queue item only
 	configuredSlots bool               // configured identities, independent of discovery
 	versionErr      error
+	supportSession  string // diagnostics-only transcode session correlation
 	supportAttempt  string // diagnostics-only request correlation; never sent to clients
 
 	// diag is the identity the client actually sent, captured at parse time and
@@ -123,6 +127,15 @@ func FromContext(ctx context.Context) *Request {
 
 func withRequest(ctx context.Context, pr *Request) context.Context {
 	return context.WithValue(frontend.WithCatalogViewer(frontend.WithLiveApp(ctx, "plex"), pr.User), ctxKey{}, pr)
+}
+
+// Optional rows can encounter a version lookup error while drawing their
+// cards. Keep it away from the requested title's response status.
+func optionalDetailRequest(ctx context.Context, pr *Request) (context.Context, *Request, context.CancelFunc) {
+	ctx, cancel := frontend.WithDetailEnrichment(ctx)
+	copy := *pr
+	copy.versionErr = nil
+	return withRequest(ctx, &copy), &copy, cancel
 }
 
 // plexParam reads an X-Plex-* value from the header or the query string.
@@ -335,5 +348,9 @@ func browseScope(r *http.Request, pr *Request) string {
 			}
 		}
 	}
-	return pr.ClientID + "|" + r.URL.Path + "|" + q.Encode()
+	client := pr.ClientID
+	if client == "" {
+		client = pr.RemoteIP.String()
+	}
+	return client + "|" + r.URL.Path + "|" + q.Encode()
 }

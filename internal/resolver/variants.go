@@ -1,6 +1,7 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/langtag"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 var _ core.VariantResolver = (*Service)(nil)
@@ -22,7 +24,7 @@ var _ core.VariantResolver = (*Service)(nil)
 // distinct tiers and cuts.
 const (
 	maxVariants          = core.MaxVariants
-	maxAlternativesLimit = 3
+	maxAlternativesLimit = core.MaxSameQualityAlternatives
 	maxTierVariants      = 4 // Auto plus three tiers, the picker before alternatives
 )
 
@@ -33,18 +35,24 @@ const (
 // a later load shows versions.
 func (s *Service) Variants(ctx context.Context, req core.ResolveRequest, max int) ([]core.ReleaseVariant, error) {
 	ctx = catalog.WithEpisodeTitleReads(ctx)
-	if core.LocalResponse(ctx) {
+	if core.LocalResponse(ctx) || s.resolverCfg().OneVersionPerResolution {
 		// Detail responses expose stable logical choices immediately. Only
 		// the background snapshot may attach policy-checked concrete sources;
 		// a cold snapshot must never make the client's version menu disappear.
 		return s.VersionSlots(ctx, req, max, true)
 	}
 	versions, err := s.variants(ctx, req, max)
+	if err == nil && len(versions) == 0 && req.StepAside {
+		return s.VersionSlots(core.WithLocalResponse(ctx), req, max, false)
+	}
 	if err == nil {
 		versions = s.cacheDetailVariants(req, max, false, versions)
 		if req.ResumePlayback {
 			s.presentResumeAuto(req, versions)
 		}
+	}
+	if err == nil {
+		versions = s.withMoreVersions(ctx, req, versions)
 	}
 	return versions, err
 }
@@ -315,7 +323,7 @@ func relaxedVariantProfile(profile core.QualityProfile, caps core.ClientCaps) (c
 	return p, true
 }
 
-// sameQualityAlternatives is the owner's setting, clamped to 0..3.
+// sameQualityAlternatives is the owner's setting, clamped to the supported range.
 func (s *Service) sameQualityAlternatives() int {
 	n := s.resolverCfg().SameQualityAlternatives
 	if n < 0 {
@@ -371,7 +379,7 @@ func qualityTier(info core.ReleaseInfo) string {
 	case info.HDR10:
 		kind = "hdr"
 	}
-	return strconv.Itoa(info.Height) + "-" + kind
+	return strconv.Itoa(info.ResolutionTier()) + "-" + kind
 }
 
 func variantKey(info core.ReleaseInfo) string {
@@ -428,7 +436,7 @@ func pickVariants(t *core.Title, caps core.ClientCaps, profile core.QualityProfi
 	// 4K HDR / Dolby Vision, only when this client can direct-play it.
 	if canOffer4KHDR(caps, profile) {
 		for _, c := range pool {
-			if c.rel.Info.Height >= 2160 && (c.rel.Info.HDR10 || c.rel.Info.DolbyVision) && add(c.rel, "4k", false) {
+			if c.rel.Info.ResolutionTier() >= 2160 && (c.rel.Info.HDR10 || c.rel.Info.DolbyVision) && add(c.rel, "4k", false) {
 				break
 			}
 		}
@@ -495,26 +503,37 @@ func pickAlternatives(auto core.Release, ranked []candidate, limit, room int) []
 	if limit <= 0 {
 		return nil
 	}
-	seen := map[string]bool{releaseIdentity(auto): true}
 	key := variantKey(auto.Info)
 	var out []core.Release
 	for _, c := range ranked {
 		if len(out) >= limit {
 			break
 		}
-		if c.rel.ID == auto.ID || variantKey(c.rel.Info) != key || seen[releaseIdentity(c.rel)] {
+		if variantKey(c.rel.Info) != key || sameReleaseFile(c.rel, auto) || containsReleaseFile(out, c.rel) {
 			continue
 		}
-		seen[releaseIdentity(c.rel)] = true
 		out = append(out, c.rel)
 	}
 	return out
 }
 
-// releaseIdentity names a release for duplicate detection: the release
-// name (case-insensitive) and its size.
-func releaseIdentity(rel core.Release) string {
-	return strings.ToLower(strings.TrimSpace(rel.Name)) + "|" + strconv.FormatInt(rel.Size, 10)
+// sameReleaseFile identifies the same listed file or a corroborated repost.
+func sameReleaseFile(a, b core.Release) bool {
+	if a.ID != "" && a.ID == b.ID {
+		return true
+	}
+	if a.Size <= 0 || a.Size != b.Size || !core.SameReleaseCut(a.Info, b.Info) ||
+		variantKey(a.Info) != variantKey(b.Info) || sourceClass(a.Info.Source) != sourceClass(b.Info.Source) {
+		return false
+	}
+	name := strings.TrimSpace(a.Name)
+	return name != "" && strings.EqualFold(name, strings.TrimSpace(b.Name))
+}
+
+func containsReleaseFile(releases []core.Release, rel core.Release) bool {
+	return slices.ContainsFunc(releases, func(other core.Release) bool {
+		return sameReleaseFile(other, rel)
+	})
 }
 
 // releaseAboveProfile reports a release Play Version must not list.
@@ -526,10 +545,7 @@ func releaseAboveProfile(rel core.Release, t *core.Title, profile core.QualityPr
 	if !allowTaller && profile.MaxHeight > 0 && info.Height > profile.MaxHeight {
 		return true
 	}
-	if info.DolbyVision && !profile.AllowDolbyVision && !(info.HDR10 && profile.AllowHDR) {
-		return true
-	}
-	if info.HDR10 && !info.DolbyVision && !profile.AllowHDR {
+	if releaseRangeRejection(info, profile.AllowHDR, profile.AllowDolbyVision) != "" {
 		return true
 	}
 	size := sizedForEpisode(rel).Size
@@ -551,28 +567,53 @@ func canOffer4KHDR(caps core.ClientCaps, profile core.QualityProfile) bool {
 }
 
 // bestCompat picks the most compatible release at (or below) the client's
-// comfort height: SDR, the most widely playable video codec the client
-// supports (H.264 preferred), AAC/AC3/E-AC-3 audio, WEB-DL preferred.
+// comfort height. Within SDR, prefer video the device can copy, then audio
+// it can copy, then widely playable formats.
 func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (core.Release, bool) {
+	caps = caps.SourceCompatibilityCaps()
 	target := 1080
 	if caps.MaxHeight > 0 && caps.MaxHeight < target {
 		target = caps.MaxHeight
 	}
 	var best core.Release
-	bestScore := -1e18
+	var bestVideo, bestAudio, bestScore int
 	found := false
 	for _, c := range pool {
 		rel := c.rel
-		if used[rel.ID] || rel.Info.Height <= 0 || rel.Info.Height > target || rel.Info.Height < 720 {
+		tier := rel.Info.ResolutionTier()
+		if used[rel.ID] || tier > target || tier < 720 {
 			continue
 		}
 		if rel.Info.HDR10 || rel.Info.DolbyVision {
 			continue
 		}
-		sc := 0.0 // ties keep the pool's rank order
-		if rel.Info.Height == target {
+		video := 2
+		switch {
+		case c.videoPenalty > 0 || (!c.videoProbed && releaseNeedsVideoTranscode(rel, nil, caps, 0)):
+			video = 0
+		case !c.videoProbed && rel.Info.VideoCodec == "" && len(caps.VideoCodecs) > 0:
+			video = 1
+		}
+		audio := c.audio
+		if codec := rel.Info.AudioCodec; audio == audioUnknown && codec != "" {
+			switch {
+			case transcode.AudioNeedsConversion(core.StreamInfo{Codec: codec}, caps):
+				audio = audioConverts
+			case caps.SupportsAudio(codec):
+				audio = audioCopies
+			}
+		}
+		audioScore := 0
+		switch audio {
+		case audioCopies:
+			audioScore = 1
+		case audioConverts:
+			audioScore = -1
+		}
+		sc := 0 // ties keep the pool's rank order
+		if tier == target {
 			sc += 100
-		} else if rel.Info.Height == 720 {
+		} else if tier == 720 {
 			sc += 60
 		}
 		switch rel.Info.VideoCodec {
@@ -597,8 +638,8 @@ func bestCompat(pool []candidate, caps core.ClientCaps, used map[string]bool) (c
 		case core.SourceBluRay:
 			sc += 5
 		}
-		if !found || sc > bestScore {
-			best, bestScore, found = rel, sc, true
+		if !found || cmp.Or(cmp.Compare(video, bestVideo), cmp.Compare(audioScore, bestAudio), cmp.Compare(sc, bestScore)) > 0 {
+			best, bestVideo, bestAudio, bestScore, found = rel, video, audioScore, sc, true
 		}
 	}
 	return best, found

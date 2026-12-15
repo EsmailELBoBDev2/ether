@@ -21,6 +21,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	_ "github.com/braedonsaunders/ether/internal/libraries"
 	"github.com/braedonsaunders/ether/internal/localmedia"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -86,6 +87,70 @@ func TestApplyRootStatusPreservesDeviceAndDirTimesWhenOffline(t *testing.T) {
 	}
 	if !got.Online || got.OfflineReason != "" || got.DeviceID != "dev-nas-1" || !got.DirTimesUnreliable {
 		t.Fatalf("online status did not preserve metadata: %+v", got)
+	}
+}
+
+func TestRootDeviceUpgradeChecksPreviousIdentity(t *testing.T) {
+	ctx := context.Background()
+	for _, nodeID := range []string{"", "node-a"} {
+		name := "standalone"
+		if nodeID != "" {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
+			_, svc := openSvcDB(t, localmedia.Options{NodeID: nodeID})
+			root, err := svc.CreateRoot(ctx, 7, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := localmedia.RootStatus{
+				RootID: strconv.FormatInt(root.ID, 10), Online: true, Device: "vol:63", Network: true,
+			}
+			if err := svc.ApplyRootStatus(ctx, st); err != nil {
+				t.Fatal(err)
+			}
+			film := localmedia.Entry{RelPath: "movies/film.mkv", Size: 100, ModTime: time.Unix(10, 0),
+				Kind: localmedia.KindVideo, Key: localmedia.FileKey{Volume: 63, Index: 1}}
+			linked := film
+			linked.RelPath, linked.Key.Volume = "linked/film.mkv", 300
+			if err := svc.ApplyChanges(ctx, root.ID, []localmedia.Change{{Op: localmedia.OpAdded, Entry: film}, {Op: localmedia.OpAdded, Entry: linked}}); err != nil {
+				t.Fatal(err)
+			}
+			file := onlyFile(t, svc, root.ID, "movies")
+			if err := svc.ResolveNeedsLook(ctx, file.ID, localmedia.ManualMatch{
+				Kind: "movie", Candidate: &localmedia.Candidate{TMDB: 999, Kind: "movie"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.SetProbe(ctx, file.ID, json.RawMessage(`{"codec":"h264"}`)); err != nil {
+				t.Fatal(err)
+			}
+			before := onlyFile(t, svc, root.ID, "movies")
+			st.PreviousDevice, st.Device, st.SameStorage = st.Device, "mount:original", true
+			for _, volume := range []uint64{62, 61} {
+				st.FileKeyVolume = volume
+				if err := svc.ApplyRootStatus(ctx, st); err != nil {
+					t.Fatalf("re-stamp verified mount to volume %d: %v", volume, err)
+				}
+				got := onlyFile(t, svc, root.ID, "movies")
+				if got.Key.Volume != volume || got.ID != before.ID || got.Key.Index != before.Key.Index ||
+					!got.Manual || got.TitleKey != core.MovieKey(999) || got.Probe == "" || got.Probe != before.Probe {
+					t.Fatalf("volume %d changed the file's match or probe: %+v", volume, got)
+				}
+				if got := onlyFile(t, svc, root.ID, "linked"); got.Key != linked.Key {
+					t.Fatalf("re-stamp changed a linked volume's key: %+v", got.Key)
+				}
+				st.PreviousDevice = ""
+			}
+			st.Device, st.PreviousDevice = "mount:replacement", "vol:63"
+			if err := svc.ApplyRootStatus(ctx, st); !errors.Is(err, localmedia.ErrRootOffline) {
+				t.Fatalf("stale upgrade must fail, got %v", err)
+			}
+			got, err := svc.GetRoot(ctx, root.ID)
+			if err != nil || got.DeviceID != "mount:original" || !got.Online {
+				t.Fatalf("root after stale upgrade: %+v, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -866,7 +931,7 @@ func TestExpandAllowedLibrariesScopesMatchKind(t *testing.T) {
 	if rels, err := svc.LocalReleases(movieViewerCtx, idMovie, -1, 0); err != nil || len(rels) != 1 {
 		t.Fatalf("movie viewer LocalReleases = %+v, %v", rels, err)
 	}
-	if src, err := svc.OpenSourceGUID(movieViewerCtx, localmedia.GUIDFor(byName["movie.mkv"].ID), "r1"); err != nil {
+	if src, err := svc.OpenSourceGUID(movieViewerCtx, byName["movie.mkv"].ReleaseGUID(), localmedia.ReleaseIDFor(byName["movie.mkv"].ReleaseGUID())); err != nil {
 		t.Fatalf("movie viewer OpenSourceGUID(movie) = %v", err)
 	} else {
 		_ = src.Close()
@@ -1149,5 +1214,44 @@ func TestOpMissingIdempotentBatchYieldingAndRemoveRootPreservesDisk(t *testing.T
 	b, err := os.ReadFile(diskFile)
 	if err != nil || string(b) != "keep-me" {
 		t.Fatalf("RemoveRoot touched disk file: %q, %v", string(b), err)
+	}
+}
+
+func TestMemoizedLocalReleasesUsesCurrentNodeRootStatus(t *testing.T) {
+	ctx := t.Context()
+	db, online := openSvcDB(t, localmedia.Options{NodeID: "online-node"})
+	offline, err := localmedia.New(db, localmedia.Options{NodeID: "offline-node"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	root, err := online.CreateRoot(ctx, 7, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootID := strconv.FormatInt(root.ID, 10)
+	legacy, err := localmedia.New(db, localmedia.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.ApplyRootStatus(ctx, localmedia.RootStatus{RootID: rootID, Reason: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := online.ApplyRootStatus(ctx, localmedia.RootStatus{RootID: rootID, Online: true}); err != nil {
+		t.Fatal(err)
+	}
+	const name = "movie.mkv"
+	addFile(t, online, root.ID, name, 100, localmedia.KindVideo)
+	matchMovie(t, online, root.ID, name, localmedia.Proposal{Confidence: 1})
+
+	// An offline node's negative result must not hide a title on an
+	// online node, even when both readers use the same request memo.
+	ctx = reqmemo.With(ctx)
+	id := localmedia.IdentityFromIDs(core.IDs{TMDB: 603}, "movie")
+	if releases, err := offline.LocalReleases(ctx, id, -1, 0); err != nil || len(releases) != 0 {
+		t.Fatalf("offline node offered releases: %v, %v", releases, err)
+	}
+	if releases, err := online.LocalReleases(ctx, id, -1, 0); err != nil || len(releases) != 1 {
+		t.Fatalf("online node did not offer its release: %v, %v", releases, err)
 	}
 }

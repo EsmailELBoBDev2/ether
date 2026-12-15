@@ -63,6 +63,8 @@ type Grants struct {
 	ttl            time.Duration
 	now            func() time.Time
 	gen            atomic.Uint64
+	profileWatchMu sync.Mutex
+	profileWatch   map[string]*profileRevocationWatch
 	touchMu        sync.Mutex
 	touchPending   map[grantTouchKey]grantTouch
 	touchGen       uint64
@@ -141,6 +143,9 @@ func grantHash(credential string) (string, bool) {
 		return "", false
 	}
 	encoded := strings.TrimPrefix(credential, grantPrefix)
+	if IsOwnerAPICredential(credential) {
+		encoded = strings.TrimPrefix(credential, ownerAPIPrefix)
+	}
 	b, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil || len(b) != 32 || base64.RawURLEncoding.EncodeToString(b) != encoded {
 		return "", false
@@ -335,10 +340,10 @@ func (g *Grants) Resolve(ctx context.Context, surface, credential string) (*core
 	if surface == SurfaceOwnerAPI {
 		return nil, core.ErrUnauthorized
 	}
-	return g.resolve(ctx, surface, credential, surface == "stremio" || surface == "xtream" || surface == "viewer-portal")
+	return g.resolve(ctx, surface, credential)
 }
 
-func (g *Grants) resolve(ctx context.Context, surface, credential string, asyncActivity bool) (*core.Viewer, error) {
+func (g *Grants) resolve(ctx context.Context, surface, credential string) (*core.Viewer, error) {
 	hash, ok := grantHash(credential)
 	if !ok || surface == "" || surface == SurfaceOwnerAPI {
 		return nil, core.ErrUnauthorized
@@ -392,11 +397,7 @@ func (g *Grants) resolve(ctx context.Context, surface, credential string, asyncA
 		)
 	}
 	if !frontend.QuietIdentity(ctx) {
-		if asyncActivity {
-			g.times.observeAsync(viewer.ID)
-		} else {
-			_ = g.times.Observe(ctx, viewer.ID)
-		}
+		_ = g.times.Observe(ctx, viewer.ID)
 	}
 	return viewer, nil
 }

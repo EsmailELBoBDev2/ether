@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -123,12 +124,13 @@ type ByteSource interface {
 
 // Options configures a Cache.
 type Options struct {
-	Disabled     bool // keep the cache interface available without opening disk storage
-	CheckVolume  func() error
-	Unified      bool
-	Shared       bool
-	PoolCapacity func() int64
-	MakeFileRoom func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
+	Disabled        bool // keep the cache interface available without opening disk storage
+	CheckVolume     func() error
+	Unified         bool
+	Shared          bool
+	PoolCapacity    func() int64
+	MakeFileRoom    func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
+	MakeStagingRoom func(accounted, unwritten, additional int64, candidates segcache.FileCandidates) error
 
 	Logger              *slog.Logger
 	DiskUsage           segcache.DiskUsageFunc
@@ -245,16 +247,14 @@ func Open(dir string, opts ...Options) (*Cache, error) {
 		}
 		ns, err := c.openNamespaceLocked(e.Name(), Quota{})
 		if err != nil {
-			if o.Unified {
+			if o.Unified || errors.Is(err, errIndexLoad) {
 				return nil, err
 			}
 			c.logger.Warn("blobcache: skipping unreadable namespace", "library", e.Name(), "err", err)
 			continue
 		}
-		if o.Unified {
-			if err := ns.recoverPublication(); err != nil {
-				return nil, err
-			}
+		if err := ns.recoverPublication(); err != nil {
+			return nil, err
 		}
 		c.namespaces[e.Name()] = ns
 	}
@@ -338,38 +338,46 @@ func (c *Cache) BindPluginLibrary(pluginID, libraryKey string) {
 // Namespace returns (creating if needed) the per-library blob namespace for
 // libraryKey and applies quota.
 func (c *Cache) Namespace(libraryKey string, quota Quota) *Namespace {
+	ns, err := c.namespace(libraryKey, quota)
+	if err != nil {
+		key := sanitizeNamespaceKey(libraryKey)
+		c.logger.Warn("blobcache: create namespace failed", "library", key, "err", err)
+		ns = newEmptyNamespace(c, key, quota)
+		if !c.options.Shared {
+			ns.unavailable = err
+		}
+	}
+	return ns
+}
+
+func (c *Cache) namespace(libraryKey string, quota Quota) (*Namespace, error) {
 	key := sanitizeNamespaceKey(libraryKey)
 	trimmed := strings.TrimSpace(libraryKey)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	ns, ok := c.namespaces[key]
 	if !ok {
 		var err error
 		ns, err = c.openNamespaceLocked(key, quota)
 		if err != nil {
-			c.logger.Warn("blobcache: create namespace failed", "library", key, "err", err)
-			ns = newEmptyNamespace(c, key, quota)
+			return nil, err
 		}
 		if trimmed != "" {
 			ns.libraryKey = trimmed
 		}
 		c.namespaces[key] = ns
-	} else {
-		if trimmed != "" {
-			ns.mu.Lock()
-			if ns.libraryKey == "" || ns.libraryKey == ns.key {
-				ns.libraryKey = trimmed
-			}
-			ns.mu.Unlock()
+	} else if trimmed != "" || quota.MaxBytes > 0 || quota.TTL > 0 {
+		ns.mu.Lock()
+		if trimmed != "" && (ns.libraryKey == "" || ns.libraryKey == ns.key) {
+			ns.libraryKey = trimmed
 		}
 		if quota.MaxBytes > 0 || quota.TTL > 0 {
-			ns.mu.Lock()
 			ns.declared = quota
 			ns.applyQuotaLocked()
-			ns.mu.Unlock()
 		}
+		ns.mu.Unlock()
 	}
-	c.mu.Unlock()
-	return ns
+	return ns, nil
 }
 
 // SweepAll sweeps every namespace and enforces the shared cap and disk floor.
@@ -492,6 +500,10 @@ func (c *Cache) enforceGlobalLimitProtected(need int64, protectNS *Namespace, pr
 }
 
 func (c *Cache) enforceGlobalLimitLocked(need int64, protectNS *Namespace, protectHash string) {
+	c.enforceGlobalLimitWithCredit(need, 0, protectNS, protectHash)
+}
+
+func (c *Cache) enforceGlobalLimitWithCredit(need, credit int64, protectNS *Namespace, protectHash string) {
 	if need < 0 {
 		need = 0
 	}
@@ -500,7 +512,7 @@ func (c *Cache) enforceGlobalLimitLocked(need int64, protectNS *Namespace, prote
 	if need <= limit {
 		target = limit - need
 	}
-	accounted := c.totalAccounted()
+	accounted := c.totalAccounted() - credit
 	if accounted <= target {
 		return
 	}
@@ -528,7 +540,7 @@ func (c *Cache) enforceGlobalLimitLocked(need int64, protectNS *Namespace, prote
 	for _, ns := range nss {
 		ns.mu.Lock()
 		for h, e := range ns.blobs {
-			if e.Retained || ns.isOpenLocked(h) || (ns == protectNS && h == protectHash) {
+			if (ns == protectNS && h == protectHash) || fileDisposition(e, ns.isOpenLocked(h)) != fileIdle {
 				continue
 			}
 			cands = append(cands, globalCandidate{
@@ -722,15 +734,28 @@ type blobEntry struct {
 	Retained  bool `json:"retained,omitempty"`
 }
 
+// setPublicationLifetime retains the destination's lifetime when reusing an
+// imported digest. New copies use the original source timestamps.
+func (e *blobEntry) setPublicationLifetime(now int64, exists bool, imported *blobEntry) {
+	if imported == nil {
+		e.CreatedAt, e.LastOpen = now, now
+		return
+	}
+	if !exists {
+		e.CreatedAt, e.LastOpen = imported.CreatedAt, imported.LastOpen
+	}
+}
+
 const (
 	compatibleIndexVersion = 1
 	forwardIndexVersion    = 2
 )
 
 type indexDoc struct {
-	Version int                   `json:"version"`
-	Blobs   map[string]*blobEntry `json:"blobs"`
-	Keys    map[string]string     `json:"keys"`
+	Version    int                   `json:"version"`
+	Blobs      map[string]*blobEntry `json:"blobs"`
+	Keys       map[string]string     `json:"keys"`
+	KeyCreated map[string]int64      `json:"keyCreated,omitempty"`
 }
 
 // rebuildAliases normalizes both index versions. Version 1 wrote the forward
@@ -743,16 +768,23 @@ func (d *indexDoc) rebuildAliases() {
 	if d.Keys == nil {
 		d.Keys = make(map[string]string)
 	}
+	if d.KeyCreated == nil {
+		d.KeyCreated = make(map[string]int64)
+	}
 	for key, hash := range d.Keys {
 		entry := d.Blobs[hash]
 		if key == "" || entry == nil {
 			delete(d.Keys, key)
+			delete(d.KeyCreated, key)
 			continue
 		}
 		if entry.aliases == nil {
 			entry.aliases = make(map[string]struct{})
 		}
 		entry.aliases[key] = struct{}{}
+		if _, ok := d.KeyCreated[key]; !ok && !entry.Retained {
+			d.KeyCreated[key] = entry.CreatedAt
+		}
 	}
 }
 
@@ -769,11 +801,19 @@ func (n *Namespace) bindAliasLocked(key string, entry *blobEntry) {
 		delete(previous.aliases, key)
 	}
 	n.keys[key] = entry.Hash
+	n.keyCreated[key] = entry.CreatedAt
+	if entry.Retained {
+		n.keyCreated[key] = 0
+	}
 	if entry.aliases == nil {
 		entry.aliases = make(map[string]struct{})
 	}
 	entry.aliases[key] = struct{}{}
 	n.dirty = true
+}
+
+type putFlightKey struct {
+	key, scope string
 }
 
 type putFlight struct {
@@ -796,21 +836,24 @@ type Namespace struct {
 	indexInfo           os.FileInfo
 	quota               Quota
 	used                int64
-	blobs               map[string]*blobEntry    // sha256 hex -> entry
-	openCounts          map[string]int           // sha256 hex -> active Open handles
-	keys                map[string]string        // caller key -> sha256 hex
-	flights             map[string]*putFlight    // single-flight per caller key
-	partials            map[string]*partialEntry // partial id -> tracked partial
-	partialUsed         int64                    // total bytes staged in partials
-	partialReservations map[string]int64         // active partial id -> remaining reserved bytes
-	partialReserved     int64                    // sum of partialReservations
-	partialLocks        map[string]chan struct{} // active partial writers by id
+	retainedBytes       int64
+	blobs               map[string]*blobEntry // sha256 hex -> entry
+	openCounts          map[string]int        // sha256 hex -> active Open handles
+	keys                map[string]string     // caller key -> sha256 hex
+	keyCreated          map[string]int64
+	flights             map[putFlightKey]*putFlight // single-flight per caller key
+	partials            map[string]*partialEntry    // partial id -> tracked partial
+	partialUsed         int64                       // total bytes staged in partials
+	partialReservations map[string]int64            // active partial id -> remaining reserved bytes
+	partialReserved     int64                       // sum of partialReservations
+	partialLocks        map[string]chan struct{}    // active partial writers by id
 	dirty               bool
 	rewriteIndex        bool
 	lastSaved           time.Time
 	tempSeq             atomic.Uint64
 
-	saveMu sync.Mutex
+	unavailable error // local namespace could not be opened
+	saveMu      sync.Mutex
 }
 
 func newEmptyNamespace(c *Cache, key string, quota Quota) *Namespace {
@@ -826,7 +869,8 @@ func newEmptyNamespace(c *Cache, key string, quota Quota) *Namespace {
 		blobs:               make(map[string]*blobEntry),
 		openCounts:          make(map[string]int),
 		keys:                make(map[string]string),
-		flights:             make(map[string]*putFlight),
+		keyCreated:          make(map[string]int64),
+		flights:             make(map[putFlightKey]*putFlight),
 		partials:            make(map[string]*partialEntry),
 		partialReservations: make(map[string]int64),
 		partialLocks:        make(map[string]chan struct{}),
@@ -847,8 +891,10 @@ func (c *Cache) openNamespaceLocked(key string, quota Quota) (*Namespace, error)
 		return nil, err
 	}
 	if !c.options.Shared {
+		if err := ns.loadIndex(); err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", errIndexLoad, ns.indexPath(), err)
+		}
 		ns.cleanStaleTempFiles()
-		ns.loadIndex()
 	} else if err := ns.refreshIndex(); err != nil {
 		return nil, err
 	}
@@ -887,34 +933,60 @@ func (n *Namespace) blobPath(hash string) string {
 	return filepath.Join(n.dir, hash[:2], hash)
 }
 
-func (n *Namespace) loadIndex() {
-	raw, err := os.ReadFile(n.indexPath())
-	if err != nil {
-		return
-	}
+var errIndexLoad = errors.New("could not load cache index")
+
+func decodeIndex(r io.Reader) (indexDoc, error) {
 	var doc indexDoc
-	if err := json.Unmarshal(raw, &doc); err != nil || !doc.supportedVersion() {
-		return
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return doc, err
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return doc, err
+	}
+	if !doc.supportedVersion() {
+		return doc, fmt.Errorf("unrecognized media cache index version %d", doc.Version)
+	}
+	return doc, nil
+}
+
+func (n *Namespace) loadIndex() error {
+	f, err := n.openMetadata(filepath.Base(n.indexPath()))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	doc, err := decodeIndex(f)
+	if err != nil {
+		return err
+	}
 	for h, e := range doc.Blobs {
 		if digest, err := ParseRef("blob:" + h); e == nil || err != nil || digest != h || e.Size < 0 {
 			delete(doc.Blobs, h)
 			continue
 		}
-		st, err := os.Stat(n.blobPath(h))
-		if err != nil || !matchesBlobFile(st, e.Size) {
-			delete(doc.Blobs, h)
-			continue
+		if !e.Retained {
+			st, err := os.Stat(n.blobPath(h))
+			if err != nil || !matchesBlobFile(st, e.Size) {
+				delete(doc.Blobs, h)
+				continue
+			}
 		}
 		e.Hash = h
 		n.used += e.Size
+		if e.Retained {
+			n.retainedBytes += e.Size
+		}
 	}
 	doc.rebuildAliases()
 	n.blobs = doc.Blobs
 	n.keys = doc.Keys
+	n.keyCreated = doc.KeyCreated
 	n.rewriteIndex = doc.Version != compatibleIndexVersion
+	return nil
 }
 
 func (n *Namespace) flushIndex() {
@@ -922,22 +994,21 @@ func (n *Namespace) flushIndex() {
 		n.cache.logger.Error("save blob index", "err", err)
 	}
 }
-func (n *Namespace) saveIndex() (err error) {
-	if n.cache.options.Disabled {
-		return nil
-	}
+func (n *Namespace) saveIndex() error {
 	n.saveMu.Lock()
 	defer n.saveMu.Unlock()
-	defer func() {
-		if err != nil {
-			n.mu.Lock()
-			n.dirty = true
-			n.mu.Unlock()
-		}
-	}()
 	n.mu.Lock()
-	if !n.dirty && !n.rewriteIndex {
-		n.mu.Unlock()
+	defer n.mu.Unlock()
+	return n.saveIndexLocked()
+}
+
+// saveIndexLocked requires saveMu and mu, acquired in that order. Publication
+// keeps both until the index commits or the tentative entry is rolled back.
+func (n *Namespace) saveIndexLocked() error {
+	if n.unavailable != nil {
+		return n.unavailable
+	}
+	if n.cache.options.Disabled || !n.dirty && !n.rewriteIndex {
 		return nil
 	}
 	// Older readers need version 1 and per-blob keys to delete aliases.
@@ -947,13 +1018,15 @@ func (n *Namespace) saveIndex() (err error) {
 		Keys []string `json:"keys,omitempty"`
 	}
 	doc := struct {
-		Version int                         `json:"version"`
-		Blobs   map[string]*compatibleEntry `json:"blobs"`
-		Keys    map[string]string           `json:"keys"`
+		Version    int                         `json:"version"`
+		Blobs      map[string]*compatibleEntry `json:"blobs"`
+		Keys       map[string]string           `json:"keys"`
+		KeyCreated map[string]int64            `json:"keyCreated,omitempty"`
 	}{
-		Version: compatibleIndexVersion,
-		Blobs:   make(map[string]*compatibleEntry, len(n.blobs)),
-		Keys:    make(map[string]string, len(n.keys)),
+		Version:    compatibleIndexVersion,
+		Blobs:      make(map[string]*compatibleEntry, len(n.blobs)),
+		Keys:       make(map[string]string, len(n.keys)),
+		KeyCreated: make(map[string]int64, len(n.keys)),
 	}
 	for h, e := range n.blobs {
 		cp := *e
@@ -963,13 +1036,10 @@ func (n *Namespace) saveIndex() (err error) {
 	for k, h := range n.keys {
 		if entry := doc.Blobs[h]; entry != nil && k != "" {
 			doc.Keys[k] = h
+			doc.KeyCreated[k] = n.keyCreated[k]
 			entry.Keys = append(entry.Keys, k)
 		}
 	}
-	n.dirty = false
-	n.rewriteIndex = false
-	n.lastSaved = n.cache.now()
-	n.mu.Unlock()
 
 	raw, err := json.Marshal(doc)
 	if err != nil {
@@ -978,7 +1048,13 @@ func (n *Namespace) saveIndex() (err error) {
 	if err := os.MkdirAll(n.dir, 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(n.indexPath(), raw, 0644)
+	if err := atomicfile.Write(n.indexPath(), raw, 0644); err != nil {
+		return err
+	}
+	n.dirty = false
+	n.rewriteIndex = false
+	n.lastSaved = n.cache.now()
+	return nil
 }
 
 // SetQuota updates the manifest declaration, preserving the owner's override,
@@ -1062,10 +1138,11 @@ func (n *Namespace) LookupKey(key string) (Ref, bool) {
 	e := n.blobs[h]
 	if e == nil {
 		delete(n.keys, key)
+		delete(n.keyCreated, key)
 		n.mu.Unlock()
 		return "", false
 	}
-	if n.isExpiredLocked(e, now) {
+	if !e.Retained && n.expiredAtLocked(n.keyCreated[key], now) {
 		n.mu.Unlock()
 		return "", false
 	}
@@ -1114,18 +1191,21 @@ func (n *Namespace) Put(ctx context.Context, key string, r io.Reader, size int64
 // MIME metadata. If expectedSHA256 is non-empty and does not match the stream's
 // digest, the temp file is discarded and an error is returned.
 func (n *Namespace) PutWithExpectedSHA256(ctx context.Context, key string, r io.Reader, size int64, expectedSHA256, mimeType string) (Ref, error) {
-	return n.put(ctx, key, r, size, expectedSHA256, mimeType, nil)
+	return n.put(ctx, key, r, size, expectedSHA256, mimeType, nil, nil)
 }
 
 // PutVerified checks the streamed bytes before publishing the cache entry.
 // verify receives the size and SHA-256, SHA-1 and CRC32 computed during the write.
 func (n *Namespace) PutVerified(ctx context.Context, key string, r io.Reader, size int64, mimeType string, verify func(Stat) error) (Ref, error) {
-	return n.put(ctx, key, r, size, "", mimeType, verify)
+	return n.put(ctx, key, r, size, "", mimeType, verify, nil)
 }
 
-func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64, expectedSHA256, mimeType string, verify func(Stat) error) (Ref, error) {
+func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64, expectedSHA256, mimeType string, verify func(Stat) error, imported *blobEntry) (Ref, error) {
+	if n.unavailable != nil {
+		return "", n.unavailable
+	}
 	if n.cache.options.Unified {
-		return n.putUnified(ctx, key, r, size, expectedSHA256, mimeType, false, verify)
+		return n.putUnified(ctx, key, r, size, expectedSHA256, mimeType, false, verify, imported)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -1226,48 +1306,17 @@ func (n *Namespace) put(ctx context.Context, key string, r io.Reader, size int64
 		}
 	}
 
-	finalPath := n.blobPath(digest)
-	if err := os.MkdirAll(filepath.Dir(finalPath), 0o755); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("blobcache: mkdir shard: %w", err)
-	}
-	nowNs := n.cache.now().UnixNano()
-	n.mu.Lock()
-	if err := n.publishBlobLocked(tmpPath, digest, written); err != nil {
-		n.mu.Unlock()
+	unlock, err := n.cache.guard(ctx)
+	if err != nil {
 		removeTmp()
-		return "", fmt.Errorf("blobcache: publish blob: %w", err)
+		return "", err
 	}
-	e, exists := n.blobs[digest]
-	if !exists {
-		e = &blobEntry{
-			Hash:      digest,
-			Size:      written,
-			Name:      filepath.Base(key),
-			MIME:      mimeType,
-			CreatedAt: nowNs,
-			LastOpen:  nowNs,
-		}
-		n.blobs[digest] = e
-		n.used += written
-	} else {
-		if e.Size != written {
-			n.used += written - e.Size
-			e.Size = written
-		}
-		e.CreatedAt = nowNs
-		e.LastOpen = nowNs
-		if e.Name == "" && key != "" {
-			e.Name = filepath.Base(key)
-		}
-		if mimeType != "" {
-			e.MIME = mimeType
-		}
+	defer unlock()
+	overNamespace, err := n.publish(ctx, key, mimeType, tmpPath, "", Stat{SHA256: digest, Size: written}, false, imported)
+	if err != nil {
+		removeTmp()
+		return "", err
 	}
-	n.bindAliasLocked(key, e)
-	n.dirty = true
-	overNamespace := n.used+n.partialUsed+n.partialReserved > n.quota.EffectiveMaxBytes()
-	n.mu.Unlock()
 
 	if overNamespace {
 		n.sweep(0, digest)
@@ -1284,25 +1333,79 @@ func matchesBlobFile(info os.FileInfo, size int64) bool {
 	return info.Mode().IsRegular() && info.Size() == size
 }
 
+func verifiedBlobTarget(ctx context.Context, path string, size int64, digest string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || !matchesBlobFile(info, size) {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !sameFileGeneration(info, opened) {
+		return nil, nil
+	}
+	err = verifyBlobBytes(ctx, f, size, digest)
+	if errors.Is(err, errBlobVerification) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	after, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !sameFileGeneration(opened, after) {
+		return nil, nil
+	}
+	return after, nil
+}
+
+var errBlobVerification = errors.New("file verification failed")
+
+func verifyBlobBytes(ctx context.Context, r io.Reader, size int64, digest string) error {
+	hash := sha256.New()
+	count, err := io.Copy(hash, &ctxReader{ctx, r})
+	if err != nil {
+		return err
+	}
+	if count != size || hex.EncodeToString(hash.Sum(nil)) != digest {
+		return errBlobVerification
+	}
+	return nil
+}
+
 // publishBlobLocked requires the namespace lock and, for shared caches, the
-// pool lock. Keep valid content in place and refuse to replace a reader's file.
-func (n *Namespace) publishBlobLocked(staged, hash string, size int64) error {
+// pool lock. An idle target can be repaired directly from the verified stage.
+// With active readers, reuse only if the current file verifies.
+func (n *Namespace) publishBlobLocked(ctx context.Context, staged, hash string, size int64) (reused bool, err error) {
 	path := n.blobPath(hash)
-	info, err := os.Stat(path)
-	if err == nil && matchesBlobFile(info, size) && n.blobs[hash] != nil {
-		return os.Remove(staged)
-	}
 	if n.isOpenLocked(hash) {
-		return ErrFileInUse
+		verified, err := verifiedBlobTarget(ctx, path, size, hash)
+		if err != nil {
+			return false, err
+		}
+		if verified == nil {
+			return false, ErrFileInUse
+		}
+		return true, nil
 	}
-	// A rename can replace other non-regular files, but cannot replace a
-	// directory with a file. Only remove an empty directory at the blob path.
-	if err == nil && info.IsDir() {
+	// Only an empty directory can be removed at the blob path.
+	if info, err := os.Lstat(path); err == nil && info.IsDir() {
 		if err := os.Remove(path); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return os.Rename(staged, path)
+	return false, os.Rename(staged, path)
 }
 
 // SingleFlightPut returns an existing cached blob for key if present, or runs
@@ -1310,6 +1413,13 @@ func (n *Namespace) publishBlobLocked(staged, hash string, size int64) error {
 // panics, waiting callers with live contexts retry cleanly instead of hanging
 // or inheriting a dead flight.
 func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx context.Context) (Ref, error)) (Ref, error) {
+	return n.SingleFlightPutWithScope(ctx, key, "", fn)
+}
+
+// SingleFlightPutWithScope shares cached blobs by key while coalescing writes
+// only when the caller's write constraints (scope) also match.
+func (n *Namespace) SingleFlightPutWithScope(ctx context.Context, key, scope string, fn func(context.Context) (Ref, error)) (Ref, error) {
+	flightKey := putFlightKey{key: key, scope: scope}
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -1318,7 +1428,7 @@ func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx
 			return ref, nil
 		}
 		n.mu.Lock()
-		if fl, ok := n.flights[key]; ok {
+		if fl, ok := n.flights[flightKey]; ok {
 			n.mu.Unlock()
 			select {
 			case <-fl.done:
@@ -1331,7 +1441,7 @@ func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx
 			}
 		}
 		fl := &putFlight{done: make(chan struct{})}
-		n.flights[key] = fl
+		n.flights[flightKey] = fl
 		n.mu.Unlock()
 
 		ref, err := func() (ref Ref, err error) {
@@ -1339,13 +1449,14 @@ func (n *Namespace) SingleFlightPut(ctx context.Context, key string, fn func(ctx
 				if r := recover(); r != nil {
 					ref = ""
 					err = fmt.Errorf("blobcache: singleflight panic: %v", r)
+					fl.abandoned = true
 				}
 				fl.ref = ref
 				fl.err = err
-				fl.abandoned = err != nil && ctx.Err() != nil
+				fl.abandoned = fl.abandoned || err != nil && ctx.Err() != nil
 				n.mu.Lock()
-				if n.flights[key] == fl {
-					delete(n.flights, key)
+				if n.flights[flightKey] == fl {
+					delete(n.flights, flightKey)
 				}
 				n.mu.Unlock()
 				close(fl.done)
@@ -1368,6 +1479,10 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 		return nil, err
 	}
 	defer unlock()
+	return n.openGuarded(ref, recordAccess)
+}
+
+func (n *Namespace) openGuarded(ref Ref, recordAccess bool) (ByteSource, error) {
 	hash, err := ref.Hash()
 	if err != nil {
 		return nil, err
@@ -1408,6 +1523,10 @@ func (n *Namespace) open(ref Ref, recordAccess bool) (ByteSource, error) {
 		}
 		if !matchesBlobFile(info, e.Size) {
 			f.Close()
+			if e.Retained {
+				n.mu.Unlock()
+				return nil, fmt.Errorf("blobcache: invalid retained file %s", ref)
+			}
 			if recordAccess && !n.isOpenLocked(hash) {
 				_, _ = n.removeFileLocked(hash)
 			}
@@ -1504,11 +1623,24 @@ func (n *Namespace) releaseOpen(hash string) {
 }
 
 func (n *Namespace) isExpiredLocked(e *blobEntry, now time.Time) bool {
-	if e.Retained || n.quota.TTL <= 0 || e.CreatedAt <= 0 {
+	return !e.Retained && n.expiredAtLocked(e.CreatedAt, now)
+}
+
+func (n *Namespace) expiredAtLocked(createdAt int64, now time.Time) bool {
+	if n.quota.TTL <= 0 || createdAt <= 0 {
 		return false
 	}
-	created := time.Unix(0, e.CreatedAt)
+	created := time.Unix(0, createdAt)
 	return !now.Before(created.Add(n.quota.TTL))
+}
+
+func (n *Namespace) resizeEntryLocked(e *blobEntry, size int64) {
+	delta := size - e.Size
+	n.used += delta
+	if e.Retained {
+		n.retainedBytes += delta
+	}
+	e.Size = size
 }
 
 func (n *Namespace) dropEntryLocked(hash string) int64 {
@@ -1518,9 +1650,13 @@ func (n *Namespace) dropEntryLocked(hash string) int64 {
 	}
 	delete(n.blobs, hash)
 	n.used = max(n.used-e.Size, 0)
+	if e.Retained {
+		n.retainedBytes -= e.Size
+	}
 	for k := range e.aliases {
 		if n.keys[k] == hash {
 			delete(n.keys, k)
+			delete(n.keyCreated, k)
 		}
 	}
 	return e.Size
@@ -1615,6 +1751,10 @@ func (n *Namespace) Sweep(need int64) {
 }
 
 func (n *Namespace) sweep(need int64, protectHash string) {
+	n.sweepWithCredit(need, 0, protectHash)
+}
+
+func (n *Namespace) sweepWithCredit(need, credit int64, protectHash string) {
 	if need < 0 {
 		need = 0
 	}
@@ -1624,7 +1764,7 @@ func (n *Namespace) sweep(need int64, protectHash string) {
 	var expired []string
 	var active []*blobEntry
 	for h, e := range n.blobs {
-		if e.Retained || n.isOpenLocked(h) || h == protectHash {
+		if h == protectHash || fileDisposition(e, n.isOpenLocked(h)) != fileIdle {
 			continue
 		}
 		if n.isExpiredLocked(e, now) {
@@ -1641,6 +1781,7 @@ func (n *Namespace) sweep(need int64, protectHash string) {
 	if need <= maxBytes {
 		target = maxBytes - need
 	}
+	target += min(credit, math.MaxInt64-target)
 	n.sweepPartialsLocked(now, target)
 	if n.used+n.partialUsed+n.partialReserved > target {
 		sort.Slice(active, func(i, j int) bool {
@@ -1667,6 +1808,9 @@ func (n *Namespace) sweep(need int64, protectHash string) {
 // Purge removes all cached blobs and index state for this library namespace
 // (used on plugin removal, spec §2.5, §5.4).
 func (n *Namespace) Purge() {
+	if n.unavailable != nil {
+		return
+	}
 	if n.cache.options.Unified {
 		unlock, err := n.cache.guard(context.Background())
 		if err != nil {
@@ -1687,9 +1831,11 @@ func (n *Namespace) Purge() {
 
 	n.blobs = make(map[string]*blobEntry)
 	n.keys = make(map[string]string)
+	n.keyCreated = make(map[string]int64)
 	n.partials = make(map[string]*partialEntry)
 	n.partialReservations = make(map[string]int64)
 	n.used = 0
+	n.retainedBytes = 0
 	n.partialUsed = 0
 	n.partialReserved = 0
 	n.dirty = false

@@ -2,18 +2,20 @@ package debrid
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lane"
 	"github.com/braedonsaunders/ether/internal/lru"
@@ -34,7 +36,8 @@ CREATE TABLE debrid_answers (
 );
 CREATE INDEX debrid_answers_expiry ON debrid_answers(expires_at, account, info_hash, file_key);`)
 	store.Register("debrid", 6, `ALTER TABLE debrid_answers ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0;`)
-	store.RegisterLocalTable("debrid_answers")
+	// A live move carries pending provider reconciliation to the new database.
+	store.RegisterBackupExcludedTable("debrid_answers")
 }
 
 const (
@@ -66,6 +69,7 @@ type learnedAnswer struct {
 	files              []answerFile
 	expires            time.Time
 	retryAfter         int64 // Unix seconds; independent of the answer expiry
+	fileFill           string
 }
 
 func (a learnedAnswer) needsReconciliation() bool {
@@ -85,8 +89,9 @@ func (a learnedAnswer) refusal() error {
 }
 
 type answerStore struct {
-	db *sql.DB
-	mu sync.Mutex // serializes the bounded write/prune transaction on this node
+	db         *sql.DB
+	queueFiles func(answerFileWrite)
+	queuePace  func(*accountPacer)
 }
 
 func (p *accountPacer) answer(ctx context.Context, key answerKey, now time.Time) learnedAnswer {
@@ -104,7 +109,7 @@ WHERE account=? AND info_hash=? AND file_key=? AND expires_at>?`, p.identity, ke
 			Scan(&a.verdict, &a.torrentID, &files, &at, &a.retryAfter)
 		if err == nil {
 			a.expires = time.Unix(at, 0)
-			_ = json.Unmarshal([]byte(files), &a.files)
+			a.files = p.readAnswerFiles(key, files)
 			return a
 		}
 		missing = errors.Is(err, sql.ErrNoRows)
@@ -156,7 +161,7 @@ WHERE account=? AND file_key='' AND expires_at>? AND info_hash IN (`+store.Place
 					continue
 				}
 				a.expires = time.Unix(at, 0)
-				_ = json.Unmarshal([]byte(files), &a.files)
+				a.files = p.readAnswerFiles(answerKey{hash: hash}, files)
 				out[hash] = a
 			}
 			err = rows.Err()
@@ -186,6 +191,24 @@ WHERE account=? AND file_key='' AND expires_at>? AND info_hash IN (`+store.Place
 	return out
 }
 
+const answerFileFillPrefix = "pending:"
+
+func (p *accountPacer) readAnswerFiles(key answerKey, raw string) []answerFile {
+	if strings.HasPrefix(raw, answerFileFillPrefix) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.learned != nil {
+			if a, ok := p.learned.Peek(key); ok && a.fileFill == raw {
+				return a.files
+			}
+		}
+		return nil
+	}
+	var files []answerFile
+	_ = json.Unmarshal([]byte(raw), &files)
+	return files
+}
+
 func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learnedAnswer, now time.Time) {
 	key.hash = strings.ToLower(key.hash)
 	if key.hash == "" || len(key.hash) > 128 {
@@ -207,23 +230,49 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 	if len(files) > answerFilesLimit {
 		a.files, files = nil, []byte("null")
 	}
+	stored := string(files)
+	// Commit provider ownership and reconciliation with a small row.
+	// The list is useful for reusing a pack, so keep it in memory while
+	// the background writer fills the same revision on disk.
+	if len(files) > 4<<10 && p.answers != nil && p.answers.queueFiles != nil &&
+		(core.IsPlaybackDelivery(ctx) || core.ExplicitPlay(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposePlayback) {
+		a.fileFill = answerFileFillPrefix + rand.Text()
+		stored = a.fileFill
+	}
+	if !clusterGuard(ctx).current(ctx) {
+		return
+	}
+	owner, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
 	p.mu.Lock()
+	if owner != nil && owner.cancelKeep != nil && p.acquiring[owner.hash] != owner {
+		p.mu.Unlock()
+		return
+	}
+	// A Real-Debrid transport failure also writes a reconciliation answer.
+	// Do not let its ordinary six-hour lifetime outlast this Keep send.
+	if owner != nil && owner.cancelKeep != nil && a.needsReconciliation() {
+		if sent, ok := p.keepSends[owner.hash]; ok && a.expires.After(sent.Add(keepSendWindow)) {
+			a.expires = sent.Add(keepSendWindow)
+		}
+	}
 	p.cacheAnswerLocked(key, a, now)
 	p.mu.Unlock()
 	if p.answers == nil || p.answers.db == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	p.answers.mu.Lock()
-	defer p.answers.mu.Unlock()
-	tx, err := p.answers.db.BeginTx(ctx, nil)
-	if err != nil {
-		return
+	timeout := 2 * time.Second
+	if a.verdict == answerCached && store.DialectOf(p.answers.db) == store.SQLite {
+		timeout = 250 * time.Millisecond
 	}
-	defer tx.Rollback()
-	if p.persistAnswer(ctx, tx, key, a, files, now) == nil {
-		_ = tx.Commit()
+	if owner == nil || owner.cancelKeep == nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if p.persistAnswer(ctx, p.answers.db, key, a, stored) == nil && a.fileFill != "" {
+		p.answers.queueFiles(answerFileWrite{
+			account: p.identity, key: key, expected: a.fileFill, files: string(files),
+		})
 	}
 }
 
@@ -244,32 +293,17 @@ func (p *accountPacer) cacheAnswerLocked(key answerKey, a learnedAnswer, now tim
 	p.learned.Add(key, a)
 }
 
-func (p *accountPacer) persistAnswer(ctx context.Context, tx *sql.Tx, key answerKey, a learnedAnswer, files []byte, now time.Time) error {
-	if store.DialectOf(p.answers.db) == store.Postgres {
-		// Two nodes must not both prune an over-cap snapshot that cannot
-		// see the other's insert. Reads remain concurrent.
-		if _, err := tx.ExecContext(ctx, `LOCK TABLE debrid_answers IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-			return err
-		}
-	}
-	var err error
+func (p *accountPacer) persistAnswer(ctx context.Context, tx interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, key answerKey, a learnedAnswer, files string) error {
 	if a.verdict == "" {
-		_, err = tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE account=? AND info_hash=? AND file_key=?`, p.identity, key.hash, key.file)
-	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO debrid_answers(account,info_hash,file_key,verdict,torrent_id,files,expires_at,retry_after)
+		_, err := tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE account=? AND info_hash=? AND file_key=?`, p.identity, key.hash, key.file)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO debrid_answers(account,info_hash,file_key,verdict,torrent_id,files,expires_at,retry_after)
 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account,info_hash,file_key) DO UPDATE SET
 verdict=excluded.verdict,torrent_id=excluded.torrent_id,files=excluded.files,expires_at=excluded.expires_at,retry_after=excluded.retry_after`,
-			p.identity, key.hash, key.file, a.verdict, a.torrentID, string(files), a.expires.Unix(), a.retryAfter)
-	}
-	if err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE expires_at<=?`, now.Unix()); err != nil {
-		return err
-	}
-	// The LIMIT makes this statement portable across SQLite and PostgreSQL.
-	_, err = tx.ExecContext(ctx, `DELETE FROM debrid_answers WHERE (account,info_hash,file_key) IN
-(SELECT account,info_hash,file_key FROM debrid_answers ORDER BY expires_at DESC,account DESC,info_hash DESC,file_key DESC LIMIT ? OFFSET ?)`, answerLimit, answerLimit)
+		p.identity, key.hash, key.file, a.verdict, a.torrentID, files, a.expires.Unix(), a.retryAfter)
 	return err
 }
 
@@ -282,40 +316,189 @@ func fileAnswerKey(hash, path string, size int64, id string) answerKey {
 	return answerKey{hash: hash, file: hex.EncodeToString(digest[:])}
 }
 
-// lockHash lets a waiter select its own file from the winner's account item.
-// Background work can use an idle hash immediately and otherwise yields.
-func (p *accountPacer) lockHash(ctx context.Context, hash string) (func(), error) {
+// Allow a provider operation (45 seconds) and two one-minute list
+// refreshes before retrying an ambiguous send. A miss does not renew it.
+const keepSendWindow = 3 * time.Minute
+const keepSendLimit = 256
+
+// The caller holds p.mu. Never evict live evidence to admit a new add.
+func (p *accountPacer) pruneKeepSends(now time.Time) {
+	maps.DeleteFunc(p.keepSends, func(_ string, at time.Time) bool {
+		return !now.Before(at.Add(keepSendWindow))
+	})
+}
+
+type hashOwnerKey struct{}
+
+// Ownership, including whether a send crossed the dispatch boundary, is
+// protected by the pacer mutex. A late release only closes its own flight.
+type hashOwner struct {
+	p          *accountPacer
+	hash       string
+	done       chan struct{}
+	cancelKeep context.CancelFunc
+	parallel   int
+	sent       bool
+	addStatus  int
+	noItem     bool
+}
+
+func (o *hashOwner) beginDispatch() error {
+	o.p.mu.Lock()
+	defer o.p.mu.Unlock()
+	if o.p.acquiring[o.hash] != o {
+		return core.ErrBudgetExhausted
+	}
+	if _, unresolved := o.p.keepSends[o.hash]; unresolved {
+		return errKeepUnconfirmed
+	}
+	if o.cancelKeep != nil {
+		if o.p.keepSends == nil {
+			o.p.keepSends = make(map[string]time.Time)
+		}
+		now := o.p.clock()
+		if len(o.p.keepSends) >= keepSendLimit {
+			o.p.pruneKeepSends(now)
+			if len(o.p.keepSends) >= keepSendLimit {
+				return core.ErrBudgetExhausted
+			}
+		}
+		o.p.keepSends[o.hash] = now
+		o.sent = true
+	}
+	return nil
+}
+
+// A cancelled POST can still commit. A release or list miss cannot
+// retire a send early.
+func (o *hashOwner) confirmed() bool {
+	o.p.mu.Lock()
+	defer o.p.mu.Unlock()
+	if o.p.acquiring[o.hash] != o {
+		return false
+	}
+	delete(o.p.keepSends, o.hash)
+	return true
+}
+
+func (o *hashOwner) reconcile(ctx context.Context, req *AcquireRequest) error {
+	o.p.mu.Lock()
+	since, sent := o.p.keepSends[o.hash]
+	o.p.mu.Unlock()
+	if !sent && !clusterGuard(ctx).reconciling() {
+		return nil
+	}
+	// Debridge provisions on every stream request, even with a handle.
+	// Premiumize may still serve an existing cache hit without a transfer.
+	switch req.provider.(type) {
+	case *debridge:
+		return errKeepUnconfirmed
+	case *premiumize:
+		req.CachedOnly = true
+		req.reconcileTransfer = true
+		return nil
+	}
+	if req.TorrentID == "" {
+		var id string
+		var err error
+		switch provider := req.provider.(type) {
+		case *realDebrid:
+			if since.IsZero() {
+				since = time.Unix(0, 0)
+			}
+			id, err = provider.reconcileAdd(ctx, o.hash, since)
+		case *torBox:
+			id, _, err = provider.findInMyList(ctx, o.hash)
+		case interface {
+			loadList(context.Context) (map[string]string, error)
+		}:
+			var items map[string]string
+			items, err = provider.loadList(ctx)
+			id = items[o.hash]
+		default:
+			if provider != nil {
+				id, err = provider.Find(ctx, o.hash)
+			}
+		}
+		if err != nil && !errors.Is(err, ErrUnsupported) && !errors.Is(err, core.ErrPreparing) && !errors.Is(err, errRDAddUnconfirmed) {
+			return err
+		}
+		if id == "" || err != nil {
+			return errKeepUnconfirmed
+		}
+		req.TorrentID = id
+	}
+	return nil
+}
+
+func (o *hashOwner) release() {
+	o.p.mu.Lock()
+	if o.parallel > 1 {
+		o.parallel--
+		o.p.mu.Unlock()
+		return
+	}
+	if o.p.acquiring[o.hash] == o {
+		delete(o.p.acquiring, o.hash)
+	}
+	close(o.done)
+	o.p.mu.Unlock()
+	if o.cancelKeep != nil {
+		o.cancelKeep()
+	}
+}
+
+func (p *accountPacer) lockHash(ctx context.Context, hash string) (context.Context, *hashOwner, error) {
 	hash = strings.ToLower(hash)
+	// These providers have independent foreground acquisitions. Count
+	// them together so Keep yields until the last one leaves.
+	parallel := (p.kind == config.DebridDebridge || p.kind == config.DebridTorrin) &&
+		!yieldsToPlay(ctx) && !clusterGuard(ctx).reconciling()
 	for {
 		p.mu.Lock()
-		done := p.acquiring[hash]
-		if done == nil {
-			if p.acquiring == nil {
-				p.acquiring = make(map[string]chan struct{})
+		if at, ok := p.keepSends[hash]; ok {
+			// A newly won bare claim means another node settled the
+			// previous send. A failed claim write gives no such proof.
+			if g := clusterGuard(ctx); (g != nil && g.fresh) || !p.clock().Before(at.Add(keepSendWindow)) {
+				delete(p.keepSends, hash)
 			}
-			done = make(chan struct{})
-			p.acquiring[hash] = done
+		}
+		old := p.acquiring[hash]
+		if parallel && old != nil && old.parallel > 0 {
+			old.parallel++
 			p.mu.Unlock()
-			return func() {
-				p.mu.Lock()
-				delete(p.acquiring, hash)
-				close(done)
-				p.mu.Unlock()
-			}, nil
+			return context.WithValue(ctx, hashOwnerKey{}, old), old, nil
+		}
+		if old == nil || old.cancelKeep != nil && !yieldsToPlay(ctx) {
+			if p.acquiring == nil {
+				p.acquiring = make(map[string]*hashOwner)
+			}
+			o := &hashOwner{p: p, hash: hash, done: make(chan struct{})}
+			if core.KeepWork(ctx) {
+				ctx, o.cancelKeep = context.WithCancel(ctx)
+			} else if _, pending := p.keepSends[hash]; parallel && !pending {
+				o.parallel = 1
+			}
+			p.acquiring[hash] = o
+			p.mu.Unlock()
+			if old != nil {
+				old.cancelKeep()
+			}
+			return context.WithValue(ctx, hashOwnerKey{}, o), o, nil
 		}
 		p.mu.Unlock()
 		if yields(ctx, lane.SiteRemembered, kindClass(p.kind)) {
-			return nil, errBackgroundUndecided
+			return ctx, nil, errBackgroundUndecided
 		}
 		select {
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				if err := p.cooldown(); err != nil {
-					return nil, err
+					return ctx, nil, err
 				}
 			}
-			return nil, ctx.Err()
-		case <-done:
+			return ctx, nil, ctx.Err()
+		case <-old.done:
 		}
 	}
 }
@@ -325,14 +508,63 @@ var errSelectionMismatch = fmt.Errorf("debrid: requested file is not selected in
 // acquireRemembered shares the mutation and learns solely from provider
 // observations. File metadata here carries no provider links.
 func (p *accountPacer) acquireRemembered(ctx context.Context, req AcquireRequest, now func() time.Time, acquire func(context.Context, AcquireRequest) (*Acquired, error)) (*Acquired, error) {
+	return p.acquireUnderHash(ctx, req, func(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+		return p.acquireLocked(ctx, req, now, acquire)
+	})
+}
+
+// Stream providers need the dispatch guard even when their
+// results are not reusable as remembered torrent answers.
+func (p *accountPacer) acquireUnderHash(ctx context.Context, req AcquireRequest, acquire func(context.Context, AcquireRequest) (*Acquired, error)) (*Acquired, error) {
 	if req.InfoHash == "" {
 		return acquire(ctx, req)
 	}
-	unlock, err := p.lockHash(ctx, req.InfoHash)
+	ctx, owner, err := p.lockHash(ctx, req.InfoHash)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer owner.release()
+	if err := owner.reconcile(ctx, &req); err != nil {
+		return nil, err
+	}
+	got, err := acquire(ctx, req)
+	if owner.cancelKeep != nil {
+		p.mu.Lock()
+		stale := p.acquiring[owner.hash] != owner
+		p.mu.Unlock()
+		if stale || !clusterGuard(ctx).current(ctx) {
+			// Preserve evidence for a dispatched add before returning a wait.
+			req.claims.settle(got, err)
+			return nil, core.ErrBudgetExhausted
+		}
+	}
+	if (err == nil || owner.noItem) && owner.confirmed() {
+		if g := clusterGuard(ctx); g != nil {
+			g.settled = true
+		}
+	}
+	return got, err
+}
+
+// Only a refusal from provisioning itself proves non-creation. A transport
+// error or rate limit (including a 503 with Retry-After) is inconclusive.
+func keepAddRejected(ctx context.Context, err error) {
+	o, _ := ctx.Value(hashOwnerKey{}).(*hashOwner)
+	if o == nil || !o.sent || err == nil {
+		return
+	}
+	// Some providers encode refusals in successful HTTP responses.
+	// Never trust a refusal-looking body from an ambiguous server error.
+	if (o.addStatus/100 != 2 && o.addStatus/100 != 4) || o.addStatus == 408 ||
+		errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) || errors.Is(err, errDuplicateTorrent) {
+		return
+	}
+	o.noItem = errors.Is(err, core.ErrNotCached) || errors.Is(err, core.ErrDownloadLimit) ||
+		errors.Is(err, core.ErrReleaseRejected) || errors.Is(err, ErrBlocked) ||
+		errors.Is(err, ErrAuth) || errors.Is(err, errRDAddPaused)
+}
+
+func (p *accountPacer) acquireLocked(ctx context.Context, req AcquireRequest, now func() time.Time, acquire func(context.Context, AcquireRequest) (*Acquired, error)) (*Acquired, error) {
 	key := answerKey{hash: req.InfoHash}
 	a := p.answer(ctx, key, now())
 	if err := a.refusal(); err != nil && (a.verdict != answerCold || req.CachedOnly && req.TorrentID == "") {

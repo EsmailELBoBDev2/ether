@@ -173,7 +173,9 @@ func (s *Service) preferSteadyAtTune(c Channel, key broadcastKey) bool {
 	if s.broadcasts.running(key) != nil {
 		return true
 	}
-	for _, src := range s.orderedSourceCandidates(c) {
+	if candidates := s.orderedSourceCandidates(c); len(candidates) > 0 {
+		// Only the leading candidate decides the initial delivery mode.
+		src := candidates[0]
 		if history, ok := s.sourceHistory(c.ID, src); ok {
 			if facts := history.TuneFacts; facts != nil && s.o.Now().Sub(facts.At) < tuneFactsLifetime {
 				code, _ := steadyRefusal(&facts.Info)
@@ -434,8 +436,11 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed *broadcast, relaySeed **steadyLink) (*broadcast, error) {
 	ss.mu.Lock()
 	c, user, caps, refused := ss.info.Channel, ss.user, ss.caps, ss.steadyRefused
-	initialTune := !ss.ready
+	initialTune, copyFirst := !ss.ready, ss.copyFirst
 	ss.mu.Unlock()
+	if copyFirst {
+		return nil, fmt.Errorf("%w: copy-first playback", errSteadyRefused)
+	}
 	if !s.o.OperatorPolicy.Allows(operatorpolicy.VideoEncode) {
 		if c.Kind == "iptv" {
 			return nil, fmt.Errorf("%w: %w", errSteadyRefused, core.ErrVideoTranscodingDisabled)
@@ -733,6 +738,8 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 				if admitted.link != nil {
 					provider.primed = admitted.link
 					provider.ladder.next = admitted.link.src.ID
+					provider.handoffSource = admitted.link.src.ID
+					provider.handoffPosition = admitted.link.handoffPosition
 				}
 			}
 			planner = provider

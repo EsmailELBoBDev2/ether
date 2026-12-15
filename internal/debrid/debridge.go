@@ -108,12 +108,12 @@ func (p *debridge) do(ctx context.Context, client *http.Client, method, endpoint
 		return errDebridgeQuota
 	case "not_cached":
 		if failure.Reason != "" {
-			return fmt.Errorf("debridge: %s: %w", cleanDiagnostic(failure.Reason, p.key), core.ErrNotCached)
+			return fmt.Errorf("debridge: %s: %w", cleanProviderDiagnostic(ctx, failure.Reason, p.key), core.ErrNotCached)
 		}
 		return core.ErrNotCached
 	case "upstream_error":
 		if failure.Reason != "" {
-			return fmt.Errorf("debridge: upstream error (%s); check the upstream account", cleanDiagnostic(failure.Reason, p.key))
+			return fmt.Errorf("debridge: upstream error (%s); check the upstream account", cleanProviderDiagnostic(ctx, failure.Reason, p.key))
 		}
 		return errors.New("debridge: upstream error; check the upstream account")
 	case "invalid_request", "too_many_items", "internal":
@@ -316,10 +316,11 @@ func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.
 	ctx, cancel := context.WithTimeout(ctx, debridgeStreamTimeout)
 	defer cancel()
 	if err := p.do(ctx, p.streamClient, http.MethodPost, "/v1/streams", body, &reply); err != nil {
+		keepAddRejected(ctx, err)
 		return nil, time.Time{}, time.Time{}, false, err
 	}
 	if reply.Transient {
-		reason := cleanDiagnostic(reply.TransientReason, p.key)
+		reason := cleanProviderDiagnostic(ctx, reply.TransientReason, p.key)
 		var cause error
 		switch {
 		case reason == "not_cached_slate":
@@ -343,6 +344,12 @@ func (p *debridge) streams(ctx context.Context, hash, src string) ([]File, time.
 }
 
 func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	req.provider = p
+	return p.api.acquireUnderHash(ctx, req, p.acquire)
+}
+
+func (p *debridge) acquire(ctx context.Context, req AcquireRequest) (*Acquired, error) {
+	ctx = withTrackerRedaction(ctx, req.Magnet)
 	if req.Private && !req.privateChecked {
 		var err error
 		req, err = prepareAcquire(ctx, p, req, false)
@@ -351,10 +358,15 @@ func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 		}
 	}
 	hash := normalizeBareHash(req.InfoHash)
-	files, expires, refresh, redirectable, err := p.streams(ctx, hash, req.Magnet)
+	// Debridge provisions an upstream stream for each request; it manages
+	// the upstream items itself, so the claim names only the stream.
+	att := req.claims.begin()
+	files, expires, refresh, redirectable, err := p.streams(att.bind(ctx), hash, req.Magnet)
 	if err != nil {
+		att.fail(err)
 		return nil, err
 	}
+	att.ack(claimAnswer{itemID: hash, itemKind: itemStream})
 	if len(files) == 0 {
 		return nil, fmt.Errorf("debridge: no files with stream links: %w", ErrTransient)
 	}
@@ -368,6 +380,7 @@ func (p *debridge) Acquire(ctx context.Context, req AcquireRequest) (*Acquired, 
 }
 
 func (p *debridge) Link(ctx context.Context, h Handle) (DirectLink, error) {
+	ctx = withTrackerRedaction(ctx, h.Magnet)
 	h, err := prepareHandle(h)
 	if err != nil {
 		return DirectLink{}, err
@@ -376,6 +389,18 @@ func (p *debridge) Link(ctx context.Context, h Handle) (DirectLink, error) {
 	if hash == "" {
 		hash = h.TorrentID
 	}
+	// Refresh provisions another stream, so it shares the same dispatch
+	// guard as acquisition even though the handle already names a hash.
+	var link DirectLink
+	_, err = p.api.acquireUnderHash(ctx, AcquireRequest{InfoHash: hash, provider: p}, func(ctx context.Context, _ AcquireRequest) (*Acquired, error) {
+		var err error
+		link, err = p.refreshStream(ctx, hash, h)
+		return nil, err
+	})
+	return link, err
+}
+
+func (p *debridge) refreshStream(ctx context.Context, hash string, h Handle) (DirectLink, error) {
 	files, expires, refresh, redirectable, err := p.streams(ctx, hash, h.Magnet)
 	if err != nil {
 		return DirectLink{}, err

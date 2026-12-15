@@ -13,11 +13,14 @@ func applyReleaseNumbering(req core.SearchRequest, numbering core.ReleaseNumberi
 	candidate.AltSeason, candidate.AltEpisode = 0, 0
 	candidate.ReleaseAliases = numbering.Aliases
 	aliases := core.EpisodeAliases(candidate)
-	if len(aliases) > 0 {
+	if len(aliases) > 0 || numbering.PackTargetsKnown {
 		req.ReleaseAliases = aliases
 		req.ReleasePackTargets = numbering.PackTargets
 		req.ReleaseNumberingKnown = true
-		req.AltSeason, req.AltEpisode = aliases[0].Season, aliases[0].Episode
+		req.AltSeason, req.AltEpisode = 0, 0
+		if len(aliases) > 0 {
+			req.AltSeason, req.AltEpisode = aliases[0].Season, aliases[0].Episode
+		}
 	}
 	return req
 }
@@ -72,7 +75,7 @@ func (s *Service) explicitNumberedRequest(ctx context.Context, req core.SearchRe
 func (s *Service) searchWithNumbering(ctx context.Context, req *core.SearchRequest, fresh bool) ([]core.Release, bool, error) {
 	ctx, gather, owner := core.WithSearchGather(ctx)
 	results, cached, err := s.searchNumbered(ctx, req, fresh)
-	if err == nil {
+	if err == nil && !req.Daily && !s.dailyShows.known(*req, s.now) {
 		// Inside the gather: the later-season queries are part of this search.
 		results = s.addSeasonSplit(ctx, *req, results)
 	}
@@ -84,8 +87,10 @@ func (s *Service) searchWithNumbering(ctx context.Context, req *core.SearchReque
 
 func (s *Service) searchNumbered(ctx context.Context, req *core.SearchRequest, fresh bool) ([]core.Release, bool, error) {
 	*req = s.explicitNumberedRequest(ctx, *req)
+	req.Daily = req.Daily || s.dailyShows.known(*req, s.now)
 	results, cached, err := s.searchCached(ctx, *req, fresh)
-	if err != nil || ctx.Err() != nil || req.Type != core.TypeEpisode || req.ReleaseNumberingKnown || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) {
+	if req.Daily || err != nil || ctx.Err() != nil || req.Type != core.TypeEpisode || req.ReleaseNumberingKnown ||
+		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || s.dailyShows.known(*req, s.now) {
 		return results, cached, err
 	}
 	for _, r := range results {
@@ -94,10 +99,13 @@ func (s *Service) searchNumbered(ctx context.Context, req *core.SearchRequest, f
 		}
 	}
 	mapped := s.numberedRequest(ctx, *req, false)
-	if mapped.AltEpisode == 0 {
+	if !mapped.ReleaseNumberingKnown {
 		return results, cached, nil
 	}
 	*req = mapped
+	if mapped.AltEpisode == 0 {
+		return results, cached, nil
+	}
 	// Reuse already returned releases before spending any further indexer calls.
 	results = s.normalizeSearchResults(mapped, append([]core.Release(nil), results...))
 	for _, r := range results {
@@ -141,7 +149,10 @@ func canonicalNumberingMatch(rel core.Release, req core.SearchRequest) bool {
 	if !numberingTitleMatches(rel, req) || len(rel.Info.Seasons) == 0 {
 		return false
 	}
-	return releaseparse.EpisodeMatches(rel.Info, req.Season, req.Episode) || (rel.Info.FullSeason && packCoversSeasonCour(rel.Info, req))
+	if rel.Info.FullSeason {
+		return packCoversSeasonCour(rel.Info, req)
+	}
+	return releaseparse.EpisodeMatches(rel.Info, req.Season, req.Episode)
 }
 
 func aliasNumberingMatch(rel core.Release, req core.SearchRequest) bool {

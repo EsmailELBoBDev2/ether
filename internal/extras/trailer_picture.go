@@ -159,14 +159,13 @@ func (s *Service) saveTrailerPicture(path string, info os.FileInfo, rect *fronte
 	}
 }
 
-func (s *Service) evictTrailer(path string) error {
-	s.cacheMu.Lock()
-	defer s.cacheMu.Unlock()
-	_ = os.Remove(path + trailerPictureSuffix)
-	_ = os.Remove(path + ".active-picture-v1.json")
-	if err := os.Remove(path); err != nil {
+func (s *Service) evictTrailerLocked(path string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	_ = os.Remove(path + trailerSizeSuffix)
+	_ = os.Remove(path + trailerPictureSuffix)
+	_ = os.Remove(path + ".active-picture-v1.json")
 	s.cacheFlightsMu.Lock()
 	delete(s.trailerPictures, path)
 	s.cacheFlightsMu.Unlock()

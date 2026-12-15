@@ -23,6 +23,9 @@ const (
 	SortYear            SortOrder = "year"
 	SortRating          SortOrder = "rating"
 	SortDuration        SortOrder = "duration"
+	SortRandom          SortOrder = "random"
+	SortPlayCount       SortOrder = "playCount"
+	SortAlbumCount      SortOrder = "albumCount"
 	SortIndex           SortOrder = "index"            // plugin item ordinal index
 	SortEpisodeSequence SortOrder = "episode_sequence" // presented season, episode and key
 	SortAdded           SortOrder = "added"            // movie/episode release or air date; series and seasons use the latest aired episode, then the premiere
@@ -33,7 +36,9 @@ const (
 	SortPlayed SortOrder = "played"
 	// SortLastViewed is the canonical Vela/tab sort ID for ordering titles by
 	// when the requesting viewer last viewed them.
-	SortLastViewed SortOrder = "lastViewed"
+	SortLastViewed         SortOrder = "lastViewed"
+	SortPlaylistMediaCount SortOrder = "playlistMediaCount"
+	SortPlaylistViewCount  SortOrder = "playlistViewCount"
 )
 
 // IsLastViewed reports whether s requests viewer watch-recency ordering.
@@ -56,6 +61,16 @@ func IsLastViewedSort(raw string) bool {
 type SortSpec struct {
 	Sort SortOrder `json:"sort,omitempty"`
 	Desc bool      `json:"desc,omitempty"`
+}
+
+// BrowseSortTerm describes an ordering within the result or one of its parents.
+type BrowseSortTerm struct {
+	Sort        SortOrder
+	Scope       MediaType
+	Desc        bool
+	MissingLast bool // zero timestamps and missing parents follow dated rows
+	Seed        int64
+	Seeded      bool
 }
 
 // StringFilter narrows a string column with a Plex string operator
@@ -86,9 +101,12 @@ type CreditFilter struct {
 
 // FilterGroup represents a nested boolean expression of browse filters.
 type FilterGroup struct {
-	StateField    string `json:"stateField,omitempty"`
-	StateOperator string `json:"stateOperator,omitempty"`
-	StateValue    int64  `json:"stateValue,omitempty"`
+	// Scope selects the hierarchy row on which this subtree is evaluated.
+	Scope         MediaType `json:"scope,omitempty"`
+	MatchNone     bool      `json:"matchNone,omitempty"`
+	StateField    string    `json:"stateField,omitempty"`
+	StateOperator string    `json:"stateOperator,omitempty"`
+	StateValue    int64     `json:"stateValue,omitempty"`
 	// ParentOnly applies this subtree to the series when browsing episodes.
 	ParentOnly       bool          `json:"-"`
 	LastViewedAfter  int64         `json:"lastViewedAfter,omitempty"`
@@ -115,11 +133,16 @@ type LibraryPersonCredit struct {
 
 // Filter narrows a browse or a smart collection. Zero values mean "any".
 type Filter struct {
+	// PlayableResolutions matches known versions in the requested nominal tiers.
+	PlayableResolutions        []int `json:"-"`
+	ExcludePlayableResolutions []int `json:"-"`
 	// Topic matches a bounded local keyword/overview candidate set.
 	Topic               string       `json:"topic,omitempty"`
 	LocalOnly           bool         `json:"-"` // console filtering never hydrates remote credits on the request path
 	CatalogCandidates   bool         `json:"-"`
 	ManualLibraryID     LibraryID    `json:"-"`
+	LibraryScopeID      LibraryID    `json:"-"` // requested library for console continuations
+	LocalFileAdded      bool         `json:"-"` // order local roots by the first file added to the library
 	EpisodeShowKey      RatingKey    `json:"-"` // Indexed episode listing scoped to a series
 	EpisodeSeasonKey    RatingKey    `json:"-"` // Canonical season within EpisodeShowKey
 	CatalogViewerID     int64        `json:"-"`
@@ -137,6 +160,7 @@ type Filter struct {
 	GatePolicy         string `json:"-"`
 	MovieGateCutoff    int64  `json:"-"`
 	ShowGateCutoff     int64  `json:"-"`
+	GateShowAired      bool   `json:"-"` // In the date fallback, a series still needs evidence that it aired.
 	EpisodeGateCutoff  int64  `json:"-"`
 	GateNow            int64  `json:"-"`
 	GateUpcomingMovies bool   `json:"-"`
@@ -268,7 +292,7 @@ type Filter struct {
 // q's sort order: one media type and one sort over a stored column (or the
 // key order). Other queries ignore AfterKey.
 func BrowseSeekable(q BrowseQuery) bool {
-	if q.CursorPage || q.SortLastViewed || len(q.SecondarySorts) > 0 || (q.Filter.Type != TypeMovie && q.Filter.Type != TypeShow) {
+	if q.CursorPage || q.SortLastViewed || q.Filter.LocalFileAdded || len(q.SecondarySorts) > 0 || (q.Filter.Type != TypeMovie && q.Filter.Type != TypeShow) {
 		return false
 	}
 	switch q.Sort {
@@ -292,6 +316,10 @@ type BrowseQuery struct {
 	// query's filters and optional episode-to-parent projection.
 	PlaylistSource      *BrowseQuery
 	PlaylistSourceLimit int
+	// PlaylistLimit caps filtered results after applying the request sort.
+	PlaylistLimit int
+	// PlaylistSummaryOnly skips fetching detail rows for a smart playlist.
+	PlaylistSummaryOnly bool
 
 	SortLastViewed bool
 	SortViewerID   int64
@@ -299,8 +327,10 @@ type BrowseQuery struct {
 	Sort           SortOrder
 	Desc           bool
 	SecondarySorts []SortSpec
-	Offset         int
-	Limit          int
+	// SortTerms orders Plex browse results, with the rating key as the final tie.
+	SortTerms []BrowseSortTerm
+	Offset    int
+	Limit     int
 	// NoTotal skips counting the filter's matches, which reads every title
 	// the filter admits. Page.Total is then offset plus the items returned.
 	NoTotal bool
@@ -318,6 +348,9 @@ type BrowseQuery struct {
 	// ListDisplayFacts reads a browse page with presentation and
 	// visibility facts, without credits, trailers or alternate titles.
 	ListDisplayFacts bool
+	// ListPolicyFacts reads title rows and only the extra facts the active
+	// catalogue and viewer policies need. Use it for cards with no fact filters.
+	ListPolicyFacts bool
 }
 
 // ListRows asks a key-ordered Browse page for a whole-library export's rows:
@@ -339,6 +372,10 @@ type ListRows struct {
 type Page struct {
 	Items []Title
 	Total int
+	// PlaylistItemIDs parallels Items for pages over a stored playlist.
+	PlaylistItemIDs []int64
+	// PlaylistDurationSec is the sum of stored runtimes before paging a smart playlist.
+	PlaylistDurationSec int64
 	// PlaylistOccurrences parallels Items for pages over a stored playlist.
 	PlaylistOccurrences []int
 	// TotalExact reports whether Total is an exact count of all items matching
@@ -725,6 +762,9 @@ type SearchRequest struct {
 	// UsenetOnly skips torrent discovery and debrid cache enquiries during
 	// a search for playback configured to use only Usenet.
 	UsenetOnly bool `json:"-"`
+	// Daily allows air dates to identify episodes for shows with different
+	// release numbering and directs eligible sources to search by date.
+	Daily bool `json:"-"`
 
 	ArrTitleKey    RatingKey `json:"-"`
 	ArrEpisodeTVDB int64     `json:"-"`
@@ -791,6 +831,13 @@ type SearchRequest struct {
 	Released time.Time `json:"-"`
 }
 
+// CanSearchByAirDate reports whether this is a regular episode with a
+// catalogue date, rather than a manual, category, pack or alias search.
+func (r SearchRequest) CanSearchByAirDate() bool {
+	return r.Type == TypeEpisode && !r.Anime && r.Season > 0 && r.Episode > 0 &&
+		r.Category == "" && r.ManualQuery == "" && !r.ReleaseAliasesOnly && !r.Released.IsZero()
+}
+
 // AnimeEntryNames holds the request's local mapping generation and name matcher.
 type AnimeEntryNames struct {
 	Generation uint64
@@ -845,6 +892,8 @@ type ResolveRequest struct {
 	Title            *Title
 	Client           ClientCaps
 	User             *User
+	// StepAside is a version-menu hint for titles held by another media server.
+	StepAside bool
 	// PlayedRelease is the release this viewer last played of the title
 	// (the one a resume opens); Variants names Auto after it (additive).
 	PlayedRelease string
@@ -1259,6 +1308,16 @@ type Chapter struct {
 	End   time.Duration `json:"end"`
 }
 
+// OnTimeline validates a probed chapter and clamps small overruns, since
+// container duration and chapter timestamps are measured separately.
+func (c Chapter) OnTimeline(duration time.Duration) (Chapter, bool) {
+	const endSlack = 2 * time.Second
+	if duration > 0 && c.End > duration && c.End-duration <= endSlack {
+		c.End = duration
+	}
+	return c, c.Start >= 0 && c.End > c.Start && c.End <= duration
+}
+
 // ProbeFactsVersion is the generation of facts a probe is expected to carry,
 // including reference frames, descriptive audio handler titles, HEVC decoder-
 // configuration completeness, in-band-only parameter sets, AAC channels,
@@ -1290,6 +1349,10 @@ type MediaInfo struct {
 	Keyframes       []KeyframePoint     `json:"-"`
 	KeyframesSource KeyframeIndexSource `json:"-"`
 	CopyTimeline    *CopyTimeline       `json:",omitempty"`
+
+	// UnmappedEpisodeTimeline marks whole-file timing for a combined episode
+	// source with no known mapping to episode-relative marker times.
+	UnmappedEpisodeTimeline bool `json:"unmappedEpisodeTimeline,omitempty"`
 }
 
 // HasPlayableMedia reports whether probed facts describe something a client
@@ -1389,6 +1452,8 @@ type Decision struct {
 	// StripDolbyVision copies the compatible HDR10 base layer while
 	// removing Dolby Vision RPU/configuration data; it never re-encodes.
 	StripDolbyVision bool `json:"stripDolbyVision,omitempty"`
+	// ConvertDolbyVision rewrites a copied profile 7 stream as profile 8.1.
+	ConvertDolbyVision bool `json:"convertDolbyVision,omitempty"`
 }
 
 // EncodesVideo reports whether this decision re-encodes a video stream.

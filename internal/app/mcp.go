@@ -150,7 +150,7 @@ func (a *App) mountMCP(mux *http.ServeMux) {
 		if a.proxyAuth != nil {
 			return h
 		}
-		return lanOnly(h, a.cfg.TrustedProxyCIDRs, nil)
+		return lanOnly(a.log, a.lanRefusalLimiter(), h, a.cfg.TrustedProxyCIDRs, nil)
 	}
 	mux.Handle("/ether/mcp", a.perf.wrap("mcp", direct(srv.Handler())))
 	oauth := pairing.OAuthHandler()

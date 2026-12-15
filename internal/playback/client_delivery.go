@@ -103,7 +103,10 @@ func (m *Manager) AutomaticSourceMatchesPin(ctx context.Context, title *core.Tit
 	if !core.DiscNavigation(ctx) && m.mayHaveLocalFile(ctx, req) {
 		return false
 	}
-	return true
+	if reader, ok := m.deps.Resolver.(viewerChoiceReader); ok && releaseID != "" && reader.ActiveViewerChoiceRelease(req) == releaseID {
+		return true
+	}
+	return title == nil || !m.rememberedSourceSlow(title.Key, releaseID)
 }
 
 func (m *Manager) mayHaveLocalFile(ctx context.Context, req core.ResolveRequest) bool {

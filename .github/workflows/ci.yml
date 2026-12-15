@@ -118,7 +118,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # node --test runs the .ts sources directly (type stripping).
           node-version: 24
@@ -159,7 +159,11 @@ jobs:
           - os: ubuntu-latest
             shard: app-migrations-personalize-viewer
           - os: ubuntu-latest
-            shard: app-3
+            shard: app-3-qr-sh
+          - os: ubuntu-latest
+            shard: app-3-si-sz
+          - os: ubuntu-latest
+            shard: app-3-tz
           - os: ubuntu-latest
             shard: transcode-matroska
           - os: ubuntu-latest
@@ -182,6 +186,10 @@ jobs:
             shard: rest
           - os: ubuntu-latest
             shard: rest-p
+          - os: ubuntu-latest
+            shard: pluginitems-a-l
+          - os: ubuntu-latest
+            shard: pluginitems-m-z
           - os: ubuntu-latest
             shard: rest-n-z
           - os: windows-latest
@@ -386,8 +394,16 @@ jobs:
             app-migrations-personalize-viewer)
               go test -race -timeout 20m ./internal/app -run '^TestPrismUpgradeCandidateMigrationFailures$/^(sqlite|postgres)$/^(personalize|viewer_policy)$'
               ;;
-            app-3)
-              go test -race -timeout 20m ./internal/app -run '^Test[^A-P]'
+            # The old app-3 shard reached the 20-minute cap. Split the S
+            # tests across runners as well to leave room for slow race runs.
+            app-3-qr-sh)
+              go test -race -timeout 20m ./internal/app -run '^Test([QR]|S[A-Ha-h])'
+              ;;
+            app-3-si-sz)
+              go test -race -timeout 20m ./internal/app -run '^TestS([^A-Ha-h]|$)'
+              ;;
+            app-3-tz)
+              go test -race -timeout 20m ./internal/app -run '^Test[^A-S]'
               ;;
             # The non-Matroska integration shard took 19m31s in run
             # 49096053303 and hit the 20-minute cap in run 49102723825.
@@ -426,6 +442,16 @@ jobs:
               # Its broadcast tests run real ffmpeg; under -race the package alone takes ~17 minutes.
               go test -race -timeout 35m ./internal/livetv/...
               ;;
+            pluginitems-a-l|pluginitems-m-z)
+              # The large SQLite fixtures can consume the package's 20-minute
+              # race budget before later tests start. Keep both halves in CI.
+              if [ "$SHARD" = pluginitems-a-l ]; then
+                pattern='^(Test[A-L]|Fuzz|Example)'
+              else
+                pattern='^Test[^A-L]'
+              fi
+              go test -race -timeout 20m -run "$pattern" ./internal/pluginitems
+              ;;
             rest|rest-p|rest-n-z)
               # Run 48727540558 spent nearly 33 minutes testing these
               # packages. The internal/p* group alone accounted for over
@@ -434,7 +460,7 @@ jobs:
               pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)')
               case "$SHARD" in
                 rest)      pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[n-z]') ;;
-                rest-p)    pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/p') ;;
+                rest-p)    pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/p' | grep -vE '/ether/internal/pluginitems$') ;;
                 rest-n-z)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[noq-z]') ;;
               esac
               # shellcheck disable=SC2086 # one argument per package
@@ -541,7 +567,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, livetv, artwork/service, auth, backup, debrid, experience, handles/capability, identity, migrate, playbackcontinuity, placement, plexwatch, pluginitems, sessions]
+        package: [store, cluster, clusterconfig, clusterbus, clusterplayback, state, stats, admin, artwork/service, auth, backup, collections, debrid, experience, favorites, handles/capability, identity, libraries, localmedia, migrate, notinterested, notify, playbackcontinuity, placement, plexwatch, pluginitems, sessions, trackprefs, viewerpolicy, watchlist]
         include:
           # Each app shard has its own PostgreSQL service and keeps the
           # 20-minute package cap. These filters also partition app subpackages.
@@ -558,6 +584,14 @@ jobs:
           - package: app
             shard: app-3
             run: '^Test[^A-P]'
+          # Live TV combines real broadcast runs with fresh PostgreSQL schemas
+          # for database fixtures. Give each half its own package budget.
+          - package: livetv
+            shard: livetv-a-l
+            run: '^(Test[A-L]|Fuzz|Example)'
+          - package: livetv
+            shard: livetv-m-z
+            run: '^Test[^A-L]'
           # Playback spends much of the package budget migrating a fresh
           # PostgreSQL schema per fixture. Keep the 20-minute cap per shard.
           - package: playback
@@ -568,8 +602,25 @@ jobs:
             run: '^Test[^A-O]'
           # The node-local long-tail index on shared PostgreSQL: a node with no
           # index yet falls back without errors; each node builds its own.
+          # Include the upcoming-movie browse guards for fractional popularity.
           - package: catalog
-            run: Tail|ClusterNode
+            run: 'Tail|ClusterNode|^TestUpcomingMoviesOptIn$'
+          # Exercise owner edits and manual titles without the SQLite-only
+          # planner and writer-admission fixtures.
+          - package: catalog
+            shard: catalog-owner-writes
+            run: '^TestManual(TitleIdentityRestores|TitleLockSurvivesProviderRefresh|ShowEpisodeKeysRestore|EpisodeLockSurvivesProviderRefresh)$'
+          # Plex conformance and request-budget fixtures create fresh schemas.
+          # Keep the full suite within the package timeout by splitting it.
+          - package: frontends/plex
+            shard: plex-a-f
+            run: '^(Test[A-F]|Fuzz|Example)'
+          - package: frontends/plex
+            shard: plex-g-p
+            run: '^Test[G-P]'
+          - package: frontends/plex
+            shard: plex-q-z
+            run: '^Test[^A-P]'
     services:
       postgres:
         # PostgreSQL 14 is Ether's minimum supported server version.
@@ -594,13 +645,13 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Cache pinned ffmpeg
-        if: matrix.package == 'app'
+        if: matrix.package == 'app' || matrix.package == 'frontends/plex'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist/ffmpeg/linux-amd64
           key: ffmpeg-linux-amd64-${{ hashFiles('packaging/ffmpeg.lock.json') }}
       - name: Stage pinned ffmpeg/ffprobe
-        if: matrix.package == 'app'
+        if: matrix.package == 'app' || matrix.package == 'frontends/plex'
         run: |
           bash scripts/fetch-ffmpeg.sh linux-amd64
           staged="$GITHUB_WORKSPACE/dist/ffmpeg/linux-amd64"
@@ -687,11 +738,13 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            web/pnpm-workspace.yaml
       - name: Install
         working-directory: web
         run: pnpm install --frozen-lockfile

@@ -1,6 +1,8 @@
 package dvr
 
 import (
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -9,14 +11,15 @@ import (
 // Reasons a job is skipped without the user asking. Only these are revived
 // when the rule matches the airing again; a user's cancel stays.
 const (
-	ReasonCancelled    = "cancelled"
-	ReasonRuleDisabled = "rule disabled"
-	ReasonNotInGuide   = "no longer in the guide"
-	ReasonRuleChanged  = "no longer matches the rule"
+	ReasonCancelled       = "cancelled"
+	ReasonRuleDisabled    = "rule disabled"
+	ReasonNotInGuide      = "no longer in the guide"
+	ReasonRuleChanged     = "no longer matches the rule"
+	ReasonAlreadyRecorded = "already recorded"
 )
 
 func revivable(j Job) bool {
-	return j.Status == JobSkipped && (j.Reason == ReasonRuleDisabled || j.Reason == ReasonNotInGuide || j.Reason == ReasonRuleChanged)
+	return j.Status == JobSkipped && (j.Reason == ReasonRuleDisabled || j.Reason == ReasonNotInGuide || j.Reason == ReasonRuleChanged || j.Reason == ReasonAlreadyRecorded)
 }
 
 // Matches reports whether an airing belongs to the rule. Weekday and time
@@ -46,12 +49,19 @@ func (r Rule) Matches(p Programme, loc *time.Location) bool {
 	}
 	switch r.Kind {
 	case RuleSeries, "":
-		if r.ShowGUID != "" && p.ShowGUID != "" {
-			return r.ShowGUID == p.ShowGUID
+		show, hasGUID := p.ShowIdentity()
+		if hasGUID {
+			if r.ShowGUID != "" {
+				return r.ShowGUID == show
+			}
+			show = NormTitle(p.Show())
 		}
-		return NormTitle(r.Title) != "" && NormTitle(p.Show()) == NormTitle(r.Title)
+		title := NormTitle(r.Title)
+		return title != "" && title == show
 	case RuleMovie:
-		return p.Episode == 0 && NormTitle(p.Title) == NormTitle(r.Title)
+		kind := ClassifyProgramme(p.MediaType, p.Episode, p.Genres)
+		title := NormTitle(r.Title)
+		return title != "" && (kind == ProgrammeMovie || kind == ProgrammeUnknown) && NormTitle(p.Title) == title
 	case RuleKeyword:
 		kw := NormTitle(r.Keyword)
 		hay := NormTitle(p.Title + " " + p.EpisodeTitle + " " + p.Summary)
@@ -69,6 +79,16 @@ func (r Rule) Eligible(p Programme, loc *time.Location) bool {
 type Plan struct {
 	Insert []Job
 	Update []Job
+
+	intents *scheduleIntents
+}
+
+type scheduleIntents struct {
+	insert      []Job
+	update      []Job
+	sources     []Job // Parallel to update.
+	rules       []Rule
+	assignments map[int]bool
 }
 
 func (p Plan) Empty() bool { return len(p.Insert) == 0 && len(p.Update) == 0 }
@@ -89,11 +109,26 @@ func (p Plan) Empty() bool { return len(p.Insert) == 0 && len(p.Update) == 0 }
 //     time is skipped; a guide with no data for the slot changes nothing.
 //   - One-offs follow drift but are never skipped by the guide.
 func Expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, recorded map[string]bool) Plan {
-	return expand(now, loc, rules, guide, jobs, func(key string) bool { return recorded[key] })
+	plan := expand(now, loc, rules, guide, jobs, nil, func(key string) bool { return recorded[key] })
+	plan.Insert, plan.Update = reconcileSchedule(plan.intents, jobs)
+	return plan
 }
 
-func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, recorded func(string) bool) Plan {
-	var plan Plan
+func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, jobs []Job, leased map[string]bool, recorded func(string) bool) Plan {
+	sources := jobs
+	jobs = slices.Clone(jobs)
+	rules = slices.Clone(rules)
+	sort.SliceStable(rules, func(i, j int) bool {
+		a, b := rules[i], rules[j]
+		if a.Priority != b.Priority {
+			return a.Priority > b.Priority
+		}
+		if a.Created.UnixMilli() != b.Created.UnixMilli() {
+			return a.Created.Before(b.Created)
+		}
+		return a.ID < b.ID
+	})
+	intents := &scheduleIntents{rules: rules, assignments: make(map[int]bool)}
 	horizon := now.Add(Horizon)
 	byChannel := map[string][]Programme{}
 	for _, p := range guide {
@@ -115,23 +150,21 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 		return false
 	}
 	byRule := map[string][]int{}
-	activeAirings := map[string]bool{}
 	for i, j := range jobs {
 		if j.RuleID != "" {
 			byRule[j.RuleID] = append(byRule[j.RuleID], i)
-		}
-		if j.Status.Pending() || j.Status == JobRecording {
-			activeAirings[AiringKey(j.Programme)] = true
 		}
 	}
 	changed := map[int]bool{}
 	update := func(i int) { changed[i] = true }
 
+	assignments := map[int]bool{}
+
 	for _, rule := range rules {
 		own := byRule[rule.ID]
 		if !rule.Enabled {
 			for _, i := range own {
-				if jobs[i].Status.Pending() && jobs[i].Programme.Start.After(now) {
+				if !leased[jobs[i].ID] && jobs[i].Status.Pending() && jobs[i].Programme.Start.After(now) {
 					jobs[i].Status, jobs[i].Reason = JobSkipped, ReasonRuleDisabled
 					update(i)
 				}
@@ -159,85 +192,99 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 			}
 		}
 		sort.Strings(keys)
+		alreadyRecorded := func(key string) bool {
+			return !rule.RecordAgain && !isAiringKey(key) && recorded(key)
+		}
 		byKey := map[string][]int{}
 		for _, i := range own {
 			j := &jobs[i]
-			byKey[j.MatchKey] = append(byKey[j.MatchKey], i)
+			key := EpisodeKey(j.Programme)
+			byKey[key] = append(byKey[key], i)
+			if leased[j.ID] {
+				continue
+			}
+			if j.Status.Pending() && alreadyRecorded(key) {
+				j.Status, j.Reason = JobSkipped, ReasonAlreadyRecorded
+				update(i)
+				continue
+			}
 			if j.Status.Pending() && (j.PrePad != rule.PrePad || j.PostPad != rule.PostPad || j.Priority != rule.Priority) {
 				j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
 				update(i)
 			}
 		}
 		claimed := map[int]bool{}
-		alreadyRecorded := func(key string) bool {
-			return !rule.RecordAgain && !isAiringKey(key) && recorded(key)
-		}
+		exact := map[string]int{}
 		for _, key := range keys {
-			p := chosen[key]
-			at := -1
-			for _, i := range byKey[key] {
-				j := jobs[i]
-				if claimed[i] {
-					continue
-				}
-				if p.Start.Equal(j.Programme.Start) {
-					// The store allows only one job for this rule, key and start.
-					at = i
-					break
-				}
-				// These jobs describe an earlier attempt, so they cannot
-				// claim the new airing.
-				if p.Start.After(j.Programme.Start) && (j.Status == JobFailed || j.Status == JobPartial ||
-					rule.RecordAgain && j.Status == JobCompleted ||
-					revivable(j) && !j.Programme.Start.After(now)) {
-					continue
-				}
-				if at < 0 || jobs[at].Status.Final() && !j.Status.Final() {
-					at = i
-				}
-			}
-			if at < 0 && isAiringKey(key) {
-				at = driftMatch(jobs, own, claimed, p, now)
-			}
-			if at >= 0 {
-				claimed[at] = true
-				j := &jobs[at]
-				switch {
-				case revivable(*j) && j.Programme.Start.After(now):
-					if alreadyRecorded(key) {
-						continue
-					}
-					if activeAirings[AiringKey(p)] {
-						continue
-					}
-					activeAirings[AiringKey(p)] = true
-					j.Status, j.Reason = JobScheduled, ""
-					j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
-					follow(j, key, p)
-					update(at)
-					continue
-				case j.Status.Pending():
-					if follow(j, key, p) {
-						update(at)
-					}
-					continue
-				default:
-					continue
-				}
-			}
 			if alreadyRecorded(key) {
 				continue
 			}
-			airingKey := AiringKey(p)
-			if activeAirings[airingKey] {
+			p := chosen[key]
+			for _, i := range byKey[key] {
+				j := jobs[i]
+				if j.Programme.Start.Equal(p.Start) && j.Programme.ChannelID == p.ChannelID {
+					exact[key], claimed[i] = i, true
+					break
+				}
+			}
+		}
+		for _, key := range keys {
+			if alreadyRecorded(key) {
 				continue
 			}
-			activeAirings[airingKey] = true
-			plan.Insert = append(plan.Insert, Job{UserID: rule.UserID, RuleID: rule.ID, MatchKey: key, Programme: p, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority, Status: JobScheduled})
+			p := chosen[key]
+			at, matched := exact[key]
+			if !matched {
+				at = -1
+				for _, i := range byKey[key] {
+					j := jobs[i]
+					if claimed[i] {
+						continue
+					}
+					// Earlier failed attempts and expired planner skips do
+					// not claim a later repeat.
+					if p.Start.After(j.Programme.Start) && (j.Status == JobFailed || j.Status == JobPartial ||
+						rule.RecordAgain && j.Status == JobCompleted ||
+						revivable(j) && !j.Programme.Start.After(now)) {
+						continue
+					}
+					if p.Start.Equal(j.Programme.Start) {
+						at = i // The store's rule/key/start must remain unique.
+						break
+					}
+					if at < 0 || jobs[at].Status.Final() && !j.Status.Final() {
+						at = i
+					}
+				}
+				if at < 0 && isAiringKey(key) {
+					at = driftMatch(jobs, own, claimed, p, now)
+				}
+			}
+			if at >= 0 {
+				claimed[at] = true
+				j := jobs[at]
+				if leased[j.ID] {
+					continue
+				}
+				switch {
+				case revivable(j) && j.Programme.Start.After(now):
+					j.Status, j.Reason, j.CoveredByJobID = JobScheduled, "", ""
+					j.PrePad, j.PostPad, j.Priority = rule.PrePad, rule.PostPad, rule.Priority
+				case j.Status.Pending():
+				default:
+					continue
+				}
+				follow(&j, retainedJobKey(j, key), p)
+				assignments[at] = true
+				jobs[at] = j
+				update(at)
+				continue
+			}
+			intents.insert = append(intents.insert, Job{UserID: rule.UserID, RuleID: rule.ID, MatchKey: key, Programme: p, PrePad: rule.PrePad, PostPad: rule.PostPad, Priority: rule.Priority, Status: JobScheduled})
 		}
 		for _, i := range own {
 			j := &jobs[i]
-			if claimed[i] || !j.Status.Pending() || !j.Programme.Start.After(now) || j.Programme.Start.After(horizon) {
+			if claimed[i] || leased[j.ID] || !j.Status.Pending() || !j.Programme.Start.After(now) || j.Programme.Start.After(horizon) {
 				continue
 			}
 			airing := j.Programme
@@ -257,13 +304,14 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 
 	for i := range jobs {
 		j := &jobs[i]
-		if j.RuleID != "" || !j.Status.Pending() || !j.Programme.Start.After(now) {
+		if j.RuleID != "" || leased[j.ID] || !j.Status.Pending() || !j.Programme.Start.After(now) {
 			continue
 		}
 		p, ok := nearbyAiring(byChannel[j.Programme.ChannelID], *j, true)
 		if !ok {
 			continue
 		}
+
 		key := j.MatchKey
 		if isAiringKey(key) {
 			key = AiringKey(p)
@@ -279,20 +327,39 @@ func expand(now time.Time, loc *time.Location, rules []Rule, guide []Programme, 
 	}
 	sort.Ints(idx)
 	for _, i := range idx {
-		plan.Update = append(plan.Update, jobs[i])
+		intents.update = append(intents.update, jobs[i])
+		intents.sources = append(intents.sources, sources[i])
+		if assignments[i] {
+			intents.assignments[len(intents.update)-1] = true
+		}
 	}
-	return plan
+	return Plan{Insert: intents.insert, Update: intents.update, intents: intents}
 }
 
-// follow moves a pending job onto p. It reports whether anything changed.
+// Existing jobs can have a legacy key. Keep it when following the same
+// content, since an older job at the destination may already use the new key.
+func retainedJobKey(j Job, key string) string {
+	if j.MatchKey != "" && EpisodeKey(j.Programme) == key {
+		return j.MatchKey
+	}
+	return key
+}
+
+// follow copies the latest guide facts, even when the slot has not moved.
 func follow(j *Job, key string, p Programme) bool {
-	same := j.MatchKey == key && j.Programme.ChannelID == p.ChannelID && j.Programme.Start.Equal(p.Start) && j.Programme.End.Equal(p.End) && j.Programme.Title == p.Title && j.Programme.EpisodeTitle == p.EpisodeTitle &&
-		j.Programme.Rating == p.Rating && j.Programme.ShowGUID == p.ShowGUID && j.Programme.Premiere == p.Premiere
-	if same {
+	if j.MatchKey == key && reflect.DeepEqual(normalizedProgramme(j.Programme), normalizedProgramme(p)) {
 		return false
 	}
 	j.MatchKey, j.Programme = key, p
 	return true
+}
+
+func normalizedProgramme(p Programme) Programme {
+	p.Start, p.End = p.Start.UTC(), p.End.UTC()
+	if len(p.Genres) == 0 {
+		p.Genres = nil
+	}
+	return p
 }
 
 // driftMatch finds a pending job for a poorly described airing that the
@@ -315,23 +382,27 @@ func driftMatch(jobs []Job, own []int, claimed map[int]bool, p Programme, now ti
 }
 
 // nearbyAiring finds the current facts for an airing on the same channel.
-// One-offs can also follow a title to a nearby slot when the episode
-// key has changed.
+// Exact episode matches beat title drift even at a greater distance.
 func nearbyAiring(list []Programme, j Job, allowTitleDrift bool) (Programme, bool) {
 	var out Programme
 	best := DriftWindow + 1
+	exact := false
 	start := j.Programme.Start.Add(-DriftWindow)
 	first := sort.Search(len(list), func(i int) bool { return !list[i].Start.Before(start) })
 	title := NormTitle(j.Programme.Show())
-	airingKey := isAiringKey(j.MatchKey)
+	jobKey := EpisodeKey(j.Programme)
+	airingKey := isAiringKey(jobKey)
 	for _, p := range list[first:] {
 		d := absDuration(p.Start.Sub(j.Programme.Start))
 		if d > DriftWindow {
 			break
 		}
-		sameEpisode := !airingKey && EpisodeKey(p) == j.MatchKey
+		key := EpisodeKey(p)
+		sameEpisode := !isAiringKey(key) && (key == j.MatchKey || key == EpisodeKey(j.Programme))
 		sameTitle := (d == 0 || airingKey || allowTitleDrift) && NormTitle(p.Show()) == title
-		if (sameEpisode || sameTitle) && d < best {
+		if sameEpisode && (!exact || d < best) {
+			out, best, exact = p, d, true
+		} else if !exact && sameTitle && d < best && (airingKey || isAiringKey(key)) {
 			out, best = p, d
 		}
 	}

@@ -205,6 +205,7 @@ func (a *App) adapterStreamURLOptions(issuer *frontendadapter.TicketIssuer) func
 			Source:     opts.Source,
 			Fallback:   opts.Fallback,
 			Wait:       frontendadapter.DownloadWait(opts.Wait),
+			DeviceName: opts.DeviceName,
 		}
 		u, err := a.adapterTicketURL(issuer, grant)
 		if err != nil || !opts.Absolute {
@@ -647,10 +648,11 @@ func (a *App) adapterMediaHandler() *frontendadapter.MediaHandler {
 	items := a.pluginsRT.pluginitems
 	resolver := a.pluginsRT.kindResolver
 	return frontendadapter.NewMediaHandler(frontendadapter.MediaDeps{
-		Tickets:       issuer,
-		PrepareTicket: a.prepareAdapterTicket,
-		Log:           a.log.With("component", "kind-media"),
-		TrackWait:     a.pluginsRT.mgr.TrackFrontendPreparationWait,
+		Tickets:        issuer,
+		PrepareTicket:  a.prepareAdapterTicket,
+		TrackRawTicket: a.trackRawAdapterTicket,
+		Log:            a.log.With("component", "kind-media"),
+		TrackWait:      a.pluginsRT.mgr.TrackFrontendPreparationWait,
 		ReportOpenFailure: func(ctx context.Context, viewer *core.Viewer, grant frontendadapter.StreamGrant, failure error) {
 			if a.playback == nil {
 				return
@@ -771,20 +773,20 @@ func (a *App) prepareAdapterTicket(ctx context.Context, viewer *core.Viewer, gra
 		src, rel := kindMediaCandidate(media, item.Key)
 		return src, rel, nil
 	}
-	play, err := a.prepareAdapterTicketRange(ctx, viewer, grant.Adapter, token, part, accept, in)
+	play, err := a.prepareAdapterTicketRange(ctx, viewer, grant.Adapter, token, part, accept, in, grant.DeviceName)
 	if errors.Is(err, errAdapterUnknownSize) {
 		return nil, nil
 	}
 	return play, err
 }
 
-func (a *App) prepareAdapterTicketRange(ctx context.Context, viewer *core.Viewer, adapter, token string, part int, accept []string, in core.KindInput) (*frontendadapter.PreparedTicket, error) {
+func (a *App) prepareAdapterTicketRange(ctx context.Context, viewer *core.Viewer, adapter, token string, part int, accept []string, in core.KindInput, deviceName string) (*frontendadapter.PreparedTicket, error) {
 	// Keep part and Accept variants isolated. Never put the bearer token in
 	// playback IDs, logs, or Activity.
 	clientPrefix := frontendadapter.TicketPlaybackClientPrefix(token)
 	scope := fmt.Sprintf("%d/%s", part, strings.Join(accept, ","))
 	client := fmt.Sprintf("%s%x", clientPrefix, sha256.Sum256([]byte(scope)))
-	caps := core.ClientCaps{Protocol: core.Protocol("plugin:" + adapter), ClientID: client, Product: adapter}
+	caps := adapterTicketCaps(adapter, client, deviceName)
 	ps, ok := a.playback.SessionForSurfaceClient(string(caps.Protocol), viewer.ID, client, in.Title.Key)
 	if !ok {
 		var err error

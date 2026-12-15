@@ -1,17 +1,21 @@
 import { Button, Input, Popover, toast } from "@braedonsaunders/appkit-ui";
+import { Tag } from "lucide-react";
 import { useId, useState } from "react";
 import { normalizeTag, useOwnerTags } from "../../../components/TagPicker";
 import { t } from "../../../i18n";
 import { apiFetch, errorMessage } from "../../../lib/api";
+import { SelectionAction } from "./SelectionAction";
 
 export function BulkTitleTags({
   keys,
   disabled,
   onChanged,
+  menu,
 }: {
   keys: string[];
   disabled: boolean;
   onChanged: () => void;
+  menu: boolean;
 }) {
   const [mode, setMode] = useState<"add" | "remove" | null>(null);
   const [text, setText] = useState("");
@@ -49,22 +53,23 @@ export function BulkTitleTags({
       onOpenChange={(open) => {
         if (!saving && !open) setMode((current) => (current === action ? null : current));
       }}
-      align="start"
+      align={menu ? "end" : "start"}
       side="bottom"
       className="w-72 max-w-[calc(100vw-1rem)] p-2"
       trigger={
-        <Button
-          size="sm"
-          variant="outline"
+        <SelectionAction
+          menu={menu}
           disabled={disabled || saving}
+          aria-haspopup="dialog"
           aria-expanded={mode === action}
           onClick={() => {
             setText("");
             setMode((current) => (current === action ? null : action));
           }}
         >
+          {menu && <Tag size={14} className="shrink-0" aria-hidden />}
           {action === "add" ? t("Add tag…") : t("Remove tag…")}
-        </Button>
+        </SelectionAction>
       }
     >
       <form

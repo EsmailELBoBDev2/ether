@@ -14,7 +14,11 @@ import (
 func slashArrPath(raw string) string { return strings.ReplaceAll(raw, "\\", "/") }
 
 func normalizeArrPath(raw string) string {
-	return strings.TrimRight(slashArrPath(strings.TrimSpace(raw)), "/")
+	slashed := slashArrPath(strings.TrimSpace(raw))
+	if slashed == "/" {
+		return slashed
+	}
+	return strings.TrimRight(slashed, "/")
 }
 
 func arrPathFold(p string) bool {
@@ -49,12 +53,24 @@ func relativeArrPath(root, raw string) (string, bool) {
 		relative = parts[segments-1]
 	} else {
 		var ok bool
-		relative, ok = strings.CutPrefix(raw, root+"/")
+		relative, ok = strings.CutPrefix(raw, strings.TrimSuffix(root, "/")+"/")
 		if !ok {
 			return "", false
 		}
 	}
 	return relative, filepath.IsLocal(filepath.FromSlash(relative)) && path.Clean(relative) == relative
+}
+
+func mappedMediaPath(mappings []ArrPathMapping, raw string) string {
+	for _, m := range mappings {
+		if sameArrPath(raw, m.ArrRoot) {
+			return m.EtherRoot
+		}
+		if rel, ok := relativeArrPath(m.ArrRoot, raw); ok {
+			return filepath.Join(m.EtherRoot, filepath.FromSlash(rel))
+		}
+	}
+	return ""
 }
 
 func arrDrivePath(raw string) bool {

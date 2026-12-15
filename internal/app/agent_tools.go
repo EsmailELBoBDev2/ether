@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/agent/builtin"
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/clientreg"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -98,6 +100,12 @@ func (a *App) registerBuiltinTools(c *tools.Catalogue) error {
 	}
 	if a.onair != nil {
 		deps.OnAir = a.onair
+	}
+	if a.users != nil {
+		deps.Viewers = &appViewerService{a: a}
+	}
+	if a.personalize != nil {
+		deps.Pages = &appPageService{a: a}
 	}
 	built := append(builtin.All(deps), a.arrTools()...)
 	built = append(built, a.directoryTools()...)
@@ -229,6 +237,30 @@ func builtinToolLabel(name, fallback string) extend.Text {
 		return extend.T("Test-run a flow")
 	case "flow_runs":
 		return extend.T("Flow runs")
+	case "viewers_list":
+		return extend.T("Viewers")
+	case "viewer_profile":
+		return extend.T("Viewer profile")
+	case "pages_list":
+		return extend.T("Home and library pages")
+	case "page_get":
+		return extend.T("Page layout")
+	case "page_sources":
+		return extend.T("Available rows")
+	case "page_preview":
+		return extend.T("Preview Home screen")
+	case "page_apply":
+		return extend.T("Update Home screen")
+	case "page_reset":
+		return extend.T("Reset Home screen")
+	case "viewer_catalog_rules_set":
+		return extend.T("Change catalogue visibility")
+	case "viewer_languages_set":
+		return extend.T("Change preferred languages")
+	case "curation_undo":
+		return extend.T("Undo a change")
+	case "viewer_taste_set":
+		return extend.T("Adjust viewer recommendations")
 	default:
 		return extend.Text{Source: fallback}
 	}
@@ -750,11 +782,11 @@ func (ar *appApprovalReader) Approval(ctx context.Context, id string) (builtin.A
 		return builtin.ApprovalInfo{}, builtin.ErrApprovalNotFound
 	}
 	var info builtin.ApprovalInfo
-	var decisionNote, failureReason, threadID string
+	var decisionNote, failureReason, threadID, outcome string
 	var createdMs, decidedMs int64
 	err := ar.a.db.QueryRowContext(ctx,
-		`SELECT id, tool_name, category, description, status, decision_note, failure_reason, created_at, decided_at, thread_id FROM agent_approvals WHERE id=?`, id).
-		Scan(&info.ID, &info.Tool, &info.Category, &info.Description, &info.Status, &decisionNote, &failureReason, &createdMs, &decidedMs, &threadID)
+		`SELECT id, tool_name, category, description, status, decision_note, failure_reason, created_at, decided_at, thread_id, outcome FROM agent_approvals WHERE id=?`, id).
+		Scan(&info.ID, &info.Tool, &info.Category, &info.Description, &info.Status, &decisionNote, &failureReason, &createdMs, &decidedMs, &threadID, &outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return builtin.ApprovalInfo{}, builtin.ErrApprovalNotFound
 	}
@@ -771,6 +803,9 @@ func (ar *appApprovalReader) Approval(ctx context.Context, id string) (builtin.A
 			info.Status = "pending_secret"
 			decisionNote = "The owner must submit the add-on URL in the console before the source is added."
 		}
+	}
+	if err := json.Unmarshal([]byte(outcome), &info.Outcome); err != nil {
+		return builtin.ApprovalInfo{}, err
 	}
 	info.Note = firstNonEmptyStr(decisionNote, failureReason)
 	if createdMs > 0 {
@@ -1247,6 +1282,158 @@ type appServerService struct {
 
 func (ss *appServerService) Restart(ctx context.Context, whenIdle bool) error {
 	return ss.a.scheduleRestart("restart approved in Ask Ether", whenIdle)
+}
+
+type appViewerService struct {
+	a *App
+}
+
+func (vs *appViewerService) ListViewers(ctx context.Context) ([]builtin.ViewerSummary, error) {
+	if vs.a.users == nil {
+		return nil, core.ErrNotAvailable
+	}
+	users, err := vs.a.users.AllUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var stats map[int64]core.ViewerStats
+	if vs.a.personalize != nil && len(users) > 0 {
+		ids := make([]int64, len(users))
+		for i, u := range users {
+			ids[i] = u.ID
+		}
+		if st, err := vs.a.personalize.ViewerStats(ctx, ids); err == nil {
+			stats = st
+		}
+	}
+	out := make([]builtin.ViewerSummary, 0, len(users))
+	for _, u := range users {
+		st := stats[u.ID]
+		out = append(out, builtin.ViewerSummary{
+			ID:               u.ID,
+			Username:         u.Username,
+			Title:            u.Title,
+			IsOwner:          u.IsOwner,
+			Active:           u.Active,
+			Origin:           u.Origin,
+			MaxContentRating: u.MaxContentRating,
+			AllowedLibraries: u.AllowedLibraries,
+			Plays30d:         st.Plays30d,
+			HoursWatched30d:  st.HoursWatched30d,
+			LastActive:       st.LastActive,
+		})
+	}
+	return out, nil
+}
+
+func (vs *appViewerService) GetViewer(ctx context.Context, id int64) (*core.User, *builtin.ViewerSummary, error) {
+	if vs.a.users == nil {
+		return nil, nil, core.ErrNotAvailable
+	}
+	users, err := vs.a.users.AllUsers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range users {
+		if users[i].ID != id {
+			continue
+		}
+		u := users[i].User
+		var st core.ViewerStats
+		if vs.a.personalize != nil {
+			if stats, err := vs.a.personalize.ViewerStats(ctx, []int64{id}); err == nil {
+				st = stats[id]
+			}
+		}
+		sum := builtin.ViewerSummary{
+			ID:               u.ID,
+			Username:         u.Username,
+			Title:            u.Title,
+			IsOwner:          u.IsOwner,
+			Active:           users[i].Active,
+			Origin:           users[i].Origin,
+			MaxContentRating: u.MaxContentRating,
+			AllowedLibraries: u.AllowedLibraries,
+			Plays30d:         st.Plays30d,
+			HoursWatched30d:  st.HoursWatched30d,
+			LastActive:       st.LastActive,
+		}
+		return &u, &sum, nil
+	}
+	return nil, nil, core.ErrNotFound
+}
+
+func (vs *appViewerService) Taste(ctx context.Context, user *core.User) (*core.TasteProfile, error) {
+	if vs.a.personalize == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return vs.a.personalize.Taste(ctx, user)
+}
+
+func (vs *appViewerService) SetTasteOverrides(ctx context.Context, user *core.User, overrides []core.TasteOverride) (*core.TasteProfile, error) {
+	if vs.a.personalize == nil {
+		return nil, core.ErrNotAvailable
+	}
+	var profile core.TasteProfile
+	err := vs.a.curationRequest(ctx, "PUT", viewerCurationPath(user.ID, "taste/overrides"), tools.SettingMatch(ctx), map[string]any{"overrides": overrides}, &profile)
+	return &profile, err
+}
+
+func (vs *appViewerService) RefreshViewer(ctx context.Context, user *core.User) error {
+	if vs.a.personalize == nil {
+		return core.ErrNotAvailable
+	}
+	return vs.a.curationRequest(ctx, "POST", viewerCurationPath(user.ID, "refresh"), "", nil, nil)
+}
+
+func (vs *appViewerService) CatalogRules(_ context.Context, viewerID int64) (catalog.ViewerRules, error) {
+	if vs.a.catalog == nil {
+		return catalog.ViewerRules{}, core.ErrNotAvailable
+	}
+	return vs.a.catalog.ViewerRules(viewerID), nil
+}
+
+func (vs *appViewerService) SetCatalogRules(ctx context.Context, viewerID int64, rules catalog.ViewerRules) error {
+	if vs.a.catalog == nil {
+		return core.ErrNotAvailable
+	}
+	return vs.a.curationRequest(ctx, "PUT", viewerCurationPath(viewerID, "catalog-rules"), tools.SettingMatch(ctx), rules, nil)
+}
+
+type appPageService struct {
+	a *App
+}
+
+func (ps *appPageService) ListPages(ctx context.Context) ([]core.PageSummary, error) {
+	if ps.a.personalize == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return admin.PageSummaries(ctx, ps.a.personalize)
+}
+
+func (ps *appPageService) PageDocument(ctx context.Context, key core.PageKey) (core.PageDocument, error) {
+	if ps.a.personalize == nil {
+		return core.PageDocument{}, core.ErrNotAvailable
+	}
+	doc, err := ps.a.personalize.PageDocument(ctx, key)
+	if _, _, library := key.Library(); library && doc.Library == nil && err == nil {
+		return core.PageDocument{}, core.ErrNotFound
+	}
+	return doc, err
+}
+
+func (ps *appPageService) PageSources(ctx context.Context, key core.PageKey) (core.PageSources, error) {
+	if ps.a.personalize == nil {
+		return core.PageSources{}, core.ErrNotAvailable
+	}
+	return ps.a.personalize.PageSources(ctx, key)
+}
+
+func (ps *appPageService) PreviewPage(ctx context.Context, viewer *core.User, key core.PageKey, req core.PagePreviewRequest) (*core.PagePreview, error) {
+	if ps.a.personalize == nil {
+		return nil, core.ErrNotAvailable
+	}
+	return ps.a.personalize.PreviewPage(ctx, viewer, key, req)
 }
 
 func (a *App) consoleRoutes() []builtin.RouteInfo {

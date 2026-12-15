@@ -44,6 +44,9 @@ func (a *App) buildDeliveryRole(ctx context.Context, cfg config.Config) error {
 	}
 	a.certs.SetRenewalAllowed(func() bool { return false })
 	a.certs.SetEventBus(a.cluster)
+	if a.cfg != nil && a.cluster != nil {
+		a.cfg.SetNotifier(a.cluster)
+	}
 	a.closers = append(a.closers, a.certs.Close)
 	runtime := a.deployment.playback.(*clusterplayback.Runtime)
 	a.handler, err = runtime.NewPublicDelivery(a.authorizeDeliveryPlex)

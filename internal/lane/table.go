@@ -77,12 +77,14 @@ const (
 	WhenPlaybackTag // Yes for the playback purpose tag
 	WhenHintTag     // Yes for a purpose that asks hints, or a hint quota grant
 	ShareByTag      // the share of the purpose tag: shares are purpose budgets
+	WaitsKeepYields // Waits, except a keep add yields to anyone playing
 	numCells
 )
 
 var cellNames = [numCells]string{
 	"unset", "no", "yes", "waits", "yields", "share-none", "share-warm", "share-detail",
 	"when-live", "when-granted", "when-stream-grant", "unless-no-streams", "when-budgeted", "when-detail", "when-explicit", "unless-cached", "when-playback-tag", "when-hint-tag", "share-by-tag",
+	"waits-keep-yields",
 }
 
 func (c Cell) String() string { return nameOf(cellNames[:], c) }
@@ -117,6 +119,9 @@ func (c Cell) resolve(r Read) Cell {
 	case WhenPlaybackTag:
 		return Bool(r.Purpose == PurposePlayback)
 	case WhenHintTag:
+		if r.CachedOnly {
+			return No
+		}
 		switch r.Purpose {
 		case PurposePlayback, PurposeDetail, PurposeConsole, PurposeRescue:
 			return Yes
@@ -124,8 +129,19 @@ func (c Cell) resolve(r Read) Cell {
 		return Bool(r.Granted)
 	case ShareByTag:
 		return shareOfTag(r, false)
+	case WaitsKeepYields:
+		if keepYields(r.Marks) {
+			return Yields
+		}
+		return Waits
 	}
 	return c
+}
+
+// keepYields is a keep add without explicit Play: it queues behind anyone
+// playing instead of waiting beside them.
+func keepYields(m Marks) bool {
+	return m&MarkKeepAdd != 0 && m&MarkExplicitPlay == 0
 }
 
 type row = [numLanes]Cell
@@ -133,7 +149,9 @@ type row = [numLanes]Cell
 // addTable is the Add action by provider class. Today's behaviour, except
 // rule 3 of the maintainer's decision: outside Play, Real-Debrid and
 // AllDebrid allow no add an owner's ask could make ("Add now" does not
-// exist yet). background-kept equals background in every cell.
+// exist yet). background-kept equals background in every cell: it reads
+// and never adds. A keep add is the ask lane and its add cells; it differs
+// only at the wait and pace cells, where it yields to anyone playing.
 var addTable = [numClasses]row{
 	AddOnly:         {Play: Yes, Prepare: WhenLive, Ask: No, Background: No, BackgroundKept: No},
 	CacheChecked:    {Play: Yes, Prepare: WhenLive, Ask: Yes, Background: No, BackgroundKept: No},
@@ -151,7 +169,7 @@ var table = [numActions]row{
 	ListRead:       {Play: Yes, Prepare: WhenLive, Ask: Yes, Background: No, BackgroundKept: No},
 	SharedListRead: {Play: No, Prepare: No, Ask: No, Background: WhenBudgeted, BackgroundKept: WhenBudgeted},
 	ListWarm:       {Play: WhenPlaybackTag, Prepare: WhenDetail, Ask: WhenPlaybackTag, Background: No, BackgroundKept: No},
-	Wait:           {Play: Waits, Prepare: Yields, Ask: Waits, Background: Yields, BackgroundKept: Yields},
+	Wait:           {Play: Waits, Prepare: Yields, Ask: WaitsKeepYields, Background: Yields, BackgroundKept: Yields},
 	OnDemand:       {Play: UnlessNoStreams, Prepare: WhenStreamGrant, Ask: UnlessNoStreams, Background: WhenStreamGrant, BackgroundKept: WhenStreamGrant},
 	PlayHints:      {Play: WhenExplicit, Prepare: No, Ask: No, Background: No, BackgroundKept: No},
 	SearchHints:    {Play: WhenHintTag, Prepare: WhenHintTag, Ask: WhenHintTag, Background: WhenHintTag, BackgroundKept: WhenHintTag},
@@ -159,10 +177,10 @@ var table = [numActions]row{
 	Share:          {Play: ShareByTag, Prepare: ShareByTag, Ask: ShareByTag, Background: ShareByTag, BackgroundKept: ShareByTag},
 	GrabShare:      {Play: ShareByTag, Prepare: ShareByTag, Ask: ShareByTag, Background: ShareByTag, BackgroundKept: ShareByTag},
 	Ceiling:        {Play: No, Prepare: Yes, Ask: No, Background: Yes, BackgroundKept: Yes},
-	Pace:           {Play: Waits, Prepare: Yields, Ask: Waits, Background: Yields, BackgroundKept: Yields},
-	LiveSearch:     {Play: Yes, Prepare: UnlessCached, Ask: Yes, Background: UnlessCached, BackgroundKept: UnlessCached},
-	Rescue:         {Play: Yes, Prepare: No, Ask: Yes, Background: No, BackgroundKept: No},
-	Grab:           {Play: Yes, Prepare: WhenGranted, Ask: Yes, Background: WhenGranted, BackgroundKept: WhenGranted},
+	Pace:           {Play: Waits, Prepare: Yields, Ask: WaitsKeepYields, Background: Yields, BackgroundKept: Yields},
+	LiveSearch:     {Play: UnlessCached, Prepare: UnlessCached, Ask: UnlessCached, Background: UnlessCached, BackgroundKept: UnlessCached},
+	Rescue:         {Play: UnlessCached, Prepare: No, Ask: UnlessCached, Background: No, BackgroundKept: No},
+	Grab:           {Play: Yes, Prepare: WhenGranted, Ask: Yes, Background: WhenGranted, BackgroundKept: No},
 	Burst:          {Play: Yes, Prepare: WhenDetail, Ask: Yes, Background: No, BackgroundKept: No},
 }
 

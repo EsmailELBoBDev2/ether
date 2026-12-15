@@ -161,6 +161,7 @@ type Registrar struct {
 
 	wake               chan struct{}
 	mapWake            chan struct{} // RunPortMapping
+	trustRunMu         sync.Mutex    // one certificate trust check at a time (registrar loop or RunCertTrust)
 	presenceWake       chan struct{}
 	publicationMu      sync.Mutex
 	publicationRunMu   sync.Mutex
@@ -193,6 +194,7 @@ type Registrar struct {
 	mappingOn            bool
 	trustAt              time.Time
 	trustFP              string
+	trustIdentity        string
 	trustGeneration      uint64
 	asyncID              string // outstanding connectivity request
 	asyncTarget          string
@@ -429,6 +431,27 @@ func (r *Registrar) RunPortMapping(ctx context.Context) {
 			return
 		case <-t.C:
 		case <-r.mapWake:
+		}
+	}
+}
+
+// RunCertTrust keeps this node's certificate trust result current until ctx
+// ends. The registrar loop only runs on a cluster leader, but every node
+// serves the shared plex.direct certificate on its own listener, so every
+// node checks its own: without this a follower's console never gets past
+// "Checking certificate". refreshCertTrust's freshness rules decide when a
+// tick actually dials.
+func (r *Registrar) RunCertTrust(ctx context.Context) {
+	t := time.NewTicker(r.o.Tick)
+	defer t.Stop()
+	for ctx.Err() == nil {
+		r.refreshCertTrust(ctx)
+		// The retry interval starts when the check returns.
+		t.Reset(r.o.Tick)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
 		}
 	}
 }
@@ -1461,6 +1484,22 @@ func (r *Registrar) SyncFriendsNow(ctx context.Context) error {
 	authenticated := err == nil
 	fromUsers := false
 	if authenticated && r.o.Users != nil {
+		for _, f := range friends {
+			if f.Home && !f.Owned {
+				if members, homeErr := r.client.HomeUsers(ctx, cfg.Plex.Token); homeErr == nil {
+					protected := make(map[int64]bool, len(members))
+					for _, member := range members {
+						protected[member.ID] = member.Protected
+					}
+					for idx := range friends {
+						if pin, found := protected[friends[idx].PlexID]; found {
+							friends[idx].HomePINProtected = &pin
+						}
+					}
+				}
+				break
+			}
+		}
 		fromUsers = true
 		err = r.o.Users.SyncFriends(ctx, friends)
 	}
@@ -1679,21 +1718,34 @@ func (r *Registrar) RenewCertificate(ctx context.Context, force bool) error {
 }
 
 // refreshCertTrust re-checks the installed plex.direct certificate on the
-// certificate schedule, at the next tick after a first failed handshake (the
-// startup check runs before the listener serves), a minute after a confirmed
-// one, and again after a reissue. Status polls only read the stored result.
+// certificate schedule, after a tick interval following a first failed
+// handshake, a minute after a confirmed one, and again after a reissue.
+// Status polls only read the stored result.
 func (r *Registrar) refreshCertTrust(ctx context.Context) {
 	if r.o.Certs == nil || ctx.Err() != nil {
 		return
 	}
+	// On a cluster leader both the registrar loop and RunCertTrust call
+	// this. Two overlapping handshakes would count one failure twice and
+	// confirm a "handshake" warning early, so the second caller skips.
+	if !r.trustRunMu.TryLock() {
+		return
+	}
+	defer r.trustRunMu.Unlock()
 	info := r.o.Certs.Info()
-	if !info.Present || info.SelfSigned || r.certTrustFresh(info) {
+	if !info.Present || info.SelfSigned {
 		return
 	}
 	cfg := r.o.Config.Read()
+	if cfg.Plex.SkipPlexDirectCert() {
+		return
+	}
 	identity := cfg.Plex.CertHash
 	if identity == "" {
 		identity = info.Hash
+	}
+	if r.certTrustFresh(info, identity) {
+		return
 	}
 	addr := localPlexDirectDial(r.connections(cfg))
 	host, port, _ := net.SplitHostPort(addr)
@@ -1720,33 +1772,36 @@ func (r *Registrar) refreshCertTrust(ctx context.Context) {
 		dials = append(dials, net.JoinHostPort(ip.String(), port))
 	}
 	dials = append(dials, addr)
-	vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_, _ = r.o.Certs.VerifyTrust(vctx, identity, host, dials...)
-	r.mu.Lock()
-	r.trustAt = r.o.Now()
-	r.trustFP = info.Fingerprint
-	r.trustGeneration = info.chainGeneration
-	r.mu.Unlock()
-}
-
-func (r *Registrar) certTrustFresh(info CertInfo) bool {
-	if r.o.Certs.trustPending(info.Fingerprint) {
-		// One failed handshake is confirmed or cleared at the next tick
-		// (Tick), so a restart never leaves a false warning behind.
-		return false
-	}
+	_, _ = r.o.Certs.VerifyTrust(ctx, identity, host, dials...)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if info.Fingerprint == "" || info.Fingerprint != r.trustFP || info.chainGeneration != r.trustGeneration || r.trustAt.IsZero() {
-		return false
+	if ctx.Err() != nil {
+		return
 	}
+	r.trustAt = r.o.Now()
+	r.trustFP = info.Fingerprint
+	r.trustIdentity = identity
+	r.trustGeneration = info.chainGeneration
+}
+
+func (r *Registrar) certTrustFresh(info CertInfo, identity string) bool {
 	wait := r.o.CertInterval
 	if wait <= 0 {
 		wait = 7 * 24 * time.Hour
 	}
-	if !info.Verified && info.VerifyReason == CertReasonHandshake {
+	if r.o.Certs.trustPending(info.Fingerprint) {
+		// Give the listener a full tick interval to recover before either
+		// loop can count a second failure.
+		wait = r.o.Tick
+	} else if !info.Verified && info.VerifyReason == CertReasonHandshake {
 		wait = time.Minute
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Followers can receive the new certificate and its expected identity
+	// in either order, so a change to either invalidates the result.
+	if info.Fingerprint == "" || info.Fingerprint != r.trustFP || info.chainGeneration != r.trustGeneration || identity != r.trustIdentity || r.trustAt.IsZero() {
+		return false
 	}
 	return r.o.Now().Sub(r.trustAt) < wait
 }

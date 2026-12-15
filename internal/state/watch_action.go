@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -29,6 +31,7 @@ type progressWrite struct {
 	origin           Origin
 	skipResume       bool
 	discAuthored     bool
+	publishLocalMark bool
 	offline          *frontend.OfflineProgress
 	offlineResult    *frontend.TimelinePersistenceResult
 }
@@ -100,10 +103,33 @@ func identifiedViewing(o Origin) bool {
 	return o.ClientID != "" || o.DeviceID != 0 || o.SessionID != ""
 }
 
-func sameViewing(a, b Origin) bool {
+// SameViewing identifies reports with a shared playback identifier and no
+// conflicting known identifiers.
+func SameViewing(a, b Origin) bool {
 	return !differentViewing(a, b) && (a.SessionID != "" && a.SessionID == b.SessionID ||
 		a.ClientID != "" && a.ClientID == b.ClientID ||
 		a.DeviceID != 0 && a.DeviceID == b.DeviceID)
+}
+
+// PlaybackOutcome classifies live reports and offline playback observations
+// independently of whether they changed the stored watch state.
+func (ev Event) PlaybackOutcome() (completed, stopped, observed bool) {
+	if ev.Imported || ev.Account || !ev.Key.Valid() {
+		return false, false, false
+	}
+	switch ev.Kind {
+	case EventProgress, EventPlayback, EventCompleted:
+	default:
+		return false, false, false
+	}
+	completed = ev.Completed || ev.Kind == EventCompleted
+	stopped = ev.State == "stopped"
+	// Reading providers report a fractional position without a media
+	// offset, duration, or timeline status.
+	reading := ev.Kind == EventProgress && ev.Key.Kind() == core.KindLocal &&
+		ev.State == "" && !ev.HasOffset && ev.Duration == 0 && ev.Fraction > 0
+	observed = completed || stopped || ev.State == "playing" || ev.State == "paused" || ev.State == "buffering" || reading
+	return
 }
 
 func terminalOrigin(w progressWrite) Origin {
@@ -143,7 +169,7 @@ func mergePendingWatch(old, w progressWrite, resumeAfter time.Duration) (progres
 			for p := old.before; p != nil; p = p.before {
 				if p.terminal() {
 					previousOrigin := terminalOrigin(*p)
-					if sameViewing(previousOrigin, w.origin) {
+					if SameViewing(previousOrigin, w.origin) {
 						return old, false
 					}
 				}
@@ -173,9 +199,12 @@ func watchActions(w *progressWrite, after time.Time) []*progressWrite {
 }
 
 func overlayPending(ws core.WatchStatus, w pendingWrite, counted bool, watchAt time.Time, resumeAfter time.Duration) core.WatchStatus {
-	cur := row{ws: ws, counted: counted, watchAt: watchAt}
+	return overlayWatchActions(row{ws: ws, counted: counted, watchAt: watchAt}, w, resumeAfter)
+}
+
+func overlayWatchActions(cur row, w pendingWrite, resumeAfter time.Duration) core.WatchStatus {
 	w.progress.kind = w.kind
-	actions := watchActions(&w.progress, watchAt)
+	actions := watchActions(&w.progress, cur.watchAt)
 	for i := len(actions) - 1; i >= 0; i-- {
 		action := actions[i]
 		reduceWatchAction(&cur, *action, action.at, resumeAfter)
@@ -225,9 +254,18 @@ func reduceWatchAction(cur *row, w progressWrite, now time.Time, resumeAfter tim
 	case watchScrobble:
 		applyWatchTransition(cur, completeWatch, 0, cur.ws.ViewCount+1)
 		cur.ws.LastViewedAt = now
+		cur.recordReadingAction(now)
+		if r := cur.ws.Reading; r != nil {
+			reading := *r
+			reading.Fraction = 1
+			reading.ObservedAt = now
+			reading.UpdatedAt = now
+			cur.ws.Reading = &reading
+		}
 	case watchUnscrobble:
 		applyWatchTransition(cur, unwatch, 0, 0)
 		cur.ws.Reading = nil
+		cur.recordReadingAction(now)
 	default:
 		if !w.explicit() && w.state != "progress" {
 			return reduceTimelineAction(cur, w, now, resumeAfter)
@@ -275,6 +313,29 @@ func resumeOffset(w progressWrite) time.Duration {
 	return w.offset
 }
 
+// An explicit playback ID identifies an inferred listening session. A
+// device or client can play the same track repeatedly under one identity.
+func listeningSession(o Origin) string {
+	if o.SessionID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(string(o.Surface) + "\x00" + o.SessionID))
+	return hex.EncodeToString(sum[:])
+}
+
+// Keep recent completions on the watch row so repeated stops remain
+// idempotent across buffering, concurrent writes and node restarts.
+func countListeningCompletion(cur *row, session string) bool {
+	const recentSessions = 32
+	entry := session + ","
+	if strings.Contains(cur.listeningCompletions, entry) {
+		return false
+	}
+	cur.listeningCompletions = entry + cur.listeningCompletions
+	cur.listeningCompletions = cur.listeningCompletions[:min(len(cur.listeningCompletions), recentSessions*len(entry))]
+	return true
+}
+
 func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter time.Duration) watchEffect {
 	if w.duration > 0 {
 		cur.ws.Duration = w.duration
@@ -288,9 +349,17 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		frac = float64(offset) / float64(cur.ws.Duration)
 	}
 	completed, started := false, false
+	var session string
+	if w.skipResume && w.offline == nil {
+		session = listeningSession(w.origin)
+	}
+	explicitCompletion := w.offline != nil && w.offline.ExplicitCompletion
 	switch {
-	case (w.offline != nil && w.offline.Played) || ReachedWatchedThreshold(offset, cur.ws.Duration):
+	case (w.offline != nil && w.offline.Played) || !explicitCompletion && ReachedWatchedThreshold(offset, cur.ws.Duration):
 		completed = (w.offline != nil && cur.ws.ViewCount == 0) || (w.offline == nil && !cur.counted)
+		if session != "" {
+			completed = countListeningCompletion(cur, session)
+		}
 		count := cur.ws.ViewCount
 		if completed {
 			count++
@@ -301,7 +370,7 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 	case !w.skipResume && w.keepsEarlyResume(offset, cur.ws.Duration, resumeAfter):
 		// Disc navigation can move the playhead into an early chapter
 		// without the viewer choosing to restart their library playback.
-	case notStartedWith(offset, cur.ws.Duration, resumeAfter):
+	case (!explicitCompletion || offset == 0) && notStartedWith(offset, cur.ws.Duration, resumeAfter):
 		// Not really started (or rewound to the beginning): no resume
 		// point. `counted` is left alone so scrubbing back and forth
 		// over the end of one viewing cannot inflate the view count.
@@ -312,7 +381,11 @@ func reduceTimelineAction(cur *row, w progressWrite, now time.Time, resumeAfter 
 		if w.skipResume {
 			resume = 0
 		}
-		applyWatchTransition(cur, beginWatch, resume, 0)
+		if session == "" {
+			applyWatchTransition(cur, beginWatch, resume, 0)
+		} else {
+			cur.ws.ViewOffset = resume
+		}
 	}
 	cur.ws.LastViewedAt = now
 	if w.offline == nil || now.After(cur.ws.UpdatedAt) {
@@ -330,29 +403,74 @@ func watchWriteStale(ctx context.Context, at, stored time.Time) bool {
 	return at.Before(stored) || (replay && at.Equal(stored))
 }
 
-// applyWatchChain writes each retained action oldest first. Check the durable
-// watch timestamp inside the row update so retrying a partly applied chain, or
-// extending its head during a flush, cannot count the same action twice.
+// foldPendingWatchLocked commits only the requested items, before their next
+// synchronous action. Each predecessor keeps its own history, origin and
+// journal entries, including when the next action is rejected.
+func (s *State) foldPendingWatchLocked(ctx context.Context, user int64, keys []core.RatingKey) ([]Event, time.Time, error) {
+	if s.pending == nil {
+		return nil, time.Time{}, nil
+	}
+	snapshot := s.pending.snapshot(user, keys)
+	var events []Event
+	var through time.Time
+	for _, key := range keys {
+		w, ok := snapshot[key]
+		if !ok {
+			continue
+		}
+		delete(snapshot, key)
+		k := progressKey{user, key}
+		applied, err := s.applyWatchChainLocked(ctx, k, w.progress, true)
+		events = append(events, applied...)
+		if err != nil {
+			return events, through, err
+		}
+		s.pending.acknowledge(k, w)
+		if w.progress.at.After(through) {
+			through = w.progress.at
+		}
+	}
+	return events, through, nil
+}
+
 func (s *State) applyWatchChain(ctx context.Context, k progressKey, w progressWrite, pending bool) error {
+	if err := s.lockWrites(ctx); err != nil {
+		return err
+	}
+	events, err := s.applyWatchChainLocked(ctx, k, w, pending)
+	s.unlockWrites()
+	s.publishWatchEvents(ctx, events, false)
+	return err
+}
+
+// applyWatchChainLocked replays retained actions oldest first. The durable
+// watch clock makes a partly committed chain safe to retry.
+func (s *State) applyWatchChainLocked(ctx context.Context, k progressKey, w progressWrite, pending bool) ([]Event, error) {
+	// A receipt belongs only to the newly submitted timeline.
+	ctx = context.WithValue(ctx, progressReceiptKey{}, false)
 	actions := watchActions(&w, time.Time{})
+	var events []Event
 	for i := len(actions) - 1; i >= 0; i-- {
-		action := actions[i]
+		action := *actions[i]
 		actx := WithOrigin(ctx, action.origin)
 		if pending || action.explicit() {
 			actx = context.WithValue(actx, watchReplayKey{}, true)
 		}
-		var err error
+		var change rowChange
 		switch action.kind {
-		case watchScrobble:
-			err = s.scrobbleAt(actx, k.user, k.key, action.at)
-		case watchUnscrobble:
-			err = s.unscrobbleAt(actx, k.user, k.key, action.at)
+		case watchScrobble, watchUnscrobble:
+			actx = context.WithValue(actx, historyScrobbleKey{}, action.kind == watchScrobble)
+			change = s.markChange(actx, k.user, action)
 		default:
-			err = s.progressAt(actx, k.user, k.key, *action)
+			actx = context.WithValue(actx, historyScrobbleKey{}, false)
+			action.skipResume = action.skipResume || s.shouldSkipResume(actx, k.key)
+			change = s.progressChange(actx, k.user, k.key, action)
 		}
+		applied, err := s.writeRowsLocked(actx, k.user, []core.RatingKey{k.key}, action.at.UTC(), change)
 		if err != nil {
-			return err
+			return events, err
 		}
+		events = append(events, applied...)
 	}
-	return nil
+	return events, nil
 }

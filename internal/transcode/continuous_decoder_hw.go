@@ -33,10 +33,14 @@ func (s *LiveDecodeState) FallbackReason() string {
 	return ""
 }
 
-func (m *Manager) liveDecodeFallback(r DecoderRequest, reason string) {
-	if r.LiveDecode.fallback.CompareAndSwap(nil, &reason) && m.log != nil {
+func (m *Manager) liveDecodeFallback(r DecoderRequest, reason string) bool {
+	if !r.LiveDecode.fallback.CompareAndSwap(nil, &reason) {
+		return false
+	}
+	if m.log != nil {
 		m.log.Warn("Live TV switched video input to the CPU", "session", r.SessionID, "hardware", m.hardware().hw.Name, "reason", reason)
 	}
+	return true
 }
 
 type liveDecodeGraph struct {
@@ -72,8 +76,17 @@ func livePad(name string, f RawFormat) string {
 
 func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route string) liveDecodeGraph {
 	f, v := r.Format, r.InputVideo
-	// A missing field order isn't proof that the feed is progressive.
-	interlaced := v == nil || v.Interlaced || (v.FieldOrder != "progressive" && v.ProbedInterlaced == nil)
+	// Use the existing probe's scan facts. Field-rate deinterlacing can
+	// make ingest fall behind on progressive feeds with no field order.
+	interlaced := false
+	if v != nil {
+		switch v.FieldOrder {
+		case "tt", "bb", "tb", "bt":
+			interlaced = true
+		default:
+			interlaced = v.ProbedInterlaced != nil && *v.ProbedInterlaced
+		}
+	}
 	w, h := liveFit(f)
 	var graph liveDecodeGraph
 	var scaler, deinterlacer, pad string
@@ -111,7 +124,9 @@ func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route s
 			graph.input = append(graph.input, "-hwaccel_device", gpu)
 		}
 		if feat.hasFilter("scale_cuda") {
-			scaler = "scale_cuda=w=" + w + ":h=" + h + ":format=" + download + ":passthrough=0"
+			// Frames are downloaded before fps can hold them. Let matching
+			// CUDA frames pass through the scaler without a device copy.
+			scaler = "scale_cuda=w=" + w + ":h=" + h + ":format=" + download
 		}
 		deinterlacer = liveFieldFilter(feat, "bwdif_cuda", "yadif_cuda")
 		pad = "pad_cuda"
@@ -368,4 +383,17 @@ func (d *liveHardwareDecoder) StarvingErrors() (time.Duration, bool) {
 
 func (d *liveHardwareDecoder) Diagnostics() string {
 	return d.current.Load().Diagnostics()
+}
+
+// RetrySlowLiveVideo selects CPU decoding for future opens on this grant.
+// Only the first request starts a replacement. The current decoder stays
+// active until the caller has a picture from the replacement.
+func (d *liveHardwareDecoder) RetrySlowLiveVideo() bool {
+	state := d.request.LiveDecode
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if d.current.Load().hardwareFault == nil {
+		return false
+	}
+	return d.manager.liveDecodeFallback(d.request, "Live video decoding could not keep up")
 }

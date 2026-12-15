@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/plextv"
+	"github.com/braedonsaunders/ether/internal/sessions"
 	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/coder/websocket"
 )
@@ -449,7 +450,10 @@ func TestMixedProtocolOperability(t *testing.T) {
 		if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), embySecret) {
 			t.Fatal("failure log kept a client credential")
 		}
-		if strings.Count(logs.String(), `frontend=jellyfin`) != 1 || strings.Count(logs.String(), `frontend=emby`) != 1 {
+		// Refusals are summarised once per window per front end, so 40
+		// requests each never become 40 lines. The summary itself lands when
+		// the window closes; this test does not wait for it.
+		if strings.Count(logs.String(), `frontend=jellyfin`) > 1 || strings.Count(logs.String(), `frontend=emby`) > 1 {
 			t.Fatal(logs.String())
 		}
 	})
@@ -793,12 +797,15 @@ func TestMixedProtocolOperability(t *testing.T) {
 	})
 
 	t.Run("vela-restart-activity", func(t *testing.T) {
+		// Restart activity is inspected after delivery. Join the source
+		// preparation flight before opening the Vela session.
+		planCtx := sessions.WithPreparationCompletion(core.WithPlaybackDelivery(ctx))
 		for _, format := range []frontend.StreamFormat{frontend.StreamDirect, frontend.StreamHLS} {
 			device := core.Device{ID: "vela-" + string(format), Product: "Vela"}
 			access := frontend.SessionAccess{Viewer: owner, Device: device, Protocol: "vela"}
 			broker := a.frontends.broker
 			opts := core.DecideOptions{DirectPlay: format == frontend.StreamDirect}
-			plan, err := broker.Plan(core.WithPlaybackDelivery(ctx), frontend.PlanRequest{
+			plan, err := broker.Plan(planCtx, frontend.PlanRequest{
 				Viewer: owner, Device: device, Protocol: "vela", Item: title.Key,
 				Caps: core.ClientCaps{Product: device.Product}, Intent: frontend.PlayIntent{Options: opts},
 			})
@@ -920,6 +927,24 @@ func TestMixedProtocolOperability(t *testing.T) {
 	})
 
 	t.Run("hot-toggle-and-cluster", func(t *testing.T) {
+		checkOwnerListener := func(toggle string) {
+			t.Helper()
+			code, body := call(http.MethodGet, "/ether/api/health", "", nil)
+			var health struct {
+				OK      bool   `json:"ok"`
+				Version string `json:"version"`
+				Storage struct {
+					State string `json:"state"`
+				} `json:"storage"`
+			}
+			// The health handler can report a transient SQLite degradation
+			// while the owner listener is still serving requests.
+			if err := json.Unmarshal(body, &health); err != nil || health.Version == "" ||
+				!(code == http.StatusOK && health.OK ||
+					code == http.StatusServiceUnavailable && !health.OK && health.Storage.State == "degraded") {
+				t.Fatalf("owner health after %s: HTTP %d %s (decode error: %v)", toggle, code, body, err)
+			}
+		}
 		for _, id := range []string{"jellyfin", "emby", "silo", "stremio", "webdav", "m3u", "dlna", "plex"} {
 			code, body := call(http.MethodPut, "/ether/api/frontends/"+id+"/enabled", `{"enabled":false}`, ownerHeader)
 			if code != 200 {
@@ -932,13 +957,7 @@ func TestMixedProtocolOperability(t *testing.T) {
 			if _, mounted := a.frontends.registry.Instance(frontend.Protocol(id)); mounted {
 				t.Fatalf("%s still mounted", id)
 			}
-			// The listener must survive the toggle. A loaded runner can report
-			// degraded storage (503 with a storage body), which is still a live
-			// health answer.
-			code, body = call(http.MethodGet, "/ether/api/health", "", nil)
-			if code != 200 && (code != 503 || !strings.Contains(string(body), `"storage"`)) {
-				t.Fatalf("owner listener died after toggling %s: %d %s", id, code, body)
-			}
+			checkOwnerListener("disabling " + id)
 			code, body = call(http.MethodPut, "/ether/api/frontends/"+id+"/enabled", `{"enabled":true}`, ownerHeader)
 			if code != 200 {
 				t.Fatalf("enable %s %d %s", id, code, body)
@@ -947,6 +966,7 @@ func TestMixedProtocolOperability(t *testing.T) {
 			if hcode != 200 {
 				t.Fatalf("%s health after enable %d %s", id, hcode, hbody)
 			}
+			checkOwnerListener("enabling " + id)
 		}
 		backend := &frontendSharedConfig{}
 		if err := a.cfg.AttachShared(ctx, backend, config.SharedOptions{PollInterval: -1}); err != nil {
@@ -981,6 +1001,7 @@ func TestMixedProtocolOperability(t *testing.T) {
 		if err = a.cfg.RefreshShared(ctx); err != nil {
 			t.Fatal(err)
 		}
+		checkOwnerListener("shared config disable")
 		for _, id := range frontends {
 			if _, mounted := a.frontends.registry.Instance(frontend.Protocol(id)); mounted {
 				t.Fatalf("cluster disable left %s mounted", id)
@@ -1003,6 +1024,7 @@ func TestMixedProtocolOperability(t *testing.T) {
 		if err = a.cfg.RefreshShared(ctx); err != nil {
 			t.Fatal(err)
 		}
+		checkOwnerListener("shared config enable")
 		for _, id := range frontends {
 			if _, mounted := a.frontends.registry.Instance(frontend.Protocol(id)); !mounted {
 				t.Fatalf("cluster enable did not mount %s", id)

@@ -124,6 +124,52 @@ function planTurn(prompt: string): PlannedTurn {
     output,
   });
 
+  if (lower.includes("home screen") && lower.includes("christmas")) {
+    const approvalId = nextId("approval");
+    return {
+      text: "The Christmas Favourites row is ready to review. It will appear on everyone's Home screen during Christmas.",
+      tools: [
+        tool("page_preview", { page: "home", at: "2026-12-24" }, { rowCount: 8 }),
+        tool("page_apply", { page: "home" }, { status: "pending_approval", approvalId }),
+      ],
+      approval: {
+        approvalId,
+        categoryLabel: "Update Home screen",
+        description: "Add Christmas Favourites to Home for everyone.",
+        details: [
+          { label: "Viewer", value: "Everyone" },
+          { label: "Added rows", value: "Christmas Favourites" },
+          { label: "Preview", value: "8 visible rows on December 24" },
+        ],
+      },
+    };
+  }
+
+  if (lower.includes("catalogue") && lower.includes("sam") && lower.includes("horror")) {
+    const approvalId = nextId("approval");
+    return {
+      text: "I found Sam's profile. The proposed rule hides horror from Sam's browsing and search.",
+      tools: [
+        tool("viewer_profile", { viewerId: 3 }, { viewer: { title: "Sam" } }),
+        tool(
+          "viewer_catalog_rules_set",
+          { viewerId: 3 },
+          { status: "pending_approval", approvalId },
+        ),
+      ],
+      approval: {
+        approvalId,
+        categoryLabel: "Change catalogue visibility",
+        description: "Hide horror from browsing and search for Sam.",
+        details: [
+          { label: "Viewer", value: "Sam" },
+          { label: "Default visibility", value: "Show titles unless a rule hides them" },
+          { label: "Rules", value: "Hide horror in browsing and search" },
+        ],
+      },
+    };
+  }
+
   if (lower.includes("create") && lower.includes("channel")) {
     const approvalId = nextId("approval");
     return {
@@ -748,13 +794,22 @@ export function createAgentMock(): { handle: ExtendHandler } {
               {
                 type: "text",
                 text:
-                  record.toolName === "channel_draft" || record.toolName === "livetv_channel_apply"
+                  record.toolName === "page_apply"
                     ? decision === "approved"
-                      ? "Channel draft approved."
-                      : "Channel draft declined."
-                    : decision === "approved"
-                      ? "Done. That release is blocklisted, so the next play uses the next best release."
-                      : "Okay, nothing changed. That release stays available.",
+                      ? "Christmas Favourites was added to Home for everyone. You can ask me to undo it."
+                      : "Christmas Favourites was not added."
+                    : record.toolName === "viewer_catalog_rules_set"
+                      ? decision === "approved"
+                        ? "Horror is hidden from Sam's browsing and search. You can ask me to undo it."
+                        : "Sam's catalogue stayed the same."
+                      : record.toolName === "channel_draft" ||
+                          record.toolName === "livetv_channel_apply"
+                        ? decision === "approved"
+                          ? "Channel draft approved."
+                          : "Channel draft declined."
+                        : decision === "approved"
+                          ? "Done. That release is blocklisted, so the next play uses the next best release."
+                          : "Okay, nothing changed. That release stays available.",
                 state: "done",
               },
             ],

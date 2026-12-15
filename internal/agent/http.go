@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/httpjson"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +11,8 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/agent/tools"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
+	"github.com/braedonsaunders/ether/internal/httpjson"
 )
 
 // OwnerPrincipal is the console owner principal. The mount in
@@ -20,9 +21,15 @@ func OwnerPrincipal() tools.Principal {
 	return tools.Principal{IsOwner: true, Surface: "console"}
 }
 
+func consolePrincipal(r *http.Request) tools.Principal {
+	p := OwnerPrincipal()
+	p.Locale = r.Header.Get("Accept-Language")
+	return p
+}
+
 // Handler returns the /api/agent subtree (prefix already stripped).
 func (s *Service) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := &route.Mux{}
 	mux.HandleFunc("POST /turn", s.handleTurn)
 	mux.HandleFunc("GET /threads", s.handleThreads)
 	mux.HandleFunc("GET /threads/{id}/messages", s.handleMessages)
@@ -104,7 +111,10 @@ func (s *Service) handleTurn(w http.ResponseWriter, r *http.Request) {
 	stopBeat := out.heartbeat(s.heartbeat)
 	defer stopBeat()
 	run := func(ctx context.Context) {
-		if _, _, err := s.RunTurn(ctx, OwnerPrincipal(), threadID, req.Prompt, req.Context, out.emit); err != nil {
+		if _, _, err := s.RunTurn(ctx, consolePrincipal(r), threadID, req.Prompt, req.Context, out.emit); err != nil {
+			if errors.Is(err, errTranscriptUnsaved) {
+				return // runAssistant already sent the error and finish chunks.
+			}
 			msg := "The turn failed. Details are in the server log."
 			if errors.Is(err, ErrThreadBusy) {
 				msg = "Ether is still working in this conversation. Send again when it finishes."
@@ -195,6 +205,12 @@ func (s *Service) handleMessages(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	running := s.Running(id)
 	msgs, hasOlder, err := s.store.Messages(r.Context(), id, r.URL.Query().Get("before"), limit)
+	if errors.Is(err, ErrStaleHistoryCursor) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]string{
+			"code": "stale_history_cursor", "message": "Could not load messages.",
+		}})
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "Could not load messages.")
 		return
@@ -232,7 +248,7 @@ func (s *Service) handleApproval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "Decision must be approved or rejected.")
 		return
 	}
-	appr, err := s.DecideApproval(r.Context(), OwnerPrincipal(), r.PathValue("id"), body.Decision, strings.TrimSpace(body.Note))
+	appr, err := s.DecideApproval(r.Context(), consolePrincipal(r), r.PathValue("id"), body.Decision, strings.TrimSpace(body.Note))
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			writeErr(w, http.StatusNotFound, "Approval not found.")
@@ -255,7 +271,7 @@ func (s *Service) handleApproval(w http.ResponseWriter, r *http.Request) {
 		out["continued"] = true
 		runDetachedTurn(r.Context(), func(ctx context.Context) {
 			defer s.releaseThread(appr.ThreadID)
-			if err := s.runApprovalFollowup(ctx, OwnerPrincipal(), appr, body.Context); err != nil {
+			if err := s.runApprovalFollowup(ctx, consolePrincipal(r), appr, body.Context); err != nil {
 				s.log.Warn("agent approval follow-up failed", "id", appr.ID, "err", err)
 			}
 		})

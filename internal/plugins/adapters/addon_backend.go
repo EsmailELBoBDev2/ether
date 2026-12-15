@@ -129,12 +129,14 @@ func (b *addonBackend) record(ctx context.Context) (*plugins.Manager, plugins.Re
 	return mgr, rec, nil
 }
 
-// streamManifest is the Stremio manifest a stream lookup reads. An Ether
-// source plugin that declares no stream resource is asked like an add-on
-// whose stream resource inherits the manifest's types and prefixes.
+// streamManifest preserves implicit stream support for legacy title sources.
+// A category-search source with no title declarations is search-only.
 func streamManifest(man plugins.Manifest) stremio.Manifest {
 	m := man.Stremio()
 	if man.Ether != nil && !m.HasResource(stremio.ResourceStream) {
+		if man.SourceSearch() != nil && len(m.Types) == 0 && !man.AnswersSeason() {
+			return m
+		}
 		m.Resources = append(append(stremio.Resources(nil), m.Resources...), stremio.Resource{Name: stremio.ResourceStream, Short: true})
 		if len(m.Types) == 0 {
 			m.Types = []string{stremio.TypeMovie, stremio.TypeSeries}
@@ -245,7 +247,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 			slog.Default().Warn("add-on stream lookup failed", "addon", b.plugin, "kind", look.Type, "id", look.ID, "err", he)
 			continue
 		}
-		var answer streamAnswer
+		var answer stremio.StreamAnswer
 		if err := json.Unmarshal(resp.Body, &answer); err != nil {
 			jerr := errors.New("the add-on answered with invalid stream JSON")
 			incomplete = true
@@ -257,10 +259,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 			continue
 		}
 		succeeded++
-		if answer.incomplete() {
-			incomplete = true
-			core.NoteSourcePartial(ctx)
-		}
+		incomplete = answer.NotePartial(ctx) || incomplete
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, answer.Streams)
 		totalNoHash += noHash
 		totalAmbiguous += ambiguous
@@ -351,7 +350,7 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			return nil, err
 		}
 		defer done()
-		var answer streamAnswer
+		var answer stremio.StreamAnswer
 		err = newznab.GuardSeasonRequest(ctx, func(ctx context.Context) (int, error) {
 			var err error
 			answer, err = b.seasonStreams(ctx, mgr, rec, seasonReq, look, reserve)
@@ -366,7 +365,7 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 		core.NoteSearchIncomplete(ctx)
 		return nil, newznab.SharedFailure(err)
 	}
-	got, _ := answer.(streamAnswer)
+	got, _ := answer.(stremio.StreamAnswer)
 	streams := got.Streams
 	var out []core.Release
 	seen := map[string]bool{}
@@ -376,10 +375,7 @@ func (b *addonBackend) seasonSearch(ctx context.Context, mgr *plugins.Manager, r
 			out = append(out, rel)
 		}
 	}
-	if got.incomplete() {
-		core.NoteSourcePartial(ctx)
-		core.NoteSearchIncomplete(ctx)
-	}
+	got.NotePartial(ctx)
 	if req.Episode <= 0 {
 		rels, noHash, ambiguous := b.convert(ctx, rec, req, look, streams)
 		for _, rel := range rels {
@@ -451,8 +447,8 @@ var reNumberingWord = regexp.MustCompile(`(?i)^(?:s?\d+(?:[ex]\d+)*|e\d+|ep|epis
 // requested title.
 func seasonStreamNames(rec plugins.Record, st stremio.Stream) (named bool, file string) {
 	var eb etherStream
-	if rec.Manifest.Ether != nil && len(st.Ether) > 0 {
-		_ = json.Unmarshal(st.Ether, &eb)
+	if rec.Manifest.Ether != nil {
+		eb = st.PluginMetadata()
 	}
 	if f := strings.TrimSpace(eb.File); f != "" {
 		return true, f[strings.LastIndexAny(f, `/\`)+1:]
@@ -482,12 +478,12 @@ func seasonTitleMatches(info core.ReleaseInfo, req core.SearchRequest) bool {
 }
 
 // seasonStreams asks the plugin for a season once.
-func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, req core.SearchRequest, look stremio.Lookup, reserve func(context.Context, string) error) (streamAnswer, error) {
+func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, rec plugins.Record, req core.SearchRequest, look stremio.Lookup, reserve func(context.Context, string) error) (stremio.StreamAnswer, error) {
 	if err := reserve(ctx, "hit"); err != nil {
-		return streamAnswer{}, err
+		return stremio.StreamAnswer{}, err
 	}
 	if err := b.s.spendSearch(ctx, rec); err != nil {
-		return streamAnswer{}, err
+		return stremio.StreamAnswer{}, err
 	}
 	resp, err := mgr.Call(ctx, rec.ID, plugins.Request{Method: http.MethodGet, Path: look.Route(), Query: searchHintsForLookup(req, look), SearchPurpose: hostedSearchPurpose(ctx, rec)})
 	if err == nil && (resp.Status < 200 || resp.Status > 299) {
@@ -498,7 +494,7 @@ func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, 
 			err = he
 		}
 	}
-	var answer streamAnswer
+	var answer stremio.StreamAnswer
 	if err == nil && json.Unmarshal(resp.Body, &answer) != nil {
 		err = errors.New("the add-on answered with invalid stream JSON")
 	}
@@ -507,32 +503,40 @@ func (b *addonBackend) seasonStreams(ctx context.Context, mgr *plugins.Manager, 
 		if ctx.Err() == nil {
 			slog.Default().Warn("add-on season lookup failed", "addon", b.plugin, "kind", look.Type, "id", look.ID, "err", err)
 		}
-		return streamAnswer{}, err
+		return stremio.StreamAnswer{}, err
 	}
 	return answer, nil
 }
 
-// streamAnswer is a stream route's answer. A source that answered with only
-// part of what it holds says so with a top-level "incomplete": true. It is
-// not a failure (nothing counts toward the source's pause): the rows are
-// shown, and the search is only noted incomplete, so its answer is not kept
-// as final and the next search asks again. Any other value is ignored.
-type streamAnswer struct {
-	Streams    []stremio.Stream `json:"streams"`
-	Incomplete json.RawMessage  `json:"incomplete"`
+type etherStream = stremio.PluginStreamMetadata
+
+// directStreamName prefers the release name, then the stream title. File
+// streams can fall back to the file's basename, and lazy streams to Name.
+func directStreamName(st stremio.Stream, eb etherStream) string {
+	file := strings.TrimSpace(eb.File)
+	fallback := strings.TrimSpace(st.Name)
+	if file != "" {
+		fallback = file[strings.LastIndexAny(file, `/\`)+1:]
+	}
+	return cmp.Or(strings.TrimSpace(eb.ReleaseName), strings.TrimSpace(st.Title), fallback)
 }
 
-func (a streamAnswer) incomplete() bool { return string(a.Incomplete) == "true" }
+func directAddonRelease(name string, size int64, cat int, guid string, languages []string) core.Release {
+	rel := core.Release{Name: name, Size: size, Category: cat, Info: releaseparse.Parse(name), Protocol: "direct", GUID: guid}
+	rel.Info.Languages = stremio.MergeStreamLanguages(rel.Info.Languages, languages)
+	return rel
+}
 
-// etherStream is the optional `ether` block of a stream an Ether source
-// plugin answers (SPEC §5.1.4).
-type etherStream struct {
-	ID          string   `json:"id,omitempty"`
-	ReleaseName string   `json:"releaseName,omitempty"`
-	Size        int64    `json:"size,omitempty"`
-	Languages   []string `json:"languages,omitempty"`
-	Lazy        bool     `json:"lazy,omitempty"`
-	File        string   `json:"file,omitempty"`
+func (s *StreamSources) addonFileIdentity(ctx context.Context, rec plugins.Record, file string) (string, int64, error) {
+	if rec.Manifest.RuntimeKind() == "remote" {
+		f, err := s.validateRemoteFile(ctx, rec.ID, file)
+		return f.full, 0, err
+	}
+	resolved, info, err := s.validateLocalFile(ctx, rec.ID, file)
+	if err != nil {
+		return "", 0, err
+	}
+	return resolved, info.Size(), nil
 }
 
 // convert turns an answer into releases in the add-on's order. Ordinary
@@ -543,54 +547,29 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 	if u, err := stremio.NormalizeURL(rec.SourceURL); err == nil {
 		origin = stremio.Origin(u)
 	}
-	type extra struct {
-		langs []string
-	}
 	ordinary := make([]stremio.Stream, 0, len(streams))
 	ordinaryAt := make([]int, 0, len(streams))
-	extras := map[int]extra{}
 	direct := map[int]core.Release{}
 	for i := range streams {
 		st := streams[i]
 		var eb etherStream
-		if rec.Manifest.Ether != nil && len(st.Ether) > 0 {
-			_ = json.Unmarshal(st.Ether, &eb)
+		if rec.Manifest.Ether != nil {
+			eb = st.PluginMetadata()
 		}
 		if eb.Lazy || strings.TrimSpace(eb.File) != "" {
+			eb.ReleaseName = directStreamName(st, eb)
 			if rel, ok := b.s.directRelease(ctx, rec, req, eb); ok {
 				direct[i] = rel
 			}
 			continue
 		}
-		if eb.ReleaseName != "" {
-			hint := strings.TrimSpace(st.BehaviorHints.Filename)
-			if nzb.IsVideoExt(hint[strings.LastIndexByte(hint, '.')+1:]) {
-				// The release label belongs in display and ranking. The actual
-				// media filename must reach the converter's identity checks.
-				st.ReleaseLabel = eb.ReleaseName
-			} else {
-				st.BehaviorHints.Filename = eb.ReleaseName
-			}
-			if st.Description == "" && st.Title == "" {
-				st.Title = eb.ReleaseName
-			}
-		}
-		if eb.Size > 0 {
-			st.BehaviorHints.VideoSize = eb.Size
-		}
-		if len(eb.Languages) > 0 {
-			extras[len(ordinary)] = extra{langs: eb.Languages}
-		}
 		ordinary = append(ordinary, st)
 		ordinaryAt = append(ordinaryAt, i)
 	}
-	conv := stremio.Convert(ordinary, req, look, stremio.ConvertOptions{Origin: origin, Instance: b.instance})
+	conv := stremio.Convert(ordinary, req, look, stremio.ConvertOptions{Origin: origin, Instance: b.instance, PluginMetadata: rec.Manifest.Ether != nil})
 	byStream := map[int]core.Release{}
 	for j, rel := range conv.Releases {
-		src := conv.Source[j]
-		if ex, ok := extras[src]; ok {
-			rel.Info.Languages = mergeLanguages(rel.Info.Languages, ex.langs)
-		}
+		src := ordinaryAt[conv.Source[j]]
 		if rec.Manifest.Ether != nil {
 			rel.PluginStream = true
 		}
@@ -599,7 +578,7 @@ func (b *addonBackend) convert(ctx context.Context, rec plugins.Record, req core
 		}
 		rel.TitleIDs = req.IDs
 		rel.TitleIDsEchoed = true
-		byStream[ordinaryAt[src]] = rel
+		byStream[src] = rel
 	}
 	for i, rel := range direct {
 		byStream[i] = rel
@@ -644,9 +623,12 @@ func (b *addonBackend) ResolveTorrent(_ context.Context, r core.Release, _ func(
 // FetchNZB implements newznab.Backend for an add-on's Usenet streams,
 // exactly as for an add-on entered on the Indexers page.
 func (b *addonBackend) FetchNZB(ctx context.Context, r core.Release, reserve func(context.Context, string) error) ([]byte, error) {
-	_, rec, err := b.record(ctx)
+	mgr, rec, err := b.record(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(r.GUID, newznab.PluginSearchNZBRoutePrefix) {
+		return b.fetchSearchNZB(ctx, mgr, rec, r, reserve)
 	}
 	origin := ""
 	if u, err := stremio.NormalizeURL(rec.SourceURL); err == nil {
@@ -719,7 +701,7 @@ func searchHints(req core.SearchRequest) map[string]string {
 
 func searchHintsForLookup(req core.SearchRequest, look stremio.Lookup) map[string]string {
 	q := searchHints(req)
-	if req.Type == core.TypeEpisode && look.Season > 0 && look.Episode > 0 && !look.Packs {
+	if req.Type == core.TypeEpisode && look.Season >= 0 && look.Episode > 0 && !look.Packs {
 		q["season"] = strconv.Itoa(look.Season)
 		q["episode"] = strconv.Itoa(look.Episode)
 	}
@@ -738,11 +720,8 @@ func header(h map[string]string, name string) string {
 // directRelease builds the release of an Ether plugin's lazy or local-file
 // stream. Its GUID carries what FetchNZB needs to open it at play time.
 func (s *StreamSources) directRelease(ctx context.Context, rec plugins.Record, req core.SearchRequest, eb etherStream) (core.Release, bool) {
-	name := strings.TrimSpace(eb.ReleaseName)
+	name := directStreamName(stremio.Stream{}, eb)
 	file := strings.TrimSpace(eb.File)
-	if name == "" && file != "" {
-		name = file[strings.LastIndexAny(file, `/\`)+1:]
-	}
 	if name == "" {
 		return core.Release{}, false
 	}
@@ -750,21 +729,11 @@ func (s *StreamSources) directRelease(ctx context.Context, rec plugins.Record, r
 	if req.Type != core.TypeMovie {
 		cat = 5000
 	}
-	rel := core.Release{Name: name, Size: eb.Size, Category: cat, Info: releaseparse.Parse(name), TitleIDs: req.IDs, TitleIDsEchoed: true, Protocol: "direct"}
-	if len(eb.Languages) > 0 {
-		rel.Info.Languages = mergeLanguages(rel.Info.Languages, eb.Languages)
-	}
+	rel := directAddonRelease(name, eb.Size, cat, "", eb.Languages)
+	rel.TitleIDs, rel.TitleIDsEchoed = req.IDs, true
 	switch {
 	case file != "":
-		var resolved string
-		var err error
-		if rec.Manifest.RuntimeKind() == "remote" {
-			var f remoteFile
-			f, err = s.validateRemoteFile(ctx, rec.ID, file)
-			resolved = f.full
-		} else {
-			resolved, _, err = s.validateLocalFile(ctx, rec.ID, file)
-		}
+		resolved, _, err := s.addonFileIdentity(ctx, rec, file)
 		if err != nil {
 			return core.Release{}, false
 		}

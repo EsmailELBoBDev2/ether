@@ -259,7 +259,7 @@ func TestAdaptiveQualityVariantsRespectsToneMapCeiling(t *testing.T) {
 		opts:     core.DecideOptions{MaxHeight: 2160, DirectPlay: true, DirectStream: true},
 		decision: dec,
 	}
-	variants, _ := b.qualityVariants(info, dec, s, caps, 0, true)
+	variants, _ := b.qualityVariants(info, dec, s, caps, 0, adaptiveQuality)
 	if len(variants) == 0 {
 		t.Fatal("expected adaptive tone-map variants up to 1080p")
 	}
@@ -291,7 +291,7 @@ func TestAdaptiveQualityVariantsRespectsToneMapCeiling(t *testing.T) {
 			opts:     core.DecideOptions{DirectPlay: true, DirectStream: true},
 			decision: copyDec,
 		}
-		uncapped, _ := bHEVC.qualityVariants(info, copyDec, uncappedSess, hdrCaps, 0, false)
+		uncapped, _ := bHEVC.qualityVariants(info, copyDec, uncappedSess, hdrCaps, 0, fixedQuality)
 		var had2160SDR bool
 		for _, v := range uncapped {
 			if v.Decision.ToneMap && v.Rung.Height == 2160 {
@@ -309,7 +309,7 @@ func TestAdaptiveQualityVariantsRespectsToneMapCeiling(t *testing.T) {
 			opts:     core.DecideOptions{ToneMapMaxHeight: 720, DirectPlay: true, DirectStream: true},
 			decision: copyDec,
 		}
-		variants, _ := bHEVC.qualityVariants(info, copyDec, sess, hdrCaps, 0, false)
+		variants, _ := bHEVC.qualityVariants(info, copyDec, sess, hdrCaps, 0, fixedQuality)
 		if len(variants) == 0 {
 			t.Fatal("expected non-empty HDR quality variants")
 		}
@@ -329,7 +329,7 @@ func TestAdaptiveQualityVariantsRespectsToneMapCeiling(t *testing.T) {
 				return nil
 			},
 		}}}
-		pruned, _ := bReject.qualityVariants(info, dec, s, caps, 0, true)
+		pruned, _ := bReject.qualityVariants(info, dec, s, caps, 0, adaptiveQuality)
 		for _, v := range pruned {
 			if v.Decision.ToneMap {
 				t.Fatalf("unadmitted tone-map variant was not pruned: %+v", v.Rung)

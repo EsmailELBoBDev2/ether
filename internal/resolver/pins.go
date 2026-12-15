@@ -177,16 +177,18 @@ func (s *Service) learnPinnedReleaseFile(ctx context.Context, key core.RatingKey
 	}
 	s.con.mu.Unlock()
 	if changed && s.db != nil && ctx.Value(speculativeHealthKey{}) == nil {
-		s.persistBookkeeping(ctx, func(ctx context.Context) {
+		s.persistWrite(ctx, func(ctx context.Context) error {
 			raw, err := json.Marshal(pin.Release)
 			if err != nil {
-				return
+				return err
 			}
 			if _, err := s.db.ExecContext(ctx,
 				`UPDATE resolver_pins SET release_json=? WHERE rating_key=? AND release_id=? AND pinned_at=?`,
-				string(raw), int64(key), pin.Release.ID, pin.PinnedAt.Unix()); err == nil {
-				s.notifyPin(key)
+				string(raw), int64(key), pin.Release.ID, pin.PinnedAt.Unix()); err != nil {
+				return err
 			}
+			s.notifyPin(key)
+			return nil
 		})
 	}
 	return rel
@@ -207,6 +209,9 @@ func (s *Service) PinWithFallback(ctx context.Context, key core.RatingKey, title
 	}
 	if rel.ID == "" {
 		return Pin{}, fmt.Errorf("resolver: empty release id")
+	}
+	if s.ExecutableRelease(rel) {
+		return Pin{}, core.ErrNotMediaFile
 	}
 	s.con.pinActions.Lock()
 	defer s.con.pinActions.Unlock()
@@ -486,14 +491,14 @@ func (s *Service) notePinStatus(ctx context.Context, key core.RatingKey, release
 	if preferredOnly {
 		query += ` AND fallback=1`
 	}
-	s.persistBookkeeping(ctx, func(ctx context.Context) {
+	s.persistWrite(ctx, func(ctx context.Context) error {
 		_, err := s.db.ExecContext(ctx, query,
 			string(status), reason, now.Unix(), int64(key), releaseID)
 		if err != nil {
-			s.log.Debug("resolver pin status not saved", "title", key, "err", err)
-			return
+			return err
 		}
 		s.notifyPin(key)
+		return nil
 	})
 }
 
@@ -629,6 +634,8 @@ func autoVersion(prefer string) bool {
 // rememberedChoiceRejectReason checks a viewer's saved version before ranking.
 func (s *Service) rememberedChoiceRejectReason(rel core.Release, sreq core.SearchRequest, exclude map[string]bool) string {
 	switch {
+	case s.ExecutableRelease(rel):
+		return core.ReasonNotMediaFile
 	case rel.Password && rel.Protocol == core.ProtocolTorrent:
 		return "passworded"
 	case exclude[rel.ID]:

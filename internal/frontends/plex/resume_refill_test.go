@@ -150,9 +150,12 @@ func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 		}
 		// A clean local shutdown/reopen preserves the resume row and probe, not caches.
 		x.f.srv.Close()
-		x.mgr.Close()
+		closeErr := x.mgr.Close()
 		x.rs.Close()
 		x.db.Close()
+		if closeErr != nil {
+			t.Fatalf("close playback before restart: %v", closeErr)
+		}
 		x.db, err = store.Open(context.Background(), x.dir)
 		if err != nil {
 			t.Fatal(err)
@@ -167,7 +170,14 @@ func newEtheLab(t *testing.T, resumed bool, remembered string, n int) *etheLab {
 	}
 	x.idx.searches.Store(0)
 	x.idx.fetches.Store(0)
-	t.Cleanup(func() { x.f.srv.Close(); x.mgr.Close(); x.rs.Close(); x.db.Close() })
+	t.Cleanup(func() {
+		x.f.srv.Close()
+		if err := x.mgr.Close(); err != nil {
+			t.Errorf("close playback: %v", err)
+		}
+		x.rs.Close()
+		x.db.Close()
+	})
 	return x
 }
 func (x *etheLab) start(t *testing.T) {
@@ -423,9 +433,16 @@ func TestResumedDetailRefillFailureKeepsMedia(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			x := newEtheLab(t, true, "offline-1", 3)
 			x.idx.setSearchResult(nil, tc.err)
-			x.detail(t, "first")
+			x.idx.release = make(chan struct{})
+			// Publish a menu with placeholders and the remembered Auto before
+			// letting the refill finish. The next read must use its outcome.
+			if media := x.detail(t, "search-blocked"); len(media) != 4 {
+				t.Fatalf("in-flight search: Media=%d, want Auto and three placeholders", len(media))
+			}
 			x.assertNoWarm(t)
-			waitResumeRefill(t, x.scheduledRefill(t))
+			done := x.scheduledRefill(t)
+			close(x.idx.release)
+			waitResumeRefill(t, done)
 			media := x.detail(t, tc.name)
 			// A failed or budget-limited search keeps Auto plus the three
 			// placeholders. A search that completed and found nothing drops the
@@ -434,8 +451,11 @@ func TestResumedDetailRefillFailureKeepsMedia(t *testing.T) {
 			if tc.err == nil {
 				want = 1
 			}
-			if len(media) != want || media[0]["id"] != float64(x.title.Key) {
-				t.Fatal("unsuccessful search must retain the configured menu and Auto identity")
+			if len(media) != want {
+				t.Fatalf("completed search: Media=%d, want %d", len(media), want)
+			}
+			if media[0]["id"] != float64(x.title.Key) {
+				t.Fatalf("completed search: Auto ID=%v, want %s", media[0]["id"], x.title.Key)
 			}
 			remembered, releaseID, ok := x.mgr.ResumedTracks(t.Context(), &ownerUser, x.title.Key, x.caps)
 			if !ok || releaseID != "offline-1" {
@@ -446,8 +466,8 @@ func TestResumedDetailRefillFailureKeepsMedia(t *testing.T) {
 			if len(parts) != 1 || len(parts[0].(map[string]any)["Stream"].([]any)) != len(remembered.Streams) {
 				t.Fatal("unsuccessful search lost remembered tracks")
 			}
-			if x.idx.fetches.Load() != 0 {
-				t.Fatal("detail refill fetched a playback descriptor")
+			if x.idx.searches.Load() != 1 || x.idx.fetches.Load() != 0 {
+				t.Fatalf("detail refill searches=%d descriptor fetches=%d, want 1 and 0", x.idx.searches.Load(), x.idx.fetches.Load())
 			}
 		})
 	}

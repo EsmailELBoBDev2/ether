@@ -6,6 +6,7 @@ package actions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/flows"
+	"github.com/braedonsaunders/ether/internal/jsonvalue"
 	"github.com/braedonsaunders/ether/internal/notify"
 )
 
@@ -383,6 +385,12 @@ func paramInt(params map[string]any, key string, def int) (int, bool, error) {
 		return int(x), true, nil
 	case float64:
 		return int(x), true, nil
+	case json.Number:
+		n, ok := jsonvalue.TruncInt64(x)
+		if !ok || int64(int(n)) != n {
+			return def, true, fmt.Errorf("parameter %q must be an integer", key)
+		}
+		return int(n), true, nil
 	case string:
 		s := strings.TrimSpace(x)
 		if s == "" {
@@ -410,6 +418,12 @@ func paramInt64(params map[string]any, key string, def int64) (int64, bool, erro
 		return x, true, nil
 	case float64:
 		return int64(x), true, nil
+	case json.Number:
+		n, ok := jsonvalue.TruncInt64(x)
+		if !ok {
+			return def, true, fmt.Errorf("parameter %q must be an integer", key)
+		}
+		return int64(n), true, nil
 	case string:
 		s := strings.TrimSpace(x)
 		if s == "" {

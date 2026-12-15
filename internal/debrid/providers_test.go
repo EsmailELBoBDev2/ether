@@ -920,18 +920,24 @@ func TestNewProviderAndErrorsNeverLeakKeys(t *testing.T) {
 
 }
 
-// One isolated permanent release block must not trip the account-wide add pause.
-func TestRealDebridIsolatedBlockedReleaseDoesNotPauseAdds(t *testing.T) {
+// One refusal briefly holds a console add and reports the retry deadline.
+func TestRealDebridBlockedReleasePausesAddsBriefly(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	h1, h3 := hashN(1), hashN(3)
 	remote, rd := newRefusingRD(t, h1)
 	svc := refusalService(t, rd, nil, true, &now)
 	rd.pace.configureRDAdds(time.Millisecond, nil)
+	clock := newRDTestClock(rd.pace)
 	blocked := core.Release{ID: h1, Name: "Movie.2024.1080p", Protocol: core.ProtocolTorrent, InfoHash: h1}
 	if _, err := svc.Acquire(t.Context(), blocked); !errors.Is(err, core.ErrNotCached) {
 		t.Fatalf("blocked release: %v", err)
 	}
 	good := core.Release{ID: h3, Name: "Movie.2024.1080p", Protocol: core.ProtocolTorrent, InfoHash: h3}
+	waitEnds := clock.now().Add(2 * time.Minute)
+	if _, err := svc.Acquire(core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole), good); !errors.Is(err, core.ErrDebridThrottled) || errors.Is(err, core.ErrNotCached) || !core.SourceRetryAt(err).Equal(waitEnds) {
+		t.Fatalf("next release during the wait: %v, want the account waiting until %v", err, waitEnds)
+	}
+	// The same release can play without advancing the clock.
 	if _, err := svc.Acquire(t.Context(), good); err != nil {
 		t.Fatalf("next release was prevented from playing: %v", err)
 	}

@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"fmt"
-	"log/slog"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -28,6 +27,9 @@ type runSpec struct {
 	SoftwareDecode      bool // keep hardware encode after a decoder init failure
 	HealTimestamps      bool
 	CopyOrigin          bool // retain audio from the measured video presentation origin
+
+	qualityRejectedSpeed float64
+
 	// CopyOriginLead is how long before its presentation the measured origin
 	// keyframe is decoded (PTS minus DTS).
 	CopyOriginLead time.Duration
@@ -43,6 +45,8 @@ type runSpec struct {
 	// filter failed to start on this session's source record.
 	KeepSourceRecord    bool
 	TextSubtitlePaths   map[int]string
+	TextBurnPath        string // standalone local track for the subtitles filter
+	TextBurnFonts       string // local directory containing the track's attached fonts
 	SubtitleDir         string // session directory holding normalized external subtitles
 	SoftSubtitlePath    string
 	SoftSubtitleIndex   int
@@ -51,6 +55,9 @@ type runSpec struct {
 	LiveKeyframeInput   bool
 	LiveInput           bool
 	LiveFromBacklog     bool // live HLS input: start at its first listed segment
+	RelayCopyChunks     bool // flush readable fMP4 fragments inside private live copy cuts
+	RelayCutEncode      bool // re-encode from private fMP4 copy output
+	RelayCopyStream     bool // sequential fMP4 input from a live copy cut
 	CopyTimestamps      bool
 	// RTXTimeline preserves the native session's clock and rendition-local
 	// initialization paths when ordinary FFmpeg takes over.
@@ -110,6 +117,7 @@ type runSpec struct {
 	AdaptiveHLS            bool
 	AdaptiveHEVCLevel      int
 	LowLatencyHEVC         bool
+	AdaptiveCopyAligned    bool // the shared segment starts are indexed source keyframes
 	AdaptiveCopyDecodeLead time.Duration
 	// Target, when set, is the static-header session's video contract
 	// every encode must deliver (contract.go).
@@ -209,24 +217,6 @@ func videoEncoder(codec string, accel core.HWAccel, f features) (name string, hw
 	default:
 		return "libx264", false
 	}
-}
-
-// warnVideoEncoderFallback logs the otherwise silent HEVC->H.264 fallback
-// in videoEncoder: HEVC was requested but neither a hardware HEVC encoder
-// nor libx265 is available, so the run encodes libx264 instead. It is a
-// no-op for every other encoder choice. It reports whether it warned so
-// the per-session caller can latch it to at most once per session
-// (videoEncoder itself is pure and runs several times per run).
-func warnVideoEncoderFallback(log *slog.Logger, codec string, accel core.HWAccel, f features) bool {
-	if log == nil || codec != "hevc" {
-		return false
-	}
-	if enc, hw := videoEncoder(codec, accel, f); !hw && enc == "libx264" {
-		log.Warn("HEVC requested but no HEVC encoder available; falling back to libx264",
-			"requestedCodec", codec, "encoder", enc)
-		return true
-	}
-	return false
 }
 
 // httpMuxArgs writes the negotiated progressive container to stdout.
@@ -349,7 +339,11 @@ func buildArgs(s runSpec) []string {
 			}
 		}
 	}
-	args = append(args, hlsMuxArgs(s)...)
+	if s.RelayCopyChunks {
+		args = append(args, relayCopyMuxArgs(s)...)
+	} else {
+		args = append(args, hlsMuxArgs(s)...)
+	}
 	if path, ok := s.adtsConfigOutput(); ok {
 		// The first copied ADTS frame, flushed as soon as it is muxed: the
 		// session builds the init's AudioSpecificConfig from it when the
@@ -555,7 +549,7 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	var httpArgs []string
 	if !pceBounded {
-		httpArgs = httpInputArgs(s.Input, true)
+		httpArgs = httpInputArgs(s.Input, !s.RelayCopyStream)
 	}
 	if s.Protocol == core.ProtocolHTTP && s.InputTimeout > 0 && len(httpArgs) > 0 {
 		httpArgs[1] = strconv.FormatInt(s.InputTimeout.Microseconds(), 10)
@@ -563,7 +557,10 @@ func buildCodecArgs(s runSpec) []string {
 	}
 	args = append(args, httpArgs...)
 	if s.LiveInput {
-		if isNetworkURL(s.Input) {
+		if s.RelayCopyStream {
+			// Reopening this sequential input would replay the first cut.
+			args = append(args, "-seekable", "0")
+		} else if isNetworkURL(s.Input) {
 			args = append(args, "-reconnect_streamed", "1", "-reconnect_max_retries", "3")
 		}
 		args = append(args, "-fflags", "+discardcorrupt+genpts", "-err_detect", "ignore_err")
@@ -574,12 +571,40 @@ func buildCodecArgs(s runSpec) []string {
 	if !pceBounded {
 		args = appendInputHeaders(args, s.commandHeaders())
 	}
-	sub := matroskaSubtitle(s)
-	bitmap := sub != nil && IsImageSubtitle(sub.Codec)
+	sub := selectedInputBitmapSubtitle(s)
+	bitmap := sub != nil
+	mappedCanvasKnown := false
 	if bitmap && sub.Width > 0 && sub.Height > 0 {
 		// PGS packets may be minutes apart. The persisted canvas avoids
-		// scanning for a subtitle packet at every seek.
+		// scanning for a subtitle packet at every seek, whether the track is
+		// muxed into Matroska or burned into the video.
 		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), fmt.Sprintf("%dx%d", sub.Width, sub.Height))
+		mappedCanvasKnown = true
+	} else if bitmap && !s.LiveInput && !s.BigProbe && core.SubtitleCodecName(sub.Codec) == "pgs" {
+		// Blu-ray PGS subtitles use a 1920x1080 canvas; supplying it for a
+		// muxed or burned-in PGS track avoids a 50 MB probe stall when a fast
+		// container probe had no PGS packet yet. Failed starts still retry
+		// with BigProbe.
+		args = append(args, fmt.Sprintf("-canvas_size:%d", sub.Index), "1920x1080")
+		mappedCanvasKnown = true
+	}
+	if !s.LiveInput && !s.BigProbe {
+		// Unselected bitmap subtitle tracks (e.g. 10-30 PGS tracks on a 4K REMUX)
+		// often lack header dimensions and carry no packets near the start,
+		// forcing avformat_find_stream_info to scan the entire probesize.
+		for _, st := range s.Info.Streams {
+			if st.Type != "subtitle" || st.External || st.Index < 0 || !IsImageSubtitle(st.Codec) {
+				continue
+			}
+			if (v != nil && st.Index == v.Index) || (sub != nil && st.Index == sub.Index) {
+				continue
+			}
+			canvas := bitmapSubtitleFallbackCanvas(st.Codec)
+			if st.Width > 0 && st.Height > 0 {
+				canvas = fmt.Sprintf("%dx%d", st.Width, st.Height)
+			}
+			args = append(args, fmt.Sprintf("-canvas_size:%d", st.Index), canvas)
+		}
 	}
 	var liveProbeKbps int
 	if s.LiveInput && s.Info.Container == "mpegts" && v != nil && (d.VideoCopy || v.MalformedHEVC) {
@@ -588,8 +613,12 @@ func buildCodecArgs(s runSpec) []string {
 			liveProbeKbps = max(liveProbeKbps, 40_000)
 		}
 	}
-	if s.BigProbe || (bitmap && (sub.Width <= 0 || sub.Height <= 0)) {
+	if s.BigProbe || (bitmap && !mappedCanvasKnown) {
 		args = append(args, "-probesize", "50000000", "-analyzeduration", "10000000")
+	} else if s.RelayCutEncode && s.Decision.Container == ContainerFMP4 {
+		// The init already describes both mapped tracks. FPS sampling can
+		// otherwise delay the handoff by several private fragments.
+		args = append(args, "-probesize", "524288", "-analyzeduration", "250000", "-fpsprobesize", "0")
 	} else if liveProbeKbps >= 20_000 {
 		// A large video keyframe can exhaust the short probe before FFmpeg
 		// sees enough copied audio to write the output header. Allow two seconds
@@ -618,6 +647,11 @@ func buildCodecArgs(s runSpec) []string {
 		// Keep normal analysis for copies too; otherwise a successful remux
 		// can publish unknown pixel formats and broken DTS without a retry.
 		args = append(args, "-probesize", "5000000", "-analyzeduration", "2000000")
+		if !s.LiveInput && !s.BigProbe && v != nil && v.FrameRate > 0 {
+			// Container headers already declare the VOD frame rate; skip
+			// probing 20 extra video frames to estimate r_frame_rate.
+			args = append(args, "-fpsprobesize", "0")
+		}
 	}
 	if !transcodeVideo && !s.LiveInput {
 		args = append(args, "-fflags", "+genpts")
@@ -823,6 +857,16 @@ func buildCodecArgs(s runSpec) []string {
 			} else if ps := s.rebuildParameterSets(); ps != "" {
 				args = append(args, "-bsf:v", ps)
 			}
+			if s.AdaptiveCopyAligned && s.Start > 0 && container == ContainerFMP4 && s.titleClock() {
+				// The demuxer may return the previous GOP even at an indexed cut.
+				// Drop it before muxing: audio already starts at Start, and a
+				// video-only fragment can flush moov before movenc has parsed
+				// an AC-3 or E-AC-3 packet. FFmpeg can then carry the stale video
+				// into the next fragment, too late for the collector to drop it.
+				// Allow a millisecond of index rounding and preserve the retained PTS.
+				cut := s.Start - time.Millisecond
+				args = appendVideoBSF(args, fmt.Sprintf("noise=amount=0:drop='lt(pts*tb,%.9f)'", cut.Seconds()))
+			}
 			if container == ContainerFMP4 && v.Codec != "hevc" {
 				tag := "0"
 				if v.Codec == "h264" {
@@ -844,12 +888,26 @@ func buildCodecArgs(s runSpec) []string {
 			args = append(args, vp.encodeArgs...)
 			args = append(args, videotoolboxCaptionArgs(v, vp.encodeArgs)...)
 			if d.Container == ContainerMatroska || s.InBandHeaders {
-				// Encoders emit Annex B with the global header as extradata;
-				// matroskaenc converts both to length-prefixed form.
+				// Matroska uses repeated parameter sets at random access.
+				// fMP4 restarts may also need them when the player retains
+				// the original init across a change of encoder or settings.
+				// The collector keeps repeated HEVC constraints in sync
+				// with the hvcC it publishes.
 				args = append(args, "-bsf:v", "dump_extra=freq=keyframe")
 			}
 			if s.AdaptiveHEVCLevel > 0 && d.VideoCodec == "hevc" {
-				args = appendVideoClockBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
+				args = appendVideoBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
+			}
+			if s.AdaptiveHLS && d.Container == ContainerFMP4 && d.VideoCodec == "h264" &&
+				d.H264Level > 0 && s.Features.bsfs["h264_metadata"] {
+				// Some hardware encoders set the constrained-high bits
+				// (0x0c). The adaptive High declaration uses compat 0x00.
+				args = appendVideoBSF(args, "h264_metadata=zero_new_constraint_set_flags=1")
+			}
+			if s.Features.bsfs["dovi_rpu"] && profile7HDR10Encode(s.Info, d) {
+				// Strip coded Dolby Vision side data as well as any RPU NALs
+				// before the MP4 muxer writes the HDR10 sample description.
+				args = appendVideoBSF(args, "dovi_rpu=strip=1")
 			}
 			if len(s.KeyTimes) > 0 {
 				keys := make([]string, len(s.KeyTimes))
@@ -933,10 +991,7 @@ func buildCodecArgs(s runSpec) []string {
 					enc = "opus"
 				}
 			}
-			kbps := audioBitrateKbps(codec, ch)
-			if d.AudioBitrateKbps > 0 && d.AudioBitrateKbps < kbps {
-				kbps = d.AudioBitrateKbps
-			}
+			kbps := encodedAudioKbps(d, a)
 			args = append(args, "-c:a", enc, "-ac", strconv.Itoa(ch), "-ar", strconv.Itoa(decisionAudioRate(d)))
 			if codec != "flac" && !strings.HasPrefix(codec, "pcm") {
 				args = append(args, "-b:a", fmt.Sprintf("%dk", kbps))
@@ -1001,7 +1056,7 @@ func buildCodecArgs(s runSpec) []string {
 		lead = fastLead
 		// setts defaults its unspecified PTS expression to TS (the packet DTS).
 		// Shift only decode time; presentation time must retain source order.
-		args = appendVideoClockBSF(args, "setts=pts=PTS:dts=DTS-"+strconv.FormatFloat(fastLead.Seconds(), 'f', 9, 64)+"/TB")
+		args = appendVideoBSF(args, "setts=pts=PTS:dts=DTS-"+strconv.FormatFloat(fastLead.Seconds(), 'f', 9, 64)+"/TB")
 	}
 	lead = max(lead, hlsEncodedClockLead(s))
 	if s.ArchiveRetuned {
@@ -1295,7 +1350,7 @@ func hlsFastStartClock(s runSpec) time.Duration {
 	return time.Duration(math.Round(float64(delay) / fps * float64(time.Second)))
 }
 
-func appendVideoClockBSF(args []string, filter string) []string {
+func appendVideoBSF(args []string, filter string) []string {
 	for i := len(args) - 2; i >= 0; i-- {
 		if args[i] == "-bsf:v" {
 			args[i+1] += "," + filter
@@ -1559,11 +1614,7 @@ type videoPlan struct {
 // displaySize is v's display size in square pixels: the coded size with
 // the sample aspect ratio applied (720x480 at SAR 32:27 displays 854x480).
 func displaySize(v *core.StreamInfo) (int, int) {
-	if v == nil || v.Width <= 0 || v.Height <= 0 {
-		return 0, 0
-	}
-	p := pictureOf(v)
-	return (v.Width*p.sarNum + p.sarDen/2) / p.sarDen, v.Height
+	return core.DisplayVideoSize(v)
 }
 
 // displayOutputSize is the encoded picture size for v at a height cap, in
@@ -1574,19 +1625,8 @@ func displayOutputSize(v *core.StreamInfo, maxH int) (int, int) {
 	return outputSize(w, h, maxH)
 }
 
-// outputSize scales (w,h) to height maxH, keeping aspect and even sizes.
 func outputSize(w, h, maxH int) (int, int) {
-	if w <= 0 || h <= 0 {
-		if maxH > 0 {
-			return even(maxH * 16 / 9), even(maxH)
-		}
-		return 0, 0
-	}
-	if maxH <= 0 || maxH >= h {
-		return even(w), even(h)
-	}
-	nw := int(float64(w)*float64(maxH)/float64(h) + 0.5)
-	return even(nw), even(maxH)
+	return core.ScaleOutputSize(w, h, maxH)
 }
 
 func even(n int) int {
@@ -1658,10 +1698,7 @@ func androidSilenceCodecArgs(s runSpec) []string {
 			enc = "opus"
 		}
 	}
-	kbps := audioBitrateKbps(codec, ch)
-	if d.AudioBitrateKbps > 0 && d.AudioBitrateKbps < kbps {
-		kbps = d.AudioBitrateKbps
-	}
+	kbps := encodedAudioKbps(d, nil)
 	args := []string{"-c:a", enc, "-ac", strconv.Itoa(ch), "-ar", strconv.Itoa(decisionAudioRate(d)), "-b:a", fmt.Sprintf("%dk", kbps)}
 	if enc == "opus" {
 		args = append(args, "-strict", "-2")
@@ -1673,18 +1710,39 @@ func (s runSpec) hasStagedSubtitle(sub *core.StreamInfo) bool {
 	return s.SubtitleDir != "" && sub.ExternalURL == stagedSubtitlePath(s.SubtitleDir, sub.Index)
 }
 
+func bitmapSubtitleFallbackCanvas(codec string) string {
+	switch core.SubtitleCodecName(codec) {
+	case "vobsub":
+		return "720x480"
+	default:
+		return "1920x1080"
+	}
+}
+
+// selectedInputBitmapSubtitle returns the embedded bitmap subtitle stream from
+// input 0 that this command muxes (Matroska) or burns into video, or nil when
+// no embedded bitmap subtitle is selected.
+func selectedInputBitmapSubtitle(s runSpec) *core.StreamInfo {
+	sub := matroskaSubtitle(s)
+	if sub == nil && s.Decision.BurnSubtitles && s.Decision.SubtitleStream >= 0 {
+		sub = findStream(s.Info, s.Decision.SubtitleStream, "subtitle")
+	}
+	if sub == nil || sub.External || sub.Index < 0 || !IsImageSubtitle(sub.Codec) {
+		return nil
+	}
+	return sub
+}
+
 // matroskaSubtitle is the selected track Plex tvOS reads from
 // inside segmented Matroska. Burned and non-Matroska decisions keep the
 // sidecar path. A nil return means the run stays subtitle-free (-sn).
 func matroskaSubtitle(s runSpec) *core.StreamInfo {
-	if s.Decision.Container != ContainerMatroska || s.Decision.BurnSubtitles {
-		return nil
-	}
 	sub := findStream(s.Info, s.Decision.SubtitleStream, "subtitle")
-	if sub == nil || (!IsTextSubtitle(sub.Codec) && !IsImageSubtitle(sub.Codec)) {
-		return nil
-	}
-	if sub.External && (!s.hasStagedSubtitle(sub) || IsImageSubtitle(sub.Codec)) {
+	if sub == nil || ResolveSubtitleDelivery(*sub, core.ClientCaps{}, SubtitleTarget{
+		SourceContainer: s.Info.Container, Container: s.Decision.Container, Protocol: s.Protocol,
+		Burn: s.Decision.BurnSubtitles, BurnText: true, MuxOnly: true,
+		StagedExternal: s.hasStagedSubtitle(sub),
+	}) != SubtitleEmbedded {
 		return nil
 	}
 	return sub
@@ -1726,22 +1784,6 @@ func matroskaSubtitleCodec(codec string) string {
 	default:
 		return "srt"
 	}
-}
-
-// subtitleOrdinal is the position of a stream among the subtitle streams
-// (the si= option of the subtitles filter).
-func subtitleOrdinal(info core.MediaInfo, idx int) int {
-	n := 0
-	for _, s := range info.Streams {
-		if s.Type != "subtitle" || s.External {
-			continue
-		}
-		if s.Index == idx {
-			return n
-		}
-		n++
-	}
-	return 0
 }
 
 // picturePlan is the encoded picture planVideo derives from the source
@@ -2092,6 +2134,15 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 		}
 	case "libx265":
 		params := "log-level=error"
+		if profile7HDR10Encode(s.Info, s.Decision) {
+			e = append(e, "-profile:v", "main10")
+		}
+		if v := s.Info.Video(); s.Features.x265DolbyVisionOption && v != nil &&
+			v.DolbyVision && core.EffectiveDolbyVisionProfile(v) == 7 {
+			// Some profile 7 RPUs can look like profile 8 to x265's auto
+			// detection. The planned encode carries the HDR10 base layer.
+			e = append(e, "-dolbyvision", "0")
+		}
 		if s.Decision.Container == ContainerFMP4 && s.ChunkDir != "" && len(s.KeyTimes) > 0 {
 			// An ordinary forced I-frame near a scene cut need not be an
 			// IDR. The HLS muxer needs a marked keyframe at each planned cut.
@@ -2295,6 +2346,10 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		codec = "h264"
 	}
 	enc, hw := s.videoEncoder()
+	if codec == "hevc" && enc == "libx264" {
+		p.err = &GraphError{Message: "An HEVC encoder is unavailable for this stream."}
+		return p
+	}
 	if !hw {
 		p.inputArgs = append(p.inputArgs, "-threads", strconv.Itoa(softwareThreadBudget(v.Width, v.Height, runtime.GOMAXPROCS(0))))
 	}
@@ -2462,12 +2517,9 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		graph = fmt.Sprintf("%s%s[base];[0:%d]%s[sub];[base][sub]%s[vout]",
 			in, pre, sub.Index, subScale, overlay)
 	case burn && s.Features.hasFilter("subtitles"):
-		src := s.Input
-		opt := ""
+		src := s.TextBurnPath
 		if sub.External && sub.ExternalURL != "" {
 			src = sub.ExternalURL
-		} else {
-			opt = fmt.Sprintf(":si=%d", subtitleOrdinal(s.Info, sub.Index))
 		}
 		// The subtitles filter looks up cues by frame PTS. Without -copyts,
 		// input -ss resets that to 0, so a seeked run would burn the opening
@@ -2482,7 +2534,11 @@ func planVideo(s runSpec, v *core.StreamInfo) videoPlan {
 		if shift {
 			chain = append(chain, "setpts=PTS+"+secs(s.Start)+"/TB")
 		}
-		chain = append(chain, fmt.Sprintf("subtitles=filename=%s%s", escapeFilterValue(src), opt))
+		filter := "subtitles=filename=" + escapeFilterValue(src)
+		if s.TextBurnFonts != "" && !sub.External {
+			filter += ":fontsdir=" + escapeFilterValue(s.TextBurnFonts)
+		}
+		chain = append(chain, filter)
 		if shift {
 			chain = append(chain, "setpts=PTS-STARTPTS")
 		}
@@ -2541,14 +2597,10 @@ func hdrX265Params(outRange string) string {
 
 // videoBitrate is the video share of a transcode decision's bitrate.
 func videoBitrate(info core.MediaInfo, d core.Decision) int {
-	k := d.BitrateKbps - decisionAudioKbps(info, d)
-	if d.BitrateKbps <= 0 {
-		k = bitrateCeiling(d.MaxHeight, d.VideoCodec)
+	if info.Video() == nil {
+		return encodedVideoKbps(d, decisionAudioKbps(info, d))
 	}
-	if k < 200 {
-		k = 200
-	}
-	return k
+	return deliveryRates(info, d).video
 }
 
 // subtitleArgs extracts one embedded text subtitle stream as WebVTT on

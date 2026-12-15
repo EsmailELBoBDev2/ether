@@ -810,6 +810,7 @@ describe("Release selection", () => {
     await waitFor(() => expect(calls(fake, "PUT", "/config/resolver")).toHaveLength(1));
     // Only the fields the form shows, so other resolver settings are never undone.
     expect(calls(fake, "PUT", "/config/resolver")[0]!.body).toEqual({
+      oneVersionPerResolution: false,
       sameQualityAlternatives: 3,
       offerHigherVersions: false,
       languageVersions: false,
@@ -828,7 +829,7 @@ describe("Release selection", () => {
   });
 
   it("edits blocked words next to blocked releases", async () => {
-    renderApp("/releases/blocklist");
+    renderApp("/releases/blocklist?section=settings");
     expect(await screen.findByLabelText("Blocked release groups", {}, WAIT)).toBeInTheDocument();
     expect(screen.getByLabelText("Blocked terms")).toBeInTheDocument();
   });
@@ -1242,21 +1243,25 @@ describe("Playback", () => {
   ] as const)("shows the Blu-ray Java %s state", async (bdjState, checked) => {
     renderApp("/playback/transcoding", { bdjState });
     const toggle = await screen.findByRole("switch", { name: "Blu-ray Java menus" }, WAIT);
+    const status = screen.getByRole("status", { name: "Blu-ray Java menus" });
     expect(toggle).toHaveProperty("checked", checked);
-    expect(screen.getByRole("status")).not.toHaveTextContent(/^$/);
-    if (bdjState === "downloading")
+    expect(status).not.toHaveTextContent(/^$/);
+    if (bdjState === "downloading") {
+      expect(status).toHaveTextContent(/^Downloading/);
       expect(
         screen.getByRole("progressbar", { name: "Blu-ray Java menu download progress" }),
       ).toBeInTheDocument();
-    if (bdjState === "downloading") expect(toggle).not.toBeDisabled();
-    if (bdjState === "failed")
+      expect(toggle).not.toBeDisabled();
+    }
+    if (bdjState === "failed") {
+      expect(status).toHaveTextContent("Download failed");
       expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    if (bdjState === "installed")
-      expect(screen.getByRole("status")).toHaveTextContent("1.3.4-ether.1");
+    }
+    if (bdjState === "installed") expect(status).toHaveTextContent("1.3.4-ether.1");
     if (bdjState === "unavailable") expect(toggle).toBeDisabled();
     if (bdjState === "host") {
       expect(toggle).toBeEnabled();
-      expect(screen.getByRole("status")).toHaveTextContent(
+      expect(status).toHaveTextContent(
         "Some Blu-ray menus need Java. This install already includes it.",
       );
       expect(screen.queryByText(/Downloads about 41 MB/)).not.toBeInTheDocument();
@@ -1306,13 +1311,14 @@ describe("Playback", () => {
     await waitFor(() => expect(calls(fake, "PATCH", "/config/cache")).toHaveLength(1));
   });
 
-  it("keeps stream limits on Streams & transcoding behind More options", async () => {
+  it("shows the essential stream limits on Streams & transcoding without More options", async () => {
     const { fake } = renderApp("/playback/transcoding");
     expect(
       await screen.findByRole("heading", { name: "Who can watch at once" }, WAIT),
     ).toBeVisible();
-    expect(screen.queryByLabelText("Streams per viewer")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "More options: Who can watch at once" }));
+    expect(
+      screen.queryByRole("button", { name: "More options: Who can watch at once" }),
+    ).toBeNull();
     fireEvent.change(screen.getByLabelText("Streams per viewer"), { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(calls(fake, "PUT", "/config/server")).toHaveLength(1));

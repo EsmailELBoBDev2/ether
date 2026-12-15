@@ -69,7 +69,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	seen := make(map[string]bool, len(prior))
 	presentSubs := make(map[string]bool)
 	var subs []subDir
-	var addedHere []Entry
+	var changedHere []Entry
 	dirChanged := false
 	dirIncomplete := false
 
@@ -115,9 +115,8 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 					}
 					continue
 				}
-				run.noteSeen(e, priorByKey, seen, &dirChanged, &addedHere, ctx)
-				if run.emitErr != nil {
-					return nil, run.emitErr
+				if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+					return nil, err
 				}
 				currentFiles++
 				continue
@@ -162,9 +161,8 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			continue
 		}
 		currentFiles++
-		run.noteSeen(e, priorByKey, seen, &dirChanged, &addedHere, ctx)
-		if run.emitErr != nil {
-			return nil, run.emitErr
+		if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+			return nil, err
 		}
 	}
 
@@ -190,25 +188,8 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	if len(missingHere) > 0 {
 		dirChanged = true
 	}
-	addedHere, missingHere = pairMoves(addedHere, missingHere, func(c Change) {
-		if run.emitErr == nil {
-			run.emitErr = run.emit(ctx, c)
-		}
-	})
-	if run.emitErr != nil {
-		return nil, run.emitErr
-	}
-	for _, e := range addedHere {
-		for _, c := range run.moves.addAdded(e) {
-			if err := run.emit(ctx, c); err != nil {
-				return nil, err
-			}
-		}
-	}
-	for _, e := range missingHere {
-		if err := run.movesMissing(ctx, e); err != nil {
-			return nil, err
-		}
+	if err := run.reconcileDirectory(ctx, changedHere, missingHere, priorByKey); err != nil {
+		return nil, err
 	}
 	// Vanished subdirectories: their recorded files go Missing.
 	for _, ks := range vanishedSubs {
@@ -241,30 +222,42 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 }
 
 // noteSeen compares a current entry with its prior record.
-func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, addedHere *[]Entry, ctx context.Context) {
+func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, changed *[]Entry) error {
 	seen[e.RelPath] = true
-	p, ok := priorByKey[e.RelPath]
-	if !ok {
-		*dirChanged = true
-		if run.settled(e) {
-			*addedHere = append(*addedHere, e)
-		} else {
-			run.pendingInDir++
-			run.sum.Pending = append(run.sum.Pending, e)
+	if p, ok := priorByKey[e.RelPath]; ok {
+		if !p.version().Changed(e.version()) {
+			return nil
 		}
-		return
-	}
-	if p.version().Changed(e.version()) {
-		*dirChanged = true
-		if run.settled(e) {
-			if run.emitErr == nil {
-				run.emitErr = run.emit(ctx, Change{Op: Modified, Entry: e})
+		if run.sum.Status.SameStorage && !e.VerifiedRootVolume && p.Key.SameIndexOnDifferentVolume(e.Key) {
+			// The root may have remounted after the scan started. Verify the
+			// new volume before applying the same-index exception.
+			if offline, err := run.checkOffline(); offline || err != nil {
+				return err
 			}
-		} else {
-			run.pendingInDir++
-			run.sum.Pending = append(run.sum.Pending, e)
+			e.VerifiedRootVolume = e.Key.Volume == run.sum.Status.FileKeyVolume
+		}
+		if e.volumeOnlyChangeFrom(p) {
+			// A different OS volume alone needs no quiet period or mtime fallback.
+			*changed = append(*changed, e)
+			return nil
 		}
 	}
+	*dirChanged = true
+	if run.settled(e) {
+		*changed = append(*changed, e)
+	} else {
+		run.pendingInDir++
+		run.sum.Pending = append(run.sum.Pending, e)
+	}
+	return nil
+}
+
+func (e Entry) rekeys(p Entry) bool {
+	return e.VerifiedRootVolume && p.Key.SameIndexOnDifferentVolume(e.Key)
+}
+
+func (e Entry) volumeOnlyChangeFrom(p Entry) bool {
+	return e.rekeys(p) && p.Size == e.Size && p.ModTime.Equal(e.ModTime) && p.Kind == e.Kind && p.DiskRelPath == e.DiskRelPath
 }
 
 func (e Entry) version() FileVersion {
@@ -324,7 +317,7 @@ func (run *scanRun) entryFor(rel, diskRel, abs string, kind Kind) (Entry, error)
 	return Entry{
 		RootID: run.root.ID, RelPath: rel, DiskRelPath: diskRel,
 		Size: size, ModTime: mod, Kind: kind,
-		Key: key,
+		Key: key, VerifiedRootVolume: run.sum.Status.SameStorage && key.Volume != 0 && key.Volume == run.sum.Status.FileKeyVolume,
 	}, nil
 }
 

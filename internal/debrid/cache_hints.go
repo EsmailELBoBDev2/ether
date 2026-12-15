@@ -81,7 +81,7 @@ func (s *Service) cacheHinter() CacheHinter {
 // playback purpose that downloads and failovers carry too, and not
 // speculative, unattended, background or analysis work.
 func explicitPlay(ctx context.Context) bool {
-	return core.ExplicitPlay(ctx) &&
+	return core.ExplicitPlay(ctx) && !core.PlayCacheHintsSuppressed(ctx) &&
 		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx)
 }
 
@@ -225,6 +225,9 @@ func (s *Service) AskSearchCacheHints(ctx context.Context, rels []core.Release, 
 func (s *Service) Close() {
 	s.hintJobs.close()
 	s.verdictWriter.close()
+	ctx, cancel := context.WithTimeout(context.Background(), claimDrainWait)
+	defer cancel()
+	s.claims.close(ctx)
 }
 
 // WaitSearchCacheHints blocks until no search-time ask is queued or

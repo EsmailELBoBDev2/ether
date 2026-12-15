@@ -131,7 +131,13 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 	}
 	reserve := min(m.swapLatency.target(), cfg.PlaybackReadAhead())
 	tm := g.timeMapSnapshot()
+	source, playbackPrefetch := g.src.(interface {
+		PrefetchPlaybackRange(context.Context, int64, int64) error
+	})
 	lo := tm.WarmOffsetAt(position)
+	if playbackPrefetch {
+		lo = tm.OffsetAt(position)
+	}
 	// A small configured reserve must still reach the current position.
 	if current := tm.OffsetAt(position); current-lo >= maxBytes {
 		lo = current
@@ -201,7 +207,12 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		// or received. RecoveryBuffer reports contiguous published segments.
 		m.log.Debug("source reserve planned", "session", s.id, "position", position, "offset", lo, "bytes", n, "indexPoints", len(tm.Points), "estimatedOffset", tm.OffsetAt(position))
 		started := time.Now()
-		err := m.deps.Engine.Prefetch(ctx, g.releaseID(), g.res.NZB, lo, n)
+		var err error
+		if playbackPrefetch {
+			err = source.PrefetchPlaybackRange(ctx, lo, n)
+		} else {
+			err = m.deps.Engine.Prefetch(ctx, g.releaseID(), g.res.NZB, lo, n)
+		}
 		m.log.Debug("source reserve finished", "session", s.id, "release", g.releaseID(), "position", position,
 			"bytes", n, "prefetch_ms", time.Since(started).Milliseconds(), "ok", err == nil)
 		r.mu.Lock()
@@ -293,10 +304,10 @@ func (m *Manager) prepareSpeedAlternate(g *generation) {
 			return nil
 		}
 		fallback := func(size int64) core.MediaInfo { return core.MediaInfo{Size: size, Estimated: true} }
-		prepared, failed, _ := m.raceAlternates(ctx, s, tried, alts, fallback, failoverRaceWidth, accept, nil)
+		prepared, failed, raceErr := m.raceAlternates(ctx, s, tried, alts, fallback, failoverRaceWidth, accept, nil)
 		// Try remaining known alternates sequentially. Live recovery owns
 		// discovery if the prepared standby does not suffice.
-		if prepared == nil {
+		if prepared == nil && !transientDatabaseOpen(raceErr) {
 			tried = append(tried, failed...)
 			limit := failoverRaceWidth
 			if m.opts.MaxAttempts > 0 && m.opts.MaxAttempts < limit {
@@ -310,6 +321,9 @@ func (m *Manager) prepareSpeedAlternate(g *generation) {
 				tried = append(tried, res.Release.ID)
 				next, err := m.openGeneration(ctx, s, res, fallback)
 				if err != nil {
+					if transientDatabaseOpen(err) {
+						break
+					}
 					failed = append(failed, res.Release.ID)
 					continue
 				}

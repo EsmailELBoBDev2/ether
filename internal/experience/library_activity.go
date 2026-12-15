@@ -3,7 +3,6 @@ package experience
 import (
 	"context"
 	"errors"
-	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -222,7 +221,10 @@ func (s *Service) latestFromLibrary(ctx context.Context, v *core.User, lib core.
 	if s.d.Browse == nil {
 		return nil, core.ErrNotAvailable
 	}
-	baseFilter := s.libraryBrowseFilter(ctx, v, lib, core.Filter{KnownAddedDate: true})
+	baseFilter := s.libraryBrowseFilter(ctx, v, lib, core.Filter{
+		KnownAddedDate:  true,
+		SaferPlexRating: lib.Source == core.LibraryLocalFolders && core.PlexSaferRating(ctx),
+	})
 	if lib.ArrBacked() || lib.Source == core.LibraryLocalFolders {
 		ctx = core.WithLibraryVisibilityScope(ctx, baseFilter)
 	}
@@ -461,9 +463,14 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 	var result []frontend.LatestItem
 	for offset := 0; offset < activityScanLimit; {
 		fetch := min(max(limit*2, 50), 500)
+		if offset == 0 && useAiredEpisodes && s.d.LatestAiredEpisodeWindow != nil {
+			fetch = limit
+		}
 		var page core.Page
 		var err error
-		if useAiredEpisodes {
+		if useAiredEpisodes && s.d.LatestAiredEpisodeWindow != nil {
+			page, err = s.d.LatestAiredEpisodeWindow(ctx, offset, fetch)
+		} else if useAiredEpisodes {
 			if s.d.AiredEpisodes == nil {
 				return nil, core.ErrNotAvailable
 			}
@@ -474,33 +481,22 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 		if err != nil {
 			return nil, err
 		}
-		var missingTimes []core.RatingKey
-		for i := range page.Items {
-			if page.Items[i].AddedAt.IsZero() {
-				missingTimes = append(missingTimes, page.Items[i].Key)
-			}
-		}
-		var times map[core.RatingKey]time.Time
-		if len(missingTimes) > 0 {
-			if s.d.AddedTimes == nil {
-				return nil, core.ErrNotAvailable
-			}
-			times, err = s.d.AddedTimes(ctx, missingTimes)
-			if err != nil {
-				return nil, err
-			}
-		}
-		var watched map[core.RatingKey]bool
-		if filterPlayed {
-			if s.d.State == nil {
-				return nil, core.ErrNotAvailable
-			}
-			watched, err = s.titlesWatched(ctx, v, page.Items)
-			if err != nil {
-				return nil, err
-			}
-		}
 		candidates := page.Items
+		if filterPlayed && len(candidates) > 0 {
+			watched, err := s.titlesWatched(ctx, v, candidates)
+			if err != nil {
+				return nil, err
+			}
+			// Played filtering can discard several full windows. Avoid parent,
+			// membership and availability reads for rows it already rejected.
+			kept := make([]core.Title, 0, len(candidates))
+			for _, title := range candidates {
+				if watched[title.Key] == playedOnly {
+					kept = append(kept, title)
+				}
+			}
+			candidates = kept
+		}
 		if skipSectionCheck {
 			// The browse query already applied this library's membership.
 			// Batch the remaining availability and inherited policy checks.
@@ -531,6 +527,22 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 				return nil, err
 			}
 		}
+		var missingTimes []core.RatingKey
+		for _, title := range candidates {
+			if title.AddedAt.IsZero() {
+				missingTimes = append(missingTimes, title.Key)
+			}
+		}
+		var times map[core.RatingKey]time.Time
+		if len(missingTimes) > 0 {
+			if s.d.AddedTimes == nil {
+				return nil, core.ErrNotAvailable
+			}
+			times, err = s.d.AddedTimes(ctx, missingTimes)
+			if err != nil {
+				return nil, err
+			}
+		}
 		for i := range candidates {
 			at := candidates[i].AddedAt
 			if at.IsZero() {
@@ -540,9 +552,6 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 				continue
 			}
 			if skipSectionCheck && !vis.Playable(ctx, v, &candidates[i]) {
-				continue
-			}
-			if filterPlayed && watched[candidates[i].Key] != playedOnly {
 				continue
 			}
 			value := at
@@ -555,7 +564,7 @@ func (s *Service) latestFromBrowseScan(ctx context.Context, v *core.User, filter
 		if len(result) == limit {
 			break
 		}
-		if useAiredEpisodes {
+		if useAiredEpisodes && s.d.LatestAiredEpisodeWindow == nil {
 			if offset >= page.Total {
 				break
 			}
@@ -775,11 +784,12 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 				libMembers, libScoped = m, true
 			}
 		}
+		var batch []core.Title
 		for _, status := range states[processed:] {
 			if err = ctx.Err(); err != nil {
 				return page, err
 			}
-			if s.IsLocalPersonalKey(status.Key) || core.ReachedWatchedThreshold(status.ViewOffset, status.Duration) || (libScoped && !libMembers[status.Key]) {
+			if s.IsLocalPersonalKey(status.Key) || !resumeEligible(status) || (libScoped && !libMembers[status.Key]) {
 				continue
 			}
 			title, err := visibility.GetTitle(ctx, status.Key)
@@ -789,7 +799,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			if err != nil {
 				return page, err
 			}
-			if title == nil || title.Key != status.Key || visibility.SectionFor == nil {
+			if title == nil || title.Key != status.Key || visibility.SectionFor == nil || !regularContinueTitle(*title) {
 				continue
 			}
 			if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
@@ -813,13 +823,24 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 					continue
 				}
 			}
-			if show := title.EpisodeShowKey(); show != 0 {
-				if seenShows[show] {
-					continue
-				}
-				seenShows[show] = true
+			batch = append(batch, *title)
+		}
+		if lib == nil && len(batch) > 0 {
+			var ok bool
+			batch, ok = (Continue{State: s.d.State}).filterHidden(ctx, v, batch)
+			if !ok {
+				return page, core.ErrNotAvailable
 			}
-			items = append(items, *title)
+			if s.d.Discovery != nil && s.d.Discovery.Personal != nil {
+				batch = s.d.Discovery.Personal.FilterContinue(ctx, v, batch)
+			}
+		}
+		for _, title := range batch {
+			candidate := continueCandidate(title, true)
+			if !takeContinueCandidate(seenShows, candidate) {
+				continue
+			}
+			items = append(items, candidate.Title)
 			if !requireExact && len(items) == target {
 				page.Items, page.Total, page.More = items[offset:offset+limit], len(items), true
 				return page, nil
@@ -895,6 +916,7 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		return nil, err
 	}
 	libraryID := 0
+	var subset, childMembership bool
 	if viewID != "" {
 		if s.d.PluginLibraries != nil {
 			lib, typ, err := s.resolveActivityLibrary(ctx, v, viewID)
@@ -905,6 +927,8 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 				return nil, nil
 			}
 			libraryID = int(lib.ID)
+			subset = libraryIsRuleSubset(lib)
+			childMembership = lib.ArrBacked() || lib.Source == core.LibraryLocalFolders
 		} else {
 			lib, err := s.activityLibrary(v, viewID)
 			if err != nil {
@@ -919,55 +943,61 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 	if !s.activityRowEnabled(ctx, v, dev, libraryID, "home.ondeck") {
 		return nil, nil
 	}
-	if s.d.NextUp == nil {
+	if s.d.ContinueCandidates == nil {
 		return nil, core.ErrNotAvailable
 	}
-	limit = activityLimit(limit)
-	fetch := limit
-	var resumeShows map[core.RatingKey]bool
-	var resumeTitles map[core.RatingKey]bool
-	if libraryID == 0 {
-		// MediaBrowser clients request these shelves independently, so the
-		// page compositor cannot see their Resume entries in this request.
-		const homeResumeLimit = 50
-		resume, resumeErr := s.Resume(ctx, v, dev, "", []core.MediaType{core.TypeEpisode}, 0, homeResumeLimit, false)
-		if resumeErr == nil && len(resume.Items) > 0 {
-			resumeShows = make(map[core.RatingKey]bool, len(resume.Items))
-			resumeTitles = make(map[core.RatingKey]bool, len(resume.Items))
-			for _, title := range resume.Items {
-				resumeTitles[title.Key] = true
-				if show := title.EpisodeShowKey(); show != 0 {
-					resumeShows[show] = true
-				}
-			}
-			fetch = min(500, limit+len(resume.Items))
-		}
-	} else if s.d.LibraryMembers != nil {
-		fetch = 500
-	}
-	titles, err := s.d.NextUp(ctx, v, fetch)
+	candidates, err := s.d.ContinueCandidates(ctx, v)
 	if err != nil {
 		return nil, err
 	}
-	if len(resumeTitles) > 0 {
-		titles = slices.DeleteFunc(slices.Clone(titles), func(title core.Title) bool {
-			return resumeTitles[title.Key] || resumeShows[title.EpisodeShowKey()]
-		})
-	}
-	if libraryID > 0 && s.d.LibraryMembers != nil {
-		keys := make([]core.RatingKey, 0, len(titles))
-		for _, title := range titles {
-			keys = append(keys, title.Key)
+	includeResume := frontend.NextUpResumable(ctx)
+	// Membership uses the displayed series identity, matching library
+	// browsing for allocated episode keys as well as packed keys.
+	membershipKey := func(candidate ContinueCandidate) core.RatingKey {
+		if candidate.Show != 0 && !childMembership {
+			return candidate.Show
 		}
-		members, _, scoped, err := s.d.LibraryMembers(ctx, core.LibraryID(libraryID), keys)
+		return candidate.Title.Key
+	}
+	var keys []core.RatingKey
+	if libraryID > 0 && s.d.LibraryMembers != nil {
+		for _, candidate := range candidates {
+			if includeResume || !candidate.Resume {
+				keys = append(keys, membershipKey(candidate))
+			}
+		}
+	}
+	var members map[core.RatingKey]bool
+	var scoped bool
+	if len(keys) > 0 {
+		members, _, scoped, err = s.d.LibraryMembers(ctx, core.LibraryID(libraryID), keys)
 		if err != nil {
 			return nil, err
 		}
-		if scoped {
-			titles = slices.DeleteFunc(titles, func(title core.Title) bool { return !members[title.Key] })
-		}
 	}
-	titles = titles[:min(len(titles), limit)]
+	if subset && !scoped {
+		return nil, nil
+	}
+	var titles []core.Title
+	for _, candidate := range candidates {
+		if candidate.Resume && !includeResume {
+			continue
+		}
+		title := candidate.Title
+		if libraryID > 0 {
+			if s.IsLocalPersonalKey(title.Key) {
+				if !scoped || title.LibraryID != core.LibraryID(libraryID) {
+					continue
+				}
+			} else if (scoped && !members[membershipKey(candidate)]) || (!scoped && title.Key.IsPluginKey()) {
+				continue
+			}
+		}
+		titles = append(titles, title)
+	}
+	if limit > 0 {
+		titles = titles[:min(len(titles), activityLimit(limit))]
+	}
 	// The trusted activity source returns viewer-authorized episodes. Keep
 	// that request's verdict for the immediately following user-data batch.
 	if memo := frontend.RequestMemoFrom(ctx); memo != nil {

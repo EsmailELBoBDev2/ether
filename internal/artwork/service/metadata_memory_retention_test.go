@@ -41,12 +41,12 @@ func TestUnpersistedArtworkNeverQueuesRetentionTouch(t *testing.T) {
 			return encoded.Bytes(), "image/png", nil
 		},
 		jobs: make(chan artworkMetadataJob, 128), touches: make(chan string, 256),
-		cache: map[string]artworkMetadata{}, pending: map[string]bool{}, retry: map[string]time.Time{},
+		cache: map[string]artworkMetadata{}, pending: map[string]*artworkMetadataCompletion{}, retry: map[string]time.Time{},
 		memory: lru.New(lru.Options[string, artworkMetadata]{MaxEntries: memoryMetadataEntries}),
 	}
 	q.PersistFor(func(_ context.Context, key core.RatingKey) bool { return key == core.MovieKey(44) })
 	q.workers.Add(1)
-	go q.run()
+	go q.run(q.jobs)
 	t.Cleanup(func() { cancel(); q.Wait() })
 	req := frontend.ArtworkRequest{Viewer: &core.User{ID: 7}, Item: core.MovieKey(43)}
 	ref := frontend.Image{Kind: frontend.ImagePoster, Path: "generated", Tag: "v1"}
@@ -149,7 +149,7 @@ func TestMetadataPreloadBatchesStalePersistenceAndPrimaryOnlyVariants(t *testing
 		jobs:    make(chan artworkMetadataJob, 128),
 		touches: make(chan string, 2048),
 		cache:   map[string]artworkMetadata{},
-		pending: map[string]bool{},
+		pending: map[string]*artworkMetadataCompletion{},
 		retry:   map[string]time.Time{},
 		memory:  lru.New(lru.Options[string, artworkMetadata]{MaxEntries: memoryMetadataEntries}),
 	}

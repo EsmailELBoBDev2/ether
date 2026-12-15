@@ -1,6 +1,8 @@
+import type { TitleDetail } from "../../lib/contract";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { getLocale, t, tn, tx } from "../../i18n";
+import type { AttemptOutcome } from "./types";
 import { formatBitrate, fixed, formatPercent } from "../../lib/format";
 import { decisionErrorSummary } from "../../lib/quality-fallback";
 import type { ExperienceCause, ExperienceMetrics, ReasonKind } from "./types";
@@ -158,11 +160,72 @@ export function decisionLabel(decision: string): string {
   }
 }
 
+export function activityMediaSubtitle(media: TitleDetail | null): string {
+  if (!media) return "";
+  if (media.audiobookPart) {
+    const { author, book, number } = media.audiobookPart;
+    return [author, book, number && number > 0 ? t("Part {number}", { number }) : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (media.musicTrack) {
+    const { artist, album, number } = media.musicTrack;
+    return [artist, album, number && number > 0 ? t("Track {number}", { number }) : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (media.type === "episode" && media.showTitle && (media.episodeNumbering ?? !media.itemRef)) {
+    return `${media.showTitle} · ${t("S{season} E{episode}", {
+      season: media.season ?? 0,
+      episode: media.episode ?? 0,
+    })}`;
+  }
+  return media.year ? String(media.year) : "";
+}
+
 /**
  * The failed-start reason in plain words (raw Go error chains are summarised),
  * or "left before the picture appeared" when nothing was recorded.
  */
-export function failedReason(reason: string): string {
+export function failedReason(reason: string, outcome?: AttemptOutcome): string {
+  if (
+    outcome?.code === "client_conversion_refused" ||
+    reason === "The app asked to play without converting, and no version can play that way."
+  ) {
+    return t("The app asked to play without converting, and no version can play that way.");
+  }
+  if (
+    outcome?.code === "local_root_offline" ||
+    reason === "The folder or drive holding this file is offline"
+  ) {
+    return t("The folder or drive holding this file is offline");
+  }
+  switch (outcome?.code) {
+    case "plugin_source_open_failed":
+      return outcome.detail || reason;
+    case "canceled":
+      return t("The app stopped waiting");
+    case "picture_stalled_at_start":
+      return t("The picture never moved past the start");
+    case "left_before_picture":
+      return t("Left before the picture appeared");
+    case "no_release":
+    case "no_matching_version":
+      if (outcome.candidates != null) {
+        return `${t("No playable version found")}. ${t("Search results ({count})", { count: outcome.candidates })}`;
+      }
+      reason ||= outcome.detail || t("No playable version found");
+      break;
+    case "source_missing":
+      return t("Part of the release is missing");
+    case "timeout":
+      return t("Timed out waiting for sources");
+    case "source_cooldown":
+    case "unreleased":
+    case "required_audio_missing":
+      reason = outcome.detail || reason;
+      break;
+  }
   if (!reason.trim()) return t("Left before the picture appeared");
   if (reason.includes("The graphics processor cannot keep this video playing right now.")) {
     return t("The graphics processor cannot keep this video playing right now.");

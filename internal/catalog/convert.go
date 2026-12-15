@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/braedonsaunders/ether/internal/artwork/selection"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
@@ -135,6 +136,13 @@ func logoPath(img *tmdb.Images) string {
 		}
 	}
 	return img.Logos[0].FilePath
+}
+
+func titledBackdropPath(serverLang string, img *tmdb.Images) (string, string) {
+	if img == nil {
+		return "", ""
+	}
+	return selection.PickTitledLandscape(selection.EffectiveLocale(serverLang, ""), img, core.ValidArtworkPath)
 }
 
 func creditsToPeople(cr *tmdb.Credits) (cast, directors, writers, crew []core.Person) {
@@ -296,6 +304,7 @@ func (c *Catalog) movieDetailsToTitle(ctx context.Context, d *tmdb.MovieDetails)
 	applyMovieYear(&t, tmdb.ParseDate(d.ReleaseDate), d.ReleaseDates)
 	t.Keywords = keywordNames(d.Keywords)
 	t.Tagline = d.Tagline
+	t.SummaryLanguage, t.TaglineLanguage = d.Translations.DescriptionLanguages(t.Summary, t.Tagline)
 	t.Status = d.Status
 	if d.Runtime > 0 {
 		t.Runtime = time.Duration(d.Runtime) * time.Minute
@@ -311,6 +320,7 @@ func (c *Catalog) movieDetailsToTitle(ctx context.Context, d *tmdb.MovieDetails)
 	t.Countries = countryNames(d.ProductionCountry)
 	t.Cast, t.Directors, t.Writers, t.Crew = creditsToPeople(d.Credits)
 	t.LogoPath = logoPath(d.Images)
+	t.TitledBackdropPath, t.TitledBackdropLanguage = titledBackdropPath(c.config().Language, d.Images)
 	if d.BelongsTo != nil {
 		t.CollectionID = d.BelongsTo.ID
 		t.CollectionName = d.BelongsTo.Name
@@ -348,6 +358,7 @@ func (c *Catalog) tvDetailsToTitle(ctx context.Context, d *tmdb.TVDetails) core.
 	c.applyTranslatedNames(&t, d.Translations, d.AlternativeTitles)
 	t.Keywords = keywordNames(d.Keywords)
 	t.Tagline = d.Tagline
+	t.SummaryLanguage, t.TaglineLanguage = d.Translations.DescriptionLanguages(t.Summary, t.Tagline)
 	t.Status = d.Status
 	t.LastAirDate = tmdb.ParseDate(d.LastAirDate)
 	if len(d.EpisodeRunTime) > 0 && d.EpisodeRunTime[0] > 0 {
@@ -402,6 +413,7 @@ func (c *Catalog) tvDetailsToTitle(ctx context.Context, d *tmdb.TVDetails) core.
 		t.Crew = creators
 	}
 	t.LogoPath = logoPath(d.Images)
+	t.TitledBackdropPath, t.TitledBackdropLanguage = titledBackdropPath(c.config().Language, d.Images)
 	t.ChildCount = d.NumberOfSeasons
 	t.LeafCount = d.NumberOfEpisodes
 	certs := tvCertifications(d.ContentRatings)

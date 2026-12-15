@@ -79,7 +79,7 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
       ).toBe(true),
     );
     expect(await screen.findByText("Intel VA-API", {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText(/Device \/dev\/dri\/renderD128/)).toBeInTheDocument();
+    expect(screen.getByText("/dev/dri/renderD128")).toBeInTheDocument();
   });
 
   it("updates Transcoding hardware live without restart when saving Hardware acceleration", async () => {
@@ -97,7 +97,7 @@ describe("Live hardware acceleration detection (#1313, #1314)", () => {
     fireEvent.click(within(saveBar).getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByText("Intel VA-API", {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText(/Device \/dev\/dri\/renderD128/)).toBeInTheDocument();
+    expect(screen.getByText("/dev/dri/renderD128")).toBeInTheDocument();
     expect(screen.queryByText(/restart/i)).not.toBeInTheDocument();
   });
 

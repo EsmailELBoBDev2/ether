@@ -3,6 +3,7 @@ package plex
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,70 @@ type devicePlaybackRule struct {
 type deviceProfileResult struct {
 	reason string
 	target *deviceMediaRule
+}
+
+// sourceDirectPlay checks the same profile as admission using media facts only.
+// Estimates may rule out a known codec or container. The actual probe decides
+// track compatibility and the profile's stream limits.
+func (rule devicePlaybackRule) sourceDirectPlay(info frontend.MediaInfo, caps frontend.ClientCaps, opts frontend.DecideOptions) (string, bool) {
+	v := info.Video()
+	if v == nil || v.Codec == "" || info.Container == "" {
+		return "", false
+	}
+	if !opts.DirectPlay {
+		return textDirectPlayDisable, true
+	}
+	if (caps.MaxBitrateKbps > 0 && info.BitrateKbps > caps.MaxBitrateKbps) ||
+		(caps.ExplicitMaxHeight && caps.MaxHeight > 0 && v.Height > caps.MaxHeight) {
+		return "source exceeds the requested picture or bitrate limit", true
+	}
+	if info.Estimated {
+		rule.limits = nil
+	}
+	if caps.ConvertSurroundAudio {
+		rule.direct = slices.Clone(rule.direct)
+		for i := range rule.direct {
+			rule.direct[i].audio = strings.Join(frontend.FilterOutSurroundAudio(splitList(rule.direct[i].audio)), ",")
+		}
+	}
+	m := buildMedia(&frontend.Title{}, info, 0)
+	part := &m.Part[0]
+	for i, st := range info.Streams {
+		if (info.Estimated && st.Type != "video") || (st.Type == "subtitle" && st.Index != opts.SubtitleStream) {
+			continue
+		}
+		stream := model.Stream{ID: int64(i + 1), Index: model.Ptr(st.Index), Codec: plexCodec(st.Codec), Bitrate: st.BitrateKbps}
+		switch st.Type {
+		case "video":
+			stream.StreamType, stream.Width, stream.Height = 1, st.Width, st.Height
+			stream.BitDepth, stream.Level, stream.DOVIProfile = st.BitDepth, max(0, st.Level), st.DolbyVisionProfile
+			stream.FrameRate, stream.Profile = math.Round(st.FrameRate*1000)/1000, plexVideoProfile(st.Profile)
+			if st.FieldOrder != "" && st.FieldOrder != "unknown" {
+				stream.ScanType = "progressive"
+				if st.Interlaced {
+					stream.ScanType = "interlaced"
+				}
+			}
+			if n, d, ok := plexSAR(st.SampleAspectRatio); ok && n != d {
+				stream.Anamorphic = model.Ptr(max(n-d, d-n)*20 > d)
+			}
+		case "audio":
+			stream.StreamType, stream.Channels, stream.SamplingRate = 2, st.Channels, st.SampleRate
+			stream.LanguageCode = cmp.Or(frontend.DescribeTrack(st).Language(), st.Language, st.ImplicitLanguage)
+			if st.Profile != "" || st.SampleFormat != "" {
+				stream.Profile = audioProfile(&st)
+			}
+		case "subtitle":
+			stream.StreamType = 3
+			if st.External {
+				stream.Index, stream.Selected = nil, model.Ptr(true)
+			}
+		default:
+			continue
+		}
+		part.Stream = append(part.Stream, stream)
+	}
+	return rule.directReason(m, opts.AudioStream, opts.SubtitleStream, opts.AudioStream >= 0, caps), true
 }
 
 func profileContains(list, value string) bool {
@@ -576,7 +641,7 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 			rule.direct[i].audio = strings.Join(frontend.FilterOutSurroundAudio(splitList(rule.direct[i].audio)), ",")
 		}
 	}
-	source := s.decisionMedia(t, ps, frontend.Decision{Kind: frontend.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Container: ps.Info.Container}, *p, pr.User)
+	source := s.decisionMedia(t, ps, frontend.Decision{Kind: frontend.DecisionDirectPlay, VideoCopy: true, AudioCopy: true, Container: ps.Info.Container}, *p, pr.User, "")
 	sel := selection{audio: -1, subtitle: -1, subtitleSet: true}
 	for i, st := range ps.Info.Streams {
 		if st.Type == "audio" && st.Index == p.opts.AudioStream {
@@ -622,7 +687,9 @@ func (s *Server) applyDeviceProfile(pr *Request, t *frontend.Title, ps *frontend
 	}
 	p.opts.DirectPlay = false
 	if rule.refuseConversion {
-		return &profileDecisionError{direct: reason, code: 0, message: reason}
+		return &frontend.NoCompatiblePathError{
+			RejectedPaths: []frontend.RejectedPlaybackPath{{Path: "direct", Reasons: []string{reason}}},
+		}
 	}
 	if target == nil {
 		return &profileDecisionError{direct: reason, code: 4005, message: "Cannot convert this item. No conversion profile found for protocol " + p.protocol + "."}

@@ -401,6 +401,7 @@ func (s *Service) GetPersonalItem(ctx context.Context, fileID int64) (PersonalIt
 	}
 	_ = json.Unmarshal([]byte(chain), &it.FolderChain)
 	it.Duration = probeDuration(f.Probe)
+	it.Version = f.Version()
 	return it, f, nil
 }
 
@@ -471,7 +472,7 @@ func (s *Service) ListRecentPersonal(ctx context.Context, libraryID core.Library
 	}
 	limit, _ = normalizePersonalPageBounds(limit, 0)
 	return queryPersonalItems(ctx, s.db,
-		`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, COALESCE(pf.id, 0)
+		`SELECT p.file_id, f.root_id, p.library_id, p.parent_path, f.relpath, p.folder_chain, p.title, f.size, p.mtime, f.probe, COALESCE(pf.id, 0), f.mtime, f.key_volume, f.key_index
 		FROM local_personal p
 		JOIN local_files f ON f.id=p.file_id
 		LEFT JOIN local_personal_folders pf ON pf.library_id=p.library_id AND pf.path=p.parent_path
@@ -489,12 +490,12 @@ func queryPersonalItems(ctx context.Context, read store.Querier, query string, a
 	var out []PersonalItem
 	for rows.Next() {
 		var it PersonalItem
-		var libID, mt, parentFolderID int64
+		var libID, mt, parentFolderID, fileMT, volume, index int64
 		var chain string
 		var probe sql.NullString
 		if err := rows.Scan(
 			&it.FileID, &it.RootID, &libID, &it.ParentPath, &it.RelPath,
-			&chain, &it.Title, &it.Size, &mt, &probe, &parentFolderID,
+			&chain, &it.Title, &it.Size, &mt, &probe, &parentFolderID, &fileMT, &volume, &index,
 		); err != nil {
 			return nil, err
 		}
@@ -503,42 +504,65 @@ func queryPersonalItems(ctx context.Context, read store.Querier, query string, a
 		it.ModTime = nanoOrZero(mt)
 		_ = json.Unmarshal([]byte(chain), &it.FolderChain)
 		it.Duration = probeDuration(probe.String)
+		it.Version = (File{Size: it.Size, ModTime: nanoOrZero(fileMT), Key: FileKey{Volume: uint64(volume), Index: uint64(index)}}).Version() //nolint:gosec // stored bit patterns
 		out = append(out, it)
 	}
 	return out, rows.Err()
 }
 
-// PersonalRelease constructs the direct local-file Release for a personal video
-// item, populated from stored probe facts when available.
-func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, rawProbe string) core.Release {
+// PersonalPlayback describes the direct release and stored media facts for a personal video.
+type PersonalPlayback struct {
+	Release   core.Release
+	Media     core.MediaInfo
+	PartCount int
+}
+
+func (s *Service) PersonalRelease(ctx context.Context, item PersonalItem, file File) (PersonalPlayback, error) {
 	name := path.Base(item.RelPath)
 	info := releaseparse.Parse(name)
 	info.Title = item.Title
 	size := item.Size
-	if p, ok := ParseProbe(rawProbe); ok {
+	media := core.MediaInfo{
+		Container: strings.TrimPrefix(strings.ToLower(path.Ext(name)), "."),
+		Duration:  item.Duration, Size: size, FileSize: size, Estimated: true,
+	}
+	p, ok := ParseProbe(file.Probe)
+	if ok {
 		p.ApplyTo(&info)
+		media = p.ClientMediaInfo(size)
 		if size <= 0 && p.Info.Size > 0 {
 			size = p.Info.Size
 		}
 	}
-	if s != nil {
-		if parts, err := s.PartsOf(ctx, item.FileID); err == nil && len(parts) > 1 {
-			if total, terr := s.partsTotalSize(ctx, item.FileID, parts); terr == nil && total > size {
-				size = total
-			}
+	stack, err := s.stackManifest(ctx, item.FileID)
+	if err != nil {
+		return PersonalPlayback{}, err
+	}
+	if len(stack.members) > 0 {
+		size = stack.size
+		stackMedia, known := stack.mediaInfo()
+		if known {
+			media = stackMedia
+		} else {
+			media.Duration, media.Size, media.FileSize = 0, size, size
+			media.Chapters, media.ChaptersProbed = nil, false
 		}
 	}
-	guid := GUIDFor(item.FileID)
-	return core.Release{
-		ID:       ReleaseIDFor(guid),
-		GUID:     guid,
-		Name:     name,
-		Indexer:  "Local files",
-		Protocol: "direct",
-		Size:     size,
-		Info:     info,
-		Category: 2000,
-		PubDate:  item.ModTime,
-		Grabs:    1_000_000,
-	}
+	guid := stack.releaseGUID(file)
+	return PersonalPlayback{
+		Media:     media,
+		PartCount: len(stack.members),
+		Release: core.Release{
+			ID:       ReleaseIDFor(guid),
+			GUID:     guid,
+			Name:     name,
+			Indexer:  "Local files",
+			Protocol: "direct",
+			Size:     size,
+			Info:     info,
+			Category: 2000,
+			PubDate:  item.ModTime,
+			Grabs:    1_000_000,
+		},
+	}, nil
 }

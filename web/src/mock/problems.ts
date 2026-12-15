@@ -1,4 +1,4 @@
-import type { SupportFinish } from "../lib/api";
+import type { SupportCapture, SupportFinish } from "../lib/api";
 
 /**
  * Mock Problems endpoints (GET/POST /ether/api/problems…) with fixtures that
@@ -6,19 +6,13 @@ import type { SupportFinish } from "../lib/api";
  * belong to the backend; add more fixture rows to FIXTURES freely.
  */
 
+import { problemArea, type ProblemLogLine as LogLine, type TimelineEntry } from "../lib/problems";
+
 type Result = { status: number; body: unknown; download?: { name: string; text: string } };
 
 export type ProblemStatus = "open" | "resolved" | "muted";
 export type Severity = "critical" | "warning" | "info";
 
-export type LogLine = { at: string; level: string; msg: string; attrs: Record<string, string> };
-export type TimelineEntry = {
-  at: string;
-  kind: "occurrence" | "event" | "action" | "recovery";
-  text: string;
-  detail?: Record<string, string>;
-  logs?: LogLine[];
-};
 export type Params = Record<string, string | number>;
 export type Line = { label: string; labelKey?: string; labelParams?: Params };
 export type Fix = Line & { href: string; kind: "link" | "action"; action?: string };
@@ -1114,6 +1108,36 @@ const sharedDatabaseFolderFixture: Fixture = {
   timeline: [{ ago: MIN, kind: "occurrence", text: "Ether's database is on a shared folder" }],
 };
 
+export const windowsMappedCacheError =
+  "Ether runs as a Windows service and can't see mapped drives. Use the network path, such as \\\\nas\\share\\folder.";
+
+const cacheFallbackFixture: Fixture = {
+  id: "prb_cache_folder_unavailable",
+  type: "cache.folder_unavailable",
+  severity: "warning",
+  status: "open",
+  headline: "Ether couldn't open the cache folder",
+  headlineKey: "problems.cache.folder_unavailable.headline",
+  subject: { kind: "cache", id: "cache-folder-standalone", name: "Z:\\" },
+  occurrences: 1,
+  firstAgo: MIN,
+  lastAgo: MIN,
+  summary: `Ether is using its default cache folder because it couldn't open Z:\\. ${windowsMappedCacheError}`,
+  summaryKey: "problems.cache.folder_unavailable.summary",
+  summaryParams: { name: "Z:\\", reason: windowsMappedCacheError },
+  alreadyDone: [],
+  fixes: [
+    {
+      kind: "link",
+      href: "/cache",
+      label: "Open Cache settings",
+      labelKey: "problems.cache.folder_unavailable.fix.settings",
+    },
+  ],
+  affectedDetail: { viewers: [], devices: [], titles: [] },
+  timeline: [{ ago: MIN, kind: "occurrence", text: windowsMappedCacheError }],
+};
+
 export function createProblemsMock(
   opts: {
     empty?: boolean;
@@ -1121,6 +1145,7 @@ export function createProblemsMock(
     consolidated?: boolean;
     sourceCooldown?: boolean;
     sharedDatabaseFolder?: boolean;
+    cacheFolderFallback?: boolean;
     viewerReports?: boolean;
   } = {},
 ) {
@@ -1129,6 +1154,7 @@ export function createProblemsMock(
   // Short references number problems by when they first happened.
   const fixtures = [
     ...FIXTURES,
+    ...(opts.cacheFolderFallback ? [cacheFallbackFixture] : []),
     ...(opts.sharedDatabaseFolder ? [sharedDatabaseFolderFixture] : []),
     ...(opts.sourceCooldown ? [sourceCooldownFixture] : []),
     ...(opts.viewerReports ? [viewerReportFixture] : []),
@@ -1178,7 +1204,7 @@ export function createProblemsMock(
       const type = q.get("type") ?? "";
       const limit = Math.min(Number(q.get("limit")) || 50, 200);
       const offset = Number(q.get("cursor") ?? 0) || 0;
-      const items = [...problems.values()]
+      const matching = [...problems.values()]
         .filter((p) => (status === "open" ? p.status === "open" : p.status !== "open"))
         .filter((p) => !type || p.type === type)
         .filter(
@@ -1190,11 +1216,18 @@ export function createProblemsMock(
             (!ref && p.type.includes(text)),
         )
         .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+      const severity = q.get("severity");
+      const area = q.get("area");
+      const areas = [...new Set(matching.map((p) => problemArea(p.type)))];
+      const items = matching.filter(
+        (p) => (!severity || p.severity === severity) && (!area || problemArea(p.type) === area),
+      );
       const page = items.slice(offset, offset + limit).map(summaryOf);
       return {
         status: 200,
         body: {
           items: page,
+          areas: offset ? [] : areas,
           ...(offset + limit < items.length ? { nextCursor: String(offset + limit) } : {}),
           counts: counts(),
         },
@@ -1247,7 +1280,7 @@ export function createProblemsMock(
         return {
           status: 200,
           body: {
-            prompt: `Ether noticed a problem on my server. Explain in plain words what most likely went wrong and what I should do about it, step by step.\n\nProblem ${p.ref}: ${p.headline}\nWhat Ether says: ${p.summary}\nAffected: ${p.affected.viewers} viewers, ${p.affected.devices} devices, ${p.affected.plays} Plays.`,
+            prompt: `Ether noticed a problem on my server. Explain in plain words what the evidence suggests. Include steps only when they use confirmed controls in the Ether console. If the evidence points to a server problem I cannot fix in the console, explain what happened and leave out repair steps.\n\nProblem ${p.ref}: ${p.headline}\nWhat Ether says: ${p.summary}\nAffected: ${p.affected.viewers} viewers, ${p.affected.devices} devices, ${p.affected.plays} Plays.`,
           },
         };
       case "actions": {
@@ -1300,13 +1333,16 @@ export function createProblemsMock(
     note?: string;
     device?: (typeof DEVICES)[number];
     discovery: (typeof DEVICES)[number][];
-    observations: { at: string; kind: string; count?: number; status?: number; route?: string }[];
-    hypotheses: { code: string; text: string }[];
+    observations: SupportCapture["observations"];
+    hypotheses: { code: string; text: string; at?: string }[];
     coverage: { collector: string; status: string; detail: string }[];
     preview?: unknown;
     problemId?: string;
   };
   const captures = new Map<string, Capture>();
+  const playlistWithoutDelivery =
+    "Ether saw a playlist request but could not match it to any video or audio sent.";
+
   let captureSeq = 0;
   const STEPS: [string, string, string?][] = [
     ["playback.requested", "Play was pressed", "/library/metadata/4821"],
@@ -1323,12 +1359,39 @@ export function createProblemsMock(
   const observe = (c: Capture) => {
     const seconds = (Date.now() - Date.parse(c.startedAt)) / 1000;
     const shown = Math.min(STEPS.length, 1 + Math.floor(seconds / 5));
-    c.observations = STEPS.slice(0, shown).map(([kind, , route], i) => ({
+    const recent = STEPS.slice(0, shown).map(([kind, textKey, route], i) => ({
       at: new Date(Date.parse(c.startedAt) + i * 5000).toISOString(),
       kind,
+      textKey,
       ...(route ? { route } : {}),
       ...(kind === "timeline.received" ? { count: 4 } : {}),
     }));
+    c.observations = [
+      {
+        at: new Date(Date.parse(c.startedAt) - 7000).toISOString(),
+        kind: "request.started",
+        textKey: "Ether received a playback request",
+        route: c.deviceConfirmed
+          ? "/video/:/transcode/universal/start.m3u8"
+          : "/video/:/transcode/universal/*",
+        uncorrelated: !c.deviceConfirmed,
+        beforeRecording: true,
+      },
+      {
+        at: new Date(Date.parse(c.startedAt) - 5000).toISOString(),
+        kind: "server.signal",
+        textKey: "Ether waited to write to the database",
+        code: "sqlite writer waited",
+        durationMs: 2100,
+        beforeRecording: true,
+      },
+      ...recent,
+    ];
+    const playlist = c.observations.find((o) => o.kind === "stream.requested");
+    c.hypotheses =
+      playlist && !c.observations.some((o) => o.kind === "media.bytes")
+        ? [{ code: "playlist_without_delivery", text: playlistWithoutDelivery, at: playlist.at }]
+        : [];
   };
   const recordProblem = (c: Capture): string => {
     const id = `prb_rec_${c.id}`;
@@ -1390,20 +1453,40 @@ export function createProblemsMock(
       timeline: [
         {
           at: c.startedAt,
-          kind: "event",
+          kind: "action",
           text: "You started recording",
+          textKey: "You started recording",
           ...(c.note ? { detail: { note: c.note } } : {}),
         },
-        ...c.observations.map((o, i) => ({
-          at: o.at,
+        ...c.observations.map((o) => {
+          const detail: Record<string, string> = {};
+          if (o.route) detail.route = o.route;
+          if (o.status) detail.status = String(o.status);
+          if (o.beforeRecording) detail.beforeRecording = "true";
+          if (o.beforeRecording && o.durationMs) detail.durationMs = String(o.durationMs);
+          if (o.uncorrelated) detail.device = "Device not identified.";
+          if (o.outcome) detail.outcome = o.outcome;
+          const textKey = o.textKey ?? "The app made a request";
+          return {
+            at: o.at,
+            kind: "event" as const,
+            text: textKey + (o.count && o.count > 1 ? ` (${o.count} times)` : ""),
+            textKey,
+            count: o.count,
+            detail,
+          };
+        }),
+        ...c.hypotheses.map((h) => ({
+          at: h.at ?? at,
           kind: "event" as const,
-          text: `${STEPS[i]?.[1] ?? "The app made a request"}${o.count && o.count > 1 ? ` (${o.count} times)` : ""}`,
-          ...(o.route ? { detail: { route: o.route } } : {}),
+          text: h.text,
+          textKey: h.text,
         })),
         {
           at,
-          kind: "event",
+          kind: "action",
           text: "You finished recording",
+          textKey: "You finished recording",
           logs: [
             {
               at: c.startedAt,
@@ -1426,7 +1509,14 @@ export function createProblemsMock(
   };
 
   function seal(c: Capture) {
-    c.coverage = [{ collector: "server", status: "complete", detail: "Server logs saved" }];
+    c.coverage = [
+      { collector: "server", status: "complete", detail: "Server logs saved" },
+      {
+        collector: "protocols",
+        status: "partial",
+        detail: "Playback details may be limited when Ether cannot identify the device.",
+      },
+    ];
     c.preview = {
       files: ["summary.txt", "server.log", "timeline.json"],
       identity: {

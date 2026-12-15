@@ -8,6 +8,7 @@ import { localized, t, tc } from "../i18n";
 import type { AdminsSession } from "./admins";
 import { API_BASE, apiBlob, apiFetch } from "./api";
 import type { HealthLevel } from "./health";
+import { translateConfigMessage } from "./config-fields";
 import { PROBLEM_TEXT } from "./problemText";
 import { useStreamEvent } from "./stream";
 
@@ -60,6 +61,8 @@ export interface TimelineEntry {
   at: string;
   kind: "occurrence" | "event" | "action" | "recovery";
   text: string;
+  textKey?: string;
+  count?: number;
   detail?: Record<string, string>;
   logs?: ProblemLogLine[];
 }
@@ -84,6 +87,7 @@ export interface Problem extends ProblemSummary {
 
 export interface ProblemList {
   items: ProblemSummary[];
+  areas: ProblemArea[];
   nextCursor?: string;
   counts: { open: number; resolved: number };
 }
@@ -101,6 +105,8 @@ export const problemsApi = {
       status: "open" | "resolved";
       q?: string;
       type?: string;
+      severity?: string;
+      area?: string;
       limit?: number;
       cursor?: string;
     },
@@ -115,15 +121,20 @@ export const problemsApi = {
   get: (id: string, signal?: AbortSignal) =>
     apiFetch<Problem>(`/problems/${enc(id)}`, { signal }).then(normalizeProblem),
   summary: (signal?: AbortSignal) => apiFetch<ProblemCounts>("/problems/summary", { signal }),
-  resolve: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
-  reopen: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
-  mute: (id: string) => apiFetch<unknown>(`/problems/${enc(id)}/mute`, { method: "POST" }),
+  resolve: (id: string) =>
+    apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/resolve`, { method: "POST" }),
+  reopen: (id: string) =>
+    apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/reopen`, { method: "POST" }),
+  mute: (id: string) =>
+    apiFetch<Pick<Problem, "status">>(`/problems/${enc(id)}/mute`, { method: "POST" }),
   /** The scrubbed question Ask Ether starts a conversation with. */
   ask: (id: string) => apiFetch<{ prompt: string }>(`/problems/${enc(id)}/ask`, { method: "POST" }),
   bundle: (id: string) => apiBlob(`${API_BASE}/problems/${enc(id)}/bundle`),
   /** An "action" fix: its href is the owner API path that performs it. */
   runFix: (fix: ProblemFix) =>
-    apiFetch<unknown>(fix.href.replace(/^\/ether\/api(?=\/)/, ""), { method: "POST" }),
+    apiFetch<Pick<Problem, "status">>(fix.href.replace(/^\/ether\/api(?=\/)/, ""), {
+      method: "POST",
+    }),
 };
 
 /** Empty lists may arrive as null; the drawer reads them as lists. */
@@ -158,8 +169,14 @@ export function problemText(
 ): string {
   if (!key || !Object.hasOwn(PROBLEM_TEXT, key)) return english;
   const reason = params?.reason;
+  const localizedReason =
+    typeof reason === "string"
+      ? key.startsWith("problems.cache.folder_unavailable.")
+        ? translateConfigMessage(reason)
+        : problemReason(reason)
+      : undefined;
   return PROBLEM_TEXT[key]!(
-    typeof reason === "string" ? { ...params, reason: problemReason(reason) } : (params ?? {}),
+    localizedReason !== undefined ? { ...params, reason: localizedReason } : (params ?? {}),
   );
 }
 

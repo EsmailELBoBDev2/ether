@@ -171,10 +171,10 @@ const (
 	bdavPacket = 192
 )
 
-// tsPacketSize is zero for containers that cannot be spliced. Probes report
+// tsPacketSize is zero for other containers. Probes report
 // BDAV streams as "mpegts" too, so the file name can identify their framing.
 func tsPacketSize(container, name string) int64 {
-	if !spliceable(container, name) {
+	if !isTransportStream(container, name) {
 		return 0
 	}
 	switch strings.ToLower(path.Ext(name)) {
@@ -187,7 +187,7 @@ func tsPacketSize(container, name string) int64 {
 	return tsPacket
 }
 
-func (g *generation) splicePacketSize() int64 {
+func (g *generation) transportPacketSize() int64 {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.info.Estimated {
@@ -197,6 +197,14 @@ func (g *generation) splicePacketSize() int64 {
 	return tsPacketSize(g.info.Container, g.src.Name())
 }
 
-// alignPacket rounds an offset down to a transport stream packet boundary so
-// a demuxer splicing onto a new source resynchronises immediately.
+// alignPacket rounds an offset down to a transport stream packet boundary.
 func alignPacket(off, packet int64) int64 { return off - off%packet }
+
+// directFailureTime finds the restart position from the original source
+// offset. A transport packet that was only partly read cannot advance it.
+func (g *generation) directFailureTime(off int64) time.Duration {
+	if packet := g.transportPacketSize(); packet > 0 {
+		off = alignPacket(off, packet)
+	}
+	return g.timeMapSnapshot().TimeAt(off)
+}

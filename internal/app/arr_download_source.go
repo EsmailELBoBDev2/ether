@@ -1,12 +1,20 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"path"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"golang.org/x/sync/errgroup"
+
+	"github.com/braedonsaunders/ether/internal/archive"
 	"github.com/braedonsaunders/ether/internal/arrdownload"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
@@ -39,6 +47,9 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 		submitted, data = resolved, fetched
 	}
 	doc, err := nzb.Parse(data)
+	if errors.Is(err, nzb.ErrTooManyMissingPieces) {
+		return arrdownload.Prepared{}, nzb.ErrTooManyMissingPieces
+	}
 	if err != nil {
 		return arrdownload.Prepared{}, errors.New("The submitted NZB is invalid")
 	}
@@ -51,22 +62,25 @@ func (s arrDownloadSource) Prepare(ctx context.Context, grab arrdownload.Grab) (
 	if name == "" {
 		return arrdownload.Prepared{}, errors.New("The NZB contains no release name")
 	}
-	// Record the submitted identity even if this NZB was already in the vault.
-	// Completed download links can depend on the descriptor indefinitely.
-	rel := core.Release{ID: doc.ContentID(), Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolUsenet, IndexerID: "import:arr", Indexer: "Servarr", TitleIDs: submitted.TitleIDs, TitleIDsEchoed: submitted.TitleIDsEchoed, Private: submitted.Private}
-	key, err := s.app.vault.Put(ctx, vault.PutRequest{Release: rel, NZB: data, Source: "import:arr"})
+	// Keep the payload available while the grab is being checked. Committed
+	// stream descriptors establish their own durable vault reference.
+	releaseHold := vault.Hold(s.app.vault, string(vault.ContentKey(doc)))
+	rel := core.Release{ID: doc.ContentID(), Name: name, Info: releaseparse.Parse(name), Protocol: core.ProtocolUsenet, IndexerID: vault.ArrPendingSource, Indexer: "Servarr", TitleIDs: submitted.TitleIDs, TitleIDsEchoed: submitted.TitleIDsEchoed, Private: submitted.Private}
+	key, err := s.app.vault.Put(ctx, vault.PutRequest{Release: rel, NZB: data, Source: vault.ArrPendingSource})
 	if err != nil {
+		releaseHold()
 		return arrdownload.Prepared{}, errors.New("Ether could not store the NZB in its vault")
 	}
 	entry, err := s.app.vault.Entry(ctx, key)
 	if err != nil {
+		releaseHold()
 		return arrdownload.Prepared{}, errors.New("Ether could not read the NZB vault entry")
 	}
 	stored := vault.ReleaseFor(entry)
 	stored.Name, stored.Info = rel.Name, rel.Info
 	stored.TitleIDs, stored.TitleIDsEchoed, stored.Private = rel.TitleIDs, rel.TitleIDsEchoed, entry.Private || rel.Private
 	rel = stored
-	return arrdownload.Prepared{ID: rel.ID, Name: name, Release: rel}, nil
+	return arrdownload.Prepared{ID: rel.ID, Name: name, Release: rel, ReleaseHold: releaseHold, SparseUsenetFiles: doc.SparseFiles}, nil
 }
 
 func (s arrDownloadSource) prepareTorrent(ctx context.Context, grab arrdownload.Grab) (arrdownload.Prepared, error) {
@@ -118,7 +132,7 @@ func (s arrDownloadSource) Resolve(ctx context.Context, _ string, grab arrdownlo
 	if grab.Release.Protocol == core.ProtocolTorrent {
 		return s.torrentFiles(ctx, grab.Release)
 	}
-	return s.usenetFiles(ctx, grab.Release)
+	return s.usenetFiles(ctx, grab.Release, grab.SparseUsenetFiles)
 }
 
 func (s arrDownloadSource) torrentFiles(ctx context.Context, rel core.Release) ([]arrdownload.File, error) {
@@ -137,7 +151,11 @@ func (s arrDownloadSource) torrentFiles(ctx context.Context, rel core.Release) (
 		if !arrVideo(f.Path) {
 			continue
 		}
-		exact := arrTarget(rel, i, &core.ReleaseTarget{ExactFile: f.Path})
+		if f.Size <= 0 {
+			return nil, errors.New("The torrent contains an empty video file")
+		}
+		// Arr already checked that this exact path names a main video.
+		exact := arrTarget(rel, i, &core.ReleaseTarget{ExactFile: f.Path, AllowNonVideo: true})
 		out = append(out, arrdownload.File{Name: f.Path, Size: f.Size, Release: exact})
 	}
 	return out, nil
@@ -145,8 +163,30 @@ func (s arrDownloadSource) torrentFiles(ctx context.Context, rel core.Release) (
 
 func arrVideo(name string) bool {
 	info := nzb.Classify(name)
-	return info.Kind == nzb.KindVideo && !info.Sample && !info.Extra
+	return info.Kind == nzb.KindVideo && !arrBonus(name, info.SetName)
 }
+
+const arrBonusTag = `(?:samples?|proofs?|trailers?|featurettes?|extras?|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?|bonus(?:[ ._-]features?)?|interviews?|making[ ._-]of)`
+
+var arrBonusDir = regexp.MustCompile(`(?i)^` + arrBonusTag + `$`)
+var arrBonusSuffix = regexp.MustCompile(`(?i)(?:^|[ ._-])` + arrBonusTag + `$`)
+
+func arrBonus(name, stem string) bool {
+	for dir := path.Dir(strings.ReplaceAll(name, "\\", "/")); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if arrBonusDir.MatchString(path.Base(dir)) {
+			return true
+		}
+	}
+	return arrBonusSuffix.MatchString(stem)
+}
+
+type arrReadError struct {
+	message string
+	cause   error
+}
+
+func (e arrReadError) Error() string { return e.message }
+func (e arrReadError) Unwrap() error { return e.cause }
 
 func arrTarget(rel core.Release, file int, target *core.ReleaseTarget) core.Release {
 	target.PackID = rel.ID
@@ -155,7 +195,7 @@ func arrTarget(rel core.Release, file int, target *core.ReleaseTarget) core.Rele
 	return rel
 }
 
-func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release) ([]arrdownload.File, error) {
+func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release, sparseFiles []string) ([]arrdownload.File, error) {
 	rec, err := s.app.vault.Get(ctx, vault.KeyOf(rel))
 	if err != nil || rec == nil {
 		return nil, errors.New("Ether could not read the NZB from its vault")
@@ -177,12 +217,23 @@ func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release) ([
 		archives = archives || nzb.Classify(f.Path).Kind.IsArchive()
 	}
 	if archives {
-		list, err := s.app.engine.ListArchiveMembers(ctx, rec.XML)
-		if err != nil && len(out) == 0 {
-			return nil, errors.New("Ether could not read the video files in the NZB archives")
+		sets, err := s.app.engine.ListArchiveSets(ctx, rec.XML)
+		if err != nil {
+			return nil, arrReadError{"Ether could not read the NZB archives", err}
 		}
 		for _, f := range files {
-			for _, member := range list[f.Index] {
+			set, ok := sets[f.Index]
+			if !ok || arrBonus(set.Path, nzb.Classify(f.Path).SetName) {
+				continue
+			}
+			if set.Err != nil {
+				message := "Ether could not read all the files in the NZB archives"
+				if errors.Is(set.Err, core.ErrArticleMissing) || errors.Is(set.Err, archive.ErrMissingVolume) {
+					message = "The NZB is missing playable Usenet articles"
+				}
+				return nil, arrReadError{message, set.Err}
+			}
+			for _, member := range set.Members {
 				if !arrVideo(member.Path) {
 					continue
 				}
@@ -193,17 +244,55 @@ func (s arrDownloadSource) usenetFiles(ctx context.Context, rel core.Release) ([
 			}
 		}
 	}
-	for _, f := range out {
-		selection, err := debrid.EpisodeNZB(rec.XML, f.Release.Target)
-		if err != nil {
-			return nil, errors.New("Ether could not select a video file from the NZB")
-		}
-		healthy, err := s.app.engine.CheckRelease(ctx, f.Release.ID, selection)
-		if err != nil || !healthy {
-			return nil, errors.New("The NZB is missing playable Usenet articles")
+	if len(out) == 0 {
+		for _, name := range sparseFiles {
+			info := nzb.Classify(name)
+			if arrVideo(name) || (info.Kind.IsArchive() && !arrBonus(name, info.SetName)) || (info.Kind == nzb.KindUnknown && nzb.IsObfuscated(name)) {
+				return nil, nzb.ErrTooManyMissingPieces
+			}
 		}
 	}
+	if err := checkArrUsenetFiles(ctx, rec.XML, out, s.app.engine.CheckRelease); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func checkArrUsenetFiles(ctx context.Context, data []byte, files []arrdownload.File, check func(context.Context, string, []byte) (bool, error)) error {
+	// Each check already probes multiple articles. Bound the number of files
+	// in flight so large packs cannot flood the shared article pool.
+	checks, checkCtx := errgroup.WithContext(ctx)
+	checks.SetLimit(4)
+	for _, file := range files {
+		if checkCtx.Err() != nil {
+			break
+		}
+		checks.Go(func() error {
+			if err := checkCtx.Err(); err != nil {
+				return err
+			}
+			selection, err := debrid.EpisodeNZB(data, file.Release.Target)
+			if err != nil {
+				return errors.New("Ether could not select a video file from the NZB")
+			}
+			healthy, err := check(checkCtx, file.Release.ID, selection)
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				return err
+			case errors.Is(err, core.ErrArticleMissing), errors.Is(err, archive.ErrMissingVolume):
+				return arrReadError{"The NZB is missing playable Usenet articles", err}
+			case err != nil || !healthy:
+				return arrReadError{"Ether could not check a video file in the download", err}
+			default:
+				return nil
+			}
+		})
+	}
+	err := checks.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 func (s arrDownloadSource) Pin(ctx context.Context, connection string, files []arrdownload.File) error {
@@ -211,11 +300,18 @@ func (s arrDownloadSource) Pin(ctx context.Context, connection string, files []a
 	if !ok || s.app.catalog == nil || s.app.resolver == nil {
 		return nil
 	}
+	if row.Kind == "radarr" {
+		// Prefer the main feature when several playable files match the movie.
+		files = slices.Clone(files)
+		slices.SortStableFunc(files, func(a, b arrdownload.File) int {
+			return cmp.Compare(b.Size, a.Size)
+		})
+	}
 	candidates := make([]core.Release, 0, len(files))
 	for _, f := range files {
 		rel := f.Release
 		if row.Kind == "sonarr" {
-			info := releaseparse.Parse(f.Name)
+			info, _ := releaseparse.ParseEpisodeMember(f.Name)
 			if len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 || info.AirDate != "" {
 				info.Title, info.Year = rel.Info.Title, rel.Info.Year
 				rel.Info = info
@@ -232,13 +328,16 @@ func (s arrDownloadSource) Pin(ctx context.Context, connection string, files []a
 	}
 	const note = "Grabbed by Radarr or Sonarr"
 	pinned := map[core.RatingKey]bool{}
-	for _, rel := range candidates {
-		for _, title := range matches[rel.ID] {
+	for i, rel := range candidates {
+		for _, title := range matches[i] {
 			if pinned[title.Key] {
 				continue
 			}
-			if p, ok := s.app.resolver.PinFor(title.Key); ok && p.Note != note {
-				continue
+			if p, ok := s.app.resolver.PinFor(title.Key); ok {
+				if p.Note != note || (p.Fallback && reflect.DeepEqual(p.Release, rel)) {
+					pinned[title.Key] = true
+					continue
+				}
 			}
 			if _, err := s.app.resolver.PinWithFallback(ctx, title.Key, title.Title, rel, note, true); err != nil {
 				return errors.New("Ether could not save the grabbed release as preferred")

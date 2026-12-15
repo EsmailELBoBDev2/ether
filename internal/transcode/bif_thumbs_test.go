@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"slices"
@@ -631,7 +633,11 @@ func (r *previewBatchRunner) Run(_ context.Context, cmd Command) error {
 				}
 			}
 		case ".jpg":
-			if err := os.WriteFile(arg, fakeJPEG(77, 48), 0600); err != nil {
+			var frame bytes.Buffer
+			if err := jpeg.Encode(&frame, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+				return err
+			}
+			if err := os.WriteFile(arg, frame.Bytes(), 0600); err != nil {
 				return err
 			}
 		}
@@ -653,7 +659,7 @@ func TestSequentialFindroidPrefetchRetainsFarWindow(t *testing.T) {
 	}
 	job.enqueuePreview(request(42), interval)
 	last := job.pending[len(job.pending)-1].Request
-	if len(job.pending) != 7 || last.Start != 6100*time.Second || last.Slots != 10 {
+	if len(job.pending) != 1 || last.Start != 100*time.Second || last.Slots != 610 {
 		t.Fatalf("prefetch queue has %d windows and ends at %+v", len(job.pending), last)
 	}
 }

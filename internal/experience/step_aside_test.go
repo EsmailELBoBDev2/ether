@@ -2,7 +2,6 @@ package experience
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -326,15 +325,15 @@ func TestStepAsideMoviesAndFullShowsHiddenOnPlex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := titleKeys(searchRes.Page.Items), []core.RatingKey{f.freeMovie.Key, f.partialShow.Key}; !reflect.DeepEqual(got, want) {
+	if got, want := slices.Sorted(slices.Values(titleKeys(searchRes.Page.Items))), []core.RatingKey{f.heldMovie.Key, f.freeMovie.Key, f.fullShow.Key, f.partialShow.Key}; !slices.Equal(got, want) {
 		t.Fatalf("plex search = %v, want %v", got, want)
 	}
 
-	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: viewer, Key: f.heldMovie.Key}); !errors.Is(err, core.ErrNotFound) {
-		t.Fatalf("held movie Item err = %v, want ErrNotFound", err)
+	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: viewer, Key: f.heldMovie.Key}); err != nil {
+		t.Fatalf("held movie Item err = %v, want nil", err)
 	}
-	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: viewer, Key: f.fullShow.Key}); !errors.Is(err, core.ErrNotFound) {
-		t.Fatalf("fully held show Item err = %v, want ErrNotFound", err)
+	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: viewer, Key: f.fullShow.Key}); err != nil {
+		t.Fatalf("fully held show Item err = %v, want nil", err)
 	}
 
 	recentMovies, _, err := RecentlyAdded(ctx, viewer, core.TypeMovie, 10, plexVis, func(_ context.Context, q core.BrowseQuery) (core.Page, error) {
@@ -533,11 +532,11 @@ func TestStepAsideInProgressTitleRemainsVisibleAndPlayable(t *testing.T) {
 		t.Fatalf("live session viewer Item(heldMovie) err = %v, want nil", err)
 	}
 
-	// Viewer 3 (no progress or session on Ether): both remain hidden on the same Plex service.
-	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: idleViewer, Key: f.heldMovie.Key}); !errors.Is(err, core.ErrNotFound) {
-		t.Fatalf("idle viewer Item(heldMovie) err = %v, want ErrNotFound", err)
+	// Viewer 3 can open both titles by key without prior playback on Ether.
+	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: idleViewer, Key: f.heldMovie.Key}); err != nil {
+		t.Fatalf("idle viewer Item(heldMovie) err = %v, want nil", err)
 	}
-	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: idleViewer, Key: f.fullShow.Key}); !errors.Is(err, core.ErrNotFound) {
-		t.Fatalf("idle viewer Item(fullShow) err = %v, want ErrNotFound", err)
+	if _, err := plexSvc.Item(ctx, frontend.ItemRequest{Viewer: idleViewer, Key: f.fullShow.Key}); err != nil {
+		t.Fatalf("idle viewer Item(fullShow) err = %v, want nil", err)
 	}
 }

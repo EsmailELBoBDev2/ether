@@ -56,8 +56,8 @@ func (s *Service) ensureSeasonalCollection(ctx context.Context, slug, template s
 	}
 	id, now := etherRowStableID(slug), s.now().Unix()
 	args := append([]any{id, slug, now, now}, specDocumentArgs(raw)...)
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode)
-		VALUES(?,?,1,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO collections_specs(id,slug,builtin,created_at,updated_at,spec_json,browse_group,browse_rank,browse_type,browse_mode,card_name_folded)
+		VALUES(?,?,1,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`, args...); err != nil {
 		return fmt.Errorf("save holiday collection: %w", err)
 	}
 	s.forgetRowMemo(ctx)

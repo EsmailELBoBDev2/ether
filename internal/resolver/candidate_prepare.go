@@ -177,6 +177,9 @@ func (s *Service) runValidation(workCtx context.Context, cand candidate, i int, 
 					tried = append(tried, fallbackValidation{trace: fb.trace, rel: fbRel, val: *hedgeVal})
 					promoted := fb
 					promoted.rel = fbRel
+					if leadVal != nil && !rejectsCandidate(leadVal.err) {
+						tried = append(tried, fallbackValidation{trace: cand.trace, rel: cand.rel, val: *leadVal})
+					}
 					fv := *hedgeVal
 					fv.promoted = &promoted
 					fv.fallbacks = tried
@@ -295,7 +298,10 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 		if key := vault.KeyOf(r); key != "" && s.vault != nil && r.Protocol != core.ProtocolTorrent {
 			rec, err := s.vault.Get(ctx, key)
 			if err == nil && rec != nil && rec.Kind == vault.KindUsenet && len(rec.XML) > 0 {
-				_ = s.vault.Touch(ctx, key, true)
+				if rec.NZB.HasExecutablePayload() {
+					return nil, core.ErrNotMediaFile
+				}
+				s.persistWrite(ctx, func(ctx context.Context) error { return s.vault.Touch(ctx, key, true) })
 				return rec.XML, nil
 			}
 			if s.indexer == nil {
@@ -314,6 +320,9 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 }
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
+	if s.ExecutableRelease(rel) {
+		return validation{rel: rel, err: core.ErrNotMediaFile}
+	}
 	defer func() { rememberVerifiedAlternate(ctx, result) }()
 	defer vault.HoldRelease(s.vault, rel)()
 	pinned := core.IsOwnerPinnedRelease(ctx, rel.ID)
@@ -342,6 +351,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		key = exactTitleKey
 	}
 
+	var completeObservation func(context.Context, core.Release) error
+	if title != nil && s.beginObservation != nil && vault.KeyOf(rel) == "" {
+		completeObservation = s.beginObservation(ctx, title, rel)
+	}
 	v := validation{rel: rel}
 	searchHealthKeys := s.releaseHealth.KeysForObservation(rel)
 	prepared := preparedAutoSource(ctx)
@@ -349,9 +362,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	if reusedPrepared {
 		v.nzb = bytes.Clone(prepared.NZB)
 	} else {
-		at := time.Now()
-		v.nzb, v.err = s.fetchPlaybackCandidate(ctx, rel)
-		v.fetchDuration = time.Since(at)
+		v = s.grabCandidate(ctx, rel)
 	}
 	if protocolOf(rel) == core.ProtocolTorrent && ctx.Err() == nil && v.err != nil {
 		if exactCheck {
@@ -373,13 +384,13 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 		}
 	}
 	if v.err == nil {
-		if len(v.nzb) > 0 {
-			rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(v.nzb))
-		}
-		var extraKeys []string
-		rel, extraKeys = s.learnReleaseContent(ctx, key, rel, v.nzb)
+		rel, extraKeys := s.learnGrabbedContent(ctx, key, rel, v.nzb)
 		v.rel = rel
 		v.extraContentKeys = extraKeys
+		if s.ExecutableRelease(rel) {
+			v.err = core.ErrNotMediaFile
+			return v
+		}
 		if !pinned && title != nil && s.rejectedFor(key, rel) {
 			v.err = core.ErrReleaseRejected
 			return v
@@ -465,7 +476,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				}
 				// A staged check that passed its first stage reports once its
 				// background stage ends (stagedCheck.done).
-				if evidence != nil && !v.healthCached && !(staged.started() && v.healthy && v.err == nil) {
+				if evidence != nil && !v.healthCached && v.stagedHealth == nil {
 					s.releaseHealth.Observe(healthCtx, rel, append(healthKeys, searchHealthKeys...), v.nzb, evidence, v.err, v.healthy, false, true)
 				}
 				cancelHealth()
@@ -481,8 +492,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 					}
 				}
 			}
-			if v.healthy && v.err == nil && !v.healthCached && s.observed != nil && vault.KeyOf(rel) == "" {
-				if title != nil {
+			if v.healthy && v.err == nil && !v.healthCached {
+				if completeObservation != nil {
+					s.persistWrite(ctx, func(ctx context.Context) error { return completeObservation(ctx, rel) })
+				} else if title != nil && s.observed != nil && vault.KeyOf(rel) == "" {
 					s.persistBookkeeping(ctx, func(ctx context.Context) { s.observed(ctx, title, rel) })
 				}
 			}
@@ -620,4 +633,19 @@ func (c *candidateChecks) close() {
 			p.consumed = true
 		}
 	}
+}
+
+// grabCandidate returns the same timed attempt to both the optimistic and
+// health-checked source paths. Callers still own the deadline and retries.
+func (s *Service) grabCandidate(ctx context.Context, rel core.Release) validation {
+	started := time.Now()
+	nzb, err := s.fetchPlaybackCandidate(ctx, rel)
+	return validation{rel: rel, nzb: nzb, err: err, fetchDuration: time.Since(started)}
+}
+
+func (s *Service) learnGrabbedContent(ctx context.Context, key core.RatingKey, rel core.Release, nzb []byte) (core.Release, []string) {
+	if len(nzb) > 0 {
+		rel.SourceHash = fmt.Sprintf("%x", sha256.Sum256(nzb))
+	}
+	return s.learnReleaseContent(ctx, key, rel, nzb)
 }

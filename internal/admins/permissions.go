@@ -50,7 +50,7 @@ var Catalog = []Group{
 		Routes: []string{"/server", "/notifications", "/maintenance", "/problems", "/cluster"}},
 	{Key: "logs", Permissions: []string{"logs.view"},
 		Segments: []string{"logs", "audit-log", "support", "traces"},
-		Routes:   []string{"/problems/logs", "/maintenance/audit-log"}},
+		Routes:   []string{"/problems/logs", "/problems/audit-log"}},
 	{Key: "admins", Permissions: []string{"admins.manage"},
 		Segments: []string{"admins"},
 		Routes:   []string{"/viewers/admins"}},
@@ -63,7 +63,7 @@ const (
 
 // These areas can expose credentials or change how the server authenticates,
 // executes code, or stores data.
-var ownerAreas = strings.Fields("auth me setup identities password owner config test outbound maintenance updates backups restore cluster migration adoption plugins-setup plugin-tests flows agent mcp llm proposals actions arr-integrations debrid mdblist simkl support traces notifications web-player auth-lockouts owner-api console-credentials addon-relay invite access indexer-sites sources credentials plex-auth owner-tokens plex-servers")
+var ownerAreas = strings.Fields("auth me setup identities password owner config test outbound maintenance updates backups restore cluster database migration adoption plugins-setup plugin-tests flows agent mcp llm proposals actions arr-integrations debrid mdblist simkl support traces notifications web-player auth-lockouts owner-api owner-api-tokens console-credentials addon-relay invite access indexer-sites sources credentials plex-auth owner-tokens plex-servers viewer-groups profile-photo")
 
 var readPosts = map[string]bool{
 	"/api/collections/list":                          true,
@@ -128,6 +128,8 @@ func Permission(method, pattern string) string {
 		return OwnerOnly
 	}
 	switch area {
+	case "openapi.json":
+		return OwnerOnly
 	case "playback":
 		if tail == "prowlarr" || strings.HasPrefix(tail, "prowlarr/") {
 			return OwnerOnly
@@ -167,7 +169,7 @@ func Permission(method, pattern string) string {
 			return ConsoleRead
 		}
 		return OwnerOnly
-	case "bootstrap", "health", "startup-status", "dashboard", "season":
+	case "bootstrap", "health", "ready", "startup-status", "dashboard", "season":
 		if read && tail == "" {
 			return ConsoleRead
 		}
@@ -206,7 +208,7 @@ func Permission(method, pattern string) string {
 	case "viewers", "users", "vela":
 		for _, part := range strings.Split(tail, "/") {
 			switch part {
-			case "apps", "settings", "api-keys", "password", "invite", "identities",
+			case "apps", "settings", "api-keys", "password", "profile-pin", "profile", "history", "invite", "identities",
 				"xtream", "dlna", "local", "trakt", "plex-watch", "merge", "import-plex", "match-plex", "skins", "sign-in-providers", "directory-account", "contact-info":
 				return OwnerOnly
 			}

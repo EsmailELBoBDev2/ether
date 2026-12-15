@@ -18,10 +18,12 @@ const playCapsTTL = 7 * 24 * time.Hour
 const maxRememberedPlayCaps = 4096
 
 type rememberedPlayCaps struct {
-	failedVideo map[string]startupVideoFailure
-	caps        core.ClientCaps
-	at          time.Time
-	stored      time.Time // when this declaration was last written to the database
+	failedVideo     map[string]startupVideoFailure
+	failureIdentity string
+	changed         time.Time
+	caps            core.ClientCaps
+	at              time.Time
+	stored          time.Time // when this declaration was last written to the database
 }
 
 var _ frontend.DetailWarmer = (*Broker)(nil)
@@ -33,7 +35,6 @@ func (b *Broker) playCaps(v *core.Viewer, protocol frontend.Protocol, device cor
 	caps = copyRequest(frontend.PlanRequest{Caps: caps}).Caps
 	caps.Protocol = protocol
 	caps.ClientID = clientKey(protocol, device)
-	applySubtitleProfiles(&caps)
 	// Source ranking and the no-encode preflight must see the same range
 	// declaration that delivery negotiation will use after probing.
 	if protocol == "jellyfin" || protocol == "emby" {
@@ -77,6 +78,9 @@ func capsWiden(next, prev core.ClientCaps) bool {
 	if (next.HDR10 && !prev.HDR10) || (next.DolbyVision && !prev.DolbyVision) {
 		return true
 	}
+	if next.OriginalPlayback.Valid() && !reflect.DeepEqual(next.OriginalPlayback, prev.OriginalPlayback) {
+		return true
+	}
 	if len(prev.VideoCodecs) > 0 {
 		if len(next.VideoCodecs) == 0 {
 			return true
@@ -105,10 +109,22 @@ func (b *Broker) rememberPlayCaps(ctx context.Context, viewer *core.Viewer, prot
 	b.storePlayCaps(ctx, viewer.ID, protocol, device.ID, caps)
 }
 
+// A new app version can arrive on a play without a fresh profile declaration.
+func (b *Broker) refreshStartupClientVersion(ctx context.Context, viewer int64, protocol frontend.Protocol, device, version string) {
+	if device == "" || len(device) > 1024 {
+		return
+	}
+	if caps, ok := b.rememberedPlayCaps(ctx, viewer, protocol, device); ok && caps.Version != version {
+		caps.Version = version
+		b.storePlayCaps(ctx, viewer, protocol, device, caps)
+	}
+}
+
 // storePlayCaps remembers a declaration and writes it to the database when
 // it changed or its stored time is older than playCapsRewrite.
 func (b *Broker) storePlayCaps(ctx context.Context, viewer int64, protocol frontend.Protocol, device string, caps core.ClientCaps) {
 	caps = copyRequest(frontend.PlanRequest{Caps: caps}).Caps
+	identity := startupCapsIdentity(caps)
 	now := b.deps.Now()
 	key := deviceKey{viewer: viewer, protocol: protocol, device: device}
 	b.mu.Lock()
@@ -127,11 +143,17 @@ func (b *Broker) storePlayCaps(ctx context.Context, viewer int64, protocol front
 		delete(b.playCapsByDevice, oldest)
 	}
 	stored := prev.stored
-	write := !had || stored.IsZero() || now.Sub(stored) >= playCapsRewrite || !reflect.DeepEqual(prev.caps, caps)
+	write := !had || stored.IsZero() || now.Sub(stored) >= playCapsRewrite ||
+		prev.failureIdentity != identity || !reflect.DeepEqual(prev.caps, caps)
 	if write {
 		stored = now
 	}
-	b.playCapsByDevice[key] = rememberedPlayCaps{caps: caps, at: now, stored: stored, failedVideo: prev.failedVideo}
+	if prev.failureIdentity != identity {
+		prev.failedVideo = nil
+		prev.changed = now
+	}
+	b.playCapsByDevice[key] = rememberedPlayCaps{caps: caps, at: now, stored: stored,
+		failedVideo: prev.failedVideo, failureIdentity: identity, changed: prev.changed}
 	b.mu.Unlock()
 	if write {
 		b.persistPlayCaps(ctx, key, caps, now)
@@ -215,6 +237,9 @@ func (b *Broker) WarmDetail(ctx context.Context, req frontend.PlanRequest) bool 
 	}
 	if req.Intent.DeclaredCaps {
 		b.rememberPlayCaps(ctx, v, req.Protocol, req.Device, req.Item, declared)
+	}
+	if b.deps.VersionDiscoveryOnPlay != nil && b.deps.VersionDiscoveryOnPlay(ctx, req.Protocol, v, title) {
+		return false
 	}
 	caps := b.playCaps(v, req.Protocol, req.Device, declared)
 	if exact {

@@ -35,6 +35,21 @@ export function checksumMismatchSummary(reason: string): string {
 type DecisionClause = { text: string; generic?: boolean; unknown?: boolean; canceled?: boolean };
 
 function classifyDecisionClause(line: string): DecisionClause {
+  if (line === "No copy is ready to play.") {
+    return { text: t("No copy is ready to play.") };
+  }
+  if (
+    line === "No matching copy was found." ||
+    line === "selected version does not match this title"
+  ) {
+    return { text: t("No matching copy was found.") };
+  }
+  if (
+    line.startsWith("A copy couldn't be checked in time.") ||
+    line.includes("deferred by Ether's account spacing")
+  ) {
+    return { text: t("A copy couldn't be checked in time.") };
+  }
   const fallback = qualityFallback(line);
   if (fallback !== line) return { text: fallback };
 

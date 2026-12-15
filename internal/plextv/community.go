@@ -320,7 +320,13 @@ func (c *CommunityClient) WatchlistPage(ctx context.Context, token, id, after st
 	}
 	var data struct {
 		User *struct {
-			Watchlist *CommunityPage `json:"watchlist"`
+			Watchlist *struct {
+				Nodes    []CommunityItem `json:"nodes"`
+				PageInfo struct {
+					HasNextPage *bool  `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+			} `json:"watchlist"`
 		} `json:"userV2"`
 	}
 	err := c.query(ctx, token, `query ($user: UserInput!, $first: PaginationInt!, $after: String) { userV2(user: $user) { ... on User { watchlist(first: $first, after: $after) { nodes { id title type } pageInfo { hasNextPage endCursor } } } } }`, map[string]any{"user": map[string]string{"id": id}, "first": first, "after": cursor}, &data)
@@ -330,5 +336,12 @@ func (c *CommunityClient) WatchlistPage(ctx context.Context, token, id, after st
 	if data.User == nil || data.User.Watchlist == nil || data.User.Watchlist.Nodes == nil {
 		return nil, errors.New("Plex community watchlist unavailable; check friend visibility")
 	}
-	return data.User.Watchlist, nil
+	wire := data.User.Watchlist
+	if wire.PageInfo.HasNextPage == nil {
+		return nil, errors.New("Plex community watchlist pagination is missing")
+	}
+	page := &CommunityPage{Nodes: wire.Nodes}
+	page.PageInfo.HasNextPage = *wire.PageInfo.HasNextPage
+	page.PageInfo.EndCursor = wire.PageInfo.EndCursor
+	return page, nil
 }

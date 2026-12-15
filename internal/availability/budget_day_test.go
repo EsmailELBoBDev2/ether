@@ -160,9 +160,8 @@ func TestPluginCheckRefundReturnsToTheAdmittedDay(t *testing.T) {
 	}
 }
 
-// The plugin hook does not charge bytes when CheckBytes is 0, yet its settle
-// still returns bytes to the current day. That is unchanged here.
-func TestPluginSettleWithoutByteChargeKeepsCurrentDayRefund(t *testing.T) {
+// An uncharged plugin reservation leaves earlier byte usage intact.
+func TestPluginSettleWithoutByteChargePreservesCurrentDayUsage(t *testing.T) {
 	x, _ := midnightFixture(t)
 	x.c.Availability.PluginUsenetChecks = 2
 	if err := x.s.spend(t.Context(), "bytes", 500, 1000); err != nil {
@@ -174,8 +173,8 @@ func TestPluginSettleWithoutByteChargeKeepsCurrentDayRefund(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustReserve(t, pctx, 100)(0)
-	if got := dayUsed(t, x.s, day1, "bytes"); got != 400 {
-		t.Fatalf("%s=%d, want 400", day1, got)
+	if got := dayUsed(t, x.s, day1, "bytes"); got != 500 {
+		t.Fatalf("%s=%d, want 500", day1, got)
 	}
 }
 

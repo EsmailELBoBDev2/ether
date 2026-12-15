@@ -195,6 +195,9 @@ func (s *httpSession) SwapInput(ctx context.Context, inputURL string, info core.
 		s.spool = nil
 	}
 	s.closeProgressiveMuxesLocked()
+	if s.req.InputURL != inputURL {
+		s.req.ReleaseID = core.ReplacementRelease(ctx)
+	}
 	s.req.InputURL = inputURL
 	s.req.Info = info
 	s.req.StartOffset = at
@@ -649,10 +652,30 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.proc.Stop()
 		s.proc = nil
 	}
-	probe := runSpec{LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Protocol: core.ProtocolHTTP}
+	probe := runSpec{LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Protocol: core.ProtocolHTTP, Features: s.hardware().feat}
 	lease := s.req.InputLease
+	source := s.req.ReleaseID
 	s.mu.Unlock()
 	root := s.hardware()
+	if probe.embeddedTextBurn() != nil {
+		work, err := s.life.reserve(1)
+		if err == nil {
+			func() {
+				defer work[0].finish()
+				preloadCtx, cancel := cancelOnStop(r.Context(), s.life.cancel)
+				defer cancel()
+				probe.InputScopeHeaders, err = encoderScopeHeaders(lease, probe.Input)
+				if err == nil {
+					err = s.m.prepareTextBurn(preloadCtx, &probe, root.ffmpeg, s.dir, source, s.m.opts.stallTimeout)
+				}
+			}()
+		}
+		if err != nil {
+			s.log.Warn("http subtitles", "err", redactScopedCommandError(err, probe))
+			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	if needsCopyKeyframe(probe) {
 		if scope, err := encoderScopeHeaders(lease, probe.Input); err == nil {
 			probe.InputScopeHeaders = scope
@@ -673,6 +696,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			accel = core.HWAccel{Name: AccelNone}
 		}
 		spec := runSpec{SoftwareDecode: s.softwareDecode, SilenceAudio: silenceAudio, LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Accel: accel, Features: hw.feat, Protocol: core.ProtocolHTTP, InputTimeout: s.m.opts.stallTimeout}
+		spec.TextBurnPath, spec.TextBurnFonts, spec.SubtitleDir = probe.TextBurnPath, probe.TextBurnFonts, s.dir
 		spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
 		scopeHeaders, err := encoderScopeHeaders(s.req.InputLease, s.req.InputURL)
 		if err != nil {
@@ -695,6 +719,13 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				spec.Features.softwareToneMapOnly = true
 			}
 		}
+		if s.m.opts.hardwareOnly && spec.Decision.EncodesVideo(spec.Info) {
+			if _, hwEnc := spec.videoEncoder(); !hwEnc {
+				s.mu.Unlock()
+				http.Error(w, "hardware video encoder required", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		finishTone := s.m.admitVAAPIToneFor(hw, &spec, s.id)
 		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
 			s.mu.Unlock()
@@ -702,33 +733,33 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
 			return
 		}
-		if spec.Features.softwareToneMapOnly {
-			if err := graphFailure(spec); err != nil {
-				s.mu.Unlock()
-				http.Error(w, "transcode failed", http.StatusServiceUnavailable)
-				return
-			}
-		}
 		pr, pw := io.Pipe()
 		stderr := newTailBuffer(40)
 		corruption := newDecodeCorruption()
 		var hwDecode bool
 		var hardwareInit hardwareInitCheck
 		start := func(spec runSpec) (Process, error) {
+			if err := graphFailure(spec); err != nil {
+				return nil, err
+			}
 			args := buildArgs(spec)
 			hwDecode = hasHardwareDecode(args)
 			hardwareInit = hardwareInitCheckFor(args)
 			hardwareInit.device = hardwareInit.device || spec.usesHardwarePipeline()
-			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, &lineWriter{fn: func(line string) {
+			stderrLines := &lineWriter{fn: func(line string) {
 				stderr.add(line)
 				if hwDecode {
 					corruption.observe(redactRTXLine(line, spec.Input, spec.commandHeaders()))
 				}
-			}})}
+			}}
+			cmd := Command{Path: hw.ffmpeg, Args: args, Stdout: pw, Stderr: spec.Features.vaapiVulkan.watch(args, stderrLines)}
 			// Progressive encodes use normal priority. The output pipe
 			// backpressures them when the client has enough media.
 			cmd.hardwareLoad, cmd.hardwareDevice, cmd.hardwareTry = spec.hardwareLoad(), spec.Accel.Device, true
-			cmd.hardwareRejectedParameters = func() bool { return safeHardwareParameterRetry(spec, stderr.String()) }
+			cmd.hardwareRejectedParameters = func() bool {
+				stderrLines.Flush()
+				return skipHardwareCooldown(spec, stderr.String())
+			}
 			cmd.Background = !spec.LiveInput && !spec.Decision.EncodesVideo(spec.Info)
 			return startHardwareCommand(r.Context(), s.m.runner, cmd)
 		}
@@ -759,7 +790,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, errHardwareCapacity) {
 					busy[routeFor(spec.Accel)] = true
 				} else {
-					s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
+					s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
 				}
 			}
 			s.mu.Unlock()
@@ -864,11 +895,15 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		current := !s.closed && s.requestSeq == seq
 		streamFailed := current && r.Context().Err() == nil && !clientWriteFailed && (procErr != nil || copyErr != nil)
-		hardwareFailed := streamFailed && spec.usesHardwarePipeline() && procErr != nil && looksLikeEncoderFailure(stderr.String(), spec)
-		if streamFailed && procErr != nil && hardwareInit.failed(stderr.String()) {
+		diagnostics := stderr.String()
+		outputFailed := procErr != nil && outputWriteFailure(diagnostics)
+		hardwareFailed := streamFailed && spec.usesHardwarePipeline() && procErr != nil && looksLikeEncoderFailure(diagnostics, spec)
+		if outputFailed {
+			s.log.Warn("could not write stream output", "err", procErr)
+		} else if streamFailed && procErr != nil && hardwareInit.failed(diagnostics) {
 			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
 			if spec.usesHardwarePipeline() {
-				s.gpuFailover.reject(spec.Accel, "hardware device failed")
+				s.gpuFailover.rejectFor(s.m, spec.Accel, "hardware device failed")
 				s.gpuFailover.softwareToneOnly = true
 			} else {
 				s.forceCPU = true
@@ -891,7 +926,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			s.log.Warn("progressive hardware decode failed; retrying with software decode", "hwaccel", spec.Accel.Name)
 		} else if hardwareFailed {
-			s.gpuFailover.reject(spec.Accel, "hardware video processing failed")
+			s.gpuFailover.rejectFor(s.m, spec.Accel, "hardware video processing failed")
 		}
 		s.lastAccess = s.m.now()
 		if s.proc == proc {
@@ -915,6 +950,9 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Context().Err() != nil || !current {
 			return
+		}
+		if outputFailed {
+			break
 		}
 		if attempt == 0 || hardwareFailed {
 			if spec.LiveInput && procErr != nil && missingLiveAudio(spec, stderr.String()) {

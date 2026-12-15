@@ -180,8 +180,9 @@ func TestCancelledFirstViewerDoesNotKillJoinedSecondViewer(t *testing.T) {
 
 			title := matrixTitle()
 			req := searchRequestFor(title)
-			ctx1, cancel1 := context.WithCancel(core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback))
-			ctx2 := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			ctx := core.WithIndexerPurpose(t.Context(), core.IndexerPurposePlayback)
+			ctx1, cancel1 := context.WithCancel(core.WithPlaybackProbe(ctx))
+			ctx2 := core.WithExplicitPlay(ctx)
 
 			prep1 := newSearchPreparation(ctx1, svc, core.ResolveRequest{Title: title, Client: appleTVCaps()}, req, core.QualityProfile{}, "", false)
 			prep1.shareSearch = true
@@ -196,6 +197,9 @@ func TestCancelledFirstViewerDoesNotKillJoinedSecondViewer(t *testing.T) {
 				err1 <- err
 			}()
 			searchCtx := <-idx.started
+			if core.ExplicitPlay(searchCtx) {
+				t.Fatal("metadata search started with explicit Play priority")
+			}
 
 			type res2 struct {
 				n   int
@@ -207,6 +211,9 @@ func TestCancelledFirstViewerDoesNotKillJoinedSecondViewer(t *testing.T) {
 				out2 <- res2{len(r), err}
 			}()
 			synctest.Wait()
+			if got := idx.searches.Load(); got != 1 || !core.ExplicitPlay(searchCtx) {
+				t.Fatalf("Play searched %d times or did not promote the shared search", got)
+			}
 
 			cancel1()
 			synctest.Wait()

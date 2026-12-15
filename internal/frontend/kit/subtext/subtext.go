@@ -15,21 +15,16 @@ import (
 type Cue struct {
 	Start, End time.Duration
 	Text       string
-}
-
-// AcceptsUploadFormat is the Plex Web upload format check: case-sensitive
-// on the wire. PMS accepts srt/ass/ssa/smi/txt/psb; Ether also accepts vtt.
-func AcceptsUploadFormat(format string) bool {
-	switch format {
-	case "srt", "vtt", "ass", "ssa", "smi", "txt", "psb":
-		return true
-	}
-	return false
+	SourceID   string `json:",omitempty"` // Optional identity of the authored event.
+	ASSStyle   string `json:",omitempty"` // ASS styling that is not represented in Text.
 }
 
 var (
-	srtTimeRe = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})`)
-	vttTimeRe = regexp.MustCompile(`(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{1,3})`)
+	srtTimeRe = regexp.MustCompile(`^[ \t]*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})(?:[ \t]|$)`)
+	// Speech providers can omit the hours and fraction. Bound the numeric
+	// fields before converting them to durations.
+	vttStamp  = `(?:(\d{1,6}):)?(\d{1,6}):(\d{1,2})(?:[,.](\d+))?`
+	vttTimeRe = regexp.MustCompile(`^[ \t]*` + vttStamp + `[ \t]*-->[ \t]*` + vttStamp + `(?:[ \t].*)?$`)
 	tagRe     = regexp.MustCompile(`\{\\[^}]*\}`)
 	// blankLineRe matches the horizontal whitespace of a whitespace-only line.
 	blankLineRe = regexp.MustCompile(`(?m)^[ \t\x{00a0}\x{feff}]+$`)
@@ -37,7 +32,7 @@ var (
 	entityRe    = regexp.MustCompile(`^&(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);`)
 	// cueTimestampRe matches a WebVTT timestamp tag inside cue text
 	// (<00:00:01.000>), used for karaoke-style progressive reveal.
-	cueTimestampRe = regexp.MustCompile(`<(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3}>`)
+	cueTimestampRe = regexp.MustCompile(`<(?:\d+:)?\d{2}:\d{2}[.,]\d{1,3}>`)
 	// rubyNoteRe matches a ruby annotation (<rt>…</rt>) or its parenthesis
 	// fallback (<rp>…</rp>), contents included: the annotation is a reading
 	// aid for the base text, not dialogue.
@@ -126,57 +121,105 @@ func HasForeignTags(text, format string) bool {
 	return false
 }
 
-func ts(h, m, s, ms string) time.Duration {
-	hi, _ := strconv.Atoi(h)
-	mi, _ := strconv.Atoi(m)
-	si, _ := strconv.Atoi(s)
-	for len(ms) < 3 {
-		ms += "0"
+func durationAt(hours int64, remainder time.Duration) time.Duration {
+	if hours < 0 || hours > (math.MaxInt64-int64(remainder))/int64(time.Hour) {
+		return -1
 	}
-	msi, _ := strconv.Atoi(ms[:3])
-	return time.Duration(hi)*time.Hour + time.Duration(mi)*time.Minute + time.Duration(si)*time.Second + time.Duration(msi)*time.Millisecond
+	return time.Duration(hours)*time.Hour + remainder
+}
+
+func ts(h, m, s, ms string) time.Duration {
+	var hours int64
+	if h != "" {
+		var err error
+		hours, err = strconv.ParseInt(h, 10, 64)
+		if err != nil {
+			return -1
+		}
+	}
+	minutes, _ := strconv.Atoi(m)
+	seconds, _ := strconv.Atoi(s)
+	ms = ms[:min(len(ms), 3)]
+	millis, _ := strconv.Atoi((ms + "000")[:3])
+	return durationAt(hours, time.Duration(minutes)*time.Minute+time.Duration(seconds)*time.Second+time.Duration(millis)*time.Millisecond)
+}
+
+func firstWord(line string) string {
+	word, _, _ := strings.Cut(strings.ReplaceAll(line, "\t", " "), " ")
+	return word
+}
+
+func hasVTTHeader(text string) bool {
+	line, _, _ := strings.Cut(text, "\n")
+	return firstWord(line) == "WEBVTT"
 }
 
 // ParseCues parses SRT or WebVTT text (already UTF-8) into cues.
 func ParseCues(text string) ([]Cue, error) {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	// A separator line holding only spaces/tabs still ends a cue; without
-	// this the next cue's number and timing would be read as body text.
+	return requireCues(ParseCueDocument(text))
+}
+
+// ParseCueDocument parses SRT or WebVTT. A WebVTT document with a valid
+// header and no cue blocks returns no cues and no error.
+func ParseCueDocument(text string) ([]Cue, error) {
+	text = normalizeText(text)
+	if hasVTTHeader(text) {
+		return parseTimedBlocks(text, vttTimeRe, true)
+	}
+	return parseSRT(text)
+}
+
+func requireCues(cues []Cue, err error) ([]Cue, error) {
+	if err == nil && len(cues) == 0 {
+		return nil, errNoCues
+	}
+	return cues, err
+}
+
+func parseVTT(text string) ([]Cue, error) {
+	return requireCues(parseTimedBlocks(text, vttTimeRe, true))
+}
+
+func parseSRT(text string) ([]Cue, error) { return parseTimedBlocks(text, srtTimeRe, false) }
+
+func parseTimedBlocks(text string, timing *regexp.Regexp, isVTT bool) ([]Cue, error) {
+	// Whitespace-only separators still end a cue.
 	text = blankLineRe.ReplaceAllString(text, "")
-	text = strings.TrimPrefix(text, "\ufeff")
-	isVTT := strings.HasPrefix(strings.TrimSpace(text), "WEBVTT")
-	blocks := strings.Split(text, "\n\n")
-	var cues []Cue
-	for _, blk := range blocks {
-		lines := strings.Split(strings.Trim(blk, "\n"), "\n")
-		timeIdx := -1
-		var start, end time.Duration
-		if isVTT {
-			head, _, _ := strings.Cut(strings.ReplaceAll(lines[0], "\t", " "), " ")
-			switch head {
-			case "WEBVTT", "NOTE", "STYLE", "REGION":
-				continue
-			}
-			if m := vttTimeRe.FindStringSubmatch(lines[0]); m != nil {
-				start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), 0
-			} else if len(lines) > 1 && !strings.Contains(lines[0], "-->") {
-				if m := vttTimeRe.FindStringSubmatch(lines[1]); m != nil {
-					start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), 1
-				}
-			}
-		} else {
-			for i, ln := range lines {
-				if m := srtTimeRe.FindStringSubmatch(ln); m != nil {
-					start, end, timeIdx = ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8]), i
-					break
-				}
-			}
+	emptyVTT := false
+	if isVTT {
+		header, rest, _ := strings.Cut(text, "\n\n")
+		if firstWord(header) == "WEBVTT" && !strings.Contains(header, "\n") && !strings.Contains(header, "-->") {
+			emptyVTT = true
+			text = rest
 		}
-		if timeIdx < 0 || timeIdx+1 >= len(lines) {
+	}
+	var cues []Cue
+	for block := range strings.SplitSeq(text, "\n\n") {
+		line, rest, _ := strings.Cut(strings.Trim(block, "\n"), "\n")
+		if line == "" {
 			continue
 		}
-		body := strings.TrimSpace(CleanCueText(strings.Join(lines[timeIdx+1:], "\n")))
-		if body == "" || end <= start {
+		if isVTT {
+			switch firstWord(line) {
+			case "WEBVTT":
+				emptyVTT = false
+				continue
+			case "NOTE", "STYLE", "REGION":
+				continue
+			}
+			emptyVTT = false
+		}
+		// A cue may have an identifier before its timing line.
+		if !strings.Contains(line, "-->") {
+			line, rest, _ = strings.Cut(rest, "\n")
+		}
+		m := timing.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		start, end := ts(m[1], m[2], m[3], m[4]), ts(m[5], m[6], m[7], m[8])
+		body := strings.TrimSpace(CleanCueText(rest))
+		if body == "" || start < 0 || end <= start {
 			continue
 		}
 		// A cue left holding only markup (e.g. an empty <c.…> span) has
@@ -187,8 +230,8 @@ func ParseCues(text string) ([]Cue, error) {
 		}
 		cues = append(cues, Cue{Start: start, End: end, Text: body})
 	}
-	if len(cues) == 0 {
-		return nil, fmt.Errorf("no subtitle cues found")
+	if len(cues) == 0 && !emptyVTT {
+		return nil, errNoCues
 	}
 	return cues, nil
 }
@@ -290,7 +333,7 @@ func RenderVTTBounded(cues []Cue, maxBytes int) (string, bool) {
 	sb.WriteString(header)
 	for _, c := range cues {
 		start, end := formatTS(c.Start, '.'), formatTS(c.End, '.')
-		text := framedCueText(vttText(c.Text))
+		text := framedCueText(vttText(strings.ToValidUTF8(c.Text, "\uFFFD")))
 		if len(start)+len(end)+len(text)+len(" --> \n\n\n") > maxBytes-sb.Len() {
 			return "", false
 		}

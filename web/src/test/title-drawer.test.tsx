@@ -38,7 +38,9 @@ const schedule = {
   ],
 };
 
-function respond(_method: string, path: string) {
+function respond(_method: string, path: string, _body: unknown, query: URLSearchParams) {
+  if (path.startsWith("/availability/title/") && query.get("view") === "spending")
+    return { entries: [], more: false };
   if (path === "/catalog/browse") return { items: [show, movie], total: 2 };
   if (path === `/catalog/title/${show.key}`)
     return { ...show, status: "Returning Series", seasonCount: 2, episodeCount: 13 };
@@ -65,12 +67,12 @@ describe("Catalog title drawer", () => {
     const { fake } = renderAppWith(`/catalog?title=${show.key}`, respond);
     const drawer = await screen.findByRole("dialog", { name: "Harbor Lights" });
     const tabs = within(drawer).getByRole("tablist", { name: "Title sections" });
+    expect(await within(drawer).findByText("Next episode")).toBeInTheDocument();
     expect(
       within(tabs)
         .getAllByRole("tab")
         .map((t) => t.textContent),
     ).toEqual(["Overview", "Episodes", "Calendar", "Availability"]);
-    expect(await within(drawer).findByText("Next episode")).toBeInTheDocument();
     expect(within(drawer).getByText("S2 · E3 · Part 3")).toBeInTheDocument();
     // Future synopses stay hidden on the overview.
     expect(within(drawer).queryByText("A secret future synopsis")).not.toBeInTheDocument();
@@ -106,15 +108,15 @@ describe("Catalog title drawer", () => {
     renderAppWith(`/catalog?title=${movie.key}`, respond);
     const drawer = await screen.findByRole("dialog", { name: "Glass Orchard" });
     const tabs = within(drawer).getByRole("tablist", { name: "Title sections" });
+    const dates = await within(drawer).findByRole("region", { name: "Release dates" });
+    await waitFor(() =>
+      expect(within(dates).getByText("At home").parentElement).toHaveTextContent("Feb 14"),
+    );
     expect(
       within(tabs)
         .getAllByRole("tab")
         .map((t) => t.textContent),
     ).toEqual(["Overview", "Releases", "Availability"]);
-    const dates = await within(drawer).findByRole("region", { name: "Release dates" });
-    await waitFor(() =>
-      expect(within(dates).getByText("At home").parentElement).toHaveTextContent("Feb 14"),
-    );
     fireEvent.click(within(tabs).getByRole("tab", { name: "Releases" }));
     expect(await within(drawer).findByText("PG-13")).toBeInTheDocument();
     // The owner's region first; the French premiere only under all countries.
@@ -122,6 +124,62 @@ describe("Catalog title drawer", () => {
     expect(within(drawer).getByText("Today")).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole("radio", { name: /All countries/ }));
     await waitFor(() => expect(within(drawer).getByText(/Cannes/)).toBeInTheDocument());
+  });
+
+  it("shows recorded spending and loads older entries for the same title", async () => {
+    const path = `/availability/title/${movie.key}`;
+    const recent = {
+      id: "recent",
+      started: 1_790_000_000,
+      kind: "search",
+      release: "Glass.Orchard.Recent",
+      result: "found",
+      costs: [],
+    };
+    const older = {
+      ...recent,
+      id: "older",
+      started: recent.started - 60,
+      release: "Glass.Orchard.Older",
+    };
+    const { fake } = renderAppWith(
+      `/catalog?title=${movie.key}`,
+      (method, request, body, query) => {
+        if (request === path && query.get("view") === "spending")
+          return query.get("beforeId") === recent.id
+            ? { entries: [older], more: false }
+            : { entries: [recent], more: true };
+        return respond(method, request, body, query);
+      },
+    );
+
+    const drawer = within(await screen.findByRole("dialog", { name: "Glass Orchard" }));
+    fireEvent.click(await drawer.findByRole("tab", { name: "Spending history" }));
+    expect(drawer.getByText(recent.release)).toBeInTheDocument();
+    expect(calls(fake, "GET", `${path}?view=spending`)).toHaveLength(1);
+
+    fireEvent.click(await drawer.findByRole("button", { name: "Load more" }));
+    expect(await drawer.findByText(older.release)).toBeInTheDocument();
+    expect(drawer.getByText(recent.release)).toBeInTheDocument();
+    expect(
+      calls(fake, "GET", `${path}?view=spending&before=${recent.started}&beforeId=${recent.id}`),
+    ).toHaveLength(1);
+    expect(drawer.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
+  it("keeps both spending pages and removes Load more when history runs out", async () => {
+    const { fake } = renderAppWith("/catalog?title=1000001", () => undefined);
+    const drawer = within(await screen.findByRole("dialog", { name: "Midnight Verdict" }));
+    fireEvent.click(await drawer.findByRole("tab", { name: "Spending history" }));
+    const history = within(drawer.getByRole("region", { name: "Spending history" }));
+    const loadMore = await drawer.findByRole("button", { name: "Load more" });
+    expect(history.getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(loadMore);
+    await waitFor(() => expect(history.getAllByRole("listitem")).toHaveLength(3));
+    expect(drawer.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    const requests = calls(fake, "GET", "/availability/title/1000001?view=spending");
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.path).toMatch(/&before=\d+&beforeId=cache-1$/);
   });
 
   it("uploads a manual NZB on a movie title page and surfaces it in Availability", async () => {

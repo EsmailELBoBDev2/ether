@@ -81,7 +81,16 @@ func (c *Catalog) stepAsideAiredEpisodes(ctx context.Context, shows []core.Ratin
 					airTS = date.Unix()
 				}
 			}
-			recordStepAsideAir(out, sk, core.RatingKey(epKey), core.EpisodeCoordinate{Season: season, Episode: episode}, airTS, now)
+			key := core.RatingKey(epKey)
+			if season == 0 && !summaryTotal {
+				schedule := out[sk]
+				if schedule.Specials == nil {
+					schedule.Specials = make(map[core.RatingKey]struct{})
+				}
+				schedule.Specials[key] = struct{}{}
+				out[sk] = schedule
+			}
+			recordStepAsideAir(out, sk, key, core.EpisodeCoordinate{Season: season, Episode: episode}, airTS, now)
 		}
 		err = rows.Err()
 		rows.Close()
@@ -103,8 +112,8 @@ func (c *Catalog) stepAsideAiredEpisodes(ctx context.Context, shows []core.Ratin
 			continue
 		}
 		stored := map[[2]int64]bool{}
-		rows, err = c.db.QueryContext(ctx, `SELECT DISTINCT show_key, season FROM catalog_titles
-WHERE `+airedTypeColumn(c.db)+`='episode' AND key<5000000000000000 AND show_key IN (`+placeholders(len(keyArgs))+`)`, keyArgs...)
+		rows, err = c.db.QueryContext(ctx, `SELECT DISTINCT show_key, season FROM catalog_titles`+c.indexedBy("catalog_titles_show")+`
+WHERE type='episode' AND key<5000000000000000 AND show_key IN (`+placeholders(len(keyArgs))+`)`, keyArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -121,8 +130,8 @@ WHERE `+airedTypeColumn(c.db)+`='episode' AND key<5000000000000000 AND show_key 
 		if err != nil {
 			return nil, err
 		}
-		rows, err = c.db.QueryContext(ctx, `SELECT show_key, season, child_count, release_known, released_ts FROM catalog_titles
-WHERE `+airedTypeColumn(c.db)+`='season' AND key<3900000000000000 AND show_key IN (`+placeholders(len(keyArgs))+`)`, keyArgs...)
+		rows, err = c.db.QueryContext(ctx, `SELECT show_key, season, child_count, release_known, released_ts FROM catalog_titles`+c.indexedBy("catalog_titles_show_seasons")+`
+WHERE type='season' AND key<3900000000000000 AND show_key IN (`+placeholders(len(keyArgs))+`)`, keyArgs...)
 		if err != nil {
 			return nil, err
 		}

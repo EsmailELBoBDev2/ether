@@ -2,6 +2,7 @@ package localmedia
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 
@@ -53,6 +54,26 @@ func NewProbe(info core.MediaInfo) Probe {
 		}
 	}
 	return p
+}
+
+// probeResolution records the first video stream's nominal tier.
+func probeResolution(raw string) int {
+	p, ok := ParseProbe(raw)
+	if !ok {
+		return 0
+	}
+	v := p.Info.Video()
+	if v == nil {
+		return 0
+	}
+	switch {
+	case v.Width >= 7680 || v.Height >= 4320:
+		return 4320
+	case v.Width == 2048 && v.Height == 858, v.Width == 2560 && v.Height == 1376:
+		return 1440
+	default:
+		return core.ResolutionTier(v.Width, v.Height)
+	}
 }
 
 // Marshal renders the probe for SetProbe.
@@ -133,8 +154,8 @@ func (p Probe) ApplyTo(info *core.ReleaseInfo) {
 		return
 	}
 	if v := p.Info.Video(); v != nil {
-		if v.Height > 0 {
-			info.Height = v.Height
+		if tier := core.ResolutionTier(v.Width, v.Height); tier > 0 {
+			info.Height = tier
 		}
 		if v.Codec != "" {
 			info.VideoCodec = v.Codec
@@ -238,6 +259,14 @@ func (s *Service) FileProbe(ctx context.Context, fileID int64) (Probe, bool, err
 // MediaInfoOf returns a file's probed MediaInfo for frontend media
 // info, ok=false when the file has not been probed.
 func (s *Service) MediaInfoOf(ctx context.Context, fileID int64) (core.MediaInfo, bool, error) {
+	stack, err := s.stackManifest(ctx, fileID)
+	if err != nil {
+		return core.MediaInfo{}, false, err
+	}
+	if len(stack.members) > 0 {
+		info, ok := stack.mediaInfo()
+		return info, ok, nil
+	}
 	f, err := s.GetFile(ctx, fileID)
 	if err != nil {
 		return core.MediaInfo{}, false, err
@@ -246,12 +275,14 @@ func (s *Service) MediaInfoOf(ctx context.Context, fileID int64) (core.MediaInfo
 	if !ok {
 		return core.MediaInfo{}, false, nil
 	}
-	return p.ClientMediaInfo(f.Size), true, nil
+	info := p.ClientMediaInfo(f.Size)
+	info.UnmappedEpisodeTimeline = len(f.Episodes) > 1
+	return info, true, nil
 }
 
 // ReleaseMediaInfo returns the stored MediaInfo for a native local-file
 // release ("local-file:<id>"), ok=false when rel is not a local file or has no
-// stored probe. One primary-key read, zero ffprobe calls.
+// stored probe. Reads indexed metadata only.
 func (s *Service) ReleaseMediaInfo(ctx context.Context, rel core.Release) (core.MediaInfo, bool) {
 	if s == nil {
 		return core.MediaInfo{}, false
@@ -380,8 +411,8 @@ func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage,
 		}
 		set = "probe_failed=1"
 	} else {
-		set = "probe=?, probe_failed=0, personal_runtime=?"
-		args = append(args, string(raw), int64(probeDuration(string(raw))))
+		set = "probe=?, probe_failed=0, personal_runtime=?, video_resolution=?"
+		args = append(args, string(raw), int64(probeDuration(string(raw))), probeResolution(string(raw)))
 	}
 	args = append(args, s.now().Unix(), f.Probe, b2i(f.probeFailed))
 	args = append(args, probeVersionArgs(f)...)
@@ -390,11 +421,28 @@ func (s *Service) persistProbe(ctx context.Context, f File, raw json.RawMessage,
 	if background {
 		q += ` AND match_source<>'arr'`
 	}
-	result, err := s.db.ExecContext(ctx, q, args...)
+	exec := s.db.ExecContext
+	var tx *sql.Tx
+	if scanEpoch(ctx) != 0 {
+		var err error
+		tx, err = s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return probeCompletion{}, err
+		}
+		defer tx.Rollback()
+		if err := s.fenceScan(ctx, tx, f.RootID); err != nil {
+			return probeCompletion{}, err
+		}
+		exec = tx.ExecContext
+	}
+	result, err := exec(ctx, q, args...)
 	if err != nil {
 		return probeCompletion{}, err
 	}
 	n, err := result.RowsAffected()
+	if err == nil && tx != nil {
+		err = tx.Commit()
+	}
 	if err != nil || n == 0 {
 		return probeCompletion{}, err
 	}

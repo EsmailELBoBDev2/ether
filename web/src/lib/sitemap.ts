@@ -187,7 +187,7 @@ const PAGES = localized<PageDef[]>(() => [
         title: t("Debrid"),
         keywords: searchTerms(
           msg(
-            "real-debrid realdebrid torbox alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached",
+            "real-debrid realdebrid torbox torrin alldebrid premiumize debrid-link debridlink offcloud debridge torrent cached",
           ),
         ),
       },
@@ -478,6 +478,11 @@ const PAGES = localized<PageDef[]>(() => [
     keywords: searchTerms(msg("snapshot restore schedule")),
   },
   {
+    href: "/maintenance/database",
+    title: t("Database"),
+    sections: [],
+  },
+  {
     href: "/maintenance/updates",
     title: t("Updates"),
     sections: [],
@@ -513,7 +518,7 @@ const PAGES = localized<PageDef[]>(() => [
     sections: [],
   },
   {
-    href: "/maintenance/audit-log",
+    href: "/problems/audit-log",
     title: t("Audit log"),
     sections: [],
     keywords: searchTerms(msg("audit log history who changed what events blackbox")),

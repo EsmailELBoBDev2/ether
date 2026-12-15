@@ -292,6 +292,15 @@ func (l *dvrLibrary) project(ctx context.Context, change dvr.Projection) error {
 			return err
 		}
 	}
+	if !change.Deleted && kind == dvrTVKind && r.Programme.Episode > 0 && r.Programme.Season <= 0 {
+		// Older imports put numbered specials under the airing year.
+		legacy := r
+		legacy.Programme.Season, legacy.Programme.Episode = 0, 0
+		parents, _ := dvrLibraryItems([]dvr.Recording{legacy})
+		if err := l.pruneEmptyParents(ctx, parents); err != nil {
+			return err
+		}
+	}
 	if kind == dvrTVKind && r.Programme.ShowGUID != "" {
 		// Older versions grouped these episodes by title. Remove those
 		// parents once their last episode has moved to its GUID-based show.
@@ -347,44 +356,38 @@ func dvrLibraryItems(recs []dvr.Recording) (tv, movies []core.KindItem) {
 			continue
 		}
 		p := r.Programme
+		name := dvr.NameRecording(p)
 		hints, _ := json.Marshal(dvrHints{Path: r.Path, DurationSec: float64(r.DurationMS) / 1000})
 		released := p.Start.Unix()
-		if p.IsMovie() {
-			title := p.Title
+		playable := r.SizeBytes > 0 && r.DurationMS > 0
+		if name.Movie {
+			title := name.Title
 			if title == "" {
 				title = "Recording"
 			}
-			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: p.Year(), Released: released, Playable: true, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
+			movies = append(movies, core.KindItem{ID: "rec-" + r.ID, Level: "movie", Title: title, Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("poster", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
 			continue
 		}
-		show := p.Show()
-		if show == "" {
-			show = "Recording"
+		identity, hasGUID := p.ShowIdentity()
+		show := name.Title
+		if show == "Recording" && identity == "" {
+			identity = dvr.NormTitle(show) // Preserve the existing parent for untitled recordings.
 		}
-		showID := "show-" + dvrHash(dvr.NormTitle(show))
-		if p.ShowGUID != "" {
-			showID = "show-guid-" + dvrHash(p.ShowGUID)
+		showID := "show-" + dvrHash(identity)
+		if hasGUID {
+			showID = "show-guid-" + dvrHash(identity)
 		}
 		parentFields := dvrItemFields(0, p.Rating)
 		if !seenShow[showID] {
 			seenShow[showID] = true
 			shows = append(shows, core.KindItem{ID: showID, Level: "show", Title: show, Art: dvrArt("poster", p.Thumb), Fields: parentFields})
 		}
-		season := p.Season
-		if season <= 0 {
-			// Unnumbered airings (news, sport) are grouped by year.
-			season = p.Start.Local().Year()
-		}
-		seasonID := fmt.Sprintf("%s-s%d", showID, season)
+		seasonID := fmt.Sprintf("%s-s%d", showID, name.Season)
 		if !seenSeason[seasonID] {
 			seenSeason[seasonID] = true
-			seasons = append(seasons, core.KindItem{ID: seasonID, Level: "season", ParentID: showID, Index: season, Title: fmt.Sprintf("Season %d", season), Fields: parentFields})
+			seasons = append(seasons, core.KindItem{ID: seasonID, Level: "season", ParentID: showID, Index: name.Season, Title: fmt.Sprintf("Season %d", name.Season), Fields: parentFields})
 		}
-		title := p.EpisodeTitle
-		if title == "" {
-			title = show + " " + p.Start.Local().Format("2006-01-02 15:04")
-		}
-		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: p.Episode, Title: title, Summary: p.Summary, Year: p.Start.Local().Year(), Released: released, Playable: true, Art: dvrArt("thumb", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
+		episodes = append(episodes, core.KindItem{ID: "rec-" + r.ID, Level: "episode", ParentID: seasonID, Index: name.Episode, Title: name.DisplayEpisode(), Summary: p.Summary, Year: name.Year, Released: released, Playable: playable, Art: dvrArt("thumb", p.Thumb), Fields: dvrItemFields(r.DurationMS, p.Rating), Hints: hints})
 	}
 	tv = append(append(shows, seasons...), episodes...)
 	return tv, movies
@@ -398,7 +401,7 @@ func dvrResolve(_ context.Context, item core.KindItem) ([]core.PlayableSource, e
 		return nil, core.ErrSourceUnavailable
 	}
 	info, err := os.Stat(h.Path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return nil, core.ErrSourceUnavailable
 	}
 	return []core.PlayableSource{{ID: "recording", Label: "Recording", Pattern: "file", Path: h.Path, MIME: "video/mp2t", Size: info.Size(), DurationSec: h.DurationSec}}, nil

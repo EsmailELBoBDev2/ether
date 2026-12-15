@@ -100,6 +100,7 @@ func (s *source) SetPlaybackDuration(d time.Duration) {
 func (s *source) SetPlaybackRate(bytesPerSecond int64) {
 	for current := s.playRate.Load(); bytesPerSecond > current; current = s.playRate.Load() {
 		if s.playRate.CompareAndSwap(current, bytesPerSecond) {
+			s.growAllPlayingWindows()
 			s.kickPlayAhead()
 			return
 		}
@@ -207,7 +208,7 @@ func (s *source) playAheadBatch() (again bool, err error) {
 			}
 		}
 	}()
-	err = s.e.prefetchRangeN(batchCtx, s.rel, s.plan, s.fo.cacheID, from, to-from, rangeOpts{parallel: parallel, meter: &s.meter, drain: true, failFast: true})
+	err = s.e.prefetchRangeN(batchCtx, s.rel, s.plan, s.fo.cacheID, from, to-from, s.playAheadFetchOpts(batchCtx, c, parallel))
 	cancel()
 	<-watched
 	if s.ctx.Err() != nil {
@@ -351,7 +352,7 @@ func (s *source) playAheadRun() (again bool, err error) {
 				defer cancel()
 				// failFast: a failure ends the chunk (and the run) at once,
 				// even with a stalled article after it in the chunk.
-				ferr := s.e.prefetchRangeN(chunkCtx, s.rel, s.plan, s.fo.cacheID, sp.from, sp.to-sp.from, rangeOpts{parallel: 1, meter: &s.meter, drain: true, failFast: true})
+				ferr := s.e.prefetchRangeN(chunkCtx, s.rel, s.plan, s.fo.cacheID, sp.from, sp.to-sp.from, s.playAheadFetchOpts(chunkCtx, c, 1))
 				mu.Lock()
 				inflight--
 				switch {
@@ -384,6 +385,13 @@ func (s *source) playAheadRun() (again bool, err error) {
 		if s.ctx.Err() != nil {
 			return false, s.ctx.Err()
 		}
+	}
+}
+
+func (s *source) playAheadFetchOpts(ctx context.Context, c *cursor, parallel int) rangeOpts {
+	return rangeOpts{
+		parallel: parallel, meter: &s.meter, drain: true, failFast: true,
+		missing: func(begin, end int64) bool { return s.reportReadAheadGap(ctx, c, begin, end) },
 	}
 }
 
@@ -443,6 +451,7 @@ func (s *source) playTarget() (c *cursor, from, to int64, ok bool) {
 	}
 	minConsumed := min(int64(playMinConsumed), max(int64(playMinMedia.Seconds()*float64(s.playRate.Load())), 1))
 	now := time.Now()
+	cutoff, share := s.readAheadShare(now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -457,7 +466,10 @@ func (s *source) playTarget() (c *cursor, from, to int64, ok bool) {
 		return nil, 0, 0, false
 	}
 	// The in-memory window right after the reader is the near read-ahead's.
-	from = max(c.playNext, c.next+c.window)
+	from = max(c.playNext, c.next)
+	if c.used.After(cutoff) {
+		from = max(from, c.next+min(c.window, share))
+	}
 	to = min(c.next+depth, s.plan.size)
 	return c, from, to, true
 }

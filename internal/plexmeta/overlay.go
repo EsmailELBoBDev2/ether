@@ -152,18 +152,40 @@ func enrichPeople(existing []core.Person, plex []Person) []core.Person {
 	if len(plex) == 0 || len(existing) == 0 {
 		return existing
 	}
-	byName := make(map[string]Person, len(plex))
+	normalize := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+	byName := make(map[string][]Person, len(plex))
 	for _, p := range plex {
-		name := strings.ToLower(strings.TrimSpace(p.Name))
-		if name == "" {
-			continue
+		if name := normalize(p.Name); name != "" {
+			byName[name] = append(byName[name], p)
 		}
-		byName[name] = p
+	}
+	type nameRole struct{ name, role string }
+	names := make(map[string]int, len(existing))
+	roles := make(map[nameRole]int, len(existing))
+	for _, p := range existing {
+		name := normalize(p.Name)
+		names[name]++
+		roles[nameRole{name, normalize(p.Role)}]++
 	}
 	out := append([]core.Person(nil), existing...)
 	for i := range out {
-		p, ok := byName[strings.ToLower(strings.TrimSpace(out[i].Name))]
-		if !ok {
+		name, role := normalize(out[i].Name), normalize(out[i].Role)
+		candidates := byName[name]
+		var p Person
+		if len(candidates) == 1 && names[name] == 1 {
+			p = candidates[0]
+		} else if role != "" && roles[nameRole{name, role}] == 1 {
+			matches := 0
+			for _, candidate := range candidates {
+				if normalize(candidate.Role) == role {
+					p = candidate
+					matches++
+				}
+			}
+			if matches != 1 {
+				continue
+			}
+		} else {
 			continue
 		}
 		if p.Role != "" {

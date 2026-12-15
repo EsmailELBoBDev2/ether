@@ -80,6 +80,10 @@ var (
 	// is not jitter. Bursty providers (HLS segments restreamed as TS) raise a
 	// tap's threshold toward tapStallMax as healthy inter-burst gaps are seen.
 	tapStallAfter = 2 * time.Second
+	// Give an unmeasured two-second burst one watchdog interval to arrive.
+	// The first short read may start partway through a provider batch, so
+	// its media duration alone cannot establish the sender's cadence.
+	tapWatchInterval = 250 * time.Millisecond
 	// tapStallMax caps the learned threshold and burst estimate. Only
 	// measured ring reserve can justify a longer wait.
 	tapStallMax = 8 * time.Second
@@ -169,12 +173,14 @@ var (
 )
 
 type tapRegistry struct {
-	external map[string]int
-	inputs   map[string]map[string]int
-	mu       sync.Mutex
-	byKey    map[string]*upstreamTap
-	bySource map[string]map[*upstreamTap]struct{}
-	pace     map[string]*sourcePace
+	retiringInputs map[providerInputRef]bool
+	waitingViewers map[string]int
+	external       map[string]int
+	inputs         map[string]map[string]int
+	mu             sync.Mutex
+	byKey          map[string]*upstreamTap
+	bySource       map[string]map[*upstreamTap]struct{}
+	pace           map[string]*sourcePace
 }
 
 // sourcePace spaces a source's new provider streams.
@@ -1185,7 +1191,13 @@ func (g *inputGrant) setTap(t *upstreamTap) {
 }
 
 func (g *inputGrant) setManifest(cm *cachedManifest) {
-	if g == nil || cm == nil || !cm.isMaster && !g.finite {
+	if g == nil || cm == nil {
+		return
+	}
+	if g.copyInput != nil {
+		g.copyInput.rememberRoot(cm)
+	}
+	if !cm.isMaster && !g.finite {
 		return
 	}
 	g.mu.Lock()
@@ -1215,6 +1227,9 @@ func (g *inputGrant) peekManifest(raw string) *cachedManifest {
 	}
 	if cm != nil && cm.raw == raw {
 		return cm
+	}
+	if g.copyInput != nil {
+		return g.copyInput.rootManifest(raw)
 	}
 	return nil
 }
@@ -1247,6 +1262,9 @@ func (g *inputGrant) consumeManifest(raw string) *cachedManifest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.manifest == nil || g.manifest.raw != raw {
+		if g.copyInput != nil {
+			return g.copyInput.rootManifest(raw)
+		}
 		return nil
 	}
 	cm := g.manifest
@@ -1346,6 +1364,9 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 		select {
 		case <-t.ready:
 		case <-r.Context().Done():
+			return true
+		}
+		if h := g.hlsIfAny(); h != nil && s.serveEndedRelayManifest(w, g, h, raw) {
 			return true
 		}
 		if t.openErr != nil || t.status != http.StatusOK && t.status != http.StatusPartialContent {
@@ -2000,6 +2021,9 @@ func (t *upstreamTap) stallThresholdLocked(minDepth time.Duration) time.Duration
 	if limit > tapStallAfter && t.body != nil && t.epochBytes > 0 && !t.failed && minDepth > tapStallRunwayFloor {
 		return tapStallDeadline
 	}
+	if t.stallAfter <= tapStallAfter {
+		limit = max(limit, tapStallAfter+tapWatchInterval)
+	}
 	return min(limit, tapStallMax)
 }
 
@@ -2162,7 +2186,7 @@ func (t *upstreamTap) capacityLocked() time.Duration {
 // allow, and only cuts a quiet connection on a single-connection account after
 // tapQuietCutAfter so transient silences resume without a teardown.
 func (t *upstreamTap) watch() {
-	tick := time.NewTicker(250 * time.Millisecond)
+	tick := time.NewTicker(tapWatchInterval)
 	defer tick.Stop()
 	for {
 		select {
@@ -2178,9 +2202,9 @@ func (t *upstreamTap) watch() {
 		now := time.Now()
 		decision := t.stallDecisionLocked(now)
 		silence, thresh := decision.silence, decision.threshold
-		pictureThreshold := decision.pictureThreshold
-		picStall := t.body != nil && len(t.active) > 0 && t.minDepthLocked() == 0 && silence >= broadcastStall &&
-			(pictureThreshold <= tapStallAfter || silence >= pictureThreshold)
+		// A speculative replacement is also a real reconnect when it wins.
+		// Let a drained reader wait for an ordinary burst before racing.
+		picStall := t.body != nil && len(t.active) > 0 && t.minDepthLocked() == 0 && silence >= decision.pictureThreshold
 		stall := !t.stalled && t.body != nil && silence >= thresh
 		if stall {
 			if t.reconnects > 0 && silence >= tapStallMax && t.ts != nil &&
@@ -2281,7 +2305,7 @@ func (s *Service) startTapRace(t *upstreamTap, decision tapStallDecision) bool {
 	}
 	var g *inputGrant
 	for ref := range t.refs {
-		if ref.ctx.Err() == nil {
+		if ref.ctx.Err() == nil && ref.copyInput == nil {
 			g = ref
 			break
 		}

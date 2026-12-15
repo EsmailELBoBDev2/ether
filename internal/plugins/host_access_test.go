@@ -59,8 +59,8 @@ func TestHostAccessCacheInvalidatesOnWrites(t *testing.T) {
 	if err := env.m.store.purge(ctx, rec.ID); err != nil {
 		t.Fatal(err)
 	}
-	if deleteInvalidations != 2 {
-		t.Fatalf("uninstall published %d record and grant invalidations, want 2", deleteInvalidations)
+	if deleteInvalidations != 1 {
+		t.Fatalf("uninstall published %d host access invalidations, want 1 after commit", deleteInvalidations)
 	}
 	if _, _, err := h.KVGet(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("first host call after uninstall: %v, want not found", err)

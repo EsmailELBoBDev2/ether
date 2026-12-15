@@ -94,52 +94,6 @@ func titleMediaType(t *core.Title, ps *core.PlaySession) string {
 	return ""
 }
 
-func decisionStreamModes(ps *core.PlaySession, d *core.Decision) (delivery, videoDec, audioDec, subDec string) {
-	var kind core.DecisionKind
-	var videoCopy, audioCopy bool
-	if d != nil && d.Kind != "" {
-		kind = d.Kind
-		videoCopy = d.VideoCopy
-		audioCopy = d.AudioCopy
-	} else if ps != nil {
-		kind = ps.Decision
-		videoCopy = ps.DecisionVideoCopy
-		audioCopy = ps.DecisionAudioCopy
-	}
-	delivery = normalizeDeliveryMode(kind)
-	switch kind {
-	case core.DecisionDirectPlay:
-		videoDec, audioDec = "direct_play", "direct_play"
-	case core.DecisionRemux:
-		videoDec = "copy"
-		if audioCopy {
-			audioDec = "copy"
-		} else {
-			audioDec = "transcode"
-		}
-	case core.DecisionTranscode:
-		if videoCopy {
-			videoDec = "copy"
-		} else {
-			videoDec = "transcode"
-		}
-		if audioCopy {
-			audioDec = "copy"
-		} else {
-			audioDec = "transcode"
-		}
-	}
-	subDec = "none"
-	if d != nil && d.SubtitleStream >= 0 {
-		if d.BurnSubtitles {
-			subDec = "burn"
-		} else {
-			subDec = "sidecar"
-		}
-	}
-	return delivery, videoDec, audioDec, subDec
-}
-
 // BaseSessionContext builds a PlaybackSessionContext from in-memory session,
 // title, user, and active-session snapshots without performing any I/O.
 func BaseSessionContext(ps *core.PlaySession, title *core.Title, user *core.User, all []*core.PlaySession) events.PlaybackSessionContext {
@@ -163,85 +117,11 @@ func BaseSessionContext(ps *core.PlaySession, title *core.Title, user *core.User
 			ctx.Source.VideoResolution = normalizeResolutionTier(v.Height)
 			ctx.Source.VideoDynamicRange = streamDynamicRange(v)
 		}
-		for i := range ps.Info.Streams {
-			st := &ps.Info.Streams[i]
-			if st.Type == "audio" {
-				ctx.Source.AudioCodec = st.Codec
-				ctx.Source.AudioChannels = st.Channels
-				if st.Default {
-					break
-				}
-			}
+		if audio := defaultAudio(ps.Info); audio != nil {
+			ctx.Source.AudioCodec = audio.Codec
+			ctx.Source.AudioChannels = audio.Channels
 		}
-
-		// Stream context.
-		dec := ps.DeliveryDecision
-		delivery, vDec, aDec, sDec := decisionStreamModes(ps, dec)
-		ctx.Stream.Delivery = delivery
-		ctx.Stream.VideoDecision = vDec
-		ctx.Stream.AudioDecision = aDec
-		ctx.Stream.SubtitleDecision = sDec
-		ctx.Stream.Container = ps.Info.Container
-		if dec != nil {
-			if dec.Container != "" {
-				ctx.Stream.Container = dec.Container
-			}
-			if dec.VideoCodec != "" {
-				ctx.Stream.VideoCodec = dec.VideoCodec
-			} else if vDec == "direct_play" || vDec == "copy" {
-				ctx.Stream.VideoCodec = ctx.Source.VideoCodec
-			}
-			if dec.MaxHeight > 0 {
-				ctx.Stream.VideoHeight = dec.MaxHeight
-			} else {
-				ctx.Stream.VideoHeight = ctx.Source.VideoHeight
-			}
-			ctx.Stream.VideoResolution = normalizeResolutionTier(ctx.Stream.VideoHeight)
-			if dec.ToneMap {
-				ctx.Stream.VideoDynamicRange = "sdr"
-			} else {
-				ctx.Stream.VideoDynamicRange = ctx.Source.VideoDynamicRange
-			}
-			if dec.AudioCodec != "" {
-				ctx.Stream.AudioCodec = dec.AudioCodec
-			} else {
-				ctx.Stream.AudioCodec = ctx.Source.AudioCodec
-			}
-			if dec.AudioChannels > 0 {
-				ctx.Stream.AudioChannels = dec.AudioChannels
-			} else {
-				ctx.Stream.AudioChannels = ctx.Source.AudioChannels
-			}
-			if dec.BitrateKbps > 0 {
-				ctx.Stream.BitrateKbps = dec.BitrateKbps
-			} else {
-				ctx.Stream.BitrateKbps = ctx.Source.BitrateKbps
-			}
-		} else {
-			ctx.Stream.VideoCodec = ctx.Source.VideoCodec
-			ctx.Stream.VideoHeight = ctx.Source.VideoHeight
-			ctx.Stream.VideoResolution = ctx.Source.VideoResolution
-			ctx.Stream.VideoDynamicRange = ctx.Source.VideoDynamicRange
-			ctx.Stream.AudioCodec = ctx.Source.AudioCodec
-			ctx.Stream.AudioChannels = ctx.Source.AudioChannels
-			ctx.Stream.BitrateKbps = ctx.Source.BitrateKbps
-		}
-		if ps.SpeedBps > 0 {
-			ctx.Stream.BandwidthKbps = int((ps.SpeedBps * 8) / 1000)
-		} else {
-			ctx.Stream.BandwidthKbps = ctx.Stream.BitrateKbps
-		}
-		if ps.Encoder != nil {
-			ctx.Stream.TranscodeSpeed = ps.Encoder.Speed
-			proc := strings.ToLower(ps.Encoder.Processor)
-			if proc != "" && proc != "cpu" && proc != "software" && proc != "copy" {
-				ctx.Stream.HWEncode = true
-				ctx.Stream.HWDecode = true
-			}
-			if strings.EqualFold(ps.Encoder.Phase, "throttled") {
-				ctx.Stream.Throttled = true
-			}
-		}
+		ctx.Stream = SessionOutput(ps, ps.Encoder)
 
 		// Viewer & client & network context.
 		ctx.Viewer.ID = ps.UserID
@@ -372,6 +252,16 @@ func (m *Manager) buildSessionContext(s *session, snap *core.PlaySession) events
 		user = &u
 	}
 	all := m.Sessions()
+	if snap != nil && snap.Encoder == nil {
+		for _, active := range all {
+			if active.ID == snap.ID && active.Encoder != nil {
+				withEncoder := *snap
+				withEncoder.Encoder = active.Encoder
+				snap = &withEncoder
+				break
+			}
+		}
+	}
 	base := BaseSessionContext(snap, title, user, all)
 	if m.deps.EnrichEventContext != nil {
 		base = m.deps.EnrichEventContext(snap, title, base)
@@ -559,15 +449,15 @@ func (m *Manager) emitStreamDecision(s *session, prevKind core.DecisionKind, d c
 	}
 	snap := s.snapshot(m.now())
 	ctx := m.buildSessionContext(s, snap)
-	delivery, vDec, aDec, sDec := decisionStreamModes(snap, &d)
+	negotiated := projectOutput(snap.Info, d, true, nil, 0)
 	m.publishDomainEvent(events.EventPlaybackStreamDecision, events.PlaybackStreamDecisionPayload{
 		SessionID:              snap.ID,
 		PlayID:                 snap.ID,
 		PreviousDelivery:       normalizeDeliveryMode(prevKind),
-		Delivery:               delivery,
-		VideoDecision:          vDec,
-		AudioDecision:          aDec,
-		SubtitleDecision:       sDec,
+		Delivery:               negotiated.Delivery,
+		VideoDecision:          negotiated.VideoDecision,
+		AudioDecision:          negotiated.AudioDecision,
+		SubtitleDecision:       negotiated.SubtitleDecision,
 		MaxHeight:              d.MaxHeight,
 		BitrateKbps:            d.BitrateKbps,
 		HWDecode:               ctx.Stream.HWDecode,

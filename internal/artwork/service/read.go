@@ -22,6 +22,7 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 	if a.Keep != nil && req.Viewer != nil && req.Item != 0 && a.Keep(ctx, req.Item) {
 		ctx = artwork.WithKeptArtwork(ctx)
 	}
+	viewerLang := req.Device.Language
 	if a.LandscapeThumb {
 		req.Device.Language = ""
 	}
@@ -52,11 +53,23 @@ func (a Source) Read(ctx context.Context, req frontend.ArtworkRequest, img front
 		if err != nil {
 			return nil, "", err
 		}
-		data, ct, err := a.Discovery.Overlays.Ranked(ctx, data, rank, wide, sourceWidth)
+		var ct string
+		if wide {
+			data, ct, err = a.Discovery.Overlays.Ranked(ctx, data, rank, true, sourceWidth)
+		} else {
+			data, ct, err = a.Discovery.Overlays.RankedPoster(ctx, data, rank, sourceWidth)
+		}
 		if err != nil {
 			return nil, "", err
 		}
 		return a.transform(ctx, img.Path, data, ct, transform)
+	}
+	wcBase, wideCard, wcErr := frontend.UnwrapWideCardArtwork(img)
+	if wcErr != nil {
+		return nil, "", wcErr
+	}
+	if wideCard {
+		return a.readWideCard(ctx, req, wcBase, img, transform, viewerLang)
 	}
 	if strings.HasPrefix(img.Path, frontend.ViewerAvatarPrefix) {
 		if a.ViewerAvatar == nil {
@@ -328,6 +341,9 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 		}
 		return []byte(fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><rect width="640" height="360" rx="24" fill="#182d45"/><text x="40" y="125" fill="#64dfc7" font-size="68" font-family="sans-serif">%s</text><text x="40" y="220" fill="white" font-size="30" font-family="sans-serif">%s</text></svg>`, html.EscapeString(c.Number), html.EscapeString(c.Name))), "image/svg+xml", nil
 	case entry.remotePath != "":
+		if req.PluginNetwork && a.PluginArtworkURL != nil && (strings.HasPrefix(entry.remotePath, "https://") || strings.HasPrefix(entry.remotePath, "http://")) {
+			return a.PluginArtworkURL(ctx, entry.pluginLibrary, entry.remotePath)
+		}
 		return a.remote(ctx, entry.remotePath, width)
 	case entry.generated != nil:
 		p := *entry.generated
@@ -405,6 +421,17 @@ func (a Source) readEntry(ctx context.Context, req frontend.ArtworkRequest, entr
 		if width <= 0 && entry.image.Kind != frontend.ImageBackdrop && entry.image.Kind != frontend.ImageThumb && entry.image.Kind != frontend.ImageLogo {
 			width = defaultWidth
 		}
+		if (entry.image.Kind == frontend.ImagePoster || entry.image.Kind == frontend.ImageThumb) &&
+			(req.Item.Kind() == core.KindMovie || req.Item.Kind() == core.KindShow) {
+			if cache, ok := a.Images.(frontend.CatalogPosterCache); ok {
+				if title, err := a.title(ctx, req.Item); err == nil && title.PosterPath == path {
+					data, ct, err := cache.GetCatalogPoster(ctx, title, path, req.Device.Language, width)
+					if err == nil {
+						return data, ct, nil
+					}
+				}
+			}
+		}
 		return a.remote(ctx, path, width)
 	}
 }
@@ -439,21 +466,45 @@ func (a Source) readPluginItemArt(ctx context.Context, req frontend.ArtworkReque
 	if req.Viewer == nil {
 		return nil, "", core.ErrUnauthorized
 	}
-	t, err := a.title(ctx, req.Item)
-	if err != nil || t == nil {
+	var t *core.Title
+	var rawImages []frontend.Image
+	var err error
+	if req.PluginNetwork && a.PluginItem != nil {
+		t, rawImages, err = a.PluginItem(ctx, req.Viewer, req.Device, req.Item)
+	} else {
+		t, err = a.title(ctx, req.Item)
+	}
+	if err != nil || t == nil || t.Key != req.Item {
 		return nil, "", core.ErrNotFound
 	}
 	own := false
-	for _, p := range []string{t.PosterPath, t.BackdropPath, t.StillPath, t.LogoPath} {
+	for _, p := range []string{t.PosterPath, t.ThumbPath, t.BackdropPath, t.StillPath, t.LogoPath} {
 		if p != "" && p == img.Path {
 			own = true
 			break
 		}
 	}
 	if !own {
+		for _, raw := range rawImages {
+			if strings.TrimSpace(raw.Path) == img.Path {
+				own = true
+				break
+			}
+		}
+	}
+	if !own && req.PluginNetwork {
+		for _, caaURL := range t.CoverArtArchiveURLs() {
+			if caaURL == img.Path {
+				own = true
+				break
+			}
+		}
+	}
+	if !own {
 		return nil, "", core.ErrUnauthorized
 	}
-	data, ct, err := a.remote(ctx, img.Path, transform.Width)
+	path := frontendArtworkEntry{remotePath: img.Path, pluginLibrary: t.LibraryID}
+	data, ct, err := a.readEntry(ctx, req, path, transform.Width)
 	if err != nil || len(data) == 0 || len(data) > MaxImageBytes {
 		return nil, "", core.ErrNotAvailable
 	}

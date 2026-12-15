@@ -17,6 +17,7 @@ export interface ActionJob {
   kind?: string;
   state: string;
   code?: string;
+  resumesAfterUpdate?: boolean;
   progress?: string;
   outcome?: string;
   error?: string;
@@ -64,7 +65,9 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
       ) : null}
       <div className="space-y-3">
         {jobs.map((job) => {
-          const isRunning = job.state === "running";
+          const stoppedForUpdate = job.code === "stopped_for_plugin_update";
+          const isRunning = !stoppedForUpdate && job.state === "running";
+          const isQueued = !stoppedForUpdate && job.state === "queued";
           const isGuard = job.code === "delete_guard";
           const isCanceled = job.state === "canceled" || job.state === "cancelled";
           const isDone = job.state === "done";
@@ -76,14 +79,23 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-fg">
-                    {job.label || (path ? t("Action") : job.path)}
+                  <span className="font-medium text-fg" title={job.path}>
+                    {job.label ||
+                      job.path
+                        .replace(/^\/ether\/(job\/)?/, "")
+                        .replace(/[-_/]+/g, " ")
+                        .replace(/^\p{L}/u, (letter) => letter.toUpperCase()) ||
+                      t("Action")}
                   </span>
-                  {isRunning ? (
+                  {stoppedForUpdate ? (
+                    <Badge variant="outline">{t("Stopped")}</Badge>
+                  ) : isRunning ? (
                     <Badge variant="secondary" className="gap-1">
                       <RefreshCw size={11} className="animate-spin" aria-hidden />
                       {t("Running")}
                     </Badge>
+                  ) : isQueued ? (
+                    <Badge variant="outline">{t("Queued")}</Badge>
                   ) : isGuard ? (
                     <Badge variant="outline" className="gap-1 border-warning/50 text-warning">
                       <AlertTriangle size={11} aria-hidden />
@@ -100,16 +112,19 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                     <span className="text-xs text-fg-muted">{relativeTime(timestamp)}</span>
                   ) : null}
                 </div>
-                {!path && !job.failure && job.label && job.path && job.label !== job.path ? (
-                  <p className="break-all font-mono text-[11px] text-fg-subtle">{job.path}</p>
-                ) : null}
                 {job.progress ? (
                   <p className="text-xs text-fg-muted" role="status">
                     {job.progress}
                   </p>
                 ) : null}
                 {job.outcome ? <p className="text-xs text-fg-muted">{job.outcome}</p> : null}
-                {job.failure ? (
+                {stoppedForUpdate ? (
+                  <p className="text-xs text-fg-muted">
+                    {job.resumesAfterUpdate
+                      ? t("Stopped · resumes after the update")
+                      : t("Stopped for plugin update")}
+                  </p>
+                ) : job.failure ? (
                   <>
                     <p className="text-xs text-danger">{pluginFailureSentence(job.failure)}</p>
                     <PluginFailureDetails failure={job.failure} />
@@ -120,7 +135,7 @@ export function ActionJobs({ id, path }: { id: string; path?: string }) {
                   </p>
                 ) : null}
               </div>
-              {isRunning ? (
+              {isRunning || isQueued ? (
                 <Button
                   size="sm"
                   variant="outline"

@@ -39,7 +39,12 @@ export interface ShowOrderCard extends TitleCard {
 }
 
 export interface TitleDetail extends TitleCard {
+  isReleased: boolean;
   episodeOrder?: EpisodeOrderDetails;
+  /** Plugin children can project as episodes without TV episode numbering. */
+  episodeNumbering?: boolean;
+  musicTrack?: { artist?: string; album?: string; number?: number };
+  audiobookPart?: { author?: string; book?: string; number?: number };
   imdbId?: string;
   cast?: { id: number; name: string; role?: string; image?: string }[];
   directors?: { id: number; name: string; image?: string }[];
@@ -83,6 +88,7 @@ export interface TitleLibraryStatus {
 
 const RULE_FIELDS = [
   "title",
+  "titleText",
   "genre",
   "keyword",
   "person",
@@ -105,6 +111,8 @@ const RULE_FIELDS = [
   "watched",
   "inProgress",
   "addedAt",
+  "etherAdded",
+  "displayAddedAt",
 ] as const;
 export type RuleField =
   (typeof RULE_FIELDS)[number] | `browse:${string}` | "group" | "viewer" | "library" | "tag";
@@ -497,6 +505,7 @@ export interface ViewerLifecycle {
 }
 
 export interface Viewer {
+  kidProfile?: boolean;
   id: number;
   plexId: number;
   username: string;
@@ -520,6 +529,7 @@ interface ViewerActivity {
 }
 
 export interface ViewerDetail extends Viewer {
+  profilePinRequired?: boolean;
   recent: ViewerActivity[];
 }
 

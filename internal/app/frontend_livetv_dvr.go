@@ -13,7 +13,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/livetv/dvr"
 )
 
-var _ frontend.LiveDVR = surfaceLiveTV{}
+var (
+	_ frontend.LiveDVR                = surfaceLiveTV{}
+	_ frontend.LiveRecordingCatalogue = surfaceLiveTV{}
+)
 
 type liveRecordInvalidError string
 
@@ -139,14 +142,23 @@ func liveRecording(j dvr.Job) frontend.LiveRecording {
 }
 
 func liveRecordingRule(r dvr.Rule) frontend.LiveRecordingRule {
+	opts := frontend.LiveRecordingOptions{PrePad: &r.PrePad, PostPad: &r.PostPad, ChannelID: &r.ChannelID, SlotMinute: &r.SlotMinute, NewOnly: &r.NewOnly}
 	keep := 0
-	if r.Keep.Mode == dvr.KeepLatest {
+	switch r.Keep.Mode {
+	case dvr.KeepUntilWatched:
+		opts.KeepMode = frontend.LiveRecordingUntilWatched
+	case dvr.KeepUntilSpace:
+		opts.KeepMode = frontend.LiveRecordingUntilSpace
+	case dvr.KeepLatest:
 		keep = r.Keep.N
-	} else if r.Keep.Mode == dvr.KeepDays {
+	case dvr.KeepDays:
 		keep = -r.Keep.N
 	}
+	if opts.KeepMode == "" {
+		opts.KeepLatest = &keep
+	}
 	return frontend.LiveRecordingRule{ID: r.ID, Title: r.Title, ChannelID: r.ChannelID, ProgrammeID: r.ProgrammeID, ShowGUID: r.ShowGUID,
-		Options: frontend.LiveRecordingOptions{PrePad: &r.PrePad, PostPad: &r.PostPad, ChannelID: &r.ChannelID, SlotMinute: &r.SlotMinute, NewOnly: &r.NewOnly, KeepLatest: &keep}}
+		Kind: frontend.LiveRecordingRuleKind(r.Kind), Options: opts}
 }
 
 func (s surfaceLiveTV) LiveDVRDefaults(ctx context.Context, v *core.Viewer, change *frontend.LiveRecordingOptions) (frontend.LiveRecordingOptions, error) {
@@ -187,15 +199,29 @@ func (s surfaceLiveTV) LiveDVRLibrary(ctx context.Context, v *core.Viewer, movie
 			return 0, err
 		}
 	}
+	lib, err := s.LiveRecordingLibrary(ctx, v, movie)
+	return lib.LibraryID, err
+}
+
+func (s surfaceLiveTV) LiveRecordingLibrary(ctx context.Context, v *core.Viewer, movie bool) (frontend.View, error) {
+	if _, err := s.viewer(ctx, v); err != nil {
+		return frontend.View{}, err
+	}
+	if s.app.libraries == nil {
+		return frontend.View{}, core.ErrNotAvailable
+	}
 	kind := dvrTVKind
 	if movie {
 		kind = dvrMoviesKind
 	}
-	lib, err := l.libs.ByPluginKind(ctx, dvrLibraryPlugin, kind)
+	lib, err := s.app.libraries.ByPluginKind(ctx, dvrLibraryPlugin, kind)
 	if errors.Is(err, libraries.ErrDeleted) {
-		return 0, core.ErrNotFound
+		return frontend.View{}, core.ErrNotFound
 	}
-	return lib.ID, err
+	if err != nil {
+		return frontend.View{}, err
+	}
+	return frontend.View{LibraryID: lib.ID, Name: lib.Name}, nil
 }
 
 func (s surfaceLiveTV) CreateLiveSubscription(ctx context.Context, v *core.Viewer, id string, series bool, opts frontend.LiveRecordingOptions) (frontend.LiveRecording, frontend.LiveRecordingRule, bool, error) {

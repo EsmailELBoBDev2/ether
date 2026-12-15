@@ -11,7 +11,6 @@ import { useAsync } from "../../lib/hooks";
 
 type Status = { value: unknown };
 
-/** Independent of navigation state: direct Backups links get the same diagnosis. */
 export function DatabaseRecovery() {
   const status = useAsync((signal) => apiFetch<Status>("/status/database", { signal }), []);
   const [checking, setChecking] = useState(false);
@@ -20,7 +19,8 @@ export function DatabaseRecovery() {
   const db = isPlainObject(value) ? value : {};
   const integrity = isPlainObject(db.integrity) ? db.integrity : {};
   const health = databaseHealth(value);
-  const awaitingCheck = db.clustered === false && (!health || health.level === "unknown");
+  const awaitingCheck =
+    db.engine !== "postgres" && db.clustered === false && (!health || health.level === "unknown");
   const schedule = useAsync(
     (signal) => (awaitingCheck ? api.maintenanceStatus(signal) : Promise.resolve(null)),
     [awaitingCheck],
@@ -48,7 +48,7 @@ export function DatabaseRecovery() {
       ? t("Checking…")
       : status.error || checkError || needsAttention
         ? t("Needs attention")
-        : healthy && db.clustered !== true
+        : healthy && db.clustered !== true && db.engine !== "postgres"
           ? t("Healthy")
           : (health?.summary ?? t("Not checked"));
   const checkedTitle = integrity.checked

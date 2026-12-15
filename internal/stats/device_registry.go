@@ -48,6 +48,7 @@ type deviceRegistry struct {
 	done         chan struct{}
 	once         sync.Once
 	closeOnce    sync.Once
+	localWrites  *store.Outbox[int64, Device]
 }
 
 func newDeviceRegistry(db *sql.DB, log *slog.Logger) *deviceRegistry {
@@ -72,6 +73,45 @@ func (r *deviceRegistry) load() ([]Device, error) {
 	}
 	return devices, rows.Err()
 }
+
+// reserveLocalIDs reserves the whole bounded local registry before the app
+// starts serving. Its watermark survives even a crash before device metadata
+// flushes, so a previously issued number cannot be attached to another client.
+func (r *deviceRegistry) reserveLocalIDs() (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var next int64
+	err := r.db.QueryRowContext(ctx, `UPDATE stats_device_registry_counter
+SET next_id=MAX(next_id,(SELECT COALESCE(MAX(id),1)+1 FROM stats_device_registry))+?
+WHERE id=1 AND MAX(next_id,(SELECT COALESCE(MAX(id),1)+1 FROM stats_device_registry))<=?
+RETURNING next_id-?`, maxDevices, int64(^uint64(0)>>1)-maxDevices, maxDevices).Scan(&next)
+	if err != nil {
+		return 0, err
+	}
+	r.localWrites = store.NewOutbox(store.OutboxOptions[int64, Device]{
+		Name: "playback device registry", Logger: r.log, Cap: maxDevices, Timeout: time.Second,
+		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
+		Apply: func(ctx context.Context, _ int64, device Device) error {
+			_, err := r.db.ExecContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at)
+VALUES(?,?,?,?,?) ON CONFLICT(client_identifier) DO UPDATE SET name=excluded.name,platform=excluded.platform,
+created_at=CASE WHEN stats_device_registry.created_at=0 THEN excluded.created_at ELSE stats_device_registry.created_at END`,
+				device.ID, device.ClientIdentifier, device.Name, device.Platform, device.CreatedAt)
+			return err
+		},
+	})
+	return next, nil
+}
+
+// A play write can finish before its device metadata leaves the queue. Upsert
+// the device and its latest play together without replacing queued metadata.
+func (r *deviceRegistry) noteLocalPlay(ctx context.Context, device Device, at int64, playID string) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at,last_seen,latest_play_id)
+VALUES(?,?,?,?,?,?,?) ON CONFLICT(client_identifier) DO UPDATE SET last_seen=excluded.last_seen,latest_play_id=excluded.latest_play_id
+WHERE stats_device_registry.last_seen<=excluded.last_seen`,
+		device.ID, device.ClientIdentifier, device.Name, device.Platform, device.CreatedAt, at, playID)
+	return err
+}
+
 func (r *deviceRegistry) start() {
 	r.once.Do(func() {
 		go r.run()
@@ -112,6 +152,10 @@ func (r *deviceRegistry) allocate(device Device) (Device, error) {
 	}
 }
 func (r *deviceRegistry) update(device Device) {
+	if r.localWrites != nil {
+		r.localWrites.Enqueue(device.ID, device)
+		return
+	}
 	r.start()
 	// Backpressure is limited to metadata writes for the same stripe.
 	select {
@@ -122,16 +166,20 @@ func (r *deviceRegistry) update(device Device) {
 func (r *deviceRegistry) close(ctx context.Context) error {
 	r.start()
 	r.closeOnce.Do(func() { close(r.stop) })
+	var err error
+	if r.localWrites != nil {
+		err = r.localWrites.Close(ctx)
+	}
 	select {
 	case <-r.done:
 		select {
 		case <-r.observerDone:
-			return nil
+			return err
 		case <-ctx.Done():
-			return ctx.Err()
+			return errors.Join(err, ctx.Err())
 		}
 	case <-ctx.Done():
-		return ctx.Err()
+		return errors.Join(err, ctx.Err())
 	}
 }
 func (r *deviceRegistry) run() {

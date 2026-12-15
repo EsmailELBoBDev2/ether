@@ -58,6 +58,9 @@ is stored as a local library first.
 
 Key ideas for answering questions:
 
+- Built-in debrid services include Real-Debrid, TorBox, Torrin, AllDebrid,
+  Premiumize, Debrid-Link, Offcloud and Debridge. Use sources_list to see
+  the accounts the owner configured and their current health.
 - A **title** is a movie, show, season or episode, addressed by a numeric
   key. Find keys with catalog_search.
 - A **release** is one concrete file offered by a source, addressed by a

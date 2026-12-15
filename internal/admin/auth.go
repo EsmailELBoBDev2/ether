@@ -50,8 +50,12 @@ func (h *Handler) ownerAccess(r *http.Request, token string) (bool, int64) {
 	if core.IsGrantCredential(token) {
 		return false, 0
 	}
-	if h.deps.ResolveOwnerToken != nil {
-		u, err := h.deps.ResolveOwnerToken(r.Context(), token)
+	resolve := h.deps.ResolveOwnerToken
+	if r.Method == http.MethodGet && r.URL.Path == "/api/stats/history" && h.deps.ResolveHistoryOwnerToken != nil {
+		resolve = h.deps.ResolveHistoryOwnerToken
+	}
+	if resolve != nil {
+		u, err := resolve(r.Context(), token)
 		if err != nil || u == nil {
 			return false, 0
 		}
@@ -195,6 +199,8 @@ type Access struct {
 	// Owner marks the server owner.
 	Owner   bool
 	OwnerID int64
+	// OwnerAPIScope is set only for scoped API credentials.
+	OwnerAPIScope string
 	// Admins marks an administrator; AdminsRole is what they may do.
 	AdministratorID int64
 	Admins          bool
@@ -241,6 +247,24 @@ func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, status, body)
 }
 
+// handleReady reports whether this node is ready to accept new traffic.
+// Unlike handleHealth (liveness), it returns 503 while draining or when the
+// shared database is unavailable.
+func (h *Handler) handleReady(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if h.deps.ReadyCheck != nil {
+		if ready, reason := h.deps.ReadyCheck(r.Context()); !ready {
+			body := map[string]any{"ok": false, "version": h.version}
+			if reason != "" {
+				body["reason"] = reason
+			}
+			writeJSON(w, http.StatusServiceUnavailable, body)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": h.version})
+}
+
 // handleBootstrap is intentionally public and minimal: version, whether
 // setup is complete, and whether the caller will need a token. It carries
 // no secrets and no configuration.
@@ -250,7 +274,8 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	authRequired := h.setupClosed(r)
 	setupAccess := h.setupAccess(r, authRequired)
 	member, isAdmins := h.adminsAccess(r, token)
-	ownerOrSetup := h.isOwner(r, token) || setupAccess
+	owner, ownerID := h.ownerAccess(r, token)
+	ownerOrSetup := owner || setupAccess
 	authed := ownerOrSetup || isAdmins
 	var adminsInfo any
 	if isAdmins {
@@ -301,6 +326,9 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"debridKinds":         h.deps.Config.OperatorPolicy().DebridKinds(),
 		"debridDefaultUrls":   debridDefaultURLs,
 		"admins":              adminsInfo,
+	}
+	if owner && ownerID > 0 && cfg.SetupComplete && h.deps.IdentityGrants != nil {
+		payload["ownerApiTokens"] = true
 	}
 	if (authed || !authRequired) && h.deps.HasSeasons != nil && h.deps.HasSeasons(r.Context()) {
 		payload["hasSeasons"] = true

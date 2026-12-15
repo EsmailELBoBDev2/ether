@@ -268,16 +268,18 @@ type Engine struct {
 	rec     *recorder
 	loc     *time.Location
 
-	mu           sync.Mutex
-	closed       bool
-	coldDeadline time.Time // non-zero after the first cold-model wait starts
-	models       map[int64]*userModel
-	pageModels   map[int64]pageModel
-	users        map[int64]core.User
-	lastCtx      map[int64]core.HubContext
-	flights      map[int64]*flight
-	debounce     map[int64]*time.Timer
-	version      uint64
+	mu             sync.Mutex
+	closed         bool
+	coldDeadline   time.Time // non-zero after the first cold-model wait starts
+	models         map[int64]*userModel
+	pageModels     map[int64]pageModel
+	users          map[int64]core.User
+	lastCtx        map[int64]core.HubContext
+	flights        map[int64]*flight
+	buildCallbacks int // post-build warmers running outside the model flight
+	modelRetries   map[int64]time.Time
+	debounce       map[int64]*time.Timer
+	version        uint64
 	// pages are the saved Recommendations pages (pages.go); saveMu
 	// serializes page writes.
 	pages         map[core.PageKey]core.RowPage
@@ -306,8 +308,9 @@ type Engine struct {
 	hubMu    sync.RWMutex
 	hubKinds map[string]string
 
-	playMu sync.Mutex
-	active map[playKey]*activePlay
+	playMu      sync.Mutex
+	active      map[playKey]*activePlay
+	closedPlays map[playKey]closedPlay
 
 	statsMu sync.Mutex
 	stats   *statsSnapshot
@@ -365,7 +368,7 @@ func New(opts Options) (*Engine, error) {
 		store: st, loc: opts.Location, rowKinds: NewRowKindRegistry(),
 		models: map[int64]*userModel{}, users: map[int64]core.User{}, lastCtx: map[int64]core.HubContext{},
 		flights: map[int64]*flight{}, debounce: map[int64]*time.Timer{}, owner: map[string]*ownerEntry{}, ownerGood: map[string]ownerGoodEntry{},
-		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, memo: map[memoKey]*memoEntry{},
+		hubKinds: map[string]string{}, active: map[playKey]*activePlay{}, closedPlays: map[playKey]closedPlay{}, memo: map[memoKey]*memoEntry{},
 		queue: make(chan int64, 1024), events: make(chan state.Event, 4096), deliveries: make(chan deliveredPlay, 256), evSync: make(chan chan struct{}),
 	}
 	e.rec = newRecorder(st, e.log, opts.ImpressionBuffer, opts.FlushEvery)
@@ -395,7 +398,7 @@ func New(opts Options) (*Engine, error) {
 	if opts.Events != nil {
 		e.unsub = opts.Events.Subscribe(e.onEvent)
 	}
-	e.request(genericID)
+	e.ensureModel(genericID)
 	if opts.RefreshEvery > 0 {
 		e.wg.Add(1)
 		go e.scheduler(e.ctx)
@@ -504,9 +507,14 @@ func (e *Engine) SectionHubs(ctx context.Context, user *core.User, t core.MediaT
 // Taste, Same Vibe Under 105 Minutes, and high-affinity craft/auteur matches)
 // when the viewer's model is warm.
 func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKey, limit int) ([]core.Hub, error) {
-	ctx = core.WithCatalogViewer(ctx, user)
+	ctx, cancel := core.WithDetailEnrichment(core.WithCatalogViewer(ctx, user))
+	defer cancel()
+	m := e.readyViewerModel(user)
 	excluded, signature, err := e.exclusions(ctx, user)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
 		return nil, err
 	}
 	fetch := limit
@@ -517,11 +525,17 @@ func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKe
 	if e.opts.Base != nil {
 		hubs, err = e.opts.Base.Related(ctx, user, key, fetch)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, nil
+			}
 			return nil, err
 		}
 	} else {
 		items, serr := e.catalog.Similar(ctx, key, fetch)
 		if serr != nil {
+			if ctx.Err() != nil {
+				return nil, nil
+			}
 			return nil, serr
 		}
 		items = recommend.FilterTitles(items, user)
@@ -540,7 +554,9 @@ func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKe
 			hubs[i].Items = items
 		}
 	}
-	hubs = e.enrichRelated(ctx, user, key, fetch, hubs, excluded, signature)
+	if ctx.Err() == nil && m != nil && (e.opts.NotInterestedSnapshot == nil || m.preferenceSignature == signature) {
+		hubs = e.enrichRelated(ctx, user, m, key, fetch, hubs, excluded)
+	}
 	if len(excluded) == 0 {
 		return hubs, nil
 	}
@@ -565,21 +581,11 @@ func (e *Engine) Related(ctx context.Context, user *core.User, key core.RatingKe
 
 // enrichRelated appends personalized detail shelves from the viewer's warm
 // model without blocking on a rebuild.
-func (e *Engine) enrichRelated(ctx context.Context, user *core.User, key core.RatingKey, limit int, base []core.Hub, excluded excludedTitles, signature string) []core.Hub {
-	ctx = core.WithCatalogViewer(ctx, user)
-	if user == nil || user.ID == 0 {
-		return base
-	}
+func (e *Engine) enrichRelated(ctx context.Context, user *core.User, m *userModel, key core.RatingKey, limit int, base []core.Hub, excluded excludedTitles) []core.Hub {
 	if limit <= 0 {
 		limit = 12
 	}
-	e.mu.Lock()
-	m := e.models[user.ID]
-	e.mu.Unlock()
-	if m != nil && e.opts.NotInterestedSnapshot != nil && m.preferenceSignature != signature {
-		return base
-	}
-	if m == nil || m.generic || m.taste == nil || m.taste.Confidence < minPersonalConfidence {
+	if m.taste == nil || m.taste.Confidence < minPersonalConfidence {
 		return base
 	}
 	tk := tasteKey(key)
@@ -1266,18 +1272,7 @@ func (e *Engine) ownerVersion() uint64 {
 // ScoreTitles implements core.PersonalScorer: taste fit blended with
 // quality, roughly -0.7..1 (higher = better fit for this viewer).
 func (e *Engine) ScoreTitles(_ context.Context, user *core.User, titles []core.Title) (map[core.RatingKey]float64, error) {
-	if user == nil || user.ID <= 0 {
-		return nil, nil
-	}
-	e.mu.Lock()
-	e.users[user.ID] = *user
-	m, pending := e.models[user.ID], e.flights[user.ID]
-	e.mu.Unlock()
-	if m == nil || e.now().Sub(m.builtAt) >= e.opts.ModelTTL {
-		if pending == nil {
-			e.request(user.ID)
-		}
-	}
+	m := e.readyViewerModel(user)
 	if m == nil || m.taste == nil {
 		return nil, nil
 	}
@@ -1303,7 +1298,13 @@ func userID(u *core.User) int64 {
 func (e *Engine) BackgroundBusy() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return len(e.flights) + len(e.debounce)
+	busy := len(e.flights) + len(e.debounce) + e.buildCallbacks
+	for _, entry := range e.owner {
+		if entry.loading {
+			busy++
+		}
+	}
+	return busy
 }
 
 // FlushDebounced starts every debounced rebuild now instead of after its

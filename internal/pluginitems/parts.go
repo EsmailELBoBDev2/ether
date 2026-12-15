@@ -213,6 +213,13 @@ RETURNING part_index, seq`, string(itemRef), len(parts))
 		return nil, err
 	}
 	s.partsState.Store(2)
+	if observer := s.metadataObserver.Load(); observer != nil {
+		keys := make([]core.RatingKey, len(out))
+		for i, part := range out {
+			keys[i] = part.Key
+		}
+		(*observer)(ctx, keys)
+	}
 	return out, nil
 }
 

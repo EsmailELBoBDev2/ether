@@ -6,15 +6,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/flight"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 )
@@ -49,6 +50,13 @@ func NewRemoteCache(budget int64, client *http.Client) *RemoteCache {
 // NewBackedRemoteCache delegates to the shared memory and disk image store.
 func NewBackedRemoteCache(store *artwork.Images) *RemoteCache {
 	return &RemoteCache{store: store}
+}
+
+func (c *RemoteCache) GetCatalogPoster(ctx context.Context, title *core.Title, path, language string, width int) ([]byte, string, error) {
+	if !c.store.HasCatalogPosterVariants() {
+		return nil, "", core.ErrUnsupported
+	}
+	return c.store.GetCatalogPoster(ctx, title, path, language, width)
 }
 
 func (c *RemoteCache) IsImmutableURL(rawURL string) bool {
@@ -150,21 +158,7 @@ func (c *RemoteCache) addLocked(img *RemoteImage) {
 	c.items.Add(img.URL, img)
 }
 
-// ---------------------------------------------------------------------------
-// TMDB size selection
-
-// tmdbWidths are the width variants the TMDB image CDN serves.
-var tmdbWidths = []int{92, 154, 185, 300, 342, 500, 780, 1280}
-
 // TMDBSize picks the smallest variant at least w wide, or "original".
 func TMDBSize(w int) string {
-	if w <= 0 {
-		return "original"
-	}
-	for _, s := range tmdbWidths {
-		if s >= w {
-			return "w" + strconv.Itoa(s)
-		}
-	}
-	return "original"
+	return kitimages.TMDBSize(w)
 }

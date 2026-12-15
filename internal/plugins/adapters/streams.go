@@ -1145,26 +1145,6 @@ func pluginOrigin(rawURL string) string {
 	return u.Scheme + "://" + u.Host
 }
 
-func mergeLanguages(existing, extra []string) []string {
-	seen := make(map[string]bool, len(existing)+len(extra))
-	var out []string
-	for _, list := range [][]string{existing, extra} {
-		for _, l := range list {
-			l = strings.TrimSpace(l)
-			if l == "" {
-				continue
-			}
-			key := strings.ToLower(l)
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
 // ---------------------------------------------------------------------------
 // Engine & HealthChecker wrapper for local file streams (core.LocalFileSource)
 
@@ -1299,6 +1279,7 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 		}
 		return &localFileSource{
 			file:      f,
+			path:      resolved,
 			size:      fi.Size(),
 			name:      name,
 			releaseID: relID,
@@ -1409,6 +1390,7 @@ func (e *Engine) OpenForProbe(ctx context.Context, releaseID string, data []byte
 
 type localFileSource struct {
 	file      *os.File
+	path      string
 	size      int64
 	name      string
 	releaseID string
@@ -1417,6 +1399,7 @@ type localFileSource struct {
 
 var (
 	_ core.MediaSource     = (*localFileSource)(nil)
+	_ core.ContextReaderAt = (*localFileSource)(nil)
 	_ core.LocalFileSource = (*localFileSource)(nil)
 	_ core.OriginSource    = (*localFileSource)(nil)
 )
@@ -1425,12 +1408,22 @@ func (l *localFileSource) ReadAt(p []byte, off int64) (int, error) {
 	return l.file.ReadAt(p, off)
 }
 
-func (l *localFileSource) Size() int64         { return l.size }
-func (l *localFileSource) Name() string        { return l.name }
-func (l *localFileSource) ReleaseID() string   { return l.releaseID }
-func (l *localFileSource) Close() error        { return l.file.Close() }
-func (l *localFileSource) LocalFile() *os.File { return l.file }
-func (l *localFileSource) Origin() string      { return l.origin }
+func (l *localFileSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return l.file.ReadAt(p, off)
+}
+
+func (l *localFileSource) Size() int64           { return l.size }
+func (l *localFileSource) Name() string          { return l.name }
+func (l *localFileSource) ReleaseID() string     { return l.releaseID }
+func (l *localFileSource) Close() error          { return l.file.Close() }
+func (l *localFileSource) LocalFile() *os.File   { return l.file }
+func (l *localFileSource) LocalFilePath() string { return l.path }
+func (l *localFileSource) Origin() string        { return l.origin }
 
 // remoteFileSource rechecks grants and requests only the requested byte window
 // for every ReadAt. It cannot expose a local file handle on this host.
@@ -1441,7 +1434,23 @@ type remoteFileSource struct {
 	closed                                atomic.Bool
 }
 
+var (
+	_ core.MediaSource     = (*remoteFileSource)(nil)
+	_ core.ContextReaderAt = (*remoteFileSource)(nil)
+	_ core.OriginSource    = (*remoteFileSource)(nil)
+)
+
 func (s *remoteFileSource) ReadAt(p []byte, off int64) (int, error) {
+	return s.ReadAtContext(context.Background(), p, off)
+}
+
+func (s *remoteFileSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if s.closed.Load() {
 		return 0, os.ErrClosed
 	}
@@ -1458,9 +1467,9 @@ func (s *remoteFileSource) ReadAt(p []byte, off int64) (int, error) {
 	if want > s.size-off {
 		want = s.size - off
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, body, err := s.sources.remoteRange(ctx, s.plugin, s.file, off, off+want-1)
+	resp, body, err := s.sources.remoteRange(rctx, s.plugin, s.file, off, off+want-1)
 	if err != nil {
 		return 0, err
 	}

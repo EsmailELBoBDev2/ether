@@ -55,6 +55,7 @@ import type {
   FileCoverageRequest,
   FileCoverageResponse,
   SearchPurpose,
+  SourceNZBRequest,
   SourceSearchRequest,
   SourceSearchResponse,
   RankKeyFn,
@@ -81,6 +82,7 @@ import {
   type KindResolver,
   type LiveFeedProvider,
   type SetupTester,
+  type SetupPairingProvider,
 } from "./kinds.ts";
 import {
   createHostedClient,
@@ -154,6 +156,7 @@ export interface PluginRoutes<S = Record<string, unknown>> {
   openStream?: (req: OpenStreamRequest, ctx: PluginContext<S>) => MaybePromise<OpenStreamResponse>;
   fileCoverage?: (req: FileCoverageRequest, ctx: PluginContext<S>) => MaybePromise<FileCoverageResponse>;
   sourceSearch?: (req: SourceSearchRequest, ctx: PluginContext<S>) => MaybePromise<SourceSearchResponse>;
+  sourceNZB?: (req: SourceNZBRequest, ctx: PluginContext<S>) => MaybePromise<string>;
   releaseFiles?: (req: ReleaseFilesRequest, ctx: PluginContext<S>) => MaybePromise<ReleaseFilesResponse>;
   subtitles?: (req: SubtitlesRequest, ctx: PluginContext<S>) => MaybePromise<SubtitlesResponse>;
   subtitlesDownload?: (req: { id: string; lang: string; format: string }, ctx: PluginContext<S>) => MaybePromise<{ format: string; encoding: "utf8" | "base64"; data: string }>;
@@ -210,6 +213,7 @@ export interface PluginInstance<S = Record<string, unknown>> {
   /** Runs a manifest-declared screen action. */
   onScreenAction(screen: string, action: string, handler: import("./kinds.ts").ScreenActionHandler<S>): void;
   onSetupTest(tester: SetupTester<S>): void;
+  onSetupPairing(provider: SetupPairingProvider<S>): void;
 }
 
 function getHeader(
@@ -547,18 +551,17 @@ export function plugin<S = Record<string, unknown>>(
       if (Object.keys(decoded.errors).length > 0) {
         return okResponse({ errors: decoded.errors });
       }
-      if (routes.configure) {
-        const nextCtx: PluginContext<S> = { ...ctx, settings: decoded.settings };
-        return mapResult(routes.configure(decoded.settings, nextCtx), (res) => {
-          const errors = res?.errors ?? {};
-          if (Object.keys(errors).length === 0) {
-            currentSettings = decoded.settings;
-          }
-          return okResponse({ errors });
-        });
-      }
-      currentSettings = decoded.settings;
-      return okResponse({ errors: {} });
+      const accept = (result?: ConfigureResponse | void): RawResponse => {
+        const errors = result?.errors ?? {};
+        if (Object.keys(errors).length === 0) {
+          currentSettings = decoded.settings;
+        }
+        return okResponse({ errors });
+      };
+      if (!routes.configure) return accept();
+
+      const nextCtx: PluginContext<S> = { ...ctx, settings: decoded.settings };
+      return mapResult(routes.configure(decoded.settings, nextCtx), accept);
     }
 
     if (method === "POST" && path === "/ether/subtitles/download") {
@@ -622,6 +625,20 @@ export function plugin<S = Record<string, unknown>>(
         return errorResponse(404, "not_found", "Source search handler is not registered.");
       }
       return mapResult(routes.sourceSearch(sourceSearchRequest(query), ctx));
+    }
+
+    if (method === "GET" && path.startsWith("/ether/nzb/")) {
+      if (!routes.sourceNZB) {
+        return errorResponse(
+          404,
+          "not_found",
+          "The plugin does not supply NZB files by ID.",
+        );
+      }
+      const id = decodeURIComponent(path.slice("/ether/nzb/".length));
+      return mapResult(routes.sourceNZB({ id }, ctx), (xml) =>
+        okResponse(xml, { "Content-Type": "application/x-nzb" }),
+      );
     }
 
     if (method === "GET" && path.startsWith("/ether/files/")) {
@@ -983,7 +1000,7 @@ export function plugin<S = Record<string, unknown>>(
     }
 
     if (path.startsWith("/ether/v1/")) {
-      return dispatchKinds(kindHandlers, req, ctx).then(
+      return dispatchKinds(kindHandlers, req, ctx, manifest.ether?.contributes?.setup?.steps).then(
         (r) => r ?? errorResponse(404, "not_found", `No route matched ${method} ${path}.`),
       );
     }
@@ -1068,6 +1085,7 @@ export function plugin<S = Record<string, unknown>>(
       (kindHandlers.screenActions ??= new Map()).set(`${screen}/${action}`, handler);
     },
     onSetupTest: (tester) => { kindHandlers.setup = tester; },
+    onSetupPairing: (provider) => { kindHandlers.pairing = provider; },
   };
 
   if (isHostedRuntime()) {

@@ -34,6 +34,9 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 	if rec == nil || rec.NZB == nil {
 		return nil, ErrNoPlayableFile
 	}
+	if rec.NZB.HasExecutablePayload() {
+		return nil, core.ErrNotMediaFile
+	}
 	doc := *rec.NZB
 	if rec.Password != "" {
 		doc.Meta = maps.Clone(doc.Meta)
@@ -64,6 +67,9 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 		copyFile := *f
 		doc.Files[i] = &copyFile
 	}
+	// Older vault records may have been parsed before every layout had a
+	// representative. Rebuild their fallbacks while holding private File values.
+	nzb.MergeReposts(doc.Files, nzb.RepostRepresentatives(doc.Files))
 	rel := newRelease(e, id, &doc)
 	rel.saved = rec.Layout
 	rel.feedbackID = feedbackID
@@ -75,12 +81,14 @@ func (e *Engine) openRecord(ctx context.Context, releaseID, feedbackID string, r
 		if err != nil {
 			return nil, err
 		}
-		if excluded := view.doc.MetaValue(nzb.MetaRuntimeExcluded); excluded != "" {
-			rel.doc.Meta = maps.Clone(rel.doc.Meta)
-			if rel.doc.Meta == nil {
-				rel.doc.Meta = make(map[string][]string)
+		rel.doc.Meta = maps.Clone(rel.doc.Meta)
+		for _, typ := range []string{nzb.MetaRuntimeExcluded, nzb.MetaNonVideo} {
+			if value := view.doc.MetaValue(typ); value != "" {
+				if rel.doc.Meta == nil {
+					rel.doc.Meta = make(map[string][]string)
+				}
+				rel.doc.Meta[typ] = []string{value}
 			}
-			rel.doc.Meta[nzb.MetaRuntimeExcluded] = []string{excluded}
 		}
 		err = rel.useTargetSlots(view)
 		e.release(view)
@@ -126,14 +134,18 @@ func (r *release) useTargetSlots(view *release) error {
 			}
 		}
 		selected[pf] = true
+		pf.file.RepairOnly = f.RepairOnly
 		if pf.file.Obfuscated && !f.Obfuscated && f.Info.Kind != nzb.KindUnknown {
 			pf.file.Name, pf.file.Info, pf.file.Obfuscated = f.Name, f.Info, false
+			r.archives.Store(nil)
 			pf.setName(f.Name)
 		}
 		pf.segBase = v.segBase
 		base = v.segBase + f.SegmentCount() + 1
 	}
-	if _, ok := r.doc.EpisodeHint(); ok {
+	_, episode := r.doc.EpisodeHint()
+	hint, _ := r.doc.NonVideoHint()
+	if episode || hint.ExplicitFile {
 		r.targetFiles = selected
 	}
 	base = max(base, initialSegmentBase(r.doc))
@@ -201,9 +213,9 @@ func (p *plan) vaultLayout(ctx context.Context, cacheID string) *vault.Layout {
 		if n, err := readPlan(ctx, b.e, b.rel, q, prefix[:want], 0, b.prio, b.fo); err == nil && n == want {
 			m.PrefixHash = fmt.Sprintf("%x", sha256.Sum256(prefix[:n]))
 		}
-		info := releaseparse.Parse(path.Base(name))
-		if len(info.Seasons) > 0 && len(info.Episodes) > 0 {
-			m.Season, m.Episode = info.Seasons[0], info.Episodes[0]
+		_, episodes := releaseparse.ParseEpisodeMember(name)
+		if len(episodes) > 0 {
+			m.Season, m.Episode = episodes[0].Season, episodes[0].Episode
 		}
 		for _, x := range snapshot.ext {
 			m.Extents = append(m.Extents, vault.Extent{File: q.vols[x.vol].idx, Offset: x.off, Size: x.size})

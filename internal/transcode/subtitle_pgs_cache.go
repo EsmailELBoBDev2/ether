@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/container/ebml"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lru"
 )
@@ -112,20 +113,8 @@ func completePGSLines(layout subtitleIndexLayout, track mkvTrack) []indexedLine 
 	if err != nil {
 		return nil
 	}
-	off, ok := layout.targets[mkvTags]
-	if !ok {
-		return nil
-	}
-	s := layout.source
-	id, from, to, err := s.header(off, layout.segmentEnd)
-	if err != nil || id != mkvTags || to-from > nativeElementLimit {
-		return nil
-	}
-	tags, err := s.read(from, int(to-from))
-	if err != nil {
-		return nil
-	}
-	if frames, ok := trackFrameCount(tags, track.uid); !ok || frames != uint64(len(lines)) {
+	verdict, err := layout.subtitleIndexVerdict(track.uid, len(lines))
+	if err != nil || verdict.DeclaredCount == nil || verdict.Fallback != ebml.SubtitleIndexUsable {
 		return nil
 	}
 	if lines[len(lines)-1].at > uint64(1<<63-1)/layout.scale {

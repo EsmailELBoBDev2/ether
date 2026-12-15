@@ -222,9 +222,14 @@ type Server struct {
 	// DisableConsoleOnMainPort stops serving /ether on Port while ConsolePort
 	// is bound. Ignored if ConsolePort is unset or fails to bind so the owner
 	// is never locked out.
-	DisableConsoleOnMainPort bool   `json:"disableConsoleOnMainPort,omitempty"`
-	BindAddress              string `json:"bindAddress"`
-	FriendlyName             string `json:"friendlyName"`
+	DisableConsoleOnMainPort bool `json:"disableConsoleOnMainPort,omitempty"`
+	// PrivatePort, when non-zero, pins the TCP port used by the auto-managed
+	// private mTLS listener for cluster transcode offload (useful when
+	// publishing a fixed port from Docker or across a firewall). Zero picks an
+	// ephemeral port.
+	PrivatePort  int    `json:"privatePort,omitempty"`
+	BindAddress  string `json:"bindAddress"`
+	FriendlyName string `json:"friendlyName"`
 	// ResumeAfterSeconds is how far into a title a viewer must be before
 	// their position is kept as a resume point. 0 keeps the app defaults,
 	// one minute for Plex and 5% of the title for shared progress.
@@ -518,6 +523,9 @@ type Indexer struct {
 	// still holds that value, so owner edits survive syncs. Nil for
 	// indexers not imported from Prowlarr.
 	ProwlarrImport *IndexerImport `json:"prowlarrImport,omitempty"`
+	// ProwlarrTagStopped records an automatic stop independently of the
+	// previous import, which may be unknown for a legacy indexer.
+	ProwlarrTagStopped bool `json:"prowlarrTagStopped,omitempty"`
 	// TimeoutSeconds overrides the per-request HTTP timeout in seconds;
 	// 0 uses the default (30s, or 60s for Prowlarr-proxied indexers).
 	// Clamped to MaxIndexerTimeoutSeconds to prevent duration overflow.
@@ -606,6 +614,24 @@ func (ix Indexer) IsTorrent() bool {
 	return ix.Protocol == "torrent" || ix.IsStremio() || ix.IsZilean() || ix.IsAddon()
 }
 
+// IsProwlarr recognizes current and legacy Prowlarr imports.
+func (ix Indexer) IsProwlarr() bool {
+	return ix.ProwlarrImport != nil || strings.HasPrefix(ix.ID, "prowlarr-")
+}
+
+// EffectiveIndexers applies integration availability without altering stored rows.
+func (c Config) EffectiveIndexers() []Indexer {
+	indexers := append([]Indexer(nil), c.Indexers...)
+	if c.Prowlarr.Disabled {
+		for i := range indexers {
+			if indexers[i].IsProwlarr() {
+				indexers[i].Enabled = false
+			}
+		}
+	}
+	return indexers
+}
+
 // IsStremio reports whether the indexer is a Stremio stream add-on.
 func (ix Indexer) IsStremio() bool { return ix.Kind == IndexerKindStremio }
 
@@ -624,6 +650,10 @@ func (ix Indexer) IsAddon() bool { return ix.Kind == IndexerKindAddon }
 func (ix Indexer) UsesBackend() bool { return ix.IsBuiltin() || ix.IsStremio() || ix.IsAddon() }
 
 type Cache struct {
+	NASShare string `json:"nasShare,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+
 	MemoryBytes int64  `json:"memoryBytes,omitempty"` // optional in-process playback retention
 	Storage     string `json:"storage,omitempty"`     // local (default) or shared; restart required
 
@@ -734,8 +764,10 @@ type Resolver struct {
 	MaxCandidates      int                 `json:"maxCandidates"`
 	// SameQualityAlternatives is how many other releases of the same cut,
 	// resolution and HDR type a detail page lists after Auto as Play
-	// Versions (0 = none, at most 3; default 1).
+	// Versions (0 = none, at most 5; default 1).
 	SameQualityAlternatives int `json:"sameQualityAlternatives"`
+	// OneVersionPerResolution replaces the extra menu choices with one per tier.
+	OneVersionPerResolution bool `json:"oneVersionPerResolution"`
 	// AlternativesPerResolution distributes the alternative count across
 	// available resolutions while retaining Auto and the shared menu cap.
 	AlternativesPerResolution bool `json:"alternativesPerResolution,omitempty"`
@@ -957,17 +989,20 @@ type Transcode struct {
 
 	RTXVideo RTXVideo `json:"rtxVideo"`
 
-	SeekPreviews           bool   `json:"seekPreviews"`
-	VideoTranscoding       string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
-	FFmpegPath             string `json:"ffmpegPath"`       // empty = bundled, then PATH
-	FFprobePath            string `json:"ffprobePath"`
-	HWAccel                string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"
-	VAAPIDevice            string `json:"vaapiDevice"`
-	TempDir                string `json:"tempDir"`
-	PauseReleaseMinutes    int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
-	MaxTranscodes          int    `json:"maxTranscodes"`
-	RemoteMaxBitrateKbps   int    `json:"remoteMaxBitrateKbps"`
-	RemoteUploadBudgetKbps int    `json:"remoteUploadBudgetKbps"`
+	SeekPreviews        bool   `json:"seekPreviews"`
+	VideoTranscoding    string `json:"videoTranscoding"` // "on" (default) or "off" (movies and shows only; Live TV is unaffected)
+	FFmpegPath          string `json:"ffmpegPath"`       // empty = bundled, then PATH
+	FFprobePath         string `json:"ffprobePath"`
+	HWAccel             string `json:"hwAccel"` // "auto", "none", "videotoolbox", "nvenc", "qsv", "vaapi", "amf"
+	VAAPIDevice         string `json:"vaapiDevice"`
+	TempDir             string `json:"tempDir"`
+	PauseReleaseMinutes int    `json:"pauseReleaseMinutes"` // 0 uses the 15-minute default
+	MaxTranscodes       int    `json:"maxTranscodes"`
+	// AcceptRemoteTranscodes opts this full-server node into serving video
+	// transcodes for other cluster nodes when a working hardware encoder is available.
+	AcceptRemoteTranscodes bool `json:"acceptRemoteTranscodes,omitempty"`
+	RemoteMaxBitrateKbps   int  `json:"remoteMaxBitrateKbps"`
+	RemoteUploadBudgetKbps int  `json:"remoteUploadBudgetKbps"`
 
 	// Adaptive HLS engine (additive). Numeric zero values select the
 	// transcode package defaults; see Defaults for the shipped values.
@@ -1362,14 +1397,15 @@ type Store struct {
 	// Cluster mode (see shared.go). shared is nil on a standalone server,
 	// where config.json is the only source. writeMu sequences writers
 	// (Update, refresh) so mu is never held across disk or database writes.
-	writeMu    sync.Mutex
-	shared     SharedBackend
-	sharedVer  int64
-	sharedOpts SharedOptions
-	notifier   Notifier
-	unsubs     []func()
-	kick       chan struct{}
-	stopWatch  func()
+	writeMu     sync.Mutex
+	shared      SharedBackend
+	sharedVer   int64
+	mirrorDirty bool // guarded by writeMu
+	sharedOpts  SharedOptions
+	notifier    Notifier
+	unsubs      []func()
+	kick        chan struct{}
+	stopWatch   func()
 }
 
 // EnsureDataDir creates dataDir owner-only (0700) when it does not exist:
@@ -1511,12 +1547,28 @@ func openStore(dataDir string, restored bool) (*Store, error) {
 // names this store's config document carried at Open (empty when it
 // carried none). App wiring feeds them to
 // libraries.Service.MigrateConfigNames exactly once; the config
-// fields themselves are deleted.
+// fields are retired after the migration succeeds.
 func (s *Store) LegacyLibraryNames() (movies, shows string) {
 	if s == nil {
 		return "", ""
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	return s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName
+}
+
+// ClearLegacyLibraryNames retires the stored names after the database
+// migration commits. A failed save leaves the names available for retry.
+func (s *Store) ClearLegacyLibraryNames() error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	movies, shows := s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName
+	s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName = "", ""
+	if err := s.save(); err != nil {
+		s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName = movies, shows
+		return err
+	}
+	return nil
 }
 
 // Read loads dataDir's settings without creating or rewriting anything:
@@ -1856,7 +1908,20 @@ func (s *Store) save() error {
 }
 
 func (s *Store) saveCfg(cfg Config) error {
-	b, err := json.MarshalIndent(cfg, "", "  ")
+	// Keep the retired names on disk until the library database has them.
+	var doc any = cfg
+	if s.legacyMoviesLibraryName != "" || s.legacyTVShowsLibraryName != "" {
+		type legacyServer struct {
+			Server
+			MoviesLibraryName  string `json:"moviesLibraryName,omitempty"`
+			TVShowsLibraryName string `json:"tvShowsLibraryName,omitempty"`
+		}
+		doc = struct {
+			Config
+			Server legacyServer `json:"server"`
+		}{cfg, legacyServer{cfg.Server, s.legacyMoviesLibraryName, s.legacyTVShowsLibraryName}}
+	}
+	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -1905,6 +1970,7 @@ func (c *Config) SetCachePolicy(p Cache) {
 	if p.Storage == "shared" {
 		p.Dir, p.Storage, p.MemoryBytes = "", "", 0
 		c.SharedCache = &p
+		c.Cache.NASShare, c.Cache.Username, c.Cache.Password = "", "", ""
 	}
 }
 

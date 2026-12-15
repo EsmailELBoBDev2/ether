@@ -141,7 +141,7 @@ export function RuleRow({
             {...searchSelectLabels()}
           />
         </div>
-        {meta ? (
+        {meta && meta.kind !== "text" ? (
           <div className={inline ? "w-32 shrink-0" : "w-full sm:w-40"}>
             <SearchSelect
               value={selectedOp}
@@ -394,6 +394,16 @@ function ValueEditor({
     ((meta.kind === "facet" || meta.kind === "lookup") && Array.isArray(rule.value));
   const facetType = mediaType === "show" ? "show" : mediaType === "movie" ? "movie" : "";
   switch (meta.kind) {
+    case "text":
+      return (
+        <Input
+          value={String(rule.value ?? "")}
+          minLength={3}
+          maxLength={256}
+          onChange={(event) => onChange({ ...rule, value: event.target.value })}
+          aria-label={t("{label} value", { label })}
+        />
+      );
     case "library":
       return (
         <SearchSelect

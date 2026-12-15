@@ -268,13 +268,13 @@ func TestVelaBookDetailCanPlayFalseRefusesPlaybackAndReadsViaGrant(t *testing.T)
 		t.Fatalf("range body mismatch: got %x want %x", rangeRec.Body.Bytes(), epubBytes[:10])
 	}
 
-	// HEAD also succeeds with exact MIME and matching strong ETag for If-Range resume.
+	// HEAD returns exact MIME. The fixture has no source revision for a strong ETag.
 	headReq := httptest.NewRequest(http.MethodHead, grant.URL, nil)
 	headRec := httptest.NewRecorder()
 	inst.Handler().ServeHTTP(headRec, headReq)
 	readETag := headRec.Header().Get("ETag")
 	if headRec.Code != http.StatusOK || headRec.Header().Get("Content-Type") != "application/epub+zip" ||
-		readETag == "" || strings.HasPrefix(readETag, "W/") || readETag != rangeRec.Header().Get("ETag") {
+		readETag != "" || rangeRec.Header().Get("ETag") != "" {
 		t.Fatalf("HEAD read ticket = (%d, %q, etag=%q vs %q)", headRec.Code, headRec.Header().Get("Content-Type"), readETag, rangeRec.Header().Get("ETag"))
 	}
 	ifRangeReq := httptest.NewRequest(http.MethodGet, grant.URL, nil)

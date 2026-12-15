@@ -21,8 +21,12 @@ func (a *App) buildExtras() {
 		dl = a.onair.Downloader()
 	}
 	cacheDir := ""
-	if root := a.cfg.Read().Cache.Dir; root != "" && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
-		cacheDir = filepath.Join(root, "trailers")
+	if a.cache != nil && a.cache.HasDiskBackend() {
+		cacheDir = filepath.Join(a.cache.Directory(), "trailers")
+	} else if a.cache == nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
+		if root := a.cfg.Read().Cache.Dir; root != "" {
+			cacheDir = filepath.Join(root, "trailers")
+		}
 	}
 	plexToken := func() string {
 		cfg := a.cfg.Read()
@@ -39,6 +43,15 @@ func (a *App) buildExtras() {
 		HTTP:     a.opts.plextvHTTP,
 		Token:    plexToken,
 		ClientID: clientID,
+		CachedGUID: func(ctx context.Context, key core.RatingKey) string {
+			a.plexMetaMu.Lock()
+			pg := a.plexGUID
+			a.plexMetaMu.Unlock()
+			if pg == nil {
+				return ""
+			}
+			return pg.PeekCached(ctx, key)
+		},
 		ResolveGUID: func(ctx context.Context, key core.RatingKey) (string, error) {
 			if plexToken() == "" {
 				return "", nil
@@ -65,6 +78,12 @@ func (a *App) buildExtras() {
 	a.extras = extras.New(extras.Options{
 		OperatorPolicy: a.cfg.OperatorPolicy(),
 		DB:             a.db,
+		ThemeShow: func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
+			if a.catalog == nil {
+				return nil, core.ErrNotFound
+			}
+			return a.catalog.CachedTitle(ctx, key)
+		},
 		ThemeFFmpeg: func() string {
 			if a.transcoder != nil {
 				return a.transcoder.FFmpegPath()

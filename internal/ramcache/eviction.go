@@ -52,7 +52,7 @@ func (c *Cache) Evict(kind Kind, ids, protected map[string]bool) (freed int64, r
 		c.epoch++
 	}
 	before := c.items.Cost()
-	if ids != nil {
+	if ids != nil && kind != Transcode {
 		for id := range ids {
 			for key := range c.sourceKeys[id] {
 				if key.Kind != kind {
@@ -68,7 +68,7 @@ func (c *Cache) Evict(kind Kind, ids, protected map[string]bool) (freed int64, r
 	} else {
 		// RemoveFunc permits removing entries while walking the LRU.
 		c.items.RemoveFunc(func(key Key, _ entry) bool {
-			if key.Kind != kind {
+			if key.Kind != kind || (ids != nil && !ids[key.ID]) {
 				return false
 			}
 			if protected[key.ID] {

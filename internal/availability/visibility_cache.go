@@ -46,11 +46,12 @@ func (s *Service) filterDiscoverySnapshot(ctx context.Context, items []core.Titl
 	keys := make(map[core.RatingKey]string)
 	allowed := map[core.RatingKey]bool{}
 	var pending []core.Title
-	policy := fmt.Sprintf("%s:%s:%+v:%t", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx))
+	policy := fmt.Sprintf("%s:%s:%+v:%t:%t", input.gatePolicy, input.policy, input.availability, core.PublishedAvailability(ctx), input.tvFeed)
 	s.visibilityMu.Lock()
 	revision := s.visibilityRevision
 	for _, t := range items {
-		if (!t.Adult && s.hasPlaybackPin(t.Key)) || input.upcomingMovie(t) || !input.needsEvidence(t) {
+		pinned := !t.Adult && s.hasPlaybackPin(t.Key) && (t.Type != core.TypeShow || !input.usesReleaseDate(core.TypeEpisode))
+		if pinned || input.upcomingMovie(t) || !input.needsEvidence(t) {
 			allowed[t.Key] = true
 			continue
 		}

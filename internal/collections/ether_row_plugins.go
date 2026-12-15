@@ -2,6 +2,7 @@ package collections
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/extend"
@@ -51,6 +52,8 @@ func (s *Service) etherStudioView(row *specRow, plugins map[string]EtherRowPlugi
 	v.Updates = "live"
 	if k, ok := s.kindRegistry().Lookup(src.Kind); ok {
 		if kind, ok := k.(etherRowKind); ok {
+			v.Sources = slices.Clone(v.Sources)
+			v.Sources[0].Params = kind.info.WithRequiredParamDefaults(src.Params)
 			if kind.info.Personal {
 				v.Updates = "viewer"
 			}

@@ -84,7 +84,7 @@ func (s *Server) libraryByGUID(w http.ResponseWriter, r *http.Request, sec *Sect
 	total := len(titles)
 	start := min(offset, total)
 	titles = titles[start:min(start+size, total)]
-	mc.Metadata = s.renderTitles(ctx, pr, titles, renderOpts{media: true, inSection: sec != nil})
+	mc.Metadata = s.renderTitles(ctx, pr, titles, renderOpts{media: true, inSection: sec != nil, section: sec})
 	mc.Size = len(mc.Metadata)
 	mc.SetPage(offset, total)
 	s.write(w, r, mc)

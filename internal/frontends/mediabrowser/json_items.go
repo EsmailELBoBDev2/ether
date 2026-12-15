@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // Item pages repeat the same catalogue fields for every viewer. Those bytes
@@ -54,14 +56,28 @@ func (c *itemJSONCache) put(gen itemJSONGen, key string, frag []byte) {
 
 func dynamicItemKey(key string) bool {
 	switch key {
-	case "UserData", "ImageTags", "BackdropImageTags", "ImageBlurHashes", "PrimaryImageAspectRatio", "PrimaryImageTag", "SeriesPrimaryImageTag", "SeriesThumbImageTag", "ParentThumbImageTag", "ParentThumbItemId", "ParentPrimaryImageTag", "ParentLogoImageTag", "ParentBackdropImageTags", "MediaSources", "Path":
+	case "UserData", "ImageTags", "BackdropImageTags", "ImageBlurHashes", "PrimaryImageAspectRatio", "PrimaryImageTag", "SeriesPrimaryImageTag", "SeriesThumbImageTag", "ParentThumbImageTag", "ParentThumbItemId", "ParentPrimaryImageTag", "AlbumPrimaryImageTag", "ParentLogoImageTag", "ParentBackdropImageTags", "MediaSources", "Path":
 		return true
 	default:
 		return false
 	}
 }
 
+func beginItemPage(w http.ResponseWriter, r *http.Request) bool {
+	if r != nil && frontend.BeginCataloguePageAssembly(r.Context()) != nil {
+		http.Error(w, "Unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
 func (i *instance) replyItems(w http.ResponseWriter, r *http.Request, v any) {
+	if r != nil {
+		frontend.FinishCatalogueReads(r.Context())
+	}
+	if !beginItemPage(w, r) {
+		return
+	}
 	var gen itemJSONGen
 	if i.host.PageFreshness != nil {
 		f := i.host.PageFreshness()

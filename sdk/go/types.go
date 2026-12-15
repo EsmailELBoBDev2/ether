@@ -745,8 +745,15 @@ type SetupStep struct {
 	Optional      bool              `json:"optional,omitempty"`
 	Grant         string            `json:"grant,omitempty"`
 	AppToken      string            `json:"appToken,omitempty"`
+	Pairing       *SetupPairing     `json:"pairing,omitempty"`
 	Link          string            `json:"link,omitempty"`
 	LinkLabel     string            `json:"linkLabel,omitempty"`
+}
+
+// SetupPairing declares two distinct plugin routes under /ether/v1/setup/<step>/.
+type SetupPairing struct {
+	Start string `json:"start"`
+	Poll  string `json:"poll"`
 }
 
 // SourceMeta describes a stream source contribution.
@@ -1069,15 +1076,24 @@ type StreamEtherExt struct {
 	Languages   []string `json:"languages,omitempty"`
 	Lazy        bool     `json:"lazy,omitempty"`
 	File        string   `json:"file,omitempty"`
+	// Category search can supply one NZB by route ID, inline XML or permanent vault reference.
+	NZB    string `json:"nzb,omitempty"`
+	NZBXML string `json:"nzbXml,omitempty"`
+	NZBRef string `json:"nzbRef,omitempty"`
+	// Password is the optional archive password for the supplied NZB.
+	Password string `json:"password,omitempty"`
 }
 
 // StreamItem is one playable candidate returned by a Stream route handler.
 type StreamItem struct {
-	Name        string          `json:"name,omitempty"`
-	Title       string          `json:"title,omitempty"`
-	Description string          `json:"description,omitempty"`
-	URL         string          `json:"url,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
+	// For Live TV, RFC 3339 expiry of the URL. Ether can reopen the stream before then.
+	ExpiresAt   string          `json:"expiresAt,omitempty"`
 	InfoHash    string          `json:"infoHash,omitempty"`
+	NZBURL      string          `json:"nzbUrl,omitempty"`
 	FileIdx     *int            `json:"fileIdx,omitempty"`
 	YtID        string          `json:"ytId,omitempty"`
 	ExternalURL string          `json:"externalUrl,omitempty"`
@@ -1145,8 +1161,15 @@ type SourceSearchRequest struct {
 // Ether.ReleaseName) that ReleaseFiles lists and OpenStream opens, as a
 // file inside an owner-granted folder (Ether.File, needs folders: read)
 // that Ether lists and opens itself, or as torrents (InfoHash) Ether opens
-// through debrid.
+// through debrid. Usenet releases use NZBURL or a supplied NZB in Ether
+// and are opened by Ether through the owner's Usenet provider.
 type SourceSearchResponse = StreamResponse
+
+// SourceNZBRequest names an NZB a category search supplied by route ID
+// (GET /ether/nzb/{id}). Answer with the XML document as text.
+type SourceNZBRequest struct {
+	ID string `json:"id"`
+}
 
 // ReleaseFilesRequest is passed to a ReleaseFiles route handler
 // (GET /ether/files/{id}) for a lazy release a search answered.

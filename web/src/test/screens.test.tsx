@@ -236,7 +236,8 @@ describe("Overview", () => {
     });
     const attention = await screen.findByRole("region", { name: "Needs attention" }, WAIT);
     expect(within(attention).getByText("Every provider refused the login")).toBeInTheDocument();
-    expect(within(attention).getByRole("link", { name: "Fix" })).toHaveAttribute(
+    expect(within(attention).queryByRole("link", { name: "Fix" })).toBeNull();
+    expect(within(attention).getByRole("link", { name: "Usenet" })).toHaveAttribute(
       "href",
       "/sources/usenet",
     );
@@ -297,7 +298,7 @@ describe("Updates settings", () => {
       "03:00",
     );
     expect(screen.getByLabelText("Maintenance window ends")).toHaveValue("06:00");
-    expect(await screen.findByText("Check and optimize database")).toBeVisible();
+    expect(await screen.findByText("Clean up cached media")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Maintenance window starts"), {
       target: { value: "23:00" },
     });
@@ -319,7 +320,7 @@ describe("Updates settings", () => {
         const original = server.fetch;
         server.fetch = async (input, init) => {
           const response = await original(input, init);
-          if (String(input).endsWith("/maintenance/database")) {
+          if (String(input).endsWith("/maintenance/media-cache")) {
             return Response.json({ confirmationRequired: true });
           }
           return response;
@@ -332,7 +333,7 @@ describe("Updates settings", () => {
       const buttons = await screen.findAllByRole("button", { name: "Run now" });
       fireEvent.click(buttons[1]!);
       await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-      expect(calls(fake, "POST", "/maintenance/database")).toHaveLength(1);
+      expect(calls(fake, "POST", "/maintenance/media-cache")).toHaveLength(1);
     } finally {
       confirm.mockRestore();
     }

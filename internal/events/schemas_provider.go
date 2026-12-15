@@ -4,6 +4,7 @@ import "time"
 
 // Canonical provider (Usenet & debrid) event type names.
 const (
+	EventProviderPlaybackTimeout      = "provider.playback.timeout"
 	EventProviderServiceOutage        = "provider.service.outage"
 	EventProviderServiceRecovered     = "provider.service.recovered"
 	EventProviderAuthRejected         = "provider.auth.rejected"
@@ -13,6 +14,13 @@ const (
 	EventProviderDebridFailed         = "provider.debrid.failed"
 	EventProviderConnectionsSaturated = "provider.connections.saturated"
 )
+
+// ProviderPlaybackTimeoutPayload records a provider timeout during playback.
+type ProviderPlaybackTimeoutPayload struct {
+	ProviderID   string `json:"providerId" event:"label=Provider ID;example=usenet_primary"`
+	ProviderName string `json:"providerName" event:"label=Provider name;example=My Usenet provider"`
+	TitleName    string `json:"titleName,omitempty" event:"label=Title name"`
+}
 
 // ProviderServiceOutagePayload is emitted when a Usenet or debrid provider enters outage backoff.
 type ProviderServiceOutagePayload struct {
@@ -158,6 +166,14 @@ func RegisterProviderSchemas(r *Registry) {
 		Domain:      "provider",
 		Label:       "Debrid acquisition failed",
 		Description: "Emitted when a debrid torrent acquisition or download fails.",
+		Owner:       OwnerBuiltin,
+	})
+	registerMediaSchema[ProviderPlaybackTimeoutPayload](r, EventSchema{
+		Type:        EventProviderPlaybackTimeout,
+		Version:     1,
+		Domain:      "provider",
+		Label:       "Provider took too long during playback",
+		Description: "Emitted when a playback read times out waiting for the provider.",
 		Owner:       OwnerBuiltin,
 	})
 	registerMediaSchema[ProviderConnectionsSaturatedPayload](r, EventSchema{

@@ -47,11 +47,11 @@ func epochCalendar(c Channel) bool {
 // shuffle, clipping the item that would run past end. from/until only decide
 // which programmes are returned; the cursor jumps whole cycles so a narrow
 // window sees the same programme as a wide one.
-func emitCycle(out *[]Programme, c Channel, items, filler []Item, shuffle bool, anchor, end, from, until time.Time, salt int64, mode string) {
+func emitCycle(out *[]Programme, c Channel, items []Item, seg segment, anchor, end, from, until time.Time, salt int64) {
 	if !end.After(from) || !until.After(anchor) {
 		return
 	}
-	ordered := arrange(items, filler, mode, shuffle, c.Seed, salt, 0)
+	ordered := seg.order(items, seg.filler, c.Seed, salt)
 	if len(ordered) == 0 {
 		emitSlate(out, c, anchor, end, from, until)
 		return
@@ -88,13 +88,13 @@ func emitCycle(out *[]Programme, c Channel, items, filler []Item, shuffle bool, 
 func weeklySchedule(c Channel, from, until time.Time) []Programme {
 	if len(c.Blocks) == 0 && epochCalendar(c) && (c.Look == nil || c.Look.Placement != "insert") {
 		var out []Programme
-		emitCycle(&out, c, c.Items, nil, c.Shuffle, c.Epoch, until.Add(24*time.Hour), from, until, 0, "")
+		emitCycle(&out, c, c.Items, segment{shuffle: c.Shuffle}, c.Epoch, until.Add(24*time.Hour), from, until, 0)
 		return out
 	}
 	return scheduleCalendar(c, from, until, zoneOf(c.Timezone))
 }
 
-func scheduleDays(out []Programme, c Channel, date, from, until time.Time, loc *time.Location, recent programmeHistory) []Programme {
+func scheduleDays(out []Programme, c Channel, date, from, until time.Time, loc *time.Location, recent programmeHistory, strips stripPositions) []Programme {
 	for day := broadcastDay(date, loc); day.Before(until) && len(out) < 20000; {
 		next := date.AddDate(0, 0, 1)
 		dayEnd := broadcastDay(next, loc)
@@ -106,32 +106,33 @@ func scheduleDays(out []Programme, c Channel, date, from, until time.Time, loc *
 			c.momentHistory.lastBreak = day
 		}
 		var daily []Programme
+		trim := func(at time.Time) {
+			for len(daily) > 0 && !daily[len(daily)-1].Start.Before(at) {
+				if position := daily[len(daily)-1].stripPosition; position != nil {
+					(*position)--
+				}
+				daily = daily[:len(daily)-1]
+			}
+			if len(daily) > 0 && daily[len(daily)-1].End.After(at) {
+				daily[len(daily)-1].End = at
+			}
+		}
 		emit := func(cc Channel, seg segment, start, end int, salt int64, pin bool) {
 			at := atMinute(day, start, loc)
 			if pin {
 				// A fixed appointment preempts a shifted programme.
-				for len(daily) > 0 && !daily[len(daily)-1].Start.Before(at) {
-					daily = daily[:len(daily)-1]
-				}
-				if len(daily) > 0 && daily[len(daily)-1].End.After(at) {
-					daily[len(daily)-1].End = at
-				}
+				trim(at)
 			} else if len(daily) > 0 {
 				cc.programmingNotBefore = daily[len(daily)-1].End
 			}
 			emitSegment(&daily, cc, seg, day, start, end, day, dayEnd, loc, salt, recent)
-			for len(daily) > 0 && !daily[len(daily)-1].Start.Before(dayEnd) {
-				daily = daily[:len(daily)-1]
-			}
-			if len(daily) > 0 && daily[len(daily)-1].End.After(dayEnd) {
-				daily[len(daily)-1].End = dayEnd
-			}
+			trim(dayEnd)
 		}
 		blocks := calendarBlocks(c, day)
 		prev := 0
 		for _, b := range blocks {
 			if b.Start > prev {
-				emit(c, baseSegment(c, day), prev, b.Start, day.Unix(), false)
+				emit(c, baseSegment(c, day, strips), prev, b.Start, day.Unix(), false)
 			}
 			bc := c
 			bc.programmingBlockID = b.ID
@@ -147,8 +148,8 @@ func scheduleDays(out []Programme, c Channel, date, from, until time.Time, loc *
 				bc.Look = effectiveBlockLook(c.Look, b.Breaks)
 				bc.reel = b.reel
 			}
-			items := programmingItems(b.Sources, b.Items, c, day, b.original)
-			seg := segment{items: items, filler: orFiller(b.Filler, c.Filler), shuffle: b.Shuffle, mode: orMode(b.Mode, c.Mode), align: orText(b.Align, c.Align), fit: orText(b.Fit, c.Fit), repeat: orInt(b.RepeatDays, c.RepeatDays), marathon: orKey(b.MarathonKey, c.MarathonKey), fallback: c.Fallback, offAir: c.OffAir}
+			items, sequences := calendarItems(b.Sources, b.Items, c, day, b, strips)
+			seg := segment{items: items, strips: sequences, filler: orFiller(b.Filler, c.Filler), shuffle: b.Shuffle, mode: orMode(b.Mode, c.Mode), align: orText(b.Align, c.Align), fit: orText(b.Fit, c.Fit), repeat: orInt(b.RepeatDays, c.RepeatDays), marathon: orKey(b.MarathonKey, c.MarathonKey), fallback: c.Fallback, offAir: c.OffAir}
 			// Explicit sources have their own order; channel-wide playout must
 			// never override an ordered show or a weighted mix.
 			if len(b.Sources) > 0 {
@@ -167,13 +168,14 @@ func scheduleDays(out []Programme, c Channel, date, from, until time.Time, loc *
 			prev = b.End
 		}
 		if prev < 1440 {
-			emit(c, baseSegment(c, day), prev, 1440, day.Unix(), false)
+			emit(c, baseSegment(c, day, strips), prev, 1440, day.Unix(), false)
 		}
 		for _, p := range daily {
 			if p.End.After(from) && p.Start.Before(until) {
 				if len(out) >= 20000 {
 					return out
 				}
+				p.stripPosition = nil
 				out = append(out, p)
 			}
 		}
@@ -198,6 +200,7 @@ func programmeRepeatGap(c Channel) time.Duration {
 }
 
 type segment struct {
+	strips                  map[string]stripSequence
 	items, filler, fallback []Item
 	shuffle                 bool
 	mode, align, fit        string
@@ -231,11 +234,11 @@ func emitSegment(out *[]Programme, c Channel, seg segment, day time.Time, startM
 		}
 		return
 	}
-	if needsWalk(seg) || (c.Look != nil && c.Look.Placement == "insert") {
+	if len(seg.strips) > 0 || needsWalk(seg) || (c.Look != nil && c.Look.Placement == "insert") {
 		emitWalk(out, c, items, seg, anchor, end, from, until, loc, salt, recent)
 		return
 	}
-	emitCycle(out, c, items, seg.filler, seg.shuffle || seg.mode == "shuffle", anchor, end, from, until, salt, seg.mode)
+	emitCycle(out, c, items, seg, anchor, end, from, until, salt)
 }
 
 func needsWalk(seg segment) bool {
@@ -253,7 +256,11 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 		return
 	}
 	random := seg.mode == "random"
-	seq := arrange(items, nil, seg.mode, seg.shuffle || seg.mode == "shuffle", c.Seed, salt, seg.marathon)
+	var cycleFiller []Item
+	if len(seg.strips) > 0 && !needsWalk(seg) && (c.Look == nil || c.Look.Placement != "insert") {
+		cycleFiller = seg.filler
+	}
+	seq := seg.order(items, cycleFiller, c.Seed, salt)
 	var units [][]Item
 	var pos []int
 	if random {
@@ -292,10 +299,10 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 		if random {
 			item, ready, ok = takeRandom(units, pos, c.Seed, salt, step, cursor, recent, gap, last)
 		} else {
-			item, seqAt, ok = takeSequence(seq, seqAt, cursor, recent, gap)
+			item, seqAt, ok = takeSequence(seq, seqAt, cursor, recent, gap, seg.strips)
 			if !ok {
 				for _, candidate := range seq {
-					ready = nextRepeat(ready, recent.ready(candidate.Key, cursor, gap), cursor)
+					ready = nextRepeat(ready, recent.ready(stripItem(candidate, seg.strips).Key, cursor, gap), cursor)
 				}
 			}
 		}
@@ -335,7 +342,12 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 		if seg.fit == "shift" && finish.After(podEnd) {
 			podEnd = finish
 		}
+		firstPiece := len(*out)
 		finish = emitProgrammeWithPods(out, c, item, cursor, finish, from, until, podEnd)
+		if strip := seg.strips[item.SourceID]; strip.position != nil && len(*out) > firstPiece {
+			(*strip.position)++
+			(*out)[firstPiece].stripPosition = strip.position
+		}
 		recent.last[item.Key] = cursor
 		recent.limits.record(item.Key, cursor, gap)
 		last = item.Key
@@ -366,13 +378,20 @@ func emitWalk(out *[]Programme, c Channel, items []Item, seg segment, anchor, en
 	}
 }
 
-func takeSequence(seq []Item, at int, cursor time.Time, recent programmeHistory, gap time.Duration) (Item, int, bool) {
+func stripItem(item Item, strips map[string]stripSequence) Item {
+	if strip, ok := strips[item.SourceID]; ok {
+		return strip.items[*strip.position%len(strip.items)]
+	}
+	return item
+}
+
+func takeSequence(seq []Item, at int, cursor time.Time, recent programmeHistory, gap time.Duration, strips map[string]stripSequence) (Item, int, bool) {
 	if len(seq) == 0 {
 		return Item{}, at, false
 	}
 	for k := 0; k < len(seq); k++ {
 		j := (at + k) % len(seq)
-		it := seq[j]
+		it := stripItem(seq[j], strips)
 		if !recent.eligible(it.Key, cursor, gap) {
 			continue
 		}
@@ -489,6 +508,10 @@ func appendProgramme(out *[]Programme, c Channel, item Item, cursor, finish, fro
 	if finish.After(from) && cursor.Before(until) && finish.After(cursor) {
 		*out = append(*out, Programme{naturalBreaks: naturalBreakPolicy(c.Look), BlockID: c.programmingBlockID, SourceID: item.SourceID, Pinned: c.programmingPinned, Rule: programmeRule(c, item), ID: fmt.Sprintf("%s-%d", c.ID, cursor.UnixMilli()), ChannelID: c.ID, Start: cursor, End: finish, Item: item})
 	}
+}
+
+func (seg segment) order(items, filler []Item, seed, salt int64) []Item {
+	return arrange(items, filler, seg.mode, seg.shuffle, seed, salt, seg.marathon)
 }
 
 func arrange(items, filler []Item, mode string, shuffle bool, seed, salt int64, marathon core.RatingKey) []Item {
@@ -657,18 +680,6 @@ func atMinute(day time.Time, minute int, loc *time.Location) time.Time {
 		return day
 	}
 	return time.Date(day.Year(), day.Month(), day.Day(), minute/60, minute%60, 0, 0, loc)
-}
-
-func blockOnDay(b Block, weekday int) bool {
-	if len(b.Days) == 0 {
-		return true
-	}
-	for _, d := range b.Days {
-		if d == weekday {
-			return true
-		}
-	}
-	return false
 }
 
 func alignDuration(align string) time.Duration {

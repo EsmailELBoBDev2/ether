@@ -29,21 +29,14 @@ func (c *Catalog) CachedTitle(ctx context.Context, key core.RatingKey) (*core.Ti
 // RecentEpisodes returns only local, released episode identities for artwork
 // badges. Callers apply viewer state through core.State instead of a SQL join.
 func (c *Catalog) RecentEpisodes(ctx context.Context, show core.RatingKey, since time.Time) ([]core.Title, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT key,episode FROM catalog_titles WHERE show_key=? AND type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ?`, show, since.Unix(), c.now().Unix())
+	byShow, err := c.RecentEpisodesMany(ctx, []core.RatingKey{show}, since)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []core.Title{}
-	for rows.Next() {
-		var t core.Title
-		t.Type = core.TypeEpisode
-		if err := rows.Scan(&t.Key, &t.Episode); err != nil {
-			return nil, err
-		}
-		out = append(out, t)
+	if episodes := byShow[show]; episodes != nil {
+		return episodes, nil
 	}
-	return out, rows.Err()
+	return []core.Title{}, nil
 }
 
 // RecentEpisodesMany batches RecentEpisodes across shows so page-level status
@@ -74,21 +67,18 @@ func (c *Catalog) RecentEpisodesMany(ctx context.Context, shows []core.RatingKey
 		qArgs := make([]any, 0, 2+len(chunk))
 		qArgs = append(qArgs, sinceTS, nowTS)
 		qArgs = append(qArgs, chunk...)
-		rows, err := c.db.QueryContext(ctx, `SELECT show_key,key,episode FROM `+titles+` WHERE type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ? AND show_key IN (`+placeholders(len(chunk))+`)`, qArgs...)
+		rows, err := c.db.QueryContext(ctx, `SELECT show_key,key,season,episode FROM `+titles+` WHERE type='episode' AND release_known=1 AND adult=0 AND released_ts BETWEEN ? AND ? AND show_key IN (`+placeholders(len(chunk))+`)`, qArgs...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var showKey int64
 			var t core.Title
 			t.Type = core.TypeEpisode
-			if err := rows.Scan(&showKey, &t.Key, &t.Episode); err != nil {
+			if err := rows.Scan(&t.ShowKey, &t.Key, &t.Season, &t.Episode); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			sk := core.RatingKey(showKey)
-			t.ShowKey = sk
-			out[sk] = append(out[sk], t)
+			out[t.ShowKey] = append(out[t.ShowKey], t)
 		}
 		err = rows.Err()
 		rows.Close()
@@ -161,7 +151,7 @@ func (c *Catalog) ShowTrajectories(ctx context.Context, shows []core.RatingKey) 
 		srows.Close()
 
 		rows, err := c.db.QueryContext(ctx, `
-			SELECT show_key, season, rating FROM catalog_titles
+			SELECT show_key, season, rating FROM catalog_titles`+c.indexedBy("catalog_titles_show_seasons")+`
 			WHERE type='season' AND season>0 AND rating>0 AND release_known=1 AND released_ts<=? AND show_key IN (`+ph+`)
 			ORDER BY show_key ASC, season ASC`, append([]any{nowTS}, part...)...)
 		if err != nil {
@@ -185,7 +175,7 @@ func (c *Catalog) ShowTrajectories(ctx context.Context, shows []core.RatingKey) 
 
 		// Fallback/augmentation from mirrored episode ratings when season ratings are 0.
 		erows, err := c.db.QueryContext(ctx, `
-			SELECT show_key, season, AVG(rating) FROM catalog_titles
+			SELECT show_key, season, AVG(rating) FROM catalog_titles`+c.indexedBy("catalog_titles_season_episode_aired")+`
 			WHERE type='episode' AND season>0 AND rating>0 AND release_known=1 AND released_ts<=? AND show_key IN (`+ph+`)
 			GROUP BY show_key, season
 			ORDER BY show_key ASC, season ASC`, append([]any{nowTS}, part...)...)
@@ -314,7 +304,7 @@ func (c *Catalog) CachedDiscoveryEpisodes(ctx context.Context, shows []core.Rati
 		for i, k := range batch {
 			args[i] = k
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT `+titleCols+` FROM catalog_titles WHERE type='episode' AND season>0 AND show_key IN (`+placeholders(len(batch))+`)`, args...)
+		rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND season>0 AND show_key IN (`+placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -546,7 +536,11 @@ func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64
 // CachedGetMany applies CachedGet's visibility gates to bounded local reads.
 // Missing or hidden titles are omitted. It never refreshes or admits fallbacks.
 func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
-	out, err := c.cachedGetMany(ctx, keys, true)
+	return c.cachedProjectedTitles(ctx, keys, c.cachedListVisible)
+}
+
+func (c *Catalog) cachedProjectedTitles(ctx context.Context, keys []core.RatingKey, visible func(*core.Title) bool) (map[core.RatingKey]core.Title, error) {
+	out, err := c.cachedGetMany(ctx, keys, true, visible)
 	if err != nil {
 		return nil, err
 	}
@@ -558,7 +552,7 @@ func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map
 		return nil, err
 	}
 	for _, item := range items {
-		if c.cachedListVisible(&item) {
+		if visible(&item) {
 			out[item.Key] = item
 		} else {
 			delete(out, item.Key)
@@ -570,7 +564,7 @@ func (c *Catalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map
 // cachedGetMany reads local titles. reuse serves the minute snapshot, which a
 // foreign credit write does not invalidate. People credit proofs pass reuse
 // false so they hydrate the current credit rows and leave that snapshot alone.
-func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reuse bool) (map[core.RatingKey]core.Title, error) {
+func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reuse bool, visible func(*core.Title) bool) (map[core.RatingKey]core.Title, error) {
 	out := make(map[core.RatingKey]core.Title, len(keys))
 	projected := reuse && c.canProjectAlternateOrders()
 	gen := c.writeGen.Load()
@@ -579,7 +573,7 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 	for _, key := range keys {
 		if reuse {
 			if title, ok := c.snapshotTitle(ctx, key, gen, minute); ok {
-				if c.cachedListVisible(&title) || projected && (title.Type == core.TypeEpisode || title.Type == core.TypeSeason) {
+				if visible(&title) || projected && (title.Type == core.TypeEpisode || title.Type == core.TypeSeason) {
 					out[key] = title
 				}
 				continue
@@ -622,17 +616,17 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 		if err := c.hydrateSlice(ctx, items); err != nil {
 			return nil, err
 		}
-		visible := make([]storedTitle, 0, len(items))
+		admitted := make([]storedTitle, 0, len(items))
 		for i := range items {
-			if c.cachedListVisible(&items[i]) || projected && (items[i].Type == core.TypeEpisode || items[i].Type == core.TypeSeason) {
+			if visible(&items[i]) || projected && (items[i].Type == core.TypeEpisode || items[i].Type == core.TypeSeason) {
 				out[items[i].Key] = items[i]
 				st := *stored[i]
 				st.t = items[i]
-				visible = append(visible, st)
+				admitted = append(admitted, st)
 			}
 		}
 		if reuse {
-			c.rememberStoredSnapshot(ctx, gen, minute, visible)
+			c.rememberStoredSnapshot(ctx, gen, minute, admitted)
 		}
 	}
 	return out, nil
@@ -642,6 +636,9 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 // stale, missing, or non-show keys. Individual Get failures are omitted, as
 // inherited visibility treats them as inaccessible.
 func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	if scope, ok := core.LibraryVisibilityScope(ctx); ok && localLibrarySource(scope) != "" {
+		return c.LocalLibraryTitles(ctx, core.Filter{Type: core.TypeShow, CatalogueSources: scope.CatalogueSources}, keys)
+	}
 	out := make(map[core.RatingKey]core.Title, len(keys))
 	if len(keys) == 0 {
 		return out, nil
@@ -757,6 +754,15 @@ func (c *Catalog) ResolveShowParents(ctx context.Context, keys []core.RatingKey)
 		out[title.Key] = title
 	}
 	return out, nil
+}
+
+// ResolveStoredShowParents reads the parent facts of stored browse rows.
+// Local library membership may admit parents outside the mirrored release gate.
+func (c *Catalog) ResolveStoredShowParents(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	if scope, ok := core.LibraryVisibilityScope(ctx); ok && localLibrarySource(scope) != "" {
+		return c.LocalLibraryTitles(ctx, core.Filter{Type: core.TypeShow, CatalogueSources: scope.CatalogueSources}, keys)
+	}
+	return c.CachedGetMany(ctx, keys)
 }
 
 // CachedSeasons returns listable mirrored seasons for multiple shows in one

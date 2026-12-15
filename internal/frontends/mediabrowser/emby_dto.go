@@ -320,7 +320,7 @@ func (i *instance) embyInfuseListFile(r *http.Request, item map[string]any, titl
 				setMissing(item, "Path", source["Path"])
 			}
 		} else {
-			setMissing(item, "Path", jellyfinLibraryPath(title, ""))
+			setMissing(item, "Path", staticSourcePath(r, title.Key, "", false))
 		}
 	}
 }

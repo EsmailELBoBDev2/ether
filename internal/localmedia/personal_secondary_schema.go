@@ -19,6 +19,18 @@ const (
 )
 
 func secondaryRankRows(dialect store.Dialect, condition string, ranked bool) string {
+	from := fmt.Sprintf(`
+	FROM local_personal_entries e
+	JOIN local_personal_search doc ON doc.key=%s
+	LEFT JOIN local_files file ON file.id=e.entry_id AND e.kind=1
+	LEFT JOIN local_personal p ON p.file_id=e.entry_id AND e.kind=1
+	LEFT JOIN local_personal_folders f ON f.id=e.entry_id AND e.kind=0
+	LEFT JOIN local_personal_folders parent ON parent.library_id=e.library_id AND parent.path=COALESCE(p.parent_path,f.parent_path)
+	LEFT JOIN local_personal_search parent_doc ON parent_doc.key=parent.id+%d`, personalRankRatingKey("e"), rankFolderBase)
+	return secondaryRankProjection(dialect, personalRankRows, from, condition, ranked)
+}
+
+func secondaryRankProjection(dialect store.Dialect, target, from, condition string, ranked bool) string {
 	hexNumber := func(col string) string { return "printf('%016x'," + col + ")" }
 	hexText := func(col string) string { return "lower(hex(" + col + "))" }
 	if dialect == store.Postgres {
@@ -32,7 +44,7 @@ func secondaryRankRows(dialect store.Dialect, condition string, ranked bool) str
 		rank = "1"
 	}
 	return fmt.Sprintf(`
-	INSERT INTO local_personal_rank_rows(library_id,scope,kind,coverage,ordering,sort_key,entry_id,ranked)
+	INSERT INTO %[9]s(library_id,scope,kind,coverage,ordering,sort_key,entry_id,ranked)
 	SELECT e.library_id,e.scope,e.kind,c.coverage,o.ordering,
 		(CASE o.ordering
 		WHEN 3 THEN ''
@@ -43,19 +55,13 @@ func secondaryRankRows(dialect store.Dialect, condition string, ranked bool) str
 		WHEN 8 THEN %[4]s||'!'||%[5]s||doc.sort_asc||'!'
 		WHEN 9 THEN COALESCE(parent_doc.fold_desc,'')||'g'||%[6]s||doc.sort_desc||'g'
 		END)||%[7]s,e.entry_id,%[8]s
-	FROM local_personal_entries e
-	JOIN local_personal_search doc ON doc.key=%[9]s
-	LEFT JOIN local_files file ON file.id=e.entry_id AND e.kind=1
-	LEFT JOIN local_personal p ON p.file_id=e.entry_id AND e.kind=1
-	LEFT JOIN local_personal_folders f ON f.id=e.entry_id AND e.kind=0
-	LEFT JOIN local_personal_folders parent ON parent.library_id=e.library_id AND parent.path=COALESCE(p.parent_path,f.parent_path)
-	LEFT JOIN local_personal_search parent_doc ON parent_doc.key=parent.id+%[10]d
+	%[10]s
 	CROSS JOIN (SELECT 0 AS coverage UNION ALL SELECT 1) c
 	CROSS JOIN (SELECT 3 AS ordering UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) o
 	WHERE (c.coverage=0 OR e.direct=1) %[11]s
 	ON CONFLICT DO NOTHING;`, runtime, hexNumber(runtime), hexNumber("9223372036854775807-("+runtime+")"),
 		hexText("COALESCE(parent_doc.folded,'')"), hexNumber(parentKey), hexNumber("9223372036854775807-"+parentKey),
-		hexNumber("doc.key"), rank, personalRankRatingKey("e"), rankFolderBase, condition)
+		hexNumber("doc.key"), rank, target, from, condition)
 }
 
 func secondaryRankSchema(dialect store.Dialect) string {

@@ -421,13 +421,13 @@ func libraryQuery(r *http.Request, view frontend.View, library object) (frontend
 	}
 	if direction == "" {
 		if values.Get("sort") != "" {
-			if sort == string(frontend.SortLastViewed) {
-				direction = defaultDirectionForSort(sorts, sort, "")
+			if sort == defSort {
+				direction = defDir
 			} else {
-				direction = options["defaultDirection"].(string)
-				if !allowedSortDirection(sorts, sort, direction) {
-					direction = defaultDirectionForSort(sorts, sort, "")
-				}
+				// The library's default direction belongs to its default
+				// sort: a newest-first library asked for title without a
+				// direction lists A to Z, not Z to A.
+				direction = defaultDirectionForSort(sorts, sort, "")
 			}
 		} else {
 			direction = defDir
@@ -732,6 +732,7 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 	if startsAtBucket {
 		r = r.WithContext(frontend.WithLibraryJumpRead(r.Context()))
 	}
+	r = r.WithContext(frontend.WithLibraryCardPage(r.Context()))
 	page, err := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, q)
 	if startsAtBucket && errors.Is(err, frontend.ErrNotAvailable) {
 		// A bucket start is read from indexes or not at all.
@@ -1018,6 +1019,9 @@ func (i *instance) libraryFacets(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
+	incomplete := slices.ContainsFunc(buckets, func(b frontend.FacetBucket) bool {
+		return b.CountLowerBound
+	})
 	if query != "" {
 		needle := strings.ToLower(query)
 		filtered := buckets[:0]
@@ -1032,13 +1036,16 @@ func (i *instance) libraryFacets(w http.ResponseWriter, r *http.Request) {
 	end := min(start+pageLimit, len(buckets))
 	items := make([]object, 0, end-start)
 	for _, b := range buckets[start:end] {
-		items = append(items, object{
-			"id":    b.ID,
-			"label": b.Label,
-			"count": b.Count,
-		})
+		item := object{"id": b.ID, "label": b.Label, "count": b.Count}
+		if b.CountLowerBound {
+			item["countLowerBound"] = true
+		}
+		items = append(items, item)
 	}
 	out := object{"items": items, "continuation": "exhausted"}
+	if incomplete {
+		out["continuation"] = "unknown"
+	}
 	if end < len(buckets) {
 		next, e := i.nextLiveCursor(c, end, snapshot)
 		if e != nil {
@@ -1328,6 +1335,9 @@ func (i *instance) facetCollectionsWire(r *http.Request, v *frontend.Viewer, tok
 			"itemCount": fc.ItemCount,
 			"artwork":   images,
 		}
+		if fc.CountLowerBound {
+			col["countLowerBound"] = true
+		}
 		entries = append(entries, object{
 			"id":           colID,
 			"kind":         "collection",
@@ -1509,6 +1519,9 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := object{"items": entries, "continuation": "exhausted"}
+		if fcPage.Incomplete {
+			out["continuation"] = "unknown"
+		}
 		if fcPage.More {
 			next, err := i.nextLiveCursor(c, c.Offset+len(fcPage.Items), snapshot)
 			if err != nil {
@@ -1531,18 +1544,24 @@ func (i *instance) libraryCollections(w http.ResponseWriter, r *http.Request) {
 		colTypes = []frontend.MediaType{view.Type}
 	}
 	colPage, err := i.host.Experience.Collections(r.Context(), v, requestDevice(r), frontend.CollectionQuery{
-		NoTotal: true,
-		After:   c.CollectionAfter,
-		ViewID:  id,
-		Query:   query,
-		Types:   colTypes,
-		Offset:  c.Offset,
-		Limit:   pageLimit + 1,
+		NoTotal:  true,
+		Revision: c.CollectionRevision,
+		After:    c.CollectionAfter,
+		ViewID:   id,
+		Query:    query,
+		Types:    colTypes,
+		Offset:   c.Offset,
+		Limit:    pageLimit + 1,
 	})
 	if err != nil {
 		fail(w, err, r)
 		return
 	}
+	if c.Offset > 0 && c.CollectionRevision != colPage.Revision {
+		fail(w, frontend.ErrRowViewStale, r)
+		return
+	}
+	c.CollectionRevision = colPage.Revision
 	items := colPage.Items
 	hasMore := false
 	if len(items) > pageLimit {

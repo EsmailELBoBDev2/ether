@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/httprange"
 	"github.com/braedonsaunders/ether/internal/mediaproc"
 )
 
@@ -190,13 +191,15 @@ func (s *Service) muxLiveExtra(ctx context.Context, r Resolved, live *liveTraile
 	}
 	// Close before renaming for Windows. Readers are serialized across the
 	// rename and continue from the same offsets on the immutable file.
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	if err := f.Close(); err != nil {
 		return err
 	}
 	live.file = nil
-	if err := os.Rename(f.Name(), target); err != nil {
+	if err := publishTrailerLocked(f.Name(), target, live.size); err != nil {
 		return err
 	}
 	live.tempPath = ""
@@ -259,8 +262,7 @@ func (s *Service) runTrailerMux(ctx context.Context, r Resolved, output io.Write
 }
 
 func (s *Service) serveDirectSplit(w http.ResponseWriter, r *http.Request, source Resolved) error {
-	if r.Method == http.MethodGet && (r.Header.Get("Range") == "" || r.Header.Get("Range") == "bytes=0-") &&
-		r.Header.Get("If-Range") == "" {
+	if httprange.Classify(r.Header).CanStream(r.Method) {
 		rc := http.NewResponseController(w)
 		defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
 		output := &directTrailerOutput{w: w, rc: rc}

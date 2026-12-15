@@ -74,6 +74,19 @@ func playMarkFrom(ctx context.Context) *playMark {
 	return m
 }
 
+type suppressPlayCacheHintsKey struct{}
+
+// WithoutPlayCacheHints skips the extra cache-hint lookup for playback
+// negotiation that clients can also send for items they are about to queue.
+func WithoutPlayCacheHints(ctx context.Context) context.Context {
+	return context.WithValue(ctx, suppressPlayCacheHintsKey{}, true)
+}
+
+func PlayCacheHintsSuppressed(ctx context.Context) bool {
+	suppressed, _ := ctx.Value(suppressPlayCacheHintsKey{}).(bool)
+	return suppressed
+}
+
 // ClientQualityCap is the quality ceiling a client declared on the request
 // that opened a play (a Plex videoResolution or maxVideoBitrate limit, not a
 // server default). Zero fields mean no declared limit.

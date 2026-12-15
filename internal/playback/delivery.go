@@ -563,7 +563,7 @@ func decodeBase64Any(s string) (string, bool) {
 // maps them (toSource); a redirect hands the client's Range to the provider's
 // file as it stands, so only the original file answers correctly. That is
 // deliberately stricter than directRangeGeneration, which stays satisfied
-// through a spliceable TS release swap precisely because the relay can remap it.
+// only while the generation still represents the file the player opened.
 // A remux handoff is excluded for the same reason as the relay: it owes the
 // client a 409 and a new decision, not somebody else's bytes.
 func (s *session) directDeliveryGeneration() (*generation, bool) {

@@ -149,7 +149,8 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 		}
 	}
 	items := `SELECT * FROM plugin_collection_items WHERE ` + scope
-	if _, err := tx.ExecContext(ctx, collectionRankEntries(dialect, items, admission)+collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE `+scope, admission)+collectionRankMissing(dialect, items, "", admission)); err != nil {
+	trackOrder := hasColumnTx(ctx, tx, dialect, "plugin_collection_items", "track_order")
+	if _, err := tx.ExecContext(ctx, collectionRankEntries(dialect, items, admission, trackOrder)+collectionRankNumeric(dialect, `SELECT * FROM plugin_collection_fields WHERE `+scope, admission)+collectionRankMissing(dialect, items, "", admission)); err != nil {
 		return err
 	}
 	const keys = collectionRankGroup + ",sort_key"
@@ -215,6 +216,11 @@ func rebuildCollectionRankBuckets(ctx context.Context, tx *sql.Tx, dialect store
 		}
 	}
 	if admission {
+		if dialect == store.Postgres && id == 0 {
+			if err := analyzePostgresBackfill(ctx, tx, "plugin_collection_rank_rows"); err != nil {
+				return err
+			}
+		}
 		if err := rebuildRankWatchAdmission(ctx, tx, dialect); err != nil {
 			return err
 		}

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -98,11 +97,13 @@ func (r *Recorder) SetFlags(token, id string, in FinishIn) error {
 func (r *Recorder) sealLocked(c *capture, flags [3]bool) error {
 	c.building = true
 	defer func() { c.building = false }()
+	events := c.evidenceCopy(c.started.Add(-requestHistoryWindow), c.finished)
 	snap := finishSnap{
 		id: c.id, started: c.started, finished: c.finished, note: c.note,
 		deviceKey: c.deviceKey, flags: flags,
-		events: c.evidenceCopy(c.started.Add(-preRoll), c.finished), uncorr: c.uncorrelated,
-		view: r.viewLocked(c), limit: r.testArchiveLimit,
+		events: events, uncorr: c.uncorrelated,
+		view: r.viewWithEventsLocked(c, events), limit: r.testArchiveLimit,
+		discoveryTruncated: c.discoveryTruncated,
 	}
 	snap.view.Coverage = r.coverageLocked(c)
 	for _, e := range snap.events {
@@ -118,7 +119,6 @@ func (r *Recorder) sealLocked(c *capture, flags [3]bool) error {
 	blob, names, ident, gaps := func() ([]byte, []string, IdentityPreview, []Gap) {
 		r.mu.Unlock()
 		defer r.mu.Lock()
-		sort.SliceStable(snap.events, func(i, j int) bool { return snap.events[i].Time.Before(snap.events[j].Time) })
 		uses := r.secretUses()
 		extra, gaps := r.collect(snap, uses)
 		blob, names, ident, built := buildZip(snap, extra, append(snap.view.Coverage, gaps...), uses)
@@ -162,19 +162,20 @@ func (r *Recorder) Archive(token, id string) ([]byte, error) {
 }
 
 type finishSnap struct {
-	id              string
-	started         time.Time
-	finished        time.Time
-	note            string
-	deviceKey       string
-	flags           [3]bool
-	events          []Event
-	uncorr          int
-	view            CaptureView
-	limit           int
-	viewerID        int64
-	viewerAmbiguous bool
-	findings        []Finding
+	id                 string
+	started            time.Time
+	finished           time.Time
+	note               string
+	deviceKey          string
+	flags              [3]bool
+	events             []Event
+	uncorr             int
+	view               CaptureView
+	limit              int
+	viewerID           int64
+	viewerAmbiguous    bool
+	discoveryTruncated bool
+	findings           []Finding
 }
 
 func buildZip(snap finishSnap, extra []archived, coverage []Gap, uses []secretUse) ([]byte, []string, IdentityPreview, []Gap) {
@@ -209,9 +210,9 @@ func buildZip(snap finishSnap, extra []archived, coverage []Gap, uses []secretUs
 		pre = append(pre, Gap{Collector: "events.jsonl", Status: "omitted", Detail: "Some events were omitted because the redaction check did not accept them."})
 	}
 	if eventsBody == "" && skipped == 0 {
-		// Nothing was recorded (browsing, not playing): say so instead of
-		// reporting a redaction failure.
-		pre = append(pre, Gap{Collector: "events.jsonl", Status: "empty", Detail: "No playback events were recorded during the capture."})
+		if !snap.discoveryTruncated {
+			pre = append(pre, Gap{Collector: "events.jsonl", Status: "empty", Detail: "No playback events were recorded during the capture."})
+		}
 	} else {
 		add("events.jsonl", []byte(eventsBody))
 	}
@@ -590,44 +591,48 @@ type exportCandidate struct {
 }
 
 type exportEvent struct {
-	At            time.Time         `json:"at"`
-	Until         time.Time         `json:"until,omitempty"`
-	Kind          Kind              `json:"kind"`
-	Device        string            `json:"device,omitempty"`
-	Session       string            `json:"session,omitempty"`
-	Attempt       string            `json:"attempt,omitempty"`
-	Protocol      string            `json:"protocol,omitempty"`
-	Method        string            `json:"method,omitempty"`
-	Route         string            `json:"route,omitempty"`
-	Query         string            `json:"query,omitempty"`
-	DurationMS    int64             `json:"durationMs,omitempty"`
-	DBQueries     int64             `json:"dbQueries"`
-	Cancelled     bool              `json:"cancelled,omitempty"`
-	DBTimeMS      int64             `json:"dbTimeMs"`
-	Product       string            `json:"product,omitempty"`
-	Platform      string            `json:"platform,omitempty"`
-	Model         string            `json:"model,omitempty"`
-	DeviceType    string            `json:"clientDevice,omitempty"`
-	AppVersion    string            `json:"appVersion,omitempty"`
-	Response      *ResponseSummary  `json:"response,omitempty"`
-	Status        int               `json:"status,omitempty"`
-	Bytes         int64             `json:"bytes,omitempty"`
-	Repeat        int               `json:"repeat,omitempty"`
-	Decision      string            `json:"decision,omitempty"`
-	Reason        string            `json:"reason,omitempty"`
-	Rejection     string            `json:"rejection,omitempty"`
-	ErrorExcerpt  string            `json:"errorExcerpt,omitempty"`
-	FFmpegExcerpt string            `json:"ffmpegExcerpt,omitempty"`
-	Username      string            `json:"username,omitempty"`
-	Peer          string            `json:"peer,omitempty"`
-	Title         string            `json:"title,omitempty"`
-	SourceName    string            `json:"sourceName,omitempty"`
-	Uncorrelated  bool              `json:"uncorrelated,omitempty"`
-	Candidates    []exportCandidate `json:"candidates,omitempty"`
-	Media         *MediaFacts       `json:"media,omitempty"`
-	Playback      *PlaybackDecision `json:"playback,omitempty"`
-	Client        *ClientFacts      `json:"client,omitempty"`
-	Range         string            `json:"range,omitempty"`
+	BeforeRecording bool              `json:"beforeRecording,omitempty"`
+	Signal          string            `json:"signal,omitempty"`
+	Phase           string            `json:"phase,omitempty"`
+	Outcome         string            `json:"outcome,omitempty"`
+	At              time.Time         `json:"at"`
+	Until           time.Time         `json:"until,omitempty"`
+	Kind            Kind              `json:"kind"`
+	Device          string            `json:"device,omitempty"`
+	Session         string            `json:"session,omitempty"`
+	Attempt         string            `json:"attempt,omitempty"`
+	Protocol        string            `json:"protocol,omitempty"`
+	Method          string            `json:"method,omitempty"`
+	Route           string            `json:"route,omitempty"`
+	Query           string            `json:"query,omitempty"`
+	DurationMS      int64             `json:"durationMs,omitempty"`
+	DBQueries       int64             `json:"dbQueries"`
+	Cancelled       bool              `json:"cancelled,omitempty"`
+	DBTimeMS        int64             `json:"dbTimeMs"`
+	Product         string            `json:"product,omitempty"`
+	Platform        string            `json:"platform,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	DeviceType      string            `json:"clientDevice,omitempty"`
+	AppVersion      string            `json:"appVersion,omitempty"`
+	Response        *ResponseSummary  `json:"response,omitempty"`
+	Status          int               `json:"status,omitempty"`
+	Bytes           int64             `json:"bytes,omitempty"`
+	Repeat          int               `json:"repeat,omitempty"`
+	Decision        string            `json:"decision,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
+	Rejection       string            `json:"rejection,omitempty"`
+	ErrorExcerpt    string            `json:"errorExcerpt,omitempty"`
+	FFmpegExcerpt   string            `json:"ffmpegExcerpt,omitempty"`
+	Username        string            `json:"username,omitempty"`
+	Peer            string            `json:"peer,omitempty"`
+	Title           string            `json:"title,omitempty"`
+	SourceName      string            `json:"sourceName,omitempty"`
+	Uncorrelated    bool              `json:"uncorrelated,omitempty"`
+	Candidates      []exportCandidate `json:"candidates,omitempty"`
+	Media           *MediaFacts       `json:"media,omitempty"`
+	Playback        *PlaybackDecision `json:"playback,omitempty"`
+	Client          *ClientFacts      `json:"client,omitempty"`
+	Range           string            `json:"range,omitempty"`
 }
 
 func eventsJSONL(events []Event, flags [3]bool, captureID string, uses []secretUse) (string, int, int) {
@@ -637,16 +642,18 @@ func eventsJSONL(events []Event, flags [3]bool, captureID string, uses []secretU
 	for _, e := range events {
 		row := exportEvent{
 			At: e.Time, Until: e.Until, Kind: e.Kind, Status: e.Status, Bytes: e.Bytes, Repeat: e.Repeat,
-			Uncorrelated: e.Uncorrelated,
-			Device:       Alias("device", e.DeviceKey),
-			Session:      Alias("session", e.SessionKey),
-			Attempt:      Alias("attempt", e.AttemptKey),
-			Protocol:     redactString(e.Protocol, uses),
-			Method:       redactString(e.Method, uses),
-			Route:        redactString(e.Route, uses),
-			Query:        redactString(e.Query, uses),
-			Cancelled:    e.Cancelled,
-			DurationMS:   e.Duration.Milliseconds(), DBQueries: e.DBQueries, DBTimeMS: e.DBTime.Milliseconds(),
+			Uncorrelated:    e.Uncorrelated,
+			Device:          Alias("device", e.DeviceKey),
+			Session:         Alias("session", e.SessionKey),
+			Attempt:         requestAttempt(e),
+			BeforeRecording: e.beforeRecording,
+			Signal:          e.signal, Phase: e.signalPhase, Outcome: e.signalOutcome,
+			Protocol:   redactString(e.Protocol, uses),
+			Method:     redactString(e.Method, uses),
+			Route:      redactString(e.Route, uses),
+			Query:      redactString(e.Query, uses),
+			Cancelled:  e.Cancelled,
+			DurationMS: e.Duration.Milliseconds(), DBQueries: e.DBQueries, DBTimeMS: e.DBTime.Milliseconds(),
 			Product: redactString(e.Product, uses), Platform: redactString(e.Platform, uses), Model: redactString(e.Model, uses), DeviceType: redactString(e.Device, uses), AppVersion: redactString(e.AppVersion, uses),
 			Decision:      redactString(e.Decision, uses),
 			Reason:        redactString(e.Reason, uses),

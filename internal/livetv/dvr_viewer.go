@@ -194,7 +194,12 @@ func (s *Service) applyRecordingOptions(ctx context.Context, u *core.User, r *dv
 	if opt.SlotMinute != nil {
 		r.SlotMinute = *opt.SlotMinute
 	}
-	if opt.KeepLatest != nil {
+	switch {
+	case opt.KeepMode == frontend.LiveRecordingUntilWatched:
+		r.Keep = dvr.Keep{Mode: dvr.KeepUntilWatched}
+	case opt.KeepMode == frontend.LiveRecordingUntilSpace:
+		r.Keep = dvr.Keep{Mode: dvr.KeepUntilSpace}
+	case opt.KeepLatest != nil:
 		r.Keep = dvr.Keep{Mode: dvr.KeepAll}
 		if *opt.KeepLatest > 0 {
 			r.Keep = dvr.Keep{Mode: dvr.KeepLatest, N: *opt.KeepLatest}

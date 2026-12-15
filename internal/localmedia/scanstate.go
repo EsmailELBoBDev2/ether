@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // This file is the Service side of the scanner's State contract
@@ -19,6 +20,7 @@ import (
 // RootRecord is what the scanner remembers about a root.
 type RootRecord struct {
 	Device             string
+	Network            bool
 	FileCount          int64
 	DirTimesUnreliable bool
 }
@@ -158,7 +160,35 @@ func (s *Service) ScanStateRootRecord(ctx context.Context, rootID int64) (RootRe
 	if root.DeviceID == "" && root.FileCount == 0 {
 		return RootRecord{}, false, nil
 	}
-	return RootRecord{Device: root.DeviceID, FileCount: root.FileCount, DirTimesUnreliable: root.DirTimesUnreliable}, true, nil
+	return RootRecord{Device: root.DeviceID, Network: root.Network,
+		FileCount: root.FileCount, DirTimesUnreliable: root.DirTimesUnreliable}, true, nil
+}
+
+// stampRootFileKeyVolume runs with the root binding locked. Only the recorded
+// root volume is re-stamped, so keys on nested mounts and linked volumes keep
+// their own device numbers. The legacy device supplies the first old volume.
+func stampRootFileKeyVolume(ctx context.Context, tx *sql.Tx, rootID int64, st RootStatus, previous int64) error {
+	current := int64(st.FileKeyVolume) //nolint:gosec // preserve the uint64 bit pattern
+	if !st.Online || current == 0 || current == previous {
+		return nil
+	}
+	if st.SameStorage {
+		if previous == 0 {
+			if vol, ok := strings.CutPrefix(st.PreviousDevice, "vol:"); ok {
+				if n, err := strconv.ParseUint(vol, 10, 64); err == nil {
+					previous = int64(n) //nolint:gosec // preserve the uint64 bit pattern
+				}
+			}
+		}
+		if previous != 0 && previous != current {
+			if _, err := tx.ExecContext(ctx, `UPDATE local_files SET key_volume=?
+				WHERE root_id=? AND key_volume=? AND key_volume<>0 AND key_index<>0`, current, rootID, previous); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE local_roots SET file_key_volume=? WHERE id=?`, current, rootID)
+	return err
 }
 
 // ConfirmMissing removes struck rows whose strike predates the current
@@ -173,6 +203,11 @@ func (s *Service) ConfirmMissing(ctx context.Context, rootID int64, dirPrefix st
 	return s.confirmMissing(ctx, rootID, dirPrefix, nil)
 }
 
+// An unobserved cluster node has no completed or interrupted scan to inherit.
+const scanStatusCols = RootOnlineSQL + `,
+	COALESCE(nr.scan_interrupted, r.scan_interrupted),
+	COALESCE(nr.last_scan_started, CASE WHEN ?='' THEN r.last_scan_started ELSE 0 END)`
+
 func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix string, pending map[string]bool) (int, error) {
 	prefix, err := normalizeDirPrefix(dirPrefix)
 	if err != nil {
@@ -180,8 +215,8 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 	}
 	var online, interrupted int
 	var started, libID int64
-	err = s.db.QueryRowContext(ctx, `SELECT online, scan_interrupted, last_scan_started, library_id
-		FROM local_roots WHERE id=?`, rootID).Scan(&online, &interrupted, &started, &libID)
+	err = s.db.QueryRowContext(ctx, `SELECT `+scanStatusCols+`, r.library_id
+		FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, s.nodeID, rootID).Scan(&online, &interrupted, &started, &libID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -233,10 +268,13 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		if err := s.fenceScan(ctx, tx, rootID); err != nil {
+			return err
+		}
 		var txOnline, txInterrupted int
 		var txStarted int64
-		if err := tx.QueryRowContext(ctx, `SELECT online, scan_interrupted, last_scan_started
-			FROM local_roots WHERE id=?`, rootID).Scan(&txOnline, &txInterrupted, &txStarted); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT `+scanStatusCols+`
+			FROM local_roots r`+RootNodeJoinSQL+` WHERE r.id=?`, s.nodeID, s.nodeID, rootID).Scan(&txOnline, &txInterrupted, &txStarted); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				aborted = true
 				return nil
@@ -246,6 +284,13 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 		if txOnline == 0 || txInterrupted != 0 || txStarted != started {
 			aborted = true
 			return nil
+		}
+		var personal personalSearchBatch
+		if store.DialectOf(s.db) == store.Postgres {
+			ctx, personal, err = startPersonalPostgresBatch(ctx, tx)
+			if err != nil {
+				return err
+			}
 		}
 		for _, f := range struck[lo:hi] {
 			// Re-check inside the transaction: a file that reappeared
@@ -264,6 +309,11 @@ func (s *Service) confirmMissing(ctx context.Context, rootID int64, dirPrefix st
 				return err
 			}
 			removed++
+		}
+		if personal != nil {
+			if err := personal.finishPostgres(ctx, tx); err != nil {
+				return err
+			}
 		}
 		return tx.Commit()
 	})

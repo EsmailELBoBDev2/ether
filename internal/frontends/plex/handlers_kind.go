@@ -19,6 +19,8 @@ import (
 func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Section, sub string) {
 	ctx := r.Context()
 	pr := FromContext(ctx)
+	ctx = s.withSectionVisibilityScope(ctx, sec, pr.User)
+	localScope, local := localLibraryScope(ctx)
 	q := r.URL.Query()
 	_, allTitle := sectionTypeTitle(sec)
 	mc := s.sectionContainer(sec)
@@ -61,6 +63,21 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			Limit:  max(size, 1),
 			Filter: frontend.Filter{Query: trimmed},
 		}
+		searchType := sec.Type
+		if local {
+			iq.Filter.SaferPlexRating = s.plexMetaOn()
+			if tp := typeFromParam(q.Get("type")); sec.Mixed && (tp == frontend.TypeMovie || tp == frontend.TypeShow) {
+				iq.Types = []frontend.MediaType{tp}
+				searchType = tp
+				mc.ViewGroup = string(tp)
+			}
+		}
+		if sec.PluginID != "" && pluginSectionRequestedType(sec, sub, q.Get("type")) == plexTypeClip {
+			iq.Types = []frontend.MediaType{plexTypeClip}
+			iq.Recursive = true
+			searchType = plexTypeClip
+			mc.ViewGroup = plexTypeClip
+		}
 		page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), iq)
 		if err != nil {
 			s.writeErr(w, r, err)
@@ -74,7 +91,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		if limit > 0 && total > limit {
 			total = limit
 		}
-		mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, items)
+		mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, searchType, sub, q, items, local)
 		mc.Size = len(mc.Metadata)
 		mc.SetPage(offset, total)
 		s.write(w, r, mc)
@@ -101,7 +118,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 				mc.Title2 = "All Albums"
 			case plexBaseTrack:
 				mc.Title2 = "All Tracks"
-			case "clip":
+			case plexTypeClip:
 				mc.Title2 = musicVideoTitle(pr)
 			case plexBasePhoto:
 				mc.Title2 = "All Photos"
@@ -167,6 +184,9 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			for _, li := range latest {
 				allItems = append(allItems, li.Title)
 			}
+			if local {
+				allItems = s.openableTitlesWith(ctx, s.sectionVisibility(ctx, sec), pr.User, allItems, true)
+			}
 			total := len(allItems)
 			start := min(max(offset, 0), total)
 			end := total
@@ -176,7 +196,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 				end = min(start+size, total)
 			}
 			mc.Title2 = "Recently Added"
-			mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, allItems[start:end])
+			mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, sec.Type, sub, q, allItems[start:end], local)
 			mc.Size = len(mc.Metadata)
 			mc.SetPage(offset, total)
 			s.write(w, r, mc)
@@ -222,6 +242,11 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		}
 	}
 
+	if sec.SpokenAudio && sec.AuthorFacet != "" && (t == plexBaseArtist) && sub == "all" {
+		s.writeSpokenAuthors(w, r, pr, sec)
+		return
+	}
+
 	br, title := s.sectionBrowseRequest(ctx, sec, t, pr.User, q, r.URL.RawQuery, sub)
 	if title != "" {
 		mc.Title2 = title
@@ -245,7 +270,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			}
 			br.q.Filter.ChildVisibility = &policy
 		}
-		if br.invalidSort {
+		if br.invalidFilter {
 			s.writeErr(w, r, fmt.Errorf("plex: unknown sort"))
 			return
 		}
@@ -261,6 +286,9 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 	}
 
 	query, offset, size := s.browseItemQuery(pr, br)
+	if local {
+		query.Filter.Group = scopeResolutionGroup(query.Filter.Group, localScope.CatalogueSources)
+	}
 	if v := strings.TrimSpace(q.Get("query")); v != "" {
 		query.Filter.Query = v
 	}
@@ -272,7 +300,11 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 			query.Recursive = true
 			query.Types = []frontend.MediaType{pluginRequestedType}
 		}
+		requestedSort := query.Sort
 		query = sanitizePluginSectionQuery(sec, q, query)
+		if q.Get("sort") != "" && requestedSort != "" && query.Sort == "" {
+			s.log.DebugContext(ctx, "unsupported Plex plugin section sort, using default", "section", sec.ID)
+		}
 	} else if sec.Mixed {
 		if mixedExplicitType {
 			query.Types = []frontend.MediaType{t}
@@ -287,6 +319,7 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 		query.Recursive = true
 		query.Types = []frontend.MediaType{t}
 	}
+	query.Filter.LocalFileAdded = local && !query.Recursive && query.Sort == frontend.SortAdded
 
 	page, err := s.exp().LibraryItems(ctx, pr.User, plexDevice(pr), sec.IDString(), query)
 	if err != nil {
@@ -301,8 +334,11 @@ func (s *Server) sectionKindList(w http.ResponseWriter, r *http.Request, sec Sec
 	if br.limit > 0 && total > br.limit {
 		total = br.limit
 	}
-	mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, t, sub, q, items)
-	if !isPlugin && len(mc.Metadata) < len(items) && offset+len(items) >= total {
+	// The local root page has already applied membership, viewer policy and
+	// Step Aside in LibraryItems. Render exactly that slice and its total.
+	checked := local && !query.Recursive
+	mc.Metadata = s.renderKindSectionItems(ctx, pr, sec, t, sub, q, items, checked)
+	if !checked && !isPlugin && len(mc.Metadata) < len(items) && offset+len(items) >= total {
 		total = max(offset+len(mc.Metadata), 0)
 	}
 	mc.Size = len(mc.Metadata)
@@ -366,8 +402,8 @@ func (s *Server) browseItemQuery(pr *Request, br browseRequest) (iq frontend.Ite
 
 // pluginSectionRequestedType defaults leaf routes to the section's playable type.
 func pluginSectionRequestedType(sec Section, sub, rawType string) frontend.MediaType {
-	if sec.Type == plexBaseArtist && (rawType == "12" || strings.EqualFold(rawType, "clip")) {
-		return "clip"
+	if sec.Type == plexBaseArtist && (rawType == strconv.Itoa(typeNumClip) || strings.EqualFold(rawType, plexTypeClip)) {
+		return plexTypeClip
 	}
 	t := typeFromParam(rawType)
 	if t == "" && sub == "allLeaves" {
@@ -400,7 +436,7 @@ func sanitizePluginSectionQuery(sec Section, q url.Values, iq frontend.ItemQuery
 			iq.Desc = dir == "desc"
 		}
 	}
-	if iq.Sort != "" && slices.Contains(sec.PluginSorts, string(iq.Sort)) {
+	if iq.Sort == frontend.SortKey || iq.Sort != "" && slices.Contains(sec.PluginSorts, string(iq.Sort)) {
 		out.Sort = iq.Sort
 		out.Desc = iq.Desc
 	}
@@ -479,15 +515,15 @@ func sanitizePluginSectionQuery(sec Section, q url.Values, iq frontend.ItemQuery
 	return out
 }
 
-func (s *Server) renderKindSectionItems(ctx context.Context, pr *Request, sec Section, t frontend.MediaType, sub string, q url.Values, items []frontend.Title) []model.Metadata {
+func (s *Server) renderKindSectionItems(ctx context.Context, pr *Request, sec Section, t frontend.MediaType, sub string, q url.Values, items []frontend.Title, membershipChecked bool) []model.Metadata {
 	if sec.PluginID != "" {
 		rendered := s.renderTitles(ctx, pr, items, renderOpts{media: true, inSection: true, storedOnly: true})
+		byKey := make(map[string]*frontend.Title, len(items))
+		for i := range items {
+			byKey[items[i].Key.String()] = &items[i]
+		}
 		for i := range rendered {
-			var title *frontend.Title
-			if i < len(items) {
-				title = &items[i]
-			}
-			rendered[i].Type = kindTypeForBase(string(sec.Type), rendered[i].Type, title)
+			rendered[i].Type = kindTypeForBase(string(sec.Type), rendered[i].Type, byKey[rendered[i].RatingKey])
 		}
 		return rendered
 	}
@@ -495,6 +531,7 @@ func (s *Server) renderKindSectionItems(ctx context.Context, pr *Request, sec Se
 	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
 	vis := s.sectionVisibility(ctx, sec)
 	rendered := s.renderTitles(ctx, pr, items, renderOpts{
+		membershipChecked: membershipChecked,
 		media:             true,
 		inSection:         true,
 		guids:             q.Get("includeGuids") == "1",
@@ -588,8 +625,12 @@ func (s *Server) kindChildren(ctx context.Context, pr *Request, k frontend.Ratin
 // secondary branches (such as video concerts) are neither mixed nor counted
 // against the page budget.
 func (s *Server) kindChildrenForParent(ctx context.Context, pr *Request, parent *frontend.Title) ([]frontend.Title, error) {
-	q := frontend.ItemQuery{}
-	if parent != nil && parent.Type == frontend.TypeShow && parent.PrimaryChildLevel != "" {
+	if _, _, ok := parent.Key.PluginArtist(); ok {
+		_, page, err := s.spokenAuthorAlbums(ctx, pr, parent.Key, frontend.ItemQuery{Limit: maxExpand})
+		return page.Items, err
+	}
+	q := frontend.ItemQuery{SplitAudioChapters: s.isSpokenAlbum(ctx, parent)}
+	if parent.Type == frontend.TypeShow && parent.PrimaryChildLevel != "" {
 		q.Level = parent.PrimaryChildLevel
 	}
 	page, err := s.exp().Children(ctx, pr.User, plexDevice(pr), parent.Key, q)
@@ -680,7 +721,7 @@ func kindTypeForBase(base, projected string, t *frontend.Title) string {
 		if t != nil && t.MediaClass == frontend.MediaClassVideo {
 			// A video level inside a music library maps to a Plex clip
 			// (listed on the artist as Extras and playable as video).
-			return "clip"
+			return plexTypeClip
 		}
 		if t != nil && t.OrderedList {
 			return "playlist"
@@ -688,6 +729,19 @@ func kindTypeForBase(base, projected string, t *frontend.Title) string {
 		if t != nil && t.SelfChild {
 			// A flat playable album's own playable incarnation.
 			return plexBaseTrack
+		}
+		if t != nil && spokenAudioClass(t.MediaClass) {
+			switch t.MediaRole {
+			case frontend.MediaRoleArtist:
+				return plexBaseArtist
+			case frontend.MediaRolePart, frontend.MediaRoleTrack, frontend.MediaRoleEpisode:
+				return plexBaseTrack
+			case frontend.MediaRoleAudiobook, frontend.MediaRoleAlbum, frontend.MediaRoleBook:
+				return plexBaseAlbum
+			}
+			if projected == string(frontend.TypeMovie) || projected == string(frontend.TypeShow) && t.MBItemType == "MusicAlbum" {
+				return plexBaseAlbum
+			}
 		}
 		if t != nil && t.KindLevel != "" {
 			switch t.KindLevel {
@@ -735,19 +789,27 @@ func (s *Server) writeKindChildren(w http.ResponseWriter, r *http.Request, pr *R
 	}
 	mc.Key = parent.Key.String()
 	mc.Nocache = model.Ptr(true)
-	mc.Thumb = s.thumbURL(parent)
+	mc.Thumb = s.stampedThumbURLCtx(ctx, parent, imageStamp(parent))
 	mc.Art = s.artURL(parent)
 	base, _ := s.kindSectionBaseForTitle(ctx, parent)
 	kids = filterKindChildren(parent, base, kids)
 	mc.ViewGroup = kindViewGroupForBase(base, parent.Type)
+	if s.isSpokenAlbum(ctx, parent) {
+		mc.ViewGroup = plexBaseTrack
+	}
 	mc.ViewMode = viewModeList
 	lo, hi := pr.window(len(kids))
 	page := kids[lo:hi]
 	rendered := s.renderTitles(ctx, pr, page, renderOpts{media: true, inSection: true, storedOnly: true})
+	childrenByKey := make(map[string]*frontend.Title, len(page))
+	for i := range page {
+		childrenByKey[page[i].Key.String()] = &page[i]
+	}
 	for i := range rendered {
-		rendered[i].Type = kindTypeForBase(base, rendered[i].Type, &page[i])
-		if parent.OrderedList && page[i].ItemIndex > 0 {
-			rendered[i].Index = model.Ptr(page[i].ItemIndex)
+		child := childrenByKey[rendered[i].RatingKey]
+		rendered[i].Type = kindTypeForBase(base, rendered[i].Type, child)
+		if parent.OrderedList && child != nil && child.ItemIndex > 0 {
+			rendered[i].Index = model.Ptr(child.ItemIndex)
 			rendered[i].ParentIndex = nil
 		}
 	}

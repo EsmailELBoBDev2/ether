@@ -12,6 +12,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"math"
 	"slices"
@@ -24,6 +25,9 @@ import (
 
 // ErrInvalid is returned for documents that are not usable NZBs.
 var ErrInvalid = errors.New("nzb: invalid document")
+
+// ErrTooManyMissingPieces identifies a posting whose part table is too sparse.
+var ErrTooManyMissingPieces = errors.New("The download has too many missing pieces")
 
 // maxDocumentSize bounds what Parse will read (NZBs for 100 GB posts are
 // tens of megabytes; anything far larger is not an NZB).
@@ -45,6 +49,8 @@ type NZB struct {
 	Meta map[string][]string
 	// Files in document order. Files without any valid segment are dropped.
 	Files []*File
+	// SparseFiles records names rejected by the part-table density guard.
+	SparseFiles []string `json:"-"`
 }
 
 // File is one posted file.
@@ -69,6 +75,8 @@ type File struct {
 	Obfuscated bool
 	// Info classifies Name.
 	Info FileInfo
+	// RepairOnly marks a recovery volume retained as auxiliary data in a selection.
+	RepairOnly bool
 	// SubjectIndex / SubjectCount are the "[03/50]" file counter in the
 	// subject, 0 when absent. Useful to order obfuscated volumes.
 	SubjectIndex int
@@ -242,11 +250,12 @@ type xmlMeta struct {
 }
 
 type xmlFile struct {
-	Poster   string       `xml:"poster,attr"`
-	Date     string       `xml:"date,attr"`
-	Subject  string       `xml:"subject,attr"`
-	Groups   []string     `xml:"groups>group"`
-	Segments []xmlSegment `xml:"segments>segment"`
+	Poster     string       `xml:"poster,attr"`
+	Date       string       `xml:"date,attr"`
+	Subject    string       `xml:"subject,attr"`
+	RepairOnly string       `xml:"ether-repair-only,attr"`
+	Groups     []string     `xml:"groups>group"`
+	Segments   []xmlSegment `xml:"segments>segment"`
 }
 
 type xmlSegment struct {
@@ -293,8 +302,16 @@ func ParseReader(r io.Reader) (*NZB, error) {
 		out.Meta[t] = append(out.Meta[t], strings.TrimSpace(m.Value))
 	}
 	for _, xf := range doc.Files {
-		if f := buildFile(xf); f != nil {
-			out.Files = append(out.Files, f)
+		f, corrected, sparse := buildFile(xf)
+		if sparse {
+			out.SparseFiles = append(out.SparseFiles, NameFromSubject(xf.Subject))
+		}
+		if f == nil {
+			continue
+		}
+		out.Files = append(out.Files, f)
+		if corrected {
+			out.Meta[MetaCorrectedSegmentNumbers] = []string{"1"}
 		}
 	}
 	out.NormalizeSubjectCounts()
@@ -303,6 +320,7 @@ func ParseReader(r io.Reader) (*NZB, error) {
 		// Reject a subject claiming far more parts than the file lists, before any consumer
 		// sizes a per-part table from it (checked once the counts above are settled).
 		if f.ExpectedSegments > len(f.Segments)*2+10 {
+			out.SparseFiles = append(out.SparseFiles, f.Name)
 			continue
 		}
 		f.Index = len(kept)
@@ -311,6 +329,9 @@ func ParseReader(r io.Reader) (*NZB, error) {
 	clear(out.Files[len(kept):])
 	out.Files = kept
 	if len(out.Files) == 0 {
+		if len(out.SparseFiles) > 0 {
+			return nil, fmt.Errorf("%w: %w", ErrTooManyMissingPieces, ErrInvalid)
+		}
 		return nil, fmt.Errorf("%w: no files with segments", ErrInvalid)
 	}
 	if raw := out.MetaValue(MetaSubjectNames); raw != "" {
@@ -325,11 +346,11 @@ func ParseReader(r io.Reader) (*NZB, error) {
 			}
 		}
 	}
-	mergeReposts(out.Files)
+	MergeReposts(out.Files, RepostRepresentatives(out.Files))
 	return out, nil
 }
 
-func buildFile(xf xmlFile) *File {
+func buildFile(xf xmlFile) (file *File, correctedNumbers, sparse bool) {
 	f := &File{
 		Poster:  strings.TrimSpace(xf.Poster),
 		Subject: strings.TrimSpace(xf.Subject),
@@ -346,6 +367,43 @@ func buildFile(xf xmlFile) *File {
 		}
 	}
 	segs := make([]Segment, 0, len(xf.Segments))
+	// Keep omitted numbers separate until the explicit neighbors can establish
+	// the numbering base. Positions are in XML order, including skipped IDs.
+	type omittedPart struct{ segment, position int }
+	var omitted []omittedPart
+	previousPosition, previousNumber := -1, 0
+	hasZero := false
+	corrected := false
+	fillOmitted := func(nextPosition, nextNumber int) {
+		// For an interior run, its explicit neighbors can locate the missing
+		// numbers even if earlier repost entries shifted the XML positions.
+		first := omitted[0].position
+		switch {
+		case !hasZero:
+			first = -1
+		case previousPosition >= 0 && nextPosition >= 0:
+			if previousNumber < 0 || nextNumber-previousNumber != len(omitted)+1 {
+				first = -1
+			} else {
+				first = previousNumber + 1
+			}
+		case previousPosition < 0 || previousNumber != previousPosition:
+			first = -1
+		}
+		if first >= 0 {
+			for i, part := range omitted {
+				number := first + i
+				if nextPosition < 0 {
+					number = part.position
+				}
+				if segs[part.segment].Number != number {
+					segs[part.segment].Number = number
+					corrected = true
+				}
+			}
+		}
+		omitted = omitted[:0]
+	}
 	for i, xs := range xf.Segments {
 		id := strings.TrimSpace(xs.ID)
 		id = strings.TrimPrefix(id, "<")
@@ -355,19 +413,30 @@ func buildFile(xf xmlFile) *File {
 		}
 		num, err := strconv.Atoi(strings.TrimSpace(xs.Number))
 		if err != nil {
-			// Some generators omit numbers; fall back to document order.
+			omitted = append(omitted, omittedPart{segment: len(segs), position: i})
 			num = i + 1
-		}
-		if num < -maxSegmentNumber || num > maxSegmentNumber {
-			continue
+		} else {
+			if num < -maxSegmentNumber || num > maxSegmentNumber {
+				continue
+			}
+			if num == 0 {
+				hasZero = true
+			}
+			if len(omitted) > 0 {
+				fillOmitted(i, num)
+			}
+			previousPosition, previousNumber = i, num
 		}
 		b, _ := strconv.ParseInt(strings.TrimSpace(xs.Bytes), 10, 64)
 		// A valid file's maximum number of segments must fit in int64.
 		b = min(max(b, 0), math.MaxInt64/maxSegmentNumber)
 		segs = append(segs, Segment{Number: num, Bytes: b, MessageID: id})
 	}
+	if len(omitted) > 0 {
+		fillOmitted(-1, 0)
+	}
 	if len(segs) == 0 {
-		return nil
+		return nil, false, false
 	}
 	sort.SliceStable(segs, func(i, j int) bool { return segs[i].Number < segs[j].Number })
 	// A few posters number from 0; shift so parts are 1-based like yEnc.
@@ -393,7 +462,7 @@ func buildFile(xf xmlFile) *File {
 	// A small allowance preserves ordinary incomplete posts without permitting
 	// a single listed article to claim a million missing parts.
 	if len(dedup) == 0 || dedup[len(dedup)-1].Number > len(dedup)*2+10 {
-		return nil
+		return nil, false, true
 	}
 	f.Segments = dedup
 
@@ -402,9 +471,14 @@ func buildFile(xf xmlFile) *File {
 	f.SubjectIndex, f.SubjectCount = subjectFileCounter(f.Subject)
 	f.ExpectedSegments = subjectSegmentCount(f.Subject)
 	f.Info = Classify(f.Name)
+	f.RepairOnly = xf.RepairOnly == "1" && f.Info.Kind == KindPar2 && IsPar2Volume(f.Name)
 	f.Obfuscated = IsObfuscated(f.Name)
-	return f
+	return f, corrected, false
 }
+
+// MetaCorrectedSegmentNumbers separates cache slots from the old mixed-base
+// interpretation of omitted NZB segment numbers.
+const MetaCorrectedSegmentNumbers = "ether-corrected-segment-numbers"
 
 // MetaCorrectedPartCounts marks an NZB whose slot numbering can differ from
 // that of the original subject counts. Subsets preserve it for cache readers.
@@ -526,32 +600,68 @@ func (s *Segment) addAlternate(id string) {
 	s.Alternates = append(s.Alternates, id)
 }
 
-// mergeReposts folds a reposted copy of a whole file into the first copy:
-// when two files carry the same (non-obfuscated) name and exactly the same
-// segment layout, every part of the later copy becomes an alternate of the
-// same part of the first. Both files stay listed (Sets reports the copy in
-// Duplicates). Layouts that differ in any part number or listed size are
-// left alone: their parts need not cover the same bytes. Obfuscated names
-// say nothing about identity, so those copies are not matched.
-func mergeReposts(files []*File) {
-	first := map[string]*File{}
-	for _, f := range files {
-		if f.Name == "" || f.Obfuscated {
+// RepostRepresentatives maps each file position to the first listing with
+// the same readable name and exact listed slot layout. These groups provide
+// playback fallbacks; the layout alone is not proof of content identity.
+func RepostRepresentatives(files []*File) []int {
+	type key struct {
+		name string
+		hash uint64
+	}
+	type partLayout struct {
+		number int
+		bytes  int64
+	}
+	seed := maphash.MakeSeed()
+	groups := make(map[key][]int)
+	reps := make([]int, len(files))
+	for i, f := range files {
+		reps[i] = i
+		if f.Name == "" || f.Obfuscated || len(f.Segments) == 0 ||
+			slices.ContainsFunc(f.Segments, func(s Segment) bool { return s.Bytes <= 0 }) {
 			continue
 		}
-		key := strings.ToLower(f.Name)
-		orig, ok := first[key]
-		if !ok {
-			first[key] = f
+		var hash maphash.Hash
+		hash.SetSeed(seed)
+		maphash.WriteComparable(&hash, f.SegmentCount())
+		for _, s := range f.Segments {
+			maphash.WriteComparable(&hash, partLayout{s.Number, s.Bytes})
+		}
+		k := key{strings.ToLower(f.Name), hash.Sum64()}
+		for _, rep := range groups[k] {
+			if sameLayout(files[rep], f) {
+				reps[i] = rep
+				break
+			}
+		}
+		if reps[i] == i {
+			groups[k] = append(groups[k], i)
+		}
+	}
+	return reps
+}
+
+// MergeReposts adds each later listing's IDs to the representative's slots.
+// All files stay listed at their original indexes. Copy slot data before
+// changing it because vault records can share the parsed segment slices.
+func MergeReposts(files []*File, reps []int) {
+	copied := make(map[int]bool)
+	for i, rep := range reps {
+		if i == rep {
 			continue
 		}
-		if !sameLayout(orig, f) {
-			continue
+		orig, f := files[rep], files[i]
+		if !copied[rep] {
+			orig.Segments = slices.Clone(orig.Segments)
+			for j := range orig.Segments {
+				orig.Segments[j].Alternates = slices.Clone(orig.Segments[j].Alternates)
+			}
+			copied[rep] = true
 		}
-		for i := range orig.Segments {
-			orig.Segments[i].addAlternate(f.Segments[i].MessageID)
-			for _, id := range f.Segments[i].Alternates {
-				orig.Segments[i].addAlternate(id)
+		for j := range orig.Segments {
+			orig.Segments[j].addAlternate(f.Segments[j].MessageID)
+			for _, id := range f.Segments[j].Alternates {
+				orig.Segments[j].addAlternate(id)
 			}
 		}
 	}

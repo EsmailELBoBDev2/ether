@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 )
 
@@ -125,12 +126,42 @@ func (s surfaceEditions) Variants(ctx context.Context, req core.ResolveRequest, 
 			req.ResumePlayback = s.app.playback.ResumeInProgress(ctx, req.User.ID, req.Title.Key)
 		}
 	}
+	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	variants, err := s.app.resolver.Variants(ctx, req, max)
 	if err == nil && s.app.playback != nil {
 		variants = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, variants)
 	}
 	s.app.projectVersionAudio(ctx, req, variants)
 	return variants, err
+}
+
+func (s surfaceEditions) stepAsideHolds(protocol core.Protocol, title *core.Title) bool {
+	if s.surface != "" {
+		protocol = core.Protocol(s.surface)
+	}
+	return s.app.newStepAsideFor(protocol).HoldsTitle(title)
+}
+
+func (s surfaceEditions) VersionDiscoveryOnPlay(ctx context.Context, viewer *core.Viewer, title *core.Title) bool {
+	if s.app == nil || title == nil {
+		return false
+	}
+	if s.stepAsideHolds("", title) {
+		return true
+	}
+	media := s.app.localMediaService()
+	if media == nil {
+		return false
+	}
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	switch title.Type {
+	case core.TypeMovie:
+		return media.HasLocalFile(ctx, localmedia.IdentityFromIDs(title.IDs, "movie"), -1, 0)
+	case core.TypeEpisode:
+		return media.HasLocalFile(ctx, localmedia.IdentityFromIDs(title.ShowIDs, "episode"), title.Season, title.Episode)
+	default:
+		return false
+	}
 }
 
 func (s surfaceEditions) RefillSearchCache(t *core.Title) <-chan struct{} {
@@ -232,6 +263,7 @@ func (s surfaceEditions) VersionSlots(ctx context.Context, req core.ResolveReque
 			}
 		}
 	}
+	req.StepAside = s.stepAsideHolds(req.Client.Protocol, req.Title)
 	versions, err := s.app.resolver.VersionSlots(ctx, req, max, labels)
 	if err == nil && labels && s.app.playback != nil {
 		versions = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, versions)
@@ -291,4 +323,19 @@ func (s surfaceEditions) LookupReleaseChoice(key core.RatingKey, id string) (cor
 	}
 	rel, item, ok := s.app.resolver.LookupReleaseMeta(id)
 	return rel, ok && key == item
+}
+
+// DownloadVersionFacts uses the local version menu and verified probe cache.
+func (s surfaceEditions) DownloadVersionFacts(ctx context.Context, req core.ResolveRequest) ([]core.ReleaseVariant, error) {
+	var variants []core.ReleaseVariant
+	var err error
+	if req.Title.Key.IsPluginKey() && s.app.pluginsRT != nil && s.app.pluginsRT.kindResolver != nil {
+		variants, err = s.app.pluginsRT.kindResolver.KindVersions(ctx, req.User, req.Title.Key, kindAccept, false)
+	} else {
+		variants, err = s.VersionSlots(ctx, req, core.MaxVariants, false)
+	}
+	if err == nil && s.app.playback != nil {
+		variants = s.app.playback.WithCachedVariantInfo(ctx, req.User, req.Title, variants)
+	}
+	return variants, err
 }

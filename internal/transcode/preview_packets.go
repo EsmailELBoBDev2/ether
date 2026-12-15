@@ -72,7 +72,7 @@ func (t *Thumbnails) extractPreviewPackets(ctx context.Context, info core.MediaI
 	if info.FormatStartTime != nil {
 		start = *info.FormatStartTime
 	}
-	if start < -maxPreviewDuration || start > maxPreviewDuration {
+	if start < -core.TrickplayMaxDuration || start > core.TrickplayMaxDuration {
 		return nil, nil
 	}
 	packets := make([]previewPacket, 0, len(targets))

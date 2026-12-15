@@ -7,7 +7,7 @@ import {
   SearchSelect,
 } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, History, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { StatusDot } from "../../components/status";
@@ -21,7 +21,6 @@ import {
   AREA_LABEL,
   SEVERITY_LABEL,
   STATUS_LABEL,
-  problemArea,
   problemHeadline,
   problemsApi,
   severityLevel,
@@ -35,22 +34,15 @@ import { ProblemDrawer, statusVariant } from "./ProblemDrawer";
 const PAGE = 100;
 const SEVERITY_RANK = { critical: 0, warning: 1, info: 2 } as const;
 
-/** Who and what a problem touched, in one short line. */
-export function affectedLine(p: ProblemSummary): string {
+function affectedCounts(p: ProblemSummary): string[] {
   const parts: string[] = [];
   if (p.affected.viewers) parts.push(tn(p.affected.viewers, "{count} viewer", "{count} viewers"));
   if (p.affected.devices) parts.push(tn(p.affected.devices, "{count} device", "{count} devices"));
   if (p.affected.plays) parts.push(tn(p.affected.plays, "{count} Play", "{count} Plays"));
-  return parts.join(" · ");
+  return parts;
 }
 
 type Filter = "" | `severity:${ProblemSummary["severity"]}` | `area:${ProblemArea}`;
-
-function matches(p: ProblemSummary, filter: Filter): boolean {
-  if (!filter) return true;
-  const [kind, value] = filter.split(":") as [string, string];
-  return kind === "severity" ? p.severity === value : problemArea(p.type) === value;
-}
 
 /** The ?problem= drawer parameter, so a notification can open one problem directly. */
 export function useProblemParam(): [string | null, (id: string | null) => void] {
@@ -80,54 +72,75 @@ export function ProblemList({
   const [q, setQ] = useState("");
   const query = useDebouncedValue(q.trim(), 250);
   const [filter, setFilter] = useState<Filter>("");
+  const [areas, setAreas] = useState<ProblemArea[]>([]);
   const [items, setItems] = useState<ProblemSummary[] | null>(null);
   const [cursor, setCursor] = useState<string | undefined>();
   const [error, setError] = useState<unknown>(null);
   const [more, setMore] = useState(false);
   const [openId, setOpenId] = useProblemParam();
 
-  const load = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const r = await problemsApi.list({ status, q: query, limit: PAGE }, signal);
-        setItems(r.items ?? []);
-        setCursor(r.nextCursor || undefined);
-        setError(null);
-        onCounts?.(r.counts);
-      } catch (e) {
-        if (!signal?.aborted) setError(e);
-      }
-    },
-    [status, query, onCounts],
-  );
-  useEffect(() => {
+  const request = useRef<AbortController | null>(null);
+  const params = useMemo(() => {
+    const [kind, value] = filter.split(":");
+    return {
+      status,
+      q: query,
+      limit: PAGE,
+      severity: kind === "severity" ? value : undefined,
+      area: kind === "area" ? value : undefined,
+    };
+  }, [status, query, filter]);
+
+  const load = useCallback(async () => {
+    request.current?.abort();
     const ctl = new AbortController();
-    void load(ctl.signal);
-    return () => ctl.abort();
+    request.current = ctl;
+    setMore(false);
+    try {
+      const r = await problemsApi.list(params, ctl.signal);
+      if (ctl.signal.aborted) return;
+      setItems(r.items ?? []);
+      setAreas(r.areas ?? []);
+      setCursor(r.nextCursor || undefined);
+      setError(null);
+      onCounts?.(r.counts);
+    } catch (e) {
+      if (!ctl.signal.aborted) setError(e);
+    }
+  }, [params, onCounts]);
+  useEffect(() => {
+    setItems(null);
+    setCursor(undefined);
+    setError(null);
+    void load();
+    return () => request.current?.abort();
   }, [load]);
   useProblemsChanged(() => void load());
 
   const loadMore = async () => {
-    if (!cursor) return;
+    if (!cursor || more) return;
+    const ctl = new AbortController();
+    request.current?.abort();
+    request.current = ctl;
     setMore(true);
     try {
-      const r = await problemsApi.list({ status, q: query, limit: PAGE, cursor });
+      const r = await problemsApi.list({ ...params, cursor }, ctl.signal);
+      if (ctl.signal.aborted) return;
       setItems((old) => {
         const seen = new Set((old ?? []).map((p) => p.id));
         return [...(old ?? []), ...(r.items ?? []).filter((p) => !seen.has(p.id))];
       });
       setCursor(r.nextCursor || undefined);
     } catch (e) {
-      setError(errorMessage(e));
+      if (!ctl.signal.aborted) setError(errorMessage(e));
     } finally {
-      setMore(false);
+      if (!ctl.signal.aborted) setMore(false);
     }
   };
 
-  const rows = useMemo(() => (items ?? []).filter((p) => matches(p, filter)), [items, filter]);
   const locale = useLocale();
   const filterOptions = useMemo(() => {
-    const present = new Set((items ?? []).map((p) => problemArea(p.type)));
+    const present = new Set(areas);
     return [
       { value: "", label: t("All problems") },
       { value: "severity:critical", label: SEVERITY_LABEL.critical, group: t("Severity") },
@@ -137,7 +150,7 @@ export function ProblemList({
         .filter((area) => present.has(area) || filter === `area:${area}`)
         .map((area) => ({ value: `area:${area}`, label: AREA_LABEL[area], group: t("Area") })),
     ];
-  }, [items, filter, locale]);
+  }, [areas, filter, locale]);
 
   return (
     <section aria-label={STATUS_LABEL[status]} className="space-y-3">
@@ -175,9 +188,9 @@ export function ProblemList({
       ) : !items ? (
         <LoadingRows rows={6} />
       ) : (
-        <div className="[&_table]:min-w-[52rem] [&_table]:table-fixed [&_th:first-child]:w-10 [&_th:nth-child(3)]:w-56 [&_th:nth-child(4)]:w-32 [&_th:nth-child(5)]:w-32 [&_th:nth-child(6)]:w-24 [&_th:nth-child(7)]:w-28 [&_td:nth-child(2)]:max-w-0">
+        <div className="[&_div:has(>table)]:rounded-none [&_div:has(>table)]:border-0 [&_div:has(>table)]:bg-transparent [&_div:has(>table)]:shadow-none [&_table]:min-w-[52rem] [&_table]:table-fixed [&_th:first-child]:w-10 [&_th:nth-child(3)]:w-56 [&_th:nth-child(4)]:w-32 [&_th:nth-child(5)]:w-32 [&_th:nth-child(6)]:w-24 [&_th:nth-child(7)]:w-28 [&_td:nth-child(2)]:max-w-0">
           <PagedTable<ProblemSummary>
-            rows={rows}
+            rows={items}
             rowKey={(p) => p.id}
             pageSize={25}
             onRowClick={(p) => setOpenId(p.id)}
@@ -223,14 +236,24 @@ export function ProblemList({
                 header: t("Affected"),
                 sortValue: (p) => p.subject.name,
                 cell: (p) => {
-                  const line = affectedLine(p);
+                  const counts = affectedCounts(p);
                   return (
                     <span className="block min-w-0">
                       {p.subject.name ? (
                         <span className="block truncate text-fg">{p.subject.name}</span>
                       ) : null}
-                      {line ? (
-                        <span className="block truncate text-xs text-fg-muted">{line}</span>
+                      {counts.length ? (
+                        <span className="block whitespace-normal text-xs text-fg-muted">
+                          {counts.map((count, index) => (
+                            <Fragment key={index}>
+                              {index > 0 && " "}
+                              <span className="whitespace-nowrap">
+                                {count}
+                                {index < counts.length - 1 && " ·"}
+                              </span>
+                            </Fragment>
+                          ))}
+                        </span>
                       ) : null}
                     </span>
                   );

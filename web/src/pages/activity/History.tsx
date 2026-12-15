@@ -1,45 +1,68 @@
 import { screenLabel } from "../../lib/screen";
-import { Badge, EmptyState, Input, PagedTable, Select } from "@braedonsaunders/appkit-ui";
-import { CheckCircle2, Clock, History as HistoryIcon, PlayCircle, Users } from "lucide-react";
+import { Badge, Select, cn } from "@braedonsaunders/appkit-ui";
+import { CheckCircle2, Clock, PlayCircle, Users } from "lucide-react";
+import type { ReactNode } from "react";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { Kpi, KpiRow } from "../../components/Kpi";
 import { LiveChannelArtwork } from "../../components/SessionArtwork";
 import { fixed, formatNumber, formatPercent } from "../../lib/format";
+import { useTitle } from "../../lib/titles";
 import { LiveProvider } from "./LiveProvider";
 import { channelLabel } from "../../lib/health";
-import { DASH, failedReason, formatViewingTime } from "./experience-format";
-import { getLocale, t, tn } from "../../i18n";
+import {
+  DASH,
+  activityMediaSubtitle,
+  failedReason,
+  formatSeconds,
+  formatViewingTime,
+  startTone,
+} from "./experience-format";
+import { getLocale, t, tc, tn } from "../../i18n";
 import { pagedTableLabels } from "../../i18n/appkit-labels";
 import type { EtherUser } from "../../lib/types";
 import { PlayDrawer, usePlayParam } from "./PlayDrawer";
 import { viewerConnectionFallback } from "../../lib/quality-fallback";
-import { BadRelease } from "./BadRelease";
-import { viewerLabel, type Play, type Summary, type ViewingFilter } from "./types";
+import { ActivityTable } from "./ActivityTable";
+import { ToneValue } from "./ExperienceDrawer";
+import { viewerLabel, type HistoryTotals, type Play, type ViewingFilter } from "./types";
 
-/** Period, viewer and year-in-review filters on History's and Stats' tab row. */
+/** Period, viewer and year-in-review filters shared by viewing reports. */
 export function ViewingFilters({
   value,
   onChange,
   viewers,
+  years,
+  compact = false,
 }: {
   value: ViewingFilter;
   onChange: (next: ViewingFilter) => void;
   viewers: EtherUser[];
+  years: string[];
+  compact?: boolean;
 }) {
+  // Keep an active year selectable even if its plays have since been removed.
+  const yearOptions =
+    value.year && !years.includes(value.year) ? [...years, value.year].sort().reverse() : years;
   return (
-    <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t("Filters")}>
-      <Select
-        aria-label={t("Period")}
-        className="h-8 w-40 text-sm"
-        value={value.days}
-        onChange={(e) => onChange({ ...value, days: e.target.value, year: "" })}
-      >
-        {[7, 30, 90, 365].map((n) => (
-          <option key={n} value={String(n)}>
-            {tn(n, "Last {count} day", "Last {count} days")}
-          </option>
-        ))}
-      </Select>
+    <div
+      className={cn("flex items-center gap-2", compact ? "shrink-0 flex-nowrap" : "flex-wrap")}
+      role="group"
+      aria-label={t("Filters")}
+    >
+      {!value.year && (
+        <Select
+          aria-label={t("Period")}
+          className="h-8 w-40 text-sm"
+          value={value.days}
+          onChange={(e) => onChange({ ...value, days: e.target.value })}
+        >
+          {[7, 30, 90, 365].map((n) => (
+            <option key={n} value={String(n)}>
+              {tn(n, "Last {count} day", "Last {count} days")}
+            </option>
+          ))}
+        </Select>
+      )}
       <Select
         aria-label={t("Viewer")}
         className="h-8 w-44 text-sm"
@@ -53,16 +76,19 @@ export function ViewingFilters({
           </option>
         ))}
       </Select>
-      <Input
+      <Select
         aria-label={t("Year in review")}
-        className="h-8 w-28 text-sm"
-        type="number"
-        min={2000}
-        max={new Date().getFullYear()}
-        placeholder={t("Year")}
+        className="h-8 w-40 text-sm"
         value={value.year}
         onChange={(e) => onChange({ ...value, year: e.target.value })}
-      />
+      >
+        <option value="">{t("Any year")}</option>
+        {yearOptions.map((year) => (
+          <option key={year} value={year}>
+            {year}
+          </option>
+        ))}
+      </Select>
     </div>
   );
 }
@@ -76,6 +102,21 @@ function playChannelTitle(p: Play): string {
       channelNumber: p.channelNumber ?? "",
     }) || p.title
   );
+}
+
+function deliveryLabel(p: Play): string {
+  switch (p.deliveryKind) {
+    case "direct-play":
+      return t("Direct play");
+    case "direct-stream":
+      return t("Direct stream");
+    case "audio-transcode":
+      return t("Only audio converted");
+    case "transcode":
+      return t("Video converted");
+    default:
+      return p.decision;
+  }
 }
 
 function statusCell(p: Play) {
@@ -96,24 +137,42 @@ function statusCell(p: Play) {
           </Badge>
         ) : null}
       </div>
-      {p.error ? (
+      {p.error || (p.failedStart && p.attemptOutcome?.state === "failed") ? (
         <p className="text-xs text-danger" title={p.error}>
-          {failedReason(p.error)}
+          {failedReason(p.error, p.attemptOutcome)}
         </p>
       ) : null}
     </div>
   );
 }
 
+function RecordedTitle({ play }: { play: Play }) {
+  const media = useTitle(play.pluginItem && play.ratingKey ? String(play.ratingKey) : undefined);
+  const subtitle = media?.audiobookPart ? activityMediaSubtitle(media) : "";
+  const connection = viewerConnectionFallback(play.qualityFallback);
+  return (
+    <>
+      <p className="font-medium text-fg">{media?.audiobookPart ? media.title : play.title}</p>
+      {subtitle ? <p className="text-xs text-fg-muted">{subtitle}</p> : null}
+      <p className="text-xs text-fg-muted">{play.username || t("Unknown viewer")}</p>
+      {connection ? <p className="text-xs text-fg-muted">{connection}</p> : null}
+    </>
+  );
+}
+
 /** Recorded plays for the selected period and viewer. */
 export function PlayHistory({
+  toolbar,
   history,
-  summary,
+  query,
+  totals,
   error,
   onRetry,
 }: {
+  toolbar: ReactNode;
   history: Play[] | undefined;
-  summary: Summary | undefined;
+  query: string;
+  totals: HistoryTotals | undefined;
   error: unknown;
   onRetry: () => void;
 }) {
@@ -122,6 +181,7 @@ export function PlayHistory({
   if (error && !history)
     return (
       <>
+        {toolbar}
         <ErrorPanel error={error} onRetry={onRetry} />
         {drawer}
       </>
@@ -130,62 +190,53 @@ export function PlayHistory({
     <>
       <KpiRow>
         <Kpi
+          wrap
           label={t("Plays")}
-          value={summary ? formatNumber(summary.plays, 0) : DASH}
+          value={totals ? formatNumber(totals.plays, 0) : DASH}
           icon={<PlayCircle size={18} />}
         />
         <Kpi
+          wrap
           label={t("Viewers")}
-          value={summary ? formatNumber(summary.users.length, 0) : DASH}
+          value={totals ? formatNumber(totals.uniqueViewers, 0) : DASH}
           icon={<Users size={18} />}
           tone="info"
         />
         <Kpi
+          wrap
           label={t("Average session")}
           value={
-            summary && summary.plays
-              ? t("{minutes} min", { minutes: fixed(summary.watchedMs / summary.plays / 60000, 0) })
+            totals?.plays
+              ? t("{minutes} min", { minutes: fixed(totals.watchedMs / totals.plays / 60000, 0) })
               : DASH
           }
           icon={<Clock size={18} />}
           tone="info"
         />
         <Kpi
+          wrap
           label={t("Completion rate")}
-          value={summary && summary.plays ? formatPercent(summary.completed / summary.plays) : DASH}
+          value={totals?.plays ? formatPercent(totals.completed / totals.plays) : DASH}
           icon={<CheckCircle2 size={18} />}
           tone="success"
         />
       </KpiRow>
+      {toolbar}
       {!history ? (
         <LoadingRows rows={4} />
-      ) : history.length ? (
-        <PagedTable
+      ) : (
+        <ActivityTable
           rows={history}
           rowKey={(p) => p.id}
           pageSize={20}
           onRowClick={(p) => openPlay(p.id)}
-          empty={t("No recorded plays in this period.")}
+          empty={query ? t("No matches for “{query}”", { query }) : t("No plays yet")}
           defaultSort={{ key: "started", dir: "desc" }}
-          labels={pagedTableLabels({
-            searchLabel: t("Search play history"),
-            searchPlaceholder: t("Find a title, viewer or device…"),
-          })}
+          labels={pagedTableLabels()}
           columns={[
             {
               key: "title",
               header: t("Title / viewer"),
-              search: (p) =>
-                [
-                  p.channelNumber,
-                  p.channelName,
-                  p.title,
-                  p.username,
-                  p.liveSourceName,
-                  p.liveLoginLabel,
-                ]
-                  .filter(Boolean)
-                  .join(" "),
               sortValue: (p) => (isLivePlay(p) ? p.channelName || p.title : p.title),
               cell: (p) => {
                 if (isLivePlay(p)) {
@@ -219,14 +270,7 @@ export function PlayHistory({
                     </div>
                   );
                 }
-                const connection = viewerConnectionFallback(p.qualityFallback);
-                return (
-                  <>
-                    <p className="font-medium text-fg">{p.title}</p>
-                    <p className="text-xs text-fg-muted">{p.username || t("Unknown viewer")}</p>
-                    {connection ? <p className="text-xs text-fg-muted">{connection}</p> : null}
-                  </>
-                );
+                return <RecordedTitle play={p} />;
               },
             },
             {
@@ -242,15 +286,41 @@ export function PlayHistory({
             {
               key: "device",
               header: t("Device"),
-              search: (p) => (p.device || p.platform) + " " + p.decision,
               cell: (p) => (
                 <>
                   {p.device || p.platform || t("Unknown")}
-                  <span className="block text-xs text-fg-muted">{p.decision}</span>
+                  <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
+                  {p.deliveryKind !== "direct-play" &&
+                  (p.transcodeNodeName || p.transcodeNodeId) ? (
+                    <p className="text-xs text-fg-muted">
+                      {t("Transcoded on {node}", {
+                        node: (p.transcodeNodeName || p.transcodeNodeId)!,
+                      })}
+                    </p>
+                  ) : null}
                   {p.screen ? (
                     <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
                   ) : null}
                 </>
+              ),
+            },
+            {
+              key: "startMs",
+              header: (
+                <span title={t("Time from pressing Play to the first picture")}>
+                  {tc("playback start duration", "Start")}
+                </span>
+              ),
+              align: "right",
+              sortValue: (p) => p.startMs,
+              cell: (p) => (
+                <span className="whitespace-nowrap">
+                  <ToneValue
+                    value={formatSeconds(p.startMs)}
+                    tone={startTone(p.startMs)}
+                    dot={false}
+                  />
+                </span>
               ),
             },
             {
@@ -261,23 +331,8 @@ export function PlayHistory({
               cell: (p) => formatViewingTime(p.watchedMs),
             },
             { key: "status", header: t("Status"), cell: statusCell },
-            {
-              key: "release-action",
-              header: <span className="sr-only">{t("Actions")}</span>,
-              align: "right",
-              cell: (p) =>
-                p.releaseId && p.ratingKey && !isLivePlay(p) ? (
-                  <BadRelease
-                    titleKey={String(p.ratingKey)}
-                    releaseId={p.releaseId}
-                    releaseName={p.releaseName}
-                  />
-                ) : null,
-            },
           ]}
         />
-      ) : (
-        <EmptyState icon={<HistoryIcon />} title={t("No plays yet")} />
       )}
       {drawer}
     </>

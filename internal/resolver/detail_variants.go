@@ -20,9 +20,10 @@ import (
 // the resolver's cancellable background lifetime. Admission still revalidates
 // every selected source through the normal resolver.
 type detailVariantSnapshot struct {
-	variants []core.ReleaseVariant
-	until    time.Time
-	pending  bool
+	variants      []core.ReleaseVariant
+	until         time.Time
+	pending       bool
+	searchExpires time.Time
 }
 
 type detailVariantTitleKey struct {
@@ -55,7 +56,6 @@ type detailVariantCacheKey struct {
 	Exclude                 []string
 	Limit                   int
 	Slots                   bool
-	CompletedSearchExpires  time.Time
 
 	ClientDeliveryBudgetKbps int
 }
@@ -79,12 +79,6 @@ func (s *Service) detailVariantKey(req core.ResolveRequest, limit int, slots boo
 		Exclude:                 req.Exclude,
 		Limit:                   limit,
 		Slots:                   slots,
-	}
-	if slots {
-		// A partial menu must not survive the publication of a completed search.
-		if entry, ok := s.searchEntry(searchCacheKey(ck.Title.Search)); ok && !entry.incomplete {
-			ck.CompletedSearchExpires = entry.expires
-		}
 	}
 	if req.User != nil {
 		var allowed []core.LibraryID
@@ -160,6 +154,9 @@ func (s *Service) readVersionRanking(key [32]byte, results []core.Release) ([]ca
 	rank, ok := s.versionRankings[key]
 	s.bgMu.Unlock()
 	if !ok || !s.now().Before(rank.until) || !reflect.DeepEqual(rank.results, results) {
+		return nil, false
+	}
+	if slices.ContainsFunc(rank.ranked, func(c candidate) bool { return s.ExecutableRelease(c.rel) }) {
 		return nil, false
 	}
 	return slices.Clone(rank.ranked), true
@@ -240,6 +237,30 @@ func (s *Service) retainDetailAuto(req core.ResolveRequest, previous, next []cor
 	return next
 }
 
+// retainDetailMenu keeps a transiently smaller ranking from taking away
+// choices that were already published for this viewer and device.
+func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []core.ReleaseVariant) []core.ReleaseVariant {
+	if len(next) < len(previous) && slices.ContainsFunc(previous, func(v core.ReleaseVariant) bool {
+		return v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
+	}) {
+		// Keep the prior menu only while its concrete sources remain eligible.
+		available := slices.DeleteFunc(cloneDetailVariants(previous), func(v core.ReleaseVariant) bool {
+			return v.Release.ID != v.ID && s.VersionSourceUnavailable(req.Title.Key, v.Release)
+		})
+		if len(available) > len(next) && available[0].Auto {
+			return available
+		}
+	}
+	return s.retainDetailAuto(req, previous, next)
+}
+
+func (s *Service) detailSearchExpiry(req core.ResolveRequest) time.Time {
+	if entry, ok := s.searchEntry(searchCacheKey(s.titleSearchRequest(req.Title))); ok && entry.completeForVersionSlots() {
+		return entry.expires
+	}
+	return time.Time{}
+}
+
 // cacheDetailVariants stabilizes ranked menus from foreground reads too.
 func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots bool, versions []core.ReleaseVariant) []core.ReleaseVariant {
 	if s == nil || req.Title == nil {
@@ -249,18 +270,19 @@ func (s *Service) cacheDetailVariants(req core.ResolveRequest, limit int, slots 
 	if err != nil {
 		return versions
 	}
-	return s.cacheDetailVariantsAt(key, req, versions)
+	return s.cacheDetailVariantsAt(key, req, versions, s.detailSearchExpiry(req))
 }
 
-func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, versions []core.ReleaseVariant) []core.ReleaseVariant {
+func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, versions []core.ReleaseVariant, searchExpires time.Time) []core.ReleaseVariant {
 	s.bgMu.Lock()
 	entry := s.detailVariants[key]
 	var previous []core.ReleaseVariant
+	var until time.Time
 	if entry != nil {
-		previous = entry.variants // stored variants are immutable
+		previous, until = entry.variants, entry.until // stored variants are immutable
 	}
 	s.bgMu.Unlock()
-	versions = s.retainDetailAuto(req, previous, versions)
+	versions = s.retainDetailMenu(req, previous, versions)
 	if len(versions) == 0 {
 		return versions
 	}
@@ -268,9 +290,14 @@ func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, v
 	ttl := s.detailVariantTTL(versions)
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
-	// Do not overwrite a snapshot published concurrently or retire a worker
-	// that is already filling it.
-	if s.bgClosed || s.detailVariants[key] != entry || (entry != nil && entry.pending) {
+	// A worker still owns its flight. Publish the synchronous result into
+	// its entry so other readers can use it while that flight finishes.
+	if current := s.detailVariants[key]; current != nil && (current != entry || current.until != until) {
+		if len(current.variants) >= len(versions) {
+			return cloneDetailVariants(current.variants)
+		}
+	}
+	if s.bgClosed || s.detailVariants[key] != entry || (entry != nil && entry.until != until) {
 		return versions
 	}
 	if s.detailVariants == nil {
@@ -286,10 +313,13 @@ func (s *Service) cacheDetailVariantsAt(key [32]byte, req core.ResolveRequest, v
 			return versions
 		}
 	}
-	s.detailVariants[key] = &detailVariantSnapshot{
-		variants: cloneDetailVariants(versions),
-		until:    now.Add(ttl),
+	if entry == nil {
+		entry = &detailVariantSnapshot{}
+		s.detailVariants[key] = entry
 	}
+	entry.variants = cloneDetailVariants(versions)
+	entry.until = now.Add(ttl)
+	entry.searchExpires = searchExpires
 	return versions
 }
 
@@ -310,29 +340,23 @@ func (s *Service) cachedSlotMenu(req core.ResolveRequest, limit int) []core.Rele
 		return nil
 	}
 	now := s.now()
+	searchExpires := s.detailSearchExpiry(req)
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
-	if entry := s.detailVariants[key]; entry != nil && now.Before(entry.until) {
+	if entry := s.detailVariants[key]; entry != nil && now.Before(entry.until) && entry.searchExpires.Equal(searchExpires) {
 		return cloneDetailVariants(entry.variants)
 	}
 	return nil
 }
 
-func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bool) ([]core.ReleaseVariant, error) {
-	if req.Title == nil {
-		return nil, nil
-	}
-	key, err := s.detailVariantKey(req, limit, slots)
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, key [32]byte, searchExpires time.Time) ([]core.ReleaseVariant, bool, error) {
 	now := s.now()
 	s.bgMu.Lock()
 	entry := s.detailVariants[key]
-	if entry != nil && now.Before(entry.until) {
+	if entry != nil && now.Before(entry.until) && entry.searchExpires.Equal(searchExpires) {
 		result := cloneDetailVariants(entry.variants)
 		s.bgMu.Unlock()
-		return result, nil
+		return result, true, nil
 	}
 	var stale []core.ReleaseVariant
 	if entry != nil && len(entry.variants) > 0 {
@@ -340,7 +364,7 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bo
 	}
 	if s.bgClosed || (entry != nil && entry.pending) || s.detailVariantWorkers >= 2 {
 		s.bgMu.Unlock()
-		return stale, nil
+		return stale, false, nil
 	}
 	// Gob retains runtime-only identity facts (including alternative titles)
 	// that JSON intentionally omits. Serialize once to own the request's slices
@@ -348,7 +372,7 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bo
 	var request bytes.Buffer
 	if err := gob.NewEncoder(&request).Encode(req); err != nil {
 		s.bgMu.Unlock()
-		return stale, err
+		return stale, false, err
 	}
 	if s.detailVariants == nil {
 		s.detailVariants = make(map[[32]byte]*detailVariantSnapshot)
@@ -361,7 +385,7 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bo
 		}
 		if len(s.detailVariants) >= 128 {
 			s.bgMu.Unlock()
-			return stale, nil
+			return stale, false, nil
 		}
 	}
 	if entry == nil {
@@ -383,33 +407,33 @@ func (s *Service) detailVariantRead(req core.ResolveRequest, limit int, slots bo
 		s.detailVariantWorkers--
 		s.bgMu.Unlock()
 		s.bgWG.Done()
-		return stale, err
+		return stale, false, err
 	}
 	go func() {
 		defer s.bgWG.Done()
 		ctx, cancel := context.WithTimeout(s.bgCtx, 5*time.Second)
 		defer cancel()
-		var versions []core.ReleaseVariant
-		var err error
-		if slots {
-			versions, err = s.versionSlots(ctx, owned, limit, true)
-		} else {
-			versions, err = s.variants(ctx, owned, limit)
-		}
-		versions = s.retainDetailAuto(owned, stale, versions)
+		versions, err := s.versionSlots(ctx, owned, limit, true)
+		s.bgMu.Lock()
+		previous, until := entry.variants, entry.until
+		s.bgMu.Unlock()
+		versions = s.retainDetailMenu(owned, previous, versions)
 		ttl := s.detailVariantTTL(versions)
+		currentExpiry := s.detailSearchExpiry(owned)
 		s.bgMu.Lock()
 		entry.pending = false
 		s.detailVariantWorkers--
-		if err == nil {
+		// The request may have published a fresher result during this flight.
+		if err == nil && searchExpires.Equal(currentExpiry) && entry.until == until {
 			entry.variants = cloneDetailVariants(versions)
 			entry.until = s.now().Add(ttl)
+			entry.searchExpires = searchExpires
 		} else if len(entry.variants) == 0 && s.detailVariants[key] == entry {
 			delete(s.detailVariants, key)
 		}
 		s.bgMu.Unlock()
 	}()
-	return stale, nil
+	return stale, false, nil
 }
 
 func cloneDetailVariants(in []core.ReleaseVariant) []core.ReleaseVariant {

@@ -1,6 +1,10 @@
 package playback
 
-import "time"
+import (
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+)
 
 // Viewing time is how long the viewer watched this session, measured from
 // the viewer's own timeline reports for it. History shows it as the play's
@@ -27,7 +31,7 @@ type viewingClock struct {
 // start. Once its timeline confirms motion, the interval that showed the
 // first picture can count toward History.
 func (s *session) observeViewing(now time.Time, pos time.Duration, state string, credit bool) {
-	if !s.caps.NoPlaybackTelemetry && s.exp.pictureAt.IsZero() {
+	if (!s.caps.NoPlaybackTelemetry || s.adapterReported) && s.exp.pictureAt.IsZero() {
 		s.viewing.observe(now, pos, state, false)
 		s.viewing.reached = 0
 		return
@@ -73,17 +77,15 @@ func (v *viewingClock) observe(now time.Time, pos time.Duration, state string, c
 // newest preparation.
 func viewingSession(sessions []*session) *session {
 	var best *session
-	var bestStarted time.Time
-	bestPrepared := false
+	var bestCandidate *core.SessionCandidate
+	selection := core.SessionSelection{Purpose: core.ItemProgressSession}
 	for _, s := range sessions {
 		s.mu.Lock()
-		prepared, started, closed := s.preparedOnly, s.startedAt, s.closed
+		candidate := core.SessionCandidate{ID: s.id, Opened: !s.preparedOnly, StartedAt: s.startedAt}
+		closed := s.closed
 		s.mu.Unlock()
-		if closed {
-			continue
-		}
-		if best == nil || (bestPrepared && !prepared) || (prepared == bestPrepared && started.After(bestStarted)) {
-			best, bestStarted, bestPrepared = s, started, prepared
+		if !closed && selection.Prefers(candidate, bestCandidate) {
+			best, bestCandidate = s, &candidate
 		}
 	}
 	return best

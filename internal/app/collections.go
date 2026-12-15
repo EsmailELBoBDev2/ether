@@ -45,7 +45,13 @@ func (a *App) collectionOptions(cfg config.Config) []collections.Option {
 		ImageURL:   a.tmdb.ImageURLFunc(),
 		Logger:     a.log.With("component", "images"),
 		Posters:    func() config.Posters { return a.cfg.Read().Posters },
-		Now:        parityClock(),
+		PosterVariants: func(ctx context.Context, title *core.Title, language string) (*core.ArtworkImages, error) {
+			if !a.catalog.TMDBConfigured() || !hasTMDBArtwork(title) {
+				return nil, nil
+			}
+			return a.tmdb.ArtworkVariants(ctx, title, language)
+		},
+		Now: parityClock(),
 	})
 	a.closers = append(a.closers, a.images.Close, func() { fallbackPluginItemsMap.Delete(a) })
 	memberArt := collectionMemberArtwork{app: a}

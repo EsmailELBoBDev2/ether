@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,7 @@ var clusterSetupInterrupted = extend.T("Cluster setup was interrupted. Ether is 
 const clusterSetupPending = "pending"
 
 type clusterSetup struct {
+	move     *databaseMove
 	check    func(context.Context, clusterconfig.SetupRequest) error
 	execute  func(context.Context, string, clusterconfig.SetupRequest) error
 	progress func(store.Progress)
@@ -88,6 +90,10 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 	front := newFrontDoor(startup.NewTracker(opts.Version, time.Now), log)
 	defer func() { front.close() }()
 	opts.front = front
+	setup.move = &databaseMove{dir: opts.DataDir, status: databaseMoveStatus{State: "idle"}, tracker: front.tracker, log: log}
+	if err := setup.move.recoverInterrupted(); err != nil {
+		return err
+	}
 	rc := newRecovery(opts.DataDir, front, log)
 	front.recovery.Store(ptr(rc.handler()))
 	failures := 0
@@ -98,6 +104,12 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		a, err := construct(ctx, opts)
 		rc.endAttempt(err == nil)
 		if err != nil {
+			if setup.move.opening() && ctx.Err() == nil {
+				if err := setup.moveStartupFailed(ctx, front, err); err != nil {
+					return err
+				}
+				continue
+			}
 			if !front.bound() || ctx.Err() != nil || errors.Is(err, service.ErrRestartRequested) {
 				return err
 			}
@@ -137,10 +149,17 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 		_ = finish(err == nil || errors.Is(err, errClusterSetup) || errors.Is(err, service.ErrRestartRequested))
 		portChanged := errors.Is(err, service.ErrRestartRequested) && a.cfg.Get().Server.Port != front.port
 		a.Close()
+		if setup.move.opening() && ctx.Err() == nil {
+			if err := setup.moveStartupFailed(ctx, front, err); err != nil {
+				return err
+			}
+			continue
+		}
 		if portChanged && ctx.Err() == nil {
 			front.close()
 			front = newFrontDoor(startup.NewTracker(opts.Version, time.Now), log)
 			opts.front = front
+			setup.move.tracker = front.tracker
 			rc = newRecovery(opts.DataDir, front, log)
 			front.recovery.Store(ptr(rc.handler()))
 			continue
@@ -174,6 +193,27 @@ func serveWithConstructor(ctx context.Context, opts Options, construct func(cont
 			return nil
 		}
 	}
+}
+
+func (s *clusterSetup) moveStartupFailed(ctx context.Context, front *frontDoor, cause error) error {
+	s.log.Error("database change did not reach readiness; restoring saved settings", "err", cause)
+	reason := extend.T("Ether could not start with the new database settings. Check the Ether logs before trying again.").Source
+	var start *startError
+	if errors.As(cause, &start) {
+		switch start.code {
+		case startup.FailDatabaseUnreachable, startup.FailDatabaseRejected:
+			reason = extend.T("Ether could not open PostgreSQL after restarting. Check the connection before trying again.").Source
+		case startup.FailCredentialKey:
+			reason = extend.T("The copied credentials did not match this server's key. Check the Ether logs before trying again.").Source
+		}
+	}
+	if err := s.move.fail(reason); err != nil {
+		front.tracker.Fail(failureOf(startFail(startup.FailConfig, err), false), 1, 0)
+		s.log.Error("could not restore database settings", "err", err)
+		<-ctx.Done()
+		return err
+	}
+	return nil
 }
 
 // startRetryDelay is the wait before retrying a failed start: 15s,
@@ -216,6 +256,13 @@ func (s *clusterSetup) apply(ctx context.Context, dir string) error {
 	s.mu.Lock()
 	req := s.request
 	s.request = nil
+	if req != nil && (req.Mode == "move" || req.Mode == "promote") {
+		s.mu.Unlock()
+		if err := s.move.stage("prepare"); err != nil {
+			return s.move.fail(clusterconfig.SetupError(err))
+		}
+		return s.move.apply(ctx, *req, s.progress)
+	}
 	s.state = "applying"
 	s.mu.Unlock()
 	if req == nil {
@@ -243,17 +290,10 @@ func (s *clusterSetup) apply(ctx context.Context, dir string) error {
 			wroteSettings = true
 			err = s.execute(actx, dir, *req)
 		} else if req.Mode == "create" {
-			// Repeat the checks after shutdown. The target's permissions or contents
-			// may have changed while the owner was reviewing or the backup ran.
-			cctx, finishCheck := context.WithTimeout(actx, 15*time.Second)
-			err = clusterconfig.CheckSetup(cctx, *req)
-			finishCheck()
-			if err == nil {
-				wroteSettings = true
-				err = clusterconfig.Init(actx, clusterconfig.InitOptions{
-					DataDir: dir, DatabaseURL: req.URL(), Logger: s.log, Progress: s.progress,
-				})
-			}
+			wroteSettings = true
+			err = clusterconfig.Init(actx, clusterconfig.InitOptions{
+				DataDir: dir, DatabaseURL: req.URL(), Logger: s.log, Progress: s.progress, RequireEmpty: true,
+			})
 		} else {
 			wroteSettings = true
 			_, err = clusterconfig.Join(actx, clusterconfig.JoinOptions{DataDir: dir, DatabaseURL: req.DatabaseURL, Token: req.Token, Force: req.Replace, Logger: s.log})
@@ -300,6 +340,8 @@ func (a *App) clusterSetupHandler() http.Handler {
 		reply(w, code, map[string]any{"error": map[string]string{"code": "cluster_setup", "message": message}})
 	}
 	s := a.opts.clusterSetup
+	available := s != nil && os.Getenv(config.DatabaseURLEnv) == "" &&
+		!strings.EqualFold(strings.TrimSpace(os.Getenv(config.DatabaseModeEnv)), config.DatabaseModeStandalone)
 	mux.HandleFunc("GET /setup", func(w http.ResponseWriter, r *http.Request) {
 		if s == nil {
 			reply(w, 200, map[string]any{"available": false, "state": "idle"})
@@ -307,11 +349,18 @@ func (a *App) clusterSetupHandler() http.Handler {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		reply(w, 200, map[string]any{"available": os.Getenv(config.DatabaseURLEnv) == "", "state": s.state, "message": s.message})
+		state, message := s.state, s.message
+		if s.move != nil {
+			move := s.move.snapshot()
+			if move.Kind == "promote" && move.State == "failed" {
+				state, message = move.State, move.Message
+			}
+		}
+		reply(w, 200, map[string]any{"available": available, "state": state, "message": message, "canPromote": a.promoteAvailable()})
 	})
 	for _, path := range []string{"/setup/check", "/setup/apply"} {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			if s == nil || os.Getenv(config.DatabaseURLEnv) != "" {
+			if !available {
 				fail(w, 409, "This deployment fixes the database through its environment; change that deployment setting before using guided setup.")
 				return
 			}
@@ -328,6 +377,10 @@ func (a *App) clusterSetupHandler() http.Handler {
 				fail(w, 400, err.Error())
 				return
 			}
+			if req.Mode == "create" && a.dbConfig.IsPostgres() {
+				fail(w, 409, extend.T("Use Add node to keep this server's PostgreSQL database.").Source)
+				return
+			}
 			if req.Mode == "create" && !a.cfg.Get().SetupComplete {
 				fail(w, 403, "Finish this server's setup before creating a cluster.")
 				return
@@ -337,7 +390,7 @@ func (a *App) clusterSetupHandler() http.Handler {
 				return
 			}
 			s.mu.Lock()
-			if s.checking || s.state == "restarting" || s.state == "applying" || s.state == "starting" {
+			if s.checking || s.request != nil || (s.move != nil && s.move.snapshot().State == "running") || s.state == "restarting" || s.state == "applying" || s.state == "starting" {
 				s.mu.Unlock()
 				fail(w, 409, "Cluster setup is already running.")
 				return

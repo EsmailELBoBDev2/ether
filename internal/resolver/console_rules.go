@@ -9,13 +9,14 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releasename"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
 // previewRules evaluates a draft without saving, health checks, pins or
 // availability writes. Real searches use the existing bounded search cache;
-// pasted filenames test the preference rules only (no invented title facts).
+// pasted names check for executables and evaluate preference rules without catalogue facts.
 func (h *consoleAPI) previewRules(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Profile core.QualityProfile `json:"profile"`
@@ -39,6 +40,7 @@ func (h *consoleAPI) previewRules(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var results []core.Release
 	var title *core.Title
+	var sreq core.SearchRequest
 	if in.Key != "" {
 		if len(in.Names) > 0 {
 			consoleError(w, 400, "invalid", "choose a title or filenames, not both")
@@ -52,18 +54,16 @@ func (h *consoleAPI) previewRules(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if h.s.indexer == nil {
+		if h.s.indexer == nil && h.s.vault == nil {
 			consoleError(w, 503, "unavailable", "no indexer configured")
 			return
 		}
-		sreq := searchRequestFor(title)
-		results, _, err = h.s.searchCached(ctx, sreq, false)
+		sreq = h.s.searchRequest(ctx, title)
+		req := core.ResolveRequest{Title: title}
+		results, _, err = h.s.consoleCandidates(ctx, req, &sreq, in.Profile, SearchOptions{}, nil)
 		if err != nil {
 			h.fail(w, err)
 			return
-		}
-		for _, rel := range h.s.localFilesFor(ctx, sreq) {
-			results = withRelease(results, rel)
 		}
 	} else {
 		for i, n := range in.Names {
@@ -89,7 +89,7 @@ func (h *consoleAPI) previewRules(w http.ResponseWriter, r *http.Request) {
 		var trace Trace
 		// Console preview is device-neutral, just like normal release search.
 		caps := core.ClientCaps{}
-		candidates, _, err := h.s.rankCandidatesLocal(ctx, core.ResolveRequest{Title: title, Client: caps}, h.s.cachedSearchRequest(title), in.Profile, results, &trace, "", false)
+		candidates, _, err := h.s.rankCandidatesLocal(ctx, core.ResolveRequest{Title: title, Client: caps}, sreq, in.Profile, results, &trace, "", false)
 		if err != nil {
 			h.fail(w, err)
 			return
@@ -113,6 +113,10 @@ func (h *consoleAPI) previewRules(w http.ResponseWriter, r *http.Request) {
 			defer hot.Close()
 		}
 		for _, rel := range results {
+			if releasename.IsExecutable(rel.Name) {
+				out = append(out, ConsoleRelease{Release: browserRelease(rel), Rejected: true, Reason: core.ReasonNotMediaFile})
+				continue
+			}
 			pctx := releasepolicy.Context{}
 			if hot != nil {
 				pctx.ExternalMatch = func(r core.Release, c core.ReleaseCondition) (bool, bool) {
@@ -136,6 +140,9 @@ func (h *consoleAPI) previewRules(w http.ResponseWriter, r *http.Request) {
 		sort.SliceStable(out, func(i, j int) bool {
 			if out[i].Rejected != out[j].Rejected {
 				return !out[i].Rejected
+			}
+			if out[i].Preferences == nil || out[j].Preferences == nil {
+				return out[i].Preferences != nil
 			}
 			a, b := *out[i].Preferences, *out[j].Preferences
 			if a.Fallback != b.Fallback {

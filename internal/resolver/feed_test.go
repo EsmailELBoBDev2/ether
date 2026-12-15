@@ -126,8 +126,10 @@ func TestVerifyFeedCandidateAndCheckReleaseHandleProtocolHTTP(t *testing.T) {
 	if err := s.MarkBad(ctx, httpRel.ID, "playback failed"); err != nil {
 		t.Fatal(err)
 	}
-	if last, ok := s.lastHealthRelease(ctx, httpRel); !ok || last.Source != "blocked" {
-		t.Fatalf("last health = %+v, want the playback block", last)
+	row := ConsoleRelease{Release: httpRel}
+	s.annotateReleaseHealth(ctx, &row)
+	if !row.Blocked || row.Health == nil || row.Health.Source != "check" || !row.Health.Healthy {
+		t.Fatalf("release = %+v, want the playback block and the previous healthy check", row)
 	}
 	if checked, err := s.CheckRelease(ctx, httpRel.ID, matrixTitle().Key); err != nil || checked.Source != "blocked" {
 		t.Fatalf("CheckRelease(blocked HTTP) = %+v, %v", checked, err)

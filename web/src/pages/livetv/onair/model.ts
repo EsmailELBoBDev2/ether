@@ -45,6 +45,8 @@ export type ReelClip = {
   link?: boolean;
   cached?: boolean;
   tags?: string[];
+  replacing?: string;
+  replaces?: string;
 };
 export type Reel = {
   id: string;
@@ -178,12 +180,16 @@ export const onair = {
     ),
   reels: (signal?: AbortSignal) => apiFetch<Reel[]>("/onair/reels", { signal }),
   reel: (id: string) => apiFetch<Reel>(`/onair/reels/${enc(id)}`),
-  saveReel: (reel: Reel) =>
-    write<Reel>(`/onair/reels${reel.id ? `/${enc(reel.id)}` : ""}`, reel.id ? "PUT" : "POST", reel),
+  saveReel: (reel: Reel, names: ReadonlyMap<string, string>) =>
+    write<Reel>(`/onair/reels${reel.id ? `/${enc(reel.id)}` : ""}`, reel.id ? "PUT" : "POST", {
+      ...reel,
+      clips: reel.clips.map(({ id }) => ({ id, name: names.get(id) })),
+    }),
   deleteReel: (id: string) => write<void>(`/onair/reels/${enc(id)}`, "DELETE"),
-  uploadClip: (id: string, file: File) => {
+  uploadClip: (id: string, file: File, replacing?: string | null) => {
     const data = new FormData();
     data.append("file", file);
+    if (replacing) data.append("replace", replacing);
     return write<ReelClip>(`/onair/reels/${enc(id)}/clips`, "POST", data);
   },
   updateClip: (id: string, clip: ReelClip) =>

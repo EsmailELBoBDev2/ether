@@ -2,10 +2,13 @@ package playback
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
+	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
 type precheckCall struct {
@@ -132,28 +135,61 @@ func TestPickedVersionPrecheckMakesNoWarmEntryAndIsGated(t *testing.T) {
 	expectNoPrecheck(t, pre)
 }
 
-// A real Jellyfin Play (playback delivery) joins a detail warm-up that is
-// still running with Play's own selection inputs, as Emby, Plex and Vela do,
-// instead of resolving again beside it.
+type warmRaceIndexer struct {
+	reviewAudioIndexer
+	searches atomic.Int32
+}
+
+func (i *warmRaceIndexer) Search(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
+	i.searches.Add(1)
+	return i.reviewAudioIndexer.Search(ctx, req)
+}
+
 func TestJellyfinPlayJoinsRunningDetailWarm(t *testing.T) {
 	h := newHarness(t, []*fakeRelease{mkv("r1", 2<<30, 90*time.Minute)}, []string{"r1"})
-	h.resolver.mu.Lock()
-	h.resolver.delay = 150 * time.Millisecond
-	h.resolver.mu.Unlock()
+	name := "The.Signal.1999.ENGLISH.1080p.BluRay.x264-GROUP"
+	releases := []core.Release{{ID: "r1", Name: name, Size: 2 << 30, Info: releaseparse.Parse(name)}}
+	indexer := &warmRaceIndexer{reviewAudioIndexer: reviewAudioIndexer{releases: &releases}}
+	r := resolver.New(indexer, reviewAudioHealth{}, nil, h.cfg, resolver.Options{Now: h.clock.Now})
+	t.Cleanup(func() { _ = r.Close() })
+	h.m.deps.Resolver = r
+	engine := &lateWarmOpenEngine{Engine: h.engine, started: make(chan struct{})}
+	h.m.deps.Engine = engine
 	caps := defaultCaps("jf-join")
 	caps.Protocol = "jellyfin"
 	user := &core.User{ID: 44, Username: "jf"}
-	if !h.m.Prewarm(context.Background(), user, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if !h.m.Prewarm(ctx, user, movieKey, caps, core.PrewarmOptions{Reason: core.PrewarmDetail}) {
 		t.Fatal("detail warm skipped")
 	}
-	ps, err := h.m.PrepareSurface(core.WithPlaybackDelivery(context.Background()), user, movieKey, caps, "", false)
-	if err != nil || ps.Resolution.Release.ID != "r1" {
+	select {
+	case <-engine.started:
+	case <-ctx.Done():
+		t.Fatal("warm-up never tried to open the release")
+	}
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: movieKey, surface: h.m.playbackSurface(string(caps.Protocol))}
+	h.m.mu.Lock()
+	warm := h.m.warm[id]
+	h.m.mu.Unlock()
+	if warm == nil {
+		t.Fatal("warm-up disappeared before Play")
+	}
+	ps, err := h.m.PrepareSurface(core.WithPlaybackDelivery(ctx), user, movieKey, caps, "", false)
+	if err != nil || ps == nil || ps.Resolution == nil || ps.Resolution.Release.ID != "r1" {
 		t.Fatalf("Play = %+v, %v", ps, err)
 	}
-	h.resolver.mu.Lock()
-	calls := h.resolver.calls
-	h.resolver.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("Jellyfin Play resolved beside the running warm-up: %d resolves", calls)
+	select {
+	case <-warm.finished:
+	case <-ctx.Done():
+		t.Fatal("Play did not retire the losing warm-up")
+	}
+	if _, probes := counts(h); indexer.searches.Load() != 1 || probes != 1 {
+		t.Fatalf("Jellyfin Play repeated warm work: searches=%d probes=%d", indexer.searches.Load(), probes)
+	}
+	h.engine.mu.Lock()
+	defer h.engine.mu.Unlock()
+	if sources := h.engine.sources; len(sources) != 2 || sources[0].closed.Load() || !sources[1].closed.Load() {
+		t.Fatalf("expected one kept Play open and one closed late warm open, got %d sources", len(sources))
 	}
 }

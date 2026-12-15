@@ -93,6 +93,9 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 		fullInfo.Seasons = folderSeasons
 	}
 	matchesEpisode := func(info core.ReleaseInfo) bool {
+		if match, dated := releaseparse.BroadcastFileMatch(info, p.Target); dated {
+			return match && releaseparse.EpisodeMatchesAirDate(info, cmp.Or(title.EpisodeAirDate, title.Released))
+		}
 		if releaseparse.AbsoluteConflict(info, absolute) {
 			return false
 		}
@@ -164,7 +167,7 @@ func (l *identityRejectionLogs) allow(release string, now time.Time) bool {
 	return true
 }
 
-// releaseIdentityRejection applies the same episode identity constraints to fresh,
+// releaseIdentityRejection applies the same identity constraints to fresh,
 // warmed, remembered and failover choices. Unknown filename metadata is not
 // proof of identity; it only permits the resolver/file selector to continue.
 func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release, title *core.Title) string {
@@ -178,6 +181,13 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	idMatch, idConflict := releaseparse.CompareTitleIDs(rel.ReportedTitleIDs(), expected)
 	if idConflict {
 		return "reported_title_id"
+	}
+	if title.Type == core.TypeMovie {
+		if checker, ok := m.deps.Resolver.(interface {
+			MovieReleaseTitleConflicts(context.Context, *core.Title, core.Release) bool
+		}); ok && checker.MovieReleaseTitleConflicts(ctx, title, rel) {
+			return "name_matches_another_movie"
+		}
 	}
 	if title.Type != core.TypeEpisode {
 		return ""
@@ -212,6 +222,21 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if len(info.Episodes) == 0 && !info.FullSeason && info.AirDate == "" {
 		info = releaseparse.Parse(rel.Name)
 	}
+	airDate := cmp.Or(title.EpisodeAirDate, title.Released)
+	date, dated := releaseparse.DailyEpisodeDate(info, core.SearchRequest{
+		Type: core.TypeEpisode, Season: origSeason, Episode: origEpisode, Released: airDate, Anime: title.IsAnime(),
+	})
+	if dated && !releaseparse.DailyEpisodeDateMatches(date, airDate) {
+		return "episode_number"
+	}
+	daily := dated && len(info.Episodes) == 0
+	if dated && !daily {
+		if checker, ok := m.deps.Resolver.(interface {
+			EpisodeDateIdentified(*core.Title) bool
+		}); ok {
+			daily = checker.EpisodeDateIdentified(title)
+		}
+	}
 	if rel.Target != nil && rel.Target.SeasonSplit {
 		if info.FullSeason {
 			return "season_pack_number"
@@ -222,7 +247,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 			return "episode_number"
 		}
 	}
-	if episode > 0 && (len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 || info.FullSeason || info.AirDate != "") {
+	if !daily && episode > 0 && (len(info.Episodes) > 0 || len(info.AbsoluteEpisodes) > 0 || info.FullSeason || info.AirDate != "") {
 		if info.FullSeason {
 			if rel.Target != nil && rel.Target.SeasonSplit {
 				return "season_pack_number"
@@ -245,7 +270,7 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 			}
 		} else {
 			matched := releaseparse.EpisodeMatchesReleaseNumbering(info, season, episode, absolute, rel.Target != nil && rel.Target.Anime)
-			if !matched && !releaseparse.AbsoluteConflict(info, absolute) && rel.Target != nil && rel.Target.CanonicalSeason == origSeason && rel.Target.CanonicalEpisode == origEpisode {
+			if !matched && !releaseparse.AbsoluteConflict(info, absolute) && rel.Target != nil && rel.Target.BroadcastDate == "" && rel.Target.CanonicalSeason == origSeason && rel.Target.CanonicalEpisode == origEpisode {
 				for _, alias := range rel.Target.Aliases {
 					if releaseparse.EpisodeMatches(info, alias.Season, alias.Episode) {
 						matched = true
@@ -278,20 +303,16 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 		return "addon_series_title"
 	}
 	year := releaseparse.EpisodeSeriesYear(rel.Name, rel.Info.Year)
-	// A dated TVDB release can identify itself with a series name and
-	// broadcast date even when its filename omits an episode title.
-	daily := title.EpisodeOrder.Source == core.MetadataTVDB && info.AirDate != "" &&
-		len(info.Episodes) == 0 && len(info.AbsoluteEpisodes) == 0 && !info.FullSeason
-	dailyMatch := daily && releaseparse.EpisodeMatchesAirDate(info, cmp.Or(title.EpisodeAirDate, title.Released)) &&
-		(releaseparse.TitleMatchesAny(info, title.ShowTitle, title.ShowAlternativeTitles) ||
-			releaseparse.TitleMatchesAny(info, title.ShowOriginalTitle, []string{title.ShowEnglishTitle}))
+	dailyMatch := daily && (releaseparse.TitleMatchesAny(info, title.ShowTitle, title.ShowAlternativeTitles) ||
+		releaseparse.TitleMatchesAny(info, title.ShowOriginalTitle, []string{title.ShowEnglishTitle}) ||
+		(rel.Target != nil && releaseparse.TitleMatchesAny(info, title.ShowTitle, rel.Target.ShowTitles)))
 	if daily && !idMatch && !dailyMatch {
 		return "daily_episode_identity"
 	}
 	if !releaseparse.SeriesYearMatches(year, title.ShowYear) {
 		return "series_year"
 	}
-	if releaseparse.ExactNumberedEpisode(rel.Name, info, season, episode) {
+	if !daily && releaseparse.ExactNumberedEpisode(rel.Name, info, season, episode) {
 		if !skipSubtitleTitleScan(ctx) && releaseparse.EpisodeSubtitleConflict(rel.Name, title, func() map[core.RatingKey][]string {
 			show := title.EpisodeShowKey()
 			catalog, ok := m.deps.Catalog.(interface {

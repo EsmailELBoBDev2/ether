@@ -40,6 +40,7 @@ type pool struct {
 	bodyBatches          atomic.Int64
 	bodyPipelined        atomic.Int64
 	speculativeBodyUntil atomic.Int64
+	lastPlaybackTimeout  atomic.Int64
 	key                  string // unique per pool instance (provider id + generation)
 	cfg                  config.UsenetProvider
 	sockets              *socketBudget
@@ -1568,7 +1569,7 @@ func (p *pool) commandFailed(c *Conn, err error, reused bool, ctx context.Contex
 	if cause := ctxErr(ctx); cause != nil {
 		return cause
 	}
-	if !errors.Is(err, ErrInvalidMessageID) && !errors.Is(err, core.ErrBudgetExhausted) {
+	if !errors.Is(err, ErrInvalidMessageID) && !errors.Is(err, core.ErrBudgetExhausted) && !errors.Is(err, ErrArticleDecodeLimit) {
 		p.errs.Add(1)
 		p.brk.connFailureProbe(probe, err)
 	}
@@ -1588,7 +1589,7 @@ func (p *pool) failed(err error, reused bool, ctx context.Context) error {
 		// not clear a cooldown earned by failed BODY commands.
 		p.misses.Add(1)
 		p.brk.connectOK(0)
-	case errors.Is(err, ErrInvalidMessageID), errors.Is(err, core.ErrBudgetExhausted):
+	case errors.Is(err, ErrInvalidMessageID), errors.Is(err, core.ErrBudgetExhausted), errors.Is(err, ErrArticleDecodeLimit):
 	default:
 		// EOF or a reset on a connection that had been idle means the
 		// server dropped it, and very likely its idle siblings with it.

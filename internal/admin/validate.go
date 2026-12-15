@@ -391,6 +391,13 @@ func (v *validator) checkServer(cfg config.Config) {
 	if cfg.Server.DisableConsoleOnMainPort && cfg.Server.ConsolePort == 0 {
 		v.add("server.disableConsoleOnMainPort", "requires a dedicated console port")
 	}
+	v.port("server.privatePort", cfg.Server.PrivatePort, true)
+	if cfg.Server.PrivatePort > 0 && cfg.Server.PrivatePort == cfg.Server.Port {
+		v.add("server.privatePort", "must be different from the main server port")
+	}
+	if cfg.Server.PrivatePort > 0 && cfg.Server.ConsolePort > 0 && cfg.Server.PrivatePort == cfg.Server.ConsolePort {
+		v.add("server.privatePort", "must be different from the console port")
+	}
 	if _, err := frameOrigins(cfg.Server.WebFrameOrigins); err != nil {
 		v.add("server.webFrameOrigins", "%s", err)
 	}
@@ -415,7 +422,8 @@ func (v *validator) checkServer(cfg config.Config) {
 	if strings.TrimSpace(cfg.Server.FriendlyName) == "" {
 		v.add("server.friendlyName", "is required")
 	}
-	if cfg.Server.LogLevel != "" {
+	// The environment accepts slog's level offsets as well as the four console choices.
+	if envLevel, locked := config.EnvLogLevel(); cfg.Server.LogLevel != "" && (!locked || cfg.Server.LogLevel != strings.ToLower(envLevel.String())) {
 		v.oneOf("server.logLevel", cfg.Server.LogLevel, "debug", "info", "warn", "error")
 	}
 	if cfg.Server.DefaultStreamLimit < 0 {
@@ -601,7 +609,7 @@ func (v *validator) checkDebrid(cfg config.Config) {
 }
 
 func (v *validator) checkCache(cfg config.Config) {
-	v.cache("cache", cfg.Cache)
+	v.cache("cache", cfg.EffectiveCache())
 }
 
 func (v *validator) checkCatalog(cfg config.Config) {
@@ -631,8 +639,8 @@ func (v *validator) checkResolver(cfg config.Config) {
 	if cfg.Resolver.MaxCandidates < 0 {
 		v.add("resolver.maxCandidates", "must be >= 0")
 	}
-	if n := cfg.Resolver.SameQualityAlternatives; n < 0 || n > 3 {
-		v.add("resolver.sameQualityAlternatives", "must be between 0 and 3")
+	if n := cfg.Resolver.SameQualityAlternatives; n < 0 || n > core.MaxSameQualityAlternatives {
+		v.add("resolver.sameQualityAlternatives", "must be between 0 and %d", core.MaxSameQualityAlternatives)
 	}
 }
 
@@ -931,7 +939,7 @@ func (v *validator) cache(section string, c config.Cache) {
 	if c.Storage != "" && c.Storage != "local" && c.Storage != "shared" {
 		v.add(section+".storage", "must be local or shared")
 	}
-	if c.Storage == "shared" && (!filepath.IsAbs(c.Dir) || strings.Contains(c.Dir, "://")) {
+	if c.Storage == "shared" && strings.TrimSpace(c.NASShare) == "" && (!filepath.IsAbs(c.Dir) || strings.Contains(c.Dir, "://")) {
 		v.add(section+".dir", "use an absolute path to an already mounted NAS directory")
 	}
 
@@ -1006,7 +1014,7 @@ func (v *validator) cache(section string, c config.Cache) {
 	if c.InProgressPinMaxAge.D() < 0 {
 		v.add(section+".inProgressPinMaxAge", "must not be negative")
 	}
-	if strings.TrimSpace(c.Dir) == "" {
+	if strings.TrimSpace(c.Dir) == "" && (c.Storage == "local" || strings.TrimSpace(c.NASShare) == "") {
 		v.add(section+".dir", "is required")
 	}
 	if c.MemoryBytes < 0 {

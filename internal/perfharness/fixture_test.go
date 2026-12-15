@@ -174,6 +174,7 @@ func TestMeasureSortTitleFold540k(t *testing.T) {
 func TestGenerateMatchesLiveTriggers(t *testing.T) {
 	ctx := context.Background()
 	s := SmallScale.Divide(50)
+	s.PluginItems = 300
 	s.Viewers, s.HistoryPerViewer, s.InProgressPerViewer = 2, 30, 5
 	now := time.Now()
 	open := func(live bool) *sql.DB {

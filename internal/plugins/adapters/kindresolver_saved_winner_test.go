@@ -4,17 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
+	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
 // savedWinnerEnv is one plugin track whose /resolve answers a single fresh
@@ -28,12 +33,25 @@ type savedWinnerEnv struct {
 	resolve *atomic.Int32
 }
 
-func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps)) *savedWinnerEnv {
+type savedWinnerPriorityFixture struct {
+	order      []string
+	onSavedGET func()
+	resolve    func(context.Context) (plugins.Response, error)
+}
+
+func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps), fixtures ...savedWinnerPriorityFixture) *savedWinnerEnv {
 	t.Helper()
+	var fixture savedWinnerPriorityFixture
+	if len(fixtures) > 0 {
+		fixture = fixtures[0]
+	}
 	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/dead.flac" {
 			http.NotFound(w, r)
 			return
+		}
+		if r.URL.Path == "/saved.flac" && fixture.onSavedGET != nil {
+			fixture.onSavedGET()
 		}
 		w.Header().Set("Content-Type", "audio/flac")
 		http.ServeContent(w, r, "t.flac", time.Unix(1_700_000_000, 0), bytes.NewReader([]byte("audio:"+r.URL.Path)))
@@ -43,14 +61,19 @@ func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps)) *sav
 	h := newKindTestHarness(t, 0, httpClient)
 	ctx := context.Background()
 	calls := &atomic.Int32{}
-	h.rt.callContext = func(_ context.Context, req plugins.Request) (plugins.Response, error) {
+	h.rt.callContext = func(ctx context.Context, req plugins.Request) (plugins.Response, error) {
 		switch req.Path {
 		case "/ether/health":
 			return plugins.Response{Status: 200, Body: json.RawMessage(`{"status":"ok"}`)}, nil
 		case "/ether/v1/kinds/recordings/resolve":
 			calls.Add(1)
+			if fixture.resolve != nil {
+				return fixture.resolve(ctx)
+			}
 			return plugins.Response{Status: 200, Body: json.RawMessage(
 				`{"sources":[{"id":"fresh","pattern":"range","mime":"audio/flac","url":"https://media.example/fresh.flac"}]}`)}, nil
+		case "/ether/configure":
+			return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(`{}`)}, nil
 		default:
 			return plugins.Response{Status: 200, Body: json.RawMessage(`{"items":[]}`)}, nil
 		}
@@ -58,7 +81,7 @@ func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps)) *sav
 	const pluginID = "community.example.saved"
 	decl := recordingsKindDecl(true)
 	decl["sync"] = map[string]any{"mode": "push"}
-	installStudioManifest(t, h.mgr, map[string]any{
+	manifest := map[string]any{
 		"id": pluginID, "version": "1.0.0", "name": "Saved",
 		"ether": map[string]any{
 			"protocol":     1,
@@ -70,7 +93,18 @@ func newSavedWinnerEnv(t *testing.T, deps func(*adapters.KindResolverDeps)) *sav
 			"strings":      map[string]any{"en": "i18n/en.json"},
 			"contributes":  map[string]any{"mediaKinds": []map[string]any{decl}},
 		},
-	}, map[string][]byte{"i18n/en.json": []byte(`{"lib_name":"Saved"}`)})
+	}
+	if fixture.order != nil {
+		manifest["ether"].(map[string]any)["settings"] = map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"playbackSources": map[string]any{
+					"type": "array", "items": map[string]any{"type": "string"}, "default": fixture.order,
+				},
+			},
+		}
+	}
+	installStudioManifest(t, h.mgr, manifest, map[string][]byte{"i18n/en.json": []byte(`{"lib_name":"Saved"}`)})
 	if _, err := h.mgr.HostFor(pluginID).KindUpsert(ctx, "recordings", []core.KindItem{
 		{ID: "alb", Level: "album", Title: "Album"},
 		{ID: "t1", Level: "track", ParentID: "alb", Index: 1, Title: "Track", Playable: true},
@@ -205,5 +239,196 @@ func TestResolveDropsExpiredWinnerTheAnswerOmits(t *testing.T) {
 	}
 	if n := e.resolve.Load(); n == 0 {
 		t.Fatal("expired winner: the plugin was not asked")
+	}
+}
+
+func TestSavedWinnerYieldsToRecoveredPreferredSource(t *testing.T) {
+	savedStarted := make(chan struct{}, 1)
+	e := newSavedWinnerEnv(t, nil, savedWinnerPriorityFixture{
+		order: []string{"fresh", "saved"},
+		onSavedGET: func() {
+			select {
+			case savedStarted <- struct{}{}:
+			default:
+			}
+		},
+		resolve: func(ctx context.Context) (plugins.Response, error) {
+			// The preferred provider answers only once fallback preparation
+			// is underway. Serial preflight cannot pass this assertion.
+			select {
+			case <-savedStarted:
+				return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(
+					`{"sources":[{"id":"fresh","pattern":"range","mime":"audio/flac","url":"https://media.example/fresh.flac"}]}`)}, nil
+			case <-ctx.Done():
+				return plugins.Response{}, ctx.Err()
+			}
+		},
+	})
+	e.save(t, rangeSource("saved", "/saved.flac"))
+	if got := e.play(t); got != "audio:/fresh.flac" {
+		t.Fatalf("played %q, want preferred source", got)
+	}
+	if id := e.savedID(t); id != "fresh" {
+		t.Fatalf("saved winner = %q, want fresh", id)
+	}
+	if got := e.play(t); got != "audio:/fresh.flac" {
+		t.Fatalf("replay = %q, want preferred source", got)
+	}
+	if n := e.resolve.Load(); n != 1 {
+		t.Fatalf("plugin resolve calls = %d, want 1", n)
+	}
+}
+
+func TestSavedWinnerSurvivesPriorityProbeMiss(t *testing.T) {
+	e := newSavedWinnerEnv(t, nil, savedWinnerPriorityFixture{
+		order: []string{"fresh", "saved"},
+		resolve: func(context.Context) (plugins.Response, error) {
+			return plugins.Response{Status: http.StatusNotFound}, nil
+		},
+	})
+	e.save(t, rangeSource("saved", "/saved.flac"))
+	for play := 1; play <= 2; play++ {
+		if got := e.play(t); got != "audio:/saved.flac" {
+			t.Fatalf("play %d = %q, want saved fallback", play, got)
+		}
+		if id := e.savedID(t); id != "saved" {
+			t.Fatalf("saved winner after play %d = %q, want saved", play, id)
+		}
+	}
+	if n := e.resolve.Load(); n != 2 {
+		t.Fatalf("plugin resolve calls = %d, want 2", n)
+	}
+}
+
+func TestPluginSourceOrderChangeInvalidatesSavedWinners(t *testing.T) {
+	e := newSavedWinnerEnv(t, nil, savedWinnerPriorityFixture{order: []string{"saved", "fresh"}})
+	e.save(t, rangeSource("saved", "/saved.flac"))
+	ctx := context.Background()
+	part := 0
+	other := core.NewItemRef("community.example.other", "recordings", "t1")
+	for _, ref := range []core.ItemRef{e.item.Ref, other} {
+		if err := e.h.items.SavePartResolution(ctx, ref, &part, rangeSource("saved", "/saved.flac")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, order := range [][]string{{"saved", "fresh"}, {"fresh", "saved"}} {
+		fields, err := e.h.mgr.Configure(ctx, e.item.Ref.Plugin(), map[string]any{"playbackSources": []any{order[0], order[1]}})
+		if err != nil || len(fields) != 0 {
+			t.Fatalf("Configure(%v): fields=%v, err=%v", order, fields, err)
+		}
+		want := ""
+		if order[0] == "saved" {
+			want = "saved"
+		}
+		if id := e.savedID(t); id != want {
+			t.Fatalf("saved winner after Configure(%v) = %q, want %q", order, id, want)
+		}
+	}
+	if _, found, err := e.h.items.GetPartResolution(ctx, e.item.Ref, &part); found || err != nil {
+		t.Fatalf("part winner after reordering: found=%v, err=%v", found, err)
+	}
+	if _, found, err := e.h.items.GetPartResolution(ctx, other, &part); !found || err != nil {
+		t.Fatalf("unrelated plugin's winner: found=%v, err=%v", found, err)
+	}
+	if got := e.play(t); got != "audio:/fresh.flac" {
+		t.Fatalf("played %q after reordering, want fresh source", got)
+	}
+}
+
+func TestSavedWinnerSurvivesPriorityProbeDeadline(t *testing.T) {
+	e := newSavedWinnerEnv(t, func(d *adapters.KindResolverDeps) {
+		d.CandidateOpenTimeout = 2 * time.Second
+	}, savedWinnerPriorityFixture{
+		order: []string{"fresh", "saved"},
+		resolve: func(ctx context.Context) (plugins.Response, error) {
+			<-ctx.Done()
+			return plugins.Response{}, ctx.Err()
+		},
+	})
+	e.save(t, rangeSource("saved", "/saved.flac"))
+	if got := e.play(t); got != "audio:/saved.flac" {
+		t.Fatalf("played %q, want saved fallback", got)
+	}
+	if n := e.resolve.Load(); n != 1 {
+		t.Fatalf("plugin resolve calls = %d, want 1", n)
+	}
+	if id := e.savedID(t); id != "saved" {
+		t.Fatalf("saved winner = %q, want saved", id)
+	}
+}
+
+func TestSuccessfulPluginFallbackRecordsSkipReason(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		saved      bool
+		diagnostic string
+	}{
+		{"fresh resolve", false, `"skipReason":"First source unavailable until 18:05. See https://media.example/private"`},
+		{"saved fallback", true, `"debug":{"reason":"First source unavailable until 18:05. See https://media.example/private"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			history := resolver.New(nil, nil, nil, config.Defaults(""), resolver.Options{})
+			t.Cleanup(func() { _ = history.Close() })
+			e := newSavedWinnerEnv(t, func(deps *adapters.KindResolverDeps) {
+				deps.Resolver = history
+			}, savedWinnerPriorityFixture{
+				order: []string{"fresh", "saved"},
+				resolve: func(context.Context) (plugins.Response, error) {
+					return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(
+						`{"sources":[{"id":"saved","pattern":"range","mime":"audio/flac","url":"https://media.example/saved.flac"}],` + tc.diagnostic + `}`)}, nil
+				},
+			})
+			if tc.saved {
+				e.save(t, rangeSource("saved", "/saved.flac"))
+			}
+			if got := e.play(t); got != "audio:/saved.flac" {
+				t.Fatalf("played %q, want fallback", got)
+			}
+			ctx := context.Background()
+			rows, _, err := history.History(ctx, resolver.HistoryFilter{TitleKey: e.item.Key})
+			const want = "First source unavailable until 18:05. See [url]"
+			if err != nil || len(rows) != 1 || rows[0].PlaybackReason != want || rows[0].Error != "" || rows[0].ReleaseID == "" {
+				t.Fatalf("history should show a successful fallback and its reason: %+v, err=%v", rows, err)
+			}
+			entry, err := history.HistoryEntry(ctx, rows[0].ID)
+			if err != nil || entry.Trace == nil || entry.Trace.PlaybackReason != want {
+				t.Fatalf("trace should show the redacted reason: %+v, err=%v", entry.Trace, err)
+			}
+		})
+	}
+}
+
+func TestFailedPluginOpenNamesSourcesInConsoleOnly(t *testing.T) {
+	history := resolver.New(nil, nil, nil, config.Defaults(""), resolver.Options{})
+	t.Cleanup(func() { _ = history.Close() })
+	e := newSavedWinnerEnv(t, func(deps *adapters.KindResolverDeps) {
+		deps.Resolver = history
+	}, savedWinnerPriorityFixture{
+		resolve: func(context.Context) (plugins.Response, error) {
+			return plugins.Response{Status: http.StatusOK, Body: json.RawMessage(`{"sources":[
+				{"id":"primary","label":"First library","pattern":"range","mime":"audio/flac","url":"https://media.example/dead.flac"},
+				{"id":"alternate","label":"Second library https://owner:private@media.example","pattern":"range","mime":"audio/flac","url":"https://media.example/dead.flac"}
+			]}`)}, nil
+		},
+	})
+	ctx := t.Context()
+	prepared, err := e.kr.AwaitKindSource(ctx, e.viewer, e.item.Key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.kr.OpenKind(prepared, e.viewer, e.item.Key, nil)
+	if !errors.Is(err, core.ErrSourceUnavailable) {
+		t.Fatalf("open error = %v, want the existing unavailable classification", err)
+	}
+	if strings.Contains(err.Error(), "First library") || strings.Contains(err.Error(), "file not found") {
+		t.Fatalf("public open error contains the console reason: %v", err)
+	}
+	const want = "First library: file not found · Second library [url]: file not found"
+	if got := events.PlaybackConsoleReason(err); got != want {
+		t.Fatalf("console reason = %q, want %q", got, want)
+	}
+	rows, _, readErr := history.History(ctx, resolver.HistoryFilter{TitleKey: e.item.Key})
+	if readErr != nil || len(rows) != 1 || rows[0].PlaybackReason != want || rows[0].ReleaseID != "" {
+		t.Fatalf("failed open trace = %+v, err=%v", rows, readErr)
 	}
 }

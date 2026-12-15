@@ -493,54 +493,105 @@ func (f flexRef) ref() TitleRef {
 	return r
 }
 
-type flexRow struct {
-	Title  string          `json:"title"`
-	Name   string          `json:"name"`
-	Theme  string          `json:"theme"`
-	Reason string          `json:"reason"`
-	Titles json.RawMessage `json:"titles"`
-	Items  json.RawMessage `json:"items"`
-	Movies json.RawMessage `json:"movies"`
-}
-
 func parseRefs(raw json.RawMessage) []TitleRef {
-	var flex []flexRef
-	if err := json.Unmarshal(raw, &flex); err == nil {
-		out := make([]TitleRef, 0, len(flex))
-		for _, f := range flex {
-			if r := f.ref(); r.Title != "" {
-				out = append(out, r)
-			}
-		}
-		return out
-	}
-	var strs []string
-	if err := json.Unmarshal(raw, &strs); err == nil {
-		out := make([]TitleRef, 0, len(strs))
-		for _, s := range strs {
-			out = append(out, parseLineRef(s))
-		}
-		return out
-	}
-	// Themed rows use compact [title, year, type] tuples. Decode each
-	// independently so a bad entry cannot discard the rest of the row.
 	var entries []json.RawMessage
 	if json.Unmarshal(raw, &entries) != nil {
 		return nil
 	}
 	var out []TitleRef
 	for _, entry := range entries {
-		var fields []json.RawMessage
-		if json.Unmarshal(entry, &fields) != nil || len(fields) != 3 {
-			continue
+		var ref TitleRef
+		switch entry[0] {
+		case '{':
+			var f flexRef
+			if json.Unmarshal(entry, &f) == nil {
+				ref = f.ref()
+			}
+		case '"':
+			var line string
+			if json.Unmarshal(entry, &line) == nil {
+				ref = parseLineRef(line)
+			}
+		case '[':
+			// Compact themed-row tuple: [title, year, type].
+			var fields []json.RawMessage
+			if json.Unmarshal(entry, &fields) != nil || len(fields) != 3 {
+				continue
+			}
+			f := flexRef{Year: fields[1]}
+			if json.Unmarshal(fields[0], &f.Title) != nil || json.Unmarshal(fields[2], &f.Type) != nil {
+				continue
+			}
+			ref = f.ref()
+			if ref.Year <= 0 || (ref.Type != "movie" && ref.Type != "show") {
+				continue
+			}
 		}
-		f := flexRef{Year: fields[1]}
-		if json.Unmarshal(fields[0], &f.Title) != nil || json.Unmarshal(fields[2], &f.Type) != nil {
-			continue
-		}
-		if ref := f.ref(); ref.Title != "" && ref.Year > 0 && (ref.Type == "movie" || ref.Type == "show") {
+		if ref.Title != "" {
 			out = append(out, ref)
 		}
+	}
+	return out
+}
+
+func collectionRefs(obj map[string]json.RawMessage) []TitleRef {
+	var refs []TitleRef
+	// The generic keys are alternatives for the same collection.
+	for _, key := range []string{"titles", "items", "recommendations", "results"} {
+		if refs = parseRefs(obj[key]); len(refs) > 0 {
+			break
+		}
+	}
+	genericCount := len(refs)
+	for _, list := range []struct{ key, kind string }{{"movies", "movie"}, {"shows", "show"}} {
+		for _, ref := range parseRefs(obj[list.key]) {
+			ref.Type = list.kind
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) == genericCount {
+		return refs
+	}
+
+	type titleYear struct {
+		title string
+		year  int
+	}
+	type identity struct {
+		titleYear
+		kind string
+	}
+	// Infer a missing type from a typed list only when both sides agree
+	// on the name and year and there is a single possible media type.
+	typed := make(map[titleYear]string)
+	for _, ref := range refs[genericCount:] {
+		key := titleYear{normTitle(ref.Title), ref.Year}
+		if kind, ok := typed[key]; ok && kind != ref.Type {
+			typed[key] = ""
+		} else {
+			typed[key] = ref.Type
+		}
+	}
+	seen := make(map[identity]bool)
+	out := refs[:0]
+	for _, ref := range refs {
+		key := titleYear{normTitle(ref.Title), ref.Year}
+		kind := strings.ToLower(strings.TrimSpace(ref.Type))
+		switch kind {
+		case "":
+			kind = typed[key]
+			ref.Type = kind
+		case "film":
+			kind = "movie"
+		case "tv", "series", "tv show", "tv series":
+			kind = "show"
+		}
+		id := identity{key, kind}
+		if key.title != "" && seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, ref)
 	}
 	return out
 }
@@ -548,7 +599,7 @@ func parseRefs(raw json.RawMessage) []TitleRef {
 var lineRefRe = regexp.MustCompile(`^(?:\d+[.)]\s*|[-*]\s*)?(.+?)(?:\s*\((\d{4})\))?\s*$`)
 
 func parseLineRef(line string) TitleRef {
-	line = strings.Trim(line, " \t\"'")
+	line = strings.Trim(strings.TrimRight(strings.TrimSpace(line), ","), " \t\"'")
 	m := lineRefRe.FindStringSubmatch(line)
 	if m == nil {
 		return TitleRef{Title: line}
@@ -672,46 +723,14 @@ func extractJSONRaw(s string) string {
 // arrived: {"titles":[...]}, {"rows":[...]}, a bare array, or a plain list
 // of "Title (Year)" lines.
 func ParseTitles(content string) []TitleRef {
-	if rows := ParseRows(content); len(rows) > 0 {
-		var out []TitleRef
-		for _, r := range rows {
-			out = append(out, r.Titles...)
-		}
-		if len(out) > 0 {
-			return out
-		}
-	}
-	js := extractJSON(content)
-	if js != "" {
-		if strings.HasPrefix(js, "[") {
-			if refs := parseRefs(json.RawMessage(js)); len(refs) > 0 {
-				return refs
-			}
-		} else {
-			var obj map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(js), &obj); err == nil {
-				for _, key := range []string{"titles", "items", "movies", "shows", "recommendations", "results"} {
-					if raw, ok := obj[key]; ok {
-						if refs := parseRefs(raw); len(refs) > 0 {
-							return refs
-						}
-					}
-				}
-			}
-		}
-	}
-	// Line-by-line fallback.
 	var out []TitleRef
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "{") || strings.HasPrefix(line, "}") || strings.Contains(line, "\"") && strings.Contains(line, ":") {
-			continue
-		}
-		if r := parseLineRef(strings.TrimSuffix(line, ",")); r.Title != "" && len(r.Title) < 120 {
-			out = append(out, r)
-		}
+	for _, row := range ParseRows(content) {
+		out = append(out, row.Titles...)
 	}
-	return out
+	if len(out) > 0 {
+		return out
+	}
+	return parseTitleLines(content, true)
 }
 
 // ParseRows extracts themed rows from model output.
@@ -719,92 +738,84 @@ func ParseRows(content string) []ThemedRow {
 	return parseRows(content, true)
 }
 
+func parseRow(obj map[string]json.RawMessage) ThemedRow {
+	var row ThemedRow
+	for _, key := range []string{"title", "name", "theme"} {
+		if json.Unmarshal(obj[key], &row.Title) == nil && row.Title != "" {
+			break
+		}
+	}
+	_ = json.Unmarshal(obj["reason"], &row.Reason)
+	row.Titles = collectionRefs(obj)
+	return row
+}
+
+func parseRowList(raw json.RawMessage) []ThemedRow {
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var rows []ThemedRow
+	for _, entry := range entries {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(entry, &obj) == nil {
+			if row := parseRow(obj); len(row.Titles) > 0 {
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows
+}
+
 func parseRows(content string, allowPlainText bool) []ThemedRow {
+	asShelf := func(refs []TitleRef) []ThemedRow {
+		if len(refs) == 0 {
+			return nil
+		}
+		return []ThemedRow{{Title: "Picked for you", Titles: refs}}
+	}
 	js := extractJSON(content)
 	if js == "" {
 		if allowPlainText {
-			if refs := ParseTitlesLinesOnly(content); len(refs) > 0 {
-				return []ThemedRow{{Title: "Picked for you", Titles: refs}}
-			}
+			return asShelf(parseTitleLines(content, false))
 		}
 		return nil
-	}
-	parseFlexRows := func(raw json.RawMessage) []ThemedRow {
-		var flex []flexRow
-		if err := json.Unmarshal(raw, &flex); err != nil {
-			return nil
-		}
-		out := make([]ThemedRow, 0, len(flex))
-		for _, f := range flex {
-			title := f.Title
-			if title == "" {
-				title = f.Name
-			}
-			if title == "" {
-				title = f.Theme
-			}
-			raw := f.Titles
-			if len(raw) == 0 {
-				raw = f.Items
-			}
-			if len(raw) == 0 {
-				raw = f.Movies
-			}
-			refs := parseRefs(raw)
-			if len(refs) > 0 {
-				out = append(out, ThemedRow{Title: title, Reason: f.Reason, Titles: refs})
-			}
-		}
-		return out
 	}
 	if strings.HasPrefix(js, "[") {
-		if rows := parseFlexRows(json.RawMessage(js)); len(rows) > 0 {
+		if rows := parseRowList(json.RawMessage(js)); len(rows) > 0 {
 			return rows
 		}
-		if refs := parseRefs(json.RawMessage(js)); len(refs) > 0 {
-			return []ThemedRow{{Title: "Picked for you", Titles: refs}}
-		}
-		return nil
+		return asShelf(parseRefs(json.RawMessage(js)))
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(js), &obj); err != nil {
 		return nil
 	}
 	for _, key := range []string{"rows", "themes", "collections", "hubs"} {
-		if raw, ok := obj[key]; ok {
-			if rows := parseFlexRows(raw); len(rows) > 0 {
-				return rows
-			}
-		}
-	}
-	// A single named row object: {"title":"theme","titles":[...]}.
-	_, hasTitle := obj["title"]
-	_, hasName := obj["name"]
-	_, hasTheme := obj["theme"]
-	if hasTitle || hasName || hasTheme {
-		if rows := parseFlexRows(json.RawMessage("[" + js + "]")); len(rows) > 0 && rows[0].Title != "" {
+		if rows := parseRowList(obj[key]); len(rows) > 0 {
 			return rows
 		}
 	}
-	for _, key := range []string{"titles", "items", "movies", "shows", "recommendations", "results"} {
-		if raw, ok := obj[key]; ok {
-			if refs := parseRefs(raw); len(refs) > 0 {
-				return []ThemedRow{{Title: "Picked for you", Titles: refs}}
-			}
-		}
+	row := parseRow(obj)
+	if row.Title != "" && len(row.Titles) > 0 {
+		return []ThemedRow{row}
 	}
-	return nil
+	return asShelf(row.Titles)
 }
 
-// ParseTitlesLinesOnly is the plain-text fallback used by ParseRows.
+// ParseTitlesLinesOnly extracts refs from plain text replies.
 func ParseTitlesLinesOnly(content string) []TitleRef {
 	if extractJSON(content) != "" {
 		return nil
 	}
+	return parseTitleLines(content, false)
+}
+
+func parseTitleLines(content string, skipJSONLines bool) []TitleRef {
 	var out []TitleRef
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" {
+		if skipJSONLines && (strings.HasPrefix(line, "{") || strings.HasPrefix(line, "}") || strings.Contains(line, "\"") && strings.Contains(line, ":")) {
 			continue
 		}
 		if r := parseLineRef(line); r.Title != "" && len(r.Title) < 120 {

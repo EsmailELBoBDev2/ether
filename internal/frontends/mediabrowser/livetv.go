@@ -1,9 +1,9 @@
 package mediabrowser
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -26,7 +26,7 @@ import (
 // CollectionType livetv.
 const liveTVViewNumber int64 = 1 << 61
 
-const defaultLiveChannelPageSize = 50
+const androidFirstGuidePageSize = 50
 
 func (i *instance) liveTVEnabled(ctx context.Context, viewer *frontend.Viewer) bool {
 	return i.host.LiveTV != nil && viewer != nil && i.host.LiveTV.VisibleTo(ctx, viewer)
@@ -69,16 +69,21 @@ func (i *instance) liveTVGuideInfo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", 401)
 		return
 	}
-	start := time.Now().UTC().Truncate(time.Hour)
+	start := i.currentTime()
+	_, end := guideCoverage(start)
 	jsonReply(w, map[string]any{
-		"StartDate": start.Format("2006-01-02T15:04:05.0000000Z"),
-		"EndDate":   start.Add(mediaBrowserGuideHorizon).Format("2006-01-02T15:04:05.0000000Z"),
+		"StartDate": wireTime(start),
+		"EndDate":   wireTime(end),
 	})
 }
 
 // channelPageDTO shares the channel policy lookup across the selected page.
 func (i *instance) channelPageDTO(r *http.Request, token string, channels []frontend.LiveChannel) []any {
-	if batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch); ok {
+	return i.buildChannelPage(r, token, channels, nil)
+}
+
+func (i *instance) buildChannelPage(r *http.Request, token string, channels []frontend.LiveChannel, current map[string]frontend.LiveProgramme) []any {
+	if batch, ok := i.host.ImageGrants.(frontend.ChannelArtworkGrantBatch); ok && liveQueryBool(r, "EnableImages", true) {
 		var artworkIDs []string
 		for _, channel := range channels {
 			if len(channel.Images) > 0 {
@@ -92,6 +97,11 @@ func (i *instance) channelPageDTO(r *http.Request, token string, channels []fron
 	items := make([]any, 0, len(channels))
 	for _, channel := range channels {
 		if item, ok := i.channelDTO(r, token, channel); ok {
+			if p, ok := current[channel.ID]; ok {
+				if dto, ok := i.programmeDTO(r, token, p, channel); ok {
+					item["CurrentProgram"] = dto
+				}
+			}
 			items = append(items, item)
 		}
 	}
@@ -115,7 +125,12 @@ func (i *instance) channelDTO(r *http.Request, token string, ch frontend.LiveCha
 		"MediaSources": []any{i.liveChannelMediaSourceDTO(id, ch.Name)},
 		"UserData":     map[string]any{"Key": dashedGUID(id), "ItemId": id, "PlaybackPositionTicks": int64(0), "PlayCount": 0, "IsFavorite": ch.Favorite, "Played": false},
 	}
-	if i.host.ImageGrants != nil {
+	if !liveQueryBool(r, "EnableUserData", true) {
+		delete(item, "UserData")
+	} else if !ch.LastPlayed.IsZero() {
+		item["UserData"].(map[string]any)["LastPlayedDate"] = wireTime(ch.LastPlayed)
+	}
+	if i.host.ImageGrants != nil && liveQueryBool(r, "EnableImages", true) {
 		for _, img := range ch.Images {
 			if img.Kind != frontend.ImageChannel {
 				continue
@@ -219,17 +234,126 @@ func (i *instance) channels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	offset := queryInt(r, "StartIndex", 0)
-	limit := queryInt(r, "Limit", defaultLiveChannelPageSize)
-	items := i.channelPageDTO(r, token, paging.Slice(channels, offset, limit))
-	jsonReply(w, i.queryResult(items, len(channels), offset))
+	limit := liveChannelLimit(r)
+	orderLiveChannels(r, channels)
+	page := paging.Slice(channels, offset, limit)
+	var current map[string]frontend.LiveProgramme
+	if len(page) > 0 && liveQueryBool(r, "AddCurrentProgram", true) {
+		current, err = i.currentProgrammes(r, viewer, page)
+		if err != nil {
+			writeGuideQueryError(w, err)
+			return
+		}
+	}
+	items := make([]any, 0, len(page))
+	for batch := range slices.Chunk(page, frontend.MaxLiveGuideWindowChannels) {
+		items = append(items, i.buildChannelPage(r, token, batch, current)...)
+	}
+	total := len(channels)
+	if !liveQueryBool(r, "EnableTotalRecordCount", true) {
+		total = len(items)
+	}
+	jsonReply(w, i.queryResult(items, total, offset))
+}
+
+func programmeSingleValue(r *http.Request, name string) string {
+	value, _, _ := route.SingleQuery(r.URL.Query(), name)
+	return value
+}
+
+func liveQueryBool(r *http.Request, name string, fallback bool) bool {
+	value, _, _ := route.SingleQuery(r.URL.Query(), name)
+	if parsed, err := strconv.ParseBool(strings.ToLower(strings.TrimSpace(value))); err == nil {
+		return parsed
+	}
+	return fallback
+}
+
+func liveChannelLimit(r *http.Request) int {
+	value, _, _ := route.SingleQuery(r.URL.Query(), "Limit")
+	if limit, err := strconv.Atoi(value); err == nil && limit >= 0 {
+		return limit
+	}
+	return -1
+}
+
+func orderLiveChannels(r *http.Request, channels []frontend.LiveChannel) {
+	keys := programmeQueryList(r, "SortBy")
+	favorites := liveQueryBool(r, "EnableFavoriteSorting", false)
+	descending := strings.EqualFold(programmeSingleValue(r, "SortOrder"), "Descending")
+	if len(keys) == 0 && !favorites {
+		return
+	}
+	slices.SortStableFunc(channels, func(a, b frontend.LiveChannel) int {
+		if favorites && a.Favorite != b.Favorite {
+			if a.Favorite {
+				return -1
+			}
+			return 1
+		}
+		for _, key := range keys {
+			var order int
+			switch strings.ToLower(key) {
+			case "sortname", "name":
+				order = cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			case "dateplayed":
+				order = a.LastPlayed.Compare(b.LastPlayed)
+			}
+			if order != 0 {
+				if descending {
+					return -order
+				}
+				return order
+			}
+		}
+		if len(keys) > 0 {
+			return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		}
+		return 0
+	})
+}
+
+func (i *instance) currentProgrammes(r *http.Request, viewer *frontend.Viewer, channels []frontend.LiveChannel) (map[string]frontend.LiveProgramme, error) {
+	now := i.currentTime()
+	q := frontend.LiveGuideQuery{From: now, Until: now.Add(time.Nanosecond), Device: device(r), SkipImages: !liveQueryBool(r, "EnableImages", true)}
+	for _, c := range channels {
+		q.Channels = append(q.Channels, c.ID)
+	}
+	current := make(map[string]frontend.LiveProgramme, len(channels))
+	remember := func(p frontend.LiveProgramme) {
+		if !p.Start.After(now) && p.End.After(now) && p.Start.After(current[p.ChannelID].Start) {
+			current[p.ChannelID] = p
+		}
+	}
+	if _, ok := i.host.LiveTV.(frontend.LiveGuidePager); ok {
+		// A single read covers the selected lineup at one instant. The shared
+		// pager batches unusually large lineups and overlapping provider rows.
+		rows, _, err := i.readProgrammePages(r, viewer, frontend.LiveGuidePageQuery{LiveGuideQuery: q},
+			0, -1, false, min(10000, max(mediaBrowserGuidePageSize, len(channels))))
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			remember(row.LiveProgramme)
+		}
+	} else {
+		rows, err := i.host.LiveTV.Guide(r.Context(), viewer, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range rows {
+			remember(p)
+		}
+	}
+	return current, nil
 }
 
 // programmeLookupQuery is the guide window a single program id is resolved
 // against. Include the advertised guide horizon, the entire search horizon,
 // and recently ended airings that a client may still have on screen.
-func programmeLookupQuery(r *http.Request) frontend.LiveGuideQuery {
-	now := time.Now().UTC()
-	return frontend.LiveGuideQuery{From: now.Add(-24 * time.Hour), Until: now.AddDate(0, 0, 14), Device: device(r)}
+func (i *instance) programmeLookupQuery(r *http.Request) frontend.LiveGuideQuery {
+	from, until := guideCoverage(i.currentTime())
+	return frontend.LiveGuideQuery{From: from, Until: until, Device: device(r)}
 }
 
 // liveChannelTypesOnly is Swiftfin's Channels library: IncludeItemTypes is
@@ -296,7 +420,7 @@ func (i *instance) writeLiveItemsByID(w http.ResponseWriter, r *http.Request, vi
 			}
 			continue
 		}
-		p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, programmeLookupQuery(r))
+		p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, i.programmeLookupQuery(r))
 		if err != nil || p.ID == "" || p.ChannelID == "" {
 			continue
 		}
@@ -329,6 +453,9 @@ func (i *instance) writeLiveChannelItems(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "Unavailable", 503)
+		return
+	}
+	if !beginItemPage(w, r) {
 		return
 	}
 	q := itemQuery(r)
@@ -366,18 +493,15 @@ func (i *instance) writeLiveChannelItems(w http.ResponseWriter, r *http.Request,
 	i.replyItems(w, r, i.queryResult(items, len(channels), offset))
 }
 
-func (i *instance) recordings(w http.ResponseWriter, r *http.Request) {
-	viewer, _, err := i.viewer(r)
-	if err != nil || viewer == nil {
-		http.Error(w, "Unauthorized", 401)
-		return
-	}
-	// Ether has no DVR. An empty page is the Jellyfin recordings list, so
-	// Swiftfin's recordings row is empty instead of an unmatched 404.
-	i.replyItems(w, r, i.queryResult([]any{}, 0, queryInt(r, "StartIndex", 0)))
+func (i *instance) programmeDTO(r *http.Request, token string, p frontend.LiveProgramme, channel frontend.LiveChannel) (map[string]any, bool) {
+	images, userData := liveQueryBool(r, "EnableImages", true), liveQueryBool(r, "EnableUserData", true)
+	return i.projectProgramme(r, token, p, channel, programmeProjection{
+		Fields: programmeQueryList(r, "Fields"), EnableImages: &images, EnableUserData: &userData,
+		EnableImageTypes: programmeQueryList(r, "EnableImageTypes"),
+	})
 }
 
-func (i *instance) programmeDTO(r *http.Request, token string, p frontend.LiveProgramme, channel frontend.LiveChannel) (map[string]any, bool) {
+func (i *instance) projectProgramme(r *http.Request, token string, p frontend.LiveProgramme, channel frontend.LiveChannel, options programmeProjection) (map[string]any, bool) {
 	id, err := ids.StringGUID(ids.Programme, p.ID)
 	if err != nil {
 		return nil, false
@@ -390,12 +514,26 @@ func (i *instance) programmeDTO(r *http.Request, token string, p frontend.LivePr
 		"ServerId": i.info.ID,
 		"Id":       id, "ChannelId": channelID, "Name": p.Title, "Overview": p.Summary, "Type": "Program",
 		"StartDate": wireTime(p.Start), "EndDate": wireTime(p.End), "OfficialRating": contentrating.Prefixed(p.Rating),
-		"IndexNumber": p.Episode, "ParentIndexNumber": p.Season, "Genres": append([]string{}, p.Genres...), "IsMovie": frontend.LiveCategory(p.Genres, "movie", p.MediaType), "IsSeries": frontend.LiveCategory(p.Genres, "series", p.MediaType) || p.Episode > 0 || p.Season > 0,
-		"IsSports": frontend.LiveCategory(p.Genres, "sports", p.MediaType), "IsNews": frontend.LiveCategory(p.Genres, "news", p.MediaType), "IsKids": frontend.LiveCategory(p.Genres, "kids", p.MediaType),
-		"MediaType": "Video", "IsFolder": false, "UserData": map[string]any{"Key": dashedGUID(id), "ItemId": id, "PlaybackPositionTicks": int64(0), "PlayCount": 0, "IsFavorite": false, "Played": false},
+		"IndexNumber": p.Episode, "ParentIndexNumber": p.Season, "Genres": append([]string{}, p.Genres...),
+		"IsMovie": p.InCategory("movie"), "IsSeries": p.InCategory("series"),
+		"IsSports": p.InCategory("sports"), "IsNews": p.InCategory("news"), "IsKids": p.InCategory("kids"),
+		"MediaType": "Video", "IsFolder": false,
 	}
-	if i.host.ImageGrants != nil && len(p.Images) > 0 && queryBool(r, "EnableImages", true) {
+	if options.EnableUserData == nil || *options.EnableUserData {
+		item["UserData"] = map[string]any{"Key": dashedGUID(id), "ItemId": id, "PlaybackPositionTicks": int64(0), "PlayCount": 0, "IsFavorite": false, "Played": false}
+	}
+	if containsFold(splitProgrammeList(options.Fields, ","), "Genres") {
+		genres := make([]map[string]string, 0, len(p.Genres))
+		for _, name := range p.Genres {
+			genres = append(genres, map[string]string{"Name": name, "Id": frontend.FacetID("genre", name)})
+		}
+		item["GenreItems"] = genres
+	}
+	if options.imagesEnabled() && i.host.ImageGrants != nil && len(p.Images) > 0 {
 		for _, kind := range []string{"Primary", "Backdrop"} {
+			if !options.wantsImage(kind) {
+				continue
+			}
 			if image, ok := taglessImage(p.Images, kind, 0); ok {
 				grant, err := i.host.ImageGrants.Issue(r.Context(), frontend.ProgrammeImageGrant(p, image, token, device(r)))
 				if err == nil && grant != "" {
@@ -443,7 +581,7 @@ func (i *instance) writeLiveGuideItem(w http.ResponseWriter, r *http.Request, vi
 		http.NotFound(w, r)
 		return true
 	}
-	p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, programmeLookupQuery(r))
+	p, err := i.host.LiveTV.ResolveProgrammeGUID(r.Context(), viewer, wireID, i.programmeLookupQuery(r))
 	if err != nil || p.ID == "" || p.ChannelID == "" {
 		http.NotFound(w, r)
 		return true
@@ -494,76 +632,71 @@ func (i *instance) channel(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, item)
 }
 
-// Jellyfin web posts the guide query to avoid putting every channel id in
-// the URL. Reuse the same viewer-scoped query and filters as GET.
 func (i *instance) postProgrammes(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	if r.Body == nil || decode(r, &body) != nil || body == nil {
-		http.Error(w, "Bad Request", http.StatusBadRequest)
+	var q *programmeQuery
+	if r.Body == nil || decode(r, &q) != nil || q == nil {
+		writeGuideQueryError(w, frontend.ErrLiveGuideQuery)
 		return
 	}
-	q := r.URL.Query()
-	for name, value := range body {
-		switch strings.ToLower(name) {
-		case "channelids", "minstartdate", "maxstartdate", "minenddate", "maxenddate", "startindex", "limit", "ismovie", "isseries", "issports", "isnews", "iskids",
-			"isairing", "hasaired", "genres", "genreids", "enableimages", "enabletotalrecordcount":
-		default:
-			continue
-		}
-		if value == nil || len(route.Query(q, name)) != 0 {
-			continue
-		}
-		switch v := value.(type) {
-		case string, bool, float64:
-			q.Set(name, fmt.Sprint(v))
-		case []any:
-			for _, element := range v {
-				text, ok := element.(string)
-				if !ok {
-					http.Error(w, "Bad Request", http.StatusBadRequest)
-					return
-				}
-				q.Add(name, text)
-			}
-		default:
-			http.Error(w, "Bad Request", http.StatusBadRequest)
-			return
-		}
-	}
-	r = r.Clone(r.Context())
-	r.URL.RawQuery = q.Encode()
-	i.programmes(w, r)
+	i.executeProgrammeQuery(w, r, *q, false)
 }
 
 func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
-	viewer, _, err := i.viewer(r)
-	if err != nil || viewer == nil {
-		http.Error(w, "Unauthorized", 401)
-		return
-	}
-	if i.host.LiveTV == nil {
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	q, err := programmeGuideQuery(r, i.currentTime())
+	i.getProgrammes(w, r, false)
+}
+
+func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request) {
+	i.getProgrammes(w, r, true)
+}
+
+func (i *instance) getProgrammes(w http.ResponseWriter, r *http.Request, recommended bool) {
+	query, err := getProgrammeQuery(r)
 	if err != nil {
 		writeGuideQueryError(w, err)
 		return
 	}
-	channelGUIDs := programmeQueryList(r, "ChannelIds")
+	i.executeProgrammeQuery(w, r, query, recommended)
+}
+
+func (i *instance) executeProgrammeQuery(w http.ResponseWriter, r *http.Request, query programmeQuery, recommended bool) {
+	viewer, _, err := i.viewer(r)
+	if err != nil || viewer == nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if i.host.LiveTV == nil {
+		writeGuideQueryError(w, frontend.ErrNotAvailable)
+		return
+	}
+	q, err := guideQuery(r, &query, i.currentTime())
+	if err != nil {
+		writeGuideQueryError(w, err)
+		return
+	}
+	offset := 0
+	if query.StartIndex != nil {
+		offset = max(0, *query.StartIndex)
+	}
+	if strings.TrimSpace(query.SeriesTimerID) != "" {
+		// The MediaBrowser recording endpoints expose no series timers.
+		jsonReply(w, i.queryResult([]any{}, 0, offset))
+		return
+	}
+	channelGUIDs := splitProgrammeList(query.ChannelIDs, ",")
 	switch {
 	case len(channelGUIDs) == 0:
 	case i.protocol == "jellyfin" && !slices.ContainsFunc(channelGUIDs, func(id string) bool { return id != "null" }):
 		// Before the first tune, Android TV 0.20.1 sends one "null" per
-		// channel on its first guide page. Use the same viewer lineup and
-		// page size as its unpaged Channels request.
+		// channel on its first 50-channel guide page.
 		var channels []frontend.LiveChannel
 		channels, err = i.host.LiveTV.Channels(r.Context(), viewer)
-		for _, channel := range channels[:min(len(channels), len(channelGUIDs), defaultLiveChannelPageSize)] {
+		for _, channel := range channels[:min(len(channels), len(channelGUIDs), androidFirstGuidePageSize)] {
 			q.Channels = append(q.Channels, channel.ID)
 		}
 	default:
+		for index, id := range channelGUIDs {
+			channelGUIDs[index] = unbraceProgrammeGUID(id)
+		}
 		q.Channels, err = i.guideChannelIDs(r.Context(), viewer, channelGUIDs)
 	}
 	if err != nil {
@@ -571,22 +704,10 @@ func (i *instance) programmes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(channelGUIDs) > 0 && len(q.Channels) == 0 {
-		jsonReply(w, i.queryResult([]any{}, 0, programmeStartIndex(r)))
+		jsonReply(w, i.queryResult([]any{}, 0, offset))
 		return
 	}
-	limit, count := queryInt(r, "Limit", -1), true
-	if limit == 0 {
-		limit = -1
-	}
-	if i.protocol == "jellyfin" {
-		if value, present, valid := route.SingleQuery(r.URL.Query(), "Limit"); present && valid {
-			if n, err := strconv.Atoi(value); err == nil && n >= 0 {
-				limit = n
-			}
-		}
-		count = queryBool(r, "EnableTotalRecordCount", true)
-	}
-	i.writeProgrammePages(w, r, viewer, q, limit, count)
+	i.writeProgrammePages(w, r, viewer, q, query, recommended && query.IsAiring != nil && *query.IsAiring)
 }
 
 func (i *instance) guideChannelIDs(ctx context.Context, viewer *frontend.Viewer, guids []string) ([]string, error) {
@@ -609,44 +730,4 @@ func (i *instance) guideChannelIDs(ctx context.Context, viewer *frontend.Viewer,
 		}
 	}
 	return channelIDs, nil
-}
-
-func (i *instance) recommendedProgrammes(w http.ResponseWriter, r *http.Request) {
-	viewer, _, err := i.viewer(r)
-	if err != nil || viewer == nil {
-		http.Error(w, "Unauthorized", 401)
-		return
-	}
-	if i.host.LiveTV == nil {
-		w.Header().Set("Retry-After", "1")
-		http.Error(w, "Unavailable", 503)
-		return
-	}
-	now := i.currentTime()
-	q := frontend.LiveGuidePageQuery{
-		LiveGuideQuery: frontend.LiveGuideQuery{From: now, Until: now.Add(time.Nanosecond), Device: device(r)},
-		Filter:         programmeCategories(r),
-	}
-	airing := true
-	values := route.Query(r.URL.Query(), "IsAiring")
-	if len(values) == 1 {
-		airing, err = strconv.ParseBool(values[0])
-	}
-	if len(values) > 1 || err != nil {
-		writeGuideQueryError(w, frontend.ErrLiveGuideQuery)
-		return
-	}
-	if airing {
-		q.Filter.MaxStart = now
-		q.Filter.EndsAfter = now
-	} else {
-		q.Filter.MinStart = now
-		q.Until = now.Add(24 * time.Hour)
-	}
-	limit := queryInt(r, "Limit", 100)
-	q.StopAtLimit = limit > 0 && limit <= mediaBrowserGuidePageSize && !queryBool(r, "EnableTotalRecordCount", true)
-	if limit == 0 {
-		limit = -1
-	}
-	i.writeProgrammePages(w, r, viewer, q, limit, !q.StopAtLimit)
 }

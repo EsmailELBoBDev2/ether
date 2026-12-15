@@ -26,6 +26,17 @@ const (
 	SourceRemux    Source = "remux"
 )
 
+// NativeSource records source tags that custom formats distinguish within a
+// playback source category.
+type NativeSource string
+
+const (
+	NativeSourceTelesync  NativeSource = "telesync"
+	NativeSourceTelecine  NativeSource = "telecine"
+	NativeSourceWorkprint NativeSource = "workprint"
+	NativeSourceRawTV     NativeSource = "raw-tv"
+)
+
 // RankPluginPrefix namespaces plugin-contributed ranking steps:
 // "plugin:<plugin id>/<key>". A profile lists the steps it uses in
 // QualityProfile.PluginScores; each adds the number its plugin returns for
@@ -37,6 +48,12 @@ const RankPluginPrefix = "plugin:"
 func IsPluginRankingStep(step string) bool {
 	rest, ok := strings.CutPrefix(step, RankPluginPrefix)
 	return ok && strings.Contains(rest, "/")
+}
+
+// SameReleaseCut compares edition labels for releases of the same title.
+// Two unlabelled releases share the default cut; an explicit label must match.
+func SameReleaseCut(a, b ReleaseInfo) bool {
+	return a.Edition == b.Edition
 }
 
 // ReleaseInfo is what can be parsed from a release name.
@@ -59,6 +76,8 @@ type ReleaseInfo struct {
 	Channels    string   `json:"channels,omitempty"` // "5.1"
 	Group       string   `json:"group,omitempty"`
 	Languages   []string `json:"languages,omitempty"`
+	// NativeSource preserves tags that share a broad playback source.
+	NativeSource NativeSource `json:"nativeSource,omitempty"`
 	// SubtitleLanguages are subtitle languages a release declares without
 	// claiming the audio (VOSTFR, VOSE, SUBFRENCH) (additive).
 	SubtitleLanguages []string `json:"subtitleLanguages,omitempty"`
@@ -83,6 +102,11 @@ type ReleaseInfo struct {
 
 // Release is an indexer search result for a title.
 type Release struct {
+	// LocalEpisode is the requested coordinate on a native local release,
+	// which can cover several episodes under one file ID.
+	LocalEpisode EpisodeNumber `json:"-"`
+	// QueueTitleKey is the resolved catalogue title or episode for debrid queue deduplication.
+	QueueTitleKey RatingKey `json:"-"`
 	// ScopedQueueKey and ScopedQueueLimit are assigned by the ticket host.
 	ScopedQueueKey   string      `json:"-"`
 	ScopedQueueLimit int64       `json:"-"`
@@ -107,6 +131,8 @@ type Release struct {
 	Score            float64     `json:"score"`
 
 	EnclosureLength int64 `json:"enclosureLength,omitempty"` // Newznab enclosure length, when positive
+	// ExecutablePayload records a rejection from an already inspected NZB.
+	ExecutablePayload bool `json:"executablePayload,omitempty"`
 
 	// DisplayName overrides a synthetic Name with source-supplied display text.
 	// A pointer to an empty string marks a source with no display name.
@@ -133,6 +159,9 @@ type Release struct {
 	// StremioEpisodeIMDb is the show's IMDb ID from the episode stream request.
 	// It scopes the lookup and carries no independently reported title evidence.
 	StremioEpisodeIMDb string `json:"stremioEpisodeImdb,omitempty"`
+	// StremioHTTPEpisodeLookup records the series ID from the episode route
+	// when an HTTP link's pack label required inferring its episode number.
+	StremioHTTPEpisodeLookup IDs `json:"stremioHttpEpisodeLookup,omitzero"`
 	// TorrentName retains the outer anime entry name when the add-on selects a file or label.
 	TorrentName string `json:"torrentName,omitempty"`
 	// FileName retains the add-on's matched filename for torrent file selection.
@@ -141,9 +170,10 @@ type Release struct {
 	// Torrent releases (additive). Protocol is "" for Usenet and
 	// ProtocolTorrent for Torznab results; torrents are streamed through
 	// an owner-configured debrid service (internal/debrid).
-	Protocol  string `json:"protocol,omitempty"`
-	InfoHash  string `json:"infoHash,omitempty"` // lower-case hex BitTorrent v1 info hash
-	MagnetURL string `json:"magnetUrl,omitempty"`
+	Protocol      string `json:"protocol,omitempty"`
+	InfoHash      string `json:"infoHash,omitempty"` // lower-case hex BitTorrent v1 info hash
+	MagnetURL     string `json:"magnetUrl,omitempty"`
+	torrentSource *TorrentSource
 	// TorrentFiles holds the file list parsed from a .torrent metainfo
 	// document during ResolveTorrent, when available. In-memory only.
 	TorrentFiles []ReleaseFile `json:"-"`
@@ -153,8 +183,7 @@ type Release struct {
 	// cache-check miss on zip-only torrents.
 	FileCount int `json:"fileCount,omitempty"`
 	// Private marks a private-tracker torrent (info.private == 1 or a
-	// Cardigann definition with type: private). Debrid providers may only
-	// check or play an existing cache by bare info hash.
+	// private indexer metadata).
 	Private bool `json:"private,omitempty"`
 	Seeders int  `json:"seeders,omitempty"`
 	Peers   int  `json:"peers,omitempty"`
@@ -311,6 +340,24 @@ func PreFetchContentIDFor(size int64, poster string, uploadDate time.Time) strin
 	return fmt.Sprintf("%s%d|%s|%s", PreFetchContentIDPrefix, bucket, normPoster, uploadDate.UTC().Format("2006-01-02"))
 }
 
+// TorrentInfoHash returns the explicit torrent hash or the hash carried by a
+// Stremio-style GUID. Explicit metadata takes precedence.
+func (r Release) TorrentInfoHash() string {
+	if hash := strings.ToLower(strings.TrimSpace(r.InfoHash)); hash != "" {
+		return hash
+	}
+	guid := strings.ToLower(strings.TrimSpace(r.GUID))
+	if rest, ok := strings.CutPrefix(guid, "btih:"); ok {
+		hash, _, _ := strings.Cut(rest, "/")
+		if len(hash) == 40 {
+			if _, err := hex.DecodeString(hash); err == nil {
+				return hash
+			}
+		}
+	}
+	return ""
+}
+
 // parseBTIHGUIDSuffix parses a Stremio-style torrent GUID suffix from
 // "btih:<hash>/s<season>e<episode>" or "btih:<hash>/<fileIndex>".
 func parseBTIHGUIDSuffix(guid string) (season, episode int, hasEpisode bool, fileIndex int, hasFileIndex bool) {
@@ -361,12 +408,19 @@ func (r Release) explicitFileSelectionKey() string {
 	return r.Target.fileSelectionKey()
 }
 
+func (r Release) guidFileIndex() *int {
+	if _, _, _, idx, ok := parseBTIHGUIDSuffix(r.GUID); ok {
+		return &idx
+	}
+	return nil
+}
+
 func (r Release) guidFileSelectionKey() string {
-	_, _, _, idx, ok := parseBTIHGUIDSuffix(r.GUID)
-	if !ok {
+	idx := r.guidFileIndex()
+	if idx == nil {
 		return ""
 	}
-	return (ReleaseTarget{FileIndex: &idx}).fileSelectionKey()
+	return (ReleaseTarget{FileIndex: idx}).fileSelectionKey()
 }
 
 // EpisodeScope returns the single season and episode targeted by r when r
@@ -395,6 +449,44 @@ func (r Release) EpisodeScope() (season, episode int, ok bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// SelectedFileScope describes the source and selectors that can change the
+// bytes chosen inside a release. Empty fields represent unknown evidence.
+type SelectedFileScope struct {
+	InfoHash     string
+	File         string
+	Path         string
+	FileIndex    int
+	HasFileIndex bool
+	Season       int
+	Episode      int
+}
+
+func (r Release) SelectedFileScope() SelectedFileScope {
+	scope := SelectedFileScope{
+		InfoHash: strings.ToLower(strings.TrimSpace(r.InfoHash)),
+		File:     r.explicitFileSelectionKey(),
+	}
+	if guid := strings.TrimSpace(r.GUID); scope.InfoHash == "" && strings.HasPrefix(strings.ToLower(guid), "btih:") {
+		hash, _, _ := strings.Cut(guid[len("btih:"):], "/")
+		scope.InfoHash = strings.ToLower(hash)
+	}
+	scope.Season, scope.Episode, _ = r.EpisodeScope()
+	if r.Target != nil {
+		scope.Path = strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(r.Target.ExactFile), "\\", "/"), "/")
+		if r.Target.FileIndex != nil {
+			scope.FileIndex, scope.HasFileIndex = *r.Target.FileIndex, true
+		}
+	}
+	if scope.File == "" && scope.Episode == 0 {
+		_, _, _, index, ok := parseBTIHGUIDSuffix(r.GUID)
+		if ok {
+			scope.File = r.guidFileSelectionKey()
+			scope.FileIndex, scope.HasFileIndex = index, true
+		}
+	}
+	return scope
 }
 
 // HasExplicitFileTarget reports whether r narrows a multi-file release to a

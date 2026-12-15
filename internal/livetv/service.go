@@ -18,16 +18,19 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/artwork"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/safefetch"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
+	"golang.org/x/sync/singleflight"
 )
 
 func init() {
@@ -49,6 +52,7 @@ type Service struct {
 	searchDone                                chan struct{}
 
 	pluginStreamClient *http.Client
+	pluginStreamOpen   singleflight.Group
 	// recorder runs scheduled recordings; nil when the app supplies no settings.
 	recorder *dvrRuntime
 
@@ -60,7 +64,6 @@ type Service struct {
 	ownerGroupChoicesRev   int64
 	inputMergeMu           sync.Mutex
 	inputMergeIdx          *inputMergeIndex
-	inputMergeRev          int64
 	loginPool              loginPool
 	closeOnce              sync.Once
 	appAvailability        appAvailabilityCache
@@ -91,6 +94,7 @@ type Service struct {
 	lastClientActivity    time.Time            // guarded by mu
 	sourceUsed            map[string]time.Time // guarded by mu
 	vodRefreshMu          sync.Mutex
+	vodDetailFetch        singleflight.Group
 	maintenance           maintenanceHealth
 	virtualGuide          virtualGuideCache
 	breakObserved         chan breakObservation
@@ -137,6 +141,7 @@ type Service struct {
 	lineupUnix            int64
 	onChange              func()
 	sessions              map[string]*session
+	deviceSwitches        map[string]*deviceSwitch
 	// watched is when each channel was last tuned or playing (guarded by
 	// mu). activeWatched tracks channels with an active viewer right now.
 	// viewerWatched tracks bounded per-viewer recent channel tunes for
@@ -783,42 +788,20 @@ func (s *Service) Channel(ctx context.Context, id string) (Channel, error) {
 	}
 	return c, err
 }
-func itemFromTitle(t core.Title) Item {
+func itemFromTitle(t core.Title) Item { return ItemFromTitle(t) }
+
+// ItemFromTitle keeps programme metadata consistent with the catalogue.
+func ItemFromTitle(t core.Title) Item {
 	var released int64
 	if !t.Released.IsZero() {
 		released = t.Released.UnixMilli()
 	}
 	enf := contentrating.EffectiveEnforcement(t.EnforcementRating, t.ContentRating, t.Adult, t.Keywords)
-	return Item{Key: t.Key, Title: t.Title, DurationMS: t.Runtime.Milliseconds(), Summary: t.Summary, Rating: t.ContentRating, EnforcementRating: enf, Thumb: t.PosterPath, Art: t.BackdropPath, ShowKey: t.ShowKey, Season: t.Season, Episode: t.Episode, ReleasedMS: released}
+	return Item{Key: t.Key, Title: t.Title, DurationMS: t.Runtime.Milliseconds(), Summary: t.Summary, Rating: t.ContentRating, EnforcementRating: enf, Thumb: t.PosterPath, Art: t.BackdropPath, Genres: append([]string(nil), t.Genres...), MediaType: string(t.Type), Year: t.Year, ShowKey: t.ShowKey, Season: t.Season, Episode: t.Episode, ReleasedMS: released}
 }
 func (s *Service) expand(ctx context.Context, c *Channel) error {
-	var prepare func([]ProgramSource, string)
-	prepare = func(sources []ProgramSource, prefix string) {
-		for i := range sources {
-			source := &sources[i]
-			if source.ID == "" {
-				source.ID = fmt.Sprintf("%s-source-%d", prefix, i)
-			}
-			if (source.Strip || source.Kind == "lineup") && source.StartDate == "" {
-				source.StartDate = s.o.Now().In(zoneOf(c.Timezone)).Format("2006-01-02")
-			}
-			prepare(source.Sources, source.ID)
-		}
-	}
-	prepare(c.Sources, c.ID)
-	for i := range c.Blocks {
-		b := &c.Blocks[i]
-		if b.ID == "" {
-			b.ID = fmt.Sprintf("%s-block-%d", c.ID, i)
-		}
-		prepare(b.Sources, b.ID)
-	}
-	for i := range c.Pins {
-		p := &c.Pins[i]
-		if p.ID == "" {
-			p.ID = fmt.Sprintf("%s-pin-%d", c.ID, i)
-		}
-		prepare(p.Sources, p.ID)
+	if err := prepareProgramming(c, s.o.Now); err != nil {
+		return err
 	}
 	if c.Personal != nil {
 		return nil
@@ -956,24 +939,43 @@ func (s *Service) expandQuery(ctx context.Context, collection core.RatingKey, fi
 	}
 	items := []Item{}
 	for _, t := range page.Items {
-		ts := []core.Title{t}
-		if t.Type == core.TypeShow {
+		switch {
+		case t.Type == core.TypeShow:
 			if s.o.Catalog == nil {
 				return nil, fmt.Errorf("catalogue unavailable")
 			}
-			ts, err = s.o.Catalog.Grandchildren(ctx, t.Key)
+			episodes, err := ShowProgrammes(ctx, s.o.Catalog, t.Key, 10000-len(items))
 			if err != nil {
 				return nil, err
 			}
+			items = append(items, episodes...)
+		case !t.Adult && t.Runtime > 0 && (t.Type == core.TypeMovie || t.Type == core.TypeEpisode):
+			items = append(items, itemFromTitle(t))
 		}
-		for _, t := range ts {
-			if !t.Adult && t.Runtime > 0 && (t.Type == core.TypeMovie || t.Type == core.TypeEpisode) {
-				items = append(items, itemFromTitle(t))
-			}
-			if len(items) >= 10000 {
-				return nil, fmt.Errorf("channel exceeds 10000 programmes")
-			}
+		if len(items) >= 10000 {
+			return nil, fmt.Errorf("channel exceeds 10000 programmes")
 		}
+	}
+	return items, nil
+}
+
+// ShowProgrammes expands a selected series into playable episodes in catalogue order.
+func ShowProgrammes(ctx context.Context, catalog interface {
+	Grandchildren(context.Context, core.RatingKey) ([]core.Title, error)
+}, key core.RatingKey, limit int) ([]Item, error) {
+	titles, err := catalog.Grandchildren(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	var items []Item
+	for _, title := range titles {
+		if title.Adult || title.Runtime < time.Second || title.Type != core.TypeEpisode {
+			continue
+		}
+		if len(items) >= limit {
+			return nil, fmt.Errorf("channel exceeds 10000 programmes")
+		}
+		items = append(items, itemFromTitle(title))
 	}
 	return items, nil
 }
@@ -1038,7 +1040,7 @@ func checkPlay(mode, align, fit string, repeat int, watched string) error {
 }
 
 func blocksOverlap(a, b Block) bool {
-	if a.End <= b.Start || b.End <= a.Start {
+	if !slotsOverlap(a.Start, a.End, b.Start, b.End) {
 		return false
 	}
 	if len(a.Days) == 0 || len(b.Days) == 0 {
@@ -1055,6 +1057,19 @@ func blocksOverlap(a, b Block) bool {
 }
 
 func validateChannel(c *Channel) error {
+	if len(c.PINLockedTitles) > 100 {
+		return fmt.Errorf("choose at most 100 titles to lock")
+	}
+	c.PINLockedTitles = slices.Clone(c.PINLockedTitles)
+	for i, title := range c.PINLockedTitles {
+		title = strings.TrimSpace(title)
+		if title == "" || len(title) > 512 {
+			return fmt.Errorf("invalid title to lock")
+		}
+		c.PINLockedTitles[i] = title
+	}
+	slices.Sort(c.PINLockedTitles)
+	c.PINLockedTitles = slices.Compact(c.PINLockedTitles)
 	apps, err := normalizeHiddenApps(c.HiddenApps)
 	if err != nil {
 		return err
@@ -1071,26 +1086,14 @@ func validateChannel(c *Channel) error {
 		}
 	}
 	c.ShownApps = shown
-	if c.Look != nil {
-		if err := c.Look.Bug.Validate(); err != nil {
-			return err
-		}
-		if err := validateLookRundown(c.Look); err != nil {
-			return err
-		}
-	}
-	if c.Look != nil && c.Look.BreakPattern != nil {
-		if e := c.Look.BreakPattern.Validate(); e != nil {
-			return e
-		}
-		if c.Look.ReelID == "" {
-			return fmt.Errorf("commercial pods require a reel")
-		}
-		c.Look.BreakContent = "reel"
-		c.Look.Placement = "insert"
+	if err := validateChannelLook(c.Look); err != nil {
+		return err
 	}
 	if err := validatePersonal(*c); err != nil {
 		return err
+	}
+	if !c.PlaybackMode.valid() {
+		return fmt.Errorf("invalid playback mode")
 	}
 	if !config.ValidLiveTVStability(c.Stability) {
 		return fmt.Errorf("invalid stability preset")
@@ -1109,7 +1112,7 @@ func validateChannel(c *Channel) error {
 	c.Name = strings.TrimSpace(c.Name)
 	c.Number = strings.TrimSpace(c.Number)
 	c.Logo = strings.TrimSpace(c.Logo)
-	if c.Name == "" || c.Number == "" || len(c.Name) > 200 || len(c.Number) > 32 {
+	if c.Name == "" || c.Number == "" || utf8.RuneCountInString(c.Name) > 200 || len(c.Number) > 32 {
 		return fmt.Errorf("channel needs a name and number")
 	}
 	if c.Kind != "virtual" && c.Kind != "iptv" {
@@ -1242,9 +1245,22 @@ func (s *Service) DraftChannel(ctx context.Context, c Channel) (Channel, error) 
 }
 
 func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
+	return s.saveChannel(ctx, c, nil)
+}
+
+// SaveChannelRevision saves a reviewed edit. An empty revision requires a new ID.
+func (s *Service) SaveChannelRevision(ctx context.Context, c Channel, revision string) (Channel, error) {
+	return s.saveChannel(ctx, c, &revision)
+}
+
+func (s *Service) saveChannel(ctx context.Context, c Channel, revision *string) (Channel, error) {
 	if c.ID == "" {
 		c.ID = randomID()
 	}
+	if err := validateSlotIDs(c); err != nil {
+		return c, err
+	}
+	restoreLegacyFilterSelectors(&c)
 	c.Logo = strings.TrimSpace(c.Logo)
 	var old Channel
 	var hasOld bool
@@ -1272,7 +1288,7 @@ func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
 	if err := validateChannel(&c); err != nil {
 		return c, err
 	}
-	invalidated, err := s.saveChannelWithMerges(ctx, &c)
+	invalidated, err := s.saveChannelWithMerges(ctx, &c, revision)
 	if err == nil {
 		if !c.Enabled {
 			s.cancelGraphics(c.ID)
@@ -1281,7 +1297,9 @@ func (s *Service) SaveChannel(ctx context.Context, c Channel) (Channel, error) {
 		for _, cid := range invalidated {
 			s.invalidate(cid, "")
 		}
-		if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
+		if !firstRecurringStripDay(c, zoneOf(c.Timezone)).IsZero() {
+			s.RequestGuideRefresh()
+		} else if err = s.refreshVirtualGuideIfWarm(ctx); err != nil {
 			return c, err
 		}
 		s.wakeSourceRefresh()
@@ -1489,26 +1507,39 @@ func (s *Service) withPolicy(ctx context.Context, u *core.User) (context.Context
 	return context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: pol}), pol, nil
 }
 
-func (s *Service) allowedWithLookup(ctx context.Context, u *core.User, c Channel, p *Programme, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
+func (s *Service) channelPolicy(ctx context.Context, u *core.User, c Channel) (context.Context, Policy, bool) {
 	if u == nil || !c.Enabled || c.MergedInto != "" {
-		return false
+		return ctx, Policy{}, false
 	}
 	if app := core.LiveApp(ctx); app != "" && slices.Contains(c.HiddenApps, app) {
-		return false
+		return ctx, Policy{}, false
 	}
-	var pol Policy
-	var err error
-	ctx, pol, err = s.withPolicy(ctx, u)
+	ctx, pol, err := s.withPolicy(ctx, u)
 	if err != nil {
-		return false
+		return ctx, Policy{}, false
 	}
 	if !s.publishedTo(ctx, c) || s.sourcePaused(ctx, c) {
-		return false
+		return ctx, Policy{}, false
 	}
 	if c.Personal != nil && (s.o.Picker == nil || (pol.Personal != nil && pol.Personal.Enabled != nil && !*pol.Personal.Enabled)) {
-		return false
+		return ctx, Policy{}, false
 	}
 	if !u.IsOwner && !pol.Permits(c.ID, c.Private) {
+		return ctx, Policy{}, false
+	}
+	return ctx, pol, true
+}
+
+func (s *Service) allowedWithLookup(ctx context.Context, u *core.User, c Channel, p *Programme, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
+	ctx, pol, allowed := s.channelPolicy(ctx, u, c)
+	if !allowed {
+		return false
+	}
+	return s.allowedCurrentProgramme(ctx, u, c, p, pol, lookup, strict)
+}
+
+func (s *Service) allowedCurrentProgramme(ctx context.Context, u *core.User, c Channel, p *Programme, pol Policy, lookup func(context.Context, core.RatingKey) (*core.Title, error), strict bool) bool {
+	if !channelPINAllows(ctx, c, p) {
 		return false
 	}
 	var rating string
@@ -1584,6 +1615,10 @@ func (s *Service) AllowedChannelCached(ctx context.Context, u *core.User, id str
 	if err != nil {
 		return err
 	}
+	ctx, pol, allowed := s.channelPolicy(ctx, u, c)
+	if !allowed {
+		return core.ErrNotFound
+	}
 	now := s.o.Now()
 	programmes, err := s.programmes(ctx, s.personalChannel(ctx, c, u), now, now.Add(time.Second))
 	if err != nil {
@@ -1593,7 +1628,12 @@ func (s *Service) AllowedChannelCached(ctx context.Context, u *core.User, id str
 	if len(programmes) > 0 {
 		current = &programmes[0]
 	}
-	if !s.allowedWithLookup(ctx, u, c, current, cached, true) {
+	// The explicit Vela play request presents its PIN when the plan opens.
+	// Ordinary lookups and legacy players continue to hide locked media.
+	if core.RequestedLivePIN(ctx).Device != "" {
+		ctx = context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
+	}
+	if !s.allowedCurrentProgramme(ctx, u, c, current, pol, cached, true) {
 		return core.ErrNotFound
 	}
 	return nil
@@ -1657,8 +1697,12 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 	var positions []int
 	audience := make([]bool, len(cs))
 	for i, c := range cs {
-		audience[i] = s.audienceAllowed(ctx, u, c)
-		if audience[i] && (rated || c.Kind == "virtual" || logos != nil) {
+		channelCtx := ctx
+		if ctx.Value(pinChannelListKey{}) == true && c.PINLocked {
+			channelCtx = context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
+		}
+		audience[i] = s.audienceAllowed(channelCtx, u, c)
+		if audience[i] && (rated || c.Kind == "virtual" || logos != nil || len(c.PINLockedTitles) > 0) {
 			guided = append(guided, c)
 			positions = append(positions, i)
 		}
@@ -1697,6 +1741,15 @@ func (s *Service) filterLineup(ctx context.Context, u *core.User, pol Policy, cs
 			programme = &p
 		}
 		lookup := policy.lookup(c)
+		if ctx.Value(pinChannelListKey{}) == true && (c.PINLocked || lockedProgramme(c, programme) != "") {
+			// Vela can offer a PIN prompt using just the channel ID. Its guide
+			// and artwork still use the normal programme visibility checks.
+			listCtx := context.WithValue(ctx, channelPINKey{}, channelPINGrant{channel: c.ID, wholeChannel: true})
+			if s.allowedProgrammeWithLookup(listCtx, u, c, programme, lookup) {
+				out = append(out, Channel{ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, PINLocked: true})
+			}
+			continue
+		}
 		if logos != nil {
 			logos[c.ID] = s.allowedProgrammeWithLookup(ctx, u, c, programme, lookup)
 			if !rated && c.Kind != "virtual" {
@@ -1894,9 +1947,7 @@ func (policy *searchPolicyCache) preloadProgrammes(ctx context.Context, programm
 	return policy.preload(ctx, keys)
 }
 
-// programmeAt reads the single programme airing at a time. The primary key
-// is (source, channel, start), so the latest start at or before that time is
-// one indexed row rather than a walk of the channel's guide.
+// programmeAt reads the airing programme with the latest start for a channel.
 func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Programme, bool, error) {
 	if c.Personal != nil && c.personalViewer == nil {
 		if v, ok := ctx.Value(loadedPolicyKey{}).(loadedPolicy); ok {
@@ -1914,7 +1965,7 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 		return ps[0], true, nil
 	}
 	var b []byte
-	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND start_ms<=? ORDER BY start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli()).Scan(&b)
+	err := s.o.DB.QueryRowContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND start_ms<=? AND end_ms>? ORDER BY start_ms DESC LIMIT 1`, guideSource(c), c.GuideID, at.UnixMilli(), at.UnixMilli()).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Programme{}, false, nil
 	}
@@ -1934,6 +1985,12 @@ func (s *Service) programmeAt(ctx context.Context, c Channel, at time.Time) (Pro
 	return p, true, nil
 }
 
+// LiveEventStartCeiling is the exclusive end of the current kickoff second.
+// Event listings with identical kickoff times may be staggered within it.
+func LiveEventStartCeiling(at time.Time) time.Time {
+	return at.Truncate(time.Second).Add(time.Second)
+}
+
 // LiveProgrammes returns every guide programme currently airing on channel c
 // at time at, ordered by start_ms ascending. Uses the (source_id, channel_id,
 // end_ms, start_ms) index so cost depends only on concurrent programmes on c.
@@ -1945,11 +2002,9 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 	if srcID == "" {
 		return nil, nil
 	}
-	// Allow up to 999ms past at so simultaneous events staggered by +1ms
-	// within the same second are all seen as live right at kickoff.
 	rows, err := s.o.DB.QueryContext(ctx,
-		`SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<=? ORDER BY start_ms ASC`,
-		srcID, c.GuideID, at.UnixMilli(), at.UnixMilli()+999)
+		`SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>=? AND start_ms<? ORDER BY start_ms ASC`,
+		srcID, c.GuideID, at.UnixMilli(), LiveEventStartCeiling(at).UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -1962,6 +2017,9 @@ func (s *Service) LiveProgrammes(ctx context.Context, c Channel, at time.Time) (
 		}
 		var p Programme
 		if err := json.Unmarshal(b, &p); err != nil {
+			continue
+		}
+		if !p.End.After(at) {
 			continue
 		}
 		p.ChannelID = c.ID
@@ -2024,7 +2082,7 @@ func (s *Service) readProgrammesAt(ctx context.Context, cs []Channel, at time.Ti
 		return nil, err
 	}
 	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
-SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli())
+SELECT ch.source_id, ch.channel_id, (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id AND p.start_ms<=? AND p.end_ms>? ORDER BY p.start_ms DESC LIMIT 1) FROM ch`, string(payload), at.UnixMilli(), at.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -2064,6 +2122,16 @@ func (s *Service) guideChannel(_ context.Context, c Channel) Channel {
 	return s.graphicsChannel(c)
 }
 
+// ceilMillis keeps candidates from the partial millisecond at an exclusive
+// upper bound. Readers check the decoded start against the exact bound.
+func ceilMillis(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if time.UnixMilli(ms).Before(t) {
+		ms++
+	}
+	return ms
+}
+
 func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Time) ([]Programme, error) {
 	if c.Personal != nil {
 		return s.personalProgrammes(ctx, c, c.personalViewer, from, until)
@@ -2081,7 +2149,7 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 				// Trusted callers may preview a recipe before saving it. Public
 				// viewer paths resolve a persisted channel first and can never
 				// reach this owner/draft scheduling path.
-				return Schedule(s.guideChannel(ctx, c), from, until), nil
+				return s.scheduleWithStrips(ctx, s.guideChannel(ctx, c), from, until)
 			}
 		}
 		if _, err := s.withVirtualGuide(ctx, []Channel{c}); err != nil {
@@ -2100,7 +2168,7 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		return []Programme{p}, nil
 	}
 	// end_ms leads so the guide index can skip programmes that have already ended.
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), until.UnixMilli())
+	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms`, guideSource(c), c.GuideID, from.UnixMilli(), ceilMillis(until))
 	if err != nil {
 		return nil, err
 	}
@@ -2114,6 +2182,9 @@ func (s *Service) programmes(ctx context.Context, c Channel, from, until time.Ti
 		}
 		if err = json.Unmarshal(b, &p); err != nil {
 			return nil, err
+		}
+		if !p.Start.Before(until) {
+			continue
 		}
 		p.ChannelID = c.ID
 		p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
@@ -2138,6 +2209,7 @@ func channelFromSummary(c ChannelSummary) Channel {
 	}
 	return Channel{
 		ID: c.ID, Number: c.Number, Name: c.Name, Kind: c.Kind, sweepKey: c.sweepKey,
+		PINLocked: c.PINLocked, PINLockedTitles: c.PINLockedTitles,
 		Private: c.Private, Enabled: c.Enabled, Favorite: c.Favorite, HiddenApps: hidden, ShownApps: c.ShownApps,
 		Rating: c.Rating, Logo: c.Logo, SourceID: c.SourceID,
 		GuideID: c.GuideID, GuideSourceID: c.GuideSourceID, Group: c.Group,
@@ -2148,7 +2220,7 @@ func (s *Service) guide(ctx context.Context, u *core.User, from, until time.Time
 	if !s.Enabled() {
 		return nil, nil
 	}
-	if !until.After(from) || until.Sub(from) > 7*24*time.Hour {
+	if !until.After(from) || until.Sub(from) > frontend.MaxLiveGuideSpan {
 		return nil, fmt.Errorf("guide window must be positive and at most 7 days")
 	}
 	var err error
@@ -2412,7 +2484,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			if err = json.Unmarshal(b, &schedule); err != nil {
 				return err
 			}
-			out[k] = schedule
+			out[k] = slices.DeleteFunc(schedule, func(p Programme) bool { return !p.Start.Before(until) })
 		}
 		return rows.Err()
 	}
@@ -2426,7 +2498,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			return nil, err
 		}
 		pairs := guideKeySet(s.o.DB)
-		return out, scan([]any{string(data), from.UnixMilli(), until.UnixMilli()}, pairs)
+		return out, scan([]any{string(data), from.UnixMilli(), ceilMillis(until)}, pairs)
 	}
 
 	keys := make([]guideKey, 0, len(wanted))
@@ -2441,7 +2513,7 @@ func (s *Service) programmesForKeys(ctx context.Context, wanted map[guideKey][]C
 			marks = append(marks, "(?,?)")
 			args = append(args, k.source, k.guide)
 		}
-		args = append(args, from.UnixMilli(), until.UnixMilli())
+		args = append(args, from.UnixMilli(), ceilMillis(until))
 		if err := scan(args, strings.Join(marks, ",")); err != nil {
 			return nil, err
 		}
@@ -2526,14 +2598,14 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 		chunk = slices.DeleteFunc(chunk, func(c Channel) bool {
 			return c.Kind == "virtual" && c.Personal == nil && !readyVirtual[c.ID]
 		})
-		guide, err := s.programmesLimitBatch(ctx, chunk, now, until, 2)
+		guide, err := s.guideNowNext(ctx, chunk, now, until)
 		if err != nil {
 			return nil, nil, err
 		}
 		for i, c := range chunk {
 			ps, ok := guide[i]
 			if !ok {
-				ps, err = s.programmesLimit(ctx, c, now, until, 2)
+				ps, err = s.virtualNowNext(ctx, c, now, until)
 				if err != nil {
 					if errors.Is(err, core.ErrPreparing) {
 						continue
@@ -2542,7 +2614,7 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 				}
 			}
 			var current *Programme
-			if len(ps) > 0 && !ps[0].Start.After(now) {
+			if len(ps) > 0 && !ps[0].Start.After(now) && ps[0].End.After(now) {
 				current = &ps[0]
 			}
 			if !s.allowedOnNow(ctx, u, c, current) {
@@ -2573,117 +2645,102 @@ func (s *Service) onNow(ctx context.Context, u *core.User, now, until time.Time,
 	return channels, programmes, nil
 }
 
-// programmesLimitBatch reads up to limit programmes in [from, until) for
-// every guide-backed channel of cs in one query. Personal and virtual
-// channels are absent from the result (their guide is built elsewhere);
-// a guide channel with nothing on maps to an empty list.
-func (s *Service) programmesLimitBatch(ctx context.Context, cs []Channel, from, until time.Time, limit int) (map[int][]Programme, error) {
+// guideNowNext reads the latest active and earliest future programme per guide
+// key in one query. Personal and virtual channels use their own schedules.
+func (s *Service) guideNowNext(ctx context.Context, cs []Channel, now, until time.Time) (map[int][]Programme, error) {
 	out := make(map[int][]Programme, len(cs))
-	type pair struct{ source, channel string }
-	want := map[pair][]int{}
-	var order []pair
+	want := map[guideKey][]int{}
+	var keys [][2]string
 	for i, c := range cs {
 		if c.Personal != nil || c.Kind == "virtual" {
 			continue
 		}
-		if c.GuideID == "" || guideSource(c) == "" {
-			out[i] = nil
+		out[i] = nil
+		k := guideKey{guideSource(c), c.GuideID}
+		if k.source == "" || k.guide == "" {
 			continue
 		}
-		k := pair{guideSource(c), c.GuideID}
 		if _, ok := want[k]; !ok {
-			order = append(order, k)
+			keys = append(keys, [2]string{k.source, k.guide})
 		}
 		want[k] = append(want[k], i)
-		out[i] = nil
 	}
-	if len(order) == 0 || limit <= 0 {
+	if len(keys) == 0 {
 		return out, nil
 	}
-	// Each branch seeks one guide key and stops at its own limit. Applying
-	// the cap after Scan overreads the whole horizon on every Home proof.
-	branches := make([]string, len(order))
-	args := make([]any, 0, 5*len(order))
-	for i, k := range order {
-		branches[i] = `SELECT * FROM (SELECT source_id,channel_id,data,start_ms FROM livetv_programmes
- WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms LIMIT ?) AS p`
-		args = append(args, k.source, k.channel, from.UnixMilli(), until.UnixMilli(), limit)
+	payload, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := s.o.DB.QueryContext(ctx, strings.Join(branches, " UNION ALL ")+" ORDER BY source_id,channel_id,start_ms", args...)
+	rows, err := s.o.DB.QueryContext(ctx, `WITH ch(source_id, channel_id) AS (`+guideKeySet(s.o.DB)+`)
+SELECT ch.source_id, ch.channel_id,
+ (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id
+  AND p.start_ms<=? AND p.end_ms>? ORDER BY p.start_ms DESC LIMIT 1),
+ (SELECT p.data FROM livetv_programmes p WHERE p.source_id=ch.source_id AND p.channel_id=ch.channel_id
+  AND p.start_ms>? AND p.start_ms<? AND p.end_ms>? ORDER BY p.start_ms LIMIT 1)
+FROM ch`, string(payload), now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), ceilMillis(until), now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var k pair
-		var b []byte
-		var start int64
-		if err := rows.Scan(&k.source, &k.channel, &b, &start); err != nil {
+		var k guideKey
+		var current, next []byte
+		if err := rows.Scan(&k.source, &k.guide, &current, &next); err != nil {
 			return nil, err
 		}
-		var p Programme
-		if err := json.Unmarshal(b, &p); err != nil {
-			return nil, err
-		}
-		for _, i := range want[k] {
-			q := p
-			q.ChannelID = cs[i].ID
-			q.guideArtworkSource = k.source
-			q.ID = fmt.Sprintf("%s-%d", cs[i].ID, q.Start.UnixMilli())
-			out[i] = append(out[i], q)
+		for _, data := range [2][]byte{current, next} {
+			if data == nil {
+				continue
+			}
+			var p Programme
+			if err := json.Unmarshal(data, &p); err != nil {
+				return nil, err
+			}
+			// The SQL bound rounds up to whole milliseconds; keep the
+			// upper bound exclusive at full precision.
+			if !p.Start.Before(until) {
+				continue
+			}
+			p.guideArtworkSource = k.source
+			for _, i := range want[k] {
+				q := p
+				q.ChannelID = cs[i].ID
+				q.ID = fmt.Sprintf("%s-%d", q.ChannelID, q.Start.UnixMilli())
+				out[i] = append(out[i], q)
+			}
 		}
 	}
 	return out, rows.Err()
 }
 
-func (s *Service) programmesLimit(ctx context.Context, c Channel, from, until time.Time, limit int) ([]Programme, error) {
+// Virtual and personal schedules are sequential. Keep their bounded reads.
+func (s *Service) virtualNowNext(ctx context.Context, c Channel, from, until time.Time) ([]Programme, error) {
+	const limit = 2
+	var ps []Programme
 	if c.Personal != nil {
 		if v, ok := ctx.Value(loadedPolicyKey{}).(loadedPolicy); ok {
 			c = s.personalChannel(ctx, c, v.user)
 		}
 		s.demandPersonalReadiness(c, c.personalViewer)
-		ps, err := s.personalProgrammesLimit(ctx, c, c.personalViewer, from, until, limit)
-		if limit > 0 && len(ps) > limit {
-			ps = ps[:limit]
+		var err error
+		ps, err = s.personalProgrammesLimit(ctx, c, c.personalViewer, from, until, limit)
+		if err != nil {
+			return nil, err
 		}
-		return ps, err
-	}
-	if limit <= 0 {
-		return nil, nil
-	}
-	if c.Kind == "virtual" {
+	} else {
 		if _, err := s.withVirtualGuide(ctx, []Channel{c}); err != nil {
 			return nil, err
 		}
 		if err := s.checkVirtualWindow(c, from, until); err != nil {
 			return nil, err
 		}
-		ps := s.virtualProgrammes(c, from, until, "playback")
-		if len(ps) > limit {
-			ps = ps[:limit]
-		}
-		return ps, nil
+		ps = s.virtualProgrammes(c, from, until, "playback")
 	}
-	rows, err := s.o.DB.QueryContext(ctx, `SELECT data FROM livetv_programmes WHERE source_id=? AND channel_id=? AND end_ms>? AND start_ms<? ORDER BY start_ms LIMIT ?`, guideSource(c), c.GuideID, from.UnixMilli(), until.UnixMilli(), limit)
-	if err != nil {
-		return nil, err
+	if len(ps) > limit {
+		ps = ps[:limit]
 	}
-	defer rows.Close()
-	out := make([]Programme, 0, limit)
-	for rows.Next() {
-		var b []byte
-		var p Programme
-		if err = rows.Scan(&b); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(b, &p); err != nil {
-			return nil, err
-		}
-		p.ChannelID = c.ID
-		p.ID = fmt.Sprintf("%s-%d", c.ID, p.Start.UnixMilli())
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return ps, nil
 }
 
 func (s *Service) Sources(ctx context.Context) ([]Source, error) {
@@ -2775,6 +2832,9 @@ func (s *Service) importSourceLogged(ctx context.Context, src Source) (Source, e
 
 // importSource is ImportSource without the outcome log.
 func (s *Service) importSource(ctx context.Context, src Source) (Source, error) {
+	if !src.PlaybackMode.valid() {
+		return src, fmt.Errorf("invalid playback mode")
+	}
 	if old, err := s.storedSourceByID(ctx, src.ID); err == nil && (src.Disabled || old.Disabled != src.Disabled) {
 		tx, err := s.o.DB.BeginTx(ctx, nil)
 		if err != nil {
@@ -2796,6 +2856,9 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 			return old, err
 		}
 		current.Disabled = src.Disabled
+		if src.PlaybackMode != "" {
+			current.PlaybackMode = src.PlaybackMode
+		}
 		b, err := s.encodeSource(current)
 		if err != nil {
 			return current, err
@@ -2941,14 +3004,10 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 			oldByID[c.ID] = c
 		}
 	}
-	keepNumber := map[string]Channel{}
-	for _, c := range cs {
-		if previous, ok := oldByID[c.ID]; ok && (c.numberMissing || c.ProviderNumber == "" || numberPinned(previous, fetched.ProviderNumbers)) {
-			keepNumber[c.ID] = previous
+	if !fetched.cachedLineup {
+		if err := assignImportedNumbers(ctx, tx, src.ID, cs, oldByID, old, s.o.Now(), strings.HasPrefix(src.Kind, "plugin:")); err != nil {
+			return src, err
 		}
-	}
-	if err := assignImportedNumbers(ctx, tx, src.ID, cs, keepNumber, old, s.o.Now(), strings.HasPrefix(src.Kind, "plugin:")); err != nil {
-		return src, err
 	}
 	// Write in batches: one statement per row also fires the database's
 	// per-statement viewer-policy trigger once per row, which made a large
@@ -2967,42 +3026,65 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	{
 		for _, c := range cs {
 			if !fetched.cachedLineup {
+				c.GuideID = g.canonicalIDs.canonical(c.GuideID)
 				c.ProviderGuideID = c.GuideID
 				if err := s.sealArchive(&c, oldByID[c.ID]); err != nil {
 					return src, err
 				}
 			}
 			if previous, ok := oldByID[c.ID]; ok {
-				if _, keep := keepNumber[c.ID]; keep {
-					c.Number = previous.Number
+				if fetched.cachedLineup {
+					c.Number, c.ProviderNumber = previous.Number, previous.ProviderNumber
+					c.NumberOrigin, c.OwnerNumber = previous.NumberOrigin, previous.OwnerNumber
+					c.Group, c.CustomGroup = previous.Group, previous.CustomGroup
+					c.PlaylistIdentity = previous.PlaylistIdentity
 				}
 				c.Enabled = previous.Enabled
 				c.HiddenApps = previous.HiddenApps
 				c.ShownApps = previous.ShownApps
 				c.Favorite = previous.Favorite
 				c.Private = previous.Private
+				c.PINLocked = previous.PINLocked
+				c.PINLockedTitles = previous.PINLockedTitles
 				c.Rating = previous.Rating
 				if guidePinned(previous) {
 					c.GuideID = previous.GuideID
 					c.GuideSourceID = previous.GuideSourceID
+					if guideSource(c) == src.ID {
+						c.GuideID = g.canonicalIDs.canonical(c.GuideID)
+					}
 				}
 				c.Transcode = previous.Transcode
 				c.Stability = previous.Stability
+				c.PlaybackMode = previous.PlaybackMode
 				c.Screens = previous.Screens
 				c.Look = previous.Look
 				c.DVRMinutes = previous.DVRMinutes
 				c.InputMerge = previous.InputMerge
 				c.SuppressedAutoBackups = slices.Clone(previous.SuppressedAutoBackups)
 				c.OwnerStreamSources = previous.OwnerStreamSources
-				if previous.CustomGroup {
-					c.Group, c.CustomGroup = previous.Group, true
-				}
-				if fetched.AddonInputs {
+				if fetched.cachedLineup {
+					// A fallback fetch contains no new provider inputs. Use the
+					// latest stored inputs, including edits made during the fetch.
+					c.StreamSources, c.StreamURL = previous.StreamSources, previous.StreamURL
+				} else if fetched.AddonInputs {
 					c.StreamSources = mergeAddonStreams(c.StreamSources, previous.StreamSources)
 				} else {
 					c.StreamSources = mergeImportedStreams(c, previous)
 				}
-				if len(c.StreamSources) > 0 {
+				if hasInputMergeRules(c) {
+					// Validate the refreshed native inputs before rebuilding
+					// the bounded projection. The old attachments can now
+					// duplicate a refreshed URL or compete for its slot.
+					native := c
+					native.StreamSources = channelOwnBaseStreams(c)
+					native.Enabled = false
+					if len(native.StreamSources) > 0 {
+						if err := normalizeStreamSources(&native); err != nil {
+							return src, err
+						}
+					}
+				} else if len(c.StreamSources) > 0 {
 					if err := normalizeStreamSources(&c); err != nil {
 						return src, err
 					}
@@ -3175,17 +3257,6 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	return src, err
 }
 
-// numberPinned reports whether a stored channel's number is the owner's
-// rather than the provider's. Channels stored before provider numbers were
-// recorded keep theirs, unless the new lineup is wholly provider-numbered
-// (an Xtream panel, whose older M3U import generated numbers per group).
-func numberPinned(previous Channel, providerNumbered bool) bool {
-	if previous.ProviderNumber == "" {
-		return !providerNumbered
-	}
-	return previous.Number != previous.ProviderNumber
-}
-
 // guidePinned reports whether a stored channel's guide mapping is the owner's
 // rather than the provider's. A cross-source mapping or any edit (including an
 // explicit clear) makes GuideID differ from ProviderGuideID and sticks across
@@ -3265,13 +3336,13 @@ func nameCandidates(cs []Channel, channels map[string]Channel, names map[string]
 			byName[k] = append(byName[k], id)
 		}
 	}
-	channelIDs := make(map[string]bool, len(channels))
+	channelIDs := make(xmltvGuideIDs, len(channels))
 	for id := range channels {
-		channelIDs[strings.ToLower(strings.TrimSpace(id))] = true
+		channelIDs.add(id)
 	}
 	out := map[string]struct{}{}
 	for _, c := range cs {
-		if channelIDs[strings.ToLower(strings.TrimSpace(c.GuideID))] {
+		if _, matched := channels[channelIDs.canonical(c.GuideID)]; matched {
 			continue
 		}
 		seen := map[string]bool{}
@@ -3292,6 +3363,9 @@ func nameCandidates(cs []Channel, channels map[string]Channel, names map[string]
 // SavePendingSource stores a named source that will receive a file upload
 // next. A body that already has a playlist or guide is imported instead.
 func (s *Service) SavePendingSource(ctx context.Context, src Source) (Source, error) {
+	if !src.PlaybackMode.valid() {
+		return src, fmt.Errorf("invalid playback mode")
+	}
 	src.PlaybackCDNDomains = nil
 	if src.ID == "" {
 		src.ID = randomID()

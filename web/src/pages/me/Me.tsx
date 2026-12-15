@@ -22,8 +22,11 @@ import type { Bootstrap } from "../../lib/types";
 import { useVelaSkinTheme } from "../../lib/vela-skin-theme";
 import { ConnectApps } from "./ConnectApps";
 import { ReportProblem } from "./ReportProblem";
+import { ProfileEditor } from "../viewers/ProfileEditor";
+import { MyKids } from "./MyKids";
 import { PortalTrakt } from "./PortalTrakt";
 import { SeasonalThemes } from "./SeasonalThemes";
+import { WatchTogether } from "./WatchTogether";
 import SignInMethods, { MIN_LOCAL_PASSWORD } from "./SignInMethods";
 
 const SESSION_KEY = "ether.viewerPortal";
@@ -153,6 +156,7 @@ function playApprovalSound() {
 
 export default function Me() {
   const [token, setToken] = useState(() => sessionStorage.getItem(SESSION_KEY) ?? "");
+  const [editingProfile, setEditingProfile] = useState(false);
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [methods, setMethods] = useState<Method[] | null>(null);
   const [method, setMethod] = useState<Method>("plex");
@@ -637,7 +641,23 @@ export default function Me() {
             <ServerOwnerCard contact={ownerContact} />
             {viewer && !viewer.isOwner ? <YourContactInfo key={token} token={token} /> : null}
             <ReportProblem token={token} />
+            {viewer && (
+              <Button variant="outline" onClick={() => setEditingProfile(true)}>
+                {t("Edit profile")}
+              </Button>
+            )}
+            {viewer && editingProfile && (
+              <ProfileEditor
+                name={viewer.title || viewer.username || ""}
+                path="/me/profile"
+                token={token}
+                onClose={() => setEditingProfile(false)}
+                onSaved={(name) => setViewer({ ...viewer, title: name })}
+              />
+            )}
             <ConnectApps base="/me" token={token} />
+            <WatchTogether key={`watch-together:${token}`} token={token} />
+            <MyKids token={token} />
             <PortalTrakt token={token} />
             {viewer?.hasSeasons ? <SeasonalThemes token={token} /> : null}
             <SignInMethods base="/me" token={token} />

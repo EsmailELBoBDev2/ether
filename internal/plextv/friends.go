@@ -29,6 +29,7 @@ type Friend struct {
 	Token             string   `json:"-"`
 	Owned             bool     `json:"owned"` // the owner's own access token
 	Home              bool     `json:"home"`
+	HomePINProtected  *bool    `json:"-"`
 	Restricted        bool     `json:"restricted"` // managed user
 	Pending           bool     `json:"pending"`    // invite not accepted yet
 	AllLibs           bool     `json:"allLibraries"`
@@ -162,7 +163,7 @@ func (c *Client) SharedServers(ctx context.Context, ownerToken string) ([]Friend
 			Token:    n.attr("accessToken", "token"),
 			PlexID:   n.intAttr("userID", "user_id"),
 			Username: n.attr("username"),
-			Title:    n.attr("username"),
+			Title:    n.attr("title"),
 			Email:    n.attr("email"),
 			Owned:    n.boolAttr("owned"),
 			AllLibs:  n.boolAttr("allLibraries"),

@@ -147,6 +147,16 @@ func (d *Discovery) ContinueAllowed(ctx context.Context, uid int64, t *core.Titl
 // drops dismissed and disallowed titles. Callers have already checked that the
 // viewer can open a library holding each title.
 func (d *Discovery) FilterContinue(ctx context.Context, u *core.User, titles []core.Title) []core.Title {
+	return d.filterContinue(ctx, u, titles, false)
+}
+
+// FilterContinueScoped applies personal dismissals after a surface has
+// checked title policy inside the library that admitted each candidate.
+func (d *Discovery) FilterContinueScoped(ctx context.Context, u *core.User, titles []core.Title) []core.Title {
+	return d.filterContinue(ctx, u, titles, true)
+}
+
+func (d *Discovery) filterContinue(ctx context.Context, u *core.User, titles []core.Title, scoped bool) []core.Title {
 	out := []core.Title{}
 	if u == nil {
 		return out
@@ -179,7 +189,7 @@ func (d *Discovery) FilterContinue(ctx context.Context, u *core.User, titles []c
 	seen := map[core.RatingKey]bool{}
 	for _, t := range titles {
 		k := discoveryIdentity(&t)
-		if seen[k] || !d.policyAllowed(u, &t) || hidden[k] {
+		if seen[k] || hidden[k] || t.Adult || contentrating.Exceeds(t.ContentRating, u.MaxContentRating) || (!scoped && d.allowed != nil && !d.allowed(u, &t)) {
 			continue
 		}
 		seen[k] = true

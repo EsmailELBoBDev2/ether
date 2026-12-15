@@ -594,7 +594,7 @@ func (s *Service) readFilterLibraries(ctx context.Context, v *core.User) ([]core
 	if s.d.PluginLibraries == nil || v == nil {
 		return nil, nil
 	}
-	return reqmemo.Do(ctx, "experience:filterlibs:"+strconv.FormatInt(v.ID, 10), func() ([]core.Library, error) {
+	return reqmemo.Do(ctx, fmt.Sprintf("experience:filterlibs:%p:%d", s, v.ID), func() ([]core.Library, error) {
 		all, err := s.d.PluginLibraries.Libraries(ctx)
 		if err != nil {
 			return nil, err
@@ -783,7 +783,7 @@ func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, t
 
 	var remaining []int
 	for i := range titles {
-		if titles[i].Key.IsPluginKey() || titles[i].Key.IsLocalPersonalKey() {
+		if titles[i].Key.IsPluginKey() || s.IsLocalPersonalKey(titles[i].Key) || (admit != nil && titles[i].Key.IsLocalPersonalKey()) {
 			continue
 		}
 		if checkBuiltin(titles[i].Type) {
@@ -938,7 +938,7 @@ func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, t
 			}
 		}
 		recordError(membershipErr)
-		if membershipErr != nil {
+		if membershipErr != nil && admit != nil {
 			continue
 		}
 		for _, ref := range refs {

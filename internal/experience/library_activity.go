@@ -754,6 +754,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 	limit = activityLimit(limit)
 	visibility := s.d.Visibility
 	visibility.GetTitle = s.d.CachedGet
+	titleScoped := visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(v)
 	target := offset + limit + 1
 	fetch := min(max(target*2, 50), activityScanLimit+1)
 	processed := 0
@@ -769,7 +770,11 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		}
 		// The batch's titles and their series in two reads, not one read
 		// (and one hydration) per in-progress title.
-		cached := s.prefetchActivity(ctx, states[processed:])
+		readTitles := s.d.CachedGetMany
+		if titleScoped && s.d.ActivityScopeTitles != nil {
+			readTitles = s.d.ActivityScopeTitles
+		}
+		cached := prefetchActivity(ctx, states[processed:], readTitles)
 		visibility.GetTitle = func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 			if t, ok := cached[key]; ok {
 				return &t, nil
@@ -797,11 +802,10 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			return frontend.ActivityPage{TotalExact: true}, nil
 		}
 		batchCtx := ctx
-		titleScoped := visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(v)
 		if titleScoped {
 			titles := make([]core.Title, 0, len(states)-processed)
 			for _, st := range states[processed:] {
-				if title, ok := cached[st.Key]; ok {
+				if title, ok := cached[st.Key]; ok && title.Key == st.Key {
 					titles = append(titles, title)
 				}
 			}
@@ -859,7 +863,13 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 				return page, core.ErrNotAvailable
 			}
 			if s.d.Discovery != nil && s.d.Discovery.Personal != nil {
-				batch = s.d.Discovery.Personal.FilterContinue(ctx, v, batch)
+				if personal, ok := s.d.Discovery.Personal.(interface {
+					FilterContinueScoped(context.Context, *core.User, []core.Title) []core.Title
+				}); titleScoped && ok {
+					batch = personal.FilterContinueScoped(ctx, v, batch)
+				} else {
+					batch = s.d.Discovery.Personal.FilterContinue(ctx, v, batch)
+				}
 			}
 		}
 		for _, title := range batch {
@@ -893,15 +903,15 @@ var _ frontend.LibraryActivityGrouping = (*Service)(nil)
 
 // prefetchActivity reads the titles of states, and the series of their
 // episodes, in batches; what it misses is read one at a time by the caller.
-func (s *Service) prefetchActivity(ctx context.Context, states []core.WatchStatus) map[core.RatingKey]core.Title {
-	if s.d.CachedGetMany == nil || len(states) == 0 {
+func prefetchActivity(ctx context.Context, states []core.WatchStatus, read func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) map[core.RatingKey]core.Title {
+	if read == nil || len(states) == 0 {
 		return nil
 	}
 	keys := make([]core.RatingKey, 0, len(states))
 	for _, st := range states {
 		keys = append(keys, st.Key)
 	}
-	titles, err := s.d.CachedGetMany(ctx, keys)
+	titles, err := read(ctx, keys)
 	if err != nil {
 		return nil
 	}
@@ -926,7 +936,7 @@ func (s *Service) prefetchActivity(ctx context.Context, states []core.WatchStatu
 		}
 	}
 	if len(shows) > 0 {
-		if parents, err := s.d.CachedGetMany(ctx, shows); err == nil {
+		if parents, err := read(ctx, shows); err == nil {
 			for k, t := range parents {
 				titles[k] = t
 			}

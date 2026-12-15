@@ -108,7 +108,7 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 				}
 			}
 		}
-		return []experience.RankedCandidate{{ID: "home.upnext", Purpose: frontend.RowNextUp, Items: items}}, nil
+		return []experience.RankedCandidate{{ID: "home.ondeck", Purpose: frontend.RowNextUp, Items: items}}, nil
 	}
 	sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation)
 	if !ok {
@@ -260,7 +260,13 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 			return
 		}
 		// These parent shows only participate in inherited access checks.
-		found, err := a.catalog.CachedVisibilityRows(ctx, keys, core.VisibilityFacts)
+		var found map[core.RatingKey]core.Title
+		var err error
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer) {
+			found, err = a.catalog.CachedAdmittedLocalTitles(ctx, keys)
+		} else {
+			found, err = a.catalog.CachedVisibilityRows(ctx, keys, core.VisibilityFacts)
+		}
 		if err != nil {
 			return
 		}
@@ -288,7 +294,11 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		if len(keys) == 0 {
 			return nil
 		}
-		found, err := a.catalog.CachedGetMany(ctx, keys)
+		read := a.catalog.CachedGetMany
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer) {
+			read = a.catalog.CachedAdmittedLocalTitles
+		}
+		found, err := read(ctx, keys)
 		if err != nil {
 			return nil
 		}
@@ -358,6 +368,9 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 	}
 	if a.discoveryPersonal != nil {
 		c.Filter = a.discoveryPersonal.FilterContinue
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer) {
+			c.Filter = a.discoveryPersonal.FilterContinueScoped
+		}
 	}
 	c.Filter = experience.ContinueFilter(c.State, c.Filter)
 	return c, partial, nil

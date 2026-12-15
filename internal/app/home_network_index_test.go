@@ -325,13 +325,38 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	if got := count(links+" AND score=8", "source:fixture"); got != 4 {
 		t.Fatalf("re-import projected %d updated scores, want 4", got)
 	}
-	if dialect == store.SQLite {
-		beforeNoOp := count(generation)
-		if err := c.UpsertDetailedTitles(ctx, refreshed); err != nil {
-			t.Fatal(err)
+	if dialect == store.Postgres {
+		exec(`CREATE FUNCTION fixture_no_network_write() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'unexpected projection write to %', TG_TABLE_NAME; END $$`)
+	}
+	audited := []string{"network_index_members", "network_index_facets", "network_index_counts",
+		"network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_genre_counts", "network_index_rule_facts"}
+	for _, table := range audited {
+		if dialect == store.Postgres {
+			exec("CREATE TRIGGER fixture_no_network_write BEFORE INSERT OR UPDATE OR DELETE ON " + table +
+				" FOR EACH ROW EXECUTE FUNCTION fixture_no_network_write()")
 		}
-		if got := count(generation); got != beforeNoOp {
-			t.Fatalf("identical metadata re-import advanced the epoch from %d to %d", beforeNoOp, got)
+	}
+	beforeNoOp := count(generation)
+	if err := c.UpsertDetailedTitles(ctx, refreshed); err != nil {
+		t.Fatal(err)
+	}
+	summaryOnly := slices.Clone(refreshed)
+	for i := range summaryOnly {
+		summaryOnly[i].Summary = "Updated overview without changing network metadata."
+	}
+	if err := c.UpsertDetailedTitles(ctx, summaryOnly); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(generation); got != beforeNoOp {
+		t.Fatalf("identical and summary-only re-imports advanced the epoch from %d to %d", beforeNoOp, got)
+	}
+	if got := count("SELECT COUNT(*) FROM catalog_titles WHERE summary=?", summaryOnly[0].Summary); got != int64(len(summaryOnly)) {
+		t.Fatalf("summary-only re-import stored %d updated summaries, want %d", got, len(summaryOnly))
+	}
+	for _, table := range audited {
+		if dialect == store.Postgres {
+			exec("DROP TRIGGER fixture_no_network_write ON " + table)
 		}
 	}
 	if dialect == store.SQLite {

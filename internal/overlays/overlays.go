@@ -39,22 +39,33 @@ func init() {
 }
 
 type Settings struct {
-	Enabled           bool     `json:"enabled"`
-	EpisodeBadges     *bool    `json:"episodeBadges"`
-	Status            bool     `json:"status"`
-	Quality           bool     `json:"quality"`
-	Ratings           bool     `json:"ratings"`
-	RatingStyle       string   `json:"ratingStyle"`
-	Details           bool     `json:"details"`
-	Personalize       bool     `json:"personalize"`
-	Localize          bool     `json:"localize"`
-	Style             string   `json:"style"`
-	Position          string   `json:"position"`
-	Accent            string   `json:"accent"`
-	Size              string   `json:"size"`
-	HideDenominator   bool     `json:"hideDenominator"`
-	HideDot           bool     `json:"hideDot"`
-	DisabledBadgeSets []string `json:"disabledBadgeSets,omitempty"`
+	Enabled           bool        `json:"enabled"`
+	EpisodeBadges     *bool       `json:"episodeBadges"`
+	Status            bool        `json:"status"`
+	Quality           bool        `json:"quality"`
+	Ratings           bool        `json:"ratings"`
+	RatingStyle       string      `json:"ratingStyle"`
+	Details           bool        `json:"details"`
+	Personalize       bool        `json:"personalize"`
+	Localize          bool        `json:"localize"`
+	Style             string      `json:"style"`
+	Position          string      `json:"position"`
+	Accent            string      `json:"accent"`
+	Size              string      `json:"size"`
+	HideDenominator   bool        `json:"hideDenominator"`
+	HideDot           bool        `json:"hideDot"`
+	DisabledBadgeSets []string    `json:"disabledBadgeSets,omitempty"`
+	ArtworkMode       string      `json:"artworkMode,omitempty"`
+	LogoSize          string      `json:"logoSize,omitempty"`
+	Vignette          string      `json:"vignette,omitempty"`
+	RatingLayout      string      `json:"ratingLayout,omitempty"`
+	RatingPalette     string      `json:"ratingPalette,omitempty"`
+	RibbonShape       string      `json:"ribbonShape,omitempty"`
+	RibbonFinish      string      `json:"ribbonFinish,omitempty"`
+	QualityStyle      string      `json:"qualityStyle,omitempty"`
+	Landscape         bool        `json:"landscape,omitempty"`
+	AgeRating         *bool       `json:"ageRating,omitempty"`
+	Rules             []StyleRule `json:"rules,omitempty"`
 }
 
 func (v Settings) BadgesOnEpisodes() bool { return v.EpisodeBadges == nil || *v.EpisodeBadges }
@@ -170,6 +181,19 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 	e = json.Unmarshal([]byte(raw), &v)
 	return normalizeSettings(v), e
 }
+
+func (s *Service) resolvedSettings(ctx context.Context) (Settings, error) {
+	cfg, err := s.Settings(ctx)
+	if err != nil {
+		return cfg, err
+	}
+	sc := ScopeFromContext(ctx)
+	if sc.Library != "" || sc.Client != "" {
+		cfg = ResolveSettings(cfg, sc.Library, sc.Client)
+	}
+	return cfg, nil
+}
+
 func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 	reqmemo.Forget(ctx, "overlays:settings")
 	v = normalizeSettings(v)
@@ -270,7 +294,7 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	if err != nil {
 		return ctx, err
 	}
-	cfg, err := s.Settings(ctx)
+	cfg, err := s.resolvedSettings(ctx)
 	if err != nil || !cfg.Enabled || len(titles) == 0 {
 		return ctx, nil
 	}
@@ -409,6 +433,29 @@ func choose(variants []Variant, pinned, fallback string, pref selection.Preferen
 	return path
 }
 
+func chooseTextless(variants []Variant, taste []string) string {
+	best := ""
+	bestScore := -1
+	for _, v := range variants {
+		if strings.TrimSpace(v.Language) != "" || v.Path == "" {
+			continue
+		}
+		score := 0
+		for _, tag := range v.Tags {
+			for _, want := range taste {
+				if strings.EqualFold(tag, want) {
+					score++
+				}
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			best = v.Path
+		}
+	}
+	return best
+}
+
 // Paths returns owner-approved variants, selected by language and actual tags.
 func (s *Service) Paths(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string) {
 	poster, backdrop, _ := s.PathsWithBackdropPin(ctx, u, t, lang)
@@ -419,7 +466,7 @@ func (s *Service) Paths(ctx context.Context, u *core.User, t *core.Title, lang s
 // explicitly picked the backdrop.
 func (s *Service) PathsWithBackdropPin(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string, bool) {
 	poster, backdrop := t.PosterPath, t.BackdropPath
-	cfg, e := s.Settings(ctx)
+	cfg, e := s.resolvedSettings(ctx)
 	if e != nil || !cfg.Enabled {
 		return poster, backdrop, false
 	}
@@ -435,7 +482,13 @@ func (s *Service) PathsWithBackdropPin(ctx context.Context, u *core.User, t *cor
 	if cfg.Localize {
 		pref = selection.New(lang, t.Language)
 	}
-	return choose(v.Posters, v.PinnedPoster, poster, pref, taste),
+	chosenPoster := choose(v.Posters, v.PinnedPoster, poster, pref, taste)
+	if cfg.ArtworkMode == ArtworkModeTextless && v.PinnedPoster == "" && t.LogoPath != "" {
+		if textless := chooseTextless(v.Posters, taste); textless != "" {
+			chosenPoster = textless
+		}
+	}
+	return chosenPoster,
 		choose(v.Backdrops, v.PinnedBackdrop, backdrop, pref, taste), v.PinnedBackdrop != ""
 }
 func (s *Service) Labels(ctx context.Context, u *core.User, t *core.Title) []string {
@@ -446,7 +499,7 @@ func (s *Service) Labels(ctx context.Context, u *core.User, t *core.Title) []str
 	return report.Labels
 }
 func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang string) string {
-	cfg, _ := s.Settings(ctx)
+	cfg, _ := s.resolvedSettings(ctx)
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	p, b := s.Paths(ctx, u, t, lang)
 	if t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes() {
@@ -457,9 +510,13 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 	if t.Type == core.TypeEpisode {
 		p = t.StillPath
 	}
-	labels := s.presentation(ctx, u, t, cfg).Labels
+	plan := s.presentation(ctx, u, t, cfg)
+	labels := plan.Labels
 	// Viewer identity and unrelated catalogue updates do not change pixels.
 	parts := []any{s.posterVersion(), p, b, t.LogoPath, labels, pixelStyle(cfg, len(labels) > 0), "compositor-v5"}
+	if cfg.UsesStudioCompositor() {
+		parts = append(parts, studioPixelStyle(cfg), plan.Elements, "studio-v1")
+	}
 	if gen := s.PosterGeneration(); gen > 0 {
 		parts = append(parts, gen)
 	}
@@ -490,7 +547,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	if s.o.Images == nil {
 		return nil, "", errors.New("artwork unavailable")
 	}
-	cfg, err := s.Settings(ctx)
+	cfg, err := s.resolvedSettings(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -512,11 +569,23 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 	if err != nil {
 		return nil, "", err
 	}
-	labels := s.presentation(ctx, u, t, cfg).Labels
-	if len(labels) == 0 {
+	plan := s.presentation(ctx, u, t, cfg)
+	if cfg.UsesStudioCompositor() {
+		var logoBytes []byte
+		if cfg.ArtworkMode == ArtworkModeTextless && t.LogoPath != "" && t.Type != core.TypeEpisode {
+			if rawLogo, _, lerr := s.metadataImage(ctx, t.LogoPath, 500); lerr == nil {
+				logoBytes = rawLogo
+			}
+		}
+		if !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
+			return data, ct, nil
+		}
+		return s.compositeStudioSized(ctx, data, plan.Elements, plan.Labels, logoBytes, cfg, width)
+	}
+	if len(plan.Labels) == 0 {
 		return data, ct, nil
 	}
-	return s.compositeSized(ctx, data, labels, cfg, width)
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width)
 }
 
 func (s *Service) compositeContext(ctx context.Context, data []byte, labels []string, settings Settings) ([]byte, string, error) {
@@ -546,6 +615,32 @@ func (s *Service) compositeSized(ctx context.Context, data []byte, labels []stri
 	return result, "image/jpeg", err
 }
 
+func (s *Service) compositeStudioSized(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, string, error) {
+	settings = normalizeSettings(settings)
+	if err := validateSettings(settings); err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	if kitimages.NoStore(ctx) {
+		result, err := s.renderStudioPoster(ctx, data, elements, labels, logoBytes, settings, width)
+		return result, "image/jpeg", err
+	}
+	hash := sha256.New()
+	_, _ = hash.Write(data)
+	if len(logoBytes) > 0 {
+		logoSum := sha256.Sum256(logoBytes)
+		_, _ = hash.Write(logoSum[:])
+	}
+	_ = json.NewEncoder(hash).Encode([]any{elements, labels, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), "compositor-studio-v1", width})
+	key := hex.EncodeToString(hash.Sum(nil))
+	result, err := s.generated.get(ctx, key, func(workCtx context.Context) ([]byte, error) {
+		return s.renderStudioPoster(workCtx, data, elements, labels, logoBytes, settings, width)
+	})
+	return result, "image/jpeg", err
+}
+
 // Only visual inputs belong in a generated-image key. Localization, taste and
 // evidence toggles have already resolved to source bytes and visible labels.
 func pixelStyle(v Settings, hasLabels bool) [5]string {
@@ -555,7 +650,23 @@ func pixelStyle(v Settings, hasLabels bool) [5]string {
 	return [5]string{v.Style, v.Position, v.Accent, v.Size, fmt.Sprint(v.HideDot)}
 }
 
-func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string, settings Settings, width int) ([]byte, error) {
+func studioPixelStyle(v Settings) [11]string {
+	return [11]string{
+		v.ArtworkMode,
+		v.LogoSize,
+		v.Vignette,
+		v.RatingLayout,
+		v.RatingPalette,
+		v.RibbonShape,
+		v.RibbonFinish,
+		v.QualityStyle,
+		v.Accent,
+		fmt.Sprint(v.HideDot, v.HideDenominator, v.ShowAgeRating()),
+		fmt.Sprint(v.Landscape),
+	}
+}
+
+func (s *Service) decodeAndScale(ctx context.Context, data []byte, width int) (*image.RGBA, error) {
 	cfg, _, e := image.DecodeConfig(bytes.NewReader(data))
 	if e != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 20_000_000 {
 		return nil, errors.New("poster dimensions invalid")
@@ -578,10 +689,33 @@ func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string
 	} else {
 		xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
 	}
-	if e = ctx.Err(); e != nil {
+	return dst, ctx.Err()
+}
+
+func (s *Service) renderPoster(ctx context.Context, data []byte, labels []string, settings Settings, width int) ([]byte, error) {
+	dst, e := s.decodeAndScale(ctx, data, width)
+	if e != nil {
 		return nil, e
 	}
 	if e = s.paintBadges(dst, labels, settings); e != nil {
+		return nil, e
+	}
+	if e = ctx.Err(); e != nil {
+		return nil, e
+	}
+	var out bytes.Buffer
+	if e = jpeg.Encode(&out, dst, &jpeg.Options{Quality: 88}); e != nil {
+		return nil, e
+	}
+	return out.Bytes(), nil
+}
+
+func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements PosterElements, labels []string, logoBytes []byte, settings Settings, width int) ([]byte, error) {
+	dst, e := s.decodeAndScale(ctx, data, width)
+	if e != nil {
+		return nil, e
+	}
+	if e = s.paintStudio(ctx, dst, elements, labels, logoBytes, settings); e != nil {
 		return nil, e
 	}
 	if e = ctx.Err(); e != nil {

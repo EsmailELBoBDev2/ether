@@ -20,6 +20,10 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	r.Get("/presets", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		reply(w, map[string]any{"presets": Presets()})
+	})
 	r.Get("/settings", func(w http.ResponseWriter, r *http.Request) {
 		v, e := s.Settings(r.Context())
 		if e != nil {
@@ -30,7 +34,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 	})
 	r.Put("/settings", func(w http.ResponseWriter, r *http.Request) {
 		var v Settings
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&v) != nil {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&v) != nil {
 			http.Error(w, "Invalid settings", 400)
 			return
 		}
@@ -49,7 +53,7 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		cfg := Settings{Enabled: true, Status: true, Quality: true, Ratings: true}
 		if raw := r.URL.Query().Get("settings"); raw != "" {
 			cfg = Settings{}
-			if len(raw) > 8192 || json.Unmarshal([]byte(raw), &cfg) != nil {
+			if len(raw) > 16384 || json.Unmarshal([]byte(raw), &cfg) != nil {
 				http.Error(w, "Invalid preview settings", 400)
 				return
 			}
@@ -58,6 +62,14 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		if e := validateSettings(cfg); e != nil {
 			http.Error(w, e.Error(), 400)
 			return
+		}
+		if preset := r.URL.Query().Get("preset"); preset != "" {
+			applied, ok := ApplyPreset(cfg, preset)
+			if !ok {
+				http.Error(w, "Unknown preset", 400)
+				return
+			}
+			cfg = applied
 		}
 		data, ct, e := s.SampleContext(r.Context(), cfg)
 		if e != nil {
@@ -148,10 +160,10 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			http.Error(w, "Title unavailable for viewer", 404)
 			return
 		}
-		ctx := r.Context()
+		ctx := WithScope(r.Context(), r.URL.Query().Get("library"), r.URL.Query().Get("client"))
 		if raw := r.URL.Query().Get("settings"); raw != "" {
 			var cfg Settings
-			if len(raw) > 8192 || json.Unmarshal([]byte(raw), &cfg) != nil {
+			if len(raw) > 16384 || json.Unmarshal([]byte(raw), &cfg) != nil {
 				http.Error(w, "Invalid preview settings", 400)
 				return
 			}

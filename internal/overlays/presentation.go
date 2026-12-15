@@ -21,13 +21,14 @@ type LayerReport struct {
 	Overflow []string `json:"overflow,omitempty"`
 }
 type Presentation struct {
-	Labels           []string      `json:"labels"`
-	Layers           []LayerReport `json:"layers"`
-	EpisodeBadgesOff bool          `json:"episodeBadgesOff,omitempty"`
+	Labels           []string       `json:"labels"`
+	Layers           []LayerReport  `json:"layers"`
+	EpisodeBadgesOff bool           `json:"episodeBadgesOff,omitempty"`
+	Elements         PosterElements `json:"elements,omitempty"`
 }
 
 func (s *Service) Inspect(ctx context.Context, u *core.User, t *core.Title) (Presentation, error) {
-	cfg, err := s.Settings(ctx)
+	cfg, err := s.resolvedSettings(ctx)
 	if err != nil {
 		return Presentation{}, err
 	}
@@ -119,6 +120,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	}
 	add("status", cfg.Status, status, "Recent releases, unwatched episodes or a scheduled row expiry", "No recent release or unwatched new episode")
 	var quality []string
+	var qualityTokens []string
 	if enabled && cfg.Quality {
 		var q []string
 		if f.Width > 0 || f.Height > 0 {
@@ -137,17 +139,29 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			q = append(q, "ATMOS")
 		}
 		if len(q) > 0 {
+			qualityTokens = q
 			quality = append(quality, "PLAYED "+strings.Join(q, " · "))
 		}
 	}
 	add("quality", cfg.Quality, quality, "Verified from this viewer's playback within 30 days; the next release may differ", "No verified playback yet; release-name guesses are excluded")
 	var ratingLabels []string
+	var numericScore float64
 	ratingsReason := "Source-labelled catalogue or cached provider scores"
 	if enabled && cfg.Ratings {
 		ratingLabels, ratingsReason = formatRatings(scores, cfg)
+		if len(scores) > 0 {
+			var sum float64
+			for _, b := range scores {
+				if b.Scale > 0 {
+					sum += (b.Value / b.Scale) * 10
+				}
+			}
+			numericScore = sum / float64(len(scores))
+		}
 	}
 	add("ratings", cfg.Ratings, ratingLabels, ratingsReason, "No rated votes yet; optional rating providers can add more sources")
 	var details []string
+	var detailParts []string
 	if enabled && cfg.Details {
 		var parts []string
 		if t.Year > 0 {
@@ -160,10 +174,12 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			parts = append(parts, t.ContentRating)
 		}
 		if len(parts) > 0 {
+			detailParts = parts
 			details = append(details, strings.Join(parts, " · "))
 		}
 	}
 	add("details", cfg.Details, details, "Year, runtime and content rating from the catalogue", "No catalogue details available")
+	var allPluginLabels []string
 	for _, ps := range pluginSets {
 		layerKey := ps.LayerKey
 		if layerKey == "" {
@@ -184,6 +200,21 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 		missingReason := fmt.Sprintf("No %s badges pushed for this title by %s", setLabel, pluginName)
 		add(layerKey, on, pluginLabels[layerKey], readyReason, missingReason)
+		if enabled && on && len(pluginLabels[layerKey]) > 0 {
+			allPluginLabels = append(allPluginLabels, pluginLabels[layerKey]...)
+		}
+	}
+	if enabled {
+		out.Elements = PosterElements{
+			StatusLabels:  status,
+			QualityTokens: qualityTokens,
+			RatingLabels:  ratingLabels,
+			DetailParts:   detailParts,
+			PluginLabels:  allPluginLabels,
+			NumericScore:  numericScore,
+			ContentRating: t.ContentRating,
+			Year:          t.Year,
+		}
 	}
 	return out
 }

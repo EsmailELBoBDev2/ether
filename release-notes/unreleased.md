@@ -19,11 +19,12 @@
 - Daily and nightly shows are matched by broadcast date, so the right night plays and dated episodes are found on their own; scripted shows keep their season and episode numbers.
 - When delivery slows, Ether measures the real connection and moves to a lower-bitrate source that fits, lowers the quality, or stays on the same source, keeping the chosen audio language.
 - A debrid provider counts as down only when all of its servers refuse connections; brief resets no longer count, and healthy debrid playback keeps its normal pace.
-- Switching sources and recovering a lost original file happen in one handoff, and every playback path makes the same bitrate decision, thanks to @natedoggio (#1406).
+- Switching sources and recovering a lost original file happen in one handoff, and every playback path makes the same bitrate and audio-language decisions, thanks to @natedoggio (#1406).
 - Hardware tone-map calibration survives restarts, upgrades and container rebuilds, so HDR cold starts stay fast, and seeking keeps the calibrated picture size, thanks to @natedoggio for the report (#1538).
 - A version picked from the alternatives stays playable at the same resolution, and History records which version was picked.
 - A refused cache fill no longer blocks refreshing the stream link, so Play can still retry, thanks to @natedoggio (#1466).
 - Background requests cancelled while waiting their turn give back their share of provider allowances, thanks to @natedoggio (#1465).
+- Cold starts overlap their slow steps: the Usenet download, the debrid cache check, server sign-in and the first reads now run side by side, so titles nobody has played start sooner.
 
 ## Live TV
 
@@ -76,6 +77,10 @@
 - Vela can create and delete live recording rules, and shows when a title's details are still loading.
 - Switchable profiles show their photos in Vela, thanks to @caseyrichards for the request (#1442).
 - Paging past 10,000 titles keeps working instead of refusing the next page, thanks to @kesurof for the report (#1545).
+
+## Plugins
+
+- Plugins can act as an indexer by handing Ether an NZB they built, with its password. Ether fetches it once, keeps it in the vault outside the size cap, and History names the plugin as the source. The Go, TypeScript and Python SDKs include helpers for it, thanks to @FizzWhirl for the proposal (#1309).
 
 ## Console
 

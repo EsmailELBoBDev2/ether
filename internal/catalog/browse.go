@@ -82,6 +82,12 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	case core.TypeSeason:
 		return c.BrowseStoredSeasons(ctx, q)
 	}
+	if q.Sort == core.SortRandom && len(q.SortTerms) == 0 && !q.SortLastViewed {
+		// A plain Random order (Jellyfin and Emby) uses the same indexed
+		// shuffle as Plex's sort term: the whole library, seeded per scope.
+		q.SortTerms = []core.BrowseSortTerm{{Sort: core.SortRandom, Desc: q.Desc}}
+		q.Sort, q.SecondarySorts = "", nil
+	}
 	if q.Filter.LocalFileAdded && q.Sort == core.SortAdded && len(q.SortTerms) == 0 && !q.SortLastViewed {
 		if _, ok := parseLocalLibrarySource(localLibrarySource(q.Filter)); ok {
 			q.SortTerms = []core.BrowseSortTerm{{Sort: core.SortAdded, Desc: q.Desc}}

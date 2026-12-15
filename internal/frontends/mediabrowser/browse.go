@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -966,6 +967,21 @@ func (i *instance) viewForRequestedTypes(r *http.Request, viewer *frontend.Viewe
 	return match, match != ""
 }
 
+// randomBrowseScope names one app's Random listing of a library, so its
+// pages share a shuffle seed: the device, the library and every query
+// parameter except paging.
+func randomBrowseScope(r *http.Request, parent string) string {
+	values := url.Values{}
+	for k, v := range r.URL.Query() {
+		switch strings.ToLower(k) {
+		case "startindex", "limit", "api_key", "x-emby-token", "enabletotalrecordcount":
+			continue
+		}
+		values[strings.ToLower(k)] = v
+	}
+	return "mediabrowser-random:" + device(r).ID + ":" + parent + "?" + values.Encode()
+}
+
 // sortByRandom reports whether the app asked for Jellyfin's Random order as
 // its first sort key.
 func sortByRandom(r *http.Request) bool {
@@ -1660,7 +1676,16 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 			pq.NoTotal = !queryBool(r, "EnableTotalRecordCount", true)
 			r = withBrowseMemo(r.WithContext(i.host.Experience.NoProviderWait(r.Context())))
 		}
-		random := sortByRandom(r) && q.Limit > 0 && q.Offset == 0
+		random := sortByRandom(r) && q.Limit > 0
+		if random && !i.pluginView(r, v, parent[0]) {
+			// Catalogue libraries shuffle the whole library in SQL. The
+			// scope keeps one seed while the app pages through it; a new
+			// first page draws a new one.
+			pq.Sort = frontend.SortRandom
+			r = r.WithContext(frontend.WithBrowseScope(r.Context(), randomBrowseScope(r, parent[0])))
+			random = false
+		}
+		random = random && q.Offset == 0
 		if random {
 			probe := q
 			probe.Sort, probe.Desc, probe.Limit = "", false, 1

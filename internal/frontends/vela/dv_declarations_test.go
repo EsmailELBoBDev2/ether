@@ -390,21 +390,25 @@ func TestVelaAppleDV7TrueHD(t *testing.T) {
 		hdr      []string
 		profiles []string
 		runtime  object
-		ownerOff bool
+		override *core.ClientCapabilityOverride
 		want     string
 	}{
-		{"local conversion", dv, both, original, false, "original"},
-		{"8.1 only", dv, []string{"8.1"}, original, false, "8.1"},
-		{"missing runtime", dv, both, nil, false, "8.1"},
-		{"no runtime or 8.1", dv, []string{"7"}, nil, false, "base"},
-		{"owner off", dv, both, original, true, "base"},
-		{"HDR10 display", []string{"hdr10"}, both, original, false, "base"},
-		{"empty declaration", dv, []string{}, original, false, "base"},
+		{"local conversion", dv, both, original, nil, "original"},
+		{"8.1 only", dv, []string{"8.1"}, original, nil, "8.1"},
+		{"missing runtime", dv, both, nil, nil, "8.1"},
+		{"no runtime or 8.1", dv, []string{"7"}, nil, nil, "base"},
+		{"owner off", dv, both, original, &core.ClientCapabilityOverride{DolbyVision: &off}, "base"},
+		{"owner excludes 7", dv, both, original, &core.ClientCapabilityOverride{DolbyVisionProfiles: []int{8}}, "base"},
+		{"owner allows 7", dv, both, original, &core.ClientCapabilityOverride{DolbyVisionProfiles: []int{7}}, "original"},
+		{"HDR10 display", []string{"hdr10"}, both, original, nil, "base"},
+		{"empty declaration", dv, []string{}, original, nil, "base"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newDVHarness()
-			if tc.ownerOff {
-				h.overrides = []core.ClientCapabilityOverride{{Force: true, Product: "Vela", DolbyVision: &off}}
+			if tc.override != nil {
+				override := *tc.override
+				override.Force, override.Product, override.ProductExact = true, "Vela", true
+				h.overrides = []core.ClientCapabilityOverride{override}
 			}
 			extra := map[string]any{"dolbyVisionProfiles": tc.profiles}
 			if tc.runtime != nil {
@@ -422,8 +426,9 @@ func TestVelaAppleDV7TrueHD(t *testing.T) {
 					t.Errorf("want original with TrueHD, got %s (%s), audio %s, DV conversion %v", d.Kind, d.Reason, d.AudioCodec, d.ConvertDolbyVision)
 				}
 			case "8.1", "base":
-				if !plan.HLS || !d.VideoCopy || d.ConvertDolbyVision != (tc.want == "8.1") || d.StripDolbyVision != (tc.want == "base") {
-					t.Errorf("want HLS with %s, got %s (%s), convert %v, strip %v", tc.want, d.Kind, d.Reason, d.ConvertDolbyVision, d.StripDolbyVision)
+				if !plan.HLS || !d.VideoCopy || d.AudioCopy || d.AudioCodec == "truehd" ||
+					d.ConvertDolbyVision != (tc.want == "8.1") || d.StripDolbyVision != (tc.want == "base") {
+					t.Errorf("want HLS with %s and converted audio, got %s (%s), audio %s, convert %v, strip %v", tc.want, d.Kind, d.Reason, d.AudioCodec, d.ConvertDolbyVision, d.StripDolbyVision)
 				}
 			}
 		})

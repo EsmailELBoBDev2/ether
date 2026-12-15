@@ -3,7 +3,6 @@ import {
   Badge,
   Button,
   EmptyState,
-  PagedTable,
   Table,
   TableBody,
   TableCell,
@@ -15,6 +14,7 @@ import { CheckCircle2, Pin as PinIcon, RefreshCw, Repeat, Route, XCircle } from 
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
+import { PagedTable } from "../../components/PagedTable";
 import { t, tn, tx } from "../../i18n";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import {
@@ -261,17 +261,14 @@ export function HistoryTab() {
 
   return (
     <>
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-3">
-        <Button
-          className="col-start-2 row-start-1"
-          variant="outline"
-          size="sm"
-          onClick={() => void state.reload()}
-        >
-          <RefreshCw size={14} /> {t("Refresh")}
-        </Button>
+      <div className="paged-table-toolbar grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-3">
+        <div className="paged-table-actions flex justify-end">
+          <Button variant="outline" size="sm" onClick={() => void state.reload()}>
+            <RefreshCw size={14} /> {t("Refresh")}
+          </Button>
+        </div>
         {state.error || !state.data ? (
-          <div className="col-span-2">
+          <div className="col-span-full">
             {state.error ? (
               <ErrorPanel error={state.error} onRetry={() => void state.reload()} />
             ) : (
@@ -293,10 +290,74 @@ export function HistoryTab() {
                   searchPlaceholder: t("Filter by title, profile or release…"),
                 })}
                 empty={<EmptyState icon={<Route />} title={t("No decisions yet")} />}
+                renderMobileRow={(h) => {
+                  const summary = decisionErrorSummary(h.error);
+                  const viewerChoice =
+                    h.chooser === "viewer" ? choiceLabel(h.chooser, h.chosenVersion) : null;
+                  const autoChoice = h.chooser === "auto" ? choiceLabel(h.chooser) : null;
+                  const secondary = [viewerChoice, summary || h.releaseName]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const capped = deviceCappedHeight(h);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setOpen(h)}
+                      className="block w-full min-w-0 space-y-2 px-3.5 py-3 text-left text-sm transition-colors hover:bg-surface-hover active:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                    >
+                      <div className="flex min-w-0 items-start justify-between gap-2.5">
+                        <span className="min-w-0 flex-1 break-words font-medium text-fg">
+                          {h.titleName}
+                        </span>
+                        <span className="shrink-0">{outcome(h)}</span>
+                      </div>
+                      {secondary ? (
+                        <p
+                          className={`break-words text-xs ${summary ? "text-danger" : "text-fg-muted"}${!viewerChoice && !summary ? " break-all font-mono" : ""}`}
+                        >
+                          {secondary}
+                        </p>
+                      ) : null}
+                      {h.playbackDevice ||
+                      (h.played && h.kept) ||
+                      autoChoice ||
+                      h.failover ||
+                      h.pinned ||
+                      h.profile ? (
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                          {h.profile ? <Badge variant="secondary">{h.profile}</Badge> : null}
+                          {h.screen ? (
+                            <Badge variant="outline">{screenLabel(h.screen)}</Badge>
+                          ) : null}
+                          {capped ? (
+                            <Badge variant="outline">
+                              {t("→ {resolution}", { resolution: heightLabel(capped) })}
+                            </Badge>
+                          ) : null}
+                          {h.played && h.kept ? (
+                            <Badge variant="secondary">{t("Kept")}</Badge>
+                          ) : null}
+                          {flags(h)}
+                          {h.playbackDevice ? (
+                            <span className="text-fg-muted">{h.playbackDevice}</span>
+                          ) : null}
+                          {autoChoice ? <span className="text-fg-muted">{autoChoice}</span> : null}
+                        </div>
+                      ) : null}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+                        <span className="tabular-nums">
+                          {tn(h.candidates, "{count} release", "{count} releases")}
+                        </span>
+                        <span title={formatDateTime(h.at)}>{relativeTime(h.at)}</span>
+                      </div>
+                    </button>
+                  );
+                }}
                 columns={[
                   {
                     key: "title",
                     header: t("Title"),
+                    mobileRole: "primary",
                     search: (h) =>
                       `${h.titleName} ${h.profile ?? ""} ${h.playbackDevice ?? ""} ${h.releaseName ?? ""} ${decisionErrorSummary(h.error)} ${h.error ?? ""}`,
                     sortValue: (h) => h.titleName,
@@ -325,6 +386,7 @@ export function HistoryTab() {
                   {
                     key: "outcome",
                     header: t("Outcome"),
+                    mobileRole: "badge",
                     cell: (h) => {
                       const choice = h.chooser === "auto" ? choiceLabel(h.chooser) : null;
                       return (
@@ -355,6 +417,7 @@ export function HistoryTab() {
                   {
                     key: "profile",
                     header: t("Profile"),
+                    mobileRole: "meta",
                     sortValue: (h) => h.profile ?? "",
                     cell: (h) => {
                       if (!h.profile) return "—";
@@ -382,6 +445,7 @@ export function HistoryTab() {
                   {
                     key: "candidates",
                     header: t("Releases"),
+                    mobileRole: "meta",
                     align: "right",
                     sortValue: (h) => h.candidates,
                     cell: (h) => <span className="tabular-nums">{h.candidates}</span>,
@@ -389,6 +453,7 @@ export function HistoryTab() {
                   {
                     key: "at",
                     header: t("When"),
+                    mobileRole: "meta",
                     sortValue: (h) => h.at,
                     cell: (h) => (
                       <span className="text-fg-muted" title={formatDateTime(h.at)}>
@@ -401,7 +466,7 @@ export function HistoryTab() {
               />
             </div>
             {key || state.data.total > rows.length ? (
-              <div className="col-span-2 space-y-2">
+              <div className="col-span-full space-y-2">
                 {key ? (
                   <p className="mr-auto max-w-2xl text-sm text-fg-muted">
                     {tx("Decisions for {title}.", {
@@ -409,7 +474,7 @@ export function HistoryTab() {
                     })}{" "}
                     <button
                       type="button"
-                      className="text-primary underline"
+                      className="text-primary underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                       onClick={() => setParams({})}
                     >
                       {t("Show every title")}
@@ -652,85 +717,157 @@ export function TraceDetail({
           />
         )
       ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t("Release")}</TableHead>
-              {!played && !trace.pluginKind ? (
-                <>
-                  <TableHead className="text-right">{t("Score")}</TableHead>
-                  <TableHead>{t("Health")}</TableHead>
-                </>
-              ) : null}
-              <TableHead>{t("Verdict")}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {cands.map((c: CandidateTrace, i) => (
-              <TableRow key={`${c.releaseId || c.name}-${i}`}>
-                <TableCell>
-                  <span className="block break-all font-mono text-xs text-fg">{c.name}</span>
-                  <span className="text-xs text-fg-muted">
-                    {c.indexer}
-                    {c.size ? ` · ${formatBytes(c.size)}` : ""}
-                    {c.fetchDuration
-                      ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
-                      : ""}
-                  </span>
-                  {c.pinned || c.customFormats?.length ? (
-                    <span className="mt-1 flex flex-wrap gap-1">
-                      {c.pinned ? <Badge variant="info">{t("Pinned")}</Badge> : null}
-                      {(c.customFormats ?? []).map((f) => (
-                        <Badge key={f.id} variant="outline">
-                          {f.name} {f.score > 0 ? `+${f.score}` : f.score}
-                        </Badge>
-                      ))}
-                    </span>
+        <>
+          <div className="hidden md:block">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("Release")}</TableHead>
+                  {!played && !trace.pluginKind ? (
+                    <>
+                      <TableHead className="text-right">{t("Score")}</TableHead>
+                      <TableHead>{t("Health")}</TableHead>
+                    </>
                   ) : null}
-                </TableCell>
-                {!played && !trace.pluginKind ? (
-                  <>
-                    <TableCell className="text-right tabular-nums">
-                      {c.rejected && !c.score ? "—" : c.score.toFixed(0)}
-                    </TableCell>
+                  <TableHead>{t("Verdict")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {cands.map((c: CandidateTrace, i) => (
+                  <TableRow key={`${c.releaseId || c.name}-${i}`}>
                     <TableCell>
-                      {c.healthChecked ? (
-                        c.healthy ? (
-                          <Badge variant="success">{t("Healthy")}</Badge>
-                        ) : (
-                          <Badge variant="destructive">{t("Failed")}</Badge>
-                        )
-                      ) : (
-                        <span className="text-xs text-fg-subtle">{t("Not checked")}</span>
-                      )}
-                      {c.healthDuration ? (
-                        <span className="block text-[11px] text-fg-subtle">
-                          {formatNanos(c.healthDuration)}
+                      <span className="block break-all font-mono text-xs text-fg">{c.name}</span>
+                      <span className="text-xs text-fg-muted">
+                        {c.indexer}
+                        {c.size ? ` · ${formatBytes(c.size)}` : ""}
+                        {c.fetchDuration
+                          ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
+                          : ""}
+                      </span>
+                      {c.pinned || c.customFormats?.length ? (
+                        <span className="mt-1 flex flex-wrap gap-1">
+                          {c.pinned ? <Badge variant="info">{t("Pinned")}</Badge> : null}
+                          {(c.customFormats ?? []).map((f) => (
+                            <Badge key={f.id} variant="outline">
+                              {f.name} {f.score > 0 ? `+${f.score}` : f.score}
+                            </Badge>
+                          ))}
                         </span>
                       ) : null}
                     </TableCell>
-                  </>
+                    {!played && !trace.pluginKind ? (
+                      <>
+                        <TableCell className="text-right tabular-nums">
+                          {c.rejected && !c.score ? "—" : c.score.toFixed(0)}
+                        </TableCell>
+                        <TableCell>
+                          {c.healthChecked ? (
+                            c.healthy ? (
+                              <Badge variant="success">{t("Healthy")}</Badge>
+                            ) : (
+                              <Badge variant="destructive">{t("Failed")}</Badge>
+                            )
+                          ) : (
+                            <span className="text-xs text-fg-subtle">{t("Not checked")}</span>
+                          )}
+                          {c.healthDuration ? (
+                            <span className="block text-[11px] text-fg-subtle">
+                              {formatNanos(c.healthDuration)}
+                            </span>
+                          ) : null}
+                        </TableCell>
+                      </>
+                    ) : null}
+                    <TableCell>
+                      {verdict(c, trace, played)}
+                      {c.reason ? (
+                        <span className="mt-1 block text-xs text-fg-muted">
+                          {releaseReasonLabel(c.reason)}
+                        </span>
+                      ) : null}
+                      {c.compatibilityReason ? (
+                        <span className="mt-1 block text-[11px] text-fg-subtle">
+                          {c.compatibilityReason}
+                        </span>
+                      ) : null}
+                      {c.route ? (
+                        <span className="mt-1 block text-[11px] text-fg-subtle">{c.route}</span>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <ul
+            aria-label={t("Releases")}
+            className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface md:hidden"
+          >
+            {cands.map((c: CandidateTrace, i) => (
+              <li key={`${c.releaseId || c.name}-${i}`} className="min-w-0 space-y-2 px-3.5 py-3">
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <span className="min-w-0 flex-1 break-all font-mono text-xs text-fg">
+                    {c.name}
+                  </span>
+                  <span className="shrink-0">{verdict(c, trace, played)}</span>
+                </div>
+                <p className="text-xs text-fg-muted">
+                  {c.indexer}
+                  {c.size ? ` · ${formatBytes(c.size)}` : ""}
+                  {c.fetchDuration
+                    ? ` · ${t("fetched in {duration}", { duration: formatNanos(c.fetchDuration) })}`
+                    : ""}
+                </p>
+                {c.pinned || c.customFormats?.length ? (
+                  <div className="flex flex-wrap gap-1">
+                    {c.pinned ? <Badge variant="info">{t("Pinned")}</Badge> : null}
+                    {(c.customFormats ?? []).map((f) => (
+                      <Badge key={f.id} variant="outline">
+                        {f.name} {f.score > 0 ? `+${f.score}` : f.score}
+                      </Badge>
+                    ))}
+                  </div>
                 ) : null}
-                <TableCell>
-                  {verdict(c, trace, played)}
-                  {c.reason ? (
-                    <span className="mt-1 block text-xs text-fg-muted">
-                      {releaseReasonLabel(c.reason)}
-                    </span>
-                  ) : null}
-                  {c.compatibilityReason ? (
-                    <span className="mt-1 block text-[11px] text-fg-subtle">
-                      {c.compatibilityReason}
-                    </span>
-                  ) : null}
-                  {c.route ? (
-                    <span className="mt-1 block text-[11px] text-fg-subtle">{c.route}</span>
-                  ) : null}
-                </TableCell>
-              </TableRow>
+                {!played && !trace.pluginKind ? (
+                  <dl className="space-y-1 text-xs">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="shrink-0 text-fg-muted">{t("Score")}</dt>
+                      <dd className="tabular-nums text-fg">
+                        {c.rejected && !c.score ? "—" : c.score.toFixed(0)}
+                      </dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="shrink-0 text-fg-muted">{t("Health")}</dt>
+                      <dd className="flex flex-wrap items-center justify-end gap-1.5">
+                        {c.healthChecked ? (
+                          c.healthy ? (
+                            <Badge variant="success">{t("Healthy")}</Badge>
+                          ) : (
+                            <Badge variant="destructive">{t("Failed")}</Badge>
+                          )
+                        ) : (
+                          <span className="text-fg-subtle">{t("Not checked")}</span>
+                        )}
+                        {c.healthDuration ? (
+                          <span className="text-[11px] text-fg-subtle">
+                            {formatNanos(c.healthDuration)}
+                          </span>
+                        ) : null}
+                      </dd>
+                    </div>
+                  </dl>
+                ) : null}
+                {c.reason ? (
+                  <p className="text-xs text-fg-muted">{releaseReasonLabel(c.reason)}</p>
+                ) : null}
+                {c.compatibilityReason ? (
+                  <p className="text-[11px] text-fg-subtle">{c.compatibilityReason}</p>
+                ) : null}
+                {c.route ? <p className="text-[11px] text-fg-subtle">{c.route}</p> : null}
+              </li>
             ))}
-          </TableBody>
-        </Table>
+          </ul>
+        </>
       )}
       {trace.omitted ? (
         <p className="text-xs text-fg-muted">

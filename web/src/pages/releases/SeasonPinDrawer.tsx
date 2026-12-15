@@ -179,7 +179,11 @@ export function SeasonPinDrawer({
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-end gap-3">
-          <Field label={t("Quality profile")} htmlFor={`${id}-profile`} className="min-w-48 flex-1">
+          <Field
+            label={t("Quality profile")}
+            htmlFor={`${id}-profile`}
+            className="min-w-0 flex-1 basis-48"
+          >
             <Select
               id={`${id}-profile`}
               aria-label={t("Quality profile")}

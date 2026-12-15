@@ -19,14 +19,16 @@ type RowInteractionPolicy struct {
 	ScopeLibrary         func(context.Context, *core.User, string) context.Context
 	Visibility           Visibility
 	Get                  func(context.Context, core.RatingKey) (*core.Title, error)
-	AllowEntry           func(context.Context, *core.User, string, string) bool
-	CollectionMembers    func(context.Context, *core.User, core.RatingKey, []core.NeutralEntryRef) bool
-	Collections          core.Collections
-	ChannelPermissions   func(context.Context, *core.User, []string) (map[string]bool, error)
-	PlaylistExistsBatch  func(context.Context, int64, []core.RatingKey) (map[core.RatingKey]bool, error)
-	Impression           func(*core.User, core.NeutralImpression)
-	EntryImpression      func(*core.User, core.NeutralImpression, core.NeutralEntryRef)
-	DetailOpen           func(context.Context, *core.User, *core.Title)
+	// GetMany supplies the same stored catalogue shows used by AllowEntry.
+	GetMany             func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
+	AllowEntry          func(context.Context, *core.User, string, string) bool
+	CollectionMembers   func(context.Context, *core.User, core.RatingKey, []core.NeutralEntryRef) bool
+	Collections         core.Collections
+	ChannelPermissions  func(context.Context, *core.User, []string) (map[string]bool, error)
+	PlaylistExistsBatch func(context.Context, int64, []core.RatingKey) (map[core.RatingKey]bool, error)
+	Impression          func(*core.User, core.NeutralImpression)
+	EntryImpression     func(*core.User, core.NeutralImpression, core.NeutralEntryRef)
+	DetailOpen          func(context.Context, *core.User, *core.Title)
 }
 
 func (p RowInteractionPolicy) libraries() []Library {
@@ -77,6 +79,7 @@ type rowInteractionPrefetch struct {
 	channels     map[string]bool
 	playlists    map[core.RatingKey]bool
 	checkedPls   map[core.RatingKey]bool
+	libraryShows map[string]map[core.RatingKey]bool
 }
 
 // PrepareBatch runs at the start of one fenced IssueBatch pass to batch
@@ -89,6 +92,7 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 	seenImp := map[*core.NeutralImpression]bool{}
 	var colKeys, plKeys, cardKeys []core.RatingKey
 	var channelIDs []string
+	showsByView := map[string]map[core.RatingKey]bool{}
 	checkedCols := map[core.RatingKey]bool{}
 	want := map[core.RatingKey][]core.RatingKey{}
 	checkedPls := map[core.RatingKey]bool{}
@@ -114,6 +118,15 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 		}
 		for _, entry := range imp.Entries {
 			switch frontend.RowEntryKind(entry.Kind) {
+			case frontend.RowEntryTitle:
+				if p.GetMany != nil && p.Visibility.TitleScope == nil && imp.Placement == string(frontend.PlacementLibrary) && !entry.Watchlist {
+					if key, err := core.ParseRatingKey(entry.ID); err == nil && key.Kind() == core.KindShow && !key.Allocated() {
+						if showsByView[imp.ViewID] == nil {
+							showsByView[imp.ViewID] = map[core.RatingKey]bool{}
+						}
+						showsByView[imp.ViewID][key] = true
+					}
+				}
 			case frontend.RowEntryCollection:
 				if k, err := core.ParseRatingKey(entry.ID); err == nil {
 					cardKeys = append(cardKeys, k)
@@ -129,6 +142,16 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 		}
 	}
 	pf := rowInteractionPrefetch{viewer: u}
+	if len(showsByView) != 0 {
+		pf.libraryShows = make(map[string]map[core.RatingKey]bool, len(showsByView))
+		for view, showKeys := range showsByView {
+			id, err := strconv.Atoi(view)
+			if err != nil || !SectionAllowed(u, id) {
+				continue
+			}
+			pf.libraryShows[view] = p.prepareLibraryShows(ctx, u, view, showKeys)
+		}
+	}
 	if p.ChannelPermissions != nil && len(channelIDs) > 0 {
 		pf.channels, _ = p.ChannelPermissions(ctx, u, channelIDs)
 	}
@@ -156,10 +179,41 @@ func (p RowInteractionPolicy) PrepareBatch(ctx context.Context, u *core.User, su
 			pf.checkedPls = checkedPls
 		}
 	}
-	if pf.checkedCols == nil && pf.checkedPls == nil && pf.channels == nil && !pf.cardsChecked {
+	if pf.checkedCols == nil && pf.checkedPls == nil && pf.channels == nil && !pf.cardsChecked && len(pf.libraryShows) == 0 {
 		return ctx
 	}
 	return context.WithValue(ctx, rowInteractionPrefetchKey{}, pf)
+}
+
+// Issuing a page's receipts still applies the current visibility policy.
+// Batch availability for canonical shows from the same library, since an
+// aired-episode check for each show would repeat a query per card.
+func (p RowInteractionPolicy) prepareLibraryShows(ctx context.Context, u *core.User, view string, keys map[core.RatingKey]bool) map[core.RatingKey]bool {
+	ctx = core.WithCatalogViewer(ctx, u)
+	if p.ScopeLibrary != nil {
+		ctx = p.ScopeLibrary(ctx, u, view)
+	}
+	list := make([]core.RatingKey, 0, len(keys))
+	for key := range keys {
+		list = append(list, key)
+	}
+	titles, err := p.GetMany(ctx, list)
+	if err != nil {
+		return nil
+	}
+	var eligible []core.Title
+	result := make(map[core.RatingKey]bool, len(titles))
+	for _, key := range list {
+		t, ok := titles[key]
+		if ok && t.Key == key && t.Type == core.TypeShow && t.ShowKey == 0 && p.Visibility.Playable(ctx, u, &t) {
+			eligible = append(eligible, t)
+			result[key] = false
+		}
+	}
+	for _, t := range p.Visibility.Available(ctx, u, eligible) {
+		result[t.Key] = true
+	}
+	return result
 }
 
 func (p RowInteractionPolicy) allowedImpression(ctx context.Context, u *core.User, imp *core.NeutralImpression) bool {
@@ -255,6 +309,17 @@ func (p RowInteractionPolicy) allowedImpression(ctx context.Context, u *core.Use
 		}
 		if hasPF {
 			switch frontend.RowEntryKind(entry.Kind) {
+			case frontend.RowEntryTitle:
+				if imp.Placement == string(frontend.PlacementLibrary) {
+					if k, err := core.ParseRatingKey(entry.ID); err == nil {
+						if allowed, checked := pf.libraryShows[imp.ViewID][k]; checked {
+							if !allowed {
+								return false
+							}
+							continue
+						}
+					}
+				}
 			case frontend.RowEntryLiveChannel:
 				if pf.channels != nil {
 					if !pf.channels[entry.ID] {

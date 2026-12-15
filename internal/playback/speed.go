@@ -555,6 +555,12 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 	if hasHLS && m.checkEncoderSpeed(s, g, hls, time.Now()) {
 		return // encoder-bound output is not evidence against the provider
 	}
+	if retry, ok := g.src.(core.DirectPlayRetrier); ok && retry.RetryDirectPlay() && !hasHLS && decision == core.DecisionDirectPlay {
+		// Byte-range players do not renegotiate when delivery slows. Keep
+		// their representation intact; bitrate adaptation belongs to an
+		// actual HLS/DASH session, where SwapInput can restart the muxer.
+		return
+	}
 	sourceRate := evidence.sourceRate()
 	linkLimit := directLinkLimit(media, sourceRate, evidence.clientBps)
 	if repeated && ((hasHLS && replacementAllowed) ||
@@ -574,12 +580,6 @@ func (m *Manager) checkSpeed(s *session, now time.Time) {
 		return
 	}
 	if downs+misses >= m.opts.MaxDownFailovers {
-		return
-	}
-	if retry, ok := g.src.(core.DirectPlayRetrier); ok && retry.RetryDirectPlay() && !hasHLS && decision == core.DecisionDirectPlay && sourceRate <= 0 {
-		// Byte-range players do not renegotiate when delivery slows. Keep
-		// their representation intact; bitrate adaptation belongs to an
-		// actual HLS/DASH session, where SwapInput can restart the muxer.
 		return
 	}
 	if !hasHLS && decision == core.DecisionDirectPlay && !s.canRestartDirectPlay() {

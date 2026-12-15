@@ -102,7 +102,7 @@ func (m *Manager) maintainReserve(s *session, position time.Duration, state stri
 		return
 	}
 	g := s.current()
-	if g == nil {
+	if g == nil || g.src == nil {
 		return
 	}
 	maxBytes := int64(256 << 20)

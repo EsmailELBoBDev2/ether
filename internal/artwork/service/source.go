@@ -517,7 +517,7 @@ func (a Source) entries(ctx context.Context, req frontend.ArtworkRequest) ([]fro
 			continue
 		}
 		if (err != nil || path == "") && !generated {
-			if p, ok := a.generatedPoster(title, virtualSeason, item.kind); ok {
+			if p, ok := a.generatedPoster(ctx, title, virtualSeason, item.kind); ok {
 				add(item.kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
 			}
 			continue
@@ -664,7 +664,7 @@ func (a Source) personalEntries(ctx context.Context, req frontend.ArtworkRequest
 		if a.LandscapeThumb && item.kind == frontend.ImageThumb {
 			continue
 		}
-		if p, ok := a.generatedPoster(title, nil, item.kind); ok {
+		if p, ok := a.generatedPoster(ctx, title, nil, item.kind); ok {
 			add(item.kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
 		}
 	}
@@ -865,7 +865,7 @@ func (a Source) pluginEntries(ctx context.Context, req frontend.ArtworkRequest) 
 		}
 	}
 	for _, kind := range deferredGenerated {
-		if p, ok := a.generatedPoster(title, nil, kind); ok {
+		if p, ok := a.generatedPoster(ctx, title, nil, kind); ok {
 			add(kind, "generated\x00"+p.Stamp(), frontendArtworkEntry{generated: &p})
 		}
 	}
@@ -1167,8 +1167,8 @@ func (a Source) List(ctx context.Context, req frontend.ArtworkRequest) ([]fronte
 
 var _ frontend.Artwork = Source{}
 
-func (a Source) generatedPoster(t, virtualSeason *core.Title, kind string) (artwork.TitlePoster, bool) {
-	if a.Generated == nil || virtualSeason != nil || (kind != frontend.ImagePoster && kind != frontend.ImageThumb) {
+func (a Source) generatedPoster(ctx context.Context, t, virtualSeason *core.Title, kind string) (artwork.TitlePoster, bool) {
+	if a.Generated == nil || frontend.GeneratedArtworkSuppressed(ctx) || virtualSeason != nil || (kind != frontend.ImagePoster && kind != frontend.ImageThumb) {
 		return artwork.TitlePoster{}, false
 	}
 	return artwork.ForTitle(t)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/HugoSmits86/nativewebp"
 
+	"github.com/braedonsaunders/ether/internal/artwork"
 	artworkservice "github.com/braedonsaunders/ether/internal/artwork/service"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -537,5 +538,241 @@ func TestPlexMusicAlbumArtworkFallbackOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPlexMusicArtistPrefersTopAlbumCoverBeforeSquarePlaceholder(t *testing.T) {
+	const (
+		topAlbumURL = "https://covers.example.test/top-album.png"
+		lowAlbumURL = "https://covers.example.test/low-album.png"
+	)
+	topColor := color.RGBA{R: 210, G: 40, B: 40, A: 255}
+	lowColor := color.RGBA{R: 40, G: 80, B: 220, A: 255}
+	pngByURL := map[string][]byte{
+		topAlbumURL: solidPNGBytes(t, topColor),
+		lowAlbumURL: solidPNGBytes(t, lowColor),
+	}
+
+	artistWithAlbums := core.Title{
+		Key:        core.PluginKey(701),
+		LibraryID:  7,
+		Type:       core.TypeShow,
+		Title:      "Artist With Albums",
+		Year:       2026,
+		KindLevel:  "artist",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleArtist,
+	}
+	albumLow := core.Title{
+		Key:        core.PluginKey(702),
+		LibraryID:  7,
+		Type:       core.TypeSeason,
+		Title:      "Early Demo",
+		ShowKey:    artistWithAlbums.Key,
+		KindLevel:  "album",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleAlbum,
+		Popularity: 10,
+		PosterPath: lowAlbumURL,
+	}
+	albumTop := core.Title{
+		Key:        core.PluginKey(703),
+		LibraryID:  7,
+		Type:       core.TypeSeason,
+		Title:      "Breakout LP",
+		ShowKey:    artistWithAlbums.Key,
+		KindLevel:  "album",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleAlbum,
+		Popularity: 95,
+		PosterPath: topAlbumURL,
+	}
+	artistNoArt := core.Title{
+		Key:        core.PluginKey(704),
+		LibraryID:  7,
+		Type:       core.TypeShow,
+		Title:      "Nameless Echo",
+		Year:       2026,
+		KindLevel:  "artist",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleArtist,
+	}
+	albumNoArt := core.Title{
+		Key:        core.PluginKey(705),
+		LibraryID:  7,
+		Type:       core.TypeSeason,
+		Title:      "Blank Sleeve",
+		Year:       2025,
+		ShowKey:    artistNoArt.Key,
+		KindLevel:  "album",
+		MediaClass: core.MediaClassMusic,
+		MediaRole:  core.MediaRoleAlbum,
+	}
+
+	exp := &musicAlbumFallbackExperience{
+		kindExperience: newKindExperience(),
+		items: map[core.RatingKey]core.Title{
+			artistWithAlbums.Key: artistWithAlbums,
+			albumLow.Key:         albumLow,
+			albumTop.Key:         albumTop,
+			artistNoArt.Key:      artistNoArt,
+			albumNoArt.Key:       albumNoArt,
+		},
+		children: map[core.RatingKey][]core.Title{
+			artistWithAlbums.Key: {albumLow, albumTop},
+			artistNoArt.Key:      {albumNoArt},
+		},
+	}
+
+	renderer := artwork.NewRenderer(nil, "", nil)
+	art := artworkservice.Source{
+		Generated: renderer,
+		PluginItem: func(_ context.Context, _ *core.User, _ core.Device, k core.RatingKey) (*core.Title, []frontend.Image, error) {
+			item, ok := exp.items[k]
+			if !ok {
+				return nil, nil, core.ErrNotFound
+			}
+			var imgs []frontend.Image
+			if item.PosterPath != "" {
+				imgs = append(imgs, frontend.Image{Kind: frontend.ImagePoster, Path: item.PosterPath})
+			}
+			return &item, imgs, nil
+		},
+		PluginArtworkURL: func(_ context.Context, lib core.LibraryID, rawURL string) ([]byte, string, error) {
+			if lib != 7 {
+				return nil, "", core.ErrNotFound
+			}
+			if data, ok := pngByURL[rawURL]; ok {
+				return data, "image/png", nil
+			}
+			return nil, "", core.ErrNotFound
+		},
+	}
+
+	f := newFixture(func(d *testServerDeps) {
+		d.Experience = exp
+		d.Host.Artwork = art
+	})
+	f.srv.setGeneratedPosters(renderer)
+	t.Cleanup(func() { _ = f.srv.Close() })
+
+	// 1. Artist without own art serves their top album's real cover instead of a generated placeholder.
+	rec := f.get(t, "/library/metadata/"+artistWithAlbums.Key.String()+"/thumb/1", "X-Plex-Product", "Plex Web")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("artist with top album cover: status=%d, want 200", rec.Code)
+	}
+	got := decodedPixelColor(t, rec.Body.Bytes())
+	if dr, dg, db := int(got.R)-int(topColor.R), int(got.G)-int(topColor.G), int(got.B)-int(topColor.B); dr < -15 || dr > 15 || dg < -15 || dg > 15 || db < -15 || db > 15 {
+		t.Fatalf("artist cover pixel=%+v, want top album cover near %+v (not placeholder or lower-ranked album)", got, topColor)
+	}
+
+	// 2. Artist with no real art anywhere falls back to a square ARTIST placeholder.
+	rec = f.get(t, "/library/metadata/"+artistNoArt.Key.String()+"/thumb/1", "X-Plex-Product", "Plex Web")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("artist without any art: status=%d, want 200 square placeholder", rec.Code)
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil || format != "jpeg" || cfg.Width <= 0 || cfg.Width != cfg.Height {
+		t.Fatalf("artist placeholder: format=%q size=%dx%d err=%v, want square JPEG", format, cfg.Width, cfg.Height, err)
+	}
+
+	// 3. Album with no real art anywhere falls back to a square ALBUM placeholder.
+	rec = f.get(t, "/library/metadata/"+albumNoArt.Key.String()+"/thumb/1", "X-Plex-Product", "Plex Web")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("album without any art: status=%d, want 200 square placeholder", rec.Code)
+	}
+	cfg, format, err = image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil || format != "jpeg" || cfg.Width <= 0 || cfg.Width != cfg.Height {
+		t.Fatalf("album placeholder: format=%q size=%dx%d err=%v, want square JPEG", format, cfg.Width, cfg.Height, err)
+	}
+}
+
+func TestPlexMusicSectionMetaIncludesArtistsAlbumsTracksPicker(t *testing.T) {
+	f := newFixture(func(d *testServerDeps) {
+		d.Experience = newKindExperience()
+	})
+	t.Cleanup(func() { _ = f.srv.Close() })
+
+	type metaTypeRow struct {
+		Key    string `json:"key"`
+		Type   string `json:"type"`
+		Title  string `json:"title"`
+		Active bool   `json:"active"`
+		Filter []struct {
+			Key string `json:"key"`
+		} `json:"Filter"`
+		Sort []struct {
+			Key               string `json:"key"`
+			FirstCharacterKey string `json:"firstCharacterKey"`
+		} `json:"Sort"`
+	}
+
+	assertTypes := func(t *testing.T, rows []metaTypeRow, wantActive string) {
+		t.Helper()
+		want := []struct{ typ, title, num string }{
+			{"artist", "Artists", "8"},
+			{"album", "Albums", "9"},
+			{"track", "Tracks", "10"},
+		}
+		if len(rows) != len(want) {
+			t.Fatalf("Meta.Type count = %d, want %d: %+v", len(rows), len(want), rows)
+		}
+		for i, w := range want {
+			r := rows[i]
+			wantKey := "/library/sections/7/all?type=" + w.num
+			if r.Type != w.typ || r.Title != w.title || r.Key != wantKey {
+				t.Fatalf("Type[%d] = (%q, %q, %q), want (%q, %q, %q)", i, r.Type, r.Title, r.Key, w.typ, w.title, wantKey)
+			}
+			if r.Active != (w.typ == wantActive) {
+				t.Fatalf("Type[%d] (%s) Active = %v, want %v", i, r.Type, r.Active, w.typ == wantActive)
+			}
+			if len(r.Filter) == 0 || !strings.HasSuffix(r.Filter[0].Key, "?type="+w.num) {
+				t.Fatalf("Type[%d] (%s) Filter[0].Key = %v, want ?type=%s suffix", i, r.Type, r.Filter, w.num)
+			}
+			if len(r.Sort) == 0 || r.Sort[0].FirstCharacterKey != "/library/sections/7/firstCharacter?type="+w.num {
+				t.Fatalf("Type[%d] (%s) FirstCharacterKey = %q, want ?type=%s", i, r.Type, r.Sort[0].FirstCharacterKey, w.num)
+			}
+		}
+	}
+
+	// 1. /library/sections/7?includeDetails=1 exposes Artists/Albums/Tracks at the root.
+	rec := f.get(t, "/library/sections/7?includeDetails=1&includeAdvanced=1", jsonAccept...)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("includeDetails status=%d", rec.Code)
+	}
+	var details struct {
+		MediaContainer struct {
+			Type []metaTypeRow `json:"Type"`
+		} `json:"MediaContainer"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &details); err != nil {
+		t.Fatal(err)
+	}
+	assertTypes(t, details.MediaContainer.Type, "artist")
+
+	// 2. /library/sections/7/all?type={8,9,10}&includeMeta=1 exposes all three types with the requested type active.
+	for _, tc := range []struct{ param, active string }{
+		{"8", "artist"},
+		{"9", "album"},
+		{"10", "track"},
+	} {
+		rec = f.get(t, "/library/sections/7/all?type="+tc.param+"&includeMeta=1", jsonAccept...)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("all?type=%s status=%d", tc.param, rec.Code)
+		}
+		var browse struct {
+			MediaContainer struct {
+				Meta *struct {
+					Type []metaTypeRow `json:"Type"`
+				} `json:"Meta"`
+			} `json:"MediaContainer"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &browse); err != nil {
+			t.Fatal(err)
+		}
+		if browse.MediaContainer.Meta == nil {
+			t.Fatalf("all?type=%s missing Meta", tc.param)
+		}
+		assertTypes(t, browse.MediaContainer.Meta.Type, tc.active)
 	}
 }

@@ -560,16 +560,19 @@ func (s *Server) servePluginItemImage(w http.ResponseWriter, r *http.Request, t 
 		if s.serveGeneratedPoster(w, r, key, element, width, catalog) {
 			return
 		}
+		w.Header().Set("Cache-Control", "private, no-store")
 		writeHTTPError(w, http.StatusNotFound)
 		return
 	}
 	if strings.HasPrefix(rawURL, "https://") || strings.HasPrefix(rawURL, "http://") {
 		if s.channelLogos == nil {
+			w.Header().Set("Cache-Control", "private, no-store")
 			writeHTTPError(w, http.StatusBadGateway)
 			return
 		}
 		data, ct, err := s.channelLogos.GetUntrustedURL(r.Context(), rawURL)
 		if err != nil || len(data) == 0 {
+			w.Header().Set("Cache-Control", "private, no-store")
 			writeHTTPError(w, http.StatusBadGateway)
 			return
 		}

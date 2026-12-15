@@ -65,3 +65,25 @@ func TestProjectExtractsMusicBrainzCoverIDs(t *testing.T) {
 		t.Fatalf("expected invalid MBIDs to be ignored, got (%q, %q, %v)", invalid.ReleaseGroupMBID, invalid.ReleaseMBID, invalid.CoverArtArchiveURLs())
 	}
 }
+
+func TestProjectAcceptsLegacyMusicCoverArtRoles(t *testing.T) {
+	decl := plugins.MediaKindMeta{
+		Key:   "music",
+		Label: "Music",
+		Media: string(core.MediaClassMusic),
+		Levels: []plugins.KindLevel{
+			{Key: "album", Label: "Album", Container: true, Role: string(core.MediaRoleAlbum)},
+		},
+	}
+	for _, role := range []string{"cover", "front", "square", "COVER"} {
+		const coverURL = "https://covers.example.test/album.jpg"
+		got := Project(core.KindItem{
+			Level: "album",
+			Title: "Legacy Cover Album",
+			Art:   []core.KindArtRef{{Role: role, URL: coverURL}},
+		}, decl, core.Presentations{})
+		if got.PosterPath != coverURL {
+			t.Fatalf("role %q: PosterPath = %q, want %q", role, got.PosterPath, coverURL)
+		}
+	}
+}

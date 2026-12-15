@@ -228,8 +228,8 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 			if u == "" {
 				continue
 			}
-			switch a.Role {
-			case "", "poster":
+			switch strings.ToLower(strings.TrimSpace(a.Role)) {
+			case "", "poster", "cover", "front", "square":
 				if t.PosterPath == "" {
 					t.PosterPath = u
 				}

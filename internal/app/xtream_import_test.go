@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend/compactids"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -104,6 +107,110 @@ func TestPostgresConcurrentXtreamIDImports(t *testing.T) {
 	for key, before := range existing {
 		if after := readID(key); after != before {
 			t.Errorf("title %v changed Xtream ID from %d to %d", key, before, after)
+		}
+	}
+}
+
+func TestPostgresCompactBatchDuringXtreamImport(t *testing.T) {
+	dsn := os.Getenv(store.TestPostgresEnv)
+	if dsn == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	db, err := store.OpenTestPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	c, err := catalog.New(db, nil, config.Catalog{}, nil, catalog.WithStartupContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := compactids.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pause the importer after it inserts the mapping and before it commits.
+	// The batch misses the uncommitted row during lookup and must wait at INSERT.
+	_, err = db.ExecContext(ctx, `CREATE FUNCTION pause_xtream_publish() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM pg_advisory_xact_lock(hashtext(current_schema()), hashtext('xtream publish test'));
+ RETURN NULL;
+END $$;
+CREATE TRIGGER pause_xtream_publish AFTER INSERT ON frontend_compact_ids
+ FOR EACH STATEMENT EXECUTE FUNCTION pause_xtream_publish();`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback()
+	if _, err := gate.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext(current_schema()), hashtext('xtream publish test'))`); err != nil {
+		t.Fatal(err)
+	}
+	var gatePID int
+	if err := gate.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID); err != nil {
+		t.Fatal(err)
+	}
+	waitForBlockedBackend := func(blocker int) (int, string) {
+		t.Helper()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("no backend waiting on PID %d: %v", blocker, ctx.Err())
+			case <-ticker.C:
+				var pid int
+				var query string
+				err := db.QueryRowContext(ctx, `SELECT pid, query FROM pg_stat_activity
+ WHERE ?::integer = ANY(pg_blocking_pids(pid)) LIMIT 1`, blocker).Scan(&pid, &query)
+				if err == sql.ErrNoRows {
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pid, query
+			}
+		}
+	}
+
+	title := core.Title{Key: core.MovieKey(1), Type: core.TypeMovie, IDs: core.IDs{TMDB: 1}, Title: "Imported movie"}
+	refs := []string{title.Key.String(), core.MovieKey(2).String()}
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	var importErr, batchErr error
+	var batch map[string]int32
+	wg.Go(func() { importErr = c.UpsertDetailedTitles(ctx, []core.Title{title}) })
+	importPID, _ := waitForBlockedBackend(gatePID)
+	wg.Go(func() { batch, batchErr = ids.CompactBatch(ctx, "xtream", "item", refs) })
+	_, query := waitForBlockedBackend(importPID)
+	if !strings.HasPrefix(query, "INSERT INTO frontend_compact_ids") {
+		t.Fatalf("batch blocked before inserting mappings: %s", query)
+	}
+	if err := gate.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if importErr != nil || batchErr != nil {
+		t.Fatalf("import error = %v, batch error = %v", importErr, batchErr)
+	}
+	if len(batch) != len(refs) || batch[refs[0]] == batch[refs[1]] {
+		t.Fatalf("batch returned invalid mappings: %v", batch)
+	}
+	for _, ref := range refs {
+		id := batch[ref]
+		resolved, err := ids.Resolve(ctx, "xtream", "item", id)
+		if err != nil || resolved != ref {
+			t.Errorf("ID %d for %s resolved to %q: %v", id, ref, resolved, err)
 		}
 	}
 }

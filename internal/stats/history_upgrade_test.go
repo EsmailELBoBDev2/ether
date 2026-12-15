@@ -61,13 +61,25 @@ func TestHistoryRepairsBetaPartialIndexes(t *testing.T) {
 	// and migration IDs that v0.4.1 used for the older predicate.
 	const betaPredicate = `(attempt_ms IS NULL AND ((pictured=1 OR bytes>0) OR (watched_ms>0 OR completed=1) OR ((start_failed=1 AND pictured=0 AND NOT (substr(client_protocol,1,7)='plugin:' AND bytes>0)) OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0 AND NOT (substr(client_protocol,1,7)='plugin:' AND bytes>0))) OR error<>''))`
 	exec(`DELETE FROM schema_migrations WHERE component='stats' AND version=39`)
-	for _, index := range []struct{ name, keys string }{
-		{"stats_history_totals_by_start", "started,user_id,watched_ms,completed"},
-		{"stats_history_totals_by_viewer", "user_id,started,watched_ms,completed"},
-		{"stats_history_search_viewer", "username,started DESC,user_id,watched_ms,completed"},
-	} {
-		exec(`DROP INDEX ` + index.name)
-		exec(`CREATE INDEX ` + index.name + ` ON stats_plays(` + index.keys + `) WHERE ` + betaPredicate)
+	names := []string{"stats_history_totals_by_start", "stats_history_totals_by_viewer"}
+	for _, dim := range historyDimensions {
+		names = append(names, "stats_history_search_"+dim.name)
+	}
+	indexSQL := func(name string) string {
+		t.Helper()
+		var definition string
+		if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='index' AND name=?`, name).Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		return definition
+	}
+	for _, name := range names {
+		betaSQL := strings.Replace(indexSQL(name), historyRecorded, betaPredicate, 1)
+		if !strings.Contains(betaSQL, betaPredicate) {
+			t.Fatalf("%s has no recorded History predicate", name)
+		}
+		exec(`DROP INDEX ` + name)
+		exec(betaSQL)
 	}
 	assertHistoryPlannerError := func(predicate string) {
 		t.Helper()
@@ -83,9 +95,18 @@ func TestHistoryRepairsBetaPartialIndexes(t *testing.T) {
 	exec(`DROP INDEX stats_history_totals_by_viewer`)
 	exec(`CREATE INDEX stats_history_totals_by_viewer ON stats_plays(user_id,started,watched_ms,completed) WHERE ` + historyRecorded)
 	assertHistoryPlannerError(betaPredicate)
+	// Leave all six indexes in the beta.1 state for the migration check.
+	definition := indexSQL("stats_history_totals_by_viewer")
+	exec(`DROP INDEX stats_history_totals_by_viewer`)
+	exec(strings.Replace(definition, historyRecorded, betaPredicate, 1))
 
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range names {
+		if !strings.HasSuffix(indexSQL(name), " WHERE "+historyRecorded) {
+			t.Errorf("%s still has the wrong predicate after migration 39", name)
+		}
 	}
 	// SQLite allows legacy values that cannot be decoded into the Go record.
 	exec(`UPDATE stats_plays SET rating_key='invalid' WHERE id='play-3639'`)
@@ -137,5 +158,19 @@ func TestHistoryRepairsBetaPartialIndexes(t *testing.T) {
 	read("/history?include=year-range", &span)
 	if span.OldestYear != 2026 || span.CurrentYear != 2026 {
 		t.Fatalf("year range = %+v", span)
+	}
+}
+
+// Installed databases keep their original partial indexes. Changing either
+// predicate requires a new migration to rebuild its indexes.
+func TestHistoryRecordedMatchesInstalledIndexes(t *testing.T) {
+	const installedRecorded = `(attempt_ms IS NULL AND ((pictured=1 OR bytes>0) OR (watched_ms>0 OR completed=1) OR ` +
+		`((start_failed=1 AND pictured=0) OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0)) OR error<>''))`
+	if historyRecorded != installedRecorded {
+		t.Fatalf("historyRecorded changed without rebuilding its indexes (last rebuilt by stats migration 39):\n got %s\nwant %s", historyRecorded, installedRecorded)
+	}
+	const installedRefused = `(attempt_ms IS NOT NULL AND id LIKE 'refusal-%')`
+	if historyRefused != installedRefused {
+		t.Fatalf("historyRefused changed without rebuilding its indexes:\n got %s\nwant %s", historyRefused, installedRefused)
 	}
 }

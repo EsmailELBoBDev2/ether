@@ -1,6 +1,7 @@
 package sessions
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -173,8 +174,11 @@ func TestVelaExplicitStartupFailures(t *testing.T) {
 				{Type: "audio", Codec: "aac", Index: 1, Channels: 2},
 			}}
 			playback := &qualityFixturePlayback{
-				consumerHLSPlayback: &consumerHLSPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 2}},
-				info:                info,
+				consumerHLSPlayback: &consumerHLSPlayback{
+					fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 2},
+					source:       &revisionSource{Reader: bytes.NewReader(make([]byte, 1024)), id: "local:vela", name: "sample.mp4", size: 1024},
+				},
+				info: info,
 			}
 			encoder := &fakeMediaTranscoder{sessions: map[string]*fakeMediaSession{}}
 			active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }

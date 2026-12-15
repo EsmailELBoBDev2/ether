@@ -25,6 +25,11 @@ const (
 type OutboxOptions[K comparable, V any] struct {
 	// Name identifies the outbox in logs and status ("watch progress").
 	Name string
+	// SQLiteDB enables admission before Apply can check out a connection.
+	// For a queue that takes an ordering lock before calling another outbox,
+	// set this on the inner database-writing outbox.
+	SQLiteDB   *sql.DB
+	writeSlots chan struct{}
 	// Apply performs one write. It must be safe to run again for the same
 	// key (a write whose outcome was lost to a timeout is retried).
 	Apply func(ctx context.Context, key K, v V) error
@@ -92,26 +97,33 @@ type Outbox[K comparable, V any] struct {
 	closeErr  error
 }
 
-// outboxWriters bounds how many outbox writes are at the database at once.
-// A write queued at the SQLite write gate keeps a pool connection while it
-// waits: behind a long catalogue chunk, dozens of outbox writes held most of
-// the pool and the reads beside them (artwork, search) waited for seconds.
-// The others wait here, without a connection, inside the same timeout, and
-// a write that times out here is contention like one at the gate.
-var outboxWriters = make(chan struct{}, 4)
+// SQLite writers can hold a pool connection while waiting at the write gate.
+// Queue outbox attempts here first, inside their existing write timeout.
+var sqliteOutboxWriters = make(chan struct{}, 4)
+
+type outboxSlotKey struct{}
 
 func (ob *Outbox[K, V]) apply(ctx context.Context, key K, v V) error {
-	select {
-	case outboxWriters <- struct{}{}:
-	default:
-		select {
-		case outboxWriters <- struct{}{}:
-		case <-ctx.Done():
-			return writerWaitError(ctx.Err())
-		}
+	slots := ob.o.writeSlots
+	if slots == nil {
+		return ob.o.Apply(ctx, key, v)
 	}
-	defer func() { <-outboxWriters }()
-	return ob.o.Apply(ctx, key, v)
+	if err := ctx.Err(); err != nil {
+		return writerWaitError(err)
+	}
+	if ctx.Value(outboxSlotKey{}) == slots {
+		return ob.o.Apply(ctx, key, v)
+	}
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return writerWaitError(ctx.Err())
+	}
+	defer func() { <-slots }()
+	if err := ctx.Err(); err != nil {
+		return writerWaitError(err)
+	}
+	return ob.o.Apply(context.WithValue(ctx, outboxSlotKey{}, slots), key, v)
 }
 
 // Track completed writes while older direct attempts can still fail.
@@ -139,6 +151,9 @@ type outboxEntry[K comparable, V any] struct {
 
 // NewOutbox starts an outbox's replay goroutine; Close stops it.
 func NewOutbox[K comparable, V any](o OutboxOptions[K, V]) *Outbox[K, V] {
+	if o.writeSlots == nil && o.SQLiteDB != nil && DialectOf(o.SQLiteDB) == SQLite {
+		o.writeSlots = sqliteOutboxWriters
+	}
 	if o.Apply == nil {
 		panic("store: outbox needs Apply")
 	}

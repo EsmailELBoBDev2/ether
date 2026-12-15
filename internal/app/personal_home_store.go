@@ -84,7 +84,8 @@ func (p personalHomeDisk) SavePersonalHome(ctx context.Context, protocol string,
 
 func (a *App) initPersonalHomeWriter() {
 	a.personalHomeWrites = store.NewOutbox(store.OutboxOptions[personalHomeKey, personalHomeWrite]{
-		Name: "MediaBrowser personal Home", Logger: a.log, Cap: 2048, Timeout: time.Second,
+		SQLiteDB: a.db,
+		Name:     "MediaBrowser personal Home", Logger: a.log, Cap: 2048, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Apply: a.storePersonalHome,
 	})

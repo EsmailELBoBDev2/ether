@@ -367,7 +367,7 @@ func openSQLiteWithLog(ctx context.Context, path string, log *slog.Logger, files
 			return db, err
 		}
 		dsn := sqliteFileURI(path) + "?mode=rw&cache=private&_txlock=immediate"
-		return openSQLitePoolWithHeadroom(dsn, sqliteIdleConns, sqliteWriterHeadroom,
+		return openSQLitePool(dsn, sqliteIdleConns,
 			"busy_timeout(10000)",
 			fmt.Sprintf("cache_size(%d)", -cacheKiB),
 			"foreign_keys(1)",

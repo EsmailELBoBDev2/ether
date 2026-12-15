@@ -302,7 +302,8 @@ func New(db *sql.DB, opts Options) *State {
 	}
 	if opts.Availability != nil {
 		s.progress = store.NewOutbox(store.OutboxOptions[progressKey, progressWrite]{
-			Name: "watch progress", Availability: opts.Availability, Logger: opts.Logger,
+			SQLiteDB: db,
+			Name:     "watch progress", Availability: opts.Availability, Logger: opts.Logger,
 			Merge: func(old, next progressWrite) progressWrite {
 				return mergeProgress(old, next, s.ResumeAfter())
 			},

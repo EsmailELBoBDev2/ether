@@ -89,7 +89,8 @@ RETURNING next_id-?`, maxDevices, int64(^uint64(0)>>1)-maxDevices, maxDevices).S
 		return 0, err
 	}
 	r.localWrites = store.NewOutbox(store.OutboxOptions[int64, Device]{
-		Name: "playback device registry", Logger: r.log, Cap: maxDevices, Timeout: time.Second,
+		SQLiteDB: r.db,
+		Name:     "playback device registry", Logger: r.log, Cap: maxDevices, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Apply: func(ctx context.Context, _ int64, device Device) error {
 			_, err := r.db.ExecContext(ctx, `INSERT INTO stats_device_registry(id,client_identifier,name,platform,created_at)

@@ -240,7 +240,7 @@ func (k *APIKeys) Resolve(ctx context.Context, surface, credential string) (*cor
 	}
 	if !frontend.QuietIdentity(ctx) && (lastUsedMs == 0 || nowMs-lastUsedMs >= apiKeyTouchWindow.Milliseconds()) {
 		k.touchOnce.Do(func() {
-			q := newIdentityTouches("API key activity", func(ctx context.Context, id, at int64) error {
+			q := newIdentityTouches(k.db, "API key activity", func(ctx context.Context, id, at int64) error {
 				_, err := k.db.ExecContext(ctx, `UPDATE identity_api_keys SET last_used=? WHERE id=? AND revoked_at=0 AND last_used<?`, at, id, at)
 				return err
 			})

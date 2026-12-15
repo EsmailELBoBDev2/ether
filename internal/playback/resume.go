@@ -307,7 +307,8 @@ const maxHeldResumes = 1000
 // hold makes record writes survive a database outage.
 func (s *resumeStore) hold(avail *store.Availability, log *slog.Logger) {
 	s.held = store.NewOutbox(store.OutboxOptions[resumeKey, resumeWrite]{
-		Name: "playback resume", Availability: avail, Logger: log, Cap: maxHeldResumes,
+		SQLiteDB: s.db,
+		Name:     "playback resume", Availability: avail, Logger: log, Cap: maxHeldResumes,
 		Timeout:      3 * time.Second,
 		MergeByValue: true,
 		MergeWithDiscard: func(old, new resumeWrite) (resumeWrite, resumeWrite) {

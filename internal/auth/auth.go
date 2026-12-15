@@ -547,7 +547,8 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	}
 	if o.AsyncProfileRefresh {
 		s.profileWrites = store.NewOutbox(store.OutboxOptions[int64, func(context.Context) error]{
-			Name: "Plex viewer profiles", Logger: s.log, Cap: o.MaxCacheEntries, Timeout: time.Second,
+			SQLiteDB: db,
+			Name:     "Plex viewer profiles", Logger: s.log, Cap: o.MaxCacheEntries, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Apply: func(ctx context.Context, _ int64, write func(context.Context) error) error { return write(ctx) },
 		})

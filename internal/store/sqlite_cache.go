@@ -20,9 +20,8 @@ import (
 // database file and let a large library's indexes be read through the map
 // instead of copying cold pages through the page cache.
 const (
-	// The read/write pool keeps this many connections idle; it may open
-	// sqliteWriterHeadroom more while busy. database/sql retires quiet
-	// connections in its idle cleaner.
+	// The read/write pool keeps as many connections idle as it can open.
+	// database/sql retires quiet connections in its idle cleaner.
 	sqliteIdleConns    = 16
 	sqliteConnIdleTime = 5 * time.Minute
 	// sqliteCacheBudgetFloor and Cap bound the server-wide page-cache
@@ -79,9 +78,3 @@ func sqliteCachePragmas(path string) (cacheKiB, mmapBytes int64) {
 	capacity := hoststat.ResolveMemoryCapacity("", hoststat.PhysicalMemory())
 	return sqliteCacheKiB(capacity.Effective()), sqliteMmapBytes(dbBytes)
 }
-
-// sqliteWriterHeadroom lets the read/write pool open this many more
-// connections while it is busy. Writers queued at the write gate each hold a
-// connection, and without headroom a burst of them left reads (artwork,
-// search) waiting for one.
-const sqliteWriterHeadroom = 8

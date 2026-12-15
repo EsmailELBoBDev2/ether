@@ -47,7 +47,8 @@ COALESCE((SELECT value FROM plex_counters WHERE name='playqueue_item'),0)`).Scan
 	}
 	s.nextID, s.nextIt, s.queues, s.localDB = lastID+1, lastItem+1, loaded, db
 	s.localWrites = store.NewOutbox(store.OutboxOptions[int64, localPlayQueueWrite]{
-		Name: "Plex play queues", Cap: 2 * MaxPlayQueues, Timeout: time.Second,
+		SQLiteDB: db,
+		Name:     "Plex play queues", Cap: 2 * MaxPlayQueues, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Apply: s.saveLocalQueue,
 	})

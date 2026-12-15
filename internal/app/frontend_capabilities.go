@@ -129,7 +129,8 @@ func (a *App) recordFrontendFamily(surface frontend.Protocol, caps core.ClientCa
 	if a.familyWrites == nil {
 		a.seenFamilies = make(map[frontendFamilyKey]string)
 		a.familyWrites = store.NewOutbox(store.OutboxOptions[frontendFamilyKey, string]{
-			Name: "frontend client families", Logger: a.log, Cap: 4096, Timeout: time.Second,
+			SQLiteDB: a.db,
+			Name:     "frontend client families", Logger: a.log, Cap: 4096, Timeout: time.Second,
 			MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 			Apply: func(ctx context.Context, key frontendFamilyKey, policy string) error {
 				if err := a.saveFrontendFamily(ctx, key.surface, key.family, policy); err != nil {

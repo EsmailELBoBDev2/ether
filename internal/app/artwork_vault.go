@@ -115,7 +115,8 @@ func (a *App) rememberHomeArtwork(_ context.Context, rows []frontend.Row) {
 
 func (a *App) initHomeArtworkWriter() {
 	a.homeArtworkWrites = store.NewOutbox(store.OutboxOptions[core.RatingKey, struct{}]{
-		Name: "Home artwork membership", Logger: a.log, Cap: 8192, Timeout: time.Second,
+		SQLiteDB: a.db,
+		Name:     "Home artwork membership", Logger: a.log, Cap: 8192, Timeout: time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: 500 * time.Millisecond,
 		Apply: func(ctx context.Context, key core.RatingKey, _ struct{}) error {
 			_, err := a.db.ExecContext(ctx, `INSERT INTO artwork_home_titles(key) VALUES(?) ON CONFLICT(key) DO NOTHING`, key)

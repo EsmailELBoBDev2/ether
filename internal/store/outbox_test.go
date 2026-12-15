@@ -461,21 +461,22 @@ func TestOutboxWriteFailingAfterCloseIsNotQueued(t *testing.T) {
 // and written once a slot frees.
 func TestOutboxWriteWaitsForASlotWithoutTheDatabase(t *testing.T) {
 	db := &fakeDB{}
+	slots := make(chan struct{}, 1)
 	avail := NewAvailability(nil)
 	ob := NewOutbox(OutboxOptions[string, int]{
-		Name: "test", Apply: db.apply, Availability: avail, Logger: quietLog(),
+		Name: "test", writeSlots: slots, Apply: db.apply, Availability: avail, Logger: quietLog(),
 		Timeout: 50 * time.Millisecond, MinBackoff: 20 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
 	})
 	defer ob.Close(context.Background())
-	for range cap(outboxWriters) {
-		outboxWriters <- struct{}{}
+	for range cap(slots) {
+		slots <- struct{}{}
 	}
 	held := true
 	release := func() {
 		if held {
 			held = false
-			for range cap(outboxWriters) {
-				<-outboxWriters
+			for range cap(slots) {
+				<-slots
 			}
 		}
 	}

@@ -4720,6 +4720,17 @@ class HTTPBasicAuth(TypedDict):
     passwordSecret: str
 
 
+class PlayableAudioFacts(TypedDict, total=False):
+    """Optional audio facts Ether checks against the file before direct play."""
+
+    container: str
+    codec: str
+    bitrateKbps: int
+    sampleRate: int
+    bitDepth: int
+    channels: int
+
+
 class PlayableSource(TypedDict, total=False):
     """One candidate way to acquire bytes for a content-kind item.
 
@@ -4740,6 +4751,7 @@ class PlayableSource(TypedDict, total=False):
     size: int
     sizeApproximate: bool
     durationSec: float
+    mediaFacts: PlayableAudioFacts
     durationToleranceSec: float
     url: str
     headers: Dict[str, str]

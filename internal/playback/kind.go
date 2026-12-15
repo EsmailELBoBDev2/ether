@@ -92,7 +92,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 			m.mu.Unlock()
 			s.touch(m.now())
 			ps := s.snapshot(m.now())
-			if kindSnapshotNeedsProbe(ctx, g, ps) {
+			if !fullProbe && kindSnapshotNeedsProbe(ctx, g, ps) {
 				return m.prepareKind(context.WithValue(ctx, fullKindProbeKey{}, true), user, in, caps, reuseID)
 			}
 			return ps, nil
@@ -144,7 +144,7 @@ func (m *Manager) prepareKind(ctx context.Context, user *core.User, in core.Kind
 		}
 		g := f.sess.current()
 		ps, _, err := m.snapshotForAdmission(ctx, f.sess, caps, time.Now(), 0)
-		if err == nil && kindSnapshotNeedsProbe(ctx, g, ps) {
+		if err == nil && !fullProbe && kindSnapshotNeedsProbe(ctx, g, ps) {
 			return m.prepareKind(context.WithValue(ctx, fullKindProbeKey{}, true), user, in, caps, reuseID)
 		}
 		return ps, err

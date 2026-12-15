@@ -567,6 +567,17 @@ out-of-range index, a digest, size, or duration mismatch), the fallback
 that played is not saved as the item's resolution, so the next play
 resolves again.
 
+A resolve source can include optional `mediaFacts` for an audio file. Use
+`container` and `codec` for the format names (for example `flac` for both),
+`bitrateKbps` for the whole-file average in kilobits per second, `sampleRate`
+in Hz, `bitDepth` in bits, and `channels` for the channel count. Supply the
+file's exact `size` and its `durationSec` alongside these fields. For native
+FLAC range sources, `mime: "audio/flac"` also identifies the container and
+codec. Ether can use the checked FLAC header to start original-file playback
+in Vela. Unsupported formats, incomplete headers, conversion, and optional
+audio facts that disagree with the header use normal probing. The usual
+exact-size, digest, and opt-in duration rejection rules still apply.
+
 To verify a file's running time on open (for example when picking one
 file out of a multi-file pack by name where a trailer or bonus clip
 could share tokens with the episode), set both `durationSec` and

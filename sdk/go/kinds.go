@@ -582,6 +582,18 @@ type HTTPBasicAuth struct {
 	PasswordSecret  string `json:"passwordSecret"`
 }
 
+// PlayableAudioFacts supplies optional facts about the audio file selected
+// by a kind resolve result. Ether checks supplied facts against the opened bytes
+// before using them for direct play. Zero and empty fields are omitted.
+type PlayableAudioFacts struct {
+	Container   string `json:"container,omitempty"`
+	Codec       string `json:"codec,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"` // Average bitrate for the whole file, in kilobits per second.
+	SampleRate  int    `json:"sampleRate,omitempty"`  // Samples per second (Hz).
+	BitDepth    int    `json:"bitDepth,omitempty"`
+	Channels    int    `json:"channels,omitempty"`
+}
+
 // PlayableSource is one candidate way to acquire an item's bytes. URL may
 // carry {itemIndex}, {pageNumber}, {byteStart}, {byteEnd} and {byteRange}
 // placeholders that Ether substitutes.
@@ -604,8 +616,9 @@ type PlayableSource struct {
 	Size int64 `json:"size,omitempty"`
 	// SizeApproximate marks Size as an approximate hint (for example from a
 	// Usenet release_files estimate) rather than an exact byte count.
-	SizeApproximate bool    `json:"sizeApproximate,omitempty"`
-	DurationSec     float64 `json:"durationSec,omitempty"`
+	SizeApproximate bool                `json:"sizeApproximate,omitempty"`
+	DurationSec     float64             `json:"durationSec,omitempty"`
+	MediaFacts      *PlayableAudioFacts `json:"mediaFacts,omitempty"`
 	// DurationToleranceSec opts into open-time container duration verification
 	// when DurationSec > 0: Ether reads the container duration (reusing the
 	// durable release_probes cache) and refuses the source as wrong content

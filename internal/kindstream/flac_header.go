@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -13,8 +14,17 @@ import (
 // and a self-contained header so the normal probe can handle unusual metadata
 // (including cue sheets), missing facts and mismatches.
 func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaInfo {
-	if (normalizeMIME(src.MIME) != "audio/flac" && normalizeMIME(src.MIME) != "audio/x-flac") || src.SizeApproximate ||
-		src.Size <= 0 || src.Size != size || !isFinitePositive(src.DurationSec) {
+	if src.SizeApproximate || src.Size <= 0 || src.Size != size || !isFinitePositive(src.DurationSec) {
+		return nil
+	}
+	declared := normalizeMIME(src.MIME)
+	facts := src.MediaFacts
+	if declared != "audio/flac" && declared != "audio/x-flac" &&
+		(facts == nil || !strings.EqualFold(facts.Container, "flac") || !strings.EqualFold(facts.Codec, "flac")) {
+		return nil
+	}
+	if facts != nil && ((facts.Container != "" && !strings.EqualFold(facts.Container, "flac")) ||
+		(facts.Codec != "" && !strings.EqualFold(facts.Codec, "flac"))) {
 		return nil
 	}
 	if len(head) < 42 || string(head[:4]) != "fLaC" ||
@@ -59,6 +69,12 @@ func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaI
 	}
 	bitrate := math.Round(float64(size) * 8 / seconds / 1000)
 	if bitrate < 1 || bitrate >= float64(math.MaxInt) {
+		return nil
+	}
+	if facts != nil && ((facts.Channels != 0 && facts.Channels != channels) ||
+		(facts.SampleRate != 0 && facts.SampleRate != rate) ||
+		(facts.BitDepth != 0 && facts.BitDepth != depth) ||
+		(facts.BitrateKbps != 0 && math.Abs(float64(facts.BitrateKbps)-bitrate) > 1)) {
 		return nil
 	}
 	return &core.MediaInfo{

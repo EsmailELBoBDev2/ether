@@ -14,14 +14,21 @@ type rangeAudioSource struct {
 
 func startRangeAudio(ctx context.Context, hr *HTTPReaderAt, src core.PlayableSource) ByteSource {
 	selection, ok := core.PlaybackSourceDecision(ctx)
-	if !ok || !selection.Options.DirectPlay || !strings.HasPrefix(hr.MIME(), "audio/") ||
-		core.IsBackgroundAnalysis(ctx) || hr.Size() > 2<<30 {
+	if !ok || !selection.Options.DirectPlay || core.IsBackgroundAnalysis(ctx) || hr.Size() > 2<<30 {
+		return hr
+	}
+
+	var info *core.MediaInfo
+	if hr.sizeVerified {
+		info = verifiedFLAC(src, hr.SniffBytes(), hr.Size())
+	}
+	if info == nil && !strings.HasPrefix(hr.MIME(), "audio/") {
 		return hr
 	}
 
 	w := newWindowedReadAhead(hr, WindowedReadAheadMin, WindowedReadAheadMax, windowedIdleTTL, nil).(*windowedReadAhead)
 	w.prime()
-	return &rangeAudioSource{windowedReadAhead: w, info: verifiedFLAC(src, hr.SniffBytes(), hr.Size())}
+	return &rangeAudioSource{windowedReadAhead: w, info: info}
 }
 
 func (s *rangeAudioSource) ReadAtConcurrentContext(ctx context.Context, p []byte, off int64) (int, error) {

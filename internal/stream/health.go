@@ -61,8 +61,18 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	checkStarted := time.Now()
 	var planVerdict func(bool, time.Duration)
 	defer func() {
-		if planVerdict != nil {
-			planVerdict(healthy && err == nil, time.Since(checkStarted))
+		if planVerdict == nil {
+			return
+		}
+		if healthy && err == nil {
+			planVerdict(true, time.Since(checkStarted))
+			return
+		}
+		// Preserve early-warmed open/probe across a health-check timeout so a
+		// lastResort promotion can reuse it instead of re-opening from scratch;
+		// selectInitialSource's defer closes any unused warm handle on return.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			planVerdict(false, time.Since(checkStarted))
 		}
 	}()
 	defer func() {
@@ -82,9 +92,10 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		e.healthMu.Lock()
 		e.healthTrace = trace
 		e.healthMu.Unlock()
+		total := time.Since(started)
 		if !backgroundLog && debuggate.Enabled(ctx, e.log) {
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(releaseID), "healthy", healthy, "outcome", logredact.ErrorKind(err),
-				"total", time.Since(started), "parse", trace.Parse, "plan", trace.Plan,
+				"total", total, "parse", trace.Parse, "plan", trace.Plan,
 				"sample", trace.STAT, "body", trace.Body, "samples", trace.Samples,
 				"bodyProbes", trace.BodyProbes, "bodyOK", trace.BodyOK,
 				"statWall", trace.StatWall, "statConns", trace.StatConns, "statDepth", trace.StatDepth,
@@ -93,6 +104,22 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				"stage1_ms", trace.Stage1.Milliseconds(), "stage1_samples", trace.Stage1Samples,
 				"stage2_samples", trace.Stage2Samples,
 				"background", trace.Background, "quick_recheck", trace.Quick)
+		}
+		if !backgroundLog && (total >= time.Second || errors.Is(err, context.DeadlineExceeded)) {
+			e.log.Info("release health slow",
+				"release_ref", logredact.Fingerprint(releaseID),
+				"healthy", healthy,
+				"outcome", logredact.ErrorKind(err),
+				"total_ms", total.Milliseconds(),
+				"parse_ms", trace.Parse.Milliseconds(),
+				"plan_ms", trace.Plan.Milliseconds(),
+				"stat_ms", trace.STAT.Milliseconds(),
+				"body_ms", trace.Body.Milliseconds(),
+				"samples", trace.Samples,
+				"body_probes", trace.BodyProbes,
+				"stat_conns", trace.StatConns,
+				"stage1_ms", trace.Stage1.Milliseconds(),
+				"stage2_samples", trace.Stage2Samples)
 		}
 	}()
 	if err := e.ctx.Err(); err != nil {
@@ -387,6 +414,12 @@ const (
 	healthHeadScaleStart   = 3072
 	healthSpreadStep       = 256
 	healthMaxSpreadSamples = 256
+	// healthMaxVolumeFiles caps per-volume endpoint STATs (2 per volume, at
+	// most 128 STATs) so 500-volume RAR releases cannot add unbounded STAT
+	// traffic on top of the spread and head samples. Archives up to this size
+	// sample every volume's first and last article; larger archives stratify
+	// evenly across volumes while always covering the first and last volume.
+	healthMaxVolumeFiles = 64
 )
 
 // scaledHeadSlots scales the leading head window with total article count so
@@ -458,15 +491,34 @@ func withVolumeSamplesBounded(refs []slotRef, files []*postedFile, maxSamples in
 	if maxSamples > 0 && len(refs) >= maxSamples {
 		return refs
 	}
+	nonEmpty := make([]*postedFile, 0, len(files))
+	for _, pf := range files {
+		if pf.numSlots() > 0 {
+			nonEmpty = append(nonEmpty, pf)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return refs
+	}
+	picked := nonEmpty
+	if len(nonEmpty) > healthMaxVolumeFiles {
+		picked = make([]*postedFile, 0, healthMaxVolumeFiles)
+		prev := -1
+		for j := 0; j < healthMaxVolumeFiles; j++ {
+			idx := int((int64(j)*int64(len(nonEmpty)-1) + int64(healthMaxVolumeFiles-1)/2) / int64(healthMaxVolumeFiles-1))
+			if idx == prev {
+				continue
+			}
+			prev = idx
+			picked = append(picked, nonEmpty[idx])
+		}
+	}
 	seen := make(map[slotRef]bool, len(refs))
 	for _, ref := range refs {
 		seen[ref] = true
 	}
-	for _, pf := range files {
+	for _, pf := range picked {
 		n := pf.numSlots()
-		if n == 0 {
-			continue
-		}
 		for _, slot := range []int{0, n - 1} {
 			ref := slotRef{pf, slot}
 			if !seen[ref] {

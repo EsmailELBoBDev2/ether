@@ -192,6 +192,7 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 	}
 	if debrid.IsPayload(nzb) {
 		defer close(ew.done)
+		defer closeIndex()
 		if err == nil && src != nil {
 			w.warmIndex(ctx, ew, src, &core.MediaInfo{Container: containerFromName(src.Name())})
 			ew.ok = len(ew.points) > 0

@@ -402,13 +402,12 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 // prepareUsenetBehindTorrent starts one backup without changing candidate
 // order. It also covers serial waves and repost groups whose members cannot
 // race the lead to become the winner.
-func (s *Service) prepareUsenetBehindTorrent(ctx context.Context, cands []candidate, checks *candidateChecks) {
-	if len(cands) == 0 || !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.IsSpeculative(ctx) ||
+func (s *Service) prepareUsenetBehindTorrent(ctx context.Context, lead candidate, cands []candidate, checks *candidateChecks) {
+	if !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.IsSpeculative(ctx) ||
 		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.DiscNavigation(ctx) ||
 		channelAvailabilityCheck(ctx) || s.usenetBackingOff() {
 		return
 	}
-	lead := cands[0]
 	if protocolOf(lead.rel) != core.ProtocolTorrent || lead.rel.OpensOnDemand() || lead.keys.addonOrder != 0 {
 		return
 	}
@@ -437,7 +436,9 @@ func (s *Service) prepareUsenetBehindTorrent(ctx context.Context, cands []candid
 
 func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr *Trace, race int) (int, []byte, error) {
 	var backups candidateChecks
-	s.prepareUsenetBehindTorrent(ctx, cands, &backups)
+	if len(cands) > 0 {
+		s.prepareUsenetBehindTorrent(ctx, cands[0], cands, &backups)
+	}
 	defer func() {
 		backups.close()
 		if len(backups.all) == 0 {

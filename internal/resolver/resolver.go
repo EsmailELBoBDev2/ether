@@ -2426,11 +2426,16 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		s.adoptPickedReleasePrecheck(t.Key, cands, req.Prefer)
 	}
 	// resolvePreferred drops the preferred release from cands in place.
+	var checks candidateChecks
+	defer checks.close()
 	var preferredCand *candidate
 	if prefer := cmp.Or(req.Prefer, pinID); prefer != "" {
 		if i := slices.IndexFunc(cands, func(c candidate) bool { return c.rel.ID == prefer }); i >= 0 {
 			c := cands[i]
 			preferredCand = &c
+			if !req.PreferredOnly {
+				s.prepareUsenetBehindTorrent(ctx, c, cands, &checks)
+			}
 		}
 	}
 	preferred, err := s.resolvePreferred(ctx, req, pin, cands, &trace, rcfg.HealthRace)
@@ -2513,8 +2518,6 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	}
 	keepAudioFallbacksLast(cands)
 	prepareStart := time.Now()
-	var checks candidateChecks
-	defer checks.close()
 	cands = s.prepareSources(ctx, cands, req.Title, &trace, &checks)
 	if core.IsAutoVersionSelector(req.Prefer) {
 		rankAutoVideoCopy(cands)
@@ -2537,6 +2540,9 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 			trace.Err = errOnDemandForeground.Error()
 			return nil, errOnDemandForeground
 		}
+		// The optimistic pass will fetch its own repost-group members. Start
+		// the next independent ranked backup so it can be reused if they fail.
+		s.prepareUsenetBehindTorrent(ctx, cands[0], cands[1:min(len(cands), 3)], &checks)
 		members := append([]candidate{cands[0]}, cands[0].fallbacks...)
 		for mi, m := range members {
 			if mi > 0 && (s.isBadRelease(m.rel) || s.recentlyFailedRelease(m.rel)) {

@@ -765,6 +765,7 @@ type QualityProfile struct {
 	// case MaxHeight itself is the configured value. Runtime-only,
 	// never persisted with the profile.
 	ConfiguredMaxHeight int `json:"-"`
+	ConfiguredMinHeight int `json:"-"` // original floor, valid when ConfiguredMaxHeight is set
 	// CeilingSource names the runtime declaration, registry default, owner
 	// override, quality rule, or download reshape that lowered MaxHeight
 	// below ConfiguredMaxHeight. Runtime-only, never persisted.

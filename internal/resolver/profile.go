@@ -736,6 +736,7 @@ const configuredUnlimited = -1
 // snapshotConfiguredMaxHeight records the owner's ceiling on p before
 // any reshape or clamp lowers MaxHeight.
 func snapshotConfiguredMaxHeight(p core.QualityProfile) core.QualityProfile {
+	p.ConfiguredMinHeight = p.MinHeight
 	if p.MaxHeight == 0 {
 		p.ConfiguredMaxHeight = configuredUnlimited
 	} else {

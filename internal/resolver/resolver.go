@@ -279,9 +279,13 @@ type TraceLimits struct {
 	// ProfileConfiguredMaxHeight carries presence: nil means the
 	// trace predates the field (configured ceiling unknown), while a
 	// pointer to 0 is an explicitly unlimited ("Any") profile.
-	ProfileConfiguredMaxHeight *int `json:"profileConfiguredMaxHeight,omitempty"`
-	ClientMaxHeight            int  `json:"clientMaxHeight"`
-	ClientMaxBitrateKbps       int  `json:"clientMaxBitrateKbps"`
+	ProfileConfiguredMaxHeight *int   `json:"profileConfiguredMaxHeight,omitempty"`
+	ProfileConfiguredMinHeight *int   `json:"profileConfiguredMinHeight,omitempty"`
+	SourceLimitReason          string `json:"sourceLimitReason,omitempty"`
+	BroadcastBitrateKbps       int    `json:"broadcastBitrateKbps,omitempty"`
+	BroadcastSourceMaxHeight   int    `json:"broadcastSourceMaxHeight,omitempty"`
+	ClientMaxHeight            int    `json:"clientMaxHeight"`
+	ClientMaxBitrateKbps       int    `json:"clientMaxBitrateKbps"`
 	// ClientPreferredSourceHeight is the declared height the request ranks for.
 	ClientPreferredSourceHeight int `json:"clientPreferredSourceHeight,omitempty"`
 	// AllowHDR and AllowDolbyVision are the profile's HDR policy after
@@ -1367,6 +1371,21 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 	optimisticPick := false
 	requestedPreference, preferredOnly := req.Prefer, req.PreferredOnly
 	trace.Limits = &TraceLimits{ProfileMinHeight: profile.MinHeight, ProfileMaxHeight: profile.MaxHeight, ProfileConfiguredMaxHeight: traceConfiguredMaxHeight(profile), ClientMaxHeight: req.Client.MaxHeight, ClientPreferredSourceHeight: req.Client.PreferredSourceHeight, ClientMaxBitrateKbps: req.Client.MaxBitrateKbps, AllowHDR: profile.AllowHDR, AllowDolbyVision: profile.AllowDolbyVision}
+	if trace.Limits.ProfileConfiguredMaxHeight != nil {
+		trace.Limits.ProfileConfiguredMinHeight = &profile.ConfiguredMinHeight
+	}
+	switch profile.CeilingSource {
+	case "quality rule", "mobile device ceiling", "playback stall recovery":
+		trace.Limits.SourceLimitReason = profile.CeilingSource
+	default:
+		if req.Client.Download && profile.CeilingSource != "" {
+			trace.Limits.SourceLimitReason = "offline download profile"
+		}
+	}
+	if req.Client.BroadcastBitrateKbps > 0 {
+		trace.Limits.BroadcastBitrateKbps = req.Client.BroadcastBitrateKbps
+		trace.Limits.BroadcastSourceMaxHeight = releasepolicy.ChannelSourceMaxHeight
+	}
 	if screenHeight > 0 {
 		trace.Limits.Screen = req.Client.Screen
 	}

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import Me from "../pages/me/Me";
@@ -343,9 +343,10 @@ it("edits the viewer profile from the Account tab", async () => {
   vi.stubGlobal("fetch", fetchMock);
   renderPortal("/me/account");
   fireEvent.click(await screen.findByRole("button", { name: "Edit profile" }));
-  const input = await screen.findByLabelText("Display name");
+  const dialog = await screen.findByRole("dialog", { name: "Edit profile" });
+  const input = within(dialog).getByLabelText("Display name");
   fireEvent.change(input, { target: { value: "Alice Smith" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(screen.getByRole("heading", { level: 1, name: "Alice Smith" })).toBeInTheDocument(),
   );
@@ -392,7 +393,7 @@ it("shows My kids and Parents Guide limits on the Account tab", async () => {
   ).toBeInTheDocument();
   expect(await screen.findByRole("heading", { name: "My kids" })).toBeInTheDocument();
   expect(screen.getByText("The Kids")).toBeInTheDocument();
-  expect(screen.getByText("The Red Turtle")).toBeInTheDocument();
+  expect(screen.getByText("Watching now: The Red Turtle")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "TV & apps" }));
   expect(screen.queryByRole("heading", { name: "My kids" })).not.toBeInTheDocument();
 });

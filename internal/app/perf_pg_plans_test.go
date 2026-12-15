@@ -310,6 +310,9 @@ func TestPostgresHotPlans(t *testing.T) {
 		for _, q := range keys {
 			plan, err := plansExplain(ctx, pg, schema, q)
 			if err != nil {
+				if state == "full mirror" && episodeReleaseCountRanges(q) > 0 {
+					t.Errorf("episode release count SQL could not be plan-checked: %v\n  sql: %s", err, q)
+				}
 				if state == "analysed" {
 					skipped++
 					t.Logf("not checked (%v): %.120s", err, q)
@@ -363,7 +366,7 @@ func plansCheckCatalog598(t *testing.T, stmts map[string]*planTracedStmt, plans 
 	}
 
 	hasShowKeyProbe := func(joined string) bool {
-		return strings.Contains(joined, "key = e.show_key") &&
+		return plansShowKeyProbe.MatchString(joined) &&
 			(strings.Contains(joined, "catalog_titles_pkey") || strings.Contains(joined, "catalog_titles_type_key_page"))
 	}
 
@@ -394,16 +397,20 @@ func plansCheckCatalog598(t *testing.T, stmts map[string]*planTracedStmt, plans 
 		// 2a. Episode release subtraction counts (unaired and availability gate
 		// cutoff): seek a partial episode-release index on e and probe show by
 		// key, no Hash Join or Seq Scan on catalog_titles.
-		if strings.HasPrefix(q, "SELECT COUNT(*) FROM catalog_titles e") && strings.Contains(q, "e.released_ts>?") {
+		if ranges := episodeReleaseCountRanges(q); ranges > 0 {
 			episodeCountChecked++
-			if !(strings.Contains(joined, "catalog_titles_episode_release") || strings.Contains(joined, "catalog_titles_episode_recent")) {
-				t.Errorf("episode release count plan missing partial episode release index:\n  steps: %s\n  sql: %.400s\n  plan:\n%s", keysOf(e.steps), q, joined)
+			indexedRanges := 0
+			for _, term := range plansCountTerms.Split(joined, -1) {
+				if !plansEpisodeReleaseRange.MatchString(term) {
+					continue
+				}
+				indexedRanges++
+				if !hasShowKeyProbe(term) || strings.Contains(term, "Hash Join") || strings.Contains(term, "Seq Scan on catalog_titles") {
+					t.Errorf("episode release subtraction must probe the show by key without hashing or scanning catalog_titles:\n  steps: %s\n  sql: %.400s\n  term:\n%s", keysOf(e.steps), q, term)
+				}
 			}
-			if !hasShowKeyProbe(joined) {
-				t.Errorf("episode release count plan missing indexed show key probe:\n  steps: %s\n  sql: %.400s\n  plan:\n%s", keysOf(e.steps), q, joined)
-			}
-			if strings.Contains(joined, "Hash Join") || strings.Contains(joined, "Seq Scan on catalog_titles") {
-				t.Errorf("episode release count plan hashes or sequentially scans catalog_titles:\n  steps: %s\n  sql: %.400s\n  plan:\n%s", keysOf(e.steps), q, joined)
+			if indexedRanges != ranges {
+				t.Errorf("episode release count plan has %d indexed release ranges, want %d:\n  steps: %s\n  sql: %.400s\n  plan:\n%s", indexedRanges, ranges, keysOf(e.steps), q, joined)
 			}
 		}
 
@@ -449,6 +456,20 @@ func plansCheckCatalog598(t *testing.T, stmts map[string]*planTracedStmt, plans 
 		t.Error("metadata detail batch catalog_titles SQL was not plan-checked")
 	}
 }
+
+func episodeReleaseCountRanges(q string) int {
+	if !strings.HasPrefix(q, "SELECT (SELECT COALESCE(SUM(") || !strings.Contains(q, "JOIN catalog_show_episode") {
+		return 0
+	}
+	return len(plansEpisodeCountRange.FindAllStringIndex(q, -1))
+}
+
+var (
+	plansCountTerms          = regexp.MustCompile(`(?m)^  InitPlan .*$`)
+	plansEpisodeCountRange   = regexp.MustCompile(`\(SELECT COUNT\(\*\) FROM catalog_titles e\s+WHERE e\.release_known=1 AND e\.released_ts>\?`)
+	plansEpisodeReleaseRange = regexp.MustCompile(`(?m)^.*(?:Index(?: Only)? Scan using|Bitmap Index Scan on) catalog_titles_episode_(?:release|recent)\b.*\n\s+Index Cond: .*\breleased_ts > \$`)
+	plansShowKeyProbe        = regexp.MustCompile(`\bkey = e(?:_\d+)?\.show_key\b`)
+)
 
 func keysOf(m map[string]bool) string {
 	out := make([]string, 0, len(m))
@@ -549,6 +570,9 @@ func plansExplain(ctx context.Context, db *sql.DB, schema, q string) ([]string, 
 	upper := strings.ToUpper(strings.TrimSpace(q))
 	if !(strings.HasPrefix(upper, "SELECT") || strings.HasPrefix(upper, "WITH")) {
 		return nil, fmt.Errorf("not a read")
+	}
+	if episodeReleaseCountRanges(q) > 0 {
+		q = strings.ReplaceAll(q, " INDEXED BY catalog_titles_show ", " ")
 	}
 	bound, n := store.Rebind(q)
 	conn, err := db.Conn(ctx)

@@ -109,8 +109,14 @@ export function DescribeWall({
       style={{ padding: PAD }}
     >
       {shown && size.width ? (
-        <div className="mx-auto flex flex-col" style={{ width: cols * w + GAP * (cols - 1) }}>
-          <div className="flex shrink-0 items-center gap-3" style={{ height: HEAD }}>
+        <div
+          className="mx-auto flex flex-col"
+          style={{ width: cols * w + GAP * (cols - 1), maxWidth: "100%" }}
+        >
+          <div
+            className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1"
+            style={{ minHeight: HEAD }}
+          >
             <h3 className="min-w-0 truncate text-base font-semibold text-fg">
               {(name ?? spec?.name) || t("Untitled collection")}
             </h3>
@@ -165,8 +171,8 @@ export function DescribeWall({
               />
             ))}
           </div>
-          <div className="absolute inset-0 flex items-center justify-center p-6">
-            <div className="stage-rise max-w-lg rounded-2xl border border-border bg-surface/90 p-6 text-center shadow-lg backdrop-blur">
+          <div className="absolute inset-0 flex items-center justify-center p-3 sm:p-6">
+            <div className="stage-rise max-w-lg rounded-2xl border border-border bg-surface/90 p-4 text-center shadow-lg backdrop-blur sm:p-6">
               <span className="mx-auto flex size-11 items-center justify-center rounded-full bg-primary/15 text-primary">
                 <Sparkles size={20} aria-hidden />
               </span>

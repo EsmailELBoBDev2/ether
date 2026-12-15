@@ -71,6 +71,7 @@ import {
   arrayMove,
   type DragHandleProps,
 } from "../../components/Sortable";
+import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { ToolbarPicker } from "../../components/ToolbarPicker";
 import { Workspace } from "../../components/workspace";
 import { t, tn } from "../../i18n";
@@ -185,7 +186,7 @@ function InsertGap({
     <div
       className={cn(
         "group/gap flex items-center gap-2 px-2",
-        compact ? "h-5" : "mt-2 h-7",
+        compact ? "h-5 max-md:h-11" : "mt-2 h-7 max-md:h-11",
         compact &&
           !active &&
           "transition-opacity pointer-fine:opacity-0 pointer-fine:hover:opacity-100 pointer-fine:focus-within:opacity-100",
@@ -199,7 +200,7 @@ function InsertGap({
         onClick={() => onAdd(at)}
         className={cn(
           "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
-          compact ? "h-4" : "h-7",
+          compact ? "h-4 max-md:h-10 max-md:px-3" : "h-7 max-md:h-10 max-md:px-3",
           active
             ? "border-primary bg-primary text-primary-fg"
             : "border-dashed border-border bg-bg text-fg-muted hover:border-solid hover:border-primary hover:text-primary focus-visible:border-primary focus-visible:text-primary",
@@ -423,7 +424,11 @@ function PageRowView({
     >
       <div className={cn("flex items-center gap-2", !compact && "flex-wrap")}>
         {draggable && handle ? (
-          <DragHandle handle={handle} label={t("Drag to reorder")} className="-ml-1 size-7" />
+          <DragHandle
+            handle={handle}
+            label={t("Drag to reorder")}
+            className="-ml-1 size-7 max-md:size-10"
+          />
         ) : null}
         {selection}
         {!emptySlot || compact ? (
@@ -434,7 +439,7 @@ function PageRowView({
             aria-label={t("Edit {row}", { row: title })}
             title={compact ? title : undefined}
             className={cn(
-              "min-w-0 truncate text-left text-sm font-semibold text-fg enabled:hover:underline",
+              "min-w-0 truncate text-left text-sm font-semibold text-fg enabled:hover:underline max-md:min-h-10 max-md:py-2",
               !compact && "sm:text-base",
             )}
           >
@@ -481,7 +486,7 @@ function PageRowView({
               card
               scrollable
               size="sm"
-              className="size-8 px-0"
+              className="size-8 px-0 max-md:size-10"
               label={t("Actions for {row}", { row: title })}
               items={items}
             />
@@ -547,8 +552,8 @@ function PageRowView({
             "mt-3",
             "grid auto-rows-[0] grid-rows-[auto] gap-x-2.5 overflow-hidden",
             landscape
-              ? "grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]"
-              : "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
+              ? "grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]"
+              : "grid-cols-[repeat(auto-fill,minmax(6.25rem,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
           )}
         >
           {emptySlot ? (
@@ -594,12 +599,20 @@ function PageRowView({
       {!compact && !emptySlot && ((onPreviewAs && previewAsName) || onPreviewAt) ? (
         <div className="mt-1 flex flex-wrap gap-3 text-xs">
           {onPreviewAs && previewAsName ? (
-            <button type="button" className="text-primary hover:underline" onClick={onPreviewAs}>
+            <button
+              type="button"
+              className="text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
+              onClick={onPreviewAs}
+            >
               {t("Preview as {viewer}", { viewer: previewAsName })}
             </button>
           ) : null}
           {onPreviewAt ? (
-            <button type="button" className="text-primary hover:underline" onClick={onPreviewAt}>
+            <button
+              type="button"
+              className="text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
+              onClick={onPreviewAt}
+            >
               {t("Preview at {when} ›", { when: formatPreviewAt(new Date(row.previewAt!)) })}
             </button>
           ) : null}
@@ -628,7 +641,7 @@ function RowAction({
       role="menuitem"
       disabled={disabled}
       className={cn(
-        "rounded-md px-3 py-2 text-left text-sm enabled:hover:bg-bg-muted disabled:text-fg-subtle focus-visible:ring-2 focus-visible:ring-primary",
+        "rounded-md px-3 py-2 text-left text-sm enabled:hover:bg-bg-muted disabled:text-fg-subtle focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-10",
         danger && "text-danger",
       )}
       onClick={() => {
@@ -2035,7 +2048,11 @@ function PageEditor({
     });
   useLayoutEffect(() => {
     if (!addedRow || drawer || collectionPlacement) return;
-    const scroller = workspaceScroll.current;
+    const scrollEl = workspaceScroll.current;
+    const scroller =
+      scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight
+        ? scrollEl
+        : (scrollEl?.closest<HTMLElement>(".workspace-scroll-root") ?? scrollEl);
     const row = document.getElementById(`home-row-${addedRow}`);
     if (!scroller || !row || !rowOf(addedRow)) return;
     const bounds = row.getBoundingClientRect();
@@ -2235,7 +2252,7 @@ function PageEditor({
       >
         <div className="mx-auto max-w-lg space-y-2 p-6">
           {originViewer && originViewer !== "everyone" && !waitingForViewer ? (
-            <label className="flex items-center justify-between gap-3 rounded-lg border border-border p-3 text-sm">
+            <label className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3 text-sm">
               {t("Who sees this row?")}
               <Select
                 aria-label={t("Who sees this row?")}
@@ -2419,7 +2436,7 @@ function PageEditor({
             setQuery({ page: v, row: null, add: null });
           }}
           searchable
-          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs"
+          className="min-w-0 max-w-[60vw] justify-start px-1.5 text-left font-semibold sm:max-w-xs max-md:h-10"
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5">
               {pageKey === PAGE_HOME ? (
@@ -2438,7 +2455,7 @@ function PageEditor({
         />
         <ToolbarPicker
           ariaLabel={t("Whose screen")}
-          className="max-w-64 px-1.5"
+          className="max-w-[calc(100vw-2rem)] px-1.5 sm:max-w-64 max-md:h-10"
           value={shown}
           searchPlaceholder={t("Search viewers by name")}
           searchable
@@ -2462,7 +2479,7 @@ function PageEditor({
               ? (close) => (
                   <>
                     {draft && editingFor != null ? (
-                      <label className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-bg-muted">
+                      <label className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-bg-muted max-md:min-h-10">
                         <input
                           type="checkbox"
                           checked={!(variantFor(draft, editingFor)?.onlyFixed ?? draft.onlyFixed)}
@@ -2493,12 +2510,12 @@ function PageEditor({
           open={previewOpen}
           onOpenChange={setPreviewOpen}
           align="start"
-          className="w-80 space-y-3 p-3"
+          className="w-80 max-w-[calc(100vw-1rem)] space-y-3 p-3"
           trigger={
             <Button
               variant="outline"
               size="sm"
-              className="h-8 gap-1.5 px-1.5"
+              className="h-8 gap-1.5 px-1.5 max-md:h-10"
               onClick={() => setPreviewOpen(!previewOpen)}
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
@@ -2509,12 +2526,12 @@ function PageEditor({
             </Button>
           }
         >
-          <label className="inline-flex shrink-0 items-center gap-1.5 text-sm">
+          <label className="inline-flex shrink-0 flex-wrap items-center gap-1.5 text-sm">
             <span className="sr-only">{t("At")}</span>
             <Input
               aria-label={t("Preview at")}
               type="datetime-local"
-              className="h-8 w-44 sm:w-48"
+              className="h-8 w-full sm:w-48 max-md:h-10"
               value={toLocalInput(at ?? new Date())}
               onChange={(e) => {
                 const v = e.currentTarget.value;
@@ -2525,7 +2542,7 @@ function PageEditor({
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-7 px-2 text-xs"
+                className="h-7 px-2 text-xs max-md:h-10 max-md:px-3"
                 onClick={() => setAt(null)}
               >
                 {t("Now")}
@@ -2534,7 +2551,7 @@ function PageEditor({
           </label>
         </Popover>
         {rowIds.length ? (
-          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-1.5 text-sm font-medium">
+          <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border px-1.5 text-sm font-medium max-md:h-10 max-md:px-2.5">
             <Checkbox
               checked={allChecked}
               disabled={saving}
@@ -2547,52 +2564,95 @@ function PageEditor({
           </label>
         ) : null}
         <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">
-          {recovery?.page.key === pageKey ? (
-            <div className="inline-flex">
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8 rounded-e-none px-1.5 focus-visible:z-10"
-                disabled={dirty || saving}
-                onClick={recover}
-              >
-                {t("Recover draft")}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="-ms-px h-8 w-8 rounded-s-none p-0 focus-visible:z-10"
-                aria-label={t("Discard draft")}
-                title={t("Discard draft")}
-                disabled={saving}
-                onClick={discardRecovery}
-              >
-                <X size={14} aria-hidden />
-              </Button>
-            </div>
-          ) : null}
-          <Button
-            variant="outline"
-            size="sm"
-            className={cn("h-8 gap-1.5 px-1.5", compact && "bg-primary-subtle text-primary")}
-            aria-pressed={compact}
-            onClick={toggleCompact}
-          >
-            <List size={14} /> {t("Compact")}
-          </Button>
           {previewing ? <Spinner size={12} label={t("Building the page")} /> : null}
-          <Button variant="outline" size="sm" className="h-8 gap-1.5 px-1.5" onClick={openSettings}>
-            <SlidersHorizontal size={14} />
-            {t("How Ether picks rows")}
-          </Button>
-          <Button
-            size="sm"
-            className="h-8 gap-1.5 px-1.5"
-            disabled={!draft}
-            onClick={openRecommendedAdd}
-          >
-            <Plus size={15} /> {t("Add a row")}
-          </Button>
+          <ResponsiveActions
+            breakpoint="md"
+            secondary={
+              <>
+                {recovery?.page.key === pageKey ? (
+                  <div className="inline-flex">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 rounded-e-none px-1.5 focus-visible:z-10"
+                      disabled={dirty || saving}
+                      onClick={recover}
+                    >
+                      {t("Recover draft")}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="-ms-px h-8 w-8 rounded-s-none p-0 focus-visible:z-10"
+                      aria-label={t("Discard draft")}
+                      title={t("Discard draft")}
+                      disabled={saving}
+                      onClick={discardRecovery}
+                    >
+                      <X size={14} aria-hidden />
+                    </Button>
+                  </div>
+                ) : null}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={cn("h-8 gap-1.5 px-1.5", compact && "bg-primary-subtle text-primary")}
+                  aria-pressed={compact}
+                  onClick={toggleCompact}
+                >
+                  <List size={14} /> {t("Compact")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1.5 px-1.5"
+                  onClick={openSettings}
+                >
+                  <SlidersHorizontal size={14} />
+                  {t("How Ether picks rows")}
+                </Button>
+              </>
+            }
+            menuItems={[
+              ...(recovery?.page.key === pageKey
+                ? [
+                    {
+                      key: "recover",
+                      label: t("Recover draft"),
+                      disabled: dirty || saving,
+                      onSelect: recover,
+                    },
+                    {
+                      key: "discard-recovery",
+                      label: t("Discard draft"),
+                      disabled: saving,
+                      danger: true,
+                      onSelect: discardRecovery,
+                    },
+                  ]
+                : []),
+              {
+                key: "compact",
+                label: t("Compact"),
+                onSelect: toggleCompact,
+              },
+              {
+                key: "settings",
+                label: t("How Ether picks rows"),
+                onSelect: openSettings,
+              },
+            ]}
+            primary={
+              <Button
+                size="sm"
+                className="h-8 gap-1.5 px-1.5 max-md:h-10 max-md:px-3"
+                disabled={!draft}
+                onClick={openRecommendedAdd}
+              >
+                <Plus size={15} /> {t("Add a row")}
+              </Button>
+            }
+          />
         </div>
       </div>
     </div>
@@ -2603,7 +2663,7 @@ function PageEditor({
     (saveSummary.message || saveSummary.previewViewer || saveSummary.shared.length > 0) &&
     !dirty &&
     !childSetup ? (
-      <div className="max-h-[40dvh] overflow-y-auto rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm">
+      <div className="rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm lg:max-h-[40dvh] lg:overflow-y-auto">
         <div className="flex items-center justify-end gap-3">
           {saveSummary.message ? (
             <p role="status" className="mr-auto font-medium">
@@ -2621,7 +2681,7 @@ function PageEditor({
         </div>
         {saveSummary.previewViewer && viewerById.has(saveSummary.previewViewer) ? (
           <Link
-            className="inline-flex font-medium text-primary underline"
+            className="inline-flex font-medium text-primary underline max-md:min-h-10 max-md:items-center"
             to={`/recommendations?page=${encodeURIComponent(pageKey ?? PAGE_HOME)}&as=${saveSummary.previewViewer}`}
             onClick={() => setSaveSummary(null)}
           >
@@ -2645,7 +2705,7 @@ function PageEditor({
                     })}
               </span>
               <Link
-                className="text-primary underline"
+                className="text-primary underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                 to={`/recommendations?page=${encodeURIComponent(pageKey ?? PAGE_HOME)}&editing=${viewer}`}
                 onClick={() => setSaveSummary(null)}
               >
@@ -2670,7 +2730,7 @@ function PageEditor({
     !childSetup && !drawer && !settingsOpen && !childPickerOpen && !collectionPlacement && dirty ? (
       <div
         data-home-save-bar
-        className="sticky bottom-0 z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6"
+        className="z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6 lg:sticky lg:bottom-0 [@media(max-height:32rem)]:static"
       >
         {dirty ? (
           <div className="text-sm">
@@ -2678,7 +2738,7 @@ function PageEditor({
             {changeDetails && (
               <ul
                 tabIndex={0}
-                className="max-h-[min(10rem,30dvh)] list-disc overflow-y-auto overscroll-contain ps-5 text-xs"
+                className="list-disc ps-5 text-xs lg:max-h-[min(10rem,30dvh)] lg:overflow-y-auto lg:overscroll-contain"
               >
                 {changeList.map((change, index) => (
                   <li key={index}>{change}</li>
@@ -3104,7 +3164,7 @@ function PageEditor({
           <div
             ref={workspaceScroll}
             data-workspace-scroll=""
-            className="app-scroll isolate [overflow-anchor:none] flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
+            className="app-scroll isolate [overflow-anchor:none] flex min-h-0 flex-1 flex-col overflow-x-hidden lg:overflow-y-auto"
           >
             <main
               aria-label={t("The page: edit rows right here")}
@@ -3120,7 +3180,7 @@ function PageEditor({
             </main>
             {saveBar}
             {saveConfirmation ? (
-              <div className="sticky bottom-0 z-20 shrink-0 px-4 py-2.5 sm:px-6">
+              <div className="z-20 shrink-0 px-4 py-2.5 sm:px-6 lg:sticky lg:bottom-0 [@media(max-height:32rem)]:static">
                 {saveConfirmation}
               </div>
             ) : null}
@@ -3342,7 +3402,7 @@ function PageEditor({
             ).map(([position, label], index) => (
               <label
                 key={label}
-                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-surface px-3 py-2.5 text-sm"
+                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-surface px-3 py-2.5 text-sm max-md:min-h-10"
               >
                 <input
                   type="radio"

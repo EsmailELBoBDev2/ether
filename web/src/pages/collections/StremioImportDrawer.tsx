@@ -389,7 +389,7 @@ export function StremioImportDrawer({
   const availableAddons = (imports.data?.availableAddons ?? []).filter((a) => !a.hasImport);
 
   const footer = !preview ? (
-    <div className="flex w-full items-center justify-end gap-2">
+    <div className="flex w-full flex-wrap items-center justify-end gap-2">
       <Button variant="ghost" onClick={onClose}>
         {t("Close")}
       </Button>
@@ -398,7 +398,7 @@ export function StremioImportDrawer({
       </Button>
     </div>
   ) : preview.configureFirst ? (
-    <div className="flex w-full items-center justify-between gap-2">
+    <div className="flex w-full flex-wrap items-center justify-between gap-2">
       <Button variant="ghost" onClick={() => setPreview(null)} disabled={busy}>
         <ArrowLeft size={14} aria-hidden /> {t("Back")}
       </Button>
@@ -413,11 +413,11 @@ export function StremioImportDrawer({
       )}
     </div>
   ) : (
-    <div className="flex w-full items-center justify-between gap-3">
+    <div className="flex w-full flex-wrap items-center justify-between gap-3">
       <Button variant="ghost" onClick={() => setPreview(null)} disabled={busy}>
         <ArrowLeft size={14} aria-hidden /> {t("Back")}
       </Button>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {unpinnedSelectedCount > 0 ? (
           <span className="text-xs text-warning">
             {tn(
@@ -838,7 +838,7 @@ export function StremioImportDrawer({
                       <Button
                         size="sm"
                         variant="outline"
-                        className="h-7 px-2 text-xs"
+                        className="h-7 px-2 text-xs max-md:h-10 max-md:px-3"
                         onClick={() => toggleAllVisible(true)}
                       >
                         {t("Select all")}
@@ -846,7 +846,7 @@ export function StremioImportDrawer({
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="h-7 px-2 text-xs"
+                        className="h-7 px-2 text-xs max-md:h-10 max-md:px-3"
                         onClick={() => toggleAllVisible(false)}
                       >
                         {t("Clear")}
@@ -855,7 +855,7 @@ export function StremioImportDrawer({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative min-w-0 flex-1">
+                    <div className="relative min-w-0 basis-full flex-1 sm:basis-0">
                       <Search
                         size={13}
                         aria-hidden
@@ -891,7 +891,7 @@ export function StremioImportDrawer({
                       {t("No catalogues match that filter.")}
                     </p>
                   ) : (
-                    <ul className="max-h-96 divide-y divide-border overflow-y-auto rounded-xl border border-border bg-surface">
+                    <ul className="divide-y divide-border rounded-xl border border-border bg-surface md:max-h-96 md:overflow-y-auto">
                       {visibleCatalogs.map((cat) => {
                         const checked = Boolean(selected[cat.key]);
                         const params = paramsByKey[cat.key];
@@ -951,11 +951,11 @@ export function StremioImportDrawer({
                               </div>
                             </div>
                             {requiredExtras.length > 0 ? (
-                              <div className="ml-6 flex flex-wrap items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2 sm:ml-6">
                                 {requiredExtras.map((extra) => (
                                   <div
                                     key={extra.name}
-                                    className="flex min-w-[180px] flex-1 items-center gap-1.5"
+                                    className="flex w-full min-w-0 flex-1 items-center gap-1.5 sm:w-auto sm:min-w-[180px]"
                                   >
                                     <span className="shrink-0 text-xs text-fg-muted">
                                       {extra.label}:

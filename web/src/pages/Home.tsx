@@ -42,7 +42,6 @@ import {
   useServerVerdict,
   type HealthVerdict,
 } from "../components/HealthPill";
-import { ResponsiveTable } from "../components/PagedTable";
 import { ServerPanel } from "../components/ServerPanel";
 import { StatusDot } from "../components/status";
 import { getLocale, localized, t, tn } from "../i18n";
@@ -57,7 +56,7 @@ import {
   type HealthItem,
   type NowPlaying,
 } from "../lib/health";
-import { useAsync, useInterval, useMediaQuery } from "../lib/hooks";
+import { useAsync, useInterval } from "../lib/hooks";
 import {
   fetchLiveSessions,
   useLiveSessionProgress,
@@ -141,7 +140,7 @@ function GettingStarted({ sessions }: { sessions: NowPlaying[] }) {
         <Link
           key={step.id}
           to={step.to}
-          className="rounded-full border border-border px-3 py-1 text-xs font-medium text-fg transition hover:border-primary hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:inline-flex max-md:min-h-10 max-md:items-center"
+          className="rounded-full border border-border px-3 py-1 text-xs font-medium text-fg transition hover:border-primary hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {step.label}
         </Link>
@@ -218,7 +217,7 @@ export default function Home() {
   return (
     <Workspace title={t("Overview")} hideHeader>
       <div className="@container-size flex min-h-0 flex-1 flex-col">
-        <div className="app-scroll min-h-0 flex-1 lg:overflow-y-auto">
+        <div className="app-scroll min-h-0 flex-1 overflow-y-auto">
           <div className="reveal mx-auto flex w-full max-w-(--breakpoint-2xl) flex-col gap-4 p-4 sm:p-6 @5xl:max-w-none">
             {!boot.setupComplete ? <SetupNotice /> : <GettingStarted sessions={sessions} />}
             {dashboardError && !dashboard ? (
@@ -286,8 +285,8 @@ function NowPlayingPanel({
     <DashboardPanel
       title={t("Now playing")}
       icon={<PlayCircle size={16} />}
-      className="lg:max-h-[min(24rem,65dvh)] @5xl:h-full @5xl:max-h-none @5xl:[contain:size] [&>header]:flex-wrap [&>header]:gap-y-1 [&>header]:py-2"
-      bodyClassName="app-scroll lg:overflow-y-auto [scrollbar-gutter:stable]"
+      className="@5xl:h-full @5xl:[contain:size] [&>header]:flex-wrap [&>header]:gap-y-1 [&>header]:py-2"
+      bodyClassName="app-scroll @5xl:overflow-y-auto @5xl:[scrollbar-gutter:stable]"
       actions={
         <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
           {activeSessions.length ? (
@@ -299,10 +298,7 @@ function NowPlayingPanel({
           ) : pausedCount > 0 ? (
             <Badge variant="warning">{t("{count} paused", { count: pausedCount })}</Badge>
           ) : null}
-          <Link
-            to="/activity/now"
-            className="text-xs font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
-          >
+          <Link to="/activity/now" className="text-xs font-medium text-primary hover:underline">
             {t("Activity")}
           </Link>
         </span>
@@ -358,7 +354,7 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
         if ((e.target as Element | null)?.closest?.("button, a")) return;
         onOpen();
       }}
-      className="relative min-h-40 cursor-pointer overflow-hidden rounded-lg border border-border transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60 md:h-40"
+      className="relative h-40 cursor-pointer overflow-hidden rounded-lg border border-border transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60"
     >
       <Artwork src={title?.backdrop} alt="" title="" className="absolute inset-0" icon={<span />} />
       <div className="scrim-left absolute inset-0" />
@@ -371,22 +367,20 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
         />
         <div className="min-w-0 flex-1 space-y-1 text-on-scrim">
           <div>
-            <p className="font-semibold md:truncate">
+            <p className="truncate font-semibold">
               <button
                 type="button"
                 data-stream-open
                 onClick={onOpen}
-                className="block max-w-full cursor-pointer text-left hover:underline focus-visible:outline-none max-md:whitespace-normal max-md:break-words md:truncate"
+                className="block max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
               >
                 {displayTitle}
               </button>
             </p>
             {channel && channel !== displayTitle ? (
-              <p className="text-sm opacity-80 max-md:whitespace-normal max-md:break-words md:truncate">
-                {channel}
-              </p>
+              <p className="truncate text-sm opacity-80">{channel}</p>
             ) : null}
-            <p className="text-sm opacity-80 max-md:whitespace-normal max-md:break-words md:truncate">
+            <p className="truncate text-sm opacity-80">
               {s.user} · {s.device}
               {s.product && s.product !== s.device ? ` (${s.product})` : ""}
             </p>
@@ -395,7 +389,7 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             role="group"
             aria-label={t("Playback")}
             tabIndex={0}
-            className="flex gap-1 rounded-sm focus-visible:outline-1 max-md:flex-wrap max-md:overflow-visible max-md:whitespace-normal md:overflow-x-auto md:whitespace-nowrap md:[scrollbar-width:none] [&>*]:shrink-0 [&>*]:px-2"
+            className="flex gap-1 overflow-x-auto whitespace-nowrap rounded-sm [scrollbar-width:none] focus-visible:outline-1 [&>*]:shrink-0 [&>*]:px-2"
           >
             {isPausedSession(s) ? <Badge variant="warning">{t("Paused")}</Badge> : null}
             <Badge
@@ -426,13 +420,11 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             {s.speedBps ? <Badge variant="secondary">{formatRate(s.speedBps)}</Badge> : null}
           </div>
           <div
-            className="max-w-md md:[&_span]:truncate"
+            className="max-w-md [&_span]:truncate"
             title={progressLabel ? `${playbackLabel} · ${progressLabel}` : playbackLabel}
           >
             {s.isLive || s.progress === null ? (
-              <p className="text-xs opacity-80 max-md:whitespace-normal max-md:break-words md:truncate">
-                {playbackLabel}
-              </p>
+              <p className="truncate text-xs opacity-80">{playbackLabel}</p>
             ) : (
               <Meter
                 onScrim
@@ -444,10 +436,7 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             )}
           </div>
           {s.release ? (
-            <p
-              className="font-mono text-[11px] opacity-70 max-md:whitespace-normal max-md:break-all md:truncate"
-              title={s.release}
-            >
+            <p className="truncate font-mono text-[11px] opacity-70" title={s.release}>
               {s.release}
             </p>
           ) : null}
@@ -541,10 +530,7 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
   const showDetails = h.id === "artwork";
   const more = showDetails ? "" : [explain ? "" : summary, ...h.details].filter(Boolean).join("\n");
   return (
-    <li
-      className="relative rounded-md px-2 py-1 hover:bg-surface-hover max-md:py-2"
-      title={more || undefined}
-    >
+    <li className="relative rounded-md px-2 py-1 hover:bg-surface-hover" title={more || undefined}>
       <span className="flex items-center gap-2.5">
         <StatusDot level={h.level} pulse={fix} />
         <Link
@@ -586,7 +572,7 @@ function HealthRow({ h, fix = false }: { h: HealthItem; fix?: boolean }) {
 /** A headline figure inside a panel: label, value, one line of context. */
 function Readout({ label, value, detail }: { label: string; value: ReactNode; detail: ReactNode }) {
   return (
-    <div className="min-w-0 max-sm:rounded-md max-sm:border max-sm:border-border-subtle max-sm:px-2.5 max-sm:py-2 max-sm:last:col-span-2 sm:border-l sm:border-border-subtle sm:pl-3 sm:first:border-l-0 sm:first:pl-0">
+    <div className="min-w-0 border-l border-border-subtle pl-3 first:border-l-0 first:pl-0">
       <dt className="truncate text-[11px] font-medium uppercase tracking-wide text-fg-subtle">
         {label}
       </dt>
@@ -597,11 +583,9 @@ function Readout({ label, value, detail }: { label: string; value: ReactNode; de
 }
 
 function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDay[]>> }) {
-  const isPhone = useMediaQuery("(max-width: 767px)");
   const [metric, setMetric] = useState<"plays" | "hours">("plays");
   const [asTable, setAsTable] = useState(false);
   const days = state.data ?? [];
-  const reversedDays = useMemo(() => [...days].reverse(), [days]);
   const totals = useMemo(() => {
     const plays = days.reduce((n, x) => n + x.plays, 0);
     const hasWatchedMs = days.some((x) => x.watchedMs !== undefined);
@@ -633,7 +617,7 @@ function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDa
     <DashboardPanel
       title={t("Activity · last 30 days")}
       icon={<BarChart3 size={16} />}
-      className={cn("[&>header]:flex-wrap [&>header]:gap-y-1", asTable && "overflow-clip")}
+      className={asTable ? "overflow-clip" : undefined}
       bodyClassName="flex flex-col gap-3 @5xl:overflow-y-auto"
       actions={
         <div className="flex items-center gap-1">
@@ -649,7 +633,7 @@ function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDa
                 role="radio"
                 aria-checked={metric === m}
                 onClick={() => setMetric(m)}
-                className={`rounded px-2 py-0.5 text-xs font-medium max-md:min-h-10 max-md:px-3 ${metric === m ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg"}`}
+                className={`rounded px-2 py-0.5 text-xs font-medium ${metric === m ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg"}`}
               >
                 {m === "plays" ? t("Plays") : t("Hours")}
               </button>
@@ -658,7 +642,7 @@ function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDa
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 px-2 max-md:min-w-10"
+            className="h-7 px-2"
             onClick={() => setAsTable((on) => !on)}
             aria-pressed={asTable}
             title={asTable ? t("Show chart") : t("Show as table")}
@@ -673,7 +657,7 @@ function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDa
         <Skeleton className="h-44 w-full" />
       ) : (
         <>
-          <dl className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3">
+          <dl className="grid shrink-0 grid-cols-3 gap-3">
             <Readout
               label={t("Plays · 30 days")}
               value={na ?? formatNumber(totals.plays, 0)}
@@ -701,60 +685,28 @@ function ActivityPanel({ state }: { state: ReturnType<typeof useAsync<ActivityDa
           ) : days.length === 0 ? (
             <EmptyState icon={<Activity />} title={t("No plays yet")} className="py-6" />
           ) : asTable ? (
-            isPhone ? (
-              <ResponsiveTable
-                rows={reversedDays}
-                rowKey={(d) => d.date}
-                ariaLabel={t("Activity · last 30 days")}
-                columns={[
-                  { key: "date", header: t("Day"), mobileRole: "primary", cell: (d) => d.date },
-                  {
-                    key: "plays",
-                    header: t("Plays"),
-                    align: "right",
-                    mobileRole: "meta",
-                    cell: (d) => d.plays,
-                  },
-                  {
-                    key: "hours",
-                    header: t("Hours"),
-                    align: "right",
-                    mobileRole: "meta",
-                    cell: (d) => formatNumber(d.hours, 1),
-                  },
-                  {
-                    key: "viewers",
-                    header: t("Viewers"),
-                    align: "right",
-                    mobileRole: "meta",
-                    cell: (d) => d.uniqueViewers,
-                  },
-                ]}
-              />
-            ) : (
-              <Table containerClassName="overflow-x-auto @5xl:overflow-visible rounded-none border-0 shadow-none @5xl:min-h-0 @5xl:flex-1 @5xl:overflow-y-auto">
-                <TableHeader className="sticky top-0 z-10 bg-surface">
-                  <TableRow>
-                    <TableHead>{t("Day")}</TableHead>
-                    <TableHead className="text-right">{t("Plays")}</TableHead>
-                    <TableHead className="text-right">{t("Hours")}</TableHead>
-                    <TableHead className="text-right">{t("Viewers")}</TableHead>
+            <Table containerClassName="overflow-visible rounded-none border-0 shadow-none @5xl:min-h-0 @5xl:flex-1 @5xl:overflow-y-auto">
+              <TableHeader className="sticky top-0 z-10 bg-surface">
+                <TableRow>
+                  <TableHead>{t("Day")}</TableHead>
+                  <TableHead className="text-right">{t("Plays")}</TableHead>
+                  <TableHead className="text-right">{t("Hours")}</TableHead>
+                  <TableHead className="text-right">{t("Viewers")}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {[...days].reverse().map((d) => (
+                  <TableRow key={d.date}>
+                    <TableCell>{d.date}</TableCell>
+                    <TableCell className="text-right tabular-nums">{d.plays}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {formatNumber(d.hours, 1)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">{d.uniqueViewers}</TableCell>
                   </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {reversedDays.map((d) => (
-                    <TableRow key={d.date}>
-                      <TableCell>{d.date}</TableCell>
-                      <TableCell className="text-right tabular-nums">{d.plays}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatNumber(d.hours, 1)}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">{d.uniqueViewers}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )
+                ))}
+              </TableBody>
+            </Table>
           ) : (
             <TimeBars
               fill
@@ -788,10 +740,7 @@ function RowsPanel({ state }: { state: ReturnType<typeof useAsync<RowInsight[]>>
       className="@3xl:flex-1"
       bodyClassName="app-scroll @5xl:overflow-y-auto"
       actions={
-        <Link
-          to="/recommendations"
-          className="text-xs font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
-        >
+        <Link to="/recommendations" className="text-xs font-medium text-primary hover:underline">
           {t("Open Home Screens")}
         </Link>
       }

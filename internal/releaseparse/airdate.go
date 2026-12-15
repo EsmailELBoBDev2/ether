@@ -246,6 +246,14 @@ func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, s
 
 	numbered := len(info.Episodes) > 0
 	numberMatches := EpisodeMatches(info, req.Season, req.Episode)
+	if numbered && !numberMatches {
+		for _, alias := range core.EpisodeAliases(req) {
+			if EpisodeMatches(info, alias.Season, alias.Episode) {
+				numberMatches = true
+				break
+			}
+		}
+	}
 	own := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
 	day := date.Format(time.DateOnly)
 	exact := day == req.Released.UTC().Format(time.DateOnly)
@@ -267,11 +275,6 @@ func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, s
 		}
 	}
 	if numbered && !req.Daily && !numberMatches {
-		for _, alias := range core.EpisodeAliases(req) {
-			if EpisodeMatches(info, alias.Season, alias.Episode) {
-				return date, ""
-			}
-		}
 		// Preserve exact dated matches for cumulative bare episode numbering.
 		if exact && req.Season > 1 && req.AbsoluteEpisode <= 0 && len(info.Seasons) == 0 && info.Episodes[0] > req.Episode {
 			return date, ""

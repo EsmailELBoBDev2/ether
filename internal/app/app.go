@@ -939,7 +939,7 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 		a.log.Info("startup phase", "phase", []string{"catalogue", "policy", "identity", "session events", "personalization", "sources", "playback", "cluster playback", "prefetch", "integrations"}[phase], "duration", time.Since(phaseStart))
 	}
 
-	return nil
+	return a.catalog.RepairSourceAliases(ctx)
 }
 
 // applyConfig pushes an edited config into the running components.

@@ -280,6 +280,10 @@ func (c *Catalog) EpisodeMatchRanges(ctx context.Context, from, to core.RatingKe
 	if err != nil {
 		return nil, err
 	}
+	return appendEpisodeMatchRanges(out, old, next), nil
+}
+
+func appendEpisodeMatchRanges(out []core.TitleKeyRange, old, next EpisodeLayout) []core.TitleKeyRange {
 	appendPair := func(a, b core.RatingKey) {
 		if a != 0 && b != 0 && a != b {
 			out = append(out, core.TitleKeyRange{First: int64(a), Last: int64(a), Delta: int64(b - a)})
@@ -317,7 +321,7 @@ func (c *Catalog) EpisodeMatchRanges(ctx context.Context, from, to core.RatingKe
 		}
 	}
 	sort.Slice(out[1:], func(i, j int) bool { return out[i+1].First < out[j+1].First })
-	return out, nil
+	return out
 }
 
 // HydrateEpisodeLayout loads the selected layout on explicit use, including

@@ -399,8 +399,12 @@ func (c *Catalog) canonicalSourceKey(ctx context.Context, key core.RatingKey) (c
 	if !key.Allocated() {
 		return key, nil
 	}
+	return sourceAliasKey(ctx, c.db, key)
+}
+
+func sourceAliasKey(ctx context.Context, db identityDB, key core.RatingKey) (core.RatingKey, error) {
 	var canonical core.RatingKey
-	err := c.db.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=?`, key).Scan(&canonical)
+	err := db.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=?`, key).Scan(&canonical)
 	if errors.Is(err, sql.ErrNoRows) {
 		return key, nil
 	}
@@ -484,6 +488,9 @@ func (c *Catalog) reconcileTitleIdentity(ctx context.Context, t *core.Title) err
 			return err
 		}
 	}
+	if _, _, err := lockTitleRow(ctx, tx, candidate, store.DialectOf(c.db) == store.Postgres); err != nil {
+		return err
+	}
 	ids, match, err := titleIdentityAt(ctx, tx, candidate, t.Type, t.IDs)
 	if err != nil || !match.compatible() {
 		return err
@@ -491,52 +498,71 @@ func (c *Catalog) reconcileTitleIdentity(ctx context.Context, t *core.Title) err
 	if !matchIdentity(old.IDs, mergeSourceIDs(t.IDs, ids)).compatible() {
 		return core.ErrMetadataIdentity
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO catalog_identity_alias(old_key,canonical_key) VALUES (?,?) ON CONFLICT(old_key) DO NOTHING`, oldKey, candidate)
+	after, err := c.linkSourceAlias(ctx, tx, &old, &row.t, ranges)
 	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		var canonical core.RatingKey
-		if err := tx.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=?`, oldKey).Scan(&canonical); err != nil {
-			return err
-		}
-		if canonical != candidate {
-			return core.ErrMetadataIdentity
-		}
-		t.Key, t.IDs = canonical, mergeSourceIDs(t.IDs, ids)
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE catalog_identity SET key=? WHERE key=?`, candidate, oldKey); err != nil {
-		return err
-	}
-	if t.Type == core.TypeShow {
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_allocated_child SET show_key=?,parent_key=CASE WHEN parent_key=? THEN ? ELSE parent_key END WHERE show_key=?`, candidate, oldKey, candidate, oldKey); err != nil {
-			return err
-		}
-	}
-
-	after, err := (*rekey)(ctx, tx, &old, &row.t, ranges)
-	if err != nil {
-		return err
-	}
-	if err := reconcileTitleLocks(ctx, tx, oldKey, candidate, t.Type, store.DialectOf(c.db) == store.Postgres); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE catalog_titles SET browsable=0 WHERE key=?`, oldKey); err != nil {
 		return err
 	}
 	if err := c.commitOrderWrite(tx); err != nil {
 		return err
 	}
 	t.Key, t.IDs = candidate, mergeSourceIDs(t.IDs, ids)
+	c.noteSearchWrites(ctx, []core.Title{old, row.t})
 	if after != nil {
 		after()
 	}
 	return nil
+}
+
+// linkSourceAlias publishes the redirect and moves existing bindings in the
+// same transaction. The alias row also arbitrates concurrent reconciliation.
+func (c *Catalog) linkSourceAlias(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges []core.TitleKeyRange) (func(), error) {
+	result, err := tx.ExecContext(ctx, `INSERT INTO catalog_identity_alias(old_key,canonical_key) VALUES (?,?) ON CONFLICT(old_key) DO NOTHING`, old.Key, next.Key)
+	if err != nil {
+		return nil, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		var canonical core.RatingKey
+		if err := tx.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=?`, old.Key).Scan(&canonical); err != nil {
+			return nil, err
+		}
+		if canonical != next.Key {
+			return nil, core.ErrMetadataIdentity
+		}
+		return nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_identity SET key=? WHERE key=?`, next.Key, old.Key); err != nil {
+		return nil, err
+	}
+	if old.Type == core.TypeShow {
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog_allocated_child SET show_key=?,parent_key=CASE WHEN parent_key=? THEN ? ELSE parent_key END WHERE show_key=?`, next.Key, old.Key, next.Key, old.Key); err != nil {
+			return nil, err
+		}
+		for _, r := range ranges[1:] {
+			if r.First == r.Last && core.RatingKey(r.First).Allocated() {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_identity_alias(old_key,canonical_key) VALUES (?,?) ON CONFLICT(old_key) DO NOTHING`, r.First, r.First+r.Delta); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	var after func()
+	if rekey := c.sourceIdentityRekey.Load(); rekey != nil {
+		after, err = (*rekey)(ctx, tx, old, next, ranges)
+		if err != nil {
+			return nil, err
+		}
+	} else if err := RekeyTitle(ctx, tx, ranges, next.Key); err != nil {
+		return nil, err
+	}
+	if err := reconcileTitleLocks(ctx, tx, old.Key, next.Key, old.Type, store.DialectOf(c.db) == store.Postgres); err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE catalog_titles SET browsable=0 WHERE key=? AND browsable<>0`, old.Key)
+	return after, err
 }
 
 // SourceSummary assigns the identity of a hit without fetching or persisting title details.
@@ -597,6 +623,13 @@ func (c *Catalog) storeSourceDetails(ctx context.Context, t *core.Title, source 
 	if _, _, err := lockTitleRow(ctx, tx, t.Key, store.DialectOf(c.db) == store.Postgres); err != nil {
 		return err
 	}
+	if t.Key.Allocated() {
+		key, err := sourceAliasKey(ctx, tx, t.Key)
+		if err != nil {
+			return err
+		}
+		t.Key = key
+	}
 	ids, match, err := titleIdentityAt(ctx, tx, t.Key, t.Type, t.IDs)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -626,7 +659,15 @@ func (c *Catalog) storeSourceDetails(ctx context.Context, t *core.Title, source 
 	if err != nil {
 		return err
 	}
-	return c.commitOrderWrite(tx)
+	aliases, err := c.reconcilePackedWrites(ctx, tx, packedWriteKeys([]core.Title{*t}))
+	if err != nil {
+		return err
+	}
+	if err := c.commitOrderWrite(tx); err != nil {
+		return err
+	}
+	c.publishSourceAliases(ctx, aliases, []core.Title{*t})
+	return nil
 }
 
 func mergeSourceIDs(ids, more core.IDs) core.IDs {

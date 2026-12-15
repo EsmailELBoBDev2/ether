@@ -48,16 +48,21 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 		if !postgres && len(items) > 1 {
 			budget = catalogWriteChunkBudget
 		}
+		var aliases []sourceAliasWrite
+		packedKeys := packedWriteKeys(titles[start:end])
 		held, err := c.runWriteChunk(ctx, budget, func(ctx context.Context, tx *sql.Tx) error {
 			for _, item := range items {
 				if err := upsertOne(ctx, tx, item.t, item.o, now); err != nil {
 					return err
 				}
 			}
-			return nil
+			var err error
+			aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
+			return err
 		})
 		if err == nil {
 			c.writeGen.Add(1)
+			c.publishSourceAliases(ctx, aliases, titles[start:end])
 		}
 		return held, err
 	}

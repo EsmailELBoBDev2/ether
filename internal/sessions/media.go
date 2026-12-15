@@ -1512,8 +1512,10 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 	// Replan a tighter client ceiling only after grant and playback policy checks.
 	hlsEntry := s.format == frontend.StreamHLS &&
 		(len(tail) == 1 && tail[0] == "master.m3u8" || len(tail) == 2 && tail[0] == "base" && tail[1] == "index.m3u8")
-	httpEntry := s.format == frontend.StreamHTTP && len(tail) == 1 && strings.HasPrefix(tail[0], "stream.")
-	if r.Method == http.MethodGet && s.opts.AllowStreamSizeLimit && (hlsEntry || httpEntry) {
+	httpEntry := s.format == frontend.StreamHTTP && len(tail) == 1 &&
+		(tail[0] == "stream" || strings.HasPrefix(tail[0], "stream."))
+	fileEntry := s.format == frontend.StreamDirect && len(tail) == 1 && tail[0] == "file"
+	if r.Method == http.MethodGet && s.opts.AllowStreamSizeLimit && (hlsEntry || httpEntry || fileEntry) {
 		query := r.URL.Query()
 		width, height := caps.VideoSizeLimits(query)
 		streamingBitrate, videoBitrate := caps.VideoBitrateLimits(query)
@@ -1523,8 +1525,8 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 				"receivedMaxStreamingBitrateBps", streamingBitrate, "receivedVideoBitrateBps", videoBitrate,
 				"maxHeight", s.caps.MaxHeight, "maxBitrateKbps", s.caps.MaxBitrateKbps)
 		}
-		if caps.TighterVideoSize(s.opts.MaxWidth, width) != s.opts.MaxWidth ||
-			caps.TighterVideoSize(s.opts.MaxHeight, height) != s.opts.MaxHeight {
+		if !fileEntry && (caps.TighterVideoSize(s.opts.MaxWidth, width) != s.opts.MaxWidth ||
+			caps.TighterVideoSize(s.opts.MaxHeight, height) != s.opts.MaxHeight) {
 			a := frontend.SessionAccess{Viewer: viewer, Device: s.public.Device, Protocol: s.public.Protocol}
 			_, err := b.StartStream(r.Context(), a, s.public.ID, frontend.StreamRequest{
 				Format: s.format, Position: s.streamPosition, SegmentDuration: s.segmentDuration,

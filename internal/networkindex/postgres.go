@@ -36,7 +36,7 @@ func postgresMemberTriggers() string {
 		countTrigger("delete", "old", "-COUNT(*)", "DELETE FROM network_index_counts n USING (SELECT DISTINCT "+dimensions+
 			" FROM changed) d WHERE n.scope=d.scope AND n.studio=d.studio AND n.eligible=d.eligible AND n.rating_rank=d.rating_rank AND n.titles=0;") +
 		deltaTriggers("catalog_studios", "key,studio", removeStudio(), projection+memberRows("NEW.key", "NEW.studio")+memberIgnore) +
-		deltaTriggers("network_index_links", "key,scope", removeLink, addLink()) +
+		postgresLinkMemberTriggers() +
 		"CREATE FUNCTION network_rank_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE network_index_members" +
 		" SET popularity=NEW.popularity,score=NEW.rating WHERE key=NEW.key; RETURN NULL; END $$;" +
 		"CREATE OR REPLACE TRIGGER network_rank_update AFTER UPDATE OF popularity,rating ON catalog_titles FOR EACH ROW" +
@@ -64,4 +64,20 @@ func postgresMemberTriggers() string {
 		"OLD.adult IS DISTINCT FROM NEW.adult OR OLD.browsable IS DISTINCT FROM NEW.browsable OR OLD.released_ts IS DISTINCT FROM NEW.released_ts OR OLD.release_epoch IS DISTINCT FROM NEW.release_epoch OR " +
 		"OLD.content_rating_rank IS DISTINCT FROM NEW.content_rating_rank OR OLD.manual_type IS DISTINCT FROM NEW.manual_type OR " +
 		"OLD.manual_library IS DISTINCT FROM NEW.manual_library)) EXECUTE FUNCTION network_refresh_changed_show();"
+}
+
+func postgresLinkMemberTriggers() string {
+	const table = "network_index_links"
+	const lock = "PERFORM 1 FROM catalog_titles WHERE key IN (SELECT key FROM changed) AND type='show' ORDER BY key FOR NO KEY UPDATE;"
+	insert := projection + "SELECT DISTINCT c.scope,LOWER(s.studio)," + memberData +
+		" FROM changed c JOIN catalog_titles t ON t.key=c.key JOIN catalog_studios s ON s.key=t.key" +
+		" WHERE " + networkTitle + " AND s.studio<>''" + memberIgnore
+	const remove = "DELETE FROM network_index_members m USING changed c WHERE m.key=c.key AND m.scope=c.scope;"
+	const update = "a_network_network_index_links_update"
+	return postgresScopeStatement("a_network_network_index_links_insert", "INSERT", table, "NEW", lock+insert) +
+		postgresScopeStatement("a_network_network_index_links_delete", "DELETE", table, "OLD", lock+remove) +
+		postgresTriggerFunction(update, "PERFORM 1 FROM catalog_titles WHERE key IN (OLD.key,NEW.key) AND type='show' ORDER BY key FOR NO KEY UPDATE;"+removeLink+addLink()) +
+		"CREATE OR REPLACE TRIGGER " + update + " AFTER UPDATE OF key,scope ON " + table +
+		" FOR EACH ROW WHEN (OLD.key IS DISTINCT FROM NEW.key OR OLD.scope IS DISTINCT FROM NEW.scope)" +
+		" EXECUTE FUNCTION " + update + "();"
 }

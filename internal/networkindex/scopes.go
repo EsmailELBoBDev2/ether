@@ -29,11 +29,17 @@ func RegisterScope(component, table, scopePrefix, scopeColumn, predicate, watch 
 		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_insert AFTER INSERT ON "+table+" BEGIN "+upsert+" END;"+
 		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_delete AFTER DELETE ON "+table+" BEGIN "+remove+" END;"+
 		"CREATE TRIGGER IF NOT EXISTS "+trigger+"_update AFTER UPDATE OF "+watch+" ON "+table+" BEGIN "+remove+upsert+" END;")
+	pgUpsert := "INSERT INTO network_index_links(key,scope) SELECT DISTINCT c.key," + scope("c") +
+		" FROM changed c WHERE " + active("c") + " ON CONFLICT(key,scope) DO NOTHING;"
+	pgRemove := "DELETE FROM network_index_links l USING changed c WHERE l.key=c.key AND l.scope=" + scope("c") +
+		" AND NOT EXISTS(SELECT 1 FROM " + table + " m WHERE m.key=c.key AND m." + scopeColumn + "=c." + scopeColumn +
+		" AND " + active("m") + ");"
 	store.RegisterDialect(name, 1, store.Postgres, "LOCK TABLE "+table+" IN SHARE ROW EXCLUSIVE MODE;"+backfill+
-		"CREATE FUNCTION "+trigger+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+
-		"IF TG_OP<>'INSERT' THEN "+remove+" END IF; IF TG_OP<>'DELETE' THEN "+upsert+" END IF; RETURN NULL; END $$;"+
-		"CREATE OR REPLACE TRIGGER "+trigger+" AFTER INSERT OR DELETE ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+trigger+"();"+
-		"CREATE OR REPLACE TRIGGER "+trigger+"_update AFTER UPDATE OF "+watch+" ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+trigger+"();")
+		postgresScopeStatement(trigger+"_insert", "INSERT", table, "NEW", pgUpsert)+
+		postgresScopeStatement(trigger+"_delete", "DELETE", table, "OLD", pgRemove)+
+		postgresTriggerFunction(trigger+"_update", remove+upsert)+
+		"CREATE OR REPLACE TRIGGER "+trigger+"_update AFTER UPDATE OF "+watch+" ON "+table+
+		" FOR EACH ROW EXECUTE FUNCTION "+trigger+"_update();")
 	store.RegisterRestore(name, func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
 			clear := "DELETE FROM network_index_links WHERE scope LIKE '" + scopePrefix + ":%'"
@@ -47,4 +53,11 @@ func RegisterScope(component, table, scopePrefix, scopeColumn, predicate, watch 
 			return err
 		}, nil
 	}, "network_index_links")
+}
+
+// Keep the entire membership wave in one statement for the next projection.
+func postgresScopeStatement(name, event, table, transition, body string) string {
+	return postgresTriggerFunction(name, "IF EXISTS (SELECT 1 FROM changed) THEN "+body+" END IF;") +
+		"CREATE OR REPLACE TRIGGER " + name + " AFTER " + event + " ON " + table + " REFERENCING " + transition +
+		" TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION " + name + "();"
 }

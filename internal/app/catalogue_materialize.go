@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/plugins"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/stremio"
@@ -309,7 +311,7 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 		}
 		defer tx.Rollback()
 		key := core.CatalogueSourceStorageKey(id)
-		err = replaceCatalogueMembers(writeCtx, tx, key, unique)
+		err = replaceCatalogueMembers(writeCtx, tx, store.DialectOf(a.db), key, unique)
 		if err != nil {
 			return err
 		}
@@ -533,14 +535,75 @@ func (a *App) wireCatalogueSourcesWithArr(arrOptions arrCatalogueOptions) {
 	a.catalog.SetCatalogueSourceLoader(loadSources)
 }
 
-func replaceCatalogueMembers(ctx context.Context, tx *sql.Tx, id string, titles []core.Title) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM libraries_catalogue_members WHERE source_id=?`, id); err != nil {
+func replaceCatalogueMembers(ctx context.Context, tx *sql.Tx, dialect store.Dialect, id string, titles []core.Title) error {
+	if err := store.LockKey(ctx, dialect, tx, "catalogue-members:"+id); err != nil {
 		return err
 	}
+	wanted := make(map[core.RatingKey]bool, len(titles))
 	for _, title := range titles {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO libraries_catalogue_members(source_id,key) VALUES(?,?) ON CONFLICT DO NOTHING`, id, int64(title.Key)); err != nil {
+		wanted[title.Key] = true
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT key FROM libraries_catalogue_members WHERE source_id=?", id)
+	if err != nil {
+		return err
+	}
+	var removed []int64
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			rows.Close()
 			return err
 		}
+		if wanted[key] {
+			delete(wanted, key)
+		} else {
+			removed = append(removed, int64(key))
+		}
 	}
-	return nil
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	added := make([]int64, 0, len(wanted))
+	for _, title := range titles {
+		if wanted[title.Key] {
+			added = append(added, int64(title.Key))
+			delete(wanted, title.Key)
+		}
+	}
+	if len(added)+len(removed) == 0 {
+		return nil
+	}
+
+	keys := "SELECT value AS key FROM json_each(?)"
+	if dialect == store.Postgres {
+		keys = "SELECT CAST(value AS BIGINT) AS key FROM json_array_elements_text(CAST(? AS JSON))"
+	}
+	apply := func() error {
+		if len(removed) != 0 {
+			payload, err := json.Marshal(removed)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM libraries_catalogue_members WHERE source_id=? AND key IN ("+keys+")", id, string(payload)); err != nil {
+				return err
+			}
+		}
+		if len(added) != 0 {
+			payload, err := json.Marshal(added)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, "INSERT INTO libraries_catalogue_members(source_id,key) SELECT CAST(? AS TEXT),k.key FROM ("+keys+") AS k WHERE true ORDER BY k.key ON CONFLICT DO NOTHING", id, string(payload))
+			return err
+		}
+		return nil
+	}
+	if dialect == store.SQLite && len(added)+len(removed) >= 16 {
+		return networkindex.BatchCatalogueMembershipChanges(ctx, tx, apply)
+	}
+	return apply()
 }

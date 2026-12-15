@@ -37,7 +37,7 @@ func init() {
 	initial := func(d store.Dialect) string {
 		sql := schema + presenceEpochSchema + facetSchema + keywordSchema(d) + keywordLinkSchema(d) + ruleFactSchema
 		if d == store.SQLite {
-			sql += sqliteKeywordFoldSchema()
+			sql += sqliteKeywordFoldSchema() + membershipBatchSchema
 		}
 		return sql + projection + memberRows("", "") + ";" +
 			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER") + keywordLinksFromMembers(d, "network_index_members m")

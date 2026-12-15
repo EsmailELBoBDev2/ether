@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -151,5 +152,94 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		count(keywordCount, 0, "ñoño-kw")
 		count(allKeywordLinks, 0, "ñoño-kw")
 		check(unicodeRule, "Harbor TV", "harbor tv", 0)
+	}
+}
+
+func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	dialect := store.DialectOf(db)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var titles []core.Title
+	for n := int64(1); n <= 40; n++ {
+		key := core.ShowKey(n)
+		exec("INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts) VALUES(?,'show','Fixture','Fixture',1,1,100)", key)
+		exec("INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key)
+		exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'Underwater'),(?,'Documentary')", key, key)
+		titles = append(titles, core.Title{Key: key})
+	}
+	const source = "fixture"
+	exec("INSERT INTO libraries_catalogue_members(source_id,key) VALUES('other',?)", titles[0].Key)
+
+	replace := func(wanted []core.Title, commit bool) {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := replaceCatalogueMembers(ctx, tx, dialect, source, wanted); err != nil {
+			t.Fatal(err)
+		}
+		if commit {
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	count := func(query string, args ...any) int64 {
+		t.Helper()
+		var n int64
+		if err := db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const generation = "SELECT generation FROM network_index_presence_epoch WHERE id=1"
+	const links = "SELECT COUNT(*) FROM network_index_keyword_links WHERE scope=?"
+	const linksFor = links + " AND key=?"
+
+	replace(titles[:24], true)
+	if got := count(links, "source:fixture"); got != 48 {
+		t.Fatalf("initial replacement links = %d, want 48", got)
+	}
+	before := count(generation)
+	reshuffled := append(slices.Clone(titles[1:24]), titles[0], titles[0])
+	replace(reshuffled, true)
+	if got := count(generation); got != before {
+		t.Fatalf("identical replacement changed network generation from %d to %d", before, got)
+	}
+	replace(titles[20:], false)
+	if got := count(links, "source:fixture"); got != 48 || count(generation) != before {
+		t.Fatalf("rolled back replacement left %d links or advanced the generation", got)
+	}
+	replace(titles[20:], true)
+	if got := count(links, "source:fixture"); got != 40 {
+		t.Fatalf("changed replacement links = %d, want 40", got)
+	}
+	for _, item := range []struct {
+		title int
+		links int64
+	}{{0, 0}, {20, 2}, {39, 2}} {
+		if got := count(linksFor, "source:fixture", titles[item.title].Key); got != item.links {
+			t.Fatalf("title %d links = %d, want %d", item.title, got, item.links)
+		}
+	}
+	if got := count(linksFor, "source:other", titles[0].Key); got != 2 {
+		t.Fatalf("other scope links = %d, want 2", got)
+	}
+	if dialect == store.SQLite {
+		if got := count("SELECT COUNT(*) FROM network_index_membership_pending"); got != 0 {
+			t.Fatalf("membership queue still has %d entries", got)
+		}
+	}
+	replace(nil, true)
+	if got := count(links, "source:fixture"); got != 0 {
+		t.Fatalf("empty replacement left %d links", got)
 	}
 }

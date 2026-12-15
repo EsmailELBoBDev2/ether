@@ -78,8 +78,12 @@ func sqliteKeywordLinkTriggers() string {
 		" BEGIN " + remove + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_update AFTER UPDATE OF key,keyword ON catalog_keywords" +
 		" WHEN (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword) BEGIN " + remove + add + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_insert AFTER INSERT ON network_index_members BEGIN " + addMember + " END;" +
-		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_delete AFTER DELETE ON network_index_members BEGIN " + removeMember + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_insert AFTER INSERT ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " + addMember + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_delete AFTER DELETE ON network_index_members WHEN NOT " + membershipBatchActive + " BEGIN " + removeMember + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_queue_add AFTER INSERT ON network_index_members WHEN " +
+		membershipBatchActive + " BEGIN " + queueMembershipKeywords("NEW", "1") + " END;" +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_queue_remove AFTER DELETE ON network_index_members WHEN " +
+		membershipBatchActive + " BEGIN " + queueMembershipKeywords("OLD", "0") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_links_member_release AFTER UPDATE OF released_ts ON network_index_members" +
 		" WHEN OLD.released_ts IS NOT NEW.released_ts BEGIN " + removeMember + addMember + " END;"
 }

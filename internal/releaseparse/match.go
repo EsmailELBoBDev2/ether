@@ -696,6 +696,21 @@ func TitleTooGeneric(title string) bool {
 	return nonStopRunes < 3
 }
 
+// TitleIsBareYear reports whether title is nothing but a year
+// ("1992.S01E01..."). Parsers read such a name as both title and year, and a
+// year alone cannot name a show or movie: during title-mismatch recovery it
+// must not let reported IDs or a metadata lookup vouch for the release.
+// Plain title matching is unaffected, so a show called "1923" still matches
+// its own "1923.S01E01" releases.
+func TitleIsBareYear(title string) bool {
+	fields := normalizeTitleFields(title)
+	if len(fields) != 1 || len(fields[0]) != 4 {
+		return false
+	}
+	year, err := strconv.Atoi(fields[0])
+	return err == nil && year >= 1900 && year <= 2099
+}
+
 // TitleLeadingFragment reports whether parsed is a strict leading token prefix
 // of want (for example "The" against "The Mentalist", "Star" against "Star
 // Trek", or "Walking" against "The Walking Dead"). Equal titles return false.

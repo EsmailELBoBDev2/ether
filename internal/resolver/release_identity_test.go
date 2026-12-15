@@ -502,3 +502,26 @@ func TestRaisingDionLegacyTVDBReleaseIdentity(t *testing.T) {
 		t.Fatal("S01E09 release also accepted for S01E08")
 	}
 }
+
+// A release named only by a year ("1992", a 2024 Netflix series) carried the
+// TVDB ID of the 1992 Bastard!! OVA on DrunkenSlug and played for it. A year
+// is not a title, so a reported ID must not vouch for it; real alternate
+// names still recover through reported IDs.
+func TestBareYearReleaseTitleNeedsMoreThanReportedIDs(t *testing.T) {
+	req := core.SearchRequest{
+		Type: core.TypeEpisode, Title: "Bastard!!", Year: 1992, Season: 1, Episode: 1,
+		IDs: core.IDs{TMDB: 43798, IMDB: "tt0103775", TVDB: 78922},
+	}
+	episode := &core.Title{Type: core.TypeEpisode, ShowTitle: req.Title, ShowIDs: req.IDs}
+	rel := parsedEpisodeRel("1992", "1992.S01E01.Remember.Curro.1080p.NF.WEB-DL.DDP5.1.Atmos.HEVC-Saon", 1900)
+	rel.TitleIDs = core.IDs{TVDB: 78922}
+	if got := rejectIdentity(rel, episode, req, "en-US"); got == "" {
+		t.Fatal("a release named only by a year was accepted on a reported ID alone")
+	}
+
+	alias := parsedEpisodeRel("alias", "Basutado.Ankoku.no.Hakaishin.S01E01.1080p.BluRay.x264-GRP", 1900)
+	alias.TitleIDs = core.IDs{TVDB: 78922}
+	if got := rejectIdentity(alias, episode, req, "en-US"); got != "" {
+		t.Fatalf("an alternate name with a matching reported ID was rejected: %q", got)
+	}
+}

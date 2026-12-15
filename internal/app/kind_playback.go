@@ -352,6 +352,11 @@ func (k *kindMediaSource) ReadAtContext(ctx context.Context, p []byte, off int64
 	if cr, ok := k.media.ReaderAt.(core.ContextReaderAt); ok {
 		return cr.ReadAtContext(ctx, p, off)
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	return k.media.ReadAt(p, off)
 }
 func (k *kindMediaSource) ReadMetadataAtContext(ctx context.Context, p []byte, off int64) (int, error) {

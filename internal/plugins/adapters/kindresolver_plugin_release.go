@@ -270,6 +270,11 @@ func (s *pluginAudiobookSource) ReadAtContext(ctx context.Context, p []byte, off
 	if reader, ok := s.MediaSource.(core.ContextReaderAt); ok {
 		return reader.ReadAtContext(ctx, p, off)
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	return s.ReadAt(p, off)
 }
 

@@ -111,3 +111,51 @@ func TestHomeNetworkPresenceFindsNarrowLibraryOutsideFacetWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeNetworkRuleLibraryUsesSameBoundedWindowForCardAndPage(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= networkRuleWindow+1; i++ {
+		key := core.ShowKey(int64(i))
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts) VALUES(?,'show','Fixture','Fixture',1,1,100)", key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := core.Filter{Type: core.TypeShow, LocalOnly: true, ExtraFallback: "hide",
+		ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all",
+			Rules: []core.CollectionRule{{Field: "genre", Op: "is", Value: []byte(`"Animation"`)}}}}}
+	setGenre := func(key core.RatingKey) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_genres(key,genre) VALUES(?,'Animation')", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setGenre(core.ShowKey(networkRuleWindow + 1))
+	for _, want := range []core.RatingKey{0, core.ShowKey(1)} {
+		if want != 0 {
+			setGenre(want)
+		}
+		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv"}, nil)
+		if err != nil || proofs["harbor tv"] != want {
+			t.Fatalf("rule library proof=%v, want %s, err=%v", proofs, want, err)
+		}
+		titles, err := c.HomeNetworkFacet(ctx, filter, "Harbor TV", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first core.RatingKey
+		if len(titles) > 0 {
+			first = titles[0].Key
+		}
+		if first != want || len(titles) > 1 {
+			t.Fatalf("rule library page=%v, want %s", titles, want)
+		}
+	}
+}

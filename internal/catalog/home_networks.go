@@ -78,12 +78,14 @@ func (c *Catalog) HomeNetworkPresence(ctx context.Context, filters []core.Filter
 }
 
 type networkReadPlan struct {
-	scopes []string
-	lo, hi int
-	owned  bool
-	now    int64
-	where  string // nonempty when the indexed bucket alone cannot prove visibility
-	params []any
+	scopes     []string
+	lo, hi     int
+	owned      bool
+	now        int64
+	where      string // nonempty when the indexed bucket alone cannot prove visibility
+	params     []any
+	ruleWindow bool
+	ruleIndex  string
 }
 
 func networkScopes(f core.Filter) []string {
@@ -139,6 +141,10 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	clearGateFields(&rest)
 	policy := c.libraryViewerPolicy(f, f.CatalogViewerID, false)
 	passive := policy == nil || policy.Passive()
+	p.ruleWindow = len(f.ExtraRules) > 0 || (f.ExtraFallback != "" && f.ExtraFallback != "show")
+	if p.ruleWindow {
+		p.ruleIndex = c.indexedBy("network_index_policy")
+	}
 	gate, _ := c.showGateSQL("t", f, now)
 	pinned := false
 	if c.playbackPins.Load() != nil {
@@ -170,10 +176,25 @@ func (p networkReadPlan) dims(table, alias, name string) (string, []any) {
 
 const networkBucketMatch = "m.scope=b.scope AND m.studio=b.studio AND m.eligible=b.eligible AND m.rating_rank=b.rating_rank"
 
+// Rule libraries can evaluate arbitrary metadata predicates. Check them
+// against a fixed, ordered index window and fail closed when no title in
+// that window proves visibility. Use the same window when opening the card.
+const networkRuleWindow = 256
+
+func (p networkReadPlan) policyMembers(alias, name string) (string, string, []any) {
+	dims, args := p.dims("m", alias, name)
+	if !p.ruleWindow {
+		return "network_index_members m", dims, args
+	}
+	query := "(SELECT m.key,m.popularity,m.released_ts FROM network_index_members m" + p.ruleIndex + " WHERE " + dims +
+		" ORDER BY m.scope,m.studio,m.rating_rank,m.eligible,m.released_ts,m.key LIMIT ?) m"
+	return query, "1=1", append(args, networkRuleWindow)
+}
+
 func (p networkReadPlan) presence(alias string) (string, []any) {
 	if p.where != "" {
-		dims, args := p.dims("m", alias, "")
-		return "SELECT m.key FROM network_index_members m CROSS JOIN catalog_titles t WHERE " +
+		from, dims, args := p.policyMembers(alias, "")
+		return "SELECT m.key FROM " + from + " CROSS JOIN catalog_titles t WHERE " +
 			dims + " AND t.key=m.key AND (" + p.where + ") LIMIT 1", append(args, p.params...)
 	}
 	dims, args := p.dims("b", alias, "")
@@ -197,8 +218,8 @@ func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name
 	name = strings.ToLower(name)
 	const order = " ORDER BY m.popularity DESC,m.released_ts DESC,m.key LIMIT ?"
 	if p.where != "" {
-		dims, args := p.dims("m", "?", name)
-		return c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM network_index_members m CROSS JOIN catalog_titles t WHERE "+
+		from, dims, args := p.policyMembers("?", name)
+		return c.networkTitles(ctx, "SELECT DISTINCT m.key,m.popularity,m.released_ts FROM "+from+" CROSS JOIN catalog_titles t WHERE "+
 			dims+" AND t.key=m.key AND ("+p.where+")"+order, append(append(args, p.params...), limit))
 	}
 	dims, args := p.dims("b", "?", name)

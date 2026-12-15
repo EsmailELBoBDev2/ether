@@ -1063,3 +1063,52 @@ func fetchAndParse[T any](ctx context.Context, client *http.Client, rawURL strin
 	}
 	return out, nil
 }
+
+// TitleIDsCached maps one anime database id (AniList, MyAnimeList, AniDB or
+// Kitsu, as pasted into search) to the catalogue title it belongs to: a TMDB
+// film, a TMDB show, or a TVDB show when TMDB has none. It reads only the
+// in-memory index or the durable disk cache, never the network, and ok is
+// false when the id is unknown or names more than one title.
+func (s *Service) TitleIDsCached(db string, id int64) (ids core.IDs, typ core.MediaType, ok bool) {
+	idx := s.cachedIndex()
+	if idx == nil || id <= 0 {
+		return core.IDs{}, "", false
+	}
+	return idx.titleIDs(db, id)
+}
+
+func (idx *index) titleIDs(db string, id int64) (core.IDs, core.MediaType, bool) {
+	has := func(entries []entry) bool {
+		for _, e := range entries {
+			if e.IDs[db] == id {
+				return true
+			}
+		}
+		return false
+	}
+	var movies, shows, tvdb []int64
+	for key, entries := range idx.movies {
+		if has(entries) {
+			movies = append(movies, key)
+		}
+	}
+	for key, entries := range idx.shows {
+		if has(entries) {
+			shows = append(shows, key)
+		}
+	}
+	for key, entries := range idx.tvdbShows {
+		if has(entries) {
+			tvdb = append(tvdb, key)
+		}
+	}
+	switch {
+	case len(movies) == 1 && len(shows) == 0:
+		return core.IDs{TMDB: movies[0]}, core.TypeMovie, true
+	case len(shows) == 1 && len(movies) == 0:
+		return core.IDs{TMDB: shows[0]}, core.TypeShow, true
+	case len(shows) == 0 && len(movies) == 0 && len(tvdb) == 1:
+		return core.IDs{TVDB: tvdb[0]}, core.TypeShow, true
+	}
+	return core.IDs{}, "", false
+}

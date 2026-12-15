@@ -585,6 +585,16 @@ func (s *Session) drainFailedCopyInputLocked(r *run) {
 	}
 }
 
+func (s *Session) resumeCopyInputLocked(drained <-chan struct{}) {
+	if s.copyInputDrain != drained {
+		return
+	}
+	if !s.pauseReleased {
+		s.inputLease.(core.PausableEncoderInput).ResumeInput()
+	}
+	s.copyInputDrain = nil
+}
+
 func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
 	s.traceCause = reason
 	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, false, nil, nil)
@@ -636,7 +646,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	// Software renditions can briefly overlap while the replacement publishes.
 	// Hardware handoffs drain first, even when there is spare device capacity.
 	s.stopHandoffLocked()
-	if s.cur != nil && s.cur.spec.Decision.VideoCopy {
+	if s.cur != nil && s.cur.proc != nil && s.cur.spec.Decision.VideoCopy {
 		// Demand may reach this transition before watch has recorded exit.
 		select {
 		case <-s.cur.proc.Done():
@@ -715,12 +725,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if s.starting == barrier {
 			s.starting = nil
 		}
-		if s.copyInputDrain == barrier {
-			if !s.pauseReleased {
-				s.inputLease.(core.PausableEncoderInput).ResumeInput()
-			}
-			s.copyInputDrain = nil
-		}
+		s.resumeCopyInputLocked(barrier)
 	}
 	// Only a restart at the very start that just published nothing is
 	// moved past it. An earlier start (a seek back, another rung) has

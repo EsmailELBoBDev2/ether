@@ -485,6 +485,16 @@ func (s runSpec) rebuildParameterSets() string {
 	return mp4CopyParameterSets(s.Info.Video())
 }
 
+func (s runSpec) copiesMP4DV8ToHLS() bool {
+	if (s.Protocol != "" && s.Protocol != core.ProtocolHLS) || !s.Decision.VideoCopy ||
+		(s.Decision.Container != ContainerFMP4 && s.Decision.Container != ContainerMPEGTS) ||
+		!isMP4Container(s.Info.Container) {
+		return false
+	}
+	v := s.Info.Video()
+	return v != nil && v.Codec == "hevc" && v.DolbyVisionProfile == 8
+}
+
 // buildCodecArgs is the input, stream mapping and codec part of a run's
 // command line, shared by HLS and DASH.
 func buildCodecArgs(s runSpec) []string {
@@ -837,6 +847,11 @@ func buildCodecArgs(s runSpec) []string {
 	if v != nil {
 		if d.VideoCopy {
 			args = append(args, "-c:v", "copy")
+			if container == ContainerMPEGTS && s.copiesMP4DV8ToHLS() {
+				// Let TS select its HEVC stream type without inheriting
+				// a MOV sample entry such as dvh1 or dvhe.
+				args = append(args, "-tag:v", "0")
+			}
 			// A copied stream can carry a coarse demuxer time base. Explicitly
 			// retain its rate in Matroska DefaultDuration instead of the muxer's
 			// guessed 30fps. This does not duplicate or drop copied packets.
@@ -1509,6 +1524,15 @@ func hlsMuxArgs(s runSpec) []string {
 		// was moved before them. HLS does not use sidx, and the chunked
 		// path already drops it from multi-chunk segments.
 		options := "movflags=+frag_discont+skip_sidx"
+		if s.copiesMP4DV8ToHLS() {
+			// -dn excludes mapped data streams. Keep the segment writer
+			// from creating a new data track from copied video timecode.
+			options += ":write_tmcd=0"
+			if !s.Decision.StripDolbyVision {
+				// Write dvvC alongside the hvc1 base-layer configuration.
+				options += ":strict=unofficial"
+			}
+		}
 		audioOnlyAAC := s.Info.Video() == nil && !s.Decision.AudioCopy && s.Decision.AudioCodec == "aac"
 		if audioOnlyAAC {
 			// MSE ignores an empty edit that delays the first AAC sample.

@@ -618,7 +618,7 @@ describe("Cache management", () => {
 
     const sortBtn = (label: string) => screen.getByRole("button", { name: `Sort by ${label}` });
     expect(sortBtn("Last used").closest("th")).toHaveAttribute("aria-sort", "descending");
-    expect(sortBtn("Name").closest("th")).toHaveAttribute("aria-sort", "none");
+    expect(sortBtn("Title").closest("th")).toHaveAttribute("aria-sort", "none");
     expect(rowNames()).toEqual([
       "Dune.Part.Two.2024.2160p.WEB-DL",
       "Severance.S02E03.1080p.WEB-DL",
@@ -638,10 +638,10 @@ describe("Cache management", () => {
       ]),
     );
 
-    fireEvent.click(sortBtn("Name"));
+    fireEvent.click(sortBtn("Title"));
     await waitFor(() => expect(lastParams().get("sort")).toBe("name"));
     expect(lastParams().get("dir")).toBe("asc");
-    expect(sortBtn("Name").closest("th")).toHaveAttribute("aria-sort", "ascending");
+    expect(sortBtn("Title").closest("th")).toHaveAttribute("aria-sort", "ascending");
     expect(sortBtn("Last used").closest("th")).toHaveAttribute("aria-sort", "none");
     await waitFor(() =>
       expect(rowNames()).toEqual([
@@ -652,9 +652,9 @@ describe("Cache management", () => {
       ]),
     );
 
-    fireEvent.click(sortBtn("Name"));
+    fireEvent.click(sortBtn("Title"));
     await waitFor(() => expect(lastParams().get("dir")).toBe("desc"));
-    expect(sortBtn("Name").closest("th")).toHaveAttribute("aria-sort", "descending");
+    expect(sortBtn("Title").closest("th")).toHaveAttribute("aria-sort", "descending");
     await waitFor(() =>
       expect(rowNames()).toEqual([
         "Severance.S02E03.1080p.WEB-DL",
@@ -728,7 +728,7 @@ describe("Cache management", () => {
       );
 
     fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-    await pickToolbarOption("Sort by", "Name");
+    await pickToolbarOption("Sort by", "Title");
     await waitFor(() => expect(lastParams().get("sort")).toBe("name"));
     expect(lastParams().get("dir")).toBe("asc");
     await waitFor(() => expect(cards()[0]).toHaveTextContent("Blade.Runner.2049.2160p.Remux"));
@@ -742,10 +742,13 @@ describe("Cache management", () => {
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Import an existing setup" }, WAIT),
     );
-    expect(
-      await screen.findByRole("dialog", { name: "Import an existing setup" }, WAIT),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    const importDrawer = await screen.findByRole(
+      "dialog",
+      { name: "Import an existing setup" },
+      WAIT,
+    );
+    expect(importDrawer).toBeInTheDocument();
+    fireEvent.click(within(importDrawer).getByRole("button", { name: "Close" }));
     await waitFor(() =>
       expect(
         screen.queryByRole("dialog", { name: "Import an existing setup" }),

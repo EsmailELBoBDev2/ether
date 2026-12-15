@@ -131,7 +131,7 @@ func (s *Service) initSeaDex(opts Options) {
 }
 
 func seaDexFetchAllowed(ctx context.Context, req core.ResolveRequest) bool {
-	if req.Client.BroadcastBitrateKbps > 0 {
+	if menu, _ := ctx.Value(versionMenuKey{}).(bool); menu || req.Client.BroadcastBitrateKbps > 0 {
 		return false
 	}
 	if core.IsBackgroundCheck(ctx) || core.IsUnattendedSearch(ctx) || core.IsSpeculative(ctx) {
@@ -140,6 +140,8 @@ func seaDexFetchAllowed(ctx context.Context, req core.ResolveRequest) bool {
 	switch core.IndexerPurpose(ctx) {
 	case core.IndexerPurposeAvailability, core.IndexerPurposeFeed, core.IndexerPurposeWarmup:
 		return false
+	case core.IndexerPurposeDetail:
+		return core.ExplicitPlay(ctx)
 	}
 	return true
 }
@@ -162,7 +164,7 @@ func seaDexLookupKey(sreq core.SearchRequest) string {
 }
 
 // seaDexForRank reads any cached SeaDex entry for sreq without performing
-// network I/O. When allowFetch is true (an actual play or detail open) and the
+// network I/O. When allowFetch is true during playback and the
 // entry is missing or expired, it schedules a background fetch/refresh.
 func (s *Service) seaDexForRank(ctx context.Context, sreq core.SearchRequest, allowFetch bool) *seaDexEntry {
 	if s == nil || s.animeIDs == nil || !sreq.Anime {
@@ -197,9 +199,8 @@ func (s *Service) seaDexForRank(ctx context.Context, sreq core.SearchRequest, al
 	return entry
 }
 
-// warmSeaDexForOpen schedules a background SeaDex lookup for an anime detail
-// page or a playback fallback refill.
-func (s *Service) warmSeaDexForOpen(title *core.Title, req core.SearchRequest) {
+// warmSeaDexForPlayback schedules a SeaDex lookup during a playback fallback refill.
+func (s *Service) warmSeaDexForPlayback(title *core.Title, req core.SearchRequest) {
 	if s == nil || s.animeIDs == nil || title == nil || !req.Anime {
 		return
 	}

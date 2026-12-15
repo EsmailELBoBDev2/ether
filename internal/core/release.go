@@ -81,6 +81,9 @@ type ReleaseInfo struct {
 	// SubtitleLanguages are subtitle languages a release declares without
 	// claiming the audio (VOSTFR, VOSE, SUBFRENCH) (additive).
 	SubtitleLanguages []string `json:"subtitleLanguages,omitempty"`
+	// OriginalAudioTagged records a declaration such as VOSTFR. The
+	// subtitle language says nothing about the original track's language.
+	OriginalAudioTagged bool `json:"originalAudioTagged,omitempty"`
 	// AbsoluteEpisodes are episode numbers counted from the series start,
 	// as anime releases number them ("Show - 1071") (additive).
 	AbsoluteEpisodes []int `json:"absoluteEpisodes,omitempty"`

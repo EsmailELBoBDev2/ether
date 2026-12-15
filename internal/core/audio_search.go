@@ -26,6 +26,12 @@ func WithAudioSearch(ctx context.Context, knownWrong func(Release) bool) (contex
 type AudioEvidence int
 
 const (
+	AudioProbeMismatch AudioEvidence = iota - 3
+	AudioNameMismatch
+	AudioDualOther
+)
+
+const (
 	AudioUnknown AudioEvidence = iota
 	AudioMultilingual
 	AudioNamed

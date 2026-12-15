@@ -46,7 +46,46 @@ var isoLanguages = map[string]string{"en": "english", "fr": "french", "es": "spa
 var (
 	reShortLanguageCode  = regexp.MustCompile(`(?i)\b[a-z]{2}(?:-(?:[a-z]{2}|\d{3}))?\b`)
 	reAudioAfterLanguage = regexp.MustCompile(`(?i)^\s+(?:DDP?|AC3|EAC3|AAC|DTS(?:-HD)?|FLAC|TRUEHD|OPUS)(?:\+)?(?:[257] [01])?\b`)
+	reJoinedLanguageTags = regexp.MustCompile(`(?i)\b[a-z]{3}(?:-[a-z]{3})+\b`)
 )
+
+// Scene names join explicit three-letter audio codes, as in ITA-SWE.
+// Keep regional and subtitle syntax intact and preserve all byte offsets.
+func splitJoinedLanguageTags(spaced string, floor int) string {
+	var out []byte
+	for _, loc := range reJoinedLanguageTags.FindAllStringIndex(spaced, -1) {
+		start, end := loc[0], loc[1]
+		if start <= floor || start > 0 && !isLangSep(spaced[start-1]) {
+			continue
+		}
+		known := true
+		for i := start; i < end; i += 4 {
+			found := false
+			for _, tag := range languages {
+				if strings.EqualFold(tag.token, spaced[i:i+3]) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				known = false
+				break
+			}
+		}
+		if known {
+			if out == nil {
+				out = []byte(spaced)
+			}
+			for i := start + 3; i < end; i += 4 {
+				out[i] = ' '
+			}
+		}
+	}
+	if out != nil {
+		return string(out)
+	}
+	return spaced
+}
 
 func shortLanguageName(code string) string {
 	if reShortLanguageCode.FindString(code) != code {

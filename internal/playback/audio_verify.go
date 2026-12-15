@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -130,6 +131,55 @@ func audioLanguageEvidenceFor(rel core.Release, info core.MediaInfo, wanted []st
 	return core.AudioUnknown
 }
 
+func plexAudioEvidence(rel core.Release, info core.MediaInfo, wanted []string, original string, preferOriginal bool) core.AudioEvidence {
+	matches := func(tag string) bool {
+		return slices.ContainsFunc(wanted, func(want string) bool {
+			return releaseparse.LanguageMatch(tag, want) != releaseparse.LanguageNoMatch
+		})
+	}
+	if !info.Estimated && !info.StreamListIncomplete && slices.ContainsFunc(info.Streams, func(s core.StreamInfo) bool { return s.Type == "audio" }) {
+		if !probedAudioAcceptableFor(info, wanted, preferOriginal) {
+			return core.AudioProbeMismatch
+		}
+		// A known track match wins even when the release name says otherwise.
+		if slices.ContainsFunc(releasepolicy.ProbedAudioLanguages(info.Streams), matches) {
+			return core.AudioConfirmed
+		}
+		if !preferOriginal && slices.ContainsFunc(info.Streams, func(s core.StreamInfo) bool {
+			return s.Type == "audio" && slices.ContainsFunc(wanted, func(want string) bool {
+				return langtag.BestStreamMatchRank(want, s.Language, s.Title) > 0
+			})
+		}) {
+			return core.AudioConfirmed
+		}
+		return core.AudioUnknown
+	}
+	parsed := releaseparse.Parse(rel.Name)
+	langs := parsed.Languages
+	if slices.ContainsFunc(langs, matches) {
+		return core.AudioNamed
+	}
+	if slices.Contains(langs, releaseparse.LanguageMulti) {
+		return core.AudioUnknown
+	}
+	if slices.Contains(langs, releaseparse.LanguageDual) {
+		if releaseparse.KnownLanguage(original) && !matches(original) {
+			return core.AudioDualOther
+		}
+		return core.AudioUnknown
+	}
+	if parsed.OriginalAudioTagged && releaseparse.KnownLanguage(original) {
+		if matches(original) {
+			return core.AudioNamed
+		}
+		return core.AudioNameMismatch
+	}
+	if slices.ContainsFunc(langs, releaseparse.KnownLanguage) {
+		return core.AudioNameMismatch
+	}
+	return core.AudioUnknown
+}
+
 // audioSearchAlternates preserves resolver rank within each language tier.
 func (m *Manager) audioSearchAlternates(search *core.AudioSearch, wanted []string, missing, original string, alternates []core.Release) []core.Release {
 	wanted = append(slices.Clone(wanted), missing)
@@ -143,6 +193,23 @@ func (m *Manager) audioSearchAlternates(search *core.AudioSearch, wanted []strin
 		tiers[tier] = append(tiers[tier], rel)
 	}
 	return slices.Concat(tiers[core.AudioConfirmed], tiers[core.AudioNamed], tiers[core.AudioMultilingual], tiers[core.AudioUnknown])
+}
+
+func (m *Manager) plexAudioAlternates(ctx context.Context, search *core.AudioSearch, alternates []core.Release) []core.Release {
+	if len(alternates) < 2 || !search.PrefersVerifiedAudio() {
+		return alternates
+	}
+	ctx = m.withPreloadedReleaseProbes(ctx, alternates)
+	evidence := make(map[string]core.AudioEvidence, len(alternates))
+	for _, rel := range alternates {
+		info, _ := m.cachedReleaseProbe(ctx, rel)
+		evidence[rel.ID] = search.Evidence(rel, info)
+	}
+	ordered := slices.Clone(alternates)
+	slices.SortStableFunc(ordered, func(a, b core.Release) int {
+		return cmp.Compare(evidence[b.ID], evidence[a.ID])
+	})
+	return ordered
 }
 
 func (m *Manager) selectAudioFallback(ctx context.Context, s *session, g *generation, wanted string) {

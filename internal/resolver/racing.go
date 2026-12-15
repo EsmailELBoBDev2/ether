@@ -316,6 +316,9 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 			return a.cutRank - b.cutRank
 		}
 		x, y := cands[a.index], cands[b.index]
+		if xe, ye := min(core.AudioUnknown, x.audioEvidence), min(core.AudioUnknown, y.audioEvidence); xe != ye {
+			return int(ye - xe)
+		}
 		if x.autoVideo != y.autoVideo {
 			return int(x.autoVideo) - int(y.autoVideo)
 		}

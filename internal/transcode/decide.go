@@ -1124,6 +1124,16 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 	}
 	remuxAudio := planOutputAudio(copyVideo, false)
 	copyContainer := outputContainer(caps, opts, copyVideo, remuxAudio.codec)
+	stripDV := hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7)))
+	if hls && !caps.Download && copyContainer == ContainerMatroska && !convertDV && stripDV &&
+		inBandMP4HEVC(info.Container, v) && !v.HEVCParameterSets && sub == nil &&
+		(a == nil || (hlsAudioOK(remuxAudio.codec) && segmentContainer("", remuxAudio.codec) == ContainerMPEGTS)) &&
+		(contains(caps.HLSContainers, ContainerMPEGTS) || contains(caps.HLSContainers, "ts")) {
+		// dovi_rpu can leave no extradata when the input hvcC has no
+		// parameter sets. Matroska needs it before the first packet. Use
+		// TS only when the client offers it and the selected tracks fit.
+		copyContainer = ContainerMPEGTS
+	}
 	burn = sub != nil && ResolveSubtitleDelivery(*sub, caps, subtitleTarget(info, opts, copyContainer, false)) == SubtitleBurn
 	remux := d
 	remux.VideoCopy = true
@@ -1138,7 +1148,7 @@ func Decide(info core.MediaInfo, caps core.ClientCaps, opts core.DecideOptions, 
 		// players pick a Dolby Vision decoder for an HDR10 fallback (#328).
 		d.Container = copyContainer
 		d.ConvertDolbyVision = convertDV && d.Container == ContainerFMP4
-		d.StripDolbyVision = !d.ConvertDolbyVision && (hdr10Base || (hasHDR10Base(v, caps) && (!supportsDVStream(caps, v, false) || (androidClient(caps) && v.DolbyVisionProfile == 7))))
+		d.StripDolbyVision = !d.ConvertDolbyVision && stripDV
 		if d.StripDolbyVision && !hdr10Base {
 			why = append([]string{fmt.Sprintf("client lacks Dolby Vision profile %d: delivering its HDR10 base layer", v.DolbyVisionProfile)}, why...)
 		}

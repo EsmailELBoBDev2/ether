@@ -460,13 +460,8 @@ func matroskaCopyParameterSets(d core.Decision, v *core.StreamInfo) string {
 	return ""
 }
 
-// mp4CopyParameterSets returns the bitstream filter that rebuilds the
-// decoder configuration record of a copied stream whose source record lacks
-// its parameter sets (they travel only in-band). The MP4 muxers write the
-// avc1/hvc1 sample entry, which promises a complete record; with an empty one
-// AVPlayer fetches the init and first segment, cannot configure its decoder,
-// and stops. The *_metadata filters parse the stream and publish the in-band
-// parameter sets as new extradata before the muxer writes its header.
+// mp4CopyParameterSets prepares copied packets for a muxer that writes
+// avc1/hvc1. Those sample entries require out-of-band parameter sets.
 func mp4CopyParameterSets(v *core.StreamInfo) string {
 	if v != nil && v.Codec == "hevc" && strings.EqualFold(v.CodecTag, "hev1") {
 		return "hevc_mp4toannexb"
@@ -484,9 +479,12 @@ func mp4CopyParameterSets(v *core.StreamInfo) string {
 }
 
 func (s runSpec) copyInBandHEVC() bool {
-	v := s.Info.Video()
-	return s.Decision.VideoCopy && v != nil && v.Codec == "hevc" &&
-		(strings.EqualFold(v.CodecTag, "hev1") || (isMP4Container(s.Info.Container) && v.InBandParameterSets))
+	return s.Decision.VideoCopy && inBandMP4HEVC(s.Info.Container, s.Info.Video())
+}
+
+func inBandMP4HEVC(container string, v *core.StreamInfo) bool {
+	return v != nil && v.Codec == "hevc" &&
+		(strings.EqualFold(v.CodecTag, "hev1") || (isMP4Container(container) && v.InBandParameterSets))
 }
 
 // rebuildParameterSets is the filter an fMP4 video-copy run uses to rebuild

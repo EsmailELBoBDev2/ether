@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 type coldDetailProvider struct {
 	catalog.TMDB
 	release     chan struct{}
+	started     *atomic.Int64
 	foreground  atomic.Int64
 	shows       atomic.Int64
 	mu          sync.Mutex
@@ -46,9 +48,14 @@ func (p *coldDetailProvider) TVDetails(ctx context.Context, id int64) (*tmdb.TVD
 	return d, nil
 }
 func (p *coldDetailProvider) SeasonDetails(ctx context.Context, id int64, n int) (*tmdb.SeasonDetails, error) {
-	if store.QueryStatsFrom(ctx) != nil {
+	foreground := store.QueryStatsFrom(ctx) != nil
+	if foreground {
 		p.foreground.Add(1)
-	} else {
+	}
+	if p.started != nil {
+		p.started.Add(1)
+	}
+	if !foreground || p.started != nil {
 		select {
 		case <-p.release:
 		case <-ctx.Done():
@@ -233,5 +240,89 @@ func TestColdDetailFamilyBudget(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A request that runs out of time leaves its admitted season fills running.
+// Their committed episodes are available to the next request.
+func TestColdShowChildrenTimeoutKeepsStartedFills(t *testing.T) {
+	const seasonCount = 2
+	p := &coldDetailProvider{
+		release:     make(chan struct{}),
+		started:     &atomic.Int64{},
+		seasons:     map[int]int{},
+		seasonCount: seasonCount,
+	}
+	db := store.OpenTest(t)
+	c, err := catalog.New(db, p, config.Catalog{}, nil, catalog.WithNow(func() time.Time { return fixedNow }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := core.ShowKey(7331)
+	// Keep show discovery out of the short deadline. Only the missing
+	// season payloads should hold the request.
+	if _, err := c.Get(t.Context(), show); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(func(d *testServerDeps) {
+		d.Catalog = c
+		d.State = state.New(db, state.Options{})
+		d.DB = db
+		d.DisableEnrichment = true
+		d.Recommender = nil
+	})
+	release := sync.OnceFunc(func() { close(p.release) })
+	t.Cleanup(func() {
+		release()
+		c.WaitRefreshes()
+		f.srv.Close()
+	})
+	call := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/library/metadata/"+show.String()+"/children", nil)
+		r.Header.Set("X-Plex-Token", ownerToken)
+		r.Header.Set("Accept", "application/json")
+		w := httptest.NewRecorder()
+		f.srv.ServeHTTP(w, r)
+		return w
+	}
+
+	const budget = 2 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
+	start := time.Now()
+	first := call(ctx)
+	if first.Code != http.StatusServiceUnavailable {
+		t.Fatalf("slow season fill responded %d, want 503: %s", first.Code, first.Body)
+	}
+	// Allow scheduler jitter around the caller's deadline.
+	if elapsed := time.Since(start); elapsed > budget+time.Second {
+		t.Fatalf("503 after %s, caller deadline was %s", elapsed, budget)
+	}
+	if got := p.started.Load(); got != seasonCount {
+		t.Fatalf("started %d season fills before the deadline, want %d", got, seasonCount)
+	}
+
+	release()
+	c.WaitRefreshes()
+	next := call(t.Context())
+	if next.Code != http.StatusOK {
+		t.Fatalf("retry responded %d: %s", next.Code, next.Body)
+	}
+	var result struct{ MediaContainer pageContainer }
+	if err := json.Unmarshal(next.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(result.MediaContainer.Metadata); got != seasonCount {
+		t.Fatalf("retry listed %d seasons, want %d", got, seasonCount)
+	}
+	for _, season := range result.MediaContainer.Metadata {
+		wantLeaves(t, season.RatingKey, season, 40, 0)
+	}
+	if got := len(result.MediaContainer.Directory); got != 1 {
+		t.Fatalf("retry listed %d directories, want All episodes", got)
+	}
+	wantLeaves(t, "All episodes", result.MediaContainer.Directory[0], seasonCount*40, 0)
+	if got := p.started.Load(); got != seasonCount {
+		t.Fatalf("retry started %d more season fills", got-seasonCount)
 	}
 }

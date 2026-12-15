@@ -1085,7 +1085,11 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if errors.Is(err, frontend.ErrDetailPending) {
-		s.write(w, r, pendingDetailContainer(w))
+		if k.Kind() == frontend.KindShow && !s.isExpKindKey(k) {
+			writeHTTPError(w, http.StatusServiceUnavailable)
+		} else {
+			s.write(w, r, pendingDetailContainer(w))
+		}
 		return
 	}
 	if err != nil {
@@ -1115,13 +1119,9 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	// seasons have aired episodes at all.
 	var showEpisodes []frontend.Title
 	if parent.Type == frontend.TypeShow {
-		// Leave time in the metadata deadline to read and render the
-		// resulting season list after the last mirror write.
-		fillCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		showEpisodes, err = s.metadataGrandchildren(fillCtx, pr, k)
-		cancel()
-		if err != nil {
-			s.write(w, r, pendingDetailContainer(w))
+		showEpisodes, err = s.metadataGrandchildren(ctx, pr, k)
+		if err != nil || ctx.Err() != nil {
+			writeHTTPError(w, http.StatusServiceUnavailable)
 			return
 		}
 	}
@@ -1132,7 +1132,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	}
 	if parent.Type == frontend.TypeShow && len(kids) == 0 {
 		if len(pending.Fields()) != 0 {
-			s.write(w, r, pendingDetailContainer(w))
+			writeHTTPError(w, http.StatusServiceUnavailable)
 			return
 		}
 		// A show row can exist before its season summaries commit. Prevent

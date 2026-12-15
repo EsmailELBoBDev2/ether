@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // Give metadata (including authentication and rendering) a total budget.
@@ -19,16 +17,7 @@ func boundedMetadataReads(next http.Handler) http.Handler {
 	active := make(chan struct{}, maxInFlight)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parent := r.Context()
-		requestBudget := budget
-		if key, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/library/metadata/"), "/children"); ok {
-			show, err := frontend.ParseRatingKey(key)
-			if (err == nil && show.Kind() == frontend.KindShow) || strings.HasPrefix(key, "plex:/") {
-				// A cold show may need several batches of provider calls
-				// before its season list can render.
-				requestBudget = 35 * time.Second
-			}
-		}
-		deadline := time.Now().Add(requestBudget)
+		deadline := time.Now().Add(budget)
 		if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
 			deadline = earlier
 		}

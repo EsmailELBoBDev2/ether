@@ -1272,17 +1272,20 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 	errs := make([]error, len(load))
 	sem := make(chan struct{}, seasonLoads)
 	var wg sync.WaitGroup
+dispatch:
 	for i, season := range load {
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
-			errs[i] = ctx.Err()
-			continue
+			break dispatch
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
 			if complete {
 				errs[i] = c.ensureSeasonPage(ctx, core.SeasonKey(showID, season))
 				return
@@ -1312,6 +1315,9 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return errors.Join(errs...)
 }
 

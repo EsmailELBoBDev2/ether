@@ -12,14 +12,18 @@ import (
 // reads one row. The membership counts handle dead rows and title rebindings.
 func init() {
 	schema := `
-CREATE TABLE vault_library_counts(title_key TEXT PRIMARY KEY, releases BIGINT NOT NULL);
+CREATE TABLE vault_library_counts (
+ title_key TEXT PRIMARY KEY, releases BIGINT NOT NULL,
+ last_used BIGINT NOT NULL DEFAULT 0, latest_release TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX vault_library_latest ON vault_library_counts(last_used,title_key);
 CREATE TABLE vault_library_stats (
  id INTEGER PRIMARY KEY, titles BIGINT NOT NULL, releases BIGINT NOT NULL,
  bytes BIGINT NOT NULL, grabs BIGINT NOT NULL, searches BIGINT NOT NULL
 );
 `
-	rebuildCounts := `
-INSERT INTO vault_library_counts SELECT ` + libraryTitleKey + `, count(*)
+	insertCounts := `
+INSERT INTO vault_library_counts(title_key,releases) SELECT ` + libraryTitleKey + `, count(*)
  FROM vault_releases WHERE dead=0 GROUP BY 1;
 `
 	rebuildStats := `
@@ -27,6 +31,15 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
  count(CASE WHEN dead=0 THEN 1 END), COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),
  COALESCE(sum(avoided),0), COALESCE(sum(searches_avoided),0) FROM vault_releases;
 `
+	refresh := func(key string) string {
+		return `
+ UPDATE vault_library_counts SET (last_used,latest_release)=(
+  SELECT last_used,key FROM vault_releases WHERE dead=0
+   AND ` + libraryTitleKey + `=vault_library_counts.title_key ORDER BY last_used DESC,key DESC LIMIT 1
+ ) WHERE releases>0 AND title_key=` + key + `;
+`
+	}
+	rebuildCounts := insertCounts + refresh("vault_library_counts.title_key")
 	oldKey := strings.ReplaceAll(titleKeyExpression, "@", "old.")
 	newKey := strings.ReplaceAll(titleKeyExpression, "@", "new.")
 	remove := `
@@ -39,7 +52,7 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
  bytes=bytes-CASE WHEN old.dead=0 THEN old.len ELSE 0 END,
  grabs=grabs-old.avoided, searches=searches-old.searches_avoided WHERE id=1;
  DELETE FROM vault_library_counts WHERE title_key=` + oldKey + ` AND releases=0;
-`
+` + refresh(oldKey)
 	add := `
  INSERT INTO vault_library_counts(title_key,releases) SELECT ` + newKey + `, 1 WHERE new.dead=0
  ON CONFLICT(title_key) DO UPDATE SET releases=vault_library_counts.releases+1;
@@ -50,8 +63,8 @@ INSERT INTO vault_library_stats SELECT 1, (SELECT count(*) FROM vault_library_co
  releases=releases+CASE WHEN new.dead=0 THEN 1 ELSE 0 END,
  bytes=bytes+CASE WHEN new.dead=0 THEN new.len ELSE 0 END,
  grabs=grabs+new.avoided, searches=searches+new.searches_avoided WHERE id=1;
-`
-	unchanged := `old.dead=new.dead AND old.len=new.len AND old.avoided=new.avoided
+` + refresh(newKey)
+	unchanged := `old.dead=new.dead AND old.len=new.len AND old.avoided=new.avoided AND old.last_used=new.last_used
  AND old.searches_avoided=new.searches_avoided AND ` + oldKey + `=` + newKey
 
 	store.Register("vault", 12, schema+rebuildCounts+rebuildStats+`
@@ -82,7 +95,7 @@ CREATE TRIGGER vault_library_stats_change AFTER INSERT OR UPDATE OR DELETE ON va
 	store.RegisterLocalTable("vault_library_stats")
 	store.RegisterRestore("vault_library_stats", func(context.Context, *sql.Tx) (func(context.Context, *sql.Tx) error, error) {
 		return func(ctx context.Context, tx *sql.Tx) error {
-			for _, query := range []string{"DELETE FROM vault_library_counts", "DELETE FROM vault_library_stats", rebuildCounts, rebuildStats} {
+			for _, query := range []string{"DELETE FROM vault_library_counts", "DELETE FROM vault_library_stats", insertCounts, refresh("vault_library_counts.title_key"), rebuildStats} {
 				if _, err := tx.ExecContext(ctx, query); err != nil {
 					return err
 				}

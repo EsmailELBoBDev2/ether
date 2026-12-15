@@ -103,6 +103,9 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 	if err != nil {
 		return ListPageResult{}, err
 	}
+	if sortBy == SortLastUsed && strings.TrimSpace(q.Q) == "" && q.Kind == "" && q.Health == nil {
+		return v.listRecentLibraryTitles(ctx, cur, q.Desc, limit)
+	}
 	order, orderArgs := libraryOrder(sortBy, q.SourceNames)
 	where, filterArgs := libraryFilters(q)
 	dir, cmp := "ASC", ">"
@@ -157,6 +160,55 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 		return ListPageResult{}, err
 	}
 	return result, rows.Err()
+}
+
+func (v *library) listRecentLibraryTitles(ctx context.Context, cur *listCursor, desc bool, limit int) (ListPageResult, error) {
+	dir, cmp := "ASC", ">"
+	if desc {
+		dir, cmp = "DESC", "<"
+	}
+	var where string
+	var args []any
+	if cur != nil {
+		where = "WHERE (last_used,title_key) " + cmp + " (?,?) "
+		args = append(args, cur.Int, cur.Key)
+	}
+	releaseColumns := "r." + strings.ReplaceAll(columns, ",", ",r.")
+	query := "SELECT " + releaseColumns + ",t.title_key,t.last_used,r.library_name FROM (" +
+		"SELECT title_key,last_used,latest_release FROM vault_library_counts " + where +
+		"ORDER BY last_used " + dir + ",title_key " + dir + " LIMIT ?) t " +
+		"JOIN vault_releases r ON r.key=t.latest_release WHERE r.dead=0 " +
+		"ORDER BY t.last_used " + dir + ",t.title_key " + dir
+	rows, err := v.DB.QueryContext(ctx, query, append(args, limit+1)...)
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	defer rows.Close()
+	var result ListPageResult
+	var next listCursor
+	for rows.Next() {
+		if len(result.Entries) == limit {
+			result.NextCursor, err = encodeListCursor(next)
+			break
+		}
+		var group Key
+		var used int64
+		var name string
+		entry, scanErr := scanEntry(rows, &group, &used, &name)
+		if scanErr != nil {
+			return ListPageResult{}, scanErr
+		}
+		entry.LibraryTitle, entry.LibraryName = string(group), name
+		result.Entries = append(result.Entries, entry)
+		next = listCursor{Sort: SortLastUsed, Desc: desc, Key: group, Int: used}
+	}
+	if err != nil {
+		return ListPageResult{}, err
+	}
+	if err := rows.Err(); err != nil {
+		return ListPageResult{}, err
+	}
+	return result, nil
 }
 
 func (v *library) ListLibraryReleases(ctx context.Context, title, cursor string, limit int) (ListPageResult, error) {

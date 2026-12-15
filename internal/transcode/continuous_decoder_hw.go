@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
 )
 
 const liveCPUDeinterlace = "bwdif=mode=send_field:deint=interlaced"
@@ -74,19 +75,84 @@ func livePad(name string, f RawFormat) string {
 	return fmt.Sprintf("%s=%d:%d:(ow-iw)/2:(oh-ih)/2", name, f.Width, f.Height)
 }
 
+// Use the same scan facts for the hardware graph and the speed cache.
+func liveScan(v *core.StreamInfo) string {
+	if v == nil {
+		return ""
+	}
+	switch v.FieldOrder {
+	case "tt", "bb", "tb", "bt":
+		return "interlaced"
+	}
+	if v.ProbedInterlaced != nil && *v.ProbedInterlaced {
+		return "interlaced"
+	}
+	if v.FieldOrder == "progressive" || v.ProbedInterlaced != nil {
+		return "progressive"
+	}
+	return ""
+}
+
+const (
+	slowLiveDecodeReason = "Live video decoding could not keep up"
+	slowLiveDecodeTTL    = 30 * time.Minute
+)
+
+type liveDecodeSpeedKey struct {
+	hardware      *hardwareState // a new detection can retry the device
+	source        decodeKey
+	route, scan   string
+	width, height int
+	frameRate     float64
+	output        RawFormat
+}
+
+func liveSpeedKey(st *hardwareState, r DecoderRequest, route string) liveDecodeSpeedKey {
+	v := r.InputVideo
+	if v == nil || v.Codec == "" || v.Width <= 0 || v.Height <= 0 {
+		return liveDecodeSpeedKey{}
+	}
+	scan := liveScan(v)
+	if scan == "" {
+		return liveDecodeSpeedKey{}
+	}
+	return liveDecodeSpeedKey{hardware: st, source: sourceDecodeKey(st.hw, v), route: route, scan: scan,
+		width: v.Width, height: v.Height, frameRate: v.FrameRate, output: r.Format}
+}
+
+type liveDecodeSpeeds struct {
+	mu   sync.Mutex
+	slow *lru.Cache[liveDecodeSpeedKey, time.Time]
+}
+
+func (s *liveDecodeSpeeds) wasSlow(key liveDecodeSpeedKey) bool {
+	if key.hardware == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.slow == nil {
+		return false
+	}
+	until, ok := s.slow.Get(key)
+	return ok && time.Now().Before(until)
+}
+
+func (s *liveDecodeSpeeds) remember(key liveDecodeSpeedKey) {
+	if key.hardware == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.slow == nil {
+		s.slow = lru.New(lru.Options[liveDecodeSpeedKey, time.Time]{MaxEntries: 128})
+	}
+	s.slow.Add(key, time.Now().Add(slowLiveDecodeTTL))
+}
+
 func liveHardwareGraph(hw core.HWAccel, feat features, r DecoderRequest, route string) liveDecodeGraph {
 	f, v := r.Format, r.InputVideo
-	// Use the existing probe's scan facts. Field-rate deinterlacing can
-	// make ingest fall behind on progressive feeds with no field order.
-	interlaced := false
-	if v != nil {
-		switch v.FieldOrder {
-		case "tt", "bb", "tb", "bt":
-			interlaced = true
-		default:
-			interlaced = v.ProbedInterlaced != nil && *v.ProbedInterlaced
-		}
-	}
+	interlaced := liveScan(v) == "interlaced"
 	w, h := liveFit(f)
 	var graph liveDecodeGraph
 	var scaler, deinterlacer, pad string
@@ -246,12 +312,18 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 				reason = unsupported
 				continue
 			}
+			key := liveSpeedKey(candidate, r, route)
+			if m.liveDecodeSpeeds.wasSlow(key) {
+				m.liveDecodeFallback(r, slowLiveDecodeReason)
+				break
+			}
 			graph := liveHardwareGraph(candidate.hw, candidate.feat, r, route)
 			if len(graph.input) == 0 {
 				continue
 			}
 			dec, err := m.startRawDecoderFor(candidate, ctx, r, u, graph)
 			if err == nil {
+				dec.liveSpeedKey = key
 				state.failover.emit(m, r.SessionID, st.hw, candidate.hw, "")
 				return dec, candidate.hw, nil
 			}
@@ -392,8 +464,13 @@ func (d *liveHardwareDecoder) RetrySlowLiveVideo() bool {
 	state := d.request.LiveDecode
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	if d.current.Load().hardwareFault == nil {
+	dec := d.current.Load()
+	if dec.hardwareFault == nil {
 		return false
 	}
-	return d.manager.liveDecodeFallback(d.request, "Live video decoding could not keep up")
+	if !d.manager.liveDecodeFallback(d.request, slowLiveDecodeReason) {
+		return false
+	}
+	d.manager.liveDecodeSpeeds.remember(dec.liveSpeedKey)
+	return true
 }

@@ -33,6 +33,7 @@ type continuousDecoder struct {
 	releaseLookahead func()
 	videoPool        *rawVideoPool
 	videoRoute       core.HWAccel
+	liveSpeedKey     liveDecodeSpeedKey
 	hardwareFault    chan struct{}
 	faultOnce        sync.Once
 	faultReason      string // published by closing hardwareFault

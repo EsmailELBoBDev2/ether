@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -33,13 +32,7 @@ func classifyAudioVerification(
 		required = append(required, langs...)
 		policyResult.Rejected = false
 	}
-	if specific := releasepolicy.RequiredProfileLanguage(profile); specific != "" {
-		if !releasepolicy.DeclaresConcreteLanguage(rel.Info, specific, title) {
-			if !slices.Contains(required, specific) {
-				required = append(required, specific)
-			}
-		}
-	}
+	required = releasepolicy.AppendUnverifiedProfileLanguage(required, profile, rel.Info, title)
 	if len(required) == 0 {
 		return nil, false
 	}

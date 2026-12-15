@@ -1476,6 +1476,22 @@ func (s *Service) sortTitlesByLastViewed(ctx context.Context, v *core.User, item
 // through.
 const pluginSearchWindow = 500
 
+// PluginLibraryBrowseTotalCap bounds the count for the common MediaBrowser
+// plugin-library orders. The random browse probe uses the default title
+// order and needs a count through its 500-item sampling window.
+func PluginLibraryBrowseTotalCap(lib core.Library, q frontend.ItemQuery) int {
+	if lib.Source != core.LibraryPlugin || !q.MediaBrowserTypes || q.Limit <= 0 ||
+		q.AdjacentTo != 0 || q.StartAt != 0 || q.Filter.Query != "" {
+		return 0
+	}
+	switch q.Sort {
+	case "", core.SortTitle, core.SortAdded, core.SortReleased:
+		return max(500, max(q.Offset, 0)+q.Limit+1)
+	default:
+		return 0
+	}
+}
+
 func (s *Service) readPluginLibraryItems(ctx context.Context, v *core.User, lib core.Library, q frontend.ItemQuery, shelfScanContext func() context.Context) (core.Page, error) {
 
 	return s.readPluginLibraryIndexedItems(ctx, v, lib, q, shelfScanContext)
@@ -1620,11 +1636,10 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		})
 	}
 
-	// In-process keyset scan for the predicates with no SQL form (anchors,
-	// fact-judging viewer rules, share rating/label clauses). It runs to
-	// exhaustion so the total is the true filtered count, never a capped
-	// count presented as the total; NoTotal callers still stop once the
-	// page is filled.
+	// Some viewer predicates require projected facts. Keep applying them
+	// before adding items to the page or its count. For capped requests,
+	// stop once the page and the bounded count have both been satisfied.
+	totalCap := PluginLibraryBrowseTotalCap(lib, q)
 	var permitted []core.Title
 	cursor := ""
 	needAll := q.AdjacentTo != 0 || q.StartAt != 0 || q.Limit <= 0
@@ -1680,6 +1695,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			scanTruncated = len(permitted) < limit
 			break
 		}
+		if totalCap > 0 && totalMatched > totalCap {
+			break
+		}
 		if !needAll && len(permitted) >= limit && (q.NoTotal || lib.Source == core.LibraryCollection) {
 			break
 		}
@@ -1688,6 +1706,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	if !needAll {
 		if permitted == nil {
 			permitted = []core.Title{}
+		}
+		if totalCap > 0 && totalMatched > totalCap {
+			totalMatched, exhausted = totalCap, false
 		}
 		return core.Page{Items: permitted, Total: totalMatched, TotalExact: exhausted, ScanTruncated: scanTruncated}, nil
 	}

@@ -196,15 +196,16 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 		return path + "live/index.m3u8", nil
 	}
-	// Android clients can request the legacy static URL even when playback
-	// planning found that the original needs video conversion. Return a
-	// progressive stream in that case, using the same delivery checks.
+	// A MediaBrowser size limit may require progressive conversion on a file
+	// URL. Android clients also use the legacy static URL for other conversions.
 	encodeStaticVideo := false
 	if req.Format == frontend.StreamDirect {
 		if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 			v := ps.Info.Video()
+			width := caps.TighterVideoSize(s.opts.MaxWidth, req.StreamMaxWidth)
+			height := caps.TighterVideoSize(s.opts.MaxHeight, req.StreamMaxHeight)
 			if s.opts.AllowStreamSizeLimit && v != nil &&
-				(s.opts.MaxWidth > 0 && v.Width > s.opts.MaxWidth || s.opts.MaxHeight > 0 && v.Height > s.opts.MaxHeight) {
+				(width > 0 && v.Width > width || height > 0 && v.Height > height) {
 				req.Format = frontend.StreamHTTP
 				encodeStaticVideo = true
 			} else if androidMediaBrowser(s.caps) {

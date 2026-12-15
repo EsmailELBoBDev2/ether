@@ -551,16 +551,14 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	if format == frontend.StreamDirect && !queryBool(r, "Static", false) &&
 		strings.HasPrefix(strings.ToLower(r.URL.Path), "/videos/") {
 		streamWidth, streamHeight = caps.VideoSizeLimits(r.URL.Query())
-		if streamWidth > 0 || streamHeight > 0 {
-			format = frontend.StreamHTTP
-		}
 	}
+	requestedSize := streamWidth > 0 || streamHeight > 0
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
 	jellyfinStatic := i.protocol == "jellyfin" && queryBool(r, "Static", false)
 	// PlaybackInfo already started this stream. Reuse its direct file or HLS
 	// master instead of calling StartStream again at position 0 (which would
 	// tear down and restart a resumed HLS stream from the beginning).
-	if format == frontend.StreamDirect {
+	if format == frontend.StreamDirect && !requestedSize {
 		for _, session := range sessions {
 			if session.ID != sessionID {
 				continue
@@ -628,7 +626,7 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		http.Error(w, "Unavailable", 503)
 		return
 	}
-	if format == frontend.StreamHTTP || (!explicitSession && format == frontend.StreamDirect && directFilePath(url)) {
+	if format == frontend.StreamDirect && (requestedSize || !explicitSession && directFilePath(url)) {
 		serveMedia(url)
 		return
 	}

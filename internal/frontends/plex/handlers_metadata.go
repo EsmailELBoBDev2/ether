@@ -1125,7 +1125,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	kids, err := s.metadataChildren(ctx, pr, k)
+	kids, err := s.childrenForDisplay(ctx, pr, k)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		s.writeErr(w, r, err)
 		return

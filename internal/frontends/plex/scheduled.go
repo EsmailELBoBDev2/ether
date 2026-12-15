@@ -94,14 +94,13 @@ func (s *Server) scheduledMetadata(ctx context.Context, pr *Request, t *frontend
 
 func (s *Server) gatedSeasonEpisodes(ctx context.Context, pr *Request, parent *frontend.Title, items []frontend.Title) []frontend.Title {
 	catalog, ok := s.catalog().(frontend.GatedEpisodeCatalog)
-	if !ok || !s.cfg().Catalog.ShowUpcomingEpisodes || parent.Type != frontend.TypeSeason || parent.Season <= 0 ||
-		s.viewerGroupHidesSchedule(ctx, pr, parent) {
+	if !ok || parent.Type != frontend.TypeSeason {
 		return nil
 	}
 	var aired []frontend.Title
 	now := s.now()
 	for _, ep := range items {
-		if ep.Type == frontend.TypeEpisode && ep.Key.Kind() == frontend.KindEpisode && titleParent(&ep) == parent.Key && ep.IsReleased(now) {
+		if ep.Type == frontend.TypeEpisode && ep.Key.Kind() == frontend.KindEpisode && (titleParent(&ep) == parent.Key || ep.ShowKey == titleShow(parent)) && ep.IsReleased(now) {
 			aired = append(aired, ep)
 		}
 	}
@@ -122,8 +121,7 @@ func (s *Server) gatedSeasonEpisodes(ctx context.Context, pr *Request, parent *f
 }
 
 func (s *Server) gatedEpisode(ctx context.Context, pr *Request, title *frontend.Title) *frontend.Title {
-	if title == nil || title.Type != frontend.TypeEpisode || title.Season <= 0 || !title.IsReleased(s.now()) ||
-		!s.cfg().Catalog.ShowUpcomingEpisodes {
+	if title == nil || title.Type != frontend.TypeEpisode || !title.IsReleased(s.now()) {
 		return nil
 	}
 	ctx = withStoredPolicy(ctx)

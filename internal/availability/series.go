@@ -11,6 +11,33 @@ func (s *Service) hasPlaybackPin(key core.RatingKey) bool {
 	return ok && pins.HasPlaybackPin(key)
 }
 
+// GatedEpisodes identifies aired episodes eligible for a metadata-only slot
+// in an explicit episode list. Discovery still requires release evidence.
+func (s *Service) GatedEpisodes(ctx context.Context, items []core.Title) []core.Title {
+	now := s.now()
+	var aired []core.Title
+	for _, ep := range items {
+		if ep.Type == core.TypeEpisode && !ep.Released.IsZero() && ep.IsReleased(now) {
+			aired = append(aired, ep)
+		}
+	}
+	available := s.FilterDiscovery(core.WithPublishedAvailability(ctx), aired)
+	if len(available) == len(aired) {
+		return nil
+	}
+	seen := make(map[core.RatingKey]bool, len(available))
+	for _, ep := range available {
+		seen[ep.Key] = true
+	}
+	var waiting []core.Title
+	for _, ep := range aired {
+		if !seen[ep.Key] {
+			waiting = append(waiting, ep)
+		}
+	}
+	return waiting
+}
+
 // A first-day series is a navigation container, not release evidence itself.
 // Use the same episode gate as its children, without fetching their metadata.
 func (s *Service) filterDiscovery(ctx context.Context, items []core.Title, input discoverySnapshot) []core.Title {

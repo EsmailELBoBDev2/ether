@@ -242,6 +242,10 @@ func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, paren
 		parent.EpisodeOrder.Source != "" && (parent.EpisodeOrder.Source != core.MetadataTMDB || parent.EpisodeOrder.Kind != core.OrderAired) {
 		return core.Page{}, false, nil
 	}
+	if parent.Type == core.TypeSeason && s.d.GatedEpisodes != nil && episodePlaceholderQuery(parent, q) {
+		// A season view needs its waiting episodes before sorting and paging.
+		return core.Page{}, false, nil
+	}
 	played := q.Watched != nil && *q.Watched
 	if parent.Type == core.TypeSeason {
 		if parent.Key.Allocated() || parent.Season != parent.Key.Season() || parent.Key.Parent() != seriesOfTitle(*parent) || s.scheduleBlocked(ctx, v, parent.ShowKey) {

@@ -81,21 +81,14 @@ func (c *availabilityCatalog) Children(ctx context.Context, k core.RatingKey) ([
 	return c.stepAside.FilterTV(ctx, c.availability.FilterDiscovery(ctx, c.Catalog.FilterVisibility(ctx, ts))), nil
 }
 
+// SeasonChildrenForDisplay keeps the episode rows for the explicit season
+// view. The renderer applies the release gate when choosing playable media.
+func (c *availabilityCatalog) SeasonChildrenForDisplay(ctx context.Context, key core.RatingKey) ([]core.Title, error) {
+	return c.Catalog.Children(ctx, key)
+}
+
 func (c *availabilityCatalog) GatedEpisodes(ctx context.Context, episodes []core.Title) []core.Title {
-	available := c.availability.FilterDiscovery(core.WithPublishedAvailability(ctx), episodes)
-	if len(available) == len(episodes) {
-		return nil
-	}
-	seen := make(map[core.RatingKey]bool, len(available))
-	for _, ep := range available {
-		seen[ep.Key] = true
-	}
-	var waiting []core.Title
-	for _, ep := range episodes {
-		if !seen[ep.Key] {
-			waiting = append(waiting, ep)
-		}
-	}
+	waiting := c.availability.GatedEpisodes(ctx, episodes)
 	return c.stepAside.FilterTV(ctx, c.Catalog.FilterVisibility(ctx, waiting))
 }
 

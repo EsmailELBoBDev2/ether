@@ -114,6 +114,9 @@ type Title struct {
 	ManualType   string    `json:"manualType,omitempty"`
 	ManualSearch string    `json:"-"`
 
+	// AwaitingEpisodeRelease marks a metadata-only episode in a client listing.
+	AwaitingEpisodeRelease bool `json:"-"`
+
 	AttachedSource bool `json:"-"`
 	ManualArtwork  int  `json:"-"`
 

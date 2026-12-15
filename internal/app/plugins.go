@@ -958,24 +958,19 @@ func (a *App) startPluginLiveTV(rec plugins.Record) {
 	if a.livetv == nil || !rec.Manifest.HasCapability(plugins.CapLiveTV) {
 		return
 	}
-	kind := extend.PluginID(rec.ID, "channels")
 	a.background.Start(func(context.Context) {
-		a.pluginLiveTVMu.Lock()
-		defer a.pluginLiveTVMu.Unlock()
 		// Finish adding the source for an install already acknowledged to the owner.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		// The source kind registers when the install syncs; wait for it.
 		for attempt := 0; attempt < 10; attempt++ {
-			sources, err := a.livetv.Sources(ctx)
-			if err == nil {
-				for _, s := range sources {
-					if s.Kind == kind {
-						return
-					}
-				}
+			var err error
+			if a.liveTVRemote() {
+				_, err = callLiveTVWorker[any](ctx, a, "plugin-import", liveTVWorkRequest{ID: rec.ID})
+			} else {
+				err = a.ensurePluginLiveSource(ctx, rec)
 			}
-			if _, err = a.livetv.ImportSource(ctx, livetv.Source{Name: rec.Name, Kind: kind}); err == nil {
+			if err == nil {
 				return
 			}
 			a.log.Debug("plugin live tv source not ready", "plugin", rec.ID, "err", err)
@@ -986,6 +981,26 @@ func (a *App) startPluginLiveTV(rec plugins.Record) {
 			}
 		}
 	})
+}
+
+func (a *App) ensurePluginLiveSource(ctx context.Context, rec plugins.Record) error {
+	if !rec.Manifest.HasCapability(plugins.CapLiveTV) || !a.liveTVWorkAllowed() {
+		return core.ErrNotAvailable
+	}
+	a.pluginLiveTVMu.Lock()
+	defer a.pluginLiveTVMu.Unlock()
+	kind := extend.PluginID(rec.ID, "channels")
+	sources, err := a.livetv.Sources(ctx)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if source.Kind == kind {
+			return nil
+		}
+	}
+	_, err = a.livetv.ImportSource(ctx, livetv.Source{Name: rec.Name, Kind: kind})
+	return err
 }
 
 // pluginPlayableTitle is the viewer check for a plugin library item: the

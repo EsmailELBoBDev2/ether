@@ -187,7 +187,7 @@ func callLiveTVWorker[T any](ctx context.Context, a *App, method string, input l
 	defer tr.CloseIdleConnections()
 	timeout := 5 * time.Second
 	switch method {
-	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune":
+	case "tune", "tune-direct", "catch-up", "seek", "dvr-create", "dvr-series", "dvr-once", "guide", "prune", "plugin-import":
 		timeout = 90 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -309,6 +309,15 @@ func (a *App) liveTVControl(ctx context.Context, method string, in liveTVWorkReq
 		ctx = frontend.WithLocalPlayback(ctx)
 	}
 	switch method {
+	case "plugin-import":
+		if a.pluginsRT == nil || a.pluginsRT.mgr == nil {
+			return nil, core.ErrNotAvailable
+		}
+		rec, err := a.pluginsRT.mgr.Get(ctx, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		return nil, a.ensurePluginLiveSource(ctx, rec)
 	case "prune":
 		return a.livetv.Prune(ctx)
 	case "guide":

@@ -307,7 +307,10 @@ func (s *providerDialState) allEdgesRefused(known []string, now time.Time) bool 
 			delete(s.refused, edge)
 		}
 	}
-	if len(s.refused) == 0 {
+	// A single refused node may still be in link rotation. Keep the
+	// provider available for bounded link renewal and alternate-provider
+	// recovery until distinct edges supply provider-wide evidence.
+	if len(s.refused) < 2 {
 		return false
 	}
 	for edge := range s.edges {

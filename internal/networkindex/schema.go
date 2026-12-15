@@ -37,7 +37,8 @@ func init() {
 	initial := func(d store.Dialect) string {
 		sql := schema + presenceEpochSchema + facetSchema + keywordSchema(d) + ruleFactSchema
 		if d == store.SQLite {
-			sql += sqliteKeywordFoldSchema() + membershipBatchSchema
+			sql += sqliteKeywordFoldSchema() + membershipBatchSchema +
+				"CREATE INDEX catalog_keywords_network_nonascii ON catalog_keywords(key,keyword) WHERE keyword GLOB '" + store.SQLiteNonASCIIGlob + "';"
 		}
 		return sql + projection + memberRows("", "") + ";" +
 			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER")

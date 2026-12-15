@@ -388,3 +388,42 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 		t.Fatalf("empty replacement left %d links", got)
 	}
 }
+
+func TestFreshSQLiteImportProjectsSavedKeywordsBeforeFoldBackfill(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.SQLite {
+		t.Skip("SQLite fold indexes are installed by its background backfill")
+	}
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lazyIndexes int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index'
+		AND name IN ('catalog_keywords_keyword_fold','catalog_keywords_keyword_unfolded')`).Scan(&lazyIndexes); err != nil || lazyIndexes != 0 {
+		t.Fatalf("fresh store has %d lazy keyword indexes, want 0, err=%v", lazyIndexes, err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO libraries(id,key,name,source,media_type,rules,visibility_default,created_at,updated_at)
+	 VALUES(1234,'fixture','Fixture','custom','show',?,'hide',1,1)`,
+		`[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"in","value":["underwater","ñoño"]}]}]`); err != nil {
+		t.Fatal(err)
+	}
+	var titles []core.Title
+	for n := int64(1); n <= 8; n++ {
+		titles = append(titles, core.Title{
+			Key: core.ShowKey(n), Type: core.TypeShow, Title: "Fixture", Released: time.Unix(100, 0),
+			Studios: []string{"Harbor TV"}, Keywords: []string{"Underwater", "ÑoÑo", "ñoño"},
+		})
+	}
+	if err := c.UpsertDetailedTitles(ctx, titles); err != nil {
+		t.Fatal(err)
+	}
+	for _, keyword := range []string{"underwater", "ñoño"} {
+		var count int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM network_index_keyword_members
+			WHERE keyword=? AND scope='nonmanual' AND studio='harbor tv'`, keyword).Scan(&count); err != nil || count != len(titles) {
+			t.Fatalf("projected %d members for %q, want %d, err=%v", count, keyword, len(titles), err)
+		}
+	}
+}

@@ -1619,8 +1619,7 @@ func (s *Server) prepare(ctx context.Context, pr *Request, p *playRequest) (resu
 				p.opts.ForceAudioEncode = true
 			}
 		}
-		if audio := selectedAudioStream(ps.Info, frontend.Decision{AudioStream: p.opts.AudioStream}); ps.Info.Video() != nil &&
-			audio != nil && googleTVNeedsDTSConversion(pr, p.caps, audio.Codec) {
+		if audio := selectedAudioStream(ps.Info, frontend.Decision{AudioStream: p.opts.AudioStream}); googleTVNeedsAudioConversion(pr, p.caps, ps.Info, audio) {
 			p.opts.ForceAudioEncode = true
 			p.opts.DirectStream = p.opts.DirectStream || p.opts.DirectPlay
 		}

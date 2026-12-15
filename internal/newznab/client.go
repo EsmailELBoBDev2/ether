@@ -3838,7 +3838,7 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		}
 		return body, err
 	}
-	pluginIdentity := pluginSearchNZBIdentity(r)
+	pluginIdentity := c.pluginSearchNZBIdentity(r)
 	if body, err := lookup(vault.PluginNZBAliasIndexer, pluginIdentity); body != nil || err != nil {
 		return body, err
 	}
@@ -3962,7 +3962,7 @@ func (c *Client) persistPlaybackNZB(ctx context.Context, r core.Release, body []
 func (c *Client) putNZB(ctx context.Context, r core.Release, body []byte, aliases []string) error {
 	r.IndexerID = c.indexerID()
 	private := c.publicIndexer == nil || !c.publicIndexer(ctx, c.Config())
-	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: pluginSearchNZBIdentity(r)})
+	_, err := c.vault.Put(ctx, vault.PutRequest{Release: r, Source: r.IndexerID, Private: private, NZB: body, Aliases: aliases, PluginNZBID: c.pluginSearchNZBIdentity(r)})
 	return err
 }
 

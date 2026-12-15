@@ -21,8 +21,8 @@ func isPluginSearchNZB(r core.Release) bool {
 	return strings.HasPrefix(r.GUID, PluginSearchNZBRoutePrefix) || strings.HasPrefix(r.GUID, pluginSearchNZBStoredPrefix)
 }
 
-func pluginSearchNZBIdentity(r core.Release) string {
-	if isPluginSearchNZB(r) {
+func (c *Client) pluginSearchNZBIdentity(r core.Release) string {
+	if c.Config().IsAddon() && isPluginSearchNZB(r) {
 		return r.GUID
 	}
 	return ""

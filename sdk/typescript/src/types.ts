@@ -1942,6 +1942,15 @@ export interface StreamItem {
   ether?: StreamEtherExt;
 }
 
+/** Build a category search result served by the sourceNZB route. */
+export function sourceNZBStream(
+  id: string,
+  releaseName: string,
+  password?: string,
+): StreamItem {
+  return { ether: { nzb: id, releaseName, ...(password ? { password } : {}) } };
+}
+
 export interface StreamRequest {
   type: string;
   id: string;

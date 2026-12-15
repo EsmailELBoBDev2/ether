@@ -1100,6 +1100,12 @@ type StreamItem struct {
 	Ether       *StreamEtherExt `json:"ether,omitempty"`
 }
 
+// SourceNZBStream returns a category search result served by Routes.SourceNZB.
+// Use a stable ID for each document and its optional archive password.
+func SourceNZBStream(id, releaseName, password string) StreamItem {
+	return StreamItem{Ether: &StreamEtherExt{NZB: id, ReleaseName: releaseName, Password: password}}
+}
+
 // SearchPurpose explains why Ether started a hosted source search. An empty
 // or unknown purpose calls for a conservative search.
 type SearchPurpose string

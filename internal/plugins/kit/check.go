@@ -1125,7 +1125,7 @@ func checkRoutes(ctx context.Context, rep *Report, man plugins.Manifest, plug *w
 	}
 
 	// Stream source routes.
-	if man.HasCapability(plugins.CapStreamSource) {
+	if man.HasCapability(plugins.CapStreamSource) && !man.SearchOnlySource() {
 		fixtures = append(fixtures, routeFixture{
 			method: "GET",
 			path:   "/stream/movie/tt0012349.json",

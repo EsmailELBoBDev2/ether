@@ -882,6 +882,7 @@ type blockFlight struct {
 }
 
 type remoteFile struct {
+	delivery playbackDelivery
 	analysis analysisCounters
 	e        *Engine
 	id       string
@@ -2027,6 +2028,15 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		}
 		return true
 	}
+	// Playback delivery includes time waiting for a usable response and
+	// successful partial runs. Metadata probes and durable downloads use
+	// independent paths and must not inflate the playback rate.
+	measureDelivery := mode == fetchUrgent || mode == fetchReadAhead ||
+		(mode == fetchPrefetch && core.SourceReadOrigin(ctx).Component == "playback.reserve")
+	if measureDelivery {
+		f.delivery.begin(f.e.now())
+		defer func() { f.delivery.end(f.e.now()) }()
+	}
 	body, tm, served, err := f.rangeGet(httpCtx, start, end, mode == fetchUrgent || mode == fetchDurable)
 	if fallBack(err) {
 		if len(fls) == 0 {
@@ -2171,6 +2181,9 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		}
 		f.hasMedia.Store(true)
 		got += int64(len(buf))
+		if measureDelivery {
+			f.delivery.received(int64(len(buf)))
+		}
 		// Publish a completed body sample before waking the next range.
 		// Admission and retry delays are not per-connection throughput.
 		if i == len(fls)-1 && bodyRetries == 0 && got >= 2*f.e.block {

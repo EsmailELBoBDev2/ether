@@ -173,8 +173,11 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, af
 			direction, index = " DESC", "state_watch_last_viewed"
 		}
 		spans := browseSeekRanges([]string{"w.last_viewed_at"}, []core.SortSpec{{Desc: q.Desc}}, []any{viewed}, "w.rating_key", false, after)
-		items, err = c.readEpisodeSeekRanges(ctx,
-			"state_watch w"+c.indexedBy(index)+c.orderedJoin()+"catalog_titles e ON e.key=w.rating_key",
+		from := "state_watch w" + c.indexedBy(index) + " CROSS JOIN catalog_titles e ON e.key=w.rating_key"
+		if store.DialectOf(c.db) == store.Postgres {
+			from = "state_watch w CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=w.rating_key LIMIT 1) e"
+		}
+		items, err = c.readEpisodeSeekRanges(ctx, from,
 			"w.user_id=? AND w.last_viewed_at>0 AND "+where, append([]any{q.SortViewerID}, args...),
 			"w.last_viewed_at"+direction+", w.rating_key ASC", []consoleSeekRange{spans[1], spans[0]}, limit, true)
 		if err != nil || len(items) == limit {

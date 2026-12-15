@@ -708,7 +708,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		normalized := normalizeGateCacheFilter(*child)
 		cursorQuery.Filter.ChildVisibility = &normalized
 	}
-	cursorPrefix := fmt.Sprintf("cursor:episode:%s%s|%v|", core.BrowseContinuationKey(cursorQuery), c.consoleGateKey(q.Filter), published)
+	// An empty episode sort means key order. BrowseContinuationKey's
+	// generic default is descending popularity, so include the raw sort.
+	cursorPrefix := fmt.Sprintf("cursor:episode:%s%s|%s|%v|%v|", core.BrowseContinuationKey(cursorQuery), c.consoleGateKey(q.Filter), q.Sort, q.Desc, published)
 	seekSpecs := episodeSeekSpecs(q)
 	historySeek := q.SortLastViewed && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && q.Filter.Group == nil
 	rememberEnd := func(items []core.Title) {

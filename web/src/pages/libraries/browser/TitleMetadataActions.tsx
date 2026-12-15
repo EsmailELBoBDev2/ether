@@ -2,10 +2,12 @@ import { Badge, Button, Input, Popover, Select, toast } from "@braedonsaunders/a
 import {
   ArrowUpRight,
   Ellipsis,
+  Film,
   ListOrdered,
   Pencil,
   RefreshCw,
   Search,
+  Tv,
   Upload,
 } from "lucide-react";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
@@ -131,7 +133,13 @@ export function TitleMetadataActions({
             </Button>
           ) : null}
           {arr?.facts
-            .filter((fact) => fact.canAdd)
+            .filter(
+              (fact) =>
+                fact.canAdd &&
+                (fact.kind === "radarr"
+                  ? title.type === "movie" && title.manualType !== "other"
+                  : title.type === "show"),
+            )
             .map((fact) => (
               <Button
                 key={fact.connection}
@@ -144,6 +152,7 @@ export function TitleMetadataActions({
                   if (await arr.apply(fact.connection)) await onRefresh();
                 }}
               >
+                {fact.kind === "radarr" ? <Film size={15} /> : <Tv size={15} />}
                 {fact.kind === "radarr" ? t("Add to Radarr") : t("Add to Sonarr")} · {fact.name}
               </Button>
             ))}

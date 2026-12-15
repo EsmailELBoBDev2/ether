@@ -3,7 +3,17 @@ import { PanelSlots, PluginActionMenu } from "../../../viewspec/slots/Slots";
 import { Badge, Button, Popover, Spinner, SubtabNav, toast } from "@braedonsaunders/appkit-ui";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ArrowUpRight, Ellipsis, Film, Pencil, Star, Tags, Upload, Users } from "lucide-react";
+import {
+  ArrowUpRight,
+  Ellipsis,
+  Film,
+  Pencil,
+  Puzzle,
+  Star,
+  Tags,
+  Upload,
+  Users,
+} from "lucide-react";
 import { Artwork } from "../../../components/Artwork";
 import { Drawer } from "../../../components/Drawer";
 import { ErrorPanel } from "../../../components/feedback";
@@ -187,6 +197,19 @@ export function TitleInspector({
     </>
   );
 
+  const pluginActions =
+    title && !editing ? (
+      <PluginActionMenu
+        key={title.key}
+        slot="actionMenu.title"
+        recordId={title.key}
+        onRefresh={() => void state.reload()}
+      >
+        <Puzzle size={16} aria-hidden />
+        <span className="sr-only">{t("Plugin actions")}</span>
+      </PluginActionMenu>
+    ) : null;
+
   return (
     <Drawer
       open
@@ -234,6 +257,7 @@ export function TitleInspector({
                 {t("Add to library")}
               </Button>
             ) : null}
+            {pluginActions}
             <TitleMetadataActions
               key={title.key}
               title={title}
@@ -280,6 +304,7 @@ export function TitleInspector({
         ) : title && !editing ? (
           <>
             {watchlistAction}
+            {pluginActions}
             <Popover
               open={episodeMenuOpen}
               onOpenChange={setEpisodeMenuOpen}
@@ -513,7 +538,6 @@ export function TitleInspector({
           onOpenEpisode={openEpisode}
           releases={releases.data ?? null}
           onShowReleases={() => setTab("releases")}
-          onReload={() => void state.reload()}
           onClose={onClose}
         />
       )}
@@ -646,7 +670,6 @@ function Overview({
   onOpenEpisode,
   releases,
   onShowReleases,
-  onReload,
   onClose,
 }: {
   arr: ArrTitle;
@@ -660,7 +683,6 @@ function Overview({
   scheduleLoading: boolean;
   onOpenEpisode: (e: ScheduleEpisode) => void;
   onShowReleases: () => void;
-  onReload: () => void;
   onClose: () => void;
 }) {
   const isShow = title.type === "show";
@@ -749,7 +771,6 @@ function Overview({
           year={title.year}
           type={title.type}
         />
-        <PluginActionMenu slot="actionMenu.title" recordId={title.key} onRefresh={onReload} />
         <Facts title={title} />
         {title.cast?.length ? (
           <section>

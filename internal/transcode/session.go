@@ -48,9 +48,7 @@ type Session struct {
 	measuredMKVOpening time.Duration
 	measuredMKVCuts    []matroskaCut
 	measuredMKVEOF     bool
-
-	// Shared by concurrent opening playlist requests.
-	measuredMKVOpeningUntil time.Time
+	measuredMKVFull    bool
 
 	openingSource        string
 	openingBufferedUntil time.Duration

@@ -95,4 +95,36 @@ BEGIN
  RETURN NULL;
 END $$;
 `)
+	store.Register("catalog_space", 4, "SELECT 1;")
+	store.RegisterDialect("catalog_space", 4, store.Postgres, `
+CREATE OR REPLACE FUNCTION catalog_person_names_credit_insert_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ WITH arrived AS (
+  SELECT person_tmdb, name, row_number() OVER () AS position
+  FROM inserted_credits WHERE person_tmdb>0
+ ), counted AS (
+  SELECT person_tmdb, count(*) AS credits,
+   COALESCE((array_agg(name ORDER BY position DESC) FILTER (WHERE name<>''))[1], '') AS name
+  FROM arrived GROUP BY person_tmdb
+ )
+ -- Inserts and conflicts both take locks in person ID order. Keep existing
+ -- names out of the conflict update so it only changes the credit count.
+ INSERT INTO catalog_person_names(person_tmdb, name, credits)
+ SELECT person_tmdb, name, credits FROM counted ORDER BY person_tmdb
+ ON CONFLICT(person_tmdb) DO UPDATE SET credits=catalog_person_names.credits+EXCLUDED.credits;
+
+ -- Those person rows are already locked. In a separate command, apply
+ -- only actual renames. A data-modifying CTE cannot update a row twice.
+ WITH arrived AS (
+  SELECT person_tmdb, name, row_number() OVER () AS position
+  FROM inserted_credits WHERE person_tmdb>0 AND name<>''
+ ), names AS (
+  SELECT DISTINCT ON (person_tmdb) person_tmdb, name
+  FROM arrived ORDER BY person_tmdb, position DESC
+ )
+ UPDATE catalog_person_names p SET name=n.name
+ FROM names n WHERE p.person_tmdb=n.person_tmdb AND p.name IS DISTINCT FROM n.name;
+ RETURN NULL;
+END $$;
+`)
 }

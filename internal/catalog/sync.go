@@ -1153,26 +1153,29 @@ func (c *Catalog) storePersonCredits(ctx context.Context, personID int64, person
 	if len(links) == 0 && personIMDB == "" {
 		return nil
 	}
-	tx, err := c.db.BeginTx(ctx, nil)
+	err := c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+		tx, err := c.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if personIMDB != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_people(person_tmdb,imdb) VALUES(?,?) ON CONFLICT(person_tmdb) DO UPDATE SET imdb=excluded.imdb`, personID, personIMDB); err != nil {
+				return err
+			}
+		}
+		for part := range store.Chunks(links, 100) {
+			args := make([]any, 0, 7*len(part))
+			for _, l := range part {
+				args = append(args, int64(l.key), personID, personName, l.role, l.kind, l.ord, personThumb)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb) VALUES `+valueRows(len(part), 7)+` ON CONFLICT DO NOTHING`, args...); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if personIMDB != "" {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_people(person_tmdb,imdb) VALUES(?,?) ON CONFLICT(person_tmdb) DO UPDATE SET imdb=excluded.imdb`, personID, personIMDB); err != nil {
-			return err
-		}
-	}
-	for part := range store.Chunks(links, 100) {
-		args := make([]any, 0, 7*len(part))
-		for _, l := range part {
-			args = append(args, int64(l.key), personID, personName, l.role, l.kind, l.ord, personThumb)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord,thumb) VALUES `+valueRows(len(part), 7)+` ON CONFLICT DO NOTHING`, args...); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	c.writeGen.Add(1)

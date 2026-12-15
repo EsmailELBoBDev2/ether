@@ -98,6 +98,55 @@ func (c *Catalog) runWriteChunk(ctx context.Context, budget time.Duration, write
 }
 
 func (c *Catalog) runWriteChunkWithOptions(ctx context.Context, budget time.Duration, opts *sql.TxOptions, write func(context.Context, *sql.Tx) error) (held time.Duration, err error) {
+	err = c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+		held, err = c.tryWriteChunk(ctx, budget, opts, write)
+		return err
+	})
+	return held, err
+}
+
+// A deadlock or serialization failure aborts the transaction. Retry only
+// those definite rollbacks since the outcome of a connection failure during
+// commit may be unknown.
+func (c *Catalog) retryCatalogWrite(ctx context.Context, write func(context.Context) error) error {
+	if store.DialectOf(c.db) != store.Postgres {
+		return write(ctx)
+	}
+	err := write(ctx)
+	if !catalogTransactionAborted(err) {
+		return err
+	}
+	// Bound retry time for callers without their own deadline. The first
+	// attempt retains the caller's budget, including long bulk imports.
+	retry, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	retryErr := store.RetryWrite(retry, 10*time.Second, func(attempt context.Context) error {
+		err = write(attempt)
+		if catalogTransactionAborted(err) {
+			return err
+		}
+		return nil
+	})
+	if retryErr != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
+func catalogTransactionAborted(err error) bool {
+	var pgErr interface{ SQLState() string }
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.SQLState() {
+	case "40001", "40P01":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Catalog) tryWriteChunk(ctx context.Context, budget time.Duration, opts *sql.TxOptions, write func(context.Context, *sql.Tx) error) (held time.Duration, err error) {
 	work := ctx
 	var cancel context.CancelCauseFunc
 	if budget > 0 {

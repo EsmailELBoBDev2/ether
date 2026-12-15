@@ -302,6 +302,13 @@ func rungForDashTrack(track int) int {
 	return track - 1
 }
 
+func (s *Session) videoTrackForRung(rung int) int {
+	if s.isDASH() {
+		return dashTrackForRung(rung)
+	}
+	return rung
+}
+
 // audioTrackLocked is the DASH audio track index (-1 when there is none
 // or the session is HLS).
 func (s *Session) audioTrackLocked() int {
@@ -381,7 +388,8 @@ func (s *Session) AdaptiveRungs() []core.HLSRung {
 
 // AdaptiveRungsWithin applies a client-specific ceiling before choosing one
 // encode per size, so a cheaper encode at that size can still win.
-func (s *Session) AdaptiveRungsWithin(kbps int) []core.HLSRung {
+func (s *Session) AdaptiveRungsWithin(bps int) []core.HLSRung {
+	kbps := max(1, bps/1000)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.adaptiveMaxKbps > 0 {
@@ -600,7 +608,7 @@ func (s *Session) adaptiveRungAdmittedLocked(t int) bool {
 	if t == 0 || r.decision.VideoCopy {
 		return true
 	}
-	if d, ok := s.capacityDecisions[t]; ok {
+	if d, ok := s.capacityDecisions[s.videoTrackForRung(t)]; ok {
 		_, h := decisionOutputSize(s.info.Video(), d)
 		if h > 0 && r.height > h {
 			return false // This track has itself downshifted.

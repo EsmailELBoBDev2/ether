@@ -754,16 +754,15 @@ func (s *Session) clientNearLocked(seg int) bool {
 // removeFailedRungLocked keeps serving the other advertised variants. A
 // session with only one viable variant still uses normal source recovery.
 func (s *Session) removeFailedRungLocked(track int) bool {
-	rungs, _ := s.adaptiveRungsLocked()
-	for _, candidate := range rungs {
-		if candidate.ID != s.rungs[track].id {
-			if s.failedRungs == nil {
-				s.failedRungs = make(map[int]bool)
-			}
-			s.failedRungs[track] = true
-			return true
-		}
+	if s.failedRungs == nil {
+		s.failedRungs = make(map[int]bool)
 	}
+	s.failedRungs[track] = true
+	rungs, _ := s.adaptiveRungsLocked()
+	if len(rungs) > 0 {
+		return true
+	}
+	delete(s.failedRungs, track)
 	return false
 }
 

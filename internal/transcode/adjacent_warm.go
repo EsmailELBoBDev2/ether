@@ -16,6 +16,7 @@ const (
 type adjacentRungWarm struct {
 	from, track, segment int
 	planning             bool
+	ctx                  context.Context
 	cancel               context.CancelFunc
 	run                  *run
 	drained              <-chan struct{}
@@ -44,11 +45,11 @@ func (s *Session) ObservePlaybackPosition(position time.Duration, state string) 
 func (s *Session) maybeWarmAdjacentLocked() {
 	r := s.cur
 	if s.m == nil || s.closed || s.liveInput || s.archiveInput || s.speculative ||
-		s.serialRungs || s.shortMedia || s.sourceLimitKbps > 0 || s.plan == nil || s.total <= 0 ||
+		s.qualityPinned || s.shortMedia || s.sourceLimitKbps > 0 || s.plan == nil || s.total <= 0 ||
 		(!s.isDASH() && s.container != ContainerFMP4 && s.container != ContainerMPEGTS) ||
 		r == nil || r.finished || r.stopped || r.rtx || !r.spec.Decision.EncodesVideo(s.info) ||
 		s.pausedAt.Load() != 0 || s.stoppedAt.Load() != 0 || s.inputFailed ||
-		s.pendingStart || s.starting != nil || s.reaping != nil || s.handoff != nil || s.adjacentWarm != nil ||
+		s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() || s.handoff != nil || s.adjacentWarm != nil ||
 		s.deliveredTrack != r.track || s.deliveredCount < 2 || s.deliveredSeg < s.lastReq-1 ||
 		s.playbackReportedAt.IsZero() {
 		return
@@ -80,14 +81,23 @@ func (s *Session) maybeWarmAdjacentLocked() {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), adjacentWarmWindow)
-	slotCtx, release, err := s.m.acquirePrioritySlot(ctx, SlotBackground, false)
+	slotCtx, release, err := s.m.acquirePrioritySlot(ctx, slotAdjacentRung, false)
 	if err != nil {
 		cancel()
 		return
 	}
-	warm := &adjacentRungWarm{from: r.track, track: track, segment: start, cancel: cancel}
+	work, err := s.encoder.reserve(1)
+	if err != nil {
+		cancel()
+		release()
+		return
+	}
+	warm := &adjacentRungWarm{from: r.track, track: track, segment: start, ctx: slotCtx, cancel: cancel}
 	s.adjacentWarm, s.lastAdjacentWarm = warm, now
-	go s.startAdjacentWarm(slotCtx, warm, release)
+	go func() {
+		defer work[0].finish()
+		s.startAdjacentWarm(slotCtx, warm, release)
+	}()
 }
 
 func (s *Session) adjacentTrackLocked(active int, up bool) int {
@@ -105,7 +115,7 @@ func (s *Session) adjacentTrackLocked(active int, up bool) int {
 		rungs := s.rungsLocked()
 		base := rungs[idx]
 		for i, rung := range rungs {
-			if rung.Codec == base.Codec && rung.DynamicRange == base.DynamicRange && !s.failedRungs[i] &&
+			if rung.Codec == base.Codec && rung.DynamicRange == base.DynamicRange && !s.failedRungs[s.videoTrackForRung(i)] &&
 				s.adaptiveRungAdmittedLocked(i) && s.ladderSpeedAdmittedLocked(i) {
 				candidates = append(candidates, rung)
 			}
@@ -131,9 +141,6 @@ func (s *Session) adjacentTrackLocked(active int, up bool) int {
 			best, bestDelta = next, delta
 		}
 	}
-	if best >= 0 && s.isDASH() {
-		best = dashTrackForRung(best)
-	}
 	return best
 }
 
@@ -141,7 +148,7 @@ func (s *Session) startAdjacentWarm(ctx context.Context, warm *adjacentRungWarm,
 	defer release()
 	s.mu.Lock()
 	if s.adjacentWarm != warm || ctx.Err() != nil || s.closed || s.cur == nil || s.cur.track != warm.from ||
-		s.wantTrack != warm.from || s.pendingStart || s.starting != nil || s.reaping != nil || s.handoff != nil {
+		s.wantTrack != warm.from || s.pendingStart || s.starting != nil || !s.adjacentDrainReadyLocked() || s.handoff != nil {
 		if s.adjacentWarm == warm {
 			s.cancelAdjacentWarmLocked()
 		}
@@ -165,7 +172,10 @@ func (s *Session) startAdjacentWarm(ctx context.Context, warm *adjacentRungWarm,
 	s.broadcastLocked()
 	s.mu.Unlock()
 
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-s.encoder.cancel:
+	}
 	s.mu.Lock()
 	if s.adjacentWarm == warm {
 		s.cancelAdjacentWarmLocked()
@@ -184,10 +194,15 @@ func (s *Session) claimAdjacentWarmLocked(track, segment int) (pending bool) {
 	if warm == nil || warm.track != track || segment < warm.segment || segment > warm.segment+2 {
 		return false
 	}
+	if warm.ctx.Err() != nil {
+		s.cancelAdjacentWarmLocked()
+		return false
+	}
 	if warm.run == nil {
 		return true
 	}
-	if warm.run.finished || warm.run.stopped || s.pendingStart {
+	if warm.run.finished || warm.run.stopped || s.pendingStart ||
+		segment < warm.run.next() && !s.segmentPublishedLocked(track, segment) {
 		s.cancelAdjacentWarmLocked()
 		return false
 	}
@@ -224,4 +239,16 @@ func (s *Session) cancelAdjacentWarmLocked() {
 		warm.drained = s.reaping
 	}
 	s.broadcastLocked()
+}
+
+func (s *Session) adjacentDrainReadyLocked() bool {
+	if s.reaping != nil {
+		select {
+		case <-s.reaping:
+			s.reaping = nil
+		default:
+			return false
+		}
+	}
+	return true
 }

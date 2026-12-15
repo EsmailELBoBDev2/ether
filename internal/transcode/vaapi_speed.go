@@ -774,10 +774,28 @@ func (m *Manager) checkVAAPIToneFor(st *hardwareState, s runSpec, replacing stri
 
 func (m *Manager) ladderToneSpeed(st *hardwareState, spec runSpec, key vaapiSpeedKey, replacing string) float64 {
 	result, measured := st.vaapiSpeed.measured(key)
+	vulkanOff := st.feat.vaapiVulkan.unavailable()
 	if !measured {
-		return 0
+		if _, unavailable := st.vaapiSpeed.measuredLowerUnavailable(key, vulkanOff); unavailable {
+			return 0
+		}
+		// A demonstrated larger output can qualify a smaller picture on
+		// the same pipeline without assuming a gain from scaling it down.
+		for _, output := range []int{720, 1080, 2160} {
+			if output <= key.output {
+				continue
+			}
+			larger := key
+			larger.output = output
+			if result, measured = st.vaapiSpeed.measured(larger); measured {
+				break
+			}
+		}
+		if !measured {
+			return 0
+		}
 	}
-	if st.feat.vaapiVulkan.unavailable() && result.method.usesVulkan() {
+	if vulkanOff && result.method.usesVulkan() {
 		result.gpu, result.method = 0, ""
 	}
 	return m.chooseLoadedToneRoute(spec.Accel, key, result, replacing).speed

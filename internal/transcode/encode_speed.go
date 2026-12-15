@@ -87,7 +87,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 	r.progressMu.Lock()
 	p := r.progress
 	r.progressMu.Unlock()
-	if p.Ended || p.Speed <= 0 || p.Updated.Sub(r.started) < speedSampleWindow || time.Since(p.Updated) > 2*speedSampleWindow {
+	if p.Ended || p.Updated.Sub(r.started) < speedSampleWindow || time.Since(p.Updated) > 2*speedSampleWindow {
 		*sample = encodeSpeedSampler{}
 		return
 	}
@@ -113,7 +113,7 @@ func (s *Session) observeEncodeSpeedLocked(r *run) {
 		speed = min(speed, float64(p.Frame-sample.baseline.Frame)/elapsed.Seconds()/fps)
 	}
 	sample.baseline = p
-	if speed <= 0 || elapsed > 3*speedSampleWindow {
+	if speed < 0 || elapsed > 3*speedSampleWindow {
 		sample.slow = 0
 		sample.ladderSlow = 0
 		return
@@ -217,10 +217,10 @@ func (s *Session) ladderSpeedAdmittedLocked(track int) bool {
 	if !d.EncodesVideo(s.info) || s.m == nil || s.liveInput {
 		return true
 	}
-	if speed := s.ladderSpeeds[track]; speed > 0 {
+	if speed, measured := s.ladderSpeeds[s.videoTrackForRung(track)]; measured {
 		return speed >= ladderWithdrawalSpeed
 	}
-	if d, ok := s.capacityDecisions[track]; ok {
+	if d, ok := s.capacityDecisions[s.videoTrackForRung(track)]; ok {
 		return s.ladderDecisionSpeedLocked(d)
 	}
 	if track == 0 && d.ToneMap && s.toneMapRunHeight > 0 {

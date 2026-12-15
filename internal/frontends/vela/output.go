@@ -128,6 +128,9 @@ func (i *instance) refreshOutput(ctx context.Context, id string, s *playSession)
 				adaptiveRungs = adaptive.AdaptiveRungs()
 			}
 			if cap, err := strconv.Atoi(params.Get("maxBitrate")); err == nil && cap > 0 {
+				if capped, ok := hs.(interface{ AdaptiveRungsWithin(int) []frontend.HLSRung }); ok {
+					adaptiveRungs = capped.AdaptiveRungsWithin(cap)
+				}
 				adaptiveRungs = frontend.AdaptiveRungsAtOrBelow(adaptiveRungs, cap)
 				if len(adaptiveRungs) == 1 {
 					path["maxBitrate"] = max(pathBitrate(path), adaptiveRungs[0].Bandwidth)

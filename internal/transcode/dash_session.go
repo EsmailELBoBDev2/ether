@@ -235,7 +235,7 @@ func (s *Session) renderMPDLocked() []byte {
 		rungs := s.rungsLocked()
 		candidates := rungs[:0]
 		for track, r := range rungs {
-			if !s.failedRungs[track] && s.adaptiveRungAdmittedLocked(track) && s.ladderSpeedAdmittedLocked(track) {
+			if !s.failedRungs[s.videoTrackForRung(track)] && s.adaptiveRungAdmittedLocked(track) && s.ladderSpeedAdmittedLocked(track) {
 				candidates = append(candidates, r)
 			}
 		}

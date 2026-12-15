@@ -150,10 +150,12 @@ func (s *Service) eligibleReleaseIDs(ctx context.Context, id TitleIdentity, seas
 func (s *Service) LocalReleases(ctx context.Context, id TitleIdentity, season, episode int) ([]core.Release, error) {
 	if reqmemo.Active(ctx) {
 		// Shelves can ask for a local version of every title. On a server
-		// without online roots, one read per request answers all of them.
-		online, err := reqmemo.Do(ctx, fmt.Sprintf("localmedia:online-roots:%p", s.db), func() (bool, error) {
+		// without online roots, one read per request on this node answers
+		// all of them. Use the same mount state as the eligibility query.
+		online, err := reqmemo.Do(ctx, fmt.Sprintf("localmedia:online-roots:%p:%s", s.db, s.nodeID), func() (bool, error) {
 			var found bool
-			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_roots WHERE online<>0)`).Scan(&found)
+			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM local_roots r`+
+				RootNodeJoinSQL+` WHERE `+RootOnlineSQL+`<>0)`, s.nodeID).Scan(&found)
 			return found, err
 		})
 		if err == nil && !online {

@@ -59,7 +59,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		plan := newTitleUnionPlan(catalogueRank, pluginRanks)
 		if cache {
 			if stamp, ok := c.titleUnionRevision(ctx, plan); ok {
-				plan.clock = c.titleUnionClock(filters, cfg, now, q.Sort)
+				plan.clock = c.titleUnionClock(filters, cfg, now, q.Sort, catalogueRank)
 				return c.cachedTitleUnionPage(ctx, q, plan, filterKeys, pluginRanks, stamp)
 			}
 		}

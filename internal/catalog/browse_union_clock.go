@@ -72,11 +72,13 @@ func (c *Catalog) titleUnionFilterKey(f core.Filter, now int64) string {
 // Track the next stored date that could change membership or ordering.
 // Evidence publications, policy edits and library writes use the ordinary
 // revision stamp. A scope with no pending dates has no clock expiration.
-func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder) titleUnionClock {
+func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now time.Time, order core.SortOrder, native core.TitleBrowseRank) titleUnionClock {
 	ts := now.Unix()
 	clock := titleUnionClock{at: ts}
+	var hasMovies, hasShows bool
 	for _, f := range filters {
 		movie, show := f.Type != core.TypeShow, f.Type != core.TypeMovie
+		hasMovies, hasShows = hasMovies || movie, hasShows || show
 		if !ownedLibrarySource(f) || f.KnownAddedDate {
 			if movie {
 				clock.membership.releases("movie", ts, 0)
@@ -87,15 +89,6 @@ func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now
 		}
 		if show && (f.AddedAfter != 0 || f.AddedBefore != 0) {
 			clock.membership.releases("episode", ts, 0)
-		}
-		if order == core.SortAdded {
-			if movie {
-				clock.order.releases("movie", ts, 0)
-			}
-			if show {
-				clock.order.releases("show", ts, 0)
-				clock.order.releases("episode", ts, 0)
-			}
 		}
 		if !ownedLibrarySource(f) {
 			clock.membership.availability(f, movie, show, ts)
@@ -125,6 +118,28 @@ func (c *Catalog) titleUnionClock(filters []core.Filter, cfg config.Catalog, now
 		}
 		if len(f.EvidenceAudioLanguages) != 0 {
 			clock.membership.add("SELECT MIN(verified_until) AS boundary FROM catalog_release_audio_langs WHERE policy=? AND verified_until>?", policy, ts)
+		}
+	}
+	if order == core.SortAdded && native.MembershipSQL != "" {
+		for _, source := range []struct {
+			include bool
+			typ     string
+			key     string
+		}{
+			{hasMovies, "movie", "upcoming.key"},
+			{hasShows, "show", "upcoming.key"},
+			{hasShows, "episode", "upcoming.show_key"},
+		} {
+			if !source.include {
+				continue
+			}
+			// Only already-admitted titles can change position without
+			// triggering the separate membership boundary. In particular,
+			// airAddedProjection uses all known episode air dates of a show.
+			bind := append([]any{source.typ, ts}, native.MembershipArgs...)
+			clock.order.add("SELECT MIN(upcoming.released_ts) AS boundary FROM catalog_titles upcoming "+
+				"WHERE upcoming.type=? AND upcoming.release_known=1 AND upcoming.released_ts>? "+
+				"AND EXISTS (SELECT 1 FROM ("+native.MembershipSQL+") visible WHERE visible.rating_key="+source.key+" LIMIT 1 OFFSET 0)", bind...)
 		}
 	}
 	return clock

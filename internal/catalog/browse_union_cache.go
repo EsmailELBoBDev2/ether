@@ -140,7 +140,9 @@ func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, 
 	take := min(q.Limit, total-q.Offset)
 	windowKey := titleUnionWindowKey{count: countKey, sort: q.Sort, desc: q.Desc, viewed: q.SortLastViewed, user: q.SortViewerID, start: start}
 	if len(plan.clock.order.parts) != 0 {
-		gate, err := c.titleUnionBoundary(ctx, titleUnionCountKey{stamp: stamp, scope: scope + ":added"}, plan.clock.at, plan.clock.order, nil)
+		orderScope := countKey
+		orderScope.scope += ":added"
+		gate, err := c.titleUnionBoundary(ctx, orderScope, plan.clock.at, plan.clock.order, nil)
 		if err != nil {
 			return core.Page{}, err
 		}

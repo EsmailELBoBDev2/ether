@@ -149,4 +149,32 @@ func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {
 	check(2, true)
 	now = release.Add(time.Minute)
 	check(2, false)
+
+	// An episode airing can move an existing show in DateCreated order
+	// while the membership count stays valid.
+	episodeAir := now.Add(5 * time.Minute)
+	for _, row := range []struct {
+		key, show core.RatingKey
+		typ       core.MediaType
+		at        time.Time
+	}{
+		{core.ShowKey(3), 0, core.TypeShow, now.Add(-2 * time.Hour)},
+		{core.ShowKey(4), 0, core.TypeShow, now.Add(-time.Hour)},
+		{core.EpisodeKey(3, 1, 1), core.ShowKey(3), core.TypeEpisode, episodeAir},
+	} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,show_key,type,title,sort_title,browsable,adult,release_known,released_ts)
+			VALUES(?,?,?,'Series','series',1,0,1,?)`, row.key, row.show, row.typ, row.at.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rankFirst := func(want core.RatingKey) {
+		t.Helper()
+		page, err := c.BrowseCachedTitleUnion(ctx, core.BrowseQuery{Sort: core.SortAdded, Desc: true, Limit: 1}, []core.Filter{{Type: core.TypeShow}})
+		if err != nil || page.Total != 2 || len(page.Items) != 1 || page.Items[0].Key != want {
+			t.Fatalf("at %s: got %+v, want first key %d, err %v", now, page, want, err)
+		}
+	}
+	rankFirst(core.ShowKey(4))
+	now = episodeAir
+	rankFirst(core.ShowKey(3))
 }

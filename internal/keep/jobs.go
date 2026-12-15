@@ -229,12 +229,21 @@ func (s *Store) Requeue(ctx context.Context, node string) (int, error) {
 	if node == "" {
 		return 0, fmt.Errorf("keep: missing node")
 	}
+	return s.requeue(ctx, node)
+}
+
+// RequeueExpired is for ordinary ticks, including while local workers run.
+func (s *Store) RequeueExpired(ctx context.Context) (int, error) {
+	return s.requeue(ctx, "")
+}
+
+func (s *Store) requeue(ctx context.Context, node string) (int, error) {
 	at, err := s.DatabaseTime(ctx)
 	if err != nil {
 		return 0, err
 	}
 	now := ms(at)
-	res, err := s.db.ExecContext(ctx, `UPDATE keep_jobs SET status='queued',owner_node='',lease_until=0,revision=revision+1,updated_at=? WHERE status='running' AND (owner_node=? OR lease_until<=?)`, now, node, now)
+	res, err := s.db.ExecContext(ctx, `UPDATE keep_jobs SET status='queued',owner_node='',lease_until=0,revision=revision+1,updated_at=? WHERE status='running' AND (lease_until<=? OR (owner_node<>'' AND owner_node=?))`, now, now, node)
 	if err != nil {
 		return 0, err
 	}

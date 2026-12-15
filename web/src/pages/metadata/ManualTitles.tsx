@@ -1,10 +1,10 @@
-import { Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
-import { Film, LockKeyhole, Plus } from "lucide-react";
+import { Badge, Button, EmptyState, Spinner, toast } from "@braedonsaunders/appkit-ui";
+import { ChevronRight, Film, LockKeyhole, Plus } from "lucide-react";
 import { useState } from "react";
 import { Artwork } from "../../components/Artwork";
+import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
-import { PageTabBar } from "../../components/layout";
-import { t } from "../../i18n";
+import { localized, t } from "../../i18n";
 import { apiFetch } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
 import { useAsync } from "../../lib/hooks";
@@ -14,30 +14,60 @@ import { fieldLabels, type Fields } from "../libraries/browser/ManualTitleFields
 import { TitleInspector } from "../libraries/browser/TitleInspector";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 
-type List = "manual" | "edited" | "suggestions";
+type Filter = "all" | "manual" | "edited" | "suggestions";
 type Match = TitleCard & { source: string; providerId: string };
-type Title = TitleCard & { locked?: string[]; match?: Match };
+type TitleKind = "manual" | "edited" | "suggestions";
+type Title = TitleCard & { locked?: string[]; match?: Match; _kind?: TitleKind };
 type Page = { items: Title[]; next?: string };
 
+const FILTERS = localized(() => [
+  { key: "all" as const, label: t("All") },
+  { key: "manual" as const, label: t("Added") },
+  { key: "edited" as const, label: t("Edited") },
+  { key: "suggestions" as const, label: t("Suggestions") },
+]);
+
 export function ManualTitles() {
-  const [list, setList] = useState<List>("manual");
+  const [filter, setFilter] = useState<Filter>("all");
   const [cursor, setCursor] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [open, setOpen] = useState("");
+  const [reviewingMatch, setReviewingMatch] = useState<Title | null>(null);
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<Title>();
-  const query = new URLSearchParams({ list, after: cursor });
-  const titles = useAsync(
-    (signal) => apiFetch<Page>(`/metadata/manual-titles?${query}`, { signal }),
-    [query.toString()],
+
+  const titles = useAsync<Page>(
+    async (signal) => {
+      if (filter === "all") {
+        const [manual, edited, suggestions] = await Promise.all([
+          apiFetch<Page>("/metadata/manual-titles?list=manual", { signal }),
+          apiFetch<Page>("/metadata/manual-titles?list=edited", { signal }),
+          apiFetch<Page>("/metadata/manual-titles?list=suggestions", { signal }),
+        ]);
+        const seen = new Map<string, Title>();
+        for (const item of suggestions.items ?? []) {
+          seen.set(item.key, { ...item, _kind: "suggestions" });
+        }
+        for (const item of manual.items ?? []) {
+          if (!seen.has(item.key)) seen.set(item.key, { ...item, _kind: "manual" });
+        }
+        for (const item of edited.items ?? []) {
+          if (!seen.has(item.key)) seen.set(item.key, { ...item, _kind: "edited" });
+        }
+        return { items: [...seen.values()] };
+      }
+      const query = new URLSearchParams({ list: filter, after: cursor });
+      const page = await apiFetch<Page>(`/metadata/manual-titles?${query}`, { signal });
+      return {
+        ...page,
+        items: (page.items ?? []).map((item) => ({ ...item, _kind: filter })),
+      };
+    },
+    [filter, cursor],
   );
+
   const labels = fieldLabels();
-  const tabs = [
-    { key: "manual", label: t("Manual titles") },
-    { key: "edited", label: t("Edited titles") },
-    { key: "suggestions", label: t("Suggested matches") },
-  ];
+
   async function reset() {
     setBusy(true);
     try {
@@ -51,7 +81,8 @@ export function ManualTitles() {
       void titles.reload();
     }
   }
-  async function match(title: Title) {
+
+  async function applyMatch(title: Title) {
     if (!title.match) return;
     setBusy(true);
     try {
@@ -62,8 +93,8 @@ export function ManualTitles() {
           body: JSON.stringify({ source: title.match.source, providerId: title.match.providerId }),
         },
       );
+      setReviewingMatch(null);
       setOpen(key);
-      setConfirm(undefined);
       void titles.reload();
     } catch {
       toast.error(t("Could not apply match"));
@@ -71,6 +102,13 @@ export function ManualTitles() {
       setBusy(false);
     }
   }
+
+  const kindLabel = (kind?: TitleKind) => {
+    if (kind === "suggestions") return t("Suggestion");
+    if (kind === "edited") return t("Edited");
+    return t("Added");
+  };
+
   return (
     <>
       <MetadataWorkspace
@@ -84,24 +122,35 @@ export function ManualTitles() {
         }
         main={
           <div className="mx-auto w-full max-w-4xl space-y-4 p-4 sm:p-6">
-            <PageTabBar
-              ariaLabel={t("Title sections")}
-              tabs={tabs}
-              active={list}
-              onSelect={(key) => {
-                setList(key as List);
-                setCursor("");
-                setSelected([]);
-                setConfirm(undefined);
-              }}
-              actions={
-                list === "edited" && selected.length ? (
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void reset()}>
-                    {t("Reset selected to source")}
-                  </Button>
-                ) : null
-              }
-            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="metadata-view-switch"
+                role="group"
+                aria-label={t("Filter titles")}
+              >
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    aria-pressed={filter === f.key}
+                    onClick={() => {
+                      setFilter(f.key);
+                      setCursor("");
+                      setSelected([]);
+                      setReviewingMatch(null);
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              {filter === "edited" && selected.length > 0 ? (
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => void reset()}>
+                  {t("Reset selected to source")}
+                </Button>
+              ) : null}
+            </div>
+
             {titles.loading ? (
               <Spinner label={t("Loading…")} />
             ) : titles.error ? (
@@ -109,38 +158,54 @@ export function ManualTitles() {
             ) : titles.data?.items.length ? (
               <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
                 {titles.data.items.map((title) => (
-                  <li key={title.key} className="grid gap-2 p-3">
-                    <div className="flex flex-wrap items-center gap-3">
-                      {list === "edited" ? (
-                        <input
-                          type="checkbox"
-                          aria-label={title.title}
-                          checked={selected.includes(title.key)}
-                          disabled={busy}
-                          onChange={(event) =>
-                            setSelected(
-                              event.target.checked
-                                ? [...selected, title.key]
-                                : selected.filter((key) => key !== title.key),
-                            )
-                          }
-                        />
-                      ) : null}
+                  <li key={title.key} className="flex items-center gap-3 px-3 py-2.5">
+                    {filter === "edited" ? (
+                      <input
+                        type="checkbox"
+                        aria-label={title.title}
+                        checked={selected.includes(title.key)}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setSelected(
+                            event.target.checked
+                              ? [...selected, title.key]
+                              : selected.filter((key) => key !== title.key),
+                          )
+                        }
+                      />
+                    ) : null}
+                    <button
+                      type="button"
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left transition-colors hover:opacity-90"
+                      onClick={() => {
+                        if (title.match) setReviewingMatch(title);
+                        else setOpen(title.key);
+                      }}
+                    >
                       <Artwork
                         src={title.poster}
                         alt=""
                         className="aspect-[2/3] w-9 shrink-0 rounded"
                       />
-                      <div className="min-w-0 flex-1">
-                        <button
-                          className="break-words text-left font-medium hover:underline"
-                          onClick={() => setOpen(title.key)}
-                        >
-                          {title.title}
-                        </button>
-                        {title.year ? <p className="text-xs text-fg-muted">{title.year}</p> : null}
-                        {title.locked?.length ? (
-                          <p className="flex items-center gap-1 text-xs text-fg-muted">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-sm font-medium text-fg">
+                            {title.title}
+                          </span>
+                          {title.year ? (
+                            <span className="shrink-0 text-xs text-fg-muted">{title.year}</span>
+                          ) : null}
+                        </div>
+                        {title.match ? (
+                          <p className="truncate text-xs text-fg-muted">
+                            {t("Suggested match: {title}", {
+                              title: title.match.year
+                                ? `${title.match.title} (${title.match.year})`
+                                : title.match.title,
+                            })}
+                          </p>
+                        ) : title.locked?.length ? (
+                          <p className="flex items-center gap-1 truncate text-xs text-fg-muted">
                             <LockKeyhole size={12} aria-label={t("Locked")} />
                             {title.locked
                               .map((field) =>
@@ -153,50 +218,21 @@ export function ManualTitles() {
                           </p>
                         ) : null}
                       </div>
-                      {title.match ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => setConfirm(title)}
-                        >
-                          {t("Match now")}
-                        </Button>
-                      ) : null}
-                    </div>
-                    {confirm?.key === title.key && title.match ? (
-                      <div className="grid gap-2 rounded bg-bg-subtle p-3">
-                        <p className="text-sm">
-                          {t(
-                            "Watch history, favourites, collections and saved releases move to {title}.",
-                            {
-                              title: title.match.year
-                                ? `${title.match.title} (${title.match.year})`
-                                : title.match.title,
-                            },
-                          )}
-                        </p>
-                        <div className="flex justify-end gap-2">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busy}
-                            onClick={() => setConfirm(undefined)}
-                          >
-                            {t("Cancel")}
-                          </Button>
-                          <Button size="sm" disabled={busy} onClick={() => void match(title)}>
-                            {t("Apply match")}
-                          </Button>
-                        </div>
-                      </div>
-                    ) : null}
+                      <Badge
+                        variant={title._kind === "suggestions" ? "warning" : "secondary"}
+                        className="shrink-0"
+                      >
+                        {kindLabel(title._kind)}
+                      </Badge>
+                      <ChevronRight size={15} className="shrink-0 text-fg-subtle" aria-hidden />
+                    </button>
                   </li>
                 ))}
               </ul>
             ) : (
               <EmptyState icon={<Film />} title={t("No titles found")} />
             )}
+
             {titles.data?.next ? (
               <div className="flex justify-end">
                 <Button
@@ -215,6 +251,71 @@ export function ManualTitles() {
           </div>
         }
       />
+
+      <Drawer
+        open={reviewingMatch !== null}
+        onClose={() => setReviewingMatch(null)}
+        title={reviewingMatch?.title ?? t("Suggested match")}
+        size="md"
+        footer={
+          reviewingMatch?.match ? (
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  const key = reviewingMatch.key;
+                  setReviewingMatch(null);
+                  setOpen(key);
+                }}
+              >
+                {t("Inspect title")}
+              </Button>
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setReviewingMatch(null)}
+                >
+                  {t("Cancel")}
+                </Button>
+                <Button disabled={busy} onClick={() => void applyMatch(reviewingMatch)}>
+                  {t("Apply match")}
+                </Button>
+              </div>
+            </div>
+          ) : null
+        }
+      >
+        {reviewingMatch?.match ? (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              <Artwork
+                src={reviewingMatch.match.poster}
+                alt=""
+                className="aspect-[2/3] w-14 shrink-0 rounded"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-fg">
+                  {reviewingMatch.match.title}
+                  {reviewingMatch.match.year ? ` (${reviewingMatch.match.year})` : ""}
+                </p>
+                <p className="text-xs text-fg-muted">
+                  {reviewingMatch.match.source.toUpperCase()} · {reviewingMatch.match.providerId}
+                </p>
+              </div>
+            </div>
+            <p className="text-sm leading-relaxed text-fg-muted">
+              {t("Watch history, favourites, collections and saved releases move to {title}.", {
+                title: reviewingMatch.match.year
+                  ? `${reviewingMatch.match.title} (${reviewingMatch.match.year})`
+                  : reviewingMatch.match.title,
+              })}
+            </p>
+          </div>
+        ) : null}
+      </Drawer>
+
       {creating ? (
         <CreateTitleDrawer
           seed={{}}

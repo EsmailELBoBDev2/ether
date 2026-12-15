@@ -185,7 +185,13 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 			reply(w, report)
 			return
 		}
-		data, ct, e := s.Poster(ctx, u, t, lang)
+		var data []byte
+		var ct string
+		if r.URL.Query().Get("aspect") == "landscape" {
+			data, ct, e = s.LandscapeCard(ctx, u, t, lang, 960)
+		} else {
+			data, ct, e = s.Poster(ctx, u, t, lang)
+		}
 		if e != nil {
 			http.Error(w, "Preview unavailable", 502)
 			return
@@ -208,6 +214,11 @@ func (s *Service) Router(cat core.Catalog, users func(*http.Request, int64) (*co
 		reply(w, map[string]any{"sets": s.PluginBadgeSets(r.Context())})
 	})
 	r.Get("/cache", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		reply(w, s.CacheStats())
+	})
+	r.Delete("/cache", func(w http.ResponseWriter, r *http.Request) {
+		s.ClearCache()
 		w.Header().Set("Cache-Control", "private, no-store")
 		reply(w, s.CacheStats())
 	})

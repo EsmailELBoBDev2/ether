@@ -380,6 +380,7 @@ overlays/http.go Router GET /artwork/{key} | derived
 overlays/http.go Router GET /badge-sets | read
 overlays/http.go Router GET /cache | read
 overlays/http.go Router GET /explain/{key} | read
+overlays/http.go Router GET /presets | read
 overlays/http.go Router GET /preview/{key} | read
 overlays/http.go Router GET /sample | read
 overlays/http.go Router GET /settings | read

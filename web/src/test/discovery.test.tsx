@@ -364,12 +364,14 @@ describe("Metadata › Ratings", () => {
   });
 });
 
-describe("Metadata › Artwork", () => {
+describe("Metadata › Posters", () => {
   it("saves poster settings in place without a viewer picker", async () => {
     const { fake } = renderAppWith("/metadata/artwork", metadataRoutes());
     const posters = await screen.findByLabelText("Ether posters", {}, WAIT);
     expect(screen.queryByRole("button", { name: /Edit artwork preferences/ })).toBeNull();
     expect(screen.queryByLabelText("Viewer")).toBeNull();
+    const deck = screen.getByRole("tablist", { name: "Studio sections" });
+    fireEvent.click(within(deck).getByRole("tab", { name: "Badges" }));
     expect(screen.getByLabelText("Quality badge")).toBeDisabled();
     fireEvent.click(posters);
     fireEvent.click(screen.getByLabelText("Quality badge"));
@@ -383,15 +385,18 @@ describe("Metadata › Artwork", () => {
     );
   });
 
-  it("pins one title's poster in a drawer", async () => {
+  it("pins one title's poster in a drawer from the header actions menu", async () => {
     const { fake } = renderAppWith("/metadata/artwork", metadataRoutes());
-    const section = await screen.findByRole("region", { name: "Title artwork" }, WAIT);
+    const menuBtn = await screen.findByRole("button", { name: "Poster studio actions" }, WAIT);
+    fireEvent.click(menuBtn);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pin artwork for title…" }, WAIT));
+    const initialDrawer = await screen.findByRole("dialog");
     const title = fake.catalog[0]!;
-    fireEvent.change(within(section).getByLabelText("Search titles"), {
+    fireEvent.change(within(initialDrawer).getByLabelText("Search titles"), {
       target: { value: title.title },
     });
     fireEvent.click(
-      (await within(section).findAllByRole("button", { name: new RegExp(title.title) }, WAIT))[0]!,
+      (await within(initialDrawer).findAllByRole("button", { name: new RegExp(title.title) }, WAIT))[0]!,
     );
     const drawer = await screen.findByRole("dialog", { name: title.title });
     fireEvent.click(await within(drawer).findByRole("button", { name: "Pin poster (en)" }));

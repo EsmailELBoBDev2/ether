@@ -730,6 +730,52 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 	return out.Bytes(), nil
 }
 
+// LandscapeCard renders a 16:9 backdrop card (falling back to the title poster
+// when no backdrop is available) composited with the active studio overlay.
+func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title, lang string, width int) ([]byte, string, error) {
+	width = min(max(640, width), 4000)
+	if s.o.Images == nil {
+		return nil, "", errors.New("artwork unavailable")
+	}
+	cfg, err := s.resolvedSettings(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
+	posterPath, backdropPath := s.Paths(ctx, u, t, lang)
+	path := backdropPath
+	if path == "" {
+		path = posterPath
+	}
+	if path == "" {
+		return nil, "", core.ErrNotAvailable
+	}
+	data, ct, err := s.metadataImage(ctx, path, width)
+	if err != nil {
+		return nil, "", err
+	}
+	if !cfg.Enabled {
+		return data, ct, nil
+	}
+	plan := s.presentation(ctx, u, t, cfg, lang)
+	if cfg.UsesStudioCompositor() {
+		var logoBytes []byte
+		if cfg.ArtworkMode == ArtworkModeTextless && t.LogoPath != "" && t.Type != core.TypeEpisode {
+			if rawLogo, _, lerr := s.metadataImage(ctx, t.LogoPath, 500); lerr == nil {
+				logoBytes = rawLogo
+			}
+		}
+		if !plan.Elements.hasVisualContent(cfg, len(logoBytes) > 0) && len(plan.Labels) == 0 {
+			return data, ct, nil
+		}
+		return s.compositeStudioSized(ctx, data, plan.Elements, plan.Labels, logoBytes, cfg, width)
+	}
+	if len(plan.Labels) == 0 {
+		return data, ct, nil
+	}
+	return s.compositeSized(ctx, data, plan.Labels, cfg, width)
+}
+
 func (s *Service) Backdrop(ctx context.Context, u *core.User, t *core.Title, lang string) ([]byte, string, error) {
 	if s.o.Images == nil {
 		return nil, "", errors.New("artwork unavailable")

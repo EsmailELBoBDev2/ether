@@ -46,6 +46,7 @@
 - The whole console works on phones: drawers open full-screen, tables turn into cards or scroll sideways, toolbars fit on one line with less-used actions in a ⋯ menu, and buttons are large enough to tap.
 - Restoring a backup shows its progress and explains a failure in plain words. Backups open in a drawer with their actions, and a failed restore at startup shows one alert with the reason and the next step.
 - The viewer portal (Me) is split into subtabs with their own addresses.
+- The viewer portal (Me) has a Watch together card listing the rooms the signed-in viewer can join, thanks to @EsmailELBoBDev2 (#1235).
 - Poster badges have a new Poster Studio with presets, a split preview and style rules per library, and Metadata lists every title that needs attention in one Titles list.
 - Cache › Library shows indexer names instead of IDs, sorts on the server, finds titles with or without accents (amelie finds Amélie), and fits on a phone.
 - Overview's Now playing panel grows with its streams on narrower screens instead of scrolling inside itself, thanks to @machetie (#1541).

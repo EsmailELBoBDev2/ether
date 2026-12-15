@@ -273,7 +273,9 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 	if err != nil {
 		return nil, res, err
 	}
-	if cached == nil && !s.ident.discNavigation {
+	// Facts read from a verified plugin audio header serve direct play only;
+	// keeping them as a probe would let a later conversion skip its full probe.
+	if cached == nil && !s.ident.discNavigation && !g.pluginAudioHeader {
 		m.recordKindProbe(ctx, s.ident.key, rel, src.Size(), g.infoSnapshot())
 	}
 	return g, res, nil

@@ -208,7 +208,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if err != nil {
 		return core.Page{}, err
 	}
-	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false, resolvedStudios)
+	conditions, args, err := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, false, q.Filter.IncludeKeys != nil, resolvedStudios)
 	if err != nil {
 		return core.Page{}, err
 	}
@@ -261,7 +261,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	if len(q.SortTerms) != 0 {
 		var items []core.Title
 		if source := localAddedSortSource(q); source != "" {
-			pageConds, pageArgs, whereErr := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, true, resolvedStudios)
+			pageConds, pageArgs, whereErr := c.browseConditions(q.Filter, false, browseAllTiers, cfg, nowTS, true, q.Filter.IncludeKeys != nil, resolvedStudios)
 			if whereErr != nil {
 				return core.Page{}, whereErr
 			}
@@ -314,7 +314,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 		from, scoped, fromArgs := c.collectionBrowseScope(q.Filter)
 		if len(fromArgs) != 0 {
-			conditions, args, err = c.browseConditions(scoped, false, browseAllTiers, cfg, nowTS, false, resolvedStudios)
+			conditions, args, err = c.browseConditions(scoped, false, browseAllTiers, cfg, nowTS, false, scoped.IncludeKeys != nil, resolvedStudios)
 			if err != nil {
 				return core.Page{}, err
 			}
@@ -899,11 +899,19 @@ const (
 )
 
 func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64) (string, []any, error) {
-	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, false, nil)
+	return c.browseWhereTierWithMembership(f, membershipOnly, tier, cfg, nowTS, false)
+}
+
+func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
+	return c.browseWhereForCandidates(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, f.IncludeKeys != nil)
+}
+
+func (c *Catalog) browseWhereForCandidates(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool) (string, []any, error) {
+	conditions, args, err := c.browseConditions(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, probeMembership, nil)
 	return strings.Join(conditions, " AND "), args, err
 }
 
-func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool, resolvedStudios []any) ([]string, []any, error) {
+func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool, resolvedStudios []any) ([]string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -952,7 +960,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 		switch {
 		case child:
 			downloaded = c.arrStoredChildCondition("t", f, f.Type)
-		case f.IncludeKeys != nil:
+		case probeMembership:
 			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)"
 		}
 		conds = append(conds, downloaded, "t.adult=0")
@@ -1186,10 +1194,10 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 			memberKey = "t.show_key"
 		}
 		clause := memberKey + " IN (SELECT lcm.key" + sourceMembers + ")"
-		if localSource != "" && f.IncludeKeys == nil {
+		if localSource != "" && !probeMembership {
 			clause = c.keySubqueryCondition("t.key", "SELECT lcm.key"+sourceMembers)
 		}
-		if f.IncludeKeys != nil || arrSource != "" {
+		if probeMembership || arrSource != "" {
 			// Probe the candidate's membership through (source_id, key).
 			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=" + memberKey + ")"
 		}
@@ -1204,7 +1212,7 @@ func (c *Catalog) browseConditions(f core.Filter, membershipOnly bool, tier brow
 	if f.CollectionMembers != 0 {
 		// Look up the collection's shared keys before reading catalogue rows.
 		clause := c.keySubqueryCondition("t.key", "SELECT cm.key FROM collections_members cm WHERE cm.spec_id=? AND cm.shared=1")
-		if f.IncludeKeys != nil {
+		if probeMembership {
 			clause = "EXISTS (SELECT 1 FROM collections_members cm WHERE cm.spec_id=? AND cm.key=t.key AND cm.shared=1)"
 		}
 		conds = append(conds, clause)

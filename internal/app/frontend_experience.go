@@ -263,14 +263,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		if err != nil || req.Placement != frontend.PlacementHome || req.Purpose != "" && req.Purpose != frontend.RowCollection {
 			return rows, err
 		}
-		switch protocol {
-		case "plex", "jellyfin", "emby", "silo", "vela", designerProtocol:
-			sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation)
-			if ok {
-				hubs := a.personalize.CollectionCardHubs(ctx, req.Viewer, candidateHubContext(sit), req.Limit)
-				cards, _ := rankedCandidates(hubs, nil)
-				rows = append(rows, experience.CandidateRows(cards)...)
-			}
+		if sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation); ok {
+			hubs := a.personalize.CollectionCardHubs(ctx, req.Viewer, candidateHubContext(sit), req.Limit)
+			cards, _ := rankedCandidates(hubs, nil)
+			rows = append(rows, experience.CandidateRows(cards)...)
 		}
 		return rows, nil
 	}}
@@ -2010,6 +2006,9 @@ func cloneRowEntries(in []frontend.RowEntry) []frontend.RowEntry {
 }
 
 func (s *surfaceExperience) loadRows(ctx context.Context, req frontend.RowRequest, issue bool) ([]frontend.Row, error) {
+	if !reqmemo.Active(ctx) {
+		ctx = reqmemo.With(ctx)
+	}
 	sit := situationFor(req)
 	if s.now != nil {
 		sit = situationAt(req, s.now())

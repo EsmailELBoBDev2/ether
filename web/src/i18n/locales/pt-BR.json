@@ -9900,6 +9900,7 @@
   "m_179782cd126a7a": "Escolha onde sincronizar o status de exibição e os pontos de retomada deste espectador.",
   "m_1798257d73583a": "Idiomas",
   "m_1798a87a17a5fa": "Ao abrir um cartão de coleção no Vela",
+  "m_17994e065ad9c1": "Insira os nomes das redes na ordem em que devem aparecer.",
   "m_179a6d1339fe62": "A migração do banco de dados parou",
   "m_179bf042c3e16c": {
     "many": "Gravando {count} atualizações retidas",
@@ -11603,6 +11604,7 @@
   "m_1bb5fa24d90bf6": "Copiar caminho de troca",
   "m_1bb620beb9f423": "O Ether não consegue acessar seu banco de dados compartilhado. As alterações ficam retidas e são salvas quando ele voltar.",
   "m_1bb65e264e929e": "Contraste do texto: {ratio}:1",
+  "m_1bb6991c29c70c": "Em alta na {name}",
   "m_1bb6c9d6bac9a6": {
     "many": "{count} títulos no conjunto",
     "one": "{count} título no conjunto",

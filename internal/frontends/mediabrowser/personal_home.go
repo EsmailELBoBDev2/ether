@@ -565,7 +565,11 @@ func shelvesFromRows(v *frontend.Viewer, rows []frontend.Row, placement frontend
 		shelf := personalShelf{number: number, wireID: wire, name: personalLibraryName(row), kind: personalCollectionType(titles), count: len(titles), placement: placement, viewID: viewID, row: row, titles: titles}
 		if collections > 0 {
 			shelf.count = collections
-			if row.Layout.Present.Card == "landscape" {
+			if slices.ContainsFunc(row.Entries, func(entry frontend.RowEntry) bool {
+				return entry.Collection != nil && entry.Collection.Key.IsHomeNetwork()
+			}) {
+				shelf.kind = "tvshows"
+			} else if row.Layout.Present.Card == "landscape" {
 				shelf.kind = "mixed"
 			}
 		}

@@ -80,6 +80,9 @@ func (h *Handler) configEnvironmentLocks() map[string]string {
 	if _, set := config.EnvReleaseHealthHubURL(); set {
 		locks["usenet.releaseHealth.hubUrl"] = config.ReleaseHealthHubURLEnv
 	}
+	if config.HomeNetworkCollectionsEnvironmentSet() {
+		locks["personalize.homeNetworkCollections"] = config.HomeNetworkCollectionsEnv
+	}
 	return locks
 }
 
@@ -118,6 +121,9 @@ func (h *Handler) saveConfig(prepare func(config.Config) (config.Config, []Field
 		next, prepareErrs, err := prepare(prev)
 		if err != nil {
 			return err
+		}
+		if config.HomeNetworkCollectionsEnvironmentSet() {
+			next.Personalize.HomeNetworkCollections = prev.Personalize.HomeNetworkCollections
 		}
 		next.ArrIntegrations = prev.ArrIntegrations // Saved only through the integrations API.
 		if envErrs := h.validateEnvironmentLocks(next, prev); len(envErrs) > 0 {
@@ -852,6 +858,7 @@ func mergeQualitySync(current, merged json.RawMessage) json.RawMessage {
 func effectiveRedacted(c config.Config) config.Config {
 	c.Cache = c.EffectiveCache()
 	out := RedactConfig(c)
+	out.Personalize.HomeNetworkCollections = c.Personalize.EffectiveHomeNetworkCollections()
 	out.LLM.OwnerConfigured = false
 	out.LLM.DefaultApplied = false
 	out.LLM.BuiltIn = false

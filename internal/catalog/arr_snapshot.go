@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 func init() {
+	networkindex.RegisterScope("arr_sync", "arr_downloaded_titles", "arr", "source_id", "$.kind='show'", "key,source_id,kind")
 	const migration = `
 CREATE TABLE arr_webhooks (
  connection_id TEXT PRIMARY KEY, secret TEXT NOT NULL, arr_url TEXT NOT NULL,

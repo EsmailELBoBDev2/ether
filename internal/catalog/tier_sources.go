@@ -251,6 +251,11 @@ var tierUntouchedTables = []string{
 	"resolver_pin_upkeep", "resolver_pin_upkeep_attempt",
 	// The catalogue (the job's own tables, and its caches).
 	"catalog_",
+	// Network counts and facets are derived from titles and library membership.
+	"network_index_counts", "network_index_facets", "network_index_links", "network_index_members",
+	"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts", "network_index_keyword_genre_counts", "network_index_keyword_case",
+	"network_index_membership_bulk", "network_index_saved_pending", "network_index_title_dirty",
+	"network_index_rule_fields", "network_index_rule_facts", "network_index_presence_epoch", "network_index_presence_pending",
 	// Startup upgrade markers (credential conversion progress).
 	"credentials_upgrades",
 	// Tier C: caches and derived state, rebuilt on demand.

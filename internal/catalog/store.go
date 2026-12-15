@@ -19,6 +19,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
@@ -1162,7 +1163,8 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	}
 	region := c.config().Region
 	cuts := c.ratingCuts()
-	postgres := store.DialectOf(c.db) == store.Postgres
+	dialect := store.DialectOf(c.db)
+	postgres := dialect == store.Postgres
 	titles := make([]core.Title, len(items))
 	for i := range items {
 		titles[i] = items[i].t
@@ -1170,9 +1172,10 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	// Prepare inputs before writer admission. The transaction reads the
 	// current keys and keeps the row, facet and search-index updates atomic.
 	now := at.Unix()
-	anyCredits := false
+	anyCredits, anyShows := false, false
 	for i := range titles {
 		anyCredits = anyCredits || hasCredits(&titles[i])
+		anyShows = anyShows || titles[i].Type == core.TypeShow
 	}
 	var fresh []int64
 	var visible map[int64]bool
@@ -1182,6 +1185,8 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 	var aliases []sourceAliasWrite
 	packedKeys := packedWriteKeys(titles)
 	var txOpts *sql.TxOptions
+	const networkBatchMin = 4
+	tryNetworkBatch := anyShows && len(items) >= networkBatchMin
 	for _, item := range items {
 		if item.committed != nil {
 			visible = make(map[int64]bool, len(items))
@@ -1207,6 +1212,27 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			if k := int64(t.Key); !stored[k] && !seen[k] {
 				seen[k] = true
 				fresh = append(fresh, k)
+			}
+		}
+		batchPresence := !postgres && anyShows && len(items) > 1
+		if batchPresence {
+			if err := networkindex.BeginSQLitePresenceBatch(ctx, tx); err != nil {
+				return err
+			}
+		}
+		batchNetwork := tryNetworkBatch && !postgres
+		var batchKeys []int64
+		if batchNetwork {
+			seen := make(map[int64]bool, len(items))
+			for _, t := range titles {
+				key := int64(t.Key)
+				if !seen[key] {
+					seen[key] = true
+					batchKeys = append(batchKeys, key)
+				}
+			}
+			if err := networkindex.BeginSQLiteTitleBatch(ctx, tx, len(fresh) == len(batchKeys)); err != nil {
+				return err
 			}
 		}
 		// A bulk transaction (two or more new titles, or credits) sets the
@@ -1255,6 +1281,11 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 		if err := joins.flush(ctx, tx, now); err != nil {
 			return err
 		}
+		if batchNetwork {
+			if err := networkindex.FinishSQLiteTitleBatch(ctx, tx, batchKeys, len(fresh) == len(batchKeys)); err != nil {
+				return err
+			}
+		}
 		if bulk {
 			// With the marker set, the title trigger skipped every new row.
 			if err := foldTitleSearch(ctx, tx, fresh); err != nil {
@@ -1270,7 +1301,13 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			}
 		}
 		aliases, err = c.reconcilePackedWrites(ctx, tx, packedKeys)
-		return err
+		if err != nil {
+			return err
+		}
+		if batchPresence {
+			return networkindex.EndSQLitePresenceBatch(ctx, tx)
+		}
+		return nil
 	})
 	if err != nil {
 		return held, err

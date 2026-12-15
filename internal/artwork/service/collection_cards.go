@@ -29,7 +29,7 @@ func (a Source) collectionCardEntries(ctx context.Context, req frontend.ArtworkR
 	}
 	var entries []frontendArtworkEntry
 	for _, image := range []struct{ kind, path string }{
-		{frontend.ImagePoster, c.PosterPath}, {frontend.ImageThumb, thumb}, {frontend.ImageBackdrop, c.BackdropPath},
+		{frontend.ImageLogo, c.LogoPath}, {frontend.ImagePoster, c.PosterPath}, {frontend.ImageThumb, thumb}, {frontend.ImageBackdrop, c.BackdropPath},
 	} {
 		if image.path == "" {
 			continue

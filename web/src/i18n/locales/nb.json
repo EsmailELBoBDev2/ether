@@ -9671,6 +9671,7 @@
   "m_179782cd126a7a": "Velg hvor denne seerens sett-status og avspillingsposisjoner skal synkroniseres.",
   "m_1798257d73583a": "Språk",
   "m_1798a87a17a5fa": "Når et samlingskort åpnes i Vela",
+  "m_17994e065ad9c1": "Skriv inn nettverksnavnene i rekkefølgen de skal vises.",
   "m_179a6d1339fe62": "Databaseflyttingen stoppet",
   "m_179bf042c3e16c": {
     "one": "Skriver {count} ventende oppdatering",
@@ -11338,6 +11339,7 @@
   "m_1bb5fa24d90bf6": "Kopier innbyttingssti",
   "m_1bb620beb9f423": "Ether når ikke den delte databasen sin. Endringer holdes tilbake og lagres når den er tilbake.",
   "m_1bb65e264e929e": "Tekstkontrast: {ratio}:1",
+  "m_1bb6991c29c70c": "Populært nå på {name}",
   "m_1bb6c9d6bac9a6": {
     "one": "{count} tittel i settet",
     "other": "{count} titler i settet"

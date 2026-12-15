@@ -4,10 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/braedonsaunders/ether/internal/admin"
 	"path/filepath"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/auth"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/config"
@@ -283,7 +283,31 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		Dependencies: func(scorer core.PersonalScorer) (core.Recommender, core.CollectionLayoutSource, error) {
 			exclusions := newLibraryPageExclusionsFor(a, nil, "")
 			cardFilter := collections.WithCollectionCardFilter(experience.NewCollectionCardFilter(collectionLibraries, exclusions))
-			opts := append(a.collectionOptions(cfg), cardFilter, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
+			networks := collections.WithHomeNetworkCollections(func() []string {
+				return a.cfg.Read().Personalize.EffectiveHomeNetworkCollections()
+			}, func(ctx context.Context, u *core.User) ([]core.Filter, error) {
+				base, fits, err := experience.NewCollectionCardFilter(collectionLibraries, func(ctx context.Context, u *core.User, typ core.MediaType) experience.LibraryPageExclusions {
+					return libraryPageExclusions(ctx, a, nil, "", u, typ, false)
+				})(ctx, u, core.TypeShow)
+				if err != nil || !fits {
+					return nil, err
+				}
+				libraries, err := a.libraries.List(ctx)
+				if err != nil {
+					return nil, err
+				}
+				var filters []core.Filter
+				for _, lib := range libraries {
+					if lib.Hidden || lib.RulesBroken || lib.IsPluginBacked() || !frontend.SectionAllowed(u, int(lib.ID)) ||
+						lib.MediaType != "" && lib.MediaType != core.TypeShow ||
+						lib.Source == core.LibraryCollection && lib.CollectionID == 0 {
+						continue
+					}
+					filters = append(filters, libraryScopeFilter(lib, base))
+				}
+				return filters, nil
+			})
+			opts := append(a.collectionOptions(cfg), cardFilter, networks, collections.WithBackground(&a.background), collections.WithState(a.state), collections.WithAuth(a.users), collections.WithScorer(scorer), collections.WithLibrarySections(collectionLibrarySections))
 			var err error
 			a.collections, err = collections.New(a.db, a.catalog, log.With("component", "collections"), opts...)
 			if err != nil {

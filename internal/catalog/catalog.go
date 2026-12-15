@@ -248,6 +248,7 @@ type Catalog struct {
 	localMediaNodeID      string
 	ownerCollectionLabels bool
 	libraryMembership     libraryMembershipCache
+	networkPresenceMemo   networkPresenceCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
 	pinVisibility         atomic.Pointer[pinVisibility]
 	pinGen                atomic.Uint64

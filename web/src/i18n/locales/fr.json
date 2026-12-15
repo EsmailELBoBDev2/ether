@@ -9900,6 +9900,7 @@
   "m_179782cd126a7a": "Choisissez où synchroniser les titres vus et les positions de reprise de ce spectateur.",
   "m_1798257d73583a": "Langues",
   "m_1798a87a17a5fa": "À l’ouverture d’une carte de collection dans Vela",
+  "m_17994e065ad9c1": "Saisissez les noms des chaînes dans leur ordre d’affichage.",
   "m_179a6d1339fe62": "Le transfert de la base de données s’est arrêté",
   "m_179bf042c3e16c": {
     "many": "Écriture de {count} mises à jour en attente",
@@ -11599,6 +11600,7 @@
   "m_1bb5fa24d90bf6": "Copier le chemin d’échange",
   "m_1bb620beb9f423": "Ether n’arrive pas à joindre sa base de données partagée. Les modifications sont mises de côté et enregistrées dès son retour.",
   "m_1bb65e264e929e": "Contraste du texte : {ratio}:1",
+  "m_1bb6991c29c70c": "Tendances sur {name}",
   "m_1bb6c9d6bac9a6": {
     "many": "{count} titres dans l’ensemble",
     "one": "{count} titre dans l’ensemble",

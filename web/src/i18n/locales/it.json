@@ -9900,6 +9900,7 @@
   "m_179782cd126a7a": "Scegli dove sincronizzare lo stato di visione e i punti di ripresa di questo spettatore.",
   "m_1798257d73583a": "Lingue",
   "m_1798a87a17a5fa": "Quando si apre una scheda di raccolta in Vela",
+  "m_17994e065ad9c1": "Inserisci i nomi delle reti nell’ordine in cui devono apparire.",
   "m_179a6d1339fe62": "Il trasferimento del database si è interrotto",
   "m_179bf042c3e16c": {
     "many": "Scrittura di {count} aggiornamenti in sospeso",
@@ -11603,6 +11604,7 @@
   "m_1bb5fa24d90bf6": "Copia percorso di scambio",
   "m_1bb620beb9f423": "Ether non riesce a raggiungere il suo database condiviso. Le modifiche vengono trattenute e salvate quando torna disponibile.",
   "m_1bb65e264e929e": "Contrasto testo: {ratio}:1",
+  "m_1bb6991c29c70c": "Di tendenza su {name}",
   "m_1bb6c9d6bac9a6": {
     "many": "{count} titoli nel set",
     "one": "{count} titolo nel set",

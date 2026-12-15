@@ -650,6 +650,9 @@ func (i *instance) boxSetDTO(collection frontend.Collection) map[string]any {
 	if i.protocol == "emby" {
 		i.embyItemDTO(item, frontend.Title{Key: collection.Key, Title: name, Summary: collection.Summary}, frontend.WatchStatus{})
 	}
+	if collection.Key.IsHomeNetwork() {
+		delete(item, "ChildCount")
+	}
 	return item
 }
 

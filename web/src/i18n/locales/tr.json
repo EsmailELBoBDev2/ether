@@ -9659,6 +9659,7 @@
   "m_179782cd126a7a": "Bu izleyicinin izleme durumunun ve kaldığı yerlerin nereye eşitleneceğini seçin.",
   "m_1798257d73583a": "Diller",
   "m_1798a87a17a5fa": "Vela’da bir koleksiyon kartı açıldığında",
+  "m_17994e065ad9c1": "Ağ adlarını görünmelerini istediğiniz sırayla girin.",
   "m_179a6d1339fe62": "Veritabanı taşıma işlemi durdu",
   "m_179bf042c3e16c": {
     "one": "Bekletilen {count} güncelleme yazılıyor",
@@ -11326,6 +11327,7 @@
   "m_1bb5fa24d90bf6": "Değişim yolunu kopyala",
   "m_1bb620beb9f423": "Ether paylaşılan veritabanına ulaşamıyor. Değişiklikler bekletiliyor ve veritabanı geri geldiğinde kaydedilecek.",
   "m_1bb65e264e929e": "Metin kontrastı: {ratio}:1",
+  "m_1bb6991c29c70c": "{name} platformunda trend olanlar",
   "m_1bb6c9d6bac9a6": {
     "one": "Sette {count} yapım",
     "other": "Sette {count} yapım"

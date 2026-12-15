@@ -478,7 +478,7 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 			i.collectionUnavailable(w, r, err)
 			return
 		}
-		if view.PluginID != "" || (view.Type != frontend.TypeMovie && view.Type != frontend.TypeShow) {
+		if view.PluginID != "" || (!key.IsHomeNetwork() && view.Type != frontend.TypeMovie && view.Type != frontend.TypeShow) {
 			notFound(w)
 			return
 		}
@@ -518,7 +518,7 @@ func (i *instance) collectionItems(w http.ResponseWriter, r *http.Request) {
 		}
 		col, more = page.Collection, page.More
 		window := page.Titles
-		if viewID != "" {
+		if viewID != "" && !key.IsHomeNetwork() {
 			visibility, ok := i.host.Experience.(interface {
 				ScheduledVisibility(context.Context, *frontend.Viewer, string, []frontend.Title) (map[frontend.RatingKey]bool, error)
 			})

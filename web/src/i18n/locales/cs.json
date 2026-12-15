@@ -10131,6 +10131,7 @@
   "m_179782cd126a7a": "Zvolte, kam se mají synchronizovat zhlédnuté tituly a pozice přehrávání tohoto diváka.",
   "m_1798257d73583a": "Jazyky",
   "m_1798a87a17a5fa": "Při otevření karty kolekce ve Vele",
+  "m_17994e065ad9c1": "Zadejte názvy sítí v pořadí, v jakém se mají zobrazit.",
   "m_179a6d1339fe62": "Přesun databáze se zastavil",
   "m_179bf042c3e16c": {
     "few": "Zapisují se {count} odložené aktualizace",
@@ -11871,6 +11872,7 @@
   "m_1bb5fa24d90bf6": "Kopírovat cestu pro výměnu",
   "m_1bb620beb9f423": "Ether se nemůže spojit se svou sdílenou databází. Změny se drží a uloží se, jakmile bude zpět.",
   "m_1bb65e264e929e": "Kontrast textu: {ratio}:1",
+  "m_1bb6991c29c70c": "Trendy na {name}",
   "m_1bb6c9d6bac9a6": {
     "few": "{count} tituly v sadě",
     "many": "{count} titulu v sadě",

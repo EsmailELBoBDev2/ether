@@ -9671,6 +9671,7 @@
   "m_179782cd126a7a": "Vælg, hvor denne seers sete titler og afspilningspositioner skal synkroniseres.",
   "m_1798257d73583a": "Sprog",
   "m_1798a87a17a5fa": "Når et samlingskort åbnes i Vela",
+  "m_17994e065ad9c1": "Indtast netværksnavnene i den rækkefølge, de skal vises.",
   "m_179a6d1339fe62": "Databaseflytningen stoppede",
   "m_179bf042c3e16c": {
     "one": "Skriver {count} tilbageholdt opdatering",
@@ -11338,6 +11339,7 @@
   "m_1bb5fa24d90bf6": "Kopier indløsningssti",
   "m_1bb620beb9f423": "Ether kan ikke nå sin delte database. Ændringer holdes tilbage og gemmes, når den er tilbage.",
   "m_1bb65e264e929e": "Tekstkontrast: {ratio}:1",
+  "m_1bb6991c29c70c": "Populært lige nu på {name}",
   "m_1bb6c9d6bac9a6": {
     "one": "{count} titel i sættet",
     "other": "{count} titler i sættet"

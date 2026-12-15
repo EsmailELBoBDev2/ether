@@ -62,6 +62,7 @@ var messages = [...]extend.Text{
 	extend.T("Limited Series for You"),
 	extend.T("More Written by {name}"),
 	extend.T("More from {name}"),
+	extend.T("Trending on {name}"),
 	extend.T("More with {name}"),
 	extend.T("Music"),
 	extend.T("Music Videos"),

@@ -204,7 +204,7 @@ func TestPostgresRareStudiosBrowsePlan(t *testing.T) {
 	if err != nil || len(names) != 3 {
 		t.Fatalf("resolved studios = %v, err = %v", names, err)
 	}
-	conds, args, err := c.browseConditions(f, false, browseAllTiers, c.config(), c.now().Unix(), false, names)
+	conds, args, err := c.browseConditions(f, false, browseAllTiers, c.config(), c.now().Unix(), false, false, names)
 	if err != nil {
 		t.Fatal(err)
 	}

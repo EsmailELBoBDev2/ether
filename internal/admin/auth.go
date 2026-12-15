@@ -296,6 +296,9 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		sourcesFile = cfg.SourceFileLocks()
 	}
 	environmentLocks := h.deps.Config.EnvironmentLocks()
+	if config.HomeNetworkCollectionsEnvironmentSet() {
+		environmentLocks["personalize.homeNetworkCollections"] = config.HomeNetworkCollectionsEnv
+	}
 	if config.EnvPlexClaimSet() && !cfg.Plex.Claimed {
 		environmentLocks["plex.claimCode"] = config.PlexClaimEnv
 	}

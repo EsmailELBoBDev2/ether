@@ -14,6 +14,7 @@ import (
 // collections, plugin shelves, and chart rows built only for a page.
 const (
 	SourceCollectionCards = "collection-cards"
+	SourceNetworks        = "networks"
 	SourceCollection      = core.RowSourceCollection // params: collection (public id)
 	SourceShelf           = "shelf"                  // params: shelf (a plugin library's declared shelf key)
 	SourceSurface         = "surface"                // params: surface ("<pluginID>:<surfaceID>"); a stub Vela draws
@@ -135,6 +136,8 @@ func builtinSources() []core.RowSourceInfo {
 		{Kind: SourceCollection, Title: "Collection", Description: extend.T("A collection on this server.").Source, Keywords: []string{"curated list", "custom collection"},
 			Group: groupYourCollections, Needs: []string{core.CapCatalogue}, Split: true,
 			Params: []core.RowParam{{Key: "collection", Label: "Collection", Type: core.ParamRef, Required: true}}},
+		{Kind: SourceNetworks, Title: extend.T("Networks").Source, Group: groupYourCollections,
+			HomeOnly: true, Purpose: core.RowPurpose("collection"), Look: core.RowLook{Card: "square"}},
 		{Kind: SourceCollectionCards, Title: "Collections", Description: "Show collections as clickable cards.", Keywords: []string{"collection posters", "collection grid"},
 			Group: groupYourCollections, HomeOnly: true, Purpose: core.RowPurpose("collection"),
 			Look: core.RowLook{Card: "poster"},

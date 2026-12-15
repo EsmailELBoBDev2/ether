@@ -263,7 +263,8 @@ type App struct {
 	dbAvail *store.Availability
 	// draining is set while this node drains before installing an update
 	// (heartbeated; see rolling.go).
-	draining atomic.Bool
+	draining    atomic.Bool
+	drainOwners atomic.Uint32
 	// serving is set once the public listener serves requests and cleared
 	// when Run returns. A full server without a deployment file reports
 	// cluster readiness from it (see fullServerDiagnostics).
@@ -758,25 +759,27 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		a.Close()
 		return nil, startFail(startup.FailCredentialKey, err)
 	}
-	if err := a.migrateCredentialBlobs(ctx); err != nil {
-		a.Close()
-		return nil, fmt.Errorf("convert credential blobs: %w", err)
-	}
-	if a.clustered() {
-		if err := a.attachCluster(ctx, dbCfg.URL); err != nil {
-			a.Close()
-			return nil, err
+	if err := a.withStartupMigrationLock(ctx, func() error {
+		if err := a.migrateCredentialBlobs(ctx); err != nil {
+			return fmt.Errorf("convert credential blobs: %w", err)
+		}
+		if a.clustered() {
+			if err := a.attachCluster(ctx, dbCfg.URL); err != nil {
+				return err
+			}
+			cfg = a.cfg.Read()
+		}
+		if err := a.migrateAppOverrides(); err != nil {
+			return fmt.Errorf("migrate app overrides: %w", err)
 		}
 		cfg = a.cfg.Read()
-	}
-	if err := a.migrateAppOverrides(); err != nil {
+		if err := a.libraries.MigrateConfigRules(ctx, cfg.Catalog.Exclusions, cfg.Catalog.VisibilityDefault); err != nil {
+			return fmt.Errorf("libraries: migrate config rules: %w", err)
+		}
+		return nil
+	}); err != nil {
 		a.Close()
-		return nil, fmt.Errorf("migrate app overrides: %w", err)
-	}
-	cfg = a.cfg.Read()
-	if err := a.libraries.MigrateConfigRules(ctx, cfg.Catalog.Exclusions, cfg.Catalog.VisibilityDefault); err != nil {
-		a.Close()
-		return nil, fmt.Errorf("libraries: migrate config rules: %w", err)
+		return nil, err
 	}
 	// Recheck after the shared settings overlay and override migration, before
 	// constructing services. Role/address settings remain node-local.
@@ -872,7 +875,9 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 	if a.safety, err = safety.New(ctx, a.db); err != nil {
 		return fmt.Errorf("safety: %w", err)
 	}
-	if err := a.migrateQualityRules(ctx); err != nil {
+	if err := a.withStartupMigrationLock(ctx, func() error {
+		return a.migrateQualityRules(ctx)
+	}); err != nil {
 		return err
 	}
 	cfg = a.cfg.Read()
@@ -1039,7 +1044,9 @@ func (a *App) Run(ctx context.Context) error {
 		a.log.Warn("startup maintenance hold", "err", holdErr)
 		endHold = func() {}
 	}
-	if err := a.migrateCredentials(ctx); err != nil {
+	if err := a.withStartupMigrationLock(ctx, func() error {
+		return a.migrateCredentials(ctx)
+	}); err != nil {
 		endHold()
 		return fmt.Errorf("convert stored credentials: %w", err)
 	}

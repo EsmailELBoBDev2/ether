@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,8 @@ type clusterUpdates struct {
 	lease *cluster.UpdateLease
 }
 
+var _ updater.DrainPropagator = (*clusterUpdates)(nil)
+
 func (a *App) newClusterUpdates() *clusterUpdates {
 	return &clusterUpdates{a: a, lease: &cluster.UpdateLease{DB: a.db, NodeID: a.cluster.Self().ID}}
 }
@@ -90,25 +93,26 @@ func (c *clusterUpdates) ReportFailed(ctx context.Context, version string) error
 	return c.lease.ReportFailed(ctx, version)
 }
 
-// SetDraining takes this node out of rotation for new sessions: playback
-// refuses them and the next heartbeat (sent now) marks the node draining,
-// so the leader republishes the connection union without it.
+// SetDraining toggles the rolling updater's drain ownership bit without
+// overwriting manual, CLI, or shutdown drain ownership.
 func (c *clusterUpdates) SetDraining(draining bool) {
-	c.a.draining.Store(draining)
-	if draining {
-		c.a.emitClusterNodeDraining("rolling_update")
-	} else {
-		c.a.resetClusterDrainingFlag()
+	c.a.setDrainOwner(drainOwnerUpdater, draining)
+	c.a.applyDrainState("rolling_update")
+}
+
+// PropagateDrain flushes this node's draining heartbeat synchronously when the
+// cluster backend supports BeatSync, falling back to an asynchronous beat.
+func (c *clusterUpdates) PropagateDrain(ctx context.Context) error {
+	if c == nil || c.a == nil || c.a.cluster == nil {
+		return nil
 	}
-	if remote, ok := c.a.brokerPlayback.(interface{ SetDraining(bool) }); ok {
-		remote.SetDraining(draining)
-	}
-	if c.a.playback != nil {
-		c.a.playback.SetDraining(draining)
+	if syncer, ok := c.a.cluster.(interface{ BeatSync(context.Context) error }); ok {
+		return syncer.BeatSync(ctx)
 	}
 	if pg, ok := c.a.cluster.(*cluster.Postgres); ok {
 		pg.Beat()
 	}
+	return nil
 }
 
 // nodeName is a node's display name, or its ID when unknown.
@@ -253,6 +257,114 @@ func ownerAPINodesReady(nodes []cluster.Node) error {
 		return fmt.Errorf("%w: update %s first", ErrOwnerAPINodesOld, strings.Join(older, ", "))
 	}
 	return nil
+}
+
+// UpgradeLeaseInfo describes an active cluster update lease in an UpgradeSummary.
+type UpgradeLeaseInfo struct {
+	NodeID     string    `json:"nodeId"`
+	NodeName   string    `json:"nodeName,omitempty"`
+	Version    string    `json:"version"`
+	AcquiredAt time.Time `json:"acquiredAt"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+}
+
+// UpgradeSummary summarizes release alignment, lagging nodes, schema status,
+// and active update-lease ownership across live cluster members.
+type UpgradeSummary struct {
+	LatestVersion string              `json:"latestVersion,omitempty"`
+	Skewed        bool                `json:"skewed"`
+	Versions      map[string][]string `json:"versions,omitempty"`
+	BehindNodes   []string            `json:"behindNodes,omitempty"`
+	SchemaAhead   bool                `json:"schemaAhead,omitempty"`
+	Lease         *UpgradeLeaseInfo   `json:"lease,omitempty"`
+}
+
+// ClusterUpgradeSummary builds an UpgradeSummary from the cluster's node list,
+// current update lease holder (if any), and whether the shared database schema
+// is ahead of the local binary. Offline nodes are excluded from version skew
+// and lag calculations.
+func ClusterUpgradeSummary(nodes []cluster.Node, lease *cluster.LeaseHolder, schemaAhead bool) UpgradeSummary {
+	summary := UpgradeSummary{SchemaAhead: schemaAhead}
+	versions := map[string][]string{}
+	names := make(map[string]string, len(nodes))
+	liveNodes := make([]cluster.Node, 0, len(nodes))
+	for _, n := range nodes {
+		label := n.Name
+		if label == "" {
+			label = n.ID
+		}
+		if n.ID != "" {
+			names[n.ID] = label
+		}
+		if !n.Live {
+			continue
+		}
+		liveNodes = append(liveNodes, n)
+		versions[n.Version] = append(versions[n.Version], label)
+		if summary.LatestVersion == "" || versionAhead(n.Version, summary.LatestVersion) {
+			summary.LatestVersion = n.Version
+		}
+	}
+	if len(versions) > 0 {
+		for v := range versions {
+			slices.Sort(versions[v])
+		}
+		summary.Versions = versions
+	}
+	summary.Skewed = len(versions) > 1
+	if summary.LatestVersion != "" {
+		for _, n := range liveNodes {
+			if versionBehind(n.Version, summary.LatestVersion) {
+				label := n.Name
+				if label == "" {
+					label = n.ID
+				}
+				summary.BehindNodes = append(summary.BehindNodes, label)
+			}
+		}
+		slices.Sort(summary.BehindNodes)
+	}
+	if lease != nil && lease.NodeID != "" {
+		name := names[lease.NodeID]
+		if name == "" {
+			name = lease.NodeID
+		}
+		summary.Lease = &UpgradeLeaseInfo{
+			NodeID:     lease.NodeID,
+			NodeName:   name,
+			Version:    lease.Version,
+			AcquiredAt: lease.AcquiredAt,
+			ExpiresAt:  lease.ExpiresAt,
+		}
+	}
+	return summary
+}
+
+func versionAhead(candidate, current string) bool {
+	if candidate == current {
+		return false
+	}
+	if updater.Newer(candidate, current) {
+		return true
+	}
+	_, errA := updater.ParseVersion(candidate)
+	_, errB := updater.ParseVersion(current)
+	return errA != nil && errB != nil && candidate > current
+}
+
+func versionBehind(v, latest string) bool {
+	if v == latest {
+		return false
+	}
+	if cmp, err := updater.CompareVersions(v, latest); err == nil {
+		return cmp < 0
+	}
+	if updater.Newer(latest, v) {
+		return true
+	}
+	_, errA := updater.ParseVersion(v)
+	_, errB := updater.ParseVersion(latest)
+	return errA != nil && errB != nil && v < latest
 }
 
 // versionWarning names the releases running in the cluster when they

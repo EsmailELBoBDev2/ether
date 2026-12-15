@@ -399,7 +399,46 @@ func (s *Service) applyFallbackValidations(ctx context.Context, tr *Trace, fbs [
 // equivalent can then bypass a stalled preferred source without losing quality.
 // Losing checks are cancelled and joined, except an already-running fallback
 // retained by ready-source validation under the service shutdown lifecycle.
+// prepareUsenetBehindTorrent starts one backup without changing candidate
+// order. It also covers serial waves and repost groups whose members cannot
+// race the lead to become the winner.
+func (s *Service) prepareUsenetBehindTorrent(ctx context.Context, cands []candidate, checks *candidateChecks) {
+	if len(cands) == 0 || !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.IsSpeculative(ctx) ||
+		core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.DiscNavigation(ctx) ||
+		channelAvailabilityCheck(ctx) || s.usenetBackingOff() {
+		return
+	}
+	lead := cands[0]
+	if protocolOf(lead.rel) != core.ProtocolTorrent || lead.rel.OpensOnDemand() || lead.keys.addonOrder != 0 {
+		return
+	}
+	start := func(c *candidate) bool {
+		if protocolOf(c.rel) != core.ProtocolUsenet || c.rel.OpensOnDemand() || c.keys.addonOrder != 0 {
+			return false
+		}
+		if c.prepared == nil {
+			c.prepared = checks.start(ctx, s, c.rel)
+			s.logger().DebugContext(ctx, "started Usenet check alongside debrid", "indexer", c.rel.Indexer)
+		}
+		return true
+	}
+	for i := range cands[:min(len(cands), 3)] {
+		c := &cands[i]
+		if start(c) {
+			return
+		}
+		for j := range c.fallbacks[:min(len(c.fallbacks), 2)] {
+			if start(&c.fallbacks[j]) {
+				return
+			}
+		}
+	}
+}
+
 func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr *Trace, race int) (int, []byte, error) {
+	var backups candidateChecks
+	defer backups.close()
+	s.prepareUsenetBehindTorrent(ctx, cands, &backups)
 	margin := s.resolverCfg().SourceScoreMargin
 	if margin <= 0 {
 		margin = defaultSourceScoreMargin

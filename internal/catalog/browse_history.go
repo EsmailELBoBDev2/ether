@@ -28,25 +28,27 @@ func (c *Catalog) browseHistoryPage(ctx context.Context, q core.BrowseQuery, whe
 		read = c.queryPagedTitles
 	}
 	if q.SortViewerID > 0 {
-		dir := "ASC"
+		dir, index := "ASC", "state_watch_last_viewed_asc"
 		if q.Desc {
-			dir = "DESC"
+			dir, index = "DESC", "state_watch_last_viewed"
 		}
 		order := "w.last_viewed_at " + dir + browseSecondaryOrder(alias, q.Filter.Type, q.SecondarySorts)
 		if alias == "t" {
 			order += ", t.sort_title ASC"
 		}
 		key := alias + ".key"
+		watchFrom := "state_watch w"
 		if alias == "e" && store.DialectOf(c.db) == store.SQLite {
 			// A cold jump past the watched run uses this join twice: once
 			// to read the page and once to locate the start of unplayed
 			// episodes. Keep both reads on episode and parent rowids.
+			watchFrom += c.indexedBy(index)
 			historyJoin = " CROSS JOIN " + sqliteEpisodeHistoryTitles
 			historyLink = "e.key=w.rating_key"
 			key = "w.rating_key"
 		}
 		order += ", " + key + " ASC"
-		fromHistory := " FROM state_watch w" + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where
+		fromHistory := " FROM " + watchFrom + historyJoin + " WHERE w.user_id=? AND w.last_viewed_at>0 AND " + historyLink + " AND " + where
 		a := append([]any{q.SortViewerID}, args...)
 		if alias != "e" {
 			if err := c.db.QueryRowContext(ctx, "SELECT COUNT(*)"+fromHistory, a...).Scan(&count); err != nil {

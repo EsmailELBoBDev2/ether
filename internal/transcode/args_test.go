@@ -949,3 +949,46 @@ func TestColdSourceLowResolutionX265KeepsHDRWithNoLookahead(t *testing.T) {
 	s.LowLatencyHEVC = false
 	mustContain(t, buildArgs(s), "-preset veryfast", "bframes=4:b-pyramid=1")
 }
+
+func TestLiveHTTPMatroskaAndAudioSyncArgs(t *testing.T) {
+	httpArgs := httpMuxArgs(runSpec{
+		LiveInput: true,
+		Protocol:  core.ProtocolHTTP,
+		Decision:  core.Decision{Container: "mkv"},
+	})
+	joinedHTTP := strings.Join(httpArgs, " ")
+	for _, want := range []string{"-avoid_negative_ts make_zero", "-f matroska", "-live 1"} {
+		if !strings.Contains(joinedHTTP, want) {
+			t.Fatalf("live HTTP Matroska args missing %q: %v", want, httpArgs)
+		}
+	}
+
+	vodArgs := httpMuxArgs(runSpec{
+		LiveInput: false,
+		Protocol:  core.ProtocolHTTP,
+		Decision:  core.Decision{Container: "mkv"},
+	})
+	if strings.Contains(strings.Join(vodArgs, " "), "-live 1") {
+		t.Fatalf("non-live HTTP Matroska unexpectedly set -live 1: %v", vodArgs)
+	}
+
+	liveAAC := buildArgs(runSpec{
+		LiveInput: true,
+		Input:     "http://127.0.0.1/stream.ts",
+		Info: core.MediaInfo{
+			Container: "mpegts",
+			Streams: []core.StreamInfo{
+				{Index: 0, Type: "video", Codec: "hevc", Width: 3840, Height: 2160},
+				{Index: 1, Type: "audio", Codec: "eac3", Channels: 6, SampleRate: 48000},
+			},
+		},
+		Decision: core.Decision{
+			Kind: core.DecisionTranscode, Container: ContainerMPEGTS,
+			VideoCopy: false, VideoCodec: "h264", MaxHeight: 1080,
+			AudioCopy: false, AudioCodec: "aac", AudioStream: 1, SubtitleStream: -1,
+		},
+	})
+	if !strings.Contains(strings.Join(liveAAC, " "), "aresample=48000:async=1") {
+		t.Fatalf("live MPEG-TS AAC transcode missing async audio sync filter: %v", liveAAC)
+	}
+}

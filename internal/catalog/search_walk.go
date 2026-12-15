@@ -47,7 +47,7 @@ func searchWalkCountQuery(d store.Dialect, adult, fts, query string, ftsArgs []a
 		q := `SELECT COUNT(*) FROM (` +
 			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + searchWithoutAlias("catalog_titles.key") + ` AND ` + primary + ` LIMIT ?)` +
 			` UNION ` +
-			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `) LIMIT ?)` +
+			`(SELECT key FROM catalog_titles WHERE type IN ('movie','show','season','episode')` + adult + ` AND ` + searchWithoutAlias("catalog_titles.key") + ` AND catalog_titles.key IN (SELECT a.key FROM catalog_alt_titles a WHERE ` + alternate + `) LIMIT ?)` +
 			` LIMIT ?) AS matches`
 		args := append(primaryArgs, denseLimit)
 		args = append(args, alternateArgs...)

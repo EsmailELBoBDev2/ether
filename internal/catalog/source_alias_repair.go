@@ -166,7 +166,7 @@ func (c *Catalog) reconcilePackedPair(ctx context.Context, tx *sql.Tx, from, to 
 func storedAliasLayout(ctx context.Context, tx *sql.Tx, show core.RatingKey) (EpisodeLayout, error) {
 	layout := EpisodeLayout{Seasons: make(map[int]core.RatingKey)}
 	rows, err := tx.QueryContext(ctx, `SELECT key,type,season,episode,tmdb_id,imdb,tvdb FROM catalog_titles
-	WHERE show_key=? AND type IN ('season','episode') ORDER BY season,episode,key`, show)
+	WHERE show_key=? AND type IN ('season','episode') AND `+searchWithoutAlias("catalog_titles.key")+` ORDER BY season,episode,key`, show)
 	if err != nil {
 		return layout, err
 	}

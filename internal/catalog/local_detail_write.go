@@ -182,6 +182,21 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 			return err
 		}
 	}
+	var titles []core.Title
+	if warmSnapshots {
+		titles = make([]core.Title, len(items))
+		for i, item := range items {
+			prepared, _ := prepareTitleUpsert(item.t, item.o, now)
+			titles[i] = prepared.t
+			if effective, ok := released[item.t.Key]; ok {
+				titles[i].Released = effective
+			}
+		}
+	}
+	aliases, err := c.reconcilePackedWrites(ctx, tx, packedWriteKeys(titles))
+	if err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -194,15 +209,11 @@ func (c *Catalog) writeLocalPage(ctx context.Context, items []upsertItem, warmSn
 		// requesting page hydrates the episodes it actually returns.
 		return nil
 	}
-	titles := make([]core.Title, len(items))
-	for i, item := range items {
-		prepared, _ := prepareTitleUpsert(item.t, item.o, now)
-		titles[i] = prepared.t
-		if effective, ok := released[item.t.Key]; ok {
-			titles[i].Released = effective
-		}
+	c.publishSourceAliases(ctx, aliases, titles)
+	if len(aliases) > 0 {
+		// Binding moves can also change the canonical row and its overrides.
+		return nil
 	}
-	c.noteSearchWrites(ctx, titles)
 	// Own the freshly stored payload rather than reading it all back on the
 	// same cold request. Parent numbering and date-added facts remain exact.
 	if err := c.hydrateShows(ctx, titles); err != nil {

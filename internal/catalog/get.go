@@ -95,12 +95,9 @@ func (c *Catalog) Get(ctx context.Context, key core.RatingKey) (*core.Title, err
 	if season, ok := c.preparedExportSeason(ctx, key); ok {
 		return season, nil
 	}
-	if key.Allocated() && !key.IsTitleKey() {
-		canonical, err := c.canonicalSourceKey(ctx, key)
-		if err != nil {
-			return nil, err
-		}
-		key = canonical
+	key, err := c.canonicalSourceKey(ctx, key)
+	if err != nil {
+		return nil, err
 	}
 	t, err := c.get(ctx, key)
 	if err == nil {

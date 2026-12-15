@@ -326,7 +326,7 @@ func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMov
 	case id.tmdb == 0 && id.tvdb != 0:
 		// Check identities before excluding adult titles. Two rows with the
 		// same provider ID cannot be disambiguated by viewer policy.
-		hits, err = c.queryTitleRowsUnfiltered(ctx, "SELECT "+titleCols+" FROM catalog_titles WHERE type='show' AND tvdb=? LIMIT 2", id.tvdb)
+		hits, err = c.queryTitleRowsUnfiltered(ctx, "SELECT "+titleCols+" FROM catalog_titles WHERE type='show' AND tvdb=? AND "+searchWithoutAlias("catalog_titles.key")+" LIMIT 2", id.tvdb)
 		if err == nil && len(hits) > 0 {
 			if len(hits) != 1 || hits[0].Adult {
 				return nil, nil

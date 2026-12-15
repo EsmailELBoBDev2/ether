@@ -154,6 +154,9 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if offline {
+		if key.Allocated() && title != nil {
+			key = title.Key
+		}
 		s.storeOfflineTimeline(w, r.WithContext(ctx), pr, key, title, received)
 		return
 	}
@@ -493,6 +496,9 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 				title, e = s.catalog().Get(ctx, key)
 			}
 			known = e == nil && title != nil && s.titleVisible(ctx, pr.User, title)
+			if known && key.Allocated() {
+				key = title.Key
+			}
 		}
 	}
 	if !known {
@@ -666,9 +672,13 @@ func (s *Server) handleRemoveFromContinueWatching(w http.ResponseWriter, r *http
 		writeHTTPError(w, http.StatusBadRequest)
 		return
 	}
-	if title, err := s.metadataTitle(ctx, pr, key); err != nil || !s.visibleOrWatchlistTitle(ctx, pr, title) {
+	title, err := s.metadataTitle(ctx, pr, key)
+	if err != nil || !s.visibleOrWatchlistTitle(ctx, pr, title) {
 		writeHTTPError(w, http.StatusNotFound)
 		return
+	}
+	if key.Allocated() && title != nil {
+		key = title.Key
 	}
 	if hidden, ok := s.state().(frontend.ContinueHider); ok {
 		if err := hidden.HideContinue(ctx, pr.User.ID, key); err != nil {

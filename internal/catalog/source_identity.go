@@ -264,7 +264,7 @@ const (
 
 func externalTitleRefs(typ core.MediaType, ids core.IDs) []core.ProviderRef {
 	var refs []core.ProviderRef
-	if ids.IMDB != "" {
+	if strings.TrimSpace(ids.IMDB) != "" {
 		refs = append(refs, core.ProviderRef{Source: externalIMDb, ID: strings.ToLower(strings.TrimSpace(ids.IMDB)), Type: typ})
 	}
 	if ids.TVDB > 0 {
@@ -411,6 +411,41 @@ func sourceAliasKey(ctx context.Context, db identityDB, key core.RatingKey) (cor
 	return canonical, err
 }
 
+// cachedTitleRedirects resolves a page of client-held keys without per-item reads.
+func (c *Catalog) cachedTitleRedirects(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.RatingKey, error) {
+	var allocated []any
+	for _, key := range keys {
+		if key.Allocated() {
+			allocated = append(allocated, int64(key))
+		}
+	}
+	var redirects map[core.RatingKey]core.RatingKey
+	for batch := range store.Chunks(allocated, 400) {
+		rows, err := c.db.QueryContext(ctx, `SELECT old_key,canonical_key FROM catalog_identity_alias
+			WHERE old_key IN (`+placeholders(len(batch))+`)`, batch...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var old, canonical core.RatingKey
+			if err := rows.Scan(&old, &canonical); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if redirects == nil {
+				redirects = make(map[core.RatingKey]core.RatingKey)
+			}
+			redirects[old] = canonical
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return redirects, nil
+}
+
 // PreviousTitleKeys returns the published keys replaced by a canonical title.
 func (c *Catalog) PreviousTitleKeys(ctx context.Context, canonical core.RatingKey) ([]core.RatingKey, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT old_key FROM catalog_identity_alias WHERE canonical_key=? ORDER BY old_key`, canonical)
@@ -491,6 +526,9 @@ func (c *Catalog) reconcileTitleIdentity(ctx context.Context, t *core.Title) err
 	if _, _, err := lockTitleRow(ctx, tx, candidate, store.DialectOf(c.db) == store.Postgres); err != nil {
 		return err
 	}
+	if _, _, err := lockTitleRow(ctx, tx, oldKey, store.DialectOf(c.db) == store.Postgres); err != nil {
+		return err
+	}
 	ids, match, err := titleIdentityAt(ctx, tx, candidate, t.Type, t.IDs)
 	if err != nil || !match.compatible() {
 		return err
@@ -534,7 +572,21 @@ func (c *Catalog) linkSourceAlias(ctx context.Context, tx *sql.Tx, old, next *co
 		}
 		return nil, nil
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE catalog_identity_alias SET canonical_key=? WHERE canonical_key=?`, next.Key, old.Key); err != nil {
+		return nil, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE catalog_identity SET key=? WHERE key=?`, next.Key, old.Key); err != nil {
+		return nil, err
+	}
+	// Names previously searchable under the allocated key now find its
+	// canonical title, including names supplied by only one provider.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_alt_titles(key,title)
+		SELECT CAST(? AS BIGINT),name FROM (
+			SELECT title AS name FROM catalog_alt_titles WHERE key=?
+			UNION SELECT title FROM catalog_titles WHERE key=?
+			UNION SELECT english_title FROM catalog_titles WHERE key=?
+			UNION SELECT original_title FROM catalog_titles WHERE key=?
+		) names WHERE name<>'' ON CONFLICT DO NOTHING`, next.Key, old.Key, old.Key, old.Key, old.Key); err != nil {
 		return nil, err
 	}
 	if old.Type == core.TypeShow {
@@ -544,6 +596,9 @@ func (c *Catalog) linkSourceAlias(ctx context.Context, tx *sql.Tx, old, next *co
 		for _, r := range ranges[1:] {
 			if r.First == r.Last && core.RatingKey(r.First).Allocated() {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_identity_alias(old_key,canonical_key) VALUES (?,?) ON CONFLICT(old_key) DO NOTHING`, r.First, r.First+r.Delta); err != nil {
+					return nil, err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE catalog_identity_alias SET canonical_key=? WHERE canonical_key=?`, r.First+r.Delta, r.First); err != nil {
 					return nil, err
 				}
 			}

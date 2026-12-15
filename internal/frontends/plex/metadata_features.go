@@ -92,9 +92,7 @@ func (s *Server) metadataChildren(ctx context.Context, pr *Request, k frontend.R
 
 func (s *Server) childrenForDisplay(ctx context.Context, pr *Request, key frontend.RatingKey) ([]frontend.Title, error) {
 	if key.Kind() == frontend.KindSeason && s.episodeOrder() == nil {
-		if source, ok := s.catalog().(interface {
-			SeasonChildrenForDisplay(context.Context, frontend.RatingKey) ([]frontend.Title, error)
-		}); ok {
+		if source, ok := s.catalog().(frontend.SeasonChildrenDisplaySource); ok {
 			return source.SeasonChildrenForDisplay(ctx, key)
 		}
 	}

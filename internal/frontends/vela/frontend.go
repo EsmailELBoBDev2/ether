@@ -26,7 +26,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/braedonsaunders/ether/internal/diagnostics"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/authhdr"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
@@ -382,10 +381,10 @@ func (i *instance) Handler() http.Handler {
 			return nil, frontend.Device{}
 		}
 		return v, requestDevice(r)
-	}, func(path string) string { return diagnostics.PlaybackTrafficRoute("vela", path) }, next)
+	}, func(path string) string { return frontend.DiagnosticPlaybackTrafficRoute("vela", path) }, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodOptions && strings.HasPrefix(r.URL.Path, "/vela/v0/") &&
-			diagnostics.PlaybackTrafficRoute("vela", r.URL.Path) != "" {
+			frontend.DiagnosticPlaybackTrafficRoute("vela", r.URL.Path) != "" {
 			observed.ServeHTTP(w, r)
 			return
 		}
@@ -1587,8 +1586,8 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 				logMediaRequest(log, r, recorder, start, tail, sessionID, clientID)
 			}
 			if recording && clientID != "" && recorder.Status >= 200 && recorder.Status < 300 {
-				i.host.Support.Observe(diagnostics.Event{
-					Kind: diagnostics.KindRequest, Protocol: "vela", Route: "/sessions/media/*",
+				i.host.Support.Observe(frontend.DiagnosticEvent{
+					Kind: frontend.DiagnosticKindRequest, Protocol: "vela", Route: "/sessions/media/*",
 					DeviceKey: frontend.PlaybackClientID("vela", clientID), SessionKey: sessionID, ViewerID: viewerID,
 					Method: r.Method, Status: recorder.Status, Bytes: recorder.Bytes, Duration: time.Since(start),
 					Cancelled: requestContext.Err() != nil,

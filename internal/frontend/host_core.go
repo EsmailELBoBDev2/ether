@@ -15,6 +15,13 @@ type Auth = core.Auth
 type ExactVariantPlayback = core.ExactVariantPlayback
 type CachedVariantPlayback = core.CachedVariantPlayback
 type Catalog = core.Catalog
+
+// SeasonChildrenDisplaySource optionally provides display rows for an explicit
+// season, including episodes that are not playable yet.
+type SeasonChildrenDisplaySource interface {
+	SeasonChildrenForDisplay(context.Context, RatingKey) ([]Title, error)
+}
+
 type Collections = core.Collections
 type OwnedCollectionLister = core.OwnedCollectionLister
 type DownloadRemuxer = core.DownloadRemuxer

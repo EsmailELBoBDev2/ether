@@ -149,7 +149,7 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			var media struct {
 				Items []struct {
 					ID        string
-					Locations []string
+					Locations json.RawMessage
 				}
 			}
 			if err := json.Unmarshal(folders.Body.Bytes(), &media); err != nil {
@@ -172,8 +172,15 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			}
 			for idx, want := range [][]string{{"/tv"}, {"/movies"}, {}} {
 				item := media.Items[idx]
-				if item.Locations == nil || !slices.Equal(item.Locations, want) {
-					t.Fatalf("MediaFolders locations for item %q: got %v, want %v", item.ID, item.Locations, want)
+				if protocol == "jellyfin" {
+					if item.Locations != nil {
+						t.Fatalf("Jellyfin MediaFolders item %q includes Locations: %s", item.ID, item.Locations)
+					}
+				} else {
+					var locations []string
+					if err := json.Unmarshal(item.Locations, &locations); err != nil || locations == nil || !slices.Equal(locations, want) {
+						t.Fatalf("Emby MediaFolders locations for item %q: got %s, want %v (%v)", item.ID, item.Locations, want, err)
+					}
 				}
 				got := byID[item.ID]
 				if item.ID == "" || got == nil || !slices.Equal(got, want) {

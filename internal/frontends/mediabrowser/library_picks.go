@@ -1,26 +1,19 @@
 package mediabrowser
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"slices"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 )
 
-type libraryTitlePicker interface {
-	PickableLibraries(context.Context, *frontend.Viewer) ([]frontend.View, error)
-	AddLibraryTitles(context.Context, *frontend.Viewer, core.Device, core.LibraryID, []core.RatingKey) error
-}
-
 // Jellyfin Web's collection picker sends this unscoped BoxSet query. Its
 // choices may also target real libraries, using the library's existing view ID.
 func (i *instance) libraryPickChoices(r *http.Request, v *frontend.Viewer) ([]frontend.View, error) {
-	picker, ok := i.host.Experience.(libraryTitlePicker)
+	picker, ok := i.host.Experience.(frontend.LibraryTitlePicker)
 	if !ok || !unscopedLibraryRequest(r) ||
 		!strings.EqualFold(firstQuery(r, "Recursive"), "true") ||
 		!strings.EqualFold(firstQuery(r, "SortBy"), "SortName") ||
@@ -48,7 +41,7 @@ func (i *instance) addCollectionItems(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	picker, ok := i.host.Experience.(libraryTitlePicker)
+	picker, ok := i.host.Experience.(frontend.LibraryTitlePicker)
 	id, err := ids.ParseGUID(ids.View, r.PathValue("collectionId"))
 	if !ok || err != nil || id <= 0 || ids.PersonalView(id) {
 		http.NotFound(w, r)
@@ -68,8 +61,8 @@ func (i *instance) addCollectionItems(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
-	err = picker.AddLibraryTitles(r.Context(), v, device(r), core.LibraryID(id), keys)
-	if errors.Is(err, core.ErrUnsupported) {
+	err = picker.AddLibraryTitles(r.Context(), v, device(r), frontend.LibraryID(id), keys)
+	if errors.Is(err, frontend.ErrUnsupported) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}

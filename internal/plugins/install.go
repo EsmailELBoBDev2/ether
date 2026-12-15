@@ -883,7 +883,7 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 			return Record{}, &ValidationError{Fields: []FieldError{{Field: "package", Message: "The package could not be read."}}}
 		}
 		if (cur.Verified || cur.SourceKind == "catalogue") && !p.source.Verified {
-			return Record{}, ErrDigestMismatch
+			return Record{}, ErrMarketplaceFileUpdate
 		}
 		opts.Grants, opts.Settings = Grants{}, nil
 		opts.AutoUpdate, opts.Shadow = cur.AutoUpdate, cur.Shadow
@@ -1213,6 +1213,10 @@ WHERE id = ? AND manifest = ?`, p.Manifest.Version, string(p.manifestRaw), strin
 	return p, true, nil
 }
 
+// ErrMarketplaceFileUpdate means the uploaded file could not be verified
+// against the Marketplace entry for an installed Marketplace plugin.
+var ErrMarketplaceFileUpdate = errors.New("This plugin was installed from the Marketplace. To use this file, remove the plugin first, then install the file.")
+
 // UpdateFromPackage updates an already-installed plugin in place from an
 // uploaded .etherpkg archive, verifying the manifest ID matches id and
 // preserving existing grants, settings, secrets, KV, enabled, shadow, and
@@ -1241,6 +1245,10 @@ func (m *Manager) UpdateFromPackage(ctx context.Context, id string, pkg []byte, 
 	}
 	p, err := m.PreviewInstall(ctx, src)
 	if err != nil {
+		if src.Kind == "catalogue" && (errors.Is(err, ErrDigestMismatch) ||
+			errors.Is(err, ErrCatalogueVersionNotFound) || errors.Is(err, ErrNotFound)) {
+			return Record{}, ErrMarketplaceFileUpdate
+		}
 		return Record{}, err
 	}
 	if p.Manifest.ID != id {

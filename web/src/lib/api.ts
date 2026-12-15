@@ -1097,6 +1097,10 @@ export function errorMessage(err: unknown): string {
     if (err.code === "self_library_rule") return t("A library cannot use itself in a rule.");
     if (err.code === "plugin_review_changed")
       return t("Review this plugin again before installing it.");
+    if (err.code === "marketplace_file_update")
+      return t(
+        "This plugin was installed from the Marketplace. To use this file, remove the plugin first, then install the file.",
+      );
     if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");

@@ -514,7 +514,20 @@ func (m *Manager) attemptAllowed(attempt int) bool {
 
 // cacheTitle is the display title stored with cache metadata.
 func cacheTitle(t core.Title) string {
-	if t.Type == core.TypeEpisode {
+	if part, ok := t.AudiobookPart(); ok {
+		label := t.Title
+		if part.Number > 0 {
+			label = fmt.Sprintf("Part %d", part.Number)
+		}
+		var chunks []string
+		for _, value := range []string{part.Author, part.Book, label} {
+			if value != "" {
+				chunks = append(chunks, value)
+			}
+		}
+		return strings.Join(chunks, " · ")
+	}
+	if t.HasEpisodeNumbering() {
 		return fmt.Sprintf("%s · S%02dE%02d · %s", t.ShowTitle, t.Season, t.Episode, t.Title)
 	}
 	return t.Title

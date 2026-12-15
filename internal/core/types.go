@@ -335,6 +335,13 @@ func CompareEpisodeSequence(a, b Title) int {
 	return cmp.Compare(a.Key, b.Key)
 }
 
+// HasEpisodeNumbering reports whether to show TV season and episode numbers.
+// Plugin hierarchy projections can use TypeEpisode for any playable child.
+func (t Title) HasEpisodeNumbering() bool {
+	return t.Type == TypeEpisode && (!t.Key.IsPluginKey() ||
+		t.MediaRole == MediaRoleEpisode && (t.MediaClass == "" || t.MediaClass == MediaClassVideo))
+}
+
 // EpisodeShowKey identifies the series of an episode, including episodes
 // with allocated keys whose ancestry is stored on the title.
 func (t Title) EpisodeShowKey() RatingKey {

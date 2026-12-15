@@ -1,3 +1,4 @@
+import type { TitleDetail } from "../../lib/contract";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { getLocale, t, tn, tx } from "../../i18n";
@@ -157,6 +158,29 @@ export function decisionLabel(decision: string): string {
     default:
       return "";
   }
+}
+
+export function activityMediaSubtitle(media: TitleDetail | null): string {
+  if (!media) return "";
+  if (media.audiobookPart) {
+    const { author, book, number } = media.audiobookPart;
+    return [author, book, number && number > 0 ? t("Part {number}", { number }) : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (media.musicTrack) {
+    const { artist, album, number } = media.musicTrack;
+    return [artist, album, number && number > 0 ? t("Track {number}", { number }) : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (media.type === "episode" && media.showTitle && (media.episodeNumbering ?? !media.itemRef)) {
+    return `${media.showTitle} · ${t("S{season} E{episode}", {
+      season: media.season ?? 0,
+      episode: media.episode ?? 0,
+    })}`;
+  }
+  return media.year ? String(media.year) : "";
 }
 
 /**

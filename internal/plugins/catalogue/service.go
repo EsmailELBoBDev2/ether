@@ -410,7 +410,7 @@ func (s *Service) Resolve(ctx context.Context, idOrURL string, version string) (
 				}
 				return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s has no published versions", e.ID)
 			}
-			return plugins.CatalogueArtifact{}, fmt.Errorf("catalogue: %s version %s not found", e.ID, version)
+			return plugins.CatalogueArtifact{}, fmt.Errorf("%w: %s %s", plugins.ErrCatalogueVersionNotFound, e.ID, version)
 		}
 		if err := plugins.CheckMinEther(v.MinEther); err != nil {
 			return plugins.CatalogueArtifact{}, err

@@ -138,19 +138,17 @@ type searchIndexState struct {
 
 // WarmSearch schedules both search snapshots after the listener is ready.
 func (c *Catalog) WarmSearch(ctx context.Context) {
-	c.startTailLoad()
-	_ = c.searchIndex(ctx, false)
+	if ctx.Err() == nil {
+		c.startTailLoad()
+		c.requestSearchIndex()
+	}
 }
 
 // PrepareSearch explicitly waits for both indexes when the caller needs a
 // fully populated search snapshot.
 func (c *Catalog) PrepareSearch(ctx context.Context) error {
 	tailDone := c.startTailLoad()
-	if c.searchIndex(ctx, false) == nil {
-		st := &c.searchIx
-		st.mu.Lock()
-		done := st.building
-		st.mu.Unlock()
+	if ix, done := c.requestSearchIndex(); ix == nil {
 		if done != nil {
 			select {
 			case <-done:
@@ -158,7 +156,7 @@ func (c *Catalog) PrepareSearch(ctx context.Context) error {
 				return ctx.Err()
 			}
 		}
-		if st.ix.Load() == nil {
+		if c.searchIx.ix.Load() == nil {
 			return errors.New("catalogue title search index unavailable")
 		}
 	}
@@ -177,7 +175,7 @@ func (c *Catalog) searchIndexes(ctx context.Context, withTail bool) *titleIndex 
 	if withTail {
 		tailDone = c.startTailLoad()
 	}
-	ix := c.searchIndex(ctx, false)
+	ix, titleDone := c.requestSearchIndex()
 	if tailDone != nil {
 		select {
 		case <-tailDone:
@@ -185,13 +183,16 @@ func (c *Catalog) searchIndexes(ctx context.Context, withTail bool) *titleIndex 
 		default:
 		}
 	}
-	if ix != nil && tailDone == nil {
+	if (ix != nil || titleDone == nil) && tailDone == nil {
 		return ix
 	}
 	wait, cancel := context.WithTimeout(ctx, searchIndexFirstWait)
 	defer cancel()
-	if ix == nil {
-		ix = c.searchIndex(wait, true)
+	if ix == nil && titleDone != nil {
+		select {
+		case <-titleDone:
+		case <-wait.Done():
+		}
 	}
 	if tailDone != nil {
 		select {
@@ -200,26 +201,30 @@ func (c *Catalog) searchIndexes(ctx context.Context, withTail bool) *titleIndex 
 			core.SearchPendingFrom(ctx).Mark()
 		}
 	}
-	return ix
+	return c.searchIx.ix.Load()
 }
 
-// searchIndex returns the current index, starting a background rebuild when
-// it is missing or stale. Only the very first build is waited for, and only
-// briefly; a stale index is served while its successor builds.
-func (c *Catalog) searchIndex(ctx context.Context, wait bool) *titleIndex {
+// requestSearchIndex returns the current snapshot and shares one rebuild
+// with all callers when the snapshot is missing or stale.
+func (c *Catalog) requestSearchIndex() (*titleIndex, <-chan struct{}) {
 	st := &c.searchIx
-	ix := st.ix.Load()
 	now := c.now()
 	gen := c.writeGen.Load()
 	st.mu.Lock()
+	defer st.mu.Unlock()
+	ix := st.ix.Load()
 	stale := ix == nil || (gen != st.gen && now.Sub(st.at) >= searchIndexRefresh) || now.Sub(st.at) >= searchIndexMaxAge
 	if stale && st.building == nil && !now.Before(st.next) && c.beginBackground() {
 		done := make(chan struct{})
 		st.building = done
 		go c.rebuildSearchIndex(gen, done)
 	}
-	building := st.building
-	st.mu.Unlock()
+	return ix, st.building
+}
+
+// searchIndex waits briefly for the first snapshot when requested.
+func (c *Catalog) searchIndex(ctx context.Context, wait bool) *titleIndex {
+	ix, building := c.requestSearchIndex()
 	if ix != nil || building == nil || !wait {
 		return ix
 	}

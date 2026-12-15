@@ -325,12 +325,6 @@ func tailFileName(day time.Time, seq int) string {
 	return fmt.Sprintf("tail-%s-%03d.idx", day.UTC().Format("2006-01-02"), seq)
 }
 
-// parseTailFile checks data (a whole file) and slices a tailIndex out of
-// it. The index aliases data: data must stay mapped while it is used.
-func parseTailFile(data []byte) (*tailIndex, error) {
-	return parseTailFileWithChecksum(data, crc32.ChecksumIEEE)
-}
-
 // pacedTailChecksum leaves time for other disk reads between checksum chunks.
 func pacedTailChecksum(data []byte) uint32 {
 	const chunk = 4 << 20
@@ -343,7 +337,8 @@ func pacedTailChecksum(data []byte) uint32 {
 	return crc32.Update(sum, crc32.IEEETable, data)
 }
 
-func parseTailFileWithChecksum(data []byte, checksum func([]byte) uint32) (*tailIndex, error) {
+// parseTailFile checks the entire file. The index aliases the mapped data.
+func parseTailFile(data []byte, checksum func([]byte) uint32) (*tailIndex, error) {
 	if len(data) < tailHeaderLen || string(data[:8]) != tailMagic {
 		return nil, errTailFile
 	}
@@ -432,7 +427,7 @@ func openTailFileWithChecksum(path string, checksum func([]byte) uint32) (*tailI
 	if err != nil {
 		return nil, nil, err
 	}
-	t, err := parseTailFileWithChecksum(data, checksum)
+	t, err := parseTailFile(data, checksum)
 	if err != nil {
 		_ = unmap()
 		return nil, nil, err

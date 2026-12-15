@@ -444,10 +444,7 @@ func (b *builder) genTop10() []*candRow {
 		}
 	}
 	r := newRow(KindTop10, "top10", "Top 10 for You", "The ten titles your taste model, what fans of your favourites love and your recent viewing momentum rate highest right now.", capItems(kept, 40))
-	r.titleMessage = rowtext.Template("Top 10 on {server} Today", "server", b.e.serverName())
-	if b.e.serverName() == "This Server" {
-		r.titleMessage = rowtext.Label("Top 10 Today")
-	}
+	r.titleMessage = rowtext.Label("Top 10 for You")
 	r.maxItems, r.minItems = 10, 5
 	return []*candRow{r}
 }

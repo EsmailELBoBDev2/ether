@@ -227,8 +227,8 @@ func (e *Engine) pageRowIdentity(r *rule, user *core.User, hc core.HubContext, s
 	default:
 		hubID = sectionPrefix(section) + "." + info.slug
 	}
-	if r.Name != "" {
-		title = r.Name
+	if name := core.FillRowLibraryName(r.Name, r.libraryName); name != "" {
+		title = name
 	}
 	return hubID, kind, title, source
 }

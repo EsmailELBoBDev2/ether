@@ -64,9 +64,20 @@ func (a *App) Locations(ctx context.Context) (map[core.LibraryID][]string, error
 		}
 	}
 	for id, paths := range out {
-		paths = slices.DeleteFunc(paths, func(p string) bool { return !absoluteMediaPath(p) })
-		slices.Sort(paths)
-		out[id] = slices.Compact(paths)
+		seen := make(map[string]bool, len(paths))
+		out[id] = slices.DeleteFunc(paths, func(path string) bool {
+			if !absoluteMediaPath(path) {
+				return true
+			}
+			key := normalizeArrPath(path)
+			if arrPathFold(key) {
+				key = strings.ToLower(key)
+			}
+			duplicate := seen[key]
+			seen[key] = true
+			return duplicate
+		})
+		slices.Sort(out[id])
 	}
 	return out, nil
 }

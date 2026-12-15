@@ -90,6 +90,14 @@ func (i *instance) refreshLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Older Arr clients check this endpoint during connection setup. Jellyfin
+// and Emby clients can continue submitting these optional notifications.
+func (i *instance) adminNotification(w http.ResponseWriter, r *http.Request) {
+	if _, ok := i.requireAdmin(w, r, false); ok {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func (i *instance) mediaUpdated(w http.ResponseWriter, r *http.Request) {
 	if _, ok := i.requireAdmin(w, r, false); !ok {
 		return

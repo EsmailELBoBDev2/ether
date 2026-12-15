@@ -82,7 +82,7 @@ func publicRoutes(r *route.Router, getInfo func() PublicInfo, picker http.Handle
 				ProductName            string `json:"ProductName"`
 				OperatingSystem        string `json:"OperatingSystem"`
 				StartupWizardCompleted bool   `json:"StartupWizardCompleted"`
-			}{info.ID, info.ServerName, address, info.Version, info.ProductName, "", true})
+			}{info.ID, info.ServerName, address, info.Version, info.ProductName, "", identity.ProtocolSetupComplete()})
 		}},
 		{"GET", "/Branding/Configuration", func(w http.ResponseWriter, r *http.Request) {
 			out := map[string]any{}

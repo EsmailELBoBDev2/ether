@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/collections"
 	"github.com/braedonsaunders/ether/internal/localmedia"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -20,17 +18,30 @@ import (
 const mediaScanPathLimit = 256
 
 type mediaScanQueue struct {
-	mu      sync.Mutex
-	running bool
-	full    bool
-	paths   map[string]struct{}
+	mu            sync.Mutex
+	targetRunning bool
+	fullRunning   bool
+	fullPending   bool
+	paths         map[string]struct{}
 }
 
-// QueueScan shares one bounded worker across both MediaBrowser listeners.
+// QueueScan coalesces work across both MediaBrowser listeners. Full scans
+// and notifications run independently, with the scanner serializing jobs
+// that touch the same root.
 func (a *App) QueueScan(full bool, paths []string) bool {
 	q := &a.mediaScan
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if full {
+		if !q.fullRunning {
+			if !a.background.Start(a.runFullMediaScans) {
+				return false
+			}
+			q.fullRunning = true
+		}
+		q.fullPending = true
+		return true
+	}
 	if q.paths == nil {
 		q.paths = make(map[string]struct{})
 	}
@@ -43,47 +54,55 @@ func (a *App) QueueScan(full bool, paths []string) bool {
 	if len(add)+len(q.paths) > mediaScanPathLimit {
 		return false
 	}
-	if !q.running {
-		if !a.background.Start(a.runMediaScans) {
+	if !q.targetRunning {
+		if !a.background.Start(a.runTargetedMediaScans) {
 			return false
 		}
-		q.running = true
+		q.targetRunning = true
 	}
-	q.full = q.full || full
 	for path := range add {
 		q.paths[path] = struct{}{}
 	}
 	return true
 }
 
-func (a *App) runMediaScans(parent context.Context) {
+func (a *App) runTargetedMediaScans(parent context.Context) {
 	q := &a.mediaScan
 	for {
 		q.mu.Lock()
-		if parent.Err() != nil || !q.full && len(q.paths) == 0 {
-			q.running = false
+		if parent.Err() != nil || len(q.paths) == 0 {
+			q.targetRunning = false
 			q.mu.Unlock()
 			return
 		}
-		full, pending := q.full, q.paths
-		q.full, q.paths = false, nil
+		pending := q.paths
+		q.paths = nil
 		q.mu.Unlock()
 
 		paths := make([]string, 0, len(pending))
 		for path := range pending {
 			paths = append(paths, path)
 		}
-		if len(paths) != 0 {
-			slices.Sort(paths)
-			ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
-			a.scanUpdatedMedia(ctx, paths)
-			cancel()
+		slices.Sort(paths)
+		ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+		a.scanUpdatedMedia(ctx, paths)
+		cancel()
+	}
+}
+
+func (a *App) runFullMediaScans(ctx context.Context) {
+	q := &a.mediaScan
+	for {
+		q.mu.Lock()
+		if ctx.Err() != nil || !q.fullPending {
+			q.fullRunning = false
+			q.mu.Unlock()
+			return
 		}
-		if full {
-			ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
-			a.scanMediaLibraries(ctx)
-			cancel()
-		}
+		q.fullPending = false
+		q.mu.Unlock()
+
+		a.scanMediaLibraries(ctx)
 	}
 }
 
@@ -104,11 +123,7 @@ func (a *App) scanMediaLibraries(ctx context.Context) {
 			a.logMediaScanError(ctx, err)
 		}
 	}
-	if a.catalog != nil && ctx.Err() == nil {
-		if err := a.catalog.Sync(ctx); !errors.Is(err, catalog.ErrSyncInProgress) {
-			a.logMediaScanError(ctx, err)
-		}
-	}
+
 }
 
 func (a *App) scanUpdatedMedia(ctx context.Context, paths []string) {

@@ -178,6 +178,7 @@ func (i *instance) adminRoutes() error {
 		{"POST", "/Users/{userId}/Delete", i.deleteUser},
 		{"GET", "/Library/MediaFolders", i.mediaFolders},
 		{"POST", "/Library/Refresh", i.refreshLibrary},
+		{"POST", "/Notifications/Admin", i.adminNotification},
 		{"POST", "/Library/Media/Updated", i.mediaUpdated},
 	}
 	for _, rt := range routes {

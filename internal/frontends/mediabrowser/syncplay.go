@@ -10,7 +10,7 @@ import (
 )
 
 func (i *instance) syncPlayRoutes() error {
-	if i.protocol != "jellyfin" || i.host.WatchParty == nil {
+	if (i.protocol != "jellyfin" && i.protocol != "emby") || i.host.WatchParty == nil {
 		return nil
 	}
 	routes := []struct {

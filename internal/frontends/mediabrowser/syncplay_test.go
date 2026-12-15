@@ -18,7 +18,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-func TestSyncPlayGroupCommandAndEmbyHasNoRoute(t *testing.T) {
+func TestSyncPlayGroupCommandAcrossJellyfinAndEmby(t *testing.T) {
 	ada := &frontend.Viewer{ID: 3, Username: "ada"}
 	bea := &frontend.Viewer{ID: 4, Username: "bea"}
 	ident := frontendtest.Identity{ResolveFunc: func(_ context.Context, token string) (*frontend.Viewer, error) {
@@ -50,12 +50,12 @@ func TestSyncPlayGroupCommandAndEmbyHasNoRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	missing := syncCall(emby, "POST", "/SyncPlay/New", "ada", `{"GroupName":"nope"}`)
-	if missing.Code != 404 {
-		t.Fatal(missing.Code, missing.Body.String())
+	embyCreated := syncCall(emby, "POST", "/SyncPlay/New", "ada", `{"GroupName":"Emby party"}`)
+	if embyCreated.Code != 204 {
+		t.Fatal(embyCreated.Code, embyCreated.Body.String())
 	}
 	user := (&instance{protocol: "emby", host: frontend.Host{WatchParty: engine}}).userDTO(httptest.NewRequest("GET", "/", nil), ada)
-	if _, ok := user["Policy"].(map[string]any)["SyncPlayAccess"]; ok {
+	if user["Policy"].(map[string]any)["SyncPlayAccess"] != "CreateAndJoinGroups" {
 		t.Fatal(user["Policy"])
 	}
 	jellyUser := (&instance{protocol: "jellyfin", host: frontend.Host{WatchParty: engine}}).userDTO(httptest.NewRequest("GET", "/", nil), ada)

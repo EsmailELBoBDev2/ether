@@ -736,7 +736,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	// same filtering applies on both paths, including the explicit-search
 	// exception for held titles.
 	if a.availability != nil {
-		cat = &availabilityCatalog{Catalog: a.catalog, availability: a.availability, stepAside: stepAside, app: a, protocol: protocol}
+		availableCatalog := &availabilityCatalog{Catalog: a.catalog, availability: a.availability, stepAside: stepAside, app: a, protocol: protocol}
+		cat = availableCatalog
+		deps.GatedEpisodes = availableCatalog.GatedEpisodes
 		deps.FilterAvailable = filter
 		deps.JudgedOnFacts = a.availability.JudgedOnFacts
 	} else if stepAside != nil {

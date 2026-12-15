@@ -253,7 +253,7 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 			}
 		}
 	}
-	if !future.IsZero() {
+	if !future.IsZero() || t.AwaitingEpisodeRelease {
 		m["IsPlaceHolder"] = true
 		if i.protocol != "emby" {
 			m["LocationType"] = "Virtual"

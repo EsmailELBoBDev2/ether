@@ -222,6 +222,7 @@ type ServiceDeps struct {
 	Franchises             FranchiseStore
 	CollectionMemberCounts func(context.Context, core.Filter, []int64) (map[int64]int, error)
 	Playlists              core.Playlists
+	GatedEpisodes          func(context.Context, []core.Title) []core.Title
 	// Scheduled lists metadata-only future episodes for one season. Nil means
 	// the host has not opted in. Callers must not resolve a release from it.
 	Scheduled               func(context.Context, core.RatingKey) ([]core.Title, error)
@@ -1524,7 +1525,11 @@ func (s *Service) Item(ctx context.Context, req frontend.ItemRequest) (frontend.
 	ctx = core.WithDirectLookup(ctx)
 	title, err := s.item(ctx, v, req.Key)
 	if err != nil {
-		if ep := s.scheduledTitle(ctx, v, req.Key); ep != nil {
+		ep := s.scheduledTitle(ctx, v, req.Key)
+		if ep == nil && errors.Is(err, core.ErrNotFound) {
+			ep = s.waitingEpisodeDetail(ctx, v, req.Key)
+		}
+		if ep != nil {
 			playable := false
 			return frontend.ItemDetail{Title: *ep, CanPlay: &playable}, nil
 		}
@@ -2396,16 +2401,26 @@ func (s *Service) Children(ctx context.Context, viewer *core.Viewer, device core
 			items = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), items)
 		}
 	}
+	var waiting map[core.RatingKey]core.Title
+	if len(arrSources) == 0 && episodePlaceholderQuery(parent, q) {
+		waiting = s.waitingEpisodes(ctx, v, items)
+	}
 	out := make([]core.Title, 0, len(items))
 	for i := range items {
-		if visible(ctx, v, &items[i]) {
-			ok, e := s.matchesUserQuery(ctx, v, items[i], q)
-			if e != nil {
-				return core.Page{}, e
+		item := items[i]
+		if !visible(ctx, v, &item) {
+			var ok bool
+			item, ok = waiting[item.Key]
+			if !ok {
+				continue
 			}
-			if ok {
-				out = append(out, items[i])
-			}
+		}
+		ok, err := s.matchesUserQuery(ctx, v, item, q)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if ok {
+			out = append(out, item)
 		}
 	}
 	if len(arrSources) == 0 {

@@ -101,6 +101,8 @@ func (h *Host) ReleaseSummary(ctx context.Context, t Title, now time.Time, langu
 	var line string
 	if !future.IsZero() {
 		line = fmt.Sprintf(unreleasedText[locale].coming, releaseDateText(future, locale))
+	} else if t.AwaitingEpisodeRelease {
+		line = unreleasedText[locale].unconfirmed
 	} else if h.awaitingDigitalRelease(ctx, t) && !h.releaseDateBypass(ctx, t) {
 		if t.HomeReleased.After(now) {
 			line = fmt.Sprintf(unreleasedText[locale].expected, releaseDateText(t.HomeReleased, locale)) + " · " + unreleasedText[locale].unconfirmed

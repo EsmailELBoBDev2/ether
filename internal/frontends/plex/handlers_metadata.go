@@ -1129,7 +1129,7 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	kids, err := s.metadataChildren(ctx, pr, k)
+	kids, err := s.childrenForDisplay(ctx, pr, k)
 	if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 		s.writeErr(w, r, err)
 		return
@@ -1238,9 +1238,9 @@ func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
 	// Rendering must use that same set even if availability changes.
 	ctx = withStoredPolicy(ctx)
 	waiting := s.gatedSeasonEpisodes(ctx, pr, parent, kids)
-	kids = s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
+	openable := s.openableTitles(ctx, pr.User, kids, shelfContainsAll(ctx, kids))
 	opts := renderOpts{media: true, inSection: true, membershipChecked: true, skipLeafCounts: parent.Type == frontend.TypeShow}
-	kids, placeholders := appendEpisodePlaceholders(kids, waiting, s.scheduledEpisodes(ctx, pr, k))
+	kids, placeholders := appendEpisodePlaceholders(kids, openable, waiting, s.scheduledEpisodes(ctx, pr, k))
 	lo, hi := pr.window(len(kids))
 	page := kids[lo:hi]
 	playable := page

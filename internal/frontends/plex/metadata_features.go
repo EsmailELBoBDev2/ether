@@ -86,6 +86,17 @@ func (s *Server) metadataChildren(ctx context.Context, pr *Request, k frontend.R
 	return out, nil
 }
 
+func (s *Server) childrenForDisplay(ctx context.Context, pr *Request, key frontend.RatingKey) ([]frontend.Title, error) {
+	if key.Kind() == frontend.KindSeason && s.episodeOrder() == nil {
+		if source, ok := s.catalog().(interface {
+			SeasonChildrenForDisplay(context.Context, frontend.RatingKey) ([]frontend.Title, error)
+		}); ok {
+			return source.SeasonChildrenForDisplay(ctx, key)
+		}
+	}
+	return s.metadataChildren(ctx, pr, key)
+}
+
 // maxGrandchildAlbumExpands caps how many empty child containers (e.g.
 // never-opened albums under an artist when artist expansion only stored album
 // shells) metadataGrandchildrenOf may expand on demand before returning.

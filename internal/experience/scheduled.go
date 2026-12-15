@@ -196,6 +196,52 @@ func (s *Service) futureSeasonEpisodes(ctx context.Context, v *core.User, show c
 	return extra, nil
 }
 
+func episodePlaceholderQuery(parent *core.Title, q frontend.ItemQuery) bool {
+	return (parent.Type == core.TypeSeason || parent.Type == core.TypeShow && q.Recursive) &&
+		!q.Resumable && q.Watched == nil && q.Favorite == nil && q.StartAt == 0 && q.AdjacentTo == 0 &&
+		q.Sort != core.SortEpisodeSequence
+}
+
+func (s *Service) waitingEpisodes(ctx context.Context, v *core.User, items []core.Title) map[core.RatingKey]core.Title {
+	if s.d.GatedEpisodes == nil {
+		return nil
+	}
+	candidates := s.d.GatedEpisodes(core.WithCatalogViewer(ctx, v), items)
+	if len(candidates) == 0 {
+		return nil
+	}
+	vis := s.d.Visibility
+	vis.FilterAvailable = nil
+	candidates = vis.Available(ctx, v, candidates)
+	allowed, err := s.readSectionOrFilterAllowedBatch(ctx, v, candidates, vis.SectionFor, s.d.CachedGetMany)
+	if err != nil {
+		return nil
+	}
+	vis = withoutSectionCheck(vis)
+	waiting := make(map[core.RatingKey]core.Title)
+	for _, ep := range candidates {
+		if allowed[ep.Key] && vis.Playable(ctx, v, &ep) {
+			ep.AwaitingEpisodeRelease = true
+			waiting[ep.Key] = ep
+		}
+	}
+	return waiting
+}
+
+func (s *Service) waitingEpisodeDetail(ctx context.Context, v *core.User, key core.RatingKey) *core.Title {
+	if key.Kind() != core.KindEpisode || s.d.CachedGet == nil || s.d.GatedEpisodes == nil {
+		return nil
+	}
+	ep, err := s.d.CachedGet(ctx, key)
+	if err != nil || ep == nil || ep.Key != key {
+		return nil
+	}
+	if title, ok := s.waitingEpisodes(ctx, v, []core.Title{*ep})[key]; ok {
+		return &title
+	}
+	return nil
+}
+
 func (s *Service) pagedSeason(ctx context.Context, v *core.User, key core.RatingKey, q frontend.ItemQuery) (core.Page, bool, error) {
 	if s.d.SeasonEpisodes == nil || !q.Recursive || key.Kind() != core.KindShow || q.Season == nil || q.Limit < 0 || q.Limit > 1000 || q.Offset < 0 || (q.Limit == 0 && q.Offset != 0) || q.AdjacentTo != 0 || q.StartAt != 0 || q.Resumable || q.Watched != nil || q.Favorite != nil || q.Desc || q.Sort != "" || !plainItemFilter(q.Filter) {
 		return core.Page{}, false, nil
@@ -248,6 +294,21 @@ func (s *Service) pagedSeason(ctx context.Context, v *core.User, key core.Rating
 	out, err := s.visibleCandidates(ctx, v, matched)
 	if err != nil {
 		return core.Page{}, true, err
+	}
+	var waiting map[core.RatingKey]core.Title
+	if len(out) < len(matched) {
+		waiting = s.waitingEpisodes(ctx, v, matched)
+	}
+	if len(waiting) > 0 {
+		for _, title := range out {
+			waiting[title.Key] = title
+		}
+		out = out[:0]
+		for _, title := range matched {
+			if visible, ok := waiting[title.Key]; ok {
+				out = append(out, visible)
+			}
+		}
 	}
 	return core.Page{Items: out, Total: aired.Total + len(future)}, true, nil
 }

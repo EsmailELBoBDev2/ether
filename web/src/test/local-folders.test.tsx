@@ -74,6 +74,42 @@ describe("Local folders console UI", () => {
     });
   });
 
+  it("shows only non-zero preview counts, defaults home-video folder to Home videos, and hides Details from", async () => {
+    const { fake } = renderApp("/libraries", { latencyMs: 15 });
+    fireEvent.click(await screen.findByRole("button", { name: "New library" }, wait));
+    const picker = within(await screen.findByRole("dialog", { name: "New library" }));
+    fireEvent.click(await picker.findByRole("button", { name: "Folder on this server" }));
+    await picker.findByRole("list", { name: "Subfolders" }, wait);
+    fireEvent.change(picker.getByRole("textbox", { name: "Go to folder path" }), {
+      target: { value: "/srv/media/Home Videos" },
+    });
+    fireEvent.click(picker.getByRole("button", { name: "Preview" }));
+    const preview = await picker.findByRole("status", { name: "Folder preview" }, wait);
+    expect(preview).toHaveTextContent("42 home videos");
+    expect(preview).not.toHaveTextContent("0 movies");
+    expect(preview).not.toHaveTextContent("0 shows");
+
+    fireEvent.click(picker.getByRole("button", { name: "Add folder" }));
+    fireEvent.click(picker.getByRole("button", { name: "Continue" }));
+    fireEvent.click(picker.getByRole("button", { name: /Everything from this source/ }));
+    expect(await screen.findByRole("radio", { name: "Home videos" })).toBeChecked();
+    expect(screen.queryByText("Details from")).not.toBeInTheDocument();
+
+    fireEvent.change(await screen.findByLabelText("Library name"), {
+      target: { value: "Family Tapes" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create library" }));
+    expect(
+      await screen.findByRole("heading", { name: "Family Tapes", level: 1 }, wait),
+    ).toBeVisible();
+    expect(
+      calls(fake, "POST", "/libraries").find((call) => call.path === "/libraries")?.body,
+    ).toMatchObject({
+      mediaType: "home-video",
+      folderPaths: ["/srv/media/Home Videos"],
+    });
+  });
+
   it("renders online and offline folders in one list and handles rescan, change, and safe remove confirmation", async () => {
     const { fake } = renderApp("/libraries/1/settings");
 
@@ -81,8 +117,20 @@ describe("Local folders console UI", () => {
 
     const list = await screen.findByRole("list", { name: "Library sources" }, wait);
     await within(list).findByText("/mnt/usb-drive/Archive", {}, wait);
-    const rows = within(list).getAllByRole("listitem").slice(1);
+    const allRows = within(list).getAllByRole("listitem");
+    const rows = allRows.slice(1);
     expect(rows).toHaveLength(2);
+
+    // No standalone per-row buttons in Sources list (all row actions live in ⋯ menu)
+    expect(within(list).queryByRole("button", { name: "Rescan" })).not.toBeInTheDocument();
+    expect(
+      within(list).queryByRole("link", { name: "Manage in Integrations" }),
+    ).not.toBeInTheDocument();
+
+    // TMDB row has Manage in Integrations in its ⋯ menu
+    fireEvent.click(within(allRows[0]!).getByRole("button", { name: "More actions" }));
+    expect(screen.getByRole("menuitem", { name: "Manage in Integrations" })).toBeInTheDocument();
+    fireEvent.click(within(allRows[0]!).getByRole("button", { name: "More actions" }));
 
     // Online row
     expect(rows[0]).toHaveTextContent("/srv/media/Movies");
@@ -98,8 +146,10 @@ describe("Local folders console UI", () => {
       "Folder is empty — was a drive unplugged?",
     );
 
-    // Rescan online folder
-    fireEvent.click(within(rows[0]!).getByRole("button", { name: "Rescan" }));
+    // Rescan online folder from ⋯ menu
+    fireEvent.click(within(rows[0]!).getByRole("button", { name: "More actions" }));
+    expect(screen.getByRole("menuitem", { name: "Link folder…" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rescan" }));
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/roots/101/rescan")).toHaveLength(1);
     });
@@ -142,18 +192,24 @@ describe("Local folders console UI", () => {
     });
   });
 
-  it("resolves Needs a look files via one-click poster guess, catalogue search, home video, and episode coordinates", async () => {
+  it("resolves Needs a look files via click-to-match view with footer actions, immediate episode fields, and inline validation", async () => {
     const { fake } = renderApp("/libraries/1/settings");
     fireEvent.click(await screen.findByRole("button", { name: "3 files not matched" }, wait));
 
-    const queue = await screen.findByRole("list", { name: "Unmatched files" }, wait);
+    const dialog = await screen.findByRole("dialog", { name: "Unmatched files" }, wait);
+    const queue = await within(dialog).findByRole("list", { name: "Unmatched files" }, wait);
     let items = within(queue).getAllByRole("listitem");
     expect(items).toHaveLength(4);
 
-    // First item: Solaris.mkv — click the 1972 Solaris candidate poster card
+    // No per-file action buttons in list view
+    expect(within(queue).queryByRole("button", { name: "Ignore" })).not.toBeInTheDocument();
+    expect(within(queue).queryByRole("button", { name: "Search" })).not.toBeInTheDocument();
+
+    // First item: Solaris.mkv — click file row, then click the 1972 Solaris candidate poster card
     expect(items[0]).toHaveTextContent("Solaris.mkv");
     expect(items[0]).toHaveTextContent("/srv/media/Movies/Sci-Fi");
-    const solaris1972 = within(items[0]!).getAllByRole("button", { name: /Solaris/ })[0]!;
+    fireEvent.click(within(items[0]!).getByRole("button"));
+    const solaris1972 = within(dialog).getAllByRole("button", { name: /Solaris/ })[0]!;
     fireEvent.click(solaris1972);
 
     await settleUi(() => {
@@ -166,18 +222,13 @@ describe("Local folders console UI", () => {
       ).toHaveLength(3);
     });
 
-    // Second item: use "Search for it" with reused TitleSearch
+    // Second item: click file row, then use footer "Search" with reused TitleSearch
     items = within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem");
-    fireEvent.click(within(items[0]!).getByRole("button", { name: "Search for it" }));
-    const searchInput = await within(items[0]!).findByPlaceholderText(
-      "Search movies and TV shows…",
-    );
+    fireEvent.click(within(items[0]!).getByRole("button"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Search" }));
+    const searchInput = await within(dialog).findByPlaceholderText("Search movies and TV shows…");
     fireEvent.change(searchInput, { target: { value: "the" } });
-    const resultsList = await within(items[0]!).findByRole(
-      "list",
-      { name: "Search results" },
-      wait,
-    );
+    const resultsList = await within(dialog).findByRole("list", { name: "Search results" }, wait);
     const firstResult = within(resultsList).getAllByRole("button")[0]!;
     fireEvent.click(firstResult);
 
@@ -188,9 +239,10 @@ describe("Local folders console UI", () => {
       ).toHaveLength(2);
     });
 
-    // Third item: mark as "It's a home video"
+    // Third item: click file row, then mark as "It's a home video" from footer
     items = within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem");
-    fireEvent.click(within(items[0]!).getByRole("button", { name: "It's a home video" }));
+    fireEvent.click(within(items[0]!).getByRole("button"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "It's a home video" }));
 
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/needs-look/503").at(-1)?.body).toEqual({
@@ -201,15 +253,26 @@ describe("Local folders console UI", () => {
       ).toHaveLength(1);
     });
 
-    // Fourth item: no episode numbers in the name, so the server asks for them
+    // Fourth item: picking a TV show shows Season/Episodes immediately with no failed API call
     items = within(screen.getByRole("list", { name: "Unmatched files" })).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("The.Office.Pilot.mkv");
-    fireEvent.click(within(items[0]!).getAllByRole("button", { name: /The Office/ })[0]!);
-    const season = await within(items[0]!).findByLabelText("Season", {}, wait);
-    expect(calls(fake, "POST", "/local-folders/needs-look/504")).toHaveLength(1);
+    fireEvent.click(within(items[0]!).getByRole("button"));
+    fireEvent.click(within(dialog).getAllByRole("button", { name: /The Office/ })[0]!);
+
+    const season = await within(dialog).findByLabelText("Season", {}, wait);
+    expect(within(dialog).getByLabelText("Episodes")).toBeVisible();
+    expect(calls(fake, "POST", "/local-folders/needs-look/504")).toHaveLength(0);
+
+    // Submitting without episode coordinates shows inline alert under the fields
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save match" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Enter a season and one or more episode numbers.",
+    );
+    expect(calls(fake, "POST", "/local-folders/needs-look/504")).toHaveLength(0);
+
     fireEvent.change(season, { target: { value: "1" } });
-    fireEvent.change(within(items[0]!).getByLabelText("Episodes"), { target: { value: "1, 2" } });
-    fireEvent.click(within(items[0]!).getAllByRole("button", { name: /The Office/ })[0]!);
+    fireEvent.change(within(dialog).getByLabelText("Episodes"), { target: { value: "1, 2" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save match" }));
 
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/needs-look/504").at(-1)?.body).toMatchObject({
@@ -222,13 +285,15 @@ describe("Local folders console UI", () => {
     expect(await screen.findByText("All files matched")).toBeVisible();
   });
 
-  it("supports ignoring a file in Needs a look", async () => {
+  it("supports ignoring a file from its match view footer in Needs a look", async () => {
     const { fake } = renderApp("/libraries/1/settings");
     fireEvent.click(await screen.findByRole("button", { name: "3 files not matched" }, wait));
 
-    const queue = await screen.findByRole("list", { name: "Unmatched files" }, wait);
+    const dialog = await screen.findByRole("dialog", { name: "Unmatched files" }, wait);
+    const queue = await within(dialog).findByRole("list", { name: "Unmatched files" }, wait);
     const first = within(queue).getAllByRole("listitem")[0]!;
-    fireEvent.click(within(first).getByRole("button", { name: "Ignore" }));
+    fireEvent.click(within(first).getByRole("button"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Ignore" }));
 
     await settleUi(() => {
       expect(calls(fake, "POST", "/local-folders/needs-look/501").at(-1)?.body).toEqual({
@@ -237,9 +302,9 @@ describe("Local folders console UI", () => {
     });
   });
 
-  it("browses Home videos by folder in a single list with breadcrumbs", async () => {
+  it("browses Home videos from the library subtab in a full-width list with breadcrumbs", async () => {
     renderApp("/libraries/1");
-    fireEvent.click(await screen.findByRole("button", { name: "Home videos" }, wait));
+    fireEvent.click(await screen.findByRole("tab", { name: "Home videos" }, wait));
 
     const list = await screen.findByRole("list", { name: "Home videos" }, wait);
     expect(within(list).getByRole("button", { name: /2025 Summer Trip/ })).toBeVisible();
@@ -274,6 +339,7 @@ describe("Local folders console UI", () => {
     expect(screen.getByRole("heading", { name: "Titles come from" })).toBeInTheDocument();
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Browse",
+      "Home videos",
       "Rules",
       "Tabs",
       "Settings",

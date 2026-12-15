@@ -233,14 +233,17 @@ describe("Libraries workspace", () => {
       });
     });
 
-    const selectLoaded = await screen.findByRole(
-      "button",
-      { name: "Select loaded titles" },
+    const checkboxes = await screen.findAllByRole(
+      "checkbox",
+      { name: /^Select / },
       { timeout: 15000 },
     );
-    await settleUi(() => expect(selectLoaded).not.toBeDisabled());
-    const checkboxes = screen.getAllByRole("checkbox", { name: /^Select / });
     expect(checkboxes.length).toBeGreaterThan(1);
+    const moreOptions = screen.getByRole("button", { name: "More options" });
+    fireEvent.click(moreOptions);
+    expect(screen.getByLabelText("Secondary sort")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Select loaded titles" })).toBeInTheDocument();
+    fireEvent.click(moreOptions);
     fireEvent.click(checkboxes[0]!);
     fireEvent.click(checkboxes[1]!);
 

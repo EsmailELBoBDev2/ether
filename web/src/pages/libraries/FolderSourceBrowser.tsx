@@ -1,6 +1,6 @@
 import { Button, Input } from "@braedonsaunders/appkit-ui";
-import { ArrowUp, ChevronRight, Folder } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowLeft, ArrowUp, ChevronRight, Folder } from "lucide-react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { MutationError } from "../../components/feedback";
 import { t, tn } from "../../i18n";
 import { formatNumber } from "../../lib/format";
@@ -9,6 +9,21 @@ import {
   type LocalPreviewCounts,
   type ServerFolderListing,
 } from "./localFoldersApi";
+
+/** Renders a filesystem path so narrow viewports wrap after "/" or "\" instead of mid-word. */
+export function BreakablePath({ path, className = "" }: { path: string; className?: string }) {
+  const parts = path.split(/(?<=[/\\])/u);
+  return (
+    <span className={`[overflow-wrap:break-word] ${className}`.trim()}>
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 ? <wbr /> : null}
+          {part}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
 
 function ServerFolderBrowser({
   listing,
@@ -94,17 +109,32 @@ function ServerFolderBrowser({
   );
 }
 
-export function FolderSourceBrowser({
+export interface FolderSourceBrowserState {
+  listing: ServerFolderListing | null;
+  pathDraft: string;
+  setPathDraft: (next: string) => void;
+  browseBusy: boolean;
+  previewing: boolean;
+  saving: boolean;
+  error: unknown;
+  chosen: string;
+  counts: LocalPreviewCounts | undefined;
+  loadFolder: (path: string) => Promise<void>;
+  previewFolder: () => Promise<void>;
+  submit: () => Promise<void>;
+}
+
+export function useFolderSourceBrowser({
+  active = true,
   initialPath = "",
-  submitLabel,
   onClose,
   onSave,
 }: {
+  active?: boolean;
   initialPath?: string;
-  submitLabel: string;
   onClose: () => void;
-  onSave: (path: string) => Promise<void>;
-}) {
+  onSave: (path: string, preview?: LocalPreviewCounts) => Promise<void>;
+}): FolderSourceBrowserState {
   const [listing, setListing] = useState<ServerFolderListing | null>(null);
   const [pathDraft, setPathDraft] = useState(initialPath);
   const [browseBusy, setBrowseBusy] = useState(false);
@@ -128,24 +158,28 @@ export function FolderSourceBrowser({
   };
 
   useEffect(() => {
+    if (!active) return;
+    setPreview(null);
     setPathDraft(initialPath);
     void loadFolder(initialPath);
-  }, [initialPath]);
+  }, [active, initialPath]);
 
   const chosen = pathDraft.trim() || listing?.path || "";
 
   const previewFolder = async () => {
+    if (!chosen) return;
     setPreviewing(true);
     setError(null);
     try {
-      const counts = await localFoldersApi.preview(chosen);
-      setPreview({ path: chosen, counts });
-    } catch (error) {
-      setError(error);
+      const next = await localFoldersApi.preview(chosen);
+      setPreview({ path: chosen, counts: next });
+    } catch (e) {
+      setError(e);
     } finally {
       setPreviewing(false);
     }
   };
+
   const counts = preview?.path === chosen ? preview.counts : undefined;
 
   const submit = async () => {
@@ -153,7 +187,7 @@ export function FolderSourceBrowser({
     setSaving(true);
     setError(null);
     try {
-      await onSave(chosen);
+      await onSave(chosen, counts);
       onClose();
     } catch (e) {
       setError(e);
@@ -162,49 +196,114 @@ export function FolderSourceBrowser({
     }
   };
 
+  return {
+    listing,
+    pathDraft,
+    setPathDraft,
+    browseBusy,
+    previewing,
+    saving,
+    error,
+    chosen,
+    counts,
+    loadFolder,
+    previewFolder,
+    submit,
+  };
+}
+
+export function FolderSourceBrowserBody({ browser }: { browser: FolderSourceBrowserState }) {
+  const nonZeroCounts = browser.counts
+    ? [
+        browser.counts.movies > 0
+          ? tn(browser.counts.movies, "{count} movie", "{count} movies", {
+              count: formatNumber(browser.counts.movies, 0),
+            })
+          : null,
+        browser.counts.shows > 0
+          ? tn(browser.counts.shows, "{count} show", "{count} shows", {
+              count: formatNumber(browser.counts.shows, 0),
+            })
+          : null,
+        browser.counts.needsLook > 0
+          ? tn(browser.counts.needsLook, "{count} file not matched", "{count} files not matched", {
+              count: formatNumber(browser.counts.needsLook, 0),
+            })
+          : null,
+        browser.counts.personal > 0
+          ? tn(browser.counts.personal, "{count} home video", "{count} home videos", {
+              count: formatNumber(browser.counts.personal, 0),
+            })
+          : null,
+        browser.counts.unreadable > 0
+          ? tn(browser.counts.unreadable, "{count} unreadable file", "{count} unreadable files", {
+              count: formatNumber(browser.counts.unreadable, 0),
+            })
+          : null,
+      ].filter((item): item is string => item !== null)
+    : null;
+
   return (
     <div className="space-y-4">
       <ServerFolderBrowser
-        listing={listing}
-        busy={browseBusy || saving}
-        error={error}
-        onBrowse={(p) => void loadFolder(p)}
-        pathDraft={pathDraft}
-        onPathDraft={setPathDraft}
+        listing={browser.listing}
+        busy={browser.browseBusy || browser.saving}
+        error={browser.error}
+        onBrowse={(p) => void browser.loadFolder(p)}
+        pathDraft={browser.pathDraft}
+        onPathDraft={browser.setPathDraft}
       />
-      {counts ? (
+      {nonZeroCounts ? (
         <p role="status" aria-label={t("Folder preview")} className="text-sm text-fg-muted">
-          {[
-            tn(counts.movies, "{count} movie", "{count} movies", {
-              count: formatNumber(counts.movies, 0),
-            }),
-            tn(counts.shows, "{count} show", "{count} shows", {
-              count: formatNumber(counts.shows, 0),
-            }),
-            tn(counts.needsLook, "{count} file not matched", "{count} files not matched", {
-              count: formatNumber(counts.needsLook, 0),
-            }),
-            tn(counts.personal, "{count} home video", "{count} home videos", {
-              count: formatNumber(counts.personal, 0),
-            }),
-            tn(counts.unreadable, "{count} unreadable file", "{count} unreadable files", {
-              count: formatNumber(counts.unreadable, 0),
-            }),
-          ].join(" · ")}
+          {nonZeroCounts.length > 0 ? nonZeroCounts.join(" · ") : t("No media files found")}
         </p>
       ) : null}
-      <div className="flex justify-between gap-2">
-        <Button variant="ghost" disabled={saving} onClick={onClose}>
-          {t("Back")}
-        </Button>
+    </div>
+  );
+}
+
+export function FolderSourceBrowserFooter({
+  browser,
+  submitLabel,
+  onBack,
+  onCancel,
+  leading,
+}: {
+  browser: FolderSourceBrowserState;
+  submitLabel: string;
+  onBack?: () => void;
+  onCancel?: () => void;
+  leading?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        {onBack ? (
+          <Button variant="ghost" disabled={browser.saving} onClick={onBack}>
+            <ArrowLeft size={14} />
+            {t("Back")}
+          </Button>
+        ) : (
+          leading
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {onCancel ? (
+          <Button variant="ghost" disabled={browser.saving} onClick={onCancel}>
+            {t("Cancel")}
+          </Button>
+        ) : null}
         <Button
           variant="outline"
-          disabled={saving || previewing || browseBusy || !chosen}
-          onClick={() => void previewFolder()}
+          disabled={browser.saving || browser.previewing || browser.browseBusy || !browser.chosen}
+          onClick={() => void browser.previewFolder()}
         >
           {t("Preview")}
         </Button>
-        <Button disabled={saving || browseBusy || !chosen} onClick={() => void submit()}>
+        <Button
+          disabled={browser.saving || browser.browseBusy || !browser.chosen}
+          onClick={() => void browser.submit()}
+        >
           {submitLabel}
         </Button>
       </div>

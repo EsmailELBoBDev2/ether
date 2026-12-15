@@ -774,7 +774,7 @@ export function LibrarySettings({
                 }
               />
             ) : null}
-            {library.source !== "plugin" ? (
+            {library.source !== "plugin" && library.mediaType !== "home-video" ? (
               <SettingsRow
                 setting="library-details-from"
                 title={t("Details from")}

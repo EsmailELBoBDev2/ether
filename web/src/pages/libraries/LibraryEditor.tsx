@@ -2,7 +2,7 @@ import { isRuleComplete, isSourceComplete, newSourceFromDescriptor } from "../..
 import { sourceName, sourceLabel } from "./CatalogueSources";
 import { Button, toast } from "@braedonsaunders/appkit-ui";
 import { ArrowLeft, Folder, Layers, Link2, ListFilter, LibraryBig, Film, Tv } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -22,7 +22,13 @@ import { RulesPanel, type VisibilityRule } from "./browser/LibraryVisibility";
 import { SourceIcon } from "./CatalogueSources";
 import { useStreamEvent } from "../../lib/stream";
 import { LibraryMetadataSource } from "./LibraryMetadataSource";
-import { FolderSourceBrowser } from "./FolderSourceBrowser";
+import {
+  BreakablePath,
+  FolderSourceBrowserBody,
+  FolderSourceBrowserFooter,
+  useFolderSourceBrowser,
+} from "./FolderSourceBrowser";
+import { localFoldersApi, type LocalPreviewCounts } from "./localFoldersApi";
 import { TitlesComeFrom } from "./TitlesComeFrom";
 import { libraryListSourceID, LibraryListSourceFields } from "./LibraryListSource";
 import { LibrarySourcePicker, LibrarySourceRow, pickerDescription } from "./LibrarySourceRow";
@@ -32,6 +38,29 @@ const LEGACY_LOCAL_FOLDER_PLUGINS = new Set([
   "tv.ether.examples.local-folders",
   "community.studio.localfiles",
 ]);
+
+function inferFolderMediaType(
+  folderPaths: string[],
+  previews: Record<string, LocalPreviewCounts>,
+): string {
+  let movies = 0;
+  let shows = 0;
+  let personal = 0;
+  let hasAny = false;
+  for (const path of folderPaths) {
+    const counts = previews[path];
+    if (!counts) continue;
+    hasAny = true;
+    movies += counts.movies;
+    shows += counts.shows;
+    personal += counts.personal;
+  }
+  if (!hasAny) return "";
+  if (movies === 0 && shows === 0 && personal > 0) return "home-video";
+  if (movies > 0 && shows === 0 && personal === 0) return "movie";
+  if (shows > 0 && movies === 0 && personal === 0) return "show";
+  return "";
+}
 
 /**
  * Create a library from the Libraries page: first choose where titles come
@@ -54,6 +83,7 @@ export function NewLibraryDrawer({
   const [search, setSearch] = useState("");
   const [picked, setPicked] = useState<CatalogueSource[]>([]);
   const [folderPaths, setFolderPaths] = useState<string[]>([]);
+  const [folderPreviews, setFolderPreviews] = useState<Record<string, LocalPreviewCounts>>({});
   const [browsing, setBrowsing] = useState(false);
   const selected = picked[0];
   const [pluginChoice, setPluginChoice] = useState<{ library: Library; sources: string[] } | null>(
@@ -66,6 +96,21 @@ export function NewLibraryDrawer({
   );
   useStreamEvent("plugins.changed", () => {
     void registry.reload();
+  });
+  const folderBrowser = useFolderSourceBrowser({
+    active: browsing,
+    onClose: () => setBrowsing(false),
+    onSave: async (path, preview) => {
+      setFolderPaths((current) => (current.includes(path) ? current : [...current, path]));
+      if (preview) {
+        setFolderPreviews((current) => ({ ...current, [path]: preview }));
+      } else {
+        void localFoldersApi
+          .preview(path)
+          .then((counts) => setFolderPreviews((current) => ({ ...current, [path]: counts })))
+          .catch(() => {});
+      }
+    },
   });
   const query = search.trim().toLocaleLowerCase();
   const sources = (registry.data?.sources ?? []).filter(
@@ -138,6 +183,9 @@ export function NewLibraryDrawer({
         kinds.push({ key: "", label: "Movies & TV shows" });
       }
     }
+    const defaultMediaType = !picked.length
+      ? inferFolderMediaType(folderPaths, folderPreviews)
+      : kinds[0]?.key;
     return (
       <LibraryEditor
         sources={picked.filter((source) => !source.descriptor).map((source) => source.id)}
@@ -147,7 +195,7 @@ export function NewLibraryDrawer({
         kinds={kinds}
         allTitles={step === "all"}
         initialName={selected?.group === "arr" ? sourceName(selected) : undefined}
-        mediaType={kinds[0]?.key}
+        mediaType={defaultMediaType}
         onBack={() => setStep("narrow")}
         onClose={onClose}
         onCreated={onCreated}
@@ -248,39 +296,42 @@ export function NewLibraryDrawer({
       title={t("New library")}
       size="lg"
       footer={
-        <div className="flex items-center justify-between gap-3">
-          {step === "narrow" ? (
-            <Button variant="ghost" onClick={() => setStep("source")}>
-              <ArrowLeft size={14} />
-              {t("Back")}
-            </Button>
-          ) : (
-            <span />
-          )}
-          <div className="flex gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              {t("Cancel")}
-            </Button>
-            {step === "source" && !browsing ? (
-              <Button
-                disabled={picked.length + folderPaths.length === 0}
-                onClick={() => setStep("narrow")}
-              >
-                {t("Continue")}
+        browsing ? (
+          <FolderSourceBrowserFooter
+            browser={folderBrowser}
+            submitLabel={t("Add folder")}
+            onBack={() => setBrowsing(false)}
+            onCancel={onClose}
+          />
+        ) : (
+          <div className="flex items-center justify-between gap-3">
+            {step === "narrow" ? (
+              <Button variant="ghost" onClick={() => setStep("source")}>
+                <ArrowLeft size={14} />
+                {t("Back")}
               </Button>
-            ) : null}
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2">
+              <Button variant="ghost" onClick={onClose}>
+                {t("Cancel")}
+              </Button>
+              {step === "source" ? (
+                <Button
+                  disabled={picked.length + folderPaths.length === 0}
+                  onClick={() => setStep("narrow")}
+                >
+                  {t("Continue")}
+                </Button>
+              ) : null}
+            </div>
           </div>
-        </div>
+        )
       }
     >
       {browsing ? (
-        <FolderSourceBrowser
-          submitLabel={t("Add folder")}
-          onClose={() => setBrowsing(false)}
-          onSave={async (path) => {
-            setFolderPaths((current) => (current.includes(path) ? current : [...current, path]));
-          }}
-        />
+        <FolderSourceBrowserBody browser={folderBrowser} />
       ) : step === "narrow" ? (
         <div className="space-y-3">
           <p className="font-medium">{t("What goes in it")}</p>
@@ -365,7 +416,6 @@ export function NewLibraryDrawer({
                     icon={<Tv size={18} />}
                     title={t("Anime")}
                     description={t("Start with rules for anime movies or TV shows")}
-                    singleLine
                     disabled={busy}
                     onClick={() => setStep("anime")}
                   />
@@ -375,7 +425,6 @@ export function NewLibraryDrawer({
                     icon={<Folder size={18} />}
                     title={localFoldersTitle}
                     description={localFoldersDesc}
-                    singleLine
                     disabled={busy}
                     onClick={() => setBrowsing(true)}
                   />
@@ -385,7 +434,7 @@ export function NewLibraryDrawer({
                       <LibrarySourceRow
                         key={path}
                         icon={<Folder size={18} />}
-                        title={path}
+                        title={<BreakablePath path={path} />}
                         description=""
                         current
                         onClick={() =>
@@ -399,7 +448,6 @@ export function NewLibraryDrawer({
                     icon: <SourceIcon source={source} />,
                     title: sourceName(source),
                     description: pickerDescription(source),
-                    singleLine: true,
                   };
                   return source.group === "builtin" && source.enabled === false ? (
                     <LibrarySourceRow
@@ -443,7 +491,6 @@ export function NewLibraryDrawer({
                     icon={icon}
                     title={title}
                     description={connectHint}
-                    singleLine
                     to="/services/overview"
                     onClick={onClose}
                   />
@@ -455,7 +502,6 @@ export function NewLibraryDrawer({
             icon={<Link2 size={18} />}
             title={t("Stremio add-on")}
             description={t("Connect in Integrations")}
-            singleLine
             to="/services/overview"
             onClick={onClose}
           />
@@ -508,12 +554,19 @@ export function LibraryEditor({
   const [fallback, setFallback] = useState(initialFallback ?? "show");
   const [name, setName] = useState(initialName ?? "");
   const [type, setType] = useState<string>(initialType);
+  const [typeTouched, setTypeTouched] = useState(false);
+  useEffect(() => {
+    if (!typeTouched && mediaType !== undefined && mediaType !== type) {
+      setType(mediaType);
+    }
+  }, [mediaType, type, typeTouched]);
   const makeLists = (kind: string) =>
     listSources.map((choice) =>
       newSourceFromDescriptor(choice.descriptor!, kind === "show" ? "show" : "movie"),
     );
   const [lists, setLists] = useState(() => makeLists(type));
   const updateType = (next: string) => {
+    setTypeTouched(true);
     setType(next);
     setMetadataSource("");
     setLists(makeLists(next));
@@ -537,7 +590,7 @@ export function LibraryEditor({
         lists.length
           ? [...(sources ?? []), ...lists.map((list) => libraryListSourceID(type, list))]
           : sources,
-        metadataSource || undefined,
+        type === "home-video" ? undefined : metadataSource || undefined,
         folderPaths,
       );
       toast.success(t("Library created"));
@@ -610,15 +663,17 @@ export function LibraryEditor({
             aria-label={t("Library name")}
           />
         </label>
-        <label className="library-field">
-          <span>{t("Details from")}</span>
-          <LibraryMetadataSource
-            mediaType={type}
-            value={metadataSource}
-            onChange={setMetadataSource}
-            disabled={saving}
-          />
-        </label>
+        {type !== "home-video" ? (
+          <label className="library-field">
+            <span>{t("Details from")}</span>
+            <LibraryMetadataSource
+              mediaType={type}
+              value={metadataSource}
+              onChange={setMetadataSource}
+              disabled={saving}
+            />
+          </label>
+        ) : null}
         {allTitles && sourceNames?.length ? (
           <p className="text-sm text-fg-muted">
             {t("Titles from: {sources}", { sources: sourceNames.join(", ") })}
@@ -715,7 +770,7 @@ export function CollectionLibraryEditor({
         effectiveType,
         undefined,
         sourceIds,
-        metadataSource || undefined,
+        effectiveType === "home-video" ? undefined : metadataSource || undefined,
       );
       toast.success(t("Library created"));
       onCreated(lib);
@@ -797,7 +852,7 @@ export function CollectionLibraryEditor({
             aria-label={t("Library name")}
           />
         </label>
-        {effectiveType && !effectiveType.startsWith("plugin:") ? (
+        {effectiveType && effectiveType !== "home-video" && !effectiveType.startsWith("plugin:") ? (
           <label className="library-field">
             <span>{t("Details from")}</span>
             <LibraryMetadataSource

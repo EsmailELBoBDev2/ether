@@ -1,34 +1,37 @@
-import { Folder } from "lucide-react";
-import { FolderSourceBrowser } from "./FolderSourceBrowser";
-import { FolderSourceRows } from "./FolderSourceRows";
-import { LibrarySourcePicker, LibrarySourceRow, pickerDescription } from "./LibrarySourceRow";
-import { LibraryListSourceFields, libraryListSourceID } from "./LibraryListSource";
-import { isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
-import type { Source } from "../../lib/contract";
-import { sourceName, sourceLabel, tvdbSourceError } from "./CatalogueSources";
-import {
-  Button,
-  Checkbox,
-  SettingsSection,
-  buttonVariants,
-  toast,
-} from "@braedonsaunders/appkit-ui";
+import { Button, Checkbox, Popover, SettingsSection, toast } from "@braedonsaunders/appkit-ui";
+import { Ellipsis, ExternalLink, Folder, RefreshCw, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { Drawer } from "../../components/Drawer";
 import { ErrorPanel } from "../../components/feedback";
 import { t } from "../../i18n";
-import { formatNumber } from "../../lib/format";
 import { errorMessage } from "../../lib/api";
+import type { Source } from "../../lib/contract";
+import { formatNumber } from "../../lib/format";
 import { useAsync, useInterval } from "../../lib/hooks";
+import { isSourceComplete, newSourceFromDescriptor } from "../../lib/rules";
+import { MenuItem } from "../plugins/MenuItem";
 import { librariesApi, type CatalogueSource, type Library } from "./api";
 import {
   LibrarySourceIcon,
   SourceIcon,
   catalogueCapNote,
   catalogueCountLabel,
+  sourceLabel,
+  sourceName,
   sourceOwner,
+  tvdbSourceError,
 } from "./CatalogueSources";
+import {
+  BreakablePath,
+  FolderSourceBrowserBody,
+  FolderSourceBrowserFooter,
+  useFolderSourceBrowser,
+} from "./FolderSourceBrowser";
+import { FolderSourceRows } from "./FolderSourceRows";
+import { LibraryListSourceFields, libraryListSourceID } from "./LibraryListSource";
+import { LibrarySourcePicker, LibrarySourceRow, pickerDescription } from "./LibrarySourceRow";
+
 function arrStatus(source: CatalogueSource) {
   const counts = {
     count: formatNumber(source.itemCount ?? 0, 0),
@@ -60,6 +63,7 @@ export function TitlesComeFrom({
   folders?: string[];
   onFolderPaths?: (paths: string[]) => void;
 }) {
+  const navigate = useNavigate();
   const pluginCatalogue =
     library.source === "plugin" && Boolean(library.kind?.library.catalogueField);
   const registry = useAsync(
@@ -69,6 +73,7 @@ export function TitlesComeFrom({
   const [browsing, setBrowsing] = useState(false);
   const [draft, setDraft] = useState<string[] | null>(null);
   const [pending, setPending] = useState<string[]>([]);
+  const [menuKey, setMenuKey] = useState<string | null>(null);
   const editing = draft !== null;
   const picker = useAsync(
     (signal) =>
@@ -119,6 +124,22 @@ export function TitlesComeFrom({
       setDraft(null);
     }
   };
+  const folderBrowser = useFolderSourceBrowser({
+    active: editing && browsing,
+    onClose: () => setBrowsing(false),
+    onSave: async (path) => {
+      if (
+        !pending.includes(path) &&
+        !registry.data?.some(
+          (source) =>
+            source.group === "folder" && draft?.includes(source.id) && source.name === path,
+        )
+      ) {
+        setPending([...pending, path]);
+      }
+    },
+  });
+
   if (library.source === "collection")
     return <SettingsSection title={t("Titles come from")}>{children}</SettingsSection>;
   return (
@@ -175,11 +196,15 @@ export function TitlesComeFrom({
                     (id === "tmdb-movies" || id === "tmdb-tv"
                       ? "/services/tmdb"
                       : "/services/overview"));
+              const rowLabel = source
+                ? sourceLabel(source)
+                : library.pluginName || t("Unavailable");
+              const manageLabel =
+                pluginHref && source
+                  ? t("Manage {app}", { app: source.owner })
+                  : t("Manage in Integrations");
               return (
-                <li
-                  key={id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
-                >
+                <li key={id} className="flex items-center justify-between gap-3 px-5 py-3">
                   <div className="flex min-w-0 flex-1 items-start gap-3">
                     <span className="mt-0.5 shrink-0">
                       {source ? (
@@ -188,10 +213,8 @@ export function TitlesComeFrom({
                         <LibrarySourceIcon library={library} />
                       )}
                     </span>
-                    <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
-                      <p className="font-medium">
-                        {source ? sourceLabel(source) : library.pluginName || t("Unavailable")}
-                      </p>
+                    <div className="min-w-0 space-y-0.5 [overflow-wrap:break-word]">
+                      <p className="font-medium">{rowLabel}</p>
                       {source?.lastError ? (
                         <p className="text-sm text-danger">
                           {id === "tvdb"
@@ -211,44 +234,90 @@ export function TitlesComeFrom({
                       ) : null}
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {isArr || source?.parameters ? (
+                  <Popover
+                    open={menuKey === id}
+                    onOpenChange={(open) => setMenuKey(open ? id : null)}
+                    align="end"
+                    className="w-56 p-1"
+                    trigger={
                       <Button
                         size="sm"
-                        variant="outline"
-                        disabled={syncing || running}
-                        onClick={() => void sync()}
+                        variant="ghost"
+                        aria-label={t("More actions")}
+                        aria-haspopup="menu"
+                        aria-expanded={menuKey === id}
+                        onClick={() => setMenuKey(menuKey === id ? null : id)}
                       >
-                        {syncing || running ? t("Syncing…") : t("Sync now")}
+                        <Ellipsis size={18} />
                       </Button>
-                    ) : null}
-                    <Link
-                      className={buttonVariants({ variant: "outline", size: "sm" })}
-                      to={manageHref}
-                    >
-                      {pluginHref && source
-                        ? t("Manage {app}", { app: source.owner })
-                        : t("Manage in Integrations")}
-                    </Link>
-                  </div>
+                    }
+                  >
+                    <div role="menu" aria-label={rowLabel}>
+                      {isArr || source?.parameters ? (
+                        <MenuItem
+                          icon={<RefreshCw size={14} />}
+                          label={syncing || running ? t("Syncing…") : t("Sync now")}
+                          disabled={syncing || running}
+                          onClick={() => {
+                            setMenuKey(null);
+                            void sync();
+                          }}
+                        />
+                      ) : null}
+                      <MenuItem
+                        icon={<ExternalLink size={14} />}
+                        label={manageLabel}
+                        onClick={() => {
+                          setMenuKey(null);
+                          navigate(manageHref);
+                        }}
+                      />
+                    </div>
+                  </Popover>
                 </li>
               );
             })}
-          {folders.map((path) => (
-            <li key={path} className="flex items-center justify-between gap-3 px-5 py-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <Folder size={18} className="shrink-0" aria-hidden />
-                <span className="break-all font-medium">{path}</span>
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => onFolderPaths?.(folders.filter((value) => value !== path))}
-              >
-                {t("Remove")}
-              </Button>
-            </li>
-          ))}
+          {folders.map((path) => {
+            const pendingKey = `pending:${path}`;
+            return (
+              <li key={path} className="flex items-center justify-between gap-3 px-5 py-3">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <Folder size={18} className="shrink-0" aria-hidden />
+                  <BreakablePath path={path} className="font-medium" />
+                </div>
+                <Popover
+                  open={menuKey === pendingKey}
+                  onOpenChange={(open) => setMenuKey(open ? pendingKey : null)}
+                  align="end"
+                  className="w-44 p-1"
+                  trigger={
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("More actions")}
+                      aria-haspopup="menu"
+                      aria-expanded={menuKey === pendingKey}
+                      onClick={() => setMenuKey(menuKey === pendingKey ? null : pendingKey)}
+                    >
+                      <Ellipsis size={18} />
+                    </Button>
+                  }
+                >
+                  <div role="menu" aria-label={path}>
+                    <MenuItem
+                      icon={<Trash2 size={14} />}
+                      label={t("Remove")}
+                      danger
+                      onClick={() => {
+                        setMenuKey(null);
+                        onFolderPaths?.(folders.filter((value) => value !== path));
+                      }}
+                    />
+                  </div>
+                </Popover>
+              </li>
+            );
+          })}
         </FolderSourceRows>
         {children}
       </SettingsSection>
@@ -259,41 +328,33 @@ export function TitlesComeFrom({
           title={t("Titles come from")}
           size="lg"
           footer={
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={close}>
-                {t("Cancel")}
-              </Button>
-              <Button
-                disabled={
-                  browsing ||
-                  (!draft.length && !pending.length) ||
-                  draft.some((id) => edited[id] && !isSourceComplete(edited[id]))
-                }
-                onClick={() => void save()}
-              >
-                {t("Apply")}
-              </Button>
-            </div>
+            browsing ? (
+              <FolderSourceBrowserFooter
+                browser={folderBrowser}
+                submitLabel={t("Add folder")}
+                onBack={() => setBrowsing(false)}
+                onCancel={close}
+              />
+            ) : (
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={close}>
+                  {t("Cancel")}
+                </Button>
+                <Button
+                  disabled={
+                    (!draft.length && !pending.length) ||
+                    draft.some((id) => edited[id] && !isSourceComplete(edited[id]))
+                  }
+                  onClick={() => void save()}
+                >
+                  {t("Apply")}
+                </Button>
+              </div>
+            )
           }
         >
           {browsing ? (
-            <FolderSourceBrowser
-              submitLabel={t("Add folder")}
-              onClose={() => setBrowsing(false)}
-              onSave={async (path) => {
-                if (
-                  !pending.includes(path) &&
-                  !registry.data?.some(
-                    (source) =>
-                      source.group === "folder" &&
-                      draft.includes(source.id) &&
-                      source.name === path,
-                  )
-                ) {
-                  setPending([...pending, path]);
-                }
-              }}
-            />
+            <FolderSourceBrowserBody browser={folderBrowser} />
           ) : (
             <LibrarySourcePicker search={search} onSearch={setSearch}>
               {canHaveFolders && t("Folder on this server").toLocaleLowerCase().includes(query) ? (
@@ -310,7 +371,7 @@ export function TitlesComeFrom({
                   <LibrarySourceRow
                     key={path}
                     icon={<Folder size={18} />}
-                    title={path}
+                    title={<BreakablePath path={path} />}
                     description=""
                     current
                     onClick={() => setPending(pending.filter((item) => item !== path))}
@@ -325,7 +386,7 @@ export function TitlesComeFrom({
                     <LibrarySourceRow
                       key={id}
                       icon={<Folder size={18} />}
-                      title={path}
+                      title={<BreakablePath path={path} />}
                       description=""
                       current
                       disabled

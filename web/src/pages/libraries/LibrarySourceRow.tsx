@@ -11,13 +11,11 @@ export function LibrarySourceRow({
   icon,
   title,
   description,
-  singleLine,
   ...control
 }: {
   icon: ReactNode;
-  title: string;
+  title: ReactNode;
   description: string;
-  singleLine?: boolean;
 } & (
   | { to: string; onClick: () => void }
   | { onClick: () => void; disabled?: boolean; current?: boolean }
@@ -31,7 +29,7 @@ export function LibrarySourceRow({
       disabled ? "opacity-50" : "cursor-pointer hover:bg-surface-hover"
     } ${current ? "border-primary bg-surface-hover" : "border-border"}`,
     "aria-labelledby": titleId,
-    "aria-describedby": descriptionId,
+    "aria-describedby": description ? descriptionId : undefined,
     onClick: control.onClick,
   };
   const content = (
@@ -40,15 +38,14 @@ export function LibrarySourceRow({
         {icon}
       </span>
       <span className="min-w-0 flex-1">
-        <span id={titleId} className={`block font-medium ${singleLine ? "truncate" : ""}`}>
+        <span id={titleId} className="block break-words font-medium">
           {title}
         </span>
-        <span
-          id={descriptionId}
-          className={`block text-sm text-fg-muted ${singleLine ? "truncate" : ""}`}
-        >
-          {description}
-        </span>
+        {description ? (
+          <span id={descriptionId} className="block break-words text-sm text-fg-muted">
+            {description}
+          </span>
+        ) : null}
       </span>
       {current ? (
         <Check size={16} className="shrink-0 text-primary" aria-hidden />

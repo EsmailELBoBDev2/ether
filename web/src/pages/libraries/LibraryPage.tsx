@@ -140,7 +140,7 @@ function LibraryRulesTab({
   );
 }
 
-/** One library: Browse · Rules · Tabs · Settings. */
+/** One library: Browse · Home videos (when folder sources) · Rules · Tabs · Settings. */
 export function LibraryPage() {
   return (
     <SettingsViewProvider>
@@ -154,7 +154,6 @@ function LibraryPageBody() {
   const navigate = useNavigate();
   const { health, refreshDashboard } = useApp();
   const [params, setParams] = useSearchParams();
-  const [showHomeVideos, setShowHomeVideos] = useState(false);
   const [syncBusy, setSyncBusy] = useState<"keep" | "force" | "sync" | "full" | null>(null);
   const id = Number(rawId);
   const { locale } = useLocale();
@@ -203,13 +202,15 @@ function LibraryPageBody() {
   const viewingFolderStatus = localLibraryId !== undefined && rawTab === "settings";
   useInterval(localRoots.reloadIfIdle, viewingFolderStatus ? 1500 : null);
   const activeTabLabel =
-    rawTab === "rules"
-      ? t("Rules")
-      : rawTab === "tabs" && !lib?.presentations.adapterOnly
-        ? t("Tabs")
-        : rawTab === "settings"
-          ? t("Settings")
-          : null;
+    rawTab === "home-videos" && !homeVideos && hasFolderSources
+      ? t("Home videos")
+      : rawTab === "rules"
+        ? t("Rules")
+        : rawTab === "tabs" && !lib?.presentations.adapterOnly
+          ? t("Tabs")
+          : rawTab === "settings"
+            ? t("Settings")
+            : null;
   usePageTitle(lib ? [t("Libraries"), lib.name, activeTabLabel] : null);
   const catalogHealth = health.find((h) => h.id === "catalog");
   const pluginRunning = Boolean(lib?.source === "plugin" && lib.sync?.running);
@@ -284,6 +285,7 @@ function LibraryPageBody() {
 
   const tabs = [
     { key: "browse", label: t("Browse") },
+    ...(!homeVideos && hasFolderSources ? [{ key: "home-videos", label: t("Home videos") }] : []),
     { key: "rules", label: t("Rules") },
     ...(!lib.presentations.adapterOnly ? [{ key: "tabs", label: t("Tabs") }] : []),
     { key: "settings", label: t("Settings") },
@@ -343,19 +345,10 @@ function LibraryPageBody() {
       >
         <div className="flex min-h-0 flex-1 flex-col">
           <PageContainer key={tab} className="space-y-6">
-            {tab === "browse" && !homeVideos && hasFolderSources ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setShowHomeVideos(!showHomeVideos)}
-              >
-                {showHomeVideos ? t("Browse") : t("Home videos")}
-              </Button>
-            ) : null}
-            {tab === "browse" ? (
-              homeVideos || showHomeVideos ? (
-                <LocalHomeVideosTab libraryId={lib.id} />
-              ) : lib.pluginId && lib.kindKey ? (
+            {tab === "home-videos" || (tab === "browse" && homeVideos) ? (
+              <LocalHomeVideosTab libraryId={lib.id} />
+            ) : tab === "browse" ? (
+              lib.pluginId && lib.kindKey ? (
                 <PluginBrowse
                   embedded
                   key={lib.id}

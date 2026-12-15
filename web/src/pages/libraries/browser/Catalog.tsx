@@ -1,11 +1,13 @@
 import { SubtabNav } from "../../../components/layout";
-import { Button, EmptyState, Popover, toast } from "@braedonsaunders/appkit-ui";
+import { Button, EmptyState, Popover, Select, toast } from "@braedonsaunders/appkit-ui";
 import {
   ArrowRight,
   ChevronDown,
+  Ellipsis,
   FolderPlus,
   LayoutGrid,
   List,
+  ListChecks,
   ListMinus,
   LoaderCircle,
   Plus,
@@ -562,6 +564,11 @@ export function CatalogBrowser({
   };
   const libraryToolbar = !!libraryScope?.id;
   const [selectionToolbar, setSelectionToolbar] = useState<HTMLDivElement | null>(null);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const selectionControlRef = useRef<{
+    selectLoaded: () => void;
+    enterSelectionMode: () => void;
+  } | null>(null);
   const reverseSortLabel = t("Reverse sort direction");
   const reverseSecondarySortLabel = t("Reverse secondary sort");
   const viewTools = (
@@ -639,13 +646,15 @@ export function CatalogBrowser({
       )}
       {!collection && !aiActive ? (
         <>
-          <ToolbarPicker
-            className="catalog-sort-picker"
-            ariaLabel={t("Secondary sort")}
-            value={params.get("secondarySort") || ""}
-            onChange={(v) => update("secondarySort", v)}
-            options={[{ value: "", label: t("Then by…") }, ...SORTS]}
-          />
+          {!libraryToolbar ? (
+            <ToolbarPicker
+              className="catalog-sort-picker"
+              ariaLabel={t("Secondary sort")}
+              value={params.get("secondarySort") || ""}
+              onChange={(v) => update("secondarySort", v)}
+              options={[{ value: "", label: t("Then by…") }, ...SORTS]}
+            />
+          ) : null}
           <CatalogToolbarTooltip label={reverseSortLabel}>
             <Button
               size="sm"
@@ -657,7 +666,7 @@ export function CatalogBrowser({
               <ArrowRight size={14} className={desc ? "rotate-90" : "-rotate-90"} aria-hidden />
             </Button>
           </CatalogToolbarTooltip>
-          {secondarySort ? (
+          {!libraryToolbar && secondarySort ? (
             <CatalogToolbarTooltip label={reverseSecondarySortLabel}>
               <Button
                 size="sm"
@@ -675,6 +684,86 @@ export function CatalogBrowser({
             </CatalogToolbarTooltip>
           ) : null}
         </>
+      ) : null}
+      {libraryToolbar && ((!collection && !aiActive) || items.length > 0) ? (
+        <Popover
+          open={moreToolsOpen}
+          onOpenChange={setMoreToolsOpen}
+          align="end"
+          side="bottom"
+          className="w-64 p-3"
+          trigger={
+            <CatalogToolbarTooltip label={t("More options")}>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="catalog-toolbar-icon"
+                aria-label={t("More options")}
+                aria-haspopup="dialog"
+                aria-expanded={moreToolsOpen}
+                onClick={() => setMoreToolsOpen((open) => !open)}
+              >
+                <Ellipsis size={16} aria-hidden />
+              </Button>
+            </CatalogToolbarTooltip>
+          }
+        >
+          <div className="space-y-3">
+            {!collection && !aiActive ? (
+              <div className="space-y-2">
+                <label className="grid gap-1 text-xs font-medium text-fg-muted">
+                  <span>{t("Then by…")}</span>
+                  <Select
+                    sheetTitle={t("Secondary sort")}
+                    aria-label={t("Secondary sort")}
+                    value={params.get("secondarySort") || ""}
+                    onChange={(event) => update("secondarySort", event.target.value)}
+                  >
+                    <option value="">{t("None")}</option>
+                    {SORTS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </Select>
+                </label>
+                {secondarySort ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full justify-start"
+                    onClick={() => update("secondaryDesc", secondaryDesc ? "0" : "1")}
+                  >
+                    <ArrowRight
+                      size={14}
+                      className={secondaryDesc ? "rotate-90" : "-rotate-90"}
+                      aria-hidden
+                    />
+                    {reverseSecondarySortLabel}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {!collection && !aiActive && items.length > 0 ? (
+              <div role="separator" className="border-t border-border" />
+            ) : null}
+            {items.length > 0 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="w-full justify-start"
+                onClick={() => {
+                  setMoreToolsOpen(false);
+                  if (list) selectionControlRef.current?.enterSelectionMode();
+                  else selectionControlRef.current?.selectLoaded();
+                }}
+              >
+                <ListChecks size={14} aria-hidden />
+                {list ? t("Select") : t("Select loaded titles")}
+              </Button>
+            ) : null}
+          </div>
+        </Popover>
       ) : null}
     </div>
   );
@@ -906,6 +995,8 @@ export function CatalogBrowser({
               onInspect={(key) => update("title", key)}
               renderAction={libraryToolbar && list ? undefined : watchButton}
               toolbarTarget={selectionToolbar}
+              hideIdleSelect={libraryToolbar}
+              selectionControlRef={selectionControlRef}
               onVisibleKeys={setVisibleKeys}
               onBulkWatchlist={addBulkWatchlist}
               renderSelectionAction={

@@ -52,14 +52,20 @@ func (g *Group) Enter(parent context.Context) (context.Context, func(), bool) {
 // Idle reports the drain signal of currently active jobs.
 func (g *Group) Idle() <-chan struct{} { return g.work.Idle() }
 
-func (g *Group) Close() {
+// Stop closes admission, cancels the group and returns its drain signal.
+// The signal is nil if no jobs remain.
+func (g *Group) Stop() <-chan struct{} {
 	g.mu.Lock()
 	g.closed = true
 	if g.cancel != nil {
 		g.cancel()
 	}
 	g.mu.Unlock()
-	if idle := g.Idle(); idle != nil {
+	return g.Idle()
+}
+
+func (g *Group) Close() {
+	if idle := g.Stop(); idle != nil {
 		<-idle
 	}
 }

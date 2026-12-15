@@ -191,7 +191,8 @@ type App struct {
 
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
-	background       appWork
+	background       appWork // finite work observed by quiesce
+	workers          appWork // periodic workers and cluster maintenance, joined at Close
 	proxyAuth        *admin.ProxyAuth
 	adminRoutes      *admin.Handler
 	deployment       *deploymentRuntime
@@ -1421,7 +1422,14 @@ func (a *App) housekeeping(ctx context.Context) {
 // Close releases every component in reverse order of construction.
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
-		a.background.Close()
+		backgroundIdle := a.background.Stop()
+		workersIdle := a.workers.Stop()
+		if backgroundIdle != nil {
+			<-backgroundIdle
+		}
+		if workersIdle != nil {
+			<-workersIdle
+		}
 		if a.streamRT != nil {
 			a.streamRT.closeDashboard()
 		}

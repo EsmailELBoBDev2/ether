@@ -153,13 +153,15 @@ func (c *Catalog) InvalidateConsoleReleaseEvidence(ctx context.Context, id strin
 }
 
 func (c *Catalog) consoleAvailabilityConditions(f core.Filter) ([]string, []any) {
+	return consoleAvailabilityConditionsAt(f, c.evidencePolicy(), c.now().Unix())
+}
+
+func consoleAvailabilityConditionsAt(f core.Filter, policy string, now int64) ([]string, []any) {
 	if f.Playable == "" && f.DebridCached == "" && len(f.Qualities) == 0 && len(f.EvidenceResolutions) == 0 && len(f.EvidenceHDR) == 0 && len(f.EvidenceAudioLanguages) == 0 {
 		return nil, nil
 	}
 	var conds []string
 	var args []any
-	now := c.now().Unix()
-	policy := c.evidencePolicy()
 	if f.Playable == "no" || f.DebridCached == "no" {
 		return []string{"1=0"}, nil
 	}

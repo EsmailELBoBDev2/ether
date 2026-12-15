@@ -73,11 +73,15 @@ func rowSnapshotContext(ctx context.Context, situation core.HomeSituation) conte
 }
 
 func (a *App) velaHomeRowsRevision(ctx context.Context, viewer *core.User) string {
+	return a.homeRowsRevision(ctx, viewer, "vela")
+}
+
+func (a *App) homeRowsRevision(ctx context.Context, viewer *core.User, protocol core.Protocol) string {
 	rev := ""
 	if a.availability != nil {
 		rev = a.availability.HomeRowsRevision(ctx, a.homeAvailabilityWindows(ctx, viewer))
 	}
-	if a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
+	if protocol == "vela" && a.livetv != nil && a.cfg.Read().LiveTV.AppsOffered() {
 		rev += "." + a.livetv.HomeOnNowRevision(core.WithLiveApp(ctx, "vela"), viewer)
 	}
 	return rev

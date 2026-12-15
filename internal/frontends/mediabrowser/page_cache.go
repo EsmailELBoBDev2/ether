@@ -25,11 +25,12 @@ const browseCacheMaxBody = 1 << 20
 const cachedDetailWarmLimit = 5 * time.Second
 
 type cachedBody struct {
-	code  int
-	ctype string
-	body  []byte
-	at    time.Time
-	until time.Time
+	code   int
+	ctype  string
+	body   []byte
+	at     time.Time
+	until  time.Time
+	checks responseexpiry.Checks
 
 	// warm is the play warm-up the handler started for this page; a cached
 	// copy starts it again (zero Item when the handler did not).
@@ -95,7 +96,7 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 			return
 		}
 		key := browseCacheKey(host.PageFreshness(), r)
-		if body, ok := c.get(key, host.BrowseClock()); ok {
+		if body, ok := c.get(key, host.BrowseClock()); ok && body.checks.Valid(r.Context()) {
 			if body.warm.item != 0 && warm != nil {
 				warm(r, body.warm)
 			}
@@ -118,8 +119,9 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 			return
 		}
 		until, err := expiry.Resolve(ctx)
-		if err == nil && responseexpiry.Valid(until, host.BrowseClock()) {
-			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, warm: warmed})
+		checks := expiry.Checks()
+		if err == nil && responseexpiry.Valid(until, host.BrowseClock()) && checks.Valid(ctx) {
+			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, checks: checks, warm: warmed})
 		}
 	})
 }

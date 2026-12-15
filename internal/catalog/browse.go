@@ -124,11 +124,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	cfg, nowTS := c.config(), c.now().Unix()
-	evidenceKey, err := c.browseEvidenceExpiry(ctx, q.Filter, cfg, nowTS)
+	evidenceKey, err := c.browseEvidenceRevision(ctx, q.Filter, nowTS)
 	if err != nil {
 		return core.Page{}, err
 	}
-	ckey := c.browseCountKey(q.Filter) + responseexpiry.Partition(ctx) + evidenceKey
+	ckey := c.evidencePolicy() + c.consoleGateKey(q.Filter) + "|" + browseFilterKey(c.policyKeyFilter(q.Filter)) + responseexpiry.Partition(ctx) + evidenceKey
 	if labelEpoch != 0 {
 		ckey += "|labels:" + strconv.FormatInt(labelEpoch, 10)
 	}

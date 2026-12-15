@@ -367,10 +367,11 @@ type Catalog struct {
 	plannerStatsRows atomic.Uint64
 	// frozenMinute drops the wall-clock minute from cache keys
 	// (FreezeCacheMinute).
-	frozenMinute atomic.Bool
-	cacheMu      sync.RWMutex
-	titleCache   map[core.RatingKey]cachedStoredTitle
-	titleSeq     uint64 // monotonic insertion counter under cacheMu
+	frozenMinute   atomic.Bool
+	cacheMu        sync.RWMutex
+	browseEvidence *lru.Cache[string, *browseEvidenceScope]
+	titleCache     map[core.RatingKey]cachedStoredTitle
+	titleSeq       uint64 // monotonic insertion counter under cacheMu
 	// exportCache holds the latest export pages' titles for the viewer
 	// that read them (queryListRows), so the page's image signer, which
 	// reads the same titles right after, does not read them again; and the

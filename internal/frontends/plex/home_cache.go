@@ -87,6 +87,7 @@ type homeEntry struct {
 	size        int64
 	builtAt     time.Time
 	until       time.Time
+	checks      responseexpiry.Checks
 	usedAt      time.Time
 	outcome     homeOutcome
 	generation  uint64
@@ -147,7 +148,14 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	now := time.Now()
 	c.mu.Lock()
 	e := c.entries[key]
-	if e != nil && e.hard.matches(hard, e.pluginItems) && responseexpiry.Valid(e.until, s.now()) {
+	valid := e != nil && e.hard.matches(hard, e.pluginItems) && responseexpiry.Valid(e.until, s.now())
+	if valid && len(e.checks) != 0 {
+		c.mu.Unlock()
+		valid = e.checks.Valid(ctx)
+		c.mu.Lock()
+		valid = valid && c.entries[key] == e && responseexpiry.Valid(e.until, s.now())
+	}
+	if valid {
 		age := now.Sub(e.builtAt)
 		refreshing := e.flight != nil && e.flight.hard == hard
 		if age < homeMaxStale || refreshing {
@@ -189,7 +197,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 	}
 	tmpl, prc := detachedTemplate(r, pr)
 	e, err = s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, build: build, tmpl: tmpl, pr: prc, until: expiry.Until()})
+		generation: generation, build: build, tmpl: tmpl, pr: prc, until: expiry.Until(), checks: expiry.Checks()})
 	if err != nil {
 		s.log.Error("encode response", "path", r.URL.Path, "err", err)
 		writeHTTPError(w, http.StatusInternalServerError)
@@ -380,12 +388,12 @@ func (s homeStamp) matches(other homeStamp, pluginItems bool) bool {
 func (s *Server) homeStamps(pr *Request, rev frontend.HomeRevision) (homeStamp, string) {
 	restricted := s.viewerRestricted(pr.User)
 	userJSON, _ := json.Marshal(pr.User)
-	var layout, config, catalog, libs, kindSync uint64
+	var layout, config, catalog, libs, kindSync, availability uint64
 	if fn := s.getHost().PageFreshness; fn != nil {
 		f := fn()
-		layout, config, catalog, libs, kindSync = f.Layout, f.Config, f.Catalog, f.Libraries, f.KindSync
+		layout, config, catalog, libs, kindSync, availability = f.Layout, f.Config, f.Catalog, f.Libraries, f.KindSync, f.Availability
 	}
-	hard := rev.Viewer + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON)
+	hard := rev.Viewer + "|" + strconv.FormatUint(availability, 36) + "|" + strconv.FormatUint(layout, 36) + "|" + strconv.FormatUint(config, 36) + "|" + strconv.FormatUint(libs, 36) + "|" + strconv.FormatBool(restricted) + "|" + strconv.FormatBool(pr.User.Delegated) + "|" + string(userJSON)
 	soft := strconv.FormatUint(catalog, 36)
 	if restricted {
 		hard += "|" + strconv.FormatInt(rev.Policy, 36)
@@ -405,7 +413,7 @@ func detachedTemplate(r *http.Request, pr *Request) (*http.Request, Request) {
 }
 
 func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
-	if e.outcome == homeFailed || !responseexpiry.Valid(e.until, s.now()) {
+	if e.outcome == homeFailed || !responseexpiry.Valid(e.until, s.now()) || !e.checks.Valid(ctx) {
 		return
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048
@@ -432,7 +440,7 @@ func (s *Server) storeHome(ctx context.Context, e *homeEntry) {
 			return
 		}
 		if e.outcome == homeProvisional && old.outcome < homeProvisional && old.hard.matches(e.hard, old.pluginItems) &&
-			responseexpiry.Valid(old.until, s.now()) {
+			len(old.checks) == 0 && responseexpiry.Valid(old.until, s.now()) {
 			return
 		}
 		c.bytes -= old.size
@@ -547,7 +555,7 @@ func (s *Server) refreshHome(key string) {
 		return
 	}
 	entry, err := s.prepareHomeEntry(r, b, homeEntry{key: key, route: route, hard: hard, soft: soft,
-		generation: generation, build: build, flight: flight, until: expiry.Until()})
+		generation: generation, build: build, flight: flight, until: expiry.Until(), checks: expiry.Checks()})
 	if err == nil {
 		s.collectHomeEntryFacts(r, b, entry)
 		s.storeHome(ctx, entry)

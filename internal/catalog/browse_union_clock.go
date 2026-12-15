@@ -4,13 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/lru"
 )
 
@@ -59,7 +57,7 @@ func titleUnionGateOffsets(f core.Filter, now int64) core.Filter {
 }
 
 func (c *Catalog) titleUnionFilterKey(f core.Filter, now int64) string {
-	policy := c.consoleAvailabilityCacheKey(f)
+	policy := c.evidencePolicy() + c.consoleGateKey(f)
 	if hasConsoleGate(f) {
 		if provider := c.consoleGateFilter.Load(); provider != nil {
 			gate := titleUnionGateOffsets((*provider)(), now)
@@ -101,9 +99,6 @@ func (c *Catalog) titleUnionClock(ctx context.Context, filters []core.Filter, cf
 			if provider := c.consoleGateFilter.Load(); provider != nil {
 				c.addAvailabilityBoundaries(&clock.membership, (*provider)(), movie, show, ts)
 			}
-		}
-		if err := c.addBrowseEvidenceBoundaries(&clock.membership, c.viewerPaging(ctx, f), cfg, ts); err != nil {
-			return titleUnionClock{}, err
 		}
 	}
 	if hasMovies {
@@ -186,25 +181,6 @@ func (c *Catalog) addBrowseEvidenceBoundaries(b *titleUnionBoundaries, f core.Fi
 		}
 	}
 	return nil
-}
-
-func (c *Catalog) browseEvidenceExpiry(ctx context.Context, f core.Filter, cfg config.Catalog, now int64) (string, error) {
-	if responseexpiry.From(ctx) == nil {
-		return "", nil
-	}
-	var b titleUnionBoundaries
-	if err := c.addBrowseEvidenceBoundaries(&b, f, cfg, now); err != nil {
-		return "", err
-	}
-	if len(b.parts) == 0 {
-		return "", nil
-	}
-	until, err := c.readBrowseBoundaries(ctx, b)
-	if err != nil {
-		return "", err
-	}
-	noteTitleUnionExpiry(ctx, until)
-	return "|evidence-until:" + strconv.FormatInt(until, 10), nil
 }
 
 func (b *titleUnionBoundaries) releases(typ string, now, lag int64) {

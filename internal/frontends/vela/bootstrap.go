@@ -32,6 +32,7 @@ type bootstrapEntry struct {
 	freshness frontend.PageFreshness
 	expires   time.Time
 	until     time.Time
+	checks    responseexpiry.Checks
 	payload   json.RawMessage
 	rows      []frontend.RowViewPageRequest
 	previous  *bootstrapEntry
@@ -180,7 +181,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				// The wire cache can outlive a replaced snapshot even when the
 				// viewer revision and grant deadlines still match.
 				err := i.validateBootstrapRows(r.Context(), entry.rows, entry.expires)
-				if err == nil && i.bootstrapEntryLive(entry) {
+				if err == nil && i.bootstrapEntryLive(entry) && entry.checks.Valid(r.Context()) {
 					varyLanguage(w)
 					cacheWithRevision(w, r, entry.payload, before.Viewer)
 					return
@@ -195,6 +196,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				delete(i.bootstraps, scope)
+				refresh = true
 			}
 			// Preserve the last complete visit through a replacement attempt.
 			// Only layout and listing changes can fall back. All access and
@@ -271,8 +273,8 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			buildErr = i.validateBootstrapRows(finalCtx, lease.rows, lease.expires)
 			refreshRows = retryBootstrap(buildErr)
 		}
-		until := expiry.Until()
-		if buildErr == nil && temporalCacheable && !responseexpiry.Valid(until, i.host.BrowseClock()) {
+		until, checks := expiry.Until(), expiry.Checks()
+		if buildErr == nil && temporalCacheable && (!responseexpiry.Valid(until, i.host.BrowseClock()) || !checks.Valid(finalCtx)) {
 			buildErr = frontend.ErrRowViewStale
 			refreshRows = true
 		}
@@ -288,6 +290,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 				pending.payload = payload
 				pending.expires = lease.expires
 				pending.until = until
+				pending.checks = checks
 				pending.rows = lease.rows
 			} else if retryBootstrap(buildErr) && fallback != nil && i.bootstrapEntryLive(fallback) {
 				i.bootstraps[scope] = fallback
@@ -299,7 +302,7 @@ func (i *instance) bootstrap(w http.ResponseWriter, r *http.Request) {
 			i.bootstrapMu.Unlock()
 		}
 		if retryBootstrap(buildErr) {
-			if attempt+1 == bootstrapAttempts && fallback != nil && i.bootstrapEntryLive(fallback) &&
+			if attempt+1 == bootstrapAttempts && fallback != nil && i.bootstrapEntryLive(fallback) && fallback.checks.Valid(finalCtx) &&
 				i.validateBootstrapRows(finalCtx, fallback.rows, fallback.expires) == nil {
 				ctx := frontend.WithFreshRequestMemo(reqmemo.With(request.Context()))
 				currentViewer, currentToken, authErr := i.viewer(request.WithContext(ctx))
@@ -342,6 +345,9 @@ func (e *bootstrapEntry) bytes() int {
 }
 
 func sameBootstrapAccess(a, b frontend.PageFreshness) bool {
+	if a.Availability != b.Availability {
+		return false
+	}
 	a.Layout, b.Layout = 0, 0
 	return a == b
 }
@@ -369,5 +375,5 @@ func (i *instance) bootstrapFreshness() frontend.PageFreshness {
 		return frontend.PageFreshness{}
 	}
 	f := i.host.PageFreshness()
-	return frontend.PageFreshness{Config: f.Config, Layout: f.Layout, Grants: f.Grants, Accounts: f.Accounts, Safety: f.Safety, Libraries: f.Libraries, Images: f.Images, Screens: f.Screens}
+	return frontend.PageFreshness{Availability: f.Availability, Config: f.Config, Layout: f.Layout, Grants: f.Grants, Accounts: f.Accounts, Safety: f.Safety, Libraries: f.Libraries, Images: f.Images, Screens: f.Screens}
 }

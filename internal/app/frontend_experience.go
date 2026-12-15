@@ -838,11 +838,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 					now = clock()
 				}
 				revision.Viewer += "." + a.personalize.PageListingRevision(u.ID, now)
-				if protocol == "vela" {
-					rows := a.velaHomeRowsRevision(ctx, u)
-					revision.Viewer += "." + rows
-					revision.Listing += "." + rows
-				}
+				rows := a.homeRowsRevision(ctx, u, protocol)
+				revision.Viewer += "." + rows
+				revision.Listing += "." + rows
 			}
 			return revision, err
 		}

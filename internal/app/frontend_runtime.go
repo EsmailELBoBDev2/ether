@@ -424,7 +424,13 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		}
 		pageFreshness := func() frontend.PageFreshness {
 			f := a.browseFreshness()
-			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.availability != nil {
+			if id == "jellyfin" || id == "emby" || id == "plex" || id == "vela" {
+				f.Catalog = a.catalog.ContentGeneration()
+				if a.availability != nil {
+					f.Availability = a.availability.PublishedVisibilityGeneration()
+				}
+			}
+			if (id == "xtream" || id == "webdav") && a.availability != nil {
 				f.Availability = a.availability.VisibilityGeneration()
 			}
 			if (id == "xtream" || id == "jellyfin" || id == "emby" || id == "webdav") && a.episodeorder != nil {

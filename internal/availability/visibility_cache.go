@@ -100,7 +100,16 @@ func (s *Service) clearVisibility() {
 }
 
 // InvalidateTitleMatches drops remembered visibility after bindings move.
-func (s *Service) InvalidateTitleMatches() { s.clearVisibility() }
+func (s *Service) InvalidateTitleMatches() { s.gateChanged() }
+
+// PublishedVisibilityGeneration tracks changes to the gate consumed by indexed
+// client pages. Legacy databases still use the observation-based matcher.
+func (s *Service) PublishedVisibilityGeneration() uint64 {
+	if s.hasGateTable {
+		return s.gateRev.Load()
+	}
+	return s.VisibilityGeneration()
+}
 
 // FilterDiscoveryCurrent bypasses node-local visibility and resolver memos for
 // one bounded policy preflight batch. It performs no provider lookup.

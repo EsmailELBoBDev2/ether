@@ -45,8 +45,12 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 			return core.Page{}, err
 		}
 		f = c.viewerPaging(ctx, f)
+		evidence, err := c.browseEvidenceRevision(ctx, f, now.Unix())
+		if err != nil {
+			return core.Page{}, err
+		}
 		if cache {
-			filterKeys = append(filterKeys, c.titleUnionFilterKey(f, now.Unix()))
+			filterKeys = append(filterKeys, c.titleUnionFilterKey(f, now.Unix())+evidence)
 		}
 		where, values, err := c.browseWhereTier(f, false, browseAllTiers, cfg, now.Unix())
 		if err != nil {

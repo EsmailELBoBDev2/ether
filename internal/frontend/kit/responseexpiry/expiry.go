@@ -21,6 +21,7 @@ type Expiry struct {
 	until         time.Time
 	scoped        bool
 	needsFallback bool
+	checks        Checks
 }
 
 func Track(ctx context.Context, probe func(context.Context) (time.Time, error)) (context.Context, *Expiry) {
@@ -119,4 +120,34 @@ func (e *Expiry) Until() time.Time {
 // Valid has no duration cap. Each response cache can apply its own TTL too.
 func Valid(until, now time.Time) bool {
 	return until.IsZero() || now.Before(until)
+}
+
+// Checks are membership dependencies of a cached response. They can renew a
+// deadline in place when a check extends evidence without changing membership.
+type Checks []func(context.Context) bool
+
+func (checks Checks) Valid(ctx context.Context) bool {
+	for _, check := range checks {
+		if !check(ctx) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Expiry) Checks() Checks {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append(Checks(nil), e.checks...)
+}
+
+func (e *Expiry) Depend(checks Checks) {
+	if e != nil && len(checks) != 0 {
+		e.mu.Lock()
+		e.checks = append(e.checks, checks...)
+		e.mu.Unlock()
+	}
 }

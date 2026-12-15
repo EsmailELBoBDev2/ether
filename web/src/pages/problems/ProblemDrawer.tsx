@@ -187,7 +187,8 @@ export function ProblemDrawer({
     await run(`fix:${fix.href}`, () => problemsApi.runFix(fix), t("Done"));
   };
 
-  const actionClass = "h-auto min-h-8 w-full justify-start whitespace-normal text-start";
+  const actionClass =
+    "h-auto min-h-8 w-full justify-start whitespace-normal text-start max-md:min-h-10";
   const actionLinkClass = cn(buttonVariants({ variant: "ghost", size: "sm" }), actionClass);
 
   const fixButton = (fix: ProblemFix) =>
@@ -250,7 +251,7 @@ export function ProblemDrawer({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-auto min-h-8 whitespace-normal"
+                    className="h-auto min-h-8 whitespace-normal max-md:min-h-10"
                     disabled={Boolean(busy)}
                     onClick={() => void mute(p)}
                   >
@@ -260,7 +261,7 @@ export function ProblemDrawer({
                 {p.status === "open" ? (
                   <Button
                     size="sm"
-                    className="h-auto min-h-8 whitespace-normal"
+                    className="h-auto min-h-8 whitespace-normal max-md:min-h-10"
                     disabled={Boolean(busy)}
                     onClick={() =>
                       void run(
@@ -278,7 +279,7 @@ export function ProblemDrawer({
                 ) : (
                   <Button
                     size="sm"
-                    className="h-auto min-h-8 whitespace-normal"
+                    className="h-auto min-h-8 whitespace-normal max-md:min-h-10"
                     disabled={Boolean(busy)}
                     onClick={() =>
                       void run("reopen", () => problemsApi.reopen(p.id), t("Reopened"))
@@ -301,7 +302,7 @@ export function ProblemDrawer({
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="size-8 shrink-0"
+                  className="size-8 shrink-0 max-md:size-10"
                   aria-label={t("More actions")}
                   aria-haspopup="dialog"
                   aria-expanded={actionsFor === p.id}
@@ -398,7 +399,7 @@ export function ProblemDrawer({
             <Block title={t("The error")}>
               <pre
                 aria-label={t("The error")}
-                className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-bg-subtle px-3.5 py-3 font-mono text-xs text-fg"
+                className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-bg-subtle px-3.5 py-3 font-mono text-xs text-fg md:max-h-48 md:overflow-auto"
               >
                 {p.error}
               </pre>
@@ -437,7 +438,7 @@ function Affected({ problem }: { problem: Problem }) {
   if (!viewers.length && !devices.length && !titles.length && !plays) return null;
   const row = (label: string, names: string[]) =>
     names.length ? (
-      <div className="grid grid-cols-[7rem_1fr] gap-3 py-1.5 text-sm">
+      <div className="grid grid-cols-1 gap-0.5 py-1.5 text-sm sm:grid-cols-[7rem_1fr] sm:gap-3">
         <dt className="text-fg-muted">{label}</dt>
         <dd className="min-w-0 break-words text-fg">{names.join(", ")}</dd>
       </div>
@@ -458,7 +459,7 @@ function Affected({ problem }: { problem: Problem }) {
           titles.map((x) => x.title),
         )}
         {plays ? (
-          <div className="grid grid-cols-[7rem_1fr] gap-3 py-1.5 text-sm">
+          <div className="grid grid-cols-1 gap-0.5 py-1.5 text-sm sm:grid-cols-[7rem_1fr] sm:gap-3">
             <dt className="text-fg-muted">{t("Plays")}</dt>
             <dd className="whitespace-nowrap text-fg">
               {tn(plays, "{count} Play", "{count} Plays")}
@@ -487,7 +488,7 @@ function Related({
             <button
               type="button"
               onClick={() => onOpen(r.id)}
-              className="flex w-full items-center gap-3 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="flex w-full items-center gap-3 py-2 text-left text-sm transition-colors hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-10"
             >
               <StatusDot level={severityLevel(r.severity)} />
               {r.ref ? (

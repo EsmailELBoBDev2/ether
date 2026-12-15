@@ -193,7 +193,7 @@ function formatSpanRange(start: number, end: number): string {
 
 function DetailRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[8.5rem_1fr] gap-3 py-2 text-sm">
+    <div className="grid grid-cols-1 gap-0.5 py-2 text-sm sm:grid-cols-[8.5rem_1fr] sm:gap-3">
       <dt className="text-fg-muted">{label}</dt>
       <dd className="min-w-0 break-words text-fg">{children}</dd>
     </div>
@@ -474,7 +474,7 @@ export function CacheReleaseDrawer({
               {ratingKey ? (
                 <Link
                   to={releaseTitleHref(String(ratingKey))}
-                  className="inline-block text-xs font-medium text-primary hover:underline"
+                  className="inline-block text-xs font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                 >
                   {t("Manage title releases")}
                 </Link>

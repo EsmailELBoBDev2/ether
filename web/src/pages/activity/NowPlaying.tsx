@@ -93,7 +93,7 @@ function ClusterDetails({ s }: { s: Stream }) {
       </dl>
       {s.cluster.recovery && (
         <Link
-          className="inline-flex items-center gap-2 text-sm text-primary underline"
+          className="inline-flex items-center gap-2 text-sm text-primary underline max-md:min-h-10"
           to={s.cluster.recovery}
         >
           {s.cluster.recovering && <Badge variant="warning">{t("Recovering")}</Badge>}
@@ -150,7 +150,7 @@ function StreamCard({
           />
         ) : null}
         <div className="absolute inset-0 -z-10 bg-gradient-to-t from-black/90 via-black/55 to-black/20" />
-        <div className="grid h-full grid-cols-[4.5rem_minmax(0,1fr)] grid-rows-[1fr_auto] items-end gap-x-3.5 gap-y-3 p-4 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-4">
+        <div className="grid h-full grid-cols-[4.5rem_minmax(0,1fr)] grid-rows-[1fr_auto] items-end gap-x-3 gap-y-3 p-3 sm:grid-cols-[5rem_minmax(0,1fr)] sm:gap-x-4 sm:p-4">
           <SessionArtwork
             s={s}
             poster={title?.poster}
@@ -230,7 +230,7 @@ function StreamCard({
         </div>
       </div>
       <div className="flex min-w-0 flex-col">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 p-4 sm:grid-cols-3">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 p-3.5 sm:grid-cols-3 sm:p-4">
           <Fact label={t("Viewer")}>
             <span className="inline-flex min-w-0 items-center gap-2">
               <span className="grid size-5 shrink-0 place-items-center rounded-full bg-primary-subtle text-[10px] font-semibold uppercase text-primary">
@@ -343,7 +343,7 @@ function StreamRow({
         className="absolute inset-y-0 left-0 -z-10 w-2/3 opacity-30 [mask-image:linear-gradient(to_right,black,transparent)]"
         imgClassName="size-full object-cover"
       />
-      <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-5 gap-y-3 p-4 sm:grid-cols-[3.5rem_minmax(0,1fr)_auto] lg:grid-cols-[3.5rem_minmax(9rem,1.7fr)_minmax(0,1.25fr)_minmax(0,1fr)_min(18%,13rem)_auto]">
+      <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-3 p-3 sm:grid-cols-[3.5rem_minmax(0,1fr)_auto] sm:gap-x-5 sm:p-4 lg:grid-cols-[3.5rem_minmax(9rem,1.7fr)_minmax(0,1.25fr)_minmax(0,1fr)_min(18%,13rem)_auto]">
         <SessionArtwork
           s={s}
           poster={title?.poster}
@@ -561,7 +561,7 @@ export function ProtocolFilter({
   return (
     <Select
       aria-label={t("Protocol")}
-      className="h-8 w-40 text-sm"
+      className="h-8 text-sm max-md:h-10 max-sm:min-w-0 max-sm:flex-1 sm:w-40"
       value={value}
       onChange={(event) => onChange(event.target.value)}
     >

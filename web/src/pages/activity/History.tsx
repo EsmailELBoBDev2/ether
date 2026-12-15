@@ -43,14 +43,17 @@ export function ViewingFilters({
     value.year && !years.includes(value.year) ? [...years, value.year].sort().reverse() : years;
   return (
     <div
-      className={cn("flex items-center gap-2", compact ? "shrink-0 flex-nowrap" : "flex-wrap")}
+      className={cn(
+        "flex items-center gap-2",
+        compact ? "w-full flex-wrap md:w-auto md:shrink-0 md:flex-nowrap" : "flex-wrap",
+      )}
       role="group"
       aria-label={t("Filters")}
     >
       {!value.year && (
         <Select
           aria-label={t("Period")}
-          className="h-8 w-40 text-sm"
+          className="h-8 text-sm max-md:h-10 max-sm:min-w-0 max-sm:flex-1 sm:w-40"
           value={value.days}
           onChange={(e) => onChange({ ...value, days: e.target.value })}
         >
@@ -63,7 +66,7 @@ export function ViewingFilters({
       )}
       <Select
         aria-label={t("Viewer")}
-        className="h-8 w-44 text-sm"
+        className="h-8 text-sm max-md:h-10 max-sm:min-w-0 max-sm:flex-1 sm:w-44"
         value={value.user}
         onChange={(e) => onChange({ ...value, user: e.target.value })}
       >
@@ -76,7 +79,7 @@ export function ViewingFilters({
       </Select>
       <Select
         aria-label={t("Year in review")}
-        className="h-8 w-40 text-sm"
+        className="h-8 text-sm max-md:h-10 max-sm:min-w-0 max-sm:flex-1 sm:w-40"
         value={value.year}
         onChange={(e) => onChange({ ...value, year: e.target.value })}
       >
@@ -221,6 +224,7 @@ export function PlayHistory({
             {
               key: "title",
               header: t("Title / viewer"),
+              mobileRole: "primary",
               sortValue: (p) => (isLivePlay(p) ? p.channelName || p.title : p.title),
               cell: (p) => {
                 if (isLivePlay(p)) {
@@ -267,6 +271,7 @@ export function PlayHistory({
             {
               key: "started",
               header: t("Started"),
+              mobileRole: "meta",
               sortValue: (p) => p.started,
               cell: (p) => (
                 <span className="whitespace-nowrap tabular-nums">
@@ -277,6 +282,7 @@ export function PlayHistory({
             {
               key: "device",
               header: t("Device"),
+              mobileRole: "meta",
               cell: (p) => (
                 <>
                   {p.device || p.platform || t("Unknown")}
@@ -294,6 +300,8 @@ export function PlayHistory({
                   {tc("playback start duration", "Start")}
                 </span>
               ),
+              mobileRole: "meta",
+              mobileLabel: tc("playback start duration", "Start"),
               align: "right",
               sortValue: (p) => p.startMs,
               cell: (p) => (
@@ -309,11 +317,12 @@ export function PlayHistory({
             {
               key: "duration",
               header: t("Viewing time"),
+              mobileRole: "meta",
               align: "right",
               sortValue: (p) => p.watchedMs,
               cell: (p) => formatViewingTime(p.watchedMs),
             },
-            { key: "status", header: t("Status"), cell: statusCell },
+            { key: "status", header: t("Status"), mobileRole: "badge", cell: statusCell },
           ]}
         />
       )}

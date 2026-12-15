@@ -23,6 +23,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { MoreOptions } from "../../components/ConfigSection";
 import { Drawer } from "../../components/Drawer";
+import { ResponsiveActions } from "../../components/ResponsiveActions";
 import { RestartButton } from "../../components/RestartDrawer";
 import { SaveBar, useDraft, useUnsavedGuard } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
@@ -509,32 +510,74 @@ function CachePage() {
       actions={
         <>
           {dirty && <Badge variant="warning">{t("Unsaved policy")}</Badge>}
-          <Badge variant="secondary">
-            {snap?.shared
-              ? snap.clustered
-                ? t("Shared cluster pool")
-                : t("NAS storage")
-              : t("This node")}
-          </Badge>
-          {tab === "artwork" ? (
-            <ArtworkClearMenu artwork={artwork} mediaBusy={busy !== null} onClearMedia={clearAll} />
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy !== null}
-              onClick={() => void clearAll()}
-            >
-              {t("Clear cache")}
-            </Button>
-          )}
-          {policyEditable ? (
-            <Button size="sm" onClick={() => setEditor("policy")}>
-              <Settings2 size={14} /> {t("Edit policy")}
-            </Button>
-          ) : (
-            <span className="text-xs text-fg-muted">{t("Fixed by operator policy")}</span>
-          )}
+          <ResponsiveActions
+            secondary={
+              <>
+                <Badge variant="secondary">
+                  {snap?.shared
+                    ? snap.clustered
+                      ? t("Shared cluster pool")
+                      : t("NAS storage")
+                    : t("This node")}
+                </Badge>
+                {tab === "artwork" ? (
+                  <ArtworkClearMenu
+                    artwork={artwork}
+                    mediaBusy={busy !== null}
+                    onClearMedia={clearAll}
+                  />
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy !== null}
+                    onClick={() => void clearAll()}
+                  >
+                    {t("Clear cache")}
+                  </Button>
+                )}
+              </>
+            }
+            menuItems={
+              tab === "artwork"
+                ? [
+                    {
+                      key: "clear-working-artwork",
+                      label: t("Working artwork"),
+                      disabled:
+                        busy !== null || artwork.busy || !artwork.storage.data?.workingBytes,
+                      onSelect: () => {
+                        if (window.confirm(t("Clear working artwork? Kept images will stay."))) {
+                          void artwork.change("/cache/artwork/clear-working", { method: "POST" });
+                        }
+                      },
+                    },
+                    {
+                      key: "clear-playback-cache",
+                      label: t("Playback cache"),
+                      disabled: busy !== null || artwork.busy,
+                      onSelect: () => void clearAll(),
+                    },
+                  ]
+                : [
+                    {
+                      key: "clear-cache",
+                      label: t("Clear cache"),
+                      disabled: busy !== null,
+                      onSelect: () => void clearAll(),
+                    },
+                  ]
+            }
+            primary={
+              policyEditable ? (
+                <Button size="sm" onClick={() => setEditor("policy")}>
+                  <Settings2 size={14} /> {t("Edit policy")}
+                </Button>
+              ) : (
+                <span className="text-xs text-fg-muted">{t("Fixed by operator policy")}</span>
+              )
+            }
+          />
         </>
       }
       status={
@@ -615,10 +658,10 @@ function CachePage() {
           className={cn(
             "app-scroll flex min-h-0 flex-1 flex-col",
             tab === "explorer" || tab === "library"
-              ? "overflow-hidden"
+              ? "lg:overflow-hidden"
               : tab === "overview"
-                ? "overflow-y-auto cockpit:overflow-hidden"
-                : "overflow-y-auto",
+                ? "lg:overflow-y-auto cockpit:overflow-hidden"
+                : "lg:overflow-y-auto",
           )}
         >
           {error && editor === null ? (
@@ -709,7 +752,7 @@ function CachePage() {
                   {policyEditable && (
                     <button
                       type="button"
-                      className="ml-auto rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      className="ml-auto rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-10"
                       onClick={() => {
                         setProfileChoice(null);
                         setEditor("profiles");
@@ -862,7 +905,7 @@ function CachePage() {
                         value={String(draft.playbackReadAheadMinutes ?? 5)}
                         onChange={(v) => patch({ playbackReadAheadMinutes: Number(v) })}
                         searchable={false}
-                        className="h-9 min-w-48 justify-between px-3"
+                        className="h-9 w-full justify-between px-3 sm:w-auto sm:min-w-48"
                         options={[...new Set([0, 2, 5, 10, draft.playbackReadAheadMinutes ?? 5])]
                           .sort((a, b) => a - b)
                           .map((minutes) => ({
@@ -1037,7 +1080,7 @@ function CachePage() {
                         value={draft.preloadContent || "mixed"}
                         onChange={(v) => patch({ preloadContent: v })}
                         searchable={false}
-                        className="h-9 min-w-48 justify-between px-3"
+                        className="h-9 w-full justify-between px-3 sm:w-auto sm:min-w-48"
                         options={[
                           { value: "mixed", label: t("Movies & TV episodes") },
                           { value: "movies", label: t("Movies only") },
@@ -1057,7 +1100,7 @@ function CachePage() {
                         value={draft.preloadSource || "smart"}
                         onChange={(v) => patch({ preloadSource: v })}
                         searchable={false}
-                        className="h-9 min-w-48 justify-between px-3"
+                        className="h-9 w-full justify-between px-3 sm:w-auto sm:min-w-48"
                         options={[
                           { value: "smart", label: t("Smart household blend") },
                           { value: "popular", label: t("Catalogue popularity") },
@@ -1105,7 +1148,7 @@ function CachePage() {
                         value={draft.preloadHouseholdScope || "home"}
                         onChange={(v) => patch({ preloadHouseholdScope: v })}
                         searchable={false}
-                        className="h-9 min-w-48 justify-between px-3"
+                        className="h-9 w-full justify-between px-3 sm:w-auto sm:min-w-48"
                         options={[
                           { value: "home", label: t("Owner & Plex Home members") },
                           { value: "all", label: t("All active shared viewers") },
@@ -1267,7 +1310,7 @@ function CachePage() {
                     </Button>
                   </div>
                   <div className="space-y-4 p-5">
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                       <div>
                         <p className="text-2xl font-semibold tabular-nums">
                           {snap?.preload.ready ?? 0}
@@ -1402,7 +1445,7 @@ function CachePage() {
                             {String(i + 1).padStart(2, "0")}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="truncate text-sm font-medium">{item.title}</span>
                               <span className="shrink-0 text-[10px] uppercase text-fg-subtle">
                                 {item.type === "episode" ? t("TV") : t("Film")}
@@ -1533,7 +1576,7 @@ function CachePage() {
         ) : (
           <div className="space-y-6">
             <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-primary">
                     {profileChoice ? t("Review your preset") : t("Your starting point")}
@@ -1556,7 +1599,7 @@ function CachePage() {
                 </Badge>
               </div>
               <div
-                className="grid grid-cols-2 gap-3"
+                className="grid grid-cols-1 gap-3 sm:grid-cols-2"
                 role="radiogroup"
                 aria-label={t("Storage backend")}
               >
@@ -1743,7 +1786,7 @@ function CachePage() {
                       })
                     }
                     searchable={false}
-                    className="h-9 min-w-48 justify-between px-3"
+                    className="h-9 w-full justify-between px-3 sm:w-auto sm:min-w-48"
                     options={[
                       { value: "off", label: t("No disk cache") },
                       { value: "demand", label: t("Keep what is streamed") },

@@ -1,7 +1,8 @@
 import { t } from "../../i18n";
 import { Badge, Button, EmptyState, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
-import { BellRing, Pencil, Plus, Send, Trash2, Workflow } from "lucide-react";
+import { BellRing, Pause, Pencil, Play, Plus, Send, Trash2, Workflow } from "lucide-react";
 import { useState } from "react";
+import { ActionMenu } from "../../components/ActionMenu";
 import { Section } from "../../components/layout";
 import { apiFetch, errorMessage } from "../../lib/api";
 import { flowsApi } from "../../lib/flowsApi";
@@ -148,10 +149,17 @@ export function Channels({
           data.channels.map((c) => {
             const kindDesc = channelKindDescriptor(descriptors, c.kind);
             const canTest = kindDesc?.meta?.sendTest !== false;
+            const toggleEnabled = () =>
+              void run(c.id, async () => {
+                await apiFetch(`/notifications/${c.id}`, {
+                  method: "PUT",
+                  body: JSON.stringify({ ...c, enabled: !c.enabled }),
+                });
+              });
             return (
               <div
                 key={c.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5 sm:py-4"
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -170,19 +178,12 @@ export function Channels({
                       : ""}
                   </p>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="hidden md:flex md:flex-wrap md:gap-2">
                   <Button
                     size="sm"
                     variant="ghost"
                     disabled={busy === c.id}
-                    onClick={() =>
-                      void run(c.id, async () => {
-                        await apiFetch(`/notifications/${c.id}`, {
-                          method: "PUT",
-                          body: JSON.stringify({ ...c, enabled: !c.enabled }),
-                        });
-                      })
-                    }
+                    onClick={toggleEnabled}
                   >
                     {c.enabled ? t("Pause") : t("Resume")}
                   </Button>
@@ -216,6 +217,56 @@ export function Channels({
                   >
                     <Trash2 size={14} />
                   </Button>
+                </div>
+                <div className="flex items-center gap-2 md:hidden">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="max-md:min-h-10"
+                    onClick={() => edit(c)}
+                  >
+                    <Pencil size={14} /> {t("Edit")}
+                  </Button>
+                  <ActionMenu
+                    variant="outline"
+                    size="icon"
+                    className="size-10"
+                    items={[
+                      {
+                        key: "toggle",
+                        label: c.enabled ? t("Pause") : t("Resume"),
+                        icon: c.enabled ? Pause : Play,
+                        disabled: busy === c.id,
+                        onSelect: toggleEnabled,
+                      },
+                      ...(canTest
+                        ? [
+                            {
+                              key: "test",
+                              label: t("Send test"),
+                              icon: Send,
+                              disabled: busy === c.id,
+                              onSelect: () => void test(c),
+                            },
+                          ]
+                        : []),
+                      {
+                        key: "flow",
+                        label: t("Customize as Flow"),
+                        icon: Workflow,
+                        disabled: busy === c.id || c.events.length === 0,
+                        onSelect: () => void customizeAsFlow(c),
+                      },
+                      {
+                        key: "delete",
+                        label: t("Delete"),
+                        icon: Trash2,
+                        danger: true,
+                        disabled: busy === c.id,
+                        onSelect: () => void remove(c),
+                      },
+                    ]}
+                  />
                 </div>
               </div>
             );

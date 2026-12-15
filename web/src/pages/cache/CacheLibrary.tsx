@@ -61,7 +61,7 @@ export function CacheLibrary() {
   const [search, setSearch] = useState(""),
     [kind, setKind] = useState(""),
     [status, setStatus] = useState("");
-  const compact = useMediaQuery("(max-width: 639px)");
+  const compact = useMediaQuery("(max-width: 767px)");
   const query = useDebouncedValue(search, 200);
   const [pages, setPages] = useState<string[]>([""]);
   const [row, setRow] = useState<Release | null>(null),
@@ -146,12 +146,15 @@ export function CacheLibrary() {
     t("Source"),
   ];
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface">
+    <section className="flex min-h-0 flex-1 flex-col rounded-xl border border-border bg-surface lg:overflow-hidden">
       <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
-        <div className="relative min-w-48 flex-1">
-          <Search size={14} className="absolute left-3 top-3 text-fg-subtle" />
+        <div className="relative min-w-0 basis-full flex-1 sm:basis-auto sm:min-w-48">
+          <Search
+            size={14}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
+          />
           <Input
-            className="pl-9"
+            className="pl-9 max-md:h-10"
             aria-label={t("Search releases")}
             placeholder={t("Search releases")}
             value={search}
@@ -197,31 +200,37 @@ export function CacheLibrary() {
           {t("Import an existing setup")}
         </Button>
       </div>
-      <div className="app-scroll min-h-0 flex-1 overflow-auto">
+      <div className="app-scroll min-h-0 flex-1 lg:overflow-auto">
         {list.error ? (
           <ErrorPanel error={list.error} onRetry={list.reload} />
         ) : list.loading ? (
           <LoadingRows />
-        ) : compact && list.data?.rows?.length ? (
-          <ul className="divide-y divide-border">
-            {list.data.rows.map((r) => (
-              <li key={r.key}>
-                <button
-                  className="block w-full space-y-2 p-4 text-left"
-                  onClick={() => {
-                    reset();
-                    setRow(r);
-                  }}
-                >
-                  <span className="block truncate font-medium">{r.name}</span>
-                  <span className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                    {r.kind === "usenet" ? t("Usenet") : t("Torrent")} · {formatBytes(r.size)}{" "}
-                    <Badge variant="secondary">{health(r.health)}</Badge>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+        ) : compact ? (
+          list.data?.rows?.length ? (
+            <ul className="divide-y divide-border">
+              {list.data.rows.map((r) => (
+                <li key={r.key}>
+                  <button
+                    className="block w-full space-y-2 p-4 text-left"
+                    onClick={() => {
+                      reset();
+                      setRow(r);
+                    }}
+                  >
+                    <span className="block truncate font-medium">{r.name}</span>
+                    <span className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                      {r.kind === "usenet" ? t("Usenet") : t("Torrent")} · {formatBytes(r.size)}{" "}
+                      <Badge variant="secondary">{health(r.health)}</Badge>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="px-4 py-10 text-center text-sm text-fg-muted">
+              {t("No releases found")}
+            </div>
+          )
         ) : (
           <Table>
             <TableHeader>
@@ -295,14 +304,14 @@ export function CacheLibrary() {
               .map(([k, v]) => (
                 <div
                   key={k}
-                  className="flex justify-between gap-3 border-b border-border pb-2 text-sm"
+                  className="flex flex-wrap justify-between gap-x-3 gap-y-1 border-b border-border pb-2 text-sm"
                 >
                   <span className="text-fg-muted">{k}</span>
-                  {v}
+                  <span className="min-w-0 break-words">{v}</span>
                 </div>
               ))}
           <ErrorPanel error={error} />
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button disabled={busy} onClick={() => void act("check")}>
               {t("Check now")}
             </Button>

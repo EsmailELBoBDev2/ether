@@ -220,7 +220,7 @@ export function CacheExplorer({
   const [filter, setFilter] = useState("all");
   const [page, setPage] = useState(0);
   const [params, setParams] = useSearchParams();
-  const compact = useMediaQuery("(max-width: 639px)");
+  const compact = useMediaQuery("(max-width: 767px)");
   const selectedId = params.get("release");
 
   const openRelease = (id: string | null) =>
@@ -267,18 +267,18 @@ export function CacheExplorer({
     <>
       <section
         aria-label={t("Cache explorer")}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface"
+        className="flex min-h-0 flex-1 flex-col rounded-xl border border-border bg-surface lg:overflow-hidden"
       >
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border p-4">
-          <div className="relative min-w-48 flex-1">
+          <div className="relative min-w-0 basis-full flex-1 sm:basis-auto sm:min-w-48">
             <Search
               size={14}
-              className="pointer-events-none absolute left-3 top-3 text-fg-subtle"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
             />
             <Input
               aria-label={t("Search cached media")}
               placeholder={t("Search titles, files, libraries, or IDs…")}
-              className="pl-9"
+              className="pl-9 max-md:h-10"
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
@@ -302,7 +302,7 @@ export function CacheExplorer({
             {tn(rows.length, "{count} item", "{count} items")}
           </span>
         </div>
-        <div className="app-scroll min-h-0 flex-1 overflow-auto">
+        <div className="app-scroll min-h-0 flex-1 lg:overflow-auto">
           {compact ? (
             pageRows.length ? (
               <div role="list" className="divide-y divide-border">
@@ -374,54 +374,15 @@ export function CacheExplorer({
                           </div>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <div className="flex flex-wrap gap-1">
+                      {pills.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
                           {pills.map((pill) => (
                             <Badge key={pill.label} variant={pill.active ? "default" : "secondary"}>
                               {pill.label}
                             </Badge>
                           ))}
                         </div>
-                        <div
-                          className="ml-auto flex items-center gap-1 whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={
-                              r.Pins?.includes("owner")
-                                ? t("Unpin {title}", { title: name })
-                                : t("Pin {title}", { title: name })
-                            }
-                            disabled={busy}
-                            onClick={() => onPin(r.ReleaseID, !r.Pins?.includes("owner"))}
-                          >
-                            <Pin
-                              size={14}
-                              className={
-                                r.Pins?.includes("owner") ? "fill-primary text-primary" : ""
-                              }
-                            />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => void onClear(r.ReleaseID, name, false)}
-                          >
-                            {t("Clear")}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => void onClear(r.ReleaseID, name, true)}
-                          >
-                            {t("Clear & block")}
-                          </Button>
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}

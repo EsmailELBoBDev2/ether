@@ -83,6 +83,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	a.markPublicReady()
 	listenersOpened()
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleServer) {
+		a.catalog.WarmSearch(ctx)
 		a.startServerWorkers(ctx, &background)
 	}
 

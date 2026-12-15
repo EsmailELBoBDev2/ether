@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/schedule"
 )
 
 // Title search answers from an in-memory index of every movie and show name
@@ -48,8 +49,8 @@ const (
 	searchIndexMaxAge  = time.Hour
 	// searchIndexRetry spaces failed builds.
 	searchIndexRetry = time.Minute
-	// searchIndexFirstWait is how long a search waits for the first build.
-	searchIndexFirstWait    = 250 * time.Millisecond
+	// searchIndexFirstWait is the total wait for both cold search indexes.
+	searchIndexFirstWait    = 100 * time.Millisecond
 	searchIndexBuildTimeout = 30 * time.Minute
 
 	// searchMaxCandidates bounds the titles one search scores.
@@ -135,34 +136,71 @@ type searchIndexState struct {
 	building   chan struct{}
 }
 
-// WarmSearch starts building the title search index in the background so
-// the first search does not wait for it.
+// WarmSearch schedules both search snapshots after the listener is ready.
 func (c *Catalog) WarmSearch(ctx context.Context) {
+	c.startTailLoad()
 	_ = c.searchIndex(ctx, false)
 }
 
 // PrepareSearch explicitly waits for both indexes when the caller needs a
 // fully populated search snapshot.
 func (c *Catalog) PrepareSearch(ctx context.Context) error {
-	c.loadTailOnDemand()
-	if c.searchIndex(ctx, false) != nil {
-		return ctx.Err()
-	}
-	st := &c.searchIx
-	st.mu.Lock()
-	done := st.building
-	st.mu.Unlock()
-	if done != nil {
-		select {
-		case <-done:
-		case <-ctx.Done():
-			return ctx.Err()
+	tailDone := c.startTailLoad()
+	if c.searchIndex(ctx, false) == nil {
+		st := &c.searchIx
+		st.mu.Lock()
+		done := st.building
+		st.mu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if st.ix.Load() == nil {
+			return errors.New("catalogue title search index unavailable")
 		}
 	}
-	if st.ix.Load() == nil {
-		return errors.New("catalogue title search index unavailable")
+	if tailDone != nil {
+		select {
+		case <-tailDone:
+		case <-ctx.Done():
+		}
 	}
 	return ctx.Err()
+}
+
+// searchIndexes shares one cold wait across the two independent loads.
+func (c *Catalog) searchIndexes(ctx context.Context, withTail bool) *titleIndex {
+	var tailDone <-chan struct{}
+	if withTail {
+		tailDone = c.startTailLoad()
+	}
+	ix := c.searchIndex(ctx, false)
+	if tailDone != nil {
+		select {
+		case <-tailDone:
+			tailDone = nil
+		default:
+		}
+	}
+	if ix != nil && tailDone == nil {
+		return ix
+	}
+	wait, cancel := context.WithTimeout(ctx, searchIndexFirstWait)
+	defer cancel()
+	if ix == nil {
+		ix = c.searchIndex(wait, true)
+	}
+	if tailDone != nil {
+		select {
+		case <-tailDone:
+		case <-wait.Done():
+			core.SearchPendingFrom(ctx).Mark()
+		}
+	}
+	return ix
 }
 
 // searchIndex returns the current index, starting a background rebuild when
@@ -309,6 +347,10 @@ func (c *Catalog) loadTitleIndex(ctx context.Context) (*titleIndex, error) {
 			break
 		}
 		lo = hi
+		// Release the connection between chunks and leave time for live reads.
+		if !schedule.Wait(ctx, time.Now, 5*time.Millisecond) {
+			return nil, ctx.Err()
+		}
 	}
 	ix := buildTitleIndex(titles)
 	ix.byKey = slices.Clone(ix.keys)

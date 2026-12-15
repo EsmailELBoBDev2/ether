@@ -1259,6 +1259,7 @@ func (a *App) Run(ctx context.Context) error {
 	front.dbOutage.Store(a.dbOutage)
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
+	a.catalog.WarmSearch(ctx)
 	defer a.serving.Store(false)
 	uiURL := fmt.Sprintf("http://localhost:%d/ether/", front.activeConsolePort())
 	a.log.Info("Ether listening", "addr", addr.String(), "ui", uiURL,

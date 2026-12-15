@@ -20,7 +20,7 @@ import (
 // same public export, in its own data directory, so no node depends on
 // another's cache.
 //
-//   - First lookup: remove temporary files, open the newest valid index,
+//   - After ready: remove temporary files, open the newest valid index,
 //     and retire older versions.
 //   - Every hour: when the export has a newer day than the index, build a
 //     new version from it, write it under a new name, map it and make it
@@ -39,24 +39,32 @@ func WithTailIndex(dir string, free func(string) (int64, error)) Option {
 	return func(c *Catalog) {
 		c.tail.dir = dir
 		c.tail.free = free
-		c.tail.demand = make(chan struct{})
+		if dir != "" {
+			c.tail.loaded = make(chan struct{})
+		}
 	}
 }
 
-// loadTailOnDemand makes saved entries available even if TMDB is offline.
-func (c *Catalog) loadTailOnDemand() {
-	if c.tail.dir == "" {
-		return
+// startTailLoad admits a single background load for all search callers.
+func (c *Catalog) startTailLoad() <-chan struct{} {
+	if c.tail.loaded == nil {
+		return nil
 	}
 	c.tail.loadOnce.Do(func() {
-		start := time.Now()
-		c.log.Info("loading saved long-tail search index")
-		c.loadNewestTail()
-		c.log.Info("loaded saved long-tail search index", "duration", time.Since(start))
-		if c.tail.demand != nil {
-			close(c.tail.demand)
+		if !c.beginBackground() {
+			close(c.tail.loaded)
+			return
 		}
+		go func() {
+			defer c.background.Done()
+			defer close(c.tail.loaded)
+			start := time.Now()
+			c.log.Info("loading saved long-tail search index")
+			c.loadNewestTail()
+			c.log.Info("loaded saved long-tail search index", "duration", time.Since(start))
+		}()
 	})
+	return c.tail.loaded
 }
 
 // RunTail keeps this node's tail index current until ctx ends. Run it on
@@ -68,18 +76,17 @@ func (c *Catalog) RunTail(ctx context.Context) {
 		return
 	}
 	c.tail.enabled.Store(true)
-	if c.tail.demand != nil {
+	if loaded := c.startTailLoad(); loaded != nil {
 		select {
 		case <-ctx.Done():
 			return
-		case <-c.tail.demand:
+		case <-loaded:
 		}
 	}
 	if err := os.MkdirAll(c.tail.dir, 0o755); err != nil {
 		c.setTailError(err)
 		return
 	}
-	c.loadTailOnDemand()
 	for ctx.Err() == nil {
 		built := c.tmdbDemand()
 		if err := c.refreshTail(ctx); err != nil && ctx.Err() == nil {
@@ -127,7 +134,7 @@ func (c *Catalog) loadNewestTail() {
 	}
 	files := tailFiles(dir)
 	for i, path := range files {
-		t, unmap, err := openTailFile(path)
+		t, unmap, err := openTailFileWithChecksum(path, pacedTailChecksum)
 		if err != nil {
 			c.log.Warn("catalog: long-tail index file rejected", "file", filepath.Base(path), "err", err)
 			// A transient mapping/access failure does not make a valid index

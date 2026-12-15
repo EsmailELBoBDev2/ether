@@ -599,7 +599,7 @@ export function PosterInspector({
     })();
 
     return (
-      <div className="flex flex-col">
+      <div className="flex w-full min-w-0 flex-col items-stretch">
         {/* Compact layer header */}
         <div className="flex items-center justify-between gap-1.5 border-b border-border pb-3">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -1364,7 +1364,7 @@ export function PosterInspector({
 
   // Nothing selected — Poster overview
   return (
-    <div className="flex flex-col">
+    <div className="flex w-full min-w-0 flex-col items-stretch">
       <InspectorSection title={t("Artwork & delivery")} open>
         <VisualCardGrid<"textless" | "original">
           label={t("Artwork mode")}

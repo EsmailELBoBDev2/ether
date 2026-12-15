@@ -627,13 +627,6 @@ func (s *Service) paintCanvasTextElement(dst *image.RGBA, el CanvasElement, tint
 	if fontMult <= 0 {
 		fontMult = 1.0
 	}
-	fs := math.Max(11, 24*scale*fontMult)
-	face, err := s.renderFace(fs)
-	if err != nil {
-		return err
-	}
-	defer face.Close()
-
 	backdrop := el.TextBackdrop
 	padX := 0
 	padY := 0
@@ -642,6 +635,25 @@ func (s *Service) paintCanvasTextElement(dst *image.RGBA, el CanvasElement, tint
 		padY = max(6, int(math.Round(9*scale*math.Sqrt(fontMult))))
 	}
 	maxTextW := max(24, w-2*margin-2*padX)
+
+	baseFS := math.Max(11, 24*scale*fontMult)
+	minFS := math.Max(11, 13*scale)
+	fs := baseFS
+	face, err := s.renderFace(fs)
+	if err != nil {
+		return err
+	}
+	// Auto-scale long text down to fit cleanly inside poster margins before truncating.
+	for font.MeasureString(face, text).Ceil() > maxTextW && fs > minFS {
+		face.Close()
+		fs = math.Max(minFS, fs*0.88)
+		face, err = s.renderFace(fs)
+		if err != nil {
+			return err
+		}
+	}
+	defer face.Close()
+
 	fitted := fitStudioLabel(face, text, maxTextW)
 	if fitted == "" {
 		return nil

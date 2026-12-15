@@ -1,7 +1,8 @@
 import { cn } from "@braedonsaunders/appkit-ui";
 import { Check } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { t } from "../../../i18n";
+import { consoleImage, consoleImageNeedsFetch } from "../../../lib/api";
 import {
   STUDIO_LOOKS,
   applyPresetById,
@@ -21,12 +22,98 @@ function LookPlaceholderThumb({ id }: { id: string }) {
           ? "from-[#324964] via-[#1b2838] to-[#0e1620]"
           : id === "original_min"
             ? "from-[#475569] via-[#1e293b] to-[#0f172a]"
-            : "from-[#49636b] via-[#243740] to-[#111b22]";
+            : id === "spotlight_solid"
+              ? "from-[#2d584d] via-[#1f3b33] to-[#101e19]"
+              : id === "clean_posters"
+                ? "from-[#4b6770] via-[#253b42] to-[#101b20]"
+                : "from-[#49636b] via-[#243740] to-[#111b22]";
+
+  const hasNotch = id === "frosted_notch" || id === "scorebar_notch";
+  const hasSash = id === "tinted_sash" || id === "clean_sash";
+  const hasScoreBar = id === "scorebar_notch";
+  const hasFooter = id !== "clean_posters";
 
   return (
-    <div className={cn("relative h-full w-full bg-gradient-to-b", palette)}>
-      {id !== "clean_posters" ? (
-        <span className="absolute inset-x-1.5 bottom-1.5 h-2 rounded-sm bg-white/25" />
+    <div
+      aria-hidden="true"
+      className={cn("relative h-full w-full overflow-hidden bg-gradient-to-b", palette)}
+    >
+      <span className="absolute left-1/2 top-3 h-5 w-5 -translate-x-1/2 rounded-full bg-white/15 blur-[2px]" />
+      {hasNotch ? (
+        <span className="absolute left-1/2 top-0 h-1.5 w-6 -translate-x-1/2 rounded-b-sm bg-white/35" />
+      ) : null}
+      {hasSash ? (
+        <span className="absolute -left-3 top-2 h-2 w-10 -rotate-45 bg-[#d4a574]/85" />
+      ) : null}
+      {id === "original_min" ? (
+        <span className="absolute right-1 top-0 h-3 w-2.5 rounded-b-[2px] bg-white/30" />
+      ) : null}
+      {hasScoreBar ? (
+        <span className="absolute inset-x-1.5 bottom-1.5 h-2 rounded-sm bg-gradient-to-r from-[#eab308] via-[#eab308]/75 to-white/20" />
+      ) : hasFooter ? (
+        <span
+          className={cn(
+            "absolute inset-x-1.5 bottom-1.5 h-2 rounded-sm",
+            id === "spotlight_solid" ? "bg-[#d4a574]/85" : "bg-white/25",
+          )}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function LookPreviewThumb({ id, url }: { id: string; url: string | null }) {
+  const needsFetch = consoleImageNeedsFetch(url);
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!needsFetch || !url) {
+      setBlobUrl(null);
+      return;
+    }
+    let objectUrl: string | null = null;
+    const ctl = new AbortController();
+    consoleImage(url, ctl.signal)
+      .then(async (response) => {
+        const blob = await response.blob();
+        if (ctl.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!ctl.signal.aborted) setFailedUrl(url);
+      });
+    return () => {
+      ctl.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      setBlobUrl(null);
+    };
+  }, [needsFetch, url]);
+
+  const resolvedSrc = needsFetch ? blobUrl : url;
+  const failed = Boolean(url) && (failedUrl === url || (resolvedSrc !== null && failedUrl === resolvedSrc));
+  const ready = Boolean(resolvedSrc) && !failed && loadedUrl === resolvedSrc;
+
+  return (
+    <div className="relative h-full w-full">
+      <LookPlaceholderThumb id={id} />
+      {resolvedSrc && !failed ? (
+        <img
+          src={resolvedSrc}
+          alt=""
+          aria-hidden="true"
+          loading="eager"
+          decoding="async"
+          draggable={false}
+          onLoad={() => setLoadedUrl(resolvedSrc)}
+          onError={() => setFailedUrl(url ?? resolvedSrc)}
+          className={cn(
+            "absolute inset-0 block h-full w-full select-none object-cover transition-opacity duration-200",
+            ready ? "opacity-100" : "opacity-0",
+          )}
+        />
       ) : null}
     </div>
   );
@@ -98,17 +185,7 @@ export function LooksStrip({
                   : "ring-1 ring-white/10 group-hover:scale-[1.03]",
               )}
             >
-              {url ? (
-                <img
-                  src={url}
-                  alt={look.name}
-                  loading="lazy"
-                  draggable={false}
-                  className="block h-full w-full select-none object-cover"
-                />
-              ) : (
-                <LookPlaceholderThumb id={look.id} />
-              )}
+              <LookPreviewThumb id={look.id} url={url} />
               {active ? (
                 <span
                   aria-hidden="true"
@@ -120,7 +197,7 @@ export function LooksStrip({
             </div>
             <span
               className={cn(
-                "max-w-[58px] truncate text-[11px] leading-tight",
+                "max-w-[60px] truncate text-[11px] leading-tight",
                 active ? "font-semibold text-fg" : "font-medium",
               )}
             >

@@ -50,6 +50,20 @@ type LiveLayerItem = {
   name: string;
 };
 
+type SiblingSnapTarget = {
+  rect: StudioRect;
+  name: string;
+};
+
+type DragOverride = {
+  id: string;
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  scale?: number;
+};
+
 type GestureState =
   | {
       kind: "move";
@@ -65,6 +79,8 @@ type GestureState =
       height: number;
       initialSettings: Overlays;
       otherRects: StudioRect[];
+      siblings: SiblingSnapTarget[];
+      pendingNext?: Overlays;
     }
   | {
       kind: "resize";
@@ -81,6 +97,9 @@ type GestureState =
       initialScale: number;
       custom?: CanvasElement;
       initialSettings: Overlays;
+      otherRects: StudioRect[];
+      siblings: SiblingSnapTarget[];
+      pendingNext?: Overlays;
     };
 
 function clamp(v: number, min: number, max: number): number {
@@ -155,10 +174,30 @@ function stripGeometryForFetch(settings: Overlays): Overlays {
   };
 }
 
-function guideLabelForCoord(coord: number): string | undefined {
-  if (Math.abs(coord - 0.5) < 0.002) return t("Center");
-  if (Math.abs(coord - 0.04) < 0.002 || Math.abs(coord - 0.96) < 0.002) return t("Safe");
-  return undefined;
+function describeGuide(
+  coord: number,
+  axis: "x" | "y",
+  siblings: SiblingSnapTarget[],
+): { label?: string; kind: "canvas" | "safe" | "sibling" } {
+  if (Math.abs(coord - 0.5) < 0.002) return { label: t("Center"), kind: "canvas" };
+  if (Math.abs(coord - 0.04) < 0.002 || Math.abs(coord - 0.96) < 0.002) {
+    return { label: t("Safe"), kind: "safe" };
+  }
+  if (Math.abs(coord) < 0.002 || Math.abs(coord - 1) < 0.002) {
+    return { label: t("Edge"), kind: "canvas" };
+  }
+  for (const sib of siblings) {
+    const start = axis === "x" ? sib.rect.x : sib.rect.y;
+    const size = axis === "x" ? sib.rect.w : sib.rect.h;
+    if (
+      Math.abs(coord - start) < 0.002 ||
+      Math.abs(coord - (start + size / 2)) < 0.002 ||
+      Math.abs(coord - (start + size)) < 0.002
+    ) {
+      return { label: sib.name || t("Align"), kind: "sibling" };
+    }
+  }
+  return { label: t("Align"), kind: "sibling" };
 }
 
 export function PosterEditorCanvas({
@@ -194,6 +233,7 @@ export function PosterEditorCanvas({
 
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [guides, setGuides] = useState<StudioSnapGuides>({});
+  const [dragOverride, setDragOverride] = useState<DragOverride | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
 
@@ -271,10 +311,12 @@ export function PosterEditorCanvas({
           ? entry.custom.height
           : baseLayer.naturalHeight;
 
-      const x = entry.placement.x ?? baseLayer.naturalX;
-      const y = entry.placement.y ?? baseLayer.naturalY;
-      const width = baseW * scale;
-      const height = baseH * scale;
+      const live = dragOverride?.id === entry.id ? dragOverride : null;
+      const effScale = live?.scale ?? scale;
+      const x = live ? live.x : (entry.placement.x ?? baseLayer.naturalX);
+      const y = live ? live.y : (entry.placement.y ?? baseLayer.naturalY);
+      const width = live?.width !== undefined ? live.width : baseW * effScale;
+      const height = live?.height !== undefined ? live.height : baseH * effScale;
       const opacity = entry.placement.opacity ?? 1;
 
       items.push({
@@ -317,13 +359,14 @@ export function PosterEditorCanvas({
     }
 
     return items;
-  }, [canvas, effectiveSettings]);
+  }, [canvas, effectiveSettings, dragOverride]);
 
   const liveLayers = useMemo(() => liveItems.map((item) => item.layer), [liveItems]);
 
   useEffect(() => {
+    if (dragOverride) return;
     onLayersMeasuredRef.current?.(liveLayers);
-  }, [liveLayers]);
+  }, [liveLayers, dragOverride]);
 
   const canvasW = canvas?.width || 500;
   const canvasH = canvas?.height || 750;
@@ -401,11 +444,16 @@ export function PosterEditorCanvas({
   );
 
   const endGesture = useCallback(() => {
-    if (!gestureRef.current) return;
+    const g = gestureRef.current;
+    if (!g) return;
     gestureRef.current = null;
     setGuides({});
+    setDragOverride(null);
+    if (g.pendingNext) {
+      onChange(g.pendingNext);
+    }
     onEndGesture?.();
-  }, [onEndGesture]);
+  }, [onChange, onEndGesture]);
 
   const commitInlineText = useCallback(() => {
     if (!editingId) return;
@@ -432,6 +480,17 @@ export function PosterEditorCanvas({
       const custom = selectedItem.custom;
       const placementScale =
         custom?.scale ?? settings.canvas?.objects?.[selectedItem.layer.id]?.scale ?? 1;
+      const resizeSiblings: SiblingSnapTarget[] = liveItems
+        .filter((item) => item.layer.id !== selectedItem.layer.id && item.layer.id !== "vignette")
+        .map((item) => ({
+          name: item.name,
+          rect: {
+            x: item.layer.x,
+            y: item.layer.y,
+            w: item.layer.width,
+            h: item.layer.height,
+          },
+        }));
       gestureRef.current = {
         kind: "resize",
         side,
@@ -453,6 +512,8 @@ export function PosterEditorCanvas({
         initialScale: placementScale,
         custom,
         initialSettings: settings,
+        otherRects: resizeSiblings.map((s) => s.rect),
+        siblings: resizeSiblings,
       };
       onBeginGesture?.();
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -480,14 +541,18 @@ export function PosterEditorCanvas({
       return;
     }
 
-    const otherRects: StudioRect[] = liveItems
+    const siblings: SiblingSnapTarget[] = liveItems
       .filter((item) => item.layer.id !== hit.layer.id && item.layer.id !== "vignette")
       .map((item) => ({
-        x: item.layer.x,
-        y: item.layer.y,
-        w: item.layer.width,
-        h: item.layer.height,
+        name: item.name,
+        rect: {
+          x: item.layer.x,
+          y: item.layer.y,
+          w: item.layer.width,
+          h: item.layer.height,
+        },
       }));
+    const otherRects: StudioRect[] = siblings.map((s) => s.rect);
 
     gestureRef.current = {
       kind: "move",
@@ -503,6 +568,7 @@ export function PosterEditorCanvas({
       height: hit.layer.height,
       initialSettings: settings,
       otherRects,
+      siblings,
     };
     onBeginGesture?.();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -541,7 +607,7 @@ export function PosterEditorCanvas({
         {
           width: 1,
           height: 1,
-          threshold: 0.015,
+          threshold: 0.018,
           safeInset: 0.04,
           others: g.otherRects,
           enabled: !e.altKey,
@@ -550,18 +616,23 @@ export function PosterEditorCanvas({
 
       const nextGuides: StudioSnapGuides = {};
       if (snapped.guides.x !== undefined) {
+        const desc = describeGuide(snapped.guides.x, "x", g.siblings);
         nextGuides.x = snapped.guides.x * canvasW;
-        nextGuides.xLabel = guideLabelForCoord(snapped.guides.x);
+        nextGuides.xLabel = desc.label;
+        nextGuides.xKind = desc.kind;
       }
       if (snapped.guides.y !== undefined) {
+        const desc = describeGuide(snapped.guides.y, "y", g.siblings);
         nextGuides.y = snapped.guides.y * canvasH;
-        nextGuides.yLabel = guideLabelForCoord(snapped.guides.y);
+        nextGuides.yLabel = desc.label;
+        nextGuides.yKind = desc.kind;
       }
       setGuides(nextGuides);
 
       const x = round4(clamp(snapped.x, -0.1, 0.98));
       const y = round4(clamp(snapped.y, -0.1, 0.98));
-      onChange(updateObjectPlacement(g.initialSettings, g.id, { x, y }));
+      g.pendingNext = updateObjectPlacement(g.initialSettings, g.id, { x, y });
+      setDragOverride({ id: g.id, x, y });
       return;
     }
 
@@ -597,15 +668,18 @@ export function PosterEditorCanvas({
         if (side.includes("n")) top = bottom - nextH;
       }
 
-      onChange(
-        updateCustomElement(g.initialSettings, g.id, {
-          x: round4(clamp(left, -0.1, 0.98)),
-          y: round4(clamp(top, -0.1, 0.98)),
-          width: round4(nextW),
-          height: round4(nextH),
-          scale: 1,
-        }),
-      );
+      const fx = round4(clamp(left, -0.1, 0.98));
+      const fy = round4(clamp(top, -0.1, 0.98));
+      const fw = round4(nextW);
+      const fh = round4(nextH);
+      g.pendingNext = updateCustomElement(g.initialSettings, g.id, {
+        x: fx,
+        y: fy,
+        width: fw,
+        height: fh,
+        scale: 1,
+      });
+      setDragOverride({ id: g.id, x: fx, y: fy, width: fw, height: fh, scale: 1 });
       return;
     }
 
@@ -648,13 +722,14 @@ export function PosterEditorCanvas({
       nextY = g.initialY + (g.height - newH) / 2;
     }
 
-    onChange(
-      updateObjectPlacement(g.initialSettings, g.id, {
-        scale: nextScale,
-        x: round4(clamp(nextX, -0.1, 0.98)),
-        y: round4(clamp(nextY, -0.1, 0.98)),
-      }),
-    );
+    const fx = round4(clamp(nextX, -0.1, 0.98));
+    const fy = round4(clamp(nextY, -0.1, 0.98));
+    g.pendingNext = updateObjectPlacement(g.initialSettings, g.id, {
+      scale: nextScale,
+      x: fx,
+      y: fy,
+    });
+    setDragOverride({ id: g.id, x: fx, y: fy, scale: nextScale });
   };
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {

@@ -193,17 +193,18 @@ type topZonePlan struct {
 	ribbonFontSize float64
 	ribbonSample   bool
 
-	qualityStyle  string
-	qualityTokens []string
-	qualityAge    string
-	qualityRect   image.Rectangle
-	qualityFont   float64
-	qualityText   string
-	qualityChips  []string
-	qualityPadX   int
-	qualitySplitX int
-	qualitySample bool
-	showsAge      bool
+	qualityStyle     string
+	qualityTokens    []string
+	qualityAge       string
+	qualityRect      image.Rectangle
+	qualityFont      float64
+	qualityLineFonts []float64
+	qualityText      string
+	qualityChips     []string
+	qualityPadX      int
+	qualitySplitX    int
+	qualitySample    bool
+	showsAge         bool
 }
 
 func sampleRibbonText(cfg Settings) string {
@@ -363,36 +364,72 @@ func (s *Service) planTopZoneWithPreview(w, h int, elements PosterElements, cfg 
 	// Bookmark hangs flush from y=0 at top-right; check clearance beside ribbon
 	// and measure each line against bookmark width before dropping optional tokens.
 	if qStyle == QualityStyleBookmark {
-		bw := max(52, sc(74))
-		maxLineW := bw - max(6, sc(8))
+		minBW := max(56, sc(76))
+		padX := max(8, sc(11))
+		maxBW := max(minBW, sc(126))
+		if !topRibbonRect.Empty() {
+			maxBW = min(maxBW, (w-margin)-(topRibbonRect.Max.X+gutter))
+		}
 		cands := qualityDropCandidates(tokens, "")
-		for _, cand := range cands {
-			allFit := true
-			for i, tok := range cand.tokens {
-				fs := bookmarkLineFontSize(i, scale)
-				face, err := s.renderFace(fs)
-				if err != nil {
-					return plan, err
+		if maxBW >= minBW {
+			for _, cand := range cands {
+				// First measure natural token widths so the bookmark flag expands cleanly to fit tokens like "1080p".
+				neededW := minBW
+				for i, tok := range cand.tokens {
+					fs := bookmarkLineFontSize(i, scale)
+					face, err := s.renderFace(fs)
+					if err != nil {
+						return plan, err
+					}
+					tw := font.MeasureString(face, tok).Ceil()
+					face.Close()
+					if wNeed := tw + 2*padX; wNeed > neededW {
+						neededW = wNeed
+					}
 				}
-				tw := font.MeasureString(face, tok).Ceil()
-				face.Close()
-				if tw > maxLineW {
-					allFit = false
-					break
+				bw := min(maxBW, neededW)
+				maxLineW := max(16, bw-2*padX)
+				lineFonts := make([]float64, len(cand.tokens))
+				allFit := true
+				for i, tok := range cand.tokens {
+					baseFS := bookmarkLineFontSize(i, scale)
+					minFS := math.Max(8.5, 9.2*scale)
+					chosenFS := baseFS
+					fitsTok := false
+					for _, mult := range []float64{1.0, 0.9, 0.82, 0.74, 0.66} {
+						tryFS := math.Max(minFS, baseFS*mult)
+						face, err := s.renderFace(tryFS)
+						if err != nil {
+							return plan, err
+						}
+						tw := font.MeasureString(face, tok).Ceil()
+						face.Close()
+						chosenFS = tryFS
+						if tw <= maxLineW {
+							fitsTok = true
+							break
+						}
+					}
+					lineFonts[i] = chosenFS
+					if !fitsTok {
+						allFit = false
+						break
+					}
 				}
+				if !allFit && len(cand.tokens) > 1 {
+					continue
+				}
+				bh := bookmarkHeight(len(cand.tokens), scale)
+				bmRect := image.Rect(w-margin-bw, 0, w-margin, bh)
+				if topRibbonRect.Empty() || !bmRect.Overlaps(topRibbonRect.Inset(-gutter)) {
+					plan.qualityStyle = QualityStyleBookmark
+					plan.qualityTokens = cand.tokens
+					plan.qualityLineFonts = lineFonts
+					plan.qualityRect = bmRect
+					return plan, nil
+				}
+				break
 			}
-			if !allFit && len(cand.tokens) > 1 {
-				continue
-			}
-			bh := bookmarkHeight(len(cand.tokens), scale)
-			bmRect := image.Rect(w-margin-bw, 0, w-margin, bh)
-			if topRibbonRect.Empty() || !bmRect.Overlaps(topRibbonRect.Inset(-gutter)) {
-				plan.qualityStyle = QualityStyleBookmark
-				plan.qualityTokens = cand.tokens
-				plan.qualityRect = bmRect
-				return plan, nil
-			}
-			break
 		}
 		if len(cands) > 0 {
 			// If a full-width top strip or wide centered notch touches the top-right
@@ -958,7 +995,13 @@ func paintClearlogo(dst *image.RGBA, logoBytes []byte, sizeMode string, bottomRe
 	case "large":
 		maxWFrac, maxHFrac = 0.84, 0.25
 	}
-	maxW := int(float64(w) * maxWFrac)
+	if w > h {
+		// Keep landscape clearlogos comfortably inset inside 16:9 cards without edge clipping.
+		maxWFrac = math.Min(maxWFrac, 0.62)
+		maxHFrac = math.Min(maxHFrac+0.04, 0.26)
+	}
+	marginX := max(14, int(math.Round(22*scale)))
+	maxW := min(int(float64(w)*maxWFrac), max(1, w-2*marginX))
 	maxH := int(float64(h) * maxHFrac)
 	if maxW <= 0 || maxH <= 0 {
 		return
@@ -1322,8 +1365,12 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 			return nil
 		}
 		lineH := usableH / len(lines)
+		innerPad := max(8, int(math.Round(10*scale)))
 		for i, tok := range lines {
 			fs := bookmarkLineFontSize(i, scale)
+			if i < len(plan.qualityLineFonts) && plan.qualityLineFonts[i] > 0 {
+				fs = plan.qualityLineFonts[i]
+			}
 			var c color.NRGBA
 			switch i {
 			case 0:
@@ -1338,7 +1385,7 @@ func (s *Service) paintPlannedQuality(dst *image.RGBA, plan topZonePlan, cfg Set
 				return err
 			}
 			band := image.Rect(rect.Min.X, topY+i*lineH, rect.Max.X, topY+(i+1)*lineH)
-			drawCenteredText(dst, face, tok, band, c)
+			drawCenteredText(dst, face, fitStudioLabel(face, tok, max(12, rect.Dx()-innerPad)), band, c)
 			face.Close()
 		}
 	case QualityStyleIconRow:

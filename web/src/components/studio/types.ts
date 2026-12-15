@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 export type StudioRect = {
   x: number;
@@ -20,6 +20,8 @@ export type StudioSnapGuides = {
   y?: number;
   xLabel?: string;
   yLabel?: string;
+  xKind?: "canvas" | "safe" | "sibling";
+  yKind?: "canvas" | "safe" | "sibling";
 };
 
 export type ResizeSide = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
@@ -29,6 +31,7 @@ export type StudioLayerNode = {
   label: string;
   kind: string;
   icon?: ComponentType<{ size?: number; className?: string }>;
+  thumbnail?: ReactNode;
   hidden?: boolean;
   locked?: boolean;
   canDelete?: boolean;

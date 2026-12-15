@@ -37,7 +37,7 @@ export function PosterCanvas({
   const poster = (
     item: TitleCard,
     label: string,
-    opts: { original?: boolean; landscape?: boolean; clickable?: boolean } = {},
+    opts: { original?: boolean; landscape?: boolean; clickable?: boolean; selected?: boolean } = {},
   ) => {
     const src = previewURL(
       opts.original ? { ...settings, enabled: false } : settings,
@@ -49,7 +49,7 @@ export function PosterCanvas({
     );
     const imgClass = opts.landscape
       ? "metadata-landscape-image rounded-lg"
-      : "metadata-poster-image rounded-md";
+      : `metadata-poster-image rounded-md${opts.selected ? " ring-2 ring-primary ring-offset-2 ring-offset-bg-subtle" : ""}`;
     const body = (
       <>
         <Artwork
@@ -84,14 +84,23 @@ export function PosterCanvas({
     );
   };
 
-  const shelfItems = [title, ...neighbours.filter((n) => n.key !== title.key).slice(0, 4)];
-  const count = mode === "compare" ? 2 : mode === "shelf" ? shelfItems.length : 1;
+  const shelfItems = [title, ...neighbours.filter((n) => n.key !== title.key).slice(0, 5)];
+  const shelfCols = shelfItems.length <= 3 ? shelfItems.length : 3;
+  const gridStyle =
+    mode === "compare"
+      ? { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }
+      : mode === "shelf"
+        ? {
+            gridTemplateColumns: `repeat(${shelfCols}, minmax(0, 1fr))`,
+            gridTemplateRows: shelfItems.length > 3 ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)",
+          }
+        : { gridTemplateColumns: "minmax(0, 1fr)" };
 
   return (
     <div className={`metadata-stage metadata-stage-${mode}`}>
       <div
         className={`metadata-poster-grid ${mode === "shelf" ? "is-shelf" : ""} ${mode === "landscape" ? "is-landscape" : ""}`}
-        style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
+        style={gridStyle}
       >
         {mode === "compare" ? (
           <>
@@ -99,7 +108,9 @@ export function PosterCanvas({
             {poster(title, active ? t("Your design") : t("No overlays"))}
           </>
         ) : mode === "shelf" ? (
-          shelfItems.map((item) => poster(item, item.title, { clickable: true }))
+          shelfItems.map((item) =>
+            poster(item, item.title, { clickable: true, selected: item.key === title.key }),
+          )
         ) : mode === "landscape" ? (
           poster(title, active ? t("16:9 landscape card") : t("Original backdrop"), {
             landscape: true,

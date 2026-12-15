@@ -19,6 +19,12 @@ function cursorForSide(side: ResizeSide): string {
   return "cursor-nesw-resize";
 }
 
+function guideColor(kind: StudioSnapGuides["xKind"]): string {
+  if (kind === "sibling") return "#38bdf8";
+  if (kind === "canvas") return "#f472b6";
+  return "#ff77d4";
+}
+
 export type StudioViewportProps = {
   /** Target aspect ratio (width / height), e.g. `16 / 9` or `2 / 3`. */
   aspectRatio: number;
@@ -123,6 +129,10 @@ export function StudioSelectionOverlay({
   const selectionDeg = selectionBox ? ((selectionBox.rotate ?? 0) * 180) / Math.PI : 0;
   const safeStrokeWidth = Math.max(1, screenUnit);
   const safeDash = `${6 * screenUnit} ${4 * screenUnit}`;
+  const xGuideColor = guideColor(guides?.xKind);
+  const yGuideColor = guideColor(guides?.yKind);
+  const xLabelRightSide = guides?.x !== undefined && guides.x > width * 0.78;
+  const yLabelBelow = guides?.y !== undefined && guides.y < height * 0.08;
 
   return (
     <svg
@@ -236,16 +246,21 @@ export function StudioSelectionOverlay({
             x2={guides.x}
             y1={0}
             y2={height}
-            stroke="#ff77d4"
+            stroke={xGuideColor}
             strokeWidth={1.5 * screenUnit}
+            strokeDasharray={guides.xKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined}
           />
           {guides.xLabel && (
             <text
-              x={guides.x + 6 * screenUnit}
+              x={xLabelRightSide ? guides.x - 6 * screenUnit : guides.x + 6 * screenUnit}
               y={16 * screenUnit}
-              fill="#ff77d4"
+              textAnchor={xLabelRightSide ? "end" : "start"}
+              fill={xGuideColor}
+              stroke="#05080f"
+              strokeWidth={3 * screenUnit}
+              paintOrder="stroke"
               fontSize={11 * screenUnit}
-              fontWeight={600}
+              fontWeight={700}
             >
               {guides.xLabel}
             </text>
@@ -259,16 +274,20 @@ export function StudioSelectionOverlay({
             y2={guides.y}
             x1={0}
             x2={width}
-            stroke="#ff77d4"
+            stroke={yGuideColor}
             strokeWidth={1.5 * screenUnit}
+            strokeDasharray={guides.yKind === "sibling" ? `${4 * screenUnit} ${3 * screenUnit}` : undefined}
           />
           {guides.yLabel && (
             <text
               x={8 * screenUnit}
-              y={guides.y - 6 * screenUnit}
-              fill="#ff77d4"
+              y={yLabelBelow ? guides.y + 15 * screenUnit : guides.y - 6 * screenUnit}
+              fill={yGuideColor}
+              stroke="#05080f"
+              strokeWidth={3 * screenUnit}
+              paintOrder="stroke"
               fontSize={11 * screenUnit}
-              fontWeight={600}
+              fontWeight={700}
             >
               {guides.yLabel}
             </text>

@@ -83,7 +83,8 @@ function flattenVisible(
 /**
  * Shared layer stack/tree panel for studio editors.
  * Supports drag-and-drop reorder, collapsible groups, visibility/lock toggles,
- * inline double-click rename, contextual actions menu, and keyboard tree navigation.
+ * visual thumbnails/icons, inline double-click rename, contextual actions menu,
+ * and keyboard tree navigation.
  */
 export function StudioLayers({
   title,
@@ -106,6 +107,8 @@ export function StudioLayers({
   );
   const [rename, setRename] = useState<{ id: string; value: string } | null>(null);
   const [menu, setMenu] = useState("");
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const hasGroups = useMemo(() => treeHasGroups(nodes), [nodes]);
 
@@ -174,6 +177,7 @@ export function StudioLayers({
       const hasActions = allowRename || allowDuplicate || allowDelete;
       const Icon = node.icon ?? Square;
       const originalIndex = list.indexOf(node);
+      const isDropTarget = dropTargetId === node.id && dragId !== node.id;
 
       return (
         <div
@@ -192,17 +196,31 @@ export function StudioLayers({
             onDragStart={(e) => {
               if (!onReorder) return;
               e.dataTransfer.setData("text/plain", node.id);
+              e.dataTransfer.effectAllowed = "move";
+              setDragId(node.id);
             }}
             onDragOver={(e) => {
-              if (onReorder) e.preventDefault();
+              if (!onReorder) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (dropTargetId !== node.id) setDropTargetId(node.id);
+            }}
+            onDragLeave={() => {
+              if (dropTargetId === node.id) setDropTargetId(null);
+            }}
+            onDragEnd={() => {
+              setDragId(null);
+              setDropTargetId(null);
             }}
             onDrop={(e) => {
               if (!onReorder) return;
               e.preventDefault();
-              const dragId = e.dataTransfer.getData("text/plain");
-              if (!dragId || dragId === node.id) return;
+              const dragged = e.dataTransfer.getData("text/plain") || dragId;
+              setDragId(null);
+              setDropTargetId(null);
+              if (!dragged || dragged === node.id) return;
               const intoGroup = e.shiftKey && isGroup;
-              onReorder(dragId, node.id, {
+              onReorder(dragged, node.id, {
                 parentId: intoGroup ? node.id : parentId,
                 index: intoGroup ? (node.children?.length ?? 0) : originalIndex,
                 intoGroup,
@@ -213,17 +231,26 @@ export function StudioLayers({
               e.preventDefault();
               setMenu(node.id);
             }}
-            className={`group flex h-8 items-center gap-1 rounded-md pr-1 text-fg-muted transition-colors ${isSelected ? "bg-primary-subtle text-primary" : "hover:bg-surface-hover"}`}
+            className={`group relative flex min-h-10 items-center gap-1.5 rounded-lg border px-1.5 py-1 text-fg-muted transition-colors ${
+              isDropTarget
+                ? "border-primary bg-primary/10"
+                : isSelected
+                  ? "border-primary/45 bg-primary-subtle/75 text-fg shadow-xs"
+                  : "border-transparent bg-surface/50 hover:border-border/70 hover:bg-surface-hover/80"
+            } ${dragId === node.id ? "opacity-50" : ""}`}
             style={{
-              paddingLeft: depth * 12 + 2,
-              borderLeft: depth ? "1px solid var(--color-border)" : undefined,
+              marginLeft: depth * 12,
+              borderLeftWidth: depth ? 2 : undefined,
             }}
           >
             {onReorder && (
-              <GripVertical
-                size={10}
-                className="shrink-0 cursor-grab opacity-0 group-hover:opacity-50"
-              />
+              <span
+                className="flex shrink-0 cursor-grab items-center text-fg-muted/55 transition-colors hover:text-fg active:cursor-grabbing"
+                title={t("Drag to reorder")}
+                aria-hidden="true"
+              >
+                <GripVertical size={12} />
+              </span>
             )}
             {isGroup ? (
               <button
@@ -239,9 +266,20 @@ export function StudioLayers({
                 {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
               </button>
             ) : hasGroups ? (
-              <span className="w-4 shrink-0" />
+              <span className="w-3 shrink-0" />
             ) : null}
-            <Icon size={13} className="mr-1 shrink-0 opacity-70" />
+
+            <div
+              className={`flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-md border ${
+                isSelected
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-border/80 bg-bg-subtle text-fg-muted"
+              } ${node.hidden ? "opacity-45" : ""}`}
+              aria-hidden="true"
+            >
+              {node.thumbnail ?? <Icon size={14} />}
+            </div>
+
             {rename?.id === node.id && allowRename ? (
               <Input
                 autoFocus
@@ -260,7 +298,7 @@ export function StudioLayers({
             ) : (
               <button
                 type="button"
-                className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left text-xs text-fg"
+                className="flex min-w-0 flex-1 flex-col items-start justify-center text-left focus-visible:outline-none"
                 onDoubleClick={() => {
                   if (allowRename) setRename({ id: node.id, value: node.label });
                 }}
@@ -268,97 +306,120 @@ export function StudioLayers({
                   onSelect(e.shiftKey ? [...new Set([...selected, node.id])] : [node.id])
                 }
               >
-                <span className="truncate">{node.label}</span>
+                <span
+                  className={`w-full truncate text-xs font-medium leading-tight ${
+                    node.hidden ? "text-fg-muted line-through" : "text-fg"
+                  }`}
+                >
+                  {node.label}
+                </span>
                 {node.subtitle && (
-                  <span className="shrink-0 truncate text-[10px] text-fg-muted">
+                  <span className="w-full truncate text-[10px] leading-tight text-fg-muted">
                     {node.subtitle}
                   </span>
                 )}
               </button>
             )}
-            {onToggleHidden && (
-              <button
-                type="button"
-                className={`rounded p-1 hover:bg-surface-hover ${node.hidden ? "text-primary" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
-                aria-label={node.hidden ? t("Show layer") : t("Hide layer")}
-                onClick={() => onToggleHidden(node.id)}
-              >
-                {node.hidden ? <EyeOff size={12} /> : <Eye size={12} />}
-              </button>
-            )}
-            {onToggleLocked && (
-              <button
-                type="button"
-                className={`rounded p-1 hover:bg-surface-hover ${node.locked ? "text-primary" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}
-                aria-label={node.locked ? t("Unlock layer") : t("Lock layer")}
-                onClick={() => onToggleLocked(node.id)}
-              >
-                {node.locked ? <Lock size={12} /> : <Unlock size={12} />}
-              </button>
-            )}
-            {hasActions && (
-              <Popover
-                open={menu === node.id}
-                onOpenChange={(open) => setMenu(open ? node.id : "")}
-                className="w-44 p-1"
-                trigger={
-                  <button
-                    type="button"
-                    className="rounded p-1 opacity-0 hover:bg-surface-hover group-hover:opacity-100 group-focus-within:opacity-100"
-                    aria-label={t("Layer actions")}
-                    onClick={() => setMenu(menu === node.id ? "" : node.id)}
-                  >
-                    <MoreHorizontal size={12} />
-                  </button>
-                }
-              >
-                {allowRename && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="w-full justify-start gap-2"
-                    onClick={() => {
-                      setRename({ id: node.id, value: node.label });
-                      setMenu("");
-                    }}
-                  >
-                    <Pencil size={13} />
-                    {t("Rename")}
-                  </Button>
-                )}
-                {allowDuplicate && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="w-full justify-start gap-2"
-                    onClick={() => {
-                      onDuplicate?.(node.id);
-                      setMenu("");
-                    }}
-                  >
-                    <Copy size={13} />
-                    {t("Duplicate")}
-                  </Button>
-                )}
-                {allowDelete && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="w-full justify-start gap-2 text-danger"
-                    onClick={() => {
-                      onDelete?.(node.id);
-                      setMenu("");
-                    }}
-                  >
-                    <Trash2 size={13} />
-                    {t("Delete")}
-                  </Button>
-                )}
-              </Popover>
-            )}
+
+            <div className="flex shrink-0 items-center gap-0.5">
+              {onToggleHidden && (
+                <button
+                  type="button"
+                  className={`flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
+                    node.hidden
+                      ? "bg-primary/10 text-primary"
+                      : "text-fg-muted/70 hover:text-fg"
+                  }`}
+                  title={node.hidden ? t("Show layer") : t("Hide layer")}
+                  aria-label={node.hidden ? t("Show layer") : t("Hide layer")}
+                  aria-pressed={Boolean(node.hidden)}
+                  onClick={() => onToggleHidden(node.id)}
+                >
+                  {node.hidden ? <EyeOff size={12} /> : <Eye size={12} />}
+                </button>
+              )}
+              {onToggleLocked && (
+                <button
+                  type="button"
+                  className={`flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-surface-hover ${
+                    node.locked
+                      ? "bg-primary/10 text-primary"
+                      : "text-fg-muted/60 hover:text-fg"
+                  }`}
+                  title={node.locked ? t("Unlock layer") : t("Lock layer")}
+                  aria-label={node.locked ? t("Unlock layer") : t("Lock layer")}
+                  aria-pressed={Boolean(node.locked)}
+                  onClick={() => onToggleLocked(node.id)}
+                >
+                  {node.locked ? <Lock size={12} /> : <Unlock size={12} />}
+                </button>
+              )}
+              {hasActions && (
+                <Popover
+                  open={menu === node.id}
+                  onOpenChange={(open) => setMenu(open ? node.id : "")}
+                  className="w-44 p-1"
+                  trigger={
+                    <button
+                      type="button"
+                      className="flex h-6 w-6 items-center justify-center rounded text-fg-muted/60 transition-colors hover:bg-surface-hover hover:text-fg"
+                      aria-label={t("Layer actions")}
+                      onClick={() => setMenu(menu === node.id ? "" : node.id)}
+                    >
+                      <MoreHorizontal size={12} />
+                    </button>
+                  }
+                >
+                  {allowRename && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="w-full justify-start gap-2"
+                      onClick={() => {
+                        setRename({ id: node.id, value: node.label });
+                        setMenu("");
+                      }}
+                    >
+                      <Pencil size={13} />
+                      {t("Rename")}
+                    </Button>
+                  )}
+                  {allowDuplicate && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="w-full justify-start gap-2"
+                      onClick={() => {
+                        onDuplicate?.(node.id);
+                        setMenu("");
+                      }}
+                    >
+                      <Copy size={13} />
+                      {t("Duplicate")}
+                    </Button>
+                  )}
+                  {allowDelete && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="w-full justify-start gap-2 text-danger"
+                      onClick={() => {
+                        onDelete?.(node.id);
+                        setMenu("");
+                      }}
+                    >
+                      <Trash2 size={13} />
+                      {t("Delete")}
+                    </Button>
+                  )}
+                </Popover>
+              )}
+            </div>
           </div>
           {node.children && isExpanded && (
-            <div role="group">{renderRows(node.children, node.id, depth + 1)}</div>
+            <div role="group" className="mt-1 space-y-1">
+              {renderRows(node.children, node.id, depth + 1)}
+            </div>
           )}
         </div>
       );
@@ -368,7 +429,7 @@ export function StudioLayers({
   const heading = title === undefined ? t("Layers") : title;
 
   return (
-    <section aria-label={heading || ariaLabel || t("Layers")} className="space-y-3">
+    <section aria-label={heading || ariaLabel || t("Layers")} className="space-y-2.5">
       {(heading || headerAction) && (
         <div className="flex items-center justify-between gap-2">
           {heading && (
@@ -386,6 +447,7 @@ export function StudioLayers({
           role="tree"
           aria-label={ariaLabel ?? (heading || t("Layers"))}
           onKeyDown={handleTreeKeyDown}
+          className="space-y-1"
         >
           {renderRows(nodes)}
         </div>

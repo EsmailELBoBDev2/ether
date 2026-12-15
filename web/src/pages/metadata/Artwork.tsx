@@ -128,6 +128,62 @@ function layerIcon(kind: BuiltinLayerId | CanvasElementKind) {
   }
 }
 
+function layerSubtitle(
+  layer: ReturnType<typeof listPosterLayers>[number],
+  settings: Overlays,
+): string | undefined {
+  switch (layer.kind) {
+    case "vignette":
+      return settings.vignette === "tinted" ? t("Poster tint") : t("Dark scrim");
+    case "logo":
+      return settings.logoSize === "small"
+        ? t("Small")
+        : settings.logoSize === "large"
+          ? t("Large")
+          : t("Medium");
+    case "ribbon":
+      return settings.ribbonTrigger === "custom" && settings.ribbonText.trim()
+        ? settings.ribbonText.trim()
+        : settings.ribbonShape.replace(/_/g, " ");
+    case "marks":
+      return settings.qualityStyle.replace(/_/g, " ");
+    case "age":
+      return settings.ageStyle;
+    case "ratings":
+      return settings.ratingLayout.replace(/_/g, " ");
+    case "text":
+      return layer.custom?.text?.trim() || t("Custom text");
+    case "shape":
+      return layer.custom?.shape || t("Shape");
+    default:
+      return undefined;
+  }
+}
+
+const SUBJECT_STORAGE_PREFIX = "ether:poster-studio:subject:";
+
+function readStoredSubject(storageKey: string): TitleCard | null {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<TitleCard> | null;
+    if (!parsed || typeof parsed.key !== "string" || typeof parsed.title !== "string") {
+      return null;
+    }
+    return parsed as TitleCard;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSubject(storageKey: string, card: TitleCard): void {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(card));
+  } catch {
+    // Ignore private-mode or quota storage errors.
+  }
+}
+
 type PosterBadgeMeta = {
   key?: string;
   layerKey?: string;
@@ -217,7 +273,7 @@ export function ArtworkSettings() {
   );
 
   // Use the same catalogue and image pipeline as the Collection Studio.
-  // A bounded pool keeps quick picks and shuffle instant without refetching.
+  // Deterministic ordering ensures the first visit always lands on a strong showcase title.
   const samples = useAsync(async (signal) => {
     const result = await api.previewCollection(
       { ...blankSpec("mixed"), name: "Artwork preview", limit: 60 },
@@ -230,19 +286,55 @@ export function ArtworkSettings() {
           .map((card) => [card.key, card]),
       ).values(),
     ];
-    for (let i = titles.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [titles[i], titles[j]] = [titles[j]!, titles[i]!];
-    }
+    titles.sort((a, b) => {
+      const scoreA = (a.rating ?? 0) * 10 + (a.year ?? 0) * 0.01;
+      const scoreB = (b.rating ?? 0) * 10 + (b.year ?? 0) * 0.01;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return a.key.localeCompare(b.key);
+    });
     return titles;
   }, []);
 
+  const ownerRecord = users.data?.find((u) => u.isOwner) ?? users.data?.[0];
+  const ownerStorageKey =
+    ownerRecord?.id != null
+      ? `${SUBJECT_STORAGE_PREFIX}${ownerRecord.id}`
+      : `${SUBJECT_STORAGE_PREFIX}default`;
+
   const [pickedTitle, setPickedTitle] = useState<TitleCard | null>(null);
+  const [hydratedOwnerKey, setHydratedOwnerKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (users.loading) return;
+    if (hydratedOwnerKey === ownerStorageKey) return;
+    const saved = readStoredSubject(ownerStorageKey);
+    if (saved) {
+      const fresh = samples.data?.find((card) => card.key === saved.key);
+      setPickedTitle(fresh ?? saved);
+    }
+    setHydratedOwnerKey(ownerStorageKey);
+  }, [users.loading, ownerStorageKey, hydratedOwnerKey, samples.data]);
+
+  // Refresh metadata on a restored subject once the catalogue sample pool arrives.
+  useEffect(() => {
+    if (!pickedTitle || !samples.data?.length) return;
+    const fresh = samples.data.find((card) => card.key === pickedTitle.key);
+    if (fresh && fresh !== pickedTitle && fresh.poster !== pickedTitle.poster) {
+      setPickedTitle(fresh);
+    }
+  }, [pickedTitle, samples.data]);
+
+  const selectSubject = (card: TitleCard) => {
+    setPickedTitle(card);
+    writeStoredSubject(ownerStorageKey, card);
+  };
+
   const title = pickedTitle ?? samples.data?.[0] ?? null;
   const alternatives = (samples.data ?? []).filter((card) => card.key !== title?.key);
   const refreshTitle = () => {
     if (alternatives.length) {
-      setPickedTitle(alternatives[Math.floor(Math.random() * alternatives.length)]!);
+      const next = alternatives[Math.floor(Math.random() * alternatives.length)]!;
+      selectSubject(next);
     }
   };
 
@@ -355,23 +447,42 @@ export function ArtworkSettings() {
   const effectiveDraft = resolveRuleSettings(draft, activeScope.library, activeScope.client);
   const effectivePreview = resolveRuleSettings(preview, activeScope.library, activeScope.client);
   const effectivePreviewActive = inferOverlaysEnabled(effectivePreview);
-  const shelfCount = Math.min(5, title ? 1 + alternatives.length : (samples.data ?? []).length || 1);
+  const shelfCount = Math.min(6, title ? 1 + alternatives.length : (samples.data ?? []).length || 1);
 
   const layers = listPosterLayers(draft);
   const effectiveSelectedId =
     selectedId && layers.some((layer) => layer.id === selectedId) ? selectedId : null;
 
-  const layerNodes: StudioLayerNode[] = layers.map((layer) => ({
-    id: layer.id,
-    label: layer.name,
-    kind: layer.kind,
-    icon: layerIcon(layer.kind),
-    hidden: layer.hidden,
-    locked: layer.locked,
-    canRename: !isBuiltinLayerId(layer.id),
-    canDuplicate: !isBuiltinLayerId(layer.id),
-    canDelete: true,
-  }));
+  const measuredById = new Map(measuredLayers.map((ml) => [ml.id, ml]));
+  const layerNodes: StudioLayerNode[] = layers.map((layer) => {
+    const measured = measuredById.get(layer.id);
+    const Icon = layerIcon(layer.kind);
+    return {
+      id: layer.id,
+      label: layer.name,
+      subtitle: layerSubtitle(layer, draft),
+      kind: layer.kind,
+      icon: Icon,
+      thumbnail: measured?.src ? (
+        <div className="flex h-full w-full items-center justify-center bg-[#0d1420] p-0.5">
+          <img
+            src={measured.src}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            className="max-h-full max-w-full object-contain"
+          />
+        </div>
+      ) : (
+        <Icon size={14} />
+      ),
+      hidden: layer.hidden,
+      locked: layer.locked,
+      canRename: !isBuiltinLayerId(layer.id),
+      canDuplicate: !isBuiltinLayerId(layer.id),
+      canDelete: true,
+    };
+  });
 
   const pluginBadgeSets: PluginBadgeSetItem[] = posterBadgesRegistry.descriptors
     .filter(isPluginDescriptor)
@@ -589,9 +700,14 @@ export function ArtworkSettings() {
             </div>
 
             {/* 3-Column Studio Body */}
-            <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 overflow-hidden",
+                dirty || Boolean(error) ? "pb-28 lg:pb-[88px]" : "",
+              )}
+            >
               {/* Left Rail: Add Palette & Layers */}
-              <aside
+              <section
                 aria-label={t("Poster elements and layers")}
                 className={cn(
                   "flex min-h-0 shrink-0 flex-col border-border bg-surface/50 lg:w-64 lg:border-r xl:w-[272px]",
@@ -685,7 +801,7 @@ export function ArtworkSettings() {
                     />
                   </div>
                 )}
-              </aside>
+              </section>
 
               {/* Center Stage */}
               <main
@@ -702,7 +818,7 @@ export function ArtworkSettings() {
                       value={title}
                       quickPicks={samples.data ?? []}
                       loading={samples.loading}
-                      onSelect={setPickedTitle}
+                      onSelect={selectSubject}
                       onShuffle={refreshTitle}
                       canShuffle={alternatives.length > 0}
                     />
@@ -874,7 +990,7 @@ export function ArtworkSettings() {
                           nonce={nonce}
                           scopeLibrary={activeScope.library}
                           scopeClient={activeScope.client}
-                          onSelectTitle={setPickedTitle}
+                          onSelectTitle={selectSubject}
                         />
                       </div>
                     )
@@ -948,10 +1064,10 @@ export function ArtworkSettings() {
               </main>
 
               {/* Right Inspector Rail */}
-              <aside
+              <section
                 aria-label={t("Poster inspector")}
                 className={cn(
-                  "app-scroll min-h-0 shrink-0 overflow-y-auto border-border bg-surface/50 px-3.5 py-2 pb-20 lg:w-72 lg:border-l xl:w-[312px]",
+                  "app-scroll min-h-0 shrink-0 overflow-y-auto border-border bg-surface/50 px-3.5 py-2 pb-16 [scrollbar-gutter:stable] lg:w-80 lg:border-l xl:w-[336px]",
                   mobilePanel === "inspector" ? "flex-1 lg:flex-none" : "hidden lg:block",
                 )}
               >
@@ -981,7 +1097,7 @@ export function ArtworkSettings() {
                   }}
                   onProvidersSaved={() => setNonce((n) => n + 1)}
                 />
-              </aside>
+              </section>
             </div>
           </>
         }

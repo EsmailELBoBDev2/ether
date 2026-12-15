@@ -223,19 +223,102 @@ function resolveTitle(key: string): ResolvedTitleInfo {
   };
 }
 
-function splitTitleLines(title: string, maxChars = 14): string[] {
+function estimateSerifWidth(text: string, fontSize: number, letterSpacing: number): number {
+  let units = 0;
+  for (const ch of text) {
+    if (ch === " ") units += 0.34;
+    else if ("MW".includes(ch)) units += 0.98;
+    else if ("OQGDCHNRUB".includes(ch)) units += 0.78;
+    else if ("IJLT1!|.,:;".includes(ch)) units += 0.44;
+    else if ("EFKPSVZXYA023456789".includes(ch)) units += 0.68;
+    else units += 0.64;
+  }
+  const gaps = Math.max(0, text.length - 1) * letterSpacing;
+  return (units * fontSize + gaps) * 1.08;
+}
+
+function estimateSansWidth(text: string, fontSize: number, letterSpacing: number): number {
+  let units = 0;
+  for (const ch of text) {
+    if (ch === " ") units += 0.32;
+    else if ("MW".includes(ch)) units += 0.92;
+    else if ("OQGDCHNRUB".includes(ch)) units += 0.74;
+    else if ("IJL1!|.,:;-·".includes(ch)) units += 0.38;
+    else if ("pbdq0123456789".includes(ch)) units += 0.64;
+    else units += 0.65;
+  }
+  const gaps = Math.max(0, text.length - 1) * letterSpacing;
+  return (units * fontSize + gaps) * 1.1;
+}
+
+function splitTitleLines(title: string, maxChars = 14, maxLines = 3): string[] {
   const words = title.trim().split(/\s+/).filter(Boolean);
   if (words.length <= 1) return words.length ? words : ["ETHER"];
+  const joined = words.join(" ");
+  if (joined.length <= maxChars) return [joined];
+  // For 2-line layouts, split at the most visually balanced word boundary.
+  if (maxLines === 2 && words.length >= 2) {
+    let bestIdx = 1;
+    let bestMax = Infinity;
+    for (let i = 1; i < words.length; i++) {
+      const a = words.slice(0, i).join(" ").length;
+      const b = words.slice(i).join(" ").length;
+      const m = Math.max(a, b);
+      if (m < bestMax) {
+        bestMax = m;
+        bestIdx = i;
+      }
+    }
+    return [words.slice(0, bestIdx).join(" "), words.slice(bestIdx).join(" ")];
+  }
   const lines: string[] = [];
   for (const word of words) {
     const last = lines[lines.length - 1];
     if (last && last.length + 1 + word.length <= maxChars) {
       lines[lines.length - 1] = `${last} ${word}`;
-    } else {
+    } else if (lines.length < maxLines) {
       lines.push(word);
+    } else {
+      lines[lines.length - 1] = `${lines[lines.length - 1]} ${word}`;
     }
   }
-  return lines.slice(0, 3);
+  return lines;
+}
+
+function fitSerifLines(
+  lines: string[],
+  usableW: number,
+  maxFont: number,
+  minFont: number,
+  trackingRatio = 0.055,
+): { fontSize: number; letterSpacing: number } {
+  let fontSize = maxFont;
+  while (fontSize > minFont) {
+    const ls = Number(Math.min(3.2, fontSize * trackingRatio).toFixed(2));
+    const widest = Math.max(...lines.map((l) => estimateSerifWidth(l, fontSize, ls)));
+    if (widest <= usableW) return { fontSize: Math.round(fontSize), letterSpacing: ls };
+    fontSize -= 1;
+  }
+  return { fontSize: minFont, letterSpacing: Number((minFont * 0.03).toFixed(2)) };
+}
+
+function fitSansText(
+  text: string,
+  usableW: number,
+  maxFont: number,
+  minFont: number,
+  letterSpacing: number,
+): { fontSize: number; letterSpacing: number } {
+  let fontSize = maxFont;
+  let ls = letterSpacing;
+  while (fontSize > minFont) {
+    if (estimateSansWidth(text, fontSize, ls) <= usableW) {
+      return { fontSize: Number(fontSize.toFixed(1)), letterSpacing: Number(ls.toFixed(2)) };
+    }
+    fontSize -= 0.5;
+    ls = Math.max(0.2, ls * 0.94);
+  }
+  return { fontSize: minFont, letterSpacing: 0.2 };
 }
 
 function renderArtworkScene(
@@ -382,38 +465,49 @@ function renderOriginalTitleTypography(
   h: number,
   landscape: boolean,
 ): string {
-  const lines = splitTitleLines(info.title.toUpperCase(), landscape ? 22 : 12);
+  const upper = info.title.trim().toUpperCase();
   const p = info.palette;
   if (landscape) {
-    const startY = h - 78 - (lines.length - 1) * 34;
+    const lines = splitTitleLines(upper, 18, 2);
+    const usableW = Math.round(w * 0.66);
+    const { fontSize, letterSpacing } = fitSerifLines(lines, usableW, 34, 18, 0.05);
+    const lineStep = Math.round(fontSize * 1.18);
+    const capH = Math.round(fontSize * 0.72);
+    const startY = h - 74 - (lines.length - 1) * lineStep;
     const textNodes = lines
       .map(
         (line, i) =>
-          `<text x="34" y="${startY + i * 36}" font-family="Georgia,'Times New Roman',serif" font-size="34" font-weight="700" letter-spacing="2.4" fill="${p.ink}" fill-opacity="0.96">${esc(line)}</text>`,
+          `<text x="36" y="${startY + i * lineStep}" font-family="Georgia,'Times New Roman',serif" font-size="${fontSize}" font-weight="700" letter-spacing="${letterSpacing}" fill="${p.ink}" fill-opacity="0.96">${esc(line)}</text>`,
       )
       .join("");
     return `
       <g>
-        <text x="34" y="${startY - 26}" font-family="system-ui,-apple-system,sans-serif" font-size="10" font-weight="600" letter-spacing="3.2" fill="${p.glow}" fill-opacity="0.82">${esc(info.studioName)}</text>
+        <text x="36" y="${startY - capH - 14}" font-family="system-ui,-apple-system,sans-serif" font-size="10" font-weight="600" letter-spacing="3" fill="${p.glow}" fill-opacity="0.82">${esc(info.studioName)}</text>
         ${textNodes}
       </g>
     `;
   }
 
-  const baseY = h * 0.66 - (lines.length - 1) * 26;
+  const lines = splitTitleLines(upper, 11, 3);
+  const usableW = w - 68;
+  const { fontSize, letterSpacing } = fitSerifLines(lines, usableW, 42, 20, 0.055);
+  const lineStep = Math.round(fontSize * 1.18);
+  const capH = Math.round(fontSize * 0.72);
+  const baseY = Math.round(h * 0.64 - ((lines.length - 1) * lineStep) / 2);
   const textNodes = lines
     .map(
       (line, i) =>
-        `<text x="${w / 2}" y="${baseY + i * 50}" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="44" font-weight="700" letter-spacing="3" fill="${p.ink}" fill-opacity="0.96">${esc(line)}</text>`,
+        `<text x="${w / 2}" y="${baseY + i * lineStep}" text-anchor="middle" font-family="Georgia,'Times New Roman',serif" font-size="${fontSize}" font-weight="700" letter-spacing="${letterSpacing}" fill="${p.ink}" fill-opacity="0.96">${esc(line)}</text>`,
     )
     .join("");
-  const creditY = baseY + lines.length * 50 - 8;
+  const lastY = baseY + (lines.length - 1) * lineStep;
+  const ruleY = lastY + 20;
   return `
     <g>
-      <text x="${w / 2}" y="${baseY - 46}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="10.5" font-weight="600" letter-spacing="4" fill="${p.glow}" fill-opacity="0.85">A ${esc(info.studioName)} FILM</text>
+      <text x="${w / 2}" y="${baseY - capH - 18}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="10" font-weight="600" letter-spacing="3.6" fill="${p.glow}" fill-opacity="0.85">A ${esc(info.studioName)} FILM</text>
       ${textNodes}
-      <line x1="${w * 0.34}" y1="${creditY - 12}" x2="${w * 0.66}" y2="${creditY - 12}" stroke="${p.glow}" stroke-opacity="0.45" stroke-width="1"/>
-      <text x="${w / 2}" y="${creditY + 8}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="10" font-weight="500" letter-spacing="2.8" fill="${p.ink}" fill-opacity="0.62">${info.year} · ${esc(info.contentRating)}</text>
+      <line x1="${w * 0.34}" y1="${ruleY}" x2="${w * 0.66}" y2="${ruleY}" stroke="${p.glow}" stroke-opacity="0.45" stroke-width="1"/>
+      <text x="${w / 2}" y="${ruleY + 18}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="10" font-weight="500" letter-spacing="2.8" fill="${p.ink}" fill-opacity="0.62">${info.year} · ${esc(info.contentRating)}</text>
     </g>
   `;
 }
@@ -497,36 +591,52 @@ function buildLogoLayer(
   placement: ObjectPlacement | undefined,
   landscape: boolean,
 ): RenderedLayer {
-  const sizeMult = s.logoSize === "small" ? 0.8 : s.logoSize === "large" ? 1.18 : 1;
-  const naturalWidth = landscape ? clamp(0.42 * sizeMult, 0.28, 0.62) : clamp(0.72 * sizeMult, 0.5, 0.9);
-  const naturalHeight = landscape ? 0.28 : 0.18;
+  const sizeMult = s.logoSize === "small" ? 0.8 : s.logoSize === "large" ? 1.15 : 1;
+  const naturalWidth = landscape ? clamp(0.48 * sizeMult, 0.34, 0.64) : clamp(0.76 * sizeMult, 0.56, 0.88);
+  const naturalHeight = landscape ? 0.30 : 0.20;
   const hasRatingsAtBottom =
     (s.ratings || s.details) && s.ratingLayout !== "off" && s.position !== "top";
   const naturalX = landscape ? 0.05 : (1 - naturalWidth) / 2;
-  const naturalY = landscape ? (hasRatingsAtBottom ? 0.48 : 0.58) : hasRatingsAtBottom ? 0.66 : 0.74;
+  const naturalY = landscape ? (hasRatingsAtBottom ? 0.45 : 0.55) : hasRatingsAtBottom ? 0.63 : 0.72;
 
-  const vw = 420;
-  const vh = 150;
+  const vw = 480;
+  const vh = 180;
+  const padX = 24;
+  const usableW = vw - padX * 2;
   const rawTitle = info.title.trim();
-  const hasThe = /^the\s+/i.test(rawTitle);
-  const mainTitle = (hasThe ? rawTitle.replace(/^the\s+/i, "") : rawTitle).toUpperCase();
-  const lines = splitTitleLines(mainTitle, 13).slice(0, 2);
+  const rawMain = rawTitle.replace(/^the\s+/i, "").trim();
+  const hasThe = /^the\s+/i.test(rawTitle) && rawMain.length > 0;
+  const mainTitle = (hasThe ? rawMain : rawTitle).toUpperCase();
+  const maxCharsPerLine = landscape ? 14 : 11;
+  const lines = splitTitleLines(mainTitle, maxCharsPerLine, 2);
   const p = info.palette;
 
-  const fontSize = lines.length === 1 ? (mainTitle.length > 12 ? 42 : 52) : 40;
-  const firstY = lines.length === 1 ? 86 : 68;
+  const maxFont = lines.length === 1 ? 48 : 40;
+  const { fontSize, letterSpacing } = fitSerifLines(lines, usableW, maxFont, 18, 0.055);
+  const capH = Math.round(fontSize * 0.74);
+  const lineStep = Math.round(fontSize * 1.16);
+  const eyebrowGap = 16;
+  const eyebrowH = hasThe ? 14 : 0;
+  const blockH =
+    (hasThe ? eyebrowH + eyebrowGap : 0) + capH + (lines.length - 1) * lineStep + 18;
+  const topOffset = Math.max(18, Math.round((vh - blockH) / 2));
+  const eyebrowY = topOffset + eyebrowH;
+  const firstY = hasThe ? eyebrowY + eyebrowGap + capH : topOffset + capH;
+
+  const anchorX = landscape ? padX : vw / 2;
+  const textAnchor = landscape ? "start" : "middle";
   const textEls = lines
     .map(
       (line, idx) =>
-        `<text x="${landscape ? 8 : vw / 2}" y="${firstY + idx * 44}" text-anchor="${landscape ? "start" : "middle"}" font-family="Georgia,'Times New Roman',serif" font-size="${fontSize}" font-weight="700" letter-spacing="4.2" fill="url(#logo-fill-g)" filter="url(#logo-shadow-f)">${esc(line)}</text>`,
+        `<text x="${anchorX}" y="${firstY + idx * lineStep}" text-anchor="${textAnchor}" font-family="Georgia,'Times New Roman',serif" font-size="${fontSize}" font-weight="700" letter-spacing="${letterSpacing}" fill="url(#logo-fill-g)" filter="url(#logo-shadow-f)">${esc(line)}</text>`,
     )
     .join("");
   const eyebrow = hasThe
-    ? `<text x="${landscape ? 10 : vw / 2}" y="${firstY - 38}" text-anchor="${landscape ? "start" : "middle"}" font-family="system-ui,-apple-system,sans-serif" font-size="13" font-weight="700" letter-spacing="8" fill="${p.glow}" fill-opacity="0.92">THE</text>`
+    ? `<text x="${anchorX}" y="${eyebrowY}" text-anchor="${textAnchor}" font-family="system-ui,-apple-system,sans-serif" font-size="13" font-weight="700" letter-spacing="7" fill="${p.glow}" fill-opacity="0.94">THE</text>`
     : "";
-  const ruleY = lines.length === 1 ? firstY + 20 : firstY + 62;
-  const ruleX1 = landscape ? 8 : vw * 0.28;
-  const ruleX2 = landscape ? vw * 0.46 : vw * 0.72;
+  const ruleY = Math.min(vh - 10, firstY + (lines.length - 1) * lineStep + 18);
+  const ruleX1 = landscape ? padX : vw * 0.28;
+  const ruleX2 = landscape ? vw * 0.50 : vw * 0.72;
 
   const innerSvg = `
     <defs>
@@ -646,24 +756,25 @@ function buildRibbonLayer(
           <rect x="0" y="0" width="248" height="36" fill="${fill}" fill-opacity="${fillOp}"/>
           <line x1="0" y1="1.5" x2="248" y2="1.5" stroke="${filled ? "#ffffff" : color}" stroke-opacity="${filled ? "0.35" : "0.85"}" stroke-width="1.5"/>
           <line x1="0" y1="34.5" x2="248" y2="34.5" stroke="${filled ? "#000000" : color}" stroke-opacity="${filled ? "0.28" : "0.55"}" stroke-width="1.5"/>
-          <text x="124" y="23" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="13" font-weight="800" letter-spacing="1.8" fill="${textFill}">${esc(label)}</text>
+          <text x="124" y="23" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${fitSansText(label, 128, 12.5, 8.5, 1.5).fontSize}" font-weight="800" letter-spacing="${fitSansText(label, 128, 12.5, 8.5, 1.5).letterSpacing}" fill="${textFill}">${esc(label)}</text>
         </g>
       </g>
     `;
   } else if (shape === "pill") {
+    const pillFit = fitSansText(label, 196, 12.5, 9, 1.3);
+    vw = clamp(Math.ceil(estimateSansWidth(label, pillFit.fontSize, pillFit.letterSpacing) + 54), 160, 260);
+    vh = 38;
     naturalX = 0.04;
     naturalY = landscape ? 0.05 : 0.032;
-    naturalWidth = landscape ? 0.26 : 0.38;
+    naturalWidth = landscape ? clamp(vw / 760, 0.22, 0.36) : clamp(vw / 500, 0.32, 0.52);
     naturalHeight = landscape ? 0.09 : 0.05;
-    vw = 200;
-    vh = 38;
     const fill = filled ? color : "#0d1420";
     const fillOp = filled ? "0.94" : "0.78";
     const stroke = filled ? "#ffffff" : color;
     innerSvg = `
       <rect x="2" y="2" width="${vw - 4}" height="${vh - 4}" rx="17" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="${filled ? "0.28" : "0.6"}" stroke-width="1.4"/>
-      <circle cx="20" cy="${vh / 2}" r="4" fill="${filled ? "#ffffff" : color}"/>
-      <text x="${vw / 2 + 6}" y="${vh / 2 + 4.5}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="12.5" font-weight="800" letter-spacing="1.5" fill="#ffffff">${esc(label)}</text>
+      <circle cx="19" cy="${vh / 2}" r="4" fill="${filled ? "#ffffff" : color}"/>
+      <text x="${(vw + 16) / 2}" y="${vh / 2 + 4.5}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${pillFit.fontSize}" font-weight="800" letter-spacing="${pillFit.letterSpacing}" fill="#ffffff">${esc(label)}</text>
     `;
   } else if (shape === "banner") {
     naturalX = landscape ? 0.25 : 0.14;
@@ -695,19 +806,20 @@ function buildRibbonLayer(
     `;
   } else {
     // Tapered top notch
-    naturalX = landscape ? 0.35 : 0.27;
-    naturalY = 0;
-    naturalWidth = landscape ? 0.3 : 0.46;
-    naturalHeight = landscape ? 0.092 : 0.052;
-    vw = 240;
+    const notchFit = fitSansText(label, 176, 12.5, 9, 1.6);
+    vw = Math.max(220, Math.min(310, Math.ceil(estimateSansWidth(label, notchFit.fontSize, notchFit.letterSpacing) + 74)));
     vh = 40;
+    naturalWidth = landscape ? clamp(vw / 780, 0.26, 0.42) : clamp(vw / 500, 0.42, 0.62);
+    naturalX = (1 - naturalWidth) / 2;
+    naturalY = 0;
+    naturalHeight = landscape ? 0.092 : 0.052;
     const fill = filled ? color : "#0c131e";
     const fillOp = filled ? "0.95" : "0.82";
     const stroke = filled ? "#ffffff" : color;
     innerSvg = `
       <path d="M4 0 H${vw - 4} L${vw - 18} ${vh - 8} Q${vw - 22} ${vh - 1} ${vw - 32} ${vh - 1} H32 Q22 ${vh - 1} 18 ${vh - 8} Z" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-opacity="${filled ? "0.28" : "0.55"}" stroke-width="1.2"/>
-      <circle cx="42" cy="${vh / 2 - 1}" r="3.2" fill="${filled ? "#ffffff" : color}"/>
-      <text x="${vw / 2 + 6}" y="${vh / 2 + 3.5}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="12.5" font-weight="800" letter-spacing="1.8" fill="#ffffff">${esc(label)}</text>
+      <circle cx="34" cy="${vh / 2 - 1}" r="3.2" fill="${filled ? "#ffffff" : color}"/>
+      <text x="${vw / 2 + 5}" y="${vh / 2 + 3.5}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${notchFit.fontSize}" font-weight="800" letter-spacing="${notchFit.letterSpacing}" fill="#ffffff">${esc(label)}</text>
     `;
   }
 
@@ -766,12 +878,22 @@ function buildMarksLayer(
   let innerSvg = "";
 
   if (style === "bookmark") {
-    naturalX = landscape ? 0.88 : 0.81;
-    naturalY = 0;
-    naturalWidth = landscape ? 0.085 : 0.135;
-    naturalHeight = landscape ? 0.24 : 0.125;
-    vw = 72;
+    const basePrimaryFS = primary.length > 3 ? 15.5 : 19;
+    const neededW = Math.max(
+      76,
+      Math.ceil(estimateSansWidth(primary, basePrimaryFS, 0.5) + 22),
+      secondary ? Math.ceil(estimateSansWidth(secondary, 11.5, 1.1) + 22) : 0,
+    );
+    vw = clamp(neededW, 76, 108);
     vh = 98;
+    const innerUsableW = vw - 22;
+    const pFit = fitSansText(primary, innerUsableW, basePrimaryFS, 11, 0.5);
+    const sFit = secondary ? fitSansText(secondary, innerUsableW, 11.5, 9, 1.1) : null;
+    naturalWidth = landscape ? clamp(vw / 780, 0.095, 0.14) : clamp(vw / 500, 0.148, 0.215);
+    naturalHeight = landscape ? 0.24 : 0.125;
+    naturalX = 0.96 - naturalWidth;
+    naturalY = 0;
+    const cx = vw / 2;
     innerSvg = `
       <defs>
         <linearGradient id="marks-bm-g" x1="0" y1="0" x2="0" y2="1">
@@ -779,12 +901,12 @@ function buildMarksLayer(
           <stop offset="100%" stop-color="#090d14" stop-opacity="0.9"/>
         </linearGradient>
       </defs>
-      <path d="M4 0 H68 V92 L36 74 L4 92 Z" fill="url(#marks-bm-g)" stroke="${accent}" stroke-opacity="0.65" stroke-width="1.6"/>
-      <line x1="12" y1="6" x2="60" y2="6" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.5"/>
-      <text x="36" y="${secondary ? 40 : 48}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="20" font-weight="900" letter-spacing="0.6" fill="#ffffff">${esc(primary)}</text>
+      <path d="M4 0 H${vw - 4} V92 L${cx} 74 L4 92 Z" fill="url(#marks-bm-g)" stroke="${accent}" stroke-opacity="0.65" stroke-width="1.6"/>
+      <line x1="12" y1="6" x2="${vw - 12}" y2="6" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.5"/>
+      <text x="${cx}" y="${secondary ? 40 : 48}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${pFit.fontSize}" font-weight="900" letter-spacing="${pFit.letterSpacing}" fill="#ffffff">${esc(primary)}</text>
       ${
-        secondary
-          ? `<text x="36" y="59" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.4" fill="${accent}">${esc(secondary)}</text>`
+        secondary && sFit
+          ? `<text x="${cx}" y="59" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${sFit.fontSize}" font-weight="800" letter-spacing="${sFit.letterSpacing}" fill="${accent}">${esc(secondary)}</text>`
           : ""
       }
     `;
@@ -796,12 +918,14 @@ function buildMarksLayer(
     vw = 204;
     vh = 38;
     const qLabel = secondary ? `${primary} ${secondary}` : primary;
+    const qaQFit = fitSansText(qLabel, 112, 13.5, 9.5, 0.8);
+    const qaAFit = fitSansText(age, 64, 13, 9.5, 0.8);
     innerSvg = `
       <rect x="2" y="2" width="${vw - 4}" height="${vh - 4}" rx="10" fill="#0d1420" fill-opacity="0.86" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.3"/>
       <path d="M126 2 H194 Q202 2 202 10 V28 Q202 36 194 36 H126 Z" fill="${accent}" fill-opacity="0.22"/>
       <line x1="126" y1="6" x2="126" y2="${vh - 6}" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.2"/>
-      <text x="64" y="24" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="14" font-weight="800" letter-spacing="0.9" fill="#ffffff">${esc(qLabel)}</text>
-      <text x="164" y="24" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="13" font-weight="800" letter-spacing="0.8" fill="${accent}">${esc(age)}</text>
+      <text x="64" y="24" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${qaQFit.fontSize}" font-weight="800" letter-spacing="${qaQFit.letterSpacing}" fill="#ffffff">${esc(qLabel)}</text>
+      <text x="164" y="24" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${qaAFit.fontSize}" font-weight="800" letter-spacing="${qaAFit.letterSpacing}" fill="${accent}">${esc(age)}</text>
     `;
   } else if (style === "icon_row") {
     const chips = tokens.slice(0, 3);
@@ -838,17 +962,18 @@ function buildMarksLayer(
   } else {
     // edge_pill or classic pills
     const label = secondary ? `${primary} · ${secondary}` : primary;
-    naturalX = landscape ? 0.74 : 0.7;
-    naturalY = landscape ? 0.05 : 0.032;
-    naturalWidth = landscape ? 0.22 : 0.26;
-    naturalHeight = landscape ? 0.088 : 0.048;
-    vw = 148;
+    const edgeFit = fitSansText(label, 146, 13.5, 10, 0.9);
+    vw = clamp(Math.ceil(estimateSansWidth(label, edgeFit.fontSize, edgeFit.letterSpacing) + 42), 112, 186);
     vh = 36;
+    naturalWidth = landscape ? clamp(vw / 720, 0.16, 0.27) : clamp(vw / 500, 0.22, 0.37);
+    naturalHeight = landscape ? 0.088 : 0.048;
+    naturalX = 0.96 - naturalWidth;
+    naturalY = landscape ? 0.05 : 0.032;
     const rx = style === "edge_pill" ? 18 : 9;
     innerSvg = `
       <rect x="2" y="2" width="${vw - 4}" height="${vh - 4}" rx="${rx}" fill="#0d1522" fill-opacity="0.82" stroke="#ffffff" stroke-opacity="0.26" stroke-width="1.3"/>
-      <circle cx="17" cy="${vh / 2}" r="3.2" fill="${accent}"/>
-      <text x="${vw / 2 + 5}" y="${vh / 2 + 4.5}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="13.5" font-weight="800" letter-spacing="1" fill="#f8fafc">${esc(label)}</text>
+      <circle cx="16" cy="${vh / 2}" r="3.2" fill="${accent}"/>
+      <text x="${(vw + 16) / 2}" y="${vh / 2 + 4.5}" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="${edgeFit.fontSize}" font-weight="800" letter-spacing="${edgeFit.letterSpacing}" fill="#f8fafc">${esc(label)}</text>
     `;
   }
 

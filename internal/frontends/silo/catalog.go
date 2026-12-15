@@ -39,7 +39,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 		catalogValidation(w, r, "group", "Unknown catalog grouping.")
 		return
 	}
-	if q.Get("group") == "work" {
+	if q.Get("group") == "work" && !isCatchUpLibrary(q.Get("library_id")) {
 		switch catalogMediaType(q.Get("type")) {
 		case "movie", "series", "video":
 		default:

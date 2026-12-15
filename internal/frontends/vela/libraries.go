@@ -720,20 +720,34 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		fail(w, err, r)
 		return
 	}
+	const offsetLimit = 10_000
+	const seekLimit = 10_000_000
+	seekable := view.PluginID == "" && view.KindKey == "" && q.Level == "" &&
+		!startsAtBucket && r.URL.Query().Get("collectionId") == "" &&
+		(view.Type == frontend.TypeMovie || view.Type == frontend.TypeShow || len(q.Types) == 1) &&
+		frontend.IndexedSortSeekable(q.Sort)
 	snapshot := hashJSON(views)
-	if (c.PersonalAfter == 0 && c.Offset > 10000) || (c.Snapshot != "" && c.Snapshot != snapshot) {
+	if (c.After != 0 && !seekable) ||
+		(c.PersonalAfter == 0 && c.Offset > offsetLimit && (c.After == 0 || c.Offset > seekLimit)) || (c.Snapshot != "" && c.Snapshot != snapshot) {
 		fail(w, frontend.ErrLiveGuideStale)
 		return
 	}
 	q.Offset = c.Offset
 	if c.PersonalAfter != 0 {
 		q.After, q.Offset = c.PersonalAfter, 0
+	} else if c.After != 0 {
+		q.After = c.After
+		q.IndexedOnly = c.Offset > offsetLimit
 	}
 	if startsAtBucket {
 		r = r.WithContext(frontend.WithLibraryJumpRead(r.Context()))
 	}
 	r = r.WithContext(frontend.WithLibraryCardPage(r.Context()))
 	page, err := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, q)
+	if c.After != 0 && errors.Is(err, frontend.ErrSeekUnavailable) {
+		fail(w, frontend.ErrLiveGuideStale, r)
+		return
+	}
 	if startsAtBucket && errors.Is(err, frontend.ErrNotAvailable) {
 		// A bucket start is read from indexes or not at all.
 		problem(w, 400, "request", "unsupported_library_query")
@@ -761,11 +775,21 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		out["total"] = page.Total
 	}
 	expanding := page.Expanding
-	if len(page.Items) == q.Limit && (!startsAtBucket || c.Offset+len(page.Items) <= 10000) {
-		lastKey := page.Items[len(page.Items)-1].Key
+	more := len(page.Items) == q.Limit
+	var lastKey frontend.RatingKey
+	personal := false
+	if more {
+		lastKey = page.Items[len(page.Items)-1].Key
 		indexedSort := q.Sort == "" || (q.Sort == frontend.SortTitle && !q.Desc) || (q.Sort == frontend.SortAdded && q.Desc)
-		personal := lastKey.IsLocalPersonalKey() && (q.Level == "video" || q.Level == "folder") &&
+		personal = lastKey.IsLocalPersonalKey() && (q.Level == "video" || q.Level == "folder") &&
 			indexedSort && q.Favorite == nil && q.Watched == nil && q.Filter.Query == "" && len(q.Filter.TitleFilters) == 0
+	}
+	// Only indexed catalogue and local personal cursors can continue by key.
+	nextOffset := c.Offset + len(page.Items)
+	if more && !personal && ((!seekable && nextOffset > offsetLimit) || nextOffset > seekLimit) {
+		more = false
+	}
+	if more {
 		hasMore := false
 		if page.TotalExact && page.Total >= 0 {
 			hasMore = c.Offset+len(page.Items) < page.Total
@@ -773,13 +797,20 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 			// Ask for one next item only after the page establishes its keyset end.
 			// This preserves neutral paging caches and avoids counts or hydration walks.
 			nextQuery := q
-			nextQuery.Offset += len(page.Items)
+			nextQuery.Offset = nextOffset
 			if personal {
 				nextQuery.After, nextQuery.Offset = lastKey, 0
+			} else if seekable {
+				nextQuery.After = lastKey
+				nextQuery.IndexedOnly = nextOffset > offsetLimit
 			}
 			nextQuery.Limit = 1
 			nextQuery.CheapTotal = false
 			more, e := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, nextQuery)
+			if seekable && errors.Is(e, frontend.ErrSeekUnavailable) {
+				fail(w, frontend.ErrLiveGuideStale, r)
+				return
+			}
 			if startsAtBucket && errors.Is(e, frontend.ErrNotAvailable) {
 				problem(w, 400, "request", "unsupported_library_query")
 				return
@@ -795,8 +826,10 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		if hasMore {
 			if personal {
 				c.PersonalAfter = lastKey
+			} else if seekable {
+				c.After = lastKey
 			}
-			next, e := i.nextLiveCursor(c, c.Offset+len(page.Items), snapshot)
+			next, e := i.nextLiveCursor(c, nextOffset, snapshot)
 			if e != nil {
 				fail(w, e, r)
 				return

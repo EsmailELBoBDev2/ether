@@ -409,7 +409,6 @@ func (p *searchPreparation) pumpLocked() {
 			checkCtx = debrid.WithPlayCacheOnly(checkCtx)
 		}
 		check := p.checks.start(checkCtx, p.svc, c.rel)
-		check.playCacheOnly = cacheOnly
 		if !core.IsBackgroundCheck(p.ctx) {
 			check.retrySpeculative = func(ctx context.Context) validation { return p.svc.validateOne(ctx, c.rel) }
 		}

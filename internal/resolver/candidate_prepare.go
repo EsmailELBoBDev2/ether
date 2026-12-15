@@ -537,7 +537,6 @@ type candidateCheck struct {
 	finished         time.Time                        // when result was set; read only after done closes
 	retrySpeculative func(context.Context) validation // foreground may admit work speculation refused
 	shortLocalProbe  bool
-	playCacheOnly    bool
 	startNow         chan struct{} // normal validation can advance a delayed hedge
 }
 

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/debrid"
 )
 
 // LaunchAction instructs RunRankedWindow how to handle candidate next during
@@ -508,87 +507,42 @@ func RunRankedWindow[R any](ctx context.Context, cfg RankedWindowConfig[R]) Rank
 	return RankedWindowOutcome[R]{Winner: -1, Lead: lead}
 }
 
-// coldPlayPair preserves explicit choices and hard ranking tiers. Only
-// interchangeable leading sources get to win on readiness alone.
-func (s *Service) coldPlayPair(ctx context.Context, cands []candidate, margin float64) (usenet, torrent int) {
+// coldPlay reports whether this is a viewer's automatic source selection.
+func coldPlay(ctx context.Context) bool {
 	_, auto := equivalentGraceFrom(ctx)
-	if !auto || !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.PlaybackAudioSearch(ctx) != nil ||
-		core.IsSpeculative(ctx) || core.DiscNavigation(ctx) || channelAvailabilityCheck(ctx) ||
-		len(cands) < 2 || cands[0].fallback || cands[1].fallback {
-		return -1, -1
+	return auto && core.ExplicitPlay(ctx) && playbackSearch(ctx) && core.PlaybackAudioSearch(ctx) == nil &&
+		!core.IsSpeculative(ctx) && !core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) &&
+		!core.DiscNavigation(ctx) && !channelAvailabilityCheck(ctx)
+}
+
+// coldPlayPeer finds a source that can race the lead without bypassing any
+// higher-ranked release with materially different playback characteristics.
+func coldPlayPeer(ctx context.Context, cands []candidate, margin float64) int {
+	if !coldPlay(ctx) || len(cands) < 2 {
+		return -1
 	}
-	a := cands[0]
-	switch protocolOf(a.rel) {
-	case core.ProtocolUsenet:
-		usenet, torrent = 0, -1
-	case core.ProtocolTorrent:
-		usenet, torrent = -1, 0
-	default:
-		return -1, -1
+	lead := cands[0]
+	leadProtocol := protocolOf(lead.rel)
+	if leadProtocol != core.ProtocolUsenet && leadProtocol != core.ProtocolTorrent {
+		return -1
 	}
-	peer := -1
+	torrentPeer := -1
 	for i := 1; i < min(len(cands), maxHealthAttempts); i++ {
-		if usenet < 0 && protocolOf(cands[i].rel) == core.ProtocolUsenet {
-			usenet, peer = i, i
+		peer := cands[i]
+		if lead.fallback || peer.fallback || peer.verified || lead.rel.OpensOnDemand() || peer.rel.OpensOnDemand() ||
+			lead.keys.addonOrder != 0 || peer.keys.addonOrder != 0 ||
+			!equivalentHedge(lead, peer, margin) || !earlyEquivalent(lead, peer) {
 			break
 		}
-		if torrent < 0 && protocolOf(cands[i].rel) == core.ProtocolTorrent {
-			torrent, peer = i, i
-			break
+		protocol := protocolOf(peer.rel)
+		if protocol != leadProtocol && (protocol == core.ProtocolUsenet || protocol == core.ProtocolTorrent) {
+			return i
+		}
+		if protocol == core.ProtocolTorrent && torrentPeer < 0 {
+			torrentPeer = i
 		}
 	}
-	if peer < 0 {
-		return -1, -1
-	}
-	b := cands[peer]
-	t := cands[torrent]
-	if t.prepared != nil && !t.prepared.playCacheOnly || len(t.fallbacks) > 0 || spendsGrab(t.rel) ||
-		a.verified || b.verified || a.rel.OpensOnDemand() || b.rel.OpensOnDemand() ||
-		a.keys.addonOrder != 0 || b.keys.addonOrder != 0 ||
-		!equivalentHedge(a, b, margin) || !earlyEquivalent(a, b) {
-		return -1, -1
-	}
-	return usenet, torrent
-}
-
-type coldPlayRace struct {
-	usenet, torrent int
-	usenetFailed    chan struct{}
-}
-
-func (r coldPlayRace) run(ctx context.Context, s *Service, cand candidate, i int, finalWave, claimed bool) validation {
-	v := validation{index: i, err: errHealthBudget, budgetExhausted: true}
-	if i == r.usenet {
-		if claimed {
-			ctx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
-			v = s.runValidation(ctx, cand, i, finalWave)
-		}
-		if !v.healthy || v.err != nil {
-			close(r.usenetFailed)
-		}
-		return v
-	}
-	if !claimed {
-		return v
-	}
-	if i != r.torrent {
-		return s.runValidation(ctx, cand, i, finalWave)
-	}
-	v = s.runValidation(debrid.WithPlayCacheOnly(ctx), cand, i, finalWave)
-	if !errors.Is(v.err, debrid.ErrPlayCacheDeferred) {
-		return v
-	}
-	select {
-	case <-r.usenetFailed:
-		if ctx.Err() == nil {
-			cand.prepared = nil
-			retry := s.runValidation(ctx, cand, i, finalWave)
-			retry.fetchDuration += v.fetchDuration
-			return retry
-		}
-	case <-ctx.Done():
-	}
-	return validation{index: i, err: ctx.Err(), fetchDuration: v.fetchDuration}
+	return torrentPeer
 }
 
 // validateRanked validates candidates in rank order with a sliding window
@@ -605,7 +559,11 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 	if margin <= 0 {
 		margin = defaultSourceScoreMargin
 	}
-	const width, wideWidth = 2, 4
+	const width = 2
+	wideWidth := 4
+	if coldPlay(ctx) {
+		wideWidth = 3
+	}
 	limit := len(cands)
 	if core.IsSpeculative(ctx) {
 		limit = min(limit, maxHealthAttempts)
@@ -632,14 +590,10 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		early = func(lead, other int) bool { return earlyEquivalent(cands[lead], cands[other]) }
 	}
 	windowStart := time.Now()
-	usenet, torrent := s.coldPlayPair(ctx, cands, margin)
-	pair := usenet >= 0 && usenet+torrent == 1
-	if !pair {
-		usenet, torrent = -1, -1
-	}
-	race := coldPlayRace{usenet: usenet, torrent: torrent, usenetFailed: make(chan struct{})}
+	pair := coldPlayPeer(ctx, cands, margin) == 1
 	if pair {
-		s.logger().DebugContext(ctx, "cold play source race", "usenet_rank", usenet, "torrent_rank", torrent)
+		ctx = context.WithValue(ctx, verifyPreparedAutoKey{}, true)
+		s.logger().DebugContext(ctx, "cold play source race", "lead_protocol", protocolOf(cands[0].rel), "peer_protocol", protocolOf(cands[1].rel))
 	}
 
 	isBudgetSkip := func(v validation) bool {
@@ -654,9 +608,12 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		WideWidth:  wideWidth,
 		Grace:      rankedSourceGrace,
 		OnLaunch:   func(i int) { claimed[i] = claimHealthAttempt(ctx) },
-		FirstReady: func(i int) bool { return pair && (i == usenet || i == torrent) },
+		FirstReady: func(i int) bool { return pair && i < 2 },
 		Run: func(workCtx context.Context, i int, finalWave bool) validation {
-			return race.run(workCtx, s, cands[i], i, finalWave, claimed[i])
+			if !claimed[i] {
+				return validation{index: i, err: errHealthBudget, budgetExhausted: true}
+			}
+			return s.runValidation(workCtx, cands[i], i, finalWave)
 		},
 		Succeeded: func(v validation) bool {
 			return v.healthy && v.err == nil
@@ -672,7 +629,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 			return s.immediateCachedHedge(cands[lead], cands[other], margin)
 		},
 		SpendsGrab: func(i int) bool {
-			return !(pair && i == usenet) && spendsGrab(cands[i].rel)
+			return !(pair && i < 2) && spendsGrab(cands[i].rel)
 		},
 		HedgeDelay: func(i int) time.Duration {
 			return s.healthHedgeDelay(cands[i].rel)
@@ -694,8 +651,7 @@ func (s *Service) validateRanked(ctx context.Context, cands []candidate, tr *Tra
 		ReadyCap:        readyCap,
 		EarlyEquivalent: early,
 		BeforeLaunch: func(lead, next, inflight int, leadStarted time.Time, leadDone bool) (LaunchAction, time.Time) {
-			// While the pair can still win, another torrent must not start an
-			// unrestricted trial in a slot the cache-only check just vacated.
+			// Let the opening pair settle before trying lower-ranked sources.
 			if pair && next >= 2 && lead < 2 && inflight > 0 {
 				return LaunchHold, time.Time{}
 			}

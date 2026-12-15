@@ -93,7 +93,9 @@ func (s *Service) jobLock(id string) *sync.Mutex {
 	return &s.jobs[maphash.String(jobHashSeed, id)%uint64(len(s.jobs))]
 }
 
-var errUsenetImportTimeout = errors.New("Ether ran out of time checking the download. Try again.")
+const usenetImportTimeoutMessage = "Ether ran out of time checking the download."
+
+var errUsenetImportTimeout = errors.New(usenetImportTimeoutMessage + " Try again.")
 
 var errReleaseFolderExists = errors.New("Ether could not create the release folder")
 
@@ -307,7 +309,7 @@ func (s *Service) Add(ctx context.Context, c Connection, g Grab) (Job, error) {
 		if g.Protocol == core.ProtocolUsenet && (errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
 			statusCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stop()
-			s.noteGrab(statusCtx, c.ID, errUsenetImportTimeout.Error(), grabRetry)
+			s.noteGrab(statusCtx, c.ID, usenetImportTimeoutMessage, grabRetry)
 			return job, errUsenetImportTimeout
 		}
 		return job, err

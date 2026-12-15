@@ -1051,10 +1051,14 @@ function ArrConnectionStatus({ connection: row }: { connection: Connection }) {
   );
 }
 
-function downloadErrorText(message: string): string {
+function downloadErrorText(message: string, hasNextStep = false): string {
   switch (message) {
+    case "Ether ran out of time checking the download.":
+      return t("Ether ran out of time checking the download.");
     case "Ether ran out of time checking the download. Try again.":
-      return t("Ether ran out of time checking the download. Try again.");
+      return hasNextStep
+        ? t("Ether ran out of time checking the download.")
+        : t("Ether ran out of time checking the download. Try again.");
     case "Ether could not check a video file in the download":
       return t("Ether could not check a video file in the download");
     case "The download has too many missing pieces":
@@ -1066,6 +1070,15 @@ function downloadErrorText(message: string): string {
 
 function hasCurrentGrabError(status: Connection["downloadStatus"]): boolean {
   return !!status?.grabError && (status.lastGrabErrorAt ?? 0) > (status.lastSuccessfulGrabAt ?? 0);
+}
+
+function formatDownloadTime(time: number): string {
+  return new Date(time).toLocaleString(getLocale(), {
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 function DownloadClientStatus({
@@ -1085,13 +1098,8 @@ function DownloadClientStatus({
   const warning =
     hasCurrentGrabError(status) && status?.lastGrabErrorAt && status.grabError
       ? t("Last error {time}: {error}", {
-          time: new Date(status.lastGrabErrorAt / 1000).toLocaleString(getLocale(), {
-            month: "numeric",
-            day: "numeric",
-            hour: "numeric",
-            minute: "2-digit",
-          }),
-          error: downloadErrorText(status.grabError),
+          time: formatDownloadTime(status.lastGrabErrorAt / 1000),
+          error: downloadErrorText(status.grabError, true),
         })
       : null;
   const app = brands[kind];
@@ -1106,9 +1114,7 @@ function DownloadClientStatus({
     <div className="space-y-1 text-sm [overflow-wrap:anywhere]" role="status">
       <p className="text-fg-muted">
         {status?.registered ? t("Download client registered") : t("Download client not registered")}
-        {lastGrab
-          ? ` · ${t("Last grab {time}", { time: new Date(lastGrab).toLocaleString(getLocale()) })}`
-          : null}
+        {lastGrab ? ` · ${t("Last grab {time}", { time: formatDownloadTime(lastGrab) })}` : null}
         {registrationError
           ? ` · ${t("Last error")} — ${downloadErrorText(registrationError)}`
           : null}

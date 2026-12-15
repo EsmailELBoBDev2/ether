@@ -89,7 +89,10 @@ export function PinnedTab() {
     try {
       const h = await releaseConsole.checkHealth(p.release.id, p.titleKey);
       if (h.healthy) toast.success(t("Pinned release is healthy"));
-      else toast.error(t("Pinned release failed its health check"), { description: h.reason });
+      else
+        toast.error(t("Pinned release failed its health check"), {
+          description: h.reason && releaseReasonLabel(h.reason),
+        });
       await state.reload();
     } catch (e) {
       toast.error(t("Health check failed"), { description: errorMessage(e) });

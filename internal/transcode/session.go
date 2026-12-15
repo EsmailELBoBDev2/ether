@@ -49,6 +49,7 @@ type Session struct {
 	measuredMKVCuts    []matroskaCut
 	measuredMKVEOF     bool
 	measuredMKVFull    bool
+	measuredMKVTarget  int64 // target in the published video and subtitle playlists
 
 	openingSource        string
 	openingBufferedUntil time.Duration
@@ -445,6 +446,8 @@ type run struct {
 	progress        Progress
 	outTimeSeen     bool
 	outTimeRelative bool
+
+	measuredMKVPending bool // a cut is being assembled or has pending chunks, guarded by mu
 
 	dash   *dashRun  // DASH runs only; owned by the run's watch goroutine
 	chunks *chunkRun // chunked HLS runs only (chunks.go); likewise

@@ -1175,9 +1175,7 @@ func (c *Catalog) storePersonCredits(ctx context.Context, personID int64, person
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if len(links) > 0 {
-		c.writeGen.Add(1)
-	}
+	c.writeGen.Add(1)
 	return nil
 }
 

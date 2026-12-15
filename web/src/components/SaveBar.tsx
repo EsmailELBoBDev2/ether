@@ -74,10 +74,13 @@ interface SaveBarProps {
   dirty: boolean;
   saving?: boolean;
   onSave: () => void | Promise<void>;
-  onDiscard: () => void;
+  onDiscard: () => void | Promise<void>;
   error?: unknown;
   saveLabel?: string;
-  message?: string;
+  message?: ReactNode;
+  details?: ReactNode;
+  hidden?: boolean;
+  reserveSpace?: boolean;
   disabled?: boolean;
 }
 
@@ -119,15 +122,6 @@ export function SaveBarHost({
   const list = Object.values(forms);
   const dirty = list.filter((f) => f.dirty);
   const inDrawer = drawerFooter !== undefined;
-  useEffect(() => {
-    if (!inDrawer) setSaveBarDirty(dirty.length > 0);
-  }, [dirty.length, inDrawer]);
-  useEffect(
-    () => () => {
-      if (!inDrawer) setSaveBarDirty(false);
-    },
-    [inDrawer],
-  );
   const errors = list.filter((f) => f.error).map((f) => f.error);
   const single = dirty.length === 1 ? dirty[0]! : null;
   const actions: SaveBarProps = {
@@ -145,6 +139,9 @@ export function SaveBarHost({
           )
         : undefined),
     saveLabel: single?.saveLabel,
+    details: single?.details,
+    hidden: single?.hidden,
+    reserveSpace: dirty.some((f) => f.reserveSpace),
     onSave: async () => {
       for (const f of dirty) await f.onSave();
     },
@@ -204,7 +201,7 @@ export function SaveBar(props: SaveBarProps) {
   const id = useId();
   const latest = useRef(props);
   latest.current = props;
-  const { dirty, saving, error, message, saveLabel, disabled } = props;
+  const { dirty, saving, error, message, saveLabel, disabled, details, hidden, reserveSpace } = props;
   useEffect(() => {
     if (!registry) return;
     registry.set(id, {
@@ -214,10 +211,13 @@ export function SaveBar(props: SaveBarProps) {
       message,
       saveLabel,
       disabled,
+      details,
+      hidden,
+      reserveSpace,
       onSave: () => latest.current.onSave(),
       onDiscard: () => latest.current.onDiscard(),
     });
-  }, [registry, id, dirty, saving, error, message, saveLabel, disabled]);
+  }, [registry, id, dirty, saving, error, message, saveLabel, disabled, details, hidden, reserveSpace]);
   useEffect(() => () => registry?.set(id, null), [registry, id]);
   if (registry) return null;
   return <SaveBarView {...props} />;
@@ -232,11 +232,52 @@ function SaveBarView({
   saveLabel = t("Save changes"),
   message = t("You have unsaved changes"),
   disabled = false,
+  details,
+  hidden = false,
+  reserveSpace = false,
 }: SaveBarProps) {
   useUnsavedGuard(dirty);
-  if (!dirty && !error) return null;
+  const id = useId();
+  const bar = useRef<HTMLDivElement>(null);
+  const [space, setSpace] = useState(0);
+  const visible = !hidden && Boolean(dirty || error);
+  useEffect(() => {
+    if (!dirty) return;
+    return setSaveBarDirty(id);
+  }, [dirty, id]);
+  useEffect(() => {
+    if (!visible || !dirty) return;
+    const handleSave = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented || event.altKey || event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s" ||
+        document.querySelector('[aria-modal="true"]')
+      ) return;
+      event.preventDefault();
+      if (!saving && !disabled && !event.repeat) void onSave();
+    };
+    window.addEventListener("keydown", handleSave);
+    return () => window.removeEventListener("keydown", handleSave);
+  }, [visible, dirty, saving, disabled, onSave]);
+  useEffect(() => {
+    const element = bar.current;
+    if (!visible || !reserveSpace || !element) return;
+    const measure = () => setSpace(window.innerHeight - element.getBoundingClientRect().top);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(element);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [visible, reserveSpace]);
+  if (!visible) return null;
   return (
+    <>
+    {reserveSpace ? <div aria-hidden="true" className="shrink-0" style={{ height: space }} /> : null}
     <div
+      ref={bar}
       role="region"
       aria-label={t("Unsaved changes")}
       className="fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg lg:bottom-5"
@@ -247,7 +288,7 @@ function SaveBarView({
         </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-fg-muted">{dirty ? message : t("Changes not saved")}</p>
+        <div className="text-sm text-fg-muted">{dirty ? message : t("Changes not saved")}</div>
         <div className="flex gap-2">
           <Button variant="ghost" size="sm" onClick={onDiscard} disabled={!dirty || saving}>
             <RotateCcw size={14} /> {t("Discard")}
@@ -257,6 +298,8 @@ function SaveBarView({
           </Button>
         </div>
       </div>
+      {details}
     </div>
+    </>
   );
 }

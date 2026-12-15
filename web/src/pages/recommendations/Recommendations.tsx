@@ -1,5 +1,5 @@
 import { ConfigSection } from "../../components/ConfigSection";
-import { SaveBarHost } from "../../components/SaveBar";
+import { SaveBar, SaveBarHost } from "../../components/SaveBar";
 import { HOME_BROWSING } from "../settings/schema";
 // Recommendations: the designer for every page of rows (design §2.6). A slim
 // toolbar picks the page, who it's edited for and how it's previewed; the
@@ -37,11 +37,9 @@ import {
   Plus,
   Repeat,
   RotateCcw,
-  Save,
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Undo2,
 } from "lucide-react";
 import {
   useCallback,
@@ -2222,8 +2220,8 @@ function PageEditor({
     affected.length > 0
       ? `${changeCount} · ${tn(affected.length, "{count} viewer", "{count} viewers")}`
       : changeCount;
-  const actions = (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 sm:flex sm:flex-wrap sm:gap-2">
+  const changeMessage = (
+    <div className="flex flex-wrap items-center gap-1 sm:gap-2">
       {dirty ? (
         <Button
           variant="ghost"
@@ -2249,23 +2247,6 @@ function PageEditor({
           {t("Choose at least one viewer for this row.")}
         </span>
       ) : null}
-      <Button
-        variant="outline"
-        size="sm"
-        className="max-sm:px-1.5 max-sm:text-xs"
-        onClick={() => void discard()}
-        disabled={!dirty || saving}
-      >
-        <Undo2 size={14} className="hidden sm:block" /> {t("Discard")}
-      </Button>
-      <Button
-        size="sm"
-        className="max-sm:px-1.5 max-sm:text-xs"
-        onClick={() => void save()}
-        disabled={!dirty || saving || Boolean(incompleteAudience)}
-      >
-        <Save size={14} className="hidden sm:block" /> {saving ? t("Saving…") : t("Save")}
-      </Button>
     </div>
   );
 
@@ -2817,35 +2798,23 @@ function PageEditor({
         })}
       </div>
     ) : null;
-  const saveBar =
-    !selecting &&
-    !childSetup &&
-    !drawer &&
-    !settingsOpen &&
-    !childPickerOpen &&
-    !collectionPlacement &&
-    dirty ? (
-      <div
-        data-home-save-bar
-        className="z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6 lg:sticky lg:bottom-0 [@media(max-height:32rem)]:static"
-      >
-        {dirty ? (
-          <div className="text-sm">
-            {actions}
-            {changeDetails && (
-              <ul
-                tabIndex={0}
-                className="list-disc ps-5 text-xs lg:max-h-[min(10rem,30dvh)] lg:overflow-y-auto lg:overscroll-contain"
-              >
-                {changeList.map((change, index) => (
-                  <li key={index}>{change}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ) : null}
-      </div>
-    ) : null;
+  const saveBar = (
+    <SaveBar
+      dirty={dirty}
+      hidden={selecting || childSetup || Boolean(drawer) || settingsOpen || childPickerOpen || Boolean(collectionPlacement)}
+      saving={saving}
+      disabled={Boolean(incompleteAudience)}
+      onSave={save}
+      onDiscard={discard}
+      message={changeMessage}
+      reserveSpace
+      details={changeDetails && (
+        <ul tabIndex={0} className="mt-2 max-h-[min(10rem,30dvh)] list-disc overflow-y-auto overscroll-contain ps-5 text-xs">
+          {changeList.map((change, index) => <li key={index}>{change}</li>)}
+        </ul>
+      )}
+    />
+  );
 
   function launchChild(viewer: number) {
     if (pageKey !== PAGE_HOME) {

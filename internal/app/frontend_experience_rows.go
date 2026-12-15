@@ -108,7 +108,7 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 				}
 			}
 		}
-		return []experience.RankedCandidate{{ID: "home.upnext", Purpose: frontend.RowNextUp, Items: items}}, nil
+		return []experience.RankedCandidate{{ID: "home.ondeck", Purpose: frontend.RowNextUp, Items: items}}, nil
 	}
 	sit, ok := ctx.Value(experienceSituationKey{}).(core.HomeSituation)
 	if !ok {
@@ -120,6 +120,9 @@ func (a *App) productionExperienceRows(ctx context.Context, req frontend.RowRequ
 		ranker := appCandidateRanker{app: a}
 		if stepAside != nil && stepAside.Active() {
 			ranker.fallback = visibility.Visible
+		}
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(req.Viewer) {
+			ctx = personalize.WithCandidateTitlePreparation(ctx, visibility.PrepareTitleScope)
 		}
 		composer := experience.CandidateComposer{Ranker: ranker, Resume: appResumeCandidates{a, libraries, visibility}, Libraries: libraries, Visibility: visibility, Restricted: a.safety.Restricted}
 		return composer.Rows(ctx, req, sit)
@@ -246,6 +249,8 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		policy = a.safety
 	}
 	visibility := experienceVisibility(policy, cachedGet, filter, sessions, libraries)
+	visibility.TitleScope = surfaceVis.TitleScope
+	visibility.PrepareTitleScope = surfaceVis.PrepareTitleScope
 	visibility.JudgedOnFacts = surfaceVis.JudgedOnFacts
 	if surfaceVis.FilterAvailable == nil && a.availability != nil {
 		visibility.JudgedOnFacts = a.availability.JudgedOnFacts
@@ -255,7 +260,13 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 			return
 		}
 		// These parent shows only participate in inherited access checks.
-		found, err := a.catalog.CachedVisibilityRows(ctx, keys, core.VisibilityFacts)
+		var found map[core.RatingKey]core.Title
+		var err error
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer) {
+			found, err = a.catalog.CachedAdmittedLocalTitles(ctx, keys)
+		} else {
+			found, err = a.catalog.CachedVisibilityRows(ctx, keys, core.VisibilityFacts)
+		}
 		if err != nil {
 			return
 		}
@@ -283,7 +294,11 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		if len(keys) == 0 {
 			return nil
 		}
-		found, err := a.catalog.CachedGetMany(ctx, keys)
+		read := a.catalog.CachedGetMany
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer) {
+			read = a.catalog.CachedAdmittedLocalTitles
+		}
+		found, err := read(ctx, keys)
 		if err != nil {
 			return nil
 		}
@@ -336,11 +351,14 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 				source = a.resolver
 			}
 			return experience.SameDayUnavailable(ctx, title, now(), filter, source)
-		}, SectionAllowed: func(u *core.User, kind core.MediaType) bool {
+		}, PrepareVisibility: visibility.PrepareTitleScope,
+		OnError: onError,
+	}
+	if visibility.TitleScope == nil {
+		c.SectionAllowed = func(u *core.User, kind core.MediaType) bool {
 			id, ok := visibility.SectionFor(kind)
 			return !ok || experience.SectionAllowed(u, id)
-		},
-		OnError: onError,
+		}
 	}
 	if a.favorites != nil {
 		c.FavoriteShowsFor = a.favorites.HasTitles
@@ -350,6 +368,9 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 	}
 	if a.discoveryPersonal != nil {
 		c.Filter = a.discoveryPersonal.FilterContinue
+		if visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer) {
+			c.Filter = a.discoveryPersonal.FilterContinueScoped
+		}
 	}
 	c.Filter = experience.ContinueFilter(c.State, c.Filter)
 	return c, partial, nil

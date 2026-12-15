@@ -596,7 +596,7 @@ func (s *Service) readFilterLibraries(ctx context.Context, v *core.User) ([]core
 	if s.d.PluginLibraries == nil || v == nil {
 		return nil, nil
 	}
-	return reqmemo.Do(ctx, "experience:filterlibs:"+strconv.FormatInt(v.ID, 10), func() ([]core.Library, error) {
+	return reqmemo.Do(ctx, fmt.Sprintf("experience:filterlibs:%p:%d", s, v.ID), func() ([]core.Library, error) {
 		all, err := s.d.PluginLibraries.Libraries(ctx)
 		if err != nil {
 			return nil, err
@@ -615,6 +615,8 @@ func (s *Service) readFilterLibraries(ctx context.Context, v *core.User) ([]core
 
 func withoutSectionCheck(vis Visibility) Visibility {
 	vis.SectionFor = nil
+	vis.TitleScope = nil
+	vis.PrepareTitleScope = nil
 	return vis
 }
 
@@ -752,6 +754,10 @@ func (s *Service) sectionOrFilterAllowedBatchWithParents(ctx context.Context, v 
 }
 
 func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.User, titles []core.Title, sectionFor func(core.MediaType) (int, bool), readParents parentTitleReader) (map[core.RatingKey]bool, error) {
+	return s.readLibraryAdmissionBatch(ctx, v, titles, sectionFor, readParents, nil)
+}
+
+func (s *Service) readLibraryAdmissionBatch(ctx context.Context, v *core.User, titles []core.Title, sectionFor func(core.MediaType) (int, bool), readParents parentTitleReader, admit func(core.RatingKey, core.Library)) (map[core.RatingKey]bool, error) {
 	allowed := make(map[core.RatingKey]bool, len(titles))
 	var readErr error
 	recordError := func(err error) {
@@ -763,6 +769,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 		return allowed, readErr
 	}
 	builtinOK := map[core.MediaType]bool{}
+	builtinLibraries := map[core.MediaType]core.Library{}
 	builtinChecked := map[core.MediaType]bool{}
 	checkBuiltin := func(typ core.MediaType) bool {
 		if builtinChecked[typ] {
@@ -783,6 +790,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 			_, _, pub := s.publishedLibrary(ctx, lib)
 			if pub && lib.Source == core.LibraryBuiltin {
 				builtinOK[typ] = true
+				builtinLibraries[typ] = lib
 				return true
 			}
 		}
@@ -791,11 +799,14 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 
 	var remaining []int
 	for i := range titles {
-		if titles[i].Key.IsPluginKey() || s.IsLocalPersonalKey(titles[i].Key) {
+		if titles[i].Key.IsPluginKey() || s.IsLocalPersonalKey(titles[i].Key) || (admit != nil && titles[i].Key.IsLocalPersonalKey()) {
 			continue
 		}
 		if checkBuiltin(titles[i].Type) {
 			allowed[titles[i].Key] = true
+			if admit != nil {
+				admit(titles[i].Key, builtinLibraries[titles[i].Type])
+			}
 		} else {
 			remaining = append(remaining, i)
 		}
@@ -808,7 +819,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 	if len(filterLibs) == 0 {
 		return allowed, readErr
 	}
-	unrestrictedKind := map[core.MediaType]bool{}
+	unrestrictedKind := map[core.MediaType]core.Library{}
 	for _, lib := range filterLibs {
 		rules := lib.Rules
 		if core.IsBuiltinLibrary(lib.ID) {
@@ -819,12 +830,12 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 		}
 		kind := filterMediaType(lib)
 		if len(lib.Sources) == 0 {
-			unrestrictedKind[kind] = true
+			unrestrictedKind[kind] = lib
 			continue
 		}
 		for _, source := range lib.Sources {
 			if kind == core.TypeMovie && source == "tmdb-movies" || kind == core.TypeShow && source == "tmdb-tv" {
-				unrestrictedKind[kind] = true
+				unrestrictedKind[kind] = lib
 				break
 			}
 		}
@@ -839,14 +850,26 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 		if kind == core.TypeEpisode || kind == core.TypeSeason {
 			kind = core.TypeShow
 		}
-		if unrestrictedKind[kind] {
+		// The broad catalogue grant includes remote TMDB summaries. Stored
+		// manual, local and allocated titles still need their own membership.
+		canonical := t.Key.Kind() == core.KindMovie || t.Key.Kind() == core.KindShow || t.Key.Kind() == core.KindSeason || t.Key.Kind() == core.KindEpisode
+		if lib, unrestricted := unrestrictedKind[kind]; unrestricted && (admit == nil || (canonical && !t.Key.Allocated() && t.ManualType == "")) {
 			allowed[t.Key] = true
+			if admit != nil {
+				admit(t.Key, lib)
+			}
 			continue
 		}
 		needMember = append(needMember, idx)
-		if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && t.ShowKey != 0 && !seenParent[t.ShowKey] {
-			seenParent[t.ShowKey] = true
-			parentKeys = append(parentKeys, t.ShowKey)
+		if t.Type == core.TypeSeason || t.Type == core.TypeEpisode {
+			show := t.ShowKey
+			if show == 0 && admit != nil {
+				show = seriesOfTitle(*t)
+			}
+			if show != 0 && !seenParent[show] {
+				seenParent[show] = true
+				parentKeys = append(parentKeys, show)
+			}
 		}
 	}
 	if len(needMember) == 0 {
@@ -882,8 +905,12 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 	for _, idx := range needMember {
 		t := &titles[idx]
 		tk, tt := t.Key, t.Type
-		if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && t.ShowKey != 0 {
-			if show, ok := shows[t.ShowKey]; ok {
+		parent := t.ShowKey
+		if parent == 0 && admit != nil && (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) {
+			parent = seriesOfTitle(*t)
+		}
+		if (t.Type == core.TypeSeason || t.Type == core.TypeEpisode) && parent != 0 {
+			if show, ok := shows[parent]; ok {
 				tk, tt = show.Key, show.Type
 			} else if s.d.CachedGet != nil {
 				continue
@@ -896,6 +923,9 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 		MembersOf(context.Context, core.Library, []core.RatingKey) (map[core.RatingKey]bool, error)
 	})
 	for _, lib := range filterLibs {
+		if admit != nil && lib.RulesBroken {
+			continue
+		}
 		wantType := filterMediaType(lib)
 		perChild := lib.ArrBacked() || lib.FolderOnly()
 		var unchecked []core.RatingKey
@@ -928,7 +958,7 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 				members = m
 			}
 		}
-		if (members == nil || membershipErr != nil) && s.d.PluginLibraries != nil {
+		if admit == nil && (members == nil || membershipErr != nil) && s.d.PluginLibraries != nil {
 			membershipErr = nil
 			members = make(map[core.RatingKey]bool, len(unchecked))
 			for _, k := range unchecked {
@@ -940,6 +970,9 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 			}
 		}
 		recordError(membershipErr)
+		if membershipErr != nil && admit != nil {
+			continue
+		}
 		for _, ref := range refs {
 			mKey := ref.targetKey
 			if perChild {
@@ -947,6 +980,9 @@ func (s *Service) readSectionOrFilterAllowedBatch(ctx context.Context, v *core.U
 			}
 			if !allowed[ref.titleKey] && (wantType == "" || ref.targetType == wantType) && members[mKey] {
 				allowed[ref.titleKey] = true
+				if admit != nil {
+					admit(ref.titleKey, lib)
+				}
 			}
 		}
 	}

@@ -717,6 +717,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		return page, err
 	}
 	var lib *Library
+	var requireMembers, childMembership bool
 	if s.d.PluginLibraries != nil && viewID != "" {
 		storedLib, mt, lerr := s.resolveActivityLibrary(ctx, v, viewID)
 		if lerr != nil {
@@ -726,7 +727,9 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			return frontend.ActivityPage{TotalExact: true}, nil
 		}
 		lib = &Library{ID: int(storedLib.ID), Name: storedLib.Name, Type: mt, Virtual: true}
-		if storedLib.ArrBacked() || storedLib.FolderOnly() {
+		requireMembers = libraryIsRuleSubset(storedLib)
+		childMembership = storedLib.ArrBacked() || storedLib.FolderOnly()
+		if childMembership {
 			ctx = core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, v, storedLib, core.Filter{}))
 		}
 	} else {
@@ -751,6 +754,7 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 	limit = activityLimit(limit)
 	visibility := s.d.Visibility
 	visibility.GetTitle = s.d.CachedGet
+	titleScoped := visibility.PrepareTitleScope != nil && frontend.LibraryRestricted(v)
 	target := offset + limit + 1
 	fetch := min(max(target*2, 50), activityScanLimit+1)
 	processed := 0
@@ -766,30 +770,53 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 		}
 		// The batch's titles and their series in two reads, not one read
 		// (and one hydration) per in-progress title.
-		cached := s.prefetchActivity(ctx, states[processed:])
+		readTitles := s.d.CachedGetMany
+		if titleScoped && s.d.ActivityScopeTitles != nil {
+			readTitles = s.d.ActivityScopeTitles
+		}
+		cached := prefetchActivity(ctx, states[processed:], readTitles)
 		visibility.GetTitle = func(ctx context.Context, key core.RatingKey) (*core.Title, error) {
 			if t, ok := cached[key]; ok {
 				return &t, nil
 			}
 			return s.d.CachedGet(ctx, key)
 		}
+		membershipKey := func(key core.RatingKey) core.RatingKey {
+			if title, ok := cached[key]; ok && !childMembership && title.ShowKey != 0 {
+				return title.ShowKey
+			}
+			return key
+		}
 		var libMembers map[core.RatingKey]bool
 		var libScoped bool
 		if lib != nil && s.d.LibraryMembers != nil && len(states[processed:]) > 0 {
 			batchKeys := make([]core.RatingKey, 0, len(states[processed:]))
 			for _, st := range states[processed:] {
-				batchKeys = append(batchKeys, st.Key)
+				batchKeys = append(batchKeys, membershipKey(st.Key))
 			}
 			if m, _, ok, err := s.d.LibraryMembers(ctx, core.LibraryID(lib.ID), batchKeys); err == nil && ok {
 				libMembers, libScoped = m, true
 			}
+		}
+		if requireMembers && !libScoped && len(states) > processed {
+			return page, core.ErrNotAvailable
+		}
+		batchCtx := ctx
+		if titleScoped {
+			titles := make([]core.Title, 0, len(states)-processed)
+			for _, st := range states[processed:] {
+				if title, ok := cached[st.Key]; ok && title.Key == st.Key {
+					titles = append(titles, title)
+				}
+			}
+			batchCtx = visibility.PrepareTitleScope(ctx, v, titles)
 		}
 		var batch []core.Title
 		for _, status := range states[processed:] {
 			if err = ctx.Err(); err != nil {
 				return page, err
 			}
-			if s.IsLocalPersonalKey(status.Key) || !resumeEligible(status) || (libScoped && !libMembers[status.Key]) {
+			if s.IsLocalPersonalKey(status.Key) || !resumeEligible(status) || (libScoped && !libMembers[membershipKey(status.Key)]) {
 				continue
 			}
 			title, err := visibility.GetTitle(ctx, status.Key)
@@ -802,7 +829,11 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			if title == nil || title.Key != status.Key || visibility.SectionFor == nil || !regularContinueTitle(*title) {
 				continue
 			}
-			if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
+			if titleScoped {
+				if !visibility.Visible(batchCtx, v, title) {
+					continue
+				}
+			} else if !s.sectionOrFilterAllowed(ctx, v, title, visibility.SectionFor) || !withoutSectionCheck(visibility).Visible(ctx, v, title) {
 				continue
 			}
 			if lib != nil && !libScoped {
@@ -832,7 +863,13 @@ func (s *Service) Resume(ctx context.Context, viewer *core.Viewer, dev core.Devi
 				return page, core.ErrNotAvailable
 			}
 			if s.d.Discovery != nil && s.d.Discovery.Personal != nil {
-				batch = s.d.Discovery.Personal.FilterContinue(ctx, v, batch)
+				if personal, ok := s.d.Discovery.Personal.(interface {
+					FilterContinueScoped(context.Context, *core.User, []core.Title) []core.Title
+				}); titleScoped && ok {
+					batch = personal.FilterContinueScoped(ctx, v, batch)
+				} else {
+					batch = s.d.Discovery.Personal.FilterContinue(ctx, v, batch)
+				}
 			}
 		}
 		for _, title := range batch {
@@ -866,15 +903,15 @@ var _ frontend.LibraryActivityGrouping = (*Service)(nil)
 
 // prefetchActivity reads the titles of states, and the series of their
 // episodes, in batches; what it misses is read one at a time by the caller.
-func (s *Service) prefetchActivity(ctx context.Context, states []core.WatchStatus) map[core.RatingKey]core.Title {
-	if s.d.CachedGetMany == nil || len(states) == 0 {
+func prefetchActivity(ctx context.Context, states []core.WatchStatus, read func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)) map[core.RatingKey]core.Title {
+	if read == nil || len(states) == 0 {
 		return nil
 	}
 	keys := make([]core.RatingKey, 0, len(states))
 	for _, st := range states {
 		keys = append(keys, st.Key)
 	}
-	titles, err := s.d.CachedGetMany(ctx, keys)
+	titles, err := read(ctx, keys)
 	if err != nil {
 		return nil
 	}
@@ -899,7 +936,7 @@ func (s *Service) prefetchActivity(ctx context.Context, states []core.WatchStatu
 		}
 	}
 	if len(shows) > 0 {
-		if parents, err := s.d.CachedGetMany(ctx, shows); err == nil {
+		if parents, err := read(ctx, shows); err == nil {
 			for k, t := range parents {
 				titles[k] = t
 			}
@@ -929,6 +966,9 @@ func (s *Service) NextUp(ctx context.Context, viewer *core.Viewer, dev core.Devi
 			libraryID = int(lib.ID)
 			subset = libraryIsRuleSubset(lib)
 			childMembership = lib.ArrBacked() || lib.FolderOnly()
+			if childMembership {
+				ctx = core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, v, lib, core.Filter{}))
+			}
 		} else {
 			lib, err := s.activityLibrary(v, viewID)
 			if err != nil {

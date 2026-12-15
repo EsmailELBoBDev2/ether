@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/quality"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reqmemo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
+	"github.com/braedonsaunders/ether/internal/personalize"
 	"github.com/braedonsaunders/ether/internal/plugins/adapters"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
@@ -165,6 +166,36 @@ func (a *App) configuredLibraries() []experience.Library {
 	return out
 }
 
+func (a *App) experienceLibraryDeps(protocol core.Protocol) experience.ServiceDeps {
+	deps := experience.ServiceDeps{
+		Protocol:      protocol,
+		BuiltinNative: func(mt core.MediaType) string { return builtinNative(mt, protocol) },
+		LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
+			if protocol == designerProtocol {
+				return mt, string(mt), !p.AdapterOnly
+			}
+			return presentLibraryForProtocol(p, protocol, mt)
+		},
+		CachedGet:     a.catalog.CachedGet,
+		CachedGetMany: a.catalog.CachedAdmittedLocalTitles,
+	}
+	if a.pluginsRT != nil && a.pluginsRT.kindCatalog != nil {
+		deps.PluginLibraries = a.pluginsRT.kindCatalog
+	} else if a.libraries != nil {
+		deps.PluginLibraries = adapters.AttachKindCatalog(context.Background(), adapters.KindCatalogDeps{
+			TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
+				return a.catalog.TitleInFilter(ctx, libraryTitleAccessFilter(lib, key), key)
+			},
+			TitlesInLibrary: func(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+				return a.titlesInLibrary(ctx, lib, keys)
+			},
+			Libraries: a.libraries,
+			Logger:    a.log.With("component", "kind-catalog"),
+		})
+	}
+	return deps
+}
+
 // newSurfaceExperience builds an explicitly surface-bound service. A shared
 // situation is inserted by surfaceExperience.Rows before ranking and receipt issuance.
 func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.Artwork) (frontend.Experience, error) {
@@ -221,6 +252,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		}
 		return a.availability.JudgedOnFacts(ctx)
 	}
+	libraryDeps := a.experienceLibraryDeps(protocol)
+	libraryDeps.Visibility = vis
+	vis = experience.BindLibraryTitleScope(vis, libraryDeps)
 	rowVis := vis
 	source := experience.CandidateRowSource{Kind: a.personalize.SemanticRowKind, Load: func(ctx context.Context, req frontend.RowRequest) ([]experience.RankedCandidate, error) {
 		return a.productionExperienceRows(ctx, req, liveLibraries(), rowVis, stepAside)
@@ -294,7 +328,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		_, _, published := presentLibraryForProtocol(lib.Present, protocol, catalog.RootMediaType(ctx, lib))
 		return published
 	}
-	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, PluginLibraryAllowed: pluginLibraryAllowed, ScopeLibrary: a.withArrLibraryScope, Visibility: rowVis, Get: a.cachedOrLocalPersonalGet, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
+	interactions := experience.RowInteractionPolicy{Libraries: libs, LiveLibraries: liveLibraries, PluginLibraryAllowed: pluginLibraryAllowed, ScopeLibrary: a.withArrLibraryScope, Visibility: rowVis, Get: a.cachedOrLocalPersonalGet, GetScopeTitles: a.cachedOrLocalPersonalGetMany, AllowEntry: entryPolicy.Subject, Collections: cols, ChannelPermissions: channelPermissions, PlaylistExistsBatch: playlistExistsBatch, CollectionMembers: func(ctx context.Context, u *core.User, key core.RatingKey, entries []core.NeutralEntryRef) bool {
 		return rowViewCollectionMembers(ctx, a.collections, u, key, entries)
 	}, Impression: a.personalize.RecordNeutralImpression, EntryImpression: a.personalize.RecordNeutralEntryImpression, DetailOpen: a.personalize.RecordDetailOpen}
 	if protocol == "vela" {
@@ -376,12 +410,7 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	if err != nil {
 		return nil, err
 	}
-	deps := experience.ServiceDeps{BuiltinNative: func(mt core.MediaType) string { return builtinNative(mt, protocol) }, LibraryPresentation: func(p core.Presentations, mt core.MediaType) (core.MediaType, string, bool) {
-		if protocol == designerProtocol {
-			return mt, string(mt), !p.AdapterOnly
-		}
-		return presentLibraryForProtocol(p, protocol, mt)
-	}, BeginPeopleRead: a.beginPeopleRead, FavoriteKeysPage: a.favorites.TitleKeysPage, WatchlistPage: a.watchlistPage(vis), NotInterestedKeysPage: a.notInterestedKeysPage, NotInterestedEntry: a.notInterestedEntry, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
+	deps := experience.ServiceDeps{BuiltinNative: libraryDeps.BuiltinNative, LibraryPresentation: libraryDeps.LibraryPresentation, PluginLibraries: libraryDeps.PluginLibraries, BeginPeopleRead: a.beginPeopleRead, FavoriteKeysPage: a.favorites.TitleKeysPage, WatchlistPage: a.watchlistPage(vis), NotInterestedKeysPage: a.notInterestedKeysPage, NotInterestedEntry: a.notInterestedEntry, NotInterestedSource: func(ctx context.Context, u *core.User) ([]frontend.NotInterestedEntry, error) {
 		entries, _, err := a.notInterested.Snapshot(ctx, u)
 		if err != nil {
 			return nil, err
@@ -714,10 +743,15 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 		deps.FilterAvailable = filter
 	}
 	deps.Catalog = cat
+	var discoveryPersonal *personalize.Discovery
 	if a.discoveryPersonal != nil {
-		deps.Collections = a.discoveryPersonal.ReviewCollections(a.collections)
+		personal := *a.discoveryPersonal
+		personal.LibraryAllowed = discoveryLibraryAllowed(vis)
+		discoveryPersonal = &personal
+		deps.Collections = personal.ReviewCollections(a.collections)
 	}
 	deps.Recommender = a.personalize
+	deps.ActivityScopeTitles = libraryDeps.CachedGetMany
 	deps.ContinueCandidates = func(ctx context.Context, viewer *core.User) ([]experience.ContinueCandidate, error) {
 		return a.experienceContinueCandidates(ctx, viewer, liveLibraries(), rowVis)
 	}
@@ -733,6 +767,9 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	deps.EpisodeOrder = a.episodeorder
 	if a.discoveryFeatures != nil {
 		deps.Discovery = a.discoveryFeatures.Frontend()
+		if discoveryPersonal != nil {
+			deps.Discovery.Personal = discoveryPersonal
+		}
 		deps.Discovery.HomeAvailability = a.newlyAvailableHomeHubs
 	}
 	if a.stats != nil {
@@ -763,20 +800,6 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 	deps.Layout = a.personalize
 	deps.RowOffered = rowOffered
 	deps.LocalPersonal = a.newLocalPersonal(protocol)
-	if a.pluginsRT != nil && a.pluginsRT.kindCatalog != nil {
-		deps.PluginLibraries = a.pluginsRT.kindCatalog
-	} else if a.libraries != nil {
-		deps.PluginLibraries = adapters.AttachKindCatalog(context.Background(), adapters.KindCatalogDeps{
-			TitleInLibrary: func(ctx context.Context, lib core.Library, key core.RatingKey) (bool, error) {
-				return a.catalog.TitleInFilter(ctx, libraryTitleAccessFilter(lib, key), key)
-			},
-			TitlesInLibrary: func(ctx context.Context, lib core.Library, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-				return a.titlesInLibrary(ctx, lib, keys)
-			},
-			Libraries: a.libraries,
-			Logger:    a.log.With("component", "kind-catalog"),
-		})
-	}
 	if a.playback != nil {
 		pb := a.playback
 		var kr *adapters.KindResolver

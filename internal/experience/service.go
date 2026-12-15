@@ -49,6 +49,8 @@ type ServiceDeps struct {
 	CollectionLayout    CollectionLayoutDesigner
 	WatchOrderEdge      func(context.Context, core.RatingKey) (core.RatingKey, bool, error)
 	WatchOrderAvailable func(context.Context, core.RatingKey) (bool, bool)
+	// ActivityScopeTitles reads bounded history candidates before library admission.
+	ActivityScopeTitles func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 	// ContinueCandidates returns the bounded TV continuation selection for the viewer.
 	ContinueCandidates func(context.Context, *core.User) ([]ContinueCandidate, error)
 	// LibraryPresentation and BuiltinNative are supplied by the surface wiring.

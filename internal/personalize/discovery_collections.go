@@ -101,6 +101,10 @@ func (c *reviewCollections) reviewCard(ctx context.Context, u *core.User, year i
 	if u == nil {
 		return nil, false
 	}
+	if c.d.LibraryAllowed != nil && c.d.libraryRestricted(u) {
+		card, ok, err := c.buildReviewCard(ctx, u, year, typ)
+		return card, ok && err == nil
+	}
 	key := fmt.Sprintf("%d:%s:%#v", year, typ, u)
 	c.mu.Lock()
 	if e, ok := c.cards[key]; ok && (e.at.IsZero() || time.Since(e.at) < reviewCardTTL) {

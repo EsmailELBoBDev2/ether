@@ -586,8 +586,10 @@ func (e *Engine) utilityRowsForPlan(ctx context.Context, user *core.User, sectio
 	progressID := prefix + ".inprogress." + suffix
 	if active(progressID, KindContinue) {
 		var progress []candItem
-		for _, it := range e.continueItems(ctx, user, max(50, limit)) {
-			if (section == "" || (section == core.TypeMovie) == (it.t.Type == core.TypeMovie)) && (allow == nil || allow(ctx, user, &it.t)) {
+		items := e.continueItems(ctx, user, max(50, limit))
+		policyCtx := prepareCandidateItems(ctx, user, items)
+		for _, it := range items {
+			if (section == "" || (section == core.TypeMovie) == (it.t.Type == core.TypeMovie)) && (allow == nil || allow(policyCtx, user, &it.t)) {
 				progress = append(progress, it)
 			}
 		}
@@ -654,6 +656,17 @@ func (e *Engine) playlistsRow(ctx context.Context, user *core.User) (core.HomeRo
 	return r, true
 }
 
+func prepareCandidateItems(ctx context.Context, user *core.User, items []candItem) context.Context {
+	if ctx.Value(candidatePreparationKey{}) == nil {
+		return ctx
+	}
+	titles := make([]core.Title, 0, len(items))
+	for _, item := range items {
+		titles = append(titles, item.t)
+	}
+	return prepareCandidateTitles(ctx, user, titles)
+}
+
 func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t core.MediaType, sectionID, limit int, skip map[core.RatingKey]bool, allow func(context.Context, *core.User, *core.Title) bool) []candItem {
 	ctx = core.WithCatalogViewer(ctx, user)
 	fetchLimit := limit + len(skip)
@@ -711,8 +724,9 @@ func (e *Engine) recentlyAddedForSection(ctx context.Context, user *core.User, t
 		}
 	}
 	removedOverlap := false
+	policyCtx := prepareCandidateItems(ctx, user, out)
 	out = slices.DeleteFunc(out, func(item candItem) bool {
-		if allow != nil && !allow(ctx, user, &item.t) {
+		if allow != nil && !allow(policyCtx, user, &item.t) {
 			return true
 		}
 		if skip[item.t.Key] {

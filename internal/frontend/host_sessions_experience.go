@@ -104,9 +104,11 @@ type Visibility struct {
 	SectionFor func(core.MediaType) (int, bool)
 	// TitleScope, when set, replaces the type-based section check and can
 	// supply the library scope used when evaluating title policy.
-	TitleScope      func(context.Context, *core.User, *core.Title) (context.Context, bool)
-	GetTitle        func(context.Context, core.RatingKey) (*core.Title, error)
-	FilterAvailable func(context.Context, []core.Title) []core.Title
+	TitleScope func(context.Context, *core.User, *core.Title) (context.Context, bool)
+	// PrepareTitleScope batches library admission for a window of candidates.
+	PrepareTitleScope func(context.Context, *core.User, []core.Title) context.Context
+	GetTitle          func(context.Context, core.RatingKey) (*core.Title, error)
+	FilterAvailable   func(context.Context, []core.Title) []core.Title
 	// JudgedOnFacts returns, for one request, whether FilterAvailable judges
 	// a title on its full facts rather than its row. Nil with FilterAvailable
 	// set means every title may be.
@@ -153,23 +155,30 @@ func (v Visibility) titleScope(ctx context.Context, viewer *core.User, title *co
 	if title == nil {
 		return ctx, false
 	}
-	if v.TitleScope != nil {
+	if v.TitleScope != nil && (v.PrepareTitleScope == nil || LibraryRestricted(viewer)) {
 		return v.TitleScope(ctx, viewer, title)
 	}
+	return ctx, v.sectionAllowsTitle(viewer, title)
+}
+
+func (v Visibility) sectionAllowsTitle(viewer *core.User, title *core.Title) bool {
+	if title == nil {
+		return false
+	}
 	if v.SectionFor == nil {
-		return ctx, true
+		return true
 	}
 	if title.Key.IsLocalPersonalKey() && title.LibraryID > 0 {
-		return ctx, SectionAllowed(viewer, int(title.LibraryID))
+		return SectionAllowed(viewer, int(title.LibraryID))
 	}
 	id, ok := v.SectionFor(title.Type)
 	if !ok {
 		switch title.Type {
 		case core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode:
-			return ctx, false
+			return false
 		}
 	}
-	return ctx, !ok || SectionAllowed(viewer, id)
+	return !ok || SectionAllowed(viewer, id)
 }
 
 // Playable checks inherited show policy without requiring discovery evidence.
@@ -215,6 +224,11 @@ func (v Visibility) titleVisible(ctx context.Context, viewer *core.User, title *
 	}
 	if err != nil {
 		return false, err
+	}
+	if v.PrepareTitleScope != nil && LibraryRestricted(viewer) {
+		// The child already proved library membership. Apply inherited safety
+		// in that scope, including for libraries that index children directly.
+		return TitleAllowedContext(ctx, v.Policy, viewer, show), nil
 	}
 	return v.TitleAllowedContext(ctx, viewer, show), nil
 }
@@ -345,6 +359,9 @@ func (v Visibility) TitlesAllowed(viewer *core.User, titles []core.Title) []core
 
 // TitlesAllowedContext filters the title/section guard using ctx.
 func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
+	if v.PrepareTitleScope != nil {
+		ctx = v.PrepareTitleScope(ctx, viewer, titles)
+	}
 	out := make([]core.Title, 0, len(titles))
 	for i := range titles {
 		if v.TitleAllowedContext(ctx, viewer, &titles[i]) {
@@ -358,6 +375,11 @@ func (v Visibility) TitlesAllowedContext(ctx context.Context, viewer *core.User,
 // Delegated sessions and non-owners cannot write it.
 func MaySetViewerRating(actor *core.Viewer, active *core.User) bool {
 	return actor != nil && !actor.Delegated && active != nil && active.IsOwner
+}
+
+// LibraryRestricted reports whether library grants limit this viewer.
+func LibraryRestricted(u *core.User) bool {
+	return u != nil && !u.IsOwner && len(u.AllowedLibraries) > 0
 }
 
 // ViewerRestricted chooses inherited visibility for limited or unknown policies.

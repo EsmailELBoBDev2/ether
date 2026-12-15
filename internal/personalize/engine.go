@@ -771,6 +771,20 @@ func (e *Engine) home(ctx context.Context, user *core.User, hc core.HubContext, 
 	return e.homeWithPolicy(ctx, user, hc, section, limit, wait, nil)
 }
 
+type candidatePreparationKey struct{}
+
+// WithCandidateTitlePreparation installs the surface's batch policy for ranked pools.
+func WithCandidateTitlePreparation(ctx context.Context, prepare func(context.Context, *core.User, []core.Title) context.Context) context.Context {
+	return context.WithValue(ctx, candidatePreparationKey{}, prepare)
+}
+
+func prepareCandidateTitles(ctx context.Context, u *core.User, titles []core.Title) context.Context {
+	if prepare, ok := ctx.Value(candidatePreparationKey{}).(func(context.Context, *core.User, []core.Title) context.Context); ok && prepare != nil {
+		return prepare(ctx, u, titles)
+	}
+	return ctx
+}
+
 func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.HubContext, section core.MediaType, limit int, wait bool, allow func(context.Context, *core.User, *core.Title) bool) core.HomePreview {
 	ctx = core.WithCatalogViewer(ctx, user)
 	if limit <= 0 {
@@ -933,11 +947,12 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 				}
 			}
 			preloadTitles(ctx, e.catalog, parents)
+			policyCtx := prepareCandidateTitles(ctx, &u, pool)
 			for i := range pool {
 				t := &pool[i]
 				if !seen[t.Key] {
 					seen[t.Key] = true
-					if ctx.Err() != nil || !allow(ctx, &u, t) {
+					if ctx.Err() != nil || !allow(policyCtx, &u, t) {
 						hidden[t.Key] = true
 					}
 				}

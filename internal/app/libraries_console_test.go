@@ -1097,7 +1097,7 @@ func TestLibrariesConsolePickableAndCollectionPicks(t *testing.T) {
 	}
 	spec, err := a.collections.CreateSpec(ctx, core.CollectionSpec{
 		Name: "Weekend Picks", MediaType: "movie",
-		Sources: []core.CollectionSource{{Kind: "titles"}},
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{movie.Key.String()}}},
 	})
 	if err != nil {
 		t.Fatal(err)

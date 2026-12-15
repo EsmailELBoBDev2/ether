@@ -40,15 +40,40 @@ func (p *pickableExperience) AddLibraryTitles(_ context.Context, _ *frontend.Vie
 	return nil
 }
 
+type pickAPIKeyIdentity struct {
+	frontendtest.Identity
+	keys map[string]*frontend.Viewer
+}
+
+func (m pickAPIKeyIdentity) ResolveAPIKey(_ context.Context, key string) (*frontend.Viewer, frontend.APIKeyInfo, error) {
+	if v := m.keys[key]; v != nil {
+		u := *v
+		return &u, frontend.APIKeyInfo{AppName: "test"}, nil
+	}
+	return nil, frontend.APIKeyInfo{}, frontend.ErrUnauthorized
+}
+
+func (pickAPIKeyIdentity) ListAPIKeys(context.Context) ([]frontend.APIKeyInfo, error) {
+	return nil, nil
+}
+
+func (pickAPIKeyIdentity) CreateAPIKey(context.Context, string) (frontend.APIKeyInfo, string, error) {
+	return frontend.APIKeyInfo{}, "", nil
+}
+
+func (pickAPIKeyIdentity) RevokeAPIKey(context.Context, string) (int64, error) {
+	return 0, nil
+}
+
 func TestJellyfinCollectionPickerListsAndAddsToCuratedLibraries(t *testing.T) {
 	owner := &frontend.Viewer{ID: 1, IsOwner: true}
 	member := &frontend.Viewer{ID: 2, IsOwner: false}
 	delegated := &frontend.Viewer{ID: 3, IsOwner: true, Delegated: true}
 	tokens := map[string]*frontend.Viewer{
-		"owner-token":           owner,
-		"member-token":          member,
-		"delegated-token":       delegated,
-		"eth_api_owner_key_123": owner,
+		"owner-token":       owner,
+		"member-token":      member,
+		"delegated-token":   delegated,
+		"ek1_owner_key_123": owner,
 	}
 	exp := &pickableExperience{
 		Experience: frontendtest.Experience{
@@ -66,10 +91,13 @@ func TestJellyfinCollectionPickerListsAndAddsToCuratedLibraries(t *testing.T) {
 	}
 	inst, err := (Jellyfin{MachineID: "test"}).Mount(t.Context(), frontend.Host{
 		Experience: exp,
-		Identity: frontendtest.Identity{
-			ResolveFunc: func(_ context.Context, token string) (*frontend.Viewer, error) {
-				return tokens[token], nil
+		Identity: pickAPIKeyIdentity{
+			Identity: frontendtest.Identity{
+				ResolveFunc: func(_ context.Context, token string) (*frontend.Viewer, error) {
+					return tokens[token], nil
+				},
 			},
+			keys: tokens,
 		},
 	})
 	if err != nil {
@@ -158,7 +186,7 @@ func TestJellyfinCollectionPickerListsAndAddsToCuratedLibraries(t *testing.T) {
 	}
 
 	// API key credential does not receive library pick choices.
-	w = call(http.MethodGet, pickerPath, "eth_api_owner_key_123", "")
+	w = call(http.MethodGet, pickerPath, "ek1_owner_key_123", "")
 	picker = struct {
 		Items            []struct{ ID, Name, Type string }
 		TotalRecordCount int
@@ -188,7 +216,7 @@ func TestJellyfinCollectionPickerListsAndAddsToCuratedLibraries(t *testing.T) {
 	if w := call(http.MethodPost, "/Collections/"+alphaID+"/Items?Ids="+movieGUID, "delegated-token", ""); w.Code != http.StatusForbidden {
 		t.Errorf("delegated add = %d, want 403", w.Code)
 	}
-	if w := call(http.MethodPost, "/Collections/"+alphaID+"/Items?Ids="+movieGUID, "eth_api_owner_key_123", ""); w.Code != http.StatusForbidden {
+	if w := call(http.MethodPost, "/Collections/"+alphaID+"/Items?Ids="+movieGUID, "ek1_owner_key_123", ""); w.Code != http.StatusForbidden {
 		t.Errorf("api-key add = %d, want 403", w.Code)
 	}
 	personalID, _ := ids.GUID(ids.View, ids.PersonalViewBit|1)

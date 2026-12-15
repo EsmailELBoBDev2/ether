@@ -43,14 +43,16 @@ func watchedKeyword(d store.Dialect, expression string) string {
 }
 
 func backfillKeyword(d store.Dialect) string {
-	match := "LOWER(k.keyword)=NEW.keyword"
+	keys := "SELECT k.key FROM catalog_keywords k WHERE LOWER(k.keyword)=NEW.keyword"
 	if d == store.SQLite {
 		raw := "k.keyword GLOB '" + store.SQLiteNonASCIIGlob + "'"
-		match = "(" + match + " OR (k.keyword_fold IS NOT NULL AND k.keyword_fold=NEW.keyword)" +
-			" OR (k.keyword_fold IS NULL AND " + raw + " AND " + keywordFold(d, "k.keyword") + "=NEW.keyword))"
+		// Let each spelling source use its own existing keyword index.
+		keys += " UNION ALL SELECT k.key FROM catalog_keywords k WHERE k.keyword_fold IS NOT NULL AND k.keyword_fold=NEW.keyword" +
+			" UNION ALL SELECT k.key FROM catalog_keywords k WHERE k.keyword_fold IS NULL AND " + raw + " AND " +
+			keywordFold(d, "k.keyword") + "=NEW.keyword"
 	}
 	return insertKeywordMembers + "SELECT NEW.keyword," + memberKeywordFields +
-		" FROM catalog_keywords k JOIN network_index_members m ON m.key=k.key WHERE " + match + ignoreKeywordMember
+		" FROM (" + keys + ") k CROSS JOIN network_index_members m WHERE m.key=k.key" + ignoreKeywordMember
 }
 
 const moveKeywordRelease = "UPDATE network_index_keyword_members SET released_ts=NEW.released_ts WHERE key=OLD.key AND scope=OLD.scope AND studio=OLD.studio;"
@@ -125,7 +127,8 @@ func postgresKeywordTriggers() string {
 		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
 		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
 		row("network_keyword_title_update", "UPDATE OF key,keyword", "catalog_keywords",
-			"IF NOT ("+hasSavedKeywords+") OR (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) THEN RETURN NULL; END IF;"+
+			"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
+				" OR "+watchedKeyword(store.Postgres, "NEW.keyword")+") THEN RETURN NULL; END IF;"+
 				"PERFORM 1 FROM catalog_titles WHERE key IN (OLD.key,NEW.key) AND type='show' ORDER BY key FOR NO KEY UPDATE;"+
 				removeTitleKeyword(store.Postgres)+addTitleKeyword(store.Postgres)) +
 		statement("network_keyword_member_insert", "INSERT", "network_index_members", "NEW", "IF "+hasSavedKeywords+" THEN "+addMemberKeywords(store.Postgres, "changed m")+" END IF;") +

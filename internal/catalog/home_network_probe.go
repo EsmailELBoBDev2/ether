@@ -69,10 +69,10 @@ func (p networkReadPlan) keywordCandidates(alias, name string, keywords []string
 			" WHERE " + draftMatch + bound + " ORDER BY m.key LIMIT 1)"
 	}
 	query += ", pairs(" + dimensions + ",mode,due,network_key,keyword_key) AS (" +
-		" SELECT b.*, " + networkKey("") + "," + p.nextDraftKeywordKey("") + " FROM draft b" +
+		" SELECT b.*, " + networkKey("") + "," + p.nextDraftKeywordKey(false) + " FROM draft b" +
 		" UNION ALL SELECT " + dimensions + ",b.mode,b.due," +
 		" CASE WHEN b.network_key<b.keyword_key THEN " + networkKey(" AND m.key>=b.keyword_key") + " ELSE b.network_key END," +
-		" CASE WHEN b.keyword_key<=b.network_key THEN " + p.nextDraftKeywordKey(" AND k.key>=b.network_key AND k.key>b.keyword_key") +
+		" CASE WHEN b.keyword_key<=b.network_key THEN " + p.nextDraftKeywordKey(true) +
 		" ELSE b.keyword_key END FROM pairs b WHERE b.network_key IS NOT NULL AND b.keyword_key IS NOT NULL)"
 	saved := "SELECT m.key FROM saved b CROSS JOIN network_index_keyword_members m WHERE " + savedMatch
 	if p.dialect == store.Postgres {
@@ -85,15 +85,30 @@ func (p networkReadPlan) keywordCandidates(alias, name string, keywords []string
 	return query + " " + saved + " UNION ALL SELECT keyword_key FROM pairs WHERE keyword_key=network_key", args
 }
 
-func (p networkReadPlan) nextDraftKeywordKey(bound string) string {
+func (p networkReadPlan) nextDraftKeywordKey(advance bool) string {
+	if p.dialect == store.Postgres {
+		// Keep the expression-index order through LIMIT. PostgreSQL can
+		// otherwise satisfy ORDER BY key from the primary key and filter
+		// unrelated keywords while walking it. A different term at the
+		// lower bound proves the requested term's range is exhausted.
+		const term = "LOWER(k.keyword)"
+		const pair = "(" + term + ",k.key)"
+		bound := term + ">=b.keyword"
+		if advance {
+			bound = pair + ">=(b.keyword,b.network_key) AND " + pair + ">(b.keyword,b.keyword_key)"
+		}
+		return "(SELECT n.key FROM (SELECT " + term + " AS keyword,k.key FROM catalog_keywords k WHERE " + bound +
+			" ORDER BY " + term + ",k.key LIMIT 1) n WHERE n.keyword=b.keyword)"
+	}
+	bound := ""
+	if advance {
+		bound = " AND k.key>=b.network_key AND k.key>b.keyword_key"
+	}
 	seek := func(index, match string) string {
 		return "(SELECT k.key FROM catalog_keywords k" + p.indexedBy(index) + " WHERE " +
 			match + bound + " ORDER BY k.key LIMIT 1)"
 	}
 	plain := seek("catalog_keywords_console_lower", "LOWER(k.keyword)=b.keyword")
-	if p.dialect == store.Postgres {
-		return plain
-	}
 	folded := seek("catalog_keywords_keyword_fold", "k.keyword_fold IS NOT NULL AND k.keyword_fold=b.keyword")
 	raw := seek("catalog_keywords_keyword_unfolded", "k.keyword_fold IS NULL AND k.keyword GLOB '"+
 		store.SQLiteNonASCIIGlob+"' AND unicode_lower(k.keyword)=b.keyword")

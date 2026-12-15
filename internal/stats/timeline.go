@@ -809,6 +809,51 @@ func (s *Service) nextTimelineSeq(ctx context.Context, tx *sql.Tx, seqByPlay map
 	return maxSeq, nil
 }
 
+func (s *Service) insertTimelineRow(
+	ctx context.Context,
+	tx *sql.Tx,
+	seqByPlay map[string]int64,
+	playID string,
+	atMS int64,
+	entryType, kind, level, msg, detail string,
+) (int64, error) {
+	cur, err := s.nextTimelineSeq(ctx, tx, seqByPlay, playID)
+	if err != nil {
+		return 0, err
+	}
+	const maxConflictRetries = 8
+	for attempt := 0; attempt < maxConflictRetries; attempt++ {
+		cur++
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(play_id,seq) DO NOTHING`,
+			playID, cur, atMS, entryType, kind, level, msg, detail,
+		)
+		if err != nil {
+			delete(seqByPlay, playID)
+			return 0, err
+		}
+		if n, rerr := res.RowsAffected(); rerr != nil || n > 0 {
+			seqByPlay[playID] = cur
+			return cur, nil
+		}
+		// Another cluster node or concurrent writer claimed this seq in a shared
+		// database; refresh MAX(seq) and advance instead of aborting the batch.
+		var maxSeq int64
+		if err := tx.QueryRowContext(ctx, `SELECT CAST(COALESCE(MAX(seq),0) AS BIGINT) FROM stats_play_timeline WHERE play_id=?`, playID).Scan(&maxSeq); err != nil {
+			delete(seqByPlay, playID)
+			return 0, err
+		}
+		if maxSeq > cur {
+			cur = maxSeq
+		}
+	}
+	delete(seqByPlay, playID)
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn("playback timeline entry skipped after sequence conflicts", "play_id", playID, "seq", cur, "attempts", maxConflictRetries)
+	}
+	return cur, nil
+}
+
 func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite, seqByPlay map[string]int64, canonical func(string) string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -822,24 +867,15 @@ func (s *Service) writeTimelineBatch(ctx context.Context, batch []TimelineWrite,
 		if playID == "" {
 			continue
 		}
-		cur, err := s.nextTimelineSeq(ctx, tx, seqByPlay, playID)
-		if err != nil {
-			return err
-		}
-		cur++
-		seqByPlay[playID] = cur
-		touched[playID] = cur
 		entryType := w.Type
 		if entryType != "event" && entryType != "log" {
 			entryType = "event"
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES(?,?,?,?,?,?,?,?)`,
-			playID, cur, w.At.UnixMilli(), entryType, w.Kind, normalizeTimelineLevel(w.Level), clampTimelineText(w.Message), clampTimelineText(w.Detail),
-		); err != nil {
-			delete(seqByPlay, playID)
+		cur, err := s.insertTimelineRow(ctx, tx, seqByPlay, playID, w.At.UnixMilli(), entryType, w.Kind, normalizeTimelineLevel(w.Level), clampTimelineText(w.Message), clampTimelineText(w.Detail))
+		if err != nil {
 			return err
 		}
+		touched[playID] = cur
 	}
 	for playID, maxSeq := range touched {
 		if maxSeq > TimelineCap {
@@ -892,21 +928,13 @@ func (s *Service) rekeyTimelineRows(ctx context.Context, from, into string, seqB
 	}
 	delete(seqByPlay, from)
 
-	cur, err := s.nextTimelineSeq(ctx, tx, seqByPlay, into)
-	if err != nil {
-		return err
-	}
+	var cur int64
 	for _, r := range moved {
-		cur++
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO stats_play_timeline(play_id,seq,at_ms,entry_type,kind,level,message,detail) VALUES(?,?,?,?,?,?,?,?)`,
-			into, cur, r.atMS, r.entryType, r.kind, r.level, r.msg, r.detail,
-		); err != nil {
-			delete(seqByPlay, into)
+		cur, err = s.insertTimelineRow(ctx, tx, seqByPlay, into, r.atMS, r.entryType, r.kind, r.level, r.msg, r.detail)
+		if err != nil {
 			return err
 		}
 	}
-	seqByPlay[into] = cur
 	if cur > TimelineCap {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM stats_play_timeline WHERE play_id=? AND seq>? AND seq<=?`,

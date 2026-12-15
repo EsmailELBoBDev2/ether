@@ -45,6 +45,7 @@ var sealedTables = []struct{ table, column string }{
 	{"ratings_settings", "value"},
 	{"watchlist_settings", "value"},
 	{"clusterconfig_secrets", "value"},
+	{"cluster_private_ca", "sealed_key"},
 	{"availability_releases", "payload"},
 	{"availability_feed_items", "payload"},
 }

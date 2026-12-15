@@ -797,9 +797,9 @@ export const api = {
     post<{ state: string }>("/cluster/setup/apply", request),
   updateClusterNode: (body: { weight?: number; draining?: boolean }) =>
     send<{ weight: number; draining: boolean }>("PATCH", "/cluster/node", body),
-  clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal) =>
+  clusterRolePreflight: (id: string, boot: string, signal?: AbortSignal, roles?: string) =>
     apiFetch<ClusterRolePreflight>(
-      `/cluster/nodes/${encodeURIComponent(id)}/role-preflight?boot=${encodeURIComponent(boot)}`,
+      `/cluster/nodes/${encodeURIComponent(id)}/role-preflight${qs({ boot, roles })}`,
       { signal },
     ),
   clusterControl: (id: string, boot: string, signal?: AbortSignal) =>
@@ -809,6 +809,8 @@ export const api = {
     ),
   updateClusterControl: (id: string, request: ClusterControlRequest) =>
     post<ClusterControl>(`/cluster/nodes/${encodeURIComponent(id)}/control`, request),
+  removeClusterNode: (id: string) =>
+    apiFetch<null>(`/cluster/nodes/${encodeURIComponent(id)}`, { method: "DELETE" }),
   clusterConsole: (signal?: AbortSignal) =>
     apiFetch<import("./types").ClusterConsole>("/cluster/console", { signal }),
   clusterStatus: (signal?: AbortSignal) => apiFetch<ClusterStatus>("/cluster/", { signal }),
@@ -1104,6 +1106,11 @@ export function errorMessage(err: unknown): string {
     if (err.code === "operator_policy") return t("Disabled by operator policy");
     if (err.code === "plex_required")
       return t("Create an owner account, or connect Plex, before finishing.");
+    if (err.code === "node_still_live")
+      return t("This node is still online. Stop it before removing it from the cluster.");
+    if (err.code === "cannot_remove_self")
+      return t("You cannot remove the node you are currently connected to.");
+    if (err.code === "node_not_found") return t("This node has already been removed.");
     return err.message;
   }
   if (err instanceof Error) return err.message;

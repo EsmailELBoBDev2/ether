@@ -2031,6 +2031,11 @@ func (a *byteSourceMediaAdapter) ReadAtContext(ctx context.Context, p []byte, of
 	if cr, ok := a.ByteSource.(core.ContextReaderAt); ok {
 		return cr.ReadAtContext(ctx, p, off)
 	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
 	return a.ByteSource.ReadAt(p, off)
 }
 

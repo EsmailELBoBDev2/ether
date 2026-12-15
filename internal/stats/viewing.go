@@ -473,7 +473,8 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		Username: row.Username, TitleName: row.TitleName, StartedAt: row.StartedAt,
 		AttemptOutcome: row.AttemptOutcome,
 		Screen:         row.Screen, Decision: row.Decision, DecisionAudioCopy: row.DecisionAudioCopy, QualityFallback: row.QualityFallback,
-		BytesServed: row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
+		TranscodeNodeID: cmp.Or(row.TranscodeNodeID, v.latest.p.TranscodeNodeID),
+		BytesServed:     row.BytesServed, Failovers: row.Failovers, DownFailovers: row.DownFailovers,
 		Info: core.MediaInfo{Duration: row.Info.Duration}, Origin: row.Origin, SourceIndexer: row.SourceIndexer,
 		Client: core.ClientCaps{
 			ClientID: row.Client.ClientID, Device: row.Client.Device, DeviceName: row.Client.DeviceName,

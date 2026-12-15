@@ -27,6 +27,19 @@ type clockGuard struct {
 	maxAge              time.Duration
 }
 
+func (c *clockGuard) setBound(bound time.Duration, known bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.status.Bound == bound && c.known == known {
+		return false
+	}
+	c.status.Bound = bound
+	c.known = known
+	c.status.Ready = false
+	c.good = 0
+	return true
+}
+
 func absClock(d time.Duration) time.Duration {
 	if d == time.Duration(-1<<63) {
 		return time.Duration(1<<63 - 1)

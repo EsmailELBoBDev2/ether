@@ -332,7 +332,7 @@ export const entries: Record<string, Explain> = {
   maxDrain: {
     label: "Wait for playback to finish",
     summary: "How long a cluster node waits for its own playback to end before updating.",
-    tier: "more",
+    tier: "essential",
     aliases: ["cluster update", "graceful", "drain", "rolling update"],
     config: "updates.maxDrain",
     what: "On a cluster node about to install an update, Ether lets no new streams start and waits for the node's own streams to finish. If they have not finished by this limit, it installs anyway, still inside the window. A standalone server ignores this and waits for idle.",

@@ -16,7 +16,7 @@ import (
 )
 
 // runPublicRole is the explicit lifecycle for constructed server/delivery
-// specialists. Role validation remains closed until shipping-path acceptance.
+// specialists.
 func (a *App) runPublicRole(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -26,7 +26,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	}
 	defer a.cluster.Close()
 	a.claimFromEnvironment(ctx)
-	stopPrivate, err := a.startPrivate(ctx)
+	stopPrivate, err := a.startPrivateRuntime(ctx)
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	var result error
 	select {
 	case <-ctx.Done():
-	case result = <-a.privateErrors():
+	case result = <-a.specialistPrivateErrors():
 	case result = <-a.clusterFatal:
 	case result = <-front.errc:
 	}
@@ -126,7 +126,12 @@ func (a *App) runPublicRole(ctx context.Context) error {
 
 func (a *App) publicRoleHandler() http.Handler {
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleDelivery) {
-		return a.handler
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if a.serveSpecialistProbe(w, r) {
+				return
+			}
+			a.handler.ServeHTTP(w, r)
+		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if clusterplayback.IsPublicRepresentation(r, deliveryPolicy()) {
@@ -142,6 +147,19 @@ func (a *App) startServerWorkers(ctx context.Context, g *backgroundGroup) {
 	g.start(func() { a.catalog.RunTail(ctx) })
 	g.start(func() { a.catalog.RunPostgresSearchIndexes(ctx) })
 	g.start(func() { a.cluster.RunAsLeader(ctx, "catalogue sync", a.catalog.RunFeatureWorkers) })
+	if a.catalog != nil && a.collections != nil {
+		g.start(func() { a.cluster.RunAsLeader(ctx, "Library catalogue sync", a.runCatalogueSync) })
+	}
+	if a.tmdb != nil {
+		g.start(func() { a.runBudgets(ctx) })
+	}
+	g.start(func() { a.housekeeping(ctx) })
+	if a.stats != nil {
+		g.start(func() { a.stats.Run(ctx) })
+	}
+	if a.notifications != nil {
+		g.start(func() { a.cluster.RunAsLeader(ctx, "notification delivery", a.notifications.Run) })
+	}
 	g.start(func() { a.trakt.Start(ctx) })
 	g.start(func() { a.cluster.RunAsLeader(ctx, "scheduled maintenance", a.runMaintenance) })
 	g.start(func() { a.cluster.RunAsLeader(ctx, "poll limiter maintenance", a.maintainPollBuckets) })

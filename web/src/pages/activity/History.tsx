@@ -290,6 +290,14 @@ export function PlayHistory({
                 <>
                   {p.device || p.platform || t("Unknown")}
                   <span className="block text-xs text-fg-muted">{deliveryLabel(p)}</span>
+                  {p.deliveryKind !== "direct-play" &&
+                  (p.transcodeNodeName || p.transcodeNodeId) ? (
+                    <p className="text-xs text-fg-muted">
+                      {t("Transcoded on {node}", {
+                        node: (p.transcodeNodeName || p.transcodeNodeId)!,
+                      })}
+                    </p>
+                  ) : null}
                   {p.screen ? (
                     <span className="block text-xs text-fg-muted">{screenLabel(p.screen)}</span>
                   ) : null}

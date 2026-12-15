@@ -347,8 +347,11 @@ type PlaySession struct {
 	// restart when the player does not supply its own position.
 	DirectRestartAt time.Duration `json:"-"`
 
-	Encoder       *EncoderStatus `json:"encoder,omitempty"`
-	PlaybackGroup string         `json:"playbackGroup,omitempty"`
+	Encoder *EncoderStatus `json:"encoder,omitempty"`
+	// TranscodeNodeID identifies the cluster node performing transcoding for
+	// this play (empty for direct play or standalone servers).
+	TranscodeNodeID string `json:"transcodeNodeId,omitempty"`
+	PlaybackGroup   string `json:"playbackGroup,omitempty"`
 	// DeliveryEncoderIDs associate local Live TV encoders with their viewer.
 	DeliveryEncoderIDs []string `json:"-"`
 	// PreparedOnly marks a source reserved for planning but not opened by a

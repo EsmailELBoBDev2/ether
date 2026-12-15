@@ -498,7 +498,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 			path["range"] = true
 		}
 	}
-	setPlaybackDecisionReason(path, plan.Decision)
+	setPlaybackDecisionReason(path, plan.Decision, requestDevice(r).Language)
 	if plan.ETag != "" {
 		path["sourceId"] = plan.ETag
 	}
@@ -1274,7 +1274,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 					kind = "transcode"
 				}
 				path["kind"] = kind
-				setPlaybackDecisionReason(path, d)
+				setPlaybackDecisionReason(path, d, s.accessDevice.Language)
 				if len(s.media.Streams) > 0 {
 					var audioTracks, subtitleTracks []object
 					media, client, burn := s.media, s.client, s.canBurn
@@ -1404,7 +1404,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 				path["byteLength"] = plan.Media.Size
 			}
 		}
-		setPlaybackDecisionReason(path, plan.Decision)
+		setPlaybackDecisionReason(path, plan.Decision, s.accessDevice.Language)
 		paths := []object{path}
 		if original && (s.client.HLS || s.client.MSE) && plan.HLS && !s.client.Features.AdaptiveHLS {
 			fallbackKind := "transcode"

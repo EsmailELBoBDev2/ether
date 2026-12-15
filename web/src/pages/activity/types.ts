@@ -272,6 +272,10 @@ export function networkReasonLabel(reason?: string): string {
     : (reason ?? "");
 }
 
+export function streamDeliveryReasonLabel(reason: string): string {
+  return reason.replace("Ether chose HLS delivery", t("Ether chose how to stream this video"));
+}
+
 export function decisionReasonLabel(reason: string): string {
   switch (reason) {
     case "Playing at a lower quality because the graphics processor is busy.":
@@ -289,7 +293,7 @@ export function decisionReasonLabel(reason: string): string {
         "The original file stopped working. Direct Stream lets playback continue with another copy.",
       );
     default:
-      return reason.replace(
+      return streamDeliveryReasonLabel(reason).replace(
         "tone-map speed at higher quality has not been confirmed yet",
         t("tone-map speed at higher quality has not been confirmed yet"),
       );

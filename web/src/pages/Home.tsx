@@ -68,7 +68,7 @@ import type { EtherConfig } from "../lib/types";
 import { useLocale } from "../i18n/react";
 import { streamNodeName } from "./activity/cluster";
 import { PlayDrawer, usePlayParam } from "./activity/PlayDrawer";
-import { hoursOf } from "./activity/types";
+import { hoursOf, streamDeliveryReasonLabel } from "./activity/types";
 import { connectDevicePath } from "./setup/connect-path";
 
 const GETTING_STARTED_KEY = "ether.getting-started.dismissed";
@@ -394,7 +394,7 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             {isPausedSession(s) ? <Badge variant="warning">{t("Paused")}</Badge> : null}
             <Badge
               variant={s.decision === "transcode" ? "warning" : "success"}
-              title={s.decisionReason || undefined}
+              title={s.decisionReason ? streamDeliveryReasonLabel(s.decisionReason) : undefined}
             >
               {reservationLabel(s) ||
                 (s.decision === "transcode"

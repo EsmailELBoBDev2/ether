@@ -568,9 +568,11 @@ type ItemQuery struct {
 	// secondary sorts. The experience chooses it for supported filters.
 	PersonalRankSort bool
 	Offset, Limit    int
-	Sort             core.SortOrder
-	Desc             bool
-	Types            []core.MediaType
+	// CountOnly asks a root catalogue reader to skip ranking and hydration.
+	CountOnly bool
+	Sort      core.SortOrder
+	Desc      bool
+	Types     []core.MediaType
 	// MediaBrowserTypes restricts video item types to plugin levels that declare video.
 	MediaBrowserTypes bool
 	// UnservedTypes names the client's requested item kinds (Jellyfin/Emby

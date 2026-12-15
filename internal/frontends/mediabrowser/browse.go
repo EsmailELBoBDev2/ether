@@ -1630,6 +1630,7 @@ func (i *instance) items(w http.ResponseWriter, r *http.Request) {
 		// (MusicAlbum, AudioBook, Book…): list that library, not the server.
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), viewID, q)
 	} else if unscopedLibraryRequest(r) {
+		q.CountOnly = countOnly
 		page, err = i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
 	} else if id, e := ids.ParseGUID(ids.View, parent[0]); e == nil {
 		// SortBy=Random: a bounded random window of the library, shuffled so

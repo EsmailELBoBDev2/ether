@@ -190,6 +190,9 @@ func (s *Service) rootTitlePage(ctx context.Context, v *core.User, q frontend.It
 	if len(pluginKeys) > 0 {
 		bq.Offset, bq.Limit = 0, window
 	}
+	if q.CountOnly {
+		bq.Offset, bq.Limit = 0, 0
+	}
 	page, err := s.d.BrowseTitleUnion(ctx, bq, filters, pluginRanks...)
 	if err != nil {
 		return core.Page{}, true, err

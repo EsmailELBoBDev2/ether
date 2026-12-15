@@ -1,0 +1,180 @@
+package catalog
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/lru"
+)
+
+// Store a strip of ordered keys for successive pages, with independently
+// bounded memory. Full title payloads use the regular browse page cache.
+const titleUnionWindowSize = 4096
+
+type titleUnionStamp struct {
+	catalogue uint64
+	minute    int64
+	viewer    int64
+	durable   string
+}
+
+type titleUnionCountKey struct {
+	stamp titleUnionStamp
+	scope string
+}
+
+type titleUnionWindowKey struct {
+	count  titleUnionCountKey
+	sort   core.SortOrder
+	desc   bool
+	viewed bool
+	user   int64
+	start  int
+}
+
+func (c *Catalog) titleUnionRevision(ctx context.Context, plan titleUnionPlan) (titleUnionStamp, bool) {
+	stamp := titleUnionStamp{catalogue: c.writeGen.Load(), minute: c.minuteBucket(), viewer: core.CatalogViewerID(ctx)}
+	values := []string{
+		"generation",
+		"COALESCE((SELECT committed FROM state_watch_listing WHERE user_id=?),0)",
+		"COALESCE((SELECT generation FROM watchlist_items_revision WHERE user_id=?),0)",
+	}
+	args := []any{stamp.viewer, stamp.viewer}
+	if plan.hasPlugins {
+		values = append(values,
+			"COALESCE((SELECT revision FROM plugin_catalogue_revision WHERE id=1),0)",
+			"COALESCE((SELECT revision FROM plugin_catalogue_schema_revision WHERE id=1),0)")
+	}
+	for _, id := range plan.collections {
+		values = append(values, "COALESCE((SELECT revision FROM plugin_collection_revisions WHERE collection_id=?),0)")
+		args = append(args, id)
+	}
+	revisions := make([]int64, len(values))
+	dest := make([]any, len(values))
+	for i := range revisions {
+		dest[i] = &revisions[i]
+	}
+	if err := c.db.QueryRowContext(ctx, "SELECT "+strings.Join(values, ",")+" FROM viewer_policy_epoch WHERE id=1", args...).Scan(dest...); err != nil {
+		// Partial binaries may omit one of the durable revision sources.
+		return titleUnionStamp{}, false
+	}
+	stamp.durable = fmt.Sprint(revisions)
+	return stamp, true
+}
+
+func titleUnionScope(filters []string, ranks []core.TitleBrowseRank) (string, bool) {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	if err := enc.Encode(filters); err != nil {
+		return "", false
+	}
+	for _, rank := range ranks {
+		args := rank.CacheArgs
+		if args == nil {
+			args = rank.MembershipArgs
+		}
+		if rank.MembershipSQL == "" {
+			return "", false
+		}
+		if err := enc.Encode(rank.MembershipSQL); err != nil {
+			return "", false
+		}
+		if err := enc.Encode(args); err != nil {
+			return "", false
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
+func (c *Catalog) cachedTitleUnionPage(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan, filterKeys []string, plugins []core.TitleBrowseRank, stamp titleUnionStamp) (core.Page, error) {
+	scope, ok := titleUnionScope(filterKeys, plugins)
+	if !ok {
+		return c.readTitleUnionPage(ctx, q, plan)
+	}
+	countKey := titleUnionCountKey{stamp: stamp, scope: scope}
+	c.cacheMu.Lock()
+	if c.titleUnionCounts == nil {
+		c.titleUnionCounts = lru.New(lru.Options[titleUnionCountKey, int]{MaxEntries: 512})
+		c.titleUnionRanks = lru.New(lru.Options[titleUnionWindowKey, []titleUnionRow]{
+			MaxEntries: 128, MaxCost: 16 << 20,
+			Cost: func(_ titleUnionWindowKey, rows []titleUnionRow) int64 { return 256 + int64(cap(rows))*16 },
+		})
+	}
+	total, counted := c.titleUnionCounts.Get(countKey)
+	c.cacheMu.Unlock()
+	if !counted {
+		var err error
+		total, err = c.countTitleUnion(ctx, plan)
+		if err != nil {
+			return core.Page{}, err
+		}
+	}
+	if q.Limit <= 0 || q.Offset >= total {
+		if !counted {
+			c.rememberTitleUnion(ctx, plan, countKey, total, nil, nil, "", core.Page{})
+		}
+		return core.Page{Items: []core.Title{}, Total: total, TotalExact: true}, nil
+	}
+
+	start := q.Offset / titleUnionWindowSize * titleUnionWindowSize
+	take := min(q.Limit, total-q.Offset)
+	windowKey := titleUnionWindowKey{count: countKey, sort: q.Sort, desc: q.Desc, viewed: q.SortLastViewed, user: q.SortViewerID, start: start}
+	pageKey := fmt.Sprintf("title-union:%+v:%d:%d", windowKey, q.Offset, q.Limit)
+	c.cacheMu.Lock()
+	entry, pageHit := c.browseCache.Get(pageKey)
+	window, windowHit := c.titleUnionRanks.Get(windowKey)
+	c.cacheMu.Unlock()
+	if pageHit {
+		return cloneTitleUnionPage(entry.page), nil
+	}
+	end := q.Offset - start + take
+	if !windowHit || len(window) < end {
+		query := q
+		query.Offset, query.Limit = start, min(total-start, max(titleUnionWindowSize, end))
+		var err error
+		window, err = c.rankTitleUnion(ctx, plan, query, total)
+		if err != nil {
+			return core.Page{}, err
+		}
+	}
+	rows := window[min(q.Offset-start, len(window)):min(end, len(window))]
+	page, err := c.hydrateTitleUnionPage(ctx, q, total, rows)
+	if err != nil {
+		return core.Page{}, err
+	}
+	c.rememberTitleUnion(ctx, plan, countKey, total, &windowKey, window, pageKey, page)
+	return page, nil
+}
+
+func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, countKey titleUnionCountKey, total int, windowKey *titleUnionWindowKey, window []titleUnionRow, pageKey string, page core.Page) {
+	// Rank and count queries are separate statements. Publish only when
+	// the generations still describe the rows we started reading.
+	if current, ok := c.titleUnionRevision(ctx, plan); !ok || current != countKey.stamp {
+		return
+	}
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	c.titleUnionCounts.Add(countKey, total)
+	if windowKey != nil {
+		if existing, ok := c.titleUnionRanks.Get(*windowKey); !ok || len(existing) < len(window) {
+			c.titleUnionRanks.Add(*windowKey, window)
+		}
+	}
+	if pageKey != "" {
+		c.browseCache.Add(pageKey, cachedBrowse{page: cloneTitleUnionPage(page), gen: countKey.stamp.catalogue, minute: countKey.stamp.minute})
+	}
+}
+
+func cloneTitleUnionPage(page core.Page) core.Page {
+	items := make([]core.Title, len(page.Items))
+	for i := range items {
+		items[i] = cloneTitle(page.Items[i])
+	}
+	page.Items = items
+	return page
+}

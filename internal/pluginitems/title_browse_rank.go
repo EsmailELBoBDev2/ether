@@ -45,6 +45,7 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 		parentKey = "CASE WHEN r.part_key>0 THEN " + pluginRatingKeySQL("i.seq") + " ELSE " + parentKey + " END"
 		index = "CASE WHEN r.part_key>0 THEN r.idx ELSE " + index + " END"
 	}
+	cacheArgs := append([]any(nil), args...)
 	for _, policy := range policies {
 		predicate, bind := policy.predicate(store.DialectOf(s.db), key, popularity, duration)
 		if predicate == "0=1" {
@@ -52,7 +53,15 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 		}
 		where += " AND (" + predicate + ")"
 		args = append(append([]any(nil), args...), bind...)
+		if policy.Viewer.DigitalOnly {
+			policy.Viewer.Now = policy.Viewer.Now / 60 * 60
+			policy.Viewer.ReleaseCutoff = policy.Viewer.ReleaseCutoff / 60 * 60
+			_, bind = policy.predicate(store.DialectOf(s.db), key, popularity, duration)
+		}
+		cacheArgs = append(cacheArgs, bind...)
 	}
+	membershipArgs := args
+	membershipSQL := "SELECT " + key + " AS rating_key FROM " + from + " WHERE " + where
 	value := key
 	switch sort {
 	case core.SortTitle:
@@ -80,7 +89,8 @@ func (s *Service) TitleBrowseRank(ctx context.Context, q BrowseQuery, sort core.
 	return core.TitleBrowseRank{
 		SQL:           "SELECT " + key + " AS rating_key, " + value + " AS sort_value, " + sortTitle + " AS sort_title FROM " + from + " WHERE " + where,
 		Args:          args,
-		PluginLibrary: q.LibraryID,
+		MembershipSQL: membershipSQL, MembershipArgs: membershipArgs, CacheArgs: cacheArgs,
+		PluginLibrary: q.LibraryID, CollectionID: q.CollectionID,
 	}, nil
 }
 

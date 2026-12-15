@@ -6,6 +6,12 @@ package core
 type TitleBrowseRank struct {
 	SQL  string
 	Args []any
+	// Membership omits all sort expressions, so counts can share a cache
+	// across sorts. CacheArgs normalizes clock bounds for minute-keyed reads.
+	MembershipSQL  string
+	MembershipArgs []any
+	CacheArgs      []any
+	CollectionID   int64
 	// PluginLibrary is the library that owns the keys, including keys
 	// surfaced in a collection. Distinct owners have disjoint keys.
 	PluginLibrary LibraryID

@@ -13,6 +13,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/nzb"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -509,13 +510,15 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 		EpisodeAirDate: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
 	}
 	req := searchRequestFor(title)
+	req.Daily = true
+	req.BroadcastEpisodes = map[string][]core.EpisodeNumber{}
 	for _, tc := range []struct {
 		name, reason string
 	}{
 		{"Friday.Night.Showcase.S28E19.2026-12-11.1080p", ""},
 		{"Friday.Night.Showcase.S28E19.2026-12-10.1080p", ""},
 		{"Friday.Night.Showcase.S28E19.2026.12.12.1080p", ""},
-		{"Friday.Night.Showcase.S28E50.2026-05-08.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E50.2026-05-08.1080p", releaseparse.ReasonAirDateMismatch},
 		{"Friday.Night.Showcase.S28E19.1080p", "season/episode mismatch"},
 		{"Friday.Night.Showcase.S28E50.1080p", ""},
 	} {
@@ -541,7 +544,7 @@ func TestBroadcastPinAndSavedChoiceRejectWrongDate(t *testing.T) {
 	}
 	idx := &identityTestIndexer{}
 	s := New(idx, fakeHealth{}, nil, testCfg(), Options{Now: func() time.Time { return airDate.Add(time.Hour) }})
-	if reason := s.rememberedChoiceRejectReason(wrong, searchRequestFor(title), nil); reason != "season/episode mismatch" {
+	if reason := s.rememberedChoiceRejectReason(wrong, searchRequestFor(title), nil); reason != releaseparse.ReasonAirDateMismatch {
 		t.Fatalf("saved choice rejection = %q", reason)
 	}
 	if _, err := s.Pin(t.Context(), title.Key, title.ShowTitle, wrong, ""); err != nil {
@@ -549,7 +552,7 @@ func TestBroadcastPinAndSavedChoiceRejectWrongDate(t *testing.T) {
 	}
 	res, err := s.Resolve(t.Context(), core.ResolveRequest{Title: title, Client: webCaps()})
 	var pinErr *core.PinnedReleaseError
-	if res != nil || !errors.As(err, &pinErr) || pinErr.Reason != "season/episode mismatch" || len(idx.grabs) != 0 {
+	if res != nil || !errors.As(err, &pinErr) || pinErr.Reason != releaseparse.ReasonAirDateMismatch || len(idx.grabs) != 0 {
 		t.Fatalf("wrong dated pin reached playback: res=%+v err=%v grabs=%v", res, err, idx.grabs)
 	}
 }
@@ -588,7 +591,7 @@ func TestNumberedSearchLearnsAndQueriesDateOnFirstDiscovery(t *testing.T) {
 
 func TestBroadcastTargetKeepsReleaseNumberAsAlias(t *testing.T) {
 	title := &core.Title{
-		Type: core.TypeEpisode, ShowTitle: "Normal Show", Season: 2, Episode: 5,
+		Type: core.TypeEpisode, ShowTitle: "Normal Show", Genres: []string{"Talk"}, Season: 2, Episode: 5,
 		EpisodeAirDate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC),
 	}
 	req := searchRequestFor(title)
@@ -702,5 +705,40 @@ func TestIdentityKeepsExplicitEpisodeNumberOnSameAirDate(t *testing.T) {
 	}
 	if target := withTarget(rel, req).Target; target != nil {
 		t.Fatalf("the conflicting number acquired a playback target: %+v", target)
+	}
+}
+
+func TestBroadcastIdentityUsesLocalSchedule(t *testing.T) {
+	airDate := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	title := &core.Title{
+		Key: core.EpisodeKey(42, 1, 6), Type: core.TypeEpisode, ShowTitle: "Evening News",
+		Genres: []string{"Talk"}, Season: 1, Episode: 6, EpisodeAirDate: airDate,
+	}
+	schedule := map[string][]core.EpisodeNumber{
+		"2026-12-07": {{Season: 1, Episode: 4}},
+		"2026-12-08": {{Season: 1, Episode: 5}, {Season: 1, Episode: 6}},
+		"2026-12-09": {{Season: 1, Episode: 7}},
+	}
+	s := New(&identityTestIndexer{}, fakeHealth{}, nil, testCfg(), Options{
+		BroadcastEpisodes: func(context.Context, core.SearchRequest) map[string][]core.EpisodeNumber {
+			return schedule
+		},
+	})
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{"Evening.News.2026.12.07.1080p", releaseparse.ReasonAirDateMismatch},
+		{"Evening.News.2026.12.09.1080p", releaseparse.ReasonAirDateMismatch},
+		{"Evening.News.S01E05.2026.12.08.1080p", releaseparse.ReasonAirDateMismatch},
+		{"Evening.News.S01E06.2026.12.08.1080p", ""},
+		{"Evening.News.S01E06.2026.12.09.1080p", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rel := withParsed(core.Release{Name: tc.name, Protocol: core.ProtocolUsenet})
+			req := s.withBroadcastEpisodes(t.Context(), searchRequestFor(title), []core.Release{rel})
+			if got := rejectIdentity(rel, title, req, "en-US"); got != tc.reason {
+				t.Fatalf("rejection = %q, want %q", got, tc.reason)
+			}
+		})
 	}
 }

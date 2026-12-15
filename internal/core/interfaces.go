@@ -765,6 +765,9 @@ type SearchRequest struct {
 	// Daily allows air dates to identify episodes for shows with different
 	// release numbering and directs eligible sources to search by date.
 	Daily bool `json:"-"`
+	// BroadcastEpisodes is the local schedule around Released, by UTC calendar day.
+	// A nil map means adjacent-date uniqueness could not be checked.
+	BroadcastEpisodes map[string][]EpisodeNumber `json:"-"`
 
 	ArrTitleKey    RatingKey `json:"-"`
 	ArrEpisodeTVDB int64     `json:"-"`

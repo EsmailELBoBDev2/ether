@@ -128,7 +128,7 @@ func (s *Service) readyChannelFromMode(ctx context.Context, req core.ResolveRequ
 	// Saved viewer version choices lead ordinary ranking when ready.
 	if vc := s.viewerTitleChoiceForResolve(req, exclude); vc != nil && route.allowsExplicit(vc.Release) {
 		if idx := slices.IndexFunc(results, func(r core.Release) bool { return r.ID == vc.Release.ID }); idx >= 0 && eligible(results[idx], true) &&
-			s.rememberedChoiceRejectReason(results[idx], sreq, exclude) == "" {
+			s.rememberedChoiceRejectReason(results[idx], s.withBroadcastEpisodes(ctx, sreq, results[idx:idx+1]), exclude) == "" {
 			vReq := req
 			vReq.Prefer, vReq.PreferredOnly = results[idx].ID, true
 			rankProfile := profile

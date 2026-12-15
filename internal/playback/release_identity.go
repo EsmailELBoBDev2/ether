@@ -94,9 +94,11 @@ func payloadMatchesTitle(nzb []byte, title *core.Title) bool {
 	}
 	matchesEpisode := func(info core.ReleaseInfo) bool {
 		req := broadcastSearchRequest(title)
-		if date, dated := releaseparse.DailyEpisodeDate(info, req); dated {
-			match, targeted := releaseparse.BroadcastFileMatch(info, p.Target)
-			return (!targeted || match) && releaseparse.DailyEpisodeDateMatches(date, req.Released)
+		if match, targeted := releaseparse.BroadcastFileMatch(info, p.Target); targeted {
+			return match && p.Target.AirDate == req.Released.UTC().Format(time.DateOnly)
+		}
+		if date, reason := releaseparse.BroadcastMatch(core.Release{Info: info}, req); !date.IsZero() {
+			return reason == ""
 		}
 		if releaseparse.AbsoluteConflict(info, absolute) {
 			return false
@@ -173,7 +175,17 @@ func broadcastSearchRequest(title *core.Title) core.SearchRequest {
 	return core.SearchRequest{
 		Type: title.Type, Season: title.Season, Episode: title.Episode,
 		Released: cmp.Or(title.EpisodeAirDate, title.Released), Anime: title.IsAnime(),
+		Daily: releaseparse.HasBroadcastMetadata(title),
 	}
+}
+
+func (m *Manager) broadcastReleaseMatch(ctx context.Context, title *core.Title, rel core.Release) (time.Time, string) {
+	if validator, ok := m.deps.Resolver.(interface {
+		BroadcastReleaseMatch(context.Context, *core.Title, core.Release) (time.Time, string)
+	}); ok {
+		return validator.BroadcastReleaseMatch(ctx, title, rel)
+	}
+	return releaseparse.BroadcastMatch(rel, broadcastSearchRequest(title))
 }
 
 // releaseIdentityRejection applies the same identity constraints to fresh,
@@ -231,11 +243,11 @@ func (m *Manager) releaseIdentityRejection(ctx context.Context, rel core.Release
 	if len(info.Episodes) == 0 && !info.FullSeason && info.AirDate == "" {
 		info = releaseparse.Parse(rel.Name)
 	}
-	broadcastReq := broadcastSearchRequest(title)
-	date, daily := releaseparse.ReleaseBroadcastDate(rel, broadcastReq)
-	if daily && !releaseparse.DailyEpisodeDateMatches(date, broadcastReq.Released) {
-		return "episode_number"
+	date, reason := m.broadcastReleaseMatch(ctx, title, rel)
+	if reason != "" {
+		return reason
 	}
+	daily := !date.IsZero()
 	if !daily && rel.Target != nil && rel.Target.SeasonSplit {
 		if info.FullSeason {
 			return "season_pack_number"

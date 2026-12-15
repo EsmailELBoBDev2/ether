@@ -193,7 +193,7 @@ func (s *Service) variants(ctx context.Context, req core.ResolveRequest, max int
 			identity := s.localEpisodeIdentity(ctx, req.Title, sreq, results)
 			info, _ := s.probedMediaFor(r)
 			layout := releaseparse.StereoLayout(r, "", info)
-			if (releaseparse.IsStereo(layout) && !releaseparse.AutoStereo(layout, profile.ThreeDMode, req.Client)) || identity.reject(r, req.Title, sreq) != "" || (identity.ambiguous(r, req.Title, sreq) && (len(strict) == 0 || !strict[0].identityWeak)) {
+			if (releaseparse.IsStereo(layout) && !releaseparse.AutoStereo(layout, profile.ThreeDMode, req.Client)) || identity.reject(r, req.Title, s.withBroadcastEpisodes(ctx, sreq, []core.Release{r})) != "" || (identity.ambiguous(r, req.Title, sreq) && (len(strict) == 0 || !strict[0].identityWeak)) {
 				played = ""
 			}
 		}

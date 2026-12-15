@@ -498,6 +498,8 @@ func candidateMayMatchEpisode(r core.Release, ep core.Title) bool {
 	if r.Name == "" && r.Info.Title == "" && len(r.Info.Seasons) == 0 && len(r.Info.Episodes) == 0 {
 		return true
 	}
+	// This is a prefilter. FeedCandidate checks the local broadcast schedule
+	// and explicit numbering before admitting a dated release.
 	if match, daily := datedEpisodeCandidate(r, ep); daily {
 		return match
 	}

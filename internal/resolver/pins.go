@@ -634,8 +634,8 @@ func autoVersion(prefer string) bool {
 
 // rememberedChoiceRejectReason checks a viewer's saved version before ranking.
 func (s *Service) rememberedChoiceRejectReason(rel core.Release, sreq core.SearchRequest, exclude map[string]bool) string {
-	if date, dated := releaseparse.ReleaseBroadcastDate(rel, sreq); dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
-		return "season/episode mismatch"
+	if _, reason := releaseparse.BroadcastMatch(rel, sreq); reason != "" {
+		return reason
 	}
 	switch {
 	case s.ExecutableRelease(rel):

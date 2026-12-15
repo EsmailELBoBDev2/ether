@@ -1,7 +1,7 @@
 package resolver
 
 import (
-	"strings"
+	"context"
 	"sync"
 	"time"
 
@@ -40,26 +40,13 @@ func (s *Service) EpisodeDateIdentified(title *core.Title) bool {
 	return req.CanSearchByAirDate() && (req.Daily || s.dailyShows.known(req, s.now))
 }
 
-// hasBroadcastMetadata uses the series labels already carried by the episode.
-func hasBroadcastMetadata(t *core.Title) bool {
-	for _, labels := range [][]string{t.Genres, t.Keywords} {
-		for _, label := range labels {
-			switch strings.ToLower(strings.TrimSpace(label)) {
-			case "talk", "talk show", "news", "sports entertainment", "sports-entertainment",
-				"wrestling", "professional wrestling":
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (c *dailyShowCache) observe(req core.SearchRequest, rows []core.Release, now func() time.Time) {
 	if now == nil || !req.CanSearchByAirDate() || req.ArrTitleKey == 0 {
 		return
 	}
 	for _, rel := range rows {
-		if _, dated := releaseparse.DailyEpisodeDate(rel.Info, req); !dated ||
+		if date, dated := releaseparse.DailyEpisodeDate(rel.Info, req); !dated ||
+			(len(rel.Info.Episodes) > 0 && (!canonicalNumberingMatch(rel, req) || releaseparse.DailyEpisodeDateMatches(date, req.Released))) ||
 			!numberingTitleMatches(rel, req) ||
 			!releaseparse.SeriesYearMatches(episodeSeriesYearFor(rel, nil, req), req.Year) {
 			continue
@@ -72,4 +59,31 @@ func (c *dailyShowCache) observe(req core.SearchRequest, rows []core.Release, no
 		c.mu.Unlock()
 		return
 	}
+}
+
+// withBroadcastEpisodes reads schedule evidence once per ranking pass, and
+// only when the result set has a dated candidate close enough to use it.
+func (s *Service) withBroadcastEpisodes(ctx context.Context, req core.SearchRequest, rels []core.Release) core.SearchRequest {
+	if req.BroadcastEpisodes == nil && s.broadcastEpisodes != nil && req.ArrTitleKey != 0 && req.CanSearchByAirDate() {
+		for _, rel := range rels {
+			if date, dated := releaseparse.ReleaseBroadcastDate(rel, req); dated && releaseparse.DailyEpisodeDateMatches(date, req.Released) {
+				req.BroadcastEpisodes = s.broadcastEpisodes(ctx, req)
+				break
+			}
+		}
+	}
+	return req
+}
+
+// BroadcastReleaseMatch rechecks a dated source at playback time against
+// current catalogue facts and the same numbering policy used by ranking.
+func (s *Service) BroadcastReleaseMatch(ctx context.Context, title *core.Title, rel core.Release) (time.Time, string) {
+	req := searchRequestFor(title)
+	if _, dated := releaseparse.ReleaseBroadcastDate(rel, req); !dated {
+		return time.Time{}, ""
+	}
+	req.Daily = req.Daily || s.dailyShows.known(req, s.now)
+	req = s.numberedRequest(ctx, req, true)
+	req = s.withBroadcastEpisodes(ctx, req, []core.Release{rel})
+	return releaseparse.BroadcastMatch(rel, req)
 }

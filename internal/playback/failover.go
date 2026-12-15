@@ -1753,9 +1753,8 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	pinned := m.ownerChoiceCovers(s, res.Release.ID)
 	if pinned {
 		if s.title != nil {
-			req := broadcastSearchRequest(s.title)
-			if date, dated := releaseparse.ReleaseBroadcastDate(res.Release, req); dated && !releaseparse.DailyEpisodeDateMatches(date, req.Released) {
-				return nil, fmt.Errorf("%w: release does not match requested episode", core.ErrReleaseIdentity)
+			if _, reason := m.broadcastReleaseMatch(ctx, s.title, res.Release); reason != "" {
+				return nil, fmt.Errorf("%w: %s", core.ErrReleaseIdentity, reason)
 			}
 		}
 		ctx = core.WithOwnerPinnedRelease(ctx, res.Release.ID)

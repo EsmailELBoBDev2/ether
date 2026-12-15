@@ -219,3 +219,78 @@ func BroadcastFileMatch(info core.ReleaseInfo, target *core.ReleaseTarget) (matc
 	released, _ := time.Parse(time.DateOnly, target.AirDate)
 	return err == nil && !info.FullSeason && info.AirDate == target.BroadcastDate && DailyEpisodeDateMatches(date, released), true
 }
+
+const ReasonAirDateMismatch = "air date mismatch"
+
+// BroadcastMatch returns the release date and any identity rejection. A zero
+// date means regular episode matching applies.
+func BroadcastMatch(rel core.Release, req core.SearchRequest) (time.Time, string) {
+	if req.Type != core.TypeEpisode || req.Season <= 0 || req.Episode <= 0 || req.Anime || req.Released.IsZero() {
+		return time.Time{}, ""
+	}
+	info := rel.Info
+	if info.AirDate == "" && !info.FullSeason {
+		info = Parse(rel.Name)
+	}
+	return broadcastMatch(info, req)
+}
+
+func broadcastMatch(info core.ReleaseInfo, req core.SearchRequest) (time.Time, string) {
+	date, dated := DailyEpisodeDate(info, req)
+	if !dated {
+		return time.Time{}, ""
+	}
+	if !DailyEpisodeDateMatches(date, req.Released) {
+		return date, ReasonAirDateMismatch
+	}
+
+	numbered := len(info.Episodes) > 0
+	numberMatches := EpisodeMatches(info, req.Season, req.Episode)
+	own := core.EpisodeNumber{Season: req.Season, Episode: req.Episode}
+	day := date.Format(time.DateOnly)
+	exact := day == req.Released.UTC().Format(time.DateOnly)
+	for _, other := range req.BroadcastEpisodes[day] {
+		if other != own && (EpisodeMatches(info, other.Season, other.Episode) || (exact && !numberMatches)) {
+			return date, ReasonAirDateMismatch
+		}
+	}
+	if !exact && !numberMatches {
+		if req.BroadcastEpisodes == nil {
+			return date, ReasonAirDateMismatch
+		}
+		for offset := -1; offset <= 1; offset++ {
+			for _, other := range req.BroadcastEpisodes[date.AddDate(0, 0, offset).Format(time.DateOnly)] {
+				if other != own {
+					return date, ReasonAirDateMismatch
+				}
+			}
+		}
+	}
+	if numbered && !req.Daily && !numberMatches {
+		for _, alias := range core.EpisodeAliases(req) {
+			if EpisodeMatches(info, alias.Season, alias.Episode) {
+				return date, ""
+			}
+		}
+		// Preserve exact dated matches for cumulative bare episode numbering.
+		if exact && req.Season > 1 && req.AbsoluteEpisode <= 0 && len(info.Seasons) == 0 && info.Episodes[0] > req.Episode {
+			return date, ""
+		}
+		return date, "season/episode mismatch"
+	}
+	return date, ""
+}
+
+// HasBroadcastMetadata uses the series labels already carried by the episode.
+func HasBroadcastMetadata(t *core.Title) bool {
+	for _, labels := range [][]string{t.Genres, t.Keywords} {
+		for _, label := range labels {
+			switch strings.ToLower(strings.TrimSpace(label)) {
+			case "talk", "talk show", "news", "sports entertainment", "sports-entertainment",
+				"wrestling", "professional wrestling":
+				return true
+			}
+		}
+	}
+	return false
+}

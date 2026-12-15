@@ -403,3 +403,24 @@ func (c *Catalog) ResolveEpisodeAt(ctx context.Context, show core.RatingKey, sea
 	}
 	return EpisodeCoordinate{Key: t.Key, ParentKey: t.ParentKey, IDs: t.IDs, Season: t.Season, Episode: t.Episode, Absolute: t.AbsoluteEpisode, AirDate: t.EpisodeAirDate}, nil
 }
+
+// BroadcastEpisodes reads the selected order's local schedule within two days
+// of the requested episode, covering both neighbouring windows of a dated release.
+func (c *Catalog) BroadcastEpisodes(ctx context.Context, req core.SearchRequest) map[string][]core.EpisodeNumber {
+	layout, ok, err := c.CachedEpisodeLayout(ctx, req.ArrTitleKey)
+	if err != nil || !ok {
+		return nil
+	}
+	day := req.Released.UTC()
+	start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+	lo, hi := start.AddDate(0, 0, -2), start.AddDate(0, 0, 3)
+	dates := make(map[string][]core.EpisodeNumber)
+	for _, ep := range layout.Episodes {
+		if ep.AirDate.Before(lo) || !ep.AirDate.Before(hi) {
+			continue
+		}
+		date := ep.AirDate.UTC().Format(time.DateOnly)
+		dates[date] = append(dates[date], core.EpisodeNumber{Season: ep.Season, Episode: ep.Episode})
+	}
+	return dates
+}

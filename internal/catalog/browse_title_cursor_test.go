@@ -37,6 +37,7 @@ SELECT ?+n,'movie',n,'Movie',printf('movie-%04d',n/5),1500000000,1,1,
 WHERE type='movie' AND tmdb_id IN (1,2)`, manualLibraryID, manualLibraryID+1)
 	exec(`INSERT INTO media_server_hidden(protocol,key)
 SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES(?,'hidden')`, core.MovieKey(4))
 
 	c, err := New(db, nil, config.Catalog{}, nil)
 	if err != nil {
@@ -120,9 +121,13 @@ SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 	read(owner, q, ownerRows, false, append(ownerArgs, 1, 399))
 
 	q.Filter.MaxContentRating = "PG"
+	q.Filter.ExcludeCollectionNames = []string{"Hidden"}
 	restrictedRows, restrictedArgs := reference(restricted, q)
-	if len(restrictedRows) <= 406 || len(restrictedRows) >= len(ownerRows) {
-		t.Fatalf("fixture must leave at least 407 titles visible and hide some from the restricted viewer, got %d restricted and %d owner rows", len(restrictedRows), len(ownerRows))
+	if len(restrictedRows) <= 408 || len(restrictedRows) >= len(ownerRows) {
+		t.Fatalf("fixture must leave at least 409 titles visible and hide some from the restricted viewer, got %d restricted and %d owner rows", len(restrictedRows), len(ownerRows))
+	}
+	if restrictedRows[1].key != core.MovieKey(3) || restrictedRows[2].key != core.MovieKey(6) {
+		t.Fatal("fixture must exclude movie 4 by label and movie 5 by rating")
 	}
 	// Same offset as the owner's latest checkpoint, but in a different
 	// visible sequence. Several adjacent movies share a sort key.
@@ -137,11 +142,22 @@ SELECT 'plex',key FROM catalog_titles WHERE type='movie' AND tmdb_id%9=0`)
 	after = restrictedRows[403]
 	read(restricted, q, restrictedRows, true, append(restrictedArgs, after.title, after.key, 1, 1))
 
-	exec(`UPDATE catalog_titles SET sort_title='aaa' WHERE key=?`, restrictedRows[405].key)
-	c.writeGen.Add(1)
+	// A policy write invalidates both the count and the ranked offsets even
+	// when it bypasses the catalogue's local write generation.
+	beforeLabelEdit := len(restrictedRows)
+	exec(`INSERT INTO catalog_owner_tags(key,tag) VALUES(?,'hidden')`, core.MovieKey(3))
 	restrictedRows, restrictedArgs = reference(restricted, q)
+	if len(restrictedRows) != beforeLabelEdit-1 {
+		t.Fatalf("label edit changed the visible count from %d to %d, want one fewer", beforeLabelEdit, len(restrictedRows))
+	}
 	q.Offset = 406
 	read(restricted, q, restrictedRows, false, append(restrictedArgs, 1, 406))
+
+	exec(`UPDATE catalog_titles SET sort_title='aaa' WHERE key=?`, restrictedRows[406].key)
+	c.writeGen.Add(1)
+	restrictedRows, restrictedArgs = reference(restricted, q)
+	q.Offset = 407
+	read(restricted, q, restrictedRows, false, append(restrictedArgs, 1, 407))
 }
 
 func assertSmallSectionTitlePlan(t *testing.T, db *sql.DB, query string, args []any) {

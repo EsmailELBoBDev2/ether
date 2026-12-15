@@ -207,7 +207,7 @@ func consoleKindPresentationInput(decl plugins.MediaKindMeta) libraries.KindPres
 }
 
 func (c *librariesConsole) resolveLibraryPresentations(ctx context.Context, lib core.Library, kind *plugins.MediaKindMeta) core.ResolvedPresentations {
-	if lib.FolderOnly() && lib.MediaType == "" {
+	if !lib.IsPluginBacked() && lib.MediaType == "" {
 		return libraries.ResolveLocalFoldersPresentations(lib.Present, lib.PresentOverrides)
 	}
 	if lib.IsPluginBacked() {
@@ -754,13 +754,25 @@ func (c *librariesConsole) handler() http.Handler {
 		if !decodeLibBody(w, r, &body) {
 			return
 		}
-		// Console-only by default (§15.3): the owner opts in per
-		// protocol afterwards from the library's Settings tab.
+		var media core.MediaType
+		if !strings.EqualFold(strings.TrimSpace(string(body.MediaType)), "mixed") {
+			media = core.MediaType(core.NormalizeRuleMediaType(string(body.MediaType)))
+		}
+		// Publish new libraries to every fitting app by default when the
+		// caller omits present; an explicit empty present object stays
+		// console-only.
 		var present core.Presentations
 		if body.Present != nil {
 			present = *body.Present
+		} else if pluginID, kindKey, plugin := core.ParsePluginMediaType(string(media)); body.CollectionID > 0 && plugin {
+			if items, _, err := c.services(); err == nil && items != nil {
+				if rec, err := items.GetKind(r.Context(), pluginID, kindKey); err == nil {
+					present = libraries.ResolveKindPresentations(consoleKindPresentationInput(rec.Decl), core.PresentationOverrides{}).Effective
+				}
+			}
+		} else {
+			present = libraries.DefaultCataloguePresentations(media)
 		}
-		media := core.MediaType(core.NormalizeRuleMediaType(string(body.MediaType)))
 		var source string
 		if _, _, plugin := core.ParsePluginMediaType(string(media)); body.CollectionID > 0 && plugin {
 			// Plugin items already carry details from their provider.
@@ -842,7 +854,7 @@ func (c *librariesConsole) handler() http.Handler {
 			}
 			lib, err = c.app.libraries.CreateCollection(r.Context(), body.Name, body.CollectionID, media, present, options...)
 		} else {
-			lib, err = c.app.libraries.CreateWithSources(r.Context(), body.Name, body.MediaType, body.Rules, body.VisibilityDefault, present, attach, options...)
+			lib, err = c.app.libraries.CreateWithSources(r.Context(), body.Name, media, body.Rules, body.VisibilityDefault, present, attach, options...)
 		}
 		if err != nil {
 			if errors.Is(err, libraries.ErrSelfLibraryRule) {
@@ -945,6 +957,10 @@ func (c *librariesConsole) handler() http.Handler {
 			}
 		}
 		if body.Sources != nil {
+			if slices.ContainsFunc(lib.Sources, core.IsArrCatalogueSource) || slices.ContainsFunc(*body.Sources, core.IsArrCatalogueSource) {
+				libError(w, 400, "This library keeps its original integration source")
+				return
+			}
 			if err := c.app.validateCatalogueSources(ctx, lib, *body.Sources); err != nil {
 				libError(w, 400, err.Error())
 				return

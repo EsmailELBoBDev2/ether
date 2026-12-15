@@ -84,7 +84,8 @@ export function TitlesComeFrom({
   const ids = sources;
   const attached =
     registry.data?.filter((source) => source.group !== "folder" && ids.includes(source.id)) ?? [];
-  const arr = attached.some((source) => source.group === "arr");
+  const arr =
+    ids.some((id) => id.startsWith("arr:")) || attached.some((source) => source.group === "arr");
   const arrRunning = attached.some(
     (source) => source.group === "arr" && source.health === "loading",
   );
@@ -125,7 +126,7 @@ export function TitlesComeFrom({
       <SettingsSection>
         <div className="flex items-center justify-between gap-3 px-5 py-3">
           <h2 className="text-sm font-semibold">{t("Titles come from")}</h2>
-          {canHaveFolders || pluginCatalogue ? (
+          {(canHaveFolders || pluginCatalogue) && !arr ? (
             <Button
               size="sm"
               variant="outline"
@@ -345,6 +346,7 @@ export function TitlesComeFrom({
                     : source.group !== "plugin" &&
                       source.group !== "folder" &&
                       source.group !== "collection" &&
+                      source.group !== "arr" &&
                       !source.parameters &&
                       (!library.mediaType
                         ? source.mediaTypes.some((kind) => kind === "movie" || kind === "show")

@@ -74,7 +74,7 @@ func (a *App) metadataLibraries(ctx context.Context, titles []core.Title) (map[c
 			continue
 		}
 		mediaTypes := []core.MediaType{lib.MediaType}
-		if lib.MediaType == "" && lib.FolderOnly() {
+		if lib.MediaType == "" && !lib.IsPluginBacked() {
 			mediaTypes = []core.MediaType{core.TypeMovie, core.TypeShow}
 		}
 		for _, mt := range mediaTypes {
@@ -121,7 +121,7 @@ func (a *App) libraryMetadataSource(ctx context.Context, title *core.Title) (cor
 	if err != nil || lib.ID == 0 {
 		return "", err
 	}
-	if lib.MediaType == "" && lib.FolderOnly() {
+	if lib.MediaType == "" && !lib.IsPluginBacked() {
 		lib.MediaType = title.Type
 	}
 	return a.metadataSourceForLibrary(lib), nil

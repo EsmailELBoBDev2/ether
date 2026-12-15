@@ -60,6 +60,17 @@ func DefaultLocalFoldersPresentations() core.Presentations {
 	}
 }
 
+// DefaultCataloguePresentations returns the default client presentations for a
+// newly created catalogue, folder, or collection library: published to every
+// fitting app by default (Vela, Plex, and Jellyfin/Emby for mixed libraries;
+// all six apps for single-type video libraries).
+func DefaultCataloguePresentations(mediaType core.MediaType) core.Presentations {
+	if mediaType == "" {
+		return DefaultLocalFoldersPresentations()
+	}
+	return ResolveCataloguePresentations(mediaType, core.Presentations{}, core.PresentationOverrides{}, true).Effective
+}
+
 // ResolveLocalFoldersPresentations builds the ResolvedPresentations view for a
 // native local-files library (mixed movies, shows and personal video folders).
 func ResolveLocalFoldersPresentations(stored core.Presentations, overrides core.PresentationOverrides) core.ResolvedPresentations {

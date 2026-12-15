@@ -102,6 +102,9 @@ func defaultSources(lib core.Library) []string {
 		return []string{"plugin:" + lib.PluginID + ":" + lib.KindKey}
 	}
 	typ := lib.MediaType
+	if typ == "" {
+		return []string{"tmdb-movies", "tmdb-tv"}
+	}
 	if typ == core.TypeShow {
 		return []string{"tmdb-tv"}
 	}

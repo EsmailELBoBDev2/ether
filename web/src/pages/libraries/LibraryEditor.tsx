@@ -110,14 +110,33 @@ export function NewLibraryDrawer({
   }
   if (step === "tmdb" || step === "all") {
     const choices = picked.filter((source) => source.descriptor);
-    const kinds = (
-      registeredKinds ?? [
-        { key: "movie", label: "Movies" },
-        { key: "show", label: "TV shows" },
-      ]
-    ).filter((kind) => picked.every((source) => source.mediaTypes.includes(kind.key)));
-    if (!picked.length && kinds.every((kind) => kind.key !== "home-video")) {
-      kinds.push({ key: "home-video", label: "Home videos" });
+    const baseKinds = registeredKinds ?? [
+      { key: "movie", label: "Movies" },
+      { key: "show", label: "TV shows" },
+    ];
+    const kinds = baseKinds.filter((kind) =>
+      picked.every((source) => source.mediaTypes.includes(kind.key)),
+    );
+    const canMix =
+      !choices.length &&
+      picked.every(
+        (source) =>
+          source.group !== "arr" &&
+          source.mediaTypes.some((kind) => kind === "movie" || kind === "show"),
+      );
+    if (!picked.length) {
+      if (kinds.every((kind) => kind.key !== "")) {
+        kinds.unshift({ key: "", label: "Movies & TV shows" });
+      }
+      if (kinds.every((kind) => kind.key !== "home-video")) {
+        kinds.push({ key: "home-video", label: "Home videos" });
+      }
+    } else if (canMix) {
+      const hasMovie = picked.some((source) => source.mediaTypes.includes("movie"));
+      const hasShow = picked.some((source) => source.mediaTypes.includes("show"));
+      if (hasMovie && hasShow && kinds.every((kind) => kind.key !== "")) {
+        kinds.push({ key: "", label: "Movies & TV shows" });
+      }
     }
     return (
       <LibraryEditor
@@ -400,6 +419,17 @@ export function NewLibraryDrawer({
                           !picked.some((item) => item.id === source.id) &&
                           !source.mediaTypes.some((kind) =>
                             picked.every((item) => item.mediaTypes.includes(kind)),
+                          ) &&
+                          !(
+                            source.group !== "arr" &&
+                            !source.descriptor &&
+                            source.mediaTypes.some((kind) => kind === "movie" || kind === "show") &&
+                            picked.every(
+                              (item) =>
+                                item.group !== "arr" &&
+                                !item.descriptor &&
+                                item.mediaTypes.some((kind) => kind === "movie" || kind === "show"),
+                            )
                           ))
                       }
                       current={picked.some((item) => item.id === source.id)}
@@ -473,7 +503,7 @@ export function LibraryEditor({
     [],
   );
   const availableKinds = kinds ?? loadedKinds.data ?? [];
-  const initialType = mediaType || availableKinds[0]?.key || "movie";
+  const initialType = mediaType ?? availableKinds[0]?.key ?? "movie";
   const [rules, setRules] = useState<VisibilityRule[]>(initialRules ?? []);
   const [fallback, setFallback] = useState(initialFallback ?? "show");
   const [name, setName] = useState(initialName ?? "");
@@ -487,7 +517,7 @@ export function LibraryEditor({
     setType(next);
     setMetadataSource("");
     setLists(makeLists(next));
-    setRules(rules.map((rule) => ({ ...rule, mediaType: next })));
+    setRules(rules.map((rule) => ({ ...rule, mediaType: next || "mixed" })));
   };
   const kindOptions = availableKinds.map((kind) => ({
     value: kind.key,
@@ -597,7 +627,12 @@ export function LibraryEditor({
         {!allTitles && type !== "home-video" ? (
           <>
             <RulesPanel
-              sources={sources ?? [type === "show" ? "tmdb-tv" : "tmdb-movies"]}
+              sources={
+                sources ??
+                (type === ""
+                  ? ["tmdb-movies", "tmdb-tv"]
+                  : [type === "show" ? "tmdb-tv" : "tmdb-movies"])
+              }
               rules={rules}
               fallback={fallback}
               onRules={(next, nextFallback) => {
@@ -606,7 +641,7 @@ export function LibraryEditor({
               }}
               onFallback={setFallback}
               region=""
-              mediaType={type as "movie" | "show"}
+              mediaType={type === "movie" || type === "show" ? type : undefined}
             />
           </>
         ) : null}

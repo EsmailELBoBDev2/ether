@@ -107,6 +107,12 @@ type LocalFileAddedTimesCatalog interface {
 	LocalFileAddedTimes(context.Context, LibraryID, []RatingKey) (map[RatingKey]int64, error)
 }
 
+// OwnedShowEpisodeKeysCatalog loads each show's owned episode keys grouped by
+// season for a single local-folder or Arr library source in one batched query.
+type OwnedShowEpisodeKeysCatalog interface {
+	OwnedShowEpisodeKeys(context.Context, string, []RatingKey) (map[RatingKey]map[int][]RatingKey, error)
+}
+
 // PeopleTitlesCatalog resolves titles credited to people matching query for a viewer.
 type PeopleTitlesCatalog interface {
 	PeopleTitles(context.Context, *User, string, int) ([]Title, error)

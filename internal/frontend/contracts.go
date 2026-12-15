@@ -179,6 +179,14 @@ type LibraryScopeReader interface {
 	LibraryMembers(ctx context.Context, libraryID core.LibraryID, keys []core.RatingKey) (map[core.RatingKey]bool, bool, error)
 }
 
+// OwnedChildrenReader returns the children (seasons for a show, episodes for a
+// season or recursive show) owned by a local-folder or Arr library when the
+// request carries an owned scope or the viewer only reaches the show through
+// owned libraries. When handled is false, callers use the normal catalogue path.
+type OwnedChildrenReader interface {
+	OwnedChildren(ctx context.Context, viewer *core.Viewer, parent *core.Title, recursive bool) ([]core.Title, bool, error)
+}
+
 // DirectLiveTarget identifies an ephemeral direct-URL live stream tuned through
 // the session broker without registering a Live TV channel.
 type DirectLiveTarget struct {

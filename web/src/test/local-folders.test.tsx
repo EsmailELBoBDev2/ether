@@ -46,6 +46,34 @@ describe("Local folders console UI", () => {
     });
   });
 
+  it("defaults folder-only libraries to Movies & TV shows and saves mixed mediaType", async () => {
+    const { fake } = renderApp("/libraries", { latencyMs: 15 });
+    fireEvent.click(await screen.findByRole("button", { name: "New library" }, wait));
+    const picker = within(await screen.findByRole("dialog", { name: "New library" }));
+    fireEvent.click(await picker.findByRole("button", { name: "Folder on this server" }));
+    await picker.findByRole("list", { name: "Subfolders" }, wait);
+    fireEvent.change(picker.getByRole("textbox", { name: "Go to folder path" }), {
+      target: { value: "/srv/media/Mixed" },
+    });
+    fireEvent.click(picker.getByRole("button", { name: "Add folder" }));
+    fireEvent.click(picker.getByRole("button", { name: "Continue" }));
+    fireEvent.click(picker.getByRole("button", { name: /Everything from this source/ }));
+    expect(await screen.findByRole("radio", { name: "Movies & TV shows" })).toBeChecked();
+    fireEvent.change(await screen.findByLabelText("Library name"), {
+      target: { value: "Mixed Vault" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create library" }));
+    expect(
+      await screen.findByRole("heading", { name: "Mixed Vault", level: 1 }, wait),
+    ).toBeVisible();
+    expect(
+      calls(fake, "POST", "/libraries").find((call) => call.path === "/libraries")?.body,
+    ).toMatchObject({
+      mediaType: "",
+      folderPaths: ["/srv/media/Mixed"],
+    });
+  });
+
   it("renders online and offline folders in one list and handles rescan, change, and safe remove confirmation", async () => {
     const { fake } = renderApp("/libraries/1/settings");
 

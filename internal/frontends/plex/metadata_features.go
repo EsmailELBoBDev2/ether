@@ -25,11 +25,45 @@ func (s *Server) metadataTitle(ctx context.Context, pr *Request, k frontend.Rati
 	}
 	return s.catalog().Get(ctx, k)
 }
+func (s *Server) ownedChildren(ctx context.Context, pr *Request, k frontend.RatingKey, recursive bool) ([]frontend.Title, bool, error) {
+	if pr == nil || pr.User == nil || s.isExpKindKey(k) || s.exp() == nil {
+		return nil, false, nil
+	}
+	reader, ok := s.exp().(frontend.OwnedChildrenReader)
+	if !ok {
+		return nil, false, nil
+	}
+	var parent *frontend.Title
+	switch k.Kind() {
+	case frontend.KindShow:
+		parent = &frontend.Title{Key: k, Type: frontend.TypeShow}
+	case frontend.KindSeason:
+		if !k.Allocated() {
+			parent = &frontend.Title{Key: k, Type: frontend.TypeSeason, ShowKey: k.Parent(), Season: k.Season()}
+		} else if s.catalog() != nil {
+			t, err := s.catalog().Get(ctx, k)
+			if err != nil || t == nil {
+				return nil, false, nil
+			}
+			parent = t
+		}
+	default:
+		return nil, false, nil
+	}
+	if parent == nil {
+		return nil, false, nil
+	}
+	return reader.OwnedChildren(ctx, pr.User, parent, recursive)
+}
+
 func (s *Server) metadataChildren(ctx context.Context, pr *Request, k frontend.RatingKey) ([]frontend.Title, error) {
 	if s.isExpKindKey(k) {
 		return s.kindChildren(ctx, pr, k)
 	}
 	load := func() ([]frontend.Title, error) {
+		if items, handled, err := s.ownedChildren(ctx, pr, k, false); handled {
+			return items, err
+		}
 		if s.episodeOrder() != nil {
 			return s.episodeOrder().Children(ctx, pr.User, k)
 		}
@@ -42,7 +76,8 @@ func (s *Server) metadataChildren(ctx context.Context, pr *Request, k frontend.R
 	if pr != nil && pr.User != nil {
 		uid = pr.User.ID
 	}
-	items, err := reqmemo.Do(ctx, fmt.Sprintf("plex:children:%p:%d:%d:%t", s, uid, k, frontend.ColdDetail(ctx, k)), load)
+	ownedScope, _ := ownedLibrarySource(ctx)
+	items, err := reqmemo.Do(ctx, fmt.Sprintf("plex:children:%p:%d:%d:%t:%s", s, uid, k, frontend.ColdDetail(ctx, k), ownedScope), load)
 	if err != nil {
 		return nil, err
 	}
@@ -59,29 +94,47 @@ const (
 	maxPluginExpandDepth      = 4
 )
 
-func (s *Server) metadataGrandchildren(ctx context.Context, pr *Request, k frontend.RatingKey) ([]frontend.Title, error) {
+type grandchildResult struct {
+	items []frontend.Title
+	owned bool
+}
+
+func (s *Server) metadataGrandchildrenScoped(ctx context.Context, pr *Request, k frontend.RatingKey) ([]frontend.Title, bool, error) {
 	if s.isExpKindKey(k) {
 		parent, err := s.metadataTitle(frontend.WithNoContainerExpand(ctx), pr, k)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return s.metadataGrandchildrenOf(ctx, pr, parent)
+		items, err := s.metadataGrandchildrenOf(ctx, pr, parent)
+		return items, false, err
 	}
-	load := func() ([]frontend.Title, error) {
-		if s.episodeOrder() != nil {
-			return s.episodeOrder().Grandchildren(ctx, pr.User, k)
+	load := func() (grandchildResult, error) {
+		if items, handled, err := s.ownedChildren(ctx, pr, k, true); handled {
+			return grandchildResult{items: items, owned: true}, err
 		}
-		return s.catalog().Grandchildren(ctx, k)
+		if s.episodeOrder() != nil {
+			items, err := s.episodeOrder().Grandchildren(ctx, pr.User, k)
+			return grandchildResult{items: items}, err
+		}
+		items, err := s.catalog().Grandchildren(ctx, k)
+		return grandchildResult{items: items}, err
 	}
 	if !reqmemo.Active(ctx) {
-		return load()
+		res, err := load()
+		return res.items, res.owned, err
 	}
 	var uid int64
 	if pr != nil && pr.User != nil {
 		uid = pr.User.ID
 	}
-	items, err := reqmemo.Do(ctx, fmt.Sprintf("plex:grandchildren:%p:%d:%d:%t", s, uid, k, frontend.CompleteEpisodeList(ctx, k)), load)
-	return append([]frontend.Title(nil), items...), err
+	ownedScope, _ := ownedLibrarySource(ctx)
+	res, err := reqmemo.Do(ctx, fmt.Sprintf("plex:grandchildren:%p:%d:%d:%t:%s", s, uid, k, frontend.CompleteEpisodeList(ctx, k), ownedScope), load)
+	return append([]frontend.Title(nil), res.items...), res.owned, err
+}
+
+func (s *Server) metadataGrandchildren(ctx context.Context, pr *Request, k frontend.RatingKey) ([]frontend.Title, error) {
+	items, _, err := s.metadataGrandchildrenScoped(ctx, pr, k)
+	return items, err
 }
 
 // metadataGrandchildrenOf expands a plugin container (e.g. artist -> albums ->
@@ -190,8 +243,9 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 type showEpisodes map[frontend.RatingKey]showEpisodeList
 
 type showEpisodeList struct {
-	eps []frontend.Title
-	err error
+	eps   []frontend.Title
+	owned bool
+	err   error
 }
 
 // episodesOfShow is metadataGrandchildren through memo (nil: not memoised).
@@ -199,9 +253,9 @@ func (s *Server) episodesOfShow(ctx context.Context, pr *Request, memo showEpiso
 	if l, ok := memo[show]; ok {
 		return l.eps, l.err
 	}
-	eps, err := s.metadataGrandchildren(ctx, pr, show)
+	eps, owned, err := s.metadataGrandchildrenScoped(ctx, pr, show)
 	if memo != nil {
-		memo[show] = showEpisodeList{eps, err}
+		memo[show] = showEpisodeList{eps: eps, owned: owned, err: err}
 	}
 	return eps, err
 }

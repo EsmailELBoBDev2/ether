@@ -1012,19 +1012,40 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 				continue
 			}
 			var children []core.Title
-			if expand && parent.Type == core.TypeShow && wantShowEpisodes {
-				var e error
-				children, e = s.d.Grandchildren(ctx, v, parent.Key)
-				if e != nil {
-					return core.Page{}, e
+			if expand && parent.Type == core.TypeShow && (wantShowEpisodes || wantShowChildren) {
+				arrSources := s.arrChildSources(ctx, v, parent, q.Filter.CatalogueSources)
+				if wantShowEpisodes {
+					var eps []core.Title
+					var e error
+					if len(arrSources) > 0 {
+						eps, e = s.d.ArrChildren(ctx, *parent, true, arrSources)
+						if e == nil && s.d.StepAside != nil && len(eps) > 0 {
+							eps = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), eps)
+						}
+					} else {
+						eps, e = s.d.Grandchildren(ctx, v, parent.Key)
+					}
+					if e != nil {
+						return core.Page{}, e
+					}
+					children = append(children, eps...)
 				}
-			}
-			if expand && parent.Type == core.TypeShow && wantShowChildren {
-				seasons, e := s.d.Children(ctx, v, parent.Key)
-				if e != nil {
-					return core.Page{}, e
+				if wantShowChildren {
+					var seasons []core.Title
+					var e error
+					if len(arrSources) > 0 {
+						seasons, e = s.d.ArrChildren(ctx, *parent, false, arrSources)
+						if e == nil && s.d.StepAside != nil && len(seasons) > 0 {
+							seasons = s.d.StepAside.FilterAvailable(core.WithCatalogViewer(ctx, v), seasons)
+						}
+					} else {
+						seasons, e = s.d.Children(ctx, v, parent.Key)
+					}
+					if e != nil {
+						return core.Page{}, e
+					}
+					children = append(children, seasons...)
 				}
-				children = append(children, seasons...)
 			}
 			// Copy only accepted values into the bounded batch; do not duplicate
 			// or retain the catalogue's full per-show children slice.

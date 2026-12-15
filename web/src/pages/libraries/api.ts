@@ -514,6 +514,8 @@ export interface LibraryKind {
 
 export function libraryKindLabel(kind: LibraryKind): string {
   switch (kind.label) {
+    case "Movies & TV shows":
+      return t("Movies & TV shows");
     case "Movies":
       return t("Movies");
     case "TV shows":

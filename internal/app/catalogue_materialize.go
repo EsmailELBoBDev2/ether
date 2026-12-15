@@ -183,7 +183,7 @@ func (a *App) validateCatalogueSources(ctx context.Context, lib core.Library, id
 			if !named && (len(ids) != 1 || id != "plugin:"+lib.PluginID+":"+lib.KindKey) {
 				return fmt.Errorf("choose catalogue sources from this library's content kind")
 			}
-		} else if typ != "" && sourceType != string(typ) {
+		} else if strings.HasPrefix(sourceType, "plugin:") || (typ != "" && sourceType != string(typ)) {
 			return fmt.Errorf("choose sources with the same media type")
 		}
 	}

@@ -132,3 +132,83 @@ func (c *Catalog) localLibraryMatched(ctx context.Context, key core.RatingKey, l
 	q := "SELECT 1 FROM catalog_titles t WHERE t.key=? AND t.adult=0 AND EXISTS " + localLibraryMatchSQL(libraryScope)
 	return c.db.QueryRowContext(ctx, q, append([]any{key}, args...)...).Scan(&one) == nil
 }
+
+// OwnedShowEpisodeKeys returns each show's owned episode keys grouped by season
+// for one local-folder or Arr library source in a single batched query.
+func (c *Catalog) OwnedShowEpisodeKeys(ctx context.Context, source string, shows []core.RatingKey) (map[core.RatingKey]map[int][]core.RatingKey, error) {
+	out := make(map[core.RatingKey]map[int][]core.RatingKey)
+	if len(shows) == 0 {
+		return out, nil
+	}
+	seen := make(map[core.RatingKey]bool, len(shows))
+	uniq := make([]core.RatingKey, 0, len(shows))
+	for _, k := range shows {
+		if k != 0 && !seen[k] {
+			seen[k] = true
+			uniq = append(uniq, k)
+		}
+	}
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	d := store.DialectOf(c.db)
+	var query string
+	var args []any
+	if libID, ok := parseLocalLibrarySource(source); ok {
+		keyFilter, keyArgs := c.keyMembership("lf.title_key", false, uniq)
+		args = append([]any{libID}, keyArgs...)
+		head := `WITH files AS MATERIALIZED (
+ SELECT DISTINCT lf.title_key AS show_key, lfe.season, lfe.episode
+ FROM local_files lf
+ JOIN local_roots lr ON lr.id=lf.root_id
+ JOIN local_file_episodes lfe ON lfe.file_id=lf.id
+ WHERE lr.library_id=? AND lf.match_state='matched' AND ` + keyFilter + `
+) `
+		if d == store.Postgres {
+			query = head + `SELECT DISTINCT child.show_key, child.season, child.key FROM files lf CROSS JOIN LATERAL (
+ SELECT e.show_key, e.season, e.key FROM catalog_titles e
+ WHERE e.type='episode' AND e.adult=0 AND e.show_key=lf.show_key AND e.season=lf.season AND e.episode=lf.episode
+ OFFSET 0) child`
+		} else {
+			query = head + `SELECT DISTINCT e.show_key, e.season, e.key FROM files lf CROSS JOIN catalog_titles e
+ WHERE e.type='episode' AND e.adult=0 AND e.show_key=lf.show_key AND e.season=lf.season AND e.episode=lf.episode`
+		}
+	} else if core.IsArrCatalogueSource(source) {
+		keyFilter, keyArgs := c.keyMembership("af.key", false, uniq)
+		args = append([]any{source}, keyArgs...)
+		files := "arr_downloaded_files af" + c.indexedBy("arr_downloaded_files_show")
+		head := `WITH files AS MATERIALIZED (
+ SELECT DISTINCT af.key, af.season, af.episode, af.tvdb FROM ` + files + ` WHERE af.source_id=? AND ` + keyFilter + `
+) `
+		const epBase = "e.type='episode' AND e.adult=0 AND e.show_key=af.key AND "
+		branch := func(match string) string {
+			if d == store.Postgres {
+				return "SELECT child.show_key, child.season, child.key FROM files af CROSS JOIN LATERAL (SELECT e.show_key, e.season, e.key FROM catalog_titles e WHERE " + match + " OFFSET 0) child"
+			}
+			return "SELECT e.show_key, e.season, e.key FROM files af CROSS JOIN catalog_titles e WHERE " + match
+		}
+		query = head + branch(epBase+"af.tvdb>0 AND e.tvdb>0 AND e.tvdb=af.tvdb") +
+			" UNION " + branch(epBase+"e.season=af.season AND e.episode=af.episode AND (e.tvdb=0 OR af.tvdb=0) AND NOT EXISTS (SELECT 1"+arrEpisodeIdentity+")")
+	} else {
+		return out, nil
+	}
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var showKey, epKey core.RatingKey
+		var season int
+		if err := rows.Scan(&showKey, &season, &epKey); err != nil {
+			return nil, err
+		}
+		seasons := out[showKey]
+		if seasons == nil {
+			seasons = make(map[int][]core.RatingKey)
+			out[showKey] = seasons
+		}
+		seasons[season] = append(seasons[season], epKey)
+	}
+	return out, rows.Err()
+}

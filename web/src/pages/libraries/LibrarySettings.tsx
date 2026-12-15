@@ -154,6 +154,7 @@ function libraryKindValue(lib: Library): string {
       ? t("{kind} from {plugin}", { kind, plugin })
       : kind;
   }
+  if (!lib.mediaType) return t("Movies & TV shows");
   return lib.mediaType === "show" ? t("TV shows") : t("Movies");
 }
 

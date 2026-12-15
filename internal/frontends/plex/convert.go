@@ -2229,9 +2229,94 @@ type watchedEpisodesOfReader interface {
 	WatchedEpisodesOf(ctx context.Context, userID int64, shows []int64) ([]frontend.RatingKey, error)
 }
 
+func (s *Server) applyOwnedListLeafCounts(ctx context.Context, pr *Request, items []model.Metadata, ts []frontend.Title, source string) bool {
+	ownedCat, ok := s.catalog().(frontend.OwnedShowEpisodeKeysCatalog)
+	if !ok {
+		return false
+	}
+	var shows []frontend.RatingKey
+	seenShows := make(map[frontend.RatingKey]bool)
+	for i := range ts {
+		if s.isExpKindKey(ts[i].Key) || (ts[i].Type != frontend.TypeShow && ts[i].Type != frontend.TypeSeason) {
+			continue
+		}
+		show := titleShow(&ts[i])
+		if show != 0 && !seenShows[show] {
+			seenShows[show] = true
+			shows = append(shows, show)
+		}
+	}
+	if len(shows) == 0 {
+		return true
+	}
+	owned, err := ownedCat.OwnedShowEpisodeKeys(ctx, source, shows)
+	if err != nil {
+		return false
+	}
+	var epKeys []frontend.RatingKey
+	for _, bySeason := range owned {
+		for _, keys := range bySeason {
+			epKeys = append(epKeys, keys...)
+		}
+	}
+	var st map[frontend.RatingKey]frontend.WatchStatus
+	if len(epKeys) > 0 && s.state() != nil {
+		st, _ = s.state().GetMany(ctx, pr.User.ID, epKeys)
+	}
+	byKey := make(map[string]int, len(items))
+	for i := range items {
+		byKey[items[i].RatingKey] = i
+	}
+	for _, title := range ts {
+		if s.isExpKindKey(title.Key) {
+			continue
+		}
+		i, ok := byKey[title.Key.String()]
+		if !ok {
+			continue
+		}
+		bySeason := owned[titleShow(&title)]
+		switch title.Type {
+		case frontend.TypeShow:
+			leaves, seasons, viewed := 0, 0, 0
+			for seasonNum, keys := range bySeason {
+				if seasonNum <= 0 || len(keys) == 0 {
+					continue
+				}
+				seasons++
+				leaves += len(keys)
+				for _, ek := range keys {
+					if st[ek].ViewCount > 0 {
+						viewed++
+					}
+				}
+			}
+			items[i].LeafCount = model.Ptr(leaves)
+			items[i].ChildCount = model.Ptr(seasons)
+			items[i].ViewedLeafCount = model.Ptr(viewed)
+		case frontend.TypeSeason:
+			keys := bySeason[title.Season]
+			viewed := 0
+			for _, ek := range keys {
+				if st[ek].ViewCount > 0 {
+					viewed++
+				}
+			}
+			items[i].LeafCount = model.Ptr(len(keys))
+			items[i].ViewedLeafCount = model.Ptr(viewed)
+		}
+	}
+	return true
+}
+
 func (s *Server) applyListLeafCountsOpts(ctx context.Context, pr *Request, items []model.Metadata, ts []frontend.Title, storedOnly bool) {
 	if s.state() == nil || pr.User == nil || len(items) == 0 {
 		return
+	}
+	if src, ok := ownedLibrarySource(ctx); ok {
+		if s.applyOwnedListLeafCounts(ctx, pr, items, ts, src) {
+			return
+		}
 	}
 	var canonical, projected []frontend.Title
 	for _, t := range ts {
@@ -2594,18 +2679,28 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 			continue
 		}
 		eps = s.visibleTitles(ctx, pr.User, eps)
+		ownedShow := title.Type == frontend.TypeShow && memo[title.Key].owned
+		regularSeasons := 0
 		if title.Type == frontend.TypeShow {
 			// A show's totals are its regular episodes, as the catalogue
 			// counts them on every list: Specials neither add to the badge
 			// nor keep a finished show unwatched.
 			regular := eps[:0:0]
+			seenSeasons := map[int]bool{}
 			for _, e := range eps {
 				if e.Season > 0 {
 					regular = append(regular, e)
+					seenSeasons[e.Season] = true
 				}
 			}
+			regularSeasons = len(seenSeasons)
 			eps = regular
 			if len(eps) == 0 {
+				if ownedShow {
+					items[i].ViewedLeafCount = model.Ptr(0)
+					items[i].LeafCount = model.Ptr(0)
+					items[i].ChildCount = model.Ptr(0)
+				}
 				continue
 			}
 		}
@@ -2633,6 +2728,9 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		// or season reads as watched.
 		items[i].ViewedLeafCount = model.Ptr(viewed)
 		items[i].LeafCount = model.Ptr(len(eps))
+		if ownedShow {
+			items[i].ChildCount = model.Ptr(regularSeasons)
+		}
 
 	}
 }

@@ -235,15 +235,19 @@ func (s *Service) Create(ctx context.Context, name string, mediaType core.MediaT
 
 // CreateWithSources commits the library and its newly declared sources together.
 func (s *Service) CreateWithSources(ctx context.Context, name string, mediaType core.MediaType, rules []core.LibraryExclusion, fallback string, p core.Presentations, attach func(*sql.Tx, core.Library) ([]string, error), options ...CreateOption) (core.Library, error) {
-	mediaType = core.MediaType(core.NormalizeRuleMediaType(string(mediaType)))
+	if strings.EqualFold(strings.TrimSpace(string(mediaType)), "mixed") {
+		mediaType = ""
+	} else {
+		mediaType = core.MediaType(core.NormalizeRuleMediaType(string(mediaType)))
+	}
 	rules = core.NormalizeLibraryRules(rules)
 	name = strings.TrimSpace(name)
 	slug := slugify(name)
 	if name == "" || slug == "" {
 		return core.Library{}, fmt.Errorf("%w: library needs a name with letters or digits", ErrInvalid)
 	}
-	if !SupportsCatalogueKind(mediaType) {
-		return core.Library{}, fmt.Errorf("%w: library type must be movie or show", ErrInvalid)
+	if mediaType != "" && !SupportsCatalogueKind(mediaType) {
+		return core.Library{}, fmt.Errorf("%w: library type must be movie, show, home-video, or empty for mixed", ErrInvalid)
 	}
 	if err := validatePresentations(p); err != nil {
 		return core.Library{}, err
@@ -626,7 +630,7 @@ func (s *Service) SetRules(ctx context.Context, id core.LibraryID, rules []core.
 		return err
 	}
 	pinnedType := ""
-	if lib.IsPluginBacked() || lib.HasFolderSources() || lib.FolderOnly() {
+	if lib.IsPluginBacked() || lib.HasFolderSources() || lib.FolderOnly() || lib.MediaType == "" {
 		pinnedType = "mixed"
 	}
 	switch {

@@ -3573,23 +3573,42 @@ export function createFakeServer(opts: FakeOptions = {}) {
     >;
     const adapterOnly = Boolean(present.adapterOnly);
     if (lib.source !== "plugin") {
+      const isMixed = !lib.mediaType;
       const isShow = lib.mediaType === "show";
-      const avail: Record<string, unknown> = {
-        vela: { type: isShow ? "shows" : "movies" },
-        plex: { base: isShow ? "show" : "movie" },
-        mediaBrowser: { collectionType: isShow ? "tvshows" : "movies" },
-        stremio: { type: isShow ? "series" : "movie" },
-        xtream: { category: isShow ? "series" : "movie" },
-        silo: { type: isShow ? "tvshows" : "movies" },
-      };
-      const hints: Record<string, string> = {
-        vela: isShow ? "shows" : "movies",
-        plex: isShow ? "show" : "movie",
-        mediaBrowser: isShow ? "tvshows" : "movies",
-        stremio: isShow ? "series" : "movie",
-        xtream: isShow ? "series" : "movie",
-        silo: isShow ? "tvshows" : "movies",
-      };
+      const avail: Record<string, unknown> = isMixed
+        ? {
+            vela: { type: "mixed" },
+            plex: { base: "movie" },
+            mediaBrowser: { collectionType: "mixed" },
+            stremio: { type: "movie" },
+            xtream: { category: "movie" },
+            silo: { type: "movies" },
+          }
+        : {
+            vela: { type: isShow ? "shows" : "movies" },
+            plex: { base: isShow ? "show" : "movie" },
+            mediaBrowser: { collectionType: isShow ? "tvshows" : "movies" },
+            stremio: { type: isShow ? "series" : "movie" },
+            xtream: { category: isShow ? "series" : "movie" },
+            silo: { type: isShow ? "tvshows" : "movies" },
+          };
+      const hints: Record<string, string> = isMixed
+        ? {
+            vela: "mixed",
+            plex: "movie",
+            mediaBrowser: "mixed",
+            stremio: "movie",
+            xtream: "movie",
+            silo: "movies",
+          }
+        : {
+            vela: isShow ? "shows" : "movies",
+            plex: isShow ? "show" : "movie",
+            mediaBrowser: isShow ? "tvshows" : "movies",
+            stremio: isShow ? "series" : "movie",
+            xtream: isShow ? "series" : "movie",
+            silo: isShow ? "tvshows" : "movies",
+          };
       const isBuiltin = lib.source === "builtin";
       return {
         mediaClass: "video",
@@ -3600,7 +3619,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           app,
           available: true,
           enabled: isBuiltin ? true : !adapterOnly && Boolean(present[app]),
-          defaultOn: isBuiltin,
+          defaultOn: isMixed
+            ? app === "vela" || app === "plex" || app === "mediaBrowser"
+            : isBuiltin,
           source: "inferred",
           hintValue: hints[app],
         })),
@@ -4465,6 +4486,14 @@ export function createFakeServer(opts: FakeOptions = {}) {
     if (!seg[1]) {
       if (method === "POST") {
         const id = Math.max(0, ...mockLibs.map((l) => Number(l.id))) + 1;
+        const mediaType = b.mediaType === "mixed" ? "" : b.mediaType;
+        const defaultPresent = !mediaType
+          ? {
+              vela: { type: "mixed" },
+              plex: { base: "movie" },
+              mediaBrowser: { collectionType: "mixed" },
+            }
+          : mockResolvePresentations({ source: "catalogue", mediaType, present: {} }).available;
         const lib = {
           id,
           key: `lib-${id}`,
@@ -4473,10 +4502,10 @@ export function createFakeServer(opts: FakeOptions = {}) {
           metadataSource: b.metadataSource,
           source: b.collectionId ? "collection" : "catalogue",
           collectionId: b.collectionId,
-          mediaType: b.mediaType,
+          mediaType,
           rules: Array.isArray(b.rules) ? b.rules : [],
           visibilityDefault: String(b.visibilityDefault ?? "show"),
-          present: b.present ?? {},
+          present: b.present ?? defaultPresent,
           sort: id,
           hidden: false,
           createdAt: "2026-01-01T00:00:00Z",

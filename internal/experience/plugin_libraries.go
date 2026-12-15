@@ -286,7 +286,7 @@ func filterMediaType(lib core.Library) core.MediaType {
 	if lib.MediaType == core.TypeHomeVideo {
 		return ""
 	}
-	if lib.FolderOnly() {
+	if lib.FolderOnly() || lib.Source == core.LibraryCatalog {
 		return lib.MediaType
 	}
 	if lib.MediaType != "" {
@@ -318,10 +318,6 @@ func (s *Service) publishedLibrary(ctx context.Context, lib core.Library) (core.
 		}
 		return s.presentLibrary(lib.Present, mt)
 	case core.LibraryCatalog:
-		if !lib.FolderOnly() {
-			return s.presentLibrary(lib.Present, filterMediaType(lib))
-		}
-
 		mt, native, ok := s.presentLibrary(lib.Present, filterMediaType(lib))
 		if ok && filterMediaType(lib) == "" {
 			mt = ""

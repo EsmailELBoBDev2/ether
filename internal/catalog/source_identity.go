@@ -256,6 +256,23 @@ func sourceReferenceIDs(ref core.ProviderRef, ids core.IDs) (core.IDs, error) {
 	return ids, nil
 }
 
+// These reserved providers identify the external ID itself across sources.
+const (
+	externalIMDb core.MetadataSourceID = "@imdb"
+	externalTVDB core.MetadataSourceID = "@tvdb"
+)
+
+func externalTitleRefs(typ core.MediaType, ids core.IDs) []core.ProviderRef {
+	var refs []core.ProviderRef
+	if ids.IMDB != "" {
+		refs = append(refs, core.ProviderRef{Source: externalIMDb, ID: strings.ToLower(strings.TrimSpace(ids.IMDB)), Type: typ})
+	}
+	if ids.TVDB > 0 {
+		refs = append(refs, core.ProviderRef{Source: externalTVDB, ID: strconv.FormatInt(ids.TVDB, 10), Type: typ})
+	}
+	return refs
+}
+
 func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids core.IDs) (core.RatingKey, error) {
 	kind := sourceTitleKind(ref.Type)
 	if kind == 0 || ref.Source == "" || strings.TrimSpace(ref.ID) == "" {
@@ -275,6 +292,10 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 	}
 	key, err := sourceIdentity(ctx, c.db, kind, ref.Source, ref.ID)
 	if err == nil {
+		key, err = c.canonicalSourceKey(ctx, key)
+		if err != nil {
+			return 0, err
+		}
 		_, match, err := titleIdentityAt(ctx, c.db, key, ref.Type, ids)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
@@ -296,6 +317,14 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 		return 0, err
 	}
 	defer tx.Rollback()
+	external := externalTitleRefs(ref.Type, ids)
+	// Serialize overlapping sets of external IDs in a consistent order.
+	// The unique provider mapping also arbitrates each reservation in SQL.
+	for _, id := range external {
+		if err := store.LockKey(ctx, store.DialectOf(c.db), tx, fmt.Sprintf("external-title:%d:%s:%s", kind, id.Source, id.ID)); err != nil {
+			return 0, err
+		}
+	}
 	key = 0
 	if canonical != 0 {
 		_, match, err := titleIdentityAt(ctx, tx, canonical, ref.Type, ids)
@@ -328,7 +357,29 @@ func (c *Catalog) sourceTitleKey(ctx context.Context, ref core.ProviderRef, ids 
 			return 0, err
 		}
 	}
-	key, err = putSourceIdentity(ctx, tx, kind, ref.Source, ref.ID, key, c.now().Unix())
+	now := c.now().Unix()
+	for _, id := range external {
+		mapped, err := sourceIdentity(ctx, tx, kind, id.Source, id.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if key == 0 {
+			key = mapped
+		}
+	}
+	for _, id := range external {
+		mapped, err := putSourceIdentity(ctx, tx, kind, id.Source, id.ID, key, now)
+		if err != nil {
+			return 0, err
+		}
+		if key == 0 {
+			key = mapped
+		}
+	}
+	key, err = putSourceIdentity(ctx, tx, kind, ref.Source, ref.ID, key, now)
 	if err != nil {
 		return 0, err
 	}

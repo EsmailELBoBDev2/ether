@@ -568,53 +568,25 @@ func (s *Service) Resolve(ctx context.Context, id string) error {
 // "Fixed" notification per problem; the console and the flows still see each
 // one resolve.
 func (s *Service) ResolveAll(ctx context.Context, q Query) (int, error) {
-	q.Status, q.Cursor, q.Limit = StatusOpen, "", 200
-	var ids []string
-	for {
-		page, err := s.List(ctx, q)
-		if err != nil {
-			return 0, err
-		}
-		for _, p := range page.Items {
-			ids = append(ids, p.ID)
-		}
-		if page.NextCursor == "" {
-			break
-		}
-		q.Cursor = page.NextCursor
-	}
-	resolved := 0
-	var failed error
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			failed = ctx.Err()
-			break
-		}
-		s.recordMu.Lock()
-		r, err := s.changeStatusAt(ctx, id, StatusResolved, "owner", KindAction, "Marked fixed", s.now(), nil)
-		s.recordMu.Unlock()
-		if err != nil {
-			// The problem changed or went away since it was listed; the
-			// rest still resolve.
-			if !errors.Is(err, ErrNotFound) {
-				failed = err
-			}
-			continue
-		}
-		if r == nil {
-			continue
-		}
-		resolved++
-		s.endFocus(r)
-		if r.storedStatus == StatusOpen {
-			s.publish(events.EventSystemProblemResolved, r)
+	s.recordMu.Lock()
+	resolved, err := s.resolveOpen(ctx, q, s.now())
+	if err == nil {
+		for _, r := range resolved {
+			s.endFocus(r)
 		}
 	}
-	if resolved > 0 {
+	s.recordMu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range resolved {
+		s.publish(events.EventSystemProblemResolved, r)
+	}
+	if len(resolved) > 0 {
 		s.refreshBadge(ctx)
 		s.changed()
 	}
-	return resolved, failed
+	return len(resolved), nil
 }
 
 // Reopen reopens a resolved or muted problem.

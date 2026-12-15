@@ -473,6 +473,11 @@ func (m Manifest) SourceSearch() *SourceSearchMeta {
 	return m.Ether.Contributes.Source.Search
 }
 
+// SearchOnlySource reports a category source that declares no stream route.
+func (m Manifest) SearchOnlySource() bool {
+	return m.SourceSearch() != nil && !m.HasResource(stremio.ResourceStream)
+}
+
 // AnswersSeason reports a source plugin that answers a whole season in one
 // lookup (SourceMeta.Season). Unlike a category search, the season lookup is
 // a stream route, so a plugin that answers as a Stremio add-on takes it too.

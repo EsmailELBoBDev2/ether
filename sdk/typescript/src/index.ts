@@ -7,7 +7,7 @@ export type {
   ScreenSourceAnswer,
   ScreenSourceRequest,
 } from "./kinds.ts";
-export { eventPluginFoldersChanged, PluginHttpError } from "./types.ts";
+export { eventPluginFoldersChanged, PluginHttpError, sourceNZBStream } from "./types.ts";
 export {
   plugin,
   PluginRouteError,

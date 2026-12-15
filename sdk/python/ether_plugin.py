@@ -1801,6 +1801,27 @@ def _error_response(
     }
 
 
+class _SourceNZBFields(TypedDict):
+    nzb: str
+    releaseName: str
+
+
+class SourceNZBFields(_SourceNZBFields, total=False):
+    password: str
+
+
+class SourceNZBStream(TypedDict):
+    ether: SourceNZBFields
+
+
+def source_nzb_stream(id: str, release_name: str, password: Optional[str] = None) -> SourceNZBStream:
+    """Build a category search result served by the source_nzb route."""
+    fields: SourceNZBFields = {"nzb": id, "releaseName": release_name}
+    if password:
+        fields["password"] = password
+    return {"ether": fields}
+
+
 def _source_search_request(query: Dict[str, str]) -> Dict[str, Any]:
     """Decode GET /ether/search: query, category (comma-separated Newznab ids),
     purpose, lookup and lookup.<field> (stream_source category searches)."""

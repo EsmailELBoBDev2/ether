@@ -564,6 +564,11 @@ For Usenet releases, a category search can supply `ether.nzbXml` (inline XML),
 `ether.nzbRef` (a permanent reference from `nzb_request`). Give the result an
 `ether.releaseName` and, if needed, an `ether.password` for its archive. Ether
 stores the NZB and uses the owner's Usenet provider for checks and playback.
+Build an ID-based result with `sourceNZBStream` (TypeScript), `SourceNZBStream`
+(Go), or `source_nzb_stream` (Python). Use a stable ID for the document and its
+password. Ether keeps the stored document outside the vault storage cap and
+reuses it on later plays. Include the manifest's `stream` resource if your
+category search plugin also answers by title ID.
 See [the NZB example](../docs/plugin-kinds.md#supply-an-nzb-from-a-category-search).
 
 If the file is already on disk in a folder the owner granted you, skip the

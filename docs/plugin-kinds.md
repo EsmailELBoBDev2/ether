@@ -912,11 +912,9 @@ A `stream_source` plugin can answer the category searches content kinds make
 }
 ```
 
-A category-only plugin can omit the manifest's `stream` resource, `types` and
-`source.season`. Ether calls its category search and skips title lookups.
-Declare the `stream` resource if your plugin also answers by title ID
-(`/stream/{type}/{id}.json`). Existing implicit title lookups with declared
-types or season support still work.
+A category search plugin receives title lookups only when it declares the
+manifest's `stream` resource. Declare that resource if your plugin also
+answers by title ID (`/stream/{type}/{id}.json`) or supports season lookups.
 
 On Ether-started hosted stream or category searches, SDK route contexts may
 carry `searchPurpose` (`SearchPurpose` in Go). Values are `playback`, `detail`,
@@ -995,17 +993,12 @@ limited to 8 MiB and the whole response still has the runtime's normal size
 limit.
 
 ```ts
-// Inside your SDK plugin's routes. Look up releases in your own catalogue.
+// Import sourceNZBStream from the Ether TypeScript SDK.
 sourceSearch({ query }) {
   return {
-    streams: findReleases(query).map((release) => ({
-      ether: {
-        releaseName: release.name,
-        size: release.size,
-        nzb: release.id,
-        password: release.archivePassword,
-      },
-    })),
+    streams: findReleases(query).map((release) =>
+      sourceNZBStream(release.id, release.name, release.archivePassword),
+    ),
   };
 },
 sourceNZB({ id }) {
@@ -1017,8 +1010,19 @@ Set `ether.password` only when you have the archive password (up to 4 KiB).
 Ether stores it like the password metadata in any indexer NZB. Search results
 returned to callers contain an opaque `nzbRef`. Use the usual `release_files`,
 `usenet_check`, and release playback with the owner's Usenet provider. Ether
-reuses the saved document for those operations and can ask the source again if
-its vault copy is missing. Existing `nzbUrl` answers continue to work.
+keeps the document in the vault outside its storage cap and reuses it for
+those operations and repeat plays. Each route ID is scoped to the plugin
+that issued it. The route uses the plugin's connection to Ether, with any
+connection credentials carried by that connection. Existing `nzbUrl`
+answers continue to work.
+
+Go provides `SourceNZBStream(id, releaseName, password)`. Python provides
+`source_nzb_stream(id, release_name, password=None)`.
+
+The host conformance case `TestCategorySourceNZBConformance` uses a hosted
+fixture with one NZB. It checks that the first request fetches the document,
+that the archive password and source label survive storage, and that repeat
+requests after quota enforcement use the vault without any further fetch.
 
 ### Source plugins that answer a whole season
 

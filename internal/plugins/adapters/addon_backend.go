@@ -134,7 +134,7 @@ func (b *addonBackend) record(ctx context.Context) (*plugins.Manager, plugins.Re
 func streamManifest(man plugins.Manifest) stremio.Manifest {
 	m := man.Stremio()
 	if man.Ether != nil && !m.HasResource(stremio.ResourceStream) {
-		if man.SourceSearch() != nil && len(m.Types) == 0 && !man.AnswersSeason() {
+		if man.SearchOnlySource() {
 			return m
 		}
 		m.Resources = append(append(stremio.Resources(nil), m.Resources...), stremio.Resource{Name: stremio.ResourceStream, Short: true})
@@ -293,7 +293,7 @@ func (b *addonBackend) Search(ctx context.Context, req core.SearchRequest, reser
 // AnswersSeason implements newznab.SeasonBackend.
 func (b *addonBackend) AnswersSeason(ctx context.Context) bool {
 	_, rec, err := b.record(ctx)
-	return err == nil && rec.Enabled && rec.Manifest.AnswersSeason()
+	return err == nil && rec.Enabled && !rec.Manifest.SearchOnlySource() && rec.Manifest.AnswersSeason()
 }
 
 // ReadsSeason implements newznab.SeasonBackend.

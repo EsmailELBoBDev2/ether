@@ -31,6 +31,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/plugins/remote"
 	"github.com/braedonsaunders/ether/internal/resolver"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/vault"
 	sdk "github.com/braedonsaunders/ether/sdk/go"
 )
 
@@ -67,8 +68,9 @@ type streamTestEnv struct {
 	mu      sync.Mutex
 	nzb     *newznab.Manager
 	// skew moves the search manager's clock ahead.
-	skew atomic.Int64
-	db   *sql.DB
+	skew  atomic.Int64
+	db    *sql.DB
+	vault vault.Store
 	// observe, when set, sees what the resolver records from a search.
 	observe func(*core.Title, []core.Release)
 }
@@ -94,6 +96,11 @@ func (e *streamTestEnv) syncRows(ctx context.Context) {
 }
 
 func newStreamTestEnv(t *testing.T, opts ...func(*resolver.Options)) *streamTestEnv {
+	t.Helper()
+	return newStreamTestEnvWithVault(t, false, opts...)
+}
+
+func newStreamTestEnvWithVault(t *testing.T, withVault bool, opts ...func(*resolver.Options)) *streamTestEnv {
 	t.Helper()
 	db := store.OpenTest(t)
 	reg := extend.New()
@@ -150,9 +157,22 @@ func newStreamTestEnv(t *testing.T, opts ...func(*resolver.Options)) *streamTest
 	debSvc := debrid.NewService(cfg.Debrid, debrid.Options{DB: db, Logger: log})
 	// Add-on streams are indexer rows in the search manager, as in the app.
 	var ss *adapters.StreamSources
-	nzb := newznab.NewManager(db, nil, newznab.Options{Logger: log, Now: func() time.Time { return time.Now().Add(time.Duration(env.skew.Load())) }, Backend: func(ix config.Indexer) (newznab.Backend, error) {
+	indexerOptions := newznab.Options{Logger: log, Now: func() time.Time { return time.Now().Add(time.Duration(env.skew.Load())) }, Backend: func(ix config.Indexer) (newznab.Backend, error) {
 		return ss.Backend(ix)
-	}})
+	}}
+	if withVault {
+		sealer, err := config.Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.vault, err = vault.Open(t.Context(), vault.Options{Dir: t.TempDir(), DB: db, Sealer: sealer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexerOptions.Vault = env.vault
+		indexerOptions.PluginReferences = sealer
+	}
+	nzb := newznab.NewManager(db, nil, indexerOptions)
 	ss = adapters.NewStreamSources(nzb)
 	ss.Bind(mgr, debSvc)
 	env.nzb = nzb

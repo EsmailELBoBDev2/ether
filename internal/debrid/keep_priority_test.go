@@ -263,8 +263,11 @@ func TestPlayProvisionPolls(t *testing.T) {
 	ctx := context.WithValue(play, keepGuardKey{}, g)
 	// Finish the winner when the waiting Play retakes its slot.
 	e.sem.resize(2)
-	if !e.sem.tryAcquire(0) || !e.sem.tryAcquire(0) {
-		t.Fatal("could not occupy both slots")
+	if !e.sem.tryAcquire(0) {
+		t.Fatal("could not occupy the first slot")
+	}
+	if !e.sem.tryAcquire(0) {
+		t.Fatal("could not occupy the second slot")
 	}
 	e.sem.resize(1)
 	polled := false

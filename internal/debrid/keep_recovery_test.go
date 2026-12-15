@@ -139,7 +139,7 @@ func TestKeepTorBoxTakeover(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Error("unexpected mutation", r.URL.Path)
-			http.Error(w, "duplicate", 409)
+			http.Error(w, "duplicate", http.StatusConflict)
 			return
 		}
 		if r.URL.Path == "/torrents/mylist" && r.URL.Query().Get("id") == "" {

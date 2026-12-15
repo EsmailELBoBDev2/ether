@@ -93,7 +93,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case "503":
 			w.Header().Set("Retry-After", "1")
-			http.Error(w, "unknown", 503)
+			http.Error(w, "unknown", http.StatusServiceUnavailable)
 			return
 		}
 	}
@@ -108,7 +108,7 @@ func (f *lifecycleAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if class == "info" && state == "failure" {
-		http.Error(w, "unknown", 502)
+		http.Error(w, "unknown", http.StatusBadGateway)
 		return
 	}
 	switch path {

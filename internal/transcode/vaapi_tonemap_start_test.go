@@ -156,12 +156,14 @@ func TestLiveSDRCalibrationReusesStoredHardwareResult(t *testing.T) {
 		},
 	}
 	for _, tc := range []struct {
-		identity string
+		identity liveSDRStoreIdentity
 		runs     int
 	}{
-		{"gpu-driver-kernel-ffmpeg", 6},
-		{"gpu-driver-kernel-ffmpeg", 6},
-		{"gpu-newDriver-kernel-ffmpeg", 12},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-driver"}, 6},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-driver"}, 6},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-new-driver"}, 12},
+		{liveSDRStoreIdentity{build: "new-ffmpeg-build", key: "gpu-driver"}, 18},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-driver"}, 18},
 	} {
 		cache := newVAAPISpeedCacheFor(m, st)
 		result, ok := cache.prepareLiveSDRForIdentity(t.Context(), tc.identity)
@@ -171,6 +173,44 @@ func TestLiveSDRCalibrationReusesStoredHardwareResult(t *testing.T) {
 			choice.Route != "gpu" || choice.method != vaapiToneVulkanVPP {
 			t.Fatalf("identity %q: want %d total runs and fastest qualified Vulkan route, got %d and %+v (known %t)", tc.identity, tc.runs, runs, result, ok)
 		}
+	}
+}
+
+func TestLiveSDRCalibrationAdoptsMatchingLegacyResult(t *testing.T) {
+	m := &Manager{log: slog.New(slog.DiscardHandler)}
+	db := store.OpenTest(t)
+	m.opts.decodeDB = db
+	m.runner = sourceProbeTestRunner{run: func(context.Context, Command) error {
+		t.Fatal("stored calibration started a benchmark")
+		return nil
+	}}
+	ctx := t.Context()
+	identity := liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-driver", legacy: "legacy-digest"}
+	if _, err := db.ExecContext(ctx, `INSERT INTO transcode_live_sdr
+		(identity, factor, hardware_scale, gpu_factor, gpu_method) VALUES (?, 1.25, 1, 1.5, ?)`,
+		identity.legacy, vaapiToneVulkanVPP); err != nil {
+		t.Fatal(err)
+	}
+	load := func(identity liveSDRStoreIdentity) {
+		t.Helper()
+		cache := newVAAPISpeedCacheFor(m, &hardwareState{})
+		defer cache.close()
+		result, ok := cache.prepareLiveSDRForIdentity(ctx, identity)
+		if !ok || !result.liveSDR || !result.cpuScale || result.cpu != 1.25 ||
+			result.gpu != 1.5 || result.method != vaapiToneVulkanVPP {
+			t.Fatalf("expected adopted CPU and GPU results, got %+v (known %t)", result, ok)
+		}
+	}
+	load(identity)
+	if _, err := db.ExecContext(ctx, `UPDATE transcode_live_sdr SET factor=2 WHERE identity=?`, identity.legacy); err != nil {
+		t.Fatal(err)
+	}
+	load(identity)
+	identity.legacy = "changed-legacy-digest"
+	load(identity)
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM transcode_live_sdr_hardware`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected one adopted row, got %d (error %v)", count, err)
 	}
 }
 

@@ -3749,62 +3749,50 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		return cur, fmt.Errorf("playback: swap hls input: %w", err)
 	}
 
-	// Pin before publishing g: a Stop right after the swap unpins s.cur,
-	// and must find this pin rather than leave one taken later behind.
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		m.dropGeneration(g)
-		m.unpinLive(g.releaseID())
-		return nil, fmt.Errorf("playback: session %s ended: %w", s.id, core.ErrNotFound)
+	// Once an encoder accepted the input, a canceled caller still needs
+	// to publish that input. The session must still be open.
+	publishCtx := ctx
+	if hasHLS {
+		publishCtx = context.WithoutCancel(ctx)
 	}
-	if err := ctx.Err(); !hasHLS && err != nil {
-		s.mu.Unlock()
-		m.dropGeneration(g)
-		m.unpinLive(g.releaseID())
-		fo.stopOnFailure = false
+	if err := m.replaceGeneration(publishCtx, s, cur, g, "", func() {
+		// Publish the restart requirement with the source so readers using
+		// the original URL never see incompatible replacement bytes.
+		if !hasHLS && (s.decision == core.DecisionDirectPlay || fo.strictDirect) && g != s.virtualGen {
+			remuxSwitch = true
+		}
+		g.historyReason, g.historyFailover = "Switched from "+releaseLabel(cur.res.Release)+": "+fo.reason, true
+		if remuxSwitch {
+			s.requiresRemux = true
+			s.directRestartAt = AlignTime(at, oldInfo.Duration, newInfo.Duration)
+		}
+		if fo.down {
+			s.downFailovers++
+		}
+		// Racers that failed after the winner may already have been recorded.
+		if fo.encoder {
+			tried = []string{cur.releaseID()}
+		}
+		for _, id := range tried {
+			if !slices.Contains(s.tried, id) {
+				s.tried = append(s.tried, id)
+			}
+		}
+		if len(g.res.Alternates) > 0 {
+			s.alternates = g.res.Alternates
+		} else {
+			s.alternates = withoutTried(alternates, append(slices.Clone(s.tried), g.releaseID()))
+		}
+	}, func() {
+		if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok && g.src != nil {
+			rec.RecordProvenance(core.CacheProvenance{ReleaseID: g.releaseID(), RatingKey: g.res.Title, File: g.src.Name(), Size: g.src.Size(), Source: releaseLabel(g.res.Release), Indexer: g.res.Release.Indexer, Origin: sourceOrigin(g.src, g.res.Release), Cause: core.CacheCauseFailover})
+		}
+	}); err != nil {
+		if !hasHLS && errors.Is(err, ctx.Err()) {
+			fo.stopOnFailure = false
+		}
 		return nil, err
 	}
-	// Publish the new generation and its restart requirement together. Readers
-	// using the original URL must never see incompatible replacement bytes.
-	if !hasHLS && (s.decision == core.DecisionDirectPlay || fo.strictDirect) && g != s.virtualGen {
-		remuxSwitch = true
-	}
-	g.historyReason, g.historyFailover = "Switched from "+releaseLabel(cur.res.Release)+": "+fo.reason, true
-	s.cur = g
-	if remuxSwitch {
-		s.requiresRemux = true
-		s.directRestartAt = AlignTime(at, oldInfo.Duration, newInfo.Duration)
-	}
-	s.failovers++
-	if fo.down {
-		s.downFailovers++
-	}
-	// Racers that failed after the winner may already have been recorded.
-	if fo.encoder {
-		tried = []string{cur.releaseID()}
-	}
-	for _, id := range tried {
-		if !slices.Contains(s.tried, id) {
-			s.tried = append(s.tried, id)
-		}
-	}
-	if len(g.res.Alternates) > 0 {
-		s.alternates = g.res.Alternates
-	} else {
-		s.alternates = withoutTried(alternates, append(slices.Clone(s.tried), g.releaseID()))
-	}
-	s.mu.Unlock()
-
-	if rec, ok := m.deps.Cache.(core.CacheProvenanceRecorder); ok && g.src != nil {
-		rec.RecordProvenance(core.CacheProvenance{ReleaseID: g.releaseID(), RatingKey: g.res.Title, File: g.src.Name(), Size: g.src.Size(), Source: releaseLabel(g.res.Release), Indexer: g.res.Release.Indexer, Origin: sourceOrigin(g.src, g.res.Release), Cause: core.CacheCauseFailover})
-	}
-
-	m.mu.Lock()
-	delete(m.tokens, s.id+"/"+cur.token)
-	m.mu.Unlock()
-	cur.retire()
-	m.unpinLive(cur.releaseID())
 	m.saveResume(ctx, s, g)
 	s.resetSpeed(m.now(), m.opts.SpeedGrace)
 

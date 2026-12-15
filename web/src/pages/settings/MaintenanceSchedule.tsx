@@ -1,9 +1,10 @@
 import { Button, SettingsSection, toast } from "@braedonsaunders/appkit-ui";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { ConfigSection } from "../../components/ConfigSection";
 import { SettingsRow } from "../../components/SettingsRow";
 import { ErrorPanel } from "../../components/feedback";
-import { t } from "../../i18n";
+import { t, tx } from "../../i18n";
 import { api, type MaintenanceTask } from "../../lib/api";
 import { useAsync, useInterval } from "../../lib/hooks";
 import { formatDateTime } from "../../lib/format";
@@ -35,13 +36,22 @@ function taskFailure(task: MaintenanceTask) {
   if (!provider) return task.failure;
   switch (task.failureCode) {
     case "key_rejected":
-      return t("{provider} rejected the key. Check the key in Ratings settings.", { provider });
+      return tx("{provider} rejected the key. Check the key in {settings}.", {
+        provider,
+        settings: (
+          <Link to="/metadata/ratings" className="underline">
+            {t("Metadata")} › {t("Ratings")}
+          </Link>
+        ),
+      });
     case "daily_limit":
-      return t("Daily limit for {provider} reached; continues tomorrow", { provider });
+      return t("Daily limit for {provider} reached. Ratings continue at the next run.", {
+        provider,
+      });
     case "slow_down":
-      return t("{provider} asked us to slow down. We'll try again later.", { provider });
+      return t("{provider} asked Ether to slow down. Ether will try again later.", { provider });
     case "unavailable":
-      return t("Couldn't get ratings from {provider}. We'll try again later.", { provider });
+      return t("Couldn't get ratings from {provider}. Ether will try again later.", { provider });
     default:
       return task.failure;
   }

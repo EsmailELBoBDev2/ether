@@ -36,13 +36,13 @@ func (e *ProviderError) Error() string {
 	name := e.Name()
 	switch e.Code {
 	case ProviderKeyRejected:
-		return name + " rejected the key. Check the key in Ratings settings."
+		return name + " rejected the key. Check the key in Metadata › Ratings."
 	case ProviderDailyLimit:
-		return "Daily limit for " + name + " reached; continues tomorrow"
+		return "Daily limit for " + name + " reached. Ratings continue at the next run."
 	case ProviderSlowDown:
-		return name + " asked us to slow down. We'll try again later."
+		return name + " asked Ether to slow down. Ether will try again later."
 	default:
-		return "Couldn't get ratings from " + name + ". We'll try again later."
+		return "Couldn't get ratings from " + name + ". Ether will try again later."
 	}
 }
 

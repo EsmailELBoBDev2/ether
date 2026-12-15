@@ -210,8 +210,11 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 			return
 		}
 		if s.closed {
+			failed := s.inputFailed && s.failErr != nil
 			s.mu.Unlock()
-			if advertised || waitingRun != 0 || superseded {
+			if failed {
+				writeStartError(errInputExhausted)
+			} else if advertised || waitingRun != 0 || superseded {
 				writeStartError(errStartSuperseded)
 			} else {
 				http.Error(w, "session closed", http.StatusGone)
@@ -326,9 +329,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 		}
 		if s.inputFailed {
 			changed := s.changed
-			failure := s.failErr
-			recovering := advertised && !s.sessionExhausted &&
-				(s.m.opts.onInputFailure != nil || s.m.opts.onFailure != nil)
+			recovering := advertised && s.inputRecoveryPending && !s.sessionExhausted
 			s.mu.Unlock()
 			if recovering {
 				// The source swap owns the encoder. Keep the outstanding
@@ -339,11 +340,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				}
 				continue
 			}
-			if advertised && failure != nil {
-				s.writeMediaWaitError(w, "segment", t, n, failure)
-			} else {
-				writeStartError(errInputExhausted)
-			}
+			writeStartError(errInputExhausted)
 			return
 		}
 		if s.endSeg >= 0 && n > s.endSeg && (s.total == 0 || n >= s.total) {
@@ -493,6 +490,10 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 }
 
 func (s *Session) writeMediaWaitError(w http.ResponseWriter, resource string, track, n int, err error) {
+	if errors.Is(err, errInputExhausted) {
+		s.writeMediaStartError(w, resource, track, n, err)
+		return
+	}
 	if s.log != nil {
 		s.log.Debug("media publication wait ended", "resource", resource, "track", track,
 			"segment", n, "err", err)
@@ -1112,8 +1113,11 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		if s.closed {
+			failed := s.inputFailed && s.failErr != nil
 			s.mu.Unlock()
-			if waitingRun != 0 || superseded {
+			if failed {
+				s.writeMediaStartError(w, "init", t, InitSegment, errInputExhausted)
+			} else if waitingRun != 0 || superseded {
 				s.writeMediaStartError(w, "init", t, InitSegment, errStartSuperseded)
 			} else {
 				http.Error(w, "session closed", http.StatusGone)

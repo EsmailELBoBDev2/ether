@@ -1064,7 +1064,9 @@ func (m *Manager) copyRange(ctx context.Context, w io.Writer, g *generation, off
 				input.pendingWrites.Add(-1)
 			}
 			written += int64(k)
-			onWrite(k)
+			if onWrite != nil {
+				onWrite(k)
+			}
 			if err == nil && k < c.n {
 				err = io.ErrShortWrite
 			}

@@ -70,7 +70,7 @@ func (s *Server) readPluginShelfRows(ctx context.Context, pr *Request, sec Secti
 	}
 	dev := plexDevice(pr)
 	scope := s.shelfScopeHash(pr, rev)
-	hard, soft := s.homeStamps(pr, rev, "")
+	hard, soft := s.homeStamps(ctx, pr, rev, "")
 	key := fmt.Sprintf("%s/%d/%q/%q/%d/%q", scope, sec.ID, dev.ID, hard.authorization, hard.kindSync, soft)
 	var snapshot pluginShelfSnapshot
 	if known && len(candidates) > 0 {

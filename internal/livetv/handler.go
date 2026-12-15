@@ -655,8 +655,14 @@ func ownerResult(w http.ResponseWriter, v any, err error, languages ...string) {
 			detail := frontend.DiagnoseLiveTV("tune", err, languages...)
 			errBody["code"], errBody["message"] = detail.Code, detail.Message
 		}
-		if errors.Is(err, errDuplicateSlot) {
-			message := errDuplicateSlot.Error()
+		var message string
+		switch {
+		case errors.Is(err, errDuplicateSlot):
+			message = errDuplicateSlot.Error()
+		case errors.Is(err, errChannelOffAir):
+			message = errChannelOffAir.Error()
+		}
+		if message != "" {
 			errBody["message"] = rowtext.Template(message).Render(rowtext.Locale(languages...), message)
 		}
 		var verr *ownerValidationError

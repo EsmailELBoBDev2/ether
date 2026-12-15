@@ -86,10 +86,19 @@ func TestOwnerPreviewExplainsDisabledChannel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/channels/"+c.ID+"/play", nil))
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "off air") || strings.Contains(rec.Body.String(), "example.invalid") {
-		t.Fatalf("disabled preview: %d %s", rec.Code, rec.Body.String())
+	for _, tc := range []struct {
+		language, want string
+	}{
+		{"en", "This channel is off air. Enable “On air”"},
+		{"fr-CA,fr;q=0.9,en;q=0.8", "Cette chaîne n’est pas à l’antenne. Activez « À l’antenne »"},
+	} {
+		req := httptest.NewRequest("POST", "/channels/"+c.ID+"/play", nil)
+		req.Header.Set("Accept-Language", tc.language)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) || strings.Contains(rec.Body.String(), "example.invalid") {
+			t.Fatalf("disabled preview for %s: %d %s", tc.language, rec.Code, rec.Body.String())
+		}
 	}
 }
 

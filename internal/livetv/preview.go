@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
-	"github.com/braedonsaunders/ether/internal/transcode"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/extend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
+	"github.com/braedonsaunders/ether/internal/transcode"
 	"github.com/go-chi/chi/v5"
 )
+
+var errChannelOffAir = errors.New(extend.T("This channel is off air. Enable “On air” and save the channel before playing it.").Source)
 
 // previewCaps describes the owner's browser player (hls.js over Media Source
 // Extensions): H.264/AAC in MPEG-TS segments, which is what both the
@@ -136,7 +139,7 @@ func (s *Service) previewRoutes(r chi.Router, owner *core.User) {
 			// unsaved changes. Explain an off-air channel to its owner.
 			if errors.Is(err, core.ErrUnauthorized) {
 				if saved, loadErr := s.Channel(r.Context(), chi.URLParam(r, "id")); loadErr == nil && !saved.Enabled {
-					err = errors.New("This channel is off air. Enable “On air” and save the channel before playing it.")
+					err = errChannelOffAir
 				}
 			}
 			ownerResult(w, nil, err, r.Header.Get("Accept-Language"))

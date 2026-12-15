@@ -283,7 +283,13 @@ export function createOpsMock(opts: OpsOptions) {
   }
 
   /** Handles ops routes; for other routes says whether the server answers. */
-  function handle(method: string, seg: string[], body: unknown, headers: Headers): Result | null {
+  function handle(
+    method: string,
+    seg: string[],
+    body: unknown,
+    headers: Headers,
+    query: URLSearchParams,
+  ): Result | null {
     const path = "/" + seg.join("/");
     const st = status();
     if (path === "/startup-status")
@@ -291,7 +297,7 @@ export function createOpsMock(opts: OpsOptions) {
     if (st === UNREACHABLE) return UNREACHABLE;
     const ready = st.phase === "ready";
     if (seg[0] === "startup" && seg[1] === "recovery")
-      return st.phase === "failed" ? recovery(method, seg.slice(2), headers, body) : null;
+      return st.phase === "failed" ? recovery(method, seg.slice(2), headers, body, query) : null;
     if (!ready)
       return {
         status: 503,
@@ -420,7 +426,13 @@ export function createOpsMock(opts: OpsOptions) {
   }
 
   let signedIn = false;
-  function recovery(method: string, rest: string[], headers: Headers, body: unknown): Result {
+  function recovery(
+    method: string,
+    rest: string[],
+    headers: Headers,
+    body: unknown,
+    query: URLSearchParams,
+  ): Result {
     const route = `${method} /${rest.join("/")}`;
     const fields = (body ?? {}) as { username?: string; password?: string; code?: string };
     const token = { status: 200, body: { done: true, token: "ether-recovery-mock" } };
@@ -470,13 +482,20 @@ export function createOpsMock(opts: OpsOptions) {
               : null,
         },
       };
+    if (rest[0] === "restore" && (query.get("prepare") === "1" || method === "DELETE"))
+      return restoreRoute(method, rest.slice(1), body, headers);
     if (method === "POST" && rest[0] === "restore") {
+      const backup = rest[1] === "staged" ? staged.get(rest[2] ?? "") : undefined;
+      if (rest[1] === "staged" && !backup)
+        return { status: 404, body: { error: { code: "not_found", message: "no such backup" } } };
+      if (backup) staged.delete(backup.id);
       const name =
-        rest[1] === "snapshot"
+        backup?.source ??
+        (rest[1] === "snapshot"
           ? decodeURIComponent(rest[2] ?? "")
           : rest[1] === "undo"
             ? (report?.source ?? "")
-            : "upload.etherbackup";
+            : "upload.etherbackup");
       play([
         { paces: 1.5, phase: "restoring", fresh: true, restoring: name },
         { paces: 1.2, phase: "checking_integrity", fresh: true },

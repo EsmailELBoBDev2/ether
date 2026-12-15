@@ -11087,7 +11087,13 @@ export function createFakeServer(opts: FakeOptions = {}) {
       .replace(/^\/ether\/api/, "")
       .split("/")
       .filter(Boolean);
-    const gate = ops.handle(method, seg, body, new Headers(init?.headers ?? req?.headers));
+    const gate = ops.handle(
+      method,
+      seg,
+      body,
+      new Headers(init?.headers ?? req?.headers),
+      url.searchParams,
+    );
     if (gate === UNREACHABLE) throw new TypeError("Failed to fetch");
     if (gate) return json(gate.body, gate.status);
     if (seg[0] === "admin" && seg[1] === "prerolls") return prerolls(url, init);

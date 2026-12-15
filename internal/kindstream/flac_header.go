@@ -13,7 +13,7 @@ import (
 // and a self-contained header so the normal probe can handle unusual metadata
 // (including cue sheets), missing facts and mismatches.
 func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaInfo {
-	if normalizeMIME(src.MIME) != "audio/flac" || src.SizeApproximate ||
+	if (normalizeMIME(src.MIME) != "audio/flac" && normalizeMIME(src.MIME) != "audio/x-flac") || src.SizeApproximate ||
 		src.Size <= 0 || src.Size != size || !isFinitePositive(src.DurationSec) {
 		return nil
 	}
@@ -32,7 +32,7 @@ func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaI
 	seconds := float64(samples) / float64(rate)
 	// Plugins may round a duration to the nearest second. Publish the sample
 	// count's duration even when the hint matches within that rounding.
-	if math.Abs(seconds-src.DurationSec) > 0.5 {
+	if seconds >= float64(math.MaxInt64)/float64(time.Second) || math.Abs(seconds-src.DurationSec) > 0.5 {
 		return nil
 	}
 	last, off := head[4]&0x80 != 0, 42
@@ -57,7 +57,7 @@ func verifiedFLAC(src core.PlayableSource, head []byte, size int64) *core.MediaI
 	if int64(off) >= size {
 		return nil
 	}
-	bitrate := float64(size) * 8 / seconds / 1000
+	bitrate := math.Round(float64(size) * 8 / seconds / 1000)
 	if bitrate < 1 || bitrate >= float64(math.MaxInt) {
 		return nil
 	}

@@ -402,7 +402,14 @@ func (a *App) checkVaultRecord(w http.ResponseWriter, r *http.Request) {
 			h = vault.HealthOK
 		}
 	}
-	if err := a.vault.MarkHealth(ctx, k, h); err != nil {
+	if h == vault.HealthUnknown {
+		entry, err := a.vault.Entry(ctx, k)
+		if err != nil {
+			vaultError(w, err)
+			return
+		}
+		h = entry.Health
+	} else if err := a.vault.MarkHealth(ctx, k, h); err != nil {
 		vaultError(w, err)
 		return
 	}

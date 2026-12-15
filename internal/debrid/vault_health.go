@@ -46,7 +46,8 @@ func (s *Service) recordVaultCheck(ctx context.Context, p Payload, ok bool, err 
 	write := func(ctx context.Context) {
 		_ = s.vault.MarkHealth(ctx, vault.TorrentKey(p.InfoHash), health)
 	}
-	if !StagePlayVault(ctx, p.InfoHash, "health", write) {
-		write(ctx)
-	}
+	// Update an existing descriptor even if this release loses selection.
+	// The staged copy also covers a descriptor that is saved later.
+	StagePlayVault(ctx, p.InfoHash, "health", write)
+	write(ctx)
 }

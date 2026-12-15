@@ -606,7 +606,7 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	// A cold fill may publish while this read is waiting to enter its
 	// season flight. Recheck the mirror inside the flight before fetching.
 	missingOnly := !force && !strict && (lerr != nil || !stored.detail || !mirrored)
-	if err := c.refreshSeason(ctx, showID, show, season, wait, missingOnly); err != nil {
+	if err := c.refreshSeason(ctx, showID, show, season, wait, seasonRefreshOptions{missingOnly: missingOnly}); err != nil {
 		if lerr == nil && !strict {
 			return &stored.t, nil
 		}
@@ -619,18 +619,23 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	return &st.t, nil
 }
 
+type seasonRefreshOptions struct {
+	missingOnly bool
+	coldFill    bool // keep a show-wide cold fill within its worker deadline
+}
+
 // refreshSeason shares the same provider fetch and mirror write across title
 // reads, show-wide loads, and callers already waiting on this season.
-func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, wait time.Duration, missingOnly bool) error {
+func (c *Catalog) refreshSeason(ctx context.Context, showID int64, show *core.Title, season int, wait time.Duration, opts seasonRefreshOptions) error {
 	deadline, bounded := ctx.Deadline()
-	useFresh := !scheduleRefresh(ctx) && !missingOnly && activeSeason(show, season)
+	useFresh := !scheduleRefresh(ctx) && !opts.coldFill && activeSeason(show, season)
 	return c.hydrate(ctx, seasonRefreshKey(showID, season), wait, func(ctx context.Context) error {
-		if missingOnly {
-			if bounded {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithDeadline(ctx, deadline)
-				defer cancel()
-			}
+		if opts.coldFill && bounded {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+			defer cancel()
+		}
+		if opts.missingOnly {
 			ready, err := c.seasonPageReady(ctx, core.SeasonKey(showID, season))
 			if ready || err != nil {
 				return err
@@ -1369,7 +1374,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 				}
 				if mirrored {
 					if ctx.Err() == nil {
-						_ = c.refreshSeason(worker, showID, show, season, 0, false)
+						_ = c.refreshSeason(worker, showID, show, season, 0, seasonRefreshOptions{})
 					}
 					return
 				}
@@ -1379,7 +1384,7 @@ func (c *Catalog) loadSeasons(ctx context.Context, showID int64, seasons []core.
 				if ctx.Err() != nil {
 					fillCtx = store.DetachQueryStats(reqmemo.With(worker))
 				}
-				errs[i] = c.refreshSeason(fillCtx, showID, show, season, hydrateBudget, true)
+				errs[i] = c.refreshSeason(fillCtx, showID, show, season, hydrateBudget, seasonRefreshOptions{missingOnly: true, coldFill: true})
 			}()
 		}
 		wg.Wait()

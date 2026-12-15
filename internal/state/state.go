@@ -194,6 +194,8 @@ type Options struct {
 	PendingSQLite bool
 	// RequireViewer guards writes against a viewer retired on another node.
 	RequireViewer bool
+	// ResolveTitleAlias routes queued writes that outlive a catalog alias link.
+	ResolveTitleAlias func(context.Context, *sql.Tx, core.RatingKey) (core.RatingKey, error)
 	// SkipResume, when set, reports whether timeline progress for key must not
 	// persist a resume offset (for example music tracks). LastViewedAt and
 	// completion are still recorded.
@@ -233,10 +235,11 @@ type State struct {
 
 	// progress holds timeline writes through a database outage (nil when
 	// Options.Availability is nil).
-	progress      *store.Outbox[progressKey, progressWrite]
-	pending       *pendingWrites
-	requireViewer bool
-	gen           atomic.Uint64
+	progress          *store.Outbox[progressKey, progressWrite]
+	pending           *pendingWrites
+	requireViewer     bool
+	resolveTitleAlias func(context.Context, *sql.Tx, core.RatingKey) (core.RatingKey, error)
+	gen               atomic.Uint64
 
 	// journalGate, when set, decides whether a watch commit also records an
 	// account-sync intent. Nil records every viewer. journalFault, when set,
@@ -295,7 +298,7 @@ func New(db *sql.DB, opts Options) *State {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer}
+	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer, resolveTitleAlias: opts.ResolveTitleAlias}
 	s.SetResumeAfter(opts.ResumeAfterSeconds)
 	if opts.PendingSQLite {
 		s.pending = newPendingWrites(s)
@@ -1128,6 +1131,13 @@ func (s *State) updateTx(ctx context.Context, userID int64, keys []core.RatingKe
 	}
 	var events []Event
 	for _, key := range keys {
+		requested := key
+		if s.resolveTitleAlias != nil && key.Allocated() {
+			key, err = s.resolveTitleAlias(ctx, tx, key)
+			if err != nil {
+				return nil, err
+			}
+		}
 		cur, err := loadTx(ctx, tx, userID, key)
 		if err != nil {
 			return nil, err
@@ -1154,6 +1164,13 @@ func (s *State) updateTx(ctx context.Context, userID int64, keys []core.RatingKe
 		if logHistory {
 			if err := addHistoryTx(ctx, tx, userID, key, now, completed); err != nil {
 				return nil, err
+			}
+		}
+		if key != requested {
+			for i := range evs {
+				if evs[i].Key == requested {
+					evs[i].Key = key
+				}
 			}
 		}
 		events = append(events, evs...)

@@ -41,6 +41,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		Availability:       a.dbAvail,
 		PendingSQLite:      store.DialectOf(a.db) == store.SQLite,
 		RequireViewer:      true,
+		ResolveTitleAlias:  a.catalog.ResolveTitleAliasForWrite,
 		Ancestry:           a.watchAncestry,
 		ResumeAfterSeconds: cfg.Server.ResumeAfterSeconds,
 	})

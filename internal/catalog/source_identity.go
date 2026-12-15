@@ -408,6 +408,27 @@ func (c *Catalog) ResolveTitleAlias(ctx context.Context, key core.RatingKey) (co
 	return sourceAliasKey(ctx, c.db, key)
 }
 
+// ResolveTitleAliasForWrite fences deferred watch writes against the binding
+// move. SQLite already serializes the write transactions. On PostgreSQL both
+// sides take the old key's advisory lock before reading or publishing an alias.
+func (c *Catalog) ResolveTitleAliasForWrite(ctx context.Context, tx *sql.Tx, key core.RatingKey) (core.RatingKey, error) {
+	for key.Allocated() {
+		if err := lockSourceAlias(ctx, c.db, tx, key); err != nil {
+			return 0, err
+		}
+		next, err := sourceAliasKey(ctx, tx, key)
+		if err != nil || next == key {
+			return next, err
+		}
+		key = next
+	}
+	return key, nil
+}
+
+func lockSourceAlias(ctx context.Context, db *sql.DB, tx *sql.Tx, key core.RatingKey) error {
+	return store.LockKey(ctx, store.DialectOf(db), tx, "catalog-source-alias:"+key.String())
+}
+
 func sourceAliasKey(ctx context.Context, db identityDB, key core.RatingKey) (core.RatingKey, error) {
 	var canonical core.RatingKey
 	err := db.QueryRowContext(ctx, `SELECT canonical_key FROM catalog_identity_alias WHERE old_key=?`, key).Scan(&canonical)
@@ -560,6 +581,14 @@ func (c *Catalog) reconcileTitleIdentity(ctx context.Context, t *core.Title) err
 // linkSourceAlias publishes the redirect and moves existing bindings in the
 // same transaction. The alias row also arbitrates concurrent reconciliation.
 func (c *Catalog) linkSourceAlias(ctx context.Context, tx *sql.Tx, old, next *core.Title, ranges []core.TitleKeyRange) (func(), error) {
+	for _, r := range ranges {
+		key := core.RatingKey(r.First)
+		if r.First == r.Last && key.Allocated() {
+			if err := lockSourceAlias(ctx, c.db, tx, key); err != nil {
+				return nil, err
+			}
+		}
+	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO catalog_identity_alias(old_key,canonical_key) VALUES (?,?) ON CONFLICT(old_key) DO NOTHING`, old.Key, next.Key)
 	if err != nil {
 		return nil, err

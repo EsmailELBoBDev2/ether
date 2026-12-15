@@ -3,9 +3,12 @@ package plex
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -140,5 +143,56 @@ func TestHubSearchKeepsCanonicalMovieWithMediaAndDirectoryRows(t *testing.T) {
 	}
 	if movies[0].Score != "1.00000" {
 		t.Fatalf("original rank score changed: %s", movies[0].Score)
+	}
+}
+
+func TestSearchMovieAiringsKeepTheirOwnKeys(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	const guid = "plex://movie/fixture-ultron"
+	now := f.srv.now()
+	ch := frontend.LiveTVChannel{ID: "movies"}
+	onNow := frontend.LiveTVProgramme{
+		ID: "movies-now", ChannelID: ch.ID, Start: now.Add(-time.Hour), End: now.Add(time.Hour),
+		Item: frontend.LiveTVItem{MediaType: "movie", GUID: guid, Thumb: "https://example.com/movie.jpg"},
+	}
+	later := onNow
+	later.ID, later.Start, later.End = "movies-later", now.Add(2*time.Hour), now.Add(4*time.Hour)
+	req := httptest.NewRequest(http.MethodGet, "/hubs/search?query=ultron", nil)
+	hubs := f.srv.liveSearchHubs(req, frontend.LiveSearchResults{
+		Programmes: []frontend.LiveTVProgramme{onNow, later}, ProgrammeChannels: []frontend.LiveTVChannel{ch},
+	})
+	if len(hubs) != 1 || hubs[0].HubIdentifier != "tv.plex.provider.epg" || hubs[0].Size != 2 || len(hubs[0].Metadata) != 2 {
+		t.Fatalf("wanted a populated On TV hub with both airings, got %+v", hubs)
+	}
+	for i, id := range []string{onNow.ID, later.ID} {
+		md := hubs[0].Metadata[i]
+		if md.GUID != "ether://livetv/"+id || md.Key != liveProviderPath+"/metadata/"+id || md.RatingKey != id {
+			t.Fatalf("airing %q lost its identity: %+v", id, md)
+		}
+	}
+	key := core.MovieKey(99861).String()
+	movie := model.Metadata{Type: "movie", GUID: guid, Key: "/library/metadata/" + key, RatingKey: key}
+	hubs = append(hubs, model.Hub{HubIdentifier: "movie", Size: 1, Metadata: []model.Metadata{movie}})
+	uniqueHubSearchMovies(hubs)
+	if hubs[0].Size != 2 || hubs[1].Size != 1 || hubs[1].Metadata[0].Key != movie.Key {
+		t.Fatalf("expected both airings and the library movie, got %+v", hubs)
+	}
+
+	// Even a non-library row carrying the film GUID cannot take the
+	// library movie's place, whichever hit ranks first.
+	airing := hubs[0].Metadata[0]
+	airing.GUID = guid
+	for _, rows := range [][]model.SearchResult{
+		{{Score: 0.82, Metadata: &airing}, {Score: 0.81, Metadata: &movie}},
+		{{Score: 0.82, Metadata: &movie}, {Score: 0.81, Metadata: &airing}},
+	} {
+		firstKey, secondKey := rows[0].Metadata.Key, rows[1].Metadata.Key
+		got := uniqueSearchMovies(rows, make(map[string]*model.Metadata), func(row *model.SearchResult) *model.Metadata {
+			return row.Metadata
+		})
+		if len(got) != 2 || got[0].Metadata.Key != firstKey || got[1].Metadata.Key != secondKey {
+			t.Fatalf("expected both keys in rank order, got %+v", got)
+		}
 	}
 }

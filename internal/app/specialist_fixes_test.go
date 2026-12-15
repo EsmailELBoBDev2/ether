@@ -208,11 +208,22 @@ func TestSpecialistProbeHandlerAndFrontDoorOpen(t *testing.T) {
 	front := newFrontDoor(tracker, a.log)
 	tracker.Begin()
 
-	// Before opening the front door gate, /ether/api/health reports 503 starting.
+	// Before opening the front door gate, /ether/api/health reports 503
+	// starting to LAN clients. The LAN-only console gate answers non-LAN
+	// clients first with 403.
+	lanReq := httptest.NewRequest(http.MethodGet, "/ether/api/health", nil)
+	lanReq.RemoteAddr = "192.168.1.50:55001"
 	rec := httptest.NewRecorder()
-	front.gate.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ether/api/health", nil))
+	front.gate.ServeHTTP(rec, lanReq)
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("closed gate /ether/api/health = %d %s, want 503", rec.Code, rec.Body)
+		t.Fatalf("closed gate LAN /ether/api/health = %d %s, want 503", rec.Code, rec.Body)
+	}
+	remoteReq := httptest.NewRequest(http.MethodGet, "/ether/api/health", nil)
+	remoteReq.RemoteAddr = "203.0.113.7:55001"
+	rec = httptest.NewRecorder()
+	front.gate.ServeHTTP(rec, remoteReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("closed gate non-LAN /ether/api/health = %d %s, want 403", rec.Code, rec.Body)
 	}
 
 	h := a.specialistProbeHandler()

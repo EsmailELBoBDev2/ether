@@ -1125,4 +1125,6 @@ export interface MaintenanceTask {
   nextRun?: string;
   running: boolean;
   failure?: string;
+  failureCode?: string;
+  failureProvider?: string;
 }

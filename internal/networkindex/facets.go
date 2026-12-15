@@ -22,11 +22,15 @@ const facetInsertTail = " ON CONFLICT(key,scope,studio,genre) DO NOTHING;"
 const facetGenreDelete = "DELETE FROM network_index_facets WHERE key=OLD.key AND genre<>'' AND genre="
 
 func facetMembers(input, fold string) string {
+	return facetInsert + facetMemberRows(input, fold) + facetInsertTail
+}
+
+func facetMemberRows(input, fold string) string {
 	// One empty-genre row covers year and rating rules irrespective of genre.
 	from := " FROM " + input + " JOIN catalog_titles t ON t.key=m.key"
-	return facetInsert + "SELECT m.key,m.scope,m.studio,'',t.year,m.rating_rank" + from +
+	return "SELECT m.key,m.scope,m.studio,'',t.year,m.rating_rank" + from +
 		" UNION ALL SELECT m.key,m.scope,m.studio," + fold + "(g.genre),t.year,m.rating_rank" + from +
-		" JOIN catalog_genres g ON g.key=m.key WHERE g.genre<>''" + facetInsertTail
+		" JOIN catalog_genres g ON g.key=m.key WHERE g.genre<>''"
 }
 
 func facetGenreAdded(fold string) string {
@@ -67,7 +71,7 @@ func postgresFacetTriggers() string {
 		"CREATE OR REPLACE TRIGGER network_facet_member_remove AFTER DELETE ON network_index_members REFERENCING OLD TABLE AS changed " +
 		"FOR EACH STATEMENT EXECUTE FUNCTION network_facet_member_remove();" +
 		"CREATE FUNCTION network_facet_genre() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-		pgSkipTitleBatch + "IF TG_OP<>'INSERT' THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key AND type='show' FOR NO KEY UPDATE; " +
+		"IF TG_OP<>'INSERT' THEN PERFORM 1 FROM catalog_titles WHERE key=OLD.key AND type='show' FOR NO KEY UPDATE; " +
 		"IF FOUND THEN " + facetGenreRemoved("LOWER") + pgBumpChangedPresence + " END IF; END IF;" +
 		"IF TG_OP<>'DELETE' THEN PERFORM 1 FROM catalog_titles WHERE key=NEW.key AND type='show' FOR NO KEY UPDATE; " +
 		"IF FOUND THEN " + facetGenreAdded("LOWER") + pgBumpChangedPresence + " END IF; END IF;" +
@@ -77,7 +81,7 @@ func postgresFacetTriggers() string {
 		"CREATE OR REPLACE TRIGGER a_network_facet_genre_update AFTER UPDATE OF key,genre ON catalog_genres " +
 		"FOR EACH ROW WHEN (OLD.key IS DISTINCT FROM NEW.key OR OLD.genre IS DISTINCT FROM NEW.genre) EXECUTE FUNCTION network_facet_genre();" +
 		"CREATE FUNCTION network_facet_year() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
-		pgSkipTitleBatch + updateYear + " RETURN NULL; END $$;" +
+		updateYear + " RETURN NULL; END $$;" +
 		"CREATE OR REPLACE TRIGGER network_facet_year AFTER UPDATE OF year ON catalog_titles " +
 		"FOR EACH ROW WHEN (NEW.type='show' AND OLD.year IS DISTINCT FROM NEW.year) EXECUTE FUNCTION network_facet_year();"
 }

@@ -78,7 +78,7 @@ func postgresKeywordGenreTriggers() string {
 		cleanup := "DELETE FROM " + keywordGenreTable + " v USING (" + changes +
 			") e JOIN network_index_keyword_members m ON m.key=e.key WHERE v.titles=0 AND v.genre=e.genre" +
 			" AND v.keyword=m.keyword AND v.scope=m.scope AND v.studio=m.studio AND v.eligible=m.eligible AND v.rating_rank=m.rating_rank;"
-		body := pgSkipTitleBatch + "IF " + hasSavedKeywords + " THEN " + upsert + cleanup + " END IF;"
+		body := "IF " + hasSavedKeywords + " THEN " + upsert + cleanup + " END IF;"
 		name := "network_keyword_genre_" + strings.ToLower(event.name)
 		sql += "CREATE FUNCTION " + name + "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
 			body + " RETURN NULL; END $$;" +

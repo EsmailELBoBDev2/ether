@@ -34,7 +34,13 @@ var ruleFacts = []ruleFact{
 
 const ruleFactMembers = "network_index_members m"
 
+const ruleFactColumns = "field,scope,studio,eligible,rating_rank,number,text_value,key"
+
 func insertRuleFacts(facts []ruleFact, members, where string) string {
+	return "INSERT INTO network_index_rule_facts(" + ruleFactColumns + ") " + ruleFactRows(facts, members, where) + " ON CONFLICT DO NOTHING;"
+}
+
+func ruleFactRows(facts []ruleFact, members, where string) string {
 	var rows []string
 	for _, fact := range facts {
 		num, str := "0", "LOWER(t."+fact.column+")"
@@ -45,8 +51,7 @@ func insertRuleFacts(facts []ruleFact, members, where string) string {
 			" FROM network_index_rule_fields w CROSS JOIN "+members+" JOIN "+fact.table+" t ON t.key=m.key"+
 			" WHERE w.field='"+fact.field+"' AND ("+where+")")
 	}
-	return "INSERT INTO network_index_rule_facts(field,scope,studio,eligible,rating_rank,number,text_value,key) " +
-		strings.Join(rows, " UNION ALL ") + " ON CONFLICT DO NOTHING;"
+	return strings.Join(rows, " UNION ALL ")
 }
 
 func ruleFactTriggers(d store.Dialect) string {
@@ -101,8 +106,7 @@ func ruleFactTriggers(d store.Dialect) string {
 		when := "EXISTS (SELECT 1 FROM network_index_rule_fields WHERE field='" + fact.field + "')"
 		if d == store.SQLite {
 			when = "NOT " + titleBatchSQLite + " AND " + when
-		} else {
-			when = "NOT (" + titleBatchPG + ") AND " + when
+
 		}
 		clear := func(key string) string {
 			return "DELETE FROM network_index_rule_facts WHERE field='" + fact.field + "' AND key=" + key + ";" + changed

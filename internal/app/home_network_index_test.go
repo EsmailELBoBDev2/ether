@@ -334,6 +334,30 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 			t.Fatalf("identical metadata re-import advanced the epoch from %d to %d", beforeNoOp, got)
 		}
 	}
+	if dialect == store.SQLite {
+		exec("CREATE TRIGGER fixture_no_member_delete BEFORE DELETE ON network_index_members BEGIN SELECT RAISE(ABORT,'unexpected membership delete'); END")
+		exec("CREATE TRIGGER fixture_no_member_insert BEFORE INSERT ON network_index_members BEGIN SELECT RAISE(ABORT,'unexpected membership insert'); END")
+		for i := range refreshed {
+			refreshed[i].Rating = 9
+			refreshed[i].Genres = []string{"Mystery"}
+			refreshed[i].Keywords = []string{"Underwater", "Coast"}
+			refreshed[i].Runtime = 42 * time.Minute
+		}
+		if err := c.UpsertDetailedTitles(ctx, refreshed); err != nil {
+			t.Fatal(err)
+		}
+		if got := count(updated, "source:fixture"); got != 0 {
+			t.Fatalf("genre-only projection retained %d documentary counts", got)
+		}
+		if got := count("SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='mystery'", "source:fixture"); got != 4 {
+			t.Fatalf("genre-only projection updated %d mystery counts, want 4", got)
+		}
+		if got := count(links+" AND score=9", "source:fixture"); got != 4 {
+			t.Fatalf("score-only projection updated %d saved scores, want 4", got)
+		}
+		exec("DROP TRIGGER fixture_no_member_delete")
+		exec("DROP TRIGGER fixture_no_member_insert")
+	}
 	replace(nil, true)
 	if got := count(links, "source:fixture"); got != 0 {
 		t.Fatalf("empty replacement left %d links", got)

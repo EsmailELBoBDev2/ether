@@ -94,7 +94,7 @@ func sqliteKeywordTriggers() string {
 		addMemberKeywords(store.SQLite, "(SELECT NEW.key AS key,NEW.scope AS scope,NEW.studio AS studio,NEW.eligible AS eligible,NEW.rating_rank AS rating_rank,NEW.score AS score,NEW.released_ts AS released_ts) m") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_delete AFTER DELETE ON network_index_members WHEN NOT " + membershipBatchActive + " AND " + hasSavedKeywords + " BEGIN " + clearTitleKeywords + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_member_facts AFTER UPDATE OF score,released_ts ON network_index_members" +
-		" WHEN (OLD.score IS NOT NEW.score OR OLD.released_ts IS NOT NEW.released_ts) AND " + hasSavedKeywords + " BEGIN " + updateKeywordFacts + " END;" +
+		" WHEN NOT " + membershipBatchActive + " AND (OLD.score IS NOT NEW.score OR OLD.released_ts IS NOT NEW.released_ts) AND " + hasSavedKeywords + " BEGIN " + updateKeywordFacts + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_insert AFTER INSERT" + countTable + " BEGIN " +
 		countInsert + "(" + newByKey + ",1)" + countKeywordUpsert + sqliteKeywordMemberGenres("NEW", "1") + " END;" +
 		"CREATE TRIGGER IF NOT EXISTS network_keyword_count_delete AFTER DELETE" + countTable + " BEGIN " +
@@ -130,10 +130,10 @@ func postgresKeywordTriggers() string {
 	}
 	return row("network_keyword_watch_insert", "INSERT", "network_index_keywords", backfillKeyword(store.Postgres)) +
 		row("network_keyword_watch_delete", "DELETE", "network_index_keywords", clearKeyword) +
-		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", pgSkipTitleBatch+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
-		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", pgSkipTitleBatch+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
+		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
+		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
 		row("network_keyword_title_update", "UPDATE OF key,keyword", "catalog_keywords",
-			pgSkipTitleBatch+"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
+			"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
 				" OR "+watchedKeyword(store.Postgres, "NEW.keyword")+") THEN RETURN NULL; END IF;"+
 				"PERFORM 1 FROM catalog_titles WHERE key IN (OLD.key,NEW.key) AND type='show' ORDER BY key FOR NO KEY UPDATE;"+
 				removeTitleKeyword(store.Postgres)+addTitleKeyword(store.Postgres)) +

@@ -1208,7 +1208,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		batchNetwork := tryNetworkBatch && (!postgres || len(fresh) == 0)
+		batchNetwork := tryNetworkBatch && !postgres
 		var batchKeys []int64
 		if batchNetwork {
 			seen := make(map[int64]bool, len(items))
@@ -1219,7 +1219,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 					batchKeys = append(batchKeys, key)
 				}
 			}
-			if err := networkindex.BeginTitleBatch(ctx, tx, dialect, batchKeys, len(fresh) == len(batchKeys)); err != nil {
+			if err := networkindex.BeginSQLiteTitleBatch(ctx, tx, len(fresh) == len(batchKeys)); err != nil {
 				return err
 			}
 		}
@@ -1270,7 +1270,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			return err
 		}
 		if batchNetwork {
-			if err := networkindex.FinishTitleBatch(ctx, tx, dialect, batchKeys, len(fresh) == len(batchKeys)); err != nil {
+			if err := networkindex.FinishSQLiteTitleBatch(ctx, tx, batchKeys, len(fresh) == len(batchKeys)); err != nil {
 				return err
 			}
 		}

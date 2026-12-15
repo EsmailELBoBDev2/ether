@@ -455,3 +455,44 @@ func TestOutboxWriteFailingAfterCloseIsNotQueued(t *testing.T) {
 		t.Fatalf("after Close: queued=%v err=%v depth=%d; want the write reported failed", r.queued, r.err, ob.Depth())
 	}
 }
+
+// An outbox write that finds every database slot taken waits without a pool
+// connection and, past its timeout, is held as contention (not an outage)
+// and written once a slot frees.
+func TestOutboxWriteWaitsForASlotWithoutTheDatabase(t *testing.T) {
+	db := &fakeDB{}
+	avail := NewAvailability(nil)
+	ob := NewOutbox(OutboxOptions[string, int]{
+		Name: "test", Apply: db.apply, Availability: avail, Logger: quietLog(),
+		Timeout: 50 * time.Millisecond, MinBackoff: 20 * time.Millisecond, MaxBackoff: 50 * time.Millisecond,
+	})
+	defer ob.Close(context.Background())
+	for range cap(outboxWriters) {
+		outboxWriters <- struct{}{}
+	}
+	held := true
+	release := func() {
+		if held {
+			held = false
+			for range cap(outboxWriters) {
+				<-outboxWriters
+			}
+		}
+	}
+	defer release()
+
+	if q, err := ob.Write(context.Background(), "a", 1); !q || err != nil {
+		t.Fatalf("write with no free slot: queued=%v err=%v", q, err)
+	}
+	if got := db.got(); len(got) != 0 {
+		t.Fatalf("wrote without a slot: %v", got)
+	}
+	if avail.Down() {
+		t.Fatal("waiting for a slot marked the database down")
+	}
+	release()
+	waitFor(t, "replay", func() bool { return ob.Depth() == 0 })
+	if got := db.got(); len(got) != 1 || got[0] != "a=1" {
+		t.Fatalf("writes %v, want [a=1]", got)
+	}
+}

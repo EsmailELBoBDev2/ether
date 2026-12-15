@@ -942,6 +942,8 @@ func (s *Server) showOnDeck(ctx context.Context, pr *Request, show frontend.Rati
 	if len(eps) == 0 {
 		return nil, nil
 	}
+	vis := frontend.Visibility{Policy: s.policy()}
+	eps = vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps)
 	st := s.stateFor(ctx, pr, eps)
 	return s.exp().ShowOnDeck(eps, st, s.sameDayUnavailableFunc(ctx, pr, eps)), st
 }

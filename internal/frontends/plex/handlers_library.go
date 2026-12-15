@@ -2428,7 +2428,9 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 		custom, err := s.episodeOrder().Customized(ctx, pr.User)
 		customOrder = custom || err != nil
 	}
-	if paged, ok := s.catalog().(frontend.OnDeckPageCatalog); ok && pr.User != nil && !pendingVisible && !customOrder {
+	vis := frontend.Visibility{Policy: s.policy()}
+	hideSpecials, seasonExceptions := vis.IndexedSeasonPolicy(ctx)
+	if paged, ok := s.catalog().(frontend.OnDeckPageCatalog); ok && pr.User != nil && !pendingVisible && !customOrder && !seasonExceptions {
 		_, size := pr.pageOf(0)
 		filter := frontend.Filter{MaxContentRating: pr.User.MaxContentRating, SaferPlexRating: s.plexMetaOn()}
 		movieAllowed, episodeAllowed := false, false
@@ -2441,6 +2443,7 @@ func (s *Server) handleOnDeck(w http.ResponseWriter, r *http.Request) {
 		}
 		movieFilter := filter
 		epFilter := filter
+		epFilter.HideSpecialsInIndex = hideSpecials
 		if share, ok := s.policy().(frontend.BrowseShareFilterPolicy); ok {
 			var none bool
 			movieFilter, none = s.exp().MergeShareFilter(movieFilter, share.BrowseShareFilter(pr.User, frontend.TypeMovie))

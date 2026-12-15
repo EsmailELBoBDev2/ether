@@ -825,7 +825,7 @@ func (c *Catalog) TitlesInFilter(ctx context.Context, f core.Filter, keys []core
 	return out, nil
 }
 
-func (c *Catalog) titlesInFilterChunk(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
+func membershipFilter(f core.Filter) core.Filter {
 	f.LocalOnly = true
 	// Membership protects direct lookup and playback. Discovery-only hides
 	// affect browse pages, never whether a title belongs to an allowed source.
@@ -847,7 +847,7 @@ func (c *Catalog) titlesInFilterChunk(ctx context.Context, f core.Filter, keys [
 		}
 		f.TabRules = rules
 	}
-	f.IncludeKeys = keys
+	f.IncludeKeys = nil
 	f.ExcludeKeys = nil
 	if !libraryfilter.RulesHaveViewerState(f.TabRules) && !libraryfilter.RulesHaveViewerState(f.ExtraRules) {
 		f.CatalogViewerID = 0
@@ -862,6 +862,12 @@ func (c *Catalog) titlesInFilterChunk(ctx context.Context, f core.Filter, keys [
 	f.UpdatedAfter, f.UpdatedBefore, f.AddedAfter, f.AddedBefore = 0, 0, 0, 0
 	f.DigitalDiscovery = false
 	f.DigitalDateEvidence = false
+	return f
+}
+
+func (c *Catalog) titlesInFilterChunk(ctx context.Context, f core.Filter, keys []core.RatingKey, out map[core.RatingKey]bool) error {
+	f = membershipFilter(f)
+	f.IncludeKeys = keys
 	where, args, err := c.browseWhereMode(f, true)
 	if err != nil {
 		return err

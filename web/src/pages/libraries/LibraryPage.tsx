@@ -39,6 +39,7 @@ import {
 interface RulesDraft {
   rules: VisibilityRule[];
   visibilityDefault: string;
+  showSpecials: boolean;
 }
 
 function LibraryRulesTab({
@@ -53,9 +54,10 @@ function LibraryRulesTab({
   const stored = useMemo<RulesDraft>(
     () => ({
       rules: library.rules ?? [],
+      showSpecials: library.showSpecials ?? true,
       visibilityDefault: library.visibilityDefault === "hide" ? "hide" : "show",
     }),
-    [library.rules, library.visibilityDefault],
+    [library.rules, library.visibilityDefault, library.showSpecials],
   );
   const { draft, setDraft, dirty, reset } = useDraft<RulesDraft>(stored);
   const config = useAsync(() => api.getConfig(), []);
@@ -66,6 +68,12 @@ function LibraryRulesTab({
   const rules = draft?.rules ?? stored.rules;
   const fallback = draft?.visibilityDefault ?? stored.visibilityDefault;
   const rulesReady = rules.every((g) => g.rules.length > 0 && g.rules.every(isRuleComplete));
+  const canManageSeasons =
+    (!library.mediaType || library.mediaType === "show" || library.mediaType === "mixed") &&
+    library.source !== "plugin" &&
+    library.source !== "local-folders" &&
+    !library.pluginId;
+  const showSpecials = draft?.showSpecials ?? stored.showSpecials;
 
   const save = useCallback(async () => {
     if (!draft) return;
@@ -75,6 +83,9 @@ function LibraryRulesTab({
       await librariesApi.patch(library.id, {
         rules: draft.rules,
         visibilityDefault: draft.visibilityDefault,
+        ...(canManageSeasons && draft.showSpecials !== stored.showSpecials
+          ? { showSpecials: draft.showSpecials }
+          : {}),
       });
       toast.success(t("Settings saved"));
       await onSaved();
@@ -84,7 +95,7 @@ function LibraryRulesTab({
     } finally {
       setSaving(false);
     }
-  }, [draft, library.id, onSaved]);
+  }, [draft, library.id, onSaved, canManageSeasons, stored.showSpecials]);
 
   const showUnmatched = async () => {
     setSaving(true);
@@ -120,10 +131,19 @@ function LibraryRulesTab({
         rules={rules}
         fallback={fallback}
         region={region}
-        onRules={(next, nextFallback) =>
-          setDraft({ rules: next, visibilityDefault: nextFallback ?? fallback })
+        specials={
+          canManageSeasons
+            ? {
+                shown: showSpecials,
+                onChange: (shown) =>
+                  setDraft({ rules, visibilityDefault: fallback, showSpecials: shown }),
+              }
+            : undefined
         }
-        onFallback={(value) => setDraft({ rules, visibilityDefault: value })}
+        onRules={(next, nextFallback) =>
+          setDraft({ rules: next, visibilityDefault: nextFallback ?? fallback, showSpecials })
+        }
+        onFallback={(value) => setDraft({ rules, visibilityDefault: value, showSpecials })}
       />
       <SaveBar
         dirty={dirty || !!library.rulesBroken}

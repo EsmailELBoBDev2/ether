@@ -960,6 +960,7 @@ func (c *librariesConsole) handler() http.Handler {
 			PresentApps       *libraries.AppSwitchPatch `json:"presentApps"`
 			Rules             *[]core.LibraryExclusion  `json:"rules"`
 			VisibilityDefault *string                   `json:"visibilityDefault"`
+			ShowSpecials      *bool                     `json:"showSpecials"`
 			QualityProfile    *string                   `json:"qualityProfile"`
 			Tabs              *[]core.LibraryTab        `json:"tabs"`
 		}
@@ -1114,7 +1115,7 @@ func (c *librariesConsole) handler() http.Handler {
 				return
 			}
 		}
-		if body.Rules != nil || body.VisibilityDefault != nil {
+		if body.Rules != nil || body.VisibilityDefault != nil || body.ShowSpecials != nil {
 			rules := lib.Rules
 			if body.Rules != nil {
 				rules = *body.Rules
@@ -1123,7 +1124,7 @@ func (c *librariesConsole) handler() http.Handler {
 			if body.VisibilityDefault != nil {
 				visDefault = *body.VisibilityDefault
 			}
-			if err := svc.SetRules(ctx, lib.ID, rules, visDefault); err != nil {
+			if err := svc.SetRuleSettings(ctx, lib.ID, rules, visDefault, body.ShowSpecials); err != nil {
 				if errors.Is(err, libraries.ErrSelfLibraryRule) {
 					writeSelfLibraryRuleError(w)
 				} else {

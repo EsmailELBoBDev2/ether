@@ -99,6 +99,8 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 	}
 	var items []core.Title
 	total, exact := 0, true
+	var seasonFilter *core.IndexedSeasonFilter
+	var seasonFallback, seasonLoaded bool
 	seen := map[core.MediaType]bool{}
 	for _, typ := range types {
 		if keyRanges && len(q.Types) != 0 && !containsMediaType(q.Types, typ) {
@@ -115,6 +117,17 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		}
 		filter := q.Filter
 		filter.Type = typ
+		if typ == core.TypeEpisode || typ == core.TypeSeason {
+			if !seasonLoaded {
+				var err error
+				seasonFilter, seasonFallback, err = s.d.Visibility.IndexedSeasonFilter(ctx)
+				if err != nil {
+					return core.Page{}, true, err
+				}
+				seasonLoaded = true
+			}
+			filter.IndexedSeasons = seasonFilter
+		}
 		if typ == core.TypeEpisode && episodeListing {
 			hidden, err := s.d.StoredEpisodes.HiddenSpecials(ctx, v)
 			if err != nil {
@@ -168,9 +181,40 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		if q.SeriesTitleSort && q.Sort == core.SortTitle && typ == core.TypeEpisode {
 			bq.SortTerms = []core.BrowseSortTerm{{Sort: core.SortTitle, Scope: core.TypeShow, Desc: q.Desc}}
 		}
+		check := q
+		check.Types = []core.MediaType{typ}
+		// The request filter may carry the library's own type stamp
+		// (libraryBrowseFilter); the child type travels in Types, and a
+		// show-stamped filter would fail every episode's match check.
+		check.Filter.Type = ""
+		if episodeListing {
+			check.Watched, check.Resumable = nil, false // SQL already applied these predicates.
+		}
+		if (typ == core.TypeEpisode || typ == core.TypeSeason) && seasonFallback {
+			if keyRanges && remainingLimit == 0 {
+				bq.Limit = 0
+			}
+			page, err := frontend.PageFilteredChildren(ctx, bq, s.d.Browse, func(ctx context.Context, items []core.Title) ([]core.Title, error) {
+				return s.visibleEpisodes(ctx, v, items, check, ex.AvailabilityInSQL, library.Virtual)
+			})
+			if err != nil {
+				return core.Page{}, true, err
+			}
+			items = append(items, page.Items...)
+			total += page.Total
+			exact = exact && page.TotalExact
+			if keyRanges {
+				remainingOffset = max(0, remainingOffset-page.Total)
+				remainingLimit -= len(page.Items)
+			}
+			continue
+		}
 		page, err := s.d.Browse(ctx, bq)
 		if err != nil {
 			return core.Page{}, true, err
+		}
+		if filter.IndexedSeasons != nil && !q.NoTotal {
+			page.TotalExact = true
 		}
 		// The catalogue caps one read at 500 root titles or 1,000 children.
 		// Larger merge windows need more pages of just this type.
@@ -200,17 +244,12 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 			continue
 		}
 		kept := page.Items
-		check := q
-		check.Types = []core.MediaType{typ}
-		// The request filter may carry the library's own type stamp
-		// (libraryBrowseFilter); the child type travels in Types, and a
-		// show-stamped filter would fail every episode's match check.
-		check.Filter.Type = ""
-		if episodeListing {
-			check.Watched, check.Resumable = nil, false // SQL already applied these predicates.
-		}
 		if typ == core.TypeEpisode || typ == core.TypeSeason {
-			kept, err = s.visibleEpisodes(ctx, v, page.Items, check, ex.AvailabilityInSQL, library.Virtual)
+			if filter.IndexedSeasons != nil {
+				kept, err = s.visibleEpisodeRows(ctx, v, page.Items, check, ex.AvailabilityInSQL, library.Virtual)
+			} else {
+				kept, err = s.visibleEpisodes(ctx, v, page.Items, check, ex.AvailabilityInSQL, library.Virtual)
+			}
 			if err != nil {
 				return core.Page{}, true, err
 			}
@@ -220,7 +259,7 @@ func (s *Service) indexedChildPage(ctx context.Context, v *core.User, library *L
 		}
 		items = append(items, kept...)
 		total += page.Total
-		exact = exact && page.TotalExact
+		exact = exact && page.TotalExact && len(kept) == len(page.Items)
 		if keyRanges {
 			remainingOffset = max(0, remainingOffset-page.Total)
 			remainingLimit -= len(kept)
@@ -258,6 +297,11 @@ func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, paren
 		}
 	} else if q.Sort == "" && !played && !q.Resumable {
 		// An unsorted show listing uses the viewer's presentation order.
+		return core.Page{}, false, nil
+	}
+	if _, exceptions := s.d.Visibility.IndexedSeasonPolicy(ctx); exceptions {
+		// A single series can use its presentation order and apply rules
+		// before paging. Library-wide requests stay on the bounded index.
 		return core.Page{}, false, nil
 	}
 	if q.Sort == core.SortEpisodeSequence {

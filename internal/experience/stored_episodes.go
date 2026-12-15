@@ -193,6 +193,15 @@ func (s *Service) storedEpisodePage(ctx context.Context, v *core.User, library *
 // the caller already authorized a virtual/custom library so canonical section
 // membership is not re-checked.
 func (s *Service) visibleEpisodes(ctx context.Context, v *core.User, batch []core.Title, q frontend.ItemQuery, availabilityInSQL, skipSectionCheck bool) ([]core.Title, error) {
+	batch = s.d.Visibility.Listed(core.WithCatalogViewer(ctx, v), batch)
+	return s.visibleEpisodeRows(ctx, v, batch, q, availabilityInSQL, skipSectionCheck)
+}
+
+// visibleEpisodeRows checks viewer access after season visibility has been applied.
+func (s *Service) visibleEpisodeRows(ctx context.Context, v *core.User, batch []core.Title, q frontend.ItemQuery, availabilityInSQL, skipSectionCheck bool) ([]core.Title, error) {
+	if len(batch) == 0 {
+		return batch, nil
+	}
 	keys := make([]core.RatingKey, 0, 8)
 	seen := map[core.RatingKey]bool{}
 	for _, t := range batch {

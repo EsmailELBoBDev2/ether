@@ -21,7 +21,7 @@ func (c *Catalog) StoredGrandchildren(ctx context.Context, shows []core.RatingKe
 }
 
 // StoredEpisodeCandidates has the same episode membership and order as
-// StoredGrandchildren, but reads only keys, numbering, release dates and adult flags.
+// StoredGrandchildren, but reads only keys, season names, numbering, release dates and adult flags.
 // It supports next-episode selection and counts for viewers with no title
 // restrictions. Callers must load a chosen title fully before availability
 // filters, restricted-viewer policies or rendering it.
@@ -252,7 +252,7 @@ func (c *Catalog) storedGrandchildren(ctx context.Context, shows []core.RatingKe
 	query, columns := c.queryTitles, titleCols
 	if !full {
 		query = c.queryEpisodeCandidates
-		columns = "key,show_key,season,episode,released_ts,adult"
+		columns = "key,show_key,season,episode,released_ts,adult,season_title"
 	}
 	eps, err := query(ctx, `SELECT `+columns+` FROM catalog_titles`+c.indexedBy("catalog_titles_show")+` WHERE type='episode' AND key<5000000000000000 AND show_key IN (`+placeholders(len(ask))+`) ORDER BY show_key ASC, season ASC, episode ASC`, ask...)
 	if err != nil {
@@ -302,7 +302,7 @@ func (c *Catalog) queryEpisodeCandidates(ctx context.Context, query string, args
 	for rows.Next() {
 		t := core.Title{Type: core.TypeEpisode, EpisodeOrder: tmdbAired}
 		var released int64
-		if err := rows.Scan(&t.Key, &t.ShowKey, &t.Season, &t.Episode, &released, &t.Adult); err != nil {
+		if err := rows.Scan(&t.Key, &t.ShowKey, &t.Season, &t.Episode, &released, &t.Adult, &t.SeasonTitle); err != nil {
 			return nil, err
 		}
 		if released != 0 {

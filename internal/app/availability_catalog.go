@@ -7,6 +7,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
+	"github.com/braedonsaunders/ether/internal/frontend"
 )
 
 // Keep optional catalogue contracts by embedding the concrete catalogue. The
@@ -44,6 +45,23 @@ func (c *availabilityCatalog) Browse(ctx context.Context, q core.BrowseQuery) (c
 			q.Filter.ExcludeKeys = append(append([]core.RatingKey(nil), q.Filter.ExcludeKeys...), hidden...)
 		}
 		ctx = core.WithPublishedAvailability(ctx)
+	}
+	if c.app != nil && q.PlaylistSource == nil && (q.Filter.Type == core.TypeSeason || q.Filter.Type == core.TypeEpisode) {
+		policy := surfaceViewerPolicy{app: c.app}
+		indexed, fallback, err := policy.IndexedSeasonFilter(ctx)
+		if err != nil {
+			return core.Page{}, err
+		}
+		if fallback {
+			if q.Limit <= 0 {
+				q.Limit = 50
+			}
+			q.Offset = max(q.Offset, 0)
+			return frontend.PageFilteredChildren(ctx, q, c.Catalog.Browse, func(ctx context.Context, items []core.Title) ([]core.Title, error) {
+				return policy.FilterListed(ctx, items), nil
+			})
+		}
+		q.Filter.IndexedSeasons = indexed
 	}
 	return c.Catalog.Browse(ctx, q)
 }

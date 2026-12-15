@@ -4055,6 +4055,11 @@ export function createFakeServer(opts: FakeOptions = {}) {
       lib.rules = structuredClone(cat.exclusions ?? []);
       lib.visibilityDefault = cat.visibilityDefault ?? "show";
     }
+    lib.showSpecials ??=
+      (lib.mediaType === "show" || !lib.mediaType) &&
+      lib.source !== "local-folders" &&
+      lib.source !== "plugin" &&
+      !(lib.source === "collection" && lib.pluginId && lib.kindKey);
     const rules = (lib.rules ?? []) as VisibilityGroup[];
     const fallback = String(lib.visibilityDefault ?? "show");
     if (lib.source === "local-folders") {

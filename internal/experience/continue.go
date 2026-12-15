@@ -37,6 +37,7 @@ type Continue struct {
 	NextEpisodes       func(context.Context, []core.RatingKey) (map[core.RatingKey]*core.Title, error)
 	Visible            func(context.Context, *core.User, *core.Title) bool
 	PrepareVisibility  func(context.Context, *core.User, []core.Title) context.Context
+	Listed             func(context.Context, []core.Title) []core.Title
 	PreloadRatings     func(context.Context, *core.User, []core.Title) context.Context
 	SameDayUnavailable func(context.Context, *core.Title) bool
 	GetTitles          func(context.Context, []core.RatingKey) []core.Title
@@ -289,7 +290,7 @@ func (c Continue) advanceSeries(ctx context.Context, viewer *core.User, titles [
 				}
 			}
 			current = next.Key
-			if next.Season == 0 {
+			if next.Season == 0 || c.Listed != nil && len(c.Listed(core.WithCatalogViewer(ctx, viewer), []core.Title{*next})) == 0 {
 				continue
 			}
 			if !next.Released.IsZero() && next.Released.After(c.Now()) {

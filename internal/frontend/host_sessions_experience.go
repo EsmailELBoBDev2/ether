@@ -242,9 +242,48 @@ func (v Visibility) RowTitle(ctx context.Context, viewer *core.User, title *core
 	return v.Visible(ctx, viewer, title)
 }
 
+// IndexedSeasonPolicy reports whether SQL can represent season visibility
+// with its uniform specials filter, or must allow for library exceptions.
+func (v Visibility) IndexedSeasonPolicy(ctx context.Context) (hideSpecials, exceptions bool) {
+	if policy, ok := v.Policy.(interface {
+		IndexedSeasonPolicy(context.Context) (bool, bool)
+	}); ok {
+		return policy.IndexedSeasonPolicy(ctx)
+	}
+	return false, false
+}
+
+// IndexedSeasonFilter returns the policy for stored child pages. Fallback
+// means visibility must be evaluated on projected children before paging.
+func (v Visibility) IndexedSeasonFilter(ctx context.Context) (*core.IndexedSeasonFilter, bool, error) {
+	if policy, ok := v.Policy.(interface {
+		IndexedSeasonFilter(context.Context) (*core.IndexedSeasonFilter, bool, error)
+	}); ok {
+		return policy.IndexedSeasonFilter(ctx)
+	}
+	hide, fallback := v.IndexedSeasonPolicy(ctx)
+	if hide && !fallback {
+		return &core.IndexedSeasonFilter{}, false, nil
+	}
+	return nil, fallback, nil
+}
+
+// Listed applies presentation rules to a batch independently of availability
+// and playback. The same policy is used on native Plex and shared surfaces.
+func (v Visibility) Listed(ctx context.Context, titles []core.Title) []core.Title {
+	if policy, ok := v.Policy.(interface {
+		FilterListed(context.Context, []core.Title) []core.Title
+	}); ok {
+		return policy.FilterListed(ctx, titles)
+	}
+	return titles
+}
+
 // Available filters discovery evidence, retaining a viewer's open sources.
 // Callers must separately enforce title policy.
 func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []core.Title) []core.Title {
+	ctx = core.WithCatalogViewer(ctx, viewer)
+	titles = v.Listed(ctx, titles)
 	if !core.DiscoveryRulesWaived(ctx) {
 		var allowed func(*core.User, *core.Title) bool
 		if policy, ok := v.Policy.(interface {
@@ -271,11 +310,10 @@ func (v Visibility) Available(ctx context.Context, viewer *core.User, titles []c
 			titles = out
 		}
 	}
-	ctx = core.WithCatalogViewer(ctx, viewer)
 	if v.FilterAvailable == nil {
 		return titles
 	}
-	filtered := v.FilterAvailable(core.WithCatalogViewer(ctx, viewer), titles)
+	filtered := v.FilterAvailable(ctx, titles)
 	if len(filtered) == len(titles) || viewer == nil || v.Sessions == nil {
 		return filtered
 	}
@@ -317,6 +355,7 @@ func (v Visibility) CollectionAllowed(viewer *core.User, c *core.Collection) boo
 // UpcomingItems retains the existing placeholder discovery rules for a page.
 func (v Visibility) UpcomingItems(ctx context.Context, viewer *core.User, items []core.Title, now func() time.Time) []core.Title {
 	ctx = core.WithCatalogViewer(ctx, viewer)
+	items = v.Listed(ctx, items)
 	nowVal := time.Now()
 	if now != nil {
 		nowVal = now()

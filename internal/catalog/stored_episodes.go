@@ -102,7 +102,7 @@ func emptyStoredChildPage(q core.BrowseQuery) core.Page {
 }
 
 func (c *Catalog) storedBrowseUncacheable(f core.Filter) bool {
-	return filterHasViewerState(f) || hasCollectionMembers(f) || c.hasLiveCollectionLabels(f)
+	return filterHasViewerState(f) || hasCollectionMembers(f) || c.hasLiveCollectionLabels(f) || indexedSeasonMembershipUncacheable(f.IndexedSeasons)
 }
 
 func hasCollectionMembers(f core.Filter) bool {
@@ -202,6 +202,13 @@ func splitStoredFilter(f core.Filter, childKind core.KeyKind) (show core.Filter,
 func (c *Catalog) childFilterConds(alias string, f core.Filter, childExclude []core.RatingKey) ([]string, []any) {
 	var conds []string
 	var args []any
+	if f.HideSpecialsInIndex {
+		name := alias + ".season_title"
+		if alias == "s" {
+			name = alias + ".title"
+		}
+		conds = append(conds, alias+".season<>0", "LOWER(TRIM("+name+"))<>'specials'")
+	}
 	if resolution, values := c.playableResolutionSQL(alias, f); resolution != "" {
 		conds = append(conds, resolution)
 		args = append(args, values...)
@@ -417,6 +424,14 @@ func (c *Catalog) storedEpisodesWhere(f core.Filter) (string, []any, error) {
 	cConds, cArgs := c.childFilterConds("e", f, childExclude)
 	conds = append(conds, cConds...)
 	outArgs = append(outArgs, cArgs...)
+	seasonCond, seasonArgs, err := c.indexedSeasonCondition("e", f.IndexedSeasons)
+	if err != nil {
+		return "", nil, err
+	}
+	if seasonCond != "" {
+		conds = append(conds, seasonCond)
+		outArgs = append(outArgs, seasonArgs...)
+	}
 	visibility, visibilityArgs := c.childVisibilityConds(f.ChildVisibility)
 	conds = append(conds, visibility...)
 	outArgs = append(outArgs, visibilityArgs...)
@@ -467,6 +482,14 @@ func (c *Catalog) storedEpisodesProbeWhere(f core.Filter) (string, []any, error)
 	cConds, cArgs := c.childFilterConds("e", f, childExclude)
 	conds = append(conds, cConds...)
 	outArgs = append(outArgs, cArgs...)
+	seasonCond, seasonArgs, err := c.indexedSeasonCondition("e", f.IndexedSeasons)
+	if err != nil {
+		return "", nil, err
+	}
+	if seasonCond != "" {
+		conds = append(conds, seasonCond)
+		outArgs = append(outArgs, seasonArgs...)
+	}
 	visibility, visibilityArgs := c.childVisibilityConds(f.ChildVisibility)
 	showCond := "t.key=e.show_key AND " + where
 	probeArgs := append([]any{}, args...)
@@ -582,7 +605,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	if err != nil {
 		return 0, err
 	}
-	uncacheable := filterHasViewerState(show) || hasCollectionMembers(show)
+	uncacheable := filterHasViewerState(show) || hasCollectionMembers(show) || indexedSeasonMembershipUncacheable(show.IndexedSeasons)
 	ckey := "stored-episodes:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show) + responseexpiry.Partition(ctx)
 	var labelEpoch int64
 	if !uncacheable && c.hasLiveCollectionLabels(show) {
@@ -594,7 +617,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 			ckey += "|labels:" + strconv.FormatInt(epoch, 10)
 		}
 	}
-	restricted := show.ChildVisibility != nil || show.MaxContentRating != "" || show.MinContentRating != "" ||
+	restricted := show.IndexedSeasons != nil || show.ChildVisibility != nil || show.MaxContentRating != "" || show.MinContentRating != "" ||
 		len(show.ContentRatings)+len(show.ExcludeContentRatings) > 0 || labelEpoch != 0
 	if directBrowseEvidence(show) || otherBrowseEvidence(show) {
 		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
@@ -1137,6 +1160,14 @@ func (c *Catalog) storedSeasonsWhere(f core.Filter, probeParent bool) (string, [
 	cConds, cArgs := c.childFilterConds("s", f, childExclude)
 	conds = append(conds, cConds...)
 	outArgs = append(outArgs, cArgs...)
+	seasonCond, seasonArgs, err := c.indexedSeasonCondition("s", f.IndexedSeasons)
+	if err != nil {
+		return "", nil, err
+	}
+	if seasonCond != "" {
+		conds = append(conds, seasonCond)
+		outArgs = append(outArgs, seasonArgs...)
+	}
 	if f.Group != nil {
 		clause, a, err := c.compileBrowseGroup(f.Group, "s", core.KindSeason, core.TypeShow)
 		if err != nil {
@@ -1262,7 +1293,7 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 	switch {
 	case ok && ent.gen == gen && ent.minute == minute:
 		return ent.total, nil
-	case ok && ent.total >= staleCountMin:
+	case ok && ent.total >= staleCountMin && show.IndexedSeasons == nil:
 		if time.Since(ent.counted) >= recountEvery {
 			_ = c.hydrate(ctx, "count:"+ckey, 0, func(ctx context.Context) error {
 				_, err := count(ctx)

@@ -52,6 +52,65 @@ func (s surfaceViewerPolicy) AllowedInContext(ctx context.Context, u *core.User,
 	return s.app.safety.Allowed(u, t)
 }
 
+// IndexedSeasonPolicy reports whether the uniform default can be applied in
+// SQL. Policies with per-show exceptions also need the listing check.
+func (s surfaceViewerPolicy) IndexedSeasonPolicy(ctx context.Context) (hideSpecials, exceptions bool) {
+	sets := s.app.seasonRuleSets(ctx)
+	for _, set := range sets {
+		if set.lib.ID != core.LibraryShows || set.filter.HasSeasonRules() {
+			return false, true
+		}
+		hideSpecials = !set.lib.ShowSpecials
+	}
+	return hideSpecials, false
+}
+
+// IndexedSeasonFilter translates catalogue library membership and season rules
+// into the filter shared by the stored child count and page queries.
+func (s surfaceViewerPolicy) IndexedSeasonFilter(ctx context.Context) (*core.IndexedSeasonFilter, bool, error) {
+	sets := s.app.seasonRuleSets(ctx)
+	if len(sets) == 0 || len(sets) == 1 && sets[0].lib.ShowSpecials && !sets[0].filter.HasSeasonRules() {
+		return nil, false, nil
+	}
+	if s.app.catalog == nil {
+		return nil, true, nil
+	}
+	filter := &core.IndexedSeasonFilter{ShowSpecials: sets[0].lib.ShowSpecials}
+	for _, set := range sets {
+		if !set.filter.HasSeasonRules() && !set.lib.ShowSpecialsSet {
+			continue
+		}
+		lib := set.lib
+		var entry core.IndexedSeasonLibrary
+		if set.filter.HasSeasonRules() {
+			entry.Rules = libraryfilter.SeasonRuleSpecs(lib.Rules)
+		}
+		if lib.ID != core.LibraryShows {
+			// Use the same membership filter as seasonHider's parent probe.
+			member, query, in := libraryProfileFilter(lib, &core.Title{Key: core.ShowKey(1), Type: core.TypeShow}, core.ShowKey(1))
+			if !query && !in {
+				continue
+			}
+			if query {
+				entry.Membership = &member
+			}
+			if lib.ShowSpecialsSet {
+				entry.ShowSpecials = &lib.ShowSpecials
+			}
+		}
+		filter.Libraries = append(filter.Libraries, entry)
+	}
+	supported, err := s.app.catalog.CanIndexSeasonFilter(ctx, filter)
+	if err != nil || !supported {
+		return nil, true, err
+	}
+	return filter, false, nil
+}
+
+func (s surfaceViewerPolicy) FilterListed(ctx context.Context, titles []core.Title) []core.Title {
+	return s.app.withoutHiddenSeasons(ctx, titles)
+}
+
 func (s surfaceViewerPolicy) DiscoveryAllowed(u *core.User, t *core.Title) bool {
 	if s.app == nil || s.app.safety == nil {
 		return t != nil && !t.Adult

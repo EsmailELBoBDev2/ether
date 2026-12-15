@@ -16,6 +16,7 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 		batchOpts.EpisodeOrder = s.episodeOrder()
 	}
 	batch := s.exp().NewEpisodeBatch(batchOpts)
+	vis := frontend.Visibility{Policy: s.policy()}
 	deckOpts := frontend.ContinueDeckOptions{
 		Load: func(ctx context.Context, shows []frontend.RatingKey) (map[frontend.RatingKey][]frontend.Title, map[frontend.RatingKey]frontend.WatchStatus) {
 			if pre, ok := s.catalog().(frontend.StoredTitlePreloader); ok && len(shows) > 1 {
@@ -39,10 +40,15 @@ func (s *Server) continueExperienceForSection(pr *Request, scope Section) fronte
 			return s.showOnDeck(ctx, pr, show, memo)
 		},
 	}
-	if s.episodeOrder() != nil {
-		deckOpts.Order = func(ctx context.Context, show frontend.RatingKey, eps []frontend.Title) ([]frontend.Title, error) {
-			return s.episodeOrder().OrderStoredGrandchildren(ctx, pr.User, show, eps)
+	deckOpts.Order = func(ctx context.Context, show frontend.RatingKey, eps []frontend.Title) ([]frontend.Title, error) {
+		if order := s.episodeOrder(); order != nil {
+			var err error
+			eps, err = order.OrderStoredGrandchildren(ctx, pr.User, show, eps)
+			if err != nil {
+				return nil, err
+			}
 		}
+		return vis.Listed(frontend.WithCatalogViewer(ctx, pr.User), eps), nil
 	}
 	deck := s.exp().NewContinueDeck(deckOpts)
 	opts := frontend.ContinueOptions{ShowOnDeck: deck.Select, PrepareShowOnDeck: deck.Prepare, State: s.state(), Now: s.now, FavoriteShows: s.favoriteShows(),

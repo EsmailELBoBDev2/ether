@@ -206,6 +206,7 @@ type TabFilter struct {
 	Exclude           []CollectionRule   `json:"exclude,omitempty"` // negative conditions (any match hides)
 	Groups            []LibraryExclusion `json:"groups,omitempty"`  // ordered show/hide groups (custom-library style)
 	VisibilityDefault string             `json:"visibilityDefault,omitempty"`
+	ShowSpecials      bool               `json:"showSpecials"`
 }
 
 // UnmarshalJSON accepts either a TabFilter object or a bare []LibraryExclusion
@@ -595,6 +596,8 @@ type Library struct {
 	RulesBroken       bool               `json:"rulesBroken,omitempty"`
 	Rules             []LibraryExclusion `json:"rules,omitempty"`
 	VisibilityDefault string             `json:"visibilityDefault,omitempty"`
+	ShowSpecials      bool               `json:"showSpecials"`
+	ShowSpecialsSet   bool               `json:"-"`
 	// Owner-defined Vela tabs. Empty when TabsCustomized is false, in which
 	// case effective tabs come from the plugin declaration or DefaultCatalogueTabs.
 	Tabs           []LibraryTab `json:"tabs,omitempty"`
@@ -626,6 +629,11 @@ type Library struct {
 // plugin library or a collection library pinned to one plugin content kind).
 func (l Library) IsPluginBacked() bool {
 	return l.Source == LibraryPlugin || (l.Source == LibraryCollection && l.PluginID != "" && l.KindKey != "")
+}
+
+// SupportsSeasonRules reports whether the library holds catalogue TV shows.
+func (l Library) SupportsSeasonRules() bool {
+	return (l.MediaType == "" || l.MediaType == TypeShow) && !l.IsPluginBacked() && l.Source != LibraryLocalFolders
 }
 
 // ContentKind returns the canonical content kind of l ("movie", "show", or

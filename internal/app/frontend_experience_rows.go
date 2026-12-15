@@ -188,7 +188,7 @@ func (a *App) experienceContinueCandidates(ctx context.Context, viewer *core.Use
 	}
 	// Completion drops successors that are no longer visible.
 	complete := make(map[core.RatingKey]core.Title, len(titles))
-	for _, title := range titles {
+	for _, title := range surfaceVis.Listed(core.WithCatalogViewer(ctx, viewer), titles) {
 		complete[title.Key] = title
 	}
 	out := items[:0]
@@ -344,7 +344,7 @@ func (a *App) continueSelector(ctx context.Context, viewer *core.User, libraries
 		}
 		return a.catalog.NextUnwatchedStoredEpisodes(ctx, viewer.ID, keys)
 	}
-	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: nextEpisodes, Visible: visibility.Visible,
+	c := experience.Continue{State: a.state, Now: now, FavoriteShows: a.favoriteShows, GetTitles: getTitles, PrefetchTitles: prefetch, Grandchildren: grandchildren, NextEpisode: a.catalog.NextStoredEpisode, NextEpisodes: nextEpisodes, Visible: visibility.Visible, Listed: visibility.Listed,
 		SameDayUnavailable: func(ctx context.Context, title *core.Title) bool {
 			var source core.AvailabilitySource
 			if a.resolver != nil {

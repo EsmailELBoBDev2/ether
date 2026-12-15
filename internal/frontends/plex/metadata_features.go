@@ -64,10 +64,14 @@ func (s *Server) metadataChildren(ctx context.Context, pr *Request, k frontend.R
 		if items, handled, err := s.ownedChildren(ctx, pr, k, false); handled {
 			return items, err
 		}
+		var items []frontend.Title
+		var err error
 		if s.episodeOrder() != nil {
-			return s.episodeOrder().Children(ctx, pr.User, k)
+			items, err = s.episodeOrder().Children(ctx, pr.User, k)
+		} else {
+			items, err = s.catalog().Children(ctx, k)
 		}
-		return s.catalog().Children(ctx, k)
+		return (frontend.Visibility{Policy: s.policy()}).Listed(frontend.WithCatalogViewer(ctx, pr.User), items), err
 	}
 	if !reqmemo.Active(ctx) {
 		return load()
@@ -123,12 +127,14 @@ func (s *Server) metadataGrandchildrenScoped(ctx context.Context, pr *Request, k
 		if items, handled, err := s.ownedChildren(ctx, pr, k, true); handled {
 			return grandchildResult{items: items, owned: true}, err
 		}
+		var items []frontend.Title
+		var err error
 		if s.episodeOrder() != nil {
-			items, err := s.episodeOrder().Grandchildren(ctx, pr.User, k)
-			return grandchildResult{items: items}, err
+			items, err = s.episodeOrder().Grandchildren(ctx, pr.User, k)
+		} else {
+			items, err = s.catalog().Grandchildren(ctx, k)
 		}
-		items, err := s.catalog().Grandchildren(ctx, k)
-		return grandchildResult{items: items}, err
+		return grandchildResult{items: (frontend.Visibility{Policy: s.policy()}).Listed(frontend.WithCatalogViewer(ctx, pr.User), items)}, err
 	}
 	if !reqmemo.Active(ctx) {
 		res, err := load()

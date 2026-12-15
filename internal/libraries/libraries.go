@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,6 +23,9 @@ import (
 )
 
 func init() {
+	const specials = `ALTER TABLE libraries ADD COLUMN show_specials INTEGER;`
+	store.Register("libraries", 19, specials)
+	store.RegisterDialect("libraries", 19, store.Postgres, specials)
 	const metadataSource = `ALTER TABLE libraries ADD COLUMN metadata_source TEXT NOT NULL DEFAULT '';`
 	store.Register("libraries", 16, metadataSource)
 	store.Register("libraries", 17, `
@@ -227,7 +232,11 @@ type Service struct {
 	gen                    atomic.Uint64
 	onChange               atomic.Pointer[func()]
 	snap                   atomic.Pointer[snapshot]
+	showSpecialsDefault    bool
 }
+
+// ShowSpecialsDefault is the effective setting before a library choice.
+func (s *Service) ShowSpecialsDefault() bool { return s.showSpecialsDefault }
 
 // New seeds the initial catalogue libraries once per database and returns
 // the service. db must already be migrated (store.Migrate), which is
@@ -242,7 +251,12 @@ func New(ctx context.Context, db *sql.DB, o Options) (*Service, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	s := &Service{compileCataloguePolicy: o.CompileCataloguePolicy, compilePluginPolicy: o.CompilePluginPolicy, db: db, log: o.Logger.With("component", "libraries"), now: o.Now}
+	// A saved library choice takes priority over the environment default.
+	showSpecials := true
+	if value, err := strconv.ParseBool(os.Getenv("ETHER_SHOW_SPECIALS")); err == nil {
+		showSpecials = value
+	}
+	s := &Service{showSpecialsDefault: showSpecials, compileCataloguePolicy: o.CompileCataloguePolicy, compilePluginPolicy: o.CompilePluginPolicy, db: db, log: o.Logger.With("component", "libraries"), now: o.Now}
 	if err := s.seedBuiltins(ctx); err != nil {
 		return nil, fmt.Errorf("libraries: seed builtins: %w", err)
 	}

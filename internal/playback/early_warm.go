@@ -3,6 +3,7 @@ package playback
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,10 +19,13 @@ import (
 // the source and ran the native probe only after the verdict, reading the
 // container headers and the Matroska tail cold. While a Play's own health
 // check samples, the warm-up below opens the planned file on the background
-// lane and runs the same native probe over it, which pulls exactly the bytes
-// that probe reads into the engine's hot buffer and segment cache. Nothing
-// it produces is used directly: the normal open and probe run unchanged
-// after the verdict and find warm bytes. A failed verdict cancels it.
+// lane, runs the same native probe over it (pulling those bytes into the
+// engine's hot buffer and segment cache), and then warms the container
+// keyframe index (MKV Cues / MP4 moov) and opening encoder input bytes in
+// parallel. The normal open and probe run unchanged after the verdict and
+// find warm bytes; if the early keyframe index already finished for the same
+// file, probeGenerationFile adopts it directly so StartHLS never waits on a
+// cold tail scan. A failed verdict cancels it.
 const (
 	// earlyWarmLimit bounds one warm-up's reads.
 	earlyWarmLimit = 15 * time.Second
@@ -30,7 +34,7 @@ const (
 	earlyWarmConcurrent = 2
 	earlyWarmTotal      = 6
 	// Match the normal FFmpeg input probe's byte budget. Only one candidate
-	// per Vela Play can pull these extra bytes before its verdict.
+	// per interactive Play can pull these extra bytes before its verdict.
 	earlyOpeningBytes = 5_000_000
 )
 
@@ -40,12 +44,28 @@ const (
 	earlyVerdictFailed
 )
 
+// shouldWarmOpening reports whether an initial selection may prefetch the
+// opening bytes of one UHD Matroska candidate before its health verdict.
+func shouldWarmOpening(ctx context.Context, caps core.ClientCaps) bool {
+	return !caps.Download && !caps.OriginalDownload && caps.BroadcastBitrateKbps == 0 && core.ExplicitPlay(ctx) && !core.DiscNavigation(ctx)
+}
+
+func indexableContainer(container string) bool {
+	switch container {
+	case "mkv", "matroska", "webm", "mp4", "mov":
+		return true
+	default:
+		return false
+	}
+}
+
 type earlyWarm struct {
 	ref       string // logredact fingerprint of the release ID
 	hooked    time.Time
 	planAfter time.Duration
 	cancel    context.CancelFunc
 	done      chan struct{}
+	indexDone chan struct{}
 
 	probeStarted atomic.Int64 // unix nanoseconds; 0 until the probe starts
 
@@ -53,6 +73,12 @@ type earlyWarm struct {
 	openDur, probeDur time.Duration
 	ok                bool
 	skipped           bool // the shared probe cache already knows this release
+
+	// Written by the early index task before indexDone closes.
+	size         int64
+	name         string
+	points       []IndexPoint
+	pointsSource core.KeyframeIndexSource
 
 	// Guarded by earlyWarms.mu.
 	verdict int
@@ -120,7 +146,14 @@ func (w *earlyWarms) planReady(releaseID string, nzb []byte, planAfter time.Dura
 	w.m.wg.Add(1)
 	w.m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(w.ctx, earlyWarmLimit)
-	ew := &earlyWarm{ref: logredact.Fingerprint(releaseID), hooked: time.Now(), planAfter: planAfter, cancel: cancel, done: make(chan struct{})}
+	ew := &earlyWarm{
+		ref:       logredact.Fingerprint(releaseID),
+		hooked:    time.Now(),
+		planAfter: planAfter,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+		indexDone: make(chan struct{}),
+	}
 	w.byID[releaseID] = ew
 	w.active++
 	w.started++
@@ -139,6 +172,9 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		w.mu.Unlock()
 	}()
 	defer ew.cancel()
+	var indexOnce sync.Once
+	closeIndex := func() { indexOnce.Do(func() { close(ew.indexDone) }) }
+	defer closeIndex()
 	log := w.m.log
 	ctx = core.WithReadOrigin(core.WithPlaybackProbe(ctx), "playback.early_probe", "container facts before the health verdict")
 	log.Info("early source warm started", "release_ref", ew.ref,
@@ -165,9 +201,49 @@ func (w *earlyWarms) run(ctx context.Context, ew *earlyWarm, releaseID string, n
 		"since_plan_ms", time.Since(ew.hooked).Milliseconds(), "verdict", earlyVerdictName(verdict),
 		"outcome", logredact.ErrorKind(err))
 	close(ew.done)
-	if ew.ok {
+	var postWG sync.WaitGroup
+	if ew.ok && info != nil && !info.Estimated && src != nil && src.Size() > 0 && ctx.Err() == nil {
+		postWG.Add(1)
+		go func() {
+			defer postWG.Done()
+			defer closeIndex()
+			w.warmIndex(ctx, ew, src, info)
+		}()
 		w.prefetchOpening(ctx, ew, src, info)
+	} else {
+		closeIndex()
 	}
+	postWG.Wait()
+}
+
+func (w *earlyWarms) warmIndex(ctx context.Context, ew *earlyWarm, src core.MediaSource, info *core.MediaInfo) {
+	if ctx.Err() != nil || info == nil || info.Estimated || len(info.Keyframes) > 0 || src == nil || src.Size() <= 0 {
+		return
+	}
+	container := info.Container
+	if container == "" {
+		container = containerFromName(src.Name())
+	}
+	if !indexableContainer(container) {
+		return
+	}
+	w.mu.Lock()
+	rejected := w.closed || ew.verdict == earlyVerdictFailed
+	w.mu.Unlock()
+	if rejected {
+		return
+	}
+	ictx := core.WithReadOrigin(ctx, "playback.early_index", "container keyframes before the health verdict")
+	start := time.Now()
+	pts, ptsSrc, err := containerIndexWithSourceErr(ictx, earlyProbeSource{src}, src.Size())
+	if err == nil && len(pts) > 0 {
+		ew.size = src.Size()
+		ew.name = src.Name()
+		ew.points = pts
+		ew.pointsSource = ptsSrc
+	}
+	w.m.log.Debug("early container keyframe index", "release_ref", ew.ref, "keyframes", len(pts),
+		"source", ptsSrc, "elapsed_ms", time.Since(start).Milliseconds(), "outcome", logredact.ErrorKind(err))
 }
 
 func (w *earlyWarms) prefetchOpening(ctx context.Context, ew *earlyWarm, src core.MediaSource, info *core.MediaInfo) {
@@ -250,6 +326,30 @@ func (w *earlyWarms) lookup(releaseID string) *earlyWarm {
 		ew.used = true
 	}
 	return ew
+}
+
+// indexPoints returns the container keyframe index captured by the early
+// warm-up for releaseID when it has already finished for the same file. It
+// never blocks and does not mark the warm-up used.
+func (w *earlyWarms) indexPoints(releaseID string, size int64, name string) ([]IndexPoint, core.KeyframeIndexSource) {
+	if w == nil || releaseID == "" || size <= 0 {
+		return nil, ""
+	}
+	w.mu.Lock()
+	ew := w.byID[releaseID]
+	w.mu.Unlock()
+	if ew == nil || ew.indexDone == nil {
+		return nil, ""
+	}
+	select {
+	case <-ew.indexDone:
+	default:
+		return nil, ""
+	}
+	if ew.size != size || len(ew.points) == 0 || (ew.name != "" && name != "" && ew.name != name) {
+		return nil, ""
+	}
+	return slices.Clone(ew.points), ew.pointsSource
 }
 
 // close cancels every warm-up of the selection. It does not wait for them:

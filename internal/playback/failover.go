@@ -196,7 +196,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
 	// Health checks of this selection warm the open and probe of a release
 	// whose plan is ready while its sample still runs (early_warm.go).
-	warmOpening := s.caps.Protocol == "vela" && core.ExplicitPlay(ctx) && !core.DiscNavigation(ctx)
+	warmOpening := shouldWarmOpening(ctx, s.caps)
 	ctx, warms := m.withEarlyWarms(ctx, warmOpening)
 	defer warms.close()
 	original := m.titleOriginalLanguage(s.title)
@@ -2244,6 +2244,12 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	} else if len(mi.Keyframes) > 0 {
 		points = indexPointsOf(mi.Keyframes)
 		pointsSource = mi.KeyframesSource
+	}
+	if fileRetry == 0 && len(points) == 0 && !mi.Estimated && mi.Duration > 0 {
+		if earlyPoints, earlySource := earlyWarmsFrom(ctx).indexPoints(res.Release.ID, src.Size(), src.Name()); len(earlyPoints) > 0 {
+			points = earlyPoints
+			pointsSource = earlySource
+		}
 	}
 	mi.Keyframes = keyframesOf(points)
 	if len(mi.Keyframes) > 0 {

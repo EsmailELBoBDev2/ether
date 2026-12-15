@@ -44,7 +44,8 @@ func (c *Catalog) trackBrowseGate(ctx context.Context, f core.Filter, now int64)
 	var bind []any
 	switch {
 	case f.Type == core.TypeMovie || f.ShowGateCutoff == 0:
-		recent, bind = "t.type='movie' AND t.released_ts>?", []any{f.MovieGateCutoff}
+		recent = "t.type='movie' AND t.released_ts>? AND t.key IN (SELECT rating_key FROM availability_gate WHERE closed=0)"
+		bind = []any{f.MovieGateCutoff}
 	case f.Type == core.TypeShow || f.MovieGateCutoff == 0:
 		recent, bind = "t.type='show' AND t.released_ts>?", []any{f.ShowGateCutoff}
 	default:

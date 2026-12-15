@@ -129,7 +129,8 @@ func (c *browseCache) wrap(next http.Handler, host frontend.Host, warm func(*htt
 		}
 		until, err := expiry.Resolve(ctx)
 		checks := expiry.Checks()
-		if err == nil && responseexpiry.Valid(until, host.BrowseClock()) && checks.Valid(ctx) {
+		if err == nil && responseexpiry.Valid(until, host.BrowseClock()) && checks.Valid(ctx) &&
+			host.PageFreshness().Availability == availability {
 			c.put(key, cachedBody{code: cap.code, ctype: cap.Header().Get("Content-Type"), body: append([]byte(nil), cap.buf.Bytes()...), at: time.Now(), until: until, checks: checks, warm: warmed,
 				availability: availability, availabilityScoped: expiry.TracksAvailability() && expiry.AvailabilityScoped()})
 		}

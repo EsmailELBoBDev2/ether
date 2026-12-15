@@ -109,10 +109,20 @@ func (s *Service) PublishedVisibilityGeneration() uint64 {
 		return s.VisibilityGeneration()
 	}
 	s.visibilityMu.Lock()
-	defer s.visibilityMu.Unlock()
-	// During seeding, indexed reads can still use provisional observations.
+	pending := false
 	for _, seed := range s.gateSeeds {
 		if !seed.complete {
+			pending = true
+			break
+		}
+	}
+	s.visibilityMu.Unlock()
+	// During seeding, indexed reads can still use provisional observations.
+	if pending {
+		policy := s.currentGatePolicy()
+		s.visibilityMu.Lock()
+		defer s.visibilityMu.Unlock()
+		if seed, ok := s.gateSeeds[policy]; ok && !seed.complete {
 			return s.visibilityRevision<<1 | 1
 		}
 	}

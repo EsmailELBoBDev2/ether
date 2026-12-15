@@ -181,6 +181,8 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 		var otherRefs []core.NeutralEntryRef
 		var otherIndexes []int
 		var discoveryTitles []core.Title
+		var scopedTitles []core.Title
+		scoped := vis.PrepareTitleScope != nil && frontend.LibraryRestricted(viewer)
 		for i, ref := range part {
 			if ref.Kind != string(frontend.RowEntryTitle) {
 				otherRefs = append(otherRefs, ref)
@@ -206,7 +208,9 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 				}
 				t = *resolved
 			}
-			if !vis.Playable(ctx, viewer, &t) {
+			if scoped {
+				scopedTitles = append(scopedTitles, t)
+			} else if !vis.Playable(ctx, viewer, &t) {
 				return nil, core.ErrNotFound
 			}
 			if !ref.Watchlist {
@@ -215,7 +219,16 @@ func RowViewHydrateEntries(ctx context.Context, viewer *core.User, refs []core.N
 			copy := t
 			out[i] = frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: &copy}
 		}
-		if len(discoveryTitles) > 0 && len(vis.Available(ctx, viewer, discoveryTitles)) != len(discoveryTitles) {
+		admissionCtx := ctx
+		if len(scopedTitles) > 0 {
+			admissionCtx = vis.PrepareTitleScope(ctx, viewer, scopedTitles)
+			for i := range scopedTitles {
+				if !vis.Playable(admissionCtx, viewer, &scopedTitles[i]) {
+					return nil, core.ErrNotFound
+				}
+			}
+		}
+		if len(discoveryTitles) > 0 && len(vis.Available(admissionCtx, viewer, discoveryTitles)) != len(discoveryTitles) {
 			return nil, core.ErrNotFound
 		}
 		if len(otherRefs) > 0 {

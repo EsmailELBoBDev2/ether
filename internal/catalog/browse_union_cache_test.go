@@ -98,7 +98,7 @@ func TestTitleUnionRetriesIncompleteThirdWindow(t *testing.T) {
 	check(q, 8600, 0)
 }
 
-func TestTitleUnionEvidenceExpiryUsesItsScope(t *testing.T) {
+func TestTitleUnionEvidenceRefreshUsesItsScope(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -115,39 +115,66 @@ func TestTitleUnionEvidenceExpiryUsesItsScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for id, lag := range []time.Duration{time.Second, time.Minute} {
-		key := core.MovieKey(int64(id + 1))
+	first, second := core.MovieKey(1), core.MovieKey(2)
+	for _, key := range []core.RatingKey{first, second} {
 		if err := c.UpsertTitle(ctx, core.Title{Key: key, Type: core.TypeMovie, Title: "Film", Released: now.Add(-time.Hour)}, true); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_release_evidence(rating_key,release_id,source_id,policy,verified_until)
-			VALUES(?,'release','source','',?)`, key, now.Add(lag).Unix()); err != nil {
+	}
+	observation := core.Release{ID: "release"}
+	write := func(key core.RatingKey, until time.Time) {
+		t.Helper()
+		if err := c.RecordConsoleReleaseEvidence(ctx, key, observation, "source", "", until.Unix(), 0, -1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check := func(playable string, total int, want time.Time) {
+	read := func(playable string, keys []core.RatingKey, total int) responseexpiry.Checks {
 		t.Helper()
 		request, expiry := responseexpiry.Track(ctx, func(context.Context) (time.Time, error) {
 			t.Error("scoped title union used global expiry")
 			return time.Time{}, nil
 		})
-		f := core.Filter{Type: core.TypeMovie, IncludeKeys: []core.RatingKey{core.MovieKey(2)}, Playable: playable}
+		f := core.Filter{Type: core.TypeMovie, IncludeKeys: keys, Playable: playable}
 		page, err := c.BrowseCachedTitleUnion(request, core.BrowseQuery{Sort: core.SortTitle, Limit: 10}, []core.Filter{f})
 		if err != nil || page.Total != total {
 			t.Fatalf("Playable=%q: total %d, want %d, err %v", playable, page.Total, total, err)
 		}
 		until, err := expiry.Resolve(request)
-		if err != nil || !until.Equal(want) {
-			t.Fatalf("Playable=%q: expiry %s, want %s, err %v", playable, until, want, err)
+		if err != nil || !until.IsZero() {
+			t.Fatalf("Playable=%q: unexpected fixed deadline %s, err %v", playable, until, err)
+		}
+		return expiry.Checks()
+	}
+	knownUntil := now.Add(time.Minute)
+	write(first, knownUntil)
+	content := c.ContentGeneration()
+	all := read("yes", nil, 1)
+	movies := read("yes", []core.RatingKey{first}, 1)
+	clips := read("yes", []core.RatingKey{second}, 0)
+	unknown := read("unknown", []core.RatingKey{second}, 1)
+	unfiltered := read("", nil, 2)
+	for i := 0; i < 8; i++ {
+		now = now.Add(10 * time.Second)
+		write(first, now.Add(time.Minute))
+		for _, checks := range []responseexpiry.Checks{all, movies, clips, unknown, unfiltered} {
+			if !checks.Valid(ctx) || c.ContentGeneration() != content {
+				t.Fatalf("refresh %d invalidated a page", i)
+			}
 		}
 	}
-	release := now.Add(time.Minute)
-	check("", 1, time.Time{})
-	check("yes", 1, release)
-	check("unknown", 0, release)
-	now = release
-	check("yes", 0, time.Time{})
-	check("unknown", 1, time.Time{})
+	expires := now.Add(5 * time.Second)
+	write(second, expires)
+	if all.Valid(ctx) || clips.Valid(ctx) || unknown.Valid(ctx) || !movies.Valid(ctx) || !unfiltered.Valid(ctx) {
+		t.Fatal("admission invalidated the wrong scopes")
+	}
+	read("yes", nil, 2)
+	visible := read("yes", []core.RatingKey{second}, 1)
+	now = expires
+	if visible.Valid(ctx) || !movies.Valid(ctx) {
+		t.Fatal("expiry invalidated the wrong scopes")
+	}
+	read("yes", []core.RatingKey{second}, 0)
+	read("unknown", []core.RatingKey{second}, 1)
 }
 
 func TestTitleUnionCacheExpiresAtRelease(t *testing.T) {

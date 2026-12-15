@@ -21,6 +21,15 @@ import (
 )
 
 func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
+	testItemsWireCache(t, false)
+}
+
+func TestItemsWireCacheKeepsUnchangedEvidence(t *testing.T) {
+	testItemsWireCache(t, true)
+}
+
+func testItemsWireCache(t *testing.T, evidence bool) {
+	t.Helper()
 	for _, protocol := range []struct {
 		name  string
 		mount func(context.Context, frontend.Host) (frontend.Instance, error)
@@ -53,16 +62,28 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 				}
 				for n, at := range []time.Time{now.Add(-time.Hour), release} {
 					id := int64(n + 1)
+					if evidence {
+						at = now.Add(-time.Hour)
+					}
 					if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,tmdb_id,title,sort_title,browsable,released_ts)
 						VALUES(?,'movie',?,'Film','film',1,?)`, core.MovieKey(id), id, at.Unix()); err != nil {
 						t.Fatal(err)
 					}
 				}
+				record := func(id int64) {
+					t.Helper()
+					if err := c.RecordConsoleReleaseEvidence(ctx, core.MovieKey(id), core.Release{ID: "release"}, "fixture", "", now.Add(time.Minute).Unix(), 0, -1); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if evidence {
+					record(1)
+				}
 				reads := 0
 				fallbackReads := 0
 				host := frontend.Host{
 					Now:           func() time.Time { return now },
-					PageFreshness: func() frontend.PageFreshness { return frontend.PageFreshness{Catalog: c.WriteGeneration()} },
+					PageFreshness: func() frontend.PageFreshness { return frontend.PageFreshness{Catalog: c.ContentGeneration()} },
 					Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
 						return &frontend.Viewer{ID: 1, IsOwner: true}, nil
 					}},
@@ -74,6 +95,9 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 							reads++
 							ctx = core.WithCatalogViewer(ctx, viewer)
 							query := core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie}, Sort: core.SortTitle, Limit: q.Limit}
+							if evidence {
+								query.Filter.Playable = "yes"
+							}
 							if scoped {
 								return c.Browse(ctx, query)
 							}
@@ -84,6 +108,9 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 				unrelated := now.Add(time.Second)
 				host.BrowseBoundary = func(ctx context.Context, now time.Time) (time.Time, error) {
 					fallbackReads++
+					if evidence {
+						return time.Time{}, nil
+					}
 					if scoped {
 						return c.NextBrowseBoundary(ctx, now, config.Availability{}, false)
 					}
@@ -119,9 +146,18 @@ func TestItemsWireCacheExpiresAtRelease(t *testing.T) {
 					}
 				}
 				check(1, 1)
-				now = release.Add(-time.Second)
-				check(1, 1)
-				now = release
+				if evidence {
+					for i := 0; i < 8; i++ {
+						now = now.Add(10 * time.Second)
+						record(1)
+						check(1, 1)
+					}
+					record(2)
+				} else {
+					now = release.Add(-time.Second)
+					check(1, 1)
+					now = release
+				}
 				check(2, 2)
 				check(2, 2)
 				wantFallbackReads := 0

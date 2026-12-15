@@ -345,9 +345,6 @@ func (e *bootstrapEntry) bytes() int {
 }
 
 func sameBootstrapAccess(a, b frontend.PageFreshness) bool {
-	if a.Availability != b.Availability {
-		return false
-	}
 	a.Layout, b.Layout = 0, 0
 	return a == b
 }

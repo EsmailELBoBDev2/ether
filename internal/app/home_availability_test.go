@@ -165,6 +165,17 @@ func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
 			t.Fatalf("draft lookback did not include the older movie in order: %+v", body.Rows)
 		}
 	})
+	renewKnown := func(t *testing.T) {
+		t.Helper()
+		for i := 0; i < 8; i++ {
+			if _, err := a.db.ExecContext(ctx, "UPDATE availability_releases SET verified_at=? WHERE rating_key=?", now.Unix()+int64(i), movie.Key); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.catalog.RecordConsoleReleaseEvidence(ctx, movie.Key, core.Release{ID: movie.Key.String()}, "fixture", stamp, now.Add(time.Hour).Unix()+int64(i), 0, -1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	t.Run("Vela", func(t *testing.T) {
 		handler := mount("vela", vela.Frontend{DB: a.db, ReplayKey: make([]byte, 32)})
 		var body struct{ Rows []wireRow }
@@ -177,6 +188,11 @@ func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
 			}
 		}
 		check(names, items)
+
+		renewKnown(t)
+		if renewed := read(handler, "/vela/v0/bootstrap", &body); renewed == "" || renewed != etag {
+			t.Fatalf("unchanged evidence changed the bootstrap ETag: %q -> %q", etag, renewed)
+		}
 
 		verify(t, newMovie, now.Unix())
 		t.Cleanup(func() {
@@ -265,6 +281,39 @@ func TestNewlyAvailableHomeRowsAcrossProtocols(t *testing.T) {
 			check(names, items)
 		})
 	}
+	t.Run("Plex publishes a newly ready movie on the next hubs read", func(t *testing.T) {
+		readMovieShelf := func() []string {
+			var body struct{ MediaContainer struct{ Hub []wireRow } }
+			read(a.Handler(), "/hubs", &body)
+			for _, row := range body.MediaContainer.Hub {
+				if row.Title == want[1] {
+					var titles []string
+					for _, item := range row.Metadata {
+						titles = append(titles, item.Title)
+					}
+					return titles
+				}
+			}
+			return nil
+		}
+		if titles := readMovieShelf(); !slices.Equal(titles, []string{movie.Title}) {
+			t.Fatalf("initial shelf: %v", titles)
+		}
+		renewKnown(t)
+		if titles := readMovieShelf(); !slices.Equal(titles, []string{movie.Title}) {
+			t.Fatalf("renewed shelf: %v", titles)
+		}
+		verify(t, newMovie, now.Unix())
+		t.Cleanup(func() {
+			if _, err := a.db.ExecContext(ctx, "DELETE FROM availability_releases WHERE rating_key=?", newMovie.Key); err != nil {
+				t.Error(err)
+			}
+		})
+		if titles := readMovieShelf(); !slices.Equal(titles, []string{newMovie.Title, movie.Title}) {
+			t.Fatalf("shelf after admission: %v", titles)
+		}
+	})
+
 	t.Run("Edited collection changes Plex membership", func(t *testing.T) {
 		id := page.Rows[1].Source.CollectionID
 		if id == "" {

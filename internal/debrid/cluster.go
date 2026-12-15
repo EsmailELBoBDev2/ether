@@ -636,11 +636,17 @@ RETURNING claimed_by, torrent_id`,
 	if err != nil {
 		return "", false, false, err
 	}
-	if provision || claimed >= cutoff && strings.HasPrefix(holder, "reconcile/") {
+	if tid == "" && cached == 0 && at > 0 && now.Sub(time.Unix(at, 0)) < s.opts.UncachedTTL {
+		return "", false, true, nil
+	}
+	if claimed >= cutoff && strings.HasPrefix(holder, "reconcile/") {
 		return "", false, false, errKeepUnconfirmed
 	}
-	recentUncached = cached == 0 && at > 0 && now.Sub(time.Unix(at, 0)) < s.opts.UncachedTTL && tid == ""
-	return tid, false, recentUncached, nil
+	if provision {
+		// An existing ID does not settle an active stream or transfer claim.
+		return "", false, false, nil
+	}
+	return tid, false, false, nil
 }
 
 // A pending download may have an ID and an unresolved dispatch at the

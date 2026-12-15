@@ -220,3 +220,67 @@ func TestKeepSentClaim(t *testing.T) {
 		t.Fatal("second dispatch", err)
 	}
 }
+
+func TestKeepProvisionUncached(t *testing.T) {
+	f := newLifecycle(t, "premiumize", "ready")
+	a, _ := f.nodes(true)
+	if _, err := a.db.Exec(`INSERT INTO debrid_torrents (provider_id,info_hash,torrent_id,cached,checked_at) VALUES ('account',?,'',0,?)`, testHash, f.clock.now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.run(core.WithKeepAdd(t.Context()), a); !errors.Is(err, core.ErrNotCached) {
+		t.Fatalf("recent negative answer: %v", err)
+	}
+}
+
+func TestKeepProvisionYields(t *testing.T) {
+	f := newLifecycle(t, "debridge", "ready")
+	a, b := f.nodes(true)
+	_, release, err := a.claimAdd(core.WithExplicitPlay(t.Context()), a.active()[0], testHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := f.run(core.WithKeepAdd(t.Context()), b); !errors.Is(err, core.ErrBudgetExhausted) {
+		t.Fatalf("contended Play claim: %v", err)
+	}
+}
+
+func TestPlayProvisionPolls(t *testing.T) {
+	f := newLifecycle(t, "premiumize", "ready")
+	a, b := f.nodes(true)
+	play := core.WithExplicitPlay(t.Context())
+	_, release, err := a.claimAdd(play, a.active()[0], testHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another Play took over between claimReuse seeing Keep and trying
+	// the claim. An existing ID alone cannot bypass that owner.
+	if _, err := a.db.Exec(`UPDATE debrid_torrents SET torrent_id='item' WHERE info_hash=?`, testHash); err != nil {
+		t.Fatal(err)
+	}
+	e := b.active()[0]
+	g := &keepGuard{db: b.db, provider: e.config().ID, hash: testHash, provision: true}
+	ctx := context.WithValue(play, keepGuardKey{}, g)
+	// Finish the winner when the waiting Play retakes its slot.
+	e.sem.resize(2)
+	if !e.sem.tryAcquire(0) || !e.sem.tryAcquire(0) {
+		t.Fatal("could not occupy both slots")
+	}
+	e.sem.resize(1)
+	polled := false
+	e.sem.onSaturated = func(_, _, _ int) {
+		polled = true
+		release()
+		e.release()
+	}
+	drop, err := b.claimReuse(ctx, e, testHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop()
+	defer e.release()
+	_, _, _, id := b.knownForDetail(ctx, g.provider, testHash)
+	if !polled || id != "item" {
+		t.Fatalf("Play did not reuse the winner: polled=%t id=%q", polled, id)
+	}
+}

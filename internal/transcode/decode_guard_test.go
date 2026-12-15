@@ -181,6 +181,7 @@ func TestGuardDecodeAMDVCN3UHDMain10VOD(t *testing.T) {
 		{
 			name: "live VAAPI opening with MalformedHEVC and LiveKeyframeOpening keeps hardware decode",
 			mutate: func(s *runSpec) {
+				s.Start = 0
 				s.LiveInput = true
 				s.LiveKeyframeOpening = true
 				s.Info.Container = "mpegts"
@@ -191,6 +192,7 @@ func TestGuardDecodeAMDVCN3UHDMain10VOD(t *testing.T) {
 		{
 			name: "live VAAPI opening with MalformedHEVC and LiveKeyframeInput keeps hardware decode",
 			mutate: func(s *runSpec) {
+				s.Start = 0
 				s.LiveInput = true
 				s.LiveKeyframeInput = true
 				s.Info.Video().MalformedHEVC = true

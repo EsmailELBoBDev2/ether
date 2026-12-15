@@ -790,12 +790,12 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 		more = false
 	}
 	if more {
-		hasMore := false
-		if page.TotalExact && page.Total >= 0 {
-			hasMore = c.Offset+len(page.Items) < page.Total
-		} else {
-			// Ask for one next item only after the page establishes its keyset end.
-			// This preserves neutral paging caches and avoids counts or hydration walks.
+		exact := page.TotalExact && page.Total >= 0
+		hasMore := exact && nextOffset < page.Total
+		deepSeek := !personal && nextOffset > offsetLimit
+		if !exact || (hasMore && deepSeek) {
+			// A total can prove there are more items without proving that
+			// the indexed reader can continue from this boundary.
 			nextQuery := q
 			nextQuery.Offset = nextOffset
 			if personal {
@@ -807,6 +807,9 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 			nextQuery.Limit = 1
 			nextQuery.CheapTotal = false
 			more, e := i.host.Experience.LibraryItems(r.Context(), v, requestDevice(r), id, nextQuery)
+			if deepSeek && (errors.Is(e, frontend.ErrSeekUnavailable) || errors.Is(e, frontend.ErrNotAvailable)) {
+				more, e = frontend.Page{}, nil
+			}
 			if seekable && errors.Is(e, frontend.ErrSeekUnavailable) {
 				fail(w, frontend.ErrLiveGuideStale, r)
 				return
@@ -824,6 +827,7 @@ func (i *instance) libraryItems(w http.ResponseWriter, r *http.Request) {
 			hasMore = len(more.Items) > 0
 		}
 		if hasMore {
+			c.After, c.PersonalAfter = 0, 0
 			if personal {
 				c.PersonalAfter = lastKey
 			} else if seekable {

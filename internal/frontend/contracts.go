@@ -560,6 +560,8 @@ func MatchesPluginMBType(requested, projected string) bool {
 }
 
 type ItemQuery struct {
+	// SeekOnly requires an indexed boundary for a deep ordinal page.
+	SeekOnly bool `json:"-"`
 	// SplitAudioChapters exposes declared time ranges as playable child items.
 	SplitAudioChapters bool
 	// IndexedOnly refuses catalogue-wide fallback walks.

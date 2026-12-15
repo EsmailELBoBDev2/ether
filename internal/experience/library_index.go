@@ -59,6 +59,9 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, true, nil
 	}
 	bq := core.BrowseQuery{Filter: filter, Sort: q.Sort, Desc: q.Desc, Offset: max(q.Offset, 0), Limit: q.Limit, NoTotal: q.NoTotal, CheapTotal: q.CheapTotal}
+	if bq.Sort == "" && q.MediaBrowserTypes {
+		bq.Sort, bq.Desc = core.SortPopularity, true
+	}
 	// Stremio catalogue cards without extra filters use title fields and
 	// artwork. Hydrate only what the active visibility policies need.
 	bq.ListPolicyFacts = s.d.Protocol == "stremio" && plainItemFilter(q.Filter)
@@ -67,13 +70,16 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 		bq.SortLastViewed = true
 		bq.SortViewerID = v.ID
 	}
-	countWatched := !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
+	countWatched := !q.SeekOnly && !q.Resumable && q.Watched != nil && (!q.NoTotal || q.CheapTotal) && s.d.CountWatched != nil
 	if countWatched {
 		// A state predicate is not a cacheable count: counting it scanned
 		// the whole type on every page. The total comes from the viewer's
 		// watch rows instead (and the type's cached/tallied count for unplayed).
 		bq.NoTotal = true
 		bq.CheapTotal = false
+	}
+	if q.SeekOnly && core.TallyOnlyFacetReads(ctx) {
+		return core.Page{}, false, core.ErrLibraryPageUnavailable
 	}
 	var page core.Page
 	if core.TallyOnlyFacetReads(ctx) {
@@ -85,7 +91,7 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 			page.Total += q.Offset
 		}
 	} else {
-		page, err = s.browsePageEnd(ctx, v, bq)
+		page, err = s.browsePageEnd(ctx, v, bq, q.SeekOnly)
 	}
 	if err != nil {
 		return core.Page{}, false, err
@@ -116,7 +122,7 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 // OFFSET re-reads every row before the page, so page n cost n pages. The
 // remembered end is the last title of the previous page; the catalogue
 // seeks past it in the sort order.
-func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.BrowseQuery) (core.Page, error) {
+func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.BrowseQuery, seekOnly bool) (core.Page, error) {
 	var key string
 	if s.cursors != nil && q.Limit > 0 && core.BrowseSeekable(q) {
 		cf := q.Filter
@@ -127,8 +133,14 @@ func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.Browse
 		if after, ok := s.cursors.get(key + strconv.Itoa(q.Offset)); ok && q.Offset > 0 {
 			seek := q
 			seek.AfterKey, seek.Offset = after, 0
+			if seekOnly && !q.NoTotal {
+				seek.NoTotal, seek.CheapTotal, seek.TalliedTotalOnly = true, true, true
+			}
 			page, err := s.d.Browse(ctx, seek)
 			if err == nil {
+				if seekOnly && !q.NoTotal && !page.TotalExact {
+					return core.Page{}, core.ErrLibraryPageUnavailable
+				}
 				if q.NoTotal && !page.TotalExact {
 					page.Total += q.Offset
 				}
@@ -139,6 +151,9 @@ func (s *Service) browsePageEnd(ctx context.Context, v *core.User, q core.Browse
 				return core.Page{}, err
 			}
 		}
+	}
+	if seekOnly {
+		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
 	page, err := s.d.Browse(ctx, q)
 	if err == nil && key != "" {

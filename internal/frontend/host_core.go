@@ -123,6 +123,7 @@ var (
 	ErrSourceUnavailable      = core.ErrSourceUnavailable
 	ErrSourceChanged          = core.ErrSourceChanged
 	ErrSeekUnavailable        = core.ErrSeekUnavailable
+	ErrLibraryPageUnavailable = core.ErrLibraryPageUnavailable
 	ErrUnreleased             = core.ErrUnreleased
 )
 

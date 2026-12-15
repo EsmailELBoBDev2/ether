@@ -1496,7 +1496,7 @@ func (s *Service) pluginLibraryItems(ctx context.Context, v *core.User, lib core
 	// before the page is read (MaybeExpand waits, bounded, on the first page),
 	// so the viewer sees every title the first time.
 	expanding := false
-	if !q.SuppressExpand && strings.TrimSpace(q.Filter.Query) == "" {
+	if !q.SeekOnly && !q.SuppressExpand && strings.TrimSpace(q.Filter.Query) == "" {
 		if exp, ok := s.d.PluginLibraries.(PluginSliceExpander); ok {
 			expanding = exp.MaybeExpand(ctx, lib, q)
 		}
@@ -1567,6 +1567,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	}
 	if v != nil && core.CatalogViewerID(ctx) == 0 {
 		ctx = core.WithCatalogViewer(ctx, v)
+	}
+	if q.SeekOnly && (musicArtistListing(q) || strings.TrimSpace(q.Filter.Query) != "") {
+		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
 	if lib.Source == core.LibraryPlugin && musicArtistListing(q) {
 		if reader, ok := s.d.PluginLibraries.(interface {
@@ -1654,6 +1657,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 					curOffset = at
 				}
 			}
+			if q.SeekOnly && curOffset != offset {
+				return core.Page{}, core.ErrLibraryPageUnavailable
+			}
 			// Advance keyset cursor up to offset without retaining skipped pages.
 			stepQ := q
 			stepQ.NoTotal = true
@@ -1686,9 +1692,16 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 				cursor = page.NextCursor
 				checkpoint(curOffset, cursor)
 			}
-			page, err := s.d.PluginLibraries.Browse(ctx, lib, q, cursor, limit)
+			readQ := q
+			if q.SeekOnly && !q.NoTotal {
+				readQ.NoTotal, readQ.CheapTotal = true, true
+			}
+			page, err := s.d.PluginLibraries.Browse(ctx, lib, readQ, cursor, limit)
 			if err != nil {
 				return core.Page{}, err
+			}
+			if q.SeekOnly && ((!q.NoTotal && !page.TotalExact) || (len(page.Items) < limit && page.NextCursor != "")) {
+				return core.Page{}, core.ErrLibraryPageUnavailable
 			}
 			for q.Sort == core.SortKey && len(page.Items) < limit && page.NextCursor != "" && page.NextCursor != cursor {
 				cursor = page.NextCursor
@@ -1707,6 +1720,9 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 		})
 	}
 
+	if q.SeekOnly {
+		return core.Page{}, core.ErrLibraryPageUnavailable
+	}
 	// Some viewer predicates require projected facts. Keep applying them
 	// before adding items to the page or its count.
 	indexed := IndexedPluginLibraryBrowse(lib, q)

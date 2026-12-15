@@ -693,6 +693,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 	}
 	if q.FilterByProviderIDs {
+		if q.SeekOnly {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
 		return s.providerIDLibraryItems(ctx, v, viewID, q)
 	}
 	if viewID == "" {
@@ -710,7 +713,12 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			if page, handled, err := s.rootTitlePage(ctx, v, q); handled || err != nil {
 				return page, err
 			}
-			return s.rootWindow(ctx, v, device, q)
+			if !q.SeekOnly {
+				return s.rootWindow(ctx, v, device, q)
+			}
+		}
+		if q.SeekOnly {
+			return core.Page{}, core.ErrLibraryPageUnavailable
 		}
 		all := make([]core.Title, 0)
 		inner := q
@@ -820,6 +828,9 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 		}
 	}
 	if q.CollectionKey != 0 {
+		if q.SeekOnly {
+			return core.Page{}, core.ErrLibraryPageUnavailable
+		}
 		return s.libraryCollectionItems(ctx, v, library, stored, q)
 	}
 	if stored != nil {
@@ -877,6 +888,13 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 			}
 			return core.Page{Items: []core.Title{}, Total: 0, TotalExact: true}, nil
 		}
+	}
+	if q.SeekOnly {
+		page, ok, err := s.indexedLibraryPage(ctx, v, library, q)
+		if ok || err != nil {
+			return page, err
+		}
+		return core.Page{}, core.ErrLibraryPageUnavailable
 	}
 	wantShowChildren := q.Recursive && (len(q.Types) == 0 || containsMediaType(q.Types, core.TypeSeason))
 	wantShowEpisodes := q.Recursive && (len(q.Types) == 0 || containsMediaType(q.Types, core.TypeEpisode))

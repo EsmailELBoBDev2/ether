@@ -298,6 +298,9 @@ func (s *Service) pageAndFilterPersonal(ctx context.Context, v *core.User, lib c
 			return page, nil
 		}
 	}
+	if q.SeekOnly {
+		return core.Page{}, core.ErrLibraryPageUnavailable
+	}
 	batch := q
 	batch.PersonalRankSort = false
 	if q.Sort != core.SortAdded || !q.Desc {
@@ -421,6 +424,9 @@ func (s *Service) localPersonalLibraryItems(ctx context.Context, v *core.User, d
 	}
 	if !includePersonalInMixed {
 		return core.Page{}, false, nil
+	}
+	if q.SeekOnly {
+		return core.Page{}, true, core.ErrLibraryPageUnavailable
 	}
 	catQ := q
 	catQ.UnservedTypes = slices.DeleteFunc(slices.Clone(q.UnservedTypes), func(kind string) bool {

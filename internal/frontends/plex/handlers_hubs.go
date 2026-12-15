@@ -1966,9 +1966,9 @@ func (s *Server) pluginEpisodeUpNext(ctx context.Context, pr *Request, key front
 	if progress.ViewCount == 0 && progress.ViewOffset == 0 {
 		return hubSpec{}, false
 	}
-	next, err := frontend.LoadSeriesNextUp(ctx, s.exp(), pr.User, plexDevice(pr), title.ShowKey, true)
+	next, err := frontend.LoadSeriesNextUp(frontend.WithExportTitlesOnly(ctx), s.exp(), pr.User, plexDevice(pr), title.ShowKey, true)
 	if err != nil || !frontend.IsTVEpisode(next) || next.Key == key ||
-		!s.pluginAwarePlayable(ctx, pr.User, next) {
+		!s.canSeePluginTitle(ctx, pr.User, next) {
 		return hubSpec{}, false
 	}
 	items := []frontend.Title{*next}

@@ -171,10 +171,16 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, jo
 	if err != nil {
 		return nil, err
 	}
+	sqlite := store.DialectOf(c.db) == store.SQLite
+	const sqliteTitles = "catalog_titles e NOT INDEXED CROSS JOIN catalog_titles t NOT INDEXED ON t.key=e.show_key"
+	anchorFrom, anchorWhere, anchorArgs := "catalog_titles e", where, args
+	if sqlite {
+		anchorFrom, anchorWhere, anchorArgs = sqliteTitles, joinedWhere, joinedArgs
+	}
 	var viewed int64
 	var title string
-	err = c.db.QueryRowContext(ctx, "SELECT e.sort_title, COALESCE((SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key AND w.last_viewed_at>0),0) FROM catalog_titles e WHERE e.key=? AND "+where,
-		append([]any{q.SortViewerID, after}, args...)...).Scan(&title, &viewed)
+	err = c.db.QueryRowContext(ctx, "SELECT e.sort_title, COALESCE((SELECT w.last_viewed_at FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key AND w.last_viewed_at>0),0) FROM "+anchorFrom+" WHERE e.key=? AND "+anchorWhere,
+		append([]any{q.SortViewerID, after}, anchorArgs...)...).Scan(&title, &viewed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, core.ErrSeekUnavailable
 	}
@@ -191,14 +197,12 @@ func (c *Catalog) seekEpisodeHistory(ctx context.Context, q core.BrowseQuery, jo
 		spans := browseSeekRanges([]string{"w.last_viewed_at"}, []core.SortSpec{{Desc: q.Desc}}, []any{viewed}, "w.rating_key", false, after)
 		from := "state_watch w CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=w.rating_key LIMIT 1) e"
 		watchWhere, watchArgs := where, args
-		if store.DialectOf(c.db) == store.SQLite {
-			// Drive from the viewer/timestamp index. Both catalogue keys
-			// are rowids. Secondary index probes or a correlated parent
-			// filter can make every watch candidate scan catalogue rows.
-			from = "state_watch w" + c.indexedBy(index) +
-				" CROSS JOIN catalog_titles e NOT INDEXED ON e.key=w.rating_key" +
-				" CROSS JOIN catalog_titles t NOT INDEXED ON t.key=e.show_key"
-			watchWhere, watchArgs = joinedWhere, joinedArgs
+		if sqlite {
+			// Drive from the viewer/timestamp index and look up both
+			// catalogue rows by rowid using the cold page's predicates.
+			from = "state_watch w" + c.indexedBy(index) + " CROSS JOIN " + sqliteTitles
+			watchWhere = "e.key=w.rating_key AND " + joinedWhere
+			watchArgs = joinedArgs
 		}
 		items, err = c.readEpisodeSeekRanges(ctx, from,
 			"w.user_id=? AND w.last_viewed_at>0 AND "+watchWhere, append([]any{q.SortViewerID}, watchArgs...),

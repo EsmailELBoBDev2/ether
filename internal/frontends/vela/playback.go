@@ -381,9 +381,11 @@ func (i *instance) liveTuneProblem(w http.ResponseWriter, r *http.Request, err e
 	languages := []string{requestDevice(r).Language, r.Header.Get("Accept-Language")}
 	detail := frontend.DiagnoseLiveTV("tune", err, languages...)
 	if detail.UpstreamStatus >= 300 || detail.Code == "source_cooldown" {
+		w.Header().Set("X-Ether-Media-Error", "channel_unavailable")
 		problemMessage(w, http.StatusConflict, "source", "channel_unavailable", frontend.LiveTVChannelUnavailableMessage(languages...))
 		return
 	}
+	w.Header().Set("X-Ether-Media-Error", detail.Code)
 	problemMessage(w, http.StatusServiceUnavailable, "source", detail.Code, detail.Message)
 }
 
@@ -426,12 +428,10 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		return
 	}
 	stop := func() {
-		ctx := r.Context()
-		if clientCaps.GuidePreview && ctx.Err() != nil {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			ctx = cleanupCtx
-		}
+		// An error after Open must release the session even if starting its
+		// stream failed because the request was canceled or timed out.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
 		_ = i.host.Sessions.Stop(ctx, i.access(r, v), s.ID)
 	}
 	if clientCaps.GuidePreview && r.Context().Err() != nil {

@@ -241,13 +241,13 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			phase, phases = catalogueTiming.Snapshot()
 		}
 		reason := outcome.reason
+		if reason == "" && status >= http.StatusBadRequest {
+			reason = recorder.Header().Get("X-Ether-Media-Error")
+		}
 		if status == http.StatusServiceUnavailable && reason == "" {
-			mediaError := recorder.Header().Get("X-Ether-Media-Error")
 			switch {
 			case phase == "admission_timeout":
 				reason = "catalogue_busy"
-			case mediaError != "":
-				reason = mediaError
 			case errors.Is(ctx.Err(), context.Canceled):
 				reason = "request_canceled"
 			case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -257,7 +257,7 @@ func (p *perfObserver) wrap(surface string, next http.Handler) http.Handler {
 			}
 		}
 		if observed {
-			finishServerSpan(ctx, span, surface, method, r, responseStatus(recorder), stats, elapsed)
+			finishServerSpan(ctx, span, surface, method, r, status, stats, elapsed)
 		}
 		contentType := w.Header().Get("Content-Type")
 		finish := func() {

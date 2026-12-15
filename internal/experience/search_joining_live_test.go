@@ -60,3 +60,42 @@ func TestSearchJoinsALiveLookupOnlyWhenEmpty(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchSupersededDuringLiveWaitDoesNotRetry(t *testing.T) {
+	const viewerID = 98765
+	const client = "live-wait-regression"
+	ctx, leave := core.EnterSearch(t.Context(), viewerID, client, "older query")
+	defer leave()
+	firstPass := make(chan struct{})
+	finished := make(chan struct{})
+	close(finished)
+	never := make(chan struct{})
+	newTurn := make(chan context.Context, 1)
+	go func() {
+		select {
+		case <-firstPass:
+		case <-t.Context().Done():
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+		newer, leaveNewer := core.EnterSearch(t.Context(), viewerID, client, "newer query")
+		t.Cleanup(leaveNewer)
+		newTurn <- newer
+	}()
+	s := &Service{d: ServiceDeps{Protocol: "jellyfin"}}
+	calls := 0
+	_, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
+		calls++
+		if calls == 1 {
+			p := core.SearchPendingFrom(ctx)
+			p.MarkLive(finished, time.Now(), core.SearchSuperseded(ctx))
+			p.MarkLive(never, time.Now(), core.SearchSuperseded(ctx))
+			close(firstPass)
+		}
+		return frontend.SearchPage{}, false, nil
+	})
+	newer := <-newTurn
+	if err != nil || calls != 1 || core.SearchWasSuperseded(newer) {
+		t.Fatalf("older search made %d passes, err %v, newer was superseded: %v", calls, err, core.SearchWasSuperseded(newer))
+	}
+}

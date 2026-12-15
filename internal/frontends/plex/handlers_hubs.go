@@ -3415,7 +3415,8 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	}
 	fetch := s.saferFetchCount(pr.User, limit)
 	var pluginItems []frontend.Title
-	if !sf.filtered || len(sf.allow) > 0 {
+	wantPluginTitles := !sf.filtered || len(sf.allow) > 0
+	if wantPluginTitles {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
 	}
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
@@ -3460,7 +3461,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		}
 		playlists = s.searchPlaylists(ctx, pr, query, directories, limit)
 	}
-	if len(result.Items)+len(pluginItems)+len(people.actors)+len(people.directors)+len(live.results)+len(collections)+len(playlists) == 0 &&
+	if wantPluginTitles && len(result.Items)+len(pluginItems)+len(people.actors)+len(people.directors)+len(live.results)+len(collections)+len(playlists) == 0 &&
 		!(sf.wantCollections && result.CollectionSearch && result.Collection != nil) &&
 		pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
 		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)

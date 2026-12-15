@@ -169,7 +169,7 @@ func (s *smbFiles) connect(ctx context.Context) (net.Conn, *smb2.Session, *smb2.
 		return tcpConn, session, share, nil
 	}
 	_ = tcpConn.Close()
-	if smbStatus(err) == 0xc00000cc {
+	if smbStatus(err) == 0xc00000cc || errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil, errNASShare
 	}
 	var network net.Error

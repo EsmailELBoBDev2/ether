@@ -99,7 +99,7 @@ func (a *App) buildServerRole(ctx context.Context, _ config.Config) error {
 	a.handler = mux
 	// This is a genuine protocol handler; role-specific public media mounting and
 	// complete supervisor lifecycle are separate acceptance steps before enablement.
-	return a.catalog.RepairSourceAliases(ctx)
+	return nil
 }
 
 func (a *App) selectPrivateSource(ctx context.Context) (nodewire.Identity, error) {

@@ -201,6 +201,8 @@ func (c *Catalog) publishSourceAliases(ctx context.Context, writes []sourceAlias
 // RepairSourceAliases resumes the migration-96 backfill. Each transaction
 // advances the cursor with its alias and binding writes, so retries are safe.
 func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
+	// Keep the SQLite writer available between batches of binding moves.
+	const batchSize = 100
 	for {
 		var writes []sourceAliasWrite
 		done := false
@@ -217,7 +219,7 @@ func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			rows, err := tx.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE key>? AND `+packedCatalogTitle+` ORDER BY key LIMIT 5000`, last)
+			rows, err := tx.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE key>? AND `+packedCatalogTitle+` ORDER BY key LIMIT ?`, last, batchSize)
 			if err != nil {
 				return err
 			}
@@ -238,7 +240,7 @@ func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			done = len(keys) < 5000
+			done = len(keys) < batchSize
 			if done {
 				_, err = tx.ExecContext(ctx, `DELETE FROM catalog_alias_repair WHERE id=1`)
 			} else {

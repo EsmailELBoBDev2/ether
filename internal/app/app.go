@@ -939,7 +939,26 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 		a.log.Info("startup phase", "phase", []string{"catalogue", "policy", "identity", "session events", "personalization", "sources", "playback", "cluster playback", "prefetch", "integrations"}[phase], "duration", time.Since(phaseStart))
 	}
 
-	return a.catalog.RepairSourceAliases(ctx)
+	return nil
+}
+
+// The repair cursor is committed with each batch. Retry from it if a
+// foreground write or a database outage interrupts the backfill.
+func (a *App) repairSourceAliases(ctx context.Context) {
+	for ctx.Err() == nil {
+		err := a.catalog.RepairSourceAliases(ctx)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		a.log.Warn("catalog alias repair will retry", "err", err)
+		timer := time.NewTimer(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 // applyConfig pushes an edited config into the running components.
@@ -1182,6 +1201,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.warmPlaybackPolicy(ctx) })
 	background.start(func() { a.catalog.FinishStartup(ctx) })
+	background.start(func() { a.repairSourceAliases(ctx) })
 	background.start(func() { a.playback.FinishStartup(ctx) })
 	background.start(func() { a.importLegacyMediaFiles(ctx) })
 	background.start(func() { a.startLocalFiles(ctx) })

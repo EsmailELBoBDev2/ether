@@ -192,6 +192,7 @@ type sessionInput struct {
 	inputDiscontinuities map[int]bool
 	noPause              bool // platform cannot suspend ffmpeg
 	startupFailed        bool
+	inputRecoveryPending bool            // keep HLS headers attached until a replacement publishes
 	inputFailed          bool            // exhausted this input; HTTP retries cannot restart it
 	failedInputs         map[string]bool // inputs that exhausted encoder failure; never swap back
 	lastFailStderr       string

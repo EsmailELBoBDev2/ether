@@ -14,6 +14,27 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
+// waitHLSHeaderRecoveryLocked waits with the caller's deadline and returns
+// with the session lock held, so publication cannot race another failed swap.
+func (s *Session) waitHLSHeaderRecoveryLocked(ctx context.Context) error {
+	for s.inputRecoveryPending {
+		if s.closed || s.startupFailed {
+			return errInputExhausted
+		}
+		changed := s.changed
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+		s.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ServePlaylist implements core.HLSSession: the full-length VOD playlist
 // (the MPD for DASH sessions).
 func (s *Session) ServePlaylist(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +68,13 @@ func (s *Session) servePlaylist(w http.ResponseWriter, r *http.Request, growing 
 		return err
 	}
 	s.mu.Lock()
+	waitCtx, cancel := context.WithTimeout(r.Context(), s.mediaPublicationWaitLocked())
+	defer cancel()
+	if err := s.waitHLSHeaderRecoveryLocked(waitCtx); err != nil {
+		s.mu.Unlock()
+		s.writeMediaWaitError(w, "playlist", 0, InitSegment, err)
+		return err
+	}
 	if s.closed {
 		s.mu.Unlock()
 		http.Error(w, "session closed", http.StatusGone)
@@ -620,6 +648,15 @@ func (s *Session) awaitLiveTarget(ctx context.Context, track int) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for s.liveTarget == 0 || (s.measuredArchive && len(s.archiveEnds) == 0) || s.measuredMatroskaAwaitOpeningLocked() {
+		if s.inputRecoveryPending {
+			waitCtx, cancel := context.WithTimeout(ctx, s.mediaPublicationWaitLocked())
+			err := s.waitHLSHeaderRecoveryLocked(waitCtx)
+			cancel()
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}

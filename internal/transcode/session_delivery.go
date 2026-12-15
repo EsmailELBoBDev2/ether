@@ -1101,6 +1101,17 @@ func (s *Session) serveInit(w http.ResponseWriter, r *http.Request, t int) {
 			return
 		}
 		s.mu.Lock()
+		if s.inputRecoveryPending {
+			if err := s.waitHLSHeaderRecoveryLocked(waitCtx); err != nil {
+				s.mu.Unlock()
+				s.writeMediaWaitError(w, "init", t, InitSegment, err)
+				return
+			}
+			// The replacement owns the next init. Drop the previous
+			// run's ownership so its exit cannot supersede this request.
+			waitingRun, restarted, superseded = 0, false, false
+		}
+
 		if s.startupFailed {
 			s.mu.Unlock()
 			s.writeMediaStartError(w, "init", t, InitSegment, errPlaybackStart)

@@ -1371,6 +1371,11 @@ func (s *Session) notifyInputFailureLocked(r *run) {
 		}
 		s.failedInputs[s.input] = true
 	}
+	if !s.liveInput && !s.isDASH() && (s.m.opts.onInputFailure != nil || s.m.opts.onFailure != nil) {
+		s.inputRecoveryPending = true
+		s.broadcastLocked()
+	}
+
 	if h := s.m.opts.onInputFailure; h != nil {
 		at, input, ferr := s.segStart(r.next()), s.input, s.failErr
 		go h(s.id, input, at, ferr)

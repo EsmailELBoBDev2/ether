@@ -758,6 +758,14 @@ func (s *Session) ServeRungPlaylist(w http.ResponseWriter, r *http.Request, rung
 		return
 	}
 	s.mu.Lock()
+	waitCtx, cancel := context.WithTimeout(r.Context(), s.mediaPublicationWaitLocked())
+	defer cancel()
+	if err := s.waitHLSHeaderRecoveryLocked(waitCtx); err != nil {
+		s.mu.Unlock()
+		s.writeMediaWaitError(w, "playlist", t, InitSegment, err)
+		return
+	}
+
 	if s.closed || s.failedRungs[t] {
 		s.mu.Unlock()
 		http.NotFound(w, r)

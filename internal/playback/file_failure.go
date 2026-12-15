@@ -26,7 +26,11 @@ func (m *Manager) fileFailurePath(key string) string {
 
 func (m *Manager) rememberFileFailure(g *generation, err error) {
 	var failure *core.PlaybackFileError
-	if g.fileFailureKey == "" || !errors.As(err, &failure) {
+	if !errors.As(err, &failure) {
+		return
+	}
+	g.filePlaybackFailed.Store(true)
+	if g.fileFailureKey == "" {
 		return
 	}
 	reason := OwnerError(failure)

@@ -2924,7 +2924,7 @@ func (m *Manager) FailoverInput(ctx context.Context, sessionID, inputURL string,
 	if g == nil || m.urlFor(g) != inputURL {
 		return nil // another reader already recovered this input
 	}
-	_, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true, preserveBuffer: true})
+	_, err := m.failoverWith(ctx, s, g, at, failoverOpts{reason: "encoder input failed", stopOnFailure: true, inputFailure: true, preserveBuffer: true, fileRecovery: g.filePlaybackFailed.Load()})
 	return err
 }
 
@@ -2963,6 +2963,7 @@ type failoverOpts struct {
 	sourceStarved   bool // sustained slow delivery with no buffered media
 	startup         bool
 	stopOnFailure   bool
+	fileRecovery    bool // a deterministic copy failure must walk the ranked candidates
 	inputFailure    bool // recovery of an encoder input, by the reader or the encoder
 	missingArticle  bool // a direct read reached a confirmed gap
 	repairDeadline  bool // repair forecast predicts a gap the viewer will reach
@@ -3058,7 +3059,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 	if !fo.startup && !beforePicture {
 		ctx = core.WithDebridActiveRecovery(ctx)
 	}
-	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
+	replaceable := fo.ownerBlocked || s.replaceableLocked(unreadable || fo.fileRecovery || fo.repeatedStalls || fo.startup || (fo.sourceStarved && beforePicture))
 	picked := s.binding == core.SourceBindingExplicit
 	canSwapPick := picked && s.sourcePins == 0 && s.originalRevision == "" && !s.isKind()
 	// Keep the existing candidate order and parallel search for transport
@@ -3425,7 +3426,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 	}
 	var budget *failoverBudget
-	if m.opts.MaxAttempts > 0 {
+	if m.opts.MaxAttempts > 0 && !fo.fileRecovery {
 		budget = &failoverBudget{remaining: m.opts.MaxAttempts}
 	}
 	searchCtx := ctx
@@ -3896,7 +3897,9 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		}
 		if fo.stopOnFailure {
 			lastErr = err
-			if ctx.Err() == nil && hlsSwapAttempt+1 < maxHLSSwapAttempts && !errors.Is(err, core.ErrEncoderExhausted) {
+			tryNext := fo.fileRecovery || hlsSwapAttempt+1 < maxHLSSwapAttempts ||
+				errors.Is(err, core.ErrReplacementNeedsHardware)
+			if ctx.Err() == nil && tryNext && !errors.Is(err, core.ErrEncoderExhausted) {
 				log.Warn("hls replacement failed; trying next release", "release", failedID, "err", err, "attempt", hlsSwapAttempt+1)
 				g = nil
 				remuxSwitch = false

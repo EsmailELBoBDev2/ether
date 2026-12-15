@@ -301,7 +301,7 @@ export function GuidePage({
           onToggleFavorite={onToggleFavorite}
         />
       ) : (
-        <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto lg:grid lg:grid-cols-[272px_minmax(0,1fr)] lg:overflow-hidden">
+        <div className="app-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden lg:grid lg:grid-cols-[272px_minmax(0,1fr)] lg:overflow-hidden">
           <aside
             aria-label={t("Guide sources")}
             className="app-scroll shrink-0 border-b border-border bg-surface lg:min-h-0 lg:overflow-x-hidden lg:overflow-y-auto lg:border-b-0 lg:border-r"

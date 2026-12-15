@@ -406,7 +406,11 @@ function SyncStatus({ st, date }: { st: PlexWatchStatus; date: (s: number) => st
                   { when: date(st.lastFullImport) },
                 )}
               >
-                <button type="button" aria-label={t("About Plex checks")} className="text-fg-muted">
+                <button
+                  type="button"
+                  aria-label={t("About Plex checks")}
+                  className="text-fg-muted max-md:inline-flex max-md:min-h-10 max-md:min-w-10 max-md:items-center max-md:justify-center"
+                >
                   ?
                 </button>
               </Tooltip>

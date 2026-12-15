@@ -279,7 +279,7 @@ function ReleaseLanguageSelect({
     });
   }, [locale, value]);
   return (
-    <div className="w-56">
+    <div className="w-full sm:w-56">
       <SearchSelect
         {...searchSelectLabels()}
         value={value}

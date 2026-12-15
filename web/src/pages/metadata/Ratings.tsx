@@ -20,7 +20,7 @@ import { localized, t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { apiFetch, errorMessage } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import type { MetadataEndpointOverride } from "../../lib/metadataSources";
 import { MetadataWorkspace } from "./MetadataWorkspace";
 
@@ -115,6 +115,7 @@ export function RatingSources({
   mdblistEndpoint?: MetadataEndpointOverride;
   setup?: boolean;
 } = {}) {
+  const compact = useMediaQuery("(max-width: 767px)");
   const controlled = saved !== undefined;
   const doc = useAsync(() => apiFetch<RatingSettings>("/discovery/ratings/settings"), []);
   const external = useFieldDraft(controlled ? (saved ?? null) : null);
@@ -357,6 +358,14 @@ export function RatingSources({
       </>
     );
 
+  const availableScores: [string, string, string][] = [
+    ["IMDb", t("Yes"), t("Yes")],
+    [t("Rotten Tomatoes critics"), t("Yes"), t("Yes")],
+    [t("Rotten Tomatoes audience"), "—", t("Yes")],
+    ["Metacritic", t("Yes"), t("Yes")],
+    ["Letterboxd", "—", t("Yes")],
+  ];
+
   return (
     <>
       <MetadataWorkspace
@@ -446,30 +455,46 @@ export function RatingSources({
               sourcesKey={JSON.stringify([savedRevision, controlled ? saved : doc.data])}
             />
             <Section title={t("Available scores")}>
-              <table className="metadata-table">
-                <thead>
-                  <tr>
-                    <th>{t("Score")}</th>
-                    <th>OMDb</th>
-                    <th>MDBList</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[
-                    ["IMDb", t("Yes"), t("Yes")],
-                    [t("Rotten Tomatoes critics"), t("Yes"), t("Yes")],
-                    [t("Rotten Tomatoes audience"), "—", t("Yes")],
-                    ["Metacritic", t("Yes"), t("Yes")],
-                    ["Letterboxd", "—", t("Yes")],
-                  ].map((row) => (
-                    <tr key={row[0]}>
-                      {row.map((cell, i) => (
-                        <td key={i}>{cell}</td>
-                      ))}
-                    </tr>
+              {compact ? (
+                <ul className="divide-y divide-border rounded-lg border border-border bg-surface">
+                  {availableScores.map(([score, omdb, mdblist]) => (
+                    <li key={score} className="space-y-1.5 p-3 text-sm">
+                      <p className="font-medium text-fg">{score}</p>
+                      <dl className="grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <dt className="text-fg-subtle">OMDb</dt>
+                          <dd className="text-fg">{omdb}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-fg-subtle">MDBList</dt>
+                          <dd className="text-fg">{mdblist}</dd>
+                        </div>
+                      </dl>
+                    </li>
                   ))}
-                </tbody>
-              </table>
+                </ul>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="metadata-table">
+                    <thead>
+                      <tr>
+                        <th>{t("Score")}</th>
+                        <th>OMDb</th>
+                        <th>MDBList</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {availableScores.map((row) => (
+                        <tr key={row[0]}>
+                          {row.map((cell, i) => (
+                            <td key={i}>{cell}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </Section>
           </div>
         }

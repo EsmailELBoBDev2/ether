@@ -487,7 +487,7 @@ export function TasteView({
                                       setOverride("genre", g, ov?.weight === 1 ? null : 1)
                                     }
                                     className={cn(
-                                      "rounded p-0.5 hover:bg-primary-subtle hover:text-primary",
+                                      "rounded p-0.5 hover:bg-primary-subtle hover:text-primary max-md:inline-flex max-md:min-h-10 max-md:min-w-10 max-md:items-center max-md:justify-center",
                                       ov?.weight === 1 && "text-success",
                                     )}
                                   >
@@ -501,7 +501,7 @@ export function TasteView({
                                       setOverride("genre", g, ov?.weight === -1 ? null : -1)
                                     }
                                     className={cn(
-                                      "rounded p-0.5 hover:bg-danger/10 hover:text-danger",
+                                      "rounded p-0.5 hover:bg-danger/10 hover:text-danger max-md:inline-flex max-md:min-h-10 max-md:min-w-10 max-md:items-center max-md:justify-center",
                                       ov?.weight === -1 && "text-danger",
                                     )}
                                   >

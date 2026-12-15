@@ -352,7 +352,7 @@ function LibraryPageBody() {
           </>
         }
       >
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="workspace-scroll-pane flex min-w-0 flex-1 flex-col lg:min-h-0">
           <PageContainer key={tab} className="space-y-6">
             {tab === "home-videos" || (tab === "browse" && homeVideos) ? (
               <LocalHomeVideosTab libraryId={lib.id} />

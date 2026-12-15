@@ -75,7 +75,7 @@ export function WarmingPolicy({
             "People's next episodes come first, then your pins. Uses your cache budget.",
           )}
         >
-          <ul className="max-h-40 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-bg-subtle/40 px-3">
+          <ul className="divide-y divide-border rounded-lg border border-border bg-bg-subtle/40 px-3 md:max-h-40 md:overflow-y-auto">
             {keys.map((key) => (
               <li key={key} className="flex items-center justify-between gap-3 py-2 text-sm">
                 <span className="min-w-0 truncate text-fg">

@@ -206,7 +206,7 @@ function CardShapeRow({
       title={t("Card shape")}
 
       control={
-        <div className="w-56">
+        <div className="w-full sm:w-56">
           <SearchSelect
             value={current}
             onChange={(next) => onChange(next as "" | LibraryCardShape)}
@@ -403,7 +403,10 @@ function LibraryReleasesSection({ library }: { library: Library }) {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-4">
         <h2 className="text-sm font-semibold text-fg">{t("Releases")}</h2>
         <div className="flex flex-wrap items-center gap-3">
-          <Link to="/releases/rules" className="text-xs font-medium text-primary hover:underline">
+          <Link
+            to="/releases/rules"
+            className="text-xs font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
+          >
             {t("All rules")}
           </Link>
           {!chosenByPlugin ? (
@@ -426,7 +429,7 @@ function LibraryReleasesSection({ library }: { library: Library }) {
           {library.pluginId ? (
             <Link
               to={`/plugins/installed?plugin=${encodeURIComponent(library.pluginId)}`}
-              className="font-medium text-primary hover:underline"
+              className="font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
             >
               {t("Open plugin")}
             </Link>

@@ -573,10 +573,21 @@ describe("Cache management", () => {
     expect(cards.length).toBeGreaterThan(0);
     const disc = screen.getByText("Archive-one.iso").closest('[role="listitem"]');
     expect(disc).toHaveTextContent("Recordings");
-    expect(screen.getByRole("button", { name: "Clear Archive-two.iso" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Clear Archive-two.iso" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Pin Interstellar" })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin Interstellar" }));
+    fireEvent.click(screen.getByText("Archive-two.iso"));
+    const fileDialog = await screen.findByRole("dialog", { name: "Archive-two.iso" }, WAIT);
+    expect(within(fileDialog).getByRole("button", { name: "Clear" })).toBeDisabled();
+    fireEvent.click(within(fileDialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByText("Interstellar"));
+    const pinDialog = await screen.findByRole("dialog", { name: "Interstellar" }, WAIT);
+    fireEvent.click(within(pinDialog).getByRole("button", { name: "Keep in cache" }));
     await waitFor(() => expect(calls(fake, "POST", "/cache/pin")).toHaveLength(1));
+    fireEvent.click(within(pinDialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
     fireEvent.click(screen.getByText("Arrival"));
     expect(await screen.findByRole("dialog", { name: "Arrival" }, WAIT)).toBeInTheDocument();

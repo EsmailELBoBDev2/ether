@@ -239,7 +239,7 @@ function SaveBarView({
     <div
       role="region"
       aria-label={t("Unsaved changes")}
-      className="fixed inset-x-3 bottom-20 z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg md:bottom-5"
+      className="fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 mx-auto max-w-2xl rounded-xl border border-border bg-elevated px-4 py-3 shadow-lg lg:bottom-5"
     >
       {error ? (
         <div className="mb-3">

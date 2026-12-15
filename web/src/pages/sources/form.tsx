@@ -88,7 +88,7 @@ export function TextRow({
           value={value}
           placeholder={placeholder}
           onChange={(e) => onChange(e.currentTarget.value)}
-          className="sm:w-72"
+          className="w-full sm:w-72"
           spellCheck={false}
         />
       }
@@ -226,13 +226,13 @@ export function RecordItem({
   order?: ReactNode;
 }) {
   return (
-    <li className="flex flex-wrap items-center gap-3 px-5 py-3">
-      <div className="min-w-0 flex-1 basis-48">
+    <li className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5">
+      <div className="min-w-0 flex-1 basis-40 sm:basis-48">
         <p className="truncate text-sm font-medium text-fg">{title}</p>
         {description ? <p className="text-xs text-fg-muted">{description}</p> : null}
       </div>
       {meta ? <div className="flex flex-wrap items-center gap-2">{meta}</div> : null}
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 max-sm:ml-auto">
         {order}
         <Button variant="outline" size="sm" onClick={onEdit} aria-label={editLabel}>
           <Pencil size={13} /> {t("Edit")}
@@ -303,21 +303,23 @@ export function HealthStrip({
   return (
     <ul
       aria-label={t("Status")}
-      className={`grid gap-3 sm:grid-cols-2 ${items.length >= 3 ? "xl:grid-cols-4" : ""}`}
+      className={`grid gap-2 sm:grid-cols-2 sm:gap-3 ${items.length >= 2 ? "grid-cols-2" : ""} ${items.length >= 3 ? "xl:grid-cols-4" : ""}`}
     >
       {items.map((h) => (
         <li key={h.id}>
           <Link
             to={h.href}
-            className="flex h-full items-start gap-3 rounded-xl border border-border bg-surface px-4 py-3 transition-colors hover:bg-surface-hover"
+            className="grid h-full grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 rounded-xl border border-border bg-surface px-2.5 py-2 transition-colors hover:bg-surface-hover sm:flex sm:gap-3 sm:px-4 sm:py-3"
           >
             <StatusDot level={h.level} className="mt-1.5" />
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center justify-between gap-2 text-sm font-medium text-fg">
-                {h.label}
-                <LevelBadge level={h.level} label={h.statusLabel} />
+            <span className="contents sm:block sm:min-w-0 sm:flex-1">
+              <span className="contents text-sm font-medium text-fg sm:flex sm:flex-nowrap sm:items-center sm:justify-between sm:gap-2">
+                <span className="text-sm font-medium text-fg sm:contents">{h.label}</span>
+                <span className="col-span-full sm:contents">
+                  <LevelBadge level={h.level} label={h.statusLabel} />
+                </span>
               </span>
-              <span className="mt-0.5 block text-xs leading-snug text-pretty text-fg-muted">
+              <span className="col-span-full block text-xs leading-snug text-pretty text-fg-muted sm:mt-0.5">
                 {h.summary}
               </span>
             </span>
@@ -402,15 +404,17 @@ export function RecordDrawer({
               <Trash2 size={14} /> {removeLabel}
             </Button>
           ) : null}
-          <span className="flex-1" />
-          <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
-            {fileLocked ? t("Close") : t("Cancel")}
-          </Button>
-          {fileLocked ? null : (
-            <Button size="sm" onClick={onSave} disabled={saving || saveDisabled}>
-              {saving ? t("Saving…") : saveLabel}
+          <span className="hidden sm:block sm:flex-1" />
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 sm:ml-0">
+            <Button variant="ghost" size="sm" onClick={onClose} disabled={saving}>
+              {fileLocked ? t("Close") : t("Cancel")}
             </Button>
-          )}
+            {fileLocked ? null : (
+              <Button size="sm" onClick={onSave} disabled={saving || saveDisabled}>
+                {saving ? t("Saving…") : saveLabel}
+              </Button>
+            )}
+          </div>
         </div>
       }
     >

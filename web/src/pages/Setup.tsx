@@ -1271,7 +1271,13 @@ export default function Setup() {
               </div>
             </div>
             {alreadySetUp ? (
-              <Button variant="outline" size="sm" disabled={saving} onClick={exitSetup}>
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-md:min-h-10"
+                disabled={saving}
+                onClick={exitSetup}
+              >
                 {t("Exit setup")}
               </Button>
             ) : null}
@@ -1298,7 +1304,7 @@ export default function Setup() {
                     title={label}
                     aria-label={s.id === "language" ? s.heading : label}
                     className={cn(
-                      "w-full min-w-0 text-left disabled:cursor-not-allowed",
+                      "w-full min-w-0 text-left disabled:cursor-not-allowed max-md:min-h-10",
                       i <= step ? "text-fg" : "text-fg-subtle",
                     )}
                   >
@@ -1339,7 +1345,7 @@ export default function Setup() {
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-3">
             <Button
-              className="px-4 py-2"
+              className="px-4 py-2 max-md:min-h-10"
               variant="ghost"
               disabled={step === 0 || saving || importing || providerImport}
               onClick={() => setStep(step - 1)}
@@ -1347,7 +1353,7 @@ export default function Setup() {
               {t("Back")}
             </Button>
             {stepId === "sources" || stepId === "indexers" ? (
-              <label className="flex items-center gap-2 text-xs text-fg-muted">
+              <label className="flex items-center gap-2 text-xs text-fg-muted max-md:min-h-10">
                 <Checkbox
                   disabled={saving || importing || providerImport}
                   checked={Boolean(skipped[stepId])}
@@ -1360,6 +1366,7 @@ export default function Setup() {
             {stepId === "sources" || stepId === "indexers" ? (
               <Button
                 variant="ghost"
+                className="max-md:min-h-10"
                 disabled={saving || importing || providerImport || (!localDone && !plexSigned)}
                 onClick={() => void next({ defer: true })}
               >
@@ -1368,6 +1375,7 @@ export default function Setup() {
             ) : stepId === "catalog" ? (
               <Button
                 variant="ghost"
+                className="max-md:min-h-10"
                 disabled={saving}
                 onClick={() => void next({ skipMetadata: true })}
               >
@@ -1375,7 +1383,7 @@ export default function Setup() {
               </Button>
             ) : null}
             <Button
-              className="px-4 py-2 shrink-0"
+              className="px-4 py-2 shrink-0 max-md:min-h-10"
               disabled={!advanceOk || saving || importing || providerImport}
               onClick={() => void next()}
             >
@@ -2065,7 +2073,7 @@ export default function Setup() {
               <Plus size={15} /> {t("Add indexer")}
             </Button>
             <details>
-              <summary className="cursor-pointer text-sm font-medium text-fg">
+              <summary className="cursor-pointer text-sm font-medium text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center">
                 {t("Import from Prowlarr")}
               </summary>
               <div className="mt-4">
@@ -2086,8 +2094,9 @@ export default function Setup() {
                 "Posters and artwork stay in the configuration folder. Using your /cache folder.",
               )}
             >
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Input
+                  className="min-w-44 flex-1"
                   value={cfg.cache.dir}
                   onChange={(e) =>
                     setCfg({ ...cfg, cache: { ...cfg.cache, dir: e.currentTarget.value } })

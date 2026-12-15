@@ -119,7 +119,7 @@ export function StarterBundlesCard() {
                 <Button
                   variant="outline"
                   size="sm"
-                  className="h-7 px-2.5 text-xs"
+                  className="h-7 px-2.5 text-xs max-md:min-h-10"
                   disabled={busy === b.id}
                   onClick={() => void togglePreview(b.id)}
                 >
@@ -127,7 +127,7 @@ export function StarterBundlesCard() {
                 </Button>
                 <Button
                   size="sm"
-                  className="h-7 px-2.5 text-xs"
+                  className="h-7 px-2.5 text-xs max-md:min-h-10"
                   disabled={busy === b.id}
                   onClick={() => void apply(b.id)}
                 >
@@ -145,7 +145,7 @@ export function StarterBundlesCard() {
                       { skipped: preview.willSkip },
                     )}
                   </p>
-                  <ul className="max-h-28 space-y-1 overflow-y-auto">
+                  <ul className="space-y-1 md:max-h-28 md:overflow-y-auto">
                     {preview.items.map((item) => (
                       <li
                         key={item.templateId}

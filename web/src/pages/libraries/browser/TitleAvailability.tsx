@@ -535,7 +535,7 @@ function Sources({
               <ArrowDownUp size={14} aria-hidden />
             </Button>
             <Input
-              className="w-44"
+              className="w-full sm:w-44"
               type="search"
               aria-label={t("Filter releases")}
               placeholder={t("Filter releases")}

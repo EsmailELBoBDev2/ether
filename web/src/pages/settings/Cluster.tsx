@@ -603,7 +603,7 @@ function ClusterOverviewBody() {
       <div
         className={cn(
           pageGutters,
-          "flex min-h-0 flex-1 flex-col gap-4 overflow-hidden py-4 sm:py-6",
+          "flex min-h-0 flex-1 flex-col gap-4 py-4 sm:py-6 lg:overflow-hidden",
         )}
       >
         {tab === "overview" ? (
@@ -611,7 +611,7 @@ function ClusterOverviewBody() {
         ) : tab === "recovery" ? (
           <ClusterRecovery status={s} />
         ) : (
-          <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
+          <div className="app-scroll min-w-0 space-y-4 lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:[scrollbar-gutter:stable]">
             {tab === "nodes" ? (
               <Nodes
                 status={s}
@@ -897,7 +897,7 @@ function FleetOverview({
   const hasError = items.some((i) => i.level === "error");
 
   return (
-    <div className="app-scroll min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]">
+    <div className="app-scroll min-w-0 space-y-4 lg:min-h-0 lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto lg:[scrollbar-gutter:stable]">
       <KpiRow>
         <Kpi
           wrap

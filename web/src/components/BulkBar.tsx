@@ -85,7 +85,7 @@ export function BulkBar({
   if (!floating) return bar;
   if (overlay) return createPortal(bar, overlay);
   return (
-    <div className="pointer-events-none fixed inset-x-3 bottom-3 z-40 flex justify-center">
+    <div className="pointer-events-none fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 flex justify-center lg:bottom-3">
       {bar}
     </div>
   );

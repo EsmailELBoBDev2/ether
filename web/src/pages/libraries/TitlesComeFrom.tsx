@@ -388,7 +388,7 @@ export function TitlesComeFrom({
                 onCancel={close}
               />
             ) : (
-              <div className="flex justify-end gap-2">
+              <div className="flex w-full flex-wrap justify-end gap-2">
                 <Button variant="ghost" onClick={close}>
                   {t("Cancel")}
                 </Button>

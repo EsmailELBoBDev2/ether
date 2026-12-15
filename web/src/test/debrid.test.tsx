@@ -299,7 +299,8 @@ describe("source cards and statistics charts", () => {
     const desc = screen.getByText("Tried first · 17 cached · 6 not cached");
     expect(desc.parentElement).toHaveClass("col-span-full", "row-start-2", "sm:col-span-1");
     const editBtn = screen.getByRole("button", { name: "Edit Real-Debrid" });
-    expect(within(editBtn).getByText("Edit")).toHaveClass("hidden", "sm:inline");
+    expect(editBtn.parentElement).toHaveClass("col-span-full", "sm:col-span-1", "sm:col-start-3");
+    expect(within(editBtn).getByText("Edit")).toBeVisible();
   });
 
   it("formats million-scale chart axis ticks compactly and widens gutters for long labels", () => {

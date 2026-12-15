@@ -41,7 +41,7 @@ export function ServerChecksStatus({
       type="button"
       onClick={onOpen}
       aria-haspopup="dialog"
-      className="inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-sm text-fg-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 text-sm text-fg-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-10"
     >
       <StatusDot level={on === undefined ? "unknown" : on ? "ok" : "off"} className="size-2" />
       {on ? onLabel : offLabel}

@@ -90,7 +90,11 @@ export function ActionMenu({
         aria-label={children ? undefined : label}
         aria-haspopup="menu"
         aria-expanded={open || menu.open}
-        className={className ?? (size === "icon" ? "size-8" : undefined)}
+        className={cn(
+          className ?? (size === "icon" ? "size-8" : undefined),
+          "max-md:min-h-10",
+          size === "icon" && "max-md:min-w-10",
+        )}
         onClick={(e: MouseEvent<HTMLButtonElement>) => {
           e.stopPropagation();
           if (scrollable) {
@@ -110,7 +114,7 @@ export function ActionMenu({
             style={style}
             role="menu"
             data-ui-overlay
-            className="z-[70] overflow-y-auto rounded-md border border-border bg-elevated p-1 shadow-lg"
+            className="z-[70] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-md border border-border bg-elevated p-1 shadow-lg"
             onKeyDown={(event) => {
               if (event.key === "Tab" || event.key === "Escape") {
                 setOpen(false);
@@ -146,7 +150,7 @@ export function ActionMenu({
                   role="menuitem"
                   disabled={item.disabled}
                   className={cn(
-                    "flex w-full items-center gap-2 rounded px-2 py-1.5 text-start text-sm hover:bg-surface-hover focus-visible:bg-surface-hover disabled:opacity-50",
+                    "flex min-h-10 w-full items-center gap-2 rounded px-2 py-1.5 text-start text-sm hover:bg-surface-hover focus-visible:bg-surface-hover disabled:opacity-50 md:min-h-0",
                     item.danger && "text-danger",
                   )}
                   onClick={() => {

@@ -221,7 +221,7 @@ export function usePlayParam(): [string | null, (id: string | null) => void] {
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[9rem_1fr] gap-3 py-2 text-sm">
+    <div className="grid grid-cols-1 gap-0.5 py-2 text-sm sm:grid-cols-[9rem_1fr] sm:gap-3">
       <dt className="text-fg-muted">{label}</dt>
       <dd className="min-w-0 break-words text-fg">{children}</dd>
     </div>
@@ -520,7 +520,7 @@ export function PlayDrawer({
                   (entry) =>
                     entry.type !== "event" && entry.level !== "warn" && entry.level !== "error",
                 ) ? (
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-fg">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-fg max-md:min-h-10">
                     <Switch
                       aria-label={t("Show all")}
                       checked={showAll}
@@ -892,7 +892,7 @@ export function PlayDrawer({
               </dl>
               {live.cluster.recovery ? (
                 <Link
-                  className="mt-2 inline-flex items-center gap-2 text-sm text-primary underline"
+                  className="mt-2 inline-flex items-center gap-2 text-sm text-primary underline max-md:min-h-10"
                   to={live.cluster.recovery}
                 >
                   {live.cluster.recovering ? (

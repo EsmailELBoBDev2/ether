@@ -1,7 +1,6 @@
 import {
   Badge,
   Button,
-  Drawer,
   EmptyState,
   Input,
   Select,
@@ -12,6 +11,7 @@ import {
 import { Pencil, Plus, ShieldCheck, Trash2, UserMinus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { Drawer } from "../../components/Drawer";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { SubtabNav, useRouteTab } from "../../components/layout";
 import { localized, t, tn } from "../../i18n";
@@ -252,7 +252,7 @@ export default function Admins() {
             title={draft?.id ? t("Edit role") : t("New role")}
             size="lg"
             footer={
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button variant="outline" disabled={saving} onClick={() => setDraft(null)}>
                   {t("Cancel")}
                 </Button>
@@ -288,7 +288,7 @@ export default function Admins() {
                       {m.name || `#${m.userId}`}
                     </span>
                     <Select
-                      className="sm:w-48"
+                      className="w-full sm:w-48"
                       aria-label={t("Role of {name}", { name: m.name })}
                       value={m.roleId}
                       disabled={!editable}
@@ -324,7 +324,7 @@ export default function Admins() {
             title={t("Add administrator")}
             size="lg"
             footer={
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button variant="outline" disabled={saving} onClick={() => setAdding(null)}>
                   {t("Cancel")}
                 </Button>

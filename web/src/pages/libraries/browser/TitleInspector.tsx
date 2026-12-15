@@ -600,13 +600,19 @@ function Overview({
   return (
     <>
       <div className="catalog-detail-hero">
-        <Artwork src={title.backdrop} alt="" icon={<span />} className="absolute inset-0" eager />
+        <Artwork
+          src={title.backdrop}
+          alt=""
+          icon={<span />}
+          className="absolute inset-0 max-md:hidden"
+          eager
+        />
         <div className="catalog-detail-scrim" />
         <div className="catalog-detail-heading">
           <Artwork
             src={title.poster}
             alt={t("{title} poster", { title: title.title })}
-            className="aspect-[2/3] w-28 shrink-0 rounded-lg shadow-xl"
+            className="aspect-[2/3] w-20 shrink-0 rounded-lg shadow-xl sm:w-28"
             eager
           />
           <div>

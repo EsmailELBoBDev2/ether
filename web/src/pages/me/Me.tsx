@@ -630,7 +630,7 @@ export default function Me() {
     <main className="grid min-h-screen place-items-center bg-bg-subtle p-4">
       {skinArtBase ? <SkinPortalArt key={skinArtBase} base={skinArtBase} /> : null}
       <div className="relative z-10 w-full max-w-2xl space-y-6">
-        <Card className="mx-auto w-full max-w-md space-y-6 p-7 shadow-lg">
+        <Card className="mx-auto w-full max-w-md space-y-6 p-5 shadow-lg sm:p-7">
           <EtherLogo className="mx-auto w-40" />
           <div className="space-y-1 text-center">
             <h1 className="text-xl font-semibold text-fg">{heading}</h1>
@@ -662,7 +662,7 @@ export default function Me() {
               <p className="text-center text-sm text-fg-muted">
                 <button
                   type="button"
-                  className="underline underline-offset-2 hover:text-fg"
+                  className="underline underline-offset-2 hover:text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center max-md:px-2"
                   disabled={busy}
                   onClick={() => {
                     setInviteSecret("");

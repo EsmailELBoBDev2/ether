@@ -134,7 +134,14 @@ function WideCard({
   showRating?: boolean;
 }) {
   return (
-    <div className={cn("shrink-0", hero ? "w-80 sm:w-[26rem]" : "w-56 sm:w-64")}>
+    <div
+      className={cn(
+        "shrink-0",
+        hero
+          ? "w-[min(20rem,calc(100vw-3rem))] sm:w-[26rem]"
+          : "w-[min(14rem,calc(100vw-4rem))] sm:w-64",
+      )}
+    >
       <div className="relative aspect-video overflow-hidden rounded-lg shadow-sm ring-1 ring-border-subtle">
         <Artwork
           src={item.backdrop}

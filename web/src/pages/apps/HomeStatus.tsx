@@ -53,7 +53,7 @@ export function HomeStatusRow({
         <div className="px-5 pb-3">
           <button
             type="button"
-            className="text-sm text-primary"
+            className="text-sm text-primary max-md:inline-flex max-md:min-h-10 max-md:items-center"
             aria-expanded={showOther}
             onClick={() => setShowOther((v) => !v)}
           >

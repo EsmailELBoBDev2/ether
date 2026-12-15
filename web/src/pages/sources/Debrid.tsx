@@ -504,7 +504,7 @@ export function DebridSources({
                       })}
                     </span>
                   ) : s?.lastError ? (
-                    <span className="block truncate text-danger" title={s.lastError}>
+                    <span className="block break-words text-danger sm:truncate" title={s.lastError}>
                       {s.lastError}
                     </span>
                   ) : null}
@@ -562,7 +562,7 @@ export function DebridSources({
         {engine ? (
           <p
             aria-label={t("Streaming engine")}
-            className="border-t border-border px-5 py-3 text-xs text-fg-muted tabular-nums"
+            className="border-t border-border px-4 py-3 text-xs text-fg-muted tabular-nums sm:px-5"
           >
             <span className="font-medium text-fg">{t("Streaming engine")}</span> · {engine}
           </p>
@@ -728,7 +728,7 @@ export function DebridSources({
                 ) : undefined
               }
               control={
-                <div className="w-48">
+                <div className="w-full sm:w-48">
                   <SearchSelect
                     value={draft.kind}
                     onChange={(v) => set({ kind: v as DebridKind, baseUrl: undefined })}

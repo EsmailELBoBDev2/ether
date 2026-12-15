@@ -359,7 +359,7 @@ export function ChildSetup({
                   (option) => (
                     <label
                       key={option.value}
-                      className="flex items-center gap-2 rounded-lg border border-border p-2 text-sm"
+                      className="flex items-center gap-2 rounded-lg border border-border p-2 text-sm max-md:min-h-10"
                     >
                       <Input
                         type="radio"
@@ -383,7 +383,7 @@ export function ChildSetup({
               ) : (
                 <div className="space-y-3 rounded-xl border border-border p-3">
                   <RatingLimitRow value={limits.rating} onChange={setEditedRating} />
-                  <label className="flex items-center gap-2 text-sm font-medium">
+                  <label className="flex items-center gap-2 text-sm font-medium max-md:min-h-10">
                     <Switch
                       checked={Boolean(bedtime)}
                       onChange={(event) => {
@@ -415,7 +415,7 @@ export function ChildSetup({
                     ))}
                   </div>
                   {preset !== "saved" && suggestion ? (
-                    <label className="flex items-start gap-2 text-sm">
+                    <label className="flex items-start gap-2 text-sm max-md:min-h-10">
                       <Input
                         type="checkbox"
                         className="mt-0.5 size-4"
@@ -494,7 +494,7 @@ export function ChildSetup({
                 {setup.data.libraries.map((library) => (
                   <label
                     key={library.id}
-                    className="flex items-start gap-2 rounded-lg border border-border p-2 text-sm"
+                    className="flex items-start gap-2 rounded-lg border border-border p-2 text-sm max-md:min-h-10"
                   >
                     <Input
                       type="checkbox"
@@ -534,7 +534,7 @@ export function ChildSetup({
           ) : null}
           {step === 2 ? (
             <div className="space-y-4 text-sm">
-              <label className="flex items-center gap-3">
+              <label className="flex items-center gap-3 max-md:min-h-10">
                 <Switch
                   checked={onlyFixed}
                   onChange={(event) => setOnlyFixed(event.currentTarget.checked)}
@@ -549,7 +549,7 @@ export function ChildSetup({
                   {homeRows.map((row) => (
                     <label
                       key={row.id}
-                      className="flex items-start gap-2 rounded-lg border border-border p-2"
+                      className="flex items-start gap-2 rounded-lg border border-border p-2 max-md:min-h-10"
                     >
                       <Input
                         type="checkbox"
@@ -582,7 +582,7 @@ export function ChildSetup({
                       <legend className="mb-1 text-fg-muted">
                         {libraryPages.map((page) => page.name).join(", ")}
                       </legend>
-                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
+                      <label className="flex items-start gap-2 rounded-lg border border-border p-2 max-md:min-h-10">
                         <Input
                           type="radio"
                           name="library-rows"
@@ -599,7 +599,7 @@ export function ChildSetup({
                             : t("Same row suggestions as everyone")}
                         </span>
                       </label>
-                      <label className="flex items-start gap-2 rounded-lg border border-border p-2">
+                      <label className="flex items-start gap-2 rounded-lg border border-border p-2 max-md:min-h-10">
                         <Input
                           type="radio"
                           name="library-rows"

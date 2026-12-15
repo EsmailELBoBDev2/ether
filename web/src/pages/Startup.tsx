@@ -137,7 +137,7 @@ export default function Startup({ onReady }: { onReady: () => void }) {
               }),
           }}
         />
-        <LanguagePicker side="bottom" className="h-8 px-2 text-xs" />
+        <LanguagePicker side="bottom" className="h-8 px-2 text-xs max-md:min-h-10" />
       </div>
       <div className="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center px-4 py-16">
         <div className="reveal mb-6 flex flex-col items-center text-center">
@@ -429,6 +429,7 @@ function Recovery({
                       <Button
                         size="sm"
                         variant="outline"
+                        className="max-md:min-h-10"
                         disabled={busy}
                         onClick={() => void undo()}
                       >
@@ -457,6 +458,7 @@ function Recovery({
                         {progress(b.name) ?? (
                           <Button
                             size="sm"
+                            className="max-md:min-h-10"
                             variant={i === 0 && !data.undo ? "default" : "outline"}
                             disabled={busy}
                             aria-label={t("Restore the backup from {date}", {

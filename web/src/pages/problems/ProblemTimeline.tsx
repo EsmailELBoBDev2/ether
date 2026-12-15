@@ -228,13 +228,13 @@ function TimelineStep({
         {playId ? (
           <Link
             to={`/activity/history?play=${encodeURIComponent(playId)}`}
-            className="inline-flex items-center gap-0.5 text-xs font-medium text-primary hover:underline"
+            className="inline-flex items-center gap-0.5 text-xs font-medium text-primary hover:underline max-md:min-h-10"
           >
             {t("Open this play")} <ArrowUpRight size={12} />
           </Link>
         ) : null}
         {detail.length ? (
-          <dl className="grid grid-cols-[minmax(0,8rem)_1fr] gap-x-3 gap-y-0.5 text-xs">
+          <dl className="grid grid-cols-1 gap-x-3 gap-y-0.5 text-xs sm:grid-cols-[minmax(0,8rem)_1fr]">
             {detail.map(([key, value]) => {
               const unknownDevice = key === "device" && value === "Device not identified.";
               const earlierDuration = beforeRecording && key === "durationMs";
@@ -263,7 +263,7 @@ function TimelineStep({
               type="button"
               aria-expanded={open}
               onClick={() => setOpen((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-md py-0.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="inline-flex items-center gap-1 rounded-md py-0.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-10"
             >
               <ChevronRight
                 size={13}
@@ -285,7 +285,7 @@ function LogLines({ lines }: { lines: ProblemLogLine[] }) {
     <div
       role="log"
       aria-label={t("Saved log lines")}
-      className="mt-1.5 max-h-72 overflow-auto rounded-lg border border-border bg-bg-subtle font-mono text-xs"
+      className="mt-1.5 overflow-x-auto rounded-lg border border-border bg-bg-subtle font-mono text-xs md:max-h-72 md:overflow-auto"
     >
       {lines.map((line, i) => (
         <div

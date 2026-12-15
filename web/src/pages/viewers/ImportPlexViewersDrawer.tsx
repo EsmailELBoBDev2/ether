@@ -462,7 +462,7 @@ export function ImportPlexViewersDrawer({
                   <Plus size={12} /> {t("Add as viewer")}
                 </Button>
 
-                <div className="w-48">
+                <div className="w-full sm:w-48">
                   <Select
                     value={0}
                     disabled={isBusy}
@@ -533,7 +533,7 @@ export function ImportPlexViewersDrawer({
           )}
         </p>
 
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-bg-subtle p-3 text-xs text-fg-muted">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-bg-subtle p-3 text-xs text-fg-muted">
           <span>
             {t(
               "Libraries are automatically shared when imported. You can also view or manage access directly on Plex.tv.",

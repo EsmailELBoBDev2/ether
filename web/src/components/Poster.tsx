@@ -70,7 +70,7 @@ export function PosterCard({
       </div>
       {showMeta ? (
         <div className="mt-1.5 min-w-0 px-0.5">
-          <p className="truncate text-xs font-medium text-fg" title={item.title}>
+          <p className="poster-card-title truncate text-xs font-medium text-fg" title={item.title}>
             {item.title}
           </p>
           <p className="truncate text-[11px] text-fg-muted">{subtitle}</p>

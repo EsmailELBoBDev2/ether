@@ -958,7 +958,7 @@ function SelectRow({
         </>
       }
       control={
-        <div className="w-48">
+        <div className="w-full sm:w-48">
           <SearchSelect
             value={String(raw)}
             onChange={(v) => onChange(def.numeric ? Number(v) : v)}
@@ -1214,7 +1214,7 @@ function SearchMultiSelectRow({
                     type="button"
                     aria-label={t("Remove {name}", { name: label })}
                     onClick={() => remove(v)}
-                    className="ml-0.5 rounded-full p-0.5 text-fg-subtle hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    className="ml-0.5 rounded-full p-0.5 text-fg-subtle hover:bg-surface-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:inline-flex max-md:min-h-10 max-md:min-w-10 max-md:items-center max-md:justify-center"
                   >
                     <X size={12} aria-hidden />
                   </button>
@@ -1258,7 +1258,7 @@ function SearchMultiSelectRow({
               type="button"
               aria-label={t("Clear")}
               onClick={clearQuery}
-              className="absolute inset-y-0 right-0 flex w-8 items-center justify-center rounded-r-md text-fg-subtle hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+              className="absolute inset-y-0 right-0 flex w-10 items-center justify-center rounded-r-md text-fg-subtle hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:w-8"
             >
               <X size={14} aria-hidden />
             </button>
@@ -1275,7 +1275,7 @@ function SearchMultiSelectRow({
           <ul
             role="listbox"
             aria-label={t("Search results")}
-            className="max-h-60 space-y-0.5 overflow-auto rounded-lg border border-border bg-bg-subtle p-1"
+            className="space-y-0.5 rounded-lg border border-border bg-bg-subtle p-1 md:max-h-60 md:overflow-auto"
           >
             {results.map((opt) => {
               const picked = selectedSet.has(opt.value);
@@ -1366,7 +1366,7 @@ function OrderedListRow({
           <p className="text-sm text-fg-muted">{t("Nothing chosen yet.")}</p>
         )}
         {available.length ? (
-          <div className="w-64">
+          <div className="w-full sm:w-64">
             <SearchSelect
               value=""
               onChange={(v) => {
@@ -1425,7 +1425,7 @@ function LanguageRow({
       title={def.label}
       description={description}
       control={
-        <div className="w-56">
+        <div className="w-full sm:w-56">
           <SearchSelect
             value={current}
             onChange={onChange}
@@ -1469,7 +1469,7 @@ function ViewerRow({
         </>
       }
       control={
-        <div className="w-56">
+        <div className="w-full sm:w-56">
           <SearchSelect
             value={value === null || value === undefined ? "" : String(value)}
             onChange={(v) => onChange(v === "" ? "" : Number(v))}
@@ -1512,7 +1512,7 @@ function CollectionRow({
         </>
       }
       control={
-        <div className="w-56">
+        <div className="w-full sm:w-56">
           <SearchSelect
             value={String(value ?? "")}
             onChange={onChange}
@@ -2036,7 +2036,7 @@ function RowsControl({
             <div className="flex items-center justify-between gap-2 px-3 py-1.5">
               <button
                 type="button"
-                className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-medium text-fg"
+                className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-medium text-fg max-md:min-h-10"
                 aria-expanded={expanded}
                 disabled={!named}
                 onClick={toggle}

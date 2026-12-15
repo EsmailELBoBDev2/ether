@@ -29,6 +29,7 @@ import {
   type RuntimeLimits,
 } from "./types";
 import { getLocale, t } from "../../i18n";
+import { useMediaQuery } from "../../lib/hooks";
 
 export function ViewerGrantsPicker({
   value,
@@ -504,6 +505,7 @@ export function RuntimeLimitsCard({
   requested?: Partial<RuntimeLimits>;
   listItems?: ListItemsGrant;
 }) {
+  const isPhone = useMediaQuery("(max-width: 767px)");
   if (!limits) return null;
   const resources: { label: string; value: (l?: Partial<RuntimeLimits>) => React.ReactNode }[] = [
     {
@@ -535,35 +537,76 @@ export function RuntimeLimitsCard({
   return (
     <div className="rounded-xl border border-border bg-surface p-4">
       <h3 className="mb-2 text-sm font-medium">{t("Limits")}</h3>
-      <table className="w-full text-xs">
-        <thead>
-          <tr>
-            <th />
-            <th>{t("Requested")}</th>
-            <th>{t("Granted")}</th>
-          </tr>
-        </thead>
-        <tbody>
+      {isPhone ? (
+        <div className="divide-y divide-border text-xs">
           {resources.map((resource) => (
-            <tr key={resource.label}>
-              <th className="py-1 text-left">{resource.label}</th>
-              <td className="text-center">{resource.value(requested)}</td>
-              <td className="text-center">{resource.value(limits)}</td>
-            </tr>
+            <div key={resource.label} className="space-y-1 py-2 first:pt-0 last:pb-0">
+              <p className="font-medium text-fg">{resource.label}</p>
+              <dl className="grid grid-cols-2 gap-3">
+                <div>
+                  <dt className="text-fg-muted">{t("Requested")}</dt>
+                  <dd className="tabular-nums text-fg">{resource.value(requested)}</dd>
+                </div>
+                <div>
+                  <dt className="text-fg-muted">{t("Granted")}</dt>
+                  <dd className="tabular-nums text-fg">{resource.value(limits)}</dd>
+                </div>
+              </dl>
+            </div>
           ))}
           {listItems ? (
-            <tr>
-              <th className="py-1 text-left">{t("Titles per list")}</th>
-              <td className="text-center">
-                {new Intl.NumberFormat(getLocale()).format(listItems.requested)}
-              </td>
-              <td className="text-center">
-                {new Intl.NumberFormat(getLocale()).format(listItems.granted)}
-              </td>
-            </tr>
+            <div className="space-y-1 py-2 first:pt-0 last:pb-0">
+              <p className="font-medium text-fg">{t("Titles per list")}</p>
+              <dl className="grid grid-cols-2 gap-3">
+                <div>
+                  <dt className="text-fg-muted">{t("Requested")}</dt>
+                  <dd className="tabular-nums text-fg">
+                    {new Intl.NumberFormat(getLocale()).format(listItems.requested)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-fg-muted">{t("Granted")}</dt>
+                  <dd className="tabular-nums text-fg">
+                    {new Intl.NumberFormat(getLocale()).format(listItems.granted)}
+                  </dd>
+                </div>
+              </dl>
+            </div>
           ) : null}
-        </tbody>
-      </table>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr>
+                <th />
+                <th>{t("Requested")}</th>
+                <th>{t("Granted")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {resources.map((resource) => (
+                <tr key={resource.label}>
+                  <th className="py-1 text-left">{resource.label}</th>
+                  <td className="text-center">{resource.value(requested)}</td>
+                  <td className="text-center">{resource.value(limits)}</td>
+                </tr>
+              ))}
+              {listItems ? (
+                <tr>
+                  <th className="py-1 text-left">{t("Titles per list")}</th>
+                  <td className="text-center">
+                    {new Intl.NumberFormat(getLocale()).format(listItems.requested)}
+                  </td>
+                  <td className="text-center">
+                    {new Intl.NumberFormat(getLocale()).format(listItems.granted)}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

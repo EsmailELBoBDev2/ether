@@ -190,7 +190,7 @@ function InsertGap({
     <div
       className={cn(
         "group/gap flex items-center gap-2 px-2",
-        compact ? "h-5" : "mt-2 h-7",
+        compact ? "h-5 max-md:h-11" : "mt-2 h-7 max-md:h-11",
         compact &&
           !active &&
           "transition-opacity pointer-fine:opacity-0 pointer-fine:hover:opacity-100 pointer-fine:focus-within:opacity-100",
@@ -204,7 +204,7 @@ function InsertGap({
         onClick={() => onAdd(at)}
         className={cn(
           "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
-          compact ? "h-4" : "h-7",
+          compact ? "h-4 max-md:h-10 max-md:px-3" : "h-7 max-md:h-10 max-md:px-3",
           active
             ? "border-primary bg-primary text-primary-fg"
             : "border-dashed border-border bg-bg text-fg-muted hover:border-solid hover:border-primary hover:text-primary focus-visible:border-primary focus-visible:text-primary",
@@ -440,7 +440,11 @@ function PageRowView({
     >
       <div className={cn("flex items-center gap-2", !compact && "flex-wrap")}>
         {draggable && handle ? (
-          <DragHandle handle={handle} label={t("Drag to reorder")} className="-ml-1 size-7" />
+          <DragHandle
+            handle={handle}
+            label={t("Drag to reorder")}
+            className="-ml-1 size-7 max-md:size-10"
+          />
         ) : null}
         {selection}
         {!emptySlot || compact ? (
@@ -456,7 +460,7 @@ function PageRowView({
             }
             title={compact ? title : undefined}
             className={cn(
-              "min-w-0 truncate text-left text-sm font-semibold text-fg enabled:hover:underline",
+              "min-w-0 truncate text-left text-sm font-semibold text-fg enabled:hover:underline max-md:min-h-10 max-md:py-2",
               !compact && "sm:text-base",
             )}
           >
@@ -503,7 +507,7 @@ function PageRowView({
               card
               scrollable
               size="sm"
-              className="size-8 px-0"
+              className="size-8 px-0 max-md:size-10"
               label={t("Actions for {row}", { row: title })}
               items={items}
             />
@@ -569,8 +573,8 @@ function PageRowView({
             "mt-3",
             "grid auto-rows-[0] grid-rows-[auto] gap-x-2.5 overflow-hidden",
             landscape
-              ? "grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]"
-              : "grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
+              ? "grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]"
+              : "grid-cols-[repeat(auto-fill,minmax(6.25rem,1fr))] sm:grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))]",
           )}
         >
           {emptySlot ? (
@@ -616,12 +620,20 @@ function PageRowView({
       {!compact && !emptySlot && !selecting && ((onPreviewAs && previewAsName) || onPreviewAt) ? (
         <div className="mt-1 flex flex-wrap gap-3 text-xs">
           {onPreviewAs && previewAsName ? (
-            <button type="button" className="text-primary hover:underline" onClick={onPreviewAs}>
+            <button
+              type="button"
+              className="text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
+              onClick={onPreviewAs}
+            >
               {t("Preview as {viewer}", { viewer: previewAsName })}
             </button>
           ) : null}
           {onPreviewAt ? (
-            <button type="button" className="text-primary hover:underline" onClick={onPreviewAt}>
+            <button
+              type="button"
+              className="text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
+              onClick={onPreviewAt}
+            >
               {t("Preview at {when} ›", { when: formatPreviewAt(new Date(row.previewAt!)) })}
             </button>
           ) : null}
@@ -650,7 +662,7 @@ function RowAction({
       role="menuitem"
       disabled={disabled}
       className={cn(
-        "rounded-md px-3 py-2 text-left text-sm enabled:hover:bg-bg-muted disabled:text-fg-subtle focus-visible:ring-2 focus-visible:ring-primary",
+        "rounded-md px-3 py-2 text-left text-sm enabled:hover:bg-bg-muted disabled:text-fg-subtle focus-visible:ring-2 focus-visible:ring-primary max-md:min-h-10",
         danger && "text-danger",
       )}
       onClick={() => {
@@ -2086,7 +2098,11 @@ function PageEditor({
     });
   useLayoutEffect(() => {
     if (!addedRow || drawer || collectionPlacement) return;
-    const scroller = workspaceScroll.current;
+    const scrollEl = workspaceScroll.current;
+    const scroller =
+      scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight
+        ? scrollEl
+        : (scrollEl?.closest<HTMLElement>(".workspace-scroll-root") ?? scrollEl);
     const row = document.getElementById(`home-row-${addedRow}`);
     if (!scroller || !row || !rowOf(addedRow)) return;
     const bounds = row.getBoundingClientRect();
@@ -2294,7 +2310,7 @@ function PageEditor({
       >
         <div className="mx-auto max-w-lg space-y-2 p-6">
           {originViewer && originViewer !== "everyone" && !waitingForViewer ? (
-            <label className="flex items-center justify-between gap-3 rounded-lg border border-border p-3 text-sm">
+            <label className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3 text-sm">
               {t("Who sees this row?")}
               <Select
                 aria-label={t("Who sees this row?")}
@@ -2730,7 +2746,7 @@ function PageEditor({
     (saveSummary.message || saveSummary.previewViewer || saveSummary.shared.length > 0) &&
     !dirty &&
     !childSetup ? (
-      <div className="max-h-[40dvh] overflow-y-auto rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm">
+      <div className="rounded-lg border border-success/40 bg-success-subtle px-3 py-2 text-sm lg:max-h-[40dvh] lg:overflow-y-auto">
         <div className="flex items-center justify-end gap-3">
           {saveSummary.message ? (
             <p role="status" className="mr-auto font-medium">
@@ -2748,7 +2764,7 @@ function PageEditor({
         </div>
         {saveSummary.previewViewer && viewerById.has(saveSummary.previewViewer) ? (
           <Link
-            className="inline-flex font-medium text-primary underline"
+            className="inline-flex font-medium text-primary underline max-md:min-h-10 max-md:items-center"
             to={`/recommendations?page=${encodeURIComponent(pageKey ?? PAGE_HOME)}&as=${saveSummary.previewViewer}`}
             onClick={() => setSaveSummary(null)}
           >
@@ -2772,7 +2788,7 @@ function PageEditor({
                     })}
               </span>
               <Link
-                className="text-primary underline"
+                className="text-primary underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                 to={`/recommendations?page=${encodeURIComponent(pageKey ?? PAGE_HOME)}&editing=${viewer}`}
                 onClick={() => setSaveSummary(null)}
               >
@@ -2803,7 +2819,7 @@ function PageEditor({
     dirty ? (
       <div
         data-home-save-bar
-        className="sticky bottom-0 z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6"
+        className="z-20 mt-auto shrink-0 border-t border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur sm:px-6 lg:sticky lg:bottom-0 [@media(max-height:32rem)]:static"
       >
         {dirty ? (
           <div className="text-sm">
@@ -2811,7 +2827,7 @@ function PageEditor({
             {changeDetails && (
               <ul
                 tabIndex={0}
-                className="max-h-[min(10rem,30dvh)] list-disc overflow-y-auto overscroll-contain ps-5 text-xs"
+                className="list-disc ps-5 text-xs lg:max-h-[min(10rem,30dvh)] lg:overflow-y-auto lg:overscroll-contain"
               >
                 {changeList.map((change, index) => (
                   <li key={index}>{change}</li>
@@ -3394,7 +3410,7 @@ function PageEditor({
           <div
             ref={workspaceScroll}
             data-workspace-scroll=""
-            className="app-scroll isolate [overflow-anchor:none] flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
+            className="app-scroll isolate [overflow-anchor:none] flex min-h-0 flex-1 flex-col overflow-x-hidden lg:overflow-y-auto"
           >
             <main
               aria-label={t("The page: edit rows right here")}
@@ -3410,7 +3426,7 @@ function PageEditor({
             </main>
             {saveBar}
             {saveConfirmation ? (
-              <div className="sticky bottom-0 z-20 shrink-0 px-4 py-2.5 sm:px-6">
+              <div className="z-20 shrink-0 px-4 py-2.5 sm:px-6 lg:sticky lg:bottom-0 [@media(max-height:32rem)]:static">
                 {saveConfirmation}
               </div>
             ) : null}
@@ -3632,7 +3648,7 @@ function PageEditor({
             ).map(([position, label], index) => (
               <label
                 key={label}
-                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-surface px-3 py-2.5 text-sm"
+                className="flex cursor-pointer items-start gap-3 rounded-lg border border-border bg-surface px-3 py-2.5 text-sm max-md:min-h-10"
               >
                 <input
                   type="radio"

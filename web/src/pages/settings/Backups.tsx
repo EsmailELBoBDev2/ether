@@ -3,7 +3,6 @@ import {
   AlertDescription,
   Button,
   Input,
-  PagedTable,
   SettingsSection,
   Switch,
   toast,
@@ -15,6 +14,7 @@ import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { useClustered } from "./Cluster";
 import { NumberInput, PasswordInput } from "../../components/fields";
 import { Section } from "../../components/layout";
+import { PagedTable } from "../../components/PagedTable";
 import { SaveBar, useDraft } from "../../components/SaveBar";
 import { SettingsRow } from "../../components/SettingsRow";
 import { restoreApi, restoreErrorMessage, type RestoreState } from "../../lib/ops";
@@ -312,61 +312,66 @@ export function Backups() {
                 />
               </SettingsRow>
               {data ? (
-                <PagedTable
-                  rows={data.snapshots ?? []}
-                  rowKey={(s) => s.name}
-                  pageSize={10}
-                  onRowClick={openSnapshot}
-                  empty={
-                    <p className="px-5 py-4 text-sm text-fg-muted">
-                      {t(
-                        "No snapshots available here. If you saved a backup elsewhere, choose it below.",
-                      )}
-                    </p>
-                  }
-                  defaultSort={{ key: "created", dir: "desc" }}
-                  labels={pagedTableLabels({ searchLabel: t("Search backups") })}
-                  columns={[
-                    {
-                      key: "created",
-                      header: t("Created"),
-                      search: (s) => s.name,
-                      sortValue: (s) => s.created,
-                      cell: (s) => (
-                        <button
-                          type="button"
-                          className="rounded text-left font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openSnapshot(s);
-                          }}
-                        >
-                          {formatDateTime(s.created)}
-                        </button>
-                      ),
-                    },
-                    {
-                      key: "size",
-                      header: t("Size"),
-                      align: "right",
-                      sortValue: (s) => s.size,
-                      cell: (s) => <span className="tabular-nums">{formatBytes(s.size)}</span>,
-                    },
-                    ...((data.snapshots ?? []).some((s) => snapshotLocation(s))
-                      ? [
-                          {
-                            key: "location",
-                            header: t("Location"),
-                            search: snapshotLocation,
-                            sortValue: snapshotLocation,
-                            cell: (s: Snapshot) => (
-                              <span className="text-fg-muted">{snapshotLocation(s) || "—"}</span>
-                            ),
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
+                <div className="max-md:p-3">
+                  <PagedTable
+                    rows={data.snapshots ?? []}
+                    rowKey={(s) => s.name}
+                    pageSize={10}
+                    onRowClick={openSnapshot}
+                    empty={
+                      <p className="px-5 py-4 text-sm text-fg-muted">
+                        {t(
+                          "No snapshots available here. If you saved a backup elsewhere, choose it below.",
+                        )}
+                      </p>
+                    }
+                    defaultSort={{ key: "created", dir: "desc" }}
+                    labels={pagedTableLabels({ searchLabel: t("Search backups") })}
+                    columns={[
+                      {
+                        key: "created",
+                        header: t("Created"),
+                        mobileRole: "primary",
+                        search: (s) => s.name,
+                        sortValue: (s) => s.created,
+                        cell: (s) => (
+                          <button
+                            type="button"
+                            className="rounded text-left font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSnapshot(s);
+                            }}
+                          >
+                            {formatDateTime(s.created)}
+                          </button>
+                        ),
+                      },
+                      {
+                        key: "size",
+                        header: t("Size"),
+                        mobileRole: "badge",
+                        align: "right",
+                        sortValue: (s) => s.size,
+                        cell: (s) => <span className="tabular-nums">{formatBytes(s.size)}</span>,
+                      },
+                      ...((data.snapshots ?? []).some((s) => snapshotLocation(s))
+                        ? [
+                            {
+                              key: "location",
+                              header: t("Location"),
+                              mobileRole: "meta" as const,
+                              search: snapshotLocation,
+                              sortValue: snapshotLocation,
+                              cell: (s: Snapshot) => (
+                                <span className="text-fg-muted">{snapshotLocation(s) || "—"}</span>
+                              ),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </div>
               ) : (
                 <div className="px-5 py-4">
                   <LoadingRows rows={3} />

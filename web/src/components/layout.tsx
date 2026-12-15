@@ -16,6 +16,7 @@ import { OverflowTabs } from "./OverflowTabs";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { t, tn } from "../i18n";
 import { useFallbackDocumentTitle } from "../lib/document-title";
+import { useMediaQuery } from "../lib/hooks";
 import {
   PageRowsContext,
   setPageExpanded,
@@ -64,14 +65,16 @@ export function PageBand({
   return (
     <header className="shrink-0 border-b border-border bg-surface">
       <div className={cn(pageGutters, "space-y-2")}>
-        <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
-          <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
+        <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5 sm:min-h-14 sm:gap-x-4 sm:py-3">
+          <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2 sm:flex-[1_1_12rem]">
             {leading ? <div className="shrink-0">{leading}</div> : null}
-            <div className="min-w-0 space-y-1">
-              <h1 className="flex items-center gap-2 text-xl font-semibold text-fg sm:text-2xl">
+            <div className="min-w-0 max-md:flex-1 space-y-1">
+              <h1 className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xl font-semibold text-fg md:flex-nowrap md:gap-2 sm:text-2xl">
                 {titleIcon}
-                <span className="truncate">{title}</span>
-                {titleBadges ? <span className="flex flex-wrap gap-2">{titleBadges}</span> : null}
+                <span className="min-w-0 break-words max-md:flex-1 md:truncate">{title}</span>
+                {titleBadges ? (
+                  <span className="flex flex-wrap gap-2 max-md:basis-full">{titleBadges}</span>
+                ) : null}
               </h1>
               {subtitle ? (
                 <p className="hidden text-sm text-fg-muted sm:block">{subtitle}</p>
@@ -94,7 +97,7 @@ export function PageBand({
 /** The primary tab row, shared by scrolling pages and fixed workspaces. */
 export function PageTabBar({
   actions,
-  overflow = false,
+  overflow,
   scrollRoot,
   onSelect,
   ...props
@@ -103,12 +106,14 @@ export function PageTabBar({
   overflow?: boolean;
   scrollRoot?: RefObject<HTMLElement | null>;
 }) {
+  const isCompact = useMediaQuery("(max-width: 1023px)");
+  const useOverflow = overflow ?? isCompact;
   const root = useRef<HTMLDivElement>(null);
   const select = (key: string) => keepScroll(scrollRoot ?? root, () => onSelect(key));
   return (
     <div ref={root} className="page-tabs flex flex-wrap items-end gap-x-4 gap-y-2">
       <div className="min-w-[min(100%,14rem)] flex-1">
-        {overflow ? (
+        {useOverflow ? (
           <OverflowTabs {...props} onSelect={select} />
         ) : (
           <AppKitSubtabNav {...props} tabs={[...props.tabs]} onSelect={select} />
@@ -221,7 +226,7 @@ export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
   const { view, pathname, everything, hiddenCount, visible } = useSettingsViewState();
   if (!visible) return null;
   const buttonClass =
-    "rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
+    "inline-flex min-h-10 items-center rounded font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0";
   return (
     <div className={cn("shrink-0 bg-bg-subtle", inline ? "rounded-md" : "border-b border-border")}>
       <div
@@ -254,7 +259,7 @@ export function SettingsViewBar({ inline = false }: { inline?: boolean }) {
           {everything ? t("Essentials only") : t("Show all")}
         </button>
         {everything ? (
-          <label className="flex items-center gap-2 text-fg-muted">
+          <label className="flex min-h-10 items-center gap-2 text-fg-muted sm:min-h-0">
             <input
               type="checkbox"
               className="size-4 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
@@ -375,7 +380,7 @@ export function DomainPage({
     );
   return (
     <SettingsViewProvider>
-      <PageShell className="domain-page">
+      <PageShell className="domain-page app-scroll">
         <PageBand
           title={title}
           subtitle={description}
@@ -452,7 +457,7 @@ export function Section({
       className={cn("overflow-hidden rounded-xl border border-border bg-surface", className)}
     >
       {title || description || actions ? (
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="min-w-0">
             {title ? <h2 className="text-sm font-semibold text-fg">{title}</h2> : null}
             {description ? (
@@ -460,13 +465,13 @@ export function Section({
             ) : null}
           </div>
           {actions ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div>
           ) : null}
         </div>
       ) : null}
-      <div className={bodyClassName ?? "space-y-4 px-5 py-4"}>{children}</div>
+      <div className={bodyClassName ?? "space-y-4 px-4 py-3.5 sm:px-5 sm:py-4"}>{children}</div>
       {footer ? (
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-bg-subtle px-5 py-3">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-bg-subtle px-4 py-3 sm:px-5">
           {footer}
         </div>
       ) : null}
@@ -501,13 +506,21 @@ export function SubtabNav({
 }: ComponentProps<typeof AppKitSubtabNav> & { actions?: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   return (
-    <div ref={root} className={cn("mb-6", actions && "flex items-center justify-between gap-3")}>
+    <div
+      ref={root}
+      className={cn(
+        "mb-6",
+        actions && "flex flex-wrap items-center justify-between gap-2 sm:gap-3",
+      )}
+    >
       <AppKitSubtabNav
         {...props}
         className={cn(actions && "min-w-0", className)}
         onSelect={(key) => keepScroll(root, () => props.onSelect?.(key))}
       />
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {actions ? (
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div>
+      ) : null}
     </div>
   );
 }

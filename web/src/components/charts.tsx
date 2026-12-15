@@ -365,7 +365,7 @@ export function Meter({
   return (
     <div>
       {label || valueLabel ? (
-        <div className="mb-1 flex items-baseline justify-between gap-2 text-xs">
+        <div className="mb-1 flex items-baseline justify-between gap-x-2 gap-y-0.5 text-xs max-md:flex-wrap">
           <span id={id} className={onScrim ? "text-on-scrim/80" : "text-fg-muted"}>
             {label}
           </span>

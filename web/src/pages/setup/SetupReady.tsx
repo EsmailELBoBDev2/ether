@@ -796,7 +796,7 @@ function SetupReadyInner({ initialConfig = null, metadataAvailable }: SetupReady
                     e.stopPropagation();
                     leaveTo(pill.to);
                   }}
-                  className="rounded-full border border-border/80 bg-surface/60 px-3.5 py-1.5 text-xs font-medium text-fg-muted backdrop-blur-xs transition hover:border-border hover:bg-raised/70 hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="rounded-full border border-border/80 bg-surface/60 px-3.5 py-1.5 text-xs font-medium text-fg-muted backdrop-blur-xs transition hover:border-border hover:bg-raised/70 hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:min-h-10"
                 >
                   {pill.label}
                 </button>
@@ -815,7 +815,7 @@ function SetupReadyInner({ initialConfig = null, metadataAvailable }: SetupReady
             e.stopPropagation();
             skipToSettled();
           }}
-          className="absolute bottom-7 left-1/2 z-20 -translate-x-1/2 rounded-full px-3 py-1 text-xs font-medium text-fg-subtle transition hover:text-fg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="absolute bottom-7 left-1/2 z-20 -translate-x-1/2 rounded-full px-3 py-1 text-xs font-medium text-fg-subtle transition hover:text-fg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-accent max-md:min-h-10"
         >
           {t("Skip")}
         </button>

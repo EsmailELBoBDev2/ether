@@ -11,6 +11,7 @@ import {
 } from "react";
 import { t } from "../i18n";
 import { useDrawerTitle } from "../lib/document-title";
+import { useMediaQuery } from "../lib/hooks";
 
 const DrawerContext = createContext(false);
 
@@ -73,6 +74,7 @@ export function Drawer({
   title,
   documentTitle,
   stacked,
+  disableFullscreen,
   bodyClassName,
   panelClassName,
   onExitComplete,
@@ -83,6 +85,7 @@ export function Drawer({
   documentTitle?: string | null;
 }) {
   const nested = useContext(DrawerContext);
+  const isPhone = useMediaQuery("(max-width: 767px), (max-height: 512px)");
   useDrawerTitle(props.open ? documentTitle : null);
   useEffect(() => {
     if (!props.open) {
@@ -103,16 +106,17 @@ export function Drawer({
       <AppKitDrawer
         {...props}
         stacked={stacked ?? nested}
+        disableFullscreen={disableFullscreen ?? isPhone}
         onExitComplete={() => {
           resetShellHorizontalScroll();
           onExitComplete?.();
         }}
         bodyClassName={cn(
           "[&_fieldset]:min-w-0",
-          bodyClassName ?? "overflow-y-auto px-4 py-5 sm:px-6",
+          bodyClassName ?? "overflow-y-auto px-4 py-4 sm:px-6 sm:py-5",
         )}
         panelClassName={cn(
-          "focus:outline-none [&>footer:empty]:hidden [&>footer:has(>div:only-child:empty)]:hidden",
+          "ether-drawer-panel focus:outline-none [&>footer:empty]:hidden [&>footer:has(>div:only-child:empty)]:hidden",
           panelClassName,
         )}
         title={<RecordTitle>{title ?? t("Editor")}</RecordTitle>}

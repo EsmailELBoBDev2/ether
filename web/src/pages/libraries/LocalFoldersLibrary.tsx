@@ -569,7 +569,7 @@ export function LocalHomeVideosTab({ libraryId }: { libraryId: number }) {
             <button
               type="button"
               onClick={() => setFolderPath([])}
-              className="text-fg-muted hover:text-fg hover:underline"
+              className="text-fg-muted hover:text-fg hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
             >
               {t("Home videos")}
             </button>
@@ -583,8 +583,8 @@ export function LocalHomeVideosTab({ libraryId }: { libraryId: number }) {
                   onClick={() => setFolderPath(folderPath.slice(0, index + 1))}
                   className={
                     index === folderPath.length - 1
-                      ? "font-medium text-fg"
-                      : "text-fg-muted hover:text-fg hover:underline"
+                      ? "font-medium text-fg max-md:inline-flex max-md:min-h-10 max-md:items-center"
+                      : "text-fg-muted hover:text-fg hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
                   }
                 >
                   {segment}

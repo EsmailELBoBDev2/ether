@@ -3,6 +3,8 @@ import { CircleDot, ShieldCheck } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
+import { useMediaQuery } from "../../lib/hooks";
+import { ActionMenu } from "../../components/ActionMenu";
 import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
 import { t, tc } from "../../i18n";
 import {
@@ -25,6 +27,7 @@ type ProblemsTab = "open" | "resolved" | "logs" | "audit-log";
  */
 export default function Problems() {
   const { boot } = useApp();
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const admins = boot.admins;
   const owner = !admins;
   const canList = canReadProblems(admins);
@@ -80,7 +83,42 @@ export default function Problems() {
       tabs={tabs}
       active={tab}
       actions={
-        canReadLogs || owner ? (
+        canReadLogs && owner ? (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-haspopup="dialog"
+              onClick={() => setFlag("record", true)}
+            >
+              <CircleDot size={14} /> {t("Record a problem")}
+            </Button>
+            {isPhone ? (
+              <ActionMenu
+                variant="outline"
+                size="icon"
+                className="size-10"
+                items={[
+                  {
+                    key: "checks",
+                    label: t("Server checks"),
+                    icon: ShieldCheck,
+                    onSelect: () => setChecks(true),
+                  },
+                ]}
+              />
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-haspopup="dialog"
+                onClick={() => setChecks(true)}
+              >
+                <ShieldCheck size={14} /> {t("Server checks")}
+              </Button>
+            )}
+          </>
+        ) : canReadLogs || owner ? (
           <>
             {canReadLogs ? (
               <Button

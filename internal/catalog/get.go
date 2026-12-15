@@ -568,7 +568,8 @@ func (c *Catalog) fetchSeasonOpts(ctx context.Context, showID int64, season int,
 	// If season row is fresh-detailed and episodes exist, skip network.
 	// Mirrored, not aired: a fresh season whose episodes are all still
 	// to air must not refetch on every read.
-	stored, lerr := c.loadByKey(ctx, key)
+	// A title cached by a list can lack the detail flag and timestamp.
+	stored, lerr := c.loadStoredTitle(ctx, key, true)
 	mirrored := knownMirrored
 	if lerr == nil && !mirrored {
 		mirrored, _ = c.seasonMirrored(ctx, showID, season, max(1, stored.t.ChildCount))

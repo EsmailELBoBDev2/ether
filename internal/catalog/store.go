@@ -96,11 +96,15 @@ func (r storedTitleRead) Scan(dest ...any) error {
 }
 
 func (c *Catalog) loadByKey(ctx context.Context, key core.RatingKey) (*storedTitle, error) {
+	return c.loadStoredTitle(ctx, key, false)
+}
+
+func (c *Catalog) loadStoredTitle(ctx context.Context, key core.RatingKey, requireMetadata bool) (*storedTitle, error) {
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
 	// Movies, shows, seasons and episodes are read again while a list builds
 	// image grants and versions. The cache is generation-scoped, same as movies.
-	if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok {
+	if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok && (!requireMetadata || cached.metaKnown) {
 		return &cached, nil
 	}
 	row := storedTitleRead{ctx: ctx, db: c.metadataReader(ctx), key: key}

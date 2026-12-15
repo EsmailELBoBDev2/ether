@@ -560,18 +560,26 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", core.ErrReleaseRejected, err)
 	}
-	if rec, ok := e.cache.(core.CacheProvenanceRecorder); ok && p.ReleaseID != "" {
-		rec.RecordProvenance(core.CacheProvenance{ReleaseID: p.ReleaseID, File: p.Name(), Size: p.Size, Source: p.Release, Origin: payloadOrigin(p), Cause: core.CacheCauseQualityCheck})
+	key := releaseID
+	if key == "" {
+		key = healthKey(p)
 	}
-	// Health checks have no release id; the payload carries it so the head
-	// block lands where Open will look for it.
+	provID := releaseID
+	if provID == "" {
+		provID = p.ReleaseID
+	}
+	if rec, ok := e.cache.(core.CacheProvenanceRecorder); ok && provID != "" {
+		rec.RecordProvenance(core.CacheProvenance{ReleaseID: provID, File: p.Name(), Size: p.Size, Source: p.Release, Origin: payloadOrigin(p), Cause: core.CacheCauseQualityCheck})
+	}
+	// Use the caller's release id when supplied, else fall back to the
+	// payload's release id so cached head/tail blocks land where Open looks.
 	start := time.Now()
 	var open time.Duration
 	defer func() {
-		e.log.DebugContext(ctx, "debrid health check", "release", healthKey(p),
+		e.log.DebugContext(ctx, "debrid health check", "release", key,
 			"open", open, "head", time.Since(start)-open, "ok", ok && resultErr == nil)
 	}()
-	f, err := e.acquireFile(ctx, healthKey(p), payload)
+	f, err := e.acquireFile(ctx, key, payload)
 	open = time.Since(start)
 	if err != nil {
 		return false, err
@@ -603,6 +611,9 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 		if err != nil {
 			return false, err
 		}
+		// Drain the 1-byte body to EOF so http.Transport keeps the warm
+		// TCP+TLS connection in its idle pool for the immediately following Open.
+		_, _ = io.Copy(io.Discard, io.LimitReader(body, 2))
 		body.Close()
 		e.startTailPrefetch(f)
 		return true, nil
@@ -668,7 +679,7 @@ func (e *Engine) startTailPrefetch(f *remoteFile) {
 	go func() {
 		defer e.wg.Done()
 		defer e.releaseFile(f)
-		pctx, cancel := context.WithTimeout(f.ctx, tailPrefetchTimeout)
+		pctx, cancel := context.WithTimeout(context.WithValue(f.ctx, tailPrefetchKey{}, true), tailPrefetchTimeout)
 		defer cancel()
 		_ = f.prefetch(pctx, [][2]int64{{start, end}})
 	}()
@@ -858,15 +869,16 @@ func (m fetchMode) String() string {
 }
 
 type blockFlight struct {
-	done     chan struct{}
-	received atomic.Bool // head block was fully read, even if cache publication is pending
-	data     []byte
-	err      error
-	mode     fetchMode
-	first    int64        // run start; urgent readers steal later blocks of a prefetch run
-	demand   *atomic.Bool // shared by the run: a viewer joined its queued range
-	capWait  *capWaitRecord
-	stopWarm context.CancelFunc // shared by a speculative warm run
+	done         chan struct{}
+	received     atomic.Bool // head block was fully read, even if cache publication is pending
+	data         []byte
+	err          error
+	mode         fetchMode
+	first        int64        // run start; urgent readers steal later blocks of a prefetch run
+	demand       *atomic.Bool // shared by the run: a viewer joined its queued range
+	capWait      *capWaitRecord
+	stopWarm     context.CancelFunc // shared by a speculative warm run
+	tailPrefetch bool               // bounded EOF index prefetch: join instead of stealing
 }
 
 type remoteFile struct {
@@ -1647,7 +1659,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			// returns. Observe its result instead of starting a second run.
 			fl, initial = initial, nil
 		}
-		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.first < idx {
+		if fl != nil && fl == current && mode == fetchUrgent && fl.mode == fetchPrefetch && fl.first < idx && !fl.tailPrefetch {
 			// Playback read-ahead is joined even at a later block: stealing
 			// its tail duplicates bytes and strands its warm connection.
 			// A prefetch run started earlier in the file has
@@ -1795,11 +1807,12 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	if mode == fetchPrefetch && (core.HasWarmReadWindow(ctx) || core.IsSubtitleRead(ctx)) {
 		ctx, stopWarm = context.WithCancel(ctx)
 	}
+	tailPrefetch := mode == fetchPrefetch && isTailPrefetch(ctx)
 	for i := idx; i < idx+max(n, 1) && i < f.nblocks; i++ {
 		if i > idx && f.presentLocked(i) {
 			break
 		}
-		fl := &blockFlight{done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm}
+		fl := &blockFlight{done: make(chan struct{}), mode: mode, first: idx, demand: demand, capWait: capWait, stopWarm: stopWarm, tailPrefetch: tailPrefetch}
 		f.flights[i] = fl
 		fls = append(fls, fl)
 		if record != nil {
@@ -1885,7 +1898,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	reqCtx, httpCtx := ctx, ctx
 	var remaining atomic.Int64
 	remaining.Store(-1)
-	if mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx)) {
+	if mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) && !isTailPrefetch(ctx)) {
 		var cancelHTTP context.CancelFunc
 		if mode != fetchUrgent {
 			var stop context.CancelFunc
@@ -2214,6 +2227,12 @@ const (
 
 type fetchModeKey struct{}
 type fetchPreemptKey struct{}
+type tailPrefetchKey struct{}
+
+func isTailPrefetch(ctx context.Context) bool {
+	v, _ := ctx.Value(tailPrefetchKey{}).(bool)
+	return v
+}
 
 // readPriorityKey carries caller admission through workers detached from a
 // request's cancellation. The callback preserves warm-up promotion to Play.
@@ -2322,7 +2341,8 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if f.playback.Load() > 0 || f.isRateLimited() {
+	tail := isTailPrefetch(ctx)
+	if (!tail && f.playback.Load() > 0) || f.isRateLimited() {
 		return nil
 	}
 	maxRun, _, _ := f.e.tuning()
@@ -2352,7 +2372,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 				defer wg.Done()
 				// Wait for the whole run, not just its first block.
 				for i := idx; i < idx+n; i++ {
-					if f.playback.Load() > 0 {
+					if !tail && f.playback.Load() > 0 {
 						return // let a running range finish, but start no competing runs
 					}
 					f.bmu.Lock()
@@ -3979,7 +3999,7 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			}
 		}
 		blockRun := min(maxRun, max(runLen, lastBlock-idx+1))
-		if sideRead {
+		if !live || sideRead {
 			blockRun = min(maxRun, lastBlock-idx+1)
 		}
 		data, err := f.block(ctx, idx, mode, blockRun, liveRun, initial)

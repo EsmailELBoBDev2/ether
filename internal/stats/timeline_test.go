@@ -289,15 +289,16 @@ func TestPlayTimelineHandlesConcurrentPeerSeqAdvance(t *testing.T) {
 	defer svc.Close(ctx)
 
 	play := &core.PlaySession{
-		ID:        "sess-cluster-1",
-		UserID:    7,
-		ClientID:  "web",
-		Key:       1001,
-		Username:  "Sam",
-		TitleName: "Dune (2021)",
-		Client:    core.ClientCaps{ClientID: "web", DeviceName: "Browser", Platform: "Web"},
-		Decision:  core.DecisionTranscode,
-		StartedAt: now,
+		ID:          "sess-cluster-1",
+		UserID:      7,
+		ClientID:    "web",
+		Key:         1001,
+		Username:    "Sam",
+		TitleName:   "Dune (2021)",
+		Client:      core.ClientCaps{ClientID: "web", DeviceName: "Browser", Platform: "Web"},
+		Decision:    core.DecisionTranscode,
+		StartedAt:   now,
+		BytesServed: 8 << 20,
 	}
 	if err := svc.Record(ctx, play, false, ""); err != nil {
 		t.Fatal(err)

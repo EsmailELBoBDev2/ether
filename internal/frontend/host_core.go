@@ -220,6 +220,11 @@ func WithSearchPending(ctx context.Context) (context.Context, *core.SearchPendin
 	return core.WithSearchPending(ctx)
 }
 
+// SearchPendingFrom returns the collector owned by the outer search, if any.
+func SearchPendingFrom(ctx context.Context) *SearchPending {
+	return core.SearchPendingFrom(ctx)
+}
+
 // EnterSearch makes ctx the latest search of a viewer's client: a newer
 // query from the same client cancels it (core.EnterSearch).
 func EnterSearch(ctx context.Context, viewerID int64, client, query string) (context.Context, func()) {

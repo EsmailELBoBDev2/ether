@@ -2768,6 +2768,7 @@ func (s *Server) filterSectionReasoned(ctx context.Context, sec Section, items [
 }
 
 func (s *Server) runSearch(ctx context.Context, pr *Request, query string, sectionID, limit int) ([]frontend.Title, error) {
+	ctx, pending := frontend.WithSearchPending(ctx)
 	pluginItems := s.searchPluginTitles(ctx, pr, query, sectionID, limit)
 	ctx = frontend.WithSearchClient(ctx, s.searchClientID(pr))
 	var scopedSec Section
@@ -2788,6 +2789,9 @@ func (s *Server) runSearch(ctx context.Context, pr *Request, query string, secti
 	}
 	result.Items = s.takeVisible(ctx, pr.User, result.Items, limit)
 	result.Items = mergePluginSearchResults(result.Items, pluginItems, 0, limit)
+	if err == nil && len(result.Items) == 0 && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
+		result.Items = s.searchPluginTitles(ctx, pr, query, sectionID, limit)
+	}
 	return result.Items, err
 }
 
@@ -2882,7 +2886,7 @@ func searchLimit(w http.ResponseWriter, r *http.Request, fallback, ceiling int) 
 func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx := r.Context()
+	ctx, pending := frontend.WithSearchPending(r.Context())
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query := q.Get("query")
@@ -2975,6 +2979,17 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 				return pluginItems[i].SearchScore > pluginItems[j].SearchScore
 			})
 		}
+	}
+	var collections []model.Directory
+	var collectionBest float64
+	var collectionsMore bool
+	if !(result.CollectionSearch && result.Collection != nil) && q.Get("includeCollections") == "1" {
+		collections, collectionBest, collectionsMore = s.searchCollections(ctx, pr, query, sectionID, limit)
+	}
+	playlists := s.searchPlaylists(ctx, pr, query, q.Get("contentDirectoryID"), limit)
+	if len(result.Items)+len(pluginItems)+len(people.actors)+len(people.directors)+len(collections)+len(playlists) == 0 &&
+		!(result.CollectionSearch && result.Collection != nil) && pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
+		pluginItems = s.searchPluginTitles(ctx, pr, query, sectionID, fetch)
 	}
 	vibe, res, isVibe := result.Collection, mergePluginSearchResults(result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiRank := map[frontend.RatingKey]int{}
@@ -3139,16 +3154,15 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 					top = searchPersonExactScore
 				}
 			} else if q.Get("includeCollections") == "1" {
-				dirs, best, more := s.searchCollections(ctx, pr, query, sectionID, limit)
-				mh.Directory = dirs
-				mh.Size = len(dirs)
-				mh.More = more
-				top = best
+				mh.Directory = collections
+				mh.Size = len(collections)
+				mh.More = collectionsMore
+				top = collectionBest
 			}
 			mc.Hub = append(mc.Hub, mh)
 		case hd.id == "playlist":
 			mh := model.Hub{Title: hd.title, Type: hd.typ, HubIdentifier: hd.id, Style: "shelf"}
-			mh.Metadata = s.searchPlaylists(ctx, pr, query, q.Get("contentDirectoryID"), limit)
+			mh.Metadata = playlists
 			mh.Size = len(mh.Metadata)
 			if mh.Size > 0 {
 				top, _ = strconv.ParseFloat(mh.Metadata[0].Score, 64)
@@ -3349,7 +3363,7 @@ func parseLibrarySearchTypes(q url.Values) librarySearchFilter {
 func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	r, leave := s.enterSearch(r, r.URL.Query().Get("query"))
 	defer leave()
-	ctx := r.Context()
+	ctx, pending := frontend.WithSearchPending(r.Context())
 	pr := FromContext(ctx)
 	q := r.URL.Query()
 	query := q.Get("query")
@@ -3427,6 +3441,29 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeSearchErr(w, r, err, &model.MediaContainer{})
 		return
+	}
+	var collections []model.Directory
+	if sf.wantOwnedCollections {
+		collections, _, _ = s.searchCollections(ctx, pr, query, 0, limit)
+	}
+	var playlists []model.Metadata
+	if sf.wantPlaylists {
+		directories := q.Get("contentDirectoryID")
+		if directories == "" && sf.filtered && (sf.allow[frontend.TypeMovie] || sf.allow[frontend.TypeShow]) {
+			var ids []string
+			for _, sec := range s.userSectionsCtx(ctx, pr.User) {
+				if sec.Type == frontend.TypeMovie && sf.allow[frontend.TypeMovie] || sec.Type == frontend.TypeShow && sf.allow[frontend.TypeShow] {
+					ids = append(ids, strconv.Itoa(sec.ID))
+				}
+			}
+			directories = strings.Join(ids, ",")
+		}
+		playlists = s.searchPlaylists(ctx, pr, query, directories, limit)
+	}
+	if len(result.Items)+len(pluginItems)+len(people.actors)+len(people.directors)+len(live.results)+len(collections)+len(playlists) == 0 &&
+		!(sf.wantCollections && result.CollectionSearch && result.Collection != nil) &&
+		pending.WaitLive(ctx, time.Second) && ctx.Err() == nil {
+		pluginItems = s.searchPluginTitles(ctx, pr, query, 0, limit)
 	}
 	vibe, res, isVibe := result.Collection, mergePluginSearchResults(result.Items, pluginItems, result.AIItems, fetch), result.CollectionSearch
 	aiKeys := map[frontend.RatingKey]bool{}
@@ -3535,12 +3572,11 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if sf.wantOwnedCollections {
-		dirs, _, _ := s.searchCollections(ctx, pr, query, 0, limit)
 		seenCol := map[string]bool{}
 		if isVibe && vibe != nil {
 			seenCol["/library/collections/"+vibe.Key.String()+"/children"] = true
 		}
-		for _, d := range dirs {
+		for _, d := range collections {
 			if seenCol[d.Key] {
 				continue
 			}
@@ -3556,26 +3592,14 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	if sf.wantPlaylists {
-		directories := q.Get("contentDirectoryID")
-		if directories == "" && sf.filtered && (sf.allow[frontend.TypeMovie] || sf.allow[frontend.TypeShow]) {
-			var ids []string
-			for _, sec := range s.userSectionsCtx(ctx, pr.User) {
-				if sec.Type == frontend.TypeMovie && sf.allow[frontend.TypeMovie] || sec.Type == frontend.TypeShow && sf.allow[frontend.TypeShow] {
-					ids = append(ids, strconv.Itoa(sec.ID))
-				}
-			}
-			directories = strings.Join(ids, ",")
-		}
-		for _, m := range s.searchPlaylists(ctx, pr, query, directories, limit) {
-			md := m
-			score, _ := strconv.ParseFloat(md.Score, 64)
-			md.Score = ""
-			entries = append(entries, librarySearchEntry{
-				sr:  model.SearchResult{Score: score, Metadata: &md},
-				raw: score,
-			})
-		}
+	for _, m := range playlists {
+		md := m
+		score, _ := strconv.ParseFloat(md.Score, 64)
+		md.Score = ""
+		entries = append(entries, librarySearchEntry{
+			sr:  model.SearchResult{Score: score, Metadata: &md},
+			raw: score,
+		})
 	}
 	for i := range live.results {
 		entries = append(entries, librarySearchEntry{

@@ -119,9 +119,28 @@ func (p *SearchPending) WaitLive(ctx context.Context, limit time.Duration) bool 
 	p.mu.Lock()
 	live := append([]liveLookup(nil), p.live...)
 	p.mu.Unlock()
+	superseded := SearchSuperseded(ctx)
+	cancelled := func(l liveLookup) bool {
+		select {
+		case <-ctx.Done():
+		case <-superseded:
+		case <-l.superseded:
+		default:
+			return false
+		}
+		return true
+	}
+	deadline := time.Now().Add(limit)
 	finished := false
 	for _, l := range live {
-		wait := time.Until(l.started.Add(limit))
+		if cancelled(l) {
+			return false
+		}
+		end := l.started.Add(limit)
+		if deadline.Before(end) {
+			end = deadline
+		}
+		wait := time.Until(end)
 		if wait <= 0 {
 			select {
 			case <-l.done:
@@ -137,12 +156,20 @@ func (p *SearchPending) WaitLive(ctx context.Context, limit time.Duration) bool 
 		case <-t.C:
 		case <-l.superseded:
 			t.Stop()
-			return finished
+			return false
+		case <-superseded:
+			t.Stop()
+			return false
 		case <-ctx.Done():
 			t.Stop()
-			return finished
+			return false
 		}
 		t.Stop()
+	}
+	for _, l := range live {
+		if cancelled(l) {
+			return false
+		}
 	}
 	return finished
 }

@@ -3047,6 +3047,9 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 	if errors.Is(joined, core.ErrDebridThrottled) {
 		return p, joined
 	}
+	if errors.Is(joined, core.ErrForegroundOnly) {
+		return p, fmt.Errorf("debrid: refresh link for %s: %w (%v)", p.Name(), core.ErrForegroundOnly, joined)
+	}
 	if joined == nil {
 		joined = ErrNoProvider
 	}

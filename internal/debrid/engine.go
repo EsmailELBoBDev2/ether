@@ -1188,6 +1188,7 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 	if now.Before(f.expiryRetryAt) || now.Before(f.expiryAttempts[0].Add(expiryRelinkWindow)) {
 		return p, fmt.Errorf("debrid: could not renew the expired link for %s: %w", p.Name(), core.ErrSourceUnavailable)
 	}
+	previousAttempts := f.expiryAttempts
 	f.expiryAttempts[0], f.expiryAttempts[1] = f.expiryAttempts[1], now
 
 	refreshCtx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -1199,6 +1200,12 @@ func (f *remoteFile) renewExpiredLink(ctx context.Context, p Payload) (Payload, 
 		out, err = svc.refreshAddonStream(refreshCtx, p, p.redirectedFromAddon() && !f.hasMedia.Load())
 	} else {
 		out, err = svc.Refresh(refreshCtx, p, true)
+	}
+	// A background caller can be refused even when Play can renew the link.
+	// Leave the shared retry allowance available for that viewer.
+	if errors.Is(err, core.ErrForegroundOnly) {
+		f.expiryAttempts = previousAttempts
+		return p, err
 	}
 	if err != nil && ctx.Err() == nil {
 		// Concurrent reads must not each submit an add-on open or provider

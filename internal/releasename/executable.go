@@ -18,9 +18,11 @@ var (
 
 const volumeTag = `(?:par2?|vol(?:ume)?[ ._-]*\d+(?:[+-]\d+)?|part[ ._-]*\d+|\d{3,4})`
 
-// IsExecutable reports whether an indexer title names an executable. A bare
-// .com, .js, .bat or .jar can belong to the title itself. Require a preceding
-// media extension for those suffixes when there is no explicit filename.
+// IsExecutable reports whether an indexer title names an executable. An
+// unambiguous executable extension (.bat, .cmd, .exe, .scr, .msi, .ps1, .vbs,
+// .lnk, .pif, .apk, .hta) always counts. A bare .com, .js or .jar can end a
+// real title, so those count only after a media extension when there is no
+// explicit filename.
 func IsExecutable(name string) bool {
 	if !strings.Contains(name, ".") {
 		return false
@@ -31,7 +33,7 @@ func IsExecutable(name string) bool {
 		return false
 	}
 	switch strings.ToLower(name[match[2]:match[3]]) {
-	case "com", "js", "bat", "jar":
+	case "com", "js", "jar":
 		return mediaExtension.MatchString(name[:match[0]])
 	default:
 		return true

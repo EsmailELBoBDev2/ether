@@ -183,6 +183,26 @@ func ExportLogical(ctx context.Context, db *sql.DB, w io.Writer) error {
 	return writeLogicalSnapshot(ctx, tx, d, tables, w)
 }
 
+// ExportSelectedLogical writes only the requested tables. prepare runs in
+// the same read snapshot and can collect data needed to interpret the rows.
+func ExportSelectedLogical(ctx context.Context, db *sql.DB, w io.Writer, keep map[string]bool, prepare func(*sql.Tx) error) error {
+	d := DialectOf(db)
+	tx, err := beginLogicalSnapshot(ctx, db, d)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	tables, err := listTables(ctx, tx, d)
+	if err != nil {
+		return err
+	}
+	tables = slices.DeleteFunc(tables, func(table string) bool { return !keep[table] })
+	if err := prepare(tx); err != nil {
+		return err
+	}
+	return writeLogicalSnapshot(ctx, tx, d, tables, w)
+}
+
 func beginLogicalSnapshot(ctx context.Context, db *sql.DB, d Dialect) (*sql.Tx, error) {
 	opts := &sql.TxOptions{ReadOnly: true}
 	if d == Postgres {

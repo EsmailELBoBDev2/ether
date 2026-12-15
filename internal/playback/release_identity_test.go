@@ -215,7 +215,8 @@ func TestOpenTimeIdentityAcceptsAliasNumberedFiles(t *testing.T) {
 			want bool
 		}{
 			{"Evening.Ledger.2026.03.09.1080p.WEB-DL", true},
-			{"Evening.Ledger.2026.03.08.1080p.WEB-DL", false},
+			{"Evening.Ledger.S01E05.2026.03.08.1080p.WEB-DL", true},
+			{"Evening.Ledger.S2026E123.2026.03.07.1080p.WEB-DL", false},
 			{"Unrelated.Show.2026.03.09.1080p.WEB-DL", false},
 		} {
 			rel := core.Release{Name: item.name, Protocol: core.ProtocolHTTP}

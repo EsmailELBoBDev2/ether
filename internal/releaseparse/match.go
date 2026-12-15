@@ -854,12 +854,7 @@ func SeasonNumberingUnderCour(cour int, courRelative bool, reqCour int, anime bo
 // Stremio stream name selection.
 func EpisodeMatchesRequest(info core.ReleaseInfo, req core.SearchRequest) bool {
 	if date, daily := DailyEpisodeDate(info, req); daily {
-		if !DailyEpisodeDateMatches(date, req.Released) {
-			return false
-		}
-		if req.Daily || len(info.Episodes) == 0 {
-			return true
-		}
+		return DailyEpisodeDateMatches(date, req.Released)
 	}
 	abs := req.AbsoluteEpisode
 	if abs <= 0 && req.Season == 1 {

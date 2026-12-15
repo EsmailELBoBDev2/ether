@@ -1501,6 +1501,14 @@ func (s *Service) resolvePass(ctx context.Context, req core.ResolveRequest, prof
 		// A stored pin already has the complete source. Do not search, rescue,
 		// race other releases or return alternates for automatic failover.
 		sreq := s.numberedRequest(ctx, s.searchRequest(ctx, t), true)
+		if date, dated := releaseparse.ReleaseBroadcastDate(pin.Release, sreq); dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+			reason := "season/episode mismatch"
+			trace.PinStatus = "rejected: " + reason
+			s.notePinForClient(ctx, t.Key, pinID, PinRejected, reason, clientDisplayName(req.Client))
+			failure := &core.PinnedReleaseError{Release: logredact.String(cmp.Or(pin.Release.Name, pinID)), Reason: reason, Cause: core.ErrReleaseIdentity}
+			trace.Err = failure.Error()
+			return nil, failure
+		}
 		pinned := pinPlaybackTarget(pin.Release, sreq)
 		trace.Candidates = append(trace.Candidates, pinCandidateTrace(pinned))
 		cands := []candidate{{rel: pinned, trace: len(trace.Candidates) - 1, langOK: true}}
@@ -2906,7 +2914,7 @@ func (s *Service) searchRescue(ctx context.Context, req core.SearchRequest) ([]c
 		prior = append(prior, pe.private...)
 	}
 	if !req.Fresh && ok && e.req.Daily == req.Daily && s.now().Before(e.expires) && e.serves(req) &&
-		(!req.Daily || releaseparse.DailyEpisodeDateMatches(e.req.Released.UTC(), req.Released)) {
+		(!req.Daily || e.req.Released.UTC().Format(time.DateOnly) == req.Released.UTC().Format(time.DateOnly)) {
 		results := append([]core.Release(nil), e.results...)
 		if rctx, gather, owner := core.WithSearchGather(ctx); owner {
 			core.NotePrivateHashes(rctx, prior)
@@ -4619,6 +4627,10 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 	if releaseparse.IsPlaceholderResult(rel.Name) {
 		return "indexer placeholder"
 	}
+	date, dated := releaseparse.ReleaseBroadcastDate(rel, sreq)
+	if dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+		return "season/episode mismatch"
+	}
 	if rel.OwnerMatch && vault.KeyOf(rel) != "" {
 		return ""
 	}
@@ -4749,11 +4761,6 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		return formatTitleMismatch(rel.Info.Title, expectedTitlesFor(t, sreq))
 	}
 	if isEpisode {
-		date, dated := releaseparse.DailyEpisodeDate(rel.Info, sreq)
-		if dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
-			return "season/episode mismatch"
-		}
-		daily := dated && (sreq.Daily || len(rel.Info.Episodes) == 0)
 		releaseYear := episodeSeriesYearFor(rel, t, sreq)
 		if !releaseparse.SeriesYearMatches(releaseYear, sreq.Year) &&
 			(sreq.ManualQuery != "" || !longRunningEpisodeYear(rel, t, sreq, releaseYear) && (acceptYear == nil || !acceptYear(releaseYear))) {
@@ -4761,7 +4768,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 		}
 		httpLookupMatch, httpLookupConflict := releaseparse.CompareTitleIDs(rel.StremioHTTPEpisodeLookup, sreq.IDs)
 		httpEpisode := rel.Protocol == core.ProtocolHTTP && httpLookupMatch && !httpLookupConflict && episodeMatchesRequest(rel.Info, sreq)
-		if sreq.Season != 0 && releaseYear == 0 && !daily && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
+		if sreq.Season != 0 && releaseYear == 0 && !dated && !entryMatch && !releaseparse.ExactNumberedEpisode(rel.Name, rel.Info, sreq.Season, sreq.Episode) && !idMatch && !metadataMatch && !addonEpisode && !httpEpisode && !localizedEpisodeTitle(rel.Info, t, catalogLang) && !episodeTitleMatchesRelease(rel, sreq.EpisodeTitle) && !releaseparse.EpisodeTitleEvidence(rel.Name, sreq.EpisodeTitle) {
 			return "episode title mismatch"
 		}
 		if rel.Info.FullSeason {
@@ -4774,7 +4781,7 @@ func checkIdentityMetadata(rel core.Release, t *core.Title, sreq core.SearchRequ
 			if (anime == nil || anime.fileEpisode == 0) && !packCoversSeasonCour(rel.Info, sreq) {
 				return "season/episode mismatch"
 			}
-		} else if daily {
+		} else if dated {
 			return ""
 		} else if miniseriesPart > 0 {
 			if miniseriesPart != sreq.Episode {
@@ -5167,9 +5174,8 @@ func withTarget(rel core.Release, sreq core.SearchRequest) core.Release {
 	}
 	aliases := core.EpisodeAliases(sreq)
 	var broadcastDate string
-	if date, dated := releaseparse.DailyEpisodeDate(rel.Info, sreq); dated &&
-		(sreq.Daily || len(rel.Info.Episodes) == 0) && releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
-		broadcastDate = rel.Info.AirDate
+	if date, dated := releaseparse.ReleaseBroadcastDate(rel, sreq); dated && releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+		broadcastDate = date.Format(time.DateOnly)
 		if len(rel.Info.Seasons) == 1 && len(rel.Info.Episodes) == 1 {
 			number := core.EpisodeNumber{Season: rel.Info.Seasons[0], Episode: rel.Info.Episodes[0]}
 			if number.Season > 0 && number.Episode > 0 && (number.Season != sreq.Season || number.Episode != sreq.Episode) && !slices.Contains(aliases, number) {

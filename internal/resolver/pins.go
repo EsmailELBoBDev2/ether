@@ -595,7 +595,8 @@ func pinCandidateTrace(rel core.Release) CandidateTrace {
 func pinPlaybackTarget(rel core.Release, req core.SearchRequest) core.Release {
 	// Use episode numbers to select a file in a pack. An explicit file
 	// keeps its original selection. Single releases need no title match.
-	if (rel.Info.FullSeason || rel.UsenetEpisodePack()) && rel.Target == nil {
+	_, dated := releaseparse.ReleaseBroadcastDate(rel, req)
+	if dated || ((rel.Info.FullSeason || rel.UsenetEpisodePack()) && rel.Target == nil) {
 		id := rel.ID
 		rel = withTarget(rel, req)
 		rel.ID = id
@@ -633,6 +634,9 @@ func autoVersion(prefer string) bool {
 
 // rememberedChoiceRejectReason checks a viewer's saved version before ranking.
 func (s *Service) rememberedChoiceRejectReason(rel core.Release, sreq core.SearchRequest, exclude map[string]bool) string {
+	if date, dated := releaseparse.ReleaseBroadcastDate(rel, sreq); dated && !releaseparse.DailyEpisodeDateMatches(date, sreq.Released) {
+		return "season/episode mismatch"
+	}
 	switch {
 	case s.ExecutableRelease(rel):
 		return core.ReasonNotMediaFile

@@ -509,13 +509,12 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 		EpisodeAirDate: time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC),
 	}
 	req := searchRequestFor(title)
-	req.Daily = true
 	for _, tc := range []struct {
 		name, reason string
 	}{
 		{"Friday.Night.Showcase.S28E19.2026-12-11.1080p", ""},
-		{"Friday.Night.Showcase.S28E19.2026-12-10.1080p", "season/episode mismatch"},
-		{"Friday.Night.Showcase.S28E19.2026-12-12.1080p", "season/episode mismatch"},
+		{"Friday.Night.Showcase.S28E19.2026-12-10.1080p", ""},
+		{"Friday.Night.Showcase.S28E19.2026.12.12.1080p", ""},
 		{"Friday.Night.Showcase.S28E50.2026-05-08.1080p", "season/episode mismatch"},
 		{"Friday.Night.Showcase.S28E19.1080p", "season/episode mismatch"},
 		{"Friday.Night.Showcase.S28E50.1080p", ""},
@@ -529,18 +528,19 @@ func TestRejectIdentityBroadcastDate(t *testing.T) {
 	}
 }
 
-func TestIdentityKeepsExplicitEpisodeNumberOnSameAirDate(t *testing.T) {
+func TestBroadcastTargetKeepsReleaseNumberAsAlias(t *testing.T) {
 	title := &core.Title{
 		Type: core.TypeEpisode, ShowTitle: "Normal Show", Season: 2, Episode: 5,
 		EpisodeAirDate: time.Date(2024, 5, 8, 0, 0, 0, 0, time.UTC),
 	}
 	req := searchRequestFor(title)
 	rel := withParsed(core.Release{Name: "Normal.Show.S02E06.2024.05.08.1080p", Protocol: core.ProtocolUsenet})
-	if got := rejectIdentity(rel, title, req, "en-US"); got == "" {
-		t.Fatal("a matching date overrode an explicit episode number")
+	if got := rejectIdentity(rel, title, req, "en-US"); got != "" {
+		t.Fatalf("a matching date was rejected: %s", got)
 	}
-	if target := withTarget(rel, req).Target; target != nil {
-		t.Fatalf("the conflicting number acquired a playback target: %+v", target)
+	if target := withTarget(rel, req).Target; target == nil || target.BroadcastDate != "2024-05-08" ||
+		len(target.Aliases) != 1 || target.Aliases[0] != (core.EpisodeNumber{Season: 2, Episode: 6}) {
+		t.Fatalf("target did not retain the date and release number: %+v", target)
 	}
 }
 

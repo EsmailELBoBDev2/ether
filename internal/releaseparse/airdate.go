@@ -180,7 +180,26 @@ func DailyEpisodeDate(info core.ReleaseInfo, req core.SearchRequest) (date time.
 }
 
 func DailyEpisodeDateMatches(date, released time.Time) bool {
-	return !date.IsZero() && !released.IsZero() && date.Format(time.DateOnly) == released.UTC().Format(time.DateOnly)
+	if date.IsZero() || released.IsZero() {
+		return false
+	}
+	day := released.UTC()
+	return date.Format(time.DateOnly) == day.Format(time.DateOnly) ||
+		date.Format(time.DateOnly) == day.AddDate(0, 0, -1).Format(time.DateOnly) ||
+		date.Format(time.DateOnly) == day.AddDate(0, 0, 1).Format(time.DateOnly)
+}
+
+// ReleaseBroadcastDate reads the date from a release name when an older saved
+// release has no parsed date. Packs keep their existing numbering rules.
+func ReleaseBroadcastDate(rel core.Release, req core.SearchRequest) (time.Time, bool) {
+	if req.Type != core.TypeEpisode || req.Season <= 0 || req.Episode <= 0 || req.Anime || req.Released.IsZero() {
+		return time.Time{}, false
+	}
+	info := rel.Info
+	if info.AirDate == "" && !info.FullSeason {
+		info = Parse(rel.Name)
+	}
+	return DailyEpisodeDate(info, req)
 }
 
 // BroadcastFileMatch checks a dated file against the already matched release.
@@ -189,5 +208,7 @@ func BroadcastFileMatch(info core.ReleaseInfo, target *core.ReleaseTarget) (matc
 	if target == nil || target.BroadcastDate == "" || info.AirDate == "" {
 		return false, false
 	}
-	return !info.FullSeason && info.AirDate == target.BroadcastDate && info.AirDate == target.AirDate, true
+	date, err := time.Parse(time.DateOnly, info.AirDate)
+	released, _ := time.Parse(time.DateOnly, target.AirDate)
+	return err == nil && !info.FullSeason && info.AirDate == target.BroadcastDate && DailyEpisodeDateMatches(date, released), true
 }

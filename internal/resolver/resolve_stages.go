@@ -107,7 +107,6 @@ func (s *Service) rescueCandidates(ctx context.Context, req core.ResolveRequest,
 		rescueCtx, cancel = context.WithDeadline(ctx, pool.playDeadline)
 		defer cancel()
 	}
-	search.Daily = search.Daily || s.dailyShows.known(search, s.now)
 	rescued, path := s.searchRescue(rescueCtx, search)
 	trace.RescueTrigger = trigger
 	trace.RescueDuration = time.Since(started)

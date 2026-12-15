@@ -40,6 +40,10 @@ func TestDailySearchAttempts(t *testing.T) {
 	if got := dailySearchAttempts(req, nil); len(got) != 0 {
 		t.Errorf("anime query = %v", got)
 	}
+	req.Anime, req.Daily = false, false
+	if got := dailySearchAttempts(req, nil); len(got) != 0 {
+		t.Errorf("regular episode date query = %v", got)
+	}
 }
 
 func TestKnownDailyPrimaryUsesEachIndexersSupportedDateSearch(t *testing.T) {

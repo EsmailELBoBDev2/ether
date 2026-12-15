@@ -762,7 +762,8 @@ type SearchRequest struct {
 	// UsenetOnly skips torrent discovery and debrid cache enquiries during
 	// a search for playback configured to use only Usenet.
 	UsenetOnly bool `json:"-"`
-	// Daily directs sources that support calendar searches to try the air date first.
+	// Daily allows air dates to identify episodes for shows with different
+	// release numbering and directs eligible sources to search by date.
 	Daily bool `json:"-"`
 
 	ArrTitleKey    RatingKey `json:"-"`

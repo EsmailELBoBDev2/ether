@@ -205,6 +205,8 @@ export function failedReason(reason: string, outcome?: AttemptOutcome): string {
       return outcome.detail || reason;
     case "canceled":
       return t("The app stopped waiting");
+    case "picture_stalled_at_start":
+      return t("The picture never moved past the start");
     case "left_before_picture":
       return t("Left before the picture appeared");
     case "no_release":

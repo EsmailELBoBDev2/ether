@@ -1235,7 +1235,7 @@ func (i *instance) virtualFolders(w http.ResponseWriter, r *http.Request) {
 			// The library view's collage is that folder, so its item id is the view GUID.
 			entry["PrimaryImageItemId"] = viewID
 		}
-		if paths := viewLocations(locations, view); len(paths) > 0 || i.protocol == "jellyfin" && view.Virtual {
+		if paths := viewLocations(locations, view); len(paths) > 0 || view.Virtual {
 			entry["Locations"] = paths
 		}
 		if ct := mediaBrowserCollectionType(view); ct != "" {

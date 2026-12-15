@@ -613,7 +613,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// the encoded fallback rungs on the other surfaces (8a3d68cef).
 		request.LadderVideoCodecs = []string{}
 	}
-	if !s.live && proto == core.ProtocolHLS && !request.AdaptiveHLS && request.Decision.VideoCopy &&
+	if !s.live && proto == core.ProtocolHLS && !request.AdaptiveHLS && !request.QualityRungs && request.Decision.VideoCopy &&
 		(request.Decision.Container == transcode.ContainerFMP4 || request.Decision.Container == transcode.ContainerMatroska) {
 		// Indexed fMP4 and Matroska copy starts can open with shorter
 		// keyframe-aligned segments on one continuous copy run.

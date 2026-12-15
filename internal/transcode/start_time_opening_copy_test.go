@@ -347,6 +347,14 @@ func TestIndexedCopyOpeningFMP4AndMatroska(t *testing.T) {
 				minSeg0: 4 * time.Second,
 			},
 			{
+				name: "non-adaptive quality ladder (QualityRungs) excluded",
+				req: core.HLSRequest{
+					SessionID: "fmp4-quality-rungs", InputURL: inputURL, Info: info2s,
+					Decision: baseDecision(ContainerFMP4), IndexedCopyOpening: 3, QualityRungs: true, LazyStart: true,
+				},
+				minSeg0: 4 * time.Second,
+			},
+			{
 				name: "long GOPs cannot shorten below 4s steady grid",
 				req: core.HLSRequest{
 					SessionID: "fmp4-long-gop", InputURL: inputURL, Info: info5s,

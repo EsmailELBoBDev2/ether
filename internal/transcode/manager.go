@@ -2613,15 +2613,15 @@ func segmentableAudio(info core.MediaInfo, d core.Decision) core.Decision {
 //     than count*segDur so every opening cut is an interior keyframe and the
 //     first VOD playlist response always carries >= 4 segments (>= 3 required
 //     by Chrome native HLS) with a single matching init segment.
-//   - Non-adaptive, non-resumed start at offset 0 so one continuous copy run
-//     produces the entire opening with no restart or discontinuity.
+//   - Non-adaptive, non-ladder, non-resumed start at offset 0 so one continuous
+//     copy run produces the entire opening with no restart or discontinuity.
 func indexedCopyOpeningAllowed(req core.HLSRequest, d core.Decision, offset, span, segDur time.Duration) bool {
 	return req.IndexedCopyOpening > 1 && req.IndexedCopyOpening <= replayOpeningCount &&
 		(d.Container == ContainerFMP4 || d.Container == ContainerMatroska) && d.VideoCopy &&
 		req.Resume == nil && req.SegmentDuration <= 0 && req.FirstSegmentAt == 0 &&
 		offset == 0 && segDur >= DefaultSegmentDuration &&
 		span > time.Duration(req.IndexedCopyOpening)*segDur &&
-		!req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS
+		!req.LiveInput && !req.ArchiveInput && !req.AdaptiveHLS && !req.QualityRungs
 }
 
 // verifiedIndexedCopyKeyframes reports whether points come from a verified

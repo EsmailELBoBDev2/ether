@@ -149,7 +149,7 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			var media struct {
 				Items []struct {
 					ID        string
-					Locations json.RawMessage
+					Locations []string
 				}
 			}
 			if err := json.Unmarshal(folders.Body.Bytes(), &media); err != nil {
@@ -172,8 +172,8 @@ func TestArrMediaBrowserConnectionConformance(t *testing.T) {
 			}
 			for idx, want := range [][]string{{"/tv"}, {"/movies"}, {}} {
 				item := media.Items[idx]
-				if item.Locations != nil {
-					t.Fatalf("MediaFolders item %q has unexpected Locations: %s", item.ID, item.Locations)
+				if item.Locations == nil || !slices.Equal(item.Locations, want) {
+					t.Fatalf("MediaFolders locations for item %q: got %v, want %v", item.ID, item.Locations, want)
 				}
 				got := byID[item.ID]
 				if item.ID == "" || got == nil || !slices.Equal(got, want) {

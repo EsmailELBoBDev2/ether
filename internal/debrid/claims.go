@@ -315,16 +315,6 @@ func (a *claimAttempt) answer(status int, date time.Time) {
 	a.mu.Unlock()
 }
 
-// answerDate is the add answer's Date header, zero when it had none.
-func (a *claimAttempt) answerDate() time.Time {
-	if a == nil {
-		return time.Time{}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.date
-}
-
 // answerStatus is the add answer's HTTP status, 0 before one arrived.
 func (a *claimAttempt) answerStatus() int {
 	if a == nil {

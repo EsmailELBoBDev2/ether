@@ -227,7 +227,7 @@ func (p *accountPacer) reserveSlot(ctx context.Context, now time.Time, add, back
 		return time.Time{}, waitErr
 	}
 	if sqlitePlayback && ctx.Err() == nil && store.IsDatabaseWriteContention(err) {
-		return p.reservePendingAdd(ctx, pace, slot)
+		return p.reservePendingAdd(ctx, pace, spacing, slot)
 	}
 	if ctx.Err() == nil && store.IsWriteContention(err) {
 		err = fmt.Errorf("%w: %w", core.ErrPreparing, err)
@@ -248,7 +248,7 @@ func (p *accountPacer) readAddAdmission(ctx context.Context) (rdAddState, error)
 	return state, err
 }
 
-func (p *accountPacer) reservePendingAdd(ctx context.Context, pace rdPace, slot *admission) (time.Time, error) {
+func (p *accountPacer) reservePendingAdd(ctx context.Context, pace rdPace, spacing time.Duration, slot *admission) (time.Time, error) {
 	conn, err := p.answers.db.Conn(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -270,7 +270,7 @@ func (p *accountPacer) reservePendingAdd(ctx context.Context, pace rdPace, slot 
 		return next, nil
 	}
 	p.rdPendingAdmissions = slices.DeleteFunc(p.rdPendingAdmissions, func(add rdPendingAdd) bool {
-		return !now.Before(add.at.Add(max(time.Minute, pace.spacing)))
+		return !now.Before(add.at.Add(max(time.Minute, spacing)))
 	})
 	p.rdPendingAdmissions = append(p.rdPendingAdmissions, rdPendingAdd{at: now, window: pace.window})
 	p.answers.queuePace(p)
@@ -498,7 +498,10 @@ func recentRDRefusal(at, now time.Time) bool {
 func (p *accountPacer) noteRDAddDecline(ctx context.Context, now time.Time, hash string, slot admission) (marked, started bool, until time.Time, err error) {
 	// Ignore a Play refusal even if its answer arrives after the wait.
 	if slot.duringWait {
-		return false, false, slot.waitUntil, nil
+		if now.Before(slot.waitUntil) {
+			return false, false, slot.waitUntil, nil
+		}
+		return false, false, time.Time{}, nil
 	}
 	normalized := normalizeBareHash(hash)
 	if normalized == "" {
@@ -518,12 +521,23 @@ func (p *accountPacer) noteRDAddDecline(ctx context.Context, now time.Time, hash
 		steps = defaultRDAddHoldSteps[:]
 	}
 	err = p.updateRDAdds(ctx, spacing, func(ctx context.Context, tx *sql.Tx, state *rdAddState) (bool, error) {
+		corrected := state.boundWait(now)
 		marked, started, until = false, false, state.Until
 		if now.Before(state.Until) {
-			return false, nil
+			return corrected, nil
 		}
 		if now.Sub(state.LastRefusal) >= rdAddDeclineRecentWindow {
 			state.resetLadder()
+		}
+		// While an account already has an active foreground refusal ladder,
+		// a background refusal may start only a short Play-open wait and must
+		// not mark a release that could be failing due to an account lock.
+		if slot.background && state.Rung > 0 {
+			started = true
+			state.AllowPlay = true
+			state.Until = now.Add(steps[0])
+			until = state.Until
+			return true, nil
 		}
 		step := state.Rung
 		if slot.background {

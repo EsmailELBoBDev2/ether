@@ -359,6 +359,120 @@ func TestRDBackgroundCannotHoldPlay(t *testing.T) {
 	}
 }
 
+// A locked account already on a foreground refusal ladder must not mark good
+// releases when a background or prepare add arrives after a wait expires.
+func TestRDBackgroundRefusalDuringActiveLadderDoesNotMark(t *testing.T) {
+	for _, durable := range []bool{false, true} {
+		t.Run(map[bool]string{false: "memory", true: "database"}[durable], func(t *testing.T) {
+			p := &accountPacer{kind: "realdebrid"}
+			if durable {
+				p = (&accountPaces{answers: &answerStore{db: store.OpenTest(t)}}).forAccount("realdebrid", testKey, nil)
+			}
+			clock := newRDTestClock(p)
+			start := clock.now()
+
+			// Rung 0 -> 1 via foreground refusal.
+			marked, started, _, err := p.noteRDAddDecline(t.Context(), start, hashN(1), admission{})
+			if err != nil || !marked || !started {
+				t.Fatalf("initial foreground refusal: marked=%v started=%v err=%v", marked, started, err)
+			}
+
+			// After the 2m wait, a background refusal must start a 2m Play-open
+			// wait without marking hashN(2) or advancing the ladder.
+			t2 := start.Add(2 * time.Minute)
+			clock.set(t2)
+			marked, started, until, err := p.noteRDAddDecline(t.Context(), t2, hashN(2), admission{background: true})
+			if err != nil || marked || !started || !until.Equal(t2.Add(2*time.Minute)) {
+				t.Fatalf("background refusal at rung 1: marked=%v started=%v until=+%v err=%v", marked, started, until.Sub(t2), err)
+			}
+			if got := p.answer(t.Context(), answerKey{hash: hashN(2)}, t2).verdict; got != "" {
+				t.Fatalf("background refusal falsely marked release: %q", got)
+			}
+			if admitted, _ := rdWaitOutcome(t, p, playAdd); !admitted {
+				t.Fatal("background refusal blocked Play")
+			}
+			if admitted, _ := rdWaitOutcome(t, p, plainAdd); admitted {
+				t.Fatal("background refusal did not hold non-Play adds")
+			}
+
+			// After that 2m wait, a foreground retry of hashN(2) must treat it
+			// as a first retry (not a repeat), escalating to 5m without marking it.
+			t4 := t2.Add(2 * time.Minute)
+			clock.set(t4)
+			marked, started, until, err = p.noteRDAddDecline(t.Context(), t4, hashN(2), admission{})
+			if err != nil || marked || !started || !until.Equal(t4.Add(5*time.Minute)) {
+				t.Fatalf("foreground retry after background refusal: marked=%v started=%v until=+%v err=%v", marked, started, until.Sub(t4), err)
+			}
+			if got := p.answer(t.Context(), answerKey{hash: hashN(2)}, t4).verdict; got != "" {
+				t.Fatalf("first foreground retry of hashN(2) falsely marked release: %q", got)
+			}
+		})
+	}
+}
+
+// A Play admitted during the first wait whose refusal arrives after the wait
+// ended must not emit a stale past deadline.
+func TestRDPlayRefusalArrivingAfterWaitDropsStaleDeadline(t *testing.T) {
+	p := &accountPacer{kind: "realdebrid"}
+	clock := newRDTestClock(p)
+	start := clock.now()
+
+	_, _, waitEnd, err := p.noteRDAddDecline(t.Context(), start, hashN(1), admission{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.set(start.Add(time.Minute + 59*time.Second))
+	slot, release, err := p.reserve(core.WithExplicitPlay(t.Context()), true)
+	if err != nil {
+		t.Fatalf("Play during first wait: %v", err)
+	}
+	release()
+	if !slot.duringWait || !slot.waitUntil.Equal(waitEnd) {
+		t.Fatalf("slot = %+v, want duringWait=true waitUntil=%v", slot, waitEnd)
+	}
+
+	// Refusal arrives after waitEnd.
+	late := waitEnd.Add(2 * time.Second)
+	clock.set(late)
+	marked, started, until, err := p.noteRDAddDecline(t.Context(), late, hashN(2), slot)
+	if err != nil || marked || started || !until.IsZero() {
+		t.Fatalf("late Play refusal: marked=%v started=%v until=%v err=%v", marked, started, until, err)
+	}
+	waitErr := p.rdAddWaiting(until)
+	if !errors.Is(waitErr, errRDAddPaused) || !errors.Is(waitErr, core.ErrDebridThrottled) || !core.SourceRetryAt(waitErr).IsZero() {
+		t.Fatalf("late Play waiting error = %v (retryAt=%v)", waitErr, core.SourceRetryAt(waitErr))
+	}
+}
+
+// An in-flight refusal observing a skewed future deadline from another node
+// must bound and persist the clamped deadline instead of returning it raw.
+func TestRDRefusalDeclineBoundsSkewedWait(t *testing.T) {
+	db := store.OpenTest(t)
+	writer := (&accountPaces{answers: &answerStore{db: db}}).forAccount("realdebrid", testKey, nil)
+	reader := (&accountPaces{answers: &answerStore{db: db}}).forAccount("realdebrid", testKey, nil)
+	clock := newRDTestClock(reader)
+	start := clock.now()
+
+	if _, started, _, err := writer.noteRDAddDecline(t.Context(), start.Add(time.Hour), hashN(1), admission{}); err != nil || !started {
+		t.Fatalf("skewed writer refusal: started=%v err=%v", started, err)
+	}
+	marked, started, until, err := reader.noteRDAddDecline(t.Context(), start, hashN(2), admission{})
+	if err != nil || marked || started {
+		t.Fatalf("reader in-flight refusal: marked=%v started=%v err=%v", marked, started, err)
+	}
+	want := start.Add(15 * time.Minute)
+	if !until.Equal(want) {
+		t.Fatalf("clamped deadline = +%v, want +%v", until.Sub(start), 15*time.Minute)
+	}
+	state, err := reader.readAddAdmission(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.Until.Equal(want) {
+		t.Fatalf("persisted Until = +%v, want +%v", state.Until.Sub(start), 15*time.Minute)
+	}
+}
+
 func TestRDOverlappingPlays(t *testing.T) {
 	for _, durable := range []bool{false, true} {
 		for _, successFirst := range []bool{false, true} {

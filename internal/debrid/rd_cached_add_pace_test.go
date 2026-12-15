@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -338,7 +341,7 @@ func TestRDWindowSwitchAndPendingAdds(t *testing.T) {
 	explicit := core.WithExplicitPlay(t.Context())
 	delivery := hintedAdd(core.WithPlaybackDelivery(t.Context()), true)
 	for _, ctx := range []context.Context{t.Context(), explicit, delivery} {
-		if next, err := p.reservePendingAdd(ctx, p.rdAddPace(ctx, false), &admission{}); err != nil || !next.IsZero() {
+		if next, err := p.reservePendingAdd(ctx, p.rdAddPace(ctx, false), p.addSpacing, &admission{}); err != nil || !next.IsZero() {
 			t.Fatalf("pending add: next=%v err=%v", next, err)
 		}
 	}
@@ -362,6 +365,109 @@ func TestRDWindowSwitchAndPendingAdds(t *testing.T) {
 	}
 	if next := state.reserveWithin(now, p.rdAddPace(explicit, false)); !next.Equal(state.Admissions[0].Add(time.Minute)) {
 		t.Fatalf("shared limit: %v", next)
+	}
+}
+
+// Under SQLite contention with owner spacing > 60s, an explicit Play (whose
+// own spacing is 0) must not prune pending admissions still within p.addSpacing.
+func TestRDPendingAddRetainsLongOwnerSpacing(t *testing.T) {
+	db := store.OpenTest(t)
+	p := (&accountPaces{answers: &answerStore{db: db, queuePace: func(*accountPacer) {}}}).forAccount("realdebrid", testKey, nil)
+	spacing := 2 * time.Minute
+	p.configureRDAddPace(spacing, spacing, nil)
+	older := time.Now().Add(-90 * time.Second)
+	p.rdAdmissionMu.Lock()
+	p.rdPendingAdmissions = []rdPendingAdd{{at: older, window: rdSharedWindow}}
+	p.rdAdmissionMu.Unlock()
+
+	explicit := core.WithExplicitPlay(t.Context())
+	if next, err := p.reservePendingAdd(explicit, p.rdAddPace(explicit, false), spacing, &admission{}); err != nil || !next.IsZero() {
+		t.Fatalf("explicit Play pending add: next=%v err=%v", next, err)
+	}
+	p.rdAdmissionMu.Lock()
+	got := len(p.rdPendingAdmissions)
+	p.rdAdmissionMu.Unlock()
+	if got != 2 {
+		t.Fatalf("pending admissions = %d, want 2 (older admission within 2m spacing pruned)", got)
+	}
+}
+
+// Concurrent explicit Plays, hinted console checks, and refusal failover across
+// two Real-Debrid accounts must stay race-free and keep Play moving.
+func TestRDConcurrentPlayHintedAndMultiAccountRace(t *testing.T) {
+	db := store.OpenTest(t)
+	_, rd1 := newRefusingRD(t, hashN(101), hashN(102))
+	_, rd2 := newRefusingRD(t)
+	paces := &accountPaces{answers: &answerStore{db: db}}
+	opts1 := rd1.opts
+	opts1.paces = paces
+	rd1 = newRealDebrid("rd-key-primary", opts1)
+	opts2 := rd2.opts
+	opts2.paces = paces
+	rd2 = newRealDebrid("rd-key-backup", opts2)
+	rd1.pace.configureRDAddPace(20*time.Second, time.Nanosecond, nil)
+	rd2.pace.configureRDAddPace(20*time.Second, time.Nanosecond, nil)
+
+	now := time.Now()
+	cfg := config.Debrid{
+		CachedOnly:     true,
+		RemoveUncached: true,
+		Providers: []config.DebridProvider{
+			{ID: "rd1", Name: "Real-Debrid 1", Kind: config.DebridRealDebrid, APIKey: "rd-key-primary", Priority: 0, Enabled: true},
+			{ID: "rd2", Name: "Real-Debrid 2", Kind: config.DebridRealDebrid, APIKey: "rd-key-backup", Priority: 1, Enabled: true},
+		},
+	}
+	svc := NewService(cfg, Options{
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:    func() time.Time { return now },
+		NewProvider: func(c config.DebridProvider, _ ProviderOptions) (Provider, error) {
+			if c.ID == "rd1" {
+				return rd1, nil
+			}
+			return rd2, nil
+		},
+	})
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 12)
+	// Four concurrent explicit Plays (including hashes refused on rd1 -> failover to rd2).
+	for i := range 4 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			rel := core.Release{
+				ID:           fmt.Sprintf("play-%d", i),
+				Name:         "Sample.Movie.2024.1080p.WEB-DL",
+				Protocol:     core.ProtocolTorrent,
+				InfoHash:     hashN(101 + i),
+				DebridCached: []string{config.DebridRealDebrid},
+			}
+			ctx := core.WithDebridPlaybackDeadline(core.WithExplicitPlay(t.Context()), time.Now().Add(5*time.Second))
+			if _, err := svc.Acquire(ctx, rel); err != nil {
+				errs <- fmt.Errorf("play %d: %w", i, err)
+			}
+		}(i)
+	}
+	// Eight concurrent hinted console checks.
+	for i := range 8 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			rel := core.Release{
+				ID:           fmt.Sprintf("ask-%d", i),
+				Name:         "Sample.Movie.2024.2160p.WEB-DL",
+				Protocol:     core.ProtocolTorrent,
+				InfoHash:     hashN(120 + i),
+				DebridCached: []string{config.DebridRealDebrid},
+			}
+			ctx := core.WithDebridPlaybackDeadline(core.WithIndexerPurpose(t.Context(), core.IndexerPurposeConsole), time.Now().Add(5*time.Second))
+			_, _ = svc.Acquire(ctx, rel)
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
 	}
 }
 

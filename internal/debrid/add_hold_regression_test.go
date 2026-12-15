@@ -97,7 +97,10 @@ func TestRDHoldRegressionBackgroundDeclines(t *testing.T) {
 		start := clock.now()
 		acquireHoldRelease(t, t.Context(), rd, 1, ErrBlockedHash)
 		clock.set(start.Add(2 * time.Minute))
-		acquireHoldRelease(t, bg, rd, 3, ErrBlockedHash)
+		acquireHoldRelease(t, bg, rd, 3, errRDAddPaused)
+		if got := rd.pace.answer(t.Context(), answerKey{hash: hashN(3)}, clock.now()); got.verdict != "" {
+			t.Fatalf("background refusal on active ladder marked release: %q", got.verdict)
+		}
 		clock.set(start.Add(3 * time.Minute))
 		acquireHoldRelease(t, core.WithExplicitPlay(t.Context()), rd, 4, nil)
 	})

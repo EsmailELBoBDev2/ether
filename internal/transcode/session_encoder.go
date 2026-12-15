@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -24,7 +25,41 @@ const (
 	// chunk backlog grows past the pause threshold (e.g. pause unsupported
 	// or a pause signal that did not hold).
 	defaultDASHBacklogStopBytes int64 = 512 << 20
+
+	zeroSeekProjectTimeout = 250 * time.Millisecond
 )
+
+type zeroSeekEncoderInput interface {
+	ZeroSeekInput(ctx context.Context, input string) (string, bool)
+}
+
+func maybeApplyZeroSeekInput(ctx context.Context, stopping <-chan struct{}, inputLease core.EncoderInputLease, spec *runSpec, log *slog.Logger) bool {
+	if spec == nil || spec.Start != 0 || spec.HasSeekFrom || spec.LiveInput || spec.ArchiveInput || spec.LoopInput || spec.CopyTimestamps || spec.BigProbe {
+		return false
+	}
+	zsi, ok := inputLease.(zeroSeekEncoderInput)
+	if !ok {
+		return false
+	}
+	projBase, cancelStop := cancelOnStop(ctx, stopping)
+	projCtx, cancelTimeout := context.WithTimeout(projBase, zeroSeekProjectTimeout)
+	projected, projectedOK := zsi.ZeroSeekInput(projCtx, spec.Input)
+	cancelTimeout()
+	cancelStop()
+	if !projectedOK || projected == "" || projected == spec.Input {
+		return false
+	}
+	headers, herr := encoderScopeHeaders(inputLease, projected)
+	if herr != nil {
+		return false
+	}
+	spec.Input = projected
+	spec.InputScopeHeaders = headers
+	if log != nil {
+		log.Debug("using zero-seek matroska encoder input")
+	}
+	return true
+}
 
 func (s *Session) dashBacklogLimits() (pauseBytes, stopBytes int64) {
 	pauseBytes, stopBytes = defaultDASHBacklogPauseBytes, defaultDASHBacklogStopBytes
@@ -1097,6 +1132,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 		}
 	}
+	rawInput := spec.Input
 	if err == nil {
 		spec.InputScopeHeaders, err = encoderScopeHeaders(inputLease, spec.Input)
 	}
@@ -1136,6 +1172,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			spec.SeekFrom, spec.HasSeekFrom = s.m.copyKeyframeBeforeFor(probeCtx, runHW.ffprobe, spec)
 			cancelProbe()
 		}
+		maybeApplyZeroSeekInput(ctx, stopping, inputLease, &spec, runLog)
 		args = buildArgs(spec)
 		if s.ownedRelay && boundLiveSoftwareDecode(&spec, args) {
 			runLog.Info("Lowering live video resolution for software decoding", "height", spec.Decision.MaxHeight)
@@ -1150,7 +1187,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	if err == nil && hint != nil {
 		go func() {
 			defer hintWork.finish()
-			hint(spec.Input, spec.Start, hintEnd)
+			hint(rawInput, spec.Start, hintEnd)
 		}()
 	} else {
 		hintWork.finish()

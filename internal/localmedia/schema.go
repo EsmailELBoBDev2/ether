@@ -200,6 +200,10 @@ CREATE INDEX local_files_root_match_kind ON local_files(root_id, match_kind) WHE
  UPDATE libraries SET sources=CASE WHEN media_type='show' THEN '["tmdb-tv"]' ELSE '["tmdb-movies"]' END
  WHERE source IN ('builtin','catalogue') AND media_type IN ('movie','show') AND sources='[]';
  CREATE INDEX local_needs_look_by_root ON local_files(root_id, updated_at DESC, id) WHERE match_state='needs_look';`)
+	// Version 27 is localAddedMemberUpdatesVersion in local_added_schema.go.
+	const dirNamesHash = `ALTER TABLE local_dirs ADD COLUMN names_hash TEXT NOT NULL DEFAULT '';`
+	store.Register("localmedia", 28, dirNamesHash)
+	store.RegisterDialect("localmedia", 28, store.Postgres, dirNamesHash)
 	// The guard only coordinates SQLite scan writes within one transaction.
 	store.RegisterLocalTable(personalScanRankGuard)
 }

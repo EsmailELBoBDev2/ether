@@ -30,6 +30,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -159,6 +160,7 @@ type RootStatus struct {
 type DirFingerprint struct {
 	ModTime    time.Time
 	EntryCount int
+	NamesHash  string // case-sensitive directory listing fingerprint on Windows
 	// DiskRel is the on-disk (un-normalised) rel path when it differs from
 	// the NFC rel key (e.g. NFD folder names on Linux/NAS filesystems).
 	DiskRel string
@@ -223,7 +225,7 @@ type Summary struct {
 	Status       RootStatus
 	FilesSeen    int64
 	DirsSeen     int64
-	DirsSkipped  int64 // fingerprint unchanged, not listed
+	DirsSkipped  int64 // fingerprint unchanged, skipped the per-file diff
 	Changes      int64
 	Pending      []Entry // still settling, never emitted
 	Recheck      []Entry // newly observed pending versions that need a follow-up
@@ -644,24 +646,28 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 	myKey := fileKeyOf(abs, info)
 	childAncestors := append(append([]FileKey(nil), ancestors...), myKey)
 
-	if haveFP && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime()) {
-		// Fingerprint unmoved: do not list. Recurse into known subdirs so
-		// their own fingerprints get checked. Their on-disk names are
-		// resolved from each subdir's DirFingerprint.DiskRel in visitDir.
-		run.sum.DirsSkipped++
-		var subs []subDir
-		for _, ks := range knownSubs {
-			subs = append(subs, subDir{
-				rel:       ks,
-				diskRel:   ks,
-				abs:       filepath.Join(run.root.Path, filepath.FromSlash(ks)),
-				ancestors: childAncestors,
-				fromState: true,
-			})
-		}
-		return subs, nil
+	canSkip := haveFP && !run.force && !(run.forceDir && run.forceRel == rel) && priorFP.ModTime.Equal(info.ModTime())
+	if canSkip && runtime.GOOS != "windows" {
+		return run.skipDirectory(knownSubs, childAncestors), nil
 	}
-	return run.listAndDiff(ctx, rel, diskRel, abs, info, priorFP, haveFP, knownSubs, childAncestors)
+	return run.listAndDiff(ctx, rel, diskRel, abs, info, priorFP, haveFP, canSkip, knownSubs, childAncestors)
+}
+
+// Recurse into known subdirs to check their own fingerprints. visitDir
+// resolves their on-disk names from each subdir's DirFingerprint.DiskRel.
+func (run *scanRun) skipDirectory(knownSubs []string, childAncestors []FileKey) []subDir {
+	run.sum.DirsSkipped++
+	subs := make([]subDir, 0, len(knownSubs))
+	for _, rel := range knownSubs {
+		subs = append(subs, subDir{
+			rel:       rel,
+			diskRel:   rel,
+			abs:       filepath.Join(run.root.Path, filepath.FromSlash(rel)),
+			ancestors: childAncestors,
+			fromState: true,
+		})
+	}
+	return subs
 }
 
 func (run *scanRun) waitGate(ctx context.Context) error {

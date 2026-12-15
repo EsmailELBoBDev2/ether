@@ -115,12 +115,12 @@ type ScanSummary struct {
 	Changes   int64
 }
 
-// DirFingerprint is the remembered shape of one directory, so a rescan only
-// walks directories whose mtime or entry count moved.
+// DirFingerprint records the last observed shape of one directory for incremental scans.
 type DirFingerprint struct {
 	RelPath    string
 	ModTime    time.Time
 	EntryCount int64
+	NamesHash  string
 }
 
 // Candidate is one possible title for a file.

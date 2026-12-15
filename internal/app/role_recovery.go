@@ -11,8 +11,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 )
 
-const rolePendingFile = "role_pending.json"
-
 type pendingRoleRecovery struct {
 	PreviousRoles config.NodeRoles `json:"previousRoles"`
 	TargetRoles   config.NodeRoles `json:"targetRoles"`

@@ -8,6 +8,7 @@ import {
   Input,
   Switch,
   buttonVariants,
+  toast,
 } from "@braedonsaunders/appkit-ui";
 import {
   ArrowUpCircle,
@@ -28,6 +29,7 @@ import { Section } from "../../components/layout";
 import { t, tn } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { apiFetch, errorMessage } from "../../lib/api";
+import { applyPluginUpdate } from "./applyPluginUpdate";
 import { confirmLibraryRebuild } from "./rebuildLibrary";
 import { invalidateRegistry } from "../../lib/extend";
 import { useStreamEvent } from "../../lib/stream";
@@ -41,6 +43,8 @@ import {
   type InstallPreview,
   type PluginSummary,
 } from "./types";
+
+const INDEX_MAX_AGE_SECONDS = 5 * 60;
 
 const SUBMIT_PLUGIN_URL = "https://github.com/braedonsaunders/ether-plugins#submit-a-plugin";
 
@@ -62,11 +66,13 @@ interface CatalogueResponse {
 
 export function CatalogueTab({
   onInstalled,
+  onUpdated,
   onSelectInstalled,
   onOpenInstall,
   onBrowseDirectories,
 }: {
   onInstalled: (pluginId: string) => void;
+  onUpdated: () => void;
   onSelectInstalled: (pluginId: string) => void;
   onOpenInstall: () => void;
   onBrowseDirectories?: () => void;
@@ -90,12 +96,15 @@ export function CatalogueTab({
   const [operatorHosts, setOperatorHosts] = useState<string[]>([]);
   const [shadow, setShadow] = useState(false);
   const [installing, setInstalling] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<{ id: string; updated: boolean } | null>(null);
   const [installErr, setInstallErr] = useState<string | null>(null);
 
-  const loadCatalogue = useCallback(async (quiet = false) => {
+  const loadCatalogue = useCallback(async (quiet = false, signal?: AbortSignal) => {
     if (!quiet) setLoading(true);
     try {
-      const res = await apiFetch<CatalogueResponse>("/plugins/catalogue");
+      const res = await apiFetch<CatalogueResponse>("/plugins/catalogue", { signal });
+      if (signal?.aborted) return;
       const list = Array.isArray(res?.entries) ? res.entries : [];
       const isConfigured = res?.configured !== false;
       const failedInitialFetch =
@@ -104,17 +113,37 @@ export function CatalogueTab({
       setConfigured(isConfigured);
       setFetchFailed(failedInitialFetch);
       setSelected((prev) => (prev ? (list.find((e) => e.id === prev.id) ?? prev) : null));
+      return res;
     } catch {
+      if (signal?.aborted || quiet) return;
       setEntries([]);
       setConfigured(true);
       setFetchFailed(true);
     } finally {
-      if (!quiet) setLoading(false);
+      if (!quiet && !signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadCatalogue();
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      const res = await loadCatalogue(false, signal);
+      if (
+        signal.aborted ||
+        !res ||
+        res.configured === false ||
+        Date.now() / 1000 - (res.fetchedAt ?? 0) < INDEX_MAX_AGE_SECONDS
+      )
+        return;
+      try {
+        await apiFetch("/plugins/catalogue/refresh?ifStale=1", { method: "POST", signal });
+        if (!signal.aborted) await loadCatalogue(true, signal);
+      } catch {
+        // Keep the cached cards. The owner can still retry with Refresh.
+      }
+    })();
+    return () => controller.abort();
   }, [loadCatalogue]);
 
   useStreamEvent("plugins.changed", () => {
@@ -182,7 +211,14 @@ export function CatalogueTab({
     };
   }, [selected]);
 
+  useEffect(() => {
+    if (!updateStatus) return;
+    const timeout = window.setTimeout(() => setUpdateStatus(null), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [updateStatus]);
+
   const openEntry = (entry: CatalogueEntry) => {
+    setUpdateStatus(null);
     setSelected(entry);
     setViewers([]);
     setFolders([]);
@@ -226,6 +262,43 @@ export function CatalogueTab({
       setInstallErr(errorMessage(e));
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const handleUpdate = async () => {
+    if (!selected?.updateAvailable || updating) return;
+    const { id, name } = selected;
+    setUpdateStatus(null);
+    setUpdating(true);
+    try {
+      const check = await apiFetch<{
+        updateAvailable: boolean;
+        applied?: boolean;
+        version: string;
+        addedPermissions?: string[];
+      }>(`/plugins/${encodeURIComponent(id)}/update/check`, { method: "POST" });
+      if (!check.updateAvailable) {
+        await loadCatalogue(true);
+        setUpdateStatus({ id, updated: false });
+        return;
+      }
+      if (
+        !check.applied &&
+        !(await applyPluginUpdate(
+          { id, name, version: check.version },
+          check.addedPermissions ?? [],
+        ))
+      ) {
+        return;
+      }
+      invalidateRegistry();
+      onUpdated();
+      await loadCatalogue(true);
+      setUpdateStatus({ id, updated: true });
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setUpdating(false);
     }
   };
 
@@ -334,6 +407,15 @@ export function CatalogueTab({
     );
   }
 
+  const selectedVersion =
+    selected?.installed &&
+    selected.updateAvailable &&
+    selected.installedVersion &&
+    selected.latestVersion
+      ? `${selected.installedVersion} → ${selected.latestVersion}`
+      : selected?.latestVersion
+        ? `v${selected.latestVersion}`
+        : undefined;
   const isSelectedInstalled = Boolean(selected?.installed);
   const selectedIcon = selected?.icon || preview?.icon;
   const homepage = selected?.homepage?.startsWith("https://") ? safeHref(selected.homepage) : null;
@@ -474,11 +556,7 @@ export function CatalogueTab({
         onClose={() => setSelected(null)}
         title={selected?.name ?? t("Plugin")}
         description={
-          selected
-            ? selected.latestVersion
-              ? `${selected.id} (v${selected.latestVersion})`
-              : selected.id
-            : undefined
+          selectedVersion && selected ? `${selected.id} (${selectedVersion})` : selected?.id
         }
         size="lg"
         footer={
@@ -488,15 +566,24 @@ export function CatalogueTab({
                 {t("Close")}
               </Button>
               {isSelectedInstalled ? (
-                <Button
-                  onClick={() => {
-                    const id = selected.id;
-                    setSelected(null);
-                    onSelectInstalled(id);
-                  }}
-                >
-                  {t("Open installed plugin")}
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant={selected.updateAvailable ? "outline" : "default"}
+                    onClick={() => {
+                      const id = selected.id;
+                      setSelected(null);
+                      onSelectInstalled(id);
+                    }}
+                  >
+                    {t("Open installed plugin")}
+                  </Button>
+                  {selected.updateAvailable ? (
+                    <Button onClick={() => void handleUpdate()} disabled={updating}>
+                      <ArrowUpCircle size={14} aria-hidden />
+                      {updating ? t("Updating…") : t("Update")}
+                    </Button>
+                  ) : null}
+                </div>
               ) : (
                 <Button onClick={handleInstall} disabled={installing || !preview}>
                   <Download size={14} /> {t("Install")}
@@ -559,6 +646,13 @@ export function CatalogueTab({
                       v{selected.latestVersion}
                     </span>
                   ) : null}
+                  <span role="status" className="text-xs text-fg-muted empty:sr-only">
+                    {updateStatus?.id === selected.id
+                      ? updateStatus.updated
+                        ? t("Updated")
+                        : t("{name} is up to date", { name: selected.name })
+                      : null}
+                  </span>
                 </div>
                 <p className="mt-1 text-xs text-fg-muted">{selected.summary}</p>
                 {selected.description ? (

@@ -1044,10 +1044,16 @@ func (m *Manager) Install(ctx context.Context, p *Preview, opts InstallOptions) 
 		}
 		return nil
 	})
-	m.finishRuntimeReplacement(ctx, man.ID, err == nil)
+	var replacement *Record
+	if existing {
+		replacement = &r
+	}
+	retry := m.finishRuntimeReplacement(ctx, man.ID, err == nil, replacement)
 	if err != nil {
 		return Record{}, err
 	}
+	// Reconcile the installation before making its interrupted schedules due.
+	defer m.requeueScheduledJobs(retry)
 	unlock()
 	if publishStyle != nil {
 		publishStyle()
@@ -1333,7 +1339,7 @@ func (m *Manager) Rollback(ctx context.Context, id string) (Record, error) {
 		return Record{}, ErrBusy
 	}
 	err = m.store.rollbackPackage(ctx, current, r, resolved)
-	m.finishRuntimeReplacement(ctx, id, err == nil)
+	m.finishRuntimeReplacement(ctx, id, err == nil, nil)
 	if err != nil {
 		return Record{}, err
 	}

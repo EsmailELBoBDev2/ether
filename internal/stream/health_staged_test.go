@@ -323,3 +323,59 @@ func TestPlanReadyStillReportsVerdictFalseOnCancel(t *testing.T) {
 		t.Fatalf("planVerdict calls=%d healthy=%v, want (1, false)", verdictCalls.Load(), verdictHealthy.Load())
 	}
 }
+
+func TestWithVolumeSamplesBoundedForLargeArchives(t *testing.T) {
+	t.Run("500-volume archive caps volume endpoints and keeps first and last", func(t *testing.T) {
+		e := newTestEngine(t, newFakeFetcher(), nil, Options{})
+		const volumeCount, slotsPerVol = 500, 150
+		files := make([]*postedFile, volumeCount)
+		for i := range volumeCount {
+			files[i] = makeStagedTestFile(i, fmt.Sprintf("movie.part%03d.rar", i+1), slotsPerVol)
+		}
+
+		volRefs := withVolumeSamples(nil, files)
+		if want := 2 * healthMaxVolumeFiles; len(volRefs) != want {
+			t.Fatalf("withVolumeSamples(500 vols) = %d refs, want %d", len(volRefs), want)
+		}
+		seen := make(map[slotRef]bool, len(volRefs))
+		for _, ref := range volRefs {
+			if seen[ref] {
+				t.Fatalf("duplicate ref %+v", ref)
+			}
+			seen[ref] = true
+		}
+		for _, idx := range []int{0, volumeCount - 1} {
+			for _, slot := range []int{0, slotsPerVol - 1} {
+				if !seen[slotRef{files[idx], slot}] {
+					t.Fatalf("missing boundary endpoint vol=%d slot=%d", idx, slot)
+				}
+			}
+		}
+
+		allRefs, _ := e.selectHealthSamples(files, 0)
+		maxTotal := healthMaxSpreadSamples + healthHeadMaxSlots + 2*healthMaxVolumeFiles
+		if len(allRefs) > maxTotal {
+			t.Fatalf("selectHealthSamples(500 vols) = %d, want <= %d", len(allRefs), maxTotal)
+		}
+	})
+
+	t.Run("archive at cap still covers every volume endpoint", func(t *testing.T) {
+		files := make([]*postedFile, healthMaxVolumeFiles)
+		for i := range healthMaxVolumeFiles {
+			files[i] = makeStagedTestFile(i, fmt.Sprintf("vol%02d.rar", i+1), 20)
+		}
+		volRefs := withVolumeSamples(nil, files)
+		if want := 2 * healthMaxVolumeFiles; len(volRefs) != want {
+			t.Fatalf("withVolumeSamples(%d vols) = %d refs, want %d", healthMaxVolumeFiles, len(volRefs), want)
+		}
+		seen := make(map[slotRef]bool, len(volRefs))
+		for _, ref := range volRefs {
+			seen[ref] = true
+		}
+		for i, pf := range files {
+			if !seen[slotRef{pf, 0}] || !seen[slotRef{pf, 19}] {
+				t.Fatalf("volume %d endpoint missing", i)
+			}
+		}
+	})
+}

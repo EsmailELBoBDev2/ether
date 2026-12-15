@@ -506,7 +506,9 @@ func TestContainerHydrationOnOpenDedupeTTLFallbackAndNeverOnListRender(t *testin
 	if err != nil || len(fullKids.Items) != 2 {
 		t.Fatalf("after background continuation: children = %+v, err=%v (want 2 tracks)", fullKids, err)
 	}
-
+	if err := mgr.WaitForExpandJob(ctx, pluginID, dedupKey); err != nil {
+		t.Fatal(err)
+	}
 	if expandCalls.Load() != 1 {
 		t.Fatalf("re-open within TTL must not re-call /expand, got %d", expandCalls.Load())
 	}
@@ -516,11 +518,11 @@ func TestContainerHydrationOnOpenDedupeTTLFallbackAndNeverOnListRender(t *testin
 	if _, err := kc.Children(ctx, alExpand.Key, false, "", 20); err != nil {
 		t.Fatal(err)
 	}
-	if expandCalls.Load() != 2 {
-		t.Fatalf("open past TTL must trigger fresh hydration, expandCalls=%d, want 2", expandCalls.Load())
-	}
 	if err := mgr.WaitForExpandJob(ctx, pluginID, dedupKey); err != nil {
 		t.Fatal(err)
+	}
+	if expandCalls.Load() != 2 {
+		t.Fatalf("open past TTL must trigger fresh hydration, expandCalls=%d, want 2", expandCalls.Load())
 	}
 
 	// 6. /expand returning 404 falls back to /browse with {parentId, level} and
@@ -528,6 +530,9 @@ func TestContainerHydrationOnOpenDedupeTTLFallbackAndNeverOnListRender(t *testin
 	fallbackKids, err := kc.Children(ctx, alBrowse.Key, false, "", 20)
 	if err != nil {
 		t.Fatalf("Children(al-browse): %v", err)
+	}
+	if err := mgr.WaitForExpandJob(ctx, pluginID, adapters.ContainerExpandDedupKey(pluginID, "music", alBrowse.Ref)); err != nil {
+		t.Fatal(err)
 	}
 	if browseCalls.Load() != 1 {
 		t.Fatalf("expected 1 fallback /browse call, got %d", browseCalls.Load())

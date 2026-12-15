@@ -84,9 +84,6 @@ func init() {
 }
 
 func (c *Catalog) recentMovieKeys(ctx context.Context, now int64, exclude []core.RatingKey, f core.Filter, offset, limit int) ([]core.RatingKey, []int64, error) {
-	if err := store.AdmitCatalogueRead(ctx); err != nil {
-		return nil, nil, err
-	}
 	args := []any{now}
 	notIn := ""
 	if mc, ma := movieGateSQL("catalog_titles", f, now); mc != "" {
@@ -126,9 +123,6 @@ LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 }
 
 func (c *Catalog) recentShowKeys(ctx context.Context, now int64, exclude []core.RatingKey, f core.Filter, offset, limit int) ([]core.RatingKey, []int64, error) {
-	if err := store.AdmitCatalogueRead(ctx); err != nil {
-		return nil, nil, err
-	}
 	hidden := ""
 	showGate := ""
 	args := []any{now}

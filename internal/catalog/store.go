@@ -84,6 +84,16 @@ func (c *Catalog) minuteBucket() int64 {
 // Production never calls it.
 func (c *Catalog) FreezeCacheMinute() { c.frozenMinute.Store(true) }
 
+type storedTitleRead struct {
+	ctx context.Context
+	db  *sql.DB
+	key core.RatingKey
+}
+
+func (r storedTitleRead) Scan(dest ...any) error {
+	return store.ScanRead(r.ctx, r.db, `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key=?`, []any{int64(r.key)}, dest...)
+}
+
 func (c *Catalog) loadByKey(ctx context.Context, key core.RatingKey) (*storedTitle, error) {
 	gen := c.writeGen.Load()
 	minBucket := c.minuteBucket()
@@ -92,10 +102,7 @@ func (c *Catalog) loadByKey(ctx context.Context, key core.RatingKey) (*storedTit
 	if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok {
 		return &cached, nil
 	}
-	if err := store.AdmitCatalogueRead(ctx); err != nil {
-		return nil, err
-	}
-	row := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key=?`, int64(key))
+	row := storedTitleRead{ctx: ctx, db: c.metadataReader(ctx), key: key}
 	var detailAt int64
 	st, err := scanTitle(extraScan{row, []any{&detailAt}})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -159,11 +166,8 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 	if len(missing) == 0 {
 		return out, nil
 	}
-	if err := store.AdmitCatalogueRead(ctx); err != nil {
-		return nil, err
-	}
 	ph, args := c.hydrationKeys(missing)
-	rows, err := c.metadataReader(ctx).QueryContext(ctx, `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1988,9 +1992,6 @@ func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, 
 }
 
 func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rowsOnly bool, viewedAt map[core.RatingKey]int64, q string, args ...any) ([]core.Title, error) {
-	if err := store.AdmitCatalogueRead(ctx); err != nil {
-		return nil, err
-	}
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, args...)

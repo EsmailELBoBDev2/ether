@@ -624,7 +624,7 @@ func (c *Catalog) tallyTotal(ctx context.Context, f core.Filter, where string, a
 	all := make([]any, 0, 2*len(dimArgs)+len(args)+len(memberArgs)+len(unsettledArgs))
 	all = append(append(append(append(append(all, dimArgs...), dimArgs...), args...), memberArgs...), unsettledArgs...)
 	var total int
-	if err := c.db.QueryRowContext(ctx, query, all...).Scan(&total); err != nil {
+	if err := store.ScanRead(ctx, c.db, query, all, &total); err != nil {
 		return 0, false, err
 	}
 	return total, true, nil

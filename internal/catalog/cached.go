@@ -582,9 +582,6 @@ func (c *Catalog) cachedGetMany(ctx context.Context, keys []core.RatingKey, reus
 		missing = append(missing, key)
 	}
 	if len(missing) > 0 {
-		if err := store.AdmitCatalogueRead(ctx); err != nil {
-			return nil, err
-		}
 		part := missing
 		args := make([]any, len(part))
 		for i, key := range part {

@@ -399,12 +399,8 @@ func (i *instance) writeListedTitles(w http.ResponseWriter, r *http.Request, vie
 		i.prefetchGenreItems(r, viewer, titles)
 	}
 	r = i.pageEditions(r, viewer, keys)
-	if latest && i.protocol == "jellyfin" && fieldSet(r)["mediasources"] {
-		if batch, ok := i.host.Editions.(interface {
-			WithListedVersionPage(context.Context, []frontend.Title) context.Context
-		}); ok {
-			r = r.WithContext(batch.WithListedVersionPage(r.Context(), titles))
-		}
+	if latest {
+		r = i.withListedVersionPage(r, titles)
 	}
 	i.primeTitleLibraries(r, viewer, titles)
 	items := make([]any, 0, len(titles))

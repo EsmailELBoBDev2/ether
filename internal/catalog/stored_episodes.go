@@ -597,23 +597,23 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 		}
 		if !bySeries {
 			if scoped {
-				if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
-					append([]any{showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)...).Scan(&total); err != nil {
+				if err := store.ScanRead(ctx, c.db, `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles e WHERE t.key>? AND t.key<? AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
+					append([]any{showKeyStart, showKeyEnd, episodeKeyStart, c.storedEpisodeKeyEnd()}, args...), &total); err != nil {
 					return 0, err
 				}
 			} else if byParent {
 				// Look up each show by primary key. Choosing a secondary
 				// index here can force a replan at every parameter bind.
-				if err := c.db.QueryRowContext(ctx, store.SQLiteOnly+`SELECT COUNT(*) FROM
+				if err := store.ScanRead(ctx, c.db, store.SQLiteOnly+`SELECT COUNT(*) FROM
 					(SELECT DISTINCT show_key FROM catalog_titles`+seriesIndex+`WHERE type='episode' AND adult=0 AND show_key<>0) s
 					CROSS JOIN catalog_titles t NOT INDEXED CROSS JOIN catalog_titles e`+episodeIndex+`
 					WHERE t.key=s.show_key AND e.show_key=t.key AND e.key>? AND e.key<? AND `+where,
-					append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)...).Scan(&total); err != nil {
+					append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...), &total); err != nil {
 					return 0, err
 				}
 			} else {
-				if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles e WHERE e.key>? AND e.key<? AND `+where,
-					append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...)...).Scan(&total); err != nil {
+				if err := store.ScanRead(ctx, c.db, `SELECT COUNT(*) FROM catalog_titles e WHERE e.key>? AND e.key<? AND `+where,
+					append([]any{episodeKeyStart, c.storedEpisodeKeyEnd()}, args...), &total); err != nil {
 					return 0, err
 				}
 			}
@@ -737,9 +737,6 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	c.cacheMu.Unlock()
 
-	if err := store.AdmitCatalogueRead(ctx); err != nil {
-		return core.Page{}, err
-	}
 	var total int
 	var err error
 	if q.NoTotal {
@@ -1159,13 +1156,13 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 	count := func(ctx context.Context) (int, error) {
 		var total int
 		if scoped {
-			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND `+where,
-				append([]any{showKeyStart, showKeyEnd, seasonKeyStart, seasonKeyEnd}, args...)...).Scan(&total); err != nil {
+			if err := store.ScanRead(ctx, c.db, `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND `+where,
+				append([]any{showKeyStart, showKeyEnd, seasonKeyStart, seasonKeyEnd}, args...), &total); err != nil {
 				return 0, err
 			}
 		} else {
-			if err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND `+where,
-				append([]any{seasonKeyStart, seasonKeyEnd}, args...)...).Scan(&total); err != nil {
+			if err := store.ScanRead(ctx, c.db, `SELECT COUNT(*) FROM catalog_titles s JOIN catalog_titles t ON t.key=s.show_key WHERE s.key>? AND s.key<? AND `+where,
+				append([]any{seasonKeyStart, seasonKeyEnd}, args...), &total); err != nil {
 				return 0, err
 			}
 		}
@@ -1258,9 +1255,6 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	}
 	c.cacheMu.Unlock()
 
-	if err := store.AdmitCatalogueRead(ctx); err != nil {
-		return core.Page{}, err
-	}
 	var total int
 	var err error
 	if q.NoTotal {

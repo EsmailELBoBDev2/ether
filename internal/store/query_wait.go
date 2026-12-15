@@ -86,7 +86,8 @@ func ReadConn(ctx context.Context, db *sql.DB) (*sql.Conn, error) {
 // ReadRows holds a checked-out connection until the caller closes the rows.
 type ReadRows struct {
 	*sql.Rows
-	conn *sql.Conn
+	conn    *sql.Conn
+	release func()
 }
 
 func (r *ReadRows) Close() error {
@@ -95,12 +96,43 @@ func (r *ReadRows) Close() error {
 		_ = r.conn.Close()
 		r.conn = nil
 	}
+	if r.release != nil {
+		r.release()
+		r.release = nil
+	}
 	return err
+}
+
+// Next releases admission at EOF, before the caller starts another read.
+func (r *ReadRows) Next() bool {
+	if r.Rows.Next() {
+		return true
+	}
+	if r.release != nil {
+		_ = r.Close()
+	}
+	return false
 }
 
 // QueryRead measures pool checkout for an interactive query. The caller
 // must Close the returned rows, even after consuming them through EOF.
 func QueryRead(ctx context.Context, db *sql.DB, query string, args ...any) (*ReadRows, error) {
+	release, err := beginCatalogueRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := queryRead(ctx, db, query, args...)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return nil, err
+	}
+	rows.release = release
+	return rows, nil
+}
+
+func queryRead(ctx context.Context, db *sql.DB, query string, args ...any) (*ReadRows, error) {
 	if recorderFrom(ctx) == nil {
 		rows, err := db.QueryContext(ctx, query, args...)
 		if err != nil {
@@ -118,4 +150,17 @@ func QueryRead(ctx context.Context, db *sql.DB, query string, args ...any) (*Rea
 		return nil, err
 	}
 	return &ReadRows{Rows: rows, conn: conn}, nil
+}
+
+// ScanRead keeps admission for a single-row read through Scan. Like
+// QueryRowContext, it returns sql.ErrNoRows for an empty result.
+func ScanRead(ctx context.Context, db *sql.DB, query string, args []any, dest ...any) error {
+	release, err := beginCatalogueRead(ctx)
+	if err != nil {
+		return err
+	}
+	if release != nil {
+		defer release()
+	}
+	return db.QueryRowContext(ctx, query, args...).Scan(dest...)
 }

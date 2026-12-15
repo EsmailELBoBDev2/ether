@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -46,11 +45,24 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteAdmis
 		}
 		perftrace.CataloguePhase(r.Context(), "handler")
 		if sqliteAdmission != nil {
-			deadline, _ := r.Context().Deadline()
-			wait, cancel := context.WithDeadline(r.Context(), deadline.Add(-admissionResponseMargin))
-			lease := &catalogueReadLease{gate: sqliteAdmission, wait: wait, cancel: cancel}
-			defer lease.close()
-			r = r.WithContext(store.WithCatalogueReadAdmission(r.Context(), lease.acquire))
+			requestCtx := r.Context()
+			deadline, _ := requestCtx.Deadline()
+			r = r.WithContext(store.WithCatalogueReadAdmission(requestCtx, func(ctx context.Context) (func(), error) {
+				if requestCtx.Err() != nil {
+					// Detached background work does not share request admission.
+					return nil, ctx.Err()
+				}
+				wait, cancel := context.WithDeadline(ctx, deadline.Add(-admissionResponseMargin))
+				defer cancel()
+				start := time.Now()
+				err := sqliteAdmission.Acquire(wait, 1)
+				perftrace.CatalogueWait(ctx, "admission", time.Since(start))
+				if err != nil {
+					perftrace.CataloguePhase(ctx, "admission_timeout")
+					return nil, err
+				}
+				return func() { sqliteAdmission.Release(1) }, nil
+			}))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -72,51 +84,6 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteAdmis
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// A SQLite request takes one slot on its first uncached catalogue read and
-// shares it across follow-up reads. The handler owns the slot until it exits.
-type catalogueReadLease struct {
-	gate         *semaphore.Weighted
-	wait         context.Context
-	cancel       context.CancelFunc
-	mu           sync.Mutex
-	held, closed bool
-}
-
-func (l *catalogueReadLease) acquire(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.held || l.closed {
-		return ctx.Err()
-	}
-	wait, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(l.wait, cancel)
-	defer stop()
-	defer cancel()
-	if err := l.wait.Err(); err != nil {
-		return err
-	}
-	perftrace.CataloguePhase(ctx, "admission")
-	err := l.gate.Acquire(wait, 1)
-	if err != nil {
-		perftrace.CataloguePhase(ctx, "admission_timeout")
-		return err
-	}
-	l.held = true
-	perftrace.CataloguePhase(ctx, "handler")
-	return nil
-}
-
-func (l *catalogueReadLease) close() {
-	l.cancel()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.closed = true
-	if l.held {
-		l.gate.Release(1)
-		l.held = false
-	}
 }
 
 func catalogueDeadlineRoute(surface string, r *http.Request) bool {

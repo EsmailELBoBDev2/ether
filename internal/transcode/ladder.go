@@ -394,7 +394,8 @@ func (s *Session) SDRFallbackRung() (core.HLSRung, bool) {
 		return core.HLSRung{}, false
 	}
 	for t, r := range rungs[1:] {
-		if r.ID == s.sdrFallback && r.DynamicRange == rangeSDR && r.Bandwidth > 0 && s.rungWithinAdaptiveCapLocked(t+1) {
+		if r.ID == s.sdrFallback && r.DynamicRange == rangeSDR && r.Bandwidth > 0 &&
+			s.adaptiveRungAdmittedLocked(t+1) && s.rungWithinAdaptiveCapLocked(t+1) {
 			if s.adaptiveHLS && !adaptiveTracksMatch(s.rungs[t+1], s.rungs[0]) {
 				continue
 			}
@@ -421,6 +422,7 @@ func (s *Session) adaptiveRungsLocked() ([]core.HLSRung, string) {
 		return out, "adaptive_not_started"
 	}
 	rungs := s.rungsLocked()
+	rungs[0].Width, rungs[0].Height = s.adaptiveBaseSizeLocked()
 	base := rungs[0]
 	v := s.info.Video()
 	reason := s.adaptiveUnavailable
@@ -554,26 +556,44 @@ func adaptiveEncodedTop(info core.MediaInfo, rungs []rung, cap int) int {
 	return best
 }
 
-// Recheck the final mux decision against the same tone-map route used
-// by admission. Explicit quality variants may come from a separate plan.
+// adaptiveBaseSizeLocked reports the base geometry after a runtime capacity
+// change. The base URL stays valid across a supported encoder downshift.
+func (s *Session) adaptiveBaseSizeLocked() (width, height int) {
+	base := s.rungs[0]
+	width, height = base.width, base.height
+	if base.decision.VideoCopy {
+		return width, height
+	}
+	if d, ok := s.capacityDecisions[0]; ok {
+		return decisionOutputSize(s.info.Video(), d)
+	}
+	if base.decision.ToneMap && s.toneMapRunHeight > 0 {
+		d := base.decision
+		d.MaxHeight = s.toneMapRunHeight
+		return decisionOutputSize(s.info.Video(), d)
+	}
+	return width, height
+}
+
+// Recheck the final mux decision against the admitted route. The explicit
+// quality menu can still offer variants that require a fresh encoder decision.
 func (s *Session) adaptiveRungAdmittedLocked(t int) bool {
 	r := s.rungs[t]
 	if t == 0 || r.decision.VideoCopy {
 		return true
 	}
 	ceiling := s.adaptiveAdmissionHeight
-	if base, ok := s.capacityDecisions[0]; ok {
-		_, h := decisionOutputSize(s.info.Video(), base)
+	if d, ok := s.capacityDecisions[t]; ok {
+		_, h := decisionOutputSize(s.info.Video(), d)
 		ceiling = minPositive(ceiling, h)
 	}
-	if r.decision.ToneMap {
-		if s.decision.ToneMap {
-			ceiling = minPositive(ceiling, s.rungs[0].height)
-		}
-		if s.m != nil {
-			h, _ := toneMapHeightCap(s.hardware(), s.info, r.decision)
-			ceiling = minPositive(ceiling, h)
-		}
+	_, baseHeight := s.adaptiveBaseSizeLocked()
+	if _, downshifted := s.capacityDecisions[0]; downshifted || s.rungs[0].decision.ToneMap {
+		ceiling = minPositive(ceiling, baseHeight)
+	}
+	if r.decision.ToneMap && s.m != nil {
+		h, _ := toneMapHeightCap(s.hardware(), s.info, r.decision)
+		ceiling = minPositive(ceiling, h)
 	}
 	return ceiling <= 0 || r.height <= ceiling
 }

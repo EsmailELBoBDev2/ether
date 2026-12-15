@@ -78,6 +78,10 @@ var tierTouchSources = []touchSource{
 	{table: "state_playlist_items", column: "rating_key", tierA: true},
 	{table: "state_playlists", column: "smart_uri", form: touchScan},
 	{table: "collections_members", column: "key", tierA: true},
+	// Titles the owner asked to keep ready, and the titles their chosen
+	// releases are bound to (an episode of a kept show).
+	{table: "keep_titles", column: "title_key", tierA: true},
+	{table: "keep_bindings", column: "title_key", tierA: true},
 	{table: "arr_titles", column: "key", tierA: true},
 	{table: "local_files", column: "title_key", tierA: true, where: "match_state='matched'"},
 	// Imported folder overrides store a bare TMDB id.
@@ -197,6 +201,9 @@ var tierUntouchedTables = []string{
 	"clusterplayback_unpublished",
 	"plexwatch_pms_export_clock",
 	"transcode_decode_caps", // Device capabilities hold no title references.
+	// Jobs reference a permanent keep_bindings row, already a touch
+	// source. Other keep metadata carries no title keys.
+	"keep_reasons", "keep_holds", "keep_routes", "keep_account_reads", "keep_jobs",
 	// Per-viewer Home generations hold no title references.
 	"state_watch_listing", "state_continue_hidden_revision", "state_playlists_revision", "watchlist_items_revision",
 	// Per-viewer counters track changes to watchlist_items, which holds the title keys.

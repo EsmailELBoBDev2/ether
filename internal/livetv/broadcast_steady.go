@@ -315,6 +315,8 @@ type steadyAdmission struct {
 	class       string        // allocation class of its source
 	startBudget time.Duration // post-probe output startup window
 	outage      bool          // every candidate returned a confirmed source failure
+
+	sourceOpenElapsed, probeElapsed, pictureElapsed time.Duration
 }
 
 func confirmedSteadyOutage(candidates int, failures []TuneInputFailure) bool {

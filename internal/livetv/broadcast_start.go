@@ -536,6 +536,10 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	var attrs []any
 	if admitted != nil {
 		attrs = []any{"allocation", admitted.class}
+		if admitted.link != nil {
+			attrs = append(attrs, "source_open_elapsed", admitted.sourceOpenElapsed,
+				"probe_elapsed", admitted.probeElapsed, "first_picture_elapsed", admitted.pictureElapsed)
+		}
 	}
 	startCtx := ctx
 	if c.Kind == "iptv" {
@@ -652,6 +656,15 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		Playable(segments []transcode.Segment, fmp4, warm bool) bool
 	}); ok && !media.Playable(segments, broadcastUsesFMP4(caps), lease.reusedRendition) {
 		return core.ErrNotAvailable
+	}
+	if c.Kind == "iptv" {
+		ss.mu.Lock()
+		started := ss.tuneStartedAt
+		ss.mu.Unlock()
+		if !started.IsZero() && ctx.Err() == nil {
+			s.sessionLog(ss).Info("live broadcast playlist ready", "elapsed", time.Since(started),
+				"segment_duration", segments[0].Duration, "segment_count", len(segments))
+		}
 	}
 	return ctx.Err()
 }

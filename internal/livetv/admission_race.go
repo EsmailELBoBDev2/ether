@@ -34,6 +34,8 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 		info        *core.MediaInfo
 		startBudget time.Duration
 		err         error
+
+		sourceOpenElapsed, probeElapsed, pictureElapsed time.Duration
 	}
 	life, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -189,7 +191,8 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 					return err
 				}()
 				s.logger().Debug("live admission input finished", "channel", c.ID, "input", src.ID, "elapsed", time.Since(started), "source_open_elapsed", sourceOpenElapsed, "probe_elapsed", probeElapsed, "first_picture_elapsed", pictureElapsed, "success", err == nil)
-				results <- result{src: src, account: account, link: link, info: info, startBudget: startBudget, err: err}
+				results <- result{src: src, account: account, link: link, info: info, startBudget: startBudget, err: err,
+					sourceOpenElapsed: sourceOpenElapsed, probeElapsed: probeElapsed, pictureElapsed: pictureElapsed}
 			}(src, account, serial)
 		}
 		if running == 0 {
@@ -208,7 +211,8 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 		if r.err == nil && r.info != nil && r.info.Video() != nil && liveInputHasAudio(r.info) {
 			s.setInputAdmission(r.link.ss, false)
 			r.link.format = steadyInputFormat(r.info)
-			winner = &steadyAdmission{shape: s.steadyShapeFor(r.info), link: r.link, info: r.info, startBudget: r.startBudget}
+			winner = &steadyAdmission{shape: s.steadyShapeFor(r.info), link: r.link, info: r.info, startBudget: r.startBudget,
+				sourceOpenElapsed: r.sourceOpenElapsed, probeElapsed: r.probeElapsed, pictureElapsed: r.pictureElapsed}
 			s.recordSourceHealth(c.ID, r.src, nil, false)
 			cancel()
 			pending = nil

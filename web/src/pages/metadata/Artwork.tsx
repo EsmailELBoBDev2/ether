@@ -22,7 +22,6 @@ import {
   Sparkles,
   Square,
   Star,
-  Trash2,
   Tv,
   Type,
   Undo2,
@@ -45,7 +44,7 @@ import {
 import { t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
-import { api, apiFetch, errorMessage } from "../../lib/api";
+import { api, apiFetch } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
 import { isPluginDescriptor, textOf, useRegistry } from "../../lib/extend";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
@@ -59,7 +58,6 @@ import {
   applyPresetById,
   detectPresetId,
   explanationURL,
-  formatCacheBytes,
   inferOverlaysEnabled,
   normalizeOverlays,
   resolveRuleSettings,
@@ -67,7 +65,6 @@ import {
   type BuiltinLayerId,
   type CanvasElementKind,
   type CanvasLayer,
-  type OverlayCacheStats,
   type Overlays,
   type StyleRule,
 } from "./model";
@@ -189,17 +186,9 @@ export function ArtworkSettings() {
     }
   }, []);
   const users = useAsync(() => api.users(), []);
-  const cacheStats = useAsync(async (signal) => {
-    try {
-      return await apiFetch<OverlayCacheStats>("/discovery/overlays/cache", { signal });
-    } catch {
-      return null;
-    }
-  }, []);
   const posterBadgesRegistry = useRegistry<PosterBadgeMeta>("posterBadge");
   const { draft, setDraft, dirty, reset } = useDraft(doc.data);
   const [saving, setSaving] = useState(false);
-  const [clearingCache, setClearingCache] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   // Studio UI state
@@ -462,22 +451,6 @@ export function ArtworkSettings() {
     if (scopeKey === `rule:${id}`) setScopeKey("default");
   };
 
-  const clearRenderedCache = async () => {
-    setClearingCache(true);
-    try {
-      const stats = await apiFetch<OverlayCacheStats>("/discovery/overlays/cache", {
-        method: "DELETE",
-      });
-      cacheStats.setData(stats);
-      setNonce((n) => n + 1);
-      toast.success(t("Rendered poster cache cleared"));
-    } catch (e) {
-      toast.error(t("Couldn't clear cache"), { description: errorMessage(e) });
-    } finally {
-      setClearingCache(false);
-    }
-  };
-
   const save = async () => {
     setSaving(true);
     setError(null);
@@ -490,7 +463,6 @@ export function ArtworkSettings() {
       doc.setData(normalizeOverlays(next));
       history.clear();
       setNonce((n) => n + 1);
-      void cacheStats.reload();
       toast.success(t("Artwork settings saved"), {
         description: t("Clients pick up the new artwork automatically on next browse."),
       });
@@ -500,9 +472,6 @@ export function ArtworkSettings() {
       setSaving(false);
     }
   };
-
-  const cacheBytes =
-    (cacheStats.data?.memoryBytes ?? 0) + (cacheStats.data?.diskBytes ?? 0);
 
   const menuItems: ContextMenuEntry[] = [
     {
@@ -529,16 +498,6 @@ export function ArtworkSettings() {
         setEditingRule(null);
         setRuleDrawerOpen(true);
       },
-    },
-    {
-      key: "clear-cache",
-      label:
-        cacheBytes > 0
-          ? t("Clear rendered cache ({size})", { size: formatCacheBytes(cacheBytes) })
-          : t("Clear rendered cache"),
-      icon: Trash2,
-      disabled: clearingCache || saving,
-      onSelect: () => void clearRenderedCache(),
     },
     {
       key: "reset-defaults",

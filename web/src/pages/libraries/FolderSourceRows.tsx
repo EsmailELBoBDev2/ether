@@ -173,8 +173,11 @@ export function FolderSourceRows({
           const scanLabel = folderScanLabel(root);
           const offlineReason = root.online ? undefined : plainOfflineReason(root.offlineReason);
           const changeFolder = () => setDrawer({ root, mode: "change" });
+          const separator = inSourcesTab ? <span aria-hidden>·</span> : null;
           const status = (
-            <span className="flex flex-wrap items-baseline gap-x-3">
+            <span
+              className={`flex flex-wrap items-baseline ${inSourcesTab ? "gap-x-2" : "gap-x-3"}`}
+            >
               <span title={offlineReason}>
                 {!root.online
                   ? t("Offline")
@@ -182,25 +185,34 @@ export function FolderSourceRows({
                     ? (scanLabel ?? t("Scanning…"))
                     : t("Online")}
               </span>
-              {root.online && !isScanning && scanLabel ? <span>{scanLabel}</span> : null}
+              {root.online && !isScanning && scanLabel ? (
+                <span className="inline-flex gap-x-2">
+                  {separator}
+                  {scanLabel}
+                </span>
+              ) : null}
               {root.needsLookCount > 0 ? (
-                <button
-                  type="button"
-                  className={`text-link hover:underline ${inSourcesTab ? "relative z-20" : ""}`}
-                  onClick={() => setDrawer({ root, mode: "unmatched" })}
-                >
-                  {tn(
-                    root.needsLookCount,
-                    "{count} file not matched",
-                    "{count} files not matched",
-                    {
-                      count: formatNumber(root.needsLookCount, 0),
-                    },
-                  )}
-                </button>
+                <span className="inline-flex gap-x-2">
+                  {separator}
+                  <button
+                    type="button"
+                    className={`text-link hover:underline ${inSourcesTab ? "relative z-20" : ""}`}
+                    onClick={() => setDrawer({ root, mode: "unmatched" })}
+                  >
+                    {tn(
+                      root.needsLookCount,
+                      "{count} file not matched",
+                      "{count} files not matched",
+                      {
+                        count: formatNumber(root.needsLookCount, 0),
+                      },
+                    )}
+                  </button>
+                </span>
               ) : null}
               {root.unreadableCount > 0 ? (
-                <span>
+                <span className="inline-flex gap-x-2">
+                  {separator}
                   {tn(root.unreadableCount, "{count} unreadable file", "{count} unreadable files", {
                     count: formatNumber(root.unreadableCount, 0),
                   })}

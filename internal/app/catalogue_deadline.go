@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -12,9 +13,12 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
+// Leave time to encode a response if the queue stays full.
+const admissionResponseMargin = 250 * time.Millisecond
+
 // Only buffer finite catalogue responses. Playback, exports and event streams
 // need to keep writing as data arrives and have their own deadlines.
-func catalogueDeadline(surface string, next http.Handler, admission *semaphore.Weighted) http.Handler {
+func catalogueDeadline(surface string, next http.Handler, admission, sqliteAdmission *semaphore.Weighted) http.Handler {
 	budget := 15 * time.Second
 	if surface == "console" {
 		// The preview may wait for the viewer's first personalization model.
@@ -25,7 +29,6 @@ func catalogueDeadline(surface string, next http.Handler, admission *semaphore.W
 			perftrace.CataloguePhase(r.Context(), "admission")
 			// Let queued requests use the catalogue deadline, with time
 			// left to write a response if the queue stays full.
-			const admissionResponseMargin = 250 * time.Millisecond
 			deadline, _ := r.Context().Deadline()
 			wait, cancel := context.WithDeadline(r.Context(), deadline.Add(-admissionResponseMargin))
 			err := admission.Acquire(wait, 1)
@@ -42,6 +45,13 @@ func catalogueDeadline(surface string, next http.Handler, admission *semaphore.W
 			r = r.WithContext(store.WithCatalogueRead(r.Context()))
 		}
 		perftrace.CataloguePhase(r.Context(), "handler")
+		if sqliteAdmission != nil {
+			deadline, _ := r.Context().Deadline()
+			wait, cancel := context.WithDeadline(r.Context(), deadline.Add(-admissionResponseMargin))
+			lease := &catalogueReadLease{gate: sqliteAdmission, wait: wait, cancel: cancel}
+			defer lease.close()
+			r = r.WithContext(store.WithCatalogueReadAdmission(r.Context(), lease.acquire))
+		}
 		next.ServeHTTP(w, r)
 	})
 	bounded := http.TimeoutHandler(queued, budget, http.StatusText(http.StatusGatewayTimeout))
@@ -62,6 +72,51 @@ func catalogueDeadline(surface string, next http.Handler, admission *semaphore.W
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// A SQLite request takes one slot on its first uncached catalogue read and
+// shares it across follow-up reads. The handler owns the slot until it exits.
+type catalogueReadLease struct {
+	gate         *semaphore.Weighted
+	wait         context.Context
+	cancel       context.CancelFunc
+	mu           sync.Mutex
+	held, closed bool
+}
+
+func (l *catalogueReadLease) acquire(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.held || l.closed {
+		return ctx.Err()
+	}
+	wait, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(l.wait, cancel)
+	defer stop()
+	defer cancel()
+	if err := l.wait.Err(); err != nil {
+		return err
+	}
+	perftrace.CataloguePhase(ctx, "admission")
+	err := l.gate.Acquire(wait, 1)
+	if err != nil {
+		perftrace.CataloguePhase(ctx, "admission_timeout")
+		return err
+	}
+	l.held = true
+	perftrace.CataloguePhase(ctx, "handler")
+	return nil
+}
+
+func (l *catalogueReadLease) close() {
+	l.cancel()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.held {
+		l.gate.Release(1)
+		l.held = false
+	}
 }
 
 func catalogueDeadlineRoute(surface string, r *http.Request) bool {

@@ -737,6 +737,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	c.cacheMu.Unlock()
 
+	if err := store.AdmitCatalogueRead(ctx); err != nil {
+		return core.Page{}, err
+	}
 	var total int
 	var err error
 	if q.NoTotal {
@@ -1255,6 +1258,9 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	}
 	c.cacheMu.Unlock()
 
+	if err := store.AdmitCatalogueRead(ctx); err != nil {
+		return core.Page{}, err
+	}
 	var total int
 	var err error
 	if q.NoTotal {

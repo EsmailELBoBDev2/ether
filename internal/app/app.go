@@ -187,7 +187,8 @@ type Options struct {
 
 // App is a running Ether server.
 type App struct {
-	catalogueAdmission *semaphore.Weighted
+	catalogueAdmission       *semaphore.Weighted
+	sqliteCatalogueAdmission *semaphore.Weighted
 
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator

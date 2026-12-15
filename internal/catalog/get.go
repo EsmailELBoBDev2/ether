@@ -793,6 +793,9 @@ func (c *Catalog) SeasonEpisodePage(ctx context.Context, show core.RatingKey, se
 	if show.Kind() != core.KindShow || season < 0 || offset < 0 || limit < 0 || limit > 1000 || (limit == 0 && offset != 0) {
 		return core.Page{}, fmt.Errorf("catalog: season page out of range")
 	}
+	if err := store.AdmitCatalogueRead(ctx); err != nil {
+		return core.Page{}, err
+	}
 	_, parent, order, err := c.orderForParent(ctx, show)
 	if err != nil {
 		return core.Page{}, err

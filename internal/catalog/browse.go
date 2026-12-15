@@ -144,6 +144,9 @@ func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, er
 	}
 	c.cacheMu.Unlock()
 
+	if err := store.AdmitCatalogueRead(ctx); err != nil {
+		return core.Page{}, err
+	}
 	if q.Filter.LocalOnly && q.NoTotal {
 		empty, err := c.consoleDomainEmpty(ctx, q.Filter)
 		if err != nil {

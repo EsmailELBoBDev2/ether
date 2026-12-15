@@ -92,6 +92,9 @@ func (c *Catalog) loadByKey(ctx context.Context, key core.RatingKey) (*storedTit
 	if cached, ok := c.storedSnapshot(ctx, key, gen, minBucket); ok {
 		return &cached, nil
 	}
+	if err := store.AdmitCatalogueRead(ctx); err != nil {
+		return nil, err
+	}
 	row := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key=?`, int64(key))
 	var detailAt int64
 	st, err := scanTitle(extraScan{row, []any{&detailAt}})
@@ -155,6 +158,9 @@ func (c *Catalog) readStoredBatch(ctx context.Context, keys []core.RatingKey) (m
 	}
 	if len(missing) == 0 {
 		return out, nil
+	}
+	if err := store.AdmitCatalogueRead(ctx); err != nil {
+		return nil, err
 	}
 	ph, args := c.hydrationKeys(missing)
 	rows, err := c.metadataReader(ctx).QueryContext(ctx, `SELECT `+titleCols+`,detail_at FROM catalog_titles WHERE key IN (`+ph+`)`, args...)
@@ -1982,6 +1988,9 @@ func (c *Catalog) queryTitlesRows(ctx context.Context, sqlGated, rowsOnly bool, 
 }
 
 func (c *Catalog) queryTitlesRowsWithHistory(ctx context.Context, sqlGated, rowsOnly bool, viewedAt map[core.RatingKey]int64, q string, args ...any) ([]core.Title, error) {
+	if err := store.AdmitCatalogueRead(ctx); err != nil {
+		return nil, err
+	}
 	gen := c.writeGen.Load()
 	minute := c.minuteBucket()
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), q, args...)

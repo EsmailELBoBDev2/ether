@@ -36,10 +36,6 @@ func FoldSortTitle(s string) string {
 	return core.FoldSortTitle(s)
 }
 
-func foldSortTitle(s string) string {
-	return core.FoldSortTitle(s)
-}
-
 func (c *Catalog) genreNames(ctx context.Context, mediaType string, ids []int, full []tmdb.Genre) []string {
 	if len(full) > 0 {
 		out := make([]string, 0, len(full))

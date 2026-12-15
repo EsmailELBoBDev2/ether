@@ -183,16 +183,8 @@ func (s *Service) openGate(ctx context.Context, policy string, key core.RatingKe
 	return nil
 }
 
-// recordVerifiedRelease marks a remembered release observation verified and
+// saveVerifiedRelease marks a remembered release observation verified and
 // opens availability_gate through the single shared rule for movies and episodes.
-func (s *Service) recordVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, revision int64, policy, reason string, consoleVerified int, gatePolicy, scope string) bool {
-	applied, err := s.saveVerifiedRelease(ctx, f, t, r, revision, policy, reason, consoleVerified, gatePolicy, scope)
-	if err != nil {
-		s.log.Debug("availability verified observation could not be saved", "error", err)
-	}
-	return applied
-}
-
 func (s *Service) saveVerifiedRelease(ctx context.Context, f core.ReleaseFeed, t core.Title, r core.Release, revision int64, policy, reason string, consoleVerified int, gatePolicy, scope string) (bool, error) {
 	now := s.now()
 	if t.Adult || (!t.IsReleased(now) && t.Type != core.TypeEpisode) {

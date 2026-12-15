@@ -22,7 +22,7 @@ func librarySearchInsert(fields string) string {
   SELECT 1 UNION ALL SELECT n+1 FROM positions WHERE n<(SELECT max(length(body)) FROM fields)
  ), widths(w) AS (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3)
  SELECT DISTINCT substr(body,n,w),release_key FROM fields
- JOIN positions ON n<=length(body) CROSS JOIN widths WHERE n+w-1<=length(body))`
+ JOIN positions ON n<=length(body) CROSS JOIN widths WHERE n+w-1<=length(body)) library_search_rows`
 }
 
 func librarySearchFields(prefix, lower string) string {

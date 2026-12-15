@@ -853,12 +853,8 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, nil
 	}
-	if !q.SortLastViewed && !keyOrder && len(q.SecondarySorts) == 0 && q.Sort == core.SortPopularity {
-		if unranked, err := c.EpisodesUnranked(ctx); err == nil && unranked {
-			keyOrder = true
-		}
-	}
-
+	// A popularity page can seek the stored order directly, including the
+	// common all-zero case. Avoid a separate probe of the entire population.
 	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) && ((!q.NoTotal && total <= 5000) || q.Filter.CollectionMembers != 0 || hasRestrictedCatalogueSources(q.Filter.CatalogueSources))
 	var items []core.Title
 	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable {
@@ -946,7 +942,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		release := q
 		release.Filter.Type = core.TypeEpisode
 		items, err = c.releasePage(ctx, release, "e", where, args, nil, offset, limit)
-	case !smallScoped && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortTitle || q.Sort == core.SortAdded || q.Sort == core.SortContentRating || (q.Desc && q.Sort == core.SortUpdated)):
+	case !smallScoped && q.Filter.IncludeKeys == nil && len(q.SecondarySorts) == 0 && (q.Sort == core.SortTitle || q.Sort == core.SortAdded || q.Sort == core.SortContentRating || (q.Desc && (q.Sort == core.SortUpdated || q.Sort == core.SortPopularity))):
 		where, args, werr := c.storedEpisodesProbeWhere(q.Filter)
 		if werr != nil {
 			return core.Page{}, werr
@@ -1043,6 +1039,8 @@ func (c *Catalog) episodeOrderIndex(q core.BrowseQuery) string {
 		return c.indexedBy("catalog_titles_episode_name" + suffix)
 	case core.SortAdded:
 		return c.indexedBy("catalog_titles_episode_date" + suffix)
+	case core.SortPopularity:
+		return c.indexedBy("catalog_episode_seek_popularity" + suffix)
 	default:
 		return ""
 	}

@@ -8,9 +8,28 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// Look up exact intersections before evaluating any per-title policy. The
-// saved projection also lets a keyword plus a score threshold seek one range.
+// Saved selectors use their sparse projection. An ad hoc selector reads
+// the existing keyword association and the independent network indexes.
 func (p networkReadPlan) keywordCandidates(alias, name string, seek libraryfilter.NetworkFacetSeek) (string, []any) {
+	unicode := false
+	if p.dialect == store.SQLite {
+		var ascii, nonASCII []string
+		for _, term := range seek.Keywords {
+			if store.IsASCII(term) {
+				ascii = append(ascii, term)
+			} else {
+				nonASCII = append(nonASCII, term)
+			}
+		}
+		unicode = len(nonASCII) > 0
+		if unicode && len(ascii) > 0 {
+			left, right := seek, seek
+			left.Keywords, right.Keywords = ascii, nonASCII
+			a, aArgs := p.keywordCandidates(alias, name, left)
+			b, bArgs := p.keywordCandidates(alias, name, right)
+			return "SELECT key FROM (" + a + ") a UNION ALL SELECT key FROM (" + b + ") b", append(aArgs, bArgs...)
+		}
+	}
 	dims, dimsArgs := p.dims("b", alias, name)
 	if p.browsable {
 		dims += " AND b.eligible=1"
@@ -26,52 +45,54 @@ func (p networkReadPlan) keywordCandidates(alias, name string, seek libraryfilte
 		}
 	}
 	const scope = "w.keyword,b.scope,b.studio,b.eligible,b.rating_rank"
+	rawTable, rawMatch := p.rawKeywordLookup(unicode, "w.keyword")
 	query := "WITH words(keyword) AS (VALUES " + strings.Join(values, ",") + ")," +
-		" present AS MATERIALIZED (SELECT w.keyword FROM words w WHERE EXISTS" +
-		" (SELECT 1 FROM network_index_keyword_links k WHERE k.keyword=w.keyword LIMIT 1 OFFSET 0))"
-	saved := "EXISTS (SELECT 1 FROM network_index_keywords k WHERE k.keyword=w.keyword)"
-	useSavedScore := seek.Score != "" && !seek.Genre && !seek.Year && seek.FactField == ""
-	query += ", buckets AS MATERIALIZED (SELECT " + scope +
-		" FROM present w CROSS JOIN network_index_counts b WHERE " + dims + " AND b.titles>0"
-	args = append(args, dimsArgs...)
-	if useSavedScore {
-		query += " AND NOT (" + saved + ")"
-	}
+		" unwatched AS MATERIALIZED (SELECT w.keyword FROM words w WHERE NOT EXISTS" +
+		" (SELECT 1 FROM network_index_keywords k WHERE k.keyword=w.keyword))," +
+		" raw_words AS MATERIALIZED (SELECT w.keyword FROM unwatched w WHERE EXISTS" +
+		" (SELECT 1 FROM " + rawTable + " WHERE " + rawMatch + " LIMIT 1 OFFSET 0))," +
+		" raw_buckets AS MATERIALIZED (SELECT " + scope + " FROM raw_words w CROSS JOIN network_index_counts b" +
+		" WHERE " + dims + " AND b.titles>0)," +
+		" saved_buckets AS MATERIALIZED (SELECT " + scope + " FROM words w CROSS JOIN network_index_keyword_counts b" +
+		" WHERE b.keyword=w.keyword AND " + dims + " AND b.titles>0"
+	args = append(append(args, dimsArgs...), dimsArgs...)
 	if seek.GenreWhere != "" {
-		query += " AND CASE WHEN " + saved + " THEN EXISTS (SELECT 1 FROM network_index_keyword_genre_counts g" +
+		query += " AND EXISTS (SELECT 1 FROM network_index_keyword_genre_counts g" +
 			" WHERE g.keyword=w.keyword AND g.scope=b.scope AND g.studio=b.studio AND g.eligible=b.eligible" +
 			" AND g.rating_rank=b.rating_rank AND (" + strings.ReplaceAll(seek.GenreWhere, "f.genre", "g.genre") +
-			") AND g.titles>0 LIMIT 1 OFFSET 0) ELSE TRUE END"
+			") AND g.titles>0 LIMIT 1 OFFSET 0)"
 		args = append(args, seek.GenreArgs...)
 	}
 	query += ")"
-	plain, plainArgs := p.keywordBucketLinks("buckets", "network_index_keyword_links", "", libraryfilter.NetworkFacetSeek{})
-	if seek.Genre || seek.Year || seek.Score != "" || seek.FactField != "" {
-		plain, plainArgs = p.keywordFacetIntersection(seek)
+	raw, rawArgs := p.keywordFacetIntersection(seek, "raw_buckets", true, unicode)
+	var saved string
+	var savedArgs []any
+	if seek.Genre || seek.Year || seek.FactField != "" {
+		saved, savedArgs = p.keywordFacetIntersection(seek, "saved_buckets", false, false)
+	} else {
+		index := ""
+		if seek.Score != "" {
+			index = "network_index_keyword_score"
+		}
+		saved, savedArgs = p.keywordBucketLinks("saved_buckets", "network_index_keyword_members", index, seek)
 	}
-	if !useSavedScore {
-		return query + " " + plain, append(args, plainArgs...)
-	}
-	query += ", scored AS MATERIALIZED (SELECT " + scope +
-		" FROM present w CROSS JOIN network_index_keyword_counts b WHERE b.keyword=w.keyword AND " + dims + " AND b.titles>0 AND " + saved + ")"
-	args = append(args, dimsArgs...)
-	score, scoreArgs := p.keywordBucketLinks("scored", "network_index_keyword_members", "network_index_keyword_score", seek)
-	return query + " " + plain + " UNION ALL " + score, append(append(args, plainArgs...), scoreArgs...)
+	return query + " " + saved + " UNION ALL " + raw, append(append(args, savedArgs...), rawArgs...)
 }
 
 const networkRuleFactNumericIndex = "sqlite_autoindex_network_index_rule_facts_1"
 
 type networkIntersectionSide struct {
 	name, from, match, point string
+	sample                   string
 	args, pointArgs          []any
 }
 
 // Sample each indexed side separately. Sampling a filtered intersection
 // could itself walk a dense set to find out that it has no matches.
-func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFacetSeek) (string, []any) {
+func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFacetSeek, buckets string, raw, unicode bool) (string, []any) {
 	const sample = "32"
 	const members = "network_index_members m"
-	const keywordTable = "network_index_keyword_links"
+	const keywordTable = "network_index_keyword_members"
 	const keywordPoint = "EXISTS (SELECT 1 FROM " + keywordTable + " k" +
 		" WHERE k.keyword=b.keyword AND k.scope=b.scope AND k.studio=b.studio AND k.eligible=b.eligible" +
 		" AND k.rating_rank=b.rating_rank AND k.released_ts=m.released_ts AND k.key=m.key LIMIT 1 OFFSET 0)"
@@ -85,7 +106,6 @@ func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFace
 	var sides []networkIntersectionSide
 	var ctes []string
 	var args []any
-	buckets := "buckets"
 	if seek.FactField != "" {
 		const facts = "network_index_rule_facts v"
 		index := networkRuleFactNumericIndex
@@ -104,7 +124,7 @@ func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFace
 			pointArgs: factArgs,
 		})
 		ctes = append(ctes, "fact_buckets AS MATERIALIZED (SELECT b.*, EXISTS"+
-			" (SELECT 1 FROM network_index_rule_fields WHERE field=?) AS fact_saved FROM buckets b)")
+			" (SELECT 1 FROM network_index_rule_fields WHERE field=?) AS fact_saved FROM "+buckets+" b)")
 		args = append(args, seek.FactField)
 		buckets = "fact_buckets"
 	}
@@ -138,21 +158,43 @@ func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFace
 			pointArgs: seek.Args,
 		})
 	}
-	sides = append(sides, networkIntersectionSide{
-		name: "keyword", from: keywordTable + " m", match: memberMatch + " AND m.keyword=b.keyword",
-		args: releaseArgs, point: keywordPoint,
-	})
+	if raw {
+		if !seek.Genre && !seek.Year && seek.Score == "" {
+			// The network side is also needed when the only other selector
+			// is a fact that has not been saved.
+			sides = append(sides, networkIntersectionSide{
+				name: "network", from: members + p.indexedBy("network_index_release"),
+				match: memberMatch, args: releaseArgs, point: "TRUE",
+			})
+		}
+		rawTable, rawMatch := p.rawKeywordLookup(unicode, "b.keyword")
+		sides = append(sides, networkIntersectionSide{
+			name: "keyword", from: rawTable + " CROSS JOIN " + members,
+			match: rawMatch + " AND m.key=k.key AND " + memberMatch, args: releaseArgs,
+			sample: "SELECT 1 FROM " + rawTable + " WHERE " + rawMatch,
+			point:  "EXISTS (SELECT 1 FROM " + rawTable + " WHERE k.key=m.key AND " + rawMatch + " LIMIT 1 OFFSET 0)",
+		})
+	} else {
+		sides = append(sides, networkIntersectionSide{
+			name: "keyword", from: keywordTable + " m", match: memberMatch + " AND m.keyword=b.keyword",
+			args: releaseArgs, point: keywordPoint,
+		})
+	}
 
 	var sizes []string
 	for _, side := range sides {
-		size := "(SELECT COUNT(*) FROM (SELECT 1 FROM " + side.from + " WHERE " + side.match + " LIMIT " + sample + ") sample)"
+		probe := side.sample
+		if probe == "" {
+			probe = "SELECT 1 FROM " + side.from + " WHERE " + side.match
+			args = append(args, side.args...)
+		}
+		size := "(SELECT COUNT(*) FROM (" + probe + " LIMIT " + sample + ") sample)"
 		if side.name == "fact" {
 			// An unsaved fact has no projection. Let the remaining indexes
 			// drive and leave this condition for the full browse predicate.
 			size = "CASE WHEN b.fact_saved THEN " + size + " ELSE " + sample + "+1 END"
 		}
 		sizes = append(sizes, size+" AS "+side.name+"_size")
-		args = append(args, side.args...)
 	}
 	ctes = append(ctes, "sizes AS MATERIALIZED (SELECT b.*,"+strings.Join(sizes, ",")+" FROM "+buckets+" b)")
 
@@ -184,6 +226,15 @@ func (p networkReadPlan) keywordFacetIntersection(seek libraryfilter.NetworkFace
 		}
 	}
 	return "SELECT q.key FROM (WITH " + strings.Join(ctes, ",") + " " + strings.Join(paths, " UNION ALL ") + ") q", args
+}
+
+func (p networkReadPlan) rawKeywordLookup(unicode bool, term string) (string, string) {
+	const table = "catalog_keywords k"
+	if unicode {
+		return table, "((k.keyword_fold IS NOT NULL AND k.keyword_fold=" + term + ") OR " +
+			"(k.keyword_fold IS NULL AND k.keyword GLOB '" + store.SQLiteNonASCIIGlob + "' AND unicode_lower(k.keyword)=" + term + "))"
+	}
+	return table + p.indexedBy("catalog_keywords_console_lower"), "LOWER(k.keyword)=" + term
 }
 
 func (p networkReadPlan) keywordBucketLinks(buckets, table, index string, seek libraryfilter.NetworkFacetSeek) (string, []any) {

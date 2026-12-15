@@ -1208,10 +1208,9 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				return err
 			}
 		}
-		batchNetwork := tryFreshNetworkBatch && len(fresh) == len(items)
-		writeCtx := ctx
-		if batchNetwork && !postgres {
-			writeCtx, err = networkindex.BeginFreshSQLiteTitles(ctx, tx)
+		batchNetwork := !postgres && tryFreshNetworkBatch && len(fresh) == len(items)
+		if batchNetwork {
+			err = networkindex.BeginFreshSQLiteTitles(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -1241,7 +1240,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 			if it.committed != nil {
 				o.rowWritten, o.changed = &rowWritten, &changed[i]
 			}
-			if err := upsertOne(writeCtx, tx, it.t, o, now); err != nil {
+			if err := upsertOne(ctx, tx, it.t, o, now); err != nil {
 				return err
 			}
 			if it.committed != nil {
@@ -1259,17 +1258,11 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, budget tim
 				}
 			}
 		}
-		if batchNetwork && postgres {
-			batchNetwork, err = networkindex.BeginFreshPostgresKeywords(ctx, tx, fresh)
-			if err != nil {
-				return err
-			}
-		}
-		if err := joins.flush(writeCtx, tx, now); err != nil {
+		if err := joins.flush(ctx, tx, now); err != nil {
 			return err
 		}
 		if batchNetwork {
-			if err := networkindex.FinishFreshTitleBatch(ctx, tx, dialect, fresh); err != nil {
+			if err := networkindex.FinishFreshSQLiteTitles(ctx, tx, fresh); err != nil {
 				return err
 			}
 		}

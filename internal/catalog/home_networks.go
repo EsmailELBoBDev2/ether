@@ -186,7 +186,7 @@ func (c *Catalog) networkPlan(ctx context.Context, filter core.Filter, now int64
 	}
 	p.indexedBy = c.indexedBy
 	p.seeks, err = c.networkSeeks(f, p.dialect)
-	if p.compoundKeyword() {
+	if p.cacheableKeyword() {
 		p.cachePolicy = networkPresencePolicy{
 			Viewer: f.CatalogViewerID, Revision: f.CatalogRuleRevision,
 			Extra: f.ExtraRules, Tab: f.TabRules, ExtraFallback: f.ExtraFallback, TabFallback: f.TabFallback,

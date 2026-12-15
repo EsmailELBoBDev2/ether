@@ -50,19 +50,19 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	count(keywordGenreCount, 1, "summit channel")
 	count(keywordGenreCount, 0, "harbor tv")
 	const keywordLinks = "SELECT COUNT(*) FROM network_index_keyword_members WHERE keyword=?"
-	const allKeywordLinks = "SELECT COUNT(*) FROM network_index_keyword_links WHERE keyword=?"
-	// A bulk INSERT goes through the SQLite statement batch or the
-	// PostgreSQL transition-table trigger. The unattached key has no links.
+	const associations = "SELECT COUNT(*) FROM catalog_keywords WHERE LOWER(keyword)=?"
+	// The catalogue retains every association, including an unattached key.
+	// The network projection keeps only watched terms.
 	exec(`INSERT INTO catalog_keywords(key,keyword) SELECT key,'batch' FROM catalog_titles WHERE key IN (?,?)`, harbor, other)
 	exec(`INSERT INTO catalog_keywords(key,keyword) VALUES(?,'batch')`, core.ShowKey(99))
-	count(allKeywordLinks, 2, "batch")
+	count(associations, 3, "batch")
 	count(keywordLinks, 0, "batch")
 	exec("DELETE FROM catalog_keywords WHERE keyword='batch'")
-	count(allKeywordLinks, 0, "batch")
+	count(associations, 0, "batch")
 	count(keywordCount, 1, "underwater")
 	count(keywordCount, 0, "unreferenced")
 	count(keywordLinks, 0, "unreferenced")
-	count(allKeywordLinks, 1, "unreferenced")
+	count(associations, 1, "unreferenced")
 	rule := func(field, op, value string) core.Filter {
 		return core.Filter{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-Y", ExtraFallback: "hide",
 			ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all",
@@ -149,7 +149,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 	count(keywordCount, 0, "underwater")
 	count(keywordGenreCount, 0, "harbor tv")
 	exec("UPDATE libraries SET rules='[]', tabs='' WHERE id=1234")
-	count("SELECT COUNT(*) FROM network_index_keywords", 0)
+	count("SELECT COUNT(*) FROM network_index_keywords WHERE keyword<>'anime'", 0)
 	count("SELECT COUNT(*) FROM network_index_keyword_members", 0)
 	count("SELECT COUNT(*) FROM network_index_rule_fields", 0)
 	count("SELECT COUNT(*) FROM network_index_rule_facts", 0)
@@ -163,7 +163,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		check(unicodeRule, "Harbor TV", "harbor tv", harbor)
 		count(keywordCount, 0, "ñoño-kw")
 		count(keywordLinks, 0, "ñoño-kw")
-		count(allKeywordLinks, 1, "ñoño-kw")
+		count(associations, 1, "ñoño-kw")
 		const unicodeGroups = `[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"\u00a0ÑOÑO-KW\u00a0"}]}]`
 		exec("UPDATE libraries SET rules=? WHERE id=1234", unicodeGroups)
 		count(keywordCount, 1, "ñoño-kw")
@@ -173,7 +173,7 @@ func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
 		check(unicodeRule, "Harbor TV", "harbor tv", harbor)
 		exec("UPDATE catalog_keywords SET keyword='Above Water' WHERE key=? AND keyword='ñoño-kw'", harbor)
 		count(keywordCount, 0, "ñoño-kw")
-		count(allKeywordLinks, 0, "ñoño-kw")
+		count(associations, 0, "ñoño-kw")
 		check(unicodeRule, "Harbor TV", "harbor tv", 0)
 	}
 }
@@ -234,7 +234,7 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 		return n
 	}
 	const generation = "SELECT generation FROM network_index_presence_epoch WHERE id=1"
-	const links = "SELECT COUNT(*) FROM network_index_keyword_links WHERE scope=?"
+	const links = "SELECT COUNT(*) FROM network_index_keyword_members WHERE scope=?"
 	const linksFor = links + " AND key=?"
 	const savedGenres = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_genre_counts WHERE scope=? AND keyword='underwater' AND genre='animation'"
 	if got := count(savedGenres, "nonmanual"); got != 40 {
@@ -243,8 +243,8 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	epochBefore := count(generation)
 
 	replace(titles[:24], true)
-	if got := count(links, "source:fixture"); got != 48 {
-		t.Fatalf("initial replacement links = %d, want 48", got)
+	if got := count(links, "source:fixture"); got != 24 {
+		t.Fatalf("initial replacement links = %d, want 24", got)
 	}
 	if got := count(savedGenres, "source:fixture"); got != 24 {
 		t.Fatalf("initial saved genre count = %d, want 24", got)
@@ -259,12 +259,12 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 		t.Fatalf("identical replacement changed network generation from %d to %d", before, got)
 	}
 	replace(titles[20:], false)
-	if got := count(links, "source:fixture"); got != 48 || count(generation) != before {
+	if got := count(links, "source:fixture"); got != 24 || count(generation) != before {
 		t.Fatalf("rolled back replacement left %d links or advanced the generation", got)
 	}
 	replace(titles[20:], true)
-	if got := count(links, "source:fixture"); got != 40 {
-		t.Fatalf("changed replacement links = %d, want 40", got)
+	if got := count(links, "source:fixture"); got != 20 {
+		t.Fatalf("changed replacement links = %d, want 20", got)
 	}
 	if got := count(savedGenres, "source:fixture"); got != 20 || count(generation) != before+1 {
 		t.Fatalf("changed saved genre count = %d, want 20 and one epoch advance", got)
@@ -272,16 +272,16 @@ func TestCatalogueMembershipReplacementBatchesChangedNetworkLinks(t *testing.T) 
 	for _, item := range []struct {
 		title int
 		links int64
-	}{{0, 0}, {20, 2}, {39, 2}} {
+	}{{0, 0}, {20, 1}, {39, 1}} {
 		if got := count(linksFor, "source:fixture", titles[item.title].Key); got != item.links {
 			t.Fatalf("title %d links = %d, want %d", item.title, got, item.links)
 		}
 	}
-	if got := count(linksFor, "source:other", titles[0].Key); got != 2 {
-		t.Fatalf("other scope links = %d, want 2", got)
+	if got := count(linksFor, "source:other", titles[0].Key); got != 1 {
+		t.Fatalf("other scope links = %d, want 1", got)
 	}
 	if dialect == store.SQLite {
-		if got := count("SELECT COUNT(*) FROM network_index_membership_pending"); got != 0 {
+		if got := count("SELECT COUNT(*) FROM network_index_saved_pending"); got != 0 {
 			t.Fatalf("membership queue still has %d entries", got)
 		}
 	}

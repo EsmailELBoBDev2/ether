@@ -130,19 +130,19 @@ func postgresKeywordTriggers() string {
 	}
 	return row("network_keyword_watch_insert", "INSERT", "network_index_keywords", backfillKeyword(store.Postgres)) +
 		row("network_keyword_watch_delete", "DELETE", "network_index_keywords", clearKeyword) +
-		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", postgresSkipFresh+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
-		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", postgresSkipFresh+"IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
+		statement("network_keyword_title_insert", "INSERT", "catalog_keywords", "NEW", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+addChangedKeywords+" END IF;") +
+		statement("network_keyword_title_delete", "DELETE", "catalog_keywords", "OLD", "IF "+hasSavedKeywords+" THEN "+lockChangedTitles+removeChangedKeywords+" END IF;") +
 		row("network_keyword_title_update", "UPDATE OF key,keyword", "catalog_keywords",
-			postgresSkipFresh+"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
+			"IF (OLD.key=NEW.key AND OLD.keyword=NEW.keyword) OR NOT ("+watchedKeyword(store.Postgres, "OLD.keyword")+
 				" OR "+watchedKeyword(store.Postgres, "NEW.keyword")+") THEN RETURN NULL; END IF;"+
 				"PERFORM 1 FROM catalog_titles WHERE key IN (OLD.key,NEW.key) AND type='show' ORDER BY key FOR NO KEY UPDATE;"+
 				removeTitleKeyword(store.Postgres)+addTitleKeyword(store.Postgres)) +
-		statement("network_keyword_member_insert", "INSERT", "network_index_members", "NEW", postgresSkipFresh+"IF "+hasSavedKeywords+" THEN "+addMemberKeywords(store.Postgres, "changed m")+" END IF;") +
+		statement("network_keyword_member_insert", "INSERT", "network_index_members", "NEW", "IF "+hasSavedKeywords+" THEN "+addMemberKeywords(store.Postgres, "changed m")+" END IF;") +
 		statement("network_keyword_member_delete", "DELETE", "network_index_members", "OLD",
-			postgresSkipFresh+"IF "+hasSavedKeywords+" THEN DELETE FROM network_index_keyword_members v USING changed x"+
+			"IF "+hasSavedKeywords+" THEN DELETE FROM network_index_keyword_members v USING changed x"+
 				" WHERE v.key=x.key AND v.scope=x.scope AND v.studio=x.studio; END IF;") +
 		row("network_keyword_member_facts", "UPDATE OF score,released_ts", "network_index_members",
-			postgresSkipFresh+"IF (OLD.score IS DISTINCT FROM NEW.score OR OLD.released_ts IS DISTINCT FROM NEW.released_ts) AND "+hasSavedKeywords+" THEN "+updateKeywordFacts+" END IF;") +
+			"IF (OLD.score IS DISTINCT FROM NEW.score OR OLD.released_ts IS DISTINCT FROM NEW.released_ts) AND "+hasSavedKeywords+" THEN "+updateKeywordFacts+" END IF;") +
 		statement("network_keyword_count_insert", "INSERT", "network_index_keyword_members", "NEW", counts("COUNT(*)")+postgresKeywordMemberGenres("COUNT(*)")) +
 		statement("network_keyword_count_delete", "DELETE", "network_index_keyword_members", "OLD", counts("-COUNT(*)")+
 			"DELETE FROM network_index_keyword_counts v USING (SELECT DISTINCT "+keywordDims+" FROM changed) x"+
@@ -168,7 +168,7 @@ func RegisterLibraryRuleFacets() {
 	const component = "network_index_rule_keywords"
 	store.RegisterAfter(component, "network_index", "libraries")
 	for _, d := range []store.Dialect{store.SQLite, store.Postgres} {
-		view := "CREATE VIEW network_index_wanted_keywords AS " + wantedKeywords(d) + ";" +
+		view := "CREATE VIEW network_index_wanted_keywords AS SELECT 'anime' AS keyword UNION " + wantedKeywords(d) + ";" +
 			"CREATE VIEW network_index_wanted_rule_fields AS " + wantedRuleFields(d) + ";"
 		refresh := "DELETE FROM network_index_keywords WHERE NOT EXISTS (SELECT 1 FROM network_index_wanted_keywords w WHERE w.keyword=network_index_keywords.keyword);" +
 			"INSERT INTO network_index_keywords SELECT keyword FROM network_index_wanted_keywords WHERE true ON CONFLICT DO NOTHING;" +

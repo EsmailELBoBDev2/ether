@@ -606,7 +606,7 @@ func replaceCatalogueMembers(ctx context.Context, tx *sql.Tx, dialect store.Dial
 		return apply()
 	}
 	if len(added)+len(removed) >= 16 {
-		return networkindex.BatchCatalogueMembershipChanges(ctx, tx, apply)
+		return networkindex.BatchCatalogueMembershipChanges(ctx, tx, "source:"+id, added, removed, apply)
 	}
 	if err := networkindex.BeginSQLitePresenceBatch(ctx, tx); err != nil {
 		return err

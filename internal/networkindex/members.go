@@ -45,9 +45,9 @@ func sqliteMemberTriggers() string {
 			row + ".scope," + row + ".studio," + row + ".eligible," + row + ".rating_rank," + delta + ")" +
 			" ON CONFLICT(scope,studio,eligible,rating_rank) DO UPDATE SET titles=network_index_counts.titles+excluded.titles;"
 	}
-	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_count_insert AFTER INSERT ON network_index_members BEGIN " + countChange("NEW", "1") + " END;")
+	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_count_insert AFTER INSERT ON network_index_members BEGIN " + countChange("NEW", "1") + sqliteMarkPresence + "; END;")
 	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_count_delete AFTER DELETE ON network_index_members BEGIN " + countChange("OLD", "-1") +
-		"DELETE FROM network_index_counts WHERE scope=OLD.scope AND studio=OLD.studio AND eligible=OLD.eligible AND rating_rank=OLD.rating_rank AND titles=0; END;")
+		"DELETE FROM network_index_counts WHERE scope=OLD.scope AND studio=OLD.studio AND eligible=OLD.eligible AND rating_rank=OLD.rating_rank AND titles=0; " + sqliteMarkPresence + "; END;")
 	for _, change := range []struct {
 		table, watched, changed, add, remove string
 	}{

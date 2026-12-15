@@ -28,7 +28,7 @@ func postgresMemberTriggers() string {
 			"INSERT INTO network_index_counts(" + dimensions + ",titles) SELECT " + dimensions + "," + delta +
 			" FROM changed GROUP BY " + dimensions + " ORDER BY " + dimensions +
 			" ON CONFLICT(" + dimensions + ") DO UPDATE SET titles=network_index_counts.titles+excluded.titles;" +
-			cleanup + " RETURN NULL; END $$;" +
+			pgBumpChangedPresence + cleanup + " RETURN NULL; END $$;" +
 			"CREATE OR REPLACE TRIGGER " + name + " AFTER " + event + " ON network_index_members REFERENCING " +
 			transition + " TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION " + name + "();"
 	}

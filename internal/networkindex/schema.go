@@ -35,17 +35,17 @@ func init() {
 	const component = "network_index"
 	store.RegisterAfter(component, "catalog")
 	initial := func(d store.Dialect) string {
-		sql := schema + presenceEpochSchema + facetSchema + keywordSchema(d) + keywordLinkSchema(d) + ruleFactSchema
+		sql := schema + presenceEpochSchema + facetSchema + keywordSchema(d) + ruleFactSchema
 		if d == store.SQLite {
 			sql += sqliteKeywordFoldSchema() + membershipBatchSchema
 		}
 		return sql + projection + memberRows("", "") + ";" +
-			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER") + keywordLinksFromMembers(d, "network_index_members m")
+			backfillCounts + ";" + facetMembers("network_index_members m", "LOWER")
 	}
-	store.Register(component, 1, initial(store.SQLite)+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+sqliteKeywordLinkTriggers()+ruleFactTriggers(store.SQLite)+presenceTitleTriggers(store.SQLite))
+	store.Register(component, 1, initial(store.SQLite)+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+sqliteKeywordPresenceTriggers()+ruleFactTriggers(store.SQLite)+presenceTitleTriggers(store.SQLite)+"INSERT INTO network_index_keywords VALUES('anime');")
 	store.RegisterDialect(component, 1, store.Postgres,
 		"LOCK TABLE catalog_titles,catalog_studios,catalog_genres,catalog_keywords IN SHARE ROW EXCLUSIVE MODE;"+
-			initial(store.Postgres)+pgPresenceEpoch+postgresMemberTriggers()+postgresFacetTriggers()+postgresKeywordTriggers()+postgresKeywordLinkTriggers()+ruleFactTriggers(store.Postgres)+presenceTitleTriggers(store.Postgres))
+			initial(store.Postgres)+pgPresenceEpoch+postgresMemberTriggers()+postgresFacetTriggers()+postgresKeywordTriggers()+postgresKeywordPresenceTriggers()+ruleFactTriggers(store.Postgres)+presenceTitleTriggers(store.Postgres)+"INSERT INTO network_index_keywords VALUES('anime');")
 
 	store.RegisterLocalTable("network_index_links")
 	store.RegisterLocalTable("network_index_members")

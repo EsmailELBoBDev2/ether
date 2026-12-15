@@ -78,3 +78,23 @@ func init() {
 		}, nil
 	}, table)
 }
+
+func sqliteKeywordPresenceTriggers() string {
+	const active = " WHEN NOT " + freshSQLiteProjection
+	const body = " BEGIN " + sqliteMarkPresence + "; END;"
+	return "CREATE TRIGGER IF NOT EXISTS network_keyword_presence_insert AFTER INSERT ON catalog_keywords" + active + body +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_presence_delete AFTER DELETE ON catalog_keywords" + active + body +
+		"CREATE TRIGGER IF NOT EXISTS network_keyword_presence_update AFTER UPDATE OF key,keyword ON catalog_keywords" + active +
+		" AND (OLD.key IS NOT NEW.key OR OLD.keyword IS NOT NEW.keyword)" + body
+}
+
+func postgresKeywordPresenceTriggers() string {
+	const bump = "PERFORM network_presence_changed();"
+	const update = "network_keyword_presence_update"
+	return postgresScopeStatement("network_keyword_presence_insert", "INSERT", "catalog_keywords", "NEW", bump) +
+		postgresScopeStatement("network_keyword_presence_delete", "DELETE", "catalog_keywords", "OLD", bump) +
+		postgresTriggerFunction(update, "IF EXISTS (SELECT key,keyword FROM old_rows EXCEPT SELECT key,keyword FROM new_rows) OR "+
+			"EXISTS (SELECT key,keyword FROM new_rows EXCEPT SELECT key,keyword FROM old_rows) THEN "+bump+" END IF;") +
+		"CREATE OR REPLACE TRIGGER " + update + " AFTER UPDATE ON catalog_keywords REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows" +
+		" FOR EACH STATEMENT EXECUTE FUNCTION " + update + "();"
+}

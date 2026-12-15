@@ -56,14 +56,8 @@ func (c *Catalog) networkPresence(ctx context.Context, plans []networkReadPlan, 
 	return found, err
 }
 
-func (p networkReadPlan) compoundKeyword() bool {
-	return len(p.seeks) != 0 && slices.ContainsFunc(p.seeks, func(seek libraryfilter.NetworkFacetSeek) bool {
-		return len(seek.Keywords) > 0 && len(seek.TitleKeys) == 0 && (seek.Genre || seek.Year || seek.Score != "" || seek.FactField != "")
-	})
-}
-
 func (p networkReadPlan) cacheableKeyword() bool {
-	return p.compoundKeyword() && !slices.ContainsFunc(p.seeks, func(seek libraryfilter.NetworkFacetSeek) bool {
+	return len(p.seeks) > 0 && !slices.ContainsFunc(p.seeks, func(seek libraryfilter.NetworkFacetSeek) bool {
 		return len(seek.Keywords) == 0 || len(seek.TitleKeys) != 0
 	})
 }

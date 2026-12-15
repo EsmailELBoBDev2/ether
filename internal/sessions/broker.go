@@ -699,6 +699,14 @@ func (b *Broker) titleUnreleased(ctx context.Context, title *core.Title) bool {
 		(b.deps.ArrLibraryDownloaded == nil || !b.deps.ArrLibraryDownloaded(ctx, title.Key))
 }
 
+type waitForPreparationKey struct{}
+
+// WithPreparationCompletion lets an in-process caller join preparation until
+// it completes or the context is canceled, under playback's service deadline.
+func WithPreparationCompletion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, waitForPreparationKey{}, true)
+}
+
 // Plan plans a frontend's request. Its source preparation is a viewer's
 // explicit Play only when the frontend set PlayIntent.ViewerPlay and the
 // plan is not a queued next item.
@@ -1209,7 +1217,8 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			ps = previous
 		}
 	} else {
-		if req.Protocol == "vela" && play && !discStart {
+		waitForPreparation, _ := ctx.Value(waitForPreparationKey{}).(bool)
+		if req.Protocol == "vela" && play && !discStart && !waitForPreparation {
 			// Return the existing preparation retry while the source flight
 			// continues. A retry can claim its completed result.
 			ctx = withPrepareWait(ctx, 750*time.Millisecond)

@@ -153,7 +153,7 @@ func isUneditedSuggestion(key core.PageKey, row core.Row) bool {
 		return false
 	}
 	switch row.Source.Kind {
-	case KindContinue, KindUpNext, KindWatchlist, KindLive:
+	case KindContinue, KindUpNext, KindWatchlist, KindLive, SourceNetworks:
 		return false
 	}
 	for _, template := range [][]templateRow{homeTemplate, moviesTemplate, showsTemplate} {

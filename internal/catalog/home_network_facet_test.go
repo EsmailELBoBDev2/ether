@@ -55,8 +55,37 @@ func TestHomeNetworkFacetVisibilityAndRanking(t *testing.T) {
 		}
 	}
 	filter.ExcludeKeys = append(filter.ExcludeKeys, core.ShowKey(1), core.ShowKey(2))
-	item, err := c.HomeNetworkPresent(ctx, filter, "Harbor TV", nil)
-	if err != nil || item.Key != 0 {
-		t.Fatalf("fully hidden network: key=%s, err=%v", item.Key, err)
+	proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "harbor tv extra"}, nil)
+	if err != nil || proofs["harbor tv"] != 0 || proofs["harbor tv extra"] != core.ShowKey(4) {
+		t.Fatalf("batch presence = %v, err = %v", proofs, err)
+	}
+}
+
+func TestHomeNetworkPresenceFindsNarrowLibraryOutsideFacetWindow(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var excluded []core.RatingKey
+	for i := 1; i <= networkFacetProbeSize+1; i++ {
+		key := core.ShowKey(int64(i))
+		library := 8
+		if i <= networkFacetProbeSize {
+			library = 9
+			excluded = append(excluded, key)
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,manual_type,manual_library) VALUES(?,'show','Fixture','Fixture',1,1,100,'show',?)", key, library); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO catalog_studios(key,studio) VALUES(?,'Harbor TV')", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filter := core.Filter{Type: core.TypeShow, LocalOnly: true, ManualLibraryID: 8, ExcludeKeys: excluded}
+	proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{"harbor tv", "summit channel"}, nil)
+	if want := core.ShowKey(networkFacetProbeSize + 1); err != nil || len(proofs) != 1 || proofs["harbor tv"] != want {
+		t.Fatalf("scoped proofs = %v, want harbor tv=%s, err=%v", proofs, want, err)
 	}
 }

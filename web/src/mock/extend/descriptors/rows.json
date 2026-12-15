@@ -1009,6 +1009,22 @@
   },
   {
     "kind": "rowSource",
+    "id": "networks",
+    "owner": "builtin",
+    "label": {
+      "source": "Networks"
+    },
+    "hint": {},
+    "group": "collections",
+    "order": 570,
+    "meta": {
+      "hubId": "networks",
+      "rowKind": "networks",
+      "source": "engine"
+    }
+  },
+  {
+    "kind": "rowSource",
     "id": "collection-cards",
     "owner": "builtin",
     "label": {
@@ -1018,7 +1034,7 @@
       "source": "Show collections as clickable cards."
     },
     "group": "collections",
-    "order": 570,
+    "order": 580,
     "meta": {
       "hubId": "collection-cards",
       "rowKind": "collection-cards",
@@ -1036,7 +1052,7 @@
       "source": "A row a plugin draws in Vela (Sports Tonight). Only in Vela."
     },
     "group": "plugins",
-    "order": 580,
+    "order": 590,
     "meta": {
       "hubId": "surface",
       "rowKind": "surface",
@@ -1054,7 +1070,7 @@
       "source": "A shelf this library's plugin declares."
     },
     "group": "plugins",
-    "order": 590,
+    "order": 600,
     "meta": {
       "hubId": "shelf",
       "rowKind": "shelf",
@@ -1072,7 +1088,7 @@
       "source": "The library's playlists."
     },
     "group": "keep",
-    "order": 600,
+    "order": 610,
     "meta": {
       "hubId": "library-playlists",
       "rowKind": "library-playlists",
@@ -1090,7 +1106,7 @@
       "source": "Movies and shows for the current holiday."
     },
     "group": "collections",
-    "order": 610,
+    "order": 620,
     "meta": {
       "hubId": "seasonal",
       "rowKind": "seasonal",

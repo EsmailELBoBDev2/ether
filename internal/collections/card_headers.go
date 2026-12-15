@@ -70,16 +70,14 @@ func (s *Service) collectionCardHeaders(ctx context.Context, user *core.User, ke
 	}
 	ctx = core.WithCatalogViewer(ctx, user)
 	if slices.ContainsFunc(keys, core.RatingKey.IsHomeNetwork) {
-		for _, n := range s.homeNetworks() {
-			if !slices.Contains(keys, n.card.Key) {
-				continue
-			}
-			card, err := s.networkCard(ctx, user, n)
-			if err != nil {
-				return nil, err
-			}
-			if card != nil {
-				out[card.Key] = card
+		networks := s.homeNetworks()
+		proofs, err := s.networkPresence(ctx, user, networks)
+		if err != nil {
+			return nil, err
+		}
+		for _, network := range networks {
+			if slices.Contains(keys, network.card.Key) && network.visibleKey(proofs) != 0 {
+				out[network.card.Key] = &network.card
 			}
 		}
 	}

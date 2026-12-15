@@ -817,6 +817,10 @@ func (c *Catalog) browseWhereTier(f core.Filter, membershipOnly bool, tier brows
 }
 
 func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership bool) (string, []any, error) {
+	return c.browseWhereForCandidates(f, membershipOnly, tier, cfg, nowTS, joinedLocalMembership, f.IncludeKeys != nil)
+}
+
+func (c *Catalog) browseWhereForCandidates(f core.Filter, membershipOnly bool, tier browseTier, cfg config.Catalog, nowTS int64, joinedLocalMembership, probeMembership bool) (string, []any, error) {
 	f.MovieFilter, f.EpisodeFilter = nil, nil
 	// Positive metadata flags retain their source meaning; absence is unknown.
 	if f.Anime {
@@ -862,7 +866,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		switch {
 		case child:
 			downloaded = c.arrStoredChildCondition("t", f, f.Type)
-		case f.IncludeKeys != nil:
+		case probeMembership:
 			downloaded = "EXISTS (SELECT 1 FROM arr_downloaded_titles d WHERE d.source_id=? AND d.kind=t.type AND d.key=t.key)"
 		}
 		conds = append(conds, downloaded, "t.adult=0")
@@ -1034,10 +1038,10 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 		}
 		sourceMembers := " FROM libraries_catalogue_members lcm WHERE lcm.source_id IN (" + strings.Join(marks, ",") + ")"
 		clause := "t.key IN (SELECT lcm.key" + sourceMembers + ")"
-		if localSource != "" && f.IncludeKeys == nil {
+		if localSource != "" && !probeMembership {
 			clause = c.keySubqueryCondition("t.key", "SELECT lcm.key"+sourceMembers)
 		}
-		if f.IncludeKeys != nil || arrSource != "" {
+		if probeMembership || arrSource != "" {
 			// Probe the candidate's membership through (source_id, key).
 			clause = "EXISTS (SELECT 1" + sourceMembers + " AND lcm.key=t.key)"
 		}
@@ -1052,7 +1056,7 @@ func (c *Catalog) browseWhereTierWithMembership(f core.Filter, membershipOnly bo
 	if f.CollectionMembers != 0 {
 		// Look up the collection's shared keys before reading catalogue rows.
 		clause := c.keySubqueryCondition("t.key", "SELECT cm.key FROM collections_members cm WHERE cm.spec_id=? AND cm.shared=1")
-		if f.IncludeKeys != nil {
+		if probeMembership {
 			clause = "EXISTS (SELECT 1 FROM collections_members cm WHERE cm.spec_id=? AND cm.key=t.key AND cm.shared=1)"
 		}
 		conds = append(conds, clause)

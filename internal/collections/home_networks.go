@@ -43,7 +43,7 @@ type homeNetwork struct {
 }
 
 func WithHomeNetworkCollections(names func() []string, filters func(context.Context, *core.User) ([]core.Filter, error),
-	memo func(string, func() (core.Title, error)) (core.Title, error)) Option {
+	memo core.HomeNetworkMemo) Option {
 	return func(s *Service) {
 		s.homeNetworkNames, s.homeNetworkFilters, s.homeNetworkMemo = names, filters, memo
 	}
@@ -90,7 +90,7 @@ func (s *Service) HomeNetworkKeys() []core.RatingKey {
 }
 
 type networkFacetSource interface {
-	HomeNetworkPresent(context.Context, core.Filter, string, func(string, func() (core.Title, error)) (core.Title, error)) (core.Title, error)
+	HomeNetworkPresence(context.Context, []core.Filter, []string, core.HomeNetworkMemo) (map[string]core.RatingKey, error)
 	HomeNetworkFacet(context.Context, core.Filter, string, int) ([]core.Title, error)
 }
 
@@ -100,32 +100,38 @@ func (s *Service) networkFilters(ctx context.Context, u *core.User) ([]core.Filt
 	})
 }
 
-func (s *Service) networkCard(ctx context.Context, u *core.User, n homeNetwork) (*core.Collection, error) {
-	if u == nil {
+func (s *Service) networkPresence(ctx context.Context, u *core.User, networks []homeNetwork) (map[string]core.RatingKey, error) {
+	source, ok := s.cat.(networkFacetSource)
+	if !ok || u == nil || len(networks) == 0 {
 		return nil, nil
 	}
-	return reqmemo.Do(ctx, "home-network-card:"+strconv.FormatInt(u.ID, 10)+":"+n.card.Key.String(), func() (*core.Collection, error) {
-		source, ok := s.cat.(networkFacetSource)
-		if !ok {
-			return nil, nil
-		}
+	return reqmemo.Do(ctx, "home-network-presence:"+strconv.FormatInt(u.ID, 10), func() (map[string]core.RatingKey, error) {
 		filters, err := s.networkFilters(ctx, u)
 		if err != nil {
 			return nil, err
 		}
-		for _, f := range filters {
-			for _, name := range n.names {
-				found, err := source.HomeNetworkPresent(ctx, f, name, s.homeNetworkMemo)
-				if err != nil {
-					return nil, err
-				}
-				if found.Key != 0 {
-					return &n.card, nil
+		var names []string
+		seen := map[string]bool{}
+		for _, network := range networks {
+			for _, name := range network.names {
+				name = strings.ToLower(name)
+				if !seen[name] {
+					seen[name] = true
+					names = append(names, name)
 				}
 			}
 		}
-		return nil, nil
+		return source.HomeNetworkPresence(ctx, filters, names, s.homeNetworkMemo)
 	})
+}
+
+func (n homeNetwork) visibleKey(proofs map[string]core.RatingKey) core.RatingKey {
+	for _, name := range n.names {
+		if key := proofs[strings.ToLower(name)]; key != 0 {
+			return key
+		}
+	}
+	return 0
 }
 
 func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.RatingKey) (core.Collection, []core.Title, error) {
@@ -134,7 +140,8 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 		return core.Collection{}, nil, core.ErrNotFound
 	}
 	ctx = core.WithCatalogViewer(ctx, u)
-	for _, n := range s.homeNetworks() {
+	networks := s.homeNetworks()
+	for _, n := range networks {
 		if n.card.Key != key {
 			continue
 		}
@@ -150,17 +157,6 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 				if err != nil {
 					return core.Collection{}, nil, err
 				}
-				if len(items) == 0 {
-					// A sparse share can have visible titles outside both
-					// ranked cohorts. Keep the same presence proof as Home.
-					item, err := source.HomeNetworkPresent(ctx, f, name, s.homeNetworkMemo)
-					if err != nil {
-						return core.Collection{}, nil, err
-					}
-					if item.Key != 0 {
-						items = []core.Title{item}
-					}
-				}
 				for _, item := range items {
 					if !seen[item.Key] {
 						titles = append(titles, item)
@@ -170,7 +166,16 @@ func (s *Service) networkWindow(ctx context.Context, u *core.User, key core.Rati
 			}
 		}
 		if len(titles) == 0 {
-			break
+			// A narrow library's proof can be outside the ranked windows.
+			proofs, err := s.networkPresence(ctx, u, networks)
+			if err != nil {
+				return core.Collection{}, nil, err
+			}
+			key := n.visibleKey(proofs)
+			if key == 0 {
+				break
+			}
+			titles = []core.Title{{Key: key}}
 		}
 		slices.SortFunc(titles, func(a, b core.Title) int {
 			return cmp.Or(cmp.Compare(b.Popularity, a.Popularity), b.Released.Compare(a.Released), cmp.Compare(a.Key, b.Key))

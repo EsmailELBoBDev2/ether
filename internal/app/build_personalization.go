@@ -290,7 +290,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 					filters = append(filters, libraryScopeFilter(lib, base))
 				}
 				return filters, nil
-			}, func(key string, load func() (core.Title, error)) (core.Title, error) {
+			}, func(key string, load func() (map[string]core.RatingKey, error)) (map[string]core.RatingKey, error) {
 				if a.personalize == nil {
 					return load()
 				}

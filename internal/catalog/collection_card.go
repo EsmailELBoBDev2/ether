@@ -2,17 +2,13 @@ package catalog
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
-	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 func init() {
@@ -149,65 +145,31 @@ func (c *Catalog) CollectionCardCount(ctx context.Context, f core.Filter, id int
 	return count, err
 }
 
-// HomeNetworkPresent seeks the studio facet and stops at the first visible
-// title. Unlike the ranked window, presence must also work for a viewer who
-// only has an obscure title from a large network in a shared library.
-func (c *Catalog) HomeNetworkPresent(ctx context.Context, filter core.Filter, name string, memo func(string, func() (core.Title, error)) (core.Title, error)) (core.Title, error) {
-	from, where, _, args, err := c.collectionCardQuery(ctx, filter, 0, "studio", strings.ToLower(name), nil, "", 0, 0)
-	if err != nil {
-		return core.Title{}, err
-	}
-	query := "SELECT t.key,t.popularity,t.released_ts FROM " + from + " WHERE " + where + " LIMIT 1"
-	read := func() (core.Title, error) {
-		var title core.Title
-		var stamp int64
-		err := c.db.QueryRowContext(ctx, query, args...).Scan(&title.Key, &title.Popularity, &stamp)
-		if errors.Is(err, sql.ErrNoRows) {
-			return core.Title{}, nil
-		}
-		if stamp != 0 {
-			title.Released = time.Unix(stamp, 0)
-		}
-		return title, err
-	}
-	if memo == nil {
-		return read()
-	}
-	epoch, err := reqmemo.Do(ctx, "home-network-policy-epoch", func() (int64, error) {
-		return viewerpolicy.Read(ctx, c.db)
-	})
-	if err != nil {
-		return read()
-	}
-	// Include the compiled viewer predicates, policy revisions and every bound
-	// value. A changed share, gate or library immediately uses a different key.
-	key := sha256.Sum256(fmt.Appendf(nil, "%d:%d:%d:%q:%#v", c.WriteGeneration(), epoch, filter.GateRev, query, args))
-	return memo(string(key[:]), read)
-}
-
 // HomeNetworkFacet ranks a bounded cohort from the studio index and the
 // existing popularity snapshot. The studio cohort supplies results for
 // smaller networks that never reach the leading popularity window.
 func (c *Catalog) HomeNetworkFacet(ctx context.Context, filter core.Filter, name string, limit int) ([]core.Title, error) {
 	const candidates = 2048
 	name = strings.ToLower(name)
-	from, where, _, args, err := c.collectionCardQuery(ctx, filter, 0, "studio", name, nil, "", 0, candidates)
+	dialect := store.DialectOf(c.db)
+	keys, args := networkFacetKeys(dialect, name, candidates)
+	where, params, err := c.networkViewerWhere(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
 	const project = "SELECT t.key,t.popularity,t.released_ts FROM "
-	query := project + from + " WHERE " + where
+	query := project + "(" + keys + ") m CROSS JOIN catalog_titles t WHERE t.key=m.key AND (" + where + ")"
+	args = append(args, params...)
+	scopes, scopeArgs := networkScopeKeys([]core.Filter{filter})
 	if c.rankReady.Load() {
-		f := c.viewerPaging(ctx, normalizeConsoleFilter(filter))
-		f.CatalogCandidates = false
-		policy, params, err := c.browseWhereMode(f, false)
-		if err != nil {
-			return nil, err
-		}
-		facet, facetArgs := store.FoldShadowEqSQL(store.DialectOf(c.db), "s.studio", "s.studio_fold", name)
-		query += " UNION " + project + "(SELECT key FROM catalog_rank WHERE type='show' AND browsable=1 AND adult=0 ORDER BY rk,key LIMIT ?) r" +
-			" CROSS JOIN catalog_titles t WHERE t.key=r.key AND (" + policy + ") AND EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND " + facet + ")"
-		args = append(args, candidates)
+		scopes = append(scopes, "SELECT key FROM (SELECT key FROM catalog_rank WHERE type='show' AND browsable=1 AND adult=0 ORDER BY rk,key LIMIT ?) ranked_keys")
+		scopeArgs = append(scopeArgs, candidates)
+	}
+	if len(scopes) > 0 {
+		facet, facetArgs := store.FoldShadowEqSQL(dialect, "s.studio", "s.studio_fold", name)
+		query += " UNION " + project + "(" + strings.Join(scopes, " UNION ALL ") + ") r" +
+			" CROSS JOIN catalog_titles t WHERE t.key=r.key AND (" + where + ") AND EXISTS (SELECT 1 FROM catalog_studios s WHERE s.key=t.key AND " + facet + ")"
+		args = append(args, scopeArgs...)
 		args = append(args, params...)
 		args = append(args, facetArgs...)
 	}

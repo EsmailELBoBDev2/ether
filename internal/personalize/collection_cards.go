@@ -141,23 +141,16 @@ func orderedCollectionCards(keys []core.RatingKey, headers map[core.RatingKey]*c
 	return cards
 }
 
-// MemoNetworkPresence uses the Home memo for the indexed one-title proof.
-func (e *Engine) MemoNetworkPresence(signature string, load func() (core.Title, error)) (core.Title, error) {
+// MemoNetworkPresence uses the Home memo for the batch of indexed proofs.
+func (e *Engine) MemoNetworkPresence(signature string, load func() (map[string]core.RatingKey, error)) (map[string]core.RatingKey, error) {
 	key := memoKey{page: core.PageHome, networkPresence: signature}
 	if entry, ok := e.memoGet(key); ok {
-		if len(entry.rows) == 0 {
-			return core.Title{}, nil
-		}
-		return entry.rows[0].Items[0], nil
+		return entry.networkProofs, nil
 	}
-	title, err := load()
+	proofs, err := load()
 	if err != nil {
-		return core.Title{}, err
+		return nil, err
 	}
-	entry := memoEntry{}
-	if title.Key != 0 {
-		entry.rows = []core.HomeRow{{Items: []core.Title{title}}}
-	}
-	e.memoPut(key, entry)
-	return title, nil
+	e.memoPut(key, memoEntry{networkProofs: proofs})
+	return proofs, nil
 }

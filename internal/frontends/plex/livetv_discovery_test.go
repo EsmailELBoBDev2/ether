@@ -115,7 +115,7 @@ func TestLiveDiscoveryChannelAndProgrammeLabels(t *testing.T) {
 	f := newFixture()
 	defer f.srv.Close()
 	r := httptest.NewRequest("GET", "/hubs", nil)
-	ch := frontend.LiveTVChannel{ID: "station", Name: "Discovery"}
+	ch := frontend.LiveTVChannel{ID: "station", Name: "Discovery – Long IPTV Channel Name HD"}
 	channels := map[string]frontend.LiveTVChannel{ch.ID: ch}
 	now := f.srv.now()
 	p := frontend.LiveTVProgramme{ID: "airing", ChannelID: ch.ID, Start: now.Add(-time.Minute), End: now.Add(time.Hour)}
@@ -124,9 +124,10 @@ func TestLiveDiscoveryChannelAndProgrammeLabels(t *testing.T) {
 		item          frontend.LiveTVItem
 		title, series string
 	}{
-		{"guide title only", frontend.LiveTVItem{Title: "I Was Prey"}, "Discovery", "I Was Prey"},
-		{"named episode", frontend.LiveTVItem{Title: "Expedition X", ShowTitle: "Expedition X", EpisodeTitle: "Into the Unknown"}, "Discovery", "Expedition X"},
-		{"movie", frontend.LiveTVItem{Title: "The Deep", MediaType: "movie"}, "Discovery · The Deep", ""},
+		{"guide title only", frontend.LiveTVItem{Title: "I Was Prey"}, "I Was Prey · " + ch.Name, "I Was Prey"},
+		{"named episode", frontend.LiveTVItem{Title: "Expedition X", ShowTitle: "Expedition X", EpisodeTitle: "Into the Unknown"}, "Into the Unknown · " + ch.Name, "Expedition X"},
+		{"movie", frontend.LiveTVItem{Title: "The Deep", MediaType: "movie"}, "The Deep · " + ch.Name, ""},
+		{"programme matches channel", frontend.LiveTVItem{Title: ch.Name}, ch.Name, ch.Name},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current := p

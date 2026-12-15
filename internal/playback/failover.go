@@ -194,6 +194,14 @@ func (m *Manager) openInitial(ctx context.Context, s *session, profile core.Qual
 
 func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
 	ctx = core.WithOnDemandPlay(releasehealth.WithPlayback(ctx), s.addonPlay)
+	selectionStarted := time.Now()
+	if core.ExplicitPlay(ctx) {
+		defer func() {
+			m.log.DebugContext(ctx, "playback source selection finished", "session", s.id,
+				"selection_ms", time.Since(selectionStarted).Milliseconds(), "selected", selected != nil,
+				"outcome", logredact.ErrorKind(err))
+		}()
+	}
 	// Health checks of this selection warm the open and probe of a release
 	// whose plan is ready while its sample still runs (early_warm.go).
 	warmOpening := shouldWarmOpening(ctx, s.caps)
@@ -1813,7 +1821,12 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	if verifier, ok := m.deps.Resolver.(interface {
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
 	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
-		if err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res); err != nil {
+		started := time.Now()
+		err := verifier.VerifyPlaybackResolution(core.WithIndexerPurpose(ctx, core.IndexerPurposePlayback), res)
+		m.log.DebugContext(ctx, "playback pre-open verification", "session", s.id,
+			"release_ref", logredact.Fingerprint(res.Release.ID), "verify_ms", time.Since(started).Milliseconds(),
+			"outcome", logredact.ErrorKind(err))
+		if err != nil {
 			if transientDatabaseOpen(err) {
 				return nil, preparingOpen(err)
 			}

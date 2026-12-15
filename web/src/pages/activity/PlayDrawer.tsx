@@ -419,7 +419,7 @@ export function PlayDrawer({
   const canBlockRelease = useCanBlockRelease();
 
   const displayTitle =
-    (live || media?.musicTrack ? media?.title : undefined) ||
+    (live || media?.musicTrack || media?.audiobookPart ? media?.title : undefined) ||
     live?.title ||
     (isLivePlay ? p?.channelName || p?.title : p?.title) ||
     t("Play");

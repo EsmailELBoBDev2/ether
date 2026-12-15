@@ -284,8 +284,16 @@ func ProjectWithText(item core.KindItem, decl plugins.MediaKindMeta, present cor
 	if len(credits) > 0 {
 		t.MediaCredits = credits
 	}
+	if mediaClass == core.MediaClassAudiobook {
+		// Some audiobook kinds declare authors as plain text fields.
+		if _, ok := t.AuthorCredit(); !ok {
+			for _, person := range extractPeopleFromFields(item.Fields, "author", "authors") {
+				t.MediaCredits = append(t.MediaCredits, core.MediaCredit{Name: person.Name, Role: "author", TMDB: person.TMDB, ThumbPath: person.ThumbPath})
+			}
+		}
+	}
 	if t.KindPresentation == nil || t.KindPresentation.DetailFacts == nil {
-		t.MediaFacts = extractMediaFacts(item, decl, resolve, reading != nil, seriesField, credits)
+		t.MediaFacts = extractMediaFacts(item, decl, resolve, reading != nil, seriesField, t.MediaCredits)
 	}
 
 	return t

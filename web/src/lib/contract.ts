@@ -44,6 +44,7 @@ export interface TitleDetail extends TitleCard {
   /** Plugin children can project as episodes without TV episode numbering. */
   episodeNumbering?: boolean;
   musicTrack?: { artist?: string; album?: string; number?: number };
+  audiobookPart?: { author?: string; book?: string; number?: number };
   imdbId?: string;
   cast?: { id: number; name: string; role?: string; image?: string }[];
   directors?: { id: number; name: string; image?: string }[];

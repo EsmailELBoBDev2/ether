@@ -155,6 +155,48 @@ func TestAdminCatalogTitleResolvesPluginItemAndInheritsAncestorArtwork(t *testin
 		t.Fatalf("expected track's own poster, got %q", got.Poster)
 	}
 
+	t.Run("audiobook part inherits book author", func(t *testing.T) {
+		const plugin, kind = "ether.audiobooks", "audiobooks"
+		decl := plugins.MediaKindMeta{
+			Key: kind, Media: string(core.MediaClassAudiobook),
+			Levels: []plugins.KindLevel{
+				{Key: "book", Role: string(core.MediaRoleAudiobook), Container: true},
+				{Key: "part", Parent: "book", Role: string(core.MediaRolePart), Playable: true},
+			},
+			Fields: []plugins.KindField{{Key: "author", Type: "string", Label: "Author"}},
+		}
+		lib, err := a.libraries.UpsertPluginLibrary(ctx, plugin, kind, libraries.PluginLibraryDecl{Name: "Audiobooks"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.pluginsRT.pluginitems.UpsertKind(ctx, plugin, lib.ID, decl, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, plugin, kind, []core.KindItem{
+			{ID: "book", Level: "book", Title: "Northanger Abbey", Fields: map[string]json.RawMessage{"author": json.RawMessage(`"Jane Austen"`)}},
+			{ID: "part-3", Level: "part", ParentID: "book", Title: "The Abbey", Index: 3, Playable: true},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		item, _, err := a.pluginsRT.pluginitems.GetByRef(ctx, core.NewItemRef(plugin, kind, "part-3"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := getTitle(item.Key)
+		var got struct {
+			Type             core.MediaType      `json:"type"`
+			EpisodeNumbering *bool               `json:"episodeNumbering"`
+			AudiobookPart    *core.AudiobookPart `json:"audiobookPart"`
+			MusicTrack       json.RawMessage     `json:"musicTrack"`
+		}
+		want := core.AudiobookPart{Author: "Jane Austen", Book: "Northanger Abbey", Number: 3}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK ||
+			got.Type != core.TypeEpisode || got.EpisodeNumbering == nil || *got.EpisodeNumbering ||
+			got.AudiobookPart == nil || *got.AudiobookPart != want || got.MusicTrack != nil {
+			t.Fatalf("unexpected audiobook detail: status=%d body=%s err=%v", w.Code, w.Body.String(), err)
+		}
+	})
+
 	// Unknown plugin rating key still returns 404.
 	if w := getTitle(core.PluginKey(999999)); w.Code != http.StatusNotFound {
 		t.Fatalf("unknown plugin key: status %d body %s, want 404", w.Code, w.Body.String())

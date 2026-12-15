@@ -162,6 +162,12 @@ export function decisionLabel(decision: string): string {
 
 export function activityMediaSubtitle(media: TitleDetail | null): string {
   if (!media) return "";
+  if (media.audiobookPart) {
+    const { author, book, number } = media.audiobookPart;
+    return [author, book, number && number > 0 ? t("Part {number}", { number }) : ""]
+      .filter(Boolean)
+      .join(" · ");
+  }
   if (media.musicTrack) {
     const { artist, album, number } = media.musicTrack;
     return [artist, album, number && number > 0 ? t("Track {number}", { number }) : ""]

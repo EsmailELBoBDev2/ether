@@ -990,6 +990,8 @@ type providerBroadcastDecoder struct {
 	changeAired    int64 // aired ticks at the previous distinct change
 	slowVideo      atomic.Bool
 	slowPending    bool
+	hardwareTrial  bool
+	decodeEpoch    atomic.Uint64
 	slowAttempts   int
 	lastDecodedPTS time.Duration
 	decodedPairs   atomic.Int64
@@ -1000,6 +1002,8 @@ type providerBroadcastDecoder struct {
 	decodeWindowPairs  int64
 	decodeWindowHealth UpstreamHealth
 	decodeSlowReported bool
+	decodeSampleEpoch  uint64
+	decodeWindowThick  bool
 }
 
 func (d *providerBroadcastDecoder) currentDecoder() transcode.Decoder {

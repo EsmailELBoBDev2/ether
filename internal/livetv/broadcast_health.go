@@ -150,13 +150,21 @@ const slowDecodeWindow = 3 * time.Second
 // the decoder. Confirm the provider had media to decode before requesting CPU
 // recovery. The reader's pace clock can re-anchor independently of decoding.
 func (d *providerBroadcastDecoder) observeDecodeRate(now time.Time, decodedAhead time.Duration) {
-	if d.inputHealth == nil || d.decodeSlowReported {
+	if d.inputHealth == nil {
 		return
 	}
-	if decodedAhead > 120*time.Millisecond {
+	epoch := d.decodeEpoch.Load()
+	if epoch != d.decodeSampleEpoch {
+		d.decodeSampleEpoch = epoch
 		d.decodeWindowAt = time.Time{}
+		d.decodeSlowReported = false
+		d.decodeWindowThick = false
+	}
+	if d.decodeSlowReported {
 		return
 	}
+	thick := decodedAhead > 120*time.Millisecond
+	d.decodeWindowThick = d.decodeWindowThick || thick
 	if now.Sub(d.decodeSampleAt) < 250*time.Millisecond {
 		return
 	}
@@ -180,12 +188,18 @@ func (d *providerBroadcastDecoder) observeDecodeRate(now time.Time, decodedAhead
 		decoded := time.Duration(pairs-d.decodeWindowPairs) * d.frame
 		// Allow ordinary scheduling jitter and the reserve pacer's 0.965x
 		// rate. A decoder sustaining 0.9x falls below this threshold.
-		if decoded > 0 && decoded < elapsed*94/100 && enoughDecodeInput(d.decodeWindowHealth, h, elapsed) {
+		switch {
+		case decoded >= elapsed*94/100:
+			if trial, ok := d.currentDecoder().(interface{ ConfirmLiveVideoRate() }); ok && d.decodeEpoch.Load() == epoch {
+				trial.ConfirmLiveVideoRate()
+			}
+		case decoded > 0 && !d.decodeWindowThick && enoughDecodeInput(d.decodeWindowHealth, h, elapsed):
 			d.decodeSlowReported = true
 			d.slowVideo.Store(true)
 		}
 	}
 	d.decodeWindowAt, d.decodeWindowPairs, d.decodeWindowHealth = now, pairs, h
+	d.decodeWindowThick = thick
 }
 
 func enoughDecodeInput(start, end UpstreamHealth, elapsed time.Duration) bool {

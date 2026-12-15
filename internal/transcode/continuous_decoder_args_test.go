@@ -15,14 +15,14 @@ func TestLiveSlowHardwareDecoderLatchesCPUForItsGrant(t *testing.T) {
 	state := &LiveDecodeState{}
 	d := &liveHardwareDecoder{manager: &Manager{}, request: DecoderRequest{LiveDecode: state}}
 	d.current.Store(&continuousDecoder{})
-	if d.RetrySlowLiveVideo() || state.FallbackReason() != "" {
+	if requested, _ := d.RetrySlowLiveVideo(); requested || state.FallbackReason() != "" {
 		t.Fatal("a CPU decoder requested another CPU decoder")
 	}
 	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{})})
-	if !d.RetrySlowLiveVideo() || state.FallbackReason() == "" {
+	if requested, _ := d.RetrySlowLiveVideo(); !requested || state.FallbackReason() == "" {
 		t.Fatal("a slow hardware decoder did not select CPU for the grant")
 	}
-	if d.RetrySlowLiveVideo() {
+	if requested, _ := d.RetrySlowLiveVideo(); requested {
 		t.Fatal("the same grant requested a second CPU replacement")
 	}
 }
@@ -33,13 +33,13 @@ func TestLiveSlowHardwareDecoderRemembersSourceFormat(t *testing.T) {
 	video := core.StreamInfo{Codec: "mpeg2video", Width: 1920, Height: 1080, FieldOrder: "tt"}
 	request := DecoderRequest{InputVideo: &video, LiveDecode: &LiveDecodeState{}}
 	d := &liveHardwareDecoder{manager: manager, request: request}
-	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{}), liveSpeedKey: liveSpeedKey(hw, request, AccelQSV)})
-	if !d.RetrySlowLiveVideo() {
+	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{}), liveSpeedKey: liveSpeedKey(hw, request)})
+	if requested, _ := d.RetrySlowLiveVideo(); !requested {
 		t.Fatal("expected a slow hardware report")
 	}
 	retune := request
 	retune.LiveDecode = &LiveDecodeState{}
-	if !manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, retune, AccelQSV)) {
+	if !manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, retune)) {
 		t.Fatal("a new grant lost the previous hardware speed decision")
 	}
 	for _, other := range []core.StreamInfo{
@@ -49,13 +49,13 @@ func TestLiveSlowHardwareDecoderRemembersSourceFormat(t *testing.T) {
 		{Codec: "mpeg2video", Width: 1920, Height: 1080, FieldOrder: "unknown"},
 	} {
 		retune.InputVideo = &other
-		if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, retune, AccelQSV)) {
+		if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(hw, retune)) {
 			t.Fatalf("a different source format inherited the fallback: %+v", other)
 		}
 	}
 	retune.InputVideo = &video
 	otherGPU := &hardwareState{hw: core.HWAccel{Name: AccelQSV, Device: "gpu1"}}
-	if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(otherGPU, retune, AccelQSV)) {
+	if manager.liveDecodeSpeeds.wasSlow(liveSpeedKey(otherGPU, retune)) {
 		t.Fatal("another GPU inherited the fallback")
 	}
 }

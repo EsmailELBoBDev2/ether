@@ -189,21 +189,42 @@ func compareFallbackRanks(a, b candidate) int {
 	return cmp.Compare(a.policy.Fallback, b.policy.Fallback)
 }
 
+// qualityRank holds the quality keys compared within startup bands.
+type qualityRank struct {
+	preferredStereo, stereo bool
+	position, revision      int
+	formats                 int
+}
+
+func qualityRankOf(c candidate) qualityRank {
+	return qualityRank{
+		preferredStereo: c.preferredStereo,
+		stereo:          releaseparse.IsStereo(c.rel.Info.Stereo3D),
+		position:        c.keys.position,
+		revision:        c.keys.revision,
+		formats:         c.cf,
+	}
+}
+
 func compareQualityRanks(a, b candidate) int {
+	return compareQualityRank(qualityRankOf(a), qualityRankOf(b))
+}
+
+func compareQualityRank(a, b qualityRank) int {
 	// Preferred 3D leads. Otherwise 2D wins within a quality tier.
 	if order := comparePreferred(a.preferredStereo, b.preferredStereo); order != 0 {
 		return order
 	}
-	if a.keys.position != b.keys.position {
-		return cmp.Compare(b.keys.position, a.keys.position)
+	if a.position != b.position {
+		return cmp.Compare(b.position, a.position)
 	}
-	if order := comparePreferred(!releaseparse.IsStereo(a.rel.Info.Stereo3D), !releaseparse.IsStereo(b.rel.Info.Stereo3D)); order != 0 {
+	if order := comparePreferred(!a.stereo, !b.stereo); order != 0 {
 		return order
 	}
-	if a.keys.revision != b.keys.revision {
-		return cmp.Compare(b.keys.revision, a.keys.revision)
+	if a.revision != b.revision {
+		return cmp.Compare(b.revision, a.revision)
 	}
-	return cmp.Compare(b.cf, a.cf)
+	return cmp.Compare(b.formats, a.formats)
 }
 
 // Profiles can group several heights together, and unlisted qualities all

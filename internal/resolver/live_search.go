@@ -40,6 +40,7 @@ type liveSearch struct {
 	canceled    bool
 	cancel      context.CancelFunc
 	answer      *searchCacheEntry
+	sourceRound *sourceRound
 }
 
 func mergeLiveRelease(existing, incoming core.Release) core.Release {

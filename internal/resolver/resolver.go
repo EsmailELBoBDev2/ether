@@ -473,8 +473,9 @@ type Service struct {
 
 	// sourceWait counts, per source ID, recent Play searches a slow source
 	// added nothing playable to (slow_source.go).
-	sourceWaitMu sync.Mutex
-	sourceWait   map[string]sourceWaitState
+	sourceWaitMu     sync.Mutex
+	sourceWait       map[string]sourceWaitState
+	discoveryHistory map[discoveryHistoryKey][]discoveryAnswer // guarded by sourceWaitMu
 
 	chapters chapterLearning
 

@@ -56,7 +56,7 @@ export function SchedulePanel({ spec, update }: { spec: CollectionSpec; update: 
         />
       </label>
       {rotate ? (
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="flex items-center gap-2">
             {t("Titles shown")}
             <NumberInput
@@ -288,7 +288,7 @@ export function ArtworkPanel({
           }}
         />
         {preview.some((title) => artworkSource(title.poster)) ? (
-          <div className="grid grid-cols-4 gap-2">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
             {preview
               .filter((title) => artworkSource(title.poster))
               .slice(0, 8)
@@ -394,7 +394,7 @@ export function ArtworkPanel({
                       "accent",
                     )
                   }
-                  className="size-8 cursor-pointer rounded-full border border-border bg-transparent p-0"
+                  className="size-8 cursor-pointer rounded-full border border-border bg-transparent p-0 max-md:size-10"
                   aria-label={t("Custom accent colour")}
                 />
                 {t("Custom")}

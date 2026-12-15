@@ -387,10 +387,10 @@ export function DescribeDialog({
             </span>
           ) : null}
           {spec ? (
-            <label className="mr-auto flex min-w-48 flex-1 flex-col gap-1 text-xs font-medium text-fg">
+            <label className="mr-auto flex min-w-0 basis-full flex-1 flex-col gap-1 text-xs font-medium text-fg sm:min-w-48 sm:basis-0">
               {t("Name your collection")}
               <input
-                className="h-9 rounded-md border border-border bg-elevated px-3 text-sm"
+                className="h-9 rounded-md border border-border bg-elevated px-3 text-sm max-md:h-10"
                 value={collectionName}
                 onChange={(event) => (nameField?.onChange ?? setName)(event.currentTarget.value)}
                 disabled={saving}

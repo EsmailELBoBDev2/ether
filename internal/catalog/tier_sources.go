@@ -246,6 +246,8 @@ var tierUntouchedTables = []string{
 	"catalog_",
 	// Network counts and facets are derived from titles and library membership.
 	"network_index_counts", "network_index_facets", "network_index_links", "network_index_members",
+	"network_index_keywords", "network_index_keyword_members", "network_index_keyword_counts",
+	"network_index_rule_fields", "network_index_rule_facts",
 	// Startup upgrade markers (credential conversion progress).
 	"credentials_upgrades",
 	// Tier C: caches and derived state, rebuilt on demand.

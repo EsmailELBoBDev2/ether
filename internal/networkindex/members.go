@@ -2,7 +2,7 @@ package networkindex
 
 import "strings"
 
-const memberData = "t.content_rating_rank,CASE WHEN t.browsable=1 AND t.released_ts<>0 THEN 1 ELSE 0 END,t.released_ts,t.popularity,t.key"
+const memberData = "t.content_rating_rank,CASE WHEN t.browsable=1 AND t.released_ts<>0 THEN 1 ELSE 0 END,t.released_ts,t.popularity,t.rating,t.key"
 const studioJoin = " FROM catalog_titles t JOIN catalog_studios s ON s.key=t.key"
 const networkTitle = "t.type='show' AND t.adult=0"
 const memberIgnore = " ON CONFLICT(key,scope,studio) DO NOTHING;"
@@ -72,8 +72,8 @@ func sqliteMemberTriggers() string {
 	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_delete AFTER DELETE ON catalog_titles WHEN OLD.type='show' BEGIN " + remove + " END;")
 	out.WriteString("CREATE TRIGGER IF NOT EXISTS a_network_catalog_titles_update AFTER UPDATE OF " + titleColumns + " ON catalog_titles WHEN " +
 		"(OLD.type='show' OR NEW.type='show') AND (" + titleChanged + ") BEGIN " + remove + add + " END;")
-	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_member_dates_rank AFTER UPDATE OF released_ts,popularity ON catalog_titles WHEN NEW.type='show' AND NOT (" +
-		titleChanged + ") AND (OLD.released_ts IS NOT NEW.released_ts OR OLD.popularity IS NOT NEW.popularity)" +
-		" BEGIN UPDATE network_index_members SET released_ts=NEW.released_ts,popularity=NEW.popularity WHERE key=NEW.key; END;")
+	out.WriteString("CREATE TRIGGER IF NOT EXISTS network_member_dates_rank AFTER UPDATE OF released_ts,popularity,rating ON catalog_titles WHEN NEW.type='show' AND NOT (" +
+		titleChanged + ") AND (OLD.released_ts IS NOT NEW.released_ts OR OLD.popularity IS NOT NEW.popularity OR OLD.rating IS NOT NEW.rating)" +
+		" BEGIN UPDATE network_index_members SET released_ts=NEW.released_ts,popularity=NEW.popularity,score=NEW.rating WHERE key=NEW.key; END;")
 	return out.String()
 }

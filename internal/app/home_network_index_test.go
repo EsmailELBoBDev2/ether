@@ -1,0 +1,84 @@
+package app
+
+import (
+	"testing"
+
+	"github.com/braedonsaunders/ether/internal/catalog"
+	"github.com/braedonsaunders/ether/internal/config"
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+func TestNetworkRuleFacetsFollowSavedRulesAndTitleChanges(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	c, err := catalog.New(db, nil, config.Catalog{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	harbor, other := core.ShowKey(1), core.ShowKey(2)
+	for i, studio := range []string{"Harbor TV", "Summit Channel"} {
+		key := core.ShowKey(int64(i + 1))
+		exec(`INSERT INTO catalog_titles(key,type,title,sort_title,browsable,detail,released_ts,content_rating_rank,rating,language)
+		 VALUES(?,'show','Fixture','Fixture',1,1,100,1,5,'en')`, key)
+		exec("INSERT INTO catalog_studios(key,studio) VALUES(?,?)", key, studio)
+	}
+	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'Underwater')", other)
+	exec("INSERT INTO catalog_keywords(key,keyword) VALUES(?,'Unreferenced')", harbor)
+	const groups = `[{"action":"show","mediaType":"show","match":"all","rules":[{"field":"keyword","op":"is","value":"  Underwater  "}]}]`
+	const tabs = `[{"key":"spoken","filters":{"rules":[{"field":"language","op":"is","value":"fr"}]}}]`
+	exec(`INSERT INTO libraries(id,key,name,source,media_type,rules,tabs,visibility_default,created_at,updated_at)
+	 VALUES(1234,'fixture','Fixture','custom','show',?,?,'hide',1,1)`, groups, tabs)
+	count := func(query string, want int, args ...any) {
+		t.Helper()
+		var got int
+		if err := db.QueryRowContext(ctx, query, args...).Scan(&got); err != nil || got != want {
+			t.Fatalf("count = %d, want %d, err=%v", got, want, err)
+		}
+	}
+	const keywordCount = "SELECT COALESCE(SUM(titles),0) FROM network_index_keyword_counts WHERE keyword=?"
+	count(keywordCount, 1, "underwater")
+	count(keywordCount, 0, "unreferenced")
+	rule := func(field, op, value string) core.Filter {
+		return core.Filter{Type: core.TypeShow, LocalOnly: true, MaxContentRating: "TV-Y", ExtraFallback: "hide",
+			ExtraRules: []core.LibraryExclusion{{Action: "show", MediaType: "show", Match: "all",
+				Rules: []core.CollectionRule{{Field: field, Op: op, Value: []byte(value)}}}}}
+	}
+	keyword := rule("keyword", "is", `"underwater"`)
+	score := rule("rating", "gte", "6")
+	language := rule("language", "is", `"fr"`)
+	check := func(filter core.Filter, name, alias string, want core.RatingKey) {
+		t.Helper()
+		proofs, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, []string{alias})
+		if err != nil || proofs[alias] != want {
+			t.Fatalf("presence = %v, want %v, err=%v", proofs, want, err)
+		}
+		titles, err := c.HomeNetworkFacet(ctx, filter, name, 10)
+		if err != nil || (want == 0 && len(titles) != 0) || (want != 0 && (len(titles) != 1 || titles[0].Key != want)) {
+			t.Fatalf("titles = %v, want %v, err=%v", titles, want, err)
+		}
+	}
+	check(keyword, "Harbor TV", "harbor tv", 0)
+	check(score, "Harbor TV", "harbor tv", 0)
+	check(language, "Harbor TV", "harbor tv", 0)
+
+	exec("UPDATE catalog_titles SET rating=8, language='fr' WHERE key=?", harbor)
+	exec("UPDATE catalog_studios SET studio='Harbor TV' WHERE key=?", other)
+	check(score, "Harbor TV", "harbor tv", harbor)
+	check(language, "Harbor TV", "harbor tv", harbor)
+	check(keyword, "Harbor TV", "harbor tv", other)
+	exec("UPDATE catalog_titles SET content_rating_rank=4 WHERE key=?", other)
+	check(keyword, "Harbor TV", "harbor tv", 0)
+	exec("UPDATE catalog_keywords SET keyword='Above Water' WHERE key=? AND keyword='Underwater'", other)
+	count(keywordCount, 0, "underwater")
+	exec("UPDATE libraries SET rules='[]', tabs='' WHERE id=1234")
+	count("SELECT COUNT(*) FROM network_index_keywords", 0)
+	count("SELECT COUNT(*) FROM network_index_rule_fields", 0)
+	count("SELECT COUNT(*) FROM network_index_rule_facts", 0)
+}

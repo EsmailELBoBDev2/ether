@@ -215,9 +215,13 @@ func (p networkReadPlan) dims(table, alias, name string) (string, []any) {
 
 const networkBucketMatch = "m.scope=b.scope AND m.studio=b.studio AND m.eligible=b.eligible AND m.rating_rank=b.rating_rank"
 
+type networkPagePath bool
+
+const networkPageScoped networkPagePath = true
+
 // policyMembers intersects the network and its safe indexed rule selectors
 // first. The calling query still evaluates the full SQL visibility predicate.
-func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []bool) (string, string, []any) {
+func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []networkPagePath) (string, string, []any) {
 	if p.seeks == nil {
 		dims, args := p.dims("m", alias, name)
 		return "network_index_members m", dims, args
@@ -228,11 +232,38 @@ func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []bool)
 	var queries []string
 	var args []any
 	for i, seek := range p.seeks {
-		if i < len(preferNetwork) && preferNetwork[i] {
-			query, params := p.scopedCandidates(alias, name, seek)
+		if len(seek.TitleKeys) > 0 {
+			dims, params := p.dims("f", alias, name)
+			queries = append(queries, "SELECT f.key FROM catalog_titles k CROSS JOIN network_index_members f WHERE k.key IN ("+
+				placeholders(len(seek.TitleKeys))+") AND f.key=k.key AND "+dims)
+			for _, key := range seek.TitleKeys {
+				args = append(args, key)
+			}
+			args = append(args, params...)
+			continue
+		}
+		if seek.Score != "" && (len(seek.Keywords) == 0 || preferNetwork == nil) {
+			query, params := p.scoreCandidates(alias, name, seek)
 			queries = append(queries, query)
 			args = append(args, params...)
 			continue
+		}
+		if len(seek.Keywords) > 0 {
+			tracked, trackedArgs := trackedNetworkKeywords(seek.Keywords)
+			query, params := p.keywordCandidates(alias, name, seek.Keywords)
+			queries = append(queries, "SELECT m.key FROM ("+query+") m WHERE "+tracked)
+			args = append(append(args, params...), trackedArgs...)
+			if i < len(preferNetwork) && preferNetwork[i] == networkPageScoped {
+				query, params = p.scopedCandidates(alias, name, seek)
+				queries = append(queries, "SELECT m.key FROM ("+query+") m WHERE NOT ("+tracked+")")
+				args = append(append(args, params...), trackedArgs...)
+				continue
+			}
+		}
+		if seek.FactField != "" {
+			query, params := p.factCandidates(alias, name, seek)
+			queries = append(queries, query)
+			args = append(args, params...)
 		}
 		dims, params := p.dims("f", alias, name)
 		from := "network_index_members f"
@@ -249,9 +280,7 @@ func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []bool)
 				}
 			}
 		}
-		// Start at the existing keyword or score index. A missing value
-		// never opens the network facet. A dense hit reads the matching
-		// indexed keys and probes each key's network and scope membership.
+		// An ad hoc keyword can still seek the catalogue's keyword index.
 		driver, values := p.policyDriver(seek)
 		if driver != "" {
 			from = driver + " CROSS JOIN " + from
@@ -260,7 +289,17 @@ func (p networkReadPlan) policyMembers(alias, name string, preferNetwork []bool)
 		}
 		args = append(args, params...)
 		args = append(args, seek.Args...)
-		queries = append(queries, "SELECT f.key FROM "+from+" WHERE "+dims+" AND ("+seek.Where+")")
+		guard := ""
+		if driver != "" {
+			tracked, params := trackedNetworkKeywords(seek.Keywords)
+			guard = " AND NOT (" + tracked + ")"
+			args = append(args, params...)
+		}
+		if seek.FactField != "" {
+			guard += " AND NOT EXISTS (SELECT 1 FROM network_index_rule_fields WHERE field=?)"
+			args = append(args, seek.FactField)
+		}
+		queries = append(queries, "SELECT f.key FROM "+from+" WHERE "+dims+" AND ("+seek.Where+")"+guard)
 	}
 	return "(" + strings.Join(queries, " UNION ALL ") + ") m", "1=1", args
 }
@@ -279,16 +318,6 @@ func (p networkReadPlan) policyDriver(seek libraryfilter.NetworkFacetSeek) (stri
 			hint = p.indexedBy("catalog_keywords_console_lower")
 		}
 		return "(SELECT k.key FROM catalog_keywords k" + hint + " WHERE " + pred + tail + ") d", args
-	}
-	if seek.Score != "" {
-		// The rating index partitions first by type, browse flag and
-		// adulthood. A local-source or pinned title can use both flags.
-		browsable := "r.browsable IN (0,1)"
-		if p.browsable {
-			browsable = "r.browsable=1"
-		}
-		return "(SELECT r.key FROM catalog_titles r" + p.indexedBy("catalog_titles_type_browse_rating_adult") + " WHERE r.type='show' AND r.adult=0 AND " +
-			browsable + " AND (" + seek.Score + ")" + tail + ") d", seek.ScoreArgs
 	}
 	return "", nil
 }
@@ -322,22 +351,7 @@ func (c *Catalog) networkSeeks(f core.Filter, dialect store.Dialect) ([]libraryf
 				var combined []libraryfilter.NetworkFacetSeek
 				for _, a := range seeks {
 					for _, b := range covered {
-						if a.Genre && b.Genre {
-							combined = append(combined, a)
-							continue
-						}
-						seek := libraryfilter.NetworkFacetSeek{
-							Where: "(" + a.Where + ") AND (" + b.Where + ")",
-							Args:  append(slices.Clone(a.Args), b.Args...), Genre: a.Genre || b.Genre, Year: a.Year || b.Year,
-							Keywords: a.Keywords, Score: a.Score, ScoreArgs: a.ScoreArgs,
-						}
-						if len(seek.Keywords) == 0 {
-							seek.Keywords = b.Keywords
-						}
-						if seek.Score == "" {
-							seek.Score, seek.ScoreArgs = b.Score, b.ScoreArgs
-						}
-						combined = append(combined, seek)
+						combined = append(combined, a.And(b))
 					}
 				}
 				seeks = combined

@@ -18,6 +18,11 @@ type NetworkFacetSeek struct {
 	Keywords  []string
 	Score     string
 	ScoreArgs []any
+	FactField string
+	FactWhere string
+	FactArgs  []any
+	FactText  bool
+	TitleKeys []core.RatingKey
 }
 
 // NetworkFacetSeeks covers every way a show can be allowed by a
@@ -32,47 +37,84 @@ func (f *Filter) NetworkFacetSeeks() []NetworkFacetSeek {
 		if rule.action != "show" || (rule.typ != "show" && rule.typ != "mixed") {
 			continue
 		}
-		if rule.match == "any" {
-			for _, condition := range rule.rules {
-				seek, ok := condition.networkFacet(f.dialect)
-				if !ok {
-					return nil
-				}
-				seeks = append(seeks, seek)
-			}
-			continue
-		}
-		var all NetworkFacetSeek
-		var parts []string
-		for _, condition := range rule.rules {
-			seek, ok := condition.networkFacet(f.dialect)
-			// Two genre terms may be fulfilled by two separate genre rows
-			// on one title. Only one is safe to push down onto a single row.
-			if !ok || (all.Genre && seek.Genre) {
-				continue
-			}
-			parts = append(parts, "("+seek.Where+")")
-			all.Args = append(all.Args, seek.Args...)
-			all.Genre = all.Genre || seek.Genre
-			all.Year = all.Year || seek.Year
-			if len(all.Keywords) == 0 {
-				all.Keywords = seek.Keywords
-			}
-			if all.Score == "" {
-				all.Score, all.ScoreArgs = seek.Score, seek.ScoreArgs
-			}
-		}
-		if len(parts) == 0 {
+		branches := networkFacetBranches(rule.rules, rule.match == "any", f.dialect)
+		if len(branches) == 0 || len(seeks)+len(branches) > 64 {
 			return nil
 		}
-		all.Where = strings.Join(parts, " AND ")
-		seeks = append(seeks, all)
+		seeks = append(seeks, branches...)
 	}
 	return seeks
 }
 
+// A conjunction may use any covered condition as a candidate selector. A
+// disjunction needs a selector for each alternative to preserve every match.
+func networkFacetBranches(conditions []condition, anyOf bool, dialect store.Dialect) []NetworkFacetSeek {
+	var out []NetworkFacetSeek
+	for _, c := range conditions {
+		var branches []NetworkFacetSeek
+		if c.field == "group" && c.op != "isNot" {
+			branches = networkFacetBranches(c.children, c.op == "in", dialect)
+		} else if seek, ok := c.networkFacet(dialect); ok {
+			branches = []NetworkFacetSeek{seek}
+		}
+		if anyOf {
+			if len(branches) == 0 || len(out)+len(branches) > 64 {
+				return nil
+			}
+			out = append(out, branches...)
+			continue
+		}
+		if len(branches) == 0 {
+			continue
+		}
+		if len(out) == 0 {
+			out = branches
+			continue
+		}
+		if len(out)*len(branches) > 64 {
+			continue
+		}
+		var next []NetworkFacetSeek
+		for _, left := range out {
+			for _, right := range branches {
+				next = append(next, left.And(right))
+			}
+		}
+		out = next
+	}
+	return out
+}
+
+// And retains usable selectors from two required branches. A title may match
+// two genre conditions through different rows, so only one genre selector is
+// safe on the same candidate row.
+func (a NetworkFacetSeek) And(b NetworkFacetSeek) NetworkFacetSeek {
+	if !a.Genre || !b.Genre {
+		a.Where = "(" + a.Where + ") AND (" + b.Where + ")"
+		a.Args = append(slices.Clone(a.Args), b.Args...)
+		a.Genre, a.Year = a.Genre || b.Genre, a.Year || b.Year
+	}
+	if len(a.Keywords) == 0 {
+		a.Keywords = b.Keywords
+	}
+	if a.Score == "" {
+		a.Score, a.ScoreArgs = b.Score, b.ScoreArgs
+	}
+	if a.FactField == "" {
+		a.FactField, a.FactWhere, a.FactArgs, a.FactText = b.FactField, b.FactWhere, b.FactArgs, b.FactText
+	}
+	if len(a.TitleKeys) == 0 {
+		a.TitleKeys = b.TitleKeys
+	}
+	return a
+}
+
 func (c condition) networkFacet(dialect store.Dialect) (NetworkFacetSeek, bool) {
 	switch c.field {
+	case "title":
+		if (c.op == "is" || c.op == "in") && len(c.keys) > 0 {
+			return NetworkFacetSeek{Where: "1=1", TitleKeys: c.keys}, true
+		}
 	case "genre":
 		switch c.op {
 		case "known":
@@ -94,9 +136,43 @@ func (c condition) networkFacet(dialect store.Dialect) (NetworkFacetSeek, bool) 
 		}
 	case "rating":
 		switch c.op {
-		case "is", "gte", "lte", "between", "known":
+		case "is", "gte", "lte", "between", "known", "unknown":
 			where, args := c.sql(dialect)
+			if c.op == "unknown" {
+				where = "t.rating<=0"
+			}
 			return NetworkFacetSeek{Where: "1=1", Score: strings.ReplaceAll(where, "t.rating", "r.rating"), ScoreArgs: args}, true
+		}
+	case "votes", "popularity", "runtime":
+		col := map[string]string{"votes": "t.vote_count", "popularity": "t.popularity", "runtime": "t.runtime_sec"}[c.field]
+		where, args := c.sql(dialect)
+		if c.op == "unknown" {
+			where = col + "<=0"
+		}
+		return NetworkFacetSeek{Where: "1=1", FactField: c.field, FactWhere: strings.ReplaceAll(where, col, "m.number"), FactArgs: args}, true
+	case "language", "country", "studio":
+		switch c.op {
+		case "known":
+			where := "1=1"
+			if c.field == "language" {
+				where = "m.text_value<>''"
+			}
+			return NetworkFacetSeek{Where: "1=1", FactField: c.field, FactWhere: where, FactText: true}, true
+		case "unknown":
+			if c.field == "language" {
+				return NetworkFacetSeek{Where: "1=1", FactField: c.field, FactWhere: "m.text_value=''", FactText: true}, true
+			}
+		case "is", "in":
+			column := "m.text_value"
+			if dialect == store.SQLite && slices.ContainsFunc(c.values, func(value string) bool { return !store.IsASCII(value) }) {
+				column = "unicode_lower(m.text_value)"
+			}
+			args := make([]any, len(c.values))
+			for i, value := range c.values {
+				args[i] = value
+			}
+			return NetworkFacetSeek{Where: "1=1", FactField: c.field,
+				FactWhere: column + " IN (" + store.Placeholders(len(args)) + ")", FactArgs: args, FactText: true}, true
 		}
 	case "year", "contentRating":
 		where, args := c.sql(dialect)

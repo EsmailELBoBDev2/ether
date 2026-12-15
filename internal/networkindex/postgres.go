@@ -38,9 +38,9 @@ func postgresMemberTriggers() string {
 		deltaTriggers("catalog_studios", "key,studio", removeStudio(), projection+memberRows("NEW.key", "NEW.studio")+memberIgnore) +
 		deltaTriggers("network_index_links", "key,scope", removeLink, addLink()) +
 		"CREATE FUNCTION network_rank_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE network_index_members" +
-		" SET popularity=NEW.popularity WHERE key=NEW.key; RETURN NULL; END $$;" +
-		"CREATE OR REPLACE TRIGGER network_rank_update AFTER UPDATE OF popularity ON catalog_titles FOR EACH ROW" +
-		" WHEN (NEW.type='show' AND OLD.popularity IS DISTINCT FROM NEW.popularity) EXECUTE FUNCTION network_rank_update();" +
+		" SET popularity=NEW.popularity,score=NEW.rating WHERE key=NEW.key; RETURN NULL; END $$;" +
+		"CREATE OR REPLACE TRIGGER network_rank_update AFTER UPDATE OF popularity,rating ON catalog_titles FOR EACH ROW" +
+		" WHEN (NEW.type='show' AND (OLD.popularity IS DISTINCT FROM NEW.popularity OR OLD.rating IS DISTINCT FROM NEW.rating)) EXECUTE FUNCTION network_rank_update();" +
 		"CREATE FUNCTION network_refresh_key(target BIGINT) RETURNS void LANGUAGE plpgsql AS $$ BEGIN " +
 		keyLookup + "target FOR NO KEY UPDATE;" +
 		"DELETE FROM network_index_members WHERE key=target;" +

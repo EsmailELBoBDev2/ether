@@ -31,6 +31,16 @@ func (p networkReadPlan) presence(alias string, budget int) (string, []any) {
 			continue
 		}
 		query, params := p.adaptivePresence(alias, seek, driver, values, budget)
+		tracked, trackedArgs := trackedNetworkKeywords(seek.Keywords)
+		if budget == networkProbeBatch {
+			candidates, candidateArgs := p.keywordCandidates(alias, "", seek.Keywords)
+			query = "SELECT CASE WHEN " + tracked + " THEN (SELECT m.key FROM (" + candidates + ") m" +
+				" CROSS JOIN catalog_titles t WHERE t.key=m.key AND (" + p.where + ") LIMIT 1) ELSE (" + query + ") END"
+			params = append(append(append(trackedArgs, candidateArgs...), p.params...), params...)
+		} else {
+			query = "SELECT CASE WHEN NOT (" + tracked + ") THEN (" + query + ") END"
+			params = append(trackedArgs, params...)
+		}
 		branches = append(branches, "SELECT ("+query+") AS hit")
 		args = append(args, params...)
 	}
@@ -45,6 +55,66 @@ func (p networkReadPlan) presence(alias string, budget int) (string, []any) {
 		return "", nil
 	}
 	return "SELECT MAX(hit) FROM (" + strings.Join(branches, " UNION ALL ") + ") matches", args
+}
+
+// The watched set distinguishes a known-empty intersection from an ad hoc
+// keyword filter whose matching titles have never been materialized.
+func trackedNetworkKeywords(keywords []string) (string, []any) {
+	seen := make(map[string]bool, len(keywords))
+	var args []any
+	for _, word := range keywords {
+		if !seen[word] {
+			args = append(args, word)
+			seen[word] = true
+		}
+	}
+	return "(SELECT COUNT(*) FROM network_index_keywords WHERE keyword IN (" + placeholders(len(args)) + "))=?", append(args, len(args))
+}
+
+func (p networkReadPlan) keywordCandidates(alias, name string, keywords []string) (string, []any) {
+	dims, args := p.dims("b", alias, name)
+	if p.browsable {
+		dims += " AND b.eligible=1"
+	}
+	dims += " AND b.keyword IN (" + placeholders(len(keywords)) + ") AND b.titles>0"
+	for _, keyword := range keywords {
+		args = append(args, keyword)
+	}
+	match := networkBucketMatch + " AND m.keyword=b.keyword"
+	if p.dialect == store.Postgres {
+		return "SELECT m.key FROM network_index_keyword_counts b CROSS JOIN LATERAL (SELECT m.key" +
+			" FROM network_index_keyword_members m WHERE " + match + " OFFSET 0) m WHERE " + dims, args
+	}
+	return "SELECT m.key FROM network_index_keyword_counts b CROSS JOIN network_index_keyword_members m WHERE " + dims + " AND " + match, args
+}
+
+func (p networkReadPlan) scoreCandidates(alias, name string, seek libraryfilter.NetworkFacetSeek) (string, []any) {
+	return p.valueCandidates(alias, name, "network_index_members", "network_index_score",
+		strings.ReplaceAll(seek.Score, "r.rating", "m.score"), seek.ScoreArgs)
+}
+
+func (p networkReadPlan) factCandidates(alias, name string, seek libraryfilter.NetworkFacetSeek) (string, []any) {
+	index := ""
+	if seek.FactText {
+		index = "network_index_rule_facts_text"
+	}
+	return p.valueCandidates(alias, name, "network_index_rule_facts", index, "m.field=? AND ("+seek.FactWhere+")",
+		append([]any{seek.FactField}, seek.FactArgs...))
+}
+
+func (p networkReadPlan) valueCandidates(alias, name, table, index, where string, values []any) (string, []any) {
+	dims, args := p.dims("b", alias, name)
+	if p.browsable {
+		dims += " AND b.eligible=1"
+	}
+	dims += " AND b.titles>0"
+	match := networkBucketMatch + " AND (" + where + ")"
+	if p.dialect == store.Postgres {
+		return "SELECT m.key FROM network_index_counts b CROSS JOIN LATERAL (SELECT m.key FROM " + table + " m WHERE " +
+			match + " OFFSET 0) m WHERE " + dims, append(append([]any{}, values...), args...)
+	}
+	return "SELECT m.key FROM network_index_counts b CROSS JOIN " + table + " m" + p.indexedBy(index) +
+		" WHERE " + dims + " AND " + match, append(args, values...)
 }
 
 // adaptivePresence returns a visible key, NULL for an exhausted side, and
@@ -117,8 +187,8 @@ func (p networkReadPlan) scopedCandidates(alias, name string, seek libraryfilter
 
 // Ranking needs all eligible candidates. Find which index range exhausts
 // first with the same bounded prefixes, then sort only the smaller side.
-func (c *Catalog) networkPageDirections(ctx context.Context, p networkReadPlan, name string) ([]bool, bool, error) {
-	var preferred []bool
+func (c *Catalog) networkPageDirections(ctx context.Context, p networkReadPlan, name string) ([]networkPagePath, bool, error) {
+	var preferred []networkPagePath
 	for i, seek := range p.seeks {
 		driver, values := p.policyDriver(seek)
 		if driver == "" {
@@ -130,7 +200,15 @@ func (c *Catalog) networkPageDirections(ctx context.Context, p networkReadPlan, 
 			if err := c.db.QueryRowContext(ctx, "SELECT EXISTS ("+guard+")", args...).Scan(&exists); err != nil || !exists {
 				return nil, !exists, err
 			}
-			preferred = make([]bool, len(p.seeks))
+			preferred = make([]networkPagePath, len(p.seeks))
+		}
+		tracked, args := trackedNetworkKeywords(seek.Keywords)
+		var watched bool
+		if err := c.db.QueryRowContext(ctx, "SELECT "+tracked, args...).Scan(&watched); err != nil {
+			return nil, false, err
+		}
+		if watched {
+			continue
 		}
 		network, networkArgs := p.scopedCandidates("?", name, seek)
 		query := "SELECT CASE WHEN (SELECT COUNT(*) FROM (" + network +
@@ -145,7 +223,9 @@ func (c *Catalog) networkPageDirections(ctx context.Context, p networkReadPlan, 
 				return nil, false, err
 			}
 			if side != 0 {
-				preferred[i] = side == 1
+				if side == 1 {
+					preferred[i] = networkPageScoped
+				}
 				break
 			}
 		}

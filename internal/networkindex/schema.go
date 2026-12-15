@@ -15,16 +15,18 @@ CREATE TABLE network_index_links (
 CREATE TABLE network_index_members (
  scope TEXT NOT NULL, studio TEXT NOT NULL, rating_rank BIGINT NOT NULL,
  eligible BIGINT NOT NULL, released_ts BIGINT NOT NULL, popularity DOUBLE PRECISION NOT NULL,
+ score DOUBLE PRECISION NOT NULL,
  key BIGINT NOT NULL, PRIMARY KEY(key,scope,studio)
 );
 CREATE INDEX network_index_release ON network_index_members(scope,studio,eligible,rating_rank,released_ts,key);
+CREATE INDEX network_index_score ON network_index_members(scope,studio,eligible,rating_rank,score,key);
 CREATE INDEX network_index_rank ON network_index_members(scope,studio,eligible,rating_rank,popularity DESC,released_ts DESC,key);
 CREATE TABLE network_index_counts (
  scope TEXT NOT NULL, studio TEXT NOT NULL, eligible BIGINT NOT NULL,
  rating_rank BIGINT NOT NULL, titles BIGINT NOT NULL, PRIMARY KEY(scope,studio,eligible,rating_rank)
 );`
 
-const projection = `INSERT INTO network_index_members(scope,studio,rating_rank,eligible,released_ts,popularity,key) `
+const projection = `INSERT INTO network_index_members(scope,studio,rating_rank,eligible,released_ts,popularity,score,key) `
 
 const titleColumns = "key,type,adult,browsable,released_ts,content_rating_rank,manual_type,manual_library"
 const backfillCounts = "INSERT INTO network_index_counts SELECT scope,studio,eligible,rating_rank,COUNT(*) FROM network_index_members GROUP BY scope,studio,eligible,rating_rank"
@@ -32,13 +34,13 @@ const backfillCounts = "INSERT INTO network_index_counts SELECT scope,studio,eli
 func init() {
 	const component = "network_index"
 	store.RegisterAfter(component, "catalog")
-	initial := schema + facetSchema +
+	initial := schema + facetSchema + keywordSchema + ruleFactSchema +
 		projection + memberRows("", "") + ";" +
 		backfillCounts + ";" + facetMembers("network_index_members m", "LOWER")
-	store.Register(component, 1, initial+sqliteMemberTriggers()+sqliteFacetTriggers())
+	store.Register(component, 1, initial+sqliteMemberTriggers()+sqliteFacetTriggers()+sqliteKeywordTriggers()+ruleFactTriggers(store.SQLite))
 	store.RegisterDialect(component, 1, store.Postgres,
 		"LOCK TABLE catalog_titles,catalog_studios,catalog_genres IN SHARE ROW EXCLUSIVE MODE;"+
-			initial+postgresMemberTriggers()+postgresFacetTriggers())
+			initial+postgresMemberTriggers()+postgresFacetTriggers()+postgresKeywordTriggers()+ruleFactTriggers(store.Postgres))
 
 	store.RegisterLocalTable("network_index_links")
 	store.RegisterLocalTable("network_index_members")

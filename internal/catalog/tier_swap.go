@@ -97,6 +97,8 @@ var tierPinnedIndexes = func() map[string]bool {
 		"catalog_titles_type_browse_count":           true,
 		"catalog_titles_type_browse_rating_adult":    true,
 		"catalog_keywords_console_lower":             true,
+		"network_index_score":                        true,
+		"network_index_rule_facts_text":              true,
 		"network_index_facets_year":                  true,
 		"network_index_facets_rating":                true,
 		"catalog_titles_show":                        true,

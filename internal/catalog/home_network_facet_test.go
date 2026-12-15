@@ -371,7 +371,12 @@ func TestHomeNetworkDenseRulesProbeTheSmallerVisibleSet(t *testing.T) {
 		query, args := networkPresenceQuery([]networkReadPlan{p}, names, networkProbeBatch, store.DialectOf(db))
 		found := map[string]core.RatingKey{}
 		pending, err := c.networkPresenceRound(ctx, query, args, found)
-		if err != nil || !slices.Equal(pending, []string{"family harbor"}) || found["other channel"] == 0 || len(found) != 1 {
+		var wantPending []string
+		if rule.Field == "keyword" {
+			// These ad hoc keywords have never been saved by a library.
+			wantPending = []string{"family harbor"}
+		}
+		if err != nil || !slices.Equal(pending, wantPending) || found["other channel"] == 0 || len(found) != 1 {
 			t.Fatalf("%s round found=%v pending=%v err=%v", rule.Field, found, pending, err)
 		}
 		all, err := c.HomeNetworkPresence(ctx, []core.Filter{filter}, names)

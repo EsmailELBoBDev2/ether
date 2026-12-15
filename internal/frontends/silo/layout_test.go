@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"testing"
@@ -109,6 +110,15 @@ func TestSectionLayoutBundleAndRowReads(t *testing.T) {
 	get("/api/v2/library/"+catchUpLibraryWireID+"/layout", 200, &layout)
 	get("/api/v2/library/"+catchUpLibraryWireID+"/sections/catchup/items", 200, &row)
 	get("/api/v2/catalog?library_id="+catchUpLibraryWireID, 200, nil)
+	// Catch-up supports text search and rejects unsupported filters.
+	get("/api/v2/catalog?library_id="+catchUpLibraryWireID+"&q=news", 200, nil)
+	rules := `[{"match":"all","rules":[{"field":"genre","op":"is","value":["Drama"]}]}]`
+	for _, filter := range []string{
+		"genre=drama", "content_rating=PG", "year_min=2020", "year_max=2020",
+		"name_prefix=b", "group=work", "groups=" + url.QueryEscape(rules),
+	} {
+		get("/api/v2/catalog?library_id="+catchUpLibraryWireID+"&"+filter, 501, nil)
+	}
 }
 
 func TestProfileSectionPositionUsesSharedPin(t *testing.T) {

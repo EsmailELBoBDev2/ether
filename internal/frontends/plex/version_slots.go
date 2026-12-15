@@ -235,9 +235,10 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 		manualOffer := listedChoice || (!v.Auto && id != selected && (coldWebOffer || (appleTV && v.AboveProfileLimit) ||
 			(!htmlTV && manualOnlyOffer(v, v.Info))))
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, v), usedFiles)
-		defaultDetail := streams && !batchDetail && pr.versionItemKey == t.Key && v.Auto
-		if defaultDetail {
-			v.Info = catalogueDetailEstimate(t, v.Info, v.Release.Info)
+		catalogueDetail := streams && !batchDetail && pr.catalogueDetailKey == t.Key && v.Auto
+		firstPlaceholderIndex := -1
+		if catalogueDetail {
+			v.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, v.Info, v.Release.Info)
 		}
 		if manualOffer {
 			v.Info = frontend.MediaInfo{Estimated: true, Duration: v.Info.Duration, BitrateKbps: v.DisplayBitrateKbps(t.Runtime)}
@@ -312,7 +313,7 @@ func (s *Server) slotMedia(ctx context.Context, pr *Request, t *frontend.Title, 
 			if !streams {
 				ik = playIdentityKey{}
 			}
-			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, facts, sel, pr, defaultDetail)
+			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, facts, sel, pr, catalogueDetail, firstPlaceholderIndex)
 			projectSelectedAudio(&m, facts, sel, s.audioLanguages(pr.User), pr)
 		}
 		if id == selected {

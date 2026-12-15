@@ -1184,8 +1184,10 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 	if htmlTV {
 		info = s.tvVersionInfo(ctx, t, s.clientCapsForKey(pr, t.Key), info)
 	}
-	if singleDetail {
-		info = catalogueDetailEstimate(t, info, frontend.ReleaseInfo{})
+	catalogueDetail := singleDetail && !sessionMedia && pr.catalogueDetailKey == t.Key
+	firstPlaceholderIndex := -1
+	if catalogueDetail {
+		info, firstPlaceholderIndex = catalogueDetailEstimate(t, info, frontend.ReleaseInfo{})
 	}
 	m := buildFileMedia(t, info, stamp, file)
 	if !withStreams && !sessionMedia && info.Estimated {
@@ -1230,7 +1232,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 		stored := s.selections.get(userID, int64(t.Key))
 		info, stored = subtitleInfoForPart(info, stored, m.Part[0].ID)
 		sel := s.mediaTrackSelection(ctx, pr, t, ps, info, stored)
-		m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, singleDetail)
+		m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, catalogueDetail, firstPlaceholderIndex)
 		if !sessionMedia {
 			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
 		}
@@ -1511,9 +1513,9 @@ func (s *Server) issuedStreamsWithSources(key frontend.RatingKey, ik playIdentit
 
 // Fill the default catalogue detail with a playable item shape even when
 // the release name contained no track facts at all.
-func catalogueDetailEstimate(t *frontend.Title, info frontend.MediaInfo, claim frontend.ReleaseInfo) frontend.MediaInfo {
+func catalogueDetailEstimate(t *frontend.Title, info frontend.MediaInfo, claim frontend.ReleaseInfo) (frontend.MediaInfo, int) {
 	if !info.Estimated || (t.Key.Kind() != frontend.KindMovie && t.Key.Kind() != frontend.KindEpisode) {
-		return info
+		return info, -1
 	}
 	var nextIndex int
 	hasAudio := false
@@ -1521,26 +1523,52 @@ func catalogueDetailEstimate(t *frontend.Title, info frontend.MediaInfo, claim f
 		nextIndex = max(nextIndex, st.Index+1)
 		hasAudio = hasAudio || st.Type == "audio"
 	}
+	if info.Video() != nil && hasAudio {
+		return info, -1
+	}
+	firstPlaceholderIndex := nextIndex
+	info.Streams = slices.Clone(info.Streams)
 	if info.Video() == nil {
-		info.Streams = append(slices.Clone(info.Streams), frontend.StreamInfo{
+		info.Streams = append(info.Streams, frontend.StreamInfo{
 			Index: nextIndex, Type: "video", Height: claim.Height, Codec: claim.VideoCodec, Default: true,
 		})
 		nextIndex++
-	} else if !hasAudio {
-		info.Streams = slices.Clone(info.Streams)
 	}
 	if !hasAudio {
 		info.Streams = append(info.Streams, frontend.StreamInfo{Index: nextIndex, Type: "audio", Default: true})
 	}
-	return info
+	return info, firstPlaceholderIndex
 }
 
-func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64, info frontend.MediaInfo, sel selection, pr *Request, defaultDetail bool) []model.Stream {
-	mode := estimatedAudioHide
-	if defaultDetail && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindEpisode) {
-		mode = estimatedAudioAnonymous
+func (s *Server) metadataStreams(t *frontend.Title, ik playIdentityKey, id int64, info frontend.MediaInfo, sel selection, pr *Request, catalogueDetail bool, firstPlaceholderIndex int) []model.Stream {
+	anonymousAudio := catalogueDetail && (t.Key.Kind() == frontend.KindMovie || t.Key.Kind() == frontend.KindEpisode) &&
+		frontend.HideEstimatedAudioTracks(info)
+	if !anonymousAudio && firstPlaceholderIndex < 0 {
+		return s.issuedStreams(t.Key, ik, id, info, sel, pr.User, pr)
 	}
-	out, _ := s.issuedStreamsWithSourcesMode(t.Key, ik, id, info, sel, pr.User, mode, pr)
+
+	// Keep presentation-only rows out of the aliases used by later playback
+	// responses. Real tracks and existing estimates still keep their IDs.
+	out, sources := s.renderStreamsWithMode(t.Key, id, info, sel, pr.User, estimatedAudioAnonymous)
+	if ik.valid() && ik.key == t.Key && s.playIDs != nil {
+		var tracks []model.Stream
+		var trackSources, rows []int
+		for i, source := range sources {
+			st := info.Streams[source]
+			if anonymousAudio && st.Type == "audio" ||
+				firstPlaceholderIndex >= 0 && st.Index >= firstPlaceholderIndex && (st.Type == "video" || st.Type == "audio") {
+				continue
+			}
+			tracks = append(tracks, out[i])
+			trackSources = append(trackSources, source)
+			rows = append(rows, i)
+		}
+		s.playIDs.issueStreams(ik, id, tracks, trackSources, info, s.now())
+		for i, row := range rows {
+			out[row].ID = tracks[i].ID
+		}
+	}
+	projectStreamTitles(out, sources, info, pr, anonymousAudio)
 	return out
 }
 

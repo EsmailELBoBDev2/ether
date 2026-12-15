@@ -318,6 +318,11 @@ func TestIssue624ColdIOSPublishesOnlyProbedAudioOrder(t *testing.T) {
 		streamAttr(tracks[1], "selected") != "1" {
 		t.Fatalf("decision should publish the probed order with English selected: %d %s", dec.Code, body)
 	}
+	for _, track := range tracks {
+		if streamAttr(track, "id") == streamAttr(placeholderTracks[0], "id") {
+			t.Fatalf("decision reused the detail placeholder ID: %s", track)
+		}
+	}
 }
 
 // TestIssue624StartUpgradesEstimatedDecisionOnceProbed verifies that if a

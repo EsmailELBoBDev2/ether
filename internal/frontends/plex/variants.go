@@ -275,9 +275,10 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			variant.Info = mergeProbedVariantInfo(v.Info, probed, probed.Video() != nil && v.Info.BitrateKbps > 0)
 		}
 		file := libpath.DistinctMediaFile(displayPartFile(t, library, variant), usedFiles)
-		defaultDetail := pr.versionItemKey == t.Key && v.Auto
-		if defaultDetail {
-			variant.Info = catalogueDetailEstimate(t, variant.Info, variant.Release.Info)
+		catalogueDetail := pr.catalogueDetailKey == t.Key && v.Auto
+		firstPlaceholderIndex := -1
+		if catalogueDetail {
+			variant.Info, firstPlaceholderIndex = catalogueDetailEstimate(t, variant.Info, variant.Release.Info)
 		}
 		variant.Info = variantInfoForClient(variant.Info, caps)
 		// Plex apps choose a Media by its file facts and ignore selected,
@@ -315,7 +316,7 @@ func (s *Server) mediaForVariants(ctx context.Context, pr *Request, t *frontend.
 			}
 			sel := s.mediaTrackSelection(ctx, pr, t, active, info, partSelection)
 			sel = languageVersionSelection(sel, info, v.ID)
-			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, defaultDetail)
+			m.Part[0].Stream = s.metadataStreams(t, ik, m.ID, info, sel, pr, catalogueDetail, firstPlaceholderIndex)
 			projectSelectedAudio(&m, info, sel, s.audioLanguages(pr.User), pr)
 		}
 		// The admitted version stays selected while its probe is pending,

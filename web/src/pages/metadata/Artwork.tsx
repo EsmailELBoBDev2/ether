@@ -5,6 +5,7 @@ import {
   SearchSelect,
   Select,
   Spinner,
+  SubtabNav,
   Switch,
   cn,
   toast,
@@ -494,29 +495,17 @@ export function ArtworkSettings() {
                 ))}
               </Select>
             </div>
-            <div
-              className="metadata-deck-pills max-md:!hidden"
-              role="tablist"
-              aria-label={t("Studio sections")}
-            >
-              {DECK_SECTIONS.map((tab) => {
-                const active = section === tab.key;
-                const count =
-                  tab.key === "rules" && draft.rules.length > 0 ? draft.rules.length : null;
-                return (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className={cn("metadata-deck-pill", active && "is-active")}
-                    onClick={() => setSection(tab.key)}
-                  >
-                    <span>{tab.label}</span>
-                    {count != null ? <span className="metadata-deck-count">{count}</span> : null}
-                  </button>
-                );
-              })}
+            <div className="hidden border-b border-border md:block">
+              <SubtabNav
+                className="metadata-deck-tabs"
+                ariaLabel={t("Studio sections")}
+                active={section}
+                onSelect={(key) => setSection(key as StudioSection)}
+                tabs={DECK_SECTIONS.map((tab) => ({
+                  ...tab,
+                  count: tab.key === "rules" ? draft.rules.length || undefined : undefined,
+                }))}
+              />
             </div>
 
             {section === "presets" ? (

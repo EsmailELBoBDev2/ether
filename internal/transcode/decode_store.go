@@ -65,11 +65,16 @@ const decodeProbeVersion = 4
 const capabilityKeyFormat = "hardware"
 
 func (c *decodeProbeCache) storeKey(k decodeKey) string {
-	key := []any{capabilityKeyFormat, decodeProbeVersion, c.node, c.deviceIdentity,
-		k.operation, k.variant, k.accel, k.device, k.codec, k.profile, k.pixel, k.depth}
 	if k.accel == AccelVAAPI && k.codec == "av1" && !c.encoders["libaom-av1"] && c.encoders["libsvtav1"] {
-		key = append(key, "libsvtav1")
+		return capabilityStoreKey(c.node, c.deviceIdentity, k, "libsvtav1")
 	}
+	return capabilityStoreKey(c.node, c.deviceIdentity, k)
+}
+
+func capabilityStoreKey(node, deviceIdentity string, k decodeKey, extra ...any) string {
+	key := []any{capabilityKeyFormat, decodeProbeVersion, node, deviceIdentity,
+		k.operation, k.variant, k.accel, k.device, k.codec, k.profile, k.pixel, k.depth}
+	key = append(key, extra...)
 	b, _ := json.Marshal(key)
 	return string(b)
 }

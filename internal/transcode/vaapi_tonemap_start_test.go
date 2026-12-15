@@ -156,12 +156,14 @@ func TestLiveSDRCalibrationReusesStoredHardwareResult(t *testing.T) {
 		},
 	}
 	for _, tc := range []struct {
-		identity string
+		identity liveSDRStoreIdentity
 		runs     int
 	}{
-		{"gpu-driver-kernel-ffmpeg", 6},
-		{"gpu-driver-kernel-ffmpeg", 6},
-		{"gpu-newDriver-kernel-ffmpeg", 12},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-driver"}, 6},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-driver"}, 6},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-new-driver"}, 12},
+		{liveSDRStoreIdentity{build: "new-ffmpeg-build", key: "gpu-driver"}, 18},
+		{liveSDRStoreIdentity{build: "ffmpeg-build", key: "gpu-driver"}, 18},
 	} {
 		cache := newVAAPISpeedCacheFor(m, st)
 		result, ok := cache.prepareLiveSDRForIdentity(t.Context(), tc.identity)

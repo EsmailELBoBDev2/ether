@@ -22,7 +22,14 @@ func init() {
 	store.Register("transcode", 4, `
  ALTER TABLE transcode_live_sdr ADD COLUMN gpu_factor DOUBLE PRECISION NOT NULL DEFAULT 0;
  ALTER TABLE transcode_live_sdr ADD COLUMN gpu_method TEXT NOT NULL DEFAULT '';`)
+	store.Register("transcode", 7, `CREATE TABLE transcode_live_sdr_hardware (
+ build TEXT NOT NULL, device_scope TEXT NOT NULL,
+ factor DOUBLE PRECISION NOT NULL, hardware_scale INTEGER NOT NULL,
+ gpu_factor DOUBLE PRECISION NOT NULL, gpu_method TEXT NOT NULL,
+ PRIMARY KEY (build, device_scope));`)
 }
+
+const liveSDRVariant = "uhd50-hdr10-h264-1080p-v3"
 
 var liveSDRKey = vaapiSpeedKey{
 	vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_vaapi"},
@@ -63,7 +70,7 @@ func (m *Manager) prepareLiveSDR(st *hardwareState, ctx context.Context) {
 		identity := m.liveSDRIdentity(ctx, st)
 		var result vaapiSpeedResult
 		var known bool
-		if identity != "" {
+		if identity.key != "" {
 			result, known = c.prepareLiveSDRForIdentity(ctx, identity)
 		}
 		c.mu.Lock()
@@ -76,23 +83,42 @@ func (m *Manager) prepareLiveSDR(st *hardwareState, ctx context.Context) {
 	})
 }
 
-func (m *Manager) liveSDRIdentity(ctx context.Context, st *hardwareState) string {
+type liveSDRStoreIdentity struct {
+	build  string
+	key    string
+	legacy string
+}
+
+func (m *Manager) liveSDRIdentity(ctx context.Context, st *hardwareState) liveSDRStoreIdentity {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	device := vaapiDevice(st.hw)
+	hardware := identifyCapabilityVAAPI(ctx, m.runner, st.ffmpeg, device)
+	hardwareKey := hardware.key()
+	build := capabilityBinaryHash(st.ffmpeg)
+	if hardwareKey == "" || build == "" {
+		return liveSDRStoreIdentity{}
+	}
+	return liveSDRStoreIdentity{
+		build: build,
+		key: capabilityStoreKey(m.opts.capabilityNode, hardwareKey, decodeKey{
+			operation: "live-sdr", variant: liveSDRVariant, accel: st.hw.Name, device: device, codec: "h264",
+		}),
+		legacy: legacyLiveSDRIdentity(m.opts.capabilityNode, st.version, device, build, hardware),
+	}
+}
+
+// The old table stores only a digest. Adopt a row only when its full original
+// identity can be reproduced, and leave the legacy table available to older nodes.
+func legacyLiveSDRIdentity(node, version, device, build string, hardware capabilityVAAPIIdentity) string {
 	gpu, err := filepath.EvalSymlinks(filepath.Join(sysfsDRM, filepath.Base(device), "device"))
 	kernel, kernelErr := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil || kernelErr != nil {
 		return ""
 	}
-	driver := capabilityVAAPIDriver(ctx, m.runner, st.ffmpeg, device)
-	build := capabilityBinaryHash(st.ffmpeg)
-	if driver == "" || build == "" {
-		return ""
-	}
 	host, _ := os.Hostname()
-	parts := []string{"uhd50-hdr10-h264-1080p-v3", m.opts.capabilityNode, host, gpu,
-		qsvDeviceDriverFingerprint(device), driver, strings.TrimSpace(string(kernel)), st.version, build}
+	parts := []string{liveSDRVariant, node, host, gpu, hardware.fingerprint, hardware.driver,
+		strings.TrimSpace(string(kernel)), version, build}
 	data, _ := json.Marshal(parts)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
@@ -114,14 +140,15 @@ func (c *vaapiSpeedCache) probeLiveSDRVulkan(ctx context.Context) (vaapiToneMeth
 	return method, nil
 }
 
-func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identity string) (vaapiSpeedResult, bool) {
+func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identity liveSDRStoreIdentity) (vaapiSpeedResult, bool) {
 	m := c.m
 	load := func(ctx context.Context) (vaapiSpeedResult, error) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		result := vaapiSpeedResult{revision: c.state().toneCapabilityRevision(), liveSDR: true}
 		var scale int
-		err := m.opts.decodeDB.QueryRowContext(ctx, `SELECT factor, hardware_scale, gpu_factor, gpu_method FROM transcode_live_sdr WHERE identity=?`, identity).
+		err := m.opts.decodeDB.QueryRowContext(ctx, `SELECT factor, hardware_scale, gpu_factor, gpu_method
+			FROM transcode_live_sdr_hardware WHERE build=? AND device_scope=?`, identity.build, identity.key).
 			Scan(&result.cpu, &scale, &result.gpu, &result.method)
 		result.cpuScale = scale != 0
 		return result, err
@@ -135,6 +162,21 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 		case !errors.Is(err, sql.ErrNoRows):
 			m.log.Warn("Read 1080p SDR broadcast calibration", "err", err)
 			return vaapiSpeedResult{}, false
+		}
+		if identity.legacy != "" {
+			write, stop := context.WithTimeout(ctx, 2*time.Second)
+			_, err := m.opts.decodeDB.ExecContext(write, `INSERT INTO transcode_live_sdr_hardware
+				(build, device_scope, factor, hardware_scale, gpu_factor, gpu_method)
+				SELECT ?, ?, factor, hardware_scale, gpu_factor, gpu_method
+				FROM transcode_live_sdr WHERE identity=?
+				ON CONFLICT(build, device_scope) DO NOTHING`, identity.build, identity.key, identity.legacy)
+			stop()
+			if err != nil {
+				m.log.Warn("Adopt 1080p SDR broadcast calibration", "err", err)
+				return vaapiSpeedResult{}, false
+			}
+			identity.legacy = ""
+			continue
 		}
 		idle, finish := vaapiCalibration.waitIdle(ctx)
 		if finish == nil {
@@ -164,8 +206,10 @@ func (c *vaapiSpeedCache) prepareLiveSDRForIdentity(ctx context.Context, identit
 			scale = 1
 		}
 		write, stop := context.WithTimeout(ctx, 2*time.Second)
-		_, err = m.opts.decodeDB.ExecContext(write, `INSERT INTO transcode_live_sdr(identity, factor, hardware_scale, gpu_factor, gpu_method)
-			VALUES(?,?,?,?,?) ON CONFLICT(identity) DO NOTHING`, identity, result.cpu, scale, result.gpu, result.method)
+		_, err = m.opts.decodeDB.ExecContext(write, `INSERT INTO transcode_live_sdr_hardware
+			(build, device_scope, factor, hardware_scale, gpu_factor, gpu_method)
+			VALUES(?,?,?,?,?,?) ON CONFLICT(build, device_scope) DO NOTHING`,
+			identity.build, identity.key, result.cpu, scale, result.gpu, result.method)
 		stop()
 		if err != nil {
 			m.log.Warn("Store 1080p SDR broadcast calibration", "err", err)

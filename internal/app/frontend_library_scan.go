@@ -209,24 +209,30 @@ func (a *App) mediaScanTargets(ctx context.Context, roots []localmedia.Root, pat
 			continue
 		}
 		abs := canonicalFolder(raw)
-		var candidate mediaScanTarget
+		var candidates []mediaScanTarget
 		var rootLen int
 		for id, root := range rootPaths {
-			if rel, ok := canonicalFolderRel(root, abs); ok && len(root) > rootLen {
-				candidate, rootLen = mediaScanTarget{id, rel}, len(root)
+			if rel, ok := canonicalFolderRel(root, abs); ok && len(root) >= rootLen {
+				if len(root) > rootLen {
+					candidates = candidates[:0]
+					rootLen = len(root)
+				}
+				candidates = append(candidates, mediaScanTarget{id, rel})
 			}
 		}
-		if rootLen == 0 {
+		if len(candidates) == 0 {
 			continue
 		}
 		fi, err := os.Stat(abs)
-		switch {
-		case candidate.rel == "" || err == nil && fi.IsDir():
-			targets[candidate] = struct{}{}
-		case os.IsNotExist(err):
-			missing[candidate] = struct{}{}
-		case err == nil:
-			targets[candidate.parent()] = struct{}{}
+		for _, candidate := range candidates {
+			switch {
+			case candidate.rel == "" || err == nil && fi.IsDir():
+				targets[candidate] = struct{}{}
+			case os.IsNotExist(err):
+				missing[candidate] = struct{}{}
+			case err == nil:
+				targets[candidate.parent()] = struct{}{}
+			}
 		}
 	}
 	// Distinguish deleted directories from removed files in batches. An

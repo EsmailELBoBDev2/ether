@@ -7,8 +7,8 @@ import (
 )
 
 // LibraryScanner exposes real paths for administrator requests and admits
-// scans to the host's background worker. Item keys and view IDs have already
-// been checked against the caller's library access.
+// scans to the host's background worker. The caller filters locations by its
+// visible views and passes only authorized item keys.
 type LibraryScanner interface {
 	Locations(context.Context) (map[core.LibraryID][]string, error)
 	ItemPaths(context.Context, []RatingKey) (map[RatingKey]string, error)

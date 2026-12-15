@@ -133,8 +133,8 @@
   "m_006843de87bab5": "Tasa de éxito diaria por tipo de fuente",
   "m_00696e5779ab2a": "Cambió la selección de la página",
   "m_006bca585cc19b": {
-    "many": "{count} nodos atrasados",
     "one": "{count} nodo atrasado",
+    "many": "{count} nodos atrasados",
     "other": "{count} nodos atrasados"
   },
   "m_006bf47d80f3b1": "Zonas seguras",
@@ -845,8 +845,8 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Lanzamientos de 2024 mejor calificados de las selecciones de fin de año de Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
-    "many": "{count} sin conexión",
     "one": "{count} sin conexión",
+    "many": "{count} sin conexión",
     "other": "{count} sin conexión"
   },
   "m_020c3f05565618": "Para romperte la cabeza",
@@ -2246,8 +2246,8 @@
   "m_0544b92218b71b": "Aplicar al formulario",
   "m_05462f4f8bd659": "Los datos se registran por día",
   "m_0547e699be3f71": {
-    "many": "{count} reglas biblioteca/cliente",
     "one": "{count} regla biblioteca/cliente",
+    "many": "{count} reglas biblioteca/cliente",
     "other": "{count} reglas biblioteca/cliente"
   },
   "m_0547eb8f20856f": "Acción de Gracias",
@@ -5079,8 +5079,8 @@
   "m_0c37a4138ecae9": "Fallos",
   "m_0c37f91cf5b8ad": "Conectar este dispositivo",
   "m_0c38b1429d339d": {
-    "many": "Vista de estantería · {count} títulos",
     "one": "Vista de estantería · {count} título",
+    "many": "Vista de estantería · {count} títulos",
     "other": "Vista de estantería · {count} títulos"
   },
   "m_0c38f5fdf83a7b": "Mostrar identificador de emisora",
@@ -5653,8 +5653,8 @@
   "m_0d93005ec3c644": "Más opciones: velocidad de inicio",
   "m_0d935686892320": "Los grupos completos de tus fuentes IPTV se combinan con las reglas anteriores; las reglas de exclusión siguen quitando los canales no deseados.",
   "m_0d95a572ccfe1c": {
-    "many": "{count} requieren atención",
     "one": "{count} requiere atención",
+    "many": "{count} requieren atención",
     "other": "{count} requieren atención"
   },
   "m_0d9658913b7a60": "Fuentes de {title}",
@@ -7006,8 +7006,8 @@
   "m_10c6526175c6d0": "Plantilla de {category}",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "many": "{count} transcodificando",
     "one": "{count} transcodificando",
+    "many": "{count} transcodificando",
     "other": "{count} transcodificando"
   },
   "m_10c8c249161d93": "Una lista de títulos para colecciones y filas de Inicio.",
@@ -7750,8 +7750,8 @@
   "m_12726d63fbb8da": "Las consultas recientes fallaron.",
   "m_1272a9624b5ea3": "Registraste un problema con la reproducción. La cronología muestra lo que hicieron el dispositivo y Ether mientras grababas.",
   "m_12735242718324": {
-    "many": "{count} imágenes",
     "one": "{count} imagen",
+    "many": "{count} imágenes",
     "other": "{count} imágenes"
   },
   "m_1273c1e9f944a6": "Usar este ID de modelo",
@@ -10759,8 +10759,8 @@
   "m_19902efdba3051": "Mostrar en apps…",
   "m_199060acfda9b6": "Episodios que se pudieron empezar a reproducir en este servidor durante el periodo que elijas, primero los más recientes, si aún están disponibles.",
   "m_1990be68573378": {
-    "many": "Comprobación de actualización iniciada en {count} nodos",
     "one": "Comprobación de actualización iniciada en {count} nodo",
+    "many": "Comprobación de actualización iniciada en {count} nodos",
     "other": "Comprobación de actualización iniciada en {count} nodos"
   },
   "m_1990c0209b3d70": "Descargas enviadas por día, correctas y fallidas",

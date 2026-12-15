@@ -133,8 +133,8 @@
   "m_006843de87bab5": "Tasso di successo al giorno per tipo di fonte",
   "m_00696e5779ab2a": "Impostazioni di selezione modificate",
   "m_006bca585cc19b": {
-    "many": "{count} nodi indietro",
     "one": "{count} nodo indietro",
+    "many": "{count} nodi indietro",
     "other": "{count} nodi indietro"
   },
   "m_006bf47d80f3b1": "Aree di sicurezza",
@@ -845,8 +845,8 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Uscite del 2024 più apprezzate dalle scelte di fine anno di Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
-    "many": "{count} offline",
     "one": "{count} offline",
+    "many": "{count} offline",
     "other": "{count} offline"
   },
   "m_020c3f05565618": "Da far girare la testa",
@@ -2246,8 +2246,8 @@
   "m_0544b92218b71b": "Applica al modulo",
   "m_05462f4f8bd659": "I dati vengono registrati per giorno",
   "m_0547e699be3f71": {
-    "many": "{count} regole libreria/client",
     "one": "{count} regola libreria/client",
+    "many": "{count} regole libreria/client",
     "other": "{count} regole libreria/client"
   },
   "m_0547eb8f20856f": "Giorno del Ringraziamento",
@@ -5079,8 +5079,8 @@
   "m_0c37a4138ecae9": "Mancati",
   "m_0c37f91cf5b8ad": "Connetti questo dispositivo",
   "m_0c38b1429d339d": {
-    "many": "Anteprima scaffale · {count} titoli",
     "one": "Anteprima scaffale · {count} titolo",
+    "many": "Anteprima scaffale · {count} titoli",
     "other": "Anteprima scaffale · {count} titoli"
   },
   "m_0c38f5fdf83a7b": "Mostra identificativo dell’emittente",
@@ -5653,8 +5653,8 @@
   "m_0d93005ec3c644": "Altre opzioni: velocità di avvio",
   "m_0d935686892320": "I gruppi interi delle sorgenti IPTV si combinano con le regole sopra; le regole di esclusione rimuovono comunque i canali indesiderati.",
   "m_0d95a572ccfe1c": {
-    "many": "{count} richiedono attenzione",
     "one": "{count} richiede attenzione",
+    "many": "{count} richiedono attenzione",
     "other": "{count} richiedono attenzione"
   },
   "m_0d9658913b7a60": "Fonti per {title}",
@@ -7006,8 +7006,8 @@
   "m_10c6526175c6d0": "Modello {category}",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "many": "{count} transcodifiche",
     "one": "{count} transcodifica",
+    "many": "{count} transcodifiche",
     "other": "{count} transcodifiche"
   },
   "m_10c8c249161d93": "Un elenco di titoli per le raccolte e le righe della Home.",
@@ -7750,8 +7750,8 @@
   "m_12726d63fbb8da": "I polling recenti non sono riusciti.",
   "m_1272a9624b5ea3": "Hai segnalato un problema di riproduzione. La cronologia mostra cosa hanno fatto il dispositivo ed Ether durante la registrazione.",
   "m_12735242718324": {
-    "many": "{count} immagini",
     "one": "{count} immagine",
+    "many": "{count} immagini",
     "other": "{count} immagini"
   },
   "m_1273c1e9f944a6": "Usa questo ID modello",
@@ -10763,8 +10763,8 @@
   "m_19902efdba3051": "Mostra nelle app…",
   "m_199060acfda9b6": "Episodi diventati riproducibili su questo server nel periodo scelto e ancora disponibili, a partire dai più recenti.",
   "m_1990be68573378": {
-    "many": "Verifica aggiornamenti avviata su {count} nodi",
     "one": "Verifica aggiornamenti avviata su {count} nodo",
+    "many": "Verifica aggiornamenti avviata su {count} nodi",
     "other": "Verifica aggiornamenti avviata su {count} nodi"
   },
   "m_1990c0209b3d70": "Download inviati per giorno, riusciti e non riusciti",

@@ -231,7 +231,7 @@ func historyFromTrace(tr Trace) HistoryRecord {
 		Candidates: len(tr.Candidates) + tr.Omitted, Played: tr.Played, PlaybackDevice: tr.PlaybackDevice, PlaybackReason: tr.PlaybackReason}
 	if tr.Limits != nil {
 		h.Screen = tr.Limits.Screen
-		h.ProfileMaxHeight, h.ClientMaxHeight, h.EffectiveMaxHeight = tr.Limits.ProfileConfiguredMaxHeight, tr.Limits.ClientMaxHeight, tr.Limits.ProfileMaxHeight
+		h.ProfileMaxHeight, h.ClientMaxHeight, h.EffectiveMaxHeight = tr.Limits.ProfileConfiguredMaxHeight, tr.Limits.ClientMaxHeight, tr.Limits.effectiveSourceMaxHeight()
 	}
 	for _, c := range tr.Candidates {
 		if c.ReleaseID != "" && c.ReleaseID == tr.Winner {
@@ -410,7 +410,7 @@ func scanHistory(r rowScanner, withTrace bool) (HistoryRecord, error) {
 			// surface them on the record HistoryEntry returns.
 			if tr.Limits != nil {
 				h.Screen = tr.Limits.Screen
-				h.ProfileMaxHeight, h.ClientMaxHeight, h.EffectiveMaxHeight = tr.Limits.ProfileConfiguredMaxHeight, tr.Limits.ClientMaxHeight, tr.Limits.ProfileMaxHeight
+				h.ProfileMaxHeight, h.ClientMaxHeight, h.EffectiveMaxHeight = tr.Limits.ProfileConfiguredMaxHeight, tr.Limits.ClientMaxHeight, tr.Limits.effectiveSourceMaxHeight()
 			}
 			h.Outcome = detail.Outcome
 			h.Played, h.PlaybackDevice, h.PlaybackReason = tr.Played, tr.PlaybackDevice, tr.PlaybackReason

@@ -295,6 +295,14 @@ type TraceLimits struct {
 	AllowDolbyVision bool `json:"allowDolbyVision,omitempty"`
 }
 
+// effectiveSourceMaxHeight includes the independent scheduled-channel source ceiling.
+func (l TraceLimits) effectiveSourceMaxHeight() int {
+	if l.BroadcastSourceMaxHeight > 0 && (l.ProfileMaxHeight == 0 || l.BroadcastSourceMaxHeight < l.ProfileMaxHeight) {
+		return l.BroadcastSourceMaxHeight
+	}
+	return l.ProfileMaxHeight
+}
+
 type searchCacheEntry struct {
 	forgotten       bool
 	incomplete      bool

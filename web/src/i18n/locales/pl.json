@@ -133,9 +133,9 @@
   "m_006843de87bab5": "Wskaźnik sukcesu dziennie według typu źródła",
   "m_00696e5779ab2a": "Zmieniono ustawienia wyboru",
   "m_006bca585cc19b": {
+    "one": "{count} nieaktualny węzeł",
     "few": "{count} nieaktualne węzły",
     "many": "{count} nieaktualnych węzłów",
-    "one": "{count} nieaktualny węzeł",
     "other": "{count} nieaktualnych węzłów"
   },
   "m_006bf47d80f3b1": "Obszary bezpieczne",
@@ -860,9 +860,9 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Najwyżej oceniane premiery na rok 2024 według wyborów na koniec roku w serwisie Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
+    "one": "{count} offline",
     "few": "{count} offline",
     "many": "{count} offline",
-    "one": "{count} offline",
     "other": "{count} offline"
   },
   "m_020c3f05565618": "Filmy dające do myślenia",
@@ -2295,9 +2295,9 @@
   "m_0544b92218b71b": "Zastosuj w formularzu",
   "m_05462f4f8bd659": "Dane są zapisywane dziennie",
   "m_0547e699be3f71": {
+    "one": "{count} reguła biblioteki/klienta",
     "few": "{count} reguły biblioteki/klienta",
     "many": "{count} reguł biblioteki/klienta",
-    "one": "{count} reguła biblioteki/klienta",
     "other": "{count} reguły biblioteki/klienta"
   },
   "m_0547eb8f20856f": "Święto Dziękczynienia",
@@ -5195,9 +5195,9 @@
   "m_0c37a4138ecae9": "Braki",
   "m_0c37f91cf5b8ad": "Połącz to urządzenie",
   "m_0c38b1429d339d": {
+    "one": "Podgląd półki · {count} tytuł",
     "few": "Podgląd półki · {count} tytuły",
     "many": "Podgląd półki · {count} tytułów",
-    "one": "Podgląd półki · {count} tytuł",
     "other": "Podgląd półki · {count} tytułu"
   },
   "m_0c38f5fdf83a7b": "Pokaż identyfikator stacji",
@@ -5784,9 +5784,9 @@
   "m_0d93005ec3c644": "Więcej opcji: szybkość startu",
   "m_0d935686892320": "Całe grupy ze źródeł IPTV łączą się z powyższymi regułami; reguły wykluczające nadal usuwają niechciane kanały.",
   "m_0d95a572ccfe1c": {
+    "one": "{count} wymaga uwagi",
     "few": "{count} wymagają uwagi",
     "many": "{count} wymaga uwagi",
-    "one": "{count} wymaga uwagi",
     "other": "{count} wymaga uwagi"
   },
   "m_0d9658913b7a60": "Źródła dla {title}",
@@ -7171,9 +7171,9 @@
   "m_10c6526175c6d0": "Szablon: {category}",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
+    "one": "{count} transkodowanie",
     "few": "{count} transkodowania",
     "many": "{count} transkodowań",
-    "one": "{count} transkodowanie",
     "other": "{count} transkodowań"
   },
   "m_10c8c249161d93": "Lista tytułów dla kolekcji i wierszy na stronie głównej.",
@@ -7933,9 +7933,9 @@
   "m_12726d63fbb8da": "Ostatnie próby pobrania nie powiodły się.",
   "m_1272a9624b5ea3": "Zgłoszono problem z odtwarzaniem. Oś czasu pokazuje, co urządzenie i Ether robiły podczas nagrywania.",
   "m_12735242718324": {
+    "one": "{count} obraz",
     "few": "{count} obrazy",
     "many": "{count} obrazów",
-    "one": "{count} obraz",
     "other": "{count} obrazu"
   },
   "m_1273c1e9f944a6": "Użyj tego identyfikatora modelu",
@@ -11019,9 +11019,9 @@
   "m_19902efdba3051": "Pokaż w aplikacjach…",
   "m_199060acfda9b6": "Odcinki, które można było zacząć odtwarzać na tym serwerze w wybranym okresie i które nadal są dostępne, od najnowszych.",
   "m_1990be68573378": {
+    "one": "Sprawdzanie aktualizacji uruchomione na {count} węźle",
     "few": "Sprawdzanie aktualizacji uruchomione na {count} węzłach",
     "many": "Sprawdzanie aktualizacji uruchomione na {count} węzłach",
-    "one": "Sprawdzanie aktualizacji uruchomione na {count} węźle",
     "other": "Sprawdzanie aktualizacji uruchomione na {count} węzłach"
   },
   "m_1990c0209b3d70": "Wysłane pobrania każdego dnia, udane i nieudane",

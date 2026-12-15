@@ -604,10 +604,12 @@ export function resolutionCeilings(trace: ResolverTrace): string | null {
   if (trace.profileMaxHeight === undefined) return null;
   const playback = trace.clientMaxHeight ?? 0;
   const effective = trace.effectiveMaxHeight ?? 0;
+  const adjustedProfile = trace.limits?.profileMaxHeight ?? effective;
   const channel = trace.limits?.broadcastSourceMaxHeight ?? 0;
   const source = channel ? Math.min(effective || channel, channel) : effective;
   const profileWasLimited =
-    effective > 0 && (trace.profileMaxHeight === 0 || effective < trace.profileMaxHeight);
+    adjustedProfile > 0 &&
+    (trace.profileMaxHeight === 0 || adjustedProfile < trace.profileMaxHeight);
   const playbackOnly = playback > 0 && (source === 0 || playback < source);
   const parts: Array<[string, number]> = [
     [t("Profile"), trace.profileMaxHeight],
@@ -621,8 +623,8 @@ export function resolutionCeilings(trace: ResolverTrace): string | null {
     ],
   ];
   if (channel) parts.push([t("Live TV source limit"), channel]);
-  if (profileWasLimited && trace.limits?.sourceLimitReason && effective === source) {
-    parts.push([sourceLimitLabel(trace.limits.sourceLimitReason), effective]);
+  if (profileWasLimited && trace.limits?.sourceLimitReason && adjustedProfile === source) {
+    parts.push([sourceLimitLabel(trace.limits.sourceLimitReason), source]);
   } else if (
     (!trace.scheduledChannel || channel || profileWasLimited) &&
     (!channel || source < channel)

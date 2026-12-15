@@ -133,8 +133,8 @@
   "m_006843de87bab5": "Taux de réussite par jour et par type de source",
   "m_00696e5779ab2a": "Réglages de sélection modifiés",
   "m_006bca585cc19b": {
-    "many": "{count} nœuds en retard",
     "one": "{count} nœud en retard",
+    "many": "{count} nœuds en retard",
     "other": "{count} nœuds en retard"
   },
   "m_006bf47d80f3b1": "Zones de sécurité",
@@ -845,8 +845,8 @@
   "m_020a2747c4bb6d": "M3U & XMLTV",
   "m_020a6041613f3f": "Sorties 2024 les mieux notées parmi les sélections de fin d’année de Rotten Tomatoes.",
   "m_020bb2fdfcfaaf": {
-    "many": "{count} hors ligne",
     "one": "{count} hors ligne",
+    "many": "{count} hors ligne",
     "other": "{count} hors ligne"
   },
   "m_020c3f05565618": "Pour se creuser la tête",
@@ -2246,8 +2246,8 @@
   "m_0544b92218b71b": "Appliquer au formulaire",
   "m_05462f4f8bd659": "Les données sont enregistrées par jour",
   "m_0547e699be3f71": {
-    "many": "{count} règles bibliothèque/client",
     "one": "{count} règle bibliothèque/client",
+    "many": "{count} règles bibliothèque/client",
     "other": "{count} règles bibliothèque/client"
   },
   "m_0547eb8f20856f": "Thanksgiving",
@@ -5079,8 +5079,8 @@
   "m_0c37a4138ecae9": "Échecs",
   "m_0c37f91cf5b8ad": "Connecter cet appareil",
   "m_0c38b1429d339d": {
-    "many": "Aperçu rayon · {count} titres",
     "one": "Aperçu rayon · {count} titre",
+    "many": "Aperçu rayon · {count} titres",
     "other": "Aperçu rayon · {count} titres"
   },
   "m_0c38f5fdf83a7b": "Afficher l’identifiant de la chaîne",
@@ -5653,8 +5653,8 @@
   "m_0d93005ec3c644": "Plus d’options : vitesse de démarrage",
   "m_0d935686892320": "Les groupes complets de vos sources IPTV s’ajoutent aux règles ci-dessus ; les règles d’exclusion retirent toujours les chaînes indésirables.",
   "m_0d95a572ccfe1c": {
-    "many": "{count} demandent votre attention",
     "one": "{count} demande votre attention",
+    "many": "{count} demandent votre attention",
     "other": "{count} demandent votre attention"
   },
   "m_0d9658913b7a60": "Sources pour {title}",
@@ -7006,8 +7006,8 @@
   "m_10c6526175c6d0": "Modèle {category}",
   "m_10c867cbfbbcf9": "Hayao Miyazaki",
   "m_10c8912963d238": {
-    "many": "{count} transcodages",
     "one": "{count} transcodage",
+    "many": "{count} transcodages",
     "other": "{count} transcodages"
   },
   "m_10c8c249161d93": "Une liste de titres pour les collections et les rangées de l'accueil.",
@@ -7750,8 +7750,8 @@
   "m_12726d63fbb8da": "Les interrogations récentes ont échoué.",
   "m_1272a9624b5ea3": "Vous avez signalé un problème de lecture. La chronologie montre ce que l’appareil et Ether ont fait pendant l’enregistrement.",
   "m_12735242718324": {
-    "many": "{count} images",
     "one": "{count} image",
+    "many": "{count} images",
     "other": "{count} images"
   },
   "m_1273c1e9f944a6": "Utiliser cet ID de modèle",
@@ -10759,8 +10759,8 @@
   "m_19902efdba3051": "Afficher dans les apps…",
   "m_199060acfda9b6": "Les épisodes devenus lisibles sur ce serveur pendant la période choisie et toujours disponibles, les plus récents en premier.",
   "m_1990be68573378": {
-    "many": "Vérification des mises à jour lancée sur {count} nœuds",
     "one": "Vérification des mises à jour lancée sur {count} nœud",
+    "many": "Vérification des mises à jour lancée sur {count} nœuds",
     "other": "Vérification des mises à jour lancée sur {count} nœuds"
   },
   "m_1990c0209b3d70": "Téléchargements envoyés par jour, réussis et échoués",

@@ -67,7 +67,7 @@ func decisionFromTrace(tr Trace) core.DecisionTrace {
 	}
 	if tr.Limits != nil {
 		d.ClientMaxHeight = tr.Limits.ClientMaxHeight
-		d.EffectiveMaxHeight = tr.Limits.ProfileMaxHeight
+		d.EffectiveMaxHeight = tr.Limits.effectiveSourceMaxHeight()
 		d.AllowHDR = tr.Limits.AllowHDR
 		d.AllowDolbyVision = tr.Limits.AllowDolbyVision
 		if tr.Limits.ProfileConfiguredMaxHeight != nil {

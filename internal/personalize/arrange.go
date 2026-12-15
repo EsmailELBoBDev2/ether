@@ -603,6 +603,7 @@ func resetPlacement(row core.HomeRow) core.HomeRow {
 		row.Hidden, row.HiddenCode, row.HiddenReason = false, "", ""
 	}
 	row.Slot, row.Pinned = 0, false
+	row.ExplicitLibrary = false
 	row.Layer, row.Mode, row.RowID, row.Why = core.RowLayerEther, "", "", "Fits what this viewer plays"
 	return row
 }
@@ -617,6 +618,7 @@ func applyRule(row *core.HomeRow, p *rule) {
 		return
 	}
 	row.RowID, row.Library, row.Mode, row.Layer = p.RowID, p.Library, p.Mode, p.Layer
+	row.ExplicitLibrary = p.row != nil && len(p.row.Scope.Libraries) > 0
 	row.Look = p.Look
 	row.Why = p.why(p.Slot)
 	if p.Slot > 0 && p.Status == "always" {
@@ -1131,7 +1133,7 @@ func presentationFor(row core.HomeRow, libs map[core.LibraryID]core.PageLibrary,
 		return row.Present
 	}
 	p := core.RowPresentation{RowID: row.RowID, Layout: row.Look.Style, Card: row.Look.Card, Personal: row.Personal,
-		Library: row.Library, Numbered: row.Hub.RankedTop10, Trailer: row.Hub.PreviewOnFocus, HideWatched: row.Look.HideWatched,
+		Library: row.Library, ExplicitLibrary: row.ExplicitLibrary, Numbered: row.Hub.RankedTop10, Trailer: row.Hub.PreviewOnFocus, HideWatched: row.Look.HideWatched,
 		HideEpisodeCount: row.Look.EpisodeCount != nil && !*row.Look.EpisodeCount}
 	if p.Card == "" && (row.Kind == KindContinue || row.Kind == KindUpNext) &&
 		slices.ContainsFunc(row.Items, func(item core.Title) bool { return item.Type == core.TypeEpisode }) {

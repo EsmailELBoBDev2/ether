@@ -8,8 +8,8 @@ import (
 	"sync"
 )
 
-// sqlitePoolConnector keeps trusted store PRAGMAs outside the cached driver's
-// pager lifecycle lock. Configure each new connection before handing it to SQL.
+// sqlitePoolConnector configures trusted store PRAGMAs on each connection
+// before handing it to SQL, with the checkout's context.
 type sqlitePoolConnector struct {
 	dsn     string
 	pragmas []string

@@ -1,19 +1,21 @@
-import { Button } from "@braedonsaunders/appkit-ui";
-import { CircleDot, ShieldCheck } from "lucide-react";
+import { ActionMenu, Button, confirmDialog, toast } from "@braedonsaunders/appkit-ui";
+import { CheckCheck, CircleDot, ShieldCheck } from "lucide-react";
 import { useCallback, useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useApp } from "../../app-context";
 import { DomainPage, useRouteTab, type PageTab } from "../../components/layout";
-import { t, tc } from "../../i18n";
+import { t, tc, tn } from "../../i18n";
+import { errorMessage } from "../../lib/api";
 import {
   canReadProblems,
+  problemsApi,
   refreshProblemSummary,
   useProblemCounts,
   type ProblemList as Counts,
 } from "../../lib/problems";
 import AuditLog from "../AuditLog";
 import Logs from "../Logs";
-import { ProblemList } from "./ProblemList";
+import { ProblemList, type ProblemFilters } from "./ProblemList";
 import { RecordProblem } from "./RecordProblem";
 import { ServerChecksDrawer, ServerChecksStatus } from "./ServerChecks";
 
@@ -58,6 +60,32 @@ export default function Problems() {
   const recordOpen = canReadLogs && params.get("record") === "1";
   const [checksRevision, setChecksRevision] = useState(0);
   const [listRevision, setListRevision] = useState(0);
+  const [resolveRevision, setResolveRevision] = useState(0);
+  const [filters, setFilters] = useState<ProblemFilters>({});
+  const [resolvingAll, setResolvingAll] = useState(false);
+  const canResolveAll = tab === "open" && canChange && (open ?? 0) > 0;
+  const resolveAll = async () => {
+    setResolvingAll(true);
+    try {
+      const filtered = Boolean(filters.q || filters.severity || filters.area);
+      if (
+        !(await confirmDialog({
+          title: filtered ? t("Resolve the matching problems?") : t("Resolve all open problems?"),
+          message: t("They move to Resolved. If one happens again, Ether reopens it."),
+          confirmLabel: t("Resolve all"),
+        }))
+      )
+        return;
+      const r = await problemsApi.resolveAll(filters);
+      toast.success(tn(r.resolved, "{count} problem resolved", "{count} problems resolved"));
+      setResolveRevision((revision) => revision + 1);
+      void refreshProblemSummary();
+    } catch (e) {
+      toast.error(t("That didn't work"), { description: errorMessage(e) });
+    } finally {
+      setResolvingAll(false);
+    }
+  };
   const setFlag = (key: "checks" | "record", on: boolean) =>
     setParams(
       (prev) => {
@@ -80,7 +108,7 @@ export default function Problems() {
       tabs={tabs}
       active={tab}
       actions={
-        canReadLogs || owner ? (
+        canReadLogs || owner || canResolveAll ? (
           <>
             {canReadLogs ? (
               <Button
@@ -102,6 +130,22 @@ export default function Problems() {
                 <ShieldCheck size={14} /> {t("Server checks")}
               </Button>
             ) : null}
+            {canResolveAll ? (
+              <ActionMenu
+                label={t("More actions")}
+                variant="outline"
+                size="sm"
+                items={[
+                  {
+                    key: "resolve-all",
+                    label: t("Resolve all"),
+                    icon: CheckCheck,
+                    disabled: resolvingAll,
+                    onSelect: () => void resolveAll(),
+                  },
+                ]}
+              />
+            ) : null}
           </>
         ) : undefined
       }
@@ -117,6 +161,8 @@ export default function Problems() {
           status={tab}
           canChange={canChange}
           onCounts={onCounts}
+          onFilters={tab === "open" ? setFilters : undefined}
+          revision={resolveRevision}
         />
       ) : null}
       {tab === "logs" ? <Logs /> : null}

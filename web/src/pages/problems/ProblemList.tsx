@@ -1,14 +1,5 @@
-import {
-  Badge,
-  Button,
-  EmptyState,
-  Input,
-  PagedTable,
-  SearchSelect,
-  confirmDialog,
-  toast,
-} from "@braedonsaunders/appkit-ui";
-import { CheckCheck, CheckCircle2, History, Search } from "lucide-react";
+import { Badge, Button, EmptyState, Input, PagedTable, SearchSelect } from "@braedonsaunders/appkit-ui";
+import { CheckCircle2, History, Search } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
@@ -25,7 +16,6 @@ import {
   STATUS_LABEL,
   problemHeadline,
   problemsApi,
-  refreshProblemSummary,
   severityLevel,
   useProblemsChanged,
   type ProblemArea,
@@ -63,14 +53,20 @@ export function useProblemParam(): [string | null, (id: string | null) => void] 
   return [params.get("problem"), open];
 }
 
+export type ProblemFilters = Parameters<typeof problemsApi.resolveAll>[0];
+
 export function ProblemList({
   status,
   canChange,
   onCounts,
+  onFilters,
+  revision,
 }: {
   status: "open" | "resolved";
   canChange: boolean;
   onCounts?: (counts: ProblemListResponse["counts"]) => void;
+  onFilters?: (filters: ProblemFilters) => void;
+  revision: number;
 }) {
   const [q, setQ] = useState("");
   const query = useDebouncedValue(q.trim(), 250);
@@ -80,20 +76,23 @@ export function ProblemList({
   const [cursor, setCursor] = useState<string | undefined>();
   const [error, setError] = useState<unknown>(null);
   const [more, setMore] = useState(false);
-  const [resolvingAll, setResolvingAll] = useState(false);
   const [openId, setOpenId] = useProblemParam();
 
   const request = useRef<AbortController | null>(null);
-  const params = useMemo(() => {
+  const filters = useMemo(() => {
     const [kind, value] = filter.split(":");
     return {
-      status,
-      q: query,
-      limit: PAGE,
+      q: q.trim(),
       severity: kind === "severity" ? value : undefined,
       area: kind === "area" ? value : undefined,
     };
-  }, [status, query, filter]);
+  }, [q, filter]);
+  useEffect(() => onFilters?.(filters), [filters, onFilters]);
+  const { severity, area } = filters;
+  const params = useMemo(
+    () => ({ q: query, severity, area, status, limit: PAGE }),
+    [query, severity, area, status],
+  );
 
   const load = useCallback(async () => {
     request.current?.abort();
@@ -118,7 +117,7 @@ export function ProblemList({
     setError(null);
     void load();
     return () => request.current?.abort();
-  }, [load]);
+  }, [load, revision]);
   useProblemsChanged(() => void load());
 
   const loadMore = async () => {
@@ -139,33 +138,6 @@ export function ProblemList({
       if (!ctl.signal.aborted) setError(errorMessage(e));
     } finally {
       if (!ctl.signal.aborted) setMore(false);
-    }
-  };
-
-  const resolveAll = async () => {
-    const filtered = Boolean(params.q || params.severity || params.area);
-    if (
-      !(await confirmDialog({
-        title: filtered ? t("Resolve the matching problems?") : t("Resolve all open problems?"),
-        message: t("They move to Resolved. If one happens again, Ether reopens it."),
-        confirmLabel: t("Resolve all"),
-      }))
-    )
-      return;
-    setResolvingAll(true);
-    try {
-      const r = await problemsApi.resolveAll({
-        q: params.q,
-        severity: params.severity,
-        area: params.area,
-      });
-      toast.success(tn(r.resolved, "{count} problem resolved", "{count} problems resolved"));
-    } catch (e) {
-      toast.error(t("That didn't work"), { description: errorMessage(e) });
-    } finally {
-      setResolvingAll(false);
-      void load();
-      void refreshProblemSummary();
     }
   };
 
@@ -202,17 +174,6 @@ export function ProblemList({
           />
         </div>
         <div className="ml-auto flex items-center gap-2">
-          {status === "open" && canChange && items && items.length > 0 ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-9"
-              disabled={resolvingAll}
-              onClick={() => void resolveAll()}
-            >
-              <CheckCheck size={14} /> {t("Resolve all")}
-            </Button>
-          ) : null}
           <SearchSelect
             {...searchSelectLabels()}
             ariaLabel={t("Filter")}

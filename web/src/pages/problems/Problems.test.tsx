@@ -60,7 +60,8 @@ describe("Problems", () => {
   it("resolves every open problem at once after confirming", async () => {
     const { fake } = renderApp("/problems/open", { problemsEmpty: false });
     expect(await screen.findByText(TV, {}, WAIT)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Resolve all" }));
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(await screen.findByText("Resolve all", {}, WAIT));
     await waitFor(
       () =>
         expect(confirmDialog).toHaveBeenCalledWith(
@@ -70,7 +71,7 @@ describe("Problems", () => {
     );
     await waitFor(() => expect(calls(fake, "POST", "/problems/resolve-all")).toHaveLength(1), WAIT);
     expect(await screen.findByText("No open problems", {}, WAIT)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Resolve all" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
   });
 
   it("shows the reference, returns, raw error, related problems and asks Ether", async () => {

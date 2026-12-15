@@ -1,9 +1,17 @@
 package stream
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nzb"
 )
 
@@ -223,5 +231,95 @@ func TestSplitHealthProbesSmallRelease(t *testing.T) {
 
 	if len(first) != 8 || len(rest) != 0 {
 		t.Fatalf("small release split = (%d first, %d rest), want (8, 0)", len(first), len(rest))
+	}
+}
+
+func TestPlanReadyPreservesEarlyWarmOnTimeoutAndLogsBreakdown(t *testing.T) {
+	const part = 16 << 10
+	f := newFakeFetcher()
+	data := mkvBytes(41, 40*part)
+	doc := post(t, f, part, postFile{name: "movie.mkv", data: data})
+
+	gate := make(chan struct{})
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	e := New(&gatedStatFetcher{fakeFetcher: f, gate: gate}, nil, Options{}, logger)
+	t.Cleanup(func() { _ = e.Close() })
+
+	var planCalled, verdictCalled atomic.Int32
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	ctx = core.WithPlanReady(ctx, func(id string, _ []byte, _ time.Duration) func(bool, time.Duration) {
+		planCalled.Add(1)
+		return func(bool, time.Duration) {
+			verdictCalled.Add(1)
+		}
+	})
+
+	const rawReleaseID = "Secret.Release.Name.2160p"
+	ok, err := e.CheckRelease(ctx, rawReleaseID, doc)
+	if ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("CheckRelease = (%v, %v), want (false, DeadlineExceeded)", ok, err)
+	}
+	if planCalled.Load() != 1 {
+		t.Fatalf("PlanReady called %d times, want 1", planCalled.Load())
+	}
+	if verdictCalled.Load() != 0 {
+		t.Fatalf("planVerdict called %d times on DeadlineExceeded, want 0 (early_warm must stay alive)", verdictCalled.Load())
+	}
+
+	logged := logBuf.String()
+	for _, field := range []string{
+		"release health slow",
+		"release_ref=",
+		"healthy=false",
+		"outcome=",
+		"total_ms=",
+		"parse_ms=",
+		"plan_ms=",
+		"stat_ms=",
+		"body_ms=",
+		"samples=",
+		"body_probes=",
+		"stat_conns=",
+		"stage1_ms=",
+		"stage2_samples=",
+	} {
+		if !strings.Contains(logged, field) {
+			t.Fatalf("slow/timeout INFO log missing %q:\n%s", field, logged)
+		}
+	}
+	if strings.Contains(logged, rawReleaseID) {
+		t.Fatalf("slow/timeout INFO log leaked raw release ID:\n%s", logged)
+	}
+}
+
+func TestPlanReadyStillReportsVerdictFalseOnCancel(t *testing.T) {
+	const part = 16 << 10
+	f := newFakeFetcher()
+	data := mkvBytes(42, 40*part)
+	doc := post(t, f, part, postFile{name: "movie.mkv", data: data})
+
+	gate := make(chan struct{})
+	e := newTestEngine(t, &gatedStatFetcher{fakeFetcher: f, gate: gate}, nil, Options{})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var verdictCalls atomic.Int32
+	var verdictHealthy atomic.Bool
+	ctx = core.WithPlanReady(ctx, func(string, []byte, time.Duration) func(bool, time.Duration) {
+		cancel()
+		return func(healthy bool, _ time.Duration) {
+			verdictHealthy.Store(healthy)
+			verdictCalls.Add(1)
+		}
+	})
+
+	ok, err := e.CheckRelease(ctx, "rel-cancel", doc)
+	if ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("CheckRelease = (%v, %v), want (false, Canceled)", ok, err)
+	}
+	if verdictCalls.Load() != 1 || verdictHealthy.Load() {
+		t.Fatalf("planVerdict calls=%d healthy=%v, want (1, false)", verdictCalls.Load(), verdictHealthy.Load())
 	}
 }

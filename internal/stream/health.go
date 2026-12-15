@@ -61,8 +61,18 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 	checkStarted := time.Now()
 	var planVerdict func(bool, time.Duration)
 	defer func() {
-		if planVerdict != nil {
-			planVerdict(healthy && err == nil, time.Since(checkStarted))
+		if planVerdict == nil {
+			return
+		}
+		if healthy && err == nil {
+			planVerdict(true, time.Since(checkStarted))
+			return
+		}
+		// Preserve early-warmed open/probe across a health-check timeout so a
+		// lastResort promotion can reuse it instead of re-opening from scratch;
+		// selectInitialSource's defer closes any unused warm handle on return.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			planVerdict(false, time.Since(checkStarted))
 		}
 	}()
 	defer func() {
@@ -82,9 +92,10 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		e.healthMu.Lock()
 		e.healthTrace = trace
 		e.healthMu.Unlock()
+		total := time.Since(started)
 		if !backgroundLog && debuggate.Enabled(ctx, e.log) {
 			e.log.Debug("release health completed", "release_ref", logredact.Fingerprint(releaseID), "healthy", healthy, "outcome", logredact.ErrorKind(err),
-				"total", time.Since(started), "parse", trace.Parse, "plan", trace.Plan,
+				"total", total, "parse", trace.Parse, "plan", trace.Plan,
 				"sample", trace.STAT, "body", trace.Body, "samples", trace.Samples,
 				"bodyProbes", trace.BodyProbes, "bodyOK", trace.BodyOK,
 				"statWall", trace.StatWall, "statConns", trace.StatConns, "statDepth", trace.StatDepth,
@@ -93,6 +104,22 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				"stage1_ms", trace.Stage1.Milliseconds(), "stage1_samples", trace.Stage1Samples,
 				"stage2_samples", trace.Stage2Samples,
 				"background", trace.Background, "quick_recheck", trace.Quick)
+		}
+		if !backgroundLog && (total >= time.Second || errors.Is(err, context.DeadlineExceeded)) {
+			e.log.Info("release health slow",
+				"release_ref", logredact.Fingerprint(releaseID),
+				"healthy", healthy,
+				"outcome", logredact.ErrorKind(err),
+				"total_ms", total.Milliseconds(),
+				"parse_ms", trace.Parse.Milliseconds(),
+				"plan_ms", trace.Plan.Milliseconds(),
+				"stat_ms", trace.STAT.Milliseconds(),
+				"body_ms", trace.Body.Milliseconds(),
+				"samples", trace.Samples,
+				"body_probes", trace.BodyProbes,
+				"stat_conns", trace.StatConns,
+				"stage1_ms", trace.Stage1.Milliseconds(),
+				"stage2_samples", trace.Stage2Samples)
 		}
 	}()
 	if err := e.ctx.Err(); err != nil {

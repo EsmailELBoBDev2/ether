@@ -31,7 +31,7 @@ CREATE INDEX vault_library_title ON vault_releases(` + libraryTitleKey + `, last
 CREATE INDEX vault_library_members ON vault_releases(` + libraryTitleKey + `, key) WHERE dead=0;
 `
 	for _, sortBy := range []ListSort{SortLastUsed, SortName, SortKind, SortSize, SortAdded, SortUses, SortHealth} {
-		order, _ := libraryOrder(sortBy, nil)
+		order := libraryOrder(sortBy)
 		sql += "CREATE INDEX vault_library_order_" + strings.ToLower(string(sortBy)) +
 			" ON vault_releases((" + order + "), " + libraryTitleKey + ") WHERE dead=0;\n"
 	}
@@ -46,45 +46,28 @@ WHERE key=? AND dead=0 AND owner_match=0 AND (library_catalog_key=0 OR library_c
 	return err
 }
 
-func libraryOrder(sortBy ListSort, names map[string]string) (string, []any) {
+func libraryOrder(sortBy ListSort) string {
 	switch sortBy {
 	case SortName:
-		return "CASE WHEN library_name<>'' THEN lower(library_name) WHEN title_key='' THEN name_sort ELSE title_key END", nil
+		return "CASE WHEN library_name<>'' THEN lower(library_name) WHEN title_key='' THEN name_sort ELSE title_key END"
 	case SortKind:
-		return "kind", nil
+		return "kind"
 	case SortSize:
-		return "size", nil
+		return "size"
 	case SortAdded:
-		return "added", nil
+		return "added"
 	case SortUses:
-		return "uses", nil
+		return "uses"
 	case SortHealth:
-		return "health", nil
-	case SortSource:
-		var args []any
-		var expr strings.Builder
-		expr.WriteString("CASE source")
-		for id, name := range names {
-			expr.WriteString(" WHEN ? THEN ?")
-			args = append(args, id, strings.ToLower(strings.TrimSpace(name)))
-		}
-		expr.WriteString(` WHEN '' THEN '' WHEN 'owner:upload' THEN 'uploaded'
- WHEN '` + LegacyAliasIndexer + `' THEN 'legacy cache'
- ELSE CASE WHEN source LIKE 'import:%' THEN 'imported' ELSE 'removed indexer' END END`)
-		return expr.String(), args
+		return "health"
 	default:
-		return "last_used", nil
+		return "last_used"
 	}
 }
 
 func libraryFilters(q ListQuery) (string, []any) {
 	where := "dead=0"
 	var args []any
-	if term := strings.TrimSpace(q.Q); term != "" {
-		pattern := "%" + escapeLike(foldNameSort(term)) + "%"
-		where += ` AND (name_sort LIKE ? ESCAPE '\' OR title_key LIKE ? ESCAPE '\' OR lower(library_name) LIKE ? ESCAPE '\')`
-		args = append(args, pattern, pattern, pattern)
-	}
 	if q.Kind != "" {
 		where += " AND kind=?"
 		args = append(args, q.Kind)
@@ -104,39 +87,44 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 	if err != nil {
 		return ListPageResult{}, err
 	}
-	if sortBy == SortLastUsed && strings.TrimSpace(q.Q) == "" && q.Kind == "" && q.Health == nil {
+	if strings.TrimSpace(q.Q) != "" {
+		return v.listLibrarySearch(ctx, q, sortBy, cur, limit)
+	}
+	if sortBy == SortLastUsed && q.Kind == "" && q.Health == nil {
 		return v.listRecentLibraryTitles(ctx, cur, q.Desc, limit)
 	}
-	if sortBy == SortSource && strings.TrimSpace(q.Q) == "" {
+	if sortBy == SortSource {
 		return v.listLibraryBySource(ctx, q, cur, limit)
 	}
-	order, orderArgs := libraryOrder(sortBy, q.SourceNames)
+	order := libraryOrder(sortBy)
 	where, filterArgs := libraryFilters(q)
 	dir, cmp := "ASC", ">"
 	if q.Desc {
 		dir, cmp = "DESC", "<"
 	}
 	groupAlias := "title_group"
-	cursor := ""
-	args := append(append([]any{}, orderArgs...), filterArgs...)
-	args = append(args, filterArgs...)
-	args = append(args, orderArgs...)
-	if cur != nil {
-		var value any = cur.Str
-		switch sortBy {
-		case SortLastUsed, SortAdded, SortSize, SortUses, SortHealth:
-			value = cur.Int
-		}
-		cursor = " WHERE (sort_value, title_group) " + cmp + " (?, ?)"
-		args = append(args, value, cur.Key)
-	}
+	cursor, cursorArgs := libraryTitleCursor(cur, sortBy, cmp)
+	args := append(append([]any{}, filterArgs...), filterArgs...)
+	args = append(args, cursorArgs...)
 	args = append(args, limit+1)
 	query := "SELECT " + columns + ", title_group, sort_value, library_name FROM (SELECT " + columns + ", library_name, " +
 		libraryTitleKey + " AS " + groupAlias + ", " + order + " AS sort_value FROM vault_releases outer_release WHERE " +
 		where + " AND key=(SELECT key FROM vault_releases WHERE " + where + " AND " + libraryTitleKey +
 		"=" + strings.ReplaceAll(titleKeyExpression, "@", "outer_release.") + " ORDER BY " + order + " " + dir + ", key " + dir + " LIMIT 1)) grouped" +
-		cursor + " ORDER BY sort_value " + dir + ", title_group " + dir + " LIMIT ?"
+		" WHERE 1=1" + cursor + " ORDER BY sort_value " + dir + ", title_group " + dir + " LIMIT ?"
 	return v.queryLibraryTitles(ctx, q, sortBy, limit, query, args...)
+}
+
+func libraryTitleCursor(cur *listCursor, sortBy ListSort, cmp string) (string, []any) {
+	if cur == nil {
+		return "", nil
+	}
+	var value any = cur.Str
+	switch sortBy {
+	case SortLastUsed, SortAdded, SortSize, SortUses, SortHealth:
+		value = cur.Int
+	}
+	return " AND (sort_value,title_group) " + cmp + " (?,?)", []any{value, cur.Key}
 }
 
 func (v *library) queryLibraryTitles(ctx context.Context, q ListQuery, sortBy ListSort, limit int, query string, args ...any) (ListPageResult, error) {

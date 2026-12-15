@@ -63,8 +63,9 @@ type ListQuery struct {
 
 // ListPageResult is one page of release index rows and an opaque next cursor.
 type ListPageResult struct {
-	Entries    []Entry
-	NextCursor string
+	Entries         []Entry
+	NextCursor      string
+	SearchTruncated bool
 }
 
 // Lister pages the release index in ascending key order, after cursor.

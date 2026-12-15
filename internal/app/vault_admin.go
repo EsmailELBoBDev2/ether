@@ -176,6 +176,7 @@ func (a *App) registerVaultAdmin(mux interface {
 		names, _ := a.vaultSourceNames(r.Context(), configured)
 		var entries []vault.Entry
 		var next string
+		var truncated bool
 		listQuery := vault.ListQuery{
 			Q: q.Get("q"), Kind: kind, Health: health, Sort: sortBy, Desc: desc,
 			Limit: limit, Cursor: q.Get("cursor"), SourceNames: names,
@@ -200,7 +201,7 @@ func (a *App) registerVaultAdmin(mux interface {
 				vaultError(w, err)
 				return
 			}
-			entries, next = res.Entries, res.NextCursor
+			entries, next, truncated = res.Entries, res.NextCursor, res.SearchTruncated
 		} else if pl, ok := a.vault.(vault.PageLister); ok {
 			res, err := pl.ListPage(r.Context(), listQuery)
 			if err != nil {
@@ -254,7 +255,7 @@ func (a *App) registerVaultAdmin(mux interface {
 				"sourceKind": sourceKind,
 			})
 		}
-		vaultJSON(w, 200, map[string]any{"rows": rows, "nextCursor": next})
+		vaultJSON(w, 200, map[string]any{"rows": rows, "nextCursor": next, "searchTruncated": truncated})
 	})
 	route("DELETE /vault/{key}", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.vault.Purge(r.Context(), vault.Key(r.PathValue("key"))); err != nil {

@@ -71,6 +71,7 @@ func androidMediaBrowser(c core.ClientCaps) bool {
 }
 
 func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id string, req frontend.StreamRequest) (_ string, streamErr error) {
+	streamReqStarted := time.Now()
 	if (req.AudioStream != nil || req.SubtitleStream != nil) && req.Format != frontend.StreamHLS && req.Format != frontend.StreamDASH {
 		return "", core.ErrNotAvailable
 	}
@@ -252,6 +253,15 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 				}
 			}()
 		}
+		if b.deps.Logger != nil {
+			b.deps.Logger.Info("session start stream timing",
+				"protocol", string(s.public.Protocol),
+				"session", id,
+				"format", string(req.Format),
+				"start_hls_ms", int64(0),
+				"total_ms", time.Since(streamReqStarted).Milliseconds(),
+			)
+		}
 		return path + "file", nil
 	}
 	if b.deps.Transcoder == nil {
@@ -322,6 +332,17 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 					if ps, ok := b.deps.Playback.Session(s.playID); ok && ps != nil {
 						mediaPath = primeOpening(req, s, hs, entry.Decision.EncodesVideo(ps.Info), adaptive, mediaPath)
 					}
+				}
+				if b.deps.Logger != nil {
+					b.deps.Logger.Info("session start stream timing",
+						"protocol", string(s.public.Protocol),
+						"session", id,
+						"format", string(req.Format),
+						"reused", true,
+						"prepare_only", req.PrepareOnly,
+						"start_hls_ms", int64(0),
+						"total_ms", time.Since(streamReqStarted).Milliseconds(),
+					)
 				}
 				return mediaPath, nil
 			}
@@ -592,6 +613,12 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		// the encoded fallback rungs on the other surfaces (8a3d68cef).
 		request.LadderVideoCodecs = []string{}
 	}
+	if !s.live && proto == core.ProtocolHLS && !request.AdaptiveHLS && !request.QualityRungs && request.Decision.VideoCopy &&
+		(request.Decision.Container == transcode.ContainerFMP4 || request.Decision.Container == transcode.ContainerMatroska) {
+		// Indexed fMP4 and Matroska copy starts can open with shorter
+		// keyframe-aligned segments on one continuous copy run.
+		request.IndexedCopyOpening = 3
+	}
 	if !req.PrepareOnly {
 		request.ReplaySource = sourceRevision(ps)
 		if _, local := ps.Source.(core.LocalFileSource); local {
@@ -629,6 +656,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	if req.NoEncoderWait && b.deps.Logger != nil {
 		b.deps.Logger.Debug("starting version switch delivery", "session", id, "playback", s.playID, "format", req.Format, "decision", dec.Kind)
 	}
+	startHLSStarted := time.Now()
 	if distributed {
 		startCtx := ctx
 		if !req.NoEncoderWait {
@@ -673,6 +701,7 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		}
 	}
 
+	startHLSDur := time.Since(startHLSStarted)
 	if err != nil || hs == nil {
 		if lease != nil {
 			lease.SealInput()
@@ -804,7 +833,21 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	}
 	// The encoder can replace an unproven adaptive copy base with an encode.
 	// Prime and signal the opening using the decision that actually started.
-	return primeOpening(req, s, hs, dec.EncodesVideo(request.Info), request.AdaptiveHLS, mediaPath), nil
+	result := primeOpening(req, s, hs, dec.EncodesVideo(request.Info), request.AdaptiveHLS, mediaPath)
+	if b.deps.Logger != nil {
+		b.deps.Logger.Info("session start stream timing",
+			"protocol", string(s.public.Protocol),
+			"session", id,
+			"format", string(req.Format),
+			"decision", string(dec.Kind),
+			"container", dec.Container,
+			"video_copy", dec.VideoCopy,
+			"prepare_only", req.PrepareOnly,
+			"start_hls_ms", startHLSDur.Milliseconds(),
+			"total_ms", time.Since(streamReqStarted).Milliseconds(),
+		)
+	}
+	return result, nil
 }
 
 func primeOpening(req frontend.StreamRequest, s *brokerSession, hs core.HLSSession, videoEncode, adaptive bool, path string) string {
@@ -1557,7 +1600,18 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 		// Keep the initial single-variant URLs working for already-open clients.
 		if len(tail) == 1 {
 			if tail[0] == "index.m3u8" {
+				playlistStarted := time.Now()
 				hs.ServePlaylist(w, r)
+				if b.deps.Logger != nil {
+					playlistWait := time.Since(playlistStarted)
+					b.deps.Logger.Info("session playlist timing",
+						"protocol", string(s.public.Protocol),
+						"session", s.public.ID,
+						"rung", "base",
+						"playlist_wait_ms", playlistWait.Milliseconds(),
+						"total_ms", playlistWait.Milliseconds(),
+					)
+				}
 				return
 			}
 			if n, ok := transcode.ParseSegmentName(tail[0]); ok {
@@ -1577,7 +1631,18 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 					if candidate.ID == rung && validRung(rung) {
 						if name == "index.m3u8" {
 							b.traceFirstRendition(r, live, rung)
+							playlistStarted := time.Now()
 							ls.ServeRungPlaylist(w, r, rung)
+							if b.deps.Logger != nil {
+								playlistWait := time.Since(playlistStarted)
+								b.deps.Logger.Info("session playlist timing",
+									"protocol", string(s.public.Protocol),
+									"session", s.public.ID,
+									"rung", rung,
+									"playlist_wait_ms", playlistWait.Milliseconds(),
+									"total_ms", playlistWait.Milliseconds(),
+								)
+							}
 							return
 						}
 						if n, ok := transcode.ParseSegmentName(name); ok {
@@ -1592,7 +1657,18 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 			} else if rung == "base" || rung == "segment" {
 				if name == "index.m3u8" {
 					b.traceFirstRendition(r, live, rung)
+					playlistStarted := time.Now()
 					hs.ServePlaylist(w, r)
+					if b.deps.Logger != nil {
+						playlistWait := time.Since(playlistStarted)
+						b.deps.Logger.Info("session playlist timing",
+							"protocol", string(s.public.Protocol),
+							"session", s.public.ID,
+							"rung", rung,
+							"playlist_wait_ms", playlistWait.Milliseconds(),
+							"total_ms", playlistWait.Milliseconds(),
+						)
+					}
 					return
 				}
 				if n, ok := transcode.ParseSegmentName(name); ok {

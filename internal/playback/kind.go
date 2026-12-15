@@ -243,9 +243,15 @@ func (m *Manager) openKindCandidate(ctx context.Context, s *session, exclude []s
 	if cached == nil && rel.GrantedLocalFile() {
 		cached = m.externalProbeCache(s.title, rel, src.Size(), "")
 	}
+	if cached == nil && !s.ident.discNavigation {
+		cached = m.cachedKindProbe(ctx, s, rel, src.Size())
+	}
 	g, err := m.probeGeneration(ctx, s, res, src, finish, fallback, cached)
 	if err != nil {
 		return nil, res, err
+	}
+	if cached == nil && !s.ident.discNavigation {
+		m.recordKindProbe(ctx, s.ident.key, rel, src.Size(), g.infoSnapshot())
 	}
 	return g, res, nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -145,6 +146,13 @@ func (s *encoderInputScope) HeadersForInput(input string) (map[string]string, er
 	return map[string]string{core.EncoderInputScopeHeader: s.id}, nil
 }
 
+func (s *encoderInputScope) ZeroSeekInput(ctx context.Context, input string) (string, bool) {
+	if _, err := s.inputGeneration(input); err != nil {
+		return "", false
+	}
+	return s.manager.ZeroSeekInput(ctx, input)
+}
+
 func (s *encoderInputScope) AwaitInputKeyframes(ctx context.Context, input string) []core.KeyframePoint {
 	g, err := s.inputGeneration(input)
 	if err != nil {
@@ -168,8 +176,23 @@ func (s *encoderInputScope) inputGeneration(input string) (*generation, error) {
 		return nil, core.ErrNotAvailable
 	}
 	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil || len(q) > 1 || (len(q) == 1 && (len(q["background"]) != 1 || q.Get("background") != "1")) {
+	if err != nil || len(q) > 1 {
 		return nil, core.ErrNotAvailable
+	}
+	var wantCluster int64
+	if len(q) == 1 {
+		switch {
+		case len(q["background"]) == 1 && q.Get("background") == "1":
+		case len(q["cluster"]) == 1:
+			raw := q.Get("cluster")
+			c, parseErr := strconv.ParseInt(raw, 10, 64)
+			if parseErr != nil || c <= 0 || strconv.FormatInt(c, 10) != raw {
+				return nil, core.ErrNotAvailable
+			}
+			wantCluster = c
+		default:
+			return nil, core.ErrNotAvailable
+		}
 	}
 	parts := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
 	if len(parts) != 3 || parts[0] != "src" {
@@ -187,6 +210,11 @@ func (s *encoderInputScope) inputGeneration(input string) (*generation, error) {
 	s.mu.Unlock()
 	if !valid {
 		return nil, core.ErrNotAvailable
+	}
+	if wantCluster > 0 {
+		if _, ok := g.validIndexedCluster(wantCluster); !ok {
+			return nil, core.ErrNotAvailable
+		}
 	}
 	return g, nil
 }

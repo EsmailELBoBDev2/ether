@@ -203,7 +203,42 @@ func TestClaimWriterCloseWithHungStatement(t *testing.T) {
 // the whole table.
 func TestClaimPruneUsesIndex(t *testing.T) {
 	db := store.OpenTest(t)
+	if want := fmt.Sprintf(`(state IN ('%s', '%s') OR removed_at>0 OR (state='%s' AND item_kind IN ('%s', '%s')))`, claimRefused, claimNotAdded, claimAcked, itemStream, itemTransfer); claimPrunable != want {
+		t.Fatalf("prunable predicate %s drifted from the constants: %s", claimPrunable, want)
+	}
 	inner := claimPruneQuery[strings.Index(claimPruneQuery, "SELECT claim_id"):strings.LastIndex(claimPruneQuery, ")")]
+	if store.DialectOf(db) == store.Postgres {
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`SET LOCAL enable_seqscan = off`); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := tx.Query(`EXPLAIN `+inner, claimTestNow.UnixMilli(), 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var plan []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		joined := strings.Join(plan, "\n")
+		t.Logf("plan:\n%s", joined)
+		if !strings.Contains(joined, "Index") || !strings.Contains(joined, "debrid_claims_prunable") {
+			t.Fatalf("plan %q, want an index scan of debrid_claims_prunable", joined)
+		}
+		return
+	}
 	rows, err := db.Query(`EXPLAIN QUERY PLAN `+inner, claimTestNow.UnixMilli(), 100)
 	if err != nil {
 		t.Fatal(err)
@@ -218,10 +253,10 @@ func TestClaimPruneUsesIndex(t *testing.T) {
 		}
 		plan = append(plan, detail)
 	}
-	t.Logf("plan: %q", plan)
-	if want := fmt.Sprintf(`(state IN ('%s', '%s') OR removed_at>0 OR (state='%s' AND item_kind IN ('%s', '%s')))`, claimRefused, claimNotAdded, claimAcked, itemStream, itemTransfer); claimPrunable != want {
-		t.Fatalf("prunable predicate %s drifted from the constants: %s", claimPrunable, want)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
+	t.Logf("plan: %q", plan)
 	if len(plan) != 1 || !strings.Contains(plan[0], "USING") || !strings.Contains(plan[0], "debrid_claims_prunable") {
 		t.Fatalf("plan %q, want a search of debrid_claims_prunable", plan)
 	}

@@ -1492,9 +1492,10 @@ type StreamRequest struct {
 	// is encoded no taller than it. A pick of 0 lifts an earlier cap. Nil
 	// leaves the session's quality as it is.
 	MaxHeight *int
-	// StreamMaxWidth and StreamMaxHeight tighten the ceilings on a MediaBrowser
-	// stream that accepts size limits. A zero dimension leaves that ceiling unchanged.
+	// StreamMaxWidth and StreamMaxHeight tighten a MediaBrowser stream's ceilings.
+	// StreamSizeHint limits encoding only unless the session selected an Infuse preset.
 	StreamMaxWidth, StreamMaxHeight int
+	StreamSizeHint                  bool
 	// LazyStart leaves the encoder idle until a rendition is requested.
 	LazyStart bool
 	// NoEncoderWait returns a retryable capacity error instead of queuing

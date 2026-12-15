@@ -547,10 +547,11 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 		http.NotFound(w, r)
 		return
 	}
+	query := r.URL.Query()
+	explicitSize := caps.ExplicitVideoSizeLimit(query, format == frontend.StreamHLS)
 	var streamWidth, streamHeight int
-	if format == frontend.StreamDirect && !queryBool(r, "Static", false) &&
-		strings.HasPrefix(strings.ToLower(r.URL.Path), "/videos/") {
-		streamWidth, streamHeight = caps.VideoSizeLimits(r.URL.Query())
+	if format == frontend.StreamDirect && explicitSize && strings.HasPrefix(strings.ToLower(r.URL.Path), "/videos/") {
+		streamWidth, streamHeight = caps.VideoSizeLimits(query)
 	}
 	requestedSize := streamWidth > 0 || streamHeight > 0
 	adaptiveHLS := queryBool(r, "EnableAdaptiveBitrateStreaming", false)
@@ -600,12 +601,12 @@ func (i *instance) serveAliasSession(w http.ResponseWriter, r *http.Request, acc
 	}
 	fullTimeline := format == frontend.StreamHLS
 	if fullTimeline {
-		streamWidth, streamHeight = caps.VideoSizeLimits(r.URL.Query())
+		streamWidth, streamHeight = caps.VideoSizeLimits(query)
 	}
 	startStreamStarted := time.Now()
 	url, err := i.host.Sessions.StartStream(r.Context(), access, sessionID, frontend.StreamRequest{
 		Format: format, FullTimeline: fullTimeline, AdaptiveHLS: adaptiveHLS,
-		StreamMaxWidth: streamWidth, StreamMaxHeight: streamHeight,
+		StreamMaxWidth: streamWidth, StreamMaxHeight: streamHeight, StreamSizeHint: !explicitSize,
 	})
 	if err != nil {
 		abortCanceledStream(r)

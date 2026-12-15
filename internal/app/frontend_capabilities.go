@@ -87,6 +87,7 @@ func (s surfaceCapabilities) Build(ctx context.Context, req frontend.CapabilityR
 			"maxBitrateKbps", declared.MaxBitrateKbps,
 			"receivedMaxWidth", req.RequestedMaxWidth, "receivedMaxHeight", req.RequestedMaxHeight,
 			"receivedMaxStreamingBitrateBps", max(0, req.Profile.MaxStreamingBitrate),
+			"presetMaxWidth", req.PresetMaxWidth, "presetMaxHeight", req.PresetMaxHeight,
 			"qualityRule", result.Quality.Name, "qualityMaxHeight", result.Quality.MaxHeight,
 			"qualityHDR", result.Quality.AllowHDR,
 			"qualityLayers", resolver.ExplainQuality(resolver.QualityQuestion{Quality: cfg.Quality, Caps: qualityCaps, User: req.Viewer}).Layers)

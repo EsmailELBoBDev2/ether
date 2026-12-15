@@ -13,6 +13,28 @@ func VideoSizeLimits(query url.Values) (width, height int) {
 		TighterVideoSize(positiveQueryInt(query, "MaxHeight", 2), positiveQueryInt(query, "Height", 2))
 }
 
+// ExplicitVideoSizeLimit recognizes dimensions on a conversion request.
+func ExplicitVideoSizeLimit(query url.Values, playlist bool) bool {
+	if positiveQueryInt(query, "MaxWidth", 2) == 0 && positiveQueryInt(query, "MaxHeight", 2) == 0 {
+		return false
+	}
+	static, present, valid := route.SingleQuery(query, "Static")
+	if present {
+		value, err := strconv.ParseBool(static)
+		if !valid || err != nil || value {
+			return false
+		}
+	}
+	for _, key := range []string{"AllowVideoStreamCopy", "EnableAutoStreamCopy"} {
+		if raw, present, valid := route.SingleQuery(query, key); present && valid {
+			if copyVideo, err := strconv.ParseBool(raw); err == nil && !copyVideo {
+				return true
+			}
+		}
+	}
+	return playlist && present
+}
+
 // VideoBitrateLimits reports the total streaming cap and video-only cap in bps.
 func VideoBitrateLimits(query url.Values) (streaming, video int) {
 	return positiveQueryInt(query, "MaxStreamingBitrate", 1), positiveQueryInt(query, "VideoBitrate", 1)

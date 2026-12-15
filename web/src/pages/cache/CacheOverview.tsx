@@ -139,7 +139,7 @@ export function CacheOverview({
               <button
                 type="button"
                 onClick={onExplore}
-                className="text-xs font-medium text-primary hover:underline"
+                className="text-xs font-medium text-primary hover:underline max-md:inline-flex max-md:min-h-10 max-md:items-center"
               >
                 {t("Open explorer")}
               </button>
@@ -363,7 +363,7 @@ export function CacheOverview({
             <button
               type="button"
               onClick={onPreloading}
-              className="flex items-center gap-1.5 text-left text-xs text-primary hover:underline"
+              className="flex items-center gap-1.5 text-left text-xs text-primary hover:underline max-md:min-h-10"
             >
               <Sparkles size={13} /> {t("View preloading")} <ArrowUpRight size={12} />
             </button>

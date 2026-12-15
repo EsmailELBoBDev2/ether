@@ -1,14 +1,8 @@
-import {
-  Badge,
-  Button,
-  EmptyState,
-  Input,
-  PagedTable,
-  SearchSelect,
-} from "@braedonsaunders/appkit-ui";
+import { Badge, Button, EmptyState, Input, SearchSelect } from "@braedonsaunders/appkit-ui";
 import { CheckCircle2, History, Search } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { PagedTable } from "../../components/PagedTable";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
 import { StatusDot } from "../../components/status";
 import { t, tn } from "../../i18n";
@@ -155,7 +149,7 @@ export function ProblemList({
   return (
     <section aria-label={STATUS_LABEL[status]} className="space-y-3">
       <div className="flex flex-wrap items-center gap-2" role="search">
-        <div className="relative min-w-52 flex-1 sm:max-w-sm">
+        <div className="relative min-w-0 basis-full flex-1 sm:basis-auto sm:min-w-52 sm:max-w-sm">
           <Search
             size={14}
             className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-fg-subtle"
@@ -163,19 +157,19 @@ export function ProblemList({
           />
           <Input
             type="search"
-            className="h-9 pl-8"
+            className="h-9 pl-8 max-md:h-10"
             placeholder={t("Search problems…")}
             value={q}
             onChange={(e) => setQ(e.currentTarget.value)}
             aria-label={t("Search problems")}
           />
         </div>
-        <div className="ml-auto">
+        <div className="w-full sm:ml-auto sm:w-auto">
           <SearchSelect
             {...searchSelectLabels()}
             ariaLabel={t("Filter")}
             searchable={false}
-            className="w-44"
+            className="w-full sm:w-44"
             value={filter}
             onChange={(value) => setFilter(value as Filter)}
             options={filterOptions}
@@ -208,17 +202,23 @@ export function ProblemList({
               {
                 key: "severity",
                 header: <span className="sr-only">{t("Severity")}</span>,
+                mobileRole: "meta",
+                mobileLabel: t("Severity"),
                 sortValue: (p) => SEVERITY_RANK[p.severity] ?? 3,
                 cell: (p) => (
-                  <span className="inline-flex" title={SEVERITY_LABEL[p.severity]}>
+                  <span
+                    className="inline-flex items-center gap-1.5"
+                    title={SEVERITY_LABEL[p.severity]}
+                  >
                     <StatusDot level={severityLevel(p.severity)} />
-                    <span className="sr-only">{SEVERITY_LABEL[p.severity]}</span>
+                    <span className="md:sr-only">{SEVERITY_LABEL[p.severity]}</span>
                   </span>
                 ),
               },
               {
                 key: "headline",
                 header: t("Problem"),
+                mobileRole: "primary",
                 sortValue: (p) => problemHeadline(p),
                 cell: (p) => (
                   <span className="flex min-w-0 items-baseline gap-2" title={problemHeadline(p)}>
@@ -234,6 +234,7 @@ export function ProblemList({
               {
                 key: "affected",
                 header: t("Affected"),
+                mobileRole: "meta",
                 sortValue: (p) => p.subject.name,
                 cell: (p) => {
                   const counts = affectedCounts(p);
@@ -262,6 +263,7 @@ export function ProblemList({
               {
                 key: "firstSeen",
                 header: t("First seen"),
+                mobileRole: "meta",
                 sortValue: (p) => Date.parse(p.firstSeen) || 0,
                 cell: (p) => (
                   <span className="text-fg-muted" title={formatDateTime(p.firstSeen)}>
@@ -272,6 +274,7 @@ export function ProblemList({
               {
                 key: "lastSeen",
                 header: t("Last seen"),
+                mobileRole: "meta",
                 sortValue: (p) => Date.parse(p.lastSeen) || 0,
                 cell: (p) => (
                   <span className="text-fg-muted" title={formatDateTime(p.lastSeen)}>
@@ -282,6 +285,7 @@ export function ProblemList({
               {
                 key: "occurrences",
                 header: t("Times"),
+                mobileRole: "meta",
                 align: "right",
                 sortValue: (p) => p.occurrences,
                 cell: (p) => <span className="tabular-nums">{formatNumber(p.occurrences)}</span>,
@@ -289,6 +293,7 @@ export function ProblemList({
               {
                 key: "status",
                 header: t("Status"),
+                mobileRole: "badge",
                 cell: (p) => (
                   <Badge variant={statusVariant(p.status)}>
                     {STATUS_LABEL[p.status] ?? p.status}

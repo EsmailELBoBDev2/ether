@@ -9,7 +9,6 @@ import {
   Input,
   ListNavProvider,
   MultiSelect,
-  PagedTable,
   SearchSelect,
   Select,
   type ListSearchParams,
@@ -18,6 +17,7 @@ import { Pencil, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ErrorPanel, LoadingRows } from "../../components/feedback";
+import { PagedTable } from "../../components/PagedTable";
 import { SettingsRow } from "../../components/SettingsRow";
 import { pagedTableLabels, searchSelectLabels } from "../../i18n/appkit-labels";
 import { t, tx } from "../../i18n";
@@ -1117,7 +1117,7 @@ export function DeviceCapabilities() {
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-56 sm:w-64">
+              <div className="relative w-full sm:w-64">
                 <Search
                   size={14}
                   aria-hidden
@@ -1129,7 +1129,7 @@ export function DeviceCapabilities() {
                   onChange={(e) => setQuery(e.target.value)}
                   aria-label={searchPlaceholder}
                   placeholder={searchPlaceholder}
-                  className="h-8 py-1 pl-8 pr-2.5 text-sm"
+                  className="h-8 py-1 pl-8 pr-2.5 text-sm max-md:h-10"
                 />
               </div>
               {view === "apps" ? (
@@ -1214,6 +1214,7 @@ export function DeviceCapabilities() {
                     {
                       key: "name",
                       header: t("Name"),
+                      mobileRole: "primary",
                       sortValue: (row) =>
                         (row.kind === "known"
                           ? row.app.name
@@ -1227,7 +1228,7 @@ export function DeviceCapabilities() {
                             <button
                               type="button"
                               title={name}
-                              className="block max-w-36 truncate whitespace-nowrap text-left font-medium text-fg hover:underline"
+                              className="block text-left font-medium text-fg hover:underline md:max-w-36 md:truncate md:whitespace-nowrap"
                               aria-label={t("Edit {name}", { name })}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1244,11 +1245,12 @@ export function DeviceCapabilities() {
                     {
                       key: "platform",
                       header: t("Platform"),
+                      mobileRole: "meta",
                       sortValue: (row) => (row.kind === "known" ? row.app.devices.join(", ") : ""),
                       cell: (row) =>
                         row.kind === "known" ? (
                           <span
-                            className="block max-w-36 truncate whitespace-nowrap text-xs text-fg-muted"
+                            className="block text-xs text-fg-muted md:max-w-36 md:truncate md:whitespace-nowrap"
                             title={row.app.devices.join(", ") || undefined}
                           >
                             {formatDevices(row.app.devices)}
@@ -1312,6 +1314,7 @@ export function DeviceCapabilities() {
                     {
                       key: "source",
                       header: t("Source"),
+                      mobileRole: "badge",
                       sortValue: (row) => row.source,
                       cell: (row) => (
                         <SourceBadge kind={row.source} copiedFrom={row.saved?.copiedFrom} />
@@ -1356,6 +1359,7 @@ export function DeviceCapabilities() {
                     {
                       key: "name",
                       header: t("Name"),
+                      mobileRole: "primary",
                       sortValue: (row) =>
                         (row.kind === "known"
                           ? row.row.name
@@ -1367,7 +1371,7 @@ export function DeviceCapabilities() {
                           <div className="flex items-center gap-2 text-left">
                             <button
                               type="button"
-                              className="whitespace-nowrap text-left font-medium text-fg hover:underline"
+                              className="text-left font-medium text-fg hover:underline md:whitespace-nowrap"
                               aria-label={t("Edit {name}", { name })}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -1465,6 +1469,7 @@ export function DeviceCapabilities() {
                     {
                       key: "source",
                       header: t("Source"),
+                      mobileRole: "badge",
                       sortValue: (row) => row.source,
                       cell: (row) => <SourceBadge kind={row.source} />,
                     },
@@ -1482,6 +1487,7 @@ export function DeviceCapabilities() {
                     {
                       key: "name",
                       header: t("Name"),
+                      mobileRole: "primary",
                       sortValue: (item) =>
                         (
                           item.row.name ||
@@ -1500,7 +1506,7 @@ export function DeviceCapabilities() {
                             <button
                               type="button"
                               title={name}
-                              className="block max-w-32 truncate whitespace-nowrap text-left font-medium text-fg hover:underline min-[1400px]:max-w-44"
+                              className="block text-left font-medium text-fg hover:underline md:max-w-32 md:truncate md:whitespace-nowrap min-[1400px]:max-w-44"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 openSeenDevice(item.row);
@@ -1515,6 +1521,7 @@ export function DeviceCapabilities() {
                     {
                       key: "platform",
                       header: t("Platform / Match"),
+                      mobileRole: "meta",
                       sortValue: (item) => `${item.row.platform} ${item.row.app}`.toLowerCase(),
                       cell: (item) => {
                         const parts = [
@@ -1529,7 +1536,7 @@ export function DeviceCapabilities() {
                         ].filter(Boolean);
                         return (
                           <span
-                            className="block max-w-32 truncate whitespace-nowrap text-xs text-fg-muted min-[1400px]:max-w-48"
+                            className="block text-xs text-fg-muted md:max-w-32 md:truncate md:whitespace-nowrap min-[1400px]:max-w-48"
                             title={parts.join(" · ")}
                           >
                             {parts.join(" · ")}
@@ -1569,6 +1576,7 @@ export function DeviceCapabilities() {
                     {
                       key: "source",
                       header: t("Source"),
+                      mobileRole: "badge",
                       sortValue: (item) => item.source,
                       cell: (item) => <SourceBadge kind={item.source} />,
                     },
@@ -1588,6 +1596,7 @@ export function DeviceCapabilities() {
                     {
                       key: "edit",
                       header: "",
+                      mobileRole: "hide",
                       align: "right",
                       cell: (item) => {
                         const label = item.matched ? t("Edit override") : t("Create override");

@@ -251,7 +251,11 @@ func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, pro
 		return nil, "", pause.RetryAt, pause
 	}
 	if err := s.reserveLookup(ctx, provider, apiKey, recheck); err != nil {
-		return nil, "", nextQuotaDay(s.o.Now()), err
+		var failure *ProviderError
+		if errors.As(err, &failure) {
+			return nil, "", failure.RetryAt, err
+		}
+		return nil, "", time.Time{}, err
 	}
 	badges, label, err := s.fetchProvider(ctx, t, provider, apiKey)
 	var failure *ProviderError

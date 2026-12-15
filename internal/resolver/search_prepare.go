@@ -475,14 +475,31 @@ const (
 	lateSearchWait    = 1500 * time.Millisecond
 )
 
+// Auto cannot infer a pending indexer's best quality from the sources that
+// have already answered. Keep warming those rows after discoveryWindow and
+// let the remaining indexers answer within the existing ranked-source grace.
+func (p *searchPreparation) discoveryHandoffWindow() time.Duration {
+	if core.ExplicitPlay(p.ctx) && playbackSearch(p.ctx) && core.IsAutoVersionSelector(p.req.Prefer) &&
+		!p.req.PreferredOnly && p.preferredID == "" && p.offerReady == nil {
+		return rankedSourceGrace
+	}
+	return discoveryWindow
+}
+
 func (p *searchPreparation) readyResults() []core.Release {
-	return p.readyResultsAfter(discoveryWindow)
+	return p.readyResultsAfter(p.discoveryHandoffWindow())
 }
 
 func (p *searchPreparation) readyResultsAfter(window time.Duration) []core.Release {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.disabled || p.refreshingProfile || p.first.IsZero() || time.Since(p.first) < window {
+	if p.disabled || p.refreshingProfile || p.first.IsZero() {
+		return nil
+	}
+	if elapsed := time.Since(p.first); elapsed < window {
+		if elapsed >= discoveryWindow {
+			p.pumpLocked()
+		}
 		return nil
 	}
 	if p.offerReady != nil {
@@ -724,7 +741,7 @@ func (p *searchPreparation) foregroundLeadEligible(c candidate, audio *core.Audi
 }
 
 // handoffPlayableSlate lets foreground validation start when discovery
-// already has two distinct, primary-tier choices or a verified choice.
+// already has two distinct choices in its leading rank band or a verified lead.
 // Pending indexers still finish into the normal search cache.
 func (p *searchPreparation) handoffPlayableSlate(ctx context.Context) []core.Release {
 	if !core.ExplicitPlay(ctx) || !playbackSearch(ctx) || core.IsSpeculative(ctx) ||
@@ -734,16 +751,16 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context) []core.Rel
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disabled || p.refreshingProfile || p.offerReady != nil || p.preferredID != "" ||
-		!core.IsAutoVersionSelector(p.req.Prefer) || p.first.IsZero() || time.Since(p.first) < discoveryWindow {
+		!core.IsAutoVersionSelector(p.req.Prefer) || p.req.PreferredOnly || p.first.IsZero() ||
+		time.Since(p.first) < p.discoveryHandoffWindow() {
 		return nil
 	}
 	screenHeight := screenCeiling(p.req)
 	audio := core.PlaybackAudioSearch(ctx)
+	var lead candidate
 	var first string
 	for _, c := range p.ranked {
-		if c.rel.OpensOnDemand() || c.keys.addonOrder != 0 ||
-			(screenHeight > 0 && !fitsScreen(c, screenHeight)) ||
-			!p.foregroundLeadReady(c, audio) || p.svc.isBadRelease(c.rel) || p.svc.recentlyFailedRelease(c.rel) {
+		if p.svc.isBadRelease(c.rel) || p.svc.recentlyFailedRelease(c.rel) {
 			continue
 		}
 		id := discoveryIdentity(c.rel)
@@ -760,10 +777,23 @@ func (p *searchPreparation) handoffPlayableSlate(ctx context.Context) []core.Rel
 			default:
 			}
 		}
-		if c.verified || first != "" && first != id {
+		if c.rel.OpensOnDemand() || c.keys.addonOrder != 0 ||
+			(screenHeight > 0 && !fitsScreen(c, screenHeight)) || !p.foregroundLeadReady(c, audio) {
+			return nil
+		}
+		if first == "" {
+			if c.verified {
+				return append([]core.Release(nil), p.all...)
+			}
+			lead, first = c, id
+			continue
+		}
+		if !sameStartupRankBand(lead, c) {
+			return nil
+		}
+		if first != id {
 			return append([]core.Release(nil), p.all...)
 		}
-		first = id
 	}
 	return nil
 }
@@ -788,7 +818,15 @@ func (p *searchPreparation) searchPlaybackSources(ctx context.Context, indexer c
 			return p.foregroundLeadEligible(c, audio) && !p.svc.isBadRelease(c.rel)
 		})
 	}
-	short, stop, found := newznab.UntilPlaybackMatch(ctx, usable)
+	short, stop, found := newznab.UntilPlaybackMatch(ctx, func(rows []core.Release) bool {
+		if core.ExplicitPlay(p.ctx) {
+			first := p.firstArrival()
+			if first.IsZero() || time.Since(first) < p.discoveryHandoffWindow() {
+				return false
+			}
+		}
+		return usable(rows)
+	})
 	defer stop()
 	results, err := indexer.SearchWith(short, req, arrived)
 	// A completed source's candidate can still be removed by the debrid

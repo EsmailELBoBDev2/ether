@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 )
 
@@ -72,14 +71,18 @@ func (s *Service) immediateCachedHedge(lead, backup candidate, margin float64) b
 		protocolOf(lead.rel) == core.ProtocolTorrent && !s.knownCached(lead.rel) && s.knownCached(backup.rel)
 }
 
+// sameStartupRankBand covers the quality and policy keys that a faster
+// health check cannot bypass. Provider speed and source protocol still break ties.
+func sameStartupRankBand(a, b candidate) bool {
+	return sameTier(a, b) && samePreferenceTier(a, b) &&
+		releasepolicy.Equivalent(a.policy, b.policy) && pluginKeysEqual(a, b) &&
+		a.bandwidth == b.bandwidth && a.identityWeak == b.identityWeak && a.identityConflict == b.identityConflict &&
+		a.rel.Info.Edition == b.rel.Info.Edition && compareQualityRanks(a, b) == 0
+}
+
 func equivalentHedge(lead, backup candidate, margin float64) bool {
-	return releaseparse.IsStereo(lead.rel.Info.Stereo3D) == releaseparse.IsStereo(backup.rel.Info.Stereo3D) &&
-		samePreferenceTier(lead, backup) && releasepolicy.Equivalent(lead.policy, backup.policy) && pluginKeysEqual(lead, backup) &&
-		!lead.verified && !cachedUsenetPrecedes(lead, backup) && backup.bandwidth >= lead.bandwidth &&
-		lead.identityWeak == backup.identityWeak && lead.identityConflict == backup.identityConflict &&
-		sameTier(backup, lead) &&
-		backup.rel.Info.Edition == lead.rel.Info.Edition &&
-		backup.rel.Score >= lead.rel.Score-margin
+	return sameStartupRankBand(lead, backup) &&
+		!lead.verified && !cachedUsenetPrecedes(lead, backup) && backup.rel.Score >= lead.rel.Score-margin
 }
 
 // equivalentGraceKey marks a viewer's Auto Play (set by Resolve). On it an

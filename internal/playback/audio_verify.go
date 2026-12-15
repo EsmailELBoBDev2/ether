@@ -201,7 +201,13 @@ func (m *Manager) plexAudioAlternates(ctx context.Context, search *core.AudioSea
 	evidence := make(map[string]core.AudioEvidence, len(alternates))
 	for _, rel := range alternates {
 		info, _ := m.cachedReleaseProbe(ctx, rel)
-		evidence[rel.ID] = search.Evidence(rel, info)
+		rank := search.Evidence(rel, info)
+		if !search.PrefersVerifiedAudio() {
+			// Keep the resolver's quality order among releases without
+			// evidence of an audio mismatch.
+			rank = min(core.AudioUnknown, rank)
+		}
+		evidence[rel.ID] = rank
 	}
 	ordered := slices.Clone(alternates)
 	slices.SortStableFunc(ordered, func(a, b core.Release) int {

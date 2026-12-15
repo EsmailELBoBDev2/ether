@@ -18,6 +18,7 @@ import (
 type candidate struct {
 	cacheTier          int // local Usenet cache preference among eligible Auto choices
 	audioEvidence      core.AudioEvidence
+	audioEvidenceHint  bool
 	media              core.MediaInfo
 	rangeFit           int
 	sourcePreferred    bool     // source routing deliberately selected this candidate as the leader
@@ -326,14 +327,17 @@ func (s *Service) resolutionSkipping(key core.RatingKey, cands []candidate, winn
 		if x.autoVideo != y.autoVideo {
 			return int(x.autoVideo) - int(y.autoVideo)
 		}
-		if x.audioEvidence != y.audioEvidence {
-			return int(y.audioEvidence - x.audioEvidence)
+		if xe, ye := x.audioEvidenceRank(), y.audioEvidenceRank(); xe != ye {
+			return int(ye - xe)
 		}
 		if x.keys.position != y.keys.position {
 			return y.keys.position - x.keys.position
 		}
 		if x.keys.position == 0 && x.rel.Info.Height != y.rel.Info.Height {
 			return y.rel.Info.Height - x.rel.Info.Height
+		}
+		if x.audioEvidence != y.audioEvidence {
+			return int(y.audioEvidence - x.audioEvidence)
 		}
 		if a.cutRank != b.cutRank {
 			return a.cutRank - b.cutRank
@@ -553,7 +557,7 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 			i := base + j
 			if j > 0 {
 				tierStarts[j] = tierStarts[j-1]
-				if !sameTier(cands[base+tierStarts[j]], cands[i]) {
+				if !sameStartupRankBand(cands[base+tierStarts[j]], cands[i]) {
 					tierStarts[j] = j
 				}
 			}

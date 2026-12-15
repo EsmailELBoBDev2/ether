@@ -52,6 +52,15 @@ type rankKeys struct {
 	chapters    int
 }
 
+// A positive hint can break a quality tie. An explicit language preference
+// or evidence that a release lacks the requested audio still affects its rank.
+func (c candidate) audioEvidenceRank() core.AudioEvidence {
+	if c.audioEvidenceHint {
+		return min(core.AudioUnknown, c.audioEvidence)
+	}
+	return c.audioEvidence
+}
+
 // compareCandidates reports whether a ranks before b.
 func compareCandidates(a, b candidate) bool {
 	return compareCandidateRanks(a, b, false)
@@ -76,8 +85,8 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	if a.audioUnverified != b.audioUnverified {
 		return !a.audioUnverified
 	}
-	if a.audioEvidence != b.audioEvidence {
-		return a.audioEvidence > b.audioEvidence
+	if ae, be := a.audioEvidenceRank(), b.audioEvidenceRank(); ae != be {
+		return ae > be
 	}
 	if a.trackPreference != b.trackPreference {
 		return a.trackPreference > b.trackPreference
@@ -112,6 +121,9 @@ func compareCandidateRanks(a, b candidate, chapterTiebreak bool) bool {
 	}
 	if a.rangeFit != b.rangeFit {
 		return a.rangeFit > b.rangeFit
+	}
+	if a.audioEvidence != b.audioEvidence {
+		return a.audioEvidence > b.audioEvidence
 	}
 	if x.protocol != y.protocol {
 		return x.protocol

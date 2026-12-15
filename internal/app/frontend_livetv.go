@@ -745,6 +745,12 @@ func (s surfaceLiveTV) ServeXMLTV(w http.ResponseWriter, r *http.Request, u *fro
 	}
 }
 func (s surfaceLiveTV) Stop(ctx context.Context, id string, u *frontend.User) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), u)
+		in.ID = id
+		_, err := callLiveTVWorker[any](ctx, s.app, "stop", in)
+		return err
+	}
 	h := s.host()
 	if h == nil {
 		return core.ErrNotAvailable
@@ -752,21 +758,45 @@ func (s surfaceLiveTV) Stop(ctx context.Context, id string, u *frontend.User) er
 	return h.Stop(ctx, id, u)
 }
 func (s surfaceLiveTV) ServeDASHPart(w http.ResponseWriter, r *http.Request, id string, u *frontend.User, rep, n int, init bool) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		if err := s.app.relayLiveTVMedia(w, r, "dash-part", u, liveTVMediaRequest{ID: id, Surface: s.surface, Rep: rep, Number: n, Init: init}); err != nil {
+			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	if h := s.host(); h != nil {
 		h.ServeDASHPart(w, r, id, u, rep, n, init)
 	}
 }
 func (s surfaceLiveTV) ServePlaylist(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		if err := s.app.relayLiveTVMedia(w, r, "playlist", u, liveTVMediaRequest{ID: id, Surface: s.surface}); err != nil {
+			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	if h := s.host(); h != nil {
 		h.ServePlaylist(w, r.WithContext(s.withApp(r.Context())), id, u)
 	}
 }
 func (s surfaceLiveTV) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id string, n int, u *frontend.User) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		if err := s.app.relayLiveTVMedia(w, r, "segment", u, liveTVMediaRequest{ID: id, Surface: s.surface, Number: n}); err != nil {
+			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	if h := s.host(); h != nil {
 		h.ServeRelaySegment(w, r.WithContext(s.withApp(r.Context())), id, n, u)
 	}
 }
 func (s surfaceLiveTV) ServeResource(w http.ResponseWriter, r *http.Request, id, resource string, u *frontend.User) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		if err := s.app.relayLiveTVMedia(w, r, "resource", u, liveTVMediaRequest{ID: id, Surface: s.surface, Tail: resource}); err != nil {
+			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	if h := s.host(); h != nil {
 		h.ServeResource(w, r, id, resource, u)
 	}
@@ -862,6 +892,11 @@ func (s surfaceLiveTV) ChannelLogoContext(ctx context.Context, c frontend.LiveTV
 	return ctx
 }
 func (s surfaceLiveTV) TuneWithSession(ctx context.Context, u *frontend.User, id string, caps frontend.ClientCaps, sessionID string) (frontend.LiveTVSessionInfo, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), u)
+		in.ID, in.Caps, in.Session = id, liveTVClientCaps(caps), sessionID
+		return callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, s.app, "tune", in)
+	}
 	h := s.host()
 	if h == nil {
 		return frontend.LiveTVSessionInfo{}, core.ErrNotAvailable
@@ -869,12 +904,22 @@ func (s surfaceLiveTV) TuneWithSession(ctx context.Context, u *frontend.User, id
 	return h.TuneWithSession(s.withApp(ctx), u, id, liveTVClientCaps(caps), sessionID)
 }
 func (s surfaceLiveTV) Sessions(ctx context.Context, u *frontend.User) []frontend.LiveTVSessionInfo {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), u)
+		out, _ := callLiveTVWorker[[]frontend.LiveTVSessionInfo](ctx, s.app, "sessions", in)
+		return out
+	}
 	if h := s.host(); h != nil {
 		return h.Sessions(ctx, u)
 	}
 	return nil
 }
 func (s surfaceLiveTV) Session(ctx context.Context, id string, u *frontend.User) (frontend.LiveTVSessionInfo, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), u)
+		in.ID = id
+		return callLiveTVWorker[frontend.LiveTVSessionInfo](ctx, s.app, "session", in)
+	}
 	h := s.host()
 	if h == nil {
 		return frontend.LiveTVSessionInfo{}, core.ErrNotAvailable
@@ -882,6 +927,9 @@ func (s surfaceLiveTV) Session(ctx context.Context, id string, u *frontend.User)
 	return h.Session(ctx, id, u)
 }
 func (s surfaceLiveTV) ServeDASH(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		return s.app.relayLiveTVMedia(w, r, "dash", u, liveTVMediaRequest{ID: id, Surface: s.surface})
+	}
 	h := s.host()
 	if h == nil {
 		return core.ErrNotAvailable
@@ -889,6 +937,9 @@ func (s surfaceLiveTV) ServeDASH(w http.ResponseWriter, r *http.Request, id stri
 	return h.ServeDASH(w, r, id, u)
 }
 func (s surfaceLiveTV) ServeHTTP(w http.ResponseWriter, r *http.Request, id string, u *frontend.User) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		return s.app.relayLiveTVMedia(w, r, "http", u, liveTVMediaRequest{ID: id, Surface: s.surface})
+	}
 	h := s.host()
 	if h == nil {
 		return core.ErrNotAvailable
@@ -896,17 +947,28 @@ func (s surfaceLiveTV) ServeHTTP(w http.ResponseWriter, r *http.Request, id stri
 	return h.ServeHTTP(w, r, id, u)
 }
 func (s surfaceLiveTV) ViewingSessions() []*frontend.PlaySession {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(context.Background()), nil)
+		out, _ := callLiveTVWorker[[]*frontend.PlaySession](context.Background(), s.app, "viewing", in)
+		return out
+	}
 	if h := s.host(); h != nil {
 		return h.ViewingSessions()
 	}
 	return nil
 }
 func (s surfaceLiveTV) NoteClientActivity() {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		return
+	}
 	if h := s.host(); h != nil {
 		h.NoteClientActivity()
 	}
 }
 func (s surfaceLiveTV) AuthenticateMediaGrant(r *http.Request, active func(context.Context, int64) *frontend.User) (*frontend.User, bool) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		return s.app.authenticateLiveTVWorkerGrant(r, active)
+	}
 	if h := s.host(); h != nil {
 		return h.AuthenticateMediaGrant(r, active)
 	}
@@ -946,6 +1008,14 @@ func (s surfaceLiveTV) RecordCatchUpPlaybackFailure(ctx context.Context, viewer 
 }
 
 func (s surfaceLiveTV) StartCatchUp(ctx context.Context, v *frontend.User, req frontend.CatchUpRequest, caps frontend.ClientCaps, sessionID string) (frontend.CatchUpInfo, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		if sessionID == "" {
+			sessionID = caps.ClientID
+		}
+		in.CatchUp, in.Caps, in.Session = req, liveTVClientCaps(caps), sessionID
+		return callLiveTVWorker[frontend.CatchUpInfo](ctx, s.app, "catch-up", in)
+	}
 	if !s.Enabled() {
 		s.RecordCatchUpPlaybackFailure(ctx, v, caps, "", core.ErrNotAvailable)
 		return frontend.CatchUpInfo{}, core.ErrNotAvailable
@@ -962,6 +1032,11 @@ func (s surfaceLiveTV) StartCatchUp(ctx context.Context, v *frontend.User, req f
 }
 
 func (s surfaceLiveTV) SeekCatchUp(ctx context.Context, v *frontend.User, id string, at time.Duration) (frontend.CatchUpInfo, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID, in.Offset = id, at
+		return callLiveTVWorker[frontend.CatchUpInfo](ctx, s.app, "seek", in)
+	}
 	if !s.Enabled() {
 		return frontend.CatchUpInfo{}, core.ErrNotAvailable
 	}
@@ -973,6 +1048,12 @@ func (s surfaceLiveTV) SeekCatchUp(ctx context.Context, v *frontend.User, id str
 }
 
 func (s surfaceLiveTV) TouchLiveSession(ctx context.Context, v *frontend.User, id string) error {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.ID = id
+		_, err := callLiveTVWorker[any](ctx, s.app, "touch", in)
+		return err
+	}
 	if !s.Enabled() {
 		return core.ErrNotAvailable
 	}
@@ -984,6 +1065,11 @@ func (s surfaceLiveTV) TouchLiveSession(ctx context.Context, v *frontend.User, i
 }
 
 func (s surfaceLiveTV) CatchUpLiveWindow(ctx context.Context, id string) (frontend.LiveWindow, error) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), nil)
+		in.ID = id
+		return callLiveTVWorker[frontend.LiveWindow](ctx, s.app, "window", in)
+	}
 	if !s.Enabled() {
 		return frontend.LiveWindow{}, core.ErrNotAvailable
 	}
@@ -991,6 +1077,12 @@ func (s surfaceLiveTV) CatchUpLiveWindow(ctx context.Context, id string) (fronte
 }
 
 func (s surfaceLiveTV) ServeCatchUpTS(w http.ResponseWriter, r *http.Request, id string, v *frontend.User) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		if err := s.app.relayLiveTVMedia(w, r, "catch-up", v, liveTVMediaRequest{ID: id, Surface: s.surface}); err != nil {
+			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	if !s.Enabled() {
 		http.NotFound(w, r)
 		return
@@ -1014,6 +1106,13 @@ func (s surfaceLiveTV) LiveCatchUpMaxDays(ctx context.Context, v *frontend.Viewe
 }
 
 func (s surfaceLiveTV) LiveTimeshiftMinutes(ctx context.Context, id string) int {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		window, err := s.CatchUpLiveWindow(ctx, id)
+		if err == nil {
+			return window.TimeshiftMinutes
+		}
+		return 0
+	}
 	if !s.Enabled() {
 		return 0
 	}
@@ -1022,6 +1121,12 @@ func (s surfaceLiveTV) LiveTimeshiftMinutes(ctx context.Context, id string) int 
 
 // ServeLiveSessionMedia keeps a start-over handoff on the scoped Vela media route.
 func (s surfaceLiveTV) ServeLiveSessionMedia(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, id, tail string) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		if err := s.app.relayLiveTVMedia(w, r, "broker", v, liveTVMediaRequest{ID: id, Surface: s.surface, Tail: tail}); err != nil {
+			http.Error(w, "Live TV is unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	}
 	if !s.Enabled() {
 		http.NotFound(w, r)
 		return
@@ -1165,6 +1270,12 @@ func (s surfaceLiveTV) CatchUpArtwork(ctx context.Context, v *frontend.Viewer, i
 }
 
 func (s surfaceLiveTV) FindCatchUp(ctx context.Context, v *frontend.Viewer, req frontend.CatchUpRequest, caps frontend.ClientCaps, clientSession string) (frontend.CatchUpInfo, bool) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		in := liveTVWorkFor(s.withApp(ctx), v)
+		in.CatchUp, in.Caps, in.Session = req, liveTVClientCaps(caps), clientSession
+		info, err := callLiveTVWorker[frontend.CatchUpInfo](ctx, s.app, "find-catch-up", in)
+		return info, err == nil
+	}
 	h, ok := s.host().(frontend.CatchUpSessionFinder)
 	if !ok {
 		return frontend.CatchUpInfo{}, false
@@ -1177,6 +1288,14 @@ func (s surfaceLiveTV) FindCatchUp(ctx context.Context, v *frontend.Viewer, req 
 }
 
 func (s surfaceLiveTV) LibraryCatchUpSession(access frontend.SessionAccess, id string) (frontend.CatchUpInfo, bool) {
+	if s.appsOffered() && s.app.liveTVRemote() {
+		ctx := s.withApp(context.Background())
+		in := liveTVWorkFor(ctx, access.Viewer)
+		in.ID, in.Access = id, access
+		in.Access.Viewer = nil
+		info, err := callLiveTVWorker[frontend.CatchUpInfo](ctx, s.app, "read-catch-up", in)
+		return info, err == nil
+	}
 	h, ok := s.host().(frontend.CatchUpSessionReader)
 	if !ok {
 		return frontend.CatchUpInfo{}, false

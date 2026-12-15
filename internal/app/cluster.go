@@ -175,7 +175,7 @@ func (a *App) describeLiveGroup(group string) *core.PlaySession {
 
 // nodeAddrs is this node's own publishable connection URIs (heartbeated).
 func (a *App) nodeAddrs(ctx context.Context) []string {
-	if a.registrar == nil {
+	if a.registrar == nil || a.cfg.Get().Server.NodeRoles.Has(config.RoleLiveTV) {
 		return nil
 	}
 	return a.registrar.NodeURIs(ctx)
@@ -203,6 +203,10 @@ func (a *App) nodeCaps() cluster.Caps {
 		if a.transcoder == nil {
 			caps.HardwareEncoderWorking = a.deployment.encoder.WorkingHardwareEncoder()
 		}
+	}
+	if cfg.Server.NodeRoles.Has(config.RoleLiveTV) && a.livetv != nil && a.liveTVWorkAllowed() {
+		caps.LiveTVWorker = true
+		caps.LiveTVSessions = len(a.livetv.ViewingSessions())
 	}
 	caps.Diagnostics = a.nodeDiagnostics()
 	if a.onair != nil {

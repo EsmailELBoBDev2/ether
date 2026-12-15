@@ -53,6 +53,10 @@ func (a *App) buildLiveTVRole(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	a.buildDVRLibrary(ctx)
+	if a.livetv != nil {
+		a.liveTVOwnerHandler = a.livetv.Handler()
+		a.liveTVOnAirHandler = a.onair.Handler()
+	}
 	a.cfg.SetNotifier(a.cluster)
 	if a.deployment.autoManaged {
 		return a.buildAutoSpecialistPrivate(ctx, cfg)

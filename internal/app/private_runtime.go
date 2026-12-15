@@ -386,6 +386,10 @@ func (a *App) startPrivate(ctx context.Context) (func(), error) {
 			http.Error(w, "denied", 403)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, liveTVWorkerPath) {
+			a.receiveLiveTVWorker(w, r, peer)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/vela/v0/download/pd-") {
 			a.receiveVelaDownload(w, r, peer)
 			return
@@ -725,6 +729,10 @@ func (a *App) activateAutoPrivateRuntime(ctx context.Context, p *deploymentRunti
 		peer, err := guard.Request(r)
 		if err != nil {
 			http.Error(w, "denied", 403)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, liveTVWorkerPath) {
+			a.receiveLiveTVWorker(w, r, peer)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/vela/v0/download/pd-") {

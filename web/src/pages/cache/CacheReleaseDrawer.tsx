@@ -206,7 +206,7 @@ function ReleasePoster({ ratingKey, title }: { ratingKey?: number; title: string
     <Artwork
       src={detail?.poster}
       alt={title}
-      title={title}
+      title=""
       className="aspect-[2/3] w-16 shrink-0 rounded-lg border border-border shadow-xs"
     />
   );
@@ -469,7 +469,9 @@ export function CacheReleaseDrawer({
               {info ? (
                 <p className="text-xs text-fg-muted">{qualityLabel(info)}</p>
               ) : release.reason?.source && !isOpaqueId(release.reason.source) ? (
-                <p className="truncate text-xs text-fg-muted">{release.reason.source}</p>
+                <p className="text-xs text-fg-muted max-md:whitespace-normal max-md:break-all md:truncate">
+                  {release.reason.source}
+                </p>
               ) : null}
               {ratingKey ? (
                 <Link
@@ -546,12 +548,13 @@ export function CacheReleaseDrawer({
                 {release.Size > 0 ? ` / ${formatBytes(release.Size)}` : ""}
               </DetailRow>
               <DetailRow label={t("Cache key")}>
-                <span className="flex min-w-0 items-center gap-2">
+                <span className="flex min-w-0 items-start gap-2 md:items-center">
                   <code
-                    className="min-w-0 truncate rounded bg-bg-subtle px-2 py-1 font-mono text-xs text-fg-muted"
+                    className="min-w-0 rounded bg-bg-subtle px-2 py-1 font-mono text-xs text-fg-muted max-md:whitespace-normal max-md:break-all md:truncate"
                     title={release.ReleaseID}
                   >
-                    {compactKey(release.ReleaseID)}
+                    <span className="md:hidden">{release.ReleaseID}</span>
+                    <span className="hidden md:inline">{compactKey(release.ReleaseID)}</span>
                   </code>
                   <CopyButton value={release.ReleaseID} label={t("Copy cache key")} />
                 </span>
@@ -574,7 +577,7 @@ export function CacheReleaseDrawer({
               <DetailRow label={t("Storage")}>
                 {storageKind}
                 {snapshot?.directory ? (
-                  <span className="block truncate font-mono text-xs text-fg-muted">
+                  <span className="block font-mono text-xs text-fg-muted max-md:whitespace-normal max-md:break-all md:truncate">
                     {snapshot.directory}
                   </span>
                 ) : null}

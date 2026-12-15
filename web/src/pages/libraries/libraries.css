@@ -497,6 +497,11 @@
   .plugin-live-grid-square {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
   }
+  .library-catalog .catalog-query-compact .catalog-unified-search {
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: none;
+  }
   .catalog-query-unified .catalog-list-toolbar {
     flex-wrap: wrap;
     --library-toolbar-icon-width: 2.5rem;

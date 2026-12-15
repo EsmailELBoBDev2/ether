@@ -329,8 +329,8 @@ export default function Calendar() {
         </>
       }
     >
-      <div className="workspace-scroll-pane flex min-w-0 flex-1 lg:min-h-0">
-        <div className="workspace-scroll-pane app-scroll flex min-w-0 flex-1 flex-col lg:min-h-0 lg:overflow-y-auto">
+      <div className="workspace-scroll-pane flex min-w-0 flex-1 flex-col lg:min-h-0 lg:flex-row">
+        <div className="app-scroll flex w-full min-w-0 flex-1 flex-col lg:min-h-0 lg:overflow-y-auto">
           {!roomy && !emptyHousehold ? spotlight : null}
           <div className="z-20 flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-surface/95 px-3 py-2 backdrop-blur sm:px-5 lg:sticky lg:top-0">
             <div className="mr-auto flex min-w-0 items-center gap-1">
@@ -349,7 +349,7 @@ export default function Calendar() {
                 <ChevronRight size={16} />
               </Button>
               <h2
-                className="ml-1.5 truncate text-base font-semibold tracking-tight text-fg"
+                className="ml-1.5 text-base font-semibold tracking-tight text-fg max-md:whitespace-normal md:truncate"
                 aria-live="polite"
               >
                 {periodTitle(view, anchor, first)}

@@ -921,6 +921,7 @@ function LiveTVBody() {
     <div
       className={cn(
         "flex min-w-0 max-w-full flex-wrap items-center gap-2",
+        activeTab === "channels" && !error && "max-md:flex-1 max-md:flex-nowrap",
         (activeTab !== "channels" || Boolean(error)) && "ms-auto",
       )}
     >

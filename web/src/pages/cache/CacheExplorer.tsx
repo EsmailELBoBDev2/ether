@@ -267,7 +267,7 @@ export function CacheExplorer({
     <>
       <section
         aria-label={t("Cache explorer")}
-        className="flex min-h-0 flex-1 flex-col rounded-xl border border-border bg-surface lg:overflow-hidden"
+        className="flex flex-1 flex-col rounded-xl border border-border bg-surface lg:min-h-0 lg:overflow-hidden"
       >
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border p-4">
           <div className="relative min-w-0 basis-full flex-1 sm:basis-auto sm:min-w-48">
@@ -302,7 +302,7 @@ export function CacheExplorer({
             {tn(rows.length, "{count} item", "{count} items")}
           </span>
         </div>
-        <div className="app-scroll min-h-0 flex-1 lg:overflow-auto">
+        <div className="app-scroll flex-1 lg:min-h-0 lg:overflow-auto">
           {compact ? (
             pageRows.length ? (
               <div role="list" className="divide-y divide-border">
@@ -344,10 +344,16 @@ export function CacheExplorer({
                       }}
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-fg" title={name}>
+                        <p
+                          className="text-sm font-medium text-fg max-md:whitespace-normal max-md:break-words md:truncate"
+                          title={name}
+                        >
                           {name}
                         </p>
-                        <p className="mt-0.5 truncate text-xs text-fg-subtle" title={subtitle}>
+                        <p
+                          className="mt-0.5 text-xs text-fg-subtle max-md:whitespace-normal max-md:break-words md:truncate"
+                          title={subtitle}
+                        >
                           {subtitle}
                         </p>
                       </div>

@@ -81,7 +81,7 @@ export function Workspace({
             </div>
           ) : (
             (children ?? (
-              <div className="workspace-scroll-pane min-h-0 flex-1 lg:grid lg:grid-cols-3 lg:overflow-hidden">
+              <div className="workspace-scroll-pane app-scroll min-h-0 flex-1 lg:grid lg:grid-cols-3 lg:overflow-hidden">
                 <aside
                   className={cn(
                     "app-scroll flex flex-col border-b border-border bg-surface lg:col-span-1 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r",

@@ -544,7 +544,13 @@ function Overview({
   return (
     <>
       <div className="catalog-detail-hero">
-        <Artwork src={title.backdrop} alt="" icon={<span />} className="absolute inset-0" eager />
+        <Artwork
+          src={title.backdrop}
+          alt=""
+          icon={<span />}
+          className="absolute inset-0 max-md:hidden"
+          eager
+        />
         <div className="catalog-detail-scrim" />
         <div className="catalog-detail-heading">
           <Artwork

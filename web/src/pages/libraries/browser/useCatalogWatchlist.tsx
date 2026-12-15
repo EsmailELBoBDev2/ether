@@ -11,16 +11,39 @@ function WatchlistViewerPicker({
   targets,
   onChange,
   compact,
+  inline = false,
 }: {
   viewers: Awaited<ReturnType<typeof api.viewers>>;
   targets: number[];
   onChange: (ids: number[]) => void;
   compact: boolean;
+  inline?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const active = viewers.filter((v) => v.accessStatus !== "inactive");
   if (!active.length) return null;
   const hint = t("Plex watchlist changes stay in Ether. Plex sync may restore removed titles.");
+  const checkboxes = active.map((v) => (
+    <label key={v.id} className="flex items-center gap-2 max-md:min-h-10">
+      <input
+        type="checkbox"
+        checked={targets.includes(v.id)}
+        disabled={!targets.includes(v.id) && targets.length >= 10}
+        onChange={(e) =>
+          onChange(e.target.checked ? [...targets, v.id] : targets.filter((id) => id !== v.id))
+        }
+      />
+      <span className="min-w-0 break-words">{v.title || v.username}</span>
+    </label>
+  ));
+  if (inline) {
+    return (
+      <div className="space-y-1.5">
+        <div className="text-xs font-medium text-fg-muted">{t("Watchlist viewers")}</div>
+        <div className="grid max-h-48 gap-1 overflow-y-auto text-sm">{checkboxes}</div>
+      </div>
+    );
+  }
   return (
     <Popover
       open={open}
@@ -51,21 +74,7 @@ function WatchlistViewerPicker({
       }
     >
       <div className="grid max-h-72 min-w-48 max-w-[calc(100vw-2rem)] gap-2 overflow-y-auto p-3 text-sm">
-        {active.map((v) => (
-          <label key={v.id} className="flex items-center gap-2 max-md:min-h-10">
-            <input
-              type="checkbox"
-              checked={targets.includes(v.id)}
-              disabled={!targets.includes(v.id) && targets.length >= 10}
-              onChange={(e) =>
-                onChange(
-                  e.target.checked ? [...targets, v.id] : targets.filter((id) => id !== v.id),
-                )
-              }
-            />
-            {v.title || v.username}
-          </label>
-        ))}
+        {checkboxes}
         {compact && <p className="max-w-64 text-xs text-fg-muted">{hint}</p>}
       </div>
     </Popover>
@@ -124,12 +133,13 @@ export function useCatalogWatchlist(keys: string[]) {
       setWriting(false);
     }
   };
-  const watchlistPicker = (compact = false) => (
+  const watchlistPicker = (compact = false, inline = false) => (
     <WatchlistViewerPicker
       viewers={viewers.data ?? []}
       targets={targets}
       onChange={setChosen}
       compact={compact}
+      inline={inline}
     />
   );
   const watchButton = (key: string) => (

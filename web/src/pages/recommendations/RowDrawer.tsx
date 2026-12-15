@@ -1867,6 +1867,7 @@ function AudienceSection({
         <Segmented
           ariaLabel={t("Who sees it")}
           size="sm"
+          className="max-md:w-full max-md:[&>button]:flex-1"
           value={audience}
           onChange={(m) =>
             set({

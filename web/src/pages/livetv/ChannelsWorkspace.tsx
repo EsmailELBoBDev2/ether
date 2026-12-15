@@ -171,6 +171,7 @@ export function ChannelsWorkspace({
   const { locale } = useLocale();
   const compactGroups = useMediaQuery("(max-width: 1023px)");
   const isCompactScroll = useMediaQuery("(max-width: 1023px), (max-height: 512px)");
+  const isPhone = useMediaQuery("(max-width: 767px)");
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersTrigger = useRef<HTMLButtonElement>(null);
@@ -1121,8 +1122,12 @@ export function ChannelsWorkspace({
   }, [scope, ownerGroups, sourceNameById, locale]);
 
   const totalChannels = all.length;
-  const startRow = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 8);
-  const endRow = Math.min(rows.length, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + 12);
+  const rowHeight = isPhone ? 96 : ROW_HEIGHT;
+  const variablePhoneRows = isPhone && rows.length <= 250 && !drag?.activated;
+  const startRow = variablePhoneRows ? 0 : Math.max(0, Math.floor(scrollTop / rowHeight) - 8);
+  const endRow = variablePhoneRows
+    ? rows.length
+    : Math.min(rows.length, Math.ceil((scrollTop + viewportHeight) / rowHeight) + 12);
   const visibleRows = rows.slice(startRow, endRow);
 
   const renderCount = (stat: ScopeCount) =>
@@ -1609,7 +1614,7 @@ export function ChannelsWorkspace({
             aria-label={t("Channel groups")}
             aria-expanded={groupsOpen}
             onClick={() => setGroupsOpen(true)}
-            className="inline-flex h-8 max-w-[13rem] items-center gap-1.5 rounded-lg border border-border bg-bg px-2.5 text-sm font-semibold text-fg transition-colors hover:bg-surface-hover"
+            className="inline-flex h-8 max-w-[13rem] items-center gap-1.5 rounded-lg border border-border bg-bg px-2.5 text-sm font-semibold text-fg transition-colors hover:bg-surface-hover max-md:max-w-[9.5rem]"
           >
             <span className="min-w-0 truncate">{scopeTitle}</span>
             <ChevronDown size={14} className="shrink-0 text-fg-subtle" aria-hidden />
@@ -1727,63 +1732,82 @@ export function ChannelsWorkspace({
                   menuClassName="w-48"
                 />
               </div>
+              <div className="space-y-1 md:hidden">
+                <div className="text-xs font-medium text-fg-muted">{t("Sort channels")}</div>
+                <ToolbarPicker
+                  ariaLabel={t("Sort channels")}
+                  value={sort}
+                  onChange={onSortChange}
+                  options={[
+                    { value: "number", label: t("Channel #") },
+                    { value: "name", label: t("Channel Name") },
+                    { value: "id", label: t("Channel ID") },
+                    { value: "source", label: t("Source") },
+                  ]}
+                  menuClassName="w-40"
+                />
+              </div>
             </div>
           </Popover>
-          <ToolbarPicker
-            ariaLabel={t("Sort channels")}
-            value={sort}
-            onChange={onSortChange}
-            options={[
-              { value: "number", label: t("Channel #") },
-              { value: "name", label: t("Channel Name") },
-              { value: "id", label: t("Channel ID") },
-              { value: "source", label: t("Source") },
-            ]}
-            menuClassName="w-40"
-          />
+          <div className="hidden md:block">
+            <ToolbarPicker
+              ariaLabel={t("Sort channels")}
+              value={sort}
+              onChange={onSortChange}
+              options={[
+                { value: "number", label: t("Channel #") },
+                { value: "name", label: t("Channel Name") },
+                { value: "id", label: t("Channel ID") },
+                { value: "source", label: t("Source") },
+              ]}
+              menuClassName="w-40"
+            />
+          </div>
         </div>
-        {toolbarActions}
-        {activeOwnerGroup ? (
-          <ActionMenu
-            variant="outline"
-            className="size-8 shrink-0"
-            scrollable
-            items={[
-              ...(onOpenSettings
-                ? [
-                    {
-                      key: "settings",
-                      label: t("Settings"),
-                      icon: Settings,
-                      onSelect: onOpenSettings,
-                    },
-                  ]
-                : []),
-              {
-                key: "edit-group",
-                label: t("Edit group"),
-                icon: Pencil,
-                onSelect: () => setGroupDrawer({ open: true, group: activeOwnerGroup }),
-              },
-            ]}
-          />
-        ) : onOpenSettings ? (
-          <Tooltip
-            content={t("Settings")}
-            className="top-full right-0 bottom-auto left-auto mt-2 mb-0 translate-x-0"
-          >
-            <Button
+        <div className="flex min-w-0 basis-full items-center gap-2 md:contents">
+          {toolbarActions}
+          {activeOwnerGroup ? (
+            <ActionMenu
               variant="outline"
-              size="icon"
               className="size-8 shrink-0"
-              aria-label={t("Settings")}
-              aria-haspopup="dialog"
-              onClick={onOpenSettings}
+              scrollable
+              items={[
+                ...(onOpenSettings
+                  ? [
+                      {
+                        key: "settings",
+                        label: t("Settings"),
+                        icon: Settings,
+                        onSelect: onOpenSettings,
+                      },
+                    ]
+                  : []),
+                {
+                  key: "edit-group",
+                  label: t("Edit group"),
+                  icon: Pencil,
+                  onSelect: () => setGroupDrawer({ open: true, group: activeOwnerGroup }),
+                },
+              ]}
+            />
+          ) : onOpenSettings ? (
+            <Tooltip
+              content={t("Settings")}
+              className="top-full right-0 bottom-auto left-auto mt-2 mb-0 translate-x-0"
             >
-              <Settings size={16} aria-hidden />
-            </Button>
-          </Tooltip>
-        ) : null}
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-8 shrink-0"
+                aria-label={t("Settings")}
+                aria-haspopup="dialog"
+                onClick={onOpenSettings}
+              >
+                <Settings size={16} aria-hidden />
+              </Button>
+            </Tooltip>
+          ) : null}
+        </div>
       </div>
 
       {/* Main workspace split: Left group tree + Right virtualised channel list */}
@@ -1882,14 +1906,24 @@ export function ChannelsWorkspace({
                 <p className="text-xs text-fg-muted">{t("No channels match.")}</p>
               </div>
             ) : (
-              <div style={{ height: rows.length * ROW_HEIGHT, position: "relative" }}>
+              <div
+                style={
+                  variablePhoneRows
+                    ? undefined
+                    : { height: rows.length * rowHeight, position: "relative" }
+                }
+              >
                 <div
-                  style={{
-                    position: "absolute",
-                    top: startRow * ROW_HEIGHT,
-                    left: 0,
-                    right: 0,
-                  }}
+                  style={
+                    variablePhoneRows
+                      ? undefined
+                      : {
+                          position: "absolute",
+                          top: startRow * rowHeight,
+                          left: 0,
+                          right: 0,
+                        }
+                  }
                 >
                   {visibleRows.map((c, offsetIdx) => {
                     const rowIndex = startRow + offsetIdx;
@@ -1900,6 +1934,7 @@ export function ChannelsWorkspace({
                         key={c.id}
                         channel={c}
                         rowIndex={rowIndex}
+                        rowHeight={variablePhoneRows ? undefined : rowHeight}
                         memberGroups={memberGroups}
                         selectedApp={selectedApp}
                         checked={checked.has(c.id)}
@@ -2105,6 +2140,7 @@ export function ChannelsWorkspace({
 const ChannelListRow = memo(function ChannelListRow({
   channel: c,
   rowIndex,
+  rowHeight,
   memberGroups,
   selectedApp,
   checked,
@@ -2127,6 +2163,7 @@ const ChannelListRow = memo(function ChannelListRow({
 }: {
   channel: ChannelSummary;
   rowIndex: number;
+  rowHeight?: number;
   memberGroups?: readonly OwnerGroup[];
   selectedApp: "all" | LiveApp;
   checked: boolean;
@@ -2167,11 +2204,11 @@ const ChannelListRow = memo(function ChannelListRow({
 
   return (
     <div
-      style={{ height: ROW_HEIGHT }}
+      style={rowHeight ? { height: rowHeight } : undefined}
       data-channel-row={c.id}
       onKeyDown={(e) => onRowKeyDown(c, rowIndex, e)}
       className={cn(
-        "group flex items-center gap-2.5 border-b border-border px-3 transition-colors",
+        "group flex items-center gap-2.5 border-b border-border px-3 transition-colors max-md:min-h-14 max-md:gap-2 max-md:py-2",
         isDraggingSource
           ? "border-dashed bg-bg-subtle/60 opacity-45"
           : previewChange
@@ -2202,7 +2239,7 @@ const ChannelListRow = memo(function ChannelListRow({
           onPointerDown={(e) => onStartPointerDrag(c.id, rowIndex, e)}
           onKeyDown={(e) => onHandleKeyDown(c, rowIndex, e)}
           className={cn(
-            "inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            "hidden size-7 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:inline-flex",
             canDragReorder
               ? "touch-none select-none cursor-grab text-fg-subtle hover:bg-surface-hover hover:text-fg active:cursor-grabbing"
               : "cursor-not-allowed text-fg-subtle/35",
@@ -2242,26 +2279,31 @@ const ChannelListRow = memo(function ChannelListRow({
             </span>
           </span>
         ) : (
-          <span className="w-11 shrink-0 truncate text-xs tabular-nums text-fg-muted">
+          <span className="w-11 shrink-0 truncate text-xs tabular-nums text-fg-muted max-md:w-auto max-md:min-w-6">
             {c.number}
           </span>
         )}
         <ChannelLogo name={c.name} logo={c.logo} seed={c.id} channelId={c.id} size={34} />
         <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-2">
-            <span className="truncate text-sm font-medium text-fg">{c.name}</span>
+          <span className="flex items-center gap-2 max-md:flex-wrap max-md:gap-y-1">
+            <span className="text-sm font-medium text-fg max-md:whitespace-normal max-md:break-words md:truncate">
+              {c.name}
+            </span>
             {!c.enabled ? <Badge>{t("Off air")}</Badge> : null}
             {c.enabled && c.health === "unavailable" ? (
               <Badge variant="secondary">{t("Unavailable")}</Badge>
             ) : null}
           </span>
-          <span className="flex items-center gap-2 text-xs text-fg-muted">
+          <span className="flex items-center gap-x-2 gap-y-1 text-xs text-fg-muted max-md:mt-0.5 max-md:flex-wrap">
             {archiveDays > 0 ? (
-              <Badge id={`archive-days-${c.id}`} className="shrink-0 whitespace-nowrap">
+              <Badge
+                id={`archive-days-${c.id}`}
+                className="shrink-0 whitespace-nowrap max-md:order-2"
+              >
                 {tn(archiveDays, "Catch-up: {count} day", "Catch-up: {count} days")}
               </Badge>
             ) : null}
-            <span className="truncate">
+            <span className="max-md:order-1 max-md:min-w-0 max-md:whitespace-normal max-md:break-words md:truncate">
               {providerLabel}
               {providerLabel && ownerGroupNames ? " · " : ""}
               {ownerGroupNames ? <span className="text-fg">{ownerGroupNames}</span> : null}

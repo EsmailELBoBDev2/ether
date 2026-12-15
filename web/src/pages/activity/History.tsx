@@ -243,8 +243,12 @@ export function PlayHistory({
                         imgClassName="p-1"
                       />
                       <div className="min-w-0">
-                        <p className="truncate font-medium text-fg">{channel}</p>
-                        <p className="truncate text-xs text-fg-muted">{sub}</p>
+                        <p className="font-medium text-fg max-md:whitespace-normal max-md:break-words md:truncate">
+                          {channel}
+                        </p>
+                        <p className="text-xs text-fg-muted max-md:whitespace-normal max-md:break-words md:truncate">
+                          {sub}
+                        </p>
                         {p.liveSourceName && (
                           <LiveProvider
                             provider={{

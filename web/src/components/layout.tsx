@@ -95,7 +95,7 @@ export function PageBand({
 /** The primary tab row, shared by scrolling pages and fixed workspaces. */
 export function PageTabBar({
   actions,
-  overflow = false,
+  overflow = true,
   scrollRoot,
   onSelect,
   ...props

@@ -73,4 +73,11 @@
   .describe-collection-chat .rounded-2xl:has(> textarea) > :first-child:not(textarea) {
     flex: 1 0 100%;
   }
+
+  .describe-collection-chat .rounded-2xl:has(> textarea) > textarea {
+    height: auto;
+    min-height: 4rem;
+    line-height: 1.35;
+    resize: none;
+  }
 }

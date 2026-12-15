@@ -35,7 +35,7 @@ import { t } from "../../i18n";
 import { useLocale } from "../../i18n/react";
 import { errorMessage } from "../../lib/api";
 import { flowsApi } from "../../lib/flowsApi";
-import { useAsync } from "../../lib/hooks";
+import { useAsync, useMediaQuery } from "../../lib/hooks";
 import { DescribeFlowDialog } from "./DescribeFlowDialog";
 import { NodeInspector } from "./NodeInspector";
 import { initialActionParams, pruneUnknownParams, validationFromError } from "./params";
@@ -482,6 +482,9 @@ export function FlowEditorDrawer({
     };
   }, [graph, toGraphCoords, touch, view.k]);
 
+  const isPhone = useMediaQuery("(max-width: 767px)");
+  const initialFitDone = useRef(false);
+
   const fitView = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas || graph.nodes.length === 0) return;
@@ -493,31 +496,51 @@ export function FlowEditorDrawer({
     const minY = Math.min(...ys);
     const maxX = Math.max(...xs) + NODE_W;
     const maxY = Math.max(...ys) + 160;
-    const k = Math.max(
-      0.35,
-      Math.min(1.15, Math.min(rect.width / (maxX - minX + 80), rect.height / (maxY - minY + 80))),
-    );
-    setView({ k, x: 40 - minX * k, y: 40 - minY * k });
+    const pad = rect.width < 640 ? 16 : 40;
+    const contentW = Math.max(1, maxX - minX);
+    const contentH = Math.max(1, maxY - minY);
+    const availW = Math.max(1, rect.width - pad * 2);
+    const availH = Math.max(1, rect.height - pad * 2);
+    const k = Math.max(0.15, Math.min(1.15, Math.min(availW / contentW, availH / contentH)));
+    const x = pad + (availW - contentW * k) / 2 - minX * k;
+    const y =
+      rect.width < 640 ? pad - minY * k : pad + Math.max(0, (availH - contentH * k) / 2) - minY * k;
+    setView({ k, x, y });
   }, [graph.nodes]);
 
   const canRenderCanvas = ready && Boolean(catalogue) && !(loaded.error && flowId);
 
   useEffect(() => {
-    if (canRenderCanvas && graph.nodes.length > 0) {
-      const id = requestAnimationFrame(fitView);
+    initialFitDone.current = false;
+  }, [flowId]);
+
+  useEffect(() => {
+    if (canRenderCanvas && graph.nodes.length > 0 && !initialFitDone.current) {
+      const id = requestAnimationFrame(() => {
+        fitView();
+        if (canvasRef.current && canvasRef.current.getBoundingClientRect().width > 0) {
+          initialFitDone.current = true;
+        }
+      });
       return () => cancelAnimationFrame(id);
     }
     // Only on first ready canvas render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canRenderCanvas]);
+  }, [canRenderCanvas, graph.nodes.length]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canRenderCanvas || !canvas || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measureAnchors());
+    const ro = new ResizeObserver(() => {
+      measureAnchors();
+      if (!initialFitDone.current && graph.nodes.length > 0 && canvas.clientWidth > 0) {
+        fitView();
+        initialFitDone.current = true;
+      }
+    });
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [canRenderCanvas, measureAnchors]);
+  }, [canRenderCanvas, fitView, graph.nodes.length, measureAnchors]);
 
   const showSaveProblems = useCallback((graph: Graph, result: ValidationResult) => {
     setChecks({ graph, result });
@@ -709,6 +732,62 @@ export function FlowEditorDrawer({
     return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
   };
 
+  const editorActions = (
+    <ResponsiveActions
+      breakpoint="md"
+      secondary={
+        <>
+          <Button variant="outline" size="sm" onClick={() => setDescribeOpen(true)}>
+            <Sparkles size={14} /> {t("Describe it")}
+          </Button>
+          {hasManual && savedId ? (
+            <Button variant="outline" size="sm" onClick={() => void runNow()}>
+              <Play size={14} /> {t("Run now")}
+            </Button>
+          ) : null}
+          <Button variant="outline" size="sm" onClick={() => setTestOpen(true)}>
+            <FlaskConical size={14} /> {t("Test run")}
+          </Button>
+        </>
+      }
+      menuItems={
+        [
+          {
+            key: "describe",
+            label: t("Describe it"),
+            icon: Sparkles,
+            onSelect: () => setDescribeOpen(true),
+          },
+          ...(hasManual && savedId
+            ? [
+                {
+                  key: "run",
+                  label: t("Run now"),
+                  icon: Play,
+                  onSelect: () => void runNow(),
+                },
+              ]
+            : []),
+          {
+            key: "test",
+            label: t("Test run"),
+            icon: FlaskConical,
+            onSelect: () => setTestOpen(true),
+          },
+        ] satisfies ContextMenuEntry[]
+      }
+      primary={
+        <Button
+          size="sm"
+          disabled={saving || (!dirty && Boolean(savedId))}
+          onClick={() => void save()}
+        >
+          <Save size={14} /> {saving ? t("Saving…") : savedId ? t("Save") : t("Save flow")}
+        </Button>
+      }
+    />
+  );
+
   return (
     <Drawer
       open
@@ -718,6 +797,11 @@ export function FlowEditorDrawer({
       size="2xl"
       panelClassName="flow-editor-drawer"
       headerActions={dirty ? <Badge variant="warning">{t("Unsaved changes")}</Badge> : undefined}
+      footer={
+        isPhone && canRenderCanvas ? (
+          <div className="flex w-full items-center justify-end gap-2">{editorActions}</div>
+        ) : undefined
+      }
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
     >
       {loaded.error && flowId ? (
@@ -743,7 +827,7 @@ export function FlowEditorDrawer({
                 const name = e.target.value;
                 editDraft(() => ({ name }));
               }}
-              className="h-9 w-64 max-w-[50vw] border-transparent bg-transparent text-base font-semibold shadow-none hover:border-border focus:border-border max-md:w-auto max-md:min-w-0 max-md:max-w-none max-md:flex-1"
+              className="h-9 w-64 max-w-[50vw] border-transparent bg-transparent text-base font-semibold shadow-none hover:border-border focus:border-border max-md:w-full max-md:min-w-0 max-md:max-w-none max-md:basis-full max-md:border-border"
             />
             <label className="flex items-center gap-2 text-sm text-fg-muted">
               <Switch
@@ -778,62 +862,9 @@ export function FlowEditorDrawer({
                     ? t("Ready · {count} heads-up", { count: warningCount })
                     : t("Ready to run")}
             </button>
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              <ResponsiveActions
-                breakpoint="md"
-                secondary={
-                  <>
-                    <Button variant="outline" size="sm" onClick={() => setDescribeOpen(true)}>
-                      <Sparkles size={14} /> {t("Describe it")}
-                    </Button>
-                    {hasManual && savedId ? (
-                      <Button variant="outline" size="sm" onClick={() => void runNow()}>
-                        <Play size={14} /> {t("Run now")}
-                      </Button>
-                    ) : null}
-                    <Button variant="outline" size="sm" onClick={() => setTestOpen(true)}>
-                      <FlaskConical size={14} /> {t("Test run")}
-                    </Button>
-                  </>
-                }
-                menuItems={
-                  [
-                    {
-                      key: "describe",
-                      label: t("Describe it"),
-                      icon: Sparkles,
-                      onSelect: () => setDescribeOpen(true),
-                    },
-                    ...(hasManual && savedId
-                      ? [
-                          {
-                            key: "run",
-                            label: t("Run now"),
-                            icon: Play,
-                            onSelect: () => void runNow(),
-                          },
-                        ]
-                      : []),
-                    {
-                      key: "test",
-                      label: t("Test run"),
-                      icon: FlaskConical,
-                      onSelect: () => setTestOpen(true),
-                    },
-                  ] satisfies ContextMenuEntry[]
-                }
-                primary={
-                  <Button
-                    size="sm"
-                    disabled={saving || (!dirty && Boolean(savedId))}
-                    onClick={() => void save()}
-                  >
-                    <Save size={14} />{" "}
-                    {saving ? t("Saving…") : savedId ? t("Save") : t("Save flow")}
-                  </Button>
-                }
-              />
-            </div>
+            {!isPhone ? (
+              <div className="ml-auto flex flex-wrap items-center gap-2">{editorActions}</div>
+            ) : null}
           </div>
 
           <div className="relative flex min-h-0 flex-1 overflow-hidden bg-surface">

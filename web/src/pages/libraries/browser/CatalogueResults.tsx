@@ -457,45 +457,47 @@ export function CatalogueResults({
         </>
       ) : null}
       {list && (
-        <Popover
-          open={columnsOpen}
-          onOpenChange={setColumnsOpen}
-          align="end"
-          trigger={
-            menu ? (
-              <CatalogToolbarTooltip label={t("Columns")} className="catalog-narrow-tooltip">
-                {columnsButton}
-              </CatalogToolbarTooltip>
-            ) : (
-              columnsButton
-            )
-          }
-        >
-          <div className="grid gap-2 p-3 text-sm">
-            {LIST_COLUMNS.map((column) => (
-              <label key={column} className="flex items-center gap-2">
-                <Checkbox
-                  checked={columns.includes(column)}
-                  autoFocus={column === LIST_COLUMNS[0]}
-                  onChange={() =>
-                    setColumns((prev) =>
-                      prev.includes(column)
-                        ? prev.filter((v) => v !== column)
-                        : LIST_COLUMNS.filter((c) => c === column || prev.includes(c)),
-                    )
-                  }
-                />
-                {column === "year"
-                  ? t("Year")
-                  : column === "rating"
-                    ? t("Rating")
-                    : column === "runtime"
-                      ? t("Runtime")
-                      : t("Genres")}
-              </label>
-            ))}
-          </div>
-        </Popover>
+        <div className="hidden md:contents">
+          <Popover
+            open={columnsOpen}
+            onOpenChange={setColumnsOpen}
+            align="end"
+            trigger={
+              menu ? (
+                <CatalogToolbarTooltip label={t("Columns")} className="catalog-narrow-tooltip">
+                  {columnsButton}
+                </CatalogToolbarTooltip>
+              ) : (
+                columnsButton
+              )
+            }
+          >
+            <div className="grid gap-2 p-3 text-sm">
+              {LIST_COLUMNS.map((column) => (
+                <label key={column} className="flex items-center gap-2">
+                  <Checkbox
+                    checked={columns.includes(column)}
+                    autoFocus={column === LIST_COLUMNS[0]}
+                    onChange={() =>
+                      setColumns((prev) =>
+                        prev.includes(column)
+                          ? prev.filter((v) => v !== column)
+                          : LIST_COLUMNS.filter((c) => c === column || prev.includes(c)),
+                      )
+                    }
+                  />
+                  {column === "year"
+                    ? t("Year")
+                    : column === "rating"
+                      ? t("Rating")
+                      : column === "runtime"
+                        ? t("Runtime")
+                        : t("Genres")}
+                </label>
+              ))}
+            </div>
+          </Popover>
+        </div>
       )}
     </div>
   );

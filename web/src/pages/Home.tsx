@@ -358,7 +358,7 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
         if ((e.target as Element | null)?.closest?.("button, a")) return;
         onOpen();
       }}
-      className="relative min-h-40 cursor-pointer overflow-hidden rounded-lg border border-border transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60 sm:h-40"
+      className="relative min-h-40 cursor-pointer overflow-hidden rounded-lg border border-border transition hover:border-primary/40 has-[button[data-stream-open]:focus-visible]:ring-2 has-[button[data-stream-open]:focus-visible]:ring-ring/60 md:h-40"
     >
       <Artwork src={title?.backdrop} alt="" title="" className="absolute inset-0" icon={<span />} />
       <div className="scrim-left absolute inset-0" />
@@ -371,20 +371,22 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
         />
         <div className="min-w-0 flex-1 space-y-1 text-on-scrim">
           <div>
-            <p className="truncate font-semibold">
+            <p className="font-semibold md:truncate">
               <button
                 type="button"
                 data-stream-open
                 onClick={onOpen}
-                className="block max-w-full cursor-pointer truncate text-left hover:underline focus-visible:outline-none"
+                className="block max-w-full cursor-pointer text-left hover:underline focus-visible:outline-none max-md:whitespace-normal max-md:break-words md:truncate"
               >
                 {displayTitle}
               </button>
             </p>
             {channel && channel !== displayTitle ? (
-              <p className="truncate text-sm opacity-80">{channel}</p>
+              <p className="text-sm opacity-80 max-md:whitespace-normal max-md:break-words md:truncate">
+                {channel}
+              </p>
             ) : null}
-            <p className="truncate text-sm opacity-80">
+            <p className="text-sm opacity-80 max-md:whitespace-normal max-md:break-words md:truncate">
               {s.user} · {s.device}
               {s.product && s.product !== s.device ? ` (${s.product})` : ""}
             </p>
@@ -393,7 +395,7 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             role="group"
             aria-label={t("Playback")}
             tabIndex={0}
-            className="flex gap-1 overflow-x-auto whitespace-nowrap rounded-sm [scrollbar-width:none] focus-visible:outline-1 [&>*]:shrink-0 [&>*]:px-2"
+            className="flex gap-1 rounded-sm focus-visible:outline-1 max-md:flex-wrap max-md:overflow-visible max-md:whitespace-normal md:overflow-x-auto md:whitespace-nowrap md:[scrollbar-width:none] [&>*]:shrink-0 [&>*]:px-2"
           >
             {isPausedSession(s) ? <Badge variant="warning">{t("Paused")}</Badge> : null}
             <Badge
@@ -424,11 +426,13 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             {s.speedBps ? <Badge variant="secondary">{formatRate(s.speedBps)}</Badge> : null}
           </div>
           <div
-            className="max-w-md [&_span]:truncate"
+            className="max-w-md md:[&_span]:truncate"
             title={progressLabel ? `${playbackLabel} · ${progressLabel}` : playbackLabel}
           >
             {s.isLive || s.progress === null ? (
-              <p className="truncate text-xs opacity-80">{playbackLabel}</p>
+              <p className="text-xs opacity-80 max-md:whitespace-normal max-md:break-words md:truncate">
+                {playbackLabel}
+              </p>
             ) : (
               <Meter
                 onScrim
@@ -440,7 +444,10 @@ function SessionCard({ s, node, onOpen }: { s: NowPlaying; node?: string; onOpen
             )}
           </div>
           {s.release ? (
-            <p className="truncate font-mono text-[11px] opacity-70" title={s.release}>
+            <p
+              className="font-mono text-[11px] opacity-70 max-md:whitespace-normal max-md:break-all md:truncate"
+              title={s.release}
+            >
               {s.release}
             </p>
           ) : null}

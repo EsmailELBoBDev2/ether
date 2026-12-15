@@ -639,7 +639,7 @@ function CachePage() {
         />
       }
     >
-      <div className="@container flex min-h-0 flex-1 flex-col">
+      <div className="workspace-scroll-pane @container flex flex-1 flex-col lg:min-h-0">
         <SettingsViewBar />
         <main
           aria-label={
@@ -656,7 +656,7 @@ function CachePage() {
                       : t("Cache preloading")
           }
           className={cn(
-            "app-scroll flex min-h-0 flex-1 flex-col",
+            "app-scroll flex flex-1 flex-col lg:min-h-0",
             tab === "explorer" || tab === "library"
               ? "lg:overflow-hidden"
               : tab === "overview"
@@ -704,7 +704,7 @@ function CachePage() {
               />
             </div>
           ) : tab === "explorer" ? (
-            <div className={cn(pageGutters, "flex min-h-0 flex-1 flex-col py-4 sm:py-6")}>
+            <div className={cn(pageGutters, "flex flex-1 flex-col py-4 sm:py-6 lg:min-h-0")}>
               <CacheExplorer
                 snapshot={snap ? { ...snap, policy: snap.policy ?? saved } : undefined}
                 policyName={activePolicyName}
@@ -718,7 +718,7 @@ function CachePage() {
               />
             </div>
           ) : tab === "library" ? (
-            <div className={cn(pageGutters, "flex min-h-0 flex-1 flex-col py-4 sm:py-6")}>
+            <div className={cn(pageGutters, "flex flex-1 flex-col py-4 sm:py-6 lg:min-h-0")}>
               <CacheLibrary />
             </div>
           ) : tab === "artwork" ? (

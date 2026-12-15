@@ -296,7 +296,7 @@ export function Segmented<T extends string>({
       role="radiogroup"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex flex-wrap gap-0.5 rounded-lg border border-border bg-bg-subtle p-0.5",
+        "inline-flex max-w-full flex-wrap gap-0.5 rounded-lg border border-border bg-bg-subtle p-0.5",
         className,
       )}
     >
@@ -330,7 +330,7 @@ export function Segmented<T extends string>({
               }
             }}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40",
+              "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 max-md:h-auto max-md:min-h-9 max-md:py-1.5 max-md:whitespace-normal max-md:text-center",
               size === "sm" ? "h-7 px-2.5 text-xs" : "h-8 px-3 text-sm",
               on ? "bg-surface text-fg shadow-sm" : "text-fg-muted hover:text-fg",
             )}

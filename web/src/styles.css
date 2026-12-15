@@ -185,6 +185,7 @@ body {
   .workspace-scroll-root > .app-scroll:not([data-keep-inner-scroll]) {
     flex: 1 0 auto;
     overflow: visible;
+    scrollbar-gutter: auto;
   }
 
   .panel-head {
@@ -238,6 +239,19 @@ body {
   .ether-drawer-panel > header > div:first-child {
     flex: 1 1 0%;
     min-width: 0;
+  }
+
+  .ether-drawer-panel > header h2 {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  [data-drawer-layer] .rounded-2xl:has(> textarea) > textarea {
+    height: auto;
+    min-height: 4rem;
+    line-height: 1.35;
   }
 
   .ether-drawer-panel > header button,

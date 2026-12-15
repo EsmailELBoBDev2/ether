@@ -138,11 +138,11 @@ function Tile({
         </span>
       </span>
       <span className="block px-2.5 pt-2">
-        <span className="line-clamp-2 text-[13px] font-semibold leading-snug text-fg">
+        <span className="text-[13px] font-semibold leading-snug text-fg max-md:break-words md:line-clamp-2">
           {entry.title}
         </span>
         {entry.kind === "episode" && entry.episodeTitle ? (
-          <span className="block text-[11px] text-fg-muted max-md:line-clamp-2 max-md:whitespace-normal md:truncate">
+          <span className="block text-[11px] text-fg-muted max-md:whitespace-normal max-md:break-words md:truncate">
             {entry.episodeTitle}
           </span>
         ) : null}
@@ -150,7 +150,9 @@ function Tile({
       <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 pb-2 pt-1.5">
         <span className="flex min-w-0 max-w-full items-center gap-1.5 text-[11px] font-medium text-fg-muted">
           <span className={cn("size-2 shrink-0 rounded-full", meta.dot)} aria-hidden />
-          <span className="truncate">{meta.label}</span>
+          <span className="max-md:whitespace-normal max-md:break-words md:truncate">
+            {meta.label}
+          </span>
         </span>
         <ViewerStack entry={entry} viewers={viewers} size={18} max={3} className="shrink-0" />
       </span>

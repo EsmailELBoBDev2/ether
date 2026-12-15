@@ -4597,7 +4597,6 @@ func probedAudioAcceptableFor(info core.MediaInfo, wanted []string, original boo
 	if info.Estimated || info.StreamListIncomplete || len(wanted) == 0 {
 		return true
 	}
-	wanted, original := m.wantedAudioLanguages(s, profile)
 	if original {
 		langs := releasepolicy.ProbedAudioLanguages(info.Streams)
 		return len(langs) == 0 || slices.ContainsFunc(langs, func(lang string) bool {

@@ -1019,24 +1019,28 @@ func TestListPageSearchTrigramPlans(t *testing.T) {
 		if sp.singleShot || sp.useFTS {
 			t.Fatalf("short q=%q unexpectedly selected singleShot/FTS: %+v", shortQ, sp)
 		}
-		srcSQL, srcArgs, err := lib.buildSourceBucketQuery(ctx, "idx-a", "", ListQuery{
-			Q:     shortQ,
-			Sort:  SortSource,
-			Desc:  false,
-			Limit: 50,
-		}, 51)
-		if err != nil {
-			t.Fatalf("buildSourceBucketQuery(q=%q): %v", shortQ, err)
-		}
-		srcPlan := explainListPlan(t, ctx, db, srcSQL, srcArgs...)
-		if isPG {
-			if strings.Contains(srcPlan, vaultNameTrgmIndex) {
-				t.Fatalf("short q=%q sort=source unexpectedly used %s:\n%s", shortQ, vaultNameTrgmIndex, srcPlan)
+		for _, desc := range []bool{false, true} {
+			for _, afterKey := range []Key{"", "0000000000000000000000000000000000000000000000000000000000000800"} {
+				srcSQL, srcArgs, err := lib.buildSourceBucketQuery(ctx, "idx-a", afterKey, ListQuery{
+					Q:     shortQ,
+					Sort:  SortSource,
+					Desc:  desc,
+					Limit: 50,
+				}, 51)
+				if err != nil {
+					t.Fatalf("buildSourceBucketQuery(q=%q, desc=%v, cursor=%v): %v", shortQ, desc, afterKey != "", err)
+				}
+				srcPlan := explainListPlan(t, ctx, db, srcSQL, srcArgs...)
+				if isPG {
+					if strings.Contains(srcPlan, vaultNameTrgmIndex) {
+						t.Fatalf("short q=%q sort=source desc=%v cursor=%v unexpectedly used %s:\n%s", shortQ, desc, afterKey != "", vaultNameTrgmIndex, srcPlan)
+					}
+				} else if strings.Contains(srcPlan, "vault_releases_fts") || strings.Contains(srcPlan, "VIRTUAL TABLE") {
+					t.Fatalf("short q=%q sort=source desc=%v cursor=%v unexpectedly used FTS5: %s", shortQ, desc, afterKey != "", srcPlan)
+				}
+				assertListPlan(t, isPG, fmt.Sprintf("short q=%q sort=source desc=%v cursor=%v", shortQ, desc, afterKey != ""), srcPlan, "vault_list_source", true)
 			}
-		} else if strings.Contains(srcPlan, "vault_releases_fts") || strings.Contains(srcPlan, "VIRTUAL TABLE") {
-			t.Fatalf("short q=%q sort=source unexpectedly used FTS5: %s", shortQ, srcPlan)
 		}
-		assertListPlan(t, isPG, fmt.Sprintf("short q=%q sort=source", shortQ), srcPlan, "vault_list_source", true)
 	}
 
 	// 2b. Selectivity thresholds & cache upgrades:

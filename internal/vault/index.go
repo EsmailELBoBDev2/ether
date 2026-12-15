@@ -551,8 +551,9 @@ func (v *library) searchTermSelectiveWithGen(ctx context.Context, probeTerm stri
 // On PostgreSQL, the pattern is fully escaped (default ESCAPE '\') and pg_trgm
 // indexes literal '%' and '_' characters, so any folded query of 3+ runes uses
 // plain name_sort LIKE (binding to vault_list_name_trgm when selective). Queries
-// shorter than 3 runes use (name_sort || ”) LIKE ? so PostgreSQL cannot
-// full-scan the GIN index and walks the sort/source B-tree index instead.
+// shorter than 3 runes use strpos(name_sort, ?) > 0 so PostgreSQL cannot
+// full-scan the GIN index (and avoids LIKE's low selectivity underestimate)
+// and walks the sort/source B-tree index instead.
 func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, error) {
 	if q == "" {
 		return searchPlan{fromSQL: "vault_releases"}, nil
@@ -578,8 +579,8 @@ func (v *library) resolveSearchPlan(ctx context.Context, q string) (searchPlan, 
 	if utf8.RuneCountInString(folded) < 3 {
 		return searchPlan{
 			fromSQL:    "vault_releases",
-			whereParts: []string{"(name_sort || '') LIKE ?"},
-			args:       []any{"%" + escapeLike(folded) + "%"},
+			whereParts: []string{"strpos(name_sort, ?) > 0"},
+			args:       []any{folded},
 		}, nil
 	}
 	return searchPlan{
@@ -629,8 +630,8 @@ func (v *library) resolveSourceSearchPlanWithGen(ctx context.Context, q string, 
 	if utf8.RuneCountInString(folded) < 3 {
 		return searchPlan{
 			fromSQL:    "vault_releases",
-			whereParts: []string{"(name_sort || '') LIKE ?"},
-			args:       []any{"%" + escapeLike(folded) + "%"},
+			whereParts: []string{"strpos(name_sort, ?) > 0"},
+			args:       []any{folded},
 		}, nil
 	}
 	hasTrgm, err := v.pgTrgmAvailable(ctx)
@@ -652,16 +653,11 @@ func (v *library) resolveSourceSearchPlanWithGen(ctx context.Context, q string, 
 				singleShot: true,
 			}, nil
 		}
-		return searchPlan{
-			fromSQL:    "vault_releases",
-			whereParts: []string{"(name_sort || '') LIKE ?"},
-			args:       []any{"%" + escapeLike(folded) + "%"},
-		}, nil
 	}
 	return searchPlan{
 		fromSQL:    "vault_releases",
-		whereParts: []string{"name_sort LIKE ?"},
-		args:       []any{"%" + escapeLike(folded) + "%"},
+		whereParts: []string{"strpos(name_sort, ?) > 0"},
+		args:       []any{folded},
 	}, nil
 }
 
@@ -1030,15 +1026,23 @@ func (v *library) distinctSources(ctx context.Context) ([]string, error) {
 }
 
 func (v *library) buildSourceBucketQueryWithPlan(plan searchPlan, src string, afterKey Key, q ListQuery, limit int) (string, []any) {
-	dirSQL, cmpOp := "ASC", ">"
+	dirSQL, cmpOp, boundOp := "ASC", ">", "<="
 	if q.Desc {
-		dirSQL, cmpOp = "DESC", "<"
+		dirSQL, cmpOp, boundOp = "DESC", "<", ">="
 	}
-	where := []string{"dead=0", "source=?"}
-	args := []any{src}
+	// Pin source with range bounds rather than source=? so PostgreSQL keeps
+	// (source, key) in query_pathkeys instead of stripping source via constant
+	// equivalence and walking vault_releases_pkey. Both PostgreSQL and SQLite
+	// match the dead=0 partial-index predicate literally and seek vault_list_source
+	// in (source, key) order without a sort.
+	var where []string
+	var args []any
 	if afterKey != "" {
-		where = append(where, "key"+cmpOp+"?")
-		args = append(args, afterKey)
+		where = []string{"dead=0", "(source, key) " + cmpOp + " (?, ?)", "source" + boundOp + "?"}
+		args = []any{src, afterKey, src}
+	} else {
+		where = []string{"dead=0", "source>=?", "source<=?"}
+		args = []any{src, src}
 	}
 	where = append(where, plan.whereParts...)
 	args = append(args, plan.args...)
@@ -1050,7 +1054,7 @@ func (v *library) buildSourceBucketQueryWithPlan(plan searchPlan, src string, af
 		where = append(where, "health=?")
 		args = append(args, *q.Health)
 	}
-	query := "SELECT " + columns + " FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY key " + dirSQL + " LIMIT ?"
+	query := "SELECT " + columns + " FROM " + plan.fromSQL + " WHERE " + strings.Join(where, " AND ") + " ORDER BY source " + dirSQL + ", key " + dirSQL + " LIMIT ?"
 	args = append(args, limit)
 	return query, args
 }

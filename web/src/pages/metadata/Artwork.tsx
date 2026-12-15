@@ -32,7 +32,7 @@ import { SaveBar, useDraft } from "../../components/SaveBar";
 import { localized, t, tn } from "../../i18n";
 import { searchSelectLabels } from "../../i18n/appkit-labels";
 import { useLocale } from "../../i18n/react";
-import { api, apiFetch, errorMessage } from "../../lib/api";
+import { api, apiFetch } from "../../lib/api";
 import type { TitleCard } from "../../lib/contract";
 import { isPluginDescriptor, textOf, useRegistry } from "../../lib/extend";
 import { useAsync, useDebouncedValue } from "../../lib/hooks";
@@ -47,13 +47,11 @@ import {
   clientLabel,
   detectPresetId,
   explanationURL,
-  formatCacheBytes,
   normalizeOverlays,
   resolveRuleSettings,
   type ArtworkExplanation,
   type ArtworkMode,
   type LogoSize,
-  type OverlayCacheStats,
   type Overlays,
   type QualityStyle,
   type RatingLayout,
@@ -150,10 +148,6 @@ export function ArtworkSettings() {
     async () => normalizeOverlays(await apiFetch<Overlays>("/discovery/overlays/settings")),
     [],
   );
-  const cacheStats = useAsync(
-    async () => await apiFetch<OverlayCacheStats>("/discovery/overlays/cache"),
-    [],
-  );
   const libraries = useAsync(async () => {
     try {
       const res = await apiFetch<{ libraries?: { id: string; name: string }[] }>(
@@ -170,7 +164,6 @@ export function ArtworkSettings() {
   const { draft, setDraft, dirty, reset } = useDraft(doc.data);
   const [section, setSection] = useState<StudioSection>("presets");
   const [saving, setSaving] = useState(false);
-  const [clearingCache, setClearingCache] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   // Use the same catalogue and image pipeline as the Collection Studio.
@@ -360,22 +353,6 @@ export function ArtworkSettings() {
     if (scopeKey === `rule:${id}`) setScopeKey("default");
   };
 
-  const clearCache = async () => {
-    setClearingCache(true);
-    try {
-      const nextStats = await apiFetch<OverlayCacheStats>("/discovery/overlays/cache", {
-        method: "DELETE",
-      });
-      cacheStats.setData(nextStats);
-      setNonce((n) => n + 1);
-      toast.success(t("Rendered poster cache cleared"));
-    } catch (e) {
-      toast.error(t("Couldn't clear cache"), { description: errorMessage(e) });
-    } finally {
-      setClearingCache(false);
-    }
-  };
-
   const save = async () => {
     setSaving(true);
     setError(null);
@@ -386,7 +363,6 @@ export function ArtworkSettings() {
       });
       doc.setData(normalizeOverlays(next));
       setNonce((n) => n + 1);
-      void cacheStats.reload();
       toast.success(t("Artwork settings saved"), {
         description: t("Clients pick up the new artwork automatically on next browse."),
       });
@@ -457,26 +433,6 @@ export function ArtworkSettings() {
                   label={t("Poster studio actions")}
                 />
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm text-fg-muted">
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <span>{t("Rendered cache")}</span>
-                <span aria-live="polite" className="tabular-nums">
-                  {cacheStats.data
-                    ? formatCacheBytes(cacheStats.data.diskBytes + cacheStats.data.memoryBytes)
-                    : "—"}
-                </span>
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={clearingCache ? t("Clearing cache…") : t("Clear rendered cache")}
-                disabled={clearingCache || cacheStats.loading}
-                onClick={() => void clearCache()}
-              >
-                {clearingCache ? t("Clearing cache…") : t("Clear")}
-              </Button>
             </div>
 
             <div className="md:hidden">

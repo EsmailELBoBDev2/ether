@@ -297,7 +297,10 @@ func (i *instance) addPersonWorkCounts(r *http.Request, v *frontend.Viewer, pers
 		typ   frontend.MediaType
 		field string
 	}{{frontend.TypeMovie, "MovieCount"}, {frontend.TypeShow, "SeriesCount"}} {
-		q := frontend.ItemQuery{Limit: 1, Types: []frontend.MediaType{c.typ}}
+		// MediaBrowserTypes keeps books and audiobooks (which plugins project
+		// as movie or show types) out of these counts, and SuppressExpand
+		// keeps counting from starting a remote person expansion.
+		q := frontend.ItemQuery{Limit: 1, Types: []frontend.MediaType{c.typ}, MediaBrowserTypes: true, SuppressExpand: true}
 		q.Filter.Person = person.TMDB
 		page, err := i.host.Experience.LibraryItems(r.Context(), v, device(r), "", q)
 		if err != nil || page.Total <= 0 {

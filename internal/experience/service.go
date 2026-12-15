@@ -805,7 +805,8 @@ func (s *Service) LibraryItems(ctx context.Context, viewer *core.Viewer, device 
 	// items; no catalogue title carries the id. Answer empty instead of
 	// expanding every series to test each episode's cast, which ran a
 	// root Episode (or untyped) PersonIds query into the catalogue deadline.
-	if wantsPluginPerson(q.Filter) && (stored == nil || stored.Source != core.LibraryCollection) {
+	// Plugin-backed libraries, collections included, returned above.
+	if wantsPluginPerson(q.Filter) {
 		if q.StartAt != 0 || q.AdjacentTo != 0 {
 			return core.Page{}, core.ErrNotFound
 		}
@@ -4447,7 +4448,8 @@ func wantsCataloguePerson(f core.Filter) bool {
 // wantsPluginPerson reports a filter that asks only for a plugin person's
 // works: Filter.Person or a required credit naming only plugin people.
 func wantsPluginPerson(f core.Filter) bool {
-	if f.Person != 0 && core.IsPluginPersonID(f.Person) {
+	// Browse ignores Filter.Person when credits are present.
+	if len(f.Credits) == 0 && f.Person != 0 && core.IsPluginPersonID(f.Person) {
 		return true
 	}
 	for _, c := range f.Credits {

@@ -15,7 +15,8 @@ import (
 
 // A plugin performer whose scenes a plugin library lists as movies gets a
 // MovieCount, so Jellyfin Web and Emby build her Movies section; a plugin
-// person with no movies or shows gets no count.
+// person with no movies or shows gets no count, even when a books library
+// projects their books as movies internally.
 func TestPluginPersonDetailCountsTheirMovies(t *testing.T) {
 	viewer := &frontend.Viewer{ID: 1}
 	performer := frontend.PluginPersonID("Toa Kiyomiya")
@@ -34,8 +35,17 @@ func TestPluginPersonDetailCountsTheirMovies(t *testing.T) {
 			exp := personDetailExperience{
 				peopleExperience: peopleExperience{Experience: frontendtest.Experience{
 					LibraryItemsFunc: func(_ context.Context, _ *core.Viewer, _ core.Device, _ string, q frontend.ItemQuery) (core.Page, error) {
-						if q.Filter.Person == performer && len(q.Types) == 1 && q.Types[0] == frontend.TypeMovie {
+						if !q.SuppressExpand {
+							t.Error("counting a person's works started a remote expansion")
+						}
+						movies := len(q.Types) == 1 && q.Types[0] == frontend.TypeMovie
+						switch {
+						case q.Filter.Person == performer && movies:
 							return core.Page{Total: 27}, nil
+						case q.Filter.Person == author && movies && !q.MediaBrowserTypes:
+							// A books library projects its items as movies; only
+							// MediaBrowserTypes keeps them out of a Movie query.
+							return core.Page{Total: 12}, nil
 						}
 						return core.Page{}, nil
 					},

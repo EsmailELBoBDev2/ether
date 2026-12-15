@@ -232,13 +232,11 @@ func TestFailedDurableWritesNeverBecomeReady(t *testing.T) {
 	if s.Ready != 0 || s.Failed != 2 {
 		t.Fatalf("false completion: %+v", s)
 	}
-	if len(s.Items) != 2 {
-		t.Fatalf("failed titles missing from manifest: %+v", s.Items)
+	if len(s.Items) != 0 || s.Allocated != 0 || len(eng.cache.Pins()) != 0 {
+		t.Fatalf("failed fills kept a reservation: %+v", s)
 	}
-	for _, it := range s.Items {
-		if it.State != "failed" {
-			t.Fatalf("item state = %q", it.State)
-		}
+	if s.FailureSummary["read"] != 2 {
+		t.Fatalf("failure summary = %+v", s.FailureSummary)
 	}
 	for _, sel := range s.Selection {
 		if sel.State != "failed" {
@@ -272,8 +270,7 @@ func TestAllocationAndTitleLimits(t *testing.T) {
 	}
 }
 
-// Failed titles that never got a source reserve nothing, so they must not
-// use up preload title slots, and they leave the manifest once no longer selected.
+// Legacy failed titles are removed even when still selected, without clearing backoff.
 func TestFailedTitlesWithoutSourceDoNotFillTitleCap(t *testing.T) {
 	m, cfg, _, res := harness(t)
 	cfg.PreloadMaxTitles = 2
@@ -300,15 +297,8 @@ func TestFailedTitlesWithoutSourceDoNotFillTitleCap(t *testing.T) {
 	if s.Ready != 1 || res.calls.Load() != 1 {
 		t.Fatalf("fillable title blocked by failed titles: ready %d, resolves %d, items %+v", s.Ready, res.calls.Load(), s.Items)
 	}
-	states := map[core.RatingKey]string{}
-	for _, it := range s.Items {
-		states[it.Key] = it.State
-	}
-	if states[core.MovieKey(4)] != "cached" || states[core.MovieKey(1)] != "failed" {
+	if len(s.Items) != 1 || s.Items[0].Key != core.MovieKey(4) || s.Items[0].State != "cached" {
 		t.Fatalf("items = %+v", s.Items)
-	}
-	if _, ok := states[core.MovieKey(50)]; ok {
-		t.Fatal("failed title that is no longer selected stayed in the manifest")
 	}
 }
 

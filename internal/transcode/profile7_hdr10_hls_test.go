@@ -27,13 +27,18 @@ func profile7HDR10TestPlan() (core.MediaInfo, rung) {
 	}
 	r := rung{id: "720p2400k-hevc-hdr10", decision: d, width: 1280, height: 720, avgKbps: 2560, peakKbps: peakKbps(2560),
 		codecs: rungCodecs(info, d, 720)}
-	setAdaptiveRungCodecs(info, &r, info.Video(), "libx265")
+	setAdaptiveRungCodecs(info, &r, info.Video(), "libx265", true)
 	return info, r
 }
 
 func TestProfile7HDR10UsesFirstPublishedCodec(t *testing.T) {
 	info, r := profile7HDR10TestPlan()
-	setAdaptiveRungCodecs(info, &r, info.Video(), "hevc_vaapi")
+	setAdaptiveRungCodecs(info, &r, info.Video(), "hevc_vaapi", true)
+	if r.codecs != "hvc1.2.4.L93.90,mp4a.40.2" {
+		t.Fatalf("cold HDR10 declaration depends on the hardware route: %s", r.codecs)
+	}
+	// Model an unexpected encoder constraint to verify first-init refinement.
+	setRungVideoCodec(&r, "hvc1.2.4.L93.B0")
 	s := &Session{info: info, adaptiveHLS: true, container: ContainerFMP4,
 		sessionAdaptation: sessionAdaptation{rungs: []rung{r}},
 		outputCodecs:      map[int]string{0: "hvc1.2.4.L93.90,mp4a.40.2"},

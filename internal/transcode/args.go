@@ -895,6 +895,12 @@ func buildCodecArgs(s runSpec) []string {
 			if s.AdaptiveHEVCLevel > 0 && d.VideoCodec == "hevc" {
 				args = appendVideoBSF(args, "hevc_metadata=level="+strconv.Itoa(s.AdaptiveHEVCLevel))
 			}
+			if s.AdaptiveHLS && d.Container == ContainerFMP4 && d.VideoCodec == "h264" &&
+				d.H264Level > 0 && s.Features.bsfs["h264_metadata"] {
+				// Some hardware encoders set the constrained-high bits
+				// (0x0c). The adaptive High declaration uses compat 0x00.
+				args = appendVideoBSF(args, "h264_metadata=zero_new_constraint_set_flags=1")
+			}
 			if s.Features.bsfs["dovi_rpu"] && profile7HDR10Encode(s.Info, d) {
 				// Strip coded Dolby Vision side data as well as any RPU NALs
 				// before the MP4 muxer writes the HDR10 sample description.

@@ -432,6 +432,94 @@ func hvcCSets(p []byte) (have map[byte]bool, nals int, ok bool) {
 	return have, nals, true
 }
 
+// clearHEVCNonPackedAssertion makes the optional general constraint bit
+// independent of the encoder route. Only authored hvc1 uses this path:
+// movenc stores the VPS and SPS in hvcC and removes them from the samples
+// when converting encoder Annex B to MP4. Clearing the flag allows both
+// packed and unpacked pictures and leaves the profile, tier and level intact.
+func clearHEVCNonPackedAssertion(init []byte) bool {
+	entries, err := initSampleEntries(init)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.box.typ != "hvc1" {
+			continue
+		}
+		hvcc, ok := e.child(init, "hvcC")
+		if ok && clearHVCCNonPackedAssertion(hvcc.payload(init)) {
+			return true
+		}
+	}
+	return false
+}
+
+func clearHVCCNonPackedAssertion(p []byte) bool {
+	if !hvcCComplete(p) || p[6]&0x20 == 0 {
+		return false
+	}
+	// hvcCComplete checked array and NAL lengths. Collect the offsets first
+	// so that malformed or incomplete parameter sets leave the init intact.
+	var constraints []int
+	i := 23
+	for range int(p[22]) {
+		array := p[i]
+		count := int(binary.BigEndian.Uint16(p[i+1:]))
+		i += 3
+		for range count {
+			n := int(binary.BigEndian.Uint16(p[i:]))
+			i += 2
+			switch array & 0x3f {
+			case 32, 33:
+				if n < 3 || array&0x80 == 0 {
+					return false
+				}
+				// ProfileTierLevel follows 4 RBSP bytes in VPS and 1 in SPS.
+				constraintIndex := 6
+				if array&0x3f == 32 {
+					constraintIndex = 9
+				}
+				offset := hevcConstraintOffset(p[i+2:i+n], constraintIndex)
+				if offset < 0 {
+					return false
+				}
+				constraints = append(constraints, i+2+offset)
+			}
+			i += n
+		}
+	}
+	for _, offset := range constraints {
+		p[offset] &^= 0x20
+	}
+	p[6] &^= 0x20
+	return true
+}
+
+func hevcConstraintOffset(escaped []byte, index int) int {
+	zeros := 0
+	for i, b := range escaped {
+		if zeros >= 2 && b == 3 {
+			zeros = 0
+			continue
+		}
+		if index == 0 {
+			// Clearing the bit must leave the byte above 0x03 to avoid
+			// requiring an emulation-prevention byte in this NAL.
+			if b&0x20 != 0 && b&^0x20 <= 3 {
+				return -1
+			}
+			return i
+		}
+		index--
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+	}
+	return -1
+}
+
 // initCodecConfigLocked holds run r's fMP4 init, and with it the run's
 // segments, until it carries every track's decoder configuration. An AAC
 // configuration the HLS muxer could not know yet is built from the run's
@@ -452,7 +540,14 @@ func (s *Session) initCodecConfigLocked(r *run, exited bool) (bool, error) {
 	if video != "" {
 		s.log.Warn("fMP4 init carries an incomplete video configuration", "run", r.seq, "detail", video)
 	}
+	normalized := r.spec.AdaptiveHLS && r.spec.AdaptiveHEVCLevel > 0 &&
+		!r.spec.Decision.VideoCopy && r.spec.Decision.VideoCodec == "hevc" && clearHEVCNonPackedAssertion(b)
 	if err != nil || !missing {
+		if normalized {
+			if err := writeFileAtomic(initPath, b); err != nil {
+				return false, fmt.Errorf("transcode: normalize HEVC init: %w", err)
+			}
+		}
 		r.initConfigured = true
 		return true, nil
 	}

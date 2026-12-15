@@ -1447,23 +1447,6 @@ func (a *App) startAutoFullServerPrivateSupervisor(ctx context.Context) func() {
 	supCtx, supCancel := context.WithCancel(context.WithoutCancel(ctx))
 	a.closers = append(a.closers, supCancel)
 
-	var inst *autoPrivateInstance
-	// If offload or a specialist peer is already active in the cluster at boot,
-	// activate synchronously before returning so startup ordering matches eager
-	// private runtime behavior.
-	initCtx, initCancel := context.WithTimeout(supCtx, 8*time.Second)
-	if want, known := a.clusterWantsAutoPrivate(initCtx); known && want {
-		activated, err := a.activateAutoPrivateRuntime(initCtx, p)
-		if err != nil {
-			if a.log != nil {
-				a.log.Warn("auto private runtime activation failed; continuing with local transcoding", "err", err)
-			}
-		} else {
-			inst = activated
-		}
-	}
-	initCancel()
-
 	var unsubs []func()
 	if a.cluster != nil {
 		unsubs = append(unsubs, a.cluster.Subscribe(cluster.TopicMembers, func([]byte) { wake() }))
@@ -1482,6 +1465,7 @@ func (a *App) startAutoFullServerPrivateSupervisor(ctx context.Context) func() {
 
 	done := make(chan struct{})
 	go func() {
+		var inst *autoPrivateInstance
 		defer close(done)
 		defer func() {
 			for _, u := range unsubs {
@@ -1542,6 +1526,8 @@ func (a *App) startAutoFullServerPrivateSupervisor(ctx context.Context) func() {
 			}
 		}
 
+		// Optional remote capacity comes up independently of public serving.
+		reconcileSupervisor()
 		for {
 			select {
 			case <-supCtx.Done():

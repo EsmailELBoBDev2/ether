@@ -81,6 +81,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 		defer a.frontends.stop()
 		a.frontends.setConsoleAddr(front.consoleAddr(), front.consoleOnMain.Load())
 	}
+	front.dbOutage.Store(a.dbOutage)
 	front.open(a.publicRoleHandler(), a.consoleHandler)
 	a.markPublicReady()
 	if a.cfg.Get().Server.NodeRoles.Has(config.RoleServer) {

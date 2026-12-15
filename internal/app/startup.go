@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,14 +73,7 @@ func trackedDatabase(db config.Database) startup.Database {
 	if !db.IsPostgres() {
 		return startup.Database{Kind: "sqlite"}
 	}
-	out := startup.Database{Kind: "postgres"}
-	if u, err := url.Parse(db.URL); err == nil && u.Hostname() != "" {
-		out.Host = u.Host
-		if u.Port() == "" {
-			out.Host = net.JoinHostPort(u.Hostname(), "5432")
-		}
-	}
-	return out
+	return startup.Database{Kind: "postgres", Host: store.PostgresEndpoint(db.URL)}
 }
 
 // errRestoreRolledBack marks a failed start after which the original data

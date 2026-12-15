@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -79,6 +81,32 @@ func parsePostgresConfig(raw string) (*pgx.ConnConfig, error) {
 		raw = "sslmode=verify-full " + raw
 	}
 	return pgx.ParseConfig(raw)
+}
+
+// PostgresEndpoint returns the configured host and port without credentials.
+func PostgresEndpoint(rawURL string) string {
+	cfg, err := parsePostgresConfig(rawURL)
+	if err != nil || strings.HasPrefix(cfg.Host, "/") {
+		return ""
+	}
+	return net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port)))
+}
+
+// OpenPostgresMonitor uses a separate connection so request-pool contention
+// cannot be mistaken for a database outage. It opens lazily and runs no migrations.
+func OpenPostgresMonitor(rawURL string) (*sql.DB, error) {
+	cfg, err := parsePostgresConfig(rawURL)
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL connection settings")
+	}
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = make(map[string]string)
+	}
+	cfg.RuntimeParams["application_name"] = "ether-database-monitor"
+	db := sql.OpenDB(newPGConnector(cfg, nil))
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	return db, nil
 }
 
 // openPostgres connects to an owner-supplied PostgreSQL database, checks

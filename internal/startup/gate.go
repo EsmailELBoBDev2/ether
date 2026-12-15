@@ -42,6 +42,9 @@ type Gate struct {
 	// on a dedicated console listener).
 	RedirectRoot bool
 
+	// DatabaseOutage, when set, shares reachability across public listeners.
+	DatabaseOutage func() *DatabaseOutage
+
 	// Serving costs a ready server two atomic adds and a load per request.
 	app    atomic.Pointer[http.Handler]
 	active atomic.Int64
@@ -93,8 +96,9 @@ func (g *Gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// that is about to reach the server.
 	g.active.Add(1)
 	defer g.done()
-	if app := g.app.Load(); app != nil {
-		(*app).ServeHTTP(w, r)
+	outage := g.databaseOutage()
+	if app := g.app.Load(); app != nil && !outage.Down() {
+		outage.Serve(*app, w, r)
 		return
 	}
 	g.serveStarting(w, r)
@@ -124,7 +128,27 @@ func (g *Gate) serveStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_ = json.NewEncoder(w).Encode(g.Tracker.Snapshot().Public())
+	status := g.status()
+	public := status.Public()
+	if status.Phase == PhaseWaitingDatabase && status.Database != nil {
+		public.Database.Host = status.Database.Host
+	}
+	_ = json.NewEncoder(w).Encode(public)
+}
+
+func (g *Gate) databaseOutage() *DatabaseOutage {
+	if g.DatabaseOutage == nil {
+		return nil
+	}
+	return g.DatabaseOutage()
+}
+
+func (g *Gate) status() Status {
+	status := g.Tracker.Snapshot()
+	if g.databaseOutage().Down() && status.Phase != PhaseStopping && status.Phase != PhaseFailed {
+		status.Phase, status.Message, status.Ready = PhaseWaitingDatabase, databaseUnavailableMessage, false
+	}
+	return status
 }
 
 // serveStarting answers a request the server is not ready for.
@@ -155,15 +179,23 @@ func (g *Gate) serveStarting(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Retry-After", retryAfter)
 	w.Header().Set("Cache-Control", "no-store")
-	st := g.Tracker.Snapshot()
+	st := g.status()
 	if !g.consoleDisabled() && strings.HasPrefix(path, "/ether/") {
 		g.console(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if st.Phase == PhaseWaitingDatabase {
+				writeDatabaseUnavailable(w, true)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{
 				"code": "starting", "message": st.Message, "phase": string(st.Phase),
 			}})
 		})).ServeHTTP(w, r)
+		return
+	}
+	if st.Phase == PhaseWaitingDatabase {
+		writeDatabaseUnavailable(w, false)
 		return
 	}
 	http.Error(w, "Ether is not ready yet: "+st.Message, http.StatusServiceUnavailable)

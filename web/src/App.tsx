@@ -110,7 +110,8 @@ import { theme } from "./theme";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
 import { SetupCode } from "./pages/SetupCode";
-import Startup, { isStarting } from "./pages/Startup";
+import { useServerReconnect } from "./components/ServerProgress";
+import Startup, { DatabaseUnavailable, isStarting } from "./pages/Startup";
 import { studioBackLink } from "./pages/collections/links";
 
 const loadRecommendations = () => import("./pages/recommendations/Recommendations");
@@ -935,6 +936,12 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
     if (error) onReady();
   }, [boot, error, onReady]);
 
+  const { status } = useServerReconnect({
+    baseline: null,
+    enabled: boot !== null,
+    stopWhenReady: false,
+  });
+  const databaseUnavailable = status?.phase === "waiting_database" && !status.databaseMove;
   const gateTitle: RouteDocumentTitle | null =
     !boot && isStarting(error)
       ? { matched: true, parts: [t("Starting")] }
@@ -948,6 +955,7 @@ function Gate({ onReady }: { onReady: (animation?: boolean, version?: string) =>
   useDocumentBrand(boot?.serverName);
   useRouteDocumentTitle(gateTitle);
 
+  if (boot && databaseUnavailable) return <DatabaseUnavailable host={status.database?.host} />;
   if (!boot && isStarting(error)) return <Startup onReady={() => void loadBoot()} />;
   if (!boot) {
     return (

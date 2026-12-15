@@ -27,10 +27,10 @@ import (
 const (
 	// memberPoll is how often the leader re-reads membership for the
 	// published connection union (join/leave events also trigger a read).
-	memberPoll = 10 * time.Second
-	// memberGrace keeps a node's addresses published this long after its
-	// last heartbeat, so a brief stall does not churn plex.tv.
-	memberGrace = 60 * time.Second
+	memberPoll = 2 * time.Second
+	// Withdraw addresses on the same heartbeat window used for cluster
+	// routing, including after an abrupt exit without a leave event.
+	memberGrace = clusterLiveAfter
 	// healthSampleInterval matches notify.Service.Run's health sampling.
 	healthSampleInterval = 30 * time.Second
 	// clusterLiveAfter matches cluster.Options.LiveAfter's default.

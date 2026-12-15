@@ -1,7 +1,7 @@
 import { Artwork } from "../../components/Artwork";
 import { t } from "../../i18n";
 import type { TitleCard } from "../../lib/contract";
-import { previewURL, type Overlays } from "./model";
+import { inferOverlaysEnabled, previewURL, type Overlays } from "./model";
 
 export type PreviewMode = "single" | "compare" | "shelf" | "landscape";
 
@@ -28,6 +28,7 @@ export function PosterCanvas({
   scopeClient?: string;
   onSelectTitle?: (card: TitleCard) => void;
 }) {
+  const active = inferOverlaysEnabled(settings);
   const scopeOpts = {
     library: scopeLibrary || undefined,
     client: scopeClient || undefined,
@@ -95,16 +96,16 @@ export function PosterCanvas({
         {mode === "compare" ? (
           <>
             {poster(title, t("Original"), { original: true })}
-            {poster(title, settings.enabled ? t("Your design") : t("Overlays off"))}
+            {poster(title, active ? t("Your design") : t("No overlays"))}
           </>
         ) : mode === "shelf" ? (
           shelfItems.map((item) => poster(item, item.title, { clickable: true }))
         ) : mode === "landscape" ? (
-          poster(title, settings.enabled ? t("16:9 landscape card") : t("Original backdrop"), {
+          poster(title, active ? t("16:9 landscape card") : t("Original backdrop"), {
             landscape: true,
           })
         ) : (
-          poster(title, settings.enabled ? t("Your design") : t("Original artwork"))
+          poster(title, active ? t("Your design") : t("Original artwork"))
         )}
       </div>
     </div>

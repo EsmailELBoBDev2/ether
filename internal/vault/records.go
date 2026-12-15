@@ -334,10 +334,10 @@ func (v *library) put(ctx context.Context, p PutRequest, enforceCap bool) (Key, 
 		_, e = tx.ExecContext(ctx, `UPDATE vault_releases
 			SET private=CASE WHEN ?=1 THEN 1 ELSE private END,
 				profile_fp=CASE WHEN ?<>'' THEN ? ELSE profile_fp END,
-				health=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health END,
-				health_at=CASE WHEN dead<>0 OR health=? THEN 0 ELSE health_at END,
+				health=CASE WHEN dead<>0 THEN 0 ELSE health END,
+				health_at=CASE WHEN dead<>0 THEN 0 ELSE health_at END,
 				dead=0
-			WHERE key=?`, flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, HealthDead, HealthDead, k)
+			WHERE key=?`, flag(p.Private || p.Release.Private), p.ProfileFP, p.ProfileFP, k)
 		if e != nil {
 			return e
 		}

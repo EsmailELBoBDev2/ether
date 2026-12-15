@@ -53,6 +53,7 @@ function defaultSortDir(key: SortKey): SortDir {
 }
 
 function health(value: string) {
+  if (value === "incomplete") return t("Incomplete");
   return value === "ok" ? t("Healthy") : value === "dead" ? t("Unavailable") : t("Unknown");
 }
 
@@ -149,11 +150,13 @@ export function CacheLibrary({
     (signal) =>
       row?.titleKey
         ? apiFetch<Page>(
-            base + "/releases?" + new URLSearchParams({
-              title: row.titleKey,
-              cursor: releasePages.at(-1) ?? "",
-              limit: "25",
-            }),
+            base +
+              "/releases?" +
+              new URLSearchParams({
+                title: row.titleKey,
+                cursor: releasePages.at(-1) ?? "",
+                limit: "25",
+              }),
             { signal },
           )
         : Promise.resolve(null),
@@ -261,7 +264,7 @@ export function CacheLibrary({
   ];
   const healthOptions = [
     { value: "", label: t("Any health") },
-    ...["ok", "unknown", "dead"].map((value) => ({ value, label: health(value) })),
+    ...["ok", "unknown", "dead", "incomplete"].map((value) => ({ value, label: health(value) })),
   ];
   const activeFilterCount = (kind ? 1 : 0) + (status ? 1 : 0);
   const hasCustomControls = activeFilterCount > 0 || sort.key !== "lastUsed" || sort.dir !== "desc";
@@ -576,19 +579,27 @@ export function CacheLibrary({
               <article key={release.key} className="rounded-lg border border-border">
                 <h3 className="break-words px-4 pt-4 text-sm font-medium">{release.name}</h3>
                 <dl className="space-y-2 p-4 text-sm">
-                  {fields(release).slice(1).map(([label, value]) => (
-                    <div key={label} className="flex flex-wrap justify-between gap-2">
-                      <dt className="text-fg-muted">{label}</dt>
-                      <dd className="min-w-0 break-words">{value}</dd>
-                    </div>
-                  ))}
+                  {fields(release)
+                    .slice(1)
+                    .map(([label, value]) => (
+                      <div key={label} className="flex flex-wrap justify-between gap-2">
+                        <dt className="text-fg-muted">{label}</dt>
+                        <dd className="min-w-0 break-words">{value}</dd>
+                      </div>
+                    ))}
                 </dl>
                 <footer className="flex flex-wrap justify-end gap-2 border-t border-border p-3">
                   {release.kind !== "usenet" && (
-                    <Button variant="secondary" size="sm" disabled={busy}
-                      onClick={() => confirm === release.key
-                        ? void act("remove", release)
-                        : setConfirm(release.key)}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() =>
+                        confirm === release.key
+                          ? void act("remove", release)
+                          : setConfirm(release.key)
+                      }
+                    >
                       {confirm === release.key ? t("Confirm removal") : t("Remove")}
                     </Button>
                   )}
@@ -601,12 +612,16 @@ export function CacheLibrary({
           )}
           {row?.titleKey && (releasePages.length > 1 || releases.data?.nextCursor) && (
             <div className="flex justify-end gap-2">
-              <Button disabled={busy || releases.loading || releasePages.length === 1}
-                onClick={() => setReleasePages(releasePages.slice(0, -1))}>
+              <Button
+                disabled={busy || releases.loading || releasePages.length === 1}
+                onClick={() => setReleasePages(releasePages.slice(0, -1))}
+              >
                 {t("Previous")}
               </Button>
-              <Button disabled={busy || releases.loading || !releases.data?.nextCursor}
-                onClick={() => setReleasePages([...releasePages, releases.data!.nextCursor!])}>
+              <Button
+                disabled={busy || releases.loading || !releases.data?.nextCursor}
+                onClick={() => setReleasePages([...releasePages, releases.data!.nextCursor!])}
+              >
                 {t("Next")}
               </Button>
             </div>

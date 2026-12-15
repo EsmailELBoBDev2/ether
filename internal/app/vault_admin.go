@@ -20,7 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/vault/importer"
 )
 
-var vaultHealthNames = []string{"unknown", "ok", "dead"}
+var vaultHealthNames = []string{"unknown", "ok", "dead", "incomplete"}
 
 func vaultJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -216,6 +216,9 @@ func (a *App) registerVaultAdmin(mux interface {
 				title += fmt.Sprintf(" S%02dE%02d", e.Season, e.Episode)
 			} else if e.Year > 0 {
 				title += fmt.Sprintf(" (%d)", e.Year)
+			}
+			if e.LibraryName != "" {
+				title = e.LibraryName
 			}
 			rows = append(rows, map[string]any{
 				"titleKey":   e.LibraryTitle,

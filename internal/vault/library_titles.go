@@ -11,27 +11,44 @@ import (
 // Keep episode coordinates even when a catalogue binding identifies the series.
 // Unmatched descriptors without a parsed title retain their individual identity.
 const titleKeyExpression = `(CASE
+ WHEN @library_catalog_key<>0 THEN 'playable:' || CAST(@library_catalog_key AS TEXT)
  WHEN @catalog_key<>0 THEN 'catalog:' || CAST(@catalog_key AS TEXT)
  WHEN @tmdb<>0 THEN 'tmdb:' || CAST(@tmdb AS TEXT)
  WHEN @tvdb<>0 THEN 'tvdb:' || CAST(@tvdb AS TEXT)
  WHEN @imdb<>'' THEN 'imdb:' || @imdb
  WHEN @title_key<>'' THEN 'name:' || @title_key || ':' || CAST(@year AS TEXT)
  ELSE 'release:' || @key END
- || ':' || CAST(@season AS TEXT) || ':' || CAST(@episode AS TEXT))`
+ || CASE WHEN @library_catalog_key<>0 THEN '' ELSE ':' || CAST(@season AS TEXT) || ':' || CAST(@episode AS TEXT) END)`
 
 var libraryTitleKey = strings.ReplaceAll(titleKeyExpression, "@", "")
 
 func init() {
-	store.Register("vault", 11, `
-CREATE INDEX vault_library_title ON vault_releases(`+libraryTitleKey+`, last_used, key) WHERE dead=0;
-CREATE INDEX vault_library_members ON vault_releases(`+libraryTitleKey+`, key) WHERE dead=0;
-`)
+	sql := `
+ALTER TABLE vault_releases ADD COLUMN library_catalog_key BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE vault_releases ADD COLUMN library_name TEXT NOT NULL DEFAULT '';
+CREATE INDEX vault_library_title ON vault_releases(` + libraryTitleKey + `, last_used, key) WHERE dead=0;
+CREATE INDEX vault_library_members ON vault_releases(` + libraryTitleKey + `, key) WHERE dead=0;
+`
+	for _, sortBy := range []ListSort{SortLastUsed, SortName, SortKind, SortSize, SortAdded, SortUses, SortHealth} {
+		order, _ := libraryOrder(sortBy, nil)
+		sql += "CREATE INDEX vault_library_order_" + strings.ToLower(string(sortBy)) +
+			" ON vault_releases((" + order + "), " + libraryTitleKey + ") WHERE dead=0;\n"
+	}
+	store.Register("vault", 11, sql)
+}
+
+// SetLibraryTitle records a verified playable identity without changing the
+// release's search binding, file selection, or episode pack metadata.
+func (v *library) SetLibraryTitle(ctx context.Context, k Key, title core.RatingKey, name string) error {
+	_, err := v.DB.ExecContext(ctx, `UPDATE vault_releases SET library_catalog_key=?,library_name=?
+WHERE key=? AND dead=0 AND owner_match=0 AND (library_catalog_key=0 OR library_catalog_key=?)`, title, name, k, title)
+	return err
 }
 
 func libraryOrder(sortBy ListSort, names map[string]string) (string, []any) {
 	switch sortBy {
 	case SortName:
-		return "CASE WHEN title_key='' THEN name_sort ELSE title_key END", nil
+		return "CASE WHEN library_name<>'' THEN lower(library_name) WHEN title_key='' THEN name_sort ELSE title_key END", nil
 	case SortKind:
 		return "kind", nil
 	case SortSize:
@@ -64,8 +81,8 @@ func libraryFilters(q ListQuery) (string, []any) {
 	var args []any
 	if term := strings.TrimSpace(q.Q); term != "" {
 		pattern := "%" + escapeLike(foldNameSort(term)) + "%"
-		where += ` AND (name_sort LIKE ? ESCAPE '\' OR title_key LIKE ? ESCAPE '\')`
-		args = append(args, pattern, pattern)
+		where += ` AND (name_sort LIKE ? ESCAPE '\' OR title_key LIKE ? ESCAPE '\' OR lower(library_name) LIKE ? ESCAPE '\')`
+		args = append(args, pattern, pattern, pattern)
 	}
 	if q.Kind != "" {
 		where += " AND kind=?"
@@ -107,7 +124,7 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 		args = append(args, value, cur.Key)
 	}
 	args = append(args, limit+1)
-	query := "SELECT " + columns + ", title_group, sort_value FROM (SELECT " + columns + ", " +
+	query := "SELECT " + columns + ", title_group, sort_value, library_name FROM (SELECT " + columns + ", library_name, " +
 		libraryTitleKey + " AS " + groupAlias + ", " + order + " AS sort_value FROM vault_releases outer_release WHERE " +
 		where + " AND key=(SELECT key FROM vault_releases WHERE " + where + " AND " + libraryTitleKey +
 		"=" + strings.ReplaceAll(titleKeyExpression, "@", "outer_release.") + " ORDER BY " + order + " " + dir + ", key " + dir + " LIMIT 1)) grouped" +
@@ -125,12 +142,13 @@ func (v *library) ListLibraryTitles(ctx context.Context, q ListQuery) (ListPageR
 			break
 		}
 		var group Key
-		var value string
-		entry, scanErr := scanEntry(rows, &group, &value)
+		var value, titleName string
+		entry, scanErr := scanEntry(rows, &group, &value, &titleName)
 		if scanErr != nil {
 			return ListPageResult{}, scanErr
 		}
 		entry.LibraryTitle = string(group)
+		entry.LibraryName = titleName
 		result.Entries = append(result.Entries, entry)
 		next = listCursor{Sort: sortBy, Desc: q.Desc, Key: group, Str: value}
 		next.Int, _ = strconv.ParseInt(value, 10, 64)

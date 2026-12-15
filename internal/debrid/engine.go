@@ -581,6 +581,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, payload []b
 	start := time.Now()
 	var open time.Duration
 	defer func() {
+		e.svc.recordVaultCheck(ctx, p, ok, resultErr)
 		e.log.DebugContext(ctx, "debrid health check", "release", key,
 			"open", open, "head", time.Since(start)-open, "ok", ok && resultErr == nil)
 	}()

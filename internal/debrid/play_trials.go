@@ -20,6 +20,9 @@ type PlayTrials struct {
 	closed bool
 }
 
+// Preserve the internal tracker name used by acquisition code.
+type playTrials = PlayTrials
+
 type playTrial struct {
 	owner            *PlayTrials
 	svc              *Service
@@ -75,6 +78,47 @@ func (t *PlayTrials) RejectAlternates(keep []byte, source core.MediaSource, prot
 	t.settle(keep, source, protected, false)
 }
 
+// Reject retires a source after its replacement has been published and all
+// readers have released the old generation.
+func (t *PlayTrials) Reject(oldData, nextData []byte, source core.MediaSource, protected func(Payload) bool) {
+	old, _ := DecodePayload(oldData)
+	next, _ := DecodePayload(nextData)
+	if route, ok := source.(interface{ playTrialPayload() Payload }); ok {
+		old = route.playTrialPayload()
+	}
+	if old.InfoHash == "" || old.InfoHash == next.InfoHash {
+		return
+	}
+	t.mu.Lock()
+	var trial *playTrial
+	for i, item := range t.adds {
+		if sameTrial(item.p, old) {
+			trial = item
+			t.adds = append(t.adds[:i], t.adds[i+1:]...)
+			break
+		}
+	}
+	jobs := t.writes[old.InfoHash]
+	delete(t.writes, old.InfoHash)
+	t.mu.Unlock()
+	if trial == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if trial.finish(ctx, Payload{}, protected) {
+		writeTrialVault(ctx, jobs)
+	}
+}
+
+func writeTrialVault(ctx context.Context, jobs map[string]func(context.Context)) {
+	for _, kind := range []string{"choice", "files", "health"} {
+		if write := jobs[kind]; write != nil {
+			write(ctx)
+		}
+	}
+}
+
 func (t *PlayTrials) settle(keep []byte, source core.MediaSource, protected func(Payload) bool, final bool) {
 	winner, _ := DecodePayload(keep)
 	if route, ok := source.(interface{ playTrialPayload() Payload }); ok {
@@ -110,11 +154,7 @@ func (t *PlayTrials) settle(keep []byte, source core.MediaSource, protected func
 	}
 	for hash, jobs := range writes {
 		if retain[hash] {
-			for _, kind := range []string{"choice", "files", "health"} {
-				if write := jobs[kind]; write != nil {
-					write(ctx)
-				}
-			}
+			writeTrialVault(ctx, jobs)
 		}
 	}
 }
@@ -215,6 +255,12 @@ func (t *playTrial) finish(ctx context.Context, winner Payload, protected func(P
 	}
 	t.removing = true
 	s.playTrialsMu.Unlock()
+	s.mediaPausedMu.RLock()
+	engine := s.mediaEngine
+	s.mediaPausedMu.RUnlock()
+	if engine != nil && engine.openTorrents()[key] {
+		return true
+	}
 	if mayRemove := s.mayRemove(p.Provider); mayRemove != nil && !mayRemove(ctx, p.TorrentID) {
 		s.claimRemoval(e, p.TorrentID, reasonReadyLoser, vetoInUse, false)
 		return true

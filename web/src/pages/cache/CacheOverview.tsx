@@ -40,10 +40,13 @@ export function CacheOverview({
 }) {
   const vault = useAsync(
     (signal) =>
-      apiFetch<{ releases: number; titles?: number; bytes: number; capBytes: number; grabsAvoided: number }>(
-        "/cache/vault",
-        { signal },
-      ),
+      apiFetch<{
+        releases: number;
+        titles?: number;
+        bytes: number;
+        capBytes: number;
+        grabsAvoided: number;
+      }>("/cache/vault", { signal }),
     [],
   ).data;
   const used = s?.used ?? 0,

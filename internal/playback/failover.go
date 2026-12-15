@@ -2799,6 +2799,12 @@ func (m *Manager) forgetUnreadable(s *session, g *generation, reason string) {
 	if g == nil || g.res == nil || g.releaseID() == "" || s.isKind() || !g.badReadMarked.CompareAndSwap(false, true) {
 		return
 	}
+	cause := g.sourceFailure()
+	if cause == nil {
+		cause = core.ErrReleaseRejected
+	}
+	m.recordVaultPlaybackHealth(g, cause)
+
 	if m.ownerChoiceCovers(s, g.releaseID()) {
 		cause := g.sourceFailure()
 		if cause == nil {

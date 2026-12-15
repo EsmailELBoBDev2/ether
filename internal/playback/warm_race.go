@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/debrid"
 )
 
 type warmOpenOwnerKey struct{}
@@ -37,14 +36,14 @@ func isWarmPlay(ctx context.Context) bool {
 // warm-up is still working. Warm publication can interrupt that selection
 // before admission. Both candidates go through the normal playback gates.
 func (m *Manager) selectInitial(ctx context.Context, s *session, profile core.QualityProfile, admit func(*generation) error) (selected *generation, err error) {
-	ctx, finishTrials := debrid.TrackPlayTrials(ctx)
-	defer func() {
-		if selected == nil {
-			finishTrials(nil, nil)
-			return
-		}
-		finishTrials(selected.res.NZB, selected.src)
-	}()
+	if s.trials != nil {
+		ctx = s.trials.Context(ctx)
+		defer func() {
+			if selected != nil {
+				s.trials.RejectAlternates(selected.res.NZB, selected.src)
+			}
+		}()
+	}
 	if !isWarmPlay(ctx) || core.CachedIndexerSearch(ctx) || core.IndexerPurpose(ctx) == core.IndexerPurposeDetail ||
 		core.IsUnattendedSearch(ctx) || core.PrerollPreparation(ctx) ||
 		s.caps.BroadcastReadyRelease != "" || s.offer.SameTier || !isAutoVersionSelector(s.prefer) {

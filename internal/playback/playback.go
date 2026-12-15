@@ -32,6 +32,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/clusterbus"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend"
@@ -1825,9 +1826,15 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 		s.kindSourceID = kind.SourceID
 	}
 	s.sources = sources
+	if kind == nil && !id.staticRead && !caps.Download && !core.PrerollPreparation(ctx) {
+		s.trials = debrid.NewPlaybackTrials(m.protectPlayTrial(s))
+	}
 	defer func() {
 		if !registered {
 			sources.seal()
+			if s.trials != nil {
+				s.trials.Finish(nil, nil)
+			}
 		}
 	}()
 	s.preparedOnly = deferSupersession
@@ -2640,6 +2647,7 @@ func (m *Manager) finishSessionStop(s *session, g *generation) {
 	if hls, ok := m.deps.HLSLookup(id); ok && hls != nil {
 		m.deps.Transcoder.Stop(hls.ID())
 	}
+	m.finishPlayTrials(s, g)
 	m.kickPins()
 	m.log.Debug("playback session ended", "session", id, "key", s.ident.key, "bytes", s.bytes.Load())
 }

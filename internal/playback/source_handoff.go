@@ -49,6 +49,9 @@ func (m *Manager) replaceGeneration(ctx context.Context, s *session, old, next *
 	if originalRevision != "" {
 		old.markIndexReady()
 	}
+	old.mu.Lock()
+	old.replacement = next.res
+	old.mu.Unlock()
 	old.retire()
 	m.unpinLive(old.releaseID())
 	return nil

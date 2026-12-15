@@ -678,11 +678,15 @@ const (
 )
 
 func scan(row interface{ Scan(...any) error }) (Entry, error) {
+	return scanEntry(row)
+}
+
+func scanEntry(row interface{ Scan(...any) error }, extra ...any) (Entry, error) {
 	var x Entry
 	var added, used, health int64
 	var raw string
 	var private, ownerMatch int
-	e := row.Scan(&x.Key, &x.Kind, &x.Name, &x.TitleKey, &x.Binding.IDs.TMDB, &x.Year, &x.Season, &x.Episode, &x.Size, &x.Segments, &x.Source, &added, &used, &x.Uses, &x.Health, &health, &private, &x.ProfileFP, &raw, &x.CacheID, &ownerMatch, &x.Binding.Key, &x.Binding.Type, &x.Binding.IDs.TVDB, &x.Binding.IDs.IMDB)
+	e := row.Scan(append([]any{&x.Key, &x.Kind, &x.Name, &x.TitleKey, &x.Binding.IDs.TMDB, &x.Year, &x.Season, &x.Episode, &x.Size, &x.Segments, &x.Source, &added, &used, &x.Uses, &x.Health, &health, &private, &x.ProfileFP, &raw, &x.CacheID, &ownerMatch, &x.Binding.Key, &x.Binding.Type, &x.Binding.IDs.TVDB, &x.Binding.IDs.IMDB}, extra...)...)
 	x.OwnerMatch = ownerMatch != 0
 	if errors.Is(e, sql.ErrNoRows) {
 		return x, ErrNotFound
@@ -1737,7 +1741,8 @@ func (v *library) Purge(ctx context.Context, k Key) error {
 }
 func (v *library) Stats(ctx context.Context) (Stats, error) {
 	s := Stats{CapBytes: v.capBytes()}
-	e := v.DB.QueryRowContext(ctx, `SELECT count(CASE WHEN dead=0 THEN 1 END),COALESCE(sum(CASE WHEN dead=0 THEN len ELSE 0 END),0),COALESCE(sum(avoided),0),COALESCE(sum(searches_avoided),0) FROM vault_releases`).Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided)
+	e := v.DB.QueryRowContext(ctx, `SELECT releases,bytes,grabs,searches,titles FROM vault_library_stats WHERE id=1`).
+		Scan(&s.Releases, &s.Bytes, &s.GrabsAvoided, &s.SearchesAvoided, &s.Titles)
 	return s, e
 }
 

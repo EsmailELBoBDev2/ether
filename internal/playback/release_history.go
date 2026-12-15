@@ -2,6 +2,7 @@ package playback
 
 import (
 	"cmp"
+	"context"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -20,6 +21,19 @@ func (m *Manager) recordDeliveredRelease(s *session, g *generation) {
 	if s.closed || s.preparedOnly || s.cur != g || g.historyRecorded.Swap(true) {
 		return
 	}
+	m.recordVaultPlaybackHealth(g, nil)
 	device := cmp.Or(s.caps.DeviceName, s.caps.Device, s.caps.Product, string(s.caps.Protocol))
 	history.RecordDeliveredRelease(s.ident.key, s.titleName, profileName(s.profileKey), device, g.res.Release, g.historyFailover, g.historyReason)
+}
+
+func (m *Manager) recordVaultPlaybackHealth(g *generation, err error) {
+	if observer, ok := m.deps.Resolver.(interface {
+		RecordVaultPlaybackHealth(context.Context, *core.Title, core.Release, []byte, error)
+	}); ok && g.res != nil {
+		ctx := m.ctx
+		if g.sess.trials != nil {
+			ctx = g.sess.trials.Context(ctx)
+		}
+		observer.RecordVaultPlaybackHealth(ctx, g.sess.title, g.res.Release, g.res.NZB, err)
+	}
 }

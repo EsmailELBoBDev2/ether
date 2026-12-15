@@ -62,6 +62,8 @@ const (
 	HealthUnknown Health = iota
 	HealthOK
 	HealthDead
+	HealthIncomplete
+	HealthFailed
 )
 
 // Extent is a contiguous byte range of one posted file (index into
@@ -138,27 +140,29 @@ type Record struct {
 
 // Entry is one index row (no payload).
 type Entry struct {
-	CacheID    string // original playable release ID (the parent release ID for a pack)
-	Key        Key
-	Kind       Kind
-	Name       string
-	TitleKey   string // normalized title tokens
-	OwnerMatch bool   // title binding explicitly corrected by the owner
-	Binding    TitleBinding
-	Year       int
-	Season     int
-	Episode    int
-	Size       int64
-	Segments   int
-	Source     string // indexer id, "import:sabnzbd", "rosetta", ...
-	Private    bool   // from a private indexer: DB-equivalent handling
-	Added      time.Time
-	LastUsed   time.Time
-	Uses       int
-	Health     Health
-	HealthAt   time.Time
-	ProfileFP  string // profile fingerprint when it was chosen
-	Info       core.ReleaseInfo
+	CacheID      string // original playable release ID (the parent release ID for a pack)
+	Key          Key
+	Kind         Kind
+	Name         string
+	TitleKey     string // normalized title tokens
+	LibraryTitle string
+	LibraryName  string
+	OwnerMatch   bool // title binding explicitly corrected by the owner
+	Binding      TitleBinding
+	Year         int
+	Season       int
+	Episode      int
+	Size         int64
+	Segments     int
+	Source       string // indexer id, "import:sabnzbd", "rosetta", ...
+	Private      bool   // from a private indexer: DB-equivalent handling
+	Added        time.Time
+	LastUsed     time.Time
+	Uses         int
+	Health       Health
+	HealthAt     time.Time
+	ProfileFP    string // profile fingerprint when it was chosen
+	Info         core.ReleaseInfo
 }
 
 // PutRequest stores a release.
@@ -189,6 +193,7 @@ type NZBIdentityLookup interface {
 
 // Stats for the console.
 type Stats struct {
+	Titles          int
 	Releases        int
 	Bytes           int64
 	CapBytes        int64

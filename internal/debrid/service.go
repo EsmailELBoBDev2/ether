@@ -2511,6 +2511,11 @@ var errBackgroundUndecided = fmt.Errorf("%w: %w", ErrUnsupported, core.ErrForegr
 // a direct link. Unless download is set, a torrent that is not ready is
 // removed again (RemoveUncached): only QueueDownload leaves one downloading.
 func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose func([]File) (File, error), download, skipReadd bool) (Payload, error) {
+	endTrial, allowed := beginPlayTrialAcquire(ctx)
+	if !allowed {
+		return Payload{}, core.ErrNotAvailable
+	}
+	defer endTrial()
 	wallStarted := time.Now()
 	var queueDuration, findDuration, claimDuration, readyDuration, selectDuration, linkDuration, recordDuration time.Duration
 	defer func() {
@@ -2651,6 +2656,16 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	s.mediaPausedMu.RUnlock()
 	req := AcquireRequest{mediaEngine: mediaEngine, mediaAccount: e.config().ID, provider: e.p, InfoHash: hash, Magnet: base.Magnet, torrentData: base.torrentData, TorrentID: torrentID, Choose: timedChoose, CachedOnly: cachedOnly,
 		RemoveUncached: cfg.RemoveUncached, Private: base.Private, AllowCompressedZip: base.Target != nil && base.Target.AllowNonVideo, MayRemove: s.mayRemove(e.config().ID)}
+	account := e.config()
+	track := !download && !core.KeepWork(ctx) && (!yieldsToPlay(ctx) || forPlaybackTrial(ctx))
+	if trial, _ := ctx.Value(playTrialsKey{}).(*PlayTrials); track && trial != nil && trial.protect != nil {
+		mayRemove := req.MayRemove
+		req.MayRemove = func(ctx context.Context, id string) bool {
+			p := base
+			p.Provider, p.Kind, p.TorrentID = account.ID, account.Kind, id
+			return !trial.protect(p) && (mayRemove == nil || mayRemove(ctx, id))
+		}
+	}
 	if base.Private {
 		var perr error
 		req, perr = prepareAcquire(ctx, e.p, req, knownCached)
@@ -2748,6 +2763,14 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		}
 		scrubProviderError(ctx, &err, e.config().APIKey)
 		req.claims.settle(acq, err)
+		if err != nil && track {
+			for _, id := range req.claims.failedPlayItems() {
+				p := base
+				p.torrentData = nil
+				p.Provider, p.Kind, p.TorrentID = account.ID, account.Kind, id
+				s.trackPlayTrial(ctx, e, p)
+			}
+		}
 		if core.KeepWork(ctx) && !clusterGuard(ctx).current(ctx) {
 			return nil, core.ErrBudgetExhausted
 		}
@@ -2837,7 +2860,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 		p.DisplayOrigin = providerConfig.Name
 	}
 	p.TorrentID, p.FileID, p.Path, p.Size, p.Link, p.Zip = acq.TorrentID, acq.File.ID, acq.File.Path, acq.File.Size, acq.File.Link, acq.File.Zip
-	tracked := acq.Added && !acq.maybeHeld && !download && !yieldsToPlay(ctx) && s.trackPlayTrial(ctx, e, p)
+	tracked := acq.Added && !acq.maybeHeld && track && s.trackPlayTrial(ctx, e, p)
 	if !s.reusePlayTrial(ctx, p, acq.Added) {
 		return Payload{}, ErrGone
 	}
@@ -3318,9 +3341,15 @@ func (s *Service) recordTorrentFiles(ctx context.Context, r core.Release, files 
 	for i, f := range files {
 		list[i] = vault.TorrentFile{Path: f.Path, Size: f.Size}
 	}
+	write := func(ctx context.Context) {
+		_, _ = s.vault.Put(ctx, vault.TorrentRecord(r, list, nil))
+	}
+	if StagePlayVault(ctx, r.InfoHash, "files", write) {
+		return
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		_, _ = s.vault.Put(ctx, vault.TorrentRecord(r, list, nil))
+		write(ctx)
 	}()
 }

@@ -1422,6 +1422,9 @@ func (m *Manager) nextResolutionTracking(ctx context.Context, s *session, tried 
 // resolver results when selected for opening. Resolver passes that only
 // discover candidates do not spend a candidate attempt.
 func (m *Manager) nextResolutionWithBudget(ctx context.Context, s *session, tried *[]string, audioRejected []core.Release, alternates []core.Release, mode alternateSearch, budget *failoverBudget) (*core.Resolution, error) {
+	if s.trials != nil {
+		ctx = s.trials.Context(ctx)
+	}
 	readAhead := mode == searchReadAheadAlternate
 	knownOnly := mode == searchKnownAlternates || readAhead
 	prefer, offer, exact := s.prefer, s.offer, s.exact
@@ -1742,6 +1745,7 @@ func preparingOpen(err error) error {
 // Retry the same resolved payload once before handing a temporary refusal
 // back to the caller. It never spends another candidate or searches again.
 func (m *Manager) openGenerationRetryDatabase(ctx context.Context, s *session, res *core.Resolution, fallback func(int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+
 	g, err := m.openGeneration(ctx, s, res, fallback, cached...)
 	if !transientDatabaseOpen(err) || ctx.Err() != nil {
 		return g, err
@@ -1761,6 +1765,9 @@ func (m *Manager) openGenerationRetryDatabase(ctx context.Context, s *session, r
 // marked bad. When the probe fails for another reason, fallback supplies the
 // media info.
 func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Resolution, fallback func(size int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
+	if s.trials != nil {
+		ctx = s.trials.Context(ctx)
+	}
 	if s != nil && (s.user.ID != 0 || s.user.IsOwner || len(s.user.AllowedLibraries) > 0) {
 		ctx = core.WithCatalogViewer(ctx, &s.user)
 	}
@@ -2803,6 +2810,12 @@ func (m *Manager) forgetUnreadable(s *session, g *generation, reason string) {
 	if g == nil || g.res == nil || g.releaseID() == "" || s.isKind() || !g.badReadMarked.CompareAndSwap(false, true) {
 		return
 	}
+	cause := g.sourceFailure()
+	if cause == nil {
+		cause = core.ErrReleaseRejected
+	}
+	m.recordVaultPlaybackHealth(g, cause)
+
 	if m.ownerChoiceCovers(s, g.releaseID()) {
 		cause := g.sourceFailure()
 		if cause == nil {
@@ -2920,6 +2933,9 @@ func (s *session) takeStallContinue(cur *generation) bool {
 // observed the same failing generation share one swap: the first does the
 // work and the others return the generation it installed.
 func (m *Manager) failoverWith(ctx context.Context, s *session, observed *generation, at time.Duration, fo failoverOpts) (result *generation, retErr error) {
+	if s.trials != nil {
+		ctx = s.trials.Context(ctx)
+	}
 	ctx, cancel := context.WithCancel(releasehealth.WithPlayback(ctx))
 	defer cancel()
 	if s.stopCtx != nil {

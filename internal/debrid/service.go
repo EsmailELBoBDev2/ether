@@ -1096,6 +1096,10 @@ func (s *Service) ApplyHints(ctx context.Context, rels []core.Release) {
 // Limit concurrent reads and how long selection can wait for them. Real-Debrid
 // also bounds its shared paginated refresh. A single account needs no preflight.
 func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash string) map[*entry]string {
+	return s.lookupAccountTorrents(ctx, entries, hash, nil)
+}
+
+func (s *Service) lookupAccountTorrents(ctx context.Context, entries []*entry, hash string, report func(int, string)) map[*entry]string {
 	if len(entries) < 2 || hash == "" {
 		return nil
 	}
@@ -1106,15 +1110,17 @@ func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash st
 	var wg sync.WaitGroup
 	for worker := range workers {
 		wg.Go(func() {
-			for i := worker; i < len(entries) && ctx.Err() == nil; i += workers {
+			for i := worker; i < len(entries); i += workers {
 				e := entries[i]
-				if e.blocked(s.now()) != nil || e.acquire(ctx) != nil {
-					continue
+				if ctx.Err() == nil && e.blocked(s.now()) == nil && e.acquire(ctx) == nil {
+					id, err := e.p.Find(ctx, hash)
+					e.release()
+					if err == nil {
+						ids[i] = id
+					}
 				}
-				id, err := e.p.Find(ctx, hash)
-				e.release()
-				if err == nil {
-					ids[i] = id
+				if report != nil {
+					report(i, ids[i])
 				}
 			}
 		})
@@ -1135,6 +1141,12 @@ func (s *Service) accountTorrents(ctx context.Context, entries []*entry, hash st
 // accounts so Acquire can pass the same hint to the add pacer.
 func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Release) (ordered []*entry, held map[*entry]string, marked map[*entry]bool) {
 	torrents := s.accountTorrents(ctx, entries, rel.InfoHash)
+	ordered, marked = s.orderMarkedAccounts(ctx, entries, rel, torrents)
+	return ordered, torrents, marked
+}
+
+func (s *Service) orderMarkedAccounts(ctx context.Context, entries []*entry, rel core.Release, torrents map[*entry]string) ([]*entry, map[*entry]bool) {
+	var marked map[*entry]bool
 	hash := strings.ToLower(rel.InfoHash)
 	now := s.now()
 	hinted := func(e *entry) bool {
@@ -1166,7 +1178,7 @@ func (s *Service) markedFirst(ctx context.Context, entries []*entry, rel core.Re
 			rest = append(rest, e)
 		}
 	}
-	return append(append(holding, hintedFirst...), rest...), torrents, marked
+	return append(append(holding, hintedFirst...), rest...), marked
 }
 
 // holdingFirst preserves plain priority within both groups.
@@ -1574,10 +1586,13 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		return nil, core.ErrNotMediaFile
 	}
 	start := time.Now()
-	var lookup, queued, accounts, save time.Duration
+	var lookup, queued, accountWait, acquire, publish, save time.Duration
 	defer func() {
+		total := time.Since(start)
 		s.log.DebugContext(ctx, "debrid payload timings", "release", rel.ID, "lookup", lookup,
-			"queued", queued, "accounts", accounts, "save", save, "took", time.Since(start))
+			"queued", queued, "accounts_wait", accountWait, "account_acquire", acquire,
+			"save", save, "publish", publish, "other", max(0, total-lookup-queued-accountWait-acquire-save-publish),
+			"cache_race", playCacheOnly(ctx), "took", total)
 	}()
 	entries := s.active()
 	if len(entries) == 0 {
@@ -1616,14 +1631,9 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 	var checks cacheCheckErrors
 	var failedAccounts []acquisitionFailure
 	addDeferred := false
-	phase = time.Now()
-	ordered, held, marked := s.markedFirst(ctx, entries, rel)
-	accounts = time.Since(phase)
-	for _, e := range ordered {
-		if !canCheckAccount(ctx, e, held) {
-			continue
-		}
-		base.TorrentID = held[e]
+	for account := range s.playAccountOrder(ctx, entries, rel, &accountWait) {
+		e := account.entry
+		base.TorrentID = account.torrentID
 		if err := e.blocked(s.now()); err != nil {
 			checks.add(err)
 			continue
@@ -1634,8 +1644,13 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 		started := s.now()
 		play := &apiPlayCalls{account: e.api}
 		playCtx := context.WithValue(ctx, apiPlayKey{}, play)
-		p, err := s.acquireReleaseOn(hintedAdd(playCtx, marked[e]), e, rel, base, choose, len(held) > 1)
+		if account.moreHeld != nil {
+			playCtx = context.WithValue(playCtx, moreHeldAccountsKey{}, account.moreHeld)
+		}
+		phase = time.Now()
+		p, err := s.acquireReleaseOn(hintedAdd(playCtx, account.marked), e, rel, base, choose, account.skipReadd)
 		err = e.withCooldown(err)
+		acquire += time.Since(phase)
 		if err == nil {
 			if e.api != nil && !yieldsToPlay(ctx) {
 				e.api.mu.Lock()
@@ -1646,9 +1661,12 @@ func (s *Service) Acquire(ctx context.Context, rel core.Release) ([]byte, error)
 			phase = time.Now()
 			s.savePayload(ctx, p)
 			save = time.Since(phase)
+			phase = time.Now()
 			s.log.Info("debrid release ready", "release", rel.Name, "provider", displayName(e.config()), "file", p.Name())
 			s.emitDebridCached(e, rel, hash, p.Size, s.now().Sub(started))
-			return p.Encode(), nil
+			data := p.Encode()
+			publish = time.Since(phase)
+			return data, nil
 		}
 		if ctx.Err() != nil {
 			if errors.Is(err, core.ErrDebridThrottled) {
@@ -2784,7 +2802,7 @@ func (s *Service) acquireOn(ctx context.Context, e *entry, base Payload, choose 
 	acq, err := acquire()
 	_, isQueuedPending := pendingQueue(err)
 	if err != nil && !skipReadd && torrentID != "" && pendingTorrent(err) == "" && !isQueuedPending && addAllowed(ctx, lane.SiteAcquireReadd, e.laneClass()) &&
-		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err) {
+		(errors.Is(err, ErrGone) || e.api == nil && errors.Is(err, core.ErrNotCached)) && !refusal(err) && !hasOtherHoldingAccount(ctx) {
 		// The remembered torrent is gone or lacks the wanted file: add anew.
 		// One still downloading (pending) stays as it is.
 		req.TorrentID = ""

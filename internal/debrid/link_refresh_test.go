@@ -660,8 +660,8 @@ func TestDebridgeLongLinkRelinksAfterAdmission(t *testing.T) {
 // Another provider's link that expires while waiting for a connection is
 // sent as before.
 func TestOtherProviderExpiryAfterAdmissionUnchanged(t *testing.T) {
-	h := newHarness(t, testBlock, config.DebridTorBox)
 	clock := newClock()
+	h := newHarnessWithClock(t, testBlock, clock.now, config.DebridTorBox)
 	fp := h.provs[config.DebridTorBox+"-0"]
 	fp.ttl, fp.now = 10*time.Minute, clock.now
 	h.cacheEverywhere(testHash)
@@ -679,35 +679,35 @@ func TestOtherProviderExpiryAfterAdmissionUnchanged(t *testing.T) {
 	}
 	defer source.Close()
 	f := source.(*httpSource).f
-	for len(f.conns) < cap(f.conns) {
-		f.conns <- struct{}{}
+	initial, _ := f.payload()
+	if initial.Expires.IsZero() || !h.svc.fresh(initial) {
+		t.Fatal("the original link must be fresh before admission and have an expiry")
 	}
-	picked := make(chan struct{}, 1)
-	h.svc.now = func() time.Time {
-		select {
-		case picked <- struct{}{}:
-		default:
+	// Host admission runs after the range has picked its link and before
+	// the post-admission expiry check.
+	gate := eng.gate
+	gate.mu.Lock()
+	limit := gate.limit
+	var admitted atomic.Bool
+	gate.limit = func(addr string) (int, time.Time) {
+		if admitted.CompareAndSwap(false, true) {
+			clock.add(time.Hour)
 		}
-		return clock.now()
+		return limit(addr)
 	}
+	gate.mu.Unlock()
 	links, media := fp.callCount("link"), h.media.requests.Load()
-	done := make(chan error, 1)
-	go func() {
-		body, _, _, err := f.rangeGet(ctx, 0, testBlock-1, false)
-		if err == nil {
-			io.Copy(io.Discard, body)
-			body.Close()
-		}
-		done <- err
-	}()
-	<-picked
-	clock.add(time.Hour) // the link expires while the request waits
-	<-f.conns
-	if err := <-done; err != nil {
+	body, _, _, err := f.rangeGet(ctx, 0, testBlock-1, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for len(f.conns) > 0 {
-		<-f.conns
+	_, err = io.Copy(io.Discard, body)
+	body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !admitted.Load() || !h.svc.expired(initial) {
+		t.Fatal("the original link must expire during admission")
 	}
 	if got, m := fp.callCount("link")-links, h.media.requests.Load()-media; got != 0 || m != 1 {
 		t.Fatalf("%d links, %d media requests; want 0 and 1", got, m)

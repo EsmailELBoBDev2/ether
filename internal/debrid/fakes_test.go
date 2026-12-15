@@ -528,6 +528,11 @@ func movieFiles(size int64) []File {
 
 func newHarness(t testing.TB, size int, kinds ...string) *harness {
 	t.Helper()
+	return newHarnessWithClock(t, size, nil, kinds...)
+}
+
+func newHarnessWithClock(t testing.TB, size int, now func() time.Time, kinds ...string) *harness {
+	t.Helper()
 	core.ForgetPrivateHashes() // a fresh process has seen no private copy
 	t.Cleanup(core.ForgetPrivateHashes)
 	db, err := store.OpenMemory(context.Background())
@@ -543,7 +548,7 @@ func newHarness(t testing.TB, size int, kinds ...string) *harness {
 		h.provs[id] = newFakeProvider(k, h.media, movieFiles(int64(size)))
 		cfg.Providers = append(cfg.Providers, config.DebridProvider{ID: id, Name: id, Kind: k, APIKey: "k", Priority: i, Enabled: true})
 	}
-	h.svc = NewService(cfg, Options{DB: db, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), NewProvider: func(c config.DebridProvider, _ ProviderOptions) (Provider, error) {
+	h.svc = NewService(cfg, Options{DB: db, Now: now, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), NewProvider: func(c config.DebridProvider, _ ProviderOptions) (Provider, error) {
 		if p := h.provs[c.ID]; p != nil {
 			return p, nil
 		}

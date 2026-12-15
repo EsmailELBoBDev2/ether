@@ -299,7 +299,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	sq := parseSearchQuery(query)
 	tmdbLookupStarted := false
-	externalID := false
+	externalID, personID := false, false
 	finish := func(items []core.Title) ([]core.Title, error) {
 		defer core.MeasureSearch(ctx, "catalog_finish")()
 		doneVisibility := core.MeasureSearch(ctx, "catalog_policy")
@@ -342,7 +342,11 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 				items = matching
 			}
 		}
-		applySearchAffinity(ctx, items)
+		if !personID {
+			applySearchAffinity(ctx, items)
+		} else {
+			limit = min(limit, personSearchLimit)
+		}
 		sortTitlesForSearch(items)
 		items = limitTitles(items, limit)
 		if (deferredLocal || hydrateLocalLate) && cand != nil {
@@ -483,7 +487,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	}
 	if core.ExplicitSearch(ctx) {
 		if id := parseSearchTitleID(query); id.valid() || id.rejectedLink {
-			externalID = id.external()
+			externalID, personID = id.external(), id.person()
 			items, err := c.searchByTitleID(ctx, id, wantMovie, wantTV)
 			if err != nil {
 				return nil, err

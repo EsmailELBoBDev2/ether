@@ -30,10 +30,11 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 		return frontend.TypeAheadPage{}, err
 	}
 	externalID := catalog.IsExternalTitleSearch(query)
+	personID := catalog.IsPersonIDSearch(query)
 	result := frontend.TypeAheadPage{
 		SearchPage: page,
 		Confident:  confident,
-		Exact:      namesExactTitle(query, page.Page.Items) || (externalID && len(page.Page.Items) > 0),
+		Exact:      namesExactTitle(query, page.Page.Items) || (externalID && !personID && len(page.Page.Items) > 0),
 	}
 	for _, title := range page.Page.Items {
 		result.Ranked = append(result.Ranked, title.Key)
@@ -55,7 +56,9 @@ func (s *Service) SearchTypeAhead(ctx context.Context, v *core.Viewer, d core.De
 					// Reapply the same viewer, library and filter rules as the
 					// initial read, with a provider budget only in this worker.
 					resolved, _, err := s.search(core.WithSearchOfferWork(work), v, core.Device{}, query, q, true)
-					return resolved.Page.Items, err
+					return slices.DeleteFunc(resolved.Page.Items, func(title core.Title) bool {
+						return slices.Contains(result.Ranked, title.Key)
+					}), err
 				},
 			}}
 		}

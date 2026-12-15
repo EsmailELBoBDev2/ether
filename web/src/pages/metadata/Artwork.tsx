@@ -363,7 +363,6 @@ export function ArtworkSettings() {
       });
       doc.setData(normalizeOverlays(next));
       setNonce((n) => n + 1);
-      void cacheStats.reload();
       toast.success(t("Artwork settings saved"), {
         description: t("Clients pick up the new artwork automatically on next browse."),
       });

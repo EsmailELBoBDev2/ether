@@ -1182,7 +1182,8 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		// Newly indexed facts about it must not start a second flight.
 		offerID = ""
 	}
-	arrived, play := m.now(), !deferSupersession || playRequested
+	preroll := core.PrerollPreparation(ctx)
+	arrived, play := m.now(), !preroll && (!deferSupersession || playRequested)
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
 	// A new Auto start must revisit local files after a passive preparation
 	// or a stopped session. A paused seek or resume can reuse its source.
@@ -1299,7 +1300,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						m.stopReplaced(promotedReplaced)
 						m.emitConcurrencyExceeded(user, caps, key, userLimit, userN)
 						err := &core.ViewerStreamLimitError{Viewer: userLabel(user), InUse: userN, Limit: userLimit}
-						if recordRefusal {
+						if recordRefusal && !preroll {
 							m.noteStreamRefusal(ctx, user, key, s.title, caps, arrived, err)
 						}
 						return nil, nil, err
@@ -1312,7 +1313,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 						if automaticUsenet {
 							err.UsenetConnectionsPerStream = m.opts.ConnectionsPerStream
 						}
-						if recordRefusal {
+						if recordRefusal && !preroll {
 							m.noteStreamRefusal(ctx, user, key, s.title, caps, arrived, err)
 						}
 						return nil, nil, err
@@ -1476,13 +1477,17 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		}
 	}
 	f.waiters++
-	f.preroll = f.preroll || core.PrerollPreparation(ctx)
+	f.preroll = f.preroll || preroll
 	f.playRequest = f.playRequest || (recordRefusal && !detail && !unattended)
 	f.warmForeground = f.warmForeground || warmForeground
 	if play && f.playAt.IsZero() {
 		f.playAt = arrived
 	}
-	f.noteAttempt(ctx, caps, play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx), arrived)
+	// Intro preparation uses explicit source acquisition, but a real play
+	// is the only waiter that can start the clock or record a failed start.
+	if !preroll {
+		f.noteAttempt(ctx, caps, recordRefusal, arrived)
+	}
 	m.mu.Unlock()
 	var timeout <-chan time.Time
 	if wait > 0 {
@@ -1696,9 +1701,9 @@ func (m *Manager) runFlight(ctx context.Context, f *flight, fk flightKey, user *
 		// client polls until a retry finds the session. Only the first
 		// poll is the viewer's Play, and it is recorded as the attempt,
 		// not as playAt; without it the start time would count from the
-		// last poll. The earliest request wins. A pre-roll preparation
-		// starts before the trailers, so its attempt is not the start.
-		if !preroll && !attemptAt.IsZero() {
+		// last poll. This also covers a real play joining an intro's
+		// source flight while preparation is still in progress.
+		if !attemptAt.IsZero() {
 			s.exp.noteRequest(attemptAt)
 		}
 		s.mu.Unlock()

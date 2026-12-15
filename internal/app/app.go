@@ -268,7 +268,8 @@ type App struct {
 	// dbAvail is this node's view of shared-database reachability: the
 	// heartbeat and the outboxes that hold progress, resume and play
 	// records through an outage report to it. Nil on a standalone server.
-	dbAvail *store.Availability
+	dbAvail  *store.Availability
+	dbOutage *startup.DatabaseOutage
 	// draining is set while this node drains before installing an update
 	// (heartbeated; see rolling.go).
 	drainMu     sync.Mutex
@@ -701,6 +702,11 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 		phaseStart = time.Now()
 	}
 	a.closers = append(a.closers, func() { a.db.Close() })
+	if dialect == store.Postgres {
+		if err := a.startDatabaseMonitor(ctx, dbCfg.URL); err != nil {
+			return nil, err
+		}
+	}
 	a.initHomeArtworkWriter()
 	a.initPersonalHomeWriter()
 	if dialect == store.SQLite {
@@ -1201,6 +1207,7 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	front.dbOutage.Store(a.dbOutage)
 	front.open(a.handler, a.consoleHandler)
 	a.markPublicReady()
 	defer a.serving.Store(false)

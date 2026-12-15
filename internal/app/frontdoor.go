@@ -39,6 +39,7 @@ type frontDoor struct {
 	proxyAuth   *admin.ProxyAuth
 	tracker     *startup.Tracker
 	gate        *startup.Gate
+	dbOutage    atomic.Pointer[startup.DatabaseOutage]
 	log         *slog.Logger
 
 	ln   net.Listener
@@ -91,6 +92,7 @@ func newFrontDoorWithProxyAuth(tracker *startup.Tracker, log *slog.Logger, proxy
 	f.consoleOnMain.Store(true)
 	f.gate = &startup.Gate{
 		Tracker:        f.tracker,
+		DatabaseOutage: f.dbOutage.Load,
 		Shell:          admin.Shell(),
 		Console:        f.consoleNetwork,
 		DisableConsole: func() bool { return !f.consoleOnMain.Load() },
@@ -107,10 +109,11 @@ func newFrontDoorWithProxyAuth(tracker *startup.Tracker, log *slog.Logger, proxy
 
 func (f *frontDoor) newConsoleGate() *startup.Gate {
 	return &startup.Gate{
-		Tracker:      f.tracker,
-		Shell:        admin.Shell(),
-		Console:      f.consoleNetwork,
-		RedirectRoot: true,
+		Tracker:        f.tracker,
+		DatabaseOutage: f.dbOutage.Load,
+		Shell:          admin.Shell(),
+		Console:        f.consoleNetwork,
+		RedirectRoot:   true,
 		Recovery: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if h := f.recovery.Load(); h != nil {
 				(*h).ServeHTTP(w, r)

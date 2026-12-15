@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/textclip"
 	"github.com/go-chi/chi/v5/middleware"
@@ -34,6 +35,7 @@ import (
 type frontendListeners struct {
 	log                 *slog.Logger
 	perf                *perfObserver
+	databaseOutage      *startup.DatabaseOutage
 	catalogueAdmission  *semaphore.Weighted
 	sqliteReadGate      *store.CatalogueReadGate
 	sqliteBulkAdmission *semaphore.Weighted
@@ -183,6 +185,12 @@ func (m *frontendListeners) start(ctx context.Context, id frontend.Protocol) err
 					return
 				}
 				next.ServeHTTP(w, r)
+			})
+		}
+		if m.databaseOutage != nil {
+			next := handler
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				m.databaseOutage.Serve(next, w, r)
 			})
 		}
 		run.servers = append(run.servers, &http.Server{Handler: readClosingPOSTBody(handler), ConnContext: sockerr.WithConn, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second})

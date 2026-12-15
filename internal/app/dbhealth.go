@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
+	"github.com/braedonsaunders/ether/internal/startup"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -161,4 +162,49 @@ func (a *App) monitorStandalonePostgres(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// A separate heartbeat keeps outage handling independent of pool saturation
+// and of cluster leadership. The SQL pools reconnect on normal use.
+func (a *App) startDatabaseMonitor(ctx context.Context, rawURL string) error {
+	db, err := store.OpenPostgresMonitor(rawURL)
+	if err != nil {
+		return err
+	}
+	outage := startup.NewDatabaseOutage()
+	a.dbOutage = outage
+	front := a.opts.front
+	if front != nil {
+		front.dbOutage.Store(outage)
+	}
+	monitorCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	a.closers = append(a.closers, func() {
+		stop()
+		<-done
+		if front != nil {
+			front.dbOutage.CompareAndSwap(outage, nil)
+		}
+	})
+	go func() {
+		defer close(done)
+		defer db.Close()
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for monitorCtx.Err() == nil {
+			check, cancel := context.WithTimeout(monitorCtx, time.Second)
+			err := db.PingContext(check)
+			cancel()
+			if monitorCtx.Err() != nil {
+				return
+			}
+			outage.SetReachable(err == nil)
+			select {
+			case <-monitorCtx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return nil
 }

@@ -172,6 +172,8 @@ func (p *PlaybackSessionFailedPayload) SetPlaybackFailureReason(err error, title
 		p.ReasonCode, p.Reason = "canceled", core.AppStoppedWaiting
 	case errors.Is(err, context.DeadlineExceeded):
 		p.ReasonCode, p.Reason = "timeout", "the source took too long to respond"
+	case errors.Is(err, core.ErrLocalRootOffline):
+		p.ReasonCode, p.Reason = "local_root_offline", core.LocalRootOfflineMessage
 	case errors.Is(err, core.ErrNoSources), errors.Is(err, core.ErrNoTorrentSources):
 		p.ReasonCode, p.Reason = "no_sources", "No sources are set up to search for this title"
 	case errors.Is(err, core.ErrDownloadPaused):

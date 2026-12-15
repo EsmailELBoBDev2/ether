@@ -841,6 +841,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 					!errors.Is(err, core.ErrDownloadRefused) && !errors.Is(err, core.ErrDownloadLimit) {
 					return nil, s.pickedVersionUnavailable(err, true)
 				}
+				if errors.Is(err, core.ErrLocalRootOffline) || errors.Is(lastErr, core.ErrLocalRootOffline) && errors.Is(err, core.ErrNotAvailable) {
+					return nil, core.ErrLocalRootOffline
+				}
 				if s.offer.Release.ID != "" && !core.DiscNavigation(ctx) && !errors.Is(err, core.ErrNotCached) && (errors.Is(err, core.ErrVersionUnavailable) || errors.Is(err, core.ErrNotAvailable) || errors.Is(err, core.ErrMoreCandidates)) {
 					return nil, s.pickedVersionUnavailable(err, false)
 				}
@@ -1218,6 +1221,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			return g, aerr
 		}
 		rt.commitPendingRejections(m.ctx, m, s)
+	}
+	if errors.Is(lastErr, core.ErrLocalRootOffline) {
+		return nil, core.ErrLocalRootOffline
 	}
 	if s.offer.Release.ID != "" {
 		return nil, s.offer.Unavailable()

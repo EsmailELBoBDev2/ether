@@ -1158,8 +1158,10 @@ type LiveTVScreens struct {
 }
 
 type LiveTV struct {
-	OfferToApps      *bool `json:"offerToApps,omitempty"`      // nil offers Live TV by default
-	TimeshiftMinutes *int  `json:"timeshiftMinutes,omitempty"` // nil uses 60; zero keeps only the live window
+	// NodeID selects the dedicated Live TV worker for the whole cluster.
+	NodeID           string `json:"nodeId,omitempty"`
+	OfferToApps      *bool  `json:"offerToApps,omitempty"`      // nil offers Live TV by default
+	TimeshiftMinutes *int   `json:"timeshiftMinutes,omitempty"` // nil uses 60; zero keeps only the live window
 	// LatencyProfile is the owner preference for every Live TV client.
 	LatencyProfile string `json:"latencyProfile,omitempty"`
 

@@ -1093,7 +1093,7 @@ func (a *App) clusterWantsAutoPrivate(ctx context.Context) (active bool, known b
 	if a.autoPrivateLoopbackBlocked(cfg) {
 		return false, true
 	}
-	if cfg.Transcode.AcceptRemoteTranscodes {
+	if cfg.Transcode.AcceptRemoteTranscodes || cfg.LiveTV.NodeID != "" {
 		return true, true
 	}
 	nodes, err := a.cluster.Nodes(ctx)
@@ -1573,6 +1573,7 @@ func (a *App) runAutoSpecialist(ctx context.Context) error {
 	if err := a.startCluster(ctx); err != nil {
 		return err
 	}
+	defer a.startLiveTVPlacement(ctx)()
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { a.runNodeControl(ctx) })
 	if a.fetcher != nil {

@@ -1116,6 +1116,7 @@ func (a *App) runSpecialist(ctx context.Context) error {
 	if err := a.startCluster(ctx); err != nil {
 		return err
 	}
+	defer a.startLiveTVPlacement(ctx)()
 	background.start(func() { lane.Run(ctx, a.log.With("component", "lane")) })
 	background.start(func() { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	background.start(func() { a.runNodeControl(ctx) })

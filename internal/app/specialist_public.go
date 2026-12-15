@@ -25,6 +25,7 @@ func (a *App) runPublicRole(ctx context.Context) error {
 	if err := a.startCluster(ctx); err != nil {
 		return err
 	}
+	defer a.startLiveTVPlacement(ctx)()
 	defer a.cluster.Close()
 	a.claimFromEnvironment(ctx)
 	stopPrivate, err := a.startPrivateRuntime(ctx)

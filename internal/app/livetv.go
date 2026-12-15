@@ -42,7 +42,7 @@ func (a *App) buildLiveTV() error {
 	if a.tmdb != nil {
 		imageURL = a.tmdb.ImageURL
 	}
-	svc, err := livetv.New(livetv.Options{CheckProfilePIN: func(ctx context.Context, viewer int64, pin core.LivePIN) error {
+	svc, err := livetv.New(livetv.Options{WorkAllowed: a.liveTVWorkAllowed, CheckProfilePIN: func(ctx context.Context, viewer int64, pin core.LivePIN) error {
 		return identity.CheckLivePIN(ctx, a.db, viewer, pin)
 	}, OperatorPolicy: a.cfg.OperatorPolicy(), ActivityChanged: a.onair.SetEnabled, SessionsChanged: a.notifySessionsChanged, SessionExpired: func(playID string) {
 		if playID == "" || a.frontends == nil || a.frontends.broker == nil {
@@ -119,7 +119,7 @@ func (a *App) buildLiveTV() error {
 		a.frontends.notifyLiveLineup(0)
 	})
 	a.subscribeLiveTVConfig(svc)
-	a.onair.SetEnabled(svc.Enabled())
+	a.onair.SetEnabled(svc.WorkAllowed() && svc.Enabled())
 	a.closers = append(a.closers, func() { svc.Close() })
 	return nil
 }

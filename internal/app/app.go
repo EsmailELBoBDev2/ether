@@ -369,6 +369,7 @@ type App struct {
 	hostResources     *hoststat.Resources
 	notifications     *notify.Service
 	livetv            *livetv.Service
+	liveTVWorker      atomic.Bool
 	liveDVRLibrary    *dvrLibrary
 	calendar          *calendar.Service
 	trackprefs        *trackprefs.Service
@@ -806,12 +807,19 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	for _, problem := range append(admin.ValidateConfig(cfg), validatePlaybackConfig(cfg)...) {
 		a.log.Warn("saved configuration needs attention", "field", problem.Field, "reason", problem.Message)
 	}
-	if a.deployment == nil || cfg.Server.NodeRoles.FullServer() || cfg.Server.NodeRoles.Has(config.RoleSource) || cfg.Server.NodeRoles.Has(config.RoleTranscode) {
+	if a.deployment == nil || cfg.Server.NodeRoles.FullServer() || cfg.Server.NodeRoles.Has(config.RoleLiveTV) || cfg.Server.NodeRoles.Has(config.RoleSource) || cfg.Server.NodeRoles.Has(config.RoleTranscode) {
 		a.memoryCache = ramcache.New()
 		a.memoryCache.SetBudget(cfg.Cache.MemoryBytes)
 		a.closers = append(a.closers, a.memoryCache.Close)
 	}
 	if a.deployment != nil && !cfg.Server.NodeRoles.FullServer() {
+		if cfg.Server.NodeRoles.Has(config.RoleLiveTV) {
+			if err := a.buildLiveTVRole(ctx, cfg); err != nil {
+				return nil, err
+			}
+			started = true
+			return a, nil
+		}
 		if cfg.Server.NodeRoles.Has(config.RoleServer) {
 			if a.deployment.autoManaged {
 				if err := a.buildAutoSpecialistPrivate(ctx, cfg); err != nil {
@@ -1075,6 +1083,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		return err
 	}
+	defer a.startLiveTVPlacement(ctx)()
 	a.claimFromEnvironment(ctx)
 	stopPrivate, err := a.startPrivateRuntime(ctx)
 	if err != nil {

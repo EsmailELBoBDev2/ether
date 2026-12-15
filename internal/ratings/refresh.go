@@ -239,19 +239,22 @@ func (s *Service) setCertification(entry *cacheEntry, t *core.Title, label, prov
 
 func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, provider, apiKey string) ([]Badge, string, time.Time, error) {
 	s.qmu.Lock()
-	until := s.cooldown[provider]
+	pause := s.cooldown[provider]
 	s.qmu.Unlock()
-	if s.o.Now().Before(until) {
-		return nil, "", until, errProviderRefused
+	if pause != nil && (pause.RetryAt.IsZero() || s.o.Now().Before(pause.RetryAt)) {
+		return nil, "", pause.RetryAt, pause
 	}
 	badges, label, err := s.fetchProvider(ctx, t, provider, apiKey)
-	if errors.Is(err, errProviderRefused) {
-		until = s.o.Now().Add(time.Hour)
+	var failure *ProviderError
+	if errors.As(err, &failure) && failure.Code != ProviderUnavailable {
 		s.qmu.Lock()
-		if key.generation == s.generation && s.cooldown[provider].Before(until) {
-			s.cooldown[provider] = until
+		pause := s.cooldown[provider]
+		if key.generation == s.generation && (pause == nil ||
+			(!pause.RetryAt.IsZero() && (failure.RetryAt.IsZero() || pause.RetryAt.Before(failure.RetryAt)))) {
+			s.cooldown[provider] = failure
 		}
 		s.qmu.Unlock()
+		return badges, label, failure.RetryAt, err
 	}
-	return badges, label, until, err
+	return badges, label, time.Time{}, err
 }

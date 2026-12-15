@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -74,7 +73,7 @@ type Service struct {
 	qmu         sync.Mutex
 	generation  uint64
 	active      map[core.RatingKey]*refreshState
-	cooldown    map[string]time.Time
+	cooldown    map[string]*ProviderError
 	queue       chan core.Title
 	queued      map[core.RatingKey]core.Title
 	retryAt     map[core.RatingKey]queueRetry
@@ -100,7 +99,7 @@ func New(db *sql.DB, o Options) *Service {
 	return &Service{
 		db: db, o: o, queue: make(chan core.Title, 128),
 		queued: make(map[core.RatingKey]core.Title), retryAt: make(map[core.RatingKey]queueRetry),
-		active: make(map[core.RatingKey]*refreshState), cooldown: make(map[string]time.Time),
+		active: make(map[core.RatingKey]*refreshState), cooldown: make(map[string]*ProviderError),
 	}
 }
 func (s *Service) settings(ctx context.Context) (Settings, error) {
@@ -422,13 +421,13 @@ func parseOMDb(data []byte) ([]Badge, string, error) {
 	}
 	if response.Response == "False" {
 		// A title OMDb does not have is a definite answer (no ratings),
-		// cached like one; key and quota refusals pause all lookups.
+		// cached like one; key and quota errors pause lookups.
 		msg := strings.ToLower(response.Error)
 		if strings.Contains(msg, "not found") || strings.Contains(msg, "incorrect imdb id") {
 			return []Badge{}, "", nil
 		}
-		if strings.Contains(msg, "limit") || strings.Contains(msg, "invalid api key") {
-			return nil, "", fmt.Errorf("%w: %s", errProviderRefused, response.Error)
+		if code := providerMessage("omdb", msg); code != "" {
+			return nil, "", &ProviderError{Provider: "omdb", Code: code}
 		}
 		return nil, "", errors.New("OMDb lookup failed")
 	}
@@ -511,10 +510,6 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 	return CanonicalBadges(out), response.Certification, nil
 }
 
-// errProviderRefused is a rejected key or a spent quota: asking again for
-// another title gets the same answer.
-var errProviderRefused = errors.New("rating provider refused the request")
-
 func (s *Service) fetchProvider(ctx context.Context, t *core.Title, provider, apiKey string) ([]Badge, string, error) {
 	base := s.o.OMDbBaseURL
 	if provider == "mdblist" {
@@ -551,33 +546,34 @@ func (s *Service) fetchProvider(ctx context.Context, t *core.Title, provider, ap
 	}
 	resp, e := s.o.Client.Do(req)
 	if e != nil {
-		return nil, "", errors.New("rating provider unavailable")
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+	}
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err := providerResponseError(provider, resp, data, s.o.Now()); err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode == http.StatusNotFound && provider == "mdblist" {
+		return []Badge{}, "", nil
+	}
+	if resp.StatusCode != http.StatusOK || readErr != nil {
+		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
+	}
 	var badges []Badge
 	var certification string
-	switch {
-	case resp.StatusCode == http.StatusNotFound && provider == "mdblist":
-		// MDBList does not know the title: a definite answer, cached like
-		// one so the owner's quota is not spent asking again every retry.
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests:
-		// OMDb answers 401 once the daily limit is spent, MDBList 429.
-		return nil, "", fmt.Errorf("%w: HTTP %d", errProviderRefused, resp.StatusCode)
-	case resp.StatusCode != 200:
-		return nil, "", fmt.Errorf("rating provider: HTTP %d", resp.StatusCode)
-	default:
-		data, e := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if e != nil {
-			return nil, "", errors.New("rating response unreadable")
-		}
-		if provider == "omdb" {
-			badges, certification, e = parseOMDb(data)
-		} else {
-			badges, certification, e = parseMDBList(data)
-		}
-		if e != nil {
-			return nil, "", e
-		}
+	if provider == "omdb" {
+		badges, certification, e = parseOMDb(data)
+	} else {
+		badges, certification, e = parseMDBList(data)
+	}
+	if e != nil {
+		return nil, "", &ProviderError{Provider: provider, Code: ProviderUnavailable}
 	}
 	return badges, certification, nil
 }

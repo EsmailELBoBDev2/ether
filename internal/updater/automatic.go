@@ -10,7 +10,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/atomicfile"
 )
 
-const automaticFile = "automatic.json"
+// Older update managers remove unrecognized files from the downloads
+// directory, so keep this record in a subdirectory they leave alone.
+func automaticStatePath(dir string) string {
+	return filepath.Join(dir, "state", "automatic.json")
+}
 
 // AutomaticUpdateHold is a local pause independent of the saved update setting.
 type AutomaticUpdateHold struct {
@@ -27,7 +31,7 @@ type automaticState struct {
 
 func readAutomaticState(dir string) (automaticState, bool, error) {
 	var state automaticState
-	found, err := readJSON(filepath.Join(dir, automaticFile), &state)
+	found, err := readJSON(automaticStatePath(dir), &state)
 	return state, found, err
 }
 
@@ -36,10 +40,11 @@ func (s automaticState) save(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	path := automaticStatePath(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return atomicfile.Write(filepath.Join(dir, automaticFile), raw, 0o600)
+	return atomicfile.Write(path, raw, 0o600)
 }
 
 // RecordRunningVersion remembers version precedence across restarts and

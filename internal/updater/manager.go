@@ -1229,7 +1229,7 @@ func (m *Manager) cleanDownloads(keep string) {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || name == pendingFile || name == failedFile || name == installedFile || name == automaticFile || strings.HasPrefix(name, "."+automaticFile+".") || strings.HasSuffix(name, ".json.tmp") {
+		if e.IsDir() || name == pendingFile || name == failedFile || name == installedFile || strings.HasSuffix(name, ".json.tmp") {
 			continue
 		}
 		p := filepath.Join(m.opts.Dir, name)

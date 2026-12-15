@@ -25,6 +25,44 @@ func (i *instance) pageLoudness(r *http.Request, ts []frontend.Title) map[fronte
 	return i.host.Loudness.PageLoudness(r.Context(), refs)
 }
 
+// setVideoLoudness projects the measurement for the selected source stream,
+// falling back to the container's default (or first embedded audio stream).
+func (i *instance) setVideoLoudness(plan object, key frontend.RatingKey, media frontend.MediaInfo, selected int) {
+	if plan["media"] == "audio" {
+		return
+	}
+	delete(plan, "loudness")
+	reader, ok := i.host.Loudness.(frontend.VideoLoudnessReader)
+	if !ok || key == 0 || media.Estimated || media.Video() == nil {
+		return
+	}
+	source := frontend.LoudnessSource(frontend.AudioSourceForMedia(media, "").Size)
+	if source == "" {
+		return
+	}
+	defaultIndex := -1
+	defaultFound := false
+	for _, stream := range media.Streams {
+		if stream.Type != "audio" || stream.External {
+			continue
+		}
+		if stream.Index == selected {
+			if value, found := reader.VideoTrackLoudness(key, source, selected); found && value.Source == frontend.LoudnessMeasured {
+				plan["loudness"] = loudnessWire(value)
+				return
+			}
+		}
+		if defaultIndex < 0 || (!defaultFound && stream.Default) {
+			defaultIndex, defaultFound = stream.Index, stream.Default
+		}
+	}
+	if defaultIndex >= 0 && defaultIndex != selected {
+		if value, found := reader.VideoTrackLoudness(key, source, defaultIndex); found && value.Source == frontend.LoudnessMeasured {
+			plan["loudness"] = loudnessWire(value)
+		}
+	}
+}
+
 // loudnessWire is media.loudness / PlaybackPlan.loudness.
 func loudnessWire(l frontend.Loudness) object {
 	out := object{

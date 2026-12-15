@@ -81,7 +81,7 @@ func (c *Catalog) buildShortChildIndex(ctx context.Context) (shortChildIndex, er
 	rows, err := c.db.QueryContext(ctx, `
 		SELECT t.key, t.type, t.title, t.original_title, COALESCE(a.title, '')
 		FROM catalog_titles t LEFT JOIN catalog_alt_titles a ON a.key=t.key
-		WHERE t.type IN ('season','episode') AND t.adult=0
+		WHERE t.type IN ('season','episode') AND t.adult=0 AND `+searchWithoutAlias("t.key")+`
 		ORDER BY t.popularity DESC, t.key`)
 	if err != nil {
 		return nil, err

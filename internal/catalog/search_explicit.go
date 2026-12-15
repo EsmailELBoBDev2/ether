@@ -319,7 +319,7 @@ func (c *Catalog) searchByTitleID(ctx context.Context, id searchTitleID, wantMov
 	if tv {
 		localTypes = append(localTypes, "'show'")
 	}
-	where := " FROM catalog_titles WHERE adult=0 AND type IN (" + strings.Join(localTypes, ",") + ") AND "
+	where := " FROM catalog_titles WHERE adult=0 AND type IN (" + strings.Join(localTypes, ",") + ") AND " + searchWithoutAlias("catalog_titles.key") + " AND "
 	switch {
 	case id.imdb != "":
 		hits, err = c.queryTitlesUnfiltered(ctx, "SELECT "+titleCols+where+"imdb=? LIMIT 2", id.imdb)

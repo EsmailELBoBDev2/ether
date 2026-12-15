@@ -73,8 +73,8 @@ func (c *Catalog) LocalSearchMemberships(ctx context.Context, query string, sour
 		for _, source := range sources {
 			args = append(args, source)
 		}
-		rows, err := c.db.QueryContext(ctx, `SELECT key, source_id FROM libraries_catalogue_members
-			WHERE key IN (`+placeholders(len(batch))+`) AND source_id LIKE 'local:%'
+		rows, err := c.db.QueryContext(ctx, `SELECT m.key, m.source_id FROM libraries_catalogue_members m
+			WHERE `+searchWithoutAlias("m.key")+` AND m.key IN (`+placeholders(len(batch))+`) AND source_id LIKE 'local:%'
 			AND source_id IN (`+placeholders(len(sources))+`)`, args...)
 		if err != nil {
 			return nil, err

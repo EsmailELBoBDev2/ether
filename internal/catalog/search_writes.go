@@ -31,7 +31,7 @@ func (c *Catalog) readSearchRecords(ctx context.Context, where string, args ...a
 		) THEN COALESCE(NULLIF(t.collection_name,''), (
 			SELECT f.name FROM catalog_franchises f WHERE f.collection_id=t.collection_id AND f.member_count>=2
 		), '') ELSE '' END
-		FROM catalog_titles t WHERE t.type IN ('movie','show') AND t.adult=0 AND `+where, args...)
+		FROM catalog_titles t WHERE t.type IN ('movie','show') AND t.adult=0 AND `+searchWithoutAlias("t.key")+` AND `+where, args...)
 	if err != nil {
 		return nil, err
 	}

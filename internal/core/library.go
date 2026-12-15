@@ -135,8 +135,6 @@ const (
 	LibraryPlugin     LibrarySource = "plugin"     // items owned by one plugin MediaKind instance
 	LibraryCatalog    LibrarySource = "catalogue"  // owner-selected catalogue sources
 	LibraryCollection LibrarySource = "collection" // exactly the titles of one owner collection
-	// LibraryLocalFolders is the pre-folder-sources value retired by the migration.
-	LibraryLocalFolders LibrarySource = "local-folders"
 )
 
 // Library card shapes.
@@ -633,7 +631,7 @@ func (l Library) IsPluginBacked() bool {
 
 // SupportsSeasonRules reports whether the library holds catalogue TV shows.
 func (l Library) SupportsSeasonRules() bool {
-	return (l.MediaType == "" || l.MediaType == TypeShow) && !l.IsPluginBacked() && l.Source != LibraryLocalFolders
+	return (l.MediaType == "" || l.MediaType == TypeShow) && !l.IsPluginBacked() && !l.FolderOnly()
 }
 
 // ContentKind returns the canonical content kind of l ("movie", "show", or

@@ -79,7 +79,7 @@ func BindLibraryTitleScope(vis Visibility, deps ServiceDeps) Visibility {
 			proof, _ = ctx.Value(key).(libraryTitleProof)
 		}
 		lib, ok := proof.libs[t.Key]
-		if ok && (lib.ArrBacked() || lib.Source == core.LibraryLocalFolders) {
+		if ok && (lib.ArrBacked() || lib.FolderOnly()) {
 			if _, scoped := core.LibraryVisibilityScope(ctx); !scoped {
 				ctx = core.WithLibraryVisibilityScope(ctx, s.libraryBrowseFilter(ctx, u, lib, core.Filter{}))
 			}

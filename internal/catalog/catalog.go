@@ -198,6 +198,7 @@ CREATE INDEX catalog_credits_person_kind ON catalog_credits(person_tmdb, kind, k
 ALTER TABLE catalog_titles ADD COLUMN summary_language TEXT NOT NULL DEFAULT '';
 ALTER TABLE catalog_titles ADD COLUMN tagline_language TEXT NOT NULL DEFAULT '';
 `)
+	store.Register("catalog", 95, `CREATE INDEX catalog_people_imdb ON catalog_people(imdb) WHERE imdb<>'';`)
 }
 
 // dropUnkeyableEpisodes removes mirrored seasons and episodes whose numbers
@@ -251,6 +252,9 @@ type Catalog struct {
 	pinVisibility         atomic.Pointer[pinVisibility]
 	pinGen                atomic.Uint64
 	catalogueSourceLoader func(context.Context, []string) error
+	// animeTitleIDs maps an anime database id pasted into search to its
+	// title. Nil without the anime id mapping.
+	animeTitleIDs         atomic.Pointer[func(db string, id int64) (core.IDs, core.MediaType, bool)]
 	consoleEvidencePolicy atomic.Pointer[func() string]
 	consoleGatePolicies   atomic.Pointer[func() (string, string)]
 	consoleGateFilter     atomic.Pointer[func() core.Filter]

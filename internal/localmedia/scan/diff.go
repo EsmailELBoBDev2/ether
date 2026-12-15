@@ -2,11 +2,14 @@ package scan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 )
@@ -32,7 +35,7 @@ func readDirOS(abs string) ([]os.DirEntry, error) {
 
 // listAndDiff reads one directory, diffs it, records its fingerprint, and
 // returns its subdirectories.
-func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, dirInfo os.FileInfo, priorFP DirFingerprint, haveFP bool, knownSubs []string, childAncestors []FileKey) ([]subDir, error) {
+func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, dirInfo os.FileInfo, priorFP DirFingerprint, haveFP, canSkip bool, knownSubs []string, childAncestors []FileKey) ([]subDir, error) {
 	s := run.s
 	run.pendingInDir = 0
 	release := s.acquire(run.device, run.class)
@@ -52,9 +55,26 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	}
 	sort.Slice(raw, func(i, j int) bool { return raw[i].Name() < raw[j].Name() })
 
+	fp := DirFingerprint{ModTime: dirInfo.ModTime(), EntryCount: len(raw)}
+	if runtime.GOOS == "windows" {
+		// A case-only rename can leave the parent mtime unchanged, and
+		// statting the old spelling can still succeed. Compare the exact
+		// names from the sorted listing before skipping the per-file work.
+		hash := sha256.New()
+		for _, entry := range raw {
+			_, _ = io.WriteString(hash, entry.Name())
+			// NUL separates names and cannot occur in a directory entry.
+			_, _ = io.WriteString(hash, "\x00")
+		}
+		fp.NamesHash = hex.EncodeToString(hash.Sum(nil))
+		if canSkip && fp.EntryCount == priorFP.EntryCount && fp.NamesHash == priorFP.NamesHash {
+			return run.skipDirectory(knownSubs, childAncestors), nil
+		}
+	}
+
 	// A full walk that finds differences under an unmoved fingerprint
 	// proves directory times unreliable on this root.
-	fingerprintMoved := !haveFP || !priorFP.ModTime.Equal(dirInfo.ModTime()) || priorFP.EntryCount != len(raw)
+	fingerprintMoved := !haveFP || !priorFP.ModTime.Equal(fp.ModTime) || priorFP.EntryCount != fp.EntryCount || priorFP.NamesHash != fp.NamesHash
 
 	ign := run.ignoresFor(rel, diskRel)
 
@@ -206,7 +226,6 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	// While anything here is still settling or unreadable, keep the old
 	// fingerprint so the next scan lists this directory again.
 	if run.pendingInDir == 0 && !dirIncomplete {
-		fp := DirFingerprint{ModTime: dirInfo.ModTime(), EntryCount: len(raw)}
 		// A link can change on its mount without touching this directory.
 		if hasLinks {
 			fp.ModTime = time.Time{}

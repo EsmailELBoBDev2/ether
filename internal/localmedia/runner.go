@@ -288,7 +288,7 @@ func (a scanStateAdapter) Dir(rootID, rel string) (scan.DirFingerprint, bool, er
 	if err != nil || !ok {
 		return scan.DirFingerprint{}, ok, err
 	}
-	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount)}, true, nil
+	return scan.DirFingerprint{ModTime: fp.ModTime, EntryCount: int(fp.EntryCount), NamesHash: fp.NamesHash}, true, nil
 }
 
 func (a scanStateAdapter) Files(rootID, dirRel string) ([]scan.Entry, error) {
@@ -423,7 +423,7 @@ func (a scanSinkAdapter) DirSeen(rootID, rel string, fp scan.DirFingerprint) err
 	a.r.mu.Lock()
 	defer a.r.mu.Unlock()
 	if rs := a.r.roots[id].run; rs != nil {
-		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount)})
+		rs.dirs = append(rs.dirs, DirFingerprint{RelPath: rel, ModTime: fp.ModTime, EntryCount: int64(fp.EntryCount), NamesHash: fp.NamesHash})
 	}
 	return nil
 }
@@ -1699,8 +1699,8 @@ func (r *Runner) ensureObserver(life *rootLifecycle, id string, root Root) {
 // pollLoop drives every root the watcher is not watching: network
 // shares (events cannot see other machines' writes), watch-limit
 // fallbacks, and roots that were offline when watching started. One
-// PollOnce is stat-only and incremental, so an unchanged root costs a
-// few directory timestamps.
+// PollOnce is incremental. On Windows it also checks directory names
+// so case-only renames are visible when the timestamps match.
 func (r *Runner) pollLoop(ctx context.Context) {
 	interval := r.opts.PollInterval
 	if interval <= 0 {

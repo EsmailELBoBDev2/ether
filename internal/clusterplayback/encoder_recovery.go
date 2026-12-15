@@ -103,19 +103,36 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	if !r.clockReady() {
 		return ErrDenied
 	}
+	release, already, err := r.acquireEncoderRecoveryLock(ctx, old.route.Fence.Session)
+	if err != nil {
+		return err
+	}
+	if already {
+		return nil
+	}
+	defer release()
+
 	coordinator, err := r.CurrentCoordinator(ctx, old.route.Fence.Session)
 	if err != nil || coordinator.Identity != r.o.Self || coordinator.Epoch > 0 && !coordinator.Deadline.After(time.Now().Add(r.o.ClockSkew)) {
 		return ErrDenied
 	}
 	r.mu.Lock()
 	x := r.executions[old.route.Fence.Session]
-	if x == nil || x.route != old.route || x.stopping || x.retired || x.initial == nil || x.output == nil {
+	if x == nil || x.stopping || x.retired || x.initial == nil || x.output == nil {
 		r.mu.Unlock()
 		return ErrPending
 	}
 	if x.localFallback != nil {
 		r.mu.Unlock()
 		return nil
+	}
+	if x.route != old.route {
+		recovered := x.route.Fence.Generation > old.route.Fence.Generation
+		r.mu.Unlock()
+		if recovered {
+			return nil
+		}
+		return ErrPending
 	}
 	if x.replacement != nil {
 		r.mu.Unlock()
@@ -161,11 +178,15 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	// Serialize publication and its watermark with the durable decision. Any
 	// request already fetching the former generation must recheck before writing.
 	x.output.mu.Lock()
-	defer x.output.mu.Unlock()
 	if x.output.unbuffered {
+		x.output.mu.Unlock()
+		if r.o.LocalRecovery != nil {
+			return r.recoverUnbufferedLocally(ctx, x)
+		}
 		// A segment past the watermark was delivered unretained.
 		return remotetranscode.ErrUnsupported
 	}
+	defer x.output.mu.Unlock()
 	snapshot, err = r.o.OutputBuffer.Snapshot(old.route.Fence.Session)
 	if err != nil {
 		return err

@@ -102,6 +102,9 @@ func (r *Runtime) sourceOperation(ctx context.Context, peer nodewire.Identity, m
 			return deny()
 		}
 	}
+	if m.Op == "encoder-preempted" {
+		return r.handleEncoderPreempted(ctx, peer, m.Route)
+	}
 	if m.Op == "file-check" {
 		return r.checkSourceFile(ctx, peer, m.Prepare)
 	}

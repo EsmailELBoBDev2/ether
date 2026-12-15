@@ -509,3 +509,127 @@ func TestStartSegmentedHLSPlexDistributedFallbackSpecialistNoFallback(t *testing
 		})
 	}
 }
+
+type deferredLeaseSourcePlayback struct {
+	*fakePlayback
+	mu          sync.Mutex
+	leaseHeld   bool
+	retireCalls int
+	outcome     *stubSourceRetirement
+}
+
+type stubSourceRetirement struct {
+	done chan struct{}
+	once sync.Once
+}
+
+func (r *stubSourceRetirement) Done() <-chan struct{} { return r.done }
+func (r *stubSourceRetirement) Err() error            { return nil }
+func (r *stubSourceRetirement) close()                { r.once.Do(func() { close(r.done) }) }
+
+func (p *deferredLeaseSourcePlayback) SourceRetirement(string) (core.SourceRetirement, bool) {
+	return p.outcome, true
+}
+func (p *deferredLeaseSourcePlayback) PrepareSurfaceSource(context.Context, *core.User, core.RatingKey, core.ClientCaps, string, bool) (*core.PlaySession, core.SourceRetirement, error) {
+	return nil, nil, core.ErrNotAvailable
+}
+func (p *deferredLeaseSourcePlayback) RetireSource(id string, _ core.SourceRetirement) error {
+	p.mu.Lock()
+	p.retireCalls++
+	held := p.leaseHeld
+	p.mu.Unlock()
+	if held {
+		return core.ErrNotAvailable
+	}
+	p.Stop(id)
+	p.outcome.close()
+	return nil
+}
+
+type asyncRetireDistributed struct {
+	*fakeFallbackDistributed
+	encDone chan struct{}
+	onStop  func()
+}
+
+func (d *asyncRetireDistributed) EncoderRetirement(id string) (core.EncoderRetirement, bool) {
+	if !d.OwnsPublicSession(id) {
+		return nil, false
+	}
+	return asyncEncoderToken{done: d.encDone}, true
+}
+
+func (d *asyncRetireDistributed) Stop(id string) {
+	d.fakeFallbackDistributed.Stop(id)
+	if d.onStop != nil {
+		d.onStop()
+	}
+}
+
+type asyncEncoderToken struct {
+	done chan struct{}
+}
+
+func (t asyncEncoderToken) EncoderDone() <-chan struct{} { return t.done }
+func (t asyncEncoderToken) EncoderErr() error {
+	select {
+	case <-t.done:
+		return nil
+	default:
+		return core.ErrEncoderPending
+	}
+}
+
+func TestRetireBackendsRetriesSourceAfterEncoderDrain(t *testing.T) {
+	ctx := context.Background()
+	srcOutcome := &stubSourceRetirement{done: make(chan struct{})}
+	pb := &deferredLeaseSourcePlayback{
+		fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4},
+		leaseHeld:    true,
+		outcome:      srcOutcome,
+	}
+	encDone := make(chan struct{})
+	remote := &asyncRetireDistributed{
+		fakeFallbackDistributed: newFakeFallbackDistributed(),
+		encDone:                 encDone,
+		onStop: func() {
+			go func() {
+				time.Sleep(15 * time.Millisecond)
+				pb.mu.Lock()
+				pb.leaseHeld = false
+				pb.mu.Unlock()
+				close(encDone)
+			}()
+		},
+	}
+	local := &fakeMediaTranscoder{sessions: map[string]*fakeMediaSession{}}
+	broker := newFallbackTestBroker(t, local, remote, pb)
+
+	pb.sessions["play-1"] = &core.PlaySession{ID: "play-1", UserID: 9}
+	remote.allocated["sess-1"] = true
+
+	s := &brokerSession{
+		public:      frontend.Session{ID: "sess-1", ViewerID: 9},
+		playID:      "play-1",
+		distributed: true,
+	}
+	if err := broker.retireBackends(ctx, s, true); err != nil {
+		t.Fatalf("retireBackends should defer source retirement while encoder drains, got %v", err)
+	}
+
+	select {
+	case <-srcOutcome.Done():
+	case <-time.After(time.Second):
+		t.Fatal("expected deferred RetireSource to run after EncoderDone and stop playback source")
+	}
+	pb.mu.Lock()
+	retireCalls := pb.retireCalls
+	_, stillOpen := pb.sessions["play-1"]
+	pb.mu.Unlock()
+	if retireCalls < 2 {
+		t.Fatalf("expected initial ErrNotAvailable plus post-drain retry, got %d RetireSource calls", retireCalls)
+	}
+	if stillOpen {
+		t.Fatal("expected playback session to be stopped after deferred source retirement")
+	}
+}

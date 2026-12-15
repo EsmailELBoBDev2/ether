@@ -16,6 +16,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/placement"
 	"github.com/braedonsaunders/ether/internal/playback"
@@ -125,6 +126,12 @@ func (s *fakeLocalFallbackSession) isRetired() bool {
 	return s.retired
 }
 
+func (s *fakeLocalFallbackSession) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
 type fakeLocalRecoveryCall struct {
 	playID string
 	req    core.HLSRequest
@@ -168,11 +175,48 @@ func (f *fakeLocalRecovery) latestSession() *fakeLocalFallbackSession {
 	return f.sessions[len(f.sessions)-1]
 }
 
+// goneToggleEncoder wraps recoveryTestEncoder so tests can simulate a preempted
+// transcode.Session returning HTTP 410 ("session closed") before Tick probes.
+type goneToggleEncoder struct {
+	*recoveryTestEncoder
+	gone atomic.Bool
+}
+
+type goneToggleSession struct {
+	core.HLSSession
+	gone *atomic.Bool
+}
+
+func (s *goneToggleSession) ServeSegment(w http.ResponseWriter, q *http.Request, n int) {
+	if s.gone.Load() {
+		http.Error(w, "session closed", http.StatusGone)
+		return
+	}
+	s.HLSSession.ServeSegment(w, q, n)
+}
+
+func (s *goneToggleSession) ServePlaylist(w http.ResponseWriter, q *http.Request) {
+	if s.gone.Load() {
+		http.Error(w, "session closed", http.StatusGone)
+		return
+	}
+	s.HLSSession.ServePlaylist(w, q)
+}
+
+func (e *goneToggleEncoder) StartHLSOwned(ctx context.Context, q core.HLSRequest) (core.HLSSession, core.EncoderRetirement, error) {
+	hs, token, err := e.recoveryTestEncoder.StartHLSOwned(ctx, q)
+	if err != nil || hs == nil {
+		return hs, token, err
+	}
+	return &goneToggleSession{HLSSession: hs, gone: &e.gone}, token, nil
+}
+
 type singleWorkerHarness struct {
 	db            *placement.Service
 	front         *Runtime
 	worker        *Runtime
 	workerEncoder *recoveryTestEncoder
+	workerToggle  *goneToggleEncoder
 	workerServer  *httptest.Server
 	manager       *playback.Manager
 	localRecovery *fakeLocalRecovery
@@ -208,6 +252,7 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 		t.Fatal(err)
 	}
 	workerEnc := &recoveryTestEncoder{data: data}
+	workerToggle := &goneToggleEncoder{recoveryTestEncoder: workerEnc}
 	manager, err := playback.New(playback.Deps{
 		Catalog:       fixtureCatalog{},
 		Resolver:      fixtureResolver{},
@@ -241,6 +286,7 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 	h := &singleWorkerHarness{
 		db:            p,
 		workerEncoder: workerEnc,
+		workerToggle:  workerToggle,
 		manager:       manager,
 		selfID:        selfID,
 		workerID:      workerID,
@@ -270,7 +316,7 @@ func newSingleWorkerHarness(t *testing.T, withLocalRecovery bool) *singleWorkerH
 	workerOpts := base
 	workerOpts.Self = workerID
 	workerOpts.Guard = guards[1]
-	workerOpts.Encoder = workerEnc
+	workerOpts.Encoder = workerToggle
 	workerRT, err := NewRuntime(workerOpts)
 	if err != nil {
 		t.Fatal(err)
@@ -491,8 +537,8 @@ func TestBufferedWorkerLossFallsBackLocally(t *testing.T) {
 	localSess := h.localRecovery.latestSession()
 	h.front.Stop(q.SessionID)
 	_ = h.front.Tick(ctx)
-	if !localSess.isRetired() {
-		t.Fatal("expected local fallback session to be retired on Stop")
+	if !localSess.isRetired() || !localSess.isClosed() {
+		t.Fatal("expected local fallback session to be both retired and closed on Stop")
 	}
 	if _, ok := h.front.Session(q.SessionID); ok {
 		t.Fatal("expected Session(id) to return false after Stop")
@@ -547,7 +593,7 @@ func TestBufferedWorkerLossLocalRecoveryRetriesWithoutResume(t *testing.T) {
 }
 
 func TestUnbufferedWorkerLossTickAndOnDemandLocalRecovery(t *testing.T) {
-	for _, mode := range []string{"tick-probe", "on-demand-502", "on-demand-409"} {
+	for _, mode := range []string{"tick-probe", "on-demand-502", "on-demand-409", "on-demand-410"} {
 		t.Run(mode, func(t *testing.T) {
 			started := time.Now()
 			h := newSingleWorkerHarness(t, true)
@@ -597,9 +643,12 @@ func TestUnbufferedWorkerLossTickAndOnDemandLocalRecovery(t *testing.T) {
 			case "on-demand-409":
 				// Stop remote worker's encoder so worker responds 409 Conflict ("execution unavailable").
 				h.workerEncoder.Stop(q.SessionID)
+			case "on-demand-410":
+				// Simulate preempted worker returning HTTP 410 Gone ("session closed") before Tick.
+				h.workerToggle.gone.Store(true)
 			}
 
-			// Viewer fetches segment 2: must succeed with HTTP 200 from local fallback!
+			// Viewer fetches segment 2: must succeed with HTTP 200 from local fallback, never 410!
 			w2 := httptest.NewRecorder()
 			session.ServeSegment(w2, httptest.NewRequest(http.MethodGet, "https://public/seg2.m4s", nil).WithContext(ctx), 2)
 			if w2.Code != http.StatusOK || w2.Body.String() != "local-seg-2" {
@@ -629,10 +678,177 @@ func TestUnbufferedWorkerLossTickAndOnDemandLocalRecovery(t *testing.T) {
 			localSess := h.localRecovery.latestSession()
 			h.front.Stop(q.SessionID)
 			_ = h.front.Tick(ctx)
-			if !localSess.isRetired() {
-				t.Fatalf("%s: expected local fallback session to be retired on Stop", mode)
+			if !localSess.isRetired() || !localSess.isClosed() {
+				t.Fatalf("%s: expected local fallback session to be retired and closed on Stop", mode)
 			}
 		})
+	}
+}
+
+func TestBufferedPreempted410TriggersImmediateLocalRecovery(t *testing.T) {
+	started := time.Now()
+	h := newSingleWorkerHarness(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureExecutionBudget(started, 10*time.Second))
+	defer cancel()
+
+	prepared := h.prepareLocalSource(t, ctx)
+	q := core.HLSRequest{
+		SessionID:       "buf-preempt-410",
+		Info:            core.MediaInfo{Duration: time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+		SegmentDuration: 4 * time.Second,
+		Decision:        core.Decision{Kind: core.DecisionTranscode, VideoCopy: false, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+	}
+	session, err := h.front.StartPreparedHLS(ctx, 9, prepared, q)
+	if err != nil {
+		t.Fatalf("StartPreparedHLS: %v", err)
+	}
+
+	w0 := httptest.NewRecorder()
+	session.ServeSegment(w0, httptest.NewRequest(http.MethodGet, "https://public/seg0.ts", nil).WithContext(ctx), 0)
+	if w0.Code != http.StatusOK || !bytes.Equal(w0.Body.Bytes(), h.data) {
+		t.Fatalf("initial segment 0: code=%d len=%d", w0.Code, w0.Body.Len())
+	}
+
+	// Simulate worker preemption closing the remote session (410 "session closed")
+	// WITHOUT calling Tick on the controller.
+	h.workerToggle.gone.Store(true)
+
+	w1 := httptest.NewRecorder()
+	session.ServeSegment(w1, httptest.NewRequest(http.MethodGet, "https://public/seg1.ts", nil).WithContext(ctx), 1)
+	if w1.Code != http.StatusOK || w1.Body.String() != "local-seg-1" {
+		t.Fatalf("expected segment 1 to recover locally with 200 OK (never 410), got code=%d body=%q", w1.Code, w1.Body.String())
+	}
+	calls := h.localRecovery.snapshotCalls()
+	if len(calls) != 1 || calls[0].req.Resume == nil || calls[0].req.Resume.FirstSegment != 1 {
+		t.Fatalf("expected 1 local recovery call resuming at segment 1, got %+v", calls)
+	}
+}
+
+func TestWorkerPreemptionNotifyTriggersImmediateControllerRecovery(t *testing.T) {
+	started := time.Now()
+	h := newSingleWorkerHarness(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureExecutionBudget(started, 10*time.Second))
+	defer cancel()
+
+	prepared := h.prepareLocalSource(t, ctx)
+	q := core.HLSRequest{
+		SessionID:       "buf-preempt-notify",
+		Info:            core.MediaInfo{Duration: time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+		SegmentDuration: 4 * time.Second,
+		Decision:        core.Decision{Kind: core.DecisionTranscode, VideoCopy: false, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+	}
+	session, err := h.front.StartPreparedHLS(ctx, 9, prepared, q)
+	if err != nil {
+		t.Fatalf("StartPreparedHLS: %v", err)
+	}
+
+	w0 := httptest.NewRecorder()
+	session.ServeSegment(w0, httptest.NewRequest(http.MethodGet, "https://public/seg0.ts", nil).WithContext(ctx), 0)
+	if w0.Code != http.StatusOK {
+		t.Fatalf("initial segment 0: code=%d", w0.Code)
+	}
+
+	// Verify an unauthorized peer (different boot) cannot trigger preemption recovery.
+	h.front.mu.Lock()
+	rt := h.front.executions[q.SessionID].route
+	h.front.mu.Unlock()
+	if _, err := h.front.handleEncoderPreempted(ctx, h.workerNewBoot, rt); !errors.Is(err, ErrDenied) {
+		t.Fatalf("expected ErrDenied from unauthorized peer, got %v", err)
+	}
+	if len(h.localRecovery.snapshotCalls()) != 0 {
+		t.Fatal("unauthorized preemption notice must not trigger recovery")
+	}
+
+	// Worker notifies controller immediately on preemption (no Tick call).
+	h.workerToggle.gone.Store(true)
+	h.worker.NotifyEncoderPreempted(q.SessionID)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(h.localRecovery.snapshotCalls()) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(h.localRecovery.snapshotCalls()) != 1 {
+		t.Fatalf("expected immediate recovery from worker preemption notification, got %d calls", len(h.localRecovery.snapshotCalls()))
+	}
+
+	// Segment 1 serves directly from local fallback without hitting the preempted worker.
+	w1 := httptest.NewRecorder()
+	session.ServeSegment(w1, httptest.NewRequest(http.MethodGet, "https://public/seg1.ts", nil).WithContext(ctx), 1)
+	if w1.Code != http.StatusOK || w1.Body.String() != "local-seg-1" {
+		t.Fatalf("segment 1 after preemption notify: code=%d body=%q", w1.Code, w1.Body.String())
+	}
+}
+
+func TestLocalFallbackNeutralStateAndStopAfterCoordinatorExpiry(t *testing.T) {
+	started := time.Now()
+	h := newSingleWorkerHarness(t, true)
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureExecutionBudget(started, 10*time.Second))
+	defer cancel()
+
+	prepared := h.prepareLocalSource(t, ctx)
+	q := core.HLSRequest{
+		SessionID:       "local-fb-neutral",
+		Info:            core.MediaInfo{Duration: time.Minute, Container: "mkv", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Height: 720}}},
+		SegmentDuration: 4 * time.Second,
+		Decision:        core.Decision{Kind: core.DecisionTranscode, VideoCopy: false, AudioCopy: true, Container: "mpegts", SubtitleStream: -1},
+	}
+	session, err := h.front.StartPreparedHLS(ctx, 9, prepared, q)
+	if err != nil {
+		t.Fatalf("StartPreparedHLS: %v", err)
+	}
+	w0 := httptest.NewRecorder()
+	session.ServeSegment(w0, httptest.NewRequest(http.MethodGet, "https://public/seg0.ts", nil).WithContext(ctx), 0)
+	if w0.Code != http.StatusOK {
+		t.Fatalf("segment 0: code=%d", w0.Code)
+	}
+
+	// Trigger local fallback via preemption 410.
+	h.workerToggle.gone.Store(true)
+	w1 := httptest.NewRecorder()
+	session.ServeSegment(w1, httptest.NewRequest(http.MethodGet, "https://public/seg1.ts", nil).WithContext(ctx), 1)
+	if w1.Code != http.StatusOK || w1.Body.String() != "local-seg-1" {
+		t.Fatalf("segment 1: code=%d body=%q", w1.Code, w1.Body.String())
+	}
+
+	// Expire the coordinator lease and retire the old remote placement (as happens
+	// 2 seconds after local recovery).
+	if _, err := h.front.o.DB.ExecContext(ctx, `UPDATE clusterplayback_coordinators SET deadline=1 WHERE session=?`, q.SessionID); err != nil {
+		t.Fatalf("expire coordinator: %v", err)
+	}
+
+	if !h.front.NeutralSessionCurrent(ctx, q.SessionID) {
+		t.Fatal("NeutralSessionCurrent must remain true for active local fallback after coordinator lease expires")
+	}
+	if !h.front.NeutralMediaCurrent(ctx, q.SessionID) {
+		t.Fatal("NeutralMediaCurrent must remain true for active local fallback after coordinator lease expires")
+	}
+	if _, handled, err := h.front.ForwardNeutralControl(ctx, frontend.SessionAccess{Viewer: &core.Viewer{ID: 9}, Protocol: "jellyfin", Device: core.Device{ID: "dev-1"}}, q.SessionID, "stop", frontend.Timeline{}, frontend.StreamRequest{}); handled || err != nil {
+		t.Fatalf("ForwardNeutralControl must handle local fallback locally, got handled=%v err=%v", handled, err)
+	}
+	if err := h.front.SaveNeutralBinding(ctx, q.SessionID, "jellyfin", 9, "dev-1", []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("SaveNeutralBinding must succeed (no-op) for active local fallback, got %v", err)
+	}
+	if err := h.front.DeleteNeutralBinding(ctx, q.SessionID); err != nil {
+		t.Fatalf("DeleteNeutralBinding must succeed for local fallback after coordinator lease expires, got %v", err)
+	}
+
+	// EncoderRetirement.EncoderDone() must close promptly upon Stop without needing Tick.
+	outcome, ok := h.front.EncoderRetirement(q.SessionID)
+	if !ok {
+		t.Fatal("expected EncoderRetirement to exist before Stop")
+	}
+	localSess := h.localRecovery.latestSession()
+	h.front.Stop(q.SessionID)
+	select {
+	case <-outcome.EncoderDone():
+	case <-time.After(time.Second):
+		t.Fatal("expected EncoderDone to close promptly when stopping local fallback")
+	}
+	if !localSess.isClosed() || !localSess.isRetired() {
+		t.Fatal("expected local fallback session to be closed and retired on Stop")
 	}
 }
 

@@ -45,6 +45,7 @@ type execution struct {
 	localFallbackClosed           bool
 	abandonedForLocal             bool
 	localRecoverDone              chan struct{}
+	encoderRecoverDone            chan struct{}
 }
 
 func (x *execution) hasOutput() bool { return x.output != nil || x.obsoleteOutput != 0 }
@@ -618,6 +619,7 @@ func (r *Runtime) stopLocal(id string) {
 	r.mu.Unlock()
 	if local != nil {
 		retireLocalFallbackSession(local)
+		r.finishLocalFallbackRetirement(id, local)
 	}
 }
 
@@ -771,12 +773,21 @@ func (r *Runtime) Tick(ctx context.Context) error {
 			continue
 		}
 		if x.stopping {
+			if x.localRecoverDone != nil {
+				result = ErrPending
+				continue
+			}
 			if e := r.retire(ctx, x); e != nil {
 				result = e
 			} else {
 				r.mu.Lock()
 				current := r.executions[x.route.Fence.Session]
 				if current != nil && current.route == x.route {
+					if current.localRecoverDone != nil {
+						r.mu.Unlock()
+						result = ErrPending
+						continue
+					}
 					if !current.retired {
 						current.retired = true
 						if current.done != nil {

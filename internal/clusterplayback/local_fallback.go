@@ -1,6 +1,7 @@
 package clusterplayback
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/nodeauthority"
+	"github.com/braedonsaunders/ether/internal/nodewire"
 	"github.com/braedonsaunders/ether/internal/placement"
 )
 
@@ -32,6 +34,45 @@ func (retiredToken) EncoderErr() error            { return nil }
 
 func (r *Runtime) hasLocalFallbackConfig() bool {
 	return r != nil && r.o.LocalRecovery != nil
+}
+
+// hasActiveLocalFallback reports whether this node currently owns id via an
+// active, non-stopping local fallback execution (after remote worker loss).
+func (r *Runtime) hasActiveLocalFallback(id string) bool {
+	if r == nil || id == "" {
+		return false
+	}
+	r.mu.Lock()
+	x := r.executions[id]
+	ok := !r.closed && x != nil && x.localFallback != nil && !x.stopping && !x.retired && !x.abandonedForLocal
+	r.mu.Unlock()
+	return ok
+}
+
+// isLocalFallbackExecution reports whether id has transitioned to local
+// fallback on this node (even if Stop has already marked it stopping).
+func (r *Runtime) isLocalFallbackExecution(id string) bool {
+	if r == nil || id == "" {
+		return false
+	}
+	r.mu.Lock()
+	x := r.executions[id]
+	ok := !r.closed && x != nil && x.localFallback != nil && !x.abandonedForLocal
+	r.mu.Unlock()
+	return ok
+}
+
+// isExecutionActive reports whether id is an active, non-stopping execution on
+// this controller.
+func (r *Runtime) isExecutionActive(id string) bool {
+	if r == nil || id == "" {
+		return false
+	}
+	r.mu.Lock()
+	x := r.executions[id]
+	ok := !r.closed && x != nil && !x.stopping && !x.retired && !x.abandonedForLocal
+	r.mu.Unlock()
+	return ok
 }
 
 // AbandonForLocalFallback relinquishes public ownership of id on a full-server
@@ -86,11 +127,104 @@ func retireLocalFallbackSession(s core.HLSSession) {
 	if s == nil {
 		return
 	}
+	// RetireEncoder only seals the encoder lifetime barrier; Close actually
+	// stops the local transcoder session and releases its EncoderInputLease.
 	if owned, ok := s.(core.OwnedEncoderSession); ok {
 		_ = owned.RetireEncoder()
-		return
 	}
 	_ = s.Close()
+}
+
+// finishLocalFallbackRetirement closes x.done as soon as a stopped local
+// fallback encoder finishes draining (releasing its EncoderInputLease), so
+// Broker.Stop does not have to wait for the next 1s Tick cycle to retire the
+// playback source and mark the play row ended.
+func (r *Runtime) finishLocalFallbackRetirement(sessionID string, local core.HLSSession) {
+	if r == nil || sessionID == "" {
+		return
+	}
+	var done <-chan struct{}
+	if owned, ok := local.(core.OwnedEncoderSession); ok {
+		if ret := owned.EncoderRetirement(); ret != nil {
+			done = ret.EncoderDone()
+		}
+	}
+	complete := func() {
+		r.mu.Lock()
+		current := r.executions[sessionID]
+		if current == nil || !current.stopping || current.localFallback == nil || current.localRecoverDone != nil {
+			r.mu.Unlock()
+			return
+		}
+		alreadyRetired := current.retired
+		if !current.retired {
+			current.retired = true
+			if current.done != nil {
+				close(current.done)
+			}
+		}
+		hasOutput := current.hasOutput()
+		fence := current.route.Fence
+		r.mu.Unlock()
+		if !alreadyRetired {
+			if hasOutput {
+				_ = r.closeRetiredOutput(fence.Session, fence)
+			}
+			r.markLocalSourcesRetiring(&execution{route: Route{Fence: fence}})
+		}
+	}
+	if done == nil {
+		complete()
+		return
+	}
+	select {
+	case <-done:
+		complete()
+	default:
+		go func() {
+			<-done
+			complete()
+		}()
+	}
+}
+
+// acquireEncoderRecoveryLock serializes remote/local encoder recovery for one
+// execution so concurrent Tick probes, preemption notifications, and on-demand
+// segment requests never race inside recoverEncoder.
+func (r *Runtime) acquireEncoderRecoveryLock(ctx context.Context, sessionID string) (func(), bool, error) {
+	for {
+		r.mu.Lock()
+		x := r.executions[sessionID]
+		if x == nil || x.stopping || x.retired || x.abandonedForLocal || r.closed {
+			r.mu.Unlock()
+			return nil, false, ErrDenied
+		}
+		if x.localFallback != nil {
+			r.mu.Unlock()
+			return nil, true, nil
+		}
+		if x.encoderRecoverDone != nil {
+			wait := x.encoderRecoverDone
+			r.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		x.encoderRecoverDone = done
+		r.mu.Unlock()
+		return func() {
+			r.mu.Lock()
+			if current := r.executions[sessionID]; current != nil && current.encoderRecoverDone == done {
+				current.encoderRecoverDone = nil
+			}
+			r.mu.Unlock()
+			close(done)
+		}, false, nil
+	}
 }
 
 // acquireLocalRecoveryLock serializes local recovery for one execution so
@@ -130,6 +264,181 @@ func (r *Runtime) acquireLocalRecoveryLock(ctx context.Context, sessionID string
 			close(done)
 		}, false, nil
 	}
+}
+
+// recoverSessionNow triggers immediate recovery for an active remote execution
+// when a preemption notification arrives or a segment/playlist request observes
+// a closed/failed remote worker. When force is false, it probes the worker
+// first so transient 503s on a healthy worker do not trigger spurious failover.
+func (r *Runtime) recoverSessionNow(ctx context.Context, sessionID string, force bool) error {
+	if r == nil || sessionID == "" {
+		return ErrDenied
+	}
+	r.mu.Lock()
+	x := r.executions[sessionID]
+	if r.closed || x == nil || x.stopping || x.retired || x.abandonedForLocal {
+		r.mu.Unlock()
+		return ErrDenied
+	}
+	if x.localFallback != nil {
+		r.mu.Unlock()
+		return nil
+	}
+	if x.initial == nil {
+		r.mu.Unlock()
+		return ErrDenied
+	}
+	view := *x
+	isBuffered := x.output != nil && !x.output.isUnbuffered() && encoderRecoverySupported(x.initial.request, x.route.Encoder)
+	r.mu.Unlock()
+
+	if !force {
+		if view.session == nil {
+			return ErrPending
+		}
+		detector, probeErr := r.probeEncoder(ctx, &view)
+		if probeErr == nil {
+			return nil
+		}
+		if detector != "worker-boot-replaced" && detector != "encoder-retired" && detector != "status-denied" && detector != "status-unreachable" {
+			return probeErr
+		}
+	}
+
+	r.mu.Lock()
+	if current := r.executions[sessionID]; current != nil && current.failedSince.IsZero() {
+		current.failedSince = time.Now()
+	}
+	r.mu.Unlock()
+
+	if isBuffered {
+		return r.recoverEncoder(ctx, &view)
+	}
+	if r.o.LocalRecovery != nil {
+		return r.recoverUnbufferedLocally(ctx, &view)
+	}
+	return ErrNoEligibleTarget
+}
+
+// NotifyEncoderPreempted asynchronously notifies the controller coordinating
+// sessionID that this worker preempted its remote encode, so the controller
+// can begin recovery immediately instead of waiting for its next Tick probe.
+func (r *Runtime) NotifyEncoderPreempted(sessionID string) {
+	if r == nil || sessionID == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	var rt Route
+	var found bool
+	for id, in := range r.inputs {
+		if id.Session == sessionID && (!found || in.route.Fence.Generation > rt.Fence.Generation) {
+			rt = in.route
+			found = true
+		}
+	}
+	r.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if !found {
+			var err error
+			rt, err = r.route(ctx, sessionID)
+			if err != nil {
+				return
+			}
+		}
+		if rt.Fence.Target.NodeID != r.o.Self.NodeID || rt.Fence.Target.Boot != r.o.Self.Boot {
+			return
+		}
+		controller := nodewire.Identity{
+			Cluster: r.o.Self.Cluster,
+			NodeID:  rt.Fence.Controller.ID,
+			Boot:    rt.Fence.Controller.Boot,
+		}
+		if c, err := r.CurrentCoordinator(ctx, sessionID); err == nil && c.Identity.NodeID != "" {
+			controller = c.Identity
+		}
+		if controller.NodeID == "" || controller == r.o.Self {
+			return
+		}
+		if err := r.notifyControllerPreempted(ctx, controller, rt); err != nil {
+			slog.Debug("encoder preemption notification failed", "session", sessionID, "controller", controller.NodeID, "err", err)
+		}
+	}()
+}
+
+func (r *Runtime) notifyControllerPreempted(ctx context.Context, controller nodewire.Identity, rt Route) error {
+	c, ep, err := r.controlClient(ctx, controller)
+	if err != nil {
+		return err
+	}
+	defer c.CloseIdleConnections()
+	raw, err := json.Marshal(sourceRequest{Version: 1, Op: "encoder-preempted", Route: rt})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return ErrDenied
+	}
+	return nil
+}
+
+func (r *Runtime) handleEncoderPreempted(_ context.Context, peer nodewire.Identity, route Route) (sourceResponse, error) {
+	sessionID := route.Fence.Session
+	if sessionID == "" {
+		return sourceResponse{}, ErrDenied
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return sourceResponse{}, nil
+	}
+	x := r.executions[sessionID]
+	if x == nil || x.stopping || x.retired || x.abandonedForLocal || x.localFallback != nil {
+		r.mu.Unlock()
+		return sourceResponse{}, nil
+	}
+	if x.route.Fence != route.Fence ||
+		peer.Cluster != r.o.Self.Cluster ||
+		peer.NodeID != x.route.Fence.Target.NodeID ||
+		peer.Boot != x.route.Fence.Target.Boot {
+		r.mu.Unlock()
+		return sourceResponse{}, ErrDenied
+	}
+	if x.failedSince.IsZero() {
+		x.failedSince = time.Now()
+	}
+	r.mu.Unlock()
+
+	slog.Info("received worker preemption notice; starting immediate recovery", "session", sessionID, "generation", route.Fence.Generation, "worker", peer.NodeID)
+	go func() {
+		wait := r.o.EncoderSegmentWait
+		if wait <= 0 {
+			wait = 30 * time.Second
+		}
+		rctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		if err := r.recoverSessionNow(rctx, sessionID, true); err != nil && !errors.Is(err, ErrDenied) {
+			slog.Warn("immediate recovery after preemption deferred", "session", sessionID, "err", err)
+		}
+	}()
+	return sourceResponse{}, nil
 }
 
 // recoverEncoderLocally recovers a buffered fixed-grid session onto the local
@@ -351,6 +660,11 @@ func (r *Runtime) finishLocalRecoverySideEffects(ctx context.Context, oldRoute R
 	r.revokeLocalSourceHandle(oldRoute)
 	r.sealOperationGateBestEffort(ctx, oldRoute, sealAuthorityLoss)
 	r.recordLocalRecoveryEvent(ctx, oldRoute, failedSince)
+	if r.o.DB != nil {
+		delCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		_, _ = r.o.DB.ExecContext(delCtx, `DELETE FROM clusterplayback_neutral_bindings WHERE session=?`, oldRoute.Fence.Session)
+		cancel()
+	}
 	if r.o.OnTranscodeNodeChanged != nil {
 		r.o.OnTranscodeNodeChanged(oldRoute.PlayID, oldRoute.Fence.Session, r.o.Self.NodeID)
 	}
@@ -518,6 +832,20 @@ func (r *Runtime) tickLocalFallback(ctx context.Context, x *execution) error {
 	r.mu.Lock()
 	current = r.executions[x.route.Fence.Session]
 	if current != nil && current.localFallback != nil && !current.retired {
+		if current.localRecoverDone != nil {
+			r.mu.Unlock()
+			return ErrPending
+		}
+		if owned, ok := current.localFallback.(core.OwnedEncoderSession); ok {
+			if ret := owned.EncoderRetirement(); ret != nil && ret.EncoderDone() != nil {
+				select {
+				case <-ret.EncoderDone():
+				default:
+					r.mu.Unlock()
+					return ErrPending
+				}
+			}
+		}
 		current.retired = true
 		if current.done != nil {
 			close(current.done)
@@ -776,7 +1104,7 @@ func (w *fallbackResponseWriter) WriteHeader(status int) {
 		return
 	}
 	w.status = status
-	if status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusGatewayTimeout {
+	if status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusNotFound || status == http.StatusConflict || status == http.StatusGatewayTimeout || status == http.StatusGone {
 		w.intercepted = true
 		return
 	}
@@ -835,11 +1163,14 @@ func (s *controlledSession) serveWithLocalFallback(
 		}
 	}
 	status := fw.status
-	if status == 0 {
+	if status == 0 || (status == http.StatusGone && s.r.isExecutionActive(s.ID())) {
 		status = http.StatusServiceUnavailable
 	}
 	for k, v := range fw.headers {
 		w.Header()[k] = v
+	}
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "1")
 	}
 	http.Error(w, "remote execution unavailable", status)
 }
@@ -1035,8 +1366,8 @@ func (s *controlledSession) PlaybackState(state string) {
 
 func (s *controlledSession) PlaybackDelivered() bool {
 	if local := s.localFallbackSession(); local != nil {
-		if d, ok := local.(interface{ PlaybackDelivered() bool }); ok {
-			return d.PlaybackDelivered()
+		if d, ok := local.(interface{ PlaybackDelivered() bool }); ok && d.PlaybackDelivered() {
+			return true
 		}
 		return false
 	}

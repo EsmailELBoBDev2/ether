@@ -15,6 +15,7 @@ func (b *Broker) retireBackends(ctx context.Context, s *brokerSession, stopSourc
 		return nil
 	}
 	var src core.SourceRetirement
+	var pendingSource core.SourceRetirement
 	var enc core.EncoderRetirement
 	var failed error
 	if remote, ok := b.deps.DistributedHLS.(interface {
@@ -47,7 +48,13 @@ func (b *Broker) retireBackends(ctx context.Context, s *brokerSession, stopSourc
 			if !ok {
 				b.deps.Playback.Stop(s.playID)
 			} else if err := owned.RetireSource(s.playID, outcome); err != nil {
-				if failed == nil {
+				if enc != nil && errors.Is(err, core.ErrNotAvailable) {
+					// An encoder still shutting down (for example an in-flight or
+					// async local recovery session) can briefly hold an
+					// EncoderInputLease on s.playID. Retry RetireSource once
+					// enc.EncoderDone() proves the encoder and its lease drained.
+					pendingSource = outcome
+				} else if failed == nil {
 					failed = err
 				}
 			} else {
@@ -57,15 +64,15 @@ func (b *Broker) retireBackends(ctx context.Context, s *brokerSession, stopSourc
 			b.deps.Playback.Stop(s.playID)
 		}
 	}
-	if src == nil && enc == nil {
+	if src == nil && pendingSource == nil && enc == nil {
 		b.settleRetirement(context.WithoutCancel(ctx), s, failed == nil)
 		return failed
 	}
-	go b.awaitRetirement(context.WithoutCancel(ctx), s, src, enc, failed != nil)
+	go b.awaitRetirement(context.WithoutCancel(ctx), s, src, pendingSource, enc, failed != nil)
 	return failed
 }
 
-func (b *Broker) awaitRetirement(ctx context.Context, s *brokerSession, src core.SourceRetirement, enc core.EncoderRetirement, failed bool) {
+func (b *Broker) awaitRetirement(ctx context.Context, s *brokerSession, src, pendingSource core.SourceRetirement, enc core.EncoderRetirement, failed bool) {
 	if src != nil && src.Done() != nil {
 		select {
 		case <-src.Done():
@@ -90,6 +97,30 @@ func (b *Broker) awaitRetirement(ctx context.Context, s *brokerSession, src core
 			}
 		case <-ctx.Done():
 			failed = true
+		}
+	}
+	if pendingSource != nil {
+		if owned, isOwned := b.deps.Playback.(core.OwnedSourcePlayback); isOwned {
+			if err := owned.RetireSource(s.playID, pendingSource); err != nil {
+				failed = true
+				if b.deps.OnEventError != nil {
+					b.deps.OnEventError(err)
+				}
+			} else if pendingSource.Done() != nil {
+				select {
+				case <-pendingSource.Done():
+					if err := pendingSource.Err(); err != nil {
+						failed = true
+						if b.deps.OnEventError != nil {
+							b.deps.OnEventError(err)
+						}
+					}
+				case <-ctx.Done():
+					failed = true
+				}
+			}
+		} else if b.deps.Playback != nil {
+			b.deps.Playback.Stop(s.playID)
 		}
 	}
 	// Encoder input that is still unverified stays pending until EncoderDone.

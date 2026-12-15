@@ -92,7 +92,7 @@ func (r *Runtime) newBufferedSession(route Route, q core.HLSRequest, s *remotetr
 }
 
 func (r *Runtime) bufferedHandle(route Route, session *remotetranscode.Session, output *bufferedOutput) *bufferedSession {
-	return &bufferedSession{controlledSession: &controlledSession{Session: session, r: r}, r: r, route: route, bufferedOutput: output}
+	return &bufferedSession{controlledSession: &controlledSession{Session: session, r: r, sessionID: route.Fence.Session}, r: r, route: route, bufferedOutput: output}
 }
 
 const (
@@ -502,6 +502,19 @@ func (s *bufferedSession) serveRetained(w http.ResponseWriter, q *http.Request, 
 		}
 		if err == nil {
 			defer lease.Close()
+			if s.r.hasActiveLocalFallback(s.route.Fence.Session) {
+				*retained = true
+				s.access.Store(time.Now().UnixNano())
+				for name, values := range headers {
+					w.Header()[name] = values
+				}
+				length, _ := strconv.ParseInt(headers.Get("Content-Length"), 10, 64)
+				w.WriteHeader(http.StatusOK)
+				if q.Method != http.MethodHead {
+					_, _ = io.Copy(w, io.NewSectionReader(lease, 0, length))
+				}
+				return true
+			}
 			// The outer authenticated broker owns current viewer/media policy. Cache
 			// delivery additionally requires the exact current controller authority.
 			record, err := s.r.o.Placement.Lookup(q.Context(), s.route.Fence.Session)

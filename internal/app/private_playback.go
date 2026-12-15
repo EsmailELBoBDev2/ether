@@ -143,6 +143,9 @@ func (a *App) buildClusterPlayback(ctx context.Context, _ config.Config) error {
 		}
 		return err
 	}
+	if p.sharedEncoder != nil {
+		p.sharedEncoder.setPreemptNotify(runtime.NotifyEncoderPreempted)
+	}
 	p.playback = runtime
 	p.placement = ledger
 	a.closers = append(a.closers, func() { _ = runtime.Close() })

@@ -117,6 +117,28 @@ type sharedRemoteEncoder struct {
 	fallbackChecker distributedSupportChecker
 	newWorkerFunc   func(cfg config.Config) (remoteWorkerBackend, error)
 	onSlotChange    func()
+	onPreemptNotify func(sessionID string)
+}
+
+func (s *sharedRemoteEncoder) setPreemptNotify(fn func(sessionID string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onPreemptNotify = fn
+	s.mu.Unlock()
+}
+
+func (s *sharedRemoteEncoder) notifyPreempted(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	fn := s.onPreemptNotify
+	s.mu.Unlock()
+	if fn != nil {
+		fn(sessionID)
+	}
 }
 
 func newSharedRemoteEncoder(a *App) *sharedRemoteEncoder {
@@ -365,6 +387,7 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 		stateMu.Unlock()
 		if isStarted {
 			w.Stop(sessionID)
+			s.notifyPreempted(sessionID)
 		}
 	}
 
@@ -403,6 +426,7 @@ func (s *sharedRemoteEncoder) StartHLSOwned(ctx context.Context, req core.HLSReq
 	stateMu.Unlock()
 	if wasPreempted {
 		w.Stop(sessionID)
+		s.notifyPreempted(sessionID)
 	}
 
 	if token != nil && token.EncoderDone() != nil {

@@ -19,7 +19,7 @@ func (b *Broker) retireBackends(ctx context.Context, s *brokerSession, stopSourc
 	var failed error
 	if remote, ok := b.deps.DistributedHLS.(interface {
 		EncoderRetirement(string) (core.EncoderRetirement, bool)
-	}); ok {
+	}); ok && ownsDistributed(b.deps.DistributedHLS, s.public.ID) {
 		if token, owned := remote.EncoderRetirement(s.public.ID); owned {
 			enc = token
 		}

@@ -3,6 +3,7 @@ package clusterplayback
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -20,7 +21,7 @@ type recoverySession struct{ *bufferedSession }
 func (r *Runtime) recoveryDelivery(s *bufferedSession) core.HLSSession {
 	r.mu.Lock()
 	x := r.executions[s.route.Fence.Session]
-	enabled := x != nil && x.initial != nil && encoderRecoverySupported(x.initial.request, x.route.Encoder)
+	enabled := x != nil && (x.localFallback != nil || x.initial != nil && encoderRecoverySupported(x.initial.request, x.route.Encoder))
 	r.mu.Unlock()
 	if enabled {
 		return &recoverySession{s}
@@ -38,6 +39,10 @@ func (s *recoverySession) resolve(ctx context.Context, n int) (*bufferedSession,
 		if x == nil || x.stopping || x.retired || s.r.closed {
 			s.r.mu.Unlock()
 			return nil, ErrDenied
+		}
+		if x.localFallback != nil {
+			s.r.mu.Unlock()
+			return nil, errLocalFallbackActive
 		}
 		for _, old := range x.previous {
 			if n >= 0 && int64(n) < old.supersededAt {
@@ -71,6 +76,9 @@ func (s *recoverySession) ServeRungSegment(w http.ResponseWriter, q *http.Reques
 	s.fetch(w, q, rung, n)
 }
 func (s *recoverySession) fetch(w http.ResponseWriter, q *http.Request, rung string, n int) {
+	if s.serveLocalFallbackSegment(w, q, rung, n) {
+		return
+	}
 	ctx, cancel := context.WithTimeout(q.Context(), s.r.o.EncoderSegmentWait)
 	defer cancel()
 	select {
@@ -82,7 +90,16 @@ func (s *recoverySession) fetch(w http.ResponseWriter, q *http.Request, rung str
 		return
 	}
 	for ctx.Err() == nil {
+		if s.serveLocalFallbackSegment(w, q, rung, n) {
+			return
+		}
 		out, err := s.resolve(ctx, n)
+		if errors.Is(err, errLocalFallbackActive) {
+			if s.serveLocalFallbackSegment(w, q, rung, n) {
+				return
+			}
+			break
+		}
 		if err != nil {
 			break
 		}
@@ -150,7 +167,17 @@ func (w *pendingSegment) Write(p []byte) (int, error) {
 }
 
 func (s *recoverySession) ServePlaylist(w http.ResponseWriter, q *http.Request) {
+	if local := s.localFallbackSession(); local != nil {
+		local.ServePlaylist(w, q)
+		return
+	}
 	out, err := s.resolve(q.Context(), -1)
+	if errors.Is(err, errLocalFallbackActive) {
+		if local := s.localFallbackSession(); local != nil {
+			local.ServePlaylist(w, q)
+			return
+		}
+	}
 	if err != nil {
 		http.Error(w, "encoder recovery pending", 503)
 		return
@@ -177,13 +204,34 @@ func (s *recoverySession) current() *bufferedSession {
 	return nil
 }
 func (s *recoverySession) LastAccess() time.Time {
+	if local := s.localFallbackSession(); local != nil {
+		return local.LastAccess()
+	}
 	if out := s.current(); out != nil {
 		return out.LastAccess()
 	}
 	return s.bufferedSession.LastAccess()
 }
 func (s *recoverySession) ServeRungPlaylist(w http.ResponseWriter, q *http.Request, rung string) {
+	if local := s.localFallbackSession(); local != nil {
+		if ladder, ok := local.(core.HLSLadderSession); ok {
+			ladder.ServeRungPlaylist(w, q, rung)
+			return
+		}
+		local.ServePlaylist(w, q)
+		return
+	}
 	out, err := s.resolve(q.Context(), -1)
+	if errors.Is(err, errLocalFallbackActive) {
+		if local := s.localFallbackSession(); local != nil {
+			if ladder, ok := local.(core.HLSLadderSession); ok {
+				ladder.ServeRungPlaylist(w, q, rung)
+				return
+			}
+			local.ServePlaylist(w, q)
+			return
+		}
+	}
 	if err != nil {
 		http.Error(w, "encoder recovery pending", 503)
 		return
@@ -193,29 +241,58 @@ func (s *recoverySession) ServeRungPlaylist(w http.ResponseWriter, q *http.Reque
 	out.Session.ServeRungPlaylist(guarded, q, rung)
 }
 func (s *recoverySession) Rungs() []core.HLSRung {
+	if local := s.localFallbackSession(); local != nil {
+		if ladder, ok := local.(core.HLSLadderSession); ok {
+			return ladder.Rungs()
+		}
+		return nil
+	}
 	if out := s.current(); out != nil {
 		return out.Rungs()
 	}
 	return nil
 }
 func (s *recoverySession) IndependentSegments() bool {
+	if local := s.localFallbackSession(); local != nil {
+		if ind, ok := local.(core.HLSIndependentSegments); ok {
+			return ind.IndependentSegments()
+		}
+		return false
+	}
 	if out := s.current(); out != nil {
 		return out.IndependentSegments()
 	}
 	return false
 }
 func (s *recoverySession) Touch() {
+	if local := s.localFallbackSession(); local != nil {
+		if t, ok := local.(interface{ Touch() }); ok {
+			t.Touch()
+		}
+		return
+	}
 	if out := s.current(); out != nil {
 		out.Touch()
 	}
 }
 func (s *recoverySession) PlaybackState(state string) {
+	if local := s.localFallbackSession(); local != nil {
+		if p, ok := local.(interface{ PlaybackState(string) }); ok {
+			p.PlaybackState(state)
+		}
+		return
+	}
 	if out := s.current(); out != nil {
 		out.PlaybackState(state)
 	}
 }
 func (s *recoverySession) PlaybackDelivered() bool {
-	if s.Session.PlaybackDelivered() {
+	if local := s.localFallbackSession(); local != nil {
+		if d, ok := local.(interface{ PlaybackDelivered() bool }); ok && d.PlaybackDelivered() {
+			return true
+		}
+	}
+	if s.Session != nil && s.Session.PlaybackDelivered() {
 		return true
 	}
 	if out := s.current(); out != nil {

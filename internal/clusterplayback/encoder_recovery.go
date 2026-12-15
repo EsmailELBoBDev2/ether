@@ -113,6 +113,10 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 		r.mu.Unlock()
 		return ErrPending
 	}
+	if x.localFallback != nil {
+		r.mu.Unlock()
+		return nil
+	}
 	if x.replacement != nil {
 		r.mu.Unlock()
 		return r.finishSupersession(ctx, x)
@@ -125,6 +129,9 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	}
 	q := cloneAdmissionRequest(x.initial.request)
 	if !encoderRecoverySupported(q, old.route.Encoder) {
+		if r.o.LocalRecovery != nil {
+			return r.recoverUnbufferedLocally(ctx, x)
+		}
 		return remotetranscode.ErrUnsupported
 	}
 	next := int(snapshot.State.PublishedFloor + 1)
@@ -132,6 +139,9 @@ func (r *Runtime) recoverEncoder(ctx context.Context, old *execution) error {
 	slog.Info("encoder recovery watermark", "session", old.route.Fence.Session, "generation", old.route.Fence.Generation, "published_floor", snapshot.State.PublishedFloor, "resume_first_segment", next)
 	target, claims, caps, encoder, err := r.selectTargetExcept(ctx, q, old.route.Fence.Target.NodeID, old.route.Source)
 	if err != nil {
+		if r.o.LocalRecovery != nil {
+			return r.recoverEncoderLocally(ctx, x, next)
+		}
 		return err
 	}
 	op, err := randomToken()

@@ -519,6 +519,12 @@ func (s *Service) versionSlotsWithResults(ctx context.Context, req core.ResolveR
 					}
 				}
 				auto, autoRemembered = s.slotAutoWithSource(req, s.autoVersionCandidates(req.Client, profile, strictCands), titleVC, showVC)
+				if s.resolverCfg().SameQualityAlternatives > 0 {
+					if selected := s.selectedSlotAuto(req, profile, clearCands); selected.ID != "" {
+						autoRemembered = autoRemembered && selected.ID == auto.ID
+						auto = selected
+					}
+				}
 				if hasOwnerPin && ownerPin.Fallback && auto.ID != ownerPin.Release.ID {
 					// The preference is not the eligible Auto winner, so it
 					// is labelled like any other release.
@@ -812,6 +818,71 @@ func slotLabel(v versionSlot) string {
 		}
 		return label
 	}
+}
+
+type autoSelectionKey struct {
+	title   core.RatingKey
+	viewer  int64
+	client  string
+	product string
+	surface core.Protocol
+	profile string
+	pin     string
+	choice  string
+}
+
+type recentAutoSelection struct {
+	release core.Release
+	expires time.Time
+}
+
+const recentAutoSelectionTTL = time.Minute
+
+func (s *Service) slotAutoSelectionKey(req core.ResolveRequest, profile core.QualityProfile) autoSelectionKey {
+	req.Prefer, req.PreferredOnly = "", false
+	req.Exclude, req.ExcludeReleases = nil, nil
+	key := autoSelectionKey{
+		title: req.Title.Key, client: req.Client.ClientID, product: req.Client.Product,
+		surface: req.Client.Protocol, profile: profile.SelectionIdentity(),
+		pin: s.pinFlightKey(req), choice: s.viewerChoiceFlightKey(req),
+	}
+	if req.User != nil {
+		key.viewer = req.User.ID
+	}
+	return key
+}
+
+// Keep the actual Auto winner for the follow-up version read or Play. A
+// ranked lead can differ after playback preferences and validation run.
+func (s *Service) rememberSlotAuto(key autoSelectionKey, release core.Release) {
+	if release.ID == "" {
+		return
+	}
+	now := s.now()
+	release.Fallbacks = nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recentAutoSelections == nil {
+		s.recentAutoSelections = make(map[autoSelectionKey]recentAutoSelection)
+	}
+	boundMap(s.recentAutoSelections, 128, func(p recentAutoSelection) bool { return !now.Before(p.expires) })
+	s.recentAutoSelections[key] = recentAutoSelection{release: release, expires: now.Add(recentAutoSelectionTTL)}
+}
+
+func (s *Service) selectedSlotAuto(req core.ResolveRequest, profile core.QualityProfile, ranked []candidate) core.Release {
+	key := s.slotAutoSelectionKey(req, profile)
+	s.mu.RLock()
+	pick := s.recentAutoSelections[key]
+	s.mu.RUnlock()
+	if !s.now().Before(pick.expires) || s.VersionSourceUnavailable(req.Title.Key, pick.release) {
+		return core.Release{}
+	}
+	for _, c := range ranked {
+		if sameReleaseFile(c.rel, pick.release) {
+			return c.rel
+		}
+	}
+	return core.Release{}
 }
 
 // slotAutoWithSource mirrors the preferred pin and viewer choice order in Resolve.
@@ -1393,10 +1464,29 @@ func (s *Service) resolveVersionSlot(ctx context.Context, p slotResolveParams) (
 	}
 	openAlternative := shown.ID == "" && p.req.PreferredOnly && p.slot.Kind == "alternative"
 	autoCandidates := cands
+	var auto core.Release
 	if openAlternative {
-		autoCandidates = s.autoVersionCandidates(autoReq.Client, p.profile, cands)
+		auto = s.selectedSlotAuto(autoReq, p.profile, p.cands)
+		if auto.ID == "" {
+			// A menu can publish Auto before anyone opens it. Use that
+			// source if it is still in the admitted pool.
+			menu := s.cachedSlotMenu(autoReq, core.MaxVariants)
+			if len(menu) > 0 && menu[0].Auto {
+				for _, c := range cands {
+					if sameReleaseFile(c.rel, menu[0].Release) {
+						auto = c.rel
+						break
+					}
+				}
+			}
+			if auto.ID == "" {
+				autoCandidates = s.autoVersionCandidates(autoReq.Client, p.profile, cands)
+			}
+		}
 	}
-	auto, _ := s.slotAutoWithSource(autoReq, autoCandidates, titleVC, showVC)
+	if auto.ID == "" {
+		auto, _ = s.slotAutoWithSource(autoReq, autoCandidates, titleVC, showVC)
+	}
 	picks := s.slotPicks(p.plan, pool, auto, *p.req, titleVC, false)
 	var slotPick core.Release
 	if p.selected >= 0 && p.selected < len(picks) {

@@ -17,8 +17,8 @@ func init() {
 	store.RegisterDialect("catalog", 43, store.Postgres, `SELECT 1;`)
 }
 
-// RunPlannerStats repairs old estimates after large imports or on a timer. Daily database maintenance can wait for an
-// owner-approved window; new TV rows need usable estimates before then.
+// RunPlannerStats repairs old estimates after large imports or on a timer.
+// New TV rows can need usable estimates before the next maintenance window.
 func (c *Catalog) RunPlannerStats(ctx context.Context) {
 	if store.DialectOf(c.db) != store.SQLite || c.plannerStatsWake == nil {
 		return

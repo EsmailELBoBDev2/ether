@@ -1133,7 +1133,6 @@ func (a *App) Run(ctx context.Context) error {
 			<-workerDone
 		}()
 	}
-	clusterStarted := a.startupStep("cluster and private listener")
 	ctx = store.WithWorkProgress(ctx, a.upgradeProgress)
 	if a.deployment != nil && !a.cfg.Get().Server.NodeRoles.FullServer() {
 		if roles := a.cfg.Get().Server.NodeRoles; roles.Has(config.RoleServer) || roles.Has(config.RoleDelivery) {
@@ -1151,6 +1150,7 @@ func (a *App) Run(ctx context.Context) error {
 	cfg := a.cfg.Read()
 
 	// Leave the cluster last, after background work has stopped.
+	clusterStarted := a.startupStep("cluster and private listener")
 	defer a.cluster.Close()
 	if err := a.startCluster(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {

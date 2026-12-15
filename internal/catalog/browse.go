@@ -45,7 +45,7 @@ func (c *Catalog) ensureBrowseCredits(ctx context.Context, f core.Filter) {
 // return without hitting disk.
 func (c *Catalog) Browse(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
 	if q.Sort == "" || q.Sort == core.SortTitle || sortNameRangeOf(q.Filter).bounded ||
-		slices.ContainsFunc(q.SecondarySorts, func(term core.BrowseSortTerm) bool { return term.Sort == core.SortTitle }) {
+		slices.ContainsFunc(q.SecondarySorts, func(term core.SortSpec) bool { return term.Sort == core.SortTitle }) {
 		c.requestSortTitleRepair()
 	}
 	// Share labels read live owner tags and collection membership. Their

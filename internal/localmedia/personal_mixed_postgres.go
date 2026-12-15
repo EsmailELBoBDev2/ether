@@ -110,23 +110,28 @@ func postgresMixedRankAdd() string {
 	// each newly split leaf from its indexed range, descending only through
 	// children above the span. Existing paths stop at unsplit leaves, so
 	// the count upsert and descendant insert affect disjoint prefixes.
+	// Probe each delta's full count key. Keeping this lookup correlated
+	// avoids repeated scans of the count table when its statistics are stale.
+	// Carry the split decision into both writes to avoid rejoining the deltas.
 	return fmt.Sprintf(`,
-		splits AS MATERIALIZED (
-			SELECT d.* FROM delta d LEFT JOIN local_personal_rank_counts c
-			ON %[1]s AND c.prefix=d.prefix
-			WHERE COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%[2]d
+		buckets AS MATERIALIZED (
+			SELECT d.*,CASE WHEN COALESCE(c.split,0)=0 AND COALESCE(c.total,0)+d.total>%[2]d
+				THEN 1 ELSE 0 END AS split
+			FROM delta d LEFT JOIN LATERAL (
+				SELECT c.split,c.total FROM local_personal_rank_counts c
+				WHERE %[1]s AND c.prefix=d.prefix OFFSET 0
+			) c ON TRUE
 		), tallied AS (
 			INSERT INTO local_personal_rank_counts(%[3]s,prefix,parent,total,split)
-			SELECT d.*,CASE WHEN s.prefix IS NULL THEN 0 ELSE 1 END
-			FROM delta d LEFT JOIN splits s ON %[4]s AND s.prefix=d.prefix
+			SELECT %[3]s,prefix,parent,total,split FROM buckets
 			ON CONFLICT(%[3]s,prefix) DO UPDATE SET
 				total=local_personal_rank_counts.total+excluded.total,
 				split=GREATEST(local_personal_rank_counts.split,excluded.split)
 		), leaves AS (
 			SELECT s.library_id,s.scope,s.kind,s.coverage,s.ordering,r.sort_key,
 				substr(r.sort_key,1,length(s.prefix)+1) AS prefix,s.prefix AS parent
-			FROM splits s CROSS JOIN LATERAL (
-				SELECT r.sort_key FROM local_personal_rank_rows r WHERE %[5]s AND r.ranked=1
+			FROM (SELECT * FROM buckets WHERE split=1) s CROSS JOIN LATERAL (
+				SELECT r.sort_key FROM local_personal_rank_rows r WHERE %[4]s AND r.ranked=1
 				AND r.sort_key>=s.prefix AND r.sort_key<s.prefix||'~' OFFSET 0
 			) r
 		), children AS (
@@ -140,7 +145,7 @@ func postgresMixedRankAdd() string {
 		INSERT INTO local_personal_rank_counts(%[3]s,prefix,parent,total,split)
 		SELECT DISTINCT %[3]s,prefix,parent,total,CASE WHEN total>%[2]d THEN 1 ELSE 0 END
 		FROM children;`, personalRankGroup("c", "d"), personalRankSpan, rankGroupColumns,
-		personalRankGroup("d", "s"), personalRankGroup("r", "s"))
+		personalRankGroup("r", "s"))
 }
 
 func postgresMixedRankPaths(rows string) string {

@@ -487,8 +487,9 @@ func (m *Manager) selectCandidates(ctx context.Context, cfg config.Cache, maxTit
 			emptyReason = "no-eligible-titles"
 		}
 	}
+	selectedAt := m.deps.Now()
 	m.mu.Lock()
-	m.status.LastSelectedAt = &now
+	m.status.LastSelectedAt = &selectedAt
 	m.status.EmptySelectionReason = emptyReason
 	m.status.DeferredReason = ""
 	m.status.Selection = preview

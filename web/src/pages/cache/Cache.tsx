@@ -598,6 +598,10 @@ function CachePage() {
     shelfEnabled = enabled && Boolean(draft.preloadEnabled);
 
   const preloadWait = preloadWaitMessage(snap?.preload);
+  const preloadActivityMessage =
+    preloadWait ||
+    snap?.preload.message ||
+    (saved.preloadEnabled ? "" : t("Enable movie and TV preloading to build a local shelf."));
   const preloadFailures = preloadFailureReasons(snap?.preload.failureSummary).filter(
     (reason) => reason.count,
   );
@@ -1457,11 +1461,9 @@ function CachePage() {
                                     ? t("Selection pass complete")
                                     : t("Waiting for the next pass")}
                       </p>
-                      <p className="mt-1 text-xs text-fg-muted">
-                        {preloadWait ||
-                          snap?.preload.message ||
-                          t("Enable movie and TV preloading to build a local shelf.")}
-                      </p>
+                      {preloadActivityMessage && (
+                        <p className="mt-1 text-xs text-fg-muted">{preloadActivityMessage}</p>
+                      )}
                       {snap?.preload.state === "filling" && (
                         <>
                           <div
@@ -1574,8 +1576,8 @@ function CachePage() {
                               </span>
                               {(() => {
                                 const state =
-                                  snap.preload.items.find((it) => it.key === item.key)?.state ??
-                                  item.state;
+                                  item.state ??
+                                  snap.preload.items.find((it) => it.key === item.key)?.state;
                                 return (
                                   <Badge
                                     variant={

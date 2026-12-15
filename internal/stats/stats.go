@@ -392,8 +392,8 @@ func (s *Service) QueueRecord(ctx context.Context, p *core.PlaySession, ended bo
 
 // Record observes a playback session and upserts the history row of the
 // viewing it belongs to (viewing.go). Related sessions can share a row,
-// which is written once media was delivered or the attempt failed. On a clustered node
-// a record the database cannot take is held and written when it is back.
+// which is written once media was delivered or the attempt failed. On a
+// clustered node, observations can wait for the database to return.
 func (s *Service) Record(ctx context.Context, p *core.PlaySession, ended bool, problem string) error {
 	if p == nil || p.ID == "" || (problem == "" && unreportedInfuseRead(p)) {
 		return nil
@@ -961,7 +961,7 @@ func (s *Service) History(ctx context.Context, since, until time.Time, user int6
 }
 
 // History includes delivered plays, failed starts, and terminal refusals.
-const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyFailedStart + ` OR error<>''))`
+const historyRecorded = `(attempt_ms IS NULL AND (` + confirmedDelivery + ` OR ` + advancedPlayback + ` OR ` + historyIndexedFailure + ` OR error<>''))`
 const historyRefused = `(attempt_ms IS NOT NULL AND id LIKE '` + refusalRowPrefix + `%')`
 const firstHistoryYear = 2000
 

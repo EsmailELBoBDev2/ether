@@ -423,3 +423,151 @@ func TestAdapterTicketHistoryMeasuresOnlyReportedPlayback(t *testing.T) {
 	}
 	check(true, 30000, true)
 }
+
+func TestHistoryKeepsPlaybackAndRefusalOutcomes(t *testing.T) {
+	const offline = "The local folder is offline"
+	failure := core.AttemptOutcome{State: core.AttemptFailed, Stage: "admission", Code: "local_root_offline", Detail: offline}
+	type observation struct {
+		id, device, kind string
+		at               time.Duration
+		watched          time.Duration
+	}
+	type historyRow struct {
+		device    string
+		watchedMS int64
+		failed    bool
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []observation
+		want  map[string]historyRow
+	}{
+		{
+			name: "successful plays surround a rate-limited refusal burst",
+			steps: []observation{
+				{"first", "tv", "success", 0, 4 * time.Second},
+				{"offline", "tv", "refusal", 10 * time.Second, 0},
+				{"offline-retry", "tv", "refusal", 20 * time.Second, 0},
+				{"restored", "tv", "success", 30 * time.Second, 8 * time.Second},
+			},
+			want: map[string]historyRow{
+				"first": {"tv", 4000, false}, "refusal-offline": {"tv", 0, true}, "restored": {"tv", 8000, false},
+			},
+		},
+		{
+			name: "immediate successful retry recovers a failed start",
+			steps: []observation{
+				{"failed-start", "tv", "failed-start", 0, 0},
+				{"retry", "tv", "success", 10 * time.Second, 8 * time.Second},
+			},
+			want: map[string]historyRow{"failed-start": {"tv", 8000, false}},
+		},
+		{
+			name: "two devices have independent views and refusal bursts",
+			steps: []observation{
+				{"first", "tv", "success", 0, 4 * time.Second},
+				{"tv-offline", "tv", "refusal", 10 * time.Second, 0},
+				{"tablet-offline", "tablet", "refusal", 11 * time.Second, 0},
+				{"tablet-restored", "tablet", "success", 30 * time.Second, 8 * time.Second},
+			},
+			want: map[string]historyRow{
+				"first": {"tv", 4000, false}, "refusal-tv-offline": {"tv", 0, true},
+				"refusal-tablet-offline": {"tablet", 0, true}, "tablet-restored": {"tablet", 8000, false},
+			},
+		},
+		{
+			name: "first picture protects a short play from a subsequent failed open",
+			steps: []observation{
+				{"picture", "tv", "success", 0, 0},
+				{"failed-open", "tv", "prepared", 10 * time.Second, 0},
+				{"failed-open", "tv", "failed-start", 11 * time.Second, 0},
+			},
+			want: map[string]historyRow{"picture": {"tv", 0, false}, "failed-open": {"tv", 0, true}},
+		},
+		{
+			name: "watched progress proves delivery without a picture signal",
+			steps: []observation{
+				{"watched", "tv", "progress-only", 0, 4 * time.Second},
+				{"offline", "tv", "refusal", 10 * time.Second, 0},
+				{"restored", "tv", "success", 20 * time.Second, 8 * time.Second},
+			},
+			want: map[string]historyRow{
+				"watched": {"tv", 4000, false}, "refusal-offline": {"tv", 0, true}, "restored": {"tv", 8000, false},
+			},
+		},
+		{
+			name: "refusal bursts expire from the first refusal",
+			steps: []observation{
+				{"first", "tv", "success", 0, 4 * time.Second},
+				{"offline", "tv", "refusal", 10 * time.Second, 0},
+				{"offline-retry", "tv", "refusal", 50 * time.Second, 0},
+				{"offline-later", "tv", "refusal", 55 * time.Second, 0},
+			},
+			want: map[string]historyRow{
+				"first": {"tv", 4000, false}, "refusal-offline": {"tv", 0, true}, "refusal-offline-later": {"tv", 0, true},
+			},
+		},
+		{
+			name: "a continuous session keeps its row across a refusal",
+			steps: []observation{
+				{"playing", "tv", "playing", 0, 4 * time.Second},
+				{"offline", "tv", "refusal", 10 * time.Second, 0},
+				{"playing", "tv", "success", 20 * time.Second, 8 * time.Second},
+			},
+			want: map[string]historyRow{"playing": {"tv", 8000, false}, "refusal-offline": {"tv", 0, true}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			start := time.Date(2026, 12, 10, 20, 27, 50, 0, time.UTC)
+			now := start
+			svc := New(store.OpenTest(t), Options{Now: func() time.Time { return now }})
+			t.Cleanup(func() { _ = svc.Close(context.Background()) })
+			started := make(map[string]time.Time)
+			for _, step := range tc.steps {
+				now = start.Add(step.at)
+				if started[step.id].IsZero() {
+					started[step.id] = now
+				}
+				p := &core.PlaySession{
+					ID: step.id, UserID: 7, Key: core.MovieKey(61), StartedAt: started[step.id],
+					Client:     core.ClientCaps{ClientID: step.device, DeviceName: step.device, Protocol: "jellyfin"},
+					Experience: &core.PlayExperience{Requested: true, RequestedAt: started[step.id]},
+				}
+				problem := ""
+				switch step.kind {
+				case "success", "playing", "progress-only":
+					p.Decision, p.Watched = core.DecisionDirectPlay, step.watched
+					if step.kind != "progress-only" {
+						p.Experience.Pictured, p.Experience.PicturedAt = true, now
+					}
+				case "refusal", "failed-start":
+					p.Experience.StartFailure, p.AttemptOutcome, problem = offline, failure, offline
+				}
+				if step.kind == "refusal" {
+					p.Experience.AttemptMS = new(int64)
+					svc.ObservePlayback(playback.Event{Kind: "refusal", Session: p, Error: problem, At: now})
+				} else if err := svc.Record(ctx, p, step.kind != "playing" && step.kind != "prepared", problem); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows, err := svc.History(ctx, start, now.Add(time.Second), 7, 10)
+			if err != nil || len(rows) != len(tc.want) {
+				t.Fatalf("history = %+v, err = %v, want %+v", rows, err, tc.want)
+			}
+			for _, row := range rows {
+				want, ok := tc.want[row.ID]
+				if !ok || row.Device != want.device || row.WatchedMS != want.watchedMS || row.FailedStart != want.failed {
+					t.Fatalf("unexpected row %+v, want %+v", row, want)
+				}
+				if want.failed {
+					if row.Error != offline || row.AttemptOutcome != failure {
+						t.Fatalf("failure row = %+v, want %q and %+v", row, offline, failure)
+					}
+				} else if row.Error != "" || row.AttemptOutcome.State != core.AttemptSucceeded || row.AttemptOutcome.Code != "" {
+					t.Fatalf("successful row retained failure: %+v", row)
+				}
+			}
+		})
+	}
+}

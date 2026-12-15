@@ -9,6 +9,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // pageCursorTTL bounds how long a key-order page end is remembered for the
@@ -517,8 +518,8 @@ func (c *Catalog) StoredEpisodesByKey(ctx context.Context, show core.Filter, aft
 	return c.queryPagedTitles(ctx, q, append(append([]any{lo, c.storedEpisodeKeyEnd()}, args...), limit)...)
 }
 
-// CountStoredEpisodes counts StoredEpisodesByKey's whole set. Like a browse
-// total, a large count is served from the last one while it recounts.
+// CountStoredEpisodes counts StoredEpisodesByKey's whole set. Only unrestricted,
+// non-published reads can reuse a large total while it recounts.
 func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (int, error) {
 	if show.IncludeKeys != nil && len(show.IncludeKeys) == 0 {
 		return 0, nil
@@ -578,8 +579,20 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	if err != nil {
 		return 0, err
 	}
-	uncacheable := c.storedBrowseUncacheable(show)
+	uncacheable := filterHasViewerState(show) || hasCollectionMembers(show)
 	ckey := "stored-episodes:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show)
+	var labelEpoch int64
+	if !uncacheable && c.hasLiveCollectionLabels(show) {
+		epoch, err := viewerpolicy.Read(ctx, c.metadataReader(ctx))
+		if err != nil || epoch <= 0 {
+			uncacheable = true
+		} else {
+			labelEpoch = epoch
+			ckey += "|labels:" + strconv.FormatInt(epoch, 10)
+		}
+	}
+	restricted := show.ChildVisibility != nil || show.MaxContentRating != "" || show.MinContentRating != "" ||
+		len(show.ContentRatings)+len(show.ExcludeContentRatings) > 0 || labelEpoch != 0
 	gen, minute := c.writeGen.Load(), c.minuteBucket()
 	c.cacheMu.RLock()
 	ent, ok := c.countCache[ckey]
@@ -618,7 +631,12 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 				}
 			}
 		}
-		if !uncacheable {
+		cacheable := !uncacheable
+		if cacheable && labelEpoch != 0 {
+			current, err := viewerpolicy.Read(ctx, c.metadataReader(ctx))
+			cacheable = err == nil && current == labelEpoch
+		}
+		if cacheable {
 			c.cacheMu.Lock()
 			if len(c.countCache) >= 1024 {
 				c.countCache = map[string]cachedCount{}
@@ -631,7 +649,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	switch {
 	case ok && ent.gen == gen && ent.minute == minute:
 		return ent.total, nil
-	case ok && ent.total >= staleCountMin && !core.PublishedAvailability(ctx):
+	case ok && ent.total >= staleCountMin && !restricted && !core.PublishedAvailability(ctx):
 		// A busy catalogue bumps the write generation constantly; serving
 		// the last large total while a recount runs behind the read keeps
 		// a page's total from recounting the whole section (as

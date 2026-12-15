@@ -231,10 +231,14 @@ func (b *Broker) startupAdmission(ctx context.Context) func(*core.PlaySession, *
 // shared bitrate cap moves between two calls of one start.
 func narrowsStartedDelivery(prev, next core.DecideOptions, d core.Decision, info core.MediaInfo) bool {
 	copied := d.Kind == core.DecisionDirectPlay || d.VideoCopy
-	if prev.DirectPlay && !next.DirectPlay && d.Kind == core.DecisionDirectPlay {
-		return true
-	}
-	if prev.DirectStream && !next.DirectStream && d.Kind != core.DecisionDirectPlay && d.VideoCopy {
+	if d.Kind == core.DecisionDirectPlay {
+		if prev.DirectPlay && !next.DirectPlay {
+			return true
+		}
+		if !prev.DirectPlay && prev.DirectStream && !next.DirectStream {
+			return true
+		}
+	} else if d.VideoCopy && prev.DirectStream && !next.DirectStream {
 		return true
 	}
 	if next.MaxHeight > 0 && (prev.MaxHeight == 0 || next.MaxHeight < prev.MaxHeight) {
@@ -264,7 +268,14 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 		req.Intent.Queued || req.Viewer == nil || req.Item == 0 || ps.Info.Video() == nil {
 		return
 	}
-	var previous *brokerSession
+	nextOpts := req.Intent.Options
+	if req.Caps.UploadBudgetCapKbps > 0 && nextOpts.MaxBitrateKbps == req.Caps.UploadBudgetCapKbps {
+		// The server's shared upload budget imposed this bitrate cap; a drop
+		// between calls reflects external traffic or another stream, not a
+		// client retrying a failed video decode.
+		nextOpts.MaxBitrateKbps = 0
+	}
+	var candidates []brokerSession
 	revision := sourceRevision(ps)
 	b.mu.Lock()
 	for id, s := range b.sessions {
@@ -274,17 +285,32 @@ func (b *Broker) noteClientStartupRetry(ctx context.Context, req frontend.PlanRe
 			(s.playID != ps.ID && (s.sourceETag == "" || s.sourceETag != revision)) {
 			continue
 		}
-		if !narrowsStartedDelivery(s.opts, req.Intent.Options, s.decision, ps.Info) {
+		candidates = append(candidates, *s)
+	}
+	b.mu.Unlock()
+	var previous *brokerSession
+	for i := range candidates {
+		s := &candidates[i]
+		decision, info := s.decision, ps.Info
+		if b.deps.Playback != nil {
+			if prevPS, ok := b.deps.Playback.Session(s.playID); ok && prevPS != nil {
+				if prevPS.DeliveryDecision != nil {
+					decision = *prevPS.DeliveryDecision
+				}
+				if prevPS.Info.Video() != nil {
+					info = prevPS.Info
+				}
+			}
+		}
+		if !narrowsStartedDelivery(s.opts, nextOpts, decision, info) {
 			continue
 		}
 		if previous != nil {
 			previous = nil
 			break
 		}
-		snapshot := *s
-		previous = &snapshot
+		previous = s
 	}
-	b.mu.Unlock()
 	if previous != nil {
 		b.noteStartupVideoFailure(ctx, previous, false)
 	}

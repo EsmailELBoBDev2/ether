@@ -2502,9 +2502,9 @@ function PageEditor({
           trigger={
             <span className="inline-flex min-w-0 items-center gap-1.5">
               {pageKey === PAGE_HOME ? (
-                <Sparkles size={13} className="shrink-0 text-primary" />
+                <Sparkles size={13} className="hidden shrink-0 text-primary sm:block" />
               ) : (
-                <Library size={13} className="shrink-0 text-primary" />
+                <Library size={13} className="hidden shrink-0 text-primary sm:block" />
               )}
               <span className="truncate">{dirty ? `${pageName} •` : pageName}</span>
             </span>
@@ -2586,16 +2586,14 @@ function PageEditor({
               aria-haspopup="dialog"
               aria-expanded={previewOpen}
             >
-              <span className="inline-flex sm:hidden">
-                {previewing ? (
+              {previewing ? (
+                <span className="inline-flex sm:hidden">
                   <Spinner size={13} label={t("Building the page")} />
-                ) : (
-                  <Eye size={13} />
-                )}
-              </span>
+                </span>
+              ) : null}
               <Eye size={13} className="hidden sm:block" />
-              <span className="hidden sm:inline">{previewLabel}</span>
-              <span className="sm:hidden">{t("Preview")}</span>
+              {at ? <span className="hidden sm:inline">{previewLabel}</span> : null}
+              <span className={at ? "sm:hidden" : undefined}>{t("Preview")}</span>
               <ChevronDown size={13} className="hidden sm:block" />
             </Button>
           }

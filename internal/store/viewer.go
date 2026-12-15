@@ -62,6 +62,14 @@ var (
 	viewerExempts = map[string]string{} // table -> reason
 )
 
+// RegisterDerivedViewerTable records a projection maintained by the lifecycle
+// of its source rows, including purge and merge.
+func RegisterDerivedViewerTable(table, reason string) {
+	viewerMu.Lock()
+	defer viewerMu.Unlock()
+	viewerExempts[table] = reason
+}
+
 func claimViewerTables(component string, tables []string) {
 	for _, table := range tables {
 		if other, ok := viewerTables[table]; ok && other != component {

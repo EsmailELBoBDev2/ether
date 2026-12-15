@@ -15,7 +15,7 @@ admin/admin.go routes GET /api/bootstrap | read
 admin/admin.go routes GET /api/config | read
 admin/admin.go routes GET /api/config/{section} | read
 admin/admin.go routes GET /api/config/defaults | read
-admin/admin.go routes GET /api/openapi.json | read
+admin/admin.go routes pattern "GET " + ownerAPISpecPath | read
 admin/admin.go routes GET /api/dashboard | read
 admin/admin.go routes GET /api/disk | read
 admin/admin.go routes GET /api/frontends | read

@@ -63,7 +63,7 @@ func (m *Manager) preferVideoCopy(ctx context.Context, s *session, profile core.
 	// Even with free encoder slots, keeping HDR in a 4K encode can be
 	// too slow to start. Prefer a verified 4K copy over that work without
 	// depending on the hardware route the encoder eventually takes.
-	preferUHDHDRCopy := s.caps.Protocol == "vela" && uhdSource &&
+	preferUHDHDRCopy := s.caps.Protocol == "vela" && uhdSource && !s.caps.EffectiveAlwaysEncodeVideo() &&
 		m.config().Resolver.PreferDirectVersions != "off" && transcode.HDROutput(info, d)
 	canUseEncoder := !videoOff && !encoderBusy
 	if (!opts.DirectPlay && !opts.DirectStream) || (canUseEncoder && !avoidToneMapping && !preferUHDHDRCopy) {

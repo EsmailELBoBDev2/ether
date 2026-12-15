@@ -444,7 +444,7 @@ func (i *instance) finishPlayback(w http.ResponseWriter, r *http.Request, v *fro
 		plan.Media = *s.Media
 	}
 	audioOnly := b.ChannelID == "" && plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
-	format, transport, mime := playbackTransport(plan, audioOnly, b.Client)
+	format, transport, mime := playbackTransport(plan, audioOnly, b.Client, clientCaps.EffectiveAlwaysEncodeVideo())
 	if format == "" {
 		stop()
 		problem(w, 422, "decoder", "unsupported_transport")
@@ -1358,7 +1358,7 @@ func (i *instance) command(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		audioOnly := plan.Media.Video() == nil && plan.Media.HasPlayableMedia()
-		format, transport, mime := playbackTransport(plan, audioOnly, s.client)
+		format, transport, mime := playbackTransport(plan, audioOnly, s.client, s.declaredCaps.EffectiveAlwaysEncodeVideo())
 		if format == "" {
 			problem(w, 422, "decoder", "unsupported_transport")
 			return
@@ -2221,14 +2221,14 @@ func sourceMIME(container string) string {
 	return "application/octet-stream"
 }
 
-func playbackTransport(plan frontend.PlayPlan, audioOnly bool, c client) (frontend.StreamFormat, string, string) {
+func playbackTransport(plan frontend.PlayPlan, audioOnly bool, c client, forceEncode bool) (frontend.StreamFormat, string, string) {
 	supportsHLS := c.HLS || c.MSE
 	// Preserve original Dolby Vision and keep direct 4K playback when
 	// choosing adaptive HLS would require encoding the video. Adaptive HLS
 	// remains available as a separate path.
 	video := plan.Media.Video()
 	keepDirect := plan.Decision.Kind == frontend.DecisionDirectPlay && video != nil &&
-		(video.DolbyVision || plan.HLSEncodesVideo && frontend.ResolutionTier(video.Width, video.Height) == 2160)
+		(video.DolbyVision || !forceEncode && plan.HLSEncodesVideo && frontend.ResolutionTier(video.Width, video.Height) == 2160)
 	if supportsHLS && c.Features.AdaptiveHLS && !audioOnly && plan.HLS && plan.Decision.Reason != "original_runtime" && !keepDirect {
 		return frontend.StreamHLS, "hls", "application/vnd.apple.mpegurl"
 	}

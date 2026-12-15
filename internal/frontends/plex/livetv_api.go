@@ -805,7 +805,7 @@ func (s *Server) liveNoGuideProgrammes(r *http.Request, programmes []frontend.Li
 			out = append(out, frontend.LiveTVProgramme{
 				ID:        fmt.Sprintf("%s%s-%d", noGuideProgrammePrefix, id, day.UnixMilli()),
 				ChannelID: id, Start: day, End: day.Add(24 * time.Hour),
-				Item: frontend.LiveTVItem{Title: label, ShowTitle: channel.Name, Summary: label},
+				Item: frontend.LiveTVItem{Title: label, ShowTitle: channel.Name},
 			})
 		}
 	}

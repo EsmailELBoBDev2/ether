@@ -110,7 +110,7 @@
 - Backups record the Ether version they came from, in the file name and in Backups, recovery, the owner API and MCP, and restoring a backup from a newer Ether warns first.
 - Backups › Start fresh resets the server while keeping its identity and Plex claim, the owner and viewers, and their watch state (matched back by TMDB, TVDB or IMDb). It takes a snapshot first with Undo, works on SQLite and PostgreSQL, refuses while other nodes are in the cluster, and is available in the owner API and MCP.
 - Every setting's explanation is translated into all 19 console languages, Show all says how many settings are hidden, and searching "changed" lists every setting you've changed, kept current as you save, thanks to @machetie (#1436).
-- The Metadata header is compact: the summary strip and design badge are gone, and the poster cache size and Clear sit on one row under Posters.
+- The Metadata header is compact: the summary strip and design badge are gone, the poster cache size and Clear sit on one row under Posters, and the poster rating controls are under Rating badges.
 
 ## Server
 

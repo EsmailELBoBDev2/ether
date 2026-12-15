@@ -279,7 +279,7 @@ func NewCollectionCardFilter(
 			allowed := false
 			for _, lib := range libraries(ctx) {
 				kind := lib.ContentKind()
-				if !u.AllowsLibrary(lib.ID) || (kind == "" && lib.Source != core.LibraryLocalFolders) || (kind != "" && kind != typ) {
+				if !u.AllowsLibrary(lib.ID) || (kind == "" && !lib.FolderOnly()) || (kind != "" && kind != typ) {
 					continue
 				}
 				allowed = true

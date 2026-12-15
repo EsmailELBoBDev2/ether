@@ -925,13 +925,10 @@ func (a *App) newSurfaceExperience(protocol core.Protocol, artwork ...frontend.A
 						return frontend.HomeRevision{}, libErr
 					}
 					usesRules = len(lib.Rules) > 0 || lib.RulesBroken || lib.VisibilityDefault == "hide"
-					switch lib.Source {
-					case core.LibraryLocalFolders:
-						sources = []string{core.LocalCatalogueSource(lib.ID)}
-					case core.LibraryCollection:
+					if lib.Source == core.LibraryCollection {
 						collectionID = lib.CollectionID
-					default:
-						for _, source := range lib.Sources {
+					} else {
+						for _, source := range lib.BrowseSources() {
 							sources = append(sources, core.CatalogueSourceStorageKey(source))
 						}
 					}

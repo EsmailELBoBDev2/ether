@@ -32,13 +32,14 @@ func TestRecursiveRootTitleUnion(t *testing.T) {
 				builtinID, key = core.LibraryShows, core.ShowKey
 			}
 			const arrID, localA, localB, hiddenID core.LibraryID = 31, 32, 33, 34
+			const rootA, rootB, hiddenRoot = 101, 102, 103
 			arrSource := "arr:test"
 			libs := &fakePluginLibraries{libs: []core.Library{
 				{ID: builtinID, Source: core.LibraryBuiltin, MediaType: typ},
 				{ID: arrID, Source: core.LibraryCatalog, MediaType: typ, Sources: []string{arrSource}},
-				{ID: localA, Source: core.LibraryLocalFolders},
-				{ID: localB, Source: core.LibraryLocalFolders},
-				{ID: hiddenID, Source: core.LibraryLocalFolders, Hidden: true},
+				{ID: localA, Source: core.LibraryCatalog, Sources: []string{core.FolderSource(rootA)}},
+				{ID: localB, Source: core.LibraryCatalog, Sources: []string{core.FolderSource(rootB)}},
+				{ID: hiddenID, Source: core.LibraryCatalog, Sources: []string{core.FolderSource(hiddenRoot)}, Hidden: true},
 			}}
 			owner := &core.User{ID: 1, IsOwner: true}
 			limited := &core.User{ID: 2, AllowedLibraries: []core.LibraryID{localB}}

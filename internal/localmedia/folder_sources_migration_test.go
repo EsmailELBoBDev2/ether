@@ -40,7 +40,7 @@ func TestFolderSourcesMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := db.ExecContext(ctx, "UPDATE libraries SET source=?, sources=?, hidden=1 WHERE id=?", core.LibraryLocalFolders, `["`+core.LocalCatalogueSource(lib.ID)+`"]`, lib.ID); err != nil {
+	if _, err := db.ExecContext(ctx, "UPDATE libraries SET source=?, sources=?, hidden=1 WHERE id=?", "local-folders", `["`+core.LocalCatalogueSource(lib.ID)+`"]`, lib.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE component='localmedia' AND version=26"); err != nil {

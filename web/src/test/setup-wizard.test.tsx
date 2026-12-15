@@ -185,6 +185,7 @@ function renderWizard(configure?: (fake: ReturnType<typeof createFakeServer>) =>
     loudness: false,
     nightMode: false,
     dialogueBoost: false,
+    plexBoostDialog: "dialogue",
   };
   fake.state.config.setupComplete = false;
   fake.state.config.plex.ownerUsername = "alice";

@@ -1036,6 +1036,15 @@ func (s *Service) SetAudioPreferences(ctx context.Context, user int64, languages
 	return s.updateViewerRules(ctx, user, func(r *Rules) { r.AudioLanguages = append([]string(nil), languages...) })
 }
 
+// SetPlexBoostDialog updates only the Plex switch mapping. User zero sets the
+// household default and an empty mapping restores inheritance.
+func (s *Service) SetPlexBoostDialog(ctx context.Context, user int64, mapping string) error {
+	if user < 0 {
+		return errors.New("invalid user")
+	}
+	return s.updateRules(ctx, user, func(r *Rules) { r.PlexBoostDialog = mapping })
+}
+
 func (s *Service) SetSubtitleLanguage(ctx context.Context, user int64, languages []string) error {
 	return s.updateViewerRules(ctx, user, func(r *Rules) { r.SubtitleLanguages = append([]string(nil), languages...) })
 }
@@ -1067,6 +1076,10 @@ func (s *Service) updateViewerRules(ctx context.Context, user int64, update func
 	if user <= 0 {
 		return errors.New("invalid user")
 	}
+	return s.updateRules(ctx, user, update)
+}
+
+func (s *Service) updateRules(ctx context.Context, user int64, update func(*Rules)) error {
 	rules, err := updateViewerRules(ctx, s.db, user, func() (Rules, error) {
 		return s.GetRules(ctx, user)
 	}, update)
@@ -1130,9 +1143,9 @@ func updateViewerRules(ctx context.Context, db viewerRulesWriter, user int64, de
 		}
 		var res sql.Result
 		if exists {
-			res, err = db.ExecContext(ctx, `UPDATE trackprefs_rules SET rules=? WHERE user_id=? AND rules=? AND EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1)`, string(data), user, old, user)
+			res, err = db.ExecContext(ctx, `UPDATE trackprefs_rules SET rules=? WHERE user_id=? AND rules=? AND (user_id=0 OR EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1))`, string(data), user, old, user)
 		} else {
-			res, err = db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user)
+			res, err = db.ExecContext(ctx, `INSERT INTO trackprefs_rules(user_id,rules) SELECT ?,? WHERE ?=0 OR EXISTS(SELECT 1 FROM auth_users WHERE id=? AND active=1) ON CONFLICT(user_id) DO NOTHING`, user, string(data), user, user)
 		}
 		if err != nil {
 			return Rules{}, err
@@ -1143,6 +1156,9 @@ func updateViewerRules(ctx context.Context, db viewerRulesWriter, user int64, de
 		}
 		if n == 1 {
 			return rules, nil
+		}
+		if user == 0 {
+			continue
 		}
 		var active int
 		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM auth_users WHERE id=? AND active=1`, user).Scan(&active); err != nil {

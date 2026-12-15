@@ -950,7 +950,7 @@ func (a *App) frontendCacheDir(id frontend.Protocol) string {
 	if a == nil || a.opts.DataDir == "" {
 		return ""
 	}
-	return filepath.Join(a.opts.DataDir, "cache", "frontends", string(id))
+	return filepath.Join(a.localCacheRoot(), "frontends", string(id))
 }
 
 // frontendClientsDir is the persistent directory for third-party client

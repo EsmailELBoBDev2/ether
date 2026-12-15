@@ -314,6 +314,7 @@ type App struct {
 	memoryCache         *ramcache.Cache
 	mediaFiles          *blobcache.Cache
 	cacheConfig         atomic.Pointer[config.Cache]
+	cacheStartupIssue   *cacheStartupIssue
 	engine              *stream.Engine
 	vault               vault.Store
 	providerSpeedRuns   sync.Map
@@ -619,15 +620,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if err := a.validateRuntimeSettings(cfg.Server, dbCfg); err != nil {
 		return nil, startFail(startup.FailConfig, fmt.Errorf("node settings: %w", err))
 	}
-	dirs := []string{cfg.Transcode.TempDir}
-	if cfg.Cache.Storage != "shared" {
-		dirs = append(dirs, cfg.Cache.Dir)
-	}
-	for _, dir := range dirs {
-		if dir != "" {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return nil, err
-			}
+	if dir := cfg.Transcode.TempDir; dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
 		}
 	}
 	a.tracker.SetDatabase(trackedDatabase(dbCfg))
@@ -925,7 +920,13 @@ func (a *App) build(ctx context.Context, cfg config.Config) error {
 			a.safety.SetOwnerTags(a.catalog)
 			return a.rebuildPolicyInputs(ctx)
 		}, a.buildIdentity, a.buildSessionEvents, a.buildPersonalization,
-		a.buildSources, a.buildPlayback, a.buildClusterPlayback, a.buildPrefetch, a.buildIntegrations,
+		func(ctx context.Context, effective config.Config) error {
+			if err := a.buildSources(ctx, effective); err != nil {
+				return err
+			}
+			cfg.Cache = a.runningCacheConfig()
+			return nil
+		}, a.buildPlayback, a.buildClusterPlayback, a.buildPrefetch, a.buildIntegrations,
 	} {
 		phaseStart := time.Now()
 		if err := build(ctx, cfg); err != nil {

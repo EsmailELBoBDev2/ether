@@ -192,7 +192,7 @@ type App struct {
 	badReleaseWake   chan struct{}
 	badReleaseBus    *clusterbus.Invalidator
 	background       appWork // finite work observed by quiesce
-	workers          appWork // periodic workers and cluster maintenance, joined at Close
+	workers          appWork // server lifetime work, joined at Close
 	proxyAuth        *admin.ProxyAuth
 	adminRoutes      *admin.Handler
 	deployment       *deploymentRuntime
@@ -987,7 +987,7 @@ func (a *App) Config() *config.Store { return a.cfg }
 
 // Run serves until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
-	ctx, done, admitted := a.background.Enter(ctx)
+	ctx, done, admitted := a.workers.Enter(ctx)
 	if !admitted {
 		return context.Canceled
 	}

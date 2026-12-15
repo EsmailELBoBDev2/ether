@@ -109,7 +109,7 @@ function Card({
       onClick={() => onOpen(e)}
       aria-label={entryLabel(e, state)}
       className={cn(
-        "group relative flex min-h-[6.5rem] shrink-0 overflow-hidden rounded-xl border border-border text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:h-[6.5rem]",
+        "group relative flex min-h-[6.5rem] shrink-0 overflow-hidden rounded-xl border border-border text-left shadow-xs transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
         className,
       )}
       style={{
@@ -130,10 +130,10 @@ function Card({
         <EntryArt
           entry={e}
           variant="poster"
-          className="aspect-[2/3] w-[3.5rem] shrink-0 self-start rounded-md shadow-lg ring-1 ring-white/10 md:h-full md:w-auto md:self-stretch"
+          className="aspect-[2/3] w-[3.5rem] shrink-0 self-start rounded-md shadow-lg ring-1 ring-white/10"
         />
-        <span className="flex min-w-0 flex-1 flex-col justify-between gap-1 pr-1 md:gap-0 md:pr-10">
-          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 md:flex-nowrap">
+        <span className="flex min-w-0 flex-1 flex-col justify-between gap-1 pr-1">
+          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
             <span
               className={
                 state === "today"
@@ -144,7 +144,7 @@ function Card({
               {when}
             </span>
             {badge ? (
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-white/85 max-md:whitespace-normal md:truncate">
+              <span className="whitespace-normal text-[10px] font-semibold uppercase leading-tight tracking-wider text-white/85">
                 {BADGE_LABEL[badge]}
               </span>
             ) : null}
